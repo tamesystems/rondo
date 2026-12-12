@@ -7,6 +7,7 @@ describe('same-origin Studio Gateway middleware', () => {
   it('enforces route allowlisting, DV write gating, server-side cookie affinity, and body-free audit logs', async () => {
     const audits: StudioGatewayAuditRecord[] = []
     const upstreamCookies: (string | undefined)[] = []
+    const upstreamEncodings: (string | undefined)[] = []
 
     const fakeFetch: typeof globalThis.fetch = async (input, init) => {
       let url: string
@@ -19,6 +20,7 @@ describe('same-origin Studio Gateway middleware', () => {
       }
       const hdrs = (init?.headers ?? {}) as Record<string, string>
       upstreamCookies.push(hdrs['Cookie'])
+      upstreamEncodings.push(hdrs['Accept-Encoding'])
       if (url.endsWith('/jderest/studio/login')) {
         return new Response(JSON.stringify({ userAuthorized: true, token: 'SECRET_TOK' }), {
           status: 200,
@@ -82,6 +84,7 @@ describe('same-origin Studio Gateway middleware', () => {
     })
     expect(saveRes.status).toBe(200)
     expect(upstreamCookies[1]).toBe('JSESSIONID=SRV_COOKIE_123')
+    expect(upstreamEncodings).toEqual(['identity', 'identity'])
 
     // Audit records never contain passwords, tokens, cookies, or wire bodies
     const serializedAudits = JSON.stringify(audits)

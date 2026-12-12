@@ -129,7 +129,10 @@ function buildUpstreamHeaders(
   req: StudioGatewayRequest,
   storedCookie: string | undefined,
 ): Record<string, string> {
-  const out: Record<string, string> = { Accept: 'application/json' }
+  const out: Record<string, string> = {
+    Accept: 'application/json',
+    'Accept-Encoding': 'identity',
+  }
   const passthrough = ['content-type', 'jde-ais-auth', 'jde-ais-auth-device', 'jde-user-name']
   for (const name of passthrough) {
     const val = headerValue(req.headers, name)

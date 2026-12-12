@@ -467,6 +467,7 @@ function buildStudioRequestInit(
 ): RequestInit {
   const headers: Record<string, string> = {
     Accept: 'application/json',
+    'Accept-Encoding': 'identity',
     'jde-AIS-Auth': options.session.token,
     'jde-AIS-Auth-Device': options.session.deviceName?.trim() || STUDIO_AUTH_DEVICE,
     'jde-User-Name': options.session.username,
@@ -670,7 +671,7 @@ export function createStudioReadClient(options: StudioReadClientOptions): Studio
       omwObjectName: string,
     ): Promise<StudioSingleUdoResponse> {
       const path = `/jderest/studio/udo/getSingle/${encodeSegment(udoType)}/${encodeSegment(omwObjectName)}`
-      return buildSingleUdoResponse(await requestJson('POST', path, ''), udoType, omwObjectName)
+      return buildSingleUdoResponse(await requestJson('POST', path, {}), udoType, omwObjectName)
     },
 
     async getDependencies(

@@ -41,6 +41,7 @@ describe('@tamesystems/rondo-orchestrator/core', () => {
 
   it('sends Studio auth headers, parses responses, and handles HTTP 444 expiry', async () => {
     const seenHeaders: Record<string, string>[] = []
+    const seenBodies: Record<string, string | undefined> = {}
     let expiredFired = false
     const client = createStudioReadClient({
       allowInsecureHttp: true,
@@ -64,6 +65,7 @@ describe('@tamesystems/rondo-orchestrator/core', () => {
           url = input.url
         }
         seenHeaders.push((init?.headers ?? {}) as Record<string, string>)
+        seenBodies[url] = typeof init?.body === 'string' ? init.body : undefined
         if (url.endsWith('/getStudioVersion')) {
           return new Response(
             JSON.stringify({ version: '9.2.26.2', defaultThreads: '10', maxThreads: '40' }),
@@ -102,6 +104,7 @@ describe('@tamesystems/rondo-orchestrator/core', () => {
 
     const ver = await client.getStudioVersion()
     expect(ver.version).toBe('9.2.26.2')
+    expect(seenHeaders[0]?.['Accept-Encoding']).toBe('identity')
     expect(seenHeaders[0]?.['jde-AIS-Auth']).toBe('STUDIO_TOK_123')
     expect(seenHeaders[0]?.['jde-AIS-Auth-Device']).toBe('JDE__Studio')
     expect(seenHeaders[0]?.['jde-User-Name']).toBe('JDE')
@@ -119,6 +122,9 @@ describe('@tamesystems/rondo-orchestrator/core', () => {
 
     await expect(client.getSingleUdo('ORCH', 'ORCH_EXPIRED')).rejects.toBeInstanceOf(
       AisSessionExpiredError,
+    )
+    expect(seenBodies['http://localhost:7077/jderest/studio/udo/getSingle/ORCH/ORCH_EXPIRED']).toBe(
+      '{}',
     )
     expect(expiredFired).toBe(true)
   })
