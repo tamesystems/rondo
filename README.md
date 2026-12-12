@@ -62,7 +62,7 @@ Most tools force a trade-off: easy for business analysts at the start, or flexib
 
 1. **Run** — Operators use published workflows right inside EnterpriseOne, on warehouse scanners, or at plant-floor terminals.
 2. **Adjust** — Power users and business analysts tweak labels, columns, default filters, and instructions without waiting on a sprint cycle.
-3. **Compose** — Business analysts wire existing Orchestrations into multi-step apps using a visual drag-and-drop studio, live device preview, and a guardrailed AI assistant.
+3. **Compose** — Business analysts wire existing Orchestrations into multi-step apps using a visual drag-and-drop studio and live device preview.
 4. **Automate** — Technical analysts add validation rules, conditional steps, and custom workflow logic inside a safe, sandboxed runtime.
 5. **Freeze or Eject** — Package an immutable release for formal change control, or export the workflow into a standalone, Git-owned codebase with zero vendor lock-in.
 
@@ -112,7 +112,7 @@ pnpm stack:eject held-orders my-held-orders
 
 | Package / App                                                                                                                         | Role                                                                                                                                                                        |
 | ------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [`apps/studio`](./apps/studio) (`@tamesystems/rondo-studio`)                                                                          | **Rondo Studio** — visual builder, live simulator, Android handheld preview, Orchestrator workbench, AI patch preview, drift check, Mode A publish, and 1-click bake.       |
+| [`apps/studio`](./apps/studio) (`@tamesystems/rondo-studio`)                                                                          | **Rondo Studio** — visual builder, live simulator, Android handheld preview, Orchestrator workbench, patch preview, drift check, Mode A publish, and 1-click bake.          |
 | [`apps/player`](./apps/player) (`@tamesystems/rondo-player`)                                                                          | **Rondo Player** — single-deploy EnterpriseOne Classic Page launcher loading role-scoped workflows from JDE Media Objects / `F55`.                                          |
 | [`apps/player-android`](./apps/player-android) (`@tamesystems/rondo-player-android`)                                                  | **Rondo Player (Handheld)** — Expo SDK 58 / React Native 0.88 rugged scanner app (Zebra/Honeywell, SQLite `WAL+FULL`, OIDC PKCE, ZPL).                                      |
 | [`packages/rondo-host`](./packages/rondo-host) (`@tamesystems/rondo-host`)                                                            | EnterpriseOne `top.AISProxy` / `top.getUserInfo` bridge, direct AIS v2/v3 REST client, `/discover.ais` + `/capabilities.ais`, and dev proxy helpers.                        |
