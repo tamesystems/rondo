@@ -1,0 +1,12 @@
+{
+  "page": "stacks",
+  "orchestration": "ORCH_INVENTORY_TRANSFER",
+  "kind": "ordinary",
+  "expected": "unknown",
+  "status": 504,
+  "capturedAt": "2026-12-11T12:09:00.000Z",
+  "environment": "JDV920",
+  "response": {
+    "message": "Gateway Timeout waiting for EnterpriseOne AIS server reply."
+  }
+}

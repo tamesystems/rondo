@@ -1,0 +1,45 @@
+{
+  "page": "stacks",
+  "orchestration": "ORCH_STOCK_LOOKUP",
+  "kind": "ordinary",
+  "expected": "success",
+  "status": 200,
+  "capturedAt": "2026-12-11T12:00:00.000Z",
+  "environment": "JDV920",
+  "response": {
+    "jde__status": "SUCCESS",
+    "fs_DATABROWSE_F41021": {
+      "title": "Data Browser - F41021",
+      "data": {
+        "gridData": {
+          "summary": {
+            "records": 2,
+            "moreRecords": true
+          },
+          "rowset": [
+            {
+              "F41021_MCU": "          30",
+              "F41021_LITM": "ITEM-1001",
+              "F41021_LOCN": "A-01-01",
+              "F41021_LOTN": "LOT2601",
+              "F41021_PQOH": 120
+            },
+            {
+              "F41021_MCU": "          30",
+              "F41021_LITM": "ITEM-1001",
+              "F41021_LOCN": "B-02-04",
+              "F41021_LOTN": "LOT2602",
+              "F41021_PQOH": 45
+            }
+          ]
+        }
+      }
+    },
+    "links": [
+      {
+        "rel": "next",
+        "href": "/jderest/v2/dataservice/next?id=sanitized-cursor-token"
+      }
+    ]
+  }
+}

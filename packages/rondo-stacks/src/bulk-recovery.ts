@@ -1,0 +1,490 @@
+import { describeError } from '@tamesystems/rondo-host'
+
+import type { JdeOutcomeStatus } from './classify.ts'
+import type { StackTagBridge } from './ignition-tags.ts'
+import type { LabelPrinterDriver } from './label-print.ts'
+import type { ScriptSupportResult } from './script-capabilities.ts'
+import type { TableColumnSpec } from './spec.ts'
+import { downloadTableCsv, type FileExportHandler } from './table-utils.ts'
+
+// Multi-tab mutual exclusion (Web Locks) and sessionStorage recovery ledger for Stack bulk actions.
+// All host effects (locks, storage, clock, timers) go through `StackRuntimeEnv` so both real
+// browsers and deterministic simulation tests share the exact same protocol code.
+
+const LOCK_PREFIX = 'e1-stacks.bulk.'
+const LEDGER_PREFIX = 'e1-stacks.bulk-ledger.'
+const MUTATION_CHECKPOINT_PREFIX = 'e1-stacks.mutation-checkpoint.'
+const LOCK_TIMEOUT_MS = 2_000
+
+export type BulkLockResult<T> =
+  | { readonly kind: 'finished'; readonly value: T }
+  | { readonly kind: 'busy' }
+
+export interface StackLockManager {
+  request<T>(
+    name: string,
+    options: { readonly ifAvailable?: boolean | undefined },
+    callback: (lock: object | null) => Promise<T> | T,
+  ): Promise<T>
+}
+
+/** Sync or async key-value storage (`sessionStorage` on web; SQLite/MMKV on Android). */
+export interface StackStorage {
+  getItem(key: string): string | null | Promise<string | null>
+  setItem(key: string, value: string): void | Promise<void>
+  removeItem(key: string): void | Promise<void>
+}
+
+function isPromiseLike<T>(value: T | Promise<T>): value is Promise<T> {
+  return typeof value === 'object' && value !== null && 'then' in value
+}
+
+function ignoreAsyncError(result: void | Promise<void>): void {
+  if (isPromiseLike(result)) {
+    result.catch(() => undefined)
+  }
+}
+
+export interface StackRuntimeEnv {
+  readonly ownerId: string
+  readonly now: () => number
+  readonly locks: () => StackLockManager | undefined
+  readonly storage: () => StackStorage | undefined
+  readonly setTimeout: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>
+  readonly clearTimeout: (handle: ReturnType<typeof setTimeout>) => void
+  readonly checkScriptSupport?: (() => ScriptSupportResult) | undefined
+  /** Optional Zebra ZPL hardware printer bridge (Bluetooth / TCP 9100). */
+  readonly labelPrinter?: LabelPrinterDriver | undefined
+  /** Optional Ignition Perspective / Studio OPC-UA PLC tag bridge. */
+  readonly tagBridge?: StackTagBridge | undefined
+  /** Optional live Gateway connectivity status probe (defaults to connected when omitted). */
+  readonly isGatewayConnected?: (() => boolean) | undefined
+}
+
+export interface BulkLedgerRecord {
+  readonly ownerId: string
+  readonly specId: string
+  readonly label: string
+  readonly total: number
+  readonly completed: number
+  readonly succeeded: number
+  readonly failed: number
+  readonly status: 'running' | 'stopped'
+  readonly message: string
+  readonly updatedAt: number
+}
+
+export interface BulkRowOutcome {
+  readonly rowIndex: number
+  readonly row: Readonly<Record<string, unknown>>
+  readonly status: JdeOutcomeStatus
+  readonly message: string
+}
+
+/** Persisted single-mutation checkpoint so uncertain writes or tab unmounts require explicit review. */
+export interface MutationCheckpoint {
+  readonly specId: string
+  readonly bindingKey: string
+  readonly orchestration: string
+  readonly label: string
+  readonly inputsSummary: string
+  readonly status: 'in-flight' | 'unknown'
+  readonly message: string
+  readonly updatedAt: number
+}
+
+let nextOwnerSeq = 0
+
+function browserLockManager(): StackLockManager | undefined {
+  if (typeof navigator === 'undefined') {
+    return undefined
+  }
+  const locks: LockManager | null | undefined = navigator.locks
+  return locks ?? undefined
+}
+
+function browserSessionStorage(): StackStorage | undefined {
+  try {
+    return typeof sessionStorage !== 'undefined' ? sessionStorage : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** Creates a browser-backed runtime environment with a distinct frame owner ID. */
+export function defaultStackRuntimeEnv(ownerId?: string): StackRuntimeEnv {
+  nextOwnerSeq += 1
+  return {
+    ownerId: ownerId ?? `frame-${nextOwnerSeq}`,
+    now: () => Date.now(),
+    locks: browserLockManager,
+    storage: browserSessionStorage,
+    setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
+    clearTimeout: (handle) => globalThis.clearTimeout(handle),
+  }
+}
+
+const DEFAULT_ENV = defaultStackRuntimeEnv('default')
+
+function requestLock<T>(
+  lockName: string,
+  locks: StackLockManager,
+  env: StackRuntimeEnv,
+  granted: () => T | Promise<T>,
+): Promise<T | 'busy'> {
+  let abandoned = false
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const request = locks.request(lockName, { ifAvailable: true }, async (lock) => {
+    if (lock === null || abandoned) {
+      return 'busy' as const
+    }
+    if (timer !== undefined) {
+      env.clearTimeout(timer)
+    }
+    return granted()
+  })
+  const safeRequest = request.catch((error: unknown) => {
+    if (abandoned) {
+      return 'busy' as const
+    }
+    throw error
+  })
+  const deadline = new Promise<'busy'>((resolve) => {
+    timer = env.setTimeout(() => {
+      abandoned = true
+      resolve('busy')
+    }, LOCK_TIMEOUT_MS)
+  })
+  return Promise.race([safeRequest, deadline]).finally(() => {
+    if (timer !== undefined) {
+      env.clearTimeout(timer)
+    }
+  })
+}
+
+/** Ensures only one tab or frame runs a bulk batch for the same Stack at a time. */
+export async function holdStackBulkLock<T>(
+  specId: string,
+  task: () => Promise<T>,
+  env: StackRuntimeEnv = DEFAULT_ENV,
+): Promise<BulkLockResult<T>> {
+  const granted = async () => ({ kind: 'finished' as const, value: await task() })
+  const locks = env.locks()
+  if (locks === undefined) {
+    return granted()
+  }
+  const result = await requestLock(`${LOCK_PREFIX}${specId}`, locks, env, granted)
+  return result === 'busy' ? { kind: 'busy' } : result
+}
+
+/** Reads while no bulk batch is holding the lock; returns undefined if another tab is active. */
+export async function readWhileBulkIdle<T>(
+  specId: string,
+  read: () => T | Promise<T>,
+  env: StackRuntimeEnv = DEFAULT_ENV,
+): Promise<T | undefined> {
+  const locks = env.locks()
+  if (locks === undefined) {
+    return read()
+  }
+  try {
+    const result = await requestLock(`${LOCK_PREFIX}${specId}`, locks, env, async () => ({
+      value: await read(),
+    }))
+    return result === 'busy' ? undefined : result.value
+  } catch (error: unknown) {
+    console.error('E1 Stacks: bulk lock check failed.', describeError(error))
+    return undefined
+  }
+}
+
+function ledgerKey(specId: string): string {
+  return `${LEDGER_PREFIX}${specId}`
+}
+
+export function writeBulkLedger(
+  record: BulkLedgerRecord,
+  env: StackRuntimeEnv = DEFAULT_ENV,
+): void {
+  const storage = env.storage()
+  if (storage === undefined) {
+    return
+  }
+  try {
+    ignoreAsyncError(storage.setItem(ledgerKey(record.specId), JSON.stringify(record)))
+  } catch {
+    // Quota or private-browsing failures must never block an active JDE batch.
+  }
+}
+
+export async function writeBulkLedgerAsync(
+  record: BulkLedgerRecord,
+  env: StackRuntimeEnv = DEFAULT_ENV,
+): Promise<void> {
+  const storage = env.storage()
+  if (storage === undefined) {
+    return
+  }
+  try {
+    await storage.setItem(ledgerKey(record.specId), JSON.stringify(record))
+  } catch {
+    // Quota or storage errors must never block an active JDE batch.
+  }
+}
+
+export function clearBulkLedger(specId: string, env: StackRuntimeEnv = DEFAULT_ENV): void {
+  const storage = env.storage()
+  if (storage === undefined) {
+    return
+  }
+  try {
+    ignoreAsyncError(storage.removeItem(ledgerKey(specId)))
+  } catch {
+    // Ignore storage errors on cleanup.
+  }
+}
+
+export async function clearBulkLedgerAsync(
+  specId: string,
+  env: StackRuntimeEnv = DEFAULT_ENV,
+): Promise<void> {
+  const storage = env.storage()
+  if (storage === undefined) {
+    return
+  }
+  try {
+    await storage.removeItem(ledgerKey(specId))
+  } catch {
+    // Ignore storage errors on cleanup.
+  }
+}
+
+function hasLedgerNumbers(candidate: Partial<BulkLedgerRecord>): boolean {
+  return (
+    typeof candidate.total === 'number' &&
+    typeof candidate.completed === 'number' &&
+    typeof candidate.succeeded === 'number' &&
+    typeof candidate.failed === 'number' &&
+    typeof candidate.updatedAt === 'number'
+  )
+}
+
+function hasLedgerStrings(candidate: Partial<BulkLedgerRecord>): boolean {
+  return (
+    typeof candidate.ownerId === 'string' &&
+    typeof candidate.specId === 'string' &&
+    typeof candidate.label === 'string' &&
+    typeof candidate.message === 'string'
+  )
+}
+
+function isLedgerRecord(raw: unknown): raw is BulkLedgerRecord {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return false
+  }
+  const candidate = raw as Partial<BulkLedgerRecord>
+  return (
+    hasLedgerStrings(candidate) &&
+    (candidate.status === 'running' || candidate.status === 'stopped') &&
+    hasLedgerNumbers(candidate)
+  )
+}
+
+function parseLedgerJson(raw: string | null): BulkLedgerRecord | undefined {
+  if (raw === null) {
+    return undefined
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    return isLedgerRecord(parsed) ? parsed : undefined
+  } catch {
+    return undefined
+  }
+}
+
+export function readBulkLedger(
+  specId: string,
+  env: StackRuntimeEnv = DEFAULT_ENV,
+): BulkLedgerRecord | undefined {
+  const storage = env.storage()
+  if (storage === undefined) {
+    return undefined
+  }
+  try {
+    const raw = storage.getItem(ledgerKey(specId))
+    return isPromiseLike(raw) ? undefined : parseLedgerJson(raw)
+  } catch {
+    return undefined
+  }
+}
+
+export async function readBulkLedgerAsync(
+  specId: string,
+  env: StackRuntimeEnv = DEFAULT_ENV,
+): Promise<BulkLedgerRecord | undefined> {
+  const storage = env.storage()
+  if (storage === undefined) {
+    return undefined
+  }
+  try {
+    return parseLedgerJson(await storage.getItem(ledgerKey(specId)))
+  } catch {
+    return undefined
+  }
+}
+
+function mutationKey(specId: string): string {
+  return `${MUTATION_CHECKPOINT_PREFIX}${specId}`
+}
+
+export function writeMutationCheckpoint(
+  record: MutationCheckpoint,
+  env: StackRuntimeEnv = DEFAULT_ENV,
+): void {
+  const storage = env.storage()
+  if (storage === undefined) {
+    return
+  }
+  try {
+    ignoreAsyncError(storage.setItem(mutationKey(record.specId), JSON.stringify(record)))
+  } catch {
+    // Storage quota failures must never block an active JDE request.
+  }
+}
+
+export async function writeMutationCheckpointAsync(
+  record: MutationCheckpoint,
+  env: StackRuntimeEnv = DEFAULT_ENV,
+): Promise<void> {
+  const storage = env.storage()
+  if (storage === undefined) {
+    return
+  }
+  try {
+    await storage.setItem(mutationKey(record.specId), JSON.stringify(record))
+  } catch {
+    // Storage quota failures must never block an active JDE request.
+  }
+}
+
+export function clearMutationCheckpoint(specId: string, env: StackRuntimeEnv = DEFAULT_ENV): void {
+  const storage = env.storage()
+  if (storage === undefined) {
+    return
+  }
+  try {
+    ignoreAsyncError(storage.removeItem(mutationKey(specId)))
+  } catch {
+    // Ignore storage cleanup errors.
+  }
+}
+
+export async function clearMutationCheckpointAsync(
+  specId: string,
+  env: StackRuntimeEnv = DEFAULT_ENV,
+): Promise<void> {
+  const storage = env.storage()
+  if (storage === undefined) {
+    return
+  }
+  try {
+    await storage.removeItem(mutationKey(specId))
+  } catch {
+    // Ignore storage cleanup errors.
+  }
+}
+
+function isMutationCheckpoint(raw: unknown): raw is MutationCheckpoint {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return false
+  }
+  const c = raw as Partial<MutationCheckpoint>
+  return (
+    typeof c.specId === 'string' &&
+    typeof c.bindingKey === 'string' &&
+    typeof c.orchestration === 'string' &&
+    typeof c.label === 'string' &&
+    typeof c.inputsSummary === 'string' &&
+    typeof c.message === 'string' &&
+    typeof c.updatedAt === 'number' &&
+    (c.status === 'in-flight' || c.status === 'unknown')
+  )
+}
+
+function parseMutationCheckpointJson(raw: string | null): MutationCheckpoint | undefined {
+  if (raw === null) {
+    return undefined
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    return isMutationCheckpoint(parsed) ? parsed : undefined
+  } catch {
+    return undefined
+  }
+}
+
+export function readMutationCheckpoint(
+  specId: string,
+  env: StackRuntimeEnv = DEFAULT_ENV,
+): MutationCheckpoint | undefined {
+  const storage = env.storage()
+  if (storage === undefined) {
+    return undefined
+  }
+  try {
+    const raw = storage.getItem(mutationKey(specId))
+    return isPromiseLike(raw) ? undefined : parseMutationCheckpointJson(raw)
+  } catch {
+    return undefined
+  }
+}
+
+export async function readMutationCheckpointAsync(
+  specId: string,
+  env: StackRuntimeEnv = DEFAULT_ENV,
+): Promise<MutationCheckpoint | undefined> {
+  const storage = env.storage()
+  if (storage === undefined) {
+    return undefined
+  }
+  try {
+    return parseMutationCheckpointJson(await storage.getItem(mutationKey(specId)))
+  } catch {
+    return undefined
+  }
+}
+
+/** Downloads failed or unconfirmed batch rows with Status and Message columns for follow-up. */
+export function downloadBulkIssuesCsv(
+  label: string,
+  outcomes: readonly BulkRowOutcome[],
+  onExport?: FileExportHandler,
+): void {
+  const issues = outcomes.filter((item) => item.status !== 'success')
+  if (issues.length === 0) {
+    return
+  }
+  const dataKeys: string[] = []
+  const seen = new Set<string>()
+  for (const item of issues) {
+    for (const key of Object.keys(item.row)) {
+      if (!seen.has(key)) {
+        seen.add(key)
+        dataKeys.push(key)
+      }
+    }
+  }
+  const columns: TableColumnSpec[] = [
+    { key: '__rowNumber', label: 'Row' },
+    { key: '__status', label: 'Status' },
+    { key: '__message', label: 'Message' },
+    ...dataKeys.map((key) => ({ key, label: key })),
+  ]
+  const rows = issues.map((item) => ({
+    ...item.row,
+    __rowNumber: item.rowIndex + 1,
+    __status: item.status === 'unknown' ? 'Unconfirmed' : 'Failed',
+    __message: item.message,
+  }))
+  downloadTableCsv(`${label} issues`, columns, rows, onExport)
+}

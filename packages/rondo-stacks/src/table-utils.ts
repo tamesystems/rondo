@@ -1,0 +1,798 @@
+import { formatDisplayValue, readPath } from './eval.ts'
+import {
+  formatLocalizedJdeDate,
+  formatLocalizedJdeNumber,
+  type JdeLocalePreferences,
+} from './i18n.ts'
+import type { ColumnFormat, ColumnFormulaSpec, MetricAggregate, TableColumnSpec } from './spec.ts'
+
+export type SortDirection = 'asc' | 'desc'
+
+export interface TableSortState {
+  readonly key: string
+  readonly dir: SortDirection
+}
+
+const NUMERIC_TEXT = /^-?\$?\s*\d{1,3}(?:,\d{3})*(?:\.\d+)?$|^-?\$?\s*\d+(?:\.\d+)?$/
+const ROW_TEMPLATE_TOKEN = /\{\{\s*(?:item\.)?([A-Za-z0-9_.-]+)\s*\}\}/g
+
+function parseComparableNumber(text: string): number | undefined {
+  const trimmed = text.trim()
+  if (!NUMERIC_TEXT.test(trimmed)) {
+    return undefined
+  }
+  const normalized = trimmed.replaceAll(/[$,\s]/g, '')
+  const num = Number(normalized)
+  return Number.isFinite(num) ? num : undefined
+}
+
+function computeFormula(
+  row: Readonly<Record<string, unknown>>,
+  formula: ColumnFormulaSpec,
+): number | undefined {
+  const left = parseComparableNumber(formatDisplayValue(readPath(row, formula.leftKey)))
+  const right = parseComparableNumber(formatDisplayValue(readPath(row, formula.rightKey)))
+  if (left === undefined || right === undefined) {
+    return undefined
+  }
+  switch (formula.op) {
+    case 'add':
+      return left + right
+    case 'sub':
+      return left - right
+    case 'mul':
+      return left * right
+    case 'div':
+      return right === 0 ? undefined : left / right
+  }
+}
+
+/** Resolves a table column's value, supporting flat keys, `{{token}}` templates, and binary math formulas. */
+export function resolveColumnValue(
+  row: Readonly<Record<string, unknown>>,
+  column: TableColumnSpec,
+): unknown {
+  if (column.formula !== undefined) {
+    return computeFormula(row, column.formula)
+  }
+  if (column.template !== undefined && column.template.trim() !== '') {
+    return column.template.replaceAll(ROW_TEMPLATE_TOKEN, (_, token: string) =>
+      formatDisplayValue(readPath(row, token)),
+    )
+  }
+  return readPath(row, column.key)
+}
+
+/** Filters rows by case-insensitive substring match across all displayed table columns. */
+export function searchTableRows(
+  rows: readonly Readonly<Record<string, unknown>>[],
+  columns: readonly TableColumnSpec[],
+  query: string,
+): readonly Readonly<Record<string, unknown>>[] {
+  const needle = query.trim().toLowerCase()
+  if (needle === '') {
+    return rows
+  }
+  return rows.filter((row) =>
+    columns.some((col) =>
+      formatDisplayValue(resolveColumnValue(row, col)).toLowerCase().includes(needle),
+    ),
+  )
+}
+
+/** Sorts rows by a column key using numeric ordering when both values are numbers, otherwise locale text. */
+export function sortTableRows(
+  rows: readonly Readonly<Record<string, unknown>>[],
+  sort: TableSortState | undefined,
+  columns?: readonly TableColumnSpec[],
+): readonly Readonly<Record<string, unknown>>[] {
+  if (sort === undefined || sort.key === '') {
+    return rows
+  }
+  const matchedColumn = columns?.find((col) => col.key === sort.key)
+  const readSortValue = (row: Readonly<Record<string, unknown>>): string =>
+    formatDisplayValue(
+      matchedColumn !== undefined
+        ? resolveColumnValue(row, matchedColumn)
+        : readPath(row, sort.key),
+    ).trim()
+  const factor = sort.dir === 'desc' ? -1 : 1
+  return [...rows].sort((a, b) => {
+    const aText = readSortValue(a)
+    const bText = readSortValue(b)
+    if (aText === '' && bText === '') {
+      return 0
+    }
+    if (aText === '') {
+      return 1
+    }
+    if (bText === '') {
+      return -1
+    }
+    const aNum = parseComparableNumber(aText)
+    const bNum = parseComparableNumber(bText)
+    if (aNum !== undefined && bNum !== undefined) {
+      return (aNum - bNum) * factor
+    }
+    return aText.localeCompare(bText, undefined, { numeric: true, sensitivity: 'base' }) * factor
+  })
+}
+
+/** Cycles sort state for a clicked column: none -> asc -> desc -> none. */
+export function nextTableSort(
+  current: TableSortState | undefined,
+  columnKey: string,
+): TableSortState | undefined {
+  if (current === undefined || current.key !== columnKey) {
+    return { key: columnKey, dir: 'asc' }
+  }
+  if (current.dir === 'asc') {
+    return { key: columnKey, dir: 'desc' }
+  }
+  return undefined
+}
+
+const FORMULA_PREFIX = /^[=+\-@\t\r]/
+const FORBIDDEN_URL_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype'])
+const ISO_DATE_TEXT = /^(\d{4})-(\d{2})-(\d{2})(?:T.*)?$/
+const JDE_JULIAN_TEXT = /^([012]?)(\d{2})(\d{3})$/
+
+/** Converts a JD Edwards 5- or 6-digit CYYDDD Julian date (e.g. `126101`) to localized date text. */
+export function formatJdeJulianDate(
+  raw: unknown,
+  localePrefs?: Pick<JdeLocalePreferences, 'dateFormat'>,
+): string | undefined {
+  const text = formatDisplayValue(raw).trim()
+  const match = JDE_JULIAN_TEXT.exec(text)
+  if (!match) {
+    return undefined
+  }
+  const century = match[1] === '' ? 0 : Number(match[1])
+  const yearOffset = Number(match[2])
+  const dayOfYear = Number(match[3])
+  const fullYear = 1900 + century * 100 + yearOffset
+  const isLeap = (fullYear % 4 === 0 && fullYear % 100 !== 0) || fullYear % 400 === 0
+  const maxDay = isLeap ? 366 : 365
+  if (dayOfYear < 1 || dayOfYear > maxDay) {
+    return undefined
+  }
+  const date = new Date(Date.UTC(fullYear, 0, dayOfYear))
+  const yyyy = String(date.getUTCFullYear()).padStart(4, '0')
+  const mm = String(date.getUTCMonth() + 1).padStart(2, '0')
+  const dd = String(date.getUTCDate()).padStart(2, '0')
+  return formatLocalizedJdeDate(`${yyyy}-${mm}-${dd}`, localePrefs ?? { dateFormat: 'MDY' })
+}
+
+export function isNumericFormat(format: ColumnFormat | undefined): boolean {
+  return format === 'currency' || format === 'number' || format === 'percent'
+}
+
+export interface CellFormatOptions {
+  readonly decimalShift?: number | undefined
+  readonly currencyCode?: string | undefined
+  readonly localePrefs?: JdeLocalePreferences | undefined
+}
+
+const ISO_CURRENCY_RE = /^[A-Z]{3}$/
+
+function normalizeCurrencyCode(raw: string | undefined): string {
+  const clean = raw?.trim().toUpperCase() ?? ''
+  return ISO_CURRENCY_RE.test(clean) ? clean : 'USD'
+}
+
+function applyDecimalShift(num: number, decimalShift: number | undefined): number {
+  if (decimalShift === undefined || !Number.isInteger(decimalShift) || decimalShift <= 0) {
+    return num
+  }
+  const clamped = Math.min(decimalShift, 8)
+  return num / 10 ** clamped
+}
+
+function formatCurrencyCell(scaled: number, options?: CellFormatOptions): string {
+  const currency = normalizeCurrencyCode(options?.currencyCode)
+  const intlLocale = options?.localePrefs?.locale || 'en-US'
+  try {
+    return new Intl.NumberFormat(intlLocale, { style: 'currency', currency }).format(scaled)
+  } catch {
+    return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(scaled)
+  }
+}
+
+function formatNumberWithLocale(
+  value: number,
+  maxFractionDigits: number,
+  prefs?: JdeLocalePreferences,
+): string {
+  if (prefs?.decimalSeparator === ',') {
+    const scale = 10 ** maxFractionDigits
+    return formatLocalizedJdeNumber(Math.round(value * scale) / scale, prefs)
+  }
+  return new Intl.NumberFormat('en-US', { maximumFractionDigits: maxFractionDigits }).format(value)
+}
+
+function formatNumericCell(
+  text: string,
+  num: number,
+  format: ColumnFormat,
+  options?: CellFormatOptions,
+): string {
+  const scaled = applyDecimalShift(num, options?.decimalShift)
+  if (format === 'currency') {
+    return formatCurrencyCell(scaled, options)
+  }
+  if (format === 'percent') {
+    const pct = Math.abs(scaled) <= 1 && text.includes('.') ? scaled * 100 : scaled
+    return `${formatNumberWithLocale(pct, 2, options?.localePrefs)}%`
+  }
+  return formatNumberWithLocale(scaled, 4, options?.localePrefs)
+}
+
+function formatDateCell(
+  text: string,
+  localePrefs?: Pick<JdeLocalePreferences, 'dateFormat'>,
+): string {
+  const iso = ISO_DATE_TEXT.exec(text)
+  if (iso) {
+    return formatLocalizedJdeDate(
+      `${iso[1]}-${iso[2]}-${iso[3]}`,
+      localePrefs ?? { dateFormat: 'MDY' },
+    )
+  }
+  return formatJdeJulianDate(text, localePrefs) ?? text
+}
+
+/** Formats a raw JDE cell or fact value with optional JDE CDEC decimal shift, CRCD currency code, and JDE locale preferences. */
+export function formatCellValue(
+  raw: unknown,
+  format: ColumnFormat | undefined,
+  options?: CellFormatOptions,
+): string {
+  const text = formatDisplayValue(raw).trim()
+  if (text === '' || format === undefined || format === 'text') {
+    return text
+  }
+  if (format === 'jdeJulian') {
+    return formatJdeJulianDate(text, options?.localePrefs) ?? text
+  }
+  if (format === 'date') {
+    return formatDateCell(text, options?.localePrefs)
+  }
+  const num = parseComparableNumber(text)
+  return num === undefined ? text : formatNumericCell(text, num, format, options)
+}
+
+function readMetricRowNumber(
+  row: Readonly<Record<string, unknown>>,
+  fieldKey: string | undefined,
+  formula: ColumnFormulaSpec | undefined,
+): number | undefined {
+  if (formula !== undefined) {
+    return computeFormula(row, formula)
+  }
+  return parseComparableNumber(formatDisplayValue(readPath(row, fieldKey ?? '')))
+}
+
+/** Computes a pure client-side KPI aggregate (`count`, `sum`, `avg`, `min`, `max`) over table rows or row formulas. */
+export function computeMetricValue(
+  rows: readonly Readonly<Record<string, unknown>>[],
+  aggregate: MetricAggregate,
+  fieldKey?: string,
+  formula?: ColumnFormulaSpec,
+): number {
+  if (aggregate === 'count') {
+    return rows.length
+  }
+  if (formula === undefined && (!fieldKey || fieldKey.trim() === '')) {
+    return 0
+  }
+  const nums: number[] = []
+  for (const row of rows) {
+    const parsed = readMetricRowNumber(row, fieldKey, formula)
+    if (parsed !== undefined) {
+      nums.push(parsed)
+    }
+  }
+  if (nums.length === 0) {
+    return 0
+  }
+  if (aggregate === 'sum') {
+    return nums.reduce((acc, val) => acc + val, 0)
+  }
+  if (aggregate === 'avg') {
+    return nums.reduce((acc, val) => acc + val, 0) / nums.length
+  }
+  return aggregate === 'min' ? Math.min(...nums) : Math.max(...nums)
+}
+
+export interface PaginatedSlice<T> {
+  readonly items: readonly T[]
+  readonly page: number
+  readonly totalPages: number
+  readonly startIndex: number
+  readonly endIndex: number
+}
+
+/** Slices a row array into a clamped 1-based page (`pageSize <= 0` returns all rows). */
+export function paginateRows<T>(
+  rows: readonly T[],
+  requestedPage: number,
+  pageSize: number,
+): PaginatedSlice<T> {
+  if (pageSize <= 0 || rows.length <= pageSize) {
+    return {
+      items: rows,
+      page: 1,
+      totalPages: 1,
+      startIndex: rows.length === 0 ? 0 : 1,
+      endIndex: rows.length,
+    }
+  }
+  const totalPages = Math.max(1, Math.ceil(rows.length / pageSize))
+  const page = Math.max(1, Math.min(totalPages, Math.floor(requestedPage) || 1))
+  const offset = (page - 1) * pageSize
+  const items = rows.slice(offset, offset + pageSize)
+  return {
+    items,
+    page,
+    totalPages,
+    startIndex: offset + 1,
+    endIndex: offset + items.length,
+  }
+}
+
+/** Safely extracts allowlisted URL query parameters (`?branchPlant=30`) into initial state overrides. */
+export function readAllowedUrlParams(
+  search: string | undefined,
+  allowedKeys: readonly string[] | undefined,
+): Record<string, string> {
+  if (!search || !allowedKeys || allowedKeys.length === 0) {
+    return {}
+  }
+  const allowed = new Set(allowedKeys.map((k) => k.trim()).filter((k) => k !== ''))
+  const params = new URLSearchParams(search)
+  const overrides: Record<string, string> = {}
+  for (const [key, value] of params.entries()) {
+    if (allowed.has(key) && !FORBIDDEN_URL_KEYS.has(key)) {
+      overrides[key] = value
+    }
+  }
+  return overrides
+}
+
+function escapeCsvCell(raw: string): string {
+  const safe = FORMULA_PREFIX.test(raw) ? `'${raw}` : raw
+  if (safe.includes(',') || safe.includes('"') || safe.includes('\n') || safe.includes('\r')) {
+    return `"${safe.replaceAll('"', '""')}"`
+  }
+  return safe
+}
+
+/** Formats visible table rows as Excel-friendly UTF-8 BOM CSV with formula-injection protection. */
+export function formatRowsAsCsv(
+  columns: readonly TableColumnSpec[],
+  rows: readonly Readonly<Record<string, unknown>>[],
+): string {
+  const header = columns.map((col) => escapeCsvCell(col.label)).join(',')
+  const lines = rows.map((row) =>
+    columns.map((col) => escapeCsvCell(formatDisplayValue(resolveColumnValue(row, col)))).join(','),
+  )
+  return `\uFEFF${[header, ...lines].join('\r\n')}\r\n`
+}
+
+/** Builds a clean download filename like `held-sales-orders-2026-12-10.csv`. */
+export function csvFilenameForTable(title: string, now = new Date()): string {
+  const slug = title
+    .toLowerCase()
+    .replaceAll(/[^a-z0-9]+/g, '-')
+    .replaceAll(/^-|-$/g, '')
+  const stamp = now.toISOString().slice(0, 10)
+  return `${slug || 'table-export'}-${stamp}.csv`
+}
+
+/** Formats a blank Excel-friendly UTF-8 BOM CSV template containing only the required column headers. */
+export function formatTemplateCsv(columns: readonly string[]): string {
+  const clean = columns.map((col) => col.trim()).filter((col) => col !== '')
+  return `\uFEFF${clean.map(escapeCsvCell).join(',')}\r\n`
+}
+
+export interface ExportFilePayload {
+  readonly filename: string
+  readonly mimeType: string
+  readonly data: string | Uint8Array
+}
+
+export type FileExportHandler = (payload: ExportFilePayload) => void | Promise<void>
+
+function toBlobPart(data: string | Uint8Array): BlobPart {
+  if (typeof data === 'string') {
+    return data
+  }
+  const copy = new Uint8Array(data.byteLength)
+  copy.set(data)
+  return copy.buffer
+}
+
+/** Delivers an export file via an injected host adapter (e.g. Android Share Sheet) or browser download. */
+export function deliverExportFile(
+  payload: ExportFilePayload,
+  onExport?: FileExportHandler,
+): void | Promise<void> {
+  if (onExport !== undefined) {
+    return onExport(payload)
+  }
+  if (typeof document === 'undefined' || typeof URL === 'undefined') {
+    return
+  }
+  const blob = new Blob([toBlobPart(payload.data)], { type: payload.mimeType })
+  const url = URL.createObjectURL(blob)
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = payload.filename
+  document.body.append(anchor)
+  anchor.click()
+  anchor.remove()
+  URL.revokeObjectURL(url)
+}
+
+/** Triggers a download (or invokes `onExport`) of a starter CSV template for a `fileUpload` block. */
+export function downloadTemplateCsv(
+  title: string,
+  columns: readonly string[],
+  onExport?: FileExportHandler,
+): void {
+  const slug = title
+    .toLowerCase()
+    .replaceAll(/[^a-z0-9]+/g, '-')
+    .replaceAll(/^-|-$/g, '')
+  void deliverExportFile(
+    {
+      filename: `${slug || 'upload'}-template.csv`,
+      mimeType: 'text/csv;charset=utf-8',
+      data: formatTemplateCsv(columns),
+    },
+    onExport,
+  )
+}
+
+function excelNumberFormat(column: TableColumnSpec): string {
+  if (column.format === 'currency') {
+    const code = (column.currencyCode ?? 'USD').toUpperCase()
+    return code === 'USD' ? '$#,##0.00' : `#,##0.00 "${code}"`
+  }
+  if (column.format === 'percent') {
+    return '0.0%'
+  }
+  return '#,##0.##'
+}
+
+function parseExportNumber(raw: unknown): number | undefined {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) ? raw : undefined
+  }
+  if (typeof raw !== 'string') {
+    return undefined
+  }
+  const clean = raw.replaceAll(/[$,\s]/g, '').trim()
+  if (clean === '') {
+    return undefined
+  }
+  const n = Number(clean)
+  return Number.isFinite(n) ? n : undefined
+}
+
+function buildXlsxCell(
+  column: TableColumnSpec,
+  row: Readonly<Record<string, unknown>>,
+): { readonly t: 's' | 'n'; readonly v: string | number; readonly z: string } {
+  const raw = resolveColumnValue(row, column)
+  const numericFmt =
+    column.format === 'currency' || column.format === 'number' || column.format === 'percent'
+  if (numericFmt) {
+    const parsed = parseExportNumber(raw)
+    if (parsed !== undefined) {
+      const scaled = applyDecimalShift(parsed, column.decimalShift)
+      const value = column.format === 'percent' ? scaled / 100 : scaled
+      return { t: 'n', v: value, z: excelNumberFormat(column) }
+    }
+  }
+  const formatted = formatCellValue(raw, column.format, {
+    decimalShift: column.decimalShift,
+    currencyCode: column.currencyCode,
+  })
+  return { t: 's', v: formatted, z: '@' }
+}
+
+/** Builds a native `.xlsx` workbook buffer via lazy SheetJS preserving JDE leading zeros as explicit text cells. */
+export async function buildTableXlsxBytes(
+  title: string,
+  columns: readonly TableColumnSpec[],
+  rows: readonly Readonly<Record<string, unknown>>[],
+): Promise<Uint8Array> {
+  const XLSX = await import('xlsx')
+  const aoa: { readonly t: 's' | 'n'; readonly v: string | number; readonly z: string }[][] = [
+    columns.map((col) => ({ t: 's', v: col.label, z: '@' })),
+    ...rows.map((row) => columns.map((col) => buildXlsxCell(col, row))),
+  ]
+  const sheet = XLSX.utils.aoa_to_sheet(aoa)
+  sheet['!cols'] = columns.map((col, colIdx) => {
+    let maxLen = col.label.length
+    for (const row of aoa.slice(1, 51)) {
+      const cellLen = String(row[colIdx]?.v ?? '').length
+      if (cellLen > maxLen) {
+        maxLen = cellLen
+      }
+    }
+    return { wch: Math.min(Math.max(maxLen + 3, 10), 40) }
+  })
+  const workbook = XLSX.utils.book_new()
+  const sheetName = (title.replaceAll(/[\\/?*[\]:]/g, ' ').trim() || 'Export').slice(0, 31)
+  XLSX.utils.book_append_sheet(workbook, sheet, sheetName)
+  const buffer = XLSX.write(workbook, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer
+  return new Uint8Array(buffer)
+}
+
+/** Triggers a native Excel `.xlsx` download (or invokes `onExport`) preserving leading zeros on JDE IDs. */
+export async function downloadTableXlsx(
+  title: string,
+  columns: readonly TableColumnSpec[],
+  rows: readonly Readonly<Record<string, unknown>>[],
+  onExport?: FileExportHandler,
+): Promise<void> {
+  const bytes = await buildTableXlsxBytes(title, columns, rows)
+  await deliverExportFile(
+    {
+      filename: csvFilenameForTable(title).replace(/\.csv$/, '.xlsx'),
+      mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      data: bytes,
+    },
+    onExport,
+  )
+}
+
+/** Parses multi-cell TSV/Excel clipboard text into a 2D matrix; returns `undefined` for plain single-cell text. */
+export function parseClipboardGrid(rawText: string): string[][] | undefined {
+  if (!rawText.includes('\t') && !rawText.includes('\n') && !rawText.includes('\r')) {
+    return undefined
+  }
+  const normalized = rawText.replaceAll('\r\n', '\n').replaceAll('\r', '\n')
+  const lines = normalized.split('\n')
+  while (lines.length > 0 && lines[lines.length - 1] === '') {
+    lines.pop()
+  }
+  if (lines.length === 0) {
+    return undefined
+  }
+  const matrix = lines.map((line) => line.split('\t').map((cell) => cell.trim()))
+  const isSingleCell = matrix.length === 1 && (matrix[0]?.length ?? 0) <= 1
+  return isSingleCell ? undefined : matrix
+}
+
+function compareQbeNumeric(op: '>=' | '<=' | '>' | '<', rawText: string, rhsText: string): boolean {
+  const lhs = parseComparableNumber(rawText)
+  const rhs = parseComparableNumber(rhsText)
+  if (lhs === undefined || rhs === undefined) {
+    return false
+  }
+  if (op === '>=') {
+    return lhs >= rhs
+  }
+  if (op === '<=') {
+    return lhs <= rhs
+  }
+  return op === '>' ? lhs > rhs : lhs < rhs
+}
+
+const QBE_NUM_PREFIXES: readonly ('>=' | '<=' | '>' | '<')[] = ['>=', '<=', '>', '<']
+
+/** Evaluates a JD Edwards QBE (Query By Example) column filter (`=`, `!=`, `<>`, `>`, `<`, `>=`, `<=`, `*wild*`). */
+export function matchesQbeFilter(rawValue: unknown, filterExpr: string): boolean {
+  const needle = filterExpr.trim()
+  if (needle === '') {
+    return true
+  }
+  const text = formatDisplayValue(rawValue).trim()
+  for (const op of QBE_NUM_PREFIXES) {
+    if (needle.startsWith(op)) {
+      return compareQbeNumeric(op, text, needle.slice(op.length).trim())
+    }
+  }
+  if (needle.startsWith('!=') || needle.startsWith('<>')) {
+    return text.toLowerCase() !== needle.slice(2).trim().toLowerCase()
+  }
+  if (needle.startsWith('=')) {
+    return text.toLowerCase() === needle.slice(1).trim().toLowerCase()
+  }
+  const cleaned = needle.replaceAll('*', '').trim().toLowerCase()
+  return cleaned === '' ? true : text.toLowerCase().includes(cleaned)
+}
+
+/** Filters rows against per-column JD Edwards QBE expressions (`AND` across all active column filters). */
+export function filterRowsByQbe(
+  rows: readonly Readonly<Record<string, unknown>>[],
+  columns: readonly TableColumnSpec[],
+  qbeFilters: Readonly<Record<string, string>>,
+): readonly Readonly<Record<string, unknown>>[] {
+  const active = columns
+    .map((col) => ({ col, expr: (qbeFilters[col.key] ?? '').trim() }))
+    .filter((entry) => entry.expr !== '')
+  if (active.length === 0) {
+    return rows
+  }
+  return rows.filter((row) =>
+    active.every(({ col, expr }) => matchesQbeFilter(resolveColumnValue(row, col), expr)),
+  )
+}
+
+export interface TableCellValidationError {
+  readonly rowIndex: number
+  readonly columnKey: string
+  readonly columnLabel: string
+  readonly message: string
+}
+
+function validateNumericBounds(column: TableColumnSpec, text: string): string | undefined {
+  const num = Number(text)
+  if (!Number.isFinite(num)) {
+    return `${column.label} must be a valid number.`
+  }
+  const minVal = column.min ?? (column.editType === 'number' ? 0 : undefined)
+  if (minVal !== undefined && num < minVal) {
+    return `${column.label} must be at least ${minVal}.`
+  }
+  if (column.max !== undefined && num > column.max) {
+    return `${column.label} must be at most ${column.max}.`
+  }
+  return undefined
+}
+
+/** Validates a single editable table cell against declarative `TableColumnSpec` constraints. */
+export function validateEditableCell(
+  column: TableColumnSpec,
+  rawValue: unknown,
+): string | undefined {
+  if (column.editable !== true) {
+    return undefined
+  }
+  const text = formatDisplayValue(rawValue).trim()
+  if (text === '') {
+    return column.required === true ? `${column.label} is required.` : undefined
+  }
+  if (column.editType === 'number') {
+    const numErr = validateNumericBounds(column, text)
+    if (numErr !== undefined) {
+      return numErr
+    }
+  }
+  if (column.maxLength !== undefined && text.length > column.maxLength) {
+    return `${column.label} must be ${column.maxLength} characters or fewer.`
+  }
+  if (column.pattern !== undefined && column.pattern.trim() !== '') {
+    try {
+      const regex = new RegExp(column.pattern)
+      if (!regex.test(text)) {
+        return `${column.label} does not match the required format.`
+      }
+    } catch {
+      return undefined
+    }
+  }
+  return undefined
+}
+
+/** Collects every editable-cell validation error across a table's current rows. */
+export function collectTableValidationErrors(
+  columns: readonly TableColumnSpec[],
+  rows: readonly Readonly<Record<string, unknown>>[],
+): TableCellValidationError[] {
+  const editableCols = columns.filter(
+    (col) => col.editable === true && col.formula === undefined && col.template === undefined,
+  )
+  if (editableCols.length === 0) {
+    return []
+  }
+  const errors: TableCellValidationError[] = []
+  for (let rowIndex = 0; rowIndex < rows.length; rowIndex += 1) {
+    const row = rows[rowIndex]
+    if (row === undefined) {
+      continue
+    }
+    for (const col of editableCols) {
+      const message = validateEditableCell(col, readPath(row, col.key))
+      if (message !== undefined) {
+        errors.push({ rowIndex, columnKey: col.key, columnLabel: col.label, message })
+      }
+    }
+  }
+  return errors
+}
+
+export interface TableRowGroup {
+  readonly key: string
+  readonly label: string
+  readonly rows: readonly Readonly<Record<string, unknown>>[]
+  /** Formatted per-column summary values (`sum`, `avg`, `count`) for this group. */
+  readonly subtotals: Readonly<Record<string, string>>
+}
+
+function formatGroupSubtotals(
+  columns: readonly TableColumnSpec[],
+  rows: readonly Readonly<Record<string, unknown>>[],
+): Readonly<Record<string, string>> {
+  const out: Record<string, string> = {}
+  for (const col of columns) {
+    if (col.summary === undefined) {
+      continue
+    }
+    const val = computeMetricValue(rows, col.summary, col.key, col.formula)
+    if (col.summary === 'count') {
+      out[col.key] = val.toLocaleString('en-US')
+    } else {
+      out[col.key] = formatCellValue(val, col.format ?? 'number', {
+        decimalShift: col.decimalShift,
+        currencyCode: col.currencyCode,
+      })
+    }
+  }
+  return out
+}
+
+function formatGroupBucketLabel(
+  row: Readonly<Record<string, unknown>>,
+  cleanKey: string,
+  groupCol: TableColumnSpec | undefined,
+): string {
+  const rawVal =
+    groupCol !== undefined ? resolveColumnValue(row, groupCol) : readPath(row, cleanKey)
+  return formatCellValue(rawVal, groupCol?.format, {
+    decimalShift: groupCol?.decimalShift,
+    currencyCode: groupCol?.currencyCode,
+  }).trim()
+}
+
+/** Groups table rows by a column key and computes per-group summary subtotals (`sum`, `avg`, `count`). */
+export function groupTableRows(
+  rows: readonly Readonly<Record<string, unknown>>[],
+  groupByKey: string | undefined,
+  columns: readonly TableColumnSpec[],
+): TableRowGroup[] {
+  const cleanKey = groupByKey?.trim() ?? ''
+  if (cleanKey === '' || rows.length === 0) {
+    return []
+  }
+  const groupCol = columns.find((col) => col.key === cleanKey)
+  const buckets = new Map<string, { label: string; rows: Readonly<Record<string, unknown>>[] }>()
+  for (const row of rows) {
+    const formatted = formatGroupBucketLabel(row, cleanKey, groupCol)
+    const key = formatted === '' ? '__blank__' : formatted
+    const label = formatted === '' ? '(Blank)' : formatted
+    const existing = buckets.get(key)
+    if (existing !== undefined) {
+      existing.rows.push(row)
+    } else {
+      buckets.set(key, { label, rows: [row] })
+    }
+  }
+  return [...buckets.entries()].map(([key, bucket]) => ({
+    key,
+    label: bucket.label,
+    rows: bucket.rows,
+    subtotals: formatGroupSubtotals(columns, bucket.rows),
+  }))
+}
+
+/** Triggers a CSV download (or invokes `onExport`) that opens cleanly in Excel. */
+export function downloadTableCsv(
+  title: string,
+  columns: readonly TableColumnSpec[],
+  rows: readonly Readonly<Record<string, unknown>>[],
+  onExport?: FileExportHandler,
+): void {
+  void deliverExportFile(
+    {
+      filename: csvFilenameForTable(title),
+      mimeType: 'text/csv;charset=utf-8',
+      data: formatRowsAsCsv(columns, rows),
+    },
+    onExport,
+  )
+}

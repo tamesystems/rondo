@@ -1,0 +1,103 @@
+# Testing Rondo
+
+The tests exist to give trustworthy evidence that Rondo reports true outcomes and never causes a
+double entry. Count and coverage aren't goals. A test earns its place by failing when a behavior that
+matters breaks, so a test that can't fail that way should be deleted, not kept.
+
+## What each level establishes
+
+| Level | Run with | Establishes | Doesn't establish |
+| --- | --- | --- | --- |
+| Pure modules (`*.test.ts`) | `pnpm test` | Classification, planning, parsing, limits, summaries, the ledger format. | Anything about a real host. |
+| Whole app (`apps/*/app/**/*.test.tsx`) | `pnpm test` | The workflow as a user meets it, in happy-dom against a controllable EnterpriseOne double: what's sent, in what order, what's shown, what's downloaded, what survives a lost page. | Real browser behavior: module loading, real locks, real compression streams. |
+| Package (`scripts/*.test.ts`) | `pnpm test` | The zip meets Oracle's documented upload rules. | That a real server accepts it. |
+| Versions and releases (`scripts/build-version.test.ts`, `scripts/release.test.ts`) | `pnpm test` | The version git gives a build, and that a release package is never replaced. Against real temporary git repositories, with only the checks, build, and package faked: what a release refuses, which commit it tags, that a failure before the zip is saved takes the tag back, and that `finish` recovers and copies without ever replacing a file. | Windows, a real network share, or OneDrive: no release has run on them. |
+| Real Chrome (`scripts/browser-smoke.ts`, `smoke-stacks.ts`, `smoke-player.ts`) | `pnpm run smoke` / `smoke:stacks` / `smoke:player` / `smoke:all` | Built pages load from deep paths behind stand-in E1 shells, deflated `.xlsx` workbooks import (including lazy SheetJS), Web Locks hold across frames, run records survive iframe removal, exports and browser-baked Classic Page `.zip` archives reach disk and pass Oracle's rules, `?stack=` deep-links work, and with no host nothing can run. | EnterpriseOne itself: the shell is a stand-in. |
+| Autonomous LTL browser explorer (`scripts/browser-ltl.ts`) | `pnpm run fuzz:browser` (`SEED=<n> STEPS=<k>`) | Bombadil-style seeded autonomous exploration of `apps/studio` in real Chrome at 1000×800 checking LTL properties (`always_no_page_or_console_errors`, `always_within_1000px_classic_page_budget`, `always_design_mode_write_firewall`, `always_preflight_blocks_export_on_errors`, `always_cancel_or_escape_closes_modal`, `eventually_calling_banner_settles`). | Live AIS replies or non-Chrome engines. |
+| Model-based & formal protocols (`*.model.test.ts`, `docs/models/*.json`) | `pnpm run check:statecharts` & `pnpm test` | Exhaustive edge & randomized `@xstate/test` verification of `StackSession` lifecycles, plus formal multi-frame Web Lock / ledger protocol invariants (`stacks-bulk-protocol.json`). | Host behavior outside the modeled assumptions. |
+| Deterministic simulation (`packages/rondo-stacks/src/simulation.test.ts`) | `pnpm run sim` (or `SEED=<n> RUNS=<k> pnpm run sim`) | Multi-frame seeded DST with virtual clock, shared Web Locks, quota-faulting `sessionStorage`, out-of-order AIS latencies/drops, and abrupt iframe unmounts; verifies concurrency, unconfirmed-row, foreign-ledger, stale-reply, and quiescence invariants deterministically. | Real browser rendering or live JDE AIS replies. |
+| Mutation (`scripts/mutation-check.ts`) | `pnpm run mutation` | The suite catches 175 listed plausible breaks across Rondo Stacks, host/packager, and releases (recognizing Vitest, `@xstate/test`, and `fast-check` assertion failures). | Breaks nobody listed. |
+
+`scripts/architecture.test.ts` checks the documented module boundaries during `verify`. Browser-entry
+tests cover successful mounting, render/task failures, and a missing container. The real-Chrome smoke
+check also builds with sentinel dev settings and rejects production assets containing those values.
+Both `pnpm run package` and `pnpm release` run the smoke check before saving a zip.
+
+Test at the lowest level that represents the risk. The classifier's rules live in one decision table
+in `execution/execution.test.ts`; app tests prove a verdict reaches the user, not each verdict again.
+
+## Rules for a test
+
+- Assert what a user or EnterpriseOne would observe: requests sent, rows shown, files downloaded,
+  the stored record. Don't assert private state or how a thing is built.
+- Write expected values out. An orchestration name or payload that's imported from the code under
+  test can't catch that code being wrong, so contracts with EnterpriseOne are literals in tests.
+- A negative check needs a positive control, or it passes on a page that never rendered.
+- Wait on what changes (`settle`, `ready`, `vi.waitFor`), never a delay. `settle` sees the page and
+  the requests, not other work: to prove something didn't happen after hidden work, wait for that
+  work first, as the email test does with its workbook.
+- Time limits catch hangs and nothing else. No test asserts on elapsed time.
+- A double behaves like the thing it stands for. Replies arrive in a later task, as real ones do,
+  and `createLockManager` refuses the calls Rondo must not make.
+
+`remix doctor` assumes a router-based project and warns about the intentionally absent `app/routes.ts`.
+Rondo uses the documented standalone component root; do not recreate a router to silence that warning.
+
+## Mutation check
+
+`scripts/mutants.ts` lists deliberate one-line breaks to the code where being wrong is expensive:
+classification, stopping a run, the ledger, session gating, import refusals, limits, transport, build
+versions, and releases.
+`pnpm run mutation` starts with a passing whole-suite baseline, then applies each break in a
+throwaway copy. It first runs tests in the source file's directory. A named local assertion failure
+is sufficient evidence; a survivor, crash, or inconclusive local run falls back to the whole suite.
+The full sweep takes minutes, so it isn't part of `verify`. `.github/workflows/mutation.yml` configures
+a weekly and manual sweep when this repository is hosted on GitHub with Actions enabled; a local clone alone
+does not run scheduled jobs.
+
+`pnpm run mutation --changed [ref]` selects mutants in changed source files since the given commit,
+or the nearest reachable release tag by default. It includes uncommitted and untracked files. Test,
+test-helper, tooling, dependency, or Vite configuration changes select the full list, because they can
+weaken assertions across the app. Before the first tag it also runs the full list. Documentation-only
+changes select none. This is a delivery gate in `pnpm release`, before tagging; it supplements the full
+sweep rather than proving unchanged code or dependencies are safe. A name filter still works, for
+example `pnpm run mutation 'plan:'`.
+
+A kill needs a named test that failed on an assertion, and the run prints which one. A timeout, a crash,
+or a file that wouldn't load is inconclusive, because a non-zero exit alone proves nothing. It has happened:
+`mutants.test.ts` once failed on every applied mutant and reported a false clean sweep, which is why
+it's left out of the copy, and why a surprisingly perfect result deserves suspicion.
+
+It exits non-zero on a mutant that survives, is inconclusive, or no longer applies. A survivor is a
+missing test unless the change has no observable effect, and then it gets an `equivalent` field
+saying why. A break that only a production `assert` stops gets a `crashes` field naming that assert's message, and
+any other crash still needs attention.
+A refactor that moves mutated code fails `scripts/mutants.test.ts`, so the list can't go
+stale unnoticed. The list is written by whoever writes the tests, so it measures listed risks, and
+it stops at the first failure, so a named kill may not be the test that targets that risk.
+
+Add a mutant when a bug gets past the tests, or when adding a rule whose failure would be costly.
+
+## What's still unproven
+
+Passing tests say nothing about these. Each needs the real system or an owner's decision.
+
+- **Real AIS responses.** Every response in the tests is hand-written from Oracle's documentation and
+  the legacy code, so `classifyOutcome` is tested against what we believe replies look like. A
+  captured success, failure, warning, and session-expiry reply for each orchestration would replace
+  belief with evidence, and is the most valuable thing still missing.
+- **`AISProxy` failure behavior.** What the real proxy does on an expired session or server error is
+  unknown. Oracle doesn't publish its source. See `JDE_CLASSIC_PAGES.md`.
+- **The deployed page.** Served URL, MIME types, CSP, frame depth, and whether EnterpriseOne's frame
+  allows downloads come from documentation. The smoke test's shell imitates them; only a run in
+  EnterpriseOne settles them.
+- **Excel files from real users.** Workbooks in tests come from SheetJS, patched where a case needs
+  it. Real Excel exports may differ in ways nobody listed.
+- **False failures.** `failure` can be re-uploaded, so calling a success failed could double-enter
+  it. Grouped text matching (`FAILED:` at any depth) and `status >= 400` could misread a reply that
+  mentions them in passing. Real replies would show whether they do.
+- **Whether an empty reply means success.** It's a policy with a test, not a verified fact; capture real AIS replies for each orchestration to confirm.
+- **Browsers other than Chrome.** The smoke test runs in Chrome, or in Edge on a Windows machine without Chrome, never in both.
+- **Windows.** CI runs the checks, smoke, and mutation jobs on Windows, but no Windows run has happened yet. Whether every Chrome helper process ends with the browser, and whether a timed-out mutation run leaves test workers behind there, are unproven.
+- **The release's backup copy.** Copies are tested to a local folder. Whether a real network share honors the no-replace copy, and when OneDrive has really uploaded a copy, are unproven; the command only says a copy is backed up once it shows as synced.
+- **Real storage quota.** Quota failures are stubbed, and how many rows fit is an estimate.

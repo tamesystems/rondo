@@ -1,0 +1,1332 @@
+import { css, on, ref, type Handle, type RemixNode } from 'remix/component'
+
+import {
+  Button,
+  color,
+  d,
+  font,
+  Icon,
+  requestRender,
+  SegmentedControl,
+  startDeclarativeDrag,
+  StatusBadge,
+  type IconName,
+  type Tone,
+} from '@tamesystems/rondo-ui'
+
+import { buildStepDragCandidates, type StepBranchTarget } from './draft-workspace.ts'
+import { traceVariableLineage, type VariableConsumerRef } from './explorer.ts'
+import type { FlowStepTiming } from './golden-trace.ts'
+import type {
+  OrchestrationDocument,
+  OrchestrationStepNode,
+  OrchestrationStepType,
+} from './graph-ir.ts'
+import type { OrchestrationGraphAnalysis } from './stately-graph.ts'
+
+export type { FlowStepTiming }
+
+export interface FlowCanvasProps {
+  readonly doc: OrchestrationDocument
+  readonly analysis: OrchestrationGraphAnalysis
+  readonly selectedStepId?: string | undefined
+  readonly activeTraceStepIds?: ReadonlySet<string> | undefined
+  readonly stepTimings?: ReadonlyMap<string, FlowStepTiming> | undefined
+  readonly highlightedVariable?: string | undefined
+  readonly breakpoints?: ReadonlySet<string> | undefined
+  readonly pausedStepId?: string | undefined
+  readonly showEditControls?: boolean | undefined
+  readonly showDebugControls?: boolean | undefined
+  readonly onSelectStep: (stepId: string) => void
+  readonly onSelectVariable?: ((variableName: string | undefined) => void) | undefined
+  readonly onClearDryRunTrace?: (() => void) | undefined
+  readonly onOpenStepUdo?: ((step: OrchestrationStepNode) => void) | undefined
+  readonly onToggleBreakpoint?: ((stepId: string) => void) | undefined
+  readonly onMoveStep?: ((stepId: string, direction: 'up' | 'down') => void) | undefined
+  readonly onDeleteStep?: ((stepId: string) => void) | undefined
+  readonly onInsertStepAt?:
+    | ((target: StepBranchTarget, index: number, stepType: OrchestrationStepType) => void)
+    | undefined
+  readonly onCommitReorderedDoc?: ((nextDoc: OrchestrationDocument) => void) | undefined
+  readonly onAddBranchStep?:
+    | ((ruleStepId: string, branch: 'true' | 'false', stepType: OrchestrationStepType) => void)
+    | undefined
+}
+
+function stepBadge(step: OrchestrationStepNode): { readonly tone: Tone; readonly icon: IconName } {
+  if (step.type === 'Rule') {
+    return { tone: 'warning', icon: 'alert' }
+  }
+  if (step.type === 'FormRequest' || step.type === 'Connector' || step.type === 'Custom') {
+    return { tone: 'info', icon: 'code' }
+  }
+  if (step.type === 'Notification' || step.type === 'Message') {
+    return { tone: 'success', icon: 'mail' }
+  }
+  return { tone: 'neutral', icon: 'list' }
+}
+
+interface CanvasInteractionState {
+  openInsertKey?: string | undefined
+  previewDoc?: OrchestrationDocument | undefined
+  activeDragKey?: string | undefined
+  stageHostEl?: HTMLElement | undefined
+  zoom: 85 | 100 | 115
+}
+
+const QUICK_INSERT_TYPES: readonly {
+  readonly type: OrchestrationStepType
+  readonly label: string
+}[] = [
+  { type: 'DataRequest', label: 'Data' },
+  { type: 'FormRequest', label: 'Form' },
+  { type: 'Rule', label: 'Rule' },
+  { type: 'LogicExtension', label: 'Logic Ext' },
+  { type: 'Custom', label: 'Groovy' },
+  { type: 'Connector', label: 'Connector' },
+  { type: 'Notification', label: 'Notify' },
+]
+
+function slotKeyFor(target: StepBranchTarget, index: number): string {
+  return target.kind === 'root' ? `root:${index}` : `${target.ruleStepId}:${target.branch}:${index}`
+}
+
+interface StepRenderContext {
+  readonly selectedStepId?: string | undefined
+  readonly activeTraceStepIds?: ReadonlySet<string> | undefined
+  readonly stepTimings?: ReadonlyMap<string, FlowStepTiming> | undefined
+  readonly highlightedVariable?: string | undefined
+  readonly highlightedConsumersByStep: ReadonlyMap<string, readonly VariableConsumerRef[]>
+  readonly breakpoints?: ReadonlySet<string> | undefined
+  readonly pausedStepId?: string | undefined
+  readonly showEditControls: boolean
+  readonly showDebugControls: boolean
+  readonly ui: CanvasInteractionState
+  readonly onRender: () => void
+  readonly onSelectStep: (stepId: string) => void
+  readonly onOpenStepUdo?: ((step: OrchestrationStepNode) => void) | undefined
+  readonly onToggleBreakpoint?: ((stepId: string) => void) | undefined
+  readonly onMoveStep?: ((stepId: string, direction: 'up' | 'down') => void) | undefined
+  readonly onDeleteStep?: ((stepId: string) => void) | undefined
+  readonly onInsertStepAt?: FlowCanvasProps['onInsertStepAt']
+  readonly onBeginStepDrag?:
+    | ((stepId: string, event: PointerEvent, sourceEl: HTMLElement) => void)
+    | undefined
+  readonly onAddBranchStep?: FlowCanvasProps['onAddBranchStep']
+}
+
+function renderFlowEdge(
+  traced: boolean,
+  target: StepBranchTarget,
+  index: number,
+  ctx: StepRenderContext,
+): RemixNode {
+  const stroke = traced ? color.success : color.borderStrong
+  const key = slotKeyFor(target, index)
+  const isPickerOpen = ctx.ui.openInsertKey === key
+  return (
+    <div mix={edgeInteractiveWrap}>
+      <div mix={edgeWrap}>
+        <svg width="16" height="22" viewBox="0 0 16 22" fill="none" aria-hidden="true">
+          <line x1="8" y1="0" x2="8" y2="15" stroke={stroke} strokeWidth="1.5" />
+          <path
+            d="M4.5 13.5L8 18.5L11.5 13.5"
+            stroke={stroke}
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+        {ctx.onInsertStepAt ? (
+          <button
+            type="button"
+            aria-label={`Insert step at ${key}`}
+            aria-expanded={isPickerOpen}
+            title="Insert step here"
+            mix={[
+              isPickerOpen ? edgePlusActive : edgePlusBtn,
+              on('click', (ev) => {
+                ev.stopPropagation()
+                ctx.ui.openInsertKey = isPickerOpen ? undefined : key
+                ctx.onRender()
+              }),
+            ]}
+          >
+            +
+          </button>
+        ) : null}
+      </div>
+      {isPickerOpen && ctx.onInsertStepAt ? (
+        <div mix={inlineInsertBar} role="group" aria-label="Choose step type to insert">
+          {QUICK_INSERT_TYPES.map((item) => (
+            <button
+              key={item.type}
+              type="button"
+              mix={[
+                inlineInsertOption,
+                on('click', (ev) => {
+                  ev.stopPropagation()
+                  ctx.ui.openInsertKey = undefined
+                  ctx.onInsertStepAt?.(target, index, item.type)
+                  ctx.onRender()
+                }),
+              ]}
+            >
+              + {item.label}
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+function renderRuleForkSvg(): RemixNode {
+  return (
+    <div mix={forkWrap} aria-hidden="true">
+      <svg width="100%" height="22" viewBox="0 0 400 22" preserveAspectRatio="none" fill="none">
+        <line
+          x1="200"
+          y1="0"
+          x2="200"
+          y2="10"
+          stroke={color.borderStrong}
+          strokeWidth="1.5"
+          vectorEffect="non-scaling-stroke"
+        />
+        <line
+          x1="100"
+          y1="10"
+          x2="300"
+          y2="10"
+          stroke={color.borderStrong}
+          strokeWidth="1.5"
+          vectorEffect="non-scaling-stroke"
+        />
+        <line
+          x1="100"
+          y1="10"
+          x2="100"
+          y2="22"
+          stroke={color.success}
+          strokeWidth="1.5"
+          vectorEffect="non-scaling-stroke"
+        />
+        <line
+          x1="300"
+          y1="10"
+          x2="300"
+          y2="22"
+          stroke={color.warning}
+          strokeWidth="1.5"
+          vectorEffect="non-scaling-stroke"
+        />
+      </svg>
+    </div>
+  )
+}
+
+function renderStepEditButtons(
+  step: OrchestrationStepNode,
+  index: number,
+  total: number,
+  ctx: StepRenderContext,
+): RemixNode {
+  if (!ctx.showEditControls) {
+    return null
+  }
+  return (
+    <>
+      {ctx.onMoveStep ? (
+        <>
+          <button
+            type="button"
+            disabled={index === 0}
+            aria-label={`Move ${step.name} up`}
+            mix={[
+              cardMiniBtn,
+              on('click', (ev) => {
+                ev.stopPropagation()
+                ctx.onMoveStep?.(step.id, 'up')
+              }),
+            ]}
+          >
+            ↑
+          </button>
+          <button
+            type="button"
+            disabled={index >= total - 1}
+            aria-label={`Move ${step.name} down`}
+            mix={[
+              cardMiniBtn,
+              on('click', (ev) => {
+                ev.stopPropagation()
+                ctx.onMoveStep?.(step.id, 'down')
+              }),
+            ]}
+          >
+            ↓
+          </button>
+        </>
+      ) : null}
+      {ctx.onDeleteStep ? (
+        <button
+          type="button"
+          aria-label={`Delete ${step.name}`}
+          mix={[
+            cardMiniDangerBtn,
+            on('click', (ev) => {
+              ev.stopPropagation()
+              ctx.onDeleteStep?.(step.id)
+            }),
+          ]}
+        >
+          Delete
+        </button>
+      ) : null}
+    </>
+  )
+}
+
+function renderStepDebugButton(stepId: string, ctx: StepRenderContext): RemixNode {
+  const hasBp = ctx.breakpoints?.has(stepId) === true
+  if ((!ctx.showDebugControls && !hasBp) || !ctx.onToggleBreakpoint) {
+    return null
+  }
+  return (
+    <button
+      type="button"
+      aria-pressed={hasBp}
+      mix={[
+        hasBp ? cardBpActive : cardMiniBtn,
+        on('click', (ev) => {
+          ev.stopPropagation()
+          ctx.onToggleBreakpoint?.(stepId)
+        }),
+      ]}
+    >
+      {hasBp ? '● BP' : '○ BP'}
+    </button>
+  )
+}
+
+function renderStepInlineControls(
+  step: OrchestrationStepNode,
+  index: number,
+  total: number,
+  ctx: StepRenderContext,
+): RemixNode {
+  const debugNode = renderStepDebugButton(step.id, ctx)
+  const showOpen = ctx.onOpenStepUdo !== undefined && Boolean(step.udoName) && !ctx.showEditControls
+  if (debugNode === null && !ctx.showEditControls && !showOpen) {
+    return null
+  }
+  return (
+    <div mix={cardInlineActions}>
+      {debugNode}
+      {renderStepEditButtons(step, index, total, ctx)}
+      {showOpen ? (
+        <button
+          type="button"
+          mix={[
+            cardInspectBtn,
+            on('click', (ev) => {
+              ev.stopPropagation()
+              ctx.onOpenStepUdo?.(step)
+            }),
+          ]}
+        >
+          Inspect UDO →
+        </button>
+      ) : null}
+    </div>
+  )
+}
+
+function renderRuleMergeSvg(): RemixNode {
+  return (
+    <div mix={forkWrap} aria-hidden="true">
+      <svg width="100%" height="20" viewBox="0 0 400 20" preserveAspectRatio="none" fill="none">
+        <line
+          x1="100"
+          y1="0"
+          x2="100"
+          y2="10"
+          stroke={color.success}
+          strokeWidth="1.5"
+          vectorEffect="non-scaling-stroke"
+        />
+        <line
+          x1="300"
+          y1="0"
+          x2="300"
+          y2="10"
+          stroke={color.warning}
+          strokeWidth="1.5"
+          vectorEffect="non-scaling-stroke"
+        />
+        <line
+          x1="100"
+          y1="10"
+          x2="300"
+          y2="10"
+          stroke={color.borderStrong}
+          strokeWidth="1.5"
+          vectorEffect="non-scaling-stroke"
+        />
+        <line
+          x1="200"
+          y1="10"
+          x2="200"
+          y2="20"
+          stroke={color.borderStrong}
+          strokeWidth="1.5"
+          vectorEffect="non-scaling-stroke"
+        />
+      </svg>
+    </div>
+  )
+}
+
+function renderRuleBranches(step: OrchestrationStepNode, ctx: StepRenderContext): RemixNode {
+  if (step.type !== 'Rule') {
+    return null
+  }
+  return (
+    <div mix={branchSection}>
+      {renderRuleForkSvg()}
+      <div mix={branchGrid}>
+        <div mix={[branchLane, branchTrue]}>
+          <div mix={branchHeaderRow}>
+            <div mix={branchLabelTrue}>TRUE ({step.trueActions.length})</div>
+            {ctx.showEditControls && ctx.onAddBranchStep ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                onPress={() => ctx.onAddBranchStep?.(step.id, 'true', 'FormRequest')}
+              >
+                + Step
+              </Button>
+            ) : null}
+          </div>
+          {step.trueActions.length === 0 ? (
+            <div mix={emptyBranch}>Pass through</div>
+          ) : (
+            renderStepSequence(
+              step.trueActions,
+              { kind: 'ruleBranch', ruleStepId: step.id, branch: 'true' },
+              ctx,
+            )
+          )}
+        </div>
+        <div mix={[branchLane, branchFalse]}>
+          <div mix={branchHeaderRow}>
+            <div mix={branchLabelFalse}>FALSE ({step.falseActions.length})</div>
+            {ctx.showEditControls && ctx.onAddBranchStep ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                onPress={() => ctx.onAddBranchStep?.(step.id, 'false', 'Notification')}
+              >
+                + Step
+              </Button>
+            ) : null}
+          </div>
+          {step.falseActions.length === 0 ? (
+            <div mix={emptyBranch}>Pass through</div>
+          ) : (
+            renderStepSequence(
+              step.falseActions,
+              { kind: 'ruleBranch', ruleStepId: step.id, branch: 'false' },
+              ctx,
+            )
+          )}
+        </div>
+      </div>
+      {renderRuleMergeSvg()}
+    </div>
+  )
+}
+
+function timingToneFor(timing: FlowStepTiming): Tone {
+  if (timing.status === 'error') {
+    return 'danger'
+  }
+  return timing.bottleneck ? 'warning' : 'success'
+}
+
+function renderTimingBadge(timing: FlowStepTiming | undefined): RemixNode {
+  if (!timing) {
+    return null
+  }
+  const label = timing.bottleneck ? `${timing.durationMs}ms · Slow` : `${timing.durationMs}ms`
+  return (
+    <StatusBadge
+      tone={timingToneFor(timing)}
+      icon={timing.status === 'error' ? 'xCircle' : 'clock'}
+      label={label}
+    />
+  )
+}
+
+function renderStepBadges(
+  step: OrchestrationStepNode,
+  isPaused: boolean,
+  isTraced: boolean,
+  timing: FlowStepTiming | undefined,
+  lineageRefs: readonly VariableConsumerRef[],
+): RemixNode {
+  const badge = stepBadge(step)
+  return (
+    <div mix={stepBadgeGroup}>
+      <StatusBadge tone={badge.tone} icon={badge.icon} label={step.type} />
+      {isPaused ? <StatusBadge tone="danger" icon="play" label="Paused Here" /> : null}
+      {step.iterateOver ? (
+        <StatusBadge tone="info" icon="rotate" label={`Iterate: ${step.iterateOver}`} />
+      ) : null}
+      {(step.retryCount ?? 0) > 0 ? (
+        <StatusBadge tone="warning" icon="rotate" label={`Retry ×${step.retryCount}`} />
+      ) : null}
+      {step.errorHandler ? (
+        <StatusBadge tone="danger" icon="alert" label={`On Error → ${step.errorHandler}`} />
+      ) : null}
+      {step.continueOnError ? (
+        <StatusBadge tone="warning" icon="alert" label="Continue on Error" />
+      ) : null}
+      {renderTimingBadge(timing)}
+      {isTraced && !timing ? <StatusBadge tone="success" icon="check" label="Traced" /> : null}
+      {lineageRefs.length > 0 ? (
+        <StatusBadge
+          tone="info"
+          icon="arrowRight"
+          label={`Reads ${lineageRefs.map((r) => r.targetInput).join(', ')}`}
+        />
+      ) : null}
+    </div>
+  )
+}
+
+function stepCardMixStyles(flags: {
+  readonly isSelected: boolean
+  readonly isTraced: boolean
+  readonly isPaused: boolean
+  readonly isLineageHit: boolean
+  readonly isDimmedByLineage: boolean
+  readonly isDragging: boolean
+}) {
+  return [
+    stepCard,
+    ...(flags.isSelected ? [stepCardSelected] : []),
+    ...(flags.isTraced ? [stepCardTraced] : []),
+    ...(flags.isPaused ? [stepCardPaused] : []),
+    ...(flags.isLineageHit ? [stepCardLineageHit] : []),
+    ...(flags.isDimmedByLineage ? [stepCardDimmed] : []),
+    ...(flags.isDragging ? [stepCardDragging] : []),
+  ]
+}
+
+function isInteractiveChild(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) {
+    return false
+  }
+  return target.closest('button, input, select, textarea, a') !== null
+}
+
+function renderStepCard(
+  step: OrchestrationStepNode,
+  index: number,
+  total: number,
+  ctx: StepRenderContext,
+): RemixNode {
+  const isSelected = ctx.selectedStepId === step.id
+  const isTraced = ctx.activeTraceStepIds?.has(step.id) === true
+  const isPaused = ctx.pausedStepId === step.id
+  const isDragging = ctx.ui.activeDragKey === step.id
+  const timing = ctx.stepTimings?.get(step.id)
+  const lineageRefs = ctx.highlightedConsumersByStep.get(step.id) ?? []
+  const isLineageHit = lineageRefs.length > 0
+  const isDimmedByLineage = ctx.highlightedVariable !== undefined && !isLineageHit
+  return (
+    <div key={step.id} mix={stepWrapper}>
+      <div
+        role="button"
+        tabIndex={0}
+        data-step-id={step.id}
+        data-drag-id={step.id}
+        data-dragging={isDragging ? 'true' : undefined}
+        aria-pressed={isSelected}
+        mix={[
+          ...stepCardMixStyles({
+            isSelected,
+            isTraced,
+            isPaused,
+            isLineageHit,
+            isDimmedByLineage,
+            isDragging,
+          }),
+          on('pointerdown', (ev) => {
+            if (!ctx.onBeginStepDrag || isInteractiveChild(ev.target)) {
+              return
+            }
+            ctx.onBeginStepDrag(step.id, ev, ev.currentTarget)
+          }),
+          on('click', () => ctx.onSelectStep(step.id)),
+          on('keydown', (ev) => {
+            if (ev.key === 'Enter' || ev.key === ' ') {
+              ev.preventDefault()
+              ctx.onSelectStep(step.id)
+            }
+          }),
+        ]}
+      >
+        <div mix={stepTopBar}>
+          {renderStepBadges(step, isPaused, isTraced, timing, lineageRefs)}
+          {renderStepInlineControls(step, index, total, ctx)}
+        </div>
+        <div mix={stepTitle}>{step.name}</div>
+        {step.description ? <div mix={stepDesc}>{step.description}</div> : null}
+        <div mix={stepMetaRow}>
+          {step.udoName ? <code mix={codeChip}>{step.udoName}</code> : <span />}
+          <span mix={metaMuted}>
+            {step.transformations.length} mapping{step.transformations.length === 1 ? '' : 's'}
+          </span>
+        </div>
+      </div>
+      {renderRuleBranches(step, ctx)}
+    </div>
+  )
+}
+
+function renderStepSequence(
+  steps: readonly OrchestrationStepNode[],
+  target: StepBranchTarget,
+  ctx: StepRenderContext,
+): RemixNode {
+  return (
+    <div mix={sequenceCol}>
+      {steps.map((step, idx) => (
+        <div key={step.id} mix={sequenceItem}>
+          {idx > 0
+            ? renderFlowEdge(ctx.activeTraceStepIds?.has(step.id) === true, target, idx, ctx)
+            : null}
+          {renderStepCard(step, idx, steps.length, ctx)}
+        </div>
+      ))}
+    </div>
+  )
+}
+
+function buildLineageLookup(
+  doc: OrchestrationDocument,
+  highlightedVariable: string | undefined,
+): ReadonlyMap<string, readonly VariableConsumerRef[]> {
+  if (!highlightedVariable) {
+    return new Map()
+  }
+  const lineage = traceVariableLineage(doc)
+  const entry = lineage.find((item) => item.variableName === highlightedVariable)
+  if (!entry) {
+    return new Map()
+  }
+  const byStep = new Map<string, VariableConsumerRef[]>()
+  for (const ref of entry.consumers) {
+    const list = byStep.get(ref.stepId) ?? []
+    list.push(ref)
+    byStep.set(ref.stepId, list)
+  }
+  return byStep
+}
+
+function renderVariableLineageRibbon(
+  doc: OrchestrationDocument,
+  highlightedVariable: string | undefined,
+  onSelectVariable?: (variableName: string | undefined) => void,
+): RemixNode {
+  if (doc.inputs.length === 0) {
+    return null
+  }
+  const lineage = traceVariableLineage(doc)
+  const countByVar = new Map(lineage.map((l) => [l.variableName, l.consumers.length]))
+  return (
+    <div mix={lineageRibbon} aria-label="Trace orchestration inputs across steps">
+      <span mix={lineageLabel}>Trace input:</span>
+      {doc.inputs.map((inp) => {
+        const active = highlightedVariable === inp.name
+        const count = countByVar.get(inp.name) ?? 0
+        return (
+          <button
+            key={inp.name}
+            type="button"
+            aria-pressed={active}
+            mix={[
+              varChipBtn,
+              ...(active ? [varChipActive] : []),
+              on('click', () => onSelectVariable?.(active ? undefined : inp.name)),
+            ]}
+          >
+            <span>
+              {inp.name}
+              {inp.required ? '*' : ''}
+            </span>
+            <span mix={varChipCount}>{count}</span>
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
+function renderAnalysisStrip(
+  analysis: OrchestrationGraphAnalysis,
+  highlightedVariable: string | undefined,
+  hasDryRunTrace: boolean,
+  zoom: 85 | 100 | 115,
+  onChangeZoom: (next: 85 | 100 | 115) => void,
+  onSelectVariable?: (variableName: string | undefined) => void,
+  onClearDryRunTrace?: () => void,
+): RemixNode {
+  return (
+    <div mix={analysisStrip}>
+      <div mix={analysisLeft}>
+        <StatusBadge
+          tone={analysis.isAcyclic ? 'success' : 'danger'}
+          icon={analysis.isAcyclic ? 'checkCircle' : 'xCircle'}
+          label={analysis.isAcyclic ? 'Acyclic Graph' : `${analysis.cycleCount} Cycle(s)`}
+        />
+        <span mix={statChip}>
+          Nodes: <strong>{analysis.graph.nodes.length}</strong> · Edges:{' '}
+          <strong>{analysis.graph.edges.length}</strong>
+        </span>
+        <span mix={statChip}>
+          XState Paths: <strong>{analysis.executionScenarios.length}</strong>
+        </span>
+        {analysis.unreachableStepIds.length > 0 ? (
+          <StatusBadge
+            tone="warning"
+            icon="alert"
+            label={`${analysis.unreachableStepIds.length} Unreachable Step(s)`}
+          />
+        ) : null}
+      </div>
+      <div mix={analysisRight}>
+        {hasDryRunTrace && onClearDryRunTrace ? (
+          <button type="button" mix={[varChipClear, on('click', onClearDryRunTrace)]}>
+            Dry-Run Traced · Clear ×
+          </button>
+        ) : null}
+        {highlightedVariable ? (
+          <button
+            type="button"
+            mix={[varChipClear, on('click', () => onSelectVariable?.(undefined))]}
+          >
+            Tracing {highlightedVariable} · Clear ×
+          </button>
+        ) : null}
+        <SegmentedControl<'85' | '100' | '115'>
+          ariaLabel="Flow canvas zoom"
+          size="xs"
+          value={String(zoom) as '85' | '100' | '115'}
+          options={[
+            { value: '85', label: '85%' },
+            { value: '100', label: '100%' },
+            { value: '115', label: '115%' },
+          ]}
+          onChange={(next) => onChangeZoom(Number(next) as 85 | 100 | 115)}
+        />
+      </div>
+    </div>
+  )
+}
+
+function renderCompleteTerminal(doc: OrchestrationDocument): RemixNode {
+  const names = doc.outputs
+    .slice(0, 3)
+    .map((o) => o.name)
+    .join(', ')
+  const extra = doc.outputs.length > 3 ? ` +${doc.outputs.length - 3}` : ''
+  return (
+    <div mix={terminalNode}>
+      <Icon name="check" size={13} color={color.success} />
+      <strong>Complete</strong>
+      <span mix={metaMuted}>
+        {doc.outputs.length} output{doc.outputs.length === 1 ? '' : 's'}
+      </span>
+      {doc.outputs.length > 0 ? (
+        <span mix={outputSummary}>
+          {names}
+          {extra}
+        </span>
+      ) : null}
+    </div>
+  )
+}
+
+function zoomStyleFor(zoom: 85 | 100 | 115) {
+  if (zoom === 85) {
+    return stageZoom85
+  }
+  return zoom === 115 ? stageZoom115 : stageZoom100
+}
+
+function renderStageTree(
+  doc: OrchestrationDocument,
+  hasDryRunTrace: boolean,
+  ctx: StepRenderContext,
+): RemixNode {
+  return (
+    <>
+      <div mix={terminalNode}>
+        <Icon name="play" size={13} color={color.brand} />
+        <strong>Start</strong>
+        <span mix={metaMuted}>
+          {doc.inputs.length} input{doc.inputs.length === 1 ? '' : 's'}
+        </span>
+      </div>
+
+      {renderFlowEdge(hasDryRunTrace, { kind: 'root' }, 0, ctx)}
+
+      {doc.steps.length === 0 ? (
+        <div mix={emptyFlow}>No steps defined in this component metadata.</div>
+      ) : (
+        renderStepSequence(doc.steps, { kind: 'root' }, ctx)
+      )}
+
+      {renderFlowEdge(hasDryRunTrace, { kind: 'root' }, doc.steps.length, ctx)}
+      {renderCompleteTerminal(doc)}
+    </>
+  )
+}
+
+/** Interactive Remix 3 visual orchestration flow canvas powered by `@statelyai/graph`, XState v6, and D2 Declarative Dragging. */
+export function FlowCanvas(handle: Handle<FlowCanvasProps>) {
+  const ui: CanvasInteractionState = { zoom: 100 }
+  const onRender = () => requestRender(handle)
+
+  return () => {
+    const {
+      doc: propDoc,
+      analysis,
+      selectedStepId,
+      activeTraceStepIds,
+      stepTimings,
+      highlightedVariable,
+      breakpoints,
+      pausedStepId,
+      showEditControls = false,
+      showDebugControls = false,
+      onSelectStep,
+      onSelectVariable,
+      onClearDryRunTrace,
+      onOpenStepUdo,
+      onToggleBreakpoint,
+      onMoveStep,
+      onDeleteStep,
+      onInsertStepAt,
+      onCommitReorderedDoc,
+      onAddBranchStep,
+    } = handle.props
+    const doc = ui.previewDoc ?? propDoc
+    const hasDryRunTrace = (activeTraceStepIds?.size ?? 0) > 0
+
+    const buildContext = (
+      targetDoc: OrchestrationDocument,
+      interactive: boolean,
+    ): StepRenderContext => ({
+      selectedStepId,
+      activeTraceStepIds,
+      stepTimings,
+      highlightedVariable,
+      highlightedConsumersByStep: buildLineageLookup(targetDoc, highlightedVariable),
+      breakpoints,
+      pausedStepId,
+      showEditControls,
+      showDebugControls,
+      ui,
+      onRender,
+      onSelectStep,
+      onOpenStepUdo,
+      onToggleBreakpoint,
+      onMoveStep,
+      onDeleteStep,
+      onInsertStepAt: interactive ? onInsertStepAt : undefined,
+      onAddBranchStep: interactive ? onAddBranchStep : undefined,
+      onBeginStepDrag:
+        interactive && onCommitReorderedDoc
+          ? (stepId, event, sourceEl) => {
+              const hostEl = ui.stageHostEl
+              if (!hostEl) {
+                return
+              }
+              const candidates = buildStepDragCandidates(propDoc, stepId)
+              if (candidates.length <= 1) {
+                return
+              }
+              startDeclarativeDrag({
+                event,
+                sourceEl,
+                hostEl,
+                dragKey: stepId,
+                originState: propDoc,
+                dragSpec: d.closest(candidates).withFloating(),
+                renderCandidate: (candDoc) => (
+                  <div mix={stageContent}>
+                    {renderStageTree(candDoc, hasDryRunTrace, buildContext(candDoc, false))}
+                  </div>
+                ),
+                onPreview: (nextDoc, activeKey) => {
+                  ui.previewDoc = nextDoc
+                  ui.activeDragKey = activeKey
+                  onRender()
+                },
+                onCommit: (finalDoc) => {
+                  ui.previewDoc = undefined
+                  ui.activeDragKey = undefined
+                  if (finalDoc !== propDoc) {
+                    onCommitReorderedDoc(finalDoc)
+                  }
+                  onRender()
+                },
+                onCancel: () => {
+                  ui.previewDoc = undefined
+                  ui.activeDragKey = undefined
+                  onRender()
+                },
+              })
+            }
+          : undefined,
+    })
+
+    const ctx = buildContext(doc, true)
+    const stageZoomStyle = zoomStyleFor(ui.zoom)
+    return (
+      <div mix={canvasRoot}>
+        <div mix={canvasHeaderBox}>
+          {renderAnalysisStrip(
+            analysis,
+            highlightedVariable,
+            hasDryRunTrace,
+            ui.zoom,
+            (next) => {
+              ui.zoom = next
+              onRender()
+            },
+            onSelectVariable,
+            onClearDryRunTrace,
+          )}
+          {renderVariableLineageRibbon(doc, highlightedVariable, onSelectVariable)}
+        </div>
+
+        <div mix={canvasStage}>
+          <div
+            mix={[
+              stageContent,
+              stageZoomStyle,
+              ref((node: HTMLDivElement) => {
+                ui.stageHostEl = node
+              }),
+            ]}
+          >
+            {renderStageTree(doc, hasDryRunTrace, ctx)}
+          </div>
+        </div>
+      </div>
+    )
+  }
+}
+
+const canvasRoot = css({ display: 'grid', gap: '6px', minWidth: 0 })
+const canvasHeaderBox = css({
+  display: 'grid',
+  borderRadius: '8px',
+  border: `1px solid ${color.border}`,
+  background: color.surface,
+  overflow: 'hidden',
+})
+const analysisStrip = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '8px',
+  padding: '5px 10px',
+  background: color.surfaceSubtle,
+})
+const analysisLeft = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  gap: '8px',
+})
+const analysisRight = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  gap: '6px',
+})
+const lineageRibbon = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  gap: '5px',
+  padding: '5px 10px',
+  background: color.surface,
+  borderTop: `1px solid ${color.border}`,
+})
+const lineageLabel = css({ fontSize: '11px', fontWeight: 600, color: color.textSecondary })
+const varChipBtn = css({
+  appearance: 'none',
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '4px',
+  padding: '2px 7px',
+  borderRadius: '999px',
+  border: `1px solid ${color.border}`,
+  background: color.surfaceSubtle,
+  color: color.text,
+  fontSize: '11px',
+  fontFamily: font.mono,
+  cursor: 'pointer',
+  '&:hover': { borderColor: color.brand, color: color.brand },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+})
+const varChipActive = css({
+  borderColor: color.brand,
+  background: color.brandTint,
+  color: color.brand,
+  fontWeight: 600,
+})
+const varChipClear = css({
+  appearance: 'none',
+  padding: '2px 8px',
+  borderRadius: '999px',
+  border: `1px solid ${color.brand}`,
+  background: color.brandTint,
+  color: color.brand,
+  fontSize: '11px',
+  fontWeight: 600,
+  cursor: 'pointer',
+  fontFamily: 'inherit',
+  '&:hover': { background: color.surface },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+})
+const varChipCount = css({
+  fontFamily: 'inherit',
+  fontSize: '10px',
+  fontVariantNumeric: 'tabular-nums',
+  padding: '0 4px',
+  borderRadius: '999px',
+  background: color.surface,
+  color: color.textSecondary,
+})
+const statChip = css({
+  fontSize: '11px',
+  color: color.textSecondary,
+  fontVariantNumeric: 'tabular-nums',
+})
+const canvasStage = css({
+  display: 'grid',
+  justifyItems: 'center',
+  alignContent: 'start',
+  gap: '0px',
+  padding: '14px 10px 20px',
+  borderRadius: '8px',
+  backgroundColor: color.surfaceSubtle,
+  backgroundImage: `radial-gradient(color-mix(in srgb, ${color.borderStrong} 42%, transparent) 1px, transparent 1px)`,
+  backgroundSize: '20px 20px',
+  overflowX: 'auto',
+})
+const terminalNode = css({
+  display: 'inline-flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  gap: '6px',
+  padding: '5px 14px',
+  borderRadius: '999px',
+  border: `1px solid ${color.borderStrong}`,
+  background: color.surface,
+  boxShadow: '0 1px 2px rgba(20, 20, 20, 0.05)',
+  fontSize: '12px',
+  color: color.text,
+})
+const outputSummary = css({
+  fontFamily: font.mono,
+  fontSize: '11px',
+  color: color.textSecondary,
+})
+const edgeWrap = css({
+  display: 'flex',
+  justifyContent: 'center',
+  alignItems: 'center',
+  height: '22px',
+})
+const forkWrap = css({
+  width: '100%',
+  height: '22px',
+  display: 'flex',
+})
+const sequenceCol = css({
+  display: 'grid',
+  gap: '0px',
+  width: '100%',
+  maxWidth: '720px',
+})
+const sequenceItem = css({ display: 'grid', gap: '0px', justifyItems: 'center', width: '100%' })
+const stepWrapper = css({ display: 'grid', gap: '0px', width: '100%' })
+const branchSection = css({ display: 'grid', gap: '0px', width: '100%' })
+const stepTopBar = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '6px',
+})
+const stepBadgeGroup = css({ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '5px' })
+const cardInlineActions = css({
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '4px',
+  flexShrink: 0,
+})
+const cardInspectBtn = css({
+  appearance: 'none',
+  padding: '2px 7px',
+  borderRadius: '5px',
+  border: `1px solid ${color.border}`,
+  background: color.surfaceSubtle,
+  color: color.textSecondary,
+  fontSize: '11px',
+  fontWeight: 600,
+  whiteSpace: 'nowrap',
+  cursor: 'pointer',
+  fontFamily: 'inherit',
+  '&:hover': { borderColor: color.brand, color: color.brand, background: color.brandTint },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+})
+const cardMiniBtn = css({
+  appearance: 'none',
+  padding: '2px 6px',
+  borderRadius: '4px',
+  border: `1px solid ${color.border}`,
+  background: color.surfaceSubtle,
+  color: color.textSecondary,
+  fontSize: '11px',
+  fontWeight: 600,
+  cursor: 'pointer',
+  fontFamily: 'inherit',
+  '&:disabled': { opacity: 0.4, cursor: 'default' },
+  '&:hover:not(:disabled)': { borderColor: color.brand, color: color.brand },
+})
+const cardMiniDangerBtn = css({
+  appearance: 'none',
+  padding: '2px 6px',
+  borderRadius: '4px',
+  border: `1px solid ${color.border}`,
+  background: color.surfaceSubtle,
+  color: color.danger,
+  fontSize: '11px',
+  fontWeight: 600,
+  cursor: 'pointer',
+  fontFamily: 'inherit',
+  '&:hover': { borderColor: color.danger, background: color.dangerRow },
+})
+const cardBpActive = css({
+  appearance: 'none',
+  padding: '2px 6px',
+  borderRadius: '4px',
+  border: `1px solid ${color.danger}`,
+  background: color.danger,
+  color: color.dangerButtonText,
+  fontSize: '11px',
+  fontWeight: 700,
+  cursor: 'pointer',
+  fontFamily: 'inherit',
+})
+const branchHeaderRow = css({
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '6px',
+})
+const stepCard = css({
+  boxSizing: 'border-box',
+  textAlign: 'left',
+  width: '100%',
+  display: 'grid',
+  gap: '5px',
+  padding: '10px 12px',
+  borderRadius: '8px',
+  border: `1px solid ${color.borderStrong}`,
+  background: color.surface,
+  boxShadow: '0 1px 2px rgba(20, 20, 20, 0.04)',
+  cursor: 'pointer',
+  fontFamily: 'inherit',
+  transition: 'border-color 120ms ease, box-shadow 120ms ease, opacity 120ms ease',
+  '&:hover': { borderColor: color.brand },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+})
+const stepCardSelected = css({
+  borderColor: color.brand,
+  boxShadow: `0 0 0 2px ${color.brandTint}`,
+})
+const stepCardTraced = css({
+  borderColor: color.success,
+  boxShadow: `0 0 0 1px ${color.success}`,
+})
+const stepCardPaused = css({
+  borderColor: color.danger,
+  boxShadow: '0 0 0 2px rgba(179, 49, 31, 0.25)',
+})
+const stepCardLineageHit = css({
+  borderColor: color.brand,
+  background: color.brandTint,
+})
+const stepCardDimmed = css({
+  opacity: 0.42,
+})
+const stepCardDragging = css({
+  opacity: 0.25,
+  borderStyle: 'dashed',
+  borderColor: color.brand,
+})
+const stepTitle = css({ fontSize: '13px', fontWeight: 600, color: color.text })
+const stepDesc = css({ fontSize: '12px', color: color.textSecondary, lineHeight: 1.35 })
+const stepMetaRow = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '8px',
+})
+const codeChip = css({
+  fontFamily: font.mono,
+  fontSize: '11px',
+  padding: '1px 6px',
+  borderRadius: '4px',
+  background: color.surfaceSubtle,
+  color: color.textSecondary,
+})
+const metaMuted = css({ fontSize: '11.5px', color: color.textSecondary })
+const branchGrid = css({
+  display: 'grid',
+  gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+  gap: '10px',
+  '@media (max-width: 680px)': {
+    gridTemplateColumns: '1fr',
+  },
+})
+const branchLane = css({
+  display: 'grid',
+  gap: '6px',
+  padding: '8px',
+  borderRadius: '8px',
+  border: `1px solid ${color.border}`,
+  background: color.surface,
+  alignContent: 'start',
+  minWidth: 0,
+})
+const branchTrue = css({ borderColor: color.success })
+const branchFalse = css({ borderColor: color.warning })
+const branchLabelTrue = css({
+  fontSize: '11px',
+  fontWeight: 700,
+  letterSpacing: '0.03em',
+  color: color.success,
+})
+const branchLabelFalse = css({
+  fontSize: '11px',
+  fontWeight: 700,
+  letterSpacing: '0.03em',
+  color: color.warning,
+})
+const emptyBranch = css({ fontSize: '12px', color: color.textSecondary, fontStyle: 'italic' })
+const emptyFlow = css({
+  padding: '16px',
+  fontSize: '13px',
+  color: color.textSecondary,
+  textAlign: 'center',
+})
+const stageContent = css({
+  display: 'grid',
+  justifyItems: 'center',
+  width: '100%',
+  transformOrigin: 'top center',
+})
+const stageZoom85 = css({ transform: 'scale(0.88)' })
+const stageZoom100 = css({ transform: 'none' })
+const stageZoom115 = css({ transform: 'scale(1.06)' })
+const edgeInteractiveWrap = css({
+  display: 'grid',
+  justifyItems: 'center',
+  gap: '4px',
+  width: '100%',
+  padding: '1px 0',
+  borderRadius: '6px',
+})
+const edgePlusBtn = css({
+  appearance: 'none',
+  width: '18px',
+  height: '18px',
+  marginLeft: '4px',
+  borderRadius: '999px',
+  border: `1px solid ${color.borderStrong}`,
+  background: color.surface,
+  color: color.textSecondary,
+  fontSize: '12px',
+  lineHeight: 1,
+  fontWeight: 700,
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  cursor: 'pointer',
+  fontFamily: 'inherit',
+  opacity: 0.72,
+  '&:hover': {
+    opacity: 1,
+    borderColor: color.brand,
+    color: color.brand,
+    background: color.brandTint,
+  },
+  '&:focus-visible': { opacity: 1, outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+})
+const edgePlusActive = css({
+  appearance: 'none',
+  width: '18px',
+  height: '18px',
+  marginLeft: '4px',
+  borderRadius: '999px',
+  border: `1px solid ${color.brand}`,
+  background: color.brand,
+  color: color.surface,
+  fontSize: '12px',
+  lineHeight: 1,
+  fontWeight: 700,
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  cursor: 'pointer',
+  fontFamily: 'inherit',
+})
+const inlineInsertBar = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  justifyContent: 'center',
+  gap: '4px',
+  padding: '5px 8px',
+  borderRadius: '8px',
+  border: `1px solid ${color.brand}`,
+  background: color.surface,
+  boxShadow: '0 2px 8px rgba(0, 0, 0, 0.08)',
+})
+const inlineInsertOption = css({
+  appearance: 'none',
+  padding: '3px 7px',
+  borderRadius: '5px',
+  border: `1px solid ${color.border}`,
+  background: color.surfaceSubtle,
+  color: color.text,
+  fontSize: '11px',
+  fontWeight: 600,
+  cursor: 'pointer',
+  fontFamily: 'inherit',
+  '&:hover': { borderColor: color.brand, color: color.brand, background: color.brandTint },
+})

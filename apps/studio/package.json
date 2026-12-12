@@ -1,0 +1,31 @@
+{
+  "name": "@tamesystems/rondo-studio",
+  "version": "0.0.0",
+  "private": true,
+  "homepage": "https://github.com/tamesystems/rondo#readme",
+  "bugs": {
+    "url": "https://github.com/tamesystems/rondo/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/tamesystems/rondo.git",
+    "directory": "apps/studio"
+  },
+  "type": "module",
+  "scripts": {
+    "build": "vp build",
+    "dev": "vp dev",
+    "preview": "vp preview"
+  },
+  "dependencies": {
+    "@tamesystems/rondo-host": "workspace:*",
+    "@tamesystems/rondo-orchestrator": "workspace:*",
+    "@tamesystems/rondo-packager": "workspace:*",
+    "@tamesystems/rondo-stacks": "workspace:*",
+    "@tamesystems/rondo-ui": "workspace:*",
+    "remix": "catalog:"
+  },
+  "devDependencies": {
+    "vite-plus": "catalog:"
+  }
+}

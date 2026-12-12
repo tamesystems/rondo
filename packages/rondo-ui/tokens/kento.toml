@@ -1,0 +1,74 @@
+[project]
+name = "rondo-redwood"
+spec = "2025.10"
+resolver = "oracle-redwood.resolver.json"
+
+[targets.css]
+plugin = "css"
+output = "../redwood-tokens.css"
+contexts = true
+prefix = "rw"
+mode_selectors = { "theme=dark" = ".oj-color-invert, [data-rw-theme=\"dark\"]" }
+
+[validation]
+strict = true
+
+[tests]
+all_contexts = true
+no_deprecated_refs = true
+
+[[tests.contrast]]
+name = "Primary ink meets WCAG AA on Redwood warm stone page"
+foreground = "palette.neutral.190"
+background = "palette.neutral.20"
+min_ratio = 4.5
+contexts = ["theme=light"]
+
+[[tests.contrast]]
+name = "Secondary ink meets WCAG AA on Redwood subtle surface"
+foreground = "palette.neutral.130"
+background = "palette.neutral.30"
+min_ratio = 4.5
+contexts = ["theme=light"]
+
+[[tests.contrast]]
+name = "Redwood Teal brand link meets WCAG AA on subtle surface"
+foreground = "palette.brand.120"
+background = "palette.neutral.30"
+min_ratio = 4.5
+contexts = ["theme=light"]
+
+[[tests.contrast]]
+name = "Redwood Bark CTA label meets WCAG AA"
+foreground = "palette.neutral.0"
+background = "palette.neutral.170"
+min_ratio = 4.5
+contexts = ["theme=light"]
+
+[[tests.contrast]]
+name = "Redwood Danger text meets WCAG AA on danger tint"
+foreground = "palette.danger.120"
+background = "palette.danger.20"
+min_ratio = 4.5
+contexts = ["theme=light"]
+
+[[tests.contrast]]
+name = "Redwood Warning text meets WCAG AA on warning tint"
+foreground = "palette.warning.120"
+background = "palette.warning.20"
+min_ratio = 4.5
+contexts = ["theme=light"]
+
+[[tests.contrast]]
+name = "Redwood Success text meets WCAG AA on success tint"
+foreground = "palette.success.120"
+background = "palette.success.20"
+min_ratio = 4.5
+contexts = ["theme=light"]
+
+[[tests.contrast]]
+name = "Redwood Warm Gold header accent meets WCAG AA on Redwood Bark header"
+foreground = "palette.brand.40"
+background = "palette.neutral.170"
+min_ratio = 4.5
+contexts = ["theme=dark"]

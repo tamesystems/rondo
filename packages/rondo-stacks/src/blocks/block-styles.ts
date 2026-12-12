@@ -1,0 +1,1330 @@
+import { css } from 'remix/component'
+
+import { color, font } from '@tamesystems/rondo-ui'
+
+export const stackGap = css({ display: 'grid', gap: '12px', minWidth: 0 })
+export const singleColumn = css({ display: 'grid', gap: '12px', minWidth: 0 })
+export const fieldAddRow = css({
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'flex-start',
+  marginTop: '-4px',
+})
+export const actionRow = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  gap: '8px',
+  alignItems: 'center',
+})
+export const tableTopBar = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  gap: '8px',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+})
+export const emptyState = css({ margin: 0, fontSize: '13px', padding: '8px 0' })
+
+export const selectableBox = css({
+  position: 'relative',
+  alignSelf: 'start',
+  borderRadius: '6px',
+  outline: '1px solid transparent',
+  outlineOffset: '4px',
+  transition: 'outline-color 80ms ease, background-color 80ms ease',
+  cursor: 'pointer',
+  '&:hover': { outline: `1px solid ${color.focus}` },
+  '&:focus-visible': { outline: `2px solid ${color.focus}` },
+})
+export const selectableSelected = css({
+  outline: `2px solid ${color.brand}`,
+  outlineOffset: '4px',
+  '&:hover': { outline: `2px solid ${color.brand}` },
+})
+export const draggableCursor = css({
+  cursor: 'grab',
+  touchAction: 'none',
+  userSelect: 'none',
+  '&:active': { cursor: 'grabbing' },
+})
+export const dragGhostBox = css({
+  opacity: 0.28,
+  outline: `2px dashed ${color.brand}`,
+  outlineOffset: '4px',
+  background: color.brandTint,
+})
+export const dragGhostCell = css({
+  opacity: 0.35,
+  background: color.brandTint,
+  outline: `1px dashed ${color.brand}`,
+})
+export const conditionalBox = css({
+  opacity: 0.72,
+  outline: `1px dashed ${color.borderStrong}`,
+})
+export const selectionPill = css({
+  position: 'absolute',
+  top: '-15px',
+  left: '2px',
+  zIndex: 6,
+  padding: '1px 7px',
+  borderRadius: '999px',
+  background: color.brandHover,
+  color: color.actionText,
+  fontSize: '10px',
+  fontWeight: 600,
+  letterSpacing: '0.02em',
+  lineHeight: 1.5,
+  pointerEvents: 'none',
+})
+export const inlineRenameFloat = css({
+  position: 'absolute',
+  top: '-16px',
+  left: '2px',
+  zIndex: 12,
+  display: 'inline-flex',
+  alignItems: 'center',
+  background: color.surface,
+  borderRadius: '6px',
+  boxShadow: '0 4px 12px rgb(0 0 0 / 0.18)',
+})
+export const inlineRenameInput = css({
+  width: '220px',
+  height: '26px',
+  padding: '0 8px',
+  borderRadius: '6px',
+  border: `2px solid ${color.brand}`,
+  background: color.surface,
+  color: color.text,
+  fontFamily: 'inherit',
+  fontSize: '12.5px',
+  fontWeight: 600,
+  outline: 'none',
+})
+export const inertInnerStyle = css({ pointerEvents: 'none' })
+
+export const factsCard = css({ padding: '16px', display: 'grid', gap: '12px' })
+export const factsTitle = css({ margin: 0, fontSize: '14px', fontWeight: 600, color: color.text })
+export const factsGrid = css({
+  margin: 0,
+  display: 'grid',
+  gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
+  gap: '12px 16px',
+})
+export const factItem = css({ display: 'grid', gap: '2px' })
+export const factLabel = css({ fontSize: '12px', color: color.textSecondary, fontWeight: 500 })
+export const factValue = css({
+  margin: 0,
+  fontSize: '14px',
+  fontWeight: 600,
+  color: color.text,
+  fontVariantNumeric: 'tabular-nums',
+})
+export const factPreviewValue = css({
+  color: color.textSecondary,
+  fontWeight: 500,
+})
+
+export const tableStyle = css({
+  width: '100%',
+  borderCollapse: 'collapse',
+  fontSize: '13px',
+  fontVariantNumeric: 'tabular-nums',
+})
+export const thStyle = css({
+  textAlign: 'left',
+  padding: '8px 10px',
+  background: color.surfaceSubtle,
+  borderBottom: `1px solid ${color.border}`,
+  color: color.textSecondary,
+  fontWeight: 600,
+  whiteSpace: 'nowrap',
+})
+export const thSortable = css({
+  padding: '4px 6px',
+})
+export const thSortBtn = css({
+  appearance: 'none',
+  margin: 0,
+  padding: '4px 6px',
+  borderRadius: '4px',
+  border: 'none',
+  background: 'transparent',
+  font: 'inherit',
+  color: 'inherit',
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '4px',
+  cursor: 'pointer',
+  transition: 'background-color 120ms ease, color 120ms ease',
+  '&:hover': { background: 'rgba(20, 20, 20, 0.06)', color: color.text },
+  '&:focus-visible': { outline: `2px solid ${color.focus}` },
+})
+export const thSortActive = css({
+  color: color.text,
+})
+export const tableLeftControls = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  gap: '8px',
+  minWidth: 0,
+})
+export const tableRightControls = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  gap: '8px',
+  marginLeft: 'auto',
+})
+export const searchBoxWrap = css({
+  position: 'relative',
+  display: 'inline-flex',
+  alignItems: 'center',
+})
+export const searchIconSlot = css({
+  position: 'absolute',
+  left: '9px',
+  display: 'inline-flex',
+  pointerEvents: 'none',
+})
+export const searchInput = css({
+  font: 'inherit',
+  fontSize: '13px',
+  height: '32px',
+  width: '200px',
+  maxWidth: '100%',
+  padding: '0 10px 0 30px',
+  border: `1px solid ${color.borderStrong}`,
+  borderRadius: '4px',
+  backgroundColor: color.surface,
+  color: color.text,
+  '&:hover': { borderColor: color.text },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+})
+export const thEditable = css({
+  padding: '4px 6px',
+  '&:hover': { background: color.brandTint, color: color.brandHover },
+})
+export const thSelected = css({
+  padding: '4px 6px',
+  background: color.brandTint,
+  color: color.brandHover,
+  boxShadow: `inset 0 -2px 0 ${color.brand}`,
+})
+export const thButton = css({
+  all: 'unset',
+  display: 'inline-flex',
+  alignItems: 'center',
+  padding: '4px 6px',
+  borderRadius: '4px',
+  cursor: 'pointer',
+  font: 'inherit',
+  color: 'inherit',
+  '&:focus-visible': { outline: `2px solid ${color.focus}` },
+})
+export const trStyle = css({
+  '&:hover': { background: color.surfaceSubtle },
+})
+export const tdStyle = css({
+  padding: '8px 10px',
+  borderBottom: `1px solid ${color.border}`,
+  color: color.text,
+  whiteSpace: 'nowrap',
+})
+export const thNumeric = css({ textAlign: 'right' })
+export const thCompact = css({ width: '96px', maxWidth: '112px' })
+export const thWide = css({ minWidth: '220px' })
+export const tdNumeric = css({ textAlign: 'right' })
+export const trChecked = css({ background: color.brandTint })
+export const trEdited = css({
+  background: color.warningTint,
+  '&:hover': { background: color.warningTint },
+})
+export const trActiveSelected = css({
+  background: color.brandTint,
+  boxShadow: `inset 3px 0 0 ${color.brand}`,
+  '&:hover': { background: color.brandTint },
+})
+export const trClickable = css({
+  cursor: 'pointer',
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '-2px' },
+})
+export const trRuleDanger = css({
+  background: color.dangerRow,
+  boxShadow: `inset 3px 0 0 ${color.danger}`,
+  '&:hover': { background: color.dangerTint },
+})
+export const trRuleWarning = css({
+  background: color.warningTint,
+  boxShadow: `inset 3px 0 0 ${color.warning}`,
+  '&:hover': { background: color.warningTint },
+})
+export const trRuleSuccess = css({
+  background: color.successTint,
+  boxShadow: `inset 3px 0 0 ${color.success}`,
+  '&:hover': { background: color.successTint },
+})
+export const trRuleInfo = css({
+  background: color.brandTint,
+  boxShadow: `inset 3px 0 0 ${color.brand}`,
+  '&:hover': { background: color.brandTint },
+})
+export const cellInputInvalid = css({
+  borderColor: color.danger,
+  background: color.dangerRow,
+})
+export const gridValidationBar = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '8px',
+  padding: '6px 10px',
+  borderRadius: '6px',
+  background: color.dangerTint,
+  color: color.dangerText,
+  fontSize: '12px',
+})
+export const gridValidationText = css({
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '6px',
+})
+export const checkboxCell = css({ width: '36px', textAlign: 'center', padding: '6px 8px' })
+export const checkboxInput = css({
+  width: '15px',
+  height: '15px',
+  accentColor: color.brand,
+  cursor: 'pointer',
+})
+export const bulkBar = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '8px 12px',
+  padding: '8px 12px',
+  borderRadius: '6px',
+  background: color.surfaceSubtle,
+  border: `1px solid ${color.border}`,
+  transition: 'background-color 120ms ease, border-color 120ms ease',
+  '@media print': { display: 'none' },
+})
+export const bulkBarActive = css({
+  background: color.brandTint,
+  borderColor: color.brand,
+})
+export const bulkCountText = css({ fontSize: '12px', fontWeight: 600, color: color.text })
+export const bulkBtns = css({ display: 'flex', alignItems: 'center', gap: '6px' })
+export const pagerBar = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '8px 12px',
+  paddingTop: '4px',
+  '@media print': { display: 'none' },
+})
+export const pagerInfo = css({ fontSize: '12px', fontVariantNumeric: 'tabular-nums' })
+export const pagerBtns = css({ display: 'flex', alignItems: 'center', gap: '8px' })
+export const pagerPage = css({
+  fontSize: '12px',
+  fontWeight: 600,
+  color: color.text,
+  fontVariantNumeric: 'tabular-nums',
+})
+export const metricsSection = css({ display: 'grid', gap: '8px', minWidth: 0 })
+export const metricsGrid = css({
+  display: 'grid',
+  gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
+  gap: '10px',
+})
+export const metricCard = css({
+  padding: '12px 14px',
+  display: 'grid',
+  gap: '4px',
+})
+export const metricLabel = css({ fontSize: '12px', fontWeight: 500, color: color.textSecondary })
+export const metricValue = css({
+  fontSize: '20px',
+  fontWeight: 700,
+  lineHeight: 1.2,
+  color: color.text,
+  fontVariantNumeric: 'tabular-nums',
+})
+
+export const rawCard = css({ padding: '12px 16px' })
+export const uploadCard = css({ padding: '14px 16px', display: 'grid', gap: '8px' })
+export const uploadHeader = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '10px 12px',
+})
+export const uploadTitleWrap = css({ display: 'grid', gap: '2px', minWidth: 0 })
+export const uploadDesc = css({ margin: 0, fontSize: '12px', lineHeight: 1.4 })
+export const uploadActions = css({ display: 'flex', alignItems: 'center', gap: '6px' })
+export const uploadBtnLabel = css({
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '6px',
+  height: '32px',
+  padding: '0 13px',
+  borderRadius: '4px',
+  border: `1px solid ${color.action}`,
+  background: color.action,
+  color: color.actionText,
+  fontSize: '13px',
+  fontWeight: 600,
+  cursor: 'pointer',
+  transition: 'background-color 120ms ease, border-color 120ms ease',
+  '&:hover': { background: color.actionHover, borderColor: color.actionHover },
+})
+export const uploadBtnDisabled = css({ opacity: 0.65, cursor: 'default' })
+export const hiddenFileInput = css({ display: 'none' })
+export const uploadMetaLine = css({ margin: 0, fontSize: '12px' })
+export const uploadErrorText = css({
+  margin: 0,
+  fontSize: '12px',
+  fontWeight: 600,
+  color: color.dangerText,
+})
+export const rawSummary = css({
+  cursor: 'pointer',
+  fontSize: '13px',
+  fontWeight: 600,
+  color: color.text,
+})
+export const rawPre = css({
+  margin: '12px 0 0',
+  padding: '12px',
+  background: color.surfaceSubtle,
+  borderRadius: '4px',
+  fontSize: '12px',
+  lineHeight: 1.45,
+  overflow: 'auto',
+  maxHeight: '280px',
+  fontFamily: font.mono,
+})
+export const cellInput = css({
+  width: '100%',
+  minWidth: '72px',
+  height: '28px',
+  padding: '0 6px',
+  borderRadius: '4px',
+  border: `1px solid ${color.borderStrong}`,
+  background: color.surface,
+  color: color.text,
+  fontFamily: 'inherit',
+  fontSize: '12px',
+  boxSizing: 'border-box',
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '-1px' },
+  '&:disabled': { opacity: 0.6, background: color.surfaceSubtle },
+})
+export const cellInputNumeric = css({ textAlign: 'right', fontVariantNumeric: 'tabular-nums' })
+export const cellSelect = css({
+  width: '100%',
+  minWidth: '84px',
+  height: '28px',
+  padding: '0 6px',
+  borderRadius: '4px',
+  border: `1px solid ${color.borderStrong}`,
+  background: color.surface,
+  color: color.text,
+  fontFamily: 'inherit',
+  fontSize: '12px',
+  boxSizing: 'border-box',
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '-1px' },
+})
+export const bulkBarWrap = css({ display: 'grid', gap: '6px' })
+export const bulkFillRow = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  gap: '6px',
+  padding: '6px 10px',
+  borderRadius: '6px',
+  background: color.surfaceSubtle,
+  border: `1px solid ${color.border}`,
+})
+export const bulkFillLabel = css({ fontSize: '12px', fontWeight: 600, color: color.textSecondary })
+export const bulkFillSelect = css({
+  height: '28px',
+  padding: '0 8px',
+  borderRadius: '4px',
+  border: `1px solid ${color.borderStrong}`,
+  background: color.surface,
+  color: color.text,
+  fontFamily: 'inherit',
+  fontSize: '12px',
+})
+export const bulkFillInput = css({
+  height: '28px',
+  width: '140px',
+  padding: '0 8px',
+  borderRadius: '4px',
+  border: `1px solid ${color.borderStrong}`,
+  background: color.surface,
+  color: color.text,
+  fontFamily: 'inherit',
+  fontSize: '12px',
+})
+export const rowActionGroup = css({
+  display: 'inline-flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  gap: '6px',
+})
+export const removeRowBtn = css({
+  appearance: 'none',
+  margin: 0,
+  padding: '4px 8px',
+  borderRadius: '4px',
+  border: 'none',
+  background: 'transparent',
+  fontFamily: 'inherit',
+  fontSize: '12px',
+  fontWeight: 500,
+  color: color.textSecondary,
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '4px',
+  cursor: 'pointer',
+  transition: 'background-color 120ms ease, color 120ms ease',
+  '&:hover:not(:disabled)': { background: color.dangerTint, color: color.dangerText },
+  '&:disabled': { opacity: 0.45, cursor: 'not-allowed' },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+})
+export const emptyRowWrap = css({
+  display: 'grid',
+  gap: '8px',
+})
+export const chartCard = css({
+  padding: '14px 16px',
+  display: 'grid',
+  gap: '12px',
+})
+export const chartBarList = css({
+  margin: 0,
+  padding: 0,
+  listStyle: 'none',
+  display: 'grid',
+  gap: '8px',
+})
+export const chartBarRow = css({
+  display: 'grid',
+  gridTemplateColumns: 'minmax(88px, 160px) 1fr auto',
+  alignItems: 'center',
+  gap: '10px',
+  fontSize: '12px',
+})
+export const chartBarLabel = css({
+  color: color.text,
+  fontWeight: 500,
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  whiteSpace: 'nowrap',
+})
+export const chartBarTrack = css({
+  height: '12px',
+  borderRadius: '4px',
+  background: color.surfaceSubtle,
+  overflow: 'hidden',
+})
+export const chartBarSvg = css({
+  display: 'block',
+  width: '100%',
+  height: '100%',
+})
+export const chartBarVal = css({
+  fontVariantNumeric: 'tabular-nums',
+  fontWeight: 600,
+  color: color.textSecondary,
+  minWidth: '52px',
+  textAlign: 'right',
+})
+export const chartVerticalGrid = css({
+  display: 'grid',
+  gridAutoFlow: 'column',
+  gridAutoColumns: 'minmax(56px, 1fr)',
+  gap: '10px',
+  alignItems: 'end',
+  paddingTop: '4px',
+})
+export const chartColItem = css({
+  display: 'grid',
+  gap: '6px',
+  justifyItems: 'center',
+})
+export const chartColVal = css({
+  fontSize: '11px',
+  fontWeight: 600,
+  fontVariantNumeric: 'tabular-nums',
+  color: color.textSecondary,
+})
+export const chartColTrack = css({
+  width: '28px',
+  height: '120px',
+  borderRadius: '4px',
+  background: color.surfaceSubtle,
+  overflow: 'hidden',
+})
+export const chartColSvg = css({
+  display: 'block',
+  width: '100%',
+  height: '100%',
+})
+export const chartColLabel = css({
+  fontSize: '11px',
+  color: color.text,
+  maxWidth: '80px',
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  whiteSpace: 'nowrap',
+  textAlign: 'center',
+})
+export const splitGrid = css({
+  display: 'grid',
+  gridTemplateColumns: 'minmax(0, 1fr)',
+  gap: '16px',
+  alignItems: 'start',
+})
+export const splitEqual = css({
+  '@container (min-width: 780px)': {
+    gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)',
+  },
+})
+export const splitWideLeft = css({
+  '@container (min-width: 780px)': {
+    gridTemplateColumns: 'minmax(0, 1.45fr) minmax(0, 1fr)',
+  },
+})
+export const splitWideRight = css({
+  '@container (min-width: 780px)': {
+    gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1.45fr)',
+  },
+})
+export const splitRightPane = css({
+  '@media (min-width: 840px)': {
+    position: 'sticky',
+    top: '12px',
+  },
+})
+export const attachCard = css({
+  padding: '14px 16px',
+  display: 'grid',
+  gap: '10px',
+})
+export const attachHeader = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '8px',
+})
+export const attachNotePre = css({
+  margin: 0,
+  padding: '10px 12px',
+  borderRadius: '6px',
+  background: color.surfaceSubtle,
+  border: `1px solid ${color.border}`,
+  fontFamily: font.mono,
+  fontSize: '12px',
+  lineHeight: 1.45,
+  whiteSpace: 'pre-wrap',
+  wordBreak: 'break-word',
+  color: color.text,
+})
+export const attachList = css({
+  margin: 0,
+  padding: 0,
+  listStyle: 'none',
+  display: 'grid',
+  gap: '6px',
+})
+export const attachItem = css({
+  fontSize: '13px',
+  color: color.text,
+})
+export const attachLink = css({
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '5px',
+  color: color.accent,
+  textDecoration: 'none',
+  fontWeight: 500,
+  '&:hover': { textDecoration: 'underline' },
+})
+export const attachComposer = css({
+  display: 'grid',
+  gap: '8px',
+  paddingTop: '6px',
+  borderTop: `1px solid ${color.border}`,
+})
+export const emptyContainerBox = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '10px',
+  padding: '12px 14px',
+  borderRadius: '6px',
+  border: `1px dashed ${color.borderStrong}`,
+  background: color.surfaceSubtle,
+})
+export const emptyContainerText = css({
+  fontSize: '12px',
+  lineHeight: 1.4,
+})
+export const attachUploadRow = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  gap: '8px 12px',
+  paddingTop: '8px',
+  borderTop: `1px solid ${color.border}`,
+})
+export const attachUploadBtn = css({
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '6px',
+  padding: '5px 10px',
+  borderRadius: '4px',
+  border: `1px solid ${color.borderStrong}`,
+  background: color.surface,
+  color: color.text,
+  fontSize: '12.5px',
+  fontWeight: 600,
+  cursor: 'pointer',
+  '&:hover': { background: color.surfaceSubtle },
+})
+export const attachUploadDisabled = css({ opacity: 0.55, pointerEvents: 'none' })
+export const attachUploadHint = css({ fontSize: '11.5px' })
+export const fullSpanField = css({ gridColumn: '1 / -1' })
+export const tdCompact = css({ padding: '4px 10px', fontSize: '12.5px' })
+export const tfootRow = css({
+  background: color.surfaceSubtle,
+  borderTop: `2px solid ${color.borderStrong}`,
+})
+export const tfootCell = css({
+  padding: '8px 12px',
+  fontSize: '13px',
+  color: color.text,
+  whiteSpace: 'nowrap',
+})
+export const tfootLabel = css({
+  fontSize: '11.5px',
+  fontWeight: 700,
+  textTransform: 'uppercase',
+  letterSpacing: '0.03em',
+  color: color.textSecondary,
+})
+export const tableViewPanel = css({
+  display: 'grid',
+  gap: '8px',
+  padding: '10px 12px',
+  borderRadius: '6px',
+  background: color.surfaceSubtle,
+  border: `1px solid ${color.border}`,
+})
+export const tableViewRow = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  gap: '8px',
+})
+export const tableViewColsRow = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  gap: '8px',
+})
+export const tableViewLabel = css({
+  fontSize: '11px',
+  fontWeight: 600,
+  textTransform: 'uppercase',
+  letterSpacing: '0.03em',
+  color: color.textSecondary,
+  minWidth: '58px',
+})
+export const tableViewPills = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  gap: '5px',
+})
+export const tableViewSpacer = css({ flex: 1 })
+export const tableViewChip = css({
+  appearance: 'none',
+  margin: 0,
+  padding: '3px 9px',
+  borderRadius: '999px',
+  border: `1px solid ${color.borderStrong}`,
+  background: color.surface,
+  color: color.textSecondary,
+  font: 'inherit',
+  fontSize: '12px',
+  fontWeight: 500,
+  cursor: 'pointer',
+  '&:disabled': { opacity: 0.45, cursor: 'default' },
+})
+export const tableViewChipActive = css({
+  background: color.action,
+  borderColor: color.action,
+  color: color.actionText,
+  fontWeight: 600,
+})
+export const chartHeaderRow = css({
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '8px',
+  flexWrap: 'wrap',
+})
+export const chartFilterChip = css({
+  appearance: 'none',
+  margin: 0,
+  padding: '3px 8px',
+  borderRadius: '999px',
+  border: 'none',
+  background: color.brandTint,
+  color: color.brandHover,
+  font: 'inherit',
+  fontSize: '11.5px',
+  fontWeight: 600,
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '4px',
+  cursor: 'pointer',
+})
+export const chartColBtn = css({
+  appearance: 'none',
+  margin: 0,
+  padding: '4px',
+  border: 'none',
+  borderRadius: '4px',
+  background: 'transparent',
+  color: 'inherit',
+  font: 'inherit',
+  '&:disabled': { cursor: 'default' },
+})
+export const chartBarLi = css({ listStyle: 'none', margin: 0, padding: 0 })
+export const chartBarBtn = css({
+  appearance: 'none',
+  width: '100%',
+  margin: 0,
+  padding: '3px 4px',
+  border: 'none',
+  borderRadius: '4px',
+  background: 'transparent',
+  color: 'inherit',
+  font: 'inherit',
+  textAlign: 'left',
+  '&:disabled': { cursor: 'default' },
+})
+export const chartClickable = css({
+  cursor: 'pointer',
+  '&:hover': { background: color.surfaceSubtle },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+})
+export const chartSelectedItem = css({
+  background: color.brandTint,
+  borderRadius: '5px',
+})
+export const chartDimmedItem = css({ opacity: 0.45 })
+export const metricHeaderRow = css({
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '6px',
+})
+export const metricCardWarning = css({
+  background: color.warningTint,
+  borderColor: color.warning,
+})
+export const metricCardCritical = css({
+  background: color.dangerTint,
+  borderColor: color.danger,
+})
+export const metricCardBtn = css({
+  appearance: 'none',
+  font: 'inherit',
+  textAlign: 'left',
+  cursor: 'pointer',
+  transition: 'border-color 120ms ease, box-shadow 120ms ease',
+  '&:hover': { borderColor: color.brand, boxShadow: '0 2px 6px rgba(0, 104, 140, 0.12)' },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '2px' },
+})
+export const metricCardActive = css({
+  borderColor: color.brand,
+  boxShadow: `0 0 0 2px ${color.brandTint}`,
+})
+export const savedQueriesBar = css({
+  display: 'grid',
+  gap: '6px',
+  paddingBottom: '6px',
+  borderBottom: `1px solid ${color.border}`,
+})
+export const savedQueriesRow = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  gap: '6px',
+})
+export const savedQueriesLabel = css({
+  fontSize: '11px',
+  fontWeight: 600,
+  textTransform: 'uppercase',
+  letterSpacing: '0.03em',
+  color: color.textSecondary,
+})
+export const savedQueryPillWrap = css({
+  display: 'inline-flex',
+  alignItems: 'center',
+  borderRadius: '999px',
+  border: `1px solid ${color.borderStrong}`,
+  background: color.surfaceSubtle,
+  overflow: 'hidden',
+})
+export const savedQueryPillBtn = css({
+  appearance: 'none',
+  margin: 0,
+  padding: '3px 8px',
+  border: 'none',
+  background: 'transparent',
+  color: color.text,
+  font: 'inherit',
+  fontSize: '12px',
+  fontWeight: 500,
+  cursor: 'pointer',
+  '&:hover': { background: color.brandTint, color: color.brandHover },
+})
+export const savedQueryDelBtn = css({
+  appearance: 'none',
+  margin: 0,
+  padding: '3px 6px 3px 2px',
+  border: 'none',
+  background: 'transparent',
+  color: color.textSecondary,
+  display: 'inline-flex',
+  alignItems: 'center',
+  cursor: 'pointer',
+  '&:hover': { color: color.dangerText },
+})
+export const savedQueryComposer = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  gap: '6px',
+})
+export const savedQueryInput = css({
+  height: '28px',
+  padding: '0 8px',
+  borderRadius: '4px',
+  border: `1px solid ${color.borderStrong}`,
+  background: color.surface,
+  color: color.text,
+  font: 'inherit',
+  fontSize: '12.5px',
+  minWidth: '180px',
+})
+export const mapperBox = css({
+  display: 'grid',
+  gap: '10px',
+  paddingTop: '10px',
+  borderTop: `1px solid ${color.border}`,
+})
+export const mapperGrid = css({
+  display: 'grid',
+  gridTemplateColumns: 'repeat(auto-fill, minmax(210px, 1fr))',
+  gap: '10px',
+})
+export const mapperPreviewWrap = css({
+  display: 'grid',
+  gap: '4px',
+  padding: '8px 10px',
+  borderRadius: '6px',
+  background: color.surfaceSubtle,
+})
+export const mapperPreviewTitle = css({
+  fontSize: '11px',
+  fontWeight: 600,
+  textTransform: 'uppercase',
+  letterSpacing: '0.03em',
+  color: color.textSecondary,
+})
+export const mapperPreviewGrid = css({ display: 'grid', gap: '3px' })
+export const mapperPreviewRow = css({
+  fontFamily: font.mono,
+  fontSize: '11.5px',
+  color: color.text,
+})
+export const mapperActions = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  gap: '8px',
+  alignItems: 'center',
+})
+export const springboardGrid = css({
+  display: 'grid',
+  gridTemplateColumns: 'repeat(auto-fill, minmax(210px, 1fr))',
+  gap: '10px',
+})
+export const springboardTile = css({
+  appearance: 'none',
+  margin: 0,
+  padding: '12px 14px',
+  textAlign: 'left',
+  font: 'inherit',
+  display: 'grid',
+  alignContent: 'start',
+  gap: '6px',
+  cursor: 'pointer',
+  transition: 'border-color 120ms ease, background-color 120ms ease',
+  '&:hover:not(:disabled)': { borderColor: color.brand, background: color.brandTint },
+  '&:disabled': { opacity: 0.5, cursor: 'not-allowed' },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '2px' },
+})
+export const springboardTop = css({
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '8px',
+})
+export const springboardTitle = css({ fontSize: '13.5px', fontWeight: 600, color: color.text })
+export const springboardDesc = css({ fontSize: '12px', lineHeight: 1.4 })
+export const springboardAddTile = css({
+  appearance: 'none',
+  margin: 0,
+  padding: '14px',
+  borderRadius: '8px',
+  border: `1px dashed ${color.borderStrong}`,
+  background: color.surfaceSubtle,
+  color: color.brand,
+  font: 'inherit',
+  fontSize: '12.5px',
+  fontWeight: 600,
+  cursor: 'pointer',
+  '&:hover': { borderColor: color.brand, background: color.brandTint },
+})
+export const inspectWrapper = css({
+  position: 'relative',
+  borderRadius: '8px',
+  outline: '2px dashed transparent',
+  outlineOffset: '2px',
+  cursor: 'crosshair',
+  transition: 'outline-color 100ms ease',
+  '&:hover': { outlineColor: color.brand },
+  '&:focus-visible': { outlineColor: color.focus },
+})
+export const inspectTag = css({
+  position: 'absolute',
+  top: '-9px',
+  right: '8px',
+  zIndex: 5,
+  padding: '1px 7px',
+  borderRadius: '999px',
+  background: color.brand,
+  color: color.actionText,
+  fontSize: '10.5px',
+  fontWeight: 600,
+  pointerEvents: 'none',
+})
+export const inspectInner = css({ pointerEvents: 'none' })
+export const inspectSubBox = css({
+  position: 'relative',
+  borderRadius: '6px',
+  outline: '1.5px dashed transparent',
+  outlineOffset: '2px',
+  cursor: 'crosshair',
+  transition: 'outline-color 100ms ease',
+  '&:hover': { outlineColor: color.brandHover },
+  '&:hover > span': { opacity: 1 },
+  '&:focus-visible': { outlineColor: color.focus },
+})
+export const inspectSubTag = css({
+  position: 'absolute',
+  top: '-8px',
+  right: '4px',
+  zIndex: 7,
+  padding: '0 6px',
+  borderRadius: '999px',
+  background: color.brandHover,
+  color: color.actionText,
+  fontSize: '10px',
+  fontWeight: 600,
+  pointerEvents: 'none',
+  opacity: 0,
+  transition: 'opacity 100ms ease',
+})
+export const thInspectable = css({
+  cursor: 'crosshair',
+  '&:hover': { background: color.brandTint, color: color.brandHover },
+})
+export const qbeRowStyle = css({
+  background: color.surfaceSubtle,
+  '@media print': { display: 'none' },
+})
+export const qbeCell = css({
+  padding: '4px 6px',
+  borderBottom: `1px solid ${color.border}`,
+  fontWeight: 400,
+})
+export const qbeInput = css({
+  width: '100%',
+  minWidth: '64px',
+  boxSizing: 'border-box',
+  height: '26px',
+  padding: '0 7px',
+  borderRadius: '4px',
+  border: `1px solid ${color.borderStrong}`,
+  background: color.surface,
+  color: color.text,
+  font: 'inherit',
+  fontSize: '11.5px',
+  '&::placeholder': { color: color.textSecondary, opacity: 0.7 },
+  '&:focus': {
+    outline: `2px solid ${color.focus}`,
+    outlineOffset: '-1px',
+    borderColor: color.brand,
+  },
+})
+export const pasteNoticeRow = css({
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '6px',
+  alignSelf: 'start',
+  padding: '4px 10px',
+  borderRadius: '6px',
+  background: color.successTint,
+  color: color.text,
+  fontSize: '12px',
+  fontWeight: 500,
+})
+export const pasteDismissBtn = css({
+  appearance: 'none',
+  margin: 0,
+  padding: '2px',
+  border: 'none',
+  background: 'transparent',
+  color: color.textSecondary,
+  cursor: 'pointer',
+  display: 'inline-flex',
+  alignItems: 'center',
+})
+export const groupHeaderTr = css({
+  background: color.surfaceSubtle,
+})
+export const groupHeaderTd = css({
+  padding: '6px 10px',
+  borderBottom: `1px solid ${color.border}`,
+})
+export const groupToggleBtn = css({
+  appearance: 'none',
+  margin: 0,
+  padding: '2px 4px',
+  border: 'none',
+  borderRadius: '4px',
+  background: 'transparent',
+  color: color.text,
+  font: 'inherit',
+  fontSize: '12.5px',
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '6px',
+  cursor: 'pointer',
+  '&:hover': { color: color.brand },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '2px' },
+})
+export const groupColTag = css({
+  fontSize: '11.5px',
+  color: color.textSecondary,
+  fontWeight: 500,
+})
+export const groupValueLabel = css({
+  fontWeight: 600,
+  color: color.text,
+})
+export const groupCountPill = css({
+  padding: '1px 7px',
+  borderRadius: '999px',
+  background: color.surface,
+  border: `1px solid ${color.border}`,
+  fontSize: '11px',
+  fontWeight: 600,
+  color: color.textSecondary,
+})
+export const groupSubtotalTd = css({
+  padding: '6px 10px',
+  borderBottom: `1px solid ${color.border}`,
+  fontSize: '12px',
+  fontWeight: 600,
+  color: color.textSecondary,
+  fontVariantNumeric: 'tabular-nums',
+})
+export const donutLayout = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  gap: '18px',
+})
+export const donutRingWrap = css({
+  position: 'relative',
+  width: '144px',
+  height: '144px',
+  flexShrink: 0,
+})
+export const donutSvg = css({
+  width: '144px',
+  height: '144px',
+  display: 'block',
+})
+export const donutSliceClickable = css({
+  cursor: 'pointer',
+  transition: 'stroke-width 120ms ease, opacity 120ms ease',
+})
+export const donutCenter = css({
+  position: 'absolute',
+  inset: 0,
+  display: 'grid',
+  alignContent: 'center',
+  justifyItems: 'center',
+  pointerEvents: 'none',
+  textAlign: 'center',
+  padding: '0 22px',
+})
+export const donutTotalVal = css({
+  fontSize: '12.5px',
+  fontWeight: 700,
+  color: color.text,
+  fontVariantNumeric: 'tabular-nums',
+  lineHeight: 1.2,
+  maxWidth: '94px',
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  whiteSpace: 'nowrap',
+})
+export const donutTotalLabel = css({
+  fontSize: '10.5px',
+  fontWeight: 600,
+  textTransform: 'uppercase',
+  letterSpacing: '0.04em',
+  color: color.textSecondary,
+})
+export const donutLegend = css({
+  listStyle: 'none',
+  margin: 0,
+  padding: 0,
+  flex: '1 1 200px',
+  display: 'grid',
+  gap: '4px',
+})
+export const donutLegendBtn = css({
+  appearance: 'none',
+  margin: 0,
+  width: '100%',
+  padding: '5px 8px',
+  border: 'none',
+  borderRadius: '6px',
+  background: 'transparent',
+  font: 'inherit',
+  textAlign: 'left',
+  display: 'grid',
+  gridTemplateColumns: '10px minmax(0, 1fr) auto auto',
+  alignItems: 'center',
+  gap: '8px',
+})
+export const donutSwatch = css({
+  width: '10px',
+  height: '10px',
+  borderRadius: '50%',
+  display: 'inline-block',
+})
+export const donutLegendName = css({
+  fontSize: '12.5px',
+  fontWeight: 500,
+  color: color.text,
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  whiteSpace: 'nowrap',
+})
+export const donutLegendShare = css({
+  fontSize: '11.5px',
+  color: color.textSecondary,
+  fontVariantNumeric: 'tabular-nums',
+})
+
+export const handheldFieldWrap = css({ display: 'grid', gap: '4px' })
+export const sigCanvasStyle = css({
+  width: '100%',
+  maxWidth: '320px',
+  height: '100px',
+  borderRadius: '6px',
+  border: `1px dashed ${color.border}`,
+  background: color.surface,
+  cursor: 'crosshair',
+  touchAction: 'none',
+})
+export const quantityRow = css({
+  display: 'grid',
+  gridTemplateColumns: 'minmax(0, 1fr) auto',
+  gap: '8px',
+  alignItems: 'end',
+})
+export const quantityInputWrap = css({ minWidth: 0 })
+export const quantityStepGroup = css({ display: 'flex', gap: '4px', paddingBottom: '2px' })
+export const scanRow = css({
+  display: 'grid',
+  gridTemplateColumns: 'minmax(0, 1fr) auto',
+  gap: '8px',
+  alignItems: 'end',
+})
+export const scanActionGroup = css({
+  display: 'flex',
+  alignItems: 'center',
+  gap: '6px',
+  paddingBottom: '2px',
+})
+export const handheldCardList = css({ display: 'grid', gap: '8px' })
+export const handheldRowCard = css({
+  padding: '10px 12px',
+  display: 'grid',
+  gap: '8px',
+})
+export const handheldCardHead = css({
+  display: 'flex',
+  justifyContent: 'space-between',
+  alignItems: 'flex-start',
+  gap: '8px',
+})
+export const handheldCardTitleGroup = css({ display: 'grid', gap: '2px', minWidth: 0 })
+export const handheldCardTitle = css({
+  fontSize: '13.5px',
+  color: color.text,
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  whiteSpace: 'nowrap',
+})
+export const handheldCardSub = css({ fontSize: '12px', color: color.textSecondary })
+export const handheldCardRight = css({
+  display: 'flex',
+  alignItems: 'center',
+  gap: '6px',
+  flexShrink: 0,
+})
+export const handheldCardMetric = css({
+  fontSize: '13.5px',
+  fontVariantNumeric: 'tabular-nums',
+  color: color.text,
+})
+export const handheldDetailGrid = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  gap: '6px 12px',
+  fontSize: '12px',
+  color: color.text,
+})
+export const handheldDetailItem = css({ display: 'inline-flex', gap: '4px' })
+export const handheldDetailLabel = css({ color: color.textSecondary })
+export const handheldCardActions = css({ display: 'flex', flexWrap: 'wrap', gap: '6px' })

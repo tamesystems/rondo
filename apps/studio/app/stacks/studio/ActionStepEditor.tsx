@@ -1,0 +1,1378 @@
+import { css, on, type RemixNode } from 'remix/component'
+
+import type {
+  ActionButtonSpec,
+  BindingExpr,
+  DeclaredOrchestrationInput,
+  StackAction,
+  StackBlock,
+  StackSpec,
+  TableColumnSpec,
+} from '@tamesystems/rondo-stacks'
+import {
+  Button,
+  color,
+  Icon,
+  muted,
+  SelectField,
+  SwitchField,
+  TextField,
+  Tooltip,
+} from '@tamesystems/rondo-ui'
+
+import { renderBindingPreviewChip, renderInsertValuePicker } from './InspectorControls.tsx'
+import type { InspectorEnv } from './InspectorParts.tsx'
+
+export interface ActionStepEditorProps {
+  readonly cardId: string
+  readonly blockId: string
+  readonly button: ActionButtonSpec
+  readonly env: InspectorEnv
+}
+
+export interface StepsListEditorOptions {
+  readonly idPrefix: string
+  readonly heading: string
+  readonly emptyText: string
+  readonly steps: readonly StackAction[]
+  readonly env: InspectorEnv
+  readonly itemColumns?: readonly TableColumnSpec[] | undefined
+  readonly allowOnSuccess?: boolean | undefined
+  readonly onChange: (next: readonly StackAction[]) => void
+}
+
+export interface KnownStateOption {
+  readonly key: string
+  readonly label: string
+}
+
+export function collectKnownStateKeys(spec: StackSpec): KnownStateOption[] {
+  const seen = new Map<string, string>()
+  for (const key of Object.keys(spec.initialState)) {
+    seen.set(key, key)
+  }
+  const visit = (blocks: readonly StackBlock[]) => {
+    for (const block of blocks) {
+      if (block.kind === 'form') {
+        for (const field of block.fields) {
+          seen.set(field.stateKey, `${field.label} (${field.stateKey})`)
+        }
+      } else if (block.kind === 'section') {
+        visit(block.blocks)
+      } else if (block.kind === 'split') {
+        visit(block.left)
+        visit(block.right)
+      }
+    }
+  }
+  for (const card of spec.cards) {
+    visit(card.blocks)
+  }
+  return [...seen.entries()].map(([key, label]) => ({ key, label }))
+}
+
+export function formatInputBinding(expr: BindingExpr): string {
+  if (expr === null) {
+    return ''
+  }
+  if (typeof expr === 'string' || typeof expr === 'number' || typeof expr === 'boolean') {
+    return String(expr)
+  }
+  if ('$state' in expr) {
+    return `$state:${expr.$state}`
+  }
+  if ('$item' in expr) {
+    return `$item:${expr.$item}`
+  }
+  if ('$template' in expr) {
+    return expr.$template
+  }
+  if ('$user' in expr) {
+    return `$user:${expr.$user}`
+  }
+  return JSON.stringify(expr)
+}
+
+export function parseInputBinding(raw: string): BindingExpr {
+  const trimmed = raw.trim()
+  if (trimmed.startsWith('$state:')) {
+    return { $state: trimmed.slice('$state:'.length).trim() }
+  }
+  if (trimmed.startsWith('$item:')) {
+    return { $item: trimmed.slice('$item:'.length).trim() }
+  }
+  if (trimmed.startsWith('$user:')) {
+    const field = trimmed.slice('$user:'.length).trim()
+    if (field === 'userId' || field === 'environment' || field === 'userName') {
+      return { $user: field }
+    }
+  }
+  if (trimmed.includes('{{')) {
+    return { $template: trimmed }
+  }
+  return raw
+}
+
+function collectSpecTableSources(spec: StackSpec): readonly {
+  readonly rowsPath: string
+  readonly label: string
+  readonly columns: readonly TableColumnSpec[]
+}[] {
+  const byPath = new Map<
+    string,
+    { readonly rowsPath: string; readonly label: string; readonly columns: TableColumnSpec[] }
+  >()
+  const visit = (blocks: readonly StackBlock[]) => {
+    for (const block of blocks) {
+      if (block.kind === 'table' && block.rowsPath.trim() !== '') {
+        const existing = byPath.get(block.rowsPath)
+        if (existing) {
+          const seen = new Set(existing.columns.map((c) => c.key))
+          for (const col of block.columns) {
+            if (!seen.has(col.key)) {
+              existing.columns.push(col)
+              seen.add(col.key)
+            }
+          }
+        } else {
+          byPath.set(block.rowsPath, {
+            rowsPath: block.rowsPath,
+            label: block.title.trim() ? `${block.title} (${block.rowsPath})` : block.rowsPath,
+            columns: [...block.columns],
+          })
+        }
+      } else if (block.kind === 'section') {
+        visit(block.blocks)
+      } else if (block.kind === 'split') {
+        visit(block.left)
+        visit(block.right)
+      }
+    }
+  }
+  for (const card of spec.cards) {
+    visit(card.blocks)
+  }
+  return [...byPath.values()]
+}
+
+function resolveQuickInputSource(
+  expr: BindingExpr,
+  knownKeys: readonly KnownStateOption[],
+  itemColumns?: readonly TableColumnSpec[],
+): string {
+  if (typeof expr === 'object' && expr !== null) {
+    if ('$item' in expr && itemColumns?.some((col) => col.key === expr.$item)) {
+      return `item:${expr.$item}`
+    }
+    if ('$state' in expr && knownKeys.some((k) => k.key === expr.$state)) {
+      return `state:${expr.$state}`
+    }
+  }
+  return ''
+}
+
+function renderInputRow(options: {
+  readonly spec: StackSpec
+  readonly stepIndex: string
+  readonly inputName: string
+  readonly expr: BindingExpr
+  readonly knownKeys: readonly KnownStateOption[]
+  readonly itemColumns?: readonly TableColumnSpec[] | undefined
+  readonly onRename: (nextName: string) => void
+  readonly onChangeExpr: (nextExpr: BindingExpr) => void
+  readonly onRemove: () => void
+}): RemixNode {
+  const selectedQuick = resolveQuickInputSource(
+    options.expr,
+    options.knownKeys,
+    options.itemColumns,
+  )
+  const quickOptions = [
+    { value: '', label: 'Custom value / template…' },
+    ...(options.itemColumns ?? []).map((col) => ({
+      value: `item:${col.key}`,
+      label: col.label === col.key ? `Row: ${col.key}` : `Row: ${col.label} (${col.key})`,
+    })),
+    ...options.knownKeys.map((k) => ({ value: `state:${k.key}`, label: k.label })),
+  ]
+  const hasQuickMatch = selectedQuick !== ''
+
+  return (
+    <div key={options.inputName} mix={inputRowCard}>
+      <div mix={inputRowTop}>
+        <TextField
+          id={`insp-step-${options.stepIndex}-in-${options.inputName}`}
+          label="Orchestration input"
+          value={options.inputName}
+          onChange={(val) => {
+            const clean = val.trim()
+            if (clean !== '' && clean !== options.inputName) {
+              options.onRename(clean)
+            }
+          }}
+        />
+        <Tooltip label="Remove input" align="end">
+          <button
+            type="button"
+            aria-label={`Remove input ${options.inputName}`}
+            mix={[iconRemoveBtn, on('click', options.onRemove)]}
+          >
+            <Icon name="trash" size={14} />
+          </button>
+        </Tooltip>
+      </div>
+      <SelectField
+        id={`insp-step-${options.stepIndex}-src-${options.inputName}`}
+        label="Value source"
+        value={selectedQuick}
+        options={quickOptions}
+        onChange={(value) => {
+          if (value.startsWith('item:')) {
+            options.onChangeExpr({ $item: value.slice('item:'.length) })
+          } else if (value.startsWith('state:')) {
+            options.onChangeExpr({ $state: value.slice('state:'.length) })
+          } else if (hasQuickMatch) {
+            options.onChangeExpr('')
+          }
+        }}
+      />
+      {!hasQuickMatch ? (
+        <>
+          <TextField
+            id={`insp-step-${options.stepIndex}-val-${options.inputName}`}
+            label="Fixed value or placeholder"
+            value={formatInputBinding(options.expr)}
+            placeholder="{{selectedOrder.F4201_DOCO}}"
+            onChange={(value) => options.onChangeExpr(parseInputBinding(value))}
+          />
+          {renderInsertValuePicker({
+            id: `insp-step-${options.stepIndex}-pick-${options.inputName}`,
+            spec: options.spec,
+            itemColumns: options.itemColumns,
+            onInsert: (token) => {
+              const current = formatInputBinding(options.expr)
+              options.onChangeExpr(parseInputBinding(current ? `${current}${token}` : token))
+            },
+          })}
+          {renderBindingPreviewChip({
+            spec: options.spec,
+            expr: options.expr,
+            rawText: formatInputBinding(options.expr),
+            itemColumns: options.itemColumns,
+          })}
+        </>
+      ) : null}
+    </div>
+  )
+}
+
+function normalizeToken(raw: string): string {
+  return raw.toLowerCase().replaceAll(/[^a-z0-9]/g, '')
+}
+
+function matchDeclaredInputExpr(
+  inputName: string,
+  knownKeys: readonly KnownStateOption[],
+  itemColumns?: readonly TableColumnSpec[],
+): BindingExpr {
+  const norm = normalizeToken(inputName)
+  if (norm === '') {
+    return ''
+  }
+  const colMatch = itemColumns?.find(
+    (col) =>
+      normalizeToken(col.key) === norm ||
+      normalizeToken(col.label) === norm ||
+      normalizeToken(col.key).endsWith(norm),
+  )
+  if (colMatch) {
+    return { $item: colMatch.key }
+  }
+  const exactKey = knownKeys.find(
+    (k) => normalizeToken(k.key) === norm || normalizeToken(k.label.split(' (')[0] ?? '') === norm,
+  )
+  if (exactKey) {
+    return { $state: exactKey.key }
+  }
+  const partialKey = knownKeys.find((k) => {
+    const nk = normalizeToken(k.key)
+    return nk.length >= 4 && (norm.includes(nk) || nk.includes(norm))
+  })
+  return partialKey ? { $state: partialKey.key } : ''
+}
+
+function buildAutoFilledInputs(
+  declaredInputs: readonly DeclaredOrchestrationInput[],
+  existing: Readonly<Record<string, BindingExpr>>,
+  knownKeys: readonly KnownStateOption[],
+  itemColumns?: readonly TableColumnSpec[],
+): Record<string, BindingExpr> {
+  const next: Record<string, BindingExpr> = { ...existing }
+  for (const inp of declaredInputs) {
+    if (!(inp.name in next)) {
+      next[inp.name] = matchDeclaredInputExpr(inp.name, knownKeys, itemColumns)
+    }
+  }
+  return next
+}
+
+/** Reusable visual key/value input mapper for button actions and card auto-load lookups. */
+export function renderOrchestrationInputsEditor(options: {
+  readonly idPrefix: string
+  readonly spec: StackSpec
+  readonly inputs: Readonly<Record<string, BindingExpr>>
+  readonly knownKeys: readonly KnownStateOption[]
+  readonly itemColumns?: readonly TableColumnSpec[] | undefined
+  readonly declaredInputs?: readonly DeclaredOrchestrationInput[] | undefined
+  readonly heading?: string | undefined
+  readonly onChange: (nextInputs: Readonly<Record<string, BindingExpr>>) => void
+}): RemixNode {
+  const { idPrefix, spec, inputs, knownKeys, itemColumns, declaredInputs, onChange } = options
+  const heading = options.heading ?? 'Inputs sent to JDE'
+  const entries = Object.entries(inputs)
+  const missingDeclared = (declaredInputs ?? []).filter((inp) => !(inp.name in inputs))
+  return (
+    <div mix={inputsBox}>
+      <div mix={inputsHeader}>
+        <span mix={miniLabel}>{`${heading} (${entries.length})`}</span>
+        <span mix={inputsAddWrap}>
+          {missingDeclared.length > 0 ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              onPress={() =>
+                onChange(
+                  buildAutoFilledInputs(declaredInputs ?? [], inputs, knownKeys, itemColumns),
+                )
+              }
+            >
+              {`Auto-fill (${missingDeclared.length})`}
+            </Button>
+          ) : null}
+          <Button
+            size="sm"
+            variant="ghost"
+            onPress={() => {
+              const name = `Input_${entries.length + 1}`
+              const defaultItemCol = itemColumns?.[0]?.key
+              const defaultKey = knownKeys[0]?.key
+              let defaultExpr: BindingExpr = ''
+              if (defaultItemCol !== undefined) {
+                defaultExpr = { $item: defaultItemCol }
+              } else if (defaultKey !== undefined) {
+                defaultExpr = { $state: defaultKey }
+              }
+              onChange({ ...inputs, [name]: defaultExpr })
+            }}
+          >
+            + Add input
+          </Button>
+        </span>
+      </div>
+      {entries.length === 0 ? (
+        <p mix={[muted, tinyNote]}>
+          No inputs connected yet. Click + Add input to send a field to JD Edwards.
+        </p>
+      ) : (
+        entries.map(([inputName, expr]) =>
+          renderInputRow({
+            spec,
+            stepIndex: idPrefix,
+            inputName,
+            expr,
+            knownKeys,
+            itemColumns,
+            onRename: (nextName) => {
+              const rebuilt = Object.fromEntries(
+                entries.map(([k, v]) => [k === inputName ? nextName : k, v]),
+              )
+              onChange(rebuilt)
+            },
+            onChangeExpr: (nextExpr) => onChange({ ...inputs, [inputName]: nextExpr }),
+            onRemove: () => {
+              const rest = Object.fromEntries(entries.filter(([k]) => k !== inputName))
+              onChange(rest)
+            },
+          }),
+        )
+      )}
+    </div>
+  )
+}
+
+function renderRepeatingGridInputs(options: {
+  readonly idPrefix: string
+  readonly step: Extract<StackAction, { type: 'callOrchestration' }>
+  readonly env: InspectorEnv
+  readonly knownKeys: readonly KnownStateOption[]
+  readonly onReplace: (next: StackAction) => void
+}): RemixNode {
+  const { idPrefix, step, env, knownKeys, onReplace } = options
+  const tableSources = collectSpecTableSources(env.spec)
+  const currentRowsPath = step.repeatingRowsPath ?? ''
+  const matchedColumns = tableSources.find((src) => src.rowsPath === currentRowsPath)?.columns ?? []
+  const sourceOptions = [
+    { value: '', label: 'Choose line-item table…' },
+    ...tableSources.map((src) => ({ value: src.rowsPath, label: src.label })),
+  ]
+  if (currentRowsPath !== '' && !tableSources.some((src) => src.rowsPath === currentRowsPath)) {
+    sourceOptions.push({ value: currentRowsPath, label: currentRowsPath })
+  }
+  return (
+    <>
+      {tableSources.length > 0 ? (
+        <SelectField
+          id={`insp-step-${idPrefix}-reprows`}
+          label="Detail rows table"
+          value={currentRowsPath}
+          options={sourceOptions}
+          hint="Rows from this table are sent together inside the repeating grid."
+          onChange={(value) => onReplace({ ...step, repeatingRowsPath: value.trim() || undefined })}
+        />
+      ) : (
+        <TextField
+          id={`insp-step-${idPrefix}-reprows`}
+          label="Detail rows source"
+          value={currentRowsPath}
+          placeholder="lines"
+          hint="Saved list of detail rows to send inside the repeating grid."
+          onChange={(value) => onReplace({ ...step, repeatingRowsPath: value.trim() || undefined })}
+        />
+      )}
+      {renderOrchestrationInputsEditor({
+        idPrefix: `${idPrefix}-rep`,
+        spec: env.spec,
+        inputs: step.repeatingInputs ?? {},
+        knownKeys,
+        itemColumns: matchedColumns,
+        heading: 'Per-row grid inputs',
+        onChange: (repeatingInputs) =>
+          onReplace({
+            ...step,
+            repeatingInputs: Object.keys(repeatingInputs).length > 0 ? repeatingInputs : undefined,
+          }),
+      })}
+    </>
+  )
+}
+
+function renderOrchestrationStepEditor(options: {
+  readonly idPrefix: string
+  readonly step: Extract<StackAction, { type: 'callOrchestration' }>
+  readonly env: InspectorEnv
+  readonly knownKeys: readonly KnownStateOption[]
+  readonly itemColumns?: readonly TableColumnSpec[] | undefined
+  readonly allowOnSuccess: boolean
+  readonly onReplace: (next: StackAction) => void
+}): RemixNode {
+  const { idPrefix, step, env, knownKeys, itemColumns, allowOnSuccess, onReplace } = options
+  const orchOptions = Object.entries(env.spec.orchestrations).map(([key, b]) => ({
+    value: key,
+    label: `${b.label} (${b.name})`,
+  }))
+
+  return (
+    <div mix={stepBody}>
+      <SelectField
+        id={`insp-step-${idPrefix}-orch`}
+        label="JD Edwards orchestration"
+        value={step.binding}
+        options={orchOptions}
+        onChange={(bindingKey) => {
+          const nextBinding = env.spec.orchestrations[bindingKey]
+          const shouldAutoFill =
+            Object.keys(step.inputs).length === 0 && (nextBinding?.declaredInputs?.length ?? 0) > 0
+          const nextInputs = shouldAutoFill
+            ? buildAutoFilledInputs(nextBinding?.declaredInputs ?? [], {}, knownKeys, itemColumns)
+            : step.inputs
+          onReplace({ ...step, binding: bindingKey, inputs: nextInputs })
+        }}
+      />
+      <TextField
+        id={`insp-step-${idPrefix}-target`}
+        label="Save results as"
+        value={step.targetStateKey ?? ''}
+        placeholder="orders"
+        hint="Tables and summary blocks use this name to show the returned rows."
+        onChange={(value) => onReplace({ ...step, targetStateKey: value.trim() || undefined })}
+      />
+      {renderOrchestrationInputsEditor({
+        idPrefix,
+        spec: env.spec,
+        inputs: step.inputs,
+        knownKeys,
+        itemColumns,
+        declaredInputs: env.spec.orchestrations[step.binding]?.declaredInputs,
+        onChange: (inputs) => onReplace({ ...step, inputs }),
+      })}
+      {env.spec.orchestrations[step.binding]?.inputFormat === 'repeating'
+        ? renderRepeatingGridInputs({ idPrefix, step, env, knownKeys, onReplace })
+        : null}
+      {allowOnSuccess ? (
+        <div mix={onSuccessBox}>
+          {step.onSuccess && step.onSuccess.length > 0 ? (
+            renderStepsListEditor({
+              idPrefix: `${idPrefix}-ok`,
+              heading: 'After this succeeds',
+              emptyText: 'Add follow-up steps.',
+              steps: step.onSuccess,
+              env,
+              itemColumns,
+              allowOnSuccess: false,
+              onChange: (next) =>
+                onReplace({ ...step, onSuccess: next.length > 0 ? next : undefined }),
+            })
+          ) : (
+            <Button
+              size="sm"
+              variant="ghost"
+              onPress={() => {
+                const firstCard = env.spec.cards[0]
+                const seed: StackAction = firstCard
+                  ? { type: 'navigate', cardId: firstCard.id }
+                  : { type: 'closeDrawer' }
+                onReplace({ ...step, onSuccess: [seed] })
+              }}
+            >
+              + Add follow-up step on success
+            </Button>
+          )}
+        </div>
+      ) : null}
+      <Button
+        size="sm"
+        variant="ghost"
+        onPress={() => env.onSelect({ kind: 'orchestration', key: step.binding })}
+      >
+        Edit orchestration settings →
+      </Button>
+    </div>
+  )
+}
+
+function renderSetStateStepEditor(
+  idPrefix: string,
+  step: Extract<StackAction, { type: 'setState' }>,
+  env: InspectorEnv,
+  itemColumns: readonly TableColumnSpec[] | undefined,
+  onReplace: (next: StackAction) => void,
+): RemixNode {
+  return (
+    <div mix={stepBody}>
+      <TextField
+        id={`insp-step-${idPrefix}-key`}
+        label="Save value as"
+        value={step.key}
+        onChange={(key) => onReplace({ ...step, key: key.trim() || step.key })}
+      />
+      <TextField
+        id={`insp-step-${idPrefix}-val`}
+        label="Value"
+        value={formatInputBinding(step.value)}
+        onChange={(value) => onReplace({ ...step, value: parseInputBinding(value) })}
+      />
+      {renderInsertValuePicker({
+        id: `insp-step-${idPrefix}-valpick`,
+        spec: env.spec,
+        itemColumns,
+        onInsert: (token) => {
+          const current = formatInputBinding(step.value)
+          onReplace({
+            ...step,
+            value: parseInputBinding(current ? `${current}${token}` : token),
+          })
+        },
+      })}
+    </div>
+  )
+}
+
+function renderNavigateStepEditor(
+  idPrefix: string,
+  step: Extract<StackAction, { type: 'navigate' }>,
+  env: InspectorEnv,
+  onReplace: (next: StackAction) => void,
+): RemixNode {
+  return (
+    <div mix={stepBody}>
+      <SelectField
+        id={`insp-step-${idPrefix}-card`}
+        label="Destination card"
+        value={step.cardId}
+        options={env.spec.cards.map((c) => ({ value: c.id, label: c.title }))}
+        onChange={(cardId) => onReplace({ ...step, cardId })}
+      />
+      <SelectField
+        id={`insp-step-${idPrefix}-pres`}
+        label="Open as"
+        value={step.presentation ?? 'card'}
+        options={[
+          { value: 'card', label: 'Full card', icon: 'layout' },
+          { value: 'drawer', label: 'Slide-over detail drawer', icon: 'panelRight' },
+        ]}
+        onChange={(value) =>
+          onReplace({
+            type: 'navigate',
+            cardId: step.cardId,
+            presentation: value === 'drawer' ? 'drawer' : undefined,
+          })
+        }
+      />
+    </div>
+  )
+}
+
+function renderShellStepEditor(
+  idPrefix: string,
+  step: Extract<StackAction, { type: 'openE1Ube' | 'openFastPath' | 'openMessageCenter' }>,
+  onReplace: (next: StackAction) => void,
+): RemixNode {
+  if (step.type === 'openE1Ube') {
+    return (
+      <div mix={css({ display: 'grid', gap: '8px', gridTemplateColumns: '1fr 1fr' })}>
+        <TextField
+          id={`${idPrefix}-ube-id`}
+          label="Batch Report (UBE ID)"
+          value={step.ubeId}
+          placeholder="R014021"
+          onChange={(val) => onReplace({ ...step, ubeId: val })}
+        />
+        <TextField
+          id={`${idPrefix}-ube-ver`}
+          label="Version (optional)"
+          value={step.version ?? ''}
+          placeholder="XJDE0001"
+          onChange={(val) => onReplace({ ...step, version: val.trim() || undefined })}
+        />
+      </div>
+    )
+  }
+  if (step.type === 'openFastPath') {
+    return (
+      <TextField
+        id={`${idPrefix}-fastpath`}
+        label="EnterpriseOne Fast Path"
+        value={step.command}
+        placeholder="WSJ"
+        onChange={(val) => onReplace({ ...step, command: val })}
+      />
+    )
+  }
+  return (
+    <p mix={[muted, tinyNote]}>
+      Opens the signed-in user&apos;s JD Edwards Work Center / Message Center.
+    </p>
+  )
+}
+
+function renderSimpleStepBody(
+  step: Extract<StackAction, { type: 'closeDrawer' | 'printLabel' | 'resetState' | 'runUbe' }>,
+  idPrefix: string,
+  onReplace: (next: StackAction) => void,
+): RemixNode {
+  if (step.type === 'runUbe') {
+    return renderRunUbeStepEditor(idPrefix, step, onReplace)
+  }
+  if (step.type === 'closeDrawer') {
+    return <p mix={[muted, tinyNote]}>Closes the open slide-over detail drawer.</p>
+  }
+  if (step.type === 'printLabel') {
+    const kindLabel = step.format === 'zpl' ? 'Zebra ZPL label' : 'JDE report label'
+    return <p mix={[muted, tinyNote]}>{`Prints ${kindLabel} "${step.label}".`}</p>
+  }
+  return (
+    <p mix={[muted, tinyNote]}>Clears entered form values and results back to their defaults.</p>
+  )
+}
+
+function renderRunUbeStepEditor(
+  idPrefix: string,
+  step: Extract<StackAction, { type: 'runUbe' }>,
+  onReplace: (next: StackAction) => void,
+): RemixNode {
+  return (
+    <div mix={stepBody}>
+      <TextField
+        id={`insp-step-${idPrefix}-ube`}
+        label="UBE report ID"
+        value={step.reportName}
+        placeholder="R42565"
+        onChange={(reportName) =>
+          onReplace({ ...step, reportName: reportName.trim().toUpperCase() })
+        }
+      />
+      <TextField
+        id={`insp-step-${idPrefix}-ube-ver`}
+        label="UBE version"
+        value={step.reportVersion}
+        placeholder="XJDE0001"
+        onChange={(reportVersion) =>
+          onReplace({ ...step, reportVersion: reportVersion.trim().toUpperCase() })
+        }
+      />
+      <TextField
+        id={`insp-step-${idPrefix}-ube-target`}
+        label="Save job status to field (optional)"
+        value={step.targetStateKey ?? ''}
+        placeholder="lastUbeJob"
+        onChange={(v) => onReplace({ ...step, targetStateKey: v.trim() || undefined })}
+      />
+      <SwitchField
+        id={`insp-step-${idPrefix}-ube-pdf`}
+        label="Download and preview PDF when finished"
+        checked={step.downloadPdf === true}
+        onChange={(downloadPdf) => onReplace({ ...step, downloadPdf: downloadPdf || undefined })}
+      />
+    </div>
+  )
+}
+
+function renderRunScriptStepEditor(
+  idPrefix: string,
+  step: Extract<StackAction, { type: 'runScript' }>,
+  env: InspectorEnv,
+  onReplace: (next: StackAction) => void,
+): RemixNode {
+  const scripts = Object.entries(env.spec.scripts ?? {})
+  return (
+    <div mix={stepBody}>
+      <SelectField
+        id={`insp-step-${idPrefix}-script`}
+        label="Custom script"
+        value={step.scriptId}
+        options={scripts.map(([id, s]) => ({ value: id, label: s.label }))}
+        onChange={(scriptId) => onReplace({ type: 'runScript', scriptId })}
+      />
+      <Button
+        size="sm"
+        variant="ghost"
+        onPress={() => env.onSelect({ kind: 'script', scriptId: step.scriptId })}
+      >
+        Edit script →
+      </Button>
+    </div>
+  )
+}
+
+type SimpleStackAction = Extract<
+  StackAction,
+  { type: 'closeDrawer' | 'printLabel' | 'resetState' | 'runUbe' }
+>
+
+const SIMPLE_STEP_TYPES = new Set<StackAction['type']>([
+  'closeDrawer',
+  'printLabel',
+  'resetState',
+  'runUbe',
+])
+
+function isSimpleStep(step: StackAction): step is SimpleStackAction {
+  return SIMPLE_STEP_TYPES.has(step.type)
+}
+
+function renderWriteTagStepEditor(
+  idPrefix: string,
+  step: Extract<StackAction, { type: 'writeTag' }>,
+  env: InspectorEnv,
+  itemColumns: readonly TableColumnSpec[] | undefined,
+  onReplace: (next: StackAction) => void,
+): RemixNode {
+  const writableTags = Object.entries(env.spec.tags ?? {}).filter(
+    ([, tagSpec]) => tagSpec.mode === 'write',
+  )
+  return (
+    <div mix={stepBody}>
+      {writableTags.length > 0 ? (
+        <SelectField
+          id={`${idPrefix}-tag`}
+          label="PLC tag to write"
+          value={step.tag}
+          options={writableTags.map(([key, tagSpec]) => ({
+            value: key,
+            label: `${tagSpec.label} (${key})`,
+          }))}
+          onChange={(tag) => onReplace({ ...step, tag })}
+        />
+      ) : (
+        <TextField
+          id={`${idPrefix}-tag`}
+          label="PLC tag key"
+          value={step.tag}
+          placeholder="completeAck"
+          onChange={(tag) => onReplace({ ...step, tag: tag.trim() })}
+        />
+      )}
+      <TextField
+        id={`${idPrefix}-val`}
+        label="Value to write"
+        value={formatInputBinding(step.value)}
+        onChange={(value) => onReplace({ ...step, value: parseInputBinding(value) })}
+      />
+      {renderInsertValuePicker({
+        id: `${idPrefix}-valpick`,
+        spec: env.spec,
+        itemColumns,
+        onInsert: (token) => {
+          const current = formatInputBinding(step.value)
+          onReplace({
+            ...step,
+            value: parseInputBinding(current ? `${current}${token}` : token),
+          })
+        },
+      })}
+      <SwitchField
+        id={`${idPrefix}-confirm`}
+        label="Ask operator to confirm before writing PLC tag"
+        checked={step.confirm === true}
+        onChange={(confirm) => onReplace({ ...step, confirm: confirm || undefined })}
+      />
+    </div>
+  )
+}
+
+function renderStepBody(options: {
+  readonly idPrefix: string
+  readonly step: StackAction
+  readonly env: InspectorEnv
+  readonly knownKeys: readonly KnownStateOption[]
+  readonly itemColumns?: readonly TableColumnSpec[] | undefined
+  readonly allowOnSuccess: boolean
+  readonly onReplace: (next: StackAction) => void
+}): RemixNode {
+  const { idPrefix, step, env, knownKeys, itemColumns, allowOnSuccess, onReplace } = options
+  if (isSimpleStep(step)) {
+    return renderSimpleStepBody(step, idPrefix, onReplace)
+  }
+  switch (step.type) {
+    case 'callOrchestration':
+      return renderOrchestrationStepEditor({
+        idPrefix,
+        step,
+        env,
+        knownKeys,
+        itemColumns,
+        allowOnSuccess,
+        onReplace,
+      })
+    case 'navigate':
+      return renderNavigateStepEditor(idPrefix, step, env, onReplace)
+    case 'runScript':
+      return renderRunScriptStepEditor(idPrefix, step, env, onReplace)
+    case 'setState':
+      return renderSetStateStepEditor(idPrefix, step, env, itemColumns, onReplace)
+    case 'openE1App':
+      return renderOpenE1AppStepEditor({ idPrefix, step, env, knownKeys, itemColumns, onReplace })
+    case 'openE1Ube':
+    case 'openFastPath':
+    case 'openMessageCenter':
+      return renderShellStepEditor(idPrefix, step, onReplace)
+    case 'writeTag':
+      return renderWriteTagStepEditor(idPrefix, step, env, itemColumns, onReplace)
+  }
+}
+
+interface E1AppPreset {
+  readonly id: string
+  readonly label: string
+  readonly appId: string
+  readonly formId: string
+  readonly version: string
+}
+
+const COMMON_E1_APP_PRESETS: readonly E1AppPreset[] = [
+  {
+    id: 'P4210:W4210E',
+    label: 'Sales Order Entry (P4210)',
+    appId: 'P4210',
+    formId: 'W4210E',
+    version: 'ZJDE0001',
+  },
+  {
+    id: 'P4310:W4310A',
+    label: 'Purchase Order Entry (P4310)',
+    appId: 'P4310',
+    formId: 'W4310A',
+    version: 'ZJDE0001',
+  },
+  {
+    id: 'P43081:W43081A',
+    label: 'Purchase Order Approvals (P43081)',
+    appId: 'P43081',
+    formId: 'W43081A',
+    version: 'ZJDE0001',
+  },
+  {
+    id: 'P01012:W01012B',
+    label: 'Address Book Revisions (P01012)',
+    appId: 'P01012',
+    formId: 'W01012B',
+    version: 'ZJDE0001',
+  },
+  {
+    id: 'P41202:W41202A',
+    label: 'Item Availability (P41202)',
+    appId: 'P41202',
+    formId: 'W41202A',
+    version: 'ZJDE0001',
+  },
+  {
+    id: 'P4101:W4101E',
+    label: 'Item Master (P4101)',
+    appId: 'P4101',
+    formId: 'W4101E',
+    version: 'ZJDE0001',
+  },
+  {
+    id: 'P48013:W48013A',
+    label: 'Work Order Entry (P48013)',
+    appId: 'P48013',
+    formId: 'W48013A',
+    version: 'ZJDE0001',
+  },
+  {
+    id: 'P03B2002:W03B2002A',
+    label: 'Customer Ledger Inquiry (P03B2002)',
+    appId: 'P03B2002',
+    formId: 'W03B2002A',
+    version: 'ZJDE0001',
+  },
+  {
+    id: 'P0411:W0411G',
+    label: 'Voucher Entry / Inquiry (P0411)',
+    appId: 'P0411',
+    formId: 'W0411G',
+    version: 'ZJDE0001',
+  },
+]
+
+function formatAdhocQueryValue(
+  raw: string | Readonly<Record<string, unknown>> | undefined,
+): string {
+  if (typeof raw === 'string') {
+    return raw
+  }
+  return raw !== undefined ? JSON.stringify(raw) : ''
+}
+
+function renderOpenE1AppStepEditor(options: {
+  readonly idPrefix: string
+  readonly step: Extract<StackAction, { type: 'openE1App' }>
+  readonly env: InspectorEnv
+  readonly knownKeys: readonly KnownStateOption[]
+  readonly itemColumns?: readonly TableColumnSpec[] | undefined
+  readonly onReplace: (next: StackAction) => void
+}): RemixNode {
+  const { idPrefix, step, env, knownKeys, itemColumns, onReplace } = options
+  const matchedPreset = COMMON_E1_APP_PRESETS.find(
+    (p) => p.appId === step.appId && p.formId === step.formId,
+  )
+  return (
+    <div mix={stepBody}>
+      <SelectField
+        id={`insp-step-${idPrefix}-preset`}
+        label="Common JD Edwards app"
+        value={matchedPreset?.id ?? ''}
+        options={[
+          { value: '', label: 'Custom application / form ID…' },
+          ...COMMON_E1_APP_PRESETS.map((p) => ({ value: p.id, label: p.label })),
+        ]}
+        onChange={(presetId) => {
+          const picked = COMMON_E1_APP_PRESETS.find((p) => p.id === presetId)
+          if (picked) {
+            onReplace({
+              ...step,
+              appId: picked.appId,
+              formId: picked.formId,
+              version: step.version || picked.version,
+            })
+          }
+        }}
+      />
+      <TextField
+        id={`insp-step-${idPrefix}-appid`}
+        label="Application ID"
+        value={step.appId}
+        placeholder="P4210"
+        onChange={(value) => onReplace({ ...step, appId: value.trim().toUpperCase() })}
+      />
+      <TextField
+        id={`insp-step-${idPrefix}-formid`}
+        label="Form ID"
+        value={step.formId}
+        placeholder="W4210E"
+        onChange={(value) => onReplace({ ...step, formId: value.trim().toUpperCase() })}
+      />
+      <TextField
+        id={`insp-step-${idPrefix}-ver`}
+        label="Version (optional)"
+        value={step.version ?? ''}
+        placeholder="ZJDE0001"
+        onChange={(value) =>
+          onReplace({ ...step, version: value.trim().toUpperCase() || undefined })
+        }
+      />
+      <TextField
+        id={`insp-step-${idPrefix}-queryid`}
+        label="Saved Query UDO (optional)"
+        value={step.queryId ?? ''}
+        placeholder="QRY_OPEN_ORDERS"
+        onChange={(value) => onReplace({ ...step, queryId: value.trim() || undefined })}
+      />
+      <TextField
+        id={`insp-step-${idPrefix}-wlid`}
+        label="Watchlist ID (optional)"
+        value={step.watchlistId ?? ''}
+        placeholder="WL_HELD_ORDERS"
+        onChange={(value) => onReplace({ ...step, watchlistId: value.trim() || undefined })}
+      />
+      <TextField
+        id={`insp-step-${idPrefix}-adhoc`}
+        label="Ad-Hoc Query JSON (optional)"
+        value={formatAdhocQueryValue(step.adhocQueryJSON)}
+        placeholder='{"matchType":"MATCH_ALL","condition":[]}'
+        onChange={(value) => onReplace({ ...step, adhocQueryJSON: value.trim() || undefined })}
+      />
+      {renderOrchestrationInputsEditor({
+        idPrefix: `${idPrefix}-params`,
+        spec: env.spec,
+        inputs: step.params ?? {},
+        knownKeys,
+        itemColumns,
+        heading: 'Form parameters',
+        onChange: (params) =>
+          onReplace({
+            ...step,
+            params: Object.keys(params).length > 0 ? params : undefined,
+          }),
+      })}
+    </div>
+  )
+}
+
+const STEP_TITLE_BUILDERS: {
+  readonly [K in StackAction['type']]: (step: Extract<StackAction, { type: K }>) => string
+} = {
+  callOrchestration: () => 'Run JD Edwards orchestration',
+  closeDrawer: () => 'Close detail drawer',
+  runScript: () => 'Run custom script',
+  setState: () => 'Save a value',
+  openMessageCenter: () => 'Open Work Center',
+  resetState: () => 'Clear form',
+  navigate: (step) => (step.presentation === 'drawer' ? 'Open detail drawer' : 'Go to card'),
+  openE1App: (step) => `Open E1 app ${step.appId}`,
+  openE1Ube: (step) => `Run UBE ${step.ubeId}`,
+  openFastPath: (step) => `Fast Path ${step.command}`,
+  printLabel: (step) => `Print label (${step.label})`,
+  runUbe: (step) => `Run UBE ${step.reportName} (${step.reportVersion})`,
+  writeTag: (step) => `Write PLC tag (${step.tag})`,
+}
+
+function stepTitle(step: StackAction): string {
+  const builder = STEP_TITLE_BUILDERS[step.type] as (value: StackAction) => string
+  return builder(step)
+}
+
+function swapSteps(steps: readonly StackAction[], from: number, to: number): StackAction[] {
+  const next = [...steps]
+  const a = next[from]
+  const b = next[to]
+  if (a !== undefined && b !== undefined) {
+    next[from] = b
+    next[to] = a
+  }
+  return next
+}
+
+function renderAddStepToolbar(options: {
+  readonly env: InspectorEnv
+  readonly knownKeys: readonly KnownStateOption[]
+  readonly itemColumns?: readonly TableColumnSpec[] | undefined
+  readonly appendStep: (step: StackAction) => void
+}): RemixNode {
+  const { env, knownKeys, itemColumns, appendStep } = options
+  const firstOrch = Object.keys(env.spec.orchestrations)[0]
+  const firstCard = env.spec.cards[0]
+  const firstScript = Object.keys(env.spec.scripts ?? {})[0]
+  return (
+    <div mix={addStepRow}>
+      {firstOrch !== undefined ? (
+        <Button
+          size="sm"
+          variant="secondary"
+          onPress={() => {
+            const firstBinding = env.spec.orchestrations[firstOrch]
+            const autoInputs =
+              firstBinding?.declaredInputs && firstBinding.declaredInputs.length > 0
+                ? buildAutoFilledInputs(firstBinding.declaredInputs, {}, knownKeys, itemColumns)
+                : {}
+            appendStep({
+              type: 'callOrchestration',
+              binding: firstOrch,
+              inputs: autoInputs,
+              targetStateKey: `${firstOrch}Result`,
+            })
+          }}
+        >
+          + Run orchestration
+        </Button>
+      ) : null}
+      {firstCard !== undefined ? (
+        <Button
+          size="sm"
+          variant="secondary"
+          onPress={() => appendStep({ type: 'navigate', cardId: firstCard.id })}
+        >
+          + Go to card
+        </Button>
+      ) : null}
+      {firstScript !== undefined ? (
+        <Button
+          size="sm"
+          variant="secondary"
+          onPress={() => appendStep({ type: 'runScript', scriptId: firstScript })}
+        >
+          + Run script
+        </Button>
+      ) : null}
+      <Button
+        size="sm"
+        variant="ghost"
+        onPress={() =>
+          appendStep({ type: 'openE1App', appId: 'P4210', formId: 'W4210E', version: 'ZJDE0001' })
+        }
+      >
+        + Open E1 app
+      </Button>
+      <Button
+        size="sm"
+        variant="ghost"
+        onPress={() =>
+          appendStep({
+            type: 'openE1Ube',
+            ubeId: 'R014021',
+            version: 'XJDE0001',
+            syncRecent: true,
+          })
+        }
+      >
+        + Run UBE
+      </Button>
+      <Button
+        size="sm"
+        variant="ghost"
+        onPress={() => appendStep({ type: 'openFastPath', command: 'WSJ' })}
+      >
+        + Fast Path
+      </Button>
+      <Button size="sm" variant="ghost" onPress={() => appendStep({ type: 'openMessageCenter' })}>
+        + Work Center
+      </Button>
+      <Button
+        size="sm"
+        variant="ghost"
+        onPress={() => appendStep({ type: 'setState', key: 'note', value: '' })}
+      >
+        + Save value
+      </Button>
+      <Button size="sm" variant="ghost" onPress={() => appendStep({ type: 'closeDrawer' })}>
+        + Close drawer
+      </Button>
+      <Button size="sm" variant="ghost" onPress={() => appendStep({ type: 'resetState' })}>
+        + Clear form
+      </Button>
+    </div>
+  )
+}
+
+/** Reusable ordered action-steps editor supporting reordering, `onSuccess`, drawers, and `setState`. */
+export function renderStepsListEditor(options: StepsListEditorOptions): RemixNode {
+  const { idPrefix, heading, emptyText, steps, env, itemColumns, onChange } = options
+  const allowOnSuccess = options.allowOnSuccess ?? true
+  const knownKeys = collectKnownStateKeys(env.spec)
+  const appendStep = (step: StackAction) => onChange([...steps, step])
+
+  return (
+    <div mix={pipelineBox}>
+      <span mix={sectionLabel}>{`${heading} (${steps.length})`}</span>
+      {steps.length === 0 ? (
+        <p mix={[muted, tinyNote]}>{emptyText}</p>
+      ) : (
+        steps.map((step, index) => (
+          <div key={`${step.type}-${index}`} mix={stepCard}>
+            <div mix={stepCardHeader}>
+              <strong mix={stepHeading}>{`${index + 1}. ${stepTitle(step)}`}</strong>
+              <div mix={stepHeaderBtns}>
+                <Tooltip label="Move step up">
+                  <button
+                    type="button"
+                    aria-label={`Move step ${index + 1} up`}
+                    disabled={index === 0}
+                    mix={[
+                      iconUtilBtn,
+                      on('click', () => onChange(swapSteps(steps, index, index - 1))),
+                    ]}
+                  >
+                    <Icon name="arrowUp" size={13} />
+                  </button>
+                </Tooltip>
+                <Tooltip label="Move step down">
+                  <button
+                    type="button"
+                    aria-label={`Move step ${index + 1} down`}
+                    disabled={index === steps.length - 1}
+                    mix={[
+                      iconUtilBtn,
+                      on('click', () => onChange(swapSteps(steps, index, index + 1))),
+                    ]}
+                  >
+                    <Icon name="arrowDown" size={13} />
+                  </button>
+                </Tooltip>
+                <Tooltip label="Remove step" align="end">
+                  <button
+                    type="button"
+                    aria-label={`Remove step ${index + 1}`}
+                    mix={[
+                      iconRemoveBtn,
+                      on('click', () => onChange(steps.filter((_, i) => i !== index))),
+                    ]}
+                  >
+                    <Icon name="trash" size={14} />
+                  </button>
+                </Tooltip>
+              </div>
+            </div>
+            {renderStepBody({
+              idPrefix: idPrefix ? `${idPrefix}-${index}` : String(index),
+              step,
+              env,
+              knownKeys,
+              itemColumns,
+              allowOnSuccess,
+              onReplace: (next) =>
+                onChange(steps.map((existing, i) => (i === index ? next : existing))),
+            })}
+          </div>
+        ))
+      )}
+      {renderAddStepToolbar({ env, knownKeys, itemColumns, appendStep })}
+    </div>
+  )
+}
+
+/** Visual action pipeline editor for buttons: wire JDE inputs/outputs, `onSuccess`, drawers, and scripts. */
+export function renderActionStepsEditor(props: ActionStepEditorProps): RemixNode {
+  const { cardId, blockId, button, env } = props
+  return renderStepsListEditor({
+    idPrefix: '',
+    heading: 'Actions when clicked',
+    emptyText: 'No actions yet. Add an orchestration or card navigation step below.',
+    steps: button.actions,
+    env,
+    allowOnSuccess: true,
+    onChange: (actions) =>
+      env.onPatch({
+        op: 'updateActionButton',
+        cardId,
+        blockId,
+        buttonId: button.id,
+        patch: { actions },
+      }),
+  })
+}
+
+const pipelineBox = css({ display: 'grid', gap: '10px', minWidth: 0 })
+const sectionLabel = css({ fontSize: '13px', fontWeight: 600, color: color.text })
+const stepCard = css({
+  display: 'grid',
+  gap: '10px',
+  padding: '10px 12px',
+  borderRadius: '6px',
+  background: color.surfaceSubtle,
+  border: `1px solid ${color.border}`,
+})
+const stepCardHeader = css({
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '8px',
+})
+const stepHeaderBtns = css({ display: 'inline-flex', alignItems: 'center', gap: '2px' })
+const stepHeading = css({ fontSize: '12px', color: color.text })
+const stepBody = css({ display: 'grid', gap: '8px', minWidth: 0 })
+const onSuccessBox = css({
+  paddingTop: '8px',
+  borderTop: `1px dashed ${color.borderStrong}`,
+})
+const inputsBox = css({
+  display: 'grid',
+  gap: '8px',
+  paddingTop: '6px',
+  borderTop: `1px solid ${color.border}`,
+})
+const inputsHeader = css({
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '6px',
+})
+const inputsAddWrap = css({ flexShrink: 0, whiteSpace: 'nowrap' })
+const miniLabel = css({
+  fontSize: '12px',
+  fontWeight: 600,
+  color: color.textSecondary,
+  whiteSpace: 'nowrap',
+})
+const inputRowCard = css({
+  display: 'grid',
+  gap: '6px',
+  padding: '8px',
+  borderRadius: '4px',
+  background: color.surface,
+  border: `1px solid ${color.border}`,
+})
+const inputRowTop = css({
+  display: 'grid',
+  gridTemplateColumns: 'minmax(0, 1fr) auto',
+  alignItems: 'end',
+  gap: '6px',
+})
+const tinyNote = css({ margin: 0, fontSize: '12px', lineHeight: 1.4 })
+const addStepRow = css({ display: 'flex', flexWrap: 'wrap', gap: '6px' })
+const iconUtilBtn = css({
+  appearance: 'none',
+  margin: 0,
+  padding: 0,
+  width: '24px',
+  height: '24px',
+  borderRadius: '4px',
+  border: 'none',
+  background: 'transparent',
+  color: color.textSecondary,
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  cursor: 'pointer',
+  '&:hover:not(:disabled)': { background: color.surface, color: color.text },
+  '&:disabled': { opacity: 0.35, cursor: 'not-allowed' },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+})
+const iconRemoveBtn = css({
+  appearance: 'none',
+  margin: 0,
+  padding: 0,
+  width: '26px',
+  height: '26px',
+  borderRadius: '6px',
+  border: 'none',
+  background: 'transparent',
+  color: color.textSecondary,
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  cursor: 'pointer',
+  flexShrink: 0,
+  transition: 'background-color 120ms ease, color 120ms ease',
+  '&:hover': { background: color.dangerTint, color: color.dangerText },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+})

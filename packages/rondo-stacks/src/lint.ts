@@ -1,0 +1,1037 @@
+import {
+  assertNever,
+  validateE1AppLaunch,
+  validateE1UbeLaunch,
+  validateFastPathCommand,
+} from '@tamesystems/rondo-host'
+import { webLink } from '@tamesystems/rondo-ui/links'
+
+import { analyzeStackDataFlow } from './data-flow.ts'
+import { validateScanRulePattern } from './scan.ts'
+import {
+  resolveStackTargets,
+  type StackAction,
+  type StackBlock,
+  type StackSpec,
+  type StackTarget,
+} from './spec.ts'
+import { compileStackIR } from './stack-ir.ts'
+
+// Automated safety preflight linter for BA-authored Stacks.
+// Hard errors block execution/export; warnings highlight ergonomics or confirmation gaps.
+
+export type LintSeverity = 'error' | 'warning'
+
+export interface LintFinding {
+  readonly severity: LintSeverity
+  readonly code:
+    | 'MISSING_INITIAL_CARD'
+    | 'DUPLICATE_CARD_ID'
+    | 'UNKNOWN_ORCHESTRATION'
+    | 'UNKNOWN_SCRIPT'
+    | 'SCRIPT_SYNTAX_ERROR'
+    | 'UNKNOWN_NAV_TARGET'
+    | 'MUTATION_ON_ENTER'
+    | 'MUTATION_ON_CHANGE'
+    | 'MUTATION_WITHOUT_CONFIRM'
+    | 'INVALID_LINK'
+    | 'INVALID_E1_APP'
+    | 'INCOMPLETE_DYNAMIC_OPTIONS'
+    | 'INCOMPLETE_REPEATING_CALL'
+    | 'INVALID_FIELD_RANGE'
+    | 'INCOMPLETE_FILE_UPLOAD'
+    | 'INCOMPLETE_CHART'
+    | 'DATASERVICE_ON_MUTATION'
+    | 'INVALID_FORM_SERVICE'
+    | 'FORM_SERVICE_MISSING_SUBMIT'
+    | 'CARD_REFRESH_NO_ONENTER'
+    | 'UNWIRED_STATE_READ'
+    | 'MISSING_REQUIRED_INPUT'
+    | 'ANDROID_UNSUPPORTED_E1_ACTION'
+    | 'ANDROID_DESKTOP_FILE_UPLOAD'
+    | 'ANDROID_OTA_SCRIPT_POLICY'
+    | 'INVALID_SCAN_RULE'
+    | 'INCOMPLETE_MOBILE_CARD'
+    | 'INVALID_RECONCILE_BINDING'
+    | 'INVALID_UBE_ACTION'
+    | 'IGNITION_UNSUPPORTED_E1_ACTION'
+    | 'IGNITION_UNKNOWN_TAG'
+    | 'IGNITION_READONLY_TAG_WRITE'
+    | 'IGNITION_TAG_WRITE_AUTO_TRIGGER'
+    | 'IGNITION_TAG_WRITE_BEFORE_CONFIRM'
+    | 'IGNITION_NON_IGNITION_TAG_USAGE'
+  readonly message: string
+  readonly location: string
+}
+
+interface LintEnv {
+  readonly spec: StackSpec
+  readonly cardIds: ReadonlySet<string>
+  readonly targets: ReadonlySet<StackTarget>
+  readonly findings: LintFinding[]
+}
+
+type ActionTrigger = 'manual' | 'onEnter' | 'onChange'
+
+function lintMutationTrigger(
+  label: string,
+  trigger: ActionTrigger,
+  location: string,
+  env: LintEnv,
+): void {
+  if (trigger === 'onEnter') {
+    env.findings.push({
+      severity: 'error',
+      code: 'MUTATION_ON_ENTER',
+      message: `${label} cannot run automatically in onEnter.`,
+      location,
+    })
+  } else if (trigger === 'onChange') {
+    env.findings.push({
+      severity: 'error',
+      code: 'MUTATION_ON_CHANGE',
+      message: `${label} cannot run automatically when a field changes.`,
+      location,
+    })
+  }
+}
+
+function isIncompleteRepeatingCall(
+  action: Extract<StackAction, { type: 'callOrchestration' }>,
+): boolean {
+  const hasRowsPath =
+    action.repeatingRowsPath !== undefined && action.repeatingRowsPath.trim() !== ''
+  const hasInputs =
+    action.repeatingInputs !== undefined && Object.keys(action.repeatingInputs).length > 0
+  return !hasRowsPath || !hasInputs
+}
+
+function lintRequiredInputs(
+  bindingName: string,
+  declaredInputs: readonly { readonly name: string; readonly required?: boolean | undefined }[],
+  action: Extract<StackAction, { type: 'callOrchestration' }>,
+  location: string,
+  env: LintEnv,
+): void {
+  for (const inp of declaredInputs) {
+    if (inp.required !== true) {
+      continue
+    }
+    const inHeader = Object.hasOwn(action.inputs, inp.name)
+    const inRepeating =
+      action.repeatingInputs !== undefined && Object.hasOwn(action.repeatingInputs, inp.name)
+    if (!inHeader && !inRepeating) {
+      env.findings.push({
+        severity: 'warning',
+        code: 'MISSING_REQUIRED_INPUT',
+        message: `Required input "${inp.name}" for "${bindingName}" is not mapped in this action.`,
+        location,
+      })
+    }
+  }
+}
+
+function lintOrchestrationCall(
+  action: Extract<StackAction, { type: 'callOrchestration' }>,
+  location: string,
+  env: LintEnv,
+  trigger: ActionTrigger,
+): void {
+  const binding = env.spec.orchestrations[action.binding]
+  if (binding === undefined) {
+    env.findings.push({
+      severity: 'error',
+      code: 'UNKNOWN_ORCHESTRATION',
+      message: `Orchestration binding "${action.binding}" is not declared.`,
+      location,
+    })
+    return
+  }
+  if (binding.mode === 'mutation') {
+    lintMutationTrigger(`Mutation orchestration "${binding.name}"`, trigger, location, env)
+    const hasConfirm = Boolean(action.confirm || binding.confirmMessage?.trim())
+    if (!hasConfirm) {
+      env.findings.push({
+        severity: 'warning',
+        code: 'MUTATION_WITHOUT_CONFIRM',
+        message: `Mutation orchestration "${binding.name}" has no confirmation prompt.`,
+        location,
+      })
+    }
+  }
+  if (binding.inputFormat === 'repeating' && isIncompleteRepeatingCall(action)) {
+    env.findings.push({
+      severity: 'warning',
+      code: 'INCOMPLETE_REPEATING_CALL',
+      message: `Repeating orchestration "${binding.name}" needs both a detail rows source and per-row input mappings.`,
+      location,
+    })
+  }
+  if (binding.declaredInputs !== undefined) {
+    lintRequiredInputs(binding.name, binding.declaredInputs, action, location, env)
+  }
+  if (action.onSuccess !== undefined) {
+    lintActions(action.onSuccess, `${location}.onSuccess`, env, trigger)
+  }
+}
+
+function lintScriptCall(
+  action: Extract<StackAction, { type: 'runScript' }>,
+  location: string,
+  env: LintEnv,
+  trigger: ActionTrigger,
+): void {
+  const script = env.spec.scripts?.[action.scriptId]
+  if (script === undefined) {
+    env.findings.push({
+      severity: 'error',
+      code: 'UNKNOWN_SCRIPT',
+      message: `Script "${action.scriptId}" is not declared.`,
+      location,
+    })
+    return
+  }
+  if (script.mutates === true && trigger === 'onEnter') {
+    env.findings.push({
+      severity: 'error',
+      code: 'MUTATION_ON_ENTER',
+      message: `Mutating script "${script.label}" cannot run automatically in onEnter.`,
+      location,
+    })
+  }
+  if (script.mutates === true && trigger === 'onChange') {
+    env.findings.push({
+      severity: 'error',
+      code: 'MUTATION_ON_CHANGE',
+      message: `Mutating script "${script.label}" cannot run automatically when a field changes.`,
+      location,
+    })
+  }
+  const hasConfirmMessage =
+    script.confirmMessage !== undefined && script.confirmMessage.trim() !== ''
+  if (script.mutates === true && action.confirm !== true && !hasConfirmMessage) {
+    env.findings.push({
+      severity: 'warning',
+      code: 'MUTATION_WITHOUT_CONFIRM',
+      message: `Mutating script "${script.label}" has no confirmation prompt.`,
+      location,
+    })
+  }
+}
+
+function lintDeclaredScriptsSync(
+  spec: StackSpec,
+  targets: ReadonlySet<StackTarget>,
+  findings: LintFinding[],
+): void {
+  if (spec.scripts === undefined) {
+    return
+  }
+  const entries = Object.entries(spec.scripts)
+  for (const [id, script] of entries) {
+    if (script.code.trim() === '') {
+      findings.push({
+        severity: 'error',
+        code: 'SCRIPT_SYNTAX_ERROR',
+        message: 'Script code cannot be empty.',
+        location: `scripts.${id}`,
+      })
+    }
+  }
+  if ((targets.has('android') || targets.has('ios')) && entries.length > 0) {
+    findings.push({
+      severity: 'warning',
+      code: 'ANDROID_OTA_SCRIPT_POLICY',
+      message:
+        'Mobile target includes custom scripts. Mode A Managed Player only runs Tier-1 declarative specs OTA; bake into Mode B or MDM package to ship scripted Stacks on mobile.',
+      location: 'scripts',
+    })
+  }
+}
+
+/** Lazily loads Psychoscript only when a Stack declares scripts and compiles every script body. */
+export async function lintStackScripts(spec: StackSpec): Promise<LintFinding[]> {
+  const entries = Object.entries(spec.scripts ?? {})
+  if (entries.length === 0) {
+    return []
+  }
+  const { compileStackScript } = await import('./script-runner.ts')
+  const findings: LintFinding[] = []
+  for (const [id, script] of entries) {
+    const check = compileStackScript(script.code)
+    if (!check.ok) {
+      findings.push({
+        severity: 'error',
+        code: 'SCRIPT_SYNTAX_ERROR',
+        message: check.message ?? 'Script failed to compile.',
+        location: `scripts.${id}`,
+      })
+    }
+  }
+  return findings
+}
+
+/** Runs both synchronous structural safety checks and async Psychoscript compilation checks. */
+export async function lintStackSpecDeep(spec: StackSpec): Promise<LintFinding[]> {
+  const syncFindings = lintStackSpec(spec)
+  const scriptFindings = await lintStackScripts(spec)
+  return [...syncFindings, ...scriptFindings]
+}
+
+function lintOpenE1App(
+  action: Extract<StackAction, { type: 'openE1App' }>,
+  location: string,
+  env: LintEnv,
+): void {
+  const problem = validateE1AppLaunch({
+    appId: action.appId,
+    formId: action.formId,
+    version: action.version,
+  })
+  if (problem !== undefined) {
+    env.findings.push({
+      severity: 'error',
+      code: 'INVALID_E1_APP',
+      message: problem,
+      location,
+    })
+  }
+}
+
+function lintShellTarget(problem: string | undefined, location: string, env: LintEnv): void {
+  if (problem !== undefined) {
+    env.findings.push({
+      severity: 'error',
+      code: 'INVALID_E1_APP',
+      message: problem,
+      location,
+    })
+  }
+}
+
+function lintAndroidShellAction(label: string, location: string, env: LintEnv): void {
+  if (env.targets.has('android') || env.targets.has('ios')) {
+    const mobileOnly = !env.targets.has('e1')
+    env.findings.push({
+      severity: mobileOnly ? 'error' : 'warning',
+      code: 'ANDROID_UNSUPPORTED_E1_ACTION',
+      message: `${label} relies on the EnterpriseOne desktop JAS shell and is unavailable on mobile handhelds.`,
+      location,
+    })
+  }
+  if (env.targets.has('ignition')) {
+    const ignitionWithoutE1 = !env.targets.has('e1')
+    env.findings.push({
+      severity: ignitionWithoutE1 ? 'error' : 'warning',
+      code: 'IGNITION_UNSUPPORTED_E1_ACTION',
+      message: `${label} relies on the EnterpriseOne desktop JAS shell and is unavailable inside Ignition Perspective.`,
+      location,
+    })
+  }
+}
+
+function lintWriteTagAction(
+  action: Extract<StackAction, { type: 'writeTag' }>,
+  location: string,
+  env: LintEnv,
+  trigger: ActionTrigger,
+): void {
+  if (trigger === 'onEnter' || trigger === 'onChange') {
+    env.findings.push({
+      severity: 'error',
+      code: 'IGNITION_TAG_WRITE_AUTO_TRIGGER',
+      message: `PLC tag write "${action.tag}" cannot run automatically in ${trigger}.`,
+      location,
+    })
+  }
+  const tagSpec = env.spec.tags?.[action.tag]
+  if (tagSpec !== undefined && tagSpec.mode !== 'write') {
+    env.findings.push({
+      severity: 'error',
+      code: 'IGNITION_READONLY_TAG_WRITE',
+      message: `PLC tag "${tagSpec.label}" (${action.tag}) is declared read-only and cannot be written.`,
+      location,
+    })
+  }
+}
+
+function lintPrintLabelAction(
+  action: Extract<StackAction, { type: 'printLabel' }>,
+  location: string,
+  env: LintEnv,
+): void {
+  if (action.format === 'zpl' && (action.zplTemplate?.trim() ?? '') === '') {
+    env.findings.push({
+      severity: 'error',
+      code: 'INVALID_LINK',
+      message: `Label print action "${action.label}" requires a ZPL template.`,
+      location,
+    })
+  }
+  if (action.format === 'jdeReport') {
+    const key = action.binding?.trim() ?? ''
+    if (key === '' || env.spec.orchestrations[key] === undefined) {
+      env.findings.push({
+        severity: 'error',
+        code: 'UNKNOWN_ORCHESTRATION',
+        message: `Label print action "${action.label}" references unknown orchestration "${key}".`,
+        location,
+      })
+    }
+  }
+}
+
+type DesktopShellAction = Extract<
+  StackAction,
+  { type: 'openE1App' | 'openE1Ube' | 'openFastPath' | 'openMessageCenter' }
+>
+
+function isDesktopShellAction(action: StackAction): action is DesktopShellAction {
+  return (
+    action.type === 'openMessageCenter' ||
+    action.type === 'openE1App' ||
+    action.type === 'openE1Ube' ||
+    action.type === 'openFastPath'
+  )
+}
+
+function lintDesktopShellAction(action: DesktopShellAction, location: string, env: LintEnv): void {
+  switch (action.type) {
+    case 'openMessageCenter':
+      lintAndroidShellAction('Open Message Center', location, env)
+      break
+    case 'openE1App':
+      lintOpenE1App(action, location, env)
+      lintAndroidShellAction(`Open E1 App (${action.appId})`, location, env)
+      break
+    case 'openE1Ube':
+      lintShellTarget(
+        validateE1UbeLaunch({ ubeId: action.ubeId, version: action.version }),
+        location,
+        env,
+      )
+      lintAndroidShellAction(`Run E1 UBE (${action.ubeId})`, location, env)
+      break
+    case 'openFastPath':
+      lintShellTarget(validateFastPathCommand(action.command), location, env)
+      lintAndroidShellAction(`Fast Path (${action.command})`, location, env)
+      break
+    default:
+      assertNever(action)
+  }
+}
+
+function lintRunUbeAction(
+  action: Extract<StackAction, { type: 'runUbe' }>,
+  location: string,
+  env: LintEnv,
+): void {
+  const report = action.reportName.trim()
+  const version = action.reportVersion.trim()
+  if (!/^R[A-Z0-9]{2,9}$/i.test(report)) {
+    env.findings.push({
+      severity: 'error',
+      code: 'INVALID_UBE_ACTION',
+      message: `runUbe reportName "${action.reportName}" must be a valid JD Edwards UBE ID (e.g. R42565).`,
+      location,
+    })
+  }
+  if (version === '') {
+    env.findings.push({
+      severity: 'error',
+      code: 'INVALID_UBE_ACTION',
+      message: `runUbe "${report || 'report'}" requires a non-empty reportVersion (e.g. XJDE0001).`,
+      location,
+    })
+  }
+}
+
+function lintSingleAction(
+  action: StackAction,
+  location: string,
+  env: LintEnv,
+  trigger: ActionTrigger,
+): void {
+  if (isDesktopShellAction(action)) {
+    lintDesktopShellAction(action, location, env)
+    return
+  }
+  switch (action.type) {
+    case 'setState':
+    case 'resetState':
+    case 'closeDrawer':
+      break
+    case 'navigate':
+      if (!env.cardIds.has(action.cardId)) {
+        env.findings.push({
+          severity: 'error',
+          code: 'UNKNOWN_NAV_TARGET',
+          message: `Card "${action.cardId}" does not exist.`,
+          location,
+        })
+      }
+      break
+    case 'callOrchestration':
+      lintOrchestrationCall(action, location, env, trigger)
+      break
+    case 'runScript':
+      lintScriptCall(action, location, env, trigger)
+      break
+    case 'printLabel':
+      lintPrintLabelAction(action, location, env)
+      break
+    case 'runUbe':
+      lintRunUbeAction(action, location, env)
+      break
+    case 'writeTag':
+      lintWriteTagAction(action, location, env, trigger)
+      break
+    default:
+      assertNever(action)
+  }
+}
+
+function lintActions(
+  actions: readonly StackAction[],
+  location: string,
+  env: LintEnv,
+  trigger: ActionTrigger,
+): void {
+  const hasMutationCall = actions.some(
+    (step) =>
+      step.type === 'callOrchestration' &&
+      env.spec.orchestrations[step.binding]?.mode === 'mutation',
+  )
+  for (const action of actions) {
+    if (hasMutationCall && action.type === 'writeTag') {
+      env.findings.push({
+        severity: 'warning',
+        code: 'IGNITION_TAG_WRITE_BEFORE_CONFIRM',
+        message: `writeTag "${action.tag}" sits alongside a mutating JDE call. Move writeTag inside the mutation's onSuccess chain so the PLC handshake only runs after JDE confirms.`,
+        location,
+      })
+    }
+    lintSingleAction(action, location, env, trigger)
+  }
+}
+
+function lintLookupField(
+  field: Extract<StackBlock, { kind: 'form' }>['fields'][number],
+  here: string,
+  env: LintEnv,
+): void {
+  if (field.kind !== 'lookup' || !field.lookupBinding) {
+    return
+  }
+  const binding = env.spec.orchestrations[field.lookupBinding]
+  if (binding === undefined) {
+    env.findings.push({
+      severity: 'error',
+      code: 'UNKNOWN_ORCHESTRATION',
+      message: `Lookup field "${field.label}" points to unknown orchestration "${field.lookupBinding}".`,
+      location: `${here}.${field.id}`,
+    })
+  } else if (binding.mode === 'mutation') {
+    env.findings.push({
+      severity: 'error',
+      code: 'MUTATION_ON_ENTER',
+      message: `Lookup field "${field.label}" cannot use write orchestration "${binding.name}".`,
+      location: `${here}.${field.id}`,
+    })
+  }
+}
+
+function lintScanRule(
+  rule: NonNullable<Extract<StackBlock, { kind: 'form' }>['fields'][number]['scanRules']>[number],
+  loc: string,
+  env: LintEnv,
+): void {
+  const prefix = rule.prefix?.trim() ?? ''
+  const pattern = rule.pattern?.trim() ?? ''
+  if (rule.label.trim() === '' || (prefix === '' && pattern === '')) {
+    env.findings.push({
+      severity: 'error',
+      code: 'INVALID_SCAN_RULE',
+      message: `Scan rule "${rule.id}" needs a label and a prefix or regex pattern.`,
+      location: loc,
+    })
+  } else if (pattern !== '') {
+    const problem = validateScanRulePattern(pattern)
+    if (problem !== undefined) {
+      env.findings.push({
+        severity: 'error',
+        code: 'INVALID_SCAN_RULE',
+        message: `Scan rule "${rule.label}" has an invalid pattern: ${problem}`,
+        location: loc,
+      })
+    }
+  }
+  if (rule.onMatch !== undefined && rule.onMatch.length > 0) {
+    lintActions(rule.onMatch, `${loc}.onMatch`, env, 'manual')
+  }
+}
+
+function lintScanField(
+  field: Extract<StackBlock, { kind: 'form' }>['fields'][number],
+  here: string,
+  env: LintEnv,
+): void {
+  if (field.kind !== 'scan') {
+    return
+  }
+  for (const rule of field.scanRules ?? []) {
+    lintScanRule(rule, `${here}.${field.id}.scanRules.${rule.id}`, env)
+  }
+  if (field.onScan !== undefined && field.onScan.length > 0) {
+    lintActions(field.onScan, `${here}.${field.id}.onScan`, env, 'manual')
+  }
+}
+
+function lintNumericRange(
+  field: Extract<StackBlock, { kind: 'form' }>['fields'][number],
+  here: string,
+  env: LintEnv,
+): void {
+  if (field.kind !== 'number' && field.kind !== 'quantity') {
+    return
+  }
+  if (field.min !== undefined && field.max !== undefined && field.min > field.max) {
+    env.findings.push({
+      severity: 'warning',
+      code: 'INVALID_FIELD_RANGE',
+      message: `Number field "${field.label}" has a minimum greater than its maximum.`,
+      location: `${here}.${field.id}`,
+    })
+  }
+}
+
+function lintSingleFormField(
+  field: Extract<StackBlock, { kind: 'form' }>['fields'][number],
+  here: string,
+  env: LintEnv,
+): void {
+  const source = field.optionsSource
+  if (
+    (field.kind === 'select' || field.kind === 'lookup') &&
+    source !== undefined &&
+    (source.rowsPath.trim() === '' || source.valueKey.trim() === '')
+  ) {
+    env.findings.push({
+      severity: 'warning',
+      code: 'INCOMPLETE_DYNAMIC_OPTIONS',
+      message: `Dropdown "${field.label}" needs both a lookup data source and value column.`,
+      location: `${here}.${field.id}`,
+    })
+  }
+  lintLookupField(field, here, env)
+  lintScanField(field, here, env)
+  lintNumericRange(field, here, env)
+  if (field.onChange !== undefined && field.onChange.length > 0) {
+    lintActions(field.onChange, `${here}.${field.id}.onChange`, env, 'onChange')
+  }
+}
+
+function lintFormFields(
+  block: Extract<StackBlock, { kind: 'form' }>,
+  here: string,
+  env: LintEnv,
+): void {
+  for (const field of block.fields) {
+    lintSingleFormField(field, here, env)
+  }
+}
+
+function lintTableBlock(
+  block: Extract<StackBlock, { kind: 'table' }>,
+  here: string,
+  env: LintEnv,
+): void {
+  if (block.mobileCardTemplate !== undefined && block.mobileCardTemplate.titleKey.trim() === '') {
+    env.findings.push({
+      severity: 'error',
+      code: 'INCOMPLETE_MOBILE_CARD',
+      message: `Table "${block.title}" mobileCardTemplate requires a non-empty titleKey.`,
+      location: `${here}.mobileCardTemplate`,
+    })
+  }
+  if (block.rowActions !== undefined) {
+    lintActions(block.rowActions, `${here}.rowActions`, env, 'manual')
+  }
+  if (block.rowButtons !== undefined) {
+    lintButtonList(block.rowButtons, `${here}.rowButtons`, env)
+  }
+  if (block.bulkAction !== undefined) {
+    lintOrchestrationCall(
+      {
+        type: 'callOrchestration',
+        binding: block.bulkAction.binding,
+        inputs: block.bulkAction.inputs,
+        confirm: block.bulkAction.confirm,
+        onSuccess: block.bulkAction.onSuccess,
+      },
+      `${here}.bulkAction`,
+      env,
+      'manual',
+    )
+  }
+}
+
+function lintButtonList(
+  buttons: readonly {
+    readonly id: string
+    readonly actions: readonly StackAction[]
+  }[],
+  here: string,
+  env: LintEnv,
+): void {
+  for (const button of buttons) {
+    lintActions(button.actions, `${here}.${button.id}`, env, 'manual')
+  }
+}
+
+function lintChartBlock(
+  block: Extract<StackBlock, { kind: 'chart' }>,
+  here: string,
+  env: LintEnv,
+): void {
+  if (block.rowsPath.trim() === '' || block.labelKey.trim() === '') {
+    env.findings.push({
+      severity: 'warning',
+      code: 'INCOMPLETE_CHART',
+      message: `Chart "${block.title}" needs both a data source and a category field.`,
+      location: here,
+    })
+  }
+}
+
+function lintFileUploadBlock(
+  block: Extract<StackBlock, { kind: 'fileUpload' }>,
+  here: string,
+  env: LintEnv,
+): void {
+  if (block.targetStateKey.trim() === '') {
+    env.findings.push({
+      severity: 'warning',
+      code: 'INCOMPLETE_FILE_UPLOAD',
+      message: `File upload "${block.title}" needs a saved data name so tables can read uploaded rows.`,
+      location: here,
+    })
+  }
+}
+
+function lintAttachmentsBlock(
+  block: Extract<StackBlock, { kind: 'attachments' }>,
+  here: string,
+  env: LintEnv,
+): void {
+  const binding = env.spec.orchestrations[block.binding]
+  if (binding === undefined) {
+    env.findings.push({
+      severity: 'error',
+      code: 'UNKNOWN_ORCHESTRATION',
+      message: `Attachments "${block.title}" points to unknown orchestration "${block.binding}".`,
+      location: here,
+    })
+  } else if (binding.mode === 'mutation') {
+    env.findings.push({
+      severity: 'error',
+      code: 'MUTATION_ON_ENTER',
+      message: `Attachments "${block.title}" must use a read-only lookup orchestration for loading.`,
+      location: here,
+    })
+  }
+  if (block.addBinding !== undefined && block.addBinding.trim() !== '') {
+    const addOrch = env.spec.orchestrations[block.addBinding]
+    if (addOrch === undefined) {
+      env.findings.push({
+        severity: 'error',
+        code: 'UNKNOWN_ORCHESTRATION',
+        message: `Attachments "${block.title}" points to unknown add-note orchestration "${block.addBinding}".`,
+        location: `${here}.addBinding`,
+      })
+    }
+  }
+  if (block.uploadBinding !== undefined && block.uploadBinding.trim() !== '') {
+    const uploadOrch = env.spec.orchestrations[block.uploadBinding]
+    if (uploadOrch === undefined) {
+      env.findings.push({
+        severity: 'error',
+        code: 'UNKNOWN_ORCHESTRATION',
+        message: `Attachments "${block.title}" points to unknown file-upload orchestration "${block.uploadBinding}".`,
+        location: `${here}.uploadBinding`,
+      })
+    }
+  }
+}
+
+const BLOCK_LINTERS: {
+  readonly [K in StackBlock['kind']]: (
+    block: Extract<StackBlock, { kind: K }>,
+    here: string,
+    env: LintEnv,
+  ) => void
+} = {
+  banner: () => {},
+  facts: () => {},
+  metrics: (b, here, env) => {
+    for (const item of b.items) {
+      if (item.onClick !== undefined && item.onClick.length > 0) {
+        lintActions(item.onClick, `${here}.${item.id}.onClick`, env, 'manual')
+      }
+    }
+  },
+  rawResponse: () => {},
+  chart: (b, here, env) => lintChartBlock(b, here, env),
+  attachments: (b, here, env) => lintAttachmentsBlock(b, here, env),
+  fileUpload: (b, here, env) => {
+    lintFileUploadBlock(b, here, env)
+    if (env.targets.has('android') && !env.targets.has('e1')) {
+      env.findings.push({
+        severity: 'warning',
+        code: 'ANDROID_DESKTOP_FILE_UPLOAD',
+        message: `Spreadsheet upload block "${b.title}" is designed for desktop Classic Pages and is uncommon on Android rugged handhelds.`,
+        location: here,
+      })
+    }
+  },
+  section: (b, here, env) => lintBlocks(b.blocks, here, env),
+  split: (b, here, env) => {
+    lintBlocks(b.left, `${here}.left`, env)
+    lintBlocks(b.right, `${here}.right`, env)
+  },
+  form: (b, here, env) => {
+    lintFormFields(b, here, env)
+    lintButtonList(b.actions, here, env)
+  },
+  table: (b, here, env) => lintTableBlock(b, here, env),
+  actions: (b, here, env) => lintButtonList(b.buttons, here, env),
+}
+
+function lintSingleBlock(block: StackBlock, here: string, env: LintEnv): void {
+  const fn = BLOCK_LINTERS[block.kind] as (b: StackBlock, loc: string, e: LintEnv) => void
+  fn(block, here, env)
+}
+
+function lintBlocks(blocks: readonly StackBlock[], location: string, env: LintEnv): void {
+  for (const block of blocks) {
+    lintSingleBlock(block, `${location}.${block.id}`, env)
+  }
+}
+
+function lintDataServiceBindings(spec: StackSpec, findings: LintFinding[]): void {
+  for (const [key, binding] of Object.entries(spec.orchestrations)) {
+    if (binding.dataService !== undefined && binding.mode === 'mutation') {
+      findings.push({
+        severity: 'error',
+        code: 'DATASERVICE_ON_MUTATION',
+        message: `Binding "${binding.label}" uses direct AIS Data Service, which is strictly read-only.`,
+        location: `orchestrations.${key}`,
+      })
+    }
+  }
+}
+
+function lintCard(card: StackSpec['cards'][number], env: LintEnv): void {
+  if (card.onEnter !== undefined) {
+    lintActions(card.onEnter, `cards.${card.id}.onEnter`, env, 'onEnter')
+  }
+  if (card.refreshSeconds !== undefined && (!card.onEnter || card.onEnter.length === 0)) {
+    env.findings.push({
+      severity: 'warning',
+      code: 'CARD_REFRESH_NO_ONENTER',
+      message: `Card "${card.title}" has auto-refresh enabled (${card.refreshSeconds}s) but no auto-load lookup configured.`,
+      location: `cards.${card.id}`,
+    })
+  }
+  lintBlocks(card.blocks, `cards.${card.id}`, env)
+}
+
+function lintReconcileBindings(spec: StackSpec, findings: LintFinding[]): void {
+  for (const [key, binding] of Object.entries(spec.orchestrations)) {
+    const rec = binding.reconcileBinding
+    if (rec === undefined) {
+      continue
+    }
+    const target = spec.orchestrations[rec.bindingKey]
+    if (target === undefined) {
+      findings.push({
+        severity: 'error',
+        code: 'INVALID_RECONCILE_BINDING',
+        message: `Reconciliation binding "${rec.bindingKey}" on "${binding.label}" is not declared.`,
+        location: `orchestrations.${key}.reconcileBinding`,
+      })
+    } else if (target.mode !== 'query') {
+      findings.push({
+        severity: 'error',
+        code: 'INVALID_RECONCILE_BINDING',
+        message: `Reconciliation binding "${rec.bindingKey}" on "${binding.label}" must be a read-only query, not a mutation.`,
+        location: `orchestrations.${key}.reconcileBinding`,
+      })
+    }
+  }
+}
+
+const JDE_FORM_NAME_RE = /^P[A-Za-z0-9]{2,10}_W[A-Za-z0-9]{2,10}$/i
+const FORM_SERVICE_ACTIONS = new Set(['R', 'C', 'U', 'D'])
+
+function lintFormServiceBindings(spec: StackSpec, findings: LintFinding[]): void {
+  for (const [key, binding] of Object.entries(spec.orchestrations)) {
+    const fs = binding.formService
+    if (fs === undefined) {
+      continue
+    }
+    const loc = `orchestrations.${key}.formService`
+    if (!JDE_FORM_NAME_RE.test(fs.formName.trim())) {
+      findings.push({
+        severity: 'error',
+        code: 'INVALID_FORM_SERVICE',
+        message: `Form Service binding "${binding.label}" requires a JDE formName like "P4113_W4113A".`,
+        location: loc,
+      })
+    }
+    if (!FORM_SERVICE_ACTIONS.has(fs.formServiceAction)) {
+      findings.push({
+        severity: 'error',
+        code: 'INVALID_FORM_SERVICE',
+        message: `Form Service binding "${binding.label}" must use formServiceAction R, C, U, or D.`,
+        location: loc,
+      })
+    }
+    if (binding.mode === 'query' && fs.formServiceAction !== 'R') {
+      findings.push({
+        severity: 'error',
+        code: 'INVALID_FORM_SERVICE',
+        message: `Read-only query binding "${binding.label}" cannot execute mutating Form Service action "${fs.formServiceAction}".`,
+        location: loc,
+      })
+    }
+    if (fs.formServiceAction !== 'R' && !fs.submitControlId?.trim()) {
+      findings.push({
+        severity: 'warning',
+        code: 'FORM_SERVICE_MISSING_SUBMIT',
+        message: `Mutating Form Service binding "${binding.label}" has no submitControlId (OK button ID).`,
+        location: loc,
+      })
+    }
+  }
+}
+
+function lintUnknownTagRefs(
+  spec: StackSpec,
+  tagRefs: readonly { readonly tagKey: string; readonly location: string }[],
+  env: LintEnv,
+): void {
+  const seenMissing = new Set<string>()
+  for (const ref of tagRefs) {
+    const dedupe = `${ref.location}:${ref.tagKey}`
+    if (spec.tags?.[ref.tagKey] === undefined && !seenMissing.has(dedupe)) {
+      seenMissing.add(dedupe)
+      env.findings.push({
+        severity: 'error',
+        code: 'IGNITION_UNKNOWN_TAG',
+        message: `PLC tag "${ref.tagKey}" is not declared in spec.tags.`,
+        location: ref.location,
+      })
+    }
+  }
+}
+
+function lintIgnitionTargetRules(spec: StackSpec, env: LintEnv): void {
+  if (
+    env.targets.has('ignition') &&
+    spec.cafeOneParams !== undefined &&
+    Object.keys(spec.cafeOneParams).length > 0
+  ) {
+    env.findings.push({
+      severity: env.targets.has('e1') ? 'warning' : 'error',
+      code: 'IGNITION_UNSUPPORTED_E1_ACTION',
+      message:
+        'cafeOneParams relies on EnterpriseOne Composite Page form interconnects and is unavailable inside Ignition Perspective.',
+      location: 'cafeOneParams',
+    })
+  }
+  const ir = compileStackIR(spec)
+  lintUnknownTagRefs(spec, ir.tagRefs, env)
+  const hasDeclaredTags = spec.tags !== undefined && Object.keys(spec.tags).length > 0
+  if ((hasDeclaredTags || ir.tagRefs.length > 0) && !env.targets.has('ignition')) {
+    env.findings.push({
+      severity: 'warning',
+      code: 'IGNITION_NON_IGNITION_TAG_USAGE',
+      message:
+        'PLC tags are declared in spec.tags, but "ignition" is not enabled in meta.targets. $tag expressions evaluate to null outside Ignition Perspective.',
+      location: 'tags',
+    })
+  }
+}
+
+/** Runs safety and referential-integrity checks on a StackSpec before run or export. */
+export function lintStackSpec(spec: StackSpec): LintFinding[] {
+  const findings: LintFinding[] = []
+  const cardIds = new Set<string>()
+  for (const card of spec.cards) {
+    if (cardIds.has(card.id)) {
+      findings.push({
+        severity: 'error',
+        code: 'DUPLICATE_CARD_ID',
+        message: `Card ID "${card.id}" is defined more than once.`,
+        location: `cards.${card.id}`,
+      })
+    }
+    cardIds.add(card.id)
+  }
+  if (!cardIds.has(spec.initialCard)) {
+    findings.push({
+      severity: 'error',
+      code: 'MISSING_INITIAL_CARD',
+      message: `Initial card "${spec.initialCard}" is not defined in cards.`,
+      location: 'initialCard',
+    })
+  }
+  if (
+    spec.meta.docUrl !== undefined &&
+    spec.meta.docUrl.trim() !== '' &&
+    !webLink(spec.meta.docUrl)
+  ) {
+    findings.push({
+      severity: 'error',
+      code: 'INVALID_LINK',
+      message: 'Documentation link must be an http:// or https:// URL.',
+      location: 'meta.docUrl',
+    })
+  }
+  if (
+    spec.meta.emailBinding !== undefined &&
+    spec.meta.emailBinding.trim() !== '' &&
+    spec.orchestrations[spec.meta.emailBinding] === undefined
+  ) {
+    findings.push({
+      severity: 'error',
+      code: 'UNKNOWN_ORCHESTRATION',
+      message: `Email results binding "${spec.meta.emailBinding}" is not declared.`,
+      location: 'meta.emailBinding',
+    })
+  }
+  const targets = new Set<StackTarget>(resolveStackTargets(spec))
+  lintDataServiceBindings(spec, findings)
+  lintFormServiceBindings(spec, findings)
+  lintReconcileBindings(spec, findings)
+  lintDeclaredScriptsSync(spec, targets, findings)
+  const env: LintEnv = { spec, cardIds, targets, findings }
+  lintIgnitionTargetRules(spec, env)
+  for (const card of spec.cards) {
+    lintCard(card, env)
+  }
+  for (const unwired of analyzeStackDataFlow(spec).unwiredReads) {
+    findings.push({
+      severity: 'warning',
+      code: 'UNWIRED_STATE_READ',
+      message: `${unwired.label} reads "${unwired.stateKey}", which is never populated by an orchestration, upload, or editable grid.`,
+      location: unwired.location,
+    })
+  }
+  return findings
+}
+
+export function hasLintErrors(findings: readonly LintFinding[]): boolean {
+  return findings.some((finding) => finding.severity === 'error')
+}

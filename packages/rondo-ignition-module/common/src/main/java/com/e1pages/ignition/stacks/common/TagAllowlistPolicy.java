@@ -1,0 +1,131 @@
+package com.e1pages.ignition.stacks.common;
+
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+
+/**
+ * Enforces Ignition OPC-UA tag write allowlisting and quality gating against declared StackSpec
+ * tag contracts before any write reaches GatewayTagManager.
+ */
+public final class TagAllowlistPolicy {
+
+  public enum TagMode {
+    READ,
+    WRITE
+  }
+
+  public enum NormalizedQuality {
+    GOOD,
+    UNCERTAIN,
+    BAD,
+    UNKNOWN
+  }
+
+  public record DeclaredTag(
+      String key, String tagPath, TagMode mode, boolean requireGoodQuality) {
+    public DeclaredTag {
+      if (key == null || key.isBlank()) {
+        throw new IllegalArgumentException("Tag key is required.");
+      }
+      tagPath = tagPath == null ? "" : tagPath.trim();
+      mode = Objects.requireNonNullElse(mode, TagMode.READ);
+    }
+  }
+
+  public record Decision(boolean allowed, String resolvedTagPath, String reason) {
+    public static Decision allow(String resolvedTagPath) {
+      return new Decision(true, resolvedTagPath, "");
+    }
+
+    public static Decision deny(String reason) {
+      return new Decision(false, "", reason);
+    }
+  }
+
+  private final Map<String, DeclaredTag> declaredTags;
+
+  public TagAllowlistPolicy(Map<String, DeclaredTag> declaredTags) {
+    Map<String, DeclaredTag> copy = new LinkedHashMap<>();
+    if (declaredTags != null) {
+      copy.putAll(declaredTags);
+    }
+    this.declaredTags = Collections.unmodifiableMap(copy);
+  }
+
+  /** Normalizes Ignition / OPC-UA quality labels or numeric status codes into 4 canonical buckets. */
+  public static NormalizedQuality normalizeQuality(Object rawQuality) {
+    if (rawQuality == null) {
+      return NormalizedQuality.UNKNOWN;
+    }
+    if (rawQuality instanceof Number num) {
+      int code = num.intValue();
+      if (code == 192 || (code >= 0 && code < 0x40000000 && code != 0)) {
+        return NormalizedQuality.GOOD;
+      }
+      if (code >= 0x40000000 && code < 0x80000000) {
+        return NormalizedQuality.UNCERTAIN;
+      }
+      return NormalizedQuality.BAD;
+    }
+    String text = rawQuality.toString().trim().toLowerCase(Locale.ROOT);
+    if (text.isEmpty() || text.equals("unknown")) {
+      return NormalizedQuality.UNKNOWN;
+    }
+    if (text.startsWith("good")) {
+      return NormalizedQuality.GOOD;
+    }
+    if (text.startsWith("uncertain")) {
+      return NormalizedQuality.UNCERTAIN;
+    }
+    return NormalizedQuality.BAD;
+  }
+
+  /** Checks whether a writeTag action for {@code tagKey} is permitted against the allowlist. */
+  public Decision authorizeWrite(String tagKey, Map<String, String> designerTagOutputs) {
+    if (tagKey == null || tagKey.isBlank()) {
+      return Decision.deny("Tag key is blank.");
+    }
+    DeclaredTag spec = declaredTags.get(tagKey.trim());
+    if (spec == null) {
+      return Decision.deny(
+          "Tag '" + tagKey + "' is not declared in StackSpec.tags and cannot be written.");
+    }
+    if (spec.mode() != TagMode.WRITE) {
+      return Decision.deny("Tag '" + tagKey + "' is read-only and cannot be written by writeTag.");
+    }
+    String overridePath =
+        designerTagOutputs != null ? designerTagOutputs.getOrDefault(tagKey, "") : "";
+    String targetPath = !overridePath.isBlank() ? overridePath.trim() : spec.tagPath();
+    if (targetPath.isEmpty()) {
+      return Decision.deny(
+          "Writable tag '" + tagKey + "' has no Ignition tag path configured in props.tagOutputs or defaultPath.");
+    }
+    return Decision.allow(targetPath);
+  }
+
+  /**
+   * Verifies that all declared read tags with {@code requireGoodQuality == true} currently hold
+   * {@code GOOD} OPC-UA quality before a JDE mutation is dispatched.
+   */
+  public Decision verifyMutationInputQualities(Map<String, Object> tagQualities) {
+    for (DeclaredTag spec : declaredTags.values()) {
+      if (spec.mode() != TagMode.READ || !spec.requireGoodQuality()) {
+        continue;
+      }
+      Object raw = tagQualities != null ? tagQualities.get(spec.key()) : null;
+      NormalizedQuality quality = normalizeQuality(raw);
+      if (quality != NormalizedQuality.GOOD) {
+        return Decision.deny(
+            "PLC tag '"
+                + spec.key()
+                + "' has quality "
+                + quality.name()
+                + "; JDE mutation blocked until tag quality returns to Good.");
+      }
+    }
+    return Decision.allow("");
+  }
+}

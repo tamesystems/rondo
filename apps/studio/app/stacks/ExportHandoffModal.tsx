@@ -1,0 +1,819 @@
+import { css, type Handle } from 'remix/component'
+
+import {
+  bakeIgnitionProjectBrowserZip,
+  defaultIgnitionProjectName,
+} from '@tamesystems/rondo-packager/ignition'
+import {
+  buildCncRunbookMarkdown,
+  buildOmwTransferManifest,
+  resolveStackTargets,
+  type LintFinding,
+  type StackSpec,
+} from '@tamesystems/rondo-stacks'
+import {
+  Banner,
+  Button,
+  color,
+  font,
+  Icon,
+  ModalDialog,
+  muted,
+  requestRender,
+  SegmentedControl,
+  SelectField,
+  StatusBadge,
+  TextField,
+} from '@tamesystems/rondo-ui'
+
+import {
+  bakeAndroidProjectBrowserZip,
+  buildAndroidExportCommands,
+  defaultAndroidPackageForStack,
+  inspectAndroidExportReadiness,
+  type AndroidExportConfig,
+  type StudioAndroidScannerPreset,
+} from './android-export.ts'
+import { buildVersion } from './app-config.ts'
+
+function downloadBlob(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = filename
+  link.click()
+  URL.revokeObjectURL(url)
+}
+
+function downloadOmwManifest(spec: StackSpec): void {
+  const manifest = buildOmwTransferManifest(spec, buildVersion)
+  downloadBlob(
+    new Blob([`${JSON.stringify(manifest, null, 2)}\n`], { type: 'application/json' }),
+    `${spec.meta.id}-omw-manifest.json`,
+  )
+}
+
+export interface ExportHandoffResult {
+  readonly kind: 'zip' | 'json'
+  readonly filename: string
+  readonly byteLength: number
+  readonly files: readonly string[]
+  readonly warnings: readonly LintFinding[]
+}
+
+export interface ExportHandoffModalProps {
+  readonly spec: StackSpec
+  readonly result: ExportHandoffResult
+  readonly onRedownloadZip: () => void
+  readonly onDownloadJson: () => void
+  readonly onClose: () => void
+}
+
+const UPLOAD_STEPS: readonly { readonly title: string; readonly detail: string }[] = [
+  {
+    title: 'Open EnterpriseOne Manage Content',
+    detail:
+      'In JD Edwards EnterpriseOne, open Manage Content → Classic Pages (or UDO Manager P982400).',
+  },
+  {
+    title: 'Upload the exported Classic Page zip',
+    detail: 'Click Upload HTML Content and choose the downloaded .zip file.',
+  },
+  {
+    title: 'Save as a User Defined Object (UDO)',
+    detail:
+      'Confirm home.html is detected as the entry page, then save with a clear Classic Page name.',
+  },
+  {
+    title: 'Request approval and assign role security',
+    detail:
+      'Approve the UDO and grant View security to the EnterpriseOne roles who should open this page.',
+  },
+]
+
+const SCANNER_OPTIONS: readonly {
+  readonly value: StudioAndroidScannerPreset
+  readonly label: string
+}[] = [
+  { value: 'keyboard-wedge', label: 'Hardware Keyboard Wedge (Zebra / Honeywell default)' },
+  { value: 'zebra-datawedge', label: 'Zebra DataWedge Intent' },
+  { value: 'honeywell-intent', label: 'Honeywell Scan-to-Intent' },
+  { value: 'camera', label: 'Camera Barcode Fallback' },
+]
+
+function isScannerPreset(value: string): value is StudioAndroidScannerPreset {
+  return (
+    value === 'keyboard-wedge' ||
+    value === 'zebra-datawedge' ||
+    value === 'honeywell-intent' ||
+    value === 'camera'
+  )
+}
+
+function formatKb(bytes: number): string {
+  return `${(bytes / 1024).toFixed(1)} kB`
+}
+
+function renderExportBanner(result: ExportHandoffResult) {
+  if (result.kind === 'zip') {
+    return (
+      <Banner
+        tone="success"
+        headline={`Downloaded ${result.filename}`}
+        guidance={`Verified Oracle Classic Page archive (${result.files.length} files, ${formatKb(result.byteLength)}).`}
+      />
+    )
+  }
+  return (
+    <Banner
+      tone="info"
+      headline={`Downloaded ${result.filename}`}
+      guidance={`Dev mode exported the editable Stack JSON (${formatKb(result.byteLength)}). Run pnpm stack:bake ${result.filename} or export from a built Classic Page to generate the full Oracle .zip.`}
+    />
+  )
+}
+
+function renderSummaryStrip(spec: StackSpec, warnings: readonly LintFinding[]) {
+  const orchCount = Object.keys(spec.orchestrations).length
+  const hasWrites = Object.values(spec.orchestrations).some((b) => b.mode === 'mutation')
+  const cardNoun = spec.cards.length === 1 ? 'card' : 'cards'
+  const orchNoun = orchCount === 1 ? 'orchestration' : 'orchestrations'
+  const warnCount = warnings.length
+  const badgeLabel =
+    warnCount > 0
+      ? `${warnCount} ${warnCount === 1 ? 'warning' : 'warnings'}`
+      : 'All safety checks passed'
+
+  return (
+    <div mix={summaryStrip}>
+      <div mix={summaryMain}>
+        <strong mix={summaryTitle}>{spec.meta.title}</strong>
+        <span mix={[muted, summaryMeta]}>
+          {`${spec.cards.length} ${cardNoun} · ${orchCount} ${orchNoun} · ${hasWrites ? 'Read + Write' : 'Read-only'} · Targets: ${resolveStackTargets(spec).join(' + ')}`}
+        </span>
+      </div>
+      <StatusBadge
+        tone={warnCount > 0 ? 'warning' : 'success'}
+        icon={warnCount > 0 ? 'alert' : 'check'}
+        label={badgeLabel}
+      />
+    </div>
+  )
+}
+
+function renderClassicPageTab(options: {
+  readonly spec: StackSpec
+  readonly result: ExportHandoffResult
+  readonly copiedRunbook: boolean
+  readonly showRunbookPreview: boolean
+  readonly onCopyRunbook: () => void
+  readonly onToggleRunbook: () => void
+}) {
+  const { spec, result, copiedRunbook, showRunbookPreview, onCopyRunbook, onToggleRunbook } =
+    options
+  const runbookMarkdown = buildCncRunbookMarkdown(spec, buildVersion)
+  return (
+    <>
+      {renderExportBanner(result)}
+      {renderSummaryStrip(spec, result.warnings)}
+
+      <div mix={runbookBox}>
+        <div mix={runbookTop}>
+          <span mix={sectionHeading}>CNC / UDO Security Review Sheet</span>
+          <div mix={runbookBtns}>
+            <Button size="sm" variant="secondary" onPress={onCopyRunbook}>
+              <Icon name={copiedRunbook ? 'check' : 'copy'} size={13} />
+              {copiedRunbook ? 'Copied review sheet' : 'Copy review sheet'}
+            </Button>
+            <Button size="sm" variant="ghost" onPress={onToggleRunbook}>
+              {showRunbookPreview ? 'Hide preview' : 'Preview runbook'}
+            </Button>
+          </div>
+        </div>
+        {showRunbookPreview ? <pre mix={runbookPre}>{runbookMarkdown}</pre> : null}
+      </div>
+
+      {result.warnings.length > 0 ? (
+        <div mix={warnBox}>
+          <span mix={sectionHeading}>Preflight warnings to keep in mind</span>
+          <ul mix={warnList}>
+            {result.warnings.slice(0, 4).map((w, idx) => (
+              <li key={`${w.code}-${idx}`} mix={warnItem}>
+                {w.message}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+
+      {result.files.length > 0 ? (
+        <div mix={filesBox}>
+          <span mix={sectionHeading}>{`Archive contents (${result.files.length} files)`}</span>
+          <div mix={fileChips}>
+            {result.files.map((file) => (
+              <code key={file} mix={fileChip}>
+                {file}
+              </code>
+            ))}
+          </div>
+        </div>
+      ) : null}
+
+      <div mix={stepsSection}>
+        <span mix={sectionHeading}>How to upload to JD Edwards EnterpriseOne</span>
+        <ol mix={stepsList}>
+          {UPLOAD_STEPS.map((step, index) => (
+            <li key={step.title} mix={stepRow}>
+              <span mix={stepNum}>{index + 1}</span>
+              <div mix={stepCopy}>
+                <strong mix={stepTitle}>{step.title}</strong>
+                <span mix={[muted, stepDetail]}>{step.detail}</span>
+              </div>
+            </li>
+          ))}
+        </ol>
+      </div>
+    </>
+  )
+}
+
+function renderAndroidExportTab(options: {
+  readonly spec: StackSpec
+  readonly config: AndroidExportConfig
+  readonly busy: boolean
+  readonly notice: string | undefined
+  readonly copiedCmd: 'bake' | 'eject' | undefined
+  readonly onChangeConfig: (patch: Partial<AndroidExportConfig>) => void
+  readonly onDownloadAndroidZip: () => void
+  readonly onCopyCommand: (kind: 'bake' | 'eject', cmd: string) => void
+}) {
+  const {
+    spec,
+    config,
+    busy,
+    notice,
+    copiedCmd,
+    onChangeConfig,
+    onDownloadAndroidZip,
+    onCopyCommand,
+  } = options
+  const readiness = inspectAndroidExportReadiness(spec, config)
+  const commands = buildAndroidExportCommands(spec, config)
+
+  return (
+    <div mix={androidGrid}>
+      <div mix={summaryStrip}>
+        <div mix={summaryMain}>
+          <strong mix={summaryTitle}>Android Rugged Handheld Export (Expo SDK 58 / RN 0.88)</strong>
+          <span mix={[muted, summaryMeta]}>
+            Generates a standalone Mode B Zebra/Honeywell project stamped with stack.json,
+            HTTPS-only AIS guard, and SQLite backup exclusions.
+          </span>
+        </div>
+        <StatusBadge
+          tone={readiness.ok ? 'success' : 'danger'}
+          icon={readiness.ok ? 'check' : 'alert'}
+          label={readiness.ok ? 'Android ready' : `${readiness.errors.length} issue(s)`}
+        />
+      </div>
+
+      {notice ? (
+        <Banner tone="success" headline="Android project exported" guidance={notice} />
+      ) : null}
+
+      {!readiness.ok ? (
+        <div mix={warnBox}>
+          <span mix={sectionHeading}>Fix before exporting for Android</span>
+          <ul mix={warnList}>
+            {readiness.errors.map((err, idx) => (
+              <li key={idx} mix={warnItem}>
+                {err}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+
+      <div mix={androidFields}>
+        <TextField
+          id="export-android-pkg"
+          label="Android Package ID (Reverse-DNS)"
+          value={config.androidPackage}
+          placeholder="org.example.warehouse"
+          onChange={(androidPackage) => onChangeConfig({ androidPackage })}
+        />
+        <TextField
+          id="export-android-ais"
+          label="Default AIS Server URL (Optional, HTTPS only)"
+          value={config.defaultAisUrl}
+          placeholder="https://ais.example.com"
+          onChange={(defaultAisUrl) => onChangeConfig({ defaultAisUrl })}
+        />
+        <SelectField
+          id="export-android-scanner"
+          label="Hardware Scanner Preset"
+          value={config.scannerPreset}
+          options={SCANNER_OPTIONS}
+          onChange={(val) => {
+            if (isScannerPreset(val)) {
+              onChangeConfig({ scannerPreset: val })
+            }
+          }}
+        />
+      </div>
+
+      <div>
+        <Button
+          size="sm"
+          variant="primary"
+          disabled={!readiness.ok || busy}
+          onPress={onDownloadAndroidZip}
+        >
+          <Icon name="download" size={14} />
+          {busy ? 'Building Android .zip…' : 'Download Android Project (.zip)'}
+        </Button>
+      </div>
+
+      <div mix={runbookBox}>
+        <span mix={sectionHeading}>CLI Bake &amp; Level 5 Eject Commands</span>
+        <div mix={cmdRow}>
+          <code mix={cmdCode}>{commands.bakeCommand}</code>
+          <Button
+            size="sm"
+            variant="secondary"
+            onPress={() => onCopyCommand('bake', commands.bakeCommand)}
+          >
+            <Icon name={copiedCmd === 'bake' ? 'check' : 'copy'} size={12} />
+            {copiedCmd === 'bake' ? 'Copied' : 'Copy bake'}
+          </Button>
+        </div>
+        <div mix={cmdRow}>
+          <code mix={cmdCode}>{commands.ejectCommand}</code>
+          <Button
+            size="sm"
+            variant="secondary"
+            onPress={() => onCopyCommand('eject', commands.ejectCommand)}
+          >
+            <Icon name={copiedCmd === 'eject' ? 'check' : 'copy'} size={12} />
+            {copiedCmd === 'eject' ? 'Copied' : 'Copy eject'}
+          </Button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+interface IgnitionExportConfig {
+  readonly projectName: string
+  readonly connectionProfile: string
+  readonly pageRoute: string
+}
+
+function buildIgnitionExportCommands(spec: StackSpec, config: IgnitionExportConfig) {
+  const fileArg = `${spec.meta.id}.stack.json`
+  const flags = [
+    `--project=${config.projectName}`,
+    `--profile=${config.connectionProfile}`,
+    `--route=${config.pageRoute}`,
+  ].join(' ')
+  return {
+    bakeCommand: `pnpm stack:bake ${fileArg} --target=ignition ${flags}`,
+    ejectCommand: `pnpm stack:eject ${fileArg} ${spec.meta.id}-hmi --target=ignition ${flags}`,
+  }
+}
+
+function renderIgnitionExportTab(options: {
+  readonly spec: StackSpec
+  readonly config: IgnitionExportConfig
+  readonly busy: boolean
+  readonly notice: string | undefined
+  readonly copiedCmd: 'bake' | 'eject' | undefined
+  readonly onChangeConfig: (patch: Partial<IgnitionExportConfig>) => void
+  readonly onDownloadBakedZip: () => void
+  readonly onDownloadLauncherZip: () => void
+  readonly onCopyCommand: (kind: 'bake' | 'eject', cmd: string) => void
+}) {
+  const {
+    spec,
+    config,
+    busy,
+    notice,
+    copiedCmd,
+    onChangeConfig,
+    onDownloadBakedZip,
+    onDownloadLauncherZip,
+    onCopyCommand,
+  } = options
+  const commands = buildIgnitionExportCommands(spec, config)
+  const tagCount = Object.keys(spec.tags ?? {}).length
+  return (
+    <div mix={bodyGrid}>
+      {notice ? <Banner tone="success" headline={notice} /> : null}
+      <Banner
+        tone="info"
+        headline="Ignition 8.3 Perspective Project (.zip)"
+        guidance={`Generates project.json, Perspective view.json (e1.stacks.player with ${tagCount} PLC tag binding${tagCount === 1 ? '' : 's'}), page-config, and Jython 2.7.4 event hooks.`}
+      />
+      <TextField
+        id="export-ign-project"
+        label="Ignition Project Name"
+        value={config.projectName}
+        onChange={(projectName) => onChangeConfig({ projectName })}
+      />
+      <TextField
+        id="export-ign-profile"
+        label="Gateway AIS Connection Profile"
+        value={config.connectionProfile}
+        placeholder="default"
+        onChange={(connectionProfile) => onChangeConfig({ connectionProfile })}
+      />
+      <TextField
+        id="export-ign-route"
+        label="Perspective Page Route"
+        value={config.pageRoute}
+        placeholder={`/e1/${spec.meta.id}`}
+        onChange={(pageRoute) => onChangeConfig({ pageRoute })}
+      />
+      <div mix={runbookBtns}>
+        <Button size="sm" variant="primary" disabled={busy} onPress={onDownloadBakedZip}>
+          <Icon name="download" size={14} />
+          {busy ? 'Packaging Ignition .zip…' : 'Download Mode B Baked .zip'}
+        </Button>
+        <Button size="sm" variant="secondary" disabled={busy} onPress={onDownloadLauncherZip}>
+          <Icon name="download" size={14} />
+          Download Mode A Launcher .zip
+        </Button>
+      </div>
+      <div mix={runbookBox}>
+        <span mix={sectionHeading}>CLI Bake &amp; Level 5 Eject Commands</span>
+        <div mix={cmdRow}>
+          <code mix={cmdCode}>{commands.bakeCommand}</code>
+          <Button
+            size="sm"
+            variant="secondary"
+            onPress={() => onCopyCommand('bake', commands.bakeCommand)}
+          >
+            <Icon name={copiedCmd === 'bake' ? 'check' : 'copy'} size={12} />
+            {copiedCmd === 'bake' ? 'Copied' : 'Copy bake'}
+          </Button>
+        </div>
+        <div mix={cmdRow}>
+          <code mix={cmdCode}>{commands.ejectCommand}</code>
+          <Button
+            size="sm"
+            variant="secondary"
+            onPress={() => onCopyCommand('eject', commands.ejectCommand)}
+          >
+            <Icon name={copiedCmd === 'eject' ? 'check' : 'copy'} size={12} />
+            {copiedCmd === 'eject' ? 'Copied' : 'Copy eject'}
+          </Button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+interface ExportModalState {
+  activeTab: 'e1' | 'android' | 'ignition'
+  copiedRunbook: boolean
+  showRunbookPreview: boolean
+  androidBusy: boolean
+  androidNotice: string | undefined
+  ignitionBusy: boolean
+  ignitionNotice: string | undefined
+  copiedCmd: 'bake' | 'eject' | undefined
+  lastSpecId: string
+  androidConfig: AndroidExportConfig
+  ignitionConfig: IgnitionExportConfig
+}
+
+function renderActiveExportTab(options: {
+  readonly st: ExportModalState
+  readonly spec: StackSpec
+  readonly result: ExportHandoffResult
+  readonly onRender: () => void
+  readonly onDownloadAndroidZip: () => void
+  readonly onDownloadIgnitionZip: (mode: 'baked' | 'catalog') => void
+}) {
+  const { st, spec, result, onRender, onDownloadAndroidZip, onDownloadIgnitionZip } = options
+  const copyCmd = (kind: 'bake' | 'eject', cmd: string) => {
+    void navigator.clipboard?.writeText(cmd).catch(() => undefined)
+    st.copiedCmd = kind
+    onRender()
+  }
+  if (st.activeTab === 'e1') {
+    return renderClassicPageTab({
+      spec,
+      result,
+      copiedRunbook: st.copiedRunbook,
+      showRunbookPreview: st.showRunbookPreview,
+      onCopyRunbook: () => {
+        void navigator.clipboard
+          ?.writeText(buildCncRunbookMarkdown(spec, buildVersion))
+          .catch(() => undefined)
+        st.copiedRunbook = true
+        onRender()
+      },
+      onToggleRunbook: () => {
+        st.showRunbookPreview = !st.showRunbookPreview
+        onRender()
+      },
+    })
+  }
+  if (st.activeTab === 'android') {
+    return renderAndroidExportTab({
+      spec,
+      config: st.androidConfig,
+      busy: st.androidBusy,
+      notice: st.androidNotice,
+      copiedCmd: st.copiedCmd,
+      onChangeConfig: (patch) => {
+        st.androidConfig = { ...st.androidConfig, ...patch }
+        onRender()
+      },
+      onDownloadAndroidZip,
+      onCopyCommand: copyCmd,
+    })
+  }
+  return renderIgnitionExportTab({
+    spec,
+    config: st.ignitionConfig,
+    busy: st.ignitionBusy,
+    notice: st.ignitionNotice,
+    copiedCmd: st.copiedCmd,
+    onChangeConfig: (patch) => {
+      st.ignitionConfig = { ...st.ignitionConfig, ...patch }
+      onRender()
+    },
+    onDownloadBakedZip: () => onDownloadIgnitionZip('baked'),
+    onDownloadLauncherZip: () => onDownloadIgnitionZip('catalog'),
+    onCopyCommand: copyCmd,
+  })
+}
+
+/** Post-export handoff modal summarizing Classic Page, Android, and Ignition 8.3 export flows. */
+export function ExportHandoffModal(handle: Handle<ExportHandoffModalProps>) {
+  const st: ExportModalState = {
+    activeTab: 'e1',
+    copiedRunbook: false,
+    showRunbookPreview: false,
+    androidBusy: false,
+    androidNotice: undefined,
+    ignitionBusy: false,
+    ignitionNotice: undefined,
+    copiedCmd: undefined,
+    lastSpecId: '',
+    androidConfig: { androidPackage: '', defaultAisUrl: '', scannerPreset: 'keyboard-wedge' },
+    ignitionConfig: { projectName: '', connectionProfile: 'default', pageRoute: '/e1/stack' },
+  }
+  const onRender = () => requestRender(handle)
+
+  const downloadAndroidZip = async (spec: StackSpec) => {
+    st.androidBusy = true
+    st.androidNotice = undefined
+    onRender()
+    try {
+      const baked = await bakeAndroidProjectBrowserZip(spec, buildVersion, st.androidConfig)
+      const copy = new Uint8Array(baked.bytes.byteLength)
+      copy.set(baked.bytes)
+      downloadBlob(new Blob([copy], { type: 'application/zip' }), baked.filename)
+      st.androidNotice = `Downloaded ${baked.filename} (${baked.files.length} files, ${formatKb(baked.bytes.byteLength)}).`
+    } finally {
+      st.androidBusy = false
+      onRender()
+    }
+  }
+
+  const downloadIgnitionZip = async (spec: StackSpec, mode: 'baked' | 'catalog') => {
+    st.ignitionBusy = true
+    st.ignitionNotice = undefined
+    onRender()
+    try {
+      const baked = await bakeIgnitionProjectBrowserZip({
+        spec,
+        version: buildVersion,
+        mode,
+        projectName: st.ignitionConfig.projectName,
+        connectionProfile: st.ignitionConfig.connectionProfile,
+        pageRoute: st.ignitionConfig.pageRoute,
+      })
+      const copy = new Uint8Array(baked.bytes.byteLength)
+      copy.set(baked.bytes)
+      downloadBlob(new Blob([copy], { type: 'application/zip' }), baked.filename)
+      st.ignitionNotice = `Downloaded ${baked.filename} (${baked.files.length} files, ${formatKb(baked.bytes.byteLength)}).`
+    } finally {
+      st.ignitionBusy = false
+      onRender()
+    }
+  }
+
+  return () => {
+    const { spec, result, onRedownloadZip, onDownloadJson, onClose } = handle.props
+    if (st.lastSpecId !== spec.meta.id) {
+      st.lastSpecId = spec.meta.id
+      st.androidConfig = {
+        androidPackage: defaultAndroidPackageForStack(spec),
+        defaultAisUrl: '',
+        scannerPreset: 'keyboard-wedge',
+      }
+      st.ignitionConfig = {
+        projectName: defaultIgnitionProjectName(spec),
+        connectionProfile: 'default',
+        pageRoute: `/e1/${spec.meta.id}`,
+      }
+      st.androidNotice = undefined
+      st.ignitionNotice = undefined
+      st.copiedCmd = undefined
+    }
+
+    return (
+      <ModalDialog
+        title={result.kind === 'zip' ? 'Export & Handoff' : 'Stack source saved'}
+        onCancel={onClose}
+        footer={
+          <>
+            <span mix={footerSpacer}>
+              <Button size="sm" variant="ghost" onPress={onDownloadJson}>
+                <Icon name="code" size={14} />
+                Save .stack.json
+              </Button>
+              <Button size="sm" variant="ghost" onPress={() => downloadOmwManifest(spec)}>
+                <Icon name="file" size={14} />
+                OMW JSON
+              </Button>
+            </span>
+            {st.activeTab === 'e1' && result.kind === 'zip' ? (
+              <Button size="sm" variant="secondary" onPress={onRedownloadZip}>
+                <Icon name="download" size={14} />
+                Download .zip again
+              </Button>
+            ) : null}
+            <Button size="sm" variant="primary" onPress={onClose}>
+              Done
+            </Button>
+          </>
+        }
+      >
+        <div mix={bodyGrid}>
+          <SegmentedControl<'e1' | 'android' | 'ignition'>
+            ariaLabel="Export target"
+            role="tablist"
+            value={st.activeTab}
+            options={[
+              { value: 'e1', label: 'EnterpriseOne Classic Page' },
+              { value: 'android', label: 'Android Handheld' },
+              { value: 'ignition', label: 'Ignition Perspective (.zip)' },
+            ]}
+            onChange={(tabId) => {
+              st.activeTab = tabId
+              onRender()
+            }}
+          />
+          {renderActiveExportTab({
+            st,
+            spec,
+            result,
+            onRender,
+            onDownloadAndroidZip: () => {
+              void downloadAndroidZip(spec)
+            },
+            onDownloadIgnitionZip: (mode) => {
+              void downloadIgnitionZip(spec, mode)
+            },
+          })}
+        </div>
+      </ModalDialog>
+    )
+  }
+}
+
+const bodyGrid = css({ display: 'grid', gap: '12px', minWidth: 0 })
+const summaryStrip = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '8px',
+  padding: '10px 12px',
+  borderRadius: '6px',
+  background: color.surfaceSubtle,
+  border: `1px solid ${color.border}`,
+})
+const summaryMain = css({ display: 'grid', gap: '2px', minWidth: 0 })
+const summaryTitle = css({ fontSize: '13.5px', fontWeight: 700, color: color.text })
+const summaryMeta = css({ fontSize: '12px' })
+const sectionHeading = css({
+  fontSize: '11.5px',
+  fontWeight: 700,
+  letterSpacing: '0.03em',
+  textTransform: 'uppercase',
+  color: color.textSecondary,
+})
+const warnBox = css({
+  display: 'grid',
+  gap: '6px',
+  padding: '10px 12px',
+  borderRadius: '6px',
+  background: color.warningTint,
+  border: `1px solid ${color.warning}`,
+})
+const warnList = css({
+  margin: 0,
+  paddingLeft: '18px',
+  display: 'grid',
+  gap: '4px',
+})
+const warnItem = css({ fontSize: '12.5px', color: color.text })
+const filesBox = css({ display: 'grid', gap: '6px' })
+const fileChips = css({ display: 'flex', flexWrap: 'wrap', gap: '6px' })
+const fileChip = css({
+  fontFamily: font.mono,
+  fontSize: '11.5px',
+  padding: '3px 7px',
+  borderRadius: '4px',
+  background: color.surfaceSubtle,
+  border: `1px solid ${color.border}`,
+  color: color.text,
+})
+const stepsSection = css({ display: 'grid', gap: '8px' })
+const stepsList = css({
+  listStyle: 'none',
+  margin: 0,
+  padding: 0,
+  display: 'grid',
+  gap: '8px',
+})
+const stepRow = css({
+  display: 'grid',
+  gridTemplateColumns: '22px minmax(0, 1fr)',
+  gap: '10px',
+  alignItems: 'start',
+})
+const stepNum = css({
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  width: '22px',
+  height: '22px',
+  borderRadius: '999px',
+  background: color.brandTint,
+  color: color.brand,
+  fontSize: '11.5px',
+  fontWeight: 700,
+})
+const stepCopy = css({ display: 'grid', gap: '2px', minWidth: 0 })
+const stepTitle = css({ fontSize: '13px', fontWeight: 600, color: color.text })
+const stepDetail = css({ fontSize: '12.5px', lineHeight: 1.45 })
+const footerSpacer = css({
+  display: 'inline-flex',
+  flexWrap: 'wrap',
+  gap: '6px',
+  marginRight: 'auto',
+})
+const runbookBox = css({
+  display: 'grid',
+  gap: '8px',
+  padding: '10px 12px',
+  borderRadius: '6px',
+  background: color.surfaceSubtle,
+  border: `1px solid ${color.border}`,
+})
+const runbookTop = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '8px',
+})
+const runbookBtns = css({ display: 'inline-flex', flexWrap: 'wrap', gap: '6px' })
+const runbookPre = css({
+  margin: 0,
+  padding: '10px',
+  borderRadius: '6px',
+  background: color.surface,
+  border: `1px solid ${color.border}`,
+  fontFamily: font.mono,
+  fontSize: '11.5px',
+  lineHeight: 1.5,
+  whiteSpace: 'pre-wrap',
+  maxHeight: '220px',
+  overflowY: 'auto',
+})
+const androidGrid = css({ display: 'grid', gap: '12px', minWidth: 0 })
+const androidFields = css({ display: 'grid', gap: '8px' })
+const cmdRow = css({
+  display: 'grid',
+  gridTemplateColumns: 'minmax(0, 1fr) auto',
+  gap: '8px',
+  alignItems: 'center',
+})
+const cmdCode = css({
+  fontFamily: font.mono,
+  fontSize: '11.5px',
+  padding: '6px 8px',
+  borderRadius: '4px',
+  background: color.surface,
+  border: `1px solid ${color.border}`,
+  overflowX: 'auto',
+  whiteSpace: 'nowrap',
+})

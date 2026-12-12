@@ -1,0 +1,560 @@
+import { css, on, type Handle, type RemixNode } from 'remix/component'
+
+import { Button, color, font, requestRender, StatusBadge } from '@tamesystems/rondo-ui'
+
+import type {
+  OrchestrationDocument,
+  OrchestrationStepNode,
+  StepTransformation,
+} from './graph-ir.ts'
+import {
+  collectIterableDataSets,
+  collectUpstreamCatalog,
+  computeAutoWireMatches,
+  formatWireExpression,
+  parseWireExpression,
+  previewWireMapping,
+  type UpstreamVariableItem,
+  type WireTransformKind,
+} from './wire-mapper.ts'
+
+export interface WireMapperProps {
+  readonly doc: OrchestrationDocument
+  readonly step: OrchestrationStepNode
+  readonly samplePayload?: Readonly<Record<string, unknown>> | undefined
+  readonly onUpsertTransformation: (
+    stepId: string,
+    index: number | undefined,
+    tr: StepTransformation,
+  ) => void
+  readonly onRemoveTransformation: (stepId: string, index: number) => void
+  readonly onUpdateIterateOver: (stepId: string, iterateOver: string | undefined) => void
+}
+
+const TRANSFORM_OPTIONS: readonly { readonly value: WireTransformKind; readonly label: string }[] =
+  [
+    { value: 'raw', label: 'Direct' },
+    { value: 'trim', label: 'trim()' },
+    { value: 'upper', label: 'UPPER' },
+    { value: 'lower', label: 'lower' },
+    { value: 'date_jde', label: 'yyyyMMdd' },
+  ]
+
+function renderLoopStrip(
+  step: OrchestrationStepNode,
+  iterables: readonly UpstreamVariableItem[],
+  onUpdateIterateOver: (stepId: string, iterateOver: string | undefined) => void,
+): RemixNode {
+  return (
+    <div mix={loopBox}>
+      <div mix={loopHeader}>
+        <span mix={sectionLabel}>DataSet / Array Loop</span>
+        {step.iterateOver ? (
+          <StatusBadge tone="info" icon="rotate" label={`Loop: ${step.iterateOver}`} />
+        ) : (
+          <span mix={mutedTiny}>Single run</span>
+        )}
+      </div>
+      <div mix={chipRow}>
+        {iterables.map((item) => {
+          const active = step.iterateOver === item.path
+          return (
+            <button
+              key={item.path}
+              type="button"
+              aria-pressed={active}
+              mix={[
+                active ? pillActive : pillBtn,
+                on('click', () => onUpdateIterateOver(step.id, active ? undefined : item.path)),
+              ]}
+            >
+              {item.label}
+            </button>
+          )
+        })}
+        {step.iterateOver ? (
+          <button
+            type="button"
+            mix={[pillBtn, on('click', () => onUpdateIterateOver(step.id, undefined))]}
+          >
+            Clear Loop
+          </button>
+        ) : null}
+      </div>
+    </div>
+  )
+}
+
+function renderSourceColumn(
+  sources: readonly UpstreamVariableItem[],
+  armedSource: string | undefined,
+  onSelectSource: (path: string | undefined) => void,
+): RemixNode {
+  return (
+    <div mix={laneBox}>
+      <div mix={laneHeader}>
+        <span mix={sectionLabel}>Upstream Outputs ({sources.length})</span>
+        <span mix={mutedTiny}>{armedSource ? 'Click target →' : 'Pick source'}</span>
+      </div>
+      <div mix={laneList}>
+        {sources.map((src) => {
+          const isArmed = armedSource === src.path
+          return (
+            <button
+              key={src.path}
+              type="button"
+              aria-pressed={isArmed}
+              mix={[
+                isArmed ? sourcePillActive : sourcePill,
+                on('click', () => onSelectSource(isArmed ? undefined : src.path)),
+              ]}
+            >
+              <span mix={monoLabel}>{src.label}</span>
+              <span mix={mutedTiny}>{src.samplePreview ?? src.dataType}</span>
+            </button>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
+function renderTargetRow(options: {
+  readonly step: OrchestrationStepNode
+  readonly tr: StepTransformation
+  readonly idx: number
+  readonly armedSource: string | undefined
+  readonly samplePayload: Readonly<Record<string, unknown>>
+  readonly onWireArmed: (idx: number) => void
+  readonly onUpsert: WireMapperProps['onUpsertTransformation']
+  readonly onRemove: WireMapperProps['onRemoveTransformation']
+}): RemixNode {
+  const { step, tr, idx, armedSource, samplePayload, onWireArmed, onUpsert, onRemove } = options
+  const parsed = parseWireExpression(tr.mapFrom)
+  const preview = previewWireMapping(tr, samplePayload)
+  return (
+    <div key={`${tr.input}-${idx}`} mix={[targetCard, ...(armedSource ? [targetCardReady] : [])]}>
+      <div mix={targetTop}>
+        <input
+          aria-label={`Target input name ${idx + 1}`}
+          value={tr.input}
+          mix={[
+            targetNameInput,
+            on('input', (ev) => onUpsert(step.id, idx, { ...tr, input: ev.currentTarget.value })),
+          ]}
+        />
+        {armedSource ? (
+          <button
+            type="button"
+            title={`Wire ${armedSource} into ${tr.input}`}
+            mix={[wireConnectBtn, on('click', () => onWireArmed(idx))]}
+          >
+            ← Wire {armedSource}
+          </button>
+        ) : (
+          <button
+            type="button"
+            aria-label={`Remove mapping ${tr.input}`}
+            mix={[miniRemoveBtn, on('click', () => onRemove(step.id, idx))]}
+          >
+            ×
+          </button>
+        )}
+      </div>
+      <div mix={wireRow}>
+        <code mix={sourceTag}>{parsed.sourcePath || '(unmapped)'}</code>
+        <select
+          aria-label={`Transform for ${tr.input}`}
+          value={parsed.transform}
+          mix={[
+            transformSelect,
+            on('change', (ev) => {
+              const nextKind = ev.currentTarget.value as WireTransformKind
+              onUpsert(step.id, idx, {
+                ...tr,
+                mapFrom: formatWireExpression(parsed.sourcePath, nextKind),
+              })
+            }),
+          ]}
+        >
+          {TRANSFORM_OPTIONS.map((opt) => (
+            <option key={opt.value} value={opt.value}>
+              {opt.label}
+            </option>
+          ))}
+        </select>
+      </div>
+      <div mix={previewRow}>
+        <span mix={mutedTiny}>Preview:</span>
+        <code mix={previewCode}>{preview}</code>
+      </div>
+    </div>
+  )
+}
+
+/** Interactive split-pane Visual Wire Mapper & DataSet Loop editor for orchestration step inputs. */
+export function WireMapper(handle: Handle<WireMapperProps>) {
+  let armedSource: string | undefined
+  const onRender = () => requestRender(handle)
+
+  return () => {
+    const {
+      doc,
+      step,
+      samplePayload = {},
+      onUpsertTransformation,
+      onRemoveTransformation,
+      onUpdateIterateOver,
+    } = handle.props
+    const sources = collectUpstreamCatalog(doc, step.id, samplePayload)
+    const iterables = collectIterableDataSets(doc, step.id, samplePayload)
+    const autoMatches = computeAutoWireMatches(doc, step)
+
+    return (
+      <div mix={mapperRoot} aria-label="Visual Wire Mapper">
+        {renderLoopStrip(step, iterables, onUpdateIterateOver)}
+
+        {armedSource ? (
+          <div mix={armedBanner}>
+            <span>
+              Armed <code mix={monoLabel}>{armedSource}</code> — click a target input to wire
+            </span>
+            <button
+              type="button"
+              mix={[
+                pillBtn,
+                on('click', () => {
+                  armedSource = undefined
+                  onRender()
+                }),
+              ]}
+            >
+              Cancel
+            </button>
+          </div>
+        ) : null}
+
+        <div mix={splitGrid}>
+          {renderSourceColumn(sources, armedSource, (next) => {
+            armedSource = next
+            onRender()
+          })}
+
+          <div mix={laneBox}>
+            <div mix={laneHeader}>
+              <span mix={sectionLabel}>Step Inputs ({step.transformations.length})</span>
+              <div mix={chipRow}>
+                {autoMatches.length > 0 ? (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onPress={() => {
+                      for (const m of autoMatches) {
+                        onUpsertTransformation(step.id, m.index, m.next)
+                      }
+                      onRender()
+                    }}
+                  >
+                    Auto-Wire ({autoMatches.length})
+                  </Button>
+                ) : null}
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onPress={() => {
+                    const source = armedSource ?? sources[0]?.path ?? ''
+                    onUpsertTransformation(step.id, undefined, {
+                      input: `Input_${step.transformations.length + 1}`,
+                      mapFrom: source,
+                      extra: {},
+                    })
+                    armedSource = undefined
+                    onRender()
+                  }}
+                >
+                  + Wire Input
+                </Button>
+              </div>
+            </div>
+            {step.transformations.length === 0 ? (
+              <div mix={mutedTiny}>Pick an upstream output and click + Wire Input.</div>
+            ) : (
+              <div mix={laneList}>
+                {step.transformations.map((tr, idx) =>
+                  renderTargetRow({
+                    step,
+                    tr,
+                    idx,
+                    armedSource,
+                    samplePayload,
+                    onWireArmed: (targetIdx) => {
+                      if (!armedSource) {
+                        return
+                      }
+                      const current = step.transformations[targetIdx]
+                      if (!current) {
+                        return
+                      }
+                      const parsed = parseWireExpression(current.mapFrom)
+                      onUpsertTransformation(step.id, targetIdx, {
+                        ...current,
+                        mapFrom: formatWireExpression(armedSource, parsed.transform),
+                      })
+                      armedSource = undefined
+                      onRender()
+                    },
+                    onUpsert: onUpsertTransformation,
+                    onRemove: onRemoveTransformation,
+                  }),
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    )
+  }
+}
+
+const mapperRoot = css({ display: 'grid', gap: '8px', minWidth: 0, width: '100%' })
+const armedBanner = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '6px',
+  minWidth: 0,
+  padding: '5px 8px',
+  borderRadius: '6px',
+  border: `1px solid ${color.brand}`,
+  background: color.brandTint,
+  color: color.brand,
+  fontSize: '11px',
+  fontWeight: 600,
+  overflowWrap: 'anywhere',
+})
+const loopBox = css({
+  display: 'grid',
+  gap: '5px',
+  minWidth: 0,
+  padding: '7px 8px',
+  borderRadius: '6px',
+  border: `1px solid ${color.border}`,
+  background: color.surfaceSubtle,
+})
+const loopHeader = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '6px',
+  minWidth: 0,
+})
+const sectionLabel = css({ fontSize: '11px', fontWeight: 700, color: color.text })
+const mutedTiny = css({
+  fontSize: '10.5px',
+  color: color.textSecondary,
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  whiteSpace: 'nowrap',
+})
+const chipRow = css({ display: 'flex', flexWrap: 'wrap', gap: '4px', minWidth: 0 })
+const pillBtn = css({
+  appearance: 'none',
+  padding: '2px 7px',
+  borderRadius: '999px',
+  border: `1px solid ${color.border}`,
+  background: color.surface,
+  color: color.textSecondary,
+  fontSize: '10.5px',
+  fontFamily: font.mono,
+  cursor: 'pointer',
+  '&:hover': { borderColor: color.brand, color: color.brand },
+})
+const pillActive = css({
+  appearance: 'none',
+  padding: '2px 7px',
+  borderRadius: '999px',
+  border: `1px solid ${color.brand}`,
+  background: color.brandTint,
+  color: color.brand,
+  fontSize: '10.5px',
+  fontWeight: 700,
+  fontFamily: font.mono,
+  cursor: 'pointer',
+})
+const splitGrid = css({ display: 'grid', gap: '8px', minWidth: 0 })
+const laneBox = css({
+  display: 'grid',
+  gap: '5px',
+  minWidth: 0,
+  padding: '7px 8px',
+  borderRadius: '6px',
+  border: `1px solid ${color.border}`,
+  background: color.surface,
+  overflow: 'hidden',
+})
+const laneHeader = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '6px',
+  minWidth: 0,
+})
+const laneList = css({ display: 'grid', gap: '4px', minWidth: 0 })
+const sourcePill = css({
+  appearance: 'none',
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '6px',
+  width: '100%',
+  minWidth: 0,
+  boxSizing: 'border-box',
+  padding: '4px 7px',
+  borderRadius: '5px',
+  border: `1px solid ${color.border}`,
+  background: color.surfaceSubtle,
+  color: color.text,
+  textAlign: 'left',
+  cursor: 'pointer',
+  fontFamily: 'inherit',
+  '&:hover': { borderColor: color.brand },
+})
+const sourcePillActive = css({
+  appearance: 'none',
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '6px',
+  width: '100%',
+  minWidth: 0,
+  boxSizing: 'border-box',
+  padding: '4px 7px',
+  borderRadius: '5px',
+  border: `1px solid ${color.brand}`,
+  background: color.brandTint,
+  color: color.brand,
+  textAlign: 'left',
+  cursor: 'pointer',
+  fontFamily: 'inherit',
+})
+const monoLabel = css({
+  fontFamily: font.mono,
+  fontSize: '11px',
+  fontWeight: 600,
+  minWidth: 0,
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  whiteSpace: 'nowrap',
+})
+const targetCard = css({
+  display: 'grid',
+  gap: '4px',
+  minWidth: 0,
+  padding: '6px 7px',
+  borderRadius: '6px',
+  border: `1px solid ${color.border}`,
+  background: color.surfaceSubtle,
+  overflow: 'hidden',
+})
+const targetCardReady = css({
+  borderColor: color.brand,
+  background: color.brandTint,
+})
+const targetTop = css({
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '4px',
+  minWidth: 0,
+})
+const targetNameInput = css({
+  flex: '1 1 0',
+  width: '100%',
+  minWidth: 0,
+  boxSizing: 'border-box',
+  padding: '2px 5px',
+  borderRadius: '4px',
+  border: `1px solid ${color.border}`,
+  background: color.surface,
+  color: color.text,
+  fontFamily: font.mono,
+  fontSize: '11px',
+  fontWeight: 600,
+})
+const wireConnectBtn = css({
+  appearance: 'none',
+  flexShrink: 0,
+  maxWidth: '116px',
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  padding: '2px 6px',
+  borderRadius: '4px',
+  border: `1px solid ${color.brand}`,
+  background: color.brand,
+  color: color.surface,
+  fontSize: '10.5px',
+  fontWeight: 700,
+  cursor: 'pointer',
+  whiteSpace: 'nowrap',
+  fontFamily: 'inherit',
+})
+const miniRemoveBtn = css({
+  appearance: 'none',
+  flexShrink: 0,
+  padding: '1px 5px',
+  borderRadius: '4px',
+  border: `1px solid ${color.border}`,
+  background: color.surface,
+  color: color.danger,
+  fontSize: '11px',
+  fontWeight: 700,
+  cursor: 'pointer',
+})
+const wireRow = css({
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '4px',
+  minWidth: 0,
+})
+const sourceTag = css({
+  fontFamily: font.mono,
+  fontSize: '10.5px',
+  minWidth: 0,
+  flex: '1 1 0',
+  padding: '1px 5px',
+  borderRadius: '4px',
+  background: color.surface,
+  border: `1px solid ${color.border}`,
+  color: color.text,
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  whiteSpace: 'nowrap',
+})
+const transformSelect = css({
+  flexShrink: 0,
+  padding: '2px 4px',
+  borderRadius: '4px',
+  border: `1px solid ${color.border}`,
+  background: color.surface,
+  color: color.textSecondary,
+  fontSize: '10.5px',
+  fontFamily: 'inherit',
+})
+const previewRow = css({
+  display: 'flex',
+  alignItems: 'center',
+  gap: '5px',
+  minWidth: 0,
+})
+const previewCode = css({
+  fontFamily: font.mono,
+  fontSize: '10.5px',
+  color: color.success,
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  whiteSpace: 'nowrap',
+})

@@ -1,0 +1,1407 @@
+import { css, on, type RemixNode } from 'remix/component'
+
+import {
+  Banner,
+  Button,
+  color,
+  font,
+  Icon,
+  SegmentedControl,
+  SelectField,
+  StatusBadge,
+  SwitchField,
+  TextAreaField,
+  TextField,
+  type IconName,
+  type Tone,
+} from '@tamesystems/rondo-ui'
+
+import { collectMappableSources } from './draft-workspace.ts'
+import type { JdeObjectTouchpoint } from './explorer.ts'
+import type { FullStackGraphReport } from './fullstack-graph.ts'
+import {
+  serializeOrchestrationMetadata,
+  type OrchestrationDataType,
+  type OrchestrationDiffEntry,
+  type OrchestrationDiffKind,
+  type OrchestrationDocument,
+  type OrchestrationInputSpec,
+  type OrchestrationLintIssue,
+  type OrchestrationLintSeverity,
+  type OrchestrationStepNode,
+  type StepTransformation,
+} from './graph-ir.ts'
+import type { ContractDryRunResult, StackOrchestrationUsage } from './impact.ts'
+import type {
+  DependencyGraphAnalysis,
+  GraphStructuralDiffSummary,
+  OrchestrationGraphAnalysis,
+} from './stately-graph.ts'
+import type { StudioFormSummary, StudioTableColumnInfo } from './studio-client.ts'
+import {
+  formatLifecycleLabel,
+  type UdoActionSecurity,
+  type UdoDependencyRef,
+} from './udo-catalog.ts'
+import { WireMapper } from './WireMapper.tsx'
+
+export type SourceViewFormat = 'metadata' | 'mermaid' | 'xstate'
+
+const SOURCE_FORMAT_LABELS: Readonly<Record<SourceViewFormat, string>> = {
+  metadata: 'Studio JSON',
+  mermaid: 'Mermaid Flowchart',
+  xstate: 'XState v6 JSON',
+}
+
+function diffBadge(kind: OrchestrationDiffKind): { readonly tone: Tone; readonly icon: IconName } {
+  switch (kind) {
+    case 'removed':
+      return { tone: 'danger', icon: 'minusCircle' }
+    case 'added':
+      return { tone: 'success', icon: 'plus' }
+    case 'reordered':
+      return { tone: 'info', icon: 'arrowUp' }
+    case 'changed':
+      return { tone: 'warning', icon: 'alert' }
+  }
+}
+
+function lintBadge(severity: OrchestrationLintSeverity): {
+  readonly tone: Tone
+  readonly icon: IconName
+} {
+  switch (severity) {
+    case 'error':
+      return { tone: 'danger', icon: 'xCircle' }
+    case 'warning':
+      return { tone: 'warning', icon: 'alert' }
+    case 'info':
+      return { tone: 'info', icon: 'info' }
+  }
+}
+
+export interface JdeSchemaPeekState {
+  readonly objectId: string
+  readonly kind: JdeObjectTouchpoint['kind']
+  readonly loading: boolean
+  readonly columns?: readonly StudioTableColumnInfo[] | undefined
+  readonly forms?: readonly StudioFormSummary[] | undefined
+  readonly error?: string | undefined
+}
+
+export interface DependenciesPanelProps {
+  readonly dependencies: readonly UdoDependencyRef[]
+  readonly depAnalysis: DependencyGraphAnalysis
+  readonly usages: readonly StackOrchestrationUsage[]
+  readonly footprint?: readonly JdeObjectTouchpoint[] | undefined
+  readonly fullStackReports?: readonly FullStackGraphReport[] | undefined
+  readonly schemaPeek?: JdeSchemaPeekState | undefined
+  readonly onOpenStack?: ((stackId: string) => void) | undefined
+  readonly onSelectDependency?: ((dep: UdoDependencyRef) => void) | undefined
+  readonly onInspectTouchpoint?: ((tp: JdeObjectTouchpoint) => void) | undefined
+  readonly onCloseSchemaPeek?: (() => void) | undefined
+}
+
+function touchpointBadge(access: JdeObjectTouchpoint['access']): {
+  readonly tone: Tone
+  readonly icon: IconName
+} {
+  if (access === 'write') {
+    return { tone: 'warning', icon: 'send' }
+  }
+  if (access === 'external') {
+    return { tone: 'danger', icon: 'external' }
+  }
+  return { tone: 'info', icon: 'search' }
+}
+
+function renderSchemaPeekCard(
+  peek: JdeSchemaPeekState | undefined,
+  onClose?: () => void,
+): RemixNode {
+  if (!peek) {
+    return null
+  }
+  return (
+    <div mix={cardBox} aria-label={`JDE schema peek for ${peek.objectId}`}>
+      <div mix={rowBetween}>
+        <div mix={rowHeadline}>
+          <strong mix={cardTitle}>JDE Object Schema: {peek.objectId}</strong>
+          <StatusBadge tone="info" icon="list" label={peek.kind} />
+        </div>
+        {onClose ? (
+          <Button size="sm" variant="ghost" onPress={onClose}>
+            Close
+          </Button>
+        ) : null}
+      </div>
+      {peek.loading ? <div mix={mutedText}>Loading live JDE schema metadata…</div> : null}
+      {peek.error ? <div mix={errText}>{peek.error}</div> : null}
+      {peek.columns && peek.columns.length > 0 ? (
+        <div mix={listCol}>
+          {peek.columns.slice(0, 10).map((col) => (
+            <div key={col.alias} mix={depRow}>
+              <div mix={rowHeadline}>
+                <code mix={monoChip}>{col.alias}</code>
+                <span mix={depName}>{col.title}</span>
+              </div>
+              <span mix={mutedText}>
+                {col.table} · {col.dataType}
+              </span>
+            </div>
+          ))}
+        </div>
+      ) : null}
+      {peek.forms && peek.forms.length > 0 ? (
+        <div mix={listCol}>
+          {peek.forms.slice(0, 8).map((form) => (
+            <div key={form.formName} mix={depRow}>
+              <div mix={rowHeadline}>
+                <code mix={monoChip}>{form.formName}</code>
+                <span mix={depName}>{form.title}</span>
+              </div>
+              <StatusBadge tone="info" icon="layout" label="Form" />
+            </div>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+function renderJdeFootprintCard(
+  footprint: readonly JdeObjectTouchpoint[],
+  fullStackReports: readonly FullStackGraphReport[],
+  activeObjectId?: string,
+  onInspectTouchpoint?: (tp: JdeObjectTouchpoint) => void,
+): RemixNode {
+  if (footprint.length === 0 && fullStackReports.length === 0) {
+    return null
+  }
+  const totalNodes = fullStackReports.reduce((sum, r) => sum + r.nodes.length, 0)
+  const totalEdges = fullStackReports.reduce((sum, r) => sum + r.edges.length, 0)
+  const totalTags = fullStackReports.reduce((sum, r) => sum + r.touchedPlcTags.length, 0)
+  return (
+    <div mix={cardBox}>
+      <div mix={rowBetween}>
+        <div mix={cardTitle}>JDE Footprint & Full-Stack Lineage ({footprint.length} objects)</div>
+        {fullStackReports.length > 0 ? (
+          <div mix={btnRow}>
+            <StatusBadge tone="info" icon="layout" label={`${totalNodes} Full-Stack Nodes`} />
+            <StatusBadge tone="success" icon="arrowRight" label={`${totalEdges} Edges`} />
+            {totalTags > 0 ? (
+              <StatusBadge tone="warning" icon="alert" label={`${totalTags} PLC Tag(s)`} />
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+      {footprint.length === 0 ? (
+        <div mix={mutedText}>No JDE tables (F*), apps (P*), or UBEs (R*) detected in metadata.</div>
+      ) : (
+        <div mix={footprintGrid}>
+          {footprint.map((tp) => {
+            const badge = touchpointBadge(tp.access)
+            const isActive = activeObjectId === tp.objectId
+            return (
+              <button
+                key={`${tp.kind}:${tp.objectId}`}
+                type="button"
+                aria-pressed={isActive}
+                mix={[
+                  footprintCardBtn,
+                  ...(isActive ? [footprintCardActive] : []),
+                  on('click', () => onInspectTouchpoint?.(tp)),
+                ]}
+              >
+                <div mix={rowBetween}>
+                  <div mix={rowHeadline}>
+                    <code mix={monoChip}>{tp.objectId}</code>
+                    <StatusBadge tone={badge.tone} icon={badge.icon} label={tp.access} />
+                  </div>
+                  <span mix={isActive ? schemaActiveCue : schemaPeekCue}>
+                    {isActive ? 'Viewing schema' : 'Inspect →'}
+                  </span>
+                </div>
+                <div mix={mutedText}>{tp.sources.join(' · ')}</div>
+              </button>
+            )
+          })}
+        </div>
+      )}
+    </div>
+  )
+}
+
+export function renderDependenciesAndImpactTab(props: DependenciesPanelProps): RemixNode {
+  const {
+    dependencies,
+    depAnalysis,
+    usages,
+    footprint = [],
+    fullStackReports = [],
+    schemaPeek,
+    onOpenStack,
+    onSelectDependency,
+    onInspectTouchpoint,
+    onCloseSchemaPeek,
+  } = props
+  const uses = dependencies.filter((d) => d.direction === 'uses')
+  const usedBy = dependencies.filter((d) => d.direction === 'usedBy')
+  return (
+    <div mix={panelStack}>
+      {!depAnalysis.isAcyclic ? (
+        <Banner
+          tone="danger"
+          headline="Circular UDO dependency cycle detected"
+          guidance={`Detected ${depAnalysis.cycles.length} cycle(s) in dependency graph. Break cyclic references before OMW promotion.`}
+        />
+      ) : null}
+
+      {renderJdeFootprintCard(
+        footprint,
+        fullStackReports,
+        schemaPeek?.objectId,
+        onInspectTouchpoint,
+      )}
+      {renderSchemaPeekCard(schemaPeek, onCloseSchemaPeek)}
+
+      <div mix={cardBox}>
+        <div mix={cardTitle}>Consuming E1 Stacks & Contract Drift ({usages.length})</div>
+        {usages.length === 0 ? (
+          <div mix={mutedText}>
+            No workspace Stacks currently bind to this orchestration name or OMW object ID.
+          </div>
+        ) : (
+          <div mix={listCol}>
+            {usages.map((usage) => (
+              <div key={`${usage.stackId}:${usage.bindingKey}`} mix={usageRow}>
+                <div mix={rowMain}>
+                  <div mix={rowHeadline}>
+                    <strong>{usage.stackTitle}</strong>
+                    <code mix={monoChip}>{usage.bindingKey}</code>
+                    <StatusBadge
+                      tone={usage.mode === 'mutation' ? 'warning' : 'info'}
+                      icon={usage.mode === 'mutation' ? 'send' : 'search'}
+                      label={usage.mode}
+                    />
+                    <StatusBadge tone="neutral" icon="layout" label={usage.targets.join(', ')} />
+                  </div>
+                  {usage.driftWarnings.length > 0 ? (
+                    <div mix={driftCol}>
+                      {usage.driftWarnings.map((w) => (
+                        <div key={w} mix={driftItem}>
+                          {w}
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div mix={okSmall}>Input contract aligned with orchestration schema.</div>
+                  )}
+                </div>
+                {onOpenStack ? (
+                  <Button size="sm" variant="secondary" onPress={() => onOpenStack(usage.stackId)}>
+                    Open Stack
+                  </Button>
+                ) : null}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div mix={splitGrid}>
+        <div mix={cardBox}>
+          <div mix={cardTitle}>Upstream / Uses ({uses.length})</div>
+          {uses.length === 0 ? (
+            <div mix={mutedText}>No downstream UDO dependencies reported.</div>
+          ) : (
+            <div mix={listCol}>
+              {uses.map((d) => (
+                <div key={`u-${d.omwObjectName}`} mix={depRow}>
+                  <div>
+                    <div mix={depName}>{d.name}</div>
+                    <code mix={monoChip}>{d.omwObjectName}</code>
+                  </div>
+                  <div mix={btnRow}>
+                    <StatusBadge tone="info" icon="arrowRight" label={d.udoSubtype ?? d.udoType} />
+                    {onSelectDependency ? (
+                      <Button size="sm" variant="ghost" onPress={() => onSelectDependency(d)}>
+                        Open
+                      </Button>
+                    ) : null}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+        <div mix={cardBox}>
+          <div mix={cardTitle}>Downstream / Used By ({usedBy.length})</div>
+          {usedBy.length === 0 ? (
+            <div mix={mutedText}>No parent orchestrations reference this UDO.</div>
+          ) : (
+            <div mix={listCol}>
+              {usedBy.map((d) => (
+                <div key={`b-${d.omwObjectName}`} mix={depRow}>
+                  <div>
+                    <div mix={depName}>{d.name}</div>
+                    <code mix={monoChip}>{d.omwObjectName}</code>
+                  </div>
+                  <div mix={btnRow}>
+                    <StatusBadge tone="neutral" icon="arrowLeft" label={d.udoType} />
+                    {onSelectDependency ? (
+                      <Button size="sm" variant="ghost" onPress={() => onSelectDependency(d)}>
+                        Open
+                      </Button>
+                    ) : null}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+export type ContractInputMode = 'form' | 'json'
+
+export interface ContractTesterPanelProps {
+  readonly doc: OrchestrationDocument
+  readonly analysis: OrchestrationGraphAnalysis
+  readonly payloadText: string
+  readonly inputMode?: ContractInputMode | undefined
+  readonly parseError?: string | undefined
+  readonly ruleOverrides: Readonly<Record<string, boolean>>
+  readonly dryRun?: ContractDryRunResult | undefined
+  readonly liveResult?:
+    | { readonly tone: Tone; readonly summary: string; readonly detail: string }
+    | undefined
+  readonly liveBusy: boolean
+  readonly canRunLive: boolean
+  readonly onChangeInputMode?: ((mode: ContractInputMode) => void) | undefined
+  readonly onPayloadChange: (text: string) => void
+  readonly onResetPayload: () => void
+  readonly onToggleRuleOverride: (stepId: string, next: boolean) => void
+  readonly onRunDryRun: () => void
+  readonly onRunLive: () => void
+}
+
+function parsePayloadMap(raw: string): Record<string, unknown> {
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+      return { ...(parsed as Record<string, unknown>) }
+    }
+  } catch {
+    // Fall back to empty map while user finishes typing JSON.
+  }
+  return {}
+}
+
+function formatInputFieldValue(rawVal: unknown): string {
+  if (rawVal === undefined || rawVal === null) {
+    return ''
+  }
+  if (typeof rawVal === 'string' || typeof rawVal === 'number' || typeof rawVal === 'boolean') {
+    return String(rawVal)
+  }
+  return JSON.stringify(rawVal)
+}
+
+function renderGuidedInputForm(
+  doc: OrchestrationDocument,
+  payloadText: string,
+  onPayloadChange: (text: string) => void,
+): RemixNode {
+  const values = parsePayloadMap(payloadText)
+  return (
+    <div mix={guidedFormGrid}>
+      {doc.inputs.map((inp) => (
+        <TextField
+          key={inp.name}
+          id={`orch-form-input-${inp.name}`}
+          label={`${inp.name}${inp.required ? ' *' : ''} (${inp.type})`}
+          placeholder={inp.defaultValue ?? `Enter ${inp.name}…`}
+          value={formatInputFieldValue(values[inp.name])}
+          onChange={(nextVal) => {
+            const updated = { ...parsePayloadMap(payloadText), [inp.name]: nextVal }
+            onPayloadChange(JSON.stringify(updated, null, 2))
+          }}
+        />
+      ))}
+    </div>
+  )
+}
+
+function renderContractInputCard(
+  props: ContractTesterPanelProps,
+  rules: readonly OrchestrationStepNode[],
+): RemixNode {
+  const effectiveMode: ContractInputMode =
+    props.doc.inputs.length === 0 ? 'json' : (props.inputMode ?? 'form')
+  return (
+    <div mix={cardBox}>
+      <div mix={rowBetween}>
+        <div mix={rowHeadline}>
+          <div mix={cardTitle}>Contract Inputs</div>
+          {props.doc.inputs.length > 0 && props.onChangeInputMode ? (
+            <SegmentedControl<ContractInputMode>
+              ariaLabel="Contract input mode"
+              value={effectiveMode}
+              options={[
+                { value: 'form', label: 'Guided Form' },
+                { value: 'json', label: 'Raw JSON' },
+              ]}
+              onChange={(mode) => props.onChangeInputMode?.(mode)}
+            />
+          ) : null}
+        </div>
+        <div mix={btnRow}>
+          <Button size="sm" variant="ghost" onPress={props.onResetPayload}>
+            Reset Sample
+          </Button>
+          <Button size="sm" variant="primary" onPress={props.onRunDryRun}>
+            <Icon name="play" size={14} />
+            Run Local Dry-Run
+          </Button>
+          {props.canRunLive ? (
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={props.liveBusy}
+              onPress={props.onRunLive}
+            >
+              {props.liveBusy ? 'Running on AIS…' : 'Run Live on AIS'}
+            </Button>
+          ) : null}
+        </div>
+      </div>
+      {effectiveMode === 'form' ? (
+        renderGuidedInputForm(props.doc, props.payloadText, props.onPayloadChange)
+      ) : (
+        <TextAreaField
+          id="orch-contract-payload"
+          label="Input JSON"
+          rows={6}
+          value={props.payloadText}
+          onChange={props.onPayloadChange}
+        />
+      )}
+      {props.parseError ? (
+        <Banner tone="danger" headline="Invalid JSON input" guidance={props.parseError} />
+      ) : null}
+      {rules.length > 0 ? (
+        <div mix={ruleSwitchRow}>
+          {rules.map((r) => (
+            <SwitchField
+              key={r.id}
+              id={`rule-sim-${r.id}`}
+              label={`Rule "${r.name}" → ${(props.ruleOverrides[r.id] ?? true) ? 'TRUE' : 'FALSE'}`}
+              checked={props.ruleOverrides[r.id] ?? true}
+              onChange={(val) => props.onToggleRuleOverride(r.id, val)}
+            />
+          ))}
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+function collectRuleSteps(
+  steps: readonly OrchestrationStepNode[],
+): readonly OrchestrationStepNode[] {
+  const rules: OrchestrationStepNode[] = []
+  for (const step of steps) {
+    if (step.type === 'Rule') {
+      rules.push(step)
+      rules.push(...collectRuleSteps(step.trueActions))
+      rules.push(...collectRuleSteps(step.falseActions))
+    }
+  }
+  return rules
+}
+
+export function renderContractTesterTab(props: ContractTesterPanelProps): RemixNode {
+  const rules = collectRuleSteps(props.doc.steps)
+  return (
+    <div mix={panelStack}>
+      {renderContractInputCard(props, rules)}
+
+      {props.liveResult ? (
+        <Banner
+          tone={props.liveResult.tone}
+          headline={props.liveResult.summary}
+          guidance={props.liveResult.detail}
+        />
+      ) : null}
+
+      {props.dryRun ? (
+        <div mix={cardBox}>
+          <div mix={rowBetween}>
+            <div mix={cardTitle}>Dry-Run Validation & Step Trace</div>
+            <StatusBadge
+              tone={props.dryRun.valid ? 'success' : 'danger'}
+              icon={props.dryRun.valid ? 'checkCircle' : 'xCircle'}
+              label={props.dryRun.valid ? 'Contract Valid' : 'Contract Errors'}
+            />
+          </div>
+          {props.dryRun.issues.map((issue) => (
+            <div
+              key={`${issue.field}:${issue.message}`}
+              mix={issue.severity === 'error' ? errText : driftItem}
+            >
+              [{issue.severity.toUpperCase()}] {issue.field}: {issue.message}
+            </div>
+          ))}
+          <div mix={listCol}>
+            {props.dryRun.trace.map((step, i) => (
+              <div key={`${step.stepId}-${i}`} mix={traceRow}>
+                <StatusBadge tone="info" icon="dot" label={`#${i + 1}`} />
+                <div mix={rowMain}>
+                  <div mix={depName}>
+                    {step.stepName} <span mix={mutedText}>({step.stepType})</span>
+                  </div>
+                  <div mix={mutedText}>{step.note}</div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : null}
+
+      <div mix={cardBox}>
+        <div mix={cardTitle}>
+          XState v6 Enumerated Execution Paths ({props.analysis.executionScenarios.length})
+        </div>
+        <div mix={listCol}>
+          {props.analysis.executionScenarios.map((sc) => (
+            <div key={sc.id} mix={depRow}>
+              <div mix={rowMain}>
+                <code mix={monoChip}>{sc.events.join(' → ') || '(direct complete)'}</code>
+              </div>
+              <StatusBadge
+                tone={sc.outcome === 'complete' ? 'success' : 'warning'}
+                icon={sc.outcome === 'complete' ? 'check' : 'alert'}
+                label={sc.outcome}
+              />
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+export interface DiffAndSourcePanelProps {
+  readonly doc: OrchestrationDocument
+  readonly analysis: OrchestrationGraphAnalysis
+  readonly diffs: readonly OrchestrationDiffEntry[]
+  readonly graphDiff: GraphStructuralDiffSummary
+  readonly lintIssues: readonly OrchestrationLintIssue[]
+  readonly sourceFormat: SourceViewFormat
+  readonly onChangeSourceFormat: (format: SourceViewFormat) => void
+}
+
+function sourceContentForFormat(
+  doc: OrchestrationDocument,
+  analysis: OrchestrationGraphAnalysis,
+  format: SourceViewFormat,
+): string {
+  switch (format) {
+    case 'metadata':
+      return JSON.stringify(serializeOrchestrationMetadata(doc), null, 2)
+    case 'mermaid':
+      return analysis.mermaidFlowchart
+    case 'xstate':
+      return JSON.stringify(analysis.xstateConfig, null, 2)
+  }
+}
+
+export function renderDiffAndSourceTab(props: DiffAndSourcePanelProps): RemixNode {
+  const { doc, analysis, diffs, graphDiff, lintIssues, sourceFormat, onChangeSourceFormat } = props
+  const sourceText = sourceContentForFormat(doc, analysis, sourceFormat)
+  return (
+    <div mix={panelStack}>
+      <div mix={splitGrid}>
+        <div mix={compactCardBox}>
+          <div mix={rowBetween}>
+            <div mix={cardTitle}>Schema-Aware Diff ({diffs.length})</div>
+            <code mix={monoChip}>fp:{doc.sourceFingerprint}</code>
+          </div>
+          {diffs.length === 0 ? (
+            <div mix={okSmall}>Draft matches immutable wire snapshot cleanly (zero changes).</div>
+          ) : (
+            <div mix={listCol}>
+              <div mix={mutedText}>
+                Graph delta: +{graphDiff.addedNodeIds.length}/-{graphDiff.removedNodeIds.length}{' '}
+                nodes, +{graphDiff.addedEdgeIds.length}/-{graphDiff.removedEdgeIds.length} edges
+              </div>
+              {diffs.map((entry) => {
+                const badge = diffBadge(entry.kind)
+                return (
+                  <div key={`${entry.kind}:${entry.path}`} mix={depRow}>
+                    <div mix={depName}>{entry.summary}</div>
+                    <StatusBadge tone={badge.tone} icon={badge.icon} label={entry.kind} />
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </div>
+
+        <div mix={compactCardBox}>
+          <div mix={cardTitle}>Static Preflight Lint ({lintIssues.length})</div>
+          {lintIssues.length === 0 ? (
+            <div mix={okSmall}>No lint issues detected.</div>
+          ) : (
+            <div mix={listCol}>
+              {lintIssues.map((issue) => {
+                const badge = lintBadge(issue.severity)
+                return (
+                  <div key={`${issue.code}:${issue.path}`} mix={depRow}>
+                    <div mix={rowMain}>
+                      <div mix={depName}>{issue.message}</div>
+                      <code mix={monoChip}>
+                        {issue.code} · {issue.path}
+                      </code>
+                    </div>
+                    <StatusBadge tone={badge.tone} icon={badge.icon} label={issue.severity} />
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div mix={cardBox}>
+        <div mix={rowBetween}>
+          <div mix={cardTitle}>Lossless Export & Graph Source</div>
+          <div mix={btnRow}>
+            <SegmentedControl<SourceViewFormat>
+              ariaLabel="Source view format"
+              value={sourceFormat}
+              options={(['metadata', 'mermaid', 'xstate'] as const).map((fmt) => ({
+                value: fmt,
+                label: SOURCE_FORMAT_LABELS[fmt],
+              }))}
+              onChange={onChangeSourceFormat}
+            />
+            <Button
+              size="sm"
+              variant="secondary"
+              onPress={() => {
+                void navigator.clipboard?.writeText(sourceText).catch(() => undefined)
+              }}
+            >
+              Copy Source
+            </Button>
+          </div>
+        </div>
+        <pre mix={codePre}>{sourceText}</pre>
+      </div>
+    </div>
+  )
+}
+
+export type InspectorTab = 'step' | 'udo'
+
+export interface StepInspectorProps {
+  readonly doc: OrchestrationDocument
+  readonly step?: OrchestrationStepNode | undefined
+  readonly security?: UdoActionSecurity | undefined
+  readonly monitorUrl?: string | undefined
+  readonly activeTab?: InspectorTab | undefined
+  readonly advancedOpen?: boolean | undefined
+  readonly wireMapperOpen?: boolean | undefined
+  readonly samplePayload?: Readonly<Record<string, unknown>> | undefined
+  readonly expandedMappingIndex?: number | undefined
+  readonly onChangeTab?: ((tab: InspectorTab) => void) | undefined
+  readonly onToggleAdvanced?: (() => void) | undefined
+  readonly onToggleWireMapper?: (() => void) | undefined
+  readonly onToggleMappingRow?: ((index: number | undefined) => void) | undefined
+  readonly onOpenStepUdo?: ((step: OrchestrationStepNode) => void) | undefined
+  readonly onUpdateStep: (
+    stepId: string,
+    updater: (step: OrchestrationStepNode) => OrchestrationStepNode,
+  ) => void
+  readonly onUpsertTransformation: (
+    stepId: string,
+    index: number | undefined,
+    tr: StepTransformation,
+  ) => void
+  readonly onRemoveTransformation: (stepId: string, index: number) => void
+  readonly onAddInput: (input: OrchestrationInputSpec) => void
+  readonly onRemoveInput: (name: string) => void
+}
+
+function renderUdoIdentityCard(
+  doc: OrchestrationDocument,
+  security: UdoActionSecurity | undefined,
+  monitorUrl: string | undefined,
+): RemixNode {
+  return (
+    <div mix={compactCardBox}>
+      <div mix={rowBetween}>
+        <div mix={cardTitle}>UDO Identity</div>
+        <StatusBadge
+          tone={doc.lifecycle === 'shared' ? 'success' : 'warning'}
+          icon={doc.lifecycle === 'shared' ? 'checkCircle' : 'clock'}
+          label={formatLifecycleLabel(doc.lifecycle)}
+        />
+      </div>
+      <div mix={kvRow}>
+        <code mix={monoChip}>{doc.omwObjectName}</code>
+        <span mix={mutedText}>Sys {doc.productCode}</span>
+      </div>
+      {security ? (
+        <div mix={secRow}>
+          <StatusBadge
+            tone={security.createAuthority ? 'success' : 'neutral'}
+            icon={security.createAuthority ? 'check' : 'minusCircle'}
+            label="Create"
+          />
+          <StatusBadge
+            tone={security.reserveAuthority ? 'success' : 'neutral'}
+            icon={security.reserveAuthority ? 'check' : 'minusCircle'}
+            label="Reserve"
+          />
+          <StatusBadge
+            tone={security.publishAuthority ? 'success' : 'neutral'}
+            icon={security.publishAuthority ? 'check' : 'minusCircle'}
+            label="Publish"
+          />
+        </div>
+      ) : null}
+      {monitorUrl ? (
+        <a href={monitorUrl} target="_blank" rel="noreferrer" mix={linkAnchor}>
+          Open Native Orchestrator Monitor ↗
+        </a>
+      ) : null}
+    </div>
+  )
+}
+
+function renderMappingEditorBody(
+  step: OrchestrationStepNode,
+  tr: StepTransformation,
+  idx: number,
+  sources: readonly string[],
+  onUpsert: (stepId: string, index: number | undefined, tr: StepTransformation) => void,
+  onRemove: (stepId: string, index: number) => void,
+): RemixNode {
+  return (
+    <div mix={mappingEditorBody}>
+      <TextField
+        id={`tr-in-${step.id}-${idx}`}
+        label="Step Input"
+        value={tr.input}
+        onChange={(input) => onUpsert(step.id, idx, { ...tr, input })}
+      />
+      <SelectField
+        id={`tr-src-${step.id}-${idx}`}
+        label="Map From"
+        value={tr.mapFrom}
+        options={[
+          ...(sources.includes(tr.mapFrom) ? [] : [{ value: tr.mapFrom, label: tr.mapFrom }]),
+          ...sources.map((s) => ({ value: s, label: s })),
+        ]}
+        onChange={(mapFrom) => onUpsert(step.id, idx, { ...tr, mapFrom })}
+      />
+      <TextField
+        id={`tr-def-${step.id}-${idx}`}
+        label="Default Value (optional)"
+        value={tr.defaultValue ?? ''}
+        onChange={(val) => onUpsert(step.id, idx, { ...tr, defaultValue: val || undefined })}
+      />
+      <Button size="sm" variant="ghost" onPress={() => onRemove(step.id, idx)}>
+        Remove Mapping
+      </Button>
+    </div>
+  )
+}
+
+function renderTransformationMapper(
+  props: StepInspectorProps,
+  step: OrchestrationStepNode,
+): RemixNode {
+  const {
+    doc,
+    expandedMappingIndex,
+    wireMapperOpen = false,
+    samplePayload,
+    onToggleMappingRow,
+    onToggleWireMapper,
+    onUpsertTransformation: onUpsert,
+    onRemoveTransformation: onRemove,
+    onUpdateStep,
+  } = props
+  const sources = collectMappableSources(doc)
+  let body: RemixNode
+  if (wireMapperOpen) {
+    body = (
+      <WireMapper
+        doc={doc}
+        step={step}
+        samplePayload={samplePayload}
+        onUpsertTransformation={onUpsert}
+        onRemoveTransformation={onRemove}
+        onUpdateIterateOver={(stepId, iterateOver) =>
+          onUpdateStep(stepId, (s) => ({ ...s, iterateOver }))
+        }
+      />
+    )
+  } else if (step.transformations.length === 0) {
+    body = <div mix={mutedText}>No input transformations mapped.</div>
+  } else {
+    body = (
+      <div mix={mappingTable}>
+        {step.transformations.map((tr, idx) => {
+          const isOpen = expandedMappingIndex === idx
+          return (
+            <div key={`${step.id}-tr-${idx}`} mix={mappingRowShell}>
+              <button
+                type="button"
+                aria-expanded={isOpen}
+                mix={[
+                  isOpen ? mappingSummaryBtnOpen : mappingSummaryBtn,
+                  on('click', () => onToggleMappingRow?.(isOpen ? undefined : idx)),
+                ]}
+              >
+                <span mix={mappingFlowText}>
+                  <code mix={mappingSrcCode}>{tr.mapFrom}</code>
+                  <span mix={mappingArrow} aria-hidden="true">
+                    →
+                  </span>
+                  <code mix={mappingDstCode}>{tr.input}</code>
+                </span>
+                <span mix={mutedTiny}>{isOpen ? 'Done' : 'Edit'}</span>
+              </button>
+              {isOpen ? renderMappingEditorBody(step, tr, idx, sources, onUpsert, onRemove) : null}
+            </div>
+          )
+        })}
+      </div>
+    )
+  }
+  return (
+    <div mix={denseListCol}>
+      <div mix={rowBetween}>
+        <div mix={subTitle}>Transformations ({step.transformations.length})</div>
+        <div mix={btnRow}>
+          {onToggleWireMapper ? (
+            <SegmentedControl<'table' | 'wire'>
+              ariaLabel="Mapping editor view"
+              size="xs"
+              value={wireMapperOpen ? 'wire' : 'table'}
+              options={[
+                { value: 'table', label: 'Table' },
+                { value: 'wire', label: 'Visual Wire' },
+              ]}
+              onChange={(next) => {
+                if ((next === 'wire') !== wireMapperOpen) {
+                  onToggleWireMapper()
+                }
+              }}
+            />
+          ) : null}
+          <Button
+            size="sm"
+            variant="secondary"
+            onPress={() => {
+              const nextIndex = step.transformations.length
+              onUpsert(step.id, undefined, {
+                input: `Param${nextIndex + 1}`,
+                mapFrom: sources[0] ?? 'Input1',
+                extra: {},
+              })
+              onToggleMappingRow?.(nextIndex)
+            }}
+          >
+            + Map Input
+          </Button>
+        </div>
+      </div>
+      {body}
+    </div>
+  )
+}
+
+function renderOrchestrationInputsCard(
+  doc: OrchestrationDocument,
+  onAddInput: (input: OrchestrationInputSpec) => void,
+  onRemoveInput: (name: string) => void,
+): RemixNode {
+  return (
+    <div mix={compactCardBox}>
+      <div mix={rowBetween}>
+        <div mix={cardTitle}>Inputs ({doc.inputs.length})</div>
+        <Button
+          size="sm"
+          variant="secondary"
+          onPress={() =>
+            onAddInput({
+              name: `Input_${doc.inputs.length + 1}`,
+              type: 'String' satisfies OrchestrationDataType,
+              required: false,
+              extra: {},
+            })
+          }
+        >
+          + Input
+        </Button>
+      </div>
+      {doc.inputs.length === 0 ? (
+        <div mix={mutedText}>No inputs declared.</div>
+      ) : (
+        <div mix={denseListCol}>
+          {doc.inputs.map((inp) => (
+            <div key={inp.name} mix={compactInputRow}>
+              <div mix={inputMetaWrap}>
+                <code mix={monoChip}>{inp.name}</code>
+                <span mix={mutedTiny}>{inp.type}</span>
+              </div>
+              <Button size="sm" variant="ghost" onPress={() => onRemoveInput(inp.name)}>
+                Remove
+              </Button>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function renderStepAdvancedSection(
+  step: OrchestrationStepNode,
+  advancedOpen: boolean,
+  onToggleAdvanced: (() => void) | undefined,
+  onUpdateStep: StepInspectorProps['onUpdateStep'],
+): RemixNode {
+  const hasAdvanced =
+    Boolean(step.iterateOver) ||
+    Boolean(step.errorHandler) ||
+    step.continueOnError === true ||
+    (step.retryCount ?? 0) > 0
+  const expanded = advancedOpen || hasAdvanced
+  return (
+    <div mix={inspectorDividerSection}>
+      <button
+        type="button"
+        aria-expanded={expanded}
+        mix={[sectionToggleBtn, on('click', () => onToggleAdvanced?.())]}
+      >
+        <span>Iteration & Error Handling</span>
+        <span mix={mutedTiny}>{expanded ? 'Hide' : 'Configure'}</span>
+      </button>
+      {expanded ? (
+        <div mix={listCol}>
+          <TextField
+            id={`insp-step-iter-${step.id}`}
+            label="Iterate Over Input Array"
+            value={step.iterateOver ?? ''}
+            onChange={(val) =>
+              onUpdateStep(step.id, (s) => ({ ...s, iterateOver: val || undefined }))
+            }
+          />
+          <SelectField
+            id={`insp-step-retry-${step.id}`}
+            label="Auto-Retry on Failure"
+            value={String(step.retryCount ?? 0)}
+            options={[
+              { value: '0', label: 'No retries (fail fast)' },
+              { value: '1', label: '1 retry' },
+              { value: '2', label: '2 retries' },
+              { value: '3', label: '3 retries' },
+              { value: '5', label: '5 retries' },
+            ]}
+            onChange={(val) => {
+              const parsed = Number.parseInt(val, 10)
+              onUpdateStep(step.id, (s) => ({
+                ...s,
+                retryCount: Number.isFinite(parsed) && parsed > 0 ? parsed : undefined,
+              }))
+            }}
+          />
+          <TextField
+            id={`insp-step-err-${step.id}`}
+            label="Exception / Fallback Orchestration UDO"
+            value={step.errorHandler ?? ''}
+            onChange={(val) =>
+              onUpdateStep(step.id, (s) => ({ ...s, errorHandler: val || undefined }))
+            }
+          />
+          <SwitchField
+            id={`insp-step-coe-${step.id}`}
+            label="Continue orchestration on step error"
+            checked={step.continueOnError === true}
+            onChange={(val) =>
+              onUpdateStep(step.id, (s) => ({ ...s, continueOnError: val ? true : undefined }))
+            }
+          />
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+function renderSelectedStepBody(props: StepInspectorProps, step: OrchestrationStepNode): RemixNode {
+  return (
+    <div mix={inspectorBody}>
+      <div mix={rowBetween}>
+        <StatusBadge tone="info" icon="code" label={step.type} />
+        {step.udoName && props.onOpenStepUdo ? (
+          <Button size="sm" variant="ghost" onPress={() => props.onOpenStepUdo?.(step)}>
+            Open UDO →
+          </Button>
+        ) : null}
+      </div>
+      <TextField
+        id={`insp-step-name-${step.id}`}
+        label="Step Name"
+        value={step.name}
+        onChange={(name) => props.onUpdateStep(step.id, (s) => ({ ...s, name }))}
+      />
+      <TextField
+        id={`insp-step-udo-${step.id}`}
+        label="Target UDO Name"
+        value={step.udoName ?? ''}
+        onChange={(val) =>
+          props.onUpdateStep(step.id, (s) => ({ ...s, udoName: val || undefined }))
+        }
+      />
+      <TextField
+        id={`insp-step-desc-${step.id}`}
+        label="Description"
+        value={step.description ?? ''}
+        onChange={(description) => props.onUpdateStep(step.id, (s) => ({ ...s, description }))}
+      />
+      <div mix={inspectorDividerSection}>{renderTransformationMapper(props, step)}</div>
+      {renderStepAdvancedSection(
+        step,
+        props.advancedOpen === true,
+        props.onToggleAdvanced,
+        props.onUpdateStep,
+      )}
+    </div>
+  )
+}
+
+function renderOrchestrationOutputsSection(doc: OrchestrationDocument): RemixNode {
+  if (doc.outputs.length === 0) {
+    return null
+  }
+  return (
+    <div mix={inspectorDividerSection}>
+      <div mix={cardTitle}>Orchestration Outputs ({doc.outputs.length})</div>
+      <div mix={denseListCol}>
+        {doc.outputs.map((out) => (
+          <div key={out.name} mix={compactInputRow}>
+            <code mix={monoChip}>{out.name}</code>
+            {out.source ? <span mix={mutedTiny}>{out.source}</span> : null}
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+export function renderStepInspector(props: StepInspectorProps): RemixNode {
+  const { doc, step, security, monitorUrl, onAddInput, onRemoveInput } = props
+  const effectiveTab: InspectorTab = step === undefined ? 'udo' : (props.activeTab ?? 'step')
+  return (
+    <div mix={inspectorShell}>
+      <SegmentedControl<InspectorTab>
+        ariaLabel="Inspector sections"
+        role="tablist"
+        size="sm"
+        fullWidth
+        value={effectiveTab}
+        options={[
+          { value: 'step', label: 'Step', disabled: step === undefined },
+          { value: 'udo', label: `UDO & Inputs (${doc.inputs.length})` },
+        ]}
+        onChange={(next) => props.onChangeTab?.(next)}
+      />
+
+      {effectiveTab === 'step' && step ? (
+        renderSelectedStepBody(props, step)
+      ) : (
+        <div mix={inspectorBody}>
+          {renderUdoIdentityCard(doc, security, monitorUrl)}
+          {renderOrchestrationInputsCard(doc, onAddInput, onRemoveInput)}
+          {renderOrchestrationOutputsSection(doc)}
+        </div>
+      )}
+    </div>
+  )
+}
+
+const panelStack = css({ display: 'grid', gap: '10px', minWidth: 0, alignContent: 'start' })
+const inspectorShell = css({ display: 'grid', gap: '10px', minWidth: 0, alignContent: 'start' })
+const inspectorBody = css({ display: 'grid', gap: '10px', minWidth: 0, alignContent: 'start' })
+const inspectorDividerSection = css({
+  display: 'grid',
+  gap: '8px',
+  paddingTop: '10px',
+  borderTop: `1px solid ${color.border}`,
+})
+const sectionToggleBtn = css({
+  appearance: 'none',
+  border: 'none',
+  background: 'transparent',
+  padding: 0,
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  width: '100%',
+  fontSize: '12px',
+  fontWeight: 600,
+  color: color.textSecondary,
+  cursor: 'pointer',
+  fontFamily: 'inherit',
+  '&:hover': { color: color.text },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '2px' },
+})
+const cardBox = css({
+  display: 'grid',
+  gap: '8px',
+  padding: '12px',
+  borderRadius: '8px',
+  border: `1px solid ${color.border}`,
+  background: color.surface,
+  minWidth: 0,
+})
+const cardTitle = css({ fontSize: '13px', fontWeight: 700, color: color.text })
+const subTitle = css({
+  fontSize: '12px',
+  fontWeight: 600,
+  color: color.textSecondary,
+  marginTop: '4px',
+})
+const splitGrid = css({
+  display: 'grid',
+  gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+  gap: '10px',
+})
+const listCol = css({ display: 'grid', gap: '6px' })
+const rowBetween = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '8px',
+})
+const btnRow = css({ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px' })
+const usageRow = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'flex-start',
+  justifyContent: 'space-between',
+  gap: '8px',
+  padding: '8px',
+  borderRadius: '6px',
+  border: `1px solid ${color.border}`,
+  background: color.surfaceSubtle,
+})
+const depRow = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '8px',
+  padding: '6px 8px',
+  borderRadius: '6px',
+  background: color.surfaceSubtle,
+})
+const traceRow = css({
+  display: 'flex',
+  alignItems: 'flex-start',
+  gap: '8px',
+  padding: '6px 8px',
+  borderRadius: '6px',
+  background: color.surfaceSubtle,
+})
+const rowMain = css({ display: 'grid', gap: '3px', flex: 1, minWidth: 0 })
+const rowHeadline = css({ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px' })
+const depName = css({ fontSize: '12px', fontWeight: 600, color: color.text })
+const monoChip = css({
+  fontFamily: font.mono,
+  fontSize: '11px',
+  padding: '1px 5px',
+  borderRadius: '4px',
+  background: color.page,
+  color: color.textSecondary,
+})
+const mutedText = css({ fontSize: '12px', color: color.textSecondary })
+const okSmall = css({ fontSize: '12px', color: color.success })
+const driftCol = css({ display: 'grid', gap: '2px' })
+const driftItem = css({ fontSize: '12px', color: color.warning })
+const errText = css({ fontSize: '12px', color: color.danger })
+const ruleSwitchRow = css({ display: 'flex', flexWrap: 'wrap', gap: '12px', paddingTop: '4px' })
+const codePre = css({
+  margin: 0,
+  padding: '10px',
+  borderRadius: '6px',
+  background: color.page,
+  border: `1px solid ${color.border}`,
+  fontFamily: font.mono,
+  fontSize: '11px',
+  lineHeight: 1.5,
+  overflowX: 'auto',
+  maxHeight: '440px',
+  color: color.text,
+})
+const kvRow = css({
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '8px',
+  fontSize: '12px',
+})
+const secRow = css({ display: 'flex', flexWrap: 'wrap', gap: '6px', paddingTop: '4px' })
+const mappingTable = css({
+  display: 'grid',
+  gap: '4px',
+})
+const mappingRowShell = css({
+  borderRadius: '6px',
+  border: `1px solid ${color.border}`,
+  background: color.surfaceSubtle,
+  overflow: 'hidden',
+})
+const mappingSummaryBtn = css({
+  appearance: 'none',
+  width: '100%',
+  border: 'none',
+  background: 'transparent',
+  padding: '6px 8px',
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '6px',
+  cursor: 'pointer',
+  fontFamily: 'inherit',
+  textAlign: 'left',
+  '&:hover': { background: color.surface },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '-2px' },
+})
+const mappingSummaryBtnOpen = css({
+  appearance: 'none',
+  width: '100%',
+  border: 'none',
+  borderBottom: `1px solid ${color.border}`,
+  background: color.brandTint,
+  padding: '6px 8px',
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '6px',
+  cursor: 'pointer',
+  fontFamily: 'inherit',
+  textAlign: 'left',
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '-2px' },
+})
+const mappingFlowText = css({
+  display: 'flex',
+  alignItems: 'center',
+  gap: '4px',
+  minWidth: 0,
+  overflow: 'hidden',
+})
+const mappingSrcCode = css({
+  fontFamily: font.mono,
+  fontSize: '11px',
+  color: color.textSecondary,
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  whiteSpace: 'nowrap',
+})
+const mappingArrow = css({ fontSize: '11px', color: color.brand, flexShrink: 0 })
+const mappingDstCode = css({
+  fontFamily: font.mono,
+  fontSize: '11px',
+  fontWeight: 600,
+  color: color.text,
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  whiteSpace: 'nowrap',
+})
+const mappingEditorBody = css({
+  display: 'grid',
+  gap: '6px',
+  padding: '8px',
+  background: color.surface,
+})
+const compactCardBox = css({
+  display: 'grid',
+  gap: '6px',
+  padding: '10px',
+  borderRadius: '8px',
+  border: `1px solid ${color.border}`,
+  background: color.surface,
+  minWidth: 0,
+})
+const denseListCol = css({ display: 'grid', gap: '4px' })
+const compactInputRow = css({
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '6px',
+  padding: '3px 7px',
+  borderRadius: '6px',
+  background: color.surfaceSubtle,
+})
+const inputMetaWrap = css({
+  display: 'flex',
+  alignItems: 'center',
+  gap: '5px',
+  minWidth: 0,
+  overflow: 'hidden',
+})
+const mutedTiny = css({ fontSize: '11px', color: color.textSecondary })
+const linkAnchor = css({ fontSize: '12px', fontWeight: 600, color: color.brand })
+const footprintGrid = css({
+  display: 'grid',
+  gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+  gap: '8px',
+})
+const footprintCardBtn = css({
+  appearance: 'none',
+  textAlign: 'left',
+  display: 'grid',
+  gap: '5px',
+  padding: '9px 11px',
+  borderRadius: '6px',
+  border: `1px solid ${color.border}`,
+  background: color.surfaceSubtle,
+  cursor: 'pointer',
+  fontFamily: 'inherit',
+  transition: 'border-color 120ms ease, background 120ms ease',
+  '&:hover': { borderColor: color.brand, background: color.brandTint },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+})
+const footprintCardActive = css({
+  borderColor: color.brand,
+  background: color.brandTint,
+  boxShadow: `0 0 0 1px ${color.brand}`,
+})
+const schemaPeekCue = css({
+  fontSize: '11px',
+  fontWeight: 600,
+  color: color.textSecondary,
+  whiteSpace: 'nowrap',
+})
+const schemaActiveCue = css({
+  fontSize: '11px',
+  fontWeight: 700,
+  color: color.brand,
+  whiteSpace: 'nowrap',
+})
+const guidedFormGrid = css({
+  display: 'grid',
+  gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
+  gap: '10px',
+})

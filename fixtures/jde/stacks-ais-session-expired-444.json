@@ -1,0 +1,12 @@
+{
+  "page": "stacks",
+  "orchestration": "ORCH_STOCK_LOOKUP",
+  "kind": "ordinary",
+  "expected": "failure",
+  "status": 444,
+  "capturedAt": "2026-12-11T12:08:00.000Z",
+  "environment": "JDV920",
+  "response": {
+    "message": "Invalid Token. JAS session is invalid or expired."
+  }
+}

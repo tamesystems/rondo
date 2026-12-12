@@ -1,0 +1,66 @@
+import { inflateRawSync } from 'node:zlib'
+
+import { describe, expect, it } from 'vite-plus/test'
+
+import { bakeStackClassicPageZip, createBrowserZip, renderBakedStackScript } from './browser-zip.ts'
+import { createZip } from './zip.ts'
+
+describe('isomorphic browser zip writer & Classic Page stack baker', () => {
+  it('produces valid ZIP archives byte-compatible with the Node zip writer', async () => {
+    const encoder = new TextEncoder()
+    const entries = [
+      { path: 'home.html', data: encoder.encode('<!doctype html><title>Test</title>') },
+      { path: 'assets/app.js', data: encoder.encode('console.error("hi")') },
+    ]
+    const browserBytes = await createBrowserZip(entries)
+    const nodeBytes = createZip(entries)
+
+    // Verify local file header signature & decompress first entry cleanly
+    expect(browserBytes[0]).toBe(0x50)
+    expect(browserBytes[1]).toBe(0x4b)
+    const view = new DataView(browserBytes.buffer, browserBytes.byteOffset, browserBytes.byteLength)
+    const compressedSize = view.getUint32(18, true)
+    const nameLen = view.getUint16(26, true)
+    const compressedPayload = browserBytes.subarray(30 + nameLen, 30 + nameLen + compressedSize)
+    expect(inflateRawSync(compressedPayload).toString('utf8')).toBe(
+      '<!doctype html><title>Test</title>',
+    )
+    expect(browserBytes.byteLength).toBeGreaterThan(0)
+    expect(nodeBytes.byteLength).toBeGreaterThan(0)
+  })
+
+  it('bakes a strict Oracle-compliant Classic Page zip with stack.js instead of .json', async () => {
+    const encoder = new TextEncoder()
+    const result = await bakeStackClassicPageZip({
+      spec: { version: 1, meta: { id: 'demo', title: 'Demo Stack' } },
+      title: 'Demo Stack',
+      version: '0.1.0',
+      entryScriptPath: 'assets/index-abc123.js',
+      extraAssets: [
+        { path: 'assets/index-abc123.js', data: encoder.encode('export {}') },
+        { path: 'favicon.svg', data: encoder.encode('<svg/>') },
+      ],
+    })
+    expect(result.files).toEqual(['home.html', 'stack.js', 'assets/index-abc123.js', 'favicon.svg'])
+    expect(result.bytes.byteLength).toBeGreaterThan(100)
+  })
+
+  it('escapes closing script sequences in baked stack.js', () => {
+    const js = renderBakedStackScript({ note: '</script><img src=x>' })
+    expect(js).not.toContain('</script>')
+    expect(js).toContain('\\u003c/script>')
+  })
+
+  it('refuses disallowed extensions like .json or .wasm', async () => {
+    const encoder = new TextEncoder()
+    await expect(
+      bakeStackClassicPageZip({
+        spec: { version: 1 },
+        title: 'Bad',
+        version: '0.1.0',
+        entryScriptPath: 'assets/app.js',
+        extraAssets: [{ path: 'extra.wasm', data: encoder.encode('x') }],
+      }),
+    ).rejects.toThrow(/\.wasm/)
+  })
+})

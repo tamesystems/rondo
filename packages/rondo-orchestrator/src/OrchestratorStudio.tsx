@@ -1,0 +1,2685 @@
+import { css, on, type Handle, type RemixNode } from 'remix/component'
+
+import type { EnterpriseOne } from '@tamesystems/rondo-host'
+import {
+  classifyJdeOutcome,
+  type JdeOutcomeStatus,
+  type StackSpec,
+} from '@tamesystems/rondo-stacks/core'
+import {
+  Banner,
+  Button,
+  color,
+  font,
+  Icon,
+  requestRender,
+  StatusBadge,
+  type Tone,
+} from '@tamesystems/rondo-ui'
+
+import { AiArchitectModal } from './AiArchitectModal.tsx'
+import {
+  parseComponentDocument,
+  serializeComponentDocument,
+  type ComponentCodecDocument,
+} from './component-codecs.ts'
+import { ComponentEditorPanel } from './ComponentEditorPanel.tsx'
+import {
+  buildOrchestratorGitBundle,
+  createDraftHistory,
+  deleteLocalOrchestrationDraft,
+  hydrateStoredDraft,
+  insertStepAtIndex,
+  loadLocalOrchestrationDrafts,
+  moveStepInDoc,
+  pushDraftRevision,
+  redoDraft,
+  removeOrchestrationInput,
+  removeStepFromDoc,
+  removeStepTransformation,
+  saveLocalOrchestrationDraft,
+  selectAdjacentStepId,
+  undoDraft,
+  updateStepInDoc,
+  upsertOrchestrationInput,
+  upsertStepTransformation,
+  type DraftHistory,
+  type OrchestratorGitBundle,
+  type StepBranchTarget,
+} from './draft-workspace.ts'
+import {
+  createLocalDebugController,
+  createOfflineFailedRuns,
+  createOfflineSchedulerJobs,
+  toggleSchedulerJobStatus,
+  type DebugSessionSnapshot,
+  type FailedRunRecord,
+  type OrchestrationDebugController,
+  type SchedulerJobHealth,
+} from './debugger-scheduler.ts'
+import {
+  buildFlowStepTimingsMap,
+  captureGoldenTrace,
+  type GoldenExecutionTrace,
+} from './golden-trace.ts'
+import {
+  extractJdeFootprint,
+  filterCatalogFaceted,
+  searchAcrossStudioCatalog,
+  summarizeOrchestrationNarrative,
+  type CatalogLifecycleFilter,
+  type JdeObjectTouchpoint,
+} from './explorer.ts'
+import { FlowCanvas } from './FlowCanvas.tsx'
+import { analyzeFullStackGraph } from './fullstack-graph.ts'
+import {
+  diffOrchestrationDocuments,
+  lintOrchestrationDocument,
+  parseOrchestrationMetadata,
+  walkOrchestrationSteps,
+  type OrchestrationDocument,
+  type OrchestrationStepNode,
+  type OrchestrationStepType,
+} from './graph-ir.ts'
+import {
+  buildSampleContractPayload,
+  traceOrchestrationImpact,
+  validateAndSimulateContract,
+  type ContractDryRunResult,
+} from './impact.ts'
+import { LifecycleModal } from './LifecycleModal.tsx'
+import {
+  renderDebuggerControlsBar,
+  renderExecutiveNarrativeCard,
+  renderOperationsTab,
+  renderTestSuitesCard,
+} from './OperationsAndDebugPanels.tsx'
+import {
+  renderContractTesterTab,
+  renderDependenciesAndImpactTab,
+  renderDiffAndSourceTab,
+  renderStepInspector,
+  type ContractInputMode,
+  type InspectorTab,
+  type JdeSchemaPeekState,
+  type SourceViewFormat,
+} from './OrchestratorPanels.tsx'
+import { createOfflineStudioClient } from './sample-studio.ts'
+import {
+  analyzeDependencyGraph,
+  analyzeOrchestrationGraph,
+  diffOrchestrationGraphs,
+} from './stately-graph.ts'
+import {
+  createStudioChromeState,
+  studioModalOf,
+  transitionStudioChrome,
+  type StudioChromeEvent,
+  type StudioChromeSnapshot,
+  type StudioTab,
+} from './studio-chrome-fsm.ts'
+import type { StudioReadClient } from './studio-client.ts'
+import { createOfflineStudioWriteClient, type StudioWriteClient } from './studio-write-client.ts'
+import {
+  buildSanitizedGoldenFixture,
+  generateDefaultTestSuite,
+  runTestSuiteDryRun,
+  runTestSuiteLive,
+  type OrchestrationTestCase,
+  type SanitizedGoldenFixture,
+  type TestCaseRunResult,
+} from './test-suites.ts'
+import {
+  findComponentDescriptor,
+  formatLifecycleLabel,
+  matchComponentByUdo,
+  STUDIO_COMPONENTS,
+  type StudioComponentId,
+  type StudioVersionInfo,
+  type UdoActionSecurity,
+  type UdoCatalogItem,
+  type UdoDependencyRef,
+} from './udo-catalog.ts'
+
+export interface OrchestratorStudioProps {
+  readonly studioClient?: StudioReadClient | undefined
+  readonly studioWriteClient?: StudioWriteClient | undefined
+  readonly enterpriseOne?: EnterpriseOne | undefined
+  readonly stacks?: readonly StackSpec[] | undefined
+  readonly onOpenStack?: ((stackId: string) => void) | undefined
+  readonly onCreateStackFromOrchestration?: ((doc: OrchestrationDocument) => void) | undefined
+  readonly onExportGitBundle?: ((bundle: OrchestratorGitBundle) => void) | undefined
+  readonly onCaptureGoldenFixture?: ((fixture: SanitizedGoldenFixture) => void) | undefined
+}
+
+interface StudioWorkbenchState {
+  componentId: StudioComponentId
+  globalSearchMode: boolean
+  search: string
+  lifecycleFilter: CatalogLifecycleFilter
+  productFilter: string
+  chrome: StudioChromeSnapshot
+  sourceFormat: SourceViewFormat
+  contractInputMode: ContractInputMode
+  narrativeExpanded: boolean
+  catalogCollapsed: boolean
+  inspectorCollapsed: boolean
+  inspectorTab: InspectorTab
+  inspectorAdvancedOpen: boolean
+  wireMapperOpen: boolean
+  expandedMappingIndex?: number | undefined
+  highlightedVariable?: string | undefined
+  schemaPeek?: JdeSchemaPeekState | undefined
+  navTrail: UdoCatalogItem[]
+  currentCatalogItem?: UdoCatalogItem | undefined
+  loadingCatalog: boolean
+  loadingItem: boolean
+  error?: string | undefined
+  notice?: { readonly tone: Tone; readonly headline: string; readonly detail: string } | undefined
+  versionInfo?: StudioVersionInfo | undefined
+  security?: UdoActionSecurity | undefined
+  monitorUrl?: string | undefined
+  statefulUrl?: string | undefined
+  workflowUrl?: string | undefined
+  items: readonly UdoCatalogItem[]
+  selectedOmwId?: string | undefined
+  originalDoc?: OrchestrationDocument | undefined
+  draftHistory?: DraftHistory<OrchestrationDocument> | undefined
+  componentDoc?: ComponentCodecDocument | undefined
+  dependencies: readonly UdoDependencyRef[]
+  selectedStepId?: string | undefined
+  payloadText: string
+  payloadParseError?: string | undefined
+  ruleOverrides: Record<string, boolean>
+  dryRun?: ContractDryRunResult | undefined
+  goldenTrace?: GoldenExecutionTrace | undefined
+  liveResult?:
+    | { readonly tone: Tone; readonly summary: string; readonly detail: string }
+    | undefined
+  liveBusy: boolean
+  debugController?: OrchestrationDebugController | undefined
+  debugSnapshot?: DebugSessionSnapshot | undefined
+  testCases: readonly OrchestrationTestCase[]
+  testResults: readonly TestCaseRunResult[]
+  schedulerJobs: readonly SchedulerJobHealth[]
+  failedRuns: readonly FailedRunRecord[]
+  loadedClient?: StudioReadClient | undefined
+}
+
+function outcomeTone(status: JdeOutcomeStatus): Tone {
+  switch (status) {
+    case 'success':
+      return 'success'
+    case 'unknown':
+      return 'warning'
+    case 'failure':
+      return 'danger'
+  }
+}
+
+function findStepById(
+  steps: readonly OrchestrationStepNode[],
+  id: string | undefined,
+): OrchestrationStepNode | undefined {
+  if (id === undefined) {
+    return undefined
+  }
+  let found: OrchestrationStepNode | undefined
+  walkOrchestrationSteps(steps, (step) => {
+    if (step.id === id) {
+      found = step
+    }
+  })
+  return found
+}
+
+function dispatchChrome(st: StudioWorkbenchState, event: StudioChromeEvent): void {
+  st.chrome = transitionStudioChrome(st.chrome, event)
+}
+
+function commitDraftEdit(st: StudioWorkbenchState, next: OrchestrationDocument): void {
+  if (!st.draftHistory) {
+    st.draftHistory = createDraftHistory(next)
+    return
+  }
+  st.draftHistory = pushDraftRevision(st.draftHistory, next)
+}
+
+function createNewStepNode(stepType: OrchestrationStepType, count: number): OrchestrationStepNode {
+  const seq = count + 1
+  return {
+    id: `draft_step_${seq}_${Date.now().toString(36)}`,
+    name: `New ${stepType} Step ${seq}`,
+    type: stepType,
+    description: 'Added in local Orchestrator Studio draft.',
+    transformations: [],
+    trueActions: [],
+    falseActions: [],
+    extra: {},
+  }
+}
+
+function insertDraftStep(
+  st: StudioWorkbenchState,
+  stepType: OrchestrationStepType,
+  target: StepBranchTarget = { kind: 'root' },
+  index?: number,
+): void {
+  const draft = st.draftHistory?.present
+  if (!draft) {
+    return
+  }
+  let count = 0
+  walkOrchestrationSteps(draft.steps, () => {
+    count += 1
+  })
+  const nextStep = createNewStepNode(stepType, count)
+  commitDraftEdit(st, insertStepAtIndex(draft, nextStep, target, index))
+  st.selectedStepId = nextStep.id
+}
+
+async function loadSelectedUdo(
+  st: StudioWorkbenchState,
+  client: StudioReadClient,
+  item: UdoCatalogItem,
+  onRender: () => void,
+): Promise<void> {
+  st.selectedOmwId = item.omwObjectName
+  st.currentCatalogItem = item
+  st.loadingItem = true
+  st.error = undefined
+  st.notice = undefined
+  st.liveResult = undefined
+  st.dryRun = undefined
+  st.highlightedVariable = undefined
+  st.schemaPeek = undefined
+  onRender()
+  try {
+    const [single, deps] = await Promise.all([
+      client.getSingleUdo(item.udoType, item.omwObjectName),
+      client.getDependencies(item.udoType, item.omwObjectName),
+    ])
+    const baseline = parseOrchestrationMetadata(single.metaData, {
+      omwObjectName: single.omwObjectName,
+      name: single.name,
+      description: single.description,
+      productCode: single.productCode,
+      category: single.category,
+      lifecycle: single.lifecycle,
+    })
+    const savedDraft = loadLocalOrchestrationDrafts()[baseline.omwObjectName]
+    const active = savedDraft ? hydrateStoredDraft(savedDraft, baseline) : baseline
+    st.originalDoc = baseline
+    st.draftHistory = createDraftHistory(active)
+    st.componentDoc = parseComponentDocument(item.componentId, single.metaData, single.name)
+    st.dependencies = deps
+    st.selectedStepId = active.steps[0]?.id
+    st.payloadText = JSON.stringify(buildSampleContractPayload(active), null, 2)
+    st.payloadParseError = undefined
+    st.ruleOverrides = {}
+    st.debugController = createLocalDebugController(active)
+    st.debugSnapshot = st.debugController.getSnapshot()
+    st.testCases = generateDefaultTestSuite(active)
+    st.testResults = []
+  } catch (caught: unknown) {
+    st.error = caught instanceof Error ? caught.message : String(caught)
+  } finally {
+    st.loadingItem = false
+    onRender()
+  }
+}
+
+async function loadComponentCatalog(
+  st: StudioWorkbenchState,
+  client: StudioReadClient,
+  componentId: StudioComponentId,
+  onRender: () => void,
+): Promise<void> {
+  st.componentId = componentId
+  st.loadingCatalog = true
+  st.error = undefined
+  onRender()
+  try {
+    const desc = findComponentDescriptor(componentId)
+    const [versionInfo, security, items, monitorUrl, statefulUrl, workflowUrl] = await Promise.all([
+      client.getStudioVersion(),
+      client.getActionSecurity(desc.udoType),
+      st.globalSearchMode
+        ? searchAcrossStudioCatalog(client, st.search)
+        : client.listComponentTree(componentId),
+      client.getJasMonitorUrl('monitor').catch(() => undefined),
+      client.getJasMonitorUrl('stateful').catch(() => undefined),
+      client.getJasMonitorUrl('workflow').catch(() => undefined),
+    ])
+    st.versionInfo = versionInfo
+    st.security = security
+    st.monitorUrl = monitorUrl
+    st.statefulUrl = statefulUrl
+    st.workflowUrl = workflowUrl
+    st.items = items
+    if (items[0] !== undefined) {
+      await loadSelectedUdo(st, client, items[0], onRender)
+    } else {
+      st.selectedOmwId = undefined
+      st.originalDoc = undefined
+      st.draftHistory = undefined
+      st.componentDoc = undefined
+      st.dependencies = []
+    }
+  } catch (caught: unknown) {
+    st.error = caught instanceof Error ? caught.message : String(caught)
+  } finally {
+    st.loadingCatalog = false
+    onRender()
+  }
+}
+
+function parseJsonPayloadObject(
+  rawText: string,
+):
+  | { readonly ok: true; readonly value: Record<string, unknown> }
+  | { readonly ok: false; readonly error: string } {
+  try {
+    const parsed: unknown = JSON.parse(rawText || '{}')
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { ok: false, error: 'Payload must be a JSON object.' }
+    }
+    return { ok: true, value: parsed as Record<string, unknown> }
+  } catch (caught: unknown) {
+    return { ok: false, error: caught instanceof Error ? caught.message : String(caught) }
+  }
+}
+
+function runLocalContractDryRun(st: StudioWorkbenchState): void {
+  const draft = st.draftHistory?.present
+  if (!draft) {
+    return
+  }
+  const parsed = parseJsonPayloadObject(st.payloadText)
+  if (!parsed.ok) {
+    st.payloadParseError = parsed.error
+    return
+  }
+  st.payloadParseError = undefined
+  st.dryRun = validateAndSimulateContract(draft, parsed.value, st.ruleOverrides)
+  st.goldenTrace = captureGoldenTrace(draft, parsed.value, {
+    ruleOverrides: st.ruleOverrides,
+  })
+}
+
+async function runLiveOrchestrationCall(
+  st: StudioWorkbenchState,
+  e1: EnterpriseOne,
+  onRender: () => void,
+): Promise<void> {
+  const draft = st.draftHistory?.present
+  if (!draft) {
+    return
+  }
+  const parsed = parseJsonPayloadObject(st.payloadText)
+  if (!parsed.ok) {
+    st.payloadParseError = parsed.error
+    onRender()
+    return
+  }
+  st.payloadParseError = undefined
+  st.liveBusy = true
+  st.liveResult = undefined
+  onRender()
+  try {
+    const response = await e1.client.invoke(draft.name, parsed.value)
+    const outcome = classifyJdeOutcome(response)
+    st.liveResult = {
+      tone: outcomeTone(outcome.status),
+      summary: `AIS returned ${outcome.status.toUpperCase()} for ${draft.name}`,
+      detail: outcome.message || outcome.rawBody.slice(0, 280),
+    }
+  } catch (caught: unknown) {
+    st.liveResult = {
+      tone: 'danger',
+      summary: `AIS call failed for ${draft.name}`,
+      detail: caught instanceof Error ? caught.message : String(caught),
+    }
+  } finally {
+    st.liveBusy = false
+    onRender()
+  }
+}
+
+function downloadBundleJson(bundle: OrchestratorGitBundle): void {
+  try {
+    const bytes = new TextEncoder().encode(JSON.stringify(bundle, null, 2))
+    const url = URL.createObjectURL(new Blob([bytes], { type: 'application/json' }))
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `${bundle.omwObjectName.toLowerCase()}.git-bundle.json`
+    document.body.append(link)
+    link.click()
+    link.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 1_000)
+  } catch {
+    // Non-DOM or download blocked
+  }
+}
+
+function renderCatalogItemsList(
+  st: StudioWorkbenchState,
+  client: StudioReadClient,
+  filteredItems: readonly UdoCatalogItem[],
+  onRender: () => void,
+): RemixNode {
+  if (st.loadingCatalog) {
+    return <div mix={mutedSmall}>Loading Studio UDO catalog…</div>
+  }
+  if (filteredItems.length === 0) {
+    return <div mix={mutedSmall}>No matching UDO definitions found.</div>
+  }
+  const savedDrafts = loadLocalOrchestrationDrafts()
+  return filteredItems.map((item) => (
+    <button
+      key={item.omwObjectName}
+      type="button"
+      mix={[
+        catalogItemBtn,
+        ...(st.selectedOmwId === item.omwObjectName ? [catalogItemActive] : []),
+        on('click', () => {
+          void loadSelectedUdo(st, client, item, onRender)
+        }),
+      ]}
+    >
+      <div mix={catalogItemName} title={item.name}>
+        {item.name}
+      </div>
+      <div mix={catalogItemFooter}>
+        <span
+          mix={catalogItemSub}
+          title={`${item.omwObjectName}${item.category ? ` · ${item.category}` : ''}`}
+        >
+          <code mix={monoSmall}>{item.omwObjectName}</code>
+          {item.category ? <span> · {item.category}</span> : null}
+        </span>
+        <span mix={catalogBadgeWrap}>
+          <StatusBadge
+            tone={item.lifecycle === 'shared' ? 'success' : 'warning'}
+            icon={item.lifecycle === 'shared' ? 'checkCircle' : 'clock'}
+            label={savedDrafts[item.omwObjectName] ? 'Draft' : formatLifecycleLabel(item.lifecycle)}
+          />
+        </span>
+      </div>
+    </button>
+  ))
+}
+
+function syncCatalogFamilyAfterNavigation(
+  st: StudioWorkbenchState,
+  client: StudioReadClient,
+  targetComponentId: StudioComponentId,
+  onRender: () => void,
+): void {
+  if (st.globalSearchMode) {
+    return
+  }
+  void client
+    .listComponentTree(targetComponentId)
+    .then((items) => {
+      if (st.componentId === targetComponentId) {
+        st.items = items
+        onRender()
+      }
+    })
+    .catch(() => {
+      // Keep existing catalog items if family refresh fails
+    })
+}
+
+function drillIntoUdoItem(
+  st: StudioWorkbenchState,
+  client: StudioReadClient,
+  target: UdoCatalogItem,
+  onRender: () => void,
+): void {
+  if (st.currentCatalogItem && st.currentCatalogItem.omwObjectName !== target.omwObjectName) {
+    st.navTrail = [...st.navTrail.slice(-11), st.currentCatalogItem]
+  }
+  const familyChanged = st.componentId !== target.componentId
+  st.componentId = target.componentId
+  dispatchChrome(st, { type: 'RESET_FOR_UDO' })
+  if (familyChanged) {
+    syncCatalogFamilyAfterNavigation(st, client, target.componentId, onRender)
+  }
+  void loadSelectedUdo(st, client, target, onRender)
+}
+
+function navigateBackBreadcrumb(
+  st: StudioWorkbenchState,
+  client: StudioReadClient,
+  index: number,
+  onRender: () => void,
+): void {
+  const target = st.navTrail[index]
+  if (!target) {
+    return
+  }
+  st.navTrail = st.navTrail.slice(0, index)
+  const familyChanged = st.componentId !== target.componentId
+  st.componentId = target.componentId
+  dispatchChrome(st, { type: 'RESET_FOR_UDO' })
+  if (familyChanged) {
+    syncCatalogFamilyAfterNavigation(st, client, target.componentId, onRender)
+  }
+  void loadSelectedUdo(st, client, target, onRender)
+}
+
+function openStepReferencedUdo(
+  st: StudioWorkbenchState,
+  client: StudioReadClient,
+  step: OrchestrationStepNode,
+  productCode: string,
+  onRender: () => void,
+): void {
+  const targetName = step.udoName?.trim()
+  if (!targetName) {
+    return
+  }
+  const matchedDep = st.dependencies.find(
+    (d) => d.name === targetName || d.omwObjectName === targetName,
+  )
+  if (matchedDep) {
+    const desc = matchComponentByUdo(matchedDep.udoType, matchedDep.udoSubtype)
+    if (desc) {
+      drillIntoUdoItem(
+        st,
+        client,
+        {
+          componentId: desc.id,
+          udoType: desc.udoType,
+          udoSubtype: desc.udoSubtype,
+          omwObjectName: matchedDep.omwObjectName,
+          name: matchedDep.name,
+          description: matchedDep.description ?? '',
+          productCode,
+          group: 'Shared',
+          lifecycle: matchedDep.lifecycle ?? 'shared',
+        },
+        onRender,
+      )
+      return
+    }
+  }
+  void searchAcrossStudioCatalog(client, targetName).then((found) => {
+    const exact =
+      found.find((i) => i.name === targetName || i.omwObjectName === targetName) ?? found[0]
+    if (exact) {
+      drillIntoUdoItem(st, client, exact, onRender)
+    } else {
+      st.notice = {
+        tone: 'info',
+        headline: `UDO "${targetName}" not found in loaded catalog`,
+        detail: 'Switch to Search All 19 UDO Families or connect to a live JDE Studio server.',
+      }
+      onRender()
+    }
+  })
+}
+
+async function inspectJdeTouchpoint(
+  st: StudioWorkbenchState,
+  client: StudioReadClient,
+  tp: JdeObjectTouchpoint,
+  onRender: () => void,
+): Promise<void> {
+  dispatchChrome(st, { type: 'SELECT_TAB', tab: 'impact' })
+  st.schemaPeek = { objectId: tp.objectId, kind: tp.kind, loading: true }
+  onRender()
+  try {
+    if (tp.kind === 'table' || tp.kind === 'view') {
+      const columns = await client.getTableOrViewSchema(tp.objectId)
+      st.schemaPeek = {
+        objectId: tp.objectId,
+        kind: tp.kind,
+        loading: false,
+        columns,
+        error:
+          columns.length === 0
+            ? `No column schema returned for ${tp.objectId} in the current Studio session.`
+            : undefined,
+      }
+    } else if (tp.kind === 'application') {
+      const forms = await client.getApplicationForms(tp.objectId)
+      st.schemaPeek = {
+        objectId: tp.objectId,
+        kind: tp.kind,
+        loading: false,
+        forms,
+        error:
+          forms.length === 0
+            ? `No form metadata returned for ${tp.objectId} in the current Studio session.`
+            : undefined,
+      }
+    } else {
+      st.schemaPeek = {
+        objectId: tp.objectId,
+        kind: tp.kind,
+        loading: false,
+        error: `${tp.objectId} is a ${tp.kind} touchpoint referenced by: ${tp.sources.join(', ')}.`,
+      }
+    }
+  } catch (caught: unknown) {
+    st.schemaPeek = {
+      objectId: tp.objectId,
+      kind: tp.kind,
+      loading: false,
+      error: caught instanceof Error ? caught.message : String(caught),
+    }
+  } finally {
+    onRender()
+  }
+}
+
+function formatShortToolsVersion(raw: string | undefined): string | undefined {
+  if (!raw) {
+    return undefined
+  }
+  return raw.replace(/\s*\([^)]*\)\s*$/, '').trim() || raw
+}
+
+function renderCatalogFacets(
+  st: StudioWorkbenchState,
+  faceted: ReturnType<typeof filterCatalogFaceted>,
+  onRender: () => void,
+): RemixNode {
+  const lifecycleTabs = (
+    [
+      ['all', `All (${faceted.lifecycleCounts.all})`, faceted.lifecycleCounts.all],
+      ['shared', `Shared (${faceted.lifecycleCounts.shared})`, faceted.lifecycleCounts.shared],
+      [
+        'reserved',
+        `Reserved (${faceted.lifecycleCounts.reserved})`,
+        faceted.lifecycleCounts.reserved,
+      ],
+      ['draft', `Draft (${faceted.lifecycleCounts.draft})`, faceted.lifecycleCounts.draft],
+    ] as const
+  ).filter(([key, , count]) => key === 'all' || count > 0 || st.lifecycleFilter === key)
+  return (
+    <>
+      <div mix={facetRow} role="group" aria-label="Filter by lifecycle">
+        {lifecycleTabs.map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            aria-pressed={st.lifecycleFilter === key}
+            mix={[
+              facetPill,
+              ...(st.lifecycleFilter === key ? [facetPillActive] : []),
+              on('click', () => {
+                st.lifecycleFilter = key
+                onRender()
+              }),
+            ]}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      {faceted.productCodes.length > 1 ? (
+        <div mix={facetRow} role="group" aria-label="Filter by JDE product code">
+          <button
+            type="button"
+            aria-pressed={st.productFilter === 'all'}
+            mix={[
+              facetPill,
+              ...(st.productFilter === 'all' ? [facetPillActive] : []),
+              on('click', () => {
+                st.productFilter = 'all'
+                onRender()
+              }),
+            ]}
+          >
+            All Sys
+          </button>
+          {faceted.productCodes.map((code) => (
+            <button
+              key={code}
+              type="button"
+              aria-pressed={st.productFilter === code}
+              mix={[
+                facetPill,
+                ...(st.productFilter === code ? [facetPillActive] : []),
+                on('click', () => {
+                  st.productFilter = code
+                  onRender()
+                }),
+              ]}
+            >
+              Sys {code}
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </>
+  )
+}
+
+function renderCatalogSidebar(options: {
+  readonly st: StudioWorkbenchState
+  readonly client: StudioReadClient
+  readonly onRender: () => void
+}): RemixNode {
+  const { st, client, onRender } = options
+  const faceted = filterCatalogFaceted(st.items, {
+    search: st.search,
+    lifecycle: st.lifecycleFilter,
+    productCode: st.productFilter,
+  })
+  const shortTools = formatShortToolsVersion(st.versionInfo?.version)
+  return (
+    <aside mix={sidebar} aria-label="JDE UDO Catalog">
+      <div mix={sidebarTopControls}>
+        <div mix={sidebarHeader}>
+          <span mix={railSectionTitle}>UDO CATALOG</span>
+          <span mix={railStatusMeta}>
+            {client.mode === 'live' ? `Live · ${client.environment}` : 'Sandbox'}
+            {shortTools ? ` · ${shortTools}` : ''}
+          </span>
+        </div>
+        <div mix={familyPickerRow}>
+          <select
+            id="orch-component-type"
+            aria-label="UDO Component Family (19)"
+            value={st.componentId}
+            mix={[
+              railSelect,
+              on('change', (ev) => {
+                st.globalSearchMode = false
+                st.lifecycleFilter = 'all'
+                st.productFilter = 'all'
+                st.navTrail = []
+                void loadComponentCatalog(
+                  st,
+                  client,
+                  ev.currentTarget.value as StudioComponentId,
+                  onRender,
+                )
+              }),
+            ]}
+          >
+            {STUDIO_COMPONENTS.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.label}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            aria-pressed={st.globalSearchMode}
+            title={
+              st.globalSearchMode
+                ? 'Showing all 19 UDO families'
+                : 'Search across all 19 UDO families'
+            }
+            mix={[
+              st.globalSearchMode ? railScopeActive : railScopeBtn,
+              on('click', () => {
+                st.globalSearchMode = !st.globalSearchMode
+                st.lifecycleFilter = 'all'
+                st.productFilter = 'all'
+                void loadComponentCatalog(st, client, st.componentId, onRender)
+              }),
+            ]}
+          >
+            {st.globalSearchMode ? 'All 19 ✓' : 'All 19'}
+          </button>
+        </div>
+        <input
+          id="orch-catalog-search"
+          type="search"
+          aria-label={`Filter catalog (${faceted.items.length}/${faceted.totalCount})`}
+          placeholder={`Filter ${faceted.totalCount} UDOs, F41021, P4113…`}
+          value={st.search}
+          mix={[
+            railSearchInput,
+            on('input', (ev) => {
+              st.search = ev.currentTarget.value
+              onRender()
+            }),
+          ]}
+        />
+        {renderCatalogFacets(st, faceted, onRender)}
+      </div>
+      <div mix={catalogList}>{renderCatalogItemsList(st, client, faceted.items, onRender)}</div>
+    </aside>
+  )
+}
+
+function renderAddStepTray(st: StudioWorkbenchState, onRender: () => void): RemixNode {
+  if (!st.chrome.context.addStepOpen) {
+    return null
+  }
+  return (
+    <div mix={inlineDrawerStrip}>
+      <span mix={mutedSmall}>Insert step:</span>
+      {(
+        [
+          'DataRequest',
+          'FormRequest',
+          'Rule',
+          'LogicExtension',
+          'Custom',
+          'Connector',
+          'Notification',
+        ] as const
+      ).map((stepType) => (
+        <Button
+          key={stepType}
+          size="sm"
+          variant="secondary"
+          onPress={() => {
+            insertDraftStep(st, stepType)
+            onRender()
+          }}
+        >
+          + {stepType}
+        </Button>
+      ))}
+    </div>
+  )
+}
+
+function renderFlowDebuggerPanel(
+  st: StudioWorkbenchState,
+  draft: OrchestrationDocument,
+  dbg: OrchestrationDebugController,
+  dbgSnap: DebugSessionSnapshot,
+  onRender: () => void,
+): RemixNode {
+  if (!st.chrome.context.debuggerOpen && dbgSnap.status !== 'paused') {
+    return null
+  }
+  return renderDebuggerControlsBar({
+    snapshot: dbgSnap,
+    onStartDebug: () => {
+      const parsed = parseJsonPayloadObject(st.payloadText)
+      const payload = parsed.ok ? parsed.value : buildSampleContractPayload(draft)
+      void dbg.start(payload, st.ruleOverrides).then((next) => {
+        st.debugSnapshot = next
+        onRender()
+      })
+    },
+    onStepNext: () => {
+      void dbg.stepNext().then((next) => {
+        st.debugSnapshot = next
+        onRender()
+      })
+    },
+    onContinue: () => {
+      void dbg.continueToBreakpoint().then((next) => {
+        st.debugSnapshot = next
+        onRender()
+      })
+    },
+    onStop: () => {
+      void dbg.stop().then((next) => {
+        st.debugSnapshot = next
+        onRender()
+      })
+    },
+  })
+}
+
+function renderFlowOrComponentTab(options: {
+  readonly st: StudioWorkbenchState
+  readonly client: StudioReadClient
+  readonly draft: OrchestrationDocument
+  readonly props: OrchestratorStudioProps
+  readonly onRender: () => void
+}): RemixNode {
+  const { st, client, draft, props, onRender } = options
+  const narrative = summarizeOrchestrationNarrative(
+    draft,
+    st.dependencies,
+    traceOrchestrationImpact(draft, props.stacks ?? []),
+  )
+  const footprint = extractJdeFootprint(draft, st.dependencies)
+  const summaryDrawer = st.narrativeExpanded
+    ? renderExecutiveNarrativeCard(narrative, {
+        footprint,
+        expanded: true,
+        onToggleExpanded: () => {
+          st.narrativeExpanded = false
+          onRender()
+        },
+        onInspectTouchpoint: (tp) => {
+          void inspectJdeTouchpoint(st, client, tp, onRender)
+        },
+      })
+    : null
+  if (st.componentDoc !== undefined) {
+    return (
+      <div mix={centerStack}>
+        {summaryDrawer}
+        <ComponentEditorPanel
+          doc={st.componentDoc}
+          studioClient={client}
+          onChange={(nextComponent) => {
+            st.componentDoc = nextComponent
+            const mergedMeta = serializeComponentDocument(nextComponent)
+            commitDraftEdit(st, {
+              ...draft,
+              name: nextComponent.name,
+              description: nextComponent.description,
+              rawSnapshot: mergedMeta,
+              inputs: parseOrchestrationMetadata(mergedMeta, {
+                omwObjectName: draft.omwObjectName,
+              }).inputs,
+            })
+            onRender()
+          }}
+        />
+      </div>
+    )
+  }
+  const analysis = analyzeOrchestrationGraph(draft)
+  const tracedIds = st.dryRun ? new Set(st.dryRun.trace.map((t) => t.stepId)) : undefined
+  const dbg = st.debugController ?? createLocalDebugController(draft)
+  st.debugController = dbg
+  const dbgSnap = st.debugSnapshot ?? dbg.getSnapshot()
+  return (
+    <div mix={centerStack}>
+      {summaryDrawer}
+      {renderAddStepTray(st, onRender)}
+      {renderFlowDebuggerPanel(st, draft, dbg, dbgSnap, onRender)}
+      <FlowCanvas
+        doc={draft}
+        analysis={analysis}
+        selectedStepId={st.selectedStepId}
+        activeTraceStepIds={tracedIds}
+        stepTimings={st.goldenTrace ? buildFlowStepTimingsMap(st.goldenTrace) : undefined}
+        highlightedVariable={st.highlightedVariable}
+        breakpoints={new Set(dbgSnap.breakpoints)}
+        pausedStepId={dbgSnap.status === 'paused' ? dbgSnap.currentStepId : undefined}
+        showEditControls={st.chrome.context.editStepsOpen}
+        showDebugControls={st.chrome.context.debuggerOpen || dbgSnap.status === 'paused'}
+        onSelectStep={(stepId) => {
+          st.selectedStepId = stepId
+          st.inspectorTab = 'step'
+          st.expandedMappingIndex = undefined
+          onRender()
+        }}
+        onSelectVariable={(variableName) => {
+          st.highlightedVariable = variableName
+          onRender()
+        }}
+        onClearDryRunTrace={() => {
+          st.dryRun = undefined
+          st.goldenTrace = undefined
+          onRender()
+        }}
+        onOpenStepUdo={(step) => {
+          openStepReferencedUdo(st, client, step, draft.productCode, onRender)
+        }}
+        onToggleBreakpoint={(stepId) => {
+          st.debugSnapshot = dbg.toggleBreakpoint(stepId)
+          onRender()
+        }}
+        onMoveStep={(stepId, dir) => {
+          commitDraftEdit(st, moveStepInDoc(draft, stepId, dir))
+          onRender()
+        }}
+        onDeleteStep={(stepId) => {
+          commitDraftEdit(st, removeStepFromDoc(draft, stepId))
+          if (st.selectedStepId === stepId) {
+            st.selectedStepId = undefined
+          }
+          onRender()
+        }}
+        onInsertStepAt={(target, index, stepType) => {
+          insertDraftStep(st, stepType, target, index)
+          onRender()
+        }}
+        onCommitReorderedDoc={(nextDoc) => {
+          commitDraftEdit(st, nextDoc)
+          onRender()
+        }}
+        onAddBranchStep={(ruleStepId, branch, stepType) => {
+          insertDraftStep(st, stepType, { kind: 'ruleBranch', ruleStepId, branch })
+          onRender()
+        }}
+      />
+    </div>
+  )
+}
+
+function renderImpactStudioTab(options: {
+  readonly st: StudioWorkbenchState
+  readonly client: StudioReadClient
+  readonly draft: OrchestrationDocument
+  readonly props: OrchestratorStudioProps
+  readonly onRender: () => void
+}): RemixNode {
+  const { st, client, draft, props, onRender } = options
+  const depAnalysis = analyzeDependencyGraph(draft.omwObjectName, draft.name, st.dependencies)
+  const allStacks = props.stacks ?? []
+  const usages = traceOrchestrationImpact(draft, allStacks)
+  const footprint = extractJdeFootprint(draft, st.dependencies)
+  const usedStackIds = new Set(usages.map((u) => u.stackId))
+  const fullStackReports = allStacks
+    .filter((stack) => usedStackIds.has(stack.meta.id))
+    .map((stack) => analyzeFullStackGraph(stack, [draft]))
+  return renderDependenciesAndImpactTab({
+    dependencies: st.dependencies,
+    depAnalysis,
+    usages,
+    footprint,
+    fullStackReports,
+    schemaPeek: st.schemaPeek,
+    onOpenStack: props.onOpenStack,
+    onInspectTouchpoint: (tp) => {
+      void inspectJdeTouchpoint(st, client, tp, onRender)
+    },
+    onCloseSchemaPeek: () => {
+      st.schemaPeek = undefined
+      onRender()
+    },
+    onSelectDependency: (dep) => {
+      const desc = matchComponentByUdo(dep.udoType, dep.udoSubtype)
+      if (!desc) {
+        return
+      }
+      drillIntoUdoItem(
+        st,
+        client,
+        {
+          componentId: desc.id,
+          udoType: desc.udoType,
+          udoSubtype: desc.udoSubtype,
+          omwObjectName: dep.omwObjectName,
+          name: dep.name,
+          description: dep.description ?? '',
+          productCode: draft.productCode,
+          group: 'Shared',
+          lifecycle: dep.lifecycle ?? 'shared',
+        },
+        onRender,
+      )
+    },
+  })
+}
+
+function loadFailedRunIntoDebugger(
+  st: StudioWorkbenchState,
+  draft: OrchestrationDocument,
+  run: FailedRunRecord,
+  onRender: () => void,
+): void {
+  st.payloadText = JSON.stringify(run.payload, null, 2)
+  st.payloadParseError = undefined
+  dispatchChrome(st, { type: 'DEBUG_FAILED_RUN' })
+  st.goldenTrace = captureGoldenTrace(draft, run.payload, {
+    failedStepId: run.failedStepId,
+  })
+  const dbg = createLocalDebugController(draft)
+  if (run.failedStepId) {
+    dbg.toggleBreakpoint(run.failedStepId)
+  }
+  st.debugController = dbg
+  void dbg.start(run.payload, st.ruleOverrides).then(async (first) => {
+    st.debugSnapshot =
+      run.failedStepId && first.currentStepId !== run.failedStepId
+        ? await dbg.continueToBreakpoint()
+        : first
+    st.notice = {
+      tone: 'warning',
+      headline: `Loaded failed run ${run.runId} into Step Debugger`,
+      detail: `${run.failedStepName}: ${run.errorMessage}`,
+    }
+    onRender()
+  })
+  onRender()
+}
+
+function renderActiveStudioTab(options: {
+  readonly st: StudioWorkbenchState
+  readonly client: StudioReadClient
+  readonly draft: OrchestrationDocument
+  readonly original: OrchestrationDocument
+  readonly props: OrchestratorStudioProps
+  readonly onRender: () => void
+}): RemixNode {
+  const { st, client, draft, original, props, onRender } = options
+  const activeTab = st.chrome.context.activeTab
+  if (activeTab === 'flow') {
+    return renderFlowOrComponentTab({ st, client, draft, props, onRender })
+  }
+  if (activeTab === 'ops') {
+    return renderOperationsTab({
+      jobs: st.schedulerJobs,
+      failedRuns: st.failedRuns,
+      monitorUrl: st.monitorUrl,
+      statefulUrl: st.statefulUrl,
+      workflowUrl: st.workflowUrl,
+      onToggleJobPause: (jobName) => {
+        st.schedulerJobs = toggleSchedulerJobStatus(st.schedulerJobs, jobName)
+        onRender()
+      },
+      onDebugFailedRun: (run) => loadFailedRunIntoDebugger(st, draft, run, onRender),
+    })
+  }
+  const analysis = analyzeOrchestrationGraph(draft)
+  if (activeTab === 'impact') {
+    return renderImpactStudioTab({ st, client, draft, props, onRender })
+  }
+  if (activeTab === 'test') {
+    return (
+      <div mix={centerStack}>
+        {renderContractTesterTab({
+          doc: draft,
+          analysis,
+          payloadText: st.payloadText,
+          inputMode: st.contractInputMode,
+          parseError: st.payloadParseError,
+          ruleOverrides: st.ruleOverrides,
+          dryRun: st.dryRun,
+          liveResult: st.liveResult,
+          liveBusy: st.liveBusy,
+          canRunLive: props.enterpriseOne !== undefined,
+          onChangeInputMode: (mode) => {
+            st.contractInputMode = mode
+            onRender()
+          },
+          onPayloadChange: (text) => {
+            st.payloadText = text
+            onRender()
+          },
+          onResetPayload: () => {
+            st.payloadText = JSON.stringify(buildSampleContractPayload(draft), null, 2)
+            st.payloadParseError = undefined
+            onRender()
+          },
+          onToggleRuleOverride: (stepId, next) => {
+            st.ruleOverrides = { ...st.ruleOverrides, [stepId]: next }
+            runLocalContractDryRun(st)
+            onRender()
+          },
+          onRunDryRun: () => {
+            runLocalContractDryRun(st)
+            onRender()
+          },
+          onRunLive: () => {
+            if (props.enterpriseOne) {
+              void runLiveOrchestrationCall(st, props.enterpriseOne, onRender)
+            }
+          },
+        })}
+        {renderTestSuitesCard({
+          cases: st.testCases,
+          results: st.testResults,
+          canRunLive: props.enterpriseOne !== undefined,
+          liveBusy: st.liveBusy,
+          onRunDrySuite: () => {
+            st.testResults = runTestSuiteDryRun(draft, st.testCases)
+            onRender()
+          },
+          onRunLiveSuite: () => {
+            if (!props.enterpriseOne) {
+              return
+            }
+            st.liveBusy = true
+            onRender()
+            void runTestSuiteLive(draft, st.testCases, props.enterpriseOne)
+              .then((res) => {
+                st.testResults = res
+              })
+              .finally(() => {
+                st.liveBusy = false
+                onRender()
+              })
+          },
+          onCaptureGolden: () => {
+            const parsed = parseJsonPayloadObject(st.payloadText)
+            const fixture = buildSanitizedGoldenFixture({
+              doc: draft,
+              environment: client.environment,
+              payload: parsed.ok ? parsed.value : {},
+              rawResponse: { jde__status: 'SUCCESS', captured: true },
+            })
+            props.onCaptureGoldenFixture?.(fixture)
+            st.notice = {
+              tone: 'success',
+              headline: `Captured sanitized golden fixture for ${draft.name}`,
+              detail: 'Tokens, cookies, and server hostnames were automatically stripped.',
+            }
+            onRender()
+          },
+        })}
+      </div>
+    )
+  }
+  return renderDiffAndSourceTab({
+    doc: draft,
+    analysis,
+    diffs: diffOrchestrationDocuments(original, draft),
+    graphDiff: diffOrchestrationGraphs(original, draft),
+    lintIssues: lintOrchestrationDocument(draft, st.dependencies),
+    sourceFormat: st.sourceFormat,
+    onChangeSourceFormat: (fmt) => {
+      st.sourceFormat = fmt
+      onRender()
+    },
+  })
+}
+
+function renderBreadcrumbTrail(
+  st: StudioWorkbenchState,
+  client: StudioReadClient,
+  onRender: () => void,
+): RemixNode {
+  if (st.navTrail.length === 0) {
+    return null
+  }
+  return (
+    <nav mix={breadcrumbBar} aria-label="UDO navigation history">
+      <button
+        type="button"
+        mix={[
+          crumbBackBtn,
+          on('click', () => navigateBackBreadcrumb(st, client, st.navTrail.length - 1, onRender)),
+        ]}
+      >
+        ← Back
+      </button>
+      {st.navTrail.map((crumb, idx) => (
+        <span key={`${crumb.omwObjectName}-${idx}`} mix={crumbWrap}>
+          <button
+            type="button"
+            mix={[crumbLink, on('click', () => navigateBackBreadcrumb(st, client, idx, onRender))]}
+          >
+            {crumb.name}
+          </button>
+          <span mix={mutedTiny} aria-hidden="true">
+            ›
+          </span>
+        </span>
+      ))}
+    </nav>
+  )
+}
+
+interface TabDescriptor {
+  readonly id: StudioTab
+  readonly label: string
+  readonly count?: string | undefined
+  readonly alert?: boolean | undefined
+}
+
+function formatImpactCount(depCount: number, usagesCount: number): string | undefined {
+  if (usagesCount > 0) {
+    return `${depCount}·${usagesCount}S`
+  }
+  return depCount > 0 ? String(depCount) : undefined
+}
+
+function buildTabLabels(
+  st: StudioWorkbenchState,
+  draft: OrchestrationDocument,
+  original: OrchestrationDocument,
+  stacks: readonly StackSpec[],
+): readonly TabDescriptor[] {
+  const usagesCount = traceOrchestrationImpact(draft, stacks).length
+  const diffsCount = diffOrchestrationDocuments(original, draft).length
+  const lintCount = lintOrchestrationDocument(draft, st.dependencies).length
+  const opsErrors = st.schedulerJobs.filter((j) => j.status === 'error').length
+  const impactCount = formatImpactCount(st.dependencies.length, usagesCount)
+  const diffCountTotal = diffsCount + lintCount
+  return [
+    { id: 'flow', label: 'Flow' },
+    { id: 'impact', label: 'Impact', count: impactCount },
+    { id: 'test', label: 'Test', count: String(st.testCases.length) },
+    {
+      id: 'diff',
+      label: 'Diff & Source',
+      count: diffCountTotal > 0 ? String(diffCountTotal) : undefined,
+    },
+    {
+      id: 'ops',
+      label: 'Ops',
+      count: opsErrors > 0 ? String(opsErrors) : undefined,
+      alert: opsErrors > 0,
+    },
+  ]
+}
+
+function renderDocumentActions(options: {
+  readonly st: StudioWorkbenchState
+  readonly history: DraftHistory<OrchestrationDocument>
+  readonly original: OrchestrationDocument
+  readonly props: OrchestratorStudioProps
+  readonly onRender: () => void
+}): RemixNode {
+  const { st, history, original, props, onRender } = options
+  const draft = history.present
+  const diffs = diffOrchestrationDocuments(original, draft)
+  return (
+    <div mix={headerActions}>
+      <Button
+        size="sm"
+        variant="ghost"
+        disabled={history.past.length === 0}
+        onPress={() => {
+          st.draftHistory = undoDraft(history)
+          onRender()
+        }}
+      >
+        <Icon name="undo" size={14} />
+        Undo
+      </Button>
+      <Button
+        size="sm"
+        variant="ghost"
+        disabled={history.future.length === 0}
+        onPress={() => {
+          st.draftHistory = redoDraft(history)
+          onRender()
+        }}
+      >
+        <Icon name="redo" size={14} />
+        Redo
+      </Button>
+      {diffs.length > 0 ? (
+        <>
+          <StatusBadge tone="warning" icon="alert" label={`${diffs.length} Local Change(s)`} />
+          <Button
+            size="sm"
+            variant="secondary"
+            onPress={() => {
+              saveLocalOrchestrationDraft(draft)
+              st.notice = {
+                tone: 'success',
+                headline: `Saved local draft for ${draft.name}`,
+                detail: 'Stored in browser workspace storage without modifying JD Edwards.',
+              }
+              onRender()
+            }}
+          >
+            Save Draft
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            onPress={() => {
+              deleteLocalOrchestrationDraft(original.omwObjectName)
+              st.draftHistory = createDraftHistory(original)
+              st.notice = undefined
+              onRender()
+            }}
+          >
+            Reset Draft
+          </Button>
+        </>
+      ) : null}
+      <Button
+        size="sm"
+        variant="secondary"
+        onPress={() => {
+          dispatchChrome(st, { type: 'OPEN_LIFECYCLE_MODAL' })
+          onRender()
+        }}
+      >
+        Lifecycle & OMW
+      </Button>
+      <Button
+        size="sm"
+        variant="secondary"
+        onPress={() => {
+          const bundle = buildOrchestratorGitBundle(draft, original, st.dependencies)
+          if (props.onExportGitBundle) {
+            props.onExportGitBundle(bundle)
+          } else {
+            downloadBundleJson(bundle)
+          }
+          st.notice = {
+            tone: 'info',
+            headline: `Exported Git review bundle (${Object.keys(bundle.files).length} files)`,
+            detail: `Includes lossless metadata, Mermaid flowchart, XState v6 JSON, dependencies, and lint report.`,
+          }
+          onRender()
+        }}
+      >
+        <Icon name="download" size={14} />
+        Export Git Bundle
+      </Button>
+      {props.onCreateStackFromOrchestration ? (
+        <Button
+          size="sm"
+          variant="primary"
+          onPress={() => props.onCreateStackFromOrchestration?.(draft)}
+        >
+          <Icon name="plus" size={14} />
+          Create Stack App
+        </Button>
+      ) : null}
+    </div>
+  )
+}
+
+function touchpointVerbShort(access: JdeObjectTouchpoint['access']): string {
+  if (access === 'write') {
+    return 'Writes'
+  }
+  return access === 'external' ? 'Calls' : 'Reads'
+}
+
+function riskChipSpec(profile: ReturnType<typeof summarizeOrchestrationNarrative>['riskProfile']) {
+  if (profile === 'mutates-jde') {
+    return { tone: 'warning' as const, icon: 'alert' as const, label: 'Mutates JDE' }
+  }
+  if (profile === 'external-io') {
+    return { tone: 'danger' as const, icon: 'external' as const, label: 'External I/O' }
+  }
+  return { tone: 'success' as const, icon: 'checkCircle' as const, label: 'Read-Only' }
+}
+
+function renderFlowAuthoringTools(st: StudioWorkbenchState, onRender: () => void): RemixNode {
+  if (st.componentDoc !== undefined) {
+    return null
+  }
+  const { debuggerOpen, editStepsOpen, addStepOpen } = st.chrome.context
+  const aiOpen = studioModalOf(st.chrome) === 'aiArchitectModal'
+  const dbgActive = debuggerOpen || st.debugSnapshot?.status === 'paused'
+  return (
+    <>
+      <span mix={subDivider} aria-hidden="true" />
+      <button
+        type="button"
+        aria-pressed={dbgActive}
+        mix={[
+          dbgActive ? subToolActive : subToolBtn,
+          on('click', () => {
+            dispatchChrome(st, { type: 'TOGGLE_DEBUGGER' })
+            onRender()
+          }),
+        ]}
+      >
+        <Icon name="play" size={12} />
+        {debuggerOpen ? 'Hide Debugger' : 'Debugger'}
+      </button>
+      <button
+        type="button"
+        aria-pressed={editStepsOpen}
+        mix={[
+          editStepsOpen ? subToolActive : subToolBtn,
+          on('click', () => {
+            dispatchChrome(st, { type: 'TOGGLE_EDIT_STEPS' })
+            onRender()
+          }),
+        ]}
+      >
+        {editStepsOpen ? 'Done' : 'Reorder'}
+      </button>
+      <button
+        type="button"
+        aria-pressed={aiOpen}
+        mix={[
+          aiOpen ? subToolActive : subToolBtn,
+          on('click', () => {
+            dispatchChrome(st, { type: aiOpen ? 'CLOSE_MODAL' : 'OPEN_AI_ARCHITECT' })
+            onRender()
+          }),
+        ]}
+      >
+        AI Architect
+      </button>
+      <button
+        type="button"
+        aria-pressed={addStepOpen}
+        mix={[
+          addStepOpen ? subToolActive : subToolAccent,
+          on('click', () => {
+            dispatchChrome(st, { type: 'TOGGLE_ADD_STEP' })
+            onRender()
+          }),
+        ]}
+      >
+        <Icon name="plus" size={12} />
+        Add Step
+      </button>
+    </>
+  )
+}
+
+function renderFlowContextTools(options: {
+  readonly st: StudioWorkbenchState
+  readonly client: StudioReadClient
+  readonly draft: OrchestrationDocument
+  readonly props: OrchestratorStudioProps
+  readonly onRender: () => void
+}): RemixNode {
+  const { st, client, draft, props, onRender } = options
+  if (st.chrome.context.activeTab !== 'flow') {
+    return null
+  }
+  const footprint = extractJdeFootprint(draft, st.dependencies)
+  const narrative = summarizeOrchestrationNarrative(
+    draft,
+    st.dependencies,
+    traceOrchestrationImpact(draft, props.stacks ?? []),
+  )
+  return (
+    <div mix={subBarTools}>
+      {footprint.slice(0, 4).map((tp) => (
+        <button
+          key={`${tp.kind}:${tp.objectId}`}
+          type="button"
+          title={`Inspect ${tp.objectId} schema & impact`}
+          mix={[
+            subFootprintChip,
+            ...(tp.access === 'write' ? [subFootprintWrite] : []),
+            on('click', () => void inspectJdeTouchpoint(st, client, tp, onRender)),
+          ]}
+        >
+          <span>{touchpointVerbShort(tp.access)}</span>
+          <code mix={monoTiny}>{tp.objectId}</code>
+        </button>
+      ))}
+      {narrative.plainSteps.length > 0 ? (
+        <button
+          type="button"
+          aria-pressed={st.narrativeExpanded}
+          mix={[
+            st.narrativeExpanded ? subToolActive : subToolBtn,
+            on('click', () => {
+              st.narrativeExpanded = !st.narrativeExpanded
+              onRender()
+            }),
+          ]}
+        >
+          Walkthrough ({narrative.plainSteps.length})
+        </button>
+      ) : null}
+      {renderFlowAuthoringTools(st, onRender)}
+    </div>
+  )
+}
+
+function renderStudioTitleMeta(
+  st: StudioWorkbenchState,
+  draft: OrchestrationDocument | undefined,
+  stacks: readonly StackSpec[],
+): RemixNode {
+  if (!draft) {
+    return <span mix={mutedSmall}>Select a UDO from the catalog</span>
+  }
+  const risk = riskChipSpec(
+    summarizeOrchestrationNarrative(draft, st.dependencies, traceOrchestrationImpact(draft, stacks))
+      .riskProfile,
+  )
+  return (
+    <div mix={docTitleGroup}>
+      <h2 mix={docTitle} title={draft.description || draft.name}>
+        {draft.name}
+      </h2>
+      <code mix={monoHeaderId}>{draft.omwObjectName}</code>
+      <StatusBadge tone={risk.tone} icon={risk.icon} label={risk.label} />
+    </div>
+  )
+}
+
+function renderStudioTabStrip(
+  st: StudioWorkbenchState,
+  tabs: readonly TabDescriptor[],
+  onRender: () => void,
+): RemixNode {
+  return (
+    <div mix={tabBar} role="tablist" aria-label="Orchestrator Studio views">
+      {tabs.map((tab) => {
+        const active = st.chrome.context.activeTab === tab.id
+        return (
+          <button
+            key={tab.id}
+            type="button"
+            role="tab"
+            aria-selected={active}
+            mix={[
+              active ? tabItemActive : tabItemBtn,
+              on('click', () => {
+                dispatchChrome(st, { type: 'SELECT_TAB', tab: tab.id })
+                onRender()
+              }),
+            ]}
+          >
+            <span>{tab.label}</span>
+            {tab.count ? (
+              <span mix={[tabCountBadge, ...(tab.alert ? [tabCountAlert] : [])]}>{tab.count}</span>
+            ) : null}
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
+function renderPaneToggleButton(options: {
+  readonly collapsed: boolean
+  readonly showLabel: string
+  readonly hideLabel: string
+  readonly icon?: boolean | undefined
+  readonly onToggle: () => void
+}): RemixNode {
+  const label = options.collapsed ? options.showLabel : options.hideLabel
+  return (
+    <button
+      type="button"
+      aria-pressed={!options.collapsed}
+      title={label}
+      mix={[options.collapsed ? paneToggleBtn : paneToggleActive, on('click', options.onToggle)]}
+    >
+      {options.icon ? <Icon name="layout" size={13} /> : null}
+      {label}
+    </button>
+  )
+}
+
+function renderUnifiedStudioChrome(options: {
+  readonly st: StudioWorkbenchState
+  readonly client: StudioReadClient
+  readonly history: DraftHistory<OrchestrationDocument> | undefined
+  readonly original: OrchestrationDocument | undefined
+  readonly props: OrchestratorStudioProps
+  readonly onRender: () => void
+}): RemixNode {
+  const { st, client, history, original, props, onRender } = options
+  const draft = history?.present
+  const stacks = props.stacks ?? []
+  const hasDoc = history !== undefined && draft !== undefined && original !== undefined
+  const tabs = hasDoc ? buildTabLabels(st, draft, original, stacks) : []
+  return (
+    <header mix={studioChromeHeader}>
+      <div mix={studioTopBar}>
+        <div mix={studioTopLeft}>
+          {renderPaneToggleButton({
+            collapsed: st.catalogCollapsed,
+            showLabel: 'Show Catalog',
+            hideLabel: 'Hide Catalog',
+            icon: true,
+            onToggle: () => {
+              st.catalogCollapsed = !st.catalogCollapsed
+              onRender()
+            },
+          })}
+          {st.navTrail.length > 0 && draft ? renderBreadcrumbTrail(st, client, onRender) : null}
+          {renderStudioTitleMeta(st, draft, stacks)}
+        </div>
+        <div mix={studioTopRight}>
+          {hasDoc ? renderDocumentActions({ st, history, original, props, onRender }) : null}
+          {renderPaneToggleButton({
+            collapsed: st.inspectorCollapsed,
+            showLabel: 'Show Inspector',
+            hideLabel: 'Hide Inspector',
+            onToggle: () => {
+              st.inspectorCollapsed = !st.inspectorCollapsed
+              onRender()
+            },
+          })}
+        </div>
+      </div>
+
+      {hasDoc ? (
+        <div mix={studioSubBar}>
+          {renderStudioTabStrip(st, tabs, onRender)}
+          {renderFlowContextTools({ st, client, draft, props, onRender })}
+        </div>
+      ) : null}
+    </header>
+  )
+}
+
+function renderAiArchitectOverlay(
+  st: StudioWorkbenchState,
+  client: StudioReadClient,
+  onRender: () => void,
+): RemixNode {
+  if (studioModalOf(st.chrome) !== 'aiArchitectModal') {
+    return null
+  }
+  return (
+    <AiArchitectModal
+      studioClient={client}
+      onApplyBlueprint={(result) => {
+        commitDraftEdit(st, result.orchestration)
+        st.selectedStepId = result.orchestration.steps[0]?.id
+        st.componentDoc = undefined
+        dispatchChrome(st, { type: 'APPLY_AI_BLUEPRINT' })
+        st.notice = {
+          tone: 'success',
+          headline: `Applied AI blueprint "${result.orchestration.name}"`,
+          detail: result.summary,
+        }
+        onRender()
+      }}
+      onClose={() => {
+        dispatchChrome(st, { type: 'CLOSE_MODAL' })
+        onRender()
+      }}
+    />
+  )
+}
+
+function renderLifecycleOverlay(options: {
+  readonly st: StudioWorkbenchState
+  readonly draft: OrchestrationDocument | undefined
+  readonly original: OrchestrationDocument | undefined
+  readonly client: StudioReadClient
+  readonly defaultWriteClient: StudioWriteClient
+  readonly props: OrchestratorStudioProps
+  readonly onRender: () => void
+}): RemixNode {
+  const { st, draft, original, client, defaultWriteClient, props, onRender } = options
+  if (studioModalOf(st.chrome) !== 'lifecycleModal' || !draft || !original) {
+    return null
+  }
+  const desc = findComponentDescriptor(st.componentId)
+  return (
+    <LifecycleModal
+      udoType={desc.udoType}
+      udoSubtype={desc.udoSubtype}
+      draft={draft}
+      original={original}
+      dependencies={st.dependencies}
+      usages={traceOrchestrationImpact(draft, props.stacks ?? [])}
+      readClient={client}
+      writeClient={props.studioWriteClient ?? defaultWriteClient}
+      onAppliedWrite={(result) => {
+        const updated: OrchestrationDocument = {
+          ...draft,
+          lifecycle: result.lifecycle,
+          sourceFingerprint: result.newFingerprint,
+        }
+        st.originalDoc = updated
+        st.draftHistory = createDraftHistory(updated)
+        onRender()
+      }}
+      onClose={() => {
+        dispatchChrome(st, { type: 'CLOSE_MODAL' })
+        onRender()
+      }}
+    />
+  )
+}
+
+function renderInspectorAside(
+  st: StudioWorkbenchState,
+  client: StudioReadClient,
+  draft: OrchestrationDocument | undefined,
+  selectedStep: OrchestrationStepNode | undefined,
+  onRender: () => void,
+): RemixNode {
+  if (st.inspectorCollapsed) {
+    return null
+  }
+  return (
+    <aside mix={inspectorPane} aria-label="Step and Orchestration Inspector">
+      {draft
+        ? renderStepInspector({
+            doc: draft,
+            step: selectedStep,
+            security: st.security,
+            monitorUrl: st.monitorUrl,
+            activeTab: st.inspectorTab,
+            advancedOpen: st.inspectorAdvancedOpen,
+            wireMapperOpen: st.wireMapperOpen,
+            samplePayload: (() => {
+              const p = parseJsonPayloadObject(st.payloadText)
+              return p.ok ? p.value : buildSampleContractPayload(draft)
+            })(),
+            expandedMappingIndex: st.expandedMappingIndex,
+            onChangeTab: (tab) => {
+              st.inspectorTab = tab
+              onRender()
+            },
+            onToggleAdvanced: () => {
+              st.inspectorAdvancedOpen = !st.inspectorAdvancedOpen
+              onRender()
+            },
+            onToggleWireMapper: () => {
+              st.wireMapperOpen = !st.wireMapperOpen
+              onRender()
+            },
+            onToggleMappingRow: (idx) => {
+              st.expandedMappingIndex = idx
+              onRender()
+            },
+            onOpenStepUdo: (step) => {
+              openStepReferencedUdo(st, client, step, draft.productCode, onRender)
+            },
+            onUpdateStep: (stepId, updater) => {
+              commitDraftEdit(st, updateStepInDoc(draft, stepId, updater))
+              onRender()
+            },
+            onUpsertTransformation: (stepId, index, tr) => {
+              commitDraftEdit(st, upsertStepTransformation(draft, stepId, index, tr))
+              onRender()
+            },
+            onRemoveTransformation: (stepId, index) => {
+              commitDraftEdit(st, removeStepTransformation(draft, stepId, index))
+              st.expandedMappingIndex = undefined
+              onRender()
+            },
+            onAddInput: (input) => {
+              commitDraftEdit(st, upsertOrchestrationInput(draft, input))
+              onRender()
+            },
+            onRemoveInput: (name) => {
+              commitDraftEdit(st, removeOrchestrationInput(draft, name))
+              onRender()
+            },
+          })
+        : null}
+    </aside>
+  )
+}
+
+function bindResponsiveInspector(
+  signal: AbortSignal,
+  st: StudioWorkbenchState,
+  onRender: () => void,
+): void {
+  if (typeof window === 'undefined') {
+    return
+  }
+  let wasWide = window.innerWidth >= 1180
+  const onResize = () => {
+    const isWide = window.innerWidth >= 1180
+    if (wasWide && !isWide && !st.inspectorCollapsed) {
+      st.inspectorCollapsed = true
+      onRender()
+    } else if (!wasWide && isWide && st.inspectorCollapsed) {
+      st.inspectorCollapsed = false
+      onRender()
+    }
+    wasWide = isWide
+  }
+  window.addEventListener('resize', onResize)
+  signal.addEventListener('abort', () => window.removeEventListener('resize', onResize), {
+    once: true,
+  })
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) {
+    return false
+  }
+  const tag = target.tagName
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable
+}
+
+function canNavigateFlowSteps(st: StudioWorkbenchState): boolean {
+  return (
+    st.draftHistory?.present !== undefined &&
+    st.componentDoc === undefined &&
+    st.chrome.context.activeTab === 'flow' &&
+    studioModalOf(st.chrome) === 'idle'
+  )
+}
+
+function arrowDeltaForKey(key: string): -1 | 0 | 1 {
+  if (key === 'ArrowDown') {
+    return 1
+  }
+  return key === 'ArrowUp' ? -1 : 0
+}
+
+function handleStudioStepArrowKey(
+  event: KeyboardEvent,
+  st: StudioWorkbenchState,
+  onRender: () => void,
+): boolean {
+  const delta = arrowDeltaForKey(event.key)
+  if (delta === 0 || event.metaKey || event.ctrlKey || event.altKey || !canNavigateFlowSteps(st)) {
+    return false
+  }
+  const draft = st.draftHistory?.present
+  if (!draft) {
+    return false
+  }
+  const nextId = selectAdjacentStepId(draft, st.selectedStepId, delta)
+  if (nextId !== undefined && nextId !== st.selectedStepId) {
+    event.preventDefault()
+    st.selectedStepId = nextId
+    st.inspectorTab = 'step'
+    st.expandedMappingIndex = undefined
+    onRender()
+  }
+  return true
+}
+
+function resolveNextHistory(
+  history: DraftHistory<OrchestrationDocument>,
+  event: KeyboardEvent,
+): DraftHistory<OrchestrationDocument> | undefined {
+  const key = event.key.toLowerCase()
+  if (key === 'z' && !event.shiftKey && history.past.length > 0) {
+    return undoDraft(history)
+  }
+  if (((key === 'z' && event.shiftKey) || key === 'y') && history.future.length > 0) {
+    return redoDraft(history)
+  }
+  return undefined
+}
+
+function handleStudioUndoRedoKey(
+  event: KeyboardEvent,
+  st: StudioWorkbenchState,
+  onRender: () => void,
+): void {
+  if (isEditableTarget(event.target) || handleStudioStepArrowKey(event, st, onRender)) {
+    return
+  }
+  const history = st.draftHistory
+  if (!history || (!event.metaKey && !event.ctrlKey)) {
+    return
+  }
+  const nextHistory = resolveNextHistory(history, event)
+  if (nextHistory) {
+    event.preventDefault()
+    st.draftHistory = nextHistory
+    onRender()
+  }
+}
+
+function bindStudioKeyboardShortcuts(
+  signal: AbortSignal,
+  st: StudioWorkbenchState,
+  onRender: () => void,
+): void {
+  if (typeof window === 'undefined') {
+    return
+  }
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.key === 'Escape') {
+      const prev = st.chrome
+      dispatchChrome(st, { type: 'ESCAPE' })
+      if (prev !== st.chrome) {
+        onRender()
+      } else if (st.highlightedVariable !== undefined) {
+        st.highlightedVariable = undefined
+        onRender()
+      }
+      return
+    }
+    handleStudioUndoRedoKey(event, st, onRender)
+  }
+  window.addEventListener('keydown', onKeyDown)
+  signal.addEventListener('abort', () => window.removeEventListener('keydown', onKeyDown), {
+    once: true,
+  })
+}
+
+/** Independent JD Edwards EnterpriseOne Orchestrator Studio Workbench built with Remix 3. */
+export function OrchestratorStudio(handle: Handle<OrchestratorStudioProps>) {
+  const defaultClient = createOfflineStudioClient()
+  const defaultWriteClient = createOfflineStudioWriteClient()
+  const isCompactViewport = typeof window !== 'undefined' && window.innerWidth < 1180
+  const st: StudioWorkbenchState = {
+    componentId: 'orchestration',
+    globalSearchMode: false,
+    search: '',
+    lifecycleFilter: 'all',
+    productFilter: 'all',
+    chrome: createStudioChromeState(),
+    sourceFormat: 'metadata',
+    contractInputMode: 'form',
+    narrativeExpanded: false,
+    catalogCollapsed: false,
+    inspectorCollapsed: isCompactViewport,
+    inspectorTab: 'step',
+    inspectorAdvancedOpen: false,
+    wireMapperOpen: false,
+    navTrail: [],
+    loadingCatalog: false,
+    loadingItem: false,
+    items: [],
+    dependencies: [],
+    payloadText: '{}',
+    ruleOverrides: {},
+    liveBusy: false,
+    testCases: [],
+    testResults: [],
+    schedulerJobs: createOfflineSchedulerJobs(),
+    failedRuns: createOfflineFailedRuns(),
+  }
+  const onRender = () => requestRender(handle)
+  handle.queueTask(() => {
+    bindResponsiveInspector(handle.signal, st, onRender)
+    bindStudioKeyboardShortcuts(handle.signal, st, onRender)
+  })
+
+  return () => {
+    const props = handle.props
+    const client = props.studioClient ?? defaultClient
+    if (st.loadedClient !== client) {
+      st.loadedClient = client
+      handle.queueTask(() => {
+        void loadComponentCatalog(st, client, st.componentId, onRender)
+      })
+    }
+    const history = st.draftHistory
+    const draft = history?.present
+    const original = st.originalDoc
+    const selectedStep = draft ? findStepById(draft.steps, st.selectedStepId) : undefined
+    const gridStyle = resolveWorkbenchGridStyle(st.catalogCollapsed, st.inspectorCollapsed)
+
+    return (
+      <section mix={orchStudioShell} aria-label="JDE Orchestrator Studio">
+        {renderUnifiedStudioChrome({ st, client, history, original, props, onRender })}
+
+        <div mix={gridStyle}>
+          {!st.catalogCollapsed ? renderCatalogSidebar({ st, client, onRender }) : null}
+
+          <main mix={centerPane}>
+            {st.error ? (
+              <Banner tone="danger" headline="Studio request failed" guidance={st.error} />
+            ) : null}
+            {st.notice ? (
+              <Banner
+                tone={st.notice.tone}
+                headline={st.notice.headline}
+                guidance={st.notice.detail}
+                action={
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onPress={() => {
+                      st.notice = undefined
+                      onRender()
+                    }}
+                  >
+                    Dismiss
+                  </Button>
+                }
+              />
+            ) : null}
+
+            {history && draft && original ? (
+              renderActiveStudioTab({ st, client, draft, original, props, onRender })
+            ) : (
+              <div mix={emptyCenter}>
+                {st.loadingItem
+                  ? 'Loading UDO definition…'
+                  : 'Select a UDO from the left catalog to inspect its flow, dependencies, and Stack impact.'}
+              </div>
+            )}
+          </main>
+
+          {renderInspectorAside(st, client, draft, selectedStep, onRender)}
+        </div>
+
+        {renderLifecycleOverlay({
+          st,
+          draft,
+          original,
+          client,
+          defaultWriteClient,
+          props,
+          onRender,
+        })}
+        {renderAiArchitectOverlay(st, client, onRender)}
+      </section>
+    )
+  }
+}
+
+function resolveWorkbenchGridStyle(catalogCollapsed: boolean, inspectorCollapsed: boolean) {
+  if (catalogCollapsed && inspectorCollapsed) {
+    return workbenchCenterOnly
+  }
+  if (catalogCollapsed) {
+    return workbenchNoCatalog
+  }
+  return inspectorCollapsed ? workbenchNoInspector : workbenchGrid
+}
+
+const orchStudioShell = css({
+  display: 'flex',
+  flexDirection: 'column',
+  background: color.surface,
+  border: `1px solid ${color.border}`,
+  borderRadius: '8px',
+  overflow: 'hidden',
+  minWidth: 0,
+})
+const studioChromeHeader = css({
+  display: 'grid',
+  background: color.surface,
+  borderBottom: `1px solid ${color.border}`,
+})
+const studioTopBar = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '6px',
+  padding: '6px 10px',
+  borderBottom: `1px solid ${color.border}`,
+})
+const studioTopLeft = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  gap: '6px',
+  minWidth: 0,
+})
+const studioTopRight = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  gap: '5px',
+})
+const docTitleGroup = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  gap: '7px',
+  minWidth: 0,
+})
+const monoHeaderId = css({
+  fontFamily: font.mono,
+  fontSize: '11px',
+  padding: '1px 6px',
+  borderRadius: '4px',
+  background: color.surfaceSubtle,
+  color: color.textSecondary,
+  '@media (max-width: 1180px)': { display: 'none' },
+})
+const mutedTiny = css({ fontSize: '11px', color: color.textSecondary })
+const studioSubBar = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '8px',
+  padding: '0 12px',
+  background: color.surface,
+})
+const subBarTools = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  gap: '5px',
+  padding: '4px 0',
+})
+const subDivider = css({
+  width: '1px',
+  height: '16px',
+  background: color.border,
+  margin: '0 2px',
+})
+const subFootprintChip = css({
+  appearance: 'none',
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '4px',
+  padding: '2px 7px',
+  borderRadius: '999px',
+  border: `1px solid ${color.border}`,
+  background: color.surfaceSubtle,
+  color: color.textSecondary,
+  fontSize: '11px',
+  fontWeight: 600,
+  cursor: 'pointer',
+  fontFamily: 'inherit',
+  '&:hover': { borderColor: color.brand, color: color.brand },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+  '@media (max-width: 1220px)': { display: 'none' },
+})
+const subFootprintWrite = css({
+  borderColor: color.warning,
+  color: color.warning,
+})
+const monoTiny = css({
+  fontFamily: font.mono,
+  fontSize: '10.5px',
+  color: color.text,
+})
+const subToolBtn = css({
+  appearance: 'none',
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '4px',
+  padding: '4px 8px',
+  borderRadius: '5px',
+  border: '1px solid transparent',
+  background: 'transparent',
+  color: color.textSecondary,
+  fontSize: '11.5px',
+  fontWeight: 600,
+  whiteSpace: 'nowrap',
+  cursor: 'pointer',
+  fontFamily: 'inherit',
+  '&:hover': { background: color.surfaceSubtle, color: color.text },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+})
+const subToolAccent = css({
+  appearance: 'none',
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '4px',
+  padding: '4px 8px',
+  borderRadius: '5px',
+  border: `1px solid ${color.borderStrong}`,
+  background: color.surface,
+  color: color.text,
+  fontSize: '11.5px',
+  fontWeight: 600,
+  whiteSpace: 'nowrap',
+  cursor: 'pointer',
+  fontFamily: 'inherit',
+  '&:hover': { borderColor: color.brand, color: color.brand },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+})
+const subToolActive = css({
+  appearance: 'none',
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '4px',
+  padding: '4px 8px',
+  borderRadius: '5px',
+  border: `1px solid ${color.brand}`,
+  background: color.brandTint,
+  color: color.brand,
+  fontSize: '11.5px',
+  fontWeight: 700,
+  whiteSpace: 'nowrap',
+  cursor: 'pointer',
+  fontFamily: 'inherit',
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+})
+const workbenchGrid = css({
+  display: 'grid',
+  gridTemplateColumns: '248px minmax(0, 1fr) 296px',
+  height: 'calc(100vh - 172px)',
+  minHeight: '560px',
+  minWidth: 0,
+  '@media (max-width: 1180px)': {
+    gridTemplateColumns: '220px minmax(0, 1fr)',
+  },
+  '@media (max-width: 760px)': {
+    gridTemplateColumns: '1fr',
+    height: 'auto',
+  },
+})
+const workbenchNoCatalog = css({
+  display: 'grid',
+  gridTemplateColumns: 'minmax(0, 1fr) 296px',
+  height: 'calc(100vh - 172px)',
+  minHeight: '560px',
+  minWidth: 0,
+  '@media (max-width: 820px)': {
+    gridTemplateColumns: '1fr',
+    height: 'auto',
+  },
+})
+const workbenchNoInspector = css({
+  display: 'grid',
+  gridTemplateColumns: '248px minmax(0, 1fr)',
+  height: 'calc(100vh - 172px)',
+  minHeight: '560px',
+  minWidth: 0,
+  '@media (max-width: 760px)': {
+    gridTemplateColumns: '1fr',
+    height: 'auto',
+  },
+})
+const workbenchCenterOnly = css({
+  display: 'grid',
+  gridTemplateColumns: 'minmax(0, 1fr)',
+  height: 'calc(100vh - 172px)',
+  minHeight: '560px',
+  minWidth: 0,
+})
+const facetRow = css({ display: 'flex', flexWrap: 'wrap', gap: '3px' })
+const facetPill = css({
+  appearance: 'none',
+  padding: '2px 6px',
+  borderRadius: '999px',
+  border: `1px solid ${color.border}`,
+  background: color.surfaceSubtle,
+  color: color.textSecondary,
+  fontSize: '10.5px',
+  fontVariantNumeric: 'tabular-nums',
+  cursor: 'pointer',
+  fontFamily: 'inherit',
+  '&:hover': { borderColor: color.brand, color: color.brand },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+})
+const facetPillActive = css({
+  borderColor: color.brand,
+  background: color.brandTint,
+  color: color.brand,
+  fontWeight: 600,
+})
+const breadcrumbBar = css({
+  display: 'inline-flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  gap: '5px',
+  padding: '2px 7px',
+  borderRadius: '5px',
+  background: color.surfaceSubtle,
+  border: `1px solid ${color.border}`,
+  fontSize: '11.5px',
+})
+const crumbBackBtn = css({
+  appearance: 'none',
+  border: 'none',
+  background: 'transparent',
+  padding: '0 2px',
+  color: color.text,
+  fontWeight: 600,
+  fontSize: '11.5px',
+  cursor: 'pointer',
+  fontFamily: 'inherit',
+  '&:hover': { color: color.brand },
+})
+const crumbWrap = css({ display: 'inline-flex', alignItems: 'center', gap: '5px' })
+const crumbLink = css({
+  appearance: 'none',
+  border: 'none',
+  background: 'transparent',
+  padding: 0,
+  color: color.brand,
+  fontWeight: 600,
+  fontSize: '11.5px',
+  cursor: 'pointer',
+  fontFamily: 'inherit',
+  '&:hover': { textDecoration: 'underline' },
+})
+const tabBar = css({ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '2px' })
+const tabItemBtn = css({
+  appearance: 'none',
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '5px',
+  padding: '8px 10px',
+  marginBottom: '-1px',
+  border: 'none',
+  borderBottom: '2px solid transparent',
+  background: 'transparent',
+  color: color.textSecondary,
+  fontSize: '12px',
+  fontWeight: 600,
+  whiteSpace: 'nowrap',
+  cursor: 'pointer',
+  fontFamily: 'inherit',
+  '&:hover': { color: color.text },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '-2px' },
+})
+const tabItemActive = css({
+  appearance: 'none',
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '5px',
+  padding: '8px 10px',
+  marginBottom: '-1px',
+  border: 'none',
+  borderBottom: `2px solid ${color.brand}`,
+  background: 'transparent',
+  color: color.brand,
+  fontSize: '12px',
+  fontWeight: 700,
+  whiteSpace: 'nowrap',
+  cursor: 'pointer',
+  fontFamily: 'inherit',
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '-2px' },
+})
+const tabCountBadge = css({
+  fontSize: '10px',
+  fontWeight: 700,
+  fontVariantNumeric: 'tabular-nums',
+  padding: '1px 5px',
+  borderRadius: '999px',
+  background: color.surfaceSubtle,
+  color: color.textSecondary,
+  border: `1px solid ${color.border}`,
+})
+const tabCountAlert = css({
+  background: color.danger,
+  color: color.dangerButtonText,
+  borderColor: color.danger,
+})
+const paneToggleBtn = css({
+  appearance: 'none',
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '5px',
+  padding: '4px 8px',
+  borderRadius: '5px',
+  border: `1px solid ${color.border}`,
+  background: color.surface,
+  color: color.textSecondary,
+  fontSize: '11.5px',
+  fontWeight: 600,
+  whiteSpace: 'nowrap',
+  cursor: 'pointer',
+  fontFamily: 'inherit',
+  '&:hover': { borderColor: color.brand, color: color.brand },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+})
+const paneToggleActive = css({
+  appearance: 'none',
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '5px',
+  padding: '4px 8px',
+  borderRadius: '5px',
+  border: `1px solid ${color.border}`,
+  background: color.surfaceSubtle,
+  color: color.text,
+  fontSize: '11.5px',
+  fontWeight: 600,
+  whiteSpace: 'nowrap',
+  cursor: 'pointer',
+  fontFamily: 'inherit',
+  '&:hover': { borderColor: color.brand, color: color.brand },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+})
+const inlineDrawerStrip = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  gap: '6px',
+  padding: '7px 10px',
+  borderRadius: '7px',
+  background: color.surface,
+  border: `1px solid ${color.border}`,
+})
+const sidebar = css({
+  display: 'flex',
+  flexDirection: 'column',
+  background: color.surface,
+  borderRight: `1px solid ${color.border}`,
+  minWidth: 0,
+  minHeight: 0,
+  overflow: 'hidden',
+})
+const sidebarTopControls = css({
+  display: 'grid',
+  gap: '7px',
+  padding: '10px',
+  borderBottom: `1px solid ${color.border}`,
+  flexShrink: 0,
+})
+const sidebarHeader = css({
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '6px',
+})
+const railSectionTitle = css({
+  fontSize: '10.5px',
+  fontWeight: 700,
+  letterSpacing: '0.05em',
+  color: color.textSecondary,
+})
+const railStatusMeta = css({
+  fontSize: '11px',
+  color: color.textSecondary,
+  whiteSpace: 'nowrap',
+})
+const familyPickerRow = css({
+  display: 'flex',
+  alignItems: 'center',
+  gap: '5px',
+  minWidth: 0,
+})
+const railSelect = css({
+  flex: 1,
+  minWidth: 0,
+  height: '28px',
+  padding: '0 6px',
+  borderRadius: '5px',
+  border: `1px solid ${color.borderStrong}`,
+  background: color.surface,
+  color: color.text,
+  fontSize: '12px',
+  fontFamily: 'inherit',
+})
+const railScopeBtn = css({
+  appearance: 'none',
+  height: '28px',
+  padding: '0 8px',
+  borderRadius: '5px',
+  border: `1px solid ${color.borderStrong}`,
+  background: color.surfaceSubtle,
+  color: color.textSecondary,
+  fontSize: '11px',
+  fontWeight: 600,
+  whiteSpace: 'nowrap',
+  cursor: 'pointer',
+  fontFamily: 'inherit',
+  flexShrink: 0,
+  '&:hover': { borderColor: color.brand, color: color.brand },
+})
+const railScopeActive = css({
+  appearance: 'none',
+  height: '28px',
+  padding: '0 8px',
+  borderRadius: '5px',
+  border: `1px solid ${color.brand}`,
+  background: color.brandTint,
+  color: color.brand,
+  fontSize: '11px',
+  fontWeight: 700,
+  whiteSpace: 'nowrap',
+  cursor: 'pointer',
+  fontFamily: 'inherit',
+  flexShrink: 0,
+})
+const railSearchInput = css({
+  width: '100%',
+  boxSizing: 'border-box',
+  height: '28px',
+  padding: '0 8px',
+  borderRadius: '5px',
+  border: `1px solid ${color.borderStrong}`,
+  background: color.surface,
+  color: color.text,
+  fontSize: '12px',
+  fontFamily: 'inherit',
+  '&:focus': { outline: `2px solid ${color.focus}`, outlineOffset: '-1px' },
+})
+const catalogList = css({
+  display: 'flex',
+  flexDirection: 'column',
+  gap: '4px',
+  padding: '8px',
+  overflowY: 'auto',
+  flex: 1,
+  minHeight: 0,
+  minWidth: 0,
+})
+const catalogItemBtn = css({
+  appearance: 'none',
+  flexShrink: 0,
+  textAlign: 'left',
+  display: 'grid',
+  gap: '3px',
+  width: '100%',
+  minWidth: 0,
+  overflow: 'hidden',
+  padding: '7px 8px',
+  borderRadius: '6px',
+  border: '1px solid transparent',
+  background: 'transparent',
+  cursor: 'pointer',
+  fontFamily: 'inherit',
+  '&:hover': { background: color.surfaceSubtle, borderColor: color.border },
+})
+const catalogItemActive = css({
+  borderColor: color.brand,
+  background: color.brandTint,
+  '&:hover': { borderColor: color.brand, background: color.brandTint },
+})
+const catalogItemFooter = css({
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '6px',
+  minWidth: 0,
+})
+const catalogItemName = css({
+  fontSize: '12px',
+  fontWeight: 600,
+  color: color.text,
+  minWidth: 0,
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  whiteSpace: 'nowrap',
+})
+const catalogBadgeWrap = css({ flexShrink: 0 })
+const catalogItemSub = css({
+  fontSize: '11px',
+  color: color.textSecondary,
+  minWidth: 0,
+  flex: 1,
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  whiteSpace: 'nowrap',
+})
+const monoSmall = css({ fontFamily: font.mono, fontSize: '11px' })
+const mutedSmall = css({ fontSize: '12px', color: color.textSecondary })
+const centerPane = css({
+  display: 'grid',
+  gap: '10px',
+  alignContent: 'start',
+  padding: '12px 16px',
+  background: color.surfaceSubtle,
+  overflowY: 'auto',
+  minWidth: 0,
+  minHeight: 0,
+})
+const centerStack = css({ display: 'grid', gap: '10px', minWidth: 0, alignContent: 'start' })
+const inspectorPane = css({
+  display: 'grid',
+  alignContent: 'start',
+  gap: '10px',
+  padding: '10px 12px',
+  background: color.surface,
+  borderLeft: `1px solid ${color.border}`,
+  overflowY: 'auto',
+  minWidth: 0,
+  minHeight: 0,
+  '@media (max-width: 1180px)': {
+    gridColumn: '1 / -1',
+    borderLeft: 'none',
+    borderTop: `1px solid ${color.border}`,
+  },
+})
+const docTitle = css({ margin: 0, fontSize: '14.5px', fontWeight: 700, color: color.text })
+const headerActions = css({ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '5px' })
+const emptyCenter = css({
+  padding: '28px',
+  borderRadius: '8px',
+  border: `1px dashed ${color.borderStrong}`,
+  textAlign: 'center',
+  color: color.textSecondary,
+  fontSize: '13px',
+})

@@ -1,0 +1,236 @@
+import { parseAisEndpoint } from '@tamesystems/rondo-host'
+
+import { diffStackSpecs, type StackDiffSummary } from './diff.ts'
+import type { CanaryRolloutPolicy } from './fleet-telemetry.ts'
+import { hasLintErrors, lintStackSpec, type LintFinding } from './lint.ts'
+import {
+  buildCncRunbookMarkdown,
+  buildOmwTransferManifest,
+  type OmwTransferManifest,
+} from './omw-manifest.ts'
+import type { StackSpec } from './spec.ts'
+import { signStackSpecEnvelope, type SignedStackEnvelope } from './spec-signing.ts'
+
+// Multi-environment JD Edwards promotion lifecycle (DV -> PY -> PD) combining
+// preflight linting, semantic diffs, OMW CNC runbooks, HMAC-SHA256 spec signing, and canary rings.
+
+export type EnvironmentStage = 'DV' | 'PY' | 'PD'
+
+export interface EnvironmentProfile {
+  readonly id: EnvironmentStage
+  readonly label: string
+  readonly jdeEnvironment: string
+  readonly aisBaseUrl: string
+  readonly requireSignature: boolean
+}
+
+export const DEFAULT_ENVIRONMENT_PROFILES: readonly EnvironmentProfile[] = [
+  {
+    id: 'DV',
+    label: 'Development',
+    jdeEnvironment: 'JDV920',
+    aisBaseUrl: '',
+    requireSignature: false,
+  },
+  {
+    id: 'PY',
+    label: 'Prototype / UAT',
+    jdeEnvironment: 'JPY920',
+    aisBaseUrl: '',
+    requireSignature: false,
+  },
+  {
+    id: 'PD',
+    label: 'Production',
+    jdeEnvironment: 'JPD920',
+    aisBaseUrl: '',
+    requireSignature: true,
+  },
+]
+
+const PROFILES_STORAGE_KEY = 'e1-stacks.env-profiles.v1'
+
+export interface KeyValueSyncStorage {
+  getItem(key: string): string | null
+  setItem(key: string, value: string): void
+}
+
+function normalizeProfileUrl(raw: string): string {
+  const trimmed = raw.trim()
+  if (trimmed === '') {
+    return ''
+  }
+  try {
+    return parseAisEndpoint(trimmed)
+  } catch {
+    return ''
+  }
+}
+
+function mergeProfileRecord(
+  base: EnvironmentProfile,
+  rec: Partial<EnvironmentProfile>,
+): EnvironmentProfile {
+  const label = typeof rec.label === 'string' && rec.label.trim() ? rec.label.trim() : base.label
+  const jdeEnvironment =
+    typeof rec.jdeEnvironment === 'string' && rec.jdeEnvironment.trim()
+      ? rec.jdeEnvironment.trim().toUpperCase()
+      : base.jdeEnvironment
+  const aisBaseUrl = typeof rec.aisBaseUrl === 'string' ? normalizeProfileUrl(rec.aisBaseUrl) : ''
+  const requireSignature =
+    typeof rec.requireSignature === 'boolean' ? rec.requireSignature : base.requireSignature
+  return { id: base.id, label, jdeEnvironment, aisBaseUrl, requireSignature }
+}
+
+function resolveProfileStore(storage?: KeyValueSyncStorage): KeyValueSyncStorage | undefined {
+  if (storage !== undefined) {
+    return storage
+  }
+  return typeof globalThis.localStorage !== 'undefined' ? globalThis.localStorage : undefined
+}
+
+/** Loads saved DV/PY/PD AIS environment profiles (falling back to clean defaults). */
+export function loadEnvironmentProfiles(
+  storage?: KeyValueSyncStorage,
+): readonly EnvironmentProfile[] {
+  const store = resolveProfileStore(storage)
+  if (store === undefined) {
+    return DEFAULT_ENVIRONMENT_PROFILES
+  }
+  try {
+    const raw = store.getItem(PROFILES_STORAGE_KEY)
+    const parsed: unknown = raw ? JSON.parse(raw) : undefined
+    if (!Array.isArray(parsed)) {
+      return DEFAULT_ENVIRONMENT_PROFILES
+    }
+    const overrides = new Map<EnvironmentStage, Partial<EnvironmentProfile>>()
+    for (const item of parsed) {
+      if (item !== null && typeof item === 'object') {
+        const rec = item as Partial<EnvironmentProfile>
+        if (rec.id === 'DV' || rec.id === 'PY' || rec.id === 'PD') {
+          overrides.set(rec.id, rec)
+        }
+      }
+    }
+    return DEFAULT_ENVIRONMENT_PROFILES.map((base) => {
+      const hit = overrides.get(base.id)
+      return hit !== undefined ? mergeProfileRecord(base, hit) : base
+    })
+  } catch {
+    return DEFAULT_ENVIRONMENT_PROFILES
+  }
+}
+
+/** Saves DV/PY/PD environment profiles after enforcing HTTPS on any non-empty AIS URL. */
+export function saveEnvironmentProfiles(
+  profiles: readonly EnvironmentProfile[],
+  storage?: KeyValueSyncStorage,
+): void {
+  const store = resolveProfileStore(storage)
+  if (store === undefined) {
+    return
+  }
+  const sanitized = profiles.map((p) => ({
+    ...p,
+    aisBaseUrl: p.aisBaseUrl.trim() === '' ? '' : parseAisEndpoint(p.aisBaseUrl),
+  }))
+  store.setItem(PROFILES_STORAGE_KEY, JSON.stringify(sanitized))
+}
+
+export interface BuildPromotionPlanOptions {
+  readonly spec: StackSpec
+  readonly previousSpec?: StackSpec | undefined
+  readonly targetProfile: EnvironmentProfile
+  readonly version: string
+  readonly releaseNotes: string
+  readonly signedBy?: string | undefined
+  readonly signingSecret?: string | undefined
+  readonly keyId?: string | undefined
+  readonly rolloutPolicy?: CanaryRolloutPolicy | undefined
+  readonly now?: Date | undefined
+}
+
+export interface PromotionPlan {
+  readonly ready: boolean
+  readonly blockers: readonly string[]
+  readonly targetProfile: EnvironmentProfile
+  readonly version: string
+  readonly releaseNotes: string
+  readonly findings: readonly LintFinding[]
+  readonly diff: StackDiffSummary
+  readonly manifest: OmwTransferManifest
+  readonly runbookMarkdown: string
+  readonly signedEnvelope?: SignedStackEnvelope | undefined
+  readonly rolloutPolicy: CanaryRolloutPolicy
+}
+
+async function resolvePromotionSignature(
+  options: BuildPromotionPlanOptions,
+  now: Date,
+  blockers: string[],
+): Promise<SignedStackEnvelope | undefined> {
+  const secret = options.signingSecret?.trim() ?? ''
+  if (secret !== '') {
+    return signStackSpecEnvelope(options.spec, {
+      secret,
+      keyId: options.keyId?.trim() || `${options.targetProfile.id.toLowerCase()}-key`,
+      version: options.version.trim() || '1.0.0',
+      releaseNotes: options.releaseNotes.trim() || undefined,
+      environment: options.targetProfile.jdeEnvironment,
+      signedAt: now.toISOString(),
+    })
+  }
+  if (options.targetProfile.requireSignature) {
+    blockers.push(
+      `${options.targetProfile.label} (${options.targetProfile.jdeEnvironment}) requires a cryptographic signing secret before publishing.`,
+    )
+  }
+  return undefined
+}
+
+function defaultRolloutPolicy(profile: EnvironmentProfile): CanaryRolloutPolicy {
+  return {
+    ring: profile.id === 'PD' ? 'canary' : 'all',
+    percentage: profile.id === 'PD' ? 10 : 100,
+    allowedEnvironments: [profile.jdeEnvironment],
+  }
+}
+
+/**
+ * Builds a complete, auditable promotion plan for advancing a Stack to DV, PY, or PD.
+ * Enforces zero preflight lint errors and requires cryptographic HMAC-SHA256 signing when
+ * `targetProfile.requireSignature` is true (default for Production `PD`).
+ */
+export async function buildPromotionPlan(
+  options: BuildPromotionPlanOptions,
+): Promise<PromotionPlan> {
+  const now = options.now ?? new Date()
+  const findings = lintStackSpec(options.spec)
+  const diff = diffStackSpecs(options.previousSpec, options.spec)
+  const manifest = buildOmwTransferManifest(options.spec, options.version, now)
+  const runbookMarkdown = buildCncRunbookMarkdown(options.spec, options.version, now)
+  const blockers: string[] = []
+
+  if (hasLintErrors(findings)) {
+    blockers.push('Resolve all preflight safety errors before promoting this Stack.')
+  }
+  if (options.version.trim() === '') {
+    blockers.push('Enter a release version (for example 1.2.0) before promoting.')
+  }
+  const signedEnvelope = await resolvePromotionSignature(options, now, blockers)
+  const rolloutPolicy = options.rolloutPolicy ?? defaultRolloutPolicy(options.targetProfile)
+
+  return {
+    ready: blockers.length === 0,
+    blockers,
+    targetProfile: options.targetProfile,
+    version: options.version.trim(),
+    releaseNotes: options.releaseNotes.trim(),
+    findings,
+    diff,
+    manifest,
+    runbookMarkdown,
+    ...(signedEnvelope !== undefined ? { signedEnvelope } : {}),
+    rolloutPolicy,
+  }
+}

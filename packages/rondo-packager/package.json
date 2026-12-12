@@ -1,0 +1,29 @@
+{
+  "name": "@tamesystems/rondo-packager",
+  "version": "0.0.0",
+  "private": true,
+  "homepage": "https://github.com/tamesystems/rondo#readme",
+  "bugs": {
+    "url": "https://github.com/tamesystems/rondo/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/tamesystems/rondo.git",
+    "directory": "packages/rondo-packager"
+  },
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./android": "./src/android-project.ts",
+    "./browser": "./src/browser-zip.ts",
+    "./ignition": "./src/ignition-project.ts",
+    "./vite": "./src/vite.ts"
+  },
+  "dependencies": {
+    "@tamesystems/rondo-host": "workspace:*"
+  },
+  "devDependencies": {
+    "vite-plus": "catalog:",
+    "xlsx": "catalog:"
+  }
+}

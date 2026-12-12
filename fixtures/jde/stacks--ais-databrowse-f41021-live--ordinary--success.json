@@ -1,0 +1,61 @@
+{
+  "page": "stacks",
+  "orchestration": "AIS_DATABROWSE_F41021_LIVE",
+  "kind": "ordinary",
+  "expected": "success",
+  "status": 200,
+  "capturedAt": "2026-12-11T21:24:49.760Z",
+  "environment": "JPS920",
+  "response": {
+    "fs_DATABROWSE_F41021": {
+      "title": "Data Browser - F41021 [Item Location File]",
+      "data": {
+        "gridData": {
+          "id": 56,
+          "fullGridId": "56",
+          "columns": {
+            "F41021_ITM": "Short Item No",
+            "F41021_MCU": "Business Unit",
+            "F41021_LOCN": "Location",
+            "F41021_LOTN": "Lot Serial Number",
+            "F41021_PQOH": "Quantity On Hand"
+          },
+          "rowset": [
+            {
+              "F41021_ITM": 60003,
+              "F41021_MCU": "          10",
+              "F41021_LOCN": " ",
+              "F41021_LOTN": " ",
+              "F41021_PQOH": 1000
+            },
+            {
+              "F41021_ITM": 60003,
+              "F41021_MCU": "          30",
+              "F41021_LOCN": " ",
+              "F41021_LOTN": " ",
+              "F41021_PQOH": 350
+            }
+          ],
+          "summary": {
+            "records": 2,
+            "moreRecords": true
+          }
+        }
+      },
+      "errors": [],
+      "warnings": []
+    },
+    "stackId": 3,
+    "stateId": 1,
+    "rid": "6996c2e59ebaa36f",
+    "currentApp": "DATABROWSE_F41021",
+    "timeStamp": "2026-12-11:21.24.49",
+    "sysErrors": [],
+    "links": [
+      {
+        "rel": "next",
+        "href": "https://ais.example.com/jderest/v2/dataservice/next?stackId=3&stateId=1&rid=6996c2e59ebaa36f&fullGridId=56&formOID=F41021&[REDACTED]"
+      }
+    ]
+  }
+}

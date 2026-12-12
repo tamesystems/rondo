@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 296 100" fill="none" role="img" aria-label="Rondo">
+  <title>Rondo</title>
+  <path d="M 45 80 A 35 35 0 1 1 80 45 L 61 45 A 16 16 0 1 0 45 61 Z" fill="#FFFFFF" />
+  <path d="M 90 55 A 35 35 0 0 1 55 90 L 55 71 A 16 16 0 0 0 71 55 Z" fill="#38A3C7" />
+  <text x="114" y="69" fill="#FFFFFF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="58" font-weight="700" letter-spacing="-1.6">Rondo</text>
+</svg>

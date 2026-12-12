@@ -1,0 +1,514 @@
+import {
+  DEFAULT_TIMEOUT_MS,
+  parseAisEndpoint,
+  sendAisJsonRequest,
+  type ParseAisEndpointOptions,
+} from '@tamesystems/rondo-host'
+
+import type { OrchestrationDocument } from './graph-ir.ts'
+import { validateAndSimulateContract, type DryRunTraceStep } from './impact.ts'
+import { STUDIO_AUTH_DEVICE, type StudioReadSession } from './studio-client.ts'
+import { isWriteAllowedEnvironment, type StudioWritePolicy } from './studio-write-client.ts'
+
+// Interactive Step Debugger (local simulation + Oracle 9.2.26.2 `/jderest/studio/client/orchestrator`
+// live step protocol) and Operational Scheduler Health monitor (`/jderest/v2/scheduler/*`).
+
+export interface DebugSessionSnapshot {
+  readonly mode: 'local' | 'live'
+  readonly status: 'idle' | 'paused' | 'completed' | 'stopped' | 'error'
+  readonly currentStepIndex: number
+  readonly currentStepId?: string | undefined
+  readonly currentStepName?: string | undefined
+  readonly breakpoints: readonly string[]
+  readonly watchVariables: Readonly<Record<string, unknown>>
+  readonly executedSteps: readonly DryRunTraceStep[]
+  readonly errorMessage?: string | undefined
+}
+
+export interface OrchestrationDebugController {
+  getSnapshot(): DebugSessionSnapshot
+  toggleBreakpoint(stepId: string): DebugSessionSnapshot
+  start(
+    payload: Readonly<Record<string, unknown>>,
+    ruleOverrides?: Readonly<Record<string, boolean>>,
+  ): Promise<DebugSessionSnapshot>
+  stepNext(): Promise<DebugSessionSnapshot>
+  continueToBreakpoint(): Promise<DebugSessionSnapshot>
+  stop(): Promise<DebugSessionSnapshot>
+}
+
+/** Deterministic local step-through debugger that never mutates JDE. */
+export function createLocalDebugController(
+  doc: OrchestrationDocument,
+): OrchestrationDebugController {
+  const breakpoints = new Set<string>()
+  let plannedTrace: readonly DryRunTraceStep[] = []
+  let snap: DebugSessionSnapshot = {
+    mode: 'local',
+    status: 'idle',
+    currentStepIndex: -1,
+    breakpoints: [],
+    watchVariables: {},
+    executedSteps: [],
+  }
+
+  function advanceTo(index: number): DebugSessionSnapshot {
+    if (index >= plannedTrace.length) {
+      snap = {
+        ...snap,
+        status: 'completed',
+        currentStepIndex: plannedTrace.length,
+        currentStepId: undefined,
+        currentStepName: undefined,
+        executedSteps: plannedTrace,
+      }
+      return snap
+    }
+    const step = plannedTrace[index]
+    if (!step) {
+      return snap
+    }
+    snap = {
+      ...snap,
+      status: 'paused',
+      currentStepIndex: index,
+      currentStepId: step.stepId,
+      currentStepName: step.stepName,
+      watchVariables: { ...snap.watchVariables, ...step.resolvedInputs },
+      executedSteps: plannedTrace.slice(0, index + 1),
+    }
+    return snap
+  }
+
+  return {
+    getSnapshot: () => snap,
+
+    toggleBreakpoint(stepId) {
+      if (breakpoints.has(stepId)) {
+        breakpoints.delete(stepId)
+      } else {
+        breakpoints.add(stepId)
+      }
+      snap = { ...snap, breakpoints: [...breakpoints] }
+      return snap
+    },
+
+    async start(payload, ruleOverrides = {}) {
+      const sim = validateAndSimulateContract(doc, payload, ruleOverrides)
+      plannedTrace = sim.trace
+      snap = {
+        mode: 'local',
+        status: 'idle',
+        currentStepIndex: -1,
+        breakpoints: [...breakpoints],
+        watchVariables: { ...sim.normalizedPayload },
+        executedSteps: [],
+      }
+      if (plannedTrace.length === 0) {
+        return advanceTo(0)
+      }
+      return advanceTo(0)
+    },
+
+    async stepNext() {
+      if (snap.status !== 'paused') {
+        return snap
+      }
+      return advanceTo(snap.currentStepIndex + 1)
+    },
+
+    async continueToBreakpoint() {
+      if (snap.status !== 'paused') {
+        return snap
+      }
+      for (let i = snap.currentStepIndex + 1; i < plannedTrace.length; i += 1) {
+        const candidate = plannedTrace[i]
+        if (candidate && breakpoints.has(candidate.stepId)) {
+          return advanceTo(i)
+        }
+      }
+      return advanceTo(plannedTrace.length)
+    },
+
+    async stop() {
+      snap = {
+        ...snap,
+        status: 'stopped',
+        currentStepId: undefined,
+        currentStepName: undefined,
+      }
+      return snap
+    },
+  }
+}
+
+export interface LiveDebugProtocolOptions extends ParseAisEndpointOptions {
+  readonly session: StudioReadSession
+  readonly policy?: StudioWritePolicy | undefined
+  readonly timeoutMs?: number | undefined
+  readonly fetch?: typeof globalThis.fetch | undefined
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+/**
+ * Live Oracle 9.2.26.2 Studio debugger client (`/jderest/studio/client/orchestrator/{nameOrOmwId}`)
+ * gated strictly behind DV/Sandbox environment policy because live debugging executes real JDE steps.
+ */
+export function createLiveStudioDebugController(
+  doc: OrchestrationDocument,
+  options: LiveDebugProtocolOptions,
+): OrchestrationDebugController {
+  const origin = parseAisEndpoint(options.session.endpoint, options).replace(/\/jderest$/i, '')
+  const fetchFn = options.fetch ?? globalThis.fetch
+  const breakpoints = new Set<string>()
+  let lastPayload: Readonly<Record<string, unknown>> = {}
+  let snap: DebugSessionSnapshot = {
+    mode: 'live',
+    status: 'idle',
+    currentStepIndex: -1,
+    breakpoints: [],
+    watchVariables: {},
+    executedSteps: [],
+  }
+
+  async function callDebugEndpoint(
+    controls: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    if (!isWriteAllowedEnvironment(options.session.environment, options.policy)) {
+      throw new Error(
+        `Live debugging is blocked in "${options.session.environment}" because execution can mutate JDE records. Switch to a DV/Sandbox environment.`,
+      )
+    }
+    const url = `${origin}/jderest/studio/client/orchestrator/${encodeURIComponent(doc.omwObjectName)}`
+    const parsed = await sendAisJsonRequest({
+      url,
+      method: 'POST',
+      headers: {
+        'jde-AIS-Auth': options.session.token,
+        'jde-AIS-Auth-Device': options.session.deviceName?.trim() || STUDIO_AUTH_DEVICE,
+        'jde-User-Name': options.session.username,
+      },
+      body: { ...lastPayload, ...controls },
+      timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+      fetch: fetchFn,
+      label: `Studio debug (${doc.omwObjectName})`,
+    })
+    return isPlainRecord(parsed) ? parsed : {}
+  }
+
+  function applyServerReply(
+    reply: Record<string, unknown>,
+    nextIndex: number,
+  ): DebugSessionSnapshot {
+    const nextStep =
+      typeof reply['jde__debugNextStep'] === 'string' ? reply['jde__debugNextStep'] : undefined
+    const vars: Record<string, unknown> = { ...snap.watchVariables }
+    for (const [k, v] of Object.entries(reply)) {
+      if (!k.startsWith('jde__debug')) {
+        vars[k] = v
+      }
+    }
+    if (!nextStep) {
+      snap = {
+        ...snap,
+        status: 'completed',
+        currentStepIndex: nextIndex,
+        currentStepId: undefined,
+        currentStepName: undefined,
+        watchVariables: vars,
+      }
+      return snap
+    }
+    snap = {
+      ...snap,
+      status: 'paused',
+      currentStepIndex: nextIndex,
+      currentStepId: nextStep,
+      currentStepName: nextStep,
+      watchVariables: vars,
+    }
+    return snap
+  }
+
+  return {
+    getSnapshot: () => snap,
+
+    toggleBreakpoint(stepId) {
+      if (breakpoints.has(stepId)) {
+        breakpoints.delete(stepId)
+      } else {
+        breakpoints.add(stepId)
+      }
+      snap = { ...snap, breakpoints: [...breakpoints] }
+      return snap
+    },
+
+    async start(payload) {
+      lastPayload = payload
+      const reply = await callDebugEndpoint({
+        jde__debugInit: true,
+        jde__debugBreakpoints: [...breakpoints],
+        jde__debugInputsShown: true,
+      })
+      return applyServerReply(reply, 0)
+    },
+
+    async stepNext() {
+      const reply = await callDebugEndpoint({
+        jde__debugStepInto: true,
+        jde__debugBreakpoints: [...breakpoints],
+      })
+      return applyServerReply(reply, snap.currentStepIndex + 1)
+    },
+
+    async continueToBreakpoint() {
+      const reply = await callDebugEndpoint({
+        jde__debugStepInto: false,
+        jde__debugBreakpoints: [...breakpoints],
+      })
+      return applyServerReply(reply, snap.currentStepIndex + 1)
+    },
+
+    async stop() {
+      await callDebugEndpoint({ jde__debugStop: true }).catch(() => undefined)
+      snap = { ...snap, status: 'stopped', currentStepId: undefined, currentStepName: undefined }
+      return snap
+    },
+  }
+}
+
+export type SchedulerJobStatus = 'running' | 'scheduled' | 'paused' | 'error'
+
+export interface SchedulerJobHealth {
+  readonly jobName: string
+  readonly orchestrationName: string
+  readonly status: SchedulerJobStatus
+  readonly intervalLabel: string
+  readonly lastRun?: string | undefined
+  readonly nextRun?: string | undefined
+  readonly lastException?: string | undefined
+  readonly p95Ms?: number | undefined
+  readonly slaTargetMs?: number | undefined
+  readonly autoStart: boolean
+}
+
+export interface FailedRunRecord {
+  readonly runId: string
+  readonly orchestrationName: string
+  readonly omwObjectName?: string | undefined
+  readonly failedAt: string
+  readonly failedStepId?: string | undefined
+  readonly failedStepName: string
+  readonly errorMessage: string
+  readonly durationMs: number
+  readonly payload: Readonly<Record<string, unknown>>
+}
+
+function normalizeJobStatus(raw: string, hasException: boolean): SchedulerJobStatus {
+  const lower = raw.toLowerCase()
+  if (lower.includes('run') || lower.includes('exec')) {
+    return 'running'
+  }
+  if (lower.includes('err') || lower.includes('fail') || hasException) {
+    return 'error'
+  }
+  if (lower.includes('pause') || lower.includes('stop')) {
+    return 'paused'
+  }
+  return 'scheduled'
+}
+
+function firstStr(item: Record<string, unknown>, keys: readonly string[]): string {
+  for (const key of keys) {
+    const val = item[key]
+    if (typeof val === 'string' && val.trim() !== '') {
+      return val.trim()
+    }
+  }
+  return ''
+}
+
+function parseSingleSchedulerJob(item: Record<string, unknown>): SchedulerJobHealth | undefined {
+  const jobName = firstStr(item, ['jobName', 'name'])
+  if (jobName === '') {
+    return undefined
+  }
+  const excRaw = firstStr(item, ['lastException'])
+  const lastException = excRaw === '' ? undefined : excRaw
+  const statusRaw = firstStr(item, ['status']) || 'scheduled'
+  return {
+    jobName,
+    orchestrationName: firstStr(item, ['endpoint', 'orchestrationName']) || jobName,
+    status: normalizeJobStatus(statusRaw, lastException !== undefined),
+    intervalLabel: firstStr(item, ['interval']) || 'Scheduled',
+    lastRun: firstStr(item, ['lastRun']) || undefined,
+    nextRun: firstStr(item, ['nextRun']) || undefined,
+    lastException,
+    autoStart: item['autoStart'] === true,
+  }
+}
+
+export function parseSchedulerJobsResponse(payload: unknown): readonly SchedulerJobHealth[] {
+  const rec = isPlainRecord(payload) ? payload : {}
+  let rawList: readonly unknown[] = []
+  if (Array.isArray(payload)) {
+    rawList = payload
+  } else if (Array.isArray(rec['scheduledJobs'])) {
+    rawList = rec['scheduledJobs']
+  } else if (Array.isArray(rec['jobs'])) {
+    rawList = rec['jobs']
+  }
+  const out: SchedulerJobHealth[] = []
+  for (const item of rawList) {
+    if (!isPlainRecord(item)) {
+      continue
+    }
+    const parsed = parseSingleSchedulerJob(item)
+    if (parsed !== undefined) {
+      out.push(parsed)
+    }
+  }
+  return out
+}
+
+/** Realistic vendor-neutral offline scheduler health snapshot for the Operations tab. */
+export function createOfflineSchedulerJobs(): readonly SchedulerJobHealth[] {
+  return [
+    {
+      jobName: 'SCH_NightlyInventorySync',
+      orchestrationName: 'ORCH_InventoryTransfer',
+      status: 'scheduled',
+      intervalLabel: 'Every 30 min',
+      lastRun: '2026-12-11 17:30:00',
+      nextRun: '2026-12-11 18:00:00',
+      p95Ms: 520,
+      slaTargetMs: 1000,
+      autoStart: true,
+    },
+    {
+      jobName: 'SCH_WorkOrderBackflush',
+      orchestrationName: 'ORCH_WorkOrderCompletion',
+      status: 'running',
+      intervalLabel: 'Every 5 min',
+      lastRun: '2026-12-11 17:55:00',
+      nextRun: '2026-12-11 18:00:00',
+      p95Ms: 310,
+      slaTargetMs: 800,
+      autoStart: true,
+    },
+    {
+      jobName: 'SCH_CreditExposureRefresh',
+      orchestrationName: 'ORCH_CustomerLookup',
+      status: 'error',
+      intervalLabel: 'Hourly',
+      lastRun: '2026-12-11 17:00:00',
+      nextRun: '2026-12-11 18:00:00',
+      lastException: 'AIS HTTP 500: Record locked in F03012 for AN8 4242',
+      p95Ms: 1840,
+      slaTargetMs: 1000,
+      autoStart: false,
+    },
+  ]
+}
+
+/** Realistic offline failed orchestration runs ready for 1-click "Debug Failed Payload". */
+export function createOfflineFailedRuns(): readonly FailedRunRecord[] {
+  return [
+    {
+      runId: 'RUN-20261211-0419',
+      orchestrationName: 'ORCH_InventoryTransfer',
+      omwObjectName: 'ORCH_260101001',
+      failedAt: '2026-12-11 17:42:18',
+      failedStepId: 'step_p4113_transfer',
+      failedStepName: 'Post Inventory Transfer (P4113)',
+      errorMessage: 'JDE Form Error 078F: Quantity exceeds lot availability in location A1-01.',
+      durationMs: 642,
+      payload: {
+        BranchPlant: 'M30',
+        ItemNumber: '220',
+        FromLocation: 'A1-01',
+        ToLocation: 'STAGE-01',
+        Quantity: 9999,
+        LotNumber: 'LOT-2026-04',
+      },
+    },
+    {
+      runId: 'RUN-20261211-0388',
+      orchestrationName: 'ORCH_CustomerLookup',
+      omwObjectName: 'ORCH_260101002',
+      failedAt: '2026-12-11 17:00:04',
+      failedStepId: 'step_lookup',
+      failedStepName: 'Query F0101 Address Book',
+      errorMessage: 'AIS HTTP 500: Record locked in F03012 for AN8 4242.',
+      durationMs: 1840,
+      payload: {
+        CustomerNumber: '4242',
+      },
+    },
+  ]
+}
+
+/** Pure immutable toggle between `paused` and `scheduled` states for a Scheduler job. */
+export function toggleSchedulerJobStatus(
+  jobs: readonly SchedulerJobHealth[],
+  jobName: string,
+): readonly SchedulerJobHealth[] {
+  return jobs.map((job) => {
+    if (job.jobName !== jobName) {
+      return job
+    }
+    return {
+      ...job,
+      status: job.status === 'paused' ? 'scheduled' : 'paused',
+    }
+  })
+}
+
+/** Sends a live pause (`stopJob`) or resume (`startJob`) command to AIS Scheduler v2. */
+export async function postSchedulerJobAction(
+  options: LiveDebugProtocolOptions,
+  jobName: string,
+  action: 'pause' | 'resume',
+): Promise<void> {
+  const origin = parseAisEndpoint(options.session.endpoint, options).replace(/\/jderest$/i, '')
+  const fetchFn = options.fetch ?? globalThis.fetch
+  const endpoint = action === 'pause' ? 'stopJob' : 'startJob'
+  const res = await fetchFn(`${origin}/jderest/v2/scheduler/${endpoint}`, {
+    method: 'POST',
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      token: options.session.token,
+      deviceName: options.session.deviceName?.trim() || STUDIO_AUTH_DEVICE,
+      jobName,
+    }),
+  })
+  if (!res.ok) {
+    throw new Error(`Scheduler ${endpoint} failed with HTTP ${res.status}.`)
+  }
+}
+
+/** Reads public AIS Scheduler job health (`/jderest/v2/scheduler/listJobs`). */
+export async function fetchSchedulerJobHealth(
+  options: LiveDebugProtocolOptions,
+): Promise<readonly SchedulerJobHealth[]> {
+  const origin = parseAisEndpoint(options.session.endpoint, options).replace(/\/jderest$/i, '')
+  const fetchFn = options.fetch ?? globalThis.fetch
+  const res = await fetchFn(`${origin}/jderest/v2/scheduler/listJobs`, {
+    method: 'POST',
+    headers: {
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      token: options.session.token,
+      deviceName: options.session.deviceName?.trim() || STUDIO_AUTH_DEVICE,
+    }),
+  })
+  if (!res.ok) {
+    throw new Error(`Scheduler listJobs failed with HTTP ${res.status}.`)
+  }
+  return parseSchedulerJobsResponse(await res.json())
+}

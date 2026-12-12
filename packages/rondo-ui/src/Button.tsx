@@ -1,0 +1,89 @@
+import { on, ref, type Handle, type RemixNode } from 'remix/component'
+
+import { Icon } from './icons.tsx'
+import { button, invertedLink, link } from './styles.ts'
+
+export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger'
+export type ButtonSize = 'sm' | 'md'
+
+export interface ButtonProps {
+  variant?: ButtonVariant | undefined
+  size?: ButtonSize | undefined
+  type?: 'button' | 'submit' | 'reset' | undefined
+  disabled?: boolean | undefined
+  loading?: boolean | undefined
+  onPress?: (() => void) | undefined
+  ariaDescribedBy?: string | undefined
+  ariaLabel?: string | undefined
+  buttonRef?: ((node: HTMLButtonElement) => void) | undefined
+  children: RemixNode
+}
+
+/** Standard Oracle JET Redwood button with semantic variants and desktop ERP density. */
+export function Button(handle: Handle<ButtonProps>) {
+  return () => {
+    const {
+      variant = 'primary',
+      size = 'md',
+      type = 'button',
+      disabled = false,
+      loading = false,
+      onPress,
+      ariaDescribedBy,
+      ariaLabel,
+      buttonRef,
+      children,
+    } = handle.props
+
+    return (
+      <button
+        type={type}
+        disabled={disabled || loading}
+        aria-busy={loading || undefined}
+        aria-describedby={ariaDescribedBy}
+        aria-label={ariaLabel}
+        mix={[
+          button[variant],
+          size === 'sm' ? button.small : undefined,
+          ref((node: HTMLButtonElement) => buttonRef?.(node)),
+          on('click', () => onPress?.()),
+        ]}
+      >
+        {loading ? <Icon name="loader" size={14} /> : null}
+        {children}
+      </button>
+    )
+  }
+}
+
+export interface ActionLinkProps {
+  href: string
+  label: string
+  external?: boolean | undefined
+  variant?: 'link' | 'ghost' | undefined
+  inverted?: boolean | undefined
+}
+
+/** Standard Redwood Teal link (or Warm Gold on dark Redwood headers); external links announce new tab. */
+export function ActionLink(handle: Handle<ActionLinkProps>) {
+  return () => {
+    const { href, label, external = false, variant = 'link', inverted = false } = handle.props
+    let linkStyle = link
+    if (inverted) {
+      linkStyle = invertedLink
+    } else if (variant === 'ghost') {
+      linkStyle = button.ghost
+    }
+    return (
+      <a
+        href={href}
+        target={external ? '_blank' : undefined}
+        rel={external ? 'noreferrer' : undefined}
+        mix={linkStyle}
+      >
+        {label}
+        {external ? <Icon name="external" size={14} label="(opens in a new tab)" /> : null}
+      </a>
+    )
+  }
+}

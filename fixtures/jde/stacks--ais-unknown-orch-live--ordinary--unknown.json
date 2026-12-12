@@ -1,0 +1,16 @@
+{
+  "page": "stacks",
+  "orchestration": "AIS_UNKNOWN_ORCH_LIVE",
+  "kind": "ordinary",
+  "expected": "unknown",
+  "status": 500,
+  "capturedAt": "2026-12-11T21:24:50.434Z",
+  "environment": "JPS920",
+  "response": {
+    "message": "Endpoint not defined: E1_NONEXISTENT_CAPTURE_ORCH. Add the orchestration, or make sure it is shared to this user.",
+    "exception": "Exception",
+    "timeStamp": "2026-12-11T21:24:50.441+0000",
+    "status": "ERROR",
+    "exceptionId": "b7139183-7806-4efb-bcf9-f20d271407e0"
+  }
+}

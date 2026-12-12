@@ -1,0 +1,382 @@
+import { AisSessionExpiredError } from './ais-auth.ts'
+import { sendAisJsonRequest } from './ais-json-transport.ts'
+import {
+  DEFAULT_TIMEOUT_MS,
+  OutcomeUnknownError,
+  RESPONSE_CHARS_MAX,
+  type AISServiceOptions,
+  type EnterpriseOne,
+  type EnterpriseUser,
+  type OrchestrationClient,
+  type OrchestrationFileOptions,
+  type OrchestrationPayload,
+} from './orchestration.ts'
+
+// Browser-side transport for Ignition 8.3 Gateway RouteGroup proxy (`/data/e1-stacks/*`).
+// All browser-to-AIS calls pass through the Ignition Gateway so credentials stay server-side,
+// browser CORS is eliminated, and Gateway SQLite checkpoints survive HMI disconnects.
+
+export interface IgnitionGatewayClientOptions {
+  /** Ignition Gateway RouteGroup base path (default `/data/e1-stacks`). */
+  readonly basePath?: string | undefined
+  /** Named JDE AIS connection profile configured in Ignition 8.3 Gateway config. */
+  readonly connectionProfile?: string | undefined
+  /** Station / panel identifier used for per-station mutex & SQLite checkpoint scoping. */
+  readonly stationKey?: string | undefined
+  /** Initial Perspective / JDE user identity. */
+  readonly user: EnterpriseUser
+  /** CSRF token string or getter (defaults to reading Ignition's `XSRF-TOKEN` / `CSRF-TOKEN` cookie). */
+  readonly csrfToken?: string | (() => string | undefined) | undefined
+  /** End-to-end I/O timeout in milliseconds (default 30_000). */
+  readonly timeoutMs?: number | undefined
+  /** Maximum response text length to read before failing safely (default `RESPONSE_CHARS_MAX`). */
+  readonly maxResponseChars?: number | undefined
+  /** Custom `fetch` implementation for tests or non-browser harnesses. */
+  readonly fetch?: typeof fetch | undefined
+  /** Called immediately when the Gateway returns HTTP 444 / 401 (`SESSION_EXPIRED`). */
+  readonly onSessionExpired?: (() => void) | undefined
+}
+
+export interface IgnitionGatewayHealth {
+  readonly ok: boolean
+  readonly gatewayVersion?: string | undefined
+  readonly connectionProfile: string
+  readonly aisReachable: boolean
+  readonly sqliteReady: boolean
+  readonly authMode?: 'oidc' | 'token' | 'serviceAccount' | undefined
+  readonly message?: string | undefined
+}
+
+export interface IgnitionReauthCredentials {
+  readonly username: string
+  readonly password: string
+  readonly environment?: string | undefined
+  readonly role?: string | undefined
+}
+
+export interface IgnitionGatewayEnterpriseOne extends EnterpriseOne {
+  readonly connectionProfile: string
+  readonly stationKey: string
+  /** Re-authenticates a kiosk / per-session AIS token on the Gateway without unmounting StackSession. */
+  authenticateSession(credentials: IgnitionReauthCredentials): Promise<EnterpriseUser>
+  /** Reads Gateway AIS + Secrets + SQLite diagnostics from `GET /data/e1-stacks/health`. */
+  checkHealth(): Promise<IgnitionGatewayHealth>
+  /** Updates the active user metadata (e.g. when Perspective `session.props.auth` refreshes). */
+  setUser(user: EnterpriseUser): void
+}
+
+function readBrowserCsrfCookie(): string | undefined {
+  if (typeof document === 'undefined' || typeof document.cookie !== 'string') {
+    return undefined
+  }
+  const parts = document.cookie.split(';')
+  for (const part of parts) {
+    const eq = part.indexOf('=')
+    if (eq <= 0) {
+      continue
+    }
+    const name = part.slice(0, eq).trim()
+    if (name === 'XSRF-TOKEN' || name === 'CSRF-TOKEN' || name === 'ignition-csrf-token') {
+      return decodeURIComponent(part.slice(eq + 1).trim())
+    }
+  }
+  return undefined
+}
+
+function resolveCsrfToken(
+  csrfOption: string | (() => string | undefined) | undefined,
+): string | undefined {
+  if (typeof csrfOption === 'function') {
+    return csrfOption()
+  }
+  if (typeof csrfOption === 'string' && csrfOption.trim() !== '') {
+    return csrfOption.trim()
+  }
+  return readBrowserCsrfCookie()
+}
+
+function normalizeBasePath(raw: string | undefined): string {
+  const clean = (raw ?? '/data/e1-stacks').trim()
+  if (clean === '' || clean === '/') {
+    return '/data/e1-stacks'
+  }
+  return clean.endsWith('/') ? clean.slice(0, -1) : clean
+}
+
+async function readBoundedText(response: Response, maxChars: number): Promise<string> {
+  const text = await response.text()
+  if (text.length > maxChars) {
+    throw new OutcomeUnknownError(
+      `Ignition Gateway response exceeded ${maxChars} characters; check JD Edwards before retrying.`,
+    )
+  }
+  return text
+}
+
+function parseGatewayJson(text: string, label: string): unknown {
+  if (text.trim() === '') {
+    return {}
+  }
+  try {
+    return JSON.parse(text) as unknown
+  } catch (caught: unknown) {
+    throw new OutcomeUnknownError(
+      `Ignition Gateway returned invalid JSON for ${label}; check JD Edwards before retrying.`,
+      { cause: caught },
+    )
+  }
+}
+
+interface GatewayPostConfig {
+  readonly basePath: string
+  readonly connectionProfile: string
+  readonly stationKey: string
+  readonly csrfToken: string | (() => string | undefined) | undefined
+  readonly timeoutMs: number
+  readonly maxResponseChars: number
+  readonly fetchFn: typeof fetch
+  readonly onSessionExpired: (() => void) | undefined
+}
+
+async function fetchWithTimeout(
+  fetchFn: typeof fetch,
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+  label: string,
+): Promise<Response> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    return await fetchFn(url, { ...init, signal: controller.signal })
+  } catch (caught: unknown) {
+    throw new OutcomeUnknownError(
+      `Could not confirm ${label} from Ignition Gateway (${caught instanceof Error ? caught.message : String(caught)}). Check JD Edwards before retrying.`,
+      { cause: caught },
+    )
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+function buildGatewayHeaders(cfg: GatewayPostConfig, isJson: boolean): Record<string, string> {
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    'X-E1-Connection-Profile': cfg.connectionProfile,
+    'X-E1-Station-Key': cfg.stationKey,
+  }
+  if (isJson) {
+    headers['Content-Type'] = 'application/json'
+  }
+  const csrf = resolveCsrfToken(cfg.csrfToken)
+  if (csrf !== undefined && csrf !== '') {
+    headers['X-CSRF-Token'] = csrf
+  }
+  return headers
+}
+
+function postGatewayJson(
+  cfg: GatewayPostConfig,
+  subpath: string,
+  body: unknown,
+  label: string,
+): Promise<unknown> {
+  return sendAisJsonRequest({
+    url: `${cfg.basePath}${subpath}`,
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: buildGatewayHeaders(cfg, true),
+    body,
+    label,
+    timeoutMs: cfg.timeoutMs,
+    maxResponseChars: cfg.maxResponseChars,
+    fetch: cfg.fetchFn,
+    onSessionExpired: cfg.onSessionExpired,
+  })
+}
+
+async function postGatewayFiles(
+  cfg: GatewayPostConfig,
+  name: string,
+  payload: OrchestrationPayload,
+  files: readonly File[] | null,
+  fileOptions?: OrchestrationFileOptions,
+): Promise<unknown> {
+  const form = new FormData()
+  form.append(
+    'request',
+    JSON.stringify({
+      connectionProfile: cfg.connectionProfile,
+      stationKey: cfg.stationKey,
+      name,
+      payload,
+      isDownload: fileOptions?.isDownload,
+    }),
+  )
+  for (const file of files ?? []) {
+    form.append('file', file, file.name)
+  }
+  const response = await fetchWithTimeout(
+    cfg.fetchFn,
+    `${cfg.basePath}/ais/invoke-files`,
+    {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: buildGatewayHeaders(cfg, false),
+      body: form,
+    },
+    cfg.timeoutMs,
+    name,
+  )
+  if (response.status === 444 || response.status === 401) {
+    cfg.onSessionExpired?.()
+    throw new AisSessionExpiredError(
+      'Your JD Edwards session on the Ignition Gateway expired. Sign in again to continue.',
+      response.status,
+    )
+  }
+  if (response.status >= 500) {
+    throw new OutcomeUnknownError(
+      `Ignition Gateway returned HTTP ${response.status} for ${name}. Check JD Edwards before retrying.`,
+    )
+  }
+  const text = await readBoundedText(response, cfg.maxResponseChars)
+  return parseGatewayJson(text, name)
+}
+
+async function fetchGatewayHealth(cfg: GatewayPostConfig): Promise<IgnitionGatewayHealth> {
+  const response = await fetchWithTimeout(
+    cfg.fetchFn,
+    `${cfg.basePath}/health?profile=${encodeURIComponent(cfg.connectionProfile)}`,
+    {
+      method: 'GET',
+      credentials: 'same-origin',
+      headers: buildGatewayHeaders(cfg, false),
+    },
+    cfg.timeoutMs,
+    'Gateway health check',
+  )
+  const text = await readBoundedText(response, cfg.maxResponseChars)
+  const parsed = parseGatewayJson(text, 'Gateway health check')
+  const rec =
+    typeof parsed === 'object' && parsed !== null ? (parsed as Record<string, unknown>) : {}
+  return {
+    ok: response.ok && rec.ok !== false,
+    gatewayVersion: typeof rec.gatewayVersion === 'string' ? rec.gatewayVersion : undefined,
+    connectionProfile: cfg.connectionProfile,
+    aisReachable: rec.aisReachable === true,
+    sqliteReady: rec.sqliteReady === true,
+    authMode:
+      rec.authMode === 'oidc' || rec.authMode === 'token' || rec.authMode === 'serviceAccount'
+        ? rec.authMode
+        : undefined,
+    message: typeof rec.message === 'string' ? rec.message : undefined,
+  }
+}
+
+/**
+ * Creates an `EnterpriseOne` client backed by the Ignition 8.3 Gateway `RouteGroup` proxy
+ * (`/data/e1-stacks/*`), preserving `X-CSRF-Token` auth, `444` expiry handling, and
+ * `OutcomeUnknownError` semantics on uncertain writes.
+ */
+export function createIgnitionGatewayClient(
+  options: IgnitionGatewayClientOptions,
+): IgnitionGatewayEnterpriseOne {
+  const basePath = normalizeBasePath(options.basePath)
+  const connectionProfile = options.connectionProfile?.trim() || 'default'
+  const stationKey = options.stationKey?.trim() || 'hmi-station'
+  const fetchFn = options.fetch ?? globalThis.fetch.bind(globalThis)
+  const cfg: GatewayPostConfig = {
+    basePath,
+    connectionProfile,
+    stationKey,
+    csrfToken: options.csrfToken,
+    timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+    maxResponseChars: options.maxResponseChars ?? RESPONSE_CHARS_MAX,
+    fetchFn,
+    onSessionExpired: options.onSessionExpired,
+  }
+  let currentUser: EnterpriseUser = { ...options.user }
+
+  const client: OrchestrationClient = {
+    invoke(name: string, payload: OrchestrationPayload): Promise<unknown> {
+      return postGatewayJson(
+        cfg,
+        '/ais/invoke',
+        { kind: 'orchestration', connectionProfile, stationKey, name, payload },
+        name,
+      )
+    },
+    callAISService(
+      service: string,
+      payload?: unknown,
+      serviceOptions?: AISServiceOptions,
+    ): Promise<unknown> {
+      return postGatewayJson(
+        cfg,
+        '/ais/invoke',
+        {
+          kind: 'service',
+          connectionProfile,
+          stationKey,
+          service,
+          payload: payload ?? {},
+          version: serviceOptions?.version,
+        },
+        service,
+      )
+    },
+    invokeWithFiles(
+      name: string,
+      payload: OrchestrationPayload,
+      files: readonly File[] | null,
+      fileOptions?: OrchestrationFileOptions,
+    ): Promise<unknown> {
+      return postGatewayFiles(cfg, name, payload, files, fileOptions)
+    },
+  }
+
+  return {
+    connectionProfile,
+    stationKey,
+    client,
+    get user(): EnterpriseUser {
+      return currentUser
+    },
+    setUser(user: EnterpriseUser): void {
+      currentUser = { ...user }
+    },
+    async authenticateSession(credentials: IgnitionReauthCredentials): Promise<EnterpriseUser> {
+      const reply = await postGatewayJson(
+        cfg,
+        '/ais/reauth',
+        {
+          connectionProfile,
+          stationKey,
+          username: credentials.username,
+          password: credentials.password,
+          environment: credentials.environment,
+          role: credentials.role,
+        },
+        'session re-authentication',
+      )
+      const rec =
+        typeof reply === 'object' && reply !== null ? (reply as Record<string, unknown>) : {}
+      const nextUser: EnterpriseUser = {
+        ...currentUser,
+        userId:
+          typeof rec.userId === 'string' && rec.userId.trim() !== ''
+            ? rec.userId
+            : credentials.username,
+        environment:
+          typeof rec.environment === 'string' ? rec.environment : credentials.environment,
+        role: typeof rec.role === 'string' ? rec.role : credentials.role,
+      }
+      currentUser = nextUser
+      return nextUser
+    },
+    checkHealth(): Promise<IgnitionGatewayHealth> {
+      return fetchGatewayHealth(cfg)
+    },
+  }
+}

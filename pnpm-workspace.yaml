@@ -1,0 +1,69 @@
+packages:
+  - apps/*
+  - packages/*
+
+catalog:
+  '@expo/metro-config': ~58.0.24
+  '@statelyai/graph': 2.7.1
+  '@types/node': 26.6.6
+  '@types/react': ^19.3.3
+  '@xstate/test': 2.0.0-beta.7
+  expo: 58.1.0
+  expo-audio: ~58.0.12
+  expo-camera: ~58.0.14
+  expo-constants: ~58.0.16
+  expo-crypto: ~58.0.9
+  expo-file-system: ~58.0.15
+  expo-haptics: ~58.0.8
+  expo-image-manipulator: ~58.0.16
+  expo-image-picker: ~58.0.10
+  expo-linking: ~58.0.17
+  expo-secure-store: ~58.0.3
+  expo-sharing: ~58.0.24
+  expo-sqlite: ~58.0.18
+  expo-web-browser: ~58.1.0
+  fast-check: 4.11.0
+  happy-dom: 21.0.4
+  psychoscript: 0.16.0
+  react: 19.3.1
+  react-native: 0.88.1
+  react-native-safe-area-context: ~5.11.1
+  remix: 3.4.0
+  test-renderer: 1.3.1
+  typescript: 7.0.2
+  vite-plus: 1.10.0
+  xlsx: https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz
+  xstate: 6.0.0-beta.12
+
+allowBuilds:
+  esbuild: true
+
+overrides:
+  vite: npm:@voidzero-dev/vite-plus-core@8.4.2000
+  vitest: 5.1.2
+
+minimumReleaseAgeExclude:
+  - '@tamesystems/kento@0.1.1 || 0.3.0'
+  - '@expo/*'
+  - babel-preset-expo
+  - expo
+  - expo-asset
+  - expo-audio
+  - expo-camera
+  - expo-constants
+  - expo-crypto
+  - expo-file-system
+  - expo-font
+  - expo-haptics
+  - expo-image-manipulator
+  - expo-image-picker
+  - expo-linking
+  - expo-modules-autolinking
+  - expo-modules-core
+  - expo-modules-jsi
+  - expo-secure-store
+  - expo-sharing
+  - expo-sqlite
+  - expo-web-browser
+  - react-native
+  - react-native-safe-area-context

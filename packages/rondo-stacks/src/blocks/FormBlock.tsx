@@ -1,0 +1,882 @@
+import { on, type RemixNode } from 'remix/component'
+
+import { assertNever } from '@tamesystems/rondo-host'
+import {
+  Banner,
+  Button,
+  DateField,
+  Icon,
+  LookupField,
+  SelectField,
+  StatusBadge,
+  SwitchField,
+  TextAreaField,
+  TextField,
+  twoColumns,
+  type Tone,
+} from '@tamesystems/rondo-ui'
+
+import {
+  clampQuantityValue,
+  mapRowsToLookupOptions,
+  resolveQuantityUnit,
+  resolveSelectOptions,
+  uiStateKey,
+} from '../block-viewmodels.ts'
+import { dragTargetKey, type StackDragTarget } from '../drag-candidates.ts'
+import { evaluatePredicate, formatDisplayValue, readPath, type EvalContext } from '../eval.ts'
+import { evaluateGeofence, formatLocationSummary, parseLocationValue } from '../geo.ts'
+import {
+  deleteSavedQuery,
+  loadSavedQueries,
+  saveFilterQuery,
+  type SavedFilterQuery,
+} from '../saved-queries.ts'
+import {
+  encodeSignatureRasterPng,
+  type SignaturePoint,
+  type SignatureStroke,
+} from '../signature.ts'
+import type { ActionButtonSpec, FormFieldSpec, StackBlock } from '../spec.ts'
+import {
+  actionRow,
+  fieldAddRow,
+  fullSpanField,
+  handheldFieldWrap,
+  quantityInputWrap,
+  quantityRow,
+  quantityStepGroup,
+  savedQueriesBar,
+  savedQueriesLabel,
+  savedQueriesRow,
+  savedQueryComposer,
+  savedQueryDelBtn,
+  savedQueryInput,
+  savedQueryPillBtn,
+  savedQueryPillWrap,
+  scanActionGroup,
+  scanRow,
+  sigCanvasStyle,
+  singleColumn,
+  stackGap,
+} from './block-styles.ts'
+import {
+  TONE_ICONS,
+  tr,
+  trOpt,
+  type BlockCallbacks,
+  type StackCanvasEditor,
+} from './block-types.ts'
+import {
+  isFieldSelected,
+  renderActionButton,
+  wrapSelectable,
+  wrapSubInspectTarget,
+} from './canvas-decorator.tsx'
+
+function renderLookupFieldControl(
+  field: FormFieldSpec,
+  value: string,
+  ctx: EvalContext,
+  disabled: boolean,
+  error: string | undefined,
+  callbacks: BlockCallbacks,
+  onChange: (next: unknown) => void,
+): RemixNode {
+  const bindingKey = field.lookupBinding
+  const lookupQuery = callbacks.onLookupQuery
+  const onSearch =
+    bindingKey && callbacks.editor === undefined && lookupQuery !== undefined
+      ? async (term: string) => {
+          const rows = await lookupQuery(bindingKey, field.lookupQueryInput ?? 'Query', term)
+          return mapRowsToLookupOptions(rows, field.lookupValueKey, field.lookupLabelKey)
+        }
+      : undefined
+  return (
+    <LookupField
+      id={field.id}
+      label={tr(callbacks, `field.${field.id}.label`, field.label)}
+      value={value}
+      options={resolveSelectOptions(field, ctx)}
+      placeholder={trOpt(callbacks, `field.${field.id}.placeholder`, field.placeholder)}
+      hint={trOpt(callbacks, `field.${field.id}.hint`, field.hint)}
+      error={error}
+      disabled={disabled}
+      onChange={onChange}
+      onSearch={onSearch}
+    />
+  )
+}
+
+function resolveQuantityLabel(
+  field: FormFieldSpec,
+  ctx: EvalContext,
+  callbacks: BlockCallbacks,
+): string {
+  const baseLabel = tr(callbacks, `field.${field.id}.label`, field.label)
+  const unitLabel = resolveQuantityUnit(field, ctx)
+  return unitLabel !== '' ? `${baseLabel} (${unitLabel})` : baseLabel
+}
+
+function renderQuantityFieldControl(
+  field: FormFieldSpec,
+  value: string,
+  ctx: EvalContext,
+  disabled: boolean,
+  error: string | undefined,
+  callbacks: BlockCallbacks,
+  onChange: (next: unknown) => void,
+): RemixNode {
+  const step = field.step ?? 1
+  const parsed = value.trim() === '' ? 0 : Number(value)
+  const safeNum = Number.isFinite(parsed) ? parsed : 0
+  const adjust = (delta: number) =>
+    onChange(String(clampQuantityValue(safeNum, delta, field.min, field.max)))
+  const decDisabled = disabled || (field.min !== undefined && safeNum <= field.min)
+  const incDisabled = disabled || (field.max !== undefined && safeNum >= field.max)
+  return (
+    <div mix={handheldFieldWrap}>
+      <div mix={quantityRow}>
+        <div mix={quantityInputWrap}>
+          <TextField
+            id={field.id}
+            type="number"
+            label={resolveQuantityLabel(field, ctx, callbacks)}
+            value={value}
+            min={field.min}
+            max={field.max}
+            step={field.step}
+            placeholder={
+              trOpt(callbacks, `field.${field.id}.placeholder`, field.placeholder) ?? '0'
+            }
+            hint={trOpt(callbacks, `field.${field.id}.hint`, field.hint)}
+            error={error}
+            disabled={disabled}
+            onChange={onChange}
+          />
+        </div>
+        <div mix={quantityStepGroup}>
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={decDisabled}
+            onPress={() => adjust(-step)}
+          >
+            −
+          </Button>
+          <Button size="sm" variant="secondary" disabled={incDisabled} onPress={() => adjust(step)}>
+            +
+          </Button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function renderScanFieldControl(
+  field: FormFieldSpec,
+  value: string,
+  ctx: EvalContext,
+  disabled: boolean,
+  error: string | undefined,
+  callbacks: BlockCallbacks,
+  onChange: (next: unknown) => void,
+): RemixNode {
+  const scanClass = readPath(ctx.state, uiStateKey.scanClass(field.id)) as
+    | { readonly label?: string; readonly tone?: Tone }
+    | undefined
+  const badgeTone: Tone = scanClass?.tone ?? 'info'
+  return (
+    <div
+      mix={[
+        handheldFieldWrap,
+        on('keydown', (event) => {
+          if (event.key === 'Enter' && !disabled && callbacks.editor === undefined) {
+            event.preventDefault()
+            callbacks.onScan?.(field, value)
+          }
+        }),
+      ]}
+    >
+      <div mix={scanRow}>
+        <div mix={quantityInputWrap}>
+          <TextField
+            id={field.id}
+            label={tr(callbacks, `field.${field.id}.label`, field.label)}
+            value={value}
+            maxLength={field.maxLength}
+            placeholder={
+              trOpt(callbacks, `field.${field.id}.placeholder`, field.placeholder) ??
+              'Scan barcode or type value'
+            }
+            hint={trOpt(callbacks, `field.${field.id}.hint`, field.hint)}
+            error={error}
+            disabled={disabled}
+            onChange={onChange}
+          />
+        </div>
+        <div mix={scanActionGroup}>
+          {scanClass?.label ? (
+            <StatusBadge tone={badgeTone} icon={TONE_ICONS[badgeTone]} label={scanClass.label} />
+          ) : null}
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={disabled || value.trim() === ''}
+            onPress={() => callbacks.onScan?.(field, value)}
+          >
+            Scan
+          </Button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+const WEB_SIG_STROKES = new Map<string, SignatureStroke[]>()
+
+function canvasPointFromEvent(event: PointerEvent, canvas: HTMLCanvasElement): SignaturePoint {
+  const rect = canvas.getBoundingClientRect()
+  const scaleX = rect.width > 0 ? canvas.width / rect.width : 1
+  const scaleY = rect.height > 0 ? canvas.height / rect.height : 1
+  return {
+    x: Math.max(0, Math.min(canvas.width, Math.round((event.clientX - rect.left) * scaleX))),
+    y: Math.max(0, Math.min(canvas.height, Math.round((event.clientY - rect.top) * scaleY))),
+  }
+}
+
+function drawCanvasStroke(ctx2d: CanvasRenderingContext2D, stroke: SignatureStroke): void {
+  const first = stroke[0]
+  if (first === undefined) {
+    return
+  }
+  ctx2d.beginPath()
+  ctx2d.moveTo(first.x, first.y)
+  for (let i = 1; i < stroke.length; i += 1) {
+    const pt = stroke[i]
+    if (pt !== undefined) {
+      ctx2d.lineTo(pt.x, pt.y)
+    }
+  }
+  ctx2d.stroke()
+}
+
+function redrawSignatureCanvas(
+  canvas: HTMLCanvasElement,
+  strokes: readonly SignatureStroke[],
+): void {
+  const ctx2d = canvas.getContext('2d')
+  if (!ctx2d) {
+    return
+  }
+  ctx2d.clearRect(0, 0, canvas.width, canvas.height)
+  ctx2d.strokeStyle = '#161513'
+  ctx2d.lineWidth = 2
+  ctx2d.lineCap = 'round'
+  for (const stroke of strokes) {
+    drawCanvasStroke(ctx2d, stroke)
+  }
+}
+
+function renderSignatureFieldControl(
+  field: FormFieldSpec,
+  value: string,
+  disabled: boolean,
+  error: string | undefined,
+  callbacks: BlockCallbacks,
+  onChange: (next: unknown) => void,
+): RemixNode {
+  const signed = value.trim() !== ''
+  const isPng = value.startsWith('data:image/png')
+  const label = tr(callbacks, `field.${field.id}.label`, field.label)
+  const hint = trOpt(callbacks, `field.${field.id}.hint`, field.hint)
+  let drawing = false
+
+  const saveCanvasPng = () => {
+    const strokes = WEB_SIG_STROKES.get(field.id) ?? [
+      [
+        { x: 24, y: 64 },
+        { x: 180, y: 56 },
+      ],
+    ]
+    const png = encodeSignatureRasterPng(strokes, { fileName: `${field.id}-signature.png` })
+    onChange(png.dataUri)
+  }
+
+  let sigStatusLabel = 'Unsigned'
+  if (isPng) {
+    sigStatusLabel = 'Signed (PNG)'
+  } else if (signed) {
+    sigStatusLabel = 'Signed'
+  }
+
+  return (
+    <div mix={handheldFieldWrap}>
+      <canvas
+        width={320}
+        height={100}
+        aria-label={`${label} signature canvas`}
+        mix={[
+          sigCanvasStyle,
+          on('pointerdown', (event) => {
+            if (disabled) {
+              return
+            }
+            drawing = true
+            const pt = canvasPointFromEvent(event, event.currentTarget)
+            const list = [...(WEB_SIG_STROKES.get(field.id) ?? []), [pt]]
+            WEB_SIG_STROKES.set(field.id, list)
+            redrawSignatureCanvas(event.currentTarget, list)
+          }),
+          on('pointermove', (event) => {
+            if (!drawing || disabled) {
+              return
+            }
+            const pt = canvasPointFromEvent(event, event.currentTarget)
+            const existing = WEB_SIG_STROKES.get(field.id) ?? []
+            if (existing.length > 0) {
+              const last = existing[existing.length - 1] ?? []
+              const updated = [...existing.slice(0, -1), [...last, pt]]
+              WEB_SIG_STROKES.set(field.id, updated)
+              redrawSignatureCanvas(event.currentTarget, updated)
+            }
+          }),
+          on('pointerup', () => {
+            drawing = false
+          }),
+        ]}
+      />
+      <div mix={scanRow}>
+        <div mix={quantityInputWrap}>
+          <TextField
+            id={field.id}
+            label={label}
+            value={isPng ? '' : value}
+            placeholder={
+              trOpt(callbacks, `field.${field.id}.placeholder`, field.placeholder) ??
+              'Type full name or draw above'
+            }
+            hint={hint}
+            error={error}
+            disabled={disabled}
+            onChange={onChange}
+          />
+        </div>
+        <div mix={scanActionGroup}>
+          <StatusBadge
+            tone={signed ? 'success' : 'neutral'}
+            icon={signed ? 'check' : 'minusCircle'}
+            label={sigStatusLabel}
+          />
+          {!disabled ? (
+            <Button size="sm" variant="primary" onPress={saveCanvasPng}>
+              Save PNG
+            </Button>
+          ) : null}
+          {signed && !disabled ? (
+            <Button
+              size="sm"
+              variant="secondary"
+              onPress={() => {
+                WEB_SIG_STROKES.delete(field.id)
+                onChange('')
+              }}
+            >
+              Clear
+            </Button>
+          ) : null}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function renderLocationFieldControl(
+  field: FormFieldSpec,
+  rawVal: unknown,
+  disabled: boolean,
+  error: string | undefined,
+  callbacks: BlockCallbacks,
+  onChange: (next: unknown) => void,
+): RemixNode {
+  const parsed = parseLocationValue(rawVal)
+  const display = parsed ? formatLocationSummary(parsed) : formatDisplayValue(rawVal)
+  const fenceCheck = parsed && field.geofence ? evaluateGeofence(parsed, field.geofence) : undefined
+  const label = tr(callbacks, `field.${field.id}.label`, field.label)
+  const hint = trOpt(callbacks, `field.${field.id}.hint`, field.hint)
+  const captureBrowserGps = () => {
+    const geo = typeof navigator !== 'undefined' ? navigator.geolocation : undefined
+    if (!geo) {
+      return
+    }
+    geo.getCurrentPosition((pos) => {
+      onChange({
+        latitude: pos.coords.latitude,
+        longitude: pos.coords.longitude,
+        accuracyMeters: Math.round(pos.coords.accuracy),
+        capturedAt: new Date().toISOString(),
+      })
+    })
+  }
+  return (
+    <div mix={handheldFieldWrap}>
+      <div mix={scanRow}>
+        <div mix={quantityInputWrap}>
+          <TextField
+            id={field.id}
+            label={label}
+            value={display}
+            placeholder={
+              trOpt(callbacks, `field.${field.id}.placeholder`, field.placeholder) ??
+              '39.96120, -82.99880'
+            }
+            hint={hint}
+            error={error}
+            disabled={disabled}
+            onChange={onChange}
+          />
+        </div>
+        <div mix={scanActionGroup}>
+          {fenceCheck ? (
+            <StatusBadge
+              tone={fenceCheck.inside ? 'success' : 'warning'}
+              icon={fenceCheck.inside ? 'check' : 'alert'}
+              label={
+                fenceCheck.inside
+                  ? `In geofence (${fenceCheck.distanceMeters}m)`
+                  : `Outside geofence (${fenceCheck.distanceMeters}m)`
+              }
+            />
+          ) : null}
+          <Button size="sm" variant="secondary" disabled={disabled} onPress={captureBrowserGps}>
+            Capture GPS
+          </Button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function renderControlForField(
+  field: FormFieldSpec,
+  ctx: EvalContext,
+  disabled: boolean,
+  error: string | undefined,
+  callbacks: BlockCallbacks,
+  onChange: (next: unknown) => void,
+): RemixNode {
+  const rawVal = readPath(ctx.state, field.stateKey)
+  if (field.kind === 'signature') {
+    return renderSignatureFieldControl(
+      field,
+      formatDisplayValue(rawVal),
+      disabled,
+      error,
+      callbacks,
+      onChange,
+    )
+  }
+  if (field.kind === 'location') {
+    return renderLocationFieldControl(field, rawVal, disabled, error, callbacks, onChange)
+  }
+  const value = formatDisplayValue(rawVal)
+  const label = tr(callbacks, `field.${field.id}.label`, field.label)
+  const hint = trOpt(callbacks, `field.${field.id}.hint`, field.hint)
+  const placeholder = trOpt(callbacks, `field.${field.id}.placeholder`, field.placeholder)
+  switch (field.kind) {
+    case 'select':
+      return (
+        <SelectField
+          id={field.id}
+          label={label}
+          value={value}
+          options={resolveSelectOptions(field, ctx)}
+          placeholder={placeholder}
+          hint={hint}
+          error={error}
+          disabled={disabled}
+          onChange={onChange}
+        />
+      )
+    case 'lookup':
+      return renderLookupFieldControl(field, value, ctx, disabled, error, callbacks, onChange)
+    case 'date':
+      return (
+        <DateField
+          id={field.id}
+          label={label}
+          value={value}
+          hint={hint}
+          error={error}
+          disabled={disabled}
+          onChange={onChange}
+        />
+      )
+    case 'switch':
+      return (
+        <SwitchField
+          id={field.id}
+          label={label}
+          checked={Boolean(readPath(ctx.state, field.stateKey))}
+          hint={hint}
+          error={error}
+          disabled={disabled}
+          onChange={onChange}
+        />
+      )
+    case 'textarea':
+      return (
+        <TextAreaField
+          id={field.id}
+          label={label}
+          value={value}
+          rows={field.rows}
+          maxLength={field.maxLength}
+          placeholder={placeholder}
+          hint={hint}
+          error={error}
+          disabled={disabled}
+          onChange={onChange}
+        />
+      )
+    case 'quantity':
+      return renderQuantityFieldControl(field, value, ctx, disabled, error, callbacks, onChange)
+    case 'scan':
+      return renderScanFieldControl(field, value, ctx, disabled, error, callbacks, onChange)
+    case 'number':
+      return (
+        <TextField
+          id={field.id}
+          type="number"
+          label={label}
+          value={value}
+          min={field.min}
+          max={field.max}
+          step={field.step}
+          placeholder={placeholder}
+          hint={hint}
+          error={error}
+          disabled={disabled}
+          onChange={onChange}
+        />
+      )
+    case 'text':
+      return (
+        <TextField
+          id={field.id}
+          label={label}
+          value={value}
+          maxLength={field.maxLength}
+          placeholder={placeholder}
+          hint={hint}
+          error={error}
+          disabled={disabled}
+          onChange={onChange}
+        />
+      )
+    default:
+      return assertNever(field.kind)
+  }
+}
+
+function isFullSpanFormField(field: FormFieldSpec): boolean {
+  return field.colSpan === 2 || (field.colSpan === undefined && field.kind === 'textarea')
+}
+
+function wrapFieldInEditor(options: {
+  readonly formId: string
+  readonly field: FormFieldSpec
+  readonly visible: boolean
+  readonly isFullSpan: boolean
+  readonly control: RemixNode
+  readonly editor: StackCanvasEditor
+  readonly cardId: string
+}): RemixNode {
+  const { formId, field, visible, isFullSpan, control, editor, cardId } = options
+  const fieldTarget: StackDragTarget = { kind: 'field', cardId, formId, fieldId: field.id }
+  const dragId = dragTargetKey(fieldTarget)
+  const wrapped = wrapSelectable({
+    key: field.id,
+    kindLabel: field.required ? 'Field · Required' : 'Field',
+    ariaLabel: `Select field ${field.label}`,
+    selected: isFieldSelected(editor.selection, cardId, formId, field.id),
+    dragId,
+    dragging: editor.activeDragId === dragId,
+    conditionalHidden: !visible,
+    inertInner: true,
+    onSelect: () => editor.onSelectField?.(cardId, formId, field.id),
+    onDragPointerDown: editor.onDragPointerDown
+      ? (event, el) => editor.onDragPointerDown?.(fieldTarget, event, el)
+      : undefined,
+    children: control,
+  })
+  return isFullSpan ? (
+    <div key={field.id} mix={fullSpanField}>
+      {wrapped}
+    </div>
+  ) : (
+    wrapped
+  )
+}
+
+function handleRuntimeFieldChange(
+  field: FormFieldSpec,
+  next: unknown,
+  callbacks: BlockCallbacks,
+): void {
+  if (callbacks.editor !== undefined) {
+    return
+  }
+  if (callbacks.onSetFieldValue !== undefined) {
+    callbacks.onSetFieldValue(field, next)
+    return
+  }
+  callbacks.onSetState(field.stateKey, next)
+}
+
+function renderRuntimeFieldNode(options: {
+  readonly formId: string
+  readonly field: FormFieldSpec
+  readonly isFullSpan: boolean
+  readonly control: RemixNode
+  readonly callbacks: BlockCallbacks
+}): RemixNode {
+  const { formId, field, isFullSpan, control, callbacks } = options
+  if (callbacks.inspectMode && callbacks.onInspectTarget) {
+    return wrapSubInspectTarget({
+      key: field.id,
+      tagLabel: 'Edit Field',
+      ariaLabel: `Inspect field ${field.label} in Design mode`,
+      selection: { kind: 'field', cardId: callbacks.cardId, formId, fieldId: field.id },
+      onInspectTarget: callbacks.onInspectTarget,
+      fullSpan: isFullSpan,
+      children: control,
+    })
+  }
+  return (
+    <div key={field.id} mix={isFullSpan ? fullSpanField : undefined}>
+      {control}
+    </div>
+  )
+}
+
+function renderField(
+  formId: string,
+  field: FormFieldSpec,
+  ctx: EvalContext,
+  callbacks: BlockCallbacks,
+): RemixNode {
+  const visible = field.visible === undefined || evaluatePredicate(field.visible, ctx)
+  const editor = callbacks.editor
+  if (!visible && editor === undefined) {
+    return null
+  }
+  const disabled =
+    editor === undefined &&
+    (callbacks.busy || (field.disabled !== undefined && evaluatePredicate(field.disabled, ctx)))
+  const error = editor === undefined ? callbacks.fieldErrors?.[field.stateKey] : undefined
+  const control = renderControlForField(field, ctx, disabled, error, callbacks, (next) =>
+    handleRuntimeFieldChange(field, next, callbacks),
+  )
+  const isFullSpan = isFullSpanFormField(field)
+  if (editor === undefined) {
+    return renderRuntimeFieldNode({ formId, field, isFullSpan, control, callbacks })
+  }
+  return wrapFieldInEditor({
+    formId,
+    field,
+    visible,
+    isFullSpan,
+    control,
+    editor,
+    cardId: callbacks.cardId,
+  })
+}
+
+function findPrimaryLookupButton(
+  block: Extract<StackBlock, { kind: 'form' }>,
+): ActionButtonSpec | undefined {
+  return block.actions.find((btn) =>
+    btn.actions.some((step) => step.type === 'callOrchestration' && step.confirm !== true),
+  )
+}
+
+function readSavedQueryList(
+  ctx: EvalContext,
+  userId: string,
+  formKey: string,
+  stateKey: string,
+): SavedFilterQuery[] {
+  const fromState = readPath(ctx.state, stateKey)
+  if (Array.isArray(fromState)) {
+    return fromState as SavedFilterQuery[]
+  }
+  return loadSavedQueries(userId, formKey)
+}
+
+function renderSavedQuerySaveComposer(options: {
+  readonly draftName: string
+  readonly nameKey: string
+  readonly openKey: string
+  readonly onSave: () => void
+  readonly callbacks: BlockCallbacks
+}): RemixNode {
+  const { draftName, nameKey, openKey, onSave, callbacks } = options
+  return (
+    <div mix={savedQueryComposer}>
+      <input
+        type="text"
+        aria-label="Saved query name"
+        placeholder="e.g. Plant 30 Credit Holds"
+        value={draftName}
+        mix={[
+          savedQueryInput,
+          on('input', (event) => callbacks.onSetState(nameKey, event.currentTarget.value)),
+          on('keydown', (event) => {
+            if (event.key === 'Enter' && draftName.trim() !== '') {
+              event.preventDefault()
+              onSave()
+            }
+          }),
+        ]}
+      />
+      <Button size="sm" variant="primary" disabled={draftName.trim() === ''} onPress={onSave}>
+        Save
+      </Button>
+      <Button size="sm" variant="ghost" onPress={() => callbacks.onSetState(openKey, false)}>
+        Cancel
+      </Button>
+    </div>
+  )
+}
+
+function renderSavedQueriesStrip(
+  block: Extract<StackBlock, { kind: 'form' }>,
+  ctx: EvalContext,
+  callbacks: BlockCallbacks,
+): RemixNode {
+  const primaryBtn = findPrimaryLookupButton(block)
+  if (callbacks.editor !== undefined || block.fields.length === 0 || primaryBtn === undefined) {
+    return null
+  }
+  const userId = ctx.user.userId || 'ANON'
+  const formKey = `${callbacks.specId ?? 'stack'}:${block.id}`
+  const listKey = uiStateKey.savedQueries(block.id)
+  const openKey = `__saved_query_open_${block.id}`
+  const nameKey = `__saved_query_name_${block.id}`
+  const queries = readSavedQueryList(ctx, userId, formKey, listKey)
+  const composerOpen = readPath(ctx.state, openKey) === true
+  const draftName = formatDisplayValue(readPath(ctx.state, nameKey))
+
+  const applyQuery = (query: SavedFilterQuery) => {
+    for (const field of block.fields) {
+      if (field.stateKey in query.values) {
+        callbacks.onSetState(field.stateKey, query.values[field.stateKey])
+      }
+    }
+    callbacks.onRunActions(primaryBtn.actions)
+  }
+  const commitSave = () => {
+    const values: Record<string, unknown> = {}
+    for (const field of block.fields) {
+      values[field.stateKey] = readPath(ctx.state, field.stateKey) ?? ''
+    }
+    const next = saveFilterQuery({ userId, formKey, name: draftName, values })
+    callbacks.onSetState(listKey, next)
+    callbacks.onSetState(nameKey, '')
+    callbacks.onSetState(openKey, false)
+  }
+
+  return (
+    <div mix={savedQueriesBar} aria-label="Saved filter queries">
+      <div mix={savedQueriesRow}>
+        <span mix={savedQueriesLabel}>Saved views</span>
+        {queries.map((query) => (
+          <span key={query.id} mix={savedQueryPillWrap}>
+            <button type="button" mix={[savedQueryPillBtn, on('click', () => applyQuery(query))]}>
+              {query.name}
+            </button>
+            <button
+              type="button"
+              aria-label={`Delete saved view ${query.name}`}
+              mix={[
+                savedQueryDelBtn,
+                on('click', () => {
+                  const next = deleteSavedQuery(userId, formKey, query.id)
+                  callbacks.onSetState(listKey, next)
+                }),
+              ]}
+            >
+              <Icon name="x" size={11} />
+            </button>
+          </span>
+        ))}
+        {!composerOpen ? (
+          <Button size="sm" variant="ghost" onPress={() => callbacks.onSetState(openKey, true)}>
+            + Save filters
+          </Button>
+        ) : null}
+      </div>
+      {composerOpen
+        ? renderSavedQuerySaveComposer({
+            draftName,
+            nameKey,
+            openKey,
+            onSave: commitSave,
+            callbacks,
+          })
+        : null}
+    </div>
+  )
+}
+
+export function renderFormBlock(
+  block: Extract<StackBlock, { kind: 'form' }>,
+  ctx: EvalContext,
+  callbacks: BlockCallbacks,
+): RemixNode {
+  const editor = callbacks.editor
+  const formErrors = editor === undefined ? (callbacks.formErrors ?? []) : []
+  return (
+    <div key={block.id} mix={stackGap}>
+      {renderSavedQueriesStrip(block, ctx, callbacks)}
+      {formErrors.length > 0 ? (
+        <Banner
+          tone="danger"
+          headline="Check the form before continuing"
+          guidance={formErrors.join(' ')}
+        />
+      ) : null}
+      <div mix={block.columns === 2 ? twoColumns : singleColumn}>
+        {block.fields.map((field) => renderField(block.id, field, ctx, callbacks))}
+      </div>
+      {editor?.onQuickAddField ? (
+        <div mix={[fieldAddRow, on('click', (event) => event.stopPropagation())]}>
+          <Button
+            size="sm"
+            variant="ghost"
+            onPress={() => editor.onQuickAddField?.(callbacks.cardId, block.id)}
+          >
+            + Add field
+          </Button>
+        </div>
+      ) : null}
+      <div mix={actionRow}>
+        {block.actions.map((button) =>
+          renderActionButton(block.id, button, ctx, callbacks, block.fields, block.validations),
+        )}
+        {editor?.onQuickAddButton ? (
+          <span mix={on('click', (event) => event.stopPropagation())}>
+            <Button
+              size="sm"
+              variant="ghost"
+              onPress={() => editor.onQuickAddButton?.(callbacks.cardId, block.id)}
+            >
+              + Add button
+            </Button>
+          </span>
+        ) : null}
+      </div>
+    </div>
+  )
+}

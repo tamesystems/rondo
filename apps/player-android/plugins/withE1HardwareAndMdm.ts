@@ -1,0 +1,598 @@
+import { mkdir, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+
+import {
+  withAndroidManifest,
+  withDangerousMod,
+  withMainActivity,
+  withMainApplication,
+  type ConfigPlugin,
+} from 'expo/config-plugins'
+
+export interface E1HardwarePluginOptions {
+  readonly androidPackage: string
+  readonly zebraIntentAction?: string | undefined
+  readonly honeywellIntentAction?: string | undefined
+}
+
+export const DEFAULT_ZEBRA_ACTION = 'com.symbol.datawedge.api.RESULT_ACTION'
+export const DEFAULT_HONEYWELL_ACTION = 'com.honeywell.decode.intent.action.SCAN'
+
+/** Generates Android Enterprise Managed Configurations schema (`res/xml/e1_app_restrictions.xml`). */
+export function buildAndroidAppRestrictionsXml(): string {
+  return `<?xml version="1.0" encoding="utf-8"?>
+<restrictions xmlns:android="http://schemas.android.com/apk/res/android">
+  <restriction
+    android:key="aisBaseUrl"
+    android:title="JD Edwards AIS Server URL (HTTPS)"
+    android:description="Canonical HTTPS base URL for EnterpriseOne AIS (e.g. https://ais.example.com)."
+    android:restrictionType="string" />
+  <restriction
+    android:key="lockServerUrl"
+    android:title="Lock AIS Server URL"
+    android:description="Prevents operators from modifying the managed AIS Server URL on the sign-in screen."
+    android:restrictionType="bool"
+    android:defaultValue="false" />
+  <restriction
+    android:key="scannerPreset"
+    android:title="Hardware Scanner Preset"
+    android:description="One of: keyboard-wedge, zebra-datawedge, honeywell-intent, camera."
+    android:restrictionType="choice"
+    android:defaultValue="keyboard-wedge" />
+  <restriction
+    android:key="defaultEnvironment"
+    android:title="Default JDE Environment"
+    android:description="Optional default EnterpriseOne environment (e.g. JPD920)."
+    android:restrictionType="string" />
+  <restriction
+    android:key="defaultRole"
+    android:title="Default JDE Role"
+    android:description="Optional default EnterpriseOne role (e.g. *ALL)."
+    android:restrictionType="string" />
+  <restriction
+    android:key="oidcIssuer"
+    android:title="OIDC Issuer URL (HTTPS)"
+    android:description="OpenID Connect issuer URL for one-tap SSO sign-in."
+    android:restrictionType="string" />
+  <restriction
+    android:key="oidcClientId"
+    android:title="OIDC Client ID"
+    android:description="Public PKCE OAuth 2.0 client ID for this Android handheld app."
+    android:restrictionType="string" />
+  <restriction
+    android:key="oidcScope"
+    android:title="OIDC Scope"
+    android:description="Optional space-delimited OIDC scopes (default: openid profile offline_access)."
+    android:restrictionType="string" />
+  <restriction
+    android:key="catalogListOrchestration"
+    android:title="Mode A Catalog List Orchestration"
+    android:restrictionType="string" />
+  <restriction
+    android:key="catalogGetSpecOrchestration"
+    android:title="Mode A Catalog Get Spec Orchestration"
+    android:restrictionType="string" />
+  <restriction
+    android:key="catalogPublishOrchestration"
+    android:title="Mode A Catalog Publish Orchestration"
+    android:restrictionType="string" />
+  <restriction
+    android:key="catalogRolesOrchestration"
+    android:title="Mode A Catalog User Roles Orchestration"
+    android:restrictionType="string" />
+</restrictions>
+`
+}
+
+/** Generates `E1HardwareScannerModule.kt` for Zebra DataWedge & Honeywell Scan-to-Intent. */
+export function buildHardwareScannerModuleKt(
+  androidPackage: string,
+  zebraAction: string,
+  honeywellAction: string,
+): string {
+  return `package ${androidPackage}.hardware
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.Build
+import android.os.Bundle
+import com.facebook.react.bridge.Arguments
+import com.facebook.react.bridge.Promise
+import com.facebook.react.bridge.ReactApplicationContext
+import com.facebook.react.bridge.ReactContextBaseJavaModule
+import com.facebook.react.bridge.ReactMethod
+import com.facebook.react.modules.core.DeviceEventManagerModule
+
+/**
+ * Native Android BroadcastReceiver module bridging Zebra DataWedge and Honeywell Scan-to-Intent
+ * hardware barcode scans directly to JavaScript even when no TextInput has focus.
+ */
+class E1HardwareScannerModule(
+  private val reactCtx: ReactApplicationContext,
+) : ReactContextBaseJavaModule(reactCtx) {
+
+  private var receiver: BroadcastReceiver? = null
+
+  override fun getName(): String = "E1HardwareScanner"
+
+  override fun initialize() {
+    super.initialize()
+    registerScannerReceiver()
+  }
+
+  override fun invalidate() {
+    super.invalidate()
+    unregisterScannerReceiver()
+  }
+
+  private fun registerScannerReceiver() {
+    if (receiver != null) return
+    val filter = IntentFilter().apply {
+      addCategory(Intent.CATEGORY_DEFAULT)
+      addAction(ZEBRA_ACTION)
+      addAction(HONEYWELL_ACTION)
+    }
+    val broadcastReceiver = object : BroadcastReceiver() {
+      override fun onReceive(context: Context?, intent: Intent?) {
+        if (intent == null) return
+        val action = intent.action ?: return
+        val barcode = extractBarcode(intent) ?: return
+        val symbology = extractSymbology(intent)
+        val map = Arguments.createMap().apply {
+          putString("barcode", barcode)
+          putString("data", barcode)
+          putString("action", action)
+          if (!symbology.isNullOrEmpty()) {
+            putString("symbology", symbology)
+          }
+        }
+        val emitter = reactCtx.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+        emitter.emit(action, map)
+      }
+    }
+    receiver = broadcastReceiver
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      reactCtx.registerReceiver(broadcastReceiver, filter, Context.RECEIVER_EXPORTED)
+    } else {
+      @Suppress("DEPRECATION")
+      reactCtx.registerReceiver(broadcastReceiver, filter)
+    }
+  }
+
+  private fun unregisterScannerReceiver() {
+    val active = receiver ?: return
+    receiver = null
+    try {
+      reactCtx.unregisterReceiver(active)
+    } catch (_: IllegalArgumentException) {
+      // Receiver was already unregistered.
+    }
+  }
+
+  private fun extractBarcode(intent: Intent): String? {
+    val keys = arrayOf(
+      "com.symbol.datawedge.data_string",
+      "com.motorolasolutions.emdk.datawedge.data_string",
+      "data",
+      "com.honeywell.decode.intent.action.EDIT_DATA",
+      "barcode",
+    )
+    for (key in keys) {
+      val raw = intent.getStringExtra(key)?.trim()
+      if (!raw.isNullOrEmpty()) return raw
+    }
+    return null
+  }
+
+  private fun extractSymbology(intent: Intent): String? {
+    val keys = arrayOf("com.symbol.datawedge.label_type", "codeId", "symbology")
+    for (key in keys) {
+      val raw = intent.getStringExtra(key)?.trim()
+      if (!raw.isNullOrEmpty()) return raw
+    }
+    return null
+  }
+
+  /** Auto-provisions a Zebra DataWedge profile bound to this app using Intent output. */
+  @ReactMethod
+  fun provisionDataWedgeProfile(profileName: String, intentAction: String, promise: Promise) {
+    try {
+      val createIntent = Intent("com.symbol.datawedge.api.ACTION").apply {
+        putExtra("com.symbol.datawedge.api.CREATE_PROFILE", profileName)
+      }
+      reactCtx.sendBroadcast(createIntent)
+
+      val intentConfig = Bundle().apply {
+        putString("PLUGIN_NAME", "INTENT")
+        putString("RESET_CONFIG", "true")
+        putBundle("PARAM_LIST", Bundle().apply {
+          putString("intent_output_enabled", "true")
+          putString("intent_action", intentAction.ifBlank { ZEBRA_ACTION })
+          putString("intent_delivery", "2")
+        })
+      }
+      val keystrokeConfig = Bundle().apply {
+        putString("PLUGIN_NAME", "KEYSTROKE")
+        putString("RESET_CONFIG", "true")
+        putBundle("PARAM_LIST", Bundle().apply {
+          putString("keystroke_output_enabled", "false")
+        })
+      }
+      val appEntry = Bundle().apply {
+        putString("PACKAGE_NAME", reactCtx.packageName)
+        putStringArray("ACTIVITY_LIST", arrayOf("*"))
+      }
+      val profileBundle = Bundle().apply {
+        putString("PROFILE_NAME", profileName)
+        putString("PROFILE_ENABLED", "true")
+        putString("CONFIG_MODE", "UPDATE")
+        putParcelableArrayList("PLUGIN_CONFIG", arrayListOf(intentConfig, keystrokeConfig))
+        putParcelableArray("APP_LIST", arrayOf(appEntry))
+      }
+      val configIntent = Intent("com.symbol.datawedge.api.ACTION").apply {
+        putExtra("com.symbol.datawedge.api.SET_CONFIG", profileBundle)
+      }
+      reactCtx.sendBroadcast(configIntent)
+      promise.resolve(true)
+    } catch (err: Exception) {
+      promise.reject("DATAWEDGE_CONFIG_ERROR", err.message, err)
+    }
+  }
+
+  companion object {
+    const val ZEBRA_ACTION = "${zebraAction}"
+    const val HONEYWELL_ACTION = "${honeywellAction}"
+  }
+}
+`
+}
+
+/** Generates `E1ManagedConfigModule.kt` reading Android Enterprise `RestrictionsManager`. */
+export function buildManagedConfigModuleKt(androidPackage: string): string {
+  return `package ${androidPackage}.hardware
+
+import android.content.Context
+import android.content.RestrictionsManager
+import android.os.Bundle
+import com.facebook.react.bridge.Arguments
+import com.facebook.react.bridge.Promise
+import com.facebook.react.bridge.ReactApplicationContext
+import com.facebook.react.bridge.ReactContextBaseJavaModule
+import com.facebook.react.bridge.ReactMethod
+import com.facebook.react.bridge.WritableMap
+
+/**
+ * Exposes Android Enterprise Managed Configurations (Intune / SOTI MobiControl / Workspace ONE)
+ * to JavaScript as \`NativeModules.E1ManagedConfig.getConfiguration()\`.
+ */
+class E1ManagedConfigModule(
+  private val reactCtx: ReactApplicationContext,
+) : ReactContextBaseJavaModule(reactCtx) {
+
+  override fun getName(): String = "E1ManagedConfig"
+
+  @ReactMethod
+  fun getConfiguration(promise: Promise) {
+    try {
+      val manager = reactCtx.getSystemService(Context.RESTRICTIONS_SERVICE) as? RestrictionsManager
+      val bundle = manager?.applicationRestrictions
+      promise.resolve(bundleToMap(bundle))
+    } catch (err: Exception) {
+      promise.reject("MDM_CONFIG_ERROR", err.message, err)
+    }
+  }
+
+  private fun bundleToMap(bundle: Bundle?): WritableMap {
+    val map = Arguments.createMap()
+    if (bundle == null) return map
+    for (key in bundle.keySet()) {
+      @Suppress("DEPRECATION")
+      when (val value = bundle.get(key)) {
+        is String -> map.putString(key, value)
+        is Boolean -> map.putBoolean(key, value)
+        is Int -> map.putInt(key, value)
+        is Double -> map.putDouble(key, value)
+        is Bundle -> map.putMap(key, bundleToMap(value))
+      }
+    }
+    return map
+  }
+}
+`
+}
+
+/** Generates `E1LabelPrinterModule.kt` supporting raw TCP (:9100) and Bluetooth SPP ZPL label printing. */
+export function buildLabelPrinterModuleKt(androidPackage: string): string {
+  return `package ${androidPackage}.hardware
+
+import android.bluetooth.BluetoothManager
+import android.content.Context
+import com.facebook.react.bridge.Arguments
+import com.facebook.react.bridge.Promise
+import com.facebook.react.bridge.ReactApplicationContext
+import com.facebook.react.bridge.ReactContextBaseJavaModule
+import com.facebook.react.bridge.ReactMethod
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.nio.charset.StandardCharsets
+import java.util.UUID
+import java.util.concurrent.Executors
+
+/**
+ * Native Android ZPL thermal label printer bridge (Zebra ZQ/ZT & Honeywell printers)
+ * supporting raw TCP port 9100 sockets and Bluetooth Classic SPP (00001101-...).
+ */
+class E1LabelPrinterModule(
+  private val reactCtx: ReactApplicationContext,
+) : ReactContextBaseJavaModule(reactCtx) {
+
+  private val executor = Executors.newSingleThreadExecutor()
+
+  override fun getName(): String = "E1LabelPrinter"
+
+  override fun invalidate() {
+    super.invalidate()
+    executor.shutdownNow()
+  }
+
+  @ReactMethod
+  fun sendZplTcp(host: String, port: Int, zpl: String, timeoutMs: Int, promise: Promise) {
+    val cleanHost = host.trim()
+    if (cleanHost.isEmpty() || port !in 1..65535) {
+      promise.reject("ZPL_TCP_INVALID", "Enter a valid printer IP/hostname and TCP port.")
+      return
+    }
+    executor.execute {
+      try {
+        Socket().use { socket ->
+          val timeout = timeoutMs.coerceIn(1000, 30000)
+          socket.connect(InetSocketAddress(cleanHost, port), timeout)
+          socket.soTimeout = timeout
+          socket.getOutputStream().use { out ->
+            out.write(zpl.toByteArray(StandardCharsets.UTF_8))
+            out.flush()
+          }
+        }
+        promise.resolve(true)
+      } catch (err: Exception) {
+        promise.reject("ZPL_TCP_ERROR", err.message ?: "TCP label print failed.", err)
+      }
+    }
+  }
+
+  @ReactMethod
+  fun sendZplBluetooth(macAddress: String, zpl: String, promise: Promise) {
+    val cleanMac = macAddress.trim().uppercase()
+    if (cleanMac.isEmpty()) {
+      promise.reject("ZPL_BT_INVALID", "Select a paired Bluetooth printer before printing.")
+      return
+    }
+    executor.execute {
+      try {
+        val manager = reactCtx.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+        val adapter = manager?.adapter
+          ?: throw IllegalStateException("Bluetooth adapter is unavailable on this device.")
+        val device = adapter.getRemoteDevice(cleanMac)
+        @Suppress("MissingPermission")
+        val socket = device.createRfcommSocketToServiceRecord(SPP_UUID)
+        socket.use { rfcomm ->
+          @Suppress("MissingPermission")
+          rfcomm.connect()
+          rfcomm.outputStream.use { out ->
+            out.write(zpl.toByteArray(StandardCharsets.UTF_8))
+            out.flush()
+          }
+        }
+        promise.resolve(true)
+      } catch (err: SecurityException) {
+        promise.reject("ZPL_BT_PERMISSION", "Bluetooth permission is required to print labels.", err)
+      } catch (err: Exception) {
+        promise.reject("ZPL_BT_ERROR", err.message ?: "Bluetooth label print failed.", err)
+      }
+    }
+  }
+
+  @ReactMethod
+  fun listPairedBluetoothPrinters(promise: Promise) {
+    try {
+      val manager = reactCtx.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+      val adapter = manager?.adapter
+      val list = Arguments.createArray()
+      if (adapter != null) {
+        @Suppress("MissingPermission")
+        for (device in adapter.bondedDevices) {
+          val entry = Arguments.createMap().apply {
+            @Suppress("MissingPermission")
+            putString("name", device.name ?: device.address)
+            putString("address", device.address)
+          }
+          list.pushMap(entry)
+        }
+      }
+      promise.resolve(list)
+    } catch (err: SecurityException) {
+      promise.reject("ZPL_BT_PERMISSION", "Bluetooth permission is required to list paired printers.", err)
+    } catch (err: Exception) {
+      promise.reject("ZPL_BT_LIST_ERROR", err.message ?: "Unable to query paired Bluetooth printers.", err)
+    }
+  }
+
+  companion object {
+    private val SPP_UUID: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
+  }
+}
+`
+}
+
+/** Generates `E1HardwarePackage.kt` registering the scanner, MDM, and ZPL label printer native modules. */
+export function buildHardwarePackageKt(androidPackage: string): string {
+  return `package ${androidPackage}.hardware
+
+import com.facebook.react.ReactPackage
+import com.facebook.react.bridge.NativeModule
+import com.facebook.react.bridge.ReactApplicationContext
+import com.facebook.react.uimanager.ViewManager
+
+class E1HardwarePackage : ReactPackage {
+  override fun createNativeModules(reactContext: ReactApplicationContext): List<NativeModule> =
+    listOf(
+      E1HardwareScannerModule(reactContext),
+      E1ManagedConfigModule(reactContext),
+      E1LabelPrinterModule(reactContext),
+    )
+
+  override fun createViewManagers(reactContext: ReactApplicationContext): List<ViewManager<*, *>> =
+    emptyList()
+}
+`
+}
+
+/** Injects rugged physical keypad (F1–F10, Enter, Escape) event forwarding into `MainActivity.kt`. */
+export function injectHardwareKeyDispatcherInMainActivity(source: string): string {
+  if (source.includes('E1HardwareKey')) {
+    return source
+  }
+  let updated = source
+  const imports = [
+    'import android.view.KeyEvent',
+    'import com.facebook.react.modules.core.DeviceEventManagerModule',
+  ]
+  for (const imp of imports) {
+    if (!updated.includes(imp)) {
+      updated = updated.replace(/^(package [^\n]+\n)/, `$1${imp}\n`)
+    }
+  }
+  const methodSnippet = `
+  override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+    if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+      val mapped = when (event.keyCode) {
+        KeyEvent.KEYCODE_F1 -> "F1"
+        KeyEvent.KEYCODE_F2 -> "F2"
+        KeyEvent.KEYCODE_F3 -> "F3"
+        KeyEvent.KEYCODE_F4 -> "F4"
+        KeyEvent.KEYCODE_F5 -> "F5"
+        KeyEvent.KEYCODE_F6 -> "F6"
+        KeyEvent.KEYCODE_F7 -> "F7"
+        KeyEvent.KEYCODE_F8 -> "F8"
+        KeyEvent.KEYCODE_F9 -> "F9"
+        KeyEvent.KEYCODE_F10 -> "F10"
+        KeyEvent.KEYCODE_ESCAPE -> "Escape"
+        else -> null
+      }
+      if (mapped != null) {
+        reactInstanceManager?.currentReactContext
+          ?.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+          ?.emit("E1HardwareKey", mapped)
+      }
+    }
+    return super.dispatchKeyEvent(event)
+  }
+`
+  const lastBrace = updated.lastIndexOf('}')
+  if (lastBrace >= 0) {
+    updated = `${updated.slice(0, lastBrace)}${methodSnippet}}\n`
+  }
+  return updated
+}
+
+function injectHardwarePackageInMainApp(source: string, androidPackage: string): string {
+  const importLine = `import ${androidPackage}.hardware.E1HardwarePackage`
+  let updated = source
+  if (!updated.includes(importLine)) {
+    updated = updated.replace(/^(package [^\n]+\n)/, `$1\n${importLine}\n`)
+  }
+  if (!updated.includes('add(E1HardwarePackage())')) {
+    updated = updated.replace(
+      /(PackageList\(this\)\.packages\.apply\s*\{)/,
+      `$1\n              add(E1HardwarePackage())`,
+    )
+  }
+  return updated
+}
+
+/**
+ * Expo Config Plugin wiring native Android Zebra DataWedge / Honeywell Scan-to-Intent
+ * BroadcastReceiver, DataWedge profile auto-provisioning, and Android Enterprise MDM AppConfig.
+ */
+export const withE1HardwareAndMdm: ConfigPlugin<E1HardwarePluginOptions> = (config, options) => {
+  const zebraAction = options.zebraIntentAction ?? DEFAULT_ZEBRA_ACTION
+  const honeywellAction = options.honeywellIntentAction ?? DEFAULT_HONEYWELL_ACTION
+  const pkgPath = options.androidPackage.replaceAll('.', '/')
+
+  const withManifest = withAndroidManifest(config, (result) => {
+    const app = result.modResults.manifest.application?.[0]
+    if (!app) {
+      throw new Error('Android manifest application entry is required.')
+    }
+    const meta = app['meta-data'] ?? []
+    const key = 'android.content.APP_RESTRICTIONS'
+    if (!meta.some((entry) => entry.$['android:name'] === key)) {
+      meta.push({
+        $: {
+          'android:name': key,
+          'android:resource': '@xml/e1_app_restrictions',
+        },
+      })
+      app['meta-data'] = meta
+    }
+    return result
+  })
+
+  const withMainApp = withMainApplication(withManifest, (result) => {
+    if (result.modResults.language === 'kt') {
+      result.modResults.contents = injectHardwarePackageInMainApp(
+        result.modResults.contents,
+        options.androidPackage,
+      )
+    }
+    return result
+  })
+
+  const withKeypad = withMainActivity(withMainApp, (result) => {
+    if (result.modResults.language === 'kt') {
+      result.modResults.contents = injectHardwareKeyDispatcherInMainActivity(
+        result.modResults.contents,
+      )
+    }
+    return result
+  })
+
+  return withDangerousMod(withKeypad, [
+    'android',
+    async (result) => {
+      const root = result.modRequest.platformProjectRoot
+      const xmlDir = join(root, 'app/src/main/res/xml')
+      const ktDir = join(root, 'app/src/main/java', pkgPath, 'hardware')
+      await mkdir(xmlDir, { recursive: true })
+      await mkdir(ktDir, { recursive: true })
+      await writeFile(
+        join(xmlDir, 'e1_app_restrictions.xml'),
+        buildAndroidAppRestrictionsXml(),
+        'utf8',
+      )
+      await writeFile(
+        join(ktDir, 'E1HardwareScannerModule.kt'),
+        buildHardwareScannerModuleKt(options.androidPackage, zebraAction, honeywellAction),
+        'utf8',
+      )
+      await writeFile(
+        join(ktDir, 'E1ManagedConfigModule.kt'),
+        buildManagedConfigModuleKt(options.androidPackage),
+        'utf8',
+      )
+      await writeFile(
+        join(ktDir, 'E1LabelPrinterModule.kt'),
+        buildLabelPrinterModuleKt(options.androidPackage),
+        'utf8',
+      )
+      await writeFile(
+        join(ktDir, 'E1HardwarePackage.kt'),
+        buildHardwarePackageKt(options.androidPackage),
+        'utf8',
+      )
+      return result
+    },
+  ])
+}

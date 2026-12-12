@@ -1,0 +1,730 @@
+import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import {
+  constants,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
+import { basename, join, relative, resolve } from 'node:path'
+import { parseEnv } from 'node:util'
+
+import {
+  gitAt,
+  isNodeError,
+  packageName,
+  releaseAt,
+  releaseOf,
+  STATUS_ARGS,
+  TAG_PATTERN,
+  versionIn,
+  type Git,
+} from '../packages/rondo-packager/src/index.ts'
+
+// `pnpm release` shows where things stand. `pnpm release patch|minor|major [--rc] [--dry-run]`
+// checks, tags, packages, and copies one release, or changes nothing. `pnpm release finish`
+// completes one that was interrupted after its tag. See the README's Releasing section.
+
+export type Bump = 'patch' | 'minor' | 'major'
+
+export interface Request {
+  readonly action: 'status' | 'release' | 'finish'
+  readonly bump?: Bump
+  readonly candidate: boolean
+  readonly dryRun: boolean
+  /** Release without a backed-up copy, for a machine with no share. */
+  readonly noCopy: boolean
+}
+
+const RELEASE_BRANCH = 'main'
+export const COPY_SETTING = 'E1_PAGES_RELEASE_COPY_DIR'
+const BUMPS: readonly Bump[] = ['patch', 'minor', 'major']
+const USAGE = `Usage: pnpm release [patch|minor|major] [--rc] [--dry-run] [--no-copy]
+       pnpm release finish [--no-copy]
+
+  patch      1.2.0 -> 1.2.1, for fixes
+  minor      1.2.0 -> 1.3.0, for new behavior
+  major      1.2.0 -> 2.0.0, for changes people must prepare for
+  --rc       a release candidate of that version: 1.3.0-rc.1, then rc.2; the plain bump releases it
+  --dry-run  run the checks and show the release; nothing is tagged, built, packaged, or copied
+  --no-copy  release without the backed-up copy that ${COPY_SETTING} names
+  finish     complete a release that stopped after its tag: build, package, and copy it
+
+With no arguments, shows where things stand and what each choice would make.`
+
+/** `1 commit`, `3 commits`. */
+function plural(count: number, noun: string): string {
+  return `${count} ${noun}${count === 1 ? '' : 's'}`
+}
+
+export function parseRequest(args: readonly string[]): Request | string {
+  const flags = new Set(args.filter((arg) => arg.startsWith('--')))
+  const words = args.filter((arg) => !arg.startsWith('--'))
+  const unknown = [...flags].find((flag) => !['--rc', '--dry-run', '--no-copy'].includes(flag))
+  const [word, extra] = words
+  if (unknown !== undefined || extra !== undefined) {
+    return `Don't know "${unknown ?? extra}".\n\n${USAGE}`
+  }
+  const options = {
+    candidate: flags.has('--rc'),
+    dryRun: flags.has('--dry-run'),
+    noCopy: flags.has('--no-copy'),
+  }
+  if (word === undefined) {
+    return flags.size === 0
+      ? { action: 'status', ...options }
+      : `Say which part to bump: patch, minor, or major.\n\n${USAGE}`
+  }
+  if (word === 'finish') {
+    return options.candidate || options.dryRun
+      ? `finish takes only --no-copy.\n\n${USAGE}`
+      : { action: 'finish', ...options }
+  }
+  const bump = BUMPS.find((each) => each === word)
+  return bump === undefined
+    ? `Don't know "${word}".\n\n${USAGE}`
+    : { action: 'release', bump, ...options }
+}
+
+type Core = readonly [number, number, number]
+
+function coreOf(version: string): Core {
+  const [major = 0, minor = 0, patch = 0] = (version.split('-')[0] ?? '').split('.').map(Number)
+  return [major, minor, patch]
+}
+
+function compareCores(a: Core, b: Core): number {
+  return a[0] - b[0] || a[1] - b[1] || a[2] - b[2]
+}
+
+/** The newest final release among `versions` (prereleases skipped), or 0.0.0 before the first. */
+export function latestFinal(versions: readonly string[]): string {
+  const finals = versions.filter((version) => !version.includes('-'))
+  return finals.toSorted((a, b) => compareCores(coreOf(b), coreOf(a)))[0] ?? '0.0.0'
+}
+
+function bumped([major, minor, patch]: Core, bump: Bump): string {
+  switch (bump) {
+    case 'major':
+      return `${major + 1}.0.0`
+    case 'minor':
+      return `${major}.${minor + 1}.0`
+    case 'patch':
+      return `${major}.${minor}.${patch + 1}`
+  }
+}
+
+/**
+ * The version a bump makes from the releases there are. A candidate counts up from the highest
+ * `-rc.N` of its version; the plain bump of a version with candidates releases it.
+ */
+export function nextVersion(versions: readonly string[], bump: Bump, candidate: boolean): string {
+  const target = bumped(coreOf(latestFinal(versions)), bump)
+  if (versions.includes(target)) {
+    throw new Error(`${target} is already released.`)
+  }
+  if (!candidate) {
+    return target
+  }
+  const numbers = versions.flatMap((version) => {
+    const match = new RegExp(`^${target.replaceAll('.', '\\.')}-rc\\.(\\d+)$`).exec(version)
+    return match === null ? [] : [Number(match[1])]
+  })
+  return `${target}-rc.${Math.max(0, ...numbers) + 1}`
+}
+
+/**
+ * Why HEAD can't take `version`, if it can't. A commit is released once, except that a candidate's
+ * commit may become the release it was a candidate for.
+ */
+export function alreadyReleased(atHead: string | undefined, version: string): string | undefined {
+  if (atHead === undefined) {
+    return undefined
+  }
+  const promotes =
+    atHead.includes('-') &&
+    !version.includes('-') &&
+    compareCores(coreOf(atHead), coreOf(version)) === 0
+  return promotes
+    ? undefined
+    : `This commit is already released as ${atHead}. If its zip is missing, run: pnpm release finish`
+}
+
+/** Ignition's module.xml requires numeric `major.minor.patch` (stripping `-rc.N` suffixes). */
+export function ignitionModlVersion(version: string): string {
+  return version.split('-')[0] || '0.1.0'
+}
+
+/** Output filename produced by `packages/rondo-ignition-module` for a stamped release version. */
+export function ignitionModlFilename(version: string, signed: boolean): string {
+  return signed ? `E1Stacks-${version}.modl` : `E1Stacks-${version}.unsigned.modl`
+}
+
+/** Stamps and builds `E1Stacks-<version>.modl` via Gradle when Ignition release artifacts are requested. */
+export function stampIgnitionModl(
+  root: string,
+  version: string,
+  env: NodeJS.ProcessEnv = process.env,
+): { readonly ok: boolean; readonly outputPath?: string | undefined; readonly message: string } {
+  const modlDir = join(root, 'packages', 'rondo-ignition-module')
+  if (!existsSync(join(modlDir, 'build.gradle.kts'))) {
+    return { ok: false, message: 'packages/rondo-ignition-module is not present in this checkout.' }
+  }
+  const run = spawnSync(
+    'gradle',
+    ['-p', modlDir, 'clean', 'build', `-Pproject_version=${version}`, '--no-daemon'],
+    {
+      cwd: root,
+      env: { ...env, E1_MODL_VERSION: version },
+      encoding: 'utf8',
+    },
+  )
+  if (run.error !== undefined || run.status !== 0) {
+    return {
+      ok: false,
+      message: run.error?.message ?? (run.stderr.trim() || `gradle exited with ${run.status}`),
+    }
+  }
+  const signedPath = join(modlDir, 'build', ignitionModlFilename(version, true))
+  const unsignedPath = join(modlDir, 'build', ignitionModlFilename(version, false))
+  const builtPath = existsSync(signedPath) ? signedPath : unsignedPath
+  if (!existsSync(builtPath)) {
+    return { ok: false, message: `Expected .modl not found under ${join(modlDir, 'build')}` }
+  }
+  const destDir = join(root, 'release')
+  mkdirSync(destDir, { recursive: true })
+  const destPath = join(destDir, basename(builtPath))
+  copyFileSync(builtPath, destPath)
+  writeChecksum(destPath)
+  return { ok: true, outputPath: destPath, message: `Stamped ${basename(destPath)}` }
+}
+
+/** The tag's message: the version, then each commit since the last release, oldest first. */
+export function releaseNotes(version: string, subjects: readonly string[]): string {
+  const lines =
+    subjects.length === 0
+      ? ['- No changes since the last release.']
+      : subjects.map((subject) => `- ${subject}`)
+  return `E1 Pages ${version}\n\n${lines.join('\n')}\n`
+}
+
+/** A git command whose failure must stop the release, with git's own words. */
+export type MustGit = (args: readonly string[]) => string
+
+export function mustGitAt(cwd: string): MustGit {
+  return (args) => {
+    const run = spawnSync('git', args, { cwd, encoding: 'utf8' })
+    if (run.error !== undefined) {
+      throw new Error(
+        `git couldn't be started (${run.error.message}). Install Git for Windows with "Git from the command line", then open a new terminal.`,
+      )
+    }
+    if (run.status !== 0) {
+      throw new Error(`git ${args.join(' ')} failed: ${run.stderr.trim() || `exit ${run.status}`}`)
+    }
+    return run.stdout.trim()
+  }
+}
+
+export interface Step {
+  readonly label: string
+  readonly args: readonly string[]
+  readonly cwd?: string
+}
+
+/** What a release does to the outside world, so tests can run one without a real build. */
+export interface Tools {
+  readonly root: string
+  /** For questions whose failure is an answer, such as "is HEAD on a branch?". */
+  readonly git: Git
+  /** For everything else. */
+  readonly must: MustGit
+  /** Runs a check, build, or package step; false if it failed, with its output already shown. */
+  readonly run: (step: Step) => boolean
+  readonly write: (text: string) => void
+  /** The environment, for the copy setting. */
+  readonly env: Readonly<Record<string, string | undefined>>
+}
+
+/** Every check `pnpm run verify` runs, then the build and package, all through this Node: no shell. */
+export function steps(root: string): { checks: Step[]; build: Step[] } {
+  const vp = join(root, 'node_modules', 'vite-plus', 'bin', 'vp')
+  return {
+    checks: [
+      { label: 'Format, lint, and types', args: [vp, 'check'] },
+      { label: 'Tests', args: [vp, 'test', 'run'] },
+      {
+        label: 'Changed safety mutations',
+        args: [join(root, 'scripts', 'mutation-check.ts'), '--changed'],
+      },
+    ],
+    build: [
+      { label: 'Build', args: [vp, 'build'], cwd: join(root, 'apps', 'studio') },
+      { label: 'Package', args: [join(root, 'scripts', 'package-classic-page.ts'), 'studio'] },
+    ],
+  }
+}
+
+/** Where to keep a copy of each release, if set, from the environment or `.env.local`. */
+export function copyDirectory(tools: Tools): string | undefined {
+  const local = join(tools.root, '.env.local')
+  const text = existsSync(local) ? readFileSync(local, 'utf8') : ''
+  // Unquoted, `#` starts a comment, which would quietly shorten a path such as `C:\A#B`.
+  if (new RegExp(`^\\s*(?:export\\s+)?${COPY_SETTING}\\s*=\\s*[^'"\\s][^\\n]*#`, 'm').test(text)) {
+    throw new Error(
+      `${COPY_SETTING} in .env.local has a # that would cut the path short. Put the path in single quotes: ${COPY_SETTING}='C:\\Releases#1'`,
+    )
+  }
+  const directory = (tools.env[COPY_SETTING] ?? parseEnv(text)[COPY_SETTING])?.trim()
+  return directory === '' ? undefined : directory
+}
+
+function reachable(directory: string): boolean {
+  return existsSync(directory) && statSync(directory).isDirectory()
+}
+
+/** The copy folder, checked before anything changes; undefined when the release goes uncopied. */
+function copyTarget(tools: Tools, request: Request): string | undefined {
+  if (request.noCopy) {
+    return undefined
+  }
+  const directory = copyDirectory(tools)
+  if (directory === undefined) {
+    throw new Error(
+      `${COPY_SETTING} isn't set, so this release would have no backed-up copy. Set it in .env.local, or release with --no-copy.`,
+    )
+  }
+  if (!reachable(directory)) {
+    throw new Error(
+      `${directory} isn't a folder this machine can reach. Connect the share, or check ${COPY_SETTING}. A mapped drive can be missing in an administrator terminal; a \\\\server\\share path isn't.`,
+    )
+  }
+  return directory
+}
+
+/** Everything about the repository a release depends on, read before anything changes. */
+interface Repository {
+  readonly commit: string
+  readonly versions: string[]
+  readonly latest: string
+  readonly atHead: string | undefined
+  readonly subjects: string[]
+  readonly problems: string[]
+}
+
+/** On main with nothing uncommitted: what must still hold when the tag is made. */
+function placeProblems(tools: Tools): string[] {
+  const problems: string[] = []
+  const branch = tools.git(['symbolic-ref', '--quiet', '--short', 'HEAD'])
+  if (branch !== RELEASE_BRANCH) {
+    problems.push(
+      `Releases come from ${RELEASE_BRANCH}, and this is ${branch ?? 'a detached HEAD'}. Switch with: git switch ${RELEASE_BRANCH}`,
+    )
+  }
+  const status = tools.must(STATUS_ARGS)
+  if (status !== '') {
+    problems.push(
+      `There are uncommitted changes or new files, so the release wouldn't match any commit:\n${status}`,
+    )
+  }
+  return problems
+}
+
+function headCommit(tools: Tools): string {
+  return tools.must(['rev-parse', '--verify', 'HEAD^{commit}'])
+}
+
+/** `releaseAt` and friends through the strict runner: a failed lookup must not read as "no tag". */
+function strict(tools: Tools): Git {
+  return (args) => tools.must(args)
+}
+
+/** `merge-base --is-ancestor` exits 1 for "no"; any other failure is git failing, not an answer. */
+function isAncestor(tools: Tools, ancestor: string, commit: string): boolean {
+  const run = spawnSync('git', ['merge-base', '--is-ancestor', ancestor, commit], {
+    cwd: tools.root,
+    encoding: 'utf8',
+  })
+  if (run.status === 0 || run.status === 1) {
+    return run.status === 0
+  }
+  throw new Error(
+    `git merge-base --is-ancestor failed: ${run.stderr.trim() || run.error?.message || `exit ${run.status}`}`,
+  )
+}
+
+function readRepository(tools: Tools): Repository {
+  const commit = headCommit(tools)
+  const tags = tools.must(['tag', '--no-column', '--list', TAG_PATTERN]).split('\n').filter(Boolean)
+  const versions = tags.map(releaseOf)
+  const latest = latestFinal(versions)
+  const problems = placeProblems(tools)
+  const released = versions.includes(latest)
+  // Every tag reserves its version, but only a release this commit came from can be its base.
+  if (released && !isAncestor(tools, `v${latest}`, commit)) {
+    problems.push(
+      `The newest release, v${latest}, isn't in this branch's history, so a release from here wouldn't contain it. Merge it into ${RELEASE_BRANCH} first.`,
+    )
+  }
+  const range = released ? `v${latest}..${commit}` : commit
+  const log = tools.must(['log', '--no-merges', '--reverse', '--format=%s', range])
+  const atHead = releaseAt(strict(tools), commit)
+  return { commit, versions, latest, atHead, subjects: log.split('\n').filter(Boolean), problems }
+}
+
+function sha256(path: string): string {
+  return createHash('sha256').update(readFileSync(path)).digest('hex')
+}
+
+/**
+ * Puts `source` in `directory` under its own name, never over another file: the copy fails at once
+ * if the name is taken, on a share too. Nothing in `directory` is ever deleted; a copy that went
+ * wrong is reported for a person to look at.
+ */
+export function placeCopy(source: string, directory: string): 'copied' | 'already there' {
+  const target = join(directory, basename(source))
+  try {
+    copyFileSync(source, target, constants.COPYFILE_EXCL)
+  } catch (error: unknown) {
+    if (!isNodeError(error, 'EEXIST')) {
+      throw error
+    }
+    if (sha256(target) === sha256(source)) {
+      return 'already there'
+    }
+    throw new Error(
+      `${target} already exists and differs from this release. If an earlier copy was interrupted, it's incomplete: remove it and run: pnpm release finish. Otherwise check which is right first; a delivered package is never replaced.`,
+      { cause: error },
+    )
+  }
+  if (sha256(target) !== sha256(source)) {
+    throw new Error(
+      `The copy at ${target} doesn't match the zip. Check it, remove it if it's the bad copy, and run: pnpm release finish`,
+    )
+  }
+  return 'copied'
+}
+
+/**
+ * The `<sha256>  <name>` file beside the zip, the format `sha256sum -c` reads. Written once: an
+ * existing one that disagrees means the zip changed after its release, which stops the copy.
+ */
+function writeChecksum(zip: string): void {
+  const path = `${zip}.sha256`
+  const line = `${sha256(zip)}  ${basename(zip)}\n`
+  if (!existsSync(path)) {
+    writeFileSync(path, line, { flag: 'wx' })
+    return
+  }
+  if (readFileSync(path, 'utf8') !== line) {
+    throw new Error(
+      `${basename(zip)} doesn't match ${basename(path)}, so the zip may have changed since it was released. Find the delivered copy before going further; if you're sure the zip is right, delete ${basename(path)} and run: pnpm release finish`,
+    )
+  }
+}
+
+/**
+ * Builds and packages `commit`, which HEAD must be; returns the zip. A zip already in release/ under
+ * this version is kept only if the new one matches it byte for byte. The tree is checked again
+ * between the build and the package, so an edit made while it built can't ship under the version.
+ */
+function publish(tools: Tools, version: string, commit: string): string {
+  const zip = join(tools.root, 'release', packageName(version))
+  const [build, pack] = steps(tools.root).build
+  if (build === undefined || pack === undefined) {
+    throw new Error('The build has no package step.')
+  }
+  if (!tools.run(build)) {
+    throw new Error('The build failed.')
+  }
+  const built = versionIn(
+    readFileSync(join(tools.root, 'apps', 'studio', 'dist', 'home.html'), 'utf8'),
+    'studio',
+  )
+  if (built !== version) {
+    throw new Error(`The build came out as ${built ?? 'no version'}, not ${version}.`)
+  }
+  if (
+    !tools.run({
+      label: 'Browser smoke and production config',
+      args: [join(tools.root, 'scripts', 'smoke-stacks.ts')],
+    })
+  ) {
+    throw new Error('The browser smoke check failed.')
+  }
+  unchanged(tools, commit, 'while it built')
+  if (!tools.run(pack) || !existsSync(zip)) {
+    throw new Error('The package failed.')
+  }
+  if (tools.env.E1_RELEASE_WITH_IGNITION === '1') {
+    const modl = stampIgnitionModl(tools.root, version, tools.env)
+    if (!modl.ok) {
+      throw new Error(`Ignition .modl release stamping failed: ${modl.message}`)
+    }
+    tools.write(`${modl.message}\n`)
+  }
+  return zip
+}
+
+/** Removes a tag this run made, and says truthfully whether that worked. */
+function untag(tools: Tools, tag: string, why: string): never {
+  const removed = tools.git(['tag', '-d', tag]) !== undefined
+  throw new Error(
+    removed
+      ? `${why} The tag ${tag} was removed, so nothing was released. Fix it, commit, and run the release again.`
+      : `${why} The tag ${tag} couldn't be removed, so it's still there, with no zip. Fix the problem and run: pnpm release finish. Or remove the tag with: git tag -d ${tag}`,
+  )
+}
+
+function copyAll(tools: Tools, zip: string, directory: string): number {
+  try {
+    for (const file of [zip, `${zip}.sha256`]) {
+      const outcome = placeCopy(file, directory)
+      const verb = outcome === 'copied' ? 'Copied to' : 'Already in'
+      tools.write(`  ${verb} ${join(directory, basename(file))}\n`)
+    }
+    tools.write(
+      '  It is backed up once the share or OneDrive has synced it; check it shows as synced.\n',
+    )
+    return 0
+  } catch (error: unknown) {
+    const reason = error instanceof Error ? error.message : String(error)
+    tools.write(
+      `  The copy failed: ${reason}\n  The release stands. Fix that, then run: pnpm release finish\n`,
+    )
+    return 1
+  }
+}
+
+function copyAndAdvise(
+  tools: Tools,
+  version: string,
+  zip: string,
+  directory: string | undefined,
+): number {
+  const name = relative(tools.root, zip)
+  try {
+    writeChecksum(zip)
+  } catch (error: unknown) {
+    const reason = error instanceof Error ? error.message : String(error)
+    tools.write(
+      `  ${name}\n  Its .sha256 couldn't be written: ${reason}\n  The release stands. Fix that, then run: pnpm release finish\n`,
+    )
+    return 1
+  }
+  tools.write(`  ${name}\n  sha256 ${sha256(zip)}  (also in ${basename(zip)}.sha256)\n`)
+  let exitCode = 0
+  if (directory === undefined) {
+    tools.write(
+      '  Not copied anywhere (--no-copy). Keep the zip and its .sha256 somewhere backed up.\n',
+    )
+  } else {
+    exitCode = copyAll(tools, zip, directory)
+  }
+  tools.write(
+    `\nNext: upload ${name} at Manage Content - Classic Pages > Upload HTML Content, then check that the page's header says Version ${version}.\n`,
+  )
+  if (tools.git(['remote', 'get-url', 'origin']) !== undefined) {
+    tools.write(`Share the tag: git push origin v${version}\n`)
+  }
+  return exitCode
+}
+
+/** A lock in release/, so two releases can't run at once in one clone. */
+function withLock(tools: Tools, work: () => number): number {
+  const directory = join(tools.root, 'release')
+  mkdirSync(directory, { recursive: true })
+  const lock = join(directory, '.release.lock')
+  try {
+    writeFileSync(lock, `${process.pid}\n`, { flag: 'wx' })
+  } catch (error: unknown) {
+    if (isNodeError(error, 'EEXIST')) {
+      const holder = readFileSync(lock, 'utf8').trim()
+      throw new Error(
+        `Another release is running here (process ${holder}), or one stopped without cleaning up, such as after Ctrl+C. If that process is gone (Windows: tasklist /FI "PID eq ${holder}"; elsewhere: ps -p ${holder}), delete ${relative(tools.root, lock)}, then run pnpm release to see where things stand.`,
+      )
+    }
+    throw error
+  }
+  try {
+    return work()
+  } finally {
+    rmSync(lock, { force: true })
+  }
+}
+
+/** HEAD is still `commit` with nothing uncommitted: what was checked is what gets released. */
+function unchanged(tools: Tools, commit: string, when: string): void {
+  const reasons = [
+    ...(headCommit(tools) === commit ? [] : ['HEAD moved to another commit.']),
+    ...(tools.must(STATUS_ARGS) === '' ? [] : ['Files changed, or new ones appeared.']),
+  ]
+  if (reasons.length > 0) {
+    throw new Error(`The repository changed ${when}.\n\n${reasons.join('\n')}`)
+  }
+}
+
+function makeRelease(tools: Tools, request: Request, bump: Bump): number {
+  const directory = copyTarget(tools, request)
+  const repository = readRepository(tools)
+  const version = nextVersion(repository.versions, bump, request.candidate)
+  const taken = alreadyReleased(repository.atHead, version)
+  const problems = [...repository.problems, ...(taken === undefined ? [] : [taken])]
+  if (problems.length > 0) {
+    throw new Error(`Nothing was released.\n\n${problems.join('\n\n')}`)
+  }
+  const tag = `v${version}`
+  const notes = releaseNotes(version, repository.subjects)
+  const count = plural(repository.subjects.length, 'commit')
+  tools.write(
+    `${request.dryRun ? 'Dry run: ' : ''}Release ${version} (from ${repository.latest}, ${count}), copied to ${directory ?? 'nowhere'}\n\n${notes.split('\n').slice(2).join('\n')}\n`,
+  )
+  if (!steps(tools.root).checks.every((step) => tools.run(step))) {
+    throw new Error('Nothing was released. Fix the checks above, commit, and run it again.')
+  }
+  if (request.dryRun) {
+    tools.write('\nDry run: the checks passed. Nothing was tagged, built, packaged, or copied.\n')
+    return 0
+  }
+  try {
+    unchanged(tools, repository.commit, 'while the checks ran')
+  } catch (error: unknown) {
+    throw new Error(
+      `Nothing was released: ${error instanceof Error ? error.message : String(error)}`,
+    )
+  }
+  tools.must(['tag', '-a', tag, '--cleanup=verbatim', '-m', notes, repository.commit])
+  // Until the zip is saved, a failure takes the tag back; after, the release stands.
+  let zip: string
+  try {
+    zip = publish(tools, version, repository.commit)
+  } catch (error: unknown) {
+    const reason = error instanceof Error ? error.message : String(error)
+    if (existsSync(join(tools.root, 'release', packageName(version)))) {
+      throw new Error(
+        `${reason} The zip for ${version} was saved, so the release stands with its tag. Run: pnpm release finish`,
+        { cause: error },
+      )
+    }
+    untag(tools, tag, reason)
+  }
+  tools.write(`\nReleased ${version}\n`)
+  return copyAndAdvise(tools, version, zip, directory)
+}
+
+/**
+ * Completes a release whose tag is on HEAD, from any branch or a detached checkout of the tag. A zip
+ * already saved is only copied, so a changed `.env.local` can't stop its backup; a missing one is
+ * built, which needs a clean tree.
+ */
+function finishRelease(tools: Tools, request: Request): number {
+  const directory = copyTarget(tools, request)
+  const commit = headCommit(tools)
+  const version = releaseAt(strict(tools), commit)
+  if (version === undefined) {
+    throw new Error(
+      'Nothing was finished: this commit has no release tag. Check out the tag to finish (git switch --detach v1.2.1), or release this commit with: pnpm release patch',
+    )
+  }
+  tools.write(`Finishing ${version}\n`)
+  let zip = join(tools.root, 'release', packageName(version))
+  if (!existsSync(zip)) {
+    unchanged(tools, commit, 'before the build')
+    zip = publish(tools, version, commit)
+  }
+  return copyAndAdvise(tools, version, zip, directory)
+}
+
+function showStatus(tools: Tools): number {
+  const repository = readRepository(tools)
+  const first = repository.versions.length === 0
+  tools.write(`Latest release: ${first ? 'none yet' : repository.latest}\n`)
+  tools.write(`Since then: ${plural(repository.subjects.length, 'commit')}\n\n`)
+  for (const bump of BUMPS) {
+    const next = nextVersion(repository.versions, bump, false)
+    const note = first && bump === 'major' ? '   (the usual first release)' : ''
+    tools.write(`  pnpm release ${bump.padEnd(6)} makes ${next}${note}\n`)
+  }
+  tools.write(
+    `  pnpm release minor --rc makes ${nextVersion(repository.versions, 'minor', true)}\n`,
+  )
+  const { atHead } = repository
+  if (atHead !== undefined && !existsSync(join(tools.root, 'release', packageName(atHead)))) {
+    tools.write(`\n${atHead} is tagged here but has no zip. Run: pnpm release finish\n`)
+  }
+  try {
+    tools.write(`\nCopies go to: ${copyDirectory(tools) ?? `nowhere yet; set ${COPY_SETTING}`}\n`)
+  } catch (error: unknown) {
+    tools.write(`\n${error instanceof Error ? error.message : String(error)}\n`)
+  }
+  for (const problem of repository.problems) {
+    tools.write(`\nBefore releasing: ${problem}\n`)
+  }
+  return 0
+}
+
+/** Runs a request against the repository at `tools.root`; returns the exit code. */
+export function runRelease(tools: Tools, request: Request): number {
+  switch (request.action) {
+    case 'status':
+      return showStatus(tools)
+    case 'finish':
+      return withLock(tools, () => finishRelease(tools, request))
+    case 'release': {
+      const { bump } = request
+      if (bump === undefined) {
+        throw new Error('A release needs patch, minor, or major.')
+      }
+      return withLock(tools, () => makeRelease(tools, request, bump))
+    }
+  }
+}
+
+/** Runs a step through this Node, quietly; its output is shown only when it fails. */
+function runStep(root: string, step: Step): boolean {
+  process.stdout.write(`  ${step.label}... `)
+  const result = spawnSync(process.execPath, step.args, {
+    cwd: step.cwd ?? root,
+    encoding: 'utf8',
+    env: { ...process.env, NO_COLOR: '1' },
+    maxBuffer: 64 * 1024 * 1024,
+  })
+  if (result.status === 0) {
+    process.stdout.write('ok\n')
+    return true
+  }
+  const detail = `${result.stdout}${result.stderr}${result.error?.message ?? ''}`
+  process.stdout.write(`failed\n\n${detail}\n`)
+  return false
+}
+
+function main(): void {
+  const request = parseRequest(process.argv.slice(2))
+  if (typeof request === 'string') {
+    process.stderr.write(`${request}\n`)
+    process.exit(1)
+  }
+  const root = resolve('.')
+  const tools: Tools = {
+    root,
+    git: gitAt(root),
+    must: mustGitAt(root),
+    run: (step) => runStep(root, step),
+    write: (text) => process.stdout.write(text),
+    env: process.env,
+  }
+  try {
+    process.exitCode = runRelease(tools, request)
+  } catch (error: unknown) {
+    process.stderr.write(`\n${error instanceof Error ? error.message : String(error)}\n`)
+    process.exitCode = 1
+  }
+}
+
+if (import.meta.main) {
+  main()
+}

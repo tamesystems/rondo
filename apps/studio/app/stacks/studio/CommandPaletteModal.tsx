@@ -1,0 +1,454 @@
+import { css, on, ref, type Handle } from 'remix/component'
+
+import type { StackBlock, StackSelection, StackSpec } from '@tamesystems/rondo-stacks'
+import {
+  color,
+  font,
+  Icon,
+  type IconName,
+  ModalDialog,
+  muted,
+  requestRender,
+} from '@tamesystems/rondo-ui'
+
+// Fuzzy quick-jump command palette (`⌘K` / `Ctrl+K`) across cards, blocks, fields,
+// orchestrations, scripts, and Studio tools.
+
+export interface PaletteCommand {
+  readonly id: string
+  readonly category: 'Card' | 'Block' | 'Field' | 'Orchestration' | 'Script' | 'Action'
+  readonly label: string
+  readonly detail: string
+  readonly icon: IconName
+  readonly selection?: StackSelection | undefined
+  readonly actionId?:
+    | 'flowMap'
+    | 'outline'
+    | 'addCard'
+    | 'addOrchestration'
+    | 'addDataService'
+    | 'preflight'
+    | 'snapshots'
+    | 'publish'
+    | 'driftCheck'
+    | 'viewportCafeOne'
+    | 'viewportPrint'
+    | undefined
+}
+
+export interface CommandPaletteModalProps {
+  readonly spec: StackSpec
+  readonly onSelectTarget: (selection: StackSelection) => void
+  readonly onRunAction: (actionId: NonNullable<PaletteCommand['actionId']>) => void
+  readonly onClose: () => void
+}
+
+function fallbackBlockLabel(block: StackBlock): string {
+  if (block.kind === 'form') {
+    return `Form (${block.fields.length} ${block.fields.length === 1 ? 'field' : 'fields'})`
+  }
+  if (block.kind === 'actions') {
+    return `Buttons (${block.buttons.length})`
+  }
+  if (block.kind === 'rawResponse') {
+    return block.label || 'Raw response'
+  }
+  if (block.kind === 'facts' || block.kind === 'metrics') {
+    return `${block.kind} (${block.items.length})`
+  }
+  if (block.kind === 'split') {
+    return 'Split layout'
+  }
+  return block.kind === 'banner' ? 'Banner' : block.id
+}
+
+function blockLabel(block: StackBlock): string {
+  if ('title' in block && typeof block.title === 'string' && block.title.trim() !== '') {
+    return block.title
+  }
+  return fallbackBlockLabel(block)
+}
+
+function collectBlocksForPalette(
+  cardId: string,
+  cardTitle: string,
+  blocks: readonly StackBlock[],
+  out: PaletteCommand[],
+): void {
+  for (const block of blocks) {
+    out.push({
+      id: `block:${cardId}:${block.id}`,
+      category: 'Block',
+      label: blockLabel(block),
+      detail: `${cardTitle} · ${block.kind}`,
+      icon: block.kind === 'table' ? 'rows' : 'layout',
+      selection: { kind: 'block', cardId, blockId: block.id },
+    })
+    if (block.kind === 'form') {
+      for (const field of block.fields) {
+        out.push({
+          id: `field:${cardId}:${block.id}:${field.id}`,
+          category: 'Field',
+          label: field.label || field.stateKey,
+          detail: `${cardTitle} · ${field.stateKey} (${field.kind})`,
+          icon: 'sliders',
+          selection: { kind: 'field', cardId, formId: block.id, fieldId: field.id },
+        })
+      }
+    } else if (block.kind === 'section') {
+      collectBlocksForPalette(cardId, cardTitle, block.blocks, out)
+    } else if (block.kind === 'split') {
+      collectBlocksForPalette(cardId, cardTitle, block.left, out)
+      collectBlocksForPalette(cardId, cardTitle, block.right, out)
+    }
+  }
+}
+
+const STUDIO_QUICK_ACTIONS: readonly PaletteCommand[] = [
+  {
+    id: 'act:publish',
+    category: 'Action',
+    label: 'Promote & publish to Rondo Player (JDV → JPY → JPD)',
+    detail: 'Diff changes, save shared draft, or publish',
+    icon: 'cloudUpload',
+    actionId: 'publish',
+  },
+  {
+    id: 'act:addDataService',
+    category: 'Action',
+    label: 'Add Direct JDE Table / View (AIS Data Service)',
+    detail: 'Query F4201, F41021, F03B11, or any business view read-only',
+    icon: 'database',
+    actionId: 'addDataService',
+  },
+  {
+    id: 'act:addOrchestration',
+    category: 'Action',
+    label: 'Add JD Edwards Orchestration',
+    detail: 'Bind a read or write AIS orchestration',
+    icon: 'link',
+    actionId: 'addOrchestration',
+  },
+  {
+    id: 'act:drift',
+    category: 'Action',
+    label: 'Verify all JDE bindings live (drift check)',
+    detail: 'Test read-only orchestrations & AIS Data Service tables',
+    icon: 'activity',
+    actionId: 'driftCheck',
+  },
+  {
+    id: 'act:flow',
+    category: 'Action',
+    label: 'Toggle workflow Flow Map',
+    detail: 'Visual card & drawer transitions',
+    icon: 'flow',
+    actionId: 'flowMap',
+  },
+  {
+    id: 'act:preflight',
+    category: 'Action',
+    label: 'Open safety preflight checklist',
+    detail: 'Inspect warnings and 1-click quick fixes',
+    icon: 'checkCircle',
+    actionId: 'preflight',
+  },
+  {
+    id: 'act:snapshots',
+    category: 'Action',
+    label: 'Open version snapshots',
+    detail: 'Save or restore named checkpoints',
+    icon: 'history',
+    actionId: 'snapshots',
+  },
+  {
+    id: 'act:cafeone',
+    category: 'Action',
+    label: 'Preview CaféOne 640px frame width',
+    detail: 'Check narrow EnterpriseOne side pane layout',
+    icon: 'layout',
+    actionId: 'viewportCafeOne',
+  },
+  {
+    id: 'act:print',
+    category: 'Action',
+    label: 'Preview Print / PDF A4 layout',
+    detail: 'Check clean executive print styling',
+    icon: 'file',
+    actionId: 'viewportPrint',
+  },
+  {
+    id: 'act:add-card',
+    category: 'Action',
+    label: 'Add a new card',
+    detail: 'Append another screen or detail drawer',
+    icon: 'plus',
+    actionId: 'addCard',
+  },
+]
+
+/** Indexes all cards, blocks, fields, orchestrations, scripts, and Studio commands for `⌘K`. */
+export function collectCommandPaletteItems(spec: StackSpec): PaletteCommand[] {
+  const out: PaletteCommand[] = []
+  for (const card of spec.cards) {
+    out.push({
+      id: `card:${card.id}`,
+      category: 'Card',
+      label: card.title,
+      detail: `${card.blocks.length} top-level block(s)`,
+      icon: 'file',
+      selection: { kind: 'card', cardId: card.id },
+    })
+    collectBlocksForPalette(card.id, card.title, card.blocks, out)
+  }
+  for (const [key, binding] of Object.entries(spec.orchestrations)) {
+    out.push({
+      id: `orch:${key}`,
+      category: 'Orchestration',
+      label: binding.label || binding.name,
+      detail: `${binding.name} · ${binding.mode === 'mutation' ? 'Write JDE' : 'Read JDE'}`,
+      icon: 'database',
+      selection: { kind: 'orchestration', key },
+    })
+  }
+  for (const [scriptId, script] of Object.entries(spec.scripts ?? {})) {
+    out.push({
+      id: `script:${scriptId}`,
+      category: 'Script',
+      label: script.label,
+      detail: script.mutates ? 'Write-enabled script' : 'Read-only script',
+      icon: 'code',
+      selection: { kind: 'script', scriptId },
+    })
+  }
+  out.push(...STUDIO_QUICK_ACTIONS)
+  return out
+}
+
+/** Filters palette items by space-separated case-insensitive tokens across label, detail, and category. */
+export function filterPaletteItems(
+  items: readonly PaletteCommand[],
+  query: string,
+): PaletteCommand[] {
+  const tokens = query
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((t) => t !== '')
+  if (tokens.length === 0) {
+    return [...items].slice(0, 24)
+  }
+  return items
+    .filter((item) => {
+      const hay = `${item.category} ${item.label} ${item.detail}`.toLowerCase()
+      return tokens.every((tok) => hay.includes(tok))
+    })
+    .slice(0, 24)
+}
+
+/** Keyboard-navigable `⌘K` quick-jump palette for large multi-card EnterpriseOne Stacks. */
+export function CommandPaletteModal(handle: Handle<CommandPaletteModalProps>) {
+  let query = ''
+  let activeIndex = 0
+
+  return () => {
+    const { spec, onSelectTarget, onRunAction, onClose } = handle.props
+    const allItems = collectCommandPaletteItems(spec)
+    const matches = filterPaletteItems(allItems, query)
+    const clampedIndex = matches.length === 0 ? 0 : Math.min(activeIndex, matches.length - 1)
+
+    const activate = (item: PaletteCommand | undefined) => {
+      if (!item) {
+        return
+      }
+      if (item.selection) {
+        onSelectTarget(item.selection)
+      } else if (item.actionId) {
+        onRunAction(item.actionId)
+      }
+      onClose()
+    }
+
+    return (
+      <ModalDialog title="Quick jump (⌘K)" onCancel={onClose}>
+        <div mix={wrap}>
+          <div mix={searchRow}>
+            <Icon name="search" size={15} color={color.textSecondary} />
+            <input
+              type="text"
+              aria-label="Search cards, blocks, fields, orchestrations, and actions"
+              placeholder="Jump to a card, table, field, orchestration, or action…"
+              value={query}
+              mix={[
+                searchInput,
+                ref((el: HTMLInputElement) => {
+                  queueMicrotask(() => el.focus())
+                }),
+                on('input', (event: Event & { readonly currentTarget: HTMLInputElement }) => {
+                  query = event.currentTarget.value
+                  activeIndex = 0
+                  requestRender(handle)
+                }),
+                on('keydown', (event) => {
+                  if (event.key === 'ArrowDown') {
+                    event.preventDefault()
+                    activeIndex = matches.length === 0 ? 0 : (clampedIndex + 1) % matches.length
+                    requestRender(handle)
+                  } else if (event.key === 'ArrowUp') {
+                    event.preventDefault()
+                    activeIndex =
+                      matches.length === 0
+                        ? 0
+                        : (clampedIndex - 1 + matches.length) % matches.length
+                    requestRender(handle)
+                  } else if (event.key === 'Enter') {
+                    event.preventDefault()
+                    activate(matches[clampedIndex])
+                  }
+                }),
+              ]}
+            />
+          </div>
+          {matches.length === 0 ? (
+            <p mix={[muted, emptyMsg]}>No matching cards, blocks, orchestrations, or actions.</p>
+          ) : (
+            <ul role="listbox" aria-label="Matching items" mix={list}>
+              {matches.map((item, idx) => {
+                const selected = idx === clampedIndex
+                return (
+                  <li key={item.id} role="option" aria-selected={selected}>
+                    <button
+                      type="button"
+                      mix={[
+                        rowBtn,
+                        selected ? rowBtnActive : undefined,
+                        on('mouseenter', () => {
+                          activeIndex = idx
+                          requestRender(handle)
+                        }),
+                        on('click', () => activate(item)),
+                      ]}
+                    >
+                      <span mix={rowLeft}>
+                        <Icon
+                          name={item.icon}
+                          size={14}
+                          color={selected ? color.brand : color.textSecondary}
+                        />
+                        <span mix={rowText}>
+                          <span mix={rowLabel}>{item.label}</span>
+                          <span mix={rowDetail}>{item.detail}</span>
+                        </span>
+                      </span>
+                      <span mix={catPill}>{item.category}</span>
+                    </button>
+                  </li>
+                )
+              })}
+            </ul>
+          )}
+          <div mix={hintBar}>
+            <span>↑↓ Navigate</span>
+            <span>↵ Jump</span>
+            <span>Esc Close</span>
+          </div>
+        </div>
+      </ModalDialog>
+    )
+  }
+}
+
+const wrap = css({ display: 'grid', gap: '10px', minWidth: 0 })
+const searchRow = css({
+  display: 'flex',
+  alignItems: 'center',
+  gap: '8px',
+  padding: '0 10px',
+  borderRadius: '6px',
+  border: `1px solid ${color.borderStrong}`,
+  background: color.surface,
+  '&:focus-within': { borderColor: color.brand, boxShadow: `0 0 0 2px ${color.brandTint}` },
+})
+const searchInput = css({
+  border: 'none',
+  outline: 'none',
+  background: 'transparent',
+  width: '100%',
+  height: '36px',
+  fontFamily: font.family,
+  fontSize: '13.5px',
+  color: color.text,
+})
+const list = css({
+  listStyle: 'none',
+  margin: 0,
+  padding: 0,
+  display: 'flex',
+  flexDirection: 'column',
+  gap: '4px',
+  maxHeight: '320px',
+  overflowY: 'auto',
+})
+const rowBtn = css({
+  appearance: 'none',
+  width: '100%',
+  margin: 0,
+  padding: '7px 10px',
+  borderRadius: '6px',
+  border: '1px solid transparent',
+  background: 'transparent',
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '10px',
+  textAlign: 'left',
+  fontFamily: 'inherit',
+  cursor: 'pointer',
+  '&:hover': { background: color.surfaceSubtle },
+})
+const rowBtnActive = css({
+  background: color.brandTint,
+  borderColor: color.brand,
+})
+const rowLeft = css({
+  display: 'flex',
+  alignItems: 'center',
+  gap: '9px',
+  minWidth: 0,
+})
+const rowText = css({ display: 'grid', gap: '1px', minWidth: 0 })
+const rowLabel = css({
+  fontSize: '13px',
+  fontWeight: 600,
+  color: color.text,
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  whiteSpace: 'nowrap',
+})
+const rowDetail = css({
+  fontSize: '11.5px',
+  color: color.textSecondary,
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  whiteSpace: 'nowrap',
+})
+const catPill = css({
+  flexShrink: 0,
+  fontSize: '11px',
+  fontWeight: 600,
+  padding: '1px 7px',
+  borderRadius: '999px',
+  border: `1px solid ${color.border}`,
+  background: color.surfaceSubtle,
+  color: color.textSecondary,
+})
+const emptyMsg = css({ margin: '12px 0', textAlign: 'center', fontSize: '12.5px' })
+const hintBar = css({
+  display: 'flex',
+  alignItems: 'center',
+  gap: '14px',
+  fontSize: '11px',
+  color: color.textSecondary,
+  paddingTop: '4px',
+  borderTop: `1px solid ${color.border}`,
+})

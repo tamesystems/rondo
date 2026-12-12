@@ -1,0 +1,453 @@
+// Pure, framework-free entry point for `@tamesystems/rondo-stacks/core`.
+// Safe to import in Node tools, preflight checks, MCP servers, or tests without a DOM.
+
+export {
+  clampQuantityValue,
+  computeMetricDisplayValue,
+  evaluateWatchlistStatus,
+  mapRowsToLookupOptions,
+  matchTableRowRule,
+  readLiveMetricOverride,
+  resolveDynamicSelectOptions,
+  resolveHandheldCardFields,
+  resolveQuantityUnit,
+  resolveSelectOptions,
+  resolveUdcSelectOptions,
+  selectAttachmentsViewModel,
+  toRowRecords,
+  uiStateKey,
+  type AttachmentLinkItem,
+  type HandheldCardFields,
+  type WatchlistStatus,
+} from './block-viewmodels.ts'
+export {
+  createWatchlistAlertMonitor,
+  type WatchlistAlertMonitor,
+  type WatchlistAlertMonitorOptions,
+  type WatchlistPollSnapshot,
+} from './alerts.ts'
+export {
+  clearBulkLedger,
+  clearBulkLedgerAsync,
+  clearMutationCheckpoint,
+  clearMutationCheckpointAsync,
+  defaultStackRuntimeEnv,
+  downloadBulkIssuesCsv,
+  holdStackBulkLock,
+  readBulkLedger,
+  readBulkLedgerAsync,
+  readMutationCheckpoint,
+  readMutationCheckpointAsync,
+  readWhileBulkIdle,
+  writeBulkLedger,
+  writeBulkLedgerAsync,
+  writeMutationCheckpoint,
+  writeMutationCheckpointAsync,
+  type BulkLedgerRecord,
+  type BulkLockResult,
+  type BulkRowOutcome,
+  type MutationCheckpoint,
+  type StackLockManager,
+  type StackRuntimeEnv,
+  type StackStorage,
+} from './bulk-recovery.ts'
+export {
+  computeChartSeries,
+  computeDonutArcs,
+  type ChartBarDatum,
+  type ChartSeriesOptions,
+  type DonutArcSegment,
+} from './chart-utils.ts'
+export {
+  applyStackPatch,
+  buildStackCatalogPrompt,
+  createUniqueId,
+  type ApplyPatchResult,
+  type CatalogPromptOptions,
+  type StackPatch,
+  type StackSelection,
+} from './catalog-prompt.ts'
+export { classifyJdeOutcome, type JdeOutcome, type JdeOutcomeStatus } from './classify.ts'
+export {
+  analyzeStackDataFlow,
+  type DataFlowRef,
+  type StackDataFlowReport,
+  type StateKeyLineage,
+  type UnwiredStateRead,
+} from './data-flow.ts'
+export {
+  diffStackSpecs,
+  type DiffChangeKind,
+  type DiffRiskLevel,
+  type StackDiffEntry,
+  type StackDiffSummary,
+} from './diff.ts'
+export {
+  dragTargetKey,
+  enumerateDragCandidates,
+  type DragCandidate,
+  type StackDragTarget,
+} from './drag-candidates.ts'
+export {
+  checkStackBindingDrift,
+  type BindingDriftReport,
+  type BindingDriftStatus,
+  type BoundTableExpectation,
+} from './drift.ts'
+export {
+  evaluateExpr,
+  evaluatePredicate,
+  evaluateText,
+  formatDisplayValue,
+  formatRelativeDate,
+  readPath,
+  type EvalContext,
+} from './eval.ts'
+export {
+  applyColumnMapping,
+  parseCsvMatrix,
+  parseCsvRecords,
+  parseSpreadsheetFile,
+  suggestColumnMapping,
+  type ParsedSpreadsheet,
+  type ParseSpreadsheetOptions,
+  type SpreadsheetParseResult,
+} from './file-import.ts'
+export {
+  computeRolloutBucket,
+  createFleetTelemetryCollector,
+  isDeviceEligibleForRollout,
+  type CanaryRolloutPolicy,
+  type FleetHealthSummary,
+  type FleetTelemetryCollector,
+  type FleetTelemetrySample,
+  type OrchestrationHealthMetric,
+  type RolloutRingName,
+} from './fleet-telemetry.ts'
+export {
+  buildGitStackBundle,
+  importCanonicalStackJson,
+  serializeCanonicalStackJson,
+  type GitStackBundle,
+  type GitStackBundleOptions,
+  type ImportCanonicalStackResult,
+} from './git-sync.ts'
+export {
+  collectReferencedTagsInExpr,
+  collectReferencedTagsInPredicate,
+  createMemoryTagBridge,
+  findBadQualityDeclaredTags,
+  findBadQualityTagsForCall,
+  normalizeTagQuality,
+  seedTagSnapshotFromSpec,
+  type MemoryTagBridge,
+  type StackTagBridge,
+  type TagQuality,
+  type TagQualityFault,
+  type TagSnapshot,
+  type TagValueEntry,
+  type TagWriteLogEntry,
+} from './ignition-tags.ts'
+export {
+  evaluateGeofence,
+  formatLocationSummary,
+  haversineDistanceMeters,
+  parseLocationValue,
+  type GeofenceCheckResult,
+  type GeofenceSpec,
+  type GeoPoint,
+} from './geo.ts'
+export {
+  createStackTranslator,
+  formatLocalizedJdeDate,
+  formatLocalizedJdeNumber,
+  resolveJdeLocalePreferences,
+  resolveStackTranslation,
+  type JdeCanonicalDateFormat,
+  type JdeLocalePreferences,
+  type StackTranslator,
+} from './i18n.ts'
+export {
+  clampLabelCopies,
+  renderZplLabel,
+  sanitizeZplValue,
+  type LabelPrintRequest,
+  type LabelPrinterDriver,
+} from './label-print.ts'
+export {
+  discardOfflineEntryAsync,
+  enqueueOfflineMutationAsync,
+  flushOfflineQueueAsync,
+  readOfflineQueueAsync,
+  requeueOfflineEntryAsync,
+  type OfflineQueueEntry,
+  type OfflineQueueStatus,
+  type OfflineSyncResult,
+} from './offline-queue.ts'
+export {
+  DEFAULT_STACK_CATALOG_CONFIG,
+  loadJdeStackCatalog,
+  loadJdeStackSpec,
+  publishJdeStackSpec,
+  rollbackJdeStackVersion,
+  type CatalogStackEntry,
+  type LoadedStackCatalog,
+  type PublishStackOptions,
+  type PublishStackResult,
+  type RollbackStackOptions,
+  type StackCatalogConfig,
+} from './jde-catalog.ts'
+export {
+  runJdeSetupHealthCheck,
+  type JdeHealthCheckItem,
+  type JdeHealthCheckStatus,
+  type JdeHealthReport,
+} from './jde-health.ts'
+export {
+  SIGNED_STACK_FORMAT,
+  canonicalizeStackSpec,
+  isSignedStackEnvelope,
+  signStackSpecEnvelope,
+  verifySignedStackEnvelope,
+  type SignStackEnvelopeOptions,
+  type SignedStackEnvelope,
+  type StackSigningConfig,
+  type VerifyStackEnvelopeOptions,
+  type VerifyStackEnvelopeResult,
+} from './spec-signing.ts'
+export {
+  explainJdeCallFailure,
+  type JdeCallFailureContext,
+  type JdeErrorExplanation,
+} from './jde-error-explainer.ts'
+export {
+  collectSpecReferencedRoles,
+  DEFAULT_USER_ROLES_ORCHESTRATION,
+  extractRolesFromF95921Reply,
+  loadJdeUserRoles,
+  type LoadedJdeRoles,
+} from './jde-roles.ts'
+export {
+  hasLintErrors,
+  lintStackScripts,
+  lintStackSpec,
+  lintStackSpecDeep,
+  type LintFinding,
+  type LintSeverity,
+} from './lint.ts'
+export {
+  buildCncRunbookMarkdown,
+  buildOmwTransferManifest,
+  type OmwTransferManifest,
+} from './omw-manifest.ts'
+export { AIS_DATA_SERVICE, buildDataServicePayload, buildOrchestrationPayload } from './payload.ts'
+export {
+  deleteSavedQuery,
+  EMPTY_TABLE_VIEW_PREFS,
+  loadSavedQueries,
+  loadTableViewPrefs,
+  resetTableViewPrefs,
+  saveFilterQuery,
+  saveTableViewPrefs,
+  type KeyValueStorage,
+  type SavedFilterQuery,
+  type TableViewPrefs,
+} from './saved-queries.ts'
+export {
+  applyJargonLabelsToColumns,
+  buildFactsBlockFromDetected,
+  detectReplyShape,
+  humanizeColumnKey,
+  inferColumnFormat,
+  toDetectedTableColumns,
+  type DetectedColumn,
+  type DetectedReplyShape,
+} from './reply-inspect.ts'
+export { ADDRESS_BOOK_STACK, HELD_ORDERS_STACK, SAMPLE_STACKS } from './samples.ts'
+export {
+  checkScriptRuntimeSupport,
+  type ScriptSupportEnv,
+  type ScriptSupportResult,
+} from './script-capabilities.ts'
+export type {
+  CompiledScriptCheck,
+  ScriptExecutionResult,
+  ScriptHostBridge,
+} from './script-runner.ts'
+export {
+  encodeSignatureRasterPng,
+  type EncodedSignaturePng,
+  type SignaturePoint,
+  type SignatureStroke,
+} from './signature.ts'
+export {
+  runStackSmokeChecklist,
+  type SmokeCheckItem,
+  type SmokeCheckStatus,
+  type StackSmokeChecklistReport,
+} from './smoke-checklist.ts'
+export {
+  buildPromotionPlan,
+  DEFAULT_ENVIRONMENT_PROFILES,
+  loadEnvironmentProfiles,
+  saveEnvironmentProfiles,
+  type BuildPromotionPlanOptions,
+  type EnvironmentProfile,
+  type EnvironmentStage,
+  type KeyValueSyncStorage,
+  type PromotionPlan,
+} from './promotion.ts'
+export {
+  applyGeneratedCardToSpec,
+  generateCardFromOrchestration,
+  type GeneratedSchemaCard,
+  type SchemaCardGeneratorOptions,
+} from './schema-card-generator.ts'
+export {
+  classifyScannedBarcode,
+  evaluateScanSubmission,
+  parseGs1Barcode,
+  validateScanRulePattern,
+  type ClassifiedScan,
+  type Gs1ParsedBarcode,
+  type ScanSubmission,
+} from './scan.ts'
+export {
+  parseStackSpec,
+  resolveStackTargets,
+  type ActionButtonSpec,
+  type BadgeTone,
+  type BindingExpr,
+  type ChartAggregate,
+  type ChartType,
+  type ColumnFormat,
+  type ColumnFormulaOp,
+  type ColumnFormulaSpec,
+  type ColumnWidth,
+  type DataServiceConditionSpec,
+  type DataServiceOperator,
+  type DataServiceOrderBySpec,
+  type DataServiceQuerySpec,
+  type DeclaredOrchestrationInput,
+  type DeclaredOrchestrationOutput,
+  type DynamicOptionsSpec,
+  type FactItemSpec,
+  type FormFieldSpec,
+  type FormServiceBindingSpec,
+  type FormValidationRule,
+  type GeofenceFieldSpec,
+  type LiteralValue,
+  type MetricAggregate,
+  type MetricItemSpec,
+  type OrchestrationBinding,
+  type OrchestrationInputFormat,
+  type OrchestrationMode,
+  type ParseStackResult,
+  type PredicateExpr,
+  type ReconcileBindingSpec,
+  type ScanClassificationRule,
+  type SelectOptionSpec,
+  type SplitRatio,
+  type StackAction,
+  type StackBlock,
+  type StackCard,
+  type StackCardGuard,
+  type StackMeta,
+  type StackScript,
+  type StackSpec,
+  type StackTarget,
+  type TableBulkActionSpec,
+  type TableColumnSpec,
+  type TableMobileCardSpec,
+  type TableRowRuleSpec,
+  type TagBindingSpec,
+  type TodayExprSpec,
+  type UdcSourceSpec,
+  type UserBindingField,
+} from './spec.ts'
+export {
+  buildMasterDetailStackFromReply,
+  buildSpreadsheetUploadStack,
+  createStarterStack,
+  type MasterDetailFromReplyOptions,
+  type SpreadsheetStackOptions,
+  type StarterStackOptions,
+} from './starter.ts'
+export { buildSupportBundle, type SupportBundleOptions } from './support-bundle.ts'
+export {
+  sessionPhaseOf,
+  stackSessionFSM,
+  transitionSessionFsm,
+  type SessionControlEvent,
+  type SessionControlPhase,
+  type SessionFsmSnapshot,
+} from './session-fsm.ts'
+export {
+  getStackTargetDescriptor,
+  STACK_TARGET_DESCRIPTORS,
+  STACK_TARGET_LIST,
+  type StackTargetDescriptor,
+  type StackViewport,
+} from './targets.ts'
+export {
+  compileStackIR,
+  findFirstScanFieldInCard,
+  walkBindingExpr,
+  walkPredicateExpr,
+  walkStackActions,
+  walkStackBlocks,
+  walkStackSpec,
+  type ActionTriggerKind,
+  type CompiledCardEdge,
+  type CompiledOrchestrationCallSite,
+  type CompiledStackIR,
+  type CompiledTableSite,
+  type CompiledTagRef,
+  type StackSpecVisitor,
+  type StackWalkContext,
+} from './stack-ir.ts'
+export {
+  StackSession,
+  type ActivePdfPreview,
+  type ActivityLogEntry,
+  type BulkRunProgress,
+  type BulkRunSummary,
+  type ExecutionNotice,
+  type PendingConfirmation,
+  type ReconcileCheckState,
+  type StackSessionSnapshot,
+} from './stack-session.ts'
+export {
+  buildTableXlsxBytes,
+  collectTableValidationErrors,
+  computeMetricValue,
+  csvFilenameForTable,
+  deliverExportFile,
+  downloadTableCsv,
+  downloadTableXlsx,
+  downloadTemplateCsv,
+  filterRowsByQbe,
+  formatCellValue,
+  formatJdeJulianDate,
+  formatRowsAsCsv,
+  formatTemplateCsv,
+  groupTableRows,
+  isNumericFormat,
+  matchesQbeFilter,
+  nextTableSort,
+  paginateRows,
+  parseClipboardGrid,
+  readAllowedUrlParams,
+  resolveColumnValue,
+  searchTableRows,
+  sortTableRows,
+  validateEditableCell,
+  type CellFormatOptions,
+  type ExportFilePayload,
+  type FileExportHandler,
+  type PaginatedSlice,
+  type SortDirection,
+  type TableCellValidationError,
+  type TableRowGroup,
+  type TableSortState,
+} from './table-utils.ts'

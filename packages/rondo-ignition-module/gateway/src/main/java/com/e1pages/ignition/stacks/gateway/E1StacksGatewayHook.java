@@ -1,0 +1,301 @@
+package com.e1pages.ignition.stacks.gateway;
+
+import com.e1pages.ignition.stacks.common.E1StackPlayerDescriptor;
+import com.e1pages.ignition.stacks.common.E1StacksModule;
+import com.inductiveautomation.ignition.common.licensing.LicenseState;
+import com.inductiveautomation.ignition.common.util.LoggerEx;
+import com.inductiveautomation.ignition.gateway.dataroutes.AccessControlStrategy;
+import com.inductiveautomation.ignition.gateway.dataroutes.HttpMethod;
+import com.inductiveautomation.ignition.gateway.dataroutes.RequestContext;
+import com.inductiveautomation.ignition.gateway.dataroutes.RouteAccess;
+import com.inductiveautomation.ignition.gateway.dataroutes.RouteGroup;
+import com.inductiveautomation.ignition.gateway.model.AbstractGatewayModuleHook;
+import com.inductiveautomation.ignition.gateway.model.GatewayContext;
+import com.inductiveautomation.perspective.common.api.ComponentRegistry;
+import com.inductiveautomation.perspective.gateway.api.ComponentModelDelegateRegistry;
+import com.inductiveautomation.perspective.gateway.api.PerspectiveContext;
+import jakarta.servlet.http.Cookie;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import jakarta.servlet.http.HttpSession;
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.Optional;
+
+/**
+ * Ignition 8.3 Gateway module hook for E1 Stacks Perspective. Mounts {@code /data/e1-stacks/*}
+ * DataRoutes, serves the bundled Remix 3 Perspective player at {@code /res/e1-stacks/*}, and
+ * registers {@code e1.stacks.player} + its {@link E1StackPlayerModelDelegate}.
+ */
+public final class E1StacksGatewayHook extends AbstractGatewayModuleHook {
+
+  private static final LoggerEx LOG = LoggerEx.newBuilder().build(E1StacksGatewayHook.class);
+
+  private GatewayContext gatewayContext;
+  private PerspectiveContext perspectiveContext;
+  private CheckpointStore checkpointStore;
+  private AisSessionVault sessionVault;
+  private ProfileRegistry profileRegistry;
+  private E1StacksRouteCore routeCore;
+
+  @Override
+  public void setup(GatewayContext context) {
+    this.gatewayContext = context;
+    Path dataDir = context.getSystemManager().getDataDir().toPath().resolve(E1StacksModule.URL_ALIAS);
+    Path profilesFile =
+        context
+            .getSystemManager()
+            .getModuleConfigDir(E1StacksModule.MODULE_ID)
+            .resolve("profiles.json");
+    this.checkpointStore = new CheckpointStore(dataDir.resolve("checkpoints.db"));
+    this.sessionVault = new AisSessionVault();
+    this.profileRegistry = new ProfileRegistry(profilesFile);
+    AisProxyClient proxyClient = new AisProxyClient(sessionVault, checkpointStore, null);
+    this.routeCore =
+        new E1StacksRouteCore(profileRegistry, proxyClient, checkpointStore, "8.3");
+    LOG.info("Initialized E1 Stacks Gateway services (SQLite WAL+FULL checkpoints ready).");
+  }
+
+  @Override
+  public void startup(LicenseState activationState) {
+    this.perspectiveContext = PerspectiveContext.get(gatewayContext);
+    if (perspectiveContext != null) {
+      ComponentRegistry registry = perspectiveContext.getComponentRegistry();
+      if (registry != null) {
+        registry.registerComponent(E1StackPlayerDescriptor.DESCRIPTOR);
+      }
+      ComponentModelDelegateRegistry delegates =
+          perspectiveContext.getComponentModelDelegateRegistry();
+      if (delegates != null) {
+        delegates.register(
+            E1StackPlayerDescriptor.COMPONENT_ID,
+            component -> new E1StackPlayerModelDelegate(component, gatewayContext));
+      }
+      LOG.info("Registered e1.stacks.player component & model delegate in Perspective.");
+    }
+  }
+
+  @Override
+  public void shutdown() {
+    if (perspectiveContext != null) {
+      ComponentModelDelegateRegistry delegates =
+          perspectiveContext.getComponentModelDelegateRegistry();
+      if (delegates != null) {
+        delegates.remove(E1StackPlayerDescriptor.COMPONENT_ID);
+      }
+      ComponentRegistry registry = perspectiveContext.getComponentRegistry();
+      if (registry != null) {
+        registry.removeComponent(E1StackPlayerDescriptor.COMPONENT_ID);
+      }
+    }
+    if (sessionVault != null) {
+      sessionVault.clear();
+    }
+    if (checkpointStore != null) {
+      checkpointStore.close();
+    }
+    LOG.info("E1 Stacks Gateway hook shut down cleanly.");
+  }
+
+  @Override
+  public Optional<String> getMountPathAlias() {
+    return Optional.of(E1StacksModule.URL_ALIAS);
+  }
+
+  @Override
+  public Optional<String> getMountedResourceFolder() {
+    return Optional.of("mounted");
+  }
+
+  @Override
+  public boolean isFreeModule() {
+    return true;
+  }
+
+  @Override
+  public void mountRouteHandlers(RouteGroup routes) {
+    AccessControlStrategy authenticatedSession =
+        reqCtx -> {
+          HttpServletRequest servletReq = reqCtx.getRequest();
+          boolean hasSession =
+              servletReq != null
+                  && (servletReq.getSession(false) != null || servletReq.getUserPrincipal() != null);
+          return hasSession ? RouteAccess.GRANTED : RouteAccess.UNAUTHORIZED;
+        };
+
+    routes
+        .newRoute("/ais/invoke")
+        .method(HttpMethod.POST)
+        .type(RouteGroup.TYPE_JSON)
+        .accessControl(authenticatedSession)
+        .handler((ctx, res) -> dispatch(ctx, res, req -> routeCore.handleInvoke(req)))
+        .mount();
+
+    routes
+        .newRoute("/ais/reauth")
+        .method(HttpMethod.POST)
+        .type(RouteGroup.TYPE_JSON)
+        .accessControl(authenticatedSession)
+        .handler((ctx, res) -> dispatch(ctx, res, req -> routeCore.handleReauth(req)))
+        .mount();
+
+    routes
+        .newRoute("/checkpoints/:station/:key")
+        .method(HttpMethod.GET)
+        .type(RouteGroup.TYPE_JSON)
+        .accessControl(authenticatedSession)
+        .handler(
+            (ctx, res) ->
+                dispatch(
+                    ctx,
+                    res,
+                    req ->
+                        routeCore.handleGetCheckpoint(
+                            req, ctx.getParameter("station"), ctx.getParameter("key"))))
+        .mount();
+
+    routes
+        .newRoute("/checkpoints/:station/:key")
+        .method(HttpMethod.PUT)
+        .type(RouteGroup.TYPE_JSON)
+        .accessControl(authenticatedSession)
+        .handler(
+            (ctx, res) ->
+                dispatch(
+                    ctx,
+                    res,
+                    req ->
+                        routeCore.handlePutCheckpoint(
+                            req, ctx.getParameter("station"), ctx.getParameter("key"))))
+        .mount();
+
+    routes
+        .newRoute("/checkpoints/:station/:key")
+        .method(HttpMethod.DELETE)
+        .type(RouteGroup.TYPE_JSON)
+        .accessControl(authenticatedSession)
+        .handler(
+            (ctx, res) ->
+                dispatch(
+                    ctx,
+                    res,
+                    req ->
+                        routeCore.handleDeleteCheckpoint(
+                            req, ctx.getParameter("station"), ctx.getParameter("key"))))
+        .mount();
+
+    routes
+        .newRoute("/locks/:station/:name")
+        .method(HttpMethod.POST)
+        .type(RouteGroup.TYPE_JSON)
+        .accessControl(authenticatedSession)
+        .handler(
+            (ctx, res) ->
+                dispatch(
+                    ctx,
+                    res,
+                    req ->
+                        routeCore.handleAcquireLock(
+                            req, ctx.getParameter("station"), ctx.getParameter("name"))))
+        .mount();
+
+    routes
+        .newRoute("/locks/:station/:name")
+        .method(HttpMethod.DELETE)
+        .type(RouteGroup.TYPE_JSON)
+        .accessControl(authenticatedSession)
+        .handler(
+            (ctx, res) ->
+                dispatch(
+                    ctx,
+                    res,
+                    req ->
+                        routeCore.handleReleaseLock(
+                            req, ctx.getParameter("station"), ctx.getParameter("name"))))
+        .mount();
+
+    routes
+        .newRoute("/health")
+        .method(HttpMethod.GET)
+        .type(RouteGroup.TYPE_JSON)
+        .accessControl(authenticatedSession)
+        .handler(
+            (ctx, res) ->
+                dispatch(
+                    ctx,
+                    res,
+                    req -> {
+                      HttpServletRequest servletReq = ctx.getRequest();
+                      String profile = servletReq != null ? servletReq.getParameter("profile") : "";
+                      return routeCore.handleHealth(req, profile);
+                    }))
+        .mount();
+  }
+
+  @FunctionalInterface
+  private interface CoreHandler {
+    E1StacksRouteCore.HttpRes handle(E1StacksRouteCore.HttpReq req);
+  }
+
+  private Object dispatch(
+      RequestContext ctx, HttpServletResponse res, CoreHandler handler) throws IOException {
+    E1StacksRouteCore.HttpReq req = toCoreRequest(ctx);
+    E1StacksRouteCore.HttpRes reply = handler.handle(req);
+    res.setStatus(reply.statusCode());
+    return reply.bodyJson();
+  }
+
+  private static E1StacksRouteCore.HttpReq toCoreRequest(RequestContext ctx) throws IOException {
+    HttpServletRequest servletReq = ctx.getRequest();
+    HttpSession session = servletReq != null ? servletReq.getSession(false) : null;
+    boolean authenticated =
+        servletReq != null && (session != null || servletReq.getUserPrincipal() != null);
+    String sessionId = session != null ? session.getId() : "anonymous";
+    String userId =
+        servletReq != null && servletReq.getUserPrincipal() != null
+            ? servletReq.getUserPrincipal().getName()
+            : (ctx.getActor() != null ? ctx.getActor() : "");
+    String authHeader = servletReq != null ? servletReq.getHeader("Authorization") : null;
+    String oidcBearer =
+        authHeader != null && authHeader.regionMatches(true, 0, "Bearer ", 0, 7)
+            ? authHeader.substring(7).trim()
+            : "";
+    String csrfHeader = servletReq != null ? servletReq.getHeader("X-CSRF-Token") : null;
+    String expectedCsrf = readCsrfCookie(servletReq);
+    String profileHeader =
+        servletReq != null ? servletReq.getHeader("X-E1-Connection-Profile") : "";
+    String stationHeader = servletReq != null ? servletReq.getHeader("X-E1-Station-Key") : "";
+    String body =
+        ctx.getMethod() == HttpMethod.POST || ctx.getMethod() == HttpMethod.PUT
+            ? ctx.readBody()
+            : "";
+    AisProxyClient.CallerAuth caller =
+        authenticated
+            ? new AisProxyClient.CallerAuth(sessionId, userId, oidcBearer, "", "")
+            : null;
+    return new E1StacksRouteCore.HttpReq(
+        ctx.getMethod().name(),
+        profileHeader,
+        stationHeader,
+        csrfHeader,
+        expectedCsrf,
+        authenticated,
+        caller,
+        body);
+  }
+
+  private static String readCsrfCookie(HttpServletRequest req) {
+    if (req == null || req.getCookies() == null) {
+      return "";
+    }
+    for (Cookie cookie : req.getCookies()) {
+      String name = cookie.getName();
+      if ("XSRF-TOKEN".equals(name)
+          || "CSRF-TOKEN".equals(name)
+          || "ignition-csrf-token".equals(name)) {
+        return cookie.getValue();
+      }
+    }
+    return "";
+  }
+}

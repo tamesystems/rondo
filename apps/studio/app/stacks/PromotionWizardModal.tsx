@@ -1,0 +1,754 @@
+import { css, type Handle, type RemixNode } from 'remix/component'
+
+import {
+  connectAisRest,
+  createAisTokenAuthClient,
+  type EnterpriseOne,
+} from '@tamesystems/rondo-host'
+import {
+  buildGitStackBundle,
+  buildPromotionPlan,
+  DEFAULT_ENVIRONMENT_PROFILES,
+  loadEnvironmentProfiles,
+  loadJdeStackSpec,
+  publishJdeStackSpec,
+  rollbackJdeStackVersion,
+  saveEnvironmentProfiles,
+  type EnvironmentProfile,
+  type EnvironmentStage,
+  type PromotionPlan,
+  type RolloutRingName,
+  type StackDiffEntry,
+  type StackSpec,
+} from '@tamesystems/rondo-stacks'
+import {
+  Banner,
+  Button,
+  card,
+  color,
+  Icon,
+  ModalDialog,
+  muted,
+  requestRender,
+  SegmentedControl,
+  SelectField,
+  StatusBadge,
+  TextField,
+} from '@tamesystems/rondo-ui'
+
+export interface TargetAisConnectRequest {
+  readonly aisBaseUrl: string
+  readonly username: string
+  readonly password: string
+  readonly environment: string
+  readonly role: string
+}
+
+export interface TargetAisConnection {
+  readonly stage: EnvironmentStage
+  readonly aisBaseUrl: string
+  readonly enterpriseOne: EnterpriseOne
+  readonly logout?: (() => Promise<void>) | undefined
+}
+
+export interface PromotionWizardModalProps {
+  readonly spec: StackSpec
+  readonly enterpriseOne: EnterpriseOne
+  readonly targetClientFactory?:
+    | ((request: TargetAisConnectRequest) => Promise<TargetAisConnection>)
+    | undefined
+  readonly onClose: () => void
+}
+
+interface WizardStatus {
+  readonly tone: 'success' | 'danger' | 'info'
+  readonly headline: string
+  readonly guidance: string
+}
+
+interface WizardState {
+  profiles: readonly EnvironmentProfile[]
+  targetStage: EnvironmentStage
+  version: string
+  releaseNotes: string
+  signingSecret: string
+  rolloutRing: RolloutRingName
+  targetUsername: string
+  targetPassword: string
+  targetRole: string
+  targetConnection: TargetAisConnection | undefined
+  previousSpec: StackSpec | undefined
+  previousSpecNote: string | undefined
+  busy: boolean
+  plan: PromotionPlan | undefined
+  status: WizardStatus | undefined
+}
+
+const RING_PERCENTAGES: Readonly<Record<RolloutRingName, number>> = {
+  canary: 10,
+  pilot: 25,
+  all: 100,
+}
+
+function activeProfileOf(st: WizardState): EnvironmentProfile {
+  return (
+    st.profiles.find((p) => p.id === st.targetStage) ??
+    st.profiles[0] ??
+    (DEFAULT_ENVIRONMENT_PROFILES[0] as EnvironmentProfile)
+  )
+}
+
+function updateProfileUrl(st: WizardState, nextUrl: string): void {
+  st.profiles = st.profiles.map((p) =>
+    p.id === st.targetStage ? { ...p, aisBaseUrl: nextUrl } : p,
+  )
+  try {
+    saveEnvironmentProfiles(st.profiles)
+  } catch {
+    // Allow partial typing before HTTPS URL is complete.
+  }
+}
+
+async function defaultConnectTargetAis(
+  stage: EnvironmentStage,
+  req: TargetAisConnectRequest,
+): Promise<TargetAisConnection> {
+  const auth = createAisTokenAuthClient({
+    baseUrl: req.aisBaseUrl,
+    deviceName: 'e1-stacks-promoter',
+    environment: req.environment,
+    role: req.role || '*ALL',
+  })
+  const session = await auth.login({ username: req.username, password: req.password })
+  const enterpriseOne = connectAisRest({ auth: { mode: 'token', session } })
+  return {
+    stage,
+    aisBaseUrl: req.aisBaseUrl,
+    enterpriseOne,
+    logout: () => auth.logout(session),
+  }
+}
+
+function resolveTargetEnterpriseOne(st: WizardState, fallback: EnterpriseOne): EnterpriseOne {
+  if (st.targetConnection !== undefined && st.targetConnection.stage === st.targetStage) {
+    return st.targetConnection.enterpriseOne
+  }
+  return fallback
+}
+
+async function disconnectTargetConnection(st: WizardState): Promise<void> {
+  const conn = st.targetConnection
+  st.targetConnection = undefined
+  st.previousSpec = undefined
+  st.previousSpecNote = undefined
+  if (conn?.logout !== undefined) {
+    await conn.logout().catch(() => undefined)
+  }
+}
+
+async function runConnectAndFetchDiff(options: {
+  readonly st: WizardState
+  readonly spec: StackSpec
+  readonly fallbackE1: EnterpriseOne
+  readonly factory?:
+    | ((request: TargetAisConnectRequest) => Promise<TargetAisConnection>)
+    | undefined
+  readonly render: () => void
+}): Promise<void> {
+  const { st, spec, fallbackE1, factory, render } = options
+  const profile = activeProfileOf(st)
+  if (profile.aisBaseUrl.trim() === '') {
+    st.status = {
+      tone: 'danger',
+      headline: 'Enter a target AIS URL',
+      guidance: `Provide the HTTPS AIS Server URL for ${profile.label} before connecting.`,
+    }
+    render()
+    return
+  }
+  if (st.targetUsername.trim() === '' || st.targetPassword === '') {
+    st.status = {
+      tone: 'danger',
+      headline: 'Target credentials required',
+      guidance: `Enter your ${profile.jdeEnvironment} username and password to fetch live diff and publish.`,
+    }
+    render()
+    return
+  }
+  st.busy = true
+  st.status = undefined
+  render()
+  try {
+    await disconnectTargetConnection(st)
+    const req: TargetAisConnectRequest = {
+      aisBaseUrl: profile.aisBaseUrl.trim(),
+      username: st.targetUsername.trim(),
+      password: st.targetPassword,
+      environment: profile.jdeEnvironment,
+      role: st.targetRole.trim() || '*ALL',
+    }
+    const conn = factory ? await factory(req) : await defaultConnectTargetAis(st.targetStage, req)
+    st.targetConnection = conn
+    st.targetPassword = ''
+    try {
+      st.previousSpec = await loadJdeStackSpec(conn.enterpriseOne.client, spec.meta.id)
+      st.previousSpecNote = `Comparing against live "${spec.meta.id}" currently deployed in ${profile.jdeEnvironment}.`
+    } catch {
+      st.previousSpec = undefined
+      st.previousSpecNote = `"${spec.meta.id}" is not yet deployed in ${profile.jdeEnvironment} (initial promotion).`
+    }
+    await runEvaluatePlan(st, spec, fallbackE1, render)
+    st.status = {
+      tone: 'info',
+      headline: `Connected to ${profile.label} (${profile.jdeEnvironment})`,
+      guidance: st.previousSpecNote,
+    }
+  } catch (caught: unknown) {
+    st.status = {
+      tone: 'danger',
+      headline: 'Could not connect to target AIS',
+      guidance: caught instanceof Error ? caught.message : String(caught),
+    }
+  } finally {
+    st.busy = false
+    render()
+  }
+}
+
+async function runEvaluatePlan(
+  st: WizardState,
+  spec: StackSpec,
+  enterpriseOne: EnterpriseOne,
+  render: () => void,
+): Promise<void> {
+  const profile = activeProfileOf(st)
+  const activeE1 = resolveTargetEnterpriseOne(st, enterpriseOne)
+  st.busy = true
+  st.status = undefined
+  render()
+  try {
+    st.plan = await buildPromotionPlan({
+      spec,
+      previousSpec: st.previousSpec,
+      targetProfile: profile,
+      version: st.version,
+      releaseNotes: st.releaseNotes,
+      signedBy: activeE1.user.userId,
+      signingSecret: st.signingSecret,
+      rolloutPolicy: {
+        ring: st.rolloutRing,
+        percentage: RING_PERCENTAGES[st.rolloutRing],
+        allowedEnvironments: [profile.jdeEnvironment],
+      },
+    })
+  } catch (caught: unknown) {
+    st.status = {
+      tone: 'danger',
+      headline: 'Plan evaluation failed',
+      guidance: caught instanceof Error ? caught.message : String(caught),
+    }
+  } finally {
+    st.busy = false
+    render()
+  }
+}
+
+async function runPromotePublish(
+  st: WizardState,
+  spec: StackSpec,
+  enterpriseOne: EnterpriseOne,
+  render: () => void,
+): Promise<void> {
+  await runEvaluatePlan(st, spec, enterpriseOne, render)
+  if (!st.plan?.ready) {
+    return
+  }
+  const activeE1 = resolveTargetEnterpriseOne(st, enterpriseOne)
+  st.busy = true
+  render()
+  try {
+    const secret = st.signingSecret.trim()
+    await publishJdeStackSpec(activeE1.client, spec, {
+      category: 'Operations',
+      role: activeE1.user.role || '*ALL',
+      environment: st.plan.targetProfile.jdeEnvironment,
+      status: 'published',
+      version: st.plan.version,
+      notes: st.plan.releaseNotes || undefined,
+      ...(secret ? { signing: { secret, keyId: `${st.targetStage.toLowerCase()}-key` } } : {}),
+    })
+    const targetNote =
+      st.targetConnection !== undefined
+        ? `direct ${st.targetConnection.aisBaseUrl}`
+        : st.plan.targetProfile.jdeEnvironment
+    st.status = {
+      tone: 'success',
+      headline: `Promoted ${spec.meta.title} v${st.plan.version}`,
+      guidance: `Published to Mode A catalog (${targetNote}, rollout: ${st.plan.rolloutPolicy.ring}).`,
+    }
+  } catch (caught: unknown) {
+    st.status = {
+      tone: 'danger',
+      headline: 'Promotion failed',
+      guidance: caught instanceof Error ? caught.message : String(caught),
+    }
+  } finally {
+    st.busy = false
+    render()
+  }
+}
+
+async function runPromoteRollback(
+  st: WizardState,
+  spec: StackSpec,
+  enterpriseOne: EnterpriseOne,
+  render: () => void,
+): Promise<void> {
+  const targetVersion = st.version.trim() || '1.0.0'
+  const activeE1 = resolveTargetEnterpriseOne(st, enterpriseOne)
+  st.busy = true
+  st.status = undefined
+  render()
+  try {
+    await rollbackJdeStackVersion(activeE1.client, {
+      stackId: spec.meta.id,
+      targetVersion,
+      reason: st.releaseNotes.trim() || 'Studio rollback',
+    })
+    st.status = {
+      tone: 'info',
+      headline: `Rolled back ${spec.meta.id}`,
+      guidance: `Requested Mode A rollback to version ${targetVersion}.`,
+    }
+  } catch (caught: unknown) {
+    st.status = {
+      tone: 'danger',
+      headline: 'Rollback failed',
+      guidance: caught instanceof Error ? caught.message : String(caught),
+    }
+  } finally {
+    st.busy = false
+    render()
+  }
+}
+
+function copyGitBundleToClipboard(
+  st: WizardState,
+  spec: StackSpec,
+  enterpriseOne: EnterpriseOne,
+  render: () => void,
+): void {
+  const profile = activeProfileOf(st)
+  const bundle = buildGitStackBundle({
+    spec,
+    buildVersion: st.version.trim() || '1.0.0',
+    environment: profile.jdeEnvironment,
+    author: enterpriseOne.user.userId,
+    changelogNote: st.releaseNotes,
+  })
+  const fileNames = Object.keys(bundle.files).join(', ')
+  void navigator.clipboard
+    ?.writeText(bundle.files[`${bundle.stackDir}/stack.json`] ?? '')
+    .catch(() => undefined)
+  st.status = {
+    tone: 'success',
+    headline: 'Canonical Git stack.json copied',
+    guidance: `Bundle prepared (${Object.keys(bundle.files).length} files: ${fileNames}).`,
+  }
+  render()
+}
+
+function diffEntryTone(risk: StackDiffEntry['risk']): 'danger' | 'warning' | 'info' {
+  if (risk === 'high') {
+    return 'danger'
+  }
+  return risk === 'medium' ? 'warning' : 'info'
+}
+
+function renderPlanSummary(plan: PromotionPlan, previousNote: string | undefined): RemixNode {
+  return (
+    <div mix={[card, planBox]}>
+      <div mix={planHeader}>
+        <strong>{`Promotion Plan → ${plan.targetProfile.label} (${plan.targetProfile.jdeEnvironment})`}</strong>
+        <StatusBadge
+          icon={plan.ready ? 'check' : 'alert'}
+          label={plan.ready ? 'Ready to promote' : 'Blocked'}
+          tone={plan.ready ? 'success' : 'danger'}
+        />
+      </div>
+      {previousNote ? <div mix={[muted, metaLine]}>{previousNote}</div> : null}
+      {plan.blockers.length > 0 ? (
+        <ul mix={blockerList}>
+          {plan.blockers.map((item) => (
+            <li key={item}>{item}</li>
+          ))}
+        </ul>
+      ) : null}
+      <div mix={[muted, metaLine]}>
+        {`Risk: ${plan.diff.highestRisk.toUpperCase()} · Changes: ${plan.diff.entries.length} · Mutations: ${plan.manifest.writeOrchestrations.length} · Rollout: ${plan.rolloutPolicy.ring} (${plan.rolloutPolicy.percentage}%) · Signed: ${plan.signedEnvelope ? 'Yes (HMAC-SHA256)' : 'No'}`}
+      </div>
+      {plan.diff.entries.length > 0 ? (
+        <ul mix={diffList}>
+          {plan.diff.entries.slice(0, 8).map((entry, idx) => (
+            <li key={`${entry.category}-${entry.label}-${idx}`} mix={diffItem}>
+              <StatusBadge
+                tone={diffEntryTone(entry.risk)}
+                icon={entry.risk === 'high' ? 'alert' : 'info'}
+                label={entry.kind.toUpperCase()}
+              />
+              <span>{`${entry.label}: ${entry.detail}`}</span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  )
+}
+
+function renderTargetConnectionBox(options: {
+  readonly st: WizardState
+  readonly profile: EnvironmentProfile
+  readonly spec: StackSpec
+  readonly enterpriseOne: EnterpriseOne
+  readonly targetClientFactory?:
+    | ((request: TargetAisConnectRequest) => Promise<TargetAisConnection>)
+    | undefined
+  readonly onRender: () => void
+}): RemixNode {
+  const { st, profile, spec, enterpriseOne, targetClientFactory, onRender } = options
+  if (profile.aisBaseUrl.trim() === '') {
+    return null
+  }
+  const connected =
+    st.targetConnection !== undefined && st.targetConnection.stage === st.targetStage
+  return (
+    <div mix={[card, targetConnBox]}>
+      <div mix={planHeader}>
+        <strong>{`Direct ${profile.id} AIS Target Session`}</strong>
+        <StatusBadge
+          icon={connected ? 'check' : 'info'}
+          label={
+            connected
+              ? `Connected (${st.targetConnection?.enterpriseOne.user.userId})`
+              : 'Not connected'
+          }
+          tone={connected ? 'success' : 'neutral'}
+        />
+      </div>
+      {connected ? (
+        <div mix={targetConnRow}>
+          <span mix={[muted, metaLine]}>
+            {`Live diff & publish target: ${st.targetConnection?.aisBaseUrl}`}
+          </span>
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={st.busy}
+            onPress={() => {
+              void disconnectTargetConnection(st).then(() => {
+                st.plan = undefined
+                onRender()
+              })
+            }}
+          >
+            Disconnect
+          </Button>
+        </div>
+      ) : (
+        <>
+          <div mix={credGrid}>
+            <TextField
+              id="promo-target-user"
+              label={`${profile.jdeEnvironment} Username`}
+              placeholder="JDE"
+              value={st.targetUsername}
+              onChange={(v) => {
+                st.targetUsername = v
+                onRender()
+              }}
+            />
+            <TextField
+              id="promo-target-pass"
+              type="password"
+              label="Password"
+              placeholder="Session password (never saved)"
+              value={st.targetPassword}
+              onChange={(v) => {
+                st.targetPassword = v
+                onRender()
+              }}
+            />
+          </div>
+          <div mix={targetConnRow}>
+            <TextField
+              id="promo-target-role"
+              label="Role"
+              placeholder="*ALL"
+              value={st.targetRole}
+              onChange={(v) => {
+                st.targetRole = v
+                onRender()
+              }}
+            />
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={st.busy}
+              onPress={() =>
+                void runConnectAndFetchDiff({
+                  st,
+                  spec,
+                  fallbackE1: enterpriseOne,
+                  factory: targetClientFactory,
+                  render: onRender,
+                })
+              }
+            >
+              Connect &amp; Fetch Live Diff
+            </Button>
+          </div>
+        </>
+      )}
+    </div>
+  )
+}
+
+function renderPromotionFields(
+  st: WizardState,
+  profile: EnvironmentProfile,
+  onRender: () => void,
+): RemixNode {
+  return (
+    <div mix={fieldGrid}>
+      <TextField
+        id="promo-ais-url"
+        label={`${profile.label} AIS Server URL (Optional HTTPS)`}
+        placeholder="https://ais.example.com"
+        value={profile.aisBaseUrl}
+        onChange={(value) => {
+          updateProfileUrl(st, value)
+          onRender()
+        }}
+      />
+      <TextField
+        id="promo-version"
+        label="Release Version"
+        placeholder="1.0.0"
+        value={st.version}
+        onChange={(value) => {
+          st.version = value
+          onRender()
+        }}
+      />
+      <TextField
+        id="promo-notes"
+        label="Release Notes"
+        placeholder="Summary of changes for CNC & operations"
+        value={st.releaseNotes}
+        onChange={(value) => {
+          st.releaseNotes = value
+          onRender()
+        }}
+      />
+      <SelectField
+        id="promo-ring"
+        label="Mode A Fleet Rollout Ring"
+        value={st.rolloutRing}
+        options={[
+          { value: 'canary', label: 'Canary (10% of handheld fleet)' },
+          { value: 'pilot', label: 'Pilot (25% of handheld fleet)' },
+          { value: 'all', label: 'Full Fleet (100%)' },
+        ]}
+        onChange={(val) => {
+          st.rolloutRing = val === 'canary' || val === 'pilot' ? val : 'all'
+          onRender()
+        }}
+      />
+      <TextField
+        id="promo-signing-secret"
+        type="password"
+        label={
+          profile.requireSignature
+            ? 'HMAC-SHA256 Signing Secret (Required for Production)'
+            : 'HMAC-SHA256 Signing Secret (Optional)'
+        }
+        placeholder="Enter team signing key"
+        value={st.signingSecret}
+        onChange={(value) => {
+          st.signingSecret = value
+          onRender()
+        }}
+      />
+    </div>
+  )
+}
+
+/** Visual DV → PY → PD Environment Promotion, Git PR Bundle & Mode A Rollback Wizard. */
+export function PromotionWizardModal(handle: Handle<PromotionWizardModalProps>) {
+  const st: WizardState = {
+    profiles: loadEnvironmentProfiles(),
+    targetStage: 'PY',
+    version: '1.0.0',
+    releaseNotes: '',
+    signingSecret: '',
+    rolloutRing: 'pilot',
+    targetUsername: '',
+    targetPassword: '',
+    targetRole: '*ALL',
+    targetConnection: undefined,
+    previousSpec: undefined,
+    previousSpecNote: undefined,
+    busy: false,
+    plan: undefined,
+    status: undefined,
+  }
+  const render = () => requestRender(handle)
+  const handleClose = () => {
+    void disconnectTargetConnection(st)
+    handle.props.onClose()
+  }
+
+  return () => {
+    const { spec, enterpriseOne, targetClientFactory } = handle.props
+    const profile = activeProfileOf(st)
+    return (
+      <ModalDialog
+        title={`Promote "${spec.meta.title}" (DV → PY → PD)`}
+        onCancel={handleClose}
+        footer={
+          <div mix={footerRow}>
+            <div mix={footerGroup}>
+              <Button size="sm" variant="ghost" disabled={st.busy} onPress={handleClose}>
+                Close
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={st.busy}
+                onPress={() => copyGitBundleToClipboard(st, spec, enterpriseOne, render)}
+              >
+                Copy Git JSON
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={st.busy}
+                onPress={() => void runPromoteRollback(st, spec, enterpriseOne, render)}
+              >
+                Rollback
+              </Button>
+            </div>
+            <div mix={footerGroup}>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={st.busy}
+                onPress={() => void runEvaluatePlan(st, spec, enterpriseOne, render)}
+              >
+                Evaluate Plan
+              </Button>
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={st.busy}
+                onPress={() => void runPromotePublish(st, spec, enterpriseOne, render)}
+              >
+                <Icon name="check" size={14} />
+                {st.busy ? 'Working…' : `Promote to ${profile.id}`}
+              </Button>
+            </div>
+          </div>
+        }
+      >
+        <div mix={bodyGrid}>
+          <SegmentedControl<EnvironmentStage>
+            ariaLabel="Target JD Edwards environment"
+            fullWidth
+            value={st.targetStage}
+            options={st.profiles.map((p) => ({
+              value: p.id,
+              label: `${p.id} (${p.jdeEnvironment})`,
+            }))}
+            onChange={(next) => {
+              st.targetStage = next
+              st.rolloutRing = next === 'PD' ? 'canary' : 'all'
+              st.plan = undefined
+              st.previousSpec = undefined
+              st.previousSpecNote = undefined
+              render()
+            }}
+          />
+          {renderPromotionFields(st, profile, render)}
+          {renderTargetConnectionBox({
+            st,
+            profile,
+            spec,
+            enterpriseOne,
+            targetClientFactory,
+            onRender: render,
+          })}
+          {st.plan ? renderPlanSummary(st.plan, st.previousSpecNote) : null}
+          {st.status ? (
+            <Banner
+              tone={st.status.tone}
+              headline={st.status.headline}
+              guidance={st.status.guidance}
+            />
+          ) : null}
+        </div>
+      </ModalDialog>
+    )
+  }
+}
+
+const bodyGrid = css({ display: 'grid', gap: '12px', minWidth: 0 })
+const fieldGrid = css({ display: 'grid', gap: '8px', minWidth: 0 })
+const credGrid = css({
+  display: 'grid',
+  gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)',
+  gap: '8px',
+})
+const targetConnBox = css({ padding: '10px 12px', display: 'grid', gap: '8px' })
+const targetConnRow = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'flex-end',
+  justifyContent: 'space-between',
+  gap: '8px',
+})
+const planBox = css({ padding: '10px 12px', display: 'grid', gap: '6px' })
+const planHeader = css({
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '8px',
+})
+const blockerList = css({
+  margin: 0,
+  paddingLeft: '18px',
+  fontSize: '12.5px',
+  color: color.danger,
+})
+const diffList = css({
+  margin: 0,
+  padding: 0,
+  listStyle: 'none',
+  display: 'grid',
+  gap: '4px',
+  fontSize: '12px',
+})
+const diffItem = css({
+  display: 'flex',
+  alignItems: 'center',
+  gap: '6px',
+})
+const metaLine = css({ fontSize: '12px' })
+const footerRow = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  gap: '8px',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  width: '100%',
+})
+const footerGroup = css({ display: 'flex', flexWrap: 'wrap', gap: '6px', alignItems: 'center' })

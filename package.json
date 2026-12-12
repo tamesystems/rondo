@@ -1,0 +1,72 @@
+{
+  "name": "rondo",
+  "private": true,
+  "description": "Rondo — the open workflow builder for JD Edwards EnterpriseOne",
+  "homepage": "https://github.com/tamesystems/rondo#readme",
+  "bugs": {
+    "url": "https://github.com/tamesystems/rondo/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/tamesystems/rondo.git"
+  },
+  "type": "module",
+  "scripts": {
+    "build": "pnpm --filter @tamesystems/rondo-studio build",
+    "capture:jde": "node scripts/capture-jde-fixture.ts",
+    "check": "vp check",
+    "check:jde-drift": "node scripts/check-jde-drift.ts",
+    "check:statecharts": "node scripts/check-statecharts.ts",
+    "dev": "pnpm --filter @tamesystems/rondo-studio dev",
+    "e1:shell": "node scripts/e1-shell.ts",
+    "fuzz:browser": "pnpm run stacks:build && node scripts/browser-ltl.ts",
+    "fuzz:orchestrator": "pnpm run stacks:build && node scripts/browser-ltl.ts --mode=orchestrator",
+    "ignition:build": "pnpm run ignition:web:build && gradle -p packages/rondo-ignition-module build --no-daemon",
+    "ignition:test": "gradle -p packages/rondo-ignition-module test --no-daemon",
+    "ignition:web:build": "pnpm --filter @tamesystems/rondo-ignition-web build",
+    "mcp:orchestrator": "node scripts/mcp-orchestrator.ts",
+    "mcp:stacks": "node scripts/stacks-mcp.ts",
+    "mutation": "node scripts/mutation-check.ts",
+    "orch:diff": "node scripts/orch-cli.ts diff",
+    "orch:pull": "node scripts/orch-cli.ts pull",
+    "orch:push": "node scripts/orch-cli.ts push",
+    "orch:verify": "node scripts/orch-cli.ts verify",
+    "package": "pnpm run verify && pnpm run studio:build && node scripts/smoke-stacks.ts && node scripts/package-classic-page.ts studio",
+    "page:new": "node scripts/new-page.ts",
+    "player:build": "pnpm --filter @tamesystems/rondo-player build",
+    "player:dev": "pnpm --filter @tamesystems/rondo-player dev",
+    "preview": "pnpm --filter @tamesystems/rondo-studio preview",
+    "release": "node scripts/release.ts",
+    "sim": "vp test run packages/rondo-stacks/src/simulation.test.ts",
+    "smoke": "pnpm run smoke:stacks",
+    "smoke:all": "pnpm run smoke:stacks && pnpm run smoke:player",
+    "smoke:ignition": "pnpm run ignition:web:build && node scripts/smoke-ignition.ts",
+    "smoke:player": "pnpm run player:build && node scripts/smoke-player.ts",
+    "smoke:stacks": "pnpm run stacks:build && node scripts/smoke-stacks.ts",
+    "stack:bake": "node scripts/bake-stack.ts",
+    "stack:eject": "node scripts/eject-stack.ts",
+    "stacks:build": "pnpm --filter @tamesystems/rondo-studio build",
+    "stacks:dev": "pnpm --filter @tamesystems/rondo-studio dev",
+    "studio:build": "pnpm --filter @tamesystems/rondo-studio build",
+    "studio:dev": "pnpm --filter @tamesystems/rondo-studio dev",
+    "test": "vp test",
+    "theme:check": "node scripts/generate-theme.ts --check",
+    "theme:generate": "node scripts/generate-theme.ts",
+    "verify": "vp check && pnpm run theme:check && pnpm run check:jde-drift && pnpm run check:statecharts && vp test run"
+  },
+  "devDependencies": {
+    "@tamesystems/kento": "0.3.0",
+    "@xstate/test": "catalog:",
+    "fast-check": "catalog:",
+    "happy-dom": "catalog:",
+    "remix": "catalog:",
+    "typescript": "catalog:",
+    "vite-plus": "catalog:",
+    "xlsx": "catalog:",
+    "xstate": "catalog:"
+  },
+  "engines": {
+    "node": ">=24.11.0"
+  },
+  "packageManager": "pnpm@12.28.0"
+}

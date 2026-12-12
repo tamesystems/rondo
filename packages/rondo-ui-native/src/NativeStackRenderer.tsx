@@ -1,0 +1,609 @@
+/** @jsxImportSource react */
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { StyleSheet, useWindowDimensions, View } from 'react-native'
+
+import type { EnterpriseOne } from '@tamesystems/rondo-host'
+import {
+  createStackTranslator,
+  evaluatePredicate,
+  evaluateText,
+  findFirstScanFieldInCard,
+  hasLintErrors,
+  lintStackSpec,
+  resolveJdeLocalePreferences,
+  StackSession,
+  type ActionButtonSpec,
+  type EvalContext,
+  type GeoPoint,
+  type StackBlock,
+  type StackRuntimeEnv,
+  type StackSessionSnapshot,
+  type StackSpec,
+  type StackTranslator,
+} from '@tamesystems/rondo-stacks/core'
+
+import { renderNativeBlock, type NativeBlockCallbacks } from './NativeStackBlocks.tsx'
+import {
+  FilterBar,
+  FullWidthActions,
+  NativeButton,
+  NativeText,
+  Notice,
+  WorkContextBar,
+} from './primitives.tsx'
+import { handheldMetrics as m, useOperatorFeedback } from './theme.tsx'
+import {
+  BatchOutcome,
+  ConfirmPanel,
+  DraftStatusScreen,
+  GuardedReconcileNotice,
+  OfflineOutboxPanel,
+  TaskSheet,
+  WorkflowFrame,
+} from './workflow.tsx'
+
+export interface NativeScannerBridge {
+  /** Subscribe to hardware intent scans (Zebra DataWedge / Honeywell Scan-to-Intent). */
+  readonly onExternalScan?: ((listener: (barcode: string) => void) => () => void) | undefined
+  /** Subscribe to rugged physical keypad events (F1–F10, Enter, Escape). */
+  readonly onHardwareKey?: ((listener: (key: string) => void) => () => void) | undefined
+  /** Suppress soft keyboard on scan fields by default (true on Zebra/Honeywell). */
+  readonly scannerMode?: boolean | undefined
+}
+
+export interface NativeStackRendererProps {
+  readonly spec: StackSpec
+  readonly enterpriseOne: EnterpriseOne
+  readonly runtimeEnv?: StackRuntimeEnv | undefined
+  readonly roles?: readonly string[] | undefined
+  readonly scanner?: NativeScannerBridge | undefined
+  /** Current network reachability state (defaults to `true`); transitions `false -> true` trigger FIFO offline sync. */
+  readonly isOnline?: boolean | undefined
+  /** Optional layout override for tablet/iPad side-by-side split blocks (defaults to viewport >= 768dp). */
+  readonly isTablet?: boolean | undefined
+  /** Optional camera barcode scan handler invoked when the operator taps Cam on a scan field. */
+  readonly onRequestCameraScan?: ((onScanned: (barcode: string) => void) => void) | undefined
+  /** Optional GPS coordinate capture handler for `location` fields. */
+  readonly onCaptureLocation?: (() => Promise<GeoPoint | undefined>) | undefined
+  /** Optional spreadsheet/CSV picker handler for native `fileUpload` blocks. */
+  readonly onImportSpreadsheet?: NativeBlockCallbacks['onImportSpreadsheet']
+  readonly onCapturePhoto?: NativeBlockCallbacks['onCapturePhoto']
+  /** Optional native PDF share/viewer handler invoked from the UBE PDF preview sheet. */
+  readonly onSharePdf?: ((fileName: string, dataUri: string) => void | Promise<void>) | undefined
+  readonly onBack?: (() => void) | undefined
+  readonly onStateChange?:
+    | ((snap: {
+        readonly cardId: string
+        readonly state: Readonly<Record<string, unknown>>
+      }) => void)
+    | undefined
+}
+
+function noticeToneOf(status: 'success' | 'failure' | 'unknown'): 'success' | 'danger' | 'warning' {
+  if (status === 'success') {
+    return 'success'
+  }
+  return status === 'failure' ? 'danger' : 'warning'
+}
+
+function renderPendingReconcileOverlay(
+  snap: StackSessionSnapshot,
+  session: StackSession,
+): ReactNode {
+  const checkpoint = snap.pendingReconcile
+  if (checkpoint === undefined) {
+    return null
+  }
+  const { reconcileCheck } = snap
+  const title =
+    checkpoint.status === 'in-flight'
+      ? `Previous "${checkpoint.label}" was interrupted`
+      : `Confirm "${checkpoint.label}" in JD Edwards`
+  const baseMsg = `${checkpoint.message} (${checkpoint.orchestration}: ${checkpoint.inputsSummary}).`
+  const uncheckedMessage = reconcileCheck.error
+    ? `${baseMsg} Last check failed: ${reconcileCheck.error}`
+    : `${baseMsg} Tap Check JDE to verify whether this transaction posted before sending another write.`
+  return (
+    <GuardedReconcileNotice
+      checkLabel={reconcileCheck.phase === 'checked' ? 'Check JDE Again' : 'Check JDE'}
+      checkTestID="native-reconcile-check"
+      checkedMessage={
+        reconcileCheck.summary ?? 'JD Edwards check complete. Confirm status before unlocking.'
+      }
+      onCheck={() => {
+        void session.checkPendingReconcile()
+      }}
+      phase={reconcileCheck.phase}
+      primaryResolution={{
+        label: 'Verified in JDE — Unlock',
+        confirmation: `Confirm only after verifying whether "${checkpoint.label}" posted in JD Edwards.`,
+        onPress: () => session.acknowledgeReconcile(),
+        testID: 'native-reconcile-unlock',
+      }}
+      testID="native-guarded-reconcile"
+      title={title}
+      uncheckedMessage={uncheckedMessage}
+    />
+  )
+}
+
+function renderSessionOverlays(
+  snap: StackSessionSnapshot,
+  ctx: EvalContext,
+  session: StackSession,
+  isOnline: boolean,
+): ReactNode {
+  const { recoveredBulk, notice, bulkSummary, pendingConfirm } = snap
+  return (
+    <>
+      <OfflineOutboxPanel
+        busy={snap.busy}
+        entries={snap.offlineQueue}
+        isOnline={isOnline}
+        onDiscardEntry={(entryId) => {
+          void session.discardOfflineEntry(entryId)
+        }}
+        onRetryEntry={(entryId) => {
+          void session.retryOfflineEntry(entryId)
+        }}
+        onSyncNow={() => {
+          void session.syncOfflineQueue()
+        }}
+      />
+      {renderPendingReconcileOverlay(snap, session)}
+      {recoveredBulk ? (
+        <Notice
+          message={`Previous run "${recoveredBulk.label}" was interrupted (${recoveredBulk.completed}/${recoveredBulk.total} rows recorded). Verify in JDE before retrying.`}
+          testID="native-recovered-bulk"
+          title="Interrupted transaction found"
+          tone="warning"
+        />
+      ) : null}
+      {notice ? (
+        <Notice
+          message={notice.guidance}
+          testID="native-stack-notice"
+          title={notice.headline}
+          tone={noticeToneOf(notice.status)}
+        />
+      ) : null}
+      {bulkSummary ? (
+        <BatchOutcome
+          confirmedCount={bulkSummary.outcomes.filter((o) => o.status === 'success').length}
+          failedCount={bulkSummary.outcomes.filter((o) => o.status === 'failure').length}
+          onDismiss={() => session.dismissBulkSummary()}
+          onRetryFailed={() => session.retryFailedBulkRows()}
+          testID="native-bulk-outcome"
+          title={bulkSummary.bulk.label}
+          unconfirmedCount={bulkSummary.outcomes.filter((o) => o.status === 'unknown').length}
+        />
+      ) : null}
+      {pendingConfirm ? (
+        <ConfirmPanel
+          busy={snap.busy}
+          cancel={{ label: 'Cancel', onPress: () => session.dismissConfirm() }}
+          confirm={{
+            label: pendingConfirm.actionLabel,
+            onPress: () => pendingConfirm.onConfirm(),
+          }}
+          message={evaluateText(pendingConfirm.message, ctx)}
+          testID="native-confirm-panel"
+          title={evaluateText(pendingConfirm.title, ctx)}
+          tone="warning"
+        />
+      ) : null}
+    </>
+  )
+}
+
+function useNoticeFeedback(notice: StackSessionSnapshot['notice']): void {
+  const feedback = useOperatorFeedback()
+  const lastNoticeRef = useRef<string | undefined>(undefined)
+
+  useEffect(() => {
+    const sig = notice ? `${notice.status}:${notice.headline}:${notice.guidance}` : undefined
+    if (sig !== undefined && sig !== lastNoticeRef.current) {
+      if (notice?.status === 'success') {
+        feedback.notify('success')
+      } else if (notice?.status === 'failure' || notice?.status === 'unknown') {
+        feedback.notify('error')
+      }
+    }
+    lastNoticeRef.current = sig
+  }, [feedback, notice])
+}
+
+function collectBlockHotkeyButtons(block: StackBlock): readonly ActionButtonSpec[] {
+  if (block.kind === 'actions') {
+    return block.buttons
+  }
+  return block.kind === 'form' ? block.actions : []
+}
+
+function findNestedHotkeyButton(
+  block: StackBlock,
+  normalizedKey: string,
+  ctx: EvalContext,
+): ActionButtonSpec | undefined {
+  if (block.kind === 'section') {
+    return findHotkeyButton(block.blocks, normalizedKey, ctx)
+  }
+  if (block.kind === 'split') {
+    return (
+      findHotkeyButton(block.left, normalizedKey, ctx) ??
+      findHotkeyButton(block.right, normalizedKey, ctx)
+    )
+  }
+  return undefined
+}
+
+function findHotkeyButton(
+  blocks: readonly StackBlock[],
+  normalizedKey: string,
+  ctx: EvalContext,
+): ActionButtonSpec | undefined {
+  for (const block of blocks) {
+    if (block.visible !== undefined && !evaluatePredicate(block.visible, ctx)) {
+      continue
+    }
+    const direct = matchHotkeyInButtons(collectBlockHotkeyButtons(block), normalizedKey, ctx)
+    if (direct !== undefined) {
+      return direct
+    }
+    const nested = findNestedHotkeyButton(block, normalizedKey, ctx)
+    if (nested !== undefined) {
+      return nested
+    }
+  }
+  return undefined
+}
+
+function matchHotkeyInButtons(
+  buttons: readonly ActionButtonSpec[],
+  normalizedKey: string,
+  ctx: EvalContext,
+): ActionButtonSpec | undefined {
+  return buttons.find((btn) => {
+    if (btn.hotkey?.trim().toUpperCase() !== normalizedKey) {
+      return false
+    }
+    if (btn.visible !== undefined && !evaluatePredicate(btn.visible, ctx)) {
+      return false
+    }
+    return btn.disabled === undefined || !evaluatePredicate(btn.disabled, ctx)
+  })
+}
+
+function useHardwareKeyBinding(
+  scanner: NativeScannerBridge | undefined,
+  activeCard: StackSpec['cards'][number] | undefined,
+  lintBlocked: boolean,
+  session: StackSession,
+): void {
+  useEffect(() => {
+    if (!scanner?.onHardwareKey || !activeCard || lintBlocked) {
+      return undefined
+    }
+    return scanner.onHardwareKey((key) => {
+      const cleanKey = key.trim().toUpperCase()
+      if (cleanKey === '' || session.snapshot.busy) {
+        return
+      }
+      const btn = findHotkeyButton(activeCard.blocks, cleanKey, session.context())
+      if (btn !== undefined) {
+        void session.runActions(btn.actions)
+      }
+    })
+  }, [activeCard, lintBlocked, scanner, session])
+}
+
+function useCardVoicePrompt(
+  activeCard: StackSpec['cards'][number] | undefined,
+  session: StackSession,
+): void {
+  const feedback = useOperatorFeedback()
+  const lastCardRef = useRef<string | undefined>(undefined)
+  useEffect(() => {
+    if (!activeCard || activeCard.id === lastCardRef.current) {
+      return
+    }
+    lastCardRef.current = activeCard.id
+    if (activeCard.speakOnEnter && feedback.speak) {
+      const spoken = evaluateText({ $template: activeCard.speakOnEnter }, session.context()).trim()
+      if (spoken !== '') {
+        feedback.speak(spoken)
+      }
+    }
+  }, [activeCard, feedback, session])
+}
+
+function useExternalScannerBinding(
+  scanner: NativeScannerBridge | undefined,
+  activeCard: StackSpec['cards'][number] | undefined,
+  lintBlocked: boolean,
+  session: StackSession,
+): void {
+  useEffect(() => {
+    if (!scanner?.onExternalScan || !activeCard || lintBlocked) {
+      return undefined
+    }
+    return scanner.onExternalScan((barcode) => {
+      const scanField = findFirstScanFieldInCard(activeCard)
+      if (scanField !== undefined) {
+        void session.submitScan(scanField, barcode)
+      }
+    })
+  }, [activeCard, lintBlocked, scanner, session])
+}
+
+function buildContextItems(user: EnterpriseOne['user']): readonly {
+  readonly label: string
+  readonly value: string
+}[] {
+  return [
+    { label: 'User', value: user.userId || 'Operator' },
+    ...(user.environment ? [{ label: 'Env', value: user.environment }] : []),
+  ]
+}
+
+function renderLintBlockedScreen(
+  findings: ReturnType<typeof lintStackSpec>,
+  onBack: (() => void) | undefined,
+): ReactNode {
+  const firstErr = findings.find((f) => f.severity === 'error')
+  return (
+    <DraftStatusScreen
+      message={firstErr?.message ?? 'Fix preflight validation errors before running this app.'}
+      primaryAction={onBack ? { label: 'Back to Apps', onPress: onBack } : undefined}
+      testID="native-stack-lint-blocked"
+      title="This app cannot run on handheld"
+      tone="danger"
+    />
+  )
+}
+
+function useOfflineReconnectSync(
+  isOnline: boolean,
+  pendingCount: number,
+  session: StackSession,
+): void {
+  const prevOnlineRef = useRef(isOnline)
+  useEffect(() => {
+    const wasOffline = !prevOnlineRef.current
+    prevOnlineRef.current = isOnline
+    if (wasOffline && isOnline && pendingCount > 0) {
+      void session.syncOfflineQueue()
+    }
+  }, [isOnline, pendingCount, session])
+}
+
+function renderPdfPreviewSheet(
+  pdf: StackSessionSnapshot['activePdfPreview'],
+  session: StackSession,
+  onSharePdf: NativeStackRendererProps['onSharePdf'],
+): ReactNode {
+  return (
+    <TaskSheet
+      onClose={() => session.dismissPdfPreview()}
+      open={pdf !== undefined}
+      subtitle={pdf ? `${pdf.reportName} · Job ${pdf.jobNumber}` : undefined}
+      testID="native-pdf-preview-sheet"
+      title={pdf?.fileName ?? 'UBE PDF Output'}
+    >
+      {pdf ? (
+        <FullWidthActions>
+          <NativeText variant="body">
+            {`PDF report ready (${pdf.fileName}). Open or share with your device viewer.`}
+          </NativeText>
+          {onSharePdf !== undefined ? (
+            <NativeButton
+              fullWidth
+              label="Open / Share PDF"
+              onPress={() => {
+                void onSharePdf(pdf.fileName, pdf.dataUri)
+              }}
+              testID="native-pdf-share-btn"
+              variant="filled"
+            />
+          ) : null}
+          <NativeButton
+            fullWidth
+            label="Close"
+            onPress={() => session.dismissPdfPreview()}
+            testID="native-pdf-close-btn"
+            variant="tonal"
+          />
+        </FullWidthActions>
+      ) : null}
+    </TaskSheet>
+  )
+}
+
+function renderActiveStackFrame(options: {
+  readonly spec: StackSpec
+  readonly activeCard: StackSpec['cards'][number]
+  readonly drawerCard: StackSpec['cards'][number] | undefined
+  readonly enterpriseOne: EnterpriseOne
+  readonly snap: StackSessionSnapshot
+  readonly ctx: EvalContext
+  readonly cb: NativeBlockCallbacks
+  readonly session: StackSession
+  readonly t: StackTranslator
+  readonly isOnline: boolean
+  readonly onSharePdf: NativeStackRendererProps['onSharePdf']
+  readonly onBack: (() => void) | undefined
+}): ReactNode {
+  const {
+    spec,
+    activeCard,
+    drawerCard,
+    enterpriseOne,
+    snap,
+    ctx,
+    cb,
+    session,
+    t,
+    isOnline,
+    onSharePdf,
+    onBack,
+  } = options
+  const activeDesc = activeCard.description
+    ? t(`card.${activeCard.id}.description`, activeCard.description)
+    : undefined
+  const drawerDesc = drawerCard?.description
+    ? t(`card.${drawerCard.id}.description`, drawerCard.description)
+    : undefined
+  return (
+    <WorkflowFrame
+      backDisabled={snap.busy}
+      contextBar={<WorkContextBar items={buildContextItems(enterpriseOne.user)} />}
+      onBack={onBack}
+      subtitle={spec.meta.subtitle ? t('meta.subtitle', spec.meta.subtitle) : undefined}
+      testID={`native-stack-${spec.meta.id}`}
+      title={t('meta.title', spec.meta.title)}
+    >
+      {spec.cards.length > 1 ? (
+        <FilterBar
+          onChange={(cardId) => {
+            void session.runActions([{ type: 'navigate', cardId }])
+          }}
+          options={spec.cards.map((c) => ({
+            value: c.id,
+            label: t(`card.${c.id}.title`, c.title),
+          }))}
+          testID="native-card-tabs"
+          value={activeCard.id}
+        />
+      ) : null}
+      {renderSessionOverlays(snap, ctx, session, isOnline)}
+      <View style={styles.cardBody}>
+        {activeDesc ? <NativeText variant="meta">{activeDesc}</NativeText> : null}
+        {activeCard.blocks.map((block) => renderNativeBlock(block, ctx, cb))}
+      </View>
+      <TaskSheet
+        onClose={() => session.closeDrawer()}
+        open={drawerCard !== undefined}
+        subtitle={drawerDesc}
+        testID="native-drawer-sheet"
+        title={drawerCard ? t(`card.${drawerCard.id}.title`, drawerCard.title) : ''}
+      >
+        {drawerCard?.blocks.map((block) => renderNativeBlock(block, ctx, cb))}
+      </TaskSheet>
+      {renderPdfPreviewSheet(snap.activePdfPreview, session, onSharePdf)}
+    </WorkflowFrame>
+  )
+}
+
+/**
+ * Native React Native / Expo StackRenderer executing validated Tier-1 `StackSpec` apps
+ * directly through `@tamesystems/rondo-stacks/core` `StackSession` on Kento Redwood RN tokens.
+ */
+export function NativeStackRenderer({
+  spec,
+  enterpriseOne,
+  runtimeEnv,
+  roles,
+  scanner,
+  isOnline = true,
+  isTablet: controlledTablet,
+  onRequestCameraScan,
+  onCaptureLocation,
+  onImportSpreadsheet,
+  onCapturePhoto,
+  onSharePdf,
+  onBack,
+  onStateChange,
+}: NativeStackRendererProps) {
+  const { width } = useWindowDimensions()
+  const isTablet = controlledTablet ?? width >= 768
+  const [, setTick] = useState(0)
+  const session = useMemo(
+    () =>
+      new StackSession(() => {
+        setTick((n) => n + 1)
+      }, runtimeEnv),
+    [runtimeEnv],
+  )
+
+  useEffect(() => () => session.dispose(), [session])
+
+  const lintFindings = useMemo(() => lintStackSpec(spec), [spec])
+  const lintBlocked = hasLintErrors(lintFindings)
+
+  useEffect(() => {
+    if (lintBlocked) {
+      return
+    }
+    const reset = session.sync(spec, enterpriseOne, undefined, roles)
+    if (reset) {
+      session.startCurrentCard()
+    }
+    setTick((n) => n + 1)
+  }, [enterpriseOne, lintBlocked, roles, session, spec])
+
+  const snap = session.snapshot
+  useNoticeFeedback(snap.notice)
+  useOfflineReconnectSync(isOnline, snap.offlineQueue.length, session)
+
+  useEffect(() => {
+    onStateChange?.({ cardId: snap.currentCardId, state: snap.state })
+  }, [onStateChange, snap.currentCardId, snap.state])
+
+  const activeCard = spec.cards.find((c) => c.id === snap.currentCardId) ?? spec.cards[0]
+  useExternalScannerBinding(scanner, activeCard, lintBlocked, session)
+  useHardwareKeyBinding(scanner, activeCard, lintBlocked, session)
+  useCardVoicePrompt(activeCard, session)
+
+  if (lintBlocked) {
+    return renderLintBlockedScreen(lintFindings, onBack)
+  }
+  if (activeCard === undefined) {
+    return null
+  }
+
+  const localePrefs = resolveJdeLocalePreferences(enterpriseOne.user)
+  const t = createStackTranslator(spec, enterpriseOne.user.locale)
+  const drawerCard = snap.drawerCardId
+    ? spec.cards.find((c) => c.id === snap.drawerCardId)
+    : undefined
+  return renderActiveStackFrame({
+    spec,
+    activeCard,
+    drawerCard,
+    enterpriseOne,
+    snap,
+    ctx: session.context(),
+    cb: {
+      session,
+      busy: snap.busy,
+      scannerMode: scanner?.scannerMode ?? true,
+      isTablet,
+      fieldErrors: snap.fieldErrors,
+      formErrors: snap.formErrors,
+      localePrefs,
+      t,
+      onRequestCameraScan:
+        onRequestCameraScan !== undefined
+          ? (field) => {
+              onRequestCameraScan((barcode) => {
+                void session.submitScan(field, barcode)
+              })
+            }
+          : undefined,
+      onCaptureLocation,
+      onImportSpreadsheet,
+      onCapturePhoto,
+    },
+    session,
+    t,
+    isOnline,
+    onSharePdf,
+    onBack,
+  })
+}
+
+const styles = StyleSheet.create({
+  cardBody: {
+    gap: m.space4,
+  },
+})

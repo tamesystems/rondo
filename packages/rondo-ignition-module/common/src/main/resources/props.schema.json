@@ -1,0 +1,62 @@
+{
+  "type": "object",
+  "properties": {
+    "mode": {
+      "type": "string",
+      "enum": ["baked", "catalog"],
+      "default": "baked",
+      "description": "Use 'baked' for a pinned StackSpec JSON or 'catalog' for Mode A role-scoped JDE Stacks."
+    },
+    "stackId": {
+      "type": "string",
+      "default": "",
+      "description": "Default Stack ID to launch when mode is 'catalog'."
+    },
+    "bakedSpec": {
+      "type": ["string", "object"],
+      "default": "",
+      "description": "Validated StackSpec v1.2 JSON object or serialized string."
+    },
+    "viewport": {
+      "type": "string",
+      "enum": ["hmi", "desktop", "handheld"],
+      "default": "hmi",
+      "description": "Touch-target density and layout viewport (hmi uses 48-56px gloved-hand controls)."
+    },
+    "theme": {
+      "type": "string",
+      "default": "light",
+      "description": "Perspective session.props.theme binding for Oracle JET Redwood light/dark sync."
+    },
+    "connectionProfile": {
+      "type": "string",
+      "default": "default",
+      "description": "Named JDE AIS connection profile configured in the Ignition 8.3 Gateway."
+    },
+    "stationKey": {
+      "type": "string",
+      "default": "hmi-station",
+      "description": "Stable HMI station or line identifier used for Gateway SQLite checkpoint & mutex scoping."
+    },
+    "basePath": {
+      "type": "string",
+      "default": "/data/e1-stacks",
+      "description": "Gateway RouteGroup mount path for AIS proxy, checkpoints, and locks."
+    },
+    "gatewayConnected": {
+      "type": "boolean",
+      "default": true,
+      "description": "Reflects Perspective Gateway reachability; disables JDE mutations when disconnected."
+    },
+    "tagInputs": {
+      "type": "object",
+      "default": {},
+      "description": "Map of logical StackSpec tag keys to Perspective tag bindings ({ value, quality, sourcePath })."
+    },
+    "tagOutputs": {
+      "type": "object",
+      "default": {},
+      "description": "Map of logical writable StackSpec tag keys to target Ignition OPC-UA tag paths."
+    }
+  }
+}

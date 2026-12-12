@@ -1,0 +1,207 @@
+import {
+  diffOrchestrationDocuments,
+  lintOrchestrationDocument,
+  type OrchestrationDiffEntry,
+  type OrchestrationDocument,
+  type OrchestrationLintIssue,
+} from './graph-ir.ts'
+import type { StackOrchestrationUsage } from './impact.ts'
+import type { UdoDependencyRef, UdoLifecycleState } from './udo-catalog.ts'
+
+// UDO import dry-run diff preview and EnterpriseOne OMW promotion handoff generator (Phase O-3).
+// Approvals and cross-environment promotion stay anchored in EnterpriseOne OMW; this module
+// prepares lossless pre-import overwrite previews and CNC/OMW approval checklists.
+
+export type UdoImportAction = 'create' | 'overwrite' | 'unchanged' | 'blocked_lifecycle'
+
+export interface UdoImportPreviewItem {
+  readonly omwObjectName: string
+  readonly name: string
+  readonly action: UdoImportAction
+  readonly existingLifecycle?: UdoLifecycleState | undefined
+  readonly reason: string
+  readonly diffs: readonly OrchestrationDiffEntry[]
+}
+
+export interface UdoImportPreviewReport {
+  readonly items: readonly UdoImportPreviewItem[]
+  readonly hasBlockedItems: boolean
+  readonly createCount: number
+  readonly overwriteCount: number
+  readonly unchangedCount: number
+  readonly blockedCount: number
+}
+
+const BLOCKED_OVERWRITE_LIFECYCLES: ReadonlySet<UdoLifecycleState> = new Set([
+  'reserved',
+  'pendingApproval',
+])
+
+/** Compares staged import UDOs against current environment UDOs before committing overwrite. */
+export function previewUdoImportDiff(
+  stagedDocs: readonly OrchestrationDocument[],
+  existingDocs: readonly OrchestrationDocument[],
+): UdoImportPreviewReport {
+  const existingById = new Map(existingDocs.map((d) => [d.omwObjectName, d]))
+  const items: UdoImportPreviewItem[] = []
+  let createCount = 0
+  let overwriteCount = 0
+  let unchangedCount = 0
+  let blockedCount = 0
+
+  for (const staged of stagedDocs) {
+    const existing = existingById.get(staged.omwObjectName)
+    if (!existing) {
+      createCount += 1
+      items.push({
+        omwObjectName: staged.omwObjectName,
+        name: staged.name,
+        action: 'create',
+        reason: 'New UDO object — will be created as Personal.',
+        diffs: [],
+      })
+      continue
+    }
+    const diffs = diffOrchestrationDocuments(existing, staged)
+    if (diffs.length === 0) {
+      unchangedCount += 1
+      items.push({
+        omwObjectName: staged.omwObjectName,
+        name: staged.name,
+        action: 'unchanged',
+        existingLifecycle: existing.lifecycle,
+        reason: 'Matches existing environment definition with zero structural changes.',
+        diffs: [],
+      })
+      continue
+    }
+    if (BLOCKED_OVERWRITE_LIFECYCLES.has(existing.lifecycle)) {
+      blockedCount += 1
+      items.push({
+        omwObjectName: staged.omwObjectName,
+        name: staged.name,
+        action: 'blocked_lifecycle',
+        existingLifecycle: existing.lifecycle,
+        reason: `Overwrite blocked: existing UDO is currently "${existing.lifecycle}". Unreserve or resolve OMW approval first.`,
+        diffs,
+      })
+      continue
+    }
+    overwriteCount += 1
+    items.push({
+      omwObjectName: staged.omwObjectName,
+      name: staged.name,
+      action: 'overwrite',
+      existingLifecycle: existing.lifecycle,
+      reason: `Will overwrite existing "${existing.lifecycle}" UDO (${diffs.length} change(s)).`,
+      diffs,
+    })
+  }
+
+  return {
+    items,
+    hasBlockedItems: blockedCount > 0,
+    createCount,
+    overwriteCount,
+    unchangedCount,
+    blockedCount,
+  }
+}
+
+export interface OmwDependencyCheckItem {
+  readonly omwObjectName: string
+  readonly name: string
+  readonly udoType: string
+  readonly lifecycle: UdoLifecycleState
+  readonly requiresJointApproval: boolean
+}
+
+export interface OmwPromotionChecklist {
+  readonly omwObjectName: string
+  readonly name: string
+  readonly sourceEnvironment: string
+  readonly targetEnvironment: string
+  readonly omwProject: string
+  readonly sourceFingerprint: string
+  readonly changeSummary: readonly string[]
+  readonly dependencies: readonly OmwDependencyCheckItem[]
+  readonly impactedStacks: readonly StackOrchestrationUsage[]
+  readonly lintErrors: readonly OrchestrationLintIssue[]
+  readonly readyForOmwSubmission: boolean
+  readonly markdownSummary: string
+}
+
+export function buildOmwPromotionChecklist(options: {
+  readonly draft: OrchestrationDocument
+  readonly original: OrchestrationDocument
+  readonly dependencies: readonly UdoDependencyRef[]
+  readonly usages: readonly StackOrchestrationUsage[]
+  readonly sourceEnvironment: string
+  readonly targetEnvironment: string
+  readonly omwProject?: string | undefined
+}): OmwPromotionChecklist {
+  const { draft, original, dependencies, usages, sourceEnvironment, targetEnvironment } = options
+  const omwProject = options.omwProject?.trim() || `PRJ_${draft.productCode}_ORCH`
+  const diffs = diffOrchestrationDocuments(original, draft)
+  const lintIssues = lintOrchestrationDocument(draft, dependencies)
+  const lintErrors = lintIssues.filter((i) => i.severity === 'error')
+  const depItems: OmwDependencyCheckItem[] = dependencies
+    .filter((d) => d.direction === 'uses')
+    .map((d) => {
+      const lc = d.lifecycle ?? 'unknown'
+      return {
+        omwObjectName: d.omwObjectName,
+        name: d.name,
+        udoType: d.udoSubtype ? `${d.udoType}/${d.udoSubtype}` : d.udoType,
+        lifecycle: lc,
+        requiresJointApproval: lc !== 'shared',
+      }
+    })
+  const changeSummary =
+    diffs.length > 0 ? diffs.map((d) => d.summary) : ['No local metadata changes vs snapshot.']
+  const hasStackDrift = usages.some((u) => u.driftWarnings.length > 0)
+  const readyForOmwSubmission = lintErrors.length === 0 && !hasStackDrift
+
+  const lines: string[] = [
+    `# OMW Promotion Checklist — ${draft.name} (${draft.omwObjectName})`,
+    '',
+    `- **Route:** \`${sourceEnvironment}\` → \`${targetEnvironment}\``,
+    `- **OMW Project:** \`${omwProject}\``,
+    `- **Source Fingerprint:** \`${draft.sourceFingerprint}\``,
+    `- **Ready for OMW Approval:** ${readyForOmwSubmission ? 'YES' : 'BLOCKED (resolve lint/drift first)'}`,
+    '',
+    '## Changes',
+    ...changeSummary.map((c) => `- ${c}`),
+    '',
+    `## Dependent UDOs (${depItems.length})`,
+    ...(depItems.length === 0
+      ? ['- None']
+      : depItems.map(
+          (d) =>
+            `- [${d.requiresJointApproval ? ' ' : 'x'}] \`${d.omwObjectName}\` (${d.name} · ${d.udoType}) — status: ${d.lifecycle}${d.requiresJointApproval ? ' **(must approve in same OMW project)**' : ''}`,
+        )),
+    '',
+    `## Impacted E1 Stacks (${usages.length})`,
+    ...(usages.length === 0
+      ? ['- None']
+      : usages.map(
+          (u) =>
+            `- **${u.stackTitle}** (\`${u.stackId}\`, targets: ${u.targets.join(', ')}) — ${u.driftWarnings.length > 0 ? `DRIFT: ${u.driftWarnings.join('; ')}` : 'contract aligned'}`,
+        )),
+  ]
+
+  return {
+    omwObjectName: draft.omwObjectName,
+    name: draft.name,
+    sourceEnvironment,
+    targetEnvironment,
+    omwProject,
+    sourceFingerprint: draft.sourceFingerprint,
+    changeSummary,
+    dependencies: depItems,
+    impactedStacks: usages,
+    lintErrors,
+    readyForOmwSubmission,
+    markdownSummary: lines.join('\n'),
+  }
+}

@@ -1,0 +1,287 @@
+import {
+  compileStackIR,
+  resolveStackTargets,
+  type StackSpec,
+  type StackTarget,
+} from '@tamesystems/rondo-stacks/core'
+
+import type { OrchestrationDocument, OrchestrationStepNode } from './graph-ir.ts'
+
+// Cross-Stack reverse impact analysis, input/output contract drift detection, and local
+// dry-run contract validation + branch trace simulator.
+
+export interface StackOrchestrationUsage {
+  readonly stackId: string
+  readonly stackTitle: string
+  readonly targets: readonly StackTarget[]
+  readonly bindingKey: string
+  readonly orchestrationName: string
+  readonly mode: 'query' | 'mutation'
+  readonly driftWarnings: readonly string[]
+}
+
+export interface ContractValidationIssue {
+  readonly field: string
+  readonly severity: 'error' | 'warning'
+  readonly message: string
+}
+
+export interface DryRunTraceStep {
+  readonly stepId: string
+  readonly stepName: string
+  readonly stepType: string
+  readonly branchDecision?: 'true' | 'false' | undefined
+  readonly resolvedInputs: Readonly<Record<string, unknown>>
+  readonly note: string
+}
+
+export interface ContractDryRunResult {
+  readonly valid: boolean
+  readonly issues: readonly ContractValidationIssue[]
+  readonly normalizedPayload: Readonly<Record<string, unknown>>
+  readonly trace: readonly DryRunTraceStep[]
+}
+
+function normalizeOrchKey(raw: string): string {
+  return raw.trim().toLowerCase()
+}
+
+function collectBindingMappedInputs(spec: StackSpec, bindingKey: string): ReadonlySet<string> {
+  const keys = new Set<string>()
+  for (const call of compileStackIR(spec).orchestrationCalls) {
+    if (call.bindingKey === bindingKey) {
+      for (const inputKey of call.mappedInputs) {
+        keys.add(inputKey)
+      }
+    }
+  }
+  return keys
+}
+
+function computeDriftWarnings(
+  declaredInputs: ReadonlySet<string>,
+  requiredInputs: readonly string[],
+  mappedInputs: ReadonlySet<string>,
+): readonly string[] {
+  if (declaredInputs.size === 0 || mappedInputs.size === 0) {
+    return []
+  }
+  const warnings: string[] = []
+  for (const sent of mappedInputs) {
+    if (!declaredInputs.has(sent)) {
+      warnings.push(`Stack maps unknown input "${sent}" not declared on orchestration.`)
+    }
+  }
+  for (const req of requiredInputs) {
+    if (!mappedInputs.has(req)) {
+      warnings.push(`Required orchestration input "${req}" is not mapped by Stack.`)
+    }
+  }
+  return warnings
+}
+
+/**
+ * Traces which E1 Stacks (`e1`, `android`, `ios`) consume a given orchestration and detects
+ * input contract drift (unknown inputs sent by a Stack or required orchestration inputs omitted).
+ */
+export function traceOrchestrationImpact(
+  doc: OrchestrationDocument,
+  stacks: readonly StackSpec[],
+): readonly StackOrchestrationUsage[] {
+  const targetsToMatch = new Set([normalizeOrchKey(doc.name), normalizeOrchKey(doc.omwObjectName)])
+  const declaredInputs = new Set(doc.inputs.map((i) => i.name))
+  const requiredInputs = doc.inputs.filter((i) => i.required === true).map((i) => i.name)
+  const usages: StackOrchestrationUsage[] = []
+
+  for (const stack of stacks) {
+    const stackTargets = resolveStackTargets(stack)
+    for (const [bindingKey, binding] of Object.entries(stack.orchestrations)) {
+      if (binding.dataService !== undefined || binding.formService !== undefined) {
+        continue
+      }
+      if (!targetsToMatch.has(normalizeOrchKey(binding.name))) {
+        continue
+      }
+      const mappedInputs = collectBindingMappedInputs(stack, bindingKey)
+      usages.push({
+        stackId: stack.meta.id,
+        stackTitle: stack.meta.title,
+        targets: stackTargets,
+        bindingKey,
+        orchestrationName: binding.name,
+        mode: binding.mode,
+        driftWarnings: computeDriftWarnings(declaredInputs, requiredInputs, mappedInputs),
+      })
+    }
+  }
+  return usages
+}
+
+function validateTypedValue(
+  name: string,
+  expectedType: OrchestrationDocument['inputs'][number]['type'],
+  value: unknown,
+): ContractValidationIssue | undefined {
+  if (expectedType === 'Numeric') {
+    const num = typeof value === 'number' ? value : Number(String(value))
+    if (!Number.isFinite(num)) {
+      return {
+        field: name,
+        severity: 'error',
+        message: `Input "${name}" expects Numeric value, got "${String(value)}".`,
+      }
+    }
+  }
+  if (
+    expectedType === 'Boolean' &&
+    typeof value !== 'boolean' &&
+    value !== 'true' &&
+    value !== 'false'
+  ) {
+    return {
+      field: name,
+      severity: 'error',
+      message: `Input "${name}" expects Boolean value.`,
+    }
+  }
+  if (expectedType === 'String' && typeof value === 'number') {
+    return {
+      field: name,
+      severity: 'warning',
+      message: `Input "${name}" is a String (JDE identifier discipline); pass a quoted string to preserve leading zeros.`,
+    }
+  }
+  return undefined
+}
+
+function validateInputValue(
+  name: string,
+  expectedType: OrchestrationDocument['inputs'][number]['type'],
+  value: unknown,
+  required: boolean | undefined,
+  issues: ContractValidationIssue[],
+): void {
+  const missing = value === undefined || value === null || value === ''
+  if (missing) {
+    if (required === true) {
+      issues.push({
+        field: name,
+        severity: 'error',
+        message: `Required input "${name}" is missing.`,
+      })
+    }
+    return
+  }
+  const typeIssue = validateTypedValue(name, expectedType, value)
+  if (typeIssue !== undefined) {
+    issues.push(typeIssue)
+  }
+}
+
+function resolveStepInputs(
+  step: OrchestrationStepNode,
+  payload: Readonly<Record<string, unknown>>,
+): Readonly<Record<string, unknown>> {
+  const resolved: Record<string, unknown> = {}
+  for (const tr of step.transformations) {
+    resolved[tr.input] = payload[tr.mapFrom] ?? tr.defaultValue ?? `<${tr.mapFrom}>`
+  }
+  return resolved
+}
+
+function describeNonRuleStep(step: OrchestrationStepNode): string {
+  if (!step.udoName) {
+    return `Executes ${step.type} step.`
+  }
+  const iterSuffix = step.iterateOver ? ` iterating over ${step.iterateOver}` : ''
+  return `Invokes ${step.type} (${step.udoName})${iterSuffix}.`
+}
+
+function simulateSteps(
+  steps: readonly OrchestrationStepNode[],
+  payload: Readonly<Record<string, unknown>>,
+  ruleOverrides: Readonly<Record<string, boolean>>,
+  trace: DryRunTraceStep[],
+): void {
+  for (const step of steps) {
+    const resolvedInputs = resolveStepInputs(step, payload)
+    if (step.type === 'Rule') {
+      const decision = ruleOverrides[step.id] ?? true
+      const branchSteps = decision ? step.trueActions : step.falseActions
+      trace.push({
+        stepId: step.id,
+        stepName: step.name,
+        stepType: step.type,
+        branchDecision: decision ? 'true' : 'false',
+        resolvedInputs,
+        note: `Rule evaluated to ${decision ? 'TRUE' : 'FALSE'} branch (${branchSteps.length} step(s)).`,
+      })
+      simulateSteps(branchSteps, payload, ruleOverrides, trace)
+    } else {
+      trace.push({
+        stepId: step.id,
+        stepName: step.name,
+        stepType: step.type,
+        resolvedInputs,
+        note: describeNonRuleStep(step),
+      })
+    }
+  }
+}
+
+/**
+ * Validates a sample JSON input payload against an OrchestrationDocument's input schema and
+ * simulates step-by-step execution across Rule branches locally without calling JDE.
+ */
+export function validateAndSimulateContract(
+  doc: OrchestrationDocument,
+  rawPayload: Readonly<Record<string, unknown>>,
+  ruleOverrides: Readonly<Record<string, boolean>> = {},
+): ContractDryRunResult {
+  const issues: ContractValidationIssue[] = []
+  const normalizedPayload: Record<string, unknown> = { ...rawPayload }
+  const declared = new Set<string>()
+  for (const inp of doc.inputs) {
+    declared.add(inp.name)
+    if (normalizedPayload[inp.name] === undefined && inp.defaultValue !== undefined) {
+      normalizedPayload[inp.name] = inp.defaultValue
+    }
+    validateInputValue(inp.name, inp.type, normalizedPayload[inp.name], inp.required, issues)
+  }
+  for (const key of Object.keys(rawPayload)) {
+    if (declared.size > 0 && !declared.has(key)) {
+      issues.push({
+        field: key,
+        severity: 'warning',
+        message: `Payload includes undeclared input "${key}" not listed on orchestration.`,
+      })
+    }
+  }
+  const trace: DryRunTraceStep[] = []
+  simulateSteps(doc.steps, normalizedPayload, ruleOverrides, trace)
+  return {
+    valid: !issues.some((i) => i.severity === 'error'),
+    issues,
+    normalizedPayload,
+    trace,
+  }
+}
+
+/** Builds a clean sample JSON payload from an OrchestrationDocument's declared inputs. */
+export function buildSampleContractPayload(doc: OrchestrationDocument): Record<string, unknown> {
+  const sample: Record<string, unknown> = {}
+  for (const inp of doc.inputs) {
+    if (inp.defaultValue !== undefined) {
+      sample[inp.name] = inp.defaultValue
+    } else if (inp.type === 'Numeric') {
+      sample[inp.name] = 1
+    } else if (inp.type === 'Boolean') {
+      sample[inp.name] = true
+    } else if (inp.type === 'Array') {
+      sample[inp.name] = []
+    } else {
+      sample[inp.name] = `SAMPLE_${inp.name.toUpperCase().replaceAll(/[^A-Z0-9]/g, '_')}`
+    }
+  }
+  return sample
+}

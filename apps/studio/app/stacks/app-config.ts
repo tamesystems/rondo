@@ -1,0 +1,8 @@
+import { parseConfig } from './config.ts'
+
+export const buildVersion = __STACKS_VERSION__
+
+export const config = parseConfig({
+  VITE_AIS_PROXY_PATH: import.meta.env.DEV ? import.meta.env.VITE_AIS_PROXY_PATH : undefined,
+  VITE_DEV_USER_ID: import.meta.env.DEV ? import.meta.env.VITE_DEV_USER_ID : undefined,
+})

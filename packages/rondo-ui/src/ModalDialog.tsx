@@ -1,0 +1,99 @@
+import { css, on, ref, type Handle, type RemixNode } from 'remix/component'
+
+import { color, density, elevation, muted } from './styles.ts'
+
+export interface ModalDialogProps {
+  title: string
+  subtitle?: string | undefined
+  titleId?: string | undefined
+  /** Called when the user presses Escape (default browser close is prevented). */
+  onCancel?: (() => void) | undefined
+  /** Returns the element that should receive initial focus when the dialog opens. */
+  initialFocus?: (() => HTMLElement | undefined) | undefined
+  footer?: RemixNode | undefined
+  children: RemixNode
+}
+
+/**
+ * Reusable native `<dialog>` modal with focus containment, Escape handling, and Oracle JET Redwood
+ * surface styling.
+ */
+export function ModalDialog(handle: Handle<ModalDialogProps>) {
+  return () => {
+    const {
+      title,
+      subtitle,
+      titleId = `${handle.id}-title`,
+      onCancel,
+      initialFocus,
+      footer,
+      children,
+    } = handle.props
+
+    return (
+      <dialog
+        aria-labelledby={titleId}
+        mix={[
+          dialogSurface,
+          ref((node: HTMLDialogElement) => {
+            if (!node.open) {
+              node.showModal()
+            }
+            initialFocus?.()?.focus()
+          }),
+          on('cancel', (event) => {
+            if (onCancel) {
+              event.preventDefault()
+              onCancel()
+            }
+          }),
+        ]}
+      >
+        <div mix={dialogBody}>
+          <div mix={css({ display: 'grid', gap: '4px' })}>
+            <h2 id={titleId} mix={css({ margin: 0, fontSize: '20px', fontWeight: 600 })}>
+              {title}
+            </h2>
+            {subtitle ? (
+              <p mix={[muted, css({ margin: 0, fontSize: '14px' })]}>{subtitle}</p>
+            ) : null}
+          </div>
+          {children}
+          {footer ? <div mix={dialogFooter}>{footer}</div> : null}
+        </div>
+      </dialog>
+    )
+  }
+}
+
+const dialogSurface = css({
+  boxSizing: 'border-box',
+  border: `1px solid ${color.border}`,
+  padding: 0,
+  borderRadius: density.radiusCard,
+  width: 'min(520px, calc(100vw - 32px))',
+  maxHeight: 'calc(100vh - 32px)',
+  overflowY: 'auto',
+  boxShadow: elevation.lg,
+  background: color.surface,
+  color: color.text,
+  '&::backdrop': { background: color.scrim },
+})
+
+const dialogBody = css({
+  boxSizing: 'border-box',
+  padding: '24px',
+  display: 'grid',
+  gridTemplateColumns: 'minmax(0, 1fr)',
+  gap: '16px',
+})
+
+const dialogFooter = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  justifyContent: 'flex-end',
+  gap: '8px',
+  paddingTop: '12px',
+  borderTop: `1px solid ${color.border}`,
+})

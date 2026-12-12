@@ -1,0 +1,427 @@
+import type { Mutant } from './mutation-check.ts'
+
+// Each entry is one plausible break to code where being wrong costs a double entry or a false
+// report. `equivalent` records why a survivor changes nothing observable; it needs a real reason.
+
+export const MUTANTS: Mutant[] = [
+  {
+    name: 'host: throw is plain error',
+    file: 'packages/rondo-host/src/host-client.ts',
+    find: 'reject(outcomeUnknown(`EnterpriseOne couldn’t send ${orchestration}.`, error))',
+    replace: 'reject(error as Error)',
+  },
+  {
+    name: 'host: blank id allowed',
+    file: 'packages/rondo-host/src/host-client.ts',
+    find: "if (typeof userId === 'string' && userId.trim() !== '') {",
+    replace: "if (typeof userId === 'string') {",
+  },
+  {
+    name: 'host: default deadline halved',
+    file: 'packages/rondo-host/src/host-client.ts',
+    find: 'timeoutMs = DEFAULT_TIMEOUT_MS,',
+    replace: 'timeoutMs = DEFAULT_TIMEOUT_MS / 2,',
+  },
+  {
+    name: 'dev: a request drops its payload',
+    file: 'packages/rondo-host/src/http-client.ts',
+    find: 'body: JSON.stringify(payload),',
+    replace: "body: '{}',",
+  },
+  {
+    name: 'links: script link allowed',
+    file: 'packages/rondo-ui/src/links.ts',
+    find: "return protocol === 'http:' || protocol === 'https:' ? trimmed : undefined",
+    replace: 'return trimmed',
+  },
+  {
+    name: 'dialog: Escape does not stop',
+    file: 'packages/rondo-ui/src/ModalDialog.tsx',
+    find: 'event.preventDefault()\n              onCancel()',
+    replace: 'event.preventDefault()',
+  },
+  {
+    name: 'version: new files hidden by a personal setting',
+    file: 'packages/rondo-packager/src/build-version.ts',
+    find: "  '--untracked-files=normal',\n",
+    replace: '',
+  },
+  {
+    name: 'version: a candidate beats its release',
+    file: 'packages/rondo-packager/src/build-version.ts',
+    find: "const final = releases.filter((release) => !release.includes('-'))",
+    replace: 'const final: string[] = []',
+    // Stopped by describeBuild's own refusal: it throws rather than give a wrong version.
+    crashes: 'more than one release tag',
+  },
+  {
+    name: 'version: two releases on a commit allowed',
+    file: 'packages/rondo-packager/src/build-version.ts',
+    find: 'if (candidates.length > 1) {',
+    replace: 'if (candidates.length > 9) {',
+  },
+  {
+    name: 'version: leading zeros accepted',
+    file: 'packages/rondo-packager/src/build-version.ts',
+    find: "const NUMBER = '(?:0|[1-9]\\\\d*)'",
+    replace: "const NUMBER = '\\\\d+'",
+  },
+  {
+    name: 'version: a release zip replaced',
+    file: 'packages/rondo-packager/src/build-version.ts',
+    find: 'isScratch(version) ? renameSync(partial, path) : linkSync(partial, path)',
+    replace: 'renameSync(partial, path)',
+  },
+  {
+    name: 'version: every build treated as scratch',
+    file: 'packages/rondo-packager/src/build-version.ts',
+    find: "return version.split('+')[1]?.split('.').includes('dirty') === true",
+    replace: 'return true',
+  },
+  {
+    name: 'version: page version not checked',
+    file: 'packages/rondo-packager/src/build-version.ts',
+    find: 'return version !== undefined && isBuildVersion(version) ? version : undefined',
+    replace: 'return version',
+  },
+  {
+    name: 'version: tags read in columns',
+    file: 'packages/rondo-packager/src/build-version.ts',
+    find: "'--no-column', '--points-at'",
+    replace: "'--points-at'",
+    // Stopped by describeBuild's own refusal: it throws rather than give a wrong version.
+    crashes: "isn't a release tag",
+  },
+  {
+    name: 'version: describe trusted over the release',
+    file: 'packages/rondo-packager/src/build-version.ts',
+    find: 'const release = releaseAt(git, `${tag}^{commit}`)',
+    replace: 'const release = releaseOf(tag)',
+  },
+  {
+    name: 'release: no recheck after the checks',
+    file: 'scripts/release.ts',
+    find: "    unchanged(tools, repository.commit, 'while the checks ran')\n",
+    replace: '',
+  },
+  {
+    name: 'release: no recheck before packaging',
+    file: 'scripts/release.ts',
+    find: "  unchanged(tools, commit, 'while it built')\n",
+    replace: '',
+  },
+  {
+    name: 'release: a base from another branch',
+    file: 'scripts/release.ts',
+    find: 'if (released && !isAncestor(tools, `v${latest}`, commit)) {',
+    replace: 'if (false) {',
+  },
+  {
+    name: 'release: a copy overwrites',
+    file: 'scripts/release.ts',
+    find: 'copyFileSync(source, target, constants.COPYFILE_EXCL)',
+    replace: 'copyFileSync(source, target)',
+  },
+  {
+    name: 'release: a saved zip loses its tag',
+    file: 'scripts/release.ts',
+    find: "if (existsSync(join(tools.root, 'release', packageName(version)))) {",
+    replace: 'if (false) {',
+  },
+  {
+    name: 'release: a changed zip vouched for',
+    file: 'scripts/release.ts',
+    find: "if (readFileSync(path, 'utf8') !== line) {",
+    replace: 'if (false) {',
+  },
+  {
+    name: 'release: a failed tag lookup reads as none',
+    file: 'scripts/release.ts',
+    find: 'const atHead = releaseAt(strict(tools), commit)',
+    replace: 'const atHead = releaseAt(tools.git, commit)',
+  },
+  {
+    name: 'release: two releases at once',
+    file: 'scripts/release.ts',
+    find: 'return withLock(tools, () => makeRelease(tools, request, bump))',
+    replace: 'return makeRelease(tools, request, bump)',
+  },
+  {
+    name: 'release: wrong build version accepted',
+    file: 'scripts/release.ts',
+    find: 'if (built !== version) {',
+    replace: 'if (false) {',
+  },
+  // --- E1 Stacks safety, classification, preflight, bulk durability, import, & confinement ---
+  {
+    name: 'stacks: classify ERROR status ignored',
+    file: 'packages/rondo-stacks/src/classify.ts',
+    find: 'if (FAILED_STATUSES.has(normalized(status)) || FAILED_STATUSES.has(normalized(jdeStatus))) {',
+    replace: 'if (false) {',
+  },
+  {
+    name: 'stacks: classify HTTP 400 boundary off by one',
+    file: 'packages/rondo-stacks/src/classify.ts',
+    find: 'if (Number(status) >= 400) {',
+    replace: 'if (Number(status) >= 401) {',
+  },
+  {
+    name: 'stacks: classify WARNING treated as success',
+    file: 'packages/rondo-stacks/src/classify.ts',
+    find: 'if (normalized(status) === WARNING_STATUS) {',
+    replace: 'if (false) {',
+  },
+  {
+    name: 'stacks: classify non-SUCCESS jde__status passes',
+    file: 'packages/rondo-stacks/src/classify.ts',
+    find: 'if (jdeStatus !== undefined && normalized(jdeStatus) !== CLEAN_STATUS) {',
+    replace: 'if (false) {',
+  },
+  {
+    name: 'stacks: classify bare message passes',
+    file: 'packages/rondo-stacks/src/classify.ts',
+    find: "return keys.length === 1 && keys[0] === 'message'",
+    replace: 'return false',
+  },
+  {
+    name: 'stacks: classify non-object reply passes',
+    file: 'packages/rondo-stacks/src/classify.ts',
+    find: 'if (!isRecord(response)) {',
+    replace: 'if (false) {',
+  },
+  {
+    name: 'stacks: classify nested ServiceRequest ignored',
+    file: 'packages/rondo-stacks/src/classify.ts',
+    find: 'if (SERVICE_REQUEST.test(key)) {',
+    replace: 'if (false) {',
+  },
+  {
+    name: 'stacks: lint allows mutation on card open',
+    file: 'packages/rondo-stacks/src/lint.ts',
+    find: "if (trigger === 'onEnter') {",
+    replace: 'if (false) {',
+  },
+  {
+    name: 'stacks: lint allows mutation on field change',
+    file: 'packages/rondo-stacks/src/lint.ts',
+    find: "} else if (trigger === 'onChange') {",
+    replace: '} else if (false) {',
+  },
+  {
+    name: 'stacks: lint allows mutation without confirm warning',
+    file: 'packages/rondo-stacks/src/lint.ts',
+    find: 'const hasConfirm = Boolean(action.confirm || binding.confirmMessage?.trim())',
+    replace: 'const hasConfirm = true',
+  },
+  {
+    name: 'stacks: session allows second mutation while reconcile pending',
+    file: 'packages/rondo-stacks/src/stack-session.ts',
+    find: 'if (this.#blockIfReconcilePending(options.label)) {',
+    replace: 'if (false) {',
+  },
+  {
+    name: 'stacks: lint allows unknown orchestration',
+    file: 'packages/rondo-stacks/src/lint.ts',
+    find: "  if (binding === undefined) {\n    env.findings.push({\n      severity: 'error',\n      code: 'UNKNOWN_ORCHESTRATION',\n      message: `Orchestration binding \"${action.binding}\" is not declared.`,\n      location,\n    })\n    return\n  }",
+    replace: '  if (binding === undefined) {\n    return\n  }',
+  },
+  {
+    name: 'stacks: lint allows javascript: docUrl',
+    file: 'packages/rondo-stacks/src/lint.ts',
+    find: '!webLink(spec.meta.docUrl)',
+    replace: 'false',
+  },
+  {
+    name: 'stacks: eval allows prototype traversal',
+    file: 'packages/rondo-stacks/src/eval.ts',
+    find: 'if (FORBIDDEN_SEGMENTS.has(segment) || current === null || current === undefined) {',
+    replace: 'if (current === null || current === undefined) {',
+  },
+  {
+    name: 'stacks: eval Object.hasOwn check removed',
+    file: 'packages/rondo-stacks/src/eval.ts',
+    find: 'if (!Object.hasOwn(record, segment)) {',
+    replace: 'if (false) {',
+  },
+  {
+    name: 'stacks: session does not stop bulk on unknown',
+    file: 'packages/rondo-stacks/src/stack-session.ts',
+    find: "if (res.status === 'unknown') {\n        const stoppedLedger",
+    replace: 'if (false) {\n        const stoppedLedger',
+  },
+  {
+    name: 'stacks: session overwrites unacknowledged ledger',
+    file: 'packages/rondo-stacks/src/stack-session.ts',
+    find: 'if (unacknowledged !== undefined) {',
+    replace: 'if (false) {',
+  },
+  {
+    name: 'stacks: session retry re-sends unconfirmed rows',
+    file: 'packages/rondo-stacks/src/stack-session.ts',
+    find: ".filter((item) => item.status === 'failure')",
+    replace: ".filter((item) => item.status !== 'success')",
+  },
+  {
+    name: 'stacks: session ignores OutcomeUnknownError in bulk',
+    file: 'packages/rondo-stacks/src/stack-session.ts',
+    find: "const status: JdeOutcomeStatus = caught instanceof OutcomeUnknownError ? 'unknown' : 'failure'\n      this.#recordActivity({\n        orchestration: binding.name,\n        label: bulk.label,",
+    replace:
+      "const status: JdeOutcomeStatus = 'failure'\n      this.#recordActivity({\n        orchestration: binding.name,\n        label: bulk.label,",
+  },
+  {
+    name: 'stacks: session ignores busy Web Lock',
+    file: 'packages/rondo-stacks/src/bulk-recovery.ts',
+    find: 'if (lock === null || abandoned) {',
+    replace: 'if (false) {',
+  },
+  {
+    name: 'stacks: session number max bound ignored',
+    file: 'packages/rondo-stacks/src/stack-session.ts',
+    find: 'if (field.max !== undefined && parsed > field.max) {',
+    replace: 'if (false) {',
+  },
+  {
+    name: 'stacks: session textarea maxLength ignored',
+    file: 'packages/rondo-stacks/src/stack-session.ts',
+    find: 'return formatDisplayValue(raw).length > field.maxLength',
+    replace: 'return false',
+  },
+  {
+    name: 'stacks: urlParams allowlist bypassed',
+    file: 'packages/rondo-stacks/src/table-utils.ts',
+    find: 'if (allowed.has(key) && !FORBIDDEN_URL_KEYS.has(key)) {',
+    replace: 'if (!FORBIDDEN_URL_KEYS.has(key)) {',
+  },
+  {
+    name: 'stacks: csv export formula injection protection off',
+    file: 'packages/rondo-stacks/src/table-utils.ts',
+    find: "const safe = FORMULA_PREFIX.test(raw) ? `'${raw}` : raw",
+    replace: 'const safe = raw',
+  },
+  {
+    name: 'stacks: fileUpload missing required columns ignored',
+    file: 'packages/rondo-stacks/src/file-import.ts',
+    find: 'if (missing.length > 0) {',
+    replace: 'if (false) {',
+  },
+  {
+    name: 'stacks: fileUpload maxRows cap ignored',
+    file: 'packages/rondo-stacks/src/file-import.ts',
+    find: 'if (maxRows > 0 && dataRows.length > maxRows) {',
+    replace: 'if (false) {',
+  },
+  {
+    name: 'stacks: script runner bypasses mutates capability guard',
+    file: 'packages/rondo-stacks/src/script-runner.ts',
+    find: "if (binding.mode === 'mutation' && bridge.script.mutates !== true) {",
+    replace: 'if (false) {',
+  },
+  // --- Classic Page packager upload rules ---
+  {
+    name: 'classic-page: allows forbidden .json or .wasm extension',
+    file: 'packages/rondo-packager/src/classic-page.ts',
+    find: 'if (ALLOWED_EXTENSIONS.has(extension.toLowerCase())) {',
+    replace: 'if (true) {',
+  },
+  {
+    name: 'classic-page: allows zip missing home.html at root',
+    file: 'packages/rondo-packager/src/classic-page.ts',
+    find: 'if (!paths.includes(ENTRY_FILE)) {',
+    replace: 'if (false) {',
+  },
+  // --- Direct AIS REST transport safety invariants ---
+  {
+    name: 'ais-rest: allows insecure http endpoint by default',
+    file: 'packages/rondo-host/src/ais-wire.ts',
+    find: "(options.allowInsecureHttp === true && parsed.protocol === 'http:')",
+    replace: "(parsed.protocol === 'http:')",
+  },
+  {
+    name: 'ais-rest: silently truncates grid when moreRecords is true',
+    file: 'packages/rondo-host/src/ais-wire.ts',
+    find: 'if (!allowMoreRecords && hasMoreRecords(form)) {',
+    replace: 'if (false) {',
+  },
+  {
+    name: 'ais-rest: treats HTTP 5xx as plain error instead of OutcomeUnknownError',
+    file: 'packages/rondo-host/src/ais-rest-client.ts',
+    find: 'throw response.status >= 500 ? new OutcomeUnknownError(detail) : new Error(detail)',
+    replace: 'throw new Error(detail)',
+  },
+  {
+    name: 'ais-rest: ignores HTTP 444 session expiry',
+    file: 'packages/rondo-host/src/ais-rest-client.ts',
+    find: "if (response.status === 444 || (authMode === 'bearer' && response.status === 401)) {",
+    replace: 'if (false) {',
+  },
+  // --- JDE Orchestrator Studio safety, concurrency, redaction, & PR gate invariants ---
+  {
+    name: 'orch: PY/PD write environment gate bypassed',
+    file: 'packages/rondo-orchestrator/src/studio-write-client.ts',
+    find: '  return pattern.test(environment.trim())',
+    replace: '  return true',
+  },
+  {
+    name: 'orch: path traversal allowed in Studio write path',
+    file: 'packages/rondo-orchestrator/src/studio-write-client.ts',
+    find: "if (path.includes('..') || path.includes('\\\\') || /[\\r\\n]/.test(path)) {",
+    replace: 'if (false) {',
+  },
+  {
+    name: 'orch: stale fingerprint conflict ignored on save',
+    file: 'packages/rondo-orchestrator/src/studio-write-client.ts',
+    find: 'if (currentFp !== undefined && currentFp !== doc.sourceFingerprint) {',
+    replace: 'if (false) {',
+  },
+  {
+    name: 'orch: DV hardcoded host hazard ignored on PY/PD promote',
+    file: 'packages/rondo-orchestrator/src/env-compare.ts',
+    find: '  const match = DV_HOST_RE.exec(serialized)\n  if (match) {',
+    replace: '  const match = DV_HOST_RE.exec(serialized)\n  if (false && match) {',
+  },
+  {
+    name: 'orch: Golden Trace secret redaction skipped',
+    file: 'packages/rondo-orchestrator/src/golden-trace.ts',
+    find: "out[k] = SENSITIVE_KEY_RE.test(k) ? '[REDACTED]' : redactValue(v)",
+    replace: 'out[k] = redactValue(v)',
+  },
+  {
+    name: 'orch: Groovy PR gate ignores diagnostics',
+    file: 'packages/rondo-orchestrator/src/orch-git-sync.ts',
+    find: "if (d.severity === 'error' || d.severity === 'warning') {",
+    replace: 'if (false) {',
+  },
+  // --- Rugged Handheld Offline FIFO Outbox safety invariants ---
+  {
+    name: 'offline: flush skips unresolved conflict head-of-line barrier',
+    file: 'packages/rondo-stacks/src/offline-queue.ts',
+    find: "if (entry.status === 'conflict') {",
+    replace: 'if (false) {',
+  },
+  {
+    name: 'offline: flush drops uncertain unknown JDE reply as success',
+    file: 'packages/rondo-stacks/src/offline-queue.ts',
+    find: "if (result.status === 'success') {",
+    replace: "if (result.status !== 'failure') {",
+  },
+  {
+    name: 'offline: flush continues past new conflict instead of halting FIFO',
+    file: 'packages/rondo-stacks/src/offline-queue.ts',
+    find: '      // Preserve FIFO ordering: halt remaining dependent entries until operator resolves conflict.\n      break',
+    replace: '      i += 1',
+  },
+  // --- Ignition Perspective SCADA OPC-UA tag quality safety invariants ---
+  {
+    name: 'ignition: bad OPC-UA tag quality allowed through call quality gate',
+    file: 'packages/rondo-stacks/src/ignition-tags.ts',
+    find: "    const quality = snapshot[key]?.quality ?? 'unknown'\n    if (quality !== 'good') {\n      faults.push({ key, label: tagSpec?.label ?? key, quality })",
+    replace:
+      "    const quality = snapshot[key]?.quality ?? 'unknown'\n    if (false) {\n      faults.push({ key, label: tagSpec?.label ?? key, quality })",
+  },
+  {
+    name: 'ignition: unknown OPC-UA quality string treated as good',
+    file: 'packages/rondo-stacks/src/ignition-tags.ts',
+    find: '  if (GOOD_QUALITY_PATTERN.test(clean)) {',
+    replace: '  if (true) {',
+  },
+]

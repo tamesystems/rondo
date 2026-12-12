@@ -1,0 +1,404 @@
+/** @jsxImportSource react */
+import { act } from 'react'
+import { createRoot, type Root, type TestInstance } from 'test-renderer'
+import { describe, expect, it, vi } from 'vite-plus/test'
+
+import type { StackSpec } from '@tamesystems/rondo-stacks/core'
+
+import {
+  buildNativePalette,
+  GuardedReconcileNotice,
+  NativeStackRenderer,
+  NativeThemeProvider,
+  QuantityField,
+  ScanField,
+  type OperatorFeedbackKind,
+} from './index.ts'
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+function makeRoot(): Root {
+  return createRoot({ textComponentTypes: ['Text'] })
+}
+
+function findByTestId(root: Root, testID: string): TestInstance {
+  const matches = root.container.queryAll((node) => node.props.testID === testID)
+  const found = matches[0]
+  if (found === undefined) {
+    throw new Error(`testID "${testID}" not found`)
+  }
+  return found
+}
+
+function collectText(root: Root): string {
+  const out: string[] = []
+  const visit = (node: unknown): void => {
+    if (typeof node === 'string' || typeof node === 'number') {
+      out.push(String(node))
+      return
+    }
+    if (Array.isArray(node)) {
+      for (const item of node) {
+        visit(item)
+      }
+      return
+    }
+    if (node !== null && typeof node === 'object' && 'children' in node) {
+      visit((node as { children?: unknown }).children)
+    }
+  }
+  visit(root.container.toJSON())
+  return out.join(' ')
+}
+
+function makeAndroidWarehouseSpec(overrides?: Partial<StackSpec>): StackSpec {
+  return {
+    version: 1,
+    meta: {
+      id: 'android-transfer-test',
+      title: 'Handheld Transfer',
+      subtitle: 'Zebra & Honeywell',
+      targets: ['android'],
+    },
+    orchestrations: {
+      lookupStock: {
+        name: 'ORCH_STOCK_LOOKUP',
+        label: 'Lookup Stock',
+        mode: 'query',
+        inputFormat: 'inputs',
+        resultPath: 'rows',
+      },
+      postTransfer: {
+        name: 'ORCH_POST_TRANSFER',
+        label: 'Post Transfer',
+        mode: 'mutation',
+        inputFormat: 'inputs',
+        confirmTitle: 'Confirm transfer?',
+        confirmMessage: 'Post this transfer to JD Edwards?',
+        confirmActionLabel: 'Post Now',
+      },
+    },
+    initialState: {
+      scanInput: '',
+      toLocation: '',
+      quantity: '2',
+      rows: [{ LOCN: 'A01', LOTN: 'L-100', PQOH: 25 }],
+    },
+    initialCard: 'main',
+    cards: [
+      {
+        id: 'main',
+        title: 'Transfer',
+        blocks: [
+          {
+            kind: 'form',
+            id: 'scan-form',
+            fields: [
+              {
+                id: 'scan-input',
+                kind: 'scan',
+                label: 'Scan Barcode',
+                stateKey: 'scanInput',
+                clearOnScan: true,
+                scanRules: [
+                  {
+                    id: 'loc-rule',
+                    label: 'Location',
+                    tone: 'info',
+                    prefix: 'LOC-',
+                    stripPrefix: true,
+                    targetStateKey: 'toLocation',
+                  },
+                ],
+                onScan: [
+                  {
+                    type: 'callOrchestration',
+                    binding: 'lookupStock',
+                    inputs: { ToLoc: { $state: 'toLocation' } },
+                    targetStateKey: 'rows',
+                  },
+                ],
+              },
+              {
+                id: 'qty-input',
+                kind: 'quantity',
+                label: 'Quantity',
+                stateKey: 'quantity',
+                unit: 'EA',
+                min: 0,
+                required: true,
+              },
+            ],
+            actions: [
+              {
+                id: 'submit-transfer',
+                label: 'Post Transfer',
+                variant: 'primary',
+                actions: [
+                  {
+                    type: 'callOrchestration',
+                    binding: 'postTransfer',
+                    confirm: true,
+                    inputs: {
+                      ToLoc: { $state: 'toLocation' },
+                      Qty: { $state: 'quantity' },
+                    },
+                  },
+                ],
+              },
+            ],
+          },
+          {
+            kind: 'table',
+            id: 'stock-list',
+            title: 'Available Stock',
+            rowsPath: 'rows',
+            mobileCardTemplate: {
+              titleKey: 'LOCN',
+              subtitleKey: 'LOTN',
+              metricKey: 'PQOH',
+            },
+            columns: [
+              { key: 'LOCN', label: 'Location' },
+              { key: 'LOTN', label: 'Lot' },
+              { key: 'PQOH', label: 'On Hand', format: 'number' },
+            ],
+          },
+        ],
+      },
+    ],
+    ...overrides,
+  }
+}
+
+describe('@tamesystems/rondo-ui-native rugged handheld primitives', () => {
+  it('compiles light and dark Redwood native palettes and handles ScanField + QuantityField', async () => {
+    expect(buildNativePalette('light').brand).toBe('#227e9e')
+    expect(buildNativePalette('dark').bgBody).toMatch(/^#/)
+
+    const onScan = vi.fn()
+    const onChangeQty = vi.fn()
+    const root = makeRoot()
+    act(() => {
+      root.render(
+        <NativeThemeProvider mode="light">
+          <ScanField
+            accumulateSuffix="."
+            clearOnScan
+            label="Scan Item"
+            onChangeText={() => {}}
+            onScan={onScan}
+            scannerMode
+            testID="scan-field"
+            value="ITEM-42"
+          />
+          <QuantityField
+            label="Count"
+            min={0}
+            onChangeText={onChangeQty}
+            onHand={{ value: 18, unit: 'EA' }}
+            step={2}
+            testID="qty-field"
+            unit="EA"
+            value="4"
+          />
+        </NativeThemeProvider>,
+      )
+    })
+
+    const scanInput = findByTestId(root, 'scan-field')
+    expect(scanInput.props.showSoftInputOnFocus).toBe(false)
+
+    // Accumulating suffix does not fire onScan yet
+    act(() => {
+      scanInput.props.onSubmitEditing({ nativeEvent: { text: '120.' } })
+    })
+    expect(onScan).not.toHaveBeenCalled()
+
+    // Complete scan fires onScan
+    act(() => {
+      scanInput.props.onSubmitEditing({ nativeEvent: { text: 'ITEM-42' } })
+    })
+    expect(onScan).toHaveBeenCalledWith('ITEM-42')
+
+    // Quantity increment and 1-tap on-hand fill work cleanly
+    const incBtn = findByTestId(root, 'qty-field-inc')
+    act(() => {
+      incBtn.props.onPress()
+    })
+    expect(onChangeQty).toHaveBeenCalledWith('6')
+
+    const fillChip = findByTestId(root, 'qty-field-on-hand')
+    act(() => {
+      fillChip.props.onPress()
+    })
+    expect(onChangeQty).toHaveBeenCalledWith('18')
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('requires explicit attestation in GuardedReconcileNotice before resolving unconfirmed work', async () => {
+    const onCheck = vi.fn()
+    const onResolve = vi.fn()
+    const root = makeRoot()
+    act(() => {
+      root.render(
+        <NativeThemeProvider>
+          <GuardedReconcileNotice
+            checkLabel="Check JDE now"
+            checkedMessage="JDE returned 0 matching receipts."
+            onCheck={onCheck}
+            phase="checked"
+            primaryResolution={{
+              label: 'Not recorded — unlock',
+              onPress: onResolve,
+              testID: 'unlock-btn',
+            }}
+            title="Transfer reply was lost"
+            uncheckedMessage="Verify in JDE before retrying."
+          />
+        </NativeThemeProvider>,
+      )
+    })
+
+    // First tap opens ConfirmPanel instead of calling onResolve directly
+    const unlockBtn = findByTestId(root, 'unlock-btn')
+    act(() => {
+      unlockBtn.props.onPress()
+    })
+    expect(onResolve).not.toHaveBeenCalled()
+    expect(collectText(root)).toContain('Keep locked')
+
+    // Second tap confirms attestation
+    const confirmBtn = findByTestId(root, 'unlock-btn-confirm')
+    act(() => {
+      confirmBtn.props.onPress()
+    })
+    expect(onResolve).toHaveBeenCalledTimes(1)
+    act(() => {
+      root.unmount()
+    })
+  })
+})
+
+describe('NativeStackRenderer', () => {
+  it('routes hardware intent scans, renders mobile RecordRow cards, confirms JDE mutations, and fires operator feedback', async () => {
+    const feedbackEvents: OperatorFeedbackKind[] = []
+    let emitHardwareScan: ((barcode: string) => void) | undefined
+    const invoke = vi.fn(async (orchestration: string) => {
+      if (orchestration === 'ORCH_STOCK_LOOKUP') {
+        return { rows: [{ LOCN: 'B12', LOTN: 'L-200', PQOH: 14 }] }
+      }
+      return { jde__status: 'SUCCESS', jde__simpleMessage: 'Transfer posted.' }
+    })
+
+    const spec = makeAndroidWarehouseSpec()
+    const root = makeRoot()
+    await act(async () => {
+      root.render(
+        <NativeThemeProvider feedback={{ notify: (kind) => feedbackEvents.push(kind) }}>
+          <NativeStackRenderer
+            enterpriseOne={{ user: { userId: 'WHOP1', environment: 'JPD920' }, client: { invoke } }}
+            scanner={{
+              scannerMode: true,
+              onExternalScan: (listener) => {
+                emitHardwareScan = listener
+                return () => {
+                  emitHardwareScan = undefined
+                }
+              },
+            }}
+            spec={spec}
+          />
+        </NativeThemeProvider>,
+      )
+      await Promise.resolve()
+    })
+
+    expect(collectText(root)).toContain('A01')
+    expect(collectText(root)).toContain('L-100')
+
+    // Simulate Zebra DataWedge / Honeywell intent scan
+    await act(async () => {
+      emitHardwareScan?.('LOC-B12')
+      await new Promise((r) => setTimeout(r, 15))
+    })
+
+    expect(invoke).toHaveBeenCalledWith('ORCH_STOCK_LOOKUP', {
+      inputs: [{ name: 'ToLoc', value: 'B12' }],
+    })
+    expect(collectText(root)).toContain('B12')
+    expect(collectText(root)).toContain('Location')
+
+    // Tap Post Transfer -> opens ConfirmPanel (never fires mutation without confirmation!)
+    const postBtn = findByTestId(root, 'btn-submit-transfer')
+    await act(async () => {
+      postBtn.props.onPress()
+      await Promise.resolve()
+    })
+    expect(invoke).toHaveBeenCalledTimes(1)
+    expect(collectText(root)).toContain('Confirm transfer?')
+    expect(collectText(root)).toContain('Post this transfer to JD Edwards?')
+
+    // Confirm -> invokes mutation and triggers audible/haptic success feedback
+    const confirmBtn = findByTestId(root, 'native-confirm-panel-confirm')
+    await act(async () => {
+      confirmBtn.props.onPress()
+      await new Promise((r) => setTimeout(r, 15))
+    })
+    expect(invoke).toHaveBeenCalledWith('ORCH_POST_TRANSFER', {
+      inputs: [
+        { name: 'ToLoc', value: 'B12' },
+        { name: 'Qty', value: '2' },
+      ],
+    })
+    expect(feedbackEvents).toContain('success')
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('blocks Android-incompatible openE1App specs cleanly via DraftStatusScreen', async () => {
+    const badSpec = makeAndroidWarehouseSpec({
+      cards: [
+        {
+          id: 'main',
+          title: 'Bad',
+          blocks: [
+            {
+              kind: 'actions',
+              id: 'a1',
+              buttons: [
+                {
+                  id: 'b1',
+                  label: 'Open E1',
+                  actions: [{ type: 'openE1App', appId: 'P4113', formId: 'W4113A' }],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    })
+    const root = makeRoot()
+    act(() => {
+      root.render(
+        <NativeThemeProvider>
+          <NativeStackRenderer
+            enterpriseOne={{
+              user: { userId: 'WHOP1' },
+              client: { invoke: async () => ({}) },
+            }}
+            spec={badSpec}
+          />
+        </NativeThemeProvider>,
+      )
+    })
+
+    expect(collectText(root)).toContain('This app cannot run on handheld')
+    act(() => {
+      root.unmount()
+    })
+  })
+})

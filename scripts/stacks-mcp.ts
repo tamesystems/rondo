@@ -1,0 +1,316 @@
+import { createInterface } from 'node:readline'
+import { fileURLToPath } from 'node:url'
+
+import {
+  applyStackPatch,
+  buildStackCatalogPrompt,
+  createStarterStack,
+  detectReplyShape,
+  hasLintErrors,
+  lintStackSpec,
+  parseStackSpec,
+  toDetectedTableColumns,
+  type StackPatch,
+  type StackSpec,
+} from '../packages/rondo-stacks/src/core.ts'
+
+// Lightweight, zero-dependency local MCP server (JSON-RPC 2.0 over stdio) for E1 Stacks.
+// Run with `pnpm run mcp:stacks` or point any MCP-capable coding agent at `node scripts/stacks-mcp.ts`.
+
+export interface JsonRpcRequest {
+  readonly jsonrpc?: string | undefined
+  readonly id?: string | number | null | undefined
+  readonly method: string
+  readonly params?: Record<string, unknown> | undefined
+}
+
+export interface JsonRpcResponse {
+  readonly jsonrpc: '2.0'
+  readonly id: string | number | null
+  readonly result?: unknown
+  readonly error?: { readonly code: number; readonly message: string } | undefined
+}
+
+interface McpToolDef {
+  readonly name: string
+  readonly description: string
+  readonly inputSchema: Record<string, unknown>
+}
+
+const TOOLS: readonly McpToolDef[] = [
+  {
+    name: 'stacks_catalog_prompt',
+    description:
+      'Returns the up-to-date E1 Stacks authoring prompt (schema, rules, and optional current StackSpec).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        currentSpec: { type: 'object', description: 'Optional current StackSpec JSON to include.' },
+      },
+    },
+  },
+  {
+    name: 'stacks_create_starter',
+    description: 'Creates a validated starter StackSpec from an orchestration name and inputs.',
+    inputSchema: {
+      type: 'object',
+      required: ['orchestrationName', 'title', 'mode'],
+      properties: {
+        orchestrationName: { type: 'string' },
+        title: { type: 'string' },
+        description: { type: 'string' },
+        mode: { type: 'string', enum: ['query', 'mutation'] },
+        inputs: { type: 'array', items: { type: 'string' } },
+        resultPath: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'stacks_lint',
+    description: 'Validates a StackSpec JSON and returns all safety preflight errors and warnings.',
+    inputSchema: {
+      type: 'object',
+      required: ['spec'],
+      properties: { spec: { type: 'object' } },
+    },
+  },
+  {
+    name: 'stacks_apply_patches',
+    description:
+      'Applies an ordered list of StackPatch operations to a StackSpec and returns the updated spec + lint findings.',
+    inputSchema: {
+      type: 'object',
+      required: ['spec', 'patches'],
+      properties: {
+        spec: { type: 'object' },
+        patches: { type: 'array', items: { type: 'object' } },
+      },
+    },
+  },
+  {
+    name: 'stacks_explain_spec',
+    description:
+      'Produces a concise plain-English summary of cards, orchestrations, and safety checks.',
+    inputSchema: {
+      type: 'object',
+      required: ['spec'],
+      properties: { spec: { type: 'object' } },
+    },
+  },
+  {
+    name: 'stacks_infer_reply',
+    description:
+      'Inspects a sample JD Edwards AIS JSON reply to infer its rowset resultPath, column labels, and display formats (keeping leading-zero JDE IDs as text).',
+    inputSchema: {
+      type: 'object',
+      required: ['reply'],
+      properties: {
+        reply: { description: 'Sample JSON object returned by a JD Edwards orchestration.' },
+      },
+    },
+  },
+]
+
+function textResult(payload: unknown, isError = false) {
+  return {
+    content: [
+      {
+        type: 'text',
+        text: typeof payload === 'string' ? payload : JSON.stringify(payload, null, 2),
+      },
+    ],
+    ...(isError ? { isError: true } : {}),
+  }
+}
+
+function callCatalogPrompt(args: Record<string, unknown>) {
+  if (args.currentSpec !== undefined) {
+    const parsed = parseStackSpec(args.currentSpec)
+    if (!parsed.ok) {
+      return textResult({ error: parsed.errors.join(' ') }, true)
+    }
+    return textResult(buildStackCatalogPrompt({ currentSpec: parsed.spec }))
+  }
+  return textResult(buildStackCatalogPrompt())
+}
+
+function callCreateStarter(args: Record<string, unknown>) {
+  const name = typeof args.orchestrationName === 'string' ? args.orchestrationName.trim() : ''
+  const title = typeof args.title === 'string' ? args.title.trim() : ''
+  const mode = args.mode === 'mutation' ? 'mutation' : 'query'
+  if (name === '' || title === '') {
+    return textResult({ error: 'orchestrationName and title are required.' }, true)
+  }
+  const inputNames = Array.isArray(args.inputs)
+    ? args.inputs.filter((item): item is string => typeof item === 'string' && item.trim() !== '')
+    : []
+  const spec = createStarterStack(
+    {
+      name,
+      description: typeof args.description === 'string' ? args.description : '',
+      inputFormat: 'JDE Standard',
+      inputs: inputNames.map((n) => ({ name: n, type: 'String' })),
+    },
+    { mode, title },
+  )
+  return textResult({ spec, findings: lintStackSpec(spec) })
+}
+
+function callLint(args: Record<string, unknown>) {
+  const parsed = parseStackSpec(args.spec)
+  if (!parsed.ok) {
+    return textResult({ valid: false, parseErrors: parsed.errors }, true)
+  }
+  const findings = lintStackSpec(parsed.spec)
+  return textResult({ valid: !hasLintErrors(findings), findings })
+}
+
+function callApplyPatches(args: Record<string, unknown>) {
+  const parsed = parseStackSpec(args.spec)
+  if (!parsed.ok) {
+    return textResult({ ok: false, errors: parsed.errors }, true)
+  }
+  if (!Array.isArray(args.patches)) {
+    return textResult({ ok: false, errors: ['patches must be an array.'] }, true)
+  }
+  let working: StackSpec = parsed.spec
+  for (let i = 0; i < args.patches.length; i += 1) {
+    const patch = args.patches[i] as StackPatch
+    const res = applyStackPatch(working, patch)
+    if (!res.ok) {
+      return textResult({ ok: false, failedAt: i, errors: res.errors }, true)
+    }
+    working = res.spec
+  }
+  const findings = lintStackSpec(working)
+  return textResult({ ok: true, spec: working, hasErrors: hasLintErrors(findings), findings })
+}
+
+function callExplainSpec(args: Record<string, unknown>) {
+  const parsed = parseStackSpec(args.spec)
+  if (!parsed.ok) {
+    return textResult({ error: parsed.errors.join(' ') }, true)
+  }
+  const spec = parsed.spec
+  const findings = lintStackSpec(spec)
+  const orchs = Object.entries(spec.orchestrations).map(
+    ([k, b]) => `- ${k}: ${b.label} (${b.name}, ${b.mode})`,
+  )
+  const cards = spec.cards.map(
+    (c) => `- ${c.title} (${c.id}): ${c.blocks.length} top-level block(s)`,
+  )
+  const summary = [
+    `Stack: ${spec.meta.title} (${spec.meta.id})`,
+    `Cards (${spec.cards.length}):`,
+    ...cards,
+    `Orchestrations (${orchs.length}):`,
+    ...orchs,
+    `Preflight: ${findings.filter((f) => f.severity === 'error').length} error(s), ${findings.filter((f) => f.severity === 'warning').length} warning(s).`,
+  ].join('\n')
+  return textResult(summary)
+}
+
+function callInferReply(args: Record<string, unknown>) {
+  if (args.reply === undefined) {
+    return textResult({ error: 'reply JSON object is required.' }, true)
+  }
+  const detected = detectReplyShape(args.reply)
+  return textResult({
+    ...detected,
+    suggestedColumns: toDetectedTableColumns(detected.columns),
+  })
+}
+
+function invokeTool(name: string, args: Record<string, unknown>) {
+  switch (name) {
+    case 'stacks_catalog_prompt':
+      return callCatalogPrompt(args)
+    case 'stacks_create_starter':
+      return callCreateStarter(args)
+    case 'stacks_lint':
+      return callLint(args)
+    case 'stacks_apply_patches':
+      return callApplyPatches(args)
+    case 'stacks_explain_spec':
+      return callExplainSpec(args)
+    case 'stacks_infer_reply':
+      return callInferReply(args)
+    default:
+      return undefined
+  }
+}
+
+/** Handles a single MCP JSON-RPC 2.0 request cleanly (exported for unit tests). */
+export function handleMcpRequest(request: JsonRpcRequest): JsonRpcResponse | undefined {
+  const id = request.id ?? null
+  if (request.method === 'notifications/initialized') {
+    return undefined
+  }
+  if (request.method === 'initialize') {
+    return {
+      jsonrpc: '2.0',
+      id,
+      result: {
+        protocolVersion: '2024-11-05',
+        capabilities: { tools: {} },
+        serverInfo: { name: 'e1-stacks-mcp', version: '1.0.0' },
+      },
+    }
+  }
+  if (request.method === 'tools/list') {
+    return { jsonrpc: '2.0', id, result: { tools: TOOLS } }
+  }
+  if (request.method === 'tools/call') {
+    const toolName = typeof request.params?.name === 'string' ? request.params.name : ''
+    const toolArgs =
+      typeof request.params?.arguments === 'object' && request.params.arguments !== null
+        ? (request.params.arguments as Record<string, unknown>)
+        : {}
+    const result = invokeTool(toolName, toolArgs)
+    if (result === undefined) {
+      return {
+        jsonrpc: '2.0',
+        id,
+        error: { code: -32601, message: `Unknown tool "${toolName}".` },
+      }
+    }
+    return { jsonrpc: '2.0', id, result }
+  }
+  return {
+    jsonrpc: '2.0',
+    id,
+    error: { code: -32601, message: `Unknown method "${request.method}".` },
+  }
+}
+
+function startStdioServer(): void {
+  const rl = createInterface({ input: process.stdin, crlfDelay: Infinity })
+  rl.on('line', (line) => {
+    const trimmed = line.trim()
+    if (trimmed === '') {
+      return
+    }
+    try {
+      const req = JSON.parse(trimmed) as JsonRpcRequest
+      const res = handleMcpRequest(req)
+      if (res !== undefined) {
+        process.stdout.write(`${JSON.stringify(res)}\n`)
+      }
+    } catch (caught: unknown) {
+      const message = caught instanceof Error ? caught.message : String(caught)
+      const err: JsonRpcResponse = {
+        jsonrpc: '2.0',
+        id: null,
+        error: { code: -32700, message: `Parse error: ${message}` },
+      }
+      process.stdout.write(`${JSON.stringify(err)}\n`)
+    }
+  })
+}
+
+const isEntrypoint =
+  process.argv[1] !== undefined && fileURLToPath(import.meta.url) === process.argv[1]
+
+if (isEntrypoint) {
+  startStdioServer()
+}

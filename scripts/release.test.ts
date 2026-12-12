@@ -1,0 +1,508 @@
+import { spawnSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import { afterEach, describe, expect, it } from 'vite-plus/test'
+
+import {
+  gitAt,
+  packageName,
+  readBuildVersion,
+  savePackage,
+  versionIn,
+} from '../packages/rondo-packager/src/index.ts'
+import {
+  alreadyReleased,
+  copyDirectory,
+  ignitionModlFilename,
+  ignitionModlVersion,
+  latestFinal,
+  mustGitAt,
+  nextVersion,
+  parseRequest,
+  placeCopy,
+  releaseNotes,
+  runRelease,
+  type Tools,
+} from './release.ts'
+
+describe('what a release command asks for', () => {
+  const options = { candidate: false, dryRun: false, noCopy: false }
+  it.each([
+    [[], { action: 'status', ...options }],
+    [['patch'], { action: 'release', bump: 'patch', ...options }],
+    [['minor', '--rc'], { action: 'release', bump: 'minor', ...options, candidate: true }],
+    [['--dry-run', 'major'], { action: 'release', bump: 'major', ...options, dryRun: true }],
+    [['patch', '--no-copy'], { action: 'release', bump: 'patch', ...options, noCopy: true }],
+    [['finish'], { action: 'finish', ...options }],
+  ])('%j', (args, request) => {
+    expect(parseRequest(args)).toEqual(request)
+  })
+
+  it.each([
+    [['pacth']],
+    [['patch', 'minor']],
+    [['--rc']],
+    [['--dry-run']],
+    [['--force']],
+    [['finish', '--rc']],
+  ])('%j is refused with the usage, not guessed at', (args) => {
+    expect(parseRequest(args)).toEqual(expect.stringContaining('Usage: pnpm release'))
+  })
+})
+
+describe('the next version', () => {
+  it.each([
+    ['the first patch', [], 'patch', false, '0.0.1'],
+    ['the first major, for a 1.0.0', [], 'major', false, '1.0.0'],
+    ['a patch', ['1.0.0', '1.2.0', '1.1.9'], 'patch', false, '1.2.1'],
+    ['a minor resets the patch', ['1.2.3'], 'minor', false, '1.3.0'],
+    ['a major resets both', ['1.2.3'], 'major', false, '2.0.0'],
+    ['numbers, not text, decide the newest', ['1.9.0', '1.10.0'], 'patch', false, '1.10.1'],
+    ['candidates don’t move the base', ['1.2.0', '1.3.0-rc.2'], 'patch', false, '1.2.1'],
+    ['the first candidate', ['1.2.0'], 'minor', true, '1.3.0-rc.1'],
+    ['the next candidate', ['1.2.0', '1.3.0-rc.1', '1.3.0-rc.2'], 'minor', true, '1.3.0-rc.3'],
+    [
+      'candidates are counted as numbers',
+      ['1.2.0', '1.3.0-rc.9', '1.3.0-rc.10'],
+      'minor',
+      true,
+      '1.3.0-rc.11',
+    ],
+    ['the release after its candidates', ['1.2.0', '1.3.0-rc.2'], 'minor', false, '1.3.0'],
+    ['other prereleases aren’t candidates', ['1.2.0', '1.3.0-beta'], 'minor', true, '1.3.0-rc.1'],
+  ] as const)('%s', (_, versions, bump, candidate, version) => {
+    expect(nextVersion(versions, bump, candidate)).toBe(version)
+  })
+
+  it('the newest final release ignores prereleases', () => {
+    expect(latestFinal(['1.2.0', '2.0.0-rc.1'])).toBe('1.2.0')
+    expect(latestFinal([])).toBe('0.0.0')
+  })
+
+  it('stamps Ignition .modl versions cleanly for both final releases and RCs', () => {
+    expect(ignitionModlVersion('1.4.2')).toBe('1.4.2')
+    expect(ignitionModlVersion('1.4.2-rc.3')).toBe('1.4.2')
+    expect(ignitionModlFilename('1.4.2', true)).toBe('E1Stacks-1.4.2.modl')
+    expect(ignitionModlFilename('1.4.2-rc.3', false)).toBe('E1Stacks-1.4.2-rc.3.unsigned.modl')
+  })
+})
+
+describe('a commit that is already released', () => {
+  it.each([
+    ['an untagged commit takes any version', undefined, '1.3.0', true],
+    ['a candidate’s commit becomes its release', '1.3.0-rc.2', '1.3.0', true],
+    ['a release isn’t released again', '1.2.0', '1.2.1', false],
+    ['a candidate’s commit isn’t another candidate', '1.3.0-rc.1', '1.3.0-rc.2', false],
+    ['a candidate’s commit isn’t a different release', '1.3.0-rc.1', '1.2.1', false],
+  ])('%s', (_, atHead, version, allowed) => {
+    expect(alreadyReleased(atHead, version) === undefined).toBe(allowed)
+  })
+})
+
+describe('release notes', () => {
+  it('list each commit since the last release, under the version', () => {
+    expect(releaseNotes('1.2.1', ['Fix the date column', '# Not a comment'])).toBe(
+      'E1 Pages 1.2.1\n\n- Fix the date column\n- # Not a comment\n',
+    )
+  })
+
+  it('say so when there are no commits', () => {
+    expect(releaseNotes('1.3.0', [])).toContain('No changes since the last release.')
+  })
+})
+
+describe('a release, against a real repository', () => {
+  const made: string[] = []
+  afterEach(() => {
+    for (const directory of made.splice(0)) {
+      rmSync(directory, { recursive: true, force: true })
+    }
+  })
+  const temporary = (prefix: string) => {
+    const directory = mkdtempSync(join(tmpdir(), prefix))
+    made.push(directory)
+    return directory
+  }
+
+  interface Setup {
+    /** What the checks do, such as moving HEAD; false fails them. */
+    readonly checks?: (root: string) => boolean
+    readonly stepFails?: string
+    readonly buildFails?: boolean
+    /** The package step saves its zip, then reports failure, as a crash just after would. */
+    readonly packageFailsAfterSaving?: boolean
+    /** The version the build says it made, when it isn't the one git gives. */
+    readonly builtVersion?: string
+    /** What happens while the build runs, such as an edit. */
+    readonly duringBuild?: (root: string) => void
+    /** Changes what git answers, to make one command fail. */
+    readonly gitFails?: (args: readonly string[]) => boolean
+    readonly copyTo?: string
+  }
+
+  function repository(setup: Setup = {}) {
+    const root = temporary('e1-pages-release-')
+    const share = setup.copyTo ?? temporary('e1-pages-share-')
+    const shell = (args: string[]) => {
+      const run = spawnSync('git', args, { cwd: root, encoding: 'utf8' })
+      if (run.status !== 0) {
+        throw new Error(run.stderr)
+      }
+      return run.stdout.trim()
+    }
+    shell(['init', '--quiet', '--initial-branch=main'])
+    for (const [key, value] of [
+      ['user.name', 'Tester'],
+      ['user.email', 'tester@example.com'],
+      ['commit.gpgsign', 'false'],
+      ['tag.gpgsign', 'false'],
+    ]) {
+      shell(['config', key!, value!])
+    }
+    writeFileSync(join(root, '.gitignore'), 'apps/*/dist/\ndist/\nrelease/\n.env.local\n')
+    const commit = (subject: string) => {
+      writeFileSync(join(root, 'change.txt'), `${subject}\n`)
+      shell(['add', '-A'])
+      shell(['commit', '--quiet', '-m', subject])
+    }
+    commit('First change')
+    const output: string[] = []
+    const ran: string[] = []
+    const realGit = gitAt(root)
+    const realMust = mustGitAt(root)
+    const fails = setup.gitFails ?? (() => false)
+    const tools: Tools = {
+      root,
+      git: (args) => (fails(args) ? undefined : realGit(args)),
+      must: (args) => {
+        if (fails(args)) {
+          throw new Error(`git ${args.join(' ')} failed: injected`)
+        }
+        return realMust(args)
+      },
+      run: (step) => {
+        ran.push(step.label)
+        if (step.label === setup.stepFails) {
+          return false
+        }
+        if (step.label === 'Build') {
+          // The real version logic, so the tag is what names the build.
+          mkdirSync(join(root, 'apps', 'studio', 'dist'), { recursive: true })
+          const version = setup.builtVersion ?? readBuildVersion(root)
+          setup.duringBuild?.(root)
+          writeFileSync(
+            join(root, 'apps', 'studio', 'dist', 'home.html'),
+            `<meta name="studio-version" content="${version}">`,
+          )
+          return setup.buildFails !== true
+        }
+        if (step.label === 'Package') {
+          const version = versionIn(
+            readFileSync(join(root, 'apps', 'studio', 'dist', 'home.html'), 'utf8'),
+            'studio',
+          )!
+          savePackage(join(root, 'release'), version, new TextEncoder().encode(`zip of ${version}`))
+          return setup.packageFailsAfterSaving !== true
+        }
+        return setup.checks?.(root) ?? true
+      },
+      write: (text) => output.push(text),
+      env: { E1_PAGES_RELEASE_COPY_DIR: share },
+    }
+    const tags = () => shell(['tag', '--list']).split('\n').filter(Boolean)
+    const release = (args: string[]) => {
+      const request = parseRequest(args)
+      if (typeof request === 'string') {
+        throw new Error(request)
+      }
+      return runRelease(tools, request)
+    }
+    return { root, share, shell, commit, tags, release, output, tools, ran }
+  }
+
+  it('tags the checked commit with its notes, packages it, and copies the zip and checksum', () => {
+    const repo = repository()
+    repo.commit('Second change')
+    expect(repo.release(['major'])).toBe(0)
+    expect(repo.tags()).toEqual(['v1.0.0'])
+    expect(repo.shell(['tag', '-l', '--format=%(contents)', 'v1.0.0'])).toBe(
+      'E1 Pages 1.0.0\n\n- First change\n- Second change',
+    )
+    const zip = packageName('1.0.0')
+    expect(readFileSync(join(repo.share, zip), 'utf8')).toBe('zip of 1.0.0')
+    expect(readFileSync(join(repo.share, `${zip}.sha256`), 'utf8')).toMatch(
+      new RegExp(`^[0-9a-f]{64}  ${zip.replaceAll('.', '\\.')}\\n$`),
+    )
+    expect(readdirSync(repo.share)).toEqual([zip, `${zip}.sha256`])
+  })
+
+  it.each(['Changed safety mutations', 'Browser smoke and production config'])(
+    'a failed %s gate prevents delivery',
+    (stepFails) => {
+      const repo = repository({ stepFails })
+      expect(() => repo.release(['patch'])).toThrow()
+      expect(repo.ran).toContain(stepFails)
+      expect(repo.tags()).toEqual([])
+      expect(existsSync(join(repo.root, 'release', 'stacks-classic-page-0.0.1.zip'))).toBe(false)
+    },
+  )
+
+  it('runs mutation checks before tagging and smoke between build and package', () => {
+    const repo = repository()
+    expect(repo.release(['patch'])).toBe(0)
+    expect(repo.ran).toEqual([
+      'Format, lint, and types',
+      'Tests',
+      'Changed safety mutations',
+      'Build',
+      'Browser smoke and production config',
+      'Package',
+    ])
+  })
+
+  it('a commit made while the checks run is not what gets released', () => {
+    const repo = repository({
+      checks: (root) => {
+        writeFileSync(join(root, 'change.txt'), 'later\n')
+        spawnSync('git', ['commit', '--quiet', '-am', 'Made during the checks'], { cwd: root })
+        return true
+      },
+    })
+    expect(() => repo.release(['patch'])).toThrow(/changed while the checks ran[\s\S]*HEAD moved/)
+    expect(repo.tags()).toEqual([])
+  })
+
+  it('failing checks tag nothing', () => {
+    const repo = repository({ checks: () => false })
+    expect(() => repo.release(['patch'])).toThrow(/Nothing was released/)
+    expect(repo.tags()).toEqual([])
+  })
+
+  it('a failed build removes its tag, and says so', () => {
+    const repo = repository({ buildFails: true })
+    expect(() => repo.release(['patch'])).toThrow(/The tag v0\.0\.1 was removed/)
+    expect(repo.tags()).toEqual([])
+  })
+
+  it('a tag that can’t be removed is reported as still there, with the way out', () => {
+    const repo = repository({
+      buildFails: true,
+      gitFails: (args) => args[0] === 'tag' && args[1] === '-d',
+    })
+    expect(() => repo.release(['patch'])).toThrow(/couldn't be removed[\s\S]*pnpm release finish/)
+    expect(repo.tags()).toEqual(['v0.0.1'])
+  })
+
+  it('a release interrupted after its tag is completed by finish', () => {
+    const repo = repository()
+    repo.shell(['tag', '-a', 'v1.0.0', '-m', 'E1 Pages 1.0.0'])
+    expect(() => repo.release(['patch'])).toThrow(
+      /already released as 1\.0\.0[\s\S]*pnpm release finish/,
+    )
+    expect(repo.release(['finish'])).toBe(0)
+    expect(readdirSync(repo.share)).toContain(packageName('1.0.0'))
+  })
+
+  it('a copy folder that can’t be reached stops the release before any tag', () => {
+    const repo = repository({ copyTo: join(tmpdir(), 'e1-pages-not-connected', randomUUID()) })
+    expect(() => repo.release(['patch'])).toThrow(/isn't a folder this machine can reach/)
+    expect(repo.tags()).toEqual([])
+  })
+
+  it('a failed copy keeps the release, and finish copies it once the problem is fixed', () => {
+    const repo = repository()
+    writeFileSync(join(repo.share, packageName('0.0.1')), 'something else')
+    expect(repo.release(['patch'])).toBe(1)
+    expect(repo.tags()).toEqual(['v0.0.1'])
+    expect(repo.output.join('')).toMatch(
+      /The copy failed[\s\S]*never replaced[\s\S]*pnpm release finish/,
+    )
+    rmSync(join(repo.share, packageName('0.0.1')))
+    expect(repo.release(['finish'])).toBe(0)
+    expect(readFileSync(join(repo.share, packageName('0.0.1')), 'utf8')).toBe('zip of 0.0.1')
+  })
+
+  it('a candidate’s commit becomes its release, built as the release', () => {
+    const repo = repository()
+    expect(repo.release(['minor', '--rc'])).toBe(0)
+    expect(repo.release(['minor'])).toBe(0)
+    expect(repo.tags()).toEqual(['v0.1.0', 'v0.1.0-rc.1'])
+    expect(readFileSync(join(repo.root, 'release', packageName('0.1.0')), 'utf8')).toBe(
+      'zip of 0.1.0',
+    )
+  })
+
+  it('the newest release on another branch is refused as a base, not built on', () => {
+    const repo = repository()
+    repo.shell(['switch', '--quiet', '-c', 'other'])
+    repo.commit('Only on the other branch')
+    repo.shell(['tag', '-a', 'v2.0.0', '-m', 'E1 Pages 2.0.0'])
+    repo.shell(['switch', '--quiet', 'main'])
+    repo.commit('On main')
+    expect(() => repo.release(['patch'])).toThrow(/v2\.0\.0, isn't in this branch's history/)
+    expect(repo.tags()).toEqual(['v2.0.0'])
+  })
+
+  it('a tag listing git fails to give stops the release, rather than reading as no releases', () => {
+    const repo = repository({ gitFails: (args) => args[0] === 'tag' && args.includes('--list') })
+    expect(() => repo.release(['patch'])).toThrow(/git tag .* failed/)
+    expect(repo.tags()).toEqual([])
+  })
+
+  it('an unquoted # in the copy setting is refused, since it would shorten the path', () => {
+    const repo = repository()
+    writeFileSync(join(repo.root, '.env.local'), 'E1_PAGES_RELEASE_COPY_DIR=C:\\Releases#1\n')
+    expect(() => copyDirectory({ ...repo.tools, env: {} })).toThrow(/single quotes/)
+    writeFileSync(
+      join(repo.root, '.env.local'),
+      'export E1_PAGES_RELEASE_COPY_DIR=C:\\Releases#1\n',
+    )
+    expect(() => copyDirectory({ ...repo.tools, env: {} })).toThrow(/single quotes/)
+    writeFileSync(join(repo.root, '.env.local'), "E1_PAGES_RELEASE_COPY_DIR='C:\\Releases#1'\n")
+    expect(copyDirectory({ ...repo.tools, env: {} })).toBe('C:\\Releases#1')
+  })
+
+  it('status points at finish when the tag here has no zip', () => {
+    const repo = repository()
+    repo.shell(['tag', '-a', 'v1.0.0', '-m', 'E1 Pages 1.0.0'])
+    expect(repo.release([])).toBe(0)
+    expect(repo.output.join('')).toMatch(
+      /1\.0\.0 is tagged here but has no zip\. Run: pnpm release finish/,
+    )
+  })
+
+  it('an edit made while it builds is not packaged under the version, and the tag goes', () => {
+    const repo = repository({
+      duringBuild: (root) => writeFileSync(join(root, 'change.txt'), 'edited during the build\n'),
+    })
+    expect(() => repo.release(['patch'])).toThrow(
+      /changed while it built[\s\S]*v0\.0\.1 was removed/,
+    )
+    expect(repo.tags()).toEqual([])
+    const releases = join(repo.root, 'release')
+    expect(existsSync(releases) ? readdirSync(releases) : []).toEqual([])
+  })
+
+  it('a build that comes out as another version is not released', () => {
+    const repo = repository({ builtVersion: '0.0.1+dirty' })
+    expect(() => repo.release(['patch'])).toThrow(
+      /came out as 0\.0\.1\+dirty, not 0\.0\.1[\s\S]*was removed/,
+    )
+    expect(repo.tags()).toEqual([])
+  })
+
+  it('once the zip is saved the release stands, even if its checksum can’t be written', () => {
+    const repo = repository()
+    mkdirSync(join(repo.root, 'release', `${packageName('0.0.1')}.sha256`), { recursive: true })
+    expect(repo.release(['patch'])).toBe(1)
+    expect(repo.tags()).toEqual(['v0.0.1'])
+    expect(repo.output.join('')).toMatch(
+      /couldn't be written[\s\S]*The release stands[\s\S]*pnpm release finish/,
+    )
+  })
+
+  it('finish copies a saved zip without rebuilding it, from a checkout of its tag', () => {
+    const saved = repository()
+    saved.release(['patch', '--no-copy'])
+    saved.commit('Later work')
+    saved.shell(['switch', '--quiet', '--detach', 'v0.0.1'])
+    const rebuildFails: Tools = { ...saved.tools, run: () => false }
+    expect(
+      runRelease(rebuildFails, {
+        action: 'finish',
+        candidate: false,
+        dryRun: false,
+        noCopy: false,
+      }),
+    ).toBe(0)
+    expect(readFileSync(join(saved.share, packageName('0.0.1')), 'utf8')).toBe('zip of 0.0.1')
+  })
+
+  it('a copy left incomplete by an interruption is refused, with how to clear it', () => {
+    const repo = repository()
+    writeFileSync(join(repo.share, packageName('0.0.1')), 'zip of')
+    expect(repo.release(['patch'])).toBe(1)
+    expect(repo.output.join('')).toMatch(
+      /If an earlier copy was interrupted, it's incomplete: remove it/,
+    )
+    expect(readFileSync(join(repo.share, packageName('0.0.1')), 'utf8')).toBe('zip of')
+  })
+
+  it('a release-tag lookup git fails to answer stops the release, rather than reading as no tag', () => {
+    const repo = repository()
+    repo.shell(['tag', '-a', 'v1.0.0', '-m', 'E1 Pages 1.0.0'])
+    const lookupFails: Tools = {
+      ...repo.tools,
+      must: (args) => {
+        if (args[0] === 'tag' && args.includes('--points-at')) {
+          throw new Error('git tag --points-at failed: injected')
+        }
+        return mustGitAt(repo.root)(args)
+      },
+    }
+    expect(() =>
+      runRelease(lookupFails, {
+        action: 'release',
+        bump: 'patch',
+        candidate: false,
+        dryRun: false,
+        noCopy: false,
+      }),
+    ).toThrow(/--points-at failed/)
+    expect(repo.tags()).toEqual(['v1.0.0'])
+  })
+
+  it('a failure after the zip is saved keeps the tag, and points at finish', () => {
+    const repo = repository({ packageFailsAfterSaving: true })
+    expect(() => repo.release(['patch'])).toThrow(
+      /was saved, so the release stands with its tag[\s\S]*pnpm release finish/,
+    )
+    expect(repo.tags()).toEqual(['v0.0.1'])
+    expect(repo.release(['finish'])).toBe(0)
+    expect(readdirSync(repo.share)).toContain(packageName('0.0.1'))
+  })
+
+  it('finish refuses a zip that no longer matches its checksum, rather than vouching for it', () => {
+    const repo = repository()
+    expect(repo.release(['patch', '--no-copy'])).toBe(0)
+    writeFileSync(join(repo.root, 'release', packageName('0.0.1')), 'changed after release')
+    expect(repo.release(['finish'])).toBe(1)
+    expect(repo.output.join('')).toMatch(/doesn't match studio-classic-page-0_0_1\.zip\.sha256/)
+    expect(readdirSync(repo.share)).toEqual([])
+  })
+
+  it('a second release in the same clone waits its turn', () => {
+    const repo = repository()
+    mkdirSync(join(repo.root, 'release'), { recursive: true })
+    writeFileSync(join(repo.root, 'release', '.release.lock'), '4242\n')
+    expect(() => repo.release(['patch'])).toThrow(
+      /Another release is running here \(process 4242\)[\s\S]*tasklist/,
+    )
+    expect(repo.tags()).toEqual([])
+  })
+})
+
+describe('copying to the backup folder', () => {
+  it('a copy that fails never deletes what was already there', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'e1-pages-copy-'))
+    try {
+      const missing = join(directory, 'gone', 'release.zip')
+      writeFileSync(join(directory, 'release.zip'), 'delivered earlier')
+      expect(() => placeCopy(missing, directory)).toThrow()
+      expect(readFileSync(join(directory, 'release.zip'), 'utf8')).toBe('delivered earlier')
+    } finally {
+      rmSync(directory, { recursive: true, force: true })
+    }
+  })
+})

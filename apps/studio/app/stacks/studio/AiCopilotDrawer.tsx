@@ -1,0 +1,508 @@
+import { css, on, type Handle, type RemixNode } from 'remix/component'
+
+import {
+  AI_COPILOT_PRESETS,
+  requestAiCopilotReply,
+  type AiCopilotConfig,
+  type AiCopilotMessage,
+  type AiCopilotProvider,
+  type AiCopilotReply,
+} from '@tamesystems/rondo-host'
+import { buildStackCatalogPrompt, type StackSpec } from '@tamesystems/rondo-stacks'
+import {
+  Banner,
+  Button,
+  color,
+  DetailDrawer,
+  font,
+  Icon,
+  muted,
+  requestRender,
+  SelectField,
+  StatusBadge,
+  TextAreaField,
+  TextField,
+} from '@tamesystems/rondo-ui'
+
+import { previewAiJsonInput, type PatchPreviewSummary } from './PatchPreviewModal.tsx'
+
+export interface AiCopilotDrawerProps {
+  readonly spec: StackSpec
+  readonly onApplySpec: (nextSpec: StackSpec, label: string) => void
+  readonly onInspectInPatchModal: (rawJson: string) => void
+  readonly onClose: () => void
+  /** Optional transport override for tests or custom enterprise AI proxies. */
+  readonly requestReply?: (
+    config: AiCopilotConfig,
+    messages: readonly AiCopilotMessage[],
+  ) => Promise<AiCopilotReply>
+}
+
+interface CopilotTurn {
+  readonly id: number
+  readonly role: 'user' | 'assistant'
+  readonly text: string
+  readonly jsonProposal?: string | undefined
+  readonly applied?: boolean | undefined
+}
+
+const PROVIDER_OPTIONS: readonly { readonly value: AiCopilotProvider; readonly label: string }[] = [
+  { value: 'openai-compatible', label: AI_COPILOT_PRESETS['openai-compatible'].label },
+  { value: 'anthropic', label: AI_COPILOT_PRESETS.anthropic.label },
+  { value: 'ollama', label: AI_COPILOT_PRESETS.ollama.label },
+]
+
+const QUICK_PROMPTS: readonly string[] = [
+  'Add an Android barcode scan & quantity card for warehouse inventory moves',
+  'Add a zero-orchestration DataBrowse lookup for F41021 item availability',
+  'Add a mobileCardTemplate to the main table so it reads cleanly on handhelds',
+]
+
+const SETTINGS_KEY = 'e1-stacks.copilot.prefs.v1'
+
+function isCopilotProvider(val: string): val is AiCopilotProvider {
+  return val === 'openai-compatible' || val === 'anthropic' || val === 'ollama'
+}
+
+function loadSavedProviderPrefs(): Omit<AiCopilotConfig, 'apiKey'> {
+  const fallback: Omit<AiCopilotConfig, 'apiKey'> = {
+    provider: 'openai-compatible',
+    baseUrl: AI_COPILOT_PRESETS['openai-compatible'].defaultBaseUrl,
+    model: AI_COPILOT_PRESETS['openai-compatible'].defaultModel,
+  }
+  try {
+    const raw = sessionStorage.getItem(SETTINGS_KEY)
+    if (!raw) {
+      return fallback
+    }
+    const parsed = JSON.parse(raw) as Partial<AiCopilotConfig>
+    const provider =
+      typeof parsed.provider === 'string' && isCopilotProvider(parsed.provider)
+        ? parsed.provider
+        : fallback.provider
+    const preset = AI_COPILOT_PRESETS[provider]
+    return {
+      provider,
+      baseUrl:
+        typeof parsed.baseUrl === 'string' && parsed.baseUrl
+          ? parsed.baseUrl
+          : preset.defaultBaseUrl,
+      model: typeof parsed.model === 'string' && parsed.model ? parsed.model : preset.defaultModel,
+    }
+  } catch {
+    return fallback
+  }
+}
+
+function saveProviderPrefs(prefs: Omit<AiCopilotConfig, 'apiKey'>): void {
+  try {
+    sessionStorage.setItem(SETTINGS_KEY, JSON.stringify(prefs))
+  } catch {
+    // Ignore storage failures in private browsing or restricted iframes.
+  }
+}
+
+/** Builds the system + chat message payload grounded in the current StackSpec catalog prompt. */
+export function buildCopilotMessages(
+  spec: StackSpec,
+  turns: readonly CopilotTurn[],
+  prompt: string,
+): readonly AiCopilotMessage[] {
+  const systemPrompt = `${buildStackCatalogPrompt({ currentSpec: spec })}\n\nRespond briefly in plain language and include a single fenced \`\`\`json\`\`\` block containing a valid StackPatch[] array (preferred) or complete StackSpec.`
+  return [
+    { role: 'system', content: systemPrompt },
+    ...turns.slice(-8).map((t) => ({ role: t.role, content: t.text })),
+    { role: 'user', content: prompt },
+  ]
+}
+
+function renderProposalCard(options: {
+  readonly turn: CopilotTurn
+  readonly spec: StackSpec
+  readonly onApply: (nextSpec: StackSpec) => void
+  readonly onInspect: (rawJson: string) => void
+}): RemixNode {
+  const rawJson = options.turn.jsonProposal
+  if (rawJson === undefined) {
+    return null
+  }
+  const preview: PatchPreviewSummary = previewAiJsonInput(options.spec, rawJson)
+  const cleanPass = preview.ok && preview.afterErrors === 0
+  const badgeLabel = preview.ok
+    ? `${preview.afterErrors} lint ${preview.afterErrors === 1 ? 'error' : 'errors'}`
+    : 'Invalid patch'
+  const nextSpec = preview.nextSpec
+  return (
+    <div mix={proposalCard}>
+      <div mix={proposalHead}>
+        <strong mix={proposalTitle}>Proposed Stack Patch</strong>
+        <StatusBadge
+          tone={cleanPass ? 'success' : 'warning'}
+          icon={cleanPass ? 'check' : 'alert'}
+          label={badgeLabel}
+        />
+      </div>
+      {preview.ok ? (
+        <ul mix={changeList}>
+          {preview.changeLines.slice(0, 5).map((line, idx) => (
+            <li key={idx}>{line}</li>
+          ))}
+        </ul>
+      ) : (
+        <p mix={errorText}>{preview.error ?? 'Could not validate proposed JSON.'}</p>
+      )}
+      <div mix={proposalActions}>
+        <Button
+          size="sm"
+          variant="primary"
+          disabled={nextSpec === undefined || options.turn.applied === true}
+          onPress={() => {
+            if (nextSpec !== undefined) {
+              options.onApply(nextSpec)
+            }
+          }}
+        >
+          <Icon name="check" size={13} />
+          {options.turn.applied ? 'Applied' : 'Apply to Stack'}
+        </Button>
+        <Button size="sm" variant="secondary" onPress={() => options.onInspect(rawJson)}>
+          Inspect diff
+        </Button>
+      </div>
+    </div>
+  )
+}
+
+function renderSettingsSection(options: {
+  readonly open: boolean
+  readonly config: AiCopilotConfig
+  readonly onToggle: () => void
+  readonly onChangeProvider: (provider: AiCopilotProvider) => void
+  readonly onChangeField: (patch: Partial<AiCopilotConfig>) => void
+}): RemixNode {
+  const preset = AI_COPILOT_PRESETS[options.config.provider]
+  return (
+    <div mix={settingsCard}>
+      <div mix={settingsHead}>
+        <span mix={settingsLabel}>{`Model: ${options.config.model || preset.defaultModel}`}</span>
+        <Button size="sm" variant="ghost" onPress={options.onToggle}>
+          {options.open ? 'Hide settings' : 'Configure LLM'}
+        </Button>
+      </div>
+      {options.open ? (
+        <div mix={settingsGrid}>
+          <SelectField
+            id="copilot-provider"
+            label="AI Provider"
+            value={options.config.provider}
+            options={PROVIDER_OPTIONS}
+            onChange={(val) => {
+              if (isCopilotProvider(val)) {
+                options.onChangeProvider(val)
+              }
+            }}
+          />
+          <TextField
+            id="copilot-base-url"
+            label="API Base URL"
+            value={options.config.baseUrl}
+            placeholder={preset.defaultBaseUrl}
+            onChange={(v) => options.onChangeField({ baseUrl: v })}
+          />
+          <TextField
+            id="copilot-model"
+            label="Model ID"
+            value={options.config.model}
+            placeholder={preset.defaultModel}
+            onChange={(v) => options.onChangeField({ model: v })}
+          />
+          {preset.requiresKey ? (
+            <TextField
+              id="copilot-api-key"
+              type="password"
+              label="API Key (session memory only)"
+              value={options.config.apiKey ?? ''}
+              placeholder="sk-... or enterprise gateway token"
+              hint="Never saved to disk, Stack JSON, or exported packages."
+              onChange={(v) => options.onChangeField({ apiKey: v })}
+            />
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+function renderCopilotBody(options: {
+  readonly turns: readonly CopilotTurn[]
+  readonly spec: StackSpec
+  readonly onSelectQuickPrompt: (prompt: string) => void
+  readonly onApplyTurn: (turnId: number, nextSpec: StackSpec) => void
+  readonly onInspect: (rawJson: string) => void
+}): RemixNode {
+  if (options.turns.length === 0) {
+    return (
+      <div mix={emptyBox}>
+        <p mix={[muted, emptyCopy]}>
+          Ask Co-Pilot to add E1 or Android handheld cards, barcode scan rules, DataBrowse lookups,
+          or fix preflight lint warnings. Every proposed patch is lint-checked before applying.
+        </p>
+        <div mix={chipList}>
+          {QUICK_PROMPTS.map((q) => (
+            <button
+              key={q}
+              type="button"
+              mix={[quickChip, on('click', () => options.onSelectQuickPrompt(q))]}
+            >
+              {q}
+            </button>
+          ))}
+        </div>
+      </div>
+    )
+  }
+  return (
+    <div mix={transcriptList}>
+      {options.turns.map((turn) => (
+        <div key={turn.id} mix={[turnBubble, turn.role === 'user' ? userBubble : assistantBubble]}>
+          <span mix={turnRole}>{turn.role === 'user' ? 'You' : 'Co-Pilot'}</span>
+          <p mix={turnText}>{turn.text}</p>
+          {turn.role === 'assistant'
+            ? renderProposalCard({
+                turn,
+                spec: options.spec,
+                onApply: (nextSpec) => options.onApplyTurn(turn.id, nextSpec),
+                onInspect: options.onInspect,
+              })
+            : null}
+        </div>
+      ))}
+    </div>
+  )
+}
+
+/** Integrated BYO-LLM AI Co-Pilot sidebar grounded in `buildStackCatalogPrompt`. */
+export function AiCopilotDrawer(handle: Handle<AiCopilotDrawerProps>) {
+  const initial = loadSavedProviderPrefs()
+  let config: AiCopilotConfig = { ...initial, apiKey: '' }
+  let settingsOpen = AI_COPILOT_PRESETS[config.provider].requiresKey
+  let turns: CopilotTurn[] = []
+  let draft = ''
+  let busy = false
+  let error: string | undefined
+  let nextSeq = 1
+
+  const rerender = () => requestRender(handle)
+
+  const updateConfig = (patch: Partial<AiCopilotConfig>) => {
+    config = { ...config, ...patch }
+    saveProviderPrefs({
+      provider: config.provider,
+      baseUrl: config.baseUrl,
+      model: config.model,
+    })
+    rerender()
+  }
+
+  const sendPrompt = async (promptText: string) => {
+    const clean = promptText.trim()
+    if (clean === '' || busy) {
+      return
+    }
+    const messages = buildCopilotMessages(handle.props.spec, turns, clean)
+    turns = [...turns, { id: nextSeq++, role: 'user', text: clean }]
+    draft = ''
+    busy = true
+    error = undefined
+    settingsOpen = false
+    rerender()
+    try {
+      const transport = handle.props.requestReply ?? requestAiCopilotReply
+      const reply = await transport(config, messages)
+      turns = [
+        ...turns,
+        { id: nextSeq++, role: 'assistant', text: reply.text, jsonProposal: reply.jsonProposal },
+      ]
+    } catch (caught: unknown) {
+      error = caught instanceof Error ? caught.message : 'AI Co-Pilot request failed.'
+    } finally {
+      busy = false
+      rerender()
+    }
+  }
+
+  return () => {
+    const props = handle.props
+    return (
+      <DetailDrawer
+        title="AI Co-Pilot"
+        subtitle="Generate & validate Stack patches with your own LLM"
+        onClose={props.onClose}
+      >
+        <div mix={drawerGrid}>
+          {renderSettingsSection({
+            open: settingsOpen,
+            config,
+            onToggle: () => {
+              settingsOpen = !settingsOpen
+              rerender()
+            },
+            onChangeProvider: (provider) => {
+              const preset = AI_COPILOT_PRESETS[provider]
+              updateConfig({
+                provider,
+                baseUrl: preset.defaultBaseUrl,
+                model: preset.defaultModel,
+              })
+            },
+            onChangeField: updateConfig,
+          })}
+          {error ? <Banner tone="danger" headline="Co-Pilot error" guidance={error} /> : null}
+          {renderCopilotBody({
+            turns,
+            spec: props.spec,
+            onSelectQuickPrompt: (q) => {
+              draft = q
+              rerender()
+            },
+            onApplyTurn: (turnId, nextSpec) => {
+              turns = turns.map((t) => (t.id === turnId ? { ...t, applied: true } : t))
+              props.onApplySpec(nextSpec, 'Apply AI Co-Pilot patch')
+              rerender()
+            },
+            onInspect: props.onInspectInPatchModal,
+          })}
+          <div mix={composerBox}>
+            <TextAreaField
+              id="copilot-prompt-input"
+              label="Ask Co-Pilot"
+              rows={3}
+              value={draft}
+              placeholder="Describe a screen, field, scan rule, or JDE table query to add…"
+              onChange={(val) => {
+                draft = val
+                rerender()
+              }}
+            />
+            <div mix={composerActions}>
+              {turns.length > 0 ? (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={busy}
+                  onPress={() => {
+                    turns = []
+                    error = undefined
+                    rerender()
+                  }}
+                >
+                  Clear chat
+                </Button>
+              ) : null}
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={busy || draft.trim() === ''}
+                onPress={() => {
+                  void sendPrompt(draft)
+                }}
+              >
+                <Icon name="sparkles" size={13} />
+                {busy ? 'Thinking…' : 'Send prompt'}
+              </Button>
+            </div>
+          </div>
+        </div>
+      </DetailDrawer>
+    )
+  }
+}
+
+const drawerGrid = css({ display: 'grid', gap: '12px' })
+const settingsCard = css({
+  display: 'grid',
+  gap: '10px',
+  padding: '10px 12px',
+  borderRadius: '6px',
+  border: `1px solid ${color.border}`,
+  background: color.surfaceSubtle,
+})
+const settingsHead = css({
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '8px',
+})
+const settingsLabel = css({
+  fontSize: '12px',
+  fontWeight: 600,
+  color: color.text,
+  fontFamily: font.mono,
+})
+const settingsGrid = css({ display: 'grid', gap: '8px' })
+const emptyBox = css({ display: 'grid', gap: '10px' })
+const emptyCopy = css({ margin: 0, fontSize: '12.5px', lineHeight: 1.5 })
+const chipList = css({ display: 'grid', gap: '6px' })
+const quickChip = css({
+  appearance: 'none',
+  textAlign: 'left',
+  padding: '8px 10px',
+  borderRadius: '6px',
+  border: `1px solid ${color.border}`,
+  background: color.surface,
+  color: color.text,
+  fontSize: '12px',
+  cursor: 'pointer',
+  '&:hover': { borderColor: color.brand, background: color.brandTint },
+})
+const transcriptList = css({ display: 'grid', gap: '10px', maxHeight: '420px', overflowY: 'auto' })
+const turnBubble = css({
+  display: 'grid',
+  gap: '6px',
+  padding: '10px 12px',
+  borderRadius: '8px',
+  border: `1px solid ${color.border}`,
+})
+const userBubble = css({ background: color.brandTint, borderColor: color.brand })
+const assistantBubble = css({ background: color.surface })
+const turnRole = css({
+  fontSize: '11px',
+  fontWeight: 700,
+  textTransform: 'uppercase',
+  letterSpacing: '0.04em',
+  color: color.textSecondary,
+})
+const turnText = css({
+  margin: 0,
+  fontSize: '12.5px',
+  lineHeight: 1.45,
+  color: color.text,
+  whiteSpace: 'pre-wrap',
+})
+const proposalCard = css({
+  display: 'grid',
+  gap: '8px',
+  padding: '10px',
+  borderRadius: '6px',
+  border: `1px solid ${color.border}`,
+  background: color.surfaceSubtle,
+})
+const proposalHead = css({
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '8px',
+})
+const proposalTitle = css({ fontSize: '12px', color: color.text })
+const changeList = css({
+  margin: 0,
+  paddingLeft: '18px',
+  fontSize: '12px',
+  color: color.text,
+  display: 'grid',
+  gap: '2px',
+})
+const errorText = css({ margin: 0, fontSize: '12px', color: color.danger })
+const proposalActions = css({ display: 'flex', flexWrap: 'wrap', gap: '8px' })
+const composerBox = css({ display: 'grid', gap: '8px' })
+const composerActions = css({ display: 'flex', justifyContent: 'flex-end', gap: '8px' })

@@ -1,0 +1,902 @@
+// Declarative StackSpec v1: data-only app definitions rendered strictly through `@tamesystems/rondo-ui`.
+// Stacks never depend on runtime discovery (`/discover.ais`); every orchestration binding is
+// explicit in the spec so stacks stay portable, inspectable, and preflight-checkable.
+
+export type OrchestrationMode = 'query' | 'mutation'
+export type OrchestrationInputFormat = 'inputs' | 'generic' | 'repeating'
+
+export interface DeclaredOrchestrationInput {
+  readonly name: string
+  readonly type?: string | undefined
+  readonly required?: boolean | undefined
+}
+
+export interface DeclaredOrchestrationOutput {
+  readonly name: string
+  readonly type?: string | undefined
+}
+
+export type DataServiceOperator =
+  | 'EQUAL'
+  | 'NOT_EQUAL'
+  | 'GREATER'
+  | 'LESS'
+  | 'STR_CONTAIN'
+  | 'CONTAINS'
+  | 'LIST'
+
+export interface DataServiceConditionSpec {
+  readonly field: string
+  readonly operator: DataServiceOperator
+  readonly valueInput: string
+  /** Optional fallback literal value used when the runtime input is omitted. */
+  readonly defaultValue?: string | undefined
+}
+
+export interface DataServiceOrderBySpec {
+  readonly field: string
+  readonly direction: 'ASC' | 'DESC'
+}
+
+/** Optional direct AIS v2 Data Service (`/dataservice.ais`, `v2`) read-only table/view query config. */
+export interface DataServiceQuerySpec {
+  readonly targetName: string
+  readonly targetType: 'table' | 'view'
+  readonly maxPageSize?: number | undefined
+  readonly returnControlIDs?: string | undefined
+  readonly matchType?: 'MATCH_ALL' | 'MATCH_ANY' | undefined
+  readonly queryConditions?: readonly DataServiceConditionSpec[] | undefined
+  readonly orderBy?: readonly DataServiceOrderBySpec[] | undefined
+}
+
+/** Read-only query binding run when an operator taps "Check JDE" after an unconfirmed mutation. */
+export interface ReconcileBindingSpec {
+  /** Key in `spec.orchestrations` for a read-only (`mode: 'query'`) verification service. */
+  readonly bindingKey: string
+  /** Optional input expressions evaluated against current session state for the verification query. */
+  readonly inputs?: Readonly<Record<string, BindingExpr>> | undefined
+  /** Optional template formatting live JDE evidence (supports `{{state.*}}` and `{{item.*}}` tokens). */
+  readonly summaryTemplate?: string | undefined
+  /** Optional state key where the fetched reconciliation reply/rows should be stored for display. */
+  readonly targetStateKey?: string | undefined
+}
+
+/** Direct zero-orchestration AIS Form Service binding (`/jderest/v2/formservice`). */
+export interface FormServiceBindingSpec {
+  /** EnterpriseOne application + form ID (e.g. `P4113_W4113A`). */
+  readonly formName: string
+  /** Optional EnterpriseOne application version (e.g. `ZJDE0001`). */
+  readonly version?: string | undefined
+  /** AIS Form Service action: `'R'` (Read), `'C'` (Create), `'U'` (Update), `'D'` (Delete). */
+  readonly formServiceAction: 'R' | 'C' | 'U' | 'D'
+  /** Maps Stack input names -> JDE form control IDs (e.g. `{ Item: '18', Qty: '26' }`). */
+  readonly controlMap?: Readonly<Record<string, string>> | undefined
+  /** Optional JDE OK/Find button control ID pressed after populating controls (e.g. `'12'`). */
+  readonly submitControlId?: string | undefined
+  /** Pipe-delimited JDE control IDs to return for lean payloads (e.g. `'1[19,20,21]'`). */
+  readonly returnControlIDs?: string | undefined
+  readonly maxPageSize?: number | undefined
+}
+
+export interface OrchestrationBinding {
+  readonly name: string
+  readonly label: string
+  readonly mode: OrchestrationMode
+  readonly inputFormat: OrchestrationInputFormat
+  /** Optional direct AIS Data Service read-only table/view query (zero-CNC prototyping). */
+  readonly dataService?: DataServiceQuerySpec | undefined
+  /** Optional direct AIS Form Service binding (zero-orchestration JDE form execution). */
+  readonly formService?: FormServiceBindingSpec | undefined
+  /** Optional read-only verification query used to reconcile uncertain (`OutcomeUnknownError`) mutations. */
+  readonly reconcileBinding?: ReconcileBindingSpec | undefined
+  /** Explicit opt-in allowing offline FIFO store-and-forward queuing when connectivity drops. */
+  readonly offlineQueueable?: boolean | undefined
+  /** Optional input schema captured from `/discover.ais` or declared for auto-mapping. */
+  readonly declaredInputs?: readonly DeclaredOrchestrationInput[] | undefined
+  /** Optional output schema captured from `/discover.ais`. */
+  readonly declaredOutputs?: readonly DeclaredOrchestrationOutput[] | undefined
+  /** True when `/discover.ais` reports Continue on Error steps inside this orchestration. */
+  readonly containsContinueOnError?: boolean | undefined
+  /** File-transfer flags captured from `/discover.ais`. */
+  readonly fileInputs?: boolean | undefined
+  readonly fileInputsRequired?: boolean | undefined
+  readonly fileOutputs?: boolean | undefined
+  /** Optional dot-path inside the AIS JSON reply to extract (e.g. a data-browse rowset). */
+  readonly resultPath?: string | undefined
+  /** Optional repeating detail grid name for `inputFormat: 'repeating'` (defaults to `GridData`). */
+  readonly detailName?: string | undefined
+  readonly confirmTitle?: string | undefined
+  readonly confirmMessage?: string | undefined
+  readonly confirmActionLabel?: string | undefined
+}
+
+export type LiteralValue = string | number | boolean | null
+
+export interface TodayExprSpec {
+  readonly offsetDays?: number | undefined
+  readonly format?: 'iso' | 'jdeJulian' | undefined
+}
+
+export type UserBindingField =
+  | 'userId'
+  | 'userName'
+  | 'environment'
+  | 'role'
+  | 'addressNumber'
+  | 'locale'
+  | 'dateFormat'
+  | 'decimalFormat'
+  | 'timeZone'
+  | 'servicePack'
+
+export type BindingExpr =
+  | LiteralValue
+  | { readonly $state: string }
+  | { readonly $user: UserBindingField }
+  | { readonly $item: string }
+  | { readonly $template: string }
+  | { readonly $count: string }
+  | { readonly $today: TodayExprSpec }
+  | { readonly $tag: string }
+  | { readonly $tagQuality: string }
+  | {
+      readonly $cond: PredicateExpr
+      readonly whenTrue: BindingExpr
+      readonly whenFalse: BindingExpr
+    }
+
+export type PredicateExpr =
+  | {
+      readonly op:
+        | 'eq'
+        | 'ne'
+        | 'gt'
+        | 'gte'
+        | 'lt'
+        | 'lte'
+        | 'contains'
+        | 'startsWith'
+        | 'endsWith'
+      readonly left: BindingExpr
+      readonly right: BindingExpr
+    }
+  | { readonly op: 'in'; readonly value: BindingExpr; readonly list: readonly LiteralValue[] }
+  | { readonly op: 'empty' | 'nonEmpty'; readonly value: BindingExpr }
+  | { readonly op: 'hasRole'; readonly role: string }
+  | { readonly op: 'tagGood'; readonly tag: string }
+  | { readonly op: 'and' | 'or'; readonly clauses: readonly PredicateExpr[] }
+  | { readonly op: 'not'; readonly clause: PredicateExpr }
+
+export interface StackScript {
+  readonly label: string
+  readonly description?: string | undefined
+  /** Must be true before a script can invoke any `mode: 'mutation'` orchestration binding. */
+  readonly mutates?: boolean | undefined
+  readonly confirmTitle?: string | undefined
+  readonly confirmMessage?: string | undefined
+  readonly confirmActionLabel?: string | undefined
+  readonly code: string
+}
+
+export type StackAction =
+  | { readonly type: 'setState'; readonly key: string; readonly value: BindingExpr }
+  | {
+      readonly type: 'navigate'
+      readonly cardId: string
+      readonly presentation?: 'card' | 'drawer' | undefined
+    }
+  | { readonly type: 'closeDrawer' }
+  | {
+      readonly type: 'callOrchestration'
+      readonly binding: string
+      readonly inputs: Readonly<Record<string, BindingExpr>>
+      /** Optional zero-orchestration native AIS Media Object (`F00165`) structure & key bindings. */
+      readonly mediaObject?:
+        | {
+            readonly structure: string
+            readonly keyInputs: readonly BindingExpr[]
+          }
+        | undefined
+      /** State path holding detail rows for `inputFormat: 'repeating'` bindings. */
+      readonly repeatingRowsPath?: string | undefined
+      /** Per-row input bindings evaluated with `$item` for `inputFormat: 'repeating'` bindings. */
+      readonly repeatingInputs?: Readonly<Record<string, BindingExpr>> | undefined
+      readonly targetStateKey?: string | undefined
+      readonly confirm?: boolean | undefined
+      readonly onSuccess?: readonly StackAction[] | undefined
+    }
+  | {
+      readonly type: 'runScript'
+      readonly scriptId: string
+      readonly confirm?: boolean | undefined
+    }
+  | {
+      readonly type: 'openE1App'
+      readonly appId: string
+      readonly formId: string
+      readonly version?: string | undefined
+      readonly params?: Readonly<Record<string, BindingExpr>> | undefined
+      readonly mode?: number | undefined
+      readonly queryId?: string | undefined
+      readonly personalFormId?: string | undefined
+      readonly adhocQueryJSON?: string | Readonly<Record<string, unknown>> | undefined
+      readonly watchlistId?: string | undefined
+    }
+  | {
+      readonly type: 'openE1Ube'
+      readonly ubeId: string
+      readonly version?: string | undefined
+      readonly launchAction?: string | undefined
+      readonly promptPO?: string | undefined
+      readonly syncRecent?: boolean | undefined
+    }
+  | { readonly type: 'openFastPath'; readonly command: string }
+  | { readonly type: 'openMessageCenter' }
+  | {
+      readonly type: 'printLabel'
+      readonly label: string
+      readonly format: 'zpl' | 'jdeReport'
+      /** Zebra ZPL template string (supports sanitized `{{state.*}}`, `{{item.*}}`, `{{user.*}}`). */
+      readonly zplTemplate?: string | undefined
+      /** Optional Zebra printer target (e.g. `tcp://192.168.1.50:9100` or `bt://ZEBRA-ZQ620`). */
+      readonly printerEndpoint?: BindingExpr | undefined
+      /** Optional label copies expression (clamped 1..50). */
+      readonly copies?: BindingExpr | undefined
+      /** Optional JDE orchestration binding key for BI Publisher / Report Interconnect printing. */
+      readonly binding?: string | undefined
+      readonly inputs?: Readonly<Record<string, BindingExpr>> | undefined
+    }
+  | {
+      readonly type: 'runUbe'
+      readonly reportName: string
+      readonly reportVersion: string
+      readonly label?: string | undefined
+      readonly targetStateKey?: string | undefined
+      readonly downloadPdf?: boolean | undefined
+    }
+  | {
+      readonly type: 'writeTag'
+      readonly tag: string
+      readonly value: BindingExpr
+      readonly confirm?: boolean | undefined
+    }
+  | { readonly type: 'resetState' }
+
+export interface ActionButtonSpec {
+  readonly id: string
+  readonly label: string
+  /** Optional subtitle shown when rendered inside a UX One Springboard tile grid. */
+  readonly description?: string | undefined
+  /** Optional JDE App ID badge (e.g. `P4210`, `P41202`) shown on Springboard tiles. */
+  readonly badge?: string | undefined
+  /** Optional rugged physical keypad shortcut (e.g. `F1`–`F10`, `Enter`, `Escape`). */
+  readonly hotkey?: string | undefined
+  readonly variant?: 'primary' | 'secondary' | 'ghost' | 'danger' | undefined
+  readonly disabled?: PredicateExpr | undefined
+  readonly visible?: PredicateExpr | undefined
+  readonly actions: readonly StackAction[]
+}
+
+export interface SelectOptionSpec {
+  readonly value: string
+  readonly label: string
+}
+
+export interface DynamicOptionsSpec {
+  readonly rowsPath: string
+  readonly valueKey: string
+  readonly labelKey?: string | undefined
+}
+
+/** Zero-orchestration live JD Edwards UDC (`F0005`) dropdown source (`sy` / `rt`). */
+export interface UdcSourceSpec {
+  readonly sy: string
+  readonly rt: string
+}
+
+export type StackTarget = 'e1' | 'android' | 'ios' | 'ignition'
+
+export interface TagBindingSpec {
+  /** Logical label shown in Studio and Ignition Designer bindings. */
+  readonly label: string
+  /** Default Ignition OPC-UA / PLC tag path (overridable in Designer via props.tagInputs/tagOutputs). */
+  readonly defaultPath?: string | undefined
+  readonly mode: 'read' | 'write'
+  readonly dataType?: 'string' | 'number' | 'boolean' | undefined
+  /** Require `Good` OPC-UA quality before allowing mutations that read this tag (default: true). */
+  readonly requireGoodQuality?: boolean | undefined
+}
+
+export interface ScanClassificationRule {
+  readonly id: string
+  readonly label: string
+  readonly tone?: BadgeTone | undefined
+  /** Case-insensitive prefix matched against trimmed barcode text (e.g. `LOC-`, `LOT:`). */
+  readonly prefix?: string | undefined
+  /** Optional regex pattern matched against trimmed barcode text. */
+  readonly pattern?: string | undefined
+  /** Strips `prefix` before storing the matched barcode value. */
+  readonly stripPrefix?: boolean | undefined
+  /** Optional state key to write the matched value into (defaults to the scan field's `stateKey`). */
+  readonly targetStateKey?: string | undefined
+  /** Optional Tier-1 declarative actions executed when this barcode rule matches. */
+  readonly onMatch?: readonly StackAction[] | undefined
+}
+
+export interface GeofenceFieldSpec {
+  readonly latitude: number
+  readonly longitude: number
+  readonly radiusMeters: number
+  readonly label?: string | undefined
+}
+
+export interface FormFieldSpec {
+  readonly id: string
+  readonly kind:
+    | 'text'
+    | 'textarea'
+    | 'number'
+    | 'quantity'
+    | 'scan'
+    | 'select'
+    | 'lookup'
+    | 'date'
+    | 'switch'
+    | 'signature'
+    | 'location'
+  readonly label: string
+  readonly stateKey: string
+  readonly placeholder?: string | undefined
+  readonly hint?: string | undefined
+  readonly options?: readonly SelectOptionSpec[] | undefined
+  readonly optionsSource?: DynamicOptionsSpec | undefined
+  readonly udc?: UdcSourceSpec | undefined
+  readonly lookupBinding?: string | undefined
+  readonly lookupQueryInput?: string | undefined
+  readonly lookupValueKey?: string | undefined
+  readonly lookupLabelKey?: string | undefined
+  /** Hardware keyboard-wedge suffix that keeps accumulating a multi-part scan (e.g. `.`). */
+  readonly accumulateSuffix?: string | undefined
+  /** Clears the scan field after `onScan` / rule routing so the next wedge scan starts empty. */
+  readonly clearOnScan?: boolean | undefined
+  /** Declarative Tier-1 barcode classification & routing rules (zero remote JS). */
+  readonly scanRules?: readonly ScanClassificationRule[] | undefined
+  /** Maps GS1-128 Application Identifiers (`01`, `10`, `17`, `37`) -> Stack state keys on scan. */
+  readonly gs1Map?: Readonly<Record<string, string>> | undefined
+  /** Optional yard/plant geofence radius checked on `location` fields. */
+  readonly geofence?: GeofenceFieldSpec | undefined
+  /** Declarative actions triggered when an operator scans or presses Enter in a `scan` field. */
+  readonly onScan?: readonly StackAction[] | undefined
+  /** Static unit of measure badge for `quantity` fields (e.g. `EA`, `CS`, `LB`). */
+  readonly unit?: string | undefined
+  /** Optional state path holding a dynamic unit of measure for `quantity` fields. */
+  readonly unitKey?: string | undefined
+  readonly required?: boolean | undefined
+  /** Column span inside a 2-column form (`2` spans full width). */
+  readonly colSpan?: 1 | 2 | undefined
+  readonly maxLength?: number | undefined
+  readonly min?: number | undefined
+  readonly max?: number | undefined
+  readonly step?: number | undefined
+  readonly rows?: number | undefined
+  readonly disabled?: PredicateExpr | undefined
+  readonly visible?: PredicateExpr | undefined
+  /** Read-only cascading actions (e.g., refresh dependent lookup options) triggered when the value changes. */
+  readonly onChange?: readonly StackAction[] | undefined
+}
+
+export interface FormValidationRule {
+  readonly id: string
+  /** Optional state key to attach the inline error to; omit for a form-level validation banner. */
+  readonly fieldKey?: string | undefined
+  /** Rule triggers a validation error whenever this predicate evaluates to true. */
+  readonly when: PredicateExpr
+  readonly message: BindingExpr
+}
+
+export type ChartType = 'bar' | 'horizontalBar' | 'donut'
+export type ChartAggregate = 'sum' | 'count' | 'avg'
+export type SplitRatio = 'equal' | 'wideLeft' | 'wideRight'
+
+export type BadgeTone = 'success' | 'danger' | 'warning' | 'neutral' | 'info'
+export type ColumnFormat = 'text' | 'currency' | 'number' | 'percent' | 'date' | 'jdeJulian'
+export type ColumnWidth = 'compact' | 'auto' | 'wide'
+export type MetricAggregate = 'count' | 'sum' | 'avg' | 'min' | 'max'
+export type ColumnFormulaOp = 'add' | 'sub' | 'mul' | 'div'
+
+export interface ColumnFormulaSpec {
+  readonly op: ColumnFormulaOp
+  readonly leftKey: string
+  readonly rightKey: string
+}
+
+export interface TableColumnSpec {
+  readonly key: string
+  readonly label: string
+  readonly format?: ColumnFormat | undefined
+  readonly width?: ColumnWidth | undefined
+  /** Optional live summary footer aggregation computed across filtered rows. */
+  readonly summary?: 'sum' | 'avg' | 'count' | undefined
+  /** JDE Data Dictionary implied decimal shift (`CDEC`): divides raw integer by `10^decimalShift`. */
+  readonly decimalShift?: number | undefined
+  /** Static ISO 4217 currency code (e.g. `EUR`, `CAD`, `JPY`) when `format === 'currency'`. */
+  readonly currencyCode?: string | undefined
+  /** Row property holding dynamic ISO currency code (e.g. `F4201_CRCD`) when `format === 'currency'`. */
+  readonly currencyKey?: string | undefined
+  readonly toneMap?: Readonly<Record<string, BadgeTone>> | undefined
+  readonly template?: string | undefined
+  readonly formula?: ColumnFormulaSpec | undefined
+  readonly editable?: boolean | undefined
+  readonly editType?: 'text' | 'number' | 'select' | undefined
+  readonly editOptions?: readonly SelectOptionSpec[] | undefined
+  /** Declarative inline validation rules enforced on editable grid cells and before bulk/repeating posts. */
+  readonly required?: boolean | undefined
+  readonly min?: number | undefined
+  readonly max?: number | undefined
+  readonly maxLength?: number | undefined
+  readonly pattern?: string | undefined
+}
+
+export interface TableRowRuleSpec {
+  readonly id: string
+  readonly when: PredicateExpr
+  readonly tone: 'danger' | 'warning' | 'success' | 'info'
+  /** Optional tooltip reason shown when hovering a highlighted row. */
+  readonly label?: string | undefined
+}
+
+export interface TableBulkActionSpec {
+  readonly label: string
+  readonly binding: string
+  readonly inputs: Readonly<Record<string, BindingExpr>>
+  readonly confirm?: boolean | undefined
+  readonly onSuccess?: readonly StackAction[] | undefined
+}
+
+/** Optional thumb-friendly card layout rendered on Android handheld viewports (`viewport="handheld"`). */
+export interface TableMobileCardSpec {
+  readonly titleKey: string
+  readonly subtitleKey?: string | undefined
+  readonly badgeKey?: string | undefined
+  readonly metricKey?: string | undefined
+  readonly detailKeys?: readonly string[] | undefined
+}
+
+export interface FactItemSpec {
+  readonly label: string
+  readonly value: BindingExpr
+  readonly format?: ColumnFormat | undefined
+  readonly decimalShift?: number | undefined
+  readonly currencyCode?: string | undefined
+  readonly currencyKey?: string | undefined
+}
+
+export interface MetricItemSpec {
+  readonly id: string
+  readonly label: string
+  readonly rowsPath: string
+  readonly aggregate: MetricAggregate
+  readonly fieldKey?: string | undefined
+  /** Optional per-row binary formula (e.g. `UORG * UPRC`) aggregated across all rows. */
+  readonly formula?: ColumnFormulaSpec | undefined
+  readonly format?: ColumnFormat | undefined
+  readonly decimalShift?: number | undefined
+  readonly currencyCode?: string | undefined
+  /** Optional per-row filter predicate (evaluated with `$item`) for UX One Watchlist exception slices. */
+  readonly where?: PredicateExpr | undefined
+  /** UX One Watchlist warning threshold. */
+  readonly warningThreshold?: number | undefined
+  /** UX One Watchlist critical threshold. */
+  readonly criticalThreshold?: number | undefined
+  /** Direction for threshold alerting (`above` = alert when value ≥ threshold; `below` = value ≤ threshold). */
+  readonly thresholdDirection?: 'above' | 'below' | undefined
+  /** Optional state key toggled when clicking this KPI tile to filter a table. */
+  readonly filterStateKey?: string | undefined
+  /** Optional value written to `filterStateKey` when clicking this KPI tile. */
+  readonly filterValue?: string | undefined
+  /** Optional live EnterpriseOne Watchlist UDO ID evaluated via `/watchlist.ais`. */
+  readonly watchlistId?: string | undefined
+  /** Optional live EnterpriseOne Widget ID evaluated via `/widget.ais`. */
+  readonly widgetId?: string | undefined
+  /** Optional Stack actions run when clicking this KPI tile (UX One Alert → Act drill-down). */
+  readonly onClick?: readonly StackAction[] | undefined
+}
+
+export type StackBlock =
+  | {
+      readonly kind: 'banner'
+      readonly id: string
+      readonly tone: 'info' | 'warning' | 'danger' | 'success'
+      readonly title?: BindingExpr | undefined
+      readonly message: BindingExpr
+      readonly visible?: PredicateExpr | undefined
+    }
+  | {
+      readonly kind: 'section'
+      readonly id: string
+      readonly title: string
+      readonly description?: string | undefined
+      readonly step?: number | undefined
+      readonly blocks: readonly StackBlock[]
+      readonly visible?: PredicateExpr | undefined
+    }
+  | {
+      readonly kind: 'form'
+      readonly id: string
+      readonly columns?: 1 | 2 | undefined
+      readonly fields: readonly FormFieldSpec[]
+      readonly validations?: readonly FormValidationRule[] | undefined
+      readonly actions: readonly ActionButtonSpec[]
+      readonly visible?: PredicateExpr | undefined
+    }
+  | {
+      readonly kind: 'facts'
+      readonly id: string
+      readonly title?: string | undefined
+      readonly items: readonly FactItemSpec[]
+      readonly visible?: PredicateExpr | undefined
+    }
+  | {
+      readonly kind: 'metrics'
+      readonly id: string
+      readonly title?: string | undefined
+      readonly items: readonly MetricItemSpec[]
+      readonly visible?: PredicateExpr | undefined
+    }
+  | {
+      readonly kind: 'table'
+      readonly id: string
+      readonly title: string
+      readonly rowsPath: string
+      readonly columns: readonly TableColumnSpec[]
+      readonly filterField?: string | undefined
+      readonly filterStateKey?: string | undefined
+      readonly filterLabel?: string | undefined
+      readonly emptyMessage?: string | undefined
+      readonly selectStateKey?: string | undefined
+      readonly rowActionLabel?: string | undefined
+      readonly rowActionDisabled?: PredicateExpr | undefined
+      readonly rowActions?: readonly StackAction[] | undefined
+      /** Multiple per-row buttons with `$item` visibility and disabled predicates. */
+      readonly rowButtons?: readonly ActionButtonSpec[] | undefined
+      readonly bulkAction?: TableBulkActionSpec | undefined
+      /** Enable adding new line items directly into the table state array (for repeating grid entry). */
+      readonly allowAddRow?: boolean | undefined
+      /** Enable removing individual rows from the table state array. */
+      readonly allowDeleteRow?: boolean | undefined
+      /** Show the JDE Query By Example (QBE) per-column filter row open by default. */
+      readonly qbeRow?: boolean | undefined
+      /** Optional column key used to group table rows into collapsible subtotal buckets. */
+      readonly groupBy?: string | undefined
+      /** Conditional row highlighting rules evaluated per row (`$item`) for UX One exception severity styling. */
+      readonly rowRules?: readonly TableRowRuleSpec[] | undefined
+      /** Optional default values used when adding a new line item row. */
+      readonly newRowTemplate?: Readonly<Record<string, LiteralValue>> | undefined
+      /** Optional thumb-friendly handheld record card mapping for Android/mobile viewports. */
+      readonly mobileCardTemplate?: TableMobileCardSpec | undefined
+      readonly pageSize?: number | undefined
+      readonly searchable?: boolean | undefined
+      readonly sortable?: boolean | undefined
+      readonly exportable?: boolean | undefined
+      readonly visible?: PredicateExpr | undefined
+    }
+  | {
+      readonly kind: 'chart'
+      readonly id: string
+      readonly title: string
+      readonly chartType?: ChartType | undefined
+      readonly rowsPath: string
+      readonly labelKey: string
+      readonly valueKey?: string | undefined
+      readonly aggregate?: ChartAggregate | undefined
+      readonly format?: ColumnFormat | undefined
+      readonly maxBars?: number | undefined
+      /** Optional state key updated when clicking a bar/slice to cross-filter tables or cards. */
+      readonly filterStateKey?: string | undefined
+      readonly emptyMessage?: string | undefined
+      readonly visible?: PredicateExpr | undefined
+    }
+  | {
+      readonly kind: 'actions'
+      readonly id: string
+      /** `buttons` renders a horizontal action bar; `tiles` renders a UX One JDE Springboard grid. */
+      readonly layout?: 'buttons' | 'tiles' | undefined
+      readonly buttons: readonly ActionButtonSpec[]
+      readonly visible?: PredicateExpr | undefined
+    }
+  | {
+      readonly kind: 'rawResponse'
+      readonly id: string
+      readonly label: string
+      readonly valuePath: string
+      readonly visible?: PredicateExpr | undefined
+    }
+  | {
+      readonly kind: 'split'
+      readonly id: string
+      readonly ratio?: SplitRatio | undefined
+      readonly left: readonly StackBlock[]
+      readonly right: readonly StackBlock[]
+      readonly visible?: PredicateExpr | undefined
+    }
+  | {
+      readonly kind: 'attachments'
+      readonly id: string
+      readonly title: string
+      readonly binding: string
+      readonly inputs: Readonly<Record<string, BindingExpr>>
+      /** Optional zero-orchestration native AIS Media Object (`F00165`) structure & key bindings. */
+      readonly mediaObject?:
+        | {
+            readonly structure: string
+            readonly keyInputs: readonly BindingExpr[]
+          }
+        | undefined
+      /** Optional property name holding plain-text Media Object notes (defaults to `text`). */
+      readonly textKey?: string | undefined
+      /** Optional dot-path inside the reply holding attachment rows (e.g. `attachments`). */
+      readonly itemsPath?: string | undefined
+      /** Optional row property for the display name of an attachment link (defaults to `name`). */
+      readonly nameKey?: string | undefined
+      /** Optional row property for an allowlisted http(s) attachment URL (defaults to `url`). */
+      readonly urlKey?: string | undefined
+      /** Optional `mode: 'mutation'` orchestration binding for adding a new Media Object text note. */
+      readonly addBinding?: string | undefined
+      /** Optional input name used to send the new text note (defaults to `Text`). */
+      readonly addNoteInput?: string | undefined
+      /** Optional `mode: 'mutation'` orchestration binding for binary Media Object file upload (`F00165`). */
+      readonly uploadBinding?: string | undefined
+      /** Allowed file extensions for binary Media Object uploads (defaults to PDF, images, CSV/XLSX). */
+      readonly acceptedFileTypes?: readonly string[] | undefined
+      /** Maximum binary attachment size in MB (defaults to 5 MB). */
+      readonly maxFileSizeMb?: number | undefined
+      readonly emptyMessage?: string | undefined
+      readonly visible?: PredicateExpr | undefined
+    }
+  | {
+      readonly kind: 'fileUpload'
+      readonly id: string
+      readonly title: string
+      readonly description?: string | undefined
+      readonly targetStateKey: string
+      readonly requiredColumns?: readonly string[] | undefined
+      readonly maxRows?: number | undefined
+      readonly visible?: PredicateExpr | undefined
+    }
+
+export interface StackCardGuard {
+  /** Navigation to this card is allowed only when this predicate evaluates to true. */
+  readonly allow: PredicateExpr
+  /** Guidance shown when navigation is blocked by this guard. */
+  readonly message: BindingExpr
+}
+
+export interface StackCard {
+  readonly id: string
+  readonly title: string
+  readonly description?: string | undefined
+  readonly guard?: StackCardGuard | undefined
+  readonly onEnter?: readonly StackAction[] | undefined
+  /** Optional live operations auto-refresh interval in seconds (runs read-only `onEnter` lookups). */
+  readonly refreshSeconds?: number | undefined
+  /** Optional Text-to-Speech prompt read aloud when entering this card in hands-free picking mode. */
+  readonly speakOnEnter?: string | undefined
+  readonly blocks: readonly StackBlock[]
+}
+
+export interface StackMeta {
+  readonly id: string
+  readonly title: string
+  readonly subtitle?: string | undefined
+  readonly description?: string | undefined
+  readonly docUrl?: string | undefined
+  readonly navigation?: 'tabs' | 'stepper' | undefined
+  readonly printable?: boolean | undefined
+  readonly emailBinding?: string | undefined
+  /** Declared runtime targets for this Stack (defaults to `['e1']` when omitted). */
+  readonly targets?: readonly StackTarget[] | undefined
+  /** Optional localization dictionary keyed by JDE `LNGP` (`S`, `F`, `D`) or BCP-47 locale (`es-MX`). */
+  readonly translations?: Readonly<Record<string, Readonly<Record<string, string>>>> | undefined
+  /** Optional Watchlist alert rules monitored by the Player notification bell drawer. */
+  readonly watchlistAlerts?:
+    | readonly {
+        readonly watchlistId: string
+        readonly label?: string | undefined
+        readonly minCount?: number | undefined
+      }[]
+    | undefined
+  /** Optional Mode A canary rollout policy controlling device eligibility in Player catalogs. */
+  readonly rollout?:
+    | {
+        readonly ring: 'canary' | 'pilot' | 'all'
+        readonly percentage: number
+      }
+    | undefined
+}
+
+/** Returns normalized runtime targets for a Stack (`['e1']` when omitted). */
+export function resolveStackTargets(spec: StackSpec): readonly StackTarget[] {
+  const raw = spec.meta.targets
+  if (raw === undefined || raw.length === 0) {
+    return ['e1']
+  }
+  const unique = [
+    ...new Set(
+      raw.filter(
+        (t): t is StackTarget => t === 'e1' || t === 'android' || t === 'ios' || t === 'ignition',
+      ),
+    ),
+  ]
+  return unique.length > 0 ? unique : ['e1']
+}
+
+export interface StackSpec {
+  readonly version: 1
+  readonly meta: StackMeta
+  readonly orchestrations: Readonly<Record<string, OrchestrationBinding>>
+  /** Optional Ignition Perspective OPC-UA / PLC tag declarations for `ignition` targets. */
+  readonly tags?: Readonly<Record<string, TagBindingSpec>> | undefined
+  readonly scripts?: Readonly<Record<string, StackScript>> | undefined
+  readonly initialState: Readonly<Record<string, unknown>>
+  /** Optional allowlist of `initialState` keys pre-filled from URL query parameters on load. */
+  readonly urlParams?: readonly string[] | undefined
+  /** Optional mapping of `initialState` keys pre-filled from CafeOne / Composite Page Form Interconnects. */
+  readonly cafeOneParams?: Readonly<Record<string, string>> | undefined
+  readonly initialCard: string
+  readonly cards: readonly StackCard[]
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function checkBinding(key: string, entry: unknown, errors: string[]): void {
+  if (!isRecord(entry)) {
+    errors.push(`orchestrations.${key} must be an object.`)
+    return
+  }
+  if (typeof entry.name !== 'string' || entry.name.trim() === '') {
+    errors.push(`orchestrations.${key}.name must be a non-empty string.`)
+  }
+  if (typeof entry.label !== 'string' || entry.label.trim() === '') {
+    errors.push(`orchestrations.${key}.label must be a non-empty string.`)
+  }
+  if (entry.mode !== 'query' && entry.mode !== 'mutation') {
+    errors.push(`orchestrations.${key}.mode must be "query" or "mutation".`)
+  }
+  if (
+    entry.inputFormat !== 'inputs' &&
+    entry.inputFormat !== 'generic' &&
+    entry.inputFormat !== 'repeating'
+  ) {
+    errors.push(`orchestrations.${key}.inputFormat must be "inputs", "generic", or "repeating".`)
+  }
+}
+
+function checkCard(card: unknown, index: number, errors: string[]): void {
+  if (!isRecord(card)) {
+    errors.push(`cards[${index}] must be an object.`)
+    return
+  }
+  if (typeof card.id !== 'string' || card.id.trim() === '') {
+    errors.push(`cards[${index}].id must be a non-empty string.`)
+  }
+  if (typeof card.title !== 'string' || card.title.trim() === '') {
+    errors.push(`cards[${index}].title must be a non-empty string.`)
+  }
+  if (!Array.isArray(card.blocks)) {
+    errors.push(`cards[${index}].blocks must be an array.`)
+  }
+}
+
+function checkMeta(meta: unknown, errors: string[]): void {
+  if (!isRecord(meta)) {
+    errors.push('meta must be an object with id and title.')
+    return
+  }
+  if (typeof meta.id !== 'string' || meta.id.trim() === '') {
+    errors.push('meta.id must be a non-empty string.')
+  }
+  if (typeof meta.title !== 'string' || meta.title.trim() === '') {
+    errors.push('meta.title must be a non-empty string.')
+  }
+}
+
+function checkOrchestrations(orchestrations: unknown, errors: string[]): void {
+  if (!isRecord(orchestrations)) {
+    errors.push('orchestrations must be an object.')
+    return
+  }
+  for (const [key, entry] of Object.entries(orchestrations)) {
+    checkBinding(key, entry, errors)
+  }
+}
+
+function checkScripts(scripts: unknown, errors: string[]): void {
+  if (scripts === undefined) {
+    return
+  }
+  if (!isRecord(scripts)) {
+    errors.push('scripts must be an object.')
+    return
+  }
+  for (const [key, entry] of Object.entries(scripts)) {
+    if (!isRecord(entry)) {
+      errors.push(`scripts.${key} must be an object.`)
+      continue
+    }
+    if (typeof entry.label !== 'string' || entry.label.trim() === '') {
+      errors.push(`scripts.${key}.label must be a non-empty string.`)
+    }
+    if (typeof entry.code !== 'string' || entry.code.trim() === '') {
+      errors.push(`scripts.${key}.code must be a non-empty string.`)
+    }
+  }
+}
+
+const VALID_TAG_DATA_TYPES = new Set(['string', 'number', 'boolean'])
+
+function checkSingleTag(key: string, entry: unknown, errors: string[]): void {
+  if (!isRecord(entry)) {
+    errors.push(`tags.${key} must be an object.`)
+    return
+  }
+  if (typeof entry.label !== 'string' || entry.label.trim() === '') {
+    errors.push(`tags.${key}.label must be a non-empty string.`)
+  }
+  if (entry.mode !== 'read' && entry.mode !== 'write') {
+    errors.push(`tags.${key}.mode must be "read" or "write".`)
+  }
+  if (
+    entry.dataType !== undefined &&
+    (typeof entry.dataType !== 'string' || !VALID_TAG_DATA_TYPES.has(entry.dataType))
+  ) {
+    errors.push(`tags.${key}.dataType must be "string", "number", or "boolean".`)
+  }
+}
+
+function checkTags(tags: unknown, errors: string[]): void {
+  if (tags === undefined) {
+    return
+  }
+  if (!isRecord(tags)) {
+    errors.push('tags must be an object.')
+    return
+  }
+  for (const [key, entry] of Object.entries(tags)) {
+    checkSingleTag(key, entry, errors)
+  }
+}
+
+export type ParseStackResult =
+  | { readonly ok: true; readonly spec: StackSpec }
+  | { readonly ok: false; readonly errors: readonly string[] }
+
+/** Validates untrusted JSON at the boundary before rendering or linting a StackSpec. */
+export function parseStackSpec(raw: unknown): ParseStackResult {
+  const errors: string[] = []
+  if (!isRecord(raw)) {
+    return { ok: false, errors: ['Stack specification must be a JSON object.'] }
+  }
+  if (raw.version !== 1) {
+    errors.push('Stack specification version must be 1.')
+  }
+  checkMeta(raw.meta, errors)
+  checkOrchestrations(raw.orchestrations, errors)
+  checkTags(raw.tags, errors)
+  checkScripts(raw.scripts, errors)
+  if (!isRecord(raw.initialState)) {
+    errors.push('initialState must be an object.')
+  }
+  if (typeof raw.initialCard !== 'string' || raw.initialCard.trim() === '') {
+    errors.push('initialCard must be a non-empty string.')
+  }
+  if (!Array.isArray(raw.cards) || raw.cards.length === 0) {
+    errors.push('cards must be a non-empty array.')
+  } else {
+    raw.cards.forEach((card, index) => checkCard(card, index, errors))
+  }
+  return errors.length === 0
+    ? { ok: true, spec: raw as unknown as StackSpec }
+    : { ok: false, errors }
+}

@@ -1,0 +1,871 @@
+import { css, on, type RemixNode } from 'remix/component'
+
+import {
+  evaluateText,
+  formatRelativeDate,
+  readPath,
+  type BindingExpr,
+  type PredicateExpr,
+  type StackBlock,
+  type StackSpec,
+  type TableColumnSpec,
+} from '@tamesystems/rondo-stacks'
+import { Button, color, font, Icon, muted, SelectField, TextField } from '@tamesystems/rondo-ui'
+
+export type BindableCategory =
+  | 'Row columns'
+  | 'Form fields'
+  | 'Selected row'
+  | 'Saved state'
+  | 'User & E1'
+
+export interface BindableValueOption {
+  readonly key: string
+  readonly token: string
+  readonly label: string
+  readonly category: BindableCategory
+  readonly valuePreview?: string | undefined
+  readonly ruleRef?: string | undefined
+}
+
+function summarizeObjectPreview(raw: object): string {
+  if (Array.isArray(raw)) {
+    return `[${raw.length} ${raw.length === 1 ? 'row' : 'rows'}]`
+  }
+  const keys = Object.keys(raw as Record<string, unknown>)
+  return keys.length > 0 ? `{${keys.slice(0, 2).join(', ')}${keys.length > 2 ? '…' : ''}}` : '{}'
+}
+
+function summarizeLiveValue(raw: unknown): string | undefined {
+  if (raw === undefined || raw === null) {
+    return undefined
+  }
+  if (typeof raw === 'object') {
+    return summarizeObjectPreview(raw)
+  }
+  if (typeof raw !== 'string' && typeof raw !== 'number' && typeof raw !== 'boolean') {
+    return undefined
+  }
+  const text = String(raw).trim()
+  if (text === '') {
+    return undefined
+  }
+  return text.length > 22 ? `${text.slice(0, 21)}…` : text
+}
+
+function mergedPreviewState(
+  spec: StackSpec,
+  previewState?: Readonly<Record<string, unknown>>,
+): Record<string, unknown> {
+  return previewState ? { ...spec.initialState, ...previewState } : { ...spec.initialState }
+}
+
+function visitBlocksForValues(
+  blocks: readonly StackBlock[],
+  state: Readonly<Record<string, unknown>>,
+  seen: Map<string, BindableValueOption>,
+): void {
+  for (const block of blocks) {
+    if (block.kind === 'form') {
+      for (const field of block.fields) {
+        seen.set(field.stateKey, {
+          key: field.stateKey,
+          token: `{{${field.stateKey}}}`,
+          label: `${field.label} (${field.stateKey})`,
+          category: 'Form fields',
+          valuePreview: summarizeLiveValue(readPath(state, field.stateKey)),
+          ruleRef: `state:${field.stateKey}`,
+        })
+      }
+    } else if (block.kind === 'table') {
+      if (block.selectStateKey) {
+        seen.set(block.selectStateKey, {
+          key: block.selectStateKey,
+          token: `{{${block.selectStateKey}}}`,
+          label: `Selected row (${block.selectStateKey})`,
+          category: 'Selected row',
+          valuePreview: summarizeLiveValue(readPath(state, block.selectStateKey)),
+          ruleRef: `state:${block.selectStateKey}`,
+        })
+        for (const col of block.columns) {
+          const path = `${block.selectStateKey}.${col.key}`
+          seen.set(path, {
+            key: path,
+            token: `{{${path}}}`,
+            label: `${block.title} → ${col.label}`,
+            category: 'Selected row',
+            valuePreview: summarizeLiveValue(readPath(state, path)),
+            ruleRef: `state:${path}`,
+          })
+        }
+      }
+    } else if (block.kind === 'section') {
+      visitBlocksForValues(block.blocks, state, seen)
+    } else if (block.kind === 'split') {
+      visitBlocksForValues(block.left, state, seen)
+      visitBlocksForValues(block.right, state, seen)
+    }
+  }
+}
+
+/** Collects categorized form fields, state keys, selected table columns, and user tokens with live value previews. */
+export function collectBindableValues(
+  spec: StackSpec,
+  itemColumns?: readonly TableColumnSpec[],
+  previewState?: Readonly<Record<string, unknown>>,
+): BindableValueOption[] {
+  const state = mergedPreviewState(spec, previewState)
+  const seen = new Map<string, BindableValueOption>()
+  if (itemColumns) {
+    for (const col of itemColumns) {
+      const key = `item.${col.key}`
+      seen.set(key, {
+        key,
+        token: `{{item.${col.key}}}`,
+        label: `Row → ${col.label}`,
+        category: 'Row columns',
+        ruleRef: `item:${col.key}`,
+      })
+    }
+  }
+  for (const key of Object.keys(state)) {
+    seen.set(key, {
+      key,
+      token: `{{${key}}}`,
+      label: key,
+      category: 'Saved state',
+      valuePreview: summarizeLiveValue(state[key]),
+      ruleRef: `state:${key}`,
+    })
+  }
+  for (const card of spec.cards) {
+    visitBlocksForValues(card.blocks, state, seen)
+  }
+  seen.set('user.environment', {
+    key: 'user.environment',
+    token: '{{user.environment}}',
+    label: 'JD Edwards environment',
+    category: 'User & E1',
+    valuePreview: 'JDV920',
+    ruleRef: 'user:environment',
+  })
+  seen.set('user.userId', {
+    key: 'user.userId',
+    token: '{{user.userId}}',
+    label: 'Signed-in user ID',
+    category: 'User & E1',
+    valuePreview: 'LMURDOCK',
+    ruleRef: 'user:userId',
+  })
+  seen.set('today', {
+    key: 'today',
+    token: '{{today}}',
+    label: 'Today (ISO date)',
+    category: 'User & E1',
+    valuePreview: formatRelativeDate(0, 'iso'),
+  })
+  seen.set('today.julian', {
+    key: 'today.julian',
+    token: '{{today.julian}}',
+    label: 'Today (JDE Julian CYYDDD)',
+    category: 'User & E1',
+    valuePreview: formatRelativeDate(0, 'jdeJulian'),
+  })
+  return [...seen.values()]
+}
+
+const CATEGORY_ORDER: readonly BindableCategory[] = [
+  'Row columns',
+  'Form fields',
+  'Selected row',
+  'Saved state',
+  'User & E1',
+]
+
+/** Categorized dropdown that inserts a `{{placeholder}}` token with live evaluated value previews. */
+export function renderInsertValuePicker(options: {
+  readonly id: string
+  readonly spec: StackSpec
+  readonly itemColumns?: readonly TableColumnSpec[] | undefined
+  readonly previewState?: Readonly<Record<string, unknown>> | undefined
+  readonly onInsert: (token: string) => void
+}): RemixNode {
+  const values = collectBindableValues(options.spec, options.itemColumns, options.previewState)
+  const grouped = CATEGORY_ORDER.map((category) => ({
+    category,
+    items: values.filter((entry) => entry.category === category),
+  })).filter((group) => group.items.length > 0)
+
+  return (
+    <div mix={pickerRow}>
+      <select
+        id={options.id}
+        aria-label="Insert dynamic value"
+        value=""
+        mix={[
+          inlinePickerSelect,
+          on('change', (event) => {
+            const token = event.currentTarget.value
+            if (token !== '') {
+              options.onInsert(token)
+              event.currentTarget.value = ''
+            }
+          }),
+        ]}
+      >
+        <option value="">+ Insert value…</option>
+        {grouped.map((group) => (
+          <optgroup key={group.category} label={group.category}>
+            {group.items.map((entry) => (
+              <option key={entry.key} value={entry.token}>
+                {entry.valuePreview !== undefined
+                  ? `${entry.label} = ${entry.valuePreview}`
+                  : entry.label}
+              </option>
+            ))}
+          </optgroup>
+        ))}
+      </select>
+    </div>
+  )
+}
+
+const TEMPLATE_TOKEN_RE = /\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}/g
+
+/** Returns any `{{token}}` references in a template string that do not match known state, row, or user keys. */
+export function findUnknownTemplateTokens(
+  text: string,
+  spec: StackSpec,
+  itemColumns?: readonly TableColumnSpec[],
+  previewState?: Readonly<Record<string, unknown>>,
+): string[] {
+  if (!text.includes('{{')) {
+    return []
+  }
+  const known = new Set(
+    collectBindableValues(spec, itemColumns, previewState).map((entry) => entry.key),
+  )
+  const unknown: string[] = []
+  for (const match of text.matchAll(TEMPLATE_TOKEN_RE)) {
+    const token = match[1]?.trim() ?? ''
+    if (token === '' || known.has(token)) {
+      continue
+    }
+    const root = token.split('.')[0] ?? ''
+    if (known.has(root) || root === 'user' || root === 'item') {
+      continue
+    }
+    if (!unknown.includes(token)) {
+      unknown.push(token)
+    }
+  }
+  return unknown
+}
+
+function extractTemplateText(expr: BindingExpr | undefined, rawText?: string): string {
+  if (rawText !== undefined) {
+    return rawText
+  }
+  if (typeof expr === 'object' && expr !== null && '$template' in expr) {
+    return expr.$template
+  }
+  return typeof expr === 'string' ? expr : ''
+}
+
+/** Shows a live evaluated preview chip for dynamic bindings and flags unknown `{{token}}` typos inline. */
+export function renderBindingPreviewChip(options: {
+  readonly spec: StackSpec
+  readonly expr: BindingExpr | undefined
+  readonly rawText?: string | undefined
+  readonly itemColumns?: readonly TableColumnSpec[] | undefined
+  readonly previewState?: Readonly<Record<string, unknown>> | undefined
+}): RemixNode {
+  const textToCheck = extractTemplateText(options.expr, options.rawText)
+  const unknown = findUnknownTemplateTokens(
+    textToCheck,
+    options.spec,
+    options.itemColumns,
+    options.previewState,
+  )
+  if (unknown.length > 0) {
+    return (
+      <p mix={unknownBindingWarn} role="status">
+        {`Unknown variable: ${unknown.map((t) => `{{${t}}}`).join(', ')}`}
+      </p>
+    )
+  }
+  const isDynamic =
+    (typeof options.expr === 'object' && options.expr !== null) || textToCheck.includes('{{')
+  if (!isDynamic || options.expr === undefined) {
+    return null
+  }
+  const state = mergedPreviewState(options.spec, options.previewState)
+  const resolved = evaluateText(options.expr, {
+    state,
+    user: { userId: 'LMURDOCK', environment: 'JDV920' },
+  }).trim()
+  return (
+    <p mix={livePreviewChip}>
+      <span mix={livePreviewLabel}>Preview</span>
+      <span mix={livePreviewValue}>{resolved || '(empty until filled)'}</span>
+    </p>
+  )
+}
+
+type ClauseOp =
+  | 'nonEmpty'
+  | 'empty'
+  | 'hasRole'
+  | 'eq'
+  | 'ne'
+  | 'contains'
+  | 'startsWith'
+  | 'endsWith'
+  | 'gt'
+  | 'gte'
+  | 'lt'
+  | 'lte'
+
+interface ParsedClause {
+  readonly op: ClauseOp
+  readonly ref: string
+  readonly compareValue: string
+}
+
+type ParsedRuleGroup =
+  | { readonly mode: 'none' }
+  | { readonly mode: 'custom' }
+  | { readonly mode: 'and' | 'or'; readonly clauses: readonly ParsedClause[] }
+
+const CLAUSE_OPS: readonly { readonly value: ClauseOp; readonly label: string }[] = [
+  { value: 'nonEmpty', label: 'is filled in' },
+  { value: 'empty', label: 'is empty' },
+  { value: 'hasRole', label: 'operator has JDE role (F95921)' },
+  { value: 'eq', label: 'equals' },
+  { value: 'ne', label: 'does not equal' },
+  { value: 'contains', label: 'contains' },
+  { value: 'startsWith', label: 'starts with' },
+  { value: 'endsWith', label: 'ends with' },
+  { value: 'gt', label: 'is greater than (>)' },
+  { value: 'gte', label: 'is at least (≥)' },
+  { value: 'lt', label: 'is less than (<)' },
+  { value: 'lte', label: 'is at most (≤)' },
+]
+
+function isClauseOp(value: string): value is ClauseOp {
+  return CLAUSE_OPS.some((entry) => entry.value === value)
+}
+
+function readExprRef(expr: unknown): string | undefined {
+  if (typeof expr !== 'object' || expr === null) {
+    return undefined
+  }
+  if ('$state' in expr && typeof (expr as { readonly $state?: unknown }).$state === 'string') {
+    return `state:${(expr as { readonly $state: string }).$state}`
+  }
+  if ('$user' in expr && typeof (expr as { readonly $user?: unknown }).$user === 'string') {
+    return `user:${(expr as { readonly $user: string }).$user}`
+  }
+  if ('$item' in expr && typeof (expr as { readonly $item?: unknown }).$item === 'string') {
+    return `item:${(expr as { readonly $item: string }).$item}`
+  }
+  return undefined
+}
+
+function buildExprFromRef(ref: string): BindingExpr {
+  if (ref.startsWith('user:')) {
+    const field = ref.slice('user:'.length)
+    if (field === 'userId' || field === 'environment' || field === 'userName') {
+      return { $user: field }
+    }
+  }
+  if (ref.startsWith('item:')) {
+    return { $item: ref.slice('item:'.length) }
+  }
+  return { $state: ref.startsWith('state:') ? ref.slice('state:'.length) : ref }
+}
+
+function readLiteralText(value: unknown): string | undefined {
+  if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+    return String(value)
+  }
+  return undefined
+}
+
+function parseSingleClause(predicate: PredicateExpr): ParsedClause | undefined {
+  if (predicate.op === 'hasRole') {
+    return { op: 'hasRole', ref: 'user:userId', compareValue: predicate.role }
+  }
+  if (predicate.op === 'empty' || predicate.op === 'nonEmpty') {
+    const ref = readExprRef(predicate.value)
+    return ref !== undefined ? { op: predicate.op, ref, compareValue: '' } : undefined
+  }
+  if ('left' in predicate) {
+    const ref = readExprRef(predicate.left)
+    const right = readLiteralText(predicate.right)
+    if (ref !== undefined && right !== undefined) {
+      return { op: predicate.op, ref, compareValue: right }
+    }
+  }
+  return undefined
+}
+
+function parseRuleGroup(predicate: PredicateExpr | undefined): ParsedRuleGroup {
+  if (predicate === undefined) {
+    return { mode: 'none' }
+  }
+  if (predicate.op === 'and' || predicate.op === 'or') {
+    const clauses: ParsedClause[] = []
+    for (const child of predicate.clauses) {
+      const parsed = parseSingleClause(child)
+      if (parsed === undefined) {
+        return { mode: 'custom' }
+      }
+      clauses.push(parsed)
+    }
+    return clauses.length > 0 ? { mode: predicate.op, clauses } : { mode: 'none' }
+  }
+  const single = parseSingleClause(predicate)
+  return single ? { mode: 'and', clauses: [single] } : { mode: 'custom' }
+}
+
+function buildClausePredicate(clause: ParsedClause): PredicateExpr {
+  if (clause.op === 'hasRole') {
+    return { op: 'hasRole', role: clause.compareValue.trim() || '*ALL' }
+  }
+  const target = buildExprFromRef(clause.ref)
+  if (clause.op === 'empty' || clause.op === 'nonEmpty') {
+    return { op: clause.op, value: target }
+  }
+  const numericOp =
+    clause.op === 'gt' || clause.op === 'gte' || clause.op === 'lt' || clause.op === 'lte'
+  const right: BindingExpr =
+    numericOp && clause.compareValue.trim() !== '' && Number.isFinite(Number(clause.compareValue))
+      ? Number(clause.compareValue)
+      : clause.compareValue
+  return { op: clause.op, left: target, right }
+}
+
+function buildRuleGroupPredicate(
+  mode: 'and' | 'or',
+  clauses: readonly ParsedClause[],
+): PredicateExpr | undefined {
+  if (clauses.length === 0) {
+    return undefined
+  }
+  if (clauses.length === 1 && clauses[0] !== undefined) {
+    return buildClausePredicate(clauses[0])
+  }
+  return { op: mode, clauses: clauses.map(buildClausePredicate) }
+}
+
+const CLAUSE_SUMMARY_OP: Record<ClauseOp, string> = {
+  nonEmpty: 'is filled in',
+  empty: 'is empty',
+  hasRole: 'has JDE role',
+  eq: 'equals',
+  ne: 'does not equal',
+  contains: 'contains',
+  startsWith: 'starts with',
+  endsWith: 'ends with',
+  gt: '>',
+  gte: '≥',
+  lt: '<',
+  lte: '≤',
+}
+
+function collectFieldChoiceMap(
+  spec: StackSpec,
+): ReadonlyMap<string, readonly { readonly value: string; readonly label: string }[]> {
+  const choices = new Map<string, readonly { readonly value: string; readonly label: string }[]>()
+  const visit = (blocks: readonly StackBlock[]) => {
+    for (const block of blocks) {
+      if (block.kind === 'form') {
+        for (const field of block.fields) {
+          if (field.kind === 'switch') {
+            choices.set(`state:${field.stateKey}`, [
+              { value: 'true', label: 'On (true)' },
+              { value: 'false', label: 'Off (false)' },
+            ])
+          } else if (field.options && field.options.length > 0) {
+            choices.set(
+              `state:${field.stateKey}`,
+              field.options.map((opt) => ({
+                value: opt.value,
+                label: opt.label === opt.value ? opt.value : `${opt.label} (${opt.value})`,
+              })),
+            )
+          }
+        }
+      } else if (block.kind === 'section') {
+        visit(block.blocks)
+      } else if (block.kind === 'split') {
+        visit(block.left)
+        visit(block.right)
+      }
+    }
+  }
+  for (const card of spec.cards) {
+    visit(card.blocks)
+  }
+  return choices
+}
+
+function formatRuleSummary(
+  mode: 'and' | 'or',
+  clauses: readonly ParsedClause[],
+  fieldOptions: readonly { readonly value: string; readonly label: string }[],
+): string {
+  const joiner = mode === 'or' ? ' OR ' : ' AND '
+  return clauses
+    .map((clause) => {
+      if (clause.op === 'hasRole') {
+        const roleName = clause.compareValue.trim() || '*ALL'
+        return `Operator has JDE role "${roleName}"`
+      }
+      const rawLabel =
+        fieldOptions.find((opt) => opt.value === clause.ref)?.label ??
+        clause.ref.replace(/^(state|item|user):/, '')
+      const fieldName = rawLabel.replace(/\s*\([^)]*\)$/, '')
+      const opText = CLAUSE_SUMMARY_OP[clause.op]
+      if (clause.op === 'empty' || clause.op === 'nonEmpty') {
+        return `${fieldName} ${opText}`
+      }
+      const val = clause.compareValue.trim() ? `"${clause.compareValue}"` : '…'
+      return `${fieldName} ${opText} ${val}`
+    })
+    .join(joiner)
+}
+
+function renderMatchValueControl(options: {
+  readonly id: string
+  readonly clause: ParsedClause
+  readonly choices?: readonly { readonly value: string; readonly label: string }[] | undefined
+  readonly onChange: (value: string) => void
+}): RemixNode {
+  const { id, clause, choices, onChange } = options
+  const useChoices = (clause.op === 'eq' || clause.op === 'ne') && choices && choices.length > 0
+  if (useChoices) {
+    const pickerOptions = [{ value: '', label: 'Choose value…' }, ...choices]
+    if (clause.compareValue !== '' && !choices.some((c) => c.value === clause.compareValue)) {
+      pickerOptions.push({ value: clause.compareValue, label: clause.compareValue })
+    }
+    return (
+      <SelectField
+        id={id}
+        label="Match value"
+        value={clause.compareValue}
+        options={pickerOptions}
+        onChange={onChange}
+      />
+    )
+  }
+  return (
+    <TextField
+      id={id}
+      label={clause.op === 'hasRole' ? 'JD Edwards role name (F95921)' : 'Match value'}
+      value={clause.compareValue}
+      placeholder={
+        clause.op === 'hasRole' ? 'e.g. AR_MGR, BUYER, CNC_ADMIN' : 'e.g. C1, JPD920, 10000'
+      }
+      onChange={onChange}
+    />
+  )
+}
+
+function renderClauseEditor(options: {
+  readonly idPrefix: string
+  readonly index: number
+  readonly clause: ParsedClause
+  readonly fieldOptions: readonly { readonly value: string; readonly label: string }[]
+  readonly choiceMap: ReadonlyMap<
+    string,
+    readonly { readonly value: string; readonly label: string }[]
+  >
+  readonly canRemove: boolean
+  readonly onUpdate: (next: ParsedClause) => void
+  readonly onRemove: () => void
+}): RemixNode {
+  const { idPrefix, index, clause, fieldOptions, choiceMap, canRemove, onUpdate, onRemove } =
+    options
+  const hasRef = fieldOptions.some((opt) => opt.value === clause.ref)
+  const selectOptions =
+    hasRef || clause.ref === ''
+      ? fieldOptions
+      : [{ value: clause.ref, label: clause.ref }, ...fieldOptions]
+  const needsCompare = clause.op !== 'empty' && clause.op !== 'nonEmpty'
+
+  return (
+    <div key={index} mix={clauseCard}>
+      <div mix={clauseTop}>
+        <span mix={clauseIndex}>{`Condition ${index + 1}`}</span>
+        {canRemove ? (
+          <button
+            type="button"
+            aria-label={`Remove condition ${index + 1}`}
+            mix={[clauseRemoveBtn, on('click', onRemove)]}
+          >
+            <Icon name="trash" size={13} />
+          </button>
+        ) : null}
+      </div>
+      {clause.op === 'hasRole' ? null : (
+        <SelectField
+          id={`${idPrefix}-c${index}-field`}
+          label="Value to check"
+          value={clause.ref}
+          options={selectOptions}
+          onChange={(ref) => onUpdate({ ...clause, ref })}
+        />
+      )}
+      <SelectField
+        id={`${idPrefix}-c${index}-op`}
+        label="Comparison"
+        value={clause.op}
+        options={CLAUSE_OPS}
+        onChange={(value) => {
+          if (isClauseOp(value)) {
+            onUpdate({ ...clause, op: value })
+          }
+        }}
+      />
+      {needsCompare
+        ? renderMatchValueControl({
+            id: `${idPrefix}-c${index}-val`,
+            clause,
+            choices: choiceMap.get(clause.ref),
+            onChange: (compareValue) => onUpdate({ ...clause, compareValue }),
+          })
+        : null}
+    </div>
+  )
+}
+
+/** Visual rule builder for `visible`, `disabled`, and `rowActionDisabled` supporting `$state`, `$user`, `$item`, numeric comparisons, and AND/OR clauses. */
+export function renderPredicateRuleEditor(options: {
+  readonly idPrefix: string
+  readonly label: string
+  readonly noneLabel: string
+  readonly predicate: PredicateExpr | undefined
+  readonly spec: StackSpec
+  readonly itemColumns?: readonly TableColumnSpec[] | undefined
+  readonly onChange: (next: PredicateExpr | undefined) => void
+}): RemixNode {
+  const parsed = parseRuleGroup(options.predicate)
+  const bindable = collectBindableValues(options.spec, options.itemColumns).filter(
+    (entry): entry is BindableValueOption & { readonly ruleRef: string } =>
+      entry.ruleRef !== undefined,
+  )
+  const fieldOptions = bindable.map((opt) => ({ value: opt.ruleRef, label: opt.label }))
+  const choiceMap = collectFieldChoiceMap(options.spec)
+  const defaultRef = fieldOptions[0]?.value ?? 'state:selectedRow'
+
+  if (parsed.mode === 'custom') {
+    return (
+      <div mix={ruleBox}>
+        <div mix={ruleHeader}>
+          <span mix={ruleLabel}>{options.label}</span>
+          <Button size="sm" variant="ghost" onPress={() => options.onChange(undefined)}>
+            Clear rule
+          </Button>
+        </div>
+        <p mix={[muted, ruleHint]}>
+          Uses a custom JSON rule. Clear it to switch to the visual rule builder.
+        </p>
+      </div>
+    )
+  }
+
+  let modeValue: 'none' | 'single' | 'and' | 'or' = 'none'
+  if (parsed.mode !== 'none') {
+    modeValue = parsed.clauses.length > 1 ? parsed.mode : 'single'
+  }
+
+  return (
+    <div mix={ruleBox}>
+      <SelectField
+        id={`${options.idPrefix}-mode`}
+        label={options.label}
+        value={modeValue}
+        options={[
+          { value: 'none', label: options.noneLabel },
+          { value: 'single', label: 'When a condition matches…' },
+          { value: 'and', label: 'When ALL conditions match (AND)' },
+          { value: 'or', label: 'When ANY condition matches (OR)' },
+        ]}
+        onChange={(value) => {
+          if (value === 'none') {
+            options.onChange(undefined)
+            return
+          }
+          const existing = parsed.mode === 'none' ? [] : parsed.clauses
+          const seed: ParsedClause = existing[0] ?? {
+            op: 'nonEmpty',
+            ref: defaultRef,
+            compareValue: '',
+          }
+          if (value === 'single') {
+            options.onChange(buildClausePredicate(seed))
+            return
+          }
+          const nextClauses =
+            existing.length >= 2
+              ? existing
+              : [seed, { op: 'eq' as const, ref: defaultRef, compareValue: '' }]
+          options.onChange(buildRuleGroupPredicate(value === 'or' ? 'or' : 'and', nextClauses))
+        }}
+      />
+      {parsed.mode !== 'none' ? (
+        <>
+          <p
+            mix={ruleSummaryBox}
+          >{`Matches when ${formatRuleSummary(parsed.mode, parsed.clauses, fieldOptions)}`}</p>
+          {parsed.clauses.map((clause, index) =>
+            renderClauseEditor({
+              idPrefix: options.idPrefix,
+              index,
+              clause,
+              fieldOptions,
+              choiceMap,
+              canRemove: parsed.clauses.length > 1,
+              onUpdate: (nextClause) =>
+                options.onChange(
+                  buildRuleGroupPredicate(
+                    parsed.mode,
+                    parsed.clauses.map((c, i) => (i === index ? nextClause : c)),
+                  ),
+                ),
+              onRemove: () =>
+                options.onChange(
+                  buildRuleGroupPredicate(
+                    parsed.mode,
+                    parsed.clauses.filter((_, i) => i !== index),
+                  ),
+                ),
+            }),
+          )}
+          <Button
+            size="sm"
+            variant="ghost"
+            onPress={() =>
+              options.onChange(
+                buildRuleGroupPredicate(parsed.mode, [
+                  ...parsed.clauses,
+                  { op: 'eq', ref: defaultRef, compareValue: '' },
+                ]),
+              )
+            }
+          >
+            + Add condition
+          </Button>
+        </>
+      ) : null}
+    </div>
+  )
+}
+
+const pickerRow = css({ display: 'flex', justifyContent: 'flex-end' })
+const inlinePickerSelect = css({
+  fontSize: '11px',
+  fontWeight: 600,
+  color: color.brand,
+  background: color.brandTint,
+  border: `1px solid ${color.border}`,
+  borderRadius: '4px',
+  padding: '3px 6px',
+  cursor: 'pointer',
+  fontFamily: 'inherit',
+  maxWidth: '180px',
+})
+const ruleBox = css({
+  display: 'grid',
+  gap: '8px',
+  paddingTop: '8px',
+  borderTop: `1px solid ${color.border}`,
+})
+const ruleHeader = css({
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '8px',
+})
+const ruleLabel = css({ fontSize: '12px', fontWeight: 600, color: color.text })
+const ruleHint = css({ margin: 0, fontSize: '12px', lineHeight: 1.4 })
+const ruleSummaryBox = css({
+  margin: 0,
+  padding: '6px 9px',
+  borderRadius: '5px',
+  background: color.brandTint,
+  color: color.brandHover,
+  fontSize: '11px',
+  fontWeight: 500,
+  lineHeight: 1.4,
+})
+const clauseCard = css({
+  display: 'grid',
+  gap: '6px',
+  padding: '8px',
+  borderRadius: '5px',
+  background: color.surfaceSubtle,
+  border: `1px solid ${color.border}`,
+})
+const clauseTop = css({
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '6px',
+})
+const clauseIndex = css({
+  fontSize: '11px',
+  fontWeight: 600,
+  color: color.textSecondary,
+  textTransform: 'uppercase',
+  letterSpacing: '0.03em',
+})
+const clauseRemoveBtn = css({
+  appearance: 'none',
+  border: 'none',
+  background: 'transparent',
+  color: color.textSecondary,
+  width: '24px',
+  height: '24px',
+  borderRadius: '4px',
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  cursor: 'pointer',
+  '&:hover': { background: color.dangerTint, color: color.dangerText },
+})
+const livePreviewChip = css({
+  margin: '2px 0 0',
+  padding: '4px 8px',
+  borderRadius: '4px',
+  background: color.surfaceSubtle,
+  display: 'flex',
+  alignItems: 'baseline',
+  gap: '6px',
+  fontSize: '11px',
+  lineHeight: 1.4,
+})
+const livePreviewLabel = css({
+  fontWeight: 600,
+  color: color.textSecondary,
+  textTransform: 'uppercase',
+  letterSpacing: '0.03em',
+  flexShrink: 0,
+})
+const livePreviewValue = css({
+  fontFamily: font.mono,
+  color: color.text,
+  overflowWrap: 'anywhere',
+})
+const unknownBindingWarn = css({
+  margin: '2px 0 0',
+  padding: '4px 8px',
+  borderRadius: '4px',
+  background: color.warningTint,
+  color: color.warning,
+  fontSize: '11px',
+  fontWeight: 600,
+  lineHeight: 1.4,
+})

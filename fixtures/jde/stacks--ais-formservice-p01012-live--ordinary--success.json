@@ -1,0 +1,57 @@
+{
+  "page": "stacks",
+  "orchestration": "AIS_FORMSERVICE_P01012_LIVE",
+  "kind": "ordinary",
+  "expected": "success",
+  "status": 200,
+  "capturedAt": "2026-12-11T21:24:50.166Z",
+  "environment": "JPS920",
+  "response": {
+    "fs_P01012_W01012B": {
+      "title": "Work With Addresses",
+      "data": {
+        "gridData": {
+          "id": 1,
+          "fullGridId": "1",
+          "columns": {
+            "z_AN8_19": "Address Number",
+            "z_ALPH_20": "Alpha Name",
+            "z_ALKY_48": "Long Address",
+            "z_SIC_49": "Industry Class",
+            "z_AT1_50": "Sch Typ",
+            "z_TAX_51": "Tax ID"
+          },
+          "rowset": [],
+          "summary": {
+            "records": 0,
+            "moreRecords": false
+          }
+        },
+        "z_AT1_54": {
+          "title": "Search Type",
+          "value": null
+        },
+        "z_ALPH_58": {
+          "title": "Name - Alpha",
+          "value": " "
+        },
+        "z_EV01_62": {
+          "title": "J.D. EnterpriseOne Event Point 01",
+          "value": "0"
+        },
+        "z_EV01_63": {
+          "title": "J.D. EnterpriseOne Event Point 01",
+          "value": "0"
+        }
+      },
+      "errors": [],
+      "warnings": []
+    },
+    "stackId": 4,
+    "stateId": 1,
+    "rid": "6996c2e59ebaa36f",
+    "currentApp": "P01012_W01012B_ZJDE0001",
+    "timeStamp": "2026-12-11:21.24.50",
+    "sysErrors": []
+  }
+}

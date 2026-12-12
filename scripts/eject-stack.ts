@@ -1,0 +1,531 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+
+import {
+  ADDRESS_BOOK_STACK,
+  hasLintErrors,
+  HELD_ORDERS_STACK,
+  lintStackSpec,
+  parseStackSpec,
+  type StackSpec,
+} from '../packages/rondo-stacks/src/core.ts'
+
+import {
+  ejectAndroidStack,
+  HANDHELD_TRANSFER_SAMPLE,
+  parseScannerPreset,
+  type AndroidScannerPreset,
+  type BuildTarget,
+} from './android-generators.ts'
+import { ejectIgnitionStack } from './ignition-generators.ts'
+
+// Level 5 Graduate / Freeze: ejects any validated StackSpec into either:
+//   - a standalone Remix 3 EnterpriseOne Classic Page app under `apps/<slug>/` (`--target=e1`, default), or
+//   - an idiomatic standalone Expo/React Native Android handheld app under `apps/<slug>/` (`--target=android`).
+// Usage: pnpm stack:eject <held-orders|address-book|handheld-transfer|path/to/stack.json> <slug>
+//                         [--target=e1|android] [--package=org.example.app] [--ais-url=https://...] [--scanner=keyboard-wedge]
+
+const SLUG_PATTERN = /^[a-z][a-z0-9-]*$/
+
+const BUILTIN_SAMPLES: Readonly<Record<string, StackSpec>> = {
+  'held-orders': HELD_ORDERS_STACK,
+  'address-book': ADDRESS_BOOK_STACK,
+  'handheld-transfer': HANDHELD_TRANSFER_SAMPLE,
+}
+
+export interface EjectStackRequest {
+  readonly root: string
+  readonly slug: string
+  readonly spec: StackSpec
+  readonly target?: BuildTarget | undefined
+  readonly androidPackage?: string | undefined
+  readonly defaultAisUrl?: string | undefined
+  readonly scannerPreset?: AndroidScannerPreset | undefined
+  readonly ignitionProject?: string | undefined
+  readonly ignitionProfile?: string | undefined
+  readonly ignitionRoute?: string | undefined
+  readonly gatewayUrl?: string | undefined
+}
+
+export interface ParsedEjectArgs {
+  readonly source: string
+  readonly slug: string
+  readonly target?: BuildTarget | undefined
+  readonly androidPackage?: string | undefined
+  readonly aisUrl?: string | undefined
+  readonly scannerPreset?: AndroidScannerPreset | undefined
+  readonly ignitionProject?: string | undefined
+  readonly ignitionProfile?: string | undefined
+  readonly ignitionRoute?: string | undefined
+  readonly gatewayUrl?: string | undefined
+}
+
+function readEjectFlag(args: readonly string[], prefix: string): string | undefined {
+  const hit = args.find((arg) => arg.startsWith(prefix))
+  return hit !== undefined ? hit.slice(prefix.length) : undefined
+}
+
+const VALID_EJECT_TARGETS = new Set<BuildTarget>(['e1', 'android', 'ios', 'ignition'])
+
+function readOptionalEjectStringFlags(flags: readonly string[]): Record<string, string> {
+  const pairs: readonly [string, string | undefined][] = [
+    ['androidPackage', readEjectFlag(flags, '--package=')],
+    ['aisUrl', readEjectFlag(flags, '--ais-url=')],
+    ['ignitionProject', readEjectFlag(flags, '--project=')],
+    ['ignitionProfile', readEjectFlag(flags, '--profile=')],
+    ['ignitionRoute', readEjectFlag(flags, '--route=')],
+    ['gatewayUrl', readEjectFlag(flags, '--gateway-url=')],
+  ]
+  const out: Record<string, string> = {}
+  for (const [k, v] of pairs) {
+    if (v !== undefined) {
+      out[k] = v
+    }
+  }
+  return out
+}
+
+function parseOptionalAndroidFlags(flags: readonly string[]):
+  | {
+      readonly target?: BuildTarget | undefined
+      readonly androidPackage?: string | undefined
+      readonly aisUrl?: string | undefined
+      readonly scannerPreset?: AndroidScannerPreset | undefined
+      readonly ignitionProject?: string | undefined
+      readonly ignitionProfile?: string | undefined
+      readonly ignitionRoute?: string | undefined
+      readonly gatewayUrl?: string | undefined
+    }
+  | string {
+  const rawTarget = readEjectFlag(flags, '--target=')
+  if (rawTarget !== undefined && !VALID_EJECT_TARGETS.has(rawTarget as BuildTarget)) {
+    return `Unsupported --target="${rawTarget}". Use --target=e1, --target=android, --target=ios, or --target=ignition.`
+  }
+  const rawScanner = readEjectFlag(flags, '--scanner=')
+  const scanner = rawScanner !== undefined ? parseScannerPreset(rawScanner) : undefined
+  if (scanner !== undefined && !scanner.ok) {
+    return scanner.error
+  }
+  return {
+    ...(rawTarget !== undefined ? { target: rawTarget as BuildTarget } : {}),
+    ...(scanner !== undefined ? { scannerPreset: scanner.value } : {}),
+    ...readOptionalEjectStringFlags(flags),
+  }
+}
+
+export function parseEjectArgs(args: readonly string[]): ParsedEjectArgs | string {
+  const positional = args.filter((arg) => !arg.startsWith('--'))
+  const flags = args.filter((arg) => arg.startsWith('--'))
+  const [source, slug, extra] = positional
+  if (source === undefined || slug === undefined || extra !== undefined) {
+    return 'Usage: pnpm stack:eject <held-orders|address-book|handheld-transfer|path/to/stack.json> <slug> [--target=e1|android]'
+  }
+  if (!SLUG_PATTERN.test(slug)) {
+    return `"${slug}" must be lowercase letters, digits, and hyphens (starting with a letter).`
+  }
+  const parsedFlags = parseOptionalAndroidFlags(flags)
+  if (typeof parsedFlags === 'string') {
+    return parsedFlags
+  }
+  return { source, slug, ...parsedFlags }
+}
+
+const FAVICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <rect width="32" height="32" rx="6" fill="#312d2a" />
+  <rect x="7" y="8" width="18" height="4" rx="1.5" fill="#fbf9f8" />
+  <rect x="7" y="14" width="14" height="4" rx="1.5" fill="#f0cc71" />
+  <rect x="7" y="20" width="18" height="4" rx="1.5" fill="#227e9e" />
+</svg>
+`
+
+function configFiles(slug: string, title: string, versionDefine: string): Record<string, string> {
+  return {
+    'package.json': `${JSON.stringify(
+      {
+        name: `@tamesystems/rondo-${slug}`,
+        version: '0.0.0',
+        private: true,
+        type: 'module',
+        scripts: {
+          build: 'vp build',
+          dev: 'vp dev',
+          preview: 'vp preview',
+        },
+        dependencies: {
+          '@tamesystems/rondo-host': 'workspace:*',
+          '@tamesystems/rondo-stacks': 'workspace:*',
+          '@tamesystems/rondo-ui': 'workspace:*',
+          remix: 'catalog:',
+        },
+        devDependencies: {
+          '@tamesystems/rondo-packager': 'workspace:*',
+          'vite-plus': 'catalog:',
+        },
+      },
+      null,
+      2,
+    )}\n`,
+    'vite.config.ts': `import { resolve } from 'node:path'
+
+import { defineConfig } from 'vite-plus'
+
+import { aisProxy, buildVersion, classicPageEntry, versionMeta } from '@tamesystems/rondo-packager/vite'
+
+import { parseConfig } from './app/${slug}/config.ts'
+
+const REPO_ROOT = resolve(import.meta.dirname, '../..')
+
+export default defineConfig(({ mode, command }) => {
+  const version = buildVersion(command, REPO_ROOT, ${JSON.stringify(title)})
+  return {
+    base: './',
+    plugins: [versionMeta(${JSON.stringify(slug)}, version), classicPageEntry()],
+    define: { ${versionDefine}: JSON.stringify(version) },
+    resolve: {
+      alias: {
+        '@tamesystems/rondo-host/testing': resolve(REPO_ROOT, 'packages/rondo-host/src/testing.ts'),
+        '@tamesystems/rondo-host': resolve(REPO_ROOT, 'packages/rondo-host/src/index.ts'),
+        '@tamesystems/rondo-stacks/core': resolve(REPO_ROOT, 'packages/rondo-stacks/src/core.ts'),
+        '@tamesystems/rondo-stacks': resolve(REPO_ROOT, 'packages/rondo-stacks/src/index.ts'),
+        '@tamesystems/rondo-ui/format': resolve(REPO_ROOT, 'packages/rondo-ui/src/format.ts'),
+        '@tamesystems/rondo-ui/links': resolve(REPO_ROOT, 'packages/rondo-ui/src/links.ts'),
+        '@tamesystems/rondo-ui': resolve(REPO_ROOT, 'packages/rondo-ui/src/index.ts'),
+      },
+    },
+    oxc: {
+      jsx: { runtime: 'automatic', importSource: 'remix/component' },
+    },
+    server: {
+      proxy: aisProxy(mode, [REPO_ROOT, import.meta.dirname], parseConfig),
+    },
+    preview: {
+      open: '/home.html',
+    },
+    build: {
+      target: 'es2024',
+    },
+  }
+})
+`,
+    'index.html': `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <title>JDE ${title}</title>
+    <script type="module" src="/app/main.tsx"></script>
+  </head>
+  <body style="margin: 0">
+    <p id="${slug}-boot" style="margin: 24px; font-family: system-ui, sans-serif">
+      Loading ${title}… If this stays here, clear your browser cache and reload the page.
+    </p>
+    <div id="${slug}"></div>
+  </body>
+</html>
+`,
+    'public/favicon.svg': FAVICON_SVG,
+    'app/env.d.ts': `/// <reference types="vite-plus/client" />
+
+interface ImportMetaEnv {
+  readonly VITE_AIS_PROXY_PATH?: string | undefined
+  readonly VITE_DEV_USER_ID?: string | undefined
+}
+
+declare const ${versionDefine}: string
+
+interface ImportMeta {
+  readonly env: ImportMetaEnv
+}
+`,
+  }
+}
+
+function appFiles(slug: string, spec: StackSpec, versionDefine: string): Record<string, string> {
+  const title = spec.meta.title
+  return {
+    'app/main.tsx': `import { createRoot } from 'remix/component'
+
+import { assert, describeError } from '@tamesystems/rondo-host'
+import { configureRenderFailure, showRenderFailure } from '@tamesystems/rondo-ui'
+
+import { PageApp } from './${slug}/App.tsx'
+
+configureRenderFailure({
+  id: '${slug}-render-failure',
+  label: ${JSON.stringify(title)},
+  message: ${JSON.stringify(`${title} hit an error. Reload the page.`)},
+})
+
+try {
+  const container = document.getElementById('${slug}')
+  assert(container !== null, 'the page has an app container')
+  const root = createRoot(container)
+  let failed = false
+  root.addEventListener('error', (event) => {
+    failed = true
+    console.error(${JSON.stringify(`${title} error:`)}, describeError(event.error))
+    showRenderFailure()
+  })
+  root.render(<PageApp />)
+  root.flush()
+  if (!failed) {
+    document.getElementById('${slug}-boot')?.remove()
+  }
+  window.addEventListener('pagehide', (event) => {
+    if (!event.persisted) {
+      root.dispose()
+    }
+  })
+} catch (error: unknown) {
+  console.error(${JSON.stringify(`${title}: could not start.`)}, describeError(error))
+  showRenderFailure()
+}
+`,
+    [`app/${slug}/config.ts`]: `import { parseProxyPath, readSetting, type Environment } from '@tamesystems/rondo-host'
+
+export interface Config {
+  readonly aisProxyPath: string | undefined
+  readonly devUserId: string | undefined
+}
+
+export function parseConfig(environment: Environment): Config {
+  return {
+    aisProxyPath: parseProxyPath(environment),
+    devUserId: readSetting(environment, 'VITE_DEV_USER_ID'),
+  }
+}
+`,
+    [`app/${slug}/app-config.ts`]: `import { parseConfig } from './config.ts'
+
+export const buildVersion = ${versionDefine}
+
+export const config = parseConfig({
+  VITE_AIS_PROXY_PATH: import.meta.env.DEV ? import.meta.env.VITE_AIS_PROXY_PATH : undefined,
+  VITE_DEV_USER_ID: import.meta.env.DEV ? import.meta.env.VITE_DEV_USER_ID : undefined,
+})
+`,
+    [`app/${slug}/spec.ts`]: `import type { StackSpec } from '@tamesystems/rondo-stacks/core'
+
+export const STACK_SPEC: StackSpec = ${JSON.stringify(spec, null, 2)}
+`,
+    [`app/${slug}/App.tsx`]: `import type { Handle } from 'remix/component'
+
+import {
+  connectHost,
+  createHttpOrchestrationClient,
+  findHost,
+  type EnterpriseOne,
+} from '@tamesystems/rondo-host'
+import { StackRenderer } from '@tamesystems/rondo-stacks'
+import { Button, Icon, PageHeader, PageShell, StateScreen } from '@tamesystems/rondo-ui'
+
+import { buildVersion, config } from './app-config.ts'
+import { STACK_SPEC } from './spec.ts'
+
+function connect(): EnterpriseOne | undefined {
+  const host = findHost()
+  if (host !== undefined) {
+    return connectHost(host)
+  }
+  if (import.meta.env.DEV && config.aisProxyPath !== undefined) {
+    return {
+      client: createHttpOrchestrationClient(config.aisProxyPath),
+      user: { userId: config.devUserId ?? 'DEVELOPMENT USERID' },
+    }
+  }
+  return undefined
+}
+
+export function PageApp(_handle: Handle) {
+  let e1: EnterpriseOne | undefined
+  let error: string | undefined
+  try {
+    e1 = connect()
+    if (e1 === undefined) {
+      error = ${JSON.stringify(`Open ${title} from JD Edwards EnterpriseOne to continue.`)}
+    }
+  } catch (caught: unknown) {
+    error = caught instanceof Error ? caught.message : String(caught)
+  }
+
+  return () => (
+    <PageShell
+      header={
+        <PageHeader
+          title={STACK_SPEC.meta.title}
+          subtitle={STACK_SPEC.meta.subtitle}
+          version={buildVersion}
+          user={e1?.user}
+        />
+      }
+    >
+      {error || e1 === undefined ? (
+        <StateScreen
+          icon="alert"
+          tone="warning"
+          title={${JSON.stringify(`Open ${title} from JD Edwards`)}}
+          message={error ?? ${JSON.stringify(`Open ${title} from JD Edwards EnterpriseOne to continue.`)}}
+          actions={
+            <Button variant="primary" onPress={() => window.location.reload()}>
+              <Icon name="rotate" />
+              Reload
+            </Button>
+          }
+        />
+      ) : (
+        <StackRenderer spec={STACK_SPEC} enterpriseOne={e1} />
+      )}
+    </PageShell>
+  )
+}
+`,
+    [`app/${slug}/App.test.tsx`]: `// @vitest-environment happy-dom
+import { createRoot } from 'remix/component'
+import { afterEach, describe, expect, it } from 'vite-plus/test'
+
+import { PageApp } from './App.tsx'
+
+afterEach(() => {
+  document.body.innerHTML = ''
+})
+
+describe(${JSON.stringify(title)}, () => {
+  it('explains how to open the page when EnterpriseOne is absent', () => {
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    root.render(<PageApp />)
+    root.flush()
+    expect(container.textContent).toContain(${JSON.stringify(`Open ${title} from JD Edwards EnterpriseOne`)})
+    root.dispose()
+  })
+})
+`,
+  }
+}
+
+/** Ejects a validated StackSpec into a standalone Classic Page, Expo Android/iOS app, or Ignition 8.3 project. */
+export function ejectStack({
+  root,
+  slug,
+  spec,
+  target = 'e1',
+  androidPackage,
+  defaultAisUrl,
+  scannerPreset,
+  ignitionProject,
+  ignitionProfile,
+  ignitionRoute,
+  gatewayUrl,
+}: EjectStackRequest): string[] {
+  if (target === 'ignition') {
+    return [
+      ...ejectIgnitionStack({
+        root,
+        slug,
+        spec,
+        version: '0.0.0',
+        projectName: ignitionProject,
+        connectionProfile: ignitionProfile,
+        pageRoute: ignitionRoute,
+        gatewayUrl,
+      }),
+    ]
+  }
+  if (target === 'android' || target === 'ios') {
+    return ejectAndroidStack({
+      root,
+      slug,
+      spec,
+      androidPackage,
+      defaultAisUrl,
+      scannerPreset,
+    })
+  }
+  const findings = lintStackSpec(spec)
+  if (hasLintErrors(findings)) {
+    const errors = findings
+      .filter((finding) => finding.severity === 'error')
+      .map((finding) => `${finding.location}: ${finding.message}`)
+    throw new Error(`Stack preflight failed: ${errors.join('; ')}`)
+  }
+  const appDir = join(root, 'apps', slug)
+  if (existsSync(appDir)) {
+    throw new Error(`apps/${slug} already exists.`)
+  }
+  const versionDefine = `__${slug.toUpperCase().replaceAll('-', '_')}_VERSION__`
+  const files = {
+    ...configFiles(slug, spec.meta.title, versionDefine),
+    ...appFiles(slug, spec, versionDefine),
+  }
+  const written: string[] = []
+  for (const [relativePath, content] of Object.entries(files)) {
+    const targetFile = join(appDir, relativePath)
+    mkdirSync(dirname(targetFile), { recursive: true })
+    writeFileSync(targetFile, content)
+    written.push(`apps/${slug}/${relativePath}`)
+  }
+  return written
+}
+
+function loadSpec(source: string): StackSpec {
+  const builtin = BUILTIN_SAMPLES[source]
+  if (builtin !== undefined) {
+    return builtin
+  }
+  const raw: unknown = JSON.parse(readFileSync(resolve(source), 'utf8'))
+  const parsed = parseStackSpec(raw)
+  if (!parsed.ok) {
+    throw new Error(`Invalid StackSpec: ${parsed.errors.join(' ')}`)
+  }
+  return parsed.spec
+}
+
+function main(): void {
+  const parsed = parseEjectArgs(process.argv.slice(2))
+  if (typeof parsed === 'string') {
+    process.stderr.write(`${parsed}\n`)
+    process.exit(1)
+  }
+  const spec = loadSpec(parsed.source)
+  const target = parsed.target ?? 'e1'
+  const written = ejectStack({
+    root: resolve('.'),
+    slug: parsed.slug,
+    spec,
+    target,
+    androidPackage: parsed.androidPackage,
+    defaultAisUrl: parsed.aisUrl,
+    scannerPreset: parsed.scannerPreset,
+    ignitionProject: parsed.ignitionProject,
+    ignitionProfile: parsed.ignitionProfile,
+    ignitionRoute: parsed.ignitionRoute,
+    gatewayUrl: parsed.gatewayUrl,
+  })
+  if (target === 'ignition') {
+    process.stdout.write(
+      `Ejected Ignition 8.3 project "${spec.meta.title}" to projects/${parsed.slug} (${written.length} files).\n`,
+    )
+    process.stdout.write(
+      `Next: import projects/${parsed.slug} into Ignition 8.3 Designer or run node projects/${parsed.slug}/push-to-gateway.mjs\n`,
+    )
+    return
+  }
+  process.stdout.write(
+    `Ejected "${spec.meta.title}" (${target}) to apps/${parsed.slug} (${written.length} files).\n`,
+  )
+  if (target === 'android' || target === 'ios') {
+    process.stdout.write(
+      `Next: pnpm install && pnpm --filter @tamesystems/rondo-${parsed.slug} prebuild && pnpm --filter @tamesystems/rondo-${parsed.slug} ${target}\n`,
+    )
+    return
+  }
+  process.stdout.write(
+    `Next: pnpm install && pnpm --filter @tamesystems/rondo-${parsed.slug} build && node scripts/package-classic-page.ts ${parsed.slug}\n`,
+  )
+}
+
+if (import.meta.main) {
+  main()
+}

@@ -1,0 +1,197 @@
+// @vitest-environment happy-dom
+import { createRoot } from 'remix/component'
+import { afterEach, describe, expect, it } from 'vite-plus/test'
+
+import { handleOrchestratorMcpRequest } from '../../../scripts/mcp-orchestrator.ts'
+import {
+  compareEnvironmentClosure,
+  createOfflineStudioClient,
+  createOfflineTargetEnvClient,
+  OrchestratorStudio,
+  synthesizeOrchestrationBlueprint,
+} from './index.ts'
+
+// happy-dom can't parse `@layer` rules Remix inserts for `css()`; styles aren't under test here.
+// oxlint-disable-next-line typescript/unbound-method -- re-bound below with .call(this)
+const insertRule = CSSStyleSheet.prototype.insertRule
+CSSStyleSheet.prototype.insertRule = function (this: CSSStyleSheet, rule: string, index?: number) {
+  try {
+    return insertRule.call(this, rule, index)
+  } catch {
+    return 0
+  }
+}
+
+function flushMicrotasks(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 35))
+}
+
+function clickButton(container: HTMLElement, text: string): void {
+  const btn = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
+    b.textContent?.includes(text),
+  )
+  expect(btn, `Expected button "${text}"`).toBeDefined()
+  btn?.click()
+}
+
+describe('World-Class Orchestrator Studio — Env Compare, AI Architect & MCP Server', () => {
+  it('compares recursive UDO closure across JDV920 → JPY920 & JPD920 and flags hardcoded DV refs', async () => {
+    const src = createOfflineStudioClient()
+    const py = createOfflineTargetEnvClient('JPY920')
+    const report = await compareEnvironmentClosure({
+      sourceClient: src,
+      targetClient: py,
+      rootUdoType: 'ORCH',
+      rootOmwObjectName: 'ORCH_260101001',
+    })
+    expect(report.sourceEnv).toBe('SANDBOX')
+    expect(report.targetEnv).toBe('JPY920')
+    expect(report.entries.length).toBeGreaterThanOrEqual(2)
+    expect(report.entries.some((e) => e.status === 'modified')).toBe(true)
+    expect(report.manifest.totalObjects).toBe(report.entries.length)
+  })
+
+  it('synthesizes a schema-grounded Orchestration + Logic Extension + Groovy blueprint that passes all preflight gates', async () => {
+    const client = createOfflineStudioClient()
+    const result = await synthesizeOrchestrationBlueprint(
+      'Parse GS1 barcode in Groovy, check F41021 availability, compute ATP in a Logic Extension, post P4113 transfer or notify buyer.',
+      client,
+    )
+    expect(result.verification.allPassed).toBe(true)
+    expect(result.verification.graphAcyclic).toBe(true)
+    expect(result.groovyScript).toBeDefined()
+    expect(result.logicExtension).toBeDefined()
+    expect(result.groundedTables.some((t) => t.table === 'F41021' && t.columns.length > 0)).toBe(
+      true,
+    )
+    expect(result.groundedForms.some((f) => f.app === 'P4113')).toBe(true)
+  })
+
+  it('responds cleanly to JSON-RPC 2.0 MCP initialize, tools/list, and tools/call requests', async () => {
+    const init = await handleOrchestratorMcpRequest({ id: 1, method: 'initialize' })
+    expect(init.error).toBeUndefined()
+
+    const list = await handleOrchestratorMcpRequest({ id: 2, method: 'tools/list' })
+    const tools = (list.result as { tools: readonly { name: string }[] }).tools
+    expect(tools.length).toBe(7)
+    expect(tools.map((t) => t.name)).toContain('orch_synthesize_blueprint')
+
+    const lint = await handleOrchestratorMcpRequest({
+      id: 3,
+      method: 'tools/call',
+      params: { name: 'orch_lint_groovy', arguments: { script: 'System.exit(0)' } },
+    })
+    const text = (lint.result as { content: readonly { text: string }[] }).content[0]?.text ?? ''
+    expect(text).toContain('GRV_SYSTEM_EXIT')
+
+    const verify = await handleOrchestratorMcpRequest({
+      id: 4,
+      method: 'tools/call',
+      params: { name: 'orch_verify_workspace', arguments: {} },
+    })
+    const verifyText =
+      (verify.result as { content: readonly { text: string }[] }).content[0]?.text ?? ''
+    expect(verifyText).toContain('"ok": true')
+  })
+})
+
+describe('<OrchestratorStudio /> World-Class UI Flows (W1–W8)', () => {
+  const roots: { dispose(): void }[] = []
+
+  afterEach(() => {
+    for (const r of roots.splice(0)) {
+      r.dispose()
+    }
+    document.body.innerHTML = ''
+  })
+
+  it('supports inline + insertion, Visual Wire Mapper, Ops Failed Run 1-click Debug, Form Recorder, Compare Envs, and AI Architect', async () => {
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    roots.push(root)
+    root.render(<OrchestratorStudio studioClient={createOfflineStudioClient()} />)
+    root.flush()
+    await flushMicrotasks()
+    root.flush()
+
+    // W1: Inline + edge insert directly on FlowCanvas
+    const plusBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Insert step at root:0"]',
+    )
+    expect(plusBtn).not.toBeNull()
+    plusBtn?.click()
+    await flushMicrotasks()
+    clickButton(container, '+ Logic Ext')
+    await flushMicrotasks()
+    expect(container.textContent).toContain('New LogicExtension Step')
+
+    // W2: Open Inspector (collapsed by default on 1024px happy-dom viewport) & toggle Visual Wire Mapper
+    if (container.textContent?.includes('Show Inspector')) {
+      clickButton(container, 'Show Inspector')
+      await flushMicrotasks()
+    }
+    clickButton(container, 'Visual Wire')
+    await flushMicrotasks()
+    expect(container.textContent).toContain('Upstream Outputs')
+    expect(container.textContent).toContain('DataSet / Array Loop')
+
+    // W5 + W6: Ops tab → Pause job + 1-click Debug Failed Payload → jumps to Flow with latency badges
+    clickButton(container, 'Ops')
+    await flushMicrotasks()
+    expect(container.textContent).toContain('Failed Runs Inbox')
+    clickButton(container, 'Pause')
+    await flushMicrotasks()
+    expect(container.textContent).toContain('Resume')
+    clickButton(container, 'Debug Failed Payload')
+    await flushMicrotasks()
+    await flushMicrotasks()
+    root.flush()
+    expect(container.textContent).toContain('Step Debugger')
+    expect(container.textContent).toContain('ms')
+
+    // W8: Open AI Architect modal → Synthesize & Verify → Apply
+    clickButton(container, 'AI Architect')
+    await flushMicrotasks()
+    clickButton(container, 'Synthesize & Verify')
+    await flushMicrotasks()
+    await flushMicrotasks()
+    root.flush()
+    expect(container.textContent).toContain('All Preflight Checks Passed')
+    clickButton(container, 'Apply to Studio Draft')
+    await flushMicrotasks()
+    expect(container.textContent).toContain('Applied AI blueprint')
+
+    // W4: Open Lifecycle & OMW → Compare Envs → Compare Closure
+    clickButton(container, 'Lifecycle & OMW')
+    await flushMicrotasks()
+    clickButton(container, 'Compare Envs')
+    await flushMicrotasks()
+    clickButton(container, 'Compare Closure')
+    await flushMicrotasks()
+    await flushMicrotasks()
+    root.flush()
+    expect(container.textContent).toContain('Download Promotion Manifest + Rollback')
+    clickButton(container, 'Close')
+    await flushMicrotasks()
+
+    // W3: Switch to Form Requests → Record Live Form → edit field → Compile to Form Request
+    const select = container.querySelector<HTMLSelectElement>('#orch-component-type')
+    if (select) {
+      select.value = 'form_request'
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+    }
+    await flushMicrotasks()
+    await flushMicrotasks()
+    root.flush()
+    clickButton(container, 'Record Live Form')
+    await flushMicrotasks()
+    await flushMicrotasks()
+    root.flush()
+    clickButton(container, 'OK (Post Transfer)')
+    await flushMicrotasks()
+    clickButton(container, 'Compile to Form Request')
+    await flushMicrotasks()
+    expect(container.textContent).toContain('Compiled to Form Request')
+  })
+})

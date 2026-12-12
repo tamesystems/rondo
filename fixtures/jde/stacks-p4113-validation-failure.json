@@ -1,0 +1,24 @@
+{
+  "page": "stacks",
+  "orchestration": "ORCH_INVENTORY_TRANSFER",
+  "kind": "ordinary",
+  "expected": "failure",
+  "status": 200,
+  "capturedAt": "2026-12-11T12:06:00.000Z",
+  "environment": "JDV920",
+  "response": {
+    "jde__status": "ERROR",
+    "jde__simpleMessage": "ERROR: Location Z-99-99 is not valid for Branch/Plant 30.",
+    "ServiceRequest1": {
+      "fs_P4113_W4113A": {
+        "errors": [
+          {
+            "CODE": "0147",
+            "TITLE": "Error: Location Master Invalid",
+            "DESC": "Location Z-99-99 does not exist in F4100."
+          }
+        ]
+      }
+    }
+  }
+}

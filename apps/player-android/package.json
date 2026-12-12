@@ -1,0 +1,53 @@
+{
+  "name": "@tamesystems/rondo-player-android",
+  "version": "0.1.0",
+  "private": true,
+  "homepage": "https://github.com/tamesystems/rondo#readme",
+  "bugs": {
+    "url": "https://github.com/tamesystems/rondo/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/tamesystems/rondo.git",
+    "directory": "apps/player-android"
+  },
+  "type": "module",
+  "main": "index.ts",
+  "scripts": {
+    "android": "expo run:android",
+    "dev": "expo start",
+    "prebuild": "expo prebuild",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@tamesystems/rondo-host": "workspace:*",
+    "@tamesystems/rondo-stacks": "workspace:*",
+    "@tamesystems/rondo-ui": "workspace:*",
+    "@tamesystems/rondo-ui-native": "workspace:*",
+    "expo": "catalog:",
+    "expo-audio": "catalog:",
+    "expo-camera": "catalog:",
+    "expo-constants": "catalog:",
+    "expo-crypto": "catalog:",
+    "expo-file-system": "catalog:",
+    "expo-haptics": "catalog:",
+    "expo-image-manipulator": "catalog:",
+    "expo-image-picker": "catalog:",
+    "expo-linking": "catalog:",
+    "expo-secure-store": "catalog:",
+    "expo-sharing": "catalog:",
+    "expo-sqlite": "catalog:",
+    "expo-web-browser": "catalog:",
+    "react": "catalog:",
+    "react-native": "catalog:",
+    "react-native-safe-area-context": "catalog:"
+  },
+  "devDependencies": {
+    "@expo/metro-config": "catalog:",
+    "@types/node": "catalog:",
+    "@types/react": "catalog:",
+    "test-renderer": "catalog:",
+    "typescript": "catalog:",
+    "vite-plus": "catalog:"
+  }
+}

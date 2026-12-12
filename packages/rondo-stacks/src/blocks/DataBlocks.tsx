@@ -1,0 +1,532 @@
+import { on, type RemixNode } from 'remix/component'
+
+import { Banner, card, color, dvt, Icon, muted, StatusBadge } from '@tamesystems/rondo-ui'
+
+import {
+  computeMetricDisplayValue,
+  evaluateWatchlistStatus,
+  readLiveMetricOverride,
+  toRowRecords,
+  type WatchlistStatus,
+} from '../block-viewmodels.ts'
+import { computeChartSeries, computeDonutArcs } from '../chart-utils.ts'
+import {
+  evaluateExpr,
+  evaluateText,
+  formatDisplayValue,
+  readPath,
+  type EvalContext,
+} from '../eval.ts'
+import { resolveJdeLocalePreferences } from '../i18n.ts'
+import type { ColumnFormat, MetricItemSpec, StackBlock, TableColumnSpec } from '../spec.ts'
+import { formatCellValue } from '../table-utils.ts'
+import {
+  chartBarBtn,
+  chartBarLabel,
+  chartBarLi,
+  chartBarList,
+  chartBarRow,
+  chartBarSvg,
+  chartBarTrack,
+  chartBarVal,
+  chartCard,
+  chartClickable,
+  chartColBtn,
+  chartColItem,
+  chartColLabel,
+  chartColSvg,
+  chartColTrack,
+  chartColVal,
+  chartDimmedItem,
+  chartFilterChip,
+  chartHeaderRow,
+  chartSelectedItem,
+  chartVerticalGrid,
+  donutCenter,
+  donutLayout,
+  donutLegend,
+  donutLegendBtn,
+  donutLegendName,
+  donutLegendShare,
+  donutRingWrap,
+  donutSliceClickable,
+  donutSvg,
+  donutSwatch,
+  donutTotalLabel,
+  donutTotalVal,
+  emptyState,
+  factItem,
+  factLabel,
+  factPreviewValue,
+  factValue,
+  factsCard,
+  factsGrid,
+  factsTitle,
+  metricCard,
+  metricCardActive,
+  metricCardBtn,
+  metricCardCritical,
+  metricCardWarning,
+  metricHeaderRow,
+  metricLabel,
+  metricValue,
+  metricsGrid,
+  metricsSection,
+  rawCard,
+  rawPre,
+  rawSummary,
+} from './block-styles.ts'
+import { SAMPLE_COLUMN_MATCHERS, type BlockCallbacks } from './block-types.ts'
+
+function renderWatchlistBadge(status: WatchlistStatus): RemixNode {
+  if (status === 'critical') {
+    return <StatusBadge tone="danger" icon="alert" label="Critical" />
+  }
+  if (status === 'warning') {
+    return <StatusBadge tone="warning" icon="alert" label="Warning" />
+  }
+  return null
+}
+
+function watchlistCardMix(status: WatchlistStatus) {
+  if (status === 'critical') {
+    return metricCardCritical
+  }
+  if (status === 'warning') {
+    return metricCardWarning
+  }
+  return undefined
+}
+
+function resolveMetricInteraction(item: MetricItemSpec, ctx: EvalContext, isEditor: boolean) {
+  if (isEditor) {
+    return { clickable: false, hasFilter: false, isFilterActive: false, targetVal: '' }
+  }
+  const hasFilter = Boolean(item.filterStateKey?.trim())
+  const hasActions = (item.onClick?.length ?? 0) > 0
+  const targetVal = item.filterValue ?? ''
+  const activeFilter =
+    hasFilter && item.filterStateKey
+      ? formatDisplayValue(readPath(ctx.state, item.filterStateKey)).trim()
+      : ''
+  return {
+    clickable: hasFilter || hasActions,
+    hasFilter,
+    isFilterActive: hasFilter && targetVal !== '' && activeFilter === targetVal,
+    targetVal,
+  }
+}
+
+function renderSingleMetricCard(
+  item: MetricItemSpec,
+  ctx: EvalContext,
+  callbacks: BlockCallbacks,
+): RemixNode {
+  const isEditor = callbacks.editor !== undefined
+  const liveOverride = readLiveMetricOverride(item, ctx)
+  const rawVal = liveOverride ? liveOverride.value : computeMetricDisplayValue(item, ctx, isEditor)
+  const display = formatCellValue(rawVal, item.format ?? 'number', {
+    decimalShift: item.decimalShift,
+    currencyCode: item.currencyCode,
+    localePrefs: callbacks.localePrefs,
+  })
+  const status = liveOverride?.status ?? evaluateWatchlistStatus(item, rawVal)
+  const inter = resolveMetricInteraction(item, ctx, isEditor)
+  const content = (
+    <>
+      <div mix={metricHeaderRow}>
+        <span mix={metricLabel}>{item.label}</span>
+        {renderWatchlistBadge(status)}
+      </div>
+      <strong mix={metricValue}>{display}</strong>
+    </>
+  )
+  if (inter.clickable) {
+    return (
+      <button
+        key={item.id}
+        type="button"
+        aria-pressed={inter.hasFilter ? inter.isFilterActive : undefined}
+        mix={[
+          card,
+          metricCard,
+          metricCardBtn,
+          watchlistCardMix(status),
+          inter.isFilterActive ? metricCardActive : undefined,
+          on('click', () => {
+            if (item.filterStateKey) {
+              callbacks.onSetState(item.filterStateKey, inter.isFilterActive ? '' : inter.targetVal)
+            }
+            if (item.onClick && item.onClick.length > 0) {
+              callbacks.onRunActions(item.onClick)
+            }
+          }),
+        ]}
+      >
+        {content}
+      </button>
+    )
+  }
+  return (
+    <div key={item.id} mix={[card, metricCard, watchlistCardMix(status)]}>
+      {content}
+    </div>
+  )
+}
+
+export function renderMetricsBlock(
+  block: Extract<StackBlock, { kind: 'metrics' }>,
+  ctx: EvalContext,
+  callbacks: BlockCallbacks,
+): RemixNode {
+  return (
+    <section key={block.id} mix={metricsSection}>
+      {block.title ? <h3 mix={factsTitle}>{block.title}</h3> : null}
+      <div mix={metricsGrid}>
+        {block.items.map((item) => renderSingleMetricCard(item, ctx, callbacks))}
+      </div>
+    </section>
+  )
+}
+
+function sampleFactPreview(label: string, format: TableColumnSpec['format']): string {
+  const hint = label.toLowerCase()
+  const matched = SAMPLE_COLUMN_MATCHERS.find(([pattern]) => pattern.test(hint))
+  const raw = matched ? matched[1][0] : 'Sample value'
+  return format ? formatCellValue(raw, format) : raw
+}
+
+export function renderFactsBlock(
+  block: Extract<StackBlock, { kind: 'facts' }>,
+  ctx: EvalContext,
+  isEditor: boolean,
+): RemixNode {
+  return (
+    <section key={block.id} mix={[card, factsCard]}>
+      {block.title ? <h3 mix={factsTitle}>{block.title}</h3> : null}
+      <dl mix={factsGrid}>
+        {block.items.map((item) => {
+          const raw = evaluateExpr(item.value, ctx)
+          const dynamicCurrency = item.currencyKey
+            ? formatDisplayValue(readPath(ctx.state, item.currencyKey))
+            : undefined
+          const text = item.format
+            ? formatCellValue(raw, item.format, {
+                decimalShift: item.decimalShift,
+                currencyCode: dynamicCurrency || item.currencyCode,
+                localePrefs: resolveJdeLocalePreferences(ctx.user),
+              })
+            : formatDisplayValue(raw)
+          const previewing = text === '' && isEditor
+          const display = previewing ? sampleFactPreview(item.label, item.format) : text || '—'
+          return (
+            <div key={item.label} mix={factItem}>
+              <dt mix={factLabel}>{item.label}</dt>
+              <dd mix={[factValue, previewing ? factPreviewValue : undefined]}>{display}</dd>
+            </div>
+          )
+        })}
+      </dl>
+    </section>
+  )
+}
+
+export function renderBannerBlock(
+  block: Extract<StackBlock, { kind: 'banner' }>,
+  ctx: EvalContext,
+): RemixNode {
+  const headline =
+    block.title === undefined ? evaluateText(block.message, ctx) : evaluateText(block.title, ctx)
+  const guidance = block.title === undefined ? undefined : evaluateText(block.message, ctx)
+  return <Banner key={block.id} tone={block.tone} headline={headline} guidance={guidance} />
+}
+
+function renderChartBars(options: {
+  readonly title: string
+  readonly vertical: boolean
+  readonly series: ReturnType<typeof computeChartSeries>
+  readonly filterKey: string | undefined
+  readonly activeFilter: string
+  readonly onToggle: (label: string) => void
+}): RemixNode {
+  const { title, vertical, series, filterKey, activeFilter, onToggle } = options
+  if (vertical) {
+    return (
+      <div role="img" aria-label={`${title} bar chart`} mix={chartVerticalGrid}>
+        {series.map((datum, idx) => {
+          const selected = activeFilter !== '' && activeFilter === datum.label
+          const dimmed = activeFilter !== '' && activeFilter !== datum.label
+          return (
+            <button
+              key={datum.label}
+              type="button"
+              disabled={!filterKey}
+              aria-pressed={filterKey ? selected : undefined}
+              mix={[
+                chartColItem,
+                chartColBtn,
+                filterKey ? chartClickable : undefined,
+                selected ? chartSelectedItem : undefined,
+                dimmed ? chartDimmedItem : undefined,
+                filterKey ? on('click', () => onToggle(datum.label)) : undefined,
+              ]}
+            >
+              <span mix={chartColVal}>{datum.formattedValue}</span>
+              <div mix={chartColTrack}>
+                <svg viewBox="0 0 24 100" preserveAspectRatio="none" mix={chartColSvg}>
+                  <rect
+                    x="0"
+                    y={100 - datum.percent}
+                    width="24"
+                    height={datum.percent}
+                    rx="3"
+                    fill={dvt[idx % dvt.length]}
+                  />
+                </svg>
+              </div>
+              <span mix={chartColLabel} title={datum.label}>
+                {datum.label}
+              </span>
+            </button>
+          )
+        })}
+      </div>
+    )
+  }
+  return (
+    <ul mix={chartBarList}>
+      {series.map((datum, idx) => {
+        const selected = activeFilter !== '' && activeFilter === datum.label
+        const dimmed = activeFilter !== '' && activeFilter !== datum.label
+        return (
+          <li key={datum.label} mix={chartBarLi}>
+            <button
+              type="button"
+              disabled={!filterKey}
+              aria-pressed={filterKey ? selected : undefined}
+              mix={[
+                chartBarRow,
+                chartBarBtn,
+                filterKey ? chartClickable : undefined,
+                selected ? chartSelectedItem : undefined,
+                dimmed ? chartDimmedItem : undefined,
+                filterKey ? on('click', () => onToggle(datum.label)) : undefined,
+              ]}
+            >
+              <span mix={chartBarLabel} title={datum.label}>
+                {datum.label}
+              </span>
+              <div mix={chartBarTrack}>
+                <svg viewBox="0 0 100 10" preserveAspectRatio="none" mix={chartBarSvg}>
+                  <rect
+                    x="0"
+                    y="0"
+                    width={datum.percent}
+                    height="10"
+                    rx="3"
+                    fill={dvt[idx % dvt.length]}
+                  />
+                </svg>
+              </div>
+              <span mix={chartBarVal}>{datum.formattedValue}</span>
+            </button>
+          </li>
+        )
+      })}
+    </ul>
+  )
+}
+
+function chartPreviewRows(
+  block: Extract<StackBlock, { kind: 'chart' }>,
+  liveRows: readonly Readonly<Record<string, unknown>>[],
+  isEditor: boolean,
+): readonly Readonly<Record<string, unknown>>[] {
+  if (liveRows.length > 0 || !isEditor) {
+    return liveRows
+  }
+  return [
+    { [block.labelKey]: 'Group A', ...(block.valueKey ? { [block.valueKey]: 14850 } : {}) },
+    { [block.labelKey]: 'Group B', ...(block.valueKey ? { [block.valueKey]: 9240 } : {}) },
+    { [block.labelKey]: 'Group C', ...(block.valueKey ? { [block.valueKey]: 5120 } : {}) },
+  ]
+}
+
+const DONUT_RADIUS = 48
+const DONUT_CIRCUMFERENCE = 2 * Math.PI * DONUT_RADIUS
+
+function renderDonutChart(options: {
+  readonly title: string
+  readonly series: ReturnType<typeof computeChartSeries>
+  readonly format: ColumnFormat | undefined
+  readonly filterKey: string | undefined
+  readonly activeFilter: string
+  readonly onToggle: (label: string) => void
+}): RemixNode {
+  const { title, series, format, filterKey, activeFilter, onToggle } = options
+  const arcs = computeDonutArcs(series, DONUT_CIRCUMFERENCE)
+  const totalValue = series.reduce((acc, item) => acc + item.value, 0)
+  const totalLabel = formatCellValue(totalValue, format ?? 'number')
+  return (
+    <div mix={donutLayout}>
+      <div mix={donutRingWrap}>
+        <svg viewBox="0 0 120 120" role="img" aria-label={`${title} donut chart`} mix={donutSvg}>
+          <circle
+            cx="60"
+            cy="60"
+            r={DONUT_RADIUS}
+            fill="none"
+            stroke={color.surfaceSubtle}
+            stroke-width="12"
+          />
+          <g transform="rotate(-90 60 60)">
+            {arcs.map((arc) => {
+              const selected = activeFilter !== '' && activeFilter === arc.datum.label
+              const dimmed = activeFilter !== '' && activeFilter !== arc.datum.label
+              return (
+                <circle
+                  key={arc.datum.label}
+                  cx="60"
+                  cy="60"
+                  r={DONUT_RADIUS}
+                  fill="none"
+                  stroke={dvt[arc.index % dvt.length]}
+                  stroke-width={selected ? '15' : '12'}
+                  stroke-dasharray={`${arc.dashLength} ${DONUT_CIRCUMFERENCE}`}
+                  stroke-dashoffset={arc.dashOffset}
+                  opacity={dimmed ? 0.35 : 1}
+                  mix={[
+                    filterKey ? donutSliceClickable : undefined,
+                    filterKey ? on('click', () => onToggle(arc.datum.label)) : undefined,
+                  ]}
+                >
+                  <title>{`${arc.datum.label}: ${arc.datum.formattedValue} (${arc.datum.sharePercent}%)`}</title>
+                </circle>
+              )
+            })}
+          </g>
+        </svg>
+        <div mix={donutCenter}>
+          <span mix={donutTotalVal}>{totalLabel}</span>
+          <span mix={donutTotalLabel}>Total</span>
+        </div>
+      </div>
+      <ul mix={donutLegend}>
+        {series.map((datum, idx) => {
+          const selected = activeFilter !== '' && activeFilter === datum.label
+          const dimmed = activeFilter !== '' && activeFilter !== datum.label
+          return (
+            <li key={datum.label} mix={chartBarLi}>
+              <button
+                type="button"
+                disabled={!filterKey}
+                aria-pressed={filterKey ? selected : undefined}
+                mix={[
+                  donutLegendBtn,
+                  filterKey ? chartClickable : undefined,
+                  selected ? chartSelectedItem : undefined,
+                  dimmed ? chartDimmedItem : undefined,
+                  filterKey ? on('click', () => onToggle(datum.label)) : undefined,
+                ]}
+              >
+                <span
+                  aria-hidden="true"
+                  mix={donutSwatch}
+                  style={{ backgroundColor: dvt[idx % dvt.length] }}
+                />
+                <span mix={donutLegendName} title={datum.label}>
+                  {datum.label}
+                </span>
+                <span mix={donutLegendShare}>{`${datum.sharePercent}%`}</span>
+                <span mix={chartBarVal}>{datum.formattedValue}</span>
+              </button>
+            </li>
+          )
+        })}
+      </ul>
+    </div>
+  )
+}
+
+export function renderChartBlock(
+  block: Extract<StackBlock, { kind: 'chart' }>,
+  ctx: EvalContext,
+  callbacks: BlockCallbacks,
+): RemixNode {
+  const isEditor = callbacks.editor !== undefined
+  const previewRows = chartPreviewRows(
+    block,
+    toRowRecords(readPath(ctx.state, block.rowsPath)),
+    isEditor,
+  )
+  const series = computeChartSeries(previewRows, {
+    labelKey: block.labelKey,
+    valueKey: block.valueKey,
+    aggregate: block.aggregate,
+    format: block.format,
+    maxBars: block.maxBars,
+  })
+  if (series.length === 0) {
+    return (
+      <section key={block.id} mix={[card, chartCard]}>
+        <h3 mix={factsTitle}>{block.title}</h3>
+        <p mix={[muted, emptyState]}>{block.emptyMessage ?? 'No chart data to display.'}</p>
+      </section>
+    )
+  }
+  const filterKey =
+    !isEditor && block.filterStateKey?.trim() ? block.filterStateKey.trim() : undefined
+  const activeFilter = filterKey ? formatDisplayValue(readPath(ctx.state, filterKey)).trim() : ''
+  const handleToggle = (label: string) => {
+    if (filterKey) {
+      callbacks.onSetState(filterKey, activeFilter === label ? '' : label)
+    }
+  }
+  return (
+    <section key={block.id} aria-label={block.title} mix={[card, chartCard]}>
+      <div mix={chartHeaderRow}>
+        <h3 mix={factsTitle}>{block.title}</h3>
+        {filterKey && activeFilter !== '' ? (
+          <button
+            type="button"
+            mix={[chartFilterChip, on('click', () => callbacks.onSetState(filterKey, ''))]}
+          >
+            <span>{`Filtered: ${activeFilter}`}</span>
+            <Icon name="x" size={12} />
+          </button>
+        ) : null}
+      </div>
+      {block.chartType === 'donut'
+        ? renderDonutChart({
+            title: block.title,
+            series,
+            format: block.format,
+            filterKey,
+            activeFilter,
+            onToggle: handleToggle,
+          })
+        : renderChartBars({
+            title: block.title,
+            vertical: block.chartType === 'bar',
+            series,
+            filterKey,
+            activeFilter,
+            onToggle: handleToggle,
+          })}
+    </section>
+  )
+}
+
+export function renderRawResponseBlock(
+  block: Extract<StackBlock, { kind: 'rawResponse' }>,
+  ctx: EvalContext,
+): RemixNode {
+  const raw = readPath(ctx.state, block.valuePath)
+  const formatted = typeof raw === 'string' ? raw : JSON.stringify(raw ?? {}, null, 2)
+  return (
+    <details key={block.id} mix={[card, rawCard]}>
+      <summary mix={rawSummary}>{block.label}</summary>
+      <pre mix={rawPre}>{formatted}</pre>
+    </details>
+  )
+}

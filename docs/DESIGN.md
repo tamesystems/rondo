@@ -1,0 +1,76 @@
+# Rondo Interface Design Brief
+
+Rondo apps (Rondo Studio, Rondo Player, baked Classic Pages) run inside JD Edwards EnterpriseOne (same-origin
+iframe, often ~1000px wide, usually 1280–1920px). The UI uses the **Oracle JET Redwood** design
+system (`@oracle/oraclejet 21.1.0`, DTCG 2025.10 corpus in `packages/rondo-ui/tokens/` compiled and
+WCAG-tested via **Kento** `@tamesystems/kento` → `redwood-tokens.css` & `src/tokens.ts`) paired with
+compact desktop ERP density: warm stone surfaces, dark Redwood Bark global header with the signature
+Redwood accent stripe, Redwood Bark primary actions, Redwood Teal links/selections/switches, Redwood
+DVT chart colors, and status that never relies on color alone.
+
+## Principles
+
+1. **One page, three stages.** Service → File → Results, shown as a compact stepper on one page.
+   No modal wizard; there is no mapping step.
+2. **Expectations before upload.** Record limit, instructions, template, and JDE link sit next to
+   the file picker.
+3. **Validate before submit.** Row count vs. limit and file problems are caught in the preview.
+4. **Status is never color alone.** Icon + label + tint on every row and summary.
+5. **Tint, don't flood.** Light row tint with dark text and a status badge; never white text on
+   saturated green/red.
+6. **Actionable results.** Summary counts, a failed-only filter, exports labeled with counts.
+7. **Determinate progress.** "N of M" with live failure count, a bar, and a Cancel that says what
+   it does.
+8. **Dense but legible.** 32–40px rows, 13–14px body text, tabular numbers.
+9. **Translate errors, keep raw.** One-line readable summary; full raw response on demand.
+10. **Keyboard first.** A real button in the dropzone; visible focus; modal focus management.
+11. **Works at 1000px.** Only the table scrolls horizontally, never the page.
+
+## Visual spec
+
+| Token | Value | Notes |
+|---|---|---|
+| page (`palette.neutral.20`) | `#f5f4f2` | warm Redwood stone background |
+| surface (`palette.neutral.0`) | `#ffffff` | elevated cards |
+| surface-subtle (`palette.neutral.30`) | `#f1efed` | table header, inset panels |
+| header (`palette.neutral.170`) | `#312d2a` | Redwood Bark `.oj-color-invert` global header + accent stripe |
+| header-link (`dark:palette.brand.40`) | `#f7e0a1` | Redwood Warm Gold links on dark header (10.5:1) |
+| text (`palette.neutral.190`) | `#161513` | warm obsidian ink (16.6:1 on page) |
+| text-secondary (`palette.neutral.130`) | `#5c5651` | 6.3:1 on `#f1efed` |
+| border (`palette.neutral.40`) | `#e4e1dd` | warm stone dividers |
+| border-strong (`palette.neutral.100`) | `#7b7570` | inputs (≥4.0:1 non-text contrast) |
+| action (`palette.neutral.170`) | `#312d2a` | Redwood Bark primary CTAs (hover `#201e1c`, 13.6:1) |
+| brand (`palette.brand.120`) | `#00688c` | Redwood Teal links, switches & active states (hover `#04536f`, 5.4:1+) |
+| brand-tint (`palette.brand.20`) | `#edf6f9` | selected/info wash |
+| focus (`palette.brand.120`) | `#00688c` | Redwood Teal focus ring |
+| success (`palette.success.120`) | `#436b1d` on `#ebf8de` | 5.66:1 (Redwood Pine) |
+| danger (`palette.danger.120`) | `#b3311f` on `#fff1ef` | 5.65:1 (Redwood Terracotta) |
+| warning (`palette.warning.120`) | `#8f520a` on `#fdf2e5` | 5.62:1 (Redwood Ochre) |
+| neutral status (`palette.neutral.130`) | `#5c5651` on `#f1efed` | pending / not sent |
+| dvt (`palette.dvt.1..12`) | `#245d63`, `#d7790f`, `#31a09c`… | Oracle JET Redwood 12-color categorical chart palette |
+
+- **Type:** system-ui stack (Oracle Sans if licensed). 12 / 13 / 14 / 16 / 20 / 24px; weights
+  400 / 600; line-height 1.3–1.5; `font-variant-numeric: tabular-nums` for counts.
+- **Spacing:** 4px base — 4, 8, 12, 16, 24, 32, 48.
+- **Controls:** 32–36px tall. **Table rows:** 36px.
+- **Radius:** 4px controls, 8px cards and dialogs, pill for badges.
+- **Elevation:** cards `0 1px 2px rgb(0 0 0 / 0.06)` + border; dialog `0 8px 24px rgb(0 0 0 / 0.2)`;
+  scrim `rgb(22 21 19 / 0.4)`.
+
+## Scoring rubric (1–10; 9 = target)
+
+| # | Factor | What a 9/10 looks like |
+|---|---|---|
+| 1 | Native fit | Follows Oracle JET Redwood tokens compiled by Kento (`packages/rondo-ui/tokens/kento.toml`) at compact desktop ERP density. |
+| 2 | Hierarchy | One obvious primary action per state; the eye lands on the next step first. |
+| 3 | Expectations up front | Limit, instructions, template, JDE link visible before upload. |
+| 4 | Density & alignment | Compact 4px-grid rhythm, aligned columns, no waste or cramping at 1000px. |
+| 5 | Status legibility | Icon + label + tint on every row, ≥4.5:1 text, scannable at a glance. |
+| 6 | Error usability | Plain summary, expandable raw detail, failed-only filter, copy. |
+| 7 | Progress clarity | Determinate N of M, live failure count, clear Cancel semantics. |
+| 8 | Completion & recovery | Summary counts, exports labeled with counts, obvious next step / Reset. |
+| 9 | State coverage | Empty, loading, parsing, invalid, canceled, unavailable states all designed. |
+| 10 | Accessibility evidence | Visible focus, labeled controls, real buttons, no color-only meaning. |
+
+Sources: Oracle Redwood (via Oracle JET tokens), Carbon status-indicator and data-table guidance,
+GOV.UK file upload, HubSpot/Dromo/OneSchema import patterns, WCAG 2.2 AA.

@@ -1,0 +1,551 @@
+import { css } from 'remix/component'
+
+import { darkTokens, tokens } from './tokens.ts'
+
+// Oracle JET Redwood semantic tokens (compiled via Kento DTCG 2025.10) adapted for desktop
+// EnterpriseOne Classic Pages: warm stone surfaces, Redwood Bark primary CTAs, Redwood Teal
+// interactive accents & focus rings, Redwood Warm Gold dark-header accents, and compact ERP density.
+
+export type ThemeMode = 'light' | 'dark'
+
+/** Resolved Oracle JET Redwood light palette values (verified for WCAG AA contrast). */
+export const lightColor = {
+  page: tokens['palette.neutral.20'],
+  surface: tokens['palette.neutral.0'],
+  surfaceSubtle: tokens['palette.neutral.30'],
+  headerBg: tokens['palette.neutral.170'],
+  headerBorder: tokens['palette.neutral.160'],
+  headerText: tokens['palette.neutral.0'],
+  headerMuted: tokens['palette.neutral.50'],
+  headerAccent: darkTokens['palette.brand.50'],
+  headerLink: darkTokens['palette.brand.40'],
+  text: tokens['palette.neutral.190'],
+  textSecondary: tokens['palette.neutral.130'],
+  border: tokens['palette.neutral.40'],
+  borderStrong: tokens['palette.neutral.100'],
+  action: tokens['palette.neutral.170'],
+  actionHover: tokens['palette.neutral.180'],
+  actionText: tokens['palette.neutral.0'],
+  brand: tokens['palette.brand.120'],
+  brandHover: tokens['palette.brand.140'],
+  brandTint: tokens['palette.brand.20'],
+  brandTintStrong: tokens['palette.brand.30'],
+  success: tokens['palette.success.120'],
+  successTint: tokens['palette.success.20'],
+  successText: tokens['palette.success.120'],
+  danger: tokens['palette.danger.120'],
+  dangerHover: tokens['palette.danger.150'],
+  dangerTint: tokens['palette.danger.20'],
+  dangerRow: tokens['palette.danger.10'],
+  dangerText: tokens['palette.danger.120'],
+  dangerButtonText: tokens['palette.neutral.0'],
+  warning: tokens['palette.warning.120'],
+  warningTint: tokens['palette.warning.20'],
+  neutral: tokens['palette.neutral.130'],
+  neutralTint: tokens['palette.neutral.30'],
+  focus: tokens['palette.brand.120'],
+  accent: tokens['palette.brand.100'],
+  scrim: tokens['core.bg.scrim'],
+} as const
+
+/** Resolved Oracle JET Redwood dark palette values (`.oj-color-invert`, WCAG AA verified). */
+export const darkColor: Record<keyof typeof lightColor, string> = {
+  page: darkTokens['palette.neutral.180'],
+  surface: darkTokens['palette.neutral.170'],
+  surfaceSubtle: darkTokens['palette.neutral.160'],
+  headerBg: darkTokens['palette.neutral.190'],
+  headerBorder: darkTokens['palette.neutral.160'],
+  headerText: darkTokens['palette.neutral.0'],
+  headerMuted: darkTokens['palette.neutral.50'],
+  headerAccent: darkTokens['palette.brand.50'],
+  headerLink: darkTokens['palette.brand.40'],
+  text: darkTokens['palette.neutral.20'],
+  textSecondary: darkTokens['palette.neutral.60'],
+  border: darkTokens['palette.neutral.140'],
+  borderStrong: darkTokens['palette.neutral.90'],
+  action: darkTokens['core.brand.1'],
+  actionHover: darkTokens['core.brand.2'],
+  actionText: darkTokens['core.brand.contrast'],
+  brand: darkTokens['core.brand.1'],
+  brandHover: darkTokens['core.brand.2'],
+  brandTint: darkTokens['core.bg.selected'],
+  brandTintStrong: darkTokens['core.dragDrop.color2'],
+  success: darkTokens['palette.success.60'],
+  successTint: darkTokens['palette.success.160'],
+  successText: darkTokens['palette.success.60'],
+  danger: darkTokens['core.danger.1'],
+  dangerHover: darkTokens['core.danger.2'],
+  dangerTint: darkTokens['core.danger.secondary3'],
+  dangerRow: darkTokens['core.danger.secondary3'],
+  dangerText: darkTokens['core.text.danger'],
+  dangerButtonText: darkTokens['core.danger.contrast'],
+  warning: darkTokens['palette.warning.50'],
+  warningTint: darkTokens['palette.warning.160'],
+  neutral: darkTokens['palette.neutral.60'],
+  neutralTint: darkTokens['palette.neutral.150'],
+  focus: darkTokens['core.brand.1'],
+  accent: darkTokens['core.brand.1'],
+  scrim: darkTokens['core.bg.scrim'],
+}
+
+/** Reactive semantic colors backed by CSS custom properties so `.oj-color-invert` switches instantaneously. */
+export const color = {
+  page: `var(--e1-page, ${lightColor.page})`,
+  surface: `var(--e1-surface, ${lightColor.surface})`,
+  surfaceSubtle: `var(--e1-surfaceSubtle, ${lightColor.surfaceSubtle})`,
+  headerBg: `var(--e1-headerBg, ${lightColor.headerBg})`,
+  headerBorder: `var(--e1-headerBorder, ${lightColor.headerBorder})`,
+  headerText: `var(--e1-headerText, ${lightColor.headerText})`,
+  headerMuted: `var(--e1-headerMuted, ${lightColor.headerMuted})`,
+  headerAccent: `var(--e1-headerAccent, ${lightColor.headerAccent})`,
+  headerLink: `var(--e1-headerLink, ${lightColor.headerLink})`,
+  text: `var(--e1-text, ${lightColor.text})`,
+  textSecondary: `var(--e1-textSecondary, ${lightColor.textSecondary})`,
+  border: `var(--e1-border, ${lightColor.border})`,
+  borderStrong: `var(--e1-borderStrong, ${lightColor.borderStrong})`,
+  action: `var(--e1-action, ${lightColor.action})`,
+  actionHover: `var(--e1-actionHover, ${lightColor.actionHover})`,
+  actionText: `var(--e1-actionText, ${lightColor.actionText})`,
+  brand: `var(--e1-brand, ${lightColor.brand})`,
+  brandHover: `var(--e1-brandHover, ${lightColor.brandHover})`,
+  brandTint: `var(--e1-brandTint, ${lightColor.brandTint})`,
+  brandTintStrong: `var(--e1-brandTintStrong, ${lightColor.brandTintStrong})`,
+  success: `var(--e1-success, ${lightColor.success})`,
+  successTint: `var(--e1-successTint, ${lightColor.successTint})`,
+  successText: `var(--e1-successText, ${lightColor.successText})`,
+  danger: `var(--e1-danger, ${lightColor.danger})`,
+  dangerHover: `var(--e1-dangerHover, ${lightColor.dangerHover})`,
+  dangerTint: `var(--e1-dangerTint, ${lightColor.dangerTint})`,
+  dangerRow: `var(--e1-dangerRow, ${lightColor.dangerRow})`,
+  dangerText: `var(--e1-dangerText, ${lightColor.dangerText})`,
+  dangerButtonText: `var(--e1-dangerButtonText, ${lightColor.dangerButtonText})`,
+  warning: `var(--e1-warning, ${lightColor.warning})`,
+  warningTint: `var(--e1-warningTint, ${lightColor.warningTint})`,
+  neutral: `var(--e1-neutral, ${lightColor.neutral})`,
+  neutralTint: `var(--e1-neutralTint, ${lightColor.neutralTint})`,
+  focus: `var(--e1-focus, ${lightColor.focus})`,
+  accent: `var(--e1-accent, ${lightColor.accent})`,
+  scrim: `var(--e1-scrim, ${lightColor.scrim})`,
+} as const
+
+function buildThemeVarMap(palette: Readonly<Record<keyof typeof lightColor, string>>) {
+  const vars: Record<string, string> = {}
+  for (const [key, val] of Object.entries(palette)) {
+    vars[`--e1-${key}`] = val
+  }
+  return vars
+}
+
+/** Applies Oracle JET Redwood dark-mode variables, automatically reverting to light paper when printing. */
+export const darkThemeScope = css({
+  ...buildThemeVarMap(darkColor),
+  colorScheme: 'dark',
+  '@media print': {
+    ...buildThemeVarMap(lightColor),
+    colorScheme: 'light',
+  },
+})
+
+const THEME_STORAGE_KEY = 'e1-pages.theme.v1'
+
+export function readSavedTheme(): ThemeMode {
+  try {
+    if (typeof localStorage !== 'undefined' && localStorage.getItem(THEME_STORAGE_KEY) === 'dark') {
+      return 'dark'
+    }
+  } catch {
+    // Ignore storage access restrictions inside sandboxed iframes.
+  }
+  return 'light'
+}
+
+export function saveTheme(mode: ThemeMode): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(THEME_STORAGE_KEY, mode)
+    }
+  } catch {
+    // Ignore storage quota/sandbox errors.
+  }
+}
+
+/** Oracle JET Redwood 12-color Data Visualization (DVT) categorical palette. */
+export const dvt = [
+  tokens['palette.dvt.1'],
+  tokens['palette.dvt.2'],
+  tokens['palette.dvt.3'],
+  tokens['palette.dvt.4'],
+  tokens['palette.dvt.5'],
+  tokens['palette.dvt.6'],
+  tokens['palette.dvt.7'],
+  tokens['palette.dvt.8'],
+  tokens['palette.dvt.9'],
+  tokens['palette.dvt.10'],
+  tokens['palette.dvt.11'],
+  tokens['palette.dvt.12'],
+] as const
+
+/** Oracle JET Redwood elevation shadows compiled from DTCG shadow tokens. */
+export const elevation = {
+  xs: tokens['shadow.xs'],
+  sm: tokens['shadow.sm'],
+  md: tokens['shadow.md'],
+  lg: tokens['shadow.lg'],
+  xl: tokens['shadow.xl'],
+} as const
+
+export const font = {
+  family: tokens['font.family.sans'],
+  mono: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace',
+} as const
+
+export const density = {
+  controlHeight: 'var(--e1-control-height, 36px)',
+  controlHeightSmall: 'var(--e1-control-height-sm, 32px)',
+  rowHeight: 'var(--e1-row-height, 36px)',
+  radiusControl: tokens['radius.md'],
+  radiusCard: tokens['radius.xl'],
+  radiusBadge: tokens['radius.badge'],
+  radiusPill: '999px',
+} as const
+
+/** Plant-floor HMI touch density scope (52px primary targets & 16px body copy for gloved hands). */
+export const hmiDensityScope = css({
+  '--e1-control-height': '52px',
+  '--e1-control-height-sm': '44px',
+  '--e1-row-height': '52px',
+  fontSize: '15px',
+})
+
+const focusRing = {
+  outline: `2px solid ${color.focus}`,
+  outlineOffset: '2px',
+}
+
+const focusVisible = { '&:focus-visible': focusRing }
+
+export const card = css({
+  background: color.surface,
+  border: `1px solid ${color.border}`,
+  borderRadius: density.radiusCard,
+  boxShadow: '0 1px 3px rgb(22 21 19 / 0.08)',
+})
+
+/** Page width and gutters, shared by the header and main content. */
+export const pageBounds = {
+  maxWidth: '1600px',
+  margin: '0 auto',
+  '@media (max-width: 720px)': { paddingInline: '16px' },
+} as const
+
+/** Side-by-side cards that stack in a narrow frame. */
+export const twoColumns = css({
+  display: 'grid',
+  gap: '16px',
+  gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)',
+  alignItems: 'stretch',
+  '@media (max-width: 880px)': { gridTemplateColumns: 'minmax(0, 1fr)' },
+})
+
+export const sectionTitle = css({
+  margin: 0,
+  fontSize: '16px',
+  fontWeight: 600,
+  lineHeight: 1.3,
+  color: color.text,
+  display: 'flex',
+  alignItems: 'center',
+  gap: '8px',
+})
+
+export const muted = css({ color: color.textSecondary })
+
+export const label = css({
+  display: 'block',
+  fontSize: '13px',
+  fontWeight: 600,
+  color: color.text,
+  marginBottom: '4px',
+})
+
+export const input = css({
+  font: 'inherit',
+  fontSize: '14px',
+  height: density.controlHeight,
+  width: '100%',
+  padding: '0 12px',
+  border: `1px solid ${color.borderStrong}`,
+  borderRadius: density.radiusControl,
+  backgroundColor: color.surface,
+  color: color.text,
+  '&:hover:not(:disabled)': { borderColor: color.text },
+  '&:disabled': {
+    background: color.surfaceSubtle,
+    color: color.textSecondary,
+    cursor: 'not-allowed',
+  },
+  '&[aria-invalid="true"]': {
+    borderColor: color.danger,
+  },
+  ...focusVisible,
+})
+
+const selectChevronSvg =
+  "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%235c5651' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E\")"
+
+export const select = css({
+  font: 'inherit',
+  fontSize: '14px',
+  height: density.controlHeight,
+  width: '100%',
+  minWidth: 0,
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  whiteSpace: 'nowrap',
+  padding: '0 36px 0 12px',
+  appearance: 'none',
+  backgroundImage: selectChevronSvg,
+  backgroundRepeat: 'no-repeat',
+  backgroundPosition: 'right 12px center',
+  border: `1px solid ${color.borderStrong}`,
+  borderRadius: density.radiusControl,
+  backgroundColor: color.surface,
+  color: color.text,
+  cursor: 'pointer',
+  transition: 'border-color 120ms ease, background-color 120ms ease, box-shadow 120ms ease',
+  '&:hover:not(:disabled)': { borderColor: color.text },
+  '&:disabled': {
+    background: color.surfaceSubtle,
+    color: color.textSecondary,
+    cursor: 'not-allowed',
+  },
+  '&[aria-invalid="true"]': {
+    borderColor: color.danger,
+  },
+  ...focusVisible,
+  '@supports (appearance: base-select)': {
+    appearance: 'base-select',
+    alignItems: 'center',
+    gap: '8px',
+    padding: '0 10px 0 12px',
+    backgroundImage: 'none',
+    whiteSpace: 'nowrap',
+    overflow: 'hidden',
+    '&:open': {
+      borderColor: color.brand,
+      boxShadow: '0 0 0 2px rgb(0 104 140 / 0.18)',
+    },
+    '& > button': {
+      display: 'flex',
+      alignItems: 'center',
+      gap: '8px',
+      flex: '1 1 auto',
+      height: '100%',
+      padding: 0,
+      margin: 0,
+      border: 'none',
+      background: 'transparent',
+      font: 'inherit',
+      color: 'inherit',
+      cursor: 'inherit',
+      minWidth: 0,
+      overflow: 'hidden',
+      whiteSpace: 'nowrap',
+    },
+    '& selectedcontent': {
+      display: 'flex',
+      alignItems: 'center',
+      gap: '8px',
+      flex: '1 1 auto',
+      minWidth: 0,
+      overflow: 'hidden',
+      whiteSpace: 'nowrap',
+    },
+    '& selectedcontent span': {
+      overflow: 'hidden',
+      textOverflow: 'ellipsis',
+      whiteSpace: 'nowrap',
+      minWidth: 0,
+    },
+    '& selectedcontent svg': {
+      flexShrink: 0,
+      color: color.textSecondary,
+    },
+    '&::picker-icon': {
+      content: '""',
+      display: 'inline-block',
+      width: '14px',
+      height: '14px',
+      flexShrink: 0,
+      marginLeft: 'auto',
+      backgroundImage: selectChevronSvg,
+      backgroundRepeat: 'no-repeat',
+      backgroundPosition: 'center',
+      backgroundSize: '14px 14px',
+      transition: 'transform 160ms ease',
+    },
+    '&:open::picker-icon': {
+      transform: 'rotate(180deg)',
+    },
+    '&::picker(select)': {
+      appearance: 'base-select',
+      border: `1px solid ${color.border}`,
+      borderRadius: '8px',
+      background: color.surface,
+      padding: '4px',
+      marginBlock: '4px',
+      minWidth: 'anchor-size(width)',
+      maxWidth: 'min(420px, 90vw)',
+      boxShadow: elevation.md,
+    },
+    '& option': {
+      display: 'flex',
+      alignItems: 'center',
+      gap: '8px',
+      padding: '7px 10px',
+      borderRadius: '5px',
+      fontSize: '13px',
+      lineHeight: 1.35,
+      color: color.text,
+      background: 'transparent',
+      cursor: 'pointer',
+      whiteSpace: 'nowrap',
+      transition: 'background-color 100ms ease, color 100ms ease',
+    },
+    '& option svg': {
+      flexShrink: 0,
+      color: color.textSecondary,
+    },
+    '& option:checked svg': {
+      color: color.brand,
+    },
+    '& option:hover': {
+      background: color.surfaceSubtle,
+    },
+    '& option:focus-visible': {
+      background: color.surfaceSubtle,
+      outline: `2px solid ${color.focus}`,
+      outlineOffset: '-2px',
+    },
+    '& option:checked': {
+      background: color.brandTint,
+      color: color.brandHover,
+      fontWeight: 600,
+    },
+    '& option:disabled': {
+      color: color.textSecondary,
+      opacity: 0.55,
+      cursor: 'not-allowed',
+    },
+    '& option::checkmark': {
+      order: 1,
+      marginLeft: 'auto',
+      paddingLeft: '8px',
+      color: color.brand,
+      fontSize: '13px',
+      fontWeight: 700,
+      content: '"✓"',
+    },
+  },
+})
+
+const buttonBase = {
+  font: 'inherit',
+  fontSize: '14px',
+  fontWeight: 600,
+  height: density.controlHeight,
+  padding: '0 16px',
+  borderRadius: '4px',
+  border: '1px solid transparent',
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  gap: '8px',
+  cursor: 'pointer',
+  whiteSpace: 'nowrap',
+  textDecoration: 'none',
+  '& svg': { flex: 'none' },
+  '&:disabled, &[aria-disabled="true"]': {
+    cursor: 'not-allowed',
+    background: color.neutralTint,
+    borderColor: 'transparent',
+    color: color.textSecondary,
+  },
+  ...focusVisible,
+} as const
+
+export const button = {
+  primary: css({
+    ...buttonBase,
+    background: color.action,
+    color: color.actionText,
+    '&:hover:not(:disabled)': { background: color.actionHover },
+  }),
+  secondary: css({
+    ...buttonBase,
+    background: color.surface,
+    color: color.text,
+    borderColor: color.borderStrong,
+    '&:hover:not(:disabled)': { background: color.surfaceSubtle },
+  }),
+  ghost: css({
+    ...buttonBase,
+    background: 'transparent',
+    color: color.brand,
+    padding: '0 8px',
+    '&:hover:not(:disabled)': { background: color.brandTint },
+  }),
+  danger: css({
+    ...buttonBase,
+    background: color.danger,
+    color: color.dangerButtonText,
+    '&:hover:not(:disabled)': { background: color.dangerHover },
+  }),
+  small: css({ height: density.controlHeightSmall, fontSize: '13px', padding: '0 10px' }),
+}
+
+export const link = css({
+  color: color.brand,
+  fontWeight: 600,
+  textDecoration: 'none',
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '4px',
+  borderRadius: '2px',
+  '&:hover': { textDecoration: 'underline' },
+  ...focusVisible,
+})
+
+export const invertedLink = css({
+  color: color.headerLink,
+  fontWeight: 600,
+  textDecoration: 'none',
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '4px',
+  borderRadius: '2px',
+  '&:hover': { textDecoration: 'underline', color: color.headerText },
+  '&:focus-visible': { outline: `2px solid ${color.headerAccent}`, outlineOffset: '2px' },
+})
+
+export const visuallyHidden = css({
+  position: 'absolute',
+  width: '1px',
+  height: '1px',
+  padding: 0,
+  margin: '-1px',
+  overflow: 'hidden',
+  clip: 'rect(0 0 0 0)',
+  whiteSpace: 'nowrap',
+  border: 0,
+})
+
+export type Tone = 'success' | 'danger' | 'warning' | 'neutral' | 'info'
+
+export const tone: Record<Tone, { fg: string; bg: string; icon: string }> = {
+  success: { fg: color.successText, bg: color.successTint, icon: color.success },
+  danger: { fg: color.dangerText, bg: color.dangerTint, icon: color.danger },
+  warning: { fg: color.warning, bg: color.warningTint, icon: color.warning },
+  neutral: { fg: color.textSecondary, bg: color.neutralTint, icon: color.neutral },
+  info: { fg: color.brandHover, bg: color.brandTint, icon: color.brand },
+}

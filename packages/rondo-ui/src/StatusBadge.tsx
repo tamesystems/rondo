@@ -1,0 +1,41 @@
+import { css, type Handle } from 'remix/component'
+
+import { Icon, type IconName } from './icons.tsx'
+import { tone as tones, type Tone } from './styles.ts'
+
+export interface StatusBadgeProps {
+  tone: Tone
+  icon: IconName
+  label: string
+}
+
+/** Principle 4: status is icon + label + tint, never color alone. */
+export function StatusBadge(handle: Handle<StatusBadgeProps>) {
+  return () => {
+    const { tone, icon, label } = handle.props
+    const colors = tones[tone]
+    return (
+      <span
+        mix={css({
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: '6px',
+          height: '24px',
+          padding: '0 10px 0 8px',
+          borderRadius: '0.75rem',
+          border: '1px solid rgb(22 21 19 / 0.08)',
+          fontSize: '12px',
+          fontWeight: 600,
+          whiteSpace: 'nowrap',
+        })}
+        style={{
+          background: colors.bg,
+          color: colors.fg,
+        }}
+      >
+        <Icon name={icon} size={14} color={colors.icon} />
+        {label}
+      </span>
+    )
+  }
+}

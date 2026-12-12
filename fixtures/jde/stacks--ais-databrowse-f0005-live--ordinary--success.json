@@ -1,0 +1,54 @@
+{
+  "page": "stacks",
+  "orchestration": "AIS_DATABROWSE_F0005_LIVE",
+  "kind": "ordinary",
+  "expected": "success",
+  "status": 200,
+  "capturedAt": "2026-12-11T21:24:49.687Z",
+  "environment": "JPS920",
+  "response": {
+    "fs_DATABROWSE_F0005": {
+      "title": "Data Browser - F0005 [User Defined Code Values]",
+      "data": {
+        "gridData": {
+          "id": 54,
+          "fullGridId": "54",
+          "columns": {
+            "F0005_KY": "User Def Code",
+            "F0005_DL01": "Description",
+            "F0005_DL02": "Description"
+          },
+          "rowset": [
+            {
+              "F0005_KY": " ",
+              "F0005_DL01": "               .",
+              "F0005_DL02": " "
+            },
+            {
+              "F0005_KY": "        00",
+              "F0005_DL01": "PRP Order, Pre-Quote Accept",
+              "F0005_DL02": " "
+            },
+            {
+              "F0005_KY": "        05",
+              "F0005_DL01": "Order Created",
+              "F0005_DL02": " "
+            }
+          ],
+          "summary": {
+            "records": 3,
+            "moreRecords": true
+          }
+        }
+      },
+      "errors": [],
+      "warnings": []
+    },
+    "stackId": 2,
+    "stateId": 1,
+    "rid": "6996c2e59ebaa36f",
+    "currentApp": "DATABROWSE_F0005",
+    "timeStamp": "2026-12-11:21.24.49",
+    "sysErrors": []
+  }
+}

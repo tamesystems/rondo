@@ -1,0 +1,662 @@
+import { on, type RemixNode } from 'remix/component'
+
+import {
+  Banner,
+  Button,
+  card,
+  color,
+  Icon,
+  muted,
+  SelectField,
+  StatusBadge,
+  TextAreaField,
+} from '@tamesystems/rondo-ui'
+
+import { selectAttachmentsViewModel, uiStateKey } from '../block-viewmodels.ts'
+import {
+  evaluatePredicate,
+  evaluateText,
+  formatDisplayValue,
+  readPath,
+  type EvalContext,
+} from '../eval.ts'
+import {
+  applyColumnMapping,
+  parseSpreadsheetFile,
+  suggestColumnMapping,
+  type ParsedSpreadsheet,
+} from '../file-import.ts'
+import type { ActionButtonSpec, StackAction, StackBlock } from '../spec.ts'
+import { downloadTemplateCsv } from '../table-utils.ts'
+import {
+  actionRow,
+  attachCard,
+  attachComposer,
+  attachHeader,
+  attachItem,
+  attachLink,
+  attachList,
+  attachNotePre,
+  attachUploadBtn,
+  attachUploadDisabled,
+  attachUploadHint,
+  attachUploadRow,
+  emptyState,
+  factsTitle,
+  hiddenFileInput,
+  mapperActions,
+  mapperBox,
+  mapperGrid,
+  mapperPreviewGrid,
+  mapperPreviewRow,
+  mapperPreviewTitle,
+  mapperPreviewWrap,
+  springboardAddTile,
+  springboardDesc,
+  springboardGrid,
+  springboardTile,
+  springboardTitle,
+  springboardTop,
+  uploadActions,
+  uploadBtnDisabled,
+  uploadBtnLabel,
+  uploadCard,
+  uploadDesc,
+  uploadErrorText,
+  uploadHeader,
+  uploadMetaLine,
+  uploadTitleWrap,
+} from './block-styles.ts'
+import type { BlockCallbacks } from './block-types.ts'
+import { renderActionButton } from './canvas-decorator.tsx'
+
+interface UploadMeta {
+  readonly filename?: string | undefined
+  readonly rowCount?: number | undefined
+  readonly error?: string | undefined
+}
+
+function readUploadMeta(state: Readonly<Record<string, unknown>>, key: string): UploadMeta {
+  const raw = readPath(state, key)
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return {}
+  }
+  const candidate = raw as Partial<UploadMeta>
+  return {
+    filename: typeof candidate.filename === 'string' ? candidate.filename : undefined,
+    rowCount: typeof candidate.rowCount === 'number' ? candidate.rowCount : undefined,
+    error: typeof candidate.error === 'string' ? candidate.error : undefined,
+  }
+}
+
+function renderFileUploadStatus(meta: UploadMeta): RemixNode {
+  return (
+    <>
+      {meta.rowCount !== undefined && meta.filename ? (
+        <div>
+          <StatusBadge
+            tone="success"
+            icon="check"
+            label={`Loaded ${meta.rowCount.toLocaleString()} ${meta.rowCount === 1 ? 'row' : 'rows'} from ${meta.filename}`}
+          />
+        </div>
+      ) : null}
+      {meta.error ? (
+        <p role="alert" mix={uploadErrorText}>
+          {meta.error}
+        </p>
+      ) : null}
+    </>
+  )
+}
+
+interface PendingUploadMapping {
+  readonly data: ParsedSpreadsheet
+  readonly mapping: Readonly<Record<string, string>>
+}
+
+function readPendingUploadMapping(
+  state: Readonly<Record<string, unknown>>,
+  key: string,
+): PendingUploadMapping | undefined {
+  const raw = readPath(state, key)
+  if (typeof raw !== 'object' || raw === null || !('data' in raw) || !('mapping' in raw)) {
+    return undefined
+  }
+  return raw as PendingUploadMapping
+}
+
+function renderUploadColumnMapper(options: {
+  readonly block: Extract<StackBlock, { kind: 'fileUpload' }>
+  readonly requiredCols: readonly string[]
+  readonly pending: PendingUploadMapping
+  readonly pendingKey: string
+  readonly metaKey: string
+  readonly callbacks: BlockCallbacks
+}): RemixNode {
+  const { block, requiredCols, pending, pendingKey, metaKey, callbacks } = options
+  const allMapped = requiredCols.every((col) => (pending.mapping[col] ?? '').trim() !== '')
+  const previewRows = pending.data.rows.slice(0, 3)
+  return (
+    <div mix={mapperBox} aria-label="Map spreadsheet columns">
+      <Banner
+        tone="info"
+        headline={`Map columns from ${pending.data.filename}`}
+        guidance="Match your spreadsheet columns to the required fields below, then load all rows."
+      />
+      <div mix={mapperGrid}>
+        {requiredCols.map((reqCol) => (
+          <SelectField
+            key={reqCol}
+            id={`map-${block.id}-${reqCol}`}
+            label={`Required: ${reqCol}`}
+            value={pending.mapping[reqCol] ?? ''}
+            options={[
+              { value: '', label: 'Choose spreadsheet column…' },
+              ...pending.data.headers.map((hdr) => ({ value: hdr, label: hdr })),
+            ]}
+            onChange={(sourceHeader) =>
+              callbacks.onSetState(pendingKey, {
+                ...pending,
+                mapping: { ...pending.mapping, [reqCol]: sourceHeader },
+              })
+            }
+          />
+        ))}
+      </div>
+      {previewRows.length > 0 ? (
+        <div mix={mapperPreviewWrap}>
+          <span mix={mapperPreviewTitle}>{`Preview (first ${previewRows.length} rows)`}</span>
+          <div mix={mapperPreviewGrid}>
+            {previewRows.map((row, idx) => (
+              <div key={idx} mix={mapperPreviewRow}>
+                {requiredCols
+                  .map((reqCol) => {
+                    const src = pending.mapping[reqCol]
+                    const val = src ? (row[src] ?? '') : '—'
+                    return `${reqCol}: ${val || '—'}`
+                  })
+                  .join(' · ')}
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : null}
+      <div mix={mapperActions}>
+        <Button
+          size="sm"
+          variant="primary"
+          disabled={!allMapped}
+          onPress={() => {
+            const mappedRows = applyColumnMapping(pending.data.rows, pending.mapping)
+            callbacks.onSetState(block.targetStateKey, mappedRows)
+            callbacks.onSetState(pendingKey, undefined)
+            callbacks.onSetState(metaKey, {
+              filename: pending.data.filename,
+              rowCount: mappedRows.length,
+            })
+          }}
+        >
+          {`Apply mapping & load ${pending.data.rows.length.toLocaleString()} rows`}
+        </Button>
+        <Button
+          size="sm"
+          variant="ghost"
+          onPress={() => callbacks.onSetState(pendingKey, undefined)}
+        >
+          Cancel
+        </Button>
+      </div>
+    </div>
+  )
+}
+
+function processUploadedSpreadsheet(options: {
+  readonly file: File
+  readonly block: Extract<StackBlock, { kind: 'fileUpload' }>
+  readonly requiredCols: readonly string[]
+  readonly metaKey: string
+  readonly pendingKey: string
+  readonly callbacks: BlockCallbacks
+}): void {
+  const { file, block, requiredCols, metaKey, pendingKey, callbacks } = options
+  void parseSpreadsheetFile(file, { maxRows: block.maxRows }).then((result) => {
+    if (!result.ok) {
+      callbacks.onSetState(pendingKey, undefined)
+      callbacks.onSetState(metaKey, { filename: file.name, error: result.error })
+      return
+    }
+    const headerSet = new Set(result.data.headers)
+    const missing = requiredCols.filter((col) => !headerSet.has(col))
+    if (missing.length > 0) {
+      callbacks.onSetState(metaKey, {})
+      callbacks.onSetState(pendingKey, {
+        data: result.data,
+        mapping: suggestColumnMapping(result.data.headers, requiredCols),
+      })
+      return
+    }
+    callbacks.onSetState(pendingKey, undefined)
+    callbacks.onSetState(block.targetStateKey, result.data.rows)
+    callbacks.onSetState(metaKey, {
+      filename: result.data.filename,
+      rowCount: result.data.rows.length,
+    })
+  })
+}
+
+function renderUploadClearButton(options: {
+  readonly show: boolean
+  readonly busy: boolean
+  readonly onClear: () => void
+}): RemixNode {
+  if (!options.show) {
+    return null
+  }
+  return (
+    <Button size="sm" variant="ghost" disabled={options.busy} onPress={options.onClear}>
+      Clear
+    </Button>
+  )
+}
+
+export function renderFileUploadBlock(
+  block: Extract<StackBlock, { kind: 'fileUpload' }>,
+  ctx: EvalContext,
+  callbacks: BlockCallbacks,
+): RemixNode {
+  const metaKey = uiStateKey.uploadMeta(block.id)
+  const pendingKey = `__upload_pending_${block.id}`
+  const meta = readUploadMeta(ctx.state, metaKey)
+  const pending = readPendingUploadMapping(ctx.state, pendingKey)
+  const isEditor = callbacks.editor !== undefined
+  const disabled = isEditor || callbacks.busy
+  const requiredCols = (block.requiredColumns ?? []).filter((col) => col.trim() !== '')
+
+  const handleFile = (file: File) =>
+    processUploadedSpreadsheet({ file, block, requiredCols, metaKey, pendingKey, callbacks })
+
+  return (
+    <section key={block.id} mix={[card, uploadCard]}>
+      <div mix={uploadHeader}>
+        <div mix={uploadTitleWrap}>
+          <h3 mix={factsTitle}>{block.title}</h3>
+          {block.description ? <p mix={[muted, uploadDesc]}>{block.description}</p> : null}
+        </div>
+        <div mix={uploadActions}>
+          {requiredCols.length > 0 && !isEditor ? (
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={callbacks.busy}
+              onPress={() => downloadTemplateCsv(block.title, requiredCols)}
+            >
+              <Icon name="download" size={14} />
+              Download template (.csv)
+            </Button>
+          ) : null}
+          <label
+            mix={[
+              uploadBtnLabel,
+              disabled ? uploadBtnDisabled : undefined,
+              on('click', (event) => {
+                if (disabled) {
+                  event.preventDefault()
+                }
+              }),
+            ]}
+          >
+            <Icon name="upload" size={14} />
+            Choose CSV or Excel file
+            <input
+              type="file"
+              accept=".csv,.xlsx,.xls,text/csv"
+              disabled={disabled}
+              mix={[
+                hiddenFileInput,
+                on('change', (event) => {
+                  const file = event.currentTarget.files?.[0]
+                  event.currentTarget.value = ''
+                  if (file && !isEditor) {
+                    handleFile(file)
+                  }
+                }),
+              ]}
+            />
+          </label>
+          {renderUploadClearButton({
+            show: meta.rowCount !== undefined && !isEditor,
+            busy: callbacks.busy,
+            onClear: () => {
+              callbacks.onSetState(block.targetStateKey, [])
+              callbacks.onSetState(metaKey, {})
+            },
+          })}
+        </div>
+      </div>
+      {requiredCols.length > 0 ? (
+        <p mix={[muted, uploadMetaLine]}>
+          {`Required columns: ${requiredCols.join(', ')}`}
+          {block.maxRows ? ` · Up to ${block.maxRows.toLocaleString()} rows` : ''}
+        </p>
+      ) : null}
+      {renderFileUploadStatus(meta)}
+      {pending !== undefined && !isEditor
+        ? renderUploadColumnMapper({
+            block,
+            requiredCols,
+            pending,
+            pendingKey,
+            metaKey,
+            callbacks,
+          })
+        : null}
+    </section>
+  )
+}
+
+function renderAttachmentNoteComposer(options: {
+  readonly block: Extract<StackBlock, { kind: 'attachments' }>
+  readonly ctx: EvalContext
+  readonly stateKey: string
+  readonly draftKey: string
+  readonly draftText: string
+  readonly disabled: boolean
+  readonly callbacks: BlockCallbacks
+}): RemixNode {
+  const { block, ctx, stateKey, draftKey, draftText, disabled, callbacks } = options
+  const nativeMo = block.mediaObject
+  const hasOrchAdd = Boolean(block.addBinding && block.addBinding.trim() !== '')
+  if (!nativeMo && !hasOrchAdd) {
+    return null
+  }
+  const noteInput = block.addNoteInput?.trim() || 'Text'
+  const handleSave = () => {
+    if (nativeMo && callbacks.onAddNativeAttachmentNote) {
+      const keys = nativeMo.keyInputs.map((expr) => evaluateText(expr, ctx))
+      callbacks.onSetState(draftKey, '')
+      callbacks.onAddNativeAttachmentNote(stateKey, nativeMo.structure, keys, draftText)
+      return
+    }
+    callbacks.onRunActions([
+      {
+        type: 'callOrchestration',
+        binding: block.addBinding ?? '',
+        inputs: { ...block.inputs, [noteInput]: { $state: draftKey } },
+        confirm: true,
+        onSuccess: [
+          { type: 'setState', key: draftKey, value: '' },
+          {
+            type: 'callOrchestration',
+            binding: block.binding,
+            inputs: block.inputs,
+            targetStateKey: stateKey,
+          },
+        ],
+      },
+    ])
+  }
+  return (
+    <div mix={attachComposer}>
+      <TextAreaField
+        id={`attach-note-${block.id}`}
+        label="Add Media Object note"
+        value={draftText}
+        rows={3}
+        placeholder="Enter a note to save to JD Edwards…"
+        disabled={disabled}
+        onChange={(value) => callbacks.onSetState(draftKey, value)}
+      />
+      <div>
+        <Button
+          size="sm"
+          variant="primary"
+          disabled={disabled || draftText.trim() === ''}
+          onPress={handleSave}
+        >
+          Save note to EnterpriseOne
+        </Button>
+      </div>
+    </div>
+  )
+}
+
+function renderAttachmentBinaryUploader(options: {
+  readonly block: Extract<StackBlock, { kind: 'attachments' }>
+  readonly stateKey: string
+  readonly disabled: boolean
+  readonly callbacks: BlockCallbacks
+}): RemixNode {
+  const { block, stateKey, disabled, callbacks } = options
+  if (!block.uploadBinding || block.uploadBinding.trim() === '') {
+    return null
+  }
+  const accept = (
+    block.acceptedFileTypes ?? ['.pdf', '.png', '.jpg', '.jpeg', '.xlsx', '.csv']
+  ).join(',')
+  const maxMb = block.maxFileSizeMb ?? 5
+  return (
+    <div mix={attachUploadRow}>
+      <label mix={[attachUploadBtn, disabled ? attachUploadDisabled : undefined]}>
+        <Icon name="upload" size={13} />
+        <span>Attach file (F00165)</span>
+        <input
+          type="file"
+          accept={accept}
+          disabled={disabled}
+          aria-label={`Upload attachment for ${block.title}`}
+          mix={[
+            hiddenFileInput,
+            on('change', (event) => {
+              const file = event.currentTarget.files?.[0]
+              event.currentTarget.value = ''
+              if (file && block.uploadBinding) {
+                callbacks.onUploadAttachment?.({
+                  uploadBinding: block.uploadBinding,
+                  refreshBinding: block.binding,
+                  inputs: block.inputs,
+                  targetStateKey: stateKey,
+                  file,
+                  acceptedFileTypes: block.acceptedFileTypes,
+                  maxFileSizeMb: block.maxFileSizeMb,
+                })
+              }
+            }),
+          ]}
+        />
+      </label>
+      <span mix={[muted, attachUploadHint]}>{`Up to ${maxMb} MB (${accept})`}</span>
+    </div>
+  )
+}
+
+export function renderAttachmentsBlock(
+  block: Extract<StackBlock, { kind: 'attachments' }>,
+  ctx: EvalContext,
+  callbacks: BlockCallbacks,
+): RemixNode {
+  const stateKey = uiStateKey.attachments(block.id)
+  const draftKey = uiStateKey.attachmentsDraft(block.id)
+  const loaded = readPath(ctx.state, stateKey)
+  const draftText = formatDisplayValue(readPath(ctx.state, draftKey))
+  const isEditor = callbacks.editor !== undefined
+  const disabled = isEditor || callbacks.busy
+  const { noteText, items } = selectAttachmentsViewModel(block, loaded)
+  const hasData = noteText !== '' || items.length > 0
+
+  return (
+    <section key={block.id} aria-label={block.title} mix={[card, attachCard]}>
+      <div mix={attachHeader}>
+        <h3 mix={factsTitle}>{block.title}</h3>
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={disabled}
+          onPress={() => {
+            if (block.mediaObject && callbacks.onLoadNativeAttachments) {
+              const keys = block.mediaObject.keyInputs.map((expr) => evaluateText(expr, ctx))
+              callbacks.onLoadNativeAttachments(stateKey, block.mediaObject.structure, keys)
+              return
+            }
+            callbacks.onRunActions([
+              {
+                type: 'callOrchestration',
+                binding: block.binding,
+                inputs: block.inputs,
+                targetStateKey: stateKey,
+              },
+            ])
+          }}
+        >
+          {loaded === undefined ? 'Load attachments' : 'Refresh attachments'}
+        </Button>
+      </div>
+      {noteText !== '' ? <pre mix={attachNotePre}>{noteText}</pre> : null}
+      {items.length > 0 ? (
+        <ul mix={attachList}>
+          {items.map((item, idx) => (
+            <li key={`${item.name}-${idx}`} mix={attachItem}>
+              {item.url ? (
+                <a href={item.url} target="_blank" rel="noopener noreferrer" mix={attachLink}>
+                  <span>{item.name}</span>
+                  <Icon name="external" size={13} />
+                </a>
+              ) : (
+                <span>{item.name}</span>
+              )}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {!hasData ? (
+        <p mix={[muted, emptyState]}>
+          {loaded === undefined
+            ? 'Click Load attachments to read Media Object notes and links from JD Edwards.'
+            : (block.emptyMessage ?? 'No Media Object notes or attachments found.')}
+        </p>
+      ) : null}
+      {renderAttachmentNoteComposer({
+        block,
+        ctx,
+        stateKey,
+        draftKey,
+        draftText,
+        disabled,
+        callbacks,
+      })}
+      {renderAttachmentBinaryUploader({ block, stateKey, disabled, callbacks })}
+    </section>
+  )
+}
+
+function inferTileBadge(button: ActionButtonSpec): string | undefined {
+  if (button.badge?.trim()) {
+    return button.badge.trim()
+  }
+  const appStep = button.actions.find(
+    (step): step is Extract<StackAction, { type: 'openE1App' }> => step.type === 'openE1App',
+  )
+  return appStep?.appId
+}
+
+function renderSpringboardTiles(
+  block: Extract<StackBlock, { kind: 'actions' }>,
+  ctx: EvalContext,
+  callbacks: BlockCallbacks,
+): RemixNode {
+  const editor = callbacks.editor
+  return (
+    <div key={block.id} mix={springboardGrid} role="list" aria-label="EnterpriseOne springboard">
+      {block.buttons.map((button) => {
+        const visible = button.visible === undefined || evaluatePredicate(button.visible, ctx)
+        if (!visible && editor === undefined) {
+          return null
+        }
+        const disabled =
+          editor === undefined &&
+          (callbacks.busy ||
+            (button.disabled !== undefined && evaluatePredicate(button.disabled, ctx)))
+        const badge = inferTileBadge(button)
+        return (
+          <button
+            key={button.id}
+            type="button"
+            disabled={disabled}
+            mix={[
+              card,
+              springboardTile,
+              on('click', (event) => {
+                if (editor !== undefined) {
+                  event.stopPropagation()
+                  editor.onSelectAction?.(callbacks.cardId, block.id, button.id)
+                  return
+                }
+                if (callbacks.inspectMode && callbacks.onInspectTarget) {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  callbacks.onInspectTarget({
+                    kind: 'action',
+                    cardId: callbacks.cardId,
+                    blockId: block.id,
+                    buttonId: button.id,
+                  })
+                  return
+                }
+                callbacks.onRunActions(button.actions)
+              }),
+            ]}
+          >
+            <div mix={springboardTop}>
+              <Icon name={badge ? 'external' : 'arrowRight'} size={15} color={color.brand} />
+              {badge ? <StatusBadge tone="info" icon="info" label={badge} /> : null}
+            </div>
+            <strong mix={springboardTitle}>{button.label}</strong>
+            {button.description ? (
+              <span mix={[muted, springboardDesc]}>{button.description}</span>
+            ) : null}
+          </button>
+        )
+      })}
+      {editor?.onQuickAddButton ? (
+        <button
+          type="button"
+          mix={[
+            springboardAddTile,
+            on('click', (event) => {
+              event.stopPropagation()
+              editor.onQuickAddButton?.(callbacks.cardId, block.id)
+            }),
+          ]}
+        >
+          + Add tile
+        </button>
+      ) : null}
+    </div>
+  )
+}
+
+export function renderActionsBlock(
+  block: Extract<StackBlock, { kind: 'actions' }>,
+  ctx: EvalContext,
+  callbacks: BlockCallbacks,
+): RemixNode {
+  if (block.layout === 'tiles') {
+    return renderSpringboardTiles(block, ctx, callbacks)
+  }
+  return (
+    <div key={block.id} mix={actionRow}>
+      {block.buttons.map((button) => renderActionButton(block.id, button, ctx, callbacks))}
+      {callbacks.editor?.onQuickAddButton ? (
+        <span mix={on('click', (event) => event.stopPropagation())}>
+          <Button
+            size="sm"
+            variant="ghost"
+            onPress={() => callbacks.editor?.onQuickAddButton?.(callbacks.cardId, block.id)}
+          >
+            + Add button
+          </Button>
+        </span>
+      ) : null}
+    </div>
+  )
+}

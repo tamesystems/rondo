@@ -1,0 +1,2038 @@
+import { css, on, ref, type Handle, type RemixNode } from 'remix/component'
+
+import { assertNever, type EnterpriseOne } from '@tamesystems/rondo-host'
+import {
+  Banner,
+  Button,
+  card,
+  color,
+  DetailDrawer,
+  font,
+  hmiDensityScope,
+  Icon,
+  ModalDialog,
+  muted,
+  requestRender,
+  StateScreen,
+  StatusBadge,
+  TextAreaField,
+  TextField,
+  type IconName,
+  type Tone,
+} from '@tamesystems/rondo-ui'
+
+import {
+  downloadBulkIssuesCsv,
+  type BulkLedgerRecord,
+  type MutationCheckpoint,
+  type StackRuntimeEnv,
+} from './bulk-recovery.ts'
+import type { JdeOutcomeStatus } from './classify.ts'
+import { evaluateText, type EvalContext } from './eval.ts'
+import type { StackTagBridge } from './ignition-tags.ts'
+import {
+  createStackTranslator,
+  resolveJdeLocalePreferences,
+  type JdeLocalePreferences,
+  type StackTranslator,
+} from './i18n.ts'
+import { collectSpecReferencedRoles, loadJdeUserRoles } from './jde-roles.ts'
+import { hasLintErrors, lintStackSpec, type LintFinding } from './lint.ts'
+import type { FormFieldSpec, StackCard, StackSpec } from './spec.ts'
+import { findFirstScanFieldInCard } from './stack-ir.ts'
+import type { StackSelection } from './stack-patch.ts'
+import {
+  StackSession,
+  type ActivityLogEntry,
+  type BulkRunSummary,
+  type PendingConfirmation,
+  type ReconcileCheckState,
+} from './stack-session.ts'
+import { renderStackBlock, type StackCanvasEditor } from './StackBlocks.tsx'
+import { buildSupportBundle } from './support-bundle.ts'
+
+export interface StackRendererProps {
+  readonly spec: StackSpec
+  readonly enterpriseOne: EnterpriseOne
+  /** Optional query string override (defaults to `window.location.search` in Run mode). */
+  readonly urlSearch?: string | undefined
+  /** Optional active JD Edwards roles (`F95921`) used for `hasRole` visibility predicates. */
+  readonly roles?: readonly string[] | undefined
+  /** Optional live-state observer for Run-mode debugging drawers. */
+  readonly onStateChange?:
+    | ((snapshot: {
+        readonly cardId: string
+        readonly state: Readonly<Record<string, unknown>>
+      }) => void)
+    | undefined
+  /** When set, turns StackRenderer into a clickable, side-effect-free visual authoring canvas. */
+  readonly editor?: StackCanvasEditor | undefined
+  /** Run-mode element inspector toggle: clicking any block jumps straight to Design mode. */
+  readonly inspectMode?: boolean | undefined
+  readonly onInspectTarget?: ((selection: StackSelection) => void) | undefined
+  /** Renders desktop tables as thumb-friendly cards (`'handheld'`) or gloved-hand touch HMI (`'hmi'`). */
+  readonly viewport?: 'desktop' | 'handheld' | 'hmi' | undefined
+  /** Optional Ignition Perspective / Studio OPC-UA PLC tag bridge. */
+  readonly tagBridge?: StackTagBridge | undefined
+  /** Optional Ignition Gateway connectivity status (defaults to connected). */
+  readonly gatewayConnected?: boolean | undefined
+  /** Optional custom runtime environment (Gateway SQLite storage/locks, tests). */
+  readonly runtimeEnv?: StackRuntimeEnv | undefined
+  /** Optional observer invoked whenever a new JDE / tag activity entry is recorded. */
+  readonly onActivity?: ((entry: ActivityLogEntry) => void) | undefined
+  /** Optional simulated hardware barcode scan dispatched into the active card's first `scan` field. */
+  readonly simulatedScan?: { readonly seq: number; readonly value: string } | undefined
+}
+
+function outcomeTone(status: JdeOutcomeStatus): Tone {
+  switch (status) {
+    case 'success':
+      return 'success'
+    case 'failure':
+      return 'danger'
+    case 'unknown':
+      return 'warning'
+    default:
+      return assertNever(status)
+  }
+}
+
+function lintErrorSummary(findings: readonly LintFinding[]): string {
+  return findings
+    .filter((finding) => finding.severity === 'error')
+    .map((finding) => `${finding.location}: ${finding.message}`)
+    .join(' ')
+}
+
+function outcomeLabel(status: JdeOutcomeStatus): string {
+  switch (status) {
+    case 'success':
+      return 'Succeeded'
+    case 'failure':
+      return 'Failed'
+    case 'unknown':
+      return 'Unconfirmed'
+    default:
+      return assertNever(status)
+  }
+}
+
+function outcomeIcon(status: JdeOutcomeStatus): IconName {
+  if (status === 'success') {
+    return 'check'
+  }
+  return status === 'failure' ? 'x' : 'alert'
+}
+
+function stepBadgeTone(current: boolean, done: boolean) {
+  if (current) {
+    return stepBadgeActive
+  }
+  return done ? stepBadgeDone : undefined
+}
+
+function renderCardTabs(
+  cards: readonly StackCard[],
+  activeCardId: string,
+  busy: boolean,
+  navigation: 'tabs' | 'stepper' | undefined,
+  canNavigateTo: (cardId: string) => {
+    readonly allowed: boolean
+    readonly reason?: string | undefined
+  },
+  onSelect: (cardId: string) => void,
+  t?: StackTranslator,
+): RemixNode {
+  if (cards.length <= 1) {
+    return null
+  }
+  if (navigation === 'stepper') {
+    const activeIdx = Math.max(
+      0,
+      cards.findIndex((c) => c.id === activeCardId),
+    )
+    return (
+      <nav aria-label="Guided steps" mix={stepperNav}>
+        <ol mix={stepperList}>
+          {cards.map((card, idx) => {
+            const current = card.id === activeCardId
+            const done = idx < activeIdx
+            const guard = current ? { allowed: true } : canNavigateTo(card.id)
+            return (
+              <li key={card.id} mix={stepperItem}>
+                <button
+                  type="button"
+                  aria-current={current ? 'step' : undefined}
+                  title={guard.reason}
+                  disabled={busy}
+                  mix={[
+                    stepperBtn,
+                    current ? stepperBtnActive : undefined,
+                    !guard.allowed ? guardedTab : undefined,
+                    on('click', () => {
+                      if (!current) {
+                        onSelect(card.id)
+                      }
+                    }),
+                  ]}
+                >
+                  <span mix={[stepBadge, stepBadgeTone(current, done)]}>
+                    {done ? '✓' : String(idx + 1)}
+                  </span>
+                  <span>{t ? t(`card.${card.id}.title`, card.title) : card.title}</span>
+                </button>
+              </li>
+            )
+          })}
+        </ol>
+      </nav>
+    )
+  }
+  return (
+    <nav aria-label="Stack cards" mix={cardNav}>
+      <div role="tablist" aria-label="Cards" mix={cardTabs}>
+        {cards.map((card) => {
+          const selected = card.id === activeCardId
+          const guard = selected ? { allowed: true } : canNavigateTo(card.id)
+          return (
+            <button
+              key={card.id}
+              type="button"
+              role="tab"
+              aria-selected={selected}
+              title={guard.reason}
+              disabled={busy}
+              mix={[
+                selected ? cardTabActive : cardTabInactive,
+                !guard.allowed ? guardedTab : undefined,
+                on('click', () => {
+                  if (!selected) {
+                    onSelect(card.id)
+                  }
+                }),
+              ]}
+            >
+              {t ? t(`card.${card.id}.title`, card.title) : card.title}
+            </button>
+          )
+        })}
+      </div>
+    </nav>
+  )
+}
+
+function renderStepperFooter(
+  spec: StackSpec,
+  activeCardId: string,
+  busy: boolean,
+  onSelect: (cardId: string) => void,
+): RemixNode {
+  if (spec.meta.navigation !== 'stepper' || spec.cards.length <= 1) {
+    return null
+  }
+  const idx = spec.cards.findIndex((c) => c.id === activeCardId)
+  if (idx < 0) {
+    return null
+  }
+  const prev = spec.cards[idx - 1]
+  const next = spec.cards[idx + 1]
+  return (
+    <div mix={stepperFooter}>
+      <div>
+        {prev ? (
+          <Button size="sm" variant="secondary" disabled={busy} onPress={() => onSelect(prev.id)}>
+            <Icon name="arrowLeft" size={14} />
+            {`Back: ${prev.title}`}
+          </Button>
+        ) : null}
+      </div>
+      <div>
+        {next ? (
+          <Button size="sm" variant="primary" disabled={busy} onPress={() => onSelect(next.id)}>
+            {`Next: ${next.title}`}
+            <Icon name="arrowRight" size={14} />
+          </Button>
+        ) : null}
+      </div>
+    </div>
+  )
+}
+
+function renderConfirmModal(
+  pending: PendingConfirmation | undefined,
+  ctx: EvalContext,
+  onDismiss: () => void,
+): RemixNode {
+  if (pending === undefined) {
+    return null
+  }
+  return (
+    <ModalDialog
+      title={pending.title}
+      onCancel={onDismiss}
+      footer={
+        <>
+          <Button variant="secondary" onPress={onDismiss}>
+            Cancel
+          </Button>
+          <Button variant="primary" onPress={pending.onConfirm}>
+            {pending.actionLabel}
+          </Button>
+        </>
+      }
+    >
+      <p mix={confirmCopy}>{evaluateText({ $template: pending.message }, ctx)}</p>
+    </ModalDialog>
+  )
+}
+
+function renderRecoveredBulkBanner(
+  recovered: BulkLedgerRecord | undefined,
+  onDismiss: () => void,
+): RemixNode {
+  if (recovered === undefined) {
+    return null
+  }
+  const headline =
+    recovered.status === 'stopped'
+      ? `Previous "${recovered.label}" stopped at row ${recovered.completed} of ${recovered.total}`
+      : `Previous "${recovered.label}" was interrupted (${recovered.completed} of ${recovered.total} rows processed)`
+  const guidance =
+    `${recovered.succeeded} succeeded, ${recovered.failed} failed before this tab closed or stopped. ` +
+    'Check JD Edwards before re-running any unconfirmed rows.'
+  return (
+    <div mix={recoveryBox}>
+      <Banner tone="warning" headline={headline} guidance={guidance} />
+      <div mix={summaryActions}>
+        <Button size="sm" variant="secondary" onPress={onDismiss}>
+          Dismiss recovery notice
+        </Button>
+      </div>
+    </div>
+  )
+}
+
+function renderBulkSummaryPanel(
+  summary: BulkRunSummary | undefined,
+  busy: boolean,
+  onRetryFailed: () => void,
+  onDismiss: () => void,
+): RemixNode {
+  if (summary === undefined || (summary.failed === 0 && summary.unconfirmed === 0)) {
+    return null
+  }
+  const issues = summary.outcomes.filter((item) => item.status !== 'success')
+  const preview = issues.slice(0, 5)
+  const remaining = issues.length - preview.length
+  return (
+    <section aria-label="Batch issues" mix={[card, summaryCard]}>
+      <div mix={summaryHeader}>
+        <strong mix={summaryTitle}>
+          {`${summary.label}: ${summary.failed} failed${summary.unconfirmed > 0 ? `, ${summary.unconfirmed} unconfirmed` : ''}`}
+        </strong>
+        <div mix={summaryActions}>
+          {summary.failed > 0 ? (
+            <Button size="sm" variant="primary" disabled={busy} onPress={onRetryFailed}>
+              {`Retry failed rows (${summary.failed})`}
+            </Button>
+          ) : null}
+          <Button
+            size="sm"
+            variant="secondary"
+            onPress={() => downloadBulkIssuesCsv(summary.label, summary.outcomes)}
+          >
+            <Icon name="download" size={14} />
+            Export failed CSV
+          </Button>
+          <Button size="sm" variant="ghost" onPress={onDismiss}>
+            Dismiss
+          </Button>
+        </div>
+      </div>
+      <ul mix={issueList}>
+        {preview.map((item) => (
+          <li key={item.rowIndex} mix={issueItem}>
+            <strong>{`Row ${item.rowIndex + 1}`}</strong>
+            <span>{item.status === 'unknown' ? ' (Unconfirmed): ' : ': '}</span>
+            <span>{item.message}</span>
+          </li>
+        ))}
+      </ul>
+      {remaining > 0 ? (
+        <p mix={[muted, issueMore]}>
+          {`And ${remaining} more ${remaining === 1 ? 'row' : 'rows'}. Export CSV to review every issue.`}
+        </p>
+      ) : null}
+    </section>
+  )
+}
+
+function renderPendingReconcileBanner(
+  checkpoint: MutationCheckpoint | undefined,
+  reconcileCheck: ReconcileCheckState,
+  onCheck: () => void,
+  onAcknowledge: () => void,
+): RemixNode {
+  if (checkpoint === undefined) {
+    return null
+  }
+  const headline =
+    checkpoint.status === 'in-flight'
+      ? `Previous "${checkpoint.label}" was interrupted before EnterpriseOne replied`
+      : `Confirm "${checkpoint.label}" in JD Edwards before continuing`
+  const baseGuidance = `${checkpoint.message} (${checkpoint.orchestration}: ${checkpoint.inputsSummary}).`
+  let detailGuidance =
+    'Check EnterpriseOne to confirm whether this write completed before sending another update.'
+  if (reconcileCheck.phase === 'checked' && reconcileCheck.summary) {
+    detailGuidance = reconcileCheck.summary
+  } else if (reconcileCheck.error) {
+    detailGuidance = `Check JDE failed: ${reconcileCheck.error}`
+  }
+  const checking = reconcileCheck.phase === 'checking'
+  return (
+    <section aria-label="Reconcile unconfirmed update" mix={recoveryBox}>
+      <Banner tone="warning" headline={headline} guidance={`${baseGuidance} ${detailGuidance}`} />
+      <div mix={summaryActions}>
+        <Button size="sm" variant="secondary" disabled={checking} onPress={onCheck}>
+          {checking ? 'Checking JD Edwards…' : 'Check JDE'}
+        </Button>
+        <Button size="sm" variant="primary" disabled={checking} onPress={onAcknowledge}>
+          I checked JD Edwards — continue
+        </Button>
+      </div>
+    </section>
+  )
+}
+
+function collectActiveFilterState(
+  state: Readonly<Record<string, unknown>>,
+): Readonly<Record<string, unknown>> {
+  const out: Record<string, unknown> = {}
+  for (const [key, val] of Object.entries(state)) {
+    if (key.startsWith('__qbe_') || key.startsWith('__search_') || key.startsWith('__filter_')) {
+      out[key] = val
+    }
+  }
+  return out
+}
+
+function renderRuntimeBanners(session: StackSession, onCopySupportBundle?: () => void): RemixNode {
+  const snap = session.snapshot
+  const progress = snap.bulkProgress
+  return (
+    <>
+      {!snap.gatewayConnected ? (
+        <Banner
+          tone="danger"
+          headline="Gateway connection lost — mutations disabled"
+          guidance="This Ignition HMI station cannot reach the Gateway. Read-only views remain visible, and JD Edwards writes are disabled until connection returns."
+        />
+      ) : null}
+      {snap.badQualityTags.length > 0 ? (
+        <Banner
+          tone="warning"
+          headline="PLC tag quality fault — writes using affected tags are blocked"
+          guidance={snap.badQualityTags
+            .map((fault) => `${fault.label}: ${fault.quality.toUpperCase()}`)
+            .join(' · ')}
+        />
+      ) : null}
+      {renderPendingReconcileBanner(
+        snap.pendingReconcile,
+        snap.reconcileCheck,
+        () => {
+          void session.checkPendingReconcile()
+        },
+        () => session.acknowledgeReconcile(),
+      )}
+      {renderRecoveredBulkBanner(snap.recoveredBulk, () => session.dismissRecoveredBulk())}
+      {progress ? (
+        <Banner
+          tone="info"
+          headline={`${progress.label} (${progress.completed} of ${progress.total})`}
+          guidance={
+            progress.failed > 0
+              ? `${progress.succeeded} succeeded, ${progress.failed} failed so far.`
+              : `${progress.succeeded} succeeded so far.`
+          }
+        />
+      ) : null}
+      {snap.busy && progress === undefined ? (
+        <Banner
+          tone="info"
+          headline="Calling EnterpriseOne…"
+          guidance="Waiting for JD Edwards EnterpriseOne to respond."
+        />
+      ) : null}
+      {snap.notice ? (
+        <div mix={noticeStack}>
+          <Banner
+            tone={outcomeTone(snap.notice.status)}
+            headline={snap.notice.headline}
+            guidance={snap.notice.guidance}
+          />
+          {snap.notice.status !== 'success' && onCopySupportBundle ? (
+            <div mix={supportRow}>
+              <Button size="sm" variant="ghost" onPress={onCopySupportBundle}>
+                <Icon name="copy" size={13} />
+                Copy support bundle
+              </Button>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+      {renderBulkSummaryPanel(
+        snap.bulkSummary,
+        snap.busy,
+        () => session.retryFailedBulkRows(),
+        () => session.dismissBulkSummary(),
+      )}
+    </>
+  )
+}
+
+function buildDefaultEmailBody(spec: StackSpec, cardTitle: string, session: StackSession): string {
+  const snap = session.snapshot
+  const lines = [`Stack: ${spec.meta.title}`, `Card: ${cardTitle}`]
+  if (snap.notice) {
+    lines.push(`Status: ${snap.notice.headline} — ${snap.notice.guidance}`)
+  }
+  for (const [key, value] of Object.entries(snap.state)) {
+    if (!key.startsWith('__') && Array.isArray(value)) {
+      lines.push(`${key}: ${value.length} rows`)
+    }
+  }
+  return lines.join('\n')
+}
+
+function formatRefreshTime(timestamp: number | undefined): string {
+  if (timestamp === undefined) {
+    return ''
+  }
+  const date = new Date(timestamp)
+  return date.toTimeString().slice(0, 8)
+}
+
+interface RefreshBarConfig {
+  readonly seconds: number
+  readonly paused: boolean
+  readonly lastRefreshedAt: number | undefined
+  readonly busy: boolean
+  readonly onTogglePause: () => void
+  readonly onRefreshNow: () => void
+}
+
+function renderRefreshPill(refresh: RefreshBarConfig | undefined): RemixNode {
+  if (refresh === undefined) {
+    return null
+  }
+  const updated = formatRefreshTime(refresh.lastRefreshedAt)
+  const label = refresh.paused
+    ? `Auto-refresh paused (${refresh.seconds}s)`
+    : `Auto-refresh ${refresh.seconds}s`
+  return (
+    <div mix={refreshPill} role="status" aria-live="polite">
+      <Icon name="clock" size={13} color={refresh.paused ? color.textSecondary : color.brand} />
+      <span mix={refreshLabel}>{label}</span>
+      {updated !== '' ? <span mix={[muted, refreshTime]}>{`· ${updated}`}</span> : null}
+      <button type="button" mix={[refreshToggleBtn, on('click', refresh.onTogglePause)]}>
+        {refresh.paused ? 'Resume' : 'Pause'}
+      </button>
+      <button
+        type="button"
+        disabled={refresh.busy}
+        aria-label="Refresh card data now"
+        mix={[refreshToggleBtn, on('click', refresh.onRefreshNow)]}
+      >
+        <Icon name="rotate" size={12} />
+      </button>
+    </div>
+  )
+}
+
+function renderUtilityBar(options: {
+  readonly spec: StackSpec
+  readonly busy: boolean
+  readonly activityCount: number
+  readonly refresh?: RefreshBarConfig | undefined
+  readonly onPrint: () => void
+  readonly onOpenEmail: () => void
+  readonly onOpenActivity: () => void
+}): RemixNode {
+  const showPrint = options.spec.meta.printable === true
+  const showEmail =
+    options.spec.meta.emailBinding !== undefined && options.spec.meta.emailBinding.trim() !== ''
+  const showActivity = options.activityCount > 0
+  const showRefresh = options.refresh !== undefined
+  if (!showPrint && !showEmail && !showActivity && !showRefresh) {
+    return null
+  }
+  return (
+    <div mix={utilityBar}>
+      {renderRefreshPill(options.refresh)}
+      {showActivity ? (
+        <Button size="sm" variant="ghost" onPress={options.onOpenActivity}>
+          <Icon name="activity" size={14} />
+          {`Activity (${options.activityCount})`}
+        </Button>
+      ) : null}
+      {showPrint ? (
+        <Button size="sm" variant="secondary" onPress={options.onPrint}>
+          <Icon name="printer" size={14} />
+          Print summary
+        </Button>
+      ) : null}
+      {showEmail ? (
+        <Button size="sm" variant="secondary" disabled={options.busy} onPress={options.onOpenEmail}>
+          <Icon name="mail" size={14} />
+          Email summary
+        </Button>
+      ) : null}
+    </div>
+  )
+}
+
+function renderActivityDrawer(options: {
+  readonly open: boolean
+  readonly entries: readonly ActivityLogEntry[]
+  readonly onCopySupportBundle: () => void
+  readonly onClear: () => void
+  readonly onClose: () => void
+}): RemixNode {
+  if (!options.open) {
+    return null
+  }
+  const formatText = () =>
+    options.entries
+      .map(
+        (e) =>
+          `[${e.timestamp}] ${e.status.toUpperCase()} ${e.orchestration} (${e.durationMs}ms) ${e.inputsSummary} — ${e.message}`,
+      )
+      .join('\n')
+
+  return (
+    <DetailDrawer
+      title="Session activity log"
+      subtitle="Chronological trace of JD Edwards calls in this session."
+      onClose={options.onClose}
+      footer={
+        <>
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={options.entries.length === 0}
+            onPress={() => {
+              void navigator.clipboard?.writeText(formatText())
+            }}
+          >
+            <Icon name="copy" size={14} />
+            Copy log
+          </Button>
+          <Button size="sm" variant="secondary" onPress={options.onCopySupportBundle}>
+            <Icon name="file" size={14} />
+            Copy support bundle
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={options.entries.length === 0}
+            onPress={options.onClear}
+          >
+            Clear log
+          </Button>
+        </>
+      }
+    >
+      {options.entries.length === 0 ? (
+        <p mix={[muted, cardDesc]}>No JD Edwards calls recorded yet.</p>
+      ) : (
+        <ul mix={activityList}>
+          {options.entries.map((entry) => (
+            <li key={entry.id} mix={activityItem}>
+              <div mix={activityTop}>
+                <strong mix={activityTitle}>{entry.label}</strong>
+                <StatusBadge
+                  tone={outcomeTone(entry.status)}
+                  icon={outcomeIcon(entry.status)}
+                  label={outcomeLabel(entry.status)}
+                />
+              </div>
+              <div mix={[muted, activityMeta]}>
+                <code mix={activityCode}>{entry.orchestration}</code>
+                <span>{`${entry.durationMs}ms · ${entry.timestamp.slice(11, 19)} UTC`}</span>
+              </div>
+              <div mix={[muted, activityMeta]}>{entry.inputsSummary}</div>
+              <p mix={activityMsg}>{entry.message}</p>
+            </li>
+          ))}
+        </ul>
+      )}
+    </DetailDrawer>
+  )
+}
+
+function renderEmailModal(options: {
+  readonly open: boolean
+  readonly recipient: string
+  readonly subject: string
+  readonly body: string
+  readonly busy: boolean
+  readonly error: string | undefined
+  readonly onRecipient: (value: string) => void
+  readonly onSubject: (value: string) => void
+  readonly onBody: (value: string) => void
+  readonly onCancel: () => void
+  readonly onSend: () => void
+}): RemixNode {
+  if (!options.open) {
+    return null
+  }
+  return (
+    <ModalDialog
+      title="Email summary"
+      onCancel={options.onCancel}
+      footer={
+        <>
+          <Button variant="secondary" onPress={options.onCancel}>
+            Cancel
+          </Button>
+          <Button variant="primary" loading={options.busy} onPress={options.onSend}>
+            <Icon name="send" size={14} />
+            Send email
+          </Button>
+        </>
+      }
+    >
+      <div mix={emailForm}>
+        <TextField
+          id="stack-email-to"
+          label="Recipient email"
+          value={options.recipient}
+          placeholder="operator@company.com"
+          error={options.error}
+          onChange={options.onRecipient}
+        />
+        <TextField
+          id="stack-email-subject"
+          label="Subject"
+          value={options.subject}
+          onChange={options.onSubject}
+        />
+        <TextAreaField
+          id="stack-email-body"
+          label="Summary message"
+          value={options.body}
+          rows={5}
+          onChange={options.onBody}
+        />
+      </div>
+    </ModalDialog>
+  )
+}
+
+function renderCardSubtitleRow(
+  hasTabs: boolean,
+  description: string | undefined,
+  utilities: RemixNode,
+): RemixNode {
+  if (hasTabs) {
+    return description ? <p mix={[muted, cardDesc]}>{description}</p> : null
+  }
+  if (!description && utilities === null) {
+    return null
+  }
+  return (
+    <div mix={chromeTopRow}>
+      {description ? <p mix={[muted, cardDesc]}>{description}</p> : null}
+      {utilities}
+    </div>
+  )
+}
+
+function renderRuntimeChrome(
+  spec: StackSpec,
+  activeCard: StackSpec['cards'][number],
+  session: StackSession,
+  refresh: RefreshBarConfig | undefined,
+  onOpenEmail: () => void,
+  onOpenActivity: () => void,
+  onCopySupportBundle: () => void,
+  t?: StackTranslator,
+): RemixNode {
+  const snap = session.snapshot
+  const tabs = renderCardTabs(
+    spec.cards,
+    activeCard.id,
+    snap.busy,
+    spec.meta.navigation,
+    (cardId) => session.canNavigateTo(cardId),
+    (cardId) => {
+      void session.runActions([{ type: 'navigate', cardId }])
+    },
+    t,
+  )
+  const utilities = renderUtilityBar({
+    spec,
+    busy: snap.busy,
+    activityCount: snap.activity.length,
+    refresh,
+    onPrint: () => {
+      if (typeof window !== 'undefined' && typeof window.print === 'function') {
+        window.print()
+      }
+    },
+    onOpenEmail,
+    onOpenActivity,
+  })
+  const hasTabs = tabs !== null
+  let cardDescText = activeCard.description
+  if (cardDescText !== undefined && t !== undefined) {
+    cardDescText = t(`card.${activeCard.id}.description`, cardDescText)
+  }
+  return (
+    <>
+      {hasTabs ? (
+        <div mix={chromeTopRow}>
+          {tabs}
+          {utilities}
+        </div>
+      ) : null}
+      {renderRuntimeBanners(session, onCopySupportBundle)}
+      {renderCardSubtitleRow(hasTabs, cardDescText, utilities)}
+    </>
+  )
+}
+
+function resolveUrlSearch(override: string | undefined): string | undefined {
+  if (override !== undefined) {
+    return override
+  }
+  return typeof window !== 'undefined' ? window.location.search : undefined
+}
+
+function createBlockCallbacks(
+  session: StackSession,
+  specId: string,
+  cardId: string,
+  editor: StackCanvasEditor | undefined,
+  busy: boolean,
+  inspectMode: boolean | undefined,
+  onInspectTarget: ((selection: StackSelection) => void) | undefined,
+  viewport: 'desktop' | 'handheld' | 'hmi' | undefined,
+  localePrefs?: JdeLocalePreferences,
+  t?: StackTranslator,
+) {
+  return {
+    busy: editor === undefined && busy,
+    specId,
+    cardId,
+    viewport,
+    localePrefs,
+    t,
+    editor,
+    inspectMode,
+    onInspectTarget,
+    fieldErrors: editor === undefined ? session.snapshot.fieldErrors : undefined,
+    formErrors: editor === undefined ? session.snapshot.formErrors : undefined,
+    bulkOutcomes: editor === undefined ? session.snapshot.bulkSummary?.outcomes : undefined,
+    editedTableRows: editor === undefined ? session.snapshot.editedTableRows : undefined,
+    dirtyTablePaths: editor === undefined ? session.snapshot.dirtyTablePaths : undefined,
+    onSetState: (key: string, value: unknown) => session.setState(key, value),
+    onScan: (field: FormFieldSpec, rawText: string) => {
+      void session.submitScan(field, rawText)
+    },
+    onRevertTableEdits: (rowsPath: string) => session.revertTableEdits(rowsPath),
+    hasMoreRows: (rowsPath: string) => session.hasMoreRows(rowsPath),
+    onLoadMoreRows: (rowsPath: string) => {
+      void session.loadMoreRows(rowsPath)
+    },
+    onLoadNativeAttachments: (
+      stateKey: string,
+      structure: string,
+      keyValues: readonly string[],
+    ) => {
+      void session.loadNativeAttachments(stateKey, structure, keyValues)
+    },
+    onAddNativeAttachmentNote: (
+      stateKey: string,
+      structure: string,
+      keyValues: readonly string[],
+      text: string,
+    ) => {
+      void session.addNativeAttachmentNote(stateKey, structure, keyValues, text)
+    },
+    onSetFieldValue: (field: Parameters<StackSession['setFieldValue']>[0], value: unknown) =>
+      session.setFieldValue(field, value),
+    onRunActions: (
+      actions: Parameters<StackSession['runActions']>[0],
+      item?: Record<string, unknown>,
+    ) => {
+      void session.runActions(actions, item)
+    },
+    onRunFormActions: (
+      fields: Parameters<StackSession['runFormActions']>[0],
+      actions: Parameters<StackSession['runFormActions']>[1],
+      validations?: Parameters<StackSession['runFormActions']>[2],
+    ) => session.runFormActions(fields, actions, validations),
+    onRunBulkAction: (
+      bulk: Parameters<StackSession['runBulkAction']>[0],
+      rows: Parameters<StackSession['runBulkAction']>[1],
+      onClear?: () => void,
+    ) => session.runBulkAction(bulk, rows, onClear),
+    onUpdateTableCell: (rowsPath: string, rowIndex: number, columnKey: string, value: unknown) =>
+      session.updateTableCell(rowsPath, rowIndex, columnKey, value),
+    onBulkUpdateTableCells: (
+      rowsPath: string,
+      rowIndices: readonly number[],
+      columnKey: string,
+      value: unknown,
+    ) => session.bulkUpdateTableCells(rowsPath, rowIndices, columnKey, value),
+    onPasteTableCells: (options: Parameters<StackSession['pasteTableCells']>[0]) =>
+      session.pasteTableCells(options),
+    onAddTableRow: (rowsPath: string, template?: Parameters<StackSession['addTableRow']>[1]) =>
+      session.addTableRow(rowsPath, template),
+    onDeleteTableRow: (rowsPath: string, rowIndex: number) =>
+      session.deleteTableRow(rowsPath, rowIndex),
+    onLookupQuery: (bindingKey: string, queryInput: string, query: string) =>
+      session.runLookupQuery(bindingKey, queryInput, query),
+    onUploadAttachment: (options: Parameters<StackSession['uploadBinaryAttachment']>[0]) => {
+      void session.uploadBinaryAttachment(options)
+    },
+  }
+}
+
+interface EmailDraftState {
+  open: boolean
+  to: string
+  subject: string
+  body: string
+  error: string | undefined
+}
+
+function submitEmailDraft(
+  draft: EmailDraftState,
+  spec: StackSpec,
+  session: StackSession,
+  render: () => void,
+): void {
+  const binding = spec.meta.emailBinding
+  if (!draft.to.trim()) {
+    draft.error = 'Enter a recipient email address.'
+    render()
+    return
+  }
+  if (!binding) {
+    return
+  }
+  draft.error = undefined
+  void session
+    .sendEmailSummary(binding, {
+      Recipient: draft.to.trim(),
+      Subject: draft.subject.trim() || spec.meta.title,
+      Body: draft.body,
+    })
+    .then((ok) => {
+      if (ok) {
+        draft.open = false
+        render()
+      }
+    })
+}
+
+function renderRuntimeOverlays(options: {
+  readonly spec: StackSpec
+  readonly session: StackSession
+  readonly ctx: EvalContext
+  readonly email: EmailDraftState
+  readonly activityOpen: boolean
+  readonly onCloseActivity: () => void
+  readonly render: () => void
+}): RemixNode {
+  const { spec, session, ctx, email, activityOpen, onCloseActivity, render } = options
+  const snap = session.snapshot
+  const drawerCard =
+    snap.drawerCardId !== undefined ? spec.cards.find((c) => c.id === snap.drawerCardId) : undefined
+  return (
+    <>
+      {drawerCard !== undefined ? (
+        <DetailDrawer
+          title={createStackTranslator(spec, ctx.user.locale)(
+            `card.${drawerCard.id}.title`,
+            drawerCard.title,
+          )}
+          subtitle={
+            drawerCard.description
+              ? createStackTranslator(spec, ctx.user.locale)(
+                  `card.${drawerCard.id}.description`,
+                  drawerCard.description,
+                )
+              : undefined
+          }
+          onClose={() => session.closeDrawer()}
+        >
+          {drawerCard.blocks.map((block) =>
+            renderStackBlock(
+              block,
+              ctx,
+              createBlockCallbacks(
+                session,
+                spec.meta.id,
+                drawerCard.id,
+                undefined,
+                snap.busy,
+                undefined,
+                undefined,
+                undefined,
+                resolveJdeLocalePreferences(ctx.user),
+                createStackTranslator(spec, ctx.user.locale),
+              ),
+            ),
+          )}
+        </DetailDrawer>
+      ) : null}
+      {renderActivityDrawer({
+        open: activityOpen,
+        entries: snap.activity,
+        onCopySupportBundle: () => {
+          const report = buildSupportBundle({
+            spec,
+            user: ctx.user,
+            activeCardId: snap.currentCardId,
+            activity: snap.activity,
+            notice: snap.notice,
+            activeFilters: collectActiveFilterState(snap.state),
+          })
+          void navigator.clipboard?.writeText(report)
+        },
+        onClear: () => session.clearActivity(),
+        onClose: onCloseActivity,
+      })}
+      {renderConfirmModal(snap.pendingConfirm, ctx, () => session.dismissConfirm())}
+      {snap.activePdfPreview !== undefined ? (
+        <ModalDialog
+          title={`UBE Report PDF: ${snap.activePdfPreview.fileName}`}
+          onCancel={() => session.dismissPdfPreview()}
+          footer={
+            <>
+              <a
+                download={snap.activePdfPreview.fileName}
+                href={snap.activePdfPreview.dataUri}
+                mix={pdfDownloadLink}
+              >
+                Download PDF
+              </a>
+              <Button size="sm" variant="primary" onPress={() => session.dismissPdfPreview()}>
+                Close
+              </Button>
+            </>
+          }
+        >
+          <div mix={pdfModalBody}>
+            <p mix={muted}>
+              {`Report ${snap.activePdfPreview.reportName} · Job ${snap.activePdfPreview.jobNumber}`}
+            </p>
+            <iframe
+              title={snap.activePdfPreview.fileName}
+              src={snap.activePdfPreview.dataUri}
+              mix={pdfIframe}
+            />
+          </div>
+        </ModalDialog>
+      ) : null}
+      {renderEmailModal({
+        open: email.open,
+        recipient: email.to,
+        subject: email.subject,
+        body: email.body,
+        busy: snap.busy,
+        error: email.error,
+        onRecipient: (v) => {
+          email.to = v
+          email.error = undefined
+          render()
+        },
+        onSubject: (v) => {
+          email.subject = v
+          render()
+        },
+        onBody: (v) => {
+          email.body = v
+          render()
+        },
+        onCancel: () => {
+          email.open = false
+          render()
+        },
+        onSend: () => submitEmailDraft(email, spec, session, render),
+      })}
+    </>
+  )
+}
+
+const RUNTIME_SHORTCUTS: readonly { readonly keys: string; readonly label: string }[] = [
+  { keys: '/', label: 'Focus table search' },
+  { keys: 'r', label: 'Refresh live JD Edwards data' },
+  { keys: '↑ / ↓', label: 'Move between clickable table rows' },
+  { keys: 'Enter', label: 'Select focused row / open detail' },
+  { keys: 'Esc', label: 'Close open drawer or dialog' },
+  { keys: '?', label: 'Show or hide keyboard shortcuts' },
+]
+
+function renderShortcutsModal(open: boolean, onClose: () => void): RemixNode {
+  if (!open) {
+    return null
+  }
+  return (
+    <ModalDialog
+      title="Keyboard shortcuts"
+      onCancel={onClose}
+      footer={
+        <Button size="sm" variant="primary" onPress={onClose}>
+          Close
+        </Button>
+      }
+    >
+      <ul mix={shortcutList}>
+        {RUNTIME_SHORTCUTS.map((item) => (
+          <li key={item.keys} mix={shortcutRow}>
+            <kbd mix={shortcutKbd}>{item.keys}</kbd>
+            <span>{item.label}</span>
+          </li>
+        ))}
+      </ul>
+    </ModalDialog>
+  )
+}
+
+function isEditableKeyboardTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) {
+    return false
+  }
+  const tag = target.tagName
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable
+}
+
+function attachRunModeHotkeys(options: {
+  readonly signal: AbortSignal
+  readonly isEditor: () => boolean
+  readonly getRootEl: () => HTMLDivElement | undefined
+  readonly onRefresh: () => void
+  readonly onToggleShortcuts: () => void
+  readonly onEscape: () => void
+}): void {
+  if (typeof window === 'undefined') {
+    return
+  }
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (options.isEditor() || event.metaKey || event.ctrlKey || event.altKey) {
+      return
+    }
+    if (event.key === 'Escape') {
+      options.onEscape()
+      return
+    }
+    if (isEditableKeyboardTarget(event.target)) {
+      return
+    }
+    if (event.key === '/') {
+      const searchEl = options
+        .getRootEl()
+        ?.querySelector<HTMLInputElement>('input[data-table-search="true"]')
+      if (searchEl) {
+        event.preventDefault()
+        searchEl.focus()
+      }
+      return
+    }
+    if (event.key === 'r') {
+      event.preventDefault()
+      options.onRefresh()
+      return
+    }
+    if (event.key === '?') {
+      event.preventDefault()
+      options.onToggleShortcuts()
+    }
+  }
+  window.addEventListener('keydown', onKeyDown)
+  options.signal.addEventListener('abort', () => window.removeEventListener('keydown', onKeyDown), {
+    once: true,
+  })
+}
+
+function attachUnloadGuard(
+  signal: AbortSignal,
+  session: StackSession,
+  isEditor: () => boolean,
+): void {
+  if (typeof window === 'undefined') {
+    signal.addEventListener('abort', () => session.dispose(), { once: true })
+    return
+  }
+  const onBeforeUnload = (event: BeforeUnloadEvent) => {
+    if (isEditor()) {
+      return
+    }
+    const snap = session.snapshot
+    if (snap.busy || snap.dirty) {
+      event.preventDefault()
+    }
+  }
+  window.addEventListener('beforeunload', onBeforeUnload)
+  signal.addEventListener(
+    'abort',
+    () => {
+      window.removeEventListener('beforeunload', onBeforeUnload)
+      session.dispose()
+    },
+    { once: true },
+  )
+}
+
+function resolveEffectiveRoles(
+  overrideRoles: readonly string[] | undefined,
+  hydratedRoles: readonly string[] | undefined,
+  user: EnterpriseOne['user'],
+): readonly string[] | undefined {
+  if (overrideRoles !== undefined) {
+    return overrideRoles
+  }
+  if (hydratedRoles !== undefined) {
+    return hydratedRoles
+  }
+  if (user.roles !== undefined) {
+    return user.roles
+  }
+  return user.role ? [user.role] : undefined
+}
+
+interface RoleHydrationState {
+  roles: readonly string[] | undefined
+  key: string
+}
+
+function maybeHydrateLiveRoles(options: {
+  readonly state: RoleHydrationState
+  readonly props: StackRendererProps
+  readonly signal: AbortSignal
+  readonly queueTask: (fn: () => void) => void
+  readonly onHydrated: () => void
+}): void {
+  const { state, props, signal, queueTask, onHydrated } = options
+  const roleKey = `${props.enterpriseOne.user.userId}::${props.spec.meta.id}`
+  if (
+    props.roles !== undefined ||
+    state.key === roleKey ||
+    collectSpecReferencedRoles(props.spec).length === 0
+  ) {
+    return
+  }
+  state.key = roleKey
+  queueTask(() => {
+    void loadJdeUserRoles(props.enterpriseOne).then((loaded) => {
+      if (state.key === roleKey && !signal.aborted) {
+        state.roles = loaded.roles
+        onHydrated()
+      }
+    })
+  })
+}
+
+function focusFirstInvalidControl(rootEl: HTMLDivElement | undefined): void {
+  const invalidEl = rootEl?.querySelector<HTMLElement>('[aria-invalid="true"]')
+  if (!invalidEl) {
+    return
+  }
+  invalidEl.focus()
+  if (typeof invalidEl.scrollIntoView === 'function') {
+    invalidEl.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  }
+}
+
+function renderCardBlockList(
+  activeCard: StackSpec['cards'][number],
+  ctx: EvalContext,
+  callbacks: ReturnType<typeof createBlockCallbacks>,
+  editor: StackCanvasEditor | undefined,
+): RemixNode {
+  return (
+    <div mix={blockList}>
+      {activeCard.blocks.map((block, idx) => (
+        <div key={block.id} mix={blockSlotWrap}>
+          {renderStackBlock(block, ctx, callbacks)}
+          {editor?.onInsertBlockAt && idx < activeCard.blocks.length - 1 ? (
+            <div mix={[insertRailRow, on('click', (event) => event.stopPropagation())]}>
+              <button
+                type="button"
+                aria-label={`Insert block after position ${idx + 1}`}
+                mix={[
+                  insertRailBtn,
+                  on('click', () => editor.onInsertBlockAt?.(activeCard.id, idx + 1)),
+                ]}
+              >
+                + Insert block
+              </button>
+            </div>
+          ) : null}
+        </div>
+      ))}
+    </div>
+  )
+}
+
+function syncRuntimeOnRender(options: {
+  readonly props: StackRendererProps
+  readonly session: StackSession
+  readonly roleHydration: RoleHydrationState
+  readonly signal: AbortSignal
+  readonly queueTask: (fn: () => void) => void
+  readonly notifyState: () => void
+  readonly onRender: () => void
+}): string | undefined {
+  const { props, session, roleHydration, signal, queueTask, notifyState, onRender } = options
+  const findings = lintStackSpec(props.spec)
+  if (hasLintErrors(findings)) {
+    return lintErrorSummary(findings)
+  }
+  maybeHydrateLiveRoles({
+    state: roleHydration,
+    props,
+    signal,
+    queueTask,
+    onHydrated: onRender,
+  })
+  const effectiveRoles = resolveEffectiveRoles(
+    props.roles,
+    roleHydration.roles,
+    props.enterpriseOne.user,
+  )
+  if (
+    session.sync(props.spec, props.enterpriseOne, resolveUrlSearch(props.urlSearch), effectiveRoles)
+  ) {
+    queueTask(() => {
+      notifyState()
+      session.startCurrentCard()
+    })
+  }
+  return undefined
+}
+
+function renderStackBody(options: {
+  readonly spec: StackSpec
+  readonly activeCard: StackSpec['cards'][number]
+  readonly session: StackSession
+  readonly ctx: EvalContext
+  readonly callbacks: ReturnType<typeof createBlockCallbacks>
+  readonly editor: StackCanvasEditor | undefined
+  readonly refresh: RefreshBarConfig | undefined
+  readonly email: EmailDraftState
+  readonly activityOpen: boolean
+  readonly onOpenEmail: () => void
+  readonly onOpenActivity: () => void
+  readonly onCloseActivity: () => void
+  readonly render: () => void
+}): RemixNode {
+  const {
+    spec,
+    activeCard,
+    session,
+    ctx,
+    callbacks,
+    editor,
+    refresh,
+    email,
+    activityOpen,
+    onOpenEmail,
+    onOpenActivity,
+    onCloseActivity,
+    render,
+  } = options
+  if (editor !== undefined) {
+    return renderCardBlockList(activeCard, ctx, callbacks, editor)
+  }
+  const copySupportBundle = () => {
+    const snap = session.snapshot
+    const report = buildSupportBundle({
+      spec,
+      user: ctx.user,
+      activeCardId: snap.currentCardId,
+      activity: snap.activity,
+      notice: snap.notice,
+      activeFilters: collectActiveFilterState(snap.state),
+    })
+    void navigator.clipboard?.writeText(report)
+  }
+  return (
+    <>
+      {renderRuntimeChrome(
+        spec,
+        activeCard,
+        session,
+        refresh,
+        onOpenEmail,
+        onOpenActivity,
+        copySupportBundle,
+        callbacks.t,
+      )}
+      {renderCardBlockList(activeCard, ctx, callbacks, undefined)}
+      {renderStepperFooter(spec, activeCard.id, session.snapshot.busy, (cardId) => {
+        void session.runActions([{ type: 'navigate', cardId }])
+      })}
+      {renderRuntimeOverlays({
+        spec,
+        session,
+        ctx,
+        email,
+        activityOpen,
+        onCloseActivity,
+        render,
+      })}
+    </>
+  )
+}
+
+interface AutoRefreshController {
+  paused: boolean
+  activeKey: string
+  timerId: ReturnType<typeof setInterval> | undefined
+}
+
+function resolveRefreshSeconds(card: StackCard, isEditor: boolean, paused: boolean): number {
+  if (isEditor || paused || card.refreshSeconds === undefined || card.refreshSeconds < 10) {
+    return 0
+  }
+  return (card.onEnter?.length ?? 0) > 0 ? card.refreshSeconds : 0
+}
+
+function syncAutoRefreshTimer(options: {
+  readonly ctrl: AutoRefreshController
+  readonly specId: string
+  readonly card: StackCard
+  readonly isEditor: boolean
+  readonly session: StackSession
+}): void {
+  const { ctrl, specId, card, isEditor, session } = options
+  const seconds = resolveRefreshSeconds(card, isEditor, ctrl.paused)
+  const nextKey = seconds > 0 ? `${specId}:${card.id}:${seconds}` : ''
+  if (nextKey === ctrl.activeKey) {
+    return
+  }
+  if (ctrl.timerId !== undefined) {
+    clearInterval(ctrl.timerId)
+    ctrl.timerId = undefined
+  }
+  ctrl.activeKey = nextKey
+  if (seconds > 0 && typeof setInterval === 'function') {
+    ctrl.timerId = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) {
+        return
+      }
+      session.refreshCurrentCard()
+    }, seconds * 1000)
+  }
+}
+
+function buildRefreshBarConfig(options: {
+  readonly card: StackCard
+  readonly isEditor: boolean
+  readonly ctrl: AutoRefreshController
+  readonly session: StackSession
+  readonly render: () => void
+}): RefreshBarConfig | undefined {
+  const { card, isEditor, ctrl, session, render } = options
+  if (
+    isEditor ||
+    card.refreshSeconds === undefined ||
+    card.refreshSeconds < 10 ||
+    (card.onEnter?.length ?? 0) === 0
+  ) {
+    return undefined
+  }
+  return {
+    seconds: card.refreshSeconds,
+    paused: ctrl.paused,
+    lastRefreshedAt: session.snapshot.lastRefreshedAt,
+    busy: session.snapshot.busy,
+    onTogglePause: () => {
+      ctrl.paused = !ctrl.paused
+      render()
+    },
+    onRefreshNow: () => {
+      session.refreshCurrentCard()
+    },
+  }
+}
+
+function bindStackRendererLifecycle(options: {
+  readonly signal: AbortSignal
+  readonly session: StackSession
+  readonly refreshCtrl: AutoRefreshController
+  readonly isEditor: () => boolean
+  readonly getRootEl: () => HTMLDivElement | undefined
+  readonly onToggleShortcuts: () => void
+  readonly onEscape: () => void
+}): void {
+  attachUnloadGuard(options.signal, options.session, options.isEditor)
+  attachRunModeHotkeys({
+    signal: options.signal,
+    isEditor: options.isEditor,
+    getRootEl: options.getRootEl,
+    onRefresh: () => {
+      if (!options.session.snapshot.busy) {
+        options.session.refreshCurrentCard()
+      }
+    },
+    onToggleShortcuts: options.onToggleShortcuts,
+    onEscape: options.onEscape,
+  })
+  options.signal.addEventListener(
+    'abort',
+    () => {
+      if (options.refreshCtrl.timerId !== undefined) {
+        clearInterval(options.refreshCtrl.timerId)
+        options.refreshCtrl.timerId = undefined
+      }
+    },
+    { once: true },
+  )
+}
+
+function handleRendererEscape(options: {
+  readonly ui: { activityOpen: boolean; shortcutsOpen: boolean }
+  readonly session: StackSession
+  readonly render: () => void
+}): void {
+  if (options.ui.shortcutsOpen) {
+    options.ui.shortcutsOpen = false
+    options.render()
+  } else if (options.ui.activityOpen) {
+    options.ui.activityOpen = false
+    options.render()
+  } else if (options.session.snapshot.drawerCardId !== undefined) {
+    options.session.closeDrawer()
+  }
+}
+
+interface RendererEffectsState {
+  lastErrorSig: string
+  lastSimScanSeq: number
+}
+
+function flushRendererPostEffects(options: {
+  readonly editor: StackCanvasEditor | undefined
+  readonly activeCard: StackCard
+  readonly fieldErrors: Readonly<Record<string, string>>
+  readonly simulatedScan: StackRendererProps['simulatedScan']
+  readonly session: StackSession
+  readonly effects: RendererEffectsState
+  readonly getRootEl: () => HTMLDivElement | undefined
+  readonly queueTask: (fn: () => void) => void
+}): void {
+  const { editor, activeCard, fieldErrors, simulatedScan, session, effects, getRootEl, queueTask } =
+    options
+  if (editor !== undefined) {
+    effects.lastErrorSig = ''
+    return
+  }
+  if (simulatedScan !== undefined && simulatedScan.seq > effects.lastSimScanSeq) {
+    effects.lastSimScanSeq = simulatedScan.seq
+    const scanField = findFirstScanFieldInCard(activeCard)
+    if (scanField !== undefined) {
+      queueTask(() => {
+        void session.submitScan(scanField, simulatedScan.value)
+      })
+    }
+  }
+  const errorSig = Object.keys(fieldErrors).join('|')
+  if (errorSig !== '' && errorSig !== effects.lastErrorSig) {
+    effects.lastErrorSig = errorSig
+    queueTask(() => focusFirstInvalidControl(getRootEl()))
+  } else if (errorSig === '') {
+    effects.lastErrorSig = ''
+  }
+}
+
+function createStateNotifier(
+  getProps: () => StackRendererProps,
+  session: StackSession,
+): () => void {
+  let lastReportedActivityId = 0
+  return () => {
+    const props = getProps()
+    const snap = session.snapshot
+    props.onStateChange?.({ cardId: snap.currentCardId, state: snap.state })
+    if (props.onActivity === undefined || snap.activity.length === 0) {
+      return
+    }
+    for (const entry of snap.activity) {
+      if (entry.id > lastReportedActivityId) {
+        lastReportedActivityId = entry.id
+        props.onActivity(entry)
+      }
+    }
+  }
+}
+
+function resolveEvalContext(props: StackRendererProps, session: StackSession): EvalContext {
+  if (props.editor !== undefined) {
+    return {
+      state: { ...props.spec.initialState, ...props.editor.previewState },
+      user: props.enterpriseOne.user,
+      roles: props.roles,
+      tags: props.tagBridge?.getSnapshot(),
+      tagSpecs: props.spec.tags,
+    }
+  }
+  return session.context()
+}
+
+/** Renders and executes a validated declarative StackSpec using only vetted `@tamesystems/rondo-ui` blocks. */
+export function StackRenderer(handle: Handle<StackRendererProps>) {
+  let notifyState: () => void = () => {}
+  const render = () => {
+    requestRender(handle)
+    notifyState()
+  }
+  const session = new StackSession(render, handle.props.runtimeEnv)
+  notifyState = createStateNotifier(() => handle.props, session)
+  const email: EmailDraftState = { open: false, to: '', subject: '', body: '', error: undefined }
+  const roleHydration: RoleHydrationState = { roles: undefined, key: '' }
+  const refreshCtrl: AutoRefreshController = { paused: false, activeKey: '', timerId: undefined }
+  const ui = { activityOpen: false, shortcutsOpen: false }
+  const effects: RendererEffectsState = { lastErrorSig: '', lastSimScanSeq: 0 }
+  let rootEl: HTMLDivElement | undefined
+  bindStackRendererLifecycle({
+    signal: handle.signal,
+    session,
+    refreshCtrl,
+    isEditor: () => handle.props.editor !== undefined,
+    getRootEl: () => rootEl,
+    onToggleShortcuts: () => {
+      ui.shortcutsOpen = !ui.shortcutsOpen
+      render()
+    },
+    onEscape: () => handleRendererEscape({ ui, session, render }),
+  })
+
+  return () => {
+    const { spec, enterpriseOne, editor } = handle.props
+    if (handle.props.tagBridge !== undefined) {
+      session.setTagBridge(handle.props.tagBridge)
+    }
+    session.syncGatewayConnected(handle.props.gatewayConnected)
+    if (editor === undefined) {
+      const lintError = syncRuntimeOnRender({
+        props: handle.props,
+        session,
+        roleHydration,
+        signal: handle.signal,
+        queueTask: (fn) => handle.queueTask(fn),
+        notifyState,
+        onRender: render,
+      })
+      if (lintError !== undefined) {
+        return (
+          <StateScreen
+            icon="alert"
+            tone="danger"
+            title="This Stack cannot run"
+            message={lintError}
+          />
+        )
+      }
+    }
+
+    const snap = session.snapshot
+    const activeCard =
+      spec.cards.find((c) => c.id === (editor?.activeCardId ?? snap.currentCardId)) ?? spec.cards[0]
+    if (activeCard === undefined) {
+      return null
+    }
+    syncAutoRefreshTimer({
+      ctrl: refreshCtrl,
+      specId: spec.meta.id,
+      card: activeCard,
+      isEditor: editor !== undefined,
+      session,
+    })
+    const refresh = buildRefreshBarConfig({
+      card: activeCard,
+      isEditor: editor !== undefined,
+      ctrl: refreshCtrl,
+      session,
+      render,
+    })
+    const ctx = resolveEvalContext(handle.props, session)
+    const callbacks = createBlockCallbacks(
+      session,
+      spec.meta.id,
+      activeCard.id,
+      editor,
+      snap.busy,
+      handle.props.inspectMode,
+      handle.props.onInspectTarget,
+      handle.props.viewport,
+      resolveJdeLocalePreferences(enterpriseOne.user),
+      editor === undefined ? createStackTranslator(spec, enterpriseOne.user.locale) : undefined,
+    )
+    flushRendererPostEffects({
+      editor,
+      activeCard,
+      fieldErrors: snap.fieldErrors,
+      simulatedScan: handle.props.simulatedScan,
+      session,
+      effects,
+      getRootEl: () => rootEl,
+      queueTask: (fn) => handle.queueTask(fn),
+    })
+
+    return (
+      <div
+        data-e1-viewport={handle.props.viewport ?? 'desktop'}
+        mix={[
+          rendererRoot,
+          handle.props.viewport === 'hmi' ? hmiDensityScope : undefined,
+          ref((el: HTMLDivElement) => {
+            rootEl = el
+          }),
+        ]}
+      >
+        {renderStackBody({
+          spec,
+          activeCard,
+          session,
+          ctx,
+          callbacks,
+          editor,
+          refresh,
+          email,
+          activityOpen: ui.activityOpen,
+          onOpenEmail: () => {
+            email.open = true
+            email.subject = `${spec.meta.title} — ${activeCard.title}`
+            email.body = buildDefaultEmailBody(spec, activeCard.title, session)
+            email.error = undefined
+            render()
+          },
+          onOpenActivity: () => {
+            ui.activityOpen = true
+            render()
+          },
+          onCloseActivity: () => {
+            ui.activityOpen = false
+            render()
+          },
+          render,
+        })}
+        {editor === undefined
+          ? renderShortcutsModal(ui.shortcutsOpen, () => {
+              ui.shortcutsOpen = false
+              render()
+            })
+          : null}
+      </div>
+    )
+  }
+}
+
+const rendererRoot = css({
+  display: 'grid',
+  gap: '12px',
+  minWidth: 0,
+  containerType: 'inline-size',
+})
+const noticeStack = css({ display: 'grid', gap: '4px' })
+const supportRow = css({ display: 'flex', justifyContent: 'flex-end' })
+const chromeTopRow = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '8px',
+  '@media print': { display: 'none' },
+})
+const utilityBar = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  gap: '6px',
+  marginLeft: 'auto',
+})
+const refreshPill = css({
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '6px',
+  padding: '3px 8px',
+  borderRadius: '999px',
+  border: `1px solid ${color.border}`,
+  background: color.surface,
+  fontSize: '11.5px',
+  color: color.text,
+})
+const refreshLabel = css({ fontWeight: 600, color: color.text })
+const refreshTime = css({ fontSize: '11px', fontVariantNumeric: 'tabular-nums' })
+const refreshToggleBtn = css({
+  appearance: 'none',
+  margin: 0,
+  padding: '2px 6px',
+  borderRadius: '4px',
+  border: 'none',
+  background: color.surfaceSubtle,
+  color: color.brand,
+  font: 'inherit',
+  fontSize: '11px',
+  fontWeight: 600,
+  cursor: 'pointer',
+  display: 'inline-flex',
+  alignItems: 'center',
+  '&:hover:not(:disabled)': { background: color.brandTint },
+  '&:disabled': { opacity: 0.45, cursor: 'not-allowed' },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+})
+const emailForm = css({ display: 'grid', gap: '10px', minWidth: 0 })
+const cardNav = css({
+  borderBottom: `1px solid ${color.border}`,
+  flex: '1 1 auto',
+})
+const cardTabs = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  gap: '4px',
+  marginBottom: '-1px',
+})
+const cardTabInactive = css({
+  appearance: 'none',
+  margin: 0,
+  padding: '8px 14px',
+  border: 'none',
+  borderBottom: '2px solid transparent',
+  background: 'transparent',
+  fontFamily: 'inherit',
+  fontSize: '13px',
+  fontWeight: 500,
+  color: color.textSecondary,
+  cursor: 'pointer',
+  transition: 'color 120ms ease, border-color 120ms ease',
+  '&:hover:not(:disabled)': {
+    color: color.text,
+    borderBottomColor: color.borderStrong,
+  },
+  '&:disabled': { opacity: 0.55, cursor: 'not-allowed' },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '-2px' },
+})
+const cardTabActive = css({
+  appearance: 'none',
+  margin: 0,
+  padding: '8px 14px',
+  border: 'none',
+  borderBottom: `2px solid ${color.brand}`,
+  background: 'transparent',
+  fontFamily: 'inherit',
+  fontSize: '13px',
+  fontWeight: 600,
+  color: color.text,
+  cursor: 'default',
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '-2px' },
+})
+const cardDesc = css({ margin: 0, fontSize: '13px', lineHeight: 1.45 })
+const blockList = css({ display: 'grid', gap: '12px', minWidth: 0 })
+const confirmCopy = css({ margin: 0, fontSize: '14px', color: color.text, lineHeight: 1.5 })
+const recoveryBox = css({ display: 'grid', gap: '6px' })
+const summaryCard = css({ padding: '12px 14px', display: 'grid', gap: '8px' })
+const summaryHeader = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '8px',
+})
+const summaryTitle = css({ fontSize: '13px', color: color.text })
+const summaryActions = css({ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px' })
+const issueList = css({
+  margin: 0,
+  paddingLeft: '18px',
+  display: 'grid',
+  gap: '4px',
+  fontSize: '12px',
+  color: color.text,
+})
+const issueItem = css({ lineHeight: 1.4 })
+const issueMore = css({ margin: 0, fontSize: '12px' })
+const stepperNav = css({ flex: '1 1 auto' })
+const stepperList = css({
+  listStyle: 'none',
+  margin: 0,
+  padding: 0,
+  display: 'flex',
+  flexWrap: 'wrap',
+  gap: '6px',
+})
+const stepperItem = css({ display: 'flex' })
+const stepperBtn = css({
+  appearance: 'none',
+  border: `1px solid ${color.border}`,
+  background: color.surface,
+  color: color.textSecondary,
+  borderRadius: '999px',
+  padding: '5px 12px 5px 6px',
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '7px',
+  fontFamily: 'inherit',
+  fontSize: '12px',
+  fontWeight: 500,
+  cursor: 'pointer',
+  '&:hover:not(:disabled)': { borderColor: color.borderStrong, color: color.text },
+  '&:disabled': { opacity: 0.55, cursor: 'not-allowed' },
+})
+const stepperBtnActive = css({
+  borderColor: color.action,
+  color: color.text,
+  fontWeight: 600,
+  background: color.surfaceSubtle,
+})
+const stepBadge = css({
+  width: '20px',
+  height: '20px',
+  borderRadius: '50%',
+  background: color.border,
+  color: color.text,
+  fontSize: '11px',
+  fontWeight: 700,
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+})
+const stepBadgeActive = css({ background: color.action, color: color.actionText })
+const stepBadgeDone = css({ background: color.successTint, color: color.successText })
+const stepperFooter = css({
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '8px',
+  paddingTop: '8px',
+  borderTop: `1px solid ${color.border}`,
+  '@media print': { display: 'none' },
+})
+const activityList = css({
+  listStyle: 'none',
+  margin: 0,
+  padding: 0,
+  display: 'grid',
+  gap: '8px',
+})
+const activityItem = css({
+  padding: '10px 12px',
+  borderRadius: '6px',
+  border: `1px solid ${color.border}`,
+  background: color.surfaceSubtle,
+  display: 'grid',
+  gap: '4px',
+})
+const activityTop = css({
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '8px',
+})
+const activityTitle = css({ fontSize: '13px', color: color.text })
+const activityMeta = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '6px',
+  fontSize: '11px',
+})
+const activityCode = css({ fontFamily: font.mono, fontSize: '11px' })
+const activityMsg = css({ margin: 0, fontSize: '12px', color: color.text, lineHeight: 1.4 })
+const guardedTab = css({ opacity: 0.65 })
+const blockSlotWrap = css({ display: 'grid', gap: '0px', minWidth: 0 })
+const insertRailRow = css({
+  position: 'relative',
+  height: '12px',
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  margin: '2px 0 -4px',
+  opacity: 0,
+  transition: 'opacity 120ms ease',
+  '&::before': {
+    content: '""',
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    top: '50%',
+    height: '1px',
+    background: color.brand,
+    opacity: 0.45,
+  },
+  '&:hover, &:focus-within': { opacity: 1 },
+})
+const insertRailBtn = css({
+  position: 'relative',
+  zIndex: 1,
+  appearance: 'none',
+  margin: 0,
+  padding: '1px 9px',
+  borderRadius: '999px',
+  border: `1px solid ${color.brand}`,
+  background: color.surface,
+  color: color.brand,
+  font: 'inherit',
+  fontSize: '11px',
+  fontWeight: 600,
+  cursor: 'pointer',
+  '&:hover': { background: color.brandTint },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+})
+const shortcutList = css({
+  listStyle: 'none',
+  margin: 0,
+  padding: 0,
+  display: 'grid',
+  gap: '8px',
+})
+const shortcutRow = css({
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '16px',
+  fontSize: '13px',
+  color: color.text,
+  padding: '4px 0',
+  borderBottom: `1px solid ${color.border}`,
+})
+const shortcutKbd = css({
+  display: 'inline-block',
+  padding: '2px 7px',
+  borderRadius: '4px',
+  border: `1px solid ${color.borderStrong}`,
+  background: color.surfaceSubtle,
+  fontFamily: font.mono,
+  fontSize: '11.5px',
+  fontWeight: 600,
+  color: color.text,
+})
+const pdfModalBody = css({
+  display: 'grid',
+  gap: '10px',
+})
+const pdfIframe = css({
+  width: '100%',
+  height: '420px',
+  border: `1px solid ${color.border}`,
+  borderRadius: '6px',
+  background: color.surface,
+})
+const pdfDownloadLink = css({
+  display: 'inline-flex',
+  alignItems: 'center',
+  padding: '6px 12px',
+  borderRadius: '6px',
+  border: `1px solid ${color.border}`,
+  color: color.brand,
+  fontSize: '12.5px',
+  fontWeight: 600,
+  textDecoration: 'none',
+})

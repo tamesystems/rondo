@@ -1,0 +1,843 @@
+// @vitest-environment happy-dom
+import { createRoot } from 'remix/component'
+import { afterEach, describe, expect, it } from 'vite-plus/test'
+
+import { browseResponse, createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
+
+import { HELD_ORDERS_STACK, StackRenderer, type StackSpec } from './index.ts'
+
+// happy-dom can't parse `@layer` rules Remix inserts for `css()`; styles aren't under test here.
+// oxlint-disable-next-line typescript/unbound-method -- re-bound below with .call(this)
+const insertRule = CSSStyleSheet.prototype.insertRule
+CSSStyleSheet.prototype.insertRule = function (this: CSSStyleSheet, rule: string, index?: number) {
+  try {
+    return insertRule.call(this, rule, index)
+  } catch {
+    return 0
+  }
+}
+
+afterEach(() => {
+  document.body.innerHTML = ''
+})
+
+async function flushMicrotasks(): Promise<void> {
+  await Promise.resolve()
+  await Promise.resolve()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+}
+
+function clickButton(container: HTMLElement, label: string): void {
+  const button = [...container.querySelectorAll('button')].find(
+    (candidate) => candidate.textContent?.trim() === label,
+  )
+  if (!button) {
+    throw new Error(`Button "${label}" not found`)
+  }
+  button.click()
+}
+
+describe('StackRenderer', () => {
+  it('runs a multi-card query -> inspect -> confirm -> mutation workflow', async () => {
+    const { client, calls } = createFakeOrchestrationClient((call) => {
+      if (call.orchestration === 'DEMO_ORCH_HELD_ORDERS_GET') {
+        return browseResponse('fs_DATABROWSE_F4201', [
+          {
+            F4201_DOCO: '240118',
+            F4201_DCTO: 'SO',
+            F4201_AN8: '4242',
+            F4201_MCU: '00030',
+            F4201_HOLD: 'C1',
+            F4201_OTOT: '14850.00',
+          },
+        ])
+      }
+      return { jde__status: 'SUCCESS', jde__simpleMessage: 'Hold released for order 240118.' }
+    })
+
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    root.render(
+      <StackRenderer
+        spec={HELD_ORDERS_STACK}
+        enterpriseOne={{ client, user: { userId: 'BAUSER', environment: 'JDV920' } }}
+      />,
+    )
+    root.flush()
+    await flushMicrotasks()
+    root.flush()
+
+    expect(calls[0]?.orchestration).toBe('DEMO_ORCH_HELD_ORDERS_GET')
+    expect(container.textContent).toContain('240118')
+
+    clickButton(container, 'Review')
+    root.flush()
+    expect(container.textContent).toContain('Selected sales order')
+    expect(container.textContent).toContain('00030')
+
+    const select = container.querySelector<HTMLSelectElement>('select')!
+    select.value = 'CREDIT_APPROVED'
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    root.flush()
+
+    clickButton(container, 'Release order hold')
+    root.flush()
+    expect(container.textContent).toContain('Release sales order hold?')
+    expect(calls).toHaveLength(1)
+
+    clickButton(container, 'Release hold')
+    await flushMicrotasks()
+    root.flush()
+
+    expect(calls).toHaveLength(2)
+    expect(calls[1]).toEqual({
+      orchestration: 'DEMO_ORCH_RELEASE_HOLD',
+      payload: {
+        inputs: [
+          { name: 'Order_Number', value: '240118' },
+          { name: 'Order_Type', value: 'SO' },
+          { name: 'Release_Reason', value: 'CREDIT_APPROVED' },
+        ],
+      },
+    })
+    expect(container.textContent).toContain('Hold released for order 240118.')
+    root.dispose()
+  })
+
+  it('refuses to run a Stack that violates safety preflight rules', () => {
+    const { client, calls } = createFakeOrchestrationClient(() => ({ jde__status: 'SUCCESS' }))
+    const broken: StackSpec = {
+      ...HELD_ORDERS_STACK,
+      cards: [
+        {
+          ...HELD_ORDERS_STACK.cards[0]!,
+          onEnter: [{ type: 'callOrchestration', binding: 'releaseHold', inputs: {} }],
+        },
+        HELD_ORDERS_STACK.cards[1]!,
+      ],
+    }
+
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    root.render(
+      <StackRenderer
+        spec={broken}
+        enterpriseOne={{ client, user: { userId: 'BAUSER', environment: 'JDV920' } }}
+      />,
+    )
+    root.flush()
+
+    expect(container.textContent).toContain('This Stack cannot run')
+    expect(calls).toEqual([])
+    root.dispose()
+  })
+
+  it('blocks JDE calls and shows inline field errors when required fields are empty', async () => {
+    const { client, calls } = createFakeOrchestrationClient(() => ({
+      jde__status: 'SUCCESS',
+      jde__simpleMessage: 'Saved.',
+    }))
+    const specWithRequired: StackSpec = {
+      version: 1,
+      meta: { id: 'required-check', title: 'Required Check' },
+      orchestrations: {
+        saveItem: {
+          name: 'ORCH_SAVE_ITEM',
+          label: 'Save item',
+          mode: 'query',
+          inputFormat: 'inputs',
+        },
+      },
+      initialState: { itemCode: '', reasonCode: '' },
+      initialCard: 'main',
+      cards: [
+        {
+          id: 'main',
+          title: 'Main',
+          blocks: [
+            {
+              kind: 'form',
+              id: 'req-form',
+              fields: [
+                {
+                  id: 'f-item',
+                  kind: 'text',
+                  label: 'Item number',
+                  stateKey: 'itemCode',
+                  required: true,
+                },
+                {
+                  id: 'f-reason',
+                  kind: 'select',
+                  label: 'Reason',
+                  stateKey: 'reasonCode',
+                  required: true,
+                  options: [{ value: 'OK', label: 'Approved' }],
+                },
+              ],
+              actions: [
+                {
+                  id: 'btn-save',
+                  label: 'Save item',
+                  variant: 'primary',
+                  actions: [{ type: 'callOrchestration', binding: 'saveItem', inputs: {} }],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    }
+
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    root.render(
+      <StackRenderer
+        spec={specWithRequired}
+        enterpriseOne={{ client, user: { userId: 'BAUSER', environment: 'JDV920' } }}
+      />,
+    )
+    root.flush()
+
+    clickButton(container, 'Save item')
+    root.flush()
+    const alerts = [...container.querySelectorAll('[role="alert"]')].map((el) => el.textContent)
+    expect(alerts).toContain('Enter Item number.')
+    expect(alerts).toContain('Choose Reason.')
+    expect(calls).toHaveLength(0)
+
+    const input = container.querySelector<HTMLInputElement>('#f-item')!
+    input.value = '1001'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    const select = container.querySelector<HTMLSelectElement>('#f-reason')!
+    select.value = 'OK'
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    root.flush()
+    expect(container.querySelectorAll('[role="alert"]')).toHaveLength(0)
+
+    clickButton(container, 'Save item')
+    await flushMicrotasks()
+    root.flush()
+    expect(calls).toHaveLength(1)
+    root.dispose()
+  })
+
+  it('supports table search, column sorting, and dynamic JDE dropdown options', async () => {
+    const { client } = createFakeOrchestrationClient((call) => {
+      if (call.orchestration === 'ORCH_HOLD_CODES') {
+        return browseResponse('fs_DATABROWSE_F0005', [
+          { F0005_KY: 'C1', F0005_DL01: 'Credit limit' },
+          { F0005_KY: 'M1', F0005_DL01: 'Margin review' },
+        ])
+      }
+      return browseResponse('fs_DATABROWSE_F4201', [
+        { F4201_DOCO: '240145', F4201_OTOT: '8,420.50' },
+        { F4201_DOCO: '240118', F4201_OTOT: '14,850.00' },
+      ])
+    })
+
+    const spec: StackSpec = {
+      version: 1,
+      meta: { id: 'table-and-dynamic-select', title: 'Dynamic Options & Table' },
+      orchestrations: {
+        loadCodes: {
+          name: 'ORCH_HOLD_CODES',
+          label: 'Load hold codes',
+          mode: 'query',
+          inputFormat: 'inputs',
+          resultPath: 'ServiceRequest1.fs_DATABROWSE_F0005.data.gridData.rowset',
+        },
+        loadOrders: {
+          name: 'ORCH_ORDERS',
+          label: 'Load orders',
+          mode: 'query',
+          inputFormat: 'inputs',
+          resultPath: 'ServiceRequest1.fs_DATABROWSE_F4201.data.gridData.rowset',
+        },
+      },
+      initialState: { holdCode: '', holdCodes: [], orders: [] },
+      initialCard: 'main',
+      cards: [
+        {
+          id: 'main',
+          title: 'Main',
+          onEnter: [
+            {
+              type: 'callOrchestration',
+              binding: 'loadCodes',
+              inputs: {},
+              targetStateKey: 'holdCodes',
+            },
+            {
+              type: 'callOrchestration',
+              binding: 'loadOrders',
+              inputs: {},
+              targetStateKey: 'orders',
+            },
+          ],
+          blocks: [
+            {
+              kind: 'form',
+              id: 'filter-form',
+              fields: [
+                {
+                  id: 'f-hold',
+                  kind: 'select',
+                  label: 'Hold code',
+                  stateKey: 'holdCode',
+                  optionsSource: {
+                    rowsPath: 'holdCodes',
+                    valueKey: 'F0005_KY',
+                    labelKey: 'F0005_DL01',
+                  },
+                },
+              ],
+              actions: [],
+            },
+            {
+              kind: 'table',
+              id: 'orders-tbl',
+              title: 'Held orders',
+              rowsPath: 'orders',
+              columns: [
+                { key: 'F4201_DOCO', label: 'Order' },
+                { key: 'F4201_OTOT', label: 'Total' },
+              ],
+            },
+          ],
+        },
+      ],
+    }
+
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    root.render(
+      <StackRenderer
+        spec={spec}
+        enterpriseOne={{ client, user: { userId: 'BAUSER', environment: 'JDV920' } }}
+      />,
+    )
+    root.flush()
+    await flushMicrotasks()
+    root.flush()
+
+    // Dynamic dropdown options populated from JDE lookup
+    const optionValues = [...container.querySelectorAll('#f-hold option')].map((o) => ({
+      value: (o as HTMLOptionElement).value,
+      text: o.textContent?.trim(),
+    }))
+    expect(optionValues).toEqual([
+      { value: 'C1', text: 'Credit limit' },
+      { value: 'M1', text: 'Margin review' },
+    ])
+
+    // Column sorting (numeric ascending then descending on Total)
+    const totalSortBtn = [...container.querySelectorAll<HTMLButtonElement>('th button')].find(
+      (b) => b.textContent?.trim() === 'Total',
+    )!
+    totalSortBtn.click()
+    root.flush()
+    let rows = [...container.querySelectorAll('tbody tr')].map((tr) => tr.textContent)
+    expect(rows[0]).toContain('8,420.50')
+    expect(rows[1]).toContain('14,850.00')
+
+    totalSortBtn.click()
+    root.flush()
+    rows = [...container.querySelectorAll('tbody tr')].map((tr) => tr.textContent)
+    expect(rows[0]).toContain('14,850.00')
+    expect(rows[1]).toContain('8,420.50')
+
+    // Search filters rows cleanly
+    const searchInput = container.querySelector<HTMLInputElement>('input[type="search"]')!
+    searchInput.value = '240145'
+    searchInput.dispatchEvent(new Event('input', { bubbles: true }))
+    root.flush()
+    expect(container.querySelectorAll('tbody tr')).toHaveLength(1)
+    expect(container.querySelector('[aria-label="Export Held orders to CSV"]')).not.toBeNull()
+
+    root.dispose()
+  })
+
+  it('supports KPI metrics, column formatting, pagination, URL deep-links, and multi-row bulk actions', async () => {
+    const { client, calls } = createFakeOrchestrationClient((call) => {
+      if (call.orchestration === 'ORCH_LIST') {
+        return browseResponse('fs_DATABROWSE_F4201', [
+          { DOCO: '101', OTOT: '1000' },
+          { DOCO: '102', OTOT: '2500' },
+          { DOCO: '103', OTOT: '500' },
+        ])
+      }
+      return { jde__status: 'SUCCESS', jde__simpleMessage: 'Approved.' }
+    })
+
+    const spec: StackSpec = {
+      version: 1,
+      meta: { id: 'bulk-and-metrics', title: 'Bulk & Metrics' },
+      orchestrations: {
+        list: {
+          name: 'ORCH_LIST',
+          label: 'List',
+          mode: 'query',
+          inputFormat: 'inputs',
+          resultPath: 'ServiceRequest1.fs_DATABROWSE_F4201.data.gridData.rowset',
+        },
+        approve: {
+          name: 'ORCH_APPROVE',
+          label: 'Approve order',
+          mode: 'mutation',
+          inputFormat: 'inputs',
+          confirmTitle: 'Approve checked orders?',
+          confirmMessage: 'Runs in JD Edwards immediately.',
+          confirmActionLabel: 'Approve now',
+        },
+      },
+      initialState: { branch: '10', rows: [] },
+      urlParams: ['branch'],
+      initialCard: 'main',
+      cards: [
+        {
+          id: 'main',
+          title: 'Main',
+          onEnter: [
+            { type: 'callOrchestration', binding: 'list', inputs: {}, targetStateKey: 'rows' },
+          ],
+          blocks: [
+            {
+              kind: 'form',
+              id: 'f1',
+              fields: [{ id: 'fld-branch', kind: 'text', label: 'Branch', stateKey: 'branch' }],
+              actions: [],
+            },
+            {
+              kind: 'metrics',
+              id: 'kpis',
+              items: [
+                {
+                  id: 'm1',
+                  label: 'Orders',
+                  rowsPath: 'rows',
+                  aggregate: 'count',
+                  format: 'number',
+                },
+                {
+                  id: 'm2',
+                  label: 'Total',
+                  rowsPath: 'rows',
+                  aggregate: 'sum',
+                  fieldKey: 'OTOT',
+                  format: 'currency',
+                },
+              ],
+            },
+            {
+              kind: 'table',
+              id: 't1',
+              title: 'Orders',
+              rowsPath: 'rows',
+              pageSize: 2,
+              columns: [
+                { key: 'DOCO', label: 'Order' },
+                { key: 'OTOT', label: 'Amount', format: 'currency' },
+              ],
+              bulkAction: {
+                label: 'Approve selected',
+                binding: 'approve',
+                confirm: true,
+                inputs: { Order_Number: { $item: 'DOCO' } },
+              },
+            },
+          ],
+        },
+      ],
+    }
+
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    root.render(
+      <StackRenderer
+        spec={spec}
+        urlSearch="?branch=99"
+        enterpriseOne={{ client, user: { userId: 'BAUSER', environment: 'JDV920' } }}
+      />,
+    )
+    root.flush()
+    await flushMicrotasks()
+    root.flush()
+
+    // URL deep-link pre-populated branch=99
+    expect(container.querySelector<HTMLInputElement>('#fld-branch')!.value).toBe('99')
+
+    // KPI metrics & formatted currency cells
+    expect(container.textContent).toContain('$4,000.00')
+    expect(container.textContent).toContain('$1,000.00')
+
+    // Pagination: page 1 shows 2 of 3 rows; Next moves to page 2
+    expect(container.querySelectorAll('tbody tr')).toHaveLength(2)
+    expect(container.textContent).toContain('Page 1 of 2')
+    clickButton(container, 'Next')
+    root.flush()
+    expect(container.querySelectorAll('tbody tr')).toHaveLength(1)
+    expect(container.textContent).toContain('103')
+    clickButton(container, 'Previous')
+    root.flush()
+
+    // Check 2 rows on page 1 and run bulk action with single confirmation
+    const cb1 = container.querySelector<HTMLInputElement>('[aria-label="Select row 1"]')!
+    const cb2 = container.querySelector<HTMLInputElement>('[aria-label="Select row 2"]')!
+    cb1.click()
+    root.flush()
+    cb2.click()
+    root.flush()
+
+    clickButton(container, 'Approve selected (2)')
+    root.flush()
+    expect(container.textContent).toContain('Approve checked orders?')
+    clickButton(container, 'Approve now')
+    await flushMicrotasks()
+    await flushMicrotasks()
+    root.flush()
+
+    const approveCalls = calls.filter((c) => c.orchestration === 'ORCH_APPROVE')
+    expect(approveCalls).toHaveLength(2)
+    expect(container.textContent).toContain('All 2 selected rows succeeded in JD Edwards.')
+
+    root.dispose()
+  })
+
+  it('validates textarea maxLength, number min/max bounds, and treats zero as entered (not blank)', async () => {
+    const { client, calls } = createFakeOrchestrationClient(async () => ({ ok: true }))
+    const spec: StackSpec = {
+      version: 1,
+      meta: { id: 'num-notes-spec', title: 'Quantity & Notes' },
+      orchestrations: {
+        save: { name: 'ORCH_SAVE', label: 'Save', mode: 'mutation', inputFormat: 'inputs' },
+      },
+      initialState: { qty: '', notes: '' },
+      initialCard: 'entry',
+      cards: [
+        {
+          id: 'entry',
+          title: 'Entry',
+          blocks: [
+            {
+              kind: 'form',
+              id: 'f1',
+              fields: [
+                {
+                  id: 'fld-qty',
+                  kind: 'number',
+                  label: 'Quantity',
+                  stateKey: 'qty',
+                  required: true,
+                  min: 0,
+                  max: 10,
+                },
+                {
+                  id: 'fld-notes',
+                  kind: 'textarea',
+                  label: 'Notes',
+                  stateKey: 'notes',
+                  maxLength: 5,
+                },
+              ],
+              actions: [
+                {
+                  id: 'btn-save',
+                  label: 'Save now',
+                  variant: 'primary',
+                  actions: [{ type: 'callOrchestration', binding: 'save', inputs: {} }],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    }
+
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    root.render(
+      <StackRenderer
+        spec={spec}
+        enterpriseOne={{ client, user: { userId: 'BAUSER', environment: 'JDV920' } }}
+      />,
+    )
+    root.flush()
+
+    // Blank quantity -> required error
+    clickButton(container, 'Save now')
+    root.flush()
+    expect(container.textContent).toContain('Enter Quantity.')
+    expect(calls).toHaveLength(0)
+
+    // Out-of-bounds number & too-long textarea
+    const qtyInput = container.querySelector<HTMLInputElement>('#fld-qty')!
+    qtyInput.value = '25'
+    qtyInput.dispatchEvent(new Event('input', { bubbles: true }))
+    const notesArea = container.querySelector<HTMLTextAreaElement>('#fld-notes')!
+    notesArea.value = '123456'
+    notesArea.dispatchEvent(new Event('input', { bubbles: true }))
+    root.flush()
+    clickButton(container, 'Save now')
+    root.flush()
+    expect(container.textContent).toContain('Must be at most 10.')
+    expect(container.textContent).toContain('Must be at most 5 characters.')
+    expect(calls).toHaveLength(0)
+
+    // Zero is valid (not blank) & short note passes
+    qtyInput.value = '0'
+    qtyInput.dispatchEvent(new Event('input', { bubbles: true }))
+    notesArea.value = 'OK'
+    notesArea.dispatchEvent(new Event('input', { bubbles: true }))
+    root.flush()
+    clickButton(container, 'Save now')
+    await flushMicrotasks()
+    root.flush()
+    expect(calls).toHaveLength(1)
+
+    root.dispose()
+  })
+
+  it('recovers interrupted bulk ledger, retries failed rows only, and runs onSuccess table refresh', async () => {
+    const { writeBulkLedger } = await import('./bulk-recovery.ts')
+    writeBulkLedger({
+      ownerId: 'previous-tab',
+      specId: 'durable-bulk-spec',
+      label: 'Approve selected',
+      total: 4,
+      completed: 2,
+      succeeded: 2,
+      failed: 0,
+      status: 'running',
+      message: 'Interrupted mid-run.',
+      updatedAt: Date.now(),
+    })
+
+    let failSecondRowOnce = true
+    const { client, calls } = createFakeOrchestrationClient(async ({ orchestration, payload }) => {
+      if (orchestration === 'ORCH_REFRESH') {
+        return browseResponse('fs_Q', [{ ID: '999', STATUS: 'DONE' }])
+      }
+      if (orchestration === 'ORCH_APPROVE') {
+        const inputs = (payload as { inputs?: { name: string; value: string }[] }).inputs ?? []
+        const id = inputs.find((i) => i.name === 'ID')?.value
+        if (id === '2' && failSecondRowOnce) {
+          failSecondRowOnce = false
+          return { jde__status: 'ERROR', message: 'Record locked by another user' }
+        }
+        return { jde__status: 'SUCCESS' }
+      }
+      return {}
+    })
+
+    const spec: StackSpec = {
+      version: 1,
+      meta: { id: 'durable-bulk-spec', title: 'Durable Bulk' },
+      orchestrations: {
+        refresh: {
+          name: 'ORCH_REFRESH',
+          label: 'Refresh queue',
+          mode: 'query',
+          inputFormat: 'inputs',
+          resultPath: 'ServiceRequest1.fs_Q.data.gridData.rowset',
+        },
+        approve: {
+          name: 'ORCH_APPROVE',
+          label: 'Approve',
+          mode: 'mutation',
+          inputFormat: 'inputs',
+        },
+      },
+      initialState: {
+        rows: [
+          { ID: '1', STATUS: 'OPEN' },
+          { ID: '2', STATUS: 'OPEN' },
+        ],
+      },
+      initialCard: 'main',
+      cards: [
+        {
+          id: 'main',
+          title: 'Main',
+          blocks: [
+            {
+              kind: 'table',
+              id: 't1',
+              title: 'Queue',
+              rowsPath: 'rows',
+              columns: [
+                { key: 'ID', label: 'ID' },
+                { key: 'STATUS', label: 'Status' },
+              ],
+              bulkAction: {
+                label: 'Approve selected',
+                binding: 'approve',
+                inputs: { ID: { $item: 'ID' } },
+                onSuccess: [
+                  {
+                    type: 'callOrchestration',
+                    binding: 'refresh',
+                    inputs: {},
+                    targetStateKey: 'rows',
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    }
+
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    root.render(
+      <StackRenderer
+        spec={spec}
+        enterpriseOne={{ client, user: { userId: 'BAUSER', environment: 'JDV920' } }}
+      />,
+    )
+    root.flush()
+    await flushMicrotasks()
+    await flushMicrotasks()
+    root.flush()
+
+    // Recovered ledger banner shown on mount & dismissible
+    expect(container.textContent).toContain('was interrupted (2 of 4 rows processed)')
+    clickButton(container, 'Dismiss recovery notice')
+    root.flush()
+    expect(container.textContent).not.toContain('was interrupted')
+
+    // Select both rows and run: row 1 succeeds, row 2 fails -> Retry failed rows (1) appears
+    container.querySelector<HTMLInputElement>('[aria-label="Select row 1"]')!.click()
+    root.flush()
+    container.querySelector<HTMLInputElement>('[aria-label="Select row 2"]')!.click()
+    root.flush()
+    clickButton(container, 'Approve selected (2)')
+    await flushMicrotasks()
+    await flushMicrotasks()
+    await flushMicrotasks()
+    root.flush()
+
+    expect(container.textContent).toContain('1 succeeded, 1 failed out of 2 selected rows.')
+    expect(container.textContent).toContain('Retry failed rows (1)')
+
+    // Click Retry failed rows (1): only row 2 runs, succeeds, and triggers ORCH_REFRESH!
+    clickButton(container, 'Retry failed rows (1)')
+    await flushMicrotasks()
+    await flushMicrotasks()
+    await flushMicrotasks()
+    await flushMicrotasks()
+    root.flush()
+
+    expect(calls.filter((c) => c.orchestration === 'ORCH_APPROVE')).toHaveLength(3)
+    expect(calls.filter((c) => c.orchestration === 'ORCH_REFRESH')).toHaveLength(1)
+    expect(container.textContent).toContain('999')
+    expect(container.textContent).toContain('All 1 selected row succeeded in JD Edwards.')
+
+    root.dispose()
+  })
+
+  it('stops bulk execution on OutcomeUnknownError and Retry failed rows never re-sends the unconfirmed row', async () => {
+    const { OutcomeUnknownError } = await import('@tamesystems/rondo-host')
+    let row1FailedOnce = true
+    const sentIds: string[] = []
+    const { client } = createFakeOrchestrationClient(async ({ payload }) => {
+      const inputs = (payload as { inputs?: { name: string; value: string }[] }).inputs ?? []
+      const id = inputs.find((i) => i.name === 'ID')?.value ?? ''
+      sentIds.push(id)
+      if (id === 'R1' && row1FailedOnce) {
+        row1FailedOnce = false
+        return { jde__status: 'ERROR', message: 'Row 1 rejected' }
+      }
+      if (id === 'R2') {
+        throw new OutcomeUnknownError('AIS connection dropped on Row 2')
+      }
+      return { jde__status: 'SUCCESS' }
+    })
+
+    const spec: StackSpec = {
+      version: 1,
+      meta: { id: 'stop-unknown-retry-spec', title: 'Stop Unknown Retry' },
+      orchestrations: {
+        approve: {
+          name: 'ORCH_APPROVE',
+          label: 'Approve',
+          mode: 'mutation',
+          inputFormat: 'inputs',
+        },
+      },
+      initialState: {
+        rows: [{ ID: 'R1' }, { ID: 'R2' }, { ID: 'R3' }],
+      },
+      initialCard: 'main',
+      cards: [
+        {
+          id: 'main',
+          title: 'Main',
+          blocks: [
+            {
+              kind: 'table',
+              id: 't1',
+              title: 'Queue',
+              rowsPath: 'rows',
+              columns: [{ key: 'ID', label: 'ID' }],
+              bulkAction: {
+                label: 'Approve batch',
+                binding: 'approve',
+                inputs: { ID: { $item: 'ID' } },
+              },
+            },
+          ],
+        },
+      ],
+    }
+
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    root.render(
+      <StackRenderer
+        spec={spec}
+        enterpriseOne={{ client, user: { userId: 'BAUSER', environment: 'JDV920' } }}
+      />,
+    )
+    root.flush()
+
+    container.querySelector<HTMLInputElement>('[aria-label="Select row 1"]')!.click()
+    root.flush()
+    container.querySelector<HTMLInputElement>('[aria-label="Select row 2"]')!.click()
+    root.flush()
+    container.querySelector<HTMLInputElement>('[aria-label="Select row 3"]')!.click()
+    root.flush()
+    clickButton(container, 'Approve batch (3)')
+    await flushMicrotasks()
+    await flushMicrotasks()
+    await flushMicrotasks()
+    root.flush()
+
+    // Stopped at Row 2 (OutcomeUnknownError), never touched Row 3!
+    expect(sentIds).toEqual(['R1', 'R2'])
+    expect(container.textContent).toContain('Approve batch stopped at row 2 of 3')
+    expect(container.textContent).toContain('Retry failed rows (1)')
+
+    // Acknowledge recovery notice, then retry failed rows: ONLY R1 is sent, NEVER R2!
+    clickButton(container, 'Dismiss recovery notice')
+    root.flush()
+    clickButton(container, 'Retry failed rows (1)')
+    await flushMicrotasks()
+    await flushMicrotasks()
+    root.flush()
+
+    expect(sentIds).toEqual(['R1', 'R2', 'R1'])
+    expect(container.textContent).toContain('All 1 selected row succeeded in JD Edwards.')
+
+    root.dispose()
+  })
+})

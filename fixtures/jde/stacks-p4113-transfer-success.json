@@ -1,0 +1,17 @@
+{
+  "page": "stacks",
+  "orchestration": "ORCH_INVENTORY_TRANSFER",
+  "kind": "ordinary",
+  "expected": "success",
+  "status": 200,
+  "capturedAt": "2026-12-11T12:05:00.000Z",
+  "environment": "JDV920",
+  "response": {
+    "jde__status": "SUCCESS",
+    "jde__startTimestamp": "2026-12-11T12:05:00.112+0000",
+    "jde__endTimestamp": "2026-12-11T12:05:00.498+0000",
+    "jde__serverExecutionSeconds": 0.386,
+    "DocumentNumber": 840129,
+    "DocumentType": "IT"
+  }
+}

@@ -1,0 +1,1281 @@
+import { css, on, type Handle } from 'remix/component'
+
+import { OutcomeUnknownError, type EnterpriseOne } from '@tamesystems/rondo-host'
+import {
+  classifyJdeOutcome,
+  detectReplyShape,
+  explainJdeCallFailure,
+  loadJdeUserRoles,
+  runStackSmokeChecklist,
+  type SmokeCheckStatus,
+  type StackSmokeChecklistReport,
+  type StackSpec,
+} from '@tamesystems/rondo-stacks'
+import {
+  Button,
+  color,
+  font,
+  Icon,
+  requestRender,
+  SelectField,
+  StatusBadge,
+  TextField,
+} from '@tamesystems/rondo-ui'
+
+export type SimulatedNetworkMode = 'normal' | 'dryRun' | 'slow' | 'error' | 'unknown' | 'empty'
+
+export interface SimulatorConfig {
+  readonly network: SimulatedNetworkMode
+  readonly environment: string
+  readonly userId: string
+  readonly roles?: readonly string[] | undefined
+  readonly urlSearch?: string | undefined
+  readonly cafeOneValues?: string | undefined
+}
+
+export interface SimulatorCallTrace {
+  readonly id: string
+  readonly time: string
+  readonly orchestration: string
+  readonly mode: 'read' | 'write'
+  readonly status: 'ok' | 'dryRun' | 'error' | 'unknown'
+  readonly durationMs: number
+  readonly rowCount?: number | undefined
+  readonly inputs: unknown
+  readonly reply?: unknown
+  readonly errorMessage?: string | undefined
+}
+
+let traceSeq = 0
+
+function formatTraceTime(): string {
+  const now = new Date()
+  const hh = String(now.getHours()).padStart(2, '0')
+  const mm = String(now.getMinutes()).padStart(2, '0')
+  const ss = String(now.getSeconds()).padStart(2, '0')
+  return `${hh}:${mm}:${ss}`
+}
+
+function safeJsonPreview(value: unknown): string {
+  try {
+    const text = JSON.stringify(value ?? {}, null, 2)
+    return text.length > 2_000 ? `${text.slice(0, 2_000)}\n… (truncated)` : text
+  } catch {
+    return String(value)
+  }
+}
+
+function detectReplyOutcome(reply: unknown): {
+  readonly status: 'ok' | 'error'
+  readonly rowCount?: number | undefined
+} {
+  const outcome = classifyJdeOutcome(reply)
+  if (outcome.status === 'failure') {
+    return { status: 'error' }
+  }
+  const shape = detectReplyShape(reply)
+  return shape !== undefined ? { status: 'ok', rowCount: shape.rowCount } : { status: 'ok' }
+}
+
+export const COMMON_JDE_ROLES: readonly string[] = ['*ALL', 'CLERK', 'BUYER', 'AR_MGR', 'CNC_ADMIN']
+
+export function defaultSimulatorConfig(base: EnterpriseOne): SimulatorConfig {
+  return {
+    network: 'normal',
+    environment: base.user.environment ?? 'JDV920',
+    userId: base.user.userId,
+    roles: ['*ALL'],
+    urlSearch: '',
+    cafeOneValues: '',
+  }
+}
+
+function isCustomRoleFilter(roles?: readonly string[]): boolean {
+  if (!roles || roles.length === 0) {
+    return false
+  }
+  return !(roles.length === 1 && roles[0] === '*ALL')
+}
+
+export function isSimulatorActive(sim: SimulatorConfig, base: EnterpriseOne): boolean {
+  return (
+    sim.network !== 'normal' ||
+    sim.environment !== (base.user.environment ?? 'JDV920') ||
+    sim.userId !== base.user.userId ||
+    isCustomRoleFilter(sim.roles) ||
+    Boolean(sim.urlSearch?.trim()) ||
+    Boolean(sim.cafeOneValues?.trim())
+  )
+}
+
+function parseSimCafeOneMap(raw: string | undefined): Record<string, string> {
+  const out: Record<string, string> = {}
+  if (!raw?.trim()) {
+    return out
+  }
+  for (const part of raw.split(',')) {
+    const eq = part.indexOf('=')
+    if (eq > 0) {
+      const k = part.slice(0, eq).trim()
+      const v = part.slice(eq + 1).trim()
+      if (k !== '' && v !== '') {
+        out[k] = v
+      }
+    }
+  }
+  return out
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+async function executeSimulatedCall(
+  base: EnterpriseOne,
+  sim: SimulatorConfig,
+  mutationNames: ReadonlySet<string> | undefined,
+  orchestration: string,
+  payload: Parameters<EnterpriseOne['client']['invoke']>[1],
+): Promise<{ readonly reply: unknown; readonly dryRun?: boolean | undefined }> {
+  if (sim.network === 'dryRun' && mutationNames?.has(orchestration)) {
+    return {
+      dryRun: true,
+      reply: {
+        jde__status: 'SUCCESS',
+        dryRun: true,
+        orchestration,
+        payload,
+        message: `Dry-run intercepted ${orchestration} — no EnterpriseOne records were changed.`,
+      },
+    }
+  }
+  if (sim.network === 'slow') {
+    await delay(1_500)
+    return { reply: await base.client.invoke(orchestration, payload) }
+  }
+  if (sim.network === 'error') {
+    return {
+      reply: {
+        status: 'ERROR',
+        message: `Simulated EnterpriseOne rejection from ${orchestration}.`,
+      },
+    }
+  }
+  if (sim.network === 'unknown') {
+    throw new OutcomeUnknownError(
+      `Simulated timeout waiting for ${orchestration}. Check EnterpriseOne before retrying.`,
+    )
+  }
+  if (sim.network === 'empty') {
+    return {
+      reply: {
+        jde__status: 'SUCCESS',
+        ServiceRequest1: { fs_DATABROWSE_EMPTY: { data: { gridData: { rowset: [] } } } },
+        rows: [],
+      },
+    }
+  }
+  return { reply: await base.client.invoke(orchestration, payload) }
+}
+
+/** Wraps an EnterpriseOne connection with optional Studio Run-mode fault injection, dry-run writes, and call tracing. */
+export function wrapSimulatedEnterpriseOne(
+  base: EnterpriseOne,
+  sim: SimulatorConfig,
+  mutationNames?: ReadonlySet<string>,
+  onTrace?: (trace: SimulatorCallTrace) => void,
+): EnterpriseOne {
+  if (!isSimulatorActive(sim, base) && onTrace === undefined) {
+    return base
+  }
+  const user = {
+    ...base.user,
+    userId: sim.userId.trim() || base.user.userId,
+    environment: sim.environment.trim() || base.user.environment,
+  }
+  const simCafeOne = parseSimCafeOneMap(sim.cafeOneValues)
+  const hasSimCafeOne = Object.keys(simCafeOne).length > 0
+  return {
+    ...base,
+    user,
+    ...(hasSimCafeOne
+      ? {
+          readCafeOneInterconnect: (keyOrId: string, byDesc?: boolean) =>
+            simCafeOne[keyOrId.trim()] ?? base.readCafeOneInterconnect?.(keyOrId, byDesc),
+        }
+      : {}),
+    client: {
+      ...base.client,
+      async invoke(orchestration, payload) {
+        const started = Date.now()
+        const mode: 'read' | 'write' = mutationNames?.has(orchestration) ? 'write' : 'read'
+        const id = `trace-${++traceSeq}`
+        try {
+          const result = await executeSimulatedCall(
+            base,
+            sim,
+            mutationNames,
+            orchestration,
+            payload,
+          )
+          const parsed = result.dryRun
+            ? { status: 'dryRun' as const, rowCount: undefined }
+            : detectReplyOutcome(result.reply)
+          onTrace?.({
+            id,
+            time: formatTraceTime(),
+            orchestration,
+            mode,
+            status: parsed.status,
+            durationMs: Date.now() - started,
+            rowCount: parsed.rowCount,
+            inputs: payload,
+            reply: result.reply,
+          })
+          return result.reply
+        } catch (caught: unknown) {
+          const status = caught instanceof OutcomeUnknownError ? 'unknown' : 'error'
+          onTrace?.({
+            id,
+            time: formatTraceTime(),
+            orchestration,
+            mode,
+            status,
+            durationMs: Date.now() - started,
+            inputs: payload,
+            errorMessage: caught instanceof Error ? caught.message : String(caught),
+          })
+          throw caught
+        }
+      },
+    },
+  }
+}
+
+export interface RunSimulatorBarProps {
+  readonly base: EnterpriseOne
+  readonly spec?: StackSpec | undefined
+  readonly config: SimulatorConfig
+  readonly traces?: readonly SimulatorCallTrace[] | undefined
+  readonly liveState?: Readonly<Record<string, unknown>> | undefined
+  readonly activeCardTitle?: string | undefined
+  readonly allowedUrlParams?: readonly string[] | undefined
+  /** Role names referenced in the current Stack's `hasRole` predicates. */
+  readonly referencedRoles?: readonly string[] | undefined
+  readonly onChange: (next: SimulatorConfig) => void
+  readonly onReset: () => void
+  readonly onClearTraces?: (() => void) | undefined
+  readonly onFixBindingInDesign?: ((bindingKey: string) => void) | undefined
+  readonly inspectMode?: boolean | undefined
+  readonly onToggleInspectMode?: (() => void) | undefined
+}
+
+const NETWORK_LABELS: Record<SimulatedNetworkMode, string> = {
+  normal: 'Normal',
+  dryRun: 'Safe dry-run (writes blocked)',
+  slow: 'Slow (1.5s)',
+  error: 'Error reply',
+  unknown: 'Unconfirmed timeout',
+  empty: 'Empty rows',
+}
+
+function traceBadgeProps(trace: SimulatorCallTrace): {
+  readonly tone: 'success' | 'warning' | 'danger'
+  readonly icon: 'check' | 'alert' | 'x'
+  readonly label: string
+} {
+  if (trace.status === 'dryRun') {
+    return { tone: 'warning', icon: 'alert', label: 'Dry-run blocked' }
+  }
+  if (trace.status === 'unknown') {
+    return { tone: 'warning', icon: 'alert', label: 'Unconfirmed' }
+  }
+  if (trace.status === 'error') {
+    return { tone: 'danger', icon: 'x', label: 'Error' }
+  }
+  const rowsSuffix =
+    trace.rowCount !== undefined
+      ? ` · ${trace.rowCount} ${trace.rowCount === 1 ? 'row' : 'rows'}`
+      : ''
+  return { tone: 'success', icon: 'check', label: `OK${rowsSuffix}` }
+}
+
+function renderTraceExplanation(
+  trace: SimulatorCallTrace,
+  spec: StackSpec | undefined,
+  onFixBindingInDesign: ((bindingKey: string) => void) | undefined,
+) {
+  const explanation = explainJdeCallFailure({
+    orchestration: trace.orchestration,
+    status: trace.status,
+    inputs: trace.inputs,
+    reply: trace.reply,
+    errorMessage: trace.errorMessage,
+    spec,
+  })
+  if (explanation === undefined) {
+    return null
+  }
+  const bindingKey = explanation.bindingKey
+  return (
+    <div mix={explainBox}>
+      <div mix={explainTextWrap}>
+        <strong mix={explainHeadline}>{explanation.summary}</strong>
+        <span mix={explainGuidance}>{explanation.suggestion}</span>
+      </div>
+      {bindingKey !== undefined && onFixBindingInDesign ? (
+        <Button size="sm" variant="secondary" onPress={() => onFixBindingInDesign(bindingKey)}>
+          Fix binding in Design
+        </Button>
+      ) : null}
+    </div>
+  )
+}
+
+function renderTracePanel(
+  traces: readonly SimulatorCallTrace[],
+  spec: StackSpec | undefined,
+  onClear?: () => void,
+  onFixBindingInDesign?: (bindingKey: string) => void,
+) {
+  return (
+    <div mix={traceWrap} aria-label="JD Edwards call log">
+      <div mix={traceHeaderRow}>
+        <span mix={traceHeading}>
+          Recent JD Edwards calls — click any entry to inspect exact inputs and reply JSON
+        </span>
+        {traces.length > 0 && onClear ? (
+          <Button size="sm" variant="ghost" onPress={onClear}>
+            Clear log
+          </Button>
+        ) : null}
+      </div>
+      {traces.length === 0 ? (
+        <p mix={traceEmpty}>
+          Run any lookup or button below to inspect exact JD Edwards inputs and replies.
+        </p>
+      ) : (
+        <div mix={traceList}>
+          {traces.map((trace) => {
+            const badge = traceBadgeProps(trace)
+            const isFailure = trace.status === 'error' || trace.status === 'unknown'
+            return (
+              <details key={trace.id} open={isFailure || undefined} mix={traceCard}>
+                <summary mix={traceSummary}>
+                  <StatusBadge tone={badge.tone} icon={badge.icon} label={badge.label} />
+                  <code mix={traceOrch}>{trace.orchestration}</code>
+                  <span mix={trace.mode === 'write' ? traceWriteTag : traceReadTag}>
+                    {trace.mode === 'write' ? 'Write' : 'Read'}
+                  </span>
+                  <span mix={traceMeta}>{`${trace.durationMs} ms · ${trace.time}`}</span>
+                </summary>
+                {renderTraceExplanation(trace, spec, onFixBindingInDesign)}
+                <div mix={traceBodyGrid}>
+                  <div mix={tracePane}>
+                    <span mix={tracePaneLabel}>Sent to JD Edwards</span>
+                    <pre mix={tracePre}>{safeJsonPreview(trace.inputs)}</pre>
+                  </div>
+                  <div mix={tracePane}>
+                    <span mix={tracePaneLabel}>
+                      {trace.errorMessage ? 'Error details' : 'Reply from JD Edwards'}
+                    </span>
+                    <pre mix={tracePre}>{trace.errorMessage ?? safeJsonPreview(trace.reply)}</pre>
+                  </div>
+                </div>
+              </details>
+            )
+          })}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function toggleSimRole(current: readonly string[] | undefined, role: string): readonly string[] {
+  const existing = current && current.length > 0 ? current : ['*ALL']
+  if (role === '*ALL') {
+    return ['*ALL']
+  }
+  const withoutAll = existing.filter((r) => r !== '*ALL')
+  const next = withoutAll.includes(role)
+    ? withoutAll.filter((r) => r !== role)
+    : [...withoutAll, role]
+  return next.length === 0 ? ['*ALL'] : next
+}
+
+function buildRoleChipList(
+  loadedRoles: readonly string[],
+  referencedRoles: readonly string[] | undefined,
+  activeRoles: readonly string[],
+): string[] {
+  const seen = new Set<string>(['*ALL'])
+  const add = (r: string) => {
+    const clean = r.trim().toUpperCase()
+    if (clean !== '') {
+      seen.add(clean)
+    }
+  }
+  for (const r of loadedRoles) {
+    add(r)
+  }
+  for (const r of referencedRoles ?? []) {
+    add(r)
+  }
+  for (const r of activeRoles) {
+    add(r)
+  }
+  if (loadedRoles.length === 0) {
+    for (const fallback of COMMON_JDE_ROLES) {
+      add(fallback)
+    }
+  }
+  return [...seen]
+}
+
+interface RoleControlsOptions {
+  readonly config: SimulatorConfig
+  readonly loadedRoles: readonly string[]
+  readonly rolesSource: 'f95921' | 'host' | 'none'
+  readonly loadingRoles: boolean
+  readonly referencedRoles: readonly string[] | undefined
+  readonly customRoleDraft: string
+  readonly onLoadLiveRoles: () => void
+  readonly onCustomRoleInput: (value: string) => void
+  readonly onAddCustomRole: () => void
+  readonly onChange: (next: SimulatorConfig) => void
+}
+
+function roleSourceLabel(source: 'f95921' | 'host' | 'none', count: number): string {
+  if (source === 'f95921') {
+    return `F95921 live (${count})`
+  }
+  if (source === 'host') {
+    return 'Host sign-in role'
+  }
+  return 'Sample presets'
+}
+
+function renderRoleMatrixChips(opts: RoleControlsOptions) {
+  const activeRoles =
+    opts.config.roles && opts.config.roles.length > 0 ? opts.config.roles : ['*ALL']
+  const chipList = buildRoleChipList(opts.loadedRoles, opts.referencedRoles, activeRoles)
+  return (
+    <div mix={roleRow}>
+      <div mix={roleLabelWrap}>
+        <span mix={roleLabel}>Simulated JDE roles (F95921)</span>
+        <span mix={roleSourceTag}>
+          {roleSourceLabel(opts.rolesSource, opts.loadedRoles.length)}
+        </span>
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={opts.loadingRoles}
+          onPress={opts.onLoadLiveRoles}
+        >
+          {opts.loadingRoles ? 'Loading F95921…' : 'Load my F95921 roles'}
+        </Button>
+      </div>
+      <div mix={roleControlsRight}>
+        <div role="group" aria-label="Simulated JD Edwards roles" mix={roleChipGroup}>
+          {chipList.map((roleName) => {
+            const selected = activeRoles.includes(roleName)
+            return (
+              <button
+                key={roleName}
+                type="button"
+                aria-pressed={selected}
+                mix={[
+                  roleChip,
+                  selected ? roleChipActive : undefined,
+                  on('click', () =>
+                    opts.onChange({
+                      ...opts.config,
+                      roles: toggleSimRole(opts.config.roles, roleName),
+                    }),
+                  ),
+                ]}
+              >
+                {roleName}
+              </button>
+            )
+          })}
+        </div>
+        <div mix={customRoleForm}>
+          <input
+            type="text"
+            aria-label="Add custom JD Edwards role"
+            placeholder="+ Custom role…"
+            value={opts.customRoleDraft}
+            mix={[
+              customRoleInput,
+              on('input', (event: Event & { readonly currentTarget: HTMLInputElement }) =>
+                opts.onCustomRoleInput(event.currentTarget.value),
+              ),
+              on('keydown', (event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault()
+                  opts.onAddCustomRole()
+                }
+              }),
+            ]}
+          />
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={opts.customRoleDraft.trim() === ''}
+            onPress={opts.onAddCustomRole}
+          >
+            Add
+          </Button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function renderSimulatorControls(
+  opts: RoleControlsOptions & { readonly allowedUrlParams: readonly string[] | undefined },
+) {
+  const { config, allowedUrlParams, onChange } = opts
+  const paramHint =
+    allowedUrlParams && allowedUrlParams.length > 0
+      ? `Allowed CaféOne params: ${allowedUrlParams.join(', ')}`
+      : 'Enable inbound URL parameters in Design → Stack settings to test CaféOne links.'
+  return (
+    <div mix={simControlsStack}>
+      <div mix={simGrid}>
+        <SelectField
+          id="sim-network-mode"
+          label="Simulated JDE response"
+          value={config.network}
+          options={[
+            { value: 'normal', label: 'Normal (use live / mock replies)' },
+            { value: 'dryRun', label: 'Safe dry-run (run live lookups, block writes)' },
+            { value: 'slow', label: 'Slow network (1.5s delay)' },
+            { value: 'error', label: 'Error reply (JDE rejection)' },
+            { value: 'unknown', label: 'Unconfirmed timeout (OutcomeUnknown)' },
+            { value: 'empty', label: 'Empty lookup result (0 rows)' },
+          ]}
+          onChange={(value) => onChange({ ...config, network: value as SimulatedNetworkMode })}
+        />
+        <SelectField
+          id="sim-env"
+          label="Simulated environment"
+          value={config.environment}
+          options={[
+            { value: 'JDV920', label: 'JDV920 (Development)' },
+            { value: 'JPY920', label: 'JPY920 (Prototype)' },
+            { value: 'JPD920', label: 'JPD920 (Production)' },
+          ]}
+          onChange={(environment) => onChange({ ...config, environment })}
+        />
+        <TextField
+          id="sim-user"
+          label="Simulated user ID"
+          value={config.userId}
+          placeholder="STUDIO_BA"
+          onChange={(userId) => onChange({ ...config, userId })}
+        />
+        <TextField
+          id="sim-url-params"
+          label="CaféOne URL params"
+          value={config.urlSearch ?? ''}
+          placeholder={
+            allowedUrlParams && allowedUrlParams.length > 0
+              ? `?${allowedUrlParams[0]}=00030`
+              : '?branch=00030'
+          }
+          hint={paramHint}
+          onChange={(urlSearch) => onChange({ ...config, urlSearch })}
+        />
+        <TextField
+          id="sim-cafeone-interconnect"
+          label="CaféOne Interconnect values"
+          value={config.cafeOneValues ?? ''}
+          placeholder="1=240118, 2=4242"
+          hint="Simulates top.getFormInterconnectById for cafeOneParams bindings."
+          onChange={(cafeOneValues) => onChange({ ...config, cafeOneValues })}
+        />
+      </div>
+      {renderRoleMatrixChips(opts)}
+    </div>
+  )
+}
+
+function summarizeStateValue(val: unknown): {
+  readonly summary: string
+  readonly expandable: boolean
+} {
+  if (val === undefined || val === null || val === '') {
+    return { summary: '(empty)', expandable: false }
+  }
+  if (Array.isArray(val)) {
+    return {
+      summary: `${val.length} ${val.length === 1 ? 'row' : 'rows'}`,
+      expandable: val.length > 0,
+    }
+  }
+  if (typeof val === 'object') {
+    const keys = Object.keys(val as Record<string, unknown>)
+    return {
+      summary: `{ ${keys.length} ${keys.length === 1 ? 'field' : 'fields'} }`,
+      expandable: keys.length > 0,
+    }
+  }
+  if (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean') {
+    return { summary: String(val), expandable: false }
+  }
+  return { summary: safeJsonPreview(val), expandable: false }
+}
+
+function renderLiveStatePanel(
+  liveState: Readonly<Record<string, unknown>> | undefined,
+  activeCardTitle: string | undefined,
+) {
+  const entries = Object.entries(liveState ?? {})
+  return (
+    <div mix={traceWrap} aria-label="Live Stack state">
+      <div mix={traceHeaderRow}>
+        <span mix={traceHeading}>
+          {activeCardTitle
+            ? `Live values on "${activeCardTitle}" — updates as operators type, select rows, or run lookups`
+            : 'Live Stack values — updates as operators type, select rows, or run lookups'}
+        </span>
+      </div>
+      {entries.length === 0 ? (
+        <p mix={traceEmpty}>No live values yet. Interact with fields or run a lookup below.</p>
+      ) : (
+        <div mix={stateList}>
+          {entries.map(([key, val]) => {
+            const info = summarizeStateValue(val)
+            if (info.expandable) {
+              return (
+                <details key={key} mix={traceCard}>
+                  <summary mix={stateSummaryRow}>
+                    <code mix={traceOrch}>{key}</code>
+                    <span mix={stateBadge}>{info.summary}</span>
+                  </summary>
+                  <div mix={statePreWrap}>
+                    <pre mix={tracePre}>{safeJsonPreview(val)}</pre>
+                  </div>
+                </details>
+              )
+            }
+            return (
+              <div key={key} mix={stateFlatRow}>
+                <code mix={traceOrch}>{key}</code>
+                <span mix={stateScalar}>{info.summary}</span>
+              </div>
+            )
+          })}
+        </div>
+      )}
+    </div>
+  )
+}
+
+type SimulatorPanel = 'none' | 'sim' | 'trace' | 'state' | 'smoke'
+
+function smokeTone(status: SmokeCheckStatus): 'success' | 'warning' | 'danger' {
+  if (status === 'pass') {
+    return 'success'
+  }
+  return status === 'warn' ? 'warning' : 'danger'
+}
+
+function smokeIcon(status: SmokeCheckStatus): 'check' | 'alert' | 'x' {
+  if (status === 'pass') {
+    return 'check'
+  }
+  return status === 'warn' ? 'alert' : 'x'
+}
+
+function smokeLabel(status: SmokeCheckStatus): string {
+  if (status === 'pass') {
+    return 'Pass'
+  }
+  return status === 'warn' ? 'Review' : 'Fail'
+}
+
+function renderSmokeChecklistPanel(
+  report: StackSmokeChecklistReport | undefined,
+  running: boolean,
+  onRerun: () => void,
+) {
+  return (
+    <div mix={traceWrap} aria-label="Automated edge-case readiness checklist">
+      <div mix={traceHeaderRow}>
+        <span mix={traceHeading}>
+          {report
+            ? `Edge-case readiness check (${report.passed} passed, ${report.warned} warnings, ${report.failed} failed · ${report.durationMs}ms)`
+            : 'Exercises read-only entry across Empty, Error, and Timeout states without mutating JDE.'}
+        </span>
+        <Button size="sm" variant="secondary" disabled={running} onPress={onRerun}>
+          <Icon name="rotate" size={12} />
+          {running ? 'Checking…' : 'Re-run check'}
+        </Button>
+      </div>
+      {report ? (
+        <ul mix={smokeList}>
+          {report.checks.map((item) => (
+            <li key={item.id} mix={smokeItem}>
+              <StatusBadge
+                tone={smokeTone(item.status)}
+                icon={smokeIcon(item.status)}
+                label={smokeLabel(item.status)}
+              />
+              <div mix={smokeItemText}>
+                <strong mix={smokeItemTitle}>{item.label}</strong>
+                <span mix={smokeItemDetail}>{item.detail}</span>
+              </div>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  )
+}
+
+function renderInspectModeButton(
+  inspectMode: boolean,
+  onToggleInspectMode: (() => void) | undefined,
+) {
+  if (!onToggleInspectMode) {
+    return null
+  }
+  return (
+    <Button size="sm" variant={inspectMode ? 'primary' : 'ghost'} onPress={onToggleInspectMode}>
+      <Icon name="search" size={13} />
+      {inspectMode ? 'Click any block…' : 'Inspect element'}
+    </Button>
+  )
+}
+
+function renderSmokeCheckButton(
+  hasSpec: boolean,
+  panel: SimulatorPanel,
+  runningSmoke: boolean,
+  onRunSmokeCheck: () => void,
+) {
+  if (!hasSpec) {
+    return null
+  }
+  return (
+    <Button
+      size="sm"
+      variant={panel === 'smoke' ? 'secondary' : 'ghost'}
+      disabled={runningSmoke}
+      onPress={onRunSmokeCheck}
+    >
+      <Icon name="checkCircle" size={13} />
+      {runningSmoke ? 'Checking…' : 'Edge-case check'}
+    </Button>
+  )
+}
+
+function renderSimulatorTopRow(options: {
+  readonly active: boolean
+  readonly panel: SimulatorPanel
+  readonly summaryText: string
+  readonly traceCount: number
+  readonly stateCount: number
+  readonly inspectMode: boolean
+  readonly hasSpec: boolean
+  readonly runningSmoke: boolean
+  readonly onReset: () => void
+  readonly onToggleInspectMode?: (() => void) | undefined
+  readonly onRunSmokeCheck: () => void
+  readonly onTogglePanel: (target: Exclude<SimulatorPanel, 'none'>) => void
+}) {
+  const {
+    active,
+    panel,
+    summaryText,
+    traceCount,
+    stateCount,
+    inspectMode,
+    hasSpec,
+    runningSmoke,
+    onReset,
+    onToggleInspectMode,
+    onRunSmokeCheck,
+    onTogglePanel,
+  } = options
+  return (
+    <div mix={simTopRow}>
+      <div mix={simSummary}>
+        <Icon name="sliders" size={13} color={active ? color.warning : color.textSecondary} />
+        <span mix={simTitle}>Simulator</span>
+        {active ? (
+          <StatusBadge tone="warning" icon="alert" label={summaryText} />
+        ) : (
+          <span mix={simMeta}>{summaryText}</span>
+        )}
+      </div>
+      <div mix={simBtns}>
+        {active ? (
+          <Button size="sm" variant="ghost" onPress={onReset}>
+            Reset
+          </Button>
+        ) : null}
+        {renderInspectModeButton(inspectMode, onToggleInspectMode)}
+        {renderSmokeCheckButton(hasSpec, panel, runningSmoke, onRunSmokeCheck)}
+        <Button
+          size="sm"
+          variant={panel === 'state' ? 'secondary' : 'ghost'}
+          onPress={() => onTogglePanel('state')}
+        >
+          <Icon name="code" size={13} />
+          {stateCount > 0 ? `Live state (${stateCount})` : 'Live state'}
+        </Button>
+        <Button
+          size="sm"
+          variant={panel === 'trace' ? 'secondary' : 'ghost'}
+          onPress={() => onTogglePanel('trace')}
+        >
+          <Icon name="activity" size={13} />
+          {traceCount > 0 ? `Call log (${traceCount})` : 'Call log'}
+        </Button>
+        <Button
+          size="sm"
+          variant={active || panel === 'sim' ? 'secondary' : 'ghost'}
+          onPress={() => onTogglePanel('sim')}
+        >
+          {panel === 'sim' ? 'Hide simulator' : 'Simulate edge states'}
+        </Button>
+      </div>
+    </div>
+  )
+}
+
+function formatSimulatorSummary(config: SimulatorConfig): string {
+  const rolesPart = isCustomRoleFilter(config.roles)
+    ? ` · Roles: ${(config.roles ?? []).join(', ')}`
+    : ''
+  const urlPart = config.urlSearch?.trim() ? ` · ${config.urlSearch.trim()}` : ''
+  return `${NETWORK_LABELS[config.network]} · ${config.environment} · ${config.userId}${rolesPart}${urlPart}`
+}
+
+/** Collapsible Studio Run-mode simulator bar, live state inspector, & JD Edwards call log drawer. */
+export function RunSimulatorBar(handle: Handle<RunSimulatorBarProps>) {
+  let panel: SimulatorPanel = 'none'
+  let customRoleDraft = ''
+  let loadedRoles: readonly string[] = []
+  let rolesSource: 'f95921' | 'host' | 'none' = 'none'
+  let loadingRoles = false
+  let smokeReport: StackSmokeChecklistReport | undefined
+  let runningSmoke = false
+
+  return () => {
+    const {
+      base,
+      spec,
+      config,
+      traces = [],
+      liveState,
+      activeCardTitle,
+      allowedUrlParams,
+      referencedRoles,
+      onChange,
+      onReset,
+      onClearTraces,
+      onFixBindingInDesign,
+      inspectMode = false,
+      onToggleInspectMode,
+    } = handle.props
+    const active = isSimulatorActive(config, base)
+    const summaryText = formatSimulatorSummary(config)
+    const onTogglePanel = (target: Exclude<SimulatorPanel, 'none'>) => {
+      panel = panel === target ? 'none' : target
+      requestRender(handle)
+    }
+    const onLoadLiveRoles = () => {
+      if (loadingRoles) {
+        return
+      }
+      loadingRoles = true
+      requestRender(handle)
+      void loadJdeUserRoles(base).then((res) => {
+        loadingRoles = false
+        loadedRoles = res.roles
+        rolesSource = res.source
+        requestRender(handle)
+      })
+    }
+    const onRunSmokeCheck = () => {
+      if (!spec || runningSmoke) {
+        return
+      }
+      panel = 'smoke'
+      runningSmoke = true
+      requestRender(handle)
+      void runStackSmokeChecklist(spec, base).then((report) => {
+        smokeReport = report
+        runningSmoke = false
+        requestRender(handle)
+      })
+    }
+    const onAddCustomRole = () => {
+      const clean = customRoleDraft.trim().toUpperCase()
+      if (clean === '') {
+        return
+      }
+      customRoleDraft = ''
+      onChange({ ...config, roles: toggleSimRole(config.roles, clean) })
+      requestRender(handle)
+    }
+
+    return (
+      <section
+        aria-label="Run-mode simulator"
+        mix={[
+          simWrap,
+          active ? simWrapActive : undefined,
+          !active && panel === 'none' ? simWrapCompact : undefined,
+        ]}
+      >
+        {renderSimulatorTopRow({
+          active,
+          panel,
+          summaryText,
+          traceCount: traces.length,
+          stateCount: Object.keys(liveState ?? {}).length,
+          inspectMode,
+          hasSpec: spec !== undefined,
+          runningSmoke,
+          onReset,
+          onToggleInspectMode,
+          onRunSmokeCheck,
+          onTogglePanel,
+        })}
+        {panel === 'sim'
+          ? renderSimulatorControls({
+              config,
+              allowedUrlParams,
+              loadedRoles,
+              rolesSource,
+              loadingRoles,
+              referencedRoles,
+              customRoleDraft,
+              onLoadLiveRoles,
+              onCustomRoleInput: (value) => {
+                customRoleDraft = value
+                requestRender(handle)
+              },
+              onAddCustomRole,
+              onChange,
+            })
+          : null}
+        {panel === 'trace'
+          ? renderTracePanel(traces, spec, onClearTraces, onFixBindingInDesign)
+          : null}
+        {panel === 'state' ? renderLiveStatePanel(liveState, activeCardTitle) : null}
+        {panel === 'smoke'
+          ? renderSmokeChecklistPanel(smokeReport, runningSmoke, onRunSmokeCheck)
+          : null}
+      </section>
+    )
+  }
+}
+
+const simWrap = css({
+  padding: '6px 10px',
+  borderRadius: '6px',
+  border: `1px solid ${color.border}`,
+  background: color.surfaceSubtle,
+  display: 'grid',
+  gap: '10px',
+  '@media print': { display: 'none' },
+})
+const simWrapCompact = css({
+  padding: '3px 10px',
+  background: 'transparent',
+  borderStyle: 'dashed',
+})
+const simWrapActive = css({
+  borderColor: color.warning,
+  background: color.warningTint,
+})
+const smokeList = css({
+  listStyle: 'none',
+  margin: 0,
+  padding: 0,
+  display: 'grid',
+  gap: '6px',
+})
+const smokeItem = css({
+  display: 'flex',
+  alignItems: 'flex-start',
+  gap: '10px',
+  padding: '6px 8px',
+  borderRadius: '5px',
+  background: color.surface,
+  border: `1px solid ${color.border}`,
+})
+const smokeItemText = css({ display: 'grid', gap: '2px', minWidth: 0 })
+const smokeItemTitle = css({ fontSize: '12px', fontWeight: 600, color: color.text })
+const smokeItemDetail = css({ fontSize: '11.5px', color: color.textSecondary })
+const simTopRow = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '8px',
+})
+const simSummary = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  gap: '6px',
+  minWidth: 0,
+})
+const simTitle = css({ fontSize: '12px', fontWeight: 600, color: color.textSecondary })
+const simMeta = css({ fontSize: '12px', color: color.textSecondary })
+const simBtns = css({ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px' })
+const simGrid = css({
+  display: 'grid',
+  gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))',
+  gap: '10px',
+  paddingTop: '8px',
+  borderTop: `1px solid ${color.border}`,
+})
+const traceWrap = css({
+  display: 'grid',
+  gap: '8px',
+  paddingTop: '8px',
+  borderTop: `1px solid ${color.border}`,
+})
+const traceHeaderRow = css({
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '8px',
+})
+const traceHeading = css({ fontSize: '12px', color: color.textSecondary })
+const traceEmpty = css({ margin: 0, fontSize: '12.5px', color: color.textSecondary })
+const traceList = css({
+  display: 'flex',
+  flexDirection: 'column',
+  gap: '6px',
+  maxHeight: '320px',
+  overflowY: 'auto',
+})
+const traceCard = css({
+  flexShrink: 0,
+  borderRadius: '6px',
+  border: `1px solid ${color.border}`,
+  background: color.surface,
+  overflow: 'hidden',
+})
+const traceSummary = css({
+  listStyle: 'none',
+  cursor: 'pointer',
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  gap: '8px',
+  padding: '6px 10px',
+  fontSize: '12.5px',
+  '&:hover': { background: color.surfaceSubtle },
+})
+const traceOrch = css({
+  fontFamily: font.mono,
+  fontSize: '12px',
+  fontWeight: 600,
+  color: color.text,
+})
+const traceReadTag = css({
+  padding: '1px 6px',
+  borderRadius: '999px',
+  fontSize: '11px',
+  fontWeight: 600,
+  background: color.brandTint,
+  color: color.brand,
+})
+const traceWriteTag = css({
+  padding: '1px 6px',
+  borderRadius: '999px',
+  fontSize: '11px',
+  fontWeight: 600,
+  background: color.warningTint,
+  color: color.warning,
+})
+const traceMeta = css({
+  marginLeft: 'auto',
+  fontSize: '11.5px',
+  color: color.textSecondary,
+  fontVariantNumeric: 'tabular-nums',
+})
+const traceBodyGrid = css({
+  display: 'grid',
+  gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))',
+  gap: '8px',
+  padding: '8px 10px',
+  borderTop: `1px solid ${color.border}`,
+  background: color.surfaceSubtle,
+})
+const tracePane = css({ display: 'grid', gap: '4px', minWidth: 0 })
+const tracePaneLabel = css({
+  fontSize: '11px',
+  fontWeight: 600,
+  color: color.textSecondary,
+  textTransform: 'uppercase',
+  letterSpacing: '0.03em',
+})
+const tracePre = css({
+  margin: 0,
+  padding: '8px',
+  borderRadius: '4px',
+  border: `1px solid ${color.border}`,
+  background: color.surface,
+  fontFamily: font.mono,
+  fontSize: '11.5px',
+  lineHeight: 1.4,
+  overflowX: 'auto',
+  maxHeight: '160px',
+  color: color.text,
+})
+const stateList = css({
+  display: 'flex',
+  flexDirection: 'column',
+  gap: '6px',
+  maxHeight: '320px',
+  overflowY: 'auto',
+})
+const stateSummaryRow = css({
+  listStyle: 'none',
+  cursor: 'pointer',
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '10px',
+  padding: '6px 10px',
+  fontSize: '12.5px',
+  '&:hover': { background: color.surfaceSubtle },
+})
+const stateFlatRow = css({
+  flexShrink: 0,
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '10px',
+  padding: '6px 10px',
+  borderRadius: '6px',
+  border: `1px solid ${color.border}`,
+  background: color.surface,
+  fontSize: '12.5px',
+})
+const stateBadge = css({
+  padding: '1px 7px',
+  borderRadius: '999px',
+  fontSize: '11.5px',
+  fontWeight: 600,
+  background: color.brandTint,
+  color: color.brand,
+})
+const stateScalar = css({
+  fontFamily: font.mono,
+  fontSize: '12px',
+  color: color.text,
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  whiteSpace: 'nowrap',
+})
+const simControlsStack = css({ display: 'grid', gap: '8px' })
+const roleRow = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '8px',
+  paddingTop: '6px',
+  borderTop: `1px solid ${color.border}`,
+})
+const roleLabelWrap = css({
+  display: 'inline-flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  gap: '6px 8px',
+})
+const roleLabel = css({ fontSize: '12px', fontWeight: 600, color: color.textSecondary })
+const roleSourceTag = css({
+  fontSize: '11px',
+  color: color.textSecondary,
+  padding: '1px 7px',
+  borderRadius: '999px',
+  border: `1px solid ${color.border}`,
+  background: color.surface,
+})
+const roleControlsRight = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  gap: '8px',
+})
+const roleChipGroup = css({ display: 'flex', flexWrap: 'wrap', gap: '6px' })
+const customRoleForm = css({ display: 'inline-flex', alignItems: 'center', gap: '4px' })
+const customRoleInput = css({
+  width: '124px',
+  height: '26px',
+  padding: '0 8px',
+  borderRadius: '4px',
+  border: `1px solid ${color.borderStrong}`,
+  background: color.surface,
+  color: color.text,
+  fontFamily: font.mono,
+  fontSize: '11.5px',
+  outline: 'none',
+  '&:focus': { borderColor: color.brand },
+})
+const roleChip = css({
+  appearance: 'none',
+  margin: 0,
+  padding: '3px 9px',
+  borderRadius: '999px',
+  border: `1px solid ${color.border}`,
+  background: color.surface,
+  color: color.textSecondary,
+  fontFamily: font.mono,
+  fontSize: '11.5px',
+  fontWeight: 600,
+  cursor: 'pointer',
+  '&:hover': { borderColor: color.brand, color: color.text },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+})
+const roleChipActive = css({
+  borderColor: color.action,
+  background: color.action,
+  color: color.actionText,
+  '&:hover': { borderColor: color.action, color: color.actionText },
+})
+const statePreWrap = css({
+  padding: '8px 10px',
+  borderTop: `1px solid ${color.border}`,
+  background: color.surfaceSubtle,
+})
+const explainBox = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '8px 12px',
+  padding: '8px 10px',
+  background: color.warningTint,
+  borderTop: `1px solid ${color.border}`,
+})
+const explainTextWrap = css({
+  display: 'grid',
+  gap: '2px',
+  flex: '1 1 240px',
+  minWidth: 0,
+})
+const explainHeadline = css({
+  fontSize: '12px',
+  fontWeight: 600,
+  color: color.warning,
+})
+const explainGuidance = css({
+  fontSize: '11.5px',
+  color: color.text,
+  lineHeight: 1.4,
+})

@@ -1,0 +1,32 @@
+{
+  "name": "@tamesystems/rondo-stacks",
+  "version": "0.0.0",
+  "private": true,
+  "homepage": "https://github.com/tamesystems/rondo#readme",
+  "bugs": {
+    "url": "https://github.com/tamesystems/rondo/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/tamesystems/rondo.git",
+    "directory": "packages/rondo-stacks"
+  },
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./core": "./src/core.ts",
+    "./scripts": "./src/script-runner.ts"
+  },
+  "dependencies": {
+    "@tamesystems/rondo-host": "workspace:*",
+    "@tamesystems/rondo-ui": "workspace:*",
+    "psychoscript": "catalog:",
+    "remix": "catalog:",
+    "xlsx": "catalog:",
+    "xstate": "catalog:"
+  },
+  "devDependencies": {
+    "@xstate/test": "catalog:",
+    "fast-check": "catalog:"
+  }
+}

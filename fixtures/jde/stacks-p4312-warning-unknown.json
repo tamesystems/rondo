@@ -1,0 +1,22 @@
+{
+  "page": "stacks",
+  "orchestration": "ORCH_PO_RECEIPT",
+  "kind": "ordinary",
+  "expected": "unknown",
+  "status": 200,
+  "capturedAt": "2026-12-11T12:07:00.000Z",
+  "environment": "JDV920",
+  "response": {
+    "jde__status": "WARNING",
+    "jde__simpleMessage": "WARNING: Orchestration continued on error after step FormRequest_P4312.",
+    "ServiceRequest1": {
+      "status": "WARNING",
+      "errors": [
+        {
+          "CODE": "4140",
+          "TITLE": "Warning: Over-Receipt Tolerance Exceeded"
+        }
+      ]
+    }
+  }
+}

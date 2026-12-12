@@ -1,0 +1,59 @@
+{
+  "expo": {
+    "name": "Rondo Player",
+    "slug": "e1-player",
+    "version": "1.0.0",
+    "scheme": "e1player",
+    "orientation": "portrait",
+    "userInterfaceStyle": "automatic",
+    "plugins": [
+      "expo-sqlite",
+      "expo-web-browser",
+      [
+        "expo-audio",
+        {
+          "microphonePermission": false,
+          "recordAudioAndroid": false,
+          "enableBackgroundRecording": false,
+          "enableBackgroundPlayback": false
+        }
+      ],
+      [
+        "expo-secure-store",
+        {
+          "configureAndroidBackup": false
+        }
+      ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Allow Rondo Player to scan barcodes and capture JD Edwards attachment photos.",
+          "microphonePermission": false,
+          "recordAudioAndroid": false
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "cameraPermission": "Allow Rondo Player to take photos for JD Edwards Media Object attachments.",
+          "microphonePermission": false
+        }
+      ]
+    ],
+    "android": {
+      "package": "org.e1pages.player",
+      "predictiveBackGestureEnabled": true
+    },
+    "ios": {
+      "bundleIdentifier": "org.e1pages.player",
+      "supportsTablet": true,
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false,
+        "NSAppTransportSecurity": {
+          "NSAllowsArbitraryLoads": false
+        },
+        "NSCameraUsageDescription": "Allow Rondo Player to scan barcodes and capture JD Edwards Media Object photos."
+      }
+    }
+  }
+}

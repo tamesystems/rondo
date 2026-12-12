@@ -1,0 +1,1147 @@
+/** @jsxImportSource react */
+import { type ReactNode } from 'react'
+import { Pressable, StyleSheet, View } from 'react-native'
+
+import { assertNever } from '@tamesystems/rondo-host'
+import {
+  computeChartSeries,
+  computeMetricDisplayValue,
+  evaluateExpr,
+  evaluatePredicate,
+  evaluateText,
+  formatCellValue,
+  formatDisplayValue,
+  mapRowsToLookupOptions,
+  readPath,
+  resolveColumnValue,
+  resolveHandheldCardFields,
+  resolveJdeLocalePreferences,
+  resolveQuantityUnit,
+  resolveSelectOptions,
+  searchTableRows,
+  toRowRecords,
+  uiStateKey,
+  type EvalContext,
+  type FormFieldSpec,
+  type GeoPoint,
+  type HandheldCardFields,
+  type JdeLocalePreferences,
+  type StackAction,
+  type StackBlock,
+  type StackSession,
+  type StackTranslator,
+  type TableColumnSpec,
+} from '@tamesystems/rondo-stacks/core'
+
+import {
+  LocationField,
+  LookupSearch,
+  NativeSwitchField,
+  NativeTextField,
+  QuantityField,
+  QuantityHero,
+  ScanField,
+  SelectControl,
+  SignatureField,
+  type SelectOptionItem,
+} from './inputs.tsx'
+import {
+  FactList,
+  FilterBar,
+  FullWidthActions,
+  NativeButton,
+  NativeText,
+  Notice,
+  SectionHeader,
+  StatusBadge,
+  Surface,
+  type NativeButtonVariant,
+} from './primitives.tsx'
+import { handheldMetrics as m, useNativeTheme, type NativeTone } from './theme.tsx'
+import { DocumentCard, RecordRow, type RecordRowAction } from './workflow.tsx'
+
+export interface NativeBlockCallbacks {
+  readonly session: StackSession
+  readonly busy: boolean
+  readonly scannerMode: boolean
+  readonly isTablet?: boolean | undefined
+  readonly fieldErrors: Readonly<Record<string, string>>
+  readonly formErrors: readonly string[]
+  readonly localePrefs?: JdeLocalePreferences | undefined
+  readonly t?: StackTranslator | undefined
+  readonly onRequestCameraScan?: ((field: FormFieldSpec) => void) | undefined
+  readonly onCaptureLocation?: (() => Promise<GeoPoint | undefined>) | undefined
+  readonly onImportSpreadsheet?:
+    | ((
+        block: Extract<StackBlock, { kind: 'fileUpload' }>,
+      ) => Promise<readonly Readonly<Record<string, unknown>>[] | undefined>)
+    | undefined
+  readonly onCapturePhoto?:
+    | (() => Promise<
+        | { readonly fileName: string; readonly mimeType: string; readonly bytes: Uint8Array }
+        | undefined
+      >)
+    | undefined
+}
+
+function tr(cb: NativeBlockCallbacks, key: string, fallback: string): string {
+  return cb.t ? cb.t(key, fallback) : fallback
+}
+
+function trOpt(
+  cb: NativeBlockCallbacks,
+  key: string,
+  fallback: string | undefined,
+): string | undefined {
+  if (fallback === undefined) {
+    return undefined
+  }
+  return cb.t ? cb.t(key, fallback) : fallback
+}
+
+function mapButtonVariant(
+  variant: 'primary' | 'secondary' | 'ghost' | 'danger' | undefined,
+): NativeButtonVariant {
+  switch (variant) {
+    case 'primary':
+      return 'filled'
+    case 'danger':
+      return 'danger'
+    case 'ghost':
+      return 'text'
+    case 'secondary':
+    case undefined:
+      return 'tonal'
+  }
+}
+
+function renderScanControl(
+  field: FormFieldSpec,
+  value: string,
+  ctx: EvalContext,
+  disabled: boolean,
+  error: string | undefined,
+  cb: NativeBlockCallbacks,
+): ReactNode {
+  const scanClass = readPath(ctx.state, uiStateKey.scanClass(field.id)) as
+    | { readonly label?: string; readonly tone?: NativeTone }
+    | undefined
+  return (
+    <ScanField
+      key={field.id}
+      accumulateSuffix={field.accumulateSuffix}
+      classification={
+        scanClass?.label ? { label: scanClass.label, tone: scanClass.tone ?? 'info' } : undefined
+      }
+      clearOnScan={field.clearOnScan}
+      editable={!disabled}
+      error={error}
+      help={trOpt(cb, `field.${field.id}.hint`, field.hint)}
+      label={tr(cb, `field.${field.id}.label`, field.label)}
+      maxLength={field.maxLength}
+      onCameraScan={
+        cb.onRequestCameraScan !== undefined ? () => cb.onRequestCameraScan?.(field) : undefined
+      }
+      onChangeText={(next) => cb.session.setFieldValue(field, next)}
+      onScan={(scanned) => {
+        void cb.session.submitScan(field, scanned)
+      }}
+      placeholder={trOpt(cb, `field.${field.id}.placeholder`, field.placeholder)}
+      required={field.required}
+      scannerMode={cb.scannerMode}
+      testID={`field-${field.id}`}
+      value={value}
+    />
+  )
+}
+
+function renderLookupControl(
+  field: FormFieldSpec,
+  value: string,
+  ctx: EvalContext,
+  disabled: boolean,
+  error: string | undefined,
+  cb: NativeBlockCallbacks,
+): ReactNode {
+  const bindingKey = field.lookupBinding
+  const onSearch = bindingKey
+    ? async (term: string): Promise<readonly SelectOptionItem[]> => {
+        const rows = await cb.session.runLookupQuery(
+          bindingKey,
+          field.lookupQueryInput ?? 'Query',
+          term,
+        )
+        return mapRowsToLookupOptions(rows, field.lookupValueKey, field.lookupLabelKey)
+      }
+    : undefined
+  return (
+    <LookupSearch
+      key={field.id}
+      disabled={disabled}
+      error={error}
+      help={trOpt(cb, `field.${field.id}.hint`, field.hint)}
+      label={tr(cb, `field.${field.id}.label`, field.label)}
+      onChange={(next) => cb.session.setFieldValue(field, next)}
+      onSearch={onSearch}
+      options={resolveSelectOptions(field, ctx)}
+      placeholder={trOpt(cb, `field.${field.id}.placeholder`, field.placeholder)}
+      required={field.required}
+      testID={`field-${field.id}`}
+      value={value}
+    />
+  )
+}
+
+function renderTextLikeControl(
+  field: FormFieldSpec,
+  value: string,
+  disabled: boolean,
+  error: string | undefined,
+  cb: NativeBlockCallbacks,
+): ReactNode {
+  const multiline = field.kind === 'textarea'
+  const numeric = field.kind === 'number'
+  const translatedPlaceholder = trOpt(cb, `field.${field.id}.placeholder`, field.placeholder)
+  const placeholder = translatedPlaceholder ?? (field.kind === 'date' ? 'YYYY-MM-DD' : undefined)
+  return (
+    <NativeTextField
+      key={field.id}
+      editable={!disabled}
+      error={error}
+      help={trOpt(cb, `field.${field.id}.hint`, field.hint)}
+      label={tr(cb, `field.${field.id}.label`, field.label)}
+      maxLength={field.maxLength}
+      multiline={multiline}
+      numberOfLines={multiline ? (field.rows ?? 3) : undefined}
+      numeric={numeric}
+      onChangeText={(next) => cb.session.setFieldValue(field, next)}
+      placeholder={placeholder}
+      required={field.required}
+      testID={`field-${field.id}`}
+      value={value}
+    />
+  )
+}
+
+function renderQuantityControl(
+  field: FormFieldSpec,
+  value: string,
+  ctx: EvalContext,
+  disabled: boolean,
+  error: string | undefined,
+  cb: NativeBlockCallbacks,
+): ReactNode {
+  const unit = resolveQuantityUnit(field, ctx)
+  return (
+    <QuantityField
+      key={field.id}
+      editable={!disabled}
+      error={error}
+      help={trOpt(cb, `field.${field.id}.hint`, field.hint)}
+      label={tr(cb, `field.${field.id}.label`, field.label)}
+      max={field.max}
+      min={field.min}
+      onChangeText={(next) => cb.session.setFieldValue(field, next)}
+      placeholder={trOpt(cb, `field.${field.id}.placeholder`, field.placeholder)}
+      required={field.required}
+      step={field.step}
+      testID={`field-${field.id}`}
+      unit={unit !== '' ? unit : undefined}
+      value={value}
+    />
+  )
+}
+
+function renderFieldByKind(
+  field: FormFieldSpec,
+  value: string,
+  ctx: EvalContext,
+  disabled: boolean,
+  error: string | undefined,
+  cb: NativeBlockCallbacks,
+): ReactNode {
+  const label = tr(cb, `field.${field.id}.label`, field.label)
+  const help = trOpt(cb, `field.${field.id}.hint`, field.hint)
+  const placeholder = trOpt(cb, `field.${field.id}.placeholder`, field.placeholder)
+  if (field.kind === 'signature') {
+    return (
+      <SignatureField
+        key={field.id}
+        editable={!disabled}
+        error={error}
+        help={help}
+        label={label}
+        onChange={(next) => cb.session.setFieldValue(field, next)}
+        placeholder={placeholder}
+        required={field.required}
+        testID={`field-${field.id}`}
+        value={value}
+      />
+    )
+  }
+  if (field.kind === 'location') {
+    return (
+      <LocationField
+        key={field.id}
+        editable={!disabled}
+        error={error}
+        geofence={field.geofence}
+        help={help}
+        label={label}
+        onCaptureLocation={cb.onCaptureLocation}
+        onChange={(next) => cb.session.setFieldValue(field, next)}
+        required={field.required}
+        testID={`field-${field.id}`}
+        value={readPath(ctx.state, field.stateKey)}
+      />
+    )
+  }
+  switch (field.kind) {
+    case 'scan':
+      return renderScanControl(field, value, ctx, disabled, error, cb)
+    case 'quantity':
+      return renderQuantityControl(field, value, ctx, disabled, error, cb)
+    case 'select':
+      return (
+        <SelectControl
+          key={field.id}
+          disabled={disabled}
+          error={error}
+          help={help}
+          label={label}
+          onChange={(next) => cb.session.setFieldValue(field, next)}
+          options={resolveSelectOptions(field, ctx)}
+          placeholder={placeholder}
+          required={field.required}
+          testID={`field-${field.id}`}
+          value={value}
+        />
+      )
+    case 'lookup':
+      return renderLookupControl(field, value, ctx, disabled, error, cb)
+    case 'switch':
+      return (
+        <NativeSwitchField
+          key={field.id}
+          checked={Boolean(readPath(ctx.state, field.stateKey))}
+          disabled={disabled}
+          error={error}
+          help={help}
+          label={label}
+          onChange={(next) => cb.session.setFieldValue(field, next)}
+          testID={`field-${field.id}`}
+        />
+      )
+    case 'textarea':
+    case 'number':
+    case 'date':
+    case 'text':
+      return renderTextLikeControl(field, value, disabled, error, cb)
+    default:
+      return assertNever(field.kind)
+  }
+}
+
+function renderNativeFormField(
+  field: FormFieldSpec,
+  ctx: EvalContext,
+  cb: NativeBlockCallbacks,
+): ReactNode {
+  if (field.visible !== undefined && !evaluatePredicate(field.visible, ctx)) {
+    return null
+  }
+  const disabled =
+    cb.busy || (field.disabled !== undefined && evaluatePredicate(field.disabled, ctx))
+  const value = formatDisplayValue(readPath(ctx.state, field.stateKey))
+  const error = cb.fieldErrors[field.stateKey]
+  return renderFieldByKind(field, value, ctx, disabled, error, cb)
+}
+
+function renderFormBlock(
+  block: Extract<StackBlock, { kind: 'form' }>,
+  ctx: EvalContext,
+  cb: NativeBlockCallbacks,
+): ReactNode {
+  return (
+    <Surface key={block.id} testID={`block-${block.id}`}>
+      {cb.formErrors.length > 0 ? (
+        <Notice message={cb.formErrors.join(' ')} title="Check form values" tone="danger" />
+      ) : null}
+      <View style={styles.stackGap}>
+        {block.fields.map((field) => renderNativeFormField(field, ctx, cb))}
+      </View>
+      {block.actions.length > 0 ? (
+        <FullWidthActions>
+          {block.actions
+            .filter((btn) => btn.visible === undefined || evaluatePredicate(btn.visible, ctx))
+            .map((btn) => (
+              <NativeButton
+                key={btn.id}
+                disabled={
+                  cb.busy || (btn.disabled !== undefined && evaluatePredicate(btn.disabled, ctx))
+                }
+                fullWidth
+                label={btn.label}
+                onPress={() => {
+                  cb.session.runFormActions(block.fields, btn.actions, block.validations)
+                }}
+                testID={`btn-${btn.id}`}
+                variant={mapButtonVariant(btn.variant)}
+              />
+            ))}
+        </FullWidthActions>
+      ) : null}
+    </Surface>
+  )
+}
+
+function formatTableCol(
+  row: Readonly<Record<string, unknown>>,
+  col: TableColumnSpec | undefined,
+  localePrefs?: JdeLocalePreferences,
+): string {
+  if (col === undefined) {
+    return ''
+  }
+  return formatCellValue(resolveColumnValue(row, col), col.format, {
+    decimalShift: col.decimalShift,
+    currencyCode: col.currencyCode,
+    localePrefs,
+  })
+}
+
+function buildRowActions(
+  block: Extract<StackBlock, { kind: 'table' }>,
+  row: Readonly<Record<string, unknown>>,
+  rowCtx: EvalContext,
+  cb: NativeBlockCallbacks,
+): readonly RecordRowAction[] {
+  const actions: RecordRowAction[] = []
+  if (block.rowActions && block.rowActions.length > 0) {
+    const disabled =
+      cb.busy ||
+      (block.rowActionDisabled !== undefined && evaluatePredicate(block.rowActionDisabled, rowCtx))
+    actions.push({
+      id: `${block.id}-primary`,
+      label: block.rowActionLabel ?? 'Open',
+      disabled,
+      variant: 'filled',
+      onPress: () => {
+        void cb.session.runActions(block.rowActions as readonly StackAction[], row)
+      },
+    })
+  }
+  for (const btn of block.rowButtons ?? []) {
+    if (btn.visible !== undefined && !evaluatePredicate(btn.visible, rowCtx)) {
+      continue
+    }
+    const disabled =
+      cb.busy || (btn.disabled !== undefined && evaluatePredicate(btn.disabled, rowCtx))
+    actions.push({
+      id: btn.id,
+      label: btn.label,
+      disabled,
+      variant: mapButtonVariant(btn.variant),
+      onPress: () => {
+        void cb.session.runActions(btn.actions, row)
+      },
+    })
+  }
+  return actions
+}
+
+function renderTableCardItem(
+  block: Extract<StackBlock, { kind: 'table' }>,
+  cols: HandheldCardFields,
+  row: Readonly<Record<string, unknown>>,
+  idx: number,
+  ctx: EvalContext,
+  cb: NativeBlockCallbacks,
+): ReactNode {
+  const rowCtx: EvalContext = { ...ctx, item: row }
+  const title = cols.titleCol
+    ? formatDisplayValue(resolveColumnValue(row, cols.titleCol))
+    : `Row ${idx + 1}`
+  const subtitle = cols.subtitleCol
+    ? formatDisplayValue(resolveColumnValue(row, cols.subtitleCol))
+    : undefined
+  const badgeRaw = cols.badgeCol ? formatDisplayValue(resolveColumnValue(row, cols.badgeCol)) : ''
+  const badgeTone = (cols.badgeCol?.toneMap?.[badgeRaw] ?? 'neutral') as NativeTone
+  const metric = formatTableCol(row, cols.metricCol, cb.localePrefs) || undefined
+  return (
+    <RecordRow
+      key={idx}
+      actions={buildRowActions(block, row, rowCtx, cb)}
+      badge={badgeRaw ? { label: badgeRaw, tone: badgeTone } : undefined}
+      details={cols.detailCols.slice(0, 4).map((col) => ({
+        label: tr(cb, `column.${col.key}.label`, col.label),
+        value: formatTableCol(row, col, cb.localePrefs),
+      }))}
+      metric={metric}
+      subtitle={subtitle || undefined}
+      testID={`table-${block.id}-row-${idx}`}
+      title={title}
+    />
+  )
+}
+
+function filterAndSearchTableRows(
+  block: Extract<StackBlock, { kind: 'table' }>,
+  allRows: readonly Readonly<Record<string, unknown>>[],
+  activeFilter: string,
+  searchQuery: string,
+): readonly Readonly<Record<string, unknown>>[] {
+  const filterField = block.filterField
+  const afterFilter =
+    filterField && activeFilter !== 'all'
+      ? allRows.filter((r) => formatDisplayValue(readPath(r, filterField)) === activeFilter)
+      : allRows
+  return block.searchable === true && searchQuery.trim() !== ''
+    ? searchTableRows(afterFilter, block.columns, searchQuery)
+    : afterFilter
+}
+
+function renderTableBlock(
+  block: Extract<StackBlock, { kind: 'table' }>,
+  ctx: EvalContext,
+  cb: NativeBlockCallbacks,
+): ReactNode {
+  const allRows = toRowRecords(readPath(ctx.state, block.rowsPath))
+  const searchKey = uiStateKey.tableSearch(block.id)
+  const filterKey = uiStateKey.tableFilter(block.id)
+  const searchQuery = formatDisplayValue(readPath(ctx.state, searchKey))
+  const activeFilter = formatDisplayValue(readPath(ctx.state, filterKey)) || 'all'
+  const rows = filterAndSearchTableRows(block, allRows, activeFilter, searchQuery)
+  const cols = resolveHandheldCardFields(block, block.columns)
+  const filterField = block.filterField
+  const filterValues = filterField
+    ? [...new Set(allRows.map((r) => formatDisplayValue(readPath(r, filterField))).filter(Boolean))]
+    : []
+
+  return (
+    <View key={block.id} style={styles.stackGap} testID={`block-${block.id}`}>
+      {block.title ? <SectionHeader title={block.title} /> : null}
+      {block.searchable === true ? (
+        <NativeTextField
+          label={`Search ${block.title ?? 'records'}`}
+          onChangeText={(next) => cb.session.setState(searchKey, next)}
+          placeholder="Filter records"
+          value={searchQuery}
+        />
+      ) : null}
+      {filterField && filterValues.length > 0 ? (
+        <FilterBar
+          onChange={(next) => cb.session.setState(filterKey, next)}
+          options={[
+            { value: 'all', label: 'All', count: allRows.length },
+            ...filterValues.map((v) => ({ value: v, label: v })),
+          ]}
+          value={activeFilter}
+        />
+      ) : null}
+      {rows.length === 0 ? (
+        <Surface>
+          <NativeText variant="meta">{block.emptyMessage ?? 'No records to show.'}</NativeText>
+        </Surface>
+      ) : (
+        rows.map((row, idx) => renderTableCardItem(block, cols, row, idx, ctx, cb))
+      )}
+      {cb.session.hasMoreRows(block.rowsPath) ? (
+        <NativeButton
+          busy={cb.busy}
+          busyLabel="Loading more…"
+          fullWidth
+          label="Load More Records"
+          onPress={() => {
+            void cb.session.loadMoreRows(block.rowsPath)
+          }}
+          testID={`btn-load-more-${block.id}`}
+          variant="tonal"
+        />
+      ) : null}
+    </View>
+  )
+}
+
+function readAttachmentItems(
+  data: Readonly<Record<string, unknown>> | undefined,
+  itemsPath: string | undefined,
+): readonly Readonly<Record<string, unknown>>[] {
+  if (data === undefined) {
+    return []
+  }
+  const primary = itemsPath ? readPath(data, itemsPath) : undefined
+  if (Array.isArray(primary)) {
+    return toRowRecords(primary)
+  }
+  return toRowRecords(data.attachments ?? data.items)
+}
+
+function resolveMediaObjectKeys(
+  block: Extract<StackBlock, { kind: 'attachments' }>,
+  ctx: EvalContext,
+): readonly string[] {
+  return (block.mediaObject?.keyInputs ?? []).map((expr) =>
+    formatDisplayValue(evaluateExpr(expr, ctx)).trim(),
+  )
+}
+
+function renderNativeNoteComposer(
+  block: Extract<StackBlock, { kind: 'attachments' }>,
+  stateKey: string,
+  ctx: EvalContext,
+  cb: NativeBlockCallbacks,
+): ReactNode {
+  const mo = block.mediaObject
+  if (mo === undefined) {
+    return null
+  }
+  const draftKey = `__mo_draft_${block.id}`
+  const draft = formatDisplayValue(readPath(ctx.state, draftKey))
+  return (
+    <Surface>
+      <NativeTextField
+        label="Add JD Edwards Note"
+        multiline
+        numberOfLines={2}
+        onChangeText={(next) => cb.session.setState(draftKey, next)}
+        placeholder="Enter note text to append to F00165"
+        testID={`field-note-${block.id}`}
+        value={draft}
+      />
+      <NativeButton
+        disabled={cb.busy || draft.trim() === ''}
+        fullWidth
+        label="Save Note to JDE"
+        onPress={() => {
+          const keys = resolveMediaObjectKeys(block, ctx)
+          void cb.session
+            .addNativeAttachmentNote(stateKey, mo.structure, keys, draft)
+            .then((ok) => {
+              if (ok) {
+                cb.session.setState(draftKey, '')
+              }
+            })
+        }}
+        testID={`btn-add-note-${block.id}`}
+        variant="filled"
+      />
+    </Surface>
+  )
+}
+
+function renderNativeAttachmentPreview(
+  blockId: string,
+  stateKey: string,
+  ctx: EvalContext,
+): ReactNode {
+  const raw = readPath(ctx.state, `__mo_preview_${stateKey}`)
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    return null
+  }
+  const rec = raw as {
+    readonly fileName?: unknown
+    readonly mimeType?: unknown
+    readonly byteLength?: unknown
+  }
+  const name = formatDisplayValue(rec.fileName)
+  if (name === '') {
+    return null
+  }
+  const kb =
+    typeof rec.byteLength === 'number' ? `${Math.max(1, Math.round(rec.byteLength / 1024))} KB` : ''
+  const mime = formatDisplayValue(rec.mimeType)
+  return (
+    <DocumentCard
+      subtitle={[mime, kb].filter(Boolean).join(' · ') || 'Ready to view'}
+      testID={`mo-preview-${blockId}`}
+      title={`Downloaded: ${name}`}
+    />
+  )
+}
+
+function renderNativeAttachmentListItem(options: {
+  readonly block: Extract<StackBlock, { kind: 'attachments' }>
+  readonly item: Readonly<Record<string, unknown>>
+  readonly idx: number
+  readonly stateKey: string
+  readonly ctx: EvalContext
+  readonly cb: NativeBlockCallbacks
+}): ReactNode {
+  const { block, item, idx, stateKey, ctx, cb } = options
+  const mo = block.mediaObject
+  const rawName = item[block.nameKey ?? 'name'] ?? item.itemName ?? item.fileName
+  const itemTitle = formatDisplayValue(rawName) || `Attachment ${idx + 1}`
+  const seq = typeof item.sequence === 'number' ? item.sequence : idx + 1
+  const subtitle = formatDisplayValue(item.itemType ?? item.moType ?? item.type ?? '') || undefined
+  return (
+    <DocumentCard
+      key={idx}
+      action={
+        mo !== undefined
+          ? {
+              label: 'Preview',
+              onPress: () => {
+                void cb.session.downloadNativeAttachmentFile(
+                  stateKey,
+                  mo.structure,
+                  resolveMediaObjectKeys(block, ctx),
+                  seq,
+                  itemTitle,
+                )
+              },
+            }
+          : undefined
+      }
+      subtitle={subtitle}
+      testID={`mo-item-${block.id}-${idx}`}
+      title={itemTitle}
+    />
+  )
+}
+
+async function captureAndUploadAttachmentPhoto(
+  block: Extract<StackBlock, { kind: 'attachments' }>,
+  stateKey: string,
+  ctx: EvalContext,
+  cb: NativeBlockCallbacks,
+): Promise<void> {
+  const photo = await cb.onCapturePhoto?.()
+  if (!photo) {
+    return
+  }
+  if (block.uploadBinding !== undefined) {
+    const file = new File([photo.bytes.slice()], photo.fileName, { type: photo.mimeType })
+    await cb.session.uploadBinaryAttachment({
+      uploadBinding: block.uploadBinding,
+      refreshBinding: block.binding,
+      inputs: block.inputs,
+      targetStateKey: stateKey,
+      file,
+      acceptedFileTypes: block.acceptedFileTypes,
+      maxFileSizeMb: block.maxFileSizeMb,
+    })
+    return
+  }
+  if (block.mediaObject !== undefined) {
+    await cb.session.uploadNativeAttachmentFile(
+      stateKey,
+      block.mediaObject.structure,
+      resolveMediaObjectKeys(block, ctx),
+      photo,
+    )
+  }
+}
+
+function readAttachmentStateRecord(
+  rawData: unknown,
+): Readonly<Record<string, unknown>> | undefined {
+  return rawData !== null && typeof rawData === 'object' && !Array.isArray(rawData)
+    ? (rawData as Readonly<Record<string, unknown>>)
+    : undefined
+}
+
+function renderAttachmentsBlock(
+  block: Extract<StackBlock, { kind: 'attachments' }>,
+  ctx: EvalContext,
+  cb: NativeBlockCallbacks,
+): ReactNode {
+  const stateKey = `__mo_${block.id}`
+  const data = readAttachmentStateRecord(readPath(ctx.state, stateKey))
+  const noteText = data ? formatDisplayValue(data[block.textKey ?? 'text']).trim() : ''
+  const items = readAttachmentItems(data, block.itemsPath)
+  const mo = block.mediaObject
+  const canCapturePhoto =
+    cb.onCapturePhoto !== undefined && (block.uploadBinding !== undefined || mo !== undefined)
+
+  return (
+    <View key={block.id} style={styles.stackGap} testID={`block-${block.id}`}>
+      <SectionHeader title={block.title} />
+      {mo !== undefined ? (
+        <NativeButton
+          disabled={cb.busy}
+          fullWidth
+          label="Refresh JDE Attachments"
+          onPress={() => {
+            void cb.session.loadNativeAttachments(
+              stateKey,
+              mo.structure,
+              resolveMediaObjectKeys(block, ctx),
+            )
+          }}
+          testID={`btn-load-attachments-${block.id}`}
+          variant="tonal"
+        />
+      ) : null}
+      {canCapturePhoto ? (
+        <NativeButton
+          disabled={cb.busy}
+          fullWidth
+          label="Capture Photo Attachment"
+          onPress={() => void captureAndUploadAttachmentPhoto(block, stateKey, ctx, cb)}
+          testID={`btn-capture-photo-${block.id}`}
+          variant="tonal"
+        />
+      ) : null}
+      {noteText !== '' ? (
+        <DocumentCard
+          subtitle={noteText}
+          testID={`mo-note-${block.id}`}
+          title="Media Object Note"
+        />
+      ) : null}
+      {renderNativeAttachmentPreview(block.id, stateKey, ctx)}
+      {items.length === 0 ? (
+        <DocumentCard title={block.emptyMessage ?? 'No attachments loaded'} />
+      ) : (
+        items.map((item, idx) =>
+          renderNativeAttachmentListItem({ block, item, idx, stateKey, ctx, cb }),
+        )
+      )}
+      {renderNativeNoteComposer(block, stateKey, ctx, cb)}
+    </View>
+  )
+}
+
+function renderMetricsBlock(
+  block: Extract<StackBlock, { kind: 'metrics' }>,
+  ctx: EvalContext,
+): ReactNode {
+  return (
+    <View key={block.id} style={styles.stackGap} testID={`block-${block.id}`}>
+      {block.title ? <SectionHeader title={block.title} /> : null}
+      {block.items.map((item) => {
+        const val = computeMetricDisplayValue(item, ctx, false)
+        return (
+          <QuantityHero
+            key={item.id}
+            label={item.label}
+            value={formatCellValue(val, item.format, {
+              decimalShift: item.decimalShift,
+              currencyCode: item.currencyCode,
+              localePrefs: resolveJdeLocalePreferences(ctx.user),
+            })}
+          />
+        )
+      })}
+    </View>
+  )
+}
+
+function renderActionsBlock(
+  block: Extract<StackBlock, { kind: 'actions' }>,
+  ctx: EvalContext,
+  cb: NativeBlockCallbacks,
+): ReactNode {
+  return (
+    <FullWidthActions key={block.id}>
+      {block.buttons
+        .filter((btn) => btn.visible === undefined || evaluatePredicate(btn.visible, ctx))
+        .map((btn) => (
+          <NativeButton
+            key={btn.id}
+            disabled={
+              cb.busy || (btn.disabled !== undefined && evaluatePredicate(btn.disabled, ctx))
+            }
+            fullWidth
+            label={
+              btn.hotkey
+                ? `${tr(cb, `button.${btn.id}.label`, btn.label)} [${btn.hotkey}]`
+                : tr(cb, `button.${btn.id}.label`, btn.label)
+            }
+            onPress={() => {
+              void cb.session.runActions(btn.actions)
+            }}
+            testID={`btn-${btn.id}`}
+            variant={mapButtonVariant(btn.variant)}
+          />
+        ))}
+    </FullWidthActions>
+  )
+}
+
+function renderRawResponseBlock(
+  block: Extract<StackBlock, { kind: 'rawResponse' }>,
+  ctx: EvalContext,
+): ReactNode {
+  const raw = readPath(ctx.state, block.valuePath)
+  if (raw === undefined) {
+    return null
+  }
+  return (
+    <Surface key={block.id} testID={`block-${block.id}`}>
+      <NativeText variant="label">{block.label ?? 'JDE Response'}</NativeText>
+      <NativeText variant="meta">{JSON.stringify(raw, null, 2)}</NativeText>
+    </Surface>
+  )
+}
+
+function renderBannerBlock(
+  block: Extract<StackBlock, { kind: 'banner' }>,
+  ctx: EvalContext,
+): ReactNode {
+  return (
+    <Notice
+      key={block.id}
+      message={evaluateText(block.message, ctx)}
+      testID={`block-${block.id}`}
+      title={block.title ? evaluateText(block.title, ctx) : undefined}
+      tone={block.tone}
+    />
+  )
+}
+
+function renderSectionBlock(
+  block: Extract<StackBlock, { kind: 'section' }>,
+  ctx: EvalContext,
+  cb: NativeBlockCallbacks,
+): ReactNode {
+  return (
+    <View key={block.id} style={styles.stackGap} testID={`block-${block.id}`}>
+      <SectionHeader
+        description={block.description ? evaluateText(block.description, ctx) : undefined}
+        step={block.step}
+        title={evaluateText(block.title, ctx)}
+      />
+      {block.blocks.map((child) => renderNativeBlock(child, ctx, cb))}
+    </View>
+  )
+}
+
+function renderFactsBlock(
+  block: Extract<StackBlock, { kind: 'facts' }>,
+  ctx: EvalContext,
+): ReactNode {
+  return (
+    <Surface key={block.id} testID={`block-${block.id}`}>
+      {block.title ? <NativeText variant="heading">{block.title}</NativeText> : null}
+      <FactList
+        items={block.items.map((item) => ({
+          label: item.label,
+          value: formatCellValue(evaluateExpr(item.value, ctx), item.format, {
+            decimalShift: item.decimalShift,
+            currencyCode: item.currencyCode,
+            localePrefs: resolveJdeLocalePreferences(ctx.user),
+          }),
+        }))}
+      />
+    </Surface>
+  )
+}
+
+function NativeBarChartSurface({
+  block,
+  ctx,
+  cb,
+}: {
+  readonly block: Extract<StackBlock, { kind: 'chart' }>
+  readonly ctx: EvalContext
+  readonly cb: NativeBlockCallbacks
+}) {
+  const { palette } = useNativeTheme()
+  const rows = toRowRecords(readPath(ctx.state, block.rowsPath))
+  const series = computeChartSeries(rows, {
+    labelKey: block.labelKey,
+    valueKey: block.valueKey,
+    aggregate: block.aggregate,
+    format: block.format,
+    maxBars: block.maxBars ?? 8,
+  })
+  const activeFilter = block.filterStateKey
+    ? formatDisplayValue(readPath(ctx.state, block.filterStateKey))
+    : ''
+  const localePrefs = resolveJdeLocalePreferences(ctx.user)
+
+  return (
+    <Surface testID={`block-${block.id}`}>
+      <NativeText variant="heading">{block.title}</NativeText>
+      {series.length === 0 ? (
+        <NativeText variant="meta">No data available for chart.</NativeText>
+      ) : (
+        <View style={styles.chartList}>
+          {series.map((entry) => {
+            const pct = Math.max(6, Math.round(entry.percent))
+            const selected = activeFilter !== '' && activeFilter === entry.label
+            const formatted = formatCellValue(entry.value, block.format ?? 'number', {
+              localePrefs,
+            })
+            return (
+              <Pressable
+                key={entry.label}
+                disabled={block.filterStateKey === undefined}
+                onPress={() => {
+                  if (block.filterStateKey) {
+                    cb.session.setState(block.filterStateKey, selected ? '' : entry.label)
+                  }
+                }}
+                style={styles.chartRow}
+                testID={`chart-${block.id}-bar-${entry.label}`}
+              >
+                <View style={styles.chartRowHead}>
+                  <NativeText variant="label">{entry.label}</NativeText>
+                  <NativeText variant="meta">{formatted}</NativeText>
+                </View>
+                <View style={[styles.chartTrack, { backgroundColor: palette.bgElevated }]}>
+                  <View
+                    style={[
+                      styles.chartFill,
+                      {
+                        width: `${pct}%`,
+                        backgroundColor: selected ? palette.brandPressed : palette.brand,
+                      },
+                    ]}
+                  />
+                </View>
+              </Pressable>
+            )
+          })}
+        </View>
+      )}
+    </Surface>
+  )
+}
+
+function renderNativeFileUploadBlock(
+  block: Extract<StackBlock, { kind: 'fileUpload' }>,
+  ctx: EvalContext,
+  cb: NativeBlockCallbacks,
+): ReactNode {
+  const existing = toRowRecords(readPath(ctx.state, block.targetStateKey))
+  const handleImport = async () => {
+    const imported = await cb.onImportSpreadsheet?.(block)
+    if (imported !== undefined) {
+      cb.session.setState(block.targetStateKey, imported)
+    }
+  }
+  return (
+    <Surface key={block.id} testID={`block-${block.id}`}>
+      <View style={styles.chartRowHead}>
+        <NativeText variant="heading">{block.title}</NativeText>
+        <StatusBadge
+          label={`${existing.length} row${existing.length === 1 ? '' : 's'}`}
+          tone={existing.length > 0 ? 'success' : 'neutral'}
+        />
+      </View>
+      {block.description ? <NativeText variant="meta">{block.description}</NativeText> : null}
+      <NativeButton
+        disabled={cb.busy || cb.onImportSpreadsheet === undefined}
+        fullWidth
+        label={
+          cb.onImportSpreadsheet !== undefined
+            ? 'Import CSV / Spreadsheet'
+            : 'Spreadsheet picker unavailable on this device'
+        }
+        onPress={() => void handleImport()}
+        testID={`btn-import-${block.id}`}
+        variant="tonal"
+      />
+    </Surface>
+  )
+}
+
+function renderSplitBlock(
+  block: Extract<StackBlock, { kind: 'split' }>,
+  ctx: EvalContext,
+  cb: NativeBlockCallbacks,
+): ReactNode {
+  const isTwoCol = cb.isTablet === true
+  return (
+    <View
+      key={block.id}
+      style={isTwoCol ? styles.splitRowTablet : styles.stackGap}
+      testID={`block-${block.id}`}
+    >
+      <View style={isTwoCol ? styles.splitCol : styles.stackGap} testID={`split-left-${block.id}`}>
+        {block.left.map((child) => renderNativeBlock(child, ctx, cb))}
+      </View>
+      <View style={isTwoCol ? styles.splitCol : styles.stackGap} testID={`split-right-${block.id}`}>
+        {block.right.map((child) => renderNativeBlock(child, ctx, cb))}
+      </View>
+    </View>
+  )
+}
+
+type BlockRendererMap = {
+  readonly [K in StackBlock['kind']]: (
+    block: Extract<StackBlock, { kind: K }>,
+    ctx: EvalContext,
+    cb: NativeBlockCallbacks,
+  ) => ReactNode
+}
+
+const NATIVE_BLOCK_RENDERERS: BlockRendererMap = {
+  banner: (block, ctx) => renderBannerBlock(block, ctx),
+  section: (block, ctx, cb) => renderSectionBlock(block, ctx, cb),
+  split: (block, ctx, cb) => renderSplitBlock(block, ctx, cb),
+  form: (block, ctx, cb) => renderFormBlock(block, ctx, cb),
+  facts: (block, ctx) => renderFactsBlock(block, ctx),
+  metrics: (block, ctx) => renderMetricsBlock(block, ctx),
+  table: (block, ctx, cb) => renderTableBlock(block, ctx, cb),
+  actions: (block, ctx, cb) => renderActionsBlock(block, ctx, cb),
+  attachments: (block, ctx, cb) => renderAttachmentsBlock(block, ctx, cb),
+  rawResponse: (block, ctx) => renderRawResponseBlock(block, ctx),
+  fileUpload: (block, ctx, cb) => renderNativeFileUploadBlock(block, ctx, cb),
+  chart: (block, ctx, cb) => (
+    <NativeBarChartSurface key={block.id} block={block} cb={cb} ctx={ctx} />
+  ),
+}
+
+function renderNativeBlockByKind(
+  block: StackBlock,
+  ctx: EvalContext,
+  cb: NativeBlockCallbacks,
+): ReactNode {
+  const renderer = NATIVE_BLOCK_RENDERERS[block.kind] as (
+    b: StackBlock,
+    c: EvalContext,
+    callbacks: NativeBlockCallbacks,
+  ) => ReactNode
+  return renderer(block, ctx, cb)
+}
+
+export function renderNativeBlock(
+  block: StackBlock,
+  ctx: EvalContext,
+  cb: NativeBlockCallbacks,
+): ReactNode {
+  if (block.visible !== undefined && !evaluatePredicate(block.visible, ctx)) {
+    return null
+  }
+  return renderNativeBlockByKind(block, ctx, cb)
+}
+
+const styles = StyleSheet.create({
+  stackGap: {
+    gap: m.space3,
+  },
+  splitRowTablet: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: m.space4,
+  },
+  splitCol: {
+    flex: 1,
+    gap: m.space3,
+  },
+  chartList: {
+    gap: m.space2,
+  },
+  chartRow: {
+    gap: 4,
+  },
+  chartRowHead: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: m.space2,
+  },
+  chartTrack: {
+    height: 12,
+    borderRadius: m.radiusBadge,
+    overflow: 'hidden',
+  },
+  chartFill: {
+    height: 12,
+    borderRadius: m.radiusBadge,
+  },
+})

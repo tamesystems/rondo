@@ -1,0 +1,215 @@
+import type { IconName, Tone } from '@tamesystems/rondo-ui'
+
+import type { BulkRowOutcome } from '../bulk-recovery.ts'
+import type { StackDragTarget } from '../drag-candidates.ts'
+import { evaluatePredicate, type EvalContext } from '../eval.ts'
+import type { JdeLocalePreferences, StackTranslator } from '../i18n.ts'
+import type {
+  BindingExpr,
+  FormFieldSpec,
+  FormValidationRule,
+  LiteralValue,
+  StackAction,
+  StackBlock,
+  TableBulkActionSpec,
+} from '../spec.ts'
+import type { StackSelection } from '../stack-patch.ts'
+
+export type CanvasInlineRenameTarget =
+  | {
+      readonly kind: 'block'
+      readonly cardId: string
+      readonly blockId: string
+      readonly field: 'title' | 'label'
+    }
+  | {
+      readonly kind: 'action'
+      readonly cardId: string
+      readonly blockId: string
+      readonly buttonId: string
+    }
+  | {
+      readonly kind: 'field'
+      readonly cardId: string
+      readonly formId: string
+      readonly fieldId: string
+    }
+
+export interface StackCanvasEditor {
+  readonly selection?: StackSelection | undefined
+  readonly activeCardId?: string | undefined
+  readonly activeDragId?: string | undefined
+  readonly previewState?: Readonly<Record<string, unknown>> | undefined
+  readonly inlineRenameKey?: string | undefined
+  readonly onSelectCard?: ((cardId: string) => void) | undefined
+  readonly onSelectBlock?: ((cardId: string, blockId: string) => void) | undefined
+  readonly onSelectField?: ((cardId: string, formId: string, fieldId: string) => void) | undefined
+  readonly onSelectColumn?:
+    | ((cardId: string, tableId: string, columnKey: string) => void)
+    | undefined
+  readonly onSelectAction?:
+    | ((cardId: string, blockId: string, buttonId: string) => void)
+    | undefined
+  readonly onStartInlineRename?: ((key: string) => void) | undefined
+  readonly onCommitInlineRename?:
+    | ((target: CanvasInlineRenameTarget, nextValue: string) => void)
+    | undefined
+  readonly onCancelInlineRename?: (() => void) | undefined
+  readonly onQuickAddField?: ((cardId: string, formId: string) => void) | undefined
+  readonly onQuickAddButton?: ((cardId: string, blockId: string) => void) | undefined
+  readonly onQuickAddColumn?: ((cardId: string, tableId: string) => void) | undefined
+  readonly onQuickAddBlock?:
+    | ((cardId: string, parentBlockId: string, pane?: 'left' | 'right', label?: string) => void)
+    | undefined
+  readonly onInsertBlockAt?: ((cardId: string, index: number) => void) | undefined
+  readonly onDragPointerDown?:
+    | ((target: StackDragTarget, event: PointerEvent, sourceEl: HTMLElement) => void)
+    | undefined
+}
+
+export interface BlockCallbacks {
+  readonly busy: boolean
+  readonly cardId: string
+  readonly specId?: string | undefined
+  readonly viewport?: 'desktop' | 'handheld' | 'hmi' | undefined
+  readonly localePrefs?: JdeLocalePreferences | undefined
+  readonly t?: StackTranslator | undefined
+  readonly editor?: StackCanvasEditor | undefined
+  readonly inspectMode?: boolean | undefined
+  readonly onInspectTarget?: ((selection: StackSelection) => void) | undefined
+  readonly fieldErrors?: Readonly<Record<string, string>> | undefined
+  readonly formErrors?: readonly string[] | undefined
+  readonly bulkOutcomes?: readonly BulkRowOutcome[] | undefined
+  readonly editedTableRows?: Readonly<Record<string, readonly number[]>> | undefined
+  readonly dirtyTablePaths?: readonly string[] | undefined
+  readonly onSetState: (key: string, value: unknown) => void
+  readonly onScan?: ((field: FormFieldSpec, rawText: string) => void) | undefined
+  readonly onRevertTableEdits?: ((rowsPath: string) => void) | undefined
+  readonly hasMoreRows?: ((rowsPath: string) => boolean) | undefined
+  readonly onLoadMoreRows?: ((rowsPath: string) => void) | undefined
+  readonly onLoadNativeAttachments?:
+    | ((stateKey: string, structure: string, keyValues: readonly string[]) => void)
+    | undefined
+  readonly onAddNativeAttachmentNote?:
+    | ((stateKey: string, structure: string, keyValues: readonly string[], text: string) => void)
+    | undefined
+  readonly onSetFieldValue?: ((field: FormFieldSpec, value: unknown) => void) | undefined
+  readonly onRunActions: (actions: readonly StackAction[], item?: Record<string, unknown>) => void
+  readonly onRunFormActions?:
+    | ((
+        fields: readonly FormFieldSpec[],
+        actions: readonly StackAction[],
+        validations?: readonly FormValidationRule[],
+      ) => void)
+    | undefined
+  readonly onRunBulkAction?:
+    | ((
+        bulk: TableBulkActionSpec,
+        rows: readonly Readonly<Record<string, unknown>>[],
+        onClear?: () => void,
+      ) => void)
+    | undefined
+  readonly onUpdateTableCell?:
+    | ((rowsPath: string, rowIndex: number, columnKey: string, value: unknown) => void)
+    | undefined
+  readonly onBulkUpdateTableCells?:
+    | ((rowsPath: string, rowIndices: readonly number[], columnKey: string, value: unknown) => void)
+    | undefined
+  readonly onPasteTableCells?:
+    | ((options: {
+        readonly rowsPath: string
+        readonly startRow: number
+        readonly columnKeys: readonly string[]
+        readonly matrix: readonly (readonly string[])[]
+        readonly allowAddRow: boolean
+        readonly newRowTemplate?: Readonly<Record<string, LiteralValue>> | undefined
+      }) => number)
+    | undefined
+  readonly onAddTableRow?:
+    | ((rowsPath: string, template?: Readonly<Record<string, LiteralValue>>) => void)
+    | undefined
+  readonly onDeleteTableRow?: ((rowsPath: string, rowIndex: number) => void) | undefined
+  readonly onLookupQuery?:
+    | ((
+        bindingKey: string,
+        queryInput: string,
+        query: string,
+      ) => Promise<readonly Readonly<Record<string, unknown>>[]>)
+    | undefined
+  readonly onUploadAttachment?:
+    | ((options: {
+        readonly uploadBinding: string
+        readonly refreshBinding: string
+        readonly inputs: Readonly<Record<string, BindingExpr>>
+        readonly targetStateKey: string
+        readonly file: File
+        readonly acceptedFileTypes?: readonly string[] | undefined
+        readonly maxFileSizeMb?: number | undefined
+      }) => void)
+    | undefined
+}
+
+export const TONE_ICONS: Record<Tone, IconName> = {
+  success: 'check',
+  danger: 'x',
+  warning: 'alert',
+  neutral: 'minusCircle',
+  info: 'info',
+}
+
+export function tr(callbacks: BlockCallbacks, key: string, fallback: string): string {
+  return callbacks.t ? callbacks.t(key, fallback) : fallback
+}
+
+export function trOpt(
+  callbacks: BlockCallbacks,
+  key: string,
+  fallback: string | undefined,
+): string | undefined {
+  if (fallback === undefined) {
+    return undefined
+  }
+  return callbacks.t ? callbacks.t(key, fallback) : fallback
+}
+
+export function isVisible(
+  block: { readonly visible?: StackBlock['visible'] },
+  ctx: EvalContext,
+): boolean {
+  return block.visible === undefined ? true : evaluatePredicate(block.visible, ctx)
+}
+
+const BLOCK_KIND_LABELS: Record<StackBlock['kind'], string> = {
+  banner: 'Banner',
+  section: 'Section',
+  split: 'Split pane',
+  form: 'Form',
+  facts: 'Facts',
+  metrics: 'Metrics',
+  table: 'Table',
+  actions: 'Actions',
+  rawResponse: 'Reply details',
+  fileUpload: 'File upload',
+  chart: 'Chart',
+  attachments: 'Attachments',
+}
+
+export function blockKindLabel(kind: StackBlock['kind']): string {
+  return BLOCK_KIND_LABELS[kind]
+}
+
+export const SAMPLE_COLUMN_MATCHERS: readonly (readonly [RegExp, readonly [string, string]])[] = [
+  [/otot|total|amount|price|cost/, ['14,850.00', '8,420.50']],
+  [/doco|order/, ['240118', '240145']],
+  [/dcto|type/, ['SO', 'SO']],
+  [/an8|customer|address/, ['424200', '518000']],
+  [/mcu|branch|plant/, ['00030', '00040']],
+  [/date|trdj|drqj/, ['12/10/2026', '12/11/2026']],
+  [/reason/, ['Credit override', 'Manager sign-off']],
+  [/status|state/, ['Open', 'Pending']],
+  [/desc|name/, ['Steel Coil 48"', 'Galvanized Sheet']],
+  [/item|litm/, ['ITEM-401', 'ITEM-402']],
+  [/qty|quantity|uorg/, ['24', '12']],
+  [/locn|location/, ['PRIMARY', 'DOCK-2']],
+  [/\bid\b|^id$|_id$/, ['10042', '10043']],
+]

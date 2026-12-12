@@ -1,0 +1,467 @@
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { isBuiltin } from 'node:module'
+import { dirname, posix, resolve } from 'node:path'
+
+import { describe, expect, it } from 'vite-plus/test'
+
+const isTest = (file: string) => /(?:\.test|\/testing)\.tsx?$/.test(file)
+
+/** Imports and re-exports, including multiline declarations and literal dynamic imports. */
+function imports(source: string): string[] {
+  return Array.from(
+    source.matchAll(/(?:(?:[\s}*]|^)\bfrom\s+|\bimport\s*(?:\(\s*)?)["']([^"'\n]+)["']/g),
+    (match) => match[1] ?? '',
+  )
+}
+
+function importsComponentRuntime(specifier: string): boolean {
+  return specifier.startsWith('remix/component') || specifier === '@tamesystems/rondo-ui'
+}
+
+const PACKAGE_FORBIDDEN: Record<string, readonly string[]> = {
+  'rondo-host': [
+    'remix/component',
+    'react',
+    'react-native',
+    'expo',
+    '@tamesystems/rondo-ui',
+    '@tamesystems/rondo-ui-native',
+    '@tamesystems/rondo-packager',
+    '@tamesystems/rondo-stacks',
+    '@tamesystems/rondo-orchestrator',
+    '@tamesystems/rondo-ignition-web',
+  ],
+  'rondo-ignition-web': [
+    'react-native',
+    'expo',
+    '@tamesystems/rondo-packager',
+    '@tamesystems/rondo-ui-native',
+    '@tamesystems/rondo-orchestrator',
+  ],
+  'rondo-orchestrator': [
+    'react',
+    'react-native',
+    'expo',
+    '@tamesystems/rondo-packager',
+    '@tamesystems/rondo-ui-native',
+    '@tamesystems/rondo-ignition-web',
+  ],
+  'rondo-packager': [
+    'remix/component',
+    'react',
+    'react-native',
+    'expo',
+    '@tamesystems/rondo-ui',
+    '@tamesystems/rondo-ui-native',
+    '@tamesystems/rondo-stacks',
+    '@tamesystems/rondo-orchestrator',
+    '@tamesystems/rondo-ignition-web',
+  ],
+  'rondo-stacks': [
+    'react',
+    'react-native',
+    'expo',
+    '@tamesystems/rondo-packager',
+    '@tamesystems/rondo-ui-native',
+    '@tamesystems/rondo-orchestrator',
+    '@tamesystems/rondo-ignition-web',
+  ],
+  'rondo-ui': [
+    'react',
+    'react-native',
+    'expo',
+    '@tamesystems/rondo-packager',
+    '@tamesystems/rondo-stacks',
+    '@tamesystems/rondo-ui-native',
+    '@tamesystems/rondo-orchestrator',
+    '@tamesystems/rondo-ignition-web',
+  ],
+  'rondo-ui-native': [
+    'remix/component',
+    '@tamesystems/rondo-packager',
+    '@tamesystems/rondo-ignition-web',
+  ],
+}
+
+const PURE_ORCHESTRATOR_FILES: ReadonlySet<string> = new Set([
+  'packages/rondo-orchestrator/src/core.ts',
+  'packages/rondo-orchestrator/src/udo-catalog.ts',
+  'packages/rondo-orchestrator/src/studio-client.ts',
+  'packages/rondo-orchestrator/src/studio-write-client.ts',
+  'packages/rondo-orchestrator/src/graph-ir.ts',
+  'packages/rondo-orchestrator/src/stately-graph.ts',
+  'packages/rondo-orchestrator/src/impact.ts',
+  'packages/rondo-orchestrator/src/fullstack-graph.ts',
+  'packages/rondo-orchestrator/src/sample-studio.ts',
+  'packages/rondo-orchestrator/src/component-codecs.ts',
+  'packages/rondo-orchestrator/src/draft-workspace.ts',
+  'packages/rondo-orchestrator/src/omw-handoff.ts',
+  'packages/rondo-orchestrator/src/explorer.ts',
+  'packages/rondo-orchestrator/src/test-suites.ts',
+  'packages/rondo-orchestrator/src/debugger-scheduler.ts',
+])
+
+const PURE_STACK_FILES: ReadonlySet<string> = new Set([
+  'packages/rondo-stacks/src/core.ts',
+  'packages/rondo-stacks/src/catalog-prompt.ts',
+  'packages/rondo-stacks/src/drag-candidates.ts',
+  'packages/rondo-stacks/src/stack-patch.ts',
+  'packages/rondo-stacks/src/spec.ts',
+  'packages/rondo-stacks/src/block-viewmodels.ts',
+  'packages/rondo-stacks/src/targets.ts',
+  'packages/rondo-stacks/src/stack-ir.ts',
+  'packages/rondo-stacks/src/session-fsm.ts',
+  'packages/rondo-stacks/src/eval.ts',
+  'packages/rondo-stacks/src/ignition-tags.ts',
+  'packages/rondo-stacks/src/jde-catalog.ts',
+  'packages/rondo-stacks/src/classify.ts',
+  'packages/rondo-stacks/src/lint.ts',
+  'packages/rondo-stacks/src/starter.ts',
+  'packages/rondo-stacks/src/samples.ts',
+  'packages/rondo-stacks/src/scan.ts',
+  'packages/rondo-stacks/src/script-runner.ts',
+  'packages/rondo-stacks/src/stack-session.ts',
+  'packages/rondo-stacks/src/table-utils.ts',
+  'packages/rondo-stacks/src/bulk-recovery.ts',
+  'packages/rondo-stacks/src/file-import.ts',
+])
+
+function pureSubpathViolation(file: string, specifier: string): string | undefined {
+  if (
+    (file === 'packages/rondo-ui/src/format.ts' ||
+      file === 'packages/rondo-ui/src/links.ts' ||
+      file === 'packages/rondo-ui/src/native-tokens.ts') &&
+    specifier.startsWith('remix/component')
+  ) {
+    return 'a pure ui subpath imports the component runtime'
+  }
+  if (PURE_STACK_FILES.has(file) && importsComponentRuntime(specifier)) {
+    return 'a pure stacks subpath imports the component runtime'
+  }
+  if (PURE_ORCHESTRATOR_FILES.has(file) && importsComponentRuntime(specifier)) {
+    return 'a pure orchestrator subpath imports the component runtime'
+  }
+  return undefined
+}
+
+function packageViolation(file: string, specifier: string): string | undefined {
+  if (isTest(file)) {
+    return undefined
+  }
+  const pkg = file.slice('packages/'.length).split('/')[0] ?? ''
+  if (
+    specifier.startsWith('.') &&
+    posix.normalize(posix.join(dirname(file), specifier)).startsWith('apps/')
+  ) {
+    return 'shared package imports an app'
+  }
+  if (
+    specifier.startsWith('@tamesystems/rondo-studio') ||
+    specifier.startsWith('@tamesystems/rondo-player')
+  ) {
+    return 'shared package imports an app'
+  }
+  if (
+    pkg === 'rondo-ui-native' &&
+    (specifier === '@tamesystems/rondo-ui' || specifier === '@tamesystems/rondo-stacks')
+  ) {
+    return 'packages/rondo-ui-native must import pure subpaths (@tamesystems/rondo-ui/native-tokens, @tamesystems/rondo-stacks/core), not Remix 3 roots'
+  }
+  const forbidden = PACKAGE_FORBIDDEN[pkg] ?? []
+  if (forbidden.some((prefix) => specifier === prefix || specifier.startsWith(`${prefix}/`))) {
+    return `packages/${pkg} may not import ${specifier}`
+  }
+  return pureSubpathViolation(file, specifier)
+}
+
+function sourceFiles(root: string): string[] {
+  const found: string[] = []
+  for (const entry of readdirSync(root, { recursive: true, withFileTypes: true })) {
+    const parent = entry.parentPath.replaceAll('\\', '/')
+    if (
+      !entry.isFile() ||
+      !/\.tsx?$/.test(entry.name) ||
+      parent.includes('node_modules') ||
+      parent.includes('/dist')
+    ) {
+      continue
+    }
+    found.push(posix.join(parent, entry.name))
+  }
+  return found.sort()
+}
+
+function scan(
+  root: string,
+  check: (file: string, specifier: string) => string | undefined,
+): string[] {
+  const problems: string[] = []
+  for (const file of sourceFiles(root)) {
+    for (const specifier of imports(readFileSync(file, 'utf8'))) {
+      const problem = check(file, specifier)
+      if (problem !== undefined) {
+        problems.push(`${file}: ${specifier}: ${problem}`)
+      }
+    }
+  }
+  return problems
+}
+
+interface WorkspaceProject {
+  readonly directory: string
+  readonly group: 'apps' | 'packages'
+  readonly manifest: {
+    readonly name: string
+    readonly exports?: Record<string, string>
+    readonly dependencies?: Record<string, string>
+    readonly devDependencies?: Record<string, string>
+    readonly peerDependencies?: Record<string, string>
+    readonly scripts?: Record<string, string>
+    readonly pnpm?: { readonly patchedDependencies?: unknown }
+  }
+}
+
+function readWorkspaceProjects(): WorkspaceProject[] {
+  const projects: WorkspaceProject[] = []
+  for (const group of ['apps', 'packages'] as const) {
+    for (const entry of readdirSync(group, { withFileTypes: true })) {
+      if (!entry.isDirectory()) {
+        continue
+      }
+      const directory = `${group}/${entry.name}`
+      const manifest = JSON.parse(
+        readFileSync(`${directory}/package.json`, 'utf8'),
+      ) as WorkspaceProject['manifest']
+      projects.push({ directory, group, manifest })
+    }
+  }
+  return projects
+}
+
+function packageNameOf(specifier: string): string {
+  return specifier.startsWith('@')
+    ? specifier.split('/').slice(0, 2).join('/')
+    : (specifier.split('/')[0] ?? specifier)
+}
+
+function allDepsOf(manifest: WorkspaceProject['manifest']): Record<string, string> {
+  return {
+    ...manifest.dependencies,
+    ...manifest.devDependencies,
+    ...manifest.peerDependencies,
+  }
+}
+
+function checkProjectManifests(
+  projects: readonly WorkspaceProject[],
+  byName: ReadonlyMap<string, WorkspaceProject>,
+): string[] {
+  const failures: string[] = []
+  for (const { directory, manifest } of projects) {
+    const deps = allDepsOf(manifest)
+    for (const [name, version] of Object.entries(deps)) {
+      if (byName.has(name) && version !== 'workspace:*') {
+        failures.push(`${directory}/package.json: ${name} must use workspace:*`)
+      }
+      if (name === 'patch-package') {
+        failures.push(`${directory}/package.json: patch-package is forbidden`)
+      }
+    }
+    if (manifest.pnpm?.patchedDependencies !== undefined) {
+      failures.push(`${directory}/package.json: patchedDependencies is forbidden`)
+    }
+    for (const hook of ['preinstall', 'install', 'postinstall']) {
+      if (manifest.scripts?.[hook] !== undefined) {
+        failures.push(`${directory}/package.json: lifecycle script "${hook}" is forbidden`)
+      }
+    }
+  }
+  return failures
+}
+
+function checkProjectImports(
+  project: WorkspaceProject,
+  byName: ReadonlyMap<string, WorkspaceProject>,
+): string[] {
+  const failures: string[] = []
+  const deps = allDepsOf(project.manifest)
+  for (const file of sourceFiles(project.directory)) {
+    if (isTest(file)) {
+      continue
+    }
+    for (const specifier of imports(readFileSync(file, 'utf8'))) {
+      if (specifier.startsWith('.') || isBuiltin(specifier)) {
+        continue
+      }
+      const pkg = packageNameOf(specifier)
+      if (deps[pkg] === undefined) {
+        failures.push(`${file}: undeclared dependency ${pkg}`)
+      }
+      const target = byName.get(pkg)
+      if (target?.manifest.exports !== undefined) {
+        const subpath = specifier === pkg ? '.' : `.${specifier.slice(pkg.length)}`
+        if (!Object.hasOwn(target.manifest.exports, subpath)) {
+          failures.push(`${file}: non-public workspace import ${specifier}`)
+        }
+      }
+    }
+  }
+  return failures
+}
+
+function checkImportCasing(roots: readonly string[]): string[] {
+  const exactPaths = new Set<string>()
+  const lowerToExact = new Map<string, string>()
+  for (const root of roots) {
+    for (const file of sourceFiles(root)) {
+      exactPaths.add(file)
+      lowerToExact.set(file.toLowerCase(), file)
+    }
+  }
+  const failures: string[] = []
+  for (const file of exactPaths) {
+    for (const specifier of imports(readFileSync(file, 'utf8'))) {
+      if (!specifier.startsWith('.')) {
+        continue
+      }
+      const resolved = posix.normalize(posix.join(dirname(file), specifier))
+      const actual = lowerToExact.get(resolved.toLowerCase())
+      if (actual !== undefined && !exactPaths.has(resolved)) {
+        failures.push(`${file}: import case mismatch ${specifier}; use ${actual}`)
+      }
+    }
+  }
+  return failures
+}
+
+const DIRECT_TRANSPORT = /\b(?:fetch|XMLHttpRequest|WebSocket)\s*\(|\bAISProxy\b/
+
+function stripComments(source: string): string {
+  return source.replaceAll(/\/\*[\s\S]*?\*\//g, '').replaceAll(/\/\/.*$/gm, '')
+}
+
+function checkDirectTransport(): string[] {
+  const failures: string[] = []
+  for (const file of sourceFiles('apps')) {
+    if (isTest(file) || file.endsWith('/vite.config.ts')) {
+      continue
+    }
+    if (DIRECT_TRANSPORT.test(stripComments(readFileSync(file, 'utf8')))) {
+      failures.push(`${file}: direct transport in app code; use @tamesystems/rondo-host`)
+    }
+  }
+  return failures
+}
+
+function markdownTargets(file: string): { line: number; target: string }[] {
+  const lines = readFileSync(file, 'utf8').split(/\r?\n/)
+  const results: { line: number; target: string }[] = []
+  let inFence = false
+  for (let index = 0; index < lines.length; index += 1) {
+    const raw = lines[index] ?? ''
+    if (/^\s*(?:```|~~~)/.test(raw)) {
+      inFence = !inFence
+      continue
+    }
+    if (inFence) {
+      continue
+    }
+    const line = raw.replaceAll(/`[^`]*`/g, '')
+    for (const match of line.matchAll(/!?\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g)) {
+      const target = (match[1] ?? '').replaceAll(/^<|>$/g, '')
+      if (
+        target !== '' &&
+        !target.startsWith('#') &&
+        !target.startsWith('//') &&
+        !/^[a-z][a-z0-9+.-]*:/i.test(target)
+      ) {
+        results.push({ line: index + 1, target })
+      }
+    }
+  }
+  return results
+}
+
+function checkMarkdownLinks(): string[] {
+  const files = ['README.md', 'AGENTS.md', 'WRITING_STYLE.md']
+  if (existsSync('docs')) {
+    for (const entry of readdirSync('docs', { withFileTypes: true })) {
+      if (entry.isFile() && entry.name.endsWith('.md')) {
+        files.push(`docs/${entry.name}`)
+      }
+    }
+  }
+  const failures: string[] = []
+  for (const file of files) {
+    if (!existsSync(file)) {
+      continue
+    }
+    for (const { line, target } of markdownTargets(file)) {
+      const pathOnly = target.split(/[?#]/, 1)[0] ?? ''
+      if (pathOnly !== '' && !existsSync(resolve(dirname(file), pathOnly))) {
+        failures.push(`${file}:${line}: broken relative markdown link "${target}"`)
+      }
+    }
+  }
+  return failures
+}
+
+describe('architectural boundaries', () => {
+  it('keeps shared packages independent of apps and enforces pure boundaries', () => {
+    expect(scan('packages/', packageViolation)).toEqual([])
+  })
+
+  it('keeps workspace dependencies declared, public, and free of patches or lifecycle hooks', () => {
+    const projects = readWorkspaceProjects()
+    const byName = new Map(projects.map((project) => [project.manifest.name, project]))
+    const failures = [
+      ...(existsSync('patches') ? ['patches/: patching third-party libraries is forbidden'] : []),
+      ...checkProjectManifests(projects, byName),
+      ...projects.flatMap((project) => checkProjectImports(project, byName)),
+    ]
+    expect(failures).toEqual([])
+  })
+
+  it('matches exact filename casing on every relative import', () => {
+    expect(checkImportCasing(['apps', 'packages', 'scripts'])).toEqual([])
+  })
+
+  it('routes all EnterpriseOne transport through @tamesystems/rondo-host, never direct fetch or AISProxy', () => {
+    expect(checkDirectTransport()).toEqual([])
+  })
+
+  it('keeps relative Markdown links pointing to existing files', () => {
+    expect(checkMarkdownLinks()).toEqual([])
+  })
+
+  it.each([
+    [
+      'packages/rondo-host/src/a.ts',
+      'remix/component',
+      'packages/rondo-host may not import remix/component',
+    ],
+    [
+      'packages/rondo-host/src/a.ts',
+      '@tamesystems/rondo-ui',
+      'packages/rondo-host may not import @tamesystems/rondo-ui',
+    ],
+    [
+      'packages/rondo-ui/src/a.tsx',
+      '@tamesystems/rondo-packager',
+      'packages/rondo-ui may not import @tamesystems/rondo-packager',
+    ],
+    [
+      'packages/rondo-ui/src/format.ts',
+      'remix/component',
+      'a pure ui subpath imports the component runtime',
+    ],
+    [
+      'packages/rondo-ui/src/a.tsx',
+      '../../../apps/studio/app/main.tsx',
+      'shared package imports an app',
+    ],
+    ['packages/rondo-ui/src/a.tsx', '@tamesystems/rondo-host', undefined],
+  ])('%s → %s', (file, specifier, expected) => {
+    expect(packageViolation(file, specifier)).toBe(expected)
+  })
+})

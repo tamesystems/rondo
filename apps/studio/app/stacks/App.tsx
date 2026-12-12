@@ -1,0 +1,1883 @@
+import { css, on, type Handle, type RemixNode } from 'remix/component'
+
+import {
+  connectHost,
+  createHttpOrchestrationClient,
+  findHost,
+  type EnterpriseOne,
+} from '@tamesystems/rondo-host'
+import {
+  createOfflineStudioClient,
+  createOfflineStudioWriteClient,
+  createStudioReadClient,
+  createStudioWriteClient,
+  OrchestratorStudio,
+  type OrchestrationDocument,
+  type StudioReadClient,
+  type StudioWriteClient,
+} from '@tamesystems/rondo-orchestrator'
+import { bakeCurrentPageStackZip } from '@tamesystems/rondo-packager/browser'
+import {
+  applyGeneratedCardToSpec,
+  collectSpecReferencedRoles,
+  createMemoryTagBridge,
+  generateCardFromOrchestration,
+  hasLintErrors,
+  lintStackSpec,
+  lintStackSpecDeep,
+  parseStackSpec,
+  resolveStackTargets,
+  seedTagSnapshotFromSpec,
+  STACK_TARGET_DESCRIPTORS,
+  StackRenderer,
+  type MemoryTagBridge,
+  type StackSelection,
+  type StackSpec,
+  type StackViewport,
+} from '@tamesystems/rondo-stacks'
+import {
+  Banner,
+  Button,
+  card,
+  color,
+  font,
+  Icon,
+  PageHeader,
+  PageShell,
+  readSavedTheme,
+  requestRender,
+  saveTheme,
+  select,
+  StateScreen,
+  type IconName,
+  type ThemeMode,
+  type Tone,
+} from '@tamesystems/rondo-ui'
+
+import { buildVersion, config } from './app-config.ts'
+import { createOfflineEnterpriseOne } from './dev-mock.ts'
+import { DirectAisConnectModal, type DirectAisConnection } from './DirectAisConnectModal.tsx'
+import { DiscoverPanel } from './DiscoverPanel.tsx'
+import { JdeSetupHealthModal } from './JdeSetupHealthModal.tsx'
+import { PromotionWizardModal } from './PromotionWizardModal.tsx'
+import {
+  clearDraftCatalog,
+  duplicateStackSpec,
+  loadDraftCatalog,
+  parseImportedStackJson,
+  saveDraftCatalog,
+} from './draft-storage.ts'
+import { ExportHandoffModal, type ExportHandoffResult } from './ExportHandoffModal.tsx'
+import { renderIgnitionSimBar } from './IgnitionSimBar.tsx'
+import {
+  defaultSimulatorConfig,
+  RunSimulatorBar,
+  wrapSimulatedEnterpriseOne,
+  type SimulatorCallTrace,
+  type SimulatorConfig,
+} from './RunSimulatorBar.tsx'
+import { SpecEditorPanel } from './SpecEditorPanel.tsx'
+import { ImportStackModal } from './studio/ImportStackModal.tsx'
+import type { StackLifecycleActions } from './studio/InspectorParts.tsx'
+import { VisualStudio } from './studio/VisualStudio.tsx'
+
+type WorkbenchMode = 'run' | 'design' | 'json' | 'orchestrator'
+type StagePreviewMode = 'desktop' | 'cafeone' | 'handheld' | 'ignition'
+
+export interface StacksWorkbenchAppProps {
+  readonly enterpriseOne?: EnterpriseOne | undefined
+  readonly bakedSpec?: StackSpec | undefined
+}
+
+const MODES: readonly (readonly [WorkbenchMode, string, IconName])[] = [
+  ['run', 'Run', 'play'],
+  ['design', 'Design', 'layout'],
+  ['orchestrator', 'Orchestrations', 'sparkles'],
+  ['json', 'JSON', 'code'],
+]
+
+interface ResolvedConnection {
+  readonly enterpriseOne?: EnterpriseOne | undefined
+  readonly isOfflineMock: boolean
+  readonly error?: string | undefined
+}
+
+interface ExportNotice {
+  readonly tone: Tone
+  readonly headline: string
+  readonly guidance: string
+}
+
+function readBakedStack(): StackSpec | undefined {
+  const raw = globalThis.__E1_BAKED_STACK__
+  if (raw === undefined) {
+    return undefined
+  }
+  const parsed = parseStackSpec(raw)
+  return parsed.ok ? parsed.spec : undefined
+}
+
+function connectEnterpriseOne(): {
+  enterpriseOne?: EnterpriseOne | undefined
+  isOfflineMock: boolean
+} {
+  const host = findHost()
+  if (host !== undefined) {
+    return { enterpriseOne: connectHost(host), isOfflineMock: false }
+  }
+  if (import.meta.env.DEV) {
+    if (config.aisProxyPath !== undefined) {
+      return {
+        enterpriseOne: {
+          client: createHttpOrchestrationClient(config.aisProxyPath),
+          user: { userId: config.devUserId ?? 'DEV_PROXY_USER', environment: 'JDV920' },
+        },
+        isOfflineMock: false,
+      }
+    }
+    return { enterpriseOne: createOfflineEnterpriseOne(config.devUserId), isOfflineMock: true }
+  }
+  return { enterpriseOne: undefined, isOfflineMock: false }
+}
+
+function tryConnectEnterpriseOne(): ResolvedConnection {
+  try {
+    const connection = connectEnterpriseOne()
+    if (connection.enterpriseOne === undefined) {
+      return {
+        isOfflineMock: false,
+        error:
+          'Open Rondo Studio from JD Edwards EnterpriseOne, connect to a live AIS server, or launch the offline sandbox.',
+      }
+    }
+    return connection
+  } catch (caught: unknown) {
+    return {
+      isOfflineMock: false,
+      error: caught instanceof Error ? caught.message : String(caught),
+    }
+  }
+}
+
+function triggerDownload(filename: string, bytes: Uint8Array, mimeType: string): void {
+  const copy = new Uint8Array(bytes.byteLength)
+  copy.set(bytes)
+  const url = URL.createObjectURL(new Blob([copy], { type: mimeType }))
+  const link = document.createElement('a')
+  link.href = url
+  link.download = filename
+  document.body.append(link)
+  link.click()
+  link.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1_000)
+}
+
+function renderUnavailable(title: string, message: string): RemixNode {
+  return (
+    <StateScreen
+      icon="alert"
+      tone="warning"
+      title={`Open ${title} from JD Edwards`}
+      message={message}
+      actions={
+        <Button variant="primary" onPress={() => window.location.reload()}>
+          <Icon name="rotate" />
+          Reload
+        </Button>
+      }
+    />
+  )
+}
+
+function renderStandaloneConnectScreen(options: {
+  readonly message: string
+  readonly onConnectAis: () => void
+  readonly onStartOffline: () => void
+}): RemixNode {
+  return (
+    <StateScreen
+      tone="neutral"
+      icon="layout"
+      title="Rondo Studio (Standalone)"
+      message={options.message}
+      actions={
+        <div mix={createActions}>
+          <Button variant="primary" onPress={options.onConnectAis}>
+            <Icon name="external" size={14} />
+            Connect to JD Edwards AIS
+          </Button>
+          <Button variant="secondary" onPress={options.onStartOffline}>
+            Open Offline Sandbox
+          </Button>
+        </div>
+      }
+    />
+  )
+}
+
+function normalizeUrlSearch(raw: string | undefined): string | undefined {
+  const trimmed = raw?.trim()
+  if (!trimmed) {
+    return undefined
+  }
+  return trimmed.startsWith('?') ? trimmed : `?${trimmed}`
+}
+
+function renderCafeOnePreviewBanner(
+  cafeOnePreview: boolean,
+  normalizedUrlSearch: string | undefined,
+  onExit: () => void,
+): RemixNode {
+  if (!cafeOnePreview) {
+    return null
+  }
+  return (
+    <div mix={cafeOneBar}>
+      <span mix={cafeOneBarText}>
+        <Icon name="external" size={14} color={color.brand} />
+        <strong>CaféOne embedded preview (560px)</strong>
+        <code mix={cafeOneBarCode}>{normalizedUrlSearch ?? '?embed=1'}</code>
+      </span>
+      <Button size="sm" variant="ghost" onPress={onExit}>
+        Exit CaféOne preview
+      </Button>
+    </div>
+  )
+}
+
+function renderHandheldSimBar(options: {
+  readonly scanDraft: string
+  readonly radioDrop: boolean
+  readonly onScanDraftChange: (value: string) => void
+  readonly onSimulateScan: (value: string) => void
+  readonly onToggleRadioDrop: () => void
+  readonly onExit: () => void
+}): RemixNode {
+  const presets = ['LOC-A01', 'LOT-2601', 'ITEM-4012']
+  return (
+    <div mix={handheldBar}>
+      <div mix={handheldBarTop}>
+        <span mix={cafeOneBarText}>
+          <strong>Android Handheld Preview (360×640 Zebra/Honeywell)</strong>
+        </span>
+        <div mix={handheldBarActions}>
+          <Button
+            size="sm"
+            variant={options.radioDrop ? 'danger' : 'secondary'}
+            onPress={options.onToggleRadioDrop}
+          >
+            {options.radioDrop ? 'Wi-Fi Drop Active (Unconfirmed)' : 'Simulate Wi-Fi Drop'}
+          </Button>
+          <Button size="sm" variant="ghost" onPress={options.onExit}>
+            Exit Handheld
+          </Button>
+        </div>
+      </div>
+      <div mix={handheldScanRow}>
+        <input
+          type="text"
+          aria-label="Simulated barcode value"
+          placeholder="Barcode value (e.g. LOC-A01)"
+          value={options.scanDraft}
+          mix={[
+            handheldScanInput,
+            on('input', (event) => {
+              options.onScanDraftChange(event.currentTarget.value)
+            }),
+            on('keydown', (event) => {
+              if (event.key === 'Enter' && options.scanDraft.trim() !== '') {
+                event.preventDefault()
+                options.onSimulateScan(options.scanDraft)
+              }
+            }),
+          ]}
+        />
+        <Button
+          size="sm"
+          variant="primary"
+          disabled={options.scanDraft.trim() === ''}
+          onPress={() => options.onSimulateScan(options.scanDraft)}
+        >
+          Simulate Scan
+        </Button>
+        {presets.map((sample) => (
+          <Button
+            key={sample}
+            size="sm"
+            variant="ghost"
+            onPress={() => options.onSimulateScan(sample)}
+          >
+            {sample}
+          </Button>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+interface ActiveViewOptions {
+  readonly creating: boolean
+  readonly mode: WorkbenchMode
+  readonly catalog: readonly StackSpec[]
+  readonly catalogIds: readonly string[]
+  readonly activeStack: StackSpec | undefined
+  readonly e1: EnterpriseOne
+  readonly studioClient: StudioReadClient
+  readonly studioWriteClient: StudioWriteClient
+  readonly simulator: SimulatorConfig
+  readonly traces: readonly SimulatorCallTrace[]
+  readonly liveState: Readonly<Record<string, unknown>> | undefined
+  readonly activeRunCardId: string | undefined
+  readonly pendingDesignSelection?: StackSelection | undefined
+  readonly inspectMode: boolean
+  readonly previewMode: StagePreviewMode
+  readonly ignitionTagBridge: MemoryTagBridge
+  readonly ignitionGatewayConnected: boolean
+  readonly simScanDraft: string
+  readonly simulatedScan?: { readonly seq: number; readonly value: string } | undefined
+  readonly onOpenStackInDesign: (stackId: string) => void
+  readonly onCreateStackFromOrchestration: (doc: OrchestrationDocument) => void
+  readonly onSetPreviewMode: (mode: StagePreviewMode) => void
+  readonly onToggleIgnitionGateway: () => void
+  readonly onResetIgnitionTags: () => void
+  readonly onSimScanDraftChange: (value: string) => void
+  readonly onSimulateScan: (value: string) => void
+  readonly onToggleInspectMode: () => void
+  readonly onInspectTarget: (selection: StackSelection) => void
+  readonly onFixBindingInDesign: (bindingKey: string) => void
+  readonly onLiveStateChange: (snapshot: {
+    readonly cardId: string
+    readonly state: Readonly<Record<string, unknown>>
+  }) => void
+  readonly onRecordTrace: (trace: SimulatorCallTrace) => void
+  readonly onClearTraces: () => void
+  readonly onSimulatorChange: (next: SimulatorConfig) => void
+  readonly onSimulatorReset: () => void
+  readonly onCancelCreate: () => void
+  readonly onImportJson: (text: string) => void
+  readonly onSelectOrInsert: (spec: StackSpec) => void
+  readonly onUpdateInPlace: (spec: StackSpec) => void
+  readonly stackActions: StackLifecycleActions
+}
+
+function resolveStageContainerMix(previewMode: StagePreviewMode) {
+  if (previewMode === 'handheld' || previewMode === 'ignition') {
+    return handheldStageOuter
+  }
+  return previewMode === 'cafeone' ? cafeOneStageFrame : undefined
+}
+
+function resolveStageViewport(previewMode: StagePreviewMode): StackViewport {
+  if (previewMode === 'handheld') {
+    return 'handheld'
+  }
+  return previewMode === 'ignition' ? 'hmi' : 'desktop'
+}
+
+function resolveDeviceBezelMix(previewMode: StagePreviewMode) {
+  if (previewMode === 'handheld') {
+    return handheldDeviceBezel
+  }
+  return previewMode === 'ignition' ? ignitionDeviceBezel : undefined
+}
+
+function resolveDeviceScreenMix(previewMode: StagePreviewMode) {
+  if (previewMode === 'handheld') {
+    return handheldDeviceScreen
+  }
+  return previewMode === 'ignition' ? ignitionDeviceScreen : undefined
+}
+
+function renderRunStageHeader(
+  activeStack: StackSpec,
+  onSetPreviewMode: (mode: StagePreviewMode) => void,
+): RemixNode {
+  return (
+    <header mix={stageHeaderRow}>
+      <div mix={stageHeader}>
+        <h2 mix={stageTitle}>{activeStack.meta.title}</h2>
+        {activeStack.meta.description ? (
+          <p mix={stageDesc}>{activeStack.meta.description}</p>
+        ) : null}
+      </div>
+      <div mix={viewportSwitchRow}>
+        <span mix={targetBadgeText}>Targets: {resolveStackTargets(activeStack).join(' + ')}</span>
+        <Button size="sm" variant="secondary" onPress={() => onSetPreviewMode('handheld')}>
+          Android Handheld Preview
+        </Button>
+        <Button size="sm" variant="secondary" onPress={() => onSetPreviewMode('ignition')}>
+          Ignition HMI Preview
+        </Button>
+      </div>
+    </header>
+  )
+}
+
+function renderDeviceStatusStrip(previewMode: StagePreviewMode, environment: string): RemixNode {
+  let banner: string | undefined
+  if (previewMode === 'handheld') {
+    banner = STACK_TARGET_DESCRIPTORS.android.previewFrame?.banner
+  } else if (previewMode === 'ignition') {
+    banner = STACK_TARGET_DESCRIPTORS.ignition.previewFrame?.banner
+  }
+  if (banner === undefined) {
+    return null
+  }
+  return (
+    <div mix={handheldDeviceStatus}>
+      <span>{banner}</span>
+      <span>{environment}</span>
+    </div>
+  )
+}
+
+function renderRunStageView(options: ActiveViewOptions, activeStack: StackSpec): RemixNode {
+  const mutationNames = new Set(
+    Object.values(activeStack.orchestrations)
+      .filter((binding) => binding.mode === 'mutation')
+      .map((binding) => binding.name),
+  )
+  const runE1 = wrapSimulatedEnterpriseOne(
+    options.e1,
+    options.simulator,
+    mutationNames,
+    options.onRecordTrace,
+  )
+  const activeCardTitle = activeStack.cards.find((c) => c.id === options.activeRunCardId)?.title
+  const normalizedUrlSearch = normalizeUrlSearch(options.simulator.urlSearch)
+  const { previewMode } = options
+  return (
+    <section mix={stageWrap}>
+      <RunSimulatorBar
+        base={options.e1}
+        spec={activeStack}
+        config={options.simulator}
+        traces={options.traces}
+        liveState={options.liveState}
+        activeCardTitle={activeCardTitle}
+        allowedUrlParams={activeStack.urlParams}
+        referencedRoles={collectSpecReferencedRoles(activeStack)}
+        inspectMode={options.inspectMode}
+        onToggleInspectMode={options.onToggleInspectMode}
+        onChange={options.onSimulatorChange}
+        onReset={options.onSimulatorReset}
+        onClearTraces={options.onClearTraces}
+        onFixBindingInDesign={options.onFixBindingInDesign}
+      />
+      {renderCafeOnePreviewBanner(previewMode === 'cafeone', normalizedUrlSearch, () =>
+        options.onSetPreviewMode('desktop'),
+      )}
+      {previewMode === 'handheld'
+        ? renderHandheldSimBar({
+            scanDraft: options.simScanDraft,
+            radioDrop: options.simulator.network === 'unknown',
+            onScanDraftChange: options.onSimScanDraftChange,
+            onSimulateScan: options.onSimulateScan,
+            onToggleRadioDrop: () =>
+              options.onSimulatorChange({
+                ...options.simulator,
+                network: options.simulator.network === 'unknown' ? 'normal' : 'unknown',
+              }),
+            onExit: () => options.onSetPreviewMode('desktop'),
+          })
+        : null}
+      {previewMode === 'ignition'
+        ? renderIgnitionSimBar({
+            spec: activeStack,
+            bridge: options.ignitionTagBridge,
+            gatewayConnected: options.ignitionGatewayConnected,
+            onToggleGateway: options.onToggleIgnitionGateway,
+            onResetTags: options.onResetIgnitionTags,
+            onExit: () => options.onSetPreviewMode('desktop'),
+          })
+        : null}
+      <div mix={resolveStageContainerMix(previewMode)}>
+        {previewMode === 'desktop'
+          ? renderRunStageHeader(activeStack, options.onSetPreviewMode)
+          : null}
+        <div mix={resolveDeviceBezelMix(previewMode)}>
+          {renderDeviceStatusStrip(previewMode, options.simulator.environment)}
+          <div mix={resolveDeviceScreenMix(previewMode)}>
+            <StackRenderer
+              spec={activeStack}
+              enterpriseOne={runE1}
+              urlSearch={normalizedUrlSearch}
+              roles={options.simulator.roles}
+              viewport={resolveStageViewport(previewMode)}
+              tagBridge={previewMode === 'ignition' ? options.ignitionTagBridge : undefined}
+              gatewayConnected={
+                previewMode === 'ignition' ? options.ignitionGatewayConnected : true
+              }
+              simulatedScan={options.simulatedScan}
+              inspectMode={options.inspectMode}
+              onInspectTarget={options.onInspectTarget}
+              onStateChange={options.onLiveStateChange}
+            />
+          </div>
+        </div>
+      </div>
+    </section>
+  )
+}
+
+function renderActiveView(options: ActiveViewOptions): RemixNode {
+  if (options.creating) {
+    return (
+      <section mix={stageWrap}>
+        <div mix={createHeader}>
+          <div>
+            <h2 mix={stageTitle}>Create a new Stack</h2>
+            <p mix={stageDesc}>
+              Pick a ready-made template, connect a JD Edwards orchestration, or import a saved
+              Stack file.
+            </p>
+          </div>
+          <div mix={createActions}>
+            <label mix={importFileLabel}>
+              <Icon name="upload" size={14} />
+              Import .stack.json
+              <input
+                type="file"
+                accept=".json,application/json"
+                mix={[
+                  hiddenFileInput,
+                  on('change', (event) => {
+                    const file = event.currentTarget.files?.[0]
+                    event.currentTarget.value = ''
+                    if (file) {
+                      void file.text().then((text) => options.onImportJson(text))
+                    }
+                  }),
+                ]}
+              />
+            </label>
+            <Button size="sm" variant="secondary" onPress={options.onCancelCreate}>
+              ← Back to Stack
+            </Button>
+          </div>
+        </div>
+        <DiscoverPanel
+          client={options.e1.client}
+          existingIds={options.catalogIds}
+          onCreateStack={options.onSelectOrInsert}
+        />
+      </section>
+    )
+  }
+  const { e1 } = options
+  if (options.mode === 'orchestrator') {
+    return (
+      <OrchestratorStudio
+        studioClient={options.studioClient}
+        studioWriteClient={options.studioWriteClient}
+        enterpriseOne={e1}
+        stacks={options.catalog}
+        onOpenStack={options.onOpenStackInDesign}
+        onCreateStackFromOrchestration={options.onCreateStackFromOrchestration}
+      />
+    )
+  }
+  const { activeStack } = options
+  if (activeStack === undefined) {
+    return null
+  }
+  if (options.mode === 'design') {
+    return (
+      <VisualStudio
+        spec={activeStack}
+        enterpriseOne={e1}
+        initialSelection={options.pendingDesignSelection}
+        onChange={options.onUpdateInPlace}
+        stackActions={options.stackActions}
+      />
+    )
+  }
+  if (options.mode === 'json') {
+    return <SpecEditorPanel spec={activeStack} onApply={options.onSelectOrInsert} />
+  }
+  return renderRunStageView(options, activeStack)
+}
+
+function renderWorkbenchToolbar(options: {
+  readonly catalog: readonly StackSpec[]
+  readonly selectedId: string
+  readonly mode: WorkbenchMode
+  readonly creating: boolean
+  readonly canExport: boolean
+  readonly exporting: boolean
+  readonly directAisConnected: boolean
+  readonly onSelectStack: (id: string) => void
+  readonly onStartCreate: () => void
+  readonly onOpenImport: () => void
+  readonly onOpenDirectAis: () => void
+  readonly onOpenHealthCheck: () => void
+  readonly onOpenPromotion: () => void
+  readonly onSelectMode: (mode: WorkbenchMode) => void
+  readonly onExport: () => void
+}): RemixNode {
+  const isOrchestrator = !options.creating && options.mode === 'orchestrator'
+  return (
+    <div mix={[card, toolbar]}>
+      {isOrchestrator ? (
+        <div mix={orchToolbarBrand}>
+          <span mix={orchToolbarTitle}>JDE Orchestrator Studio</span>
+          <span mix={orchToolbarSub}>19 UDO Families</span>
+        </div>
+      ) : (
+        <div mix={docGroup}>
+          <div mix={pickerWrap}>
+            <label for="stack-picker" mix={pickerLabel}>
+              Stack
+            </label>
+            <select
+              id="stack-picker"
+              aria-label="Active Stack"
+              value={options.selectedId}
+              mix={[
+                select,
+                pickerSelect,
+                on('change', (event) => options.onSelectStack(event.currentTarget.value)),
+              ]}
+            >
+              {options.catalog.map((item) => (
+                <option key={item.meta.id} value={item.meta.id}>
+                  {`${item.meta.title} (${item.cards.length})`}
+                </option>
+              ))}
+            </select>
+          </div>
+          <Button size="sm" variant="secondary" onPress={options.onStartCreate}>
+            + New
+          </Button>
+          <Button size="sm" variant="ghost" onPress={options.onOpenImport}>
+            <Icon name="upload" size={14} />
+            Import
+          </Button>
+        </div>
+      )}
+
+      <div role="tablist" aria-label="Active Stack view" mix={tabStrip}>
+        {MODES.map(([mode, label, icon]) => {
+          const active = !options.creating && options.mode === mode
+          return (
+            <button
+              key={mode}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              title={mode === 'json' ? 'Advanced app definition (JSON)' : undefined}
+              mix={[
+                active ? tabButtonActive : tabButtonInactive,
+                mode === 'json' && !active ? tabButtonSubtle : undefined,
+                on('click', () => options.onSelectMode(mode)),
+              ]}
+            >
+              <Icon name={icon} size={14} />
+              <span>{label}</span>
+            </button>
+          )
+        })}
+      </div>
+
+      <div mix={createActions}>
+        <Button size="sm" variant="ghost" onPress={options.onOpenHealthCheck}>
+          <Icon name="activity" size={14} />
+          Health
+        </Button>
+        {!isOrchestrator ? (
+          <Button size="sm" variant="ghost" onPress={options.onOpenPromotion}>
+            <Icon name="upload" size={14} />
+            Promote
+          </Button>
+        ) : null}
+        <Button size="sm" variant="ghost" onPress={options.onOpenDirectAis}>
+          <Icon name="external" size={14} />
+          {options.directAisConnected ? 'AIS Connected' : 'Connect AIS'}
+        </Button>
+        {!isOrchestrator ? (
+          <Button
+            size="sm"
+            variant={!options.creating && options.mode !== 'run' ? 'primary' : 'secondary'}
+            disabled={!options.canExport || options.exporting}
+            onPress={options.onExport}
+          >
+            <Icon name="download" size={14} />
+            {options.exporting ? 'Baking zip…' : 'Export / Deploy'}
+          </Button>
+        ) : null}
+      </div>
+    </div>
+  )
+}
+
+interface ExportArchiveOutcome {
+  readonly notice: ExportNotice
+  readonly handoff?: ExportHandoffResult | undefined
+}
+
+function downloadStackJson(spec: StackSpec): {
+  readonly filename: string
+  readonly byteLength: number
+} {
+  const filename = `${spec.meta.id}.stack.json`
+  const bytes = new TextEncoder().encode(JSON.stringify(spec, null, 2))
+  triggerDownload(filename, bytes, 'application/json')
+  return { filename, byteLength: bytes.byteLength }
+}
+
+async function exportStackArchive(spec: StackSpec, version: string): Promise<ExportArchiveOutcome> {
+  try {
+    const deepFindings = await lintStackSpecDeep(spec)
+    if (hasLintErrors(deepFindings)) {
+      const firstErr = deepFindings.find((f) => f.severity === 'error')
+      return {
+        notice: {
+          tone: 'danger',
+          headline: 'Fix preflight errors before exporting',
+          guidance: firstErr
+            ? `${firstErr.location}: ${firstErr.message}`
+            : 'Resolve all preflight errors in Design mode first.',
+        },
+      }
+    }
+    const warnings = deepFindings.filter((f) => f.severity === 'warning')
+    const baked = await bakeCurrentPageStackZip({ spec, title: spec.meta.title, version })
+    if (baked !== undefined) {
+      const filename = `${spec.meta.id}-classic-page.zip`
+      triggerDownload(filename, baked.bytes, 'application/zip')
+      return {
+        notice: {
+          tone: 'success',
+          headline: `Exported ${filename}`,
+          guidance: `Ready for EnterpriseOne Manage Content - Classic Pages (${baked.files.length} files, ${(baked.bytes.byteLength / 1024).toFixed(1)} kB).`,
+        },
+        handoff: {
+          kind: 'zip',
+          filename,
+          byteLength: baked.bytes.byteLength,
+          files: baked.files,
+          warnings,
+        },
+      }
+    }
+    const jsonOut = downloadStackJson(spec)
+    return {
+      notice: {
+        tone: 'info',
+        headline: `Downloaded ${jsonOut.filename}`,
+        guidance: `Run \`pnpm stack:bake ${jsonOut.filename}\` or export from a built Classic Page (\`pnpm e1:shell stacks\`) to download the full Oracle Classic Page \`.zip\`.`,
+      },
+      handoff: {
+        kind: 'json',
+        filename: jsonOut.filename,
+        byteLength: jsonOut.byteLength,
+        files: [],
+        warnings,
+      },
+    }
+  } catch (caught: unknown) {
+    return {
+      notice: {
+        tone: 'danger',
+        headline: 'Could not export Classic Page zip',
+        guidance: caught instanceof Error ? caught.message : String(caught),
+      },
+    }
+  }
+}
+
+function renderBakedPage(
+  bakedSpec: StackSpec,
+  conn: ResolvedConnection,
+  theme: ThemeMode,
+  onToggleTheme: () => void,
+): RemixNode {
+  const e1 = conn.enterpriseOne
+  return (
+    <PageShell
+      theme={theme}
+      header={
+        <PageHeader
+          title={bakedSpec.meta.title}
+          subtitle={bakedSpec.meta.subtitle}
+          version={buildVersion}
+          user={e1?.user}
+          theme={theme}
+          onToggleTheme={onToggleTheme}
+          onPrint={bakedSpec.meta.printable !== false ? () => window.print() : undefined}
+        />
+      }
+    >
+      {conn.error || e1 === undefined ? (
+        renderUnavailable(
+          bakedSpec.meta.title,
+          conn.error ?? `Open ${bakedSpec.meta.title} from JD Edwards EnterpriseOne to continue.`,
+        )
+      ) : (
+        <StackRenderer spec={bakedSpec} enterpriseOne={e1} />
+      )}
+    </PageShell>
+  )
+}
+
+interface WorkbenchState {
+  fallback: ResolvedConnection | undefined
+  catalog: StackSpec[]
+  selectedId: string
+  activeMode: WorkbenchMode
+  creating: boolean
+  exporting: boolean
+  exportNotice: ExportNotice | undefined
+  exportHandoff: ExportHandoffResult | undefined
+  simulator: SimulatorConfig | undefined
+  runTraces: SimulatorCallTrace[]
+  liveState: Readonly<Record<string, unknown>> | undefined
+  activeRunCardId: string | undefined
+  pendingDesignSelection: StackSelection | undefined
+  inspectMode: boolean
+  previewMode: StagePreviewMode
+  ignitionGatewayConnected: boolean
+  ignitionTagBridge: MemoryTagBridge
+  simScanDraft: string
+  simulatedScan: { readonly seq: number; readonly value: string } | undefined
+  importModalOpen: boolean
+  directAisModalOpen: boolean
+  healthModalOpen: boolean
+  promotionModalOpen: boolean
+  directConnection: DirectAisConnection | undefined
+  offlineSandboxActive: boolean
+  offlineNoticeDismissed: boolean
+  studioClient: StudioReadClient
+  studioWriteClient: StudioWriteClient
+  studioClientKey: string
+}
+
+function readInitialModeFromUrl(): WorkbenchMode {
+  try {
+    const mode = new URLSearchParams(window.location.search).get('mode')
+    if (mode === 'orchestrator' || mode === 'design' || mode === 'json' || mode === 'run') {
+      return mode
+    }
+  } catch {
+    // Non-browser environment
+  }
+  return 'run'
+}
+
+function createWorkbenchState(): WorkbenchState {
+  const initial = loadDraftCatalog()
+  return {
+    fallback: undefined,
+    catalog: initial.catalog,
+    selectedId: initial.selectedId,
+    activeMode: readInitialModeFromUrl(),
+    creating: false,
+    exporting: false,
+    exportNotice: undefined,
+    exportHandoff: undefined,
+    simulator: undefined,
+    runTraces: [],
+    liveState: undefined,
+    activeRunCardId: undefined,
+    pendingDesignSelection: undefined,
+    inspectMode: false,
+    previewMode: 'desktop',
+    ignitionGatewayConnected: true,
+    ignitionTagBridge: createMemoryTagBridge(),
+    simScanDraft: 'LOC-A01',
+    simulatedScan: undefined,
+    importModalOpen: false,
+    directAisModalOpen: false,
+    healthModalOpen: false,
+    promotionModalOpen: false,
+    directConnection: undefined,
+    offlineSandboxActive: false,
+    offlineNoticeDismissed: false,
+    studioClient: createOfflineStudioClient(),
+    studioWriteClient: createOfflineStudioWriteClient(),
+    studioClientKey: 'offline',
+  }
+}
+
+function resolveStudioClients(st: WorkbenchState): {
+  readonly readClient: StudioReadClient
+  readonly writeClient: StudioWriteClient
+} {
+  const session = st.directConnection?.tokenSession
+  const nextKey = session ? `${session.endpoint}|${session.token}` : 'offline'
+  if (st.studioClientKey !== nextKey) {
+    st.studioClientKey = nextKey
+    if (session) {
+      const allowInsecureHttp =
+        session.endpoint.startsWith('http://localhost') ||
+        session.endpoint.startsWith('http://127.0.0.1')
+      const studioSession = {
+        endpoint: session.endpoint,
+        token: session.token,
+        username: session.user.userId,
+        environment: session.user.environment ?? 'JDV920',
+        role: session.user.role ?? '*ALL',
+        deviceName: session.deviceName,
+      }
+      st.studioClient = createStudioReadClient({ allowInsecureHttp, session: studioSession })
+      st.studioWriteClient = createStudioWriteClient({
+        allowInsecureHttp,
+        session: studioSession,
+        readClient: st.studioClient,
+      })
+    } else {
+      st.studioClient = createOfflineStudioClient()
+      st.studioWriteClient = createOfflineStudioWriteClient()
+    }
+  }
+  return { readClient: st.studioClient, writeClient: st.studioWriteClient }
+}
+
+function createStackSpecFromOrchestration(
+  doc: OrchestrationDocument,
+  existingIds: readonly string[],
+): StackSpec {
+  const slugBase =
+    doc.name
+      .toLowerCase()
+      .replaceAll(/[^a-z0-9]+/g, '-')
+      .replaceAll(/^-+|-+$/g, '') || 'orchestration-app'
+  let id = slugBase
+  let suffix = 2
+  while (existingIds.includes(id)) {
+    id = `${slugBase}-${suffix}`
+    suffix += 1
+  }
+  const generated = generateCardFromOrchestration({
+    orchestration: {
+      name: doc.name,
+      description: doc.description,
+      inputFormat: 'JDE Standard',
+      version: doc.version,
+      omwObjectName: doc.omwObjectName,
+      inputs: doc.inputs.map((i) => ({ name: i.name, type: i.type })),
+      outputs: doc.outputs.map((o) => ({ name: o.name, type: o.type })),
+    },
+    target: 'e1',
+  })
+  const baseSpec: StackSpec = {
+    version: 1,
+    meta: {
+      id,
+      title: doc.name,
+      description: doc.description || `Generated from ${doc.omwObjectName}`,
+      targets: ['e1', 'android'],
+    },
+    initialState: {},
+    initialCard: generated.card.id,
+    orchestrations: {},
+    cards: [],
+  }
+  return applyGeneratedCardToSpec(baseSpec, generated)
+}
+
+function upsertCatalogStack(st: WorkbenchState, next: StackSpec, switchToRun: boolean): void {
+  const idx = st.catalog.findIndex((item) => item.meta.id === next.meta.id)
+  st.catalog =
+    idx >= 0 ? st.catalog.map((item, i) => (i === idx ? next : item)) : [next, ...st.catalog]
+  st.selectedId = next.meta.id
+  st.creating = false
+  if (switchToRun) {
+    st.activeMode = 'run'
+  }
+  st.exportNotice = undefined
+  saveDraftCatalog(st.catalog, st.selectedId)
+}
+
+function importStackIntoState(st: WorkbenchState, text: string): void {
+  const parsed = parseImportedStackJson(text)
+  if (!parsed.ok) {
+    st.exportNotice = {
+      tone: 'danger',
+      headline: 'Could not import Stack JSON',
+      guidance: parsed.error,
+    }
+    return
+  }
+  upsertCatalogStack(st, parsed.spec, false)
+  st.activeMode = 'design'
+  st.exportNotice = {
+    tone: 'success',
+    headline: `Imported ${parsed.spec.meta.title}`,
+    guidance: 'Saved locally to your browser drafts and opened in Design mode.',
+  }
+}
+
+function buildLifecycleActions(
+  st: WorkbenchState,
+  activeStack: StackSpec | undefined,
+  e1: EnterpriseOne | undefined,
+  onRender: () => void,
+): StackLifecycleActions {
+  return {
+    canDelete: st.catalog.length > 1,
+    onDuplicate: () => {
+      if (activeStack !== undefined) {
+        const copy = duplicateStackSpec(
+          activeStack,
+          st.catalog.map((s) => s.meta.id),
+        )
+        upsertCatalogStack(st, copy, false)
+        onRender()
+      }
+    },
+    onDownloadJson: () => {
+      if (activeStack === undefined) {
+        return
+      }
+      const bytes = new TextEncoder().encode(`${JSON.stringify(activeStack, null, 2)}\n`)
+      triggerDownload(`${activeStack.meta.id}.stack.json`, bytes, 'application/json')
+      st.exportNotice = {
+        tone: 'success',
+        headline: `Downloaded ${activeStack.meta.id}.stack.json`,
+        guidance:
+          'Share this file with teammates or import it into another Rondo Studio workbench.',
+      }
+      onRender()
+    },
+    onDelete: () => {
+      if (activeStack !== undefined && st.catalog.length > 1) {
+        st.catalog = st.catalog.filter((item) => item.meta.id !== activeStack.meta.id)
+        st.selectedId = st.catalog[0]?.meta.id ?? ''
+        st.exportNotice = undefined
+        saveDraftCatalog(st.catalog, st.selectedId)
+        onRender()
+      }
+    },
+    onImportJson: (text) => {
+      importStackIntoState(st, text)
+      onRender()
+    },
+    onOpenImportModal: () => {
+      st.importModalOpen = true
+      onRender()
+    },
+    onTestCafeOne: (urlSearch) => {
+      const baseSim = st.simulator ?? (e1 ? defaultSimulatorConfig(e1) : undefined)
+      if (baseSim !== undefined) {
+        st.simulator = { ...baseSim, urlSearch }
+      }
+      st.creating = false
+      st.activeMode = 'run'
+      st.previewMode = 'cafeone'
+      onRender()
+    },
+    onResetSamples: () => {
+      const reset = clearDraftCatalog()
+      st.catalog = reset.catalog
+      st.selectedId = reset.selectedId
+      st.creating = false
+      st.exportNotice = {
+        tone: 'info',
+        headline: 'Restored built-in sample Stacks',
+        guidance: 'Local browser drafts have been cleared.',
+      }
+      onRender()
+    },
+  }
+}
+
+function renderWorkbenchNotices(
+  isOfflineMock: boolean,
+  offlineNoticeDismissed: boolean,
+  onDismissOffline: () => void,
+  exportNotice: ExportNotice | undefined,
+): RemixNode {
+  return (
+    <>
+      {isOfflineMock && !offlineNoticeDismissed ? (
+        <div role="status" mix={offlineStrip}>
+          <div mix={offlineStripText}>
+            <Icon name="info" size={14} color={color.brand} />
+            <strong>Offline EnterpriseOne preview</strong>
+            <span mix={offlineStripMuted}>
+              Simulated orchestrations & /discover.ais — enter FAIL or WARN in any input to preview
+              error recovery.
+            </span>
+          </div>
+          <button
+            type="button"
+            aria-label="Dismiss offline preview notice"
+            mix={[offlineDismissBtn, on('click', onDismissOffline)]}
+          >
+            Dismiss
+          </button>
+        </div>
+      ) : null}
+      {exportNotice ? (
+        <Banner
+          tone={exportNotice.tone}
+          headline={exportNotice.headline}
+          guidance={exportNotice.guidance}
+        />
+      ) : null}
+    </>
+  )
+}
+
+function renderWorkbenchExportModal(
+  st: WorkbenchState,
+  activeStack: StackSpec | undefined,
+  onRedownload: (spec: StackSpec) => void,
+  onRender: () => void,
+): RemixNode {
+  if (!st.exportHandoff || !activeStack) {
+    return null
+  }
+  return (
+    <ExportHandoffModal
+      spec={activeStack}
+      result={st.exportHandoff}
+      onRedownloadZip={() => onRedownload(activeStack)}
+      onDownloadJson={() => {
+        downloadStackJson(activeStack)
+      }}
+      onClose={() => {
+        st.exportHandoff = undefined
+        onRender()
+      }}
+    />
+  )
+}
+
+function jumpToDesignSelection(
+  st: WorkbenchState,
+  selection: StackSelection,
+  onRender: () => void,
+): void {
+  st.pendingDesignSelection = selection
+  st.inspectMode = false
+  st.creating = false
+  st.activeMode = 'design'
+  onRender()
+}
+
+function jumpToDesignBinding(st: WorkbenchState, bindingKey: string, onRender: () => void): void {
+  jumpToDesignSelection(st, { kind: 'orchestration', key: bindingKey }, onRender)
+}
+
+function selectWorkbenchStack(st: WorkbenchState, value: string, onRender: () => void): void {
+  st.selectedId = value
+  st.creating = false
+  st.exportNotice = undefined
+  st.runTraces = []
+  st.liveState = undefined
+  st.activeRunCardId = undefined
+  saveDraftCatalog(st.catalog, st.selectedId)
+  onRender()
+}
+
+function renderWorkbenchDirectAisModal(st: WorkbenchState, onRender: () => void): RemixNode {
+  if (!st.directAisModalOpen) {
+    return null
+  }
+  return (
+    <DirectAisConnectModal
+      activeConnection={st.directConnection}
+      onConnected={(connection) => {
+        st.directConnection = connection
+        st.directAisModalOpen = false
+        st.offlineSandboxActive = false
+        st.simulator = undefined
+        st.exportNotice = {
+          tone: 'success',
+          headline: `Connected to JD Edwards AIS (${connection.endpoint})`,
+          guidance: `Signed in as ${connection.enterpriseOne.user.userId}. Live orchestrations, DataBrowse, and UDC lookups are active.`,
+        }
+        onRender()
+      }}
+      onDisconnect={() => {
+        st.directConnection = undefined
+        st.directAisModalOpen = false
+        st.simulator = undefined
+        onRender()
+      }}
+      onClose={() => {
+        st.directAisModalOpen = false
+        onRender()
+      }}
+    />
+  )
+}
+
+function renderWorkbenchImportModal(st: WorkbenchState, onRender: () => void): RemixNode {
+  if (!st.importModalOpen) {
+    return null
+  }
+  return (
+    <ImportStackModal
+      catalog={st.catalog}
+      onReplace={(spec) => {
+        st.importModalOpen = false
+        upsertCatalogStack(st, spec, false)
+        st.activeMode = 'design'
+        st.exportNotice = {
+          tone: 'success',
+          headline: `Imported ${spec.meta.title}`,
+          guidance: 'Saved locally to your browser drafts and opened in Design mode.',
+        }
+        onRender()
+      }}
+      onImportCopy={(spec) => {
+        st.importModalOpen = false
+        const copy = duplicateStackSpec(
+          spec,
+          st.catalog.map((s) => s.meta.id),
+        )
+        upsertCatalogStack(st, copy, false)
+        st.activeMode = 'design'
+        st.exportNotice = {
+          tone: 'success',
+          headline: `Imported copy "${copy.meta.title}"`,
+          guidance:
+            'Kept the existing Stack untouched and opened the imported copy in Design mode.',
+        }
+        onRender()
+      }}
+      onClose={() => {
+        st.importModalOpen = false
+        onRender()
+      }}
+    />
+  )
+}
+
+async function runWorkbenchExport(
+  st: WorkbenchState,
+  spec: StackSpec,
+  onRender: () => void,
+): Promise<void> {
+  st.exporting = true
+  st.exportNotice = undefined
+  onRender()
+  const outcome = await exportStackArchive(spec, buildVersion)
+  st.exportNotice = outcome.notice
+  st.exportHandoff = outcome.handoff
+  st.exporting = false
+  onRender()
+}
+
+function studioShellPrefs(e1: EnterpriseOne | undefined) {
+  return {
+    dir: e1?.user.isRtl ? ('rtl' as const) : undefined,
+    accessibilityMode: e1?.user.accessibilityMode,
+    subtitle: resolveStudioSubtitle(e1),
+  }
+}
+
+function resolveStudioSubtitle(e1: EnterpriseOne | undefined): string {
+  const activeUdo = e1?.user.activePage?.omwObjectName
+  return activeUdo
+    ? `Interactive EnterpriseOne apps · UDO ${activeUdo}`
+    : 'Interactive EnterpriseOne apps on JDE Orchestrations'
+}
+
+function buildActiveViewOptions(
+  st: WorkbenchState,
+  activeStack: StackSpec | undefined,
+  e1: EnterpriseOne,
+  stackActions: StackLifecycleActions,
+  onRender: () => void,
+): ActiveViewOptions {
+  return {
+    creating: st.creating,
+    mode: st.activeMode,
+    catalog: st.catalog,
+    catalogIds: st.catalog.map((item) => item.meta.id),
+    activeStack,
+    e1,
+    studioClient: resolveStudioClients(st).readClient,
+    studioWriteClient: resolveStudioClients(st).writeClient,
+    simulator: st.simulator ?? defaultSimulatorConfig(e1),
+    traces: st.runTraces,
+    liveState: st.liveState,
+    activeRunCardId: st.activeRunCardId,
+    pendingDesignSelection: st.pendingDesignSelection,
+    inspectMode: st.inspectMode,
+    previewMode: st.previewMode,
+    ignitionTagBridge: st.ignitionTagBridge,
+    ignitionGatewayConnected: st.ignitionGatewayConnected,
+    simScanDraft: st.simScanDraft,
+    simulatedScan: st.simulatedScan,
+    onOpenStackInDesign: (stackId) => {
+      st.selectedId = stackId
+      st.creating = false
+      st.activeMode = 'design'
+      onRender()
+    },
+    onCreateStackFromOrchestration: (doc) => {
+      const next = createStackSpecFromOrchestration(
+        doc,
+        st.catalog.map((item) => item.meta.id),
+      )
+      upsertCatalogStack(st, next, false)
+      st.activeMode = 'design'
+      st.exportNotice = {
+        tone: 'success',
+        headline: `Created Stack "${next.meta.title}" from ${doc.omwObjectName}`,
+        guidance: 'Review the generated card and bindings in Design mode.',
+      }
+      onRender()
+    },
+    onSetPreviewMode: (mode) => {
+      st.previewMode = mode
+      if (mode === 'ignition' && activeStack !== undefined) {
+        st.ignitionTagBridge.setSnapshot(seedTagSnapshotFromSpec(activeStack))
+      }
+      onRender()
+    },
+    onToggleIgnitionGateway: () => {
+      st.ignitionGatewayConnected = !st.ignitionGatewayConnected
+      onRender()
+    },
+    onResetIgnitionTags: () => {
+      if (activeStack !== undefined) {
+        st.ignitionTagBridge.setSnapshot(seedTagSnapshotFromSpec(activeStack))
+      }
+      onRender()
+    },
+    onSimScanDraftChange: (value) => {
+      st.simScanDraft = value
+      onRender()
+    },
+    onSimulateScan: (value) => {
+      const clean = value.trim()
+      if (clean === '') {
+        return
+      }
+      st.simScanDraft = clean
+      st.simulatedScan = { seq: (st.simulatedScan?.seq ?? 0) + 1, value: clean }
+      onRender()
+    },
+    onToggleInspectMode: () => {
+      st.inspectMode = !st.inspectMode
+      onRender()
+    },
+    onInspectTarget: (selection) => jumpToDesignSelection(st, selection, onRender),
+    onFixBindingInDesign: (bindingKey) => jumpToDesignBinding(st, bindingKey, onRender),
+    onLiveStateChange: (snap) => {
+      st.liveState = snap.state
+      st.activeRunCardId = snap.cardId
+      onRender()
+    },
+    onRecordTrace: (trace) => {
+      st.runTraces = [trace, ...st.runTraces].slice(0, 25)
+      onRender()
+    },
+    onClearTraces: () => {
+      st.runTraces = []
+      onRender()
+    },
+    onSimulatorChange: (next) => {
+      st.simulator = next
+      onRender()
+    },
+    onSimulatorReset: () => {
+      st.simulator = defaultSimulatorConfig(e1)
+      onRender()
+    },
+    onCancelCreate: () => {
+      st.creating = false
+      onRender()
+    },
+    onImportJson: stackActions.onImportJson,
+    onSelectOrInsert: (next) => {
+      upsertCatalogStack(st, next, true)
+      onRender()
+    },
+    onUpdateInPlace: (next) => {
+      upsertCatalogStack(st, next, false)
+      onRender()
+    },
+    stackActions,
+  }
+}
+
+function renderWorkbenchGovernanceModals(
+  st: WorkbenchState,
+  activeStack: StackSpec | undefined,
+  e1: EnterpriseOne,
+  onRender: () => void,
+): RemixNode {
+  return (
+    <>
+      {st.healthModalOpen ? (
+        <JdeSetupHealthModal
+          enterpriseOne={e1}
+          onClose={() => {
+            st.healthModalOpen = false
+            onRender()
+          }}
+        />
+      ) : null}
+      {st.promotionModalOpen && activeStack !== undefined ? (
+        <PromotionWizardModal
+          spec={activeStack}
+          enterpriseOne={e1}
+          onClose={() => {
+            st.promotionModalOpen = false
+            onRender()
+          }}
+        />
+      ) : null}
+    </>
+  )
+}
+
+/** E1 Stacks Classic Page: runs standalone when baked via `./stack.js`, or as the full Workbench. */
+export function StacksWorkbenchApp(handle: Handle<StacksWorkbenchAppProps>) {
+  const st = createWorkbenchState()
+  let theme: ThemeMode = readSavedTheme()
+  const onRender = () => requestRender(handle)
+  const unsubIgnitionTags = st.ignitionTagBridge.subscribe(onRender)
+  handle.signal.addEventListener('abort', unsubIgnitionTags, { once: true })
+  const toggleTheme = () => {
+    theme = theme === 'dark' ? 'light' : 'dark'
+    saveTheme(theme)
+    onRender()
+  }
+  const handleExport = (spec: StackSpec) => runWorkbenchExport(st, spec, onRender)
+
+  function resolveConnection(): ResolvedConnection {
+    if (st.directConnection !== undefined) {
+      return { enterpriseOne: st.directConnection.enterpriseOne, isOfflineMock: false }
+    }
+    const provided = handle.props.enterpriseOne
+    if (provided !== undefined) {
+      return { enterpriseOne: provided, isOfflineMock: false }
+    }
+    if (st.offlineSandboxActive) {
+      return { enterpriseOne: createOfflineEnterpriseOne(config.devUserId), isOfflineMock: true }
+    }
+    st.fallback ??= tryConnectEnterpriseOne()
+    return st.fallback
+  }
+
+  return () => {
+    const conn = resolveConnection()
+    const bakedSpec = handle.props.bakedSpec ?? readBakedStack()
+    if (bakedSpec !== undefined) {
+      return renderBakedPage(bakedSpec, conn, theme, toggleTheme)
+    }
+    const e1 = conn.enterpriseOne
+    const activeStack = st.catalog.find((item) => item.meta.id === st.selectedId) ?? st.catalog[0]
+    const canExport = activeStack !== undefined && !hasLintErrors(lintStackSpec(activeStack))
+    const stackActions = buildLifecycleActions(st, activeStack, e1, onRender)
+    const shellPrefs = studioShellPrefs(e1)
+    return (
+      <PageShell
+        theme={theme}
+        dir={shellPrefs.dir}
+        accessibilityMode={shellPrefs.accessibilityMode}
+        header={
+          <PageHeader
+            title="Rondo Studio"
+            subtitle={shellPrefs.subtitle}
+            version={buildVersion}
+            user={e1?.user}
+            theme={theme}
+            onToggleTheme={toggleTheme}
+            onPrint={st.activeMode === 'run' ? () => window.print() : undefined}
+          />
+        }
+      >
+        {conn.error || e1 === undefined ? (
+          <>
+            {renderStandaloneConnectScreen({
+              message:
+                conn.error ??
+                'Connect directly to a JD Edwards EnterpriseOne AIS server or launch the offline sandbox to build E1 Classic Pages and Android handheld apps.',
+              onConnectAis: () => {
+                st.directAisModalOpen = true
+                onRender()
+              },
+              onStartOffline: () => {
+                st.offlineSandboxActive = true
+                onRender()
+              },
+            })}
+            {renderWorkbenchDirectAisModal(st, onRender)}
+          </>
+        ) : (
+          <div mix={shellGrid}>
+            {renderWorkbenchNotices(
+              conn.isOfflineMock,
+              st.offlineNoticeDismissed,
+              () => {
+                st.offlineNoticeDismissed = true
+                onRender()
+              },
+              st.exportNotice,
+            )}
+            {renderWorkbenchToolbar({
+              catalog: st.catalog,
+              selectedId: st.selectedId,
+              mode: st.activeMode,
+              creating: st.creating,
+              canExport,
+              exporting: st.exporting,
+              directAisConnected: st.directConnection !== undefined,
+              onSelectStack: (value) => selectWorkbenchStack(st, value, onRender),
+              onStartCreate: () => {
+                st.creating = true
+                onRender()
+              },
+              onOpenImport: () => {
+                st.importModalOpen = true
+                onRender()
+              },
+              onOpenDirectAis: () => {
+                st.directAisModalOpen = true
+                onRender()
+              },
+              onOpenHealthCheck: () => {
+                st.healthModalOpen = true
+                onRender()
+              },
+              onOpenPromotion: () => {
+                st.promotionModalOpen = true
+                onRender()
+              },
+              onSelectMode: (mode) => {
+                st.creating = false
+                st.activeMode = mode
+                onRender()
+              },
+              onExport: () => {
+                if (activeStack !== undefined) {
+                  void handleExport(activeStack)
+                }
+              },
+            })}
+            {renderActiveView(buildActiveViewOptions(st, activeStack, e1, stackActions, onRender))}
+            {renderWorkbenchExportModal(st, activeStack, (s) => void handleExport(s), onRender)}
+            {renderWorkbenchImportModal(st, onRender)}
+            {renderWorkbenchDirectAisModal(st, onRender)}
+            {renderWorkbenchGovernanceModals(st, activeStack, e1, onRender)}
+          </div>
+        )}
+      </PageShell>
+    )
+  }
+}
+
+const shellGrid = css({ display: 'grid', gap: '10px', minWidth: 0 })
+const cafeOneBar = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '8px',
+  padding: '6px 12px',
+  borderRadius: '6px',
+  background: color.brandTint,
+  border: `1px solid ${color.brand}`,
+})
+const cafeOneBarText = css({
+  display: 'inline-flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  gap: '8px',
+  fontSize: '12px',
+  color: color.text,
+})
+const cafeOneBarCode = css({
+  padding: '1px 6px',
+  borderRadius: '4px',
+  background: color.surface,
+  fontSize: '11px',
+})
+const cafeOneStageFrame = css({
+  width: '100%',
+  maxWidth: '560px',
+  margin: '0 auto',
+  padding: '14px',
+  borderRadius: '8px',
+  border: `1px dashed ${color.brand}`,
+  background: color.surface,
+  boxSizing: 'border-box',
+})
+const offlineStrip = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '8px',
+  padding: '6px 12px',
+  borderRadius: '6px',
+  background: color.brandTint,
+  border: `1px solid ${color.border}`,
+  fontSize: '12px',
+  color: color.text,
+  '@media print': { display: 'none' },
+})
+const offlineStripText = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  gap: '6px',
+  minWidth: 0,
+})
+const offlineStripMuted = css({ color: color.textSecondary })
+const offlineDismissBtn = css({
+  appearance: 'none',
+  border: 'none',
+  background: 'transparent',
+  padding: '2px 6px',
+  borderRadius: '4px',
+  fontFamily: 'inherit',
+  fontSize: '11.5px',
+  fontWeight: 600,
+  color: color.textSecondary,
+  cursor: 'pointer',
+  flexShrink: 0,
+  '&:hover': { color: color.text, background: color.surface },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+})
+const toolbar = css({
+  padding: '7px 12px',
+  '@media print': { display: 'none' },
+  display: 'flex',
+  flexWrap: 'wrap',
+  gap: '6px 10px',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+})
+const docGroup = css({
+  display: 'flex',
+  alignItems: 'center',
+  gap: '6px',
+  flex: '1 1 310px',
+  minWidth: '280px',
+  maxWidth: '460px',
+})
+const orchToolbarBrand = css({
+  display: 'flex',
+  alignItems: 'baseline',
+  gap: '8px',
+  minWidth: 0,
+})
+const orchToolbarTitle = css({
+  fontSize: '13.5px',
+  fontWeight: 700,
+  color: color.text,
+  whiteSpace: 'nowrap',
+})
+const orchToolbarSub = css({
+  fontSize: '11.5px',
+  fontWeight: 500,
+  color: color.textSecondary,
+  whiteSpace: 'nowrap',
+})
+const pickerWrap = css({
+  display: 'flex',
+  alignItems: 'center',
+  gap: '8px',
+  flex: 1,
+  minWidth: 0,
+})
+const pickerLabel = css({
+  fontSize: '12px',
+  fontWeight: 600,
+  color: color.textSecondary,
+  flexShrink: 0,
+})
+const pickerSelect = css({
+  height: '32px',
+  fontSize: '13px',
+  fontWeight: 500,
+  flex: 1,
+  minWidth: '185px',
+  paddingRight: '26px',
+  textOverflow: 'ellipsis',
+})
+const createHeader = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '12px',
+})
+const createActions = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  gap: '8px',
+})
+const importFileLabel = css({
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '6px',
+  height: '32px',
+  padding: '0 12px',
+  borderRadius: '4px',
+  border: `1px solid ${color.borderStrong}`,
+  background: color.surface,
+  color: color.text,
+  fontSize: '13px',
+  fontWeight: 600,
+  cursor: 'pointer',
+  '&:hover': { background: color.surfaceSubtle },
+})
+const hiddenFileInput = css({ display: 'none' })
+const tabStrip = css({
+  display: 'inline-flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  gap: '2px',
+  padding: '3px',
+  borderRadius: '7px',
+  background: color.surfaceSubtle,
+  border: `1px solid ${color.border}`,
+})
+const tabButtonInactive = css({
+  appearance: 'none',
+  margin: 0,
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '6px',
+  padding: '5px 11px',
+  borderRadius: '5px',
+  border: 'none',
+  background: 'transparent',
+  fontFamily: 'inherit',
+  fontSize: '13px',
+  fontWeight: 500,
+  color: color.textSecondary,
+  cursor: 'pointer',
+  whiteSpace: 'nowrap',
+  transition: 'background-color 120ms ease, color 120ms ease',
+  '&:hover': { background: color.surface, color: color.text },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+})
+const tabButtonSubtle = css({
+  fontSize: '12px',
+  opacity: 0.78,
+})
+const tabButtonActive = css({
+  appearance: 'none',
+  margin: 0,
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '6px',
+  padding: '5px 11px',
+  borderRadius: '5px',
+  border: 'none',
+  background: color.surface,
+  fontFamily: 'inherit',
+  fontSize: '13px',
+  fontWeight: 600,
+  color: color.text,
+  cursor: 'pointer',
+  whiteSpace: 'nowrap',
+  boxShadow: '0 1px 2px rgba(20, 20, 20, 0.1), 0 0 1px rgba(20, 20, 20, 0.08)',
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+})
+const stageWrap = css({ display: 'grid', gap: '12px', minWidth: 0 })
+const stageHeaderRow = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  justifyContent: 'space-between',
+  alignItems: 'flex-start',
+  gap: '10px',
+})
+const stageHeader = css({ display: 'grid', gap: '2px' })
+const stageTitle = css({ margin: 0, fontSize: '18px', fontWeight: 600, color: color.text })
+const stageDesc = css({ margin: 0, fontSize: '13px', color: color.textSecondary, lineHeight: 1.45 })
+const viewportSwitchRow = css({ display: 'flex', alignItems: 'center', gap: '10px' })
+const targetBadgeText = css({ fontSize: '12px', color: color.textSecondary })
+const handheldBar = css({
+  display: 'grid',
+  gap: '8px',
+  padding: '10px 12px',
+  borderRadius: '8px',
+  border: `1px solid ${color.border}`,
+  background: color.surfaceSubtle,
+})
+const handheldBarTop = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  justifyContent: 'space-between',
+  alignItems: 'center',
+  gap: '8px',
+})
+const handheldBarActions = css({ display: 'flex', flexWrap: 'wrap', gap: '6px' })
+const handheldScanRow = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  gap: '6px',
+})
+const handheldScanInput = css({
+  flex: '1 1 180px',
+  minWidth: '160px',
+  padding: '6px 9px',
+  borderRadius: '5px',
+  border: `1px solid ${color.borderStrong}`,
+  background: color.surface,
+  color: color.text,
+  fontSize: '13px',
+  fontFamily: font.mono,
+})
+const handheldStageOuter = css({
+  display: 'flex',
+  justifyContent: 'center',
+  padding: '8px 0 16px',
+})
+const handheldDeviceBezel = css({
+  width: '384px',
+  maxWidth: '100%',
+  borderRadius: '18px',
+  padding: '10px 12px 14px',
+  background: '#1f1d1b',
+  boxShadow: '0 10px 28px rgba(22, 21, 19, 0.24)',
+  display: 'grid',
+  gap: '8px',
+})
+const handheldDeviceStatus = css({
+  display: 'flex',
+  justifyContent: 'space-between',
+  fontSize: '11px',
+  fontWeight: 600,
+  letterSpacing: '0.04em',
+  color: '#d6d1cc',
+  padding: '0 4px',
+})
+const handheldDeviceScreen = css({
+  width: '360px',
+  maxWidth: '100%',
+  minHeight: '640px',
+  maxHeight: '720px',
+  overflowY: 'auto',
+  borderRadius: '10px',
+  background: color.page,
+  padding: '10px',
+  boxSizing: 'border-box',
+})
+const ignitionDeviceBezel = css({
+  width: 'min(100%, 1280px)',
+  maxWidth: '100%',
+  minWidth: 0,
+  boxSizing: 'border-box',
+  borderRadius: '14px',
+  padding: '10px 14px 14px',
+  background: '#1c2026',
+  boxShadow: '0 12px 32px rgba(15, 23, 42, 0.28)',
+  display: 'grid',
+  gap: '8px',
+})
+const ignitionDeviceScreen = css({
+  width: '100%',
+  minHeight: '640px',
+  maxHeight: '800px',
+  overflowY: 'auto',
+  borderRadius: '8px',
+  background: color.page,
+  padding: '14px',
+  boxSizing: 'border-box',
+})

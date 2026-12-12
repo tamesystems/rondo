@@ -1,0 +1,12 @@
+{
+  "page": "stacks",
+  "orchestration": "JDE_ORCH_07_Unposted_JE_Batches",
+  "kind": "ordinary",
+  "expected": "success",
+  "status": 200,
+  "capturedAt": "2026-12-11T21:24:49.519Z",
+  "environment": "JPS920",
+  "response": {
+    "Count": "28"
+  }
+}

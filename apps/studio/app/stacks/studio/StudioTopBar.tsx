@@ -1,0 +1,898 @@
+import { css, on, ref, type Handle, type RemixNode } from 'remix/component'
+
+import {
+  dragTargetKey,
+  type LintFinding,
+  type StackCard,
+  type StackSpec,
+} from '@tamesystems/rondo-stacks'
+import { Button, color, Icon, muted, StatusBadge, Tooltip } from '@tamesystems/rondo-ui'
+
+import { buildQuickFixForFinding, humanizeFindingLocation } from './studio-helpers.ts'
+
+function isApplePlatform(): boolean {
+  if (typeof navigator === 'undefined') {
+    return false
+  }
+  return /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent)
+}
+
+export interface StudioTopBarProps {
+  readonly spec?: StackSpec | undefined
+  readonly cards: readonly StackCard[]
+  readonly activeCardId: string
+  readonly activeDragId?: string | undefined
+  readonly outlineOpen: boolean
+  readonly flowMapOpen?: boolean | undefined
+  readonly canUndo: boolean
+  readonly canRedo: boolean
+  readonly historyPastLabels?: readonly string[] | undefined
+  readonly historyPresentLabel?: string | undefined
+  readonly historyFutureLabels?: readonly string[] | undefined
+  readonly historyOpen?: boolean | undefined
+  readonly findings: readonly LintFinding[]
+  readonly preflightOpen: boolean
+  readonly onToggleOutline: () => void
+  readonly onToggleFlowMap?: (() => void) | undefined
+  readonly onOpenCommandPalette?: (() => void) | undefined
+  readonly onSelectCard: (cardId: string) => void
+  readonly onAddCard: () => void
+  readonly onDragCardPointerDown?:
+    | ((cardId: string, event: PointerEvent, sourceEl: HTMLElement, hostEl: HTMLElement) => void)
+    | undefined
+  readonly onUndo: () => void
+  readonly onRedo: () => void
+  readonly onToggleHistory?: (() => void) | undefined
+  readonly onCloseHistory?: (() => void) | undefined
+  readonly onJumpHistory?:
+    | ((target: { readonly kind: 'past' | 'future'; readonly index: number }) => void)
+    | undefined
+  readonly onTogglePreflight: () => void
+  readonly onJumpFinding: (finding: LintFinding) => void
+  readonly onQuickFixFinding?: ((finding: LintFinding) => void) | undefined
+  readonly onAutoFixAll?: (() => void) | undefined
+  readonly onClosePreflight: () => void
+}
+
+const PASSING_CHECKS: readonly string[] = [
+  'All JD Edwards orchestrations are wired cleanly',
+  'All JD Edwards updates include an operator confirmation',
+  'Card navigation and links point to valid cards',
+  'Safe to export as an EnterpriseOne Classic Page',
+]
+
+function renderPreflightPopover(
+  spec: StackSpec | undefined,
+  findings: readonly LintFinding[],
+  onJumpFinding: (finding: LintFinding) => void,
+  onQuickFixFinding: ((finding: LintFinding) => void) | undefined,
+  onAutoFixAll: (() => void) | undefined,
+  onClose: () => void,
+): RemixNode {
+  const errorCount = findings.filter((f) => f.severity === 'error').length
+  const fixableCount =
+    spec && onAutoFixAll
+      ? findings.filter((f) => buildQuickFixForFinding(spec, f) !== undefined).length
+      : 0
+  const heading =
+    findings.length === 0
+      ? 'Ready to export'
+      : `${findings.length} ${findings.length === 1 ? 'check' : 'checks'} to review`
+
+  return (
+    <div
+      role="dialog"
+      aria-label="Safety preflight checklist"
+      mix={[popoverCard, on('click', (event) => event.stopPropagation())]}
+    >
+      <div mix={popoverHeader}>
+        <div mix={popoverTitleGroup}>
+          <strong mix={popoverTitle}>{heading}</strong>
+          {errorCount > 0 ? (
+            <span mix={popoverSub}>Fix errors before exporting to EnterpriseOne.</span>
+          ) : null}
+        </div>
+        <div mix={popoverHeaderRight}>
+          {fixableCount >= 2 && onAutoFixAll ? (
+            <Button size="sm" variant="primary" onPress={onAutoFixAll}>
+              <Icon name="sparkles" size={12} />
+              {`Auto-fix all (${fixableCount})`}
+            </Button>
+          ) : null}
+          <button
+            type="button"
+            aria-label="Close preflight checklist"
+            mix={[popoverCloseBtn, on('click', onClose)]}
+          >
+            <Icon name="x" size={14} />
+          </button>
+        </div>
+      </div>
+      {findings.length === 0 ? (
+        <ul mix={checkList}>
+          {PASSING_CHECKS.map((item) => (
+            <li key={item} mix={passItem}>
+              <Icon name="checkCircle" size={14} color={color.successText} />
+              <span>{item}</span>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <ul mix={findingList}>
+          {findings.map((finding, idx) => {
+            const quickFix =
+              spec && onQuickFixFinding ? buildQuickFixForFinding(spec, finding) : undefined
+            return (
+              <li key={`${finding.code}-${idx}`} mix={findingRow}>
+                <button
+                  type="button"
+                  mix={[findingJumpBtn, on('click', () => onJumpFinding(finding))]}
+                >
+                  <div mix={findingTop}>
+                    <StatusBadge
+                      tone={finding.severity === 'error' ? 'danger' : 'warning'}
+                      icon={finding.severity === 'error' ? 'x' : 'alert'}
+                      label={finding.severity === 'error' ? 'Error' : 'Warning'}
+                    />
+                    <span mix={findingGo}>
+                      Inspect
+                      <Icon name="chevronRight" size={13} />
+                    </span>
+                  </div>
+                  <span mix={findingMsg}>{finding.message}</span>
+                  <span mix={[muted, findingLoc]}>
+                    {spec ? humanizeFindingLocation(spec, finding.location) : finding.location}
+                  </span>
+                </button>
+                {quickFix ? (
+                  <div mix={quickFixRow}>
+                    <button
+                      type="button"
+                      mix={[quickFixBtn, on('click', () => onQuickFixFinding?.(finding))]}
+                    >
+                      <Icon name="sparkles" size={12} />
+                      <span>{`Quick fix: ${quickFix.label}`}</span>
+                    </button>
+                  </div>
+                ) : null}
+              </li>
+            )
+          })}
+        </ul>
+      )}
+    </div>
+  )
+}
+
+function renderHistoryPopover(options: {
+  readonly pastLabels: readonly string[]
+  readonly presentLabel: string
+  readonly futureLabels: readonly string[]
+  readonly onJump: (target: { readonly kind: 'past' | 'future'; readonly index: number }) => void
+  readonly onClose: () => void
+}): RemixNode {
+  const { pastLabels, presentLabel, futureLabels, onJump, onClose } = options
+  const totalEdits = pastLabels.length + futureLabels.length
+  return (
+    <div
+      role="dialog"
+      aria-label="Edit history timeline"
+      mix={[popoverCard, on('click', (event) => event.stopPropagation())]}
+    >
+      <div mix={popoverHeader}>
+        <div mix={popoverTitleGroup}>
+          <strong mix={popoverTitle}>Edit history</strong>
+          <span mix={historySub}>
+            {totalEdits === 0
+              ? 'No edits recorded yet in this session.'
+              : 'Click any step to restore that state.'}
+          </span>
+        </div>
+        <button
+          type="button"
+          aria-label="Close edit history"
+          mix={[popoverCloseBtn, on('click', onClose)]}
+        >
+          <Icon name="x" size={14} />
+        </button>
+      </div>
+      <ul mix={historyList}>
+        {[...futureLabels].reverse().map((label, revIdx) => {
+          const idx = futureLabels.length - 1 - revIdx
+          return (
+            <li key={`future-${idx}`}>
+              <button
+                type="button"
+                mix={[
+                  historyStepBtn,
+                  historyFutureBtn,
+                  on('click', () => onJump({ kind: 'future', index: idx })),
+                ]}
+              >
+                <span mix={historyDotFuture} />
+                <span mix={historyStepLabel}>{label}</span>
+                <span mix={historyStepTag}>Redo</span>
+              </button>
+            </li>
+          )
+        })}
+        <li>
+          <div mix={historyCurrentRow} aria-current="step">
+            <span mix={historyDotCurrent} />
+            <span mix={historyStepLabel}>{presentLabel}</span>
+            <span mix={historyCurrentTag}>Current</span>
+          </div>
+        </li>
+        {[...pastLabels].reverse().map((label, revIdx) => {
+          const idx = pastLabels.length - 1 - revIdx
+          return (
+            <li key={`past-${idx}`}>
+              <button
+                type="button"
+                mix={[historyStepBtn, on('click', () => onJump({ kind: 'past', index: idx }))]}
+              >
+                <span mix={historyDotPast} />
+                <span mix={historyStepLabel}>{label}</span>
+                <span mix={historyStepTag}>{`-${pastLabels.length - idx}`}</span>
+              </button>
+            </li>
+          )
+        })}
+      </ul>
+    </div>
+  )
+}
+
+function preflightSummary(findings: readonly LintFinding[]): {
+  readonly tone: 'success' | 'warning' | 'danger'
+  readonly icon: 'check' | 'alert' | 'x'
+  readonly label: string
+} {
+  const errors = findings.filter((f) => f.severity === 'error').length
+  if (errors > 0) {
+    return {
+      tone: 'danger',
+      icon: 'x',
+      label: `${errors} ${errors === 1 ? 'error' : 'errors'}`,
+    }
+  }
+  if (findings.length > 0) {
+    return {
+      tone: 'warning',
+      icon: 'alert',
+      label: `${findings.length} ${findings.length === 1 ? 'warning' : 'warnings'}`,
+    }
+  }
+  return { tone: 'success', icon: 'check', label: 'Ready to export' }
+}
+
+export function renderCardPills(
+  cards: readonly StackCard[],
+  activeCardId: string,
+  onSelectCard: (id: string) => void,
+  options?: {
+    readonly activeDragId?: string | undefined
+    readonly onHostRef?: ((el: HTMLElement) => void) | undefined
+    readonly onDragCardPointerDown?:
+      | ((cardId: string, event: PointerEvent, sourceEl: HTMLElement) => void)
+      | undefined
+  },
+): RemixNode {
+  return (
+    <div
+      role="group"
+      aria-label="Cards in this Stack"
+      mix={[
+        cardGroup,
+        options?.onHostRef ? ref((node: HTMLDivElement) => options.onHostRef?.(node)) : undefined,
+      ]}
+    >
+      {cards.map((card, index) => {
+        const active = card.id === activeCardId
+        const dragId = dragTargetKey({ kind: 'card', cardId: card.id })
+        const dragging = options?.activeDragId === dragId
+        return (
+          <button
+            key={card.id}
+            type="button"
+            aria-pressed={active}
+            data-drag-id={dragId}
+            data-dragging={dragging ? 'true' : undefined}
+            mix={[
+              active ? cardPillActive : cardPillInactive,
+              dragging ? cardPillDragging : undefined,
+              on('pointerdown', (event) =>
+                options?.onDragCardPointerDown?.(card.id, event, event.currentTarget),
+              ),
+              on('click', () => onSelectCard(card.id)),
+            ]}
+          >
+            <span mix={active ? cardNumActive : cardNumInactive}>{index + 1}</span>
+            <span>{card.title}</span>
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
+function renderHistoryControl(props: StudioTopBarProps): RemixNode {
+  if (!props.onToggleHistory || !props.onJumpHistory) {
+    return null
+  }
+  const pastCount = props.historyPastLabels?.length ?? 0
+  return (
+    <div mix={[preflightAnchor, on('click', (event) => event.stopPropagation())]}>
+      <Tooltip label="Edit history timeline">
+        <Button
+          size="sm"
+          variant={props.historyOpen ? 'secondary' : 'ghost'}
+          ariaLabel="Open edit history timeline"
+          onPress={props.onToggleHistory}
+        >
+          <Icon name="history" size={14} />
+          {pastCount > 0 ? `History (${pastCount})` : 'History'}
+        </Button>
+      </Tooltip>
+      {props.historyOpen
+        ? renderHistoryPopover({
+            pastLabels: props.historyPastLabels ?? [],
+            presentLabel: props.historyPresentLabel ?? 'Current state',
+            futureLabels: props.historyFutureLabels ?? [],
+            onJump: props.onJumpHistory,
+            onClose: () => props.onCloseHistory?.(),
+          })
+        : null}
+    </div>
+  )
+}
+
+function renderTopBarRightGroup(props: StudioTopBarProps): RemixNode {
+  const summary = preflightSummary(props.findings)
+  const apple = isApplePlatform()
+  return (
+    <div mix={rightGroup}>
+      {props.onOpenCommandPalette ? (
+        <Tooltip
+          label="Quick jump across cards, blocks, & orchestrations"
+          shortcut={apple ? '⌘K' : 'Ctrl+K'}
+        >
+          <Button
+            size="sm"
+            variant="ghost"
+            ariaLabel="Open quick jump command palette"
+            onPress={props.onOpenCommandPalette}
+          >
+            <Icon name="search" size={14} />
+            {apple ? '⌘K' : 'Ctrl+K'}
+          </Button>
+        </Tooltip>
+      ) : null}
+      <Tooltip label="Undo" shortcut={apple ? '⌘Z' : 'Ctrl+Z'}>
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={!props.canUndo}
+          ariaLabel="Undo last change"
+          onPress={props.onUndo}
+        >
+          <Icon name="undo" size={14} />
+          Undo
+        </Button>
+      </Tooltip>
+      <Tooltip label="Redo" shortcut={apple ? '⇧⌘Z' : 'Ctrl+Y'}>
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={!props.canRedo}
+          ariaLabel="Redo change"
+          onPress={props.onRedo}
+        >
+          <Icon name="redo" size={14} />
+          Redo
+        </Button>
+      </Tooltip>
+      {renderHistoryControl(props)}
+      <div mix={[preflightAnchor, on('click', (event) => event.stopPropagation())]}>
+        <button
+          type="button"
+          aria-expanded={props.preflightOpen}
+          aria-haspopup="dialog"
+          aria-label={`Safety preflight: ${summary.label}`}
+          mix={[pillTrigger, on('click', () => props.onTogglePreflight())]}
+        >
+          <StatusBadge tone={summary.tone} icon={summary.icon} label={summary.label} />
+        </button>
+        {props.preflightOpen
+          ? renderPreflightPopover(
+              props.spec,
+              props.findings,
+              props.onJumpFinding,
+              props.onQuickFixFinding,
+              props.onAutoFixAll,
+              props.onClosePreflight,
+            )
+          : null}
+      </div>
+    </div>
+  )
+}
+
+/** Compact 44px studio utility bar: outline toggle, segmented card pills, undo/redo, and preflight. */
+export function StudioTopBar(handle: Handle<StudioTopBarProps>) {
+  let cardHostEl: HTMLElement | undefined
+
+  return () => {
+    const props = handle.props
+    return (
+      <div mix={bar}>
+        <div mix={leftGroup}>
+          <button
+            type="button"
+            aria-label="Toggle structure outline"
+            aria-pressed={props.outlineOpen}
+            mix={[
+              props.outlineOpen ? outlineToggleActive : outlineToggle,
+              on('click', () => props.onToggleOutline()),
+            ]}
+          >
+            <Icon name="panelLeft" size={14} />
+            <span>Outline</span>
+          </button>
+          {props.onToggleFlowMap ? (
+            <button
+              type="button"
+              aria-label="Toggle workflow flow map"
+              aria-pressed={props.flowMapOpen === true}
+              mix={[
+                props.flowMapOpen === true ? outlineToggleActive : outlineToggle,
+                on('click', () => props.onToggleFlowMap?.()),
+              ]}
+            >
+              <Icon name="flow" size={14} />
+              <span>Flow</span>
+            </button>
+          ) : null}
+          <span aria-hidden="true" mix={barDivider} />
+          {renderCardPills(props.cards, props.activeCardId, props.onSelectCard, {
+            activeDragId: props.activeDragId,
+            onHostRef: (el) => {
+              cardHostEl = el
+            },
+            onDragCardPointerDown:
+              props.onDragCardPointerDown && props.cards.length > 1
+                ? (cardId, event, sourceEl) => {
+                    if (cardHostEl) {
+                      props.onDragCardPointerDown?.(cardId, event, sourceEl, cardHostEl)
+                    }
+                  }
+                : undefined,
+          })}
+          <Button size="sm" variant="ghost" onPress={props.onAddCard}>
+            + Card
+          </Button>
+        </div>
+        {renderTopBarRightGroup(props)}
+      </div>
+    )
+  }
+}
+
+const bar = css({
+  position: 'relative',
+  zIndex: 30,
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '8px 12px',
+  padding: '6px 12px',
+  background: color.surface,
+  borderBottom: `1px solid ${color.border}`,
+})
+
+const leftGroup = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  gap: '8px',
+  minWidth: 0,
+})
+
+const barDivider = css({
+  width: '1px',
+  height: '18px',
+  background: color.border,
+})
+
+const outlineToggle = css({
+  appearance: 'none',
+  margin: 0,
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '6px',
+  height: '28px',
+  padding: '0 10px',
+  borderRadius: '6px',
+  border: 'none',
+  background: 'transparent',
+  color: color.textSecondary,
+  fontFamily: 'inherit',
+  fontSize: '12px',
+  fontWeight: 600,
+  cursor: 'pointer',
+  transition: 'background-color 120ms ease, color 120ms ease',
+  '&:hover': { background: 'rgba(20, 20, 20, 0.055)', color: color.text },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+})
+
+const outlineToggleActive = css({
+  appearance: 'none',
+  margin: 0,
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '6px',
+  height: '28px',
+  padding: '0 10px',
+  borderRadius: '6px',
+  border: 'none',
+  background: color.brandTint,
+  color: color.brandHover,
+  fontFamily: 'inherit',
+  fontSize: '12px',
+  fontWeight: 600,
+  cursor: 'pointer',
+  transition: 'background-color 120ms ease',
+  '&:hover': { background: '#D6E9FA' },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+})
+
+const cardGroup = css({
+  display: 'inline-flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  gap: '2px',
+  padding: '3px',
+  borderRadius: '7px',
+  background: 'rgba(20, 20, 20, 0.055)',
+})
+
+const cardPillInactive = css({
+  appearance: 'none',
+  margin: 0,
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '6px',
+  padding: '4px 10px',
+  borderRadius: '5px',
+  border: 'none',
+  background: 'transparent',
+  fontFamily: 'inherit',
+  fontSize: '12px',
+  fontWeight: 500,
+  color: color.textSecondary,
+  cursor: 'pointer',
+  whiteSpace: 'nowrap',
+  transition: 'background-color 120ms ease, color 120ms ease',
+  '&:hover': {
+    background: 'rgba(255, 255, 255, 0.65)',
+    color: color.text,
+  },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+})
+
+const cardPillActive = css({
+  appearance: 'none',
+  margin: 0,
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '6px',
+  padding: '4px 10px',
+  borderRadius: '5px',
+  border: 'none',
+  background: color.surface,
+  fontFamily: 'inherit',
+  fontSize: '12px',
+  fontWeight: 600,
+  color: color.text,
+  cursor: 'grab',
+  whiteSpace: 'nowrap',
+  boxShadow: '0 1px 2px rgba(20, 20, 20, 0.1), 0 0 1px rgba(20, 20, 20, 0.08)',
+  transition: 'box-shadow 120ms ease',
+  '&:hover': {
+    boxShadow: '0 1px 3px rgba(20, 20, 20, 0.14), 0 0 1px rgba(20, 20, 20, 0.12)',
+  },
+  '&:active': { cursor: 'grabbing' },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+})
+
+const cardNumInactive = css({
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  width: '16px',
+  height: '16px',
+  borderRadius: '999px',
+  background: color.border,
+  color: color.textSecondary,
+  fontSize: '10px',
+  fontWeight: 700,
+})
+
+const cardNumActive = css({
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  width: '16px',
+  height: '16px',
+  borderRadius: '999px',
+  background: color.brandHover,
+  color: '#FFFFFF',
+  fontSize: '10px',
+  fontWeight: 700,
+})
+
+const cardPillDragging = css({
+  opacity: 0.3,
+  outline: `1px dashed ${color.brand}`,
+})
+
+const rightGroup = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  gap: '8px',
+})
+
+const pillTrigger = css({
+  appearance: 'none',
+  margin: 0,
+  padding: 0,
+  border: 'none',
+  background: 'transparent',
+  display: 'inline-flex',
+  alignItems: 'center',
+  borderRadius: '999px',
+  cursor: 'pointer',
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '2px' },
+})
+
+const preflightAnchor = css({
+  position: 'relative',
+  display: 'inline-flex',
+  alignItems: 'center',
+})
+
+const popoverCard = css({
+  position: 'absolute',
+  top: 'calc(100% + 8px)',
+  right: 0,
+  zIndex: 55,
+  width: '340px',
+  maxWidth: 'calc(100vw - 32px)',
+  display: 'grid',
+  gap: '10px',
+  padding: '12px 14px',
+  borderRadius: '8px',
+  background: color.surface,
+  border: `1px solid ${color.border}`,
+  boxShadow: '0 12px 32px rgba(20, 20, 20, 0.16), 0 2px 6px rgba(20, 20, 20, 0.06)',
+})
+
+const popoverHeader = css({
+  display: 'flex',
+  alignItems: 'flex-start',
+  justifyContent: 'space-between',
+  gap: '8px',
+  paddingBottom: '8px',
+  borderBottom: `1px solid ${color.border}`,
+})
+
+const popoverTitleGroup = css({ display: 'grid', gap: '2px' })
+const popoverHeaderRight = css({ display: 'inline-flex', alignItems: 'center', gap: '6px' })
+const popoverTitle = css({ fontSize: '13px', fontWeight: 600, color: color.text })
+const popoverSub = css({ fontSize: '12px', color: color.dangerText })
+
+const popoverCloseBtn = css({
+  appearance: 'none',
+  margin: '-2px -4px 0 0',
+  padding: 0,
+  width: '24px',
+  height: '24px',
+  borderRadius: '5px',
+  border: 'none',
+  background: 'transparent',
+  color: color.textSecondary,
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  cursor: 'pointer',
+  '&:hover': { background: color.surfaceSubtle, color: color.text },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+})
+
+const checkList = css({
+  listStyle: 'none',
+  margin: 0,
+  padding: 0,
+  display: 'grid',
+  gap: '8px',
+})
+
+const passItem = css({
+  display: 'flex',
+  alignItems: 'flex-start',
+  gap: '8px',
+  fontSize: '12px',
+  lineHeight: 1.4,
+  color: color.text,
+  '& svg': { flexShrink: 0, marginTop: '1px' },
+})
+
+const findingList = css({
+  listStyle: 'none',
+  margin: 0,
+  padding: 0,
+  display: 'grid',
+  gap: '6px',
+  maxHeight: '300px',
+  overflowY: 'auto',
+})
+
+const findingRow = css({ display: 'grid' })
+
+const findingJumpBtn = css({
+  appearance: 'none',
+  margin: 0,
+  padding: '8px 10px',
+  borderRadius: '6px',
+  border: `1px solid ${color.border}`,
+  background: color.surfaceSubtle,
+  fontFamily: 'inherit',
+  textAlign: 'left',
+  display: 'grid',
+  gap: '4px',
+  cursor: 'pointer',
+  transition: 'border-color 120ms ease, background-color 120ms ease',
+  '&:hover': { borderColor: color.brand, background: color.surface },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+})
+
+const findingTop = css({
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '8px',
+})
+
+const findingGo = css({
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '2px',
+  fontSize: '11px',
+  fontWeight: 600,
+  color: color.brand,
+})
+
+const findingMsg = css({ fontSize: '12px', lineHeight: 1.4, color: color.text })
+const findingLoc = css({ fontSize: '11px' })
+
+const quickFixRow = css({
+  display: 'flex',
+  justifyContent: 'flex-end',
+  marginTop: '4px',
+})
+
+const quickFixBtn = css({
+  appearance: 'none',
+  margin: 0,
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '5px',
+  padding: '4px 9px',
+  borderRadius: '6px',
+  border: `1px solid ${color.brand}`,
+  background: color.brandTint,
+  color: color.brand,
+  fontFamily: 'inherit',
+  fontSize: '11.5px',
+  fontWeight: 600,
+  cursor: 'pointer',
+  transition: 'background-color 120ms ease',
+  '&:hover': { background: color.surface },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+})
+
+const historySub = css({
+  fontSize: '11.5px',
+  color: color.textSecondary,
+})
+
+const historyList = css({
+  listStyle: 'none',
+  margin: 0,
+  padding: 0,
+  display: 'grid',
+  gap: '4px',
+  maxHeight: '260px',
+  overflowY: 'auto',
+})
+
+const historyStepBtn = css({
+  appearance: 'none',
+  margin: 0,
+  width: '100%',
+  display: 'flex',
+  alignItems: 'center',
+  gap: '8px',
+  padding: '6px 8px',
+  borderRadius: '6px',
+  border: `1px solid transparent`,
+  background: 'transparent',
+  color: color.text,
+  font: 'inherit',
+  fontSize: '12px',
+  textAlign: 'left',
+  cursor: 'pointer',
+  '&:hover': { background: color.surfaceSubtle, borderColor: color.border },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+})
+
+const historyFutureBtn = css({ opacity: 0.72 })
+
+const historyCurrentRow = css({
+  display: 'flex',
+  alignItems: 'center',
+  gap: '8px',
+  padding: '6px 8px',
+  borderRadius: '6px',
+  background: color.brandTint,
+  color: color.brandHover,
+  fontSize: '12px',
+  fontWeight: 600,
+})
+
+const historyStepLabel = css({
+  flex: '1 1 auto',
+  minWidth: 0,
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  whiteSpace: 'nowrap',
+})
+
+const historyStepTag = css({
+  fontSize: '10.5px',
+  fontWeight: 600,
+  color: color.textSecondary,
+  fontVariantNumeric: 'tabular-nums',
+})
+
+const historyCurrentTag = css({
+  fontSize: '10.5px',
+  fontWeight: 600,
+  color: color.brandHover,
+})
+
+const historyDotCurrent = css({
+  width: '7px',
+  height: '7px',
+  borderRadius: '999px',
+  background: color.brand,
+  flexShrink: 0,
+})
+
+const historyDotPast = css({
+  width: '7px',
+  height: '7px',
+  borderRadius: '999px',
+  background: color.borderStrong,
+  flexShrink: 0,
+})
+
+const historyDotFuture = css({
+  width: '7px',
+  height: '7px',
+  borderRadius: '999px',
+  border: `1.5px dashed ${color.borderStrong}`,
+  flexShrink: 0,
+})

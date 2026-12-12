@@ -1,0 +1,1537 @@
+/** @jsxImportSource react */
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { StyleSheet, View } from 'react-native'
+
+import {
+  listJdeNotifications,
+  observeEnterpriseOneExpiry,
+  type AisSessionExpiredError,
+  type EnterpriseOne,
+  type JdeNotificationItem,
+  type WatchlistAlertEvent,
+} from '@tamesystems/rondo-host'
+import {
+  createFleetTelemetryCollector,
+  createWatchlistAlertMonitor,
+  type GeoPoint,
+  type LabelPrinterDriver,
+  type StackCatalogConfig,
+  type StackRuntimeEnv,
+  type StackSpec,
+} from '@tamesystems/rondo-stacks/core'
+import {
+  DraftStatusScreen,
+  FilterBar,
+  FullWidthActions,
+  handheldMetrics as m,
+  NativeButton,
+  NativeStackRenderer,
+  NativeText,
+  NativeTextField,
+  NativeThemeProvider,
+  Notice,
+  RecordRow,
+  Surface,
+  WorkContextBar,
+  WorkflowFrame,
+  type OperatorFeedback,
+} from '@tamesystems/rondo-ui-native'
+
+import { AlertsDrawerSheet } from './AlertsDrawerSheet.tsx'
+import { InlineReauthSheet } from './auth/InlineReauthSheet.tsx'
+import { ShiftHandoffSheet } from './auth/ShiftHandoffSheet.tsx'
+import {
+  clearStoredAndroidSession,
+  connectSessionToEnterpriseOne,
+  loadStoredAndroidSession,
+  signInWithAisToken,
+  signInWithOidcBearer,
+  signInWithOidcPkce,
+  type AuthMode,
+  type OidcPkceSignInRequest,
+  type SecureKeyValueStore,
+  type StoredAndroidSession,
+} from './auth/secure-session.ts'
+import {
+  createDemoAndroidEnterpriseOne,
+  createDemoAndroidStacks,
+  loadAndroidJdeCatalog,
+} from './catalog.ts'
+import {
+  parseAndroidManagedConfig,
+  readAndroidManagedConfig,
+  type AndroidManagedConfig,
+  type AndroidOidcConfig,
+} from './config/mdm-config.ts'
+import { createAndroidOperatorFeedback } from './feedback/operator-feedback.ts'
+import {
+  FleetDiagnosticsModal,
+  instrumentEnterpriseOneTelemetry,
+} from './FleetDiagnosticsModal.tsx'
+import { createExpoPhotoCaptureDriver } from './hardware/camera-driver.ts'
+import { CameraScanModal, type CameraScanModalProps } from './hardware/CameraScanModal.tsx'
+import {
+  authenticateExpoBiometric,
+  captureExpoLocation,
+  pickExpoSpreadsheet,
+  shareExpoPdfDataUri,
+  subscribeHardwareKeys,
+  type BiometricAuthResult,
+  type SpreadsheetImportResult,
+} from './hardware/device-bridges.ts'
+import {
+  createAndroidLabelPrinterDriver,
+  formatPrinterSummary,
+  loadLabelPrinterSettings,
+  saveLabelPrinterSettings,
+  type LabelPrinterSettings,
+  type NativeLabelPrinterModule,
+} from './hardware/printer-driver.ts'
+import { PrinterSetupModal } from './hardware/PrinterSetupModal.tsx'
+import {
+  createScannerDriver,
+  provisionZebraDataWedgeProfile,
+  type PhotoCaptureDriver,
+  type ScannerDriver,
+} from './hardware/scanner-driver.ts'
+import { openDefaultAndroidStackRuntimeEnv } from './storage/sqlite-runtime-env.ts'
+
+export interface AndroidPlayerAppProps {
+  readonly defaultAisBaseUrl?: string | undefined
+  readonly managedConfig?: Partial<AndroidManagedConfig> | undefined
+  readonly catalogConfig?: StackCatalogConfig | undefined
+  readonly runtimeEnv?: StackRuntimeEnv | undefined
+  readonly secureStore?: SecureKeyValueStore | undefined
+  readonly scanner?: ScannerDriver | undefined
+  readonly photoDriver?: PhotoCaptureDriver | undefined
+  readonly labelPrinter?: LabelPrinterDriver | undefined
+  readonly nativePrinterModule?: NativeLabelPrinterModule | undefined
+  readonly feedback?: OperatorFeedback | undefined
+  readonly isOnline?: boolean | undefined
+  readonly initialEnterpriseOne?: EnterpriseOne | undefined
+  readonly initialStacks?: readonly StackSpec[] | undefined
+  /** Optional custom OIDC browser PKCE launcher (defaults to `expo-web-browser`). */
+  readonly onOidcLaunchAuth?: OidcPkceSignInRequest['launchAuth'] | undefined
+  /** Optional camera view override for `<CameraScanModal />` testing. */
+  readonly renderCamera?: CameraScanModalProps['renderCamera'] | undefined
+  /** Optional custom inline re-authentication handler (defaults to AIS token / OIDC PKCE). */
+  readonly onReauthenticate?:
+    | ((req: {
+        readonly mode: AuthMode
+        readonly password?: string | undefined
+      }) => Promise<EnterpriseOne>)
+    | undefined
+  /** Optional shared-device idle auto-lock timeout in milliseconds (0 disables auto-lock). */
+  readonly idleLockMs?: number | undefined
+  /** Optional custom shift-handoff authentication handler (defaults to AIS token sign-in). */
+  readonly onSwitchOperator?:
+    | ((creds: { readonly userId: string; readonly password: string }) => Promise<EnterpriseOne>)
+    | undefined
+  /** Optional stable device ID used for deterministic Mode A canary rollout rings & fleet diagnostics. */
+  readonly deviceId?: string | undefined
+  /** Optional GPS location provider override (defaults to `expo-location`). */
+  readonly onCaptureLocation?: (() => Promise<GeoPoint | undefined>) | undefined
+  /** Optional CSV/spreadsheet picker override (defaults to `expo-document-picker`). */
+  readonly onImportSpreadsheet?: (() => Promise<SpreadsheetImportResult | undefined>) | undefined
+  /** Optional native UBE PDF share/viewer override (defaults to `expo-sharing`). */
+  readonly onSharePdf?: ((fileName: string, dataUri: string) => void | Promise<void>) | undefined
+  /** Optional biometric/FaceID unlock override (defaults to `expo-local-authentication`). */
+  readonly onBiometricUnlock?: (() => Promise<BiometricAuthResult>) | undefined
+  /** Optional handler invoked when IT exports a PII-redacted diagnostics JSON bundle. */
+  readonly onExportDiagnosticsBundle?: ((bundleJson: string) => void | Promise<void>) | undefined
+}
+
+interface TokenCreds {
+  readonly baseUrl: string
+  readonly username: string
+  readonly password: string
+  readonly environment: string
+}
+
+interface OidcCreds {
+  readonly baseUrl: string
+  readonly accessToken: string
+  readonly userId: string
+  readonly environment: string
+}
+
+interface SignInPanelProps {
+  readonly defaultBaseUrl: string
+  readonly lockServerUrl: boolean
+  readonly defaultEnvironment: string
+  readonly oidcConfig: AndroidOidcConfig | undefined
+  readonly busy: boolean
+  readonly error: string | undefined
+  readonly onTokenSignIn: (creds: TokenCreds) => void
+  readonly onOidcSignIn: (creds: OidcCreds) => void
+  readonly onOidcPkceSignIn: (params: {
+    readonly baseUrl: string
+    readonly environment: string
+  }) => void
+  readonly onLaunchDemo: () => void
+}
+
+function renderSignInNotices(
+  lockServerUrl: boolean,
+  oidcConfig: AndroidOidcConfig | undefined,
+  error: string | undefined,
+): ReactNode {
+  return (
+    <>
+      {lockServerUrl || oidcConfig !== undefined ? (
+        <Notice
+          message="Connection and sign-in policy are managed by your organization."
+          testID="signin-mdm-managed"
+          title="Managed Device Policy Active"
+          tone="info"
+        />
+      ) : null}
+      {error ? (
+        <Notice message={error} testID="signin-error" title="Sign in failed" tone="danger" />
+      ) : null}
+    </>
+  )
+}
+
+function SignInScreen({
+  defaultBaseUrl,
+  lockServerUrl,
+  defaultEnvironment,
+  oidcConfig,
+  busy,
+  error,
+  onTokenSignIn,
+  onOidcSignIn,
+  onOidcPkceSignIn,
+  onLaunchDemo,
+}: SignInPanelProps) {
+  const [authMode, setAuthMode] = useState<AuthMode>('token')
+  const [baseUrl, setBaseUrl] = useState(defaultBaseUrl)
+  const [username, setUsername] = useState('')
+  const [password, setPassword] = useState('')
+  const [environment, setEnvironment] = useState(defaultEnvironment)
+  const [bearerToken, setBearerToken] = useState('')
+
+  useEffect(() => {
+    if (defaultBaseUrl !== '' && (baseUrl === '' || lockServerUrl)) {
+      setBaseUrl(defaultBaseUrl)
+    }
+  }, [baseUrl, defaultBaseUrl, lockServerUrl])
+
+  useEffect(() => {
+    if (defaultEnvironment !== '' && environment === '') {
+      setEnvironment(defaultEnvironment)
+    }
+  }, [defaultEnvironment, environment])
+
+  const effectiveUrl = lockServerUrl ? defaultBaseUrl : baseUrl.trim()
+
+  const handleSubmit = () => {
+    if (authMode === 'oidc') {
+      onOidcSignIn({
+        baseUrl: effectiveUrl,
+        accessToken: bearerToken.trim(),
+        userId: username.trim() || 'OIDC_USER',
+        environment: environment.trim(),
+      })
+      return
+    }
+    onTokenSignIn({
+      baseUrl: effectiveUrl,
+      username: username.trim(),
+      password,
+      environment: environment.trim(),
+    })
+  }
+
+  return (
+    <WorkflowFrame subtitle="JD Edwards EnterpriseOne Handheld" title="Rondo Player Sign In">
+      {renderSignInNotices(lockServerUrl, oidcConfig, error)}
+      <Surface>
+        {oidcConfig !== undefined ? (
+          <FullWidthActions>
+            <NativeButton
+              busy={busy}
+              busyLabel="Launching SSO…"
+              fullWidth
+              label="Sign In with SSO (OIDC)"
+              onPress={() =>
+                onOidcPkceSignIn({ baseUrl: effectiveUrl, environment: environment.trim() })
+              }
+              testID="signin-oidc-sso"
+              variant="filled"
+            />
+          </FullWidthActions>
+        ) : null}
+        <FilterBar
+          onChange={(val) => setAuthMode(val === 'oidc' ? 'oidc' : 'token')}
+          options={[
+            { value: 'token', label: 'JDE AIS Login' },
+            { value: 'oidc', label: 'OAuth / OIDC Token' },
+          ]}
+          testID="signin-mode-bar"
+          value={authMode}
+        />
+        <NativeTextField
+          editable={!lockServerUrl}
+          help={lockServerUrl ? 'Managed by IT device policy.' : undefined}
+          label="AIS Server URL (HTTPS)"
+          onChangeText={setBaseUrl}
+          placeholder="https://ais.example.com"
+          required
+          testID="signin-url"
+          value={effectiveUrl}
+        />
+        <NativeTextField
+          label="JDE User ID"
+          onChangeText={setUsername}
+          placeholder="Enter EnterpriseOne user ID"
+          required
+          testID="signin-user"
+          value={username}
+        />
+        {authMode === 'token' ? (
+          <NativeTextField
+            label="Password"
+            onChangeText={setPassword}
+            placeholder="Enter password"
+            required
+            secureTextEntry
+            testID="signin-password"
+            value={password}
+          />
+        ) : (
+          <NativeTextField
+            label="OIDC Bearer Access Token"
+            onChangeText={setBearerToken}
+            placeholder="Paste OAuth 2.0 / OIDC JWT"
+            required
+            secureTextEntry
+            testID="signin-bearer"
+            value={bearerToken}
+          />
+        )}
+        <NativeTextField
+          label="Environment (Optional)"
+          onChangeText={setEnvironment}
+          placeholder="e.g. JPD920"
+          testID="signin-env"
+          value={environment}
+        />
+        <FullWidthActions>
+          <NativeButton
+            busy={busy}
+            busyLabel="Signing in…"
+            fullWidth
+            label="Sign In to JD Edwards"
+            onPress={handleSubmit}
+            testID="signin-submit"
+            variant={oidcConfig ? 'tonal' : 'filled'}
+          />
+          <NativeButton
+            disabled={busy}
+            fullWidth
+            label="Open Offline Demo Mode"
+            onPress={onLaunchDemo}
+            testID="signin-demo"
+            variant="tonal"
+          />
+        </FullWidthActions>
+      </Surface>
+    </WorkflowFrame>
+  )
+}
+
+function renderLauncherHeaderActions(options: {
+  readonly alertCount: number
+  readonly loading: boolean
+  readonly onOpenAlerts: () => void
+  readonly onOpenDiagnostics: () => void
+  readonly onOpenShiftHandoff: () => void
+  readonly onOpenPrinterSetup: () => void
+  readonly onRefresh: () => void
+}): ReactNode {
+  return (
+    <View style={styles.headerActions}>
+      <NativeButton
+        compact
+        label={options.alertCount > 0 ? `Alerts (${options.alertCount})` : 'Alerts'}
+        onPress={options.onOpenAlerts}
+        testID="launcher-alerts"
+        variant="text"
+      />
+      <NativeButton
+        compact
+        label="Diag"
+        onPress={options.onOpenDiagnostics}
+        testID="launcher-diagnostics"
+        variant="text"
+      />
+      <NativeButton
+        compact
+        label="Shift"
+        onPress={options.onOpenShiftHandoff}
+        testID="launcher-shift"
+        variant="text"
+      />
+      <NativeButton
+        compact
+        label="Printer"
+        onPress={options.onOpenPrinterSetup}
+        testID="launcher-printer"
+        variant="text"
+      />
+      <NativeButton
+        busy={options.loading}
+        compact
+        label="Refresh"
+        onPress={options.onRefresh}
+        testID="launcher-refresh"
+        variant="text"
+      />
+    </View>
+  )
+}
+
+function LauncherScreen({
+  enterpriseOne,
+  stacks,
+  skippedCount,
+  warning,
+  loading,
+  scannerKind,
+  printerSummary,
+  alertCount,
+  onOpenAlerts,
+  onOpenDiagnostics,
+  onOpenPrinterSetup,
+  onOpenShiftHandoff,
+  onSelectStack,
+  onRefresh,
+  onSignOut,
+}: {
+  readonly enterpriseOne: EnterpriseOne
+  readonly stacks: readonly StackSpec[]
+  readonly skippedCount: number
+  readonly warning: string | undefined
+  readonly loading: boolean
+  readonly scannerKind: string
+  readonly printerSummary: string
+  readonly alertCount: number
+  readonly onOpenAlerts: () => void
+  readonly onOpenDiagnostics: () => void
+  readonly onOpenPrinterSetup: () => void
+  readonly onOpenShiftHandoff: () => void
+  readonly onSelectStack: (spec: StackSpec) => void
+  readonly onRefresh: () => void
+  readonly onSignOut: () => void
+}) {
+  const [search, setSearch] = useState('')
+  const needle = search.trim().toLowerCase()
+  const visible =
+    needle === ''
+      ? stacks
+      : stacks.filter(
+          (s) =>
+            s.meta.title.toLowerCase().includes(needle) ||
+            (s.meta.subtitle ?? '').toLowerCase().includes(needle),
+        )
+
+  const contextItems = [
+    { label: 'User', value: enterpriseOne.user.userId },
+    ...(enterpriseOne.user.environment
+      ? [{ label: 'Env', value: enterpriseOne.user.environment }]
+      : []),
+    { label: 'Scanner', value: scannerKind },
+    { label: 'Printer', value: printerSummary },
+  ]
+
+  return (
+    <WorkflowFrame
+      contextBar={
+        <WorkContextBar
+          action={{ label: 'Sign Out', onPress: onSignOut }}
+          items={contextItems}
+          testID="launcher-context"
+        />
+      }
+      headerRight={renderLauncherHeaderActions({
+        alertCount,
+        loading,
+        onOpenAlerts,
+        onOpenDiagnostics,
+        onOpenShiftHandoff,
+        onOpenPrinterSetup,
+        onRefresh,
+      })}
+      subtitle="Mode A Handheld Catalog"
+      testID="android-player-launcher"
+      title="Rondo Player"
+    >
+      {warning ? <Notice message={warning} title="Catalog note" tone="warning" /> : null}
+      <NativeTextField
+        label="Search Apps"
+        onChangeText={setSearch}
+        placeholder="Filter warehouse apps"
+        testID="launcher-search"
+        value={search}
+      />
+      {visible.length === 0 ? (
+        <Surface>
+          <NativeText variant="body">
+            No Android handheld apps matched your search. Publish a Stack with the Android target
+            enabled.
+          </NativeText>
+        </Surface>
+      ) : (
+        <View style={styles.listGap}>
+          {visible.map((spec) => (
+            <RecordRow
+              key={spec.meta.id}
+              actions={[
+                {
+                  id: `open-${spec.meta.id}`,
+                  label: 'Open App',
+                  variant: 'filled',
+                  onPress: () => onSelectStack(spec),
+                },
+              ]}
+              badge={{
+                label: `${spec.cards.length} card${spec.cards.length === 1 ? '' : 's'}`,
+                tone: 'info',
+              }}
+              subtitle={spec.meta.subtitle}
+              testID={`launcher-app-${spec.meta.id}`}
+              title={spec.meta.title}
+            />
+          ))}
+        </View>
+      )}
+      {skippedCount > 0 ? (
+        <NativeText variant="meta">
+          {`${skippedCount} desktop-only E1 Stack${skippedCount === 1 ? '' : 's'} hidden on handheld.`}
+        </NativeText>
+      ) : null}
+    </WorkflowFrame>
+  )
+}
+
+interface PlayerScreenParams {
+  readonly booting: boolean
+  readonly authBusy: boolean
+  readonly authError: string | undefined
+  readonly config: AndroidManagedConfig
+  readonly enterpriseOne: EnterpriseOne | undefined
+  readonly activeStack: StackSpec | undefined
+  readonly stacks: readonly StackSpec[]
+  readonly skippedCount: number
+  readonly catalogWarning: string | undefined
+  readonly catalogLoading: boolean
+  readonly runtimeEnv: StackRuntimeEnv | undefined
+  readonly scanner: ScannerDriver
+  readonly photoDriver: PhotoCaptureDriver | undefined
+  readonly isOnline: boolean
+  readonly printerSummary: string
+  readonly alertCount: number
+  readonly onOpenAlerts: () => void
+  readonly onOpenDiagnostics: () => void
+  readonly onOpenPrinterSetup: () => void
+  readonly onOpenShiftHandoff: () => void
+  readonly onRequestCameraScan: (onScanned: (barcode: string) => void) => void
+  readonly onCaptureLocation: () => Promise<GeoPoint | undefined>
+  readonly onImportSpreadsheet: () => Promise<SpreadsheetImportResult | undefined>
+  readonly onSharePdf: (fileName: string, dataUri: string) => void | Promise<void>
+  readonly onTokenSignIn: (creds: TokenCreds) => void
+  readonly onOidcSignIn: (creds: OidcCreds) => void
+  readonly onOidcPkceSignIn: (params: {
+    readonly baseUrl: string
+    readonly environment: string
+  }) => void
+  readonly onLaunchDemo: () => void
+  readonly onSelectStack: (spec: StackSpec) => void
+  readonly onCloseStack: () => void
+  readonly onRefreshCatalog: () => void
+  readonly onSignOut: () => void
+}
+
+function renderPlayerScreen(params: PlayerScreenParams): ReactNode {
+  if (params.booting) {
+    return (
+      <DraftStatusScreen
+        message="Checking saved EnterpriseOne session…"
+        title="Starting Rondo Player"
+        tone="info"
+      />
+    )
+  }
+  if (params.enterpriseOne === undefined) {
+    return (
+      <SignInScreen
+        busy={params.authBusy}
+        defaultBaseUrl={params.config.aisBaseUrl}
+        defaultEnvironment={params.config.defaultEnvironment ?? ''}
+        error={params.authError}
+        lockServerUrl={params.config.lockServerUrl}
+        oidcConfig={params.config.oidc}
+        onLaunchDemo={params.onLaunchDemo}
+        onOidcPkceSignIn={params.onOidcPkceSignIn}
+        onOidcSignIn={params.onOidcSignIn}
+        onTokenSignIn={params.onTokenSignIn}
+      />
+    )
+  }
+  if (params.activeStack !== undefined) {
+    const capture = params.photoDriver
+    return (
+      <NativeStackRenderer
+        enterpriseOne={params.enterpriseOne}
+        isOnline={params.isOnline}
+        onBack={params.onCloseStack}
+        onCaptureLocation={params.onCaptureLocation}
+        onCapturePhoto={capture ? () => capture.capturePhoto() : undefined}
+        onImportSpreadsheet={async () => {
+          const picked = await params.onImportSpreadsheet()
+          return picked?.rows
+        }}
+        onRequestCameraScan={params.onRequestCameraScan}
+        onSharePdf={params.onSharePdf}
+        runtimeEnv={params.runtimeEnv}
+        scanner={{
+          scannerMode: params.scanner.scannerMode,
+          onExternalScan: (listener) => params.scanner.subscribe((evt) => listener(evt.barcode)),
+          onHardwareKey: subscribeHardwareKeys,
+        }}
+        spec={params.activeStack}
+      />
+    )
+  }
+  return (
+    <LauncherScreen
+      alertCount={params.alertCount}
+      enterpriseOne={params.enterpriseOne}
+      loading={params.catalogLoading}
+      onOpenAlerts={params.onOpenAlerts}
+      onOpenDiagnostics={params.onOpenDiagnostics}
+      onOpenPrinterSetup={params.onOpenPrinterSetup}
+      onOpenShiftHandoff={params.onOpenShiftHandoff}
+      onRefresh={params.onRefreshCatalog}
+      onSelectStack={params.onSelectStack}
+      onSignOut={params.onSignOut}
+      printerSummary={params.printerSummary}
+      scannerKind={params.scanner.kind}
+      skippedCount={params.skippedCount}
+      stacks={params.stacks}
+      warning={params.catalogWarning}
+    />
+  )
+}
+
+function useAndroidScanner(
+  provided: ScannerDriver | undefined,
+  preset: AndroidManagedConfig['scannerPreset'],
+): ScannerDriver {
+  const scanner = useMemo(() => provided ?? createScannerDriver(preset), [provided, preset])
+  useEffect(() => {
+    if (preset === 'zebra-datawedge') {
+      void provisionZebraDataWedgeProfile().catch(() => undefined)
+    }
+  }, [preset])
+  useEffect(() => {
+    if (provided !== undefined) {
+      return undefined
+    }
+    return () => scanner.dispose()
+  }, [provided, scanner])
+  return scanner
+}
+
+function useManagedAppConfig(
+  defaultAisBaseUrl: string,
+  managedConfig: Partial<AndroidManagedConfig> | undefined,
+  catalogConfig: StackCatalogConfig | undefined,
+): AndroidManagedConfig {
+  const initial = useMemo(
+    () =>
+      parseAndroidManagedConfig(
+        {},
+        {
+          aisBaseUrl: defaultAisBaseUrl,
+          catalogConfig,
+          ...managedConfig,
+        },
+      ),
+    [catalogConfig, defaultAisBaseUrl, managedConfig],
+  )
+  const [config, setConfig] = useState<AndroidManagedConfig>(initial)
+  useEffect(() => {
+    let cancelled = false
+    void readAndroidManagedConfig({ fallback: initial }).then((loaded) => {
+      if (!cancelled) {
+        setConfig(loaded)
+      }
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [initial])
+  return config
+}
+
+function useAndroidPlayerBootstrap(options: {
+  readonly initialEnterpriseOne: EnterpriseOne | undefined
+  readonly initialStacks: readonly StackSpec[] | undefined
+  readonly secureStore: SecureKeyValueStore | undefined
+  readonly onSessionLoaded: (e1: EnterpriseOne, stored?: StoredAndroidSession) => Promise<void>
+  readonly onSessionExpired: (error: AisSessionExpiredError) => void
+  readonly onBootComplete: () => void
+}): void {
+  const {
+    initialEnterpriseOne,
+    initialStacks,
+    secureStore,
+    onSessionLoaded,
+    onSessionExpired,
+    onBootComplete,
+  } = options
+  useEffect(() => {
+    if (initialEnterpriseOne !== undefined) {
+      if (initialStacks === undefined) {
+        void onSessionLoaded(initialEnterpriseOne)
+      }
+      return undefined
+    }
+    let cancelled = false
+    void loadStoredAndroidSession(secureStore)
+      .then(async (stored: StoredAndroidSession | undefined) => {
+        if (cancelled || stored === undefined) {
+          return
+        }
+        const connected = connectSessionToEnterpriseOne(stored, {
+          store: secureStore,
+          onSessionExpired,
+        })
+        await onSessionLoaded(connected, stored)
+      })
+      .finally(() => {
+        if (!cancelled) {
+          onBootComplete()
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [initialEnterpriseOne, initialStacks, secureStore])
+}
+
+function renderActiveReauthSheet(options: {
+  readonly enterpriseOne: EnterpriseOne | undefined
+  readonly storedSession: StoredAndroidSession | undefined
+  readonly config: AndroidManagedConfig
+  readonly reauthReason: string | undefined
+  readonly reauthBusy: boolean
+  readonly reauthError: string | undefined
+  readonly secureStore: SecureKeyValueStore | undefined
+  readonly onOidcLaunchAuth: OidcPkceSignInRequest['launchAuth'] | undefined
+  readonly onReauthenticate: AndroidPlayerAppProps['onReauthenticate']
+  readonly onSessionExpired: (error: AisSessionExpiredError) => void
+  readonly runInlineReauth: (
+    task: () => Promise<{
+      readonly enterpriseOne: EnterpriseOne
+      readonly session?: StoredAndroidSession | undefined
+    }>,
+  ) => Promise<void>
+  readonly onSignOut: () => void
+  readonly onDismiss: () => void
+}): ReactNode {
+  const { enterpriseOne, storedSession, config, onReauthenticate, secureStore, runInlineReauth } =
+    options
+  if (enterpriseOne === undefined) {
+    return null
+  }
+  const baseUrl = storedSession?.baseUrl ?? config.aisBaseUrl
+  const oidc = config.oidc
+  const submitSso =
+    oidc !== undefined
+      ? () =>
+          void runInlineReauth(async () =>
+            onReauthenticate
+              ? { enterpriseOne: await onReauthenticate({ mode: 'oidc' }) }
+              : await signInWithOidcPkce(
+                  {
+                    baseUrl,
+                    oidc,
+                    environment: enterpriseOne.user.environment,
+                    role: enterpriseOne.user.role,
+                    launchAuth: options.onOidcLaunchAuth,
+                  },
+                  secureStore,
+                  { onSessionExpired: options.onSessionExpired },
+                ),
+          )
+      : undefined
+
+  return (
+    <InlineReauthSheet
+      authMode={storedSession?.mode ?? 'token'}
+      baseUrl={baseUrl}
+      busy={options.reauthBusy}
+      environment={enterpriseOne.user.environment}
+      error={options.reauthError}
+      oidcConfig={oidc}
+      onDismiss={options.onDismiss}
+      onSignOut={options.onSignOut}
+      onSubmitOidcSso={submitSso}
+      onSubmitPassword={(password) =>
+        void runInlineReauth(async () =>
+          onReauthenticate
+            ? { enterpriseOne: await onReauthenticate({ mode: 'token', password }) }
+            : await signInWithAisToken(
+                {
+                  baseUrl,
+                  username: enterpriseOne.user.userId,
+                  password,
+                  environment: enterpriseOne.user.environment,
+                  role: enterpriseOne.user.role,
+                  deviceName: storedSession?.deviceName,
+                },
+                secureStore,
+                { onSessionExpired: options.onSessionExpired },
+              ),
+        )
+      }
+      open={options.reauthReason !== undefined}
+      reason={options.reauthReason ?? ''}
+      userId={enterpriseOne.user.userId}
+    />
+  )
+}
+
+function buildPlayerSignInHandlers(options: {
+  readonly config: AndroidManagedConfig
+  readonly secureStore: SecureKeyValueStore | undefined
+  readonly onOidcLaunchAuth: OidcPkceSignInRequest['launchAuth'] | undefined
+  readonly onSessionExpired: (error: AisSessionExpiredError) => void
+  readonly runAuthFlow: (
+    task: () => Promise<{
+      readonly session: StoredAndroidSession
+      readonly enterpriseOne: EnterpriseOne
+    }>,
+    fallbackMsg: string,
+  ) => Promise<void>
+}) {
+  const { config, secureStore, onOidcLaunchAuth, onSessionExpired, runAuthFlow } = options
+  return {
+    onTokenSignIn: (creds: TokenCreds) =>
+      void runAuthFlow(
+        () =>
+          signInWithAisToken(
+            {
+              baseUrl: creds.baseUrl,
+              username: creds.username,
+              password: creds.password,
+              environment: creds.environment || undefined,
+              role: config.defaultRole,
+            },
+            secureStore,
+            { onSessionExpired },
+          ),
+        'Unable to sign in to JD Edwards.',
+      ),
+    onOidcSignIn: (creds: OidcCreds) =>
+      void runAuthFlow(
+        () =>
+          signInWithOidcBearer(
+            {
+              baseUrl: creds.baseUrl,
+              accessToken: creds.accessToken,
+              user: {
+                userId: creds.userId,
+                ...(creds.environment ? { environment: creds.environment } : {}),
+              },
+            },
+            secureStore,
+            { onSessionExpired },
+          ),
+        'Unable to apply OIDC session.',
+      ),
+    onOidcPkceSignIn: ({
+      baseUrl,
+      environment,
+    }: {
+      readonly baseUrl: string
+      readonly environment: string
+    }) => {
+      const oidc = config.oidc
+      if (oidc === undefined) {
+        return
+      }
+      void runAuthFlow(
+        () =>
+          signInWithOidcPkce(
+            {
+              baseUrl,
+              oidc,
+              environment: environment || undefined,
+              role: config.defaultRole,
+              launchAuth: onOidcLaunchAuth,
+            },
+            secureStore,
+            { onSessionExpired },
+          ),
+        'Unable to complete SSO sign-in.',
+      )
+    },
+  }
+}
+
+function useCatalogState(
+  initialStacks: readonly StackSpec[] | undefined,
+  catalogConfig: StackCatalogConfig | undefined,
+  deviceId: string,
+) {
+  const [stacks, setStacks] = useState<readonly StackSpec[]>(initialStacks ?? [])
+  const [skippedCount, setSkippedCount] = useState(0)
+  const [catalogWarning, setCatalogWarning] = useState<string | undefined>(undefined)
+  const [catalogLoading, setCatalogLoading] = useState(false)
+
+  const refreshCatalog = async (e1: EnterpriseOne, fallback?: readonly StackSpec[]) => {
+    setCatalogLoading(true)
+    try {
+      const result = await loadAndroidJdeCatalog(e1, {
+        config: catalogConfig,
+        fallbackSpecs: fallback ?? createDemoAndroidStacks(),
+        deviceId,
+      })
+      setStacks(result.stacks)
+      setSkippedCount(result.skippedCount)
+      setCatalogWarning(result.warning)
+    } finally {
+      setCatalogLoading(false)
+    }
+  }
+
+  return {
+    stacks,
+    skippedCount,
+    catalogWarning,
+    catalogLoading,
+    setStacks,
+    setSkippedCount,
+    setCatalogWarning,
+    refreshCatalog,
+  }
+}
+
+function useAndroidPlayerController(props: AndroidPlayerAppProps) {
+  const config = useManagedAppConfig(
+    props.defaultAisBaseUrl ?? '',
+    props.managedConfig,
+    props.catalogConfig,
+  )
+  const scanner = useAndroidScanner(props.scanner, config.scannerPreset)
+  const feedback = useMemo(
+    () => props.feedback ?? createAndroidOperatorFeedback(),
+    [props.feedback],
+  )
+  const effectiveDeviceId = props.deviceId?.trim() || 'e1-android-device'
+  const telemetry = useMemo(() => createFleetTelemetryCollector(), [])
+  const catalog = useCatalogState(
+    props.initialStacks,
+    config.catalogConfig ?? props.catalogConfig,
+    effectiveDeviceId,
+  )
+  const [booting, setBooting] = useState(props.initialEnterpriseOne === undefined)
+  const [authBusy, setAuthBusy] = useState(false)
+  const [authError, setAuthError] = useState<string | undefined>(undefined)
+  const [storedSession, setStoredSession] = useState<StoredAndroidSession | undefined>(undefined)
+  const [rawEnterpriseOne, setRawEnterpriseOne] = useState<EnterpriseOne | undefined>(
+    props.initialEnterpriseOne,
+  )
+  const [reauthReason, setReauthReason] = useState<string | undefined>(undefined)
+  const [reauthBusy, setReauthBusy] = useState(false)
+  const [reauthError, setReauthError] = useState<string | undefined>(undefined)
+  const [activeStack, setActiveStack] = useState<StackSpec | undefined>(undefined)
+
+  const handleSessionExpired = (error: AisSessionExpiredError) => {
+    setReauthError(undefined)
+    setReauthReason(error.message)
+  }
+
+  const enterpriseOne = useMemo(
+    () =>
+      rawEnterpriseOne
+        ? instrumentEnterpriseOneTelemetry(
+            observeEnterpriseOneExpiry(rawEnterpriseOne, handleSessionExpired),
+            telemetry,
+          )
+        : undefined,
+    [rawEnterpriseOne, telemetry],
+  )
+
+  useAndroidPlayerBootstrap({
+    initialEnterpriseOne: props.initialEnterpriseOne,
+    initialStacks: props.initialStacks,
+    secureStore: props.secureStore,
+    onSessionExpired: handleSessionExpired,
+    onSessionLoaded: async (e1, stored) => {
+      setStoredSession(stored)
+      setRawEnterpriseOne(e1)
+      await catalog.refreshCatalog(e1)
+    },
+    onBootComplete: () => setBooting(false),
+  })
+
+  const runAuthFlow = async (
+    task: () => Promise<{
+      readonly session: StoredAndroidSession
+      readonly enterpriseOne: EnterpriseOne
+    }>,
+    fallbackMsg: string,
+  ) => {
+    setAuthBusy(true)
+    setAuthError(undefined)
+    try {
+      const signedIn = await task()
+      setStoredSession(signedIn.session)
+      setRawEnterpriseOne(signedIn.enterpriseOne)
+      setReauthReason(undefined)
+      await catalog.refreshCatalog(signedIn.enterpriseOne)
+    } catch (caught: unknown) {
+      setAuthError(caught instanceof Error ? caught.message : fallbackMsg)
+    } finally {
+      setAuthBusy(false)
+    }
+  }
+
+  const runInlineReauth = async (
+    task: () => Promise<{
+      readonly enterpriseOne: EnterpriseOne
+      readonly session?: StoredAndroidSession | undefined
+    }>,
+  ) => {
+    setReauthBusy(true)
+    setReauthError(undefined)
+    try {
+      const renewed = await task()
+      if (renewed.session !== undefined) {
+        setStoredSession(renewed.session)
+      }
+      setRawEnterpriseOne(renewed.enterpriseOne)
+      setReauthReason(undefined)
+    } catch (caught: unknown) {
+      setReauthError(caught instanceof Error ? caught.message : 'Unable to renew session.')
+    } finally {
+      setReauthBusy(false)
+    }
+  }
+
+  const handleSignOut = () => {
+    setActiveStack(undefined)
+    setRawEnterpriseOne(undefined)
+    setStoredSession(undefined)
+    setReauthReason(undefined)
+    setReauthError(undefined)
+    catalog.setStacks([])
+    void clearStoredAndroidSession(props.secureStore)
+  }
+
+  const handleLaunchDemo = () => {
+    setAuthError(undefined)
+    setStoredSession(undefined)
+    setRawEnterpriseOne(createDemoAndroidEnterpriseOne())
+    catalog.setStacks(createDemoAndroidStacks())
+    catalog.setSkippedCount(0)
+    catalog.setCatalogWarning(
+      'Offline Demo Mode active. Transactions run locally without connecting to JDE.',
+    )
+  }
+
+  return {
+    config,
+    scanner,
+    feedback,
+    telemetry,
+    deviceId: effectiveDeviceId,
+    booting,
+    authBusy,
+    authError,
+    storedSession,
+    enterpriseOne,
+    reauthReason,
+    reauthBusy,
+    reauthError,
+    stacks: catalog.stacks,
+    skippedCount: catalog.skippedCount,
+    catalogWarning: catalog.catalogWarning,
+    catalogLoading: catalog.catalogLoading,
+    activeStack,
+    setActiveStack,
+    setReauthReason,
+    handleSessionExpired,
+    refreshCatalog: catalog.refreshCatalog,
+    runAuthFlow,
+    runInlineReauth,
+    handleSignOut,
+    handleLaunchDemo,
+  }
+}
+
+function useDeviceConnectivity(controlledOnline: boolean | undefined): boolean {
+  const [detectedOnline, setDetectedOnline] = useState(true)
+  useEffect(() => {
+    if (controlledOnline !== undefined) {
+      return undefined
+    }
+    const win = globalThis as {
+      readonly addEventListener?: (type: string, fn: () => void) => void
+      readonly removeEventListener?: (type: string, fn: () => void) => void
+      readonly navigator?: { readonly onLine?: boolean }
+    }
+    if (typeof win.navigator?.onLine === 'boolean') {
+      setDetectedOnline(win.navigator.onLine)
+    }
+    if (typeof win.addEventListener !== 'function') {
+      return undefined
+    }
+    const onOnline = () => setDetectedOnline(true)
+    const onOffline = () => setDetectedOnline(false)
+    win.addEventListener('online', onOnline)
+    win.addEventListener('offline', onOffline)
+    return () => {
+      win.removeEventListener?.('online', onOnline)
+      win.removeEventListener?.('offline', onOffline)
+    }
+  }, [controlledOnline])
+  return controlledOnline ?? detectedOnline
+}
+
+function useAndroidPrinterRuntime(options: {
+  readonly providedRuntimeEnv: StackRuntimeEnv | undefined
+  readonly providedLabelPrinter: LabelPrinterDriver | undefined
+  readonly nativePrinterModule: NativeLabelPrinterModule | undefined
+  readonly secureStore: SecureKeyValueStore | undefined
+}) {
+  const { providedRuntimeEnv, providedLabelPrinter, nativePrinterModule, secureStore } = options
+  const [printerSettings, setPrinterSettings] = useState<LabelPrinterSettings | undefined>(
+    undefined,
+  )
+  const settingsRef = useRef<LabelPrinterSettings | undefined>(undefined)
+  settingsRef.current = printerSettings
+
+  useEffect(() => {
+    let cancelled = false
+    void loadLabelPrinterSettings(secureStore).then((loaded) => {
+      if (!cancelled && loaded !== undefined) {
+        setPrinterSettings(loaded)
+      }
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [secureStore])
+
+  const defaultPrinterDriver = useMemo(
+    () =>
+      createAndroidLabelPrinterDriver(() => settingsRef.current, {
+        nativeModule: nativePrinterModule,
+      }),
+    [nativePrinterModule],
+  )
+  const effectivePrinter = providedLabelPrinter ?? defaultPrinterDriver
+
+  const [defaultEnv, setDefaultEnv] = useState<StackRuntimeEnv | undefined>(undefined)
+  useEffect(() => {
+    if (providedRuntimeEnv !== undefined) {
+      return undefined
+    }
+    let cancelled = false
+    void openDefaultAndroidStackRuntimeEnv()
+      .then((env) => {
+        if (!cancelled) {
+          setDefaultEnv(env)
+        }
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [providedRuntimeEnv])
+
+  const runtimeEnv = useMemo<StackRuntimeEnv>(() => {
+    const base = providedRuntimeEnv ?? defaultEnv
+    if (base === undefined) {
+      return {
+        ownerId: 'e1-android-fallback',
+        now: () => Date.now(),
+        locks: () => undefined,
+        storage: () => undefined,
+        setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
+        clearTimeout: (handle) => globalThis.clearTimeout(handle),
+        labelPrinter: effectivePrinter,
+      }
+    }
+    return { ...base, labelPrinter: base.labelPrinter ?? effectivePrinter }
+  }, [defaultEnv, effectivePrinter, providedRuntimeEnv])
+
+  const savePrinter = (next: LabelPrinterSettings) => {
+    setPrinterSettings(next)
+    void saveLabelPrinterSettings(next, secureStore)
+  }
+
+  return { printerSettings, effectivePrinter, runtimeEnv, savePrinter }
+}
+
+function useShiftHandoffState(options: {
+  readonly enterpriseOne: EnterpriseOne | undefined
+  readonly idleLockMs: number | undefined
+  readonly config: AndroidManagedConfig
+  readonly storedSession: StoredAndroidSession | undefined
+  readonly secureStore: SecureKeyValueStore | undefined
+  readonly onSwitchOperator: AndroidPlayerAppProps['onSwitchOperator']
+  readonly onSessionExpired: (error: AisSessionExpiredError) => void
+  readonly runInlineReauth: (
+    task: () => Promise<{
+      readonly enterpriseOne: EnterpriseOne
+      readonly session?: StoredAndroidSession | undefined
+    }>,
+  ) => Promise<void>
+}) {
+  const [shiftOpen, setShiftOpen] = useState(false)
+  const [lockedByIdle, setLockedByIdle] = useState(false)
+  const [shiftBusy, setShiftBusy] = useState(false)
+  const [shiftError, setShiftError] = useState<string | undefined>(undefined)
+
+  useEffect(() => {
+    const ms = options.idleLockMs ?? 0
+    if (ms <= 0 || options.enterpriseOne === undefined || lockedByIdle) {
+      return undefined
+    }
+    const timer = globalThis.setTimeout(() => {
+      setLockedByIdle(true)
+      setShiftOpen(true)
+    }, ms)
+    return () => globalThis.clearTimeout(timer)
+  }, [lockedByIdle, options.enterpriseOne, options.idleLockMs])
+
+  const submitSwitch = async (creds: { readonly userId: string; readonly password: string }) => {
+    setShiftBusy(true)
+    setShiftError(undefined)
+    try {
+      const baseUrl = options.storedSession?.baseUrl ?? options.config.aisBaseUrl
+      await options.runInlineReauth(async () =>
+        options.onSwitchOperator
+          ? { enterpriseOne: await options.onSwitchOperator(creds) }
+          : await signInWithAisToken(
+              {
+                baseUrl,
+                username: creds.userId,
+                password: creds.password,
+                environment:
+                  options.enterpriseOne?.user.environment ?? options.config.defaultEnvironment,
+                role: options.enterpriseOne?.user.role ?? options.config.defaultRole,
+              },
+              options.secureStore,
+              { onSessionExpired: options.onSessionExpired },
+            ),
+      )
+      setLockedByIdle(false)
+      setShiftOpen(false)
+    } catch (caught: unknown) {
+      setShiftError(caught instanceof Error ? caught.message : 'Unable to switch operator.')
+    } finally {
+      setShiftBusy(false)
+    }
+  }
+
+  const unlockWithBiometrics = async (
+    authFn: () => Promise<BiometricAuthResult>,
+  ): Promise<void> => {
+    setShiftBusy(true)
+    setShiftError(undefined)
+    try {
+      const res = await authFn()
+      if (!res.ok) {
+        setShiftError(res.error ?? 'Biometric unlock failed.')
+        return
+      }
+      setLockedByIdle(false)
+      setShiftOpen(false)
+    } catch (caught: unknown) {
+      setShiftError(caught instanceof Error ? caught.message : 'Biometric unlock failed.')
+    } finally {
+      setShiftBusy(false)
+    }
+  }
+
+  return {
+    shiftOpen,
+    setShiftOpen,
+    lockedByIdle,
+    shiftBusy,
+    shiftError,
+    submitSwitch,
+    unlockWithBiometrics,
+  }
+}
+
+function usePlayerAlertsState(
+  enterpriseOne: EnterpriseOne | undefined,
+  stacks: readonly StackSpec[],
+) {
+  const [alertsOpen, setAlertsOpen] = useState(false)
+  const [alertsBusy, setAlertsBusy] = useState(false)
+  const [alertsError, setAlertsError] = useState<string | undefined>(undefined)
+  const [watchlistAlerts, setWatchlistAlerts] = useState<readonly WatchlistAlertEvent[]>([])
+  const [notifications, setNotifications] = useState<readonly JdeNotificationItem[]>([])
+
+  const rules = useMemo(() => stacks.flatMap((s) => s.meta.watchlistAlerts ?? []), [stacks])
+
+  const refreshAlerts = async () => {
+    if (enterpriseOne === undefined) {
+      return
+    }
+    setAlertsBusy(true)
+    setAlertsError(undefined)
+    try {
+      const monitor = createWatchlistAlertMonitor({
+        client: enterpriseOne.client,
+        watchlists: rules,
+        includeNotifications: enterpriseOne.client.callAISService !== undefined,
+      })
+      const polled = await monitor.pollOnce()
+      setWatchlistAlerts(polled.triggeredAlerts)
+      if (polled.newNotifications.length > 0) {
+        setNotifications(polled.newNotifications)
+      } else if (enterpriseOne.client.callAISService !== undefined) {
+        setNotifications(await listJdeNotifications(enterpriseOne.client).catch(() => []))
+      }
+    } catch (caught: unknown) {
+      setAlertsError(caught instanceof Error ? caught.message : 'Unable to poll JDE alerts.')
+    } finally {
+      setAlertsBusy(false)
+    }
+  }
+
+  return {
+    alertsOpen,
+    setAlertsOpen,
+    alertsBusy,
+    alertsError,
+    watchlistAlerts,
+    notifications,
+    alertCount: watchlistAlerts.length + notifications.filter((n) => n.unread).length,
+    refreshAlerts,
+    clearAlerts: () => {
+      setWatchlistAlerts([])
+      setNotifications([])
+    },
+  }
+}
+
+function renderPlayerModalSheets(options: {
+  readonly props: AndroidPlayerAppProps
+  readonly ctrl: ReturnType<typeof useAndroidPlayerController>
+  readonly printer: ReturnType<typeof useAndroidPrinterRuntime>
+  readonly shift: ReturnType<typeof useShiftHandoffState>
+  readonly alerts: ReturnType<typeof usePlayerAlertsState>
+  readonly isOnline: boolean
+  readonly printerModalOpen: boolean
+  readonly diagnosticsOpen: boolean
+  readonly cameraScanHandler: ((barcode: string) => void) | undefined
+  readonly onClosePrinter: () => void
+  readonly onCloseDiagnostics: () => void
+  readonly onClearCameraScan: () => void
+  readonly handleBiometricUnlock: () => Promise<BiometricAuthResult>
+}): ReactNode {
+  const { props, ctrl, printer, shift, alerts, isOnline } = options
+  return (
+    <>
+      <AlertsDrawerSheet
+        busy={alerts.alertsBusy}
+        error={alerts.alertsError}
+        notifications={alerts.notifications}
+        onClearAlerts={alerts.clearAlerts}
+        onClose={() => alerts.setAlertsOpen(false)}
+        onRefresh={() => void alerts.refreshAlerts()}
+        open={alerts.alertsOpen}
+        watchlistAlerts={alerts.watchlistAlerts}
+      />
+      <FleetDiagnosticsModal
+        collector={ctrl.telemetry}
+        deviceId={ctrl.deviceId}
+        environment={ctrl.enterpriseOne?.user.environment ?? ctrl.config.defaultEnvironment ?? ''}
+        isOnline={isOnline}
+        mdmSource={ctrl.config.source}
+        onClose={options.onCloseDiagnostics}
+        onExportBundle={props.onExportDiagnosticsBundle}
+        open={options.diagnosticsOpen}
+        printerSummary={formatPrinterSummary(printer.printerSettings)}
+        scannerPreset={ctrl.scanner.kind}
+      />
+      <PrinterSetupModal
+        nativeModule={props.nativePrinterModule}
+        onClose={options.onClosePrinter}
+        onSave={printer.savePrinter}
+        open={options.printerModalOpen}
+        printerDriver={printer.effectivePrinter}
+        settings={printer.printerSettings}
+      />
+      {ctrl.enterpriseOne !== undefined ? (
+        <ShiftHandoffSheet
+          busy={shift.shiftBusy}
+          currentUserId={ctrl.enterpriseOne.user.userId}
+          error={shift.shiftError}
+          lockedByIdle={shift.lockedByIdle}
+          onBiometricUnlock={() => void shift.unlockWithBiometrics(options.handleBiometricUnlock)}
+          onClose={() => shift.setShiftOpen(false)}
+          onSwitchOperator={(creds) => {
+            void shift.submitSwitch(creds)
+          }}
+          open={shift.shiftOpen}
+        />
+      ) : null}
+      <CameraScanModal
+        onClose={options.onClearCameraScan}
+        onScanned={(barcode) => {
+          const cb = options.cameraScanHandler
+          options.onClearCameraScan()
+          cb?.(barcode)
+        }}
+        open={options.cameraScanHandler !== undefined}
+        renderCamera={props.renderCamera}
+      />
+      {renderActiveReauthSheet({
+        enterpriseOne: ctrl.enterpriseOne,
+        storedSession: ctrl.storedSession,
+        config: ctrl.config,
+        reauthReason: ctrl.reauthReason,
+        reauthBusy: ctrl.reauthBusy,
+        reauthError: ctrl.reauthError,
+        secureStore: props.secureStore,
+        onOidcLaunchAuth: props.onOidcLaunchAuth,
+        onReauthenticate: props.onReauthenticate,
+        onSessionExpired: ctrl.handleSessionExpired,
+        runInlineReauth: ctrl.runInlineReauth,
+        onSignOut: ctrl.handleSignOut,
+        onDismiss: () => ctrl.setReauthReason(undefined),
+      })}
+    </>
+  )
+}
+
+/** Mode A Android Handheld Player for JD Edwards EnterpriseOne Stacks (Zebra & Honeywell). */
+export function AndroidPlayerApp(props: AndroidPlayerAppProps) {
+  const ctrl = useAndroidPlayerController(props)
+  const isOnline = useDeviceConnectivity(props.isOnline)
+  const printer = useAndroidPrinterRuntime({
+    providedRuntimeEnv: props.runtimeEnv,
+    providedLabelPrinter: props.labelPrinter,
+    nativePrinterModule: props.nativePrinterModule,
+    secureStore: props.secureStore,
+  })
+  const shift = useShiftHandoffState({
+    enterpriseOne: ctrl.enterpriseOne,
+    idleLockMs: props.idleLockMs,
+    config: ctrl.config,
+    storedSession: ctrl.storedSession,
+    secureStore: props.secureStore,
+    onSwitchOperator: props.onSwitchOperator,
+    onSessionExpired: ctrl.handleSessionExpired,
+    runInlineReauth: ctrl.runInlineReauth,
+  })
+  const alerts = usePlayerAlertsState(ctrl.enterpriseOne, ctrl.stacks)
+  const [printerModalOpen, setPrinterModalOpen] = useState(false)
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false)
+  const [cameraScanHandler, setCameraScanHandler] = useState<
+    ((barcode: string) => void) | undefined
+  >(undefined)
+  const photoDriver = useMemo(
+    () => props.photoDriver ?? createExpoPhotoCaptureDriver(),
+    [props.photoDriver],
+  )
+  const signInHandlers = buildPlayerSignInHandlers({
+    config: ctrl.config,
+    secureStore: props.secureStore,
+    onOidcLaunchAuth: props.onOidcLaunchAuth,
+    onSessionExpired: ctrl.handleSessionExpired,
+    runAuthFlow: ctrl.runAuthFlow,
+  })
+  const handleCaptureLocation = props.onCaptureLocation ?? (() => captureExpoLocation())
+  const handleImportSpreadsheet = props.onImportSpreadsheet ?? (() => pickExpoSpreadsheet())
+  const handleSharePdf =
+    props.onSharePdf ??
+    ((fileName: string, dataUri: string) => {
+      void shareExpoPdfDataUri(fileName, dataUri)
+    })
+  const handleBiometricUnlock = props.onBiometricUnlock ?? (() => authenticateExpoBiometric())
+
+  return (
+    <NativeThemeProvider feedback={ctrl.feedback}>
+      {renderPlayerScreen({
+        booting: ctrl.booting,
+        authBusy: ctrl.authBusy,
+        authError: ctrl.authError,
+        config: ctrl.config,
+        enterpriseOne: ctrl.enterpriseOne,
+        activeStack: ctrl.activeStack,
+        stacks: ctrl.stacks,
+        skippedCount: ctrl.skippedCount,
+        catalogWarning: ctrl.catalogWarning,
+        catalogLoading: ctrl.catalogLoading,
+        runtimeEnv: printer.runtimeEnv,
+        scanner: ctrl.scanner,
+        photoDriver,
+        isOnline,
+        printerSummary: formatPrinterSummary(printer.printerSettings),
+        alertCount: alerts.alertCount,
+        onOpenAlerts: () => {
+          alerts.setAlertsOpen(true)
+          void alerts.refreshAlerts()
+        },
+        onOpenDiagnostics: () => setDiagnosticsOpen(true),
+        onOpenPrinterSetup: () => setPrinterModalOpen(true),
+        onOpenShiftHandoff: () => shift.setShiftOpen(true),
+        onRequestCameraScan: (onScanned) => setCameraScanHandler(() => onScanned),
+        onCaptureLocation: handleCaptureLocation,
+        onImportSpreadsheet: handleImportSpreadsheet,
+        onSharePdf: handleSharePdf,
+        ...signInHandlers,
+        onLaunchDemo: ctrl.handleLaunchDemo,
+        onSelectStack: ctrl.setActiveStack,
+        onCloseStack: () => ctrl.setActiveStack(undefined),
+        onRefreshCatalog: () => {
+          if (ctrl.enterpriseOne !== undefined) {
+            void ctrl.refreshCatalog(ctrl.enterpriseOne)
+          }
+        },
+        onSignOut: ctrl.handleSignOut,
+      })}
+      {renderPlayerModalSheets({
+        props,
+        ctrl,
+        printer,
+        shift,
+        alerts,
+        isOnline,
+        printerModalOpen,
+        diagnosticsOpen,
+        cameraScanHandler,
+        onClosePrinter: () => setPrinterModalOpen(false),
+        onCloseDiagnostics: () => setDiagnosticsOpen(false),
+        onClearCameraScan: () => setCameraScanHandler(undefined),
+        handleBiometricUnlock,
+      })}
+    </NativeThemeProvider>
+  )
+}
+
+const styles = StyleSheet.create({
+  headerActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: m.space1,
+  },
+  listGap: {
+    gap: m.space3,
+  },
+})

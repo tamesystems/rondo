@@ -1,0 +1,313 @@
+import { describe, expect, it } from 'vite-plus/test'
+
+import { AisSessionExpiredError } from '@tamesystems/rondo-host'
+import type { StackSpec } from '@tamesystems/rondo-stacks/core'
+
+import {
+  analyzeDependencyGraph,
+  analyzeOrchestrationGraph,
+  buildJasLaunchUrl,
+  buildSampleContractPayload,
+  compileOrchestrationToXStateConfig,
+  createOfflineStudioClient,
+  createStudioReadClient,
+  diffOrchestrationDocuments,
+  diffOrchestrationGraphs,
+  isAllowedStudioReadPath,
+  lintOrchestrationDocument,
+  parseOpenApiCatalog3,
+  parseOrchestrationMetadata,
+  parseStudioTreeList,
+  serializeOrchestrationMetadata,
+  STUDIO_COMPONENTS,
+  traceOrchestrationImpact,
+  validateAndSimulateContract,
+} from './core.ts'
+
+describe('@tamesystems/rondo-orchestrator/core', () => {
+  it('registers all 19 EnterpriseOne Studio component mappings and allowlists read-only routes', () => {
+    expect(STUDIO_COMPONENTS).toHaveLength(19)
+    expect(isAllowedStudioReadPath('/jderest/studio/getStudioVersion')).toBe(true)
+    expect(isAllowedStudioReadPath('/jderest/studio/udo/getTreeList/ORCH')).toBe(true)
+    expect(isAllowedStudioReadPath('/jderest/studio/udo/getSingle/ORCH/ORCH_1')).toBe(true)
+    expect(isAllowedStudioReadPath('/jderest/discover')).toBe(true)
+    expect(isAllowedStudioReadPath('/jderest/v3/open-api-catalog3')).toBe(true)
+    // Mutating and traversal routes must be refused
+    expect(isAllowedStudioReadPath('/jderest/studio/udo/save/ORCH')).toBe(false)
+    expect(isAllowedStudioReadPath('/jderest/studio/udo/delete/ORCH/ORCH_1')).toBe(false)
+    expect(isAllowedStudioReadPath('/jderest/studio/udo/reserve/ORCH/ORCH_1')).toBe(false)
+    expect(isAllowedStudioReadPath('/jderest/studio/udo/getSingle/ORCH/../save')).toBe(false)
+  })
+
+  it('sends Studio auth headers, parses responses, and handles HTTP 444 expiry', async () => {
+    const seenHeaders: Record<string, string>[] = []
+    let expiredFired = false
+    const client = createStudioReadClient({
+      allowInsecureHttp: true,
+      session: {
+        endpoint: 'http://localhost:7077',
+        token: 'STUDIO_TOK_123',
+        username: 'JDE',
+        environment: 'JDV920',
+        role: '*ALL',
+      },
+      onSessionExpired: () => {
+        expiredFired = true
+      },
+      fetch: async (input, init) => {
+        let url: string
+        if (typeof input === 'string') {
+          url = input
+        } else if (input instanceof URL) {
+          url = input.href
+        } else {
+          url = input.url
+        }
+        seenHeaders.push((init?.headers ?? {}) as Record<string, string>)
+        if (url.endsWith('/getStudioVersion')) {
+          return new Response(
+            JSON.stringify({ version: '9.2.26.2', defaultThreads: '10', maxThreads: '40' }),
+            { status: 200 },
+          )
+        }
+        if (url.includes('/getTreeList/ORCH')) {
+          return new Response(
+            JSON.stringify([
+              {
+                attr: { group: 'Shared' },
+                children: [
+                  {
+                    attr: {
+                      omwObjectName: 'ORCH_999',
+                      name: 'ORCH_Test',
+                      description: 'Demo',
+                      prodCode: '41',
+                      group: 'Shared',
+                    },
+                  },
+                ],
+              },
+            ]),
+            { status: 200 },
+          )
+        }
+        if (url.includes('/getSingle/ORCH/ORCH_EXPIRED')) {
+          return new Response(JSON.stringify({ message: 'Invalid token' }), { status: 444 })
+        }
+        return new Response(JSON.stringify({ genericInput: 'https://jas.example.com/jde' }), {
+          status: 200,
+        })
+      },
+    })
+
+    const ver = await client.getStudioVersion()
+    expect(ver.version).toBe('9.2.26.2')
+    expect(seenHeaders[0]?.['jde-AIS-Auth']).toBe('STUDIO_TOK_123')
+    expect(seenHeaders[0]?.['jde-AIS-Auth-Device']).toBe('JDE__Studio')
+    expect(seenHeaders[0]?.['jde-User-Name']).toBe('JDE')
+
+    const tree = await client.listComponentTree('orchestration')
+    expect(tree).toHaveLength(1)
+    expect(tree[0]?.omwObjectName).toBe('ORCH_999')
+    expect(tree[0]?.lifecycle).toBe('shared')
+
+    const monitorUrl = await client.getJasMonitorUrl('monitor')
+    expect(monitorUrl).toBe('https://jas.example.com/jde/ShortcutLauncher?OID=P980060X_W980060XB')
+    expect(buildJasLaunchUrl('https://jas.example.com/jde', 'stateful')).toContain(
+      'P980080_W980080A',
+    )
+
+    await expect(client.getSingleUdo('ORCH', 'ORCH_EXPIRED')).rejects.toBeInstanceOf(
+      AisSessionExpiredError,
+    )
+    expect(expiredFired).toBe(true)
+  })
+
+  it('preserves undocumented Oracle metadata fields across lossless round-trip serialization', () => {
+    const rawMeta: Record<string, unknown> = {
+      name: 'ORCH_RoundTrip',
+      description: 'Original',
+      productCode: '41',
+      undocumentedOracleFlag: { keepMe: 42 },
+      statefulVersion: '3',
+      inputTypes: [{ name: 'ItemNumber', type: 'String', required: true, oracleHint: 'LITM' }],
+      outputs: [{ name: 'DocNum', source: 'P4113.DOC', customAliasFlag: true }],
+      orchestrationSteps: [
+        {
+          id: 'rule_1',
+          name: 'Check Qty',
+          type: 'Rule',
+          vendorPosition: { x: 120, y: 80 },
+          trueActions: [{ id: 's_ok', name: 'Post Transfer', type: 'FormRequest', extraKey: 'ok' }],
+          falseActions: [{ id: 's_no', name: 'Send Alert', type: 'Notification' }],
+        },
+      ],
+    }
+
+    const doc = parseOrchestrationMetadata(rawMeta, {
+      omwObjectName: 'ORCH_RT_01',
+      lifecycle: 'shared',
+    })
+    const edited = { ...doc, description: 'Updated locally' }
+    const serialized = serializeOrchestrationMetadata(edited)
+
+    expect(serialized['description']).toBe('Updated locally')
+    expect(serialized['undocumentedOracleFlag']).toEqual({ keepMe: 42 })
+    expect(serialized['statefulVersion']).toBe('3')
+    const serializedSteps = serialized['orchestrationSteps'] as Record<string, unknown>[]
+    expect(serializedSteps[0]?.['vendorPosition']).toEqual({ x: 120, y: 80 })
+    const trueActions = serializedSteps[0]?.['trueActions'] as Record<string, unknown>[]
+    expect(trueActions[0]?.['extraKey']).toBe('ok')
+
+    const diffs = diffOrchestrationDocuments(doc, edited)
+    expect(diffs).toHaveLength(1)
+    expect(diffs[0]?.path).toBe('meta.description')
+  })
+
+  it('analyzes orchestrations via @statelyai/graph + XState v6 and exports Mermaid & XState JSON', async () => {
+    const client = createOfflineStudioClient()
+    const single = await client.getSingleUdo('ORCH', 'ORCH_260101001')
+    const doc = parseOrchestrationMetadata(single.metaData, {
+      omwObjectName: single.omwObjectName,
+      name: single.name,
+      description: single.description,
+      lifecycle: single.lifecycle,
+    })
+
+    const analysis = analyzeOrchestrationGraph(doc)
+    expect(analysis.isAcyclic).toBe(true)
+    expect(analysis.cycleCount).toBe(0)
+    expect(analysis.unreachableStepIds).toEqual([])
+    expect(analysis.graphSimplePathCount).toBeGreaterThanOrEqual(2)
+    expect(analysis.executionScenarios.length).toBeGreaterThanOrEqual(2)
+    expect(analysis.mermaidFlowchart).toContain('flowchart')
+    expect(analysis.mermaidState).toContain('stateDiagram')
+
+    const xcfg = compileOrchestrationToXStateConfig(doc)
+    expect(xcfg.states['complete']).toEqual({ type: 'final' })
+    expect(xcfg.states['failed']).toEqual({ type: 'final' })
+
+    const modified = {
+      ...doc,
+      steps: [
+        ...doc.steps,
+        {
+          id: 'step_extra',
+          name: 'Extra Step',
+          type: 'Connector' as const,
+          transformations: [],
+          trueActions: [],
+          falseActions: [],
+          extra: {},
+        },
+      ],
+    }
+    const gDiff = diffOrchestrationGraphs(doc, modified)
+    expect(gDiff.addedNodeIds).toContain('step_step_extra')
+
+    const depAnalysis = analyzeDependencyGraph('ORCH_A', 'Orch A', [
+      { direction: 'uses', omwObjectName: 'ORCH_B', name: 'Orch B', udoType: 'ORCH' },
+      { direction: 'usedBy', omwObjectName: 'ORCH_B', name: 'Orch B', udoType: 'ORCH' },
+    ])
+    expect(depAnalysis.isAcyclic).toBe(false)
+    expect(depAnalysis.cycles.length).toBeGreaterThan(0)
+  })
+
+  it('lints structural issues, traces Stack impact & contract drift, and runs local dry-run traces', async () => {
+    const client = createOfflineStudioClient()
+    const single = await client.getSingleUdo('ORCH', 'ORCH_260101001')
+    const doc = parseOrchestrationMetadata(single.metaData, {
+      omwObjectName: single.omwObjectName,
+      name: single.name,
+      lifecycle: single.lifecycle,
+    })
+
+    const badDoc = {
+      ...doc,
+      steps: [
+        ...doc.steps,
+        {
+          id: 'step_self',
+          name: 'Self Call',
+          type: 'Orchestration' as const,
+          udoName: doc.omwObjectName,
+          transformations: [],
+          trueActions: [],
+          falseActions: [],
+          extra: {},
+        },
+      ],
+    }
+    const lintIssues = lintOrchestrationDocument(badDoc, [
+      {
+        direction: 'uses',
+        omwObjectName: 'SREQ_DRAFT',
+        name: 'Draft Req',
+        udoType: 'SREQ',
+        lifecycle: 'draft',
+      },
+    ])
+    expect(lintIssues.some((i) => i.code === 'CIRCULAR_ORCHESTRATION')).toBe(true)
+    expect(lintIssues.some((i) => i.code === 'UNSHARED_DEPENDENCY')).toBe(true)
+
+    const sampleStack: StackSpec = {
+      version: 1,
+      meta: { id: 'transfer-handheld', title: 'Handheld Transfer', targets: ['e1', 'android'] },
+      initialState: {},
+      initialCard: 'home',
+      orchestrations: {
+        postTransfer: {
+          name: 'ORCH_InventoryTransfer',
+          label: 'Post Inventory Transfer',
+          mode: 'mutation',
+          inputFormat: 'inputs',
+        },
+      },
+      cards: [
+        {
+          id: 'home',
+          title: 'Home',
+          onEnter: [
+            {
+              type: 'callOrchestration',
+              binding: 'postTransfer',
+              inputs: { BranchPlant: '   M30', UnknownInput: 'X' },
+            },
+          ],
+          blocks: [],
+        },
+      ],
+    }
+    const usages = traceOrchestrationImpact(doc, [sampleStack])
+    expect(usages).toHaveLength(1)
+    expect(usages[0]?.stackId).toBe('transfer-handheld')
+    expect(usages[0]?.driftWarnings.some((w) => w.includes('UnknownInput'))).toBe(true)
+    expect(usages[0]?.driftWarnings.some((w) => w.includes('ItemNumber'))).toBe(true)
+
+    const samplePayload = buildSampleContractPayload(doc)
+    const dryTrue = validateAndSimulateContract(doc, samplePayload, { step_rule_lot_ok: true })
+    expect(dryTrue.valid).toBe(true)
+    expect(dryTrue.trace.some((t) => t.stepId === 'step_p4113_transfer')).toBe(true)
+
+    const dryFalse = validateAndSimulateContract(doc, samplePayload, { step_rule_lot_ok: false })
+    expect(dryFalse.trace.some((t) => t.stepId === 'step_notify_hold')).toBe(true)
+
+    // Tree and OpenAPI helper edge parsing
+    expect(parseStudioTreeList([], 'orchestration')).toEqual([])
+    const ops = parseOpenApiCatalog3({
+      paths: {
+        '/jderest/orchestrator/ORCH_Demo': {
+          post: {
+            summary: 'Demo',
+            requestBody: {
+              content: {
+                'application/json': { schema: { properties: { Item: { type: 'string' } } } },
+              },
+            },
+          },
+        },
+      },
+    })
+    expect(ops[0]?.requestProperties).toEqual(['Item'])
+  })
+})

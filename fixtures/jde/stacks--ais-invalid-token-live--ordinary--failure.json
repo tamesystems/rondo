@@ -1,0 +1,16 @@
+{
+  "page": "stacks",
+  "orchestration": "AIS_INVALID_TOKEN_LIVE",
+  "kind": "ordinary",
+  "expected": "failure",
+  "status": 444,
+  "capturedAt": "2026-12-11T21:24:50.239Z",
+  "environment": "JPS920",
+  "response": {
+    "message": "Invalid [REDACTED] Request a New Token",
+    "exception": "Exception",
+    "timeStamp": "2026-12-11T21:24:50.230+0000",
+    "status": "ERROR",
+    "exceptionId": "b309cd45-cc0e-4a4d-a0a5-191684b71756"
+  }
+}
