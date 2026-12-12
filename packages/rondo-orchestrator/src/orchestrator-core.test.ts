@@ -316,4 +316,90 @@ describe('@tamesystems/rondo-orchestrator/core', () => {
     })
     expect(ops[0]?.requestProperties).toEqual(['Item'])
   })
+
+  it('parses live Tools 9.2.26.2 fs_DATABROWSE_* envelopes for tables, forms, and versions', async () => {
+    const client = createStudioReadClient({
+      allowInsecureHttp: true,
+      session: {
+        endpoint: 'http://localhost:7077',
+        token: 'STUDIO_TOK_DB',
+        username: 'JDE',
+        environment: 'JDV920',
+        role: '*ALL',
+      },
+      fetch: async (input) => {
+        let url: string
+        if (typeof input === 'string') {
+          url = input
+        } else if (input instanceof URL) {
+          url = input.href
+        } else {
+          url = input.url
+        }
+        if (url.includes('/getTableOrView/F41021')) {
+          return new Response(
+            JSON.stringify({
+              fs_DATABROWSE_F41021: {
+                data: {
+                  gridData: {
+                    columnInfo: {
+                      F41021_ITM: {
+                        dataType: 9,
+                        tableName: 'F41021',
+                        ddAlias: 'ITM',
+                        title: 'Short Item No',
+                      },
+                      F41021_MCU: {
+                        dataType: 2,
+                        tableName: 'F41021',
+                        ddAlias: 'MCU',
+                        title: 'Business Unit',
+                      },
+                    },
+                  },
+                },
+              },
+            }),
+            { status: 200 },
+          )
+        }
+        if (url.includes('/getFormList/P4210')) {
+          return new Response(
+            JSON.stringify({
+              fs_DATABROWSE_F9865: {
+                data: {
+                  gridData: {
+                    rowset: [{ F9865_FMNM: 'W4210A', F9865_MD: 'Sales Order Detail Revisions' }],
+                  },
+                },
+              },
+            }),
+            { status: 200 },
+          )
+        }
+        return new Response(
+          JSON.stringify({
+            fs_DATABROWSE_F983051: {
+              data: {
+                gridData: {
+                  rowset: [{ F983051_VERS: 'ZJDE0001', F983051_JD: 'Sales Order Entry' }],
+                },
+              },
+            },
+          }),
+          { status: 200 },
+        )
+      },
+    })
+
+    const cols = await client.getTableOrViewSchema('F41021')
+    expect(cols).toEqual([
+      { alias: 'ITM', title: 'Short Item No', dataType: 'Numeric', table: 'F41021' },
+      { alias: 'MCU', title: 'Business Unit', dataType: 'String', table: 'F41021' },
+    ])
+    const forms = await client.getApplicationForms('P4210')
+    expect(forms).toEqual([{ formName: 'W4210A', title: 'Sales Order Detail Revisions' }])
+    const versions = await client.getApplicationVersions('P4210')
+    expect(versions).toEqual([{ version: 'ZJDE0001', title: 'Sales Order Entry' }])
+  })
 })

@@ -529,42 +529,111 @@ function extractArrayPayload(payload: unknown, keys: readonly string[]): readonl
   return []
 }
 
+const JDE_DATABROWSE_TYPE_LABELS: Readonly<Record<number, string>> = {
+  1: 'Character',
+  2: 'String',
+  9: 'Numeric',
+  11: 'Date',
+  15: 'UTime',
+}
+
+function findDataBrowseGridData(payload: unknown): Record<string, unknown> | undefined {
+  if (!isPlainRecord(payload)) {
+    return undefined
+  }
+  for (const [key, val] of Object.entries(payload)) {
+    if (!key.startsWith('fs_DATABROWSE_') || !isPlainRecord(val)) {
+      continue
+    }
+    const data = val['data']
+    if (isPlainRecord(data) && isPlainRecord(data['gridData'])) {
+      return data['gridData']
+    }
+  }
+  return undefined
+}
+
+function readDataBrowseType(item: Record<string, unknown>): string {
+  const raw = item['dataType'] ?? item['type']
+  if (typeof raw === 'number') {
+    return JDE_DATABROWSE_TYPE_LABELS[raw] ?? String(raw)
+  }
+  return typeof raw === 'string' && raw.trim() !== '' ? raw.trim() : 'String'
+}
+
+function parseDataBrowseColumnInfo(
+  gridData: Record<string, unknown>,
+  tableOrView: string,
+): readonly StudioTableColumnInfo[] {
+  const colInfo = gridData['columnInfo']
+  if (!isPlainRecord(colInfo)) {
+    return []
+  }
+  const out: StudioTableColumnInfo[] = []
+  for (const [key, entry] of Object.entries(colInfo)) {
+    if (!isPlainRecord(entry)) {
+      continue
+    }
+    const alias = readFirstString(entry, ['ddAlias', 'alias', 'column']) || key
+    out.push({
+      alias,
+      title: readFirstString(entry, ['title', 'description', 'label']) || alias,
+      dataType: readDataBrowseType(entry),
+      table: readFirstString(entry, ['tableName', 'table']) || tableOrView,
+    })
+  }
+  return out
+}
+
 function parseTableColumns(
   payload: unknown,
   tableOrView: string,
 ): readonly StudioTableColumnInfo[] {
   const rawCols = extractArrayPayload(payload, ['columns', 'tableColumns'])
+  if (rawCols.length === 0) {
+    const gridData = findDataBrowseGridData(payload)
+    if (gridData) {
+      return parseDataBrowseColumnInfo(gridData, tableOrView)
+    }
+    return []
+  }
   const out: StudioTableColumnInfo[] = []
   for (const item of rawCols) {
     if (!isPlainRecord(item)) {
       continue
     }
-    const alias = readFirstString(item, ['alias', 'column', 'name', 'id'])
+    const alias = readFirstString(item, ['ddAlias', 'alias', 'column', 'name', 'id'])
     if (alias === '') {
       continue
     }
     out.push({
       alias,
       title: readFirstString(item, ['title', 'description', 'label']) || alias,
-      dataType: readFirstString(item, ['dataType', 'type']) || 'String',
+      dataType: readDataBrowseType(item),
       table: readFirstString(item, ['table', 'tableName']) || tableOrView,
     })
   }
   return out
 }
 
+function extractGridRowset(payload: unknown): readonly unknown[] {
+  const gridData = findDataBrowseGridData(payload)
+  return gridData && Array.isArray(gridData['rowset']) ? gridData['rowset'] : []
+}
+
 function parseFormList(payload: unknown): readonly StudioFormSummary[] {
-  const raw = extractArrayPayload(payload, ['forms'])
+  const direct = extractArrayPayload(payload, ['forms'])
+  const raw = direct.length > 0 ? direct : extractGridRowset(payload)
   const out: StudioFormSummary[] = []
   for (const item of raw) {
     if (typeof item === 'string') {
       out.push({ formName: item, title: item })
     } else if (isPlainRecord(item)) {
-      const formName = readFirstString(item, ['formName', 'name', 'id', 'value'])
+      const formName = readFirstString(item, ['formName', 'F9865_FMNM', 'name', 'id', 'value'])
       if (formName !== '') {
         out.push({
           formName,
-          title: readFirstString(item, ['title', 'label', 'description']) || formName,
+          title: readFirstString(item, ['title', 'F9865_MD', 'label', 'description']) || formName,
         })
       }
     }
@@ -573,15 +642,19 @@ function parseFormList(payload: unknown): readonly StudioFormSummary[] {
 }
 
 function parseVersionList(payload: unknown): readonly StudioVersionSummary[] {
-  const raw = extractArrayPayload(payload, ['versions'])
+  const direct = extractArrayPayload(payload, ['versions'])
+  const raw = direct.length > 0 ? direct : extractGridRowset(payload)
   const out: StudioVersionSummary[] = []
   for (const item of raw) {
     if (typeof item === 'string') {
       out.push({ version: item, title: item })
     } else if (isPlainRecord(item)) {
-      const version = readFirstString(item, ['version', 'name', 'value'])
+      const version = readFirstString(item, ['version', 'F983051_VERS', 'name', 'value'])
       if (version !== '') {
-        out.push({ version, title: readFirstString(item, ['title', 'description']) || version })
+        out.push({
+          version,
+          title: readFirstString(item, ['title', 'F983051_JD', 'description']) || version,
+        })
       }
     }
   }
