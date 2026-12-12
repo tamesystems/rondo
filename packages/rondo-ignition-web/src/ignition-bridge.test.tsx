@@ -364,4 +364,93 @@ describe('Ignition Perspective Phase I-2: bridge, runtime env & inline 444 re-au
     expect(reduced.gatewayConnected).toBe(false)
     expect(reduced.tagInputs?.scaleWeight).toEqual({ value: 99, quality: 'Good' })
   })
+
+  it('dynamically loads role-scoped Mode A catalog stacks when catalogSpecs prop is omitted', async () => {
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const fakeFetch: typeof globalThis.fetch = async (input, init) => {
+      let url: string
+      if (typeof input === 'string') {
+        url = input
+      } else {
+        url = input instanceof URL ? input.href : input.url
+      }
+      if (url.endsWith('/ais/invoke')) {
+        const rawBody = typeof init?.body === 'string' ? init.body : '{}'
+        const body = JSON.parse(rawBody) as { name?: string }
+        if (body.name === 'E1STACKS_ORCH_USERROLES') {
+          return new Response(
+            JSON.stringify({
+              ServiceRequest1: {
+                fs_DATABROWSE_V95921: {
+                  data: { gridData: { rowset: [{ F95921_FRROLE: 'PLANT_OP' }] } },
+                },
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          )
+        }
+        if (body.name === 'E1STACKS_ORCH_STACKLIST') {
+          return new Response(
+            JSON.stringify({
+              ServiceRequest1: {
+                fs_DATABROWSE_F55STACKS: {
+                  data: {
+                    gridData: {
+                      rowset: [
+                        {
+                          F55STACKS_KY: 'wo-complete-live',
+                          F55STACKS_DL01: 'Live Plant Completion',
+                          F55STACKS_OBNM: 'wo-complete-live_v1.0.0',
+                          F55STACKS_CAT: 'Manufacturing',
+                          F55STACKS_MODE: 'MUTATION',
+                          F55STACKS_STAT: 'PUBLISHED',
+                          F55STACKS_VER: '1.0.0',
+                        },
+                      ],
+                    },
+                  },
+                },
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          )
+        }
+        if (body.name === 'E1STACKS_ORCH_GETSPEC') {
+          const base = buildSampleMesSpec()
+          return new Response(
+            JSON.stringify({
+              text: JSON.stringify({
+                ...base,
+                meta: { ...base.meta, id: 'wo-complete-live', title: 'Live Plant Completion' },
+              }),
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          )
+        }
+      }
+      return new Response(JSON.stringify({ value: null }), { status: 404 })
+    }
+
+    const root = createRoot(container)
+    root.render(
+      <IgnitionStackHost
+        playerProps={{
+          mode: 'catalog',
+          viewport: 'hmi',
+          user: { userId: 'LINE_OP', role: 'PLANT_OP' },
+          tagInputs: { scaleWeight: { value: 980, quality: 'Good' } },
+          fetch: fakeFetch,
+          csrfToken: 'csrf-1',
+        }}
+      />,
+    )
+    root.flush()
+    await new Promise((r) => setTimeout(r, 40))
+    root.flush()
+    expect(container.textContent).toContain('Live Plant Completion')
+    expect(container.textContent).toContain('980')
+    root.dispose()
+    container.remove()
+  })
 })

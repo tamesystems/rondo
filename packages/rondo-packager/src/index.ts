@@ -23,9 +23,12 @@ export {
   bakeIgnitionProjectBrowserZip,
   buildIgnitionProjectFiles,
   defaultIgnitionProjectName,
+  pushIgnitionProjectToGateway,
   type IgnitionBrowserZipResult,
   type IgnitionExportSpecLike,
   type IgnitionExportTagSpec,
+  type IgnitionGatewayPushOptions,
+  type IgnitionGatewayPushResult,
   type IgnitionProjectOptions,
 } from './ignition-project.ts'
 export {

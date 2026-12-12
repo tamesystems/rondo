@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vite-plus/test'
 
 import { createStudioGatewayHandler, type StudioGatewayAuditRecord } from './studio-gateway.ts'
+import { parseStudioGatewayEnv, studioGatewayPlugin } from './vite.ts'
 
 describe('same-origin Studio Gateway middleware', () => {
   it('enforces route allowlisting, DV write gating, server-side cookie affinity, and body-free audit logs', async () => {
@@ -89,5 +90,25 @@ describe('same-origin Studio Gateway middleware', () => {
     expect(serializedAudits).not.toContain('SRV_COOKIE_123')
     expect(serializedAudits).not.toContain('do_not_log')
     expect(audits.some((a) => a.writeOperation && a.status === 200)).toBe(true)
+  })
+
+  it('parses E1_STUDIO_* env settings and configures both dev and preview Vite servers', () => {
+    expect(parseStudioGatewayEnv({})).toBeUndefined()
+    const opts = parseStudioGatewayEnv({
+      E1_STUDIO_URL: 'https://ais.dv.example.com',
+      E1_STUDIO_ENV: 'JDV920',
+      E1_STUDIO_ALLOW_WRITES: 'true',
+    })
+    expect(opts).toEqual({
+      upstreamBaseUrl: 'https://ais.dv.example.com',
+      environment: 'JDV920',
+      mountPath: '/api/studio',
+      allowWrites: true,
+      allowInsecureHttp: false,
+    })
+    const plugin = studioGatewayPlugin(opts!)
+    expect(plugin.name).toBe('e1-pages:studio-gateway')
+    expect(typeof plugin.configureServer).toBe('function')
+    expect(typeof plugin.configurePreviewServer).toBe('function')
   })
 })

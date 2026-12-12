@@ -235,6 +235,43 @@ public final class E1StacksRouteCore {
     return HttpRes.json(200, out);
   }
 
+  /** Fetches the role-scoped Mode A JDE stack catalog via {@code E1STACKS_ORCH_STACKLIST}. */
+  public HttpRes handleCatalog(HttpReq req, String queryProfile, String queryRole) {
+    HttpRes guard = enforceSessionAndCsrf(req, false);
+    if (guard != null) {
+      return guard;
+    }
+    String profileId = pickFirstNonBlank(queryProfile, req.profileHeader());
+    Optional<ConnectionProfileConfig> profileOpt = profileRegistry.find(profileId);
+    if (profileOpt.isEmpty()) {
+      return HttpRes.error(
+          404, "PROFILE_NOT_FOUND", "Unknown JDE AIS connection profile: " + profileId);
+    }
+    String role = pickFirstNonBlank(queryRole, req.caller().role());
+    if (role.isEmpty()) {
+      role = "*ALL";
+    }
+    JsonObject payload = new JsonObject();
+    payload.addProperty("ROLE", role);
+    ConnectionProfileConfig profile = profileOpt.get();
+    String catalogOrch =
+        profile.catalogOrchName() != null && !profile.catalogOrchName().isBlank()
+            ? profile.catalogOrchName()
+            : "E1STACKS_ORCH_STACKLIST";
+    try {
+      AisProxyClient.ProxyReply reply =
+          aisProxyClient.invokeOrchestration(
+              profile, req.caller(), "catalog", catalogOrch, payload, null);
+      return new HttpRes(reply.statusCode(), reply.bodyJson());
+    } catch (AisProxyClient.AisSessionExpiredException ex) {
+      return HttpRes.error(444, "SESSION_EXPIRED", ex.getMessage());
+    } catch (AisProxyClient.OutcomeUnknownException ex) {
+      return HttpRes.error(502, "OUTCOME_UNKNOWN", ex.getMessage());
+    } catch (IllegalArgumentException ex) {
+      return HttpRes.error(400, "BAD_REQUEST", ex.getMessage());
+    }
+  }
+
   private static HttpRes enforceSessionAndCsrf(HttpReq req, boolean mutating) {
     if (!req.authenticated() || req.caller() == null) {
       return HttpRes.error(401, "UNAUTHENTICATED", "An authenticated Ignition Perspective session is required.");

@@ -2,11 +2,14 @@ import { css, on, type Handle, type RemixNode } from 'remix/component'
 
 import {
   AI_COPILOT_PRESETS,
+  isAiCopilotProvider,
   requestAiCopilotReply,
+  resolveDefaultAiCopilotConfig,
   type AiCopilotConfig,
   type AiCopilotMessage,
   type AiCopilotProvider,
   type AiCopilotReply,
+  type ResolvedAiCopilotDefaults,
 } from '@tamesystems/rondo-host'
 import { buildStackCatalogPrompt, type StackSpec } from '@tamesystems/rondo-stacks'
 import {
@@ -48,6 +51,8 @@ interface CopilotTurn {
 
 const PROVIDER_OPTIONS: readonly { readonly value: AiCopilotProvider; readonly label: string }[] = [
   { value: 'openai-compatible', label: AI_COPILOT_PRESETS['openai-compatible'].label },
+  { value: 'azure-openai', label: AI_COPILOT_PRESETS['azure-openai'].label },
+  { value: 'oci-genai', label: AI_COPILOT_PRESETS['oci-genai'].label },
   { value: 'anthropic', label: AI_COPILOT_PRESETS.anthropic.label },
   { value: 'ollama', label: AI_COPILOT_PRESETS.ollama.label },
 ]
@@ -60,16 +65,17 @@ const QUICK_PROMPTS: readonly string[] = [
 
 const SETTINGS_KEY = 'e1-stacks.copilot.prefs.v1'
 
-function isCopilotProvider(val: string): val is AiCopilotProvider {
-  return val === 'openai-compatible' || val === 'anthropic' || val === 'ollama'
+function pickNonEmptyString(candidate: unknown, fallback: string): string {
+  return typeof candidate === 'string' && candidate !== '' ? candidate : fallback
 }
 
-function loadSavedProviderPrefs(): Omit<AiCopilotConfig, 'apiKey'> {
-  const fallback: Omit<AiCopilotConfig, 'apiKey'> = {
-    provider: 'openai-compatible',
-    baseUrl: AI_COPILOT_PRESETS['openai-compatible'].defaultBaseUrl,
-    model: AI_COPILOT_PRESETS['openai-compatible'].defaultModel,
+function loadSavedProviderPrefs(
+  defaults: ResolvedAiCopilotDefaults,
+): Omit<AiCopilotConfig, 'apiKey'> {
+  if (defaults.lockEndpoint) {
+    return defaults.config
   }
+  const fallback = defaults.config
   try {
     const raw = sessionStorage.getItem(SETTINGS_KEY)
     if (!raw) {
@@ -77,17 +83,16 @@ function loadSavedProviderPrefs(): Omit<AiCopilotConfig, 'apiKey'> {
     }
     const parsed = JSON.parse(raw) as Partial<AiCopilotConfig>
     const provider =
-      typeof parsed.provider === 'string' && isCopilotProvider(parsed.provider)
+      typeof parsed.provider === 'string' && isAiCopilotProvider(parsed.provider)
         ? parsed.provider
         : fallback.provider
     const preset = AI_COPILOT_PRESETS[provider]
+    const apiVersion = pickNonEmptyString(parsed.apiVersion, fallback.apiVersion ?? '')
     return {
       provider,
-      baseUrl:
-        typeof parsed.baseUrl === 'string' && parsed.baseUrl
-          ? parsed.baseUrl
-          : preset.defaultBaseUrl,
-      model: typeof parsed.model === 'string' && parsed.model ? parsed.model : preset.defaultModel,
+      baseUrl: pickNonEmptyString(parsed.baseUrl, preset.defaultBaseUrl),
+      model: pickNonEmptyString(parsed.model, preset.defaultModel),
+      ...(apiVersion !== '' ? { apiVersion } : {}),
     }
   } catch {
     return fallback
@@ -176,6 +181,8 @@ function renderProposalCard(options: {
 function renderSettingsSection(options: {
   readonly open: boolean
   readonly config: AiCopilotConfig
+  readonly managed: boolean
+  readonly lockEndpoint: boolean
   readonly onToggle: () => void
   readonly onChangeProvider: (provider: AiCopilotProvider) => void
   readonly onChangeField: (patch: Partial<AiCopilotConfig>) => void
@@ -184,7 +191,9 @@ function renderSettingsSection(options: {
   return (
     <div mix={settingsCard}>
       <div mix={settingsHead}>
-        <span mix={settingsLabel}>{`Model: ${options.config.model || preset.defaultModel}`}</span>
+        <span mix={settingsLabel}>
+          {`${options.managed ? 'Corporate gateway · ' : ''}Model: ${options.config.model || preset.defaultModel}`}
+        </span>
         <Button size="sm" variant="ghost" onPress={options.onToggle}>
           {options.open ? 'Hide settings' : 'Configure LLM'}
         </Button>
@@ -195,9 +204,10 @@ function renderSettingsSection(options: {
             id="copilot-provider"
             label="AI Provider"
             value={options.config.provider}
+            disabled={options.lockEndpoint}
             options={PROVIDER_OPTIONS}
             onChange={(val) => {
-              if (isCopilotProvider(val)) {
+              if (isAiCopilotProvider(val)) {
                 options.onChangeProvider(val)
               }
             }}
@@ -206,13 +216,22 @@ function renderSettingsSection(options: {
             id="copilot-base-url"
             label="API Base URL"
             value={options.config.baseUrl}
+            disabled={options.lockEndpoint}
             placeholder={preset.defaultBaseUrl}
+            hint={
+              options.lockEndpoint
+                ? 'Locked to your approved corporate LLM gateway by build policy.'
+                : undefined
+            }
             onChange={(v) => options.onChangeField({ baseUrl: v })}
           />
           <TextField
             id="copilot-model"
-            label="Model ID"
+            label={
+              options.config.provider === 'azure-openai' ? 'Deployment / Model ID' : 'Model ID'
+            }
             value={options.config.model}
+            disabled={options.lockEndpoint}
             placeholder={preset.defaultModel}
             onChange={(v) => options.onChangeField({ model: v })}
           />
@@ -283,7 +302,16 @@ function renderCopilotBody(options: {
 
 /** Integrated BYO-LLM AI Co-Pilot sidebar grounded in `buildStackCatalogPrompt`. */
 export function AiCopilotDrawer(handle: Handle<AiCopilotDrawerProps>) {
-  const initial = loadSavedProviderPrefs()
+  // Read ONLY explicit non-secret corporate gateway VITE_AI_COPILOT_* keys statically so Vite
+  // never inlines the full `import.meta.env` object (e.g. dev proxy sentinels) into prod bundles.
+  const envDefaults = resolveDefaultAiCopilotConfig({
+    VITE_AI_COPILOT_PROVIDER: import.meta.env.VITE_AI_COPILOT_PROVIDER,
+    VITE_AI_COPILOT_BASE_URL: import.meta.env.VITE_AI_COPILOT_BASE_URL,
+    VITE_AI_COPILOT_MODEL: import.meta.env.VITE_AI_COPILOT_MODEL,
+    VITE_AI_COPILOT_API_VERSION: import.meta.env.VITE_AI_COPILOT_API_VERSION,
+    VITE_AI_COPILOT_LOCK_ENDPOINT: import.meta.env.VITE_AI_COPILOT_LOCK_ENDPOINT,
+  })
+  const initial = loadSavedProviderPrefs(envDefaults)
   let config: AiCopilotConfig = { ...initial, apiKey: '' }
   let settingsOpen = AI_COPILOT_PRESETS[config.provider].requiresKey
   let turns: CopilotTurn[] = []
@@ -343,6 +371,8 @@ export function AiCopilotDrawer(handle: Handle<AiCopilotDrawerProps>) {
           {renderSettingsSection({
             open: settingsOpen,
             config,
+            managed: envDefaults.managed,
+            lockEndpoint: envDefaults.lockEndpoint,
             onToggle: () => {
               settingsOpen = !settingsOpen
               rerender()

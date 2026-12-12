@@ -610,6 +610,8 @@ describe('optional /discover.ais support', () => {
     const closeGuards: boolean[] = []
     const queryLaunches: unknown[][] = []
     const watchlistLaunches: unknown[][] = []
+    const emailPayloads: Record<string, unknown>[] = []
+    const meetingPayloads: Record<string, unknown>[] = []
     let msgCenterCalls = 0
     let recentReportCalls = 0
 
@@ -631,6 +633,8 @@ describe('optional /discover.ais support', () => {
       openMessageCenter: () => {
         msgCenterCalls += 1
       },
+      sendEmailRequest: (payload: Record<string, unknown>) => emailPayloads.push(payload),
+      sendMeetingInviteRequest: (payload: Record<string, unknown>) => meetingPayloads.push(payload),
       syncRecentReports: () => {
         recentReportCalls += 1
       },
@@ -660,6 +664,42 @@ describe('optional /discover.ais support', () => {
     expect(() => e1.openFastPath!('bad;rm')).toThrow(/Fast Path/i)
     expect(e1.openMessageCenter!()).toBe(true)
     expect(msgCenterCalls).toBe(1)
+    expect(
+      e1.sendE1Email!({
+        formTitle: 'Held Order 240118',
+        parameterizedURL: 'https://jde.example/jde/E1Menu.maf?id=240118',
+        recipients: 'buyer@example.com',
+        showParameterizedURL: true,
+        mailtoInNewWindow: true,
+      }),
+    ).toBe(true)
+    expect(emailPayloads).toEqual([
+      {
+        formTitle: 'Held Order 240118',
+        parameterizedURL: 'https://jde.example/jde/E1Menu.maf?id=240118',
+        emailReceipients: 'buyer@example.com',
+        showParameterizedURL: true,
+        mailtoInNewWindow: true,
+      },
+    ])
+    expect(
+      e1.sendE1MeetingInvite!({
+        formTitle: 'Hold Review',
+        parameterizedURL: 'https://jde.example/jde/E1Menu.maf?id=240118',
+        recipients: 'planner@example.com',
+        showParameterizedURL: true,
+        useThunderbird: false,
+      }),
+    ).toBe(true)
+    expect(meetingPayloads).toEqual([
+      {
+        formTitle: 'Hold Review',
+        parameterizedURL: 'https://jde.example/jde/E1Menu.maf?id=240118',
+        meetingInviteReceipients: 'planner@example.com',
+        showParameterizedURL: true,
+        useThunderbird: false,
+      },
+    ])
     expect(e1.syncRecentReports!(true)).toBe(true)
     expect(recentReportCalls).toBe(1)
     e1.setCloseGuard!(false)

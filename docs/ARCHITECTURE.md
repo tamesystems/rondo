@@ -1,6 +1,6 @@
 # E1 Pages Architecture
 
-The map: what the standalone JD Edwards App Builder owns, where each package lives, and how E1 Stacks Studio, Mode A Player, and multi-target builds work. See `docs/ANDROID_APP_BUILDER_PLAN.md` for the Android rugged handheld target roadmap.
+The map: what the standalone JD Edwards App Builder owns, where each package lives, and how Rondo Studio, Mode A Player, and multi-target builds work. See `docs/ROADMAP.md` for the consolidated multi-target roadmap and active backlog.
 
 ## Purpose and boundary
 

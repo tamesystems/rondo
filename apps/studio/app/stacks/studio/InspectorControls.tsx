@@ -316,6 +316,7 @@ type ClauseOp =
   | 'nonEmpty'
   | 'empty'
   | 'hasRole'
+  | 'tagGood'
   | 'eq'
   | 'ne'
   | 'contains'
@@ -341,6 +342,7 @@ const CLAUSE_OPS: readonly { readonly value: ClauseOp; readonly label: string }[
   { value: 'nonEmpty', label: 'is filled in' },
   { value: 'empty', label: 'is empty' },
   { value: 'hasRole', label: 'operator has JDE role (F95921)' },
+  { value: 'tagGood', label: 'Ignition PLC tag quality is Good' },
   { value: 'eq', label: 'equals' },
   { value: 'ne', label: 'does not equal' },
   { value: 'contains', label: 'contains' },
@@ -396,6 +398,9 @@ function parseSingleClause(predicate: PredicateExpr): ParsedClause | undefined {
   if (predicate.op === 'hasRole') {
     return { op: 'hasRole', ref: 'user:userId', compareValue: predicate.role }
   }
+  if (predicate.op === 'tagGood') {
+    return { op: 'tagGood', ref: 'user:userId', compareValue: predicate.tag }
+  }
   if (predicate.op === 'empty' || predicate.op === 'nonEmpty') {
     const ref = readExprRef(predicate.value)
     return ref !== undefined ? { op: predicate.op, ref, compareValue: '' } : undefined
@@ -429,21 +434,28 @@ function parseRuleGroup(predicate: PredicateExpr | undefined): ParsedRuleGroup {
   return single ? { mode: 'and', clauses: [single] } : { mode: 'custom' }
 }
 
+function resolveClauseCompareValue(op: ClauseOp, raw: string): BindingExpr {
+  const isNumeric = op === 'gt' || op === 'gte' || op === 'lt' || op === 'lte'
+  const trimmed = raw.trim()
+  return isNumeric && trimmed !== '' && Number.isFinite(Number(trimmed)) ? Number(trimmed) : raw
+}
+
 function buildClausePredicate(clause: ParsedClause): PredicateExpr {
   if (clause.op === 'hasRole') {
     return { op: 'hasRole', role: clause.compareValue.trim() || '*ALL' }
+  }
+  if (clause.op === 'tagGood') {
+    return { op: 'tagGood', tag: clause.compareValue.trim() || 'plcTag1' }
   }
   const target = buildExprFromRef(clause.ref)
   if (clause.op === 'empty' || clause.op === 'nonEmpty') {
     return { op: clause.op, value: target }
   }
-  const numericOp =
-    clause.op === 'gt' || clause.op === 'gte' || clause.op === 'lt' || clause.op === 'lte'
-  const right: BindingExpr =
-    numericOp && clause.compareValue.trim() !== '' && Number.isFinite(Number(clause.compareValue))
-      ? Number(clause.compareValue)
-      : clause.compareValue
-  return { op: clause.op, left: target, right }
+  return {
+    op: clause.op,
+    left: target,
+    right: resolveClauseCompareValue(clause.op, clause.compareValue),
+  }
 }
 
 function buildRuleGroupPredicate(
@@ -463,6 +475,7 @@ const CLAUSE_SUMMARY_OP: Record<ClauseOp, string> = {
   nonEmpty: 'is filled in',
   empty: 'is empty',
   hasRole: 'has JDE role',
+  tagGood: 'PLC tag is Good',
   eq: 'equals',
   ne: 'does not equal',
   contains: 'contains',
@@ -523,6 +536,10 @@ function formatRuleSummary(
         const roleName = clause.compareValue.trim() || '*ALL'
         return `Operator has JDE role "${roleName}"`
       }
+      if (clause.op === 'tagGood') {
+        const tagKey = clause.compareValue.trim() || 'plcTag1'
+        return `PLC tag "${tagKey}" quality is Good`
+      }
       const rawLabel =
         fieldOptions.find((opt) => opt.value === clause.ref)?.label ??
         clause.ref.replace(/^(state|item|user):/, '')
@@ -535,6 +552,20 @@ function formatRuleSummary(
       return `${fieldName} ${opText} ${val}`
     })
     .join(joiner)
+}
+
+function matchValueLabel(op: ClauseOp): string {
+  if (op === 'hasRole') {
+    return 'JD Edwards role name (F95921)'
+  }
+  return op === 'tagGood' ? 'Declared PLC tag key (spec.tags)' : 'Match value'
+}
+
+function matchValuePlaceholder(op: ClauseOp): string {
+  if (op === 'hasRole') {
+    return 'e.g. AR_MGR, BUYER, CNC_ADMIN'
+  }
+  return op === 'tagGood' ? 'e.g. scaleWeight, lineRunning' : 'e.g. C1, JPD920, 10000'
 }
 
 function renderMatchValueControl(options: {
@@ -563,11 +594,9 @@ function renderMatchValueControl(options: {
   return (
     <TextField
       id={id}
-      label={clause.op === 'hasRole' ? 'JD Edwards role name (F95921)' : 'Match value'}
+      label={matchValueLabel(clause.op)}
       value={clause.compareValue}
-      placeholder={
-        clause.op === 'hasRole' ? 'e.g. AR_MGR, BUYER, CNC_ADMIN' : 'e.g. C1, JPD920, 10000'
-      }
+      placeholder={matchValuePlaceholder(clause.op)}
       onChange={onChange}
     />
   )
@@ -609,7 +638,7 @@ function renderClauseEditor(options: {
           </button>
         ) : null}
       </div>
-      {clause.op === 'hasRole' ? null : (
+      {clause.op === 'hasRole' || clause.op === 'tagGood' ? null : (
         <SelectField
           id={`${idPrefix}-c${index}-field`}
           label="Value to check"

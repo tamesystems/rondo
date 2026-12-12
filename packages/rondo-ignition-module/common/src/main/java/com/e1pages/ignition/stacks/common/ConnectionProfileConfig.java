@@ -82,10 +82,20 @@ public record ConnectionProfileConfig(
     if (orchestrationName == null || orchestrationName.isBlank()) {
       return false;
     }
+    String clean = orchestrationName.trim();
+    if (!catalogOrchName.isEmpty() && clean.equals(catalogOrchName)) {
+      return true;
+    }
     if (allowedOrchPrefix.isEmpty()) {
       return true;
     }
-    return orchestrationName.startsWith(allowedOrchPrefix);
+    for (String rawPrefix : allowedOrchPrefix.split(",")) {
+      String prefix = rawPrefix.trim();
+      if (!prefix.isEmpty() && clean.startsWith(prefix)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   public String toJson() {

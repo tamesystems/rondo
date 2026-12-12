@@ -6,9 +6,14 @@ import {
   type IgnitionGatewayEnterpriseOne,
 } from '@tamesystems/rondo-host'
 import {
+  DEFAULT_STACK_CATALOG_CONFIG,
+  loadJdeStackCatalog,
+  loadJdeStackSpec,
   parseStackSpec,
+  resolveStackTargets,
   StackRenderer,
   type ActivityLogEntry,
+  type CatalogStackEntry,
   type StackRuntimeEnv,
   type StackSpec,
 } from '@tamesystems/rondo-stacks'
@@ -110,18 +115,54 @@ function resolveBakedSpec(raw: StackSpec | string | undefined): {
     : { error: `Invalid bakedSpec: ${parsed.errors.join(' ')}` }
 }
 
+interface LiveCatalogState {
+  loadedKey: string
+  loading: boolean
+  error: string | undefined
+  entries: readonly CatalogStackEntry[]
+  loadedSpecs: Map<string, StackSpec>
+}
+
+function pickStaticCatalogSpec(
+  specs: readonly StackSpec[] | undefined,
+  preferredId: string,
+): StackSpec | undefined {
+  if (specs === undefined || specs.length === 0) {
+    return undefined
+  }
+  return specs.find((item) => item.meta.id === preferredId) ?? specs[0]
+}
+
+function resolveCatalogModeSpec(
+  props: E1StackPlayerProps,
+  selectedCatalogId: string,
+  liveCatalog: LiveCatalogState,
+): { readonly spec?: StackSpec | undefined; readonly error?: string | undefined } {
+  const preferredId = selectedCatalogId || props.stackId || ''
+  const staticSpec = pickStaticCatalogSpec(props.catalogSpecs, preferredId)
+  if (staticSpec !== undefined) {
+    return { spec: staticSpec }
+  }
+  if (liveCatalog.loading) {
+    return { error: 'Loading published JD Edwards Stacks for this station…' }
+  }
+  if (liveCatalog.error !== undefined) {
+    return { error: liveCatalog.error }
+  }
+  const targetId = preferredId || liveCatalog.entries[0]?.id || ''
+  const fetched = targetId ? liveCatalog.loadedSpecs.get(targetId) : undefined
+  return fetched !== undefined
+    ? { spec: fetched }
+    : { error: 'No published Stacks are available in this station catalog.' }
+}
+
 function resolveActiveSpec(
   props: E1StackPlayerProps,
   selectedCatalogId: string,
+  liveCatalog: LiveCatalogState,
 ): { readonly spec?: StackSpec | undefined; readonly error?: string | undefined } {
   if (props.mode === 'catalog') {
-    const list = props.catalogSpecs ?? []
-    const chosen =
-      list.find((item) => item.meta.id === (selectedCatalogId || props.stackId)) ?? list[0]
-    if (chosen !== undefined) {
-      return { spec: chosen }
-    }
-    return { error: 'No published Stacks are available in this station catalog.' }
+    return resolveCatalogModeSpec(props, selectedCatalogId, liveCatalog)
   }
   const baked = resolveBakedSpec(props.bakedSpec)
   if (baked.spec !== undefined || baked.error !== undefined) {
@@ -285,6 +326,177 @@ function ensureHostConnections(
   return { e1: conn.e1, runtimeEnv: conn.runtimeEnv }
 }
 
+function fetchCatalogSpecEntry(
+  liveCatalog: LiveCatalogState,
+  e1: IgnitionGatewayEnterpriseOne,
+  entry: CatalogStackEntry,
+  onSelected: (id: string) => void,
+  render: () => void,
+): void {
+  if (liveCatalog.loadedSpecs.has(entry.id)) {
+    return
+  }
+  liveCatalog.loading = true
+  liveCatalog.error = undefined
+  render()
+  void loadJdeStackSpec(e1.client, entry.mediaObjectKey)
+    .then((loadedSpec) => {
+      const targets = resolveStackTargets(loadedSpec)
+      if (loadedSpec.meta.targets !== undefined && !targets.includes('ignition')) {
+        liveCatalog.error = `Stack "${loadedSpec.meta.title}" does not target Ignition HMI.`
+      } else {
+        liveCatalog.loadedSpecs.set(entry.id, loadedSpec)
+        onSelected(entry.id)
+      }
+      liveCatalog.loading = false
+      render()
+    })
+    .catch((caught: unknown) => {
+      liveCatalog.loading = false
+      liveCatalog.error = caught instanceof Error ? caught.message : String(caught)
+      render()
+    })
+}
+
+function loadLiveStationCatalog(options: {
+  readonly liveCatalog: LiveCatalogState
+  readonly e1: IgnitionGatewayEnterpriseOne
+  readonly props: E1StackPlayerProps
+  readonly key: string
+  readonly getSelectedId: () => string
+  readonly onSelected: (id: string) => void
+  readonly render: () => void
+}): void {
+  const { liveCatalog, e1, props, key, getSelectedId, onSelected, render } = options
+  liveCatalog.loadedKey = key
+  liveCatalog.loading = true
+  liveCatalog.error = undefined
+  liveCatalog.loadedSpecs.clear()
+  render()
+  const fallbackRole = props.roles?.[0] ?? e1.user.role ?? '*ALL'
+  void loadJdeStackCatalog(e1.client, e1.user.userId, DEFAULT_STACK_CATALOG_CONFIG, fallbackRole)
+    .then((loaded) => {
+      liveCatalog.entries = loaded.stacks
+      const preferred =
+        loaded.stacks.find((s) => s.id === (getSelectedId() || props.stackId)) ?? loaded.stacks[0]
+      if (preferred === undefined) {
+        liveCatalog.loading = false
+        render()
+        return
+      }
+      onSelected(preferred.id)
+      fetchCatalogSpecEntry(liveCatalog, e1, preferred, onSelected, render)
+    })
+    .catch((caught: unknown) => {
+      liveCatalog.loading = false
+      liveCatalog.error = caught instanceof Error ? caught.message : String(caught)
+      render()
+    })
+}
+
+function renderCatalogSelectorBar(options: {
+  readonly mode: E1StackPlayerProps['mode']
+  readonly staticSpecs: readonly StackSpec[]
+  readonly liveCatalog: LiveCatalogState
+  readonly activeId: string
+  readonly onSelect: (nextId: string) => void
+  readonly onRefresh: () => void
+}): RemixNode {
+  const { mode, staticSpecs, liveCatalog, activeId, onSelect, onRefresh } = options
+  if (mode !== 'catalog') {
+    return null
+  }
+  const isDynamic = staticSpecs.length === 0
+  const catalogOptions = isDynamic
+    ? liveCatalog.entries.map((item) => ({ value: item.id, label: item.title }))
+    : staticSpecs.map((item) => ({ value: item.meta.id, label: item.meta.title }))
+  if (!isDynamic && catalogOptions.length <= 1) {
+    return null
+  }
+  return (
+    <div mix={catalogBar}>
+      {catalogOptions.length > 0 ? (
+        <SelectField
+          id="e1-ign-catalog-select"
+          label="Active Stack"
+          value={activeId}
+          options={catalogOptions}
+          onChange={onSelect}
+        />
+      ) : null}
+      {isDynamic ? (
+        <Button size="sm" variant="secondary" disabled={liveCatalog.loading} onPress={onRefresh}>
+          {liveCatalog.loading ? 'Refreshing…' : 'Refresh Catalog'}
+        </Button>
+      ) : null}
+    </div>
+  )
+}
+
+function submitInlineReauth(conn: HostConnections, reauth: ReauthState, render: () => void): void {
+  if (conn.e1 === undefined || reauth.username.trim() === '' || reauth.password === '') {
+    reauth.error = 'Enter both your JD Edwards user ID and password.'
+    render()
+    return
+  }
+  reauth.busy = true
+  reauth.error = undefined
+  render()
+  void conn.e1
+    .authenticateSession({
+      username: reauth.username.trim(),
+      password: reauth.password,
+      environment: reauth.environment.trim() || undefined,
+    })
+    .then(() => {
+      reauth.open = false
+      reauth.password = ''
+      reauth.busy = false
+      render()
+    })
+    .catch((caught: unknown) => {
+      reauth.busy = false
+      reauth.error = caught instanceof Error ? caught.message : String(caught)
+      render()
+    })
+}
+
+function renderHostStageBody(options: {
+  readonly spec: StackSpec | undefined
+  readonly error: string | undefined
+  readonly props: E1StackPlayerProps
+  readonly e1: IgnitionGatewayEnterpriseOne
+  readonly tagBridge: PerspectiveTagBridge
+  readonly runtimeEnv: StackRuntimeEnv
+  readonly emitEvent: IgnitionEventEmitter | undefined
+  readonly onCardId: (stackId: string, cardId: string) => void
+}): RemixNode {
+  const { spec, error, props, e1, tagBridge, runtimeEnv, emitEvent, onCardId } = options
+  if (spec === undefined) {
+    return (
+      <StateScreen
+        icon="alert"
+        tone="warning"
+        title="E1 Stack Player not configured"
+        message={error ?? 'Provide a validated StackSpec to run on this HMI screen.'}
+      />
+    )
+  }
+  return (
+    <StackRenderer
+      spec={spec}
+      enterpriseOne={e1}
+      roles={props.roles}
+      viewport={props.viewport ?? 'hmi'}
+      tagBridge={tagBridge}
+      gatewayConnected={props.gatewayConnected ?? true}
+      runtimeEnv={runtimeEnv}
+      onActivity={(entry) => emitActivityToPerspective(entry, emitEvent)}
+      onStateChange={(snap) => onCardId(spec.meta.id, snap.cardId)}
+    />
+  )
+}
+
 /**
  * Pure Remix 3 host rendered inside Ignition Perspective's `E1StackPlayerBridge`.
  * Preserves unsaved `StackSession` state across inline `444` re-authentication and live tag ticks.
@@ -295,6 +507,13 @@ export function IgnitionStackHost(handle: Handle<IgnitionStackHostProps>) {
   let writeTagHandler = handle.props.playerProps.onWriteTag
   const tagBridge = createPerspectiveTagBridge((tagKey, value) => writeTagHandler?.(tagKey, value))
   const conn: HostConnections = { key: '', e1: undefined, runtimeEnv: undefined, tagBridge }
+  const liveCatalog: LiveCatalogState = {
+    loadedKey: '',
+    loading: false,
+    error: undefined,
+    entries: [],
+    loadedSpecs: new Map<string, StackSpec>(),
+  }
   const reauth: ReauthState = {
     open: false,
     username: handle.props.playerProps.user?.userId ?? '',
@@ -304,7 +523,9 @@ export function IgnitionStackHost(handle: Handle<IgnitionStackHostProps>) {
     error: undefined,
   }
   const render = () => requestRender(handle)
-
+  const setSelectedId = (id: string) => {
+    selectedCatalogId = id
+  }
   const openReauth = () => {
     reauth.open = true
     reauth.username = reauth.username || (handle.props.playerProps.user?.userId ?? '')
@@ -312,96 +533,81 @@ export function IgnitionStackHost(handle: Handle<IgnitionStackHostProps>) {
     render()
   }
 
-  const submitReauth = () => {
-    if (conn.e1 === undefined || reauth.username.trim() === '' || reauth.password === '') {
-      reauth.error = 'Enter both your JD Edwards user ID and password.'
-      render()
-      return
-    }
-    reauth.busy = true
-    reauth.error = undefined
-    render()
-    void conn.e1
-      .authenticateSession({
-        username: reauth.username.trim(),
-        password: reauth.password,
-        environment: reauth.environment.trim() || undefined,
-      })
-      .then(() => {
-        reauth.open = false
-        reauth.password = ''
-        reauth.busy = false
-        render()
-      })
-      .catch((caught: unknown) => {
-        reauth.busy = false
-        reauth.error = caught instanceof Error ? caught.message : String(caught)
-        render()
-      })
-  }
-
   return () => {
     const props = handle.props.playerProps
     writeTagHandler = props.onWriteTag
     tagBridge.syncInputs(props.tagInputs)
     const { e1, runtimeEnv } = ensureHostConnections(conn, props, openReauth)
-    const { spec, error } = resolveActiveSpec(props, selectedCatalogId)
+    const staticSpecs = props.catalogSpecs ?? []
+    const liveCatalogKey = `${conn.key}|${e1.user.userId}|${props.stackId ?? ''}`
+    if (
+      props.mode === 'catalog' &&
+      staticSpecs.length === 0 &&
+      liveCatalog.loadedKey !== liveCatalogKey
+    ) {
+      liveCatalog.loadedKey = liveCatalogKey
+      liveCatalog.loading = true
+      handle.queueTask(() =>
+        loadLiveStationCatalog({
+          liveCatalog,
+          e1,
+          props,
+          key: liveCatalogKey,
+          getSelectedId: () => selectedCatalogId,
+          onSelected: setSelectedId,
+          render,
+        }),
+      )
+    }
+    const { spec, error } = resolveActiveSpec(props, selectedCatalogId, liveCatalog)
     const isDark = isDarkPerspectiveTheme(props.theme)
-    const catalogSpecs = props.catalogSpecs ?? []
 
     return (
       <div
         data-e1-ignition-theme={isDark ? 'dark' : 'light'}
         mix={[hostShell, isDark ? darkThemeScope : undefined]}
       >
-        {props.mode === 'catalog' && catalogSpecs.length > 1 ? (
-          <div mix={catalogBar}>
-            <SelectField
-              id="e1-ign-catalog-select"
-              label="Active Stack"
-              value={spec?.meta.id ?? selectedCatalogId}
-              options={catalogSpecs.map((item) => ({
-                value: item.meta.id,
-                label: item.meta.title,
-              }))}
-              onChange={(nextId) => {
-                selectedCatalogId = nextId
-                render()
-              }}
-            />
-          </div>
-        ) : null}
-
-        {spec === undefined ? (
-          <StateScreen
-            icon="alert"
-            tone="warning"
-            title="E1 Stack Player not configured"
-            message={error ?? 'Provide a validated StackSpec to run on this HMI screen.'}
-          />
-        ) : (
-          <StackRenderer
-            spec={spec}
-            enterpriseOne={e1}
-            roles={props.roles}
-            viewport={props.viewport ?? 'hmi'}
-            tagBridge={tagBridge}
-            gatewayConnected={props.gatewayConnected ?? true}
-            runtimeEnv={runtimeEnv}
-            onActivity={(entry) => emitActivityToPerspective(entry, handle.props.emitEvent)}
-            onStateChange={(snap) => {
-              if (snap.cardId !== lastCardId) {
-                lastCardId = snap.cardId
-                handle.props.emitEvent?.('onCardChanged', {
-                  stackId: spec.meta.id,
-                  cardId: snap.cardId,
-                })
-              }
-            }}
-          />
-        )}
-
-        {renderInlineReauthModal(reauth, render, submitReauth)}
+        {renderCatalogSelectorBar({
+          mode: props.mode,
+          staticSpecs,
+          liveCatalog,
+          activeId: spec?.meta.id ?? selectedCatalogId,
+          onSelect: (nextId) => {
+            selectedCatalogId = nextId
+            const liveEntry = liveCatalog.entries.find((item) => item.id === nextId)
+            if (staticSpecs.length === 0 && liveEntry !== undefined) {
+              fetchCatalogSpecEntry(liveCatalog, e1, liveEntry, setSelectedId, render)
+            } else {
+              render()
+            }
+          },
+          onRefresh: () =>
+            loadLiveStationCatalog({
+              liveCatalog,
+              e1,
+              props,
+              key: liveCatalogKey,
+              getSelectedId: () => selectedCatalogId,
+              onSelected: setSelectedId,
+              render,
+            }),
+        })}
+        {renderHostStageBody({
+          spec,
+          error,
+          props,
+          e1,
+          tagBridge,
+          runtimeEnv,
+          emitEvent: handle.props.emitEvent,
+          onCardId: (stackId, cardId) => {
+            if (cardId !== lastCardId) {
+              lastCardId = cardId
+              handle.props.emitEvent?.('onCardChanged', { stackId, cardId })
+            }
+          },
+        })}
+        {renderInlineReauthModal(reauth, render, () => submitInlineReauth(conn, reauth, render))}
       </div>
     )
   }

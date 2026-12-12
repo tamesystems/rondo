@@ -3404,6 +3404,72 @@ export class StackSession {
     return launched
   }
 
+  #runSendE1Email(
+    action: Extract<StackAction, { type: 'sendE1Email' }>,
+    item?: Record<string, unknown>,
+  ): boolean {
+    const ctx = this.context(item)
+    const formTitle = evaluateText(action.formTitle, ctx)
+    const parameterizedURL = evaluateText(action.parameterizedURL, ctx)
+    const recipients = action.recipients !== undefined ? evaluateText(action.recipients, ctx) : ''
+    const launched = this.#e1?.sendE1Email
+      ? this.#e1.sendE1Email({
+          formTitle,
+          parameterizedURL,
+          ...(recipients !== '' ? { recipients } : {}),
+          showParameterizedURL: action.showParameterizedURL,
+          mailtoInNewWindow: action.mailtoInNewWindow,
+        })
+      : false
+    this.#notice = launched
+      ? {
+          status: 'success',
+          headline: 'Opened EnterpriseOne email',
+          guidance: `Prepared Collaborate email "${formTitle || parameterizedURL}".`,
+        }
+      : {
+          status: 'unknown',
+          headline: 'Email action preview',
+          guidance:
+            'Sending shell-native emails requires the EnterpriseOne JAS host (sendEmailRequest).',
+        }
+    this.#onChange()
+    return launched
+  }
+
+  #runSendE1MeetingInvite(
+    action: Extract<StackAction, { type: 'sendE1MeetingInvite' }>,
+    item?: Record<string, unknown>,
+  ): boolean {
+    const ctx = this.context(item)
+    const formTitle = evaluateText(action.formTitle, ctx)
+    const parameterizedURL = evaluateText(action.parameterizedURL, ctx)
+    const recipients = action.recipients !== undefined ? evaluateText(action.recipients, ctx) : ''
+    const launched = this.#e1?.sendE1MeetingInvite
+      ? this.#e1.sendE1MeetingInvite({
+          formTitle,
+          parameterizedURL,
+          ...(recipients !== '' ? { recipients } : {}),
+          showParameterizedURL: action.showParameterizedURL,
+          useThunderbird: action.useThunderbird,
+        })
+      : false
+    this.#notice = launched
+      ? {
+          status: 'success',
+          headline: 'Requested meeting invite (.ics)',
+          guidance: `Requested EnterpriseOne iCalendar invite for "${formTitle || parameterizedURL}".`,
+        }
+      : {
+          status: 'unknown',
+          headline: 'Meeting invite preview',
+          guidance:
+            'Requesting shell-native meeting invites requires the EnterpriseOne JAS host (sendMeetingInviteRequest).',
+        }
+    this.#onChange()
+    return launched
+  }
+
   #runOpenE1App(action: OpenAppAction, item?: Record<string, unknown>): boolean {
     const ctx = this.context(item)
     const params: Record<string, string> = {}
@@ -3488,24 +3554,40 @@ export class StackSession {
     return true
   }
 
-  #isShellHostAction(
-    action: StackAction,
-  ): action is Extract<
+  #isShellHostAction(action: StackAction): action is Extract<
     StackAction,
-    { type: 'openE1App' | 'openE1Ube' | 'openFastPath' | 'openMessageCenter' }
+    {
+      type:
+        | 'openE1App'
+        | 'openE1Ube'
+        | 'openFastPath'
+        | 'openMessageCenter'
+        | 'sendE1Email'
+        | 'sendE1MeetingInvite'
+    }
   > {
     return (
       action.type === 'openE1App' ||
       action.type === 'openE1Ube' ||
       action.type === 'openFastPath' ||
-      action.type === 'openMessageCenter'
+      action.type === 'openMessageCenter' ||
+      action.type === 'sendE1Email' ||
+      action.type === 'sendE1MeetingInvite'
     )
   }
 
   #runShellHostAction(
     action: Extract<
       StackAction,
-      { type: 'openE1App' | 'openE1Ube' | 'openFastPath' | 'openMessageCenter' }
+      {
+        type:
+          | 'openE1App'
+          | 'openE1Ube'
+          | 'openFastPath'
+          | 'openMessageCenter'
+          | 'sendE1Email'
+          | 'sendE1MeetingInvite'
+      }
     >,
     item?: Record<string, unknown>,
   ): boolean {
@@ -3518,6 +3600,10 @@ export class StackSession {
         return this.#runOpenFastPath(action)
       case 'openMessageCenter':
         return this.#runOpenMessageCenter()
+      case 'sendE1Email':
+        return this.#runSendE1Email(action, item)
+      case 'sendE1MeetingInvite':
+        return this.#runSendE1MeetingInvite(action, item)
       default:
         return assertNever(action)
     }

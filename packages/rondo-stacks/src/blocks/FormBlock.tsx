@@ -27,6 +27,14 @@ import { dragTargetKey, type StackDragTarget } from '../drag-candidates.ts'
 import { evaluatePredicate, formatDisplayValue, readPath, type EvalContext } from '../eval.ts'
 import { evaluateGeofence, formatLocationSummary, parseLocationValue } from '../geo.ts'
 import {
+  formatScaleWeightSummary,
+  mergeRfidBatch,
+  parseRfidBurstInput,
+  parseScaleWeightValue,
+  readRfidBatchState,
+  validateScaleWeightReading,
+} from '../peripherals.ts'
+import {
   deleteSavedQuery,
   loadSavedQueries,
   saveFilterQuery,
@@ -457,15 +465,157 @@ function renderLocationFieldControl(
   )
 }
 
-function renderControlForField(
+function renderRfidBatchFieldControl(
   field: FormFieldSpec,
-  ctx: EvalContext,
+  rawVal: unknown,
   disabled: boolean,
   error: string | undefined,
   callbacks: BlockCallbacks,
   onChange: (next: unknown) => void,
 ): RemixNode {
-  const rawVal = readPath(ctx.state, field.stateKey)
+  const epcs = readRfidBatchState(rawVal)
+  const label = tr(callbacks, `field.${field.id}.label`, field.label)
+  const hint =
+    trOpt(callbacks, `field.${field.id}.hint`, field.hint) ??
+    'Enter or scan comma/newline-separated UHF EPC tags (Zebra RFD40/8500).'
+  const addSimulatedBurst = () => {
+    const prefix = field.rfid?.epcPrefix || '3034257BF4'
+    const base = epcs.length + 1
+    const burst = [
+      `${prefix}${String(base).padStart(6, '0')}`,
+      `${prefix}${String(base + 1).padStart(6, '0')}`,
+      `${prefix}${String(base + 2).padStart(6, '0')}`,
+    ]
+    const merged = mergeRfidBatch(epcs, burst, field.rfid)
+    onChange(merged.epcs)
+  }
+  return (
+    <div mix={handheldFieldWrap}>
+      <div mix={scanRow}>
+        <div mix={quantityInputWrap}>
+          <TextField
+            id={field.id}
+            label={label}
+            value={epcs.join(', ')}
+            placeholder={field.placeholder ?? '3034257BF4000001, 3034257BF4000002'}
+            hint={hint}
+            error={error}
+            disabled={disabled}
+            onChange={(text) => {
+              const merged = mergeRfidBatch([], parseRfidBurstInput(text), field.rfid)
+              onChange(merged.epcs)
+            }}
+          />
+        </div>
+        <div mix={scanActionGroup}>
+          <StatusBadge
+            tone={epcs.length > 0 ? 'success' : 'neutral'}
+            icon={epcs.length > 0 ? 'check' : 'info'}
+            label={`${epcs.length} ${epcs.length === 1 ? 'EPC' : 'EPCs'}`}
+          />
+          <Button size="sm" variant="secondary" disabled={disabled} onPress={addSimulatedBurst}>
+            Read RFID Burst
+          </Button>
+          {epcs.length > 0 ? (
+            <Button size="sm" variant="ghost" disabled={disabled} onPress={() => onChange([])}>
+              Clear
+            </Button>
+          ) : null}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function renderScaleBadge(
+  reading: ReturnType<typeof parseScaleWeightValue>,
+  valid: boolean,
+): RemixNode {
+  if (reading === undefined) {
+    return null
+  }
+  return (
+    <StatusBadge
+      tone={valid ? 'success' : 'warning'}
+      icon={valid ? 'check' : 'alert'}
+      label={valid ? `${reading.netWeight} ${reading.unit}` : 'Check Scale'}
+    />
+  )
+}
+
+function renderScaleWeightFieldControl(
+  field: FormFieldSpec,
+  rawVal: unknown,
+  disabled: boolean,
+  error: string | undefined,
+  callbacks: BlockCallbacks,
+  onChange: (next: unknown) => void,
+): RemixNode {
+  const reading = parseScaleWeightValue(rawVal)
+  const validation = validateScaleWeightReading(reading, field.scale)
+  const expectedUnit = field.scale?.expectedUnit ?? 'LB'
+  const fieldError = error ?? (reading && !validation.valid ? validation.reason : undefined)
+  const captureScaleSample = () => {
+    const tare = reading?.tareWeight ?? 0
+    onChange({
+      grossWeight: 142.5,
+      tareWeight: tare,
+      netWeight: Math.max(0, Math.round((142.5 - tare) * 1000) / 1000),
+      unit: expectedUnit,
+      stable: true,
+      capturedAt: new Date().toISOString(),
+    })
+  }
+  const applyTare = () => {
+    const gross = reading?.grossWeight ?? 0
+    onChange({
+      grossWeight: gross,
+      tareWeight: gross,
+      netWeight: 0,
+      unit: reading?.unit ?? expectedUnit,
+      stable: true,
+      capturedAt: new Date().toISOString(),
+    })
+  }
+  return (
+    <div mix={handheldFieldWrap}>
+      <div mix={scanRow}>
+        <div mix={quantityInputWrap}>
+          <TextField
+            id={field.id}
+            label={tr(callbacks, `field.${field.id}.label`, field.label)}
+            value={reading ? formatScaleWeightSummary(reading) : formatDisplayValue(rawVal)}
+            placeholder={field.placeholder ?? `ST,GS,+00142.50 ${expectedUnit}`}
+            hint={trOpt(callbacks, `field.${field.id}.hint`, field.hint)}
+            error={fieldError}
+            disabled={disabled}
+            onChange={(text) => onChange(parseScaleWeightValue(text) ?? text)}
+          />
+        </div>
+        <div mix={scanActionGroup}>
+          {renderScaleBadge(reading, validation.valid)}
+          {field.scale?.allowTare !== false ? (
+            <Button size="sm" variant="ghost" disabled={disabled} onPress={applyTare}>
+              Tare
+            </Button>
+          ) : null}
+          <Button size="sm" variant="secondary" disabled={disabled} onPress={captureScaleSample}>
+            Capture Weight
+          </Button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function renderExtendedFieldControl(
+  field: FormFieldSpec,
+  rawVal: unknown,
+  disabled: boolean,
+  error: string | undefined,
+  callbacks: BlockCallbacks,
+  onChange: (next: unknown) => void,
+): RemixNode | undefined {
   if (field.kind === 'signature') {
     return renderSignatureFieldControl(
       field,
@@ -478,6 +628,40 @@ function renderControlForField(
   }
   if (field.kind === 'location') {
     return renderLocationFieldControl(field, rawVal, disabled, error, callbacks, onChange)
+  }
+  if (field.kind === 'rfidBatch') {
+    return renderRfidBatchFieldControl(field, rawVal, disabled, error, callbacks, onChange)
+  }
+  if (field.kind === 'scaleWeight') {
+    return renderScaleWeightFieldControl(field, rawVal, disabled, error, callbacks, onChange)
+  }
+  return undefined
+}
+
+const EXTENDED_FIELD_KINDS: ReadonlySet<string> = new Set([
+  'signature',
+  'location',
+  'rfidBatch',
+  'scaleWeight',
+])
+
+function isExtendedFieldKind(
+  kind: FormFieldSpec['kind'],
+): kind is 'signature' | 'location' | 'rfidBatch' | 'scaleWeight' {
+  return EXTENDED_FIELD_KINDS.has(kind)
+}
+
+function renderControlForField(
+  field: FormFieldSpec,
+  ctx: EvalContext,
+  disabled: boolean,
+  error: string | undefined,
+  callbacks: BlockCallbacks,
+  onChange: (next: unknown) => void,
+): RemixNode {
+  const rawVal = readPath(ctx.state, field.stateKey)
+  if (isExtendedFieldKind(field.kind)) {
+    return renderExtendedFieldControl(field, rawVal, disabled, error, callbacks, onChange)
   }
   const value = formatDisplayValue(rawVal)
   const label = tr(callbacks, `field.${field.id}.label`, field.label)

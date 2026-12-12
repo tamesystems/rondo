@@ -1,208 +1,174 @@
-# E1 Pages Roadmap: HyperCard for JD Edwards Orchestrations
+# Rondo Roadmap
 
-Long-term vision and phased engineering plan for `e1-pages` as a **standalone, HyperCard-style JD Edwards App Builder** where Business Analysts and engineers build, remix, and publish interactive EnterpriseOne apps on top of JD Edwards Orchestrations—targeting both EnterpriseOne Classic Pages and Android rugged handhelds (see `docs/ANDROID_APP_BUILDER_PLAN.md`).
+Single source of truth for **Rondo (`e1-pages`)** — the standalone, vendor-neutral, HyperCard-style **JD Edwards EnterpriseOne App Builder & Orchestrator Workbench**.
 
----
+Rondo lets Business Analysts and engineers author a single schema-validated `StackSpec` (v1.2) on top of JD Edwards Orchestrations and AIS v2/v3 services, then ship it to three first-class operational surfaces — **EnterpriseOne Classic Pages (`e1`)**, **Rugged Warehouse Handhelds (`android` / `ios`)**, and **Plant-Floor HMIs (`ignition`)** — alongside an integrated **Orchestrator Studio Workbench**.
 
-## 1. Why This, and Why Now (December 2026)
-
-### The JD Edwards UX gap
-Even through JD Edwards EnterpriseOne **Release 25 / 26** (Tools 9.2.9 / 9.2.26, with Premier Support committed through at least 2037), Oracle’s native customization surface has a wide gap in the middle:
-
-| Approach | Strength | Ceiling |
-|---|---|---|
-| **Native E1 Widgets & Form Extensions** | Fast BA configuration; UDO-governed; supports user inputs and OCI GenAI insight tiles | Boxed into KPI badges, gauges, and simple charts. Cannot express multi-step workflows, master-detail workbenches, conditional forms, or batch-safe writes. |
-| **Custom Oracle JET / Classic Pages** | Full layout and workflow freedom inside the E1 session | Requires dedicated frontend engineers, weeks per app, and bespoke maintenance across Tools upgrades. |
-| **E1 HyperCard (`e1-pages` Stacks)** | **BA speed + engineer-grade safety + Oracle JET Redwood UX + zero external hosting** | Constrained intentionally to vetted UI primitives and declared JDE orchestrations; complex bespoke apps can still eject to TypeScript. |
-
-### The December 2026 technical convergence
-Three shifts make this practical inside EnterpriseOne’s strict constraints today:
-
-1. **Catalog-constrained Generative UI (`A2UI`, `json-render`, `MCP Apps`).**
-   Instead of letting an LLM or visual builder emit arbitrary HTML/JS (which breaks CSP, design tokens, and security), tools emit **schema-validated JSON specs** against a closed catalog of host-owned components and actions.
-2. **Confined, resumable JS VMs without `eval` or WASM (`anomalyco/psychoscript`).**
-   EnterpriseOne Tools 9.2.8.3+ introduces Content Security Policy (CSP), and Oracle’s default `E1PageContentExtensionList` rejects `.wasm` and `.json` files (`docs/JDE_CLASSIC_PAGES.md`). A pure-JS confined bytecode VM gives BAs and AI agents real JavaScript with **zero ambient I/O**, **no `eval`/`new Function`**, and **serializable suspend/resume state**.
-3. **Discovery-optional JDE integration (with `/discover.ais` when available).**
-   Stacks never rely on `/jderest/v3/open-api-catalog3` or `/jderest/v2/discover`: every Stack works cleanly with explicit or fixture-derived orchestration bindings. When running inside EnterpriseOne, `@tamesystems/rondo-host` can also query `callAISService({}, DISCOVER_SERVICE)` (`DISCOVER_SERVICE = '/discover.ais'`, hitting `/jde/discover.ais`) to list available orchestrations, input formats, and inputs automatically.
+> **Companion docs:** [`ARCHITECTURE.md`](./ARCHITECTURE.md) · [`DESIGN.md`](./DESIGN.md) · [`TESTING.md`](./TESTING.md) · [`JDE_CLASSIC_PAGES.md`](./JDE_CLASSIC_PAGES.md) · [`JDE_HOST_SURFACE.md`](./JDE_HOST_SURFACE.md) · [`JDE_ORCHESTRATOR_STUDIO_SURFACE.md`](./JDE_ORCHESTRATOR_STUDIO_SURFACE.md) · [`ANDROID_BUILD_AND_DEVICE_GUIDE.md`](./ANDROID_BUILD_AND_DEVICE_GUIDE.md) · [`IGNITION_SETUP.md`](./IGNITION_SETUP.md)
 
 ---
 
-## 2. Existing Foundations
+## 1. Vision & The 5-Level Gentle Slope
 
-We are not starting from zero. Between this repo (`e1-pages`) and proven warehouse handheld patterns (`docs/ANDROID_APP_BUILDER_PLAN.md`), most of the hard JDE engineering is already proven:
+Even through JD Edwards EnterpriseOne **Release 25 / 26** (Tools 9.2.9 / 9.2.26, Premier Support through at least 2037), Oracle's customization surface leaves a wide gap between simple native Widgets/Form Extensions and multi-quarter custom frontend or bolt-on vendor projects. Three technical foundations close that gap cleanly:
 
-- **Host transport & packaging (`e1-pages`):**
-  - `packages/rondo-host` — same-origin `top.AISProxy.callOrchestration` / `callService` / `top.getUserInfo` bridge, AIS v2/v3 servlets, timeouts, dev HTTP proxy.
-  - `packages/rondo-packager` — Oracle Classic Page zip validation (`home.html` + `E1PageContentExtensionList`), deterministic zip writer, git SemVer, and local/headless Chrome E1 Shell (`pnpm e1:shell`).
-  - `packages/rondo-stacks` — hardened JDE response classification (`classifyJdeOutcome`), Web Lock mutual exclusion, durable recovery ledger, `xstate/fsm` + formal protocol verification, Media Object + `dataBrowse` lookups, and `pnpm capture:jde` / `pnpm run check:jde-drift`.
-- **Oracle JET Redwood DTCG design system & multi-target ERP workflow vocabulary:**
-  - `@tamesystems/rondo-ui` compiles Oracle JET Redwood DTCG 2025.10 tokens via Kento (`packages/rondo-ui/tokens/kento.toml`), ready to target both desktop Remix 3 CSS and native Android React Native tokens.
-  - Proven warehouse handheld primitives (`ScanField`, `QuantityField`, `ConfirmPanel`, `ReconcileNotice`, durable SQLite checkpointing) inform both desktop cards and the upcoming Android rugged handheld target.
+1. **Catalog-constrained Declarative UI (`StackSpec`):** Authors and AI co-pilots emit schema-validated JSON specs (`remix/data-schema`) over a closed catalog of Kento-compiled Oracle JET Redwood primitives (`@tamesystems/rondo-ui` and `@tamesystems/rondo-ui-native`) — never arbitrary HTML/JS.
+2. **Two-Tier Strict-CSP Logic:**
+   - **Tier 1 (Universal across Web, Android/iOS Mode A, & Ignition):** Zero-dependency structured JSON bindings (`$state`, `$item`, `$user`, `$tag`, `$tagQuality`), predicates (`eq`, `ne`, `in`, `gt`, `lt`, `empty`, `and`, `or`, `not`, `tagGood`), declarative barcode/GS1-128 rules, and `xstate/fsm` lifecycles. 100% Google Play DCE compliant and strict-CSP safe.
+   - **Tier 2 ("Modern HyperTalk", Level 4):** Confined, resumable pure-JS bytecode VM (`anomalyco/psychoscript`) with zero ambient I/O, zero `.wasm` / `eval`, and `toBytes()`/`fromBytes()` suspend/resume across iframe unmounts. Supported on E1 Classic Pages (Chrome/Edge ≥ 140), Ignition Perspective, and Mode B/MDM mobile builds (disallowed OTA in Play-distributed Mode A APKs).
+3. **Discovery-optional JDE Integration:** Works with explicit bindings, sanitized fixtures, or live `/discover.ais` (`/jderest/discover`) + `/jderest/v2/*` servlets without requiring external middleware servers.
 
----
-
-## 3. The 5-Level Gentle Slope
-
-Modeled directly on Bill Atkinson’s HyperCard user levels—where viewing an app and modifying it live in the same medium—adapted for JD Edwards Business Analysts and CNC/IT governance:
+### The 5-Level Gentle Slope
 
 | Level | Persona | Capability |
 |---|---|---|
-| **1. Browse** | Operations / End User | Runs a published Stack inside EnterpriseOne (or Android handheld Player). Oracle JET Redwood tokens, 1000px desktop density (or rugged handheld layout), WCAG 2.2 AA, clear status badges. |
-| **2. Remix** | Power User / BA | Tweaks copy, column order, labels, default filters, visible fields, or instructions live against captured fixtures or JDV920. |
-| **3. Compose** | Business Analyst | Picks 1–5 JDE Orchestrations (via `/discover.ais`, captured fixtures, or manual input), gets an auto-generated starter Card (inputs → table/detail → action), and refines via **visual inspector + AI co-pilot** side by side. |
-| **4. Script & Flow** | Technical BA / Citizen Dev | Adds computed fields, validation, and multi-step orchestration logic using confined **Psychoscript** ("Modern HyperTalk") and declarative `xstate/fsm` workflows. |
-| **5. Graduate / Freeze** | Engineering / CNC | One-click **Bake to Classic Page `.zip`** (immutable UDO) or **Eject to `apps/<slug>`** as idiomatic Remix 3 TypeScript for git-versioned, mission-critical promotion. |
+| **1. Browse / Run** | Operations / Floor User | Runs published Stacks in EnterpriseOne Classic Pages, Zebra/Honeywell handhelds, or Ignition Perspective HMIs with Oracle JET Redwood UX and WCAG 2.2 AA contrast. |
+| **2. Remix** | Power User / BA | Adjusts labels, columns, default filters, and instructions live against fixtures or JDV920. |
+| **3. Compose** | Business Analyst | Picks JDE Orchestrations / DataBrowse / Form Services, generates starter cards, and refines visually with live desktop/handheld/HMI preview and grounded AI Co-Pilot patches. |
+| **4. Script & Flow** | Technical BA / Citizen Dev | Adds computed fields, validation, confined Psychoscript handlers, and declarative `xstate/fsm` workflows. |
+| **5. Graduate / Freeze** | Engineering / CNC | One-click **Mode B Bake** (immutable Classic Page `.zip`, Android/iOS Expo project, or Ignition Perspective `.zip`) or **Level 5 Eject** into a standalone Git-owned Remix 3, Expo, or Ignition 8.3 project. |
 
 ---
 
-## 4. Target Architecture
+## 2. Multi-Target Architecture & Capability Parity
 
-```text
-  `callAISService({}, '/discover.ais')` (optional) / `capture:jde` fixtures / Manual bindings
-                                       │
-                                       ▼
-        ┌─────────────────────────────────────────────────────────────┐
-        │             E1 HyperCard Studio (`apps/studio`)             │
-        │  • Orchestration Introspector (inputs, outputs, rowsets)    │
-        │  • Visual Canvas + Property Inspector                       │
-        │  • AI Co-Pilot (emits schema-validated StackSpec patches)   │
-        │  • Live Preview in `e1:shell` + Safety Preflight Linter     │
-        └──────────────────────────────┬──────────────────────────────┘
-                                       │ validated `StackSpec`
-                 ┌─────────────────────┴─────────────────────┐
-                 ▼                                           ▼
-  Mode A: HyperCard Player                     Mode B: Baked Classic Page (.zip)
-  (`apps/player` deployed ONCE)                (Browser/CLI zips `home.html` +
-  • Loads `StackSpec` JSON from JDE             `player.js` + embedded `stack.js`*)
-    Media Object / F55 table via 2             • Standard UDO upload & promotion
-    small catalog orchestrations               • Zero new JDE tables or services
-  • Instant BA iteration & role access         • Immutable, version-stamped zip
-                 │                                           │
-                 └─────────────────────┬─────────────────────┘
-                                       ▼
-          EnterpriseOne Classic Page Frame (`top.AISProxy`)
-          • `@tamesystems/rondo-stacks` Renderer (strictly vetted `@tamesystems/rondo-ui` catalog)
-          • Confined scripting (`psychoscript`) + zero-dep structured bindings/predicates
-          • Inherited safety (`classifyOutcome`, timeouts, Web Locks, ledger)
-```
+### Runtime Surfaces
 
-*\*Oracle’s default `E1PageContentExtensionList` rejects `.json` and `.wasm` (`packages/rondo-packager/src/classic-page.ts`). Baked zips embed the Stack Spec inside a `.js` module so uploads work out of the box without CNC allowlist edits.*
-
-### Anatomy of a `StackSpec` (Data, Not Arbitrary Code)
-
-Validated at load time with `remix/data-schema`:
-
-1. **`meta` & `policy`** — Title, version, owner, capability declaration (`read-only` vs. `mutating`), row/timeout bounds.
-2. **`orchestrations`** — Typed bindings declared manually, inferred from captured fixtures, or populated via `/discover.ais`:
-   - `name`, `inputFormat` (`inputs` vs. `generic`), `mode` (`query` vs. `mutation`).
-   - `resultPath` (e.g., `ServiceRequest1.fs_DATABROWSE_F4201.data.gridData.rowset`), always passing through `classifyOutcome` first.
-   - `mutation` orchestrations can never auto-fire on mount; they require explicit user action and opt-in confirmation / reconciliation UX.
-3. **`state`** — Typed initial state + derived values.
-4. **`cards`** — Named screens composed strictly from the registered `@tamesystems/rondo-ui` catalog (zero raw HTML, zero inline styles, zero unvetted links).
-5. **`scripts` & `flow`** — Optional confined Psychoscript handlers and declarative `xstate/fsm` state graph for multi-step workflows.
-
----
-
-## 5. Component Catalog: Desktop Classic Pages & Handheld ERP Primitives
-
-`@tamesystems/rondo-ui` targets Remix 3 (`remix/component`) for desktop EnterpriseOne frames (1000–1920px), while the planned `@tamesystems/rondo-ui-native` package targets React Native / Expo for Android Zebra/Honeywell rugged handhelds. Both share one **Kento-compiled Oracle JET Redwood DTCG token system** and a unified ERP workflow vocabulary across handheld and desktop.
-
-| Category | Desktop Core (`@tamesystems/rondo-ui`) | Handheld ERP Primitives (`@tamesystems/rondo-ui-native`) | Desktop-Only HyperCard Additions |
+| Surface | Target ID | Host & Transport | UI & Durability Runtime |
 |---|---|---|---|
-| **Layout & Chrome** | `PageShell`, `PageHeader`, `Section`, `ModalDialog`, `StateScreen` | `WorkContextBar`, `SectionHeader`, `Surface`, `Divider`, `Tabs`, `Stepper`, `WorkflowFrame` | `CardNav`, `DetailDrawer` / split master-detail pane |
-| **Data Display** | `ScrollingTable`, `StatusBadge`, `Banner`, `Icon` | `DocumentCard`, `Fact` / `FactList` / `Summary`, `QuantityHero`, `InspectionRow`, `RecordRow` / `ListRow`, `OutcomeNotice`, `BatchOutcome` | `MetricStrip`, `RawJsonDisclosure` (expandable raw AIS reply) |
-| **Inputs & Filtering** | `Field`, `TextField`, `SelectField`, `Button`, `ActionLink` | `ChoiceField`, `SwitchField`, `DateField` (`parseCalendarDateInput`), `QuantityField`, `LookupSearch`, `FilterBar` | `FileDropzone` (safe CSV/XLSX parser) |
-| **Write Safety & Recovery** | Bulk progress dialog + recovered run banner | `ConfirmPanel`, `ReviewStep`, `StagedSection`, `OutcomeStep`, `ReconcileStep` / `GuardedReconcileNotice`, `DraftStatusScreen`, `FeedbackStack` | Unified `MutationGuard` + batch recovery ledger UI |
+| **Back-Office ERP** | `e1` | JAS iframe (`top.AISProxy` / `top.getUserInfo`) | Remix 3 (`@tamesystems/rondo-ui`) · Web Locks + `sessionStorage` recovery ledger |
+| **Warehouse Mobile** | `android`, `ios` | Direct AIS REST (`/jderest/*`, `/tokenrequest` & OIDC PKCE) | Expo SDK 58 / RN 0.88 (`@tamesystems/rondo-ui-native`) · `expo-sqlite` (`WAL`+`FULL`) + `expo-secure-store` |
+| **Plant-Floor HMI / MES** | `ignition` | Ignition 8.3 Gateway SDK `.modl` (`RouteGroup` `/data/e1-stacks/*` → AIS REST) + OPC-UA Tag Bridge | Thin ~60-line React mount shell (`@tamesystems/rondo-ignition-web`) hosting Remix 3 `<StackRenderer viewport="hmi">` unchanged · Gateway SQLite (`WAL`+`FULL`) + station mutex leases |
+| **Orchestrator Workbench** | Studio (`?mode=orchestrator`) | Read-first `/jderest/studio` + `/jderest/discover` + guarded DV write gateway | Remix 3 `<OrchestratorStudio>` + `<FlowCanvas>` (D2 Declarative Dragging, `@statelyai/graph` + XState v6 analysis, cross-`StackSpec` impact tracing) |
 
-### Shared JDE Domain Invariants
-Every Stack inherits these non-negotiable rules automatically:
-- **Uncertain writes never auto-replay:** Any timeout, unreadable reply, `WARNING`, or mid-flight frame loss settles to `Unconfirmed` / `ReconcileStep`—never silently retried.
-- **Leading-zero strings stay strings:** IDs (`Employee ID`, `BranchPlant`, `MCU`, `DOCO`, `KCOO`) are never coerced to numbers.
-- **Zero is not blank:** Quantity `0` is a valid entered value, distinct from empty/uncounted.
-- **Server-side authority:** Filtering or hiding buttons in a Stack is UX convenience; EnterpriseOne AIS enforces UDO authorization on every call.
+### Capability Parity Matrix
 
----
+| Capability | `e1` Classic Page | `android` / `ios` Handheld | `ignition` Perspective (`.modl`) |
+|---|---|---|---|
+| Orchestrations (`invoke`, files) | `top.AISProxy.callOrchestration` | `/jderest/orchestrator/<name>` + multipart | Gateway `RouteGroup` → AIS REST (no browser CORS) |
+| DataBrowse, `F0005` UDCs, Jargon, Watchlists, Widgets, Form Service | `/jde/*.ais` | `/jderest/v2/*` | Gateway `RouteGroup` → `/jderest/v2/*` |
+| Binary Media Objects (`F00165`) | `/jde/file/*` | `/jderest/v2/file/*` + compressed camera | Gateway proxy → `/jderest/v2/file/*` |
+| Durable Checkpoints & Locks | Web Locks + `sessionStorage` | In-process mutex + `expo-sqlite` | Gateway mutex + Gateway SQLite (`WAL`+`FULL`) |
+| Barcode / Hardware I/O | Manual / USB wedge | Keyboard-wedge, Zebra DataWedge, Honeywell Intent, camera, ZPL TCP/BT | USB/BT wedge + **PLC / OPC-UA tags (`$tag`, `writeTag`)** |
+| JAS Shell Launchers (`openE1App`, `openE1Ube`, `openFastPath`, `cafeOneParams`) | Native `window.top` | Blocked/warned by lint | Blocked/warned by lint (`IGNITION_UNSUPPORTED_E1_ACTION`) |
+| Level 4 `Psychoscript` | Full (Chrome/Edge ≥ 140) | Mode B / MDM only | Full (runs inside Perspective browser) |
 
-## 6. Safe Scripting & Expressions: `anomalyco/psychoscript` + Lightweight Predicates
+### Deployment Modes
 
-`@hypatiatech/jexl` and `ChromeGG/cel-js` (archived June 2026) are unmaintained, and `filtrex` / `expr-eval` rely on dynamic code generation (`new Function`) that breaks strict CSP. We split Stack logic cleanly into two tiers:
+| Mode | Classic Page (`e1`) | Handheld (`android` / `ios`) | Ignition (`ignition`) |
+|---|---|---|---|
+| **Mode A (Single Player)** | `apps/player` deployed once; loads role-scoped `F55STACKS` + MO catalog | `apps/player-android` MDM/Managed Play APK filtered by target & rollout ring | `E1Stacks-<ver>.modl` (`e1.stacks.player` in `catalog` mode + Launcher `.zip`) |
+| **Mode B (Baked Artifact)** | `pnpm stack:bake <stack>` → Oracle upload-ready `.zip` (embeds `stack.js` to satisfy `E1PageContentExtensionList`) | `pnpm stack:bake <stack> --target=android\|ios` → standalone Expo/Gradle/EAS project | `pnpm stack:bake <stack> --target=ignition` → importable Ignition 8.3 Project `.zip` |
+| **Level 5 (Eject to Code)** | `pnpm stack:eject <stack> <slug>` → standalone Remix 3 app | `pnpm stack:eject <stack> <slug> --target=android\|ios` → standalone Expo app | `pnpm stack:eject <stack> <slug> --target=ignition` → Git-ready `projects/<slug>/` |
 
-### Tier 1 — Zero-Dependency Declarative Bindings & Predicates (Levels 2–3)
-For visibility toggles, disabled guards, column paths, and display formatting where a script VM is overkill:
-- **In-house structured JSON bindings & predicates** (modeled on `json-render`’s `$state` / `$item` / `$cond` and small operator nodes: `eq`, `ne`, `in`, `gt`, `lt`, `empty`, `and`, `or`, `not`, plus safe dot-path lookup).
-- ~150 lines of pure, zero-dependency TypeScript with exhaustive `switch` + `assertNever`: zero abandonment risk, zero parser attack surface, strict-CSP safe, directly editable via visual property dropdowns, and trivial for an AI co-pilot to emit.
-- *(If a human-typed text-formula tier is ever needed without `psychoscript`, active 2026 CEL alternatives are `@marcbachmann/cel-js` and `@bufbuild/cel`.)*
-
-### Tier 2 — Confined Scripting ("Modern HyperTalk", Level 4): `anomalyco/psychoscript`
-[`anomalyco/psychoscript`](https://github.com/anomalyco/psychoscript) is a confined, resumable JavaScript bytecode VM designed specifically for untrusted / AI-generated scripts calling schema-described host tools. It is an unusually strong fit for EnterpriseOne:
-
-- **Zero ambient access:** No DOM, `fetch`, `window.top`, timers, `eval`, `Function`, `Proxy`, or `Reflect`. Scripts can *only* call explicitly injected host capabilities (`Host.fn`, `Host.durableFn`)—i.e., the Stack’s declared JDE orchestrations and safe UI actions (`confirm`, `setState`, `navigate`, `exportCsv`).
-- **No WASM or native addons:** Runs as a pure JS/TS bytecode VM, avoiding Oracle’s `.wasm` upload restriction and `wasm-unsafe-eval` CSP issues.
-- **First-class Suspend & Resume (`toBytes()` / `fromBytes()`):** A multi-step BA script can pause at a `ConfirmPanel` or between orchestration calls, serialize its VM state to `sessionStorage`, and resume cleanly if EnterpriseOne unmounts the iframe when a user switches tabs.
-- **Real JavaScript subset:** Supports `async/await`, `for..of`, classes, and generators—far easier for both technical BAs and LLMs than a bespoke DSL.
-
-### Required Verification Spikes for `psychoscript` (Before Locking In)
-1. **Browser floor & HTTPS:** `psychoscript` requires Chrome/Edge ≥ 140 (or Firefox ≥ 134 / Safari ≥ 18.2) and a secure context (`HTTPS` / `localhost` for `crypto.randomUUID()`). Verify managed Edge/Chrome fleets meet ≥ 140 and E1 is served over HTTPS.
-2. **Bundle footprint:** Measure the minified/gzipped browser bundle impact inside a Classic Page `.zip`.
-3. **Non-idempotent write semantics:** Verify how `Host.durableFn` / `Host.fn` behaves across suspend/resume when a JDE mutation was dispatched before frame loss—our wrapper must map an interrupted in-flight mutation to `Unconfirmed` / `ReconcileStep` and **never** auto-replay it.
+### Ignition 8.3 Gateway Auth Model
+1. **Shared OIDC SSO Passthrough (Recommended):** Perspective session OIDC access token passed to AIS as `Authorization: Bearer` — per-operator JDE UDO security, zero credentials in browser storage.
+2. **Per-Session Kiosk `/tokenrequest`:** Operator signs in (or taps badge); AIS token lives strictly in Gateway RAM (`AisSessionVault`). HTTP `444` triggers inline re-auth without unmounting `StackSession`.
+3. **Gateway Service Account (Controlled Fallback):** Resolves credentials via Ignition 8.3 Secrets Management (`SecretProvider`); injects operator identity as audit metadata and warns that UDO authority runs under the service account.
 
 ---
 
-## 7. AI-Assisted Authoring & Safety Guardrails
+## 3. Non-Negotiable Safety Invariants
 
-Because a `StackSpec` is strictly typed over `@tamesystems/rondo-ui` + declared/discovered JDE orchestration contracts:
+### Shared JDE Domain Invariants (All Targets)
+1. **Uncertain writes never auto-replay:** Timeouts, dropped sockets, unreadable/oversized bodies, HTTP 5xx, JDE `WARNING` / Continue-on-Error replies, or mid-flight crash/frame-loss settle to `unknown` (`Unconfirmed`) and lock behind `GuardedReconcileNotice`.
+2. **Checkpoint before dispatch:** Pending mutation checkpoints commit durably *before* the AIS request leaves the client/Gateway.
+3. **Leading-zero strings stay strings:** JDE identifiers (`AN8`, `MCU`, `DOCO`, `KCOO`, `LITM`, `LOTN`) are never coerced to numbers.
+4. **Zero is not blank:** Quantity `0` is a valid entered value, distinct from unentered/blank.
+5. **Server-side authority:** UI role filters and disabled states are ergonomics only; EnterpriseOne AIS enforces UDO/application security on every call.
 
-- **Grounded generation:** The AI prompt is compiled directly from the `@tamesystems/rondo-ui` catalog schema + the orchestration input/output contracts (from `/discover.ais`, captured fixtures, or explicit bindings). It cannot invent JDE field aliases or unstyled HTML.
-- **Dual editing:** BAs can prompt (*"Build a Sales Order Hold Release card using `ORCH_GET_HELD_ORDERS` and `ORCH_RELEASE_HOLD`, filter by branch plant, require a reason code before release"*) and immediately click the canvas/property inspector to adjust labels, columns, or defaults.
-- **Automated Preflight Linter (gate before Share/Export):**
-  1. Every `mutation` orchestration requires an explicit trigger and wires `classifyOutcome` + error/reconciliation UI.
-  2. All Psychoscript / predicate expressions parse cleanly, reference only declared capabilities/state, and stay within timeout/output bounds.
-  3. No secrets, raw URLs outside allowlists, or unsafe links.
-  4. Classic Page zip rules (`classic-page.ts`) pass, plus optional headless Chrome verification (`runInHeadlessE1Shell` in `packages/rondo-packager/src/e1-shell.ts`) confirming zero console errors and clean 1000px layout against fixtures.
-- **MCP Server (Power BA & Engineer bridge):** Expose `e1-introspect` + `@tamesystems/rondo-ui` catalog + `StackSpec` validator as an MCP server so users can also build and test Stacks from Claude, Copilot, or T3 Code against captured JDE fixtures.
+### Ignition-Specific Safety Rules
+6. **OPC-UA Tag Quality Gate:** Never coerce `Bad` or `Uncertain` PLC tags to `0` or `""`; block mutations depending on non-`Good` tags (`requireGoodQuality !== false`).
+7. **PLC Handshake Ordering:** `writeTag` is blocked in `onEnter`/`onChange` and warned unless chained inside a mutation's `onSuccess`.
+8. **Gateway Connection Lost Guard:** Disconnected HMI panels disable mutations explicitly rather than silently queueing non-idempotent writes (opt-in offline queueing requires explicit `offlineQueueable: true`).
 
----
-
-## 8. Phased Implementation Roadmap
-
-### Phase 0 — Environment & Technical Spikes
-- [x] **`/discover.ais`, `/capabilities.ais` & `AISProxy` live CDP inspection (Tools 9.2.26.2):** Verified `top.AISProxy.callService` (not `callAISService`), payload mutation behavior, 7- vs 8-arg `runE1App`, single-call `getUserInfo()` profile (`role`, `addressNumber`, `locale`, `dateFormat`, `decimalFormat`, `userTimeZone`, `servicePack`), 15-field `/discover.ais` (175 orchestrations), 40-capability `/capabilities.ais`, and `E1AJAX` silent-drop error paths. Full inventory recorded in `docs/JDE_HOST_SURFACE.md`. *(Still re-verify on 9.2.7.2 if deploying to an older Tools release.)*
-- [x] **`psychoscript` browser spike:** Verified `psychoscript@0.16.0` bundles via Vite+ as a lazy-loaded pure-JS chunk (`script-runner-*.js`, zero `.wasm`), passes Oracle’s `E1PageContentExtensionList`, runs in headless Chrome under strict `script-src 'self'` CSP, enforces capability confinement, and round-trips `toBytes()`/`fromBytes()` suspend/resume.
-- [ ] **Lighthouse use cases:** Pick 2–3 real BA workflows that are *not* bulk CSV upload (e.g., Lookup + Approve/Release workbench, Guided Entry form, Exception Inquiry + Action) to drive the v1 catalog.
-
-### Phase 1 — Shared Runtime & ERP UI Primitives (`packages/rondo-ui`, `packages/rondo-host`)
-- [x] Add optional `/discover.ais` (`DISCOVER_SERVICE`) discovery and `callAISService` support to `@tamesystems/rondo-host` and `pnpm e1:shell`.
-- [x] Expand `@tamesystems/rondo-ui` with desktop ERP primitives (`DateField`, `SwitchField`, `FilterBar`, `LookupField`, `DetailDrawer`, `Tooltip`) alongside existing `Section`, `ScrollingTable`, `StatusBadge`, `Banner`, `ModalDialog`, `TextField`, `TextAreaField`, `SelectField`.
-- [x] Build Web Lock (`e1-stacks.bulk.<specId>`) and `sessionStorage` recovery ledger for batch multi-row Stack actions (verified via formal statechart model, XState v6 MBT, seeded multi-frame DST, and headless Chrome smoke).
-
-### Phase 2 — Declarative Stack Engine (`packages/rondo-stacks`)
-- [x] Define `StackSpec` v1 (`spec.ts`), zero-dependency strict-CSP bindings & predicates (`eval.ts`), shared JDE outcome classification (`classify.ts`), and automated preflight linter (`lint.ts`).
-- [x] Build closed `@tamesystems/rondo-ui` `<StackRenderer>` + lazy-loaded confined `psychoscript` runner (`script-runner.ts`) + structured `applyStackPatch` & AI `buildStackCatalogPrompt` (`catalog-prompt.ts`).
-- [x] Validate with built-in sample Stacks (`HELD_ORDERS_STACK`, `ADDRESS_BOOK_STACK`) in unit, happy-dom, and headless Chrome strict-CSP checks.
-
-### Phase 3 — Starter Generator, Browser/CLI Zip Baker & Level 5 Eject
-- [x] Build 1-click **Starter Stack generator** (`createStarterStack`) from `/discover.ais` or manual orchestration inputs.
-- [x] Build isomorphic browser/Node ZIP writer (`@tamesystems/rondo-packager/browser`, `CompressionStream('deflate-raw')`) + CLI **`pnpm run stack:bake`** (auto-omitting the `psychoscript` chunk for script-free Stacks).
-- [x] Build **Level 5 Eject** (`pnpm run stack:eject <stack> <slug>`) generating a standalone Remix 3 Classic Page app under `apps/<slug>/`.
-
-### Phase 4 — HyperCard Workbench (`apps/studio`), Mode A Player (`apps/player`) & AI Co-Pilot
-- [x] Build `apps/studio` (`pnpm run stacks:dev` / `pnpm e1:shell stacks`): Run Stack + Simulator Bar, New from Orchestration (manual + optional `/discover.ais` + 5 starter templates), Visual Card/Field/Column/Action/Rule/Script Studio with Drag & Drop, Named Snapshots, Paste & Preview AI Patch modal, Deep Preflight Linter, Mode A Publish to Player, and 1-click Classic Page `.zip` export (plus standalone Baked Mode via `./stack.js`).
-- [x] Build `apps/player` (`pnpm run player:dev` / `pnpm run player:build`): Mode A single-deploy Classic Page loading role-scoped Stacks from JDE Media Objects / `F55` catalog (`loadJdeStackCatalog`, `loadJdeStackSpec`) with Pins/Recents, Catalog Refresh, and `?stack=<id>` deep-linking.
-- [x] Expose `@tamesystems/rondo-stacks/core` catalog, starter, lint, explain, and patch tools via a local stdio MCP server (`pnpm run mcp:stacks`, `scripts/stacks-mcp.ts`).
-- [ ] Wire live corporate LLM gateway into an in-app Workbench AI chat drawer once an approved endpoint (Azure OpenAI / OCI GenAI) is chosen.
-
-### Phase 5 — Live JDE 9.2.26 Shell Superpowers (from CDP Window Audit)
-- [x] **Host bridge accuracy (`@tamesystems/rondo-host`, `e1-shell`):** Route `callAISService` through real `top.AISProxy.callService` (cloning payloads & normalizing `/dataservice.ais` + `v2`), split 7-arg page-helper vs. 8-arg `top.runE1App` (plus optional UDO/query/UBE/page launchers & `callOrchestrationHandleFiles`), hydrate user profile in one `getUserInfo()` call (`role`, `addressNumber`, `locale`, `dateFormat`, `decimalFormat`, `timeZone`, `servicePack`), and parse `/capabilities.ais` + full 15-field `/discover.ais`.
-- [x] **Richer Stacks Studio & Player integration:** Expose extended `$user` profile fields (`role`, `addressNumber`, `locale`, `dateFormat`, `decimalFormat`, `timeZone`, `servicePack`) in Stack expressions, honor `inputs[].required` / `outputs` / `containsContinueOnError` / file transfer metadata in discovery & starter generation, enforce required discovered inputs in preflight lint, and use `getUserInfo().role` + `F95921` roles for Player presentation.
-- [x] **Next native shell blocks (Pass 2):** Live `F0005` UDC dropdown fields (`udc: { sy, rt }`), automatic Data Dictionary column labeling via `/jargon.ais`, server-side cursor pagination via `/dataservice/next.ais`, `adhocQueryJSON` & `watchlistId` deep-linking, native `openE1Ube` / `openFastPath` / `openMessageCenter` actions + `syncRecentReports`, native Media Object attachments, live Watchlist & Widget KPI metrics, CafeOne `cafeOneParams` auto-hydration, SSO expired-session detection (`CheckForOracleSSOLoginPage`), outer-shell close guard (`setCloseMainWin`), and `CHP_SP` UDO authority / RTL / accessibility sync.
-- [ ] **Follow-up live-schema checks:** Verify exact `sendEmailRequest(emailJSON)` and `sendMeetingInviteRequest(meetingInviteJSON)` payload schemas on a live JDE instance before exposing shell-native email/calendar actions.
+### Orchestrator Studio Safety Rules
+9. **Allowlisted routes & DV-only writes:** `/jderest/studio/*` routes are strictly allowlisted; writes (`reserve`, `save`, `requestpublish`) are blocked on `PY`/`PD` by default and require `sourceFingerprint` optimistic concurrency checks plus ambiguous-write reconciliation.
+10. **Lossless round-trip & zero secret leaks:** Every `OrchestrationDocument` preserves its `rawSnapshot` and unknown Oracle vendor keys; exported fixtures, diffs, and Golden Traces redact tokens, passwords, cookies, and internal hosts.
 
 ---
 
-## 9. Open Decisions
+## 4. Active Backlog (Status)
 
-1. **Mode B first vs. Mode A first?** Recommendation: ship **Mode B (1-click Baked `.zip`)** first because it needs zero new JDE tables/orchestrations and fits existing CNC UDO promotion; add **Mode A (Single Player + JDE-stored stacks)** once adoption justifies a small JDE catalog table.
-2. **Corporate AI boundary:** Which LLM endpoint can BAs legally send JDE orchestration schemas (metadata, not production business data) to—Azure OpenAI, OCI GenAI (via JDE 9.2.9+), or desktop-only MCP tools first?
-3. **Browser version floor:** Confirm managed Edge/Chrome fleets are ≥ 140 for `psychoscript` in Classic Page frames; if older Enterprise LTSB browsers exist in plants, keep zero-dependency structured bindings + declarative actions as the universal baseline (with `@marcbachmann/cel-js` or `@bufbuild/cel` only if typed formulas are needed there) and gate `psychoscript` behind browser capability checks.
-4. **First 2–3 lighthouse BA apps:** Identify the highest-pain JDE workflows today so `StackSpec` v1 is shaped by real operator needs rather than speculative abstractions.
-5. **Android rugged handheld rollout:** See `docs/ANDROID_APP_BUILDER_PLAN.md` for the phased implementation plan covering direct AIS REST auth (`@tamesystems/rondo-host`), target-aware `StackSpec` v1.1, `@tamesystems/rondo-ui-native`, and `apps/player-android`.
+### 4.1 Core, Classic Pages & Live JDE Validation
+- [ ] **Lighthouse BA use cases (Org / Field Validation):** Pick 2–3 real customer non-bulk-CSV Business Analyst workflows (starter templates for Lookup/Detail, Guided Update, Approval Queue, Multi-Line Order Entry, and UX One Triage already ship in `apps/studio/app/stacks/templates.ts`).
+- [x] **Corporate LLM gateway configuration:** Added first-class `azure-openai` and `oci-genai` presets + build-time non-secret policy resolution (`VITE_AI_COPILOT_PROVIDER`, `VITE_AI_COPILOT_BASE_URL`, `VITE_AI_COPILOT_MODEL`, `VITE_AI_COPILOT_LOCK_ENDPOINT` in `packages/rondo-host/src/ai-copilot.ts` & `.env.example`) wired into `<AiCopilotDrawer />`.
+- [x] **Live email/calendar shell schemas:** Verified exact live Tools 9.2.26.2 `/jde/js/Form.js` signatures for `sendEmailRequest({ formTitle, parameterizedURL, emailReceipients?, showParameterizedURL?, mailtoInNewWindow? })` and `sendMeetingInviteRequest({ formTitle, parameterizedURL, meetingInviteReceipients?, showParameterizedURL?, useThunderbird? })` (recorded in `docs/JDE_HOST_SURFACE.md`), and wired `sendE1Email` / `sendE1MeetingInvite` end-to-end across `@tamesystems/rondo-host`, `@tamesystems/rondo-stacks`, Studio `ActionStepEditor`, and `e1-shell`.
+
+### 4.2 Enterprise Ecosystem (Phase 19)
+- [x] **Importable JDE OMW `.par` / `.udo` Customer Installer Kit:** Built `scripts/build-jde-setup-kit.ts` (`pnpm run jde:setup-kit`) generating deterministic OMW manifests (`omw-project.manifest.json` with SHA-256 hashes), `F55STACKS`/`V55STACKS`/`GT55STACKS` schema specs, JSON UDO definitions, a DV-guarded `scripts/import-udos.mjs`, `CNC_IMPORT_RUNBOOK.md`, and a deterministic `.zip` archive (`scripts/build-jde-setup-kit.test.ts`).
+- [x] **Direct Git Provider Sync (GitHub / GitLab / Azure DevOps PR Creation):** Added `packages/rondo-host/src/git-provider.ts` (`openGitPullRequest`) and an **"Open Pull Request"** panel in `apps/studio/app/stacks/PromotionWizardModal.tsx` pushing `buildGitStackBundle()` straight to a branch + PR using a memory-only PAT (verified by `git-provider.test.ts` & `phase15-promotion-modal.test.tsx`).
+- [x] **Specialty Shop-Floor Peripherals (UHF RFID & Weigh Scales):** Added `packages/rondo-stacks/src/peripherals.ts`, declarative `rfidBatch` (multi-EPC Zebra RFD40/8500) and `scaleWeight` (Bluetooth/serial weigh scale with tare/unit/stability validation) field kinds in `spec.ts`, web/native renderers (`FormBlock.tsx`, `NativeStackBlocks.tsx`), hardware drivers (`createRfidReaderDriver` & `createWeighScaleDriver` in `apps/player-android/src/hardware/scanner-driver.ts`), Studio visual inspectors (`EnterpriseInspectors.tsx`, `InspectorParts.tsx`), and Handheld Preview simulator presets (`peripherals.test.ts`).
+- [ ] **Physical Device Smoke Verification (Hardware Sign-Off):** Run `expo prebuild` + release APK/IPA smoke suite on physical Zebra TC52 / Honeywell CT45 and iPad hardware and archive verified results.
+
+### 4.3 Ignition 8.3 Production Wiring & Post-V1 (Phase I-6)
+
+#### Production Wiring Gaps ✅
+- [x] **Wire Ignition 8.3 `SecretProvider` in live Gateway hook:** Connected `GatewayContext.getSecretProviderManager()` (`Plaintext` auto-closed) into `AisProxyClient.SecretResolver` in `E1StacksGatewayHook.java`.
+- [x] **Server-side OIDC token passthrough:** `E1StackPlayerModelDelegate` binds Perspective `session.getWebAuthStatus()` / `session.props.auth` OIDC bearer tokens into RAM-only `AisSessionVault`, with `E1StacksGatewayHook.toCoreRequest` falling back cleanly to the vault when no HTTP `Authorization` header is present.
+- [x] **Live Mode A catalog fetch on Ignition:** Mounted `GET /data/e1-stacks/catalog` (`E1StacksRouteCore.handleCatalog`) and wired dynamic `loadJdeStackCatalog` + `loadJdeStackSpec` loading with **Refresh Catalog** inside `packages/rondo-ignition-web/src/IgnitionStackHost.tsx`.
+- [x] **Phase 18 live-JDE URL parity in Java `AisProxyClient`:** Updated `AisProxyClient.java` to dispatch `/jderest/orchestrator/<name>` (auto v2+v3), map `/discover.ais`, `/capabilities.ais`, `/notifications.ais`, and `/report/status.ais` via `resolveServiceUrl`, and probe `/jderest/v2/defaultconfig` (verified by `GatewaySafetyIntegrationTest`).
+- [x] **Visual Studio editor for `spec.tags` & `tagGood`:** Added `setTag`/`removeTag` patches (`stack-patch.ts`), visual PLC Tag Declarations editor (`renderIgnitionTagsEditor` in `EnterpriseInspectors.tsx` / `InspectorParts.tsx`), and `tagGood` predicate support in `InspectorControls.tsx`.
+
+#### Post-V1 Enhancements (Phase I-6) ✅
+- [x] **Direct Ignition 8.3 REST API Push:** Added `pushIgnitionProjectToGateway` (`packages/rondo-packager/src/ignition-project.ts`), wired `--gateway-url=https://...` into `pnpm stack:bake --target=ignition` (`scripts/bake-stack.ts`, `scripts/ignition-generators.ts`), and upgraded ejected `push-to-gateway.mjs` to upload via `X-Ignition-API-Token`.
+- [x] **Ignition 8.1 LTS Compatibility Build:** Added `-PignitionTarget=8.1` Gradle matrix support (Java 11 target, `E1Stacks-<ver>-ign81.modl`) in `packages/rondo-ignition-module/build.gradle.kts` alongside the `compat-8.1/E1StacksLegacyServletAdapter.java` `javax.servlet` reference shim.
+- [x] **Zero-`.modl` Native `view.json` Exporter (`--native-perspective-only`):** Compiles Tier-1 declarative `StackSpec` cards into pure native `ia.*` Perspective views plus a generated Jython 2.7.4 safety library (`ignition/script-python/e1_stacks/safety/code.py`), verified in `scripts/ignition-generators.test.ts`.
+
+### 4.4 Orchestrator Studio Wiring ✅
+- [x] **Mount same-origin Studio Gateway plugin in dev/preview:** Added `parseStudioGatewayEnv` & `studioGatewayFromEnv` (supporting both `configureServer` and `configurePreviewServer`) in `packages/rondo-packager/src/vite.ts` and registered it in `apps/studio/vite.config.ts`.
+
+---
+
+## 5. Open Product & Rollout Decisions
+
+1. **Mode B first vs. Mode A first?** Recommended: ship **Mode B (1-click Baked `.zip`)** first (zero new JDE tables/orchestrations, fits existing CNC UDO promotion); roll out **Mode A (Single Player + `F55STACKS`)** once adoption justifies the catalog table.
+2. **Corporate AI boundary:** Confirm which LLM endpoint BAs may send JDE orchestration schemas (metadata, not production business data) to — Azure OpenAI, OCI GenAI, or local MCP-only first.
+3. **Browser version floor:** Confirm managed Edge/Chrome fleets are ≥ 140 for `psychoscript` in Classic Page frames; keep Tier-1 declarative bindings/actions as the universal baseline where older LTSB browsers exist.
+4. **Ignition version floor & build opt-in:** Confirm **Ignition 8.3+ only** vs. **8.1 LTS** demand, and keep `packages/rondo-ignition-module` (JDK 17 / Gradle) opt-in during local `pnpm run verify` while enforced in `.github/workflows/ignition-module.yml`.
+
+---
+
+## 6. Completed Milestones
+
+### Core Platform & Classic Pages (Phases 0–5) ✅
+
+| Phase | Delivered |
+|---|---|
+| **Phase 0** | Live Tools 9.2.26.2 CDP host surface audit (`docs/JDE_HOST_SURFACE.md`); `psychoscript@0.16.0` strict-CSP, zero-WASM, suspend/resume browser spike. |
+| **Phase 1** | `/discover.ais` + `callAISService` in `@tamesystems/rondo-host` & `pnpm e1:shell`; desktop ERP primitives in `@tamesystems/rondo-ui` (`DateField`, `SwitchField`, `FilterBar`, `LookupField`, `DetailDrawer`, `Tooltip`); Web Lock + `sessionStorage` bulk recovery ledger verified via formal statechart, XState v6 MBT, and DST. |
+| **Phase 2** | `StackSpec` v1 schema (`spec.ts`), strict-CSP `eval.ts`, `classifyJdeOutcome`, preflight `lint.ts`, `<StackRenderer>`, lazy `psychoscript` runner, `applyStackPatch`, and `buildStackCatalogPrompt`. |
+| **Phase 3** | 1-click Starter Stack generator (`createStarterStack`), isomorphic browser/Node ZIP baker (`@tamesystems/rondo-packager/browser`, `pnpm stack:bake`), and Level 5 Remix 3 Eject (`pnpm stack:eject`). |
+| **Phase 4** | `apps/studio` HyperCard Workbench (Visual Studio, Drag & Drop, Snapshots, AI Patch Preview, Mode A Publish, 1-click `.zip`), `apps/player` Mode A Classic Page launcher, and stdio MCP server (`pnpm run mcp:stacks`). |
+| **Phase 5** | Full Tools 9.2.26.2 shell fidelity: `top.AISProxy.callService`, single-call `getUserInfo()` `$user.*` hydration, live `F0005` UDC dropdowns, `/jargon.ais` Data Dictionary labels, `/dataservice/next.ais` cursor pagination, native `openE1Ube`/`openFastPath`/`openMessageCenter`, Media Objects, Watchlists/Widgets, CafeOne hydration, SSO expiry detection, and outer-shell close guard. |
+
+### Multi-Target Handheld & Enterprise Builder (Phases 1–18) ✅
+
+| Phase | Delivered |
+|---|---|
+| **Phases 1–2** | Vendor-neutral platform core (removed browser-global assumptions, async `StackStorage`), Kento React Native tokens (`@tamesystems/rondo-ui/native-tokens`), and direct AIS REST client (`ais-wire.ts`, `ais-auth.ts`, `ais-rest-client.ts` with token + OIDC Bearer JWT & `444` handling). |
+| **Phases 3–5** | Target-aware `StackSpec` v1.1 (`scan`/`quantity` fields, `mobileCardTemplate`, Tier-1 `scanRules`), target-aware lint, Studio `360×640` Android Handheld Preview, `@tamesystems/rondo-ui-native` + `<NativeStackRenderer>`, `apps/player-android` (Expo SDK 58 / RN 0.88, `expo-sqlite` `WAL`+`FULL`, `expo-secure-store`, `operator-feedback`, `ScannerDriver`), 4 warehouse starter templates, and Mode B Android bake + Level 5 Expo eject. |
+| **Phases 6–8** | Studio visual editors (`scanRules`, `quantity`, `mobileCardTemplate`) + in-browser Android `.zip` export; full OIDC PKCE + inline non-destructive `444` re-auth + end-to-end `GuardedReconcileNotice` (`reconcileBinding`) + MDM `AppConfig`; native Expo Kotlin plugins (`E1HardwareScannerModule.kt` for Zebra DataWedge & Honeywell Intent, `E1ManagedConfigModule.kt`), adaptive camera compression, `<CameraScanModal />`, verified `expo prebuild`, and Maestro smoke flow. |
+| **Phases 9–11** | Zero-orchestration DataBrowse / UDC / Media Object parity on Android; Standalone Studio Direct AIS mode; BYO-LLM `<AiCopilotDrawer />`; turnkey CNC setup kit docs (`docs/jde-setup-kit/`) + `<JdeSetupHealthModal />`; versioned Mode A publish/rollback + WebCrypto HMAC-SHA256 spec signing; JDE `i18n` localization; injection-safe ZPL/JDE `printLabel`; opt-in FIFO offline store-and-forward queue; and `ios` target support. |
+| **Phases 12–15** | `<OfflineOutboxPanel />`, native TCP `:9100`/Bluetooth ZPL (`E1LabelPrinterModule.kt`) + `<PrinterSetupModal />`, camera scan button, runtime `i18n` formatting; binary Media Object upload/download, AIS Form Service & AppStack (`formService`), UBE submission/polling/PDF viewer, Watchlist/Notification alert monitor; GS1-128 composite parser (`gs1Map`), signature & GPS/geofence fields, shared-device shift handoff, keypad hotkeys + TTS, tablet split/chart/upload parity; deterministic schema card generator, `DV → PY → PD` `<PromotionWizardModal />`, canonical Git sync bundles, canary rollout rings + fleet telemetry, and native CI workflows. |
+| **Phases 16–18** | Studio no-code parity for Form Service, GS1-128, signature, location/geofence, hotkeys, TTS, 1-click Discover card generation, and live cross-environment promotion diff/publish; native Expo bridges (`expo-location`, `expo-speech`, `expo-document-picker`, `expo-local-authentication`, `expo-sharing`, Android keycodes), iOS native Swift plugin (`E1IosEnterpriseModule.swift`), freehand canvas PNG signature pad, declarative `runUbe` + PDF preview, `<AlertsDrawerSheet />`, canary filtering + `<FleetDiagnosticsModal />`; and live EnterpriseOne 9.2.26.2 AIS validation uncovering/fixing 4 real REST discrepancies + 13 sanitized drift fixtures verified by `pnpm run check:jde-drift`. |
+
+### Ignition 8.3 Perspective Target (Phases I-1–I-5) ✅
+
+| Phase | Delivered |
+|---|---|
+| **Phase I-1** | `StackSpec` v1.2 (`'ignition'` target, `tags`, `$tag`, `$tagQuality`, `tagGood`, `writeTag`), `StackTagBridge` + OPC-UA quality & Gateway disconnect guards, `IGNITION_*` lint rules, `hmiDensityScope` (`viewport="hmi"`), and Studio `1280×800` Ignition HMI Preview with mock PLC tag/quality drawer. |
+| **Phase I-2** | `createIgnitionGatewayClient` in `@tamesystems/rondo-host`; `@tamesystems/rondo-ignition-web` (`E1StackPlayerBridge` React-to-Remix mount shell, `IgnitionStackHost`, `createIgnitionRuntimeEnv`, `createPerspectiveTagBridge`, dark-theme sync, inline `444` re-auth, externalized UMD library build). |
+| **Phase I-3** | Java 17 / Gradle Ignition 8.3 SDK multi-project module (`packages/rondo-ignition-module`: `common`, `gateway`, `designer`) packaging `E1Stacks-*.modl` with `e1.stacks.player` Designer descriptor, `E1StackPlayerModelDelegate` (`TagAllowlistPolicy`), `/data/e1-stacks/*` authenticated CSRF-checked `RouteGroup` proxy, SQLite `WAL`+`FULL` `CheckpointStore` + station mutex leases, `ProfileRegistry`, `docs/IGNITION_SETUP.md`, and JUnit 5 safety tests. |
+| **Phase I-4** | 3 manufacturing/MES starter templates (Work Order Completion + Scale Weight, Production Scrap Reporting, Line Material Issue & Lot Consumption); `--target=ignition` Mode B `.zip` bake, Mode A Launcher `.zip`, Level 5 Git-ready project eject, and Studio Ignition Export tab. |
+| **Phase I-5** | `.modl` PKCS#12 signing hook, `pnpm run smoke:ignition` (real headless Chrome + `--docker` Ignition 8.3 container smoke), `.github/workflows/ignition-module.yml`, and release version stamping (`E1_RELEASE_WITH_IGNITION=1`). |
+
+### Orchestrator Studio Workbench (Phases O-1–O-4 & W1–W8) ✅
+
+| Phase | Delivered |
+|---|---|
+| **Phase O-1** | `@tamesystems/rondo-orchestrator` (`./core` pure domain + Remix 3 UI): all 19 Studio UDO component mappings, allowlisted read-first `/jderest/studio` + `/jderest/discover` client, lossless `OrchestrationDocument` Graph IR & diff/lint, `@statelyai/graph` + XState v6 compiler/analyzer (cycles, simple paths, Mermaid/XState exports), cross-`StackSpec` reverse impact & drift tracer, offline sandbox, and Studio **Orchestrations** mode (`?mode=orchestrator`). |
+| **Phase O-2** | Visual codecs & editors for Form Requests, Data Requests, Rules, Groovy Custom Requests, Connectors, Notifications, and Logic Extensions; interactive input/output mapper; local draft workspace with 50-step Undo/Redo + Git review bundle; live table/form schema assistants; lossless round-trip corpus tests. |
+| **Phase O-3** | Same-origin application gateway middleware (`studioGatewayPlugin`), DV-only guarded UDO writes (`reserve`, `unreserve`, `save`, `saveas`, `requestpublish`, notes) with `sourceFingerprint` concurrency & ambiguous-write reconciliation, UDO ZIP import/export overwrite preview, and OMW promotion checklists. |
+| **Phase O-4** | Plain-English Narrative Explorer + cross-19-family search, environment-scoped Contract Test Suites & Golden Fixture capture, visual Step-Through Debugger (local + live DV `/jderest/studio/client/orchestrator/*`), and Scheduler & Job Health ops dashboard with JAS monitor deep links. |
+| **Phases W1–W8** | Shared D2 Declarative Dragging engine (`@tamesystems/rondo-ui`) across FlowCanvas, LogicExtensionEditor, FormRecorderPanel, and VisualStudio; Visual Wire Mapper + Auto-Wire + DataSet loop pills; Live AIS Form Recorder (`P4113`/`P4210`/`P4312` → parameterized `FormRequestDoc`); Multi-Environment Compare (`DV` ↔ `PY` ↔ `PD`) + DV-host hazard detector; Golden Trace latency waterfalls; 1-click **"Debug Failed Payload"** closed loop; Git-native `orch:pull`/`diff`/`verify`/`push` CLI; Schema-grounded AI Orchestration Architect + `pnpm run mcp:orchestrator` (7 tools); plus 8 XState v6 `@xstate/test` MBT suites, 11 targeted safety mutants (11/11 killed), DST/PBT suites, and LTL browser fuzzing (`fuzz:browser`, `fuzz:orchestrator`). |

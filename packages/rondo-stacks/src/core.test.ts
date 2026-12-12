@@ -425,6 +425,8 @@ describe('StackSpec validation, linter, and starter generator', () => {
     }
 
     const session = new StackSession(() => {})
+    const emails: unknown[] = []
+    const invites: unknown[] = []
     const e1 = {
       user: { userId: 'JDOE', environment: 'JDV920' },
       readCafeOneInterconnect: (key: string) => (key === '1' ? '240118' : undefined),
@@ -442,6 +444,14 @@ describe('StackSpec validation, linter, and starter generator', () => {
       },
       openMessageCenter: () => {
         msgCenter += 1
+        return true
+      },
+      sendE1Email: (req: unknown) => {
+        emails.push(req)
+        return true
+      },
+      sendE1MeetingInvite: (req: unknown) => {
+        invites.push(req)
         return true
       },
       setCloseGuard: (allow: boolean) => closeGuards.push(allow),
@@ -509,11 +519,42 @@ describe('StackSpec validation, linter, and starter generator', () => {
       { type: 'openE1Ube', ubeId: 'R014021', version: 'XJDE0001', syncRecent: true },
       { type: 'openFastPath', command: 'WSJ' },
       { type: 'openMessageCenter' },
+      {
+        type: 'sendE1Email',
+        formTitle: { $template: 'Order {{orderFilter}}' },
+        parameterizedURL: { $template: 'https://jde.example/jde/E1Menu.maf?order={{orderFilter}}' },
+        recipients: 'buyer@example.com',
+        mailtoInNewWindow: true,
+      },
+      {
+        type: 'sendE1MeetingInvite',
+        formTitle: { $template: 'Review {{orderFilter}}' },
+        parameterizedURL: { $template: 'https://jde.example/jde/E1Menu.maf?order={{orderFilter}}' },
+        recipients: 'planner@example.com',
+      },
     ])
     expect(ubes).toHaveLength(1)
     expect(syncedReports).toBe(1)
     expect(fastPaths).toEqual(['WSJ'])
     expect(msgCenter).toBe(1)
+    expect(emails).toEqual([
+      {
+        formTitle: 'Order 240118',
+        parameterizedURL: 'https://jde.example/jde/E1Menu.maf?order=240118',
+        recipients: 'buyer@example.com',
+        showParameterizedURL: undefined,
+        mailtoInNewWindow: true,
+      },
+    ])
+    expect(invites).toEqual([
+      {
+        formTitle: 'Review 240118',
+        parameterizedURL: 'https://jde.example/jde/E1Menu.maf?order=240118',
+        recipients: 'planner@example.com',
+        showParameterizedURL: undefined,
+        useThunderbird: undefined,
+      },
+    ])
     expect(closeGuards).toEqual([])
     session.dispose()
   })

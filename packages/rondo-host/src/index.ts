@@ -1,12 +1,23 @@
 export {
+  GIT_PROVIDER_PRESETS,
+  openGitPullRequest,
+  type GitProviderKind,
+  type GitProviderRequestOptions,
+  type OpenGitPullRequestInput,
+  type OpenGitPullRequestResult,
+} from './git-provider.ts'
+export {
   AI_COPILOT_PRESETS,
   extractJsonBlockFromCopilotReply,
+  isAiCopilotProvider,
   requestAiCopilotReply,
+  resolveDefaultAiCopilotConfig,
   type AiCopilotConfig,
   type AiCopilotMessage,
   type AiCopilotProvider,
   type AiCopilotReply,
   type AiCopilotRequestOptions,
+  type ResolvedAiCopilotDefaults,
 } from './ai-copilot.ts'
 export { sendAisJsonRequest, type AisJsonRequestOptions } from './ais-json-transport.ts'
 export {
@@ -196,6 +207,8 @@ export {
   type AISServiceOptions,
   type ActiveE1PageInfo,
   type E1AppLaunchRequest,
+  type E1EmailRequest,
+  type E1MeetingInviteRequest,
   type E1UbeLaunchRequest,
   type EnterpriseOne,
   type EnterpriseUser,

@@ -11,6 +11,8 @@ import com.inductiveautomation.ignition.gateway.model.GatewayContext;
 import com.inductiveautomation.perspective.common.api.PropertyType;
 import com.inductiveautomation.perspective.gateway.api.Component;
 import com.inductiveautomation.perspective.gateway.api.ComponentModelDelegate;
+import com.inductiveautomation.perspective.gateway.api.Session;
+import com.inductiveautomation.perspective.gateway.api.WebAuthStatus;
 import com.inductiveautomation.perspective.gateway.messages.EventFiredMsg;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -25,20 +27,96 @@ import java.util.Optional;
 public final class E1StackPlayerModelDelegate extends ComponentModelDelegate {
 
   private final GatewayContext gatewayContext;
+  private final AisSessionVault sessionVault;
+  private volatile String boundSessionId = "";
+  private volatile String boundUserId = "";
 
-  public E1StackPlayerModelDelegate(Component component, GatewayContext gatewayContext) {
+  public E1StackPlayerModelDelegate(
+      Component component, GatewayContext gatewayContext, AisSessionVault sessionVault) {
     super(component);
     this.gatewayContext = gatewayContext;
+    this.sessionVault = sessionVault;
+  }
+
+  public E1StackPlayerModelDelegate(Component component, GatewayContext gatewayContext) {
+    this(component, gatewayContext, null);
   }
 
   @Override
   protected void onStartup() {
     log.debugf("Starting E1StackPlayerModelDelegate for %s", component.getComponentAddressPath());
+    bindPerspectiveOidcToken();
   }
 
   @Override
   protected void onShutdown() {
+    if (sessionVault != null) {
+      sessionVault.invalidateOidcBearer(boundSessionId);
+      if (!boundUserId.isEmpty()) {
+        sessionVault.invalidateOidcBearer("user:" + boundUserId);
+      }
+    }
     log.debugf("Shutting down E1StackPlayerModelDelegate for %s", component.getComponentAddressPath());
+  }
+
+  private void bindPerspectiveOidcToken() {
+    if (sessionVault == null) {
+      return;
+    }
+    try {
+      Session session = component.getSession();
+      if (session == null) {
+        return;
+      }
+      String sessionId = session.getSessionId() != null ? session.getSessionId().toString() : "";
+      this.boundSessionId = sessionId;
+      WebAuthStatus authStatus = session.getWebAuthStatus();
+      String userId = "";
+      String bearer = "";
+      if (authStatus != null) {
+        if (authStatus.getUser().isPresent()) {
+          userId = authStatus.getUser().get().getUserName();
+        }
+        JsonObject attrs = authStatus.getIdpAttributes();
+        bearer = readFirstTokenField(attrs);
+      }
+      if (bearer.isEmpty()) {
+        Optional<QualifiedValue> authProp =
+            session.getPropertyTreeOf(PropertyType.props).read("auth");
+        if (authProp.isPresent() && authProp.get().getValue() != null) {
+          JsonObject authObj = toJsonObject(authProp.get().getValue());
+          bearer = readFirstTokenField(authObj);
+        }
+      }
+      this.boundUserId = userId != null ? userId.trim() : "";
+      if (!bearer.isEmpty()) {
+        sessionVault.putOidcBearer(sessionId, bearer);
+        if (!this.boundUserId.isEmpty()) {
+          sessionVault.putOidcBearer("user:" + this.boundUserId, bearer);
+        }
+      }
+    } catch (Exception ex) {
+      log.debugf("Could not inspect Perspective session OIDC attributes: %s", ex.getMessage());
+    }
+  }
+
+  private static String readFirstTokenField(JsonObject obj) {
+    if (obj == null) {
+      return "";
+    }
+    String[] keys = {"access_token", "accessToken", "id_token", "idToken", "token"};
+    for (String key : keys) {
+      if (obj.has(key) && obj.get(key).isJsonPrimitive()) {
+        String val = obj.get(key).getAsString().trim();
+        if (!val.isEmpty()) {
+          return val;
+        }
+      }
+    }
+    if (obj.has("idpAttributes") && obj.get("idpAttributes").isJsonObject()) {
+      return readFirstTokenField(obj.getAsJsonObject("idpAttributes"));
+    }
+    return "";
   }
 
   @Override

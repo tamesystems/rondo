@@ -20,6 +20,7 @@ export interface IgnitionExportSpecLike {
     readonly description?: string | undefined
   }
   readonly tags?: Readonly<Record<string, IgnitionExportTagSpec>> | undefined
+  readonly cards?: readonly unknown[] | undefined
 }
 
 export interface IgnitionProjectOptions {
@@ -30,6 +31,24 @@ export interface IgnitionProjectOptions {
   readonly connectionProfile?: string | undefined
   readonly pageRoute?: string | undefined
   readonly includeJythonHooks?: boolean | undefined
+  /** Zero-`.modl` fallback: compile Tier-1 cards into native `ia.*` Perspective views + Jython safety library. */
+  readonly nativePerspectiveOnly?: boolean | undefined
+}
+
+export interface IgnitionGatewayPushOptions {
+  readonly gatewayUrl: string
+  readonly apiToken: string
+  readonly projectName: string
+  readonly zipBytes: Uint8Array
+  readonly allowInsecureHttp?: boolean | undefined
+  readonly fetch?: typeof globalThis.fetch | undefined
+}
+
+export interface IgnitionGatewayPushResult {
+  readonly gatewayUrl: string
+  readonly projectName: string
+  readonly statusCode: number
+  readonly byteLength: number
 }
 
 export interface IgnitionBrowserZipResult {
@@ -207,6 +226,185 @@ function buildPerspectiveViewJson(options: {
   return `${JSON.stringify(view, null, 2)}\n`
 }
 
+const JYTHON_SAFETY_LIBRARY_PY = `# Auto-generated JD Edwards E1 Stacks Zero-.modl Safety Library (Jython 2.7.4 / Ignition Perspective).
+# Enforces non-negotiable JDE invariants: outcome classification, WARNING/5xx -> unconfirmed (no auto-retry),
+# leading-zero string preservation, and OPC-UA Good tag quality gating before any AIS mutation.
+
+import system
+
+LOGGER = system.util.getLogger("e1.stacks.safety")
+
+
+def classify_jde_outcome(status_code, body):
+\t"""Classifies an AIS HTTP status + parsed JSON dict into 'success', 'failure', or 'unknown'."""
+\tif status_code is None or int(status_code) >= 500 or int(status_code) == 408:
+\t\treturn {"status": "unknown", "retryable": False, "message": "HTTP %s: check JD Edwards before retrying." % status_code}
+\tif int(status_code) in (401, 403, 444):
+\t\treturn {"status": "failure", "retryable": False, "sessionExpired": True, "message": "JD Edwards session expired."}
+\tif not isinstance(body, dict):
+\t\treturn {"status": "unknown", "retryable": False, "message": "Unreadable AIS response; reconcile in JD Edwards."}
+\tjde_status = str(body.get("jde__status", "")).upper()
+\tif "WARN" in jde_status:
+\t\treturn {"status": "unknown", "retryable": False, "message": "JD Edwards returned WARNING; verify record before retrying."}
+\tif "ERROR" in jde_status or int(status_code) >= 400:
+\t\treturn {"status": "failure", "retryable": False, "message": str(body.get("message", "JD Edwards rejected the request."))}
+\treturn {"status": "success", "retryable": False, "message": "Confirmed by JD Edwards."}
+
+
+def check_required_tags_good(tag_paths):
+\t"""Blocks dispatch if any declared PLC tag is non-Good quality (never coerces Bad tags to 0 or '')."""
+\tif not tag_paths:
+\t\treturn {"ok": True, "faults": []}
+\tqvs = system.tag.readBlocking(list(tag_paths))
+\tfaults = []
+\tfor idx, qv in enumerate(qvs):
+\t\tif qv is None or not qv.quality.isGood():
+\t\t\tfaults.append("%s (%s)" % (tag_paths[idx], str(qv.quality) if qv else "Unknown"))
+\treturn {"ok": len(faults) == 0, "faults": faults}
+
+
+def invoke_safe_mutation(ais_url, orch_name, payload, required_tag_paths=None, headers=None):
+\t"""Checks OPC-UA tag quality, dispatches a single non-retried POST to AIS, and classifies outcome."""
+\tgate = check_required_tags_good(required_tag_paths or [])
+\tif not gate["ok"]:
+\t\treturn {"status": "failure", "message": "PLC tag quality fault: %s" % ", ".join(gate["faults"])}
+\tclient = system.net.httpClient(timeout=30000)
+\turl = "%s/jderest/orchestrator/%s" % (ais_url.rstrip("/"), orch_name)
+\ttry:
+\t\tresp = client.post(url, data=payload, headers=headers or {})
+\t\ttry:
+\t\t\tbody = resp.json
+\t\texcept Exception:
+\t\t\tbody = None
+\t\treturn classify_jde_outcome(resp.statusCode, body)
+\texcept Exception as ex:
+\t\tLOGGER.warn("AIS mutation uncertain for %s: %s" % (orch_name, str(ex)))
+\t\treturn {"status": "unknown", "retryable": False, "message": "Connection lost mid-write; reconcile in JD Edwards."}
+`
+
+function nativeFieldComponentType(kind: string): string {
+  if (kind === 'number' || kind === 'quantity') {
+    return 'ia.input.numeric-entry-field'
+  }
+  return kind === 'select' ? 'ia.input.dropdown' : 'ia.input.text-field'
+}
+
+function nativeBannerHeading(block: Record<string, unknown>, id: string): string {
+  if (typeof block.title === 'string') {
+    return block.title
+  }
+  return typeof block.message === 'string' ? block.message : `Block ${id}`
+}
+
+function compileNativePerspectiveBlock(
+  block: Record<string, unknown>,
+  idx: number,
+): Record<string, unknown> {
+  const kind = typeof block.kind === 'string' ? block.kind : 'banner'
+  const id = typeof block.id === 'string' ? block.id : `blk_${idx}`
+  if (kind === 'form' && Array.isArray(block.fields)) {
+    const fieldNodes = block.fields.map((rawField, fIdx) => {
+      const f = (rawField ?? {}) as Record<string, unknown>
+      const fKind = typeof f.kind === 'string' ? f.kind : 'text'
+      const fLabel = typeof f.label === 'string' ? f.label : `Field ${fIdx + 1}`
+      const fId = typeof f.id === 'string' ? f.id : `field_${fIdx}`
+      return {
+        type: 'ia.container.flex',
+        meta: { name: `FieldWrap_${fId}` },
+        props: { direction: 'column', style: { gap: '4px', marginBottom: '8px' } },
+        children: [
+          { type: 'ia.display.label', meta: { name: `Label_${fId}` }, props: { text: fLabel } },
+          {
+            type: nativeFieldComponentType(fKind),
+            meta: { name: `Input_${fId}` },
+            props: { placeholder: typeof f.placeholder === 'string' ? f.placeholder : '' },
+          },
+        ],
+      }
+    })
+    const actionNodes = Array.isArray(block.actions)
+      ? block.actions.map((rawBtn, bIdx) => {
+          const b = (rawBtn ?? {}) as Record<string, unknown>
+          const bLabel = typeof b.label === 'string' ? b.label : `Action ${bIdx + 1}`
+          return {
+            type: 'ia.input.button',
+            meta: { name: `Btn_${typeof b.id === 'string' ? b.id : bIdx}` },
+            props: { text: bLabel, primary: b.variant === 'primary' },
+            events: {
+              component: {
+                onActionPerformed: {
+                  config: {
+                    script: `\te1_stacks.safety.check_required_tags_good([])\n`,
+                  },
+                  scope: 'G',
+                  type: 'script',
+                },
+              },
+            },
+          }
+        })
+      : []
+    return {
+      type: 'ia.container.flex',
+      meta: { name: `Form_${id}` },
+      props: { direction: 'column', style: { padding: '12px', gap: '8px' } },
+      children: [...fieldNodes, ...actionNodes],
+    }
+  }
+  if (kind === 'table') {
+    const title = typeof block.title === 'string' ? block.title : 'Records'
+    return {
+      type: 'ia.display.table',
+      meta: { name: `Table_${id}` },
+      props: {
+        data: [],
+        pager: { top: false, bottom: true },
+        emptyMessage: { noData: { text: `No ${title} loaded` } },
+      },
+    }
+  }
+  return {
+    type: 'ia.display.label',
+    meta: { name: `Banner_${id}` },
+    props: { text: nativeBannerHeading(block, id) },
+  }
+}
+
+function buildNativePerspectiveViewJson(spec: IgnitionExportSpecLike): string {
+  const firstCard = Array.isArray(spec.cards)
+    ? (spec.cards[0] as Record<string, unknown> | undefined)
+    : undefined
+  const rawBlocks = Array.isArray(firstCard?.blocks) ? firstCard.blocks : []
+  const children = [
+    {
+      type: 'ia.display.label',
+      meta: { name: 'StackTitle' },
+      props: {
+        text: spec.meta.title,
+        style: { fontSize: '20px', fontWeight: '700', marginBottom: '12px' },
+      },
+    },
+    ...rawBlocks.map((b, idx) =>
+      compileNativePerspectiveBlock((b ?? {}) as Record<string, unknown>, idx),
+    ),
+  ]
+  const view = {
+    custom: { stackId: spec.meta.id, exporter: 'rondo-native-perspective-only' },
+    params: {},
+    props: { defaultSize: { width: 1280, height: 800 } },
+    root: {
+      type: 'ia.container.flex',
+      meta: { name: 'root' },
+      props: {
+        direction: 'column',
+        style: { height: '100%', width: '100%', padding: '16px', gap: '12px' },
+      },
+      children,
+    },
+  }
+  return `${JSON.stringify(view, null, 2)}\n`
+}
+
 const JYTHON_HOOKS_PY = `# Auto-generated JD Edwards E1 Stacks Perspective event hooks (Ignition 8.3).
 # Customize these functions to drive plant-floor stack lights, alarm journals, or MES audit logs.
 
@@ -266,6 +464,21 @@ function normalizePageRoute(raw: string | undefined, viewSlug: string): string {
   return trimmed.startsWith('/') ? trimmed : `/${trimmed}`
 }
 
+function buildProjectJsonText(
+  projectName: string,
+  mode: 'baked' | 'catalog',
+  title: string,
+  version: string,
+  nativeOnly: boolean,
+): string {
+  const bakedLabel = nativeOnly ? 'Zero-.modl Native Perspective' : 'Baked JD Edwards Stack'
+  const description =
+    mode === 'catalog'
+      ? 'JD Edwards EnterpriseOne Mode A Stack Player Launcher (E1 Stacks)'
+      : `${title} — ${bakedLabel} (${version})`
+  return `${JSON.stringify({ title: projectName, description, parent: '', enabled: true, inheritable: false }, null, 2)}\n`
+}
+
 /**
  * Generates an Ignition 8.3 file-based Perspective project file map for Mode B (baked)
  * or Mode A (catalog launcher), complete with `project.json`, Perspective `view.json`,
@@ -280,33 +493,28 @@ export function buildIgnitionProjectFiles(
   const connectionProfile = options.connectionProfile?.trim() || 'default'
   const pageRoute = normalizePageRoute(options.pageRoute, viewSlug)
   const includeJythonHooks = options.includeJythonHooks !== false
+  const nativeOnly = options.nativePerspectiveOnly === true
 
   const viewDir = `com.inductiveautomation.perspective/views/E1Stacks/${viewSlug}`
   const pageCfgDir = 'com.inductiveautomation.perspective/page-config'
-  const hooksDir = 'ignition/script-python/e1_stacks/hooks'
   const pageTitle = mode === 'catalog' ? 'JD Edwards Stack Launcher' : options.spec.meta.title
 
   const files: Record<string, string> = {
-    'project.json': `${JSON.stringify(
-      {
-        title: projectName,
-        description:
-          mode === 'catalog'
-            ? 'JD Edwards EnterpriseOne Mode A Stack Player Launcher (E1 Stacks)'
-            : `${options.spec.meta.title} — Baked JD Edwards Stack (${options.version})`,
-        parent: '',
-        enabled: true,
-        inheritable: false,
-      },
-      null,
-      2,
-    )}\n`,
-    [`${viewDir}/view.json`]: buildPerspectiveViewJson({
-      spec: options.spec,
+    'project.json': buildProjectJsonText(
+      projectName,
       mode,
-      connectionProfile,
-      includeJythonHooks,
-    }),
+      options.spec.meta.title,
+      options.version,
+      nativeOnly,
+    ),
+    [`${viewDir}/view.json`]: nativeOnly
+      ? buildNativePerspectiveViewJson(options.spec)
+      : buildPerspectiveViewJson({
+          spec: options.spec,
+          mode,
+          connectionProfile,
+          includeJythonHooks,
+        }),
     [`${viewDir}/resource.json`]: ignitionResourceManifest(['view.json']),
     [`${pageCfgDir}/config.json`]: `${JSON.stringify(
       {
@@ -328,11 +536,67 @@ export function buildIgnitionProjectFiles(
   }
 
   if (includeJythonHooks) {
-    files[`${hooksDir}/code.py`] = JYTHON_HOOKS_PY
-    files[`${hooksDir}/resource.json`] = ignitionResourceManifest(['code.py'])
+    files['ignition/script-python/e1_stacks/hooks/code.py'] = JYTHON_HOOKS_PY
+    files['ignition/script-python/e1_stacks/hooks/resource.json'] = ignitionResourceManifest([
+      'code.py',
+    ])
+  }
+
+  if (nativeOnly) {
+    files['ignition/script-python/e1_stacks/safety/code.py'] = JYTHON_SAFETY_LIBRARY_PY
+    files['ignition/script-python/e1_stacks/safety/resource.json'] = ignitionResourceManifest([
+      'code.py',
+    ])
   }
 
   return files
+}
+
+/**
+ * Pushes a baked Ignition 8.3 Perspective Project `.zip` directly to an Ignition 8.3 Gateway
+ * via its OpenAPI REST API using an RBAC API token (`X-Ignition-API-Token`).
+ */
+export async function pushIgnitionProjectToGateway(
+  options: IgnitionGatewayPushOptions,
+): Promise<IgnitionGatewayPushResult> {
+  const cleanUrl = options.gatewayUrl.trim().replace(/\/+$/, '')
+  if (
+    !cleanUrl.startsWith('https://') &&
+    !(options.allowInsecureHttp && cleanUrl.startsWith('http://'))
+  ) {
+    throw new Error(
+      'Ignition Gateway URL must use https:// (set allowInsecureHttp only on non-prod dev Gateways).',
+    )
+  }
+  const token = options.apiToken.trim()
+  if (token === '') {
+    throw new Error(
+      'An Ignition 8.3 RBAC API token (IGNITION_API_TOKEN) is required to push projects.',
+    )
+  }
+  const fetcher = options.fetch ?? globalThis.fetch
+  const endpoint = `${cleanUrl}/data/api/v1/projects/import/${encodeURIComponent(options.projectName)}`
+  const bodyBytes = new Uint8Array(options.zipBytes)
+  const response = await fetcher(endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/zip',
+      'X-Ignition-API-Token': token,
+    },
+    body: bodyBytes,
+  })
+  if (!response.ok) {
+    const snippet = (await response.text().catch(() => '')).trim().slice(0, 200)
+    throw new Error(
+      `Ignition 8.3 REST push failed (HTTP ${response.status}): ${snippet || response.statusText}`,
+    )
+  }
+  return {
+    gatewayUrl: cleanUrl,
+    projectName: options.projectName,
+    statusCode: response.status,
+    byteLength: options.zipBytes.byteLength,
+  }
 }
 
 /** Builds an importable Ignition 8.3 Perspective Project `.zip` directly in browsers or Node. */

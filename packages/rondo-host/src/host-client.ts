@@ -19,6 +19,8 @@ import {
   type AISServiceOptions,
   type ActiveE1PageInfo,
   type E1AppLaunchRequest,
+  type E1EmailRequest,
+  type E1MeetingInviteRequest,
   type E1UbeLaunchRequest,
   type EnterpriseOne,
   type EnterpriseUser,
@@ -125,6 +127,8 @@ export interface EnterpriseOneHost {
   launchE1Page?: unknown
   doFastPath?: unknown
   openMessageCenter?: unknown
+  sendEmailRequest?: unknown
+  sendMeetingInviteRequest?: unknown
   syncRecentReports?: unknown
   setCloseMainWin?: unknown
   CheckForOracleSSOLoginPage?: unknown
@@ -910,6 +914,80 @@ function resolveCafeOneReader(
   }
 }
 
+function resolveEmailSender(
+  host: EnterpriseOneHost,
+): ((request: E1EmailRequest) => boolean) | undefined {
+  if (typeof host.sendEmailRequest !== 'function') {
+    return undefined
+  }
+  const fn = host.sendEmailRequest as (payload: Record<string, unknown>) => unknown
+  return (request: E1EmailRequest): boolean => {
+    const formTitle = request.formTitle.trim()
+    const parameterizedURL = request.parameterizedURL.trim()
+    if (formTitle === '' && parameterizedURL === '') {
+      return false
+    }
+    const recipients = request.recipients?.trim() ?? ''
+    const payload: Record<string, unknown> = {
+      formTitle,
+      parameterizedURL,
+      ...(recipients !== '' ? { emailReceipients: recipients } : {}),
+      showParameterizedURL: request.showParameterizedURL ?? true,
+      ...(request.mailtoInNewWindow !== undefined
+        ? { mailtoInNewWindow: request.mailtoInNewWindow }
+        : {}),
+    }
+    try {
+      fn.call(host, payload)
+      return true
+    } catch (caught: unknown) {
+      console.error('EnterpriseOne sendEmailRequest failed:', caught)
+      return false
+    }
+  }
+}
+
+function resolveMeetingInviteSender(
+  host: EnterpriseOneHost,
+): ((request: E1MeetingInviteRequest) => boolean) | undefined {
+  if (typeof host.sendMeetingInviteRequest !== 'function') {
+    return undefined
+  }
+  const fn = host.sendMeetingInviteRequest as (payload: Record<string, unknown>) => unknown
+  return (request: E1MeetingInviteRequest): boolean => {
+    const formTitle = request.formTitle.trim()
+    const parameterizedURL = request.parameterizedURL.trim()
+    if (formTitle === '' && parameterizedURL === '') {
+      return false
+    }
+    const payload: Record<string, unknown> = {
+      formTitle,
+      parameterizedURL,
+      meetingInviteReceipients: request.recipients?.trim() ?? '',
+      showParameterizedURL: request.showParameterizedURL ?? true,
+      useThunderbird: request.useThunderbird ?? false,
+    }
+    try {
+      fn.call(host, payload)
+      return true
+    } catch (caught: unknown) {
+      console.error('EnterpriseOne sendMeetingInviteRequest failed:', caught)
+      return false
+    }
+  }
+}
+
+function attachMessagingCapabilities(host: EnterpriseOneHost, caps: Record<string, unknown>): void {
+  const sendE1Email = resolveEmailSender(host)
+  if (sendE1Email !== undefined) {
+    caps.sendE1Email = sendE1Email
+  }
+  const sendE1MeetingInvite = resolveMeetingInviteSender(host)
+  if (sendE1MeetingInvite !== undefined) {
+    caps.sendE1MeetingInvite = sendE1MeetingInvite
+  }
+}
+
 function buildShellCapabilities(
   host: EnterpriseOneHost,
   pageWindow: PageHelperWindow | undefined,
@@ -939,6 +1017,7 @@ function buildShellCapabilities(
   if (openMessageCenter !== undefined) {
     caps.openMessageCenter = () => openMessageCenter()
   }
+  attachMessagingCapabilities(host, caps)
   const syncRecentReports = resolveSimpleShellCall(
     host,
     host.syncRecentReports,

@@ -3,7 +3,12 @@ import { css, type Handle, type RemixNode } from 'remix/component'
 import {
   connectAisRest,
   createAisTokenAuthClient,
+  GIT_PROVIDER_PRESETS,
+  openGitPullRequest,
   type EnterpriseOne,
+  type GitProviderKind,
+  type OpenGitPullRequestInput,
+  type OpenGitPullRequestResult,
 } from '@tamesystems/rondo-host'
 import {
   buildGitStackBundle,
@@ -57,6 +62,9 @@ export interface PromotionWizardModalProps {
   readonly targetClientFactory?:
     | ((request: TargetAisConnectRequest) => Promise<TargetAisConnection>)
     | undefined
+  readonly openPullRequest?:
+    | ((input: OpenGitPullRequestInput) => Promise<OpenGitPullRequestResult>)
+    | undefined
   readonly onClose: () => void
 }
 
@@ -82,6 +90,12 @@ interface WizardState {
   busy: boolean
   plan: PromotionPlan | undefined
   status: WizardStatus | undefined
+  gitPrOpen: boolean
+  gitProvider: GitProviderKind
+  gitApiBaseUrl: string
+  gitRepository: string
+  gitBaseBranch: string
+  gitToken: string
 }
 
 const RING_PERCENTAGES: Readonly<Record<RolloutRingName, number>> = {
@@ -358,6 +372,163 @@ function copyGitBundleToClipboard(
   render()
 }
 
+async function runOpenGitPullRequest(options: {
+  readonly st: WizardState
+  readonly spec: StackSpec
+  readonly enterpriseOne: EnterpriseOne
+  readonly opener?:
+    | ((input: OpenGitPullRequestInput) => Promise<OpenGitPullRequestResult>)
+    | undefined
+  readonly render: () => void
+}): Promise<void> {
+  const { st, spec, enterpriseOne, opener, render } = options
+  const profile = activeProfileOf(st)
+  const version = st.version.trim() || '1.0.0'
+  const bundle = buildGitStackBundle({
+    spec,
+    buildVersion: version,
+    environment: profile.jdeEnvironment,
+    author: enterpriseOne.user.userId,
+    changelogNote: st.releaseNotes,
+  })
+  const slug = spec.meta.id.replace(/[^a-zA-Z0-9_-]/g, '-')
+  const safeVer = version.replace(/[^a-zA-Z0-9._-]/g, '-')
+  const headBranch = `rondo/${slug}-v${safeVer}-${profile.id.toLowerCase()}`
+  st.busy = true
+  st.status = undefined
+  render()
+  try {
+    const run = opener ?? openGitPullRequest
+    const result = await run({
+      provider: st.gitProvider,
+      apiBaseUrl: st.gitApiBaseUrl.trim() || undefined,
+      repository: st.gitRepository.trim(),
+      baseBranch: st.gitBaseBranch.trim() || 'main',
+      headBranch,
+      commitMessage: `chore(stacks): promote ${spec.meta.id} v${version} (${profile.jdeEnvironment})`,
+      title: `Promote ${spec.meta.title} v${version} → ${profile.id} (${profile.jdeEnvironment})`,
+      description:
+        st.releaseNotes.trim() ||
+        `Canonical Rondo Stack bundle for ${spec.meta.id} v${version} targeting ${profile.jdeEnvironment}.`,
+      token: st.gitToken,
+      files: bundle.files,
+    })
+    st.gitToken = ''
+    st.status = {
+      tone: 'success',
+      headline: `Opened Pull Request #${result.number}`,
+      guidance: `Committed ${result.filesCommitted} files to ${result.branch}: ${result.url}`,
+    }
+  } catch (caught: unknown) {
+    st.status = {
+      tone: 'danger',
+      headline: 'Could not open Pull Request',
+      guidance: caught instanceof Error ? caught.message : String(caught),
+    }
+  } finally {
+    st.busy = false
+    render()
+  }
+}
+
+function renderGitPrBox(options: {
+  readonly st: WizardState
+  readonly spec: StackSpec
+  readonly enterpriseOne: EnterpriseOne
+  readonly opener?:
+    | ((input: OpenGitPullRequestInput) => Promise<OpenGitPullRequestResult>)
+    | undefined
+  readonly onRender: () => void
+}): RemixNode {
+  const { st, spec, enterpriseOne, opener, onRender } = options
+  if (!st.gitPrOpen) {
+    return null
+  }
+  const preset = GIT_PROVIDER_PRESETS[st.gitProvider]
+  return (
+    <div mix={[card, targetConnBox]}>
+      <div mix={planHeader}>
+        <strong>Open Git Pull Request</strong>
+        <StatusBadge tone="info" icon="info" label="PAT memory-only" />
+      </div>
+      <div mix={credGrid}>
+        <SelectField
+          id="promo-git-provider"
+          label="Git Provider"
+          value={st.gitProvider}
+          options={[
+            { value: 'github', label: GIT_PROVIDER_PRESETS.github.label },
+            { value: 'gitlab', label: GIT_PROVIDER_PRESETS.gitlab.label },
+            { value: 'azure-devops', label: GIT_PROVIDER_PRESETS['azure-devops'].label },
+          ]}
+          onChange={(val) => {
+            if (val === 'github' || val === 'gitlab' || val === 'azure-devops') {
+              st.gitProvider = val
+              st.gitApiBaseUrl = GIT_PROVIDER_PRESETS[val].defaultApiBaseUrl
+              onRender()
+            }
+          }}
+        />
+        <TextField
+          id="promo-git-repo"
+          label="Repository"
+          placeholder={preset.repoPlaceholder}
+          value={st.gitRepository}
+          onChange={(val) => {
+            st.gitRepository = val
+            onRender()
+          }}
+        />
+      </div>
+      <div mix={credGrid}>
+        <TextField
+          id="promo-git-api"
+          label="API Base URL (HTTPS)"
+          placeholder={preset.defaultApiBaseUrl}
+          value={st.gitApiBaseUrl}
+          onChange={(val) => {
+            st.gitApiBaseUrl = val
+            onRender()
+          }}
+        />
+        <TextField
+          id="promo-git-base"
+          label="Base Branch"
+          placeholder="main"
+          value={st.gitBaseBranch}
+          onChange={(val) => {
+            st.gitBaseBranch = val
+            onRender()
+          }}
+        />
+      </div>
+      <div mix={targetConnRow}>
+        <TextField
+          id="promo-git-token"
+          type="password"
+          label="Personal Access Token (never saved)"
+          placeholder="ghp_... / glpat-... / Azure PAT"
+          value={st.gitToken}
+          onChange={(val) => {
+            st.gitToken = val
+            onRender()
+          }}
+        />
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={st.busy}
+          onPress={() =>
+            void runOpenGitPullRequest({ st, spec, enterpriseOne, opener, render: onRender })
+          }
+        >
+          Push & Open PR
+        </Button>
+      </div>
+    </div>
+  )
+}
+
 function diffEntryTone(risk: StackDiffEntry['risk']): 'danger' | 'warning' | 'info' {
   if (risk === 'high') {
     return 'danger'
@@ -601,15 +772,22 @@ export function PromotionWizardModal(handle: Handle<PromotionWizardModalProps>) 
     busy: false,
     plan: undefined,
     status: undefined,
+    gitPrOpen: false,
+    gitProvider: 'github',
+    gitApiBaseUrl: GIT_PROVIDER_PRESETS.github.defaultApiBaseUrl,
+    gitRepository: '',
+    gitBaseBranch: 'main',
+    gitToken: '',
   }
   const render = () => requestRender(handle)
   const handleClose = () => {
+    st.gitToken = ''
     void disconnectTargetConnection(st)
     handle.props.onClose()
   }
 
   return () => {
-    const { spec, enterpriseOne, targetClientFactory } = handle.props
+    const { spec, enterpriseOne, targetClientFactory, openPullRequest } = handle.props
     const profile = activeProfileOf(st)
     return (
       <ModalDialog
@@ -628,6 +806,17 @@ export function PromotionWizardModal(handle: Handle<PromotionWizardModalProps>) 
                 onPress={() => copyGitBundleToClipboard(st, spec, enterpriseOne, render)}
               >
                 Copy Git JSON
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={st.busy}
+                onPress={() => {
+                  st.gitPrOpen = !st.gitPrOpen
+                  render()
+                }}
+              >
+                {st.gitPrOpen ? 'Hide Git PR' : 'Open Pull Request'}
               </Button>
               <Button
                 size="sm"
@@ -685,6 +874,13 @@ export function PromotionWizardModal(handle: Handle<PromotionWizardModalProps>) 
             spec,
             enterpriseOne,
             targetClientFactory,
+            onRender: render,
+          })}
+          {renderGitPrBox({
+            st,
+            spec,
+            enterpriseOne,
+            opener: openPullRequest,
             onRender: render,
           })}
           {st.plan ? renderPlanSummary(st.plan, st.previousSpecNote) : null}

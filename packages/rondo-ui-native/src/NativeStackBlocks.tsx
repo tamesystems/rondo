@@ -11,9 +11,15 @@ import {
   evaluateText,
   formatCellValue,
   formatDisplayValue,
+  formatScaleWeightSummary,
   mapRowsToLookupOptions,
+  mergeRfidBatch,
+  parseRfidBurstInput,
+  parseScaleWeightValue,
   readPath,
+  readRfidBatchState,
   resolveColumnValue,
+  validateScaleWeightReading,
   resolveHandheldCardFields,
   resolveJdeLocalePreferences,
   resolveQuantityUnit,
@@ -252,17 +258,107 @@ function renderQuantityControl(
   )
 }
 
-function renderFieldByKind(
+function renderNativeRfidBatchControl(
+  field: FormFieldSpec,
+  ctx: EvalContext,
+  disabled: boolean,
+  error: string | undefined,
+  cb: NativeBlockCallbacks,
+  label: string,
+  help: string | undefined,
+  placeholder: string | undefined,
+): ReactNode {
+  const epcs = readRfidBatchState(readPath(ctx.state, field.stateKey))
+  return (
+    <View key={field.id} style={styles.stackGap}>
+      <NativeTextField
+        editable={!disabled}
+        error={error}
+        help={help ?? `${epcs.length} UHF EPC ${epcs.length === 1 ? 'tag' : 'tags'} captured`}
+        label={label}
+        onChangeText={(text) => {
+          const merged = mergeRfidBatch([], parseRfidBurstInput(text), field.rfid)
+          cb.session.setFieldValue(field, merged.epcs)
+        }}
+        placeholder={placeholder ?? 'Scan UHF RFID burst (Zebra RFD40/8500)'}
+        required={field.required}
+        testID={`field-${field.id}`}
+        value={epcs.join(', ')}
+      />
+      {epcs.length > 0 && !disabled ? (
+        <NativeButton
+          label={`Clear ${epcs.length} RFID Tags`}
+          onPress={() => cb.session.setFieldValue(field, [])}
+          testID={`field-${field.id}-clear`}
+          variant="text"
+        />
+      ) : null}
+    </View>
+  )
+}
+
+function renderNativeScaleWeightControl(
   field: FormFieldSpec,
   value: string,
   ctx: EvalContext,
   disabled: boolean,
   error: string | undefined,
   cb: NativeBlockCallbacks,
+  label: string,
+  help: string | undefined,
+  placeholder: string | undefined,
 ): ReactNode {
-  const label = tr(cb, `field.${field.id}.label`, field.label)
-  const help = trOpt(cb, `field.${field.id}.hint`, field.hint)
-  const placeholder = trOpt(cb, `field.${field.id}.placeholder`, field.placeholder)
+  const reading = parseScaleWeightValue(readPath(ctx.state, field.stateKey))
+  const validation = validateScaleWeightReading(reading, field.scale)
+  const expectedUnit = field.scale?.expectedUnit ?? 'LB'
+  const fieldError = error ?? (reading && !validation.valid ? validation.reason : undefined)
+  return (
+    <View key={field.id} style={styles.stackGap}>
+      <NativeTextField
+        editable={!disabled}
+        error={fieldError}
+        help={help ?? `Expected scale unit: ${expectedUnit}`}
+        label={label}
+        onChangeText={(text) =>
+          cb.session.setFieldValue(field, parseScaleWeightValue(text) ?? text)
+        }
+        placeholder={placeholder ?? `ST,GS,+00042.50 ${expectedUnit}`}
+        required={field.required}
+        testID={`field-${field.id}`}
+        value={reading ? formatScaleWeightSummary(reading) : value}
+      />
+      {field.scale?.allowTare !== false && !disabled ? (
+        <NativeButton
+          label="Tare Scale"
+          onPress={() => {
+            const gross = reading?.grossWeight ?? 0
+            cb.session.setFieldValue(field, {
+              grossWeight: gross,
+              tareWeight: gross,
+              netWeight: 0,
+              unit: reading?.unit ?? expectedUnit,
+              stable: true,
+            })
+          }}
+          testID={`field-${field.id}-tare`}
+          variant="outline"
+        />
+      ) : null}
+    </View>
+  )
+}
+
+function renderExtendedNativeField(
+  field: FormFieldSpec,
+  value: string,
+  ctx: EvalContext,
+  disabled: boolean,
+  error: string | undefined,
+  cb: NativeBlockCallbacks,
+  label: string,
+  help: string | undefined,
+  placeholder: string | undefined,
+): ReactNode | undefined {
   if (field.kind === 'signature') {
     return (
       <SignatureField
@@ -294,6 +390,62 @@ function renderFieldByKind(
         testID={`field-${field.id}`}
         value={readPath(ctx.state, field.stateKey)}
       />
+    )
+  }
+  if (field.kind === 'rfidBatch') {
+    return renderNativeRfidBatchControl(field, ctx, disabled, error, cb, label, help, placeholder)
+  }
+  if (field.kind === 'scaleWeight') {
+    return renderNativeScaleWeightControl(
+      field,
+      value,
+      ctx,
+      disabled,
+      error,
+      cb,
+      label,
+      help,
+      placeholder,
+    )
+  }
+  return undefined
+}
+
+const EXTENDED_NATIVE_KINDS: ReadonlySet<string> = new Set([
+  'signature',
+  'location',
+  'rfidBatch',
+  'scaleWeight',
+])
+
+function isExtendedNativeFieldKind(
+  kind: FormFieldSpec['kind'],
+): kind is 'signature' | 'location' | 'rfidBatch' | 'scaleWeight' {
+  return EXTENDED_NATIVE_KINDS.has(kind)
+}
+
+function renderFieldByKind(
+  field: FormFieldSpec,
+  value: string,
+  ctx: EvalContext,
+  disabled: boolean,
+  error: string | undefined,
+  cb: NativeBlockCallbacks,
+): ReactNode {
+  const label = tr(cb, `field.${field.id}.label`, field.label)
+  const help = trOpt(cb, `field.${field.id}.hint`, field.hint)
+  const placeholder = trOpt(cb, `field.${field.id}.placeholder`, field.placeholder)
+  if (isExtendedNativeFieldKind(field.kind)) {
+    return renderExtendedNativeField(
+      field,
+      value,
+      ctx,
+      disabled,
+      error,
+      cb,
+      label,
+      help,
+      placeholder,
     )
   }
   switch (field.kind) {

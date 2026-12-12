@@ -42,7 +42,7 @@ final class GatewaySafetyIntegrationTest {
 
     mockAis = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
     mockAis.createContext(
-        "/jderest/v3/orchestrator/",
+        "/jderest/orchestrator/",
         exchange -> {
           aisCalls.incrementAndGet();
           Optional<String> mid =
@@ -66,7 +66,7 @@ final class GatewaySafetyIntegrationTest {
           exchange.close();
         });
     mockAis.createContext(
-        "/jderest/v2/capabilities",
+        "/jderest/v2/defaultconfig",
         exchange -> {
           byte[] bytes = "{\"capabilityList\":[]}".getBytes(StandardCharsets.UTF_8);
           exchange.getResponseHeaders().add("Content-Type", "application/json");
@@ -87,7 +87,7 @@ final class GatewaySafetyIntegrationTest {
             5_000,
             4_096,
             true,
-            "ORCH_",
+            "ORCH_,E1STACKS_",
             "");
     ProfileRegistry registry = new ProfileRegistry(Map.of("default", profile));
     AisProxyClient proxy = new AisProxyClient(sessionVault, checkpointStore, null);
@@ -270,5 +270,37 @@ final class GatewaySafetyIntegrationTest {
     assertTrue(h.get("sqliteReady").getAsBoolean());
     assertTrue(h.get("aisReachable").getAsBoolean());
     assertEquals("token", h.get("authMode").getAsString());
+  }
+
+  @Test
+  void mapsPhase18AisUrlsServesModeACatalogAndStoresServerSideOidcBearer() {
+    assertEquals(
+        "https://ais.example.com/jderest/discover",
+        AisProxyClient.resolveServiceUrl("https://ais.example.com", "/discover.ais", "v2"));
+    assertEquals(
+        "https://ais.example.com/jderest/v2/defaultconfig",
+        AisProxyClient.resolveServiceUrl("https://ais.example.com", "/capabilities.ais", "v2"));
+    assertEquals(
+        "https://ais.example.com/jderest/v2/notification/discover",
+        AisProxyClient.resolveServiceUrl("https://ais.example.com", "/notifications.ais", "v2"));
+    assertEquals(
+        "https://ais.example.com/jderest/v2/report/status",
+        AisProxyClient.resolveServiceUrl("https://ais.example.com", "/report/status.ais", "v2"));
+    assertEquals(
+        "https://ais.example.com/jderest/v2/dataservice",
+        AisProxyClient.resolveServiceUrl("https://ais.example.com", "/dataservice.ais", "v2"));
+
+    sessionVault.putOidcBearer("sess-oidc", "eyJ.oidc.token");
+    sessionVault.putOidcBearer("user:OP_USER", "eyJ.user.token");
+    assertEquals(Optional.of("eyJ.oidc.token"), sessionVault.getOidcBearer("sess-oidc", "OP_USER"));
+    assertEquals(Optional.of("eyJ.user.token"), sessionVault.getOidcBearer("other-sess", "OP_USER"));
+    sessionVault.invalidateOidcBearer("sess-oidc");
+    assertEquals(Optional.of("eyJ.user.token"), sessionVault.getOidcBearer("sess-oidc", "OP_USER"));
+
+    nextBody = "{\"ServiceRequest1\":{\"fs_DATABROWSE_F55STACKS\":{\"data\":{\"gridData\":{\"rowset\":[]}}}}}";
+    E1StacksRouteCore.HttpRes catRes =
+        routeCore.handleCatalog(authedReq("GET", "", ""), "default", "WH_OP");
+    assertEquals(200, catRes.statusCode());
+    assertTrue(catRes.bodyJson().contains("fs_DATABROWSE_F55STACKS"));
   }
 }

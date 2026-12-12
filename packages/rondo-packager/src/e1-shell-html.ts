@@ -108,6 +108,8 @@ const SHELL_HOST_SYNC_SCRIPT = `
         delete window.launchE1Page;
         delete window.doFastPath;
         delete window.openMessageCenter;
+        delete window.sendEmailRequest;
+        delete window.sendMeetingInviteRequest;
         delete window.syncRecentReports;
         delete window.setCloseMainWin;
         delete window.CheckForOracleSSOLoginPage;
@@ -157,6 +159,8 @@ const SHELL_HOST_SYNC_SCRIPT = `
         };
         window.doFastPath = (cmd) => logCall('doFastPath ' + cmd);
         window.openMessageCenter = () => logCall('openMessageCenter');
+        window.sendEmailRequest = (emailJSON) => logCall('sendEmailRequest ' + JSON.stringify(emailJSON || {}));
+        window.sendMeetingInviteRequest = (meetingInviteJSON) => logCall('sendMeetingInviteRequest ' + JSON.stringify(meetingInviteJSON || {}));
         window.syncRecentReports = (force) => logCall('syncRecentReports force=' + Boolean(force));
         window.setCloseMainWin = (allow) => logCall('setCloseMainWin allow=' + Boolean(allow));
         window.CheckForOracleSSOLoginPage = (text) => typeof text === 'string' && text.includes('Oracle Access Manager');

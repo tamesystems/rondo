@@ -49,6 +49,8 @@ export interface ParsedBakeArgs {
   readonly ignitionProfile?: string | undefined
   readonly ignitionRoute?: string | undefined
   readonly ignitionMode?: 'baked' | 'catalog' | undefined
+  readonly ignitionGatewayUrl?: string | undefined
+  readonly nativePerspectiveOnly?: boolean | undefined
 }
 
 function readFlagValue(args: readonly string[], prefix: string): string | undefined {
@@ -79,12 +81,16 @@ function readOptionalBakeFlags(
     ['ignitionProfile', readFlagValue(args, '--profile=')],
     ['ignitionRoute', readFlagValue(args, '--route=')],
     ['ignitionMode', parseIgnitionBakeMode(readFlagValue(args, '--mode='))],
+    ['ignitionGatewayUrl', readFlagValue(args, '--gateway-url=')],
   ]
-  const out: Record<string, string> = {}
+  const out: Record<string, string | boolean> = {}
   for (const [k, v] of pairs) {
     if (v !== undefined) {
       out[k] = v
     }
+  }
+  if (args.includes('--native-perspective-only')) {
+    out.nativePerspectiveOnly = true
   }
   return out
 }
@@ -223,9 +229,12 @@ async function main(): Promise<void> {
       projectName: parsed.ignitionProject,
       connectionProfile: parsed.ignitionProfile,
       pageRoute: parsed.ignitionRoute,
+      nativePerspectiveOnly: parsed.nativePerspectiveOnly,
+      gatewayUrl: parsed.ignitionGatewayUrl,
     })
+    const pushNote = result.pushedGatewayUrl ? ` & pushed to ${result.pushedGatewayUrl}` : ''
     process.stdout.write(
-      `Baked Ignition 8.3 project "${result.projectName}" (${result.files.length} files, ${(result.byteLength / 1024).toFixed(1)} kB) -> ${result.outputPath}\n`,
+      `Baked Ignition 8.3 project "${result.projectName}" (${result.files.length} files, ${(result.byteLength / 1024).toFixed(1)} kB) -> ${result.outputPath}${pushNote}\n`,
     )
     return
   }

@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from 'vite-plus/test'
 
-import { extractJsonBlockFromCopilotReply, requestAiCopilotReply } from './ai-copilot.ts'
+import {
+  extractJsonBlockFromCopilotReply,
+  requestAiCopilotReply,
+  resolveDefaultAiCopilotConfig,
+} from './ai-copilot.ts'
 
 function jsonResp(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -110,5 +114,71 @@ describe('AI Co-Pilot BYO-LLM client', () => {
         { fetch: fetcher },
       ),
     ).rejects.toThrow(/HTTPS/i)
+  })
+
+  it('supports Azure OpenAI & OCI GenAI enterprise presets and resolves build-time gateway defaults without keys', async () => {
+    const defaults = resolveDefaultAiCopilotConfig({
+      VITE_AI_COPILOT_PROVIDER: 'azure-openai',
+      VITE_AI_COPILOT_BASE_URL: 'https://corp-ai.openai.azure.com',
+      VITE_AI_COPILOT_MODEL: 'rondo-gpt41',
+      VITE_AI_COPILOT_API_VERSION: '2025-01-01-preview',
+      VITE_AI_COPILOT_LOCK_ENDPOINT: 'true',
+    })
+    expect(defaults.managed).toBe(true)
+    expect(defaults.lockEndpoint).toBe(true)
+    expect(defaults.config).toEqual({
+      provider: 'azure-openai',
+      baseUrl: 'https://corp-ai.openai.azure.com',
+      model: 'rondo-gpt41',
+      apiVersion: '2025-01-01-preview',
+    })
+
+    const captured: { url: string; apiKey: string | null; auth: string | null }[] = []
+    const fetcher = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      let url: string
+      if (typeof input === 'string') {
+        url = input
+      } else {
+        url = input instanceof URL ? input.href : input.url
+      }
+      const hdrs = new Headers(init?.headers)
+      captured.push({ url, apiKey: hdrs.get('api-key'), auth: hdrs.get('Authorization') })
+      return jsonResp({
+        choices: [{ message: { content: '```json\n[{"op":"setMeta","title":"Corporate"}]\n```' } }],
+      })
+    })
+
+    const az = await requestAiCopilotReply(
+      { ...defaults.config, apiKey: 'az-secret' },
+      [{ role: 'user', content: 'Add card' }],
+      { fetch: fetcher },
+    )
+    expect(az.jsonProposal).toBe('[{"op":"setMeta","title":"Corporate"}]')
+
+    const oci = await requestAiCopilotReply(
+      {
+        provider: 'oci-genai',
+        baseUrl:
+          'https://inference.generativeai.us-chicago-1.oci.oraclecloud.com/20231130/actions/v1',
+        model: 'meta.llama-3.3-70b-instruct',
+        apiKey: 'oci-token',
+      },
+      [{ role: 'user', content: 'Add card' }],
+      { fetch: fetcher },
+    )
+    expect(oci.jsonProposal).toBe('[{"op":"setMeta","title":"Corporate"}]')
+
+    expect(captured).toEqual([
+      {
+        url: 'https://corp-ai.openai.azure.com/openai/deployments/rondo-gpt41/chat/completions?api-version=2025-01-01-preview',
+        apiKey: 'az-secret',
+        auth: null,
+      },
+      {
+        url: 'https://inference.generativeai.us-chicago-1.oci.oraclecloud.com/20231130/actions/v1/chat/completions',
+        apiKey: null,
+        auth: 'Bearer oci-token',
+      },
+    ])
   })
 })

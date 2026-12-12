@@ -1467,6 +1467,8 @@ const PATCH_LABELS: Record<StackPatch['op'], string> = {
   setInitialValue: 'Updated initial state',
   setUrlParams: 'Updated URL parameters',
   setCafeOneParams: 'Updated CafeOne interconnects',
+  setTag: 'Updated PLC tag declaration',
+  removeTag: 'Removed PLC tag declaration',
 }
 
 function describePatchLabel(patch: StackPatch): string {

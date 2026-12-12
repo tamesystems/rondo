@@ -6,6 +6,7 @@ import {
   aisProxy,
   buildVersion,
   classicPageEntry,
+  studioGatewayFromEnv,
   versionMeta,
 } from '@tamesystems/rondo-packager/vite'
 
@@ -15,9 +16,14 @@ const REPO_ROOT = resolve(import.meta.dirname, '../..')
 
 export default defineConfig(({ mode, command }) => {
   const version = buildVersion(command, REPO_ROOT, 'Rondo Studio')
+  const studioGateway = studioGatewayFromEnv(mode, [REPO_ROOT, import.meta.dirname])
   return {
     base: './',
-    plugins: [versionMeta('studio', version), classicPageEntry()],
+    plugins: [
+      versionMeta('studio', version),
+      classicPageEntry(),
+      ...(studioGateway ? [studioGateway] : []),
+    ],
     define: { __STACKS_VERSION__: JSON.stringify(version) },
     resolve: {
       alias: {

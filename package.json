@@ -14,6 +14,7 @@
   "scripts": {
     "build": "pnpm --filter @tamesystems/rondo-studio build",
     "capture:jde": "node scripts/capture-jde-fixture.ts",
+    "jde:setup-kit": "node scripts/build-jde-setup-kit.ts",
     "check": "vp check",
     "check:jde-drift": "node scripts/check-jde-drift.ts",
     "check:statecharts": "node scripts/check-statecharts.ts",

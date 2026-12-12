@@ -21,14 +21,64 @@ export {
   type StudioGatewayResponse,
 }
 
-/** Mounts the same-origin Orchestrator Studio Gateway on Vite dev/preview servers. */
+/** Mounts the same-origin Orchestrator Studio Gateway on Vite dev and preview servers. */
 export function studioGatewayPlugin(options: StudioGatewayOptions): Plugin {
   return {
     name: 'e1-pages:studio-gateway',
     configureServer(server) {
       server.middlewares.use(createStudioConnectMiddleware(options))
     },
+    configurePreviewServer(server) {
+      server.middlewares.use(createStudioConnectMiddleware(options))
+    },
   }
+}
+
+function readTrimmedEnv(
+  env: Readonly<Record<string, string | undefined>>,
+  key: string,
+  fallback = '',
+): string {
+  const val = env[key]?.trim() ?? ''
+  return val !== '' ? val : fallback
+}
+
+function isEnabledFlag(value: string): boolean {
+  const lower = value.toLowerCase()
+  return lower === 'true' || lower === '1'
+}
+
+/**
+ * Parses `E1_STUDIO_*` (or `AIS_URL`) env variables into `StudioGatewayOptions`, returning
+ * `undefined` when no upstream Studio/AIS URL is configured.
+ */
+export function parseStudioGatewayEnv(
+  env: Readonly<Record<string, string | undefined>>,
+): StudioGatewayOptions | undefined {
+  const upstreamBaseUrl = readTrimmedEnv(env, 'E1_STUDIO_URL', readTrimmedEnv(env, 'AIS_URL'))
+  if (upstreamBaseUrl === '') {
+    return undefined
+  }
+  return {
+    upstreamBaseUrl,
+    environment: readTrimmedEnv(env, 'E1_STUDIO_ENV', 'JDV920'),
+    mountPath: readTrimmedEnv(env, 'E1_STUDIO_MOUNT_PATH', '/api/studio'),
+    allowWrites: isEnabledFlag(readTrimmedEnv(env, 'E1_STUDIO_ALLOW_WRITES')),
+    allowInsecureHttp: isEnabledFlag(readTrimmedEnv(env, 'AIS_INSECURE_TLS')),
+  }
+}
+
+/**
+ * Optional dev/preview Orchestrator Studio Gateway plugin loaded from `.env.local`.
+ * Returns `undefined` when neither `E1_STUDIO_URL` nor `AIS_URL` is set.
+ */
+export function studioGatewayFromEnv(mode: string, envDirs: readonly string[]): Plugin | undefined {
+  const env: Record<string, string> = {}
+  for (const directory of envDirs) {
+    Object.assign(env, loadEnv(mode, directory, ''))
+  }
+  const options = parseStudioGatewayEnv(env)
+  return options === undefined ? undefined : studioGatewayPlugin(options)
 }
 
 /**

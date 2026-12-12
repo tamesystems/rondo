@@ -383,22 +383,40 @@ function lintPrintLabelAction(
 
 type DesktopShellAction = Extract<
   StackAction,
-  { type: 'openE1App' | 'openE1Ube' | 'openFastPath' | 'openMessageCenter' }
+  {
+    type:
+      | 'openE1App'
+      | 'openE1Ube'
+      | 'openFastPath'
+      | 'openMessageCenter'
+      | 'sendE1Email'
+      | 'sendE1MeetingInvite'
+  }
 >
 
+const DESKTOP_SHELL_ACTION_TYPES: ReadonlySet<string> = new Set([
+  'openMessageCenter',
+  'openE1App',
+  'openE1Ube',
+  'openFastPath',
+  'sendE1Email',
+  'sendE1MeetingInvite',
+])
+
 function isDesktopShellAction(action: StackAction): action is DesktopShellAction {
-  return (
-    action.type === 'openMessageCenter' ||
-    action.type === 'openE1App' ||
-    action.type === 'openE1Ube' ||
-    action.type === 'openFastPath'
-  )
+  return DESKTOP_SHELL_ACTION_TYPES.has(action.type)
 }
 
 function lintDesktopShellAction(action: DesktopShellAction, location: string, env: LintEnv): void {
   switch (action.type) {
     case 'openMessageCenter':
       lintAndroidShellAction('Open Message Center', location, env)
+      break
+    case 'sendE1Email':
+      lintAndroidShellAction('Send E1 Email', location, env)
+      break
+    case 'sendE1MeetingInvite':
+      lintAndroidShellAction('Send E1 Meeting Invite', location, env)
       break
     case 'openE1App':
       lintOpenE1App(action, location, env)

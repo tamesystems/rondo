@@ -12,6 +12,7 @@ import {
 import {
   bakeIgnitionProjectBrowserZip,
   buildIgnitionProjectFiles,
+  pushIgnitionProjectToGateway,
 } from '../packages/rondo-packager/src/ignition-project.ts'
 import { hasLintErrors, lintStackSpec } from '../packages/rondo-stacks/src/core.ts'
 
@@ -161,5 +162,73 @@ describe('Ignition Perspective Phase I-4: MES templates, Mode B bake & Level 5 e
       expect(ejectParsed.target).toBe('ignition')
       expect(ejectParsed.ignitionProfile).toBe('jde-pd')
     }
+  })
+
+  it('compiles zero-.modl --native-perspective-only views with Jython safety library and pushes via Ignition 8.3 REST API', async () => {
+    const spec = buildIgnitionWoCompletionStack(new Set())
+    const nativeFiles = buildIgnitionProjectFiles({
+      spec,
+      version: '1.3.0',
+      nativePerspectiveOnly: true,
+    })
+    const viewPath = `com.inductiveautomation.perspective/views/E1Stacks/${spec.meta.id}/view.json`
+    const viewJson = nativeFiles[viewPath] ?? ''
+    expect(viewJson).toContain('ia.container.flex')
+    expect(viewJson).not.toContain('e1.stacks.player')
+    expect(nativeFiles['ignition/script-python/e1_stacks/safety/code.py']).toContain(
+      'def classify_jde_outcome',
+    )
+    expect(nativeFiles['ignition/script-python/e1_stacks/safety/code.py']).toContain(
+      'def check_required_tags_good',
+    )
+
+    const bakeFlags = parseBakeArgs([
+      'handheld-transfer',
+      '--target=ignition',
+      '--native-perspective-only',
+      '--gateway-url=https://ignition.plant.example:8043',
+    ])
+    expect(typeof bakeFlags).toBe('object')
+    if (typeof bakeFlags === 'object') {
+      expect(bakeFlags.nativePerspectiveOnly).toBe(true)
+      expect(bakeFlags.ignitionGatewayUrl).toBe('https://ignition.plant.example:8043')
+    }
+
+    const calls: { url: string; token: string | null }[] = []
+    const fakeFetch: typeof globalThis.fetch = async (input, init) => {
+      let url: string
+      if (typeof input === 'string') {
+        url = input
+      } else {
+        url = input instanceof URL ? input.href : input.url
+      }
+      const hdrs = new Headers(init?.headers)
+      calls.push({ url, token: hdrs.get('X-Ignition-API-Token') })
+      return new Response('{}', { status: 200 })
+    }
+    const pushed = await pushIgnitionProjectToGateway({
+      gatewayUrl: 'https://ignition.plant.example:8043/',
+      apiToken: 'ign-rbac-secret',
+      projectName: 'Plant1_MES',
+      zipBytes: new Uint8Array([0x50, 0x4b, 0x03, 0x04]),
+      fetch: fakeFetch,
+    })
+    expect(pushed.statusCode).toBe(200)
+    expect(calls).toEqual([
+      {
+        url: 'https://ignition.plant.example:8043/data/api/v1/projects/import/Plant1_MES',
+        token: 'ign-rbac-secret',
+      },
+    ])
+
+    await expect(
+      pushIgnitionProjectToGateway({
+        gatewayUrl: 'http://insecure.plant.example:8088',
+        apiToken: 'tok',
+        projectName: 'Plant1_MES',
+        zipBytes: new Uint8Array([1, 2]),
+        fetch: fakeFetch,
+      }),
+    ).rejects.toThrow(/https/i)
   })
 })

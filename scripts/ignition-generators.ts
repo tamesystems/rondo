@@ -5,6 +5,7 @@ import {
   bakeIgnitionProjectBrowserZip,
   buildIgnitionProjectFiles,
   defaultIgnitionProjectName,
+  pushIgnitionProjectToGateway,
 } from '../packages/rondo-packager/src/ignition-project.ts'
 import { hasLintErrors, lintStackSpec, type StackSpec } from '../packages/rondo-stacks/src/core.ts'
 
@@ -16,6 +17,10 @@ export interface BakeIgnitionOptions {
   readonly projectName?: string | undefined
   readonly connectionProfile?: string | undefined
   readonly pageRoute?: string | undefined
+  readonly nativePerspectiveOnly?: boolean | undefined
+  readonly gatewayUrl?: string | undefined
+  readonly gatewayApiToken?: string | undefined
+  readonly fetch?: typeof globalThis.fetch | undefined
 }
 
 export interface BakeIgnitionResult {
@@ -23,6 +28,7 @@ export interface BakeIgnitionResult {
   readonly projectName: string
   readonly files: readonly string[]
   readonly byteLength: number
+  readonly pushedGatewayUrl?: string | undefined
 }
 
 export interface EjectIgnitionOptions {
@@ -60,38 +66,75 @@ export async function bakeIgnitionStackProject(
     connectionProfile: options.connectionProfile,
     pageRoute: options.pageRoute,
     includeJythonHooks: true,
+    nativePerspectiveOnly: options.nativePerspectiveOnly,
   })
   const outputPath = resolve(options.outputPath)
   mkdirSync(dirname(outputPath), { recursive: true })
   writeFileSync(outputPath, baked.bytes)
+  let pushedGatewayUrl: string | undefined
+  if (options.gatewayUrl) {
+    const token = options.gatewayApiToken ?? process.env.IGNITION_API_TOKEN ?? ''
+    const pushed = await pushIgnitionProjectToGateway({
+      gatewayUrl: options.gatewayUrl,
+      apiToken: token,
+      projectName,
+      zipBytes: baked.bytes,
+      fetch: options.fetch,
+    })
+    pushedGatewayUrl = pushed.gatewayUrl
+  }
   return {
     outputPath,
     projectName,
     files: baked.files,
     byteLength: baked.bytes.byteLength,
+    ...(pushedGatewayUrl !== undefined ? { pushedGatewayUrl } : {}),
   }
 }
 
 function buildGatewayPushHelperScript(projectName: string, defaultGatewayUrl: string): string {
-  return `// Optional Ignition 8.3 REST API push helper (requires an RBAC API token in IGNITION_API_TOKEN).
-// Usage: IGNITION_API_TOKEN=secret node push-to-gateway.mjs [--gateway-url=https://ignition.example.com:8043]
+  return `// Direct Ignition 8.3 OpenAPI REST project push helper (requires RBAC API token in IGNITION_API_TOKEN).
+// Usage: IGNITION_API_TOKEN=secret node push-to-gateway.mjs [--gateway-url=https://ignition.example.com:8043] [--zip=path/to/project.zip]
 
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 const argUrl = process.argv.find((a) => a.startsWith('--gateway-url='))?.slice('--gateway-url='.length)
+const argZip = process.argv.find((a) => a.startsWith('--zip='))?.slice('--zip='.length)
 const gatewayUrl = (argUrl || ${JSON.stringify(defaultGatewayUrl)}).replace(/\\/$/, '')
-const token = process.env.IGNITION_API_TOKEN
+const token = process.env.IGNITION_API_TOKEN || ''
 
 if (!token) {
   process.stderr.write('Set IGNITION_API_TOKEN before pushing to Ignition 8.3 REST API.\\n')
   process.exit(1)
 }
+if (!gatewayUrl.startsWith('https://')) {
+  process.stderr.write('Gateway URL must use https://\\n')
+  process.exit(1)
+}
 
 const projectMeta = JSON.parse(readFileSync(resolve(import.meta.dirname, 'project.json'), 'utf8'))
-process.stdout.write(
-  \`Prepared Ignition 8.3 project "\${projectMeta.title || ${JSON.stringify(projectName)}}" for \${gatewayUrl}/data/api/v1/projects\\n\`,
-)
+const title = projectMeta.title || ${JSON.stringify(projectName)}
+const endpoint = argZip
+  ? \`\${gatewayUrl}/data/api/v1/projects/import/\${encodeURIComponent(title)}\`
+  : \`\${gatewayUrl}/data/api/v1/projects/\${encodeURIComponent(title)}\`
+const body = argZip ? readFileSync(resolve(argZip)) : JSON.stringify(projectMeta)
+const contentType = argZip ? 'application/zip' : 'application/json'
+
+const res = await fetch(endpoint, {
+  method: argZip ? 'POST' : 'PUT',
+  headers: {
+    'Content-Type': contentType,
+    'X-Ignition-API-Token': token,
+  },
+  body,
+})
+if (!res.ok) {
+  const errText = await res.text().catch(() => '')
+  process.stderr.write(\`Push failed (HTTP \${res.status}): \${errText.slice(0, 200)}\\n\`)
+  process.exit(1)
+}
+process.stdout.write(\`Pushed Ignition 8.3 project "\${title}" to \${endpoint} (HTTP \${res.status})\\n\`)
 `
 }
 

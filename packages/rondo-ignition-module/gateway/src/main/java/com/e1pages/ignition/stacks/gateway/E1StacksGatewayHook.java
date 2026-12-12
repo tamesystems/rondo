@@ -11,6 +11,8 @@ import com.inductiveautomation.ignition.gateway.dataroutes.RouteAccess;
 import com.inductiveautomation.ignition.gateway.dataroutes.RouteGroup;
 import com.inductiveautomation.ignition.gateway.model.AbstractGatewayModuleHook;
 import com.inductiveautomation.ignition.gateway.model.GatewayContext;
+import com.inductiveautomation.ignition.gateway.secrets.Plaintext;
+import com.inductiveautomation.ignition.gateway.secrets.SecretProviderManager;
 import com.inductiveautomation.perspective.common.api.ComponentRegistry;
 import com.inductiveautomation.perspective.gateway.api.ComponentModelDelegateRegistry;
 import com.inductiveautomation.perspective.gateway.api.PerspectiveContext;
@@ -50,10 +52,42 @@ public final class E1StacksGatewayHook extends AbstractGatewayModuleHook {
     this.checkpointStore = new CheckpointStore(dataDir.resolve("checkpoints.db"));
     this.sessionVault = new AisSessionVault();
     this.profileRegistry = new ProfileRegistry(profilesFile);
-    AisProxyClient proxyClient = new AisProxyClient(sessionVault, checkpointStore, null);
+    AisProxyClient.SecretResolver secretResolver = buildIgnitionSecretResolver(context);
+    AisProxyClient proxyClient = new AisProxyClient(sessionVault, checkpointStore, secretResolver);
     this.routeCore =
         new E1StacksRouteCore(profileRegistry, proxyClient, checkpointStore, "8.3");
-    LOG.info("Initialized E1 Stacks Gateway services (SQLite WAL+FULL checkpoints ready).");
+    LOG.info("Initialized E1 Stacks Gateway services (SQLite WAL+FULL + SecretProvider ready).");
+  }
+
+  private static AisProxyClient.SecretResolver buildIgnitionSecretResolver(GatewayContext context) {
+    return (providerName, secretName) -> {
+      if (providerName == null
+          || providerName.isBlank()
+          || secretName == null
+          || secretName.isBlank()) {
+        return Optional.empty();
+      }
+      SecretProviderManager manager = context.getSecretProviderManager();
+      if (manager == null) {
+        return Optional.empty();
+      }
+      return manager
+          .getProvider(providerName.trim())
+          .flatMap(
+              provider -> {
+                try (Plaintext plaintext = provider.read(secretName.trim())) {
+                  String secret = plaintext != null ? plaintext.getAsString() : "";
+                  return secret != null && !secret.isBlank()
+                      ? Optional.of(secret)
+                      : Optional.empty();
+                } catch (Exception ex) {
+                  LOG.warnf(
+                      "Failed resolving Ignition secret '%s/%s': %s",
+                      providerName, secretName, ex.getMessage());
+                  return Optional.empty();
+                }
+              });
+    };
   }
 
   @Override
@@ -69,7 +103,7 @@ public final class E1StacksGatewayHook extends AbstractGatewayModuleHook {
       if (delegates != null) {
         delegates.register(
             E1StackPlayerDescriptor.COMPONENT_ID,
-            component -> new E1StackPlayerModelDelegate(component, gatewayContext));
+            component -> new E1StackPlayerModelDelegate(component, gatewayContext, sessionVault));
       }
       LOG.info("Registered e1.stacks.player component & model delegate in Perspective.");
     }
@@ -215,6 +249,24 @@ public final class E1StacksGatewayHook extends AbstractGatewayModuleHook {
         .mount();
 
     routes
+        .newRoute("/catalog")
+        .method(HttpMethod.GET)
+        .type(RouteGroup.TYPE_JSON)
+        .accessControl(authenticatedSession)
+        .handler(
+            (ctx, res) ->
+                dispatch(
+                    ctx,
+                    res,
+                    req -> {
+                      HttpServletRequest servletReq = ctx.getRequest();
+                      String profile = servletReq != null ? servletReq.getParameter("profile") : "";
+                      String role = servletReq != null ? servletReq.getParameter("role") : "";
+                      return routeCore.handleCatalog(req, profile, role);
+                    }))
+        .mount();
+
+    routes
         .newRoute("/health")
         .method(HttpMethod.GET)
         .type(RouteGroup.TYPE_JSON)
@@ -239,13 +291,14 @@ public final class E1StacksGatewayHook extends AbstractGatewayModuleHook {
 
   private Object dispatch(
       RequestContext ctx, HttpServletResponse res, CoreHandler handler) throws IOException {
-    E1StacksRouteCore.HttpReq req = toCoreRequest(ctx);
+    E1StacksRouteCore.HttpReq req = toCoreRequest(ctx, sessionVault);
     E1StacksRouteCore.HttpRes reply = handler.handle(req);
     res.setStatus(reply.statusCode());
     return reply.bodyJson();
   }
 
-  private static E1StacksRouteCore.HttpReq toCoreRequest(RequestContext ctx) throws IOException {
+  private static E1StacksRouteCore.HttpReq toCoreRequest(
+      RequestContext ctx, AisSessionVault sessionVault) throws IOException {
     HttpServletRequest servletReq = ctx.getRequest();
     HttpSession session = servletReq != null ? servletReq.getSession(false) : null;
     boolean authenticated =
@@ -260,6 +313,9 @@ public final class E1StacksGatewayHook extends AbstractGatewayModuleHook {
         authHeader != null && authHeader.regionMatches(true, 0, "Bearer ", 0, 7)
             ? authHeader.substring(7).trim()
             : "";
+    if (oidcBearer.isEmpty() && sessionVault != null) {
+      oidcBearer = sessionVault.getOidcBearer(sessionId, userId).orElse("");
+    }
     String csrfHeader = servletReq != null ? servletReq.getHeader("X-CSRF-Token") : null;
     String expectedCsrf = readCsrfCookie(servletReq);
     String profileHeader =

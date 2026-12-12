@@ -2,13 +2,18 @@ import { css, type Handle, type RemixNode } from 'remix/component'
 
 import type { FormServiceActionCode } from '@tamesystems/rondo-host'
 import {
+  isScaleWeightUnit,
   parseGs1Barcode,
   type ActionButtonSpec,
   type FormFieldSpec,
   type FormServiceBindingSpec,
   type GeofenceFieldSpec,
   type OrchestrationBinding,
+  type RfidBatchFieldSpec,
+  type ScaleWeightFieldSpec,
+  type StackPatch,
   type StackSpec,
+  type TagBindingSpec,
 } from '@tamesystems/rondo-stacks'
 import {
   Button,
@@ -277,6 +282,237 @@ export function renderSignatureFieldConfig(field: FormFieldSpec): RemixNode {
   )
 }
 
+/** Visual UHF RFID multi-EPC batch configuration controls for `kind: 'rfidBatch'` fields. */
+export function renderRfidBatchFieldConfig(
+  field: FormFieldSpec,
+  update: (patch: Partial<Omit<FormFieldSpec, 'id'>>) => void,
+): RemixNode {
+  const rfid: RfidBatchFieldSpec = field.rfid ?? {}
+  const patchRfid = (next: Partial<RfidBatchFieldSpec>) => update({ rfid: { ...rfid, ...next } })
+  return (
+    <div mix={boxStyle}>
+      <span mix={boxTitle}>UHF RFID Bulk Capture (Zebra RFD40 / RFD8500)</span>
+      <TextField
+        id={`insp-rfid-prefix-${field.id}`}
+        label="EPC Prefix Filter (optional)"
+        placeholder="3034"
+        value={rfid.epcPrefix ?? ''}
+        onChange={(v) => patchRfid({ epcPrefix: v.trim() || undefined })}
+      />
+      <div mix={twoUp}>
+        <TextField
+          id={`insp-rfid-max-${field.id}`}
+          type="number"
+          label="Max tags per batch"
+          value={String(rfid.maxTags ?? 250)}
+          onChange={(v) => patchRfid({ maxTags: parsePositiveInt(v, 250, 2000) })}
+        />
+        <TextField
+          id={`insp-rfid-rssi-${field.id}`}
+          type="number"
+          label="Min RSSI (dBm, optional)"
+          placeholder="-65"
+          value={rfid.minRssiDbm !== undefined ? String(rfid.minRssiDbm) : ''}
+          onChange={(v) => {
+            const trimmed = v.trim()
+            patchRfid({ minRssiDbm: trimmed === '' ? undefined : parseFiniteNum(trimmed, -65) })
+          }}
+        />
+      </div>
+      <SwitchField
+        id={`insp-rfid-dedupe-${field.id}`}
+        label="Deduplicate repeated EPC reads in burst"
+        checked={rfid.deduplicate !== false}
+        onChange={(checked) => patchRfid({ deduplicate: checked })}
+      />
+    </div>
+  )
+}
+
+/** Visual Bluetooth/serial weigh scale configuration controls for `kind: 'scaleWeight'` fields. */
+export function renderScaleWeightFieldConfig(
+  field: FormFieldSpec,
+  update: (patch: Partial<Omit<FormFieldSpec, 'id'>>) => void,
+): RemixNode {
+  const scale: ScaleWeightFieldSpec = field.scale ?? { expectedUnit: 'LB' }
+  const patchScale = (next: Partial<ScaleWeightFieldSpec>) =>
+    update({ scale: { ...scale, ...next } })
+  return (
+    <div mix={boxStyle}>
+      <span mix={boxTitle}>Bluetooth / Serial Weigh Scale Validation</span>
+      <SelectField
+        id={`insp-scale-unit-${field.id}`}
+        label="Expected weight unit"
+        value={scale.expectedUnit}
+        options={[
+          { value: 'LB', label: 'LB — Pounds' },
+          { value: 'KG', label: 'KG — Kilograms' },
+          { value: 'G', label: 'G — Grams' },
+          { value: 'OZ', label: 'OZ — Ounces' },
+        ]}
+        onChange={(v) => {
+          if (isScaleWeightUnit(v)) {
+            patchScale({ expectedUnit: v })
+          }
+        }}
+      />
+      <div mix={twoUp}>
+        <TextField
+          id={`insp-scale-min-${field.id}`}
+          type="number"
+          label="Min net weight (optional)"
+          value={scale.minNetWeight !== undefined ? String(scale.minNetWeight) : ''}
+          onChange={(v) =>
+            patchScale({ minNetWeight: v.trim() === '' ? undefined : parseFiniteNum(v, 0) })
+          }
+        />
+        <TextField
+          id={`insp-scale-max-${field.id}`}
+          type="number"
+          label="Max net weight (optional)"
+          value={scale.maxNetWeight !== undefined ? String(scale.maxNetWeight) : ''}
+          onChange={(v) =>
+            patchScale({ maxNetWeight: v.trim() === '' ? undefined : parseFiniteNum(v, 5000) })
+          }
+        />
+      </div>
+      <SwitchField
+        id={`insp-scale-stable-${field.id}`}
+        label="Require stable scale reading (ST)"
+        checked={scale.requireStable !== false}
+        onChange={(checked) => patchScale({ requireStable: checked })}
+      />
+      <SwitchField
+        id={`insp-scale-tare-${field.id}`}
+        label="Allow operator Tare zeroing"
+        checked={scale.allowTare !== false}
+        onChange={(checked) => patchScale({ allowTare: checked })}
+      />
+    </div>
+  )
+}
+
+/** Visual Ignition OPC-UA / PLC Tag Declarations (`spec.tags`) editor for Stack Meta. */
+export function renderIgnitionTagsEditor(
+  spec: StackSpec,
+  onPatch: (patch: StackPatch) => void,
+): RemixNode {
+  const entries = Object.entries(spec.tags ?? {})
+  const addTag = () => {
+    let seq = entries.length + 1
+    while (spec.tags?.[`plcTag${seq}`] !== undefined) {
+      seq += 1
+    }
+    const key = `plcTag${seq}`
+    onPatch({
+      op: 'setTag',
+      key,
+      tag: {
+        label: `PLC Signal ${seq}`,
+        defaultPath: `[default]Line1/Tag${seq}`,
+        mode: 'read',
+        dataType: 'number',
+        requireGoodQuality: true,
+      },
+    })
+  }
+  return (
+    <div mix={boxStyle}>
+      <div mix={headerRow}>
+        <span mix={boxTitle}>Ignition OPC-UA / PLC Tags (spec.tags)</span>
+        <Button size="sm" variant="secondary" onPress={addTag}>
+          <Icon name="plus" size={12} /> Add PLC Tag
+        </Button>
+      </div>
+      {entries.length === 0 ? (
+        <p mix={[muted, metaCopy]}>
+          Declare PLC tags here to bind values via $tag, check OPC-UA quality with tagGood, or write
+          handshakes via writeTag.
+        </p>
+      ) : (
+        entries.map(([key, tag]) => (
+          <div key={key} mix={subCardStyle}>
+            <div mix={headerRow}>
+              <StatusBadge
+                tone={tag.mode === 'write' ? 'warning' : 'info'}
+                icon={tag.mode === 'write' ? 'alert' : 'info'}
+                label={`${key} (${tag.mode})`}
+              />
+              <Button size="sm" variant="ghost" onPress={() => onPatch({ op: 'removeTag', key })}>
+                Remove
+              </Button>
+            </div>
+            <TextField
+              id={`insp-tag-label-${key}`}
+              label="Display label"
+              value={tag.label}
+              onChange={(label) => onPatch({ op: 'setTag', key, tag: { ...tag, label } })}
+            />
+            <TextField
+              id={`insp-tag-path-${key}`}
+              label="Default Ignition tag path"
+              placeholder="[default]Line1/Scale/NetWeight"
+              value={tag.defaultPath ?? ''}
+              onChange={(defaultPath) =>
+                onPatch({
+                  op: 'setTag',
+                  key,
+                  tag: { ...tag, defaultPath: defaultPath.trim() || undefined },
+                })
+              }
+            />
+            <div mix={twoUp}>
+              <SelectField
+                id={`insp-tag-mode-${key}`}
+                label="Access mode"
+                value={tag.mode}
+                options={[
+                  { value: 'read', label: 'Read-only ($tag)' },
+                  { value: 'write', label: 'Writable (writeTag)' },
+                ]}
+                onChange={(mode) => {
+                  if (mode === 'read' || mode === 'write') {
+                    onPatch({ op: 'setTag', key, tag: { ...tag, mode } })
+                  }
+                }}
+              />
+              <SelectField
+                id={`insp-tag-type-${key}`}
+                label="Data type"
+                value={tag.dataType ?? 'string'}
+                options={[
+                  { value: 'string', label: 'String' },
+                  { value: 'number', label: 'Number' },
+                  { value: 'boolean', label: 'Boolean' },
+                ]}
+                onChange={(dataType) => {
+                  if (dataType === 'string' || dataType === 'number' || dataType === 'boolean') {
+                    onPatch({ op: 'setTag', key, tag: { ...tag, dataType } })
+                  }
+                }}
+              />
+            </div>
+            {tag.mode === 'read' ? (
+              <SwitchField
+                id={`insp-tag-good-${key}`}
+                label="Require Good OPC-UA quality before mutations"
+                checked={tag.requireGoodQuality !== false}
+                onChange={(requireGoodQuality) =>
+                  onPatch({
+                    op: 'setTag',
+                    key,
+                    tag: { ...tag, requireGoodQuality } satisfies TagBindingSpec,
+                  })
+                }
+              />
+            ) : null}
+          </div>
+        ))
+      )}
+    </div>
+  )
+}
+
 /** Rugged keypad hotkey picker (`F1`–`F10`, `Enter`, `Escape`) for ActionButtonSpec. */
 export function renderActionHotkeyPicker(
   button: ActionButtonSpec,
@@ -500,6 +736,14 @@ const testerBox = css({
   gap: '6px',
   paddingTop: '6px',
   borderTop: `1px solid ${color.border}`,
+})
+const subCardStyle = css({
+  display: 'grid',
+  gap: '8px',
+  padding: '8px',
+  borderRadius: '6px',
+  border: `1px solid ${color.border}`,
+  background: color.surface,
 })
 const chipWrap = css({
   display: 'flex',

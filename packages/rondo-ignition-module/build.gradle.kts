@@ -4,7 +4,12 @@ plugins {
     id("io.ia.sdk.modl") version "0.5.0"
 }
 
-val sdkVersion = providers.gradleProperty("sdk_version").get()
+val ignitionTarget = providers.gradleProperty("ignitionTarget").orNull?.trim() ?: "8.3"
+val isIgnition81 = ignitionTarget == "8.1"
+val javaReleaseTarget = if (isIgnition81) 11 else 17
+val sdkVersion =
+    if (isIgnition81) providers.gradleProperty("sdk_version_81").orNull ?: "8.1.33"
+    else providers.gradleProperty("sdk_version").get()
 val rawProjectVersion =
     providers.gradleProperty("project_version").orNull
         ?: System.getenv("E1_MODL_VERSION")?.takeIf { it.isNotBlank() }
@@ -21,7 +26,7 @@ subprojects {
 
     tasks.withType<JavaCompile>().configureEach {
         options.encoding = "UTF-8"
-        options.release.set(17)
+        options.release.set(javaReleaseTarget)
     }
 
     tasks.withType<Test>().configureEach {
@@ -44,13 +49,16 @@ val hasSigningMaterial = signingKeystorePath != null && signingCertPath != null
 
 ignitionModule {
     name.set("E1 Stacks Perspective")
-    fileName.set("E1Stacks-${rawProjectVersion}.modl")
+    fileName.set(
+        if (isIgnition81) "E1Stacks-${rawProjectVersion}-ign81.modl"
+        else "E1Stacks-${rawProjectVersion}.modl"
+    )
     id.set("com.e1pages.ignition.stacks")
     moduleVersion.set(ignitionNumericVersion)
     moduleDescription.set(
         "JD Edwards EnterpriseOne Stacks Perspective player, Gateway AIS proxy, OPC-UA tag bridge, and durable SQLite checkpoint store."
     )
-    requiredIgnitionVersion.set("8.3.0")
+    requiredIgnitionVersion.set(if (isIgnition81) "8.1.33" else "8.3.0")
     requiredFrameworkVersion.set("8")
     freeModule.set(true)
 

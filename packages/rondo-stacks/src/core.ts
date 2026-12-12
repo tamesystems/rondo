@@ -21,6 +21,22 @@ export {
   type WatchlistStatus,
 } from './block-viewmodels.ts'
 export {
+  formatScaleWeightSummary,
+  isScaleWeightUnit,
+  mergeRfidBatch,
+  normalizeRfidEpc,
+  parseRfidBurstInput,
+  parseScaleWeightValue,
+  readRfidBatchState,
+  validateScaleWeightReading,
+  type RfidBatchFieldSpec,
+  type RfidTagReading,
+  type ScaleValidationResult,
+  type ScaleWeightFieldSpec,
+  type ScaleWeightReading,
+  type ScaleWeightUnit,
+} from './peripherals.ts'
+export {
   createWatchlistAlertMonitor,
   type WatchlistAlertMonitor,
   type WatchlistAlertMonitorOptions,

@@ -191,6 +191,31 @@ export interface EnterpriseUser {
   activePage?: ActiveE1PageInfo | undefined
 }
 
+/**
+ * Verified EnterpriseOne Tools 9.2.26.2 `top.sendEmailRequest(emailJSON)` payload (`/jde/js/Form.js:10255`).
+ * `recipients` is translated to Oracle's exact `emailReceipients` wire key by `@tamesystems/rondo-host`.
+ */
+export interface E1EmailRequest {
+  readonly formTitle: string
+  readonly parameterizedURL: string
+  readonly recipients?: string | undefined
+  readonly showParameterizedURL?: boolean | undefined
+  readonly mailtoInNewWindow?: boolean | undefined
+}
+
+/**
+ * Verified EnterpriseOne Tools 9.2.26.2 `top.sendMeetingInviteRequest(meetingInviteJSON)` payload
+ * (`/jde/js/Form.js:10321`), which requests an `.ics` iCalendar invite from `/jde/SendMeetingInvite`.
+ * `recipients` is translated to Oracle's exact `meetingInviteReceipients` wire key.
+ */
+export interface E1MeetingInviteRequest {
+  readonly formTitle: string
+  readonly parameterizedURL: string
+  readonly recipients?: string | undefined
+  readonly showParameterizedURL?: boolean | undefined
+  readonly useThunderbird?: boolean | undefined
+}
+
 export interface EnterpriseOne {
   client: OrchestrationClient
   user: EnterpriseUser
@@ -204,6 +229,10 @@ export interface EnterpriseOne {
   openFastPath?: ((command: string) => boolean) | undefined
   /** Optional native EnterpriseOne Work Center / Message Center launcher (`openMessageCenter`). */
   openMessageCenter?: (() => boolean) | undefined
+  /** Optional native EnterpriseOne Collaborate email request (`sendEmailRequest`, `/jde/js/Form.js:10255`). */
+  sendE1Email?: ((request: E1EmailRequest) => boolean) | undefined
+  /** Optional native EnterpriseOne iCalendar meeting invite (`sendMeetingInviteRequest`, `/jde/js/Form.js:10321`). */
+  sendE1MeetingInvite?: ((request: E1MeetingInviteRequest) => boolean) | undefined
   /** Optional refresh for the shell's Recent Reports (submitted UBE jobs) menu (`syncRecentReports`). */
   syncRecentReports?: ((forceGoToDb?: boolean) => boolean) | undefined
   /** Optional outer-shell close guard (`setCloseMainWin`) paired with `beforeunload` during active batch writes. */

@@ -92,10 +92,10 @@ public final class AisProxyClient {
   }
 
   /**
-   * Invokes a JDE AIS orchestration ({@code /jderest/v3/orchestrator/{name}}). When {@code
-   * checkpointKey} is provided, persists an {@code in-flight} SQLite checkpoint BEFORE dispatching
-   * the HTTP call and updates it to {@code settled} or {@code unknown} upon completion—even if the
-   * requesting browser disconnects mid-flight.
+   * Invokes a JDE AIS orchestration ({@code /jderest/orchestrator/{name}} — auto v2/v3). When
+   * {@code checkpointKey} is provided, persists an {@code in-flight} SQLite checkpoint BEFORE
+   * dispatching the HTTP call and updates it to {@code settled} or {@code unknown} upon
+   * completion—even if the requesting browser disconnects mid-flight.
    */
   public ProxyReply invokeOrchestration(
       ConnectionProfileConfig profile,
@@ -109,14 +109,14 @@ public final class AisProxyClient {
           "Orchestration '" + orchestrationName + "' is not permitted by profile '" + profile.profileId() + "'.");
     }
     String encodedName = URLEncoder.encode(orchestrationName.trim(), StandardCharsets.UTF_8);
-    String url = profile.baseUrl() + "/jderest/v3/orchestrator/" + encodedName;
+    String url = profile.baseUrl() + "/jderest/orchestrator/" + encodedName;
     JsonObject outgoing = payload != null ? payload.deepCopy() : new JsonObject();
     attachAuthToPayloadIfToken(profile, caller, outgoing);
     return executeWithCheckpoint(
         profile, caller, stationKey, checkpointKey, orchestrationName, url, outgoing);
   }
 
-  /** Invokes a JDE AIS v2/v3 service path (e.g. {@code /dataservice}, {@code /discover}, {@code /file/list}). */
+  /** Invokes a JDE AIS v2/v3 service path (matching Phase 18 live-JDE REST URL mappings). */
   public ProxyReply invokeService(
       ConnectionProfileConfig profile,
       CallerAuth caller,
@@ -125,13 +125,31 @@ public final class AisProxyClient {
       JsonObject payload,
       String version,
       String checkpointKey) {
-    String normalized = normalizeServicePath(servicePath);
-    String apiVersion = (version != null && !version.isBlank()) ? version.trim() : "v2";
-    String url = profile.baseUrl() + "/jderest/" + apiVersion + normalized;
+    String url = resolveServiceUrl(profile.baseUrl(), servicePath, version);
     JsonObject outgoing = payload != null ? payload.deepCopy() : new JsonObject();
     attachAuthToPayloadIfToken(profile, caller, outgoing);
     return executeWithCheckpoint(
-        profile, caller, stationKey, checkpointKey, normalized, url, outgoing);
+        profile, caller, stationKey, checkpointKey, normalizeServicePath(servicePath), url, outgoing);
+  }
+
+  /** Maps JAS `.ais` service paths to verified EnterpriseOne 9.2.26+ AIS REST URLs. */
+  public static String resolveServiceUrl(String baseUrl, String servicePath, String version) {
+    String normalized = normalizeServicePath(servicePath);
+    String stripped = normalized.endsWith(".ais") ? normalized.substring(0, normalized.length() - 4) : normalized;
+    if ("/discover".equalsIgnoreCase(stripped)) {
+      return baseUrl + "/jderest/discover";
+    }
+    if ("/capabilities".equalsIgnoreCase(stripped) || "/defaultconfig".equalsIgnoreCase(stripped)) {
+      return baseUrl + "/jderest/v2/defaultconfig";
+    }
+    if ("/notifications".equalsIgnoreCase(stripped) || "/notification/discover".equalsIgnoreCase(stripped)) {
+      return baseUrl + "/jderest/v2/notification/discover";
+    }
+    if ("/report/status".equalsIgnoreCase(stripped)) {
+      return baseUrl + "/jderest/v2/report/status";
+    }
+    String apiVersion = (version != null && !version.isBlank()) ? version.trim() : "v2";
+    return baseUrl + "/jderest/" + apiVersion + stripped;
   }
 
   /** Exchanges operator credentials at {@code /jderest/v2/tokenrequest} and caches token in Gateway RAM only. */
@@ -190,11 +208,11 @@ public final class AisProxyClient {
     return sessionToken;
   }
 
-  /** Probes {@code /jderest/v2/capabilities} to verify Gateway-to-AIS connectivity. */
+  /** Probes {@code /jderest/v2/defaultconfig} to verify Gateway-to-AIS connectivity. */
   public boolean probeReachable(ConnectionProfileConfig profile) {
     try {
       HttpRequest req =
-          HttpRequest.newBuilder(URI.create(profile.baseUrl() + "/jderest/v2/capabilities"))
+          HttpRequest.newBuilder(URI.create(profile.baseUrl() + "/jderest/v2/defaultconfig"))
               .timeout(Duration.ofMillis(Math.min(profile.timeoutMs(), 5_000)))
               .header("Accept", "application/json")
               .GET()

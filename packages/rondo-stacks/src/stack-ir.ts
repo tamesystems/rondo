@@ -169,6 +169,16 @@ const ACTION_CHILD_WALKERS: {
   openE1Ube: () => {},
   openFastPath: () => {},
   openMessageCenter: () => {},
+  sendE1Email: (action, _t, ctx, visitor) => {
+    walkBindingExpr(action.formTitle, ctx, visitor)
+    walkBindingExpr(action.parameterizedURL, ctx, visitor)
+    walkBindingExpr(action.recipients, ctx, visitor)
+  },
+  sendE1MeetingInvite: (action, _t, ctx, visitor) => {
+    walkBindingExpr(action.formTitle, ctx, visitor)
+    walkBindingExpr(action.parameterizedURL, ctx, visitor)
+    walkBindingExpr(action.recipients, ctx, visitor)
+  },
   runUbe: () => {},
   resetState: () => {},
 }

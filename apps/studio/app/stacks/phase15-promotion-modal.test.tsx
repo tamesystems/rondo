@@ -91,4 +91,61 @@ describe('Phase 15 — PromotionWizardModal (DV → PY → PD)', () => {
     root.flush()
     expect(container.textContent).toContain('Canonical Git stack.json copied')
   })
+
+  it('opens a direct Git Pull Request from PromotionWizardModal without persisting the PAT', async () => {
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    containers.push(container)
+
+    const e1: EnterpriseOne = {
+      user: { userId: 'CNC_ADMIN', environment: 'JPY920' },
+      client: { invoke: vi.fn(async () => ({ jde__status: 'SUCCESS' })) },
+    }
+    const spec: StackSpec = {
+      version: 1,
+      meta: { id: 'wh-promo', title: 'Warehouse Transfer' },
+      initialCard: 'main',
+      initialState: {},
+      orchestrations: {},
+      cards: [{ id: 'main', title: 'Main', blocks: [] }],
+    }
+    const openPr = vi.fn(async () => ({
+      provider: 'github' as const,
+      url: 'https://github.com/acme/e1-stacks/pull/99',
+      number: 99,
+      branch: 'rondo/wh-promo-v1.0.0-py',
+      filesCommitted: 5,
+    }))
+
+    const root = createRoot(container)
+    root.render(
+      <PromotionWizardModal
+        enterpriseOne={e1}
+        onClose={() => undefined}
+        openPullRequest={openPr}
+        spec={spec}
+      />,
+    )
+    root.flush()
+
+    clickButton(container, 'Open Pull Request')
+    root.flush()
+
+    const repoInput = container.querySelector('#promo-git-repo') as HTMLInputElement
+    repoInput.value = 'acme/e1-stacks'
+    repoInput.dispatchEvent(new Event('input', { bubbles: true }))
+
+    const tokenInput = container.querySelector('#promo-git-token') as HTMLInputElement
+    tokenInput.value = 'ghp_ephemeral_token'
+    tokenInput.dispatchEvent(new Event('input', { bubbles: true }))
+    root.flush()
+
+    clickButton(container, 'Push & Open PR')
+    await vi.waitFor(() => {
+      root.flush()
+      expect(container.textContent).toContain('Opened Pull Request #99')
+    })
+    expect(openPr).toHaveBeenCalledTimes(1)
+    expect((container.querySelector('#promo-git-token') as HTMLInputElement).value).toBe('')
+  })
 })

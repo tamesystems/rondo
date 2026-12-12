@@ -78,8 +78,7 @@ endings, and tests format numbers in English whatever the machine's locale (`scr
 
 ## Docs
 
-- `docs/ANDROID_APP_BUILDER_PLAN.md` is the completed Phases 1–5 multi-target plan for transitioning into a standalone JD Edwards App Builder supporting both E1 Classic Pages and Android rugged handhelds (Zebra/Honeywell).
-- `docs/WORLD_CLASS_BUILDER_PLAN.md` is the completed Phases 6–15 implementation tracker covering Studio handheld authoring, OIDC/`444` re-auth, native Zebra/Honeywell/ZPL modules, binary Media Objects & AIS Form Service, GS1-128/signature/GPS/tablet primitives, and enterprise DV→PY→PD promotion/Git sync/fleet telemetry/native CI.
+- `docs/ROADMAP.md` is the consolidated Rondo roadmap covering the HyperCard vision, multi-target architecture (`e1`, `android`/`ios`, `ignition`, and Orchestrator Studio), active backlog (Phase 19, Ignition production wiring & Phase I-6), and completed milestones.
 - `docs/ARCHITECTURE.md` is the map: the boundary, the code map and dependency order, the runtime
   flows, and where state lives. Update it when a flow or a dependency changes.
 - `docs/DESIGN.md` is the interface brief: principles, tokens, and the review rubric.
@@ -87,7 +86,6 @@ endings, and tests format numbers in English whatever the machine's locale (`scr
 - `docs/JDE_HOST_SURFACE.md` is the verified Tools 9.2.26.2 `window.top` / `AISProxy` / AIS servlet inventory.
 - `docs/TESTING.md` is what each test level establishes, the rules for a test, and what is unproven.
 - `docs/RELEASING.md` is versions, `pnpm release`, and recovering a release.
-- `docs/ROADMAP.md` is the long-term HyperCard vision and phased roadmap for BA-built E1 Pages apps.
 - `WRITING_STYLE.md` is operator-facing copy rules (enforced alongside `e1-rules/operator-copy-hygiene`).
 
 ## Where things go

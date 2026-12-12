@@ -14,6 +14,7 @@ import {
   type StackSpec,
   type StackTarget,
   type TableColumnSpec,
+  type TagBindingSpec,
 } from './spec.ts'
 
 // Pure, schema-validated mutation engine for visual editing and AI co-pilots.
@@ -213,6 +214,8 @@ export type StackPatch =
   | { readonly op: 'setInitialValue'; readonly key: string; readonly value: unknown }
   | { readonly op: 'setUrlParams'; readonly keys: readonly string[] }
   | { readonly op: 'setCafeOneParams'; readonly params: Readonly<Record<string, string>> }
+  | { readonly op: 'setTag'; readonly key: string; readonly tag: TagBindingSpec }
+  | { readonly op: 'removeTag'; readonly key: string }
 
 export type ApplyPatchResult =
   | { readonly ok: true; readonly spec: StackSpec; readonly findings: readonly LintFinding[] }
@@ -865,6 +868,20 @@ function normalizeCafeOneParams(
   return Object.keys(clean).length > 0 ? clean : undefined
 }
 
+function applyTagOp(
+  spec: StackSpec,
+  patch: Extract<StackPatch, { op: 'setTag' | 'removeTag' }>,
+): StackSpec {
+  if (patch.op === 'setTag') {
+    const cleanKey = patch.key.trim()
+    return cleanKey === '' ? spec : { ...spec, tags: { ...spec.tags, [cleanKey]: patch.tag } }
+  }
+  const rest = Object.fromEntries(
+    Object.entries(spec.tags ?? {}).filter(([key]) => key !== patch.key),
+  )
+  return { ...spec, tags: Object.keys(rest).length > 0 ? rest : undefined }
+}
+
 function applyResourceOp(
   spec: StackSpec,
   patch: Extract<
@@ -978,6 +995,16 @@ function applyRawPatch(spec: StackSpec, patch: StackPatch): StackSpec {
   return applyContentPatch(spec, patch as Parameters<typeof applyContentPatch>[1])
 }
 
+const RESOURCE_OPS = new Set([
+  'setOrchestration',
+  'removeOrchestration',
+  'setScript',
+  'removeScript',
+  'setInitialValue',
+  'setUrlParams',
+  'setCafeOneParams',
+])
+
 function applyContentPatch(
   spec: StackSpec,
   patch: Extract<
@@ -1000,25 +1027,22 @@ function applyContentPatch(
         | 'setInitialValue'
         | 'setUrlParams'
         | 'setCafeOneParams'
+        | 'setTag'
+        | 'removeTag'
     }
   >,
 ): StackSpec {
   const { op } = patch
+  if (op === 'setTag' || op === 'removeTag') {
+    return applyTagOp(spec, patch)
+  }
   if (op === 'addCardAction' || op === 'updateActionButton' || op === 'removeActionButton') {
     return applyActionOp(spec, patch)
   }
-  if (
-    op === 'setOrchestration' ||
-    op === 'removeOrchestration' ||
-    op === 'setScript' ||
-    op === 'removeScript' ||
-    op === 'setInitialValue' ||
-    op === 'setUrlParams' ||
-    op === 'setCafeOneParams'
-  ) {
-    return applyResourceOp(spec, patch)
+  if (RESOURCE_OPS.has(op)) {
+    return applyResourceOp(spec, patch as Parameters<typeof applyResourceOp>[1])
   }
-  return applyColumnOp(spec, patch)
+  return applyColumnOp(spec, patch as Parameters<typeof applyColumnOp>[1])
 }
 
 /** Applies a structured patch and validates both schema integrity and safety preflight rules. */

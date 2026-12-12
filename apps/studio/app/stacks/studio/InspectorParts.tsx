@@ -61,7 +61,10 @@ import {
   Gs1MapConfigPanel,
   renderActionHotkeyPicker,
   renderFormServiceBindingEditor,
+  renderIgnitionTagsEditor,
   renderLocationFieldConfig,
+  renderRfidBatchFieldConfig,
+  renderScaleWeightFieldConfig,
   renderSignatureFieldConfig,
 } from './EnterpriseInspectors.tsx'
 import {
@@ -283,6 +286,9 @@ function renderStackTargetsBox(env: InspectorEnv): RemixNode {
           onChange={(checked) => toggleTarget(target.id, checked)}
         />
       ))}
+      {currentTargets.has('ignition') || Object.keys(env.spec.tags ?? {}).length > 0
+        ? renderIgnitionTagsEditor(env.spec, env.onPatch)
+        : null}
     </div>
   )
 }
@@ -2189,20 +2195,24 @@ function renderFieldConstraintControls(
   return null
 }
 
+const VALID_FIELD_KINDS: ReadonlySet<string> = new Set<FormFieldSpec['kind']>([
+  'text',
+  'textarea',
+  'number',
+  'quantity',
+  'scan',
+  'select',
+  'lookup',
+  'date',
+  'switch',
+  'signature',
+  'location',
+  'rfidBatch',
+  'scaleWeight',
+])
+
 function isFieldKind(value: string): value is FormFieldSpec['kind'] {
-  return (
-    value === 'text' ||
-    value === 'textarea' ||
-    value === 'number' ||
-    value === 'quantity' ||
-    value === 'scan' ||
-    value === 'select' ||
-    value === 'lookup' ||
-    value === 'date' ||
-    value === 'switch' ||
-    value === 'signature' ||
-    value === 'location'
-  )
+  return VALID_FIELD_KINDS.has(value)
 }
 
 function renderLookupFieldConfig(
@@ -2329,36 +2339,52 @@ function isFieldFullSpan(field: FormFieldSpec): boolean {
   return field.colSpan === 2 || (field.colSpan === undefined && field.kind === 'textarea')
 }
 
+function renderEnterpriseFieldKindConfig(
+  field: FormFieldSpec,
+  update: (patch: Partial<Omit<FormFieldSpec, 'id'>>) => void,
+): RemixNode | undefined {
+  if (field.kind === 'location') {
+    return renderLocationFieldConfig(field, update)
+  }
+  if (field.kind === 'signature') {
+    return renderSignatureFieldConfig(field)
+  }
+  if (field.kind === 'rfidBatch') {
+    return renderRfidBatchFieldConfig(field, update)
+  }
+  if (field.kind === 'scaleWeight') {
+    return renderScaleWeightFieldConfig(field, update)
+  }
+  return undefined
+}
+
 function renderFieldKindSpecificConfig(
   field: FormFieldSpec,
   env: InspectorEnv,
   update: (patch: Partial<Omit<FormFieldSpec, 'id'>>) => void,
 ): RemixNode {
-  switch (field.kind) {
-    case 'quantity':
-      return renderQuantityFieldConfig(field, env.spec, update)
-    case 'scan':
-      return (
-        <>
-          <ScanFieldConfigPanel field={field} spec={env.spec} onUpdate={update} />
-          <Gs1MapConfigPanel field={field} spec={env.spec} onUpdate={update} />
-        </>
-      )
-    case 'location':
-      return renderLocationFieldConfig(field, update)
-    case 'signature':
-      return renderSignatureFieldConfig(field)
-    case 'select':
-      return renderDropdownChoicesEditor({ field, spec: env.spec, onUpdate: update })
-    case 'lookup':
-      return renderLookupFieldConfig(field, env, update)
-    case 'text':
-    case 'textarea':
-    case 'number':
-    case 'date':
-    case 'switch':
-      return null
+  const enterprise = renderEnterpriseFieldKindConfig(field, update)
+  if (enterprise !== undefined) {
+    return enterprise
   }
+  if (field.kind === 'quantity') {
+    return renderQuantityFieldConfig(field, env.spec, update)
+  }
+  if (field.kind === 'scan') {
+    return (
+      <>
+        <ScanFieldConfigPanel field={field} spec={env.spec} onUpdate={update} />
+        <Gs1MapConfigPanel field={field} spec={env.spec} onUpdate={update} />
+      </>
+    )
+  }
+  if (field.kind === 'select') {
+    return renderDropdownChoicesEditor({ field, spec: env.spec, onUpdate: update })
+  }
+  if (field.kind === 'lookup') {
+    return renderLookupFieldConfig(field, env, update)
+  }
+  return null
 }
 
 export function renderFieldInspector(
@@ -2396,6 +2422,8 @@ export function renderFieldInspector(
               { value: 'switch', label: 'Toggle switch', icon: 'toggleRight' },
               { value: 'signature', label: 'Signature / Proof of Delivery', icon: 'type' },
               { value: 'location', label: 'GPS Location / Geofence', icon: 'search' },
+              { value: 'rfidBatch', label: 'UHF RFID Batch (Zebra RFD40/8500)', icon: 'rows' },
+              { value: 'scaleWeight', label: 'Weigh Scale (Gross / Tare / Net)', icon: 'hash' },
             ]}
             onChange={(value) => {
               if (isFieldKind(value)) {

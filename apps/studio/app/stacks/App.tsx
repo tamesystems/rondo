@@ -253,7 +253,7 @@ function renderHandheldSimBar(options: {
   readonly onToggleRadioDrop: () => void
   readonly onExit: () => void
 }): RemixNode {
-  const presets = ['LOC-A01', 'LOT-2601', 'ITEM-4012']
+  const presets = ['LOC-A01', 'LOT-2601', 'ITEM-4012', '3034257BF4000001', 'ST,GS,+00142.50 LB']
   return (
     <div mix={handheldBar}>
       <div mix={handheldBarTop}>

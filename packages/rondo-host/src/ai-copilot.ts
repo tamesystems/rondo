@@ -8,15 +8,28 @@ import { parseAisEndpoint } from './ais-wire.ts'
 const COPILOT_TIMEOUT_MS = 45_000
 const COPILOT_RESPONSE_BYTES_MAX = 262_144
 
-export type AiCopilotProvider = 'openai-compatible' | 'anthropic' | 'ollama'
+export type AiCopilotProvider =
+  | 'openai-compatible'
+  | 'azure-openai'
+  | 'oci-genai'
+  | 'anthropic'
+  | 'ollama'
 
 export interface AiCopilotConfig {
   readonly provider: AiCopilotProvider
-  /** Base URL (e.g. `https://api.openai.com/v1`, `https://api.anthropic.com`, `http://localhost:11434`). */
+  /** Base URL (e.g. `https://api.openai.com/v1`, `https://my-resource.openai.azure.com`, `http://localhost:11434`). */
   readonly baseUrl: string
   readonly model: string
+  /** Optional API version query param for Azure OpenAI (defaults to `2024-10-21`). */
+  readonly apiVersion?: string | undefined
   /** Optional API key (required for cloud providers; omitted for local Ollama). */
   readonly apiKey?: string | undefined
+}
+
+export interface ResolvedAiCopilotDefaults {
+  readonly config: Omit<AiCopilotConfig, 'apiKey'>
+  readonly managed: boolean
+  readonly lockEndpoint: boolean
 }
 
 export interface AiCopilotMessage {
@@ -48,9 +61,22 @@ export const AI_COPILOT_PRESETS: Readonly<
   >
 > = {
   'openai-compatible': {
-    label: 'OpenAI / OCI GenAI / Azure Gateway',
+    label: 'OpenAI-Compatible Gateway',
     defaultBaseUrl: 'https://api.openai.com/v1',
     defaultModel: 'gpt-4.1',
+    requiresKey: true,
+  },
+  'azure-openai': {
+    label: 'Azure OpenAI (Enterprise)',
+    defaultBaseUrl: 'https://your-resource.openai.azure.com',
+    defaultModel: 'gpt-4.1',
+    requiresKey: true,
+  },
+  'oci-genai': {
+    label: 'Oracle OCI GenAI (OpenAI Gateway)',
+    defaultBaseUrl:
+      'https://inference.generativeai.us-chicago-1.oci.oraclecloud.com/20231130/actions/v1',
+    defaultModel: 'meta.llama-3.3-70b-instruct',
     requiresKey: true,
   },
   anthropic: {
@@ -65,6 +91,52 @@ export const AI_COPILOT_PRESETS: Readonly<
     defaultModel: 'qwen2.5-coder:14b',
     requiresKey: false,
   },
+}
+
+const DEFAULT_AZURE_API_VERSION = '2024-10-21'
+
+export function isAiCopilotProvider(value: string): value is AiCopilotProvider {
+  return (
+    value === 'openai-compatible' ||
+    value === 'azure-openai' ||
+    value === 'oci-genai' ||
+    value === 'anthropic' ||
+    value === 'ollama'
+  )
+}
+
+function readEnvTrimmed(env: Readonly<Record<string, unknown>>, key: string): string {
+  const val = env[key]
+  return typeof val === 'string' ? val.trim() : ''
+}
+
+/**
+ * Resolves build-time corporate AI gateway defaults from non-secret `VITE_AI_COPILOT_*` env vars.
+ * Never reads API keys from `VITE_*` variables so credentials are never bundled.
+ */
+export function resolveDefaultAiCopilotConfig(
+  env: Readonly<Record<string, unknown>> = {},
+): ResolvedAiCopilotDefaults {
+  const rawProvider = readEnvTrimmed(env, 'VITE_AI_COPILOT_PROVIDER')
+  const provider: AiCopilotProvider = isAiCopilotProvider(rawProvider)
+    ? rawProvider
+    : 'openai-compatible'
+  const preset = AI_COPILOT_PRESETS[provider]
+  const rawBaseUrl = readEnvTrimmed(env, 'VITE_AI_COPILOT_BASE_URL')
+  const rawModel = readEnvTrimmed(env, 'VITE_AI_COPILOT_MODEL')
+  const rawApiVersion = readEnvTrimmed(env, 'VITE_AI_COPILOT_API_VERSION')
+  const lockFlag = readEnvTrimmed(env, 'VITE_AI_COPILOT_LOCK_ENDPOINT').toLowerCase()
+  const managed = rawProvider !== '' || rawBaseUrl !== '' || rawModel !== ''
+  return {
+    config: {
+      provider,
+      baseUrl: rawBaseUrl || preset.defaultBaseUrl,
+      model: rawModel || preset.defaultModel,
+      ...(rawApiVersion !== '' ? { apiVersion: rawApiVersion } : {}),
+    },
+    managed,
+    lockEndpoint: managed && (lockFlag === 'true' || lockFlag === '1'),
+  }
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -85,6 +157,63 @@ function normalizeProviderBaseUrl(config: AiCopilotConfig): string {
   return parseAisEndpoint(config.baseUrl, { allowInsecureHttp: allowHttp })
 }
 
+function buildAnthropicRequest(
+  base: string,
+  model: string,
+  key: string,
+  messages: readonly AiCopilotMessage[],
+): { readonly url: string; readonly headers: Record<string, string>; readonly body: string } {
+  if (key === '') {
+    throw new Error('Enter an Anthropic API key before calling Claude.')
+  }
+  const systemPrompt = messages
+    .filter((m) => m.role === 'system')
+    .map((m) => m.content)
+    .join('\n\n')
+  const chatMessages = messages
+    .filter((m) => m.role !== 'system')
+    .map((m) => ({ role: m.role, content: m.content }))
+  return {
+    url: base.endsWith('/v1') ? `${base}/messages` : `${base}/v1/messages`,
+    headers: {
+      'Content-Type': 'application/json',
+      'x-api-key': key,
+      'anthropic-version': '2023-06-01',
+      'anthropic-dangerous-direct-browser-access': 'true',
+    },
+    body: JSON.stringify({
+      model,
+      max_tokens: 4096,
+      ...(systemPrompt ? { system: systemPrompt } : {}),
+      messages: chatMessages,
+    }),
+  }
+}
+
+function buildAzureOpenAiRequest(
+  base: string,
+  model: string,
+  key: string,
+  apiVersion: string | undefined,
+  messages: readonly AiCopilotMessage[],
+): { readonly url: string; readonly headers: Record<string, string>; readonly body: string } {
+  if (key === '') {
+    throw new Error('Enter an Azure OpenAI API key before calling your corporate gateway.')
+  }
+  const ver = apiVersion?.trim() || DEFAULT_AZURE_API_VERSION
+  const url = base.includes('/chat/completions')
+    ? base
+    : `${base}/openai/deployments/${encodeURIComponent(model)}/chat/completions?api-version=${encodeURIComponent(ver)}`
+  return {
+    url,
+    headers: { 'Content-Type': 'application/json', 'api-key': key },
+    body: JSON.stringify({
+      temperature: 0.2,
+      messages: messages.map((m) => ({ role: m.role, content: m.content })),
+    }),
+  }
+}
+
 function buildProviderRequest(
   config: AiCopilotConfig,
   messages: readonly AiCopilotMessage[],
@@ -96,32 +225,7 @@ function buildProviderRequest(
   }
   const key = config.apiKey?.trim() ?? ''
   if (config.provider === 'anthropic') {
-    if (key === '') {
-      throw new Error('Enter an Anthropic API key before calling Claude.')
-    }
-    const systemPrompt = messages
-      .filter((m) => m.role === 'system')
-      .map((m) => m.content)
-      .join('\n\n')
-    const chatMessages = messages
-      .filter((m) => m.role !== 'system')
-      .map((m) => ({ role: m.role, content: m.content }))
-    const url = base.endsWith('/v1') ? `${base}/messages` : `${base}/v1/messages`
-    return {
-      url,
-      headers: {
-        'Content-Type': 'application/json',
-        'x-api-key': key,
-        'anthropic-version': '2023-06-01',
-        'anthropic-dangerous-direct-browser-access': 'true',
-      },
-      body: JSON.stringify({
-        model,
-        max_tokens: 4096,
-        ...(systemPrompt ? { system: systemPrompt } : {}),
-        messages: chatMessages,
-      }),
-    }
+    return buildAnthropicRequest(base, model, key, messages)
   }
   if (config.provider === 'ollama') {
     return {
@@ -133,6 +237,9 @@ function buildProviderRequest(
         messages: messages.map((m) => ({ role: m.role, content: m.content })),
       }),
     }
+  }
+  if (config.provider === 'azure-openai') {
+    return buildAzureOpenAiRequest(base, model, key, config.apiVersion, messages)
   }
   const url = base.endsWith('/chat/completions') ? base : `${base}/chat/completions`
   return {

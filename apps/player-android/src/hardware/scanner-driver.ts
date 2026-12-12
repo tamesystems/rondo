@@ -1,5 +1,12 @@
 import { DeviceEventEmitter, NativeModules } from 'react-native'
 
+import {
+  normalizeRfidEpc,
+  parseScaleWeightValue,
+  type RfidTagReading,
+  type ScaleWeightReading,
+} from '@tamesystems/rondo-stacks/core'
+
 export type ScannerDriverKind = 'keyboard-wedge' | 'zebra-datawedge' | 'honeywell-intent' | 'camera'
 
 export interface ScannerEvent {
@@ -157,6 +164,131 @@ export function createScannerDriver(
       listeners.clear()
       nativeSub?.remove()
       nativeSub = undefined
+    },
+  }
+}
+
+export interface RfidReaderDriver {
+  readonly kind: 'zebra-rfd40' | 'zebra-rfd8500' | 'generic-rfid'
+  readonly subscribe: (listener: (readings: readonly RfidTagReading[]) => void) => () => void
+  readonly emitBurst: (epcs: readonly (string | RfidTagReading)[]) => void
+  readonly dispose: () => void
+}
+
+/**
+ * Pluggable UHF RFID multi-EPC reader adapter (Zebra RFD40 / RFD8500 / Honeywell IH25).
+ * Listens for native broadcast bursts and normalizes EPC strings while preserving leading zeros.
+ */
+export function createRfidReaderDriver(
+  kind: RfidReaderDriver['kind'] = 'zebra-rfd40',
+  options?: { readonly nativeEventName?: string | undefined },
+): RfidReaderDriver {
+  const listeners = new Set<(readings: readonly RfidTagReading[]) => void>()
+  const dispatch = (readings: readonly RfidTagReading[]): void => {
+    if (readings.length === 0) {
+      return
+    }
+    for (const listener of listeners) {
+      listener(readings)
+    }
+  }
+  const eventName = options?.nativeEventName ?? 'com.zebra.rfid.ACTION_READ'
+  const nativeSub = DeviceEventEmitter.addListener(eventName, (payload: unknown) => {
+    if (Array.isArray(payload)) {
+      const readings = payload
+        .map((item): RfidTagReading | undefined => {
+          if (typeof item === 'string') {
+            const epc = normalizeRfidEpc(item)
+            return epc !== '' ? { epc } : undefined
+          }
+          if (item !== null && typeof item === 'object') {
+            const rec = item as Record<string, unknown>
+            const epc = typeof rec.epc === 'string' ? normalizeRfidEpc(rec.epc) : ''
+            if (epc === '') {
+              return undefined
+            }
+            const rssiDbm = typeof rec.rssiDbm === 'number' ? rec.rssiDbm : undefined
+            return { epc, ...(rssiDbm !== undefined ? { rssiDbm } : {}) }
+          }
+          return undefined
+        })
+        .filter((r): r is RfidTagReading => r !== undefined)
+      dispatch(readings)
+    }
+  })
+
+  return {
+    kind,
+    subscribe(listener) {
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
+    },
+    emitBurst(epcs) {
+      const readings = epcs
+        .map((item): RfidTagReading | undefined => {
+          const reading = typeof item === 'string' ? { epc: item } : item
+          const epc = normalizeRfidEpc(reading.epc)
+          return epc !== '' ? { ...reading, epc } : undefined
+        })
+        .filter((r): r is RfidTagReading => r !== undefined)
+      dispatch(readings)
+    },
+    dispose() {
+      listeners.clear()
+      nativeSub.remove()
+    },
+  }
+}
+
+export interface WeighScaleDriver {
+  readonly kind: 'bluetooth-spp' | 'serial-rs232'
+  readonly subscribe: (listener: (reading: ScaleWeightReading) => void) => () => void
+  readonly emitRawPacket: (packet: string | ScaleWeightReading) => ScaleWeightReading | undefined
+  readonly dispose: () => void
+}
+
+/**
+ * Pluggable Bluetooth SPP / serial weigh scale driver parsing industrial scale frames
+ * (`ST,GS,+00142.50 LB`, `US,NT,12.4 kg`) into validated `ScaleWeightReading` events.
+ */
+export function createWeighScaleDriver(
+  kind: WeighScaleDriver['kind'] = 'bluetooth-spp',
+  options?: { readonly nativeEventName?: string | undefined },
+): WeighScaleDriver {
+  const listeners = new Set<(reading: ScaleWeightReading) => void>()
+  const dispatch = (reading: ScaleWeightReading): void => {
+    for (const listener of listeners) {
+      listener(reading)
+    }
+  }
+  const eventName = options?.nativeEventName ?? 'com.rondo.scale.WEIGHT_EVENT'
+  const nativeSub = DeviceEventEmitter.addListener(eventName, (payload: unknown) => {
+    const parsed = parseScaleWeightValue(payload)
+    if (parsed !== undefined) {
+      dispatch(parsed)
+    }
+  })
+
+  return {
+    kind,
+    subscribe(listener) {
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
+    },
+    emitRawPacket(packet) {
+      const parsed = parseScaleWeightValue(packet)
+      if (parsed !== undefined) {
+        dispatch(parsed)
+      }
+      return parsed
+    },
+    dispose() {
+      listeners.clear()
+      nativeSub.remove()
     },
   }
 }

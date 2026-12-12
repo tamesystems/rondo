@@ -622,11 +622,59 @@ function renderNavigateStepEditor(
   )
 }
 
-function renderShellStepEditor(
+function renderMessagingStepEditor(
   idPrefix: string,
-  step: Extract<StackAction, { type: 'openE1Ube' | 'openFastPath' | 'openMessageCenter' }>,
+  step: Extract<StackAction, { type: 'sendE1Email' | 'sendE1MeetingInvite' }>,
   onReplace: (next: StackAction) => void,
 ): RemixNode {
+  const titleText = typeof step.formTitle === 'string' ? step.formTitle : ''
+  const urlText = typeof step.parameterizedURL === 'string' ? step.parameterizedURL : ''
+  const recipientsText = typeof step.recipients === 'string' ? step.recipients : ''
+  return (
+    <div mix={css({ display: 'grid', gap: '8px' })}>
+      <TextField
+        id={`${idPrefix}-msg-title`}
+        label="Form / Subject Title"
+        value={titleText}
+        placeholder="Sales Order Hold Review"
+        onChange={(val) => onReplace({ ...step, formTitle: val })}
+      />
+      <TextField
+        id={`${idPrefix}-msg-url`}
+        label="EnterpriseOne Parameterized URL"
+        value={urlText}
+        placeholder="https://jde.example/jde/E1Menu.maf?..."
+        onChange={(val) => onReplace({ ...step, parameterizedURL: val })}
+      />
+      <TextField
+        id={`${idPrefix}-msg-recipients`}
+        label="Recipients (optional)"
+        value={recipientsText}
+        placeholder="buyer@example.com"
+        onChange={(val) => onReplace({ ...step, recipients: val.trim() || undefined })}
+      />
+    </div>
+  )
+}
+
+function renderShellStepEditor(
+  idPrefix: string,
+  step: Extract<
+    StackAction,
+    {
+      type:
+        | 'openE1Ube'
+        | 'openFastPath'
+        | 'openMessageCenter'
+        | 'sendE1Email'
+        | 'sendE1MeetingInvite'
+    }
+  >,
+  onReplace: (next: StackAction) => void,
+): RemixNode {
+  if (step.type === 'sendE1Email' || step.type === 'sendE1MeetingInvite') {
+    return renderMessagingStepEditor(idPrefix, step, onReplace)
+  }
   if (step.type === 'openE1Ube') {
     return (
       <div mix={css({ display: 'grid', gap: '8px', gridTemplateColumns: '1fr 1fr' })}>
@@ -830,6 +878,23 @@ function renderWriteTagStepEditor(
   )
 }
 
+const SHELL_STEP_TYPES: ReadonlySet<string> = new Set([
+  'openE1Ube',
+  'openFastPath',
+  'openMessageCenter',
+  'sendE1Email',
+  'sendE1MeetingInvite',
+])
+
+function isShellStep(step: StackAction): step is Extract<
+  StackAction,
+  {
+    type: 'openE1Ube' | 'openFastPath' | 'openMessageCenter' | 'sendE1Email' | 'sendE1MeetingInvite'
+  }
+> {
+  return SHELL_STEP_TYPES.has(step.type)
+}
+
 function renderStepBody(options: {
   readonly idPrefix: string
   readonly step: StackAction
@@ -842,6 +907,9 @@ function renderStepBody(options: {
   const { idPrefix, step, env, knownKeys, itemColumns, allowOnSuccess, onReplace } = options
   if (isSimpleStep(step)) {
     return renderSimpleStepBody(step, idPrefix, onReplace)
+  }
+  if (isShellStep(step)) {
+    return renderShellStepEditor(idPrefix, step, onReplace)
   }
   switch (step.type) {
     case 'callOrchestration':
@@ -862,10 +930,6 @@ function renderStepBody(options: {
       return renderSetStateStepEditor(idPrefix, step, env, itemColumns, onReplace)
     case 'openE1App':
       return renderOpenE1AppStepEditor({ idPrefix, step, env, knownKeys, itemColumns, onReplace })
-    case 'openE1Ube':
-    case 'openFastPath':
-    case 'openMessageCenter':
-      return renderShellStepEditor(idPrefix, step, onReplace)
     case 'writeTag':
       return renderWriteTagStepEditor(idPrefix, step, env, itemColumns, onReplace)
   }
@@ -1057,6 +1121,8 @@ const STEP_TITLE_BUILDERS: {
   runScript: () => 'Run custom script',
   setState: () => 'Save a value',
   openMessageCenter: () => 'Open Work Center',
+  sendE1Email: () => 'Send E1 email',
+  sendE1MeetingInvite: () => 'Send E1 meeting invite (.ics)',
   resetState: () => 'Clear form',
   navigate: (step) => (step.presentation === 'drawer' ? 'Open detail drawer' : 'Go to card'),
   openE1App: (step) => `Open E1 app ${step.appId}`,
@@ -1166,6 +1232,35 @@ function renderAddStepToolbar(options: {
       </Button>
       <Button size="sm" variant="ghost" onPress={() => appendStep({ type: 'openMessageCenter' })}>
         + Work Center
+      </Button>
+      <Button
+        size="sm"
+        variant="ghost"
+        onPress={() =>
+          appendStep({
+            type: 'sendE1Email',
+            formTitle: 'EnterpriseOne Review',
+            parameterizedURL: '',
+            showParameterizedURL: true,
+            mailtoInNewWindow: true,
+          })
+        }
+      >
+        + E1 Email
+      </Button>
+      <Button
+        size="sm"
+        variant="ghost"
+        onPress={() =>
+          appendStep({
+            type: 'sendE1MeetingInvite',
+            formTitle: 'EnterpriseOne Review',
+            parameterizedURL: '',
+            showParameterizedURL: true,
+          })
+        }
+      >
+        + E1 Invite
       </Button>
       <Button
         size="sm"

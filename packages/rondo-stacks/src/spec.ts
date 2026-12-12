@@ -2,6 +2,8 @@
 // Stacks never depend on runtime discovery (`/discover.ais`); every orchestration binding is
 // explicit in the spec so stacks stay portable, inspectable, and preflight-checkable.
 
+import type { RfidBatchFieldSpec, ScaleWeightFieldSpec } from './peripherals.ts'
+
 export type OrchestrationMode = 'query' | 'mutation'
 export type OrchestrationInputFormat = 'inputs' | 'generic' | 'repeating'
 
@@ -233,6 +235,22 @@ export type StackAction =
   | { readonly type: 'openFastPath'; readonly command: string }
   | { readonly type: 'openMessageCenter' }
   | {
+      readonly type: 'sendE1Email'
+      readonly formTitle: BindingExpr
+      readonly parameterizedURL: BindingExpr
+      readonly recipients?: BindingExpr | undefined
+      readonly showParameterizedURL?: boolean | undefined
+      readonly mailtoInNewWindow?: boolean | undefined
+    }
+  | {
+      readonly type: 'sendE1MeetingInvite'
+      readonly formTitle: BindingExpr
+      readonly parameterizedURL: BindingExpr
+      readonly recipients?: BindingExpr | undefined
+      readonly showParameterizedURL?: boolean | undefined
+      readonly useThunderbird?: boolean | undefined
+    }
+  | {
       readonly type: 'printLabel'
       readonly label: string
       readonly format: 'zpl' | 'jdeReport'
@@ -344,6 +362,8 @@ export interface FormFieldSpec {
     | 'switch'
     | 'signature'
     | 'location'
+    | 'rfidBatch'
+    | 'scaleWeight'
   readonly label: string
   readonly stateKey: string
   readonly placeholder?: string | undefined
@@ -365,6 +385,10 @@ export interface FormFieldSpec {
   readonly gs1Map?: Readonly<Record<string, string>> | undefined
   /** Optional yard/plant geofence radius checked on `location` fields. */
   readonly geofence?: GeofenceFieldSpec | undefined
+  /** Optional UHF RFID multi-EPC capture settings for `rfidBatch` fields (Zebra RFD40/8500). */
+  readonly rfid?: RfidBatchFieldSpec | undefined
+  /** Optional Bluetooth/serial weigh scale validation & tare settings for `scaleWeight` fields. */
+  readonly scale?: ScaleWeightFieldSpec | undefined
   /** Declarative actions triggered when an operator scans or presses Enter in a `scan` field. */
   readonly onScan?: readonly StackAction[] | undefined
   /** Static unit of measure badge for `quantity` fields (e.g. `EA`, `CS`, `LB`). */
