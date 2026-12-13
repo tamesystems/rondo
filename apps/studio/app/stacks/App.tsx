@@ -2698,6 +2698,9 @@ const toolbar = css({
     justifyContent: 'space-between',
     gap: '6px',
   },
+  '@media (max-width: 920px)': {
+    flexWrap: 'wrap',
+  },
 })
 const wideOnlyBtn = css({
   display: 'inline-flex',

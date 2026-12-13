@@ -355,8 +355,8 @@ export const JDE_COMMON_OBJECTS: readonly JdeObjectCatalogEntry[] = [
     kind: 'table',
     title: 'User Defined Codes (UDC)',
     systemCode: '00',
-    returnControlIDs: 'F0005.DRSY|F0005.DRRT|F0005.DRKY|F0005.DRDL01',
-    keyFields: ['DRSY', 'DRRT', 'DRKY'],
+    returnControlIDs: 'F0005.SY|F0005.RT|F0005.KY|F0005.DL01',
+    keyFields: ['SY', 'RT', 'KY'],
     description: 'Direct zero-orchestration UDC lookup table',
   },
   {
@@ -508,18 +508,18 @@ export function buildDirectF0005UdcBinding(
         targetName: 'F0005',
         targetType: 'table',
         maxPageSize: 200,
-        returnControlIDs: 'F0005.DRKY|F0005.DRDL01',
+        returnControlIDs: 'F0005.KY|F0005.DL01',
         matchType: 'MATCH_ALL',
         queryConditions: [
-          { field: 'F0005.DRSY', operator: 'EQUAL', valueInput: 'productCode', defaultValue: sy },
+          { field: 'F0005.SY', operator: 'EQUAL', valueInput: 'productCode', defaultValue: sy },
           {
-            field: 'F0005.DRRT',
+            field: 'F0005.RT',
             operator: 'EQUAL',
             valueInput: 'userDefinedCodes',
             defaultValue: rt,
           },
         ],
-        orderBy: [{ field: 'F0005.DRKY', direction: 'ASC' }],
+        orderBy: [{ field: 'F0005.KY', direction: 'ASC' }],
       },
     },
   }

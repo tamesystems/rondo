@@ -156,11 +156,21 @@ trusting a large run:
 
 ## Metadata Endpoint Verification Checklist (Tools 9.2.26 Spike)
 
-Before relying on zero-orchestration metadata introspection in Studio's Bind Data picker across customer environments, verify these endpoints on a target Tools 9.2.26+ environment:
+Verified live against **EnterpriseOne Tools 9.2.26.2 (`JPS920`, `SYSADMIN` / `*ALL`)** on 2026-12-13 (both direct AIS REST and embedded inside the live JAS `E1Menu.maf` Classic Page frame):
 
-- **Direct `F0005` UDC Data Service (`/dataservice.ais` `v2` on `F0005`):** Confirm whether standard BA roles hold Table View Security on `F0005` (`DRSY`, `DRRT`, `DRKY`, `DRDL01`) without requiring a dedicated `E1STACKS_ORCH_UDC_F0005` orchestration. **[Unverified]**
-- **Data Dictionary (`F9200` / `F9210` / `/jderest/v2/dataservice` or `/jderest/v2/jargon`):** Confirm which endpoint returns Data Dictionary alias length, display decimals (`CDEC`), and UDC `SY/RT` bindings for non-CNC BA roles. **[Unverified]**
-- **UDO View Security Pre-Check:** Confirm how `/jderest/studio` or `/discover.ais` reports Personal vs. Shared UDO state and whether missing View Security on a referenced orchestration can be detected before runtime HTTP 500. **[Unverified]**
+- **Direct `F0005` UDC Data Service (`/jderest/v2/dataservice` & `top.AISProxy.callService('/dataservice.ais', ..., 'v2')`):** **Verified HTTP 200** both direct and via `top.AISProxy.callService` inside a live Classic Page iframe. **Critical wire-format requirement:** AIS Data Service requires unprefixed Data Dictionary aliases (`F0005.SY`, `F0005.RT`, `F0005.KY`, `F0005.DL01`); SQL-prefixed names (`F0005.DRSY`, `F0005.DRRT`, `F0005.DRKY`) fail with **HTTP 500** (`Unable to initialize request (invalid inputs)`). Returned `F0005_KY` values are left-padded to 10 characters (e.g. `"         A"`, `" "`), so consumers must `.trim()` while preserving intentional blank entries. *(Still verify table View Security for non-SYSADMIN customer BA roles during rollout.)*
+- **Data Dictionary & Object Metadata:** **Verified HTTP 200** across all four metadata paths:
+  - `/jderest/v2/jargonservice` returns `requestedItems[].colTitle` and `rowDescription` cleanly (note: `/jderest/v2/jargon` returns 404 and legacy `/jderest/jargonservice` returns `"deprecated": true`).
+  - `/jderest/v2/dataservice` on `F9210` (filtered by `F9210.DTAI`) returns full DD specifications including `F9210_DTAT` (data type), `F9210_DTAS` (size), `F9210_DTAD` / `F9210_CDEC` (decimals), `F9210_OWDI` (human name), `F9210_ERUL` / `F9210_ERO1` / `F9210_ERO2` (UDC `SY`/`RT` edit rules), and `F9210_SFMN` (Visual Assist form).
+  - `/jderest/v2/dataservice` on `F9200` (Data Item Master) and `F9860` (Object Librarian) both return HTTP 200.
+  - `/jderest/studio/datarequest/getTableOrView/F4108` returns full column titles and grid metadata via **POST** with `{ token, deviceName }` (GET returns HTTP 405).
+- **UDO Discovery & View Security Pre-Check:** **Verified**:
+  - `POST /jderest/discover` returns HTTP 200 with all visible orchestrations (175 on `JPS920`), including `omwObjectName`, `udoGroup` (`"Shared"` vs `"Personal"`), `version`, `exposeOrchInDiscovery`, and `inputs`.
+  - `/jderest/studio/udo/getList/ORCH` and `/jderest/studio/udo/getActionSecurity/ORCH` return HTTP 200 via **POST** (`createAuthority`, `reserveAuthority`, `publishAuthority`, `udoGroup`/`group`).
+  - Calling a missing **or** unshared orchestration via `/jderest/orchestrator/<NAME>` returns **HTTP 500** with `{"message":"Endpoint not defined: <NAME>. Add the orchestration, or make sure it is shared to this user.","status":"ERROR"}`, confirming that pre-flight checking `/jderest/discover` (or `/jderest/studio/udo/getList/ORCH`) is the right way to distinguish missing/unshared UDOs before runtime execution.
+- **Live JAS Classic Page Frame & CaféOne Host APIs (`E1Menu.maf` Preview):** **Verified** with a freshly packaged Rondo Studio Classic Page zip uploaded in `E1PageManagerService.mafService` Preview:
+  - Module JS assets serve with `Content-Type: text/javascript; charset=UTF-8`, zero console errors, live `F4108` (25 rows) and `F0005` (`41/L`) load directly through `top.AISProxy.callService(..., '/dataservice.ais', cb, 'v2')`.
+  - Live `/jde/e1pages/e1pagehelper.js` exposes `formInterconnectAvailable()`, `getFormInterconnectById(id)`, and `getFormInterconnectByDesc(description)` backed by the JAS `FISTRUCT` array (`{ id, description, value }`), matching `@tamesystems/jde-jas`'s `readCafeOneInterconnect` contract. *(Testing live parent-row change events inside an active Composite Page / CaféOne layout with a parent E1 form remains environment-layout-specific and should be validated when deploying a CaféOne-hosted page.)*
 
 ## Sources
 

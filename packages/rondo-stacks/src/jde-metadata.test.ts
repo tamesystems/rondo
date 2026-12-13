@@ -30,10 +30,17 @@ describe('jde-metadata catalog and builders', () => {
     const { key, binding } = buildDirectF0005UdcBinding('41', 'L')
     expect(key).toBe('udc_41_l')
     expect(binding.mode).toBe('query')
-    expect(binding.dataService?.targetName).toBe('F0005')
-    expect(binding.dataService?.queryConditions).toHaveLength(2)
-    expect(binding.dataService?.queryConditions?.[0]?.defaultValue).toBe('41')
-    expect(binding.dataService?.queryConditions?.[1]?.defaultValue).toBe('L')
+    // EnterpriseOne 9.2.26.2 AIS Data Service requires unprefixed DD aliases (F0005.SY/RT/KY/DL01);
+    // SQL-prefixed names (F0005.DRSY) fail with HTTP 500 "Unable to initialize request".
+    expect(binding.dataService).toMatchObject({
+      targetName: 'F0005',
+      returnControlIDs: 'F0005.KY|F0005.DL01',
+      queryConditions: [
+        { field: 'F0005.SY', defaultValue: '41' },
+        { field: 'F0005.RT', defaultValue: 'L' },
+      ],
+      orderBy: [{ field: 'F0005.KY', direction: 'ASC' }],
+    })
   })
 
   it('searches common JDE tables and forms by business description or code', () => {
