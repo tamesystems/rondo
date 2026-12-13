@@ -17,6 +17,7 @@
     "jde:setup-kit": "node scripts/build-jde-setup-kit.ts",
     "check": "vp check",
     "check:jde-drift": "node scripts/check-jde-drift.ts",
+    "check:live-jde": "node scripts/check-live-jde.ts",
     "check:statecharts": "node scripts/check-statecharts.ts",
     "dev": "pnpm --filter @tamesystems/rondo-studio dev",
     "e1:shell": "node scripts/e1-shell.ts",
