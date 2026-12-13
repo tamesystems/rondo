@@ -4,7 +4,7 @@ Single source of truth for **Rondo (`e1-pages`)** — the standalone, vendor-neu
 
 Rondo lets Business Analysts and engineers author a single schema-validated `StackSpec` (v1.2) on top of JD Edwards Orchestrations and AIS v2/v3 services, then ship it to three first-class operational surfaces — **EnterpriseOne Classic Pages (`e1`)**, **Rugged Warehouse Handhelds (`android` / `ios`)**, and **Plant-Floor HMIs (`ignition`)** — alongside an integrated **Orchestrator Studio Workbench**.
 
-> **Companion docs:** [`ARCHITECTURE.md`](./ARCHITECTURE.md) · [`DESIGN.md`](./DESIGN.md) · [`TESTING.md`](./TESTING.md) · [`JDE_CLASSIC_PAGES.md`](./JDE_CLASSIC_PAGES.md) · [`JDE_HOST_SURFACE.md`](./JDE_HOST_SURFACE.md) · [`JDE_ORCHESTRATOR_STUDIO_SURFACE.md`](./JDE_ORCHESTRATOR_STUDIO_SURFACE.md) · [`ANDROID_BUILD_AND_DEVICE_GUIDE.md`](./ANDROID_BUILD_AND_DEVICE_GUIDE.md) · [`IGNITION_SETUP.md`](./IGNITION_SETUP.md)
+> **Companion docs:** [`ARCHITECTURE.md`](./ARCHITECTURE.md) · [`DESIGN.md`](./DESIGN.md) · [`TESTING.md`](./TESTING.md) · [`BA_WORKFLOWS.md`](./BA_WORKFLOWS.md) · [`JDE_CLASSIC_PAGES.md`](./JDE_CLASSIC_PAGES.md) · [`JDE_HOST_SURFACE.md`](./JDE_HOST_SURFACE.md) · [`JDE_ORCHESTRATOR_STUDIO_SURFACE.md`](./JDE_ORCHESTRATOR_STUDIO_SURFACE.md) · [`ANDROID_BUILD_AND_DEVICE_GUIDE.md`](./ANDROID_BUILD_AND_DEVICE_GUIDE.md) · [`IGNITION_SETUP.md`](./IGNITION_SETUP.md)
 
 ---
 
@@ -91,7 +91,7 @@ Even through JD Edwards EnterpriseOne **Release 25 / 26** (Tools 9.2.9 / 9.2.26,
 ## 4. Active Backlog (Status)
 
 ### 4.1 Core, Classic Pages & Live JDE Validation
-- [ ] **Lighthouse BA use cases (Org / Field Validation):** Pick 2–3 real customer non-bulk-CSV Business Analyst workflows (starter templates for Lookup/Detail, Guided Update, Approval Queue, Multi-Line Order Entry, and UX One Triage already ship in `apps/studio/app/stacks/templates.ts`).
+- [ ] **Lighthouse BA use cases (Org / Field Validation):** 8 real-world customer BA workflows from BLUEPRINT 4D / INFOCUS talks are documented in Gherkin with explicit product growth gaps in [`docs/BA_WORKFLOWS.md`](./BA_WORKFLOWS.md) and shipped as ready-to-run Studio templates in `apps/studio/app/stacks/lighthouse-templates.ts` (Customer Onboarding, CAM Equipment Inspection, AP 3-Way Match Exceptions, Cycle Count Launch & Approval, RFID Ship Confirm); remaining step is live customer BA sign-off.
 - [x] **Corporate LLM gateway configuration:** Added first-class `azure-openai` and `oci-genai` presets + build-time non-secret policy resolution (`VITE_AI_COPILOT_PROVIDER`, `VITE_AI_COPILOT_BASE_URL`, `VITE_AI_COPILOT_MODEL`, `VITE_AI_COPILOT_LOCK_ENDPOINT` in `packages/rondo-host/src/ai-copilot.ts` & `.env.example`) wired into `<AiCopilotDrawer />`.
 - [x] **Live email/calendar shell schemas:** Verified exact live Tools 9.2.26.2 `/jde/js/Form.js` signatures for `sendEmailRequest({ formTitle, parameterizedURL, emailReceipients?, showParameterizedURL?, mailtoInNewWindow? })` and `sendMeetingInviteRequest({ formTitle, parameterizedURL, meetingInviteReceipients?, showParameterizedURL?, useThunderbird? })` (recorded in `docs/JDE_HOST_SURFACE.md`), and wired `sendE1Email` / `sendE1MeetingInvite` end-to-end across `@tamesystems/rondo-host`, `@tamesystems/rondo-stacks`, Studio `ActionStepEditor`, and `e1-shell`.
 

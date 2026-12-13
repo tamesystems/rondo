@@ -154,6 +154,177 @@ const MOCK_LOOKUP_TABLES: Readonly<Record<string, readonly Record<string, string
   E1STACKS_ORCH_UDC_F0005: SAMPLE_UDC_F0005,
 }
 
+const MOCK_LIGHTHOUSE_REPLIES: Readonly<Record<string, unknown>> = {
+  ORCH_CHECK_CUSTOMER_DUPLICATE: {
+    ServiceRequest1: {
+      fs_DATABROWSE_F0101: {
+        data: {
+          gridData: {
+            rowset: [
+              {
+                F0101_AN8: '004242',
+                F0101_ALPH: 'Midwest Steel Fabricators Inc.',
+                F0101_TAX: '36-4120981',
+                F0101_AT1: 'C',
+              },
+            ],
+          },
+        },
+      },
+    },
+  },
+  ORCH_CREATE_CUSTOMER: {
+    jde__status: 'SUCCESS',
+    addressNumber: '0088412',
+    jde__simpleMessage: 'Created Address Book AN8 0088412 and Customer Master P03013.',
+  },
+  ORCH_GET_ASSET_DETAIL: {
+    ServiceRequest1: {
+      fs_DATABROWSE_F1201: {
+        data: {
+          gridData: {
+            rowset: [
+              {
+                F1201_NUMB: '0010482',
+                F1201_ASID: 'CRUSH-04B',
+                F1201_DL01: 'Primary Jaw Crusher — Quarry Line 2',
+                F1201_EQST: 'OP',
+              },
+            ],
+          },
+        },
+      },
+    },
+  },
+  ORCH_GET_ASSET_WORK_ORDERS: {
+    ServiceRequest1: {
+      fs_DATABROWSE_F4801: {
+        data: {
+          gridData: {
+            rowset: [{ F4801_DOCO: '910422', F4801_SRST: '10', F4801_DL01: 'Belt inspection' }],
+          },
+        },
+      },
+    },
+  },
+  ORCH_CREATE_CAM_WO: {
+    jde__status: 'SUCCESS',
+    workOrderNumber: '910488',
+    jde__simpleMessage: 'Created Equipment Maintenance Work Order 910488 in P13714.',
+  },
+  ORCH_GET_AP_EXCEPTIONS: {
+    ServiceRequest1: {
+      fs_DATABROWSE_F0411: {
+        data: {
+          gridData: {
+            rowset: [
+              {
+                F0411_DOC: '550112',
+                SUPPLIER_NAME: 'Midwest Bearings & Drive Supply',
+                F0411_PO: '4500918',
+                VARIANCE_REASON: 'Price Variance',
+                F0411_AG: 6420.5,
+                BUYER_EMAIL: 'buyer.ops@example.com',
+              },
+              {
+                F0411_DOC: '550134',
+                SUPPLIER_NAME: 'Great Lakes Industrial Gases',
+                F0411_PO: '4500944',
+                VARIANCE_REASON: 'Qty Variance',
+                F0411_AG: 2890,
+                BUYER_EMAIL: 'buyer.ops@example.com',
+              },
+              {
+                F0411_DOC: '550177',
+                SUPPLIER_NAME: 'Heartland Freight Logistics',
+                F0411_PO: '4500981',
+                VARIANCE_REASON: 'Missing Receipt',
+                F0411_AG: 8150,
+                BUYER_EMAIL: 'receiving.lead@example.com',
+              },
+            ],
+          },
+        },
+      },
+    },
+  },
+  ORCH_AP_VOUCHER_DECISION: {
+    jde__status: 'SUCCESS',
+    jde__simpleMessage: 'Updated AP voucher approval status in EnterpriseOne.',
+  },
+  ORCH_GET_CYCLE_COUNT_VARIANCES: {
+    ServiceRequest1: {
+      fs_DATABROWSE_F4141: {
+        data: {
+          gridData: {
+            rowset: [
+              {
+                F4141_CYNO: '260412',
+                F4141_LITM: '210-STL-045',
+                F4141_LOCN: 'A-01-02',
+                F4141_TQOH: 120,
+                F4141_TQCT: 108,
+                VARIANCE_QTY: -12,
+                ABS_VARIANCE_PCT: 10,
+              },
+              {
+                F4141_CYNO: '260412',
+                F4141_LITM: '220-GAL-060',
+                F4141_LOCN: 'B-04-01',
+                F4141_TQOH: 80,
+                F4141_TQCT: 79,
+                VARIANCE_QTY: -1,
+                ABS_VARIANCE_PCT: 1.25,
+              },
+            ],
+          },
+        },
+      },
+    },
+  },
+  ORCH_LAUNCH_CYCLE_COUNT: {
+    jde__status: 'SUCCESS',
+    jde__simpleMessage: 'Launched cycle count batch 260412 in P41240.',
+  },
+  ORCH_APPROVE_COUNT_VARIANCE: {
+    jde__status: 'SUCCESS',
+    jde__simpleMessage: 'Posted P4114 inventory adjustment for approved cycle count variance.',
+  },
+  ORCH_REQUEST_RECOUNT: {
+    jde__status: 'SUCCESS',
+    jde__simpleMessage: 'Flagged cycle count line for floor recount.',
+  },
+  ORCH_GET_SHIPMENT_LINES: {
+    ServiceRequest1: {
+      fs_DATABROWSE_F49211: {
+        data: {
+          gridData: {
+            rowset: [
+              {
+                F49211_DOCO: '240118',
+                F49211_LITM: '210-STL-045',
+                F49211_SOQS: 24,
+                F49211_NXTR: '560',
+              },
+              {
+                F49211_DOCO: '240145',
+                F49211_LITM: '220-GAL-060',
+                F49211_SOQS: 12,
+                F49211_NXTR: '560',
+              },
+            ],
+          },
+        },
+      },
+    },
+  },
+  ORCH_RFID_SHIP_CONFIRM: {
+    jde__status: 'SUCCESS',
+    billOfLading: 'BOL-88410-01',
+    jde__simpleMessage: 'Confirmed P4205 shipment and updated carrier route.',
+  },
+}
+
 function mockInvoke(orchestration: string, payload: unknown): unknown {
   const serialized = JSON.stringify(payload ?? {})
   if (serialized.includes('FAIL')) {
@@ -168,6 +339,10 @@ function mockInvoke(orchestration: string, payload: unknown): unknown {
   const tableRows = MOCK_LOOKUP_TABLES[orchestration]
   if (tableRows !== undefined) {
     return { rowset: filterMockRows(tableRows, payload) }
+  }
+  const lighthouseReply = MOCK_LIGHTHOUSE_REPLIES[orchestration]
+  if (lighthouseReply !== undefined) {
+    return lighthouseReply
   }
   if (orchestration === 'DEMO_ORCH_HELD_ORDERS_GET') {
     return {

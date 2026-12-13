@@ -11,6 +11,13 @@ import {
   buildIgnitionScrapReportingStack,
   buildIgnitionWoCompletionStack,
 } from './ignition-templates.ts'
+import {
+  buildApVoucherExceptionsStack,
+  buildCamEquipmentInspectionStack,
+  buildCustomerOnboardingStack,
+  buildCycleCountApprovalStack,
+  buildRfidShipConfirmStack,
+} from './lighthouse-templates.ts'
 
 export interface StackTemplateOption {
   readonly id: string
@@ -1246,6 +1253,51 @@ export const STACK_TEMPLATES: readonly StackTemplateOption[] = [
     description:
       'Line-side P31113 material issue combining barcode routing, F41021 lot availability grid, PLC ack handshake, and F00165 attachments.',
     build: buildIgnitionMaterialIssueStack,
+  },
+  {
+    id: 'ba-customer-onboarding',
+    title: 'Customer Onboarding Wizard (P01012 + P03013)',
+    category: 'Real-World BA',
+    icon: 'checkCircle',
+    description:
+      'Hawkins Inc. / Quest pattern: F0101 duplicate Tax ID check, UDC-validated credit setup, confirmed creation, and Credit Team email handoff.',
+    build: buildCustomerOnboardingStack,
+  },
+  {
+    id: 'ba-cam-equipment-inspection',
+    title: 'Equipment Inspection & Maintenance WO (CAM)',
+    category: 'Real-World BA',
+    icon: 'search',
+    description:
+      'Martin Marietta BLUEPRINT 4D pattern: asset barcode scan, meter hours, GPS geofence, signature, GT1201 notes, and offline-capable P13714 WO creation.',
+    build: buildCamEquipmentInspectionStack,
+  },
+  {
+    id: 'ba-ap-voucher-exceptions',
+    title: 'AP 3-Way Match Exception & Voucher Approval',
+    category: 'Real-World BA',
+    icon: 'check',
+    description:
+      'Belt Railway & FCL BLUEPRINT 4D pattern: cross-filtered F0411 exception workbench, tolerance chart, GT0411 notes drawer, and Buyer email escalation.',
+    build: buildApVoucherExceptionsStack,
+  },
+  {
+    id: 'ba-cycle-count-approval',
+    title: 'Cycle Count Launch & Variance Approval',
+    category: 'Real-World BA',
+    icon: 'check',
+    description:
+      'Paul Mueller Company INFOCUS pattern: 1-click P41240 count launch, F4141 variance queue, and electronic P4114 adjustment approval or recount.',
+    build: buildCycleCountApprovalStack,
+  },
+  {
+    id: 'ba-rfid-ship-confirm',
+    title: 'RFID Ship Confirm & Carton Label (P4205)',
+    category: 'Real-World BA',
+    icon: 'upload',
+    description:
+      'Hadrian Mfg. & Cardinal Glass pattern: multi-EPC UHF RFID carton sweep, carrier route update, P4205 ship confirmation, and ZPL pallet label printing.',
+    build: buildRfidShipConfirmStack,
   },
 ]
 

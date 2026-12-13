@@ -378,6 +378,11 @@ const PREVIEWS: ReadonlyMap<string, () => RemixNode> = new Map([
   ['multi-line-entry', renderMultiLineEntry],
   ['triage-dashboard', renderTriageDashboard],
   ['ux-one-workspace', renderTriageDashboard],
+  ['ba-customer-onboarding', renderGuidedUpdate],
+  ['ba-cam-equipment-inspection', renderGuidedUpdate],
+  ['ba-ap-voucher-exceptions', renderTriageDashboard],
+  ['ba-cycle-count-approval', renderBulkApproval],
+  ['ba-rfid-ship-confirm', renderLookupDetail],
 ])
 
 /** Decorative miniature of a template's workflow. Unknown ids fall back to the blank canvas. */

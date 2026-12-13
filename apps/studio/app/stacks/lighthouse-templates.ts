@@ -1,0 +1,1465 @@
+import { createUniqueId, type StackCard, type StackSpec } from '@tamesystems/rondo-stacks'
+
+// Real-world JD Edwards Business Analyst Lighthouse templates sourced from Quest BLUEPRINT 4D /
+// INFOCUS customer sessions and specified in Gherkin in `docs/BA_WORKFLOWS.md`.
+
+function nextId(base: string, existingIds: ReadonlySet<string>): string {
+  return createUniqueId('', base, existingIds)
+}
+
+// ---------------------------------------------------------------------------
+// 1. Customer Onboarding Wizard (P01012 + P03013) — Hawkins, Inc. / Quest
+// ---------------------------------------------------------------------------
+
+function buildOnboardingDuplicateCard(): StackCard {
+  return {
+    id: 'duplicate-check',
+    title: '1. Duplicate Check',
+    description: 'Search F0101 by Alpha Name or Tax ID before creating a new customer record.',
+    blocks: [
+      {
+        kind: 'section',
+        id: 'sec-dup-search',
+        title: 'Check existing Address Book accounts',
+        step: 1,
+        blocks: [
+          {
+            kind: 'form',
+            id: 'dup-check-form',
+            columns: 2,
+            fields: [
+              {
+                id: 'f-alpha-name',
+                kind: 'text',
+                label: 'Customer Legal Name',
+                stateKey: 'alphaName',
+                placeholder: 'e.g. Midwest Steel Fabricators Inc.',
+                required: true,
+              },
+              {
+                id: 'f-tax-id',
+                kind: 'text',
+                label: 'Tax ID / EIN',
+                stateKey: 'taxId',
+                placeholder: 'e.g. 36-4120981',
+                required: true,
+              },
+            ],
+            actions: [
+              {
+                id: 'btn-check-duplicates',
+                label: 'Check Existing Accounts',
+                variant: 'primary',
+                actions: [
+                  {
+                    type: 'callOrchestration',
+                    binding: 'checkDuplicates',
+                    inputs: {
+                      AlphaName: { $state: 'alphaName' },
+                      TaxId: { $state: 'taxId' },
+                    },
+                    targetStateKey: 'duplicateMatches',
+                  },
+                ],
+              },
+              {
+                id: 'btn-continue-setup',
+                label: 'Continue to Account Setup',
+                variant: 'secondary',
+                disabled: {
+                  op: 'or',
+                  clauses: [
+                    { op: 'empty', value: { $state: 'alphaName' } },
+                    { op: 'empty', value: { $state: 'taxId' } },
+                  ],
+                },
+                actions: [{ type: 'navigate', cardId: 'account-setup' }],
+              },
+            ],
+          },
+        ],
+      },
+      {
+        kind: 'table',
+        id: 'dup-results-table',
+        title: 'Possible Existing F0101 Matches',
+        rowsPath: 'duplicateMatches',
+        emptyMessage: 'No duplicate Address Book records found. Proceed to Account Setup.',
+        columns: [
+          { key: 'F0101_AN8', label: 'Address Number', width: 'compact' },
+          { key: 'F0101_ALPH', label: 'Alpha Name', width: 'wide' },
+          { key: 'F0101_TAX', label: 'Tax ID', width: 'compact' },
+          { key: 'F0101_AT1', label: 'Search Type', width: 'compact' },
+        ],
+        rowActionLabel: 'Open in P01012',
+        rowActions: [
+          {
+            type: 'openE1App',
+            appId: 'P01012',
+            formId: 'W01012B',
+            params: { AN8: { $item: 'F0101_AN8' } },
+          },
+        ],
+      },
+    ],
+  }
+}
+
+function buildOnboardingSetupCard(): StackCard {
+  return {
+    id: 'account-setup',
+    title: '2. Account & Credit Setup',
+    description: 'Standardize Address Book and Customer Master (P03013) defaults in one screen.',
+    guard: {
+      allow: {
+        op: 'and',
+        clauses: [
+          { op: 'nonEmpty', value: { $state: 'alphaName' } },
+          { op: 'nonEmpty', value: { $state: 'taxId' } },
+        ],
+      },
+      message: 'Enter Customer Legal Name and Tax ID on Step 1 before continuing.',
+    },
+    blocks: [
+      {
+        kind: 'form',
+        id: 'customer-setup-form',
+        columns: 2,
+        fields: [
+          {
+            id: 'f-search-type',
+            kind: 'select',
+            label: 'Search Type (01/ST)',
+            stateKey: 'searchType',
+            udc: { sy: '01', rt: 'ST' },
+            options: [
+              { value: 'C', label: 'C — Customer' },
+              { value: 'CB', label: 'CB — Customer & Billing' },
+            ],
+            required: true,
+          },
+          {
+            id: 'f-branch-plant',
+            kind: 'text',
+            label: 'Default Branch / Plant',
+            stateKey: 'branchPlant',
+            required: true,
+          },
+          {
+            id: 'f-credit-limit',
+            kind: 'number',
+            label: 'Credit Limit (USD)',
+            stateKey: 'creditLimit',
+            min: 0,
+            step: 500,
+            required: true,
+          },
+          {
+            id: 'f-credit-msg',
+            kind: 'select',
+            label: 'Credit Message (00/CM)',
+            stateKey: 'creditMessage',
+            udc: { sy: '00', rt: 'CM' },
+            options: [
+              { value: '1', label: '1 — Approved Credit' },
+              { value: '2', label: '2 — Credit Review Required' },
+            ],
+            required: true,
+          },
+          {
+            id: 'f-payment-terms',
+            kind: 'select',
+            label: 'Payment Terms',
+            stateKey: 'paymentTerms',
+            options: [
+              { value: 'N30', label: 'Net 30 Days' },
+              { value: 'N45', label: 'Net 45 Days' },
+              { value: 'CIA', label: 'Cash In Advance' },
+            ],
+            required: true,
+          },
+          {
+            id: 'f-currency',
+            kind: 'select',
+            label: 'Billing Currency',
+            stateKey: 'currencyCode',
+            options: [
+              { value: 'USD', label: 'USD — US Dollar' },
+              { value: 'CAD', label: 'CAD — Canadian Dollar' },
+              { value: 'EUR', label: 'EUR — Euro' },
+            ],
+            required: true,
+          },
+          {
+            id: 'f-contact-email',
+            kind: 'text',
+            label: 'Credit & Billing Contact Email',
+            stateKey: 'contactEmail',
+            placeholder: 'ap@customer.example.com',
+            colSpan: 2,
+          },
+        ],
+        validations: [
+          {
+            id: 'v-credit-nonneg',
+            fieldKey: 'creditLimit',
+            when: { op: 'lt', left: { $state: 'creditLimit' }, right: 0 },
+            message: 'Credit Limit cannot be negative.',
+          },
+        ],
+        actions: [
+          {
+            id: 'btn-back-dup',
+            label: 'Back to Duplicate Check',
+            variant: 'ghost',
+            actions: [{ type: 'navigate', cardId: 'duplicate-check' }],
+          },
+          {
+            id: 'btn-to-review',
+            label: 'Review & Create',
+            variant: 'primary',
+            actions: [{ type: 'navigate', cardId: 'review-create' }],
+          },
+        ],
+      },
+    ],
+  }
+}
+
+function buildOnboardingReviewCard(): StackCard {
+  return {
+    id: 'review-create',
+    title: '3. Review & Create',
+    description: 'Confirm consolidated P01012 + P03013 onboarding payload before writing to JDE.',
+    blocks: [
+      {
+        kind: 'facts',
+        id: 'customer-review-facts',
+        title: 'Onboarding Summary',
+        items: [
+          { label: 'Legal Name', value: { $state: 'alphaName' } },
+          { label: 'Tax ID / EIN', value: { $state: 'taxId' } },
+          { label: 'Search Type', value: { $state: 'searchType' } },
+          { label: 'Branch / Plant', value: { $state: 'branchPlant' } },
+          { label: 'Credit Limit', value: { $state: 'creditLimit' }, format: 'currency' },
+          { label: 'Payment Terms', value: { $state: 'paymentTerms' } },
+          { label: 'Currency', value: { $state: 'currencyCode' } },
+          { label: 'Created AN8', value: { $state: 'createdAddressNumber' } },
+        ],
+      },
+      {
+        kind: 'actions',
+        id: 'customer-review-actions',
+        buttons: [
+          {
+            id: 'btn-create-customer',
+            label: 'Create Customer in JDE',
+            variant: 'primary',
+            actions: [
+              {
+                type: 'callOrchestration',
+                binding: 'createCustomer',
+                confirm: true,
+                inputs: {
+                  AlphaName: { $state: 'alphaName' },
+                  TaxId: { $state: 'taxId' },
+                  SearchType: { $state: 'searchType' },
+                  BranchPlant: { $state: 'branchPlant' },
+                  CreditLimit: { $state: 'creditLimit' },
+                  CreditMessage: { $state: 'creditMessage' },
+                  PaymentTerms: { $state: 'paymentTerms' },
+                  CurrencyCode: { $state: 'currencyCode' },
+                  ContactEmail: { $state: 'contactEmail' },
+                },
+                targetStateKey: 'createdAddressNumber',
+              },
+            ],
+          },
+          {
+            id: 'btn-email-credit',
+            label: 'Email Credit Team',
+            variant: 'secondary',
+            disabled: { op: 'empty', value: { $state: 'createdAddressNumber' } },
+            actions: [
+              {
+                type: 'sendE1Email',
+                formTitle: {
+                  $template:
+                    'New Customer Onboarded: {{state.alphaName}} (AN8 {{state.createdAddressNumber}})',
+                },
+                parameterizedURL: {
+                  $template: 'P03013_W03013B?AN8={{state.createdAddressNumber}}',
+                },
+                recipients: { $state: 'contactEmail' },
+                showParameterizedURL: true,
+              },
+            ],
+          },
+          {
+            id: 'btn-open-p03013',
+            label: 'Open in P03013',
+            variant: 'ghost',
+            disabled: { op: 'empty', value: { $state: 'createdAddressNumber' } },
+            actions: [
+              {
+                type: 'openE1App',
+                appId: 'P03013',
+                formId: 'W03013B',
+                params: { AN8: { $state: 'createdAddressNumber' } },
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  }
+}
+
+/** Real-world Hawkins Inc. / Quest Customer Onboarding Wizard (P01012 + P03013). */
+export function buildCustomerOnboardingStack(existingIds: ReadonlySet<string>): StackSpec {
+  return {
+    version: 1,
+    meta: {
+      id: nextId('ba-customer-onboarding', existingIds),
+      title: 'Customer Onboarding Wizard (P01012 + P03013)',
+      subtitle: 'Duplicate check, UDC-validated AR credit setup, and single-button JDE creation',
+      description:
+        'Replaces 4–6 manual JDE screens (Address Book, Customer Master, Credit Limits, Billing) with a 3-step guided wizard inspired by Hawkins, Inc. (BLUEPRINT 4D).',
+      targets: ['e1'],
+    },
+    orchestrations: {
+      checkDuplicates: {
+        name: 'ORCH_CHECK_CUSTOMER_DUPLICATE',
+        label: 'Check Duplicate F0101 Accounts',
+        mode: 'query',
+        inputFormat: 'inputs',
+        resultPath: 'ServiceRequest1.fs_DATABROWSE_F0101.data.gridData.rowset',
+      },
+      createCustomer: {
+        name: 'ORCH_CREATE_CUSTOMER',
+        label: 'Create Address Book & Customer Master',
+        mode: 'mutation',
+        inputFormat: 'inputs',
+        resultPath: 'addressNumber',
+        confirmTitle: 'Create customer in EnterpriseOne?',
+        confirmMessage: 'Create Address Book (P01012) and Customer Master (P03013) records in JDE?',
+        confirmActionLabel: 'Create Customer',
+        reconcileBinding: {
+          bindingKey: 'checkDuplicates',
+          inputs: { AlphaName: { $state: 'alphaName' }, TaxId: { $state: 'taxId' } },
+          summaryTemplate:
+            'Check F0101 duplicate search for {{state.alphaName}} ({{state.taxId}}).',
+          targetStateKey: 'duplicateMatches',
+        },
+      },
+    },
+    initialState: {
+      alphaName: '',
+      taxId: '',
+      searchType: 'C',
+      branchPlant: '00030',
+      creditLimit: 25000,
+      creditMessage: '1',
+      paymentTerms: 'N30',
+      currencyCode: 'USD',
+      contactEmail: '',
+      duplicateMatches: [],
+      createdAddressNumber: '',
+    },
+    initialCard: 'duplicate-check',
+    cards: [
+      buildOnboardingDuplicateCard(),
+      buildOnboardingSetupCard(),
+      buildOnboardingReviewCard(),
+    ],
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 2. Equipment Inspection & Maintenance WO (P1201 + P13714) — Martin Marietta
+// ---------------------------------------------------------------------------
+
+function buildCamInspectionActions(): Extract<
+  StackCard['blocks'][number],
+  { kind: 'form' }
+>['actions'] {
+  return [
+    {
+      id: 'btn-lookup-asset',
+      label: 'Lookup Asset',
+      variant: 'secondary',
+      disabled: { op: 'empty', value: { $state: 'assetNumber' } },
+      actions: [
+        {
+          type: 'callOrchestration',
+          binding: 'lookupAsset',
+          inputs: { AssetNumber: { $state: 'assetNumber' } },
+          targetStateKey: 'assetRows',
+        },
+      ],
+    },
+    {
+      id: 'btn-create-wo',
+      label: 'Create Maintenance WO',
+      variant: 'primary',
+      actions: [
+        {
+          type: 'callOrchestration',
+          binding: 'createMaintenanceWo',
+          confirm: true,
+          inputs: {
+            AssetNumber: { $state: 'assetNumber' },
+            MeterHours: { $state: 'meterHours' },
+            Priority: { $state: 'woPriority' },
+            EquipmentStatus: { $state: 'equipmentStatus' },
+            FaultDescription: { $state: 'faultDescription' },
+            GpsCoordinates: { $state: 'gpsCoords' },
+            TechnicianSignature: { $state: 'technicianSignature' },
+          },
+          targetStateKey: 'createdWoNumber',
+        },
+      ],
+    },
+  ]
+}
+
+function buildCamInspectionForm(): StackCard['blocks'][number] {
+  return {
+    kind: 'form',
+    id: 'cam-inspection-form',
+    columns: 2,
+    fields: [
+      {
+        id: 'f-asset-scan',
+        kind: 'scan',
+        label: 'Scan Equipment Asset Tag',
+        stateKey: 'scanInput',
+        placeholder: 'Scan EQ-* asset tag or enter Asset Number',
+        hint: 'Prefix EQ- routes to Asset Number and loads live F1201 equipment details.',
+        colSpan: 2,
+        clearOnScan: true,
+        scanRules: [
+          {
+            id: 'r-asset-eq',
+            label: 'Equipment Tag',
+            tone: 'info',
+            prefix: 'EQ-',
+            stripPrefix: true,
+            targetStateKey: 'assetNumber',
+          },
+          {
+            id: 'r-asset-any',
+            label: 'Asset ID',
+            tone: 'success',
+            pattern: '^.+$',
+            targetStateKey: 'assetNumber',
+          },
+        ],
+        onScan: [
+          {
+            type: 'callOrchestration',
+            binding: 'lookupAsset',
+            inputs: { AssetNumber: { $state: 'assetNumber' } },
+            targetStateKey: 'assetRows',
+          },
+        ],
+      },
+      {
+        id: 'f-asset-num',
+        kind: 'text',
+        label: 'Asset Number (NUMB)',
+        stateKey: 'assetNumber',
+        required: true,
+      },
+      {
+        id: 'f-meter-hours',
+        kind: 'quantity',
+        label: 'Current Meter Reading',
+        stateKey: 'meterHours',
+        unit: 'HR',
+        min: 0,
+        step: 1,
+        required: true,
+      },
+      {
+        id: 'f-wo-priority',
+        kind: 'select',
+        label: 'Work Order Priority (00/PR)',
+        stateKey: 'woPriority',
+        udc: { sy: '00', rt: 'PR' },
+        options: [
+          { value: '1', label: '1 — Emergency / Safety Stop' },
+          { value: '2', label: '2 — High / Production Impact' },
+          { value: '3', label: '3 — Routine Preventive' },
+        ],
+        required: true,
+      },
+      {
+        id: 'f-equip-status',
+        kind: 'select',
+        label: 'Equipment Condition (12/ES)',
+        stateKey: 'equipmentStatus',
+        udc: { sy: '12', rt: 'ES' },
+        options: [
+          { value: 'OP', label: 'OP — Operational' },
+          { value: 'RP', label: 'RP — Needs Repair' },
+          { value: 'DN', label: 'DN — Down / Tagged Out' },
+        ],
+        required: true,
+      },
+      {
+        id: 'f-fault-desc',
+        kind: 'textarea',
+        label: 'Inspection Findings / Fault Description',
+        stateKey: 'faultDescription',
+        placeholder: 'Describe vibration, hydraulic leak, belt wear, or safety observation.',
+        rows: 3,
+        colSpan: 2,
+        required: true,
+      },
+      {
+        id: 'f-site-gps',
+        kind: 'location',
+        label: 'Inspection Site GPS',
+        stateKey: 'gpsCoords',
+        geofence: {
+          latitude: 39.9612,
+          longitude: -82.9988,
+          radiusMeters: 2500,
+          label: 'Plant / Quarry Yard',
+        },
+      },
+      {
+        id: 'f-inspector-sig',
+        kind: 'signature',
+        label: 'Technician Sign-Off',
+        stateKey: 'technicianSignature',
+        required: true,
+      },
+    ],
+    actions: buildCamInspectionActions(),
+  }
+}
+
+/** Real-world Martin Marietta Equipment Inspection & Maintenance WO (P1201 + P13714). */
+export function buildCamEquipmentInspectionStack(existingIds: ReadonlySet<string>): StackSpec {
+  return {
+    version: 1,
+    meta: {
+      id: nextId('ba-cam-equipment-inspection', existingIds),
+      title: 'Equipment Inspection & Maintenance WO (CAM)',
+      subtitle: 'Scan asset tag, record meter hours, GPS & signature, and log a P13714 work order',
+      description:
+        'Reliability-centered plant and field maintenance inspection workflow inspired by Martin Marietta (BLUEPRINT 4D). Runs on E1 Classic Pages, Android, and iOS.',
+      targets: ['e1', 'android', 'ios'],
+    },
+    orchestrations: {
+      lookupAsset: {
+        name: 'ORCH_GET_ASSET_DETAIL',
+        label: 'Lookup Asset Master (F1201)',
+        mode: 'query',
+        inputFormat: 'inputs',
+        resultPath: 'ServiceRequest1.fs_DATABROWSE_F1201.data.gridData.rowset',
+      },
+      checkRecentWo: {
+        name: 'ORCH_GET_ASSET_WORK_ORDERS',
+        label: 'Check Open Equipment Work Orders (F4801)',
+        mode: 'query',
+        inputFormat: 'inputs',
+        resultPath: 'ServiceRequest1.fs_DATABROWSE_F4801.data.gridData.rowset',
+      },
+      createMaintenanceWo: {
+        name: 'ORCH_CREATE_CAM_WO',
+        label: 'Create Equipment Maintenance Work Order (P13714)',
+        mode: 'mutation',
+        inputFormat: 'inputs',
+        offlineQueueable: true,
+        resultPath: 'workOrderNumber',
+        confirmTitle: 'Create maintenance work order?',
+        confirmMessage: 'Log meter reading and create an Equipment Work Order (P13714) in JDE?',
+        confirmActionLabel: 'Create Work Order',
+        reconcileBinding: {
+          bindingKey: 'checkRecentWo',
+          inputs: { AssetNumber: { $state: 'assetNumber' } },
+          summaryTemplate:
+            'Verify recent open Work Orders in F4801 for Asset {{state.assetNumber}}.',
+        },
+      },
+      loadAssetNotes: {
+        name: 'ORCH_GET_ASSET_NOTES',
+        label: 'Load Asset Media Object Notes (GT1201)',
+        mode: 'query',
+        inputFormat: 'inputs',
+      },
+      addAssetNote: {
+        name: 'ORCH_ADD_ASSET_NOTE',
+        label: 'Add Asset Inspection Note (GT1201)',
+        mode: 'mutation',
+        inputFormat: 'inputs',
+        confirmTitle: 'Save inspection note?',
+        confirmMessage: 'Append this inspection note to Asset Media Objects (F00165)?',
+      },
+    },
+    initialState: {
+      scanInput: '',
+      assetNumber: '',
+      meterHours: '0',
+      woPriority: '2',
+      equipmentStatus: 'RP',
+      faultDescription: '',
+      gpsCoords: '',
+      technicianSignature: '',
+      assetRows: [],
+      createdWoNumber: '',
+    },
+    initialCard: 'inspect',
+    cards: [
+      {
+        id: 'inspect',
+        title: 'Inspect & Log WO',
+        description: 'Scan equipment tag, capture field evidence, and submit to P13714.',
+        blocks: [
+          buildCamInspectionForm(),
+          {
+            kind: 'table',
+            id: 'asset-summary-table',
+            title: 'Matched Asset Master (F1201)',
+            rowsPath: 'assetRows',
+            emptyMessage: 'Scan an asset tag or tap Lookup Asset to verify equipment details.',
+            mobileCardTemplate: {
+              titleKey: 'F1201_DL01',
+              subtitleKey: 'F1201_ASID',
+              badgeKey: 'F1201_EQST',
+              metricKey: 'F1201_NUMB',
+            },
+            columns: [
+              { key: 'F1201_NUMB', label: 'Asset #', width: 'compact' },
+              { key: 'F1201_ASID', label: 'Serial / Unit', width: 'compact' },
+              { key: 'F1201_DL01', label: 'Description', width: 'wide' },
+              { key: 'F1201_EQST', label: 'Status', width: 'compact' },
+            ],
+            rowActionLabel: 'Select Asset',
+            rowActions: [{ type: 'setState', key: 'assetNumber', value: { $item: 'F1201_NUMB' } }],
+          },
+          {
+            kind: 'attachments',
+            id: 'asset-mo-notes',
+            title: 'Equipment Inspection Notes (GT1201)',
+            binding: 'loadAssetNotes',
+            inputs: { AssetNumber: { $state: 'assetNumber' } },
+            mediaObject: {
+              structure: 'GT1201',
+              keyInputs: [{ $state: 'assetNumber' }],
+            },
+            addBinding: 'addAssetNote',
+            emptyMessage: 'No inspection notes recorded yet for this equipment asset.',
+            visible: { op: 'nonEmpty', value: { $state: 'assetNumber' } },
+          },
+        ],
+      },
+    ],
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 3. AP 3-Way Match Exception & Voucher Approval (P0411 + P43081) — Belt Railway / FCL
+// ---------------------------------------------------------------------------
+
+function buildApQueueCard(): StackCard {
+  return {
+    id: 'ap-queue',
+    title: 'AP Exceptions',
+    description: 'Cross-filter mismatched vouchers by variance reason and approve or escalate.',
+    onEnter: [
+      {
+        type: 'callOrchestration',
+        binding: 'loadApExceptions',
+        inputs: { Company: { $state: 'companyCode' } },
+        targetStateKey: 'vouchers',
+      },
+    ],
+    blocks: [
+      {
+        kind: 'metrics',
+        id: 'ap-kpis',
+        items: [
+          {
+            id: 'm-open-exc',
+            label: 'Open Exceptions',
+            rowsPath: 'vouchers',
+            aggregate: 'count',
+            format: 'number',
+            warningThreshold: 5,
+            criticalThreshold: 12,
+            thresholdDirection: 'above',
+          },
+          {
+            id: 'm-at-risk',
+            label: 'Total Variance Amount',
+            rowsPath: 'vouchers',
+            aggregate: 'sum',
+            fieldKey: 'F0411_AG',
+            format: 'currency',
+          },
+          {
+            id: 'm-over-tol',
+            label: 'Over $5,000 Tolerance',
+            rowsPath: 'vouchers',
+            aggregate: 'count',
+            where: { op: 'gt', left: { $item: 'F0411_AG' }, right: 5000 },
+            warningThreshold: 1,
+            criticalThreshold: 3,
+            thresholdDirection: 'above',
+          },
+        ],
+      },
+      {
+        kind: 'split',
+        id: 'ap-split',
+        ratio: 'wideLeft',
+        left: [
+          {
+            kind: 'table',
+            id: 'ap-exceptions-table',
+            title: '3-Way Match Exception Queue (F0411)',
+            rowsPath: 'vouchers',
+            filterField: 'VARIANCE_REASON',
+            filterStateKey: 'reasonFilter',
+            filterLabel: 'Exception Reason',
+            selectStateKey: 'selectedVouchers',
+            searchable: true,
+            sortable: true,
+            exportable: true,
+            columns: [
+              { key: 'F0411_DOC', label: 'Voucher #', width: 'compact' },
+              { key: 'SUPPLIER_NAME', label: 'Supplier', width: 'wide' },
+              { key: 'F0411_PO', label: 'PO #', width: 'compact' },
+              {
+                key: 'VARIANCE_REASON',
+                label: 'Exception',
+                width: 'compact',
+                toneMap: {
+                  'Price Variance': 'warning',
+                  'Qty Variance': 'danger',
+                  'Missing Receipt': 'info',
+                },
+              },
+              { key: 'F0411_AG', label: 'Gross Amount', format: 'currency', summary: 'sum' },
+            ],
+            rowRules: [
+              {
+                id: 'rr-high-var',
+                when: { op: 'gt', left: { $item: 'F0411_AG' }, right: 5000 },
+                tone: 'danger',
+                label: 'Exceeds $5,000 AP tolerance',
+              },
+            ],
+            rowActionLabel: 'Review',
+            rowActions: [
+              { type: 'setState', key: 'activeVoucher', value: { $item: 'F0411_DOC' } },
+              { type: 'setState', key: 'activeSupplier', value: { $item: 'SUPPLIER_NAME' } },
+              { type: 'setState', key: 'activePo', value: { $item: 'F0411_PO' } },
+              { type: 'setState', key: 'activeAmount', value: { $item: 'F0411_AG' } },
+              { type: 'setState', key: 'activeReason', value: { $item: 'VARIANCE_REASON' } },
+              { type: 'setState', key: 'buyerEmail', value: { $item: 'BUYER_EMAIL' } },
+              { type: 'navigate', cardId: 'voucher-review', presentation: 'drawer' },
+            ],
+            bulkAction: {
+              label: 'Approve Selected Vouchers',
+              binding: 'decideVoucher',
+              confirm: true,
+              inputs: {
+                VoucherNumber: { $item: 'F0411_DOC' },
+                Decision: 'APPROVE',
+                DecisionNote: 'Bulk approved within AP tolerance',
+              },
+            },
+          },
+        ],
+        right: [
+          {
+            kind: 'chart',
+            id: 'ap-reason-chart',
+            title: 'Exposure by Exception Reason',
+            chartType: 'horizontalBar',
+            rowsPath: 'vouchers',
+            labelKey: 'VARIANCE_REASON',
+            valueKey: 'F0411_AG',
+            aggregate: 'sum',
+            format: 'currency',
+            filterStateKey: 'reasonFilter',
+          },
+        ],
+      },
+    ],
+  }
+}
+
+function buildApReviewDrawerCard(): StackCard {
+  return {
+    id: 'voucher-review',
+    title: 'Voucher Review',
+    description: 'Inspect Media Object invoice notes, approve/reject, or escalate to Buyer.',
+    blocks: [
+      {
+        kind: 'facts',
+        id: 'voucher-facts',
+        title: 'Voucher Exception Summary',
+        items: [
+          { label: 'Voucher Number', value: { $state: 'activeVoucher' } },
+          { label: 'Supplier', value: { $state: 'activeSupplier' } },
+          { label: 'Purchase Order', value: { $state: 'activePo' } },
+          { label: 'Exception Reason', value: { $state: 'activeReason' } },
+          { label: 'Gross Amount', value: { $state: 'activeAmount' }, format: 'currency' },
+        ],
+      },
+      {
+        kind: 'attachments',
+        id: 'voucher-mo',
+        title: 'Invoice Attachments & Notes (GT0411)',
+        binding: 'loadVoucherNotes',
+        inputs: { VoucherNumber: { $state: 'activeVoucher' } },
+        mediaObject: {
+          structure: 'GT0411',
+          keyInputs: [{ $state: 'activeVoucher' }],
+        },
+        addBinding: 'addVoucherNote',
+        emptyMessage: 'No AP Media Object notes attached yet.',
+      },
+      {
+        kind: 'form',
+        id: 'voucher-decision-form',
+        columns: 1,
+        fields: [
+          {
+            id: 'f-decision-note',
+            kind: 'textarea',
+            label: 'Approval / Rejection Justification',
+            stateKey: 'decisionNote',
+            placeholder: 'Record buyer confirmation, credit memo reference, or hold justification.',
+            rows: 2,
+            required: true,
+          },
+        ],
+        actions: [
+          {
+            id: 'btn-approve-voucher',
+            label: 'Approve for Payment',
+            variant: 'primary',
+            actions: [
+              {
+                type: 'callOrchestration',
+                binding: 'decideVoucher',
+                confirm: true,
+                inputs: {
+                  VoucherNumber: { $state: 'activeVoucher' },
+                  Decision: 'APPROVE',
+                  DecisionNote: { $state: 'decisionNote' },
+                },
+                onSuccess: [{ type: 'closeDrawer' }],
+              },
+            ],
+          },
+          {
+            id: 'btn-escalate-buyer',
+            label: 'Escalate to Buyer',
+            variant: 'secondary',
+            actions: [
+              {
+                type: 'sendE1Email',
+                formTitle: {
+                  $template:
+                    'AP Match Exception: Voucher {{state.activeVoucher}} (PO {{state.activePo}})',
+                },
+                parameterizedURL: {
+                  $template: 'P0411_W0411G?DOC={{state.activeVoucher}}',
+                },
+                recipients: { $state: 'buyerEmail' },
+                showParameterizedURL: true,
+              },
+            ],
+          },
+          {
+            id: 'btn-open-p0411',
+            label: 'Open in P0411',
+            variant: 'ghost',
+            actions: [
+              {
+                type: 'openE1App',
+                appId: 'P0411',
+                formId: 'W0411G',
+                params: { DOC: { $state: 'activeVoucher' } },
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  }
+}
+
+/** Real-world Belt Railway / FCL / Cardinal Glass AP 3-Way Match Exception Workbench (P0411). */
+export function buildApVoucherExceptionsStack(existingIds: ReadonlySet<string>): StackSpec {
+  return {
+    version: 1,
+    meta: {
+      id: nextId('ba-ap-voucher-exceptions', existingIds),
+      title: 'AP 3-Way Match Exception & Voucher Approval',
+      subtitle: 'Triage mismatched vouchers, inspect GT0411 notes, approve, or escalate to buyers',
+      description:
+        'Replaces email-driven AP voucher exception tracking with a cross-filtered queue and drawer inspired by Belt Railway & FCL (BLUEPRINT 4D).',
+      targets: ['e1'],
+    },
+    orchestrations: {
+      loadApExceptions: {
+        name: 'ORCH_GET_AP_EXCEPTIONS',
+        label: 'Load AP Match Exceptions (F0411)',
+        mode: 'query',
+        inputFormat: 'inputs',
+        resultPath: 'ServiceRequest1.fs_DATABROWSE_F0411.data.gridData.rowset',
+      },
+      decideVoucher: {
+        name: 'ORCH_AP_VOUCHER_DECISION',
+        label: 'Approve or Hold AP Voucher (P0411 / P43081)',
+        mode: 'mutation',
+        inputFormat: 'inputs',
+        confirmTitle: 'Submit AP voucher decision?',
+        confirmMessage: 'Update pay status and approval audit record for this voucher in JDE?',
+        confirmActionLabel: 'Submit Decision',
+        reconcileBinding: {
+          bindingKey: 'loadApExceptions',
+          inputs: { Company: { $state: 'companyCode' } },
+          summaryTemplate:
+            'Reload F0411 exception queue to verify voucher {{state.activeVoucher}}.',
+          targetStateKey: 'vouchers',
+        },
+      },
+      loadVoucherNotes: {
+        name: 'ORCH_GET_VOUCHER_NOTES',
+        label: 'Load Voucher Media Objects (GT0411)',
+        mode: 'query',
+        inputFormat: 'inputs',
+      },
+      addVoucherNote: {
+        name: 'ORCH_ADD_VOUCHER_NOTE',
+        label: 'Add Voucher Review Note (GT0411)',
+        mode: 'mutation',
+        inputFormat: 'inputs',
+        confirmTitle: 'Save voucher note?',
+        confirmMessage: 'Append this review note to GT0411 in F00165?',
+      },
+    },
+    initialState: {
+      companyCode: '00001',
+      reasonFilter: '',
+      vouchers: [],
+      selectedVouchers: [],
+      activeVoucher: '',
+      activeSupplier: '',
+      activePo: '',
+      activeAmount: 0,
+      activeReason: '',
+      buyerEmail: '',
+      decisionNote: '',
+    },
+    initialCard: 'ap-queue',
+    cards: [buildApQueueCard(), buildApReviewDrawerCard()],
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 4. Cycle Count Launch & Variance Approval (P41240 + P4114) — Paul Mueller Co.
+// ---------------------------------------------------------------------------
+
+function buildCycleCountLaunchCard(): StackCard {
+  return {
+    id: 'launch-triage',
+    title: 'Launch & Variance Queue',
+    description:
+      'Start a cycle count in one click and triage F4141 variances without 24-click menus.',
+    onEnter: [
+      {
+        type: 'callOrchestration',
+        binding: 'loadVariances',
+        inputs: { BranchPlant: { $state: 'branchPlant' } },
+        targetStateKey: 'varianceRows',
+      },
+    ],
+    blocks: [
+      {
+        kind: 'section',
+        id: 'sec-launch-cc',
+        title: '1-Click Cycle Count Launch (P41240)',
+        step: 1,
+        blocks: [
+          {
+            kind: 'form',
+            id: 'cc-launch-form',
+            columns: 2,
+            fields: [
+              {
+                id: 'f-cc-mcu',
+                kind: 'text',
+                label: 'Branch / Plant',
+                stateKey: 'branchPlant',
+                required: true,
+              },
+              {
+                id: 'f-cc-category',
+                kind: 'select',
+                label: 'Cycle Count Category',
+                stateKey: 'cycleCategory',
+                options: [
+                  { value: 'A-MOVERS', label: 'A — High-Velocity Items' },
+                  { value: 'B-MOVERS', label: 'B — Standard Stock' },
+                  { value: 'NEG-OH', label: 'Negative On-Hand Audit' },
+                ],
+                required: true,
+              },
+            ],
+            actions: [
+              {
+                id: 'btn-launch-cc',
+                label: 'Launch Cycle Count',
+                variant: 'primary',
+                actions: [
+                  {
+                    type: 'callOrchestration',
+                    binding: 'launchCycleCount',
+                    confirm: true,
+                    inputs: {
+                      BranchPlant: { $state: 'branchPlant' },
+                      CycleCategory: { $state: 'cycleCategory' },
+                    },
+                    onSuccess: [
+                      {
+                        type: 'callOrchestration',
+                        binding: 'loadVariances',
+                        inputs: { BranchPlant: { $state: 'branchPlant' } },
+                        targetStateKey: 'varianceRows',
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+      {
+        kind: 'table',
+        id: 'cc-variance-table',
+        title: 'Pending Cycle Count Variances (F4141)',
+        rowsPath: 'varianceRows',
+        searchable: true,
+        sortable: true,
+        mobileCardTemplate: {
+          titleKey: 'F4141_LITM',
+          subtitleKey: 'F4141_LOCN',
+          badgeKey: 'F4141_CYNO',
+          metricKey: 'VARIANCE_QTY',
+        },
+        columns: [
+          { key: 'F4141_CYNO', label: 'Count #', width: 'compact' },
+          { key: 'F4141_LITM', label: 'Item Number', width: 'auto' },
+          { key: 'F4141_LOCN', label: 'Location', width: 'compact' },
+          { key: 'F4141_TQOH', label: 'Book Qty', format: 'number' },
+          { key: 'F4141_TQCT', label: 'Counted Qty', format: 'number' },
+          { key: 'VARIANCE_QTY', label: 'Variance', format: 'number' },
+        ],
+        rowRules: [
+          {
+            id: 'rr-var-high',
+            when: { op: 'gt', left: { $item: 'ABS_VARIANCE_PCT' }, right: 5 },
+            tone: 'danger',
+            label: 'Variance exceeds 5% threshold',
+          },
+        ],
+        rowActionLabel: 'Review Variance',
+        rowActions: [
+          { type: 'setState', key: 'activeCountNo', value: { $item: 'F4141_CYNO' } },
+          { type: 'setState', key: 'activeItem', value: { $item: 'F4141_LITM' } },
+          { type: 'setState', key: 'activeLocation', value: { $item: 'F4141_LOCN' } },
+          { type: 'setState', key: 'bookQty', value: { $item: 'F4141_TQOH' } },
+          { type: 'setState', key: 'countedQty', value: { $item: 'F4141_TQCT' } },
+          { type: 'setState', key: 'varianceQty', value: { $item: 'VARIANCE_QTY' } },
+          { type: 'navigate', cardId: 'variance-detail' },
+        ],
+      },
+    ],
+  }
+}
+
+function buildCycleCountDetailCard(): StackCard {
+  return {
+    id: 'variance-detail',
+    title: 'Variance Approval',
+    description: 'Approve inventory adjustment (P4114) or trigger a floor recount.',
+    blocks: [
+      {
+        kind: 'facts',
+        id: 'cc-variance-facts',
+        title: 'Selected Count Sheet Line',
+        items: [
+          { label: 'Count Number', value: { $state: 'activeCountNo' } },
+          { label: 'Item Number', value: { $state: 'activeItem' } },
+          { label: 'Bin Location', value: { $state: 'activeLocation' } },
+          { label: 'Book On-Hand', value: { $state: 'bookQty' }, format: 'number' },
+          { label: 'Physical Count', value: { $state: 'countedQty' }, format: 'number' },
+          { label: 'Net Variance', value: { $state: 'varianceQty' }, format: 'number' },
+        ],
+      },
+      {
+        kind: 'form',
+        id: 'cc-approval-form',
+        columns: 2,
+        fields: [
+          {
+            id: 'f-adj-reason',
+            kind: 'select',
+            label: 'Adjustment Reason Code (41/RC)',
+            stateKey: 'reasonCode',
+            udc: { sy: '41', rt: 'RC' },
+            options: [
+              { value: 'CC', label: 'CC — Cycle Count Variance' },
+              { value: 'DM', label: 'DM — Damaged Stock' },
+              { value: 'RC', label: 'RC — Recount Required' },
+            ],
+            required: true,
+          },
+          {
+            id: 'f-adj-note',
+            kind: 'text',
+            label: 'Supervisor Audit Note',
+            stateKey: 'approvalNote',
+            placeholder: 'Verified physical bin and lot tag.',
+          },
+        ],
+        actions: [
+          {
+            id: 'btn-approve-adj',
+            label: 'Approve & Post Adjustment',
+            variant: 'primary',
+            actions: [
+              {
+                type: 'callOrchestration',
+                binding: 'approveVariance',
+                confirm: true,
+                inputs: {
+                  CountNumber: { $state: 'activeCountNo' },
+                  ItemNumber: { $state: 'activeItem' },
+                  Location: { $state: 'activeLocation' },
+                  ReasonCode: { $state: 'reasonCode' },
+                  AuditNote: { $state: 'approvalNote' },
+                },
+                onSuccess: [{ type: 'navigate', cardId: 'launch-triage' }],
+              },
+            ],
+          },
+          {
+            id: 'btn-request-recount',
+            label: 'Request Recount',
+            variant: 'secondary',
+            actions: [
+              {
+                type: 'callOrchestration',
+                binding: 'requestRecount',
+                confirm: true,
+                inputs: {
+                  CountNumber: { $state: 'activeCountNo' },
+                  ItemNumber: { $state: 'activeItem' },
+                  Location: { $state: 'activeLocation' },
+                  Note: { $state: 'approvalNote' },
+                },
+                onSuccess: [{ type: 'navigate', cardId: 'launch-triage' }],
+              },
+            ],
+          },
+          {
+            id: 'btn-back-cc',
+            label: 'Back to Queue',
+            variant: 'ghost',
+            actions: [{ type: 'navigate', cardId: 'launch-triage' }],
+          },
+        ],
+      },
+    ],
+  }
+}
+
+/** Real-world Paul Mueller Company Cycle Count Launch & Variance Approval (P41240 + P4114). */
+export function buildCycleCountApprovalStack(existingIds: ReadonlySet<string>): StackSpec {
+  return {
+    version: 1,
+    meta: {
+      id: nextId('ba-cycle-count-approval', existingIds),
+      title: 'Cycle Count Launch & Variance Approval',
+      subtitle:
+        'One-click P41240 cycle count launch and electronic F4141 / P4114 variance sign-off',
+      description:
+        'Eliminates 24-click cycle count creation and paper adjustment routing — inspired by Paul Mueller Company (Quest / INFOCUS, 80% setup time reduction).',
+      targets: ['e1', 'android'],
+    },
+    orchestrations: {
+      loadVariances: {
+        name: 'ORCH_GET_CYCLE_COUNT_VARIANCES',
+        label: 'Load Pending Cycle Count Variances (F4141)',
+        mode: 'query',
+        inputFormat: 'inputs',
+        resultPath: 'ServiceRequest1.fs_DATABROWSE_F4141.data.gridData.rowset',
+      },
+      launchCycleCount: {
+        name: 'ORCH_LAUNCH_CYCLE_COUNT',
+        label: 'Launch Cycle Count (P41240)',
+        mode: 'mutation',
+        inputFormat: 'inputs',
+        confirmTitle: 'Launch new cycle count?',
+        confirmMessage: 'Create a new cycle count batch in JD Edwards P41240?',
+        confirmActionLabel: 'Launch Count',
+      },
+      approveVariance: {
+        name: 'ORCH_APPROVE_COUNT_VARIANCE',
+        label: 'Approve & Post Inventory Adjustment (P4114)',
+        mode: 'mutation',
+        inputFormat: 'inputs',
+        confirmTitle: 'Post inventory adjustment?',
+        confirmMessage: 'Approve this variance and post an Inventory Adjustment (P4114) in JDE?',
+        confirmActionLabel: 'Approve & Post',
+        reconcileBinding: {
+          bindingKey: 'loadVariances',
+          inputs: { BranchPlant: { $state: 'branchPlant' } },
+          summaryTemplate: 'Check F4141 open variances for count {{state.activeCountNo}}.',
+          targetStateKey: 'varianceRows',
+        },
+      },
+      requestRecount: {
+        name: 'ORCH_REQUEST_RECOUNT',
+        label: 'Flag Line for Floor Recount',
+        mode: 'mutation',
+        inputFormat: 'inputs',
+        confirmTitle: 'Send line back for recount?',
+        confirmMessage: 'Flag this count line for a second physical count on the floor?',
+        confirmActionLabel: 'Request Recount',
+      },
+    },
+    initialState: {
+      branchPlant: '00030',
+      cycleCategory: 'A-MOVERS',
+      varianceRows: [],
+      activeCountNo: '',
+      activeItem: '',
+      activeLocation: '',
+      bookQty: 0,
+      countedQty: 0,
+      varianceQty: 0,
+      reasonCode: 'CC',
+      approvalNote: '',
+    },
+    initialCard: 'launch-triage',
+    cards: [buildCycleCountLaunchCard(), buildCycleCountDetailCard()],
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 5. RFID Ship Confirm & Carton Label (P4205 + P4915) — Hadrian Mfg. / Cardinal Glass
+// ---------------------------------------------------------------------------
+
+function buildRfidShipConfirmForm(): StackCard['blocks'][number] {
+  return {
+    kind: 'form',
+    id: 'rfid-ship-form',
+    columns: 2,
+    fields: [
+      {
+        id: 'f-ship-scan',
+        kind: 'scan',
+        label: 'Scan Shipment or Order Barcode',
+        stateKey: 'scanInput',
+        placeholder: 'Scan SHP-* shipment number',
+        hint: 'Prefix SHP- routes to Shipment Number and loads open shipment lines.',
+        colSpan: 2,
+        clearOnScan: true,
+        scanRules: [
+          {
+            id: 'r-shp',
+            label: 'Shipment',
+            tone: 'info',
+            prefix: 'SHP-',
+            stripPrefix: true,
+            targetStateKey: 'shipmentNumber',
+          },
+          {
+            id: 'r-shp-any',
+            label: 'Shipment ID',
+            tone: 'success',
+            pattern: '^.+$',
+            targetStateKey: 'shipmentNumber',
+          },
+        ],
+        onScan: [
+          {
+            type: 'callOrchestration',
+            binding: 'lookupShipment',
+            inputs: { ShipmentNumber: { $state: 'shipmentNumber' } },
+            targetStateKey: 'shipmentLines',
+          },
+        ],
+      },
+      {
+        id: 'f-ship-num',
+        kind: 'text',
+        label: 'Shipment Number (SHPN)',
+        stateKey: 'shipmentNumber',
+        required: true,
+      },
+      {
+        id: 'f-route-code',
+        kind: 'text',
+        label: 'Carrier / Delivery Route',
+        stateKey: 'carrierRoute',
+        placeholder: 'e.g. MIDWEST-EXP-02',
+        required: true,
+      },
+      {
+        id: 'f-rfid-cartons',
+        kind: 'rfidBatch',
+        label: 'Sweep UHF RFID Carton Tags',
+        stateKey: 'capturedEpcs',
+        colSpan: 2,
+        rfid: {
+          epcPrefix: '3034',
+          maxTags: 200,
+          minRssiDbm: -68,
+          deduplicate: true,
+        },
+        required: true,
+      },
+      {
+        id: 'f-printer-ep',
+        kind: 'text',
+        label: 'Zebra Label Printer Endpoint',
+        stateKey: 'printerEndpoint',
+        placeholder: 'tcp://192.168.10.45:9100',
+        colSpan: 2,
+      },
+    ],
+    actions: [
+      {
+        id: 'btn-confirm-ship',
+        label: 'Confirm Shipment in JDE',
+        variant: 'primary',
+        actions: [
+          {
+            type: 'callOrchestration',
+            binding: 'confirmRfidShipment',
+            confirm: true,
+            inputs: {
+              ShipmentNumber: { $state: 'shipmentNumber' },
+              CarrierRoute: { $state: 'carrierRoute' },
+              CapturedEpcs: { $state: 'capturedEpcs' },
+            },
+            targetStateKey: 'confirmedBol',
+          },
+        ],
+      },
+      {
+        id: 'btn-print-carton',
+        label: 'Print ZPL Pallet Label',
+        variant: 'secondary',
+        disabled: { op: 'empty', value: { $state: 'shipmentNumber' } },
+        actions: [
+          {
+            type: 'printLabel',
+            label: 'Print ZPL Pallet Label',
+            format: 'zpl',
+            printerEndpoint: { $state: 'printerEndpoint' },
+            copies: 1,
+            zplTemplate:
+              '^XA^FO40,40^A0N,40,40^FDSHIPMENT {{state.shipmentNumber}}^FS^FO40,100^A0N,30,30^FDROUTE {{state.carrierRoute}}^FS^FO40,150^BCN,80,Y,N,N^FD{{state.shipmentNumber}}^FS^XZ',
+          },
+        ],
+      },
+    ],
+  }
+}
+
+/** Real-world Hadrian Manufacturing / Cardinal Glass RFID Ship Confirm & ZPL Carton Label (P4205). */
+export function buildRfidShipConfirmStack(existingIds: ReadonlySet<string>): StackSpec {
+  return {
+    version: 1,
+    meta: {
+      id: nextId('ba-rfid-ship-confirm', existingIds),
+      title: 'RFID Ship Confirm & Carton Label (P4205)',
+      subtitle:
+        'Multi-EPC UHF RFID carton sweep, route update, P4205 confirmation, and ZPL printing',
+      description:
+        'Combines Hadrian Manufacturing RFID WMS sweeps (INFOCUS) with Cardinal Glass self-service route updates and carton labeling (BLUEPRINT 4D).',
+      targets: ['e1', 'android'],
+    },
+    orchestrations: {
+      lookupShipment: {
+        name: 'ORCH_GET_SHIPMENT_LINES',
+        label: 'Lookup Shipment Lines (F49211)',
+        mode: 'query',
+        inputFormat: 'inputs',
+        resultPath: 'ServiceRequest1.fs_DATABROWSE_F49211.data.gridData.rowset',
+      },
+      confirmRfidShipment: {
+        name: 'ORCH_RFID_SHIP_CONFIRM',
+        label: 'Confirm RFID Shipment & Route (P4205 / P4915)',
+        mode: 'mutation',
+        inputFormat: 'inputs',
+        resultPath: 'billOfLading',
+        confirmTitle: 'Confirm shipment in EnterpriseOne?',
+        confirmMessage:
+          'Post P4205 ship confirmation and carrier route update for captured RFID cartons?',
+        confirmActionLabel: 'Confirm Shipment',
+        reconcileBinding: {
+          bindingKey: 'lookupShipment',
+          inputs: { ShipmentNumber: { $state: 'shipmentNumber' } },
+          summaryTemplate: 'Check F49211 shipment status for {{state.shipmentNumber}}.',
+          targetStateKey: 'shipmentLines',
+        },
+      },
+    },
+    initialState: {
+      scanInput: '',
+      shipmentNumber: '',
+      carrierRoute: '',
+      capturedEpcs: [],
+      printerEndpoint: 'tcp://192.168.10.45:9100',
+      shipmentLines: [],
+      confirmedBol: '',
+    },
+    initialCard: 'dock-ship',
+    cards: [
+      {
+        id: 'dock-ship',
+        title: 'Dock RFID Confirm',
+        description: 'Sweep carton EPCs, update carrier route, confirm P4205, and print ZPL label.',
+        blocks: [
+          buildRfidShipConfirmForm(),
+          {
+            kind: 'table',
+            id: 'shipment-lines-table',
+            title: 'Shipment Lines (F49211)',
+            rowsPath: 'shipmentLines',
+            emptyMessage: 'Scan a SHP-* barcode to inspect shipment lines.',
+            mobileCardTemplate: {
+              titleKey: 'F49211_LITM',
+              subtitleKey: 'F49211_DOCO',
+              badgeKey: 'F49211_NXTR',
+              metricKey: 'F49211_SOQS',
+            },
+            columns: [
+              { key: 'F49211_DOCO', label: 'Sales Order', width: 'compact' },
+              { key: 'F49211_LITM', label: 'Item Number', width: 'auto' },
+              { key: 'F49211_SOQS', label: 'Qty Shipped', format: 'number' },
+              { key: 'F49211_NXTR', label: 'Next Status', width: 'compact' },
+            ],
+          },
+        ],
+      },
+    ],
+  }
+}
