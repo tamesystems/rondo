@@ -115,4 +115,19 @@ describe('e1-rules oxlint plugin', () => {
       }),
     ).toEqual([])
   })
+
+  it('flags raw hex color literals outside SVG data URIs', () => {
+    const rule = plugin.rules['no-raw-hex-colors']
+    expect(runRule(rule, 'Literal', { type: 'Literal', value: '#003B8E' })).toEqual(['forbidden'])
+    expect(runRule(rule, 'Literal', { type: 'Literal', value: '1px solid #d4cfca' })).toEqual([
+      'forbidden',
+    ])
+    expect(
+      runRule(rule, 'Literal', {
+        type: 'Literal',
+        value: 'url("data:image/svg+xml,%3Csvg stroke=\'%235c5651\'/%3E")',
+      }),
+    ).toEqual([])
+    expect(runRule(rule, 'Literal', { type: 'Literal', value: 'var(--e1-brand)' })).toEqual([])
+  })
 })

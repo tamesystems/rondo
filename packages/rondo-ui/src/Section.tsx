@@ -105,7 +105,7 @@ const STEP_MARKERS: Record<StepState, { bg: string; fg: string; icon?: IconName;
   {
     upcoming: { bg: color.neutralTint, fg: color.textSecondary, label: ' (not started)' },
     current: { bg: color.action, fg: color.actionText, label: ' (current step)' },
-    complete: { bg: color.success, fg: '#FFFFFF', icon: 'check', label: ' (complete)' },
+    complete: { bg: color.success, fg: color.actionText, icon: 'check', label: ' (complete)' },
     success: outcomeMarker('success', 'check', ' (all succeeded)'),
     stopped: outcomeMarker('stopped', 'minusCircle', ' (stopped)'),
     warning: outcomeMarker('warning', 'alert', ' (needs attention)'),

@@ -97,4 +97,4 @@ export {
   type ThemeMode,
   type Tone,
 } from './styles.ts'
-export { darkTokens, tokens, type TokenName } from './tokens.ts'
+export { darkTokens, highContrastTokens, tokens, type TokenName } from './tokens.ts'

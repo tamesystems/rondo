@@ -2,7 +2,7 @@ import { css, on, type Handle, type RemixNode } from 'remix/component'
 
 import { ActionLink } from './Button.tsx'
 import { Icon, RondoMark, type IconName } from './icons.tsx'
-import { color, darkThemeScope, font, pageBounds, type ThemeMode } from './styles.ts'
+import { color, darkThemeScope, font, lightColor, pageBounds, type ThemeMode } from './styles.ts'
 import { tokens } from './tokens.ts'
 
 export interface PageHeaderLink {
@@ -224,9 +224,9 @@ const headerShell = css({
   background: color.headerBg,
   color: color.headerText,
   '@media print': {
-    background: '#ffffff',
-    color: '#161513',
-    borderBottom: '1px solid #d4cfca',
+    background: lightColor.surface,
+    color: lightColor.text,
+    borderBottom: `1px solid ${lightColor.border}`,
   },
 })
 

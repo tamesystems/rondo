@@ -107,6 +107,7 @@ endings, and tests format numbers in English whatever the machine's locale (`scr
 
 ## Conventions that keep changes local
 
+- All design tokens (colors, light/dark/high-contrast themes, type sizes, spacing, radii, shadows, and z-index layers) originate in `packages/rondo-ui/tokens/*.tokens.json` and compile through Kento (`pnpm run theme:generate`, verified by `pnpm run theme:check`, `scripts/architecture.test.ts`, and `e1-rules/no-raw-hex-colors`). Never hardcode hex palettes or hand-typed token scales in `styles.ts` or `theme.tsx`.
 - Code follows the TigerStyle rubric, with these repository settings: 150 lines per
   function (JSX render bodies run long), and `any`/`!` allowed in tests only. Elsewhere an invariant
   goes through `assert` in `assert.ts`, and an exhaustive `switch` ends in `assertNever`.

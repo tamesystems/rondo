@@ -398,3 +398,33 @@
   --rw-palette-brand-80: #b39554;
   --rw-palette-brand-90: #9d8249;
 }
+
+[data-rw-theme="high-contrast"] {
+  --rw-core-bg-body: #ffffff;
+  --rw-core-bg-scrim: color(srgb 0 0 0 / 0.72);
+  --rw-core-bg-selected: #dbeafe;
+  --rw-core-border-divider: #111827;
+  --rw-core-border-enabled: #000000;
+  --rw-core-border-focus: #003b8e;
+  --rw-core-brand-1: #003b8e;
+  --rw-core-brand-3: #00245c;
+  --rw-core-danger-1: #991b1b;
+  --rw-core-danger-secondary1: #b91c1c;
+  --rw-core-danger-secondary2: #fee2e2;
+  --rw-core-disabled-1: #e5e7eb;
+  --rw-core-info-1: #00245c;
+  --rw-core-info-secondary1: #003b8e;
+  --rw-core-info-secondary2: #dbeafe;
+  --rw-core-neutral-secondary3: #f3f4f6;
+  --rw-core-success-secondary1: #15803d;
+  --rw-core-success-secondary2: #dcfce7;
+  --rw-core-text-brand: #00245c;
+  --rw-core-text-danger: #7f1d1d;
+  --rw-core-text-disabled: #4b5563;
+  --rw-core-text-primary: #000000;
+  --rw-core-text-secondary: #1f2937;
+  --rw-core-text-success: #14532d;
+  --rw-core-text-warning: #78350f;
+  --rw-core-warning-secondary1: #b45309;
+  --rw-core-warning-secondary2: #fef3c7;
+}

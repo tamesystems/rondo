@@ -1,5 +1,7 @@
 import { css, type Handle } from 'remix/component'
 
+import { tokens } from './tokens.ts'
+
 const spin = css({
   '@keyframes e1-spin': { to: { transform: 'rotate(360deg)' } },
   animation: 'e1-spin 0.9s linear infinite',
@@ -91,8 +93,8 @@ export interface RondoMarkProps {
 const RONDO_RING_PATH = 'M 45 80 A 35 35 0 1 1 80 45 L 61 45 A 16 16 0 1 0 45 61 Z'
 const RONDO_QUAD_PATH = 'M 90 55 A 35 35 0 0 1 55 90 L 55 71 A 16 16 0 0 0 71 55 Z'
 const RONDO_TONES = {
-  light: { ring: '#161513', quad: '#00688c' },
-  dark: { ring: '#ffffff', quad: '#38a3c7' },
+  light: { ring: tokens['palette.neutral.190'], quad: tokens['palette.brand.120'] },
+  dark: { ring: tokens['palette.neutral.0'], quad: tokens['palette.brand.80'] },
   mono: { ring: 'currentColor', quad: 'currentColor' },
 } as const
 

@@ -4,6 +4,7 @@ import { createContext, useContext, useMemo, type ReactNode } from 'react'
 import {
   nativeDarkColors,
   nativeDimensions,
+  nativeHighContrastColors,
   nativeLightColors,
   nativeShadows,
 } from '@tamesystems/rondo-ui/native-tokens'
@@ -78,45 +79,15 @@ export const handheldMetrics = {
   shadowSheet: nativeShadows['shadow.lg'],
 } as const
 
-const HIGH_CONTRAST_PALETTE: NativePalette = {
-  bgBody: '#FFFFFF',
-  bgSurface: '#FFFFFF',
-  bgElevated: '#F3F4F6',
-  bgSelected: '#DBEAFE',
-  bgDisabled: '#E5E7EB',
-  border: '#111827',
-  borderStrong: '#000000',
-  borderFocus: '#003B8E',
-  textPrimary: '#000000',
-  textSecondary: '#1F2937',
-  textDisabled: '#4B5563',
-  brand: '#003B8E',
-  brandPressed: '#00245C',
-  brandContrast: '#FFFFFF',
-  tonalBg: '#DBEAFE',
-  tonalFg: '#00245C',
-  infoBg: '#DBEAFE',
-  infoFg: '#00245C',
-  infoBorder: '#003B8E',
-  successBg: '#DCFCE7',
-  successFg: '#14532D',
-  successBorder: '#15803D',
-  warningBg: '#FEF3C7',
-  warningFg: '#78350F',
-  warningBorder: '#B45309',
-  dangerBg: '#FEE2E2',
-  dangerFg: '#7F1D1D',
-  dangerBorder: '#B91C1C',
-  dangerSolid: '#B91C1C',
-  dangerContrast: '#FFFFFF',
-  scrim: 'rgba(0, 0, 0, 0.72)',
+function selectNativeColors(mode: NativeThemeMode) {
+  if (mode === 'high-contrast') {
+    return nativeHighContrastColors
+  }
+  return mode === 'dark' ? nativeDarkColors : nativeLightColors
 }
 
 export function buildNativePalette(mode: NativeThemeMode): NativePalette {
-  if (mode === 'high-contrast') {
-    return HIGH_CONTRAST_PALETTE
-  }
-  const c = mode === 'dark' ? nativeDarkColors : nativeLightColors
+  const c = selectNativeColors(mode)
   return {
     bgBody: c['core.bg.body'],
     bgSurface: c['core.bg.content'],

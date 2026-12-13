@@ -4,6 +4,24 @@ import { dirname, posix, resolve } from 'node:path'
 
 import { describe, expect, it } from 'vite-plus/test'
 
+import {
+  darkColor,
+  darkTokens,
+  dvt,
+  elevation,
+  highContrastTokens,
+  lightColor,
+  tokens,
+  typeScale,
+  zIndex,
+} from '../packages/rondo-ui/src/index.ts'
+import {
+  nativeDarkColors,
+  nativeHighContrastColors,
+  nativeLightColors,
+} from '../packages/rondo-ui/src/native-tokens.ts'
+import { buildNativePalette } from '../packages/rondo-ui-native/src/theme.tsx'
+
 const isTest = (file: string) => /(?:\.test|\/testing)\.tsx?$/.test(file)
 
 /** Imports and re-exports, including multiline declarations and literal dynamic imports. */
@@ -406,7 +424,52 @@ function checkMarkdownLinks(): string[] {
   return failures
 }
 
+function checkKentoTokenProvenance(): string[] {
+  const kentoWebValues = new Set<string>([
+    ...Object.values(tokens),
+    ...Object.values(darkTokens),
+    ...Object.values(highContrastTokens),
+  ])
+  const kentoNativeValues = new Set<string>([
+    ...Object.values(nativeLightColors),
+    ...Object.values(nativeDarkColors),
+    ...Object.values(nativeHighContrastColors),
+  ])
+  const failures: string[] = []
+  const verifyMap = (
+    name: string,
+    entries: readonly (readonly [string, string | number])[],
+    allowed: ReadonlySet<string>,
+  ) => {
+    for (const [key, val] of entries) {
+      const str = String(val)
+      if (!allowed.has(str)) {
+        failures.push(
+          `${name}.${key} = "${str}" is not a Kento-compiled token. Add it in packages/rondo-ui/tokens/ and run pnpm theme:generate.`,
+        )
+      }
+    }
+  }
+  verifyMap('lightColor', Object.entries(lightColor), kentoWebValues)
+  verifyMap('darkColor', Object.entries(darkColor), kentoWebValues)
+  verifyMap(
+    'dvt',
+    dvt.map((val, idx) => [String(idx), val] as const),
+    kentoWebValues,
+  )
+  verifyMap('elevation', Object.entries(elevation), kentoWebValues)
+  verifyMap('typeScale', Object.entries(typeScale), kentoWebValues)
+  verifyMap('zIndex', Object.entries(zIndex), kentoWebValues)
+  for (const mode of ['light', 'dark', 'high-contrast'] as const) {
+    verifyMap(`nativePalette(${mode})`, Object.entries(buildNativePalette(mode)), kentoNativeValues)
+  }
+  return failures
+}
+
 describe('architectural boundaries', () => {
+  it('derives all rondo-ui and rondo-ui-native token scales directly from Kento outputs', () => {
+    expect(checkKentoTokenProvenance()).toEqual([])
+  })
   it('keeps shared packages independent of apps and enforces pure boundaries', () => {
     expect(scan('packages/', packageViolation)).toEqual([])
   })

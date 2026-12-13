@@ -8,7 +8,7 @@ plugin = "css"
 output = "../redwood-tokens.css"
 contexts = true
 prefix = "rw"
-mode_selectors = { "theme=dark" = ".oj-color-invert, [data-rw-theme=\"dark\"]" }
+mode_selectors = { "theme=dark" = ".oj-color-invert, [data-rw-theme=\"dark\"]", "theme=high-contrast" = "[data-rw-theme=\"high-contrast\"]" }
 
 [validation]
 strict = true
@@ -72,3 +72,45 @@ foreground = "palette.brand.40"
 background = "palette.neutral.170"
 min_ratio = 4.5
 contexts = ["theme=dark"]
+
+[[tests.contrast]]
+name = "High-contrast primary ink meets WCAG AAA on white surface"
+foreground = "core.text.primary"
+background = "core.bg.content"
+min_ratio = 7.0
+contexts = ["theme=high-contrast"]
+
+[[tests.contrast]]
+name = "High-contrast brand CTA meets WCAG AAA contrast"
+foreground = "core.brand.contrast"
+background = "core.brand.1"
+min_ratio = 7.0
+contexts = ["theme=high-contrast"]
+
+[[tests.contrast]]
+name = "High-contrast danger CTA meets WCAG AAA contrast"
+foreground = "core.danger.contrast"
+background = "core.danger.1"
+min_ratio = 7.0
+contexts = ["theme=high-contrast"]
+
+[[tests.contrast]]
+name = "High-contrast success badge text meets WCAG AAA on success tint"
+foreground = "core.text.success"
+background = "core.success.secondary2"
+min_ratio = 7.0
+contexts = ["theme=high-contrast"]
+
+[[tests.contrast]]
+name = "High-contrast danger badge text meets WCAG AAA on danger tint"
+foreground = "core.text.danger"
+background = "core.danger.secondary2"
+min_ratio = 7.0
+contexts = ["theme=high-contrast"]
+
+[[tests.contrast]]
+name = "High-contrast warning badge text meets WCAG AAA on warning tint"
+foreground = "core.text.warning"
+background = "core.warning.secondary2"
+min_ratio = 7.0
+contexts = ["theme=high-contrast"]

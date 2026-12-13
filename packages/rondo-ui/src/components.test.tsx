@@ -18,6 +18,7 @@ import {
   StateScreen,
   SwitchField,
   TextField,
+  tokens,
   Tooltip,
   toIsoDateValue,
   toJdeDateValue,
@@ -200,8 +201,8 @@ describe('@tamesystems/rondo-ui components', () => {
       [...svg.querySelectorAll('path')].map((p) => p.getAttribute('fill')),
     )
     expect(fills).toEqual([
-      ['#161513', '#00688c'],
-      ['#ffffff', '#38a3c7'],
+      [tokens['palette.neutral.190'], tokens['palette.brand.120']],
+      [tokens['palette.neutral.0'], tokens['palette.brand.80']],
       ['currentColor', 'currentColor'],
     ])
   })

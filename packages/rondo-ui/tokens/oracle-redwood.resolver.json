@@ -26,6 +26,14 @@
           {
             "$ref": "dark.tokens.json"
           }
+        ],
+        "high-contrast": [
+          {
+            "$ref": "light.tokens.json"
+          },
+          {
+            "$ref": "high-contrast.tokens.json"
+          }
         ]
       }
     }

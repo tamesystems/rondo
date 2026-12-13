@@ -160,6 +160,21 @@ export default defineConfig({
         },
       },
       {
+        files: [
+          'packages/rondo-ui/src/**/*.{ts,tsx}',
+          'packages/rondo-ui-native/src/**/*.{ts,tsx}',
+        ],
+        excludeFiles: [
+          'packages/rondo-ui/src/tokens.ts',
+          'packages/rondo-ui/src/native-tokens.ts',
+          '**/*.test.{ts,tsx}',
+          '**/testing.{ts,tsx}',
+        ],
+        rules: {
+          'e1-rules/no-raw-hex-colors': 'error',
+        },
+      },
+      {
         files: ['scripts/oxlint-*-plugin.mjs'],
         rules: {
           'typescript/no-unsafe-argument': 'off',
