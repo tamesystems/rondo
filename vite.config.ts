@@ -171,6 +171,18 @@ export default defineConfig({
       },
       {
         files: [
+          'apps/**/*.tsx',
+          'packages/rondo-ignition-web/src/**/*.tsx',
+          'packages/rondo-orchestrator/src/**/*.tsx',
+          'packages/rondo-stacks/src/**/*.tsx',
+        ],
+        excludeFiles: ['**/*.test.tsx', '**/testing.tsx'],
+        rules: {
+          'e1-rules/no-raw-select': 'error',
+        },
+      },
+      {
+        files: [
           'apps/player/app/**/*.{ts,tsx}',
           'apps/player-android/src/**/*.{ts,tsx}',
           'apps/studio/app/**/*.{ts,tsx}',

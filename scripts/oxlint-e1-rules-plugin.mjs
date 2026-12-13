@@ -5,6 +5,7 @@
 // - e1-rules/no-hidden-file-input: never hide file upload inputs with `display: 'none'` (breaks keyboard focus).
 // - e1-rules/no-blocking-multi-fetch-in-ui: prevent Promise.all waterfalls across multiple fetches in UI `.tsx` files.
 // - e1-rules/no-hidden-loading-in-empty-branch: prevent loading flags from only rendering when empty without `aria-busy`.
+// - e1-rules/no-raw-select: enforce @tamesystems/rondo-ui <Select> / <SelectField> so every dropdown gets custom Redwood base-select styling.
 
 const vagueButtonLabels = new Set(['ok', 'proceed', 'execute', 'yes'])
 const genericErrorCopy = /^(?:something went wrong|invalid input)[.!]?$/i
@@ -359,6 +360,26 @@ const noHiddenLoadingInEmptyBranch = {
   },
 }
 
+const noRawSelect = {
+  meta: {
+    type: 'problem',
+    messages: {
+      forbidden:
+        'Use <Select> or <SelectField> from @tamesystems/rondo-ui instead of a raw <select> element so every dropdown receives custom Redwood base-select styling and ellipsis truncation.',
+    },
+    schema: [],
+  },
+  create(context) {
+    return {
+      JSXOpeningElement(node) {
+        if (node.name?.type === 'JSXIdentifier' && node.name.name === 'select') {
+          context.report({ node, messageId: 'forbidden' })
+        }
+      },
+    }
+  },
+}
+
 export default {
   meta: { name: 'e1-rules' },
   rules: {
@@ -368,5 +389,6 @@ export default {
     'no-hidden-file-input': noHiddenFileInput,
     'no-blocking-multi-fetch-in-ui': noBlockingMultiFetchInUi,
     'no-hidden-loading-in-empty-branch': noHiddenLoadingInEmptyBranch,
+    'no-raw-select': noRawSelect,
   },
 }

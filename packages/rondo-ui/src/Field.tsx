@@ -254,6 +254,100 @@ export interface SelectOption {
   readonly disabled?: boolean | undefined
 }
 
+export interface SelectOptionGroup {
+  readonly label: string
+  readonly options: readonly SelectOption[]
+}
+
+export type SelectSize = 'xs' | 'sm' | 'md'
+
+export interface SelectProps {
+  id?: string | undefined
+  ariaLabel?: string | undefined
+  title?: string | undefined
+  dataGridCell?: string | undefined
+  value: string
+  options?: readonly SelectOption[] | undefined
+  groups?: readonly SelectOptionGroup[] | undefined
+  placeholder?: string | undefined
+  disabled?: boolean | undefined
+  invalid?: boolean | undefined
+  describedBy?: string | undefined
+  size?: SelectSize | undefined
+  width?: 'full' | 'auto' | undefined
+  resetAfterChange?: boolean | undefined
+  onChange?: ((value: string) => void) | undefined
+  onKeyDown?: ((event: KeyboardEvent) => void) | undefined
+}
+
+function renderSelectOption(option: SelectOption): RemixNode {
+  return (
+    <option key={option.value} value={option.value} disabled={option.disabled}>
+      {option.icon !== undefined ? <Icon name={option.icon} size={14} /> : null}
+      <span>{option.label}</span>
+    </option>
+  )
+}
+
+function selectSizeStyle(size: SelectSize) {
+  if (size === 'sm') {
+    return selectSizeSm
+  }
+  return size === 'xs' ? selectSizeXs : undefined
+}
+
+/**
+ * Compact labelless Oracle JET Redwood select control with Chrome `appearance: base-select`
+ * popover styling, ellipsis truncation, icon/group support, and accessible keyboard semantics.
+ */
+export function Select(handle: Handle<SelectProps>) {
+  return () => {
+    const props = handle.props
+    const sizeMix = selectSizeStyle(props.size ?? 'md')
+    const widthMix = props.width === 'auto' ? selectWidthAuto : undefined
+    const placeholderDisabled = !props.resetAfterChange && props.value !== ''
+    return (
+      <select
+        id={props.id}
+        aria-label={props.ariaLabel}
+        title={props.title}
+        data-grid-cell={props.dataGridCell}
+        value={props.value}
+        disabled={props.disabled ?? false}
+        aria-invalid={props.invalid ? 'true' : undefined}
+        aria-describedby={props.describedBy}
+        mix={[
+          select,
+          sizeMix,
+          widthMix,
+          on('keydown', (event) => props.onKeyDown?.(event)),
+          on('change', (event) => {
+            props.onChange?.(event.currentTarget.value)
+            if (props.resetAfterChange) {
+              event.currentTarget.value = ''
+            }
+          }),
+        ]}
+      >
+        <button type="button">
+          <selectedcontent />
+        </button>
+        {props.placeholder !== undefined ? (
+          <option value="" disabled={placeholderDisabled}>
+            <span>{props.placeholder}</span>
+          </option>
+        ) : null}
+        {(props.options ?? []).map(renderSelectOption)}
+        {props.groups?.map((group) => (
+          <optgroup key={group.label} label={group.label}>
+            {group.options.map(renderSelectOption)}
+          </optgroup>
+        ))}
+      </select>
+    )
+  }
+}
+
 export interface SelectFieldProps {
   id?: string | undefined
   label: string
@@ -282,33 +376,36 @@ export function SelectField(handle: Handle<SelectFieldProps>) {
     } = handle.props
     return (
       <Field id={id} label={label} hint={hint} error={error}>
-        <select
+        <Select
           id={id}
           value={value}
+          options={options}
+          placeholder={placeholder}
           disabled={disabled}
-          aria-invalid={error ? 'true' : undefined}
-          aria-describedby={describedBy(id, hint, error)}
-          mix={[select, on('change', (event) => onChange?.(event.currentTarget.value))]}
-        >
-          <button type="button">
-            <selectedcontent />
-          </button>
-          {placeholder !== undefined ? (
-            <option value="" disabled={value !== ''}>
-              <span>{placeholder}</span>
-            </option>
-          ) : null}
-          {options.map((option) => (
-            <option key={option.value} value={option.value} disabled={option.disabled}>
-              {option.icon !== undefined ? <Icon name={option.icon} size={14} /> : null}
-              <span>{option.label}</span>
-            </option>
-          ))}
-        </select>
+          invalid={Boolean(error)}
+          describedBy={describedBy(id, hint, error)}
+          onChange={onChange}
+        />
       </Field>
     )
   }
 }
+
+const selectSizeSm = css({
+  height: '32px',
+  fontSize: typeScale.sm,
+  fontWeight: 500,
+})
+
+const selectSizeXs = css({
+  height: '26px',
+  fontSize: typeScale.xs,
+  fontWeight: 500,
+})
+
+const selectWidthAuto = css({
+  width: 'auto',
+})
 
 const fieldWrapper = css({
   display: 'grid',

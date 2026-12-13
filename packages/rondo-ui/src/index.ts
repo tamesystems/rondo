@@ -21,12 +21,16 @@ export {
 export { DetailDrawer, type DetailDrawerProps } from './DetailDrawer.tsx'
 export {
   Field,
+  Select,
   SelectField,
   TextAreaField,
   TextField,
   type FieldProps,
   type SelectFieldProps,
   type SelectOption,
+  type SelectOptionGroup,
+  type SelectProps,
+  type SelectSize,
   type TextAreaFieldProps,
   type TextFieldProps,
 } from './Field.tsx'

@@ -1,6 +1,14 @@
 import { css, on, ref, type Handle, type RemixNode } from 'remix/component'
 
-import { Button, color, font, requestRender, StatusBadge, typeScale } from '@tamesystems/rondo-ui'
+import {
+  Button,
+  color,
+  font,
+  requestRender,
+  Select,
+  StatusBadge,
+  typeScale,
+} from '@tamesystems/rondo-ui'
 
 import type {
   OrchestrationDocument,
@@ -168,26 +176,20 @@ function renderTargetRow(options: {
       </div>
       <div mix={wireRow}>
         <code mix={sourceTag}>{parsed.sourcePath || '(unmapped)'}</code>
-        <select
-          aria-label={`Transform for ${tr.input}`}
+        <Select
+          ariaLabel={`Transform for ${tr.input}`}
+          size="xs"
+          width="auto"
           value={parsed.transform}
-          mix={[
-            transformSelect,
-            on('change', (ev) => {
-              const nextKind = ev.currentTarget.value as WireTransformKind
-              onUpsert(step.id, idx, {
-                ...tr,
-                mapFrom: formatWireExpression(parsed.sourcePath, nextKind),
-              })
-            }),
-          ]}
-        >
-          {TRANSFORM_OPTIONS.map((opt) => (
-            <option key={opt.value} value={opt.value}>
-              {opt.label}
-            </option>
-          ))}
-        </select>
+          options={TRANSFORM_OPTIONS}
+          onChange={(nextVal) => {
+            const nextKind = nextVal as WireTransformKind
+            onUpsert(step.id, idx, {
+              ...tr,
+              mapFrom: formatWireExpression(parsed.sourcePath, nextKind),
+            })
+          }}
+        />
       </div>
       <div mix={previewRow}>
         <span mix={mutedTiny}>Preview:</span>
@@ -852,16 +854,6 @@ const sourceTag = css({
   overflow: 'hidden',
   textOverflow: 'ellipsis',
   whiteSpace: 'nowrap',
-})
-const transformSelect = css({
-  flexShrink: 0,
-  padding: '2px 4px',
-  borderRadius: '4px',
-  border: `1px solid ${color.border}`,
-  background: color.surface,
-  color: color.textSecondary,
-  fontSize: typeScale.xxs,
-  fontFamily: 'inherit',
 })
 const previewRow = css({
   display: 'flex',

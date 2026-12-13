@@ -7,6 +7,7 @@ import {
   font,
   Icon,
   requestRender,
+  Select,
   SelectField,
   SwitchField,
   TextAreaField,
@@ -229,20 +230,20 @@ function renderFormActionsList(
                     on('input', (ev) => updateAct({ controlId: ev.currentTarget.value })),
                   ]}
                 />
-                <select
-                  aria-label={`Action ${idx + 1} command`}
+                <Select
+                  ariaLabel={`Action ${idx + 1} command`}
+                  size="xs"
+                  width="auto"
                   value={act.command}
-                  mix={[
-                    inlineSelect,
-                    on('change', (ev) => updateAct({ command: ev.currentTarget.value })),
+                  options={[
+                    { value: 'SetControlValue', label: 'SetControlValue' },
+                    { value: 'DoAction', label: 'DoAction' },
+                    { value: 'SelectRow', label: 'SelectRow' },
+                    { value: 'SelectAllRows', label: 'SelectAllRows' },
+                    { value: 'SetQBEValue', label: 'SetQBEValue' },
                   ]}
-                >
-                  <option value="SetControlValue">SetControlValue</option>
-                  <option value="DoAction">DoAction</option>
-                  <option value="SelectRow">SelectRow</option>
-                  <option value="SelectAllRows">SelectAllRows</option>
-                  <option value="SetQBEValue">SetQBEValue</option>
-                </select>
+                  onChange={(command) => updateAct({ command })}
+                />
                 <input
                   aria-label={`Action ${idx + 1} value`}
                   value={act.value ?? ''}
@@ -403,22 +404,22 @@ function renderDataFiltersAndReturns(
                   on('input', (ev) => updateFilter({ column: ev.currentTarget.value })),
                 ]}
               />
-              <select
-                aria-label={`Filter ${idx + 1} operator`}
+              <Select
+                ariaLabel={`Filter ${idx + 1} operator`}
+                size="xs"
+                width="auto"
                 value={f.operator}
-                mix={[
-                  inlineSelect,
-                  on('change', (ev) => updateFilter({ operator: ev.currentTarget.value })),
+                options={[
+                  { value: 'EQUAL', label: 'EQUAL' },
+                  { value: 'NOT_EQUAL', label: 'NOT_EQUAL' },
+                  { value: 'GREATER', label: 'GREATER' },
+                  { value: 'GREATER_EQUAL', label: 'GREATER_EQUAL' },
+                  { value: 'LESS', label: 'LESS' },
+                  { value: 'LESS_EQUAL', label: 'LESS_EQUAL' },
+                  { value: 'CONTAINS', label: 'CONTAINS' },
                 ]}
-              >
-                <option value="EQUAL">EQUAL</option>
-                <option value="NOT_EQUAL">NOT_EQUAL</option>
-                <option value="GREATER">GREATER</option>
-                <option value="GREATER_EQUAL">GREATER_EQUAL</option>
-                <option value="LESS">LESS</option>
-                <option value="LESS_EQUAL">LESS_EQUAL</option>
-                <option value="CONTAINS">CONTAINS</option>
-              </select>
+                onChange={(operator) => updateFilter({ operator })}
+              />
               <input
                 aria-label={`Filter ${idx + 1} value`}
                 value={f.value}
@@ -577,21 +578,21 @@ function renderRuleEditor(
                         on('input', (ev) => updateCond({ left: ev.currentTarget.value })),
                       ]}
                     />
-                    <select
-                      aria-label={`Condition ${idx + 1} operator`}
+                    <Select
+                      ariaLabel={`Condition ${idx + 1} operator`}
+                      size="xs"
+                      width="auto"
                       value={cond.operator}
-                      mix={[
-                        inlineSelect,
-                        on('change', (ev) => updateCond({ operator: ev.currentTarget.value })),
+                      options={[
+                        { value: '==', label: '==' },
+                        { value: '!=', label: '!=' },
+                        { value: '>=', label: '>=' },
+                        { value: '<=', label: '<=' },
+                        { value: '>', label: '>' },
+                        { value: '<', label: '<' },
                       ]}
-                    >
-                      <option value="==">==</option>
-                      <option value="!=">!=</option>
-                      <option value=">=">&gt;=</option>
-                      <option value="<=">&lt;=</option>
-                      <option value=">">&gt;</option>
-                      <option value="<">&lt;</option>
-                    </select>
+                      onChange={(operator) => updateCond({ operator })}
+                    />
                     <input
                       aria-label={`Condition ${idx + 1} right operand`}
                       value={cond.right}
@@ -869,17 +870,6 @@ const inlineInputMono = css({
   height: '28px',
   width: '132px',
   padding: '0 7px',
-  borderRadius: '4px',
-  border: `1px solid ${color.borderStrong}`,
-  background: color.surface,
-  color: color.text,
-  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '-1px' },
-})
-const inlineSelect = css({
-  fontFamily: 'inherit',
-  fontSize: typeScale.xs,
-  height: '28px',
-  padding: '0 6px',
   borderRadius: '4px',
   border: `1px solid ${color.borderStrong}`,
   background: color.surface,

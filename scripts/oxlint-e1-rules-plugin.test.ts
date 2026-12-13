@@ -202,4 +202,18 @@ describe('e1-rules oxlint plugin', () => {
     h2['Program:exit']?.({})
     expect(reportedWithBusy).toEqual([])
   })
+
+  it('flags raw <select> elements outside rondo-ui', () => {
+    const rule = plugin.rules['no-raw-select']
+    expect(
+      runRule(rule, 'JSXOpeningElement', {
+        name: { type: 'JSXIdentifier', name: 'select' },
+      }),
+    ).toEqual(['forbidden'])
+    expect(
+      runRule(rule, 'JSXOpeningElement', {
+        name: { type: 'JSXIdentifier', name: 'Select' },
+      }),
+    ).toEqual([])
+  })
 })

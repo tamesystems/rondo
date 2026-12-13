@@ -6,7 +6,7 @@ import {
   type StackSpec,
   type TagQuality,
 } from '@tamesystems/rondo-stacks/core'
-import { Button, color, font, StatusBadge, typeScale } from '@tamesystems/rondo-ui'
+import { Button, color, font, Select, StatusBadge, typeScale } from '@tamesystems/rondo-ui'
 
 export interface IgnitionSimBarProps {
   readonly spec: StackSpec
@@ -142,28 +142,22 @@ export function renderIgnitionSimBar(options: IgnitionSimBarProps): RemixNode {
                     }),
                   ]}
                 />
-                <select
-                  aria-label={`OPC-UA quality for ${tagSpec.label}`}
+                <Select
+                  ariaLabel={`OPC-UA quality for ${tagSpec.label}`}
+                  size="xs"
+                  width="auto"
                   value={quality}
-                  mix={[
-                    qualitySelect,
-                    on('change', (event) => {
-                      const nextQ = (event.currentTarget as HTMLSelectElement).value as TagQuality
-                      options.bridge.setTag(key, {
-                        value: entry?.value ?? null,
-                        quality: nextQ,
-                        timestamp: Date.now(),
-                        sourcePath: tagSpec.defaultPath,
-                      })
-                    }),
-                  ]}
-                >
-                  {QUALITIES.map((q) => (
-                    <option key={q} value={q}>
-                      {q.toUpperCase()}
-                    </option>
-                  ))}
-                </select>
+                  options={QUALITIES.map((q) => ({ value: q, label: q.toUpperCase() }))}
+                  onChange={(nextVal) => {
+                    const nextQ = nextVal as TagQuality
+                    options.bridge.setTag(key, {
+                      value: entry?.value ?? null,
+                      quality: nextQ,
+                      timestamp: Date.now(),
+                      sourcePath: tagSpec.defaultPath,
+                    })
+                  }}
+                />
                 <StatusBadge
                   icon={quality === 'good' ? 'check' : 'alert'}
                   tone={qualityTone(quality)}
@@ -231,15 +225,6 @@ const tagInput = css({
   color: color.text,
   fontSize: typeScale.xs,
   fontFamily: font.mono,
-})
-const qualitySelect = css({
-  padding: '5px 8px',
-  borderRadius: '5px',
-  border: `1px solid ${color.borderStrong}`,
-  background: color.surface,
-  color: color.text,
-  fontSize: typeScale.xs,
-  fontWeight: 600,
 })
 const writeLogBox = css({
   display: 'flex',

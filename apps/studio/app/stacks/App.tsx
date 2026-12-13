@@ -54,7 +54,7 @@ import {
   readSavedTheme,
   requestRender,
   saveTheme,
-  select,
+  Select,
   StateScreen,
   TextField,
   type IconName,
@@ -728,22 +728,17 @@ function renderWorkbenchToolbar(options: {
             <label for="stack-picker" mix={pickerLabel}>
               Stack
             </label>
-            <select
+            <Select
               id="stack-picker"
-              aria-label="Active Stack"
+              ariaLabel="Active Stack"
+              size="sm"
               value={options.selectedId}
-              mix={[
-                select,
-                pickerSelect,
-                on('change', (event) => options.onSelectStack(event.currentTarget.value)),
-              ]}
-            >
-              {options.catalog.map((item) => (
-                <option key={item.meta.id} value={item.meta.id}>
-                  {`${item.meta.title} (${item.cards.length})`}
-                </option>
-              ))}
-            </select>
+              options={options.catalog.map((item) => ({
+                value: item.meta.id,
+                label: `${item.meta.title} (${item.cards.length})`,
+              }))}
+              onChange={(value) => options.onSelectStack(value)}
+            />
           </div>
           <Button size="sm" variant="secondary" onPress={options.onStartCreate}>
             + New
@@ -2124,13 +2119,6 @@ const pickerLabel = css({
   fontWeight: 600,
   color: color.textSecondary,
   flexShrink: 0,
-})
-const pickerSelect = css({
-  height: '32px',
-  fontSize: typeScale.sm,
-  fontWeight: 500,
-  flex: 1,
-  minWidth: 0,
 })
 const createHeader = css({
   display: 'flex',

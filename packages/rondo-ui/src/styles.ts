@@ -438,7 +438,15 @@ export const select = css({
       marginBlock: '4px',
       minWidth: 'anchor-size(width)',
       maxWidth: 'min(420px, 90vw)',
+      maxHeight: 'min(360px, 60vh)',
+      overflowY: 'auto',
       boxShadow: elevation.md,
+    },
+    '& optgroup': {
+      padding: '4px 0 2px',
+      fontSize: typeScale.xxs,
+      fontWeight: 700,
+      color: color.textSecondary,
     },
     '& option': {
       display: 'flex',

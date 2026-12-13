@@ -239,6 +239,11 @@ function renderStepEditButtons(
   }
   return (
     <>
+      {ctx.onBeginStepDrag ? (
+        <span mix={dragGripPill} title="Drag step to reorder" aria-hidden="true">
+          ⋮⋮ Drag
+        </span>
+      ) : null}
       {ctx.onMoveStep ? (
         <>
           <button
@@ -534,6 +539,14 @@ function isInteractiveChild(target: EventTarget | null): boolean {
   return target.closest('button, input, select, textarea, a') !== null
 }
 
+function isDragBlockingChild(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) {
+    return false
+  }
+  const control = target.closest('button, input, select, textarea, a')
+  return control !== null && !control.hasAttribute('data-drag-body')
+}
+
 function renderStepCard(
   step: OrchestrationStepNode,
   index: number,
@@ -564,8 +577,9 @@ function renderStepCard(
             isDimmedByLineage,
             isDragging,
           }),
+          ...(ctx.onBeginStepDrag ? [stepCardDraggable] : []),
           on('pointerdown', (ev) => {
-            if (!ctx.onBeginStepDrag || isInteractiveChild(ev.target)) {
+            if (!ctx.onBeginStepDrag || isDragBlockingChild(ev.target)) {
               return
             }
             ctx.onBeginStepDrag(step.id, ev, ev.currentTarget)
@@ -583,8 +597,13 @@ function renderStepCard(
         </div>
         <button
           type="button"
+          data-drag-body="true"
           aria-pressed={isSelected}
-          mix={[stepSelectBtn, on('click', () => ctx.onSelectStep(step.id))]}
+          mix={[
+            stepSelectBtn,
+            ...(ctx.onBeginStepDrag ? [stepCardDraggable] : []),
+            on('click', () => ctx.onSelectStep(step.id)),
+          ]}
         >
           <span mix={stepTitle}>{step.name}</span>
           {step.description ? <span mix={stepDesc}>{step.description}</span> : null}
@@ -1119,6 +1138,25 @@ const cardMiniBtn = css({
   fontFamily: 'inherit',
   '&:disabled': { opacity: 0.4, cursor: 'default' },
   '&:hover:not(:disabled)': { borderColor: color.brand, color: color.brand },
+})
+const dragGripPill = css({
+  display: 'inline-flex',
+  alignItems: 'center',
+  padding: '2px 6px',
+  borderRadius: '4px',
+  border: `1px dashed ${color.borderStrong}`,
+  background: color.surfaceSubtle,
+  color: color.textSecondary,
+  fontSize: typeScale.xxs,
+  fontWeight: 600,
+  letterSpacing: '0.02em',
+  cursor: 'grab',
+  userSelect: 'none',
+  '&:active': { cursor: 'grabbing' },
+})
+const stepCardDraggable = css({
+  cursor: 'grab',
+  '&:active': { cursor: 'grabbing' },
 })
 const cardMiniDangerBtn = css({
   appearance: 'none',

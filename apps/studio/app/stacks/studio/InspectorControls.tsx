@@ -16,6 +16,7 @@ import {
   font,
   Icon,
   muted,
+  Select,
   SelectField,
   TextField,
   typeScale,
@@ -207,34 +208,29 @@ export function renderInsertValuePicker(options: {
 
   return (
     <div mix={pickerRow}>
-      <select
+      <Select
         id={options.id}
-        aria-label="Insert dynamic value"
+        ariaLabel="Insert dynamic value"
+        size="xs"
         value=""
-        mix={[
-          inlinePickerSelect,
-          on('change', (event) => {
-            const token = event.currentTarget.value
-            if (token !== '') {
-              options.onInsert(token)
-              event.currentTarget.value = ''
-            }
-          }),
-        ]}
-      >
-        <option value="">+ Insert value…</option>
-        {grouped.map((group) => (
-          <optgroup key={group.category} label={group.category}>
-            {group.items.map((entry) => (
-              <option key={entry.key} value={entry.token}>
-                {entry.valuePreview !== undefined
-                  ? `${entry.label} = ${entry.valuePreview}`
-                  : entry.label}
-              </option>
-            ))}
-          </optgroup>
-        ))}
-      </select>
+        placeholder="+ Insert value…"
+        resetAfterChange
+        groups={grouped.map((group) => ({
+          label: group.category,
+          options: group.items.map((entry) => ({
+            value: entry.token,
+            label:
+              entry.valuePreview !== undefined
+                ? `${entry.label} = ${entry.valuePreview}`
+                : entry.label,
+          })),
+        }))}
+        onChange={(token) => {
+          if (token !== '') {
+            options.onInsert(token)
+          }
+        }}
+      />
     </div>
   )
 }
@@ -803,18 +799,6 @@ export function renderPredicateRuleEditor(options: {
 }
 
 const pickerRow = css({ display: 'flex', justifyContent: 'flex-end' })
-const inlinePickerSelect = css({
-  fontSize: typeScale.xxs,
-  fontWeight: 600,
-  color: color.brand,
-  background: color.brandTint,
-  border: `1px solid ${color.border}`,
-  borderRadius: '4px',
-  padding: '3px 6px',
-  cursor: 'pointer',
-  fontFamily: 'inherit',
-  maxWidth: '180px',
-})
 const ruleBox = css({
   display: 'grid',
   gap: '8px',

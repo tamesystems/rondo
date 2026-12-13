@@ -8,6 +8,7 @@ import {
   Icon,
   muted,
   ScrollingTable,
+  Select,
   StatusBadge,
   type FilterOption,
   type IconName,
@@ -57,11 +58,9 @@ import {
   bulkFillInput,
   bulkFillLabel,
   bulkFillRow,
-  bulkFillSelect,
   cellInput,
   cellInputInvalid,
   cellInputNumeric,
-  cellSelect,
   checkboxCell,
   checkboxInput,
   dragGhostCell,
@@ -219,33 +218,20 @@ function renderEditableCell(options: {
   const invalidMix = cellError !== undefined ? cellInputInvalid : undefined
   if (column.editType === 'select' && column.editOptions && column.editOptions.length > 0) {
     return (
-      <select
-        data-grid-cell={cellKeyAttr}
-        aria-label={ariaLabel}
-        aria-invalid={cellError !== undefined ? 'true' : undefined}
+      <Select
+        dataGridCell={cellKeyAttr}
+        ariaLabel={ariaLabel}
+        invalid={cellError !== undefined}
         title={cellError}
+        size="xs"
         value={rawText}
         disabled={disabled}
-        mix={[
-          cellSelect,
-          invalidMix,
-          on('keydown', (event) => handleGridCellEnter(event, block, column, rowId, callbacks)),
-          on('change', (event) =>
-            callbacks.onUpdateTableCell?.(
-              block.rowsPath,
-              rowId,
-              column.key,
-              event.currentTarget.value,
-            ),
-          ),
-        ]}
-      >
-        {column.editOptions.map((opt) => (
-          <option key={opt.value} value={opt.value}>
-            {opt.label}
-          </option>
-        ))}
-      </select>
+        options={column.editOptions}
+        onKeyDown={(event) => handleGridCellEnter(event, block, column, rowId, callbacks)}
+        onChange={(nextVal) =>
+          callbacks.onUpdateTableCell?.(block.rowsPath, rowId, column.key, nextVal)
+        }
+      />
     )
   }
   const numericMix = isNumericFormat(column.format) ? cellInputNumeric : undefined
@@ -599,21 +585,17 @@ function renderTableViewPanel(options: {
           </button>
         </div>
         <span mix={tableViewLabel}>Group by</span>
-        <select
-          aria-label={`Group ${block.title} rows by column`}
+        <Select
+          ariaLabel={`Group ${block.title} rows by column`}
+          size="xs"
+          width="auto"
           value={activeGroupBy}
-          mix={[
-            bulkFillSelect,
-            on('change', (event) => onSavePrefs({ ...prefs, groupBy: event.currentTarget.value })),
+          options={[
+            { value: '', label: 'None (flat list)' },
+            ...block.columns.map((col) => ({ value: col.key, label: col.label })),
           ]}
-        >
-          <option value="">None (flat list)</option>
-          {block.columns.map((col) => (
-            <option key={col.key} value={col.key}>
-              {col.label}
-            </option>
-          ))}
-        </select>
+          onChange={(groupBy) => onSavePrefs({ ...prefs, groupBy })}
+        />
         <div mix={tableViewSpacer} />
         <Button size="sm" variant="ghost" onPress={onResetPrefs}>
           Reset grid format
@@ -1020,43 +1002,30 @@ function renderBulkFillControls(options: {
   return (
     <div mix={bulkFillRow}>
       <span mix={bulkFillLabel}>{labelPrefix ?? 'Fill selected:'}</span>
-      <select
-        aria-label={`Column to fill in ${block.title}`}
+      <Select
+        ariaLabel={`Column to fill in ${block.title}`}
+        size="xs"
+        width="auto"
         value={activeCol.key}
         disabled={callbacks.busy}
-        mix={[
-          bulkFillSelect,
-          on('change', (event) => {
-            callbacks.onSetState(colStateKey, event.currentTarget.value)
-            callbacks.onSetState(valStateKey, '')
-          }),
-        ]}
-      >
-        {editableCols.map((col) => (
-          <option key={col.key} value={col.key}>
-            {col.label}
-          </option>
-        ))}
-      </select>
+        options={editableCols.map((col) => ({ value: col.key, label: col.label }))}
+        onChange={(nextCol) => {
+          callbacks.onSetState(colStateKey, nextCol)
+          callbacks.onSetState(valStateKey, '')
+        }}
+      />
       {activeCol.editType === 'select' &&
       activeCol.editOptions &&
       activeCol.editOptions.length > 0 ? (
-        <select
-          aria-label={`Fill value for ${activeCol.label}`}
+        <Select
+          ariaLabel={`Fill value for ${activeCol.label}`}
+          size="xs"
+          width="auto"
           value={draftVal}
           disabled={callbacks.busy}
-          mix={[
-            bulkFillSelect,
-            on('change', (event) => callbacks.onSetState(valStateKey, event.currentTarget.value)),
-          ]}
-        >
-          <option value="">Choose value…</option>
-          {activeCol.editOptions.map((opt) => (
-            <option key={opt.value} value={opt.value}>
-              {opt.label}
-            </option>
-          ))}
-        </select>
+          options={[{ value: '', label: 'Choose value…' }, ...activeCol.editOptions]}
+          onChange={(nextVal) => callbacks.onSetState(valStateKey, nextVal)}
+        />
       ) : (
         <input
           type="text"

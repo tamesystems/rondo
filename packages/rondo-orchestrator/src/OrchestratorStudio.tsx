@@ -20,6 +20,7 @@ import {
   font,
   Icon,
   requestRender,
+  Select,
   StatusBadge,
   zIndex,
   type Tone,
@@ -928,24 +929,19 @@ function renderProductCodeFilter(
   }
   if (productCodes.length > 4) {
     return (
-      <select
-        aria-label="Filter by JDE product code"
+      <Select
+        ariaLabel="Filter by JDE product code"
+        size="xs"
         value={st.productFilter}
-        mix={[
-          railSelect,
-          on('change', (e) => {
-            st.productFilter = e.currentTarget.value
-            onRender()
-          }),
+        options={[
+          { value: 'all', label: `All System Codes (${productCodes.length})` },
+          ...productCodes.map((code) => ({ value: code, label: `Sys ${code}` })),
         ]}
-      >
-        <option value="all">{`All System Codes (${productCodes.length})`}</option>
-        {productCodes.map((code) => (
-          <option key={code} value={code}>
-            {`Sys ${code}`}
-          </option>
-        ))}
-      </select>
+        onChange={(nextVal) => {
+          st.productFilter = nextVal
+          onRender()
+        }}
+      />
     )
   }
   return (
@@ -1008,32 +1004,20 @@ function renderCatalogSidebar(options: {
           </span>
         </div>
         <div mix={familyPickerRow}>
-          <select
+          <Select
             id="orch-component-type"
-            aria-label="UDO Component Family (19)"
+            ariaLabel="UDO Component Family (19)"
+            size="sm"
             value={st.componentId}
-            mix={[
-              railSelect,
-              on('change', (ev) => {
-                st.globalSearchMode = false
-                st.lifecycleFilter = 'all'
-                st.productFilter = 'all'
-                st.navTrail = []
-                void loadComponentCatalog(
-                  st,
-                  client,
-                  ev.currentTarget.value as StudioComponentId,
-                  onRender,
-                )
-              }),
-            ]}
-          >
-            {STUDIO_COMPONENTS.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.label}
-              </option>
-            ))}
-          </select>
+            options={STUDIO_COMPONENTS.map((c) => ({ value: c.id, label: c.label }))}
+            onChange={(nextVal) => {
+              st.globalSearchMode = false
+              st.lifecycleFilter = 'all'
+              st.productFilter = 'all'
+              st.navTrail = []
+              void loadComponentCatalog(st, client, nextVal as StudioComponentId, onRender)
+            }}
+          />
           <button
             type="button"
             aria-pressed={st.globalSearchMode}
@@ -2940,18 +2924,6 @@ const familyPickerRow = css({
   alignItems: 'center',
   gap: '5px',
   minWidth: 0,
-})
-const railSelect = css({
-  flex: 1,
-  minWidth: 0,
-  height: '28px',
-  padding: '0 6px',
-  borderRadius: '5px',
-  border: `1px solid ${color.borderStrong}`,
-  background: color.surface,
-  color: color.text,
-  fontSize: typeScale.xs,
-  fontFamily: 'inherit',
 })
 const railScopeBtn = css({
   appearance: 'none',
