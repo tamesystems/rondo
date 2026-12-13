@@ -457,6 +457,7 @@ describe('Ignition Perspective Phase I-2: bridge, runtime env & inline 444 re-au
     expect(tagStrip?.textContent).toContain('980')
     expect(tagStrip?.textContent).toContain('GOOD')
     expect(typeScale).toEqual({
+      xxs: tokens['font.size.body.2xs'],
       xs: tokens['font.size.body.xs'],
       sm: tokens['font.size.body.sm'],
       md: tokens['font.size.body.md'],

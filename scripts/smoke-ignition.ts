@@ -395,9 +395,21 @@ async function runScenario() {
   );
   report.survivedReloadReconcile = true;
 
-  // 5. Acknowledge reconcile, switch AIS to 200 -> verify success + onMutationSuccess + writeTag
+  // 5. Acknowledge reconcile (requires attestation checkbox first), switch AIS to 200 -> verify success + onMutationSuccess + writeTag
   const ackBtn = await until(() => findBtn('I checked JD Edwards'), 'acknowledge reconcile button');
-  ackBtn.click();
+  if (!ackBtn.disabled) {
+    throw new Error('Expected reconcile continue button to stay disabled until operator attests.');
+  }
+  const attestBox = await until(
+    () => document.querySelector('input[type="checkbox"]'),
+    'reconcile attestation checkbox',
+  );
+  attestBox.click();
+  await until(() => {
+    const b = findBtn('I checked JD Edwards');
+    return b && !b.disabled ? b : null;
+  }, 'enabled acknowledge reconcile button after attestation');
+  findBtn('I checked JD Edwards').click();
   await until(
     () => !document.body.innerText.includes('I checked JD Edwards'),
     'reconcile notice dismissed',
