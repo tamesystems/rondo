@@ -15,11 +15,7 @@ import {
   typeScale,
   zIndex,
 } from '../packages/rondo-ui/src/index.ts'
-import {
-  nativeDarkColors,
-  nativeHighContrastColors,
-  nativeLightColors,
-} from '../packages/rondo-ui/src/native-tokens.ts'
+import { themes as nativeThemes } from '../packages/rondo-ui-native/src/kento-tokens.ts'
 import { buildNativePalette } from '../packages/rondo-ui-native/src/theme.tsx'
 
 const isTest = (file: string) => /(?:\.test|\/testing)\.tsx?$/.test(file)
@@ -146,9 +142,7 @@ const PURE_STACK_FILES: ReadonlySet<string> = new Set([
 
 function pureSubpathViolation(file: string, specifier: string): string | undefined {
   if (
-    (file === 'packages/rondo-ui/src/format.ts' ||
-      file === 'packages/rondo-ui/src/links.ts' ||
-      file === 'packages/rondo-ui/src/native-tokens.ts') &&
+    (file === 'packages/rondo-ui/src/format.ts' || file === 'packages/rondo-ui/src/links.ts') &&
     specifier.startsWith('remix/component')
   ) {
     return 'a pure ui subpath imports the component runtime'
@@ -183,7 +177,7 @@ function packageViolation(file: string, specifier: string): string | undefined {
     pkg === 'rondo-ui-native' &&
     (specifier === '@tamesystems/rondo-ui' || specifier === '@tamesystems/rondo-stacks')
   ) {
-    return 'packages/rondo-ui-native must import pure subpaths (@tamesystems/rondo-ui/native-tokens, @tamesystems/rondo-stacks/core), not Remix 3 roots'
+    return 'packages/rondo-ui-native must import pure subpaths (@tamesystems/rondo-stacks/core), not Remix 3 roots'
   }
   const forbidden = PACKAGE_FORBIDDEN[pkg] ?? []
   if (forbidden.some((prefix) => specifier === prefix || specifier.startsWith(`${prefix}/`))) {
@@ -430,11 +424,13 @@ function checkKentoTokenProvenance(): string[] {
     ...Object.values(darkTokens),
     ...Object.values(highContrastTokens),
   ])
-  const kentoNativeValues = new Set<string>([
-    ...Object.values(nativeLightColors),
-    ...Object.values(nativeDarkColors),
-    ...Object.values(nativeHighContrastColors),
-  ])
+  const kentoNativeValues = new Set<string>(
+    [
+      ...(Object.values(nativeThemes.light) as unknown[]),
+      ...(Object.values(nativeThemes.dark) as unknown[]),
+      ...(Object.values(nativeThemes['high-contrast']) as unknown[]),
+    ].filter((value): value is string => typeof value === 'string'),
+  )
   const failures: string[] = []
   const verifyMap = (
     name: string,

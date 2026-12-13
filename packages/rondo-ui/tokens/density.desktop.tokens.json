@@ -1,0 +1,41 @@
+{
+  "density": {
+    "$type": "dimension",
+    "$description": "Desktop EnterpriseOne Classic Page compact ERP touch and layout density tokens.",
+    "controlHeight": {
+      "$description": "Standard input, select, and button height in desktop ERP density.",
+      "$value": {
+        "value": 36,
+        "unit": "px"
+      }
+    },
+    "controlHeightSmall": {
+      "$description": "Compact toolbar and row action button height in desktop ERP density.",
+      "$value": {
+        "value": 32,
+        "unit": "px"
+      }
+    },
+    "rowHeight": {
+      "$description": "Table and list row height in desktop ERP density.",
+      "$value": {
+        "value": 36,
+        "unit": "px"
+      }
+    },
+    "bodyFontSize": {
+      "$description": "Default form and body copy font size in desktop ERP density.",
+      "$value": {
+        "value": 14,
+        "unit": "px"
+      }
+    },
+    "checkboxSize": {
+      "$description": "Checkbox and selection indicator size in desktop ERP density.",
+      "$value": {
+        "value": 15,
+        "unit": "px"
+      }
+    }
+  }
+}

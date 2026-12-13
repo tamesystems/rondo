@@ -1,38 +1,54 @@
 {
   "name": "Oracle JET Redwood",
-  "description": "Oracle JET Redwood Design System (@oracle/oraclejet 21.1.0, UPL-1.0) \u2014 warm neutral & semantic color scales, data visualization palette, spacing, radii, shadows, motion, typography, and light/dark (.oj-color-invert) themes.",
+  "description": "Oracle JET Redwood Design System (@oracle/oraclejet 21.1.0, UPL-1.0) \u2014 warm neutral & semantic color scales, data visualization palette, spacing, radii, shadows, motion, typography, light/dark/high-contrast themes, and desktop/HMI touch density axes.",
   "version": "2025.10",
   "sets": {
     "primitives": {
       "description": "Foundational Redwood color palettes, spacing, border radii, shadows, animation curves, z-index layers, typography scales, and DVT colors.",
       "sources": [
         {
-          "$ref": "primitives.tokens.json"
+          "$ref": "packages/rondo-ui/tokens/primitives.tokens.json"
         }
       ]
     }
   },
   "modifiers": {
     "theme": {
-      "description": "Redwood color mode (:root light vs .oj-color-invert dark).",
+      "description": "Redwood color mode (:root light, .oj-color-invert dark, and WCAG AAA high-contrast).",
       "default": "light",
       "contexts": {
         "light": [
           {
-            "$ref": "light.tokens.json"
+            "$ref": "packages/rondo-ui/tokens/light.tokens.json"
           }
         ],
         "dark": [
           {
-            "$ref": "dark.tokens.json"
+            "$ref": "packages/rondo-ui/tokens/dark.tokens.json"
           }
         ],
         "high-contrast": [
           {
-            "$ref": "light.tokens.json"
+            "$ref": "packages/rondo-ui/tokens/light.tokens.json"
           },
           {
-            "$ref": "high-contrast.tokens.json"
+            "$ref": "packages/rondo-ui/tokens/high-contrast.tokens.json"
+          }
+        ]
+      }
+    },
+    "density": {
+      "description": "Layout & touch density axis (desktop EnterpriseOne ERP vs plant-floor Ignition HMI).",
+      "default": "desktop",
+      "contexts": {
+        "desktop": [
+          {
+            "$ref": "packages/rondo-ui/tokens/density.desktop.tokens.json"
+          }
+        ],
+        "hmi": [
+          {
+            "$ref": "packages/rondo-ui/tokens/density.hmi.tokens.json"
           }
         ]
       }
@@ -44,6 +60,9 @@
     },
     {
       "$ref": "#/modifiers/theme"
+    },
+    {
+      "$ref": "#/modifiers/density"
     }
   ]
 }

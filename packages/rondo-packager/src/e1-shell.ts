@@ -153,7 +153,7 @@ export async function runInHeadlessE1Shell(options: HeadlessSmokeOptions): Promi
   )
 
   let browser: ChildProcess | undefined
-  let deadline: NodeJS.Timeout | undefined
+  let deadline: ReturnType<typeof setTimeout> | undefined
 
   const finished = new Promise<string>((resolveReport, reject) => {
     const server = createServer((request, response) => {

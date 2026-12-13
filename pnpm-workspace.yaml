@@ -43,7 +43,7 @@ overrides:
   vitest: 5.1.2
 
 minimumReleaseAgeExclude:
-  - '@tamesystems/kento@0.1.1 || 0.3.0'
+  - '@tamesystems/kento@0.1.1 || 0.3.0 || 0.4.0'
   - '@expo/*'
   - babel-preset-expo
   - expo

@@ -15,16 +15,16 @@ zips for EnterpriseOne, which supplies identity and AIS orchestration calls. See
   validation, zip writer, git build versioning, Vite plugins, and the reusable E1 Shell iframe
   harness (`startInteractiveE1Shell`, `runInHeadlessE1Shell`, `checkProductionConfig`). Never imports `remix/component`
   or `@tamesystems/rondo-ui`.
-- `packages/rondo-ui` (`@tamesystems/rondo-ui`, `./format`, `./links`, `./native-tokens`): Oracle JET Redwood DTCG 2025.10 design
-  tokens compiled via Kento (`tokens/kento.toml` → `redwood-tokens.css`, `src/tokens.ts`, & `src/native-tokens.ts`, checked
-  with Kento WCAG AA contrast tests by `pnpm theme:check`), compact desktop ERP styles, DVT chart
+- `packages/rondo-ui` (`@tamesystems/rondo-ui`, `./format`, `./links`): Oracle JET Redwood DTCG 2025.10 design
+  tokens compiled natively via Kento (`kento.toml` → `redwood-tokens.css` & `src/kento-tokens.ts`, checked
+  with Kento WCAG AA/AAA contrast tests, `kento build --check`, and `kento audit` by `pnpm theme:check`), compact desktop ERP & HMI density styles, DVT chart
   palette, and reusable Remix 3 primitives (`PageShell`, `PageHeader`, `Button`, `ActionLink`,
   `Field`, `TextField`, `TextAreaField`, `SelectField`, `LookupField`, `DateField`, `SwitchField`,
   `FilterBar`, `ModalDialog`, `DetailDrawer`, `StateScreen`, `Banner`, `Section`,
-  `ScrollingTable`, `StatusBadge`, `Tooltip`, `Icon`). `./format`, `./links`, and `./native-tokens` stay free of `remix/component`.
+  `ScrollingTable`, `StatusBadge`, `Tooltip`, `Icon`). `./format` and `./links` stay free of `remix/component`.
 - `packages/rondo-ui-native` (`@tamesystems/rondo-ui-native`, `./renderer`): React Native 0.88 rugged handheld UI primitives
   (`ScanField`, `QuantityField`, `QuantityHero`, `ConfirmPanel`, `GuardedReconcileNotice`, `RecordRow`, `WorkflowFrame`, `TaskSheet`, `SelectControl`, `LookupSearch`, `BatchOutcome`, `DraftStatusScreen`)
-  and `<NativeStackRenderer>` built on `@tamesystems/rondo-ui/native-tokens` and `@tamesystems/rondo-stacks/core` (zero `remix/component`).
+  and `<NativeStackRenderer>` built on Kento's native React Native target (`src/kento-tokens.ts`) and `@tamesystems/rondo-stacks/core` (zero `remix/component`).
 - `packages/rondo-ignition-web` (`@tamesystems/rondo-ignition-web` + `./runtime`): Ignition 8.3 Perspective browser runtime bridge — thin React `E1StackPlayerBridge` + `E1StackPlayerPerspectiveMeta` (`ComponentRegistry` auto-registration) hosting Remix 3 `<IgnitionStackHost>` / `<StackRenderer viewport="hmi">` unchanged, Perspective `tagInputs` / `writeTag` `StackTagBridge`, Gateway SQLite checkpoint & lock `createIgnitionRuntimeEnv`, dark-theme sync, and inline `444` re-auth modal without unmounting `StackSession`.
 - `packages/rondo-ignition-module`: Ignition 8.3 Java 17 / Gradle multi-project SDK module (`common`, `gateway`, `designer`) packaging `E1Stacks-<version>.modl` via `io.ia.sdk.modl` — Perspective `e1.stacks.player` Designer component + `E1StackPlayerModelDelegate` (`TagAllowlistPolicy` + `GatewayTagManager`), `/data/e1-stacks/*` authenticated `RouteGroup` AIS proxy (`AisProxyClient`, RAM-only `AisSessionVault`), SQLite `WAL`+`FULL` durable `CheckpointStore` + station mutex leases, and JUnit 5 safety tests.
 - `packages/rondo-orchestrator` (`@tamesystems/rondo-orchestrator`, `./core`): independent JD Edwards Orchestrator Studio Workbench — allowlisted read-first `/jderest/studio` + public AIS adapter across all 19 Studio component mappings, lossless Orchestration Graph IR & round-trip serializer, `@statelyai/graph` + XState v6 (`xstate/graph`) compiler/analyzer (cycle checks, path enumeration, Mermaid & XState exports), cross-`StackSpec` reverse impact & contract drift tracer, local dry-run simulator, and Remix 3 `<OrchestratorStudio />` / `<FlowCanvas />` UI (integrated into `apps/studio` as the **Orchestrations** mode / `?mode=orchestrator`). `./core` stays free of `remix/component` and `@tamesystems/rondo-ui`.
@@ -68,8 +68,9 @@ pnpm page:new <slug> ["Title"] # scaffold a new EnterpriseOne Classic Page app u
 pnpm capture:jde --page=<slug> --orchestration=<name> --env=JDV920 --input=reply.json # sanitize & save a live AIS fixture
 pnpm run check:jde-drift # verify captured AIS fixtures under fixtures/jde/ against production classification
 pnpm run check:statecharts # verify XState v6 model sources and formal protocol invariants in docs/models/
-pnpm run theme:generate    # compile packages/rondo-ui/tokens/kento.toml with Kento → redwood-tokens.css + src/tokens.ts
-pnpm run theme:check       # run Kento DTCG + WCAG contrast tests and fail if generated tokens drift
+pnpm run theme:generate    # compile root kento.toml with Kento → redwood-tokens.css, rondo-ui/src/kento-tokens.ts, & rondo-ui-native/src/kento-tokens.ts
+pnpm run theme:check       # run kento check, lint, WCAG AA/AAA test, build --check, and kento audit (baseline-ratcheted)
+pnpm run theme:audit       # audit UI source files against Kento tokens using kento-audit-baseline.json
 ```
 
 Every command is built to work on Windows and Linux as well as macOS, and CI runs both, but nothing
@@ -107,7 +108,7 @@ endings, and tests format numbers in English whatever the machine's locale (`scr
 
 ## Conventions that keep changes local
 
-- All design tokens (colors, light/dark/high-contrast themes, type sizes, spacing, radii, shadows, and z-index layers) originate in `packages/rondo-ui/tokens/*.tokens.json` and compile through Kento (`pnpm run theme:generate`, verified by `pnpm run theme:check`, `scripts/architecture.test.ts`, and `e1-rules/no-raw-hex-colors`). Never hardcode hex palettes or hand-typed token scales in `styles.ts` or `theme.tsx`.
+- All design tokens (colors, light/dark/high-contrast themes, desktop/HMI density axes, type sizes, spacing, radii, shadows, and z-index layers) originate in `packages/rondo-ui/tokens/*.tokens.json` and compile natively through Kento (`kento.toml` via `pnpm run theme:generate`, verified by `pnpm run theme:check` — `kento check && kento lint && kento test && kento build --check && kento audit` — `scripts/architecture.test.ts`, `@tamesystems/kento/lint`, and `e1-rules/no-raw-hex-colors`). Never hardcode hex palettes or hand-typed token scales in `styles.ts` or `theme.tsx`.
 - Code follows the TigerStyle rubric, with these repository settings: 150 lines per
   function (JSX render bodies run long), and `any`/`!` allowed in tests only. Elsewhere an invariant
   goes through `assert` in `assert.ts`, and an exhaustive `switch` ends in `assertNever`.

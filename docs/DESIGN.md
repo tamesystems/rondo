@@ -61,7 +61,7 @@ DVT chart colors, and status that never relies on color alone.
 
 | # | Factor | What a 9/10 looks like |
 |---|---|---|
-| 1 | Native fit | Follows Oracle JET Redwood tokens compiled by Kento (`packages/rondo-ui/tokens/kento.toml`) at compact desktop ERP density. |
+| 1 | Native fit | Follows Oracle JET Redwood tokens compiled by Kento (`kento.toml` + `packages/rondo-ui/tokens/`) at compact desktop ERP density. |
 | 2 | Hierarchy | One obvious primary action per state; the eye lands on the next step first. |
 | 3 | Expectations up front | Limit, instructions, template, JDE link visible before upload. |
 | 4 | Density & alignment | Compact 4px-grid rhythm, aligned columns, no waste or cramping at 1000px. |

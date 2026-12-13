@@ -1,13 +1,7 @@
 /** @jsxImportSource react */
 import { createContext, useContext, useMemo, type ReactNode } from 'react'
 
-import {
-  nativeDarkColors,
-  nativeDimensions,
-  nativeHighContrastColors,
-  nativeLightColors,
-  nativeShadows,
-} from '@tamesystems/rondo-ui/native-tokens'
+import { themes as nativeThemes, tokens as nativeTokens } from './kento-tokens.ts'
 
 export type NativeThemeMode = 'light' | 'dark' | 'high-contrast'
 export type NativeTone = 'neutral' | 'info' | 'success' | 'warning' | 'danger'
@@ -55,35 +49,32 @@ export interface NativePalette {
 
 /** Rugged handheld spacing & touch geometry built on Kento Redwood numeric dp dimensions. */
 export const handheldMetrics = {
-  space1: nativeDimensions['spacing.1x'],
-  space2: nativeDimensions['spacing.2x'],
-  space3: nativeDimensions['spacing.3x'],
-  space4: nativeDimensions['spacing.4x'],
-  space5: nativeDimensions['spacing.5x'],
-  space6: nativeDimensions['spacing.6x'],
-  radiusSm: nativeDimensions['radius.sm'],
-  radiusMd: nativeDimensions['radius.md'],
-  radiusLg: nativeDimensions['radius.lg'],
-  radiusXl: nativeDimensions['radius.xl'],
-  radiusBadge: nativeDimensions['radius.badge'],
+  space1: nativeTokens['spacing.1x'],
+  space2: nativeTokens['spacing.2x'],
+  space3: nativeTokens['spacing.3x'],
+  space4: nativeTokens['spacing.4x'],
+  space5: nativeTokens['spacing.5x'],
+  space6: nativeTokens['spacing.6x'],
+  radiusSm: nativeTokens['radius.sm'],
+  radiusMd: nativeTokens['radius.md'],
+  radiusLg: nativeTokens['radius.lg'],
+  radiusXl: nativeTokens['radius.xl'],
+  radiusBadge: nativeTokens['radius.badge'],
   /** Gloved warehouse thumb target (48dp Android Material / Zebra ergonomics). */
   touchTargetMin: 48,
-  inputHeight: Math.max(48, nativeDimensions['size.textFieldHeight']),
-  fontXs: nativeDimensions['font.size.body.xs'],
-  fontSm: nativeDimensions['font.size.body.sm'],
-  fontMd: nativeDimensions['font.size.body.md'],
-  fontLg: nativeDimensions['font.size.body.lg'],
-  fontXl: nativeDimensions['font.size.heading.xs'],
-  fontHero: nativeDimensions['font.size.heading.lg'],
-  shadowCard: nativeShadows['shadow.xs'],
-  shadowSheet: nativeShadows['shadow.lg'],
+  inputHeight: Math.max(48, nativeTokens['size.textFieldHeight']),
+  fontXs: nativeTokens['font.size.body.xs'],
+  fontSm: nativeTokens['font.size.body.sm'],
+  fontMd: nativeTokens['font.size.body.md'],
+  fontLg: nativeTokens['font.size.body.lg'],
+  fontXl: nativeTokens['font.size.heading.xs'],
+  fontHero: nativeTokens['font.size.heading.lg'],
+  shadowCard: nativeTokens['shadow.xs'],
+  shadowSheet: nativeTokens['shadow.lg'],
 } as const
 
 function selectNativeColors(mode: NativeThemeMode) {
-  if (mode === 'high-contrast') {
-    return nativeHighContrastColors
-  }
-  return mode === 'dark' ? nativeDarkColors : nativeLightColors
+  return nativeThemes[mode]
 }
 
 export function buildNativePalette(mode: NativeThemeMode): NativePalette {

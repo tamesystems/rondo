@@ -1,6 +1,6 @@
 import { css } from 'remix/component'
 
-import { darkTokens, tokens } from './tokens.ts'
+import { darkTokens, resolveTokens, tokens } from './tokens.ts'
 
 // Oracle JET Redwood semantic tokens (compiled via Kento DTCG 2025.10) adapted for desktop
 // EnterpriseOne Classic Pages: warm stone surfaces, Redwood Bark primary CTAs, Redwood Teal
@@ -228,26 +228,28 @@ export const zIndex = {
   messages: Number(tokens['zIndex.messages']),
 } as const
 
+const hmiTokens = resolveTokens({ density: 'hmi' })
+
 export const density = {
-  controlHeight: 'var(--e1-control-height, 36px)',
-  controlHeightSmall: 'var(--e1-control-height-sm, 32px)',
-  rowHeight: 'var(--e1-row-height, 36px)',
-  bodyFontSize: 'var(--e1-font-body, 14px)',
-  checkboxSize: 'var(--e1-checkbox-size, 15px)',
+  controlHeight: `var(--e1-control-height, ${tokens['density.controlHeight']})`,
+  controlHeightSmall: `var(--e1-control-height-sm, ${tokens['density.controlHeightSmall']})`,
+  rowHeight: `var(--e1-row-height, ${tokens['density.rowHeight']})`,
+  bodyFontSize: `var(--e1-font-body, ${tokens['density.bodyFontSize']})`,
+  checkboxSize: `var(--e1-checkbox-size, ${tokens['density.checkboxSize']})`,
   radiusControl: tokens['radius.md'],
   radiusCard: tokens['radius.xl'],
   radiusBadge: tokens['radius.badge'],
   radiusPill: '999px',
 } as const
 
-/** Plant-floor HMI touch density scope (52px targets, 26px checkboxes & 16px body copy for 3-foot legibility). */
+/** Plant-floor HMI touch density scope compiled from Kento's `density=hmi` axis (52px targets, 26px checkboxes, 16px body copy). */
 export const hmiDensityScope = css({
-  '--e1-control-height': '52px',
-  '--e1-control-height-sm': '44px',
-  '--e1-row-height': '52px',
-  '--e1-font-body': '16px',
-  '--e1-checkbox-size': '26px',
-  fontSize: 'var(--e1-font-body, 16px)',
+  '--e1-control-height': hmiTokens['density.controlHeight'],
+  '--e1-control-height-sm': hmiTokens['density.controlHeightSmall'],
+  '--e1-row-height': hmiTokens['density.rowHeight'],
+  '--e1-font-body': hmiTokens['density.bodyFontSize'],
+  '--e1-checkbox-size': hmiTokens['density.checkboxSize'],
+  fontSize: `var(--e1-font-body, ${hmiTokens['density.bodyFontSize']})`,
 })
 
 const focusRing = {

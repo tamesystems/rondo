@@ -82,6 +82,11 @@
   --rw-core-warning-secondary2: #fdf2e5;
   --rw-core-warning-secondary3: #fef9f2;
   --rw-core-warning-secondaryContrast: #161513;
+  --rw-density-bodyFontSize: 14px;
+  --rw-density-checkboxSize: 15px;
+  --rw-density-controlHeight: 36px;
+  --rw-density-controlHeightSmall: 32px;
+  --rw-density-rowHeight: 36px;
   --rw-dvt-contrastLine: color(srgb 0.9608 0.9569 0.949 / 0.7);
   --rw-dvt-danger: #d63b25;
   --rw-dvt-itemBorderSelected: #161513;
@@ -427,4 +432,12 @@
   --rw-core-text-warning: #78350f;
   --rw-core-warning-secondary1: #b45309;
   --rw-core-warning-secondary2: #fef3c7;
+}
+
+[data-rw-density="hmi"] {
+  --rw-density-bodyFontSize: 16px;
+  --rw-density-checkboxSize: 26px;
+  --rw-density-controlHeight: 52px;
+  --rw-density-controlHeightSmall: 44px;
+  --rw-density-rowHeight: 52px;
 }

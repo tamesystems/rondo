@@ -59,10 +59,6 @@ export default defineConfig({
       '@tamesystems/rondo-ui-native': resolve(ROOT, 'packages/rondo-ui-native/src/index.ts'),
       '@tamesystems/rondo-ui/format': resolve(ROOT, 'packages/rondo-ui/src/format.ts'),
       '@tamesystems/rondo-ui/links': resolve(ROOT, 'packages/rondo-ui/src/links.ts'),
-      '@tamesystems/rondo-ui/native-tokens': resolve(
-        ROOT,
-        'packages/rondo-ui/src/native-tokens.ts',
-      ),
       '@tamesystems/rondo-ui': resolve(ROOT, 'packages/rondo-ui/src/index.ts'),
     },
   },
@@ -74,7 +70,10 @@ export default defineConfig({
       'docs/**',
       '.agents/**',
       '**/dist/**',
+      'kento-audit-baseline.json',
       'packages/rondo-ui/redwood-tokens.css',
+      'packages/rondo-ui/src/kento-tokens.ts',
+      'packages/rondo-ui-native/src/kento-tokens.ts',
       'packages/rondo-ui/tokens/**',
     ],
     singleQuote: true,
@@ -83,11 +82,21 @@ export default defineConfig({
     sortPackageJson: true,
   },
   lint: {
-    ignorePatterns: ['docs/**', '.agents/**', '**/dist/**'],
+    ignorePatterns: [
+      'docs/**',
+      '.agents/**',
+      '**/dist/**',
+      'packages/rondo-ui/src/kento-tokens.ts',
+      'packages/rondo-ui-native/src/kento-tokens.ts',
+    ],
     jsPlugins: [
       {
         name: 'e1-rules',
         specifier: import.meta.resolve('./scripts/oxlint-e1-rules-plugin.mjs'),
+      },
+      {
+        name: 'kento',
+        specifier: import.meta.resolve('@tamesystems/kento/lint'),
       },
     ],
     options: {
@@ -161,12 +170,39 @@ export default defineConfig({
       },
       {
         files: [
-          'packages/rondo-ui/src/**/*.{ts,tsx}',
+          'apps/player-android/src/**/*.{ts,tsx}',
+          'packages/rondo-ignition-web/src/**/*.{ts,tsx}',
           'packages/rondo-ui-native/src/**/*.{ts,tsx}',
+        ],
+        excludeFiles: ['**/*.test.{ts,tsx}', '**/testing.{ts,tsx}'],
+        rules: {
+          'kento/no-invalid-css-var': 'error',
+          'kento/no-raw-color': 'error',
+          'kento/no-raw-font-size': 'error',
+          'kento/no-raw-z-index': 'error',
+        },
+      },
+      {
+        files: [
+          'apps/player/app/**/*.{ts,tsx}',
+          'apps/studio/app/**/*.{ts,tsx}',
+          'packages/rondo-orchestrator/src/**/*.{ts,tsx}',
+          'packages/rondo-stacks/src/**/*.{ts,tsx}',
+          'packages/rondo-ui/src/**/*.{ts,tsx}',
         ],
         excludeFiles: [
           'packages/rondo-ui/src/tokens.ts',
-          'packages/rondo-ui/src/native-tokens.ts',
+          '**/*.test.{ts,tsx}',
+          '**/testing.{ts,tsx}',
+        ],
+        rules: {
+          'kento/no-invalid-css-var': 'error',
+        },
+      },
+      {
+        files: ['packages/rondo-ui/src/**/*.{ts,tsx}'],
+        excludeFiles: [
+          'packages/rondo-ui/src/tokens.ts',
           '**/*.test.{ts,tsx}',
           '**/testing.{ts,tsx}',
         ],

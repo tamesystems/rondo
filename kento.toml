@@ -1,14 +1,40 @@
 [project]
 name = "rondo-redwood"
 spec = "2025.10"
-resolver = "oracle-redwood.resolver.json"
+resolver = "packages/rondo-ui/tokens/oracle-redwood.resolver.json"
 
 [targets.css]
 plugin = "css"
-output = "../redwood-tokens.css"
+output = "packages/rondo-ui/redwood-tokens.css"
 contexts = true
 prefix = "rw"
-mode_selectors = { "theme=dark" = ".oj-color-invert, [data-rw-theme=\"dark\"]", "theme=high-contrast" = "[data-rw-theme=\"high-contrast\"]" }
+mode_selectors = { "theme=dark" = ".oj-color-invert, [data-rw-theme=\"dark\"]", "theme=high-contrast" = "[data-rw-theme=\"high-contrast\"]", "density=hmi" = "[data-rw-density=\"hmi\"]" }
+
+[targets.ts]
+plugin = "typescript"
+output = "packages/rondo-ui/src/kento-tokens.ts"
+contexts = true
+css_vars = true
+prefix = "rw"
+
+[targets.rn]
+plugin = "react-native"
+output = "packages/rondo-ui-native/src/kento-tokens.ts"
+contexts = true
+
+[audit]
+include = [
+  "packages/rondo-ui/src/**/*.{ts,tsx}",
+  "packages/rondo-ui-native/src/**/*.{ts,tsx}",
+  "packages/rondo-stacks/src/**/*.{ts,tsx}",
+  "packages/rondo-orchestrator/src/**/*.{ts,tsx}",
+  "packages/rondo-ignition-web/src/**/*.{ts,tsx}",
+  "apps/studio/app/**/*.{ts,tsx}",
+  "apps/player/app/**/*.{ts,tsx}",
+  "apps/player-android/src/**/*.{ts,tsx}",
+]
+exclude = ["**/*.test.ts", "**/*.test.tsx", "**/testing.ts", "**/testing.tsx"]
+baseline = "kento-audit-baseline.json"
 
 [validation]
 strict = true

@@ -9,6 +9,7 @@ import {
   handheldMetrics as m,
   NativeButton,
   NativeText,
+  nativeTokens,
   Notice,
   TaskSheet,
 } from '@tamesystems/rondo-ui-native'
@@ -239,7 +240,7 @@ const styles = StyleSheet.create({
     position: 'absolute',
     width: 24,
     height: 24,
-    borderColor: '#FFFFFF',
+    borderColor: nativeTokens['core.bg.content'],
   },
   cornerTl: {
     top: 0,

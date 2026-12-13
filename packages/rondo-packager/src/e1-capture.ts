@@ -249,7 +249,7 @@ export async function captureInHeadlessE1Shell(
   const profile = mkdtempSync(join(tmpdir(), 'e1-capture-'))
   let browser: ChildProcess | undefined
   let cdp: CdpClient | undefined
-  let deadline: NodeJS.Timeout | undefined
+  let deadline: ReturnType<typeof setTimeout> | undefined
   const steps: CapturedStep[] = []
 
   const server = createServer()

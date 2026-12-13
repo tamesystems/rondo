@@ -50,6 +50,15 @@ export {
   type WorkContextItem,
 } from './primitives.tsx'
 export {
+  axes as nativeAxes,
+  createStyles as createNativeTokenStyles,
+  resolveTokens as resolveNativeTokens,
+  themes as nativeThemes,
+  tokens as nativeTokens,
+  type ThemeName as NativeKentoThemeName,
+  type TokenName as NativeTokenName,
+} from './kento-tokens.ts'
+export {
   buildNativePalette,
   handheldMetrics,
   NativeThemeProvider,

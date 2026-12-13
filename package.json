@@ -51,12 +51,13 @@
     "studio:build": "pnpm --filter @tamesystems/rondo-studio build",
     "studio:dev": "pnpm --filter @tamesystems/rondo-studio dev",
     "test": "vp test",
-    "theme:check": "node scripts/generate-theme.ts --check",
-    "theme:generate": "node scripts/generate-theme.ts",
+    "theme:audit": "kento audit",
+    "theme:check": "kento check && kento lint && kento test && kento build --check && kento audit",
+    "theme:generate": "kento build",
     "verify": "vp check && pnpm run theme:check && pnpm run check:jde-drift && pnpm run check:statecharts && vp test run"
   },
   "devDependencies": {
-    "@tamesystems/kento": "0.3.0",
+    "@tamesystems/kento": "0.4.0",
     "@xstate/test": "catalog:",
     "fast-check": "catalog:",
     "happy-dom": "catalog:",

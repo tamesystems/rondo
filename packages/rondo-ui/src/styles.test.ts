@@ -1,14 +1,7 @@
 import { describe, expect, it } from 'vite-plus/test'
 
-import {
-  nativeDarkColors,
-  nativeDimensions,
-  nativeDurations,
-  nativeLightColors,
-  nativeShadows,
-  nativeZIndex,
-} from './native-tokens.ts'
 import { darkColor, lightColor, type Tone } from './styles.ts'
+import { axes, cssVar, resolveTokens, tokens } from './tokens.ts'
 
 type Rgb = readonly [number, number, number]
 
@@ -21,11 +14,24 @@ function parseHex(hex: string): Rgb {
 }
 
 function parseRgbAlpha(value: string): readonly [Rgb, number] {
-  const match = /^rgb\(\s*(\d+)\s+(\d+)\s+(\d+)\s*\/\s*([0-9.]+)\s*\)$/.exec(value)
-  if (match === null) {
-    throw new Error(`Unsupported color format: ${value}`)
+  const rgbMatch = /^rgb\(\s*(\d+)\s+(\d+)\s+(\d+)\s*\/\s*([0-9.]+)\s*\)$/.exec(value)
+  if (rgbMatch !== null) {
+    return [[Number(rgbMatch[1]), Number(rgbMatch[2]), Number(rgbMatch[3])], Number(rgbMatch[4])]
   }
-  return [[Number(match[1]), Number(match[2]), Number(match[3])], Number(match[4])]
+  const srgbMatch = /^color\(srgb\s+([0-9.]+)\s+([0-9.]+)\s+([0-9.]+)\s*\/\s*([0-9.]+)\s*\)$/.exec(
+    value,
+  )
+  if (srgbMatch !== null) {
+    return [
+      [
+        Math.round(Number(srgbMatch[1]) * 255),
+        Math.round(Number(srgbMatch[2]) * 255),
+        Math.round(Number(srgbMatch[3]) * 255),
+      ],
+      Number(srgbMatch[4]),
+    ]
+  }
+  throw new Error(`Unsupported color format: ${value}`)
 }
 
 function compositeOver(rgba: string, backgroundHex: string): Rgb {
@@ -141,28 +147,17 @@ describe.each([
   })
 })
 
-describe('Kento React Native Redwood tokens', () => {
-  it('emits React Native-compatible colors without CSS Color 4 slash syntax', () => {
-    const rnColor = /^(?:#[0-9a-f]{6}|rgba?\(\d+, \d+, \d+(?:, [0-9.]+)?\))$/
-    for (const [name, value] of [
-      ...Object.entries(nativeLightColors),
-      ...Object.entries(nativeDarkColors),
-    ]) {
-      expect(value, `${name} (${value})`).toMatch(rnColor)
-    }
-    expect(nativeLightColors['core.bg.body']).toBe('#fbf9f8')
-    expect(nativeDarkColors['core.bg.body']).toBe('#201e1c')
-  })
+describe('Kento multi-axis Redwood tokens', () => {
+  it('resolves desktop and HMI density axes alongside theme contexts', () => {
+    expect(tokens['density.controlHeight']).toBe('36px')
+    expect(tokens['density.bodyFontSize']).toBe('14px')
+    expect(axes.density.hmi['density.controlHeight']).toBe('52px')
+    expect(axes.density.hmi['density.checkboxSize']).toBe('26px')
 
-  it('emits numeric dp dimensions, ms durations, z-indices, and Android elevation shadows', () => {
-    expect(nativeDimensions['spacing.4x']).toBe(16)
-    expect(nativeDimensions['size.touchTargetMin']).toBe(36)
-    expect(nativeDimensions['radius.sm']).toBe(2)
-    expect(nativeDurations['animation.duration.medium']).toBe(200)
-    expect(nativeZIndex['zIndex.dialog']).toBe(1050)
-    expect(nativeShadows['shadow.md']).toMatchObject({
-      shadowColor: '#000000',
-      elevation: 6,
-    })
+    const darkHmi = resolveTokens({ theme: 'dark', density: 'hmi' })
+    expect(darkHmi['core.bg.body']).toBe('#201e1c')
+    expect(darkHmi['density.controlHeight']).toBe('52px')
+    expect(darkHmi['density.bodyFontSize']).toBe('16px')
+    expect(cssVar('density.controlHeight')).toBe('var(--rw-density-controlHeight)')
   })
 })

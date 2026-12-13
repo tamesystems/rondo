@@ -28,6 +28,7 @@ import {
   SelectField,
   StateScreen,
   TextField,
+  typeScale,
 } from '@tamesystems/rondo-ui'
 
 import {
@@ -638,4 +639,9 @@ const catalogBar = css({
   background: color.surface,
 })
 const reauthForm = css({ display: 'grid', gap: '10px' })
-const reauthCopy = css({ margin: 0, fontSize: '13px', color: color.textSecondary, lineHeight: 1.5 })
+const reauthCopy = css({
+  margin: 0,
+  fontSize: typeScale.sm,
+  color: color.textSecondary,
+  lineHeight: 1.5,
+})

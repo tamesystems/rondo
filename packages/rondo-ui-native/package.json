@@ -18,8 +18,7 @@
   },
   "dependencies": {
     "@tamesystems/rondo-host": "workspace:*",
-    "@tamesystems/rondo-stacks": "workspace:*",
-    "@tamesystems/rondo-ui": "workspace:*"
+    "@tamesystems/rondo-stacks": "workspace:*"
   },
   "devDependencies": {
     "@types/react": "catalog:",

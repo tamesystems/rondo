@@ -1,0 +1,41 @@
+{
+  "density": {
+    "$type": "dimension",
+    "$description": "Plant-floor Ignition HMI touch density tokens (52px targets, 26px checkboxes, 16px body copy for 3-foot legibility).",
+    "controlHeight": {
+      "$description": "Standard input, select, and button height in plant-floor HMI density.",
+      "$value": {
+        "value": 52,
+        "unit": "px"
+      }
+    },
+    "controlHeightSmall": {
+      "$description": "Secondary toolbar and row action button height in plant-floor HMI density.",
+      "$value": {
+        "value": 44,
+        "unit": "px"
+      }
+    },
+    "rowHeight": {
+      "$description": "Table and list row height in plant-floor HMI density.",
+      "$value": {
+        "value": 52,
+        "unit": "px"
+      }
+    },
+    "bodyFontSize": {
+      "$description": "Default form and body copy font size in plant-floor HMI density.",
+      "$value": {
+        "value": 16,
+        "unit": "px"
+      }
+    },
+    "checkboxSize": {
+      "$description": "Checkbox and selection indicator size in plant-floor HMI density.",
+      "$value": {
+        "value": 26,
+        "unit": "px"
+      }
+    }
+  }
+}

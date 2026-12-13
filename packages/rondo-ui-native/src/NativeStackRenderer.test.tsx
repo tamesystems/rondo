@@ -1,7 +1,6 @@
 /** @jsxImportSource react */
 import { act } from 'react'
 import { createRoot, type Root, type TestInstance } from 'test-renderer'
-import { nativeHighContrastColors } from '@tamesystems/rondo-ui/native-tokens'
 import { describe, expect, it, vi } from 'vite-plus/test'
 
 import type { StackSpec } from '@tamesystems/rondo-stacks/core'
@@ -11,6 +10,7 @@ import {
   GuardedReconcileNotice,
   NativeStackRenderer,
   NativeThemeProvider,
+  nativeThemes,
   QuantityField,
   ScanField,
   SignatureField,
@@ -406,8 +406,8 @@ describe('NativeStackRenderer', () => {
 
   it('supports high-contrast native palette, visible SignatureField ink strokes, and native decisionBar parity', async () => {
     const hc = buildNativePalette('high-contrast')
-    expect(hc.bgSurface).toBe(nativeHighContrastColors['core.bg.content'])
-    expect(hc.textPrimary).toBe(nativeHighContrastColors['core.text.primary'])
+    expect(hc.bgSurface).toBe(nativeThemes['high-contrast']['core.bg.content'])
+    expect(hc.textPrimary).toBe(nativeThemes['high-contrast']['core.text.primary'])
 
     const onChangeSig = vi.fn()
     const sigRoot = makeRoot()

@@ -286,8 +286,8 @@ importers:
   .:
     devDependencies:
       '@tamesystems/kento':
-        specifier: 0.3.0
-        version: 0.3.0
+        specifier: 0.4.0
+        version: 0.4.0
       '@xstate/test':
         specifier: 'catalog:'
         version: 2.0.0-beta.7(fast-check@4.11.0)(vitest@5.1.2)(xstate@6.0.0-beta.12)
@@ -556,9 +556,6 @@ importers:
       '@tamesystems/rondo-stacks':
         specifier: workspace:*
         version: link:../rondo-stacks
-      '@tamesystems/rondo-ui':
-        specifier: workspace:*
-        version: link:../rondo-ui
     devDependencies:
       '@types/react':
         specifier: 'catalog:'
@@ -2460,8 +2457,8 @@ packages:
       zod:
         optional: true
 
-  '@tamesystems/kento@0.3.0':
-    resolution: {integrity: sha512-Kjzw4mnxmKM1rkoLhchaZFSFLVxSHPmVh4Zg3M4g6EI0iyBB6Pc6UaAgL7/nJlWlsnXY8XxvzODNb88slHXfbg==}
+  '@tamesystems/kento@0.4.0':
+    resolution: {integrity: sha512-1He9OtpOTZNQ32ry29NsI8lb8sbKC9VBKC/UPeY1PHwd2nLkzhQqYJRI7I3o4RM51/NEGpLglLC7wj/IukcDEQ==}
     engines: {node: '>=18.0.0'}
     hasBin: true
 
@@ -6628,7 +6625,7 @@ snapshots:
       fflate: 0.8.3
       xstate: 6.0.0-beta.12
 
-  '@tamesystems/kento@0.3.0': {}
+  '@tamesystems/kento@0.4.0': {}
 
   '@testing-library/dom@10.4.2':
     dependencies:
