@@ -118,6 +118,28 @@ Even through JD Edwards EnterpriseOne **Release 25 / 26** (Tools 9.2.9 / 9.2.26,
 ### 4.4 Orchestrator Studio Wiring ✅
 - [x] **Mount same-origin Studio Gateway plugin in dev/preview:** Added `parseStudioGatewayEnv` & `studioGatewayFromEnv` (supporting both `configureServer` and `configurePreviewServer`) in `packages/rondo-packager/src/vite.ts` and registered it in `apps/studio/vite.config.ts`.
 
+### 4.5 Phase 20 — World-Class BA Primitives & Rondo v2.0 (Closing `BA_WORKFLOWS.md` Gaps)
+
+Structured around **2 core rewrites + 5 composable primitives** so all 8 real-world customer workflows in [`docs/BA_WORKFLOWS.md`](./BA_WORKFLOWS.md) can be authored cleanly without `setState` boilerplate or ad-hoc session bloat.
+
+#### Wave 1 — Reactive Data, Inline Media Viewer & Live CafeOne Sync (Fastest ROI, Zero Breaking Changes)
+- [ ] **Rewrite B — Declarative `resources` + Table `selectRecordKey`:** Add reactive read-only `spec.resources` (declarative `params` + `enabled` predicate, abort-on-change, stale-while-revalidate caching) and table `selectRecordKey` (binding a full selected row object instead of 6 manual `setState` actions). Refactor `ba-ap-voucher-exceptions` & `ba-cycle-count-approval` to prove ~50% spec reduction.
+- [ ] **Primitive 3 — Inline `DocumentViewer` (`@gap:inline-pdf-viewer`):** Upgrade `attachments` (`preview: 'inline' | 'split'`) in `WorkflowBlocks.tsx` to fetch authenticated `F00165` binaries (`/jde/file/download` & `/jderest/v2/file/download`) into strict-CSP-safe `Blob` URLs with side-by-side PDF/image zoom, rotate, and page controls on desktop Classic Pages.
+- [ ] **Primitive 2a — Live CafeOne Parent-Row `Signal` (`@gap:cafeone-live-sync`):** Generalize `spec.tags` into cross-target read-only `spec.signals` (`source: 'cafeone' | 'opcua' | 'gatewayStream'`); add JAS CafeOne parent-frame `postMessage` row-interconnect listener in `@tamesystems/rondo-host` so embedded Stacks refresh reactive `resources` live without reloading the iframe.
+
+#### Wave 2 — `StackSession` Kernel Rewrite, Unified `MutationJournal` & Durable Client Sagas
+- [ ] **Rewrite A — Split `StackSession` (3,746 lines) into `session-kernel.ts` + Unified `MutationJournal`:** Extract pure state/effect reducer and collapse `bulk-recovery.ts`, `pendingReconcile`, and `offline-queue.ts` into one durable, ordered `MutationJournal` (SQLite on mobile/Ignition, `sessionStorage`/IndexedDB on web) verified by XState v6 MBT + 30-seed DST.
+- [ ] **Primitive 1 — `Transaction` / `Saga` with `$step.<id>.*` & Blob Outbox (`@gap:multi-entity-saga`, `@gap:offline-media-queue`):** Add declarative multi-step `spec.transactions` supporting chained `orchestration` + `mediaUpload` steps, content-addressed local blob storage (`expo-file-system` / IndexedDB), deferred `$step.<id>.<field>` key resolution on reconnect, and a client-visible **Resume from Step N** recovery card (zero duplicate `AN8` / `DOCO` writes; never auto-replays `unknown` JDE writes).
+
+#### Wave 3 — Enterprise Approvals, Portal Gateway & Continuous Hardware Streams
+- [ ] **Primitive 4 — `ApprovalPolicy` + `DecisionBar` + Callback Bridge (`@gap:workflow-routing`, `@gap:external-actionable-push`):** Add declarative amount/role escalation tiers, mandatory reject reason codes, `@tamesystems/rondo-orchestrator` JDE Workflow/Notification blueprint export, and signed Gateway approval webhook callbacks for Microsoft Teams / Slack / mobile push.
+- [ ] **Primitive 5 — `Rondo Portal Gateway` (`@gap:guest-portal`):** Unify `studio-gateway.ts` / `E1StacksRouteCore.java` into an optional Node edge gateway supporting **Scoped Kiosk** mode (station badge/PIN audit header + RAM service-account token locked strictly to a Stack's declared orchestration allowlist) and **External Invite** mode (signed expiring invite JWT posting strictly into staging/approval queues).
+- [ ] **Primitive 2b — Continuous Gateway `InboundStream` (`@gap:continuous-peripheral-stream`):** Extend `spec.signals` (`source: 'gatewayStream'`) with SSE/WebSocket push from fixed dock-door RFID portals (LLRP) and inline checkweighers, plus rolling-window SPC chart aggregation.
+
+#### Durable Execution Engine Decision Record (Zone 1 vs. Zone 2)
+- **Zone 1 — Client Core (`@tamesystems/rondo-stacks/core` on Classic Page browsers, RN Hermes, Ignition browser):** **Keep zero-dependency custom `MutationJournal` (~400 LOC) verified by XState v6 MBT & DST.** Do *not* pull in DBOS (Node + Postgres only), Rivet Workflows (server Actor runtime), Effect v4 Workflow, or Alchemy Sagas (heavy Effect runtime + duplicate `Schema` + server-oriented replay defaults). JDE requires strict **checkpoint-before-dispatch → halt on `unknown` (never auto-replay)** inside static zero-backend Classic Page zips. Borrow Alchemy/Effect API ergonomics (`steps`, `$step.*`, `given/when/then` story tests).
+- **Zone 2 — Optional Server-Side `Rondo Portal Gateway` (Wave 3 multi-day SLA timers, Teams/Slack webhook wakeups, & fixed RFID/scale streams):** **Recommend Rivet Workflows (`@rivet-dev/workflows` / RivetKit)** first — self-hosted Node.js with embedded SQLite per Actor (zero mandatory Postgres/Temporal cluster for on-prem JDE CNC shops), cost-free indefinite waits (`race(approval, sleep('24h'))`), `maxRetries: 0` + `CriticalError` (enforcing our `dispatched`-before-AIS non-replay guard in actor SQLite state), and native WebSocket/Actor state for continuous hardware streams. **Runner-up:** DBOS Transact (`@dbos-inc/dbos-sdk`) for customers already standardized on PostgreSQL. Avoid Effect v4 Workflow / Alchemy Sagas unless migrating the entire backend off plain async/await + `remix/data-schema`.
+
 ---
 
 ## 5. Open Product & Rollout Decisions
