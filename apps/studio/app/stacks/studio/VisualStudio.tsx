@@ -90,13 +90,25 @@ import {
   selectionForFinding,
   stepUpSelection,
 } from './studio-helpers.ts'
+import {
+  hasStudioOverlay,
+  initialStudioOverlay,
+  openAddBlockOverlay,
+  openAddOrchOverlay,
+  openAiPromptOverlay,
+  openPatchPreviewOverlay,
+  STUDIO_OVERLAY_NONE,
+  toggleSimpleStudioOverlay,
+  type StudioActiveOverlay,
+  type StudioInitialPanel,
+} from './studio-overlay.ts'
 import { StudioInspector } from './StudioInspector.tsx'
 import { StudioOutlineRail } from './StudioOutlineRail.tsx'
 import { renderCardPills, StudioTopBar } from './StudioTopBar.tsx'
 import type { SimulatorCallTrace } from '../RunSimulatorBar.tsx'
 import { PublishPlayerModal } from '../PublishPlayerModal.tsx'
 
-export type StudioInitialPanel = 'outline' | 'copilot' | 'preflight' | 'history' | 'flowMap'
+export type { StudioInitialPanel } from './studio-overlay.ts'
 
 export interface VisualStudioProps {
   readonly spec: StackSpec
@@ -1401,20 +1413,7 @@ interface StudioState {
   measuredFrameWidth: number | undefined
   inlineEditTarget: 'stackTitle' | 'cardDesc' | undefined
   canvasInlineRenameKey: string | undefined
-  commandPaletteOpen: boolean
-  preflightOpen: boolean
-  historyOpen: boolean
-  addBlockTarget: AddBlockTarget | undefined
-  addOrchOpen: boolean
-  addOrchSourceKind: 'orchestration' | 'dataService'
-  aiPromptOpen: boolean
-  patchPreviewOpen: boolean
-  patchPreviewInitialJson: string | undefined
-  copilotOpen: boolean
-  snapshotsOpen: boolean
-  publishOpen: boolean
-  driftOpen: boolean
-  copiedPrompt: boolean
+  activeOverlay: StudioActiveOverlay
   undoToast: string | undefined
   patchError: string | undefined
   scriptSig: string
@@ -1423,16 +1422,9 @@ interface StudioState {
 
 function resetStudioOverlays(st: StudioState): void {
   st.patchError = undefined
-  st.addBlockTarget = undefined
   st.flowMapOpen = false
-  st.copilotOpen = false
-  st.preflightOpen = false
-  st.historyOpen = false
-  st.addOrchOpen = false
-  st.patchPreviewOpen = false
-  st.snapshotsOpen = false
-  st.publishOpen = false
-  st.driftOpen = false
+  st.activeOverlay = STUDIO_OVERLAY_NONE
+  st.copilotGhostPreview = undefined
   st.undoToast = undefined
   st.previewState = undefined
   st.previewScenario = 'sample'
@@ -1495,20 +1487,7 @@ function createInitialStudioState(props?: Partial<VisualStudioProps>): StudioSta
     measuredFrameWidth: undefined,
     inlineEditTarget: undefined,
     canvasInlineRenameKey: undefined,
-    commandPaletteOpen: false,
-    preflightOpen: initialPanel === 'preflight',
-    historyOpen: initialPanel === 'history',
-    addBlockTarget: undefined,
-    addOrchOpen: false,
-    addOrchSourceKind: 'orchestration',
-    aiPromptOpen: false,
-    patchPreviewOpen: false,
-    patchPreviewInitialJson: undefined,
-    copilotOpen: initialPanel === 'copilot',
-    snapshotsOpen: false,
-    publishOpen: false,
-    driftOpen: false,
-    copiedPrompt: false,
+    activeOverlay: initialStudioOverlay(initialPanel),
     undoToast: undefined,
     patchError: undefined,
     scriptSig: '',
@@ -1618,19 +1597,12 @@ function startCardDragSession(options: {
 }
 
 function hasOpenStudioOverlay(st: StudioState): boolean {
-  return (
-    st.aiPromptOpen ||
-    st.addBlockTarget !== undefined ||
-    st.addOrchOpen ||
-    st.commandPaletteOpen ||
-    st.preflightOpen ||
-    st.historyOpen ||
-    st.patchPreviewOpen ||
-    st.copilotOpen ||
-    st.snapshotsOpen ||
-    st.publishOpen ||
-    st.driftOpen
-  )
+  return hasStudioOverlay(st.activeOverlay)
+}
+
+function closeStudioOverlay(st: StudioState): void {
+  st.activeOverlay = STUDIO_OVERLAY_NONE
+  st.copilotGhostPreview = undefined
 }
 
 function handleStudioEscape(st: StudioState): void {
@@ -1640,18 +1612,7 @@ function handleStudioEscape(st: StudioState): void {
     return
   }
   if (hasOpenStudioOverlay(st)) {
-    st.aiPromptOpen = false
-    st.addBlockTarget = undefined
-    st.addOrchOpen = false
-    st.commandPaletteOpen = false
-    st.preflightOpen = false
-    st.historyOpen = false
-    st.patchPreviewOpen = false
-    st.patchPreviewInitialJson = undefined
-    st.copilotOpen = false
-    st.snapshotsOpen = false
-    st.publishOpen = false
-    st.driftOpen = false
+    closeStudioOverlay(st)
     return
   }
   if (st.flowMapOpen) {
@@ -1672,24 +1633,22 @@ const PALETTE_STATE_MUTATORS: Record<
     st.outlineOpen = !st.outlineOpen
   },
   preflight: (st) => {
-    st.preflightOpen = true
+    st.activeOverlay = { kind: 'preflight' }
   },
   snapshots: (st) => {
-    st.snapshotsOpen = true
+    st.activeOverlay = { kind: 'snapshots' }
   },
   publish: (st) => {
-    st.publishOpen = true
+    st.activeOverlay = { kind: 'publish' }
   },
   addDataService: (st) => {
-    st.addOrchSourceKind = 'dataService'
-    st.addOrchOpen = true
+    st.activeOverlay = openAddOrchOverlay('dataService')
   },
   addOrchestration: (st) => {
-    st.addOrchSourceKind = 'orchestration'
-    st.addOrchOpen = true
+    st.activeOverlay = openAddOrchOverlay('orchestration')
   },
   driftCheck: (st) => {
-    st.driftOpen = true
+    st.activeOverlay = { kind: 'drift' }
   },
   viewportCafeOne: (st) => {
     st.flowMapOpen = false
@@ -1711,7 +1670,7 @@ function runPaletteAction(options: {
   const { actionId, st, spec, applyPatch, onRender } = options
   if (actionId === 'addBlock') {
     const cardId = st.activeCardId || spec.initialCard
-    st.addBlockTarget = { cardId }
+    st.activeOverlay = openAddBlockOverlay({ cardId })
     onRender()
     return
   }
@@ -1732,75 +1691,74 @@ function renderAiStudioOverlays(
   onCommitSpec: (next: StackSpec) => void,
   onRender: () => void,
 ): RemixNode {
-  return (
-    <>
-      {st.aiPromptOpen
-        ? renderAiPromptModal(
-            spec,
-            st.copiedPrompt,
-            () => {
-              void navigator.clipboard
-                ?.writeText(buildStackCatalogPrompt({ currentSpec: spec }))
-                .catch(() => undefined)
-              st.copiedPrompt = true
-              onRender()
-            },
-            () => {
-              st.aiPromptOpen = false
-              onRender()
-            },
-          )
-        : null}
-      {st.patchPreviewOpen ? (
-        <PatchPreviewModal
-          currentSpec={spec}
-          initialJson={st.patchPreviewInitialJson}
-          onApply={(nextSpec) => {
-            st.patchPreviewOpen = false
-            st.patchPreviewInitialJson = undefined
-            onCommitSpec(nextSpec)
-          }}
-          onClose={() => {
-            st.patchPreviewOpen = false
-            st.patchPreviewInitialJson = undefined
-            onRender()
-          }}
-        />
-      ) : null}
-      {st.copilotOpen ? (
-        <AiCopilotDrawer
-          spec={spec}
-          selection={st.selection}
-          lastFailedTrace={lastFailedTrace}
-          ghostPreviewActive={st.copilotGhostPreview !== undefined}
-          onPreviewGhostDiff={(nextSpec, diff) => {
-            st.copilotGhostPreview = { spec: nextSpec, diff }
-            onRender()
-          }}
-          onClearGhostDiff={() => {
-            if (st.copilotGhostPreview !== undefined) {
-              st.copilotGhostPreview = undefined
-              onRender()
-            }
-          }}
-          onApplySpec={(nextSpec) => {
-            st.copilotGhostPreview = undefined
-            onCommitSpec(nextSpec)
-          }}
-          onInspectInPatchModal={(rawJson) => {
-            st.patchPreviewInitialJson = rawJson
-            st.patchPreviewOpen = true
-            onRender()
-          }}
-          onClose={() => {
-            st.copilotOpen = false
+  const overlay = st.activeOverlay
+  if (overlay.kind === 'aiPrompt') {
+    return renderAiPromptModal(
+      spec,
+      overlay.copied,
+      () => {
+        void navigator.clipboard
+          ?.writeText(buildStackCatalogPrompt({ currentSpec: spec }))
+          .catch(() => undefined)
+        st.activeOverlay = { kind: 'aiPrompt', copied: true }
+        onRender()
+      },
+      () => {
+        closeStudioOverlay(st)
+        onRender()
+      },
+    )
+  }
+  if (overlay.kind === 'patchPreview') {
+    return (
+      <PatchPreviewModal
+        currentSpec={spec}
+        initialJson={overlay.initialJson}
+        onApply={(nextSpec) => {
+          closeStudioOverlay(st)
+          onCommitSpec(nextSpec)
+        }}
+        onClose={() => {
+          closeStudioOverlay(st)
+          onRender()
+        }}
+      />
+    )
+  }
+  if (overlay.kind === 'copilot') {
+    return (
+      <AiCopilotDrawer
+        spec={spec}
+        selection={st.selection}
+        lastFailedTrace={lastFailedTrace}
+        ghostPreviewActive={st.copilotGhostPreview !== undefined}
+        onPreviewGhostDiff={(nextSpec, diff) => {
+          st.copilotGhostPreview = { spec: nextSpec, diff }
+          onRender()
+        }}
+        onClearGhostDiff={() => {
+          if (st.copilotGhostPreview !== undefined) {
             st.copilotGhostPreview = undefined
             onRender()
-          }}
-        />
-      ) : null}
-    </>
-  )
+          }
+        }}
+        onApplySpec={(nextSpec) => {
+          st.copilotGhostPreview = undefined
+          onCommitSpec(nextSpec)
+        }}
+        onInspectInPatchModal={(rawJson) => {
+          st.copilotGhostPreview = undefined
+          st.activeOverlay = openPatchPreviewOverlay(rawJson)
+          onRender()
+        }}
+        onClose={() => {
+          closeStudioOverlay(st)
+          onRender()
+        }}
+      />
+    )
+  }
+  return null
 }
 
 function renderBlockPickerOverlay(options: {
@@ -1810,36 +1768,36 @@ function renderBlockPickerOverlay(options: {
   readonly onRender: () => void
 }): RemixNode {
   const { st, spec, onPatch, onRender } = options
-  if (st.addBlockTarget === undefined) {
+  if (st.activeOverlay.kind !== 'addBlock') {
     return null
   }
+  const target = st.activeOverlay.target
   return renderBlockPicker(
-    st.addBlockTarget,
+    target,
     (kind) => {
-      const target = st.addBlockTarget
-      const targetCard = spec.cards.find((c) => c.id === target?.cardId) ?? spec.cards[0]
+      const targetCard = spec.cards.find((c) => c.id === target.cardId) ?? spec.cards[0]
       if (!targetCard) {
-        st.addBlockTarget = undefined
+        closeStudioOverlay(st)
         onRender()
         return
       }
       const block = createStarterBlock(kind, collectBlockIds(targetCard.blocks))
-      st.addBlockTarget = undefined
+      closeStudioOverlay(st)
       st.flowMapOpen = false
       onPatch(
         {
           op: 'addBlock',
           cardId: targetCard.id,
-          parentBlockId: target?.parentBlockId,
-          pane: target?.pane,
-          index: target?.index,
+          parentBlockId: target.parentBlockId,
+          pane: target.pane,
+          index: target.index,
           block,
         },
         { kind: 'block', cardId: targetCard.id, blockId: block.id },
       )
     },
     () => {
-      st.addBlockTarget = undefined
+      closeStudioOverlay(st)
       onRender()
     },
   )
@@ -1856,6 +1814,7 @@ function renderStudioOverlays(options: {
   readonly onRender: () => void
 }): RemixNode {
   const { st, spec } = options
+  const overlay = st.activeOverlay
   return (
     <>
       {renderBlockPickerOverlay(options)}
@@ -1864,13 +1823,13 @@ function renderStudioOverlays(options: {
           <Banner tone="danger" headline="Could not apply edit" guidance={st.patchError} />
         </div>
       ) : null}
-      {st.addOrchOpen ? (
+      {overlay.kind === 'addOrch' ? (
         <AddOrchestrationModal
           client={options.enterpriseOne.client}
           existingKeys={Object.keys(spec.orchestrations)}
-          initialSourceKind={st.addOrchSourceKind}
+          initialSourceKind={overlay.sourceKind}
           onAdd={(key, binding, detected) => {
-            st.addOrchOpen = false
+            closeStudioOverlay(st)
             if (detected !== undefined) {
               const targetCardId = 'cardId' in st.selection ? st.selection.cardId : spec.initialCard
               const wired = applyDetectedOrchestrationToSpec(
@@ -1894,7 +1853,7 @@ function renderStudioOverlays(options: {
             )
           }}
           onGenerateCard={(orch, mode, target) => {
-            st.addOrchOpen = false
+            closeStudioOverlay(st)
             options.onRender()
             const client = options.enterpriseOne.client
             const loadJargon =
@@ -1917,7 +1876,7 @@ function renderStudioOverlays(options: {
             })
           }}
           onClose={() => {
-            st.addOrchOpen = false
+            closeStudioOverlay(st)
             options.onRender()
           }}
         />
@@ -1929,41 +1888,41 @@ function renderStudioOverlays(options: {
         options.onCommitSpec,
         options.onRender,
       )}
-      {st.snapshotsOpen ? (
+      {overlay.kind === 'snapshots' ? (
         <SnapshotsModal
           spec={spec}
           onRestore={(restored) => {
-            st.snapshotsOpen = false
+            closeStudioOverlay(st)
             options.onCommitSpec(restored)
           }}
           onClose={() => {
-            st.snapshotsOpen = false
+            closeStudioOverlay(st)
             options.onRender()
           }}
         />
       ) : null}
-      {st.publishOpen ? (
+      {overlay.kind === 'publish' ? (
         <PublishPlayerModal
           spec={spec}
           enterpriseOne={options.enterpriseOne}
           onClose={() => {
-            st.publishOpen = false
+            closeStudioOverlay(st)
             options.onRender()
           }}
         />
       ) : null}
-      {st.driftOpen ? (
+      {overlay.kind === 'drift' ? (
         <DriftCheckModal
           spec={spec}
           enterpriseOne={options.enterpriseOne}
           onApplyPatch={(patch) => options.onPatch(patch)}
           onClose={() => {
-            st.driftOpen = false
+            closeStudioOverlay(st)
             options.onRender()
           }}
         />
       ) : null}
-      {st.commandPaletteOpen ? (
+      {overlay.kind === 'commandPalette' ? (
         <CommandPaletteModal
           spec={spec}
           onSelectTarget={(next) => {
@@ -1980,7 +1939,9 @@ function renderStudioOverlays(options: {
             })
           }
           onClose={() => {
-            st.commandPaletteOpen = false
+            if (st.activeOverlay.kind === 'commandPalette') {
+              closeStudioOverlay(st)
+            }
             options.onRender()
           }}
         />
@@ -2014,7 +1975,7 @@ function jumpToPreflightFinding(
 ): void {
   const target = selectionForFinding(viewSpec, finding)
   st.activeCardId = target.cardId ?? st.activeCardId
-  st.preflightOpen = false
+  closeStudioOverlay(st)
   setSelection(target.selection)
 }
 
@@ -2113,7 +2074,7 @@ function jumpStudioHistory(
     target.kind === 'past'
       ? jumpToPastHistory(st.history, target.index)
       : jumpToFutureHistory(st.history, target.index)
-  st.historyOpen = false
+  closeStudioOverlay(st)
   if (st.history.present !== undefined) {
     st.selection = reconcileSelectionAfterSpecChange(st.history.present, st.selection)
     onChange(st.history.present)
@@ -2182,21 +2143,27 @@ function applyStudioPatch(
   )
 }
 
-type StudioModalKey =
-  | 'addOrchOpen'
-  | 'aiPromptOpen'
-  | 'patchPreviewOpen'
-  | 'copilotOpen'
-  | 'snapshotsOpen'
-  | 'publishOpen'
-  | 'driftOpen'
-
-function openStudioModal(st: StudioState, key: StudioModalKey, onRender: () => void): void {
-  if (key === 'aiPromptOpen') {
-    st.copiedPrompt = false
+function openStudioOverlay(
+  st: StudioState,
+  overlay: StudioActiveOverlay,
+  onRender: () => void,
+): void {
+  if (overlay.kind !== 'copilot') {
+    st.copilotGhostPreview = undefined
   }
-  st[key] = true
+  st.activeOverlay = overlay
   onRender()
+}
+
+function closeOverlayIfKind(
+  st: StudioState,
+  kind: StudioActiveOverlay['kind'],
+  onRender?: () => void,
+): void {
+  if (st.activeOverlay.kind === kind) {
+    st.activeOverlay = STUDIO_OVERLAY_NONE
+    onRender?.()
+  }
 }
 
 function renderStudioTopBar(options: {
@@ -2259,9 +2226,9 @@ function renderStudioTopBar(options: {
       historyPresentLabel={st.history.presentLabel}
       historyPresentTimestamp={st.history.presentTimestamp}
       historyFutureLabels={st.history.futureLabels}
-      historyOpen={st.historyOpen}
+      historyOpen={st.activeOverlay.kind === 'history'}
       findings={findings}
-      preflightOpen={st.preflightOpen}
+      preflightOpen={st.activeOverlay.kind === 'preflight'}
       onOpenSnapshots={onOpenSnapshots}
       onToggleOutline={() => {
         st.outlineOpen = !st.outlineOpen
@@ -2279,16 +2246,16 @@ function renderStudioTopBar(options: {
       }}
       onToggleFlowMap={() => {
         st.flowMapOpen = !st.flowMapOpen
-        st.addBlockTarget = undefined
+        closeOverlayIfKind(st, 'addBlock')
         onRender()
       }}
       onOpenCommandPalette={() => {
-        st.commandPaletteOpen = true
+        st.activeOverlay = { kind: 'commandPalette' }
         onRender()
       }}
       onSelectCard={(cardId) => {
         st.activeCardId = cardId
-        st.addBlockTarget = undefined
+        closeOverlayIfKind(st, 'addBlock')
         st.flowMapOpen = false
         setSelection({ kind: 'card', cardId })
       }}
@@ -2313,18 +2280,13 @@ function renderStudioTopBar(options: {
       onUndo={() => stepHistory('undo')}
       onRedo={() => stepHistory('redo')}
       onToggleHistory={() => {
-        st.historyOpen = !st.historyOpen
-        st.preflightOpen = false
+        st.activeOverlay = toggleSimpleStudioOverlay(st.activeOverlay, 'history')
         onRender()
       }}
-      onCloseHistory={() => {
-        st.historyOpen = false
-        onRender()
-      }}
+      onCloseHistory={() => closeOverlayIfKind(st, 'history', onRender)}
       onJumpHistory={onJumpHistory}
       onTogglePreflight={() => {
-        st.preflightOpen = !st.preflightOpen
-        st.historyOpen = false
+        st.activeOverlay = toggleSimpleStudioOverlay(st.activeOverlay, 'preflight')
         onRender()
       }}
       onJumpFinding={(finding) => jumpToPreflightFinding(st, viewSpec, finding, setSelection)}
@@ -2340,10 +2302,7 @@ function renderStudioTopBar(options: {
           commitSpec(result.spec)
         }
       }}
-      onClosePreflight={() => {
-        st.preflightOpen = false
-        onRender()
-      }}
+      onClosePreflight={() => closeOverlayIfKind(st, 'preflight', onRender)}
     />
   )
 }
@@ -2449,7 +2408,7 @@ function bindStudioShortcuts(options: {
       onRender()
     },
     onCommandPalette: () => {
-      st.commandPaletteOpen = !st.commandPaletteOpen
+      st.activeOverlay = toggleSimpleStudioOverlay(st.activeOverlay, 'commandPalette')
       onRender()
     },
     onToggleInspector: () => {
@@ -2460,7 +2419,7 @@ function bindStudioShortcuts(options: {
       onRender()
     },
     onOpenCopilot: () => {
-      st.copilotOpen = true
+      st.activeOverlay = { kind: 'copilot' }
       onRender()
     },
     onCopyBlock: () => {
@@ -2533,7 +2492,7 @@ interface StudioWorkspaceBuilderArgs {
   readonly commitSpec: (nextSpec: StackSpec, nextSelection?: StackSelection) => void
   readonly applyPatch: (patch: StackPatch, nextSelection?: StackSelection) => void
   readonly duplicateSelection: (target: StackSelection) => void
-  readonly openModal: (key: StudioModalKey) => void
+  readonly openOverlay: (overlay: StudioActiveOverlay) => void
   readonly onRender: () => void
 }
 
@@ -2728,7 +2687,7 @@ function renderConnectedWorkspace(args: StudioWorkspaceBuilderArgs) {
     commitSpec,
     applyPatch,
     duplicateSelection,
-    openModal,
+    openOverlay,
     onRender,
   } = args
   return renderStudioWorkspace({
@@ -2760,20 +2719,24 @@ function renderConnectedWorkspace(args: StudioWorkspaceBuilderArgs) {
     },
     onCanvasFrameRef: createCanvasFrameMeasurer(st, onRender),
     onToggleFocusMode: () => toggleStudioFocusMode(st, onRender),
-    addBlockTarget: st.addBlockTarget,
+    addBlockTarget: st.activeOverlay.kind === 'addBlock' ? st.activeOverlay.target : undefined,
     onCanvasHostRef: (el) => {
       st.canvasHostEl = el
     },
     onSelect: setSelection,
     onSelectCard: (cardId) => {
       st.activeCardId = cardId
-      st.addBlockTarget = undefined
+      if (st.activeOverlay.kind === 'addBlock') {
+        st.activeOverlay = STUDIO_OVERLAY_NONE
+      }
       setSelection({ kind: 'card', cardId })
     },
     onOpenCardCanvas: (cardId) => {
       st.activeCardId = cardId
       st.flowMapOpen = false
-      st.addBlockTarget = undefined
+      if (st.activeOverlay.kind === 'addBlock') {
+        st.activeOverlay = STUDIO_OVERLAY_NONE
+      }
       setSelection({ kind: 'card', cardId })
     },
     onCloseFlowMap: () => {
@@ -2805,10 +2768,8 @@ function renderConnectedWorkspace(args: StudioWorkspaceBuilderArgs) {
       st.undoToast = 'Removed block'
       applyPatch({ op: 'removeBlock', cardId, blockId }, { kind: 'card', cardId })
     },
-    onOpenAddBlock: (target) => {
-      st.addBlockTarget = target
-      onRender()
-    },
+    onOpenAddBlock: (target) =>
+      openOverlay(target ? openAddBlockOverlay(target) : STUDIO_OVERLAY_NONE),
     onDuplicateSelection: duplicateSelection,
     onPreviewData: (entries) => {
       st.previewState = { ...st.previewState, ...entries }
@@ -2824,23 +2785,14 @@ function renderConnectedWorkspace(args: StudioWorkspaceBuilderArgs) {
       st.previewRowIndex = 0
       onRender()
     },
-    onOpenAddOrchestration: () => {
-      st.addOrchSourceKind = 'orchestration'
-      openModal('addOrchOpen')
-    },
-    onOpenAddDataService: () => {
-      st.addOrchSourceKind = 'dataService'
-      openModal('addOrchOpen')
-    },
-    onOpenAiPrompt: () => openModal('aiPromptOpen'),
-    onOpenPatchPreview: () => {
-      st.patchPreviewInitialJson = undefined
-      openModal('patchPreviewOpen')
-    },
-    onOpenCopilot: () => openModal('copilotOpen'),
-    onOpenSnapshots: () => openModal('snapshotsOpen'),
-    onOpenPublish: () => openModal('publishOpen'),
-    onOpenDriftCheck: () => openModal('driftOpen'),
+    onOpenAddOrchestration: () => openOverlay(openAddOrchOverlay('orchestration')),
+    onOpenAddDataService: () => openOverlay(openAddOrchOverlay('dataService')),
+    onOpenAiPrompt: () => openOverlay(openAiPromptOverlay()),
+    onOpenPatchPreview: () => openOverlay(openPatchPreviewOverlay()),
+    onOpenCopilot: () => openOverlay({ kind: 'copilot' }),
+    onOpenSnapshots: () => openOverlay({ kind: 'snapshots' }),
+    onOpenPublish: () => openOverlay({ kind: 'publish' }),
+    onOpenDriftCheck: () => openOverlay({ kind: 'drift' }),
     inlineEditTarget: st.inlineEditTarget,
     onStartInlineEdit: (target) => {
       st.inlineEditTarget = target
@@ -2885,24 +2837,15 @@ function bindResponsiveOutline(signal: AbortSignal, st: StudioState, onRender: (
 }
 
 function applyInitialStudioPanel(st: StudioState, panel: StudioInitialPanel): void {
-  const panelActions: Record<StudioInitialPanel, () => void> = {
-    outline: () => {
-      st.outlineOpen = true
-    },
-    copilot: () => {
-      st.copilotOpen = true
-    },
-    preflight: () => {
-      st.preflightOpen = true
-    },
-    history: () => {
-      st.historyOpen = true
-    },
-    flowMap: () => {
-      st.flowMapOpen = true
-    },
+  if (panel === 'outline') {
+    st.outlineOpen = true
+    return
   }
-  panelActions[panel]()
+  if (panel === 'flowMap') {
+    st.flowMapOpen = true
+    return
+  }
+  st.activeOverlay = initialStudioOverlay(panel)
 }
 
 function renderUndoToast(
@@ -3014,7 +2957,7 @@ export function VisualStudio(handle: Handle<VisualStudioProps>) {
       st.selection = next
       onRender()
     }
-    const openModal = (key: StudioModalKey) => openStudioModal(st, key, onRender)
+    const openOverlay = (overlay: StudioActiveOverlay) => openStudioOverlay(st, overlay, onRender)
 
     return (
       <section
@@ -3022,9 +2965,8 @@ export function VisualStudio(handle: Handle<VisualStudioProps>) {
         mix={[
           studioShell,
           on('click', () => {
-            if (st.preflightOpen || st.historyOpen) {
-              st.preflightOpen = false
-              st.historyOpen = false
+            if (st.activeOverlay.kind === 'preflight' || st.activeOverlay.kind === 'history') {
+              st.activeOverlay = STUDIO_OVERLAY_NONE
               onRender()
             }
           }),
@@ -3041,11 +2983,8 @@ export function VisualStudio(handle: Handle<VisualStudioProps>) {
           applyPatch,
           stepHistory,
           onJumpHistory,
-          onOpenSnapshots: () => openModal('snapshotsOpen'),
-          onAddJdeData: () => {
-            st.addOrchSourceKind = 'dataService'
-            openModal('addOrchOpen')
-          },
+          onOpenSnapshots: () => openOverlay({ kind: 'snapshots' }),
+          onAddJdeData: () => openOverlay(openAddOrchOverlay('dataService')),
           onRender,
         })}
         {renderStudioOverlays({
@@ -3070,7 +3009,7 @@ export function VisualStudio(handle: Handle<VisualStudioProps>) {
           commitSpec,
           applyPatch,
           duplicateSelection,
-          openModal,
+          openOverlay,
           onRender,
         })}
         {renderUndoToast(st, stepHistory, onRender)}

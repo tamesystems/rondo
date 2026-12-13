@@ -59,6 +59,10 @@ import {
 } from './ActionStepEditor.tsx'
 import { BindDataPicker } from './BindDataPicker.tsx'
 import {
+  renderLeafScalarFields,
+  type LeafScalarFieldDescriptor,
+} from './leaf-field-descriptors.tsx'
+import {
   renderAttachmentsBlockFields,
   renderFormValidationsEditor,
   renderSplitBlockFields,
@@ -1131,8 +1135,76 @@ function renderTableRowRulesEditor(
   )
 }
 
+type TableBlockSpec = Extract<StackBlock, { kind: 'table' }>
+
+const TABLE_ROW_EDIT_DESCRIPTORS: readonly LeafScalarFieldDescriptor<TableBlockSpec>[] = [
+  {
+    kind: 'boolean',
+    key: 'allowAddRow',
+    id: 'insp-tbl-addrow',
+    label: 'Allow operators to add rows',
+    hint: 'Adds a + Add row button for multi-line repeating grid entry.',
+    omitWhenFalse: true,
+  },
+  {
+    kind: 'boolean',
+    key: 'allowDeleteRow',
+    id: 'insp-tbl-delrow',
+    label: 'Allow operators to remove rows',
+    hint: 'Adds a Remove action on each row.',
+    omitWhenFalse: true,
+  },
+]
+
+const TABLE_FEATURE_DESCRIPTORS: readonly LeafScalarFieldDescriptor<TableBlockSpec>[] = [
+  {
+    kind: 'boolean',
+    key: 'searchable',
+    id: 'insp-tbl-searchable',
+    label: 'Search box',
+    defaultValue: true,
+  },
+  {
+    kind: 'boolean',
+    key: 'qbeRow',
+    id: 'insp-tbl-qbe',
+    label: 'Open JDE QBE column filter row by default',
+  },
+  {
+    kind: 'boolean',
+    key: 'sortable',
+    id: 'insp-tbl-sortable',
+    label: 'Click column headings to sort',
+    defaultValue: true,
+  },
+  {
+    kind: 'boolean',
+    key: 'exportable',
+    id: 'insp-tbl-exportable',
+    label: 'Export CSV / Excel button',
+    defaultValue: true,
+  },
+  {
+    kind: 'select',
+    key: 'pageSize',
+    id: 'insp-tbl-pagesize',
+    label: 'Rows per page',
+    defaultValue: '25',
+    options: [
+      { value: '25', label: '25 rows per page' },
+      { value: '50', label: '50 rows per page' },
+      { value: '100', label: '100 rows per page' },
+      { value: '0', label: 'Show all rows (no paging)' },
+    ],
+    parseValue: (raw) => {
+      const parsed = Number.parseInt(raw, 10)
+      return Number.isInteger(parsed) && parsed >= 0 ? parsed : undefined
+    },
+  },
+]
+
 function renderTableBlockFields(
-  block: Extract<StackBlock, { kind: 'table' }>,
+  block: TableBlockSpec,
   env: InspectorEnv,
   update: (patch: Readonly<Record<string, unknown>>) => void,
 ) {
@@ -1148,20 +1220,7 @@ function renderTableBlockFields(
           hint='Matches the "Save results as" name on the button that loads these rows.'
           onChange={(value) => update({ rowsPath: value })}
         />
-        <SwitchField
-          id="insp-tbl-addrow"
-          label="Allow operators to add rows"
-          hint="Adds a + Add row button for multi-line repeating grid entry."
-          checked={block.allowAddRow === true}
-          onChange={(checked) => update({ allowAddRow: checked ? true : undefined })}
-        />
-        <SwitchField
-          id="insp-tbl-delrow"
-          label="Allow operators to remove rows"
-          hint="Adds a Remove action on each row."
-          checked={block.allowDeleteRow === true}
-          onChange={(checked) => update({ allowDeleteRow: checked ? true : undefined })}
-        />
+        {renderLeafScalarFields(block, TABLE_ROW_EDIT_DESCRIPTORS, update)}
         {renderTableRowButtonsEditor({
           tableId: block.id,
           columns: block.columns,
@@ -1226,47 +1285,7 @@ function renderTableBlockFields(
       {renderTableRowRulesEditor(block, env, update)}
       <div mix={stepsBox}>
         <span mix={areaLabel}>Table features</span>
-        <SwitchField
-          id="insp-tbl-searchable"
-          label="Search box"
-          checked={block.searchable !== false}
-          onChange={(checked) => update({ searchable: checked })}
-        />
-        <SwitchField
-          id="insp-tbl-qbe"
-          label="Open JDE QBE column filter row by default"
-          checked={block.qbeRow === true}
-          onChange={(checked) => update({ qbeRow: checked })}
-        />
-        <SwitchField
-          id="insp-tbl-sortable"
-          label="Click column headings to sort"
-          checked={block.sortable !== false}
-          onChange={(checked) => update({ sortable: checked })}
-        />
-        <SwitchField
-          id="insp-tbl-exportable"
-          label="Export CSV / Excel button"
-          checked={block.exportable !== false}
-          onChange={(checked) => update({ exportable: checked })}
-        />
-        <SelectField
-          id="insp-tbl-pagesize"
-          label="Rows per page"
-          value={String(block.pageSize ?? 25)}
-          options={[
-            { value: '25', label: '25 rows per page' },
-            { value: '50', label: '50 rows per page' },
-            { value: '100', label: '100 rows per page' },
-            { value: '0', label: 'Show all rows (no paging)' },
-          ]}
-          onChange={(value) => {
-            const parsed = Number.parseInt(value, 10)
-            if (Number.isInteger(parsed) && parsed >= 0) {
-              update({ pageSize: parsed })
-            }
-          }}
-        />
+        {renderLeafScalarFields(block, TABLE_FEATURE_DESCRIPTORS, update)}
       </div>
       {renderTableRowActionFields(block, env, update)}
       {renderMobileCardTemplateEditor(block, update)}
@@ -1558,44 +1577,30 @@ function renderFormBlockFields(
   )
 }
 
+type SectionBlockSpec = Extract<StackBlock, { kind: 'section' }>
+
+const SECTION_SCALAR_DESCRIPTORS: readonly LeafScalarFieldDescriptor<SectionBlockSpec>[] = [
+  { kind: 'text', key: 'title', id: 'insp-sec-title', label: 'Section title' },
+  { kind: 'optionalText', key: 'description', id: 'insp-sec-desc', label: 'Description' },
+  {
+    kind: 'positiveInt',
+    key: 'step',
+    id: 'insp-sec-step',
+    label: 'Step badge number (optional)',
+    placeholder: 'None',
+    hint: 'Enter 1, 2, 3… to show a numbered step badge, or leave blank to hide it.',
+  },
+]
+
 function renderSectionBlockFields(
   cardId: string,
-  block: Extract<StackBlock, { kind: 'section' }>,
+  block: SectionBlockSpec,
   env: InspectorEnv,
   update: (patch: Readonly<Record<string, unknown>>) => void,
 ) {
   return (
     <>
-      <TextField
-        id="insp-sec-title"
-        label="Section title"
-        value={block.title}
-        onChange={(value) => update({ title: value })}
-      />
-      <TextField
-        id="insp-sec-desc"
-        label="Description"
-        value={block.description ?? ''}
-        onChange={(value) => update({ description: value.trim() || undefined })}
-      />
-      <TextField
-        id="insp-sec-step"
-        label="Step badge number (optional)"
-        value={block.step === undefined ? '' : String(block.step)}
-        placeholder="None"
-        hint="Enter 1, 2, 3… to show a numbered step badge, or leave blank to hide it."
-        onChange={(value) => {
-          const trimmed = value.trim()
-          if (trimmed === '') {
-            update({ step: undefined })
-            return
-          }
-          const parsed = Number.parseInt(trimmed, 10)
-          if (Number.isInteger(parsed) && parsed > 0) {
-            update({ step: parsed })
-          }
-        }}
-      />
+      {renderLeafScalarFields(block, SECTION_SCALAR_DESCRIPTORS, update)}
       <div mix={stepsBox}>
         <div mix={areaLabelRow}>
           <span mix={areaLabel}>{`Blocks in this section (${block.blocks.length})`}</span>
@@ -1639,65 +1644,56 @@ function renderSectionBlockFields(
   )
 }
 
+type FileUploadBlockSpec = Extract<StackBlock, { kind: 'fileUpload' }>
+
+const FILE_UPLOAD_ADVANCED_DESCRIPTORS: readonly LeafScalarFieldDescriptor<FileUploadBlockSpec>[] =
+  [
+    {
+      kind: 'text',
+      key: 'targetStateKey',
+      id: 'insp-upload-target',
+      label: 'Save uploaded rows as',
+      placeholder: 'uploadedRows',
+      hint: 'Point a Data Table or Summary Metrics block at this name to display uploaded rows.',
+      trim: true,
+    },
+  ]
+
+const FILE_UPLOAD_BASIC_DESCRIPTORS: readonly LeafScalarFieldDescriptor<FileUploadBlockSpec>[] = [
+  { kind: 'text', key: 'title', id: 'insp-upload-title', label: 'Upload heading' },
+  {
+    kind: 'optionalText',
+    key: 'description',
+    id: 'insp-upload-desc',
+    label: 'Instructions (optional)',
+  },
+  {
+    kind: 'csvList',
+    key: 'requiredColumns',
+    id: 'insp-upload-cols',
+    label: 'Required column names (optional)',
+    placeholder: 'Order, Type, Reason',
+    hint: 'Comma-separated header names that must exist in the uploaded CSV or Excel file.',
+  },
+  {
+    kind: 'positiveInt',
+    key: 'maxRows',
+    id: 'insp-upload-max',
+    label: 'Maximum rows',
+    placeholder: '500',
+    inputType: 'number',
+    clearOnInvalid: true,
+  },
+]
+
 function renderFileUploadBlockFields(
-  block: Extract<StackBlock, { kind: 'fileUpload' }>,
+  block: FileUploadBlockSpec,
   env: InspectorEnv,
   update: (patch: Readonly<Record<string, unknown>>) => void,
 ) {
-  if (env.tab === 'advanced') {
-    return (
-      <TextField
-        id="insp-upload-target"
-        label="Save uploaded rows as"
-        value={block.targetStateKey}
-        placeholder="uploadedRows"
-        hint="Point a Data Table or Summary Metrics block at this name to display uploaded rows."
-        onChange={(value) => update({ targetStateKey: value.trim() })}
-      />
-    )
-  }
-  return (
-    <>
-      <TextField
-        id="insp-upload-title"
-        label="Upload heading"
-        value={block.title}
-        onChange={(value) => update({ title: value })}
-      />
-      <TextField
-        id="insp-upload-desc"
-        label="Instructions (optional)"
-        value={block.description ?? ''}
-        onChange={(value) => update({ description: value.trim() || undefined })}
-      />
-      <TextField
-        id="insp-upload-cols"
-        label="Required column names (optional)"
-        value={(block.requiredColumns ?? []).join(', ')}
-        placeholder="Order, Type, Reason"
-        hint="Comma-separated header names that must exist in the uploaded CSV or Excel file."
-        onChange={(value) =>
-          update({
-            requiredColumns: value
-              .split(',')
-              .map((col) => col.trim())
-              .filter((col) => col !== ''),
-          })
-        }
-      />
-      <TextField
-        id="insp-upload-max"
-        type="number"
-        label="Maximum rows"
-        value={block.maxRows === undefined ? '' : String(block.maxRows)}
-        placeholder="500"
-        onChange={(value) => {
-          const parsed = parseOptionalNumber(value)
-          update({ maxRows: parsed !== undefined && parsed > 0 ? Math.floor(parsed) : undefined })
-        }}
-      />
-    </>
-  )
+  const descriptors =
+    env.tab === 'advanced' ? FILE_UPLOAD_ADVANCED_DESCRIPTORS : FILE_UPLOAD_BASIC_DESCRIPTORS
+  return renderLeafScalarFields(block, descriptors, update)
 }
 
 function collectColumnsForRowsPath(spec: StackSpec, rowsPath: string): TableColumnSpec[] {
@@ -1910,30 +1906,31 @@ function renderChartBlockFields(
   )
 }
 
+type RawResponseBlockSpec = Extract<StackBlock, { kind: 'rawResponse' }>
+
+const RAW_RESPONSE_ADVANCED_DESCRIPTORS: readonly LeafScalarFieldDescriptor<RawResponseBlockSpec>[] =
+  [
+    {
+      kind: 'text',
+      key: 'valuePath',
+      id: 'insp-raw-path',
+      label: 'Saved reply name',
+      hint: 'Matches the "Save results as" name on the button that runs the orchestration.',
+    },
+  ]
+
+const RAW_RESPONSE_BASIC_DESCRIPTORS: readonly LeafScalarFieldDescriptor<RawResponseBlockSpec>[] = [
+  { kind: 'text', key: 'label', id: 'insp-raw-label', label: 'Expandable section label' },
+]
+
 function renderRawResponseBlockFields(
-  block: Extract<StackBlock, { kind: 'rawResponse' }>,
+  block: RawResponseBlockSpec,
   env: InspectorEnv,
   update: (patch: Readonly<Record<string, unknown>>) => void,
 ) {
-  if (env.tab === 'advanced') {
-    return (
-      <TextField
-        id="insp-raw-path"
-        label="Saved reply name"
-        value={block.valuePath}
-        hint='Matches the "Save results as" name on the button that runs the orchestration.'
-        onChange={(value) => update({ valuePath: value })}
-      />
-    )
-  }
-  return (
-    <TextField
-      id="insp-raw-label"
-      label="Expandable section label"
-      value={block.label}
-      onChange={(value) => update({ label: value })}
-    />
-  )
+  const descriptors =
+    env.tab === 'advanced' ? RAW_RESPONSE_ADVANCED_DESCRIPTORS : RAW_RESPONSE_BASIC_DESCRIPTORS
+  return renderLeafScalarFields(block, descriptors, update)
 }
 
 function renderMetricsBlockFields(
