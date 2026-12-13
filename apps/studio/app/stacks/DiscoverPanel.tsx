@@ -1104,7 +1104,7 @@ function SpreadsheetStarterSection(
       title="Build a bulk upload app from any CSV or Excel file"
       description="Drop an existing spreadsheet to auto-generate an upload screen, inline validation grid, clipboard paste, and crash-safe batch submission."
     >
-      <div mix={cappedFormBox}>
+      <div mix={excelFormWrap}>
         <div
           mix={[
             dropZoneBox,
@@ -1151,16 +1151,18 @@ function SpreadsheetStarterSection(
             </Button>
           </div>
         </div>
-        <TextField
-          id="wizard-sheet-orch"
-          label="Target orchestration per row (optional — can also be wired later in Design)"
-          value={mutationName}
-          placeholder="ORCH_BATCH_UPLOAD_ROW"
-          onChange={(v) => {
-            mutationName = v
-            requestRender(handle)
-          }}
-        />
+        <div mix={cappedFieldBox}>
+          <TextField
+            id="wizard-sheet-orch"
+            label="Target orchestration per row (optional — can also be wired later in Design)"
+            value={mutationName}
+            placeholder="ORCH_BATCH_UPLOAD_ROW"
+            onChange={(v) => {
+              mutationName = v
+              requestRender(handle)
+            }}
+          />
+        </div>
         {error ? (
           <Banner tone="danger" headline="Could not read spreadsheet" guidance={error} />
         ) : null}
@@ -1436,6 +1438,8 @@ const templateDesc = css({
 const introCopy = css({ margin: 0, fontSize: typeScale.sm, lineHeight: 1.45 })
 const buttonRow = css({ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '10px' })
 const cappedFormBox = css({ display: 'grid', gap: '14px', maxWidth: '920px', width: '100%' })
+const excelFormWrap = css({ display: 'grid', gap: '14px', width: '100%' })
+const cappedFieldBox = css({ maxWidth: '560px', width: '100%' })
 const inlineHint = css({ fontSize: typeScale.xs })
 const dropZoneBox = css({
   display: 'grid',

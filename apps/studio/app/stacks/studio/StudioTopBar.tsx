@@ -190,6 +190,30 @@ function formatRelativeHistoryTime(ts: number | undefined): string {
   return mins < 60 ? `${mins}m ago` : `${Math.floor(mins / 60)}h ago`
 }
 
+function splitHistoryLabel(raw: string): { readonly heading: string; readonly detail?: string } {
+  const sep = raw.indexOf(' · ')
+  if (sep > 0) {
+    return { heading: raw.slice(0, sep), detail: raw.slice(sep + 3) }
+  }
+  return { heading: raw }
+}
+
+function renderHistoryEntryBody(raw: string, tag: string, isCurrent: boolean): RemixNode {
+  const { heading, detail } = splitHistoryLabel(raw)
+  return (
+    <span mix={historyEntryContent}>
+      <span mix={historyEntryTop}>
+        <span mix={historyEntryTitle}>{heading}</span>
+        <span mix={historyMetaRight}>
+          {isCurrent ? <span mix={historyCurrentPill}>Current</span> : null}
+          <span mix={isCurrent ? historyCurrentTag : historyStepTag}>{tag}</span>
+        </span>
+      </span>
+      {detail ? <span mix={historyEntryDetail}>{detail}</span> : null}
+    </span>
+  )
+}
+
 function renderHistoryPopover(options: {
   readonly pastLabels: readonly string[]
   readonly pastTimestamps: readonly number[]
@@ -215,7 +239,7 @@ function renderHistoryPopover(options: {
     <div
       role="dialog"
       aria-label="Edit history timeline"
-      mix={[popoverCard, on('click', (event) => event.stopPropagation())]}
+      mix={[historyPopoverCard, on('click', (event) => event.stopPropagation())]}
     >
       <div mix={popoverHeader}>
         <div mix={popoverTitleGroup}>
@@ -223,7 +247,7 @@ function renderHistoryPopover(options: {
           <span mix={historySub}>
             {totalEdits === 0
               ? 'No edits recorded yet in this session.'
-              : 'Click any step to restore that state.'}
+              : 'Select any earlier step to restore it.'}
           </span>
         </div>
         <button
@@ -241,7 +265,6 @@ function renderHistoryPopover(options: {
             <li key={`future-${idx}`} mix={historyListItem}>
               <button
                 type="button"
-                title={label}
                 mix={[
                   historyStepBtn,
                   historyFutureBtn,
@@ -249,17 +272,19 @@ function renderHistoryPopover(options: {
                 ]}
               >
                 <span mix={historyDotFuture} />
-                <span mix={historyStepLabel}>{label}</span>
-                <span mix={historyStepTag}>Redo</span>
+                {renderHistoryEntryBody(label, 'Redo', false)}
               </button>
             </li>
           )
         })}
         <li mix={historyListItem}>
-          <div mix={historyCurrentRow} aria-current="step" title={presentLabel}>
+          <div mix={historyCurrentRow} aria-current="step">
             <span mix={historyDotCurrent} />
-            <span mix={historyStepLabel}>{presentLabel}</span>
-            <span mix={historyCurrentTag}>{formatRelativeHistoryTime(presentTimestamp)}</span>
+            {renderHistoryEntryBody(
+              presentLabel,
+              formatRelativeHistoryTime(presentTimestamp),
+              true,
+            )}
           </div>
         </li>
         {[...pastLabels].reverse().map((label, revIdx) => {
@@ -271,12 +296,10 @@ function renderHistoryPopover(options: {
             <li key={`past-${idx}`} mix={historyListItem}>
               <button
                 type="button"
-                title={label}
                 mix={[historyStepBtn, on('click', () => onJump({ kind: 'past', index: idx }))]}
               >
                 <span mix={historyDotPast} />
-                <span mix={historyStepLabel}>{label}</span>
-                <span mix={historyStepTag}>{stepCaption}</span>
+                {renderHistoryEntryBody(label, stepCaption, false)}
               </button>
             </li>
           )
@@ -794,13 +817,14 @@ const findingList = css({
   listStyle: 'none',
   margin: 0,
   padding: 0,
-  display: 'grid',
+  display: 'flex',
+  flexDirection: 'column',
   gap: '6px',
   maxHeight: '300px',
   overflowY: 'auto',
 })
 
-const findingRow = css({ display: 'grid' })
+const findingRow = css({ display: 'grid', flexShrink: 0 })
 
 const findingJumpBtn = css({
   appearance: 'none',
@@ -869,21 +893,37 @@ const historySub = css({
   color: color.textSecondary,
 })
 
+const historyPopoverCard = css({
+  position: 'absolute',
+  top: 'calc(100% + 8px)',
+  right: 0,
+  zIndex: zIndex.dropdown,
+  width: '360px',
+  maxWidth: 'calc(100vw - 32px)',
+  display: 'grid',
+  gap: '10px',
+  padding: '12px 14px',
+  borderRadius: '8px',
+  background: color.surface,
+  border: `1px solid ${color.border}`,
+  boxShadow: elevation.lg,
+})
+
 const historyList = css({
   listStyle: 'none',
   margin: 0,
   padding: 0,
-  display: 'grid',
-  gridTemplateColumns: 'minmax(0, 1fr)',
+  display: 'flex',
+  flexDirection: 'column',
   gap: '4px',
-  maxHeight: '260px',
+  maxHeight: '280px',
   overflowY: 'auto',
   overflowX: 'hidden',
 })
 
 const historyListItem = css({
+  flexShrink: 0,
   minWidth: 0,
-  overflow: 'hidden',
 })
 
 const historyStepBtn = css({
@@ -893,9 +933,9 @@ const historyStepBtn = css({
   width: '100%',
   minWidth: 0,
   display: 'flex',
-  alignItems: 'center',
+  alignItems: 'flex-start',
   gap: '8px',
-  padding: '6px 8px',
+  padding: '7px 9px',
   borderRadius: '6px',
   border: `1px solid transparent`,
   background: 'transparent',
@@ -915,29 +955,67 @@ const historyCurrentRow = css({
   width: '100%',
   minWidth: 0,
   display: 'flex',
-  alignItems: 'center',
+  alignItems: 'flex-start',
   gap: '8px',
-  padding: '6px 8px',
+  padding: '7px 9px',
   borderRadius: '6px',
   background: color.brandTint,
   color: color.brandHover,
   fontSize: typeScale.xs,
-  fontWeight: 600,
 })
 
-const historyStepLabel = css({
+const historyEntryContent = css({
   flex: '1 1 0%',
+  minWidth: 0,
+  display: 'grid',
+  gap: '2px',
+})
+
+const historyEntryTop = css({
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '8px',
+  minWidth: 0,
+})
+
+const historyEntryTitle = css({
+  fontWeight: 600,
   minWidth: 0,
   overflow: 'hidden',
   textOverflow: 'ellipsis',
   whiteSpace: 'nowrap',
 })
 
+const historyMetaRight = css({
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '6px',
+  flexShrink: 0,
+})
+
+const historyCurrentPill = css({
+  fontSize: typeScale.xxs,
+  fontWeight: 700,
+  padding: '1px 6px',
+  borderRadius: '999px',
+  background: color.surface,
+  color: color.brandHover,
+  border: `1px solid color-mix(in srgb, ${color.brand} 30%, transparent)`,
+})
+
+const historyEntryDetail = css({
+  fontSize: typeScale.xxs,
+  color: color.textSecondary,
+  lineHeight: 1.35,
+  wordBreak: 'break-word',
+})
+
 const historyStepTag = css({
   flexShrink: 0,
   whiteSpace: 'nowrap',
   fontSize: typeScale.xxs,
-  fontWeight: 600,
+  fontWeight: 500,
   color: color.textSecondary,
   fontVariantNumeric: 'tabular-nums',
 })
@@ -954,6 +1032,7 @@ const historyCurrentTag = css({
 const historyDotCurrent = css({
   width: '7px',
   height: '7px',
+  marginTop: '5px',
   borderRadius: '999px',
   background: color.brand,
   flexShrink: 0,
@@ -962,6 +1041,7 @@ const historyDotCurrent = css({
 const historyDotPast = css({
   width: '7px',
   height: '7px',
+  marginTop: '5px',
   borderRadius: '999px',
   background: color.borderStrong,
   flexShrink: 0,
@@ -970,6 +1050,7 @@ const historyDotPast = css({
 const historyDotFuture = css({
   width: '7px',
   height: '7px',
+  marginTop: '5px',
   borderRadius: '999px',
   border: `1.5px dashed ${color.borderStrong}`,
   flexShrink: 0,

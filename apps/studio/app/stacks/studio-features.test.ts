@@ -989,6 +989,45 @@ describe('World-class JD Edwards Page Builder capabilities', () => {
     expect(h.present).toBe('v2')
     h = redoHistory(h)
     expect(h.present).toBe('v3')
+
+    // Rapid consecutive edits on the same field coalesce into one clean undo step
+    let typing = createHistory('Lots', 'Opened stack')
+    typing = pushHistory(
+      typing,
+      'Lots &',
+      'Renamed card · "Lots" → "Lots &"',
+      'card:c1:title',
+      1000,
+    )
+    typing = pushHistory(
+      typing,
+      'Lots & QA',
+      'Renamed card · "Lots &" → "Lots & QA"',
+      'card:c1:title',
+      1300,
+    )
+    expect(typing.past).toEqual(['Lots'])
+    expect(typing.present).toBe('Lots & QA')
+    expect(typing.presentLabel).toBe('Renamed card · "Lots" → "Lots & QA"')
+    // A pause longer than 1.2s starts a fresh history entry
+    typing = pushHistory(
+      typing,
+      'Lots & QA Review',
+      'Renamed card · "Lots & QA" → "Lots & QA Review"',
+      'card:c1:title',
+      3000,
+    )
+    expect(typing.past).toEqual(['Lots', 'Lots & QA'])
+    // Undo clears the coalesce key so a subsequent edit always records a new step
+    typing = undoHistory(typing)
+    typing = pushHistory(
+      typing,
+      'Lots & QA 2',
+      'Renamed card · "Lots & QA" → "Lots & QA 2"',
+      'card:c1:title',
+      3100,
+    )
+    expect(typing.past).toEqual(['Lots', 'Lots & QA'])
   })
 
   it('evaluates $today relative dates in ISO and JDE Julian and emits AIS Data Service MATCH_ANY + orderBy', () => {

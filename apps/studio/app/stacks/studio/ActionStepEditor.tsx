@@ -21,7 +21,7 @@ import {
   typeScale,
 } from '@tamesystems/rondo-ui'
 
-import { renderBindingPreviewChip, renderInsertValuePicker } from './InspectorControls.tsx'
+import { TemplateField } from './TemplateField.tsx'
 import type { InspectorEnv } from './InspectorParts.tsx'
 
 export interface ActionStepEditorProps {
@@ -238,30 +238,15 @@ function renderInputRow(options: {
         }}
       />
       {!hasQuickMatch ? (
-        <>
-          <TextField
-            id={`insp-step-${options.stepIndex}-val-${options.inputName}`}
-            label="Fixed value or placeholder"
-            value={formatInputBinding(options.expr)}
-            placeholder="{{selectedOrder.F4201_DOCO}}"
-            onChange={(value) => options.onChangeExpr(parseInputBinding(value))}
-          />
-          {renderInsertValuePicker({
-            id: `insp-step-${options.stepIndex}-pick-${options.inputName}`,
-            spec: options.spec,
-            itemColumns: options.itemColumns,
-            onInsert: (token) => {
-              const current = formatInputBinding(options.expr)
-              options.onChangeExpr(parseInputBinding(current ? `${current}${token}` : token))
-            },
-          })}
-          {renderBindingPreviewChip({
-            spec: options.spec,
-            expr: options.expr,
-            rawText: formatInputBinding(options.expr),
-            itemColumns: options.itemColumns,
-          })}
-        </>
+        <TemplateField
+          id={`insp-step-${options.stepIndex}-val-${options.inputName}`}
+          label="Fixed value or template"
+          spec={options.spec}
+          itemColumns={options.itemColumns}
+          value={formatInputBinding(options.expr)}
+          placeholder="{{selectedOrder.F4201_DOCO}}"
+          onChange={(value) => options.onChangeExpr(parseInputBinding(value))}
+        />
       ) : null}
     </div>
   )
@@ -566,24 +551,16 @@ function renderSetStateStepEditor(
         value={step.key}
         onChange={(key) => onReplace({ ...step, key: key.trim() || step.key })}
       />
-      <TextField
+      <TemplateField
         id={`insp-step-${idPrefix}-val`}
         label="Value"
+        spec={env.spec}
+        itemColumns={itemColumns}
+        previewState={env.previewState}
         value={formatInputBinding(step.value)}
+        placeholder="Type {{ to bind a variable or enter a fixed value"
         onChange={(value) => onReplace({ ...step, value: parseInputBinding(value) })}
       />
-      {renderInsertValuePicker({
-        id: `insp-step-${idPrefix}-valpick`,
-        spec: env.spec,
-        itemColumns,
-        onInsert: (token) => {
-          const current = formatInputBinding(step.value)
-          onReplace({
-            ...step,
-            value: parseInputBinding(current ? `${current}${token}` : token),
-          })
-        },
-      })}
     </div>
   )
 }
@@ -877,24 +854,16 @@ function renderWriteTagStepEditor(
           onChange={(tag) => onReplace({ ...step, tag: tag.trim() })}
         />
       )}
-      <TextField
+      <TemplateField
         id={`${idPrefix}-val`}
         label="Value to write"
+        spec={env.spec}
+        itemColumns={itemColumns}
+        previewState={env.previewState}
         value={formatInputBinding(step.value)}
+        placeholder="Type {{ to bind a variable or enter a fixed value"
         onChange={(value) => onReplace({ ...step, value: parseInputBinding(value) })}
       />
-      {renderInsertValuePicker({
-        id: `${idPrefix}-valpick`,
-        spec: env.spec,
-        itemColumns,
-        onInsert: (token) => {
-          const current = formatInputBinding(step.value)
-          onReplace({
-            ...step,
-            value: parseInputBinding(current ? `${current}${token}` : token),
-          })
-        },
-      })}
       <SwitchField
         id={`${idPrefix}-confirm`}
         label="Ask operator to confirm before writing PLC tag"

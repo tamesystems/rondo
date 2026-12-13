@@ -19,6 +19,13 @@ export interface ButtonProps {
   children: RemixNode
 }
 
+function resolveButtonSizeStyle(variant: ButtonVariant, size: ButtonSize) {
+  if (size === 'sm') {
+    return variant === 'ghost' ? button.smallGhost : button.small
+  }
+  return variant === 'ghost' ? button.mediumGhost : button.medium
+}
+
 /** Standard Oracle JET Redwood button with semantic variants and desktop ERP density. */
 export function Button(handle: Handle<ButtonProps>) {
   return () => {
@@ -35,6 +42,8 @@ export function Button(handle: Handle<ButtonProps>) {
       children,
     } = handle.props
 
+    const sizeStyle = resolveButtonSizeStyle(variant, size)
+
     return (
       <button
         type={type}
@@ -44,7 +53,7 @@ export function Button(handle: Handle<ButtonProps>) {
         aria-label={ariaLabel}
         mix={[
           button[variant],
-          size === 'sm' ? button.small : undefined,
+          sizeStyle,
           ref((node: HTMLButtonElement) => buttonRef?.(node)),
           on('click', () => onPress?.()),
         ]}
@@ -79,7 +88,7 @@ export function ActionLink(handle: Handle<ActionLinkProps>) {
         href={href}
         target={external ? '_blank' : undefined}
         rel={external ? 'noreferrer' : undefined}
-        mix={linkStyle}
+        mix={variant === 'ghost' ? [button.ghost, button.mediumGhost] : linkStyle}
       >
         {label}
         {external ? <Icon name="external" size={14} label="(opens in a new tab)" /> : null}

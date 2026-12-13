@@ -24,6 +24,7 @@ export interface PaletteCommand {
   readonly icon: IconName
   readonly selection?: StackSelection | undefined
   readonly actionId?:
+    | 'addBlock'
     | 'flowMap'
     | 'outline'
     | 'addCard'
@@ -53,7 +54,7 @@ function fallbackBlockLabel(block: StackBlock): string {
     return `Buttons (${block.buttons.length})`
   }
   if (block.kind === 'rawResponse') {
-    return block.label || 'Reply details'
+    return block.label || 'Reply Details'
   }
   if (block.kind === 'metrics') {
     return `Summary Metrics (${block.items.length})`
@@ -62,7 +63,7 @@ function fallbackBlockLabel(block: StackBlock): string {
     return `Facts (${block.items.length})`
   }
   if (block.kind === 'split') {
-    return `Two columns (${block.left.length}:${block.right.length})`
+    return `Two Columns (${block.left.length}:${block.right.length})`
   }
   return block.kind === 'banner' ? 'Notice Banner' : block.id
 }
@@ -76,7 +77,7 @@ function blockLabel(block: StackBlock): string {
 
 const BLOCK_KIND_FRIENDLY: Record<StackBlock['kind'], string> = {
   section: 'Section',
-  split: 'Two columns',
+  split: 'Two Columns',
   form: 'Form',
   table: 'Data Table',
   facts: 'Facts',
@@ -127,36 +128,20 @@ function collectBlocksForPalette(
 
 const STUDIO_QUICK_ACTIONS: readonly PaletteCommand[] = [
   {
-    id: 'act:publish',
+    id: 'act:add-block',
     category: 'Action',
-    label: 'Promote & publish to Rondo Player (JDV → JPY → JPD)',
-    detail: 'Diff changes, save shared draft, or publish',
-    icon: 'cloudUpload',
-    actionId: 'publish',
+    label: 'Add a block to this card',
+    detail: 'Insert a table, form, metrics, chart, or layout block',
+    icon: 'plus',
+    actionId: 'addBlock',
   },
   {
-    id: 'act:addDataService',
+    id: 'act:add-card',
     category: 'Action',
-    label: 'Add Direct JDE Table / View (AIS Data Service)',
-    detail: 'Query F4201, F41021, F03B11, or any business view read-only',
-    icon: 'database',
-    actionId: 'addDataService',
-  },
-  {
-    id: 'act:addOrchestration',
-    category: 'Action',
-    label: 'Add JD Edwards Orchestration',
-    detail: 'Bind a read or write AIS orchestration',
-    icon: 'link',
-    actionId: 'addOrchestration',
-  },
-  {
-    id: 'act:drift',
-    category: 'Action',
-    label: 'Verify all JDE bindings live (drift check)',
-    detail: 'Test read-only orchestrations & AIS Data Service tables',
-    icon: 'activity',
-    actionId: 'driftCheck',
+    label: 'Add a new card',
+    detail: 'Append another screen or detail drawer',
+    icon: 'plus',
+    actionId: 'addCard',
   },
   {
     id: 'act:flow',
@@ -165,6 +150,38 @@ const STUDIO_QUICK_ACTIONS: readonly PaletteCommand[] = [
     detail: 'Visual card & drawer transitions',
     icon: 'flow',
     actionId: 'flowMap',
+  },
+  {
+    id: 'act:addDataService',
+    category: 'Action',
+    label: 'Add live JD Edwards table / view',
+    detail: 'Query F4201, F41021, F03B11, or any view read-only',
+    icon: 'database',
+    actionId: 'addDataService',
+  },
+  {
+    id: 'act:publish',
+    category: 'Action',
+    label: 'Promote & publish to Rondo Player',
+    detail: 'Diff changes, save shared draft, or promote to E1',
+    icon: 'cloudUpload',
+    actionId: 'publish',
+  },
+  {
+    id: 'act:addOrchestration',
+    category: 'Action',
+    label: 'Add JD Edwards orchestration',
+    detail: 'Bind a read or write AIS orchestration',
+    icon: 'link',
+    actionId: 'addOrchestration',
+  },
+  {
+    id: 'act:drift',
+    category: 'Action',
+    label: 'Verify all JDE bindings live',
+    detail: 'Test read-only orchestrations & table queries',
+    icon: 'activity',
+    actionId: 'driftCheck',
   },
   {
     id: 'act:preflight',
@@ -197,14 +214,6 @@ const STUDIO_QUICK_ACTIONS: readonly PaletteCommand[] = [
     detail: 'Check clean executive print styling',
     icon: 'file',
     actionId: 'viewportPrint',
-  },
-  {
-    id: 'act:add-card',
-    category: 'Action',
-    label: 'Add a new card',
-    detail: 'Append another screen or detail drawer',
-    icon: 'plus',
-    actionId: 'addCard',
   },
 ]
 
@@ -257,8 +266,8 @@ export function filterPaletteItems(
     .split(/\s+/)
     .filter((t) => t !== '')
   if (tokens.length === 0) {
-    const actions = items.filter((it) => it.category === 'Action').slice(0, 3)
-    const nav = items.filter((it) => it.category !== 'Action').slice(0, 12)
+    const actions = items.filter((it) => it.category === 'Action').slice(0, 4)
+    const nav = items.filter((it) => it.category !== 'Action').slice(0, 4)
     return [...actions, ...nav]
   }
   return items
@@ -385,6 +394,9 @@ export function CommandPaletteModal(handle: Handle<CommandPaletteModalProps>) {
             <span>↑↓ Navigate</span>
             <span>↵ Select</span>
             <span>Esc Close</span>
+            {query.trim() === '' && allItems.length > matches.length ? (
+              <span mix={hintCount}>{`Type to search all ${allItems.length} items`}</span>
+            ) : null}
           </div>
         </div>
       </ModalDialog>
@@ -401,14 +413,14 @@ const searchRow = css({
 const list = css({
   listStyle: 'none',
   margin: 0,
-  padding: '2px 4px 2px 0',
+  padding: '2px 2px 2px 0',
   display: 'flex',
   flexDirection: 'column',
   gap: '3px',
-  maxHeight: '380px',
+  maxHeight: '460px',
   overflowY: 'auto',
 })
-const listEntry = css({ display: 'grid', gap: '3px' })
+const listEntry = css({ display: 'grid', gap: '3px', flexShrink: 0 })
 const groupHeader = css({
   fontSize: typeScale.xxs,
   fontWeight: 700,
@@ -480,3 +492,4 @@ const hintBar = css({
   paddingTop: '4px',
   borderTop: `1px solid ${color.border}`,
 })
+const hintCount = css({ marginLeft: 'auto' })

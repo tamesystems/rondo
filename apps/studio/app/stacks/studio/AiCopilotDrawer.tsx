@@ -680,8 +680,15 @@ const keylessText = css({
   display: 'grid',
   gap: '2px',
 })
-const transcriptList = css({ display: 'grid', gap: '10px', maxHeight: '420px', overflowY: 'auto' })
+const transcriptList = css({
+  display: 'flex',
+  flexDirection: 'column',
+  gap: '10px',
+  maxHeight: '420px',
+  overflowY: 'auto',
+})
 const turnBubble = css({
+  flexShrink: 0,
   display: 'grid',
   gap: '6px',
   padding: '10px 12px',

@@ -28,11 +28,8 @@ import {
   typeScale,
 } from '@tamesystems/rondo-ui'
 
-import {
-  renderBindingPreviewChip,
-  renderInsertValuePicker,
-  renderPredicateRuleEditor,
-} from './InspectorControls.tsx'
+import { renderPredicateRuleEditor } from './InspectorControls.tsx'
+import { TemplateField } from './TemplateField.tsx'
 
 function formatBindingText(expr: BindingExpr | undefined): string {
   if (expr === undefined || expr === null) {
@@ -570,39 +567,18 @@ export function renderFactsItemsEditor(options: {
                   }
                 />
               </label>
-              <div mix={miniField}>
-                <div mix={miniLabelRow}>
-                  <span mix={miniLabel}>Value</span>
-                  {renderInsertValuePicker({
-                    id: `insp-fact-insert-${index}`,
-                    spec,
-                    onInsert: (token) => {
-                      const nextText = currentVal ? `${currentVal} ${token}` : token
-                      onChange(
-                        items.map((entry, i) =>
-                          i === index ? { ...entry, value: parseBindingText(nextText) } : entry,
-                        ),
-                      )
-                    },
-                  })}
-                </div>
-                <TextInput
-                  type="text"
-                  size="xs"
-                  ariaLabel={`Fact ${index + 1} value`}
-                  value={currentVal}
-                  placeholder="{{selectedOrder.F4201_DOCO}}"
-                  onChange={(raw) => {
-                    const value = parseBindingText(raw)
-                    onChange(items.map((entry, i) => (i === index ? { ...entry, value } : entry)))
-                  }}
-                />
-                {renderBindingPreviewChip({
-                  spec,
-                  expr: item.value,
-                  rawText: currentVal,
-                })}
-              </div>
+              <TemplateField
+                id={`insp-fact-val-${index}`}
+                label="Value"
+                compact
+                spec={spec}
+                value={currentVal}
+                placeholder="{{selectedOrder.F4201_DOCO}}"
+                onChange={(raw) => {
+                  const value = parseBindingText(raw)
+                  onChange(items.map((entry, i) => (i === index ? { ...entry, value } : entry)))
+                }}
+              />
               <SelectField
                 id={`insp-fact-fmt-${index}`}
                 label="Display format"
@@ -1367,10 +1343,4 @@ const toneRuleCols = css({
   gap: '6px',
 })
 const miniField = css({ display: 'grid', gap: '3px', minWidth: 0 })
-const miniLabelRow = css({
-  display: 'flex',
-  alignItems: 'center',
-  justifyContent: 'space-between',
-  gap: '6px',
-})
 const miniLabel = css({ fontSize: typeScale.xxs, fontWeight: 600, color: color.textSecondary })

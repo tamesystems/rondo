@@ -214,7 +214,7 @@ function simulateSteps(
         stepType: step.type,
         branchDecision: decision ? 'true' : 'false',
         resolvedInputs,
-        note: `Rule evaluated to ${decision ? 'TRUE' : 'FALSE'} branch (${branchSteps.length} step(s)).`,
+        note: `Rule evaluated to ${decision ? 'TRUE' : 'FALSE'} branch (${branchSteps.length} ${branchSteps.length === 1 ? 'step' : 'steps'}).`,
       })
       simulateSteps(branchSteps, payload, ruleOverrides, trace)
     } else {

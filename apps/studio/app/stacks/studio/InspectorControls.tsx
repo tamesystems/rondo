@@ -26,16 +26,59 @@ export type BindableCategory =
   | 'Row columns'
   | 'Form fields'
   | 'Selected row'
+  | 'PLC tags'
   | 'Saved state'
   | 'User & E1'
+
+export type BindableValueType = 'text' | 'number' | 'date' | 'boolean' | 'row' | 'list' | 'tag'
 
 export interface BindableValueOption {
   readonly key: string
   readonly token: string
   readonly label: string
   readonly category: BindableCategory
+  readonly valueType: BindableValueType
   readonly valuePreview?: string | undefined
   readonly ruleRef?: string | undefined
+}
+
+function inferFieldValueType(kind: string): BindableValueType {
+  if (kind === 'number' || kind === 'quantity') {
+    return 'number'
+  }
+  if (kind === 'date') {
+    return 'date'
+  }
+  if (kind === 'checkbox' || kind === 'switch') {
+    return 'boolean'
+  }
+  return 'text'
+}
+
+function inferColumnValueType(format: string | undefined): BindableValueType {
+  if (format === 'number' || format === 'currency') {
+    return 'number'
+  }
+  if (format === 'date') {
+    return 'date'
+  }
+  return 'text'
+}
+
+function inferRuntimeValueType(raw: unknown): BindableValueType {
+  if (Array.isArray(raw)) {
+    return 'list'
+  }
+  if (typeof raw === 'number') {
+    return 'number'
+  }
+  if (typeof raw === 'boolean') {
+    return 'boolean'
+  }
+  if (typeof raw === 'object' && raw !== null) {
+    return 'row'
+  }
+  return 'text'
 }
 
 function summarizeObjectPreview(raw: object): string {
@@ -81,8 +124,9 @@ function visitBlocksForValues(
         seen.set(field.stateKey, {
           key: field.stateKey,
           token: `{{${field.stateKey}}}`,
-          label: `${field.label} (${field.stateKey})`,
+          label: field.label || field.stateKey,
           category: 'Form fields',
+          valueType: inferFieldValueType(field.kind),
           valuePreview: summarizeLiveValue(readPath(state, field.stateKey)),
           ruleRef: `state:${field.stateKey}`,
         })
@@ -92,8 +136,9 @@ function visitBlocksForValues(
         seen.set(block.selectStateKey, {
           key: block.selectStateKey,
           token: `{{${block.selectStateKey}}}`,
-          label: `Selected row (${block.selectStateKey})`,
+          label: `Selected row · ${block.title}`,
           category: 'Selected row',
+          valueType: 'row',
           valuePreview: summarizeLiveValue(readPath(state, block.selectStateKey)),
           ruleRef: `state:${block.selectStateKey}`,
         })
@@ -102,8 +147,9 @@ function visitBlocksForValues(
           seen.set(path, {
             key: path,
             token: `{{${path}}}`,
-            label: `${block.title} → ${col.label}`,
+            label: `${col.label} · ${block.title}`,
             category: 'Selected row',
+            valueType: inferColumnValueType(col.format),
             valuePreview: summarizeLiveValue(readPath(state, path)),
             ruleRef: `state:${path}`,
           })
@@ -134,6 +180,7 @@ export function collectBindableValues(
         token: `{{item.${col.key}}}`,
         label: `Row → ${col.label}`,
         category: 'Row columns',
+        valueType: inferColumnValueType(col.format),
         ruleRef: `item:${col.key}`,
       })
     }
@@ -144,6 +191,7 @@ export function collectBindableValues(
       token: `{{${key}}}`,
       label: key,
       category: 'Saved state',
+      valueType: inferRuntimeValueType(state[key]),
       valuePreview: summarizeLiveValue(state[key]),
       ruleRef: `state:${key}`,
     })
@@ -151,11 +199,34 @@ export function collectBindableValues(
   for (const card of spec.cards) {
     visitBlocksForValues(card.blocks, state, seen)
   }
+  if (spec.tags) {
+    for (const [tagKey, tagSpec] of Object.entries(spec.tags)) {
+      const tagType: BindableValueType =
+        tagSpec.dataType === 'number' || tagSpec.dataType === 'boolean' ? tagSpec.dataType : 'tag'
+      seen.set(`tag.${tagKey}`, {
+        key: `tag.${tagKey}`,
+        token: `{{tag.${tagKey}}}`,
+        label: `${tagSpec.label} (PLC tag)`,
+        category: 'PLC tags',
+        valueType: tagType,
+        ruleRef: `tag:${tagKey}`,
+      })
+      seen.set(`tagQuality.${tagKey}`, {
+        key: `tagQuality.${tagKey}`,
+        token: `{{tagQuality.${tagKey}}}`,
+        label: `${tagSpec.label} quality`,
+        category: 'PLC tags',
+        valueType: 'text',
+        valuePreview: 'good',
+      })
+    }
+  }
   seen.set('user.environment', {
     key: 'user.environment',
     token: '{{user.environment}}',
     label: 'JD Edwards environment',
     category: 'User & E1',
+    valueType: 'text',
     valuePreview: 'JDV920',
     ruleRef: 'user:environment',
   })
@@ -164,6 +235,7 @@ export function collectBindableValues(
     token: '{{user.userId}}',
     label: 'Signed-in user ID',
     category: 'User & E1',
+    valueType: 'text',
     valuePreview: 'JDE_USER',
     ruleRef: 'user:userId',
   })
@@ -172,6 +244,7 @@ export function collectBindableValues(
     token: '{{today}}',
     label: 'Today (ISO date)',
     category: 'User & E1',
+    valueType: 'date',
     valuePreview: formatRelativeDate(0, 'iso'),
   })
   seen.set('today.julian', {
@@ -179,18 +252,21 @@ export function collectBindableValues(
     token: '{{today.julian}}',
     label: 'Today (JDE Julian CYYDDD)',
     category: 'User & E1',
+    valueType: 'date',
     valuePreview: formatRelativeDate(0, 'jdeJulian'),
   })
   return [...seen.values()]
 }
 
-const CATEGORY_ORDER: readonly BindableCategory[] = [
+export const BINDABLE_CATEGORY_ORDER: readonly BindableCategory[] = [
   'Row columns',
   'Form fields',
   'Selected row',
+  'PLC tags',
   'Saved state',
   'User & E1',
 ]
+const CATEGORY_ORDER = BINDABLE_CATEGORY_ORDER
 
 /** Categorized dropdown that inserts a `{{placeholder}}` token with live evaluated value previews. */
 export function renderInsertValuePicker(options: {
@@ -237,7 +313,33 @@ export function renderInsertValuePicker(options: {
 
 const TEMPLATE_TOKEN_RE = /\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}/g
 
-/** Returns any `{{token}}` references in a template string that do not match known state, row, or user keys. */
+function normalizeTemplateToken(token: string): string {
+  return token.startsWith('state.') ? token.slice('state.'.length) : token
+}
+
+const IMPLICIT_TEMPLATE_ROOTS = new Set(['user', 'item', 'response', 'step'])
+
+function isKnownTemplateToken(
+  raw: string,
+  known: ReadonlySet<string>,
+  rootsWithFields: ReadonlySet<string>,
+): boolean {
+  if (raw === '' || known.has(raw)) {
+    return true
+  }
+  const normalized = normalizeTemplateToken(raw)
+  if (known.has(normalized)) {
+    return true
+  }
+  const dot = normalized.indexOf('.')
+  const root = dot > 0 ? normalized.slice(0, dot) : normalized
+  if (dot > 0 && rootsWithFields.has(root)) {
+    return false
+  }
+  return known.has(root) || IMPLICIT_TEMPLATE_ROOTS.has(root)
+}
+
+/** Returns any `{{token}}` references in a template string that do not match known state, row, tag, or user keys. */
 export function findUnknownTemplateTokens(
   text: string,
   spec: StackSpec,
@@ -250,21 +352,130 @@ export function findUnknownTemplateTokens(
   const known = new Set(
     collectBindableValues(spec, itemColumns, previewState).map((entry) => entry.key),
   )
+  const rootsWithFields = new Set<string>()
+  for (const key of known) {
+    const dot = key.indexOf('.')
+    if (dot > 0) {
+      rootsWithFields.add(key.slice(0, dot))
+    }
+  }
   const unknown: string[] = []
   for (const match of text.matchAll(TEMPLATE_TOKEN_RE)) {
-    const token = match[1]?.trim() ?? ''
-    if (token === '' || known.has(token)) {
-      continue
-    }
-    const root = token.split('.')[0] ?? ''
-    if (known.has(root) || root === 'user' || root === 'item') {
-      continue
-    }
-    if (!unknown.includes(token)) {
-      unknown.push(token)
+    const raw = match[1]?.trim() ?? ''
+    if (!isKnownTemplateToken(raw, known, rootsWithFields) && !unknown.includes(raw)) {
+      unknown.push(raw)
     }
   }
   return unknown
+}
+
+export interface ActiveTemplateQuery {
+  readonly start: number
+  readonly end: number
+  readonly query: string
+}
+
+/** Detects when the text caret is inside an open `{{...` template token so autocomplete can trigger live. */
+export function findActiveTemplateQuery(
+  text: string,
+  caret: number,
+): ActiveTemplateQuery | undefined {
+  const clamped = Math.max(0, Math.min(caret, text.length))
+  const before = text.slice(0, clamped)
+  const openIdx = before.lastIndexOf('{{')
+  if (openIdx < 0) {
+    return undefined
+  }
+  const inside = before.slice(openIdx + 2)
+  if (inside.includes('}}') || inside.includes('\n')) {
+    return undefined
+  }
+  const after = text.slice(clamped)
+  const closeMatch = /^[A-Za-z0-9_.-]*\s*\}\}/.exec(after)
+  const end = closeMatch ? clamped + closeMatch[0].length : clamped
+  return { start: openIdx, end, query: inside.trim() }
+}
+
+/** Filters bindable variables by path, human label, category, type, or live preview value. */
+export function filterBindableValues(
+  values: readonly BindableValueOption[],
+  query: string,
+): BindableValueOption[] {
+  const raw = query.trim().toLowerCase()
+  if (raw === '') {
+    return [...values]
+  }
+  const normalized = raw.startsWith('state.') ? raw.slice('state.'.length) : raw
+  const terms = normalized.split(/\s+/).filter(Boolean)
+  return values.filter((entry) => {
+    const haystack =
+      `${entry.key} ${entry.token} ${entry.label} ${entry.category} ${entry.valueType} ${entry.valuePreview ?? ''}`.toLowerCase()
+    return terms.every((term) => haystack.includes(term))
+  })
+}
+
+/** Inserts a `{{token}}` at the caret, replacing any active `{{query` span cleanly without double braces. */
+export function insertTemplateTokenAt(
+  text: string,
+  caret: number,
+  token: string,
+): { readonly value: string; readonly caret: number } {
+  const active = findActiveTemplateQuery(text, caret)
+  if (active) {
+    const next = `${text.slice(0, active.start)}${token}${text.slice(active.end)}`
+    return { value: next, caret: active.start + token.length }
+  }
+  const pos = Math.max(0, Math.min(caret, text.length))
+  const before = text.slice(0, pos)
+  const after = text.slice(pos)
+  const needsSpace = before.length > 0 && !/[\s([{:/-]$/.test(before)
+  const insert = needsSpace ? ` ${token}` : token
+  return { value: `${before}${insert}${after}`, caret: pos + insert.length }
+}
+
+function editDistance(a: string, b: string): number {
+  const m = a.length
+  const n = b.length
+  const dp: number[] = Array.from({ length: n + 1 }, (_, j) => j)
+  for (let i = 1; i <= m; i++) {
+    let prev = dp[0] ?? 0
+    dp[0] = i
+    for (let j = 1; j <= n; j++) {
+      const temp = dp[j] ?? 0
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1
+      dp[j] = Math.min((dp[j] ?? 0) + 1, (dp[j - 1] ?? 0) + 1, prev + cost)
+      prev = temp
+    }
+  }
+  return dp[n] ?? m + n
+}
+
+/** Finds the closest known variable for a typo like `{{selectedLot.F4108_LOT}}` so Studio can offer a 1-click fix. */
+export function suggestClosestTemplateToken(
+  unknownToken: string,
+  values: readonly BindableValueOption[],
+): BindableValueOption | undefined {
+  const target = normalizeTemplateToken(unknownToken).toLowerCase()
+  if (target === '') {
+    return undefined
+  }
+  let best: BindableValueOption | undefined
+  let bestScore = Number.POSITIVE_INFINITY
+  for (const entry of values) {
+    const candidate = entry.key.toLowerCase()
+    const suffix = candidate.split('.').pop() ?? candidate
+    const targetSuffix = target.split('.').pop() ?? target
+    if (candidate.startsWith(target) || suffix === targetSuffix) {
+      return entry
+    }
+    const dist = Math.min(editDistance(target, candidate), editDistance(targetSuffix, suffix) + 1)
+    if (dist < bestScore) {
+      bestScore = dist
+      best = entry
+    }
+  }
+  const maxDist = Math.max(3, Math.floor(target.length * 0.4))
+  return bestScore <= maxDist ? best : undefined
 }
 
 function extractTemplateText(expr: BindingExpr | undefined, rawText?: string): string {

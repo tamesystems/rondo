@@ -630,16 +630,14 @@ function renderDisabledTargetCallout(
   return (
     <div mix={disabledTargetBox}>
       <div mix={disabledTargetRow}>
-        <StatusBadge tone="info" icon="info" label={`${label} target is off`} />
+        <StatusBadge tone="info" icon="info" label="Not enabled for this Stack" />
         {onEnableTarget ? (
           <Button size="sm" variant="primary" onPress={() => onEnableTarget(target)}>
             {`Enable ${label}`}
           </Button>
         ) : null}
       </div>
-      <span mix={[muted, summaryMeta]}>
-        {`Enable ${label} for this Stack to configure deployment settings and download a package. ${TARGET_UNLOCK_COPY[target]}`}
-      </span>
+      <span mix={[muted, summaryMeta]}>{TARGET_UNLOCK_COPY[target]}</span>
     </div>
   )
 }
@@ -873,7 +871,7 @@ export function ExportHandoffModal(handle: Handle<ExportHandoffModalProps>) {
     const activeTargetEnabled = declaredTargets.has(st.activeTab)
     const modalSubtitle = activeTargetEnabled
       ? 'Configure deployment settings below, then download the ready-to-upload package.'
-      : `Enable ${TARGET_FRIENDLY_NAMES[st.activeTab]} below to unlock deployment settings and package download.`
+      : 'Choose a deployment target below.'
 
     return (
       <ModalDialog

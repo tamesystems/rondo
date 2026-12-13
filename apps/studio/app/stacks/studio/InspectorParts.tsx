@@ -42,7 +42,6 @@ import {
   SwitchField,
   TextAreaField,
   TextField,
-  TextInput,
   Tooltip,
   typeScale,
 } from '@tamesystems/rondo-ui'
@@ -84,11 +83,8 @@ import {
   renderTableBulkActionEditor,
   renderToneMapEditor,
 } from './InlineListEditors.tsx'
-import {
-  renderBindingPreviewChip,
-  renderInsertValuePicker,
-  renderPredicateRuleEditor,
-} from './InspectorControls.tsx'
+import { renderPredicateRuleEditor } from './InspectorControls.tsx'
+import { TemplateField } from './TemplateField.tsx'
 import {
   buildJdeLookupPresetPatches,
   createCustomUdcPreset,
@@ -623,12 +619,14 @@ export function renderCardInspector(card: StackCard, env: InspectorEnv) {
         onChange={(value) => env.onPatch({ op: 'updateCard', cardId: card.id, description: value })}
       />
       {showTtsField ? (
-        <TextField
+        <TemplateField
           id="insp-card-speak"
           label="Voice prompt on card open (TTS, optional)"
+          spec={env.spec}
+          previewState={env.previewState}
           value={card.speakOnEnter ?? ''}
-          placeholder="Scan bin {{state.location}} for {{user.userName}}"
-          hint="Spoken aloud on rugged handhelds when this card opens. Supports {{state.*}} and {{user.*}} tokens."
+          placeholder="Scan bin {{selectedLot.F4108_MCU}} for {{user.userId}}"
+          hint="Spoken aloud on rugged handhelds when this card opens. Type {{ to insert live variables."
           onChange={(value) =>
             env.onPatch({
               op: 'updateCard',
@@ -779,71 +777,28 @@ function renderBannerBlockFields(
         ]}
         onChange={(value) => update({ tone: value })}
       />
-      <div mix={textareaWrap}>
-        <div mix={areaLabelRow}>
-          <label for="insp-banner-title" mix={areaLabel}>
-            Headline
-          </label>
-          {renderInsertValuePicker({
-            id: 'insp-banner-title-insert',
-            spec: env.spec,
-            previewState: env.previewState,
-            onInsert: (token) => {
-              const cur = formatBindingText(block.title)
-              update({ title: parseBindingText(cur ? `${cur} ${token}` : token) })
-            },
-          })}
-        </div>
-        <TextInput
-          id="insp-banner-title"
-          type="text"
-          value={formatBindingText(block.title)}
-          placeholder="Operator note"
-          onChange={(value) => {
-            update({ title: value.trim() === '' ? undefined : parseBindingText(value) })
-          }}
-        />
-        {renderBindingPreviewChip({
-          spec: env.spec,
-          expr: block.title,
-          rawText: formatBindingText(block.title),
-          previewState: env.previewState,
-        })}
-      </div>
-      <div mix={textareaWrap}>
-        <div mix={areaLabelRow}>
-          <label for="insp-banner-message" mix={areaLabel}>
-            Message
-          </label>
-          {renderInsertValuePicker({
-            id: 'insp-banner-msg-insert',
-            spec: env.spec,
-            previewState: env.previewState,
-            onInsert: (token) =>
-              update({
-                message: parseBindingText(currentMessage ? `${currentMessage} ${token}` : token),
-              }),
-          })}
-        </div>
-        <textarea
-          id="insp-banner-message"
-          rows={3}
-          value={currentMessage}
-          mix={[
-            input,
-            proseArea,
-            on('input', (event) =>
-              update({ message: parseBindingText(event.currentTarget.value) }),
-            ),
-          ]}
-        />
-        {renderBindingPreviewChip({
-          spec: env.spec,
-          expr: block.message,
-          rawText: currentMessage,
-          previewState: env.previewState,
-        })}
-      </div>
+      <TemplateField
+        id="insp-banner-title"
+        label="Headline"
+        spec={env.spec}
+        previewState={env.previewState}
+        value={formatBindingText(block.title)}
+        placeholder="Operator note"
+        onChange={(value) => {
+          update({ title: value.trim() === '' ? undefined : parseBindingText(value) })
+        }}
+      />
+      <TemplateField
+        id="insp-banner-message"
+        label="Message"
+        spec={env.spec}
+        previewState={env.previewState}
+        multiline
+        rows={3}
+        value={currentMessage}
+        placeholder="Type {{ to insert live JDE values…"
+        onChange={(value) => update({ message: parseBindingText(value) })}
+      />
     </>
   )
 }
@@ -2731,6 +2686,7 @@ function findTableColumnsOnCard(
 }
 
 function renderColumnValueSource(
+  spec: StackSpec,
   column: TableColumnSpec,
   tableColumns: readonly TableColumnSpec[],
   update: (patch: Partial<TableColumnSpec>) => void,
@@ -2771,34 +2727,17 @@ function renderColumnValueSource(
       />
       {mode === 'template' ? (
         <>
-          <TextField
+          <TemplateField
             id="insp-col-template"
             label="Template expression"
+            spec={spec}
+            itemColumns={tableColumns}
+            bareRowColumns
             value={column.template ?? ''}
             placeholder="{{F4201_DOCO}}-{{F4201_DCTO}}"
-            hint="Combine any columns on the same row using {{ColumnKey}}."
+            hint="Type {{ to combine any columns on the same row."
             onChange={(value) => update({ template: value })}
           />
-          {tableColumns.length > 0 ? (
-            <SelectField
-              id="insp-col-template-insert"
-              label="Insert row column"
-              value=""
-              options={[
-                { value: '', label: '+ Insert column…' },
-                ...tableColumns.map((col) => ({
-                  value: col.key,
-                  label: col.label === col.key ? col.key : `${col.label} (${col.key})`,
-                })),
-              ]}
-              onChange={(key) => {
-                if (key !== '') {
-                  const cur = column.template ?? ''
-                  update({ template: `${cur}{{${key}}}` })
-                }
-              }}
-            />
-          ) : null}
           <SwitchField
             id="insp-col-required"
             label="Required cell (block submit if blank)"
@@ -3039,7 +2978,7 @@ export function renderColumnInspector(
       {tableColumns.length > 1
         ? renderColumnPositionRow(cardId, tableId, column, tableColumns, env)
         : null}
-      {renderColumnValueSource(column, tableColumns, update)}
+      {renderColumnValueSource(env.spec, column, tableColumns, update)}
       {renderToneMapEditor({
         toneMap: column.toneMap,
         onChange: (toneMap) => update({ toneMap }),
@@ -3142,47 +3081,24 @@ function renderOrchestrationConfirmFields(
           guidance="Explain what EnterpriseOne will change before the operator confirms."
         />
       ) : null}
-      <TextField
+      <TemplateField
         id="insp-orch-confirm-title"
         label="Confirmation dialog title"
+        spec={spec}
         value={binding.confirmTitle ?? ''}
         placeholder={`Confirm ${binding.label}?`}
         onChange={(value) => update({ confirmTitle: value.trim() || undefined })}
       />
-      <div mix={textareaWrap}>
-        <div mix={areaLabelRow}>
-          <label for="insp-orch-confirm" mix={areaLabel}>
-            Confirmation prompt
-          </label>
-          {renderInsertValuePicker({
-            id: 'insp-orch-confirm-insert',
-            spec,
-            onInsert: (token) =>
-              update({
-                confirmMessage: currentConfirm ? `${currentConfirm} ${token}` : token,
-              }),
-          })}
-        </div>
-        <textarea
-          id="insp-orch-confirm"
-          rows={3}
-          value={currentConfirm}
-          placeholder="EnterpriseOne will update this record immediately."
-          mix={[
-            input,
-            proseArea,
-            on('input', (event) => {
-              const raw = event.currentTarget.value
-              update({ confirmMessage: raw.trim() === '' ? undefined : raw })
-            }),
-          ]}
-        />
-        {renderBindingPreviewChip({
-          spec,
-          expr: currentConfirm ? { $template: currentConfirm } : undefined,
-          rawText: currentConfirm,
-        })}
-      </div>
+      <TemplateField
+        id="insp-orch-confirm"
+        label="Confirmation prompt"
+        spec={spec}
+        multiline
+        rows={3}
+        value={currentConfirm}
+        placeholder="EnterpriseOne will update this record immediately. Type {{ for live record details."
+        onChange={(raw) => update({ confirmMessage: raw.trim() === '' ? undefined : raw })}
+      />
       <TextField
         id="insp-orch-confirm-btn"
         label="Confirm button label"

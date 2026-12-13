@@ -446,6 +446,15 @@ function formatInputFieldValue(rawVal: unknown): string {
   return JSON.stringify(rawVal)
 }
 
+function clearSampleValuesInPayload(payloadText: string): string {
+  const values = parsePayloadMap(payloadText)
+  const cleaned: Record<string, unknown> = {}
+  for (const [key, val] of Object.entries(values)) {
+    cleaned[key] = typeof val === 'string' && val.startsWith('SAMPLE_') ? '' : val
+  }
+  return JSON.stringify(cleaned, null, 2)
+}
+
 function renderGuidedInputForm(
   doc: OrchestrationDocument,
   payloadText: string,
@@ -455,9 +464,14 @@ function renderGuidedInputForm(
 ): RemixNode {
   const values = parsePayloadMap(payloadText)
   const COLLAPSED_LIMIT = 8
-  const hasOverflow = doc.inputs.length > COLLAPSED_LIMIT
+  const sortedInputs = [...doc.inputs].sort((a, b) => {
+    const aSample = formatInputFieldValue(values[a.name]).startsWith('SAMPLE_') ? 0 : 1
+    const bSample = formatInputFieldValue(values[b.name]).startsWith('SAMPLE_') ? 0 : 1
+    return aSample - bSample
+  })
+  const hasOverflow = sortedInputs.length > COLLAPSED_LIMIT
   const visibleInputs =
-    hasOverflow && !showAllInputs ? doc.inputs.slice(0, COLLAPSED_LIMIT) : doc.inputs
+    hasOverflow && !showAllInputs ? sortedInputs.slice(0, COLLAPSED_LIMIT) : sortedInputs
   return (
     <div mix={listCol}>
       <div mix={guidedFormGrid}>
@@ -589,8 +603,17 @@ function renderContractInputCard(
         {renderContractActionButtons(props, liveBlockedBySample, envName)}
       </div>
       {liveBlockedBySample ? (
-        <div mix={mutedText}>
-          {`${sampleCount} ${fieldWord} SAMPLE_* placeholder — replace ${pronoun} before running a mutating orchestration live on ${envName}.`}
+        <div mix={rowBetween}>
+          <span mix={mutedText}>
+            {`${sampleCount} ${fieldWord} SAMPLE_* placeholder — replace ${pronoun} before running a mutating orchestration live on ${envName}.`}
+          </span>
+          <Button
+            size="sm"
+            variant="ghost"
+            onPress={() => props.onPayloadChange(clearSampleValuesInPayload(props.payloadText))}
+          >
+            Clear sample values
+          </Button>
         </div>
       ) : null}
       {effectiveMode === 'form' ? (

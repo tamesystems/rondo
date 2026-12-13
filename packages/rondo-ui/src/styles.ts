@@ -501,10 +501,7 @@ export const select = css({
 
 const buttonBase = {
   font: 'inherit',
-  fontSize: density.bodyFontSize,
   fontWeight: 600,
-  height: density.controlHeight,
-  padding: '0 16px',
   borderRadius: '4px',
   border: '1px solid transparent',
   display: 'inline-flex',
@@ -551,7 +548,6 @@ export const button = {
     ...buttonBase,
     background: 'transparent',
     color: color.brand,
-    padding: '0 8px',
     '&:hover:not(:disabled)': { background: color.brandTint },
     '&:disabled, &[aria-disabled="true"]': {
       background: 'transparent',
@@ -572,7 +568,14 @@ export const button = {
       opacity: 0.65,
     },
   }),
+  medium: css({ height: density.controlHeight, fontSize: density.bodyFontSize, padding: '0 16px' }),
+  mediumGhost: css({
+    height: density.controlHeight,
+    fontSize: density.bodyFontSize,
+    padding: '0 8px',
+  }),
   small: css({ height: density.controlHeightSmall, fontSize: typeScale.sm, padding: '0 10px' }),
+  smallGhost: css({ height: density.controlHeightSmall, fontSize: typeScale.sm, padding: '0 8px' }),
 }
 
 export const link = css({

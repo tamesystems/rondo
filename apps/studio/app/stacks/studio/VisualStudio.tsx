@@ -117,29 +117,32 @@ function renderBlockPicker(
       }
     >
       <div role="region" aria-label={regionLabel} mix={pickerGroups}>
-        {BLOCK_CATEGORIES.map((category) => (
-          <div key={category} mix={pickerGroup}>
-            <span mix={pickerGroupLabel}>{category}</span>
-            <div mix={pickerGrid}>
-              {BLOCK_TEMPLATES.filter((tpl) => tpl.category === category).map((tpl) => (
-                <button
-                  key={tpl.kind}
-                  type="button"
-                  mix={[pickerOption, blockMiniTrigger, on('click', () => onPick(tpl.kind))]}
-                >
-                  <BlockMiniPreview kind={tpl.kind} />
-                  <span mix={pickerOptTop}>
-                    <span mix={pickerIconWrap}>
-                      <Icon name={tpl.icon} size={14} color={color.brand} />
+        {BLOCK_CATEGORIES.map((category) => {
+          const templates = BLOCK_TEMPLATES.filter((tpl) => tpl.category === category)
+          return (
+            <div key={category} mix={pickerGroup}>
+              <span mix={pickerGroupLabel}>{category}</span>
+              <div mix={templates.length === 5 ? pickerGridFive : pickerGrid}>
+                {templates.map((tpl) => (
+                  <button
+                    key={tpl.kind}
+                    type="button"
+                    mix={[pickerOption, blockMiniTrigger, on('click', () => onPick(tpl.kind))]}
+                  >
+                    <BlockMiniPreview kind={tpl.kind} />
+                    <span mix={pickerOptTop}>
+                      <span mix={pickerIconWrap}>
+                        <Icon name={tpl.icon} size={14} color={color.brand} />
+                      </span>
+                      <span mix={pickerOptTitle}>{tpl.label}</span>
                     </span>
-                    <span mix={pickerOptTitle}>{tpl.label}</span>
-                  </span>
-                  <span mix={pickerOptDesc}>{tpl.description}</span>
-                </button>
-              ))}
+                    <span mix={pickerOptDesc}>{tpl.description}</span>
+                  </button>
+                ))}
+              </div>
             </div>
-          </div>
-        ))}
+          )
+        })}
       </div>
     </ModalDialog>
   )
@@ -1181,7 +1184,7 @@ function handleStudioEscape(st: StudioState): void {
 }
 
 const PALETTE_STATE_MUTATORS: Record<
-  Exclude<NonNullable<PaletteCommand['actionId']>, 'addCard'>,
+  Exclude<NonNullable<PaletteCommand['actionId']>, 'addCard' | 'addBlock'>,
   (st: StudioState) => void
 > = {
   flowMap: (st) => {
@@ -1228,6 +1231,12 @@ function runPaletteAction(options: {
   readonly onRender: () => void
 }): void {
   const { actionId, st, spec, applyPatch, onRender } = options
+  if (actionId === 'addBlock') {
+    const cardId = st.activeCardId || spec.initialCard
+    st.addBlockTarget = { cardId }
+    onRender()
+    return
+  }
   if (actionId === 'addCard') {
     const { patch, cardId } = buildNewCardPatch(spec)
     st.activeCardId = cardId
@@ -1554,33 +1563,41 @@ const PATCH_LABELS: Record<StackPatch['op'], string> = {
   removeApprovalPolicy: 'Removed approval policy',
 }
 
-function describeTitleRenamePatch(patch: StackPatch): string | undefined {
+function describeTitleRenamePatch(patch: StackPatch, baseSpec: StackSpec): string | undefined {
   if (patch.op === 'updateCard' && patch.title?.trim()) {
-    return `Card title → "${patch.title.trim()}"`
+    const prevTitle = baseSpec.cards.find((c) => c.id === patch.cardId)?.title
+    const nextTitle = patch.title.trim()
+    return prevTitle && prevTitle !== nextTitle
+      ? `Renamed card · "${prevTitle}" → "${nextTitle}"`
+      : `Renamed card · "${nextTitle}"`
   }
   if (patch.op === 'setMeta' && patch.title?.trim()) {
-    return `Stack title → "${patch.title.trim()}"`
+    const prevTitle = baseSpec.meta.title
+    const nextTitle = patch.title.trim()
+    return prevTitle !== nextTitle
+      ? `Renamed Stack · "${prevTitle}" → "${nextTitle}"`
+      : `Renamed Stack · "${nextTitle}"`
   }
   return undefined
 }
 
-function describePatchLabel(patch: StackPatch): string {
-  const rename = describeTitleRenamePatch(patch)
+function describePatchLabel(patch: StackPatch, baseSpec: StackSpec): string {
+  const rename = describeTitleRenamePatch(patch, baseSpec)
   if (rename) {
     return rename
   }
   if (patch.op === 'addBlock') {
     const tpl = BLOCK_TEMPLATES.find((t) => t.kind === patch.block.kind)
-    return `Added ${tpl?.label ?? patch.block.kind}`
+    return `Added block · ${tpl?.label ?? patch.block.kind}`
   }
   if (patch.op === 'addFormField') {
-    return `Added field "${patch.field.label}"`
+    return `Added field · "${patch.field.label}"`
   }
   if (patch.op === 'addTableColumn') {
-    return `Added column "${patch.column.label}"`
+    return `Added column · "${patch.column.label}"`
   }
   if (patch.op === 'addCard') {
-    return `Added card "${patch.card.title}"`
+    return `Added card · "${patch.card.title}"`
   }
   return PATCH_LABELS[patch.op]
 }
@@ -1603,6 +1620,26 @@ function jumpStudioHistory(
   onRender()
 }
 
+function patchCoalesceKey(patch: StackPatch): string | undefined {
+  if (patch.op === 'updateCard') {
+    const keys = Object.keys(patch).sort().join(',')
+    return `updateCard:${patch.cardId}:${keys}`
+  }
+  if (patch.op === 'setMeta') {
+    return `setMeta:${Object.keys(patch).sort().join(',')}`
+  }
+  if (patch.op === 'updateBlock') {
+    return `updateBlock:${patch.cardId}:${patch.blockId}`
+  }
+  if (patch.op === 'updateFormField') {
+    return `updateFormField:${patch.cardId}:${patch.formId}:${patch.fieldId}`
+  }
+  if (patch.op === 'updateTableColumn') {
+    return `updateTableColumn:${patch.cardId}:${patch.tableId ?? ''}:${patch.columnKey}`
+  }
+  return undefined
+}
+
 function commitStudioSpec(
   st: StudioState,
   nextSpec: StackSpec,
@@ -1610,9 +1647,10 @@ function commitStudioSpec(
   onRender: () => void,
   nextSelection?: StackSelection,
   label?: string,
+  coalesceKey?: string,
 ): void {
   st.patchError = undefined
-  st.history = pushHistory(st.history, nextSpec, label)
+  st.history = pushHistory(st.history, nextSpec, label, coalesceKey)
   st.selection = reconcileSelectionAfterSpecChange(nextSpec, nextSelection ?? st.selection)
   onChange(nextSpec)
   onRender()
@@ -1632,7 +1670,15 @@ function applyStudioPatch(
     onRender()
     return
   }
-  commitStudioSpec(st, res.spec, onChange, onRender, nextSelection, describePatchLabel(patch))
+  commitStudioSpec(
+    st,
+    res.spec,
+    onChange,
+    onRender,
+    nextSelection,
+    describePatchLabel(patch, baseSpec),
+    patchCoalesceKey(patch),
+  )
 }
 
 type StudioModalKey =
@@ -2414,6 +2460,15 @@ const pickerGroupLabel = css({
 const pickerGrid = css({
   display: 'grid',
   gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
+  gap: '8px',
+  '@media (max-width: 780px)': {
+    gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+  },
+})
+
+const pickerGridFive = css({
+  display: 'grid',
+  gridTemplateColumns: 'repeat(5, minmax(0, 1fr))',
   gap: '8px',
   '@media (max-width: 780px)': {
     gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',

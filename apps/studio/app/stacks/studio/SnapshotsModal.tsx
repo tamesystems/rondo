@@ -135,12 +135,14 @@ const snapList = css({
   listStyle: 'none',
   margin: 0,
   padding: 0,
-  display: 'grid',
+  display: 'flex',
+  flexDirection: 'column',
   gap: '6px',
   maxHeight: '280px',
   overflowY: 'auto',
 })
 const snapRow = css({
+  flexShrink: 0,
   display: 'flex',
   flexWrap: 'wrap',
   alignItems: 'center',

@@ -102,7 +102,7 @@ export const BLOCK_TEMPLATES: readonly BlockTemplateOption[] = [
   },
   {
     kind: 'split',
-    label: 'Two columns',
+    label: 'Two Columns',
     category: 'Layout & Helpers',
     icon: 'columns',
     description: 'Main list on the left with a sticky detail pane on the right',
@@ -116,7 +116,7 @@ export const BLOCK_TEMPLATES: readonly BlockTemplateOption[] = [
   },
   {
     kind: 'rawResponse',
-    label: 'Reply details',
+    label: 'Reply Details',
     category: 'Layout & Helpers',
     icon: 'code',
     description: 'Expandable JD Edwards reply for troubleshooting',

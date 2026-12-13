@@ -180,8 +180,9 @@ function renderLifecycleActionsTab(options: {
         {!canWrite ? (
           <div mix={readOnlyNote}>
             {props.writeClient.environment} is read-only. Switch to Sandbox or a DV environment to
-            reserve, save, or publish UDOs — you can still use OMW Checklist, Compare Envs, and
-            Import Diff.
+            reserve, save, copy, or publish UDOs — use the <strong>OMW Checklist</strong>,{' '}
+            <strong>Compare Envs</strong>, or <strong>Import Diff</strong> tabs above for promotion
+            handoff.
           </div>
         ) : null}
         <div mix={mutedText}>
@@ -249,15 +250,7 @@ function renderLifecycleActionsTab(options: {
         />
       ) : null}
 
-      {canWrite ? (
-        renderPublishAndSaveAsCards({ st, props, canWrite, runAction, onRender })
-      ) : (
-        <div mix={mutedText}>
-          OMW publication requests and Save As Copy also require a writable DV or Sandbox
-          environment. Use <strong>OMW Checklist</strong>, <strong>Compare Envs</strong>, or{' '}
-          <strong>Import Diff</strong> above to prepare promotion handoff artifacts.
-        </div>
-      )}
+      {canWrite ? renderPublishAndSaveAsCards({ st, props, canWrite, runAction, onRender }) : null}
     </div>
   )
 }

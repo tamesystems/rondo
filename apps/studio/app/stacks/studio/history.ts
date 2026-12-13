@@ -1,6 +1,7 @@
 // Immutable labeled Undo/Redo history stack (capped at 50 snapshots) for visual Stack editing.
 
 const HISTORY_LIMIT = 50
+const COALESCE_WINDOW_MS = 1200
 
 export interface SpecHistory<T> {
   readonly past: readonly T[]
@@ -9,9 +10,20 @@ export interface SpecHistory<T> {
   readonly present: T
   readonly presentLabel: string
   readonly presentTimestamp: number
+  readonly presentCoalesceKey?: string | undefined
   readonly future: readonly T[]
   readonly futureLabels: readonly string[]
   readonly futureTimestamps: readonly number[]
+}
+
+function mergeCoalescedLabel(prevLabel: string, nextLabel: string): string {
+  const arrow = ' → '
+  const prevArrow = prevLabel.indexOf(arrow)
+  const nextArrow = nextLabel.indexOf(arrow)
+  if (prevArrow > 0 && nextArrow > 0) {
+    return `${prevLabel.slice(0, prevArrow)}${nextLabel.slice(nextArrow)}`
+  }
+  return nextLabel
 }
 
 export function createHistory<T>(initial: T, initialLabel = 'Opened stack'): SpecHistory<T> {
@@ -32,9 +44,29 @@ export function pushHistory<T>(
   history: SpecHistory<T>,
   next: T,
   label = 'Edited stack',
+  coalesceKey?: string,
+  now = Date.now(),
 ): SpecHistory<T> {
   if (next === history.present) {
     return history
+  }
+  if (
+    coalesceKey !== undefined &&
+    coalesceKey === history.presentCoalesceKey &&
+    now - history.presentTimestamp <= COALESCE_WINDOW_MS
+  ) {
+    return {
+      past: history.past,
+      pastLabels: history.pastLabels,
+      pastTimestamps: history.pastTimestamps,
+      present: next,
+      presentLabel: mergeCoalescedLabel(history.presentLabel, label),
+      presentTimestamp: now,
+      presentCoalesceKey: coalesceKey,
+      future: [],
+      futureLabels: [],
+      futureTimestamps: [],
+    }
   }
   const past = [...history.past, history.present].slice(-HISTORY_LIMIT)
   const pastLabels = [...history.pastLabels, history.presentLabel].slice(-HISTORY_LIMIT)
@@ -45,7 +77,8 @@ export function pushHistory<T>(
     pastTimestamps,
     present: next,
     presentLabel: label,
-    presentTimestamp: Date.now(),
+    presentTimestamp: now,
+    presentCoalesceKey: coalesceKey,
     future: [],
     futureLabels: [],
     futureTimestamps: [],
