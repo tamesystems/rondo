@@ -1,4 +1,4 @@
-import { createUniqueId, type StackCard, type StackSpec } from '@tamesystems/rondo-stacks'
+import { createUniqueId, type StackCard, type StackSpec } from '@tamesystems/rondo-stacks/core'
 
 function nextId(base: string, existingIds: ReadonlySet<string>): string {
   return createUniqueId('', base, existingIds)

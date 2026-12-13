@@ -91,6 +91,20 @@ describe('Mountable Rondo Portal Gateway (Kiosk, External Invite & Teams Approva
       'SUPER_SECRET_HMAC_KEY_NEVER_LOG',
     )
 
+    // Forged / tampered HMAC signature returns 401
+    const [encodedClaims] = inviteToken.split('.')
+    const forgedToken = `${encodedClaims}.FORGED_SIGNATURE_VALUE_INVALID`
+    expect(
+      (
+        await gateway.handle({
+          method: 'POST',
+          url: '/api/portal/invite/submit',
+          headers: {},
+          body: JSON.stringify({ token: forgedToken, inputs: { TaxId: '36-4120981' } }),
+        })
+      ).status,
+    ).toBe(401)
+
     const inviteOk = await gateway.handle({
       method: 'POST',
       url: '/api/portal/invite/submit',

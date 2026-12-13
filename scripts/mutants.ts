@@ -424,4 +424,54 @@ export const MUTANTS: Mutant[] = [
     find: '  if (GOOD_QUALITY_PATTERN.test(clean)) {',
     replace: '  if (true) {',
   },
+  // --- Phase 20 (Waves 1-3) reactive resources, Saga journal, approvals, SPC, & portal gateway ---
+  {
+    name: 'phase20: reactive resource allowed to invoke mutation',
+    file: 'packages/rondo-stacks/src/lint.ts',
+    find: "    if (orch.mode === 'mutation') {\n      findings.push({\n        severity: 'error',\n        code: 'RESOURCE_MUTATION_FORBIDDEN',",
+    replace:
+      "    if (false) {\n      findings.push({\n        severity: 'error',\n        code: 'RESOURCE_MUTATION_FORBIDDEN',",
+  },
+  {
+    name: 'phase20: crash recovery treats dispatched Saga step as safe paused_failed',
+    file: 'packages/rondo-stacks/src/mutation-journal.ts',
+    find: "  if (hadDispatched) {\n    return {\n      ...run,\n      status: 'paused_unconfirmed',",
+    replace: "  if (hadDispatched) {\n    return {\n      ...run,\n      status: 'paused_failed',",
+  },
+  {
+    name: 'phase20: approval role authority bypassed',
+    file: 'packages/rondo-stacks/src/approvals.ts',
+    find: "    return clean === '*ALL' || clean === target",
+    replace: '    return true',
+  },
+  {
+    name: 'phase20: SPC window includes non-good PLC/scale samples',
+    file: 'packages/rondo-stacks/src/signal-stream.ts',
+    find: "    if (sample.quality !== 'good') {\n      continue",
+    replace: '    if (false) {\n      continue',
+  },
+  {
+    name: 'phase20: portal gateway skips HMAC signature verification',
+    file: 'packages/rondo-packager/src/portal-gateway.ts',
+    find: '  if (!constantTimeEquals(sig, expectedSig)) {',
+    replace: '  if (false) {',
+  },
+  {
+    name: 'phase20: portal gateway accepts expired signed tokens',
+    file: 'packages/rondo-packager/src/portal-gateway.ts',
+    find: "    if (parsed['exp'] <= nowMs) {",
+    replace: '    if (false) {',
+  },
+  {
+    name: 'phase20: portal gateway allows external invite replay',
+    file: 'packages/rondo-packager/src/portal-gateway.ts',
+    find: "  if (rt.consumedNonces.has(claims.nonce)) {\n    rt.audit(\n      requestId,\n      'invite',",
+    replace: "  if (false) {\n    rt.audit(\n      requestId,\n      'invite',",
+  },
+  {
+    name: 'phase20: portal gateway bypasses kiosk orchestration allowlist',
+    file: 'packages/rondo-packager/src/portal-gateway.ts',
+    find: "  if (orchestration === '' || !rt.kioskAllow.has(orchestration)) {",
+    replace: "  if (orchestration === '') {",
+  },
 ]

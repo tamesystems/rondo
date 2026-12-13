@@ -1,4 +1,4 @@
-import { createUniqueId, type StackCard, type StackSpec } from '@tamesystems/rondo-stacks'
+import { createUniqueId, type StackCard, type StackSpec } from '@tamesystems/rondo-stacks/core'
 
 // Real-world JD Edwards Business Analyst Lighthouse templates sourced from Quest BLUEPRINT 4D /
 // INFOCUS customer sessions and specified in Gherkin in `docs/BA_WORKFLOWS.md`.

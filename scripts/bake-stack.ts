@@ -1,6 +1,18 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 
+import {
+  buildApVoucherExceptionsStack,
+  buildCamEquipmentInspectionStack,
+  buildCustomerOnboardingStack,
+  buildCycleCountApprovalStack,
+  buildRfidShipConfirmStack,
+} from '../apps/studio/app/stacks/lighthouse-templates.ts'
+import {
+  buildCheckweigherSpcMonitorStack,
+  buildLotQaDispositionStack,
+  buildSupplyChainCafeOneStack,
+} from '../apps/studio/app/stacks/lighthouse-wave3-templates.ts'
 import { readBuildVersion } from '../packages/rondo-packager/src/build-version.ts'
 import {
   bakeStackClassicPageZip,
@@ -36,6 +48,14 @@ const BUILTIN_SAMPLES: Readonly<Record<string, StackSpec>> = {
   'held-orders': HELD_ORDERS_STACK,
   'address-book': ADDRESS_BOOK_STACK,
   'handheld-transfer': HANDHELD_TRANSFER_SAMPLE,
+  'ba-customer-onboarding': buildCustomerOnboardingStack(new Set()),
+  'ba-cam-equipment-inspection': buildCamEquipmentInspectionStack(new Set()),
+  'ba-ap-voucher-exceptions': buildApVoucherExceptionsStack(new Set()),
+  'ba-cycle-count-approval': buildCycleCountApprovalStack(new Set()),
+  'ba-rfid-ship-confirm': buildRfidShipConfirmStack(new Set()),
+  'ba-lot-qa-disposition': buildLotQaDispositionStack(new Set()),
+  'ba-checkweigher-spc-monitor': buildCheckweigherSpcMonitorStack(new Set()),
+  'ba-supply-chain-cafeone-triage': buildSupplyChainCafeOneStack(new Set()),
 }
 
 export interface ParsedBakeArgs {
