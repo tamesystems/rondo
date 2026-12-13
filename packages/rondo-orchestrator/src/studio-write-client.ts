@@ -36,6 +36,7 @@ export const STUDIO_WRITE_ROUTE_PREFIXES: readonly string[] = [
   '/jderest/studio/udo/getnotes/',
   '/jderest/studio/udo/updatenote/',
   '/jderest/studio/udo/deletenote/',
+  '/jderest/studio/clearAllUserCaches',
   '/jderest/studio/importexport/export/',
   '/jderest/studio/importexport/uploadFile/',
   '/jderest/studio/importexport/saveUploadedFile/',
@@ -328,6 +329,14 @@ function handleStudioWriteResponse(
   if (!response.ok) {
     throw new Error(`Studio write ${path} rejected with HTTP ${response.status}.`)
   }
+  // Oracle 9.2.26.2 Studio returns HTTP 200 with `{ error: "..." }` on validation/duplicate-name failures.
+  if (
+    isPlainRecord(parsed) &&
+    typeof parsed['error'] === 'string' &&
+    parsed['error'].trim() !== ''
+  ) {
+    throw new Error(`Studio write ${path} rejected: ${parsed['error'].trim()}`)
+  }
   return parsed
 }
 
@@ -348,6 +357,7 @@ async function dispatchStudioWriteJson(
       method: 'POST',
       headers: {
         Accept: 'application/json',
+        'Accept-Encoding': 'identity',
         'Content-Type': 'application/json',
         'jde-AIS-Auth': options.session.token,
         'jde-AIS-Auth-Device': options.session.deviceName?.trim() || STUDIO_AUTH_DEVICE,
@@ -394,6 +404,7 @@ function parseNotesPayload(raw: unknown): readonly StudioUdoNote[] {
 }
 
 function createStudioNotesAndImportOps(
+  origin: string,
   env: string,
   options: StudioWriteClientOptions,
   postWrite: (path: string, body: unknown) => Promise<unknown>,
@@ -419,7 +430,16 @@ function createStudioNotesAndImportOps(
       assertWriteEnvironmentAllowed(env, options.policy)
       await postWrite(
         `/jderest/studio/udo/updatenote/${encodeSeg(udoType)}/${encodeSeg(omwObjectName)}`,
-        { note: text, user: options.session.username },
+        {
+          name: omwObjectName,
+          description: '',
+          productCode: '55',
+          newNote: text,
+          note: text,
+          noteSequence: 0,
+          user: options.session.username,
+          tokenProjectName: '',
+        },
       )
       return {
         noteId: `note_${Date.now().toString(36)}`,
@@ -433,14 +453,41 @@ function createStudioNotesAndImportOps(
       assertWriteEnvironmentAllowed(env, options.policy)
       await postWrite(
         `/jderest/studio/udo/deletenote/${encodeSeg(udoType)}/${encodeSeg(omwObjectName)}`,
-        { user: options.session.username },
+        {
+          name: omwObjectName,
+          description: '',
+          productCode: '55',
+          noteSequence: 0,
+          user: options.session.username,
+          tokenProjectName: '',
+        },
       )
     },
 
     async exportUdoZip(omwObjectNames, primaryOnly) {
       const path = `/jderest/studio/importexport/export/${primaryOnly ? 'true' : 'false'}`
-      const raw = await postWrite(path, { omwObjectNames })
-      return new TextEncoder().encode(JSON.stringify(raw, null, 2))
+      const fetchFn = options.fetch ?? globalThis.fetch
+      const formBody = new URLSearchParams({
+        token: options.session.token,
+        deviceName: options.session.deviceName?.trim() || STUDIO_AUTH_DEVICE,
+        omwObjectName: omwObjectNames.join(','),
+        type: 'ORCH',
+      })
+      const response = await fetchFn(`${origin}${path}`, {
+        method: 'POST',
+        headers: {
+          'Accept-Encoding': 'identity',
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'jde-AIS-Auth': options.session.token,
+          'jde-AIS-Auth-Device': options.session.deviceName?.trim() || STUDIO_AUTH_DEVICE,
+          'jde-User-Name': options.session.username,
+        },
+        body: formBody.toString(),
+      })
+      if (!response.ok) {
+        throw new Error(`Studio export ${path} rejected with HTTP ${response.status}.`)
+      }
+      return new Uint8Array(await response.arrayBuffer())
     },
 
     async stageImportFile(fileName, uniqueId, base64Content) {
@@ -529,7 +576,9 @@ export function createStudioWriteClient(options: StudioWriteClientOptions): Stud
     async saveUdo(udoType, doc, subType) {
       assertWriteEnvironmentAllowed(env, options.policy)
       await assertActionAuthority(options.readClient, udoType, 'create')
-      await assertPreSaveFingerprint(options.readClient, udoType, doc)
+      if (doc.omwObjectName.trim() !== '') {
+        await assertPreSaveFingerprint(options.readClient, udoType, doc)
+      }
       const serialized = serializeOrchestrationMetadata(doc)
       const raw = await postWrite(`/jderest/studio/udo/save/${encodeSeg(udoType)}`, {
         omwObjectName: doc.omwObjectName,
@@ -539,6 +588,7 @@ export function createStudioWriteClient(options: StudioWriteClientOptions): Stud
         category: doc.category ?? '',
         subType: subType ?? '',
         user: options.session.username,
+        tokenProjectName: '',
         metaData: JSON.stringify(serialized),
       })
       const rec = isPlainRecord(raw) ? raw : {}
@@ -565,6 +615,7 @@ export function createStudioWriteClient(options: StudioWriteClientOptions): Stud
       const raw = await postWrite(
         `/jderest/studio/udo/saveas/${encodeSeg(request.udoType)}/${encodeSeg(request.sourceOmwObjectName)}`,
         {
+          omwObjectName: request.sourceOmwObjectName,
           name: request.newName,
           description: request.description,
           productCode: request.productCode,
@@ -607,7 +658,7 @@ export function createStudioWriteClient(options: StudioWriteClientOptions): Stud
       }
     },
 
-    ...createStudioNotesAndImportOps(env, options, postWrite),
+    ...createStudioNotesAndImportOps(origin, env, options, postWrite),
   }
 }
 

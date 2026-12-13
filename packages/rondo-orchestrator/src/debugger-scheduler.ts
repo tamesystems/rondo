@@ -153,6 +153,89 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
+function extractDebugDataVars(reply: Record<string, unknown>, vars: Record<string, unknown>): void {
+  const groups = reply['jde__debugData']
+  if (!Array.isArray(groups)) {
+    return
+  }
+  for (const group of groups) {
+    if (!isPlainRecord(group)) {
+      continue
+    }
+    for (const entries of Object.values(group)) {
+      if (!Array.isArray(entries)) {
+        continue
+      }
+      for (const item of entries) {
+        if (isPlainRecord(item) && typeof item['name'] === 'string' && item['name'] !== '') {
+          vars[item['name']] = item['value']
+        }
+      }
+    }
+  }
+}
+
+function parseLiveDebugTraceSteps(
+  reply: Record<string, unknown>,
+  fallback: DebugSessionSnapshot['executedSteps'],
+): DebugSessionSnapshot['executedSteps'] {
+  const traceRaw = typeof reply['jde__debugTrace'] === 'string' ? reply['jde__debugTrace'] : ''
+  if (traceRaw === '') {
+    return fallback
+  }
+  const outputs = isPlainRecord(reply['jde__debugLastStepOutput'])
+    ? reply['jde__debugLastStepOutput']
+    : {}
+  return traceRaw.split('|').map((stepPath) => ({
+    stepId: stepPath,
+    stepName: stepPath,
+    stepType: 'ServiceRequest',
+    resolvedInputs: {},
+    outputs,
+    note: 'Live Studio debugger trace step',
+  }))
+}
+
+function mergeLiveDebugReply(
+  prev: DebugSessionSnapshot,
+  reply: Record<string, unknown>,
+  nextIndex: number,
+  isInitReply: boolean,
+): DebugSessionSnapshot {
+  const rawNext = reply['jde__debugNextStep']
+  const nextStep = typeof rawNext === 'string' && rawNext !== '' ? rawNext : undefined
+  const vars: Record<string, unknown> = { ...prev.watchVariables }
+  extractDebugDataVars(reply, vars)
+  for (const [k, v] of Object.entries(reply)) {
+    if (!k.startsWith('jde__debug') && k !== 'jde__stepMap') {
+      vars[k] = v
+    }
+  }
+  const executedSteps = parseLiveDebugTraceSteps(reply, prev.executedSteps)
+  const pausedOnInit = isInitReply && Array.isArray(reply['jde__debugData'])
+  if (!nextStep && !pausedOnInit) {
+    return {
+      ...prev,
+      status: 'completed',
+      currentStepIndex: nextIndex,
+      currentStepId: undefined,
+      currentStepName: undefined,
+      watchVariables: vars,
+      executedSteps,
+    }
+  }
+  const activeStep = nextStep ?? '0'
+  return {
+    ...prev,
+    status: 'paused',
+    currentStepIndex: nextIndex,
+    currentStepId: activeStep,
+    currentStepName: activeStep,
+    watchVariables: vars,
+    executedSteps,
+  }
+}
+
 /**
  * Live Oracle 9.2.26.2 Studio debugger client (`/jderest/studio/client/orchestrator/{nameOrOmwId}`)
  * gated strictly behind DV/Sandbox environment policy because live debugging executes real JDE steps.
@@ -187,6 +270,7 @@ export function createLiveStudioDebugController(
       url,
       method: 'POST',
       headers: {
+        'Accept-Encoding': 'identity',
         'jde-AIS-Auth': options.session.token,
         'jde-AIS-Auth-Device': options.session.deviceName?.trim() || STUDIO_AUTH_DEVICE,
         'jde-User-Name': options.session.username,
@@ -197,40 +281,6 @@ export function createLiveStudioDebugController(
       label: `Studio debug (${doc.omwObjectName})`,
     })
     return isPlainRecord(parsed) ? parsed : {}
-  }
-
-  function applyServerReply(
-    reply: Record<string, unknown>,
-    nextIndex: number,
-  ): DebugSessionSnapshot {
-    const nextStep =
-      typeof reply['jde__debugNextStep'] === 'string' ? reply['jde__debugNextStep'] : undefined
-    const vars: Record<string, unknown> = { ...snap.watchVariables }
-    for (const [k, v] of Object.entries(reply)) {
-      if (!k.startsWith('jde__debug')) {
-        vars[k] = v
-      }
-    }
-    if (!nextStep) {
-      snap = {
-        ...snap,
-        status: 'completed',
-        currentStepIndex: nextIndex,
-        currentStepId: undefined,
-        currentStepName: undefined,
-        watchVariables: vars,
-      }
-      return snap
-    }
-    snap = {
-      ...snap,
-      status: 'paused',
-      currentStepIndex: nextIndex,
-      currentStepId: nextStep,
-      currentStepName: nextStep,
-      watchVariables: vars,
-    }
-    return snap
   }
 
   return {
@@ -250,26 +300,29 @@ export function createLiveStudioDebugController(
       lastPayload = payload
       const reply = await callDebugEndpoint({
         jde__debugInit: true,
-        jde__debugBreakpoints: [...breakpoints],
+        jde__debugBreakpoints: [...breakpoints].join(','),
         jde__debugInputsShown: true,
       })
-      return applyServerReply(reply, 0)
+      snap = mergeLiveDebugReply(snap, reply, 0, true)
+      return snap
     },
 
     async stepNext() {
       const reply = await callDebugEndpoint({
         jde__debugStepInto: true,
-        jde__debugBreakpoints: [...breakpoints],
+        jde__debugBreakpoints: [...breakpoints].join(','),
       })
-      return applyServerReply(reply, snap.currentStepIndex + 1)
+      snap = mergeLiveDebugReply(snap, reply, snap.currentStepIndex + 1, false)
+      return snap
     },
 
     async continueToBreakpoint() {
       const reply = await callDebugEndpoint({
         jde__debugStepInto: false,
-        jde__debugBreakpoints: [...breakpoints],
+        jde__debugBreakpoints: [...breakpoints].join(','),
       })
-      return applyServerReply(reply, snap.currentStepIndex + 1)
+      snap = mergeLiveDebugReply(snap, reply, snap.currentStepIndex + 1, false)
+      return snap
     },
 
     async stop() {
@@ -332,18 +385,35 @@ function firstStr(item: Record<string, unknown>, keys: readonly string[]): strin
 }
 
 function parseSingleSchedulerJob(item: Record<string, unknown>): SchedulerJobHealth | undefined {
-  const jobName = firstStr(item, ['jobName', 'name'])
+  const jobName = firstStr(item, [
+    'jobName',
+    'name',
+    'omwScheduleLongName',
+    'omwScheduleObjectName',
+    'jobEndpointRequested',
+  ])
   if (jobName === '') {
     return undefined
   }
   const excRaw = firstStr(item, ['lastException'])
   const lastException = excRaw === '' ? undefined : excRaw
   const statusRaw = firstStr(item, ['status']) || 'scheduled'
+  const cron = firstStr(item, ['scheduleCronString'])
+  const intervalMins =
+    typeof item['scheduleIntervalMinutes'] === 'number' && item['scheduleIntervalMinutes'] > 0
+      ? `Every ${item['scheduleIntervalMinutes']} min`
+      : ''
   return {
     jobName,
-    orchestrationName: firstStr(item, ['endpoint', 'orchestrationName']) || jobName,
+    orchestrationName:
+      firstStr(item, [
+        'endpoint',
+        'orchestrationName',
+        'serviceLongEndpoint',
+        'omwServiceObjectName',
+      ]) || jobName,
     status: normalizeJobStatus(statusRaw, lastException !== undefined),
-    intervalLabel: firstStr(item, ['interval']) || 'Scheduled',
+    intervalLabel: firstStr(item, ['interval']) || cron || intervalMins || 'Scheduled',
     lastRun: firstStr(item, ['lastRun']) || undefined,
     nextRun: firstStr(item, ['nextRun']) || undefined,
     lastException,
@@ -360,6 +430,8 @@ export function parseSchedulerJobsResponse(payload: unknown): readonly Scheduler
     rawList = rec['scheduledJobs']
   } else if (Array.isArray(rec['jobs'])) {
     rawList = rec['jobs']
+  } else if (Array.isArray(rec['scheduledServices'])) {
+    rawList = rec['scheduledServices']
   }
   const out: SchedulerJobHealth[] = []
   for (const item of rawList) {
@@ -490,16 +562,17 @@ export async function postSchedulerJobAction(
   }
 }
 
-/** Reads public AIS Scheduler job health (`/jderest/v2/scheduler/listJobs`). */
+/** Reads public AIS Scheduler job health (`/jderest/v2/scheduler/list`, verified on 9.2.26.2). */
 export async function fetchSchedulerJobHealth(
   options: LiveDebugProtocolOptions,
 ): Promise<readonly SchedulerJobHealth[]> {
   const origin = parseAisEndpoint(options.session.endpoint, options).replace(/\/jderest$/i, '')
   const fetchFn = options.fetch ?? globalThis.fetch
-  const res = await fetchFn(`${origin}/jderest/v2/scheduler/listJobs`, {
+  const res = await fetchFn(`${origin}/jderest/v2/scheduler/list`, {
     method: 'POST',
     headers: {
       Accept: 'application/json',
+      'Accept-Encoding': 'identity',
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({
@@ -508,7 +581,7 @@ export async function fetchSchedulerJobHealth(
     }),
   })
   if (!res.ok) {
-    throw new Error(`Scheduler listJobs failed with HTTP ${res.status}.`)
+    throw new Error(`Scheduler list failed with HTTP ${res.status}.`)
   }
   return parseSchedulerJobsResponse(await res.json())
 }

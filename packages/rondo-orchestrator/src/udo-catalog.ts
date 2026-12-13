@@ -324,10 +324,24 @@ const LIFECYCLE_PATTERNS: readonly (readonly [RegExp, UdoLifecycleState])[] = [
   [/shared|public|approved/, 'shared'],
 ]
 
-export function normalizeLifecycleState(groupOrStatus: string | undefined): UdoLifecycleState {
-  const raw = (groupOrStatus ?? '').trim().toLowerCase()
+const NUMERIC_LIFECYCLE_MAP: Readonly<Record<string, UdoLifecycleState>> = {
+  '0': 'personal',
+  '1': 'pendingApproval',
+  '2': 'rework',
+  '3': 'reserved',
+  '4': 'shared',
+}
+
+export function normalizeLifecycleState(
+  groupOrStatus: string | number | undefined,
+): UdoLifecycleState {
+  const raw = (groupOrStatus === undefined ? '' : String(groupOrStatus)).trim().toLowerCase()
   if (raw === '' || raw === 'unknown') {
     return 'unknown'
+  }
+  const numeric = NUMERIC_LIFECYCLE_MAP[raw]
+  if (numeric !== undefined) {
+    return numeric
   }
   for (const [pattern, state] of LIFECYCLE_PATTERNS) {
     if (pattern.test(raw)) {

@@ -42,10 +42,17 @@ export const STUDIO_READ_ROUTE_PREFIXES: readonly string[] = [
   '/jderest/studio/udo/getSingle/',
   '/jderest/studio/udo/readSingle/',
   '/jderest/studio/udo/dependencies/',
+  '/jderest/studio/udo/getnotes/',
+  '/jderest/studio/orchestrator/getInputs',
+  '/jderest/studio/orchestrator/getStepInputs',
+  '/jderest/studio/orchestrator/getAvailableOutputs',
   '/jderest/studio/datarequest/getTableOrView/',
   '/jderest/studio/formrequest/getFormList/',
   '/jderest/studio/formrequest/getVersionList/',
   '/jderest/studio/formrequest/getFormSpecs/',
+  '/jderest/studio/studioFormService',
+  '/jderest/studio/connector/getSoftCodingList',
+  '/jderest/studio/scheduler/getSchedulerData',
   '/jderest/v2/scheduler/discover',
   '/jderest/v2/scheduler/list',
   '/jderest/v2/scheduler/listJobs',
@@ -205,26 +212,34 @@ function readOptionalString(record: Record<string, unknown>, key: string): strin
   return val === '' ? undefined : val
 }
 
+function stripTreeStatusPrefix(id: string): string {
+  return id.replace(/^\d+:/, '')
+}
+
+function resolveTreeOmwId(attr: Record<string, unknown>): string {
+  return readString(attr, 'omwObjectName') || stripTreeStatusPrefix(readString(attr, 'id'))
+}
+
 function parseTreeAttrNode(
   attr: Record<string, unknown>,
   fallbackComponentId: StudioComponentId,
   groupName: string,
 ): UdoCatalogItem | undefined {
-  const omwObjectName = readFirstString(attr, ['omwObjectName', 'id'])
-  const name = readFirstString(attr, ['name']) || omwObjectName
-  if (omwObjectName === '' && name === '') {
+  const omwObjectName = resolveTreeOmwId(attr)
+  const name = readString(attr, 'name') || omwObjectName
+  if (name === '') {
     return undefined
   }
   const desc = findComponentDescriptor(fallbackComponentId)
-  const subtypeRaw = readString(attr, 'subType') || desc.udoSubtype
-  const matched = matchComponentByUdo(desc.udoType, subtypeRaw) ?? desc
+  const matched =
+    matchComponentByUdo(desc.udoType, readString(attr, 'subType') || desc.udoSubtype) ?? desc
   const group = readString(attr, 'group') || groupName || 'Shared'
   return {
     componentId: matched.id,
     udoType: matched.udoType,
     udoSubtype: matched.udoSubtype,
     omwObjectName: omwObjectName || name,
-    name: name || omwObjectName,
+    name,
     description: readString(attr, 'description'),
     productCode: readFirstString(attr, ['prodCode', 'productCode']) || '55',
     category: readOptionalString(attr, 'category'),
@@ -281,6 +296,18 @@ export function parseStudioTreeList(
   return items
 }
 
+function readGroupOrStatusValue(item: Record<string, unknown>): string | number | undefined {
+  const status = item['status']
+  if (typeof status === 'string' && status.trim() !== '') {
+    return status
+  }
+  const group = item['group']
+  if (typeof group === 'number' || (typeof group === 'string' && group.trim() !== '')) {
+    return group
+  }
+  return undefined
+}
+
 function parseSingleDependency(
   item: Record<string, unknown>,
   direction: 'uses' | 'usedBy',
@@ -290,15 +317,18 @@ function parseSingleDependency(
   if (omwObjectName === '' && name === '') {
     return undefined
   }
-  const subType = readFirstString(item, ['udoSubType', 'subType'])
+  const subType = readFirstString(item, ['udoSubType', 'subTypeLongValue', 'subType'])
+  // Live 9.2.26.2 `/udo/dependencies/{type}/{omwObjectName}` returns reverse references (`usedBy`)
+  // carrying `typeCode` (e.g. `ORCH`) and numeric `group` (`0`=Personal, `4`=Shared).
+  const hasLiveTypeCode = readString(item, 'typeCode') !== ''
   return {
-    direction,
+    direction: hasLiveTypeCode ? 'usedBy' : direction,
     omwObjectName: omwObjectName || name,
     name: name || omwObjectName,
-    udoType: readFirstString(item, ['udoType', 'type']) || 'ORCH',
+    udoType: readFirstString(item, ['typeCode', 'udoType', 'type']) || 'ORCH',
     udoSubtype: subType === '' ? undefined : subType,
     description: readOptionalString(item, 'description'),
-    lifecycle: normalizeLifecycleState(readFirstString(item, ['status', 'group'])),
+    lifecycle: normalizeLifecycleState(readGroupOrStatusValue(item)),
   }
 }
 
@@ -661,8 +691,85 @@ function parseVersionList(payload: unknown): readonly StudioVersionSummary[] {
   return out
 }
 
+function findFormSpecSection(payload: unknown): Record<string, unknown> | undefined {
+  if (!isPlainRecord(payload)) {
+    return undefined
+  }
+  for (const [key, val] of Object.entries(payload)) {
+    if (key.startsWith('fs_') && !key.startsWith('fs_DATABROWSE_') && isPlainRecord(val)) {
+      return val
+    }
+  }
+  return undefined
+}
+
+function readScalarId(value: unknown, fallback = ''): string {
+  if (typeof value === 'string' && value.trim() !== '') {
+    return value.trim()
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return String(value)
+  }
+  return fallback
+}
+
+function parseFormSpecGridControls(
+  gridData: Record<string, unknown>,
+): readonly StudioFormControlInfo[] {
+  const colInfo = gridData['columnInfo']
+  if (!isPlainRecord(colInfo)) {
+    return []
+  }
+  const gridId = readScalarId(gridData['id'], '1')
+  const out: StudioFormControlInfo[] = []
+  for (const [key, entry] of Object.entries(colInfo)) {
+    if (!isPlainRecord(entry)) {
+      continue
+    }
+    const rawId = readScalarId(entry['id'])
+    const controlId = rawId !== '' ? `${gridId}[${rawId}]` : key
+    out.push({
+      controlId,
+      label: readFirstString(entry, ['title', 'ddAlias', 'longName']) || controlId,
+      dataType: readDataBrowseType(entry),
+      editable: entry['qbeEnabled'] !== false,
+    })
+  }
+  return out
+}
+
+function parseFormSpecDataSection(
+  section: Record<string, unknown>,
+): readonly StudioFormControlInfo[] {
+  const data = isPlainRecord(section['data']) ? section['data'] : {}
+  const gridControls = isPlainRecord(data['gridData'])
+    ? parseFormSpecGridControls(data['gridData'])
+    : []
+  const headerControls: StudioFormControlInfo[] = []
+  for (const [key, entry] of Object.entries(data)) {
+    if (key === 'gridData' || !isPlainRecord(entry)) {
+      continue
+    }
+    const controlId = readScalarId(entry['id'])
+    if (controlId === '') {
+      continue
+    }
+    headerControls.push({
+      controlId,
+      label: readFirstString(entry, ['title', 'longName']) || key,
+      dataType: readDataBrowseType(entry),
+      editable: entry['editable'] !== false,
+    })
+  }
+  return [...gridControls, ...headerControls]
+}
+
 function parseFormControls(payload: unknown): readonly StudioFormControlInfo[] {
   const raw = extractArrayPayload(payload, ['controls', 'fields'])
+  if (raw.length === 0) {
+    const section = findFormSpecSection(payload)
+    return section ? parseFormSpecDataSection(section) : []
+  }
   const out: StudioFormControlInfo[] = []
   for (const item of raw) {
     if (!isPlainRecord(item)) {
@@ -804,7 +911,7 @@ export function createStudioReadClient(options: StudioReadClientOptions): Studio
     async getFormSpecs(
       formName: string,
       version = 'ZJDE0001',
-      formMode = 'A',
+      formMode = '1',
     ): Promise<readonly StudioFormControlInfo[]> {
       const path = `/jderest/studio/formrequest/getFormSpecs/${encodeSegment(formName.trim().toUpperCase())}/${encodeSegment(version.trim())}/${encodeSegment(formMode)}/false/false`
       const raw = await requestJson('POST', path, {})
