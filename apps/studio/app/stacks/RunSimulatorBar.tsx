@@ -809,9 +809,66 @@ function renderSmokeCheckButton(
   )
 }
 
+function renderExpandedSimTools(options: {
+  readonly active: boolean
+  readonly panel: SimulatorPanel
+  readonly traceCount: number
+  readonly stateCount: number
+  readonly inspectMode: boolean
+  readonly hasSpec: boolean
+  readonly runningSmoke: boolean
+  readonly onToggleInspectMode?: (() => void) | undefined
+  readonly onRunSmokeCheck: () => void
+  readonly onTogglePanel: (target: Exclude<SimulatorPanel, 'none'>) => void
+}) {
+  const {
+    active,
+    panel,
+    traceCount,
+    stateCount,
+    inspectMode,
+    hasSpec,
+    runningSmoke,
+    onToggleInspectMode,
+    onRunSmokeCheck,
+    onTogglePanel,
+  } = options
+  return (
+    <>
+      {renderInspectModeButton(inspectMode, onToggleInspectMode)}
+      {renderSmokeCheckButton(hasSpec, panel, runningSmoke, onRunSmokeCheck)}
+      <Button
+        size="sm"
+        variant={panel === 'state' ? 'secondary' : 'ghost'}
+        onPress={() => onTogglePanel('state')}
+      >
+        <Icon name="code" size={13} />
+        {stateCount > 0 ? `Live state (${stateCount})` : 'Live state'}
+      </Button>
+      <Button
+        size="sm"
+        variant={panel === 'trace' ? 'secondary' : 'ghost'}
+        onPress={() => onTogglePanel('trace')}
+      >
+        <Icon name="activity" size={13} />
+        {traceCount > 0 ? `Call log (${traceCount})` : 'Call log'}
+      </Button>
+      <Button
+        size="sm"
+        variant={active || panel === 'sim' ? 'secondary' : 'ghost'}
+        onPress={() => onTogglePanel('sim')}
+      >
+        {panel === 'sim' ? 'Hide simulator' : 'Simulate edge states'}
+      </Button>
+    </>
+  )
+}
+
 function renderSimulatorTopRow(options: {
   readonly active: boolean
+  readonly isLiveConnection: boolean
   readonly connectionLabel: string
+  readonly toolsOpen: boolean
   readonly panel: SimulatorPanel
   readonly summaryText: string
   readonly traceCount: number
@@ -820,30 +877,24 @@ function renderSimulatorTopRow(options: {
   readonly hasSpec: boolean
   readonly runningSmoke: boolean
   readonly onReset: () => void
+  readonly onToggleTools: () => void
   readonly onToggleInspectMode?: (() => void) | undefined
   readonly onRunSmokeCheck: () => void
   readonly onTogglePanel: (target: Exclude<SimulatorPanel, 'none'>) => void
 }) {
-  const {
-    active,
-    connectionLabel,
-    panel,
-    summaryText,
-    traceCount,
-    stateCount,
-    inspectMode,
-    hasSpec,
-    runningSmoke,
-    onReset,
-    onToggleInspectMode,
-    onRunSmokeCheck,
-    onTogglePanel,
-  } = options
+  const { active, isLiveConnection, connectionLabel, toolsOpen, panel, summaryText, traceCount } =
+    options
+  const expanded = toolsOpen || active || options.inspectMode || panel !== 'none'
+  const devToggleLabel = expanded
+    ? 'Hide dev tools'
+    : `Dev tools${traceCount > 0 ? ` (${traceCount})` : ''}`
   return (
     <div mix={simTopRow}>
       <div mix={simSummary}>
-        <Icon name="sliders" size={13} color={active ? color.warning : color.textSecondary} />
-        <span mix={simTitle}>{active ? 'Simulator' : connectionLabel}</span>
+        <span aria-hidden="true" mix={[envDot, isLiveConnection ? envDotLive : envDotSandbox]} />
+        <span mix={[simTitle, isLiveConnection ? simTitleLive : undefined]}>
+          {active ? 'Simulator' : connectionLabel}
+        </span>
         {active ? (
           <StatusBadge tone="warning" icon="alert" label={summaryText} />
         ) : (
@@ -852,34 +903,14 @@ function renderSimulatorTopRow(options: {
       </div>
       <div mix={simBtns}>
         {active ? (
-          <Button size="sm" variant="ghost" onPress={onReset}>
+          <Button size="sm" variant="ghost" onPress={options.onReset}>
             Reset
           </Button>
         ) : null}
-        {renderInspectModeButton(inspectMode, onToggleInspectMode)}
-        {renderSmokeCheckButton(hasSpec, panel, runningSmoke, onRunSmokeCheck)}
-        <Button
-          size="sm"
-          variant={panel === 'state' ? 'secondary' : 'ghost'}
-          onPress={() => onTogglePanel('state')}
-        >
-          <Icon name="code" size={13} />
-          {stateCount > 0 ? `Live state (${stateCount})` : 'Live state'}
-        </Button>
-        <Button
-          size="sm"
-          variant={panel === 'trace' ? 'secondary' : 'ghost'}
-          onPress={() => onTogglePanel('trace')}
-        >
-          <Icon name="activity" size={13} />
-          {traceCount > 0 ? `Call log (${traceCount})` : 'Call log'}
-        </Button>
-        <Button
-          size="sm"
-          variant={active || panel === 'sim' ? 'secondary' : 'ghost'}
-          onPress={() => onTogglePanel('sim')}
-        >
-          {panel === 'sim' ? 'Hide simulator' : 'Simulate edge states'}
+        {expanded ? renderExpandedSimTools(options) : null}
+        <Button size="sm" variant="ghost" onPress={options.onToggleTools}>
+          <Icon name="sliders" size={13} />
+          {devToggleLabel}
         </Button>
       </div>
     </div>
@@ -894,9 +925,17 @@ function formatSimulatorSummary(config: SimulatorConfig): string {
   return `${NETWORK_LABELS[config.network]} · ${config.environment} · ${config.userId}${rolesPart}${urlPart}`
 }
 
+function resolveSimWrapStyles(active: boolean, panel: SimulatorPanel, isLive: boolean) {
+  if (active) {
+    return [simWrap, simWrapActive]
+  }
+  return [simWrap, panel === 'none' ? simWrapCompact : undefined, isLive ? simWrapLive : undefined]
+}
+
 /** Collapsible Studio Run-mode simulator bar, live state inspector, & JD Edwards call log drawer. */
 export function RunSimulatorBar(handle: Handle<RunSimulatorBarProps>) {
   let panel: SimulatorPanel = 'none'
+  let toolsOpen = false
   let customRoleDraft = ''
   let loadedRoles: readonly string[] = []
   let rolesSource: 'f95921' | 'host' | 'none' = 'none'
@@ -923,9 +962,22 @@ export function RunSimulatorBar(handle: Handle<RunSimulatorBarProps>) {
       connectionLabel = 'Simulator',
     } = handle.props
     const active = isSimulatorActive(config, base)
+    const isLiveConnection = connectionLabel.toLowerCase().includes('live')
     const summaryText = formatSimulatorSummary(config)
     const onTogglePanel = (target: Exclude<SimulatorPanel, 'none'>) => {
       panel = panel === target ? 'none' : target
+      if (panel !== 'none') {
+        toolsOpen = true
+      }
+      requestRender(handle)
+    }
+    const onToggleTools = () => {
+      if (toolsOpen || panel !== 'none') {
+        toolsOpen = false
+        panel = 'none'
+      } else {
+        toolsOpen = true
+      }
       requestRender(handle)
     }
     const onLoadLiveRoles = () => {
@@ -967,15 +1019,13 @@ export function RunSimulatorBar(handle: Handle<RunSimulatorBarProps>) {
     return (
       <section
         aria-label="Run-mode simulator"
-        mix={[
-          simWrap,
-          active ? simWrapActive : undefined,
-          !active && panel === 'none' ? simWrapCompact : undefined,
-        ]}
+        mix={resolveSimWrapStyles(active, panel, isLiveConnection)}
       >
         {renderSimulatorTopRow({
           active,
+          isLiveConnection,
           connectionLabel,
+          toolsOpen,
           panel,
           summaryText,
           traceCount: traces.length,
@@ -984,6 +1034,7 @@ export function RunSimulatorBar(handle: Handle<RunSimulatorBarProps>) {
           hasSpec: spec !== undefined,
           runningSmoke,
           onReset,
+          onToggleTools,
           onToggleInspectMode,
           onRunSmokeCheck,
           onTogglePanel,
@@ -1028,13 +1079,32 @@ const simWrap = css({
   '@media print': { display: 'none' },
 })
 const simWrapCompact = css({
-  padding: '3px 10px',
-  background: 'transparent',
-  borderStyle: 'dashed',
+  padding: '2px 10px',
+  background: color.surfaceSubtle,
+  borderStyle: 'solid',
+})
+const simWrapLive = css({
+  borderColor: color.warning,
+  background: color.warningTint,
 })
 const simWrapActive = css({
   borderColor: color.warning,
   background: color.warningTint,
+})
+const envDot = css({
+  width: '7px',
+  height: '7px',
+  borderRadius: '999px',
+  flexShrink: 0,
+})
+const envDotLive = css({
+  background: color.warning,
+})
+const envDotSandbox = css({
+  background: color.brand,
+})
+const simTitleLive = css({
+  color: color.warning,
 })
 const smokeList = css({
   listStyle: 'none',

@@ -183,11 +183,15 @@ export const tableStyle = css({
   fontVariantNumeric: 'tabular-nums',
 })
 export const thStyle = css({
+  position: 'sticky',
+  top: 0,
+  zIndex: zIndex.sticky,
   textAlign: 'left',
   padding: '8px 10px',
   height: density.rowHeight,
   background: color.surfaceSubtle,
   borderBottom: `1px solid ${color.border}`,
+  boxShadow: `inset 0 -1px 0 ${color.border}`,
   color: color.textSecondary,
   fontWeight: 600,
   whiteSpace: 'nowrap',

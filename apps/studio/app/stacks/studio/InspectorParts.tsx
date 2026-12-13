@@ -40,6 +40,7 @@ import {
   requestRender,
   SelectField,
   SwitchField,
+  TextAreaField,
   TextField,
   TextInput,
   Tooltip,
@@ -596,7 +597,16 @@ function renderCardAutoLoad(card: StackCard, env: InspectorEnv) {
   )
 }
 
+function shouldShowCardTtsField(card: StackCard, env: InspectorEnv): boolean {
+  if (env.tab === 'advanced' || Boolean(card.speakOnEnter?.trim())) {
+    return true
+  }
+  const targets = resolveStackTargets(env.spec)
+  return targets.includes('android') || targets.includes('ios')
+}
+
 export function renderCardInspector(card: StackCard, env: InspectorEnv) {
+  const showTtsField = shouldShowCardTtsField(card, env)
   return (
     <div mix={formGrid}>
       <TextField
@@ -605,26 +615,29 @@ export function renderCardInspector(card: StackCard, env: InspectorEnv) {
         value={card.title}
         onChange={(value) => env.onPatch({ op: 'updateCard', cardId: card.id, title: value })}
       />
-      <TextField
+      <TextAreaField
         id="insp-card-desc"
         label="Card description"
+        rows={3}
         value={card.description ?? ''}
         onChange={(value) => env.onPatch({ op: 'updateCard', cardId: card.id, description: value })}
       />
-      <TextField
-        id="insp-card-speak"
-        label="Voice prompt on card open (TTS, optional)"
-        value={card.speakOnEnter ?? ''}
-        placeholder="Scan bin {{state.location}} for {{user.userName}}"
-        hint="Spoken aloud on rugged handhelds when this card opens. Supports {{state.*}} and {{user.*}} tokens."
-        onChange={(value) =>
-          env.onPatch({
-            op: 'updateCard',
-            cardId: card.id,
-            speakOnEnter: value.trim() === '' ? null : value,
-          })
-        }
-      />
+      {showTtsField ? (
+        <TextField
+          id="insp-card-speak"
+          label="Voice prompt on card open (TTS, optional)"
+          value={card.speakOnEnter ?? ''}
+          placeholder="Scan bin {{state.location}} for {{user.userName}}"
+          hint="Spoken aloud on rugged handhelds when this card opens. Supports {{state.*}} and {{user.*}} tokens."
+          onChange={(value) =>
+            env.onPatch({
+              op: 'updateCard',
+              cardId: card.id,
+              speakOnEnter: value.trim() === '' ? null : value,
+            })
+          }
+        />
+      ) : null}
       {renderCardAutoLoad(card, env)}
       <SelectField
         id="insp-card-refresh"

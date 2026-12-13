@@ -322,6 +322,56 @@ function renderCopilotBody(options: {
   )
 }
 
+function resolveComposerHint(config: AiCopilotConfig): string {
+  const needsKey =
+    AI_COPILOT_PRESETS[config.provider].requiresKey && (config.apiKey ?? '').trim() === ''
+  return needsKey
+    ? 'Add an API key in AI Settings, then enter a prompt'
+    : 'Type a request or pick a suggestion above'
+}
+
+function renderCopilotComposer(options: {
+  readonly draft: string
+  readonly busy: boolean
+  readonly hasTurns: boolean
+  readonly config: AiCopilotConfig
+  readonly onChangeDraft: (val: string) => void
+  readonly onClear: () => void
+  readonly onSend: () => void
+}): RemixNode {
+  return (
+    <div mix={composerBox}>
+      <TextAreaField
+        id="copilot-prompt-input"
+        label="Ask Co-Pilot"
+        rows={3}
+        value={options.draft}
+        placeholder="Describe a screen, field, scan rule, or JDE table query to add…"
+        onChange={options.onChangeDraft}
+      />
+      <div mix={composerActions}>
+        {options.draft.trim() === '' && !options.busy ? (
+          <span mix={composerHint}>{resolveComposerHint(options.config)}</span>
+        ) : null}
+        {options.hasTurns ? (
+          <Button size="sm" variant="ghost" disabled={options.busy} onPress={options.onClear}>
+            Clear chat
+          </Button>
+        ) : null}
+        <Button
+          size="sm"
+          variant="primary"
+          disabled={options.busy || options.draft.trim() === ''}
+          onPress={options.onSend}
+        >
+          <Icon name="sparkles" size={13} />
+          {options.busy ? 'Thinking…' : 'Send prompt'}
+        </Button>
+      </div>
+    </div>
+  )
+}
+
 /** Integrated BYO-LLM AI Co-Pilot sidebar grounded in `buildStackCatalogPrompt`. */
 // In-memory only for the current browser tab so closing/reopening preserves the API key.
 let sessionCopilotApiKey = ''
@@ -337,9 +387,8 @@ export function AiCopilotDrawer(handle: Handle<AiCopilotDrawerProps>) {
     VITE_AI_COPILOT_LOCK_ENDPOINT: import.meta.env.VITE_AI_COPILOT_LOCK_ENDPOINT,
   })
   const initial = loadSavedProviderPrefs(envDefaults)
-  const initialNeedsKey = AI_COPILOT_PRESETS[initial.provider].requiresKey
   let config: AiCopilotConfig = { ...initial, apiKey: sessionCopilotApiKey }
-  let settingsOpen = initialNeedsKey && (config.apiKey ?? '').trim() === ''
+  let settingsOpen = false
   let turns: CopilotTurn[] = []
   let draft = ''
   let busy = false
@@ -432,46 +481,24 @@ export function AiCopilotDrawer(handle: Handle<AiCopilotDrawerProps>) {
             },
             onInspect: props.onInspectInPatchModal,
           })}
-          <div mix={composerBox}>
-            <TextAreaField
-              id="copilot-prompt-input"
-              label="Ask Co-Pilot"
-              rows={3}
-              value={draft}
-              placeholder="Describe a screen, field, scan rule, or JDE table query to add…"
-              onChange={(val) => {
-                draft = val
-                rerender()
-              }}
-            />
-            <div mix={composerActions}>
-              {turns.length > 0 ? (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  disabled={busy}
-                  onPress={() => {
-                    turns = []
-                    error = undefined
-                    rerender()
-                  }}
-                >
-                  Clear chat
-                </Button>
-              ) : null}
-              <Button
-                size="sm"
-                variant="primary"
-                disabled={busy || draft.trim() === ''}
-                onPress={() => {
-                  void sendPrompt(draft)
-                }}
-              >
-                <Icon name="sparkles" size={13} />
-                {busy ? 'Thinking…' : 'Send prompt'}
-              </Button>
-            </div>
-          </div>
+          {renderCopilotComposer({
+            draft,
+            busy,
+            hasTurns: turns.length > 0,
+            config,
+            onChangeDraft: (val) => {
+              draft = val
+              rerender()
+            },
+            onClear: () => {
+              turns = []
+              error = undefined
+              rerender()
+            },
+            onSend: () => {
+              void sendPrompt(draft)
+            },
+          })}
         </div>
       </DetailDrawer>
     )
@@ -505,15 +532,18 @@ const emptyCopy = css({ margin: 0, fontSize: typeScale.sm, lineHeight: 1.5 })
 const chipList = css({ display: 'grid', gap: '6px' })
 const quickChip = css({
   appearance: 'none',
+  fontFamily: 'inherit',
   textAlign: 'left',
   padding: '8px 10px',
   borderRadius: '6px',
   border: `1px solid ${color.border}`,
   background: color.surface,
   color: color.text,
-  fontSize: typeScale.xs,
+  fontSize: typeScale.sm,
+  lineHeight: 1.4,
   cursor: 'pointer',
   '&:hover': { borderColor: color.brand, background: color.brandTint },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
 })
 const transcriptList = css({ display: 'grid', gap: '10px', maxHeight: '420px', overflowY: 'auto' })
 const turnBubble = css({
@@ -565,4 +595,14 @@ const changeList = css({
 const errorText = css({ margin: 0, fontSize: typeScale.xs, color: color.danger })
 const proposalActions = css({ display: 'flex', flexWrap: 'wrap', gap: '8px' })
 const composerBox = css({ display: 'grid', gap: '8px' })
-const composerActions = css({ display: 'flex', justifyContent: 'flex-end', gap: '8px' })
+const composerActions = css({
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'flex-end',
+  gap: '8px',
+})
+const composerHint = css({
+  marginRight: 'auto',
+  fontSize: typeScale.xs,
+  color: color.textSecondary,
+})

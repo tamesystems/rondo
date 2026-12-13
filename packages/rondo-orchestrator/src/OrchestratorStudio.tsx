@@ -646,6 +646,34 @@ function downloadBundleJson(bundle: OrchestratorGitBundle): void {
   }
 }
 
+function deriveGraphUsesDependencies(
+  draft: OrchestrationDocument,
+  reported: readonly UdoDependencyRef[],
+): readonly UdoDependencyRef[] {
+  const hasReportedUses = reported.some((d) => d.direction === 'uses')
+  if (hasReportedUses) {
+    return reported
+  }
+  const seen = new Set<string>()
+  const derived: UdoDependencyRef[] = []
+  walkOrchestrationSteps(draft.steps, (step) => {
+    const omwId = step.udoName?.trim()
+    if (!omwId || seen.has(omwId)) {
+      return
+    }
+    seen.add(omwId)
+    derived.push({
+      omwObjectName: omwId,
+      name: step.name || omwId,
+      udoType: step.type === 'Rule' ? 'RULE' : 'SREQ',
+      udoSubtype: step.type,
+      direction: 'uses',
+      lifecycle: 'shared',
+    })
+  })
+  return derived.length > 0 ? [...derived, ...reported] : reported
+}
+
 function renderCatalogItemsList(
   st: StudioWorkbenchState,
   client: StudioReadClient,
@@ -659,45 +687,54 @@ function renderCatalogItemsList(
     return <div mix={mutedSmall}>No matching UDO definitions found.</div>
   }
   const savedDrafts = loadLocalOrchestrationDrafts()
-  return filteredItems.map((item) => (
-    <button
-      key={item.omwObjectName}
-      type="button"
-      mix={[
-        catalogItemBtn,
-        ...(st.selectedOmwId === item.omwObjectName ? [catalogItemActive] : []),
-        on('pointerenter', () => {
-          prefetchCatalogItem(st, client, item)
-        }),
-        on('focus', () => {
-          prefetchCatalogItem(st, client, item)
-        }),
-        on('click', () => {
-          void loadSelectedUdo(st, client, item, onRender)
-        }),
-      ]}
-    >
-      <div mix={catalogItemName} title={item.name}>
-        {item.name}
-      </div>
-      <div mix={catalogItemFooter}>
-        <span
-          mix={catalogItemSub}
-          title={`${item.omwObjectName}${item.category ? ` · ${item.category}` : ''}`}
-        >
-          <code mix={monoSmall}>{item.omwObjectName}</code>
-          {item.category ? <span> · {item.category}</span> : null}
-        </span>
-        <span mix={catalogBadgeWrap}>
-          <StatusBadge
-            tone={item.lifecycle === 'shared' ? 'success' : 'warning'}
-            icon={item.lifecycle === 'shared' ? 'checkCircle' : 'clock'}
-            label={savedDrafts[item.omwObjectName] ? 'Draft' : formatLifecycleLabel(item.lifecycle)}
-          />
-        </span>
-      </div>
-    </button>
-  ))
+  const allUniformShared = filteredItems.every(
+    (item) => item.lifecycle === 'shared' && !savedDrafts[item.omwObjectName],
+  )
+  return filteredItems.map((item) => {
+    const hasDraft = Boolean(savedDrafts[item.omwObjectName])
+    const showBadge = hasDraft || !allUniformShared || item.lifecycle !== 'shared'
+    return (
+      <button
+        key={item.omwObjectName}
+        type="button"
+        mix={[
+          catalogItemBtn,
+          ...(st.selectedOmwId === item.omwObjectName ? [catalogItemActive] : []),
+          on('pointerenter', () => {
+            prefetchCatalogItem(st, client, item)
+          }),
+          on('focus', () => {
+            prefetchCatalogItem(st, client, item)
+          }),
+          on('click', () => {
+            void loadSelectedUdo(st, client, item, onRender)
+          }),
+        ]}
+      >
+        <div mix={catalogItemName} title={item.name}>
+          {item.name}
+        </div>
+        <div mix={catalogItemFooter}>
+          <span
+            mix={catalogItemSub}
+            title={`${item.omwObjectName}${item.category ? ` · ${item.category}` : ''}`}
+          >
+            <code mix={monoSmall}>{item.omwObjectName}</code>
+            {item.category ? <span> · {item.category}</span> : null}
+          </span>
+          {showBadge ? (
+            <span mix={catalogBadgeWrap}>
+              <StatusBadge
+                tone={item.lifecycle === 'shared' && !hasDraft ? 'success' : 'warning'}
+                icon={item.lifecycle === 'shared' && !hasDraft ? 'checkCircle' : 'clock'}
+                label={hasDraft ? 'Draft' : formatLifecycleLabel(item.lifecycle)}
+              />
+            </span>
+          ) : null}
+        </div>
+      </button>
+    )
+  })
 }
 
 function syncCatalogFamilyAfterNavigation(
@@ -893,28 +930,38 @@ function renderCatalogFacets(
       ],
       ['draft', `Draft (${faceted.lifecycleCounts.draft})`, faceted.lifecycleCounts.draft],
     ] as const
-  ).filter(([key, , count]) => key === 'all' || count > 0 || st.lifecycleFilter === key)
+  ).filter(([key, , count]) => {
+    if (key === 'all' || st.lifecycleFilter === key) {
+      return true
+    }
+    if (key === 'shared' && count === faceted.lifecycleCounts.all) {
+      return false
+    }
+    return count > 0
+  })
   return (
     <>
-      <div mix={facetRow} role="group" aria-label="Filter by lifecycle">
-        {lifecycleTabs.map(([key, label]) => (
-          <button
-            key={key}
-            type="button"
-            aria-pressed={st.lifecycleFilter === key}
-            mix={[
-              facetPill,
-              ...(st.lifecycleFilter === key ? [facetPillActive] : []),
-              on('click', () => {
-                st.lifecycleFilter = key
-                onRender()
-              }),
-            ]}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
+      {lifecycleTabs.length > 1 ? (
+        <div mix={facetRow} role="group" aria-label="Filter by lifecycle">
+          {lifecycleTabs.map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              aria-pressed={st.lifecycleFilter === key}
+              mix={[
+                facetPill,
+                ...(st.lifecycleFilter === key ? [facetPillActive] : []),
+                on('click', () => {
+                  st.lifecycleFilter = key
+                  onRender()
+                }),
+              ]}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      ) : null}
       {renderProductCodeFilter(st, faceted.productCodes, onRender)}
     </>
   )
@@ -1268,22 +1315,27 @@ function renderImpactStudioTab(options: {
   readonly onRender: () => void
 }): RemixNode {
   const { st, client, draft, props, onRender } = options
-  const depAnalysis = analyzeDependencyGraph(draft.omwObjectName, draft.name, st.dependencies)
+  const effectiveDeps = deriveGraphUsesDependencies(draft, st.dependencies)
+  const depAnalysis = analyzeDependencyGraph(draft.omwObjectName, draft.name, effectiveDeps)
   const allStacks = props.stacks ?? []
   const usages = traceOrchestrationImpact(draft, allStacks)
-  const footprint = extractJdeFootprint(draft, st.dependencies)
+  const footprint = extractJdeFootprint(draft, effectiveDeps)
   const usedStackIds = new Set(usages.map((u) => u.stackId))
   const fullStackReports = allStacks
     .filter((stack) => usedStackIds.has(stack.meta.id))
     .map((stack) => analyzeFullStackGraph(stack, [draft]))
   return renderDependenciesAndImpactTab({
-    dependencies: st.dependencies,
+    dependencies: effectiveDeps,
     depAnalysis,
     usages,
     footprint,
     fullStackReports,
     schemaPeek: st.schemaPeek,
     onOpenStack: props.onOpenStack,
+    onCreateStack:
+      props.onCreateStackFromOrchestration && st.componentId === 'orchestration'
+        ? () => props.onCreateStackFromOrchestration?.(draft)
+        : undefined,
     onInspectTouchpoint: (tp) => {
       void inspectJdeTouchpoint(st, client, tp, onRender)
     },
@@ -1535,11 +1587,12 @@ function buildTabLabels(
   original: OrchestrationDocument,
   stacks: readonly StackSpec[],
 ): readonly TabDescriptor[] {
+  const effectiveDeps = deriveGraphUsesDependencies(draft, st.dependencies)
   const usagesCount = traceOrchestrationImpact(draft, stacks).length
   const diffsCount = diffOrchestrationDocuments(original, draft).length
-  const lintCount = lintOrchestrationDocument(draft, st.dependencies).length
+  const lintCount = lintOrchestrationDocument(draft, effectiveDeps).length
   const opsErrors = st.schedulerJobs.filter((j) => j.status === 'error').length
-  const impactCount = formatImpactCount(st.dependencies.length, usagesCount)
+  const impactCount = formatImpactCount(effectiveDeps.length, usagesCount)
   const diffCountTotal = diffsCount + lintCount
   return [
     { id: 'flow', label: 'Flow' },
@@ -1919,9 +1972,9 @@ function renderEnvironmentModePill(
         <span
           data-env-mode="read-only"
           mix={[envModePill, envModeReadOnly]}
-          title={`${hostEnv} is protected: inspection and dry-run only.`}
+          title={`Edits stay as local drafts in your browser. ${hostEnv} is protected: inspection and dry-run only.`}
         >
-          {`Inspecting ${hostEnv} · Read-Only`}
+          {`Local draft · Inspecting ${hostEnv} · Read-Only`}
         </span>
       )
     }
@@ -1944,10 +1997,10 @@ function renderEnvironmentModePill(
       title={
         canAuthor
           ? `${env} allows guarded local drafting and DV write operations.`
-          : `${env} is protected: inspection and dry-run only.`
+          : `Edits stay as local drafts in your browser. ${env} is protected: inspection and dry-run only.`
       }
     >
-      {canAuthor ? `Authoring ${env}` : `Inspecting ${env} · Read-Only`}
+      {canAuthor ? `Authoring ${env}` : `Local draft · Inspecting ${env} · Read-Only`}
     </span>
   )
 }
@@ -1986,15 +2039,17 @@ function renderUnifiedStudioChrome(options: {
         </div>
         <div mix={studioTopRight}>
           {hasDoc ? renderDocumentActions({ st, history, original, props, onRender }) : null}
-          {renderPaneToggleButton({
-            collapsed: st.inspectorCollapsed,
-            showLabel: 'Show Inspector',
-            hideLabel: 'Hide Inspector',
-            onToggle: () => {
-              st.inspectorCollapsed = !st.inspectorCollapsed
-              onRender()
-            },
-          })}
+          {st.chrome.context.activeTab !== 'impact'
+            ? renderPaneToggleButton({
+                collapsed: st.inspectorCollapsed,
+                showLabel: 'Show Inspector',
+                hideLabel: 'Hide Inspector',
+                onToggle: () => {
+                  st.inspectorCollapsed = !st.inspectorCollapsed
+                  onRender()
+                },
+              })
+            : null}
         </div>
       </div>
 
@@ -2459,7 +2514,9 @@ export function OrchestratorStudio(handle: Handle<OrchestratorStudioProps>) {
     const draft = history?.present
     const original = st.originalDoc
     const selectedStep = draft ? findStepById(draft.steps, st.selectedStepId) : undefined
-    const gridStyle = resolveWorkbenchGridStyle(st.catalogCollapsed, st.inspectorCollapsed)
+    const hideInspectorForTab = st.chrome.context.activeTab === 'impact'
+    const inspectorHidden = st.inspectorCollapsed || hideInspectorForTab
+    const gridStyle = resolveWorkbenchGridStyle(st.catalogCollapsed, inspectorHidden)
 
     return (
       <section mix={orchStudioShell} aria-label="JDE Orchestrator Studio">
@@ -2470,7 +2527,9 @@ export function OrchestratorStudio(handle: Handle<OrchestratorStudioProps>) {
 
           {renderCenterMainPane({ st, client, history, draft, original, props, onRender })}
 
-          {renderInspectorAside(st, client, draft, selectedStep, onRender)}
+          {!hideInspectorForTab
+            ? renderInspectorAside(st, client, draft, selectedStep, onRender)
+            : null}
         </div>
 
         {renderLifecycleOverlay({
@@ -2534,29 +2593,31 @@ const envModeAuthoring = css({
 })
 const studioTopBar = css({
   display: 'flex',
-  flexWrap: 'wrap',
+  flexWrap: 'nowrap',
   alignItems: 'center',
   justifyContent: 'space-between',
-  gap: '5px 8px',
+  gap: '6px 10px',
   padding: '5px 10px',
   borderBottom: `1px solid ${color.border}`,
+  overflowX: 'auto',
 })
 const studioTopLeft = css({
   display: 'flex',
-  flexWrap: 'wrap',
+  flexWrap: 'nowrap',
   alignItems: 'center',
   gap: '6px',
   minWidth: 0,
 })
 const studioTopRight = css({
   display: 'flex',
-  flexWrap: 'wrap',
+  flexWrap: 'nowrap',
   alignItems: 'center',
   gap: '5px',
+  flexShrink: 0,
 })
 const docTitleGroup = css({
   display: 'flex',
-  flexWrap: 'wrap',
+  flexWrap: 'nowrap',
   alignItems: 'center',
   gap: '7px',
   minWidth: 0,
@@ -2836,7 +2897,8 @@ const paneToggleBtn = css({
   display: 'inline-flex',
   alignItems: 'center',
   gap: '5px',
-  padding: '4px 8px',
+  height: '30px',
+  padding: '0 9px',
   borderRadius: '5px',
   border: `1px solid ${color.border}`,
   background: color.surface,
@@ -2844,6 +2906,7 @@ const paneToggleBtn = css({
   fontSize: typeScale.xs,
   fontWeight: 600,
   whiteSpace: 'nowrap',
+  flexShrink: 0,
   cursor: 'pointer',
   fontFamily: 'inherit',
   '&:hover': { borderColor: color.brand, color: color.brand },
@@ -2854,11 +2917,13 @@ const paneToggleActive = css({
   display: 'inline-flex',
   alignItems: 'center',
   gap: '5px',
-  padding: '4px 8px',
+  height: '30px',
+  padding: '0 9px',
   borderRadius: '5px',
   border: `1px solid ${color.border}`,
   background: color.surfaceSubtle,
   color: color.text,
+  flexShrink: 0,
   fontSize: typeScale.xs,
   fontWeight: 600,
   whiteSpace: 'nowrap',
@@ -3069,8 +3134,11 @@ const docTitle = css({
   fontSize: density.bodyFontSize,
   fontWeight: 700,
   color: color.text,
+  whiteSpace: 'nowrap',
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
 })
-const headerActions = css({ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '5px' })
+const headerActions = css({ display: 'flex', flexWrap: 'nowrap', alignItems: 'center', gap: '5px' })
 const emptyCenter = css({
   padding: '28px',
   borderRadius: '8px',

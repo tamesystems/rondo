@@ -26,6 +26,7 @@ export interface IgnitionSimBarProps {
   readonly onToggleDarkTheme: () => void
   readonly onToggleReauth: () => void
   readonly onResetTags: () => void
+  readonly onAddSampleTags?: (() => void) | undefined
   readonly onExit: () => void
 }
 
@@ -94,7 +95,7 @@ function renderIgnitionSimBarTop(
           </Button>
         ) : null}
         <Button size="sm" variant="ghost" onPress={options.onExit}>
-          Back to desktop
+          Exit preview
         </Button>
       </div>
     </div>
@@ -112,10 +113,17 @@ export function renderIgnitionSimBar(options: IgnitionSimBarProps): RemixNode {
       {renderIgnitionSimBarTop(options, declared.length > 0)}
 
       {declared.length === 0 ? (
-        <p mix={emptyNote}>
-          No PLC tags declared on this Stack yet. Add entries under tags in JSON or load an Ignition
-          MES template to simulate live OPC-UA values and Bad quality faults.
-        </p>
+        <div mix={emptyNoteRow}>
+          <p mix={emptyNote}>
+            No PLC tags declared on this Stack yet. Add sample OPC-UA tags to simulate live values
+            and Bad quality faults.
+          </p>
+          {options.onAddSampleTags ? (
+            <Button size="sm" variant="secondary" onPress={options.onAddSampleTags}>
+              Add sample PLC tags
+            </Button>
+          ) : null}
+        </div>
       ) : (
         <div mix={tagGrid}>
           {declared.map(([key, tagSpec]) => {
@@ -205,6 +213,13 @@ const simBarTop = css({
 const titleRow = css({ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' })
 const simTitle = css({ fontSize: typeScale.sm, color: color.text })
 const simActions = css({ display: 'flex', flexWrap: 'wrap', gap: '6px' })
+const emptyNoteRow = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '8px',
+})
 const emptyNote = css({ margin: 0, fontSize: typeScale.xs, color: color.textSecondary })
 const tagGrid = css({ display: 'grid', gap: '6px' })
 const tagRow = css({

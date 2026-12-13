@@ -1,7 +1,15 @@
 import { css, on, type Handle, type RemixNode } from 'remix/component'
 
 import type { StackBlock, StackCard, StackSelection, StackSpec } from '@tamesystems/rondo-stacks'
-import { Button, color, Icon, muted, StatusBadge, typeScale } from '@tamesystems/rondo-ui'
+import {
+  Button,
+  color,
+  Icon,
+  muted,
+  StatusBadge,
+  type IconName,
+  typeScale,
+} from '@tamesystems/rondo-ui'
 
 export interface StudioOutlineRailProps {
   readonly spec: StackSpec
@@ -34,7 +42,7 @@ const BLOCK_LABEL_BY_KIND: {
   readonly [K in StackBlock['kind']]: (block: Extract<StackBlock, { kind: K }>) => string
 } = {
   section: (b) => b.title,
-  split: (b) => `Split (${b.left.length}/${b.right.length})`,
+  split: (b) => `Split (${b.left.length} + ${b.right.length})`,
   table: (b) => b.title,
   chart: (b) => b.title,
   attachments: (b) => b.title,
@@ -48,6 +56,22 @@ const BLOCK_LABEL_BY_KIND: {
   decisionBar: (b) => b.title ?? `Approval (${b.policyId})`,
 }
 
+const BLOCK_ICON_BY_KIND: Readonly<Record<StackBlock['kind'], IconName>> = {
+  section: 'layout',
+  split: 'layout',
+  table: 'list',
+  chart: 'activity',
+  attachments: 'file',
+  fileUpload: 'upload',
+  form: 'sliders',
+  facts: 'info',
+  metrics: 'activity',
+  banner: 'alert',
+  actions: 'play',
+  rawResponse: 'code',
+  decisionBar: 'checkCircle',
+}
+
 function blockLabel(block: StackBlock): string {
   const resolver = BLOCK_LABEL_BY_KIND[block.kind] as (b: StackBlock) => string
   return resolver(block)
@@ -56,6 +80,7 @@ function blockLabel(block: StackBlock): string {
 function OutlineItem(options: {
   readonly key: string
   readonly label: string
+  readonly icon?: IconName | undefined
   readonly meta?: string | undefined
   readonly indent?: number | undefined
   readonly selected: boolean
@@ -65,6 +90,7 @@ function OutlineItem(options: {
     <button
       key={options.key}
       type="button"
+      title={options.label}
       aria-current={options.selected ? 'true' : undefined}
       style={{ paddingLeft: `${8 + (options.indent ?? 0) * 12}px` }}
       mix={[
@@ -73,7 +99,16 @@ function OutlineItem(options: {
         on('click', () => options.onPress()),
       ]}
     >
-      <span mix={railLabel}>{options.label}</span>
+      <span mix={railLabelWrap}>
+        {options.icon ? (
+          <Icon
+            name={options.icon}
+            size={13}
+            color={options.selected ? color.brand : color.textSecondary}
+          />
+        ) : null}
+        <span mix={railLabel}>{options.label}</span>
+      </span>
       {options.meta ? <span mix={railMeta}>{options.meta}</span> : null}
     </button>
   )
@@ -93,7 +128,7 @@ function renderBlockTree(
       OutlineItem({
         key: `b-${block.id}`,
         label: blockLabel(block),
-        meta: block.kind,
+        icon: BLOCK_ICON_BY_KIND[block.kind],
         indent: depth,
         selected: isSameSelection(selection, blockSel),
         onPress: () => onSelect(blockSel),
@@ -136,7 +171,7 @@ function renderBlockTree(
           OutlineItem({
             key: `a-${btn.id}`,
             label: btn.label,
-            meta: 'btn',
+            icon: 'play',
             indent: depth + 1,
             selected: isSameSelection(selection, btnSel),
             onPress: () => onSelect(btnSel),
@@ -200,25 +235,87 @@ function renderPhase20OutlineSection(
   )
 }
 
+function renderRailToolsFooter(props: StudioOutlineRailProps): RemixNode {
+  const {
+    selection,
+    onSelect,
+    onOpenPublish,
+    onAddDataService,
+    onOpenDriftCheck,
+    onOpenSnapshots,
+    onOpenCopilot,
+    onOpenAiPrompt,
+    onOpenPatchPreview,
+  } = props
+  return (
+    <div mix={railFooter}>
+      <div mix={railHeading}>Stack tools</div>
+      <button
+        type="button"
+        aria-current={selection.kind === 'stack' ? 'true' : undefined}
+        mix={[
+          railToolBtn,
+          selection.kind === 'stack' ? railItemSelected : undefined,
+          on('click', () => onSelect({ kind: 'stack' })),
+        ]}
+      >
+        <Icon name="sliders" size={14} color={color.textSecondary} />
+        <span mix={railLabel}>Stack settings &amp; targets</span>
+      </button>
+      <button type="button" mix={[railToolBtn, on('click', onOpenPublish)]}>
+        <Icon name="cloudUpload" size={14} color={color.brand} />
+        <span mix={railLabel}>Publish to Rondo Player</span>
+      </button>
+      {onAddDataService ? (
+        <button type="button" mix={[railToolBtn, on('click', onAddDataService)]}>
+          <Icon name="database" size={14} color={color.textSecondary} />
+          <span mix={railLabel}>Add JDE table / view</span>
+        </button>
+      ) : null}
+      {onOpenDriftCheck ? (
+        <button type="button" mix={[railToolBtn, on('click', onOpenDriftCheck)]}>
+          <Icon name="activity" size={14} color={color.textSecondary} />
+          <span mix={railLabel}>Verify bindings live</span>
+        </button>
+      ) : null}
+      <button type="button" mix={[railToolBtn, on('click', onOpenSnapshots)]}>
+        <Icon name="history" size={14} color={color.textSecondary} />
+        <span mix={railLabel}>Saved snapshots</span>
+      </button>
+      {onOpenCopilot ? (
+        <button type="button" mix={[railToolBtn, on('click', onOpenCopilot)]}>
+          <Icon name="sparkles" size={14} color={color.brand} />
+          <span mix={railLabel}>AI Co-Pilot</span>
+        </button>
+      ) : null}
+      <div mix={aiToolRow}>
+        <button
+          type="button"
+          title="Copy AI catalog prompt"
+          mix={[railChipBtn, on('click', onOpenAiPrompt)]}
+        >
+          <Icon name="copy" size={12} />
+          <span>Copy prompt</span>
+        </button>
+        <button
+          type="button"
+          title="Paste & preview AI patch"
+          mix={[railChipBtn, on('click', onOpenPatchPreview)]}
+        >
+          <Icon name="code" size={12} />
+          <span>Apply patch</span>
+        </button>
+      </div>
+    </div>
+  )
+}
+
 /** Left Studio Outline & Stack Resources rail (Cards, Block Tree, Orchestrations, Scripts). */
 export function StudioOutlineRail(handle: Handle<StudioOutlineRailProps>) {
   return () => {
-    const {
-      spec,
-      activeCard,
-      selection,
-      onSelect,
-      onSelectCard,
-      onAddOrchestration,
-      onAddDataService,
-      onAddScript,
-      onOpenAiPrompt,
-      onOpenPatchPreview,
-      onOpenCopilot,
-      onOpenSnapshots,
-      onOpenPublish,
-      onOpenDriftCheck,
-    } = handle.props
+    const props = handle.props
+    const { spec, activeCard, selection, onSelect, onSelectCard, onAddOrchestration, onAddScript } =
+      props
     const orchEntries = Object.entries(spec.orchestrations)
     const scriptEntries = Object.entries(spec.scripts ?? {})
 
@@ -297,59 +394,7 @@ export function StudioOutlineRail(handle: Handle<StudioOutlineRailProps>) {
           </div>
         </div>
 
-        <div mix={railFooter}>
-          <div mix={railHeading}>Stack tools</div>
-          {OutlineItem({
-            key: 'stack-meta',
-            label: 'Stack identity & links',
-            selected: selection.kind === 'stack',
-            onPress: () => onSelect({ kind: 'stack' }),
-          })}
-          <button type="button" mix={[railToolBtn, on('click', onOpenPublish)]}>
-            <Icon name="cloudUpload" size={14} color={color.brand} />
-            <span mix={railLabel}>Publish to Rondo Player</span>
-          </button>
-          {onAddDataService ? (
-            <button type="button" mix={[railToolBtn, on('click', onAddDataService)]}>
-              <Icon name="database" size={14} color={color.textSecondary} />
-              <span mix={railLabel}>Add JDE table / view</span>
-            </button>
-          ) : null}
-          {onOpenDriftCheck ? (
-            <button type="button" mix={[railToolBtn, on('click', onOpenDriftCheck)]}>
-              <Icon name="activity" size={14} color={color.textSecondary} />
-              <span mix={railLabel}>Verify bindings live</span>
-            </button>
-          ) : null}
-          <button type="button" mix={[railToolBtn, on('click', onOpenSnapshots)]}>
-            <Icon name="history" size={14} color={color.textSecondary} />
-            <span mix={railLabel}>Version snapshots</span>
-          </button>
-          {onOpenCopilot ? (
-            <button type="button" mix={[railToolBtn, on('click', onOpenCopilot)]}>
-              <Icon name="sparkles" size={14} color={color.brand} />
-              <span mix={railLabel}>AI Co-Pilot</span>
-            </button>
-          ) : null}
-          <div mix={aiToolRow}>
-            <button
-              type="button"
-              title="Copy AI catalog prompt"
-              mix={[railChipBtn, on('click', onOpenAiPrompt)]}
-            >
-              <Icon name="copy" size={12} />
-              <span>AI prompt</span>
-            </button>
-            <button
-              type="button"
-              title="Paste & preview AI patch"
-              mix={[railChipBtn, on('click', onOpenPatchPreview)]}
-            >
-              <Icon name="sparkles" size={12} />
-              <span>AI patch</span>
-            </button>
-          </div>
-        </div>
+        {renderRailToolsFooter(props)}
       </aside>
     )
   }
@@ -491,6 +536,14 @@ const railItemSelected = css({
   color: color.brandHover,
   fontWeight: 600,
   '&:hover': { background: color.brandTint },
+})
+
+const railLabelWrap = css({
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '6px',
+  minWidth: 0,
+  overflow: 'hidden',
 })
 
 const railLabel = css({

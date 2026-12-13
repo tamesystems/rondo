@@ -1,5 +1,6 @@
 import { css, on, ref, type Handle, type RemixNode } from 'remix/component'
 
+import { Icon } from './icons.tsx'
 import { isTopOverlayLayer, registerOverlayLayer } from './overlay-stack.ts'
 import { color, density, elevation, muted, typeScale } from './styles.ts'
 
@@ -79,16 +80,26 @@ export function ModalDialog(handle: Handle<ModalDialogProps>) {
           }),
         ]}
       >
-        <div mix={dialogBody}>
-          <div mix={css({ display: 'grid', gap: '4px' })}>
-            <h2 id={titleId} mix={css({ margin: 0, fontSize: typeScale.xl, fontWeight: 600 })}>
-              {title}
-            </h2>
-            {subtitle ? (
-              <p mix={[muted, css({ margin: 0, fontSize: density.bodyFontSize })]}>{subtitle}</p>
+        <div mix={dialogLayout}>
+          <div mix={dialogHeader}>
+            <div mix={dialogHeaderCopy}>
+              <h2 id={titleId} mix={dialogTitle}>
+                {title}
+              </h2>
+              {subtitle ? <p mix={[muted, dialogSubtitle]}>{subtitle}</p> : null}
+            </div>
+            {onCancel ? (
+              <button
+                type="button"
+                aria-label="Close dialog"
+                title="Close (Esc)"
+                mix={[dialogCloseBtn, on('click', onCancel)]}
+              >
+                <Icon name="x" size={16} />
+              </button>
             ) : null}
           </div>
-          {children}
+          <div mix={dialogBody}>{children}</div>
           {footer ? <div mix={dialogFooter}>{footer}</div> : null}
         </div>
       </dialog>
@@ -103,7 +114,7 @@ const dialogSurface = css({
   borderRadius: density.radiusCard,
   width: 'min(520px, calc(100vw - 32px))',
   maxHeight: 'calc(100vh - 32px)',
-  overflowY: 'auto',
+  overflow: 'hidden',
   boxShadow: elevation.lg,
   background: color.surface,
   color: color.text,
@@ -115,23 +126,81 @@ const dialogLarge = css({
 })
 
 const dialogXLarge = css({
-  width: 'min(900px, calc(100vw - 32px))',
+  width: 'min(920px, calc(100vw - 32px))',
+})
+
+const dialogLayout = css({
+  display: 'flex',
+  flexDirection: 'column',
+  maxHeight: 'calc(100vh - 32px)',
+  minWidth: 0,
+})
+
+const dialogHeader = css({
+  flexShrink: 0,
+  display: 'flex',
+  alignItems: 'flex-start',
+  justifyContent: 'space-between',
+  gap: '12px',
+  padding: '18px 24px 12px',
+})
+
+const dialogHeaderCopy = css({
+  display: 'grid',
+  gap: '4px',
+  minWidth: 0,
+})
+
+const dialogTitle = css({
+  margin: 0,
+  fontSize: typeScale.xl,
+  fontWeight: 600,
+})
+
+const dialogSubtitle = css({
+  margin: 0,
+  fontSize: density.bodyFontSize,
+})
+
+const dialogCloseBtn = css({
+  appearance: 'none',
+  flexShrink: 0,
+  margin: '-2px -6px 0 0',
+  width: '28px',
+  height: '28px',
+  padding: 0,
+  borderRadius: '6px',
+  border: 'none',
+  background: 'transparent',
+  color: color.textSecondary,
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  cursor: 'pointer',
+  '&:hover': { background: color.surfaceSubtle, color: color.text },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
 })
 
 const dialogBody = css({
   boxSizing: 'border-box',
-  padding: '24px',
+  flex: '1 1 auto',
+  minHeight: 0,
+  minWidth: 0,
+  overflowY: 'auto',
+  padding: '4px 24px 18px',
   display: 'grid',
   gridTemplateColumns: 'minmax(0, 1fr)',
-  gap: '16px',
+  gap: '14px',
 })
 
 const dialogFooter = css({
+  flexShrink: 0,
   display: 'flex',
   flexWrap: 'wrap',
   alignItems: 'center',
   justifyContent: 'flex-end',
   gap: '8px',
-  paddingTop: '12px',
+  padding: '12px 24px 18px',
   borderTop: `1px solid ${color.border}`,
+  background: color.surface,
 })

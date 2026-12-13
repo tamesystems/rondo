@@ -64,7 +64,9 @@ export interface ExportHandoffResult {
 
 export interface ExportHandoffModalProps {
   readonly spec: StackSpec
-  readonly result: ExportHandoffResult
+  readonly result?: ExportHandoffResult | undefined
+  readonly warnings?: readonly LintFinding[] | undefined
+  readonly busy?: boolean | undefined
   readonly onRedownloadZip: () => void
   readonly onDownloadJson: () => void
   readonly onClose: () => void
@@ -115,12 +117,15 @@ function formatKb(bytes: number): string {
   return `${(bytes / 1024).toFixed(1)} kB`
 }
 
-function renderExportBanner(result: ExportHandoffResult) {
+function renderExportBanner(result: ExportHandoffResult | undefined) {
+  if (result === undefined) {
+    return null
+  }
   if (result.kind === 'zip') {
     return (
       <Banner
         tone="success"
-        headline={`Downloaded ${result.filename}`}
+        headline={`Exported ${result.filename}`}
         guidance={`Verified Oracle Classic Page archive (${result.files.length} files, ${formatKb(result.byteLength)}).`}
       />
     )
@@ -128,8 +133,8 @@ function renderExportBanner(result: ExportHandoffResult) {
   return (
     <Banner
       tone="info"
-      headline={`Downloaded ${result.filename}`}
-      guidance={`Dev mode exported the editable Stack JSON (${formatKb(result.byteLength)}). Run pnpm stack:bake ${result.filename} or export from a built Classic Page to generate the full Oracle .zip.`}
+      headline={`Saved ${result.filename}`}
+      guidance={`Exported editable Stack JSON (${formatKb(result.byteLength)}). Open Developer handoff below for the CLI bake command, or export from a built Classic Page for a .zip archive.`}
     />
   )
 }
@@ -162,21 +167,131 @@ function renderSummaryStrip(spec: StackSpec, warnings: readonly LintFinding[]) {
   )
 }
 
+function resolveClassicExportLabel(busy: boolean, result: ExportHandoffResult | undefined): string {
+  if (busy) {
+    return 'Preparing Classic Page…'
+  }
+  if (result === undefined) {
+    return 'Download Classic Page'
+  }
+  return result.kind === 'zip'
+    ? 'Download Classic Page (.zip) again'
+    : 'Download Stack package again'
+}
+
+function renderClassicPostExportDetails(
+  result: ExportHandoffResult | undefined,
+  warnings: readonly LintFinding[],
+) {
+  return (
+    <>
+      {warnings.length > 0 ? (
+        <div mix={warnBox}>
+          <span mix={sectionHeading}>Preflight warnings to keep in mind</span>
+          <ul mix={warnList}>
+            {warnings.slice(0, 4).map((w, idx) => (
+              <li key={`${w.code}-${idx}`} mix={warnItem}>
+                {w.message}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+
+      {result && result.files.length > 0 ? (
+        <div mix={filesBox}>
+          <span mix={sectionHeading}>{`Archive contents (${result.files.length} files)`}</span>
+          <div mix={fileChips}>
+            {result.files.map((file) => (
+              <code key={file} mix={fileChip}>
+                {file}
+              </code>
+            ))}
+          </div>
+        </div>
+      ) : null}
+
+      {result?.kind === 'zip' ? (
+        <div mix={stepsSection}>
+          <span mix={sectionHeading}>How to upload to JD Edwards EnterpriseOne</span>
+          <ol mix={stepsList}>
+            {UPLOAD_STEPS.map((step, index) => (
+              <li key={step.title} mix={stepRow}>
+                <span mix={stepNum}>{index + 1}</span>
+                <div mix={stepCopy}>
+                  <strong mix={stepTitle}>{step.title}</strong>
+                  <span mix={[muted, stepDetail]}>{step.detail}</span>
+                </div>
+              </li>
+            ))}
+          </ol>
+        </div>
+      ) : null}
+    </>
+  )
+}
+
 function renderClassicPageTab(options: {
   readonly spec: StackSpec
-  readonly result: ExportHandoffResult
+  readonly result: ExportHandoffResult | undefined
+  readonly warnings: readonly LintFinding[]
+  readonly busy: boolean
   readonly copiedRunbook: boolean
   readonly showRunbookPreview: boolean
+  readonly showDevHandoff: boolean
+  readonly copiedCmd: 'bake' | 'eject' | undefined
+  readonly onExportClassic: () => void
   readonly onCopyRunbook: () => void
   readonly onToggleRunbook: () => void
+  readonly onToggleDevHandoff: () => void
+  readonly onCopyCommand: (kind: 'bake' | 'eject', cmd: string) => void
 }) {
-  const { spec, result, copiedRunbook, showRunbookPreview, onCopyRunbook, onToggleRunbook } =
-    options
+  const {
+    spec,
+    result,
+    warnings,
+    busy,
+    copiedRunbook,
+    showRunbookPreview,
+    showDevHandoff,
+    copiedCmd,
+    onExportClassic,
+    onCopyRunbook,
+    onToggleRunbook,
+    onToggleDevHandoff,
+    onCopyCommand,
+  } = options
   const runbookMarkdown = buildCncRunbookMarkdown(spec, buildVersion)
+  const bakeCmd = `pnpm stack:bake ${spec.meta.id}.stack.json`
+  const primaryLabel = resolveClassicExportLabel(busy, result)
   return (
     <>
       {renderExportBanner(result)}
-      {renderSummaryStrip(spec, result.warnings)}
+      {renderSummaryStrip(spec, warnings)}
+
+      <div mix={primaryExportRow}>
+        <Button size="sm" variant="primary" disabled={busy} onPress={onExportClassic}>
+          <Icon name="download" size={14} />
+          {primaryLabel}
+        </Button>
+        <Button size="sm" variant="ghost" onPress={onToggleDevHandoff}>
+          <Icon name="code" size={13} />
+          {showDevHandoff ? 'Hide developer handoff' : 'Developer handoff (CLI)'}
+        </Button>
+      </div>
+
+      {showDevHandoff ? (
+        <div mix={runbookBox}>
+          <span mix={sectionHeading}>Developer CLI Bake Command</span>
+          <div mix={cmdRow}>
+            <code mix={cmdCode}>{bakeCmd}</code>
+            <Button size="sm" variant="secondary" onPress={() => onCopyCommand('bake', bakeCmd)}>
+              <Icon name={copiedCmd === 'bake' ? 'check' : 'copy'} size={12} />
+              {copiedCmd === 'bake' ? 'Copied' : 'Copy command'}
+            </Button>
+          </div>
+        </div>
+      ) : null}
 
       <div mix={runbookBox}>
         <div mix={runbookTop}>
@@ -194,48 +309,7 @@ function renderClassicPageTab(options: {
         {showRunbookPreview ? <pre mix={runbookPre}>{runbookMarkdown}</pre> : null}
       </div>
 
-      {result.warnings.length > 0 ? (
-        <div mix={warnBox}>
-          <span mix={sectionHeading}>Preflight warnings to keep in mind</span>
-          <ul mix={warnList}>
-            {result.warnings.slice(0, 4).map((w, idx) => (
-              <li key={`${w.code}-${idx}`} mix={warnItem}>
-                {w.message}
-              </li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
-
-      {result.files.length > 0 ? (
-        <div mix={filesBox}>
-          <span mix={sectionHeading}>{`Archive contents (${result.files.length} files)`}</span>
-          <div mix={fileChips}>
-            {result.files.map((file) => (
-              <code key={file} mix={fileChip}>
-                {file}
-              </code>
-            ))}
-          </div>
-        </div>
-      ) : null}
-
-      {result.kind === 'zip' ? (
-        <div mix={stepsSection}>
-          <span mix={sectionHeading}>How to upload to JD Edwards EnterpriseOne</span>
-          <ol mix={stepsList}>
-            {UPLOAD_STEPS.map((step, index) => (
-              <li key={step.title} mix={stepRow}>
-                <span mix={stepNum}>{index + 1}</span>
-                <div mix={stepCopy}>
-                  <strong mix={stepTitle}>{step.title}</strong>
-                  <span mix={[muted, stepDetail]}>{step.detail}</span>
-                </div>
-              </li>
-            ))}
-          </ol>
-        </div>
-      ) : null}
+      {renderClassicPostExportDetails(result, warnings)}
     </>
   )
 }
@@ -480,6 +554,7 @@ interface ExportModalState {
   activeTab: 'e1' | 'android' | 'ignition'
   copiedRunbook: boolean
   showRunbookPreview: boolean
+  showDevHandoff: boolean
   androidBusy: boolean
   androidNotice: string | undefined
   ignitionBusy: boolean
@@ -493,12 +568,25 @@ interface ExportModalState {
 function renderActiveExportTab(options: {
   readonly st: ExportModalState
   readonly spec: StackSpec
-  readonly result: ExportHandoffResult
+  readonly result: ExportHandoffResult | undefined
+  readonly warnings: readonly LintFinding[]
+  readonly busy: boolean
+  readonly onExportClassic: () => void
   readonly onRender: () => void
   readonly onDownloadAndroidZip: () => void
   readonly onDownloadIgnitionZip: (mode: 'baked' | 'catalog') => void
 }) {
-  const { st, spec, result, onRender, onDownloadAndroidZip, onDownloadIgnitionZip } = options
+  const {
+    st,
+    spec,
+    result,
+    warnings,
+    busy,
+    onExportClassic,
+    onRender,
+    onDownloadAndroidZip,
+    onDownloadIgnitionZip,
+  } = options
   const copyCmd = (kind: 'bake' | 'eject', cmd: string) => {
     void navigator.clipboard?.writeText(cmd).catch(() => undefined)
     st.copiedCmd = kind
@@ -508,8 +596,13 @@ function renderActiveExportTab(options: {
     return renderClassicPageTab({
       spec,
       result,
+      warnings,
+      busy,
       copiedRunbook: st.copiedRunbook,
       showRunbookPreview: st.showRunbookPreview,
+      showDevHandoff: st.showDevHandoff,
+      copiedCmd: st.copiedCmd,
+      onExportClassic,
       onCopyRunbook: () => {
         void navigator.clipboard
           ?.writeText(buildCncRunbookMarkdown(spec, buildVersion))
@@ -521,6 +614,11 @@ function renderActiveExportTab(options: {
         st.showRunbookPreview = !st.showRunbookPreview
         onRender()
       },
+      onToggleDevHandoff: () => {
+        st.showDevHandoff = !st.showDevHandoff
+        onRender()
+      },
+      onCopyCommand: copyCmd,
     })
   }
   if (st.activeTab === 'android') {
@@ -560,6 +658,7 @@ export function ExportHandoffModal(handle: Handle<ExportHandoffModalProps>) {
     activeTab: 'e1',
     copiedRunbook: false,
     showRunbookPreview: false,
+    showDevHandoff: false,
     androidBusy: false,
     androidNotice: undefined,
     ignitionBusy: false,
@@ -615,7 +714,15 @@ export function ExportHandoffModal(handle: Handle<ExportHandoffModalProps>) {
   }
 
   return () => {
-    const { spec, result, onRedownloadZip, onDownloadJson, onClose } = handle.props
+    const {
+      spec,
+      result,
+      warnings = result?.warnings ?? [],
+      busy = false,
+      onRedownloadZip,
+      onDownloadJson,
+      onClose,
+    } = handle.props
     if (st.lastSpecId !== spec.meta.id) {
       st.lastSpecId = spec.meta.id
       st.androidConfig = {
@@ -631,31 +738,28 @@ export function ExportHandoffModal(handle: Handle<ExportHandoffModalProps>) {
       st.androidNotice = undefined
       st.ignitionNotice = undefined
       st.copiedCmd = undefined
+      st.showDevHandoff = false
     }
 
     return (
       <ModalDialog
-        title={result.kind === 'zip' ? 'Export & Handoff' : 'Stack source saved'}
+        size="lg"
+        title={`Export ${spec.meta.title}`}
+        subtitle="Choose your deployment target below, then download the ready-to-upload package."
         onCancel={onClose}
         footer={
           <>
             <span mix={footerSpacer}>
               <Button size="sm" variant="ghost" onPress={onDownloadJson}>
                 <Icon name="code" size={14} />
-                Save .stack.json
+                Source JSON
               </Button>
               <Button size="sm" variant="ghost" onPress={() => downloadOmwManifest(spec)}>
                 <Icon name="file" size={14} />
-                OMW JSON
+                OMW Manifest
               </Button>
             </span>
-            {st.activeTab === 'e1' && result.kind === 'zip' ? (
-              <Button size="sm" variant="secondary" onPress={onRedownloadZip}>
-                <Icon name="download" size={14} />
-                Download .zip again
-              </Button>
-            ) : null}
-            <Button size="sm" variant="primary" onPress={onClose}>
+            <Button size="sm" variant="secondary" onPress={onClose}>
               Done
             </Button>
           </>
@@ -669,7 +773,7 @@ export function ExportHandoffModal(handle: Handle<ExportHandoffModalProps>) {
             options={[
               { value: 'e1', label: 'EnterpriseOne Classic Page' },
               { value: 'android', label: 'Android Handheld' },
-              { value: 'ignition', label: 'Ignition Perspective (.zip)' },
+              { value: 'ignition', label: 'Ignition Perspective' },
             ]}
             onChange={(tabId) => {
               st.activeTab = tabId
@@ -680,6 +784,9 @@ export function ExportHandoffModal(handle: Handle<ExportHandoffModalProps>) {
             st,
             spec,
             result,
+            warnings,
+            busy,
+            onExportClassic: onRedownloadZip,
             onRender,
             onDownloadAndroidZip: () => {
               void downloadAndroidZip(spec)
@@ -695,6 +802,13 @@ export function ExportHandoffModal(handle: Handle<ExportHandoffModalProps>) {
 }
 
 const bodyGrid = css({ display: 'grid', gap: '12px', minWidth: 0 })
+const primaryExportRow = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '8px',
+})
 const summaryStrip = css({
   display: 'flex',
   flexWrap: 'wrap',

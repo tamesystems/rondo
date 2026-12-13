@@ -120,10 +120,10 @@ describe('StacksWorkbenchApp', () => {
     clickButton(container, 'Design')
     root.flush()
 
-    // Open Stack identity from the Outline drawer and update the Stack title
+    // Open Stack settings from the Outline drawer and update the Stack title
     clickButton(container, 'Outline')
     root.flush()
-    clickButton(container, 'Stack identity & links')
+    clickButton(container, 'Stack settings & targets')
     root.flush()
     const titleInput = container.querySelector<HTMLInputElement>('#visual-stack-title')!
     titleInput.value = 'Buyer Credit Hold Desk'

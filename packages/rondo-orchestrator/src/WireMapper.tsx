@@ -142,6 +142,7 @@ function renderTargetRow(options: {
   const { step, tr, idx, armedSource, samplePayload, onWireArmed, onUpsert, onRemove } = options
   const parsed = parseWireExpression(tr.mapFrom)
   const preview = previewWireMapping(tr, samplePayload)
+  const hasConcretePreview = preview !== '' && preview !== '(runtime value)'
   return (
     <div
       key={`${tr.input}-${idx}`}
@@ -168,6 +169,7 @@ function renderTargetRow(options: {
           <button
             type="button"
             aria-label={`Remove mapping ${tr.input}`}
+            title={`Remove ${tr.input}`}
             mix={[miniRemoveBtn, on('click', () => onRemove(step.id, idx))]}
           >
             ×
@@ -175,7 +177,14 @@ function renderTargetRow(options: {
         )}
       </div>
       <div mix={wireRow}>
-        <code mix={sourceTag}>{parsed.sourcePath || '(unmapped)'}</code>
+        <code mix={[sourceTag, !parsed.sourcePath ? sourceTagUnmapped : undefined]}>
+          {parsed.sourcePath || '(unmapped)'}
+        </code>
+        {hasConcretePreview ? (
+          <code mix={previewCode} title={`Sample preview: ${preview}`}>
+            {preview}
+          </code>
+        ) : null}
         <Select
           ariaLabel={`Transform for ${tr.input}`}
           size="xs"
@@ -190,10 +199,6 @@ function renderTargetRow(options: {
             })
           }}
         />
-      </div>
-      <div mix={previewRow}>
-        <span mix={mutedTiny}>Preview:</span>
-        <code mix={previewCode}>{preview}</code>
       </div>
     </div>
   )
@@ -841,17 +846,17 @@ const sourceTag = css({
   textOverflow: 'ellipsis',
   whiteSpace: 'nowrap',
 })
-const previewRow = css({
-  display: 'flex',
-  alignItems: 'center',
-  gap: '5px',
-  minWidth: 0,
+const sourceTagUnmapped = css({
+  color: color.textSecondary,
+  borderStyle: 'dashed',
 })
 const previewCode = css({
   fontFamily: font.mono,
   fontSize: typeScale.xxs,
   color: color.success,
+  maxWidth: '120px',
   overflow: 'hidden',
   textOverflow: 'ellipsis',
   whiteSpace: 'nowrap',
+  flexShrink: 0,
 })

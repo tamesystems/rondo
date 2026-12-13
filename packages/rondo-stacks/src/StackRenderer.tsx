@@ -817,12 +817,13 @@ function renderUtilityBar(options: {
   readonly spec: StackSpec
   readonly busy: boolean
   readonly activityCount: number
+  readonly viewport?: 'desktop' | 'handheld' | 'hmi' | undefined
   readonly refresh?: RefreshBarConfig | undefined
   readonly onPrint: () => void
   readonly onOpenEmail: () => void
   readonly onOpenActivity: () => void
 }): RemixNode {
-  const showPrint = options.spec.meta.printable === true
+  const showPrint = options.spec.meta.printable === true && options.viewport !== 'handheld'
   const showEmail =
     options.spec.meta.emailBinding !== undefined && options.spec.meta.emailBinding.trim() !== ''
   const showActivity = options.activityCount > 0
@@ -1023,6 +1024,7 @@ function renderRuntimeChrome(
   onOpenActivity: () => void,
   onCopySupportBundle: () => void,
   t?: StackTranslator,
+  viewport?: 'desktop' | 'handheld' | 'hmi',
 ): RemixNode {
   const snap = session.snapshot
   const tabs = renderCardTabs(
@@ -1040,6 +1042,7 @@ function renderRuntimeChrome(
     spec,
     busy: snap.busy,
     activityCount: snap.activity.length,
+    viewport,
     refresh,
     onPrint: () => {
       if (typeof window !== 'undefined' && typeof window.print === 'function') {
@@ -1709,6 +1712,7 @@ function renderStackBody(options: {
         onOpenActivity,
         copySupportBundle,
         callbacks.t,
+        callbacks.viewport,
       )}
       {renderCardBlockList(activeCard, ctx, callbacks, undefined)}
       {renderStepperFooter(spec, activeCard.id, session.snapshot.busy, (cardId) => {

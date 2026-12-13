@@ -12,6 +12,15 @@ function nextId(base: string, existingIds: ReadonlySet<string>): string {
 function buildLotQaDetailBlocks(): readonly StackBlock[] {
   return [
     {
+      kind: 'banner',
+      id: 'lot-empty-prompt',
+      tone: 'info',
+      title: 'Select a lot to review',
+      message:
+        'Choose any lot row from the table on the left to inspect its Certificate of Analysis PDF and record a QA disposition.',
+      visible: { op: 'empty', value: { $state: 'selectedLot.F4108_LOTN' } },
+    },
+    {
       kind: 'facts',
       id: 'lot-facts',
       title: 'Selected Lot',
@@ -51,8 +60,7 @@ function buildLotQaDetailBlocks(): readonly StackBlock[] {
       id: 'lot-qa-decision',
       title: 'QA Disposition Sign-Off',
       policyId: 'lotReleasePolicy',
-      submittedAtExpr: { $state: 'selectedLot.F4108_UPMJ' },
-      showSla: true,
+      showSla: false,
       visible: { op: 'nonEmpty', value: { $state: 'selectedLot.F4108_LOTN' } },
     },
     {
@@ -62,8 +70,8 @@ function buildLotQaDetailBlocks(): readonly StackBlock[] {
       buttons: [
         {
           id: 'btn-run-lot-tx',
-          label: 'Update Lot Status & Attach QA Note',
-          variant: 'secondary',
+          label: 'Post Custom Status & Audit Note (2-Step)',
+          variant: 'ghost',
           actions: [{ type: 'runTransaction', transactionId: 'disposeLot', confirm: true }],
         },
       ],
@@ -81,7 +89,7 @@ function buildLotQaQueueCard(): StackCard {
       {
         kind: 'metrics',
         id: 'lot-qa-metrics',
-        title: 'Live Lot Master Summary (F4108)',
+        title: 'Lot Master Summary (F4108)',
         items: [
           {
             id: 'm-lot-count',
@@ -123,7 +131,7 @@ function buildLotQaQueueCard(): StackCard {
           {
             id: 'f-lot-status',
             kind: 'select',
-            label: 'Target Lot Status (41/L)',
+            label: 'Set Lot Status To (41/L)',
             stateKey: 'targetLotStatus',
             udc: { sy: '41', rt: 'L' },
             options: [
@@ -136,7 +144,7 @@ function buildLotQaQueueCard(): StackCard {
         actions: [
           {
             id: 'btn-refresh-lots',
-            label: 'Refresh Live F4108 Lots',
+            label: 'Refresh F4108 Lots',
             variant: 'secondary',
             actions: [
               {
@@ -158,7 +166,7 @@ function buildLotQaQueueCard(): StackCard {
         labelKey: 'F4108_MCU',
         aggregate: 'count',
         maxBars: 8,
-        emptyMessage: 'Load live F4108 lots to view branch distribution.',
+        emptyMessage: 'Load F4108 lots to view branch distribution.',
       },
       {
         kind: 'split',
@@ -205,9 +213,9 @@ export function buildLotQaDispositionStack(existingIds: ReadonlySet<string>): St
     meta: {
       id: nextId('ba-lot-qa-disposition', existingIds),
       title: 'Lot Expiration & QA Hold Workbench (P4108)',
-      subtitle: 'Reactive F4108 lot queue, inline CoA PDF viewer, and tiered QA release sign-off',
+      subtitle: 'Review expiring lots, inspect supplier CoAs, and sign off on QA holds',
       description:
-        'Proactive Lot Master expiration and quarantine workbench using reactive resources, inline split CoA PDF viewing, durable 2-step disposition, and QA role approval tiers.',
+        'Review expiring F4108 lots, inspect Certificate of Analysis PDFs inline, and quarantine or release with QA sign-off.',
       targets: ['e1'],
       printable: true,
     },

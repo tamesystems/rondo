@@ -57,7 +57,7 @@ export interface FlowCanvasProps {
 
 function stepBadge(step: OrchestrationStepNode): { readonly tone: Tone; readonly icon: IconName } {
   if (step.type === 'Rule') {
-    return { tone: 'warning', icon: 'alert' }
+    return { tone: 'neutral', icon: 'sliders' }
   }
   if (step.type === 'FormRequest' || step.type === 'Connector' || step.type === 'Custom') {
     return { tone: 'info', icon: 'code' }
@@ -73,6 +73,7 @@ interface CanvasInteractionState {
   previewDoc?: OrchestrationDocument | undefined
   activeDragKey?: string | undefined
   stageHostEl?: HTMLElement | undefined
+  traceRibbonOpen: boolean
   zoom: 85 | 100 | 115
 }
 
@@ -343,7 +344,7 @@ function renderStepInlineControls(
             }),
           ]}
         >
-          Inspect UDO →
+          Open UDO →
         </button>
       ) : null}
     </div>
@@ -663,9 +664,10 @@ function buildLineageLookup(
 function renderVariableLineageRibbon(
   doc: OrchestrationDocument,
   highlightedVariable: string | undefined,
+  expanded: boolean,
   onSelectVariable?: (variableName: string | undefined) => void,
 ): RemixNode {
-  if (doc.inputs.length === 0) {
+  if (doc.inputs.length === 0 || (!expanded && highlightedVariable === undefined)) {
     return null
   }
   const lineage = traceVariableLineage(doc)
@@ -699,15 +701,31 @@ function renderVariableLineageRibbon(
   )
 }
 
-function renderAnalysisStrip(
-  analysis: OrchestrationGraphAnalysis,
-  highlightedVariable: string | undefined,
-  hasDryRunTrace: boolean,
-  zoom: 85 | 100 | 115,
-  onChangeZoom: (next: 85 | 100 | 115) => void,
-  onSelectVariable?: (variableName: string | undefined) => void,
-  onClearDryRunTrace?: () => void,
-): RemixNode {
+function renderAnalysisStrip(options: {
+  readonly inputCount: number
+  readonly traceRibbonOpen: boolean
+  readonly onToggleTraceRibbon: () => void
+  readonly analysis: OrchestrationGraphAnalysis
+  readonly highlightedVariable: string | undefined
+  readonly hasDryRunTrace: boolean
+  readonly zoom: 85 | 100 | 115
+  readonly onChangeZoom: (next: 85 | 100 | 115) => void
+  readonly onSelectVariable?: ((variableName: string | undefined) => void) | undefined
+  readonly onClearDryRunTrace?: (() => void) | undefined
+}): RemixNode {
+  const {
+    inputCount,
+    traceRibbonOpen,
+    onToggleTraceRibbon,
+    analysis,
+    highlightedVariable,
+    hasDryRunTrace,
+    zoom,
+    onChangeZoom,
+    onSelectVariable,
+    onClearDryRunTrace,
+  } = options
+  const traceExpanded = traceRibbonOpen || highlightedVariable !== undefined
   return (
     <div mix={analysisStrip}>
       <div mix={analysisLeft}>
@@ -716,12 +734,12 @@ function renderAnalysisStrip(
           icon={analysis.isAcyclic ? 'checkCircle' : 'xCircle'}
           label={analysis.isAcyclic ? 'Acyclic Graph' : `${analysis.cycleCount} Cycle(s)`}
         />
-        <span mix={statChip}>
-          Nodes: <strong>{analysis.graph.nodes.length}</strong> · Edges:{' '}
-          <strong>{analysis.graph.edges.length}</strong>
-        </span>
-        <span mix={statChip}>
-          XState Paths: <strong>{analysis.executionScenarios.length}</strong>
+        <span
+          mix={statChip}
+          title={`Nodes: ${analysis.graph.nodes.length} · Edges: ${analysis.graph.edges.length} · XState Paths: ${analysis.executionScenarios.length}`}
+        >
+          <strong>{analysis.graph.nodes.length}</strong> nodes ·{' '}
+          <strong>{analysis.executionScenarios.length}</strong> paths
         </span>
         {analysis.unreachableStepIds.length > 0 ? (
           <StatusBadge
@@ -729,6 +747,19 @@ function renderAnalysisStrip(
             icon="alert"
             label={`${analysis.unreachableStepIds.length} Unreachable Step(s)`}
           />
+        ) : null}
+        {inputCount > 0 ? (
+          <button
+            type="button"
+            aria-expanded={traceExpanded}
+            mix={[
+              varChipBtn,
+              ...(traceExpanded ? [varChipActive] : []),
+              on('click', onToggleTraceRibbon),
+            ]}
+          >
+            {`Trace inputs (${inputCount}) ${traceExpanded ? '▾' : '▸'}`}
+          </button>
         ) : null}
       </div>
       <div mix={analysisRight}>
@@ -822,7 +853,7 @@ function renderStageTree(
 
 /** Interactive Remix 3 visual orchestration flow canvas powered by `@statelyai/graph`, XState v6, and D2 Declarative Dragging. */
 export function FlowCanvas(handle: Handle<FlowCanvasProps>) {
-  const ui: CanvasInteractionState = { zoom: 100 }
+  const ui: CanvasInteractionState = { traceRibbonOpen: false, zoom: 100 }
   const onRender = () => requestRender(handle)
 
   return () => {
@@ -924,19 +955,30 @@ export function FlowCanvas(handle: Handle<FlowCanvasProps>) {
     return (
       <div mix={canvasRoot}>
         <div mix={canvasHeaderBox}>
-          {renderAnalysisStrip(
+          {renderAnalysisStrip({
+            inputCount: doc.inputs.length,
+            traceRibbonOpen: ui.traceRibbonOpen,
+            onToggleTraceRibbon: () => {
+              ui.traceRibbonOpen = !ui.traceRibbonOpen
+              onRender()
+            },
             analysis,
             highlightedVariable,
             hasDryRunTrace,
-            ui.zoom,
-            (next) => {
+            zoom: ui.zoom,
+            onChangeZoom: (next) => {
               ui.zoom = next
               onRender()
             },
             onSelectVariable,
             onClearDryRunTrace,
+          })}
+          {renderVariableLineageRibbon(
+            doc,
+            highlightedVariable,
+            ui.traceRibbonOpen,
+            onSelectVariable,
           )}
-          {renderVariableLineageRibbon(doc, highlightedVariable, onSelectVariable)}
         </div>
 
         <div mix={canvasStage}>
@@ -1091,7 +1133,7 @@ const sequenceCol = css({
   display: 'grid',
   gap: '0px',
   width: '100%',
-  maxWidth: '720px',
+  maxWidth: '580px',
 })
 const sequenceItem = css({ display: 'grid', gap: '0px', justifyItems: 'center', width: '100%' })
 const stepWrapper = css({ display: 'grid', gap: '0px', width: '100%' })

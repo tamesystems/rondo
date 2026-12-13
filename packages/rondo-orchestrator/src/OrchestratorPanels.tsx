@@ -99,6 +99,7 @@ export interface DependenciesPanelProps {
   readonly fullStackReports?: readonly FullStackGraphReport[] | undefined
   readonly schemaPeek?: JdeSchemaPeekState | undefined
   readonly onOpenStack?: ((stackId: string) => void) | undefined
+  readonly onCreateStack?: (() => void) | undefined
   readonly onSelectDependency?: ((dep: UdoDependencyRef) => void) | undefined
   readonly onInspectTouchpoint?: ((tp: JdeObjectTouchpoint) => void) | undefined
   readonly onCloseSchemaPeek?: (() => void) | undefined
@@ -243,6 +244,7 @@ export function renderDependenciesAndImpactTab(props: DependenciesPanelProps): R
     fullStackReports = [],
     schemaPeek,
     onOpenStack,
+    onCreateStack,
     onSelectDependency,
     onInspectTouchpoint,
     onCloseSchemaPeek,
@@ -268,7 +270,15 @@ export function renderDependenciesAndImpactTab(props: DependenciesPanelProps): R
       {renderSchemaPeekCard(schemaPeek, onCloseSchemaPeek)}
 
       <div mix={cardBox}>
-        <div mix={cardTitle}>Consuming E1 Stacks & Contract Drift ({usages.length})</div>
+        <div mix={rowBetween}>
+          <div mix={cardTitle}>Consuming E1 Stacks &amp; Contract Drift ({usages.length})</div>
+          {usages.length === 0 && onCreateStack ? (
+            <Button size="sm" variant="primary" onPress={onCreateStack}>
+              <Icon name="plus" size={14} />
+              Create Stack App
+            </Button>
+          ) : null}
+        </div>
         {usages.length === 0 ? (
           <div mix={mutedText}>
             No workspace Stacks currently bind to this orchestration name or OMW object ID.
@@ -315,7 +325,7 @@ export function renderDependenciesAndImpactTab(props: DependenciesPanelProps): R
         <div mix={cardBox}>
           <div mix={cardTitle}>Upstream / Uses ({uses.length})</div>
           {uses.length === 0 ? (
-            <div mix={mutedText}>No downstream UDO dependencies reported.</div>
+            <div mix={mutedText}>No upstream UDO dependencies reported.</div>
           ) : (
             <div mix={listCol}>
               {uses.map((d) => (

@@ -77,7 +77,7 @@ describe('<OrchestratorStudio />', () => {
 
     expect(container.textContent).toContain('ORCH_InventoryTransfer')
     expect(container.textContent).toContain('Acyclic Graph')
-    expect(container.textContent).toContain('XState Paths:')
+    expect(container.textContent).toContain('3 paths')
     expect(container.textContent).toContain('Check F41021 Lot Availability')
 
     // Open Add Step palette, add a local draft step, and verify local change badge appears
@@ -235,7 +235,10 @@ describe('<OrchestratorStudio />', () => {
     await flushMicrotasks()
     root.flush()
 
-    // 1. Trace input variable lineage on FlowCanvas
+    // 1. Expand collapsed Trace inputs ribbon and trace variable lineage on FlowCanvas
+    clickButton(container, 'Trace inputs (6)')
+    await flushMicrotasks()
+    root.flush()
     const traceBranchBtn = Array.from(container.querySelectorAll('button')).find((b) =>
       b.textContent?.includes('BranchPlant'),
     )
@@ -256,11 +259,11 @@ describe('<OrchestratorStudio />', () => {
     expect(container.textContent).toContain('JDE Object Schema: F41021')
     expect(container.textContent).toContain('PQOH')
 
-    // 3. Return to Flow tab, click "Inspect UDO →" on first step -> drills into Data Request with Back breadcrumb
+    // 3. Return to Flow tab, click "Open UDO →" on first step -> drills into Data Request with Back breadcrumb
     clickButton(container, 'Flow', 'tab')
     await flushMicrotasks()
     root.flush()
-    clickButton(container, 'Inspect UDO →')
+    clickButton(container, 'Open UDO →')
     await flushMicrotasks()
     root.flush()
     expect(container.textContent).toContain('← Back')

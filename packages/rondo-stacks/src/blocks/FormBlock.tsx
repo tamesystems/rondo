@@ -938,10 +938,10 @@ function renderSavedQueriesStrip(
   block: Extract<StackBlock, { kind: 'form' }>,
   ctx: EvalContext,
   callbacks: BlockCallbacks,
-): RemixNode {
+): { readonly topStrip: RemixNode; readonly inlineSaveTrigger: RemixNode } {
   const primaryBtn = findPrimaryLookupButton(block)
   if (callbacks.editor !== undefined || block.fields.length === 0 || primaryBtn === undefined) {
-    return null
+    return { topStrip: null, inlineSaveTrigger: null }
   }
   const userId = ctx.user.userId || 'ANON'
   const formKey = `${callbacks.specId ?? 'stack'}:${block.id}`
@@ -971,47 +971,61 @@ function renderSavedQueriesStrip(
     callbacks.onSetState(openKey, false)
   }
 
-  return (
-    <div mix={savedQueriesBar} aria-label="Saved filter queries">
-      <div mix={savedQueriesRow}>
-        <span mix={savedQueriesLabel}>Saved views</span>
-        {queries.map((query) => (
-          <span key={query.id} mix={savedQueryPillWrap}>
-            <button type="button" mix={[savedQueryPillBtn, on('click', () => applyQuery(query))]}>
-              {query.name}
-            </button>
-            <button
-              type="button"
-              aria-label={`Delete saved view ${query.name}`}
-              mix={[
-                savedQueryDelBtn,
-                on('click', () => {
-                  const next = deleteSavedQuery(userId, formKey, query.id)
-                  callbacks.onSetState(listKey, next)
-                }),
-              ]}
-            >
-              <Icon name="x" size={11} />
-            </button>
-          </span>
-        ))}
-        {!composerOpen ? (
-          <Button size="sm" variant="ghost" onPress={() => callbacks.onSetState(openKey, true)}>
-            + Save filters
-          </Button>
-        ) : null}
+  if (queries.length === 0 && !composerOpen) {
+    return {
+      topStrip: null,
+      inlineSaveTrigger: (
+        <Button size="sm" variant="ghost" onPress={() => callbacks.onSetState(openKey, true)}>
+          + Save filters
+        </Button>
+      ),
+    }
+  }
+
+  return {
+    inlineSaveTrigger: null,
+    topStrip: (
+      <div mix={savedQueriesBar} aria-label="Saved filter queries">
+        <div mix={savedQueriesRow}>
+          <span mix={savedQueriesLabel}>Saved views</span>
+          {queries.map((query) => (
+            <span key={query.id} mix={savedQueryPillWrap}>
+              <button type="button" mix={[savedQueryPillBtn, on('click', () => applyQuery(query))]}>
+                {query.name}
+              </button>
+              <button
+                type="button"
+                aria-label={`Delete saved view ${query.name}`}
+                mix={[
+                  savedQueryDelBtn,
+                  on('click', () => {
+                    const next = deleteSavedQuery(userId, formKey, query.id)
+                    callbacks.onSetState(listKey, next)
+                  }),
+                ]}
+              >
+                <Icon name="x" size={11} />
+              </button>
+            </span>
+          ))}
+          {!composerOpen ? (
+            <Button size="sm" variant="ghost" onPress={() => callbacks.onSetState(openKey, true)}>
+              + Save filters
+            </Button>
+          ) : null}
+        </div>
+        {composerOpen
+          ? renderSavedQuerySaveComposer({
+              draftName,
+              nameKey,
+              openKey,
+              onSave: commitSave,
+              callbacks,
+            })
+          : null}
       </div>
-      {composerOpen
-        ? renderSavedQuerySaveComposer({
-            draftName,
-            nameKey,
-            openKey,
-            onSave: commitSave,
-            callbacks,
-          })
-        : null}
-    </div>
-  )
+    ),
+  }
 }
 
 export function renderFormBlock(
@@ -1021,9 +1035,10 @@ export function renderFormBlock(
 ): RemixNode {
   const editor = callbacks.editor
   const formErrors = editor === undefined ? (callbacks.formErrors ?? []) : []
+  const savedQueries = renderSavedQueriesStrip(block, ctx, callbacks)
   return (
     <div key={block.id} mix={stackGap}>
-      {renderSavedQueriesStrip(block, ctx, callbacks)}
+      {savedQueries.topStrip}
       {formErrors.length > 0 ? (
         <Banner
           tone="danger"
@@ -1049,6 +1064,7 @@ export function renderFormBlock(
         {block.actions.map((button) =>
           renderActionButton(block.id, button, ctx, callbacks, block.fields, block.validations),
         )}
+        {savedQueries.inlineSaveTrigger}
         {editor?.onQuickAddButton ? (
           <span mix={on('click', (event) => event.stopPropagation())}>
             <Button

@@ -447,7 +447,11 @@ function TemplatesGallerySection(
   let query = ''
   let targetFilter: TemplateTargetFilter = 'all'
   let categoryFilter = 'all'
-  const categories = ['all', ...new Set(STACK_TEMPLATES.map((t) => t.category))]
+  const TARGET_DUP_CATEGORIES = new Set(['Handheld', 'Ignition HMI'])
+  const categories = [
+    'all',
+    ...new Set(STACK_TEMPLATES.map((t) => t.category).filter((c) => !TARGET_DUP_CATEGORIES.has(c))),
+  ]
 
   return () => {
     const idSet = new Set(handle.props.existingIds)
@@ -529,15 +533,20 @@ function TemplatesGallerySection(
                   <TemplateMiniPreview templateId={tpl.id} />
                   <div mix={templateTopRow}>
                     <span mix={templateTitleGroup}>
-                      <Icon name={tpl.icon} size={14} color={color.brand} />
+                      <span mix={templateIconWrap}>
+                        <Icon name={tpl.icon} size={14} color={color.brand} />
+                      </span>
                       <strong mix={templateTitle}>{tpl.title}</strong>
                     </span>
                   </div>
                   <div mix={templateMetaPills}>
                     <span mix={templateCatPill}>{templateTargetLabel(bucket)}</span>
-                    <span mix={templateCatPill}>{tpl.category}</span>
+                    {tpl.category !== templateTargetLabel(bucket) ? (
+                      <span mix={templateCatPill}>{tpl.category}</span>
+                    ) : null}
                   </div>
                   <span mix={[muted, templateDesc]}>{tpl.description}</span>
+                  <span mix={templateActionCue}>Use template →</span>
                 </button>
               )
             })}
@@ -1293,8 +1302,8 @@ const templateCard = css({
   background: color.surface,
   fontFamily: 'inherit',
   textAlign: 'left',
-  display: 'grid',
-  alignContent: 'start',
+  display: 'flex',
+  flexDirection: 'column',
   gap: '6px',
   cursor: 'pointer',
   transition: 'border-color 120ms ease, background-color 120ms ease, box-shadow 120ms ease',
@@ -1307,7 +1316,7 @@ const templateCard = css({
 })
 const templateTopRow = css({
   display: 'flex',
-  alignItems: 'center',
+  alignItems: 'flex-start',
   justifyContent: 'space-between',
   gap: '8px',
   marginTop: '4px',
@@ -1315,9 +1324,21 @@ const templateTopRow = css({
 })
 const templateTitleGroup = css({
   display: 'inline-flex',
-  alignItems: 'center',
+  alignItems: 'flex-start',
   gap: '6px',
   minWidth: 0,
+})
+const templateIconWrap = css({
+  flexShrink: 0,
+  display: 'inline-flex',
+  paddingTop: '2px',
+})
+const templateActionCue = css({
+  marginTop: 'auto',
+  padding: '4px 4px 0',
+  fontSize: typeScale.xs,
+  fontWeight: 600,
+  color: color.brand,
 })
 const templateCatPill = css({
   fontSize: typeScale.xxs,

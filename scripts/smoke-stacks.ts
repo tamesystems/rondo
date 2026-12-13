@@ -162,6 +162,8 @@ async function scenario() {
 
   // 3. Export Classic Page (.zip) using browser CompressionStream
   buttonIn(first, 'Export / Deploy').click()
+  await until(() => textOf(first).includes('Download Classic Page'), 'export modal opens')
+  buttonIn(first, 'Download Classic Page').click()
   await until(() => textOf(first).includes('Exported '), 'zip export notice')
 
   // 4. Remove Frame 3 mid-batch -> verify real lock auto-release & Frame 4 recovery ledger

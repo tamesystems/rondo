@@ -11,9 +11,11 @@ import {
   Banner,
   Button,
   color,
+  Icon,
   input,
   requestRender,
   Section,
+  StatusBadge,
   typeScale,
 } from '@tamesystems/rondo-ui'
 
@@ -46,34 +48,79 @@ function validateDraft(text: string): ValidationState {
 /** Live JSON Stack editor with instant schema validation and safety preflight feedback. */
 export function SpecEditorPanel(handle: Handle<SpecEditorPanelProps>) {
   let syncedSpec: StackSpec | undefined
+  let baselineText = ''
   let draft = ''
+  let copied = false
 
   return () => {
     const { spec } = handle.props
     if (syncedSpec !== spec) {
       syncedSpec = spec
-      draft = JSON.stringify(spec, null, 2)
+      baselineText = JSON.stringify(spec, null, 2)
+      draft = baselineText
+      copied = false
     }
     const validation = validateDraft(draft)
     const blocked = validation.parseErrors.length > 0 || hasLintErrors(validation.findings)
+    const isDirty = draft !== baselineText
 
     return (
       <Section
-        step={1}
         state={blocked ? 'danger' : 'current'}
-        title="Edit app definition (JSON)"
-        description="Edit cards, labels, bindings, or visibility predicates directly. The safety preflight runs on every change before applying."
+        title="App definition (JSON)"
+        description="Edit cards, labels, bindings, or visibility predicates directly. Safety preflight validates every change before applying."
       >
+        <div mix={editorToolbar}>
+          <div mix={editorToolbarLeft}>
+            {isDirty ? (
+              <StatusBadge tone="warning" icon="alert" label="Unsaved edits" />
+            ) : (
+              <StatusBadge tone="success" icon="check" label="In sync with preview" />
+            )}
+          </div>
+          <div mix={editorToolbarRight}>
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={validation.parseErrors.length > 0}
+              onPress={() => {
+                try {
+                  draft = JSON.stringify(JSON.parse(draft), null, 2)
+                  requestRender(handle)
+                } catch {
+                  // Invalid JSON already surfaced below.
+                }
+              }}
+            >
+              Format JSON
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              onPress={() => {
+                void navigator.clipboard?.writeText(draft).catch(() => undefined)
+                copied = true
+                requestRender(handle)
+              }}
+            >
+              <Icon name={copied ? 'check' : 'copy'} size={13} />
+              {copied ? 'Copied' : 'Copy'}
+            </Button>
+          </div>
+        </div>
+
         <textarea
           aria-label="Stack specification JSON"
           value={draft}
-          rows={18}
+          rows={24}
           spellCheck={false}
+          wrap="off"
           mix={[
             input,
             editorStyle,
             on('input', (event) => {
               draft = event.currentTarget.value
+              copied = false
               requestRender(handle)
             }),
           ]}
@@ -82,7 +129,7 @@ export function SpecEditorPanel(handle: Handle<SpecEditorPanelProps>) {
         <div mix={controls}>
           <Button
             variant="primary"
-            disabled={blocked || validation.candidate === undefined}
+            disabled={!isDirty || blocked || validation.candidate === undefined}
             onPress={() => {
               if (validation.candidate !== undefined) {
                 handle.props.onApply(validation.candidate)
@@ -93,8 +140,10 @@ export function SpecEditorPanel(handle: Handle<SpecEditorPanelProps>) {
           </Button>
           <Button
             variant="secondary"
+            disabled={!isDirty}
             onPress={() => {
-              draft = JSON.stringify(spec, null, 2)
+              draft = baselineText
+              copied = false
               requestRender(handle)
             }}
           >
@@ -133,14 +182,25 @@ export function SpecEditorPanel(handle: Handle<SpecEditorPanelProps>) {
   }
 }
 
+const editorToolbar = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '8px',
+})
+const editorToolbarLeft = css({ display: 'flex', alignItems: 'center', gap: '8px' })
+const editorToolbarRight = css({ display: 'flex', alignItems: 'center', gap: '6px' })
 const editorStyle = css({
   width: '100%',
   height: 'auto',
-  minHeight: '320px',
+  minHeight: '500px',
   padding: '10px 12px',
   fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
   fontSize: typeScale.xs,
   lineHeight: 1.5,
+  whiteSpace: 'pre',
+  overflowX: 'auto',
   resize: 'vertical',
   color: color.text,
 })

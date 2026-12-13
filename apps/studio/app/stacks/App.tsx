@@ -33,6 +33,7 @@ import {
   seedTagSnapshotFromSpec,
   STACK_TARGET_DESCRIPTORS,
   StackRenderer,
+  type LintFinding,
   type MemoryTagBridge,
   type StackSelection,
   type StackSpec,
@@ -53,6 +54,7 @@ import {
   readSavedTheme,
   requestRender,
   saveTheme,
+  SegmentedControl,
   Select,
   StateScreen,
   TextField,
@@ -270,32 +272,15 @@ function renderHandheldSimBar(options: {
 }): RemixNode {
   const presets = ['LOC-A01', 'LOT-2601', 'ITEM-4012', '3034257BF4000001', 'ST,GS,+00142.50 LB']
   return (
-    <div mix={handheldBar}>
+    <aside mix={handheldSidePanel} aria-label="Android handheld simulator controls">
       <div mix={handheldBarTop}>
-        <span mix={cafeOneBarText}>
-          <strong>Android Handheld Preview (360×640 Zebra/Honeywell)</strong>
-        </span>
-        <div mix={handheldBarActions}>
-          <Button
-            size="sm"
-            variant={options.offlineQueue ? 'danger' : 'secondary'}
-            onPress={options.onToggleOfflineQueue}
-          >
-            {options.offlineQueue ? 'Offline Queue Active' : 'Simulate Offline Queue'}
-          </Button>
-          <Button
-            size="sm"
-            variant={options.radioDrop ? 'danger' : 'secondary'}
-            onPress={options.onToggleRadioDrop}
-          >
-            {options.radioDrop ? 'Wi-Fi Drop Active (Unconfirmed)' : 'Simulate Wi-Fi Drop'}
-          </Button>
-          <Button size="sm" variant="ghost" onPress={options.onExit}>
-            Exit Handheld
-          </Button>
-        </div>
+        <strong mix={handheldPanelTitle}>Handheld Simulator</strong>
+        <Button size="sm" variant="ghost" onPress={options.onExit}>
+          Exit preview
+        </Button>
       </div>
-      <div mix={handheldScanRow}>
+      <span mix={targetBadgeText}>360×640 Zebra / Honeywell viewport</span>
+      <div mix={handheldScanStack}>
         <TextInput
           type="text"
           size="sm"
@@ -319,6 +304,8 @@ function renderHandheldSimBar(options: {
         >
           Simulate Scan
         </Button>
+      </div>
+      <div mix={handheldPresetGrid}>
         {presets.map((sample) => (
           <Button
             key={sample}
@@ -330,7 +317,23 @@ function renderHandheldSimBar(options: {
           </Button>
         ))}
       </div>
-    </div>
+      <div mix={handheldFaultCol}>
+        <Button
+          size="sm"
+          variant={options.offlineQueue ? 'danger' : 'secondary'}
+          onPress={options.onToggleOfflineQueue}
+        >
+          {options.offlineQueue ? 'Offline Queue Active' : 'Simulate Offline Queue'}
+        </Button>
+        <Button
+          size="sm"
+          variant={options.radioDrop ? 'danger' : 'secondary'}
+          onPress={options.onToggleRadioDrop}
+        >
+          {options.radioDrop ? 'Wi-Fi Drop Active (Unconfirmed)' : 'Simulate Wi-Fi Drop'}
+        </Button>
+      </div>
+    </aside>
   )
 }
 
@@ -367,6 +370,7 @@ interface ActiveViewOptions {
   readonly onToggleIgnitionReauth: () => void
   readonly onToggleHandheldOfflineQueue: () => void
   readonly onResetIgnitionTags: () => void
+  readonly onAddSampleIgnitionTags: () => void
   readonly onSimScanDraftChange: (value: string) => void
   readonly onSimulateScan: (value: string) => void
   readonly onToggleInspectMode: () => void
@@ -417,24 +421,33 @@ function resolveDeviceScreenMix(previewMode: StagePreviewMode) {
 
 function renderRunStageHeader(
   activeStack: StackSpec,
+  previewMode: StagePreviewMode,
   onSetPreviewMode: (mode: StagePreviewMode) => void,
 ): RemixNode {
+  const singleCardHasDesc =
+    activeStack.cards.length === 1 && Boolean(activeStack.cards[0]?.description?.trim())
+  const showMetaDesc = Boolean(activeStack.meta.description?.trim()) && !singleCardHasDesc
+  const activePreview: 'desktop' | 'handheld' | 'ignition' =
+    previewMode === 'handheld' || previewMode === 'ignition' ? previewMode : 'desktop'
   return (
     <header mix={stageHeaderRow}>
       <div mix={stageHeader}>
         <h2 mix={stageTitle}>{activeStack.meta.title}</h2>
-        {activeStack.meta.description ? (
-          <p mix={stageDesc}>{activeStack.meta.description}</p>
-        ) : null}
+        {showMetaDesc ? <p mix={stageDesc}>{activeStack.meta.description}</p> : null}
       </div>
       <div mix={viewportSwitchRow}>
-        <span mix={targetBadgeText}>Targets: {resolveStackTargets(activeStack).join(' + ')}</span>
-        <Button size="sm" variant="secondary" onPress={() => onSetPreviewMode('handheld')}>
-          Android Handheld Preview
-        </Button>
-        <Button size="sm" variant="secondary" onPress={() => onSetPreviewMode('ignition')}>
-          Ignition HMI Preview
-        </Button>
+        <span mix={targetBadgeText}>Preview</span>
+        <SegmentedControl<'desktop' | 'handheld' | 'ignition'>
+          ariaLabel="Preview viewport"
+          size="xs"
+          value={activePreview}
+          options={[
+            { value: 'desktop', label: 'Classic Page' },
+            { value: 'handheld', label: 'Handheld' },
+            { value: 'ignition', label: 'Ignition HMI' },
+          ]}
+          onChange={(next) => onSetPreviewMode(next)}
+        />
       </div>
     </header>
   )
@@ -496,10 +509,57 @@ function renderStagePreviewBars(
       onToggleDarkTheme: options.onToggleIgnitionDark,
       onToggleReauth: options.onToggleIgnitionReauth,
       onResetTags: options.onResetIgnitionTags,
+      onAddSampleTags: options.onAddSampleIgnitionTags,
       onExit: () => options.onSetPreviewMode('desktop'),
     })
   }
   return null
+}
+
+function renderDeviceStageBezel(options: {
+  readonly view: ActiveViewOptions
+  readonly activeStack: StackSpec
+  readonly runE1: EnterpriseOne
+  readonly normalizedUrlSearch: string | undefined
+}): RemixNode {
+  const { view, activeStack, runE1, normalizedUrlSearch } = options
+  const { previewMode } = view
+  const isIgnitionDark = previewMode === 'ignition' && view.ignitionPerspectiveDark
+  const showDeviceTitle = previewMode === 'handheld' || previewMode === 'ignition'
+  return (
+    <div mix={resolveDeviceBezelMix(previewMode)}>
+      {renderDeviceStatusStrip(previewMode, view.simulator.environment)}
+      <div
+        data-ignition-dark={isIgnitionDark ? 'true' : undefined}
+        mix={[resolveDeviceScreenMix(previewMode), isIgnitionDark ? darkThemeScope : undefined]}
+      >
+        {showDeviceTitle ? <div mix={deviceStackTitle}>{activeStack.meta.title}</div> : null}
+        {previewMode === 'handheld' && view.handheldOfflineQueue ? (
+          <div mix={offlineQueuePreviewBanner} data-handheld-offline-sim="true">
+            <Banner
+              tone="warning"
+              headline="Offline mode — queuing writes locally"
+              guidance="Eligible handheld transactions are saved to the device FIFO outbox and sync in order when Wi-Fi returns."
+            />
+          </div>
+        ) : null}
+        <StackRenderer
+          key={`${activeStack.meta.id}:${view.isOfflineMock ? 'offline' : 'live'}`}
+          spec={activeStack}
+          enterpriseOne={runE1}
+          urlSearch={normalizedUrlSearch}
+          roles={view.simulator.roles}
+          viewport={resolveStageViewport(previewMode)}
+          tagBridge={previewMode === 'ignition' ? view.ignitionTagBridge : undefined}
+          gatewayConnected={previewMode === 'ignition' ? view.ignitionGatewayConnected : true}
+          simulatedScan={view.simulatedScan}
+          inspectMode={view.inspectMode}
+          onInspectTarget={view.onInspectTarget}
+          onStateChange={view.onLiveStateChange}
+        />
+      </div>
+    </div>
+  )
 }
 
 function renderRunStageView(options: ActiveViewOptions, activeStack: StackSpec): RemixNode {
@@ -517,7 +577,8 @@ function renderRunStageView(options: ActiveViewOptions, activeStack: StackSpec):
   const activeCardTitle = activeStack.cards.find((c) => c.id === options.activeRunCardId)?.title
   const normalizedUrlSearch = normalizeUrlSearch(options.simulator.urlSearch)
   const { previewMode } = options
-  const isIgnitionDark = previewMode === 'ignition' && options.ignitionPerspectiveDark
+  const isHandheld = previewMode === 'handheld'
+  const previewBar = renderStagePreviewBars(options, activeStack, normalizedUrlSearch)
   return (
     <section mix={stageWrap}>
       <RunSimulatorBar
@@ -537,44 +598,13 @@ function renderRunStageView(options: ActiveViewOptions, activeStack: StackSpec):
         onClearTraces={options.onClearTraces}
         onFixBindingInDesign={options.onFixBindingInDesign}
       />
-      {renderStagePreviewBars(options, activeStack, normalizedUrlSearch)}
-      <div mix={resolveStageContainerMix(previewMode)}>
+      {!isHandheld ? previewBar : null}
+      <div mix={isHandheld ? handheldWorkspaceGrid : resolveStageContainerMix(previewMode)}>
+        {isHandheld ? previewBar : null}
         {previewMode === 'desktop'
-          ? renderRunStageHeader(activeStack, options.onSetPreviewMode)
+          ? renderRunStageHeader(activeStack, previewMode, options.onSetPreviewMode)
           : null}
-        <div mix={resolveDeviceBezelMix(previewMode)}>
-          {renderDeviceStatusStrip(previewMode, options.simulator.environment)}
-          <div
-            data-ignition-dark={isIgnitionDark ? 'true' : undefined}
-            mix={[resolveDeviceScreenMix(previewMode), isIgnitionDark ? darkThemeScope : undefined]}
-          >
-            {previewMode === 'handheld' && options.handheldOfflineQueue ? (
-              <div mix={offlineQueuePreviewBanner} data-handheld-offline-sim="true">
-                <Banner
-                  tone="warning"
-                  headline="Offline mode — queuing writes locally"
-                  guidance="Eligible handheld transactions are saved to the device FIFO outbox and sync in order when Wi-Fi returns."
-                />
-              </div>
-            ) : null}
-            <StackRenderer
-              key={`${activeStack.meta.id}:${options.isOfflineMock ? 'offline' : 'live'}`}
-              spec={activeStack}
-              enterpriseOne={runE1}
-              urlSearch={normalizedUrlSearch}
-              roles={options.simulator.roles}
-              viewport={resolveStageViewport(previewMode)}
-              tagBridge={previewMode === 'ignition' ? options.ignitionTagBridge : undefined}
-              gatewayConnected={
-                previewMode === 'ignition' ? options.ignitionGatewayConnected : true
-              }
-              simulatedScan={options.simulatedScan}
-              inspectMode={options.inspectMode}
-              onInspectTarget={options.onInspectTarget}
-              onStateChange={options.onLiveStateChange}
-            />
-          </div>
-        </div>
+        {renderDeviceStageBezel({ view: options, activeStack, runE1, normalizedUrlSearch })}
       </div>
     </section>
   )
@@ -615,24 +645,6 @@ function renderActiveView(options: ActiveViewOptions): RemixNode {
               </p>
             </div>
             <div mix={createActions}>
-              <label mix={importFileLabel}>
-                <Icon name="upload" size={14} />
-                Import .stack.json
-                <input
-                  type="file"
-                  accept=".json,application/json"
-                  mix={[
-                    hiddenFileInput,
-                    on('change', (event) => {
-                      const file = event.currentTarget.files?.[0]
-                      event.currentTarget.value = ''
-                      if (file) {
-                        void file.text().then((text) => options.onImportJson(text))
-                      }
-                    }),
-                  ]}
-                />
-              </label>
               <Button size="sm" variant="secondary" onPress={options.onCancelCreate}>
                 ← Back to Stack
               </Button>
@@ -675,19 +687,81 @@ function renderActiveView(options: ActiveViewOptions): RemixNode {
   )
 }
 
-function renderSandboxToggleButton(
-  canToggleSandbox: boolean,
-  isOfflineMock: boolean,
-  onToggleSandbox: () => void,
-): RemixNode {
-  if (!canToggleSandbox) {
-    return null
+function renderEnvironmentSwitch(options: {
+  readonly canToggleSandbox: boolean
+  readonly isOfflineMock: boolean
+  readonly directAisConnected: boolean
+  readonly liveEnvLabel: string
+  readonly onToggleSandbox: () => void
+  readonly onOpenDirectAis: () => void
+}): RemixNode {
+  const {
+    canToggleSandbox,
+    isOfflineMock,
+    directAisConnected,
+    liveEnvLabel,
+    onToggleSandbox,
+    onOpenDirectAis,
+  } = options
+  if (canToggleSandbox) {
+    return (
+      <div mix={envSwitchGroup} role="group" aria-label="EnterpriseOne connection mode">
+        <button
+          type="button"
+          aria-pressed={isOfflineMock}
+          mix={[
+            envSegBtn,
+            isOfflineMock ? envSegSandboxActive : undefined,
+            on('click', () => {
+              if (!isOfflineMock) {
+                onToggleSandbox()
+              }
+            }),
+          ]}
+        >
+          Sandbox
+        </button>
+        <button
+          type="button"
+          aria-pressed={!isOfflineMock}
+          title={
+            isOfflineMock
+              ? `Switch to live JD Edwards AIS (${liveEnvLabel})`
+              : `Connected to live JD Edwards AIS (${liveEnvLabel}) — click to configure`
+          }
+          mix={[
+            envSegBtn,
+            !isOfflineMock ? envSegLiveActive : undefined,
+            on('click', () => {
+              if (isOfflineMock) {
+                onToggleSandbox()
+              } else {
+                onOpenDirectAis()
+              }
+            }),
+          ]}
+        >
+          <span aria-hidden="true" mix={[envSegDot, !isOfflineMock ? envSegDotLive : undefined]} />
+          {`Live · ${liveEnvLabel}`}
+        </button>
+      </div>
+    )
   }
   return (
-    <Button size="sm" variant={isOfflineMock ? 'secondary' : 'ghost'} onPress={onToggleSandbox}>
-      <Icon name={isOfflineMock ? 'play' : 'sliders'} size={14} />
-      {isOfflineMock ? 'Use Live AIS' : 'Sandbox'}
-    </Button>
+    <button
+      type="button"
+      mix={[
+        envSingleBtn,
+        directAisConnected && !isOfflineMock ? envSegLiveActive : envSegSandboxActive,
+        on('click', onOpenDirectAis),
+      ]}
+    >
+      <span
+        aria-hidden="true"
+        mix={[envSegDot, directAisConnected && !isOfflineMock ? envSegDotLive : undefined]}
+      />
+      {directAisConnected && !isOfflineMock ? `Live · ${liveEnvLabel}` : 'Connect AIS'}
+    </button>
   )
 }
 
@@ -700,6 +774,7 @@ function renderWorkbenchToolbar(options: {
   readonly exporting: boolean
   readonly directAisConnected: boolean
   readonly isOfflineMock: boolean
+  readonly liveEnvLabel: string
   readonly canToggleSandbox: boolean
   readonly onToggleSandbox: () => void
   readonly onSelectStack: (id: string) => void
@@ -714,38 +789,40 @@ function renderWorkbenchToolbar(options: {
   const isOrchestrator = !options.creating && options.mode === 'orchestrator'
   return (
     <div mix={[card, toolbar]}>
-      {isOrchestrator ? (
-        <div mix={orchToolbarBrand}>
-          <span mix={orchToolbarTitle}>JDE Orchestrator Studio</span>
-          <span mix={orchToolbarSub}>19 UDO Families</span>
-        </div>
-      ) : (
-        <div mix={docGroup}>
-          <div mix={pickerWrap}>
-            <label for="stack-picker" mix={pickerLabel}>
-              Stack
-            </label>
-            <Select
-              id="stack-picker"
-              ariaLabel="Active Stack"
-              size="sm"
-              value={options.selectedId}
-              options={options.catalog.map((item) => ({
-                value: item.meta.id,
-                label: `${item.meta.title} (${item.cards.length})`,
-              }))}
-              onChange={(value) => options.onSelectStack(value)}
-            />
+      <div mix={toolbarLeft}>
+        {isOrchestrator ? (
+          <div mix={orchToolbarBrand}>
+            <span mix={orchToolbarTitle}>JDE Orchestrator Studio</span>
+            <span mix={orchToolbarSub}>19 UDO Families</span>
           </div>
-          <Button size="sm" variant="secondary" onPress={options.onStartCreate}>
-            + New
-          </Button>
-          <Button size="sm" variant="ghost" onPress={options.onOpenImport}>
-            <Icon name="upload" size={14} />
-            Import
-          </Button>
-        </div>
-      )}
+        ) : (
+          <div mix={docGroup}>
+            <div mix={pickerWrap}>
+              <label for="stack-picker" mix={pickerLabel}>
+                Stack
+              </label>
+              <Select
+                id="stack-picker"
+                ariaLabel="Active Stack"
+                size="sm"
+                value={options.selectedId}
+                options={options.catalog.map((item) => ({
+                  value: item.meta.id,
+                  label: `${item.meta.title} (${item.cards.length})`,
+                }))}
+                onChange={(value) => options.onSelectStack(value)}
+              />
+            </div>
+            <Button size="sm" variant="secondary" onPress={options.onStartCreate}>
+              + New
+            </Button>
+            <Button size="sm" variant="ghost" onPress={options.onOpenImport}>
+              <Icon name="upload" size={14} />
+              Import
+            </Button>
+          </div>
+        )}
+      </div>
 
       <div role="tablist" aria-label="Active Stack view" mix={tabStrip}>
         {MODES.map(([mode, label, icon]) => {
@@ -770,7 +847,7 @@ function renderWorkbenchToolbar(options: {
         })}
       </div>
 
-      <div mix={createActions}>
+      <div mix={toolbarRight}>
         <Button size="sm" variant="ghost" onPress={options.onOpenHealthCheck}>
           <Icon name="activity" size={14} />
           Health
@@ -781,24 +858,23 @@ function renderWorkbenchToolbar(options: {
             Promote
           </Button>
         ) : null}
-        {renderSandboxToggleButton(
-          options.canToggleSandbox,
-          options.isOfflineMock,
-          options.onToggleSandbox,
-        )}
-        <Button size="sm" variant="ghost" onPress={options.onOpenDirectAis}>
-          <Icon name="external" size={14} />
-          {options.directAisConnected ? 'AIS Connected' : 'Connect AIS'}
-        </Button>
+        {renderEnvironmentSwitch({
+          canToggleSandbox: options.canToggleSandbox,
+          isOfflineMock: options.isOfflineMock,
+          directAisConnected: options.directAisConnected,
+          liveEnvLabel: options.liveEnvLabel,
+          onToggleSandbox: options.onToggleSandbox,
+          onOpenDirectAis: options.onOpenDirectAis,
+        })}
         {!isOrchestrator ? (
           <Button
             size="sm"
-            variant={!options.creating && options.mode !== 'run' ? 'primary' : 'secondary'}
+            variant="primary"
             disabled={!options.canExport || options.exporting}
             onPress={options.onExport}
           >
             <Icon name="download" size={14} />
-            {options.exporting ? 'Baking zip…' : 'Export / Deploy'}
+            {options.exporting ? 'Preparing…' : 'Export / Deploy'}
           </Button>
         ) : null}
       </div>
@@ -930,6 +1006,8 @@ interface WorkbenchState {
   orchestratorMounted: boolean
   creating: boolean
   exporting: boolean
+  exportModalOpen: boolean
+  exportWarnings: readonly LintFinding[]
   exportNotice: ExportNotice | undefined
   exportHandoff: ExportHandoffResult | undefined
   simulator: SimulatorConfig | undefined
@@ -1018,6 +1096,8 @@ function createWorkbenchState(hasProvidedHost: boolean): WorkbenchState {
     orchestratorMounted: initialMode === 'orchestrator',
     creating: false,
     exporting: false,
+    exportModalOpen: false,
+    exportWarnings: [],
     exportNotice: undefined,
     exportHandoff: undefined,
     simulator: undefined,
@@ -1397,21 +1477,32 @@ function renderWorkbenchNotices(
 function renderWorkbenchExportModal(
   st: WorkbenchState,
   activeStack: StackSpec | undefined,
-  onRedownload: (spec: StackSpec) => void,
+  onDownloadClassic: (spec: StackSpec) => void,
   onRender: () => void,
 ): RemixNode {
-  if (!st.exportHandoff || !activeStack) {
+  if (!st.exportModalOpen || !activeStack) {
     return null
   }
   return (
     <ExportHandoffModal
       spec={activeStack}
       result={st.exportHandoff}
-      onRedownloadZip={() => onRedownload(activeStack)}
+      warnings={st.exportWarnings}
+      busy={st.exporting}
+      onRedownloadZip={() => onDownloadClassic(activeStack)}
       onDownloadJson={() => {
-        downloadStackJson(activeStack)
+        const jsonOut = downloadStackJson(activeStack)
+        st.exportHandoff = {
+          kind: 'json',
+          filename: jsonOut.filename,
+          byteLength: jsonOut.byteLength,
+          files: [],
+          warnings: st.exportWarnings,
+        }
+        onRender()
       }}
       onClose={() => {
+        st.exportModalOpen = false
         st.exportHandoff = undefined
         onRender()
       }}
@@ -1533,7 +1624,7 @@ function renderWorkbenchImportModal(st: WorkbenchState, onRender: () => void): R
   )
 }
 
-async function runWorkbenchExport(
+async function openWorkbenchExportModal(
   st: WorkbenchState,
   spec: StackSpec,
   onRender: () => void,
@@ -1541,9 +1632,40 @@ async function runWorkbenchExport(
   st.exporting = true
   st.exportNotice = undefined
   onRender()
+  const deepFindings = await lintStackSpecDeep(spec)
+  st.exporting = false
+  if (hasLintErrors(deepFindings)) {
+    const firstErr = deepFindings.find((f) => f.severity === 'error')
+    st.exportNotice = {
+      tone: 'danger',
+      headline: 'Fix preflight errors before exporting',
+      guidance: firstErr
+        ? `${firstErr.location}: ${firstErr.message}`
+        : 'Resolve all preflight errors in Design mode first.',
+    }
+    onRender()
+    return
+  }
+  st.exportWarnings = deepFindings.filter((f) => f.severity === 'warning')
+  st.exportHandoff = undefined
+  st.exportModalOpen = true
+  onRender()
+}
+
+async function runWorkbenchExport(
+  st: WorkbenchState,
+  spec: StackSpec,
+  onRender: () => void,
+): Promise<void> {
+  st.exporting = true
+  onRender()
   const outcome = await exportStackArchive(spec, buildVersion)
-  st.exportNotice = outcome.notice
-  st.exportHandoff = outcome.handoff
+  if (outcome.handoff !== undefined) {
+    st.exportHandoff = outcome.handoff
+    st.exportWarnings = outcome.handoff.warnings
+  } else {
+    st.exportNotice = outcome.notice
+  }
   st.exporting = false
   onRender()
 }
@@ -1561,6 +1683,48 @@ function resolveStudioSubtitle(e1: EnterpriseOne | undefined): string {
   return activeUdo
     ? `Interactive EnterpriseOne apps · UDO ${activeUdo}`
     : 'Interactive EnterpriseOne apps on JDE Orchestrations'
+}
+
+function addSampleIgnitionTagsToWorkbench(
+  st: WorkbenchState,
+  activeStack: StackSpec | undefined,
+  onRender: () => void,
+): void {
+  if (activeStack === undefined) {
+    return
+  }
+  const currentTargets = resolveStackTargets(activeStack)
+  const nextTargets = currentTargets.includes('ignition')
+    ? activeStack.meta.targets
+    : [...currentTargets, 'ignition' as const]
+  const updated: StackSpec = {
+    ...activeStack,
+    meta: { ...activeStack.meta, targets: nextTargets },
+    tags: {
+      ...activeStack.tags,
+      lineRunning: {
+        label: 'Line Running',
+        mode: 'read',
+        dataType: 'boolean',
+        defaultPath: '[default]Line1/Running',
+      },
+      scaleWeightLb: {
+        label: 'Checkweigher Weight (lb)',
+        mode: 'read',
+        dataType: 'number',
+        defaultPath: '[default]Line1/ScaleWeightLb',
+      },
+      plcReleaseAck: {
+        label: 'PLC Release Handshake',
+        mode: 'write',
+        dataType: 'boolean',
+        defaultPath: '[default]Line1/ReleaseAck',
+      },
+    },
+  }
+  upsertCatalogStack(st, updated, false)
+  st.ignitionTagBridge.setSnapshot(seedTagSnapshotFromSpec(updated))
+  onRender()
 }
 
 function buildActiveViewOptions(
@@ -1645,6 +1809,7 @@ function buildActiveViewOptions(
       }
       onRender()
     },
+    onAddSampleIgnitionTags: () => addSampleIgnitionTagsToWorkbench(st, activeStack, onRender),
     onSimScanDraftChange: (value) => {
       st.simScanDraft = value
       onRender()
@@ -1813,6 +1978,7 @@ function renderWorkbenchConnectedBody(options: {
   readonly canExport: boolean
   readonly hasProvidedHost: boolean
   readonly stackActions: StackLifecycleActions
+  readonly handleOpenExport: (spec: StackSpec) => Promise<void>
   readonly handleExport: (spec: StackSpec) => Promise<void>
   readonly onRender: () => void
 }): RemixNode {
@@ -1824,9 +1990,15 @@ function renderWorkbenchConnectedBody(options: {
     canExport,
     hasProvidedHost,
     stackActions,
+    handleOpenExport,
     handleExport,
     onRender,
   } = options
+  const liveEnvLabel =
+    st.directConnection?.enterpriseOne.user.environment ??
+    st.devStudioGateway?.environment ??
+    e1.user.environment ??
+    'AIS'
   return (
     <div mix={shellGrid}>
       {renderWorkbenchNotices(
@@ -1851,6 +2023,7 @@ function renderWorkbenchConnectedBody(options: {
         exporting: st.exporting,
         directAisConnected: st.directConnection !== undefined || conn.isDevProxy === true,
         isOfflineMock: conn.isOfflineMock,
+        liveEnvLabel,
         canToggleSandbox: canToggleDevSandbox(st, hasProvidedHost),
         onToggleSandbox: () => toggleDevSandbox(st, onRender),
         onSelectStack: (value) => selectWorkbenchStack(st, value, onRender),
@@ -1884,7 +2057,7 @@ function renderWorkbenchConnectedBody(options: {
         },
         onExport: () => {
           if (activeStack !== undefined) {
-            void handleExport(activeStack)
+            void handleOpenExport(activeStack)
           }
         },
       })}
@@ -1912,6 +2085,7 @@ export function StacksWorkbenchApp(handle: Handle<StacksWorkbenchAppProps>) {
     saveTheme(theme)
     onRender()
   }
+  const handleOpenExport = (spec: StackSpec) => openWorkbenchExportModal(st, spec, onRender)
   const handleExport = (spec: StackSpec) => runWorkbenchExport(st, spec, onRender)
 
   function resolveConnection(): ResolvedConnection {
@@ -1956,8 +2130,8 @@ export function StacksWorkbenchApp(handle: Handle<StacksWorkbenchAppProps>) {
             user={e1?.user}
             theme={theme}
             compact
+            embedded={findHost() !== undefined}
             onToggleTheme={toggleTheme}
-            onPrint={st.activeMode === 'run' ? () => window.print() : undefined}
           />
         }
       >
@@ -1987,6 +2161,7 @@ export function StacksWorkbenchApp(handle: Handle<StacksWorkbenchAppProps>) {
             canExport,
             hasProvidedHost: handle.props.enterpriseOne !== undefined,
             stackActions,
+            handleOpenExport,
             handleExport,
             onRender,
           })
@@ -2072,19 +2247,108 @@ const offlineDismissBtn = css({
 const toolbar = css({
   padding: '5px 10px',
   '@media print': { display: 'none' },
-  display: 'flex',
-  flexWrap: 'wrap',
-  gap: '6px 8px',
+  display: 'grid',
+  gridTemplateColumns: 'minmax(0, 1fr) auto minmax(0, 1.25fr)',
+  gap: '6px 10px',
   alignItems: 'center',
-  justifyContent: 'space-between',
+  '@media (max-width: 1180px)': {
+    display: 'flex',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+  },
+})
+const toolbarLeft = css({
+  display: 'flex',
+  alignItems: 'center',
+  minWidth: 0,
+  justifySelf: 'start',
+})
+const toolbarRight = css({
+  display: 'flex',
+  flexWrap: 'nowrap',
+  alignItems: 'center',
+  justifyContent: 'flex-end',
+  gap: '4px',
+  justifySelf: 'end',
+  minWidth: 0,
+  '@media (max-width: 1180px)': {
+    flexWrap: 'wrap',
+  },
+})
+const envSwitchGroup = css({
+  display: 'inline-flex',
+  alignItems: 'center',
+  padding: '2px',
+  borderRadius: '6px',
+  background: color.surfaceSubtle,
+  border: `1px solid ${color.border}`,
+  gap: '2px',
+})
+const envSegBtn = css({
+  appearance: 'none',
+  margin: 0,
+  height: '26px',
+  padding: '0 9px',
+  borderRadius: '4px',
+  border: '1px solid transparent',
+  background: 'transparent',
+  fontFamily: 'inherit',
+  fontSize: typeScale.xs,
+  fontWeight: 600,
+  color: color.textSecondary,
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '5px',
+  cursor: 'pointer',
+  whiteSpace: 'nowrap',
+  '&:hover': { color: color.text },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+})
+const envSingleBtn = css({
+  appearance: 'none',
+  margin: 0,
+  height: '30px',
+  padding: '0 10px',
+  borderRadius: '6px',
+  border: `1px solid ${color.border}`,
+  fontFamily: 'inherit',
+  fontSize: typeScale.xs,
+  fontWeight: 600,
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '6px',
+  cursor: 'pointer',
+  whiteSpace: 'nowrap',
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+})
+const envSegSandboxActive = css({
+  background: color.surface,
+  color: color.text,
+  borderColor: color.borderStrong,
+  boxShadow: elevation.xs,
+})
+const envSegLiveActive = css({
+  background: color.warningTint,
+  color: color.warning,
+  borderColor: color.warning,
+})
+const envSegDot = css({
+  width: '6px',
+  height: '6px',
+  borderRadius: '999px',
+  background: color.textSecondary,
+  flexShrink: 0,
+})
+const envSegDotLive = css({
+  background: color.warning,
 })
 const docGroup = css({
   display: 'flex',
   alignItems: 'center',
   gap: '6px',
-  flex: '1 1 330px',
-  minWidth: '295px',
-  maxWidth: '460px',
+  width: '100%',
+  maxWidth: '390px',
+  minWidth: 0,
 })
 const orchToolbarBrand = css({
   display: 'flex',
@@ -2129,35 +2393,6 @@ const createActions = css({
   flexWrap: 'wrap',
   alignItems: 'center',
   gap: '8px',
-})
-const importFileLabel = css({
-  position: 'relative',
-  display: 'inline-flex',
-  alignItems: 'center',
-  gap: '6px',
-  height: '32px',
-  padding: '0 12px',
-  borderRadius: '4px',
-  border: `1px solid ${color.borderStrong}`,
-  background: color.surface,
-  color: color.text,
-  fontSize: typeScale.sm,
-  fontWeight: 600,
-  cursor: 'pointer',
-  '&:hover': { background: color.surfaceSubtle },
-  '&:focus-within': { outline: `2px solid ${color.focus}`, outlineOffset: '2px' },
-})
-const hiddenFileInput = css({
-  position: 'absolute',
-  width: '1px',
-  height: '1px',
-  padding: 0,
-  margin: '-1px',
-  overflow: 'hidden',
-  clip: 'rect(0 0 0 0)',
-  whiteSpace: 'nowrap',
-  border: 0,
-  opacity: 0,
 })
 const tabStrip = css({
   display: 'inline-flex',
@@ -2217,10 +2452,10 @@ const stageHeaderRow = css({
   display: 'flex',
   flexWrap: 'wrap',
   justifyContent: 'space-between',
-  alignItems: 'flex-start',
-  gap: '10px',
+  alignItems: 'center',
+  gap: '8px 12px',
 })
-const stageHeader = css({ display: 'grid', gap: '2px' })
+const stageHeader = css({ display: 'grid', gap: '2px', minWidth: 0 })
 const stageTitle = css({ margin: 0, fontSize: typeScale.lg, fontWeight: 600, color: color.text })
 const stageDesc = css({
   margin: 0,
@@ -2228,15 +2463,31 @@ const stageDesc = css({
   color: color.textSecondary,
   lineHeight: 1.45,
 })
-const viewportSwitchRow = css({ display: 'flex', alignItems: 'center', gap: '10px' })
+const viewportSwitchRow = css({ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 })
 const targetBadgeText = css({ fontSize: typeScale.xs, color: color.textSecondary })
-const handheldBar = css({
+const handheldWorkspaceGrid = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'flex-start',
+  justifyContent: 'center',
+  gap: '20px',
+  padding: '4px 0 12px',
+})
+const handheldSidePanel = css({
+  width: '300px',
+  maxWidth: '100%',
   display: 'grid',
-  gap: '8px',
-  padding: '10px 12px',
+  gap: '10px',
+  padding: '12px',
   borderRadius: '8px',
   border: `1px solid ${color.border}`,
-  background: color.surfaceSubtle,
+  background: color.surface,
+  boxShadow: elevation.xs,
+})
+const handheldPanelTitle = css({
+  fontSize: typeScale.sm,
+  fontWeight: 700,
+  color: color.text,
 })
 const handheldBarTop = css({
   display: 'flex',
@@ -2245,17 +2496,35 @@ const handheldBarTop = css({
   alignItems: 'center',
   gap: '8px',
 })
-const handheldBarActions = css({ display: 'flex', flexWrap: 'wrap', gap: '6px' })
-const handheldScanRow = css({
+const handheldScanStack = css({
+  display: 'grid',
+  gridTemplateColumns: 'minmax(0, 1fr) auto',
+  gap: '6px',
+  alignItems: 'center',
+})
+const handheldPresetGrid = css({
   display: 'flex',
   flexWrap: 'wrap',
-  alignItems: 'center',
+  gap: '4px',
+})
+const handheldFaultCol = css({
+  display: 'grid',
   gap: '6px',
+  paddingTop: '8px',
+  borderTop: `1px solid ${color.border}`,
+})
+const deviceStackTitle = css({
+  fontSize: typeScale.sm,
+  fontWeight: 700,
+  color: color.text,
+  paddingBottom: '6px',
+  marginBottom: '6px',
+  borderBottom: `1px solid ${color.border}`,
 })
 const handheldStageOuter = css({
   display: 'flex',
   justifyContent: 'center',
-  padding: '8px 0 16px',
+  padding: '4px 0 12px',
 })
 const handheldDeviceBezel = css({
   width: '384px',
@@ -2279,8 +2548,8 @@ const handheldDeviceStatus = css({
 const handheldDeviceScreen = css({
   width: '360px',
   maxWidth: '100%',
-  minHeight: '640px',
-  maxHeight: '720px',
+  height: '620px',
+  maxHeight: 'calc(100vh - 200px)',
   overflowY: 'auto',
   containerType: 'inline-size',
   borderRadius: '10px',
@@ -2302,8 +2571,8 @@ const ignitionDeviceBezel = css({
 })
 const ignitionDeviceScreen = css({
   width: '100%',
-  minHeight: '640px',
-  maxHeight: '800px',
+  height: '600px',
+  maxHeight: 'calc(100vh - 250px)',
   overflowY: 'auto',
   borderRadius: '8px',
   background: color.page,

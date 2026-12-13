@@ -254,7 +254,7 @@ function renderChartBars(options: {
   if (vertical) {
     return (
       <div role="img" aria-label={`${title} bar chart`} mix={chartVerticalGrid}>
-        {series.map((datum, idx) => {
+        {series.map((datum) => {
           const selected = activeFilter !== '' && activeFilter === datum.label
           const dimmed = activeFilter !== '' && activeFilter !== datum.label
           return (
@@ -279,7 +279,7 @@ function renderChartBars(options: {
                   mix={chartColFill}
                   style={{
                     height: `${datum.percent}%`,
-                    backgroundColor: dvt[idx % dvt.length],
+                    backgroundColor: selected ? color.brandHover : color.brand,
                   }}
                 />
               </div>
@@ -294,7 +294,7 @@ function renderChartBars(options: {
   }
   return (
     <ul mix={chartBarList}>
-      {series.map((datum, idx) => {
+      {series.map((datum) => {
         const selected = activeFilter !== '' && activeFilter === datum.label
         const dimmed = activeFilter !== '' && activeFilter !== datum.label
         return (
@@ -321,7 +321,7 @@ function renderChartBars(options: {
                   mix={chartBarFill}
                   style={{
                     width: `${datum.percent}%`,
-                    backgroundColor: dvt[idx % dvt.length],
+                    backgroundColor: selected ? color.brandHover : color.brand,
                   }}
                 />
               </div>

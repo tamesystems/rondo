@@ -280,7 +280,7 @@ function parseOutputs(rawMeta: Record<string, unknown>): readonly OrchestrationO
   return out
 }
 
-const TRANSFORMATION_KNOWN_KEYS = new Set(['input', 'mapFrom', 'value', 'defaultValue'])
+const TRANSFORMATION_KNOWN_KEYS = new Set(['input', 'output', 'mapFrom', 'value', 'defaultValue'])
 
 function parseTransformations(raw: unknown): readonly StepTransformation[] {
   if (!Array.isArray(raw)) {
@@ -291,15 +291,22 @@ function parseTransformations(raw: unknown): readonly StepTransformation[] {
     if (!isPlainRecord(item)) {
       continue
     }
-    const input = readString(item, 'input')
+    const rawInput = readString(item, 'input')
+    const rawOutput = readString(item, 'output')
+    const explicitMapFrom = readString(item, 'mapFrom') || readString(item, 'value')
+    // Live JD Edwards Tools 9.2 Orchestrator Studio stores `{ input: <source>, output: <stepTarget> }`.
+    const isJdeNativeShape = explicitMapFrom === '' && rawOutput !== ''
+    const input = isJdeNativeShape ? rawOutput : rawInput
     if (input === '') {
       continue
     }
+    const mapFrom = isJdeNativeShape ? rawInput : explicitMapFrom
+    const extra = pickExtra(item, TRANSFORMATION_KNOWN_KEYS)
     out.push({
       input,
-      mapFrom: readString(item, 'mapFrom') || readString(item, 'value'),
+      mapFrom,
       defaultValue: readOptionalString(item, 'defaultValue'),
-      extra: pickExtra(item, TRANSFORMATION_KNOWN_KEYS),
+      extra: isJdeNativeShape ? { ...extra, _jdeOutputMapping: true } : extra,
     })
   }
   return out
@@ -421,12 +428,28 @@ function serializeStep(step: OrchestrationStepNode): Record<string, unknown> {
     out['errorHandler'] = step.errorHandler
   }
   if (step.transformations.length > 0) {
-    out['transformations'] = step.transformations.map((t) => ({
-      ...t.extra,
-      input: t.input,
-      mapFrom: t.mapFrom,
-      ...(t.defaultValue !== undefined ? { defaultValue: t.defaultValue } : {}),
-    }))
+    out['transformations'] = step.transformations.map((t) => {
+      if (t.extra['_jdeOutputMapping'] === true) {
+        const rest: Record<string, unknown> = {}
+        for (const [k, v] of Object.entries(t.extra)) {
+          if (k !== '_jdeOutputMapping') {
+            rest[k] = v
+          }
+        }
+        return {
+          ...rest,
+          input: t.mapFrom,
+          output: t.input,
+          ...(t.defaultValue !== undefined ? { defaultValue: t.defaultValue } : {}),
+        }
+      }
+      return {
+        ...t.extra,
+        input: t.input,
+        mapFrom: t.mapFrom,
+        ...(t.defaultValue !== undefined ? { defaultValue: t.defaultValue } : {}),
+      }
+    })
   }
   if (step.type === 'Rule' || step.trueActions.length > 0 || step.falseActions.length > 0) {
     out['trueActions'] = step.trueActions.map(serializeStep)

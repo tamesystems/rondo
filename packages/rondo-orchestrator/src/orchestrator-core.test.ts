@@ -402,4 +402,29 @@ describe('@tamesystems/rondo-orchestrator/core', () => {
     const versions = await client.getApplicationVersions('P4210')
     expect(versions).toEqual([{ version: 'ZJDE0001', title: 'Sales Order Entry' }])
   })
+
+  it('parses and losslessly round-trips live Tools 9.2 { input, output } step transformations', () => {
+    const rawMeta = {
+      name: 'Automated Package Build',
+      inputTypes: [{ name: 'Package_Name', type: 'String' }],
+      orchestrationSteps: [
+        {
+          type: 'ServiceRequest',
+          subType: 'FORM_REQUEST',
+          name: 'Delete Package',
+          omwObjectName: 'SRE_2104140012JDE',
+          transformations: [
+            { input: 'Package_Name', output: 'Target_Package_Name', defaultValue: '' },
+          ],
+        },
+      ],
+    }
+    const doc = parseOrchestrationMetadata(rawMeta, { omwObjectName: 'ORC_2104140001JDE' })
+    expect(doc.steps[0]?.transformations[0]?.input).toBe('Target_Package_Name')
+    expect(doc.steps[0]?.transformations[0]?.mapFrom).toBe('Package_Name')
+    const serialized = serializeOrchestrationMetadata(doc)
+    const steps = serialized['orchestrationSteps'] as readonly Record<string, unknown>[]
+    const trs = steps[0]?.['transformations'] as readonly Record<string, unknown>[]
+    expect(trs[0]).toEqual({ input: 'Package_Name', output: 'Target_Package_Name' })
+  })
 })
