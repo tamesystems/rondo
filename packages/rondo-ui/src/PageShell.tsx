@@ -7,6 +7,7 @@ import {
   darkThemeScope,
   density,
   font,
+  highContrastThemeScope,
   lightColor,
   pageBounds,
   typeScale,
@@ -40,6 +41,32 @@ export interface PageHeaderProps {
   onPrint?: (() => void) | undefined
 }
 
+function themeToggleCopy(theme: ThemeMode): {
+  readonly ariaLabel: string
+  readonly title: string
+  readonly icon: IconName
+} {
+  if (theme === 'dark') {
+    return {
+      ariaLabel: 'Switch to WCAG AAA High-Contrast theme',
+      title: 'Dark mode active — click for High Contrast',
+      icon: 'sun',
+    }
+  }
+  if (theme === 'high-contrast') {
+    return {
+      ariaLabel: 'Switch to Oracle Redwood Light theme',
+      title: 'High Contrast active — click for Light mode',
+      icon: 'sun',
+    }
+  }
+  return {
+    ariaLabel: 'Switch to Oracle Redwood Dark theme',
+    title: 'Light mode active — click for Redwood Dark',
+    icon: 'moon',
+  }
+}
+
 function renderHeaderTools(
   theme: ThemeMode,
   onToggleTheme?: () => void,
@@ -48,7 +75,7 @@ function renderHeaderTools(
   if (!onPrint && !onToggleTheme) {
     return null
   }
-  const isDark = theme === 'dark'
+  const toggle = themeToggleCopy(theme)
   return (
     <div mix={headerTools}>
       {onPrint ? (
@@ -64,14 +91,12 @@ function renderHeaderTools(
       {onToggleTheme ? (
         <button
           type="button"
-          aria-label={
-            isDark ? 'Switch to Oracle Redwood Light theme' : 'Switch to Oracle Redwood Dark theme'
-          }
-          aria-pressed={isDark}
-          title={isDark ? 'Switch to Light mode' : 'Switch to Redwood Dark mode'}
+          aria-label={toggle.ariaLabel}
+          aria-pressed={theme !== 'light'}
+          title={toggle.title}
           mix={[headerToolBtn, on('click', onToggleTheme)]}
         >
-          <Icon name={isDark ? 'sun' : 'moon'} size={14} />
+          <Icon name={toggle.icon} size={14} />
         </button>
       ) : null}
     </div>
@@ -217,6 +242,7 @@ export function PageShell(handle: Handle<PageShellProps>) {
           page,
           fullHeight ? pageFullHeight : undefined,
           theme === 'dark' ? darkThemeScope : undefined,
+          theme === 'high-contrast' ? highContrastThemeScope : undefined,
         ]}
       >
         {header}

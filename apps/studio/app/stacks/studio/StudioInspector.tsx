@@ -49,6 +49,7 @@ export interface StudioInspectorProps {
   readonly onOpenAddBlock?: ((target: AddBlockTarget) => void) | undefined
   readonly onDuplicateSelection?: ((selection: StackSelection) => void) | undefined
   readonly onPreviewData?: ((entries: Readonly<Record<string, unknown>>) => void) | undefined
+  readonly onOpenInOrchestrator?: ((orchName: string) => void) | undefined
   readonly stackActions?: StackLifecycleActions | undefined
 }
 
@@ -639,6 +640,7 @@ export function StudioInspector(handle: Handle<StudioInspectorProps>) {
       onOpenAddBlock,
       onDuplicateSelection,
       onPreviewData,
+      onOpenInOrchestrator,
       stackActions,
     } = handle.props
     const nextKey = selectionKey(selection)
@@ -656,6 +658,7 @@ export function StudioInspector(handle: Handle<StudioInspectorProps>) {
       onOpenAddBlock,
       onDuplicateSelection,
       onPreviewData,
+      onOpenInOrchestrator,
       stackActions,
     }
     const resolved = resolveInspector(spec, activeCardId, selection, env)

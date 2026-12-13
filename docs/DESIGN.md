@@ -72,5 +72,19 @@ DVT chart colors, and status that never relies on color alone.
 | 9 | State coverage | Empty, loading, parsing, invalid, canceled, unavailable states all designed. |
 | 10 | Accessibility evidence | Visible focus, labeled controls, real buttons, no color-only meaning. |
 
-Sources: Oracle Redwood (via Oracle JET tokens), Carbon status-indicator and data-table guidance,
-GOV.UK file upload, HubSpot/Dromo/OneSchema import patterns, WCAG 2.2 AA.
+## Page Builder Usability Rubric (Studio & Authoring; 1–10; 9 = target)
+
+Use this rubric when scoring `pnpm run shots` captures and BA authoring task sequences across `apps/studio`, `apps/player`, and `packages/rondo-orchestrator`:
+
+| # | Factor | What a 9/10 looks like |
+|---|---|---|
+| 1 | First-minute time-to-data | A BA reaches a real or sandboxed JDE rowset from a table, view, form, or orchestration in under 2 minutes with zero hand-typed control IDs or JSON. |
+| 2 | Live-data fidelity | The Design canvas renders realistic scenario rows, true empty states (never masking empty replies with fake rows), and preserves active Run context across Design edits. |
+| 3 | Binding provenance & clarity | Every bound field/column shows its JDE Data Dictionary alias/label, type/length, sample value, UDC meaning, and whether metadata came from JDE or was inferred. |
+| 4 | Causal debuggability | Clicking a trace, disabled button, or state key immediately explains *why* (triggering control, evaluated predicate, state diff, reader/writer canvas links). |
+| 5 | Narrow-iframe & host fitness | Works cleanly at 1000×760 E1 Classic Page width and 640px CaféOne panes with collapsible rails, true-size focus mode, zero horizontal page overflow, and unclipped popovers. |
+| 6 | In-context composition | Drawers, flows, reactive resources, transactions, and CaféOne parent rows are authored visually in context without switching to raw JSON. |
+| 7 | Lifecycle & safety transparency | Draft vs. published state, UDO/View Security readiness, write confirmations, and unconfirmed-write / saga recovery paths are explicit and never silent. |
+| 8 | Contrast, themes & keyboard | Passes light, dark, high-contrast, and `forced-colors` via Kento tokens; full keyboard navigation (`⌘K`, `⌘C`/`⌘V`, `Alt+↑/↓`, visible focus) with zero blocking traps. |
+
+Sources: Oracle Redwood (via Oracle JET tokens), Oracle Visual Builder & APEX Page Designer, Retool Debug Tools, Carbon status-indicator and data-table guidance, GOV.UK file upload, HubSpot/Dromo/OneSchema import patterns, WCAG 2.2 AA/AAA.

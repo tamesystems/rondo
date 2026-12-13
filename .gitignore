@@ -15,4 +15,5 @@ apps/*/ios/
 packages/rondo-ignition-module/.gradle/
 packages/rondo-ignition-module/build/
 packages/rondo-ignition-module/*/build/
+.shots/
 *.modl

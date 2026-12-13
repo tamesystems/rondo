@@ -23,6 +23,7 @@ import {
   FilterBar,
   Icon,
   muted,
+  nextThemeMode,
   PageHeader,
   PageShell,
   readSavedTheme,
@@ -38,12 +39,16 @@ import {
 import { buildVersion, config } from './app-config.ts'
 import { createOfflinePlayerHost } from './dev-mock.ts'
 import {
+  applyPersonalizeOverlay,
   buildShareableStackUrl,
+  loadPersonalizeOverlay,
   loadPinnedIds,
   loadRecentIds,
   recordRecentId,
+  savePersonalizeOverlay,
   sortEntriesByPrefs,
   togglePinnedId,
+  type StackPersonalizeOverlay,
 } from './player-prefs.ts'
 
 export interface StackPlayerAppProps {
@@ -424,10 +429,96 @@ function triggerRemixInStudio(e1: EnterpriseOne, spec: StackSpec): 'opened' | 'c
   return 'copied'
 }
 
+function collectStackTableColumns(
+  spec: StackSpec,
+): readonly { readonly key: string; readonly label: string }[] {
+  const seen = new Map<string, string>()
+  const visit = (blocks: StackSpec['cards'][number]['blocks']) => {
+    for (const block of blocks) {
+      if (block.kind === 'table') {
+        for (const col of block.columns) {
+          seen.set(col.key, col.label)
+        }
+      } else if (block.kind === 'section') {
+        visit(block.blocks)
+      } else if (block.kind === 'split') {
+        visit(block.left)
+        visit(block.right)
+      }
+    }
+  }
+  for (const card of spec.cards) {
+    visit(card.blocks)
+  }
+  return [...seen.entries()].map(([key, label]) => ({ key, label }))
+}
+
+function renderPlayerPersonalizePanel(options: {
+  readonly spec: StackSpec
+  readonly overlay: StackPersonalizeOverlay
+  readonly onChange: (next: StackPersonalizeOverlay) => void
+  readonly onReset: () => void
+}): RemixNode {
+  const cols = collectStackTableColumns(options.spec)
+  const hiddenSet = new Set(options.overlay.hiddenColumns)
+  return (
+    <div mix={[card, personalizeBox]} data-player-personalize="true">
+      <div mix={personalizeHead}>
+        <strong mix={cardTitle}>Personalize this view (your browser only)</strong>
+        <Button size="sm" variant="ghost" onPress={options.onReset}>
+          Reset to default
+        </Button>
+      </div>
+      <TextField
+        id="player-personalize-title"
+        label="Personal page title override (optional)"
+        value={options.overlay.customTitle ?? ''}
+        placeholder={options.spec.meta.title}
+        onChange={(val) =>
+          options.onChange({
+            ...options.overlay,
+            customTitle: val.trim() || undefined,
+          })
+        }
+      />
+      {cols.length > 1 ? (
+        <div mix={personalizeCols}>
+          <span mix={muted}>Toggle visible table columns:</span>
+          <div mix={personalizeColRow}>
+            {cols.map((col) => {
+              const hidden = hiddenSet.has(col.key)
+              return (
+                <Button
+                  key={col.key}
+                  size="sm"
+                  variant={hidden ? 'ghost' : 'secondary'}
+                  onPress={() => {
+                    const nextHidden = hidden
+                      ? options.overlay.hiddenColumns.filter((k) => k !== col.key)
+                      : [...options.overlay.hiddenColumns, col.key]
+                    options.onChange({ ...options.overlay, hiddenColumns: nextHidden })
+                  }}
+                >
+                  {hidden ? `+ Show ${col.label}` : `✓ ${col.label}`}
+                </Button>
+              )
+            })}
+          </div>
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
 function renderPlayerBody(options: {
   readonly conn: ResolvedConnection
   readonly activeSpec: StackSpec | undefined
   readonly remixedId: string | undefined
+  readonly personalizeOpen: boolean
+  readonly personalizeOverlay: StackPersonalizeOverlay
+  readonly onTogglePersonalize: () => void
+  readonly onChangePersonalize: (next: StackPersonalizeOverlay) => void
+  readonly onResetPersonalize: () => void
   readonly launcher: LauncherState
   readonly onBack: () => void
   readonly onRemix: (e1: EnterpriseOne, spec: StackSpec) => void
@@ -470,6 +561,14 @@ function renderPlayerBody(options: {
             <Icon name="link" size={14} />
             {copied ? 'Link copied' : 'Copy direct link'}
           </Button>
+          <Button
+            size="sm"
+            variant={options.personalizeOpen ? 'primary' : 'ghost'}
+            onPress={options.onTogglePersonalize}
+          >
+            <Icon name="sliders" size={14} />
+            Personalize
+          </Button>
           {showRemix ? (
             <Button size="sm" variant="secondary" onPress={() => options.onRemix(e1, activeSpec)}>
               <Icon name="sparkles" size={14} />
@@ -477,7 +576,18 @@ function renderPlayerBody(options: {
             </Button>
           ) : null}
         </div>
-        <StackRenderer spec={activeSpec} enterpriseOne={e1} />
+        {options.personalizeOpen
+          ? renderPlayerPersonalizePanel({
+              spec: activeSpec,
+              overlay: options.personalizeOverlay,
+              onChange: options.onChangePersonalize,
+              onReset: options.onResetPersonalize,
+            })
+          : null}
+        <StackRenderer
+          spec={applyPersonalizeOverlay(activeSpec, options.personalizeOverlay)}
+          enterpriseOne={e1}
+        />
       </div>
     )
   }
@@ -658,9 +768,16 @@ function resolvePlayerHeaderSubtitle(
 export function StackPlayerApp(handle: Handle<StackPlayerAppProps>) {
   const st = createInitialPlayerState()
   const onRender = () => requestRender(handle)
-  let theme: ThemeMode = readSavedTheme()
+  const urlTheme =
+    typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('theme') : null
+  let theme: ThemeMode =
+    urlTheme === 'dark' || urlTheme === 'light' || urlTheme === 'high-contrast'
+      ? urlTheme
+      : readSavedTheme()
+  let personalizeOpen = false
+  let personalizeOverlay: StackPersonalizeOverlay = { hiddenColumns: [] }
   const toggleTheme = () => {
-    theme = theme === 'dark' ? 'light' : 'dark'
+    theme = nextThemeMode(theme)
     saveTheme(theme)
     onRender()
   }
@@ -680,6 +797,8 @@ export function StackPlayerApp(handle: Handle<StackPlayerAppProps>) {
     try {
       st.activeSpec = await loadJdeStackSpec(e1.client, entry.mediaObjectKey)
       st.recentIds = recordRecentId(e1.user.userId, entry.id)
+      personalizeOpen = false
+      personalizeOverlay = loadPersonalizeOverlay(e1.user.userId, st.activeSpec.meta.id)
     } catch (caught: unknown) {
       st.openError = caught instanceof Error ? caught.message : String(caught)
     } finally {
@@ -747,10 +866,31 @@ export function StackPlayerApp(handle: Handle<StackPlayerAppProps>) {
           conn,
           activeSpec: st.activeSpec,
           remixedId: st.remixedId,
+          personalizeOpen,
+          personalizeOverlay,
+          onTogglePersonalize: () => {
+            personalizeOpen = !personalizeOpen
+            onRender()
+          },
+          onChangePersonalize: (next) => {
+            personalizeOverlay = next
+            if (e1 !== undefined && st.activeSpec !== undefined) {
+              savePersonalizeOverlay(e1.user.userId, st.activeSpec.meta.id, next)
+            }
+            onRender()
+          },
+          onResetPersonalize: () => {
+            personalizeOverlay = { hiddenColumns: [] }
+            if (e1 !== undefined && st.activeSpec !== undefined) {
+              savePersonalizeOverlay(e1.user.userId, st.activeSpec.meta.id, personalizeOverlay)
+            }
+            onRender()
+          },
           onBack: () => {
             st.activeSpec = undefined
             st.openError = undefined
             st.remixedId = undefined
+            personalizeOpen = false
             onRender()
           },
           onRemix: (host, spec) => {
@@ -879,4 +1019,26 @@ const cardFooter = css({
   gap: '8px',
   paddingTop: '8px',
   borderTop: `1px solid ${color.border}`,
+})
+const personalizeBox = css({
+  padding: '12px 14px',
+  display: 'grid',
+  gap: '10px',
+  minWidth: 0,
+})
+const personalizeHead = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '8px',
+})
+const personalizeCols = css({
+  display: 'grid',
+  gap: '6px',
+})
+const personalizeColRow = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  gap: '6px',
 })

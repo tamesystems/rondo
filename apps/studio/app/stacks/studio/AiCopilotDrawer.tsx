@@ -11,10 +11,16 @@ import {
   type AiCopilotReply,
   type ResolvedAiCopilotDefaults,
 } from '@tamesystems/rondo-host'
-import { buildStackCatalogPrompt, type StackSpec } from '@tamesystems/rondo-stacks'
+import {
+  buildStackCatalogPrompt,
+  type CanvasGhostDiffStatus,
+  type StackSelection,
+  type StackSpec,
+} from '@tamesystems/rondo-stacks'
 import {
   Banner,
   Button,
+  Checkbox,
   color,
   DetailDrawer,
   font,
@@ -28,10 +34,19 @@ import {
   typeScale,
 } from '@tamesystems/rondo-ui'
 
-import { previewAiJsonInput, type PatchPreviewSummary } from './PatchPreviewModal.tsx'
+import { redactBusinessValue } from '../causal-debug.ts'
+import type { SimulatorCallTrace } from '../RunSimulatorBar.tsx'
+import { buildSelectiveProposalSpec } from './copilot-diff.ts'
 
 export interface AiCopilotDrawerProps {
   readonly spec: StackSpec
+  readonly selection?: StackSelection | undefined
+  readonly lastFailedTrace?: SimulatorCallTrace | undefined
+  readonly ghostPreviewActive?: boolean | undefined
+  readonly onPreviewGhostDiff?:
+    | ((nextSpec: StackSpec, diff: Readonly<Record<string, CanvasGhostDiffStatus>>) => void)
+    | undefined
+  readonly onClearGhostDiff?: (() => void) | undefined
   readonly onApplySpec: (nextSpec: StackSpec, label: string) => void
   readonly onInspectInPatchModal: (rawJson: string) => void
   readonly onClose: () => void
@@ -108,13 +123,74 @@ function saveProviderPrefs(prefs: Omit<AiCopilotConfig, 'apiKey'>): void {
   }
 }
 
-/** Builds the system + chat message payload grounded in the current StackSpec catalog prompt. */
+export interface CopilotContextOptions {
+  readonly selection?: StackSelection | undefined
+  readonly lastFailedTrace?: SimulatorCallTrace | undefined
+}
+
+function summarizeSelectionForCopilot(selection: StackSelection | undefined): string | undefined {
+  if (!selection) {
+    return undefined
+  }
+  switch (selection.kind) {
+    case 'stack':
+      return 'Selected scope: Stack metadata & global settings'
+    case 'card':
+      return `Selected scope: Card "${selection.cardId}"`
+    case 'block':
+      return `Selected scope: Block "${selection.blockId}" on card "${selection.cardId}"`
+    case 'field':
+      return `Selected scope: Form field "${selection.fieldId}" in form "${selection.formId}" on card "${selection.cardId}"`
+    case 'column':
+      return `Selected scope: Table column "${selection.columnKey}" in table "${selection.tableId}" on card "${selection.cardId}"`
+    case 'action':
+      return `Selected scope: Action button "${selection.buttonId}" in block "${selection.blockId}" on card "${selection.cardId}"`
+    case 'orchestration':
+      return `Selected scope: Orchestration binding "${selection.key}"`
+    case 'script':
+      return `Selected scope: Script "${selection.scriptId}"`
+  }
+}
+
+function summarizeContractsForCopilot(spec: StackSpec): string {
+  const lines = Object.entries(spec.orchestrations).map(([key, b]) => {
+    const ins = (b.declaredInputs ?? []).map((i) => i.name).join(', ')
+    const outs = (b.declaredOutputs ?? []).map((o) => o.name).join(', ')
+    return `- ${key} (${b.name}, ${b.mode}): inputs=[${ins}] outputs=[${outs}]`
+  })
+  return lines.length > 0 ? `Binding contracts (metadata only):\n${lines.join('\n')}` : ''
+}
+
+function summarizeRedactedTraceForCopilot(trace: SimulatorCallTrace | undefined): string {
+  if (!trace) {
+    return ''
+  }
+  const redacted = {
+    orchestration: trace.orchestration,
+    mode: trace.mode,
+    status: trace.status,
+    durationMs: trace.durationMs,
+    inputs: redactBusinessValue(trace.inputs),
+    reply: trace.reply !== undefined ? redactBusinessValue(trace.reply) : undefined,
+    errorMessage: trace.errorMessage ? 'Redacted runtime error' : undefined,
+  }
+  return `Last failed JDE call (business values redacted):\n${JSON.stringify(redacted, null, 2)}`
+}
+
+/** Builds the system + chat message payload grounded in the current StackSpec, active selection, contracts, and redacted failure trace. */
 export function buildCopilotMessages(
   spec: StackSpec,
   turns: readonly CopilotTurn[],
   prompt: string,
+  context?: CopilotContextOptions,
 ): readonly AiCopilotMessage[] {
-  const systemPrompt = `${buildStackCatalogPrompt({ currentSpec: spec })}\n\nRespond briefly in plain language and include a single fenced \`\`\`json\`\`\` block containing a valid StackPatch[] array (preferred) or complete StackSpec.`
+  const extraParts = [
+    summarizeSelectionForCopilot(context?.selection),
+    summarizeContractsForCopilot(spec),
+    summarizeRedactedTraceForCopilot(context?.lastFailedTrace),
+  ].filter((part): part is string => Boolean(part))
+  const contextSuffix = extraParts.length > 0 ? `\n\n${extraParts.join('\n\n')}` : ''
+  const systemPrompt = `${buildStackCatalogPrompt({ currentSpec: spec })}${contextSuffix}\n\nRespond briefly in plain language and include a single fenced \`\`\`json\`\`\` block containing a valid StackPatch[] array (preferred) or complete StackSpec.`
   return [
     { role: 'system', content: systemPrompt },
     ...turns.slice(-8).map((t) => ({ role: t.role, content: t.text })),
@@ -122,9 +198,57 @@ export function buildCopilotMessages(
   ]
 }
 
+function renderProposalChanges(options: {
+  readonly turnId: number
+  readonly proposal: ReturnType<typeof buildSelectiveProposalSpec>
+  readonly onToggleOp: (opIndex: number) => void
+}): RemixNode {
+  const { turnId, proposal, onToggleOp } = options
+  if (!proposal.ok) {
+    return <p mix={errorText}>{proposal.error ?? 'Could not validate proposed JSON.'}</p>
+  }
+  if (!proposal.selectiveSupported) {
+    return (
+      <ul mix={changeList}>
+        {proposal.items.slice(0, 5).map((item) => (
+          <li key={item.index}>{item.label}</li>
+        ))}
+      </ul>
+    )
+  }
+  return (
+    <div mix={selectiveChangeList}>
+      {proposal.items.map((item) => (
+        <Checkbox
+          key={item.index}
+          id={`copilot-op-${turnId}-${item.index}`}
+          label={item.label}
+          checked={item.accepted}
+          onChange={() => onToggleOp(item.index)}
+        />
+      ))}
+    </div>
+  )
+}
+
+function formatProposalApplyLabel(proposal: ReturnType<typeof buildSelectiveProposalSpec>): string {
+  const acceptedCount = proposal.items.filter((i) => i.accepted).length
+  if (proposal.selectiveSupported && acceptedCount < proposal.items.length) {
+    return `Apply selected (${acceptedCount}/${proposal.items.length})`
+  }
+  return 'Apply to Stack'
+}
+
 function renderProposalCard(options: {
   readonly turn: CopilotTurn
   readonly spec: StackSpec
+  readonly rejectedIndices: ReadonlySet<number>
+  readonly isPreviewing: boolean
+  readonly onToggleOp: (opIndex: number) => void
+  readonly onTogglePreview: (
+    nextSpec: StackSpec,
+    diff: Readonly<Record<string, CanvasGhostDiffStatus>>,
+  ) => void
   readonly onApply: (nextSpec: StackSpec) => void
   readonly onInspect: (rawJson: string) => void
 }): RemixNode {
@@ -151,12 +275,13 @@ function renderProposalCard(options: {
       </div>
     )
   }
-  const preview: PatchPreviewSummary = previewAiJsonInput(options.spec, rawJson)
-  const cleanPass = preview.ok && preview.afterErrors === 0
-  const badgeLabel = preview.ok
-    ? `${preview.afterErrors} lint ${preview.afterErrors === 1 ? 'error' : 'errors'}`
+  const proposal = buildSelectiveProposalSpec(options.spec, rawJson, options.rejectedIndices)
+  const cleanPass = proposal.ok && proposal.afterErrors === 0
+  const badgeLabel = proposal.ok
+    ? `${proposal.afterErrors} lint ${proposal.afterErrors === 1 ? 'error' : 'errors'}`
     : 'Invalid patch'
-  const nextSpec = preview.nextSpec
+  const nextSpec = proposal.nextSpec
+  const applyLabel = formatProposalApplyLabel(proposal)
   return (
     <div mix={proposalCard}>
       <div mix={proposalHead}>
@@ -167,15 +292,11 @@ function renderProposalCard(options: {
           label={badgeLabel}
         />
       </div>
-      {preview.ok ? (
-        <ul mix={changeList}>
-          {preview.changeLines.slice(0, 5).map((line, idx) => (
-            <li key={idx}>{line}</li>
-          ))}
-        </ul>
-      ) : (
-        <p mix={errorText}>{preview.error ?? 'Could not validate proposed JSON.'}</p>
-      )}
+      {renderProposalChanges({
+        turnId: options.turn.id,
+        proposal,
+        onToggleOp: options.onToggleOp,
+      })}
       <div mix={proposalActions}>
         <Button
           size="sm"
@@ -188,9 +309,19 @@ function renderProposalCard(options: {
           }}
         >
           <Icon name="check" size={13} />
-          {options.turn.applied ? 'Applied' : 'Apply to Stack'}
+          {applyLabel}
         </Button>
-        <Button size="sm" variant="secondary" onPress={() => options.onInspect(rawJson)}>
+        {nextSpec !== undefined ? (
+          <Button
+            size="sm"
+            variant={options.isPreviewing ? 'primary' : 'secondary'}
+            onPress={() => options.onTogglePreview(nextSpec, proposal.ghostDiff)}
+          >
+            <Icon name="search" size={12} />
+            {options.isPreviewing ? 'Hide canvas diff' : 'Preview on canvas'}
+          </Button>
+        ) : null}
+        <Button size="sm" variant="ghost" onPress={() => options.onInspect(rawJson)}>
           Inspect diff
         </Button>
       </div>
@@ -315,7 +446,15 @@ function renderCopilotBody(options: {
   readonly spec: StackSpec
   readonly needsKey: boolean
   readonly copiedQuickPrompt: string | undefined
+  readonly rejectedByTurn: ReadonlyMap<number, ReadonlySet<number>>
+  readonly previewTurnId: number | undefined
   readonly onSelectQuickPrompt: (prompt: string) => void
+  readonly onToggleOp: (turnId: number, opIndex: number) => void
+  readonly onTogglePreview: (
+    turnId: number,
+    nextSpec: StackSpec,
+    diff: Readonly<Record<string, CanvasGhostDiffStatus>>,
+  ) => void
   readonly onApplyTurn: (turnId: number, nextSpec: StackSpec) => void
   readonly onInspect: (rawJson: string) => void
 }): RemixNode {
@@ -362,6 +501,11 @@ function renderCopilotBody(options: {
             ? renderProposalCard({
                 turn,
                 spec: options.spec,
+                rejectedIndices: options.rejectedByTurn.get(turn.id) ?? new Set<number>(),
+                isPreviewing: options.previewTurnId === turn.id,
+                onToggleOp: (opIndex) => options.onToggleOp(turn.id, opIndex),
+                onTogglePreview: (nextSpec, diff) =>
+                  options.onTogglePreview(turn.id, nextSpec, diff),
                 onApply: (nextSpec) => options.onApplyTurn(turn.id, nextSpec),
                 onInspect: options.onInspect,
               })
@@ -452,158 +596,290 @@ function renderCopilotComposer(options: {
 // In-memory only for the current browser tab so closing/reopening preserves the API key.
 let sessionCopilotApiKey = ''
 
-export function AiCopilotDrawer(handle: Handle<AiCopilotDrawerProps>) {
+function readEnvCopilotDefaults(): ResolvedAiCopilotDefaults {
   // Read ONLY explicit non-secret corporate gateway VITE_AI_COPILOT_* keys statically so Vite
   // never inlines the full `import.meta.env` object (e.g. dev proxy sentinels) into prod bundles.
-  const envDefaults = resolveDefaultAiCopilotConfig({
+  return resolveDefaultAiCopilotConfig({
     VITE_AI_COPILOT_PROVIDER: import.meta.env.VITE_AI_COPILOT_PROVIDER,
     VITE_AI_COPILOT_BASE_URL: import.meta.env.VITE_AI_COPILOT_BASE_URL,
     VITE_AI_COPILOT_MODEL: import.meta.env.VITE_AI_COPILOT_MODEL,
     VITE_AI_COPILOT_API_VERSION: import.meta.env.VITE_AI_COPILOT_API_VERSION,
     VITE_AI_COPILOT_LOCK_ENDPOINT: import.meta.env.VITE_AI_COPILOT_LOCK_ENDPOINT,
   })
-  const initial = loadSavedProviderPrefs(envDefaults)
-  let config: AiCopilotConfig = { ...initial, apiKey: sessionCopilotApiKey }
-  let settingsOpen = false
-  let turns: CopilotTurn[] = []
-  let draft = ''
-  let busy = false
-  let error: string | undefined
-  let copiedQuickPrompt: string | undefined
-  let copiedBasePrompt = false
-  let nextSeq = 1
+}
 
+function copyPromptToClipboard(text: string): void {
+  void navigator.clipboard?.writeText(text).catch(() => undefined)
+}
+
+function renderCopilotScopeStrip(options: {
+  readonly selection: StackSelection | undefined
+  readonly lastFailedTrace: SimulatorCallTrace | undefined
+  readonly busy: boolean
+  readonly onExplainFailure: (orchestration: string) => void
+}) {
+  const { selection, lastFailedTrace, busy, onExplainFailure } = options
+  if (!selection && !lastFailedTrace) {
+    return null
+  }
+  return (
+    <div mix={scopeStrip} data-copilot-scope="true">
+      {selection ? (
+        <StatusBadge
+          tone="info"
+          icon="info"
+          label={summarizeSelectionForCopilot(selection) ?? 'Stack scope'}
+        />
+      ) : null}
+      {lastFailedTrace ? (
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={busy}
+          onPress={() => onExplainFailure(lastFailedTrace.orchestration)}
+        >
+          <Icon name="sparkles" size={12} />
+          Explain &amp; fix last error
+        </Button>
+      ) : null}
+    </div>
+  )
+}
+
+function applyCopilotConfigPatch(
+  current: AiCopilotConfig,
+  patch: Partial<AiCopilotConfig>,
+): AiCopilotConfig {
+  const next: AiCopilotConfig = { ...current, ...patch }
+  if (patch.apiKey !== undefined) {
+    sessionCopilotApiKey = patch.apiKey
+  }
+  saveProviderPrefs({
+    provider: next.provider,
+    baseUrl: next.baseUrl,
+    model: next.model,
+    apiVersion: next.apiVersion,
+  })
+  return next
+}
+
+interface CopilotDrawerState {
+  config: AiCopilotConfig
+  settingsOpen: boolean
+  turns: CopilotTurn[]
+  draft: string
+  busy: boolean
+  error: string | undefined
+  copiedQuickPrompt: string | undefined
+  copiedBasePrompt: boolean
+  nextSeq: number
+  readonly rejectedByTurn: Map<number, Set<number>>
+  previewTurnId: number | undefined
+}
+
+function toggleRejectedOpIndex(
+  map: Map<number, Set<number>>,
+  turnId: number,
+  opIndex: number,
+): void {
+  const set = new Set(map.get(turnId) ?? [])
+  if (set.has(opIndex)) {
+    set.delete(opIndex)
+  } else {
+    set.add(opIndex)
+  }
+  map.set(turnId, set)
+}
+
+function createInitialCopilotState(initial: Omit<AiCopilotConfig, 'apiKey'>): CopilotDrawerState {
+  return {
+    config: { ...initial, apiKey: sessionCopilotApiKey },
+    settingsOpen: false,
+    turns: [],
+    draft: '',
+    busy: false,
+    error: undefined,
+    copiedQuickPrompt: undefined,
+    copiedBasePrompt: false,
+    nextSeq: 1,
+    rejectedByTurn: new Map(),
+    previewTurnId: undefined,
+  }
+}
+
+function renderCopilotDrawerContent(options: {
+  readonly st: CopilotDrawerState
+  readonly props: AiCopilotDrawerProps
+  readonly envDefaults: ResolvedAiCopilotDefaults
+  readonly updateConfig: (patch: Partial<AiCopilotConfig>) => void
+  readonly sendPrompt: (text: string) => void
+  readonly rerender: () => void
+}): RemixNode {
+  const { st, props, envDefaults, updateConfig, sendPrompt, rerender } = options
+  const needsKey =
+    AI_COPILOT_PRESETS[st.config.provider].requiresKey && (st.config.apiKey ?? '').trim() === ''
+  return (
+    <div mix={drawerGrid}>
+      {renderCopilotScopeStrip({
+        selection: props.selection,
+        lastFailedTrace: props.lastFailedTrace,
+        busy: st.busy,
+        onExplainFailure: (orchestration) =>
+          sendPrompt(
+            `Explain why "${orchestration}" failed and propose a minimal StackPatch to fix the binding or validation.`,
+          ),
+      })}
+      {renderSettingsSection({
+        open: st.settingsOpen,
+        config: st.config,
+        managed: envDefaults.managed,
+        lockEndpoint: envDefaults.lockEndpoint,
+        onToggle: () => {
+          st.settingsOpen = !st.settingsOpen
+          rerender()
+        },
+        onChangeProvider: (provider) => {
+          const preset = AI_COPILOT_PRESETS[provider]
+          updateConfig({ provider, baseUrl: preset.defaultBaseUrl, model: preset.defaultModel })
+        },
+        onChangeField: updateConfig,
+      })}
+      {st.error ? <Banner tone="danger" headline="Co-Pilot error" guidance={st.error} /> : null}
+      {renderCopilotBody({
+        turns: st.turns,
+        spec: props.spec,
+        needsKey,
+        copiedQuickPrompt: st.copiedQuickPrompt,
+        rejectedByTurn: st.rejectedByTurn,
+        previewTurnId: props.ghostPreviewActive ? st.previewTurnId : undefined,
+        onSelectQuickPrompt: (q) => {
+          if (needsKey) {
+            copyPromptToClipboard(
+              `${buildStackCatalogPrompt({ currentSpec: props.spec })}\n\nRequest: ${q}`,
+            )
+            st.copiedQuickPrompt = q
+          } else {
+            st.draft = q
+          }
+          rerender()
+        },
+        onToggleOp: (turnId, opIndex) => {
+          toggleRejectedOpIndex(st.rejectedByTurn, turnId, opIndex)
+          if (st.previewTurnId === turnId) {
+            st.previewTurnId = undefined
+            props.onClearGhostDiff?.()
+          }
+          rerender()
+        },
+        onTogglePreview: (turnId, nextSpec, diff) => {
+          if (st.previewTurnId === turnId && props.ghostPreviewActive) {
+            st.previewTurnId = undefined
+            props.onClearGhostDiff?.()
+          } else {
+            st.previewTurnId = turnId
+            props.onPreviewGhostDiff?.(nextSpec, diff)
+          }
+          rerender()
+        },
+        onApplyTurn: (turnId, nextSpec) => {
+          st.turns = st.turns.map((t) => (t.id === turnId ? { ...t, applied: true } : t))
+          st.previewTurnId = undefined
+          props.onClearGhostDiff?.()
+          props.onApplySpec(nextSpec, 'Apply AI Co-Pilot patch')
+          rerender()
+        },
+        onInspect: props.onInspectInPatchModal,
+      })}
+      {renderCopilotComposer({
+        draft: st.draft,
+        busy: st.busy,
+        hasTurns: st.turns.length > 0,
+        config: st.config,
+        onChangeDraft: (val) => {
+          st.draft = val
+          rerender()
+        },
+        onClear: () => {
+          st.turns = []
+          st.error = undefined
+          st.copiedQuickPrompt = undefined
+          st.previewTurnId = undefined
+          props.onClearGhostDiff?.()
+          rerender()
+        },
+        onSend: () => sendPrompt(st.draft),
+      })}
+      {needsKey
+        ? renderKeylessHandoffCard({
+            copiedBasePrompt: st.copiedBasePrompt,
+            onCopyCatalogPrompt: () => {
+              copyPromptToClipboard(buildStackCatalogPrompt({ currentSpec: props.spec }))
+              st.copiedBasePrompt = true
+              rerender()
+            },
+            onOpenApplyPatch: () => props.onInspectInPatchModal(''),
+          })
+        : null}
+    </div>
+  )
+}
+
+export function AiCopilotDrawer(handle: Handle<AiCopilotDrawerProps>) {
+  const envDefaults = readEnvCopilotDefaults()
+  const st = createInitialCopilotState(loadSavedProviderPrefs(envDefaults))
   const rerender = () => requestRender(handle)
 
   const updateConfig = (patch: Partial<AiCopilotConfig>) => {
-    config = { ...config, ...patch }
-    if (patch.apiKey !== undefined) {
-      sessionCopilotApiKey = patch.apiKey
-    }
-    saveProviderPrefs({
-      provider: config.provider,
-      baseUrl: config.baseUrl,
-      model: config.model,
-      apiVersion: config.apiVersion,
-    })
+    st.config = applyCopilotConfigPatch(st.config, patch)
     rerender()
   }
 
   const sendPrompt = async (promptText: string) => {
     const clean = promptText.trim()
-    if (clean === '' || busy) {
+    if (clean === '' || st.busy) {
       return
     }
-    const messages = buildCopilotMessages(handle.props.spec, turns, clean)
-    turns = [...turns, { id: nextSeq++, role: 'user', text: clean }]
-    draft = ''
-    busy = true
-    error = undefined
-    settingsOpen = false
+    const messages = buildCopilotMessages(handle.props.spec, st.turns, clean, {
+      selection: handle.props.selection,
+      lastFailedTrace: handle.props.lastFailedTrace,
+    })
+    st.turns = [...st.turns, { id: st.nextSeq++, role: 'user', text: clean }]
+    st.draft = ''
+    st.busy = true
+    st.error = undefined
+    st.settingsOpen = false
     rerender()
+    const transport = handle.props.requestReply ?? requestAiCopilotReply
     try {
-      const transport = handle.props.requestReply ?? requestAiCopilotReply
-      const reply = await transport(config, messages)
-      turns = [
-        ...turns,
-        { id: nextSeq++, role: 'assistant', text: reply.text, jsonProposal: reply.jsonProposal },
+      const reply = await transport(st.config, messages)
+      st.turns = [
+        ...st.turns,
+        { id: st.nextSeq++, role: 'assistant', text: reply.text, jsonProposal: reply.jsonProposal },
       ]
     } catch (caught: unknown) {
-      error = caught instanceof Error ? caught.message : 'AI Co-Pilot request failed.'
+      st.error = caught instanceof Error ? caught.message : 'AI Co-Pilot request failed.'
     } finally {
-      busy = false
+      st.busy = false
       rerender()
     }
   }
 
-  return () => {
-    const props = handle.props
-    const needsKey =
-      AI_COPILOT_PRESETS[config.provider].requiresKey && (config.apiKey ?? '').trim() === ''
-    return (
-      <DetailDrawer
-        title="AI Co-Pilot"
-        subtitle="Generate & validate Stack patches with your own LLM"
-        onClose={props.onClose}
-      >
-        <div mix={drawerGrid}>
-          {renderSettingsSection({
-            open: settingsOpen,
-            config,
-            managed: envDefaults.managed,
-            lockEndpoint: envDefaults.lockEndpoint,
-            onToggle: () => {
-              settingsOpen = !settingsOpen
-              rerender()
-            },
-            onChangeProvider: (provider) => {
-              const preset = AI_COPILOT_PRESETS[provider]
-              updateConfig({
-                provider,
-                baseUrl: preset.defaultBaseUrl,
-                model: preset.defaultModel,
-              })
-            },
-            onChangeField: updateConfig,
-          })}
-          {error ? <Banner tone="danger" headline="Co-Pilot error" guidance={error} /> : null}
-          {renderCopilotBody({
-            turns,
-            spec: props.spec,
-            needsKey,
-            copiedQuickPrompt,
-            onSelectQuickPrompt: (q) => {
-              if (needsKey) {
-                const fullPrompt = `${buildStackCatalogPrompt({ currentSpec: props.spec })}\n\nRequest: ${q}`
-                void navigator.clipboard?.writeText(fullPrompt).catch(() => undefined)
-                copiedQuickPrompt = q
-              } else {
-                draft = q
-              }
-              rerender()
-            },
-            onApplyTurn: (turnId, nextSpec) => {
-              turns = turns.map((t) => (t.id === turnId ? { ...t, applied: true } : t))
-              props.onApplySpec(nextSpec, 'Apply AI Co-Pilot patch')
-              rerender()
-            },
-            onInspect: props.onInspectInPatchModal,
-          })}
-          {renderCopilotComposer({
-            draft,
-            busy,
-            hasTurns: turns.length > 0,
-            config,
-            onChangeDraft: (val) => {
-              draft = val
-              rerender()
-            },
-            onClear: () => {
-              turns = []
-              error = undefined
-              copiedQuickPrompt = undefined
-              rerender()
-            },
-            onSend: () => {
-              void sendPrompt(draft)
-            },
-          })}
-          {needsKey
-            ? renderKeylessHandoffCard({
-                copiedBasePrompt,
-                onCopyCatalogPrompt: () => {
-                  const fullPrompt = buildStackCatalogPrompt({ currentSpec: props.spec })
-                  void navigator.clipboard?.writeText(fullPrompt).catch(() => undefined)
-                  copiedBasePrompt = true
-                  rerender()
-                },
-                onOpenApplyPatch: () => props.onInspectInPatchModal(''),
-              })
-            : null}
-        </div>
-      </DetailDrawer>
-    )
-  }
+  return () => (
+    <DetailDrawer
+      title="AI Co-Pilot"
+      subtitle="Generate & validate Stack patches with your own LLM"
+      onClose={handle.props.onClose}
+    >
+      {renderCopilotDrawerContent({
+        st,
+        props: handle.props,
+        envDefaults,
+        updateConfig,
+        sendPrompt: (text) => void sendPrompt(text),
+        rerender,
+      })}
+    </DetailDrawer>
+  )
 }
 
 const drawerGrid = css({ display: 'grid', gap: '12px' })
@@ -734,6 +1010,10 @@ const changeList = css({
   display: 'grid',
   gap: '2px',
 })
+const selectiveChangeList = css({
+  display: 'grid',
+  gap: '6px',
+})
 const errorText = css({ margin: 0, fontSize: typeScale.xs, color: color.danger })
 const proposalActions = css({ display: 'flex', flexWrap: 'wrap', gap: '8px' })
 const composerBox = css({ display: 'grid', gap: '8px' })
@@ -747,4 +1027,15 @@ const composerHint = css({
   marginRight: 'auto',
   fontSize: typeScale.xs,
   color: color.textSecondary,
+})
+const scopeStrip = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '6px',
+  padding: '6px 8px',
+  borderRadius: '6px',
+  background: color.surfaceSubtle,
+  border: `1px solid ${color.border}`,
 })

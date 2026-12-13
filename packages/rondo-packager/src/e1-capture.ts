@@ -200,6 +200,39 @@ interface CapturePayload {
   readonly fullPage?: boolean
 }
 
+interface EmulatePayload {
+  readonly width?: number
+  readonly height?: number
+  readonly deviceScaleFactor?: number
+  readonly colorScheme?: 'light' | 'dark'
+  readonly forcedColors?: 'none' | 'active'
+}
+
+async function applyCdpEmulation(
+  cdp: CdpClient,
+  defaultScale: number,
+  body: EmulatePayload,
+): Promise<void> {
+  if (typeof body.width === 'number' && typeof body.height === 'number') {
+    await cdp.send('Emulation.setDeviceMetricsOverride', {
+      width: body.width,
+      height: body.height,
+      deviceScaleFactor: body.deviceScaleFactor ?? defaultScale,
+      mobile: false,
+    })
+  }
+  const features: Array<{ name: string; value: string }> = []
+  if (body.colorScheme !== undefined) {
+    features.push({ name: 'prefers-color-scheme', value: body.colorScheme })
+  }
+  if (body.forcedColors !== undefined) {
+    features.push({ name: 'forced-colors', value: body.forcedColors })
+  }
+  if (features.length > 0) {
+    await cdp.send('Emulation.setEmulatedMedia', { features })
+  }
+}
+
 async function saveScreenshotStep(
   cdp: CdpClient,
   shotsDir: string,
@@ -261,6 +294,34 @@ export async function captureInHeadlessE1Shell(
       })
     })
 
+    async function handleCapturePost(path: string, request: IncomingMessage): Promise<boolean> {
+      if (path === '/emulate') {
+        if (!cdp) {
+          throw new Error('CDP connection not ready for /emulate.')
+        }
+        await applyCdpEmulation(cdp, scale, JSON.parse(await readBody(request)) as EmulatePayload)
+        return true
+      }
+      if (path === '/capture') {
+        if (!cdp) {
+          throw new Error('CDP connection not ready for /capture.')
+        }
+        const body = JSON.parse(await readBody(request)) as CapturePayload
+        steps.push(await saveScreenshotStep(cdp, shotsDir, scale, body, steps.length + 1))
+        return true
+      }
+      if (path === '/done') {
+        const body = JSON.parse(await readBody(request)) as { error?: string }
+        if (body.error) {
+          rejectDone(new Error(body.error))
+        } else {
+          resolveDone()
+        }
+        return true
+      }
+      return false
+    }
+
     async function handleCaptureRequest(
       request: IncomingMessage,
       response: ServerResponse,
@@ -270,23 +331,8 @@ export async function captureInHeadlessE1Shell(
         response.writeHead(200, { 'Content-Type': 'text/html' }).end(options.shellHtml)
         return
       }
-      if (path === '/capture' && request.method === 'POST') {
-        if (!cdp) {
-          throw new Error('CDP connection not ready for /capture.')
-        }
-        const body = JSON.parse(await readBody(request)) as CapturePayload
-        steps.push(await saveScreenshotStep(cdp, shotsDir, scale, body, steps.length + 1))
+      if (request.method === 'POST' && (await handleCapturePost(path, request))) {
         response.writeHead(204).end()
-        return
-      }
-      if (path === '/done' && request.method === 'POST') {
-        const body = JSON.parse(await readBody(request)) as { error?: string }
-        response.writeHead(204).end()
-        if (body.error) {
-          rejectDone(new Error(body.error))
-        } else {
-          resolveDone()
-        }
         return
       }
       if (options.extraRoute?.(path, request, response) === true) {

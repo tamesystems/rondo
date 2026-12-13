@@ -49,7 +49,7 @@ const OP_LABELS: Readonly<Partial<Record<StackPatch['op'], string>>> = {
   setUrlParams: 'Configure URL deep-link parameters',
 }
 
-function summarizePatchOp(patch: StackPatch, spec: StackSpec): string {
+export function summarizePatchOp(patch: StackPatch, spec: StackSpec): string {
   const base = OP_LABELS[patch.op] ?? `${patch.op} change`
   if (patch.op === 'addCard') {
     return `${base} "${patch.card.title}"`
@@ -64,7 +64,7 @@ function summarizePatchOp(patch: StackPatch, spec: StackSpec): string {
   return base
 }
 
-function extractPatchArray(parsed: unknown): readonly StackPatch[] | undefined {
+export function extractPatchArray(parsed: unknown): readonly StackPatch[] | undefined {
   if (
     Array.isArray(parsed) &&
     parsed.every((item) => typeof item === 'object' && item !== null && 'op' in item)

@@ -1,17 +1,28 @@
 import { css, on, ref, type Handle, type RemixNode } from 'remix/component'
 
-import { fetchJargonLabels, type EnterpriseOne } from '@tamesystems/rondo-host'
 import {
+  fetchJargonLabels,
+  SERVICE_VERSION_2,
+  toInputs,
+  wrapOrchestrationClient,
+  type EnterpriseOne,
+} from '@tamesystems/rondo-host'
+import {
+  AIS_DATA_SERVICE,
   applyGeneratedCardToSpec,
   applyStackPatch,
+  buildDataServicePayload,
   buildStackCatalogPrompt,
   createUniqueId,
+  detectReplyShape,
   dragTargetKey,
   enumerateDragCandidates,
   generateCardFromOrchestration,
   lintStackScripts,
   lintStackSpec,
   StackRenderer,
+  type CanvasDataScenario,
+  type CanvasGhostDiffStatus,
   type CanvasInlineRenameTarget,
   type LintFinding,
   type StackBlock,
@@ -47,7 +58,7 @@ import { BlockMiniPreview, blockMiniTrigger } from './BlockMiniPreview.tsx'
 import { CommandPaletteModal, type PaletteCommand } from './CommandPaletteModal.tsx'
 import { d, startDeclarativeDrag } from './declarative-drag.ts'
 import { DriftCheckModal } from './DriftCheckModal.tsx'
-import { renderFlowMapView } from './FlowMapView.tsx'
+import { extractCardFlowGraph, renderFlowMapView } from './FlowMapView.tsx'
 import {
   canRedo,
   canUndo,
@@ -79,12 +90,21 @@ import {
 import { StudioInspector } from './StudioInspector.tsx'
 import { StudioOutlineRail } from './StudioOutlineRail.tsx'
 import { renderCardPills, StudioTopBar } from './StudioTopBar.tsx'
+import type { SimulatorCallTrace } from '../RunSimulatorBar.tsx'
 import { PublishPlayerModal } from '../PublishPlayerModal.tsx'
+
+export type StudioInitialPanel = 'outline' | 'copilot' | 'preflight' | 'history' | 'flowMap'
 
 export interface VisualStudioProps {
   readonly spec: StackSpec
   readonly enterpriseOne: EnterpriseOne
   readonly initialSelection?: StackSelection | undefined
+  readonly initialCardId?: string | undefined
+  readonly initialViewport?: CanvasViewportMode | undefined
+  readonly initialPanel?: StudioInitialPanel | undefined
+  readonly initialFocusMode?: boolean | undefined
+  readonly lastFailedTrace?: SimulatorCallTrace | undefined
+  readonly onOpenInOrchestrator?: ((orchName: string) => void) | undefined
   readonly onChange: (spec: StackSpec) => void
   readonly stackActions?: StackLifecycleActions | undefined
 }
@@ -186,8 +206,16 @@ interface CanvasStageOptions {
   readonly selection: StackSelection
   readonly activeDragId?: string | undefined
   readonly previewState?: Readonly<Record<string, unknown>> | undefined
+  readonly previewScenario?: CanvasDataScenario | undefined
+  readonly previewScenarioBusy?: boolean | undefined
   readonly previewRowIndex?: number | undefined
   readonly previewRowCount?: number | undefined
+  readonly dockedPreviewOpen?: boolean | undefined
+  readonly drawerContextOpen?: boolean | undefined
+  readonly parentCardForDrawer?: StackCard | undefined
+  readonly onChangeScenario?: ((next: CanvasDataScenario) => void) | undefined
+  readonly onToggleDockedPreview?: (() => void) | undefined
+  readonly onToggleDrawerContext?: (() => void) | undefined
   readonly addBlockTarget: AddBlockTarget | undefined
   readonly onCanvasHostRef: (el: HTMLElement) => void
   readonly onSelect: (next: StackSelection) => void
@@ -206,8 +234,13 @@ interface CanvasStageOptions {
   readonly onPickBlock: (kind: StackBlock['kind']) => void
   readonly onStepPreviewRow?: ((delta: -1 | 1) => void) | undefined
   readonly onClearPreviewData?: (() => void) | undefined
+  readonly ghostDiff?: Readonly<Record<string, CanvasGhostDiffStatus>> | undefined
+  readonly onApplyGhostPreview?: (() => void) | undefined
+  readonly onExitGhostPreview?: (() => void) | undefined
   readonly canvasViewport?: CanvasViewportMode | undefined
   readonly onChangeViewport?: ((next: CanvasViewportMode) => void) | undefined
+  readonly focusMode?: boolean | undefined
+  readonly onToggleFocusMode?: (() => void) | undefined
   readonly inlineEditTarget?: 'stackTitle' | 'cardDesc' | undefined
   readonly onStartInlineEdit?: ((target: 'stackTitle' | 'cardDesc' | undefined) => void) | undefined
   readonly onCommitInlineEdit?:
@@ -443,7 +476,7 @@ function renderCanvasHeaders(
   )
 }
 
-type CanvasViewportMode = 'full' | 'e1' | 'cafeone' | 'handheld' | 'hmi' | 'print'
+export type CanvasViewportMode = 'full' | 'e1' | 'cafeone' | 'handheld' | 'hmi' | 'print'
 
 const VIEWPORT_OPTIONS: readonly { readonly value: CanvasViewportMode; readonly label: string }[] =
   [
@@ -468,29 +501,266 @@ function resolveDesignRendererViewport(mode: CanvasViewportMode): 'desktop' | 'h
 function renderViewportSwitcher(
   mode: CanvasViewportMode,
   onChange: (next: CanvasViewportMode) => void,
+  focusMode?: boolean,
+  onToggleFocusMode?: () => void,
 ): RemixNode {
   return (
     <div mix={viewportRow}>
       <span mix={viewportLabel}>EnterpriseOne frame preview</span>
-      <SegmentedControl<CanvasViewportMode>
-        ariaLabel="EnterpriseOne canvas viewport width"
-        size="xs"
-        value={mode}
-        options={VIEWPORT_OPTIONS}
-        onChange={onChange}
+      <div mix={viewportControls}>
+        <SegmentedControl<CanvasViewportMode>
+          ariaLabel="EnterpriseOne canvas viewport width"
+          size="xs"
+          value={mode}
+          options={VIEWPORT_OPTIONS}
+          onChange={onChange}
+        />
+        {onToggleFocusMode ? (
+          <Button
+            size="sm"
+            variant={focusMode ? 'primary' : 'ghost'}
+            ariaLabel={focusMode ? 'Exit focus true-size mode' : 'Focus true-size canvas mode'}
+            onPress={onToggleFocusMode}
+          >
+            <Icon name={focusMode ? 'minimize' : 'maximize'} size={13} />
+            {focusMode ? 'Exit focus' : 'Focus'}
+          </Button>
+        ) : null}
+      </div>
+    </div>
+  )
+}
+
+const SCENARIO_OPTIONS: readonly { readonly value: CanvasDataScenario; readonly label: string }[] =
+  [
+    { value: 'sample', label: 'Sample' },
+    { value: 'sandbox', label: 'Sandbox live' },
+    { value: 'empty', label: 'Empty' },
+    { value: 'dense', label: '25 rows' },
+    { value: 'error', label: 'Error' },
+    { value: 'unknown', label: 'Unconfirmed' },
+  ]
+
+function createReadOnlyPreviewHost(base: EnterpriseOne, spec: StackSpec): EnterpriseOne {
+  const mutationNames = new Set(
+    Object.values(spec.orchestrations)
+      .filter((binding) => binding.mode === 'mutation')
+      .map((binding) => binding.name),
+  )
+  return {
+    ...base,
+    client: wrapOrchestrationClient(base.client, async (call, next) => {
+      if (call.kind === 'orchestration' && mutationNames.has(call.target)) {
+        return {
+          jde__status: 'SUCCESS',
+          dryRun: true,
+          message: `Docked preview blocked live write to ${call.target} (read-only safety guard).`,
+        }
+      }
+      return next()
+    }),
+  }
+}
+
+async function runCardReadOnlySandboxPreview(
+  spec: StackSpec,
+  card: StackCard,
+  enterpriseOne: EnterpriseOne,
+): Promise<Record<string, unknown>> {
+  const collected: Record<string, unknown> = {}
+  const queryCalls = (card.onEnter ?? []).filter(
+    (step): step is Extract<typeof step, { type: 'callOrchestration' }> =>
+      step.type === 'callOrchestration',
+  )
+  for (const step of queryCalls) {
+    const binding = spec.orchestrations[step.binding]
+    if (!binding || binding.mode !== 'query') {
+      continue
+    }
+    const targetKey = step.targetStateKey ?? step.binding
+    try {
+      let reply: unknown
+      if (binding.dataService && enterpriseOne.client.callAISService) {
+        const payload = buildDataServicePayload(binding.dataService, {})
+        reply = await enterpriseOne.client.callAISService(AIS_DATA_SERVICE, payload, {
+          version: SERVICE_VERSION_2,
+        })
+      } else {
+        reply = await enterpriseOne.client.invoke(binding.name, toInputs({}))
+      }
+      const detected = detectReplyShape(reply)
+      collected[targetKey] = detected?.sampleRows ?? []
+    } catch {
+      collected[targetKey] = []
+    }
+  }
+  return collected
+}
+
+function findParentCardForDrawer(spec: StackSpec, drawerCardId: string): StackCard | undefined {
+  const graph = extractCardFlowGraph(spec)
+  const parent = graph.find(
+    (node) =>
+      node.card.id !== drawerCardId &&
+      node.edges.some((edge) => edge.kind === 'drawer' && edge.targetCardId === drawerCardId),
+  )
+  return parent?.card
+}
+
+function renderScenarioBar(options: {
+  readonly scenario: CanvasDataScenario
+  readonly busy?: boolean | undefined
+  readonly dockedPreviewOpen?: boolean | undefined
+  readonly drawerContextOpen?: boolean | undefined
+  readonly parentCardTitle?: string | undefined
+  readonly onChangeScenario?: ((next: CanvasDataScenario) => void) | undefined
+  readonly onToggleDockedPreview?: (() => void) | undefined
+  readonly onToggleDrawerContext?: (() => void) | undefined
+}): RemixNode {
+  if (!options.onChangeScenario && !options.onToggleDockedPreview) {
+    return null
+  }
+  return (
+    <div mix={scenarioBarRow} data-studio-scenario-bar="true">
+      <div mix={viewportControls}>
+        <span mix={scenarioLabel}>{options.busy ? 'Loading scenario…' : 'Data scenario'}</span>
+        {options.onChangeScenario ? (
+          <SegmentedControl<CanvasDataScenario>
+            ariaLabel="Canvas preview data scenario"
+            size="xs"
+            value={options.scenario}
+            options={SCENARIO_OPTIONS}
+            onChange={options.onChangeScenario}
+          />
+        ) : null}
+      </div>
+      <div mix={viewportControls}>
+        {options.parentCardTitle && options.onToggleDrawerContext ? (
+          <Button
+            size="sm"
+            variant={options.drawerContextOpen ? 'primary' : 'ghost'}
+            ariaLabel="Toggle in-context drawer editing over parent card"
+            onPress={options.onToggleDrawerContext}
+          >
+            <Icon name="panelRight" size={12} />
+            {options.drawerContextOpen
+              ? 'Standalone card'
+              : `Drawer over "${options.parentCardTitle}"`}
+          </Button>
+        ) : null}
+        {options.onToggleDockedPreview ? (
+          <Button
+            size="sm"
+            variant={options.dockedPreviewOpen ? 'primary' : 'ghost'}
+            ariaLabel="Toggle docked live preview pane"
+            onPress={options.onToggleDockedPreview}
+          >
+            <Icon name="play" size={12} />
+            {options.dockedPreviewOpen ? 'Hide live preview' : 'Live preview'}
+          </Button>
+        ) : null}
+      </div>
+    </div>
+  )
+}
+
+function renderDrawerContextHeader(
+  parent: StackCard | undefined,
+  open: boolean | undefined,
+): RemixNode {
+  if (!open || !parent) {
+    return null
+  }
+  return (
+    <div mix={drawerContextBanner}>
+      <Icon name="panelRight" size={13} color={color.brand} />
+      <span>{`Editing drawer overlay over parent card "${parent.title}" (520px width)`}</span>
+    </div>
+  )
+}
+
+function renderDockedPreviewPane(
+  open: boolean | undefined,
+  spec: StackSpec,
+  enterpriseOne: EnterpriseOne,
+  viewport: CanvasViewportMode,
+): RemixNode {
+  if (!open) {
+    return null
+  }
+  return (
+    <div mix={dockedPreviewPane} data-studio-docked-preview="true">
+      <div mix={dockedPreviewHeader}>
+        <strong mix={dockedPreviewTitle}>Docked Live Preview (Read-Only Safe)</strong>
+        <span mix={muted}>Interactive session · mutations blocked</span>
+      </div>
+      <StackRenderer
+        spec={spec}
+        enterpriseOne={createReadOnlyPreviewHost(enterpriseOne, spec)}
+        viewport={resolveDesignRendererViewport(viewport)}
       />
     </div>
+  )
+}
+
+function renderGhostDiffBanner(opts: CanvasStageOptions): RemixNode {
+  if (!opts.ghostDiff || !opts.onExitGhostPreview) {
+    return null
+  }
+  return (
+    <Banner
+      tone="info"
+      headline="Previewing AI Co-Pilot proposal on canvas"
+      guidance="Highlighted blocks show additions and edits. Accept or uncheck individual operations in the Co-Pilot drawer."
+      action={
+        <>
+          {opts.onApplyGhostPreview ? (
+            <Button size="sm" variant="primary" onPress={opts.onApplyGhostPreview}>
+              Apply proposal
+            </Button>
+          ) : null}
+          <Button size="sm" variant="ghost" onPress={opts.onExitGhostPreview}>
+            Exit preview
+          </Button>
+        </>
+      }
+    />
   )
 }
 
 function renderCanvasStage(opts: CanvasStageOptions): RemixNode {
   const { spec, activeCard, selection } = opts
   const viewport = opts.canvasViewport ?? 'full'
+  const scenario = opts.previewScenario ?? 'sample'
   const frameStyle = VIEWPORT_FRAME_STYLE[viewport]
+  const trueSizeStyle = opts.focusMode ? VIEWPORT_TRUE_SIZE_STYLE[viewport] : undefined
+  const inDrawerCtx = opts.drawerContextOpen === true && opts.parentCardForDrawer !== undefined
   return (
-    <div mix={canvasStage}>
-      {opts.onChangeViewport ? renderViewportSwitcher(viewport, opts.onChangeViewport) : null}
-      <div mix={[canvasFrame, frameStyle]}>
+    <div mix={canvasStage} data-studio-focus-mode={opts.focusMode ? 'true' : undefined}>
+      {opts.onChangeViewport
+        ? renderViewportSwitcher(
+            viewport,
+            opts.onChangeViewport,
+            opts.focusMode,
+            opts.onToggleFocusMode,
+          )
+        : null}
+      {renderScenarioBar({
+        scenario,
+        busy: opts.previewScenarioBusy,
+        dockedPreviewOpen: opts.dockedPreviewOpen,
+        drawerContextOpen: opts.drawerContextOpen,
+        parentCardTitle: opts.parentCardForDrawer?.title,
+        onChangeScenario: opts.onChangeScenario,
+        onToggleDockedPreview: opts.onToggleDockedPreview,
+        onToggleDrawerContext: opts.onToggleDrawerContext,
+      })}
+      <div
+        mix={[canvasFrame, frameStyle, trueSizeStyle, inDrawerCtx ? drawerContextShell : undefined]}
+        data-studio-drawer-context={inDrawerCtx ? 'true' : undefined}
+      >
+        {renderDrawerContextHeader(opts.parentCardForDrawer, opts.drawerContextOpen)}
+        {renderGhostDiffBanner(opts)}
         {renderLivePreviewBanner({
           previewState: opts.previewState,
           rowIndex: opts.previewRowIndex ?? 0,
@@ -517,6 +787,8 @@ function renderCanvasStage(opts: CanvasStageOptions): RemixNode {
               activeCardId: activeCard.id,
               activeDragId: opts.activeDragId,
               previewState: opts.previewState,
+              previewScenario: scenario,
+              ghostDiff: opts.ghostDiff,
               selection,
               inlineRenameKey: opts.canvasInlineRenameKey,
               onSelectCard: (cardId) => opts.onSelect({ kind: 'card', cardId }),
@@ -558,6 +830,7 @@ function renderCanvasStage(opts: CanvasStageOptions): RemixNode {
             + Add block
           </Button>
         </div>
+        {renderDockedPreviewPane(opts.dockedPreviewOpen, spec, opts.enterpriseOne, viewport)}
       </div>
     </div>
   )
@@ -566,6 +839,11 @@ function renderCanvasStage(opts: CanvasStageOptions): RemixNode {
 interface ShortcutHandlers {
   readonly onEscape: () => void
   readonly onCommandPalette: () => void
+  readonly onToggleInspector: () => void
+  readonly onOpenCopilot: () => void
+  readonly onCopyBlock: () => void
+  readonly onPasteBlock: () => void
+  readonly onMoveBlock: (direction: -1 | 1) => void
   readonly onUndo: () => void
   readonly onRedo: () => void
   readonly onDuplicate: () => void
@@ -574,22 +852,36 @@ interface ShortcutHandlers {
 
 function dispatchModShortcut(event: KeyboardEvent, handlers: ShortcutHandlers): void {
   const lower = event.key.toLowerCase()
-  if (lower === 'k') {
+  const map: Record<string, () => void> = {
+    k: handlers.onCommandPalette,
+    '\\': handlers.onToggleInspector,
+    i: handlers.onOpenCopilot,
+    c: handlers.onCopyBlock,
+    v: handlers.onPasteBlock,
+    y: handlers.onRedo,
+    d: handlers.onDuplicate,
+    z: () => (event.shiftKey ? handlers.onRedo() : handlers.onUndo()),
+  }
+  const fn = map[lower]
+  if (fn !== undefined) {
     event.preventDefault()
-    handlers.onCommandPalette()
-  } else if (lower === 'z') {
+    fn()
+  }
+}
+
+function handleCanvasKeyShortcut(event: KeyboardEvent, handlers: ShortcutHandlers): void {
+  if (event.altKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
     event.preventDefault()
-    if (event.shiftKey) {
-      handlers.onRedo()
-    } else {
-      handlers.onUndo()
-    }
-  } else if (lower === 'y') {
+    handlers.onMoveBlock(event.key === 'ArrowUp' ? -1 : 1)
+    return
+  }
+  if (event.metaKey || event.ctrlKey) {
+    dispatchModShortcut(event, handlers)
+    return
+  }
+  if (event.key === 'Delete' || event.key === 'Backspace') {
     event.preventDefault()
-    handlers.onRedo()
-  } else if (lower === 'd') {
-    event.preventDefault()
-    handlers.onDuplicate()
+    handlers.onDelete()
   }
 }
 
@@ -607,14 +899,7 @@ function attachShortcuts(signal: AbortSignal, handlers: ShortcutHandlers): void 
     if (isEditableTarget(event.target)) {
       return
     }
-    if (event.metaKey || event.ctrlKey) {
-      dispatchModShortcut(event, handlers)
-      return
-    }
-    if (event.key === 'Delete' || event.key === 'Backspace') {
-      event.preventDefault()
-      handlers.onDelete()
-    }
+    handleCanvasKeyShortcut(event, handlers)
   }
   window.addEventListener('keydown', onKeyDown)
   signal.addEventListener('abort', () => window.removeEventListener('keydown', onKeyDown))
@@ -737,12 +1022,31 @@ interface StudioWorkspaceProps {
   readonly selection: StackSelection
   readonly activeDragId?: string | undefined
   readonly previewState?: Readonly<Record<string, unknown>> | undefined
+  readonly previewScenario: CanvasDataScenario
+  readonly previewScenarioBusy: boolean
+  readonly dockedPreviewOpen: boolean
+  readonly drawerContextOpen: boolean
+  readonly onChangeScenario: (next: CanvasDataScenario) => void
+  readonly onToggleDockedPreview: () => void
+  readonly onToggleDrawerContext: () => void
+  readonly onConnectCards: (
+    fromCardId: string,
+    toCardId: string,
+    presentation: 'card' | 'drawer',
+  ) => void
+  readonly onOpenInOrchestrator?: ((orchName: string) => void) | undefined
   readonly previewRowIndex: number
   readonly previewRowCount: number
+  readonly ghostDiff?: Readonly<Record<string, CanvasGhostDiffStatus>> | undefined
+  readonly onApplyGhostPreview?: (() => void) | undefined
+  readonly onExitGhostPreview?: (() => void) | undefined
   readonly outlineOpen: boolean
+  readonly inspectorOpen: boolean
+  readonly focusMode: boolean
   readonly flowMapOpen: boolean
   readonly canvasViewport: CanvasViewportMode
   readonly onChangeViewport: (next: CanvasViewportMode) => void
+  readonly onToggleFocusMode: () => void
   readonly addBlockTarget: AddBlockTarget | undefined
   readonly onCanvasHostRef: (el: HTMLElement) => void
   readonly onSelect: (next: StackSelection) => void
@@ -798,6 +1102,7 @@ function renderWorkspaceCenter(opts: StudioWorkspaceProps): RemixNode {
         opts.onSelectCard(cardId)
         opts.onSelect(nextSelection)
       },
+      onConnectCards: opts.onConnectCards,
       onAddCard: opts.onAddCard,
       onClose: opts.onCloseFlowMap,
     })
@@ -812,6 +1117,14 @@ function renderWorkspaceCenter(opts: StudioWorkspaceProps): RemixNode {
     selection,
     activeDragId: opts.activeDragId,
     previewState: opts.previewState,
+    previewScenario: opts.previewScenario,
+    previewScenarioBusy: opts.previewScenarioBusy,
+    dockedPreviewOpen: opts.dockedPreviewOpen,
+    drawerContextOpen: opts.drawerContextOpen,
+    parentCardForDrawer: findParentCardForDrawer(spec, activeCard.id),
+    onChangeScenario: opts.onChangeScenario,
+    onToggleDockedPreview: opts.onToggleDockedPreview,
+    onToggleDrawerContext: opts.onToggleDrawerContext,
     previewRowIndex: opts.previewRowIndex,
     previewRowCount: opts.previewRowCount,
     addBlockTarget: opts.addBlockTarget,
@@ -840,8 +1153,13 @@ function renderWorkspaceCenter(opts: StudioWorkspaceProps): RemixNode {
     onOpenAddBlock: opts.onOpenAddBlock,
     onStepPreviewRow: opts.onStepPreviewRow,
     onClearPreviewData: opts.onClearPreviewData,
+    ghostDiff: opts.ghostDiff,
+    onApplyGhostPreview: opts.onApplyGhostPreview,
+    onExitGhostPreview: opts.onExitGhostPreview,
     canvasViewport: opts.canvasViewport,
     onChangeViewport: opts.onChangeViewport,
+    focusMode: opts.focusMode,
+    onToggleFocusMode: opts.onToggleFocusMode,
     inlineEditTarget: opts.inlineEditTarget,
     onStartInlineEdit: opts.onStartInlineEdit,
     onCommitInlineEdit: opts.onCommitInlineEdit,
@@ -868,10 +1186,17 @@ function renderWorkspaceCenter(opts: StudioWorkspaceProps): RemixNode {
   })
 }
 
+function resolveWorkspaceGridMix(outlineOpen: boolean, inspectorOpen: boolean) {
+  if (!inspectorOpen) {
+    return outlineOpen ? workspaceOutlineOnly : workspaceCanvasOnly
+  }
+  return outlineOpen ? workspaceWithOutline : undefined
+}
+
 function renderStudioWorkspace(opts: StudioWorkspaceProps): RemixNode {
   const { spec, activeCard, selection } = opts
   return (
-    <div mix={[workspaceGrid, opts.outlineOpen ? workspaceWithOutline : undefined]}>
+    <div mix={[workspaceGrid, resolveWorkspaceGridMix(opts.outlineOpen, opts.inspectorOpen)]}>
       {opts.outlineOpen && activeCard !== undefined ? (
         <>
           <div aria-hidden="true" mix={[outlineScrim, on('click', () => opts.onCloseOutline())]} />
@@ -910,19 +1235,22 @@ function renderStudioWorkspace(opts: StudioWorkspaceProps): RemixNode {
 
       {renderWorkspaceCenter(opts)}
 
-      <StudioInspector
-        spec={spec}
-        activeCardId={activeCard?.id ?? ''}
-        selection={selection}
-        enterpriseOne={opts.enterpriseOne}
-        previewState={opts.previewState}
-        onPatch={(patch) => opts.onPatch(patch)}
-        onSelect={opts.onSelect}
-        onOpenAddBlock={(target) => opts.onOpenAddBlock(target)}
-        onDuplicateSelection={opts.onDuplicateSelection}
-        onPreviewData={opts.onPreviewData}
-        stackActions={opts.stackActions}
-      />
+      {opts.inspectorOpen ? (
+        <StudioInspector
+          spec={spec}
+          activeCardId={activeCard?.id ?? ''}
+          selection={selection}
+          enterpriseOne={opts.enterpriseOne}
+          previewState={opts.previewState}
+          onPatch={(patch) => opts.onPatch(patch)}
+          onSelect={opts.onSelect}
+          onOpenAddBlock={(target) => opts.onOpenAddBlock(target)}
+          onDuplicateSelection={opts.onDuplicateSelection}
+          onPreviewData={opts.onPreviewData}
+          onOpenInOrchestrator={opts.onOpenInOrchestrator}
+          stackActions={opts.stackActions}
+        />
+      ) : null}
     </div>
   )
 }
@@ -933,11 +1261,21 @@ interface StudioState {
   activeCardId: string
   selection: StackSelection
   previewState: Readonly<Record<string, unknown>> | undefined
+  previewScenario: CanvasDataScenario
+  previewScenarioBusy: boolean
+  dockedPreviewOpen: boolean
+  drawerContextOpen: boolean
   previewRowIndex: number
   dragPreviewSpec: StackSpec | undefined
+  copilotGhostPreview:
+    | { readonly spec: StackSpec; readonly diff: Readonly<Record<string, CanvasGhostDiffStatus>> }
+    | undefined
   activeDragId: string | undefined
   canvasHostEl: HTMLElement | undefined
   outlineOpen: boolean
+  inspectorOpen: boolean
+  focusMode: boolean
+  savedRailsBeforeFocus: { readonly outline: boolean; readonly inspector: boolean } | undefined
   flowMapOpen: boolean
   canvasViewport: CanvasViewportMode
   inlineEditTarget: 'stackTitle' | 'cardDesc' | undefined
@@ -976,6 +1314,10 @@ function resetStudioOverlays(st: StudioState): void {
   st.driftOpen = false
   st.undoToast = undefined
   st.previewState = undefined
+  st.previewScenario = 'sample'
+  st.previewScenarioBusy = false
+  st.dockedPreviewOpen = false
+  st.drawerContextOpen = false
   st.previewRowIndex = 0
 }
 
@@ -1001,32 +1343,46 @@ function syncStudioState(st: StudioState, spec: StackSpec): void {
   }
 }
 
-function createInitialStudioState(): StudioState {
+function createInitialStudioState(props?: Partial<VisualStudioProps>): StudioState {
+  const focusMode = props?.initialFocusMode === true
+  const initialPanel = props?.initialPanel
+  const defaultOutline =
+    initialPanel === 'outline'
+      ? true
+      : !focusMode && (typeof window !== 'undefined' ? window.innerWidth >= 1240 : false)
   return {
     history: createHistory<StackSpec | undefined>(undefined),
     trackedSpecId: '',
-    activeCardId: '',
+    activeCardId: props?.initialCardId ?? '',
     selection: { kind: 'stack' },
     previewState: undefined,
+    previewScenario: 'sample',
+    previewScenarioBusy: false,
+    dockedPreviewOpen: false,
+    drawerContextOpen: false,
     previewRowIndex: 0,
     dragPreviewSpec: undefined,
+    copilotGhostPreview: undefined,
     activeDragId: undefined,
     canvasHostEl: undefined,
-    outlineOpen: typeof window !== 'undefined' ? window.innerWidth >= 1240 : false,
-    flowMapOpen: false,
-    canvasViewport: 'full',
+    outlineOpen: defaultOutline,
+    inspectorOpen: !focusMode,
+    focusMode,
+    savedRailsBeforeFocus: undefined,
+    flowMapOpen: initialPanel === 'flowMap',
+    canvasViewport: props?.initialViewport ?? 'full',
     inlineEditTarget: undefined,
     canvasInlineRenameKey: undefined,
     commandPaletteOpen: false,
-    preflightOpen: false,
-    historyOpen: false,
+    preflightOpen: initialPanel === 'preflight',
+    historyOpen: initialPanel === 'history',
     addBlockTarget: undefined,
     addOrchOpen: false,
     addOrchSourceKind: 'orchestration',
     aiPromptOpen: false,
     patchPreviewOpen: false,
     patchPreviewInitialJson: undefined,
-    copilotOpen: false,
+    copilotOpen: initialPanel === 'copilot',
     snapshotsOpen: false,
     publishOpen: false,
     driftOpen: false,
@@ -1250,6 +1606,7 @@ function runPaletteAction(options: {
 function renderAiStudioOverlays(
   st: StudioState,
   spec: StackSpec,
+  lastFailedTrace: SimulatorCallTrace | undefined,
   onCommitSpec: (next: StackSpec) => void,
   onRender: () => void,
 ): RemixNode {
@@ -1291,7 +1648,21 @@ function renderAiStudioOverlays(
       {st.copilotOpen ? (
         <AiCopilotDrawer
           spec={spec}
+          selection={st.selection}
+          lastFailedTrace={lastFailedTrace}
+          ghostPreviewActive={st.copilotGhostPreview !== undefined}
+          onPreviewGhostDiff={(nextSpec, diff) => {
+            st.copilotGhostPreview = { spec: nextSpec, diff }
+            onRender()
+          }}
+          onClearGhostDiff={() => {
+            if (st.copilotGhostPreview !== undefined) {
+              st.copilotGhostPreview = undefined
+              onRender()
+            }
+          }}
           onApplySpec={(nextSpec) => {
+            st.copilotGhostPreview = undefined
             onCommitSpec(nextSpec)
           }}
           onInspectInPatchModal={(rawJson) => {
@@ -1301,6 +1672,7 @@ function renderAiStudioOverlays(
           }}
           onClose={() => {
             st.copilotOpen = false
+            st.copilotGhostPreview = undefined
             onRender()
           }}
         />
@@ -1355,6 +1727,7 @@ function renderStudioOverlays(options: {
   readonly st: StudioState
   readonly spec: StackSpec
   readonly enterpriseOne: EnterpriseOne
+  readonly lastFailedTrace?: SimulatorCallTrace | undefined
   readonly onSelect: (next: StackSelection) => void
   readonly onPatch: (patch: StackPatch, nextSelection?: StackSelection) => void
   readonly onCommitSpec: (nextSpec: StackSpec) => void
@@ -1427,7 +1800,13 @@ function renderStudioOverlays(options: {
           }}
         />
       ) : null}
-      {renderAiStudioOverlays(st, spec, options.onCommitSpec, options.onRender)}
+      {renderAiStudioOverlays(
+        st,
+        spec,
+        options.lastFailedTrace,
+        options.onCommitSpec,
+        options.onRender,
+      )}
       {st.snapshotsOpen ? (
         <SnapshotsModal
           spec={spec}
@@ -1729,6 +2108,15 @@ function renderStudioTopBar(options: {
     onOpenSnapshots,
     onRender,
   } = options
+  const editCount = st.history.past.length
+  const draftStatusLabel =
+    editCount === 0
+      ? 'Draft · Browser'
+      : `Draft · ${editCount} ${editCount === 1 ? 'edit' : 'edits'}`
+  const draftStatusTooltip =
+    editCount === 0
+      ? 'Drafts are saved automatically in this browser only. Export a Classic Page ZIP or publish to share in EnterpriseOne.'
+      : `${editCount} ${editCount === 1 ? 'change' : 'changes'} saved in this browser only (not yet exported or published to EnterpriseOne).`
   return (
     <StudioTopBar
       spec={viewSpec}
@@ -1736,7 +2124,10 @@ function renderStudioTopBar(options: {
       activeCardId={activeCard?.id ?? ''}
       activeDragId={st.activeDragId}
       outlineOpen={st.outlineOpen}
+      inspectorOpen={st.inspectorOpen}
       flowMapOpen={st.flowMapOpen}
+      draftStatusLabel={draftStatusLabel}
+      draftStatusTooltip={draftStatusTooltip}
       canUndo={canUndo(st.history)}
       canRedo={canRedo(st.history)}
       historyPastLabels={st.history.pastLabels}
@@ -1750,6 +2141,16 @@ function renderStudioTopBar(options: {
       onOpenSnapshots={onOpenSnapshots}
       onToggleOutline={() => {
         st.outlineOpen = !st.outlineOpen
+        if (st.outlineOpen && st.focusMode) {
+          st.focusMode = false
+        }
+        onRender()
+      }}
+      onToggleInspector={() => {
+        st.inspectorOpen = !st.inspectorOpen
+        if (st.inspectorOpen && st.focusMode) {
+          st.focusMode = false
+        }
         onRender()
       }}
       onToggleFlowMap={() => {
@@ -1909,15 +2310,38 @@ function syncScriptLint(
   })
 }
 
+let copiedBlockClipboard: StackBlock | undefined
+
+function findBlockById(blocks: readonly StackBlock[], blockId: string): StackBlock | undefined {
+  for (const block of blocks) {
+    if (block.id === blockId) {
+      return block
+    }
+    if (block.kind === 'section') {
+      const hit = findBlockById(block.blocks, blockId)
+      if (hit) {
+        return hit
+      }
+    } else if (block.kind === 'split') {
+      const hit = findBlockById(block.left, blockId) ?? findBlockById(block.right, blockId)
+      if (hit) {
+        return hit
+      }
+    }
+  }
+  return undefined
+}
+
 function bindStudioShortcuts(options: {
   readonly signal: AbortSignal
   readonly st: StudioState
+  readonly getSpec: () => StackSpec
   readonly stepHistory: (dir: 'undo' | 'redo') => void
   readonly duplicateSelection: (target: StackSelection) => void
   readonly applyPatch: (patch: StackPatch, nextSelection?: StackSelection) => void
   readonly onRender: () => void
 }): void {
-  const { signal, st, stepHistory, duplicateSelection, applyPatch, onRender } = options
+  const { signal, st, getSpec, stepHistory, duplicateSelection, applyPatch, onRender } = options
   attachShortcuts(signal, {
     onEscape: () => {
       handleStudioEscape(st)
@@ -1926,6 +2350,59 @@ function bindStudioShortcuts(options: {
     onCommandPalette: () => {
       st.commandPaletteOpen = !st.commandPaletteOpen
       onRender()
+    },
+    onToggleInspector: () => {
+      st.inspectorOpen = !st.inspectorOpen
+      if (st.inspectorOpen && st.focusMode) {
+        st.focusMode = false
+      }
+      onRender()
+    },
+    onOpenCopilot: () => {
+      st.copilotOpen = true
+      onRender()
+    },
+    onCopyBlock: () => {
+      const sel = st.selection
+      if (sel.kind !== 'block') {
+        return
+      }
+      const card = getSpec().cards.find((c) => c.id === sel.cardId)
+      const found = card ? findBlockById(card.blocks, sel.blockId) : undefined
+      if (found) {
+        copiedBlockClipboard = structuredClone(found)
+        st.undoToast = `Copied ${found.kind} block`
+        onRender()
+      }
+    },
+    onPasteBlock: () => {
+      if (!copiedBlockClipboard || hasOpenStudioOverlay(st)) {
+        return
+      }
+      const card = getSpec().cards.find((c) => c.id === st.activeCardId) ?? getSpec().cards[0]
+      if (!card) {
+        return
+      }
+      const nextId = createUniqueId(
+        copiedBlockClipboard.kind,
+        copiedBlockClipboard.id,
+        new Set(collectBlockIds(card.blocks)),
+      )
+      const cloned = { ...structuredClone(copiedBlockClipboard), id: nextId } as StackBlock
+      applyPatch(
+        { op: 'addBlock', cardId: card.id, block: cloned },
+        { kind: 'block', cardId: card.id, blockId: nextId },
+      )
+    },
+    onMoveBlock: (direction) => {
+      if (st.selection.kind === 'block' && !hasOpenStudioOverlay(st)) {
+        applyPatch({
+          op: 'moveBlock',
+          cardId: st.selection.cardId,
+          blockId: st.selection.blockId,
+          direction,
+        })
+      }
     },
     onUndo: () => stepHistory('undo'),
     onRedo: () => stepHistory('redo'),
@@ -1949,6 +2426,7 @@ interface StudioWorkspaceBuilderArgs {
   readonly viewSpec: StackSpec
   readonly activeCard: StackCard | undefined
   readonly enterpriseOne: EnterpriseOne
+  readonly onOpenInOrchestrator?: ((orchName: string) => void) | undefined
   readonly stackActions: VisualStudioProps['stackActions']
   readonly setSelection: (next: StackSelection) => void
   readonly commitSpec: (nextSpec: StackSpec, nextSelection?: StackSelection) => void
@@ -1997,6 +2475,133 @@ function commitCanvasInlineRename(
   })
 }
 
+function toggleStudioFocusMode(st: StudioState, onRender: () => void): void {
+  if (st.focusMode) {
+    st.focusMode = false
+    st.outlineOpen = st.savedRailsBeforeFocus?.outline ?? false
+    st.inspectorOpen = st.savedRailsBeforeFocus?.inspector ?? true
+    st.savedRailsBeforeFocus = undefined
+  } else {
+    st.savedRailsBeforeFocus = { outline: st.outlineOpen, inspector: st.inspectorOpen }
+    st.focusMode = true
+    st.outlineOpen = false
+    st.inspectorOpen = false
+  }
+  onRender()
+}
+
+function commitStudioInlineEdit(
+  st: StudioState,
+  viewSpec: StackSpec,
+  activeCard: StackCard | undefined,
+  target: 'stackTitle' | 'cardDesc',
+  rawValue: string,
+  applyPatch: (patch: StackPatch, nextSelection?: StackSelection) => void,
+  onRender: () => void,
+): void {
+  st.inlineEditTarget = undefined
+  const trimmed = rawValue.trim()
+  if (target === 'stackTitle' && trimmed !== '' && trimmed !== viewSpec.meta.title) {
+    applyPatch({ op: 'setMeta', title: trimmed })
+    return
+  }
+  if (target === 'cardDesc' && activeCard !== undefined) {
+    applyPatch({
+      op: 'updateCard',
+      cardId: activeCard.id,
+      description: trimmed || undefined,
+    })
+    return
+  }
+  onRender()
+}
+
+function handleStudioScenarioChange(
+  st: StudioState,
+  viewSpec: StackSpec,
+  activeCard: StackCard | undefined,
+  enterpriseOne: EnterpriseOne,
+  next: CanvasDataScenario,
+  onRender: () => void,
+): void {
+  st.previewScenario = next
+  if (next === 'sandbox' && activeCard !== undefined) {
+    st.previewScenarioBusy = true
+    onRender()
+    void runCardReadOnlySandboxPreview(viewSpec, activeCard, enterpriseOne).then((entries) => {
+      st.previewScenarioBusy = false
+      st.previewState = entries
+      st.previewRowIndex = 0
+      onRender()
+    })
+    return
+  }
+  if (next === 'sample' || next === 'dense') {
+    st.previewState = undefined
+  }
+  onRender()
+}
+
+function connectFlowCardsPatch(
+  viewSpec: StackSpec,
+  fromCardId: string,
+  toCardId: string,
+  presentation: 'card' | 'drawer',
+): StackPatch {
+  const target = viewSpec.cards.find((c) => c.id === toCardId)
+  const label = target ? `Open ${target.title}` : `Open ${toCardId}`
+  return {
+    op: 'addCardAction',
+    cardId: fromCardId,
+    button: {
+      id: `btn-nav-${toCardId}-${Date.now().toString(36)}`,
+      label,
+      variant: 'secondary',
+      actions: [{ type: 'navigate', cardId: toCardId, presentation }],
+    },
+  }
+}
+
+function buildScenarioAndFlowHandlers(args: StudioWorkspaceBuilderArgs) {
+  const { st, viewSpec, activeCard, enterpriseOne, applyPatch, onRender } = args
+  return {
+    onChangeScenario: (next: CanvasDataScenario) =>
+      handleStudioScenarioChange(st, viewSpec, activeCard, enterpriseOne, next, onRender),
+    onToggleDockedPreview: () => {
+      st.dockedPreviewOpen = !st.dockedPreviewOpen
+      onRender()
+    },
+    onToggleDrawerContext: () => {
+      st.drawerContextOpen = !st.drawerContextOpen
+      onRender()
+    },
+    onConnectCards: (fromCardId: string, toCardId: string, presentation: 'card' | 'drawer') =>
+      applyPatch(connectFlowCardsPatch(viewSpec, fromCardId, toCardId, presentation)),
+  }
+}
+
+function buildGhostPreviewProps(
+  st: StudioState,
+  commitSpec: (next: StackSpec) => void,
+  onRender: () => void,
+) {
+  const ghost = st.copilotGhostPreview
+  if (!ghost) {
+    return {}
+  }
+  return {
+    ghostDiff: ghost.diff,
+    onApplyGhostPreview: () => {
+      st.copilotGhostPreview = undefined
+      commitSpec(ghost.spec)
+    },
+    onExitGhostPreview: () => {
+      st.copilotGhostPreview = undefined
+      onRender()
+    },
+  }
+}
+
 function renderConnectedWorkspace(args: StudioWorkspaceBuilderArgs) {
   const {
     st,
@@ -2019,15 +2624,25 @@ function renderConnectedWorkspace(args: StudioWorkspaceBuilderArgs) {
     selection: st.selection,
     activeDragId: st.activeDragId,
     previewState: st.previewState,
+    previewScenario: st.previewScenario,
+    previewScenarioBusy: st.previewScenarioBusy,
+    dockedPreviewOpen: st.dockedPreviewOpen,
+    drawerContextOpen: st.drawerContextOpen,
+    ...buildScenarioAndFlowHandlers(args),
+    onOpenInOrchestrator: args.onOpenInOrchestrator,
     previewRowIndex: st.previewRowIndex,
     previewRowCount: computePreviewRowCount(st.previewState),
+    ...buildGhostPreviewProps(st, commitSpec, onRender),
     outlineOpen: st.outlineOpen,
+    inspectorOpen: st.inspectorOpen,
+    focusMode: st.focusMode,
     flowMapOpen: st.flowMapOpen,
     canvasViewport: st.canvasViewport,
     onChangeViewport: (next) => {
       st.canvasViewport = next
       onRender()
     },
+    onToggleFocusMode: () => toggleStudioFocusMode(st, onRender),
     addBlockTarget: st.addBlockTarget,
     onCanvasHostRef: (el) => {
       st.canvasHostEl = el
@@ -2114,23 +2729,8 @@ function renderConnectedWorkspace(args: StudioWorkspaceBuilderArgs) {
       st.inlineEditTarget = target
       onRender()
     },
-    onCommitInlineEdit: (target, rawValue) => {
-      st.inlineEditTarget = undefined
-      const trimmed = rawValue.trim()
-      if (target === 'stackTitle' && trimmed !== '' && trimmed !== viewSpec.meta.title) {
-        applyPatch({ op: 'setMeta', title: trimmed })
-        return
-      }
-      if (target === 'cardDesc' && activeCard !== undefined) {
-        applyPatch({
-          op: 'updateCard',
-          cardId: activeCard.id,
-          description: trimmed || undefined,
-        })
-        return
-      }
-      onRender()
-    },
+    onCommitInlineEdit: (target, rawValue) =>
+      commitStudioInlineEdit(st, viewSpec, activeCard, target, rawValue, applyPatch, onRender),
     canvasInlineRenameKey: st.canvasInlineRenameKey,
     onStartCanvasRename: (key) => {
       st.canvasInlineRenameKey = key
@@ -2167,10 +2767,73 @@ function bindResponsiveOutline(signal: AbortSignal, st: StudioState, onRender: (
   })
 }
 
+function applyInitialStudioPanel(st: StudioState, panel: StudioInitialPanel): void {
+  const panelActions: Record<StudioInitialPanel, () => void> = {
+    outline: () => {
+      st.outlineOpen = true
+    },
+    copilot: () => {
+      st.copilotOpen = true
+    },
+    preflight: () => {
+      st.preflightOpen = true
+    },
+    history: () => {
+      st.historyOpen = true
+    },
+    flowMap: () => {
+      st.flowMapOpen = true
+    },
+  }
+  panelActions[panel]()
+}
+
+function renderUndoToast(
+  st: StudioState,
+  stepHistory: (dir: 'undo' | 'redo') => void,
+  onRender: () => void,
+): RemixNode {
+  if (st.undoToast === undefined) {
+    return null
+  }
+  return (
+    <div role="status" mix={undoToastBar} data-studio-undo-toast="true">
+      <span>{st.undoToast}</span>
+      <Button
+        size="sm"
+        variant="secondary"
+        disabled={!canUndo(st.history)}
+        onPress={() => {
+          st.undoToast = undefined
+          stepHistory('undo')
+        }}
+      >
+        Undo
+      </Button>
+      <Button
+        size="sm"
+        variant="ghost"
+        onPress={() => {
+          st.undoToast = undefined
+          onRender()
+        }}
+      >
+        Dismiss
+      </Button>
+    </div>
+  )
+}
+
 /** Live split-canvas visual builder for E1 Stacks (Outline + Live Canvas + Contextual Inspector). */
+function resolveStudioViewSpec(st: StudioState, spec: StackSpec): StackSpec {
+  return st.dragPreviewSpec ?? st.copilotGhostPreview?.spec ?? spec
+}
+
 export function VisualStudio(handle: Handle<VisualStudioProps>) {
-  const st = createInitialStudioState()
+  const st = createInitialStudioState(handle.props)
   let lastInitialSel: StackSelection | undefined
+  let appliedInitialCard = false
+  let appliedInitialPanel = false
   const onRender = () => requestRender(handle)
   const onChange = (next: StackSpec) => handle.props.onChange(next)
   const stepHistory = (dir: 'undo' | 'redo') => stepStudioHistory(st, dir, onChange, onRender)
@@ -2194,6 +2857,7 @@ export function VisualStudio(handle: Handle<VisualStudioProps>) {
     bindStudioShortcuts({
       signal: handle.signal,
       st,
+      getSpec: () => st.history.present ?? handle.props.spec,
       stepHistory,
       duplicateSelection,
       applyPatch,
@@ -2203,8 +2867,18 @@ export function VisualStudio(handle: Handle<VisualStudioProps>) {
   })
 
   return () => {
-    const { spec, enterpriseOne, initialSelection, stackActions } = handle.props
+    const { spec, enterpriseOne, initialSelection, initialCardId, initialPanel, stackActions } =
+      handle.props
     syncStudioState(st, spec)
+    if (!appliedInitialCard && initialCardId && spec.cards.some((c) => c.id === initialCardId)) {
+      appliedInitialCard = true
+      st.activeCardId = initialCardId
+      st.selection = { kind: 'card', cardId: initialCardId }
+    }
+    if (!appliedInitialPanel && initialPanel !== undefined) {
+      appliedInitialPanel = true
+      applyInitialStudioPanel(st, initialPanel)
+    }
     if (initialSelection !== undefined && initialSelection !== lastInitialSel) {
       lastInitialSel = initialSelection
       if ('cardId' in initialSelection) {
@@ -2212,7 +2886,7 @@ export function VisualStudio(handle: Handle<VisualStudioProps>) {
       }
       st.selection = initialSelection
     }
-    const viewSpec = st.dragPreviewSpec ?? spec
+    const viewSpec = resolveStudioViewSpec(st, spec)
     const activeCard = viewSpec.cards.find((c) => c.id === st.activeCardId) ?? viewSpec.cards[0]
     syncScriptLint(st, viewSpec, (fn) => handle.queueTask(fn), onRender)
     const findings = [...lintStackSpec(viewSpec), ...st.scriptFindings]
@@ -2257,6 +2931,7 @@ export function VisualStudio(handle: Handle<VisualStudioProps>) {
           st,
           spec,
           enterpriseOne,
+          lastFailedTrace: handle.props.lastFailedTrace,
           onSelect: setSelection,
           onPatch: applyPatch,
           onCommitSpec: (nextSpec) => commitSpec(nextSpec),
@@ -2268,6 +2943,7 @@ export function VisualStudio(handle: Handle<VisualStudioProps>) {
           viewSpec,
           activeCard,
           enterpriseOne,
+          onOpenInOrchestrator: handle.props.onOpenInOrchestrator,
           stackActions,
           setSelection,
           commitSpec,
@@ -2276,32 +2952,7 @@ export function VisualStudio(handle: Handle<VisualStudioProps>) {
           openModal,
           onRender,
         })}
-        {st.undoToast !== undefined ? (
-          <div role="status" mix={undoToastBar} data-studio-undo-toast="true">
-            <span>{st.undoToast}</span>
-            <Button
-              size="sm"
-              variant="secondary"
-              disabled={!canUndo(st.history)}
-              onPress={() => {
-                st.undoToast = undefined
-                stepHistory('undo')
-              }}
-            >
-              Undo
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              onPress={() => {
-                st.undoToast = undefined
-                onRender()
-              }}
-            >
-              Dismiss
-            </Button>
-          </div>
-        ) : null}
+        {renderUndoToast(st, stepHistory, onRender)}
       </section>
     )
   }
@@ -2327,11 +2978,27 @@ const workspaceGrid = css({
   position: 'relative',
   display: 'grid',
   gridTemplateColumns: 'minmax(0, 1fr) 304px',
-  height: 'calc(100vh - 168px)',
+  height: 'calc(100vh - 144px)',
   minHeight: '500px',
   minWidth: 0,
   '@media (min-width: 1240px)': {
     gridTemplateColumns: 'minmax(0, 1fr) 340px',
+  },
+})
+
+const workspaceCanvasOnly = css({
+  gridTemplateColumns: 'minmax(0, 1fr)',
+  '@media (min-width: 1240px)': {
+    gridTemplateColumns: 'minmax(0, 1fr)',
+  },
+})
+
+const workspaceOutlineOnly = css({
+  '@media (min-width: 960px)': {
+    gridTemplateColumns: '200px minmax(0, 1fr)',
+  },
+  '@media (min-width: 1240px)': {
+    gridTemplateColumns: '228px minmax(0, 1fr)',
   },
 })
 
@@ -2372,11 +3039,12 @@ const outlineHost = css({
 
 const canvasStage = css({
   background: color.surfaceSubtle,
-  padding: '16px',
+  padding: '12px 16px',
   overflowY: 'auto',
+  overflowX: 'auto',
   minWidth: 0,
   '@media (min-width: 1240px)': {
-    padding: '20px 24px',
+    padding: '18px 24px',
   },
 })
 
@@ -2591,10 +3259,82 @@ const viewportRow = css({
   gap: '8px',
   marginBottom: '10px',
 })
+const viewportControls = css({
+  display: 'inline-flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  gap: '6px',
+})
+const scenarioBarRow = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '8px',
+  marginBottom: '10px',
+  padding: '5px 8px',
+  borderRadius: '6px',
+  background: color.surface,
+  border: `1px solid ${color.border}`,
+})
+const scenarioLabel = css({
+  fontSize: typeScale.xxs,
+  fontWeight: 600,
+  color: color.textSecondary,
+  whiteSpace: 'nowrap',
+})
+const dockedPreviewPane = css({
+  marginTop: '14px',
+  padding: '14px',
+  borderRadius: '8px',
+  border: `1px solid ${color.brand}`,
+  background: color.surface,
+  display: 'grid',
+  gap: '10px',
+})
+const dockedPreviewHeader = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '8px',
+  paddingBottom: '8px',
+  borderBottom: `1px solid ${color.border}`,
+  fontSize: typeScale.xs,
+})
+const dockedPreviewTitle = css({
+  fontSize: typeScale.xs,
+  fontWeight: 600,
+  color: color.brandHover,
+})
+const drawerContextShell = css({
+  maxWidth: '540px',
+  marginLeft: 'auto',
+  marginRight: 0,
+  padding: '16px',
+  borderRadius: '10px',
+  border: `2px solid ${color.brand}`,
+  background: color.surface,
+  boxShadow: elevation.lg,
+})
+const drawerContextBanner = css({
+  display: 'flex',
+  alignItems: 'center',
+  gap: '6px',
+  padding: '6px 10px',
+  borderRadius: '6px',
+  background: color.brandTint,
+  color: color.brandHover,
+  fontSize: typeScale.xs,
+  fontWeight: 600,
+})
 const viewportLabel = css({
   fontSize: typeScale.xs,
   fontWeight: 600,
   color: color.textSecondary,
+  '@media (max-width: 1120px)': {
+    display: 'none',
+  },
 })
 const canvasFrameE1 = css({
   maxWidth: '1000px',
@@ -2679,6 +3419,12 @@ const undoToastBar = css({
   fontWeight: 600,
   boxShadow: elevation.lg,
 })
+const canvasFrameTrueE1 = css({ width: '100%', maxWidth: '1000px', boxSizing: 'border-box' })
+const canvasFrameTrueCafeOne = css({ width: '640px', maxWidth: '640px' })
+const canvasFrameTrueHandheld = css({ width: '384px', maxWidth: '384px' })
+const canvasFrameTrueHmi = css({ width: '1280px', maxWidth: '1280px' })
+const canvasFrameTruePrint = css({ width: '794px', maxWidth: '794px' })
+
 const VIEWPORT_FRAME_STYLE: Record<CanvasViewportMode, ReturnType<typeof css> | undefined> = {
   full: undefined,
   e1: canvasFrameE1,
@@ -2686,4 +3432,13 @@ const VIEWPORT_FRAME_STYLE: Record<CanvasViewportMode, ReturnType<typeof css> | 
   handheld: canvasFrameHandheld,
   hmi: canvasFrameHmi,
   print: canvasFramePrint,
+}
+
+const VIEWPORT_TRUE_SIZE_STYLE: Record<CanvasViewportMode, ReturnType<typeof css> | undefined> = {
+  full: undefined,
+  e1: canvasFrameTrueE1,
+  cafeone: canvasFrameTrueCafeOne,
+  handheld: canvasFrameTrueHandheld,
+  hmi: canvasFrameTrueHmi,
+  print: canvasFrameTruePrint,
 }

@@ -25,7 +25,11 @@ import {
   density,
 } from '@tamesystems/rondo-ui'
 
-import { makePreviewRows } from './blocks/block-types.ts'
+import {
+  makeDensePreviewRows,
+  makePreviewRows,
+  type CanvasDataScenario,
+} from './blocks/block-types.ts'
 import { toRowRecords } from './block-viewmodels.ts'
 import {
   downloadBulkIssuesCsv,
@@ -89,6 +93,10 @@ export interface StackRendererProps {
   readonly onActivity?: ((entry: ActivityLogEntry) => void) | undefined
   /** Optional simulated hardware barcode scan dispatched into the active card's first `scan` field. */
   readonly simulatedScan?: { readonly seq: number; readonly value: string } | undefined
+  /** Optional inline state override dispatched from the Run-mode Causal Debugger. */
+  readonly stateOverrideCommand?:
+    | { readonly seq: number; readonly key: string; readonly value: unknown }
+    | undefined
 }
 
 function outcomeTone(status: JdeOutcomeStatus): Tone {
@@ -732,18 +740,20 @@ function renderRuntimeBanners(options: {
             tone={outcomeTone(snap.notice.status)}
             headline={snap.notice.headline}
             guidance={snap.notice.guidance}
+            action={
+              <div mix={supportRow}>
+                {snap.notice.status !== 'success' && onCopySupportBundle ? (
+                  <Button size="sm" variant="ghost" onPress={onCopySupportBundle}>
+                    <Icon name="copy" size={13} />
+                    Copy support bundle
+                  </Button>
+                ) : null}
+                <Button size="sm" variant="ghost" onPress={() => session.dismissNotice()}>
+                  Dismiss
+                </Button>
+              </div>
+            }
           />
-          <div mix={supportRow}>
-            {snap.notice.status !== 'success' && onCopySupportBundle ? (
-              <Button size="sm" variant="ghost" onPress={onCopySupportBundle}>
-                <Icon name="copy" size={13} />
-                Copy support bundle
-              </Button>
-            ) : null}
-            <Button size="sm" variant="ghost" onPress={() => session.dismissNotice()}>
-              Dismiss
-            </Button>
-          </div>
         </div>
       ) : null}
       {renderBulkSummaryPanel(
@@ -1859,6 +1869,7 @@ function handleRendererEscape(options: {
 interface RendererEffectsState {
   lastErrorSig: string
   lastSimScanSeq: number
+  lastStateOverrideSeq: number
 }
 
 function flushRendererPostEffects(options: {
@@ -1935,6 +1946,8 @@ function collectCardTablesForPreview(
 function buildEditorPreviewState(
   card: StackCard | undefined,
   baseState: Readonly<Record<string, unknown>>,
+  explicitPreviewState: Readonly<Record<string, unknown>> | undefined,
+  scenario: CanvasDataScenario | undefined,
 ): Record<string, unknown> {
   const merged: Record<string, unknown> = { ...baseState }
   if (card === undefined) {
@@ -1943,8 +1956,21 @@ function buildEditorPreviewState(
   const tables: Extract<StackBlock, { kind: 'table' }>[] = []
   collectCardTablesForPreview(card.blocks, tables)
   for (const table of tables) {
+    if (scenario === 'empty') {
+      merged[table.rowsPath] = []
+      continue
+    }
+    const explicitlyProvided =
+      explicitPreviewState !== undefined &&
+      Object.prototype.hasOwnProperty.call(explicitPreviewState, table.rowsPath)
+    if (explicitlyProvided) {
+      continue
+    }
     if (toRowRecords(merged[table.rowsPath]).length === 0) {
-      merged[table.rowsPath] = makePreviewRows(table.columns)
+      merged[table.rowsPath] =
+        scenario === 'dense'
+          ? makeDensePreviewRows(table.columns, 25)
+          : makePreviewRows(table.columns)
     }
   }
   return merged
@@ -1957,10 +1983,15 @@ function resolveEvalContext(
 ): EvalContext {
   if (props.editor !== undefined) {
     return {
-      state: buildEditorPreviewState(activeCard, {
-        ...props.spec.initialState,
-        ...props.editor.previewState,
-      }),
+      state: buildEditorPreviewState(
+        activeCard,
+        {
+          ...props.spec.initialState,
+          ...props.editor.previewState,
+        },
+        props.editor.previewState,
+        props.editor.previewScenario,
+      ),
       user: props.enterpriseOne.user,
       roles: props.roles,
       tags: props.tagBridge?.getSnapshot(),
@@ -1968,6 +1999,55 @@ function resolveEvalContext(
     }
   }
   return session.context()
+}
+
+function renderEditorScenarioBanner(scenario: CanvasDataScenario | undefined): RemixNode {
+  if (scenario === 'error') {
+    return (
+      <Banner
+        tone="danger"
+        headline="Previewing JDE error reply scenario"
+        guidance="EnterpriseOne returned a business rule or service error. Operators see a translated summary, raw detail toggle, and Copy support bundle."
+      />
+    )
+  }
+  if (scenario === 'unknown') {
+    return (
+      <Banner
+        tone="warning"
+        headline="Previewing unconfirmed mutation scenario (GuardedReconcileNotice)"
+        guidance="Network timed out after submitting a JDE write. Rondo locks automatic retries and prompts the operator to Check JDE before resubmitting."
+      />
+    )
+  }
+  return null
+}
+
+function applyPendingStateOverride(
+  props: StackRendererProps,
+  session: StackSession,
+  effects: RendererEffectsState,
+): void {
+  const overrideCmd = props.stateOverrideCommand
+  if (overrideCmd !== undefined && overrideCmd.seq > effects.lastStateOverrideSeq) {
+    effects.lastStateOverrideSeq = overrideCmd.seq
+    session.setState(overrideCmd.key, overrideCmd.value)
+  }
+}
+
+function createRendererLocalState() {
+  return {
+    email: { open: false, to: '', subject: '', body: '', error: undefined } as EmailDraftState,
+    roleHydration: { roles: undefined, key: '' } as RoleHydrationState,
+    refreshCtrl: { paused: false, activeKey: '', timerId: undefined } as AutoRefreshController,
+    ui: { activityOpen: false, shortcutsOpen: false },
+    safety: { reconcileAttestedId: undefined, confirmDiscardRunId: undefined } as BannerSafetyState,
+    effects: {
+      lastErrorSig: '',
+      lastSimScanSeq: 0,
+      lastStateOverrideSeq: 0,
+    } as RendererEffectsState,
+  }
 }
 
 /** Renders and executes a validated declarative StackSpec using only vetted `@tamesystems/rondo-ui` blocks. */
@@ -1979,15 +2059,7 @@ export function StackRenderer(handle: Handle<StackRendererProps>) {
   }
   const session = new StackSession(render, handle.props.runtimeEnv)
   notifyState = createStateNotifier(() => handle.props, session)
-  const email: EmailDraftState = { open: false, to: '', subject: '', body: '', error: undefined }
-  const roleHydration: RoleHydrationState = { roles: undefined, key: '' }
-  const refreshCtrl: AutoRefreshController = { paused: false, activeKey: '', timerId: undefined }
-  const ui = { activityOpen: false, shortcutsOpen: false }
-  const safety: BannerSafetyState = {
-    reconcileAttestedId: undefined,
-    confirmDiscardRunId: undefined,
-  }
-  const effects: RendererEffectsState = { lastErrorSig: '', lastSimScanSeq: 0 }
+  const { email, roleHydration, refreshCtrl, ui, safety, effects } = createRendererLocalState()
   let rootEl: HTMLDivElement | undefined
   bindStackRendererLifecycle({
     signal: handle.signal,
@@ -2009,6 +2081,7 @@ export function StackRenderer(handle: Handle<StackRendererProps>) {
     }
     session.syncGatewayConnected(handle.props.gatewayConnected)
     if (editor === undefined) {
+      applyPendingStateOverride(handle.props, session, effects)
       const lintError = syncRuntimeOnRender({
         props: handle.props,
         session,
@@ -2085,6 +2158,7 @@ export function StackRenderer(handle: Handle<StackRendererProps>) {
           }),
         ]}
       >
+        {editor !== undefined ? renderEditorScenarioBanner(editor.previewScenario) : null}
         {renderStackBody({
           spec,
           activeCard,

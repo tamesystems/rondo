@@ -734,6 +734,24 @@ interface LiveTableStarter {
 
 const LIVE_JDE_TABLE_STARTERS: readonly LiveTableStarter[] = [
   {
+    table: 'F4108',
+    title: 'Lot Master Expirations (F4108)',
+    subtitle:
+      'Live read-only browse of lot expiration dates, status holds, and Branch/Plant stock.',
+    filterField: 'MCU',
+    filterLabel: 'Branch / Plant',
+    filterDefault: '',
+    returnControlIDs: 'F4108.MCU|F4108.LOTN|F4108.ITM|F4108.LOTS|F4108.MMEJ|F4108.UPMJ',
+    columns: [
+      { key: 'F4108_MCU', label: 'Branch' },
+      { key: 'F4108_LOTN', label: 'Lot #' },
+      { key: 'F4108_ITM', label: 'Item' },
+      { key: 'F4108_LOTS', label: 'Lot Status' },
+      { key: 'F4108_MMEJ', label: 'Expiration', format: 'jdeJulian' },
+      { key: 'F4108_UPMJ', label: 'Updated', format: 'jdeJulian' },
+    ],
+  },
+  {
     table: 'F4201',
     title: 'Sales Order Inquiry (F4201)',
     subtitle: 'Live read-only browse of open sales orders with Branch/Plant filter & order totals.',

@@ -247,6 +247,9 @@ export interface FlowMapViewProps {
   readonly onSelectCard: (cardId: string) => void
   readonly onOpenCardCanvas: (cardId: string) => void
   readonly onSelectEdge: (cardId: string, selection: StackSelection) => void
+  readonly onConnectCards?:
+    | ((fromCardId: string, toCardId: string, presentation: 'card' | 'drawer') => void)
+    | undefined
   readonly onAddCard: () => void
   readonly onClose: () => void
 }
@@ -328,6 +331,28 @@ function renderCardNode(node: FlowCardNode, selected: boolean, props: FlowMapVie
             })}
           </div>
         )}
+        {props.onConnectCards && props.spec.cards.length > 1 ? (
+          <div mix={connectRow}>
+            {props.spec.cards
+              .filter((other) => other.id !== card.id)
+              .slice(0, 3)
+              .map((other) => (
+                <button
+                  key={other.id}
+                  type="button"
+                  mix={[
+                    connectChip,
+                    on('click', (event) => {
+                      event.stopPropagation()
+                      props.onConnectCards?.(card.id, other.id, 'drawer')
+                    }),
+                  ]}
+                >
+                  {`+ Drawer → ${other.title}`}
+                </button>
+              ))}
+          </div>
+        ) : null}
       </div>
 
       <div mix={nodeFooter}>
@@ -519,6 +544,26 @@ const flowFrame = css({
   margin: '0 auto',
   display: 'grid',
   gap: '16px',
+})
+const connectRow = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  gap: '4px',
+  paddingTop: '6px',
+})
+const connectChip = css({
+  appearance: 'none',
+  margin: 0,
+  padding: '2px 8px',
+  borderRadius: '999px',
+  border: `1px dashed ${color.brand}`,
+  background: color.brandTint,
+  color: color.brandHover,
+  fontFamily: 'inherit',
+  fontSize: typeScale.xxs,
+  fontWeight: 600,
+  cursor: 'pointer',
+  '&:hover': { background: color.surface },
 })
 const flowHeader = css({
   display: 'flex',

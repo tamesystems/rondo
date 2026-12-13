@@ -91,6 +91,9 @@ export function formatInputBinding(expr: BindingExpr): string {
   if ('$user' in expr) {
     return `$user:${expr.$user}`
   }
+  if ('$step' in expr) {
+    return `$step:${expr.$step}`
+  }
   return JSON.stringify(expr)
 }
 
@@ -107,6 +110,9 @@ export function parseInputBinding(raw: string): BindingExpr {
     if (field === 'userId' || field === 'environment' || field === 'userName') {
       return { $user: field }
     }
+  }
+  if (trimmed.startsWith('$step:')) {
+    return { $step: trimmed.slice('$step:'.length).trim() }
   }
   if (trimmed.includes('{{')) {
     return { $template: trimmed }

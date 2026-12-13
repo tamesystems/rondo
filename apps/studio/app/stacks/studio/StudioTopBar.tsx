@@ -34,7 +34,10 @@ export interface StudioTopBarProps {
   readonly activeCardId: string
   readonly activeDragId?: string | undefined
   readonly outlineOpen: boolean
+  readonly inspectorOpen?: boolean | undefined
   readonly flowMapOpen?: boolean | undefined
+  readonly draftStatusLabel?: string | undefined
+  readonly draftStatusTooltip?: string | undefined
   readonly canUndo: boolean
   readonly canRedo: boolean
   readonly historyPastLabels?: readonly string[] | undefined
@@ -46,6 +49,7 @@ export interface StudioTopBarProps {
   readonly findings: readonly LintFinding[]
   readonly preflightOpen: boolean
   readonly onToggleOutline: () => void
+  readonly onToggleInspector?: (() => void) | undefined
   readonly onToggleFlowMap?: (() => void) | undefined
   readonly onOpenCommandPalette?: (() => void) | undefined
   readonly onSelectCard: (cardId: string) => void
@@ -431,11 +435,59 @@ function renderHistoryControl(props: StudioTopBarProps): RemixNode {
   )
 }
 
+function renderDraftStatusPill(props: StudioTopBarProps): RemixNode {
+  if (!props.draftStatusLabel) {
+    return null
+  }
+  return (
+    <Tooltip
+      label={
+        props.draftStatusTooltip ??
+        'Saved locally in this browser only. Export a Classic Page ZIP or publish to share in EnterpriseOne.'
+      }
+    >
+      <span mix={draftStatusPill} data-studio-draft-status="true">
+        <span aria-hidden="true" mix={draftStatusDot} />
+        {props.draftStatusLabel}
+      </span>
+    </Tooltip>
+  )
+}
+
+function renderInspectorToggle(props: StudioTopBarProps, apple: boolean): RemixNode {
+  if (!props.onToggleInspector) {
+    return null
+  }
+  const open = props.inspectorOpen !== false
+  return (
+    <Tooltip
+      label={open ? 'Collapse inspector panel' : 'Show inspector panel'}
+      shortcut={apple ? '⌘\\' : 'Ctrl+\\'}
+      align="end"
+    >
+      <button
+        type="button"
+        aria-label={open ? 'Hide inspector' : 'Show inspector'}
+        aria-pressed={open}
+        data-studio-inspector-toggle="true"
+        mix={[
+          open ? outlineToggleActive : outlineToggle,
+          on('click', () => props.onToggleInspector?.()),
+        ]}
+      >
+        <Icon name="panelRight" size={14} />
+        <span>Inspector</span>
+      </button>
+    </Tooltip>
+  )
+}
+
 function renderTopBarRightGroup(props: StudioTopBarProps): RemixNode {
   const summary = preflightSummary(props.findings)
   const apple = isApplePlatform()
   return (
     <div mix={rightGroup}>
+      {renderDraftStatusPill(props)}
       {props.onOpenCommandPalette ? (
         <Tooltip
           label="Quick jump across cards, blocks, & orchestrations"
@@ -498,6 +550,7 @@ function renderTopBarRightGroup(props: StudioTopBarProps): RemixNode {
             )
           : null}
       </div>
+      {renderInspectorToggle(props, apple)}
     </div>
   )
 }
@@ -587,6 +640,29 @@ const barDivider = css({
   width: '1px',
   height: '18px',
   background: color.border,
+})
+
+const draftStatusPill = css({
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '5px',
+  height: '24px',
+  padding: '0 8px',
+  borderRadius: '999px',
+  border: `1px solid ${color.border}`,
+  background: color.surfaceSubtle,
+  color: color.textSecondary,
+  fontSize: typeScale.xxs,
+  fontWeight: 600,
+  whiteSpace: 'nowrap',
+})
+
+const draftStatusDot = css({
+  width: '6px',
+  height: '6px',
+  borderRadius: '999px',
+  background: color.brand,
+  flexShrink: 0,
 })
 
 const outlineToggle = css({

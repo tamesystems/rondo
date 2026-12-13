@@ -6,12 +6,14 @@ import {
   type EnterpriseOne,
 } from '@tamesystems/rondo-host'
 import {
+  analyzeStackDataFlow,
   classifyJdeOutcome,
   detectReplyShape,
   explainJdeCallFailure,
   loadJdeUserRoles,
   runStackSmokeChecklist,
   type SmokeCheckStatus,
+  type StackSelection,
   type StackSmokeChecklistReport,
   type StackSpec,
 } from '@tamesystems/rondo-stacks'
@@ -27,6 +29,12 @@ import {
   TextInput,
   typeScale,
 } from '@tamesystems/rondo-ui'
+
+import {
+  buildRedactedReplayFixture,
+  collectCardPredicateTraces,
+  type StateDiffEntry,
+} from './causal-debug.ts'
 
 export type SimulatedNetworkMode = 'normal' | 'dryRun' | 'slow' | 'error' | 'unknown' | 'empty'
 
@@ -300,6 +308,8 @@ export interface RunSimulatorBarProps {
   readonly config: SimulatorConfig
   readonly traces?: readonly SimulatorCallTrace[] | undefined
   readonly liveState?: Readonly<Record<string, unknown>> | undefined
+  readonly stateDiffs?: readonly StateDiffEntry[] | undefined
+  readonly activeCardId?: string | undefined
   readonly activeCardTitle?: string | undefined
   readonly allowedUrlParams?: readonly string[] | undefined
   /** Role names referenced in the current Stack's `hasRole` predicates. */
@@ -308,6 +318,8 @@ export interface RunSimulatorBarProps {
   readonly onReset: () => void
   readonly onClearTraces?: (() => void) | undefined
   readonly onFixBindingInDesign?: ((bindingKey: string) => void) | undefined
+  readonly onJumpSelection?: ((selection: StackSelection) => void) | undefined
+  readonly onOverrideStateKey?: ((key: string, value: string) => void) | undefined
   readonly inspectMode?: boolean | undefined
   readonly onToggleInspectMode?: (() => void) | undefined
   readonly connectionLabel?: string | undefined
@@ -375,24 +387,55 @@ function renderTraceExplanation(
   )
 }
 
-function renderTracePanel(
-  traces: readonly SimulatorCallTrace[],
-  spec: StackSpec | undefined,
-  onClear?: () => void,
-  onFixBindingInDesign?: (bindingKey: string) => void,
-) {
+function diffPrefix(change: StateDiffEntry['change']): string {
+  if (change === 'added') {
+    return '+'
+  }
+  return change === 'removed' ? '−' : '~'
+}
+
+function renderTracePanel(options: {
+  readonly traces: readonly SimulatorCallTrace[]
+  readonly spec: StackSpec | undefined
+  readonly activeCardId?: string | undefined
+  readonly liveState?: Readonly<Record<string, unknown>> | undefined
+  readonly stateDiffs?: readonly StateDiffEntry[] | undefined
+  readonly copiedFixture: boolean
+  readonly onCopyFixture: () => void
+  readonly onClear?: (() => void) | undefined
+  readonly onFixBindingInDesign?: ((bindingKey: string) => void) | undefined
+}) {
+  const { traces, spec, stateDiffs = [], onClear, onFixBindingInDesign } = options
   return (
     <div mix={traceWrap} aria-label="JD Edwards call log">
       <div mix={traceHeaderRow}>
         <span mix={traceHeading}>
           Recent JD Edwards calls — click any entry to inspect exact inputs and reply JSON
         </span>
-        {traces.length > 0 && onClear ? (
-          <Button size="sm" variant="ghost" onPress={onClear}>
-            Clear log
-          </Button>
-        ) : null}
+        <div mix={causalHeaderBtns}>
+          {traces.length > 0 && spec !== undefined ? (
+            <Button size="sm" variant="secondary" onPress={options.onCopyFixture}>
+              <Icon name={options.copiedFixture ? 'check' : 'copy'} size={12} />
+              {options.copiedFixture ? 'Copied redacted fixture' : 'Copy redacted fixture'}
+            </Button>
+          ) : null}
+          {traces.length > 0 && onClear ? (
+            <Button size="sm" variant="ghost" onPress={onClear}>
+              Clear log
+            </Button>
+          ) : null}
+        </div>
       </div>
+      {stateDiffs.length > 0 ? (
+        <div mix={diffStrip} aria-label="Latest state changes">
+          <span mix={diffStripLabel}>Last state diff:</span>
+          {stateDiffs.map((diff) => (
+            <span key={diff.key} mix={diffChip}>
+              {`${diffPrefix(diff.change)} ${diff.key}: ${diff.summary}`}
+            </span>
+          ))}
+        </div>
+      ) : null}
       {traces.length === 0 ? (
         <p mix={traceEmpty}>
           Run any lookup or button below to inspect exact JD Edwards inputs and replies.
@@ -664,18 +707,126 @@ function summarizeStateValue(val: unknown): {
   return { summary: safeJsonPreview(val), expandable: false }
 }
 
-function renderLiveStatePanel(
-  liveState: Readonly<Record<string, unknown>> | undefined,
-  activeCardTitle: string | undefined,
+function renderStateLineageChips(
+  key: string,
+  spec: StackSpec | undefined,
+  onJumpSelection: ((selection: StackSelection) => void) | undefined,
 ) {
-  const entries = Object.entries(liveState ?? {})
+  if (spec === undefined) {
+    return null
+  }
+  const lineage = analyzeStackDataFlow(spec).byStateKey[key]
+  if (!lineage || (lineage.writers.length === 0 && lineage.readers.length === 0)) {
+    return null
+  }
+  const refs = [...lineage.writers.slice(0, 2), ...lineage.readers.slice(0, 2)]
+  return (
+    <div mix={lineageChipRow}>
+      {refs.map((ref, idx) => (
+        <button
+          key={`${key}-${ref.role}-${idx}`}
+          type="button"
+          disabled={!onJumpSelection}
+          mix={[
+            lineageChip,
+            on('click', () => {
+              onJumpSelection?.(ref.selection)
+            }),
+          ]}
+        >
+          {`${ref.role === 'writer' ? 'Write:' : 'Read:'} ${ref.label}`}
+        </button>
+      ))}
+    </div>
+  )
+}
+
+function resolvePredicateBadge(
+  kind: 'visible' | 'disabled' | 'cardGuard' | 'resourceEnabled',
+  matched: boolean,
+): { readonly tone: 'success' | 'warning'; readonly label: string } {
+  if (kind === 'disabled') {
+    return matched ? { tone: 'warning', label: 'Disabled' } : { tone: 'success', label: 'Enabled' }
+  }
+  return matched
+    ? { tone: 'success', label: 'Active' }
+    : { tone: 'warning', label: 'Hidden / Blocked' }
+}
+
+function renderPredicateCausalSection(options: {
+  readonly spec: StackSpec | undefined
+  readonly activeCardId: string | undefined
+  readonly liveState: Readonly<Record<string, unknown>> | undefined
+  readonly user: EnterpriseOne['user']
+  readonly roles: readonly string[] | undefined
+  readonly onJumpSelection: ((selection: StackSelection) => void) | undefined
+}) {
+  if (options.spec === undefined) {
+    return null
+  }
+  const traces = collectCardPredicateTraces({
+    spec: options.spec,
+    cardId: options.activeCardId,
+    state: options.liveState ?? options.spec.initialState,
+    user: options.user,
+    roles: options.roles,
+  })
+  if (traces.length === 0) {
+    return null
+  }
+  return (
+    <div mix={predicateCausalBox} aria-label="Active rule and disabled explanations">
+      <span mix={traceHeading}>Why controls are shown, hidden, or disabled</span>
+      <div mix={predicateList}>
+        {traces.map((entry) => {
+          const badge = resolvePredicateBadge(entry.kind, entry.matched)
+          return (
+            <div key={entry.id} mix={predicateRow}>
+              <StatusBadge
+                tone={badge.tone}
+                icon={badge.tone === 'success' ? 'check' : 'alert'}
+                label={badge.label}
+              />
+              <div mix={predicateCopy}>
+                <strong mix={predicateTarget}>{entry.targetLabel}</strong>
+                <span mix={predicateExpr}>{entry.summary}</span>
+              </div>
+              {options.onJumpSelection ? (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onPress={() => options.onJumpSelection?.(entry.selection)}
+                >
+                  Inspect
+                </Button>
+              ) : null}
+            </div>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
+function renderLiveStatePanel(options: {
+  readonly liveState: Readonly<Record<string, unknown>> | undefined
+  readonly activeCardTitle: string | undefined
+  readonly activeCardId: string | undefined
+  readonly spec: StackSpec | undefined
+  readonly user: EnterpriseOne['user']
+  readonly roles: readonly string[] | undefined
+  readonly onJumpSelection?: ((selection: StackSelection) => void) | undefined
+  readonly onOverrideStateKey?: ((key: string, value: string) => void) | undefined
+}) {
+  const { liveState, activeCardTitle, spec, onJumpSelection, onOverrideStateKey } = options
+  const entries = Object.entries(liveState ?? {}).filter(([k]) => !k.startsWith('__'))
   return (
     <div mix={traceWrap} aria-label="Live Stack state">
       <div mix={traceHeaderRow}>
         <span mix={traceHeading}>
           {activeCardTitle
-            ? `Live values on "${activeCardTitle}" — updates as operators type, select rows, or run lookups`
-            : 'Live Stack values — updates as operators type, select rows, or run lookups'}
+            ? `Live values & lineage on "${activeCardTitle}" — edit scalar values to test rules live`
+            : 'Live Stack values & lineage — edit scalar values to test rules live'}
         </span>
       </div>
       {entries.length === 0 ? (
@@ -684,6 +835,12 @@ function renderLiveStatePanel(
         <div mix={stateList}>
           {entries.map(([key, val]) => {
             const info = summarizeStateValue(val)
+            const isScalar =
+              val === null ||
+              val === undefined ||
+              typeof val === 'string' ||
+              typeof val === 'number' ||
+              typeof val === 'boolean'
             if (info.expandable) {
               return (
                 <details key={key} mix={traceCard}>
@@ -691,6 +848,7 @@ function renderLiveStatePanel(
                     <code mix={traceOrch}>{key}</code>
                     <span mix={stateBadge}>{info.summary}</span>
                   </summary>
+                  {renderStateLineageChips(key, spec, onJumpSelection)}
                   <div mix={statePreWrap}>
                     <pre mix={tracePre}>{safeJsonPreview(val)}</pre>
                   </div>
@@ -698,14 +856,36 @@ function renderLiveStatePanel(
               )
             }
             return (
-              <div key={key} mix={stateFlatRow}>
-                <code mix={traceOrch}>{key}</code>
-                <span mix={stateScalar}>{info.summary}</span>
+              <div key={key} mix={stateFlatCard}>
+                <div mix={stateFlatRow}>
+                  <code mix={traceOrch}>{key}</code>
+                  {isScalar && onOverrideStateKey ? (
+                    <div mix={stateOverrideWrap}>
+                      <TextInput
+                        size="xs"
+                        ariaLabel={`Override live value for ${key}`}
+                        value={val === null || val === undefined ? '' : String(val)}
+                        onChange={(nextVal) => onOverrideStateKey(key, nextVal)}
+                      />
+                    </div>
+                  ) : (
+                    <span mix={stateScalar}>{info.summary}</span>
+                  )}
+                </div>
+                {renderStateLineageChips(key, spec, onJumpSelection)}
               </div>
             )
           })}
         </div>
       )}
+      {renderPredicateCausalSection({
+        spec,
+        activeCardId: options.activeCardId,
+        liveState,
+        user: options.user,
+        roles: options.roles,
+        onJumpSelection,
+      })}
     </div>
   )
 }
@@ -933,6 +1113,107 @@ function resolveSimWrapStyles(active: boolean, panel: SimulatorPanel, isLive: bo
   return [simWrap, panel === 'none' ? simWrapCompact : undefined, isLive ? simWrapLive : undefined]
 }
 
+function copyRedactedTracesToClipboard(options: {
+  readonly spec: StackSpec | undefined
+  readonly activeCardId: string | undefined
+  readonly traces: readonly SimulatorCallTrace[]
+  readonly liveState: Readonly<Record<string, unknown>> | undefined
+}): boolean {
+  if (options.spec === undefined) {
+    return false
+  }
+  const payload = buildRedactedReplayFixture({
+    specId: options.spec.meta.id,
+    cardId: options.activeCardId,
+    traces: options.traces,
+    liveState: options.liveState,
+  })
+  void navigator.clipboard?.writeText(JSON.stringify(payload, null, 2)).catch(() => undefined)
+  return true
+}
+
+function renderActiveSimulatorPanel(options: {
+  readonly panel: SimulatorPanel
+  readonly props: RunSimulatorBarProps
+  readonly loadedRoles: readonly string[]
+  readonly rolesSource: 'f95921' | 'host' | 'none'
+  readonly loadingRoles: boolean
+  readonly customRoleDraft: string
+  readonly smokeReport: StackSmokeChecklistReport | undefined
+  readonly runningSmoke: boolean
+  readonly copiedFixture: boolean
+  readonly onLoadLiveRoles: () => void
+  readonly onCustomRoleInput: (value: string) => void
+  readonly onAddCustomRole: () => void
+  readonly onRunSmokeCheck: () => void
+  readonly onCopiedFixture: () => void
+}) {
+  const { panel, props } = options
+  if (panel === 'sim') {
+    return renderSimulatorControls({
+      config: props.config,
+      allowedUrlParams: props.allowedUrlParams,
+      loadedRoles: options.loadedRoles,
+      rolesSource: options.rolesSource,
+      loadingRoles: options.loadingRoles,
+      referencedRoles: props.referencedRoles,
+      customRoleDraft: options.customRoleDraft,
+      onLoadLiveRoles: options.onLoadLiveRoles,
+      onCustomRoleInput: options.onCustomRoleInput,
+      onAddCustomRole: options.onAddCustomRole,
+      onChange: props.onChange,
+    })
+  }
+  if (panel === 'trace') {
+    return renderTracePanel({
+      traces: props.traces ?? [],
+      spec: props.spec,
+      activeCardId: props.activeCardId,
+      liveState: props.liveState,
+      stateDiffs: props.stateDiffs,
+      copiedFixture: options.copiedFixture,
+      onCopyFixture: () => {
+        if (
+          copyRedactedTracesToClipboard({
+            spec: props.spec,
+            activeCardId: props.activeCardId,
+            traces: props.traces ?? [],
+            liveState: props.liveState,
+          })
+        ) {
+          options.onCopiedFixture()
+        }
+      },
+      onClear: props.onClearTraces,
+      onFixBindingInDesign: props.onFixBindingInDesign,
+    })
+  }
+  if (panel === 'state') {
+    return renderLiveStatePanel({
+      liveState: props.liveState,
+      activeCardTitle: props.activeCardTitle,
+      activeCardId: props.activeCardId,
+      spec: props.spec,
+      user: {
+        ...props.base.user,
+        userId: props.config.userId,
+        environment: props.config.environment,
+      },
+      roles: props.config.roles,
+      onJumpSelection: props.onJumpSelection,
+      onOverrideStateKey: props.onOverrideStateKey,
+    })
+  }
+  if (panel === 'smoke') {
+    return renderSmokeChecklistPanel(
+      options.smokeReport,
+      options.runningSmoke,
+      options.onRunSmokeCheck,
+    )
+  }
+  return null
+}
+
 /** Collapsible Studio Run-mode simulator bar, live state inspector, & JD Edwards call log drawer. */
 export function RunSimulatorBar(handle: Handle<RunSimulatorBarProps>) {
   let panel: SimulatorPanel = 'none'
@@ -943,25 +1224,22 @@ export function RunSimulatorBar(handle: Handle<RunSimulatorBarProps>) {
   let loadingRoles = false
   let smokeReport: StackSmokeChecklistReport | undefined
   let runningSmoke = false
+  let copiedFixture = false
 
   return () => {
+    const props = handle.props
     const {
       base,
       spec,
       config,
       traces = [],
       liveState,
-      activeCardTitle,
-      allowedUrlParams,
-      referencedRoles,
       onChange,
       onReset,
-      onClearTraces,
-      onFixBindingInDesign,
       inspectMode = false,
       onToggleInspectMode,
       connectionLabel = 'Simulator',
-    } = handle.props
+    } = props
     const active = isSimulatorActive(config, base)
     const isLiveConnection = connectionLabel.toLowerCase().includes('live')
     const summaryText = formatSimulatorSummary(config)
@@ -973,11 +1251,9 @@ export function RunSimulatorBar(handle: Handle<RunSimulatorBarProps>) {
       requestRender(handle)
     }
     const onToggleTools = () => {
-      if (toolsOpen || panel !== 'none') {
-        toolsOpen = false
+      toolsOpen = !(toolsOpen || panel !== 'none')
+      if (!toolsOpen) {
         panel = 'none'
-      } else {
-        toolsOpen = true
       }
       requestRender(handle)
     }
@@ -1040,31 +1316,28 @@ export function RunSimulatorBar(handle: Handle<RunSimulatorBarProps>) {
           onRunSmokeCheck,
           onTogglePanel,
         })}
-        {panel === 'sim'
-          ? renderSimulatorControls({
-              config,
-              allowedUrlParams,
-              loadedRoles,
-              rolesSource,
-              loadingRoles,
-              referencedRoles,
-              customRoleDraft,
-              onLoadLiveRoles,
-              onCustomRoleInput: (value) => {
-                customRoleDraft = value
-                requestRender(handle)
-              },
-              onAddCustomRole,
-              onChange,
-            })
-          : null}
-        {panel === 'trace'
-          ? renderTracePanel(traces, spec, onClearTraces, onFixBindingInDesign)
-          : null}
-        {panel === 'state' ? renderLiveStatePanel(liveState, activeCardTitle) : null}
-        {panel === 'smoke'
-          ? renderSmokeChecklistPanel(smokeReport, runningSmoke, onRunSmokeCheck)
-          : null}
+        {renderActiveSimulatorPanel({
+          panel,
+          props,
+          loadedRoles,
+          rolesSource,
+          loadingRoles,
+          customRoleDraft,
+          smokeReport,
+          runningSmoke,
+          copiedFixture,
+          onLoadLiveRoles,
+          onCustomRoleInput: (value) => {
+            customRoleDraft = value
+            requestRender(handle)
+          },
+          onAddCustomRole,
+          onRunSmokeCheck,
+          onCopiedFixture: () => {
+            copiedFixture = true
+            requestRender(handle)
+          },
+        })}
       </section>
     )
   }
@@ -1376,4 +1649,105 @@ const explainGuidance = css({
   fontSize: typeScale.xs,
   color: color.text,
   lineHeight: 1.4,
+})
+const causalHeaderBtns = css({
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '6px',
+  flexWrap: 'wrap',
+})
+const diffStrip = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  gap: '6px',
+  padding: '6px 8px',
+  borderRadius: '6px',
+  background: color.surface,
+  border: `1px solid ${color.border}`,
+})
+const diffStripLabel = css({
+  fontSize: typeScale.xxs,
+  fontWeight: 600,
+  color: color.textSecondary,
+})
+const diffChip = css({
+  display: 'inline-flex',
+  alignItems: 'center',
+  padding: '1px 6px',
+  borderRadius: '4px',
+  background: color.brandTint,
+  color: color.brandHover,
+  fontFamily: font.mono,
+  fontSize: typeScale.xxs,
+})
+const stateFlatCard = css({
+  display: 'grid',
+  gap: '6px',
+  padding: '6px 10px',
+  borderRadius: '6px',
+  border: `1px solid ${color.border}`,
+  background: color.surface,
+})
+const stateOverrideWrap = css({
+  width: '180px',
+  maxWidth: '100%',
+})
+const lineageChipRow = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  gap: '4px',
+  padding: '0 2px 2px',
+})
+const lineageChip = css({
+  appearance: 'none',
+  margin: 0,
+  padding: '2px 7px',
+  borderRadius: '999px',
+  border: `1px solid ${color.border}`,
+  background: color.surfaceSubtle,
+  color: color.brand,
+  fontFamily: 'inherit',
+  fontSize: typeScale.xxs,
+  fontWeight: 600,
+  cursor: 'pointer',
+  '&:hover:not(:disabled)': { borderColor: color.brand, background: color.brandTint },
+  '&:disabled': { cursor: 'default', opacity: 0.7 },
+})
+const predicateCausalBox = css({
+  display: 'grid',
+  gap: '8px',
+  paddingTop: '8px',
+  borderTop: `1px solid ${color.border}`,
+})
+const predicateList = css({
+  display: 'grid',
+  gap: '6px',
+})
+const predicateRow = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  gap: '8px',
+  padding: '6px 10px',
+  borderRadius: '6px',
+  border: `1px solid ${color.border}`,
+  background: color.surface,
+})
+const predicateCopy = css({
+  display: 'grid',
+  gap: '1px',
+  flex: '1 1 220px',
+  minWidth: 0,
+})
+const predicateTarget = css({
+  fontSize: typeScale.xs,
+  fontWeight: 600,
+  color: color.text,
+})
+const predicateExpr = css({
+  fontSize: typeScale.xxs,
+  fontFamily: font.mono,
+  color: color.textSecondary,
+  overflowWrap: 'anywhere',
 })

@@ -79,6 +79,35 @@ function buildOptionsForField(props: TemplateFieldProps): BindableValueOption[] 
   return collectBindableValues(props.spec, props.itemColumns, props.previewState)
 }
 
+function provenanceLabel(p: BindableValueOption['provenance']): string | undefined {
+  if (p === 'jde') {
+    return 'JDE'
+  }
+  if (p === 'cafeone') {
+    return 'CaféOne'
+  }
+  if (p === 'inferred') {
+    return 'Inferred'
+  }
+  return undefined
+}
+
+function renderBindMetaBadges(entry: BindableValueOption): RemixNode {
+  const prov = provenanceLabel(entry.provenance)
+  if (!entry.ddAlias && !entry.udcCode && !prov) {
+    return null
+  }
+  return (
+    <span mix={optionMetaRow}>
+      {entry.ddAlias ? <span mix={metaChipDd}>{`DD:${entry.ddAlias}`}</span> : null}
+      {entry.udcCode ? <span mix={metaChipUdc}>{`UDC ${entry.udcCode}`}</span> : null}
+      {prov ? (
+        <span mix={entry.provenance === 'jde' ? metaChipJde : metaChipInferred}>{prov}</span>
+      ) : null}
+    </span>
+  )
+}
+
 function typeBadgeLabel(valueType: BindableValueType): string {
   return valueType === 'boolean' ? 'bool' : valueType
 }
@@ -249,6 +278,7 @@ function renderSuggestionMenu(options: {
               <span mix={optionMain}>
                 <span mix={optionLabel}>{entry.label}</span>
                 <code mix={optionToken}>{entry.token}</code>
+                {renderBindMetaBadges(entry)}
               </span>
               <span mix={optionRight}>
                 <span mix={[typeBadgeBase, typeBadgeMix(entry.valueType)]}>
@@ -834,5 +864,51 @@ const hintCopy = css({
   margin: 0,
   fontSize: typeScale.xs,
   lineHeight: 1.4,
+  color: color.textSecondary,
+})
+
+const optionMetaRow = css({
+  display: 'inline-flex',
+  flexWrap: 'wrap',
+  gap: '4px',
+  marginTop: '2px',
+})
+
+const metaChipDd = css({
+  fontFamily: font.mono,
+  fontSize: typeScale.xxs,
+  fontWeight: 600,
+  padding: '0 4px',
+  borderRadius: '3px',
+  background: color.surfaceSubtle,
+  border: `1px solid ${color.border}`,
+  color: color.text,
+})
+
+const metaChipUdc = css({
+  fontFamily: font.mono,
+  fontSize: typeScale.xxs,
+  fontWeight: 600,
+  padding: '0 4px',
+  borderRadius: '3px',
+  background: color.brandTint,
+  color: color.brand,
+})
+
+const metaChipJde = css({
+  fontSize: typeScale.xxs,
+  fontWeight: 700,
+  padding: '0 4px',
+  borderRadius: '3px',
+  background: color.successTint,
+  color: color.successText,
+})
+
+const metaChipInferred = css({
+  fontSize: typeScale.xxs,
+  fontWeight: 600,
+  padding: '0 4px',
+  borderRadius: '3px',
+  background: color.surfaceSubtle,
   color: color.textSecondary,
 })

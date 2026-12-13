@@ -161,6 +161,9 @@ export interface OrchestratorStudioProps {
   readonly studioWriteClient?: StudioWriteClient | undefined
   readonly enterpriseOne?: EnterpriseOne | undefined
   readonly stacks?: readonly StackSpec[] | undefined
+  readonly focusOrchestrationName?: string | undefined
+  readonly returnStackTitle?: string | undefined
+  readonly onReturnToStack?: (() => void) | undefined
   readonly onOpenStack?: ((stackId: string) => void) | undefined
   readonly onCreateStackFromOrchestration?: ((doc: OrchestrationDocument) => void) | undefined
   readonly onExportGitBundle?: ((bundle: OrchestratorGitBundle) => void) | undefined
@@ -226,6 +229,7 @@ interface StudioWorkbenchState {
   showAllTestInputs: boolean
   liveRunConfirmOpen: boolean
   loadedClient?: StudioReadClient | undefined
+  appliedFocusOrchestration?: string | undefined
 }
 
 function outcomeTone(status: JdeOutcomeStatus): Tone {
@@ -1843,6 +1847,12 @@ function renderDocumentActions(options: {
         <Icon name="download" size={14} />
         Export Git Bundle
       </Button>
+      {props.onReturnToStack && props.returnStackTitle ? (
+        <Button size="sm" variant="secondary" onPress={props.onReturnToStack}>
+          <Icon name="arrowLeft" size={14} />
+          {`Back to ${props.returnStackTitle}`}
+        </Button>
+      ) : null}
       {props.onCreateStackFromOrchestration && st.componentId === 'orchestration' ? (
         <Button
           size="sm"
@@ -2517,9 +2527,43 @@ function syncClientCatalog(
     return
   }
   resetStateForClientSwitch(st, client)
+  st.appliedFocusOrchestration = undefined
   queueTask(() => {
     void loadComponentCatalog(st, client, st.componentId, onRender)
   })
+}
+
+function syncFocusedOrchestration(
+  st: StudioWorkbenchState,
+  client: StudioReadClient,
+  focusName: string | undefined,
+  queueTask: (fn: () => void) => void,
+  onRender: () => void,
+): void {
+  const trimmed = focusName?.trim()
+  if (!trimmed) {
+    st.appliedFocusOrchestration = undefined
+    return
+  }
+  if (st.appliedFocusOrchestration === trimmed || st.items.length === 0) {
+    return
+  }
+  st.appliedFocusOrchestration = trimmed
+  const lower = trimmed.toLowerCase()
+  const match = st.items.find(
+    (item) =>
+      item.name === trimmed ||
+      item.omwObjectName === trimmed ||
+      item.name.toLowerCase() === lower ||
+      item.omwObjectName.toLowerCase() === lower,
+  )
+  if (match !== undefined && match.omwObjectName !== st.selectedOmwId) {
+    queueTask(() => {
+      void loadSelectedUdo(st, client, match, onRender)
+    })
+  } else if (match === undefined) {
+    st.search = trimmed
+  }
 }
 
 function renderCenterStatusBanners(
@@ -2693,6 +2737,13 @@ export function OrchestratorStudio(handle: Handle<OrchestratorStudioProps>) {
     const client = props.studioClient ?? defaultClient
     const writeClient = props.studioWriteClient ?? defaultWriteClient
     syncClientCatalog(st, client, (fn) => handle.queueTask(fn), onRender)
+    syncFocusedOrchestration(
+      st,
+      client,
+      props.focusOrchestrationName,
+      (fn) => handle.queueTask(fn),
+      onRender,
+    )
     const history = st.draftHistory
     const draft = history?.present
     const original = st.originalDoc

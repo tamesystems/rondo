@@ -1,12 +1,19 @@
 import { css } from 'remix/component'
 
-import { darkTokens, resolveTokens, tokens } from './tokens.ts'
+import { darkTokens, highContrastTokens, resolveTokens, tokens } from './tokens.ts'
 
 // Oracle JET Redwood semantic tokens (compiled via Kento DTCG 2025.10) adapted for desktop
 // EnterpriseOne Classic Pages: warm stone surfaces, Redwood Bark primary CTAs, Redwood Teal
 // interactive accents & focus rings, Redwood Warm Gold dark-header accents, and compact ERP density.
 
-export type ThemeMode = 'light' | 'dark'
+export type ThemeMode = 'light' | 'dark' | 'high-contrast'
+
+export function nextThemeMode(current: ThemeMode): ThemeMode {
+  if (current === 'light') {
+    return 'dark'
+  }
+  return current === 'dark' ? 'high-contrast' : 'light'
+}
 
 /** Resolved Oracle JET Redwood light palette values (verified for WCAG AA contrast). */
 export const lightColor = {
@@ -154,12 +161,62 @@ export const darkThemeScope = css({
   },
 })
 
+/** Resolved Oracle JET Redwood WCAG AAA high-contrast desktop palette compiled by Kento. */
+export const highContrastColor: Record<keyof typeof lightColor, string> = {
+  page: highContrastTokens['palette.neutral.20'],
+  surface: highContrastTokens['palette.neutral.0'],
+  surfaceSubtle: highContrastTokens['palette.neutral.30'],
+  headerBg: highContrastTokens['palette.neutral.190'],
+  headerBorder: highContrastTokens['palette.neutral.190'],
+  headerText: highContrastTokens['palette.neutral.0'],
+  headerMuted: highContrastTokens['palette.neutral.40'],
+  headerAccent: darkTokens['palette.brand.40'],
+  headerLink: darkTokens['palette.brand.40'],
+  text: highContrastTokens['palette.neutral.190'],
+  textSecondary: highContrastTokens['palette.neutral.170'],
+  border: highContrastTokens['palette.neutral.140'],
+  borderStrong: highContrastTokens['palette.neutral.190'],
+  action: highContrastTokens['palette.brand.120'],
+  actionHover: highContrastTokens['palette.brand.140'],
+  actionText: highContrastTokens['palette.neutral.0'],
+  brand: highContrastTokens['palette.brand.120'],
+  brandHover: highContrastTokens['palette.brand.140'],
+  brandTint: highContrastTokens['palette.brand.20'],
+  brandTintStrong: highContrastTokens['palette.brand.30'],
+  success: highContrastTokens['palette.success.120'],
+  successTint: highContrastTokens['palette.success.20'],
+  successText: highContrastTokens['palette.success.120'],
+  danger: highContrastTokens['palette.danger.120'],
+  dangerHover: highContrastTokens['palette.danger.150'],
+  dangerTint: highContrastTokens['palette.danger.20'],
+  dangerRow: highContrastTokens['palette.danger.10'],
+  dangerText: highContrastTokens['palette.danger.120'],
+  dangerButtonText: highContrastTokens['palette.neutral.0'],
+  warning: highContrastTokens['palette.warning.120'],
+  warningTint: highContrastTokens['palette.warning.20'],
+  neutral: highContrastTokens['palette.neutral.170'],
+  neutralTint: highContrastTokens['palette.neutral.30'],
+  focus: highContrastTokens['palette.brand.120'],
+  accent: highContrastTokens['palette.brand.120'],
+  scrim: highContrastTokens['core.bg.scrim'],
+}
+
+/** Applies Oracle JET Redwood WCAG AAA high-contrast variables. */
+export const highContrastThemeScope = css({
+  ...buildThemeVarMap(highContrastColor),
+  '--e1-select-chevron': selectChevronLight,
+  colorScheme: 'light',
+})
+
 const THEME_STORAGE_KEY = 'e1-pages.theme.v1'
 
 export function readSavedTheme(): ThemeMode {
   try {
-    if (typeof localStorage !== 'undefined' && localStorage.getItem(THEME_STORAGE_KEY) === 'dark') {
-      return 'dark'
+    if (typeof localStorage !== 'undefined') {
+      const saved = localStorage.getItem(THEME_STORAGE_KEY)
+      if (saved === 'dark' || saved === 'high-contrast') {
+        return saved
+      }
     }
   } catch {
     // Ignore storage access restrictions inside sandboxed iframes.
@@ -285,7 +342,7 @@ export const twoColumns = css({
   gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)',
   alignItems: 'stretch',
   '@media (max-width: 880px)': { gridTemplateColumns: 'minmax(0, 1fr)' },
-  '@container (max-width: 520px)': { gridTemplateColumns: 'minmax(0, 1fr)' },
+  '@container (max-width: 640px)': { gridTemplateColumns: 'minmax(0, 1fr)' },
 })
 
 export const sectionTitle = css({

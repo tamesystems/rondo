@@ -46,6 +46,7 @@
     "player:dev": "pnpm --filter @tamesystems/rondo-player dev",
     "preview": "pnpm --filter @tamesystems/rondo-studio preview",
     "release": "node scripts/release.ts",
+    "shots": "pnpm run stacks:build && pnpm run player:build && node scripts/shots.ts",
     "sim": "vp test run packages/rondo-stacks/src/simulation.test.ts",
     "smoke": "pnpm run smoke:stacks",
     "smoke:all": "pnpm run smoke:stacks && pnpm run smoke:player",
@@ -62,7 +63,11 @@
     "theme:audit": "kento audit",
     "theme:check": "kento check && kento lint && kento test && kento build --check && kento audit",
     "theme:generate": "kento build",
-    "verify": "vp check && pnpm run theme:check && pnpm run check:jde-drift && pnpm run check:statecharts && pnpm run ecosystem:build && pnpm run ecosystem:api && vp test run"
+    "verify": "vp check && pnpm run theme:check && pnpm run check:jde-drift && pnpm run check:statecharts && pnpm run ecosystem:build && pnpm run ecosystem:api && vp test run",
+    "web:build": "pnpm --filter @tamesystems/rondo-web build",
+    "web:deploy": "pnpm --filter @tamesystems/rondo-web run deploy",
+    "web:dev": "pnpm --filter @tamesystems/rondo-web dev",
+    "web:preview": "pnpm --filter @tamesystems/rondo-web preview"
   },
   "devDependencies": {
     "@arethetypeswrong/cli": "^0.18.5",

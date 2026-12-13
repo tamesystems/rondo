@@ -410,6 +410,12 @@ export interface FormFieldSpec {
   /** Column span inside a 2-column form (`2` spans full width). */
   readonly colSpan?: 1 | 2 | undefined
   readonly maxLength?: number | undefined
+  /** Optional JD Edwards Data Dictionary alias (e.g. `LITM`, `MCU`, `LOTN`, `LOTS`, `AN8`). */
+  readonly ddAlias?: string | undefined
+  /** Optional JD Edwards Data Dictionary display decimals (`CDEC`). */
+  readonly decimals?: number | undefined
+  /** Indicates whether field metadata came from JD Edwards metadata or was inferred locally. */
+  readonly metadataSource?: 'jde' | 'inferred' | undefined
   readonly min?: number | undefined
   readonly max?: number | undefined
   readonly step?: number | undefined

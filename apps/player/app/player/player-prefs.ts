@@ -1,10 +1,112 @@
-import type { CatalogStackEntry } from '@tamesystems/rondo-stacks'
+import type { CatalogStackEntry, StackBlock, StackSpec } from '@tamesystems/rondo-stacks'
 
-// Per-user pinned & recently opened Stack preferences in localStorage plus shareable deep-link builder.
+// Per-user pinned & recently opened Stack preferences, Level-2 Personalize overlay, and shareable deep-link builder.
 
 const PINNED_PREFIX = 'e1-player.pinned.v1.'
 const RECENT_PREFIX = 'e1-player.recent.v1.'
+const PERSONALIZE_PREFIX = 'e1-player.personalize.v1.'
 const MAX_RECENTS = 12
+
+export interface StackPersonalizeOverlay {
+  readonly customTitle?: string | undefined
+  readonly hiddenColumns: readonly string[]
+}
+
+export function loadPersonalizeOverlay(
+  userId: string,
+  stackId: string,
+  storage: Storage | undefined = getStorage(),
+): StackPersonalizeOverlay {
+  if (!storage) {
+    return { hiddenColumns: [] }
+  }
+  try {
+    const raw = storage.getItem(`${PERSONALIZE_PREFIX}${userId.trim() || 'default'}.${stackId}`)
+    if (!raw) {
+      return { hiddenColumns: [] }
+    }
+    const parsed = JSON.parse(raw) as Partial<StackPersonalizeOverlay>
+    const hiddenColumns = Array.isArray(parsed.hiddenColumns)
+      ? parsed.hiddenColumns.filter((c): c is string => typeof c === 'string' && c.trim() !== '')
+      : []
+    const customTitle =
+      typeof parsed.customTitle === 'string' && parsed.customTitle.trim() !== ''
+        ? parsed.customTitle.trim()
+        : undefined
+    return { customTitle, hiddenColumns }
+  } catch {
+    return { hiddenColumns: [] }
+  }
+}
+
+export function savePersonalizeOverlay(
+  userId: string,
+  stackId: string,
+  overlay: StackPersonalizeOverlay,
+  storage: Storage | undefined = getStorage(),
+): void {
+  if (!storage) {
+    return
+  }
+  try {
+    const key = `${PERSONALIZE_PREFIX}${userId.trim() || 'default'}.${stackId}`
+    if (!overlay.customTitle && overlay.hiddenColumns.length === 0) {
+      storage.removeItem(key)
+    } else {
+      storage.setItem(key, JSON.stringify(overlay))
+    }
+  } catch {
+    // Ignore storage quota errors gracefully.
+  }
+}
+
+function applyHiddenColumnsToBlocks(
+  blocks: readonly StackBlock[],
+  hidden: ReadonlySet<string>,
+): StackBlock[] {
+  return blocks.map((block) => {
+    if (block.kind === 'table') {
+      const visibleCols = block.columns.filter((c) => !hidden.has(c.key))
+      return {
+        ...block,
+        columns: visibleCols.length > 0 ? visibleCols : block.columns,
+      }
+    }
+    if (block.kind === 'section') {
+      return { ...block, blocks: applyHiddenColumnsToBlocks(block.blocks, hidden) }
+    }
+    if (block.kind === 'split') {
+      return {
+        ...block,
+        left: applyHiddenColumnsToBlocks(block.left, hidden),
+        right: applyHiddenColumnsToBlocks(block.right, hidden),
+      }
+    }
+    return block
+  })
+}
+
+/** Non-destructively applies a user's personal Level-2 overlay to a published StackSpec. */
+export function applyPersonalizeOverlay(
+  spec: StackSpec,
+  overlay: StackPersonalizeOverlay,
+): StackSpec {
+  const hidden = new Set(overlay.hiddenColumns)
+  if (!overlay.customTitle && hidden.size === 0) {
+    return spec
+  }
+  return {
+    ...spec,
+    meta: overlay.customTitle ? { ...spec.meta, title: overlay.customTitle } : spec.meta,
+    cards:
+      hidden.size > 0
+        ? spec.cards.map((card) => ({
+            ...card,
+            blocks: applyHiddenColumnsToBlocks(card.blocks, hidden),
+          }))
+        : spec.cards,
+  }
+}
 
 function getStorage(): Storage | undefined {
   try {

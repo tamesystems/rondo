@@ -125,7 +125,12 @@ import {
   trRuleWarning,
   trStyle,
 } from './block-styles.ts'
-import { makePreviewRows, TONE_ICONS, type BlockCallbacks } from './block-types.ts'
+import {
+  makeDensePreviewRows,
+  makePreviewRows,
+  TONE_ICONS,
+  type BlockCallbacks,
+} from './block-types.ts'
 import { isColumnSelected } from './canvas-decorator.tsx'
 import { renderHandheldTableCards } from './HandheldTableCards.tsx'
 
@@ -2498,6 +2503,32 @@ function renderTableBodySection(options: {
   })
 }
 
+function resolveEditorTableRows(
+  block: Extract<StackBlock, { kind: 'table' }>,
+  liveRows: readonly Readonly<Record<string, unknown>>[],
+  editor: BlockCallbacks['editor'],
+): {
+  readonly allRows: readonly Readonly<Record<string, unknown>>[]
+  readonly isPreview: boolean
+} {
+  if (editor === undefined) {
+    return { allRows: liveRows, isPreview: false }
+  }
+  if (editor.previewScenario === 'empty') {
+    return { allRows: [], isPreview: false }
+  }
+  const hasExplicitState =
+    editor.previewState !== undefined &&
+    Object.prototype.hasOwnProperty.call(editor.previewState, block.rowsPath)
+  if (hasExplicitState || liveRows.length > 0) {
+    return { allRows: liveRows, isPreview: false }
+  }
+  if (editor.previewScenario === 'dense') {
+    return { allRows: makeDensePreviewRows(block.columns, 25), isPreview: true }
+  }
+  return { allRows: makePreviewRows(block.columns), isPreview: true }
+}
+
 export function renderTableBlock(
   block: Extract<StackBlock, { kind: 'table' }>,
   ctx: EvalContext,
@@ -2505,8 +2536,7 @@ export function renderTableBlock(
 ): RemixNode {
   const isEditor = callbacks.editor !== undefined
   const liveRows = toRowRecords(readPath(ctx.state, block.rowsPath))
-  const isPreview = liveRows.length === 0 && isEditor
-  const allRows = isPreview ? makePreviewRows(block.columns) : liveRows
+  const { allRows, isPreview } = resolveEditorTableRows(block, liveRows, callbacks.editor)
   if (allRows.length === 0) {
     return renderEmptyTableBlock(block, isEditor, callbacks)
   }

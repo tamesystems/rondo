@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vite-plus/test'
 
-import type { CatalogStackEntry } from '@tamesystems/rondo-stacks'
+import type { CatalogStackEntry, StackSpec } from '@tamesystems/rondo-stacks'
 
 import {
+  applyPersonalizeOverlay,
   buildShareableStackUrl,
+  loadPersonalizeOverlay,
   loadPinnedIds,
   loadRecentIds,
   recordRecentId,
+  savePersonalizeOverlay,
   sortEntriesByPrefs,
   togglePinnedId,
 } from './player-prefs.ts'
@@ -83,5 +86,58 @@ describe('E1 Stack Player preferences & deep links', () => {
     expect(url).toBe(
       'https://jde.example/e1pages/player/home.html?stack=held-orders&branchPlant=00030',
     )
+  })
+
+  it('persists and applies non-destructive Level-2 Personalize overlays', () => {
+    const storage = memoryStorage()
+    expect(loadPersonalizeOverlay('USER1', 'lot-exp', storage)).toEqual({ hiddenColumns: [] })
+    savePersonalizeOverlay(
+      'USER1',
+      'lot-exp',
+      { customTitle: 'My Plant 30 Lots', hiddenColumns: ['memo'] },
+      storage,
+    )
+    const loaded = loadPersonalizeOverlay('USER1', 'lot-exp', storage)
+    expect(loaded).toEqual({ customTitle: 'My Plant 30 Lots', hiddenColumns: ['memo'] })
+
+    const baseSpec: StackSpec = {
+      version: 1,
+      meta: { id: 'lot-exp', title: 'Lot Expirations' },
+      initialCard: 'main',
+      orchestrations: {},
+      initialState: {},
+      cards: [
+        {
+          id: 'main',
+          title: 'Main',
+          blocks: [
+            {
+              kind: 'table',
+              id: 'tbl',
+              title: 'Lots',
+              rowsPath: 'rows',
+              columns: [
+                { key: 'lot', label: 'Lot' },
+                { key: 'memo', label: 'Memo' },
+              ],
+            },
+          ],
+        },
+      ],
+    }
+
+    const personalized = applyPersonalizeOverlay(baseSpec, loaded)
+    expect(personalized.meta.title).toBe('My Plant 30 Lots')
+    const tableBlock = personalized.cards[0]?.blocks[0]
+    expect(tableBlock?.kind === 'table' ? tableBlock.columns.map((c) => c.key) : []).toEqual([
+      'lot',
+    ])
+    // Never removes the last remaining column
+    const allHidden = applyPersonalizeOverlay(baseSpec, { hiddenColumns: ['lot', 'memo'] })
+    const keptTable = allHidden.cards[0]?.blocks[0]
+    expect(keptTable?.kind === 'table' ? keptTable.columns.map((c) => c.key) : []).toEqual([
+      'lot',
+      'memo',
+    ])
   })
 })

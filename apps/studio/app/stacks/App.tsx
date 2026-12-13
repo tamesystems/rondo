@@ -49,6 +49,7 @@ import {
   elevation,
   Icon,
   ModalDialog,
+  nextThemeMode,
   PageHeader,
   PageShell,
   readSavedTheme,
@@ -68,6 +69,7 @@ import {
 
 import { buildVersion, config } from './app-config.ts'
 import { createOfflineEnterpriseOne } from './dev-mock.ts'
+import { computeStateDiff, type StateDiffEntry } from './causal-debug.ts'
 import { DirectAisConnectModal, type DirectAisConnection } from './DirectAisConnectModal.tsx'
 import { DiscoverPanel } from './DiscoverPanel.tsx'
 import { JdeSetupHealthModal } from './JdeSetupHealthModal.tsx'
@@ -86,20 +88,36 @@ import {
   defaultSimulatorConfig,
   RunSimulatorBar,
   wrapSimulatedEnterpriseOne,
+  type SimulatedNetworkMode,
   type SimulatorCallTrace,
   type SimulatorConfig,
 } from './RunSimulatorBar.tsx'
 import { SpecEditorPanel } from './SpecEditorPanel.tsx'
 import { ImportStackModal } from './studio/ImportStackModal.tsx'
 import type { StackLifecycleActions } from './studio/InspectorParts.tsx'
-import { VisualStudio } from './studio/VisualStudio.tsx'
+import {
+  VisualStudio,
+  type CanvasViewportMode,
+  type StudioInitialPanel,
+} from './studio/VisualStudio.tsx'
 
-type WorkbenchMode = 'run' | 'design' | 'json' | 'orchestrator'
-type StagePreviewMode = 'desktop' | 'cafeone' | 'handheld' | 'ignition'
+export type WorkbenchMode = 'run' | 'design' | 'json' | 'orchestrator'
+export type StagePreviewMode = 'desktop' | 'cafeone' | 'handheld' | 'ignition'
 
 export interface StacksWorkbenchAppProps {
   readonly enterpriseOne?: EnterpriseOne | undefined
   readonly bakedSpec?: StackSpec | undefined
+  /** Boot straight into the built-in offline EnterpriseOne sandbox when not embedded in JAS. */
+  readonly defaultOfflineSandbox?: boolean | undefined
+  /** Optional custom header (e.g. unified marketing/docs/studio site nav). */
+  readonly header?: RemixNode | undefined
+  /** Optional controlled Redwood theme mode synced with a parent shell. */
+  readonly theme?: ThemeMode | undefined
+  readonly onToggleTheme?: (() => void) | undefined
+  readonly initialMode?: WorkbenchMode | undefined
+  readonly initialPreview?: StagePreviewMode | undefined
+  readonly initialStackId?: string | undefined
+  readonly onModeChange?: ((mode: WorkbenchMode) => void) | undefined
 }
 
 const MODES: readonly (readonly [WorkbenchMode, string, IconName])[] = [
@@ -380,6 +398,7 @@ interface ActiveViewOptions {
   readonly creating: boolean
   readonly mode: WorkbenchMode
   readonly orchestratorMounted: boolean
+  readonly runMounted: boolean
   readonly catalog: readonly StackSpec[]
   readonly catalogIds: readonly string[]
   readonly activeStack: StackSpec | undefined
@@ -390,8 +409,21 @@ interface ActiveViewOptions {
   readonly simulator: SimulatorConfig
   readonly traces: readonly SimulatorCallTrace[]
   readonly liveState: Readonly<Record<string, unknown>> | undefined
+  readonly stateDiffs: readonly StateDiffEntry[]
+  readonly stateOverrideCommand?:
+    | { readonly seq: number; readonly key: string; readonly value: unknown }
+    | undefined
   readonly activeRunCardId: string | undefined
+  readonly onOverrideStateKey: (key: string, value: string) => void
   readonly pendingDesignSelection?: StackSelection | undefined
+  readonly initialDesignCardId?: string | undefined
+  readonly initialDesignViewport?: CanvasViewportMode | undefined
+  readonly initialDesignPanel?: StudioInitialPanel | undefined
+  readonly initialDesignFocusMode?: boolean | undefined
+  readonly missingStackId?: string | undefined
+  readonly onDismissMissingStack?: (() => void) | undefined
+  readonly onStartCreateFromMissing?: (() => void) | undefined
+  readonly onOpenImportFromMissing?: (() => void) | undefined
   readonly inspectMode: boolean
   readonly previewMode: StagePreviewMode
   readonly ignitionTagBridge: MemoryTagBridge
@@ -402,6 +434,10 @@ interface ActiveViewOptions {
   readonly simScanDraft: string
   readonly simulatedScan?: { readonly seq: number; readonly value: string } | undefined
   readonly onOpenStackInDesign: (stackId: string) => void
+  readonly onOpenInOrchestrator?: ((orchName: string) => void) | undefined
+  readonly focusOrchestrationName?: string | undefined
+  readonly returnStackTitle?: string | undefined
+  readonly onReturnToStack?: (() => void) | undefined
   readonly onCreateStackFromOrchestration: (doc: OrchestrationDocument) => void
   readonly onSetPreviewMode: (mode: StagePreviewMode) => void
   readonly onToggleIgnitionGateway: () => void
@@ -604,6 +640,7 @@ function renderDeviceStageBezel(options: {
         tagBridge={previewMode === 'ignition' ? view.ignitionTagBridge : undefined}
         gatewayConnected={previewMode === 'ignition' ? view.ignitionGatewayConnected : true}
         simulatedScan={view.simulatedScan}
+        stateOverrideCommand={view.stateOverrideCommand}
         inspectMode={view.inspectMode}
         onInspectTarget={view.onInspectTarget}
         onStateChange={view.onLiveStateChange}
@@ -645,6 +682,8 @@ function renderRunStageView(options: ActiveViewOptions, activeStack: StackSpec):
         connectionLabel={options.isOfflineMock ? 'Offline Sandbox' : 'Live AIS'}
         traces={options.traces}
         liveState={options.liveState}
+        stateDiffs={options.stateDiffs}
+        activeCardId={options.activeRunCardId}
         activeCardTitle={activeCardTitle}
         allowedUrlParams={activeStack.urlParams}
         referencedRoles={collectSpecReferencedRoles(activeStack)}
@@ -654,6 +693,8 @@ function renderRunStageView(options: ActiveViewOptions, activeStack: StackSpec):
         onReset={options.onSimulatorReset}
         onClearTraces={options.onClearTraces}
         onFixBindingInDesign={options.onFixBindingInDesign}
+        onJumpSelection={options.onInspectTarget}
+        onOverrideStateKey={options.onOverrideStateKey}
       />
       {renderRunStageHeader(activeStack, previewMode, options.onSetPreviewMode)}
       {!isHandheld ? previewBar : null}
@@ -663,6 +704,54 @@ function renderRunStageView(options: ActiveViewOptions, activeStack: StackSpec):
       </div>
     </section>
   )
+}
+
+function renderMissingStackState(options: ActiveViewOptions): RemixNode {
+  return (
+    <StateScreen
+      icon="alert"
+      tone="warning"
+      title={`Stack "${options.missingStackId}" was not found`}
+      message="This browser does not have a local draft with that Stack ID. Open your default Stack, import a saved .stack.json file, or create a new Stack."
+      actions={
+        <div mix={createActions}>
+          <Button variant="primary" onPress={() => options.onDismissMissingStack?.()}>
+            Open default Stack
+          </Button>
+          <Button variant="secondary" onPress={() => options.onOpenImportFromMissing?.()}>
+            <Icon name="upload" size={14} />
+            Import .stack.json
+          </Button>
+          <Button variant="secondary" onPress={() => options.onStartCreateFromMissing?.()}>
+            Create new Stack
+          </Button>
+        </div>
+      }
+    />
+  )
+}
+
+function renderActiveStackBody(options: ActiveViewOptions, activeStack: StackSpec): RemixNode {
+  if (options.mode === 'design') {
+    return (
+      <VisualStudio
+        spec={activeStack}
+        enterpriseOne={options.e1}
+        initialSelection={options.pendingDesignSelection}
+        initialCardId={options.initialDesignCardId}
+        initialViewport={options.initialDesignViewport}
+        initialPanel={options.initialDesignPanel}
+        initialFocusMode={options.initialDesignFocusMode}
+        lastFailedTrace={options.traces.find((t) => t.status === 'error' || t.status === 'unknown')}
+        onOpenInOrchestrator={options.onOpenInOrchestrator}
+        onChange={options.onUpdateInPlace}
+        stackActions={options.stackActions}
+      />
+    )
+  }
+  return options.mode === 'json' ? (
+    <SpecEditorPanel spec={activeStack} onApply={options.onSelectOrInsert} />
+  ) : null
 }
 
 function renderActiveView(options: ActiveViewOptions): RemixNode {
@@ -677,6 +766,9 @@ function renderActiveView(options: ActiveViewOptions): RemixNode {
         studioWriteClient={options.studioWriteClient}
         enterpriseOne={e1}
         stacks={options.catalog}
+        focusOrchestrationName={options.focusOrchestrationName}
+        returnStackTitle={options.returnStackTitle}
+        onReturnToStack={options.onReturnToStack}
         onOpenStack={options.onOpenStackInDesign}
         onCreateStackFromOrchestration={options.onCreateStackFromOrchestration}
       />
@@ -714,30 +806,30 @@ function renderActiveView(options: ActiveViewOptions): RemixNode {
       </>
     )
   }
+  if (options.missingStackId !== undefined) {
+    return (
+      <>
+        {orchestratorNode}
+        {renderMissingStackState(options)}
+      </>
+    )
+  }
   const { activeStack } = options
   if (activeStack === undefined) {
     return orchestratorNode
   }
-  let body: RemixNode
-  if (options.mode === 'design') {
-    body = (
-      <VisualStudio
-        spec={activeStack}
-        enterpriseOne={e1}
-        initialSelection={options.pendingDesignSelection}
-        onChange={options.onUpdateInPlace}
-        stackActions={options.stackActions}
-      />
-    )
-  } else if (options.mode === 'json') {
-    body = <SpecEditorPanel spec={activeStack} onApply={options.onSelectOrInsert} />
-  } else {
-    body = renderRunStageView(options, activeStack)
-  }
+  const isRun = options.mode === 'run'
+  const runNode =
+    isRun || options.runMounted ? (
+      <div style={{ display: isRun ? 'block' : 'none' }} data-run-keepalive="true">
+        {renderRunStageView(options, activeStack)}
+      </div>
+    ) : null
   return (
     <>
       {orchestratorNode}
-      {body}
+      {runNode}
+      {renderActiveStackBody(options, activeStack)}
     </>
   )
 }
@@ -1057,8 +1149,15 @@ interface WorkbenchState {
   devGatewayProbed: boolean
   catalog: StackSpec[]
   selectedId: string
+  missingStackId: string | undefined
+  initialSimNetwork: SimulatedNetworkMode | undefined
+  initialDesignCardId: string | undefined
+  initialDesignViewport: CanvasViewportMode | undefined
+  initialDesignPanel: StudioInitialPanel | undefined
+  initialDesignFocusMode: boolean
   activeMode: WorkbenchMode
   orchestratorMounted: boolean
+  runMounted: boolean
   creating: boolean
   exporting: boolean
   exportModalOpen: boolean
@@ -1068,6 +1167,10 @@ interface WorkbenchState {
   simulator: SimulatorConfig | undefined
   runTraces: SimulatorCallTrace[]
   liveState: Readonly<Record<string, unknown>> | undefined
+  stateDiffs: readonly StateDiffEntry[]
+  stateOverrideCommand:
+    | { readonly seq: number; readonly key: string; readonly value: unknown }
+    | undefined
   activeRunCardId: string | undefined
   pendingDesignSelection: StackSelection | undefined
   inspectMode: boolean
@@ -1088,9 +1191,14 @@ interface WorkbenchState {
   studioClient: StudioReadClient
   studioWriteClient: StudioWriteClient
   studioClientKey: string
+  focusOrchestrationName: string | undefined
+  returnToStackId: string | undefined
 }
 
-function readInitialModeFromUrl(): WorkbenchMode {
+function readInitialModeFromUrl(override?: WorkbenchMode): WorkbenchMode {
+  if (override !== undefined) {
+    return override
+  }
   try {
     const mode = new URLSearchParams(window.location.search).get('mode')
     if (mode === 'orchestrator' || mode === 'design' || mode === 'json' || mode === 'run') {
@@ -1100,6 +1208,99 @@ function readInitialModeFromUrl(): WorkbenchMode {
     // Non-browser environment
   }
   return 'run'
+}
+
+function readInitialPreviewFromUrl(override?: StagePreviewMode): StagePreviewMode {
+  if (override !== undefined) {
+    return override
+  }
+  try {
+    const preview = new URLSearchParams(window.location.search).get('preview')
+    if (
+      preview === 'desktop' ||
+      preview === 'cafeone' ||
+      preview === 'handheld' ||
+      preview === 'ignition'
+    ) {
+      return preview
+    }
+  } catch {
+    // Non-browser environment
+  }
+  return 'desktop'
+}
+
+function readUrlParam(key: string): string | undefined {
+  try {
+    const val = new URLSearchParams(window.location.search).get(key)?.trim()
+    return val && val !== '' ? val : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function readInitialThemeFromUrl(): ThemeMode | undefined {
+  const raw = readUrlParam('theme')
+  return raw === 'dark' || raw === 'light' || raw === 'high-contrast' ? raw : undefined
+}
+
+function readInitialSimFromUrl(): SimulatedNetworkMode | undefined {
+  const raw = readUrlParam('sim')
+  if (
+    raw === 'normal' ||
+    raw === 'dryRun' ||
+    raw === 'slow' ||
+    raw === 'error' ||
+    raw === 'unknown' ||
+    raw === 'empty'
+  ) {
+    return raw
+  }
+  return undefined
+}
+
+function readInitialViewportFromUrl(): CanvasViewportMode | undefined {
+  const raw = readUrlParam('viewport')
+  if (
+    raw === 'full' ||
+    raw === 'e1' ||
+    raw === 'cafeone' ||
+    raw === 'handheld' ||
+    raw === 'hmi' ||
+    raw === 'print'
+  ) {
+    return raw
+  }
+  return undefined
+}
+
+function readInitialPanelFromUrl(): StudioInitialPanel | undefined {
+  const raw = readUrlParam('panel')
+  if (
+    raw === 'outline' ||
+    raw === 'copilot' ||
+    raw === 'preflight' ||
+    raw === 'history' ||
+    raw === 'flowMap'
+  ) {
+    return raw
+  }
+  return undefined
+}
+
+function readInitialStackIdFromUrl(
+  catalog: readonly StackSpec[],
+  fallbackId: string,
+  override?: string,
+): { readonly selectedId: string; readonly missingStackId: string | undefined } {
+  const candidate = override ?? readUrlParam('stack')
+  if (candidate !== undefined) {
+    if (catalog.some((item) => item.meta.id === candidate)) {
+      return { selectedId: candidate, missingStackId: undefined }
+    }
+    return { selectedId: fallbackId, missingStackId: candidate }
+  }
+  return { selectedId: fallbackId, missingStackId: undefined }
 }
 
 function isMockOnlySample(spec: StackSpec | undefined): boolean {
@@ -1130,24 +1331,44 @@ function ensureLiveFriendlyDefault(
   return { catalog: [liveDefault, ...catalog], selectedId: liveDefault.meta.id }
 }
 
-function createWorkbenchState(hasProvidedHost: boolean): WorkbenchState {
+function createWorkbenchState(options: {
+  readonly hasProvidedHost: boolean
+  readonly defaultOfflineSandbox: boolean
+  readonly initialMode?: WorkbenchMode | undefined
+  readonly initialPreview?: StagePreviewMode | undefined
+  readonly initialStackId?: string | undefined
+  readonly onModeChange?: ((mode: WorkbenchMode) => void) | undefined
+}): WorkbenchState {
   const initial = loadDraftCatalog()
-  const initialMode = readInitialModeFromUrl()
+  const initialMode = readInitialModeFromUrl(options.initialMode)
+  const initialPreview = readInitialPreviewFromUrl(options.initialPreview)
   const isLiveStart =
-    !hasProvidedHost &&
+    !options.hasProvidedHost &&
     (findHost() !== undefined || (import.meta.env.DEV && config.aisProxyPath !== undefined))
   const resolved = isLiveStart
     ? ensureLiveFriendlyDefault(initial.catalog, initial.selectedId)
     : initial
+  const { selectedId, missingStackId } = readInitialStackIdFromUrl(
+    resolved.catalog,
+    resolved.selectedId,
+    options.initialStackId,
+  )
   return {
     fallback: undefined,
     offlineHost: undefined,
     devStudioGateway: undefined,
     devGatewayProbed: false,
     catalog: resolved.catalog,
-    selectedId: resolved.selectedId,
+    selectedId,
+    missingStackId,
+    initialSimNetwork: readInitialSimFromUrl(),
+    initialDesignCardId: readUrlParam('card'),
+    initialDesignViewport: readInitialViewportFromUrl(),
+    initialDesignPanel: readInitialPanelFromUrl(),
+    initialDesignFocusMode: readUrlParam('focus') === '1',
     activeMode: initialMode,
     orchestratorMounted: initialMode === 'orchestrator',
+    runMounted: initialMode === 'run',
     creating: false,
     exporting: false,
     exportModalOpen: false,
@@ -1157,10 +1378,12 @@ function createWorkbenchState(hasProvidedHost: boolean): WorkbenchState {
     simulator: undefined,
     runTraces: [],
     liveState: undefined,
+    stateDiffs: [],
+    stateOverrideCommand: undefined,
     activeRunCardId: undefined,
     pendingDesignSelection: undefined,
     inspectMode: false,
-    previewMode: 'desktop',
+    previewMode: initialPreview,
     ignitionGatewayConnected: true,
     ignitionPerspectiveDark: false,
     ignitionReauthOpen: false,
@@ -1173,10 +1396,12 @@ function createWorkbenchState(hasProvidedHost: boolean): WorkbenchState {
     healthModalOpen: false,
     promotionModalOpen: false,
     directConnection: undefined,
-    offlineSandboxActive: false,
+    offlineSandboxActive: options.defaultOfflineSandbox && findHost() === undefined,
     studioClient: createOfflineStudioClient(),
     studioWriteClient: createOfflineStudioWriteClient(),
     studioClientKey: 'offline',
+    focusOrchestrationName: undefined,
+    returnToStackId: undefined,
   }
 }
 
@@ -1354,6 +1579,8 @@ function createStackSpecFromOrchestration(
 function resetRuntimeStateForStack(st: WorkbenchState, stack: StackSpec | undefined): void {
   st.runTraces = []
   st.liveState = undefined
+  st.stateDiffs = []
+  st.stateOverrideCommand = undefined
   st.activeRunCardId = undefined
   st.inspectMode = false
   st.pendingDesignSelection = undefined
@@ -1379,6 +1606,7 @@ function upsertCatalogStack(st: WorkbenchState, next: StackSpec, switchToRun: bo
   st.catalog =
     idx >= 0 ? st.catalog.map((item, i) => (i === idx ? next : item)) : [next, ...st.catalog]
   st.selectedId = next.meta.id
+  st.missingStackId = undefined
   st.creating = false
   if (switchToRun) {
     st.activeMode = 'run'
@@ -1559,6 +1787,7 @@ function jumpToDesignBinding(st: WorkbenchState, bindingKey: string, onRender: (
 
 function selectWorkbenchStack(st: WorkbenchState, value: string, onRender: () => void): void {
   st.selectedId = value
+  st.missingStackId = undefined
   st.creating = false
   st.exportNotice = undefined
   const nextStack = st.catalog.find((item) => item.meta.id === value)
@@ -1779,6 +2008,89 @@ function addSampleIgnitionTagsToWorkbench(
   onRender()
 }
 
+function buildDesignDeepLinkOptions(st: WorkbenchState, onRender: () => void) {
+  return {
+    initialDesignCardId: st.initialDesignCardId,
+    initialDesignViewport: st.initialDesignViewport,
+    initialDesignPanel: st.initialDesignPanel,
+    initialDesignFocusMode: st.initialDesignFocusMode,
+    missingStackId: st.missingStackId,
+    onDismissMissingStack: () => {
+      st.missingStackId = undefined
+      onRender()
+    },
+    onStartCreateFromMissing: () => {
+      st.missingStackId = undefined
+      st.creating = true
+      onRender()
+    },
+    onOpenImportFromMissing: () => {
+      st.importModalOpen = true
+      onRender()
+    },
+  }
+}
+
+function resolveWorkbenchSimulator(st: WorkbenchState, e1: EnterpriseOne): SimulatorConfig {
+  if (st.simulator !== undefined) {
+    return st.simulator
+  }
+  return st.initialSimNetwork
+    ? { ...defaultSimulatorConfig(e1), network: st.initialSimNetwork }
+    : defaultSimulatorConfig(e1)
+}
+
+function buildRunDebugOptions(st: WorkbenchState, onRender: () => void) {
+  return {
+    traces: st.runTraces,
+    liveState: st.liveState,
+    stateDiffs: st.stateDiffs,
+    stateOverrideCommand: st.stateOverrideCommand,
+    activeRunCardId: st.activeRunCardId,
+    onOverrideStateKey: (key: string, value: string) => {
+      st.stateOverrideCommand = { seq: (st.stateOverrideCommand?.seq ?? 0) + 1, key, value }
+      onRender()
+    },
+  }
+}
+
+function buildOrchestratorHopOptions(
+  st: WorkbenchState,
+  activeStack: StackSpec | undefined,
+  onRender: () => void,
+) {
+  return {
+    onOpenStackInDesign: (stackId: string) => {
+      st.selectedId = stackId
+      st.creating = false
+      st.activeMode = 'design'
+      onRender()
+    },
+    onOpenInOrchestrator: (orchName: string) => {
+      st.focusOrchestrationName = orchName
+      st.returnToStackId = activeStack?.meta.id
+      st.orchestratorMounted = true
+      st.creating = false
+      st.activeMode = 'orchestrator'
+      onRender()
+    },
+    focusOrchestrationName: st.focusOrchestrationName,
+    returnStackTitle: st.returnToStackId
+      ? st.catalog.find((s) => s.meta.id === st.returnToStackId)?.meta.title
+      : undefined,
+    onReturnToStack: st.returnToStackId
+      ? () => {
+          if (st.returnToStackId) {
+            st.selectedId = st.returnToStackId
+          }
+          st.returnToStackId = undefined
+          st.activeMode = 'design'
+          onRender()
+        }
+      : undefined,
+  }
+}
+
 function buildActiveViewOptions(
   st: WorkbenchState,
   activeStack: StackSpec | undefined,
@@ -1791,6 +2103,7 @@ function buildActiveViewOptions(
     creating: st.creating,
     mode: st.activeMode,
     orchestratorMounted: st.orchestratorMounted,
+    runMounted: st.runMounted,
     catalog: st.catalog,
     catalogIds: st.catalog.map((item) => item.meta.id),
     activeStack,
@@ -1798,11 +2111,10 @@ function buildActiveViewOptions(
     isOfflineMock,
     studioClient: resolveStudioClients(st, isOfflineMock, onRender).readClient,
     studioWriteClient: resolveStudioClients(st, isOfflineMock, onRender).writeClient,
-    simulator: st.simulator ?? defaultSimulatorConfig(e1),
-    traces: st.runTraces,
-    liveState: st.liveState,
-    activeRunCardId: st.activeRunCardId,
+    simulator: resolveWorkbenchSimulator(st, e1),
+    ...buildRunDebugOptions(st, onRender),
     pendingDesignSelection: st.pendingDesignSelection,
+    ...buildDesignDeepLinkOptions(st, onRender),
     inspectMode: st.inspectMode,
     previewMode: st.previewMode,
     ignitionTagBridge: st.ignitionTagBridge,
@@ -1812,12 +2124,7 @@ function buildActiveViewOptions(
     handheldOfflineQueue: st.handheldOfflineQueue,
     simScanDraft: st.simScanDraft,
     simulatedScan: st.simulatedScan,
-    onOpenStackInDesign: (stackId) => {
-      st.selectedId = stackId
-      st.creating = false
-      st.activeMode = 'design'
-      onRender()
-    },
+    ...buildOrchestratorHopOptions(st, activeStack, onRender),
     onCreateStackFromOrchestration: (doc) => {
       const next = createStackSpecFromOrchestration(
         doc,
@@ -1883,6 +2190,10 @@ function buildActiveViewOptions(
     onInspectTarget: (selection) => jumpToDesignSelection(st, selection, onRender),
     onFixBindingInDesign: (bindingKey) => jumpToDesignBinding(st, bindingKey, onRender),
     onLiveStateChange: (snap) => {
+      const diffs = computeStateDiff(st.liveState, snap.state)
+      if (diffs.length > 0) {
+        st.stateDiffs = diffs
+      }
       st.liveState = snap.state
       st.activeRunCardId = snap.cardId
       onRender()
@@ -2032,6 +2343,7 @@ function renderWorkbenchConnectedBody(options: {
   readonly stackActions: StackLifecycleActions
   readonly handleOpenExport: (spec: StackSpec) => Promise<void>
   readonly handleExport: (spec: StackSpec) => Promise<void>
+  readonly onModeChange?: ((mode: WorkbenchMode) => void) | undefined
   readonly onRender: () => void
 }): RemixNode {
   const {
@@ -2044,6 +2356,7 @@ function renderWorkbenchConnectedBody(options: {
     stackActions,
     handleOpenExport,
     handleExport,
+    onModeChange,
     onRender,
   } = options
   const liveEnvLabel =
@@ -2095,7 +2408,10 @@ function renderWorkbenchConnectedBody(options: {
           st.activeMode = mode
           if (mode === 'orchestrator') {
             st.orchestratorMounted = true
+          } else if (mode === 'run') {
+            st.runMounted = true
           }
+          onModeChange?.(mode)
           onRender()
         },
         onExport: () => {
@@ -2115,17 +2431,63 @@ function renderWorkbenchConnectedBody(options: {
   )
 }
 
+interface RoutePropTracker {
+  mode: WorkbenchMode | undefined
+  preview: StagePreviewMode | undefined
+  stackId: string | undefined
+}
+
+function syncControlledRouteProps(
+  st: WorkbenchState,
+  props: StacksWorkbenchAppProps,
+  tracker: RoutePropTracker,
+): void {
+  if (props.initialMode !== tracker.mode) {
+    tracker.mode = props.initialMode
+    const nextMode = props.initialMode ?? 'run'
+    st.creating = false
+    st.activeMode = nextMode
+    if (nextMode === 'orchestrator') {
+      st.orchestratorMounted = true
+    }
+  }
+  if (props.initialPreview !== tracker.preview) {
+    tracker.preview = props.initialPreview
+    st.previewMode = props.initialPreview ?? 'desktop'
+  }
+  if (props.initialStackId !== tracker.stackId) {
+    tracker.stackId = props.initialStackId
+    if (
+      props.initialStackId !== undefined &&
+      st.catalog.some((item) => item.meta.id === props.initialStackId)
+    ) {
+      st.selectedId = props.initialStackId
+    }
+  }
+}
+
 /** E1 Stacks Classic Page: runs standalone when baked via `./stack.js`, or as the full Workbench. */
 export function StacksWorkbenchApp(handle: Handle<StacksWorkbenchAppProps>) {
-  const st = createWorkbenchState(handle.props.enterpriseOne !== undefined)
-  let theme: ThemeMode = readSavedTheme()
+  const st = createWorkbenchState({
+    hasProvidedHost: handle.props.enterpriseOne !== undefined,
+    defaultOfflineSandbox: handle.props.defaultOfflineSandbox === true,
+    initialMode: handle.props.initialMode,
+    initialPreview: handle.props.initialPreview,
+    initialStackId: handle.props.initialStackId,
+  })
+  let localTheme: ThemeMode = readInitialThemeFromUrl() ?? readSavedTheme()
+  const routeTracker: RoutePropTracker = {
+    mode: handle.props.initialMode,
+    preview: handle.props.initialPreview,
+    stackId: handle.props.initialStackId,
+  }
   const onRender = () => requestRender(handle)
   probeDevStudioGateway(st, onRender)
   const unsubIgnitionTags = st.ignitionTagBridge.subscribe(onRender)
   handle.signal.addEventListener('abort', unsubIgnitionTags, { once: true })
-  const toggleTheme = () => {
-    theme = theme === 'dark' ? 'light' : 'dark'
-    saveTheme(theme)
+  const toggleLocalTheme = () => {
+    localTheme = nextThemeMode(localTheme)
+    saveTheme(localTheme)
     onRender()
   }
   const handleOpenExport = (spec: StackSpec) => openWorkbenchExportModal(st, spec, onRender)
@@ -2148,35 +2510,39 @@ export function StacksWorkbenchApp(handle: Handle<StacksWorkbenchAppProps>) {
   }
 
   return () => {
+    syncControlledRouteProps(st, handle.props, routeTracker)
     const conn = resolveConnection()
+    const activeTheme = handle.props.theme ?? localTheme
+    const activeToggleTheme = handle.props.onToggleTheme ?? toggleLocalTheme
     const bakedSpec = handle.props.bakedSpec ?? readBakedStack()
     if (bakedSpec !== undefined) {
-      return renderBakedPage(bakedSpec, conn, theme, toggleTheme)
+      return renderBakedPage(bakedSpec, conn, activeTheme, activeToggleTheme)
     }
     const e1 = conn.enterpriseOne
     const activeStack = st.catalog.find((item) => item.meta.id === st.selectedId) ?? st.catalog[0]
     const canExport = activeStack !== undefined && !hasLintErrors(lintStackSpec(activeStack))
     const stackActions = buildLifecycleActions(st, activeStack, e1, onRender)
     const shellPrefs = studioShellPrefs(e1)
+    const pageHeader = handle.props.header ?? (
+      <PageHeader
+        title="Rondo Studio"
+        subtitle={shellPrefs.subtitle}
+        version={buildVersion}
+        user={e1?.user}
+        theme={activeTheme}
+        compact
+        embedded={findHost() !== undefined}
+        onToggleTheme={activeToggleTheme}
+      />
+    )
     return (
       <PageShell
-        theme={theme}
+        theme={activeTheme}
         compact
         fullHeight
         dir={shellPrefs.dir}
         accessibilityMode={shellPrefs.accessibilityMode}
-        header={
-          <PageHeader
-            title="Rondo Studio"
-            subtitle={shellPrefs.subtitle}
-            version={buildVersion}
-            user={e1?.user}
-            theme={theme}
-            compact
-            embedded={findHost() !== undefined}
-            onToggleTheme={toggleTheme}
-          />
-        }
+        header={pageHeader}
       >
         {conn.error || e1 === undefined ? (
           <>
@@ -2206,6 +2572,7 @@ export function StacksWorkbenchApp(handle: Handle<StacksWorkbenchAppProps>) {
             stackActions,
             handleOpenExport,
             handleExport,
+            onModeChange: handle.props.onModeChange,
             onRender,
           })
         )}

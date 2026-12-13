@@ -16,6 +16,7 @@ import {
 import {
   Banner,
   Button,
+  Checkbox,
   color,
   font,
   Icon,
@@ -247,6 +248,158 @@ function renderClassicPostExportDetails(
   )
 }
 
+const RELEASE_RECORD_PREFIX = 'rondo.modeBRelease.'
+
+interface ModeBReleaseRecord {
+  readonly udoName: string
+  readonly targetEnv: string
+  readonly uploadedP982400: boolean
+  readonly sharedP98220U: boolean
+  readonly viewSecurityGranted: boolean
+  readonly roleSmokePassed: boolean
+  readonly lastArtifact?: string | undefined
+  readonly updatedAt?: string | undefined
+}
+
+const TARGET_ENV_OPTIONS = [
+  { value: 'JDV920', label: 'JDV920 (Development)' },
+  { value: 'JPY920', label: 'JPY920 (Prototype)' },
+  { value: 'JPD920', label: 'JPD920 (Production)' },
+] as const
+
+function defaultReleaseRecord(spec: StackSpec): ModeBReleaseRecord {
+  const cleanId = spec.meta.id.replace(/[^a-zA-Z0-9_]/g, '_').toUpperCase()
+  return {
+    udoName: `E1P_${cleanId.slice(0, 24)}`,
+    targetEnv: 'JDV920',
+    uploadedP982400: false,
+    sharedP98220U: false,
+    viewSecurityGranted: false,
+    roleSmokePassed: false,
+  }
+}
+
+function loadReleaseRecord(spec: StackSpec): ModeBReleaseRecord {
+  const fallback = defaultReleaseRecord(spec)
+  if (typeof window === 'undefined' || !window.localStorage) {
+    return fallback
+  }
+  try {
+    const raw = window.localStorage.getItem(`${RELEASE_RECORD_PREFIX}${spec.meta.id}`)
+    if (!raw) {
+      return fallback
+    }
+    const parsed = JSON.parse(raw) as Partial<ModeBReleaseRecord>
+    return {
+      udoName: typeof parsed.udoName === 'string' ? parsed.udoName : fallback.udoName,
+      targetEnv: typeof parsed.targetEnv === 'string' ? parsed.targetEnv : fallback.targetEnv,
+      uploadedP982400: Boolean(parsed.uploadedP982400),
+      sharedP98220U: Boolean(parsed.sharedP98220U),
+      viewSecurityGranted: Boolean(parsed.viewSecurityGranted),
+      roleSmokePassed: Boolean(parsed.roleSmokePassed),
+      lastArtifact: typeof parsed.lastArtifact === 'string' ? parsed.lastArtifact : undefined,
+      updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : undefined,
+    }
+  } catch {
+    return fallback
+  }
+}
+
+function saveReleaseRecord(specId: string, record: ModeBReleaseRecord): void {
+  if (typeof window === 'undefined' || !window.localStorage) {
+    return
+  }
+  try {
+    window.localStorage.setItem(`${RELEASE_RECORD_PREFIX}${specId}`, JSON.stringify(record))
+  } catch {
+    // Storage quota or restricted iframe — ignore gracefully.
+  }
+}
+
+function countVerifiedReleaseChecks(rec: ModeBReleaseRecord): number {
+  return [
+    rec.uploadedP982400,
+    rec.sharedP98220U,
+    rec.viewSecurityGranted,
+    rec.roleSmokePassed,
+  ].filter(Boolean).length
+}
+
+function resolveReleaseTone(done: number): 'success' | 'info' | 'neutral' {
+  if (done === 4) {
+    return 'success'
+  }
+  return done > 0 ? 'info' : 'neutral'
+}
+
+function renderModeBReleaseRecord(options: {
+  readonly record: ModeBReleaseRecord
+  readonly onChange: (patch: Partial<ModeBReleaseRecord>) => void
+}) {
+  const { record, onChange } = options
+  const done = countVerifiedReleaseChecks(record)
+  const tone = resolveReleaseTone(done)
+  return (
+    <div mix={runbookBox}>
+      <div mix={runbookTop}>
+        <span mix={sectionHeading}>Classic Page Release &amp; UDO Verification Record</span>
+        <StatusBadge
+          tone={tone}
+          icon={done === 4 ? 'check' : 'info'}
+          label={`${done}/4 steps verified`}
+        />
+      </div>
+      <div mix={releaseMetaRow}>
+        <TextField
+          id="export-udo-name"
+          label="Classic Page UDO Name"
+          value={record.udoName}
+          placeholder="E1P_LOT_EXPIRATIONS"
+          onChange={(udoName) => onChange({ udoName })}
+        />
+        <SelectField
+          id="export-target-env"
+          label="Target E1 Environment"
+          value={record.targetEnv}
+          options={TARGET_ENV_OPTIONS}
+          onChange={(targetEnv) => onChange({ targetEnv })}
+        />
+      </div>
+      <div mix={releaseChecks}>
+        <Checkbox
+          id="rel-p982400"
+          label="Uploaded .zip in Manage Content / P982400 (verified home.html entry)"
+          checked={record.uploadedP982400}
+          onChange={(uploadedP982400) => onChange({ uploadedP982400 })}
+        />
+        <Checkbox
+          id="rel-p98220u"
+          label="Requested approval and shared UDO in UDO Manager (P98220U)"
+          checked={record.sharedP98220U}
+          onChange={(sharedP98220U) => onChange({ sharedP98220U })}
+        />
+        <Checkbox
+          id="rel-security"
+          label="Granted UDO View Security to target EnterpriseOne operator roles"
+          checked={record.viewSecurityGranted}
+          onChange={(viewSecurityGranted) => onChange({ viewSecurityGranted })}
+        />
+        <Checkbox
+          id="rel-smoke"
+          label="Smoke-tested Classic Page inside E1 as a target operator role"
+          checked={record.roleSmokePassed}
+          onChange={(roleSmokePassed) => onChange({ roleSmokePassed })}
+        />
+      </div>
+      {record.lastArtifact ? (
+        <span mix={[muted, summaryMeta]}>
+          {`Last tracked archive: ${record.lastArtifact}${record.updatedAt ? ` · Updated ${record.updatedAt}` : ''}`}
+        </span>
+      ) : null}
+    </div>
+  )
+}
+
 function renderClassicPageTab(options: {
   readonly spec: StackSpec
   readonly result: ExportHandoffResult | undefined
@@ -256,6 +409,8 @@ function renderClassicPageTab(options: {
   readonly showRunbookPreview: boolean
   readonly showDevHandoff: boolean
   readonly copiedCmd: 'bake' | 'eject' | undefined
+  readonly releaseRecord: ModeBReleaseRecord
+  readonly onUpdateReleaseRecord: (patch: Partial<ModeBReleaseRecord>) => void
   readonly onExportClassic: () => void
   readonly onCopyRunbook: () => void
   readonly onToggleRunbook: () => void
@@ -271,6 +426,8 @@ function renderClassicPageTab(options: {
     showRunbookPreview,
     showDevHandoff,
     copiedCmd,
+    releaseRecord,
+    onUpdateReleaseRecord,
     onExportClassic,
     onCopyRunbook,
     onToggleRunbook,
@@ -308,6 +465,11 @@ function renderClassicPageTab(options: {
           </div>
         </div>
       ) : null}
+
+      {renderModeBReleaseRecord({
+        record: releaseRecord,
+        onChange: onUpdateReleaseRecord,
+      })}
 
       <div mix={runbookBox}>
         <div mix={runbookTop}>
@@ -609,6 +771,8 @@ interface ExportModalState {
   ignitionNotice: string | undefined
   copiedCmd: 'bake' | 'eject' | undefined
   lastSpecId: string
+  lastTrackedArtifact: string | undefined
+  releaseRecord: ModeBReleaseRecord
   androidConfig: AndroidExportConfig
   ignitionConfig: IgnitionExportConfig
 }
@@ -685,6 +849,16 @@ function renderActiveExportTab(options: {
           showRunbookPreview: st.showRunbookPreview,
           showDevHandoff: st.showDevHandoff,
           copiedCmd: st.copiedCmd,
+          releaseRecord: st.releaseRecord,
+          onUpdateReleaseRecord: (patch) => {
+            st.releaseRecord = {
+              ...st.releaseRecord,
+              ...patch,
+              updatedAt: new Date().toLocaleTimeString(),
+            }
+            saveReleaseRecord(spec.meta.id, st.releaseRecord)
+            onRender()
+          },
           onExportClassic,
           onCopyRunbook: () => {
             void navigator.clipboard
@@ -777,6 +951,41 @@ function buildExportTargetOptions(spec: StackSpec) {
   ]
 }
 
+function syncModalSpecState(
+  st: ExportModalState,
+  spec: StackSpec,
+  result: ExportHandoffResult | undefined,
+): void {
+  if (st.lastSpecId !== spec.meta.id) {
+    st.lastSpecId = spec.meta.id
+    st.releaseRecord = loadReleaseRecord(spec)
+    st.lastTrackedArtifact = st.releaseRecord.lastArtifact
+    st.androidConfig = {
+      androidPackage: defaultAndroidPackageForStack(spec),
+      defaultAisUrl: '',
+      scannerPreset: 'keyboard-wedge',
+    }
+    st.ignitionConfig = {
+      projectName: defaultIgnitionProjectName(spec),
+      connectionProfile: 'default',
+      pageRoute: `/e1/${spec.meta.id}`,
+    }
+    st.androidNotice = undefined
+    st.ignitionNotice = undefined
+    st.copiedCmd = undefined
+    st.showDevHandoff = false
+  }
+  if (result?.kind === 'zip' && result.filename !== st.lastTrackedArtifact) {
+    st.lastTrackedArtifact = result.filename
+    st.releaseRecord = {
+      ...st.releaseRecord,
+      lastArtifact: result.filename,
+      updatedAt: new Date().toLocaleTimeString(),
+    }
+    saveReleaseRecord(spec.meta.id, st.releaseRecord)
+  }
+}
+
 /** Post-export handoff modal summarizing Classic Page, Android, and Ignition 8.3 export flows. */
 export function ExportHandoffModal(handle: Handle<ExportHandoffModalProps>) {
   const st: ExportModalState = {
@@ -790,6 +999,15 @@ export function ExportHandoffModal(handle: Handle<ExportHandoffModalProps>) {
     ignitionNotice: undefined,
     copiedCmd: undefined,
     lastSpecId: '',
+    lastTrackedArtifact: undefined,
+    releaseRecord: {
+      udoName: '',
+      targetEnv: 'JDV920',
+      uploadedP982400: false,
+      sharedP98220U: false,
+      viewSecurityGranted: false,
+      roleSmokePassed: false,
+    },
     androidConfig: { androidPackage: '', defaultAisUrl: '', scannerPreset: 'keyboard-wedge' },
     ignitionConfig: { projectName: '', connectionProfile: 'default', pageRoute: '/e1/stack' },
   }
@@ -849,23 +1067,7 @@ export function ExportHandoffModal(handle: Handle<ExportHandoffModalProps>) {
       onDownloadJson,
       onClose,
     } = handle.props
-    if (st.lastSpecId !== spec.meta.id) {
-      st.lastSpecId = spec.meta.id
-      st.androidConfig = {
-        androidPackage: defaultAndroidPackageForStack(spec),
-        defaultAisUrl: '',
-        scannerPreset: 'keyboard-wedge',
-      }
-      st.ignitionConfig = {
-        projectName: defaultIgnitionProjectName(spec),
-        connectionProfile: 'default',
-        pageRoute: `/e1/${spec.meta.id}`,
-      }
-      st.androidNotice = undefined
-      st.ignitionNotice = undefined
-      st.copiedCmd = undefined
-      st.showDevHandoff = false
-    }
+    syncModalSpecState(st, spec, result)
 
     const declaredTargets = new Set(resolveStackTargets(spec))
     const activeTargetEnabled = declaredTargets.has(st.activeTab)
@@ -1082,4 +1284,13 @@ const cmdCode = css({
   border: `1px solid ${color.border}`,
   overflowX: 'auto',
   whiteSpace: 'nowrap',
+})
+const releaseMetaRow = css({
+  display: 'grid',
+  gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
+  gap: '8px',
+})
+const releaseChecks = css({
+  display: 'grid',
+  gap: '6px',
 })

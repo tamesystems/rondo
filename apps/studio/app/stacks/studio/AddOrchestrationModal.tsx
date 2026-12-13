@@ -289,6 +289,13 @@ const DATA_SERVICE_PRESETS: readonly {
   readonly returnControlIDs: string
 }[] = [
   {
+    id: 'F4108',
+    label: 'F4108 — Lot Master Expirations & Status',
+    targetName: 'F4108',
+    targetType: 'table',
+    returnControlIDs: 'F4108.MCU|F4108.LOTN|F4108.ITM|F4108.LOTS|F4108.MMEJ|F4108.UPMJ',
+  },
+  {
     id: 'F4201',
     label: 'F4201 — Sales Order Header',
     targetName: 'F4201',

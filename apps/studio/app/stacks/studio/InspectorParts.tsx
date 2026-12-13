@@ -3,8 +3,11 @@ import { css, on, type Handle, type RemixNode } from 'remix/component'
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
 import {
   analyzeStackDataFlow,
+  buildDirectF0005UdcBinding,
   createUniqueId,
   humanizeColumnKey,
+  JDE_CAFEONE_PRESETS,
+  JDE_DATA_DICTIONARY,
   resolveStackTargets,
   STACK_TARGET_LIST,
   type ActionButtonSpec,
@@ -52,6 +55,7 @@ import {
   renderOrchestrationInputsEditor,
   renderStepsListEditor,
 } from './ActionStepEditor.tsx'
+import { BindDataPicker } from './BindDataPicker.tsx'
 import {
   renderAttachmentsBlockFields,
   renderFormValidationsEditor,
@@ -121,6 +125,7 @@ export interface InspectorEnv {
   readonly onOpenAddBlock?: ((target: AddBlockTarget) => void) | undefined
   readonly onDuplicateSelection?: ((selection: StackSelection) => void) | undefined
   readonly onPreviewData?: ((entries: Readonly<Record<string, unknown>>) => void) | undefined
+  readonly onOpenInOrchestrator?: ((orchName: string) => void) | undefined
   readonly stackActions?: StackLifecycleActions | undefined
 }
 
@@ -192,6 +197,65 @@ function buildCafeOneQueryString(spec: StackSpec): string {
     params.set(key, sampleValueForCafeOneParam(spec.initialState[key], key))
   }
   return `?${params.toString()}`
+}
+
+function renderCafeOneHostPresets(env: InspectorEnv): RemixNode {
+  const knownKeys = collectKnownStateKeys(env.spec)
+  return (
+    <div mix={subSectionBox} data-cafeone-host-presets="true">
+      <span mix={subSectionTitle}>Host-Aware CaféOne Parent Form Presets</span>
+      <p mix={[muted, metaLine]}>
+        Pick a standard EnterpriseOne parent form to map its Form Interconnects automatically or
+        test live parent-row switching in CaféOne preview.
+      </p>
+      <div mix={lineageChipWrap}>
+        {JDE_CAFEONE_PRESETS.map((preset) => (
+          <button
+            key={preset.formId}
+            type="button"
+            mix={[
+              lineageChipBtn,
+              on('click', () => {
+                const nextParams: Record<string, string> = { ...env.spec.cafeOneParams }
+                for (const ic of preset.interconnects) {
+                  const matchedKey =
+                    knownKeys.find((k) => k.key.toLowerCase().includes(ic.alias.toLowerCase()))
+                      ?.key ?? ic.alias.toLowerCase()
+                  nextParams[matchedKey] = ic.id
+                }
+                env.onPatch({ op: 'setCafeOneParams', params: nextParams })
+              }),
+            ]}
+          >
+            {`+ ${preset.title}`}
+          </button>
+        ))}
+      </div>
+      {env.stackActions?.onTestCafeOne ? (
+        <div mix={btnRow}>
+          {JDE_CAFEONE_PRESETS[0]?.sampleRows.map((row, idx) => (
+            <Button
+              key={idx}
+              size="sm"
+              variant="ghost"
+              onPress={() => {
+                const params = new URLSearchParams()
+                for (const [stateKey, icId] of Object.entries(env.spec.cafeOneParams ?? {})) {
+                  const val = row[icId]
+                  if (val) {
+                    params.set(stateKey, val)
+                  }
+                }
+                env.stackActions?.onTestCafeOne?.(`?${params.toString()}`)
+              }}
+            >
+              {`Test Parent Row ${idx + 1}`}
+            </Button>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  )
 }
 
 function renderCafeOneBuilderBox(env: InspectorEnv): RemixNode {
@@ -322,6 +386,7 @@ export function renderStackMetaInspector(env: InspectorEnv) {
             })
           }
         />
+        {renderCafeOneHostPresets(env)}
         <TextField
           id="insp-meta-cafeone"
           label="CafeOne Form Interconnect bindings (optional)"
@@ -927,9 +992,10 @@ function renderTableRowActionFields(
             value={block.rowActionLabel ?? 'Select'}
             onChange={(value) => update({ rowActionLabel: value.trim() || 'Select' })}
           />
-          <TextField
+          <BindDataPicker
             id="insp-tbl-select-key"
             label="Save clicked row as"
+            spec={env.spec}
             value={block.selectStateKey ?? ''}
             placeholder="selectedOrder"
             hint="Use this name on the next card or drawer to show details for the clicked row."
@@ -1071,9 +1137,10 @@ function renderTableBlockFields(
   if (env.tab === 'advanced') {
     return (
       <>
-        <TextField
+        <BindDataPicker
           id="insp-tbl-rows"
           label="Data source name"
+          spec={env.spec}
           value={block.rowsPath}
           hint='Matches the "Save results as" name on the button that loads these rows.'
           onChange={(value) => update({ rowsPath: value })}
@@ -2394,6 +2461,75 @@ function renderFieldKindSpecificConfig(
   return null
 }
 
+function fieldProvenanceLabel(field: FormFieldSpec): string {
+  if (field.metadataSource === 'jde' && field.ddAlias) {
+    return `JDE DD · ${field.ddAlias}`
+  }
+  return field.ddAlias ? `DD · ${field.ddAlias} (inferred)` : 'Manual / inferred'
+}
+
+function renderFieldDataDictionaryBox(
+  field: FormFieldSpec,
+  env: InspectorEnv,
+  update: (patch: Partial<Omit<FormFieldSpec, 'id'>>) => void,
+): RemixNode {
+  const provenanceLabel = fieldProvenanceLabel(field)
+  return (
+    <div mix={subSectionBox} data-dd-metadata-box="true">
+      <div mix={btnRow}>
+        <span mix={subSectionTitle}>JD Edwards Data Dictionary</span>
+        <span mix={metaLine}>{provenanceLabel}</span>
+      </div>
+      <SelectField
+        id="insp-field-dd-alias"
+        label="Populate from DD alias"
+        value={field.ddAlias ?? ''}
+        options={[
+          { value: '', label: 'Select a JDE Data Dictionary alias…' },
+          ...JDE_DATA_DICTIONARY.map((entry) => ({
+            value: entry.alias,
+            label: `${entry.alias} — ${entry.label}${entry.udc ? ` (UDC ${entry.udc.productCode}/${entry.udc.userDefinedCodes})` : ''}`,
+          })),
+        ]}
+        onChange={(alias) => {
+          const entry = JDE_DATA_DICTIONARY.find((d) => d.alias === alias)
+          if (!entry) {
+            return
+          }
+          update({
+            ddAlias: entry.alias,
+            label: entry.label,
+            kind: entry.fieldKind,
+            maxLength: entry.maxLength,
+            decimals: entry.decimals,
+            metadataSource: 'jde',
+            placeholder: `e.g. ${entry.sampleValue}`,
+            ...(entry.udc
+              ? { udc: { sy: entry.udc.productCode, rt: entry.udc.userDefinedCodes } }
+              : {}),
+          })
+        }}
+      />
+      {field.udc ? (
+        <Button
+          size="sm"
+          variant="secondary"
+          onPress={() => {
+            const udc = field.udc
+            if (!udc) {
+              return
+            }
+            const direct = buildDirectF0005UdcBinding(udc.sy, udc.rt)
+            env.onPatch({ op: 'setOrchestration', key: direct.key, binding: direct.binding })
+          }}
+        >
+          {`Wire direct F0005 lookup (${field.udc.sy}/${field.udc.rt})`}
+        </Button>
+      ) : null}
+    </div>
+  )
+}
+
 export function renderFieldInspector(
   cardId: string,
   formId: string,
@@ -2407,6 +2543,7 @@ export function renderFieldInspector(
     <div mix={formGrid}>
       {env.tab === 'setup' ? (
         <>
+          {renderFieldDataDictionaryBox(field, env, update)}
           <TextField
             id="insp-field-label"
             label="Label"
@@ -3460,6 +3597,18 @@ function renderDataServiceEditor(
   )
 }
 
+function renderOpenInOrchButton(binding: OrchestrationBinding, env: InspectorEnv): RemixNode {
+  if (binding.dataService || binding.formService || !env.onOpenInOrchestrator) {
+    return null
+  }
+  return (
+    <Button size="sm" variant="secondary" onPress={() => env.onOpenInOrchestrator?.(binding.name)}>
+      <Icon name="external" size={13} />
+      Open in Orchestrations
+    </Button>
+  )
+}
+
 export function renderOrchestrationInspector(
   key: string,
   binding: OrchestrationBinding,
@@ -3516,6 +3665,7 @@ export function renderOrchestrationInspector(
       {renderOrchestrationConfirmFields(binding, env.spec, update)}
       {env.tab === 'advanced' ? renderOrchestrationAdvancedFields(binding, update) : null}
       <div mix={btnRow}>
+        {renderOpenInOrchButton(binding, env)}
         {(binding.declaredInputs?.length ?? 0) > 0 ? (
           <Button
             size="sm"

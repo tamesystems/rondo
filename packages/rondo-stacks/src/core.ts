@@ -258,6 +258,18 @@ export {
   type JdeHealthReport,
 } from './jde-health.ts'
 export {
+  buildDirectF0005UdcBinding,
+  buildFieldFromDdAlias,
+  JDE_CAFEONE_PRESETS,
+  JDE_COMMON_OBJECTS,
+  JDE_DATA_DICTIONARY,
+  lookupJdeDataDictionary,
+  searchJdeObjects,
+  type CafeOneParentRowPreset,
+  type JdeDataDictionaryEntry,
+  type JdeObjectCatalogEntry,
+} from './jde-metadata.ts'
+export {
   SIGNED_STACK_FORMAT,
   canonicalizeStackSpec,
   isSignedStackEnvelope,

@@ -13,6 +13,13 @@ import {
   emptyContainerBox,
   emptyContainerText,
   fullSpanField,
+  ghostDiffAddedBox,
+  ghostDiffModifiedBox,
+  ghostDiffPillAdded,
+  ghostDiffPillBase,
+  ghostDiffPillModified,
+  ghostDiffPillRemoved,
+  ghostDiffRemovedBox,
   inertInnerStyle,
   inlineRenameFloat,
   inspectInner,
@@ -27,7 +34,13 @@ import {
   selectableSelected,
   selectionPill,
 } from './block-styles.ts'
-import { blockKindLabel, tr, type BlockCallbacks, type StackCanvasEditor } from './block-types.ts'
+import {
+  blockKindLabel,
+  tr,
+  type BlockCallbacks,
+  type CanvasGhostDiffStatus,
+  type StackCanvasEditor,
+} from './block-types.ts'
 
 export function isBlockSelected(
   selection: StackSelection | undefined,
@@ -254,6 +267,40 @@ function renderBlockMicroToolbar(
   )
 }
 
+function ghostDiffBoxStyle(status: CanvasGhostDiffStatus | undefined) {
+  if (status === 'added') {
+    return ghostDiffAddedBox
+  }
+  if (status === 'modified') {
+    return ghostDiffModifiedBox
+  }
+  if (status === 'removed') {
+    return ghostDiffRemovedBox
+  }
+  return undefined
+}
+
+function resolveGhostDiffMeta(status: CanvasGhostDiffStatus): {
+  readonly label: string
+  readonly toneMix: typeof ghostDiffPillAdded
+} {
+  if (status === 'added') {
+    return { label: '+ Added', toneMix: ghostDiffPillAdded }
+  }
+  if (status === 'modified') {
+    return { label: '~ Changed', toneMix: ghostDiffPillModified }
+  }
+  return { label: '- Removed', toneMix: ghostDiffPillRemoved }
+}
+
+function renderGhostDiffBadge(status: CanvasGhostDiffStatus | undefined): RemixNode {
+  if (status === undefined) {
+    return null
+  }
+  const meta = resolveGhostDiffMeta(status)
+  return <span mix={[ghostDiffPillBase, meta.toneMix]}>{meta.label}</span>
+}
+
 export function wrapSelectable(options: {
   readonly key: string
   readonly kindLabel: string
@@ -262,6 +309,7 @@ export function wrapSelectable(options: {
   readonly dragId?: string | undefined
   readonly dragging?: boolean | undefined
   readonly conditionalHidden?: boolean | undefined
+  readonly ghostDiffStatus?: CanvasGhostDiffStatus | undefined
   readonly inertInner?: boolean | undefined
   readonly inlineRename?: InlineRenameConfig | undefined
   readonly microActions?: BlockMicroToolbarActions | undefined
@@ -281,12 +329,14 @@ export function wrapSelectable(options: {
       data-edit-selected={options.selected ? 'true' : undefined}
       data-drag-id={options.dragId}
       data-dragging={options.dragging ? 'true' : undefined}
+      data-ghost-diff={options.ghostDiffStatus}
       mix={[
         selectableBox,
         options.dragId ? draggableCursor : undefined,
         options.selected ? selectableSelected : undefined,
         options.dragging ? dragGhostBox : undefined,
         options.conditionalHidden ? conditionalBox : undefined,
+        ghostDiffBoxStyle(options.ghostDiffStatus),
         on('pointerdown', (event) => {
           if (options.onDragPointerDown && !rename?.active) {
             event.stopPropagation()
@@ -315,6 +365,7 @@ export function wrapSelectable(options: {
         }),
       ]}
     >
+      {renderGhostDiffBadge(options.ghostDiffStatus)}
       {renderSelectableBadge(
         options.kindLabel,
         options.selected,
@@ -612,6 +663,7 @@ export function decorateBlockForCanvas(options: {
     dragId,
     dragging: editor.activeDragId === dragId,
     conditionalHidden: !visible,
+    ghostDiffStatus: editor.ghostDiff?.[`${callbacks.cardId}:${block.id}`],
     inlineRename: buildBlockInlineRename(block, callbacks.cardId, editor),
     microActions,
     onSelect: () => editor.onSelectBlock?.(callbacks.cardId, block.id),

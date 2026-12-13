@@ -1,9 +1,10 @@
-import { css, type Handle, type RemixNode } from 'remix/component'
+import { css, on, type Handle, type RemixNode } from 'remix/component'
 
 import {
   exportJdeApprovalWorkflowBlueprint,
   type ApprovalPolicySpec,
   type ApprovalTierSpec,
+  type BindingExpr,
   type ResourceSpec,
   type SignalBindingSpec,
   type StackPatch,
@@ -23,6 +24,11 @@ import {
   TextField,
   typeScale,
 } from '@tamesystems/rondo-ui'
+
+import { formatInputBinding, parseInputBinding } from './ActionStepEditor.tsx'
+import { BindDataPicker } from './BindDataPicker.tsx'
+import { renderPredicateRuleEditor } from './InspectorControls.tsx'
+import { TemplateField } from './TemplateField.tsx'
 
 function queryBindingOptions(
   spec: StackSpec,
@@ -49,6 +55,242 @@ function mutationBindingOptions(
     .map(([key, b]) => ({ value: key, label: `${b.label} (${b.name})` }))
 }
 
+function renderResourceParamsEditor(options: {
+  readonly spec: StackSpec
+  readonly resKey: string
+  readonly params: Readonly<Record<string, BindingExpr>> | undefined
+  readonly onChange: (next: Readonly<Record<string, BindingExpr>> | undefined) => void
+}): RemixNode {
+  const entries = Object.entries(options.params ?? {})
+  const update = (next: Record<string, BindingExpr>) => {
+    options.onChange(Object.keys(next).length > 0 ? next : undefined)
+  }
+  return (
+    <div mix={inlineList}>
+      <div mix={headerRow}>
+        <span mix={subLabel}>{`Reactive inputs (${entries.length})`}</span>
+        <Button
+          size="sm"
+          variant="ghost"
+          onPress={() => {
+            const nextKey = `param${entries.length + 1}`
+            update({ ...options.params, [nextKey]: '' })
+          }}
+        >
+          <Icon name="plus" size={12} />
+          Add input
+        </Button>
+      </div>
+      {entries.map(([pKey, expr], idx) => (
+        <div key={`${pKey}-${idx}`} mix={nestedRowCard}>
+          <div mix={headerRow}>
+            <TextField
+              id={`p20-res-${options.resKey}-pk-${idx}`}
+              label="Input name"
+              value={pKey}
+              onChange={(raw) => {
+                const clean = raw.trim()
+                if (clean === '' || clean === pKey) {
+                  return
+                }
+                const next: Record<string, BindingExpr> = {}
+                for (const [k, v] of entries) {
+                  next[k === pKey ? clean : k] = v
+                }
+                update(next)
+              }}
+            />
+            <Button
+              size="sm"
+              variant="ghost"
+              ariaLabel={`Remove input ${pKey}`}
+              onPress={() => {
+                const next = { ...options.params }
+                delete next[pKey]
+                update(next)
+              }}
+            >
+              <Icon name="trash" size={12} />
+            </Button>
+          </div>
+          <TemplateField
+            id={`p20-res-${options.resKey}-pv-${idx}`}
+            label="Value or {{state}}"
+            spec={options.spec}
+            value={formatInputBinding(expr)}
+            placeholder="{{branchFilter}}"
+            onChange={(val) => update({ ...options.params, [pKey]: parseInputBinding(val) })}
+          />
+        </div>
+      ))}
+    </div>
+  )
+}
+
+function renderResourceCardScope(
+  spec: StackSpec,
+  resKey: string,
+  res: ResourceSpec,
+  onPatch: (patch: StackPatch) => void,
+): RemixNode {
+  if (spec.cards.length <= 1) {
+    return null
+  }
+  const activeSet = new Set(res.cardIds ?? [])
+  const toggleCard = (cardId: string) => {
+    const next = activeSet.has(cardId)
+      ? (res.cardIds ?? []).filter((id) => id !== cardId)
+      : [...(res.cardIds ?? []), cardId]
+    onPatch({
+      op: 'setResource',
+      key: resKey,
+      resource: { ...res, cardIds: next.length > 0 ? next : undefined },
+    })
+  }
+  return (
+    <div mix={inlineList}>
+      <span mix={subLabel}>Card scope (leave empty for all cards)</span>
+      <div mix={chipWrap}>
+        {spec.cards.map((card) => {
+          const active = activeSet.has(card.id)
+          return (
+            <button
+              key={card.id}
+              type="button"
+              aria-pressed={active}
+              mix={[
+                scopeChip,
+                active ? scopeChipActive : undefined,
+                on('click', () => toggleCard(card.id)),
+              ]}
+            >
+              {active ? `✓ ${card.title}` : card.title}
+            </button>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
+function renderResourceCard(
+  spec: StackSpec,
+  key: string,
+  res: ResourceSpec,
+  queries: readonly { readonly value: string; readonly label: string }[],
+  onPatch: (patch: StackPatch) => void,
+): RemixNode {
+  const mediaObj = res.mediaObject
+  const isMedia = mediaObj !== undefined
+  const currentBinding = res.binding ?? ''
+  const options =
+    queries.length > 0
+      ? queries
+      : [{ value: currentBinding, label: currentBinding || 'Select query binding' }]
+  const patchRes = (next: ResourceSpec) => onPatch({ op: 'setResource', key, resource: next })
+
+  return (
+    <div key={key} mix={subCardStyle}>
+      <div mix={headerRow}>
+        <code mix={monoKey}>{key}</code>
+        <Button
+          size="sm"
+          variant="ghost"
+          ariaLabel={`Remove resource ${key}`}
+          onPress={() => onPatch({ op: 'removeResource', key })}
+        >
+          <Icon name="trash" size={12} />
+        </Button>
+      </div>
+      <div mix={twoUp}>
+        <SelectField
+          id={`p20-res-kind-${key}`}
+          label="Source kind"
+          value={isMedia ? 'mediaObject' : 'binding'}
+          options={[
+            { value: 'binding', label: 'Query binding' },
+            { value: 'mediaObject', label: 'Media Object (F00165)' },
+          ]}
+          onChange={(kind) => {
+            if (kind === 'mediaObject') {
+              patchRes({
+                ...res,
+                binding: undefined,
+                mediaObject: res.mediaObject ?? { structure: 'GT4108', keyInputs: [''] },
+              })
+            } else {
+              patchRes({
+                ...res,
+                mediaObject: undefined,
+                binding: res.binding ?? queries[0]?.value ?? '',
+              })
+            }
+          }}
+        />
+        <BindDataPicker
+          id={`p20-res-target-${key}`}
+          label="Output state key"
+          spec={spec}
+          value={res.targetStateKey ?? ''}
+          placeholder={key}
+          onChange={(val) => patchRes({ ...res, targetStateKey: val.trim() || undefined })}
+        />
+      </div>
+      {mediaObj !== undefined ? (
+        <div mix={twoUp}>
+          <TextField
+            id={`p20-res-mo-struct-${key}`}
+            label="MO structure"
+            value={mediaObj.structure}
+            placeholder="GT4108"
+            onChange={(structure) =>
+              patchRes({ ...res, mediaObject: { ...mediaObj, structure: structure.trim() } })
+            }
+          />
+          <TemplateField
+            id={`p20-res-mo-keys-${key}`}
+            label="MO key expression"
+            spec={spec}
+            value={formatInputBinding(mediaObj.keyInputs[0] ?? '')}
+            placeholder="{{selectedLot.F4108_LOTN}}"
+            onChange={(val) =>
+              patchRes({
+                ...res,
+                mediaObject: { ...mediaObj, keyInputs: [parseInputBinding(val)] },
+              })
+            }
+          />
+        </div>
+      ) : (
+        <>
+          <SelectField
+            id={`p20-res-binding-${key}`}
+            label="Query binding"
+            value={currentBinding}
+            options={options}
+            onChange={(binding) => patchRes({ ...res, binding })}
+          />
+          {renderResourceParamsEditor({
+            spec,
+            resKey: key,
+            params: res.params,
+            onChange: (params) => patchRes({ ...res, params }),
+          })}
+        </>
+      )}
+      {renderResourceCardScope(spec, key, res, onPatch)}
+      {renderPredicateRuleEditor({
+        idPrefix: `p20-res-en-${key}`,
+        label: 'Run only when (optional)',
+        noneLabel: 'Always run when inputs change',
+        predicate: res.enabled,
+        spec,
+        onChange: (enabled) => patchRes({ ...res, enabled }),
+      })}
+    </div>
+  )
+}
+
 function renderResourcesSection(spec: StackSpec, onPatch: (patch: StackPatch) => void): RemixNode {
   const entries = Object.entries(spec.resources ?? {})
   const queries = queryBindingOptions(spec)
@@ -72,40 +314,10 @@ function renderResourcesSection(spec: StackSpec, onPatch: (patch: StackPatch) =>
         </Button>
       </div>
       <p mix={[muted, metaCopy]}>
-        Declarative read-only queries that reload automatically when linked state keys, signals, or
-        mutations change.
+        Declarative read-only queries and F00165 Media Objects that reload automatically when linked
+        inputs or enablement rules change.
       </p>
-      {entries.map(([key, res]) => {
-        const currentBinding = res.binding ?? ''
-        const options =
-          queries.length > 0
-            ? queries
-            : [{ value: currentBinding, label: currentBinding || 'Native Media Object' }]
-        return (
-          <div key={key} mix={subCardStyle}>
-            <div mix={headerRow}>
-              <code mix={monoKey}>{key}</code>
-              <Button
-                size="sm"
-                variant="ghost"
-                ariaLabel={`Remove resource ${key}`}
-                onPress={() => onPatch({ op: 'removeResource', key })}
-              >
-                <Icon name="trash" size={12} />
-              </Button>
-            </div>
-            <SelectField
-              id={`p20-res-binding-${key}`}
-              label="Query binding"
-              value={currentBinding}
-              options={options}
-              onChange={(binding) =>
-                onPatch({ op: 'setResource', key, resource: { ...res, binding } })
-              }
-            />
-          </div>
-        )
-      })}
+      {entries.map(([key, res]) => renderResourceCard(spec, key, res, queries, onPatch))}
     </div>
   )
 }
@@ -191,13 +403,110 @@ function renderSignalsSection(spec: StackSpec, onPatch: (patch: StackPatch) => v
   )
 }
 
+function renderTxStepInputsEditor(options: {
+  readonly spec: StackSpec
+  readonly txKey: string
+  readonly stepIndex: number
+  readonly step: Extract<TransactionSpec['steps'][number], { kind: 'orchestration' }>
+  readonly priorStepIds: readonly string[]
+  readonly onUpdate: (
+    next: Extract<TransactionSpec['steps'][number], { kind: 'orchestration' }>,
+  ) => void
+}): RemixNode {
+  const { spec, txKey, stepIndex, step, priorStepIds, onUpdate } = options
+  const entries = Object.entries(step.inputs)
+  return (
+    <div mix={inlineList}>
+      <div mix={headerRow}>
+        <span mix={subLabel}>{`Step inputs (${entries.length})`}</span>
+        <Button
+          size="sm"
+          variant="ghost"
+          onPress={() =>
+            onUpdate({ ...step, inputs: { ...step.inputs, [`input${entries.length + 1}`]: '' } })
+          }
+        >
+          <Icon name="plus" size={12} />
+          Add input
+        </Button>
+      </div>
+      {priorStepIds.length > 0 ? (
+        <div mix={chipWrap}>
+          {priorStepIds.map((prevId) => (
+            <button
+              key={prevId}
+              type="button"
+              mix={[
+                scopeChip,
+                on('click', () =>
+                  onUpdate({
+                    ...step,
+                    inputs: { ...step.inputs, [prevId]: { $step: `${prevId}.id` } },
+                  }),
+                ),
+              ]}
+            >
+              {`+ Wire $step.${prevId}.*`}
+            </button>
+          ))}
+        </div>
+      ) : null}
+      {entries.map(([inKey, expr], idx) => (
+        <div key={`${inKey}-${idx}`} mix={nestedRowCard}>
+          <div mix={headerRow}>
+            <TextField
+              id={`p20-tx-${txKey}-s${stepIndex}-ik-${idx}`}
+              label="Input"
+              value={inKey}
+              onChange={(raw) => {
+                const clean = raw.trim()
+                if (clean === '' || clean === inKey) {
+                  return
+                }
+                const next: Record<string, BindingExpr> = {}
+                for (const [k, v] of entries) {
+                  next[k === inKey ? clean : k] = v
+                }
+                onUpdate({ ...step, inputs: next })
+              }}
+            />
+            <Button
+              size="sm"
+              variant="ghost"
+              ariaLabel={`Remove step input ${inKey}`}
+              onPress={() => {
+                const next = { ...step.inputs }
+                delete next[inKey]
+                onUpdate({ ...step, inputs: next })
+              }}
+            >
+              <Icon name="trash" size={12} />
+            </Button>
+          </div>
+          <TemplateField
+            id={`p20-tx-${txKey}-s${stepIndex}-iv-${idx}`}
+            label="Value or $step / {{state}}"
+            spec={spec}
+            value={formatInputBinding(expr)}
+            placeholder={priorStepIds[0] ? `$step:${priorStepIds[0]}.DOCO` : '{{selectedRow.DOCO}}'}
+            onChange={(val) =>
+              onUpdate({ ...step, inputs: { ...step.inputs, [inKey]: parseInputBinding(val) } })
+            }
+          />
+        </div>
+      ))}
+    </div>
+  )
+}
+
 function renderTransactionStepEditors(options: {
+  readonly spec: StackSpec
   readonly txKey: string
   readonly tx: TransactionSpec
   readonly bindings: readonly { readonly value: string; readonly label: string }[]
   readonly onPatch: (patch: StackPatch) => void
 }): RemixNode {
-  const { txKey, tx, bindings, onPatch } = options
+  const { spec, txKey, tx, bindings, onPatch } = options
   const addStep = () => {
     const firstBinding = bindings[0]?.value
     if (firstBinding === undefined) {
@@ -227,10 +536,11 @@ function renderTransactionStepEditors(options: {
           const steps = tx.steps.filter((_, idx) => idx !== i)
           onPatch({ op: 'setTransaction', key: txKey, transaction: { ...tx, steps } })
         }
+        const priorStepIds = tx.steps.slice(0, i).map((s) => s.id)
         return (
           <div key={step.id} mix={nestedRowCard}>
             <div mix={headerRow}>
-              <span mix={subLabel}>{`Step ${i + 1}`}</span>
+              <span mix={subLabel}>{`Step ${i + 1} (${step.id})`}</span>
               {tx.steps.length > 1 ? (
                 <Button
                   size="sm"
@@ -249,17 +559,38 @@ function renderTransactionStepEditors(options: {
               onChange={(label) => updateStep({ ...step, label })}
             />
             {step.kind === 'orchestration' ? (
-              <SelectField
-                id={`p20-tx-${txKey}-step-${i}-bind`}
-                label="Binding"
-                value={step.binding}
-                options={
-                  bindings.some((b) => b.value === step.binding)
-                    ? bindings
-                    : [{ value: step.binding, label: step.binding }, ...bindings]
-                }
-                onChange={(binding) => updateStep({ ...step, binding })}
-              />
+              <>
+                <div mix={twoUp}>
+                  <SelectField
+                    id={`p20-tx-${txKey}-step-${i}-bind`}
+                    label="Binding"
+                    value={step.binding}
+                    options={
+                      bindings.some((b) => b.value === step.binding)
+                        ? bindings
+                        : [{ value: step.binding, label: step.binding }, ...bindings]
+                    }
+                    onChange={(binding) => updateStep({ ...step, binding })}
+                  />
+                  <TextField
+                    id={`p20-tx-${txKey}-step-${i}-out`}
+                    label="Save reply as"
+                    value={step.targetStateKey ?? ''}
+                    placeholder={`${step.id}Result`}
+                    onChange={(val) =>
+                      updateStep({ ...step, targetStateKey: val.trim() || undefined })
+                    }
+                  />
+                </div>
+                {renderTxStepInputsEditor({
+                  spec,
+                  txKey,
+                  stepIndex: i,
+                  step,
+                  priorStepIds,
+                  onUpdate: updateStep,
+                })}
+              </>
             ) : (
               <StatusBadge tone="info" icon="info" label={`Attachment · ${step.structure}`} />
             )}
@@ -344,7 +675,7 @@ function renderTransactionsSection(
               onPatch({ op: 'setTransaction', key, transaction: { ...tx, label } })
             }
           />
-          {renderTransactionStepEditors({ txKey: key, tx, bindings, onPatch })}
+          {renderTransactionStepEditors({ spec, txKey: key, tx, bindings, onPatch })}
         </div>
       ))}
     </div>
@@ -636,4 +967,28 @@ const blueprintPre = css({
   fontSize: typeScale.xxs,
   maxHeight: '180px',
   overflow: 'auto',
+})
+const chipWrap = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  gap: '4px',
+})
+const scopeChip = css({
+  appearance: 'none',
+  margin: 0,
+  padding: '2px 8px',
+  borderRadius: '999px',
+  border: `1px solid ${color.border}`,
+  background: color.surface,
+  color: color.textSecondary,
+  fontFamily: 'inherit',
+  fontSize: typeScale.xxs,
+  fontWeight: 600,
+  cursor: 'pointer',
+  '&:hover': { borderColor: color.brand, color: color.text },
+})
+const scopeChipActive = css({
+  borderColor: color.brand,
+  background: color.brandTint,
+  color: color.brandHover,
 })

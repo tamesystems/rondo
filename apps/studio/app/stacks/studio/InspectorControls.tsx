@@ -3,8 +3,11 @@ import { css, on, type RemixNode } from 'remix/component'
 import {
   evaluateText,
   formatRelativeDate,
+  JDE_DATA_DICTIONARY,
   readPath,
   type BindingExpr,
+  type FormFieldSpec,
+  type JdeDataDictionaryEntry,
   type PredicateExpr,
   type StackBlock,
   type StackSpec,
@@ -26,11 +29,13 @@ export type BindableCategory =
   | 'Row columns'
   | 'Form fields'
   | 'Selected row'
+  | 'CaféOne parent'
   | 'PLC tags'
   | 'Saved state'
   | 'User & E1'
 
 export type BindableValueType = 'text' | 'number' | 'date' | 'boolean' | 'row' | 'list' | 'tag'
+export type BindableProvenance = 'jde' | 'inferred' | 'state' | 'cafeone' | 'host'
 
 export interface BindableValueOption {
   readonly key: string
@@ -40,6 +45,118 @@ export interface BindableValueOption {
   readonly valueType: BindableValueType
   readonly valuePreview?: string | undefined
   readonly ruleRef?: string | undefined
+  readonly ddAlias?: string | undefined
+  readonly udcCode?: string | undefined
+  readonly provenance?: BindableProvenance | undefined
+  readonly maxLength?: number | undefined
+  readonly decimals?: number | undefined
+}
+
+const KEY_TO_DD_HINT: Readonly<Record<string, string>> = {
+  branchplant: 'MCU',
+  businessunit: 'MCU',
+  mcu: 'MCU',
+  itemnumber: 'LITM',
+  litm: 'LITM',
+  shortitem: 'ITM',
+  itm: 'ITM',
+  lotnumber: 'LOTN',
+  lot: 'LOTN',
+  lotstatus: 'LOTS',
+  targetlotstatus: 'LOTS',
+  location: 'LOCN',
+  ordernumber: 'DOCO',
+  ordertype: 'DCTO',
+  holdcode: 'HOLD',
+  addressnumber: 'AN8',
+  customer: 'AN8',
+  supplier: 'AN8',
+  company: 'CO',
+}
+
+function findDdEntry(alias: string): JdeDataDictionaryEntry | undefined {
+  return JDE_DATA_DICTIONARY.find((entry) => entry.alias === alias)
+}
+
+/** Infers a JDE Data Dictionary alias from a column/state key (e.g. `F4108_LOTN` → `LOTN`). */
+export function inferDdAliasFromKey(rawKey: string): string | undefined {
+  const leaf = rawKey.includes('.') ? (rawKey.split('.').pop() ?? rawKey) : rawKey
+  const tableColMatch = /^[A-Za-z][0-9]{4,5}_([A-Za-z0-9]{2,6})$/.exec(leaf)
+  if (tableColMatch?.[1]) {
+    const alias = tableColMatch[1].toUpperCase()
+    if (findDdEntry(alias)) {
+      return alias
+    }
+  }
+  const direct = findDdEntry(leaf.toUpperCase())
+  if (direct) {
+    return direct.alias
+  }
+  const normalized = leaf.replace(/[^a-zA-Z0-9]/g, '').toLowerCase()
+  return KEY_TO_DD_HINT[normalized]
+}
+
+function formatFieldUdcCode(
+  field: FormFieldSpec,
+  ddEntry: JdeDataDictionaryEntry | undefined,
+): string | undefined {
+  if (field.udc) {
+    return `${field.udc.sy}/${field.udc.rt}`
+  }
+  if (ddEntry?.udc) {
+    return `${ddEntry.udc.productCode}/${ddEntry.udc.userDefinedCodes}`
+  }
+  return undefined
+}
+
+function resolveFieldProvenance(
+  field: FormFieldSpec,
+  explicitAlias: string | undefined,
+  ddEntry: JdeDataDictionaryEntry | undefined,
+): BindableProvenance {
+  if (field.metadataSource === 'jde' || explicitAlias !== undefined) {
+    return 'jde'
+  }
+  return ddEntry !== undefined ? 'inferred' : 'state'
+}
+
+function resolveFieldJdeMeta(field: FormFieldSpec): {
+  readonly ddAlias?: string | undefined
+  readonly udcCode?: string | undefined
+  readonly provenance: BindableProvenance
+  readonly maxLength?: number | undefined
+  readonly decimals?: number | undefined
+} {
+  const explicitAlias = field.ddAlias?.trim().toUpperCase() || undefined
+  const ddAlias = explicitAlias ?? inferDdAliasFromKey(field.stateKey)
+  const ddEntry = ddAlias ? findDdEntry(ddAlias) : undefined
+  return {
+    ddAlias,
+    udcCode: formatFieldUdcCode(field, ddEntry),
+    provenance: resolveFieldProvenance(field, explicitAlias, ddEntry),
+    maxLength: field.maxLength ?? ddEntry?.maxLength,
+    decimals: field.decimals ?? ddEntry?.decimals,
+  }
+}
+
+function resolveKeyJdeMeta(key: string): {
+  readonly ddAlias?: string | undefined
+  readonly udcCode?: string | undefined
+  readonly provenance: BindableProvenance
+  readonly sampleValue?: string | undefined
+} {
+  const ddAlias = inferDdAliasFromKey(key)
+  const ddEntry = ddAlias ? findDdEntry(ddAlias) : undefined
+  if (!ddEntry) {
+    return { provenance: 'state' }
+  }
+  const hasJdePrefix = /(?:^|\.)[A-Z][0-9]{4,5}_/.test(key)
+  return {
+    ddAlias: ddEntry.alias,
+    udcCode: ddEntry.udc ? `${ddEntry.udc.productCode}/${ddEntry.udc.userDefinedCodes}` : undefined,
+    provenance: hasJdePrefix ? 'jde' : 'inferred',
+    sampleValue: ddEntry.sampleValue,
+  }
 }
 
 function inferFieldValueType(kind: string): BindableValueType {
@@ -121,6 +238,7 @@ function visitBlocksForValues(
   for (const block of blocks) {
     if (block.kind === 'form') {
       for (const field of block.fields) {
+        const meta = resolveFieldJdeMeta(field)
         seen.set(field.stateKey, {
           key: field.stateKey,
           token: `{{${field.stateKey}}}`,
@@ -129,6 +247,7 @@ function visitBlocksForValues(
           valueType: inferFieldValueType(field.kind),
           valuePreview: summarizeLiveValue(readPath(state, field.stateKey)),
           ruleRef: `state:${field.stateKey}`,
+          ...meta,
         })
       }
     } else if (block.kind === 'table') {
@@ -141,17 +260,22 @@ function visitBlocksForValues(
           valueType: 'row',
           valuePreview: summarizeLiveValue(readPath(state, block.selectStateKey)),
           ruleRef: `state:${block.selectStateKey}`,
+          provenance: 'state',
         })
         for (const col of block.columns) {
           const path = `${block.selectStateKey}.${col.key}`
+          const meta = resolveKeyJdeMeta(col.key)
           seen.set(path, {
             key: path,
             token: `{{${path}}}`,
             label: `${col.label} · ${block.title}`,
             category: 'Selected row',
             valueType: inferColumnValueType(col.format),
-            valuePreview: summarizeLiveValue(readPath(state, path)),
+            valuePreview: summarizeLiveValue(readPath(state, path)) ?? meta.sampleValue,
             ruleRef: `state:${path}`,
+            ddAlias: meta.ddAlias,
+            udcCode: meta.udcCode,
+            provenance: meta.provenance,
           })
         }
       }
@@ -161,6 +285,31 @@ function visitBlocksForValues(
       visitBlocksForValues(block.left, state, seen)
       visitBlocksForValues(block.right, state, seen)
     }
+  }
+}
+
+function addCafeOneBindableValues(
+  spec: StackSpec,
+  state: Readonly<Record<string, unknown>>,
+  seen: Map<string, BindableValueOption>,
+): void {
+  if (!spec.cafeOneParams) {
+    return
+  }
+  for (const [stateKey, interconnectId] of Object.entries(spec.cafeOneParams)) {
+    const meta = resolveKeyJdeMeta(stateKey)
+    seen.set(stateKey, {
+      key: stateKey,
+      token: `{{${stateKey}}}`,
+      label: `CaféOne ${interconnectId} → ${stateKey}`,
+      category: 'CaféOne parent',
+      valueType: 'text',
+      valuePreview: summarizeLiveValue(readPath(state, stateKey)) ?? meta.sampleValue,
+      ruleRef: `state:${stateKey}`,
+      ddAlias: meta.ddAlias,
+      udcCode: meta.udcCode,
+      provenance: 'cafeone',
+    })
   }
 }
 
@@ -175,17 +324,23 @@ export function collectBindableValues(
   if (itemColumns) {
     for (const col of itemColumns) {
       const key = `item.${col.key}`
+      const meta = resolveKeyJdeMeta(col.key)
       seen.set(key, {
         key,
         token: `{{item.${col.key}}}`,
         label: `Row → ${col.label}`,
         category: 'Row columns',
         valueType: inferColumnValueType(col.format),
+        valuePreview: meta.sampleValue,
         ruleRef: `item:${col.key}`,
+        ddAlias: meta.ddAlias,
+        udcCode: meta.udcCode,
+        provenance: meta.provenance,
       })
     }
   }
   for (const key of Object.keys(state)) {
+    const meta = resolveKeyJdeMeta(key)
     seen.set(key, {
       key,
       token: `{{${key}}}`,
@@ -194,11 +349,15 @@ export function collectBindableValues(
       valueType: inferRuntimeValueType(state[key]),
       valuePreview: summarizeLiveValue(state[key]),
       ruleRef: `state:${key}`,
+      ddAlias: meta.ddAlias,
+      udcCode: meta.udcCode,
+      provenance: meta.provenance,
     })
   }
   for (const card of spec.cards) {
     visitBlocksForValues(card.blocks, state, seen)
   }
+  addCafeOneBindableValues(spec, state, seen)
   if (spec.tags) {
     for (const [tagKey, tagSpec] of Object.entries(spec.tags)) {
       const tagType: BindableValueType =
@@ -262,6 +421,7 @@ export const BINDABLE_CATEGORY_ORDER: readonly BindableCategory[] = [
   'Row columns',
   'Form fields',
   'Selected row',
+  'CaféOne parent',
   'PLC tags',
   'Saved state',
   'User & E1',
@@ -409,7 +569,7 @@ export function filterBindableValues(
   const terms = normalized.split(/\s+/).filter(Boolean)
   return values.filter((entry) => {
     const haystack =
-      `${entry.key} ${entry.token} ${entry.label} ${entry.category} ${entry.valueType} ${entry.valuePreview ?? ''}`.toLowerCase()
+      `${entry.key} ${entry.token} ${entry.label} ${entry.category} ${entry.valueType} ${entry.valuePreview ?? ''} ${entry.ddAlias ?? ''} ${entry.udcCode ?? ''} ${entry.provenance ?? ''}`.toLowerCase()
     return terms.every((term) => haystack.includes(term))
   })
 }

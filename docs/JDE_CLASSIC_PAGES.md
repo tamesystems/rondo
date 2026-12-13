@@ -154,6 +154,14 @@ trusting a large run:
 8. What the results email orchestration delivers, and how a partly successful grouped request reports
    its lines.
 
+## Metadata Endpoint Verification Checklist (Tools 9.2.26 Spike)
+
+Before relying on zero-orchestration metadata introspection in Studio's Bind Data picker across customer environments, verify these endpoints on a target Tools 9.2.26+ environment:
+
+- **Direct `F0005` UDC Data Service (`/dataservice.ais` `v2` on `F0005`):** Confirm whether standard BA roles hold Table View Security on `F0005` (`DRSY`, `DRRT`, `DRKY`, `DRDL01`) without requiring a dedicated `E1STACKS_ORCH_UDC_F0005` orchestration. **[Unverified]**
+- **Data Dictionary (`F9200` / `F9210` / `/jderest/v2/dataservice` or `/jderest/v2/jargon`):** Confirm which endpoint returns Data Dictionary alias length, display decimals (`CDEC`), and UDC `SY/RT` bindings for non-CNC BA roles. **[Unverified]**
+- **UDO View Security Pre-Check:** Confirm how `/jderest/studio` or `/discover.ais` reports Personal vs. Shared UDO state and whether missing View Security on a referenced orchestration can be detected before runtime HTTP 500. **[Unverified]**
+
 ## Sources
 
 Oracle:

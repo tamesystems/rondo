@@ -119,6 +119,10 @@ const btnSmActive = css({
   cursor: 'pointer',
   fontFamily: 'inherit',
   '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+  '@media (forced-colors: active)': {
+    outline: '2px solid Highlight',
+    outlineOffset: '-2px',
+  },
 })
 const btnXs = css({
   appearance: 'none',
@@ -150,4 +154,8 @@ const btnXsActive = css({
   cursor: 'pointer',
   fontFamily: 'inherit',
   '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+  '@media (forced-colors: active)': {
+    outline: '2px solid Highlight',
+    outlineOffset: '-2px',
+  },
 })

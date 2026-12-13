@@ -621,11 +621,18 @@ export const chartBarTrack = css({
   borderRadius: '4px',
   background: color.surfaceSubtle,
   overflow: 'hidden',
+  '@media (forced-colors: active)': {
+    border: '1px solid CanvasText',
+  },
 })
 export const chartBarFill = css({
   height: '100%',
   borderRadius: '4px',
   transition: 'width 180ms ease',
+  '@media (forced-colors: active)': {
+    forcedColorAdjust: 'none',
+    background: 'Highlight',
+  },
 })
 export const chartBarVal = css({
   fontVariantNumeric: 'tabular-nums',
@@ -698,7 +705,7 @@ export const splitWideRight = css({
   },
 })
 export const splitRightPane = css({
-  '@media (min-width: 840px)': {
+  '@container (min-width: 780px)': {
     position: 'sticky',
     top: '12px',
   },
@@ -1449,3 +1456,50 @@ export const handheldDetailGrid = css({
 export const handheldDetailItem = css({ display: 'inline-flex', gap: '4px' })
 export const handheldDetailLabel = css({ color: color.textSecondary })
 export const handheldCardActions = css({ display: 'flex', flexWrap: 'wrap', gap: '6px' })
+
+export const ghostDiffAddedBox = css({
+  outline: `2px dashed ${color.successText}`,
+  outlineOffset: '2px',
+  background: color.successTint,
+  borderRadius: '8px',
+})
+export const ghostDiffModifiedBox = css({
+  outline: `2px dashed ${color.brand}`,
+  outlineOffset: '2px',
+  background: color.brandTint,
+  borderRadius: '8px',
+})
+export const ghostDiffRemovedBox = css({
+  outline: `2px dashed ${color.dangerText}`,
+  outlineOffset: '2px',
+  background: color.dangerTint,
+  opacity: 0.72,
+  borderRadius: '8px',
+})
+export const ghostDiffPillBase = css({
+  position: 'absolute',
+  top: '-9px',
+  left: '10px',
+  padding: '1px 7px',
+  borderRadius: '999px',
+  fontSize: typeScale.xxs,
+  fontWeight: 700,
+  letterSpacing: '0.02em',
+  pointerEvents: 'none',
+  zIndex: zIndex.dropdown,
+})
+export const ghostDiffPillAdded = css({
+  background: color.successTint,
+  color: color.successText,
+  border: `1px solid ${color.successText}`,
+})
+export const ghostDiffPillModified = css({
+  background: color.brandTint,
+  color: color.brand,
+  border: `1px solid ${color.brand}`,
+})
+export const ghostDiffPillRemoved = css({
+  background: color.dangerTint,
+  color: color.dangerText,
+  border: `1px solid ${color.dangerText}`,
+})

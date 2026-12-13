@@ -1248,6 +1248,20 @@ export class StackSession {
     this.#spec = spec
     this.#activeRoles = roles
     if (this.#activeSpecId === spec.meta.id && this.#activeUrlSearch === urlSearch) {
+      if (!spec.cards.some((card) => card.id === this.#currentCardId)) {
+        this.#currentCardId = spec.initialCard
+      }
+      if (
+        this.#drawerCardId !== undefined &&
+        !spec.cards.some((card) => card.id === this.#drawerCardId)
+      ) {
+        this.#drawerCardId = undefined
+      }
+      for (const [key, val] of Object.entries(spec.initialState)) {
+        if (!(key in this.#state)) {
+          this.#state = { ...this.#state, [key]: val }
+        }
+      }
       return false
     }
     this.#activeSpecId = spec.meta.id

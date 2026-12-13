@@ -37,11 +37,16 @@ export type CanvasInlineRenameTarget =
       readonly fieldId: string
     }
 
+export type CanvasDataScenario = 'sample' | 'sandbox' | 'empty' | 'dense' | 'error' | 'unknown'
+export type CanvasGhostDiffStatus = 'added' | 'modified' | 'removed'
+
 export interface StackCanvasEditor {
   readonly selection?: StackSelection | undefined
   readonly activeCardId?: string | undefined
   readonly activeDragId?: string | undefined
   readonly previewState?: Readonly<Record<string, unknown>> | undefined
+  readonly previewScenario?: CanvasDataScenario | undefined
+  readonly ghostDiff?: Readonly<Record<string, CanvasGhostDiffStatus>> | undefined
   readonly inlineRenameKey?: string | undefined
   readonly onSelectCard?: ((cardId: string) => void) | undefined
   readonly onSelectBlock?: ((cardId: string, blockId: string) => void) | undefined
@@ -260,4 +265,27 @@ export function makePreviewRows(columns: readonly TableColumnSpec[]): Record<str
     sampleTwo[col.key] = second
   }
   return [sampleOne, sampleTwo]
+}
+
+export function makeDensePreviewRows(
+  columns: readonly TableColumnSpec[],
+  count = 25,
+): Record<string, unknown>[] {
+  const rows: Record<string, unknown>[] = []
+  for (let i = 0; i < count; i += 1) {
+    const row: Record<string, unknown> = {}
+    for (const col of columns) {
+      const [first, second] = sampleValuesForColumn(col)
+      const base = i % 2 === 0 ? first : second
+      if (/^\d+$/.test(base)) {
+        row[col.key] = String(Number(base) + i)
+      } else if (i >= 2 && /lot|doc|order|id/i.test(`${col.key} ${col.label}`)) {
+        row[col.key] = `${base}-${i + 1}`
+      } else {
+        row[col.key] = base
+      }
+    }
+    rows.push(row)
+  }
+  return rows
 }
