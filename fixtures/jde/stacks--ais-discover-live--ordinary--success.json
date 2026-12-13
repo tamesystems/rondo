@@ -1,0 +1,205 @@
+{
+  "page": "stacks",
+  "orchestration": "ais-discover-live",
+  "kind": "ordinary",
+  "expected": "success",
+  "status": 200,
+  "capturedAt": "2026-12-13T11:49:11.557Z",
+  "environment": "JPS920",
+  "response": {
+    "orchestrations": [
+      {
+        "name": "Automated Package Build",
+        "omwObjectName": "ORC_2104140001JDE",
+        "udoGroup": "Shared",
+        "description": "Automate the Package Build Process",
+        "inputFormat": "Generic",
+        "version": "v3",
+        "scheduleUDOName": "",
+        "containsContinueOnError": true,
+        "exposeOrchInDiscovery": true,
+        "exposeInputsInDiscovery": true,
+        "inputs": [
+          {
+            "name": "Package_Name",
+            "type": "String",
+            "required": false
+          },
+          {
+            "name": "Path_Code",
+            "type": "String",
+            "required": false
+          },
+          {
+            "name": "Package_Description",
+            "type": "String",
+            "required": false
+          },
+          {
+            "name": "Based_On_Package_Name",
+            "type": "String",
+            "required": false
+          },
+          {
+            "name": "Package_Type",
+            "type": "String",
+            "required": false
+          },
+          {
+            "name": "Object_List",
+            "type": "Array",
+            "required": false,
+            "array": [
+              {
+                "name": "Object_Name",
+                "type": "String",
+                "required": false
+              }
+            ]
+          },
+          {
+            "name": "OMW_Project_List",
+            "type": "Array",
+            "required": false,
+            "array": [
+              {
+                "name": "OMW_Project_Name",
+                "type": "String",
+                "required": false
+              }
+            ]
+          },
+          {
+            "name": "OMW_Project_Status_List",
+            "type": "Array",
+            "required": false,
+            "array": [
+              {
+                "name": "Project_Status",
+                "type": "String",
+                "required": false
+              }
+            ]
+          },
+          {
+            "name": "Foundation_Name",
+            "type": "String",
+            "required": false
+          },
+          {
+            "name": "Build_BSSV",
+            "type": "String",
+            "required": false
+          },
+          {
+            "name": "Language_List",
+            "type": "Array",
+            "required": false,
+            "array": [
+              {
+                "name": "Language_Code",
+                "type": "String",
+                "required": false
+              }
+            ]
+          },
+          {
+            "name": "Feature_List",
+            "type": "Array",
+            "required": false,
+            "array": [
+              {
+                "name": "Feature",
+                "type": "String",
+                "required": false
+              }
+            ]
+          },
+          {
+            "name": "Additional_Server_List",
+            "type": "Array",
+            "required": false,
+            "array": [
+              {
+                "name": "Server_Name",
+                "type": "String",
+                "required": false
+              }
+            ]
+          },
+          {
+            "name": "Instance_list",
+            "type": "Array",
+            "required": false,
+            "array": [
+              {
+                "name": "InstanceName",
+                "type": "String",
+                "required": false
+              }
+            ]
+          },
+          {
+            "name": "toEmail",
+            "type": "String",
+            "required": false
+          },
+          {
+            "name": "Primary_Server",
+            "type": "String",
+            "required": false
+          }
+        ],
+        "outputs": [
+          {
+            "name": "SM Instance Health Check",
+            "type": "localOrchestration",
+            "title": "ORC_2104140002JDE",
+            "iterateOver": "Instance_list",
+            "stepName": "SM Instance Health Check",
+            "required": false
+          }
+        ],
+        "fileInputs": false,
+        "fileInputsRequired": false,
+        "fileOutputs": false
+      },
+      {
+        "name": "DBAM_Create Alert and Emergency WO",
+        "omwObjectName": "ORC_1703200004JDE",
+        "udoGroup": "Shared",
+        "description": "Digital Blueprint for Asset Maintenance\n\nCreate a CBM Alert and Emergency WO if Temperature is above critical level",
+        "inputFormat": "JDE Standard",
+        "containsContinueOnError": false,
+        "exposeOrchInDiscovery": true,
+        "exposeInputsInDiscovery": true,
+        "inputs": [
+          {
+            "name": "DBAM_SensorNo",
+            "type": "Numeric",
+            "required": false
+          },
+          {
+            "name": "DBAM_Temperature",
+            "type": "Numeric",
+            "required": false
+          },
+          {
+            "name": "DBAM_AlertLevel",
+            "type": "String",
+            "required": false
+          },
+          {
+            "name": "DBAM_Today",
+            "type": "yyyy-MM-dd'T'HH:mm:ss.SSSZ",
+            "required": false
+          }
+        ],
+        "outputs": [],
+        "fileInputs": false,
+        "fileInputsRequired": false,
+        "fileOutputs": false
+      }
+    ]
+  }
+}

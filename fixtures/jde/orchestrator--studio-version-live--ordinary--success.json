@@ -1,0 +1,14 @@
+{
+  "page": "orchestrator",
+  "orchestration": "studio-version-live",
+  "kind": "ordinary",
+  "expected": "success",
+  "status": 200,
+  "capturedAt": "2026-12-13T11:49:11.750Z",
+  "environment": "JPS920",
+  "response": {
+    "maxThreads": "10",
+    "version": "9.2.26.2",
+    "defaultThreads": "1"
+  }
+}

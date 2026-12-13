@@ -1,0 +1,14 @@
+{
+  "page": "orchestrator",
+  "orchestration": "studio-invalid-step-type-live",
+  "kind": "ordinary",
+  "expected": "unknown",
+  "status": 500,
+  "capturedAt": "2026-12-13T11:49:12.566Z",
+  "environment": "JPS920",
+  "response": {
+    "message": "Could not resolve type id 'FormRequest' as a subtype of `com.oracle.e1.rest.orchestrator.base.OrchestrationStep`: known type ids = [CrossReference, LogicExtension, Notification, Orchestration, Pause, Rule, ServiceRequest, WhiteList] (for POJO property 'orchestrationSteps')\n at [Source: REDACTED (`StreamReadFeature.INCLUDE_SOURCE_IN_LOCATION` disabled); line: 1, column: 69] (through reference chain: com.oracle.e1.rest.orchestrator.Orchestration[\"orchestrationSteps\"]->java.util.ArrayList[0])",
+    "exception": "InvalidTypeIdException",
+    "timeStamp": "2026-12-13T11:49:12.590+0000"
+  }
+}

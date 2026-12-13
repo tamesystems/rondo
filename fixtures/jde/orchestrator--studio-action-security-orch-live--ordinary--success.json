@@ -1,0 +1,16 @@
+{
+  "page": "orchestrator",
+  "orchestration": "studio-action-security-orch-live",
+  "kind": "ordinary",
+  "expected": "success",
+  "status": 200,
+  "capturedAt": "2026-12-13T11:49:11.932Z",
+  "environment": "JPS920",
+  "response": {
+    "createAuthority": true,
+    "reserveAuthority": true,
+    "udoType": "ORCH",
+    "objectTypeEnabled": true,
+    "publishAuthority": true
+  }
+}
