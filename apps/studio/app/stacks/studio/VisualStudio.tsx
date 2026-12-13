@@ -239,7 +239,9 @@ interface CanvasStageOptions {
   readonly onApplyGhostPreview?: (() => void) | undefined
   readonly onExitGhostPreview?: (() => void) | undefined
   readonly canvasViewport?: CanvasViewportMode | undefined
+  readonly measuredFrameWidth?: number | undefined
   readonly onChangeViewport?: ((next: CanvasViewportMode) => void) | undefined
+  readonly onCanvasFrameRef?: ((el: HTMLElement) => void) | undefined
   readonly focusMode?: boolean | undefined
   readonly onToggleFocusMode?: (() => void) | undefined
   readonly inlineEditTarget?: 'stackTitle' | 'cardDesc' | undefined
@@ -481,12 +483,12 @@ export type CanvasViewportMode = 'full' | 'e1' | 'cafeone' | 'handheld' | 'hmi' 
 
 const VIEWPORT_OPTIONS: readonly { readonly value: CanvasViewportMode; readonly label: string }[] =
   [
-    { value: 'full', label: 'Classic Page' },
-    { value: 'e1', label: 'E1 1000px' },
-    { value: 'cafeone', label: 'CaféOne 640px' },
-    { value: 'handheld', label: 'Android Handheld' },
-    { value: 'hmi', label: 'Ignition HMI' },
-    { value: 'print', label: 'Print A4' },
+    { value: 'full', label: 'Classic' },
+    { value: 'e1', label: 'E1 1000' },
+    { value: 'cafeone', label: 'CaféOne' },
+    { value: 'handheld', label: 'Handheld' },
+    { value: 'hmi', label: 'HMI' },
+    { value: 'print', label: 'Print' },
   ]
 
 function resolveDesignRendererViewport(mode: CanvasViewportMode): 'desktop' | 'handheld' | 'hmi' {
@@ -499,17 +501,30 @@ function resolveDesignRendererViewport(mode: CanvasViewportMode): 'desktop' | 'h
   return 'desktop'
 }
 
-function formatFrameReadout(viewport: CanvasViewportMode): string | undefined {
-  if (viewport === 'cafeone') {
-    return '640px CaféOne'
+const VIEWPORT_TARGET_WIDTH: Readonly<
+  Partial<Record<CanvasViewportMode, { readonly width: number; readonly label: string }>>
+> = {
+  cafeone: { width: 640, label: 'CaféOne' },
+  e1: { width: 1000, label: 'E1' },
+  handheld: { width: 384, label: 'Handheld' },
+}
+
+function formatFrameReadout(
+  viewport: CanvasViewportMode,
+  measuredWidth?: number,
+): string | undefined {
+  const target = VIEWPORT_TARGET_WIDTH[viewport]
+  if (!target) {
+    return undefined
   }
-  if (viewport === 'e1') {
-    return '1000px E1'
+  if (
+    measuredWidth !== undefined &&
+    measuredWidth > 0 &&
+    Math.abs(measuredWidth - target.width) > 4
+  ) {
+    return `${measuredWidth} / ${target.width}px`
   }
-  if (viewport === 'handheld') {
-    return '384px Handheld'
-  }
-  return undefined
+  return `${target.width}px ${target.label}`
 }
 
 const SCENARIO_OPTIONS: readonly { readonly value: CanvasDataScenario; readonly label: string }[] =
@@ -645,6 +660,7 @@ function renderDrawerTogglePill(
 
 function renderCanvasControlStrip(options: {
   readonly viewport: CanvasViewportMode
+  readonly measuredFrameWidth?: number | undefined
   readonly scenario: CanvasDataScenario
   readonly busy?: boolean | undefined
   readonly focusMode?: boolean | undefined
@@ -658,7 +674,7 @@ function renderCanvasControlStrip(options: {
   readonly onToggleDrawerContext?: (() => void) | undefined
 }): RemixNode {
   const { viewport, scenario } = options
-  const frameReadout = formatFrameReadout(viewport)
+  const frameReadout = formatFrameReadout(viewport, options.measuredFrameWidth)
   return (
     <div mix={canvasControlStrip} data-studio-scenario-bar="true">
       <div mix={viewportControls}>
@@ -719,6 +735,38 @@ function renderDrawerContextHeader(
   )
 }
 
+function stackNeedsAisDataService(spec: StackSpec): boolean {
+  return Object.values(spec.orchestrations).some((binding) => binding.dataService !== undefined)
+}
+
+function stripDataServiceAutoLoads(spec: StackSpec): StackSpec {
+  const dataServiceKeys = new Set(
+    Object.entries(spec.orchestrations)
+      .filter(([, binding]) => binding.dataService !== undefined)
+      .map(([key]) => key),
+  )
+  if (dataServiceKeys.size === 0) {
+    return spec
+  }
+  const filteredResources = spec.resources
+    ? Object.fromEntries(
+        Object.entries(spec.resources).filter(
+          ([, res]) => !(res.binding !== undefined && dataServiceKeys.has(res.binding)),
+        ),
+      )
+    : undefined
+  return {
+    ...spec,
+    ...(filteredResources ? { resources: filteredResources } : {}),
+    cards: spec.cards.map((card) => ({
+      ...card,
+      onEnter: card.onEnter?.filter(
+        (step) => !(step.type === 'callOrchestration' && dataServiceKeys.has(step.binding)),
+      ),
+    })),
+  }
+}
+
 function renderDockedPreviewPane(
   open: boolean | undefined,
   spec: StackSpec,
@@ -728,6 +776,9 @@ function renderDockedPreviewPane(
   if (!open) {
     return null
   }
+  const missingDataService =
+    stackNeedsAisDataService(spec) && enterpriseOne.client.callAISService === undefined
+  const previewSpec = missingDataService ? stripDataServiceAutoLoads(spec) : spec
   return (
     <aside
       mix={dockedPreviewPane}
@@ -736,11 +787,22 @@ function renderDockedPreviewPane(
     >
       <div mix={dockedPreviewHeader}>
         <strong mix={dockedPreviewTitle}>Live Preview</strong>
-        <span mix={dockedPreviewPill}>Read-only · writes blocked</span>
+        <span mix={dockedPreviewPill}>
+          {missingDataService
+            ? 'Connect AIS for live rows · writes blocked'
+            : 'Read-only · writes blocked'}
+        </span>
       </div>
+      {missingDataService ? (
+        <Banner
+          tone="info"
+          headline="Connect AIS to load live Data Service rows"
+          guidance="Interactive controls and form logic run live below. Connect an AIS server from the top bar to populate JDE Data Service tables."
+        />
+      ) : null}
       <StackRenderer
-        spec={spec}
-        enterpriseOne={createReadOnlyPreviewHost(enterpriseOne, spec)}
+        spec={previewSpec}
+        enterpriseOne={createReadOnlyPreviewHost(enterpriseOne, previewSpec)}
         viewport={resolveDesignRendererViewport(viewport)}
       />
     </aside>
@@ -772,18 +834,35 @@ function renderGhostDiffBanner(opts: CanvasStageOptions): RemixNode {
   )
 }
 
+function resolveCanvasFrameMix(
+  opts: CanvasStageOptions,
+  viewport: CanvasViewportMode,
+  inDrawerCtx: boolean,
+) {
+  const frameStyle = VIEWPORT_FRAME_STYLE[viewport]
+  const trueSizeStyle = opts.focusMode ? VIEWPORT_TRUE_SIZE_STYLE[viewport] : undefined
+  return [
+    canvasFrame,
+    frameStyle,
+    trueSizeStyle,
+    inDrawerCtx ? drawerContextShell : undefined,
+    opts.onCanvasFrameRef
+      ? ref((node: HTMLDivElement) => opts.onCanvasFrameRef?.(node))
+      : undefined,
+  ]
+}
+
 function renderCanvasStage(opts: CanvasStageOptions): RemixNode {
   const { spec, activeCard, selection } = opts
   const viewport = opts.canvasViewport ?? 'full'
   const scenario = opts.previewScenario ?? 'sample'
-  const frameStyle = VIEWPORT_FRAME_STYLE[viewport]
-  const trueSizeStyle = opts.focusMode ? VIEWPORT_TRUE_SIZE_STYLE[viewport] : undefined
   const inDrawerCtx = opts.drawerContextOpen === true && opts.parentCardForDrawer !== undefined
   const isSplitPreview = opts.dockedPreviewOpen === true
   return (
     <div mix={canvasStage} data-studio-focus-mode={opts.focusMode ? 'true' : undefined}>
       {renderCanvasControlStrip({
         viewport,
+        measuredFrameWidth: opts.measuredFrameWidth,
         scenario,
         busy: opts.previewScenarioBusy,
         focusMode: opts.focusMode,
@@ -798,12 +877,7 @@ function renderCanvasStage(opts: CanvasStageOptions): RemixNode {
       })}
       <div mix={[canvasWorkSplit, isSplitPreview ? canvasWorkSplitOpen : undefined]}>
         <div
-          mix={[
-            canvasFrame,
-            frameStyle,
-            trueSizeStyle,
-            inDrawerCtx ? drawerContextShell : undefined,
-          ]}
+          mix={resolveCanvasFrameMix(opts, viewport, inDrawerCtx)}
           data-studio-drawer-context={inDrawerCtx ? 'true' : undefined}
         >
           {renderDrawerContextHeader(opts.parentCardForDrawer, opts.drawerContextOpen)}
@@ -1094,7 +1168,9 @@ interface StudioWorkspaceProps {
   readonly focusMode: boolean
   readonly flowMapOpen: boolean
   readonly canvasViewport: CanvasViewportMode
+  readonly measuredFrameWidth?: number | undefined
   readonly onChangeViewport: (next: CanvasViewportMode) => void
+  readonly onCanvasFrameRef: (el: HTMLElement) => void
   readonly onToggleFocusMode: () => void
   readonly addBlockTarget: AddBlockTarget | undefined
   readonly onCanvasHostRef: (el: HTMLElement) => void
@@ -1206,7 +1282,9 @@ function renderWorkspaceCenter(opts: StudioWorkspaceProps): RemixNode {
     onApplyGhostPreview: opts.onApplyGhostPreview,
     onExitGhostPreview: opts.onExitGhostPreview,
     canvasViewport: opts.canvasViewport,
+    measuredFrameWidth: opts.measuredFrameWidth,
     onChangeViewport: opts.onChangeViewport,
+    onCanvasFrameRef: opts.onCanvasFrameRef,
     focusMode: opts.focusMode,
     onToggleFocusMode: opts.onToggleFocusMode,
     inlineEditTarget: opts.inlineEditTarget,
@@ -1327,6 +1405,7 @@ interface StudioState {
   savedRailsBeforeFocus: { readonly outline: boolean; readonly inspector: boolean } | undefined
   flowMapOpen: boolean
   canvasViewport: CanvasViewportMode
+  measuredFrameWidth: number | undefined
   inlineEditTarget: 'stackTitle' | 'cardDesc' | undefined
   canvasInlineRenameKey: string | undefined
   commandPaletteOpen: boolean
@@ -1420,6 +1499,7 @@ function createInitialStudioState(props?: Partial<VisualStudioProps>): StudioSta
     savedRailsBeforeFocus: undefined,
     flowMapOpen: initialPanel === 'flowMap',
     canvasViewport: props?.initialViewport ?? 'full',
+    measuredFrameWidth: undefined,
     inlineEditTarget: undefined,
     canvasInlineRenameKey: undefined,
     commandPaletteOpen: false,
@@ -2141,6 +2221,7 @@ function renderStudioTopBar(options: {
     readonly index: number
   }) => void
   readonly onOpenSnapshots: () => void
+  readonly onAddJdeData: () => void
   readonly onRender: () => void
 }): RemixNode {
   const {
@@ -2155,6 +2236,7 @@ function renderStudioTopBar(options: {
     stepHistory,
     onJumpHistory,
     onOpenSnapshots,
+    onAddJdeData,
     onRender,
   } = options
   const editCount = st.history.past.length
@@ -2234,6 +2316,7 @@ function renderStudioTopBar(options: {
         st.activeCardId = cardId
         applyPatch(patch, { kind: 'card', cardId })
       }}
+      onAddJdeData={onAddJdeData}
       onUndo={() => stepHistory('undo')}
       onRedo={() => stepHistory('redo')}
       onToggleHistory={() => {
@@ -2654,6 +2737,16 @@ function buildGhostPreviewProps(
   }
 }
 
+function createCanvasFrameMeasurer(st: StudioState, onRender: () => void) {
+  return (el: HTMLElement) => {
+    const measured = Math.round(el.getBoundingClientRect().width)
+    if (measured > 0 && Math.abs((st.measuredFrameWidth ?? 0) - measured) > 2) {
+      st.measuredFrameWidth = measured
+      queueMicrotask(onRender)
+    }
+  }
+}
+
 function renderConnectedWorkspace(args: StudioWorkspaceBuilderArgs) {
   const {
     st,
@@ -2690,10 +2783,13 @@ function renderConnectedWorkspace(args: StudioWorkspaceBuilderArgs) {
     focusMode: st.focusMode,
     flowMapOpen: st.flowMapOpen,
     canvasViewport: st.canvasViewport,
+    measuredFrameWidth: st.measuredFrameWidth,
     onChangeViewport: (next) => {
       st.canvasViewport = next
+      st.measuredFrameWidth = undefined
       onRender()
     },
+    onCanvasFrameRef: createCanvasFrameMeasurer(st, onRender),
     onToggleFocusMode: () => toggleStudioFocusMode(st, onRender),
     addBlockTarget: st.addBlockTarget,
     onCanvasHostRef: (el) => {
@@ -2977,6 +3073,10 @@ export function VisualStudio(handle: Handle<VisualStudioProps>) {
           stepHistory,
           onJumpHistory,
           onOpenSnapshots: () => openModal('snapshotsOpen'),
+          onAddJdeData: () => {
+            st.addOrchSourceKind = 'dataService'
+            openModal('addOrchOpen')
+          },
           onRender,
         })}
         {renderStudioOverlays({
@@ -3030,9 +3130,12 @@ const workspaceGrid = css({
   position: 'relative',
   display: 'grid',
   gridTemplateColumns: 'minmax(0, 1fr) 304px',
-  height: 'calc(100vh - 144px)',
-  minHeight: '500px',
+  height: 'calc(100dvh - 172px)',
+  minHeight: '360px',
   minWidth: 0,
+  '@media (max-width: 1180px)': {
+    height: 'calc(100dvh - 208px)',
+  },
   '@media (min-width: 1240px)': {
     gridTemplateColumns: 'minmax(0, 1fr) 340px',
   },

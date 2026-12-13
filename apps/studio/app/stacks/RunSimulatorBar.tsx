@@ -834,63 +834,63 @@ function renderLiveStatePanel(options: {
   const entries = Object.entries(liveState ?? {}).filter(([k]) => !k.startsWith('__'))
   return (
     <div mix={traceWrap} aria-label="Live Stack state">
-      <div mix={traceHeaderRow}>
-        <span mix={traceHeading}>
-          {activeCardTitle
-            ? `Live values & lineage on "${activeCardTitle}" — edit scalar values to test rules live`
-            : 'Live Stack values & lineage — edit scalar values to test rules live'}
-        </span>
-      </div>
       <div mix={debuggerSplitGrid}>
-        {entries.length === 0 ? (
-          <p mix={traceEmpty}>No live values yet. Interact with fields or run a lookup below.</p>
-        ) : (
-          <div mix={stateList}>
-            {entries.map(([key, val]) => {
-              const info = summarizeStateValue(val)
-              const isScalar =
-                val === null ||
-                val === undefined ||
-                typeof val === 'string' ||
-                typeof val === 'number' ||
-                typeof val === 'boolean'
-              if (info.expandable) {
-                return (
-                  <details key={key} mix={traceCard}>
-                    <summary mix={stateSummaryRow}>
-                      <code mix={traceOrch}>{key}</code>
-                      <span mix={stateBadge}>{info.summary}</span>
-                    </summary>
-                    {renderStateLineageChips(key, spec, onJumpSelection)}
-                    <div mix={statePreWrap}>
-                      <pre mix={tracePre}>{safeJsonPreview(val)}</pre>
-                    </div>
-                  </details>
-                )
-              }
-              return (
-                <div key={key} mix={stateFlatCard}>
-                  <div mix={stateFlatRow}>
-                    <code mix={traceOrch}>{key}</code>
-                    {isScalar && onOverrideStateKey ? (
-                      <div mix={stateOverrideWrap}>
-                        <TextInput
-                          size="xs"
-                          ariaLabel={`Override live value for ${key}`}
-                          value={val === null || val === undefined ? '' : String(val)}
-                          onChange={(nextVal) => onOverrideStateKey(key, nextVal)}
-                        />
+        <div mix={predicateCausalBox}>
+          <span mix={traceHeading}>
+            {activeCardTitle
+              ? `Live values & lineage on "${activeCardTitle}" — edit scalar values to test rules live`
+              : 'Live Stack values & lineage — edit scalar values to test rules live'}
+          </span>
+          {entries.length === 0 ? (
+            <p mix={traceEmpty}>No live values yet. Interact with fields or run a lookup below.</p>
+          ) : (
+            <div mix={stateList}>
+              {entries.map(([key, val]) => {
+                const info = summarizeStateValue(val)
+                const isScalar =
+                  val === null ||
+                  val === undefined ||
+                  typeof val === 'string' ||
+                  typeof val === 'number' ||
+                  typeof val === 'boolean'
+                if (info.expandable) {
+                  return (
+                    <details key={key} mix={traceCard}>
+                      <summary mix={stateSummaryRow}>
+                        <code mix={traceOrch}>{key}</code>
+                        <span mix={stateBadge}>{info.summary}</span>
+                      </summary>
+                      {renderStateLineageChips(key, spec, onJumpSelection)}
+                      <div mix={statePreWrap}>
+                        <pre mix={tracePre}>{safeJsonPreview(val)}</pre>
                       </div>
-                    ) : (
-                      <span mix={stateScalar}>{info.summary}</span>
-                    )}
+                    </details>
+                  )
+                }
+                return (
+                  <div key={key} mix={stateFlatCard}>
+                    <div mix={stateFlatRow}>
+                      <code mix={traceOrch}>{key}</code>
+                      {isScalar && onOverrideStateKey ? (
+                        <div mix={stateOverrideWrap}>
+                          <TextInput
+                            size="xs"
+                            ariaLabel={`Override live value for ${key}`}
+                            value={val === null || val === undefined ? '' : String(val)}
+                            onChange={(nextVal) => onOverrideStateKey(key, nextVal)}
+                          />
+                        </div>
+                      ) : (
+                        <span mix={stateScalar}>{info.summary}</span>
+                      )}
+                    </div>
+                    {renderStateLineageChips(key, spec, onJumpSelection)}
                   </div>
-                  {renderStateLineageChips(key, spec, onJumpSelection)}
-                </div>
-              )
-            })}
-          </div>
-        )}
+                )
+              })}
+            </div>
+          )}
+        </div>
         {renderPredicateCausalSection({
           spec,
           activeCardId: options.activeCardId,
@@ -966,6 +966,26 @@ function renderSmokeChecklistPanel(
   )
 }
 
+function renderSimToolToggle(options: {
+  readonly active: boolean
+  readonly disabled?: boolean | undefined
+  readonly icon: 'search' | 'checkCircle' | 'code' | 'activity' | 'play'
+  readonly label: string
+  readonly onPress: () => void
+}) {
+  return (
+    <button
+      type="button"
+      disabled={options.disabled}
+      aria-pressed={options.active}
+      mix={[options.active ? simToolBtnActive : simToolBtn, on('click', options.onPress)]}
+    >
+      <Icon name={options.icon} size={13} />
+      <span>{options.label}</span>
+    </button>
+  )
+}
+
 function renderInspectModeButton(
   inspectMode: boolean,
   onToggleInspectMode: (() => void) | undefined,
@@ -973,12 +993,12 @@ function renderInspectModeButton(
   if (!onToggleInspectMode) {
     return null
   }
-  return (
-    <Button size="sm" variant={inspectMode ? 'primary' : 'ghost'} onPress={onToggleInspectMode}>
-      <Icon name="search" size={13} />
-      {inspectMode ? 'Click any block…' : 'Inspect element'}
-    </Button>
-  )
+  return renderSimToolToggle({
+    active: inspectMode,
+    icon: 'search',
+    label: inspectMode ? 'Click any block…' : 'Inspect element',
+    onPress: onToggleInspectMode,
+  })
 }
 
 function renderSmokeCheckButton(
@@ -990,17 +1010,13 @@ function renderSmokeCheckButton(
   if (!hasSpec) {
     return null
   }
-  return (
-    <Button
-      size="sm"
-      variant={panel === 'smoke' ? 'secondary' : 'ghost'}
-      disabled={runningSmoke}
-      onPress={onRunSmokeCheck}
-    >
-      <Icon name="checkCircle" size={13} />
-      {runningSmoke ? 'Checking…' : 'Edge-case check'}
-    </Button>
-  )
+  return renderSimToolToggle({
+    active: panel === 'smoke',
+    disabled: runningSmoke,
+    icon: 'checkCircle',
+    label: runningSmoke ? 'Checking…' : 'Edge-case check',
+    onPress: onRunSmokeCheck,
+  })
 }
 
 function renderExpandedSimTools(options: {
@@ -1031,30 +1047,24 @@ function renderExpandedSimTools(options: {
     <>
       {renderInspectModeButton(inspectMode, onToggleInspectMode)}
       {renderSmokeCheckButton(hasSpec, panel, runningSmoke, onRunSmokeCheck)}
-      <Button
-        size="sm"
-        variant={panel === 'state' ? 'secondary' : 'ghost'}
-        onPress={() => onTogglePanel('state')}
-      >
-        <Icon name="code" size={13} />
-        {stateCount > 0 ? `Live state (${stateCount})` : 'Live state'}
-      </Button>
-      <Button
-        size="sm"
-        variant={panel === 'trace' ? 'secondary' : 'ghost'}
-        onPress={() => onTogglePanel('trace')}
-      >
-        <Icon name="activity" size={13} />
-        {traceCount > 0 ? `Call log (${traceCount})` : 'Call log'}
-      </Button>
-      <Button
-        size="sm"
-        variant={active || panel === 'sim' ? 'secondary' : 'ghost'}
-        onPress={() => onTogglePanel('sim')}
-      >
-        <Icon name="play" size={13} />
-        {panel === 'sim' ? 'Hide simulator' : 'Simulate edge states'}
-      </Button>
+      {renderSimToolToggle({
+        active: panel === 'state',
+        icon: 'code',
+        label: stateCount > 0 ? `Live state (${stateCount})` : 'Live state',
+        onPress: () => onTogglePanel('state'),
+      })}
+      {renderSimToolToggle({
+        active: panel === 'trace',
+        icon: 'activity',
+        label: traceCount > 0 ? `Call log (${traceCount})` : 'Call log',
+        onPress: () => onTogglePanel('trace'),
+      })}
+      {renderSimToolToggle({
+        active: active || panel === 'sim',
+        icon: 'play',
+        label: panel === 'sim' ? 'Hide simulator' : 'Simulate edge states',
+        onPress: () => onTogglePanel('sim'),
+      })}
     </>
   )
 }
@@ -1430,6 +1440,53 @@ const simSummary = css({
 const simTitle = css({ fontSize: typeScale.xs, fontWeight: 600, color: color.textSecondary })
 const simMeta = css({ fontSize: typeScale.xs, color: color.textSecondary })
 const simBtns = css({ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px' })
+const simToolBtn = css({
+  appearance: 'none',
+  margin: 0,
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '5px',
+  height: '26px',
+  padding: '0 8px',
+  borderRadius: '5px',
+  border: '1px solid transparent',
+  background: 'transparent',
+  color: color.textSecondary,
+  fontFamily: 'inherit',
+  fontSize: typeScale.xs,
+  fontWeight: 600,
+  cursor: 'pointer',
+  whiteSpace: 'nowrap',
+  '&:hover:not(:disabled)': { background: color.surface, color: color.text },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+  '&:disabled': { opacity: 0.55, cursor: 'default' },
+})
+const simToolBtnActive = css({
+  appearance: 'none',
+  margin: 0,
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '5px',
+  height: '26px',
+  padding: '0 8px',
+  borderRadius: '5px',
+  border: `1px solid ${color.brand}`,
+  background: color.brandTint,
+  color: color.brandHover,
+  fontFamily: 'inherit',
+  fontSize: typeScale.xs,
+  fontWeight: 600,
+  cursor: 'pointer',
+  whiteSpace: 'nowrap',
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+  '&:disabled': { opacity: 0.55, cursor: 'default' },
+  '@media (forced-colors: active)': {
+    outline: '2px solid Highlight',
+    outlineOffset: '-1px',
+    borderColor: 'Highlight',
+    color: 'Highlight',
+  },
+})
 const simGrid = css({
   display: 'grid',
   gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))',
@@ -1628,10 +1685,16 @@ const roleChip = css({
   '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
 })
 const roleChipActive = css({
-  borderColor: color.action,
-  background: color.action,
-  color: color.actionText,
-  '&:hover': { borderColor: color.action, color: color.actionText },
+  borderColor: color.brand,
+  background: color.brandTint,
+  color: color.brandHover,
+  '&:hover': { borderColor: color.brandHover, color: color.brandHover },
+  '@media (forced-colors: active)': {
+    outline: '2px solid Highlight',
+    outlineOffset: '-1px',
+    borderColor: 'Highlight',
+    color: 'Highlight',
+  },
 })
 const statePreWrap = css({
   padding: '8px 10px',

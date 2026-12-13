@@ -679,7 +679,7 @@ export function renderCardInspector(card: StackCard, env: InspectorEnv) {
       <TextAreaField
         id="insp-card-desc"
         label="Card description"
-        rows={3}
+        rows={4}
         value={card.description ?? ''}
         onChange={(value) => env.onPatch({ op: 'updateCard', cardId: card.id, description: value })}
       />

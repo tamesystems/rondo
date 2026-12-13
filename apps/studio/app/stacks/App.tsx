@@ -657,6 +657,13 @@ function renderDeviceStageBezel(options: {
   )
 }
 
+function resolveRunConnectionLabel(options: ActiveViewOptions): string {
+  if (options.isOfflineMock) {
+    return 'Offline Sandbox'
+  }
+  return options.e1.client.callAISService !== undefined ? 'Live AIS' : 'E1 Shell (AIS v1)'
+}
+
 function renderRunStageView(options: ActiveViewOptions, activeStack: StackSpec): RemixNode {
   const mutationNames = new Set(
     Object.values(activeStack.orchestrations)
@@ -674,13 +681,14 @@ function renderRunStageView(options: ActiveViewOptions, activeStack: StackSpec):
   const { previewMode } = options
   const isHandheld = previewMode === 'handheld'
   const previewBar = renderStagePreviewBars(options, activeStack, normalizedUrlSearch)
+  const connectionLabel = resolveRunConnectionLabel(options)
   return (
     <section mix={stageWrap}>
       <RunSimulatorBar
         base={options.e1}
         spec={activeStack}
         config={options.simulator}
-        connectionLabel={options.isOfflineMock ? 'Offline Sandbox' : 'Live AIS'}
+        connectionLabel={connectionLabel}
         traces={options.traces}
         liveState={options.liveState}
         stateDiffs={options.stateDiffs}

@@ -70,8 +70,15 @@ const pill = css({
 })
 
 const pillActive = css({
-  background: color.action,
-  color: color.actionText,
+  background: color.brandTint,
+  color: color.brandHover,
+  borderColor: color.brand,
+  '@media (forced-colors: active)': {
+    outline: '2px solid Highlight',
+    outlineOffset: '-1px',
+    borderColor: 'Highlight',
+    color: 'Highlight',
+  },
 })
 
 const pillIdle = css({

@@ -214,7 +214,7 @@ function renderLauncherGrid(options: {
               <div mix={cardMetaLeft}>
                 <StatusBadge
                   tone={entry.mutating ? 'neutral' : 'info'}
-                  icon={entry.mutating ? 'sliders' : 'info'}
+                  icon={entry.mutating ? 'send' : 'info'}
                   label={entry.mutating ? 'Action' : 'Inquiry'}
                 />
                 {entry.status === 'draft' ? (

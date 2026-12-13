@@ -54,6 +54,7 @@ export interface StudioTopBarProps {
   readonly onOpenCommandPalette?: (() => void) | undefined
   readonly onSelectCard: (cardId: string) => void
   readonly onAddCard: () => void
+  readonly onAddJdeData?: (() => void) | undefined
   readonly onDragCardPointerDown?:
     | ((cardId: string, event: PointerEvent, sourceEl: HTMLElement, hostEl: HTMLElement) => void)
     | undefined
@@ -608,6 +609,11 @@ export function StudioTopBar(handle: Handle<StudioTopBarProps>) {
           <Button size="sm" variant="ghost" onPress={props.onAddCard}>
             + Card
           </Button>
+          {props.onAddJdeData ? (
+            <Button size="sm" variant="ghost" onPress={props.onAddJdeData}>
+              <Icon name="database" size={13} />+ JDE data
+            </Button>
+          ) : null}
         </div>
         {renderTopBarRightGroup(props)}
       </div>

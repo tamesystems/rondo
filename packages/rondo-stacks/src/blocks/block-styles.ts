@@ -615,6 +615,9 @@ export const chartBarLabel = css({
   overflow: 'hidden',
   textOverflow: 'ellipsis',
   whiteSpace: 'nowrap',
+  '@media (forced-colors: active)': {
+    color: 'CanvasText',
+  },
 })
 export const chartBarTrack = css({
   height: '12px',
@@ -640,6 +643,9 @@ export const chartBarVal = css({
   color: color.textSecondary,
   minWidth: '52px',
   textAlign: 'right',
+  '@media (forced-colors: active)': {
+    color: 'CanvasText',
+  },
 })
 export const chartVerticalGrid = css({
   display: 'grid',
@@ -659,6 +665,9 @@ export const chartColVal = css({
   fontWeight: 600,
   fontVariantNumeric: 'tabular-nums',
   color: color.textSecondary,
+  '@media (forced-colors: active)': {
+    color: 'CanvasText',
+  },
 })
 export const chartColTrack = css({
   width: '28px',
@@ -668,11 +677,18 @@ export const chartColTrack = css({
   overflow: 'hidden',
   display: 'flex',
   alignItems: 'flex-end',
+  '@media (forced-colors: active)': {
+    border: '1px solid CanvasText',
+  },
 })
 export const chartColFill = css({
   width: '100%',
   borderRadius: '4px 4px 0 0',
   transition: 'height 180ms ease',
+  '@media (forced-colors: active)': {
+    forcedColorAdjust: 'none',
+    background: 'Highlight',
+  },
 })
 export const chartColLabel = css({
   fontSize: typeScale.xxs,
@@ -682,6 +698,9 @@ export const chartColLabel = css({
   textOverflow: 'ellipsis',
   whiteSpace: 'nowrap',
   textAlign: 'center',
+  '@media (forced-colors: active)': {
+    color: 'CanvasText',
+  },
 })
 export const splitGrid = css({
   display: 'grid',
