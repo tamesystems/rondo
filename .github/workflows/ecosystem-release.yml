@@ -15,7 +15,7 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: 'Run Changesets npm publish (uses npm OIDC Trusted Publishing or NPM_TOKEN in the protected npm environment)'
+        description: 'Run Changesets npm publish via OIDC Trusted Publishing (protected npm environment)'
         required: false
         type: boolean
         default: false
@@ -96,7 +96,6 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24.11.0
-          registry-url: 'https://registry.npmjs.org'
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Download verified release manifest
@@ -124,9 +123,8 @@ jobs:
             }
             console.log("Verified tarball manifest parity for", keys.size, "packages.");
           '
-      - name: Publish via Changesets
+      - name: Publish via Changesets (OIDC Trusted Publishing)
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           PNPM_CONFIG_PROVENANCE: ${{ inputs.provenance }}
           NPM_CONFIG_PROVENANCE: ${{ inputs.provenance }}
         run: pnpm exec changeset publish
