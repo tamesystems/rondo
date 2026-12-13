@@ -1137,7 +1137,7 @@ export function renderDecisionBarBlock(
   )
 }
 
-const decisionCard = css({ display: 'grid', gap: '10px', padding: '12px' })
+const decisionCard = css({ display: 'grid', gap: '10px', padding: '16px' })
 const decisionActionWrap = css({ display: 'grid', gap: '6px' })
 const decisionHeader = css({
   display: 'flex',

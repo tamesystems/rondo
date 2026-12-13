@@ -964,9 +964,10 @@ const previewCode = css({
   fontFamily: font.mono,
   fontSize: typeScale.xxs,
   color: color.success,
-  maxWidth: '120px',
+  width: '124px',
+  flexShrink: 0,
+  textAlign: 'right',
   overflow: 'hidden',
   textOverflow: 'ellipsis',
   whiteSpace: 'nowrap',
-  flexShrink: 0,
 })

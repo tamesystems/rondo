@@ -20,8 +20,17 @@ export const tableTopBar = css({
   display: 'flex',
   flexWrap: 'wrap',
   gap: '8px',
+  minHeight: '36px',
   alignItems: 'center',
   justifyContent: 'space-between',
+  boxSizing: 'border-box',
+})
+export const tableTopBarSelected = css({
+  height: '36px',
+  padding: '0 10px',
+  borderRadius: '6px',
+  border: `1px solid ${color.brand}`,
+  background: color.brandTint,
 })
 export const emptyState = css({ margin: 0, fontSize: typeScale.sm, padding: '8px 0' })
 

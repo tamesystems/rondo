@@ -31,6 +31,7 @@ import {
   ModalDialog,
   muted,
   requestRender,
+  SegmentedControl,
   TextInput,
   tokens,
   zIndex,
@@ -449,14 +450,15 @@ function renderCanvasHeaders(
 
 type CanvasViewportMode = 'full' | 'e1' | 'cafeone' | 'handheld' | 'hmi' | 'print'
 
-const VIEWPORT_OPTIONS: readonly { readonly id: CanvasViewportMode; readonly label: string }[] = [
-  { id: 'full', label: 'Classic Page' },
-  { id: 'e1', label: 'E1 1000px' },
-  { id: 'cafeone', label: 'CaféOne 640px' },
-  { id: 'handheld', label: 'Handheld' },
-  { id: 'hmi', label: 'Ignition HMI' },
-  { id: 'print', label: 'Print A4' },
-]
+const VIEWPORT_OPTIONS: readonly { readonly value: CanvasViewportMode; readonly label: string }[] =
+  [
+    { value: 'full', label: 'Classic Page' },
+    { value: 'e1', label: 'E1 1000px' },
+    { value: 'cafeone', label: 'CaféOne 640px' },
+    { value: 'handheld', label: 'Android Handheld' },
+    { value: 'hmi', label: 'Ignition HMI' },
+    { value: 'print', label: 'Print A4' },
+  ]
 
 function resolveDesignRendererViewport(mode: CanvasViewportMode): 'desktop' | 'handheld' | 'hmi' {
   if (mode === 'handheld') {
@@ -475,25 +477,13 @@ function renderViewportSwitcher(
   return (
     <div mix={viewportRow}>
       <span mix={viewportLabel}>EnterpriseOne frame preview</span>
-      <div role="group" aria-label="EnterpriseOne canvas viewport width" mix={viewportGroup}>
-        {VIEWPORT_OPTIONS.map((opt) => {
-          const active = opt.id === mode
-          return (
-            <button
-              key={opt.id}
-              type="button"
-              aria-pressed={active}
-              mix={[
-                viewportBtn,
-                active ? viewportBtnActive : undefined,
-                on('click', () => onChange(opt.id)),
-              ]}
-            >
-              {opt.label}
-            </button>
-          )
-        })}
-      </div>
+      <SegmentedControl<CanvasViewportMode>
+        ariaLabel="EnterpriseOne canvas viewport width"
+        size="xs"
+        value={mode}
+        options={VIEWPORT_OPTIONS}
+        onChange={onChange}
+      />
     </div>
   )
 }
@@ -2516,36 +2506,6 @@ const viewportLabel = css({
   fontSize: typeScale.xs,
   fontWeight: 600,
   color: color.textSecondary,
-})
-const viewportGroup = css({
-  display: 'inline-flex',
-  alignItems: 'center',
-  padding: '2px',
-  borderRadius: '6px',
-  background: color.surface,
-  border: `1px solid ${color.border}`,
-  gap: '2px',
-})
-const viewportBtn = css({
-  appearance: 'none',
-  margin: 0,
-  padding: '3px 9px',
-  borderRadius: '4px',
-  border: 'none',
-  background: 'transparent',
-  color: color.textSecondary,
-  fontFamily: 'inherit',
-  fontSize: typeScale.xs,
-  fontWeight: 600,
-  cursor: 'pointer',
-  transition: 'background-color 120ms ease, color 120ms ease',
-  '&:hover': { color: color.text, background: color.surfaceSubtle },
-  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
-})
-const viewportBtnActive = css({
-  background: color.action,
-  color: color.actionText,
-  '&:hover': { background: color.action, color: color.actionText },
 })
 const canvasFrameE1 = css({
   maxWidth: '1000px',

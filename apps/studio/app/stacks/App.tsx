@@ -261,11 +261,30 @@ function renderCafeOnePreviewBanner(
   )
 }
 
+function stackHasScanField(spec: StackSpec): boolean {
+  const visit = (blocks: readonly StackSpec['cards'][number]['blocks'][number][]): boolean => {
+    for (const block of blocks) {
+      if (block.kind === 'form' && block.fields.some((f) => f.kind === 'scan')) {
+        return true
+      }
+      if (block.kind === 'section' && visit(block.blocks)) {
+        return true
+      }
+      if (block.kind === 'split' && (visit(block.left) || visit(block.right))) {
+        return true
+      }
+    }
+    return false
+  }
+  return spec.cards.some((card) => visit(card.blocks))
+}
+
 function renderHandheldSimBar(options: {
   readonly scanDraft: string
   readonly radioDrop: boolean
   readonly offlineQueue: boolean
   readonly targetEnabled: boolean
+  readonly hasScanField: boolean
   readonly onEnableTarget: () => void
   readonly onScanDraftChange: (value: string) => void
   readonly onSimulateScan: (value: string) => void
@@ -274,10 +293,11 @@ function renderHandheldSimBar(options: {
   readonly onExit: () => void
 }): RemixNode {
   const presets = ['LOC-A01', 'LOT-2601', 'ITEM-4012', '3034257BF4000001', 'ST,GS,+00142.50 LB']
+  const showHardwareTools = options.targetEnabled || options.hasScanField
   return (
     <aside mix={handheldSidePanel} aria-label="Android handheld simulator controls">
       <div mix={handheldBarTop}>
-        <strong mix={handheldPanelTitle}>Handheld Simulator</strong>
+        <strong mix={handheldPanelTitle}>Android Handheld Simulator</strong>
         <Button size="sm" variant="ghost" onPress={options.onExit}>
           Exit preview
         </Button>
@@ -286,64 +306,72 @@ function renderHandheldSimBar(options: {
       {!options.targetEnabled ? (
         <div mix={previewTargetWarnBox}>
           <StatusBadge icon="alert" tone="warning" label="Preview only · target not enabled" />
-          <Button size="sm" variant="secondary" onPress={options.onEnableTarget}>
-            Enable Handheld target
+          <Button size="sm" variant="primary" onPress={options.onEnableTarget}>
+            Enable Android Handheld
           </Button>
         </div>
       ) : null}
-      <div mix={handheldScanStack}>
-        <TextInput
-          type="text"
-          size="sm"
-          monospace
-          ariaLabel="Simulated barcode value"
-          placeholder="Barcode value (e.g. LOC-A01)"
-          value={options.scanDraft}
-          onChange={(nextVal) => options.onScanDraftChange(nextVal)}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter' && options.scanDraft.trim() !== '') {
-              event.preventDefault()
-              options.onSimulateScan(options.scanDraft)
-            }
-          }}
-        />
-        <Button
-          size="sm"
-          variant="primary"
-          disabled={options.scanDraft.trim() === ''}
-          onPress={() => options.onSimulateScan(options.scanDraft)}
-        >
-          Simulate Scan
-        </Button>
-      </div>
-      <div mix={handheldPresetGrid}>
-        {presets.map((sample) => (
-          <Button
-            key={sample}
-            size="sm"
-            variant="ghost"
-            onPress={() => options.onSimulateScan(sample)}
-          >
-            {sample}
-          </Button>
-        ))}
-      </div>
-      <div mix={handheldFaultCol}>
-        <Button
-          size="sm"
-          variant={options.offlineQueue ? 'danger' : 'secondary'}
-          onPress={options.onToggleOfflineQueue}
-        >
-          {options.offlineQueue ? 'Offline Queue Active' : 'Simulate Offline Queue'}
-        </Button>
-        <Button
-          size="sm"
-          variant={options.radioDrop ? 'danger' : 'secondary'}
-          onPress={options.onToggleRadioDrop}
-        >
-          {options.radioDrop ? 'Wi-Fi Drop Active (Unconfirmed)' : 'Simulate Wi-Fi Drop'}
-        </Button>
-      </div>
+      {showHardwareTools ? (
+        <>
+          <div mix={handheldScanStack}>
+            <TextInput
+              type="text"
+              size="sm"
+              monospace
+              ariaLabel="Simulated barcode value"
+              placeholder="Barcode value (e.g. LOC-A01)"
+              value={options.scanDraft}
+              onChange={(nextVal) => options.onScanDraftChange(nextVal)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && options.scanDraft.trim() !== '') {
+                  event.preventDefault()
+                  options.onSimulateScan(options.scanDraft)
+                }
+              }}
+            />
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={options.scanDraft.trim() === ''}
+              onPress={() => options.onSimulateScan(options.scanDraft)}
+            >
+              Simulate Scan
+            </Button>
+          </div>
+          <div mix={handheldPresetGrid}>
+            {presets.map((sample) => (
+              <Button
+                key={sample}
+                size="sm"
+                variant="ghost"
+                onPress={() => options.onSimulateScan(sample)}
+              >
+                {sample}
+              </Button>
+            ))}
+          </div>
+          <div mix={handheldFaultCol}>
+            <Button
+              size="sm"
+              variant={options.offlineQueue ? 'danger' : 'secondary'}
+              onPress={options.onToggleOfflineQueue}
+            >
+              {options.offlineQueue ? 'Offline Queue Active' : 'Simulate Offline Queue'}
+            </Button>
+            <Button
+              size="sm"
+              variant={options.radioDrop ? 'danger' : 'secondary'}
+              onPress={options.onToggleRadioDrop}
+            >
+              {options.radioDrop ? 'Wi-Fi Drop Active (Unconfirmed)' : 'Simulate Wi-Fi Drop'}
+            </Button>
+          </div>
+        </>
+      ) : (
+        <p mix={targetBadgeText}>
+          Enable Android Handheld to test barcode scans, offline outbox queuing, and Wi-Fi drops.
+        </p>
+      )}
     </aside>
   )
 }
@@ -455,8 +483,8 @@ function renderRunStageHeader(
           value={activePreview}
           options={[
             { value: 'desktop', label: 'Classic Page' },
-            { value: 'handheld', label: 'Handheld' },
-            { value: 'ignition', label: 'Ignition HMI' },
+            { value: 'handheld', label: STACK_TARGET_DESCRIPTORS.android.shortLabel },
+            { value: 'ignition', label: STACK_TARGET_DESCRIPTORS.ignition.shortLabel },
           ]}
           onChange={(next) => onSetPreviewMode(next)}
         />
@@ -501,6 +529,7 @@ function renderStagePreviewBars(
       radioDrop: options.simulator.network === 'unknown',
       offlineQueue: options.handheldOfflineQueue,
       targetEnabled: declaredTargets.has('android') || declaredTargets.has('ios'),
+      hasScanField: stackHasScanField(activeStack),
       onEnableTarget: () => options.onEnableTarget('android'),
       onScanDraftChange: options.onSimScanDraftChange,
       onSimulateScan: options.onSimulateScan,
@@ -2323,8 +2352,7 @@ const docGroup = css({
   display: 'flex',
   alignItems: 'center',
   gap: '6px',
-  width: '100%',
-  maxWidth: '390px',
+  flexShrink: 0,
   minWidth: 0,
 })
 const orchToolbarBrand = css({
@@ -2349,8 +2377,9 @@ const pickerWrap = css({
   display: 'flex',
   alignItems: 'center',
   gap: '8px',
-  flex: '1 1 180px',
-  minWidth: '140px',
+  width: '216px',
+  flex: '0 0 216px',
+  minWidth: '216px',
 })
 const pickerLabel = css({
   fontSize: typeScale.xs,

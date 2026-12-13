@@ -447,7 +447,7 @@ describe('StacksWorkbenchApp', () => {
     expect(keepalive?.style.display).toBe('none')
 
     // 3. Design mode unified Handheld & Ignition HMI viewport preview + Phase 20 Outline items
-    clickButton(container, 'Handheld')
+    clickButton(container, 'Android Handheld')
     root.flush()
     expect(container.querySelector('[data-e1-viewport="handheld"]')).not.toBeNull()
     clickButton(container, 'Ignition HMI')

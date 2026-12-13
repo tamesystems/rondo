@@ -675,10 +675,11 @@ function deriveGraphUsesDependencies(
 }
 
 function formatCatalogItemName(name: string): string {
-  if (name.length <= 34) {
-    return name
+  const display = name.startsWith('JDE_ORCH_') ? name.slice('JDE_ORCH_'.length) : name
+  if (display.length <= 24) {
+    return display
   }
-  return `${name.slice(0, 18)}…${name.slice(-14)}`
+  return `${display.slice(0, 11)}…${display.slice(-11)}`
 }
 
 function renderCatalogItemsList(

@@ -13,6 +13,7 @@ import type {
   StackAction,
   StackBlock,
   TableBulkActionSpec,
+  TableColumnSpec,
 } from '../spec.ts'
 import type { StackSelection } from '../stack-patch.ts'
 
@@ -231,10 +232,32 @@ export const SAMPLE_COLUMN_MATCHERS: readonly (readonly [RegExp, readonly [strin
   [/upmj|updated|date|trdj|drqj/, ['08/14/2026', '08/18/2026']],
   [/reason/, ['Credit override', 'Manager sign-off']],
   [/hold/, ['C1', 'M1']],
-  [/lots|status|state/, ['Open', 'Quarantined']],
+  [/\blots\b|_lots$/i, ['Open', 'Q']],
+  [/status|state/, ['Open', 'Pending']],
   [/desc|name/, ['Steel Coil 48"', 'Galvanized Sheet']],
   [/item|litm|\bitm\b/, ['72101', '4201']],
   [/qty|quantity|uorg/, ['24', '12']],
   [/locn|location/, ['PRIMARY', 'DOCK-2']],
   [/\bid\b|^id$|_id$/, ['10042', '10043']],
 ]
+
+export function sampleValuesForColumn(column: TableColumnSpec): readonly [string, string] {
+  const tones = Object.keys(column.toneMap ?? {})
+  if (tones.length > 0) {
+    return [tones[0] ?? 'OK', tones[1] ?? tones[0] ?? 'OK']
+  }
+  const hint = `${column.key} ${column.label}`.toLowerCase()
+  const matched = SAMPLE_COLUMN_MATCHERS.find(([pattern]) => pattern.test(hint))
+  return matched ? matched[1] : ['Item A', 'Item B']
+}
+
+export function makePreviewRows(columns: readonly TableColumnSpec[]): Record<string, unknown>[] {
+  const sampleOne: Record<string, unknown> = {}
+  const sampleTwo: Record<string, unknown> = {}
+  for (const col of columns) {
+    const [first, second] = sampleValuesForColumn(col)
+    sampleOne[col.key] = first
+    sampleTwo[col.key] = second
+  }
+  return [sampleOne, sampleTwo]
+}

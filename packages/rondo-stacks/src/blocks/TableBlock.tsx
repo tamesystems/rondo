@@ -52,9 +52,6 @@ import {
 } from '../table-utils.ts'
 import {
   actionRow,
-  bulkBar,
-  bulkBarActive,
-  bulkBarWrap,
   bulkBtns,
   bulkCountText,
   bulkFillLabel,
@@ -91,6 +88,7 @@ import {
   tableRightControls,
   tableStyle,
   tableTopBar,
+  tableTopBarSelected,
   tableViewChip,
   tableViewChipActive,
   tableViewColsRow,
@@ -126,7 +124,7 @@ import {
   trRuleWarning,
   trStyle,
 } from './block-styles.ts'
-import { SAMPLE_COLUMN_MATCHERS, TONE_ICONS, type BlockCallbacks } from './block-types.ts'
+import { makePreviewRows, TONE_ICONS, type BlockCallbacks } from './block-types.ts'
 import { isColumnSelected } from './canvas-decorator.tsx'
 import { renderHandheldTableCards } from './HandheldTableCards.tsx'
 
@@ -317,27 +315,6 @@ function buildFilterOptions(
     options.push({ value, label: value, count })
   }
   return options
-}
-
-function sampleValuesForColumn(column: TableColumnSpec): readonly [string, string] {
-  const tones = column.toneMap ? Object.keys(column.toneMap) : []
-  if (tones.length > 0) {
-    return [tones[0] ?? 'OK', tones[1] ?? tones[0] ?? 'OK']
-  }
-  const hint = `${column.key} ${column.label}`.toLowerCase()
-  const matched = SAMPLE_COLUMN_MATCHERS.find(([pattern]) => pattern.test(hint))
-  return matched ? matched[1] : ['Item A', 'Item B']
-}
-
-function makePreviewRows(columns: readonly TableColumnSpec[]): Record<string, unknown>[] {
-  const sampleOne: Record<string, unknown> = {}
-  const sampleTwo: Record<string, unknown> = {}
-  for (const col of columns) {
-    const [first, second] = sampleValuesForColumn(col)
-    sampleOne[col.key] = first
-    sampleTwo[col.key] = second
-  }
-  return [sampleOne, sampleTwo]
 }
 
 function readTableSort(
@@ -899,6 +876,62 @@ function renderTableLeftContent(options: {
   return null
 }
 
+function formatSelectedSubtotal(
+  block: Extract<StackBlock, { kind: 'table' }>,
+  selectedRows: readonly Readonly<Record<string, unknown>>[],
+): string | undefined {
+  const sumCol = block.columns.find((col) => col.summary === 'sum')
+  if (sumCol === undefined || selectedRows.length === 0) {
+    return undefined
+  }
+  const total = computeMetricValue(selectedRows, 'sum', sumCol.key, sumCol.formula)
+  return formatCellValue(total, sumCol.format ?? 'number', {
+    decimalShift: sumCol.decimalShift,
+    currencyCode: sumCol.currencyCode,
+  })
+}
+
+function renderActiveSelectionToolbar(options: {
+  readonly block: Extract<StackBlock, { kind: 'table' }>
+  readonly bulk: NonNullable<Extract<StackBlock, { kind: 'table' }>['bulkAction']>
+  readonly selectedRows: readonly Readonly<Record<string, unknown>>[]
+  readonly selectKey: string
+  readonly callbacks: BlockCallbacks
+}): RemixNode {
+  const { block, bulk, selectedRows, selectKey, callbacks } = options
+  const count = selectedRows.length
+  const subtotal = formatSelectedSubtotal(block, selectedRows)
+  return (
+    <div mix={[tableTopBar, tableTopBarSelected]}>
+      <span mix={bulkCountText}>
+        {`${count} ${count === 1 ? 'row' : 'rows'} selected${subtotal ? ` · ${subtotal}` : ''}`}
+      </span>
+      <div mix={bulkBtns}>
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={callbacks.busy}
+          onPress={() => callbacks.onSetState(selectKey, [])}
+        >
+          Clear
+        </Button>
+        <Button
+          size="sm"
+          variant="primary"
+          disabled={callbacks.busy}
+          onPress={() =>
+            callbacks.onRunBulkAction?.(bulk, selectedRows, () =>
+              callbacks.onSetState(selectKey, []),
+            )
+          }
+        >
+          {`${bulk.label} (${count})`}
+        </Button>
+      </div>
+    </div>
+  )
+}
+
 function renderTableControls(options: {
   readonly block: Extract<StackBlock, { kind: 'table' }>
   readonly visibleColumns: readonly TableColumnSpec[]
@@ -917,11 +950,16 @@ function renderTableControls(options: {
   readonly viewOpen: boolean
   readonly viewOpenKey: string
   readonly hasCustomView: boolean
-  readonly selectedCount: number
+  readonly selectedRows: readonly Readonly<Record<string, unknown>>[]
+  readonly selectKey: string
   readonly callbacks: BlockCallbacks
 }): RemixNode {
-  const { block, callbacks } = options
+  const { block, selectedRows, selectKey, callbacks } = options
   const editor = callbacks.editor
+  const bulk = block.bulkAction
+  if (editor === undefined && bulk !== undefined && selectedRows.length > 0) {
+    return renderActiveSelectionToolbar({ block, bulk, selectedRows, selectKey, callbacks })
+  }
   const filterField = block.filterField
   const hasRuntimeTools =
     editor === undefined &&
@@ -935,7 +973,7 @@ function renderTableControls(options: {
   return (
     <div mix={tableTopBar}>
       <div mix={tableLeftControls}>{renderTableLeftContent(options)}</div>
-      {renderTableRightTools(options)}
+      {renderTableRightTools({ ...options, selectedCount: selectedRows.length })}
     </div>
   )
 }
@@ -1044,45 +1082,15 @@ function renderBulkSelectionBar(options: {
   readonly selectKey: string
   readonly callbacks: BlockCallbacks
 }): RemixNode {
-  const { block, ctx, selectedIds, selectedRows, selectKey, callbacks } = options
-  const bulk = block.bulkAction
-  if (bulk === undefined || callbacks.editor !== undefined) {
+  const { block, ctx, selectedIds, selectedRows, callbacks } = options
+  if (
+    block.bulkAction === undefined ||
+    callbacks.editor !== undefined ||
+    selectedRows.length === 0
+  ) {
     return null
   }
-  const count = selectedRows.length
-  if (count === 0) {
-    return null
-  }
-  return (
-    <div mix={bulkBarWrap}>
-      <div mix={[bulkBar, bulkBarActive]}>
-        <span mix={bulkCountText}>{`${count} ${count === 1 ? 'row' : 'rows'} selected`}</span>
-        <div mix={bulkBtns}>
-          <Button
-            size="sm"
-            variant="ghost"
-            disabled={callbacks.busy}
-            onPress={() => callbacks.onSetState(selectKey, [])}
-          >
-            Clear
-          </Button>
-          <Button
-            size="sm"
-            variant="primary"
-            disabled={callbacks.busy}
-            onPress={() =>
-              callbacks.onRunBulkAction?.(bulk, selectedRows, () =>
-                callbacks.onSetState(selectKey, []),
-              )
-            }
-          >
-            {`${bulk.label} (${count})`}
-          </Button>
-        </div>
-      </div>
-      {renderBulkFillControls({ block, ctx, selectedIds, callbacks })}
-    </div>
-  )
+  return renderBulkFillControls({ block, ctx, selectedIds, callbacks })
 }
 
 function renderPaginationFooter(options: {
@@ -2534,7 +2542,8 @@ export function renderTableBlock(
         viewOpen: vp.viewOpen,
         viewOpenKey: vp.viewOpenKey,
         hasCustomView: vp.hasCustomView,
-        selectedCount: sel.selectedRows.length,
+        selectedRows: sel.selectedRows,
+        selectKey: sel.selectKey,
         callbacks,
       })}
       {renderTableRuntimeBanners(block, allRows, ctx, isEditor, callbacks)}

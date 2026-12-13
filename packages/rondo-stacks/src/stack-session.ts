@@ -124,7 +124,12 @@ import type {
   StackSpec,
   TableBulkActionSpec,
 } from './spec.ts'
-import { collectTableValidationErrors, readAllowedUrlParams } from './table-utils.ts'
+import {
+  collectTableValidationErrors,
+  computeMetricValue,
+  formatCellValue,
+  readAllowedUrlParams,
+} from './table-utils.ts'
 
 // Pure session controller for executing a StackSpec (zero UI runtime dependency).
 
@@ -297,6 +302,102 @@ function findMatchingEditableTable(
     findTableBlocksInList(card.blocks, tables)
   }
   return tables.find(predicate)
+}
+
+function summarizeBulkRowIds(
+  table: Extract<StackBlock, { kind: 'table' }> | undefined,
+  rows: readonly Readonly<Record<string, unknown>>[],
+): string | undefined {
+  const firstCol = table?.columns[0]
+  if (firstCol === undefined) {
+    return undefined
+  }
+  const ids = rows
+    .map((row) => formatDisplayValue(readPath(row, firstCol.key)).trim())
+    .filter((val) => val !== '')
+  if (ids.length === 0) {
+    return undefined
+  }
+  const shown = ids.slice(0, 3).join(', ')
+  const suffix = ids.length > 3 ? ` (+${ids.length - 3} more)` : ''
+  return `${firstCol.label}: ${shown}${suffix}`
+}
+
+function summarizeBulkSubtotal(
+  table: Extract<StackBlock, { kind: 'table' }> | undefined,
+  rows: readonly Readonly<Record<string, unknown>>[],
+): string | undefined {
+  const sumCol = table?.columns.find((col) => col.summary === 'sum')
+  if (sumCol === undefined) {
+    return undefined
+  }
+  const total = computeMetricValue(rows, 'sum', sumCol.key, sumCol.formula)
+  const formatted = formatCellValue(total, sumCol.format ?? 'number', {
+    decimalShift: sumCol.decimalShift,
+    currencyCode: sumCol.currencyCode,
+  })
+  return `${sumCol.label}: ${formatted}`
+}
+
+function summarizeBulkFixedInputs(bulk: TableBulkActionSpec): string | undefined {
+  const parts: string[] = []
+  for (const [key, expr] of Object.entries(bulk.inputs)) {
+    if (typeof expr === 'string' || typeof expr === 'number' || typeof expr === 'boolean') {
+      const cleanKey = key.replaceAll('_', ' ')
+      parts.push(`${cleanKey}: ${String(expr)}`)
+    }
+  }
+  return parts.length > 0 ? parts.slice(0, 2).join(' · ') : undefined
+}
+
+function isSandboxUser(user: EnterpriseOne['user'] | undefined, env: string): boolean {
+  return /(offline|sandbox|mock)/i.test(user?.userName ?? '') || /(offline|sandbox|mock)/i.test(env)
+}
+
+function formatBulkSuccessGuidance(
+  succeeded: number,
+  user: EnterpriseOne['user'] | undefined,
+): string {
+  const rowWord = succeeded === 1 ? 'row' : 'rows'
+  const env = user?.environment?.trim() || 'EnterpriseOne'
+  if (isSandboxUser(user, env)) {
+    return `All ${succeeded} selected ${rowWord} succeeded in Offline Sandbox (${env}) — no live JD Edwards records were modified.`
+  }
+  return `All ${succeeded} selected ${rowWord} succeeded in JD Edwards.`
+}
+
+function buildBulkConfirmPrompt(options: {
+  readonly spec: StackSpec
+  readonly bulk: TableBulkActionSpec
+  readonly binding: OrchestrationBinding
+  readonly rows: readonly Readonly<Record<string, unknown>>[]
+  readonly user: EnterpriseOne['user'] | undefined
+}): { readonly title: string; readonly message: string; readonly actionLabel: string } {
+  const { spec, bulk, binding, rows, user } = options
+  const rowNoun = rows.length === 1 ? 'row' : 'rows'
+  const table = findMatchingEditableTable(
+    spec,
+    (t) => t.bulkAction?.binding === bulk.binding && t.bulkAction?.label === bulk.label,
+  )
+  const summaryParts = [
+    summarizeBulkRowIds(table, rows),
+    summarizeBulkSubtotal(table, rows),
+    summarizeBulkFixedInputs(bulk),
+  ].filter((part): part is string => part !== undefined)
+  const env = user?.environment?.trim() || 'EnterpriseOne'
+  const envSentence = isSandboxUser(user, env)
+    ? `Offline Sandbox (${env}) simulation — no live JD Edwards records will be modified.`
+    : (binding.confirmMessage ??
+      `Run ${binding.label} for ${rows.length} selected ${rowNoun} in JD Edwards (${env})?`)
+  const message =
+    summaryParts.length > 0 ? `${summaryParts.join(' · ')}. ${envSentence}` : envSentence
+  return {
+    title: binding.confirmTitle
+      ? `${binding.confirmTitle} (${rows.length} ${rowNoun})`
+      : `${bulk.label} — ${rows.length} ${rowNoun}`,
+    message,
+    actionLabel: binding.confirmActionLabel ?? `${bulk.label} (${rows.length})`,
+  }
 }
 
 function summarizeGridErrors(
@@ -3150,13 +3251,17 @@ export class StackSession {
     const confirms =
       binding.mode === 'mutation' && (bulk.confirm === true || binding.confirmMessage !== undefined)
     if (confirms) {
-      const rowNoun = rows.length === 1 ? 'row' : 'rows'
+      const prompt = buildBulkConfirmPrompt({
+        spec,
+        bulk,
+        binding,
+        rows,
+        user: this.#e1?.user,
+      })
       this.#promptConfirm({
-        title: binding.confirmTitle ?? `${bulk.label} (${rows.length} ${rowNoun})?`,
-        message:
-          binding.confirmMessage ??
-          `Run ${binding.label} for ${rows.length} selected ${rowNoun} in JD Edwards EnterpriseOne?`,
-        actionLabel: binding.confirmActionLabel ?? `${bulk.label} (${rows.length})`,
+        title: prompt.title,
+        message: prompt.message,
+        actionLabel: prompt.actionLabel,
         run: () => this.#executeBulk(bulk, binding, rows, onSuccessClear),
       })
       return
@@ -3405,7 +3510,7 @@ export class StackSession {
       headline: failed === 0 ? `${bulk.label} completed` : `${bulk.label} finished with issues`,
       guidance:
         failed === 0
-          ? `All ${succeeded} selected ${succeeded === 1 ? 'row' : 'rows'} succeeded in JD Edwards.`
+          ? formatBulkSuccessGuidance(succeeded, this.#e1?.user)
           : `${succeeded} succeeded, ${failed} failed out of ${total} selected rows.`,
     }
     this.#notice = notice

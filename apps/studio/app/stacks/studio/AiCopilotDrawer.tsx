@@ -323,9 +323,8 @@ function renderCopilotBody(options: {
     return (
       <div mix={emptyBox}>
         <p mix={[muted, emptyCopy]}>
-          {options.needsKey
-            ? 'Configure an API key above to run prompts directly, or click any starter below to copy a ready-to-paste prompt for your own LLM.'
-            : 'Ask Co-Pilot to add E1 or Android handheld cards, barcode scan rules, DataBrowse lookups, or fix preflight lint warnings. Every proposed patch is lint-checked before applying.'}
+          Ask Co-Pilot to add cards, barcode scan rules, DataBrowse lookups, or fix preflight lint
+          warnings. Every proposed patch is lint-checked before applying.
         </p>
         {options.copiedQuickPrompt ? (
           <Banner
@@ -376,9 +375,7 @@ function renderCopilotBody(options: {
 function resolveComposerHint(config: AiCopilotConfig): string {
   const needsKey =
     AI_COPILOT_PRESETS[config.provider].requiresKey && (config.apiKey ?? '').trim() === ''
-  return needsKey
-    ? 'Click Configure key above, or use the keyless Copy prompt / Apply patch tools below'
-    : 'Type a request or pick a suggestion above'
+  return needsKey ? 'Configure a key above to send' : 'Type a request or pick a suggestion above'
 }
 
 function renderKeylessHandoffCard(options: {

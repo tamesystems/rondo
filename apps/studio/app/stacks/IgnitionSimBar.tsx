@@ -80,7 +80,7 @@ function renderEnableIgnitionButton(options: IgnitionSimBarProps): RemixNode {
   }
   return (
     <Button size="sm" variant="primary" onPress={options.onEnableTarget}>
-      Enable Ignition target
+      Enable Ignition HMI
     </Button>
   )
 }
@@ -92,7 +92,7 @@ function renderIgnitionSimBarTop(
   return (
     <div mix={simBarTop}>
       <div mix={titleRow}>
-        <strong mix={simTitle}>Ignition Perspective HMI Simulator</strong>
+        <strong mix={simTitle}>Ignition HMI Simulator</strong>
         <StatusBadge
           icon={options.gatewayConnected ? 'check' : 'alert'}
           tone={options.gatewayConnected ? 'success' : 'danger'}

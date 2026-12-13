@@ -8,6 +8,7 @@ import {
   buildCncRunbookMarkdown,
   buildOmwTransferManifest,
   resolveStackTargets,
+  STACK_TARGET_DESCRIPTORS,
   type LintFinding,
   type StackSpec,
   type StackTarget,
@@ -142,10 +143,10 @@ function renderExportBanner(result: ExportHandoffResult | undefined) {
 }
 
 const TARGET_FRIENDLY_NAMES: Readonly<Record<StackTarget, string>> = {
-  e1: 'Classic Page (E1)',
-  android: 'Android Handheld',
-  ios: 'iOS Handheld',
-  ignition: 'Ignition Perspective',
+  e1: 'Classic Page',
+  android: STACK_TARGET_DESCRIPTORS.android.shortLabel,
+  ios: STACK_TARGET_DESCRIPTORS.ios.shortLabel,
+  ignition: STACK_TARGET_DESCRIPTORS.ignition.shortLabel,
 }
 
 function formatFriendlyTargets(spec: StackSpec): string {
@@ -712,17 +713,21 @@ function buildExportTargetOptions(spec: StackSpec) {
   return [
     {
       value: 'e1' as const,
-      label: declaredTargets.has('e1') ? 'Classic Page (E1)' : 'Classic Page (Off)',
+      label: declaredTargets.has('e1')
+        ? TARGET_FRIENDLY_NAMES.e1
+        : `${TARGET_FRIENDLY_NAMES.e1} (Off)`,
     },
     {
       value: 'android' as const,
-      label: declaredTargets.has('android') ? 'Android Handheld' : 'Android Handheld (Off)',
+      label: declaredTargets.has('android')
+        ? TARGET_FRIENDLY_NAMES.android
+        : `${TARGET_FRIENDLY_NAMES.android} (Off)`,
     },
     {
       value: 'ignition' as const,
       label: declaredTargets.has('ignition')
-        ? 'Ignition Perspective'
-        : 'Ignition Perspective (Off)',
+        ? TARGET_FRIENDLY_NAMES.ignition
+        : `${TARGET_FRIENDLY_NAMES.ignition} (Off)`,
     },
   ]
 }

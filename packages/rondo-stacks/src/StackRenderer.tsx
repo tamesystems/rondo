@@ -25,6 +25,8 @@ import {
   density,
 } from '@tamesystems/rondo-ui'
 
+import { makePreviewRows } from './blocks/block-types.ts'
+import { toRowRecords } from './block-viewmodels.ts'
 import {
   downloadBulkIssuesCsv,
   type BulkLedgerRecord,
@@ -43,7 +45,7 @@ import {
 } from './i18n.ts'
 import { collectSpecReferencedRoles, loadJdeUserRoles } from './jde-roles.ts'
 import { hasLintErrors, lintStackSpec, type LintFinding } from './lint.ts'
-import type { FormFieldSpec, StackCard, StackSpec } from './spec.ts'
+import type { FormFieldSpec, StackBlock, StackCard, StackSpec } from './spec.ts'
 import { findFirstScanFieldInCard } from './stack-ir.ts'
 import type { StackSelection } from './stack-patch.ts'
 import {
@@ -1914,10 +1916,51 @@ function createStateNotifier(
   }
 }
 
-function resolveEvalContext(props: StackRendererProps, session: StackSession): EvalContext {
+function collectCardTablesForPreview(
+  blocks: readonly StackBlock[],
+  out: Extract<StackBlock, { kind: 'table' }>[],
+): void {
+  for (const block of blocks) {
+    if (block.kind === 'table') {
+      out.push(block)
+    } else if (block.kind === 'section') {
+      collectCardTablesForPreview(block.blocks, out)
+    } else if (block.kind === 'split') {
+      collectCardTablesForPreview(block.left, out)
+      collectCardTablesForPreview(block.right, out)
+    }
+  }
+}
+
+function buildEditorPreviewState(
+  card: StackCard | undefined,
+  baseState: Readonly<Record<string, unknown>>,
+): Record<string, unknown> {
+  const merged: Record<string, unknown> = { ...baseState }
+  if (card === undefined) {
+    return merged
+  }
+  const tables: Extract<StackBlock, { kind: 'table' }>[] = []
+  collectCardTablesForPreview(card.blocks, tables)
+  for (const table of tables) {
+    if (toRowRecords(merged[table.rowsPath]).length === 0) {
+      merged[table.rowsPath] = makePreviewRows(table.columns)
+    }
+  }
+  return merged
+}
+
+function resolveEvalContext(
+  props: StackRendererProps,
+  session: StackSession,
+  activeCard?: StackCard,
+): EvalContext {
   if (props.editor !== undefined) {
     return {
-      state: { ...props.spec.initialState, ...props.editor.previewState },
+      state: buildEditorPreviewState(activeCard, {
+        ...props.spec.initialState,
+        ...props.editor.previewState,
+      }),
       user: props.enterpriseOne.user,
       roles: props.roles,
       tags: props.tagBridge?.getSnapshot(),
@@ -2007,7 +2050,7 @@ export function StackRenderer(handle: Handle<StackRendererProps>) {
       session,
       render,
     })
-    const ctx = resolveEvalContext(handle.props, session)
+    const ctx = resolveEvalContext(handle.props, session, activeCard)
     const callbacks = createBlockCallbacks(
       session,
       spec.meta.id,
