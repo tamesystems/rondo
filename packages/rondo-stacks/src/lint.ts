@@ -63,6 +63,7 @@ export interface LintFinding {
     | 'RESOURCE_MUTATION_FORBIDDEN'
     | 'UNKNOWN_TRANSACTION'
     | 'DUPLICATE_TRANSACTION_STEP'
+    | 'UNKNOWN_APPROVAL_POLICY'
   readonly message: string
   readonly location: string
 }
@@ -813,6 +814,16 @@ const BLOCK_LINTERS: {
     }
   },
   rawResponse: () => {},
+  decisionBar: (b, here, env) => {
+    if (env.spec.approvals?.[b.policyId] === undefined) {
+      env.findings.push({
+        severity: 'error',
+        code: 'UNKNOWN_APPROVAL_POLICY',
+        message: `DecisionBar "${b.id}" references undeclared approval policy "${b.policyId}".`,
+        location: here,
+      })
+    }
+  },
   chart: (b, here, env) => lintChartBlock(b, here, env),
   attachments: (b, here, env) => lintAttachmentsBlock(b, here, env),
   fileUpload: (b, here, env) => {
@@ -878,6 +889,31 @@ function lintTransactionCall(
   }
   if (action.onSuccess !== undefined) {
     lintActions(action.onSuccess, `${location}.onSuccess`, env, trigger)
+  }
+}
+
+function lintApprovals(spec: StackSpec, findings: LintFinding[]): void {
+  for (const [policyId, policy] of Object.entries(spec.approvals ?? {})) {
+    if (spec.orchestrations[policy.approveBinding] === undefined) {
+      findings.push({
+        severity: 'error',
+        code: 'UNKNOWN_ORCHESTRATION',
+        message: `Approval policy "${policyId}" references undeclared approveBinding "${policy.approveBinding}".`,
+        location: `approvals.${policyId}.approveBinding`,
+      })
+    }
+    if (
+      policy.rejectBinding !== undefined &&
+      policy.rejectBinding.trim() !== '' &&
+      spec.orchestrations[policy.rejectBinding] === undefined
+    ) {
+      findings.push({
+        severity: 'error',
+        code: 'UNKNOWN_ORCHESTRATION',
+        message: `Approval policy "${policyId}" references undeclared rejectBinding "${policy.rejectBinding}".`,
+        location: `approvals.${policyId}.rejectBinding`,
+      })
+    }
   }
 }
 
@@ -1126,6 +1162,7 @@ export function lintStackSpec(spec: StackSpec): LintFinding[] {
     })
   }
   const targets = new Set<StackTarget>(resolveStackTargets(spec))
+  lintApprovals(spec, findings)
   lintTransactions(spec, findings)
   lintResources(spec, findings)
   lintDataServiceBindings(spec, findings)

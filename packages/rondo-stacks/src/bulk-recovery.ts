@@ -5,6 +5,7 @@ import type { JdeOutcomeStatus } from './classify.ts'
 import type { StackTagBridge } from './ignition-tags.ts'
 import type { LabelPrinterDriver } from './label-print.ts'
 import type { ScriptSupportResult } from './script-capabilities.ts'
+import type { StackSignalBridge } from './signal-stream.ts'
 import type { TableColumnSpec } from './spec.ts'
 import { downloadTableCsv, type FileExportHandler } from './table-utils.ts'
 
@@ -62,6 +63,8 @@ export interface StackRuntimeEnv {
   readonly isGatewayConnected?: (() => boolean) | undefined
   /** Optional content-addressed binary blob store for offline Media Object uploads (`expo-file-system` / IndexedDB). */
   readonly blobStore?: (() => StackBlobStore | undefined) | undefined
+  /** Optional rolling-window hardware/gateway signal stream bridge (fixed RFID portals, checkweigher SPC). */
+  readonly signalBridge?: StackSignalBridge | undefined
 }
 
 export interface BulkLedgerRecord {

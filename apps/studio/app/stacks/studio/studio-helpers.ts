@@ -340,6 +340,13 @@ const STARTER_BLOCK_FACTORY: Record<StackBlock['kind'], (id: string) => StackBlo
     requiredColumns: ['Order', 'Type'],
     maxRows: 500,
   }),
+  decisionBar: (id) => ({
+    kind: 'decisionBar',
+    id,
+    title: 'Approval decision',
+    policyId: 'defaultApproval',
+    showSla: true,
+  }),
 }
 
 export function createStarterBlock(
@@ -470,6 +477,7 @@ const BLOCK_LOCATION_LABEL: {
   banner: () => 'Notice Banner',
   actions: () => 'Action Bar',
   rawResponse: (b) => b.label || 'Reply Details',
+  decisionBar: (b) => b.title || 'Approval Decision',
 }
 
 function blockLocationLabel(block: StackBlock): string {

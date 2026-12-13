@@ -353,6 +353,9 @@ const BLOCK_CHILD_WALKERS: {
   chart: () => {},
   fileUpload: () => {},
   rawResponse: () => {},
+  decisionBar: (block, ctx, visitor) => {
+    walkBindingExpr(block.submittedAtExpr, ctx, visitor)
+  },
 }
 
 function walkBlockChildren(

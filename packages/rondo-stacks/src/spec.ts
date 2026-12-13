@@ -702,6 +702,16 @@ export type StackBlock =
       readonly maxRows?: number | undefined
       readonly visible?: PredicateExpr | undefined
     }
+  | {
+      readonly kind: 'decisionBar'
+      readonly id: string
+      readonly title?: string | undefined
+      readonly policyId: string
+      /** Optional ISO timestamp binding used to compute SLA countdown & breach indicators. */
+      readonly submittedAtExpr?: BindingExpr | undefined
+      readonly showSla?: boolean | undefined
+      readonly visible?: PredicateExpr | undefined
+    }
 
 export interface StackCardGuard {
   /** Navigation to this card is allowed only when this predicate evaluates to true. */
@@ -839,10 +849,42 @@ export interface TransactionSpec {
   readonly steps: readonly TransactionStepSpec[]
 }
 
+export interface ApprovalTierSpec {
+  readonly id: string
+  readonly label: string
+  /** EnterpriseOne role authorized to approve up to `maxAmount` (e.g. `AP_ANALYST`, `VP_FINANCE`). */
+  readonly role: string
+  /** Inclusive upper dollar/quantity threshold for this tier (omit for the top executive tier). */
+  readonly maxAmount?: number | undefined
+  /** Optional SLA target in hours before escalation warning/breach. */
+  readonly slaHours?: number | undefined
+  /** Optional escalation role notified when SLA breaches or operator lacks authority. */
+  readonly escalateToRole?: string | undefined
+}
+
+/** Declarative multi-tier approval routing policy compiled to UI DecisionBar + JDE Workflow blueprint. */
+export interface ApprovalPolicySpec {
+  readonly label: string
+  readonly amountExpr: BindingExpr
+  readonly tiers: readonly ApprovalTierSpec[]
+  /** Require a non-empty justification before rejecting (defaults to `true`). */
+  readonly requireReasonOnReject?: boolean | undefined
+  readonly approveBinding: string
+  readonly rejectBinding?: string | undefined
+  readonly approveInputs: Readonly<Record<string, BindingExpr>>
+  readonly rejectInputs?: Readonly<Record<string, BindingExpr>> | undefined
+  /** Optional state key bound to the operator's approval/rejection justification text. */
+  readonly reasonStateKey?: string | undefined
+  readonly confirmTitle?: string | undefined
+  readonly confirmMessage?: string | undefined
+}
+
 export interface StackSpec {
   readonly version: 1
   readonly meta: StackMeta
   readonly orchestrations: Readonly<Record<string, OrchestrationBinding>>
+  /** Optional declarative multi-tier approval policies for `decisionBar` blocks & JDE Workflow export. */
+  readonly approvals?: Readonly<Record<string, ApprovalPolicySpec>> | undefined
   /** Optional durable multi-step transactions (Sagas) with checkpoint-before-dispatch & step resume. */
   readonly transactions?: Readonly<Record<string, TransactionSpec>> | undefined
   /** Optional reactive read-only query & Media Object resources auto-refreshed on dependency changes. */
@@ -972,6 +1014,28 @@ function checkSingleTag(key: string, entry: unknown, errors: string[]): void {
 
 const VALID_SIGNAL_SOURCES = new Set<SignalSourceKind>(['cafeone', 'opcua', 'gatewayStream'])
 
+function checkApprovals(approvals: unknown, errors: string[]): void {
+  if (approvals === undefined) {
+    return
+  }
+  if (!isRecord(approvals)) {
+    errors.push('approvals must be an object.')
+    return
+  }
+  for (const [key, entry] of Object.entries(approvals)) {
+    if (!isRecord(entry)) {
+      errors.push(`approvals.${key} must be an object.`)
+      continue
+    }
+    if (typeof entry.label !== 'string' || entry.label.trim() === '') {
+      errors.push(`approvals.${key}.label must be a non-empty string.`)
+    }
+    if (!Array.isArray(entry.tiers) || entry.tiers.length === 0) {
+      errors.push(`approvals.${key}.tiers must be a non-empty array.`)
+    }
+  }
+}
+
 function checkTransactions(transactions: unknown, errors: string[]): void {
   if (transactions === undefined) {
     return
@@ -1071,6 +1135,7 @@ export function parseStackSpec(raw: unknown): ParseStackResult {
   }
   checkMeta(raw.meta, errors)
   checkOrchestrations(raw.orchestrations, errors)
+  checkApprovals(raw.approvals, errors)
   checkTransactions(raw.transactions, errors)
   checkResources(raw.resources, errors)
   checkSignals(raw.signals, errors)

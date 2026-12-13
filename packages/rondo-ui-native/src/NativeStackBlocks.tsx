@@ -6,6 +6,7 @@ import { assertNever } from '@tamesystems/rondo-host'
 import {
   computeChartSeries,
   computeMetricDisplayValue,
+  evaluateApprovalDecision,
   evaluateExpr,
   evaluatePredicate,
   evaluateText,
@@ -1236,6 +1237,55 @@ const NATIVE_BLOCK_RENDERERS: BlockRendererMap = {
   chart: (block, ctx, cb) => (
     <NativeBarChartSurface key={block.id} block={block} cb={cb} ctx={ctx} />
   ),
+  decisionBar: (block, ctx, cb) => {
+    const policy = cb.session.activeApprovals?.[block.policyId]
+    if (policy === undefined) {
+      return (
+        <Notice
+          key={block.id}
+          title={`Approval policy "${block.policyId}" not found`}
+          tone="warning"
+        />
+      )
+    }
+    const decision = evaluateApprovalDecision(policy, ctx, {
+      submittedAtExpr: block.submittedAtExpr,
+    })
+    return (
+      <Surface key={block.id} testID={`block-${block.id}`}>
+        <View style={styles.chartRowHead}>
+          <NativeText variant="heading">{block.title ?? policy.label}</NativeText>
+          <StatusBadge
+            label={decision.authorized ? 'Authorized' : 'Escalation Required'}
+            tone={decision.authorized ? 'success' : 'warning'}
+          />
+        </View>
+        {decision.requiredTier ? (
+          <NativeText variant="meta">
+            {`${decision.requiredTier.label} (${decision.requiredTier.role})`}
+          </NativeText>
+        ) : null}
+        <FullWidthActions>
+          <NativeButton
+            disabled={cb.busy || !decision.authorized}
+            fullWidth
+            label="Approve"
+            onPress={() =>
+              void cb.session.runActions([
+                {
+                  type: 'callOrchestration',
+                  binding: policy.approveBinding,
+                  inputs: policy.approveInputs,
+                  confirm: true,
+                },
+              ])
+            }
+            variant="filled"
+          />
+        </FullWidthActions>
+      </Surface>
+    )
+  },
 }
 
 function renderNativeBlockByKind(

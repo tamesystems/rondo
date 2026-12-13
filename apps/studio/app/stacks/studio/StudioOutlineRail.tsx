@@ -45,6 +45,7 @@ const BLOCK_LABEL_BY_KIND: {
   banner: (b) => bannerLabel(b),
   actions: (b) => `Actions (${b.buttons.length})`,
   rawResponse: (b) => b.label,
+  decisionBar: (b) => b.title ?? `Approval (${b.policyId})`,
 }
 
 function blockLabel(block: StackBlock): string {

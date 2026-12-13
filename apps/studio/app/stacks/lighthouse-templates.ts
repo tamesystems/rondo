@@ -886,39 +886,16 @@ function buildApReviewDrawerCard(): StackCard {
         emptyMessage: 'No AP Media Object notes attached yet.',
       },
       {
-        kind: 'form',
-        id: 'voucher-decision-form',
-        columns: 1,
-        fields: [
-          {
-            id: 'f-decision-note',
-            kind: 'textarea',
-            label: 'Approval / Rejection Justification',
-            stateKey: 'decisionNote',
-            placeholder: 'Record buyer confirmation, credit memo reference, or hold justification.',
-            rows: 2,
-            required: true,
-          },
-        ],
-        actions: [
-          {
-            id: 'btn-approve-voucher',
-            label: 'Approve for Payment',
-            variant: 'primary',
-            actions: [
-              {
-                type: 'callOrchestration',
-                binding: 'decideVoucher',
-                confirm: true,
-                inputs: {
-                  VoucherNumber: { $state: 'selectedVoucher.F0411_DOC' },
-                  Decision: 'APPROVE',
-                  DecisionNote: { $state: 'decisionNote' },
-                },
-                onSuccess: [{ type: 'closeDrawer' }],
-              },
-            ],
-          },
+        kind: 'decisionBar',
+        id: 'voucher-decision-bar',
+        title: 'Tiered Approval Decision (P43081 / P0411)',
+        policyId: 'voucherApproval',
+        showSla: true,
+      },
+      {
+        kind: 'actions',
+        id: 'voucher-followup-actions',
+        buttons: [
           {
             id: 'btn-escalate-buyer',
             label: 'Escalate to Buyer',
@@ -1006,6 +983,50 @@ export function buildApVoucherExceptionsStack(existingIds: ReadonlySet<string>):
         inputFormat: 'inputs',
         confirmTitle: 'Save voucher note?',
         confirmMessage: 'Append this review note to GT0411 in F00165?',
+      },
+    },
+    approvals: {
+      voucherApproval: {
+        label: 'AP Voucher Exception Approval',
+        amountExpr: { $state: 'selectedVoucher.F0411_AG' },
+        reasonStateKey: 'decisionNote',
+        requireReasonOnReject: true,
+        approveBinding: 'decideVoucher',
+        rejectBinding: 'decideVoucher',
+        approveInputs: {
+          VoucherNumber: { $state: 'selectedVoucher.F0411_DOC' },
+          Decision: 'APPROVE',
+          DecisionNote: { $state: 'decisionNote' },
+        },
+        rejectInputs: {
+          VoucherNumber: { $state: 'selectedVoucher.F0411_DOC' },
+          Decision: 'REJECT',
+          DecisionNote: { $state: 'decisionNote' },
+        },
+        tiers: [
+          {
+            id: 't-analyst',
+            label: 'AP Analyst',
+            role: 'AP_ANALYST',
+            maxAmount: 5000,
+            slaHours: 24,
+            escalateToRole: 'AP_MANAGER',
+          },
+          {
+            id: 't-manager',
+            label: 'AP Manager',
+            role: 'AP_MANAGER',
+            maxAmount: 25000,
+            slaHours: 24,
+            escalateToRole: 'VP_FINANCE',
+          },
+          {
+            id: 't-exec',
+            label: 'VP Finance',
+            role: 'VP_FINANCE',
+            slaHours: 48,
+          },
+        ],
       },
     },
     resources: {

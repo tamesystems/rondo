@@ -464,10 +464,28 @@ function seedSignalsLineage(collector: Collector, spec: StackSpec): void {
   }
 }
 
+function seedApprovalsLineage(collector: Collector, spec: StackSpec): void {
+  for (const [policyId, policy] of Object.entries(spec.approvals ?? {})) {
+    const label = `Approval "${policy.label || policyId}"`
+    recordOrchUse(collector, policy.approveBinding, label, { kind: 'stack' })
+    if (policy.rejectBinding !== undefined && policy.rejectBinding.trim() !== '') {
+      recordOrchUse(collector, policy.rejectBinding, label, { kind: 'stack' })
+    }
+    visitBindingExpr(collector, policy.amountExpr, label, { kind: 'stack' })
+    for (const expr of Object.values(policy.approveInputs)) {
+      visitBindingExpr(collector, expr, label, { kind: 'stack' })
+    }
+    for (const expr of Object.values(policy.rejectInputs ?? {})) {
+      visitBindingExpr(collector, expr, label, { kind: 'stack' })
+    }
+  }
+}
+
 function seedResourcesAndSignalsLineage(collector: Collector, spec: StackSpec): void {
   for (const stateKey of Object.keys(spec.cafeOneParams ?? {})) {
     recordStateWrite(collector, stateKey, 'CaféOne parameter', { kind: 'stack' })
   }
+  seedApprovalsLineage(collector, spec)
   for (const [txId, tx] of Object.entries(spec.transactions ?? {})) {
     seedSingleTransactionLineage(collector, txId, tx)
   }

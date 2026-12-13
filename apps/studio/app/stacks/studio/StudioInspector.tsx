@@ -110,6 +110,7 @@ const BLOCK_TYPE_BADGES: Record<StackBlock['kind'], string> = {
   chart: 'Chart',
   attachments: 'Attachments',
   fileUpload: 'File upload',
+  decisionBar: 'Approval decision',
 }
 
 function blockTypeBadge(block: StackBlock): string {
@@ -137,6 +138,7 @@ const BLOCK_HEADING_BY_KIND: {
   banner: (b) => bannerHeading(b),
   actions: () => 'Action bar',
   rawResponse: (b) => b.label,
+  decisionBar: (b) => b.title ?? `Approval (${b.policyId})`,
 }
 
 function blockHeading(block: StackBlock): string {

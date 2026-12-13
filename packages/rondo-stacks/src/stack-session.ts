@@ -820,6 +820,7 @@ export class StackSession {
   #udcCache = new Map<string, readonly { readonly value: string; readonly label: string }[]>()
   #tagBridge: StackTagBridge | undefined
   #tagUnsub: (() => void) | undefined
+  #signalUnsub: (() => void) | undefined
   #cafeOneUnsub: (() => void) | undefined
   #resourceSignatures = new Map<string, string>()
   #resourceGen = new Map<string, number>()
@@ -836,6 +837,37 @@ export class StackSession {
     }
     this.#env = runtimeEnv ?? defaultStackRuntimeEnv()
     this.setTagBridge(this.#env.tagBridge)
+    this.#bindSignalBridge()
+  }
+
+  /** Returns the declared `spec.approvals` policies for the active StackSpec. */
+  get activeApprovals(): StackSpec['approvals'] {
+    return this.#spec?.approvals
+  }
+
+  #bindSignalBridge(): void {
+    this.#signalUnsub?.()
+    this.#signalUnsub = undefined
+    const bridge = this.#env.signalBridge
+    if (bridge === undefined) {
+      return
+    }
+    this.#signalUnsub = bridge.subscribe((signalKey, sample) => {
+      if (this.#disposed || this.#spec === undefined) {
+        return
+      }
+      const sig = this.#spec.signals?.[signalKey]
+      if (sig === undefined || sig.source !== 'gatewayStream') {
+        return
+      }
+      if (sig.requireGoodQuality !== false && sample.quality !== 'good') {
+        return
+      }
+      const targetKey = sig.targetStateKey?.trim() || signalKey
+      this.#state = { ...this.#state, [targetKey]: sample.value }
+      this.#onChange()
+      this.#evaluateReactiveResources()
+    })
   }
 
   #transitionPhase(event: SessionControlEvent): void {
@@ -982,6 +1014,8 @@ export class StackSession {
     this.#runSeq += 1
     this.#tagUnsub?.()
     this.#tagUnsub = undefined
+    this.#signalUnsub?.()
+    this.#signalUnsub = undefined
     this.#cafeOneUnsub?.()
     this.#cafeOneUnsub = undefined
   }

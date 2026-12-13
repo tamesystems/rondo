@@ -56,4 +56,20 @@ export {
   type PackageClassicPageOptions,
   type PackageResult,
 } from './package-classic-page.ts'
+export {
+  buildTeamsApprovalCard,
+  createPortalGatewayHandler,
+  signApprovalCallbackToken,
+  signPortalInviteToken,
+  verifyPortalInviteToken,
+  type ApprovalCallbackClaims,
+  type GatewayWorkflowAdapter,
+  type PortalAuditRecord,
+  type PortalDispatchContext,
+  type PortalGatewayHandler,
+  type PortalGatewayOptions,
+  type PortalGatewayRequest,
+  type PortalGatewayResponse,
+  type PortalInviteClaims,
+} from './portal-gateway.ts'
 export { createZip, type ZipEntry } from './zip.ts'

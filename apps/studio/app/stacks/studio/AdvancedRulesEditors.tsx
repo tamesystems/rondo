@@ -271,6 +271,7 @@ const CHILD_SUMMARY_BY_KIND: {
   actions: (b) => ({ title: `Actions (${b.buttons.length})`, kind: 'Actions' }),
   split: () => ({ title: 'Side-by-Side Layout', kind: 'Split' }),
   rawResponse: (b) => ({ title: b.label || 'Reply details', kind: 'Reply' }),
+  decisionBar: (b) => ({ title: b.title || `Decision (${b.policyId})`, kind: 'Approval' }),
 }
 
 function childBlockSummary(block: StackBlock): { readonly title: string; readonly kind: string } {

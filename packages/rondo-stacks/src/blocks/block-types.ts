@@ -5,6 +5,7 @@ import type { StackDragTarget } from '../drag-candidates.ts'
 import { evaluatePredicate, type EvalContext } from '../eval.ts'
 import type { JdeLocalePreferences, StackTranslator } from '../i18n.ts'
 import type {
+  ApprovalPolicySpec,
   BindingExpr,
   FormFieldSpec,
   FormValidationRule,
@@ -71,6 +72,7 @@ export interface BlockCallbacks {
   readonly busy: boolean
   readonly cardId: string
   readonly specId?: string | undefined
+  readonly approvals?: Readonly<Record<string, ApprovalPolicySpec>> | undefined
   readonly viewport?: 'desktop' | 'handheld' | 'hmi' | undefined
   readonly localePrefs?: JdeLocalePreferences | undefined
   readonly t?: StackTranslator | undefined
@@ -202,6 +204,7 @@ const BLOCK_KIND_LABELS: Record<StackBlock['kind'], string> = {
   fileUpload: 'File upload',
   chart: 'Chart',
   attachments: 'Attachments',
+  decisionBar: 'Approval decision',
 }
 
 export function blockKindLabel(kind: StackBlock['kind']): string {

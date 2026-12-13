@@ -583,7 +583,7 @@ function rawResponsePreview(): RemixNode {
   ])
 }
 
-type InputKind = Extract<BlockKind, 'form' | 'actions' | 'fileUpload'>
+type InputKind = Extract<BlockKind, 'form' | 'actions' | 'fileUpload' | 'decisionBar'>
 type DataKind = Extract<BlockKind, 'table' | 'metrics' | 'chart' | 'facts' | 'attachments'>
 type LayoutKind = Extract<BlockKind, 'section' | 'split' | 'banner' | 'rawResponse'>
 
@@ -595,6 +595,8 @@ function renderInputMini(kind: InputKind): RemixNode {
       return actionsPreview()
     case 'fileUpload':
       return fileUploadPreview()
+    case 'decisionBar':
+      return actionsPreview()
     default:
       return assertNever(kind)
   }

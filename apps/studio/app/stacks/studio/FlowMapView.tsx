@@ -41,6 +41,7 @@ const BLOCK_CHIP_LABELS: Record<StackBlock['kind'], string> = {
   fileUpload: 'Upload',
   chart: 'Chart',
   attachments: 'Attachments',
+  decisionBar: 'Approval',
 }
 
 function pushSingleStepEdge(

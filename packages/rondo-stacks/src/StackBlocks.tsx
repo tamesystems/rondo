@@ -24,6 +24,7 @@ import { renderTableBlock } from './blocks/TableBlock.tsx'
 import {
   renderActionsBlock,
   renderAttachmentsBlock,
+  renderDecisionBarBlock,
   renderFileUploadBlock,
 } from './blocks/WorkflowBlocks.tsx'
 import type { EvalContext } from './eval.ts'
@@ -139,6 +140,7 @@ const BLOCK_RENDERERS: {
   fileUpload: (b, ctx, cb) => renderFileUploadBlock(b, ctx, cb),
   chart: (b, ctx, cb) => renderChartBlock(b, ctx, cb),
   attachments: (b, ctx, cb) => renderAttachmentsBlock(b, ctx, cb),
+  decisionBar: (b, ctx, cb) => renderDecisionBarBlock(b, ctx, cb),
 }
 
 function renderBlockInner(

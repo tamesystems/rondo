@@ -2,6 +2,14 @@
 // Safe to import in Node tools, preflight checks, MCP servers, or tests without a DOM.
 
 export {
+  evaluateApprovalDecision,
+  exportJdeApprovalWorkflowBlueprint,
+  resolveApprovalTier,
+  type ApprovalSlaStatus,
+  type EvaluatedApprovalDecision,
+  type JdeApprovalWorkflowBlueprint,
+} from './approvals.ts'
+export {
   computeBlobContentId,
   createMemoryBlobStore,
   createStorageBlobStore,
@@ -359,9 +367,21 @@ export {
   type ScanSubmission,
 } from './scan.ts'
 export {
+  appendSignalSample,
+  computeSpcWindowStats,
+  createMemorySignalBridge,
+  type MemorySignalBridge,
+  type SignalSample,
+  type SpcLimitOptions,
+  type SpcWindowStats,
+  type StackSignalBridge,
+} from './signal-stream.ts'
+export {
   parseStackSpec,
   resolveStackTargets,
   type ActionButtonSpec,
+  type ApprovalPolicySpec,
+  type ApprovalTierSpec,
   type BadgeTone,
   type BindingExpr,
   type ChartAggregate,

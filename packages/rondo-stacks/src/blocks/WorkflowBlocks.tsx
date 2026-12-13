@@ -12,6 +12,7 @@ import {
   TextAreaField,
 } from '@tamesystems/rondo-ui'
 
+import { evaluateApprovalDecision, type ApprovalSlaStatus } from '../approvals.ts'
 import { selectAttachmentsViewModel, uiStateKey } from '../block-viewmodels.ts'
 import {
   evaluatePredicate,
@@ -868,6 +869,179 @@ function renderSpringboardTiles(
     </div>
   )
 }
+
+function slaBadgeTone(status: ApprovalSlaStatus): 'success' | 'warning' | 'danger' | 'neutral' {
+  if (status === 'breached') {
+    return 'danger'
+  }
+  if (status === 'warning') {
+    return 'warning'
+  }
+  if (status === 'ok') {
+    return 'success'
+  }
+  return 'neutral'
+}
+
+function slaBadgeLabel(status: ApprovalSlaStatus, hoursRemaining: number | undefined): string {
+  if (status === 'breached') {
+    return 'SLA Breached'
+  }
+  if (hoursRemaining !== undefined) {
+    return `${Math.ceil(hoursRemaining)}h SLA left`
+  }
+  return 'SLA Active'
+}
+
+function renderDecisionBadges(
+  block: Extract<StackBlock, { kind: 'decisionBar' }>,
+  decision: ReturnType<typeof evaluateApprovalDecision>,
+): RemixNode {
+  const tierLabel = decision.requiredTier
+    ? `${decision.requiredTier.label} (${decision.requiredTier.role})`
+    : 'Default Tier'
+  const showSla = block.showSla !== false && decision.slaStatus !== 'none'
+  return (
+    <div mix={decisionBadges}>
+      <StatusBadge tone="info" icon="info" label={`Tier: ${tierLabel}`} />
+      <StatusBadge
+        tone={decision.authorized ? 'success' : 'warning'}
+        icon={decision.authorized ? 'check' : 'alert'}
+        label={decision.authorized ? 'Authorized' : 'Escalation Required'}
+      />
+      {showSla ? (
+        <StatusBadge
+          tone={slaBadgeTone(decision.slaStatus)}
+          icon="clock"
+          label={slaBadgeLabel(decision.slaStatus, decision.hoursRemaining)}
+        />
+      ) : null}
+    </div>
+  )
+}
+
+function renderDecisionActions(options: {
+  readonly policy: NonNullable<BlockCallbacks['approvals']>[string]
+  readonly disabled: boolean
+  readonly authorized: boolean
+  readonly reasonText: string
+  readonly callbacks: BlockCallbacks
+}): RemixNode {
+  const { policy, disabled, authorized, reasonText, callbacks } = options
+  const rejectBinding = policy.rejectBinding?.trim() ?? ''
+  const requireReason = policy.requireReasonOnReject !== false
+  const canReject = rejectBinding !== '' && (!requireReason || reasonText.trim() !== '')
+  return (
+    <div mix={actionRow}>
+      <Button
+        size="sm"
+        variant="primary"
+        disabled={disabled || !authorized}
+        onPress={() =>
+          callbacks.onRunActions([
+            {
+              type: 'callOrchestration',
+              binding: policy.approveBinding,
+              inputs: policy.approveInputs,
+              confirm: true,
+            },
+          ])
+        }
+      >
+        Approve
+      </Button>
+      {rejectBinding !== '' ? (
+        <Button
+          size="sm"
+          variant="danger"
+          disabled={disabled || !authorized || !canReject}
+          onPress={() =>
+            callbacks.onRunActions([
+              {
+                type: 'callOrchestration',
+                binding: rejectBinding,
+                inputs: policy.rejectInputs ?? policy.approveInputs,
+                confirm: true,
+              },
+            ])
+          }
+        >
+          Reject
+        </Button>
+      ) : null}
+    </div>
+  )
+}
+
+export function renderDecisionBarBlock(
+  block: Extract<StackBlock, { kind: 'decisionBar' }>,
+  ctx: EvalContext,
+  callbacks: BlockCallbacks,
+): RemixNode {
+  const policy = callbacks.approvals?.[block.policyId]
+  if (policy === undefined) {
+    return (
+      <Banner
+        key={block.id}
+        tone="warning"
+        headline={`Approval policy "${block.policyId}" not found`}
+        guidance="Declare this policy under spec.approvals to enable tier routing and decisions."
+      />
+    )
+  }
+  const decision = evaluateApprovalDecision(policy, ctx, {
+    submittedAtExpr: block.submittedAtExpr,
+  })
+  const reasonKey = policy.reasonStateKey?.trim() || `__approval_reason_${block.id}`
+  const reasonText = formatDisplayValue(readPath(ctx.state, reasonKey))
+  const disabled = callbacks.editor !== undefined || callbacks.busy
+  const requireReason = policy.requireReasonOnReject !== false
+  const escalationNote =
+    !decision.authorized && decision.requiredTier !== undefined
+      ? `Role "${decision.requiredTier.role}" is required to approve $${decision.amount.toLocaleString('en-US')}.`
+      : undefined
+
+  return (
+    <section
+      key={block.id}
+      aria-label={block.title ?? policy.label}
+      data-decision-bar={block.policyId}
+      mix={[card, decisionCard]}
+    >
+      <div mix={decisionHeader}>
+        <strong mix={factsTitle}>{block.title ?? policy.label}</strong>
+        {renderDecisionBadges(block, decision)}
+      </div>
+      {escalationNote !== undefined ? <p mix={muted}>{escalationNote}</p> : null}
+      <TextAreaField
+        id={`decision-reason-${block.id}`}
+        label={requireReason ? 'Decision justification (required to reject)' : 'Decision notes'}
+        value={reasonText}
+        rows={2}
+        placeholder="Record approval or rejection rationale for EnterpriseOne audit..."
+        disabled={disabled}
+        onChange={(value) => callbacks.onSetState(reasonKey, value)}
+      />
+      {renderDecisionActions({
+        policy,
+        disabled,
+        authorized: decision.authorized,
+        reasonText,
+        callbacks,
+      })}
+    </section>
+  )
+}
+
+const decisionCard = css({ display: 'grid', gap: '10px', padding: '12px' })
+const decisionHeader = css({
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '8px',
+  flexWrap: 'wrap',
+})
+const decisionBadges = css({ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' })
 
 export function renderActionsBlock(
   block: Extract<StackBlock, { kind: 'actions' }>,

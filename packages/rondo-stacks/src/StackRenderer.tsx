@@ -963,6 +963,7 @@ function createBlockCallbacks(
     busy: editor === undefined && busy,
     specId,
     cardId,
+    approvals: session.activeApprovals,
     viewport,
     localePrefs,
     t,

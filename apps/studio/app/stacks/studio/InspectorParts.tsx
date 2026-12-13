@@ -427,6 +427,7 @@ const CARD_BLOCK_SUMMARY: {
   banner: () => 'Notice banner',
   actions: (b) => `Actions (${b.buttons.length})`,
   rawResponse: (b) => b.label,
+  decisionBar: (b) => b.title ?? `Approval (${b.policyId})`,
 }
 
 function cardBlockSummary(block: StackBlock): string {
@@ -1979,6 +1980,44 @@ const BLOCK_FIELDS_RENDERER: {
       </p>
     </>
   ),
+  decisionBar: (_c, b, e, u) => {
+    const policyOptions = Object.entries(e.spec.approvals ?? {}).map(([id, p]) => ({
+      value: id,
+      label: `${p.label} (${id})`,
+    }))
+    return (
+      <>
+        <TextField
+          id="insp-decision-title"
+          label="Heading"
+          value={b.title ?? ''}
+          onChange={(value) => u({ title: value.trim() || undefined })}
+        />
+        {policyOptions.length > 0 ? (
+          <SelectField
+            id="insp-decision-policy"
+            label="Approval policy"
+            value={b.policyId}
+            options={policyOptions}
+            onChange={(value) => u({ policyId: value })}
+          />
+        ) : (
+          <TextField
+            id="insp-decision-policy"
+            label="Approval policy ID"
+            value={b.policyId}
+            onChange={(value) => u({ policyId: value.trim() })}
+          />
+        )}
+        <SwitchField
+          id="insp-decision-sla"
+          label="Show SLA countdown badge"
+          checked={b.showSla !== false}
+          onChange={(checked) => u({ showSla: checked })}
+        />
+      </>
+    )
+  },
 }
 
 function renderBlockKindFields(
