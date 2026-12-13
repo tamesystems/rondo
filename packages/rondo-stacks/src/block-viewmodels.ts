@@ -46,6 +46,8 @@ export type WatchlistStatus = 'normal' | 'warning' | 'critical'
 export interface AttachmentLinkItem {
   readonly name: string
   readonly url?: string | undefined
+  readonly sequence?: number | undefined
+  readonly type?: string | undefined
 }
 
 export interface HandheldCardFields {
@@ -269,7 +271,16 @@ export function selectAttachmentsViewModel(
       const name = formatDisplayValue(readPath(row, nameKey)).trim()
       const rawUrl = formatDisplayValue(readPath(row, urlKey)).trim()
       const safeUrl = rawUrl !== '' ? webLink(rawUrl) : undefined
-      return { name: name || safeUrl || 'Attachment', url: safeUrl }
+      const rawSeq = readPath(row, 'sequence')
+      const sequence = typeof rawSeq === 'number' && Number.isFinite(rawSeq) ? rawSeq : undefined
+      const rawType = readPath(row, 'type')
+      const type = typeof rawType === 'string' && rawType.trim() !== '' ? rawType.trim() : undefined
+      return {
+        name: name || safeUrl || 'Attachment',
+        ...(safeUrl !== undefined ? { url: safeUrl } : {}),
+        ...(sequence !== undefined ? { sequence } : {}),
+        ...(type !== undefined ? { type } : {}),
+      }
     })
     .filter((entry) => entry.name !== '')
   return { noteText, items }

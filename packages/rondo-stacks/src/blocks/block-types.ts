@@ -93,6 +93,16 @@ export interface BlockCallbacks {
   readonly onAddNativeAttachmentNote?:
     | ((stateKey: string, structure: string, keyValues: readonly string[], text: string) => void)
     | undefined
+  readonly onPreviewNativeAttachment?:
+    | ((
+        stateKey: string,
+        structure: string,
+        keyValues: readonly string[],
+        sequence: number,
+        fileName?: string,
+      ) => void)
+    | undefined
+  readonly onClearAttachmentPreview?: ((stateKey: string) => void) | undefined
   readonly onSetFieldValue?: ((field: FormFieldSpec, value: unknown) => void) | undefined
   readonly onRunActions: (actions: readonly StackAction[], item?: Record<string, unknown>) => void
   readonly onRunFormActions?:

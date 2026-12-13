@@ -166,6 +166,7 @@ export { describeError, errorMessage } from './errors.ts'
 export {
   connectHost,
   findHost,
+  parseCafeOneMessagePayload,
   type AISOrchestrationFilesCaller,
   type AISProxyServiceCaller,
   type AISServiceCallback,

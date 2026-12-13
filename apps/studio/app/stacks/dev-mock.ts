@@ -5,6 +5,7 @@ import {
   DISCOVER_SERVICE,
   JARGON_SERVICE,
   MEDIA_OBJECT_ADDTEXT_SERVICE,
+  MEDIA_OBJECT_DOWNLOAD_SERVICE,
   MEDIA_OBJECT_LIST_SERVICE,
   MEDIA_OBJECT_TEXT_SERVICE,
   WATCHLIST_SERVICE,
@@ -470,6 +471,9 @@ const STATIC_AIS_MOCKS: Readonly<Record<string, unknown>> = {
 function mockAuxAisService(service: string, payload: unknown): unknown {
   if (service === DATA_SERVICE || service === '/v2/dataservice') {
     return mockDataService(payload)
+  }
+  if (service === MEDIA_OBJECT_DOWNLOAD_SERVICE) {
+    return new TextEncoder().encode('%PDF-1.4\n% Rondo Offline Sample Invoice\n%%EOF\n')
   }
   return STATIC_AIS_MOCKS[service] ?? {}
 }

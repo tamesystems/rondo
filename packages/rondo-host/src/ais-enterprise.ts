@@ -182,6 +182,28 @@ function normalizeBinaryReply(
   throw new Error('AIS binary download did not return readable file bytes.')
 }
 
+const MIME_BY_EXTENSION: Readonly<Record<string, string>> = {
+  '.pdf': 'application/pdf',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+}
+
+function inferMimeFromFileName(fileName: string | undefined, fallback: string): string {
+  if (fileName === undefined) {
+    return fallback
+  }
+  const lower = fileName.trim().toLowerCase()
+  for (const [ext, mime] of Object.entries(MIME_BY_EXTENSION)) {
+    if (lower.endsWith(ext)) {
+      return mime
+    }
+  }
+  return fallback
+}
+
 /** Downloads a binary Media Object (`F00165`) attachment via `/file/download.ais` with a ready-to-render data URI. */
 export async function downloadMediaObjectFile(
   client: OrchestrationClient,
@@ -197,15 +219,21 @@ export async function downloadMediaObjectFile(
     version: SERVICE_VERSION_2,
     responseType: 'binary',
   })
+  const fallbackMime = inferMimeFromFileName(request.fileName, 'application/octet-stream')
   const binary = normalizeBinaryReply(
     reply,
     request.fileName ?? `attachment-${request.sequence}.bin`,
-    'application/octet-stream',
+    fallbackMime,
   )
+  const resolvedMime =
+    binary.mimeType === 'application/octet-stream' && fallbackMime !== 'application/octet-stream'
+      ? fallbackMime
+      : binary.mimeType
   return {
     ...binary,
+    mimeType: resolvedMime,
     sequence: request.sequence,
-    dataUri: buildBinaryDataUri(binary.bytes, binary.mimeType),
+    dataUri: buildBinaryDataUri(binary.bytes, resolvedMime),
   }
 }
 

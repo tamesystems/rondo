@@ -1,4 +1,4 @@
-import { on, type RemixNode } from 'remix/component'
+import { css, on, type RemixNode } from 'remix/component'
 
 import {
   Banner,
@@ -470,6 +470,208 @@ function renderAttachmentBinaryUploader(options: {
   )
 }
 
+interface InlinePreviewState {
+  readonly fileName: string
+  readonly mimeType: string
+  readonly dataUri: string
+  readonly sequence?: number | undefined
+}
+
+function isSafePreviewUri(uri: string): boolean {
+  return (
+    uri.startsWith('data:application/pdf;') ||
+    uri.startsWith('data:image/') ||
+    uri.startsWith('blob:')
+  )
+}
+
+function readInlinePreview(
+  state: Readonly<Record<string, unknown>>,
+  stateKey: string,
+): InlinePreviewState | undefined {
+  const raw = readPath(state, `__mo_preview_${stateKey}`)
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return undefined
+  }
+  const rec = raw as Record<string, unknown>
+  const uri = typeof rec['dataUri'] === 'string' ? rec['dataUri'].trim() : ''
+  if (uri === '' || !isSafePreviewUri(uri)) {
+    return undefined
+  }
+  const fileName =
+    typeof rec['fileName'] === 'string' && rec['fileName'] !== '' ? rec['fileName'] : 'Attachment'
+  const mimeType =
+    typeof rec['mimeType'] === 'string' ? rec['mimeType'] : 'application/octet-stream'
+  const sequence = typeof rec['sequence'] === 'number' ? rec['sequence'] : undefined
+  return { fileName, mimeType, dataUri: uri, sequence }
+}
+
+function renderInlineDocumentViewer(options: {
+  readonly preview: InlinePreviewState
+  readonly stateKey: string
+  readonly ctx: EvalContext
+  readonly callbacks: BlockCallbacks
+}): RemixNode {
+  const { preview, stateKey, ctx, callbacks } = options
+  const zoomKey = `__mo_zoom_${stateKey}`
+  const rotKey = `__mo_rot_${stateKey}`
+  const rawZoom = readPath(ctx.state, zoomKey)
+  const zoom = typeof rawZoom === 'number' && rawZoom >= 50 && rawZoom <= 200 ? rawZoom : 100
+  const rawRot = readPath(ctx.state, rotKey)
+  const rotation = typeof rawRot === 'number' ? rawRot % 360 : 0
+  const isPdf =
+    preview.mimeType.toLowerCase().includes('pdf') ||
+    preview.dataUri.startsWith('data:application/pdf;') ||
+    preview.fileName.toLowerCase().endsWith('.pdf')
+
+  return (
+    <div mix={docViewerBox} data-doc-viewer={stateKey}>
+      <div mix={docViewerBar}>
+        <strong mix={docViewerName}>{preview.fileName}</strong>
+        <div mix={docViewerControls}>
+          <Button
+            size="sm"
+            variant="ghost"
+            onPress={() => callbacks.onSetState(zoomKey, Math.max(50, zoom - 25))}
+          >
+            -
+          </Button>
+          <span mix={muted}>{`${zoom}%`}</span>
+          <Button
+            size="sm"
+            variant="ghost"
+            onPress={() => callbacks.onSetState(zoomKey, Math.min(200, zoom + 25))}
+          >
+            +
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            onPress={() => callbacks.onSetState(rotKey, (rotation + 90) % 360)}
+          >
+            Rotate
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            onPress={() => callbacks.onClearAttachmentPreview?.(stateKey)}
+          >
+            Close
+          </Button>
+        </div>
+      </div>
+      <div mix={docViewerStage}>
+        {isPdf ? (
+          <object
+            data={preview.dataUri}
+            type="application/pdf"
+            aria-label={`Inline PDF preview of ${preview.fileName}`}
+            mix={docViewerPdf}
+            style={{ transform: `scale(${zoom / 100}) rotate(${rotation}deg)` }}
+          >
+            <p mix={muted}>
+              PDF preview unavailable in this browser. Download or open directly from JD Edwards.
+            </p>
+          </object>
+        ) : (
+          <img
+            src={preview.dataUri}
+            alt={`Inline preview of ${preview.fileName}`}
+            mix={docViewerImg}
+            style={{ transform: `scale(${zoom / 100}) rotate(${rotation}deg)` }}
+          />
+        )}
+      </div>
+    </div>
+  )
+}
+
+function renderAttachmentItemsList(options: {
+  readonly items: ReturnType<typeof selectAttachmentsViewModel>['items']
+  readonly nativeMo: Extract<StackBlock, { kind: 'attachments' }>['mediaObject']
+  readonly allowInlinePreview: boolean
+  readonly stateKey: string
+  readonly ctx: EvalContext
+  readonly disabled: boolean
+  readonly callbacks: BlockCallbacks
+}): RemixNode {
+  const { items, nativeMo, allowInlinePreview, stateKey, ctx, disabled, callbacks } = options
+  if (items.length === 0) {
+    return null
+  }
+  const canPreviewBinary =
+    allowInlinePreview &&
+    nativeMo !== undefined &&
+    callbacks.onPreviewNativeAttachment !== undefined
+  return (
+    <ul mix={attachList}>
+      {items.map((item, idx) => {
+        const seq = item.sequence
+        return (
+          <li key={`${item.name}-${idx}`} mix={attachItem}>
+            {item.url ? (
+              <a href={item.url} target="_blank" rel="noopener noreferrer" mix={attachLink}>
+                <span>{item.name}</span>
+                <Icon name="external" size={13} />
+              </a>
+            ) : (
+              <span>{item.name}</span>
+            )}
+            {canPreviewBinary && seq !== undefined ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={disabled}
+                onPress={() => {
+                  const keys = nativeMo.keyInputs.map((expr) => evaluateText(expr, ctx))
+                  callbacks.onPreviewNativeAttachment?.(
+                    stateKey,
+                    nativeMo.structure,
+                    keys,
+                    seq,
+                    item.name,
+                  )
+                }}
+              >
+                Preview
+              </Button>
+            ) : null}
+          </li>
+        )
+      })}
+    </ul>
+  )
+}
+
+function triggerAttachmentRefresh(
+  block: Extract<StackBlock, { kind: 'attachments' }>,
+  stateKey: string,
+  ctx: EvalContext,
+  callbacks: BlockCallbacks,
+): void {
+  const nativeMo = block.mediaObject
+  if (nativeMo && callbacks.onLoadNativeAttachments) {
+    const keys = nativeMo.keyInputs.map((expr) => evaluateText(expr, ctx))
+    callbacks.onLoadNativeAttachments(stateKey, nativeMo.structure, keys)
+    return
+  }
+  callbacks.onRunActions([
+    {
+      type: 'callOrchestration',
+      binding: block.binding,
+      inputs: block.inputs,
+      targetStateKey: stateKey,
+    },
+  ])
+}
+
+function attachmentEmptyText(loaded: unknown, customMessage: string | undefined): string {
+  if (loaded === undefined) {
+    return 'Click Load attachments to read Media Object notes and links from JD Edwards.'
+  }
+  return customMessage ?? 'No Media Object notes or attachments found.'
+}
+
 export function renderAttachmentsBlock(
   block: Extract<StackBlock, { kind: 'attachments' }>,
   ctx: EvalContext,
@@ -479,10 +681,13 @@ export function renderAttachmentsBlock(
   const draftKey = uiStateKey.attachmentsDraft(block.id)
   const loaded = readPath(ctx.state, stateKey)
   const draftText = formatDisplayValue(readPath(ctx.state, draftKey))
-  const isEditor = callbacks.editor !== undefined
-  const disabled = isEditor || callbacks.busy
+  const disabled = callbacks.editor !== undefined || callbacks.busy
   const { noteText, items } = selectAttachmentsViewModel(block, loaded)
   const hasData = noteText !== '' || items.length > 0
+  const allowInlinePreview = block.preview === 'inline' || block.preview === 'split'
+  const activePreview = allowInlinePreview ? readInlinePreview(ctx.state, stateKey) : undefined
+  const bodyLayout =
+    block.preview === 'split' && activePreview !== undefined ? docViewerSplit : undefined
 
   return (
     <section key={block.id} aria-label={block.title} mix={[card, attachCard]}>
@@ -492,62 +697,91 @@ export function renderAttachmentsBlock(
           size="sm"
           variant="secondary"
           disabled={disabled}
-          onPress={() => {
-            if (block.mediaObject && callbacks.onLoadNativeAttachments) {
-              const keys = block.mediaObject.keyInputs.map((expr) => evaluateText(expr, ctx))
-              callbacks.onLoadNativeAttachments(stateKey, block.mediaObject.structure, keys)
-              return
-            }
-            callbacks.onRunActions([
-              {
-                type: 'callOrchestration',
-                binding: block.binding,
-                inputs: block.inputs,
-                targetStateKey: stateKey,
-              },
-            ])
-          }}
+          onPress={() => triggerAttachmentRefresh(block, stateKey, ctx, callbacks)}
         >
           {loaded === undefined ? 'Load attachments' : 'Refresh attachments'}
         </Button>
       </div>
-      {noteText !== '' ? <pre mix={attachNotePre}>{noteText}</pre> : null}
-      {items.length > 0 ? (
-        <ul mix={attachList}>
-          {items.map((item, idx) => (
-            <li key={`${item.name}-${idx}`} mix={attachItem}>
-              {item.url ? (
-                <a href={item.url} target="_blank" rel="noopener noreferrer" mix={attachLink}>
-                  <span>{item.name}</span>
-                  <Icon name="external" size={13} />
-                </a>
-              ) : (
-                <span>{item.name}</span>
-              )}
-            </li>
-          ))}
-        </ul>
-      ) : null}
-      {!hasData ? (
-        <p mix={[muted, emptyState]}>
-          {loaded === undefined
-            ? 'Click Load attachments to read Media Object notes and links from JD Edwards.'
-            : (block.emptyMessage ?? 'No Media Object notes or attachments found.')}
-        </p>
-      ) : null}
-      {renderAttachmentNoteComposer({
-        block,
-        ctx,
-        stateKey,
-        draftKey,
-        draftText,
-        disabled,
-        callbacks,
-      })}
-      {renderAttachmentBinaryUploader({ block, stateKey, disabled, callbacks })}
+      <div mix={bodyLayout}>
+        <div mix={docViewerCol}>
+          {noteText !== '' ? <pre mix={attachNotePre}>{noteText}</pre> : null}
+          {renderAttachmentItemsList({
+            items,
+            nativeMo: block.mediaObject,
+            allowInlinePreview,
+            stateKey,
+            ctx,
+            disabled,
+            callbacks,
+          })}
+          {!hasData ? (
+            <p mix={[muted, emptyState]}>{attachmentEmptyText(loaded, block.emptyMessage)}</p>
+          ) : null}
+          {renderAttachmentNoteComposer({
+            block,
+            ctx,
+            stateKey,
+            draftKey,
+            draftText,
+            disabled,
+            callbacks,
+          })}
+          {renderAttachmentBinaryUploader({ block, stateKey, disabled, callbacks })}
+        </div>
+        {activePreview !== undefined
+          ? renderInlineDocumentViewer({ preview: activePreview, stateKey, ctx, callbacks })
+          : null}
+      </div>
     </section>
   )
 }
+
+const docViewerSplit = css({
+  display: 'grid',
+  gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1.25fr)',
+  gap: '12px',
+  alignItems: 'start',
+})
+const docViewerCol = css({ display: 'grid', gap: '8px', minWidth: 0 })
+const docViewerBox = css({
+  display: 'grid',
+  gap: '6px',
+  border: `1px solid ${color.border}`,
+  borderRadius: '6px',
+  background: color.surfaceSubtle,
+  padding: '8px',
+})
+const docViewerBar = css({
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '8px',
+  flexWrap: 'wrap',
+})
+const docViewerName = css({ fontSize: '12px', color: color.text })
+const docViewerControls = css({ display: 'flex', alignItems: 'center', gap: '4px' })
+const docViewerStage = css({
+  overflow: 'auto',
+  maxHeight: '380px',
+  borderRadius: '4px',
+  background: color.surface,
+  border: `1px solid ${color.border}`,
+  padding: '6px',
+})
+const docViewerPdf = css({
+  display: 'block',
+  width: '100%',
+  height: '340px',
+  border: 'none',
+  transformOrigin: 'top center',
+})
+const docViewerImg = css({
+  display: 'block',
+  maxWidth: '100%',
+  height: 'auto',
+  margin: '0 auto',
+  transformOrigin: 'center center',
+})
 
 function inferTileBadge(button: ActionButtonSpec): string | undefined {
   if (button.badge?.trim()) {

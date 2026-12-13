@@ -60,6 +60,7 @@ export interface LintFinding {
     | 'IGNITION_TAG_WRITE_AUTO_TRIGGER'
     | 'IGNITION_TAG_WRITE_BEFORE_CONFIRM'
     | 'IGNITION_NON_IGNITION_TAG_USAGE'
+    | 'RESOURCE_MUTATION_FORBIDDEN'
   readonly message: string
   readonly location: string
 }
@@ -836,6 +837,32 @@ function lintBlocks(blocks: readonly StackBlock[], location: string, env: LintEn
   }
 }
 
+function lintResources(spec: StackSpec, findings: LintFinding[]): void {
+  for (const [resId, res] of Object.entries(spec.resources ?? {})) {
+    if (res.binding === undefined || res.binding.trim() === '') {
+      continue
+    }
+    const orch = spec.orchestrations[res.binding]
+    if (orch === undefined) {
+      findings.push({
+        severity: 'error',
+        code: 'UNKNOWN_ORCHESTRATION',
+        message: `Reactive resource "${resId}" references undeclared orchestration "${res.binding}".`,
+        location: `resources.${resId}`,
+      })
+      continue
+    }
+    if (orch.mode === 'mutation') {
+      findings.push({
+        severity: 'error',
+        code: 'RESOURCE_MUTATION_FORBIDDEN',
+        message: `Reactive resource "${resId}" cannot invoke mutation orchestration "${orch.name}". Only read-only queries are allowed.`,
+        location: `resources.${resId}`,
+      })
+    }
+  }
+}
+
 function lintDataServiceBindings(spec: StackSpec, findings: LintFinding[]): void {
   for (const [key, binding] of Object.entries(spec.orchestrations)) {
     if (binding.dataService !== undefined && binding.mode === 'mutation') {
@@ -1030,6 +1057,7 @@ export function lintStackSpec(spec: StackSpec): LintFinding[] {
     })
   }
   const targets = new Set<StackTarget>(resolveStackTargets(spec))
+  lintResources(spec, findings)
   lintDataServiceBindings(spec, findings)
   lintFormServiceBindings(spec, findings)
   lintReconcileBindings(spec, findings)

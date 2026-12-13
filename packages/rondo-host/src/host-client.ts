@@ -153,6 +153,11 @@ export interface PageHelperWindow {
   formInterconnectAvailable?: unknown
   getFormInterconnectById?: unknown
   getFormInterconnectByDesc?: unknown
+  location?: { readonly origin?: string } | undefined
+  addEventListener?: ((type: string, listener: (event: MessageEvent) => void) => void) | undefined
+  removeEventListener?:
+    | ((type: string, listener: (event: MessageEvent) => void) => void)
+    | undefined
 }
 
 const LEGACY_DATA_SERVICE = '/v2/dataservice'
@@ -977,6 +982,71 @@ function resolveMeetingInviteSender(
   }
 }
 
+function normalizeCafeOneMap(source: Record<string, unknown>): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const [key, val] of Object.entries(source)) {
+    const cleanKey = key.trim()
+    if (cleanKey === '') {
+      continue
+    }
+    if (typeof val === 'string') {
+      out[cleanKey] = val
+    } else if (typeof val === 'number' && Number.isFinite(val)) {
+      out[cleanKey] = String(val)
+    }
+  }
+  return out
+}
+
+/** Extracts CafeOne / Form Interconnect key-value maps from same-origin JAS `postMessage` payloads. */
+export function parseCafeOneMessagePayload(
+  data: unknown,
+): Readonly<Record<string, string>> | undefined {
+  if (!isPlainRecord(data)) {
+    return undefined
+  }
+  const nested = data['cafeOneParams'] ?? data['formInterconnect']
+  if (isPlainRecord(nested)) {
+    const map = normalizeCafeOneMap(nested)
+    return Object.keys(map).length > 0 ? map : undefined
+  }
+  if (
+    (data['type'] === 'e1:cafeone' || data['type'] === 'cafeone:interconnect') &&
+    isPlainRecord(data['params'])
+  ) {
+    const map = normalizeCafeOneMap(data['params'])
+    return Object.keys(map).length > 0 ? map : undefined
+  }
+  return undefined
+}
+
+function resolveCafeOneSubscriber(
+  pageWindow: PageHelperWindow | undefined,
+): ((listener: (params: Readonly<Record<string, string>>) => void) => () => void) | undefined {
+  if (
+    typeof pageWindow?.addEventListener !== 'function' ||
+    typeof pageWindow?.removeEventListener !== 'function'
+  ) {
+    return undefined
+  }
+  const add = pageWindow.addEventListener.bind(pageWindow)
+  const remove = pageWindow.removeEventListener.bind(pageWindow)
+  const expectedOrigin = pageWindow.location?.origin ?? ''
+  return (listener) => {
+    const handler = (event: MessageEvent): void => {
+      if (expectedOrigin !== '' && event.origin !== '' && event.origin !== expectedOrigin) {
+        return
+      }
+      const parsed = parseCafeOneMessagePayload(event.data)
+      if (parsed !== undefined) {
+        listener(parsed)
+      }
+    }
+    add('message', handler)
+    return () => remove('message', handler)
+  }
+}
+
 function attachMessagingCapabilities(host: EnterpriseOneHost, caps: Record<string, unknown>): void {
   const sendE1Email = resolveEmailSender(host)
   if (sendE1Email !== undefined) {
@@ -1033,6 +1103,10 @@ function buildShellCapabilities(
   const readCafeOneInterconnect = resolveCafeOneReader(host, pageWindow)
   if (readCafeOneInterconnect !== undefined) {
     caps.readCafeOneInterconnect = readCafeOneInterconnect
+  }
+  const subscribeCafeOneInterconnect = resolveCafeOneSubscriber(pageWindow)
+  if (subscribeCafeOneInterconnect !== undefined) {
+    caps.subscribeCafeOneInterconnect = subscribeCafeOneInterconnect
   }
   return caps as Partial<EnterpriseOne>
 }

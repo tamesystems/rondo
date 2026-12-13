@@ -199,6 +199,10 @@ export type StackAction =
             readonly keyInputs: readonly BindingExpr[]
           }
         | undefined
+      /** Inline document preview mode for desktop PDFs/images (`list` = links only, `inline`/`split` = embedded viewer). */
+      readonly preview?: 'list' | 'inline' | 'split' | undefined
+      /** When true, automatically loads Media Object notes and attachment lists whenever keys change. */
+      readonly autoLoad?: boolean | undefined
       /** State path holding detail rows for `inputFormat: 'repeating'` bindings. */
       readonly repeatingRowsPath?: string | undefined
       /** Per-row input bindings evaluated with `$item` for `inputFormat: 'repeating'` bindings. */
@@ -656,6 +660,10 @@ export type StackBlock =
             readonly keyInputs: readonly BindingExpr[]
           }
         | undefined
+      /** Inline document preview mode for desktop PDFs/images (`list` = links only, `inline`/`split` = embedded viewer). */
+      readonly preview?: 'list' | 'inline' | 'split' | undefined
+      /** When true, automatically loads Media Object notes and attachment lists whenever keys change. */
+      readonly autoLoad?: boolean | undefined
       /** Optional property name holding plain-text Media Object notes (defaults to `text`). */
       readonly textKey?: string | undefined
       /** Optional dot-path inside the reply holding attachment rows (e.g. `attachments`). */
@@ -754,10 +762,52 @@ export function resolveStackTargets(spec: StackSpec): readonly StackTarget[] {
   return unique.length > 0 ? unique : ['e1']
 }
 
+/** Reactive read-only data resource automatically evaluated when its `params` or `enabled` predicate change. */
+export interface ResourceSpec {
+  /** Key in `spec.orchestrations` (`mode: 'query'` only). Mutually exclusive with `mediaObject`. */
+  readonly binding?: string | undefined
+  /** Reactive input bindings passed to `binding` whenever evaluated values change. */
+  readonly params?: Readonly<Record<string, BindingExpr>> | undefined
+  /** Optional native AIS Media Object (`F00165`) resource auto-loaded whenever `keyInputs` change. */
+  readonly mediaObject?:
+    | {
+        readonly structure: string
+        readonly keyInputs: readonly BindingExpr[]
+      }
+    | undefined
+  /** Optional predicate gating execution (only fetches when true). */
+  readonly enabled?: PredicateExpr | undefined
+  /** State key where fetched data is stored (defaults to the resource ID). */
+  readonly targetStateKey?: string | undefined
+  /** Optional list of card IDs where this resource is active (omit to stay active on all cards). */
+  readonly cardIds?: readonly string[] | undefined
+}
+
+export type SignalSourceKind = 'cafeone' | 'opcua' | 'gatewayStream'
+
+/** Cross-target read-only external signal binding (CafeOne live row sync, Ignition OPC-UA, or Gateway stream). */
+export interface SignalBindingSpec {
+  readonly label: string
+  readonly source: SignalSourceKind
+  /** Source key (e.g. CafeOne interconnect key `'1'` / `'DOCO'`, OPC-UA tag path, or stream channel). */
+  readonly key?: string | undefined
+  /** Optional state key updated automatically when this signal changes (used by `cafeone` and `gatewayStream`). */
+  readonly targetStateKey?: string | undefined
+  /** Optional default path (e.g. Ignition OPC-UA tag path or gateway stream endpoint). */
+  readonly defaultPath?: string | undefined
+  readonly dataType?: 'string' | 'number' | 'boolean' | undefined
+  /** Require `Good` quality before mutations reading this signal (OPC-UA / hardware streams). */
+  readonly requireGoodQuality?: boolean | undefined
+}
+
 export interface StackSpec {
   readonly version: 1
   readonly meta: StackMeta
   readonly orchestrations: Readonly<Record<string, OrchestrationBinding>>
+  /** Optional reactive read-only query & Media Object resources auto-refreshed on dependency changes. */
+  readonly resources?: Readonly<Record<string, ResourceSpec>> | undefined
+  /** Optional cross-target read-only external signals (live CafeOne row sync, OPC-UA tags, Gateway streams). */
+  readonly signals?: Readonly<Record<string, SignalBindingSpec>> | undefined
   /** Optional Ignition Perspective OPC-UA / PLC tag declarations for `ignition` targets. */
   readonly tags?: Readonly<Record<string, TagBindingSpec>> | undefined
   readonly scripts?: Readonly<Record<string, StackScript>> | undefined
@@ -879,6 +929,57 @@ function checkSingleTag(key: string, entry: unknown, errors: string[]): void {
   }
 }
 
+const VALID_SIGNAL_SOURCES = new Set<SignalSourceKind>(['cafeone', 'opcua', 'gatewayStream'])
+
+function checkResources(resources: unknown, errors: string[]): void {
+  if (resources === undefined) {
+    return
+  }
+  if (!isRecord(resources)) {
+    errors.push('resources must be an object.')
+    return
+  }
+  for (const [key, entry] of Object.entries(resources)) {
+    if (!isRecord(entry)) {
+      errors.push(`resources.${key} must be an object.`)
+      continue
+    }
+    const hasBinding = typeof entry.binding === 'string' && entry.binding.trim() !== ''
+    const hasMo =
+      isRecord(entry.mediaObject) &&
+      typeof entry.mediaObject.structure === 'string' &&
+      entry.mediaObject.structure.trim() !== ''
+    if (!hasBinding && !hasMo) {
+      errors.push(`resources.${key} must declare either a binding or a mediaObject structure.`)
+    }
+  }
+}
+
+function checkSignals(signals: unknown, errors: string[]): void {
+  if (signals === undefined) {
+    return
+  }
+  if (!isRecord(signals)) {
+    errors.push('signals must be an object.')
+    return
+  }
+  for (const [key, entry] of Object.entries(signals)) {
+    if (!isRecord(entry)) {
+      errors.push(`signals.${key} must be an object.`)
+      continue
+    }
+    if (typeof entry.label !== 'string' || entry.label.trim() === '') {
+      errors.push(`signals.${key}.label must be a non-empty string.`)
+    }
+    if (
+      typeof entry.source !== 'string' ||
+      !VALID_SIGNAL_SOURCES.has(entry.source as SignalSourceKind)
+    ) {
+      errors.push(`signals.${key}.source must be "cafeone", "opcua", or "gatewayStream".`)
+    }
+  }
+}
+
 function checkTags(tags: unknown, errors: string[]): void {
   if (tags === undefined) {
     return
@@ -907,6 +1008,8 @@ export function parseStackSpec(raw: unknown): ParseStackResult {
   }
   checkMeta(raw.meta, errors)
   checkOrchestrations(raw.orchestrations, errors)
+  checkResources(raw.resources, errors)
+  checkSignals(raw.signals, errors)
   checkTags(raw.tags, errors)
   checkScripts(raw.scripts, errors)
   if (!isRecord(raw.initialState)) {

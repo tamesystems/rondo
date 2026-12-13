@@ -410,10 +410,45 @@ function collectUnwiredReads(collector: Collector): readonly UnwiredStateRead[] 
   return unwiredReads
 }
 
+function seedSingleResourceLineage(
+  collector: Collector,
+  resId: string,
+  res: NonNullable<StackSpec['resources']>[string],
+): void {
+  const targetKey = res.targetStateKey?.trim() || resId
+  const label = `Resource "${resId}"`
+  recordStateWrite(collector, targetKey, label, { kind: 'stack' })
+  if (res.binding !== undefined && res.binding.trim() !== '') {
+    recordOrchUse(collector, res.binding, label, { kind: 'stack' })
+  }
+  for (const expr of Object.values(res.params ?? {})) {
+    visitBindingExpr(collector, expr, label, { kind: 'stack' })
+  }
+  for (const expr of res.mediaObject?.keyInputs ?? []) {
+    visitBindingExpr(collector, expr, label, { kind: 'stack' })
+  }
+}
+
+function seedResourcesAndSignalsLineage(collector: Collector, spec: StackSpec): void {
+  for (const stateKey of Object.keys(spec.cafeOneParams ?? {})) {
+    recordStateWrite(collector, stateKey, 'CaféOne parameter', { kind: 'stack' })
+  }
+  for (const [resId, res] of Object.entries(spec.resources ?? {})) {
+    seedSingleResourceLineage(collector, resId, res)
+  }
+  for (const [sigId, sig] of Object.entries(spec.signals ?? {})) {
+    const targetKey = sig.targetStateKey?.trim()
+    if (targetKey !== undefined && targetKey !== '') {
+      recordStateWrite(collector, targetKey, `Signal "${sig.label || sigId}"`, { kind: 'stack' })
+    }
+  }
+}
+
 function seedTopLevelLineage(collector: Collector, spec: StackSpec): void {
   for (const param of spec.urlParams ?? []) {
     recordStateWrite(collector, param, 'URL / CaféOne parameter', { kind: 'stack' })
   }
+  seedResourcesAndSignalsLineage(collector, spec)
   for (const [key, val] of Object.entries(spec.initialState)) {
     if (Array.isArray(val) && val.length > 0) {
       recordStateWrite(collector, key, 'Initial state rows', { kind: 'stack' })

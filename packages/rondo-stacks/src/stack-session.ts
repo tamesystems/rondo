@@ -65,6 +65,13 @@ import {
 } from './ignition-tags.ts'
 import { clampLabelCopies, renderZplLabel } from './label-print.ts'
 import {
+  collectAutoLoadAttachments,
+  computeCafeOneSignalPatch,
+  evaluateReactiveResources,
+  type AutoLoadAttachmentPlan,
+  type ReactiveResourcePlan,
+} from './resources.ts'
+import {
   sessionPhaseOf,
   stackSessionFSM,
   transitionSessionFsm,
@@ -797,6 +804,9 @@ export class StackSession {
   #udcCache = new Map<string, readonly { readonly value: string; readonly label: string }[]>()
   #tagBridge: StackTagBridge | undefined
   #tagUnsub: (() => void) | undefined
+  #cafeOneUnsub: (() => void) | undefined
+  #resourceSignatures = new Map<string, string>()
+  #resourceGen = new Map<string, number>()
   #gatewayConnectedOverride: boolean | undefined
   #fsm: SessionFsmSnapshot = stackSessionFSM.getInitialSnapshot()
   #runSeq = 0
@@ -956,6 +966,8 @@ export class StackSession {
     this.#runSeq += 1
     this.#tagUnsub?.()
     this.#tagUnsub = undefined
+    this.#cafeOneUnsub?.()
+    this.#cafeOneUnsub = undefined
   }
 
   get snapshot(): StackSessionSnapshot {
@@ -1013,9 +1025,12 @@ export class StackSession {
     this.#activeUrlSearch = urlSearch
     this.#currentCardId = spec.initialCard
     this.#drawerCardId = undefined
-    const cafeOneOverrides = readCafeOneOverrides(enterpriseOne, spec.cafeOneParams)
+    const cafeOneOverrides = this.#readInitialCafeOneOverrides(enterpriseOne, spec)
     const urlOverrides = readAllowedUrlParams(urlSearch, spec.urlParams)
     this.#state = { ...spec.initialState, ...cafeOneOverrides, ...urlOverrides }
+    this.#bindCafeOneSubscription(spec, enterpriseOne)
+    this.#resourceSignatures.clear()
+    this.#resourceGen.clear()
     this.#fieldErrors = {}
     this.#formErrors = []
     this.#lastResponse = undefined
@@ -1056,7 +1071,217 @@ export class StackSession {
       void this.#hydrateOfflineQueue(specId, expectedSeq)
       this.#triggerOnEnter(this.#spec, this.#currentCardId)
       this.#hydrateCardServices(this.#spec, this.#currentCardId)
+      this.#evaluateReactiveResources()
     }
+  }
+
+  #readInitialCafeOneOverrides(
+    enterpriseOne: EnterpriseOne,
+    spec: StackSpec,
+  ): Record<string, string> {
+    const overrides: Record<string, string> = {
+      ...readCafeOneOverrides(enterpriseOne, spec.cafeOneParams),
+    }
+    const reader = enterpriseOne.readCafeOneInterconnect
+    if (reader === undefined) {
+      return overrides
+    }
+    for (const [sigId, sig] of Object.entries(spec.signals ?? {})) {
+      if (sig.source !== 'cafeone') {
+        continue
+      }
+      const lookupKey = sig.key?.trim() || sigId
+      const targetKey = sig.targetStateKey?.trim() || sigId
+      const val = reader(lookupKey)
+      if (val !== undefined && val !== '') {
+        overrides[targetKey] = val
+      }
+    }
+    return overrides
+  }
+
+  #bindCafeOneSubscription(spec: StackSpec, enterpriseOne: EnterpriseOne): void {
+    this.#cafeOneUnsub?.()
+    this.#cafeOneUnsub = undefined
+    const hasCafeOneBindings =
+      Object.keys(spec.cafeOneParams ?? {}).length > 0 ||
+      Object.values(spec.signals ?? {}).some((sig) => sig.source === 'cafeone')
+    if (!hasCafeOneBindings || enterpriseOne.subscribeCafeOneInterconnect === undefined) {
+      return
+    }
+    this.#cafeOneUnsub = enterpriseOne.subscribeCafeOneInterconnect((params) => {
+      if (this.#disposed || this.#spec === undefined) {
+        return
+      }
+      const patch = computeCafeOneSignalPatch(this.#spec, params, this.#state)
+      if (patch === undefined) {
+        return
+      }
+      this.#state = patch.nextState
+      this.#onChange()
+      this.#evaluateReactiveResources()
+    })
+  }
+
+  #activeCardIds(): Set<string> {
+    const ids = new Set<string>()
+    if (this.#currentCardId !== '') {
+      ids.add(this.#currentCardId)
+    }
+    if (this.#drawerCardId !== undefined) {
+      ids.add(this.#drawerCardId)
+    }
+    return ids
+  }
+
+  /** Forces declared reactive resources to re-fetch immediately. */
+  invalidateResources(resourceIds?: readonly string[]): void {
+    if (resourceIds === undefined) {
+      this.#resourceSignatures.clear()
+    } else {
+      for (const id of resourceIds) {
+        this.#resourceSignatures.delete(id)
+      }
+    }
+    this.#evaluateReactiveResources()
+  }
+
+  #evaluateReactiveResources(): void {
+    const spec = this.#spec
+    const e1 = this.#e1
+    if (this.#disposed || spec === undefined || e1 === undefined) {
+      return
+    }
+    const activeCards = this.#activeCardIds()
+    const ctx = this.context()
+    for (const plan of evaluateReactiveResources(spec, ctx, activeCards)) {
+      if (this.#resourceSignatures.get(plan.id) === plan.signature) {
+        continue
+      }
+      this.#resourceSignatures.set(plan.id, plan.signature)
+      const gen = (this.#resourceGen.get(plan.id) ?? 0) + 1
+      this.#resourceGen.set(plan.id, gen)
+      if (plan.enabled) {
+        void this.#runReactiveResource(spec, e1, plan, gen, this.#runSeq)
+      }
+    }
+    for (const plan of collectAutoLoadAttachments(spec, ctx, activeCards)) {
+      const sigKey = `auto:${plan.blockId}`
+      if (this.#resourceSignatures.get(sigKey) === plan.signature) {
+        continue
+      }
+      this.#resourceSignatures.set(sigKey, plan.signature)
+      const gen = (this.#resourceGen.get(sigKey) ?? 0) + 1
+      this.#resourceGen.set(sigKey, gen)
+      void this.#runAutoLoadAttachment(spec, e1, plan, sigKey, gen, this.#runSeq)
+    }
+  }
+
+  async #runReactiveResource(
+    spec: StackSpec,
+    e1: EnterpriseOne,
+    plan: ReactiveResourcePlan,
+    gen: number,
+    myRun: number,
+  ): Promise<void> {
+    try {
+      if (plan.kind === 'mediaObject') {
+        const [text, items] = await Promise.all([
+          getMediaObjectText(e1.client, plan.structure, plan.keyValues).catch(() => ''),
+          listMediaObjects(e1.client, plan.structure, plan.keyValues).catch(() => []),
+        ])
+        if (this.#disposed || myRun !== this.#runSeq || this.#resourceGen.get(plan.id) !== gen) {
+          return
+        }
+        this.#state = {
+          ...this.#state,
+          [plan.targetStateKey]: {
+            text,
+            attachments: items.map((item) => ({
+              sequence: item.sequence,
+              name: item.name,
+              type: item.type,
+              url: item.link,
+            })),
+          },
+        }
+        this.#onChange()
+        return
+      }
+      const binding = spec.orchestrations[plan.binding]
+      if (binding === undefined || binding.mode !== 'query') {
+        return
+      }
+      const payload = buildOrchestrationPayload(binding, plan.resolvedInputs)
+      const reply = await invokeBindingPayload(e1, binding, plan.resolvedInputs, payload)
+      if (this.#disposed || myRun !== this.#runSeq || this.#resourceGen.get(plan.id) !== gen) {
+        return
+      }
+      this.#state = { ...this.#state, [plan.targetStateKey]: extractResult(binding, reply) }
+      this.#onChange()
+    } catch {
+      // Reactive background queries never corrupt operator state; retry on next dependency change.
+    }
+  }
+
+  async #runAutoLoadAttachment(
+    spec: StackSpec,
+    e1: EnterpriseOne,
+    plan: AutoLoadAttachmentPlan,
+    sigKey: string,
+    gen: number,
+    myRun: number,
+  ): Promise<void> {
+    try {
+      if (plan.kind === 'native') {
+        const [text, items] = await Promise.all([
+          getMediaObjectText(e1.client, plan.structure, plan.keyValues).catch(() => ''),
+          listMediaObjects(e1.client, plan.structure, plan.keyValues).catch(() => []),
+        ])
+        if (this.#disposed || myRun !== this.#runSeq || this.#resourceGen.get(sigKey) !== gen) {
+          return
+        }
+        this.#state = {
+          ...this.#state,
+          [plan.stateKey]: {
+            text,
+            attachments: items.map((item) => ({
+              sequence: item.sequence,
+              name: item.name,
+              type: item.type,
+              url: item.link,
+            })),
+          },
+        }
+        this.#onChange()
+        return
+      }
+      const binding = spec.orchestrations[plan.binding]
+      if (binding === undefined || binding.mode !== 'query') {
+        return
+      }
+      const payload = buildOrchestrationPayload(binding, plan.resolvedInputs)
+      const reply = await invokeBindingPayload(e1, binding, plan.resolvedInputs, payload)
+      if (this.#disposed || myRun !== this.#runSeq || this.#resourceGen.get(sigKey) !== gen) {
+        return
+      }
+      this.#state = { ...this.#state, [plan.stateKey]: extractResult(binding, reply) }
+      this.#onChange()
+    } catch {
+      // Auto-loaded attachment panels stay interactive for manual Refresh on transient failure.
+    }
+  }
+
+  /** Clears any active inline Media Object document preview for `stateKey`. */
+  clearAttachmentPreview(stateKey: string): void {
+    const previewKey = `__mo_preview_${stateKey}`
+    if (!(previewKey in this.#state)) {
+      return
+    }
+    const next = { ...this.#state }
+    delete next[previewKey]
+    this.#state = next
+    this.#onChange()
   }
 
   async #checkAsyncMutationCheckpoint(specId: string, expectedSeq: number): Promise<void> {
@@ -1882,6 +2107,9 @@ export class StackSession {
       this.#formErrors = []
     }
     this.#onChange()
+    if (!key.startsWith('__')) {
+      this.#evaluateReactiveResources()
+    }
   }
 
   /** Updates a form field and runs any read-only cascading `onChange` actions. */
@@ -1997,6 +2225,7 @@ export class StackSession {
     }
     this.#drawerCardId = undefined
     this.#onChange()
+    this.#evaluateReactiveResources()
   }
 
   /** Edits a single cell in a state row array so operators can fix values before bulk submission. */
@@ -2856,6 +3085,23 @@ export class StackSession {
     )
   }
 
+  async #afterCallCompleted(
+    ok: boolean,
+    binding: OrchestrationBinding,
+    action: CallAction,
+    item?: Record<string, unknown>,
+  ): Promise<void> {
+    if (!ok) {
+      return
+    }
+    if (binding.mode === 'mutation') {
+      this.invalidateResources()
+    }
+    if (action.onSuccess) {
+      await this.runActions(action.onSuccess, item)
+    }
+  }
+
   async #executeCall(
     action: CallAction,
     binding: OrchestrationBinding,
@@ -2903,9 +3149,7 @@ export class StackSession {
       const ok = this.#applyReply(action, binding, reply)
       this.#finishWorkPhase(outcome.status === 'unknown')
       this.#onChange()
-      if (ok && action.onSuccess) {
-        await this.runActions(action.onSuccess, item)
-      }
+      await this.#afterCallCompleted(ok, binding, action, item)
       return ok
     } catch (caught: unknown) {
       if (myRun !== this.#runSeq) {
@@ -3541,6 +3785,7 @@ export class StackSession {
       this.#formErrors = []
       this.#onChange()
       this.#triggerOnEnter(spec, action.cardId)
+      this.#evaluateReactiveResources()
       return true
     }
     this.#currentCardId = action.cardId
@@ -3551,6 +3796,7 @@ export class StackSession {
     this.#onChange()
     this.#triggerOnEnter(spec, action.cardId)
     this.#hydrateCardServices(spec, action.cardId)
+    this.#evaluateReactiveResources()
     return true
   }
 

@@ -861,6 +861,18 @@ function createBlockCallbacks(
     ) => {
       void session.addNativeAttachmentNote(stateKey, structure, keyValues, text)
     },
+    onPreviewNativeAttachment: (
+      stateKey: string,
+      structure: string,
+      keyValues: readonly string[],
+      sequence: number,
+      fileName?: string,
+    ) => {
+      void session.downloadNativeAttachmentFile(stateKey, structure, keyValues, sequence, fileName)
+    },
+    onClearAttachmentPreview: (stateKey: string) => {
+      session.clearAttachmentPreview(stateKey)
+    },
     onSetFieldValue: (field: Parameters<StackSession['setFieldValue']>[0], value: unknown) =>
       session.setFieldValue(field, value),
     onRunActions: (

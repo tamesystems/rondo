@@ -241,6 +241,14 @@ export interface EnterpriseOne {
   readCafeOneInterconnect?:
     | ((keyOrId: string, byDescription?: boolean) => string | undefined)
     | undefined
+  /**
+   * Optional live CafeOne / Composite Page parent-row change subscription.
+   * Fires whenever a same-origin EnterpriseOne parent frame posts updated Form Interconnect values
+   * so embedded Stacks can refresh reactive resources without reloading the iframe.
+   */
+  subscribeCafeOneInterconnect?:
+    | ((listener: (params: Readonly<Record<string, string>>) => void) => () => void)
+    | undefined
 }
 
 export function toInputs(values: Record<string, string>): OrchestrationPayload {

@@ -651,6 +651,8 @@ export function buildCamEquipmentInspectionStack(existingIds: ReadonlySet<string
               structure: 'GT1201',
               keyInputs: [{ $state: 'assetNumber' }],
             },
+            preview: 'inline',
+            autoLoad: true,
             addBinding: 'addAssetNote',
             emptyMessage: 'No inspection notes recorded yet for this equipment asset.',
             visible: { op: 'nonEmpty', value: { $state: 'assetNumber' } },
@@ -670,14 +672,6 @@ function buildApQueueCard(): StackCard {
     id: 'ap-queue',
     title: 'AP Exceptions',
     description: 'Cross-filter mismatched vouchers by variance reason and approve or escalate.',
-    onEnter: [
-      {
-        type: 'callOrchestration',
-        binding: 'loadApExceptions',
-        inputs: { Company: { $state: 'companyCode' } },
-        targetStateKey: 'vouchers',
-      },
-    ],
     blocks: [
       {
         kind: 'metrics',
@@ -726,7 +720,7 @@ function buildApQueueCard(): StackCard {
             filterField: 'VARIANCE_REASON',
             filterStateKey: 'reasonFilter',
             filterLabel: 'Exception Reason',
-            selectStateKey: 'selectedVouchers',
+            selectStateKey: 'selectedVoucher',
             searchable: true,
             sortable: true,
             exportable: true,
@@ -755,15 +749,7 @@ function buildApQueueCard(): StackCard {
               },
             ],
             rowActionLabel: 'Review',
-            rowActions: [
-              { type: 'setState', key: 'activeVoucher', value: { $item: 'F0411_DOC' } },
-              { type: 'setState', key: 'activeSupplier', value: { $item: 'SUPPLIER_NAME' } },
-              { type: 'setState', key: 'activePo', value: { $item: 'F0411_PO' } },
-              { type: 'setState', key: 'activeAmount', value: { $item: 'F0411_AG' } },
-              { type: 'setState', key: 'activeReason', value: { $item: 'VARIANCE_REASON' } },
-              { type: 'setState', key: 'buyerEmail', value: { $item: 'BUYER_EMAIL' } },
-              { type: 'navigate', cardId: 'voucher-review', presentation: 'drawer' },
-            ],
+            rowActions: [{ type: 'navigate', cardId: 'voucher-review', presentation: 'drawer' }],
             bulkAction: {
               label: 'Approve Selected Vouchers',
               binding: 'decideVoucher',
@@ -806,11 +792,15 @@ function buildApReviewDrawerCard(): StackCard {
         id: 'voucher-facts',
         title: 'Voucher Exception Summary',
         items: [
-          { label: 'Voucher Number', value: { $state: 'activeVoucher' } },
-          { label: 'Supplier', value: { $state: 'activeSupplier' } },
-          { label: 'Purchase Order', value: { $state: 'activePo' } },
-          { label: 'Exception Reason', value: { $state: 'activeReason' } },
-          { label: 'Gross Amount', value: { $state: 'activeAmount' }, format: 'currency' },
+          { label: 'Voucher Number', value: { $state: 'selectedVoucher.F0411_DOC' } },
+          { label: 'Supplier', value: { $state: 'selectedVoucher.SUPPLIER_NAME' } },
+          { label: 'Purchase Order', value: { $state: 'selectedVoucher.F0411_PO' } },
+          { label: 'Exception Reason', value: { $state: 'selectedVoucher.VARIANCE_REASON' } },
+          {
+            label: 'Gross Amount',
+            value: { $state: 'selectedVoucher.F0411_AG' },
+            format: 'currency',
+          },
         ],
       },
       {
@@ -818,11 +808,13 @@ function buildApReviewDrawerCard(): StackCard {
         id: 'voucher-mo',
         title: 'Invoice Attachments & Notes (GT0411)',
         binding: 'loadVoucherNotes',
-        inputs: { VoucherNumber: { $state: 'activeVoucher' } },
+        inputs: { VoucherNumber: { $state: 'selectedVoucher.F0411_DOC' } },
         mediaObject: {
           structure: 'GT0411',
-          keyInputs: [{ $state: 'activeVoucher' }],
+          keyInputs: [{ $state: 'selectedVoucher.F0411_DOC' }],
         },
+        preview: 'split',
+        autoLoad: true,
         addBinding: 'addVoucherNote',
         emptyMessage: 'No AP Media Object notes attached yet.',
       },
@@ -852,7 +844,7 @@ function buildApReviewDrawerCard(): StackCard {
                 binding: 'decideVoucher',
                 confirm: true,
                 inputs: {
-                  VoucherNumber: { $state: 'activeVoucher' },
+                  VoucherNumber: { $state: 'selectedVoucher.F0411_DOC' },
                   Decision: 'APPROVE',
                   DecisionNote: { $state: 'decisionNote' },
                 },
@@ -869,12 +861,12 @@ function buildApReviewDrawerCard(): StackCard {
                 type: 'sendE1Email',
                 formTitle: {
                   $template:
-                    'AP Match Exception: Voucher {{state.activeVoucher}} (PO {{state.activePo}})',
+                    'AP Match Exception: Voucher {{state.selectedVoucher.F0411_DOC}} (PO {{state.selectedVoucher.F0411_PO}})',
                 },
                 parameterizedURL: {
-                  $template: 'P0411_W0411G?DOC={{state.activeVoucher}}',
+                  $template: 'P0411_W0411G?DOC={{state.selectedVoucher.F0411_DOC}}',
                 },
-                recipients: { $state: 'buyerEmail' },
+                recipients: { $state: 'selectedVoucher.BUYER_EMAIL' },
                 showParameterizedURL: true,
               },
             ],
@@ -888,7 +880,7 @@ function buildApReviewDrawerCard(): StackCard {
                 type: 'openE1App',
                 appId: 'P0411',
                 formId: 'W0411G',
-                params: { DOC: { $state: 'activeVoucher' } },
+                params: { DOC: { $state: 'selectedVoucher.F0411_DOC' } },
               },
             ],
           },
@@ -930,7 +922,7 @@ export function buildApVoucherExceptionsStack(existingIds: ReadonlySet<string>):
           bindingKey: 'loadApExceptions',
           inputs: { Company: { $state: 'companyCode' } },
           summaryTemplate:
-            'Reload F0411 exception queue to verify voucher {{state.activeVoucher}}.',
+            'Reload F0411 exception queue to verify voucher {{state.selectedVoucher.F0411_DOC}}.',
           targetStateKey: 'vouchers',
         },
       },
@@ -949,17 +941,26 @@ export function buildApVoucherExceptionsStack(existingIds: ReadonlySet<string>):
         confirmMessage: 'Append this review note to GT0411 in F00165?',
       },
     },
+    resources: {
+      vouchers: {
+        binding: 'loadApExceptions',
+        params: { Company: { $state: 'companyCode' } },
+        enabled: { op: 'nonEmpty', value: { $state: 'companyCode' } },
+      },
+    },
+    signals: {
+      cafeOneCompany: {
+        label: 'CafeOne Company Interconnect',
+        source: 'cafeone',
+        key: 'CO',
+        targetStateKey: 'companyCode',
+      },
+    },
     initialState: {
       companyCode: '00001',
       reasonFilter: '',
       vouchers: [],
-      selectedVouchers: [],
-      activeVoucher: '',
-      activeSupplier: '',
-      activePo: '',
-      activeAmount: 0,
-      activeReason: '',
-      buyerEmail: '',
+      selectedVoucher: {},
       decisionNote: '',
     },
     initialCard: 'ap-queue',
@@ -977,14 +978,6 @@ function buildCycleCountLaunchCard(): StackCard {
     title: 'Launch & Variance Queue',
     description:
       'Start a cycle count in one click and triage F4141 variances without 24-click menus.',
-    onEnter: [
-      {
-        type: 'callOrchestration',
-        binding: 'loadVariances',
-        inputs: { BranchPlant: { $state: 'branchPlant' } },
-        targetStateKey: 'varianceRows',
-      },
-    ],
     blocks: [
       {
         kind: 'section',
@@ -1031,14 +1024,6 @@ function buildCycleCountLaunchCard(): StackCard {
                       BranchPlant: { $state: 'branchPlant' },
                       CycleCategory: { $state: 'cycleCategory' },
                     },
-                    onSuccess: [
-                      {
-                        type: 'callOrchestration',
-                        binding: 'loadVariances',
-                        inputs: { BranchPlant: { $state: 'branchPlant' } },
-                        targetStateKey: 'varianceRows',
-                      },
-                    ],
                   },
                 ],
               },
@@ -1051,6 +1036,7 @@ function buildCycleCountLaunchCard(): StackCard {
         id: 'cc-variance-table',
         title: 'Pending Cycle Count Variances (F4141)',
         rowsPath: 'varianceRows',
+        selectStateKey: 'selectedVariance',
         searchable: true,
         sortable: true,
         mobileCardTemplate: {
@@ -1076,15 +1062,7 @@ function buildCycleCountLaunchCard(): StackCard {
           },
         ],
         rowActionLabel: 'Review Variance',
-        rowActions: [
-          { type: 'setState', key: 'activeCountNo', value: { $item: 'F4141_CYNO' } },
-          { type: 'setState', key: 'activeItem', value: { $item: 'F4141_LITM' } },
-          { type: 'setState', key: 'activeLocation', value: { $item: 'F4141_LOCN' } },
-          { type: 'setState', key: 'bookQty', value: { $item: 'F4141_TQOH' } },
-          { type: 'setState', key: 'countedQty', value: { $item: 'F4141_TQCT' } },
-          { type: 'setState', key: 'varianceQty', value: { $item: 'VARIANCE_QTY' } },
-          { type: 'navigate', cardId: 'variance-detail' },
-        ],
+        rowActions: [{ type: 'navigate', cardId: 'variance-detail' }],
       },
     ],
   }
@@ -1101,12 +1079,24 @@ function buildCycleCountDetailCard(): StackCard {
         id: 'cc-variance-facts',
         title: 'Selected Count Sheet Line',
         items: [
-          { label: 'Count Number', value: { $state: 'activeCountNo' } },
-          { label: 'Item Number', value: { $state: 'activeItem' } },
-          { label: 'Bin Location', value: { $state: 'activeLocation' } },
-          { label: 'Book On-Hand', value: { $state: 'bookQty' }, format: 'number' },
-          { label: 'Physical Count', value: { $state: 'countedQty' }, format: 'number' },
-          { label: 'Net Variance', value: { $state: 'varianceQty' }, format: 'number' },
+          { label: 'Count Number', value: { $state: 'selectedVariance.F4141_CYNO' } },
+          { label: 'Item Number', value: { $state: 'selectedVariance.F4141_LITM' } },
+          { label: 'Bin Location', value: { $state: 'selectedVariance.F4141_LOCN' } },
+          {
+            label: 'Book On-Hand',
+            value: { $state: 'selectedVariance.F4141_TQOH' },
+            format: 'number',
+          },
+          {
+            label: 'Physical Count',
+            value: { $state: 'selectedVariance.F4141_TQCT' },
+            format: 'number',
+          },
+          {
+            label: 'Net Variance',
+            value: { $state: 'selectedVariance.VARIANCE_QTY' },
+            format: 'number',
+          },
         ],
       },
       {
@@ -1146,9 +1136,9 @@ function buildCycleCountDetailCard(): StackCard {
                 binding: 'approveVariance',
                 confirm: true,
                 inputs: {
-                  CountNumber: { $state: 'activeCountNo' },
-                  ItemNumber: { $state: 'activeItem' },
-                  Location: { $state: 'activeLocation' },
+                  CountNumber: { $state: 'selectedVariance.F4141_CYNO' },
+                  ItemNumber: { $state: 'selectedVariance.F4141_LITM' },
+                  Location: { $state: 'selectedVariance.F4141_LOCN' },
                   ReasonCode: { $state: 'reasonCode' },
                   AuditNote: { $state: 'approvalNote' },
                 },
@@ -1166,9 +1156,9 @@ function buildCycleCountDetailCard(): StackCard {
                 binding: 'requestRecount',
                 confirm: true,
                 inputs: {
-                  CountNumber: { $state: 'activeCountNo' },
-                  ItemNumber: { $state: 'activeItem' },
-                  Location: { $state: 'activeLocation' },
+                  CountNumber: { $state: 'selectedVariance.F4141_CYNO' },
+                  ItemNumber: { $state: 'selectedVariance.F4141_LITM' },
+                  Location: { $state: 'selectedVariance.F4141_LOCN' },
                   Note: { $state: 'approvalNote' },
                 },
                 onSuccess: [{ type: 'navigate', cardId: 'launch-triage' }],
@@ -1228,7 +1218,8 @@ export function buildCycleCountApprovalStack(existingIds: ReadonlySet<string>): 
         reconcileBinding: {
           bindingKey: 'loadVariances',
           inputs: { BranchPlant: { $state: 'branchPlant' } },
-          summaryTemplate: 'Check F4141 open variances for count {{state.activeCountNo}}.',
+          summaryTemplate:
+            'Check F4141 open variances for count {{state.selectedVariance.F4141_CYNO}}.',
           targetStateKey: 'varianceRows',
         },
       },
@@ -1242,16 +1233,18 @@ export function buildCycleCountApprovalStack(existingIds: ReadonlySet<string>): 
         confirmActionLabel: 'Request Recount',
       },
     },
+    resources: {
+      varianceRows: {
+        binding: 'loadVariances',
+        params: { BranchPlant: { $state: 'branchPlant' } },
+        enabled: { op: 'nonEmpty', value: { $state: 'branchPlant' } },
+      },
+    },
     initialState: {
       branchPlant: '00030',
       cycleCategory: 'A-MOVERS',
       varianceRows: [],
-      activeCountNo: '',
-      activeItem: '',
-      activeLocation: '',
-      bookQty: 0,
-      countedQty: 0,
-      varianceQty: 0,
+      selectedVariance: {},
       reasonCode: 'CC',
       approvalNote: '',
     },
