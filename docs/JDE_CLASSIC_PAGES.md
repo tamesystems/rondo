@@ -10,9 +10,8 @@ Each statement is tagged with how far it can be trusted:
 - **[Oracle 9.1]** stated only in the 9.1 guide. It may still hold, but no 9.2 page says so.
 - **[Helper]** read from the copy of Oracle's `e1pagehelper.js` that shipped with the legacy app. That
   copy predates Tools 9.2.7, so it shows what one release did, not a supported contract.
-- **[Observed 9.2.26.2]** captured live via Chrome DevTools Protocol against an authenticated Tools
-  9.2.26.2 JAS + AIS instance. See [docs/JDE_HOST_SURFACE.md](./JDE_HOST_SURFACE.md) for the full
-  inventory of verified `window.top`, `AISProxy`, `/discover.ais`, and `/capabilities.ais` APIs.
+- **[Observed 9.2.26.2]** empirically verified against an EnterpriseOne Tools 9.2.26.2 JAS + AIS
+  environment.
 - **[Community]** reported by practitioners, not confirmed by Oracle.
 - **[Unverified]** an open question. Check it on the real system before relying on it.
 
@@ -88,8 +87,7 @@ default extension list allows neither `.json` nor `.txt`. See the README's Relea
   document is what the shell page defines on it, such as `AISProxy`, `getUserInfo`, `runE1App`
   (8 arguments on `top`, vs. 7 on `e1pagehelper.js`), and `getUserId`; it documents the helper's
   functions instead. Recheck these after any Tools upgrade. Reading them also needs the page to be
-  same-origin with the shell, which an uploaded page should be. See
-  [docs/JDE_HOST_SURFACE.md](./JDE_HOST_SURFACE.md).
+  same-origin with the shell, which an uploaded page should be.
 - **Identity:** the helper's comments require "display system information" to be enabled for
   `getUserId` and `getEnvironment`, and "show name in menu" for `getUserName`. [Helper] On Tools
   9.2.26.2, `top.getUserId()` and `top.getEnvironment()` each trigger a synchronous

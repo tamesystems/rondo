@@ -48,3 +48,7 @@ if (settled.outcome === 'confirmed') {
   // Uncertain outcome — reconcile before retrying
 }
 ```
+
+## License & Trademarks
+
+MIT © Tame Systems. Oracle, JD Edwards, and EnterpriseOne are registered trademarks of Oracle and/or its affiliates; this project is independent and not affiliated with or endorsed by Oracle.

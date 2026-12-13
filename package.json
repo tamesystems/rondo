@@ -6,6 +6,7 @@
   "bugs": {
     "url": "https://github.com/tamesystems/rondo/issues"
   },
+  "license": "MIT",
   "repository": {
     "type": "git",
     "url": "https://github.com/tamesystems/rondo.git"

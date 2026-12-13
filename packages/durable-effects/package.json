@@ -57,7 +57,8 @@
         "default": "./dist/testing.mjs"
       }
     },
-    "access": "public"
+    "access": "public",
+    "provenance": true
   },
   "scripts": {
     "build": "vp pack",

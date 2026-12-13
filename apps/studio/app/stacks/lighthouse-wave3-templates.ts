@@ -237,7 +237,7 @@ function buildLotQaQueueCard(): StackCard {
   }
 }
 
-/** Workflow 8: Lot Expiration & Quality Hold Workbench (Oracle / Quest INFOCUS). */
+/** Workflow 8: Lot Expiration & Quality Hold Workbench (P4108 / F4108). */
 export function buildLotQaDispositionStack(existingIds: ReadonlySet<string>): StackSpec {
   return {
     version: 1,
@@ -462,7 +462,7 @@ function buildCheckweigherSpcCard(): StackCard {
   }
 }
 
-/** Workflows 5 & 6: Continuous Checkweigher & Dock-Door RFID SPC Line Monitor (AMPI / Hadrian). */
+/** Workflows 5 & 6: Continuous Checkweigher & Dock-Door RFID SPC Line Monitor. */
 export function buildCheckweigherSpcMonitorStack(existingIds: ReadonlySet<string>): StackSpec {
   return {
     version: 1,
@@ -602,7 +602,7 @@ function buildSupplyChainCafeOneCard(): StackCard {
   }
 }
 
-/** Workflows 2 & 7: CafeOne Live WO-to-SO Sync & External Staging Queue (Fluidmaster / Portal Gateway). */
+/** Workflows 2 & 7: CafeOne Live WO-to-SO Sync & External Staging Queue. */
 export function buildSupplyChainCafeOneStack(existingIds: ReadonlySet<string>): StackSpec {
   return {
     version: 1,
@@ -612,7 +612,7 @@ export function buildSupplyChainCafeOneStack(existingIds: ReadonlySet<string>): 
       subtitle:
         'Live CafeOne parent-row signal listener, reactive impacted sales orders, and tiered CSR approval',
       description:
-        'Inspired by Fluidmaster BI-to-Action & external vendor staging portals (BLUEPRINT 4D). Reacts live to parent P48013 grid clicks without iframe reload and reviews staged external portal updates with approval tiers.',
+        'Live BI-to-Action & external vendor staging portal workflow. Reacts live to parent P48013 grid clicks without iframe reload and reviews staged external portal updates with approval tiers.',
       targets: ['e1'],
     },
     orchestrations: {

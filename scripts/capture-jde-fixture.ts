@@ -17,16 +17,19 @@ import {
 //   pnpm capture:jde --page=stacks --orchestration=ORCH --env=JDV920 --input=reply.json [--kind=ordinary|grouped] [--status=200]
 
 const SENSITIVE_KEY =
-  /(?:PASSWORD|PASSWD|SECRET|TOKEN|AUTHORIZATION|COOKIE|USERNAME|USERID|CLOCK(?:NO|NUM(?:BER)?)|EMPLOYEE(?:ID|NUMBER|NUM)?|EMPID|EMAIL|DEVICENAME|ADDRESSNUMBER|ABNUMBER|AN8|SSN|ALPH|TORG|USER|UPMJ|JASHOST|DEFAULTJASSERVER|HOSTNAME|SERVERHOST|EXEHOST)$/i
+  /(?:PASSWORD|PASSWD|SECRET|TOKEN|AUTHORIZATION|COOKIE|USERNAME|USERID|WORKSTNID|WORKSTATION(?:ID)?|CLOCK(?:NO|NUM(?:BER)?)|EMPLOYEE(?:ID|NUMBER|NUM)?|EMPID|EMAIL|DEVICENAME|ADDRESSNUMBER|ABNUMBER|AN8|SSN|ALPH|TORG|USER|UPMJ|JASHOST|DEFAULTJASSERVER|HOSTNAME|SERVERHOST|EXEHOST)$/i
+
+const EXACT_SENSITIVE_KEY = /^(?:RID|JOBN)$/i
 
 const PRIVATE_TEXT =
   /\b(?:Bearer\s+\S+|eyJ[\w-]+\.[\w-]+\.[\w-]+|[\w.+-]+@[\w.-]+\.[a-z]{2,}|(?<![?&])(?:user(?:name|[ _]id)?|clock(?:[ _]number)?|employee(?:[ _]id)?|password|token|secret)\s*[:=#]\s*[^,;&\s]+)/gi
 
 const URL_ORIGIN = /\bhttps?:\/\/(?!ais\.example\.com\b)[^/\s"']+/gi
-const URL_QUERY_SECRET = /([?&](?:token|deviceName|password|secret)=)[^&#\s"']+/gi
+const URL_QUERY_SECRET = /([?&](?:token|deviceName|password|secret|rid)=)[^&#\s"']+/gi
 
 function isSensitiveKey(name: string): boolean {
-  return SENSITIVE_KEY.test(name.replaceAll(/[^a-z0-9]/gi, ''))
+  const normalized = name.replace(/\s*\[[^\]]+\]\s*$/, '').replaceAll(/[^a-z0-9]/gi, '')
+  return EXACT_SENSITIVE_KEY.test(normalized) || SENSITIVE_KEY.test(normalized)
 }
 
 function redactValue(entry: unknown): unknown {

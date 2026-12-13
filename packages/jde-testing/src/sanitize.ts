@@ -130,19 +130,22 @@ export interface FixtureClassification {
 }
 
 const SENSITIVE_KEY_RE =
-  /(?:PASSWORD|PASSWD|SECRET|PSTOKEN|TOKEN|AUTHORIZATION|COOKIE|SETCOOKIE|APIKEY|CREDENTIAL|PRIVATEKEY|USERNAME|USERID|CLOCK(?:NO|NUM(?:BER)?)|EMPLOYEE(?:ID|NUMBER|NUM)?|EMPID|EMAIL|DEVICENAME|ADDRESSNUMBER|ABNUMBER|AN8|SSN|ALPH|TORG|USER|UPMJ|JASHOST|DEFAULTJASSERVER|HOSTNAME|SERVERHOST|EXEHOST)$/i
+  /(?:PASSWORD|PASSWD|SECRET|PSTOKEN|TOKEN|AUTHORIZATION|COOKIE|SETCOOKIE|APIKEY|CREDENTIAL|PRIVATEKEY|USERNAME|USERID|WORKSTNID|WORKSTATION(?:ID)?|CLOCK(?:NO|NUM(?:BER)?)|EMPLOYEE(?:ID|NUMBER|NUM)?|EMPID|EMAIL|DEVICENAME|ADDRESSNUMBER|ABNUMBER|AN8|SSN|ALPH|TORG|USER|UPMJ|JASHOST|DEFAULTJASSERVER|HOSTNAME|SERVERHOST|EXEHOST)$/i
+
+const EXACT_SENSITIVE_KEY_RE = /^(?:RID|JOBN)$/i
 
 const PRIVATE_TEXT_RE =
   /\b(?:(?:Bearer|Basic)\s+\S+|eyJ[\w-]+\.[\w-]+\.[\w-]+|PS_TOKEN\s*[:=]\s*[^,;&\s"']+|(?:Authorization|Cookie|Set-Cookie)\s*:\s*[^\r\n;]+|[\w.+-]+@[\w.-]+\.[a-z]{2,}|(?<![?&])(?:user(?:name|[ _]id)?|clock(?:[ _]number)?|employee(?:[ _]id)?|password|passwd|ps_token|token|secret)\s*[:=#]\s*[^,;&\s"']+)/gi
 
 const URL_ORIGIN_RE = /\bhttps?:\/\/(?!ais\.example\.com\b)[^/\s"']+/gi
 const URL_QUERY_SECRET_RE =
-  /([?&](?:token|ps_token|access_token|refresh_token|id_token|deviceName|password|secret|api_key)=)[^&#\s"']+/gi
+  /([?&](?:token|ps_token|access_token|refresh_token|id_token|deviceName|password|secret|api_key|rid)=)[^&#\s"']+/gi
 
 const SANITIZE_DEPTH_MAX = 32
 
 function isSensitiveKey(name: string): boolean {
-  return SENSITIVE_KEY_RE.test(name.replaceAll(/[^a-z0-9]/gi, ''))
+  const normalized = name.replace(/\s*\[[^\]]+\]\s*$/, '').replaceAll(/[^a-z0-9]/gi, '')
+  return EXACT_SENSITIVE_KEY_RE.test(normalized) || SENSITIVE_KEY_RE.test(normalized)
 }
 
 function redactValue(entry: unknown): unknown {

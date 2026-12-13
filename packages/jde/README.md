@@ -95,3 +95,7 @@ const feedback = createAudioHapticFeedback({
 ## Standalone Packages
 
 Every subpath is also published as an independent `@tamesystems/*` package (`@tamesystems/jde-wire`, `@tamesystems/jde-ais`, `@tamesystems/jde-jas`, `@tamesystems/durable-effects`, `@tamesystems/floor-io`, `@tamesystems/jde-orchestrator`, `@tamesystems/jde-testing`, `@tamesystems/jde-classic-page`) for teams that only want a single primitive (such as `@tamesystems/durable-effects` or `@tamesystems/floor-io` in a non-JDE app).
+
+## License & Trademarks
+
+MIT © Tame Systems. Oracle, JD Edwards, and EnterpriseOne are registered trademarks of Oracle and/or its affiliates; this project is independent and not affiliated with or endorsed by Oracle.

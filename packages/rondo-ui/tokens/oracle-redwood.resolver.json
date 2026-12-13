@@ -1,6 +1,6 @@
 {
   "name": "Oracle JET Redwood",
-  "description": "Oracle JET Redwood Design System (@oracle/oraclejet 21.1.0, UPL-1.0) \u2014 warm neutral & semantic color scales, data visualization palette, spacing, radii, shadows, motion, typography, light/dark/high-contrast themes, and desktop/HMI touch density axes.",
+  "description": "Oracle JET Redwood Design System (@oracle/oraclejet 21.1.0, Copyright (c) 2026 Oracle and/or its affiliates., UPL-1.0; see LICENSE.oraclejet.txt) \u2014 warm neutral & semantic color scales, data visualization palette, spacing, radii, shadows, motion, typography, light/dark/high-contrast themes, and desktop/HMI touch density axes.",
   "version": "2025.10",
   "sets": {
     "primitives": {

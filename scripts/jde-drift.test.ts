@@ -25,10 +25,14 @@ describe('sanitizeJdePayload', () => {
       ],
       note: 'Sent to operator@example.com with Bearer secret.token.value',
       jasHost: 'internal-jde.corp.local',
+      rid: '6996c2e59ebaa36f',
+      fullGridId: '58',
+      'User ID [F00941]': 'JDE',
+      'Work Stn ID [F00941]': 'DENAA010F',
       links: [
         {
           rel: 'next',
-          href: 'https://internal-jde.corp.local:7077/jderest/v2/dataservice/next?stackId=1&token=secretTok&deviceName=mydev',
+          href: 'https://internal-jde.corp.local:7077/jderest/v2/dataservice/next?stackId=1&rid=abc123&token=secretTok&deviceName=mydev',
         },
       ],
     })
@@ -42,10 +46,14 @@ describe('sanitizeJdePayload', () => {
       ],
       note: 'Sent to [REDACTED] with [REDACTED]',
       jasHost: '[REDACTED]',
+      rid: '[REDACTED]',
+      fullGridId: '58',
+      'User ID [F00941]': '[REDACTED]',
+      'Work Stn ID [F00941]': '[REDACTED]',
       links: [
         {
           rel: 'next',
-          href: 'https://ais.example.com/jderest/v2/dataservice/next?stackId=1&token=[REDACTED]&deviceName=[REDACTED]',
+          href: 'https://ais.example.com/jderest/v2/dataservice/next?stackId=1&rid=[REDACTED]&token=[REDACTED]&deviceName=[REDACTED]',
         },
       ],
     })

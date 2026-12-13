@@ -46,7 +46,8 @@
         "default": "./dist/vite.mjs"
       }
     },
-    "access": "public"
+    "access": "public",
+    "provenance": true
   },
   "scripts": {
     "build": "vp pack",

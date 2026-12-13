@@ -1104,11 +1104,11 @@ This repository (**Rondo / E1 Stacks**) applies the principles of this guide acr
 
 #### 3. Classic Page Packaging & Shell Findings
 - **Upload rules:** `E1PageContentExtensionList` allows 22 file extensions by default (rejecting `.json`, `.txt`, `.map`, `.woff2`) and forbids `;`, `:`, and multi-dot filenames (`[Oracle]`); stray `.DS_Store` upload failures are reported by practitioners (`[Community]`); exact behavior when `home.html` is missing from a zip remains `[Unverified]`.
-- **Browser shell & helper traps (`[Observed 9.2.26.2]` & `[Helper]`):** `top.getUserId()` and `top.getEnvironment()` fire synchronous XHRs on every call (prefer `top.getUserInfo()` once); `top.AISProxy.callService` mutates its input object in place (clone before calling); Oracle's `e1pagehelper.js` `callAISOrchestrationV2` drops its 4th `version` argument; `E1AJAX` has error branches that silently drop callbacks (requiring a timeout guard); and `/jargon.ais` returns `404` while `/jargonservice.ais` works. Full inventory: [JDE_CLASSIC_PAGES.md](./JDE_CLASSIC_PAGES.md) and [JDE_HOST_SURFACE.md](./JDE_HOST_SURFACE.md).
+- **Browser shell & helper traps (`[Observed 9.2.26.2]` & `[Helper]`):** `top.getUserId()` and `top.getEnvironment()` fire synchronous XHRs on every call (prefer `top.getUserInfo()` once); `top.AISProxy.callService` mutates its input object in place (clone before calling); Oracle's `e1pagehelper.js` `callAISOrchestrationV2` drops its 4th `version` argument; `E1AJAX` has error branches that silently drop callbacks (requiring a timeout guard); and `/jargon.ais` returns `404` while `/jargonservice.ais` works. See [JDE_CLASSIC_PAGES.md](./JDE_CLASSIC_PAGES.md).
 
-#### 4. Orchestrator Studio Internal Surface (`[Observed 9.2.26.2]` — Private / Unsupported)
-- Probing Tools `9.2.26.2` cataloged **19 Studio component mappings** across 11 internal `udoType` codes (`ORCH`, `SREQ` ×8 subtypes, `RULE`, `LEX`, `NTF`, `SCHEDULE`, `CONNECTIONS`, `XREF`, `WLST` ×2, `WORKFLOW`, `WIDGET`).
-- Studio's internal `udolist.js` maps numeric UDO status codes (`0` Personal, `1` Pending Approval, `2` Rework, `3` Reserved, `4` Shared) separate from the named statuses administrators see in `P98220U`, and prefixes tree IDs like `4:ORC_...` (which must be stripped before calling `getSingle`). WebLogic `/jderest/studio/*` requires `Accept-Encoding: identity` from Node `undici`, returns HTTP `200` `{ "error": "..." }` on duplicate UDO names, and echoes XML from `save/{type}`. Full report: [JDE_ORCHESTRATOR_STUDIO_SURFACE.md](./JDE_ORCHESTRATOR_STUDIO_SURFACE.md).
+#### 4. Orchestrator Studio Integration (`[Observed 9.2.26.2]`)
+- `@tamesystems/jde-orchestrator` supports lossless round-trip serialization across **19 Studio component families** (`ORCH`, `SREQ` ×8 subtypes, `RULE`, `LEX`, `NTF`, `SCHEDULE`, `CONNECTIONS`, `XREF`, `WLST` ×2, `WORKFLOW`, `WIDGET`) and allowlisted `/jderest/studio/*` read/write adapters with `sourceFingerprint` optimistic concurrency.
+- WebLogic `/jderest/studio/*` requires `Accept-Encoding: identity` from Node `undici`, returns HTTP `200` `{ "error": "..." }` on duplicate UDO names, and echoes XML from `save/{type}`.
 
 ---
 
@@ -1202,4 +1202,4 @@ Every EnterpriseOne installation differs by Tools Release, JAS/AIS configuration
 
 #### Community & Deep-Dive Repository Docs
 - **Quest Oracle Community:** https://questoraclecommunity.org/
-- **Repository Deep Dives:** [JDE_CLASSIC_PAGES.md](./JDE_CLASSIC_PAGES.md) • [JDE_HOST_SURFACE.md](./JDE_HOST_SURFACE.md) • [JDE_ORCHESTRATOR_STUDIO_SURFACE.md](./JDE_ORCHESTRATOR_STUDIO_SURFACE.md) • [BA_WORKFLOWS.md](./BA_WORKFLOWS.md) • [ARCHITECTURE.md](./ARCHITECTURE.md) • [IGNITION_SETUP.md](./IGNITION_SETUP.md) • [ANDROID_BUILD_AND_DEVICE_GUIDE.md](./ANDROID_BUILD_AND_DEVICE_GUIDE.md) • [TESTING.md](./TESTING.md)
+- **Repository Deep Dives:** [JDE_CLASSIC_PAGES.md](./JDE_CLASSIC_PAGES.md) • [BA_WORKFLOWS.md](./BA_WORKFLOWS.md) • [ARCHITECTURE.md](./ARCHITECTURE.md) • [ECOSYSTEM_PACKAGES.md](./ECOSYSTEM_PACKAGES.md) • [IGNITION_SETUP.md](./IGNITION_SETUP.md) • [ANDROID_BUILD_AND_DEVICE_GUIDE.md](./ANDROID_BUILD_AND_DEVICE_GUIDE.md) • [TESTING.md](./TESTING.md)

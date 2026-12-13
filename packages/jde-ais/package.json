@@ -102,7 +102,8 @@
         "default": "./dist/watchlist.mjs"
       }
     },
-    "access": "public"
+    "access": "public",
+    "provenance": true
   },
   "scripts": {
     "build": "vp pack",

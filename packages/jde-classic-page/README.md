@@ -59,3 +59,7 @@ const shell = await startInteractiveE1Shell({
 
 process.stdout.write(`E1 Shell running at ${shell.url}\n`)
 ```
+
+## License & Trademarks
+
+MIT © Tame Systems. Oracle, JD Edwards, and EnterpriseOne are registered trademarks of Oracle and/or its affiliates; this project is independent and not affiliated with or endorsed by Oracle.

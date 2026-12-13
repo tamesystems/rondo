@@ -660,14 +660,14 @@ describe('World-class JD Edwards Page Builder capabilities', () => {
       }
       throw new Error(`Unexpected ${call.orchestration}`)
     })
-    const liveRes = await loadJdeUserRoles({ user: { userId: 'LMURDOCK' }, client: live.client })
+    const liveRes = await loadJdeUserRoles({ user: { userId: 'E1ANALYST' }, client: live.client })
     expect(liveRes).toEqual({ roles: ['CREDIT_SUPV', 'CLERK'], source: 'f95921' })
 
     const fallback = createFakeOrchestrationClient(() => {
       throw new Error('Orchestration not deployed')
     })
     const fallbackRes = await loadJdeUserRoles({
-      user: { userId: 'LMURDOCK', role: 'plant30_mgr' },
+      user: { userId: 'E1ANALYST', role: 'plant30_mgr' },
       client: fallback.client,
     })
     expect(fallbackRes).toEqual({ roles: ['PLANT30_MGR'], source: 'host' })
@@ -751,7 +751,7 @@ describe('World-class JD Edwards Page Builder capabilities', () => {
       },
     }))
     const reports = await checkStackBindingDrift(HELD_ORDERS_STACK, {
-      user: { userId: 'LMURDOCK' },
+      user: { userId: 'E1ANALYST' },
       client: driftedClient.client,
     })
     expect(reports.length).toBe(1)

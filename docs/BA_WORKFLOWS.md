@@ -1,10 +1,10 @@
-# Real-World JD Edwards Business Analyst Workflows (Gherkin Specification & Capability Map)
+# Reference JD Edwards Business Analyst Workflows (Gherkin Specification & Capability Map)
 
-This document captures **8 verified, real-world JD Edwards EnterpriseOne Business Analyst (BA) workflows** drawn from named customer presentations at **Quest BLUEPRINT 4D** and **INFOCUS**, Oracle LearnJDE customer stories, *The JDE Connection* podcast, and JDE partner implementation demos.
+This document captures **8 reference JD Edwards EnterpriseOne Business Analyst (BA) workflows** modeled on common manufacturing, distribution, maintenance, and finance automation patterns across the EnterpriseOne community.
 
 Each workflow is specified in **Gherkin (`Feature` / `Background` / `Scenario`)** so BAs, solution architects, and Rondo engineers share an executable behavioral contract. Every scenario explicitly tags what Rondo supports today (`✅ Supported`), what works with a workaround (`🟡 Partial`), and **where Rondo still needs to grow (`🔴 Gap`)**.
 
-> **Related docs:** [`ROADMAP.md`](./ROADMAP.md) · [`ARCHITECTURE.md`](./ARCHITECTURE.md) · [`JDE_HOST_SURFACE.md`](./JDE_HOST_SURFACE.md) · [`JDE_ORCHESTRATOR_STUDIO_SURFACE.md`](./JDE_ORCHESTRATOR_STUDIO_SURFACE.md)
+> **Related docs:** [`ROADMAP.md`](./ROADMAP.md) · [`ARCHITECTURE.md`](./ARCHITECTURE.md) · [`ECOSYSTEM_PACKAGES.md`](./ECOSYSTEM_PACKAGES.md)
 
 ---
 
@@ -16,25 +16,25 @@ Each workflow is specified in **Gherkin (`Feature` / `Background` / `Scenario`)*
 | `🟡 Partial` | Core flow runs today, but secondary ergonomics or automation rely on native JDE Orchestrator/Workflow setup outside `StackSpec`. |
 | `🔴 Gap` | Capability **not yet supported** in Rondo — tracked below as a concrete product growth requirement. |
 
-### Product Growth Gaps Uncovered by Real Customer Workflows (Closed in Phase 20 — Rondo v2.0 ✅)
+### Product Growth Gaps Uncovered by Reference Workflows (Closed in Phase 20 — Rondo v2.0 ✅)
 
-| Gap ID | Capability Delivered | Real Customer Drivers | Rondo v2.0 Implementation |
+| Gap ID | Capability Delivered | Industry Archetypes | Rondo v2.0 Implementation |
 |---|---|---|---|
-| `@gap:workflow-routing` | **✅ Closed (Wave 3):** Declarative `spec.approvals` Multi-Tier Matrix, SLA timers, `decisionBar` & JDE Workflow Export | Paul Mueller Co., Belt Railway, FCL, Cardinal Glass | `packages/rondo-stacks/src/approvals.ts`, `WorkflowBlocks.tsx`, `NativeStackBlocks.tsx`, `exportJdeApprovalWorkflowBlueprint` + Studio & MCP export. |
-| `@gap:guest-portal` | **✅ Closed (Wave 3):** Optional Mountable `Rondo Portal Gateway` (Scoped Kiosk + External Invite HMAC tokens) | Paul Mueller Co., Hawkins Inc., APEX/VBCS vendor portals | `packages/rondo-packager/src/portal-gateway.ts` (`createPortalGatewayHandler`, zero mandatory middleware). |
-| `@gap:inline-pdf-viewer` | **✅ Closed (Wave 1):** Side-by-Side Inline PDF & Image `DocumentViewer` on Desktop `e1` Classic Pages | Belt Railway, FCL (AP invoice PDFs), QA Lot COA inspection | `attachments` (`preview: 'inline' \| 'split'`, `autoLoad: true`) in `WorkflowBlocks.tsx` + `ais-enterprise.ts` MIME inference. |
-| `@gap:external-actionable-push` | **✅ Closed (Wave 3):** Microsoft Teams Adaptive Card v1.5 Builder & Signed Approval Callback Handler | Terillium / IT Convergence WO-delay alerts, remote PO/voucher approvals | `buildTeamsApprovalCard` + signed `/api/portal/callbacks/approval` + pluggable `GatewayWorkflowAdapter` in `portal-gateway.ts`. |
-| `@gap:continuous-peripheral-stream` | **✅ Closed (Wave 3):** Continuous `gatewayStream` Signal Bridge & Rolling-Window SPC Engine | Hadrian Manufacturing (dock-door RFID gates), AMPI (inline checkweighers) | `packages/rondo-stacks/src/signal-stream.ts` (`computeSpcWindowStats`, `StackSignalBridge`) + `ba-checkweigher-spc-monitor`. |
-| `@gap:multi-entity-saga` | **✅ Closed (Wave 2):** Client-Visible Durable `spec.transactions` Saga with `$step.<id>.*` & Step Recovery | Hawkins Inc. Customer Onboarding, Quest Item Master onboarding | `mutation-journal.ts`, `transaction-runner.ts`, XState v6 `transactionJournalFSM`, and `StackRenderer.tsx` step-recovery banner. |
-| `@gap:cafeone-live-sync` | **✅ Closed (Wave 1):** Live Bidirectional CafeOne Parent-Row `Signal` Listener (`source: 'cafeone'`) | MacLean-Fogg / Fluidmaster BI-to-Action & 360° CSR Workbenches | `subscribeCafeOneInterconnect` in `@tamesystems/rondo-host` + reactive `spec.resources` in `StackSession` + `ba-supply-chain-cafeone-triage`. |
-| `@gap:offline-media-queue` | **✅ Closed (Wave 2):** Content-Addressed `StackBlobStore` + Deferred `$step.<id>.*` Media Object Outbox | Martin Marietta remote quarry/field equipment inspections | `packages/rondo-stacks/src/blob-store.ts` + `mediaObjectKeyExpr` in `transaction-runner.ts` + `ba-cam-equipment-inspection`. |
+| `@gap:workflow-routing` | **✅ Closed (Wave 3):** Declarative `spec.approvals` Multi-Tier Matrix, SLA timers, `decisionBar` & JDE Workflow Export | Discrete manufacturing, rail/distribution AP & inventory control | `packages/rondo-stacks/src/approvals.ts`, `WorkflowBlocks.tsx`, `NativeStackBlocks.tsx`, `exportJdeApprovalWorkflowBlueprint` + Studio & MCP export. |
+| `@gap:guest-portal` | **✅ Closed (Wave 3):** Optional Mountable `Rondo Portal Gateway` (Scoped Kiosk + External Invite HMAC tokens) | Shop-floor kiosks, chemical/industrial distributor & vendor portals | `packages/rondo-packager/src/portal-gateway.ts` (`createPortalGatewayHandler`, zero mandatory middleware). |
+| `@gap:inline-pdf-viewer` | **✅ Closed (Wave 1):** Side-by-Side Inline PDF & Image `DocumentViewer` on Desktop `e1` Classic Pages | High-volume AP invoice PDFs, QA Lot COA inspection | `attachments` (`preview: 'inline' \| 'split'`, `autoLoad: true`) in `WorkflowBlocks.tsx` + `ais-enterprise.ts` MIME inference. |
+| `@gap:external-actionable-push` | **✅ Closed (Wave 3):** Microsoft Teams Adaptive Card v1.5 Builder & Signed Approval Callback Handler | Supply-chain WO-delay alerts, remote PO/voucher approvals | `buildTeamsApprovalCard` + signed `/api/portal/callbacks/approval` + pluggable `GatewayWorkflowAdapter` in `portal-gateway.ts`. |
+| `@gap:continuous-peripheral-stream` | **✅ Closed (Wave 3):** Continuous `gatewayStream` Signal Bridge & Rolling-Window SPC Engine | Warehouse dock-door RFID gates, dairy/food inline checkweighers | `packages/rondo-stacks/src/signal-stream.ts` (`computeSpcWindowStats`, `StackSignalBridge`) + `ba-checkweigher-spc-monitor`. |
+| `@gap:multi-entity-saga` | **✅ Closed (Wave 2):** Client-Visible Durable `spec.transactions` Saga with `$step.<id>.*` & Step Recovery | Multi-screen customer & item master data onboarding | `mutation-journal.ts`, `transaction-runner.ts`, XState v6 `transactionJournalFSM`, and `StackRenderer.tsx` step-recovery banner. |
+| `@gap:cafeone-live-sync` | **✅ Closed (Wave 1):** Live Bidirectional CafeOne Parent-Row `Signal` Listener (`source: 'cafeone'`) | Multi-plant BI-to-Action & 360° CSR workbenches | `subscribeCafeOneInterconnect` in `@tamesystems/rondo-host` + reactive `spec.resources` in `StackSession` + `ba-supply-chain-cafeone-triage`. |
+| `@gap:offline-media-queue` | **✅ Closed (Wave 2):** Content-Addressed `StackBlobStore` + Deferred `$step.<id>.*` Media Object Outbox | Remote quarry, aggregate, and field equipment inspections | `packages/rondo-stacks/src/blob-store.ts` + `mediaObjectKeyExpr` in `transaction-runner.ts` + `ba-cam-equipment-inspection`. |
 
 ---
 
 ## Workflow 1: Cycle Count Launch, Floor Entry & Electronic Variance Approval
 
-- **Real-World Source:** **Paul Mueller Company** — ERP Business Analyst Corey Boettler, *Quest Oracle Community / INFOCUS* ([Quest case study](https://questoraclecommunity.org/)).
-- **Documented Customer Impact:** Creating a single cycle count in native JDE required **up to 24 clicks**, and inventory adjustments relied on walking paper sign-off sheets across departments. Simplified E1 pages + web floor entry + electronic approval routing + Orchestrator cut cycle-count setup time by **80% (2+ hours → 15 minutes)** and shrank approval turnaround from days to hours with full audit traceability.
+- **Reference Persona:** Mid-size custom stainless/discrete manufacturer managing multi-branch warehouse inventory.
+- **Target Operational Outcome:** Creating a single cycle count in native JDE requires stepping through dozens of screens and fields, and inventory adjustments often rely on walking paper sign-off sheets across departments. Simplified E1 pages, handheld floor entry, electronic approval routing, and Orchestrator compress cycle-count setup from hours to minutes and give variance approvals full audit traceability.
 - **JDE Footprint:** `P41240` (Cycle Count Review), `P4114` (Inventory Adjustments), `F4141` (Cycle Count Transaction), `F41021` (Item Location).
 - **Rondo Templates:**
   - `ba-cycle-count-approval` (*Cycle Count Launch & Variance Approval* — `e1` + `android`) in [`lighthouse-templates.ts`](../apps/studio/app/stacks/lighthouse-templates.ts)
@@ -45,7 +45,7 @@ Feature: Cycle Count Launch, Floor Entry, and Electronic Variance Approval
   As an Inventory Planner and Shop-Floor Counter
   I want to launch cycle counts in one click, capture counts on the floor without paper,
   and approve or recount variances electronically
-  So that we eliminate 24-click JDE navigation and hand-carried adjustment forms.
+  So that we eliminate multi-screen JDE navigation and hand-carried adjustment forms.
 
   Background:
     Given the user is signed in with branch plant "00030"
@@ -92,8 +92,8 @@ Feature: Cycle Count Launch, Floor Entry, and Electronic Variance Approval
 
 ## Workflow 2: Guided Customer & Master Data Onboarding Wizard
 
-- **Real-World Source:** **Hawkins, Inc.** — *BLUEPRINT 4D* (*"How Hawkins, Inc. Leveraged Orchestrations for Automation & Efficiency"*, 140+ orchestrations deployed by a lean team); **Quest Oracle Community** (*"Optimizing Item Master Data Flow through JD Edwards Orchestrator"*); **GSI / ERP Suites** customer demos.
-- **Documented Customer Impact:** Manual customer or supplier setup requires navigating 4–6 JDE applications (`P01012` Address Book, `P03013` Customer Master, Billing Instructions, Credit Limits, Category Codes), taking 5–10 minutes per record with frequent copy/paste errors. Guided front-end forms backed by Orchestrator cut onboarding time by >60%, eliminated duplicate Tax IDs, and allowed field reps to submit online sample orders without emailing spreadsheets.
+- **Reference Persona:** Mid-size chemical or industrial distributor onboarding new customers and items with a lean ERP administration team.
+- **Target Operational Outcome:** Manual customer or supplier setup requires navigating 4–6 JDE applications (`P01012` Address Book, `P03013` Customer Master, Billing Instructions, Credit Limits, Category Codes) with frequent copy/paste errors. Guided front-end forms backed by Orchestrator standardize duplicate checks, enforce UDC/Tax ID rules, and let sales ops submit clean account requests without emailing spreadsheets.
 - **JDE Footprint:** `P01012` / `F0101` (Address Book), `P03013` / `F03012` (Customer Master), `P0401` (Supplier Master), `P4101` / `P41026` (Item Master), `F0005` (UDCs: `01/ST`, `00/CR`, `01/01`).
 - **Rondo Template:** `ba-customer-onboarding` (*Customer Onboarding Wizard*) in [`lighthouse-templates.ts`](../apps/studio/app/stacks/lighthouse-templates.ts)
 
@@ -141,8 +141,8 @@ Feature: Guided Customer Onboarding Wizard (P01012 + P03013)
 
 ## Workflow 3: Equipment Inspection & Reliability Maintenance Work Order (CAM)
 
-- **Real-World Source:** **Martin Marietta** — Hari Bethanaboina, *BLUEPRINT 4D* (*"Transforming Equipment Maintenance: Journey from Simple Routines to Reliability Centered Maintenance"*); **Microsoft Power Apps + JDE Orchestrator** field-service partner demos.
-- **Documented Customer Impact:** Field mechanics and plant reliability inspectors struggled with heavy CAM desktop grids (`P1201`, `P13714`, `P17714`) and paper inspection clipboards. Mobile asset barcode scanning + meter capture + defect photo attachments + instant follow-up work order generation improved work-order reliability and eliminated end-of-shift re-keying.
+- **Reference Persona:** Multi-site aggregates, mining, or heavy-equipment operator running Capital Asset Management (CAM) in low-connectivity field environments.
+- **Target Operational Outcome:** Field mechanics and plant reliability inspectors struggle with heavy CAM desktop grids (`P1201`, `P13714`, `P17714`) and paper inspection clipboards. Mobile asset barcode scanning, meter capture, defect photo attachments, and instant follow-up work order generation improve work-order accuracy and eliminate end-of-shift re-keying.
 - **JDE Footprint:** `P1201` / `F1201` (Asset Master), `P13714` / `P17714` / `F4801` (Equipment Work Order), `P12115` (Meter Readings), `F00165` (Media Objects `GT1201`), `F0005` (`00/PR`, `12/ES`).
 - **Rondo Template:** `ba-cam-equipment-inspection` (*Equipment Inspection & Maintenance WO*) in [`lighthouse-templates.ts`](../apps/studio/app/stacks/lighthouse-templates.ts)
 
@@ -190,8 +190,8 @@ Feature: Mobile Equipment Inspection and Maintenance Work Order Creation (CAM)
 
 ## Workflow 4: AP 3-Way Match Exception Triage & Voucher Approval
 
-- **Real-World Source:** **Belt Railway**, **Federated Co-operatives Limited (FCL)**, and **Cardinal Glass Industries** — *BLUEPRINT 4D* (*"Fully Automated AP Processing within JD Edwards"* with SCANMAN / Orchestrator); **GSI / ERP Suites** PO & Voucher approval implementations.
-- **Documented Customer Impact:** High-volume AP vouchers failing 2-/3-way PO receipt matching stalled in manual email chains between AP clerks, buyers, and approvers, causing missed early-payment discounts and late fees. Centralizing exceptions in a filterable queue with attached invoices, 1-click approve/reject routing, and automated buyer escalation eliminated manual tracking spreadsheets.
+- **Reference Persona:** High-volume transportation, cooperative distribution, or glass/building-materials AP team processing PO-matched supplier invoices.
+- **Target Operational Outcome:** High-volume AP vouchers failing 2-/3-way PO receipt matching stall in manual email chains between AP clerks, buyers, and approvers, risking missed early-payment discounts and late fees. Centralizing exceptions in a filterable queue with attached invoices, 1-click approve/reject routing, and automated buyer escalation eliminates manual tracking spreadsheets.
 - **JDE Footprint:** `P0411` / `F0411` (AP Ledger / Voucher Entry), `P4314` (Voucher Match), `P43081` (PO Approvals), `F00165` (`GT0411` Invoice PDFs).
 - **Rondo Template:** `ba-ap-voucher-exceptions` (*AP 3-Way Match Exception & Voucher Approval*) in [`lighthouse-templates.ts`](../apps/studio/app/stacks/lighthouse-templates.ts)
 
@@ -239,8 +239,8 @@ Feature: AP 3-Way Match Exception Triage and Voucher Approval (P0411 / P43081)
 
 ## Workflow 5: RFID-Enabled Dock Receiving, Ship Confirmation & Autonomous Carton Labeling
 
-- **Real-World Source:** **Hadrian Manufacturing / World Dryer** — *INFOCUS & BLUEPRINT 4D* (*"Increasing Value of WMS with RFID + E1 Orchestrator"*); **Cardinal Glass Industries** — *Quest / BLUEPRINT 4D* (autonomous end-user carton/container code generation & dynamic shipment route updates).
-- **Documented Customer Impact:** Eliminated slow one-by-one barcode scanning at shipping/receiving docks by sweeping multiple UHF RFID carton tags in one trigger pull, let dock clerks generate carton labels and update shipment routes autonomously without IT tickets, and posted real-time confirmations straight into EnterpriseOne.
+- **Reference Persona:** Multi-plant building-products or fabricated-metal warehouse shipping palletized cartons with UHF RFID and thermal ZPL printers.
+- **Target Operational Outcome:** Replaces slow one-by-one barcode scanning at shipping/receiving docks by sweeping multiple UHF RFID carton tags in one trigger pull, lets dock clerks generate carton labels and update shipment routes autonomously without IT tickets, and posts real-time confirmations straight into EnterpriseOne.
 - **JDE Footprint:** `P4312` (PO Receipts), `P4205` (Ship Confirmation), `P4915` / `F49211` (Transportation / Shipment Routing), ZPL label printing (`:9100` / Bluetooth).
 - **Rondo Template:** `ba-rfid-ship-confirm` (*RFID Ship Confirm & Carton Label*) in [`lighthouse-templates.ts`](../apps/studio/app/stacks/lighthouse-templates.ts)
 
@@ -277,8 +277,8 @@ Feature: RFID Dock Ship Confirmation, Route Update, and ZPL Carton Labeling (P42
 
 ## Workflow 6: Plant-Floor Production Completion, Checkweigher QA & DSI Mobile Replacement
 
-- **Real-World Source:** **Associated Milk Producers Inc. (AMPI)** — *BLUEPRINT 4D* (replacing legacy DSI mobile tools with Orchestrator-backed mobile UIs + paperless checkweigher/overpack QA checks); **MacLean-Fogg** — *BLUEPRINT 4D* (*"Streamlining Production Reporting with Orchestrations and Custom Applications"*).
-- **Documented Customer Impact:** Replaced expensive legacy third-party DSI mobile frameworks with lightweight Orchestrator-driven screens, integrated real-time scale weights to cut product overpack/giveaway losses, and unified multi-plant production reporting on EnterpriseOne 9.2 without base-code customizations.
+- **Reference Persona:** Food/dairy processor or multi-plant discrete manufacturer modernizing legacy plant-floor terminals and inline checkweigher QA.
+- **Target Operational Outcome:** Replaces legacy third-party shop-floor mobile frameworks with lightweight Orchestrator-driven screens, integrates real-time scale weights to reduce product overpack/giveaway losses, and unifies multi-plant production reporting on EnterpriseOne 9.2 without base-code customizations.
 - **JDE Footprint:** `P31114` (Work Order Completions), `P31113` (Material Issue), `P3711` (Quality Test Results), `F4801` / `F41021`.
 - **Rondo Templates (Already Shipped):**
   - `ignition-wo-completion` (*Work Order Completion + Scale Weight*) in [`ignition-templates.ts`](../apps/studio/app/stacks/ignition-templates.ts)
@@ -315,8 +315,8 @@ Feature: Plant-Floor Production Completion and Checkweigher Quality Verification
 
 ## Workflow 7: Supply Chain Exception Sync — Work Order Delay to Sales Order & Credit Triage
 
-- **Real-World Source:** **Fluidmaster** — *BLUEPRINT 4D* (*P-050476: Fluidmaster's Data-Driven Journey with Orchestrator and DAS*); **Terillium / IT Convergence** JDE Supply Chain customer panels; **Oracle UX One** Alert-Analyze-Act reference architecture.
-- **Documented Customer Impact:** When material shortages shift a manufacturing work order's completion date (`F4801`), linked sales order promise dates (`F4211`) lagged behind until someone phoned Customer Service. Linking BI/Watchlist exception dashboards directly to Orchestrator actions synchronized procurement, manufacturing, credit holds (`P42070`), and CSR communication in real time.
+- **Reference Persona:** Consumer-products or industrial manufacturer synchronizing Work Order completion slips with Sales Order promise dates and credit holds under an Alert-Analyze-Act pattern.
+- **Target Operational Outcome:** When material shortages shift a manufacturing work order's completion date (`F4801`), linked sales order promise dates (`F4211`) lag behind until someone notifies Customer Service. Linking Watchlist exception dashboards directly to Orchestrator actions synchronizes procurement, manufacturing, credit holds (`P42070`), and CSR communication in real time.
 - **JDE Footprint:** `P48013` / `F4801` (Work Orders), `P4210` / `P42070` / `F4201` / `F4211` (Sales Orders & Held Orders), `F03B11` (Customer AR Aging).
 - **Rondo Templates (Already Shipped):**
   - `triage-dashboard` (*Operations Triage Dashboard*) & `ux-one-workspace` (*UX One Alert-Analyze-Act*) in [`templates.ts`](../apps/studio/app/stacks/templates.ts)
@@ -350,8 +350,8 @@ Feature: Operations Exception Triage and Credit/Schedule Hold Resolution
 
 ## Workflow 8: Lot Expiration & Quality Hold Workbench
 
-- **Real-World Source:** **Oracle JD Edwards Form Extension + Watchlist + Orchestrator** customer reference presentations; **Quest INFOCUS** (*"Material Receiving, Receipt Routing, and Orchestrations"*).
-- **Documented Customer Impact:** Inventory and quality managers missed upcoming lot retest and expiration dates buried in Lot Master (`F4108`) tables, risking regulatory non-compliance and spoiled stock. Exposing expiration thresholds via Watchlists + one-click lot hold/release (`P4108`) shifted QA from reactive write-offs to proactive quarantine.
+- **Reference Persona:** Regulated food, chemical, or life-sciences quality assurance team monitoring Lot Master (`F4108`) retest and expiration dates.
+- **Target Operational Outcome:** Inventory and quality managers can miss upcoming lot retest and expiration dates buried in Lot Master (`F4108`) tables, risking regulatory non-compliance and spoiled stock. Exposing expiration thresholds via Watchlists and one-click lot hold/release (`P4108`) shifts QA from reactive write-offs to proactive quarantine.
 - **JDE Footprint:** `P4108` / `F4108` (Lot Master), `F41021` (Item Location), `F00165` (`GT4108` COA attachments), `F0005` (`41/L` Lot Status Codes).
 - **Rondo Template:** Uses Rondo's `triage-dashboard` / `guided-update` patterns (or `ba-cycle-count-approval` approval structure) with `F4108` Data Service + `41/L` UDC dropdown + `F00165` notes.
 
@@ -380,23 +380,22 @@ Feature: Proactive Lot Expiration and Quality Hold Management (P4108)
 
 ---
 
-## Summary Coverage Matrix (Rondo v2.0 vs. Real-World BA Demand)
+## Summary Coverage Matrix (Rondo v2.0 Reference Workflows)
 
-| # | Real-World Workflow | Named Customer Source | Shipped Template ID | Rondo v2.0 Readiness | Phase 20 Primitives Closing Prior Gaps |
+| # | Reference Workflow | Industry Archetype | Shipped Template ID | Rondo v2.0 Readiness | Phase 20 Primitives Closing Prior Gaps |
 |---|---|---|---|---|---|
-| 1 | Cycle Count Launch & Variance Approval | **Paul Mueller Company** | `ba-cycle-count-approval` + `handheld-cycle-count` | **100%** | `resources`, `selectStateKey`, `approvals`, optional `portal-gateway.ts` Kiosk mode |
-| 2 | Customer / Master Data Onboarding Wizard | **Hawkins, Inc.** / Quest Item Master | `ba-customer-onboarding` | **100%** | Durable `transactions` Saga (`$step.createAb.addressNumber`), optional External Invite gateway |
-| 3 | Equipment Inspection & Maintenance WO (CAM) | **Martin Marietta** | `ba-cam-equipment-inspection` | **100%** | `StackBlobStore` + deferred `$step.*` Media Object photo outbox, inline `DocumentViewer` |
-| 4 | AP 3-Way Match Exception & Voucher Approval | **Belt Railway, FCL, Cardinal Glass** | `ba-ap-voucher-exceptions` | **100%** | `resources`, split PDF `DocumentViewer`, 3-tier `approvals` + `decisionBar`, Teams Adaptive Card callback |
-| 5 | RFID Dock Ship Confirm & ZPL Carton Label | **Hadrian Mfg., Cardinal Glass** | `ba-rfid-ship-confirm` + `ba-checkweigher-spc-monitor` | **100%** | Handheld `rfidBatch` + continuous `gatewayStream` dock-door RFID signal bridge |
-| 6 | Plant WO Completion & Checkweigher QA | **AMPI, MacLean-Fogg** | `ignition-wo-completion` + `ba-checkweigher-spc-monitor` | **100%** | OPC-UA quality gate + rolling-window `computeSpcWindowStats` (`signal-stream.ts`) |
-| 7 | Supply Chain / Credit Hold Exception Triage | **Fluidmaster, Terillium panels** | `ba-supply-chain-cafeone-triage` + `triage-dashboard` | **100%** | Live `cafeone` `Signal` listener (`subscribeCafeOneInterconnect`), reactive `resources`, `decisionBar` |
-| 8 | Lot Expiration & Quality Hold Workbench | **Oracle / Quest INFOCUS** | `ba-lot-qa-disposition` | **100%** | Reactive `F4108` `resources`, split CoA PDF `DocumentViewer`, 2-step QA Saga, `decisionBar` |
+| 1 | Cycle Count Launch & Variance Approval | Discrete Manufacturing | `ba-cycle-count-approval` + `handheld-cycle-count` | **100%** | `resources`, `selectStateKey`, `approvals`, optional `portal-gateway.ts` Kiosk mode |
+| 2 | Customer / Master Data Onboarding Wizard | Industrial / Chemical Distribution | `ba-customer-onboarding` | **100%** | Durable `transactions` Saga (`$step.createAb.addressNumber`), optional External Invite gateway |
+| 3 | Equipment Inspection & Maintenance WO (CAM) | Aggregates / Field Asset Maintenance | `ba-cam-equipment-inspection` | **100%** | `StackBlobStore` + deferred `$step.*` Media Object photo outbox, inline `DocumentViewer` |
+| 4 | AP 3-Way Match Exception & Voucher Approval | Transportation / Multi-Branch Distribution | `ba-ap-voucher-exceptions` | **100%** | `resources`, split PDF `DocumentViewer`, 3-tier `approvals` + `decisionBar`, Teams Adaptive Card callback |
+| 5 | RFID Dock Ship Confirm & ZPL Carton Label | Warehouse & Building Products | `ba-rfid-ship-confirm` + `ba-checkweigher-spc-monitor` | **100%** | Handheld `rfidBatch` + continuous `gatewayStream` dock-door RFID signal bridge |
+| 6 | Plant WO Completion & Checkweigher QA | Food, Dairy & Discrete Plants | `ignition-wo-completion` + `ba-checkweigher-spc-monitor` | **100%** | OPC-UA quality gate + rolling-window `computeSpcWindowStats` (`signal-stream.ts`) |
+| 7 | Supply Chain / Credit Hold Exception Triage | Manufacturing & Order Fulfillment | `ba-supply-chain-cafeone-triage` + `triage-dashboard` | **100%** | Live `cafeone` `Signal` listener (`subscribeCafeOneInterconnect`), reactive `resources`, `decisionBar` |
+| 8 | Lot Expiration & Quality Hold Workbench | Regulated Lot-Controlled QA | `ba-lot-qa-disposition` | **100%** | Reactive `F4108` `resources`, split CoA PDF `DocumentViewer`, 2-step QA Saga, `decisionBar` |
 
 ---
 
-## Primary Sources
+## Reference Documentation
 
-- **Quest Oracle Community (BLUEPRINT 4D & INFOCUS):** Paul Mueller Company (*Cycle Count & Inventory Workflow Automation*, Corey Boettler); Hawkins, Inc. (*How Hawkins, Inc. Leveraged Orchestrations for Automation & Efficiency*); Associated Milk Producers Inc. / AMPI (*Transitioning from DSI to Mobile Apps + Orchestrator*); Hadrian Manufacturing (*Increasing Value of WMS with RFID + E1 Orchestrator*); Cardinal Glass Industries (*Orchestrator Standard Work, Shipment Routes & Carton Automation*); Martin Marietta (*Transforming Equipment Maintenance to Reliability Centered Maintenance*, Hari Bethanaboina); Fluidmaster (*P-050476: Data-Driven Journey with Orchestrator and DAS*); MacLean-Fogg (*Streamlining Production Reporting with Orchestrations*); *Optimizing Item Master Data Flow through JD Edwards Orchestrator*; *Material Receiving, Receipt Routing, and Orchestrations*.
-- **Partner & Ecosystem Case Studies:** Belt Railway & Federated Co-operatives Limited (FCL) AP Automation (SCANMAN / BLUEPRINT 4D); Ajinomoto Foods North America & Trophy Foods manufacturing automation; Terillium, GSI, ERP Suites, IT Convergence, Redfaire, and Ephlux Swift customer demos.
-- **Oracle JD Edwards & Podcast:** *The JDE Connection* Podcast (Chandra Wobschall & Paul Houtkooper, Ep. 69 *Orchestrator Resources* & Ep. 70 *Building Blocks of Automation*); Oracle LearnJDE Orchestrator, Form Extensions, Watchlists, and UX One documentation.
+- **Oracle JD Edwards Documentation:** Orchestrator, AIS REST APIs, Form Extensions, Watchlists, and UX One Alert-Analyze-Act patterns (https://docs.oracle.com/en/applications/jd-edwards/).
+- **Note:** All workflow personas and sample values in this specification and in Rondo's starter templates are generic industry examples; no third-party organization endorses or is affiliated with Rondo.

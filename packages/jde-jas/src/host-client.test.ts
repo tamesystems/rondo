@@ -738,9 +738,9 @@ describe('user profile hydration & shell capabilities', () => {
       { ubeId: 'R014021', launchAction: 'S', version: 'XJDE0001', promptPO: '' },
     ])
 
-    expect(e1.openPage!('E1P_2109300001CUST', 'nav')).toBe(true)
+    expect(e1.openPage!('E1P_EXAMPLE_0001', 'nav')).toBe(true)
     expect(e1.openPage!('   ')).toBe(false)
-    expect(pageLaunches).toEqual([{ pageKey: 'E1P_2109300001CUST', pageNav: 'nav' }])
+    expect(pageLaunches).toEqual([{ pageKey: 'E1P_EXAMPLE_0001', pageNav: 'nav' }])
 
     // Validation blocks invalid identifiers before reaching host
     expect(() => e1.openApp!({ appId: 'javascript:alert(1)', formId: 'W4210E' })).toThrow(

@@ -8,9 +8,22 @@ zips for EnterpriseOne, which supplies identity and AIS orchestration calls. See
 
 ## Workspace packages
 
-- `packages/rondo-host` (`@tamesystems/rondo-host` + `./testing`): pure EnterpriseOne host bridge (`top.AISProxy`,
-  `top.getUserId`), dev HTTP proxy transport, AIS proxy env parsing, `assert`/`assertNever`, and
-  error helpers, plus `./testing` (`createFakeHost`, `createFakeOrchestrationClient`, `browseResponse`). Never imports `remix/component` or `@tamesystems/rondo-ui`.
+### Public Ecosystem SDK (`@tamesystems/*`)
+
+- `packages/jde` (`@tamesystems/jde`): Remix 3-style cohesive umbrella re-exporting all public ecosystem subpaths (`./wire`, `./ais`, `./jas`, `./durable`, `./floor`, `./testing`, `./classic-page`, `./orchestrator`) with optional peer deps only.
+- `packages/jde-wire` (`@tamesystems/jde-wire` + `./zod`): zero-dep JD Edwards wire codecs, bounded envelope/grid parsing, positive-evidence outcome classification, and synchronous Standard Schema v1 operations.
+- `packages/jde-ais` (`@tamesystems/jde-ais` + 13 subpaths): DOM-free AIS REST transport, token & OIDC PKCE auth, v2/v3 servlets, discovery, recovery-grid reconciliation, and transport conformance tests.
+- `packages/jde-jas` (`@tamesystems/jde-jas`): embedded EnterpriseOne Classic Page `top.AISProxy` / `getUserInfo` / CafeOne / launcher adapter with injectable `hostWindow`.
+- `packages/durable-effects` (`@tamesystems/durable-effects` + `./node-sqlite`, `./indexeddb`, `./expo-sqlite`, `./testing`): zero-dep JDE-agnostic durable mutation kernel (atomic claim, revision-checked settlement, fail-closed `best-effort` guard).
+- `packages/floor-io` (`@tamesystems/floor-io` + `./zpl`, `./rfid`, `./scale`, `./signature`, `./geo`): zero-dep shop-floor ports, audio/haptic feedback controllers, GS1 barcodes, quantity/UoM, and hardware codecs.
+- `packages/jde-classic-page` (`@tamesystems/jde-classic-page` + `./vite`, `./testing`): Node-only Oracle Classic Page zip validation/writer, Vite plugin, and E1 Shell harness.
+- `packages/jde-testing` (`@tamesystems/jde-testing` + `./msw`, `./node`, `bin: jde-fixtures`): universal AIS/JAS fakes, synthetic-only fixtures, optional MSW handlers, and capture/drift CLI.
+- `packages/jde-orchestrator` (`@tamesystems/jde-orchestrator` + `./studio`, `./analyze`): lossless 19-family Orchestrator Graph IR & codecs, allowlisted `/jderest/studio` read/write client, and optional XState v6 graph analyzer.
+- `packages/floor-native` (`@tamesystems/floor-native`, `"private": true` pre-release): React Native hardware bridges (Zebra/Honeywell/ZPL), gated on physical device matrix sign-off.
+
+### Rondo Product Packages & Apps
+
+- `packages/rondo-host` (`@tamesystems/rondo-host` + `./testing`): Rondo compatibility façade re-exporting `@tamesystems/jde-*` plus Rondo-owned `git-provider`, `ai-copilot`, and `ignition-gateway-client`. Never imports `remix/component` or `@tamesystems/rondo-ui`.
 - `packages/rondo-packager` (`@tamesystems/rondo-packager` + `./vite`): Node-only Oracle Classic Page zip
   validation, zip writer, git build versioning, Vite plugins, and the reusable E1 Shell iframe
   harness (`startInteractiveE1Shell`, `runInHeadlessE1Shell`, `checkProductionConfig`). Never imports `remix/component`
@@ -83,8 +96,8 @@ endings, and tests format numbers in English whatever the machine's locale (`scr
 - `docs/ARCHITECTURE.md` is the map: the boundary, the code map and dependency order, the runtime
   flows, and where state lives. Update it when a flow or a dependency changes.
 - `docs/DESIGN.md` is the interface brief: principles, tokens, and the review rubric.
-- `docs/JDE_CLASSIC_PAGES.md` is how the host works, with sources and what is still unverified.
-- `docs/JDE_HOST_SURFACE.md` is the verified Tools 9.2.26.2 `window.top` / `AISProxy` / AIS servlet inventory.
+- `docs/ECOSYSTEM_PACKAGES.md` is the architecture spec and progress tracker for the public `@tamesystems/*` SDK packages.
+- `docs/JDE_CLASSIC_PAGES.md` is how the EnterpriseOne Classic Page host works, with sources and what is still unverified.
 - `docs/TESTING.md` is what each test level establishes, the rules for a test, and what is unproven.
 - `docs/RELEASING.md` is versions, `pnpm release`, and recovering a release.
 - `WRITING_STYLE.md` is operator-facing copy rules (enforced alongside `e1-rules/operator-copy-hygiene`).

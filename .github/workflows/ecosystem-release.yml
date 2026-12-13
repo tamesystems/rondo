@@ -15,15 +15,15 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: 'Run Changesets release / npm publish (requires NPM_TOKEN secret)'
+        description: 'Run Changesets npm publish (uses npm OIDC Trusted Publishing or NPM_TOKEN in the protected npm environment)'
         required: false
         type: boolean
         default: false
       provenance:
-        description: 'Attach npm OIDC provenance (public GitHub repositories only)'
+        description: 'Attach npm OIDC provenance attestation (required for public releases)'
         required: false
         type: boolean
-        default: false
+        default: true
 
 permissions:
   contents: read
@@ -35,7 +35,10 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - uses: pnpm/action-setup@7088e561eb65bb68695d245aa206f005ef30921d # v4.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda # v4.1.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24.11.0
@@ -45,6 +48,21 @@ jobs:
         run: pnpm run ecosystem:build
       - name: Verify API Extractor .api.md reports
         run: pnpm run ecosystem:api
+      - name: Require a Changeset when any public .api.md report changes
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          CHANGED_API=$(git diff --name-only "$BASE_SHA" "$HEAD_SHA" -- 'packages/*/etc/*.api.md')
+          if [ -n "$CHANGED_API" ]; then
+            CHANGED_CS=$(git diff --name-only "$BASE_SHA" "$HEAD_SHA" -- '.changeset/*.md' ':!.changeset/README.md')
+            if [ -z "$CHANGED_CS" ]; then
+              echo "::error::Public API surface (.api.md) changed without a Changeset in .changeset/*.md:"
+              echo "$CHANGED_API"
+              exit 1
+            fi
+          fi
       - name: Verify formal statechart protocol invariants
         run: pnpm run check:statecharts
       - name: Run packed-tarball smokes (publint, attw, TS 7.0.2, Metro/Hermes, vanilla Classic Page)
@@ -63,27 +81,52 @@ jobs:
     name: Publish Ecosystem Packages (Changesets)
     needs: verify-ecosystem
     if: github.event_name == 'workflow_dispatch' && inputs.publish == true && github.ref == 'refs/heads/main'
+    environment: npm
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
-      contents: write
-      pull-requests: write
+      contents: read
       id-token: write
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           fetch-depth: 0
-      - uses: pnpm/action-setup@7088e561eb65bb68695d245aa206f005ef30921d # v4.1.0
+          persist-credentials: false
+      - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda # v4.1.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24.11.0
           registry-url: 'https://registry.npmjs.org'
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm run ecosystem:build && pnpm run ecosystem:api && pnpm run ecosystem:verify-tarballs
+      - name: Download verified release manifest
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ecosystem-packages-tarballs
+          path: /tmp/verified-tarballs
+      - name: Rebuild, verify, and confirm SHA-256 parity with verified tarballs
+        run: |
+          pnpm run ecosystem:build
+          pnpm run ecosystem:api
+          pnpm run ecosystem:pack
+          node -e '
+            const fs = require("node:fs");
+            const expected = JSON.parse(fs.readFileSync("/tmp/verified-tarballs/manifest.json", "utf8"));
+            const actual = JSON.parse(fs.readFileSync("release/packages/manifest.json", "utf8"));
+            const map = (m) => Object.fromEntries(m.packages.map((p) => [`${p.name}@${p.version}`, p.sha256]));
+            const e = map(expected), a = map(actual);
+            const keys = new Set([...Object.keys(e), ...Object.keys(a)]);
+            for (const k of keys) {
+              if (e[k] !== a[k]) {
+                console.error("Artifact mismatch for", k, "verified:", e[k], "built:", a[k]);
+                process.exit(1);
+              }
+            }
+            console.log("Verified tarball manifest parity for", keys.size, "packages.");
+          '
       - name: Publish via Changesets
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          PNPM_CONFIG_PROVENANCE: ${{ inputs.provenance }}
           NPM_CONFIG_PROVENANCE: ${{ inputs.provenance }}
         run: pnpm exec changeset publish

@@ -223,7 +223,8 @@
         "default": "./dist/wire-zod.mjs"
       }
     },
-    "access": "public"
+    "access": "public",
+    "provenance": true
   },
   "scripts": {
     "build": "vp pack",

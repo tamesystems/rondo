@@ -25,5 +25,7 @@ pnpm capture:jde \
 pnpm run check:jde-drift
 ```
 
-`capture:jde` automatically strips tokens/emails/session IDs and writes a metadata header alongside
-the fixture so it is safe to commit.
+`capture:jde` redacts common tokens, emails, host origins, table-qualified user/workstation fields,
+and request IDs (`rid`), and writes a metadata header alongside the fixture. Always review the
+generated JSON manually before committing to confirm no site-specific or customer business values
+remain.

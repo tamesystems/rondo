@@ -680,8 +680,8 @@ describe('optional /discover.ais support', () => {
     expect(ubeLaunches).toEqual([
       { ubeId: 'R014021', launchAction: '', version: 'XJDE0001', promptPO: '' },
     ])
-    expect(e1.openPage!('E1P_2109300001CUST', 'nav')).toBe(true)
-    expect(pageLaunches).toEqual([{ pageKey: 'E1P_2109300001CUST', pageNav: 'nav' }])
+    expect(e1.openPage!('E1P_EXAMPLE_0001', 'nav')).toBe(true)
+    expect(pageLaunches).toEqual([{ pageKey: 'E1P_EXAMPLE_0001', pageNav: 'nav' }])
     await expect(
       e1.client.invokeWithFiles!('ORCH_UPLOAD', { inputs: [] }, [], { isDownload: false }),
     ).resolves.toEqual({ jde__status: 'SUCCESS' })

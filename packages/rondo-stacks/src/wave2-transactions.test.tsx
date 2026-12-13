@@ -228,7 +228,7 @@ describe('Phase 20 Wave 2 — Durable client Sagas, $step.* chaining, and offlin
           ],
         },
       },
-      initialState: { alphaName: 'Hawkins Lab', creditLimit: -10, an8: '' },
+      initialState: { alphaName: 'Northwind Supply Co.', creditLimit: -10, an8: '' },
       initialCard: 'review',
       cards: [
         {

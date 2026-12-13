@@ -2,7 +2,7 @@
 
 Living specification and execution tracker for extracting reusable, ecosystem-grade **`@tamesystems/*`** packages from **Rondo** so EnterpriseOne Classic Pages, rugged Android/iOS handhelds, Ignition HMIs, Node CLIs/MCPs, and external JD Edwards projects can share one battle-tested foundation.
 
-> **Decision status:** Unanimously agreed (2026-12-13) by **Antigravity (Gemini 4 Neon)**, **Codex (GPT-6.2 Astra)**, and **Claude (Opus 5.5)** with zero remaining blockers.
+> **Decision status:** Approved architectural specification (2026-12-13) with zero open blockers.
 
 ---
 
@@ -199,7 +199,7 @@ These remain product-owned in Rondo or external consumer applications and must n
 
 | Date | Decision | Rationale |
 |---|---|---|
-| 2026-12-13 | Unanimous 3-way sign-off (Antigravity, Codex GPT-6.2 Astra, Claude Opus 5.5) on 7-package Wave 1 (`1a` + `1b`) + 2 gated Wave 2 packages | Establishes clean zero-dep JDE wire & durability foundations usable by Rondo and external JD Edwards apps without leaking product opinions, UI frameworks, or customer contracts. |
+| 2026-12-13 | Finalize 7-package Wave 1 (`1a` + `1b`) + 2 gated Wave 2 packages | Establishes clean zero-dep JDE wire & durability foundations usable by Rondo and external JD Edwards apps without leaking product opinions, UI frameworks, or customer contracts. |
 | 2026-12-13 | Separate `@tamesystems/jde-jas` from `@tamesystems/jde-ais` | Keeps `jde-ais` `.d.ts` 100% DOM-free for Node/Hermes and isolates 1,181 lines of browser-only `top.AISProxy`/CafeOne code behind an injected `hostWindow`. |
 | 2026-12-13 | Synchronous-only Standard Schema v1; response decode errors settle `uncertain` | Preserves synchronous `fits()` encoding and guarantees malformed post-dispatch replies never look like clean JDE rejections. |
 | 2026-12-13 | Sequence `floor-io` to Wave 1b | Unblocks the Wave 1a Classic Page + Android handheld durability proof with the smallest possible package surface. |

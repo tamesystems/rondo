@@ -76,7 +76,7 @@ In JD Edwards, an unhandled timeout isn’t a harmless UI glitch — it’s a du
 - **No collisions across tabs or stations.** Shared locks prevent the same batch or plant station from running twice at the same time, and interrupted runs recover cleanly instead of vanishing.
 - **True JD Edwards data integrity.** Leading zeros on item numbers, branch/plants, and order numbers are never mangled, and an entered quantity of zero is never mistaken for blank.
 - **Enterprise-ready governance.** Every workflow passes automated pre-flight safety checks before publish, supports promotion across development, test, and production, and complies with EnterpriseOne’s strict upload and browser security rules.
-- **Continuously stress-tested.** Backed by over 560 automated tests, multi-frame failure simulations, formal workflow verification, real browser tests, and live EnterpriseOne response drift checks.
+- **Continuously stress-tested.** Backed by over 1,000 automated tests, multi-frame failure simulations, formal workflow verification, real browser tests, and live EnterpriseOne response drift checks.
 
 ---
 
@@ -105,29 +105,58 @@ pnpm stack:eject held-orders my-held-orders
 
 ---
 
+## Reusable JD Edwards SDK (`@tamesystems/jde`)
+
+Building your own EnterpriseOne Classic Page, React Native handheld app, Ignition integration, or Node CLI/MCP without adopting Rondo Studio? Install the standalone, framework-free SDK packages directly:
+
+```sh
+pnpm add @tamesystems/jde
+```
+
+Import only what you need from cohesive subpaths (`@tamesystems/jde/wire`, `/ais`, `/jas`, `/durable`, `/floor`, `/testing`, `/classic-page`, `/orchestrator`) — or install individual packages (`@tamesystems/jde-wire`, `@tamesystems/jde-ais`, `@tamesystems/jde-jas`, `@tamesystems/durable-effects`, `@tamesystems/floor-io`, `@tamesystems/jde-classic-page`, `@tamesystems/jde-testing`, `@tamesystems/jde-orchestrator`). See [`packages/jde/README.md`](./packages/jde/README.md) and [`docs/ECOSYSTEM_PACKAGES.md`](./docs/ECOSYSTEM_PACKAGES.md).
+
+---
+
 ## For engineers
 
 <details>
 <summary><strong>Monorepo packages &amp; apps</strong></summary>
 
-| Package / App                                                                                                                         | Role                                                                                                                                                                        |
-| ------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [`apps/studio`](./apps/studio) (`@tamesystems/rondo-studio`)                                                                          | **Rondo Studio** — visual builder, live simulator, Android handheld preview, Orchestrator workbench, patch preview, drift check, Mode A publish, and 1-click bake.          |
-| [`apps/player`](./apps/player) (`@tamesystems/rondo-player`)                                                                          | **Rondo Player** — single-deploy EnterpriseOne Classic Page launcher loading role-scoped workflows from JDE Media Objects / `F55`.                                          |
-| [`apps/player-android`](./apps/player-android) (`@tamesystems/rondo-player-android`)                                                  | **Rondo Player (Handheld)** — Expo SDK 58 / React Native 0.88 rugged scanner app (Zebra/Honeywell, SQLite `WAL+FULL`, OIDC PKCE, ZPL).                                      |
-| [`packages/rondo-host`](./packages/rondo-host) (`@tamesystems/rondo-host`)                                                            | EnterpriseOne `top.AISProxy` / `top.getUserInfo` bridge, direct AIS v2/v3 REST client, `/discover.ais` + `/capabilities.ais`, and dev proxy helpers.                        |
-| [`packages/rondo-stacks`](./packages/rondo-stacks) (`@tamesystems/rondo-stacks`)                                                      | Declarative `StackSpec` v1.2 schema, strict-CSP evaluator, JDE outcome classifier, preflight linter, Web Lock + durable ledger, Psychoscript runner, and `<StackRenderer>`. |
-| [`packages/rondo-orchestrator`](./packages/rondo-orchestrator) (`@tamesystems/rondo-orchestrator`)                                    | Independent Orchestrator Studio workbench — 19 component codecs, graph IR, XState v6 analyzer, dry-run simulator, and cross-Stack drift tracer.                             |
-| [`packages/rondo-ui`](./packages/rondo-ui) (`@tamesystems/rondo-ui`)                                                                  | Kento-compiled Oracle JET Redwood DTCG 2025.10 design tokens (web CSS + RN tokens) and Remix 3 desktop ERP primitives.                                                      |
-| [`packages/rondo-ui-native`](./packages/rondo-ui-native) (`@tamesystems/rondo-ui-native`)                                             | Rugged handheld React Native UI primitives (`ScanField`, `QuantityField`, `ConfirmPanel`, `GuardedReconcileNotice`) and `<NativeStackRenderer>`.                            |
-| [`packages/rondo-packager`](./packages/rondo-packager) (`@tamesystems/rondo-packager`)                                                | Oracle Classic Page `.zip` validator/writer, git SemVer versioning, Vite plugins, Android/Ignition generators, and the local/headless E1 Shell harness (`pnpm e1:shell`).   |
-| [`packages/rondo-ignition-web`](./packages/rondo-ignition-web) & [`packages/rondo-ignition-module`](./packages/rondo-ignition-module) | Ignition 8.3 Perspective runtime bridge + Java 17 / Gradle SDK `.modl` module with OPC-UA tag allowlist, authenticated AIS proxy, and SQLite checkpoint store.              |
+| Package / App                                                                                                                         | Role                                                                                                                                                                                            |
+| ------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`packages/jde`](./packages/jde) (`@tamesystems/jde`)                                                                                 | **Cohesive JDE SDK Umbrella** — single-install subpath façade re-exporting all public ecosystem packages (`wire`, `ais`, `jas`, `durable`, `floor`, `testing`, `classic-page`, `orchestrator`). |
+| [`packages/jde-wire`](./packages/jde-wire) (`@tamesystems/jde-wire`)                                                                  | Zero-dep JD Edwards wire codecs, bounded envelope/grid parsing, positive-evidence outcome classification, and sync Standard Schema v1 operations.                                               |
+| [`packages/jde-ais`](./packages/jde-ais) (`@tamesystems/jde-ais`)                                                                     | DOM-free AIS REST transport, token & OIDC PKCE auth, v2/v3 servlet subpaths, discovery, recovery-grid reconciliation, and transport conformance tests.                                          |
+| [`packages/jde-jas`](./packages/jde-jas) (`@tamesystems/jde-jas`)                                                                     | Embedded EnterpriseOne Classic Page `top.AISProxy` / `getUserInfo` / CafeOne / launcher adapter with injectable `hostWindow`.                                                                   |
+| [`packages/durable-effects`](./packages/durable-effects) (`@tamesystems/durable-effects`)                                             | Zero-dep JDE-agnostic durable mutation kernel (atomic claim, revision-checked settlement, fail-closed `best-effort` guard) + `node:sqlite`, `indexeddb`, and `expo-sqlite`.                     |
+| [`packages/floor-io`](./packages/floor-io) (`@tamesystems/floor-io`)                                                                  | Zero-dep shop-floor ports & codecs: scanner/audio-haptic feedback, GS1 barcodes, quantity/UoM, ZPL labels, RFID, scale, signature, and geo.                                                     |
+| [`packages/jde-classic-page`](./packages/jde-classic-page) (`@tamesystems/jde-classic-page`)                                          | Node tooling for Oracle Classic Page zip validation/packaging, Vite plugin, and local/headless E1 Shell harness.                                                                                |
+| [`packages/jde-testing`](./packages/jde-testing) (`@tamesystems/jde-testing`)                                                         | Universal AIS/JAS fakes, synthetic-only reply fixtures, optional `./msw` handlers, and `jde-fixtures` capture/drift CLI.                                                                        |
+| [`packages/jde-orchestrator`](./packages/jde-orchestrator) (`@tamesystems/jde-orchestrator`)                                          | Lossless 19-family Orchestrator Graph IR & codecs, allowlisted `/jderest/studio` read/write client, and optional XState v6 graph analyzer.                                                      |
+| [`apps/studio`](./apps/studio) (`@tamesystems/rondo-studio`)                                                                          | **Rondo Studio** — visual builder, live simulator, Android handheld preview, Orchestrator workbench, patch preview, drift check, Mode A publish, and 1-click bake.                              |
+| [`apps/player`](./apps/player) (`@tamesystems/rondo-player`)                                                                          | **Rondo Player** — single-deploy EnterpriseOne Classic Page launcher loading role-scoped workflows from JDE Media Objects / `F55`.                                                              |
+| [`apps/player-android`](./apps/player-android) (`@tamesystems/rondo-player-android`)                                                  | **Rondo Player (Handheld)** — Expo SDK 58 / React Native 0.88 rugged scanner app (Zebra/Honeywell, SQLite `WAL+FULL`, OIDC PKCE, ZPL).                                                          |
+| [`packages/rondo-host`](./packages/rondo-host) (`@tamesystems/rondo-host`)                                                            | Rondo host façade delegating JDE transport to `@tamesystems/jde-*` plus Rondo-specific Git, AI Co-Pilot, and Ignition Gateway clients.                                                          |
+| [`packages/rondo-stacks`](./packages/rondo-stacks) (`@tamesystems/rondo-stacks`)                                                      | Declarative `StackSpec` v1.2 schema, strict-CSP evaluator, preflight linter, Web Lock + durable ledger, Psychoscript runner, and `<StackRenderer>`.                                             |
+| [`packages/rondo-orchestrator`](./packages/rondo-orchestrator) (`@tamesystems/rondo-orchestrator`)                                    | Rondo Orchestrator Studio UI workbench (`<OrchestratorStudio />`, `<FlowCanvas />`) built on `@tamesystems/jde-orchestrator`.                                                                   |
+| [`packages/rondo-ui`](./packages/rondo-ui) (`@tamesystems/rondo-ui`)                                                                  | Kento-compiled Oracle JET Redwood DTCG 2025.10 design tokens (web CSS + RN tokens) and Remix 3 desktop ERP primitives.                                                                          |
+| [`packages/rondo-ui-native`](./packages/rondo-ui-native) (`@tamesystems/rondo-ui-native`)                                             | Rugged handheld React Native UI primitives (`ScanField`, `QuantityField`, `ConfirmPanel`, `GuardedReconcileNotice`) and `<NativeStackRenderer>`.                                                |
+| [`packages/rondo-packager`](./packages/rondo-packager) (`@tamesystems/rondo-packager`)                                                | Rondo Classic Page, Android/iOS Expo, Ignition Perspective, and Portal Gateway packagers built on `@tamesystems/jde-classic-page`.                                                              |
+| [`packages/rondo-ignition-web`](./packages/rondo-ignition-web) & [`packages/rondo-ignition-module`](./packages/rondo-ignition-module) | Ignition 8.3 Perspective runtime bridge + Java 17 / Gradle SDK `.modl` module with OPC-UA tag allowlist, authenticated AIS proxy, and SQLite checkpoint store.                                  |
 
 </details>
 
 ### Documentation
 
-- **Architecture & design:** [Architecture Map](./docs/ARCHITECTURE.md) · [Interface Design Brief](./docs/DESIGN.md) · [Brand & Logo Spec](./docs/brand/BRAND.md) · [Operator Writing Style](./WRITING_STYLE.md)
-- **EnterpriseOne & target deep dives:** [JDE Classic Pages Rules](./docs/JDE_CLASSIC_PAGES.md) · [Tools 9.2.26.2 Host Surface](./docs/JDE_HOST_SURFACE.md) · [Orchestrator Studio Surface](./docs/JDE_ORCHESTRATOR_STUDIO_SURFACE.md) · [Ignition 8.3 Setup](./docs/IGNITION_SETUP.md) · [Android Build & Device Guide](./docs/ANDROID_BUILD_AND_DEVICE_GUIDE.md)
-- **Verification & release:** [Testing Strategy](./docs/TESTING.md) · [Releasing Guide](./docs/RELEASING.md) · [Agent & Contributor Guide](./AGENTS.md)
+- **Architecture & SDK:** [Architecture Map](./docs/ARCHITECTURE.md) · [Ecosystem Packages & SDK Spec](./docs/ECOSYSTEM_PACKAGES.md) · [Interface Design Brief](./docs/DESIGN.md) · [Brand & Logo Spec](./docs/brand/BRAND.md) · [Operator Writing Style](./WRITING_STYLE.md)
+- **EnterpriseOne & target deep dives:** [JDE Classic Pages Rules](./docs/JDE_CLASSIC_PAGES.md) · [Reference BA Workflows](./docs/BA_WORKFLOWS.md) · [Ignition 8.3 Setup](./docs/IGNITION_SETUP.md) · [Android Build & Device Guide](./docs/ANDROID_BUILD_AND_DEVICE_GUIDE.md)
+- **Verification & release:** [Testing Strategy](./docs/TESTING.md) · [Releasing Guide](./docs/RELEASING.md) · [Security Policy](./SECURITY.md) · [Agent & Contributor Guide](./AGENTS.md)
 - **Roadmap:** [Rondo Roadmap (North Star, Up Next & Open Decisions)](./docs/ROADMAP.md)
+
+---
+
+## License & Trademarks
+
+Rondo and the `@tamesystems/*` packages are licensed under the **MIT License** — see [LICENSE](./LICENSE) and [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) (including Oracle JET 21.1.0 UPL-1.0 notices for derived Redwood design tokens).
+
+Oracle, JD Edwards, EnterpriseOne, Oracle JET, and Redwood are registered trademarks of Oracle and/or its affiliates. Ignition and Perspective are trademarks of Inductive Automation. Rondo is an independent open-source project by Tame Systems and is not affiliated with, endorsed by, or sponsored by Oracle or Inductive Automation.

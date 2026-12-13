@@ -34,7 +34,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - uses: pnpm/action-setup@7088e561eb65bb68695d245aa206f005ef30921d # v4.1.0
+      - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda # v4.1.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24.11.0
@@ -65,14 +65,15 @@ jobs:
           name: e1-player-android-debug-apk
           path: /tmp/e1-apk
       - name: Run Maestro smoke flow on Android emulator
-        uses: reactivecircus/android-emulator-runner@7f04484d957d849982c3a440d4b77722555f7465 # v2.34.0
+        uses: reactivecircus/android-emulator-runner@1dcd0090116d15e7c562f8db72807de5e036a4ed # v2.34.0
         with:
           api-level: 34
           arch: arm64-v8a
           script: |
             adb install -r /tmp/e1-apk/app-debug.apk
-            curl -Ls "https://get.maestro.mobile.dev" | bash
-            export PATH="$PATH:$HOME/.maestro/bin"
+            curl -fsSL "https://github.com/mobile-dev-inc/maestro/releases/download/cli-1.39.13/maestro.zip" -o /tmp/maestro.zip
+            unzip -q /tmp/maestro.zip -d "$HOME/.maestro"
+            export PATH="$PATH:$HOME/.maestro/maestro/bin"
             maestro test apps/player-android/.maestro/smoke-transfer.yaml
 
   eas-signed-build:
@@ -82,7 +83,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - uses: pnpm/action-setup@7088e561eb65bb68695d245aa206f005ef30921d # v4.1.0
+      - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda # v4.1.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24.11.0
@@ -92,12 +93,14 @@ jobs:
         working-directory: apps/player-android
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          EAS_PLATFORM: ${{ inputs.platform || 'all' }}
+          EAS_PROFILE: ${{ inputs.profile || 'production' }}
         run: |
           if [ -z "$EXPO_TOKEN" ]; then
             echo "Skipping EAS signed build: EXPO_TOKEN secret is not configured."
             exit 0
           fi
-          npx --yes eas-cli build \
-            --platform "${{ inputs.platform || 'all' }}" \
-            --profile "${{ inputs.profile || 'production' }}" \
+          npx --yes eas-cli@16.3.2 build \
+            --platform "$EAS_PLATFORM" \
+            --profile "$EAS_PROFILE" \
             --non-interactive

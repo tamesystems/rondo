@@ -1,14 +1,14 @@
 import { createUniqueId, type StackCard, type StackSpec } from '@tamesystems/rondo-stacks/core'
 
-// Real-world JD Edwards Business Analyst Lighthouse templates sourced from Quest BLUEPRINT 4D /
-// INFOCUS customer sessions and specified in Gherkin in `docs/BA_WORKFLOWS.md`.
+// Reference JD Edwards Business Analyst Lighthouse templates specified in Gherkin in
+// `docs/BA_WORKFLOWS.md`.
 
 function nextId(base: string, existingIds: ReadonlySet<string>): string {
   return createUniqueId('', base, existingIds)
 }
 
 // ---------------------------------------------------------------------------
-// 1. Customer Onboarding Wizard (P01012 + P03013) — Hawkins, Inc. / Quest
+// 1. Customer Onboarding Wizard (P01012 + P03013)
 // ---------------------------------------------------------------------------
 
 function buildOnboardingDuplicateCard(): StackCard {
@@ -303,7 +303,7 @@ function buildOnboardingReviewCard(): StackCard {
   }
 }
 
-/** Real-world Hawkins Inc. / Quest Customer Onboarding Wizard (P01012 + P03013). */
+/** Reference Customer Onboarding Wizard (P01012 + P03013). */
 export function buildCustomerOnboardingStack(existingIds: ReadonlySet<string>): StackSpec {
   return {
     version: 1,
@@ -312,7 +312,7 @@ export function buildCustomerOnboardingStack(existingIds: ReadonlySet<string>): 
       title: 'Customer Onboarding Wizard (P01012 + P03013)',
       subtitle: 'Duplicate check, UDC-validated AR credit setup, and single-button JDE creation',
       description:
-        'Replaces 4–6 manual JDE screens (Address Book, Customer Master, Credit Limits, Billing) with a 3-step guided wizard inspired by Hawkins, Inc. (BLUEPRINT 4D).',
+        'Replaces 4–6 manual JDE screens (Address Book, Customer Master, Credit Limits, Billing) with a 3-step guided wizard with duplicate checks and durable Saga recovery.',
       targets: ['e1'],
     },
     orchestrations: {
@@ -412,7 +412,7 @@ export function buildCustomerOnboardingStack(existingIds: ReadonlySet<string>): 
 }
 
 // ---------------------------------------------------------------------------
-// 2. Equipment Inspection & Maintenance WO (P1201 + P13714) — Martin Marietta
+// 2. Equipment Inspection & Maintenance WO (P1201 + P13714)
 // ---------------------------------------------------------------------------
 
 function buildCamInspectionActions(): Extract<
@@ -615,7 +615,7 @@ function buildCamInspectionCard(): StackCard {
   }
 }
 
-/** Real-world Martin Marietta Equipment Inspection & Maintenance WO (P1201 + P13714). */
+/** Reference Equipment Inspection & Maintenance WO (P1201 + P13714). */
 export function buildCamEquipmentInspectionStack(existingIds: ReadonlySet<string>): StackSpec {
   return {
     version: 1,
@@ -624,7 +624,7 @@ export function buildCamEquipmentInspectionStack(existingIds: ReadonlySet<string
       title: 'Equipment Inspection & Maintenance WO (CAM)',
       subtitle: 'Scan asset tag, record meter hours, GPS & signature, and log a P13714 work order',
       description:
-        'Reliability-centered plant and field maintenance inspection workflow inspired by Martin Marietta (BLUEPRINT 4D). Runs on E1 Classic Pages, Android, and iOS.',
+        'Reliability-centered plant and field maintenance inspection workflow with offline photo outbox and meter capture. Runs on E1 Classic Pages, Android, and iOS.',
       targets: ['e1', 'android', 'ios'],
     },
     orchestrations: {
@@ -731,7 +731,7 @@ export function buildCamEquipmentInspectionStack(existingIds: ReadonlySet<string
 }
 
 // ---------------------------------------------------------------------------
-// 3. AP 3-Way Match Exception & Voucher Approval (P0411 + P43081) — Belt Railway / FCL
+// 3. AP 3-Way Match Exception & Voucher Approval (P0411 + P43081)
 // ---------------------------------------------------------------------------
 
 function buildApQueueCard(): StackCard {
@@ -934,7 +934,7 @@ function buildApReviewDrawerCard(): StackCard {
   }
 }
 
-/** Real-world Belt Railway / FCL / Cardinal Glass AP 3-Way Match Exception Workbench (P0411). */
+/** Reference AP 3-Way Match Exception Workbench (P0411). */
 export function buildApVoucherExceptionsStack(existingIds: ReadonlySet<string>): StackSpec {
   return {
     version: 1,
@@ -943,7 +943,7 @@ export function buildApVoucherExceptionsStack(existingIds: ReadonlySet<string>):
       title: 'AP 3-Way Match Exception & Voucher Approval',
       subtitle: 'Triage mismatched vouchers, inspect GT0411 notes, approve, or escalate to buyers',
       description:
-        'Replaces email-driven AP voucher exception tracking with a cross-filtered queue and drawer inspired by Belt Railway & FCL (BLUEPRINT 4D).',
+        'Replaces email-driven AP voucher exception tracking with a cross-filtered queue, inline invoice PDF preview, and tiered approval drawer.',
       targets: ['e1'],
     },
     orchestrations: {
@@ -1057,7 +1057,7 @@ export function buildApVoucherExceptionsStack(existingIds: ReadonlySet<string>):
 }
 
 // ---------------------------------------------------------------------------
-// 4. Cycle Count Launch & Variance Approval (P41240 + P4114) — Paul Mueller Co.
+// 4. Cycle Count Launch & Variance Approval (P41240 + P4114)
 // ---------------------------------------------------------------------------
 
 function buildCycleCountLaunchCard(): StackCard {
@@ -1265,7 +1265,7 @@ function buildCycleCountDetailCard(): StackCard {
   }
 }
 
-/** Real-world Paul Mueller Company Cycle Count Launch & Variance Approval (P41240 + P4114). */
+/** Reference Cycle Count Launch & Variance Approval (P41240 + P4114). */
 export function buildCycleCountApprovalStack(existingIds: ReadonlySet<string>): StackSpec {
   return {
     version: 1,
@@ -1342,7 +1342,7 @@ export function buildCycleCountApprovalStack(existingIds: ReadonlySet<string>): 
 }
 
 // ---------------------------------------------------------------------------
-// 5. RFID Ship Confirm & Carton Label (P4205 + P4915) — Hadrian Mfg. / Cardinal Glass
+// 5. RFID Ship Confirm & Carton Label (P4205 + P4915)
 // ---------------------------------------------------------------------------
 
 function buildRfidShipConfirmForm(): StackCard['blocks'][number] {
@@ -1464,7 +1464,7 @@ function buildRfidShipConfirmForm(): StackCard['blocks'][number] {
   }
 }
 
-/** Real-world Hadrian Manufacturing / Cardinal Glass RFID Ship Confirm & ZPL Carton Label (P4205). */
+/** Reference RFID Ship Confirm & ZPL Carton Label (P4205). */
 export function buildRfidShipConfirmStack(existingIds: ReadonlySet<string>): StackSpec {
   return {
     version: 1,

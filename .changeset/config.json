@@ -18,6 +18,7 @@
     "@tamesystems/rondo-orchestrator",
     "@tamesystems/rondo-packager",
     "@tamesystems/rondo-ignition-web",
-    "@tamesystems/rondo-ignition-module"
+    "@tamesystems/rondo-ignition-module",
+    "@tamesystems/floor-native"
   ]
 }

@@ -63,7 +63,8 @@
         "default": "./dist/zpl.mjs"
       }
     },
-    "access": "public"
+    "access": "public",
+    "provenance": true
   },
   "scripts": {
     "build": "vp pack",

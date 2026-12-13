@@ -60,7 +60,7 @@ describe('Oracle 9.2.26.2 Pass 2 live wire contracts', () => {
           type: 'Orchestration',
           name: 'ZZ_RONDO_PROBE_ORCH',
           description: 'Probe orchestration',
-          omwObjectName: 'ORC_2612130001CUST',
+          omwObjectName: 'ORC_EXAMPLE_0001',
           typeCode: 'ORCH',
           subType: null,
           subTypeLongValue: null,
@@ -71,7 +71,7 @@ describe('Oracle 9.2.26.2 Pass 2 live wire contracts', () => {
     expect(deps).toHaveLength(1)
     expect(deps[0]).toMatchObject({
       direction: 'usedBy',
-      omwObjectName: 'ORC_2612130001CUST',
+      omwObjectName: 'ORC_EXAMPLE_0001',
       udoType: 'ORCH',
       lifecycle: 'personal',
     })
@@ -173,9 +173,9 @@ describe('Oracle 9.2.26.2 Pass 2 live wire contracts', () => {
         })
       },
     })
-    const out = await exportClient.exportUdoZip(['ORC_2612130001CUST'], false)
+    const out = await exportClient.exportUdoZip(['ORC_EXAMPLE_0001'], false)
     expect(exportContentType).toContain('application/x-www-form-urlencoded')
-    expect(exportBody).toContain('omwObjectName=ORC_2612130001CUST')
+    expect(exportBody).toContain('omwObjectName=ORC_EXAMPLE_0001')
     expect(exportBody).toContain('type=ORCH')
     expect(Array.from(out.slice(0, 4))).toEqual([0x50, 0x4b, 0x03, 0x04])
   })

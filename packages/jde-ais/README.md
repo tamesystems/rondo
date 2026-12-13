@@ -53,3 +53,7 @@ const send = withIdentity(createTypedSender(e1.client), {
   expected: { userId: session.user.userId, environment: session.user.environment },
 })
 ```
+
+## License & Trademarks
+
+MIT © Tame Systems. Oracle, JD Edwards, and EnterpriseOne are registered trademarks of Oracle and/or its affiliates; this project is independent and not affiliated with or endorsed by Oracle.

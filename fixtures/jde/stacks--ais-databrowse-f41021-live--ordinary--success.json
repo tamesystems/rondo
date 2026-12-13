@@ -47,14 +47,14 @@
     },
     "stackId": 3,
     "stateId": 1,
-    "rid": "6996c2e59ebaa36f",
+    "rid": "[REDACTED]",
     "currentApp": "DATABROWSE_F41021",
     "timeStamp": "2026-12-11:21.24.49",
     "sysErrors": [],
     "links": [
       {
         "rel": "next",
-        "href": "https://ais.example.com/jderest/v2/dataservice/next?stackId=3&stateId=1&rid=6996c2e59ebaa36f&fullGridId=56&formOID=F41021&[REDACTED]"
+        "href": "https://ais.example.com/jderest/v2/dataservice/next?stackId=3&stateId=1&rid=[REDACTED]&fullGridId=56&formOID=F41021&[REDACTED]"
       }
     ]
   }

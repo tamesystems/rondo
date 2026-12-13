@@ -4,7 +4,7 @@ How a build gets its version, and how to release one. `JDE_CLASSIC_PAGES.md` cov
 
 ## Before the first release
 
-The version comes from git (`scripts/build-version.ts`), and the page shows it in its header. Git
+The version comes from git (`packages/jde-classic-page/src/build-version.ts`), and the page shows it in its header. Git
 must be on the terminal's PATH, with the Node and pnpm versions `package.json` names. On Windows,
 install Git for Windows with "Git from the command line and also from 3rd-party software", then open
 a new terminal; one opened before the install won't find git.
@@ -23,8 +23,8 @@ a new terminal; one opened before the install won't find git.
   isn't. A copy never replaces a file already there: if the name is taken by a different file, it
   stops and says so. A copy is only backed up once the share or OneDrive has synced it, so check it
   shows as synced. On a machine with no share, use `--no-copy`.
-- **One person releases.** Version numbers come from this clone's tags. There's no remote yet; once
-  there is, fetch tags before releasing, and push each tag (`pnpm release` prints the command).
+- **One person releases.** Version numbers come from git tags. Fetch tags from `origin` before
+  releasing, and push each tag (`pnpm release` prints the command).
 
 ## Releasing
 
