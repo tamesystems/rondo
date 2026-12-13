@@ -94,9 +94,11 @@ function textInputSizeStyle(size: TextInputSize) {
 }
 
 function textInputStyleMix(p: TextInputProps) {
+  const isXs = p.size === 'xs'
   return [
     input,
     textInputSizeStyle(p.size ?? 'md'),
+    isXs && !p.leadingIcon ? textInputPadXs : undefined,
     p.monospace ? textInputMono : undefined,
     p.numeric ? textInputNumeric : undefined,
     p.width === 'auto' ? textInputAutoWidth : undefined,
@@ -444,8 +446,14 @@ const textInputSizeSm = css({
 
 const textInputSizeXs = css({
   height: '26px',
-  padding: '0 8px',
   fontSize: typeScale.xs,
+})
+
+const textInputPadXs = css({
+  paddingTop: 0,
+  paddingBottom: 0,
+  paddingLeft: '8px',
+  paddingRight: '8px',
 })
 
 const textInputMono = css({
@@ -479,6 +487,9 @@ const textInputIconSlot = css({
 })
 
 const textInputWithIcon = css({
+  paddingTop: 0,
+  paddingBottom: 0,
+  paddingRight: '8px',
   paddingLeft: '28px',
 })
 

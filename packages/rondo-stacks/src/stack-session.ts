@@ -1313,6 +1313,72 @@ export class StackSession {
     })
   }
 
+  #applyReactiveResourceFailure(
+    binding: OrchestrationBinding,
+    caught: unknown,
+    startedAt: number,
+    inputs: Readonly<Record<string, unknown>>,
+  ): void {
+    const isUnknown = caught instanceof OutcomeUnknownError
+    const status = isUnknown ? 'unknown' : 'failure'
+    const message = caught instanceof Error ? caught.message : String(caught)
+    this.#notice = {
+      status,
+      headline: isUnknown ? `${binding.label} unconfirmed` : `${binding.label} failed`,
+      guidance: message,
+    }
+    this.#recordActivity({
+      orchestration: binding.name,
+      label: binding.label,
+      mode: binding.mode,
+      status,
+      durationMs: Math.max(0, this.#env.now() - startedAt),
+      message,
+      inputsSummary: summarizeInputs(inputs),
+    })
+    this.#onChange()
+  }
+
+  async #runReactiveMediaObject(
+    e1: EnterpriseOne,
+    plan: Extract<ReactiveResourcePlan, { kind: 'mediaObject' }>,
+    gen: number,
+    myRun: number,
+  ): Promise<void> {
+    try {
+      const moValue = await this.#loadCachedMediaObjectBundle(e1, plan.structure, plan.keyValues)
+      if (this.#disposed || myRun !== this.#runSeq || this.#resourceGen.get(plan.id) !== gen) {
+        return
+      }
+      this.#state = withClearedAttachmentPreview(this.#state, plan.targetStateKey, moValue)
+      this.#onChange()
+    } catch {
+      // Background media-object auto-loads never corrupt operator state.
+    }
+  }
+
+  async #fetchClassifiedReactiveQuery(
+    e1: EnterpriseOne,
+    binding: OrchestrationBinding,
+    inputs: Readonly<Record<string, unknown>>,
+    resCacheKey: string,
+  ): Promise<unknown> {
+    const payload = buildOrchestrationPayload(binding, inputs)
+    return this.#resourceCache.load(resCacheKey, async () => {
+      const reply = await invokeBindingPayload(e1, binding, inputs, payload)
+      const outcome = classifyJdeOutcome(reply)
+      if (outcome.status === 'failure') {
+        throw new Error(outcome.message ?? `${binding.label} returned an error from JD Edwards.`)
+      }
+      if (outcome.status === 'unknown') {
+        throw new OutcomeUnknownError(
+          outcome.message ?? `${binding.label} returned an unconfirmed response from JD Edwards.`,
+        )
+      }
+      return extractResult(binding, reply)
+    })
+  }
+
   async #runReactiveResource(
     spec: StackSpec,
     e1: EnterpriseOne,
@@ -1320,34 +1386,30 @@ export class StackSession {
     gen: number,
     myRun: number,
   ): Promise<void> {
+    if (plan.kind === 'mediaObject') {
+      await this.#runReactiveMediaObject(e1, plan, gen, myRun)
+      return
+    }
+    const binding = spec.orchestrations[plan.binding]
+    if (binding === undefined || binding.mode !== 'query') {
+      return
+    }
+    const resCacheKey = `res:${plan.id}:${plan.signature}`
+    const cachedExtracted = this.#resourceCache.get<unknown>(resCacheKey)
+    if (cachedExtracted !== undefined) {
+      const baseState = clearStaleSelectionsForStateKey(this.#state, plan.targetStateKey, spec)
+      this.#state = { ...baseState, [plan.targetStateKey]: cachedExtracted }
+      this.#onChange()
+      return
+    }
+    const startedAt = this.#env.now()
     try {
-      if (plan.kind === 'mediaObject') {
-        const moValue = await this.#loadCachedMediaObjectBundle(e1, plan.structure, plan.keyValues)
-        if (this.#disposed || myRun !== this.#runSeq || this.#resourceGen.get(plan.id) !== gen) {
-          return
-        }
-        this.#state = withClearedAttachmentPreview(this.#state, plan.targetStateKey, moValue)
-        this.#onChange()
-        return
-      }
-      const binding = spec.orchestrations[plan.binding]
-      if (binding === undefined || binding.mode !== 'query') {
-        return
-      }
-      const resCacheKey = `res:${plan.id}:${plan.signature}`
-      const cachedExtracted = this.#resourceCache.get<unknown>(resCacheKey)
-      if (cachedExtracted !== undefined) {
-        const baseState = clearStaleSelectionsForStateKey(this.#state, plan.targetStateKey, spec)
-        this.#state = { ...baseState, [plan.targetStateKey]: cachedExtracted }
-        this.#onChange()
-        return
-      }
-      const startedAt = this.#env.now()
-      const payload = buildOrchestrationPayload(binding, plan.resolvedInputs)
-      const extracted = await this.#resourceCache.load(resCacheKey, async () => {
-        const reply = await invokeBindingPayload(e1, binding, plan.resolvedInputs, payload)
-        return extractResult(binding, reply)
-      })
+      const extracted = await this.#fetchClassifiedReactiveQuery(
+        e1,
+        binding,
+        plan.resolvedInputs,
+        resCacheKey,
+      )
       if (this.#disposed || myRun !== this.#runSeq || this.#resourceGen.get(plan.id) !== gen) {
         return
       }
@@ -1363,8 +1425,11 @@ export class StackSession {
         inputsSummary: summarizeInputs(plan.resolvedInputs),
       })
       this.#onChange()
-    } catch {
-      // Reactive background queries never corrupt operator state; retry on next dependency change.
+    } catch (caught: unknown) {
+      if (this.#disposed || myRun !== this.#runSeq || this.#resourceGen.get(plan.id) !== gen) {
+        return
+      }
+      this.#applyReactiveResourceFailure(binding, caught, startedAt, plan.resolvedInputs)
     }
   }
 

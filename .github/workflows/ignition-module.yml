@@ -54,11 +54,14 @@ jobs:
       - run: pnpm install --frozen-lockfile
 
       - name: Decode optional PKCS#12 module signing keystore
-        if: ${{ secrets.IGNITION_SIGNING_KEYSTORE_BASE64 != '' && secrets.IGNITION_SIGNING_CERT_BASE64 != '' }}
         env:
           KEYSTORE_B64: ${{ secrets.IGNITION_SIGNING_KEYSTORE_BASE64 }}
           CERT_B64: ${{ secrets.IGNITION_SIGNING_CERT_BASE64 }}
         run: |
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$CERT_B64" ]; then
+            echo "Signing keystore secrets not configured; building unsigned module."
+            exit 0
+          fi
           mkdir -p "$RUNNER_TEMP/ignition-signing"
           printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/ignition-signing/keystore.p12"
           printf '%s' "$CERT_B64" | base64 -d > "$RUNNER_TEMP/ignition-signing/cert.pem"

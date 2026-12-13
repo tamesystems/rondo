@@ -359,12 +359,7 @@ const wrap = css({ display: 'grid', gap: '10px', minWidth: 0 })
 const searchRow = css({
   display: 'flex',
   alignItems: 'center',
-  gap: '8px',
-  padding: '0 10px',
-  borderRadius: '6px',
-  border: `1px solid ${color.borderStrong}`,
-  background: color.surface,
-  '&:focus-within': { borderColor: color.brand, boxShadow: `0 0 0 2px ${color.brandTint}` },
+  minWidth: 0,
 })
 const list = css({
   listStyle: 'none',

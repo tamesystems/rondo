@@ -78,7 +78,6 @@ jobs:
   eas-signed-build:
     name: Signed EAS Build (Android AAB / iOS IPA)
     needs: verify-and-prebuild
-    if: ${{ secrets.EXPO_TOKEN != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -94,6 +93,10 @@ jobs:
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
         run: |
+          if [ -z "$EXPO_TOKEN" ]; then
+            echo "Skipping EAS signed build: EXPO_TOKEN secret is not configured."
+            exit 0
+          fi
           npx --yes eas-cli build \
             --platform "${{ inputs.platform || 'all' }}" \
             --profile "${{ inputs.profile || 'production' }}" \
