@@ -2,14 +2,22 @@
   "name": "@tamesystems/jde-classic-page",
   "version": "0.1.0",
   "description": "Node build, zip packaging, Vite plugin, and local E1 Shell testing harness for JD Edwards EnterpriseOne Classic Pages",
-  "homepage": "https://github.com/tamesystems/rondo#readme",
+  "keywords": [
+    "classic-page",
+    "enterpriseone",
+    "jd-edwards",
+    "jde",
+    "packaging",
+    "vite"
+  ],
+  "homepage": "https://github.com/tamesystems/rondo/tree/main/packages/jde-classic-page#readme",
   "bugs": {
     "url": "https://github.com/tamesystems/rondo/issues"
   },
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/tamesystems/rondo.git",
+    "url": "https://github.com/tamesystems/rondo.git",
     "directory": "packages/jde-classic-page"
   },
   "files": [

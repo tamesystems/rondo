@@ -2,14 +2,22 @@
   "name": "@tamesystems/jde-jas",
   "version": "0.1.0",
   "description": "Embedded browser adapter for JD Edwards EnterpriseOne JAS Classic Pages (`top.AISProxy`, user profile, app/UBE launchers, and CafeOne interconnect)",
-  "homepage": "https://github.com/tamesystems/rondo#readme",
+  "keywords": [
+    "cafeone",
+    "classic-page",
+    "enterpriseone",
+    "jas",
+    "jd-edwards",
+    "jde"
+  ],
+  "homepage": "https://github.com/tamesystems/rondo/tree/main/packages/jde-jas#readme",
   "bugs": {
     "url": "https://github.com/tamesystems/rondo/issues"
   },
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/tamesystems/rondo.git",
+    "url": "https://github.com/tamesystems/rondo.git",
     "directory": "packages/jde-jas"
   },
   "files": [
@@ -40,5 +48,8 @@
   },
   "devDependencies": {
     "vite-plus": "catalog:"
+  },
+  "engines": {
+    "node": ">=22.0.0"
   }
 }

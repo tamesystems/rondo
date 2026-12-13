@@ -2,14 +2,22 @@
   "name": "@tamesystems/jde-testing",
   "version": "0.1.0",
   "description": "Universal JD Edwards EnterpriseOne test doubles, synthetic JDE fixtures, payload sanitizer, optional MSW handlers, and Node fixture drift CLI",
-  "homepage": "https://github.com/tamesystems/rondo#readme",
+  "keywords": [
+    "enterpriseone",
+    "fixtures",
+    "jd-edwards",
+    "jde",
+    "msw",
+    "testing"
+  ],
+  "homepage": "https://github.com/tamesystems/rondo/tree/main/packages/jde-testing#readme",
   "bugs": {
     "url": "https://github.com/tamesystems/rondo/issues"
   },
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/tamesystems/rondo.git",
+    "url": "https://github.com/tamesystems/rondo.git",
     "directory": "packages/jde-testing"
   },
   "bin": {
@@ -62,5 +70,8 @@
     "msw": {
       "optional": true
     }
+  },
+  "engines": {
+    "node": ">=22.0.0"
   }
 }

@@ -2,14 +2,23 @@
   "name": "@tamesystems/jde-ais",
   "version": "0.1.0",
   "description": "Platform-neutral JD Edwards EnterpriseOne AIS REST transport, token and OIDC auth, v2/v3 servlets, recovery-grid reconciliation, and conformance testing",
-  "homepage": "https://github.com/tamesystems/rondo#readme",
+  "keywords": [
+    "ais",
+    "enterpriseone",
+    "erp",
+    "jd-edwards",
+    "jde",
+    "oidc",
+    "rest"
+  ],
+  "homepage": "https://github.com/tamesystems/rondo/tree/main/packages/jde-ais#readme",
   "bugs": {
     "url": "https://github.com/tamesystems/rondo/issues"
   },
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/tamesystems/rondo.git",
+    "url": "https://github.com/tamesystems/rondo.git",
     "directory": "packages/jde-ais"
   },
   "files": [
@@ -104,5 +113,8 @@
   },
   "devDependencies": {
     "vite-plus": "catalog:"
+  },
+  "engines": {
+    "node": ">=22.0.0"
   }
 }

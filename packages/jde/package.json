@@ -2,7 +2,25 @@
   "name": "@tamesystems/jde",
   "version": "0.1.0",
   "description": "Cohesive JD Edwards EnterpriseOne SDK — import only the subpaths you need (@tamesystems/jde/wire, /ais, /jas, /durable, /testing, /classic-page).",
+  "keywords": [
+    "ais",
+    "enterpriseone",
+    "erp",
+    "jd-edwards",
+    "jde",
+    "orchestrator",
+    "sdk"
+  ],
+  "homepage": "https://github.com/tamesystems/rondo/tree/main/packages/jde#readme",
+  "bugs": {
+    "url": "https://github.com/tamesystems/rondo/issues"
+  },
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/tamesystems/rondo.git",
+    "directory": "packages/jde"
+  },
   "files": [
     "dist",
     "INDEX.md",
@@ -254,5 +272,8 @@
     "zod": {
       "optional": true
     }
+  },
+  "engines": {
+    "node": ">=22.0.0"
   }
 }

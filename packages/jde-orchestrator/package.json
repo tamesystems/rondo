@@ -2,14 +2,22 @@
   "name": "@tamesystems/jde-orchestrator",
   "version": "0.1.0",
   "description": "Offline JD Edwards EnterpriseOne Orchestration Graph IR, lossless 19-family component codecs, diff, golden trace redaction, read-only Studio client, and optional Stately/XState graph analysis",
-  "homepage": "https://github.com/tamesystems/rondo#readme",
+  "keywords": [
+    "enterpriseone",
+    "graph",
+    "jd-edwards",
+    "jde",
+    "orchestrator",
+    "udo"
+  ],
+  "homepage": "https://github.com/tamesystems/rondo/tree/main/packages/jde-orchestrator#readme",
   "bugs": {
     "url": "https://github.com/tamesystems/rondo/issues"
   },
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/tamesystems/rondo.git",
+    "url": "https://github.com/tamesystems/rondo.git",
     "directory": "packages/jde-orchestrator"
   },
   "files": [
@@ -66,5 +74,8 @@
     "xstate": {
       "optional": true
     }
+  },
+  "engines": {
+    "node": ">=22.0.0"
   }
 }

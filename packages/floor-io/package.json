@@ -2,14 +2,24 @@
   "name": "@tamesystems/floor-io",
   "version": "0.1.0",
   "description": "Zero-dependency platform-neutral shop-floor I/O ports and pure industrial codecs for barcode scanners, GS1, quantities, ZPL labels, UHF RFID, weigh scales, signatures, and geofences",
-  "homepage": "https://github.com/tamesystems/rondo#readme",
+  "keywords": [
+    "barcode",
+    "gs1",
+    "handheld",
+    "rfid",
+    "scale",
+    "shop-floor",
+    "warehouse",
+    "zpl"
+  ],
+  "homepage": "https://github.com/tamesystems/rondo/tree/main/packages/floor-io#readme",
   "bugs": {
     "url": "https://github.com/tamesystems/rondo/issues"
   },
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/tamesystems/rondo.git",
+    "url": "https://github.com/tamesystems/rondo.git",
     "directory": "packages/floor-io"
   },
   "files": [
@@ -61,5 +71,8 @@
   },
   "devDependencies": {
     "vite-plus": "catalog:"
+  },
+  "engines": {
+    "node": ">=22.0.0"
   }
 }

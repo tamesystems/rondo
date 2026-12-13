@@ -1,7 +1,26 @@
 {
   "name": "@tamesystems/durable-effects",
   "version": "0.1.0",
+  "description": "Zero-dependency crash-safe durable mutation kernel with atomic claims, revision-checked settlement, single-record draft checkpoints, SQLite/IndexedDB adapters, and conformance tests.",
+  "keywords": [
+    "checkpoint",
+    "durability",
+    "expo-sqlite",
+    "idempotency",
+    "indexeddb",
+    "outbox",
+    "sqlite"
+  ],
+  "homepage": "https://github.com/tamesystems/rondo/tree/main/packages/durable-effects#readme",
+  "bugs": {
+    "url": "https://github.com/tamesystems/rondo/issues"
+  },
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/tamesystems/rondo.git",
+    "directory": "packages/durable-effects"
+  },
   "files": [
     "dist",
     "README.md"
@@ -57,5 +76,8 @@
     "expo-sqlite": {
       "optional": true
     }
+  },
+  "engines": {
+    "node": ">=22.0.0"
   }
 }
