@@ -50,7 +50,7 @@ Cohesive, subpath-oriented JD Edwards EnterpriseOne SDK. Install `@tamesystems/j
 ### Orchestrator Studio Graph IR & Diff (`@tamesystems/jde-orchestrator`)
 
 - `@tamesystems/jde/orchestrator` — 100% offline lossless Orchestration Graph IR, all 19 JDE component family codecs (`parseComponentDocument` / `serializeComponentDocument`), environment closure diffing, OMW promotion manifest, and secret-redacted golden traces.
-- `@tamesystems/jde/orchestrator/studio` — Allowlisted read-only `/jderest/studio` + `/jderest/discover` client (refuses write routes before dispatch).
+- `@tamesystems/jde/orchestrator/studio` — Allowlisted `/jderest/studio` + `/jderest/discover` read client (Gate 2) and guarded DV/Sandbox write client (`createStudioWriteClient`, `StudioConflictError`, `reconcileAmbiguousStudioWrite`, PY/PD pre-dispatch block — Gate 3 verified live on Tools 9.2.26.2).
 - `@tamesystems/jde/orchestrator/analyze` _(optional peers `@statelyai/graph`, `xstate`)_ — Cycle detection, simple path enumeration, Mermaid flowchart/state export, and XState machine compilation.
 
 ### Testing & Fixtures (`@tamesystems/jde-testing`)

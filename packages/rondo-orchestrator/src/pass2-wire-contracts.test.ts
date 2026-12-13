@@ -164,7 +164,7 @@ describe('Oracle 9.2.26.2 Pass 2 live wire contracts', () => {
         role: '*ALL',
       },
       fetch: async (_input, init) => {
-        const hdrs = new Headers(init?.headers)
+        const hdrs = new Headers(init?.headers as HeadersInit | undefined)
         exportContentType = hdrs.get('Content-Type') ?? ''
         exportBody = typeof init?.body === 'string' ? init.body : ''
         return new Response(zipBytes, {

@@ -59,10 +59,28 @@ export class AisSessionExpiredError extends AisAuthError {
 }
 
 // @public
+export interface AmbiguousWriteReconciliation {
+    // (undocumented)
+    readonly detail: string;
+    // (undocumented)
+    readonly serverFingerprint?: string | undefined;
+    // (undocumented)
+    readonly serverLifecycle?: UdoLifecycleState | undefined;
+    // (undocumented)
+    readonly status: "committed" | "not_committed" | "diverged" | "unreachable";
+}
+
+// @public
 export function buildJasLaunchUrl(baseE1Url: string, target: "monitor" | "stateful" | "workflow"): string | undefined;
 
 // @public
+export function createOfflineStudioWriteClient(environment?: string, policy?: StudioWritePolicy): StudioWriteClient;
+
+// @public
 export function createStudioReadClient(options: StudioReadClientOptions): StudioReadClient;
+
+// @public
+export function createStudioWriteClient(options: StudioWriteClientOptions): StudioWriteClient;
 
 // @public
 export interface DiscoveredInput {
@@ -173,6 +191,12 @@ export interface HeadersLike {
 export function isAllowedStudioReadPath(path: string): boolean;
 
 // @public
+export function isAllowedStudioWritePath(path: string): boolean;
+
+// @public
+export function isWriteAllowedEnvironment(environment: string, policy?: StudioWritePolicy): boolean;
+
+// @public
 export interface OpenApiOperationSummary {
     // (undocumented)
     readonly description?: string | undefined;
@@ -187,6 +211,100 @@ export interface OpenApiOperationSummary {
     // (undocumented)
     readonly summary?: string | undefined;
 }
+
+// @public
+export type OrchestrationDataType = "String" | "Numeric" | "Boolean" | "Date" | "Array" | "Object" | "File" | "Unknown";
+
+// @public
+export interface OrchestrationDocument {
+    // (undocumented)
+    readonly category?: string | undefined;
+    // (undocumented)
+    readonly description: string;
+    // (undocumented)
+    readonly inputs: readonly OrchestrationInputSpec[];
+    // (undocumented)
+    readonly lifecycle: UdoLifecycleState;
+    // (undocumented)
+    readonly name: string;
+    // (undocumented)
+    readonly omwObjectName: string;
+    // (undocumented)
+    readonly outputs: readonly OrchestrationOutputSpec[];
+    // (undocumented)
+    readonly productCode: string;
+    readonly rawSnapshot: Readonly<Record<string, unknown>>;
+    readonly sourceFingerprint: string;
+    // (undocumented)
+    readonly stateful?: boolean | undefined;
+    // (undocumented)
+    readonly steps: readonly OrchestrationStepNode[];
+    // (undocumented)
+    readonly version?: string | undefined;
+}
+
+// @public
+export interface OrchestrationInputSpec {
+    // (undocumented)
+    readonly defaultValue?: string | undefined;
+    // (undocumented)
+    readonly extra: Readonly<Record<string, unknown>>;
+    // (undocumented)
+    readonly format?: string | undefined;
+    // (undocumented)
+    readonly name: string;
+    // (undocumented)
+    readonly required?: boolean | undefined;
+    // (undocumented)
+    readonly type: OrchestrationDataType;
+}
+
+// @public
+export interface OrchestrationOutputSpec {
+    // (undocumented)
+    readonly alias?: string | undefined;
+    // (undocumented)
+    readonly extra: Readonly<Record<string, unknown>>;
+    // (undocumented)
+    readonly name: string;
+    // (undocumented)
+    readonly source?: string | undefined;
+    // (undocumented)
+    readonly type?: OrchestrationDataType | undefined;
+}
+
+// @public
+export interface OrchestrationStepNode {
+    // (undocumented)
+    readonly continueOnError?: boolean | undefined;
+    // (undocumented)
+    readonly description?: string | undefined;
+    // (undocumented)
+    readonly errorHandler?: string | undefined;
+    // (undocumented)
+    readonly extra: Readonly<Record<string, unknown>>;
+    // (undocumented)
+    readonly falseActions: readonly OrchestrationStepNode[];
+    // (undocumented)
+    readonly id: string;
+    // (undocumented)
+    readonly iterateOver?: string | undefined;
+    // (undocumented)
+    readonly name: string;
+    // (undocumented)
+    readonly retryCount?: number | undefined;
+    // (undocumented)
+    readonly transformations: readonly StepTransformation[];
+    // (undocumented)
+    readonly trueActions: readonly OrchestrationStepNode[];
+    // (undocumented)
+    readonly type: OrchestrationStepType;
+    // (undocumented)
+    readonly udoName?: string | undefined;
+}
+
+// @public
+export type OrchestrationStepType = "ServiceRequest" | "FormRequest" | "DataRequest" | "Connector" | "Custom" | "Report" | "Message" | "Rule" | "Orchestration" | "Notification" | "LogicExtension" | "Watchlist" | "Attachment" | "CrossReference" | "WhiteList" | "Unknown";
 
 // @public
 export interface ParseAisEndpointOptions {
@@ -228,13 +346,49 @@ export interface ReadableStreamReaderLike {
 }
 
 // @public
+export function reconcileAmbiguousStudioWrite(readClient: Pick<StudioReadClient, "getSingleUdo">, udoType: StudioUdoType, omwObjectName: string, expectedDoc: OrchestrationDocument): Promise<AmbiguousWriteReconciliation>;
+
+// @public
+export interface StepTransformation {
+    // (undocumented)
+    readonly defaultValue?: string | undefined;
+    // (undocumented)
+    readonly extra: Readonly<Record<string, unknown>>;
+    // (undocumented)
+    readonly input: string;
+    // (undocumented)
+    readonly mapFrom: string;
+}
+
+// @public
 export const STUDIO_AUTH_DEVICE: string;
 
 // @public
 export const STUDIO_READ_ROUTE_PREFIXES: readonly string[];
 
 // @public
+export const STUDIO_WRITE_ROUTE_PREFIXES: readonly string[];
+
+// @public
 export type StudioComponentId = "orchestration" | "notification" | "schedule" | "form_request" | "data_request" | "connector" | "custom_request" | "report" | "message" | "connection" | "cross_reference" | "rule" | "workflow" | "widget" | "logic_extension" | "whitelist" | "watchlist_request" | "attachment_request" | "jet_development";
+
+// @public
+export class StudioConflictError extends Error {
+    constructor(options: {
+        readonly omwObjectName: string;
+        readonly expectedFingerprint: string;
+        readonly actualFingerprint: string;
+        readonly serverDoc: OrchestrationDocument;
+    });
+    // (undocumented)
+    readonly actualFingerprint: string;
+    // (undocumented)
+    readonly expectedFingerprint: string;
+    // (undocumented)
+    readonly omwObjectName: string;
+    // (undocumented)
+    readonly serverDoc: OrchestrationDocument;
+}
 
 // @public
 export interface StudioFormControlInfo {
@@ -268,6 +422,16 @@ export interface StudioGatewayStatusInfo {
     readonly username?: string | undefined;
     // (undocumented)
     readonly writesAllowed: boolean;
+}
+
+// @public
+export interface StudioImportStageResult {
+    // (undocumented)
+    readonly fileList: readonly string[];
+    // (undocumented)
+    readonly uniqueId: string;
+    // (undocumented)
+    readonly uploadComplete: boolean;
 }
 
 // @public
@@ -339,6 +503,26 @@ export interface StudioReadSession {
 }
 
 // @public
+export interface StudioSaveAsRequest {
+    // (undocumented)
+    readonly category?: string | undefined;
+    // (undocumented)
+    readonly description: string;
+    // (undocumented)
+    readonly doc: OrchestrationDocument;
+    // (undocumented)
+    readonly newName: string;
+    // (undocumented)
+    readonly productCode: string;
+    // (undocumented)
+    readonly sourceOmwObjectName: string;
+    // (undocumented)
+    readonly subType?: string | undefined;
+    // (undocumented)
+    readonly udoType: StudioUdoType;
+}
+
+// @public
 export interface StudioSingleUdoResponse {
     // (undocumented)
     readonly category?: string | undefined;
@@ -375,6 +559,18 @@ export interface StudioTableColumnInfo {
 }
 
 // @public
+export interface StudioUdoNote {
+    // (undocumented)
+    readonly author: string;
+    // (undocumented)
+    readonly noteId: string;
+    // (undocumented)
+    readonly text: string;
+    // (undocumented)
+    readonly updatedAt: string;
+}
+
+// @public
 export type StudioUdoSubtype = "FORM_REQUEST" | "DATA_REQUEST" | "CONNECTOR" | "CUSTOM" | "REPORT" | "MESSAGE" | "CONNECTION" | "RULE" | "WORKFLOW" | "WATCHLISTS" | "ATTACHMENTS";
 
 // @public
@@ -396,6 +592,70 @@ export interface StudioVersionSummary {
     readonly title: string;
     // (undocumented)
     readonly version: string;
+}
+
+// @public
+export interface StudioWriteClient {
+    // (undocumented)
+    readonly canWriteInEnvironment: boolean;
+    // (undocumented)
+    commitStagedImport(uniqueId: string, selectedFiles: readonly string[]): Promise<readonly string[]>;
+    // (undocumented)
+    deleteNote(udoType: StudioUdoType, omwObjectName: string): Promise<void>;
+    // (undocumented)
+    readonly environment: string;
+    // (undocumented)
+    exportUdoZip(omwObjectNames: readonly string[], primaryOnly: boolean): Promise<Uint8Array>;
+    // (undocumented)
+    getNotes(udoType: StudioUdoType, omwObjectName: string): Promise<readonly StudioUdoNote[]>;
+    // (undocumented)
+    requestPublish(udoType: StudioUdoType, doc: OrchestrationDocument, noteToApprover: string): Promise<StudioWriteResult>;
+    // (undocumented)
+    reserveUdo(udoType: StudioUdoType, doc: OrchestrationDocument, project?: string): Promise<StudioWriteResult>;
+    // (undocumented)
+    saveAsUdo(request: StudioSaveAsRequest): Promise<StudioWriteResult>;
+    // (undocumented)
+    saveUdo(udoType: StudioUdoType, doc: OrchestrationDocument, subType?: string): Promise<StudioWriteResult>;
+    // (undocumented)
+    stageImportFile(fileName: string, uniqueId: string, base64Content: string): Promise<StudioImportStageResult>;
+    // (undocumented)
+    unreserveUdo(udoType: StudioUdoType, doc: OrchestrationDocument, project?: string): Promise<StudioWriteResult>;
+    // (undocumented)
+    updateNote(udoType: StudioUdoType, omwObjectName: string, text: string): Promise<StudioUdoNote>;
+}
+
+// @public
+export interface StudioWriteClientOptions extends ParseAisEndpointOptions {
+    // (undocumented)
+    readonly fetch?: FetchLike | undefined;
+    // (undocumented)
+    readonly onSessionExpired?: ((error: AisSessionExpiredError) => void) | undefined;
+    // (undocumented)
+    readonly policy?: StudioWritePolicy | undefined;
+    // (undocumented)
+    readonly readClient: Pick<StudioReadClient, "getActionSecurity" | "getSingleUdo">;
+    // (undocumented)
+    readonly session: StudioReadSession;
+    // (undocumented)
+    readonly timeoutMs?: number | undefined;
+}
+
+// @public
+export interface StudioWritePolicy {
+    readonly allowedEnvironmentPattern?: RegExp | undefined;
+    readonly allowNonDevEnvironments?: boolean | undefined;
+}
+
+// @public
+export interface StudioWriteResult {
+    // (undocumented)
+    readonly lifecycle: UdoLifecycleState;
+    // (undocumented)
+    readonly message: string;
+    // (undocumented)
+    readonly newFingerprint: string;
+    // (undocumented)
+    readonly omwObjectName: string;
 }
 
 // @public

@@ -1242,3 +1242,32 @@ export function createStudioReadClient(options: StudioReadClientOptions): Studio
     },
   }
 }
+
+export type {
+  OrchestrationDataType,
+  OrchestrationDocument,
+  OrchestrationInputSpec,
+  OrchestrationOutputSpec,
+  OrchestrationStepNode,
+  OrchestrationStepType,
+  StepTransformation,
+} from './graph-ir.ts'
+export {
+  createOfflineStudioWriteClient,
+  createStudioWriteClient,
+  isAllowedStudioWritePath,
+  isWriteAllowedEnvironment,
+  reconcileAmbiguousStudioWrite,
+  STUDIO_WRITE_ROUTE_PREFIXES,
+  StudioConflictError,
+} from './studio-write.ts'
+export type {
+  AmbiguousWriteReconciliation,
+  StudioImportStageResult,
+  StudioSaveAsRequest,
+  StudioUdoNote,
+  StudioWriteClient,
+  StudioWriteClientOptions,
+  StudioWritePolicy,
+  StudioWriteResult,
+} from './studio-write.ts'

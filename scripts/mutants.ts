@@ -357,19 +357,19 @@ export const MUTANTS: Mutant[] = [
   // --- JDE Orchestrator Studio safety, concurrency, redaction, & PR gate invariants ---
   {
     name: 'orch: PY/PD write environment gate bypassed',
-    file: 'packages/rondo-orchestrator/src/studio-write-client.ts',
+    file: 'packages/jde-orchestrator/src/studio-write.ts',
     find: '  return pattern.test(environment.trim())',
     replace: '  return true',
   },
   {
     name: 'orch: path traversal allowed in Studio write path',
-    file: 'packages/rondo-orchestrator/src/studio-write-client.ts',
+    file: 'packages/jde-orchestrator/src/studio-write.ts',
     find: "if (path.includes('..') || path.includes('\\\\') || /[\\r\\n]/.test(path)) {",
     replace: 'if (false) {',
   },
   {
     name: 'orch: stale fingerprint conflict ignored on save',
-    file: 'packages/rondo-orchestrator/src/studio-write-client.ts',
+    file: 'packages/jde-orchestrator/src/studio-write.ts',
     find: 'if (currentFp !== undefined && currentFp !== doc.sourceFingerprint) {',
     replace: 'if (false) {',
   },

@@ -405,6 +405,22 @@ const STEP_KNOWN_KEYS = new Set([
   'falseActions',
 ])
 
+function attachWireTypeMetadata(
+  stepExtra: Readonly<Record<string, unknown>>,
+  rawType: string,
+  normalizedType: OrchestrationStepType,
+  rawSubType: string | undefined,
+): Readonly<Record<string, unknown>> {
+  if ((rawType === '' || rawType === normalizedType) && rawSubType === undefined) {
+    return stepExtra
+  }
+  return {
+    ...stepExtra,
+    ...(rawType !== '' && rawType !== normalizedType ? { _jdeWireType: rawType } : {}),
+    ...(rawSubType !== undefined ? { _jdeWireSubType: rawSubType } : {}),
+  }
+}
+
 function parseSteps(rawSteps: unknown, prefix: string): readonly OrchestrationStepNode[] {
   if (!Array.isArray(rawSteps)) {
     return []
@@ -419,10 +435,11 @@ function parseSteps(rawSteps: unknown, prefix: string): readonly OrchestrationSt
     const name = readString(item, 'name') || readString(item, 'udoName') || `Step ${i + 1}`
     const rawType = readString(item, 'type')
     const rawSubType = readOptionalString(item, 'subType')
+    const normalizedType = normalizeStepType(rawType, rawSubType)
     out.push({
       id,
       name,
-      type: normalizeStepType(rawType, rawSubType),
+      type: normalizedType,
       udoName: readOptionalString(item, 'udoName') ?? readOptionalString(item, 'omwObjectName'),
       description: readOptionalString(item, 'description'),
       iterateOver: readOptionalString(item, 'iterateOver'),
@@ -435,7 +452,12 @@ function parseSteps(rawSteps: unknown, prefix: string): readonly OrchestrationSt
       transformations: parseTransformations(item['transformations']),
       trueActions: parseSteps(item['trueActions'], `${id}_T`),
       falseActions: parseSteps(item['falseActions'], `${id}_F`),
-      extra: pickExtra(item, STEP_KNOWN_KEYS),
+      extra: attachWireTypeMetadata(
+        pickExtra(item, STEP_KNOWN_KEYS),
+        rawType,
+        normalizedType,
+        rawSubType,
+      ),
     })
   }
   return out
@@ -458,7 +480,9 @@ export function parseOrchestrationMetadata(
   return {
     omwObjectName: options.omwObjectName,
     name: options.name ?? (readString(rawSnapshot, 'name') || options.omwObjectName),
-    description: options.description ?? readString(rawSnapshot, 'description'),
+    description:
+      options.description ??
+      (readString(rawSnapshot, 'shortDesc') || readString(rawSnapshot, 'description')),
     productCode: options.productCode ?? (readString(rawSnapshot, 'productCode') || '55'),
     category: options.category ?? readOptionalString(rawSnapshot, 'category'),
     lifecycle: options.lifecycle ?? 'unknown',
@@ -495,30 +519,60 @@ function serializeTransformation(t: StepTransformation): Record<string, unknown>
   }
 }
 
-function serializeStep(step: OrchestrationStepNode): Record<string, unknown> {
-  const out: Record<string, unknown> = {
-    ...step.extra,
-    id: step.id,
-    name: step.name,
-    type: step.type,
+function stripWireMetaExtra(extra: Readonly<Record<string, unknown>>): {
+  readonly restExtra: Record<string, unknown>
+  readonly wireType: string | undefined
+  readonly wireSubType: string | undefined
+} {
+  const restExtra: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(extra)) {
+    if (k !== '_jdeWireType' && k !== '_jdeWireSubType') {
+      restExtra[k] = v
+    }
   }
+  const wireType =
+    typeof extra['_jdeWireType'] === 'string' && extra['_jdeWireType'] !== ''
+      ? extra['_jdeWireType']
+      : undefined
+  const wireSubType =
+    typeof extra['_jdeWireSubType'] === 'string' && extra['_jdeWireSubType'] !== ''
+      ? extra['_jdeWireSubType']
+      : undefined
+  return { restExtra, wireType, wireSubType }
+}
+
+function optionalStepFields(step: OrchestrationStepNode): Record<string, unknown> {
+  const fields: Record<string, unknown> = {}
   if (step.udoName !== undefined) {
-    out['udoName'] = step.udoName
+    fields['udoName'] = step.udoName
   }
   if (step.description !== undefined) {
-    out['description'] = step.description
+    fields['description'] = step.description
   }
   if (step.iterateOver !== undefined) {
-    out['iterateOver'] = step.iterateOver
+    fields['iterateOver'] = step.iterateOver
   }
   if (step.continueOnError !== undefined) {
-    out['continueOnError'] = step.continueOnError
+    fields['continueOnError'] = step.continueOnError
   }
   if (step.retryCount !== undefined && step.retryCount > 0) {
-    out['retryCount'] = step.retryCount
+    fields['retryCount'] = step.retryCount
   }
   if (step.errorHandler !== undefined) {
-    out['errorHandler'] = step.errorHandler
+    fields['errorHandler'] = step.errorHandler
+  }
+  return fields
+}
+
+function serializeStep(step: OrchestrationStepNode): Record<string, unknown> {
+  const { restExtra, wireType, wireSubType } = stripWireMetaExtra(step.extra)
+  const out: Record<string, unknown> = {
+    ...restExtra,
+    ...optionalStepFields(step),
+    id: step.id,
+    name: step.name,
+    type: wireType ?? step.type,
+    ...(wireSubType !== undefined ? { subType: wireSubType } : {}),
   }
   if (step.transformations.length > 0) {
     out['transformations'] = step.transformations.map(serializeTransformation)
@@ -528,6 +582,19 @@ function serializeStep(step: OrchestrationStepNode): Record<string, unknown> {
     out['falseActions'] = step.falseActions.map(serializeStep)
   }
   return out
+}
+
+function applyDocDescription(
+  base: Record<string, unknown>,
+  rawSnapshot: Readonly<Record<string, unknown>>,
+  description: string,
+): void {
+  if ('shortDesc' in rawSnapshot) {
+    base['shortDesc'] = description
+  }
+  if ('description' in rawSnapshot || !('shortDesc' in rawSnapshot)) {
+    base['description'] = description
+  }
 }
 
 /**
@@ -541,7 +608,7 @@ export function serializeOrchestrationMetadata(
 ): Record<string, unknown> {
   const base: Record<string, unknown> = clonePlainRecord(doc.rawSnapshot)
   base['name'] = doc.name
-  base['description'] = doc.description
+  applyDocDescription(base, doc.rawSnapshot, doc.description)
   base['productCode'] = doc.productCode
   if (doc.category !== undefined) {
     base['category'] = doc.category
