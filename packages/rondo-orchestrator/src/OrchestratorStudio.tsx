@@ -938,6 +938,7 @@ function renderFlowOrComponentTab(options: {
     draft,
     st.dependencies,
     traceOrchestrationImpact(draft, props.stacks ?? []),
+    st.componentDoc?.kind,
   )
   const footprint = extractJdeFootprint(draft, st.dependencies)
   const summaryDrawer = st.narrativeExpanded
@@ -1562,6 +1563,7 @@ function renderFlowContextTools(options: {
     draft,
     st.dependencies,
     traceOrchestrationImpact(draft, props.stacks ?? []),
+    st.componentDoc?.kind,
   )
   return (
     <div mix={subBarTools}>
@@ -1609,8 +1611,12 @@ function renderStudioTitleMeta(
     return <span mix={mutedSmall}>Select a UDO from the catalog</span>
   }
   const risk = riskChipSpec(
-    summarizeOrchestrationNarrative(draft, st.dependencies, traceOrchestrationImpact(draft, stacks))
-      .riskProfile,
+    summarizeOrchestrationNarrative(
+      draft,
+      st.dependencies,
+      traceOrchestrationImpact(draft, stacks),
+      st.componentDoc?.kind,
+    ).riskProfile,
   )
   return (
     <div mix={docTitleGroup}>

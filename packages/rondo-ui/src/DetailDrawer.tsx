@@ -1,4 +1,4 @@
-import { css, on, type Handle, type RemixNode } from 'remix/component'
+import { css, on, ref, type Handle, type RemixNode } from 'remix/component'
 
 import { Icon } from './icons.tsx'
 import { color, elevation } from './styles.ts'
@@ -11,8 +11,71 @@ export interface DetailDrawerProps {
   footer?: RemixNode
 }
 
+const FOCUSABLE_SELECTOR =
+  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+
+function focusableElements(container: HTMLElement): HTMLElement[] {
+  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR))
+}
+
+function trapTabKey(event: KeyboardEvent, container: HTMLElement): void {
+  const items = focusableElements(container)
+  if (items.length === 0) {
+    event.preventDefault()
+    container.focus()
+    return
+  }
+  const first = items[0]
+  const last = items[items.length - 1]
+  if (first === undefined || last === undefined) {
+    return
+  }
+  const active = document.activeElement
+  if (event.shiftKey && (active === first || !container.contains(active))) {
+    event.preventDefault()
+    last.focus()
+  } else if (!event.shiftKey && (active === last || !container.contains(active))) {
+    event.preventDefault()
+    first.focus()
+  }
+}
+
 /** Right-hand slide-over detail panel that keeps underlying table filters and scroll position intact. */
 export function DetailDrawer(handle: Handle<DetailDrawerProps>) {
+  const previouslyFocused =
+    typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+      ? document.activeElement
+      : undefined
+  let panelEl: HTMLElement | undefined
+  let didInitialFocus = false
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener(
+      'keydown',
+      (event: KeyboardEvent) => {
+        if (event.key === 'Escape') {
+          event.stopPropagation()
+          handle.props.onClose()
+          return
+        }
+        if (event.key === 'Tab' && panelEl !== undefined) {
+          trapTabKey(event, panelEl)
+        }
+      },
+      { signal: handle.signal },
+    )
+  }
+
+  handle.signal.addEventListener(
+    'abort',
+    () => {
+      if (previouslyFocused !== undefined && previouslyFocused.isConnected) {
+        previouslyFocused.focus()
+      }
+    },
+    { once: true },
+  )
+
   return () => {
     const { title, subtitle, onClose, children, footer } = handle.props
     return (
@@ -25,15 +88,25 @@ export function DetailDrawer(handle: Handle<DetailDrawerProps>) {
               onClose()
             }
           }),
-          on('keydown', (event) => {
-            if (event.key === 'Escape') {
-              event.stopPropagation()
-              onClose()
-            }
-          }),
         ]}
       >
-        <div role="dialog" aria-modal="true" aria-label={title} mix={drawerPanel}>
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={title}
+          tabIndex={-1}
+          mix={[
+            drawerPanel,
+            ref((node: HTMLDivElement) => {
+              panelEl = node
+              if (!didInitialFocus) {
+                didInitialFocus = true
+                const first = focusableElements(node)[0]
+                ;(first ?? node).focus()
+              }
+            }),
+          ]}
+        >
           <header mix={drawerHeader}>
             <div mix={headerCopy}>
               <h3 mix={drawerTitle}>{title}</h3>
@@ -58,7 +131,7 @@ export function DetailDrawer(handle: Handle<DetailDrawerProps>) {
 const backdrop = css({
   position: 'fixed',
   inset: 0,
-  zIndex: 80,
+  zIndex: 1000,
   background: color.scrim,
   display: 'flex',
   justifyContent: 'flex-end',

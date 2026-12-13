@@ -6,6 +6,7 @@ import {
   card,
   color,
   Icon,
+  ModalDialog,
   muted,
   SelectField,
   StatusBadge,
@@ -401,7 +402,7 @@ function renderAttachmentNoteComposer(options: {
     <div mix={attachComposer}>
       <TextAreaField
         id={`attach-note-${block.id}`}
-        label="Add Media Object note"
+        label="Add note"
         value={draftText}
         rows={3}
         placeholder="Enter a note to save to JD Edwards…"
@@ -411,7 +412,7 @@ function renderAttachmentNoteComposer(options: {
       <div>
         <Button
           size="sm"
-          variant="primary"
+          variant="secondary"
           disabled={disabled || draftText.trim() === ''}
           onPress={handleSave}
         >
@@ -440,7 +441,7 @@ function renderAttachmentBinaryUploader(options: {
     <div mix={attachUploadRow}>
       <label mix={[attachUploadBtn, disabled ? attachUploadDisabled : undefined]}>
         <Icon name="upload" size={13} />
-        <span>Attach file (F00165)</span>
+        <span>Attach file</span>
         <input
           type="file"
           accept={accept}
@@ -507,6 +508,39 @@ function readInlinePreview(
   return { fileName, mimeType, dataUri: uri, sequence }
 }
 
+function renderDocumentStage(options: {
+  readonly preview: InlinePreviewState
+  readonly isPdf: boolean
+  readonly zoom: number
+  readonly rotation: number
+  readonly tall?: boolean | undefined
+}): RemixNode {
+  const { preview, isPdf, zoom, rotation, tall = false } = options
+  if (isPdf) {
+    return (
+      <object
+        data={preview.dataUri}
+        type="application/pdf"
+        aria-label={`Inline PDF preview of ${preview.fileName}`}
+        mix={[docViewerPdf, tall ? docViewerPdfTall : undefined]}
+        style={{ transform: `scale(${zoom / 100}) rotate(${rotation}deg)` }}
+      >
+        <p mix={muted}>
+          PDF preview unavailable in this browser. Download or open directly from JD Edwards.
+        </p>
+      </object>
+    )
+  }
+  return (
+    <img
+      src={preview.dataUri}
+      alt={`Inline preview of ${preview.fileName}`}
+      mix={docViewerImg}
+      style={{ transform: `scale(${zoom / 100}) rotate(${rotation}deg)` }}
+    />
+  )
+}
+
 function renderInlineDocumentViewer(options: {
   readonly preview: InlinePreviewState
   readonly stateKey: string
@@ -516,74 +550,93 @@ function renderInlineDocumentViewer(options: {
   const { preview, stateKey, ctx, callbacks } = options
   const zoomKey = `__mo_zoom_${stateKey}`
   const rotKey = `__mo_rot_${stateKey}`
+  const modalKey = `__mo_modal_${stateKey}`
   const rawZoom = readPath(ctx.state, zoomKey)
   const zoom = typeof rawZoom === 'number' && rawZoom >= 50 && rawZoom <= 200 ? rawZoom : 100
   const rawRot = readPath(ctx.state, rotKey)
   const rotation = typeof rawRot === 'number' ? rawRot % 360 : 0
+  const expanded = readPath(ctx.state, modalKey) === true
   const isPdf =
     preview.mimeType.toLowerCase().includes('pdf') ||
     preview.dataUri.startsWith('data:application/pdf;') ||
     preview.fileName.toLowerCase().endsWith('.pdf')
 
-  return (
-    <div mix={docViewerBox} data-doc-viewer={stateKey}>
-      <div mix={docViewerBar}>
-        <strong mix={docViewerName}>{preview.fileName}</strong>
-        <div mix={docViewerControls}>
-          <Button
-            size="sm"
-            variant="ghost"
-            onPress={() => callbacks.onSetState(zoomKey, Math.max(50, zoom - 25))}
-          >
-            -
-          </Button>
-          <span mix={muted}>{`${zoom}%`}</span>
-          <Button
-            size="sm"
-            variant="ghost"
-            onPress={() => callbacks.onSetState(zoomKey, Math.min(200, zoom + 25))}
-          >
-            +
-          </Button>
-          <Button
-            size="sm"
-            variant="ghost"
-            onPress={() => callbacks.onSetState(rotKey, (rotation + 90) % 360)}
-          >
-            Rotate
-          </Button>
-          <Button
-            size="sm"
-            variant="ghost"
-            onPress={() => callbacks.onClearAttachmentPreview?.(stateKey)}
-          >
-            Close
-          </Button>
-        </div>
-      </div>
-      <div mix={docViewerStage}>
-        {isPdf ? (
-          <object
-            data={preview.dataUri}
-            type="application/pdf"
-            aria-label={`Inline PDF preview of ${preview.fileName}`}
-            mix={docViewerPdf}
-            style={{ transform: `scale(${zoom / 100}) rotate(${rotation}deg)` }}
-          >
-            <p mix={muted}>
-              PDF preview unavailable in this browser. Download or open directly from JD Edwards.
-            </p>
-          </object>
-        ) : (
-          <img
-            src={preview.dataUri}
-            alt={`Inline preview of ${preview.fileName}`}
-            mix={docViewerImg}
-            style={{ transform: `scale(${zoom / 100}) rotate(${rotation}deg)` }}
-          />
-        )}
-      </div>
+  const controls = (
+    <div mix={docViewerControls}>
+      <Button
+        size="sm"
+        variant="ghost"
+        ariaLabel="Zoom out"
+        onPress={() => callbacks.onSetState(zoomKey, Math.max(50, zoom - 25))}
+      >
+        -
+      </Button>
+      <span mix={muted}>{`${zoom}%`}</span>
+      <Button
+        size="sm"
+        variant="ghost"
+        ariaLabel="Zoom in"
+        onPress={() => callbacks.onSetState(zoomKey, Math.min(200, zoom + 25))}
+      >
+        +
+      </Button>
+      <Button
+        size="sm"
+        variant="ghost"
+        onPress={() => callbacks.onSetState(rotKey, (rotation + 90) % 360)}
+      >
+        Rotate
+      </Button>
+      {!expanded ? (
+        <Button size="sm" variant="ghost" onPress={() => callbacks.onSetState(modalKey, true)}>
+          Expand
+        </Button>
+      ) : null}
+      <Button
+        size="sm"
+        variant="ghost"
+        onPress={() => {
+          callbacks.onSetState(modalKey, false)
+          callbacks.onClearAttachmentPreview?.(stateKey)
+        }}
+      >
+        Close
+      </Button>
     </div>
+  )
+
+  return (
+    <>
+      <div mix={docViewerBox} data-doc-viewer={stateKey}>
+        <div mix={docViewerBar}>
+          <strong mix={docViewerName}>{preview.fileName}</strong>
+          {controls}
+        </div>
+        <div mix={docViewerStage}>{renderDocumentStage({ preview, isPdf, zoom, rotation })}</div>
+      </div>
+      {expanded ? (
+        <ModalDialog
+          title={preview.fileName}
+          onCancel={() => callbacks.onSetState(modalKey, false)}
+          footer={
+            <Button
+              size="sm"
+              variant="secondary"
+              onPress={() => callbacks.onSetState(modalKey, false)}
+            >
+              Done
+            </Button>
+          }
+        >
+          <div mix={docViewerModalBody}>
+            {controls}
+            <div mix={docViewerModalStage}>
+              {renderDocumentStage({ preview, isPdf, zoom, rotation, tall: true })}
+            </div>
+          </div>
+        </ModalDialog>
+      ) : null}
+    </>
   )
 }
 
@@ -668,9 +721,12 @@ function triggerAttachmentRefresh(
 
 function attachmentEmptyText(loaded: unknown, customMessage: string | undefined): string {
   if (loaded === undefined) {
-    return 'Click Load attachments to read Media Object notes and links from JD Edwards.'
+    return customMessage ?? 'Click Load attachments to view notes and files from JD Edwards.'
   }
-  return customMessage ?? 'No Media Object notes or attachments found.'
+  if (customMessage !== undefined && !/\bselect\b/i.test(customMessage)) {
+    return customMessage
+  }
+  return 'No notes or attachments found for this record.'
 }
 
 export function renderAttachmentsBlock(
@@ -739,9 +795,12 @@ export function renderAttachmentsBlock(
 
 const docViewerSplit = css({
   display: 'grid',
-  gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1.25fr)',
+  gridTemplateColumns: 'minmax(0, 1fr)',
   gap: '12px',
   alignItems: 'start',
+  '@container (min-width: 640px)': {
+    gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1.25fr)',
+  },
 })
 const docViewerCol = css({ display: 'grid', gap: '8px', minWidth: 0 })
 const docViewerBox = css({
@@ -775,6 +834,21 @@ const docViewerPdf = css({
   height: '340px',
   border: 'none',
   transformOrigin: 'top center',
+})
+const docViewerPdfTall = css({
+  height: '65vh',
+})
+const docViewerModalBody = css({
+  display: 'grid',
+  gap: '10px',
+})
+const docViewerModalStage = css({
+  overflow: 'auto',
+  maxHeight: '70vh',
+  borderRadius: '4px',
+  background: color.surfaceSubtle,
+  border: `1px solid ${color.border}`,
+  padding: '6px',
 })
 const docViewerImg = css({
   display: 'block',
@@ -973,6 +1047,18 @@ function renderDecisionActions(options: {
   )
 }
 
+function formatEscalationNote(
+  decision: ReturnType<typeof evaluateApprovalDecision>,
+): string | undefined {
+  if (decision.authorized || decision.requiredTier === undefined) {
+    return undefined
+  }
+  if (decision.hasAmount) {
+    return `Role "${decision.requiredTier.role}" is required to approve $${decision.amount.toLocaleString('en-US')}.`
+  }
+  return `Approval requires the "${decision.requiredTier.role}" role (${decision.requiredTier.label}).`
+}
+
 export function renderDecisionBarBlock(
   block: Extract<StackBlock, { kind: 'decisionBar' }>,
   ctx: EvalContext,
@@ -996,10 +1082,7 @@ export function renderDecisionBarBlock(
   const reasonText = formatDisplayValue(readPath(ctx.state, reasonKey))
   const disabled = callbacks.editor !== undefined || callbacks.busy
   const requireReason = policy.requireReasonOnReject !== false
-  const escalationNote =
-    !decision.authorized && decision.requiredTier !== undefined
-      ? `Role "${decision.requiredTier.role}" is required to approve $${decision.amount.toLocaleString('en-US')}.`
-      : undefined
+  const escalationNote = formatEscalationNote(decision)
 
   return (
     <section
@@ -1019,7 +1102,7 @@ export function renderDecisionBarBlock(
         value={reasonText}
         rows={2}
         placeholder="Record approval or rejection rationale for EnterpriseOne audit..."
-        disabled={disabled}
+        disabled={disabled || !decision.authorized}
         onChange={(value) => callbacks.onSetState(reasonKey, value)}
       />
       {renderDecisionActions({

@@ -63,19 +63,75 @@ export interface FacetedCatalogResult {
   readonly lifecycleCounts: Readonly<Record<CatalogLifecycleFilter, number>>
 }
 
-function classifyStepRisk(steps: readonly OrchestrationStepNode[]): {
+function lexNodeMutatesJde(rec: Record<string, unknown>): boolean {
+  const stmtKind = rec['kind'] ?? rec['type']
+  if (stmtKind === 'bsfn') {
+    return true
+  }
+  const op = typeof rec['operation'] === 'string' ? rec['operation'] : ''
+  if (stmtKind === 'table_io' && LEX_WRITE_OPS.has(op)) {
+    return true
+  }
+  const branches = [
+    rec['thenStatements'],
+    rec['elseStatements'],
+    rec['bodyStatements'],
+    rec['body'],
+  ]
+  return branches.some((branch) => lexStatementsMutateJde(branch))
+}
+
+function lexStatementsMutateJde(rawStatements: unknown): boolean {
+  if (!Array.isArray(rawStatements)) {
+    return false
+  }
+  return rawStatements.some(
+    (raw) =>
+      typeof raw === 'object' && raw !== null && lexNodeMutatesJde(raw as Record<string, unknown>),
+  )
+}
+
+const EXTERNAL_RAW_KEYS = ['connection', 'endpoint', 'script', 'groovy'] as const
+const MUTATION_STRING_KEYS = ['formName', 'reportName'] as const
+const MUTATION_ARRAY_KEYS = ['formActions', 'formRequests', 'applicationStack'] as const
+
+function classifyComponentRisk(
+  raw: Readonly<Record<string, unknown>>,
+  componentId?: StudioComponentId,
+): { readonly external: boolean; readonly mutation: boolean } {
+  const external =
+    componentId === 'connector' ||
+    componentId === 'custom_request' ||
+    EXTERNAL_RAW_KEYS.some((key) => typeof raw[key] === 'string')
+  const mutation =
+    componentId === 'form_request' ||
+    componentId === 'report' ||
+    MUTATION_STRING_KEYS.some((key) => typeof raw[key] === 'string') ||
+    MUTATION_ARRAY_KEYS.some((key) => Array.isArray(raw[key])) ||
+    lexStatementsMutateJde(raw['statements'])
+  return { external, mutation }
+}
+
+function classifyDocumentRisk(
+  doc: OrchestrationDocument,
+  componentId?: StudioComponentId,
+): {
   readonly riskProfile: OrchestrationRiskProfile
   readonly riskReason: string
 } {
   let hasExternal = false
   let hasMutation = false
-  walkOrchestrationSteps(steps, (step) => {
+  walkOrchestrationSteps(doc.steps, (step) => {
     if (step.type === 'Connector' || step.type === 'Custom') {
       hasExternal = true
     } else if (step.type === 'FormRequest' || step.type === 'Report') {
       hasMutation = true
     }
   })
+  const comp = classifyComponentRisk(doc.rawSnapshot, componentId)
+  hasExternal = hasExternal || comp.external
+  hasMutation = hasMutation || comp.mutation
+
   if (hasExternal) {
     return {
       riskProfile: 'external-io',
@@ -85,12 +141,13 @@ function classifyStepRisk(steps: readonly OrchestrationStepNode[]): {
   if (hasMutation) {
     return {
       riskProfile: 'mutates-jde',
-      riskReason: 'Submits EnterpriseOne Form Requests or UBE reports that can change JDE records.',
+      riskReason:
+        'Submits EnterpriseOne Form Requests, UBE reports, or mutating Logic Extensions that can change JDE records.',
     }
   }
   return {
     riskProfile: 'read-only',
-    riskReason: 'Contains only queries, rules, logic extensions, or notifications.',
+    riskReason: 'Contains only queries, rules, read-only logic extensions, or notifications.',
   }
 }
 
@@ -139,8 +196,9 @@ export function summarizeOrchestrationNarrative(
   doc: OrchestrationDocument,
   dependencies: readonly UdoDependencyRef[] = [],
   usages: readonly StackOrchestrationUsage[] = [],
+  componentId?: StudioComponentId,
 ): OrchestrationNarrativeSummary {
-  const { riskProfile, riskReason } = classifyStepRisk(doc.steps)
+  const { riskProfile, riskReason } = classifyDocumentRisk(doc, componentId)
   const plainSteps: string[] = []
   appendNarrativeSteps(doc.steps, '', plainSteps)
   let totalStepCount = 0

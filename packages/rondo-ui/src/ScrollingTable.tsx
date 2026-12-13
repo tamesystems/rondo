@@ -134,6 +134,15 @@ function PageButton(handle: Handle<PageButtonProps>) {
   )
 }
 
+function computeTableMaxHeightPx(top: number, viewportHeight: number): number {
+  const remaining = Math.round(viewportHeight - top - 72)
+  // Avoid clamping multi-block pages (KPIs + charts above a table) into a cramped 320px inner scrollbox.
+  if (top > viewportHeight * 0.45 || remaining < 420) {
+    return Math.max(520, Math.round(viewportHeight * 0.68))
+  }
+  return remaining
+}
+
 function readViewport(node: HTMLElement): Viewport {
   const { scrollLeft, scrollTop, scrollWidth, scrollHeight, clientWidth, clientHeight } = node
   const top = node.getBoundingClientRect().top + window.scrollY
@@ -143,7 +152,7 @@ function readViewport(node: HTMLElement): Viewport {
     moreRight: scrollLeft + clientWidth < scrollWidth - 1,
     moreBelow: scrollTop + clientHeight < scrollHeight - 1,
     widthPx: clientWidth,
-    maxHeightPx: Math.max(320, Math.round(window.innerHeight - top - 72)),
+    maxHeightPx: computeTableMaxHeightPx(top, window.innerHeight),
     range: readRowRange(node),
   }
 }

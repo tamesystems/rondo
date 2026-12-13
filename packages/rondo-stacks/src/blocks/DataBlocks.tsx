@@ -217,8 +217,9 @@ export function renderFactsBlock(
                 localePrefs: resolveJdeLocalePreferences(ctx.user),
               })
             : formatDisplayValue(raw)
-          const previewing = text === '' && isEditor
-          const display = previewing ? sampleFactPreview(item.label, item.format) : text || '—'
+          const cleanText = text.trim()
+          const previewing = cleanText === '' && isEditor
+          const display = previewing ? sampleFactPreview(item.label, item.format) : cleanText || '—'
           return (
             <div key={item.label} mix={factItem}>
               <dt mix={factLabel}>{item.label}</dt>

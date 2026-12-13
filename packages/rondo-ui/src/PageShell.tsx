@@ -23,6 +23,8 @@ export interface PageHeaderProps {
   links?: readonly PageHeaderLink[] | undefined
   user?: PageHeaderUser | undefined
   theme?: ThemeMode | undefined
+  /** Compact embedded EnterpriseOne Classic Page bar (hides duplicate user/version, reserves JAS chevron safe-zone). */
+  compact?: boolean | undefined
   onToggleTheme?: (() => void) | undefined
   onPrint?: (() => void) | undefined
 }
@@ -65,6 +67,63 @@ function renderHeaderTools(
   )
 }
 
+function renderHeaderBrand(options: {
+  readonly title: string
+  readonly subtitle: string | undefined
+  readonly version: string | undefined
+  readonly icon: IconName | undefined
+  readonly compact: boolean
+}): RemixNode {
+  const { title, subtitle, version, icon, compact } = options
+  return (
+    <div
+      mix={css({
+        display: 'flex',
+        alignItems: 'center',
+        gap: '10px',
+        flex: '1 1 auto',
+        minWidth: 0,
+      })}
+    >
+      <span aria-hidden="true" mix={icon ? logo : brandLogo}>
+        {icon ? (
+          <Icon name={icon} size={14} color={color.headerAccent} />
+        ) : (
+          <RondoMark size={18} tone="dark" />
+        )}
+      </span>
+      <div
+        mix={css({
+          display: 'flex',
+          alignItems: 'baseline',
+          gap: '8px 10px',
+          flexWrap: compact ? 'nowrap' : 'wrap',
+          minWidth: 0,
+        })}
+      >
+        <h1 mix={[headerTitle, compact ? headerTitleCompact : undefined]}>{title}</h1>
+        {subtitle ? (
+          <p mix={[headerSub, compact ? headerSubCompact : undefined]}>{subtitle}</p>
+        ) : null}
+        {version && !compact ? <span mix={headerVersion}>Version {version}</span> : null}
+      </div>
+    </div>
+  )
+}
+
+function renderHeaderUserChip(user: PageHeaderUser | undefined, compact: boolean): RemixNode {
+  if (!user || compact) {
+    return null
+  }
+  return (
+    <span mix={userChip}>
+      Signed in as{' '}
+      <strong mix={css({ color: color.headerText, fontWeight: 600 })}>{user.userId}</strong>
+      {user.environment ? ` · ${user.environment}` : ''}
+    </span>
+  )
+}
+
 /** Standard Oracle JET Redwood EnterpriseOne Classic Page global header bar (.oj-color-invert). */
 export function PageHeader(handle: Handle<PageHeaderProps>) {
   return () => {
@@ -76,28 +135,14 @@ export function PageHeader(handle: Handle<PageHeaderProps>) {
       links = [],
       user,
       theme = 'light',
+      compact = false,
       onToggleTheme,
       onPrint,
     } = handle.props
     return (
-      <header mix={headerShell}>
-        <div mix={bar}>
-          <div mix={css({ display: 'flex', alignItems: 'center', gap: '10px', flex: '1 1 auto' })}>
-            <span aria-hidden="true" mix={icon ? logo : brandLogo}>
-              {icon ? (
-                <Icon name={icon} size={14} color={color.headerAccent} />
-              ) : (
-                <RondoMark size={18} tone="dark" />
-              )}
-            </span>
-            <div
-              mix={css({ display: 'flex', alignItems: 'baseline', gap: '10px', flexWrap: 'wrap' })}
-            >
-              <h1 mix={headerTitle}>{title}</h1>
-              {subtitle ? <p mix={headerSub}>{subtitle}</p> : null}
-              {version ? <span mix={headerVersion}>Version {version}</span> : null}
-            </div>
-          </div>
+      <header data-compact={compact ? 'true' : undefined} mix={headerShell}>
+        <div mix={[bar, compact ? barCompact : undefined]}>
+          {renderHeaderBrand({ title, subtitle, version, icon, compact })}
           {links.length > 0 ? (
             <nav aria-label="Help" mix={css({ display: 'flex', gap: '16px', fontSize: '13px' })}>
               {links.map((entry) => (
@@ -112,13 +157,7 @@ export function PageHeader(handle: Handle<PageHeaderProps>) {
             </nav>
           ) : null}
           {renderHeaderTools(theme, onToggleTheme, onPrint)}
-          {user ? (
-            <span mix={userChip}>
-              Signed in as{' '}
-              <strong mix={css({ color: color.headerText, fontWeight: 600 })}>{user.userId}</strong>
-              {user.environment ? ` · ${user.environment}` : ''}
-            </span>
-          ) : null}
+          {renderHeaderUserChip(user, compact)}
         </div>
         <div aria-hidden="true" mix={redwoodStripe} />
       </header>
@@ -133,12 +172,22 @@ export interface PageShellProps {
   theme?: ThemeMode | undefined
   dir?: 'ltr' | 'rtl' | undefined
   accessibilityMode?: boolean | undefined
+  /** Compact padding for embedded EnterpriseOne Classic Page iframes. */
+  compact?: boolean | undefined
 }
 
 /** Standard outer shell for an EnterpriseOne Classic Page (Oracle JET Redwood warm stone canvas). */
 export function PageShell(handle: Handle<PageShellProps>) {
   return () => {
-    const { header, children, overlay, theme = 'light', dir, accessibilityMode } = handle.props
+    const {
+      header,
+      children,
+      overlay,
+      theme = 'light',
+      dir,
+      accessibilityMode,
+      compact = false,
+    } = handle.props
     return (
       <div
         dir={dir}
@@ -148,7 +197,7 @@ export function PageShell(handle: Handle<PageShellProps>) {
         mix={[page, theme === 'dark' ? darkThemeScope : undefined]}
       >
         {header}
-        <main mix={content}>{children}</main>
+        <main mix={[content, compact ? contentCompact : undefined]}>{children}</main>
         {overlay}
       </div>
     )
@@ -179,10 +228,25 @@ const headerTitle = css({
   color: color.headerText,
 })
 
+const headerTitleCompact = css({
+  fontSize: '15px',
+  whiteSpace: 'nowrap',
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+})
+
 const headerSub = css({
   margin: 0,
   fontSize: '13px',
   color: color.headerMuted,
+})
+
+const headerSubCompact = css({
+  fontSize: '12px',
+  whiteSpace: 'nowrap',
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  '@media (max-width: 900px)': { display: 'none' },
 })
 
 const headerVersion = css({
@@ -209,6 +273,12 @@ const content = css({
   gap: '16px',
   gridTemplateColumns: 'minmax(0, 1fr)',
   ...pageBounds,
+  '@media (max-width: 1100px)': { padding: '14px 16px' },
+})
+
+const contentCompact = css({
+  padding: '14px 16px',
+  gap: '12px',
 })
 
 const bar = css({
@@ -218,6 +288,12 @@ const bar = css({
   gap: '8px 24px',
   flexWrap: 'wrap',
   ...pageBounds,
+})
+
+const barCompact = css({
+  padding: '7px 48px 7px 16px',
+  gap: '8px 14px',
+  flexWrap: 'nowrap',
 })
 
 const brandLogo = css({

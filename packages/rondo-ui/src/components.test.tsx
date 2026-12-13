@@ -4,9 +4,12 @@ import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import {
   ActionLink,
+  Banner,
   Button,
   DateField,
+  DetailDrawer,
   FilterBar,
+  LookupField,
   ModalDialog,
   PageHeader,
   PageShell,
@@ -265,5 +268,98 @@ describe('@tamesystems/rondo-ui components', () => {
     await vi.waitFor(() => {
       expect(el.querySelector('[role="tooltip"]')).toBeNull()
     })
+  })
+
+  it('TextField masks secrets when type="password" and fields wire aria-describedby', () => {
+    const el = mount(
+      <div>
+        <TextField id="jde-pass" label="Password" type="password" value="secret123" />
+        <DateField id="req-date" label="Requested" value="2026-12-10" hint="JDE date" error="Bad" />
+        <SwitchField id="auto-rel" label="Auto release" checked={false} hint="Immediate" />
+        <LookupField
+          id="cust-lk"
+          label="Customer"
+          value="4242"
+          hint="Address Book"
+          options={[{ value: '4242', label: 'Capital Systems' }]}
+          onChange={() => {}}
+        />
+      </div>,
+    )
+
+    const passInput = el.querySelector<HTMLInputElement>('#jde-pass')!
+    expect(passInput.type).toBe('password')
+
+    const dateInput = el.querySelector<HTMLInputElement>('#req-date')!
+    expect(dateInput.getAttribute('aria-describedby')).toBe('req-date-hint req-date-error')
+
+    const sw = el.querySelector<HTMLButtonElement>('#auto-rel')!
+    expect(sw.getAttribute('aria-describedby')).toBe('auto-rel-hint')
+    expect(el.querySelector('#auto-rel-hint')?.textContent).toBe('Immediate')
+
+    const combo = el.querySelector<HTMLInputElement>('#cust-lk')!
+    expect(combo.getAttribute('aria-describedby')).toBe('cust-lk-hint')
+  })
+
+  it('Banner renders a semantic tone icon and uses role="alert" for danger banners', () => {
+    const el = mount(
+      <div>
+        <Banner tone="info" headline="Heads up" />
+        <Banner tone="danger" headline="Connection failed" />
+      </div>,
+    )
+    const status = el.querySelector('[role="status"]')
+    const alert = el.querySelector('[role="alert"]')
+    expect(status).not.toBeNull()
+    expect(status?.querySelector('svg')).not.toBeNull()
+    expect(alert).not.toBeNull()
+    expect(alert?.querySelector('svg')).not.toBeNull()
+  })
+
+  it('DetailDrawer handles global Escape and restores trigger focus on unmount', () => {
+    const trigger = document.createElement('button')
+    trigger.textContent = 'Open drawer'
+    document.body.append(trigger)
+    trigger.focus()
+    expect(document.activeElement).toBe(trigger)
+
+    const onClose = vi.fn()
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    root.render(
+      <DetailDrawer title="Order Detail" onClose={onClose}>
+        <p>Body</p>
+      </DetailDrawer>,
+    )
+
+    // Focus moved inside drawer (close button)
+    expect(container.contains(document.activeElement)).toBe(true)
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    expect(onClose).toHaveBeenCalledOnce()
+
+    // Unmount restores focus back to the trigger
+    root.render(null)
+    expect(document.activeElement).toBe(trigger)
+
+    container.remove()
+    trigger.remove()
+  })
+
+  it('PageHeader compact mode omits version and duplicate user chip for embedded JAS pages', () => {
+    const el = mount(
+      <PageHeader
+        title="Lot Expiration QA"
+        subtitle="F4108 Workbench"
+        version="0.0.0+dirty"
+        user={{ userId: 'JDE', environment: 'JPS920' }}
+        compact
+      />,
+    )
+    expect(el.querySelector('header')?.getAttribute('data-compact')).toBe('true')
+    expect(el.textContent).toContain('Lot Expiration QA')
+    expect(el.textContent).not.toContain('Version 0.0.0+dirty')
+    expect(el.textContent).not.toContain('Signed in as')
   })
 })

@@ -136,12 +136,20 @@ function buildThemeVarMap(palette: Readonly<Record<keyof typeof lightColor, stri
   return vars
 }
 
+const selectChevronLight =
+  "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%235c5651' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E\")"
+
+const selectChevronDark =
+  "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23d4cec9' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E\")"
+
 /** Applies Oracle JET Redwood dark-mode variables, automatically reverting to light paper when printing. */
 export const darkThemeScope = css({
   ...buildThemeVarMap(darkColor),
+  '--e1-select-chevron': selectChevronDark,
   colorScheme: 'dark',
   '@media print': {
     ...buildThemeVarMap(lightColor),
+    '--e1-select-chevron': selectChevronLight,
     colorScheme: 'light',
   },
 })
@@ -290,8 +298,7 @@ export const input = css({
   ...focusVisible,
 })
 
-const selectChevronSvg =
-  "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%235c5651' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E\")"
+const selectChevronSvg = `var(--e1-select-chevron, ${selectChevronLight})`
 
 export const select = css({
   font: 'inherit',

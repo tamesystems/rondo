@@ -2,6 +2,7 @@ import { css, on, type RemixNode } from 'remix/component'
 
 import {
   Button,
+  card,
   color,
   FilterBar,
   Icon,
@@ -871,7 +872,7 @@ function renderTableRightTools(options: {
             onPress={() => void downloadTableXlsx(block.title, visibleColumns, visibleRows)}
           >
             <Icon name="download" size={14} />
-            Export Excel
+            Excel
           </Button>
           <Button
             size="sm"
@@ -1176,7 +1177,9 @@ function renderTableRowActions(options: {
 }): RemixNode {
   const { block, row, rowId, ctx, disabled, callbacks } = options
   const rowCtx: EvalContext = { ...ctx, item: row }
-  const hasLegacyAction = block.selectStateKey !== undefined || block.rowActions !== undefined
+  const hasLegacyAction =
+    block.rowActions !== undefined ||
+    (block.selectStateKey !== undefined && block.rowActionLabel !== undefined)
   const legacyDisabled =
     disabled ||
     (block.rowActionDisabled !== undefined && evaluatePredicate(block.rowActionDisabled, rowCtx))
@@ -1421,6 +1424,16 @@ function renderRowCheckboxCell(
   )
 }
 
+function resolveRowAriaSelected(
+  clickable: boolean,
+  activelySelected: boolean,
+): 'true' | 'false' | undefined {
+  if (!clickable) {
+    return undefined
+  }
+  return activelySelected ? 'true' : 'false'
+}
+
 function renderTableRow(options: {
   readonly block: Extract<StackBlock, { kind: 'table' }>
   readonly visibleColumns: readonly TableColumnSpec[]
@@ -1475,6 +1488,7 @@ function renderTableRow(options: {
       data-row=""
       data-edited={edited ? 'true' : undefined}
       data-selected={activelySelected ? 'true' : undefined}
+      aria-selected={resolveRowAriaSelected(clickable, activelySelected)}
       data-row-tone={matchedRule?.tone}
       title={matchedRule?.label}
       tabIndex={clickable ? 0 : undefined}
@@ -2237,7 +2251,10 @@ function tableHasActionColumn(
   isEditor: boolean,
   callbacks: BlockCallbacks,
 ): boolean {
-  if (block.selectStateKey !== undefined || block.rowActions !== undefined) {
+  if (
+    block.rowActions !== undefined ||
+    (block.selectStateKey !== undefined && block.rowActionLabel !== undefined)
+  ) {
     return true
   }
   if (block.rowButtons !== undefined && block.rowButtons.length > 0) {
@@ -2254,7 +2271,8 @@ function renderEmptyTableBlock(
   const canAdd = !isEditor && block.allowAddRow === true && callbacks.onAddTableRow !== undefined
   const revertBtn = renderTableRevertButton(block, isEditor, callbacks)
   return (
-    <div key={block.id} mix={emptyRowWrap}>
+    <section key={block.id} aria-label={block.title || 'Empty table'} mix={[card, emptyRowWrap]}>
+      {block.title.trim() !== '' ? <h3 mix={factsTitle}>{block.title}</h3> : null}
       <p mix={[muted, emptyState]}>{block.emptyMessage ?? 'No rows to display.'}</p>
       {canAdd || revertBtn !== null ? (
         <div mix={actionRow}>
@@ -2271,7 +2289,7 @@ function renderEmptyTableBlock(
           {revertBtn}
         </div>
       ) : null}
-    </div>
+    </section>
   )
 }
 

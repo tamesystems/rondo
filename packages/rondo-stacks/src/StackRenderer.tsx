@@ -287,8 +287,48 @@ function renderConfirmModal(
   )
 }
 
-function renderJournalRunActions(run: JournalRunRecord, session: StackSession): RemixNode {
+function renderDiscardControl(options: {
+  readonly runId: string
+  readonly confirming: boolean
+  readonly onRequestDiscard: (runId: string | undefined) => void
+  readonly onConfirmDiscard: () => void
+}): RemixNode {
+  if (options.confirming) {
+    return (
+      <>
+        <Button size="sm" variant="danger" onPress={options.onConfirmDiscard}>
+          Confirm discard
+        </Button>
+        <Button size="sm" variant="ghost" onPress={() => options.onRequestDiscard(undefined)}>
+          Cancel
+        </Button>
+      </>
+    )
+  }
+  return (
+    <Button size="sm" variant="ghost" onPress={() => options.onRequestDiscard(options.runId)}>
+      Discard
+    </Button>
+  )
+}
+
+function renderJournalRunActions(options: {
+  readonly run: JournalRunRecord
+  readonly session: StackSession
+  readonly confirmingDiscard: boolean
+  readonly onRequestDiscard: (runId: string | undefined) => void
+}): RemixNode {
+  const { run, session, confirmingDiscard, onRequestDiscard } = options
   const stepNum = run.currentStepIndex + 1
+  const discardControl = renderDiscardControl({
+    runId: run.runId,
+    confirming: confirmingDiscard,
+    onRequestDiscard,
+    onConfirmDiscard: () => {
+      onRequestDiscard(undefined)
+      void session.discardJournalRun(run.runId)
+    },
+  })
   if (run.status === 'paused_failed') {
     return (
       <div mix={journalActionRow}>
@@ -301,15 +341,7 @@ function renderJournalRunActions(run: JournalRunRecord, session: StackSession): 
         >
           {`Resume from Step ${stepNum}`}
         </Button>
-        <Button
-          size="sm"
-          variant="ghost"
-          onPress={() => {
-            void session.discardJournalRun(run.runId)
-          }}
-        >
-          Discard
-        </Button>
+        {discardControl}
       </div>
     )
   }
@@ -334,15 +366,7 @@ function renderJournalRunActions(run: JournalRunRecord, session: StackSession): 
         >
           {`Verified Absent — Retry Step ${stepNum}`}
         </Button>
-        <Button
-          size="sm"
-          variant="ghost"
-          onPress={() => {
-            void session.discardJournalRun(run.runId)
-          }}
-        >
-          Discard
-        </Button>
+        {discardControl}
       </div>
     )
   }
@@ -358,15 +382,7 @@ function renderJournalRunActions(run: JournalRunRecord, session: StackSession): 
         >
           Sync Queued
         </Button>
-        <Button
-          size="sm"
-          variant="ghost"
-          onPress={() => {
-            void session.discardJournalRun(run.runId)
-          }}
-        >
-          Discard
-        </Button>
+        {discardControl}
       </div>
     )
   }
@@ -383,10 +399,26 @@ function journalRunTone(status: JournalRunRecord['status']): Tone {
   return 'info'
 }
 
-function renderJournalRunsBanner(
-  runs: readonly JournalRunRecord[],
-  session: StackSession,
-): RemixNode {
+function formatJournalRunStatus(status: JournalRunRecord['status']): string {
+  if (status === 'paused_failed') {
+    return 'Paused — step failed'
+  }
+  if (status === 'paused_unconfirmed') {
+    return 'Paused — confirm in JD Edwards'
+  }
+  if (status === 'queued') {
+    return 'Queued for sync'
+  }
+  return status.replaceAll('_', ' ')
+}
+
+function renderJournalRunsBanner(options: {
+  readonly runs: readonly JournalRunRecord[]
+  readonly session: StackSession
+  readonly confirmDiscardRunId: string | undefined
+  readonly onRequestDiscard: (runId: string | undefined) => void
+}): RemixNode {
+  const { runs, session, confirmDiscardRunId, onRequestDiscard } = options
   const visible = runs.filter(
     (run) =>
       run.status === 'paused_failed' ||
@@ -407,10 +439,15 @@ function renderJournalRunsBanner(
           <div key={run.runId} data-journal-run={run.runId} mix={[card, journalRunCard]}>
             <Banner
               tone={journalRunTone(run.status)}
-              headline={`${run.label} — ${run.status.replace('_', ' ')}`}
+              headline={`${run.label} — ${formatJournalRunStatus(run.status)}`}
               guidance={activeStep?.message ? `${activeStep.message} (${summary})` : summary}
             />
-            {renderJournalRunActions(run, session)}
+            {renderJournalRunActions({
+              run,
+              session,
+              confirmingDiscard: confirmDiscardRunId === run.runId,
+              onRequestDiscard,
+            })}
           </div>
         )
       })}
@@ -503,20 +540,20 @@ function renderBulkSummaryPanel(
   )
 }
 
-function renderPendingReconcileBanner(
-  checkpoint: MutationCheckpoint | undefined,
+function formatReconcileCopy(
+  spec: StackSpec,
+  checkpoint: MutationCheckpoint,
   reconcileCheck: ReconcileCheckState,
-  onCheck: () => void,
-  onAcknowledge: () => void,
-): RemixNode {
-  if (checkpoint === undefined) {
-    return null
-  }
+): { readonly headline: string; readonly guidance: string } {
+  const bindingLabel = spec.orchestrations[checkpoint.bindingKey]?.label ?? checkpoint.label
   const headline =
     checkpoint.status === 'in-flight'
-      ? `Previous "${checkpoint.label}" was interrupted before EnterpriseOne replied`
-      : `Confirm "${checkpoint.label}" in JD Edwards before continuing`
-  const baseGuidance = `${checkpoint.message} (${checkpoint.orchestration}: ${checkpoint.inputsSummary}).`
+      ? `Previous "${bindingLabel}" was interrupted before EnterpriseOne replied`
+      : `Confirm "${bindingLabel}" in JD Edwards before continuing`
+  const baseGuidance =
+    checkpoint.inputsSummary !== ''
+      ? `${checkpoint.message} (${checkpoint.inputsSummary}).`
+      : `${checkpoint.message}.`
   let detailGuidance =
     'Check EnterpriseOne to confirm whether this write completed before sending another update.'
   if (reconcileCheck.phase === 'checked' && reconcileCheck.summary) {
@@ -524,21 +561,72 @@ function renderPendingReconcileBanner(
   } else if (reconcileCheck.error) {
     detailGuidance = `Check JDE failed: ${reconcileCheck.error}`
   }
+  return { headline, guidance: `${baseGuidance} ${detailGuidance}` }
+}
+
+function renderPendingReconcileBanner(options: {
+  readonly spec: StackSpec
+  readonly checkpoint: MutationCheckpoint | undefined
+  readonly reconcileCheck: ReconcileCheckState
+  readonly attested: boolean
+  readonly onToggleAttested: (next: boolean) => void
+  readonly onCheck: () => void
+  readonly onAcknowledge: () => void
+}): RemixNode {
+  const { spec, checkpoint, reconcileCheck, attested, onToggleAttested, onCheck, onAcknowledge } =
+    options
+  if (checkpoint === undefined) {
+    return null
+  }
+  const { headline, guidance } = formatReconcileCopy(spec, checkpoint, reconcileCheck)
   const checking = reconcileCheck.phase === 'checking'
+  const checkedLive = reconcileCheck.phase === 'checked'
+  const canContinue = !checking && (checkedLive || attested)
   return (
     <section aria-label="Reconcile unconfirmed update" mix={recoveryBox}>
-      <Banner tone="warning" headline={headline} guidance={`${baseGuidance} ${detailGuidance}`} />
+      <Banner tone="warning" headline={headline} guidance={guidance} />
+      {!checkedLive ? (
+        <label mix={reconcileAttestRow}>
+          <input
+            type="checkbox"
+            checked={attested}
+            disabled={checking}
+            mix={on('change', (event) => onToggleAttested(event.currentTarget.checked))}
+          />
+          <span>I verified in JD Edwards whether this update already posted</span>
+        </label>
+      ) : null}
       <div mix={summaryActions}>
-        <Button size="sm" variant="secondary" disabled={checking} onPress={onCheck}>
+        <Button
+          size="sm"
+          variant={checkedLive ? 'secondary' : 'primary'}
+          disabled={checking}
+          onPress={onCheck}
+        >
           {checking ? 'Checking JD Edwards…' : 'Check JDE'}
         </Button>
-        <Button size="sm" variant="primary" disabled={checking} onPress={onAcknowledge}>
+        <Button
+          size="sm"
+          variant={checkedLive ? 'primary' : 'secondary'}
+          disabled={!canContinue}
+          onPress={onAcknowledge}
+        >
           I checked JD Edwards — continue
         </Button>
       </div>
     </section>
   )
 }
+
+const reconcileAttestRow = css({
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '8px',
+  fontSize: '13px',
+  color: color.text,
+  cursor: 'pointer',
+  paddingInline: '2px',
+})
 
 function collectActiveFilterState(
   state: Readonly<Record<string, unknown>>,
@@ -552,9 +640,24 @@ function collectActiveFilterState(
   return out
 }
 
-function renderRuntimeBanners(session: StackSession, onCopySupportBundle?: () => void): RemixNode {
+interface BannerSafetyState {
+  reconcileAttestedId: string | undefined
+  confirmDiscardRunId: string | undefined
+}
+
+function renderRuntimeBanners(options: {
+  readonly spec: StackSpec
+  readonly session: StackSession
+  readonly safety: BannerSafetyState
+  readonly render: () => void
+  readonly onCopySupportBundle?: (() => void) | undefined
+}): RemixNode {
+  const { spec, session, safety, render, onCopySupportBundle } = options
   const snap = session.snapshot
   const progress = snap.bulkProgress
+  const pending = snap.pendingReconcile
+  const pendingId = pending !== undefined ? `${pending.bindingKey}:${pending.updatedAt}` : undefined
+  const attested = pendingId !== undefined && safety.reconcileAttestedId === pendingId
   return (
     <>
       {!snap.gatewayConnected ? (
@@ -573,16 +676,33 @@ function renderRuntimeBanners(session: StackSession, onCopySupportBundle?: () =>
             .join(' · ')}
         />
       ) : null}
-      {renderPendingReconcileBanner(
-        snap.pendingReconcile,
-        snap.reconcileCheck,
-        () => {
+      {renderPendingReconcileBanner({
+        spec,
+        checkpoint: snap.pendingReconcile,
+        reconcileCheck: snap.reconcileCheck,
+        attested,
+        onToggleAttested: (next) => {
+          safety.reconcileAttestedId = next ? pendingId : undefined
+          render()
+        },
+        onCheck: () => {
           void session.checkPendingReconcile()
         },
-        () => session.acknowledgeReconcile(),
-      )}
+        onAcknowledge: () => {
+          safety.reconcileAttestedId = undefined
+          session.acknowledgeReconcile()
+        },
+      })}
       {renderRecoveredBulkBanner(snap.recoveredBulk, () => session.dismissRecoveredBulk())}
-      {renderJournalRunsBanner(snap.journalRuns, session)}
+      {renderJournalRunsBanner({
+        runs: snap.journalRuns,
+        session,
+        confirmDiscardRunId: safety.confirmDiscardRunId,
+        onRequestDiscard: (runId) => {
+          safety.confirmDiscardRunId = runId
+          render()
+        },
+      })}
       {progress ? (
         <Banner
           tone="info"
@@ -891,6 +1011,8 @@ function renderRuntimeChrome(
   activeCard: StackSpec['cards'][number],
   session: StackSession,
   refresh: RefreshBarConfig | undefined,
+  safety: BannerSafetyState,
+  render: () => void,
   onOpenEmail: () => void,
   onOpenActivity: () => void,
   onCopySupportBundle: () => void,
@@ -934,7 +1056,7 @@ function renderRuntimeChrome(
           {utilities}
         </div>
       ) : null}
-      {renderRuntimeBanners(session, onCopySupportBundle)}
+      {renderRuntimeBanners({ spec, session, safety, render, onCopySupportBundle })}
       {renderCardSubtitleRow(hasTabs, cardDescText, utilities)}
     </>
   )
@@ -1476,6 +1598,7 @@ function renderStackBody(options: {
   readonly editor: StackCanvasEditor | undefined
   readonly refresh: RefreshBarConfig | undefined
   readonly email: EmailDraftState
+  readonly safety: BannerSafetyState
   readonly activityOpen: boolean
   readonly onOpenEmail: () => void
   readonly onOpenActivity: () => void
@@ -1491,6 +1614,7 @@ function renderStackBody(options: {
     editor,
     refresh,
     email,
+    safety,
     activityOpen,
     onOpenEmail,
     onOpenActivity,
@@ -1519,6 +1643,8 @@ function renderStackBody(options: {
         activeCard,
         session,
         refresh,
+        safety,
+        render,
         onOpenEmail,
         onOpenActivity,
         copySupportBundle,
@@ -1749,6 +1875,10 @@ export function StackRenderer(handle: Handle<StackRendererProps>) {
   const roleHydration: RoleHydrationState = { roles: undefined, key: '' }
   const refreshCtrl: AutoRefreshController = { paused: false, activeKey: '', timerId: undefined }
   const ui = { activityOpen: false, shortcutsOpen: false }
+  const safety: BannerSafetyState = {
+    reconcileAttestedId: undefined,
+    confirmDiscardRunId: undefined,
+  }
   const effects: RendererEffectsState = { lastErrorSig: '', lastSimScanSeq: 0 }
   let rootEl: HTMLDivElement | undefined
   bindStackRendererLifecycle({
@@ -1856,6 +1986,7 @@ export function StackRenderer(handle: Handle<StackRendererProps>) {
           editor,
           refresh,
           email,
+          safety,
           activityOpen: ui.activityOpen,
           onOpenEmail: () => {
             email.open = true

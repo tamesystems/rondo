@@ -44,7 +44,7 @@ export function Field(handle: Handle<FieldProps>) {
   }
 }
 
-function describedBy(id: string, hint?: string, error?: string): string | undefined {
+export function describedBy(id: string, hint?: string, error?: string): string | undefined {
   const ids = [hint ? `${id}-hint` : undefined, error ? `${id}-error` : undefined].filter(
     (entry): entry is string => entry !== undefined,
   )
@@ -68,7 +68,87 @@ export interface TextFieldProps {
   onChange?: ((value: string) => void) | undefined
 }
 
-/** Standard text or number input with Oracle JET Redwood border, focus ring, and error semantics. */
+function renderTextControl(options: {
+  readonly id: string
+  readonly type: 'text' | 'number' | 'password'
+  readonly value: string
+  readonly placeholder: string | undefined
+  readonly disabled: boolean
+  readonly readOnly: boolean
+  readonly maxLength: number | undefined
+  readonly min: number | undefined
+  readonly max: number | undefined
+  readonly step: number | 'any' | undefined
+  readonly invalid: 'true' | undefined
+  readonly desc: string | undefined
+  readonly handleInput: ReturnType<typeof on<HTMLInputElement, 'input'>>
+}) {
+  const {
+    id,
+    type,
+    value,
+    placeholder,
+    disabled,
+    readOnly,
+    maxLength,
+    min,
+    max,
+    step,
+    invalid,
+    desc,
+    handleInput,
+  } = options
+  if (type === 'number') {
+    return (
+      <input
+        id={id}
+        type="number"
+        value={value}
+        placeholder={placeholder}
+        disabled={disabled}
+        readOnly={readOnly}
+        min={min}
+        max={max}
+        step={step}
+        aria-invalid={invalid}
+        aria-describedby={desc}
+        mix={[input, handleInput]}
+      />
+    )
+  }
+  if (type === 'password') {
+    return (
+      <input
+        id={id}
+        type="password"
+        value={value}
+        placeholder={placeholder}
+        disabled={disabled}
+        readOnly={readOnly}
+        maxLength={maxLength}
+        aria-invalid={invalid}
+        aria-describedby={desc}
+        mix={[input, handleInput]}
+      />
+    )
+  }
+  return (
+    <input
+      id={id}
+      type="text"
+      value={value}
+      placeholder={placeholder}
+      disabled={disabled}
+      readOnly={readOnly}
+      maxLength={maxLength}
+      aria-invalid={invalid}
+      aria-describedby={desc}
+      mix={[input, handleInput]}
+    />
+  )
+}
+
+/** Standard text, password, or number input with Oracle JET Redwood border, focus ring, and error semantics. */
 export function TextField(handle: Handle<TextFieldProps>) {
   return () => {
     const {
@@ -94,35 +174,21 @@ export function TextField(handle: Handle<TextFieldProps>) {
     const desc = describedBy(id, hint, error)
     return (
       <Field id={id} label={label} hint={hint} error={error}>
-        {type === 'number' ? (
-          <input
-            id={id}
-            type="number"
-            value={value}
-            placeholder={placeholder}
-            disabled={disabled}
-            readOnly={readOnly}
-            min={min}
-            max={max}
-            step={step}
-            aria-invalid={invalid}
-            aria-describedby={desc}
-            mix={[input, handleInput]}
-          />
-        ) : (
-          <input
-            id={id}
-            type="text"
-            value={value}
-            placeholder={placeholder}
-            disabled={disabled}
-            readOnly={readOnly}
-            maxLength={maxLength}
-            aria-invalid={invalid}
-            aria-describedby={desc}
-            mix={[input, handleInput]}
-          />
-        )}
+        {renderTextControl({
+          id,
+          type,
+          value,
+          placeholder,
+          disabled,
+          readOnly,
+          maxLength,
+          min,
+          max,
+          step,
+          invalid,
+          desc,
+          handleInput,
+        })}
       </Field>
     )
   }

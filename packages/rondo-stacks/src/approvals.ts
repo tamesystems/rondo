@@ -9,6 +9,7 @@ export type ApprovalSlaStatus = 'none' | 'ok' | 'warning' | 'breached'
 
 export interface EvaluatedApprovalDecision {
   readonly amount: number
+  readonly hasAmount: boolean
   readonly requiredTier: ApprovalTierSpec | undefined
   readonly authorized: boolean
   readonly operatorRoles: readonly string[]
@@ -40,18 +41,23 @@ export interface JdeApprovalWorkflowBlueprint {
   }
 }
 
-function toFiniteAmount(value: unknown): number {
+function parseOptionalAmount(value: unknown): {
+  readonly hasAmount: boolean
+  readonly amount: number
+} {
   if (typeof value === 'number' && Number.isFinite(value)) {
-    return value
+    return { hasAmount: true, amount: value }
   }
   if (typeof value === 'string') {
     const cleaned = value.replaceAll(',', '').trim()
-    const parsed = Number(cleaned)
-    if (Number.isFinite(parsed)) {
-      return parsed
+    if (cleaned !== '') {
+      const parsed = Number(cleaned)
+      if (Number.isFinite(parsed)) {
+        return { hasAmount: true, amount: parsed }
+      }
     }
   }
-  return 0
+  return { hasAmount: false, amount: 0 }
 }
 
 /** Selects the lowest approval tier whose `maxAmount` covers `amount`, or the unbounded top tier. */
@@ -74,6 +80,17 @@ export function resolveApprovalTier(
   return unbounded ?? bounded[bounded.length - 1]
 }
 
+const COMPACT_JDE_DATE = /^(\d{4})(\d{2})(\d{2})$/
+
+function parseSlaTimestampMs(raw: string): number {
+  const trimmed = raw.trim()
+  const compact = COMPACT_JDE_DATE.exec(trimmed)
+  if (compact !== null) {
+    return Date.parse(`${compact[1]}-${compact[2]}-${compact[3]}T00:00:00Z`)
+  }
+  return Date.parse(trimmed)
+}
+
 function evaluateSla(
   submittedAtRaw: string | undefined,
   slaHours: number | undefined,
@@ -86,7 +103,7 @@ function evaluateSla(
   if (slaHours === undefined || slaHours <= 0 || !submittedAtRaw) {
     return { slaStatus: 'none', hoursElapsed: undefined, hoursRemaining: undefined }
   }
-  const submittedMs = Date.parse(submittedAtRaw)
+  const submittedMs = parseSlaTimestampMs(submittedAtRaw)
   if (!Number.isFinite(submittedMs)) {
     return { slaStatus: 'none', hoursElapsed: undefined, hoursRemaining: undefined }
   }
@@ -132,7 +149,7 @@ export function evaluateApprovalDecision(
     readonly nowMs?: number | undefined
   },
 ): EvaluatedApprovalDecision {
-  const amount = toFiniteAmount(evaluateExpr(policy.amountExpr, ctx))
+  const { hasAmount, amount } = parseOptionalAmount(evaluateExpr(policy.amountExpr, ctx))
   const requiredTier = resolveApprovalTier(policy.tiers, amount)
   const operatorRoles = collectOperatorRoles(ctx)
   const authorized = isRoleAuthorized(requiredTier?.role, operatorRoles)
@@ -143,6 +160,7 @@ export function evaluateApprovalDecision(
 
   return {
     amount,
+    hasAmount,
     requiredTier,
     authorized,
     operatorRoles,

@@ -793,9 +793,11 @@ function renderBakedPage(
   onToggleTheme: () => void,
 ): RemixNode {
   const e1 = conn.enterpriseOne
+  const embeddedInJas = findHost() !== undefined
   return (
     <PageShell
       theme={theme}
+      compact={embeddedInJas}
       header={
         <PageHeader
           title={bakedSpec.meta.title}
@@ -803,6 +805,7 @@ function renderBakedPage(
           version={buildVersion}
           user={e1?.user}
           theme={theme}
+          compact={embeddedInJas}
           onToggleTheme={onToggleTheme}
           onPrint={bakedSpec.meta.printable !== false ? () => window.print() : undefined}
         />

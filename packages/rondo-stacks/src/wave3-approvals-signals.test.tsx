@@ -3,7 +3,7 @@
 import { createRoot } from 'remix/component'
 import { describe, expect, it } from 'vite-plus/test'
 
-import type { EnterpriseOne } from '@tamesystems/rondo-host'
+import { OutcomeUnknownError, type EnterpriseOne } from '@tamesystems/rondo-host'
 
 import {
   computeSpcWindowStats,
@@ -273,5 +273,241 @@ describe('Phase 20 Wave 3 — ApprovalPolicy, DecisionBar, JDE Workflow export, 
 
     session.dispose()
     bridge.dispose?.()
+  })
+
+  it('omits "$0" escalation copy for non-monetary policies, disables unauthorized textarea, and parses compact YYYYMMDD SLA dates', async () => {
+    const nonMonetaryDecision = evaluateApprovalDecision(
+      {
+        label: 'QA Sign-Off',
+        amountExpr: { $state: 'missingAmount' },
+        approveBinding: 'approve',
+        approveInputs: {},
+        tiers: [{ id: 'qa', label: 'QA Specialist', role: 'QA_SPEC', slaHours: 24 }],
+      },
+      {
+        state: {},
+        user: { userId: 'CLERK', role: 'OPERATOR', environment: 'JPS920' },
+        now: new Date('2026-12-12T12:00:00Z'),
+      },
+      { submittedAtExpr: '20261210' },
+    )
+    expect(nonMonetaryDecision.hasAmount).toBe(false)
+    expect(nonMonetaryDecision.slaStatus).toBe('breached')
+
+    const spec: StackSpec = {
+      version: 1,
+      meta: { id: 'sprint1-qa-ui', title: 'QA Disposition' },
+      orchestrations: {
+        approve: {
+          name: 'ORCH_QA_APPROVE',
+          label: 'Approve Lot',
+          mode: 'mutation',
+          inputFormat: 'inputs',
+        },
+      },
+      approvals: {
+        qaSignOff: {
+          label: 'QA Sign-Off',
+          amountExpr: { $state: 'missingAmount' },
+          approveBinding: 'approve',
+          approveInputs: {},
+          tiers: [{ id: 'qa', label: 'QA Specialist', role: 'QA_SPEC' }],
+        },
+      },
+      initialState: {
+        lots: [{ lot: 'L-1', status: ' ' }],
+        emptyRows: [],
+        selectedLot: { lot: 'L-1', status: ' ' },
+      },
+      initialCard: 'main',
+      cards: [
+        {
+          id: 'main',
+          title: 'Main',
+          blocks: [
+            {
+              kind: 'table',
+              id: 'lots-table',
+              title: 'Lots',
+              rowsPath: 'lots',
+              selectStateKey: 'selectedLot',
+              columns: [{ key: 'lot', label: 'Lot' }],
+            },
+            {
+              kind: 'table',
+              id: 'empty-table',
+              title: 'Empty Watchlist',
+              rowsPath: 'emptyRows',
+              emptyMessage: 'No quarantined lots.',
+              columns: [{ key: 'lot', label: 'Lot' }],
+            },
+            {
+              kind: 'facts',
+              id: 'lot-facts',
+              title: 'Selected Lot',
+              items: [{ label: 'Lot Status', value: { $state: 'selectedLot.status' } }],
+            },
+            { kind: 'decisionBar', id: 'qa-bar', policyId: 'qaSignOff' },
+          ],
+        },
+      ],
+    }
+
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    root.render(
+      <StackRenderer
+        spec={spec}
+        enterpriseOne={{
+          user: { userId: 'CLERK', role: 'OPERATOR', environment: 'JPS920' },
+          client: {
+            async invoke() {
+              return { jde__status: 'SUCCESS' }
+            },
+          },
+        }}
+      />,
+    )
+    await flushUi()
+
+    // Non-monetary escalation copy must never show "$0"
+    expect(host.textContent).toContain('Approval requires the "QA_SPEC" role (QA Specialist).')
+    expect(host.textContent).not.toContain('$0')
+
+    // Unauthorized justification textarea is disabled
+    const textarea = host.querySelector<HTMLTextAreaElement>('textarea')
+    expect(textarea?.disabled).toBe(true)
+
+    // Whitespace-only JDE value ' ' renders em-dash fallback in facts
+    const ddText = host.querySelector('dd')?.textContent?.trim()
+    expect(ddText).toBe('—')
+
+    // Select-only table omits redundant "Action" column
+    const headers = [...host.querySelectorAll('th')].map((th) => th.textContent?.trim())
+    expect(headers).not.toContain('Action')
+
+    // Empty table is framed in a section with its heading
+    const emptySection = host.querySelector('section[aria-label="Empty Watchlist"]')
+    expect(emptySection?.querySelector('h3')?.textContent).toBe('Empty Watchlist')
+    expect(emptySection?.textContent).toContain('No quarantined lots.')
+
+    root.dispose()
+    host.remove()
+  })
+
+  it('guards web reconcile continuation until Check JDE runs or operator checks explicit attestation', async () => {
+    const spec: StackSpec = {
+      version: 1,
+      meta: { id: 'sprint1-reconcile-guard', title: 'Reconcile Guard' },
+      orchestrations: {
+        writeOrder: {
+          name: 'ORCH_WRITE',
+          label: 'Release Order',
+          mode: 'mutation',
+          inputFormat: 'inputs',
+          reconcileBinding: { bindingKey: 'checkOrder', inputs: {} },
+        },
+        checkOrder: {
+          name: 'ORCH_CHECK',
+          label: 'Check Order',
+          mode: 'query',
+          inputFormat: 'inputs',
+        },
+      },
+      initialState: {},
+      initialCard: 'home',
+      cards: [
+        {
+          id: 'home',
+          title: 'Home',
+          blocks: [
+            {
+              kind: 'actions',
+              id: 'acts',
+              buttons: [
+                {
+                  id: 'go',
+                  label: 'Release',
+                  actions: [{ type: 'callOrchestration', binding: 'writeOrder', inputs: {} }],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    }
+
+    const storageMap = new Map<string, string>()
+    const memStorage = {
+      getItem: (k: string) => storageMap.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        storageMap.set(k, v)
+      },
+      removeItem: (k: string) => {
+        storageMap.delete(k)
+      },
+      clear: () => storageMap.clear(),
+      key: (i: number) => [...storageMap.keys()][i] ?? null,
+      get length() {
+        return storageMap.size
+      },
+    }
+    const env: StackRuntimeEnv = {
+      ownerId: 'reconcile-ui-test',
+      now: () => 1_700_000_000_000,
+      locks: () => undefined,
+      storage: () => memStorage,
+      setTimeout: (fn, ms) => setTimeout(fn, ms),
+      clearTimeout: (h) => clearTimeout(h),
+    }
+
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    root.render(
+      <StackRenderer
+        spec={spec}
+        runtimeEnv={env}
+        enterpriseOne={{
+          user: { userId: 'OP', environment: 'JDV920' },
+          client: {
+            async invoke(name) {
+              if (name === 'ORCH_WRITE') {
+                throw new OutcomeUnknownError('504 Gateway Timeout')
+              }
+              return { status: 'Not Posted' }
+            },
+          },
+        }}
+      />,
+    )
+    await flushUi()
+
+    const releaseBtn = [...host.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'Release',
+    )
+    releaseBtn?.click()
+    await flushUi(30)
+
+    // Continue button must start DISABLED until checkbox checked or Check JDE completes
+    const findContinue = () =>
+      [...host.querySelectorAll('button')].find((b) =>
+        b.textContent?.includes('I checked JD Edwards'),
+      )
+    expect(findContinue()?.disabled).toBe(true)
+
+    // Checking explicit attestation unlocks continue
+    const checkbox = host.querySelector<HTMLInputElement>(
+      'section[aria-label="Reconcile unconfirmed update"] input[type="checkbox"]',
+    )
+    expect(checkbox).not.toBeNull()
+    checkbox!.checked = true
+    checkbox!.dispatchEvent(new Event('change', { bubbles: true }))
+    await flushUi()
+    expect(findContinue()?.disabled).toBe(false)
+
+    root.dispose()
+    host.remove()
   })
 })

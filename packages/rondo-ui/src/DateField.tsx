@@ -1,6 +1,6 @@
 import { on, type Handle } from 'remix/component'
 
-import { Field } from './Field.tsx'
+import { Field, describedBy } from './Field.tsx'
 import { input } from './styles.ts'
 
 export interface DateFieldProps {
@@ -70,6 +70,7 @@ export function DateField(handle: Handle<DateFieldProps>) {
           value={toIsoDateValue(value)}
           disabled={disabled}
           aria-invalid={error ? 'true' : undefined}
+          aria-describedby={describedBy(id, hint, error)}
           mix={[
             input,
             on('change', (event) => onChange?.(toJdeDateValue(event.currentTarget.value))),

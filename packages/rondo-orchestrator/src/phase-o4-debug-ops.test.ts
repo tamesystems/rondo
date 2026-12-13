@@ -39,6 +39,41 @@ describe('Orchestrator Studio Phase O-4: narrative explorer, test suites, step d
     expect(hits.some((h) => h.omwObjectName === 'SREQ_260101010')).toBe(true)
     const allHits = await searchAcrossStudioCatalog(client, '')
     expect(allHits.length).toBeGreaterThanOrEqual(8)
+
+    // Standalone Form Request component must classify as mutates-jde (never false read-only)
+    const formReqSingle = await client.getSingleUdo('SREQ', 'SREQ_260101012')
+    const formReqDoc = parseOrchestrationMetadata(formReqSingle.metaData, {
+      omwObjectName: formReqSingle.omwObjectName,
+      name: formReqSingle.name,
+      lifecycle: formReqSingle.lifecycle,
+    })
+    expect(summarizeOrchestrationNarrative(formReqDoc, [], [], 'form_request').riskProfile).toBe(
+      'mutates-jde',
+    )
+    // Even without explicit componentId, rawSnapshot formName classifies as mutates-jde
+    expect(summarizeOrchestrationNarrative(formReqDoc).riskProfile).toBe('mutates-jde')
+
+    // Standalone mutating Logic Extension classifies as mutates-jde; read-only fetchSingle stays read-only
+    const lexWriteDoc = parseOrchestrationMetadata(
+      {
+        name: 'LEX_UpdateLot',
+        statements: [{ kind: 'table_io', table: 'F4108', operation: 'update' }],
+      },
+      { omwObjectName: 'LEX_W1', name: 'LEX_UpdateLot', lifecycle: 'draft' },
+    )
+    expect(
+      summarizeOrchestrationNarrative(lexWriteDoc, [], [], 'logic_extension').riskProfile,
+    ).toBe('mutates-jde')
+    const lexReadDoc = parseOrchestrationMetadata(
+      {
+        name: 'LEX_ReadLot',
+        statements: [{ kind: 'table_io', table: 'F4108', operation: 'fetchSingle' }],
+      },
+      { omwObjectName: 'LEX_R1', name: 'LEX_ReadLot', lifecycle: 'draft' },
+    )
+    expect(summarizeOrchestrationNarrative(lexReadDoc, [], [], 'logic_extension').riskProfile).toBe(
+      'read-only',
+    )
   })
 
   it('auto-generates contract test suites, runs dry & live assertions, and captures sanitized golden fixtures', async () => {

@@ -192,7 +192,7 @@ export const searchInput = css({
   font: 'inherit',
   fontSize: '13px',
   height: '32px',
-  width: '200px',
+  width: '164px',
   maxWidth: '100%',
   padding: '0 10px 0 30px',
   border: `1px solid ${color.borderStrong}`,
@@ -367,6 +367,7 @@ export const uploadTitleWrap = css({ display: 'grid', gap: '2px', minWidth: 0 })
 export const uploadDesc = css({ margin: 0, fontSize: '12px', lineHeight: 1.4 })
 export const uploadActions = css({ display: 'flex', alignItems: 'center', gap: '6px' })
 export const uploadBtnLabel = css({
+  position: 'relative',
   display: 'inline-flex',
   alignItems: 'center',
   gap: '6px',
@@ -381,9 +382,21 @@ export const uploadBtnLabel = css({
   cursor: 'pointer',
   transition: 'background-color 120ms ease, border-color 120ms ease',
   '&:hover': { background: color.actionHover, borderColor: color.actionHover },
+  '&:focus-within': { outline: `2px solid ${color.focus}`, outlineOffset: '2px' },
 })
 export const uploadBtnDisabled = css({ opacity: 0.65, cursor: 'default' })
-export const hiddenFileInput = css({ display: 'none' })
+export const hiddenFileInput = css({
+  position: 'absolute',
+  width: '1px',
+  height: '1px',
+  padding: 0,
+  margin: '-1px',
+  overflow: 'hidden',
+  clip: 'rect(0 0 0 0)',
+  whiteSpace: 'nowrap',
+  border: 0,
+  opacity: 0,
+})
 export const uploadMetaLine = css({ margin: 0, fontSize: '12px' })
 export const uploadErrorText = css({
   margin: 0,
@@ -500,6 +513,7 @@ export const removeRowBtn = css({
 export const emptyRowWrap = css({
   display: 'grid',
   gap: '8px',
+  padding: '14px 16px',
 })
 export const chartCard = css({
   padding: '14px 16px',
@@ -687,6 +701,7 @@ export const attachUploadRow = css({
   borderTop: `1px solid ${color.border}`,
 })
 export const attachUploadBtn = css({
+  position: 'relative',
   display: 'inline-flex',
   alignItems: 'center',
   gap: '6px',
@@ -699,6 +714,7 @@ export const attachUploadBtn = css({
   fontWeight: 600,
   cursor: 'pointer',
   '&:hover': { background: color.surfaceSubtle },
+  '&:focus-within': { outline: `2px solid ${color.focus}`, outlineOffset: '2px' },
 })
 export const attachUploadDisabled = css({ opacity: 0.55, pointerEvents: 'none' })
 export const attachUploadHint = css({ fontSize: '11.5px' })

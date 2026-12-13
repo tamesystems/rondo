@@ -95,7 +95,7 @@ const tooltipWrap = css({
 const tooltipBubble = css({
   position: 'absolute',
   top: 'calc(100% + 6px)',
-  zIndex: 60,
+  zIndex: 800,
   display: 'inline-flex',
   alignItems: 'center',
   gap: '6px',
@@ -108,7 +108,14 @@ const tooltipBubble = css({
   lineHeight: 1.3,
   whiteSpace: 'nowrap',
   boxShadow: '0 4px 12px rgba(20, 20, 20, 0.22)',
-  pointerEvents: 'none',
+  '&::before': {
+    content: '""',
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    top: '-8px',
+    height: '8px',
+  },
 })
 
 const tooltipCenter = css({
@@ -135,10 +142,10 @@ const kbdChip = css({
   alignItems: 'center',
   padding: '1px 5px',
   borderRadius: '4px',
-  background: 'rgba(255, 255, 255, 0.16)',
-  color: '#FFFFFF',
+  background: 'color-mix(in srgb, currentColor 14%, transparent)',
+  color: color.actionText,
   fontFamily: font.mono,
-  fontSize: '11px',
+  fontSize: '12px',
   fontWeight: 600,
   lineHeight: 1.3,
 })

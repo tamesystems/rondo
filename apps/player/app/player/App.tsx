@@ -696,10 +696,12 @@ export function StackPlayerApp(handle: Handle<StackPlayerAppProps>) {
     if (isEmbedded && st.activeSpec !== undefined && e1 !== undefined) {
       return renderEmbeddedPlayer(st.activeSpec, e1, theme)
     }
+    const embeddedInJas = findHost() !== undefined
 
     return (
       <PageShell
         theme={theme}
+        compact={embeddedInJas}
         dir={shellDir(e1)}
         accessibilityMode={e1?.user.accessibilityMode}
         header={
@@ -709,6 +711,7 @@ export function StackPlayerApp(handle: Handle<StackPlayerAppProps>) {
             version={buildVersion}
             user={e1?.user}
             theme={theme}
+            compact={embeddedInJas}
             onToggleTheme={toggleTheme}
             onPrint={st.activeSpec ? () => window.print() : undefined}
           />

@@ -1,6 +1,6 @@
 import { css, on, type Handle, type RemixNode } from 'remix/component'
 
-import { Field, type SelectOption } from './Field.tsx'
+import { Field, describedBy, type SelectOption } from './Field.tsx'
 import { Icon } from './icons.tsx'
 import { requestRender } from './render.ts'
 import { color, input, muted } from './styles.ts'
@@ -86,6 +86,7 @@ function renderListbox(options: {
         return (
           <button
             key={opt.value}
+            id={`${listId}-opt-${idx}`}
             type="button"
             role="option"
             aria-selected={selected}
@@ -190,6 +191,8 @@ function renderClearButton(label: string, visible: boolean, onClear: () => void)
         clearBtn,
         on('mousedown', (event) => {
           event.preventDefault()
+        }),
+        on('click', () => {
           onClear()
         }),
       ]}
@@ -253,9 +256,14 @@ export function LookupField(handle: Handle<LookupFieldProps>) {
               role="combobox"
               aria-expanded={st.open}
               aria-controls={listId}
+              aria-activedescendant={
+                st.open && shown[st.activeIndex] !== undefined
+                  ? `${listId}-opt-${st.activeIndex}`
+                  : undefined
+              }
               aria-autocomplete="list"
               aria-invalid={error ? 'true' : undefined}
-              aria-describedby={hint || error ? `${id}-desc` : undefined}
+              aria-describedby={describedBy(id, hint, error)}
               value={displayText}
               placeholder={placeholder ?? 'Type to search…'}
               disabled={disabled}
@@ -345,6 +353,7 @@ const clearBtn = css({
   justifyContent: 'center',
   cursor: 'pointer',
   '&:hover': { background: color.surfaceSubtle, color: color.text },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
 })
 const listbox = css({
   position: 'absolute',

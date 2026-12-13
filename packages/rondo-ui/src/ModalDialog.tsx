@@ -19,6 +19,21 @@ export interface ModalDialogProps {
  * surface styling.
  */
 export function ModalDialog(handle: Handle<ModalDialogProps>) {
+  const previouslyFocused =
+    typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+      ? document.activeElement
+      : undefined
+
+  handle.signal.addEventListener(
+    'abort',
+    () => {
+      if (previouslyFocused !== undefined && previouslyFocused.isConnected) {
+        previouslyFocused.focus()
+      }
+    },
+    { once: true },
+  )
+
   return () => {
     const {
       title,

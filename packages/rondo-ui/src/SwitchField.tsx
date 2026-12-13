@@ -1,5 +1,6 @@
 import { css, on, type Handle } from 'remix/component'
 
+import { describedBy } from './Field.tsx'
 import { color, muted } from './styles.ts'
 
 export interface SwitchFieldProps {
@@ -32,6 +33,7 @@ export function SwitchField(handle: Handle<SwitchFieldProps>) {
           role="switch"
           aria-checked={checked}
           aria-invalid={error ? 'true' : undefined}
+          aria-describedby={describedBy(id, hint, error)}
           disabled={disabled}
           mix={[
             track,
@@ -49,7 +51,11 @@ export function SwitchField(handle: Handle<SwitchFieldProps>) {
           <label for={id} mix={labelText}>
             {label}
           </label>
-          {hint ? <p mix={[muted, hintText]}>{hint}</p> : null}
+          {hint ? (
+            <p id={`${id}-hint`} mix={[muted, hintText]}>
+              {hint}
+            </p>
+          ) : null}
           {error ? (
             <p id={`${id}-error`} role="alert" mix={errorText}>
               {error}
@@ -71,8 +77,8 @@ const row = css({
 const track = css({
   position: 'relative',
   flex: 'none',
-  width: '40px',
-  height: '22px',
+  width: '44px',
+  height: '24px',
   padding: 0,
   borderRadius: '999px',
   border: '1px solid transparent',
@@ -88,15 +94,15 @@ const trackOff = css({ background: color.borderStrong })
 const thumb = css({
   position: 'absolute',
   top: '2px',
-  width: '16px',
-  height: '16px',
+  width: '18px',
+  height: '18px',
   borderRadius: '999px',
-  background: '#FFFFFF',
+  background: color.surface,
   transition: 'transform 120ms ease',
 })
 
 const thumbOff = css({ left: '2px', transform: 'translateX(0)' })
-const thumbOn = css({ left: '2px', transform: 'translateX(18px)' })
+const thumbOn = css({ left: '2px', transform: 'translateX(20px)' })
 
 const textCol = css({ display: 'grid', gap: '2px', minWidth: 0 })
 const labelText = css({ fontSize: '13px', fontWeight: 600, color: color.text, cursor: 'pointer' })

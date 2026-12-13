@@ -1,5 +1,6 @@
 import { css, type Handle, type RemixNode } from 'remix/component'
 
+import { Icon, type IconName } from './icons.tsx'
 import { color, tone as tones, type Tone } from './styles.ts'
 
 export interface BannerProps {
@@ -12,6 +13,14 @@ export interface BannerProps {
   action?: RemixNode | undefined
 }
 
+const TONE_ICONS: Record<Tone, IconName> = {
+  success: 'checkCircle',
+  danger: 'xCircle',
+  warning: 'alert',
+  info: 'info',
+  neutral: 'info',
+}
+
 /** A tinted message at the top of a section. */
 export function Banner(handle: Handle<BannerProps>) {
   return () => {
@@ -19,13 +28,17 @@ export function Banner(handle: Handle<BannerProps>) {
     const colors = tones[tone]
     return (
       <div
-        role="status"
+        role={tone === 'danger' ? 'alert' : 'status'}
         mix={banner}
         style={{
           background: colors.bg,
           color: colors.fg,
+          borderLeft: `3px solid ${colors.icon}`,
         }}
       >
+        <span mix={iconWrap} aria-hidden="true">
+          <Icon name={TONE_ICONS[tone]} size={16} color={colors.icon} />
+        </span>
         <div mix={css({ flex: 1, minWidth: 0 })}>
           <div mix={bannerHeadline}>
             <span
@@ -46,13 +59,20 @@ export function Banner(handle: Handle<BannerProps>) {
 
 const banner = css({
   display: 'flex',
-  gap: '12px',
-  alignItems: 'center',
+  gap: '10px',
+  alignItems: 'flex-start',
   flexWrap: 'wrap',
   padding: '11px 16px',
   borderRadius: '6px',
   fontSize: '14px',
   lineHeight: 1.45,
+})
+
+const iconWrap = css({
+  display: 'inline-flex',
+  alignItems: 'center',
+  flexShrink: 0,
+  marginTop: '2px',
 })
 
 const bannerHeadline = css({
