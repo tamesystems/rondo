@@ -47,8 +47,8 @@ export const HELD_ORDERS_STACK: StackSpec = {
     },
   },
   initialState: {
-    branchPlant: '30',
-    holdCode: 'C1',
+    branchPlant: '',
+    holdCode: '',
     orders: [],
     selectedOrder: undefined,
     releaseReason: '',
@@ -88,7 +88,7 @@ export const HELD_ORDERS_STACK: StackSpec = {
                   kind: 'text',
                   label: 'Branch / Plant',
                   stateKey: 'branchPlant',
-                  placeholder: '30',
+                  placeholder: 'All branches (e.g. 30)',
                   hint: 'Leading spaces or zeros stay text (MCU).',
                 },
                 {
@@ -97,6 +97,7 @@ export const HELD_ORDERS_STACK: StackSpec = {
                   label: 'Hold code',
                   stateKey: 'holdCode',
                   options: [
+                    { value: '', label: 'All hold codes' },
                     { value: 'C1', label: 'C1 — Credit limit' },
                     { value: 'M1', label: 'M1 — Margin review' },
                     { value: 'A1', label: 'A1 — Approval required' },
@@ -141,12 +142,22 @@ export const HELD_ORDERS_STACK: StackSpec = {
               id: 'orders-table',
               title: 'Held sales orders',
               rowsPath: 'orders',
-              filterField: 'F4201_HOLD',
-              filterLabel: 'Filter by hold code',
+              searchable: true,
+              sortable: true,
               emptyMessage: 'No held orders match these filters.',
               selectStateKey: 'selectedOrder',
               rowActionLabel: 'Review',
               rowActions: [{ type: 'navigate', cardId: 'release' }],
+              bulkAction: {
+                label: 'Release selected',
+                binding: 'releaseHold',
+                confirm: true,
+                inputs: {
+                  Order_Number: { $item: 'F4201_DOCO' },
+                  Order_Type: { $item: 'F4201_DCTO' },
+                  Release_Reason: 'MANAGER_SIGN_OFF',
+                },
+              },
               columns: [
                 { key: 'F4201_DOCO', label: 'Order' },
                 { key: 'F4201_DCTO', label: 'Type' },

@@ -1214,8 +1214,8 @@ const createTabActive = css({
 })
 const galleryFilterBar = css({
   display: 'grid',
-  gap: '8px',
-  padding: '12px 14px',
+  gap: '6px',
+  padding: '8px 12px',
   borderRadius: '8px',
   background: color.surface,
   border: `1px solid ${color.border}`,
@@ -1296,7 +1296,7 @@ const templateGrid = css({
 const templateCard = css({
   appearance: 'none',
   margin: 0,
-  padding: '10px 10px 12px',
+  padding: '8px 10px 10px',
   borderRadius: '8px',
   border: `1px solid ${color.border}`,
   background: color.surface,
@@ -1304,7 +1304,7 @@ const templateCard = css({
   textAlign: 'left',
   display: 'flex',
   flexDirection: 'column',
-  gap: '6px',
+  gap: '4px',
   cursor: 'pointer',
   transition: 'border-color 120ms ease, background-color 120ms ease, box-shadow 120ms ease',
   '&:hover': {

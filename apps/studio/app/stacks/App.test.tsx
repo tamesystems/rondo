@@ -226,11 +226,13 @@ describe('StacksWorkbenchApp', () => {
     expect(reloaded.textContent).toContain('Buyer Credit Hold Desk')
     expect(reloaded.textContent).toContain('Inspect order')
 
-    // FilterBar slices the loaded held orders table to M1 only
-    const m1Pill = [...reloaded.querySelectorAll<HTMLButtonElement>('[role="group"] button')].find(
-      (b) => b.textContent?.includes('M1'),
-    )!
-    m1Pill.click()
+    // Hold code filter slices the loaded held orders table to M1 only
+    const holdSelect = reloaded.querySelector<HTMLSelectElement>('#hold-code')!
+    holdSelect.value = 'M1'
+    holdSelect.dispatchEvent(new Event('change', { bubbles: true }))
+    freshRoot.flush()
+    clickButton(reloaded, 'Load held orders')
+    await flushMicrotasks()
     freshRoot.flush()
     expect(reloaded.textContent).toContain('240145')
     expect(reloaded.textContent).not.toContain('240118')

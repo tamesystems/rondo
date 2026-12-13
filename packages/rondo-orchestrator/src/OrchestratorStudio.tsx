@@ -1332,10 +1332,6 @@ function renderImpactStudioTab(options: {
     fullStackReports,
     schemaPeek: st.schemaPeek,
     onOpenStack: props.onOpenStack,
-    onCreateStack:
-      props.onCreateStackFromOrchestration && st.componentId === 'orchestration'
-        ? () => props.onCreateStackFromOrchestration?.(draft)
-        : undefined,
     onInspectTouchpoint: (tp) => {
       void inspectJdeTouchpoint(st, client, tp, onRender)
     },
@@ -1621,18 +1617,13 @@ function resyncDerivedComponentDoc(st: StudioWorkbenchState): void {
   st.componentDoc = parseComponentDocument(st.componentId, present.rawSnapshot, present.name)
 }
 
-function renderDocumentActions(options: {
-  readonly st: StudioWorkbenchState
-  readonly history: DraftHistory<OrchestrationDocument>
-  readonly original: OrchestrationDocument
-  readonly props: OrchestratorStudioProps
-  readonly onRender: () => void
-}): RemixNode {
-  const { st, history, original, props, onRender } = options
-  const draft = history.present
-  const diffs = diffOrchestrationDocuments(original, draft)
+function renderUndoRedoButtons(
+  st: StudioWorkbenchState,
+  history: DraftHistory<OrchestrationDocument>,
+  onRender: () => void,
+): RemixNode {
   return (
-    <div mix={headerActions}>
+    <>
       <Button
         size="sm"
         variant="ghost"
@@ -1643,7 +1634,7 @@ function renderDocumentActions(options: {
           onRender()
         }}
       >
-        <Icon name="undo" size={14} />
+        <Icon name="undo" size={13} />
         Undo
       </Button>
       <Button
@@ -1656,9 +1647,25 @@ function renderDocumentActions(options: {
           onRender()
         }}
       >
-        <Icon name="redo" size={14} />
+        <Icon name="redo" size={13} />
         Redo
       </Button>
+    </>
+  )
+}
+
+function renderDocumentActions(options: {
+  readonly st: StudioWorkbenchState
+  readonly history: DraftHistory<OrchestrationDocument>
+  readonly original: OrchestrationDocument
+  readonly props: OrchestratorStudioProps
+  readonly onRender: () => void
+}): RemixNode {
+  const { st, history, original, props, onRender } = options
+  const draft = history.present
+  const diffs = diffOrchestrationDocuments(original, draft)
+  return (
+    <div mix={headerActions}>
       {diffs.length > 0 ? (
         <>
           <StatusBadge tone="warning" icon="alert" label={`${diffs.length} Local Change(s)`} />
@@ -1825,13 +1832,15 @@ function renderFlowAuthoringTools(st: StudioWorkbenchState, onRender: () => void
 function renderFlowContextTools(options: {
   readonly st: StudioWorkbenchState
   readonly client: StudioReadClient
+  readonly history: DraftHistory<OrchestrationDocument>
   readonly draft: OrchestrationDocument
   readonly props: OrchestratorStudioProps
   readonly onRender: () => void
 }): RemixNode {
-  const { st, client, draft, props, onRender } = options
+  const { st, client, history, draft, props, onRender } = options
+  const undoRedo = renderUndoRedoButtons(st, history, onRender)
   if (st.chrome.context.activeTab !== 'flow') {
-    return null
+    return <div mix={subBarTools}>{undoRedo}</div>
   }
   const footprint = extractJdeFootprint(draft, st.dependencies)
   const narrative = summarizeOrchestrationNarrative(
@@ -1873,6 +1882,8 @@ function renderFlowContextTools(options: {
         </button>
       ) : null}
       {renderFlowAuthoringTools(st, onRender)}
+      <span mix={subDivider} aria-hidden="true" />
+      {undoRedo}
     </div>
   )
 }
@@ -1972,9 +1983,9 @@ function renderEnvironmentModePill(
         <span
           data-env-mode="read-only"
           mix={[envModePill, envModeReadOnly]}
-          title={`Edits stay as local drafts in your browser. ${hostEnv} is protected: inspection and dry-run only.`}
+          title={`${hostEnv} server is read-only; edits stay local in your browser workspace.`}
         >
-          {`Local draft · Inspecting ${hostEnv} · Read-Only`}
+          {`Inspecting ${hostEnv} · Read-Only`}
         </span>
       )
     }
@@ -1997,10 +2008,10 @@ function renderEnvironmentModePill(
       title={
         canAuthor
           ? `${env} allows guarded local drafting and DV write operations.`
-          : `Edits stay as local drafts in your browser. ${env} is protected: inspection and dry-run only.`
+          : `${env} server is read-only; edits stay local in your browser workspace.`
       }
     >
-      {canAuthor ? `Authoring ${env}` : `Local draft · Inspecting ${env} · Read-Only`}
+      {canAuthor ? `Authoring ${env}` : `Inspecting ${env} · Read-Only`}
     </span>
   )
 }
@@ -2056,7 +2067,7 @@ function renderUnifiedStudioChrome(options: {
       {hasDoc ? (
         <div mix={studioSubBar}>
           {renderStudioTabStrip(st, tabs, onRender)}
-          {renderFlowContextTools({ st, client, draft, props, onRender })}
+          {renderFlowContextTools({ st, client, history, draft, props, onRender })}
         </div>
       ) : null}
     </header>
@@ -2641,6 +2652,8 @@ const studioSubBar = css({
   padding: '0 10px',
   background: color.surface,
   overflowX: 'auto',
+  scrollbarWidth: 'none',
+  '&::-webkit-scrollbar': { display: 'none' },
 })
 const subBarTools = css({
   display: 'flex',
@@ -2689,15 +2702,15 @@ const subToolBtn = css({
   gap: '4px',
   padding: '4px 8px',
   borderRadius: '5px',
-  border: '1px solid transparent',
-  background: 'transparent',
-  color: color.textSecondary,
+  border: `1px solid ${color.border}`,
+  background: color.surfaceSubtle,
+  color: color.text,
   fontSize: typeScale.xs,
   fontWeight: 600,
   whiteSpace: 'nowrap',
   cursor: 'pointer',
   fontFamily: 'inherit',
-  '&:hover': { background: color.surfaceSubtle, color: color.text },
+  '&:hover': { borderColor: color.brand, color: color.brand, background: color.surface },
   '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
 })
 const subToolAccent = css({
@@ -3135,8 +3148,7 @@ const docTitle = css({
   fontWeight: 700,
   color: color.text,
   whiteSpace: 'nowrap',
-  overflow: 'hidden',
-  textOverflow: 'ellipsis',
+  flexShrink: 0,
 })
 const headerActions = css({ display: 'flex', flexWrap: 'nowrap', alignItems: 'center', gap: '5px' })
 const emptyCenter = css({

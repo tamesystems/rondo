@@ -101,6 +101,44 @@ const SAMPLE_HELD_ORDERS = [
   },
 ]
 
+function readPayloadInputString(payload: unknown, name: string): string {
+  if (typeof payload !== 'object' || payload === null) {
+    return ''
+  }
+  const obj = payload as Record<string, unknown>
+  if (typeof obj[name] === 'string') {
+    return obj[name].trim()
+  }
+  const inputs = obj['inputs']
+  if (Array.isArray(inputs)) {
+    for (const entry of inputs) {
+      if (
+        typeof entry === 'object' &&
+        entry !== null &&
+        (entry as Record<string, unknown>)['name'] === name &&
+        typeof (entry as Record<string, unknown>)['value'] === 'string'
+      ) {
+        return ((entry as Record<string, unknown>)['value'] as string).trim()
+      }
+    }
+  }
+  return ''
+}
+
+function filterSampleHeldOrders(payload: unknown) {
+  const branch = readPayloadInputString(payload, 'Branch_Plant').toUpperCase()
+  const hold = readPayloadInputString(payload, 'Hold_Code').toUpperCase()
+  return SAMPLE_HELD_ORDERS.filter((row) => {
+    if (branch !== '' && !row.F4201_MCU.toUpperCase().includes(branch)) {
+      return false
+    }
+    if (hold !== '' && row.F4201_HOLD.toUpperCase() !== hold) {
+      return false
+    }
+    return true
+  })
+}
+
 const SAMPLE_VA_F0101 = [
   { F0101_AN8: '4242', F0101_ALPH: 'Midwest Steel Fabricators Inc.' },
   { F0101_AN8: '5180', F0101_ALPH: 'Great Lakes Industrial Supply' },
@@ -349,7 +387,7 @@ function mockInvoke(orchestration: string, payload: unknown): unknown {
   if (orchestration === 'DEMO_ORCH_HELD_ORDERS_GET') {
     return {
       ServiceRequest1: {
-        fs_DATABROWSE_F4201: { data: { gridData: { rowset: SAMPLE_HELD_ORDERS } } },
+        fs_DATABROWSE_F4201: { data: { gridData: { rowset: filterSampleHeldOrders(payload) } } },
       },
     }
   }

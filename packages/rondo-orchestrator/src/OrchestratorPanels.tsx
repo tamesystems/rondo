@@ -235,6 +235,16 @@ function renderJdeFootprintCard(
   )
 }
 
+function depSubtypeIcon(subtype: string | undefined): IconName {
+  if (subtype === 'FormRequest' || subtype === 'Connector' || subtype === 'Custom') {
+    return 'code'
+  }
+  if (subtype === 'Rule') {
+    return 'sliders'
+  }
+  return 'arrowRight'
+}
+
 export function renderDependenciesAndImpactTab(props: DependenciesPanelProps): RemixNode {
   const {
     dependencies,
@@ -335,7 +345,11 @@ export function renderDependenciesAndImpactTab(props: DependenciesPanelProps): R
                     <code mix={monoChip}>{d.omwObjectName}</code>
                   </div>
                   <div mix={btnRow}>
-                    <StatusBadge tone="info" icon="arrowRight" label={d.udoSubtype ?? d.udoType} />
+                    <StatusBadge
+                      tone={d.udoSubtype === 'Rule' ? 'neutral' : 'info'}
+                      icon={depSubtypeIcon(d.udoSubtype)}
+                      label={d.udoSubtype ?? d.udoType}
+                    />
                     {onSelectDependency ? (
                       <Button size="sm" variant="ghost" onPress={() => onSelectDependency(d)}>
                         Open
@@ -1226,6 +1240,7 @@ const splitGrid = css({
   display: 'grid',
   gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
   gap: '10px',
+  alignItems: 'start',
 })
 const listCol = css({ display: 'grid', gap: '6px' })
 const rowBetween = css({

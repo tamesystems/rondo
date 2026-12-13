@@ -198,6 +198,44 @@ function renderProposalCard(options: {
   )
 }
 
+function resolveSettingsToggleLabel(open: boolean, needsKey: boolean): string {
+  if (open) {
+    return 'Hide settings'
+  }
+  return needsKey ? 'Configure key' : 'AI Settings'
+}
+
+function renderSettingsHeader(options: {
+  readonly open: boolean
+  readonly managed: boolean
+  readonly modelLabel: string
+  readonly needsKey: boolean
+  readonly onToggle: () => void
+}): RemixNode {
+  return (
+    <div mix={settingsHead}>
+      <div mix={settingsHeadLeft}>
+        <span mix={settingsLabel}>
+          {`${options.managed ? 'Corporate gateway · ' : ''}${options.modelLabel}`}
+        </span>
+        <StatusBadge
+          tone={options.needsKey ? 'warning' : 'success'}
+          icon={options.needsKey ? 'alert' : 'check'}
+          label={options.needsKey ? 'API key required' : 'Ready'}
+        />
+      </div>
+      <Button
+        size="sm"
+        variant={options.needsKey && !options.open ? 'secondary' : 'ghost'}
+        onPress={options.onToggle}
+      >
+        <Icon name="sliders" size={12} />
+        {resolveSettingsToggleLabel(options.open, options.needsKey)}
+      </Button>
+    </div>
+  )
+}
+
 function renderSettingsSection(options: {
   readonly open: boolean
   readonly config: AiCopilotConfig
@@ -211,15 +249,13 @@ function renderSettingsSection(options: {
   const needsKey = preset.requiresKey && (options.config.apiKey ?? '').trim() === ''
   return (
     <div mix={settingsCard}>
-      <div mix={settingsHead}>
-        <span mix={settingsLabel}>
-          {`${options.managed ? 'Corporate gateway · ' : ''}${options.config.model || preset.defaultModel}${needsKey ? ' · API key needed' : ''}`}
-        </span>
-        <Button size="sm" variant="ghost" onPress={options.onToggle}>
-          <Icon name="sliders" size={12} />
-          {options.open ? 'Hide settings' : 'AI Settings'}
-        </Button>
-      </div>
+      {renderSettingsHeader({
+        open: options.open,
+        managed: options.managed,
+        modelLabel: options.config.model || preset.defaultModel,
+        needsKey,
+        onToggle: options.onToggle,
+      })}
       {options.open ? (
         <div mix={settingsGrid}>
           <SelectField
@@ -519,6 +555,13 @@ const settingsHead = css({
   alignItems: 'center',
   justifyContent: 'space-between',
   gap: '8px',
+})
+const settingsHeadLeft = css({
+  display: 'inline-flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  gap: '6px',
+  minWidth: 0,
 })
 const settingsLabel = css({
   fontSize: typeScale.xs,

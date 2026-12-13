@@ -652,6 +652,28 @@ function renderActiveExportTab(options: {
   })
 }
 
+function buildExportTargetOptions(spec: StackSpec) {
+  const declaredTargets = new Set(resolveStackTargets(spec))
+  return [
+    {
+      value: 'e1' as const,
+      label: declaredTargets.has('e1')
+        ? 'EnterpriseOne Classic Page'
+        : 'EnterpriseOne Classic Page (not enabled)',
+    },
+    {
+      value: 'android' as const,
+      label: declaredTargets.has('android') ? 'Android Handheld' : 'Android Handheld (not enabled)',
+    },
+    {
+      value: 'ignition' as const,
+      label: declaredTargets.has('ignition')
+        ? 'Ignition Perspective'
+        : 'Ignition Perspective (not enabled)',
+    },
+  ]
+}
+
 /** Post-export handoff modal summarizing Classic Page, Android, and Ignition 8.3 export flows. */
 export function ExportHandoffModal(handle: Handle<ExportHandoffModalProps>) {
   const st: ExportModalState = {
@@ -770,11 +792,7 @@ export function ExportHandoffModal(handle: Handle<ExportHandoffModalProps>) {
             ariaLabel="Export target"
             role="tablist"
             value={st.activeTab}
-            options={[
-              { value: 'e1', label: 'EnterpriseOne Classic Page' },
-              { value: 'android', label: 'Android Handheld' },
-              { value: 'ignition', label: 'Ignition Perspective' },
-            ]}
+            options={buildExportTargetOptions(spec)}
             onChange={(tabId) => {
               st.activeTab = tabId
               onRender()

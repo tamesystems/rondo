@@ -42,7 +42,7 @@ const BLOCK_LABEL_BY_KIND: {
   readonly [K in StackBlock['kind']]: (block: Extract<StackBlock, { kind: K }>) => string
 } = {
   section: (b) => b.title,
-  split: (b) => `Split (${b.left.length} + ${b.right.length})`,
+  split: (b) => `Split (${b.left.length} / ${b.right.length})`,
   table: (b) => b.title,
   chart: (b) => b.title,
   attachments: (b) => b.title,

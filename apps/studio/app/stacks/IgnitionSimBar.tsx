@@ -53,6 +53,25 @@ function parseTagInputValue(raw: string, dataType?: 'string' | 'number' | 'boole
   return raw
 }
 
+function renderIgnitionTagAction(
+  hasDeclaredTags: boolean,
+  onResetTags: () => void,
+  onAddSampleTags?: () => void,
+): RemixNode {
+  if (hasDeclaredTags) {
+    return (
+      <Button size="sm" variant="ghost" onPress={onResetTags}>
+        Reset PLC tags
+      </Button>
+    )
+  }
+  return onAddSampleTags ? (
+    <Button size="sm" variant="secondary" onPress={onAddSampleTags}>
+      Add sample PLC tags
+    </Button>
+  ) : null
+}
+
 function renderIgnitionSimBarTop(
   options: IgnitionSimBarProps,
   hasDeclaredTags: boolean,
@@ -68,6 +87,7 @@ function renderIgnitionSimBarTop(
         />
       </div>
       <div mix={simActions}>
+        {renderIgnitionTagAction(hasDeclaredTags, options.onResetTags, options.onAddSampleTags)}
         <Button
           size="sm"
           variant={options.perspectiveDark ? 'primary' : 'secondary'}
@@ -89,11 +109,6 @@ function renderIgnitionSimBarTop(
         >
           {options.gatewayConnected ? 'Simulate Gateway Drop' : 'Reconnect Gateway'}
         </Button>
-        {hasDeclaredTags ? (
-          <Button size="sm" variant="ghost" onPress={options.onResetTags}>
-            Reset PLC tags
-          </Button>
-        ) : null}
         <Button size="sm" variant="ghost" onPress={options.onExit}>
           Exit preview
         </Button>
@@ -112,19 +127,7 @@ export function renderIgnitionSimBar(options: IgnitionSimBarProps): RemixNode {
     <div mix={simBar} data-ignition-sim-bar="true">
       {renderIgnitionSimBarTop(options, declared.length > 0)}
 
-      {declared.length === 0 ? (
-        <div mix={emptyNoteRow}>
-          <p mix={emptyNote}>
-            No PLC tags declared on this Stack yet. Add sample OPC-UA tags to simulate live values
-            and Bad quality faults.
-          </p>
-          {options.onAddSampleTags ? (
-            <Button size="sm" variant="secondary" onPress={options.onAddSampleTags}>
-              Add sample PLC tags
-            </Button>
-          ) : null}
-        </div>
-      ) : (
+      {declared.length === 0 ? null : (
         <div mix={tagGrid}>
           {declared.map(([key, tagSpec]) => {
             const entry = snapshot[key]
@@ -197,8 +200,8 @@ export function renderIgnitionSimBar(options: IgnitionSimBarProps): RemixNode {
 
 const simBar = css({
   display: 'grid',
-  gap: '8px',
-  padding: '10px 12px',
+  gap: '6px',
+  padding: '7px 10px',
   borderRadius: '8px',
   border: `1px solid ${color.border}`,
   background: color.surfaceSubtle,
@@ -213,14 +216,6 @@ const simBarTop = css({
 const titleRow = css({ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' })
 const simTitle = css({ fontSize: typeScale.sm, color: color.text })
 const simActions = css({ display: 'flex', flexWrap: 'wrap', gap: '6px' })
-const emptyNoteRow = css({
-  display: 'flex',
-  flexWrap: 'wrap',
-  alignItems: 'center',
-  justifyContent: 'space-between',
-  gap: '8px',
-})
-const emptyNote = css({ margin: 0, fontSize: typeScale.xs, color: color.textSecondary })
 const tagGrid = css({ display: 'grid', gap: '6px' })
 const tagRow = css({
   display: 'flex',

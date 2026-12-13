@@ -598,12 +598,10 @@ function renderRunStageView(options: ActiveViewOptions, activeStack: StackSpec):
         onClearTraces={options.onClearTraces}
         onFixBindingInDesign={options.onFixBindingInDesign}
       />
+      {renderRunStageHeader(activeStack, previewMode, options.onSetPreviewMode)}
       {!isHandheld ? previewBar : null}
       <div mix={isHandheld ? handheldWorkspaceGrid : resolveStageContainerMix(previewMode)}>
         {isHandheld ? previewBar : null}
-        {previewMode === 'desktop'
-          ? renderRunStageHeader(activeStack, previewMode, options.onSetPreviewMode)
-          : null}
         {renderDeviceStageBezel({ view: options, activeStack, runE1, normalizedUrlSearch })}
       </div>
     </section>
@@ -854,7 +852,7 @@ function renderWorkbenchToolbar(options: {
         </Button>
         {!isOrchestrator ? (
           <Button size="sm" variant="ghost" onPress={options.onOpenPromotion}>
-            <Icon name="upload" size={14} />
+            <Icon name="cloudUpload" size={14} />
             Promote
           </Button>
         ) : null}
@@ -1030,7 +1028,6 @@ interface WorkbenchState {
   promotionModalOpen: boolean
   directConnection: DirectAisConnection | undefined
   offlineSandboxActive: boolean
-  offlineNoticeDismissed: boolean
   studioClient: StudioReadClient
   studioWriteClient: StudioWriteClient
   studioClientKey: string
@@ -1120,7 +1117,6 @@ function createWorkbenchState(hasProvidedHost: boolean): WorkbenchState {
     promotionModalOpen: false,
     directConnection: undefined,
     offlineSandboxActive: false,
-    offlineNoticeDismissed: false,
     studioClient: createOfflineStudioClient(),
     studioWriteClient: createOfflineStudioWriteClient(),
     studioClientKey: 'offline',
@@ -1431,46 +1427,23 @@ function buildLifecycleActions(
 }
 
 function renderWorkbenchNotices(
-  isOfflineMock: boolean,
-  offlineNoticeDismissed: boolean,
-  onDismissOffline: () => void,
   exportNotice: ExportNotice | undefined,
   onDismissExportNotice: () => void,
 ): RemixNode {
+  if (!exportNotice) {
+    return null
+  }
   return (
-    <>
-      {isOfflineMock && !offlineNoticeDismissed ? (
-        <div role="status" mix={offlineStrip}>
-          <div mix={offlineStripText}>
-            <Icon name="info" size={14} color={color.brand} />
-            <strong>Offline EnterpriseOne preview</strong>
-            <span mix={offlineStripMuted}>
-              Simulated orchestrations & /discover.ais — enter FAIL or WARN in any input to preview
-              error recovery.
-            </span>
-          </div>
-          <button
-            type="button"
-            aria-label="Dismiss offline preview notice"
-            mix={[offlineDismissBtn, on('click', onDismissOffline)]}
-          >
-            Dismiss
-          </button>
-        </div>
-      ) : null}
-      {exportNotice ? (
-        <Banner
-          tone={exportNotice.tone}
-          headline={exportNotice.headline}
-          guidance={exportNotice.guidance}
-          action={
-            <Button size="sm" variant="ghost" onPress={onDismissExportNotice}>
-              Dismiss
-            </Button>
-          }
-        />
-      ) : null}
-    </>
+    <Banner
+      tone={exportNotice.tone}
+      headline={exportNotice.headline}
+      guidance={exportNotice.guidance}
+      action={
+        <Button size="sm" variant="ghost" onPress={onDismissExportNotice}>
+          Dismiss
+        </Button>
+      }
+    />
   )
 }
 
@@ -1966,7 +1939,6 @@ function toggleDevSandbox(st: WorkbenchState, onRender: () => void): void {
   st.simulator = undefined
   st.runTraces = []
   st.liveState = undefined
-  st.offlineNoticeDismissed = false
   onRender()
 }
 
@@ -2001,19 +1973,10 @@ function renderWorkbenchConnectedBody(options: {
     'AIS'
   return (
     <div mix={shellGrid}>
-      {renderWorkbenchNotices(
-        conn.isOfflineMock,
-        st.offlineNoticeDismissed,
-        () => {
-          st.offlineNoticeDismissed = true
-          onRender()
-        },
-        st.exportNotice,
-        () => {
-          st.exportNotice = undefined
-          onRender()
-        },
-      )}
+      {renderWorkbenchNotices(st.exportNotice, () => {
+        st.exportNotice = undefined
+        onRender()
+      })}
       {renderWorkbenchToolbar({
         catalog: st.catalog,
         selectedId: st.selectedId,
@@ -2206,43 +2169,6 @@ const cafeOneStageFrame = css({
   border: `1px dashed ${color.brand}`,
   background: color.surface,
   boxSizing: 'border-box',
-})
-const offlineStrip = css({
-  display: 'flex',
-  flexWrap: 'wrap',
-  alignItems: 'center',
-  justifyContent: 'space-between',
-  gap: '8px',
-  padding: '6px 12px',
-  borderRadius: '6px',
-  background: color.brandTint,
-  border: `1px solid ${color.border}`,
-  fontSize: typeScale.xs,
-  color: color.text,
-  '@media print': { display: 'none' },
-})
-const offlineStripText = css({
-  display: 'flex',
-  flexWrap: 'wrap',
-  alignItems: 'center',
-  gap: '6px',
-  minWidth: 0,
-})
-const offlineStripMuted = css({ color: color.textSecondary })
-const offlineDismissBtn = css({
-  appearance: 'none',
-  border: 'none',
-  background: 'transparent',
-  padding: '2px 6px',
-  borderRadius: '4px',
-  fontFamily: 'inherit',
-  fontSize: typeScale.xs,
-  fontWeight: 600,
-  color: color.textSecondary,
-  cursor: 'pointer',
-  flexShrink: 0,
-  '&:hover': { color: color.text, background: color.surface },
-  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
 })
 const toolbar = css({
   padding: '5px 10px',
@@ -2548,8 +2474,8 @@ const handheldDeviceStatus = css({
 const handheldDeviceScreen = css({
   width: '360px',
   maxWidth: '100%',
-  height: '620px',
-  maxHeight: 'calc(100vh - 200px)',
+  height: '580px',
+  maxHeight: 'calc(100vh - 240px)',
   overflowY: 'auto',
   containerType: 'inline-size',
   borderRadius: '10px',
@@ -2563,20 +2489,20 @@ const ignitionDeviceBezel = css({
   minWidth: 0,
   boxSizing: 'border-box',
   borderRadius: '14px',
-  padding: '10px 14px 14px',
+  padding: '8px 12px 12px',
   background: darkTokens['core.bg.body'],
   boxShadow: elevation.xl,
   display: 'grid',
-  gap: '8px',
+  gap: '6px',
 })
 const ignitionDeviceScreen = css({
   width: '100%',
-  height: '600px',
-  maxHeight: 'calc(100vh - 250px)',
+  height: '530px',
+  maxHeight: 'calc(100vh - 295px)',
   overflowY: 'auto',
   borderRadius: '8px',
   background: color.page,
-  padding: '14px',
+  padding: '12px',
   boxSizing: 'border-box',
 })
 const offlineQueuePreviewBanner = css({

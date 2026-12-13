@@ -103,7 +103,9 @@ function renderSourceColumn(
     <div mix={laneBox}>
       <div mix={laneHeader}>
         <span mix={sectionLabel}>Upstream Outputs ({sources.length})</span>
-        <span mix={mutedTiny}>{armedSource ? 'Click target →' : 'Pick source'}</span>
+        <span mix={mutedTiny}>
+          {armedSource ? 'Click target input →' : 'Click an output to wire'}
+        </span>
       </div>
       <div mix={laneList}>
         {sources.map((src) => {
@@ -178,7 +180,7 @@ function renderTargetRow(options: {
       </div>
       <div mix={wireRow}>
         <code mix={[sourceTag, !parsed.sourcePath ? sourceTagUnmapped : undefined]}>
-          {parsed.sourcePath || '(unmapped)'}
+          {parsed.sourcePath ? `← ${parsed.sourcePath}` : '(unmapped)'}
         </code>
         {hasConcretePreview ? (
           <code mix={previewCode} title={`Sample preview: ${preview}`}>
@@ -451,35 +453,47 @@ function renderTargetColumn(options: {
         </div>
       </div>
       {step.transformations.length === 0 ? (
-        <div mix={mutedTiny}>Pick an upstream output and click + Wire Input.</div>
+        <div mix={mutedTiny}>Click an upstream output and press + Wire Input.</div>
       ) : (
         <div mix={laneList}>
-          {step.transformations.map((tr, idx) =>
-            renderTargetRow({
-              step,
-              tr,
-              idx,
-              armedSource,
-              samplePayload,
-              onWireArmed: (targetIdx) => {
-                if (!armedSource) {
-                  return
-                }
-                const current = step.transformations[targetIdx]
-                if (!current) {
-                  return
-                }
-                const parsed = parseWireExpression(current.mapFrom)
-                onUpsertTransformation(step.id, targetIdx, {
-                  ...current,
-                  mapFrom: formatWireExpression(armedSource, parsed.transform),
-                })
-                onClearArmed()
-              },
-              onUpsert: onUpsertTransformation,
-              onRemove: onRemoveTransformation,
-            }),
-          )}
+          {(() => {
+            const sourceOrder = new Map(sources.map((s, order) => [s.path, order]))
+            const ordered = step.transformations
+              .map((tr, idx) => ({
+                tr,
+                idx,
+                srcOrder:
+                  sourceOrder.get(parseWireExpression(tr.mapFrom).sourcePath) ??
+                  Number.MAX_SAFE_INTEGER,
+              }))
+              .sort((a, b) => a.srcOrder - b.srcOrder || a.idx - b.idx)
+            return ordered.map(({ tr, idx }) =>
+              renderTargetRow({
+                step,
+                tr,
+                idx,
+                armedSource,
+                samplePayload,
+                onWireArmed: (targetIdx) => {
+                  if (!armedSource) {
+                    return
+                  }
+                  const current = step.transformations[targetIdx]
+                  if (!current) {
+                    return
+                  }
+                  const parsed = parseWireExpression(current.mapFrom)
+                  onUpsertTransformation(step.id, targetIdx, {
+                    ...current,
+                    mapFrom: formatWireExpression(armedSource, parsed.transform),
+                  })
+                  onClearArmed()
+                },
+                onUpsert: onUpsertTransformation,
+                onRemove: onRemoveTransformation,
+              }),
+            )
+          })()}
         </div>
       )}
     </div>

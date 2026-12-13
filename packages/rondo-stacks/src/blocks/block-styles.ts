@@ -392,16 +392,16 @@ export const pagerPage = css({
   color: color.text,
   fontVariantNumeric: 'tabular-nums',
 })
-export const metricsSection = css({ display: 'grid', gap: '8px', minWidth: 0 })
+export const metricsSection = css({ display: 'grid', gap: '6px', minWidth: 0 })
 export const metricsGrid = css({
   display: 'grid',
-  gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
-  gap: '10px',
+  gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))',
+  gap: '8px',
 })
 export const metricCard = css({
-  padding: '12px 14px',
+  padding: '8px 12px',
   display: 'grid',
-  gap: '4px',
+  gap: '2px',
 })
 export const metricLabel = css({
   fontSize: typeScale.xs,

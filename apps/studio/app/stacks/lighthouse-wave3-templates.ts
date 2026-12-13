@@ -64,15 +64,37 @@ function buildLotQaDetailBlocks(): readonly StackBlock[] {
       visible: { op: 'nonEmpty', value: { $state: 'selectedLot.F4108_LOTN' } },
     },
     {
-      kind: 'actions',
-      id: 'lot-tx-actions',
+      kind: 'section',
+      id: 'lot-custom-disposition',
+      title: 'Custom Lot Status & Audit Note',
       visible: { op: 'nonEmpty', value: { $state: 'selectedLot.F4108_LOTN' } },
-      buttons: [
+      blocks: [
         {
-          id: 'btn-run-lot-tx',
-          label: 'Post Custom Status & Audit Note (2-Step)',
-          variant: 'ghost',
-          actions: [{ type: 'runTransaction', transactionId: 'disposeLot', confirm: true }],
+          kind: 'form',
+          id: 'lot-disposition-form',
+          columns: 1,
+          fields: [
+            {
+              id: 'f-lot-status',
+              kind: 'select',
+              label: 'Set Lot Status To (41/L)',
+              stateKey: 'targetLotStatus',
+              udc: { sy: '41', rt: 'L' },
+              options: [
+                { value: 'Q', label: 'Q — Quarantine Hold' },
+                { value: 'H', label: 'H — Lab Inspection Hold' },
+                { value: ' ', label: 'Blank — Released for Shipment' },
+              ],
+            },
+          ],
+          actions: [
+            {
+              id: 'btn-run-lot-tx',
+              label: 'Update Lot Status & Attach Note',
+              variant: 'secondary',
+              actions: [{ type: 'runTransaction', transactionId: 'disposeLot', confirm: true }],
+            },
+          ],
         },
       ],
     },
@@ -87,86 +109,83 @@ function buildLotQaQueueCard(): StackCard {
       'Review expiring F4108 lots, inspect Certificate of Analysis PDFs inline, and quarantine or release with QA sign-off.',
     blocks: [
       {
-        kind: 'metrics',
-        id: 'lot-qa-metrics',
-        title: 'Lot Master Summary (F4108)',
-        items: [
+        kind: 'split',
+        id: 'lot-overview-split',
+        ratio: 'equal',
+        left: [
           {
-            id: 'm-lot-count',
-            label: 'Loaded Lots',
-            rowsPath: 'lots',
-            aggregate: 'count',
-            format: 'number',
-          },
-          {
-            id: 'm-lot-quarantine',
-            label: 'Quarantined (Status Q)',
-            rowsPath: 'lots',
-            aggregate: 'count',
-            where: { op: 'eq', left: { $item: 'F4108_LOTS' }, right: 'Q' },
-            format: 'number',
-          },
-          {
-            id: 'm-lot-with-expiry',
-            label: 'Lots with Expiration Date',
-            rowsPath: 'lots',
-            aggregate: 'count',
-            where: { op: 'nonEmpty', value: { $item: 'F4108_MMEJ' } },
-            format: 'number',
-          },
-        ],
-      },
-      {
-        kind: 'form',
-        id: 'lot-filter-form',
-        columns: 2,
-        fields: [
-          {
-            id: 'f-lot-mcu',
-            kind: 'text',
-            label: 'Branch / Plant Filter (MCU)',
-            stateKey: 'branchPlant',
-            placeholder: 'All branches (e.g. 20 or 30)',
-          },
-          {
-            id: 'f-lot-status',
-            kind: 'select',
-            label: 'Set Lot Status To (41/L)',
-            stateKey: 'targetLotStatus',
-            udc: { sy: '41', rt: 'L' },
-            options: [
-              { value: 'Q', label: 'Q — Quarantine Hold' },
-              { value: 'H', label: 'H — Lab Inspection Hold' },
-              { value: ' ', label: 'Blank — Released for Shipment' },
+            kind: 'metrics',
+            id: 'lot-qa-metrics',
+            title: 'Lot Master Summary (F4108)',
+            items: [
+              {
+                id: 'm-lot-count',
+                label: 'Loaded Lots',
+                rowsPath: 'lots',
+                aggregate: 'count',
+                format: 'number',
+              },
+              {
+                id: 'm-lot-quarantine',
+                label: 'Quarantined (Q)',
+                rowsPath: 'lots',
+                aggregate: 'count',
+                where: { op: 'eq', left: { $item: 'F4108_LOTS' }, right: 'Q' },
+                format: 'number',
+              },
+              {
+                id: 'm-lot-with-expiry',
+                label: 'With Expiration',
+                rowsPath: 'lots',
+                aggregate: 'count',
+                where: { op: 'nonEmpty', value: { $item: 'F4108_MMEJ' } },
+                format: 'number',
+              },
             ],
           },
-        ],
-        actions: [
           {
-            id: 'btn-refresh-lots',
-            label: 'Refresh F4108 Lots',
-            variant: 'secondary',
+            kind: 'form',
+            id: 'lot-filter-form',
+            columns: 1,
+            fields: [
+              {
+                id: 'f-lot-mcu',
+                kind: 'text',
+                label: 'Branch / Plant Filter (MCU)',
+                stateKey: 'branchPlant',
+                placeholder: 'All branches (e.g. 20 or 30)',
+              },
+            ],
             actions: [
               {
-                type: 'callOrchestration',
-                binding: 'loadExpiringLots',
-                inputs: { BranchPlant: { $state: 'branchPlant' } },
-                targetStateKey: 'lots',
+                id: 'btn-refresh-lots',
+                label: 'Refresh F4108 Lots',
+                variant: 'secondary',
+                actions: [
+                  {
+                    type: 'callOrchestration',
+                    binding: 'loadExpiringLots',
+                    inputs: { BranchPlant: { $state: 'branchPlant' } },
+                    targetStateKey: 'lots',
+                  },
+                ],
               },
             ],
           },
         ],
-      },
-      {
-        kind: 'chart',
-        id: 'lot-branch-chart',
-        title: 'Lots by Branch / Plant (F4108)',
-        chartType: 'horizontalBar',
-        rowsPath: 'lots',
-        labelKey: 'F4108_MCU',
-        aggregate: 'count',
-        maxBars: 8,
-        emptyMessage: 'Load F4108 lots to view branch distribution.',
+        right: [
+          {
+            kind: 'chart',
+            id: 'lot-branch-chart',
+            title: 'Lots by Branch / Plant (F4108)',
+            chartType: 'horizontalBar',
+            rowsPath: 'lots',
+            labelKey: 'F4108_MCU',
+            aggregate: 'count',
+            maxBars: 6,
+            emptyMessage: 'Load F4108 lots to view branch distribution.',
+          },
+        ],
       },
       {
         kind: 'split',
@@ -182,6 +201,16 @@ function buildLotQaQueueCard(): StackCard {
             searchable: true,
             sortable: true,
             emptyMessage: 'No lots matching this branch plant.',
+            bulkAction: {
+              label: 'Quarantine selected',
+              binding: 'updateLotStatus',
+              confirm: true,
+              inputs: {
+                BranchPlant: { $item: 'F4108_MCU' },
+                LotNumber: { $item: 'F4108_LOTN' },
+                LotStatus: 'Q',
+              },
+            },
             columns: [
               { key: 'F4108_MCU', label: 'Branch', width: 'compact' },
               { key: 'F4108_LOTN', label: 'Lot #', width: 'compact' },
