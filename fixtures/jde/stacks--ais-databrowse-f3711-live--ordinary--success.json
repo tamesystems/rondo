@@ -1,0 +1,61 @@
+{
+  "page": "stacks",
+  "orchestration": "AIS_DATABROWSE_F3711_LIVE",
+  "kind": "ordinary",
+  "expected": "success",
+  "status": 200,
+  "capturedAt": "2026-12-13T01:23:31.792Z",
+  "environment": "JPS920",
+  "response": {
+    "fs_DATABROWSE_F3711": {
+      "title": "Data Browser - F3711 [Test Results]",
+      "data": {
+        "gridData": {
+          "id": 58,
+          "fullGridId": "58",
+          "columns": {
+            "F3711_DOCO": "Order Number",
+            "F3711_DCTO": "Or Ty",
+            "F3711_MCU": "Business Unit",
+            "F3711_ITM": "Short Item No",
+            "F3711_QTST": "Test ID",
+            "F3711_QVAL": "Test Value",
+            "F3711_QPF": "Pass/ Fail"
+          },
+          "rowset": [
+            {
+              "F3711_DOCO": 451240,
+              "F3711_DCTO": "WO",
+              "F3711_MCU": "         M30",
+              "F3711_ITM": 700701,
+              "F3711_QTST": "SC-01",
+              "F3711_QVAL": "             81",
+              "F3711_QPF": "P"
+            },
+            {
+              "F3711_DOCO": 451240,
+              "F3711_DCTO": "WO",
+              "F3711_MCU": "         M30",
+              "F3711_ITM": 700701,
+              "F3711_QTST": "SC-01",
+              "F3711_QVAL": "             80",
+              "F3711_QPF": "P"
+            }
+          ],
+          "summary": {
+            "records": 2,
+            "moreRecords": true
+          }
+        }
+      },
+      "errors": [],
+      "warnings": []
+    },
+    "stackId": 2,
+    "stateId": 1,
+    "rid": "4b097972c5a9d2bf",
+    "currentApp": "DATABROWSE_F3711",
+    "timeStamp": "2026-12-13:01.23.20",
+    "sysErrors": []
+  }
+}

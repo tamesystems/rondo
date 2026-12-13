@@ -1,0 +1,61 @@
+{
+  "page": "stacks",
+  "orchestration": "AIS_DATABROWSE_F4108_LIVE",
+  "kind": "ordinary",
+  "expected": "success",
+  "status": 200,
+  "capturedAt": "2026-12-13T01:23:31.644Z",
+  "environment": "JPS920",
+  "response": {
+    "fs_DATABROWSE_F4108": {
+      "title": "Data Browser - F4108 [Lot Master]",
+      "data": {
+        "gridData": {
+          "id": 58,
+          "fullGridId": "58",
+          "columns": {
+            "F4108_LOTN": "Lot Serial Number",
+            "F4108_LOTS": "Lot Stat Code",
+            "F4108_MCU": "Business Unit",
+            "F4108_ITM": "Short Item No",
+            "F4108_LITM": "2nd Item Number",
+            "F4108_MMEJ": "Expiration Date Month",
+            "F4108_UPMJ": "[REDACTED]"
+          },
+          "rowset": [
+            {
+              "F4108_LOTN": " ",
+              "F4108_LOTS": " ",
+              "F4108_MCU": " ",
+              "F4108_ITM": 0,
+              "F4108_LITM": " ",
+              "F4108_MMEJ": null,
+              "F4108_UPMJ": "[REDACTED]"
+            },
+            {
+              "F4108_LOTN": " 123456",
+              "F4108_LOTS": " ",
+              "F4108_MCU": "          20",
+              "F4108_ITM": 740148,
+              "F4108_LITM": "MEKEYBOARD",
+              "F4108_MMEJ": "20411231",
+              "F4108_UPMJ": "[REDACTED]"
+            }
+          ],
+          "summary": {
+            "records": 2,
+            "moreRecords": true
+          }
+        }
+      },
+      "errors": [],
+      "warnings": []
+    },
+    "stackId": 1,
+    "stateId": 1,
+    "rid": "4b097972c5a9d2bf",
+    "currentApp": "DATABROWSE_F4108",
+    "timeStamp": "2026-12-13:01.23.20",
+    "sysErrors": []
+  }
+}

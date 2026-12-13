@@ -1,0 +1,70 @@
+{
+  "page": "stacks",
+  "orchestration": "AIS_DATABROWSE_F4211_LIVE",
+  "kind": "ordinary",
+  "expected": "success",
+  "status": 200,
+  "capturedAt": "2026-12-13T01:23:31.951Z",
+  "environment": "JPS920",
+  "response": {
+    "fs_DATABROWSE_F4211": {
+      "title": "Data Browser - F4211 [Sales Order Detail File]",
+      "data": {
+        "gridData": {
+          "id": 61,
+          "fullGridId": "61",
+          "columns": {
+            "F4211_KCOO": "Order Co",
+            "F4211_DOCO": "Order Number",
+            "F4211_DCTO": "Or Ty",
+            "F4211_LNID": "Line Number",
+            "F4211_MCU": "Business Unit",
+            "F4211_PDDJ": "Sched Pick",
+            "F4211_LITM": "2nd Item Number",
+            "F4211_NXTR": "Next Stat",
+            "F4211_LTTR": "Last Stat",
+            "F4211_AEXP": "Extended Price"
+          },
+          "rowset": [
+            {
+              "F4211_KCOO": "48264",
+              "F4211_DOCO": 13,
+              "F4211_DCTO": "SO",
+              "F4211_LNID": 1,
+              "F4211_MCU": "      420000",
+              "F4211_PDDJ": "20160921",
+              "F4211_LITM": "420108",
+              "F4211_NXTR": "580",
+              "F4211_LTTR": "560",
+              "F4211_AEXP": 0
+            },
+            {
+              "F4211_KCOO": "48264",
+              "F4211_DOCO": 38,
+              "F4211_DCTO": "SO",
+              "F4211_LNID": 1,
+              "F4211_MCU": "      420000",
+              "F4211_PDDJ": "20161215",
+              "F4211_LITM": "420104",
+              "F4211_NXTR": "540",
+              "F4211_LTTR": "520",
+              "F4211_AEXP": 0
+            }
+          ],
+          "summary": {
+            "records": 2,
+            "moreRecords": true
+          }
+        }
+      },
+      "errors": [],
+      "warnings": []
+    },
+    "stackId": 3,
+    "stateId": 1,
+    "rid": "4b097972c5a9d2bf",
+    "currentApp": "DATABROWSE_F4211",
+    "timeStamp": "2026-12-13:01.23.20",
+    "sysErrors": []
+  }
+}
