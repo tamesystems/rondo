@@ -41,6 +41,8 @@ import {
   card,
   color,
   darkThemeScope,
+  darkTokens,
+  elevation,
   font,
   Icon,
   ModalDialog,
@@ -1941,7 +1943,7 @@ const tabButtonActive = css({
   color: color.text,
   cursor: 'pointer',
   whiteSpace: 'nowrap',
-  boxShadow: '0 1px 2px rgba(20, 20, 20, 0.1), 0 0 1px rgba(20, 20, 20, 0.08)',
+  boxShadow: elevation.xs,
   '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
 })
 const stageWrap = css({ display: 'grid', gap: '12px', minWidth: 0 })
@@ -2000,8 +2002,8 @@ const handheldDeviceBezel = css({
   maxWidth: '100%',
   borderRadius: '18px',
   padding: '10px 12px 14px',
-  background: '#1f1d1b',
-  boxShadow: '0 10px 28px rgba(22, 21, 19, 0.24)',
+  background: darkTokens['core.bg.body'],
+  boxShadow: elevation.lg,
   display: 'grid',
   gap: '8px',
 })
@@ -2011,7 +2013,7 @@ const handheldDeviceStatus = css({
   fontSize: '11px',
   fontWeight: 600,
   letterSpacing: '0.04em',
-  color: '#d6d1cc',
+  color: color.headerMuted,
   padding: '0 4px',
 })
 const handheldDeviceScreen = css({
@@ -2032,8 +2034,8 @@ const ignitionDeviceBezel = css({
   boxSizing: 'border-box',
   borderRadius: '14px',
   padding: '10px 14px 14px',
-  background: '#1c2026',
-  boxShadow: '0 12px 32px rgba(15, 23, 42, 0.28)',
+  background: darkTokens['core.bg.body'],
+  boxShadow: elevation.xl,
   display: 'grid',
   gap: '8px',
 })

@@ -2,7 +2,8 @@ import { css, on, ref, type Handle, type RemixNode } from 'remix/component'
 
 import { Icon } from './icons.tsx'
 import { requestRender } from './render.ts'
-import { button, color } from './styles.ts'
+import { button, color, typeScale, zIndex } from './styles.ts'
+import { tokens } from './tokens.ts'
 
 export interface ScrollingTableProps {
   /** Accessible name of the scrolling region. */
@@ -175,7 +176,7 @@ const frame = css({ display: 'grid', gap: '6px', gridTemplateColumns: 'minmax(0,
 
 const hint = css({
   margin: 0,
-  fontSize: '13px',
+  fontSize: typeScale.sm,
   color: color.textSecondary,
   display: 'flex',
   alignItems: 'center',
@@ -196,7 +197,7 @@ const pageButton = css({
   '&:disabled': {
     background: 'transparent',
     borderColor: color.border,
-    color: 'rgb(22 21 19 / 0.4)',
+    color: color.scrim,
   },
 })
 
@@ -204,7 +205,7 @@ const fade = {
   position: 'absolute',
   bottom: '1px',
   right: '1px',
-  zIndex: 4,
+  zIndex: zIndex.sticky,
   pointerEvents: 'none',
 } as const
 
@@ -213,7 +214,7 @@ const rightFade = css({
   top: '1px',
   width: '16px',
   borderRadius: '0 6px 6px 0',
-  background: 'linear-gradient(to left, rgb(22 21 19 / 0.06), transparent)',
+  background: `linear-gradient(to left, ${tokens['core.disabled.1']}, transparent)`,
 })
 
 const bottomFade = css({
@@ -221,7 +222,7 @@ const bottomFade = css({
   left: '1px',
   height: '12px',
   borderRadius: '0 0 6px 6px',
-  background: 'linear-gradient(to top, rgb(22 21 19 / 0.08), transparent)',
+  background: `linear-gradient(to top, ${tokens['core.bg.hover']}, transparent)`,
 })
 
-const rangeText = css({ margin: 0, fontSize: '13px', color: color.textSecondary })
+const rangeText = css({ margin: 0, fontSize: typeScale.sm, color: color.textSecondary })

@@ -23,6 +23,7 @@ import {
   Button,
   card,
   color,
+  elevation,
   Icon,
   muted,
   requestRender,
@@ -1197,7 +1198,7 @@ const createTabActive = css({
   fontSize: '13px',
   fontWeight: 600,
   cursor: 'pointer',
-  boxShadow: '0 1px 2px rgba(20, 20, 20, 0.1)',
+  boxShadow: elevation.xs,
   '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
 })
 const galleryFilterBar = css({
@@ -1298,7 +1299,7 @@ const templateCard = css({
   '&:hover': {
     borderColor: color.brand,
     background: color.brandTint,
-    boxShadow: '0 2px 8px rgba(0, 114, 206, 0.1)',
+    boxShadow: `0 2px 8px color-mix(in srgb, ${color.brand} 12%, transparent)`,
   },
   '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '2px' },
 })

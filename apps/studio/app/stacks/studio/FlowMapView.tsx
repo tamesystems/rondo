@@ -7,7 +7,15 @@ import type {
   StackSelection,
   StackSpec,
 } from '@tamesystems/rondo-stacks'
-import { Button, color, Icon, muted, StatusBadge, type IconName } from '@tamesystems/rondo-ui'
+import {
+  Button,
+  color,
+  elevation,
+  Icon,
+  muted,
+  StatusBadge,
+  type IconName,
+} from '@tamesystems/rondo-ui'
 
 export interface FlowEdge {
   readonly kind: 'card' | 'drawer' | 'query' | 'mutation' | 'e1App'
@@ -429,15 +437,15 @@ function renderCardTransitionSvg(nodes: readonly FlowCardNode[]): RemixNode {
                 width={nodeW}
                 height={nodeH}
                 rx="8"
-                fill="var(--e1-surface, #ffffff)"
-                stroke="var(--e1-brand, #00688c)"
+                fill={color.surface}
+                stroke={color.brand}
                 stroke-width={node.isInitial ? '2' : '1.2'}
               />
               <text
                 x={x + nodeW / 2}
                 y={topY + 26}
                 text-anchor="middle"
-                fill="var(--e1-text, #161513)"
+                fill={color.text}
                 font-size="11.5"
                 font-weight="600"
               >
@@ -562,12 +570,12 @@ const nodeCard = css({
   borderRadius: '8px',
   background: color.surface,
   border: `1px solid ${color.border}`,
-  boxShadow: '0 1px 2px rgba(20, 20, 20, 0.05)',
+  boxShadow: elevation.xs,
   cursor: 'pointer',
   transition: 'border-color 120ms ease, box-shadow 120ms ease',
   '&:hover': {
     borderColor: color.brand,
-    boxShadow: '0 2px 8px rgba(0, 114, 206, 0.1)',
+    boxShadow: `0 2px 8px color-mix(in srgb, ${color.brand} 12%, transparent)`,
   },
 })
 const nodeCardSelected = css({
@@ -595,7 +603,7 @@ const nodeStepNum = css({
   height: '22px',
   borderRadius: '999px',
   background: color.action,
-  color: '#FFFFFF',
+  color: color.actionText,
   fontSize: '11px',
   fontWeight: 700,
   flexShrink: 0,

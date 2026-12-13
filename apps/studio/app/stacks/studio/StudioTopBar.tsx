@@ -6,7 +6,17 @@ import {
   type StackCard,
   type StackSpec,
 } from '@tamesystems/rondo-stacks'
-import { Button, color, Icon, muted, StatusBadge, Tooltip } from '@tamesystems/rondo-ui'
+import {
+  Button,
+  color,
+  elevation,
+  Icon,
+  muted,
+  StatusBadge,
+  tokens,
+  Tooltip,
+  zIndex,
+} from '@tamesystems/rondo-ui'
 
 import { buildQuickFixForFinding, humanizeFindingLocation } from './studio-helpers.ts'
 
@@ -480,7 +490,7 @@ export function StudioTopBar(handle: Handle<StudioTopBarProps>) {
 
 const bar = css({
   position: 'relative',
-  zIndex: 30,
+  zIndex: zIndex.floating,
   display: 'flex',
   flexWrap: 'wrap',
   alignItems: 'center',
@@ -522,7 +532,7 @@ const outlineToggle = css({
   fontWeight: 600,
   cursor: 'pointer',
   transition: 'background-color 120ms ease, color 120ms ease',
-  '&:hover': { background: 'rgba(20, 20, 20, 0.055)', color: color.text },
+  '&:hover': { background: tokens['core.disabled.1'], color: color.text },
   '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
 })
 
@@ -543,7 +553,7 @@ const outlineToggleActive = css({
   fontWeight: 600,
   cursor: 'pointer',
   transition: 'background-color 120ms ease',
-  '&:hover': { background: '#D6E9FA' },
+  '&:hover': { background: color.brandTintStrong },
   '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
 })
 
@@ -554,7 +564,7 @@ const cardGroup = css({
   gap: '2px',
   padding: '3px',
   borderRadius: '7px',
-  background: 'rgba(20, 20, 20, 0.055)',
+  background: tokens['core.disabled.1'],
 })
 
 const cardPillInactive = css({
@@ -575,7 +585,7 @@ const cardPillInactive = css({
   whiteSpace: 'nowrap',
   transition: 'background-color 120ms ease, color 120ms ease',
   '&:hover': {
-    background: 'rgba(255, 255, 255, 0.65)',
+    background: color.surfaceSubtle,
     color: color.text,
   },
   '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
@@ -597,10 +607,10 @@ const cardPillActive = css({
   color: color.text,
   cursor: 'grab',
   whiteSpace: 'nowrap',
-  boxShadow: '0 1px 2px rgba(20, 20, 20, 0.1), 0 0 1px rgba(20, 20, 20, 0.08)',
+  boxShadow: elevation.xs,
   transition: 'box-shadow 120ms ease',
   '&:hover': {
-    boxShadow: '0 1px 3px rgba(20, 20, 20, 0.14), 0 0 1px rgba(20, 20, 20, 0.12)',
+    boxShadow: elevation.sm,
   },
   '&:active': { cursor: 'grabbing' },
   '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
@@ -627,7 +637,7 @@ const cardNumActive = css({
   height: '16px',
   borderRadius: '999px',
   background: color.brandHover,
-  color: '#FFFFFF',
+  color: color.actionText,
   fontSize: '10px',
   fontWeight: 700,
 })
@@ -667,7 +677,7 @@ const popoverCard = css({
   position: 'absolute',
   top: 'calc(100% + 8px)',
   right: 0,
-  zIndex: 55,
+  zIndex: zIndex.dropdown,
   width: '340px',
   maxWidth: 'calc(100vw - 32px)',
   display: 'grid',
@@ -676,7 +686,7 @@ const popoverCard = css({
   borderRadius: '8px',
   background: color.surface,
   border: `1px solid ${color.border}`,
-  boxShadow: '0 12px 32px rgba(20, 20, 20, 0.16), 0 2px 6px rgba(20, 20, 20, 0.06)',
+  boxShadow: elevation.lg,
 })
 
 const popoverHeader = css({

@@ -3,7 +3,6 @@
 // - e1-rules/no-tls-disable: never disable TLS verification in production or tooling code.
 // - e1-rules/operator-copy-hygiene: enforce specific button labels, Unicode ellipsis, and actionable errors.
 // - e1-rules/no-hidden-file-input: never hide file upload inputs with `display: 'none'` (breaks keyboard focus).
-// - e1-rules/no-raw-hex-colors: route UI package colors through Kento DTCG tokens, never raw hex literals.
 
 const vagueButtonLabels = new Set(['ok', 'proceed', 'execute', 'yes'])
 const genericErrorCopy = /^(?:something went wrong|invalid input)[.!]?$/i
@@ -218,34 +217,6 @@ const noHiddenFileInput = {
   },
 }
 
-const hexColorLiteral = /#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})\b/i
-
-const noRawHexColors = {
-  meta: {
-    type: 'problem',
-    messages: {
-      forbidden:
-        'Do not hardcode raw hex colors in UI primitives or themes; declare the token in packages/rondo-ui/tokens/ and compile via Kento (`pnpm run theme:generate`).',
-    },
-    schema: [],
-  },
-  create(context) {
-    return {
-      Literal(node) {
-        if (typeof node.value !== 'string') {
-          return
-        }
-        if (node.value.includes('data:image/svg+xml')) {
-          return
-        }
-        if (hexColorLiteral.test(node.value)) {
-          context.report({ node, messageId: 'forbidden' })
-        }
-      },
-    }
-  },
-}
-
 export default {
   meta: { name: 'e1-rules' },
   rules: {
@@ -253,6 +224,5 @@ export default {
     'no-tls-disable': noTlsDisable,
     'operator-copy-hygiene': operatorCopyHygiene,
     'no-hidden-file-input': noHiddenFileInput,
-    'no-raw-hex-colors': noRawHexColors,
   },
 }

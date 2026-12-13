@@ -3,7 +3,7 @@ import { css, on, type Handle, type RemixNode } from 'remix/component'
 import { Field, describedBy, type SelectOption } from './Field.tsx'
 import { Icon } from './icons.tsx'
 import { requestRender } from './render.ts'
-import { color, input, muted } from './styles.ts'
+import { color, elevation, input, muted, typeScale, zIndex } from './styles.ts'
 
 export interface LookupFieldProps {
   id: string
@@ -357,7 +357,7 @@ const clearBtn = css({
 })
 const listbox = css({
   position: 'absolute',
-  zIndex: 60,
+  zIndex: zIndex.dropdown,
   top: 'calc(100% + 4px)',
   left: 0,
   right: 0,
@@ -366,7 +366,7 @@ const listbox = css({
   background: color.surface,
   border: `1px solid ${color.borderStrong}`,
   borderRadius: '6px',
-  boxShadow: '0 8px 24px rgba(17, 24, 39, 0.14)',
+  boxShadow: elevation.md,
   padding: '4px',
   display: 'grid',
   gap: '2px',
@@ -380,7 +380,7 @@ const optionBtn = css({
   padding: '7px 10px',
   borderRadius: '4px',
   fontFamily: 'inherit',
-  fontSize: '13px',
+  fontSize: typeScale.sm,
   color: color.text,
   display: 'flex',
   alignItems: 'center',
@@ -398,7 +398,7 @@ const optionLabel = css({
   minWidth: 0,
 })
 const optionCode = css({
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   color: color.textSecondary,
   flexShrink: 0,
 })
@@ -407,11 +407,11 @@ const statusRow = css({
   alignItems: 'center',
   gap: '6px',
   padding: '8px 10px',
-  fontSize: '12px',
+  fontSize: typeScale.xs,
 })
 const errorRow = css({
   padding: '8px 10px',
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   color: color.dangerText,
   background: color.dangerTint,
   borderRadius: '4px',

@@ -1,6 +1,6 @@
 import { css, on, ref, type Handle, type RemixNode } from 'remix/component'
 
-import { color, density, elevation, muted } from './styles.ts'
+import { color, density, elevation, muted, typeScale } from './styles.ts'
 
 export interface ModalDialogProps {
   title: string
@@ -71,11 +71,11 @@ export function ModalDialog(handle: Handle<ModalDialogProps>) {
       >
         <div mix={dialogBody}>
           <div mix={css({ display: 'grid', gap: '4px' })}>
-            <h2 id={titleId} mix={css({ margin: 0, fontSize: '20px', fontWeight: 600 })}>
+            <h2 id={titleId} mix={css({ margin: 0, fontSize: typeScale.xl, fontWeight: 600 })}>
               {title}
             </h2>
             {subtitle ? (
-              <p mix={[muted, css({ margin: 0, fontSize: '14px' })]}>{subtitle}</p>
+              <p mix={[muted, css({ margin: 0, fontSize: density.bodyFontSize })]}>{subtitle}</p>
             ) : null}
           </div>
           {children}

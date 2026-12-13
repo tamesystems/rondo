@@ -1,7 +1,7 @@
 import { css, type Handle, type RemixNode } from 'remix/component'
 
 import { Icon, type IconName } from './icons.tsx'
-import { color, tone as tones, type Tone } from './styles.ts'
+import { color, density, tone as tones, typeScale, type Tone } from './styles.ts'
 
 export interface BannerProps {
   tone: Tone
@@ -64,7 +64,7 @@ const banner = css({
   flexWrap: 'wrap',
   padding: '11px 16px',
   borderRadius: '6px',
-  fontSize: '14px',
+  fontSize: density.bodyFontSize,
   lineHeight: 1.45,
 })
 
@@ -83,7 +83,7 @@ const bannerHeadline = css({
 })
 
 const bannerNote = css({
-  fontSize: '13px',
+  fontSize: typeScale.sm,
   color: color.textSecondary,
   fontVariantNumeric: 'tabular-nums',
 })

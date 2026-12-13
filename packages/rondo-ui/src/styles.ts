@@ -209,6 +209,7 @@ export const font = {
 
 /** Oracle JET Redwood typographic scale compiled via Kento DTCG tokens. */
 export const typeScale = {
+  xxs: tokens['font.size.body.2xs'],
   xs: tokens['font.size.body.xs'],
   sm: tokens['font.size.body.sm'],
   md: tokens['font.size.body.md'],
@@ -219,6 +220,10 @@ export const typeScale = {
 
 /** Oracle JET Redwood z-index layering scale compiled via Kento DTCG tokens. */
 export const zIndex = {
+  sticky: Number(tokens['zIndex.sticky']),
+  stickyActive: Number(tokens['zIndex.stickyActive']),
+  floating: Number(tokens['zIndex.floating']),
+  dropdown: Number(tokens['zIndex.dropdown']),
   fixed: Number(tokens['zIndex.fixed']),
   drawer: Number(tokens['zIndex.offCanvas']),
   tooltip: Number(tokens['zIndex.tooltip']),
@@ -263,7 +268,7 @@ export const card = css({
   background: color.surface,
   border: `1px solid ${color.border}`,
   borderRadius: density.radiusCard,
-  boxShadow: '0 1px 3px rgb(22 21 19 / 0.08)',
+  boxShadow: elevation.xs,
 })
 
 /** Page width and gutters, shared by the header and main content. */
@@ -284,7 +289,7 @@ export const twoColumns = css({
 
 export const sectionTitle = css({
   margin: 0,
-  fontSize: '16px',
+  fontSize: typeScale.md,
   fontWeight: 600,
   lineHeight: 1.3,
   color: color.text,
@@ -297,7 +302,7 @@ export const muted = css({ color: color.textSecondary })
 
 export const label = css({
   display: 'block',
-  fontSize: '13px',
+  fontSize: typeScale.sm,
   fontWeight: 600,
   color: color.text,
   marginBottom: '4px',
@@ -367,7 +372,7 @@ export const select = css({
     overflow: 'hidden',
     '&:open': {
       borderColor: color.brand,
-      boxShadow: '0 0 0 2px rgb(0 104 140 / 0.18)',
+      boxShadow: `0 0 0 2px color-mix(in srgb, ${color.brand} 18%, transparent)`,
     },
     '& > button': {
       display: 'flex',
@@ -438,7 +443,7 @@ export const select = css({
       gap: '8px',
       padding: '7px 10px',
       borderRadius: '5px',
-      fontSize: '13px',
+      fontSize: typeScale.sm,
       lineHeight: 1.35,
       color: color.text,
       background: 'transparent',
@@ -476,7 +481,7 @@ export const select = css({
       marginLeft: 'auto',
       paddingLeft: '8px',
       color: color.brand,
-      fontSize: '13px',
+      fontSize: typeScale.sm,
       fontWeight: 700,
       content: '"✓"',
     },
@@ -535,7 +540,7 @@ export const button = {
     color: color.dangerButtonText,
     '&:hover:not(:disabled)': { background: color.dangerHover },
   }),
-  small: css({ height: density.controlHeightSmall, fontSize: '13px', padding: '0 10px' }),
+  small: css({ height: density.controlHeightSmall, fontSize: typeScale.sm, padding: '0 10px' }),
 }
 
 export const link = css({

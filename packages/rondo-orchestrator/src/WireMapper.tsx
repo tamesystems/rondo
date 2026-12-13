@@ -222,15 +222,15 @@ function renderBezierWireSvg(
           const d = `M 4 ${y1} C 42 ${y1}, 42 ${y2}, 80 ${y2}`
           return (
             <g key={`${w.srcIdx}-${w.dstIdx}-${idx}`}>
-              <circle cx="4" cy={y1} r="3" fill="var(--e1-brand, #00688c)" />
+              <circle cx="4" cy={y1} r="3" fill={color.brand} />
               <path
                 d={d}
                 fill="none"
-                stroke="var(--e1-brand, #00688c)"
+                stroke={color.brand}
                 stroke-width="2"
                 stroke-linecap="round"
               />
-              <circle cx="80" cy={y2} r="3" fill="var(--e1-brand, #00688c)" />
+              <circle cx="80" cy={y2} r="3" fill={color.brand} />
             </g>
           )
         })}

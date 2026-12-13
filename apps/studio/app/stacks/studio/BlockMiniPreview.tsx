@@ -2,7 +2,7 @@ import { css, type Handle, type RemixNode } from 'remix/component'
 
 import { assertNever } from '@tamesystems/rondo-host'
 import type { StackBlock } from '@tamesystems/rondo-stacks'
-import { color } from '@tamesystems/rondo-ui'
+import { color, elevation } from '@tamesystems/rondo-ui'
 
 type BlockKind = StackBlock['kind']
 type Styles = Parameters<typeof css>[0]
@@ -23,7 +23,7 @@ interface MiniState {
 const EASE = 'cubic-bezier(0.16, 1, 0.3, 1)'
 const ANIMATED = ['transform', 'opacity', 'background-color', 'border-color', 'box-shadow']
 const TRANSITION = ANIMATED.map((property) => `${property} 0.45s ${EASE}`).join(', ')
-const LIFT_SHADOW = '0 3px 8px rgba(17, 17, 17, 0.14)'
+const LIFT_SHADOW = elevation.sm
 const GROW = { transformOrigin: 'left center' } as const
 
 /** Every animated part of every preview: its rest state and its hover state. */

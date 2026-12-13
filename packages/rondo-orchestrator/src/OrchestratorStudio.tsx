@@ -10,10 +10,12 @@ import {
   Banner,
   Button,
   color,
+  elevation,
   font,
   Icon,
   requestRender,
   StatusBadge,
+  zIndex,
   type Tone,
 } from '@tamesystems/rondo-ui'
 
@@ -2555,8 +2557,8 @@ const sidebar = css({
     bottom: 0,
     left: 0,
     width: 'min(264px, 82vw)',
-    zIndex: 25,
-    boxShadow: '0 8px 28px rgb(22 21 19 / 0.18)',
+    zIndex: zIndex.floating,
+    boxShadow: elevation.lg,
   },
 })
 const sidebarTopControls = css({
@@ -2732,8 +2734,8 @@ const inspectorPane = css({
     bottom: 0,
     right: 0,
     width: 'min(320px, 86vw)',
-    zIndex: 25,
-    boxShadow: '-8px 0 28px rgb(22 21 19 / 0.18)',
+    zIndex: zIndex.floating,
+    boxShadow: elevation.lg,
   },
 })
 const docTitle = css({ margin: 0, fontSize: '14.5px', fontWeight: 700, color: color.text })

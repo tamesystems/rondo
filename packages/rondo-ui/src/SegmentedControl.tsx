@@ -1,6 +1,6 @@
 import { css, on, type Handle, type RemixNode } from 'remix/component'
 
-import { color, font } from './styles.ts'
+import { color, elevation, font, typeScale } from './styles.ts'
 
 export interface SegmentedOption<T extends string> {
   readonly value: T
@@ -94,7 +94,7 @@ const btnSm = css({
   border: 'none',
   background: 'transparent',
   color: color.textSecondary,
-  fontSize: '11.5px',
+  fontSize: typeScale.xs,
   fontWeight: 600,
   padding: '4px 9px',
   borderRadius: '4px',
@@ -110,11 +110,11 @@ const btnSmActive = css({
   border: 'none',
   background: color.surface,
   color: color.brand,
-  fontSize: '11.5px',
+  fontSize: typeScale.xs,
   fontWeight: 700,
   padding: '4px 9px',
   borderRadius: '4px',
-  boxShadow: '0 1px 2px rgba(20, 20, 20, 0.08)',
+  boxShadow: elevation.xs,
   whiteSpace: 'nowrap',
   cursor: 'pointer',
   fontFamily: 'inherit',
@@ -125,7 +125,7 @@ const btnXs = css({
   border: 'none',
   background: 'transparent',
   color: color.textSecondary,
-  fontSize: '10.5px',
+  fontSize: typeScale.xxs,
   fontWeight: 600,
   padding: '2px 6px',
   borderRadius: '4px',
@@ -141,11 +141,11 @@ const btnXsActive = css({
   border: 'none',
   background: color.surface,
   color: color.brand,
-  fontSize: '10.5px',
+  fontSize: typeScale.xxs,
   fontWeight: 700,
   padding: '2px 6px',
   borderRadius: '4px',
-  boxShadow: '0 1px 2px rgba(20, 20, 20, 0.08)',
+  boxShadow: elevation.xs,
   whiteSpace: 'nowrap',
   cursor: 'pointer',
   fontFamily: 'inherit',

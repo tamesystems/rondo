@@ -1,7 +1,7 @@
 import { css, on, type Handle, type RemixNode } from 'remix/component'
 
 import { requestRender } from './render.ts'
-import { color, font } from './styles.ts'
+import { color, elevation, font, typeScale, zIndex } from './styles.ts'
 
 export type TooltipAlign = 'center' | 'start' | 'end'
 
@@ -95,7 +95,7 @@ const tooltipWrap = css({
 const tooltipBubble = css({
   position: 'absolute',
   top: 'calc(100% + 6px)',
-  zIndex: 800,
+  zIndex: zIndex.tooltip,
   display: 'inline-flex',
   alignItems: 'center',
   gap: '6px',
@@ -103,11 +103,11 @@ const tooltipBubble = css({
   borderRadius: '6px',
   background: color.action,
   color: color.actionText,
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   fontWeight: 500,
   lineHeight: 1.3,
   whiteSpace: 'nowrap',
-  boxShadow: '0 4px 12px rgba(20, 20, 20, 0.22)',
+  boxShadow: elevation.sm,
   '&::before': {
     content: '""',
     position: 'absolute',
@@ -145,7 +145,7 @@ const kbdChip = css({
   background: 'color-mix(in srgb, currentColor 14%, transparent)',
   color: color.actionText,
   fontFamily: font.mono,
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   fontWeight: 600,
   lineHeight: 1.3,
 })

@@ -25,11 +25,14 @@ import {
   Banner,
   Button,
   color,
+  elevation,
   font,
   Icon,
   ModalDialog,
   muted,
   requestRender,
+  tokens,
+  zIndex,
 } from '@tamesystems/rondo-ui'
 
 import {
@@ -2240,8 +2243,8 @@ const outlineScrim = css({
     display: 'block',
     position: 'absolute',
     inset: 0,
-    background: 'rgba(20, 20, 20, 0.22)',
-    zIndex: 15,
+    background: tokens['core.disabled.2'],
+    zIndex: zIndex.stickyActive,
   },
 })
 
@@ -2255,8 +2258,8 @@ const outlineHost = css({
     bottom: 0,
     left: 0,
     width: '248px',
-    zIndex: 20,
-    boxShadow: '0 8px 24px rgba(20, 20, 20, 0.16)',
+    zIndex: zIndex.floating,
+    boxShadow: elevation.lg,
   },
 })
 
@@ -2293,7 +2296,7 @@ const headerTargetBtn = css({
   cursor: 'pointer',
   border: '2px solid transparent',
   transition: 'border-color 120ms ease, background-color 120ms ease',
-  '&:hover': { borderColor: color.brandTint, background: 'rgba(255, 255, 255, 0.7)' },
+  '&:hover': { borderColor: color.brandTint, background: color.surface },
   '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '2px' },
 })
 
@@ -2569,7 +2572,7 @@ const canvasFramePrint = css({
   borderRadius: '4px',
   border: `1px solid ${color.borderStrong}`,
   background: color.surface,
-  boxShadow: '0 6px 24px rgb(0 0 0 / 0.08)',
+  boxShadow: elevation.md,
 })
 const canvasFrameHandheld = css({
   maxWidth: '384px',
@@ -2578,7 +2581,7 @@ const canvasFrameHandheld = css({
   borderRadius: '16px',
   border: `2px solid ${color.borderStrong}`,
   background: color.surface,
-  boxShadow: '0 8px 24px rgb(0 0 0 / 0.12)',
+  boxShadow: elevation.lg,
 })
 const canvasFrameHmi = css({
   maxWidth: '1280px',
@@ -2593,7 +2596,7 @@ const undoToastBar = css({
   bottom: '16px',
   left: '50%',
   transform: 'translateX(-50%)',
-  zIndex: 90,
+  zIndex: zIndex.fixed,
   display: 'inline-flex',
   alignItems: 'center',
   gap: '10px',
@@ -2604,7 +2607,7 @@ const undoToastBar = css({
   color: color.text,
   fontSize: '13px',
   fontWeight: 600,
-  boxShadow: '0 6px 20px rgb(22 21 19 / 0.2)',
+  boxShadow: elevation.lg,
 })
 const VIEWPORT_FRAME_STYLE: Record<CanvasViewportMode, ReturnType<typeof css> | undefined> = {
   full: undefined,

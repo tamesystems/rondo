@@ -2,8 +2,17 @@ import { css, on, type Handle, type RemixNode } from 'remix/component'
 
 import { ActionLink } from './Button.tsx'
 import { Icon, RondoMark, type IconName } from './icons.tsx'
-import { color, darkThemeScope, font, lightColor, pageBounds, type ThemeMode } from './styles.ts'
-import { tokens } from './tokens.ts'
+import {
+  color,
+  darkThemeScope,
+  density,
+  font,
+  lightColor,
+  pageBounds,
+  typeScale,
+  type ThemeMode,
+} from './styles.ts'
+import { darkTokens, tokens } from './tokens.ts'
 
 export interface PageHeaderLink {
   readonly label: string
@@ -144,7 +153,10 @@ export function PageHeader(handle: Handle<PageHeaderProps>) {
         <div mix={[bar, compact ? barCompact : undefined]}>
           {renderHeaderBrand({ title, subtitle, version, icon, compact })}
           {links.length > 0 ? (
-            <nav aria-label="Help" mix={css({ display: 'flex', gap: '16px', fontSize: '13px' })}>
+            <nav
+              aria-label="Help"
+              mix={css({ display: 'flex', gap: '16px', fontSize: typeScale.sm })}
+            >
               {links.map((entry) => (
                 <ActionLink
                   key={entry.label}
@@ -237,7 +249,7 @@ const redwoodStripe = css({
 
 const headerTitle = css({
   margin: 0,
-  fontSize: '16px',
+  fontSize: typeScale.md,
   fontWeight: 700,
   lineHeight: 1.2,
   letterSpacing: '-0.01em',
@@ -245,7 +257,7 @@ const headerTitle = css({
 })
 
 const headerTitleCompact = css({
-  fontSize: '15px',
+  fontSize: density.bodyFontSize,
   whiteSpace: 'nowrap',
   overflow: 'hidden',
   textOverflow: 'ellipsis',
@@ -253,12 +265,12 @@ const headerTitleCompact = css({
 
 const headerSub = css({
   margin: 0,
-  fontSize: '13px',
+  fontSize: typeScale.sm,
   color: color.headerMuted,
 })
 
 const headerSubCompact = css({
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   whiteSpace: 'nowrap',
   overflow: 'hidden',
   textOverflow: 'ellipsis',
@@ -266,7 +278,7 @@ const headerSubCompact = css({
 })
 
 const headerVersion = css({
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   color: color.headerMuted,
   opacity: 0.85,
   fontVariantNumeric: 'tabular-nums',
@@ -277,7 +289,7 @@ const page = css({
   background: color.page,
   color: color.text,
   fontFamily: font.family,
-  fontSize: '14px',
+  fontSize: density.bodyFontSize,
   lineHeight: 1.45,
   WebkitFontSmoothing: 'antialiased',
   '& *, & *::before, & *::after': { boxSizing: 'border-box' },
@@ -339,8 +351,8 @@ const brandLogo = css({
   width: '28px',
   height: '28px',
   borderRadius: '7px',
-  background: 'rgb(255 255 255 / 0.08)',
-  border: '1px solid rgb(255 255 255 / 0.14)',
+  background: darkTokens['core.bg.hover'],
+  border: `1px solid ${darkTokens['core.neutral.secondary1']}`,
 })
 
 const logo = css({
@@ -349,8 +361,8 @@ const logo = css({
   width: '26px',
   height: '26px',
   borderRadius: '6px',
-  background: 'rgb(240 204 113 / 0.14)',
-  border: '1px solid rgb(240 204 113 / 0.34)',
+  background: `color-mix(in srgb, ${color.headerAccent} 14%, transparent)`,
+  border: `1px solid color-mix(in srgb, ${color.headerAccent} 34%, transparent)`,
   color: color.headerAccent,
 })
 
@@ -367,8 +379,8 @@ const headerToolBtn = css({
   height: '28px',
   padding: 0,
   borderRadius: '999px',
-  border: '1px solid rgb(255 255 255 / 0.18)',
-  background: 'rgb(255 255 255 / 0.08)',
+  border: `1px solid ${darkTokens['core.neutral.secondary1']}`,
+  background: darkTokens['core.bg.hover'],
   color: color.headerText,
   display: 'inline-flex',
   alignItems: 'center',
@@ -376,7 +388,7 @@ const headerToolBtn = css({
   cursor: 'pointer',
   transition: 'background-color 120ms ease, border-color 120ms ease',
   '&:hover': {
-    background: 'rgb(255 255 255 / 0.18)',
+    background: darkTokens['core.neutral.secondary1'],
     borderColor: color.headerAccent,
   },
   '&:focus-visible': { outline: `2px solid ${color.headerAccent}`, outlineOffset: '2px' },
@@ -388,8 +400,8 @@ const userChip = css({
   height: '28px',
   padding: '0 11px',
   borderRadius: '999px',
-  background: 'rgb(255 255 255 / 0.09)',
-  border: '1px solid rgb(255 255 255 / 0.15)',
-  fontSize: '12px',
+  background: darkTokens['core.bg.hover'],
+  border: `1px solid ${darkTokens['core.neutral.secondary1']}`,
+  fontSize: typeScale.xs,
   color: color.headerMuted,
 })

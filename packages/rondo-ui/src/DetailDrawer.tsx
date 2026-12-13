@@ -1,7 +1,7 @@
 import { css, on, ref, type Handle, type RemixNode } from 'remix/component'
 
 import { Icon } from './icons.tsx'
-import { color, elevation } from './styles.ts'
+import { color, density, elevation, typeScale, zIndex } from './styles.ts'
 
 export interface DetailDrawerProps {
   title: string
@@ -131,7 +131,7 @@ export function DetailDrawer(handle: Handle<DetailDrawerProps>) {
 const backdrop = css({
   position: 'fixed',
   inset: 0,
-  zIndex: 1000,
+  zIndex: zIndex.popover,
   background: color.scrim,
   display: 'flex',
   justifyContent: 'flex-end',
@@ -157,14 +157,14 @@ const drawerHeader = css({
 const headerCopy = css({ display: 'grid', gap: '3px', minWidth: 0 })
 const drawerTitle = css({
   margin: 0,
-  fontSize: '15px',
+  fontSize: density.bodyFontSize,
   fontWeight: 600,
   color: color.text,
   lineHeight: 1.3,
 })
 const drawerSub = css({
   margin: 0,
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   color: color.textSecondary,
   lineHeight: 1.4,
 })

@@ -170,11 +170,17 @@ export default defineConfig({
       },
       {
         files: [
+          'apps/player/app/**/*.{ts,tsx}',
           'apps/player-android/src/**/*.{ts,tsx}',
           'packages/rondo-ignition-web/src/**/*.{ts,tsx}',
+          'packages/rondo-ui/src/**/*.{ts,tsx}',
           'packages/rondo-ui-native/src/**/*.{ts,tsx}',
         ],
-        excludeFiles: ['**/*.test.{ts,tsx}', '**/testing.{ts,tsx}'],
+        excludeFiles: [
+          'packages/rondo-ui/src/tokens.ts',
+          '**/*.test.{ts,tsx}',
+          '**/testing.{ts,tsx}',
+        ],
         rules: {
           'kento/no-invalid-css-var': 'error',
           'kento/no-raw-color': 'error',
@@ -184,30 +190,15 @@ export default defineConfig({
       },
       {
         files: [
-          'apps/player/app/**/*.{ts,tsx}',
           'apps/studio/app/**/*.{ts,tsx}',
           'packages/rondo-orchestrator/src/**/*.{ts,tsx}',
           'packages/rondo-stacks/src/**/*.{ts,tsx}',
-          'packages/rondo-ui/src/**/*.{ts,tsx}',
         ],
-        excludeFiles: [
-          'packages/rondo-ui/src/tokens.ts',
-          '**/*.test.{ts,tsx}',
-          '**/testing.{ts,tsx}',
-        ],
+        excludeFiles: ['**/*.test.{ts,tsx}', '**/testing.{ts,tsx}'],
         rules: {
           'kento/no-invalid-css-var': 'error',
-        },
-      },
-      {
-        files: ['packages/rondo-ui/src/**/*.{ts,tsx}'],
-        excludeFiles: [
-          'packages/rondo-ui/src/tokens.ts',
-          '**/*.test.{ts,tsx}',
-          '**/testing.{ts,tsx}',
-        ],
-        rules: {
-          'e1-rules/no-raw-hex-colors': 'error',
+          'kento/no-raw-color': 'error',
+          'kento/no-raw-z-index': 'error',
         },
       },
       {

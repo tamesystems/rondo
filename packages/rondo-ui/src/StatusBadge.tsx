@@ -1,7 +1,8 @@
 import { css, type Handle } from 'remix/component'
 
 import { Icon, type IconName } from './icons.tsx'
-import { tone as tones, type Tone } from './styles.ts'
+import { tone as tones, typeScale, type Tone } from './styles.ts'
+import { tokens } from './tokens.ts'
 
 export interface StatusBadgeProps {
   tone: Tone
@@ -23,8 +24,8 @@ export function StatusBadge(handle: Handle<StatusBadgeProps>) {
           height: '24px',
           padding: '0 10px 0 8px',
           borderRadius: '0.75rem',
-          border: '1px solid rgb(22 21 19 / 0.08)',
-          fontSize: '12px',
+          border: `1px solid ${tokens['core.bg.hover']}`,
+          fontSize: typeScale.xs,
           fontWeight: 600,
           whiteSpace: 'nowrap',
         })}

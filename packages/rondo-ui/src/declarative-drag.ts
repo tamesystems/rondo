@@ -1,6 +1,6 @@
 import { createRoot, type RemixNode } from 'remix/component'
 
-import { color, font } from './styles.ts'
+import { color, density, elevation, font, zIndex } from './styles.ts'
 
 // Declarative Dragging (D2 / Dragology-inspired: https://declarative-dragging.github.io) engine
 // for Remix 3 HTML DOM. Instead of manual hit-testing or drop-zone geometry, callers declare
@@ -100,7 +100,7 @@ export function sampleSpeculativeTargets<S>(options: {
     pointerEvents: 'none',
     boxSizing: 'border-box',
     fontFamily: font.family,
-    fontSize: '14px',
+    fontSize: density.bodyFontSize,
     lineHeight: '1.45',
     color: color.text,
   })
@@ -195,11 +195,11 @@ function createFloatingClone(sourceEl: HTMLElement, rect: DOMRect): HTMLElement 
     background: color.surface,
     color: color.text,
     fontFamily: font.family,
-    fontSize: '14px',
+    fontSize: density.bodyFontSize,
     lineHeight: '1.45',
-    boxShadow: `0 12px 28px rgba(20, 20, 20, 0.18), 0 0 0 2px ${color.brandHover}`,
+    boxShadow: `${elevation.lg}, 0 0 0 2px ${color.brandHover}`,
     pointerEvents: 'none',
-    zIndex: '1000',
+    zIndex: String(zIndex.popover),
     transform: 'scale(1.015)',
     transformOrigin: 'center center',
     boxSizing: 'border-box',

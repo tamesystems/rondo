@@ -1,7 +1,7 @@
 import { css, type Handle, type RemixNode } from 'remix/component'
 
 import { Icon, type IconName } from './icons.tsx'
-import { card, color, sectionTitle, tone, visuallyHidden, type Tone } from './styles.ts'
+import { card, color, sectionTitle, tone, typeScale, visuallyHidden, type Tone } from './styles.ts'
 
 /** How a finished step went. */
 export type Severity = keyof typeof OUTCOME_TONES
@@ -58,7 +58,7 @@ export function Section(handle: Handle<SectionProps>) {
                 width: '24px',
                 height: '24px',
                 borderRadius: '999px',
-                fontSize: '13px',
+                fontSize: typeScale.sm,
                 fontWeight: 600,
                 fontVariantNumeric: 'tabular-nums',
               })}
@@ -75,7 +75,7 @@ export function Section(handle: Handle<SectionProps>) {
               ) : null}
             </h2>
             {description ? (
-              <p mix={css({ margin: 0, fontSize: '13px', color: color.textSecondary })}>
+              <p mix={css({ margin: 0, fontSize: typeScale.sm, color: color.textSecondary })}>
                 {description}
               </p>
             ) : null}

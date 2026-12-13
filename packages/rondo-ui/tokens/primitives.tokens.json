@@ -871,6 +871,18 @@
   },
   "zIndex": {
     "$type": "number",
+    "sticky": {
+      "$value": 10
+    },
+    "stickyActive": {
+      "$value": 15
+    },
+    "floating": {
+      "$value": 25
+    },
+    "dropdown": {
+      "$value": 60
+    },
     "fixed": {
       "$value": 100
     },

@@ -4,6 +4,7 @@ import {
   Button,
   color,
   d,
+  elevation,
   font,
   Icon,
   requestRender,
@@ -1046,7 +1047,7 @@ const terminalNode = css({
   borderRadius: '999px',
   border: `1px solid ${color.borderStrong}`,
   background: color.surface,
-  boxShadow: '0 1px 2px rgba(20, 20, 20, 0.05)',
+  boxShadow: elevation.xs,
   fontSize: '12px',
   color: color.text,
 })
@@ -1159,7 +1160,7 @@ const stepCard = css({
   borderRadius: '8px',
   border: `1px solid ${color.borderStrong}`,
   background: color.surface,
-  boxShadow: '0 1px 2px rgba(20, 20, 20, 0.04)',
+  boxShadow: elevation.xs,
   cursor: 'pointer',
   fontFamily: 'inherit',
   transition: 'border-color 120ms ease, box-shadow 120ms ease, opacity 120ms ease',
@@ -1176,7 +1177,7 @@ const stepCardTraced = css({
 })
 const stepCardPaused = css({
   borderColor: color.danger,
-  boxShadow: '0 0 0 2px rgba(179, 49, 31, 0.25)',
+  boxShadow: `0 0 0 2px color-mix(in srgb, ${color.danger} 25%, transparent)`,
 })
 const stepCardLineageHit = css({
   borderColor: color.brand,
@@ -1332,7 +1333,7 @@ const inlineInsertBar = css({
   borderRadius: '8px',
   border: `1px solid ${color.brand}`,
   background: color.surface,
-  boxShadow: '0 2px 8px rgba(0, 0, 0, 0.08)',
+  boxShadow: elevation.sm,
 })
 const inlineInsertOption = css({
   appearance: 'none',

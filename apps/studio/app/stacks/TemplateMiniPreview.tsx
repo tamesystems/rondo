@@ -1,6 +1,6 @@
 import { css, type Handle, type RemixNode } from 'remix/component'
 
-import { color } from '@tamesystems/rondo-ui'
+import { color, elevation } from '@tamesystems/rondo-ui'
 
 /**
  * Miniature animated wireframes for the `+ New` template gallery.
@@ -25,8 +25,8 @@ interface MiniRoleState {
 const EASE = 'cubic-bezier(0.16, 1, 0.3, 1)'
 const ANIMATED_PROPERTIES = ['transform', 'opacity', 'background-color', 'border-color', 'color']
 const MINI_TRANSITION = ANIMATED_PROPERTIES.map((name) => `${name} 0.5s ${EASE}`).join(', ')
-const SCRIM = 'rgba(20, 20, 20, 0.42)'
-const LIFT_SHADOW = '0 2px 8px rgba(20, 20, 20, 0.16)'
+const SCRIM = color.scrim
+const LIFT_SHADOW = elevation.sm
 
 const ROLES = {
   plusTile: {

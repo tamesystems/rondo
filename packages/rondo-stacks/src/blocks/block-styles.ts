@@ -1,6 +1,6 @@
 import { css } from 'remix/component'
 
-import { color, density, font } from '@tamesystems/rondo-ui'
+import { color, density, elevation, font, tokens, zIndex } from '@tamesystems/rondo-ui'
 
 export const stackGap = css({ display: 'grid', gap: '12px', minWidth: 0 })
 export const singleColumn = css({ display: 'grid', gap: '12px', minWidth: 0 })
@@ -45,7 +45,7 @@ export const microToolbar = css({
   position: 'absolute',
   top: '-12px',
   right: '8px',
-  zIndex: 8,
+  zIndex: zIndex.sticky,
   display: 'inline-flex',
   alignItems: 'center',
   gap: '2px',
@@ -53,7 +53,7 @@ export const microToolbar = css({
   borderRadius: '6px',
   border: `1px solid ${color.borderStrong}`,
   background: color.surface,
-  boxShadow: '0 2px 6px rgba(22, 21, 19, 0.14)',
+  boxShadow: elevation.sm,
   opacity: 0,
   pointerEvents: 'none',
   transition: 'opacity 120ms ease',
@@ -108,7 +108,7 @@ export const selectionPill = css({
   position: 'absolute',
   top: '-15px',
   left: '2px',
-  zIndex: 6,
+  zIndex: zIndex.sticky,
   padding: '1px 7px',
   borderRadius: '999px',
   background: color.brandHover,
@@ -123,12 +123,12 @@ export const inlineRenameFloat = css({
   position: 'absolute',
   top: '-16px',
   left: '2px',
-  zIndex: 12,
+  zIndex: zIndex.stickyActive,
   display: 'inline-flex',
   alignItems: 'center',
   background: color.surface,
   borderRadius: '6px',
-  boxShadow: '0 4px 12px rgb(0 0 0 / 0.18)',
+  boxShadow: elevation.md,
 })
 export const inlineRenameInput = css({
   width: '220px',
@@ -200,7 +200,7 @@ export const thSortBtn = css({
   gap: '4px',
   cursor: 'pointer',
   transition: 'background-color 120ms ease, color 120ms ease',
-  '&:hover': { background: 'rgba(20, 20, 20, 0.06)', color: color.text },
+  '&:hover': { background: tokens['core.disabled.1'], color: color.text },
   '&:focus-visible': { outline: `2px solid ${color.focus}` },
 })
 export const thSortActive = css({
@@ -914,7 +914,10 @@ export const metricCardBtn = css({
   textAlign: 'left',
   cursor: 'pointer',
   transition: 'border-color 120ms ease, box-shadow 120ms ease',
-  '&:hover': { borderColor: color.brand, boxShadow: '0 2px 6px rgba(0, 104, 140, 0.12)' },
+  '&:hover': {
+    borderColor: color.brand,
+    boxShadow: `0 2px 6px color-mix(in srgb, ${color.brand} 12%, transparent)`,
+  },
   '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '2px' },
 })
 export const metricCardActive = css({
@@ -1083,7 +1086,7 @@ export const inspectTag = css({
   position: 'absolute',
   top: '-9px',
   right: '8px',
-  zIndex: 5,
+  zIndex: zIndex.sticky,
   padding: '1px 7px',
   borderRadius: '999px',
   background: color.brand,
@@ -1108,7 +1111,7 @@ export const inspectSubTag = css({
   position: 'absolute',
   top: '-8px',
   right: '4px',
-  zIndex: 7,
+  zIndex: zIndex.stickyActive,
   padding: '0 6px',
   borderRadius: '999px',
   background: color.brandHover,

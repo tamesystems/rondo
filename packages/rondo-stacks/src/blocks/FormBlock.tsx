@@ -6,6 +6,7 @@ import {
   Button,
   DateField,
   Icon,
+  lightColor,
   LookupField,
   SelectField,
   StatusBadge,
@@ -278,7 +279,7 @@ function redrawSignatureCanvas(
     return
   }
   ctx2d.clearRect(0, 0, canvas.width, canvas.height)
-  ctx2d.strokeStyle = '#161513'
+  ctx2d.strokeStyle = lightColor.text
   ctx2d.lineWidth = 2
   ctx2d.lineCap = 'round'
   for (const stroke of strokes) {

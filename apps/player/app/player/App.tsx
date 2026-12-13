@@ -18,6 +18,8 @@ import {
   Button,
   card,
   color,
+  density,
+  elevation,
   FilterBar,
   Icon,
   muted,
@@ -29,6 +31,7 @@ import {
   StateScreen,
   StatusBadge,
   TextField,
+  typeScale,
   type ThemeMode,
 } from '@tamesystems/rondo-ui'
 
@@ -794,7 +797,7 @@ const stackCard = css({
   transition: 'border-color 140ms ease, box-shadow 140ms ease',
   '&:hover': {
     borderColor: color.brand,
-    boxShadow: '0 4px 14px rgba(17, 17, 17, 0.06)',
+    boxShadow: elevation.sm,
   },
 })
 const cardMetaRow = css({
@@ -812,7 +815,7 @@ const cardMetaLeft = css({
   minWidth: 0,
 })
 const categoryPill = css({
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontWeight: 600,
   color: color.textSecondary,
   background: color.surfaceSubtle,
@@ -823,7 +826,7 @@ const categoryPill = css({
   whiteSpace: 'nowrap',
 })
 const recentPill = css({
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontWeight: 600,
   color: color.brand,
   background: color.brandTint,
@@ -839,12 +842,12 @@ const cardBody = css({
 })
 const cardTitle = css({
   margin: 0,
-  fontSize: '15px',
+  fontSize: density.bodyFontSize,
   fontWeight: 600,
   color: color.text,
   lineHeight: 1.3,
 })
-const cardCopy = css({ margin: 0, fontSize: '13px', lineHeight: 1.45 })
+const cardCopy = css({ margin: 0, fontSize: typeScale.sm, lineHeight: 1.45 })
 const cardFooter = css({
   display: 'flex',
   flexWrap: 'wrap',

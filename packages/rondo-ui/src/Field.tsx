@@ -1,7 +1,7 @@
 import { css, on, type Handle, type RemixNode } from 'remix/component'
 
 import { Icon, type IconName } from './icons.tsx'
-import { color, input, label as labelStyle, muted, select } from './styles.ts'
+import { color, input, label as labelStyle, muted, select, typeScale } from './styles.ts'
 
 declare global {
   namespace JSX {
@@ -318,13 +318,13 @@ const fieldWrapper = css({
 
 const hintText = css({
   margin: 0,
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   lineHeight: 1.4,
 })
 
 const errorText = css({
   margin: 0,
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   lineHeight: 1.4,
   color: color.dangerText,
   fontWeight: 600,

@@ -1,6 +1,6 @@
 import { css, on, type Handle } from 'remix/component'
 
-import { color } from './styles.ts'
+import { color, typeScale } from './styles.ts'
 
 export interface FilterOption {
   readonly value: string
@@ -62,7 +62,7 @@ const pill = css({
   borderRadius: '999px',
   border: '1px solid transparent',
   font: 'inherit',
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   fontWeight: 600,
   cursor: 'pointer',
   fontVariantNumeric: 'tabular-nums',

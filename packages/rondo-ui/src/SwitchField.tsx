@@ -1,7 +1,7 @@
 import { css, on, type Handle } from 'remix/component'
 
 import { describedBy } from './Field.tsx'
-import { color, muted } from './styles.ts'
+import { color, muted, typeScale } from './styles.ts'
 
 export interface SwitchFieldProps {
   id?: string | undefined
@@ -105,11 +105,16 @@ const thumbOff = css({ left: '2px', transform: 'translateX(0)' })
 const thumbOn = css({ left: '2px', transform: 'translateX(20px)' })
 
 const textCol = css({ display: 'grid', gap: '2px', minWidth: 0 })
-const labelText = css({ fontSize: '13px', fontWeight: 600, color: color.text, cursor: 'pointer' })
-const hintText = css({ margin: 0, fontSize: '12px', lineHeight: 1.4 })
+const labelText = css({
+  fontSize: typeScale.sm,
+  fontWeight: 600,
+  color: color.text,
+  cursor: 'pointer',
+})
+const hintText = css({ margin: 0, fontSize: typeScale.xs, lineHeight: 1.4 })
 const errorText = css({
   margin: 0,
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   lineHeight: 1.4,
   color: color.dangerText,
   fontWeight: 600,

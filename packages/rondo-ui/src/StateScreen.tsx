@@ -1,7 +1,7 @@
 import { css, type Handle, type RemixNode } from 'remix/component'
 
 import { Icon, type IconName } from './icons.tsx'
-import { card, color, tone as tones, type Tone } from './styles.ts'
+import { card, color, density, tone as tones, typeScale, type Tone } from './styles.ts'
 
 export interface StateScreenProps {
   icon: IconName
@@ -31,7 +31,7 @@ export function StateScreen(handle: Handle<StateScreenProps>) {
         >
           <Icon name={icon} size={22} />
         </span>
-        <h2 mix={css({ margin: 0, fontSize: '18px', fontWeight: 600 })}>{title}</h2>
+        <h2 mix={css({ margin: 0, fontSize: typeScale.lg, fontWeight: 600 })}>{title}</h2>
         <p mix={screenMessage}>{message}</p>
         {actions || technicalDetails ? (
           <div mix={screenActions}>
@@ -71,7 +71,7 @@ const screenIcon = css({
 
 const screenMessage = css({
   margin: 0,
-  fontSize: '14px',
+  fontSize: density.bodyFontSize,
   lineHeight: 1.5,
   color: color.textSecondary,
 })
@@ -85,7 +85,7 @@ const screenActions = css({
 })
 
 const technicalDetailsBox = css({
-  fontSize: '13px',
+  fontSize: typeScale.sm,
   color: color.textSecondary,
   width: '100%',
   '&[open] summary svg': { transform: 'rotate(90deg)' },
