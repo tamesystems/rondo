@@ -1,4 +1,6 @@
 import { execFile } from 'node:child_process'
+import type { IncomingHttpHeaders } from 'node:http'
+import https from 'node:https'
 import { loadEnv, type Plugin, type ProxyOptions } from 'vite-plus'
 
 import { parseDevProxy, type Environment } from '@tamesystems/rondo-host'
@@ -88,29 +90,137 @@ function resolveFetchUrl(input: string | URL | Request): string {
   return input instanceof URL ? input.href : input.url
 }
 
-function createLocalhostDevFetch(): typeof globalThis.fetch {
-  return (input, init) => {
-    const url = resolveFetchUrl(input)
-    const method = (init?.method ?? 'GET').toUpperCase()
-    const args = ['-sS', '-k', '-i', '-X', method]
-    if (init?.headers) {
-      new Headers(init.headers).forEach((value, key) => {
-        args.push('-H', `${key}: ${value}`)
-      })
-    }
-    if (typeof init?.body === 'string' && method !== 'GET' && method !== 'HEAD') {
-      args.push('--data-raw', init.body)
-    }
-    args.push(url)
-    return new Promise((resolve, reject) => {
-      execFile('curl', args, { maxBuffer: 8 * 1024 * 1024 }, (err, stdout) => {
+function curlDevFetch(url: string, init: RequestInit | undefined): Promise<Response> {
+  const method = (init?.method ?? 'GET').toUpperCase()
+  const args = ['-sS', '-k', '-i', '-X', method]
+  if (init?.headers) {
+    new Headers(init.headers).forEach((value, key) => {
+      args.push('-H', `${key}: ${value}`)
+    })
+  }
+  if (typeof init?.body === 'string' && method !== 'GET' && method !== 'HEAD') {
+    args.push('--data-raw', init.body)
+  }
+  args.push(url)
+  return new Promise((resolve, reject) => {
+    execFile('curl', args, { maxBuffer: 8 * 1024 * 1024 }, (err, stdout) => {
+      if (err) {
+        reject(err)
+        return
+      }
+      resolve(parseCurlResponse(stdout))
+    })
+  })
+}
+
+function probeLocalhostPemCert(origin: string): Promise<string | undefined> {
+  return new Promise((resolve) => {
+    execFile(
+      'curl',
+      ['-sS', '-k', '-o', '/dev/null', '-w', '%{certs}', `${origin}/`],
+      (err, out) => {
         if (err) {
-          reject(err)
+          resolve(undefined)
           return
         }
-        resolve(parseCurlResponse(stdout))
-      })
+        const blocks = out.match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g)
+        resolve(blocks && blocks.length > 0 ? blocks.join('\n') : undefined)
+      },
+    )
+  })
+}
+
+function buildNodeHeaders(init: RequestInit | undefined): Record<string, string> {
+  const headers: Record<string, string> = {}
+  if (init?.headers) {
+    new Headers(init.headers).forEach((value, key) => {
+      headers[key] = value
     })
+  }
+  return headers
+}
+
+function toWebResponse(
+  statusCode: number | undefined,
+  rawHeaders: IncomingHttpHeaders,
+  body: Buffer,
+): Response {
+  const resHeaders = new Headers()
+  for (const [key, val] of Object.entries(rawHeaders)) {
+    if (Array.isArray(val)) {
+      for (const item of val) {
+        resHeaders.append(key, item)
+      }
+    } else if (typeof val === 'string') {
+      resHeaders.append(key, val)
+    }
+  }
+  return new Response(new Uint8Array(body), { status: statusCode ?? 502, headers: resHeaders })
+}
+
+function httpsAgentFetch(
+  url: URL,
+  init: RequestInit | undefined,
+  agent: https.Agent,
+): Promise<Response> {
+  const method = (init?.method ?? 'GET').toUpperCase()
+  const headers = buildNodeHeaders(init)
+  const hostname = url.hostname === 'localhost' ? '127.0.0.1' : url.hostname
+  const port = url.port !== '' ? Number(url.port) : 443
+  return new Promise((resolve, reject) => {
+    const req = https.request(
+      { hostname, port, path: `${url.pathname}${url.search}`, method, headers, agent },
+      (res) => {
+        const chunks: Buffer[] = []
+        res.on('data', (chunk: Buffer) => chunks.push(chunk))
+        res.on('end', () =>
+          resolve(toWebResponse(res.statusCode, res.headers, Buffer.concat(chunks))),
+        )
+        res.on('error', reject)
+      },
+    )
+    req.on('error', reject)
+    if (typeof init?.body === 'string' && method !== 'GET' && method !== 'HEAD') {
+      req.write(init.body)
+    }
+    req.end()
+  })
+}
+
+function createLocalhostDevFetch(): typeof globalThis.fetch {
+  let agentPromise: Promise<https.Agent | undefined> | undefined
+  let agentDisabled = false
+
+  function getAgent(origin: string): Promise<https.Agent | undefined> {
+    if (agentDisabled) {
+      return Promise.resolve(undefined)
+    }
+    agentPromise ??= probeLocalhostPemCert(origin).then((pem) =>
+      pem ? new https.Agent({ keepAlive: true, ca: pem, maxSockets: 8 }) : undefined,
+    )
+    return agentPromise
+  }
+
+  return async (input, init) => {
+    const urlStr = resolveFetchUrl(input)
+    let parsed: URL | undefined
+    try {
+      parsed = new URL(urlStr)
+    } catch {
+      parsed = undefined
+    }
+    if (parsed !== undefined && parsed.protocol === 'https:') {
+      const agent = await getAgent(parsed.origin)
+      if (agent !== undefined) {
+        try {
+          return await httpsAgentFetch(parsed, init, agent)
+        } catch {
+          agentDisabled = true
+          agent.destroy()
+        }
+      }
+    }
+    return curlDevFetch(urlStr, init)
   }
 }
 

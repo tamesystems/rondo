@@ -122,7 +122,7 @@ import {
   type StudioChromeSnapshot,
   type StudioTab,
 } from './studio-chrome-fsm.ts'
-import type { StudioReadClient } from './studio-client.ts'
+import type { StudioReadClient, StudioSingleUdoResponse } from './studio-client.ts'
 import { createOfflineStudioWriteClient, type StudioWriteClient } from './studio-write-client.ts'
 import {
   buildSanitizedGoldenFixture,
@@ -180,6 +180,12 @@ interface StudioWorkbenchState {
   currentCatalogItem?: UdoCatalogItem | undefined
   loadingCatalog: boolean
   loadingItem: boolean
+  loadingDeps: boolean
+  loadSeq: number
+  udoCache: Map<string, StudioSingleUdoResponse>
+  depsCache: Map<string, readonly UdoDependencyRef[]>
+  inFlightUdo: Map<string, Promise<StudioSingleUdoResponse>>
+  inFlightDeps: Map<string, Promise<readonly UdoDependencyRef[]>>
   error?: string | undefined
   notice?: { readonly tone: Tone; readonly headline: string; readonly detail: string } | undefined
   versionInfo?: StudioVersionInfo | undefined
@@ -284,54 +290,208 @@ function insertDraftStep(
   st.selectedStepId = nextStep.id
 }
 
+const MAX_CACHED_UDOS = 80
+
+function udoCacheKey(udoType: string, omwObjectName: string): string {
+  return `${udoType}:${omwObjectName}`
+}
+
+function rememberBounded<T>(cache: Map<string, T>, key: string, value: T): void {
+  if (cache.has(key)) {
+    cache.delete(key)
+  } else if (cache.size >= MAX_CACHED_UDOS) {
+    const oldest = cache.keys().next().value
+    if (oldest !== undefined) {
+      cache.delete(oldest)
+    }
+  }
+  cache.set(key, value)
+}
+
+function fetchSingleUdoCached(
+  st: StudioWorkbenchState,
+  client: StudioReadClient,
+  udoType: UdoCatalogItem['udoType'],
+  omwObjectName: string,
+): Promise<StudioSingleUdoResponse> {
+  const key = udoCacheKey(udoType, omwObjectName)
+  const cached = st.udoCache.get(key)
+  if (cached !== undefined) {
+    return Promise.resolve(cached)
+  }
+  const existing = st.inFlightUdo.get(key)
+  if (existing !== undefined) {
+    return existing
+  }
+  const pending = client
+    .getSingleUdo(udoType, omwObjectName)
+    .then((single) => {
+      if (st.loadedClient === client || st.loadedClient === undefined) {
+        rememberBounded(st.udoCache, key, single)
+      }
+      return single
+    })
+    .finally(() => {
+      st.inFlightUdo.delete(key)
+    })
+  st.inFlightUdo.set(key, pending)
+  return pending
+}
+
+function fetchDependenciesCached(
+  st: StudioWorkbenchState,
+  client: StudioReadClient,
+  udoType: UdoCatalogItem['udoType'],
+  omwObjectName: string,
+): Promise<readonly UdoDependencyRef[]> {
+  const key = udoCacheKey(udoType, omwObjectName)
+  const cached = st.depsCache.get(key)
+  if (cached !== undefined) {
+    return Promise.resolve(cached)
+  }
+  const existing = st.inFlightDeps.get(key)
+  if (existing !== undefined) {
+    return existing
+  }
+  const pending = client
+    .getDependencies(udoType, omwObjectName)
+    .then((deps) => {
+      if (st.loadedClient === client || st.loadedClient === undefined) {
+        rememberBounded(st.depsCache, key, deps)
+      }
+      return deps
+    })
+    .finally(() => {
+      st.inFlightDeps.delete(key)
+    })
+  st.inFlightDeps.set(key, pending)
+  return pending
+}
+
+function prefetchCatalogItem(
+  st: StudioWorkbenchState,
+  client: StudioReadClient,
+  item: UdoCatalogItem,
+): void {
+  if (client.mode !== 'live' || st.inFlightUdo.size >= 2) {
+    return
+  }
+  const key = udoCacheKey(item.udoType, item.omwObjectName)
+  if (st.udoCache.has(key) || st.inFlightUdo.has(key)) {
+    return
+  }
+  void fetchSingleUdoCached(st, client, item.udoType, item.omwObjectName).catch(() => undefined)
+}
+
+function applyLoadedSingleUdo(
+  st: StudioWorkbenchState,
+  item: UdoCatalogItem,
+  single: StudioSingleUdoResponse,
+  deps: readonly UdoDependencyRef[],
+): void {
+  const baseline = parseOrchestrationMetadata(single.metaData, {
+    omwObjectName: single.omwObjectName,
+    name: single.name,
+    description: single.description,
+    productCode: single.productCode,
+    category: single.category,
+    lifecycle: single.lifecycle,
+  })
+  const savedDraft = loadLocalOrchestrationDrafts()[baseline.omwObjectName]
+  const active = savedDraft ? hydrateStoredDraft(savedDraft, baseline) : baseline
+  st.originalDoc = baseline
+  st.draftHistory = createDraftHistory(active)
+  st.componentDoc = parseComponentDocument(item.componentId, single.metaData, single.name)
+  st.dependencies = deps
+  st.selectedStepId = active.steps[0]?.id
+  st.payloadText = JSON.stringify(buildSampleContractPayload(active), null, 2)
+  st.payloadParseError = undefined
+  st.ruleOverrides = {}
+  st.debugController = createLocalDebugController(active)
+  st.debugSnapshot = st.debugController.getSnapshot()
+  st.testCases = generateDefaultTestSuite(active)
+  st.testResults = []
+}
+
+function hydrateDependenciesInBackground(
+  st: StudioWorkbenchState,
+  client: StudioReadClient,
+  item: UdoCatalogItem,
+  seq: number,
+  onRender: () => void,
+): void {
+  const key = udoCacheKey(item.udoType, item.omwObjectName)
+  const cachedDeps = st.depsCache.get(key)
+  if (cachedDeps !== undefined) {
+    st.dependencies = cachedDeps
+    st.loadingDeps = false
+    return
+  }
+  st.loadingDeps = true
+  void fetchDependenciesCached(st, client, item.udoType, item.omwObjectName)
+    .then((deps) => {
+      if (st.loadSeq !== seq) {
+        return
+      }
+      st.dependencies = deps
+      st.loadingDeps = false
+      onRender()
+    })
+    .catch(() => {
+      if (st.loadSeq === seq) {
+        st.loadingDeps = false
+      }
+    })
+}
+
 async function loadSelectedUdo(
   st: StudioWorkbenchState,
   client: StudioReadClient,
   item: UdoCatalogItem,
   onRender: () => void,
 ): Promise<void> {
+  const seq = st.loadSeq + 1
+  st.loadSeq = seq
   st.selectedOmwId = item.omwObjectName
   st.currentCatalogItem = item
-  st.loadingItem = true
   st.error = undefined
   st.notice = undefined
   st.liveResult = undefined
   st.dryRun = undefined
   st.highlightedVariable = undefined
   st.schemaPeek = undefined
+  const key = udoCacheKey(item.udoType, item.omwObjectName)
+  const cachedSingle = st.udoCache.get(key)
+  if (cachedSingle !== undefined) {
+    const cachedDeps = st.depsCache.get(key) ?? []
+    applyLoadedSingleUdo(st, item, cachedSingle, cachedDeps)
+    st.loadingItem = false
+    hydrateDependenciesInBackground(st, client, item, seq, onRender)
+    onRender()
+    return
+  }
+  st.loadingItem = true
   onRender()
   try {
-    const [single, deps] = await Promise.all([
-      client.getSingleUdo(item.udoType, item.omwObjectName),
-      client.getDependencies(item.udoType, item.omwObjectName),
-    ])
-    const baseline = parseOrchestrationMetadata(single.metaData, {
-      omwObjectName: single.omwObjectName,
-      name: single.name,
-      description: single.description,
-      productCode: single.productCode,
-      category: single.category,
-      lifecycle: single.lifecycle,
-    })
-    const savedDraft = loadLocalOrchestrationDrafts()[baseline.omwObjectName]
-    const active = savedDraft ? hydrateStoredDraft(savedDraft, baseline) : baseline
-    st.originalDoc = baseline
-    st.draftHistory = createDraftHistory(active)
-    st.componentDoc = parseComponentDocument(item.componentId, single.metaData, single.name)
-    st.dependencies = deps
-    st.selectedStepId = active.steps[0]?.id
-    st.payloadText = JSON.stringify(buildSampleContractPayload(active), null, 2)
-    st.payloadParseError = undefined
-    st.ruleOverrides = {}
-    st.debugController = createLocalDebugController(active)
-    st.debugSnapshot = st.debugController.getSnapshot()
-    st.testCases = generateDefaultTestSuite(active)
-    st.testResults = []
-  } catch (caught: unknown) {
-    st.error = caught instanceof Error ? caught.message : String(caught)
-  } finally {
+    const single = await fetchSingleUdoCached(st, client, item.udoType, item.omwObjectName)
+    if (st.loadSeq !== seq) {
+      return
+    }
+    const cachedDeps = st.depsCache.get(key) ?? []
+    applyLoadedSingleUdo(st, item, single, cachedDeps)
     st.loadingItem = false
-    onRender()
+    hydrateDependenciesInBackground(st, client, item, seq, onRender)
+  } catch (caught: unknown) {
+    if (st.loadSeq !== seq) {
+      return
+    }
+    st.error = caught instanceof Error ? caught.message : String(caught)
+    st.loadingItem = false
+  } finally {
+    if (st.loadSeq === seq) {
+      st.loadingItem = false
+      onRender()
+    }
   }
 }
 
@@ -488,6 +648,12 @@ function renderCatalogItemsList(
       mix={[
         catalogItemBtn,
         ...(st.selectedOmwId === item.omwObjectName ? [catalogItemActive] : []),
+        on('pointerenter', () => {
+          prefetchCatalogItem(st, client, item)
+        }),
+        on('focus', () => {
+          prefetchCatalogItem(st, client, item)
+        }),
         on('click', () => {
           void loadSelectedUdo(st, client, item, onRender)
         }),
@@ -1868,6 +2034,9 @@ function renderLifecycleOverlay(options: {
           return
         }
         deleteLocalOrchestrationDraft(draft.omwObjectName)
+        const cacheKey = udoCacheKey(desc.udoType, draft.omwObjectName)
+        st.udoCache.delete(cacheKey)
+        st.depsCache.delete(cacheKey)
         const updated: OrchestrationDocument = {
           ...draft,
           lifecycle: result.lifecycle,
@@ -1898,7 +2067,11 @@ function renderInspectorAside(
     return null
   }
   return (
-    <aside mix={inspectorPane} aria-label="Step and Orchestration Inspector">
+    <aside
+      mix={[inspectorPane, ...(st.loadingItem ? [paneLoadingDim] : [])]}
+      aria-label="Step and Orchestration Inspector"
+      aria-busy={st.loadingItem ? 'true' : undefined}
+    >
       {draft
         ? renderStepInspector({
             doc: draft,
@@ -2103,6 +2276,12 @@ function bindStudioKeyboardShortcuts(
 
 function resetStateForClientSwitch(st: StudioWorkbenchState, client: StudioReadClient): void {
   st.loadedClient = client
+  st.loadSeq += 1
+  st.loadingDeps = false
+  st.udoCache.clear()
+  st.depsCache.clear()
+  st.inFlightUdo.clear()
+  st.inFlightDeps.clear()
   st.items = []
   st.navTrail = []
   st.originalDoc = undefined
@@ -2124,6 +2303,72 @@ function syncClientCatalog(
   queueTask(() => {
     void loadComponentCatalog(st, client, st.componentId, onRender)
   })
+}
+
+function renderCenterStatusBanners(
+  st: StudioWorkbenchState,
+  hasDraft: boolean,
+  onRender: () => void,
+): RemixNode {
+  return (
+    <>
+      {st.loadingItem && hasDraft ? (
+        <div mix={switchingBanner} role="status" aria-live="polite">
+          Loading {st.currentCatalogItem?.name ?? 'orchestration'}…
+        </div>
+      ) : null}
+      {st.error ? (
+        <Banner tone="danger" headline="Studio request failed" guidance={st.error} />
+      ) : null}
+      {st.notice ? (
+        <Banner
+          tone={st.notice.tone}
+          headline={st.notice.headline}
+          guidance={st.notice.detail}
+          action={
+            <Button
+              size="sm"
+              variant="ghost"
+              onPress={() => {
+                st.notice = undefined
+                onRender()
+              }}
+            >
+              Dismiss
+            </Button>
+          }
+        />
+      ) : null}
+    </>
+  )
+}
+
+function renderCenterMainPane(options: {
+  readonly st: StudioWorkbenchState
+  readonly client: StudioReadClient
+  readonly history: DraftHistory<OrchestrationDocument> | undefined
+  readonly draft: OrchestrationDocument | undefined
+  readonly original: OrchestrationDocument | undefined
+  readonly props: OrchestratorStudioProps
+  readonly onRender: () => void
+}): RemixNode {
+  const { st, client, history, draft, original, props, onRender } = options
+  return (
+    <main mix={centerPane} aria-busy={st.loadingItem ? 'true' : undefined}>
+      {renderCenterStatusBanners(st, draft !== undefined, onRender)}
+      {history && draft && original ? (
+        <div mix={st.loadingItem ? [centerStack, paneLoadingDim] : centerStack}>
+          {renderActiveStudioTab({ st, client, draft, original, props, onRender })}
+        </div>
+      ) : (
+        <div mix={emptyCenter}>
+          {st.loadingItem
+            ? 'Loading UDO definition…'
+            : 'Select a UDO from the left catalog to inspect its flow, dependencies, and Stack impact.'}
+        </div>
+      )}
+    </main>
+  )
 }
 
 /** Independent JD Edwards EnterpriseOne Orchestrator Studio Workbench built with Remix 3. */
@@ -2149,6 +2394,12 @@ export function OrchestratorStudio(handle: Handle<OrchestratorStudioProps>) {
     navTrail: [],
     loadingCatalog: false,
     loadingItem: false,
+    loadingDeps: false,
+    loadSeq: 0,
+    udoCache: new Map(),
+    depsCache: new Map(),
+    inFlightUdo: new Map(),
+    inFlightDeps: new Map(),
     items: [],
     dependencies: [],
     payloadText: '{}',
@@ -2183,40 +2434,7 @@ export function OrchestratorStudio(handle: Handle<OrchestratorStudioProps>) {
         <div mix={gridStyle}>
           {!st.catalogCollapsed ? renderCatalogSidebar({ st, client, onRender }) : null}
 
-          <main mix={centerPane}>
-            {st.error ? (
-              <Banner tone="danger" headline="Studio request failed" guidance={st.error} />
-            ) : null}
-            {st.notice ? (
-              <Banner
-                tone={st.notice.tone}
-                headline={st.notice.headline}
-                guidance={st.notice.detail}
-                action={
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onPress={() => {
-                      st.notice = undefined
-                      onRender()
-                    }}
-                  >
-                    Dismiss
-                  </Button>
-                }
-              />
-            ) : null}
-
-            {history && draft && original ? (
-              renderActiveStudioTab({ st, client, draft, original, props, onRender })
-            ) : (
-              <div mix={emptyCenter}>
-                {st.loadingItem
-                  ? 'Loading UDO definition…'
-                  : 'Select a UDO from the left catalog to inspect its flow, dependencies, and Stack impact.'}
-              </div>
-            )}
-          </main>
+          {renderCenterMainPane({ st, client, history, draft, original, props, onRender })}
 
           {renderInspectorAside(st, client, draft, selectedStep, onRender)}
         </div>
@@ -2800,6 +3018,23 @@ const centerPane = css({
   minHeight: 0,
 })
 const centerStack = css({ display: 'grid', gap: '10px', minWidth: 0, alignContent: 'start' })
+const switchingBanner = css({
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '6px',
+  padding: '5px 10px',
+  borderRadius: '6px',
+  border: `1px solid ${color.brand}`,
+  background: color.brandTint,
+  color: color.brandHover,
+  fontSize: typeScale.xs,
+  fontWeight: 600,
+})
+const paneLoadingDim = css({
+  opacity: 0.55,
+  pointerEvents: 'none',
+  transition: 'opacity 120ms ease',
+})
 const inspectorPane = css({
   display: 'grid',
   alignContent: 'start',

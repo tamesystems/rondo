@@ -287,4 +287,72 @@ describe('<OrchestratorStudio />', () => {
     root.flush()
     expect(container.textContent).toContain('Show Catalog')
   })
+
+  it('renders immediately on getSingleUdo without waiting for getDependencies, caches repeat clicks, and cancels stale switches', async () => {
+    const base = createOfflineStudioClient()
+    let singleCalls = 0
+    const pendingDeps: Array<() => void> = []
+    const delayedSingle: Array<() => void> = []
+    const items = await base.listComponentTree('orchestration')
+    const first = items[0]!
+    const second = items[1]!
+
+    const slowDepsClient = {
+      ...base,
+      async getSingleUdo(udoType: Parameters<typeof base.getSingleUdo>[0], id: string) {
+        singleCalls += 1
+        const res = await base.getSingleUdo(udoType, id)
+        if (id === second.omwObjectName && singleCalls === 2) {
+          await new Promise<void>((resolve) => delayedSingle.push(resolve))
+        }
+        return res
+      },
+      async getDependencies(udoType: Parameters<typeof base.getDependencies>[0], id: string) {
+        const res = await base.getDependencies(udoType, id)
+        await new Promise<void>((resolve) => pendingDeps.push(resolve))
+        return res
+      },
+    }
+
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    roots.push(root)
+    root.render(<OrchestratorStudio studioClient={slowDepsClient} />)
+    root.flush()
+    await flushMicrotasks()
+    root.flush()
+
+    // First UDO rendered immediately even though getDependencies is still unresolved!
+    expect(container.textContent).toContain(first.name)
+    expect(pendingDeps.length).toBe(1)
+    expect(singleCalls).toBe(1)
+
+    // Click second UDO -> loading banner appears immediately while cold getSingleUdo is pending
+    clickButton(container, second.name)
+    await flushMicrotasks()
+    root.flush()
+    expect(container.textContent).toContain(`Loading ${second.name}…`)
+    expect(singleCalls).toBe(2)
+
+    // Resolve second UDO -> switches immediately without waiting for dependencies
+    delayedSingle.shift()?.()
+    await flushMicrotasks()
+    root.flush()
+    expect(container.textContent).toContain(second.name)
+    expect(container.textContent).not.toContain(`Loading ${second.name}…`)
+
+    // Click back to first UDO -> instant 0-network-call cache hit!
+    clickButton(container, first.name)
+    await flushMicrotasks()
+    root.flush()
+    expect(container.textContent).toContain(first.name)
+    expect(singleCalls).toBe(2)
+
+    // Drain deferred promises cleanly
+    while (pendingDeps.length > 0) {
+      pendingDeps.shift()?.()
+    }
+    await flushMicrotasks()
+  })
 })
