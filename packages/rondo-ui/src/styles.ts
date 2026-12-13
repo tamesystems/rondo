@@ -207,24 +207,25 @@ export const font = {
   mono: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace',
 } as const
 
-/** Canonical 6-step Oracle JET Redwood typographic scale for ERP, handheld, and HMI surfaces. */
+/** Oracle JET Redwood typographic scale compiled via Kento DTCG tokens. */
 export const typeScale = {
-  xs: '12px',
-  sm: '13px',
-  md: '14px',
-  lg: '16px',
-  xl: '20px',
-  xxl: '24px',
+  xs: tokens['font.size.body.xs'],
+  sm: tokens['font.size.body.sm'],
+  md: tokens['font.size.body.md'],
+  lg: tokens['font.size.body.lg'],
+  xl: tokens['font.size.heading.xs'],
+  xxl: tokens['font.size.heading.sm'],
 } as const
 
-/** Standardized layering scale for sticky headers, slide-over drawers, popovers, modals, and tooltips. */
+/** Oracle JET Redwood z-index layering scale compiled via Kento DTCG tokens. */
 export const zIndex = {
-  base: 0,
-  sticky: 10,
-  drawer: 100,
-  popover: 200,
-  modal: 300,
-  tooltip: 400,
+  fixed: Number(tokens['zIndex.fixed']),
+  drawer: Number(tokens['zIndex.offCanvas']),
+  tooltip: Number(tokens['zIndex.tooltip']),
+  resizable: Number(tokens['zIndex.resizable']),
+  popover: Number(tokens['zIndex.popup']),
+  modal: Number(tokens['zIndex.dialog']),
+  messages: Number(tokens['zIndex.messages']),
 } as const
 
 export const density = {

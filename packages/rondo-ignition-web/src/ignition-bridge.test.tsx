@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { typeScale, zIndex } from '@tamesystems/rondo-ui'
+import { tokens, typeScale, zIndex } from '@tamesystems/rondo-ui'
 import { createRoot } from 'remix/component'
 import { afterEach, beforeAll, describe, expect, it } from 'vite-plus/test'
 
@@ -457,13 +457,14 @@ describe('Ignition Perspective Phase I-2: bridge, runtime env & inline 444 re-au
     expect(tagStrip?.textContent).toContain('980')
     expect(tagStrip?.textContent).toContain('GOOD')
     expect(typeScale).toEqual({
-      xs: '12px',
-      sm: '13px',
-      md: '14px',
-      lg: '16px',
-      xl: '20px',
-      xxl: '24px',
+      xs: tokens['font.size.body.xs'],
+      sm: tokens['font.size.body.sm'],
+      md: tokens['font.size.body.md'],
+      lg: tokens['font.size.body.lg'],
+      xl: tokens['font.size.heading.xs'],
+      xxl: tokens['font.size.heading.sm'],
     })
+    expect(zIndex.modal).toBe(Number(tokens['zIndex.dialog']))
     expect(zIndex.modal).toBeGreaterThan(zIndex.drawer)
     root.dispose()
     container.remove()
