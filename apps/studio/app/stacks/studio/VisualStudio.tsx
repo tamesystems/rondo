@@ -31,6 +31,7 @@ import {
   ModalDialog,
   muted,
   requestRender,
+  TextInput,
   tokens,
   zIndex,
   typeScale,
@@ -284,31 +285,31 @@ function renderInlineHeaderInput(
     onCommit(value)
   }
   return (
-    <input
-      type="text"
-      aria-label={ariaLabel}
-      value={initialValue}
-      mix={[
-        styleMix,
-        ref((el: HTMLInputElement) => {
+    <span mix={styleMix}>
+      <TextInput
+        type="text"
+        size="xs"
+        ariaLabel={ariaLabel}
+        value={initialValue}
+        onInputRef={(el) => {
           queueMicrotask(() => {
             el.focus()
             el.select()
           })
-        }),
-        on('blur', (event) => finish(event.currentTarget.value)),
-        on('keydown', (event) => {
+        }}
+        onBlur={(event) => finish((event.currentTarget as HTMLInputElement).value)}
+        onKeyDown={(event) => {
           if (event.key === 'Enter') {
             event.preventDefault()
-            finish(event.currentTarget.value)
+            finish((event.currentTarget as HTMLInputElement).value)
           } else if (event.key === 'Escape') {
             event.preventDefault()
             committed = true
             onCancel()
           }
-        }),
-      ]}
-    />
+        }}
+      />
+    </span>
   )
 }
 

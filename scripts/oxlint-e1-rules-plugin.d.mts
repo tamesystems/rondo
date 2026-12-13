@@ -14,7 +14,7 @@ declare const plugin: {
     readonly 'no-hidden-file-input': Rule
     readonly 'no-blocking-multi-fetch-in-ui': Rule
     readonly 'no-hidden-loading-in-empty-branch': Rule
-    readonly 'no-raw-select': Rule
+    readonly 'no-raw-native-controls': Rule
     readonly 'no-raw-hex-colors': Rule
   }
 }

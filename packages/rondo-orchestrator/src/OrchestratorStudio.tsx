@@ -22,6 +22,7 @@ import {
   requestRender,
   Select,
   StatusBadge,
+  TextInput,
   zIndex,
   type Tone,
   typeScale,
@@ -1039,19 +1040,18 @@ function renderCatalogSidebar(options: {
             {st.globalSearchMode ? 'All 19 ✓' : 'All 19'}
           </button>
         </div>
-        <input
+        <TextInput
           id="orch-catalog-search"
           type="search"
-          aria-label={`Filter catalog (${faceted.items.length}/${faceted.totalCount})`}
+          size="xs"
+          leadingIcon="search"
+          ariaLabel={`Filter catalog (${faceted.items.length}/${faceted.totalCount})`}
           placeholder={`Filter ${faceted.totalCount} UDOs, F41021, P4113…`}
           value={st.search}
-          mix={[
-            railSearchInput,
-            on('input', (ev) => {
-              st.search = ev.currentTarget.value
-              onRender()
-            }),
-          ]}
+          onChange={(nextVal) => {
+            st.search = nextVal
+            onRender()
+          }}
         />
         {renderCatalogFacets(st, faceted, onRender)}
       </div>
@@ -2955,19 +2955,6 @@ const railScopeActive = css({
   cursor: 'pointer',
   fontFamily: 'inherit',
   flexShrink: 0,
-})
-const railSearchInput = css({
-  width: '100%',
-  boxSizing: 'border-box',
-  height: '28px',
-  padding: '0 8px',
-  borderRadius: '5px',
-  border: `1px solid ${color.borderStrong}`,
-  background: color.surface,
-  color: color.text,
-  fontSize: typeScale.xs,
-  fontFamily: 'inherit',
-  '&:focus': { outline: `2px solid ${color.focus}`, outlineOffset: '-1px' },
 })
 const catalogList = css({
   display: 'flex',

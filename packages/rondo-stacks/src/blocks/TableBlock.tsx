@@ -3,6 +3,7 @@ import { css, on, type RemixNode } from 'remix/component'
 import {
   Button,
   card,
+  Checkbox,
   color,
   FilterBar,
   Icon,
@@ -10,6 +11,7 @@ import {
   ScrollingTable,
   Select,
   StatusBadge,
+  TextInput,
   type FilterOption,
   type IconName,
   type Tone,
@@ -55,14 +57,9 @@ import {
   bulkBarWrap,
   bulkBtns,
   bulkCountText,
-  bulkFillInput,
   bulkFillLabel,
   bulkFillRow,
-  cellInput,
-  cellInputInvalid,
-  cellInputNumeric,
   checkboxCell,
-  checkboxInput,
   dragGhostCell,
   draggableCursor,
   emptyRowWrap,
@@ -85,13 +82,10 @@ import {
   pasteDismissBtn,
   pasteNoticeRow,
   qbeCell,
-  qbeInput,
   qbeRowStyle,
   removeRowBtn,
   rowActionGroup,
   searchBoxWrap,
-  searchIconSlot,
-  searchInput,
   stackGap,
   tableLeftControls,
   tableRightControls,
@@ -215,7 +209,6 @@ function renderEditableCell(options: {
   const ariaLabel = `Edit ${column.label} for row ${rowId + 1}`
   const cellKeyAttr = `${block.id}:${rowId}:${column.key}`
   const cellError = validateEditableCell(column, rawText)
-  const invalidMix = cellError !== undefined ? cellInputInvalid : undefined
   if (column.editType === 'select' && column.editOptions && column.editOptions.length > 0) {
     return (
       <Select
@@ -234,59 +227,23 @@ function renderEditableCell(options: {
       />
     )
   }
-  const numericMix = isNumericFormat(column.format) ? cellInputNumeric : undefined
-  if (column.editType === 'number') {
-    return (
-      <input
-        data-grid-cell={cellKeyAttr}
-        type="number"
-        aria-label={ariaLabel}
-        aria-invalid={cellError !== undefined ? 'true' : undefined}
-        title={cellError}
-        value={rawText}
-        disabled={disabled}
-        mix={[
-          cellInput,
-          numericMix,
-          invalidMix,
-          on('keydown', (event) => handleGridCellEnter(event, block, column, rowId, callbacks)),
-          on('paste', (event) => handleGridCellPaste(event, block, column, rowId, callbacks)),
-          on('input', (event) =>
-            callbacks.onUpdateTableCell?.(
-              block.rowsPath,
-              rowId,
-              column.key,
-              event.currentTarget.value,
-            ),
-          ),
-        ]}
-      />
-    )
-  }
+  const numeric = isNumericFormat(column.format)
   return (
-    <input
-      data-grid-cell={cellKeyAttr}
-      type="text"
-      aria-label={ariaLabel}
-      aria-invalid={cellError !== undefined ? 'true' : undefined}
+    <TextInput
+      dataGridCell={cellKeyAttr}
+      type={column.editType === 'number' ? 'number' : 'text'}
+      ariaLabel={ariaLabel}
+      invalid={cellError !== undefined}
       title={cellError}
+      size="xs"
+      numeric={numeric}
       value={rawText}
       disabled={disabled}
-      mix={[
-        cellInput,
-        numericMix,
-        invalidMix,
-        on('keydown', (event) => handleGridCellEnter(event, block, column, rowId, callbacks)),
-        on('paste', (event) => handleGridCellPaste(event, block, column, rowId, callbacks)),
-        on('input', (event) =>
-          callbacks.onUpdateTableCell?.(
-            block.rowsPath,
-            rowId,
-            column.key,
-            event.currentTarget.value,
-          ),
-        ),
-      ]}
+      onKeyDown={(event) => handleGridCellEnter(event, block, column, rowId, callbacks)}
+      onPaste={(event) => handleGridCellPaste(event, block, column, rowId, callbacks)}
+      onChange={(nextVal) =>
+        callbacks.onUpdateTableCell?.(block.rowsPath, rowId, column.key, nextVal)
+      }
     />
   )
 }
@@ -804,19 +761,15 @@ function renderTableRightTools(options: {
     <div mix={tableRightControls}>
       {showSearch ? (
         <div mix={searchBoxWrap}>
-          <span aria-hidden="true" mix={searchIconSlot}>
-            <Icon name="search" size={14} color={color.textSecondary} />
-          </span>
-          <input
+          <TextInput
             type="search"
-            data-table-search="true"
-            aria-label={`Search ${block.title}`}
+            size="sm"
+            leadingIcon="search"
+            dataTableSearch
+            ariaLabel={`Search ${block.title}`}
             placeholder="Search rows…"
             value={searchQuery}
-            mix={[
-              searchInput,
-              on('input', (event) => callbacks.onSetState(searchKey, event.currentTarget.value)),
-            ]}
+            onChange={(nextVal) => callbacks.onSetState(searchKey, nextVal)}
           />
         </div>
       ) : null}
@@ -1027,16 +980,15 @@ function renderBulkFillControls(options: {
           onChange={(nextVal) => callbacks.onSetState(valStateKey, nextVal)}
         />
       ) : (
-        <input
+        <TextInput
           type="text"
-          aria-label={`Fill value for ${activeCol.label}`}
+          size="xs"
+          width="auto"
+          ariaLabel={`Fill value for ${activeCol.label}`}
           value={draftVal}
           placeholder={`New ${activeCol.label}`}
           disabled={callbacks.busy}
-          mix={[
-            bulkFillInput,
-            on('input', (event) => callbacks.onSetState(valStateKey, event.currentTarget.value)),
-          ]}
+          onChange={(nextVal) => callbacks.onSetState(valStateKey, nextVal)}
         />
       )}
       <Button
@@ -1394,12 +1346,12 @@ function renderRowCheckboxCell(
   }
   return (
     <td mix={[tdStyle, cellDensity, checkboxCell]}>
-      <input
-        type="checkbox"
-        aria-label={`Select row ${rowId + 1}`}
+      <Checkbox
+        ariaLabel={`Select row ${rowId + 1}`}
         checked={checked}
         disabled={disabled}
-        mix={[checkboxInput, on('change', onToggleCheck)]}
+        stopPropagation
+        onChange={onToggleCheck}
       />
     </td>
   )
@@ -1756,21 +1708,19 @@ function renderTableQbeRow(options: {
         const val = qbeFilters[col.key] ?? ''
         return (
           <th key={`qbe-${col.key}`} scope="col" mix={qbeCell}>
-            <input
+            <TextInput
               type="search"
-              data-qbe-col={col.key}
-              aria-label={`QBE filter ${col.label} in ${block.title}`}
+              size="xs"
+              dataQbeCol={col.key}
+              ariaLabel={`QBE filter ${col.label} in ${block.title}`}
               placeholder={isNumericFormat(col.format) ? '>0 / =value' : '= / != / *'}
               value={val}
-              mix={[
-                qbeInput,
-                on('input', (event) =>
-                  callbacks.onSetState(qbeKey, {
-                    ...qbeFilters,
-                    [col.key]: event.currentTarget.value,
-                  }),
-                ),
-              ]}
+              onChange={(nextVal) =>
+                callbacks.onSetState(qbeKey, {
+                  ...qbeFilters,
+                  [col.key]: nextVal,
+                })
+              }
             />
           </th>
         )
@@ -2021,12 +1971,12 @@ function renderTableHead(options: {
       <tr>
         {showCheckboxes ? (
           <th scope="col" mix={[thStyle, checkboxCell]}>
-            <input
-              type="checkbox"
-              aria-label={`Select all visible rows in ${block.title}`}
+            <Checkbox
+              ariaLabel={`Select all visible rows in ${block.title}`}
               checked={sel.allVisibleChecked}
+              indeterminate={!sel.allVisibleChecked && sel.selectedIds.size > 0}
               disabled={callbacks.busy}
-              mix={[checkboxInput, on('change', sel.toggleAllVisible)]}
+              onChange={sel.toggleAllVisible}
             />
           </th>
         ) : null}

@@ -203,16 +203,53 @@ describe('e1-rules oxlint plugin', () => {
     expect(reportedWithBusy).toEqual([])
   })
 
-  it('flags raw <select> elements outside rondo-ui', () => {
-    const rule = plugin.rules['no-raw-select']
+  it('flags raw <select>, <dialog>, and non-file <input> elements outside rondo-ui', () => {
+    const rule = plugin.rules['no-raw-native-controls']
+    const makeTypeAttr = (val: string) => ({
+      type: 'JSXAttribute',
+      name: { type: 'JSXIdentifier', name: 'type' },
+      value: { type: 'Literal', value: val },
+    })
     expect(
       runRule(rule, 'JSXOpeningElement', {
         name: { type: 'JSXIdentifier', name: 'select' },
+        attributes: [],
       }),
-    ).toEqual(['forbidden'])
+    ).toEqual(['rawSelect'])
+    expect(
+      runRule(rule, 'JSXOpeningElement', {
+        name: { type: 'JSXIdentifier', name: 'dialog' },
+        attributes: [],
+      }),
+    ).toEqual(['rawDialog'])
+    expect(
+      runRule(rule, 'JSXOpeningElement', {
+        name: { type: 'JSXIdentifier', name: 'input' },
+        attributes: [makeTypeAttr('date')],
+      }),
+    ).toEqual(['rawDateInput'])
+    expect(
+      runRule(rule, 'JSXOpeningElement', {
+        name: { type: 'JSXIdentifier', name: 'input' },
+        attributes: [makeTypeAttr('checkbox')],
+      }),
+    ).toEqual(['rawCheckboxInput'])
+    expect(
+      runRule(rule, 'JSXOpeningElement', {
+        name: { type: 'JSXIdentifier', name: 'input' },
+        attributes: [makeTypeAttr('text')],
+      }),
+    ).toEqual(['rawInput'])
+    expect(
+      runRule(rule, 'JSXOpeningElement', {
+        name: { type: 'JSXIdentifier', name: 'input' },
+        attributes: [makeTypeAttr('file')],
+      }),
+    ).toEqual([])
     expect(
       runRule(rule, 'JSXOpeningElement', {
         name: { type: 'JSXIdentifier', name: 'Select' },
+        attributes: [],
       }),
     ).toEqual([])
   })

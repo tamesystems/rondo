@@ -178,7 +178,7 @@ export default defineConfig({
         ],
         excludeFiles: ['**/*.test.tsx', '**/testing.tsx'],
         rules: {
-          'e1-rules/no-raw-select': 'error',
+          'e1-rules/no-raw-native-controls': 'error',
         },
       },
       {

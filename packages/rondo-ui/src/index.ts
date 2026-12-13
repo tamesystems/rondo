@@ -7,6 +7,7 @@ export {
   type ButtonSize,
   type ButtonVariant,
 } from './Button.tsx'
+export { Checkbox, type CheckboxProps } from './Checkbox.tsx'
 export { DateField, toIsoDateValue, toJdeDateValue, type DateFieldProps } from './DateField.tsx'
 export {
   d,
@@ -25,6 +26,7 @@ export {
   SelectField,
   TextAreaField,
   TextField,
+  TextInput,
   type FieldProps,
   type SelectFieldProps,
   type SelectOption,
@@ -33,6 +35,9 @@ export {
   type SelectSize,
   type TextAreaFieldProps,
   type TextFieldProps,
+  type TextInputProps,
+  type TextInputSize,
+  type TextInputType,
 } from './Field.tsx'
 export { FilterBar, type FilterBarProps, type FilterOption } from './FilterBar.tsx'
 export { capitalize, nounFor, plural, type Noun } from './format.ts'

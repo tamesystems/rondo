@@ -1,6 +1,6 @@
-import { on, ref, type RemixNode } from 'remix/component'
+import { on, type RemixNode } from 'remix/component'
 
-import { Button, Icon, muted } from '@tamesystems/rondo-ui'
+import { Button, Icon, muted, TextInput } from '@tamesystems/rondo-ui'
 
 import { dragTargetKey, type StackDragTarget } from '../drag-candidates.ts'
 import { evaluatePredicate, type EvalContext } from '../eval.ts'
@@ -15,7 +15,6 @@ import {
   fullSpanField,
   inertInnerStyle,
   inlineRenameFloat,
-  inlineRenameInput,
   inspectInner,
   inspectSubBox,
   inspectSubTag,
@@ -107,31 +106,29 @@ export function renderInlineRenameBar(config: InlineRenameConfig): RemixNode {
         on('pointerdown', (event) => event.stopPropagation()),
       ]}
     >
-      <input
+      <TextInput
         type="text"
-        aria-label={`Rename ${config.label}`}
+        size="xs"
+        ariaLabel={`Rename ${config.label}`}
         value={config.value}
-        mix={[
-          inlineRenameInput,
-          ref((el: HTMLInputElement) => {
-            queueMicrotask(() => {
-              el.focus()
-              el.select()
-            })
-          }),
-          on('blur', (event) => finish(event.currentTarget.value)),
-          on('keydown', (event) => {
-            event.stopPropagation()
-            if (event.key === 'Enter') {
-              event.preventDefault()
-              finish(event.currentTarget.value)
-            } else if (event.key === 'Escape') {
-              event.preventDefault()
-              committed = true
-              config.onCancel()
-            }
-          }),
-        ]}
+        onInputRef={(el) => {
+          queueMicrotask(() => {
+            el.focus()
+            el.select()
+          })
+        }}
+        onBlur={(event) => finish((event.currentTarget as HTMLInputElement).value)}
+        onKeyDown={(event) => {
+          event.stopPropagation()
+          if (event.key === 'Enter') {
+            event.preventDefault()
+            finish((event.currentTarget as HTMLInputElement).value)
+          } else if (event.key === 'Escape') {
+            event.preventDefault()
+            committed = true
+            config.onCancel()
+          }
+        }}
       />
     </div>
   )

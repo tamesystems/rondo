@@ -24,6 +24,7 @@ import {
   SelectField,
   StatusBadge,
   TextField,
+  TextInput,
   typeScale,
 } from '@tamesystems/rondo-ui'
 
@@ -543,23 +544,20 @@ function renderRoleMatrixChips(opts: RoleControlsOptions) {
           })}
         </div>
         <div mix={customRoleForm}>
-          <input
+          <TextInput
             type="text"
-            aria-label="Add custom JD Edwards role"
+            size="xs"
+            width="auto"
+            ariaLabel="Add custom JD Edwards role"
             placeholder="+ Custom role…"
             value={opts.customRoleDraft}
-            mix={[
-              customRoleInput,
-              on('input', (event: Event & { readonly currentTarget: HTMLInputElement }) =>
-                opts.onCustomRoleInput(event.currentTarget.value),
-              ),
-              on('keydown', (event) => {
-                if (event.key === 'Enter') {
-                  event.preventDefault()
-                  opts.onAddCustomRole()
-                }
-              }),
-            ]}
+            onChange={(nextVal) => opts.onCustomRoleInput(nextVal)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') {
+                event.preventDefault()
+                opts.onAddCustomRole()
+              }
+            }}
           />
           <Button
             size="sm"
@@ -1256,19 +1254,6 @@ const roleControlsRight = css({
 })
 const roleChipGroup = css({ display: 'flex', flexWrap: 'wrap', gap: '6px' })
 const customRoleForm = css({ display: 'inline-flex', alignItems: 'center', gap: '4px' })
-const customRoleInput = css({
-  width: '124px',
-  height: '26px',
-  padding: '0 8px',
-  borderRadius: '4px',
-  border: `1px solid ${color.borderStrong}`,
-  background: color.surface,
-  color: color.text,
-  fontFamily: font.mono,
-  fontSize: typeScale.xs,
-  outline: 'none',
-  '&:focus': { borderColor: color.brand },
-})
 const roleChip = css({
   appearance: 'none',
   margin: 0,

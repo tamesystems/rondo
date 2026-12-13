@@ -5,6 +5,7 @@ import {
   Banner,
   Button,
   card,
+  Checkbox,
   color,
   DetailDrawer,
   font,
@@ -589,15 +590,14 @@ function renderPendingReconcileBanner(options: {
     <section aria-label="Reconcile unconfirmed update" mix={recoveryBox}>
       <Banner tone="warning" headline={headline} guidance={guidance} />
       {!checkedLive ? (
-        <label mix={reconcileAttestRow}>
-          <input
-            type="checkbox"
+        <div mix={reconcileAttestRow}>
+          <Checkbox
             checked={attested}
             disabled={checking}
-            mix={on('change', (event) => onToggleAttested(event.currentTarget.checked))}
+            label="I verified in JD Edwards whether this update already posted"
+            onChange={(checked) => onToggleAttested(checked)}
           />
-          <span>I verified in JD Edwards whether this update already posted</span>
-        </label>
+        </div>
       ) : null}
       <div mix={summaryActions}>
         <Button

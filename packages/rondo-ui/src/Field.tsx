@@ -1,7 +1,7 @@
-import { css, on, type Handle, type RemixNode } from 'remix/component'
+import { css, on, ref, type Handle, type RemixNode } from 'remix/component'
 
 import { Icon, type IconName } from './icons.tsx'
-import { color, input, label as labelStyle, muted, select, typeScale } from './styles.ts'
+import { color, font, input, label as labelStyle, muted, select, typeScale } from './styles.ts'
 
 declare global {
   namespace JSX {
@@ -51,6 +51,121 @@ export function describedBy(id: string, hint?: string, error?: string): string |
   return ids.length > 0 ? ids.join(' ') : undefined
 }
 
+export type TextInputType = 'text' | 'search' | 'number' | 'password'
+export type TextInputSize = 'xs' | 'sm' | 'md'
+
+export interface TextInputProps {
+  readonly id?: string | undefined
+  readonly ariaLabel?: string | undefined
+  readonly title?: string | undefined
+  readonly dataGridCell?: string | undefined
+  readonly dataTableSearch?: boolean | undefined
+  readonly dataQbeCol?: string | undefined
+  readonly value: string
+  readonly type?: TextInputType | undefined
+  readonly size?: TextInputSize | undefined
+  readonly monospace?: boolean | undefined
+  readonly numeric?: boolean | undefined
+  readonly width?: 'full' | 'auto' | undefined
+  readonly placeholder?: string | undefined
+  readonly disabled?: boolean | undefined
+  readonly readOnly?: boolean | undefined
+  readonly invalid?: boolean | undefined
+  readonly describedBy?: string | undefined
+  readonly autoFocus?: boolean | undefined
+  readonly maxLength?: number | undefined
+  readonly min?: number | undefined
+  readonly max?: number | undefined
+  readonly step?: number | 'any' | undefined
+  readonly onChange?: ((value: string) => void) | undefined
+  readonly onKeyDown?: ((event: KeyboardEvent) => void) | undefined
+  readonly onPaste?: ((event: ClipboardEvent) => void) | undefined
+  readonly onFocus?: ((event: FocusEvent) => void) | undefined
+  readonly onBlur?: ((event: FocusEvent) => void) | undefined
+  readonly onInputRef?: ((el: HTMLInputElement) => void) | undefined
+  readonly leadingIcon?: IconName | undefined
+}
+
+function textInputSizeStyle(size: TextInputSize) {
+  if (size === 'sm') {
+    return textInputSizeSm
+  }
+  return size === 'xs' ? textInputSizeXs : undefined
+}
+
+function textInputStyleMix(p: TextInputProps) {
+  return [
+    input,
+    textInputSizeStyle(p.size ?? 'md'),
+    p.monospace ? textInputMono : undefined,
+    p.numeric ? textInputNumeric : undefined,
+    p.width === 'auto' ? textInputAutoWidth : undefined,
+    p.leadingIcon ? textInputWithIcon : undefined,
+  ]
+}
+
+function renderTypedInput(p: TextInputProps): RemixNode {
+  const type = p.type ?? 'text'
+  const styles = textInputStyleMix(p)
+  const common = {
+    id: p.id,
+    'aria-label': p.ariaLabel,
+    title: p.title,
+    'data-grid-cell': p.dataGridCell,
+    'data-table-search': p.dataTableSearch ? 'true' : undefined,
+    'data-qbe-col': p.dataQbeCol,
+    value: p.value,
+    placeholder: p.placeholder,
+    disabled: p.disabled ?? false,
+    readOnly: p.readOnly ?? false,
+    autoFocus: p.autoFocus,
+    'aria-invalid': p.invalid ? ('true' as const) : undefined,
+    'aria-describedby': p.describedBy,
+  }
+  const refMix = p.onInputRef ? ref((el: HTMLInputElement) => p.onInputRef?.(el)) : undefined
+  const onInput = on<HTMLInputElement, 'input'>('input', (event) =>
+    p.onChange?.(event.currentTarget.value),
+  )
+  const onKeyDown = on<HTMLInputElement, 'keydown'>('keydown', (event) => p.onKeyDown?.(event))
+  const onPaste = on<HTMLInputElement, 'paste'>('paste', (event) => p.onPaste?.(event))
+  const onFocus = on<HTMLInputElement, 'focus'>('focus', (event) => p.onFocus?.(event))
+  const onBlur = on<HTMLInputElement, 'blur'>('blur', (event) => p.onBlur?.(event))
+  const mixList = [...styles, refMix, onInput, onKeyDown, onPaste, onFocus, onBlur]
+
+  if (type === 'number') {
+    return <input {...common} type="number" min={p.min} max={p.max} step={p.step} mix={mixList} />
+  }
+  if (type === 'search') {
+    return <input {...common} type="search" maxLength={p.maxLength} mix={mixList} />
+  }
+  if (type === 'password') {
+    return <input {...common} type="password" maxLength={p.maxLength} mix={mixList} />
+  }
+  return <input {...common} type="text" maxLength={p.maxLength} mix={mixList} />
+}
+
+/**
+ * Compact labelless Oracle JET Redwood text, search, number, or password input with
+ * unified focus ring, error state, density sizing, and monospace/tabular numeric modes.
+ */
+export function TextInput(handle: Handle<TextInputProps>) {
+  return () => {
+    const p = handle.props
+    const el = renderTypedInput(p)
+    if (p.leadingIcon === undefined) {
+      return el
+    }
+    return (
+      <span mix={textInputIconWrap}>
+        <span aria-hidden="true" mix={textInputIconSlot}>
+          <Icon name={p.leadingIcon} size={14} color={color.textSecondary} />
+        </span>
+        {el}
+      </span>
+    )
+  }
+}
+
 export interface TextFieldProps {
   id?: string | undefined
   label: string
@@ -66,86 +181,6 @@ export interface TextFieldProps {
   max?: number | undefined
   step?: number | 'any' | undefined
   onChange?: ((value: string) => void) | undefined
-}
-
-function renderTextControl(options: {
-  readonly id: string
-  readonly type: 'text' | 'number' | 'password'
-  readonly value: string
-  readonly placeholder: string | undefined
-  readonly disabled: boolean
-  readonly readOnly: boolean
-  readonly maxLength: number | undefined
-  readonly min: number | undefined
-  readonly max: number | undefined
-  readonly step: number | 'any' | undefined
-  readonly invalid: 'true' | undefined
-  readonly desc: string | undefined
-  readonly handleInput: ReturnType<typeof on<HTMLInputElement, 'input'>>
-}) {
-  const {
-    id,
-    type,
-    value,
-    placeholder,
-    disabled,
-    readOnly,
-    maxLength,
-    min,
-    max,
-    step,
-    invalid,
-    desc,
-    handleInput,
-  } = options
-  if (type === 'number') {
-    return (
-      <input
-        id={id}
-        type="number"
-        value={value}
-        placeholder={placeholder}
-        disabled={disabled}
-        readOnly={readOnly}
-        min={min}
-        max={max}
-        step={step}
-        aria-invalid={invalid}
-        aria-describedby={desc}
-        mix={[input, handleInput]}
-      />
-    )
-  }
-  if (type === 'password') {
-    return (
-      <input
-        id={id}
-        type="password"
-        value={value}
-        placeholder={placeholder}
-        disabled={disabled}
-        readOnly={readOnly}
-        maxLength={maxLength}
-        aria-invalid={invalid}
-        aria-describedby={desc}
-        mix={[input, handleInput]}
-      />
-    )
-  }
-  return (
-    <input
-      id={id}
-      type="text"
-      value={value}
-      placeholder={placeholder}
-      disabled={disabled}
-      readOnly={readOnly}
-      maxLength={maxLength}
-      aria-invalid={invalid}
-      aria-describedby={desc}
-      mix={[input, handleInput]}
-    />
-  )
 }
 
 /** Standard text, password, or number input with Oracle JET Redwood border, focus ring, and error semantics. */
@@ -167,28 +202,23 @@ export function TextField(handle: Handle<TextFieldProps>) {
       step,
       onChange,
     } = handle.props
-    const handleInput = on('input', (event: InputEvent & { currentTarget: HTMLInputElement }) =>
-      onChange?.(event.currentTarget.value),
-    )
-    const invalid = error ? ('true' as const) : undefined
-    const desc = describedBy(id, hint, error)
     return (
       <Field id={id} label={label} hint={hint} error={error}>
-        {renderTextControl({
-          id,
-          type,
-          value,
-          placeholder,
-          disabled,
-          readOnly,
-          maxLength,
-          min,
-          max,
-          step,
-          invalid,
-          desc,
-          handleInput,
-        })}
+        <TextInput
+          id={id}
+          type={type}
+          value={value}
+          placeholder={placeholder}
+          disabled={disabled}
+          readOnly={readOnly}
+          maxLength={maxLength}
+          min={min}
+          max={max}
+          step={step}
+          invalid={Boolean(error)}
+          describedBy={describedBy(id, hint, error)}
+          onChange={onChange}
+        />
       </Field>
     )
   }
@@ -405,6 +435,51 @@ const selectSizeXs = css({
 
 const selectWidthAuto = css({
   width: 'auto',
+})
+
+const textInputSizeSm = css({
+  height: '32px',
+  fontSize: typeScale.sm,
+})
+
+const textInputSizeXs = css({
+  height: '26px',
+  padding: '0 8px',
+  fontSize: typeScale.xs,
+})
+
+const textInputMono = css({
+  fontFamily: font.mono,
+})
+
+const textInputNumeric = css({
+  textAlign: 'right',
+  fontVariantNumeric: 'tabular-nums',
+})
+
+const textInputAutoWidth = css({
+  width: 'auto',
+})
+
+const textInputIconWrap = css({
+  position: 'relative',
+  display: 'inline-flex',
+  alignItems: 'center',
+  flex: 1,
+  minWidth: 0,
+  width: '100%',
+})
+
+const textInputIconSlot = css({
+  position: 'absolute',
+  left: '9px',
+  display: 'inline-flex',
+  alignItems: 'center',
+  pointerEvents: 'none',
+})
+
+const textInputWithIcon = css({
+  paddingLeft: '28px',
 })
 
 const fieldWrapper = css({

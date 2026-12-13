@@ -1,10 +1,9 @@
-import { css, on, type Handle, type RemixNode } from 'remix/component'
+import { css, type Handle, type RemixNode } from 'remix/component'
 
 import {
   Banner,
   Button,
   color,
-  font,
   Icon,
   requestRender,
   Select,
@@ -12,6 +11,7 @@ import {
   SwitchField,
   TextAreaField,
   TextField,
+  TextInput,
   typeScale,
 } from '@tamesystems/rondo-ui'
 
@@ -221,14 +221,13 @@ function renderFormActionsList(
               })
             return (
               <div key={`act-${idx}`} mix={actionRow}>
-                <input
-                  aria-label={`Action ${idx + 1} control ID`}
+                <TextInput
+                  ariaLabel={`Action ${idx + 1} control ID`}
+                  size="xs"
+                  monospace
                   value={act.controlId}
                   placeholder="1[20]"
-                  mix={[
-                    inlineInputMono,
-                    on('input', (ev) => updateAct({ controlId: ev.currentTarget.value })),
-                  ]}
+                  onChange={(controlId) => updateAct({ controlId })}
                 />
                 <Select
                   ariaLabel={`Action ${idx + 1} command`}
@@ -244,14 +243,12 @@ function renderFormActionsList(
                   ]}
                   onChange={(command) => updateAct({ command })}
                 />
-                <input
-                  aria-label={`Action ${idx + 1} value`}
+                <TextInput
+                  ariaLabel={`Action ${idx + 1} value`}
+                  size="xs"
                   value={act.value ?? ''}
                   placeholder="${Variable} or blank"
-                  mix={[
-                    inlineInputGrow,
-                    on('input', (ev) => updateAct({ value: ev.currentTarget.value || undefined })),
-                  ]}
+                  onChange={(val) => updateAct({ value: val || undefined })}
                 />
                 <Button
                   size="sm"
@@ -396,13 +393,12 @@ function renderDataFiltersAndReturns(
             })
           return (
             <div key={`flt-${idx}`} mix={actionRow}>
-              <input
-                aria-label={`Filter ${idx + 1} column`}
+              <TextInput
+                ariaLabel={`Filter ${idx + 1} column`}
+                size="xs"
+                monospace
                 value={f.column}
-                mix={[
-                  inlineInputMono,
-                  on('input', (ev) => updateFilter({ column: ev.currentTarget.value })),
-                ]}
+                onChange={(column) => updateFilter({ column })}
               />
               <Select
                 ariaLabel={`Filter ${idx + 1} operator`}
@@ -420,14 +416,12 @@ function renderDataFiltersAndReturns(
                 ]}
                 onChange={(operator) => updateFilter({ operator })}
               />
-              <input
-                aria-label={`Filter ${idx + 1} value`}
+              <TextInput
+                ariaLabel={`Filter ${idx + 1} value`}
+                size="xs"
                 value={f.value}
                 placeholder="${Input} or literal"
-                mix={[
-                  inlineInputGrow,
-                  on('input', (ev) => updateFilter({ value: ev.currentTarget.value })),
-                ]}
+                onChange={(value) => updateFilter({ value })}
               />
               <Button
                 size="sm"
@@ -451,24 +445,19 @@ function renderDataFiltersAndReturns(
             })
           return (
             <div key={`ret-${idx}`} mix={actionRow}>
-              <input
-                aria-label={`Return field ${idx + 1} column`}
+              <TextInput
+                ariaLabel={`Return field ${idx + 1} column`}
+                size="xs"
+                monospace
                 value={r.column}
-                mix={[
-                  inlineInputMono,
-                  on('input', (ev) => updateRet({ column: ev.currentTarget.value })),
-                ]}
+                onChange={(column) => updateRet({ column })}
               />
-              <input
-                aria-label={`Return field ${idx + 1} alias`}
+              <TextInput
+                ariaLabel={`Return field ${idx + 1} alias`}
+                size="xs"
                 value={r.alias ?? ''}
                 placeholder="Output alias"
-                mix={[
-                  inlineInputGrow,
-                  on('input', (ev) =>
-                    updateRet({ alias: ev.currentTarget.value.trim() || undefined }),
-                  ),
-                ]}
+                onChange={(val) => updateRet({ alias: val.trim() || undefined })}
               />
               <Button
                 size="sm"
@@ -570,13 +559,12 @@ function renderRuleEditor(
                   })
                 return (
                   <div key={`cond-${idx}`} mix={actionRow}>
-                    <input
-                      aria-label={`Condition ${idx + 1} left operand`}
+                    <TextInput
+                      ariaLabel={`Condition ${idx + 1} left operand`}
+                      size="xs"
+                      monospace
                       value={cond.left}
-                      mix={[
-                        inlineInputMono,
-                        on('input', (ev) => updateCond({ left: ev.currentTarget.value })),
-                      ]}
+                      onChange={(left) => updateCond({ left })}
                     />
                     <Select
                       ariaLabel={`Condition ${idx + 1} operator`}
@@ -593,14 +581,12 @@ function renderRuleEditor(
                       ]}
                       onChange={(operator) => updateCond({ operator })}
                     />
-                    <input
-                      aria-label={`Condition ${idx + 1} right operand`}
+                    <TextInput
+                      ariaLabel={`Condition ${idx + 1} right operand`}
+                      size="xs"
                       value={cond.right}
                       placeholder="Value or variable"
-                      mix={[
-                        inlineInputGrow,
-                        on('input', (ev) => updateCond({ right: ev.currentTarget.value })),
-                      ]}
+                      onChange={(right) => updateCond({ right })}
                     />
                     <Button
                       size="sm"
@@ -863,30 +849,5 @@ const actionRow = css({
   padding: '6px 8px',
   borderRadius: '6px',
   background: color.surfaceSubtle,
-})
-const inlineInputMono = css({
-  fontFamily: font.mono,
-  fontSize: typeScale.xs,
-  height: '28px',
-  width: '132px',
-  padding: '0 7px',
-  borderRadius: '4px',
-  border: `1px solid ${color.borderStrong}`,
-  background: color.surface,
-  color: color.text,
-  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '-1px' },
-})
-const inlineInputGrow = css({
-  fontFamily: font.mono,
-  fontSize: typeScale.xs,
-  height: '28px',
-  flex: '1 1 130px',
-  minWidth: '110px',
-  padding: '0 7px',
-  borderRadius: '4px',
-  border: `1px solid ${color.borderStrong}`,
-  background: color.surface,
-  color: color.text,
-  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '-1px' },
 })
 const mutedText = css({ fontSize: typeScale.xs, color: color.textSecondary })

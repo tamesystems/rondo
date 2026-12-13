@@ -1,4 +1,4 @@
-import { css, on, type RemixNode } from 'remix/component'
+import { css, type RemixNode } from 'remix/component'
 
 import {
   formatDisplayValue,
@@ -6,7 +6,15 @@ import {
   type StackSpec,
   type TagQuality,
 } from '@tamesystems/rondo-stacks/core'
-import { Button, color, font, Select, StatusBadge, typeScale } from '@tamesystems/rondo-ui'
+import {
+  Button,
+  color,
+  font,
+  Select,
+  StatusBadge,
+  TextInput,
+  typeScale,
+} from '@tamesystems/rondo-ui'
 
 export interface IgnitionSimBarProps {
   readonly spec: StackSpec
@@ -122,25 +130,21 @@ export function renderIgnitionSimBar(options: IgnitionSimBarProps): RemixNode {
                     {`${key} · ${tagSpec.mode.toUpperCase()}${tagSpec.defaultPath ? ` · ${tagSpec.defaultPath}` : ''}`}
                   </span>
                 </div>
-                <input
+                <TextInput
                   type="text"
-                  aria-label={`PLC tag value for ${tagSpec.label}`}
+                  size="xs"
+                  monospace
+                  ariaLabel={`PLC tag value for ${tagSpec.label}`}
                   value={formatDisplayValue(currentVal)}
-                  mix={[
-                    tagInput,
-                    on('input', (event) => {
-                      const nextVal = parseTagInputValue(
-                        (event.currentTarget as HTMLInputElement).value,
-                        tagSpec.dataType,
-                      )
-                      options.bridge.setTag(key, {
-                        value: nextVal,
-                        quality,
-                        timestamp: Date.now(),
-                        sourcePath: tagSpec.defaultPath,
-                      })
-                    }),
-                  ]}
+                  onChange={(rawVal) => {
+                    const nextVal = parseTagInputValue(rawVal, tagSpec.dataType)
+                    options.bridge.setTag(key, {
+                      value: nextVal,
+                      quality,
+                      timestamp: Date.now(),
+                      sourcePath: tagSpec.defaultPath,
+                    })
+                  }}
                 />
                 <Select
                   ariaLabel={`OPC-UA quality for ${tagSpec.label}`}
@@ -216,16 +220,6 @@ const tagRow = css({
 const tagMeta = css({ display: 'grid', gap: '1px', flex: '1 1 200px', minWidth: '180px' })
 const tagLabel = css({ fontSize: typeScale.xs, fontWeight: 600, color: color.text })
 const tagPath = css({ fontSize: typeScale.xxs, fontFamily: font.mono, color: color.textSecondary })
-const tagInput = css({
-  width: '130px',
-  padding: '5px 8px',
-  borderRadius: '5px',
-  border: `1px solid ${color.borderStrong}`,
-  background: color.surface,
-  color: color.text,
-  fontSize: typeScale.xs,
-  fontFamily: font.mono,
-})
 const writeLogBox = css({
   display: 'flex',
   flexWrap: 'wrap',

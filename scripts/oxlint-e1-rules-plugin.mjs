@@ -5,7 +5,7 @@
 // - e1-rules/no-hidden-file-input: never hide file upload inputs with `display: 'none'` (breaks keyboard focus).
 // - e1-rules/no-blocking-multi-fetch-in-ui: prevent Promise.all waterfalls across multiple fetches in UI `.tsx` files.
 // - e1-rules/no-hidden-loading-in-empty-branch: prevent loading flags from only rendering when empty without `aria-busy`.
-// - e1-rules/no-raw-select: enforce @tamesystems/rondo-ui <Select> / <SelectField> so every dropdown gets custom Redwood base-select styling.
+// - e1-rules/no-raw-native-controls: enforce @tamesystems/rondo-ui primitives instead of raw <select>, <dialog>, or non-file <input> elements.
 
 const vagueButtonLabels = new Set(['ok', 'proceed', 'execute', 'yes'])
 const genericErrorCopy = /^(?:something went wrong|invalid input)[.!]?$/i
@@ -360,21 +360,70 @@ const noHiddenLoadingInEmptyBranch = {
   },
 }
 
-const noRawSelect = {
+function getInputTypeValue(attributes) {
+  if (!Array.isArray(attributes)) {
+    return 'text'
+  }
+  for (const attr of attributes) {
+    if (
+      attr.type === 'JSXAttribute' &&
+      attr.name?.type === 'JSXIdentifier' &&
+      attr.name.name === 'type'
+    ) {
+      return staticString(attr.value) ?? 'text'
+    }
+  }
+  return 'text'
+}
+
+const noRawNativeControls = {
   meta: {
     type: 'problem',
     messages: {
-      forbidden:
-        'Use <Select> or <SelectField> from @tamesystems/rondo-ui instead of a raw <select> element so every dropdown receives custom Redwood base-select styling and ellipsis truncation.',
+      rawSelect:
+        'Use <Select> or <SelectField> from @tamesystems/rondo-ui instead of a raw <select> element.',
+      rawDialog:
+        'Use <ModalDialog> or <DetailDrawer> from @tamesystems/rondo-ui instead of a raw <dialog> element.',
+      rawDateInput:
+        'Use <DateField> from @tamesystems/rondo-ui instead of a raw <input type="date"> so JDE date formats and locales are honored.',
+      rawCheckboxInput:
+        'Use <Checkbox> or <SwitchField> from @tamesystems/rondo-ui instead of a raw <input type="checkbox">.',
+      rawInput:
+        'Use <TextInput> or <TextField> from @tamesystems/rondo-ui instead of a raw <input> element (only type="file" dropzones may use a native <input>).',
     },
     schema: [],
   },
   create(context) {
     return {
       JSXOpeningElement(node) {
-        if (node.name?.type === 'JSXIdentifier' && node.name.name === 'select') {
-          context.report({ node, messageId: 'forbidden' })
+        if (node.name?.type !== 'JSXIdentifier') {
+          return
         }
+        const tag = node.name.name
+        if (tag === 'select') {
+          context.report({ node, messageId: 'rawSelect' })
+          return
+        }
+        if (tag === 'dialog') {
+          context.report({ node, messageId: 'rawDialog' })
+          return
+        }
+        if (tag !== 'input') {
+          return
+        }
+        const inputType = getInputTypeValue(node.attributes).toLowerCase()
+        if (inputType === 'file') {
+          return
+        }
+        if (inputType === 'date' || inputType === 'datetime-local') {
+          context.report({ node, messageId: 'rawDateInput' })
+          return
+        }
+        if (inputType === 'checkbox') {
+          context.report({ node, messageId: 'rawCheckboxInput' })
+          return
+        }
+        context.report({ node, messageId: 'rawInput' })
       },
     }
   },
@@ -389,6 +438,6 @@ export default {
     'no-hidden-file-input': noHiddenFileInput,
     'no-blocking-multi-fetch-in-ui': noBlockingMultiFetchInUi,
     'no-hidden-loading-in-empty-branch': noHiddenLoadingInEmptyBranch,
-    'no-raw-select': noRawSelect,
+    'no-raw-native-controls': noRawNativeControls,
   },
 }

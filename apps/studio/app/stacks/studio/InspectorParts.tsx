@@ -41,6 +41,7 @@ import {
   SelectField,
   SwitchField,
   TextField,
+  TextInput,
   Tooltip,
   typeScale,
 } from '@tamesystems/rondo-ui'
@@ -780,18 +781,14 @@ function renderBannerBlockFields(
             },
           })}
         </div>
-        <input
+        <TextInput
           id="insp-banner-title"
           type="text"
           value={formatBindingText(block.title)}
           placeholder="Operator note"
-          mix={[
-            input,
-            on('input', (event) => {
-              const value = event.currentTarget.value
-              update({ title: value.trim() === '' ? undefined : parseBindingText(value) })
-            }),
-          ]}
+          onChange={(value) => {
+            update({ title: value.trim() === '' ? undefined : parseBindingText(value) })
+          }}
         />
         {renderBindingPreviewChip({
           spec: env.spec,

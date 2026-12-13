@@ -1,14 +1,14 @@
-import { css, on, ref, type Handle } from 'remix/component'
+import { css, on, type Handle } from 'remix/component'
 
 import type { StackBlock, StackSelection, StackSpec } from '@tamesystems/rondo-stacks'
 import {
   color,
-  font,
   Icon,
   type IconName,
   ModalDialog,
   muted,
   requestRender,
+  TextInput,
   typeScale,
 } from '@tamesystems/rondo-ui'
 
@@ -274,40 +274,36 @@ export function CommandPaletteModal(handle: Handle<CommandPaletteModalProps>) {
       <ModalDialog title="Quick jump (⌘K)" onCancel={onClose}>
         <div mix={wrap}>
           <div mix={searchRow}>
-            <Icon name="search" size={15} color={color.textSecondary} />
-            <input
-              type="text"
-              aria-label="Search cards, blocks, fields, orchestrations, and actions"
+            <TextInput
+              type="search"
+              size="sm"
+              leadingIcon="search"
+              ariaLabel="Search cards, blocks, fields, orchestrations, and actions"
               placeholder="Jump to a card, table, field, orchestration, or action…"
               value={query}
-              mix={[
-                searchInput,
-                ref((el: HTMLInputElement) => {
-                  queueMicrotask(() => el.focus())
-                }),
-                on('input', (event: Event & { readonly currentTarget: HTMLInputElement }) => {
-                  query = event.currentTarget.value
-                  activeIndex = 0
+              onInputRef={(el) => {
+                queueMicrotask(() => el.focus())
+              }}
+              onChange={(nextVal) => {
+                query = nextVal
+                activeIndex = 0
+                requestRender(handle)
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'ArrowDown') {
+                  event.preventDefault()
+                  activeIndex = matches.length === 0 ? 0 : (clampedIndex + 1) % matches.length
                   requestRender(handle)
-                }),
-                on('keydown', (event) => {
-                  if (event.key === 'ArrowDown') {
-                    event.preventDefault()
-                    activeIndex = matches.length === 0 ? 0 : (clampedIndex + 1) % matches.length
-                    requestRender(handle)
-                  } else if (event.key === 'ArrowUp') {
-                    event.preventDefault()
-                    activeIndex =
-                      matches.length === 0
-                        ? 0
-                        : (clampedIndex - 1 + matches.length) % matches.length
-                    requestRender(handle)
-                  } else if (event.key === 'Enter') {
-                    event.preventDefault()
-                    activate(matches[clampedIndex])
-                  }
-                }),
-              ]}
+                } else if (event.key === 'ArrowUp') {
+                  event.preventDefault()
+                  activeIndex =
+                    matches.length === 0 ? 0 : (clampedIndex - 1 + matches.length) % matches.length
+                  requestRender(handle)
+                } else if (event.key === 'Enter') {
+                  event.preventDefault()
+                  activate(matches[clampedIndex])
+                }
+              }}
             />
           </div>
           {matches.length === 0 ? (
@@ -369,16 +365,6 @@ const searchRow = css({
   border: `1px solid ${color.borderStrong}`,
   background: color.surface,
   '&:focus-within': { borderColor: color.brand, boxShadow: `0 0 0 2px ${color.brandTint}` },
-})
-const searchInput = css({
-  border: 'none',
-  outline: 'none',
-  background: 'transparent',
-  width: '100%',
-  height: '36px',
-  fontFamily: font.family,
-  fontSize: typeScale.sm,
-  color: color.text,
 })
 const list = css({
   listStyle: 'none',

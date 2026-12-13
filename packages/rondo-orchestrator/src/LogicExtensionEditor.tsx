@@ -11,6 +11,7 @@ import {
   startDeclarativeDrag,
   StatusBadge,
   TextField,
+  TextInput,
   type IconName,
   type Tone,
   typeScale,
@@ -241,34 +242,24 @@ function renderFieldMapList(
       </div>
       {items.map((m, idx) => (
         <div key={idx} mix={mapInlineRow}>
-          <input
-            aria-label={`${label} column ${idx + 1}`}
+          <TextInput
+            ariaLabel={`${label} column ${idx + 1}`}
+            size="xs"
+            monospace
             value={m.column}
-            mix={[
-              miniInput,
-              on('input', (ev) =>
-                onChange(
-                  items.map((row, i) =>
-                    i === idx ? { ...row, column: ev.currentTarget.value } : row,
-                  ),
-                ),
-              ),
-            ]}
+            onChange={(column) =>
+              onChange(items.map((row, i) => (i === idx ? { ...row, column } : row)))
+            }
           />
           <span mix={metaLabel}>→</span>
-          <input
-            aria-label={`${label} variable ${idx + 1}`}
+          <TextInput
+            ariaLabel={`${label} variable ${idx + 1}`}
+            size="xs"
+            monospace
             value={m.variable}
-            mix={[
-              miniInput,
-              on('input', (ev) =>
-                onChange(
-                  items.map((row, i) =>
-                    i === idx ? { ...row, variable: ev.currentTarget.value } : row,
-                  ),
-                ),
-              ),
-            ]}
+            onChange={(variable) =>
+              onChange(items.map((row, i) => (i === idx ? { ...row, variable } : row)))
+            }
           />
           <button
             type="button"
@@ -769,16 +760,15 @@ function renderSimulatorCard(
           {inputParams.slice(0, 4).map((p) => (
             <label key={p.name} mix={simInputChip}>
               <span mix={metaLabel}>{p.name}</span>
-              <input
+              <TextInput
+                size="xs"
+                monospace
                 value={local.simInputs[p.name] ?? (p.name === 'CustomerAN8' ? '4242' : '')}
                 placeholder={p.dataType}
-                mix={[
-                  miniInput,
-                  on('input', (ev) => {
-                    local.simInputs[p.name] = ev.currentTarget.value
-                    onRender()
-                  }),
-                ]}
+                onChange={(nextVal) => {
+                  local.simInputs[p.name] = nextVal
+                  onRender()
+                }}
               />
             </label>
           ))}
@@ -1110,18 +1100,6 @@ const fieldGrid = css({
 })
 const subList = css({ display: 'grid', gap: '5px' })
 const mapInlineRow = css({ display: 'flex', alignItems: 'center', gap: '6px' })
-const miniInput = css({
-  flex: 1,
-  minWidth: '80px',
-  height: '28px',
-  padding: '0 8px',
-  borderRadius: '5px',
-  border: `1px solid ${color.borderStrong}`,
-  background: color.surface,
-  color: color.text,
-  fontFamily: font.mono,
-  fontSize: typeScale.xs,
-})
 const schemaColChip = css({
   appearance: 'none',
   padding: '3px 7px',

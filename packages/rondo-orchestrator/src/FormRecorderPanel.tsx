@@ -9,6 +9,7 @@ import {
   requestRender,
   startDeclarativeDrag,
   StatusBadge,
+  TextInput,
   typeScale,
 } from '@tamesystems/rondo-ui'
 
@@ -173,16 +174,12 @@ function renderScreenControls(
                   {isReturn ? 'Return ✓' : 'Return'}
                 </button>
               </div>
-              <input
-                aria-label={`Record ${field.label}`}
+              <TextInput
+                ariaLabel={`Record ${field.label}`}
+                size="xs"
                 disabled={!field.editable}
                 value={field.value}
-                mix={[
-                  recInput,
-                  on('input', (ev) =>
-                    onRecordField(field.controlId, field.label, ev.currentTarget.value),
-                  ),
-                ]}
+                onChange={(nextVal) => onRecordField(field.controlId, field.label, nextVal)}
               />
             </div>
           )
@@ -526,18 +523,6 @@ const fieldCell = css({
 })
 const fieldLabel = css({ fontSize: typeScale.xs, fontWeight: 600, color: color.text })
 const fieldNameText = css({ fontSize: typeScale.xs, color: color.text })
-const recInput = css({
-  width: '100%',
-  boxSizing: 'border-box',
-  padding: '4px 7px',
-  borderRadius: '4px',
-  border: `1px solid ${color.border}`,
-  background: color.page,
-  color: color.text,
-  fontSize: typeScale.xs,
-  fontFamily: font.mono,
-  '&:disabled': { opacity: 0.65 },
-})
 const gridWrap = css({ display: 'grid', gap: '4px' })
 const gridRowsCol = css({ display: 'grid', gap: '4px' })
 const gridRowBtn = css({

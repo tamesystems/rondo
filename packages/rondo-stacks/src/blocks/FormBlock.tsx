@@ -13,6 +13,7 @@ import {
   SwitchField,
   TextAreaField,
   TextField,
+  TextInput,
   twoColumns,
   type Tone,
 } from '@tamesystems/rondo-ui'
@@ -60,7 +61,6 @@ import {
   savedQueriesRow,
   savedQueryComposer,
   savedQueryDelBtn,
-  savedQueryInput,
   savedQueryPillBtn,
   savedQueryPillWrap,
   scanActionGroup,
@@ -910,21 +910,19 @@ function renderSavedQuerySaveComposer(options: {
   const { draftName, nameKey, openKey, onSave, callbacks } = options
   return (
     <div mix={savedQueryComposer}>
-      <input
+      <TextInput
         type="text"
-        aria-label="Saved query name"
+        size="xs"
+        ariaLabel="Saved query name"
         placeholder="e.g. Plant 30 Credit Holds"
         value={draftName}
-        mix={[
-          savedQueryInput,
-          on('input', (event) => callbacks.onSetState(nameKey, event.currentTarget.value)),
-          on('keydown', (event) => {
-            if (event.key === 'Enter' && draftName.trim() !== '') {
-              event.preventDefault()
-              onSave()
-            }
-          }),
-        ]}
+        onChange={(nextVal) => callbacks.onSetState(nameKey, nextVal)}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' && draftName.trim() !== '') {
+            event.preventDefault()
+            onSave()
+          }
+        }}
       />
       <Button size="sm" variant="primary" disabled={draftName.trim() === ''} onPress={onSave}>
         Save

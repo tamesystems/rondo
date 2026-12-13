@@ -20,9 +20,9 @@ import {
   Button,
   color,
   Icon,
-  input,
   muted,
   SelectField,
+  TextInput,
   TextField,
   Tooltip,
   typeScale,
@@ -280,36 +280,28 @@ function renderStaticOptionsRows(
             <div mix={twoMiniCols}>
               <label mix={miniField}>
                 <span mix={miniLabel}>Label</span>
-                <input
+                <TextInput
                   type="text"
-                  aria-label={`Choice ${index + 1} label`}
+                  size="xs"
+                  ariaLabel={`Choice ${index + 1} label`}
                   value={opt.label}
                   placeholder="Credit hold"
-                  mix={[
-                    input,
-                    compactInput,
-                    on('input', (event) => {
-                      const label = event.currentTarget.value
-                      onChange(items.map((item, i) => (i === index ? { ...item, label } : item)))
-                    }),
-                  ]}
+                  onChange={(label) =>
+                    onChange(items.map((item, i) => (i === index ? { ...item, label } : item)))
+                  }
                 />
               </label>
               <label mix={miniField}>
                 <span mix={miniLabel}>JDE value</span>
-                <input
+                <TextInput
                   type="text"
-                  aria-label={`Choice ${index + 1} value`}
+                  size="xs"
+                  ariaLabel={`Choice ${index + 1} value`}
                   value={opt.value}
                   placeholder="C1"
-                  mix={[
-                    input,
-                    compactInput,
-                    on('input', (event) => {
-                      const value = event.currentTarget.value
-                      onChange(items.map((item, i) => (i === index ? { ...item, value } : item)))
-                    }),
-                  ]}
+                  onChange={(value) =>
+                    onChange(items.map((item, i) => (i === index ? { ...item, value } : item)))
+                  }
                 />
               </label>
             </div>
@@ -567,19 +559,15 @@ export function renderFactsItemsEditor(options: {
               </div>
               <label mix={miniField}>
                 <span mix={miniLabel}>Label</span>
-                <input
+                <TextInput
                   type="text"
-                  aria-label={`Fact ${index + 1} label`}
+                  size="xs"
+                  ariaLabel={`Fact ${index + 1} label`}
                   value={item.label}
                   placeholder="Order number"
-                  mix={[
-                    input,
-                    compactInput,
-                    on('input', (event) => {
-                      const label = event.currentTarget.value
-                      onChange(items.map((entry, i) => (i === index ? { ...entry, label } : entry)))
-                    }),
-                  ]}
+                  onChange={(label) =>
+                    onChange(items.map((entry, i) => (i === index ? { ...entry, label } : entry)))
+                  }
                 />
               </label>
               <div mix={miniField}>
@@ -598,19 +586,16 @@ export function renderFactsItemsEditor(options: {
                     },
                   })}
                 </div>
-                <input
+                <TextInput
                   type="text"
-                  aria-label={`Fact ${index + 1} value`}
+                  size="xs"
+                  ariaLabel={`Fact ${index + 1} value`}
                   value={currentVal}
                   placeholder="{{selectedOrder.F4201_DOCO}}"
-                  mix={[
-                    input,
-                    compactInput,
-                    on('input', (event) => {
-                      const value = parseBindingText(event.currentTarget.value)
-                      onChange(items.map((entry, i) => (i === index ? { ...entry, value } : entry)))
-                    }),
-                  ]}
+                  onChange={(raw) => {
+                    const value = parseBindingText(raw)
+                    onChange(items.map((entry, i) => (i === index ? { ...entry, value } : entry)))
+                  }}
                 />
                 {renderBindingPreviewChip({
                   spec,
@@ -1389,4 +1374,3 @@ const miniLabelRow = css({
   gap: '6px',
 })
 const miniLabel = css({ fontSize: typeScale.xxs, fontWeight: 600, color: color.textSecondary })
-const compactInput = css({ height: '30px', fontSize: typeScale.xs, padding: '0 8px' })

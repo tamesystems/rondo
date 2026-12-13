@@ -7,6 +7,7 @@ import {
   requestRender,
   Select,
   StatusBadge,
+  TextInput,
   typeScale,
 } from '@tamesystems/rondo-ui'
 
@@ -148,13 +149,12 @@ function renderTargetRow(options: {
       mix={[targetCard, ...(armedSource ? [targetCardReady] : [])]}
     >
       <div mix={targetTop}>
-        <input
-          aria-label={`Target input name ${idx + 1}`}
+        <TextInput
+          ariaLabel={`Target input name ${idx + 1}`}
+          size="xs"
+          monospace
           value={tr.input}
-          mix={[
-            targetNameInput,
-            on('input', (ev) => onUpsert(step.id, idx, { ...tr, input: ev.currentTarget.value })),
-          ]}
+          onChange={(nextVal) => onUpsert(step.id, idx, { ...tr, input: nextVal })}
         />
         {armedSource ? (
           <button
@@ -790,20 +790,6 @@ const targetTop = css({
   justifyContent: 'space-between',
   gap: '4px',
   minWidth: 0,
-})
-const targetNameInput = css({
-  flex: '1 1 0',
-  width: '100%',
-  minWidth: 0,
-  boxSizing: 'border-box',
-  padding: '2px 5px',
-  borderRadius: '4px',
-  border: `1px solid ${color.border}`,
-  background: color.surface,
-  color: color.text,
-  fontFamily: font.mono,
-  fontSize: typeScale.xxs,
-  fontWeight: 600,
 })
 const wireConnectBtn = css({
   appearance: 'none',

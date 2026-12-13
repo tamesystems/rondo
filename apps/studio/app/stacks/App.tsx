@@ -46,7 +46,6 @@ import {
   darkThemeScope,
   darkTokens,
   elevation,
-  font,
   Icon,
   ModalDialog,
   PageHeader,
@@ -57,6 +56,7 @@ import {
   Select,
   StateScreen,
   TextField,
+  TextInput,
   type IconName,
   type ThemeMode,
   type Tone,
@@ -296,23 +296,20 @@ function renderHandheldSimBar(options: {
         </div>
       </div>
       <div mix={handheldScanRow}>
-        <input
+        <TextInput
           type="text"
-          aria-label="Simulated barcode value"
+          size="sm"
+          monospace
+          ariaLabel="Simulated barcode value"
           placeholder="Barcode value (e.g. LOC-A01)"
           value={options.scanDraft}
-          mix={[
-            handheldScanInput,
-            on('input', (event) => {
-              options.onScanDraftChange(event.currentTarget.value)
-            }),
-            on('keydown', (event) => {
-              if (event.key === 'Enter' && options.scanDraft.trim() !== '') {
-                event.preventDefault()
-                options.onSimulateScan(options.scanDraft)
-              }
-            }),
-          ]}
+          onChange={(nextVal) => options.onScanDraftChange(nextVal)}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' && options.scanDraft.trim() !== '') {
+              event.preventDefault()
+              options.onSimulateScan(options.scanDraft)
+            }
+          }}
         />
         <Button
           size="sm"
@@ -2254,17 +2251,6 @@ const handheldScanRow = css({
   flexWrap: 'wrap',
   alignItems: 'center',
   gap: '6px',
-})
-const handheldScanInput = css({
-  flex: '1 1 180px',
-  minWidth: '160px',
-  padding: '6px 9px',
-  borderRadius: '5px',
-  border: `1px solid ${color.borderStrong}`,
-  background: color.surface,
-  color: color.text,
-  fontSize: typeScale.sm,
-  fontFamily: font.mono,
 })
 const handheldStageOuter = css({
   display: 'flex',
