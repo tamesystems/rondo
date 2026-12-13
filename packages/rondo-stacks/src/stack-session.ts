@@ -2,6 +2,7 @@ import {
   addMediaObjectText,
   assertNever,
   callAisFormService,
+  createResourceCache,
   downloadMediaObjectFile,
   downloadUbeReportPdf,
   executeWidget,
@@ -23,6 +24,7 @@ import {
   type EnterpriseOne,
   type FormServiceCommand,
   type MediaObjectDownloadResult,
+  type ResourceCache,
   type UbeJobStatusResult,
   type UbePdfDownloadResult,
   type UbeSubmitRequest,
@@ -863,7 +865,7 @@ export class StackSession {
   #tableBaselines = new Map<string, readonly unknown[]>()
   #editedTableRows = new Map<string, Set<number>>()
   #nextPageLinks = new Map<string, { readonly bindingKey: string; readonly href: string }>()
-  #udcCache = new Map<string, readonly { readonly value: string; readonly label: string }[]>()
+  #resourceCache: ResourceCache = createResourceCache({ maxEntries: 120 })
   #tagBridge: StackTagBridge | undefined
   #tagUnsub: (() => void) | undefined
   #signalUnsub: (() => void) | undefined
@@ -1128,6 +1130,7 @@ export class StackSession {
     this.#bindCafeOneSubscription(spec, enterpriseOne)
     this.#resourceSignatures.clear()
     this.#resourceGen.clear()
+    this.#resourceCache.clear()
     this.#fieldErrors = {}
     this.#formErrors = []
     this.#lastResponse = undefined
@@ -1237,9 +1240,12 @@ export class StackSession {
   invalidateResources(resourceIds?: readonly string[]): void {
     if (resourceIds === undefined) {
       this.#resourceSignatures.clear()
+      this.#resourceCache.invalidate('res:')
+      this.#resourceCache.invalidate('mo:')
     } else {
       for (const id of resourceIds) {
         this.#resourceSignatures.delete(id)
+        this.#resourceCache.invalidate(`res:${id}:`)
       }
     }
     this.#evaluateReactiveResources()
@@ -1276,6 +1282,37 @@ export class StackSession {
     }
   }
 
+  async #loadCachedMediaObjectBundle(
+    e1: EnterpriseOne,
+    structure: string,
+    keyValues: readonly string[],
+  ): Promise<{
+    readonly text: string
+    readonly attachments: readonly {
+      readonly sequence: number
+      readonly name: string
+      readonly type: string
+      readonly url?: string | undefined
+    }[]
+  }> {
+    const moCacheKey = `mo:${structure}:${keyValues.join('|')}`
+    return this.#resourceCache.load(moCacheKey, async () => {
+      const [text, items] = await Promise.all([
+        getMediaObjectText(e1.client, structure, keyValues).catch(() => ''),
+        listMediaObjects(e1.client, structure, keyValues).catch(() => []),
+      ])
+      return {
+        text,
+        attachments: items.map((item) => ({
+          sequence: item.sequence,
+          name: item.name,
+          type: item.type,
+          url: item.link,
+        })),
+      }
+    })
+  }
+
   async #runReactiveResource(
     spec: StackSpec,
     e1: EnterpriseOne,
@@ -1285,22 +1322,11 @@ export class StackSession {
   ): Promise<void> {
     try {
       if (plan.kind === 'mediaObject') {
-        const [text, items] = await Promise.all([
-          getMediaObjectText(e1.client, plan.structure, plan.keyValues).catch(() => ''),
-          listMediaObjects(e1.client, plan.structure, plan.keyValues).catch(() => []),
-        ])
+        const moValue = await this.#loadCachedMediaObjectBundle(e1, plan.structure, plan.keyValues)
         if (this.#disposed || myRun !== this.#runSeq || this.#resourceGen.get(plan.id) !== gen) {
           return
         }
-        this.#state = withClearedAttachmentPreview(this.#state, plan.targetStateKey, {
-          text,
-          attachments: items.map((item) => ({
-            sequence: item.sequence,
-            name: item.name,
-            type: item.type,
-            url: item.link,
-          })),
-        })
+        this.#state = withClearedAttachmentPreview(this.#state, plan.targetStateKey, moValue)
         this.#onChange()
         return
       }
@@ -1308,13 +1334,23 @@ export class StackSession {
       if (binding === undefined || binding.mode !== 'query') {
         return
       }
+      const resCacheKey = `res:${plan.id}:${plan.signature}`
+      const cachedExtracted = this.#resourceCache.get<unknown>(resCacheKey)
+      if (cachedExtracted !== undefined) {
+        const baseState = clearStaleSelectionsForStateKey(this.#state, plan.targetStateKey, spec)
+        this.#state = { ...baseState, [plan.targetStateKey]: cachedExtracted }
+        this.#onChange()
+        return
+      }
       const startedAt = this.#env.now()
       const payload = buildOrchestrationPayload(binding, plan.resolvedInputs)
-      const reply = await invokeBindingPayload(e1, binding, plan.resolvedInputs, payload)
+      const extracted = await this.#resourceCache.load(resCacheKey, async () => {
+        const reply = await invokeBindingPayload(e1, binding, plan.resolvedInputs, payload)
+        return extractResult(binding, reply)
+      })
       if (this.#disposed || myRun !== this.#runSeq || this.#resourceGen.get(plan.id) !== gen) {
         return
       }
-      const extracted = extractResult(binding, reply)
       const baseState = clearStaleSelectionsForStateKey(this.#state, plan.targetStateKey, spec)
       this.#state = { ...baseState, [plan.targetStateKey]: extracted }
       this.#recordActivity({
@@ -1342,22 +1378,11 @@ export class StackSession {
   ): Promise<void> {
     try {
       if (plan.kind === 'native') {
-        const [text, items] = await Promise.all([
-          getMediaObjectText(e1.client, plan.structure, plan.keyValues).catch(() => ''),
-          listMediaObjects(e1.client, plan.structure, plan.keyValues).catch(() => []),
-        ])
+        const moValue = await this.#loadCachedMediaObjectBundle(e1, plan.structure, plan.keyValues)
         if (this.#disposed || myRun !== this.#runSeq || this.#resourceGen.get(sigKey) !== gen) {
           return
         }
-        this.#state = withClearedAttachmentPreview(this.#state, plan.stateKey, {
-          text,
-          attachments: items.map((item) => ({
-            sequence: item.sequence,
-            name: item.name,
-            type: item.type,
-            url: item.link,
-          })),
-        })
+        this.#state = withClearedAttachmentPreview(this.#state, plan.stateKey, moValue)
         this.#onChange()
         return
       }
@@ -1878,6 +1903,7 @@ export class StackSession {
     this.#onChange()
     try {
       await addMediaObjectText(e1.client, structure, keyValues, text.trim())
+      this.#resourceCache.invalidate(`mo:${structure}:${keyValues.join('|')}`)
       if (draftKey !== undefined && draftKey !== '') {
         this.#state = { ...this.#state, [draftKey]: '' }
       }
@@ -1915,6 +1941,7 @@ export class StackSession {
         mimeType: file.mimeType,
         bytes: file.bytes,
       })
+      this.#resourceCache.invalidate(`mo:${structure}:${keyValues.join('|')}`)
       const refreshed = await this.loadNativeAttachments(stateKey, structure, keyValues)
       this.#notice = {
         status: 'success',
@@ -2048,21 +2075,27 @@ export class StackSession {
     const myRun = this.#runSeq
     for (const udc of collectCardUdcs(card.blocks)) {
       const stateKey = `__udc_${udc.sy}_${udc.rt}`
-      const cached = this.#udcCache.get(stateKey)
+      const udcCacheKey = `udc:${udc.sy}:${udc.rt}`
+      const cached =
+        this.#resourceCache.get<readonly { readonly value: string; readonly label: string }[]>(
+          udcCacheKey,
+        )
       if (cached !== undefined) {
         this.#state = { ...this.#state, [stateKey]: cached }
         continue
       }
-      void fetchUdcOptions(e1.client, udc.sy, udc.rt)
-        .then((opts) => {
-          if (this.#disposed || myRun !== this.#runSeq) {
-            return
-          }
-          const mapped = opts.map((opt) => ({
+      void this.#resourceCache
+        .load(udcCacheKey, async () => {
+          const opts = await fetchUdcOptions(e1.client, udc.sy, udc.rt)
+          return opts.map((opt) => ({
             value: opt.code,
             label: opt.description === opt.code ? opt.code : `${opt.code} — ${opt.description}`,
           }))
-          this.#udcCache.set(stateKey, mapped)
+        })
+        .then((mapped) => {
+          if (this.#disposed || myRun !== this.#runSeq) {
+            return
+          }
           this.#state = { ...this.#state, [stateKey]: mapped }
           this.#onChange()
         })

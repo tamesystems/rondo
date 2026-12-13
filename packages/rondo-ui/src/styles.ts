@@ -364,13 +364,15 @@ export const select = css({
   },
   ...focusVisible,
   '@supports (appearance: base-select)': {
-    appearance: 'base-select',
-    alignItems: 'center',
-    gap: '8px',
-    padding: '0 10px 0 12px',
-    backgroundImage: 'none',
-    whiteSpace: 'nowrap',
-    overflow: 'hidden',
+    '&:has(selectedcontent)': {
+      appearance: 'base-select',
+      alignItems: 'center',
+      gap: '8px',
+      padding: '0 10px 0 12px',
+      backgroundImage: 'none',
+      whiteSpace: 'nowrap',
+      overflow: 'hidden',
+    },
     '&:open': {
       borderColor: color.brand,
       boxShadow: `0 0 0 2px color-mix(in srgb, ${color.brand} 18%, transparent)`,

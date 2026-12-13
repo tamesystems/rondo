@@ -1363,6 +1363,7 @@ function renderWorkbenchNotices(
   offlineNoticeDismissed: boolean,
   onDismissOffline: () => void,
   exportNotice: ExportNotice | undefined,
+  onDismissExportNotice: () => void,
 ): RemixNode {
   return (
     <>
@@ -1390,6 +1391,11 @@ function renderWorkbenchNotices(
           tone={exportNotice.tone}
           headline={exportNotice.headline}
           guidance={exportNotice.guidance}
+          action={
+            <Button size="sm" variant="ghost" onPress={onDismissExportNotice}>
+              Dismiss
+            </Button>
+          }
         />
       ) : null}
     </>
@@ -1839,6 +1845,10 @@ function renderWorkbenchConnectedBody(options: {
           onRender()
         },
         st.exportNotice,
+        () => {
+          st.exportNotice = undefined
+          onRender()
+        },
       )}
       {renderWorkbenchToolbar({
         catalog: st.catalog,
@@ -2080,9 +2090,9 @@ const docGroup = css({
   display: 'flex',
   alignItems: 'center',
   gap: '6px',
-  flex: '1 1 260px',
-  minWidth: '220px',
-  maxWidth: '440px',
+  flex: '1 1 330px',
+  minWidth: '295px',
+  maxWidth: '460px',
 })
 const orchToolbarBrand = css({
   display: 'flex',
@@ -2106,8 +2116,8 @@ const pickerWrap = css({
   display: 'flex',
   alignItems: 'center',
   gap: '8px',
-  flex: 1,
-  minWidth: 0,
+  flex: '1 1 180px',
+  minWidth: '140px',
 })
 const pickerLabel = css({
   fontSize: typeScale.xs,
@@ -2120,9 +2130,7 @@ const pickerSelect = css({
   fontSize: typeScale.sm,
   fontWeight: 500,
   flex: 1,
-  minWidth: '175px',
-  paddingRight: '32px',
-  textOverflow: 'ellipsis',
+  minWidth: 0,
 })
 const createHeader = css({
   display: 'flex',

@@ -913,42 +913,75 @@ function renderCatalogFacets(
           </button>
         ))}
       </div>
-      {faceted.productCodes.length > 1 ? (
-        <div mix={facetRow} role="group" aria-label="Filter by JDE product code">
-          <button
-            type="button"
-            aria-pressed={st.productFilter === 'all'}
-            mix={[
-              facetPill,
-              ...(st.productFilter === 'all' ? [facetPillActive] : []),
-              on('click', () => {
-                st.productFilter = 'all'
-                onRender()
-              }),
-            ]}
-          >
-            All Sys
-          </button>
-          {faceted.productCodes.map((code) => (
-            <button
-              key={code}
-              type="button"
-              aria-pressed={st.productFilter === code}
-              mix={[
-                facetPill,
-                ...(st.productFilter === code ? [facetPillActive] : []),
-                on('click', () => {
-                  st.productFilter = code
-                  onRender()
-                }),
-              ]}
-            >
-              Sys {code}
-            </button>
-          ))}
-        </div>
-      ) : null}
+      {renderProductCodeFilter(st, faceted.productCodes, onRender)}
     </>
+  )
+}
+
+function renderProductCodeFilter(
+  st: StudioWorkbenchState,
+  productCodes: readonly string[],
+  onRender: () => void,
+): RemixNode {
+  if (productCodes.length <= 1) {
+    return null
+  }
+  if (productCodes.length > 4) {
+    return (
+      <select
+        aria-label="Filter by JDE product code"
+        value={st.productFilter}
+        mix={[
+          railSelect,
+          on('change', (e) => {
+            st.productFilter = e.currentTarget.value
+            onRender()
+          }),
+        ]}
+      >
+        <option value="all">{`All System Codes (${productCodes.length})`}</option>
+        {productCodes.map((code) => (
+          <option key={code} value={code}>
+            {`Sys ${code}`}
+          </option>
+        ))}
+      </select>
+    )
+  }
+  return (
+    <div mix={facetRow} role="group" aria-label="Filter by JDE product code">
+      <button
+        type="button"
+        aria-pressed={st.productFilter === 'all'}
+        mix={[
+          facetPill,
+          ...(st.productFilter === 'all' ? [facetPillActive] : []),
+          on('click', () => {
+            st.productFilter = 'all'
+            onRender()
+          }),
+        ]}
+      >
+        All Sys
+      </button>
+      {productCodes.map((code) => (
+        <button
+          key={code}
+          type="button"
+          aria-pressed={st.productFilter === code}
+          mix={[
+            facetPill,
+            ...(st.productFilter === code ? [facetPillActive] : []),
+            on('click', () => {
+              st.productFilter = code
+              onRender()
+            }),
+          ]}
+        >
+          Sys {code}
+        </button>
+      ))}
+    </div>
   )
 }
 

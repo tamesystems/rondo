@@ -278,6 +278,10 @@ function buildGeneratedBinding(
  * Deterministically generates a lint-clean `StackCard`, `OrchestrationBinding`, and
  * `initialStatePatch` directly from `/discover.ais` + `/jargonservice.ais` + `F0005` metadata.
  */
+function resolveGeneratedFormColumns(isHandheld: boolean, fieldCount: number): 2 | undefined {
+  return !isHandheld && fieldCount >= 6 ? 2 : undefined
+}
+
 export function generateCardFromOrchestration(
   options: SchemaCardGeneratorOptions,
 ): GeneratedSchemaCard {
@@ -301,9 +305,11 @@ export function generateCardFromOrchestration(
 
   const binding = buildGeneratedBinding(orchestration, title, mode)
   const submitLabel = mode === 'mutation' ? `Submit ${title}` : `Search ${title}`
+  const formColumns = resolveGeneratedFormColumns(isHandheld, fields.length)
   const formBlock: StackBlock = {
     kind: 'form',
     id: `${cardId}-form`,
+    ...(formColumns !== undefined ? { columns: formColumns } : {}),
     fields,
     actions: [
       {

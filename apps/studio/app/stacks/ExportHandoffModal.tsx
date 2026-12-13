@@ -235,13 +235,7 @@ function renderClassicPageTab(options: {
             ))}
           </ol>
         </div>
-      ) : (
-        <Banner
-          tone="info"
-          headline="Dev-server export saved .stack.json"
-          guidance={`Run \`pnpm stack:bake ${result.filename}\` to build the uploadable Oracle Classic Page \`.zip\`, or open Studio via \`pnpm e1:shell studio\` to bake zips directly in the browser.`}
-        />
-      )}
+      ) : null}
     </>
   )
 }
