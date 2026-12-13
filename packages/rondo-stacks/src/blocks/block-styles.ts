@@ -1,6 +1,6 @@
 import { css } from 'remix/component'
 
-import { color, density, elevation, font, tokens, zIndex } from '@tamesystems/rondo-ui'
+import { color, density, elevation, font, tokens, zIndex, typeScale } from '@tamesystems/rondo-ui'
 
 export const stackGap = css({ display: 'grid', gap: '12px', minWidth: 0 })
 export const singleColumn = css({ display: 'grid', gap: '12px', minWidth: 0 })
@@ -23,7 +23,7 @@ export const tableTopBar = css({
   alignItems: 'center',
   justifyContent: 'space-between',
 })
-export const emptyState = css({ margin: 0, fontSize: '13px', padding: '8px 0' })
+export const emptyState = css({ margin: 0, fontSize: typeScale.sm, padding: '8px 0' })
 
 export const selectableBox = css({
   position: 'relative',
@@ -113,7 +113,7 @@ export const selectionPill = css({
   borderRadius: '999px',
   background: color.brandHover,
   color: color.actionText,
-  fontSize: '10px',
+  fontSize: typeScale.xxs,
   fontWeight: 600,
   letterSpacing: '0.02em',
   lineHeight: 1.5,
@@ -139,14 +139,19 @@ export const inlineRenameInput = css({
   background: color.surface,
   color: color.text,
   fontFamily: 'inherit',
-  fontSize: '12.5px',
+  fontSize: typeScale.sm,
   fontWeight: 600,
   outline: 'none',
 })
 export const inertInnerStyle = css({ pointerEvents: 'none' })
 
 export const factsCard = css({ padding: '16px', display: 'grid', gap: '12px' })
-export const factsTitle = css({ margin: 0, fontSize: '14px', fontWeight: 600, color: color.text })
+export const factsTitle = css({
+  margin: 0,
+  fontSize: density.bodyFontSize,
+  fontWeight: 600,
+  color: color.text,
+})
 export const factsGrid = css({
   margin: 0,
   display: 'grid',
@@ -154,7 +159,11 @@ export const factsGrid = css({
   gap: '12px 16px',
 })
 export const factItem = css({ display: 'grid', gap: '2px' })
-export const factLabel = css({ fontSize: '12px', color: color.textSecondary, fontWeight: 500 })
+export const factLabel = css({
+  fontSize: typeScale.xs,
+  color: color.textSecondary,
+  fontWeight: 500,
+})
 export const factValue = css({
   margin: 0,
   fontSize: density.bodyFontSize,
@@ -233,7 +242,7 @@ export const searchIconSlot = css({
 })
 export const searchInput = css({
   font: 'inherit',
-  fontSize: '13px',
+  fontSize: typeScale.sm,
   height: '32px',
   width: '164px',
   maxWidth: '100%',
@@ -329,7 +338,7 @@ export const gridValidationBar = css({
   borderRadius: '6px',
   background: color.dangerTint,
   color: color.dangerText,
-  fontSize: '12px',
+  fontSize: typeScale.xs,
 })
 export const gridValidationText = css({
   display: 'inline-flex',
@@ -360,7 +369,7 @@ export const bulkBarActive = css({
   background: color.brandTint,
   borderColor: color.brand,
 })
-export const bulkCountText = css({ fontSize: '12px', fontWeight: 600, color: color.text })
+export const bulkCountText = css({ fontSize: typeScale.xs, fontWeight: 600, color: color.text })
 export const bulkBtns = css({ display: 'flex', alignItems: 'center', gap: '6px' })
 export const pagerBar = css({
   display: 'flex',
@@ -371,10 +380,10 @@ export const pagerBar = css({
   paddingTop: '4px',
   '@media print': { display: 'none' },
 })
-export const pagerInfo = css({ fontSize: '12px', fontVariantNumeric: 'tabular-nums' })
+export const pagerInfo = css({ fontSize: typeScale.xs, fontVariantNumeric: 'tabular-nums' })
 export const pagerBtns = css({ display: 'flex', alignItems: 'center', gap: '8px' })
 export const pagerPage = css({
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   fontWeight: 600,
   color: color.text,
   fontVariantNumeric: 'tabular-nums',
@@ -390,9 +399,13 @@ export const metricCard = css({
   display: 'grid',
   gap: '4px',
 })
-export const metricLabel = css({ fontSize: '12px', fontWeight: 500, color: color.textSecondary })
+export const metricLabel = css({
+  fontSize: typeScale.xs,
+  fontWeight: 500,
+  color: color.textSecondary,
+})
 export const metricValue = css({
-  fontSize: '20px',
+  fontSize: typeScale.xl,
   fontWeight: 700,
   lineHeight: 1.2,
   color: color.text,
@@ -409,7 +422,7 @@ export const uploadHeader = css({
   gap: '10px 12px',
 })
 export const uploadTitleWrap = css({ display: 'grid', gap: '2px', minWidth: 0 })
-export const uploadDesc = css({ margin: 0, fontSize: '12px', lineHeight: 1.4 })
+export const uploadDesc = css({ margin: 0, fontSize: typeScale.xs, lineHeight: 1.4 })
 export const uploadActions = css({ display: 'flex', alignItems: 'center', gap: '6px' })
 export const uploadBtnLabel = css({
   position: 'relative',
@@ -422,7 +435,7 @@ export const uploadBtnLabel = css({
   border: `1px solid ${color.action}`,
   background: color.action,
   color: color.actionText,
-  fontSize: '13px',
+  fontSize: typeScale.sm,
   fontWeight: 600,
   cursor: 'pointer',
   transition: 'background-color 120ms ease, border-color 120ms ease',
@@ -442,16 +455,16 @@ export const hiddenFileInput = css({
   border: 0,
   opacity: 0,
 })
-export const uploadMetaLine = css({ margin: 0, fontSize: '12px' })
+export const uploadMetaLine = css({ margin: 0, fontSize: typeScale.xs })
 export const uploadErrorText = css({
   margin: 0,
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   fontWeight: 600,
   color: color.dangerText,
 })
 export const rawSummary = css({
   cursor: 'pointer',
-  fontSize: '13px',
+  fontSize: typeScale.sm,
   fontWeight: 600,
   color: color.text,
 })
@@ -460,7 +473,7 @@ export const rawPre = css({
   padding: '12px',
   background: color.surfaceSubtle,
   borderRadius: '4px',
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   lineHeight: 1.45,
   overflow: 'auto',
   maxHeight: '280px',
@@ -476,7 +489,7 @@ export const cellInput = css({
   background: color.surface,
   color: color.text,
   fontFamily: 'inherit',
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   boxSizing: 'border-box',
   '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '-1px' },
   '&:disabled': { opacity: 0.6, background: color.surfaceSubtle },
@@ -492,7 +505,7 @@ export const cellSelect = css({
   background: color.surface,
   color: color.text,
   fontFamily: 'inherit',
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   boxSizing: 'border-box',
   '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '-1px' },
 })
@@ -507,7 +520,11 @@ export const bulkFillRow = css({
   background: color.surfaceSubtle,
   border: `1px solid ${color.border}`,
 })
-export const bulkFillLabel = css({ fontSize: '12px', fontWeight: 600, color: color.textSecondary })
+export const bulkFillLabel = css({
+  fontSize: typeScale.xs,
+  fontWeight: 600,
+  color: color.textSecondary,
+})
 export const bulkFillSelect = css({
   height: '28px',
   padding: '0 8px',
@@ -516,7 +533,7 @@ export const bulkFillSelect = css({
   background: color.surface,
   color: color.text,
   fontFamily: 'inherit',
-  fontSize: '12px',
+  fontSize: typeScale.xs,
 })
 export const bulkFillInput = css({
   height: '28px',
@@ -527,7 +544,7 @@ export const bulkFillInput = css({
   background: color.surface,
   color: color.text,
   fontFamily: 'inherit',
-  fontSize: '12px',
+  fontSize: typeScale.xs,
 })
 export const rowActionGroup = css({
   display: 'inline-flex',
@@ -543,7 +560,7 @@ export const removeRowBtn = css({
   border: 'none',
   background: 'transparent',
   fontFamily: 'inherit',
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   fontWeight: 500,
   color: color.textSecondary,
   display: 'inline-flex',
@@ -577,7 +594,7 @@ export const chartBarRow = css({
   gridTemplateColumns: 'minmax(88px, 160px) 1fr auto',
   alignItems: 'center',
   gap: '10px',
-  fontSize: '12px',
+  fontSize: typeScale.xs,
 })
 export const chartBarLabel = css({
   color: color.text,
@@ -618,7 +635,7 @@ export const chartColItem = css({
   justifyItems: 'center',
 })
 export const chartColVal = css({
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontWeight: 600,
   fontVariantNumeric: 'tabular-nums',
   color: color.textSecondary,
@@ -636,7 +653,7 @@ export const chartColSvg = css({
   height: '100%',
 })
 export const chartColLabel = css({
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   color: color.text,
   maxWidth: '80px',
   overflow: 'hidden',
@@ -690,7 +707,7 @@ export const attachNotePre = css({
   background: color.surfaceSubtle,
   border: `1px solid ${color.border}`,
   fontFamily: font.mono,
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   lineHeight: 1.45,
   whiteSpace: 'pre-wrap',
   wordBreak: 'break-word',
@@ -704,7 +721,7 @@ export const attachList = css({
   gap: '6px',
 })
 export const attachItem = css({
-  fontSize: '13px',
+  fontSize: typeScale.sm,
   color: color.text,
 })
 export const attachLink = css({
@@ -734,7 +751,7 @@ export const emptyContainerBox = css({
   background: color.surfaceSubtle,
 })
 export const emptyContainerText = css({
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   lineHeight: 1.4,
 })
 export const attachUploadRow = css({
@@ -755,28 +772,28 @@ export const attachUploadBtn = css({
   border: `1px solid ${color.borderStrong}`,
   background: color.surface,
   color: color.text,
-  fontSize: '12.5px',
+  fontSize: typeScale.sm,
   fontWeight: 600,
   cursor: 'pointer',
   '&:hover': { background: color.surfaceSubtle },
   '&:focus-within': { outline: `2px solid ${color.focus}`, outlineOffset: '2px' },
 })
 export const attachUploadDisabled = css({ opacity: 0.55, pointerEvents: 'none' })
-export const attachUploadHint = css({ fontSize: '11.5px' })
+export const attachUploadHint = css({ fontSize: typeScale.xs })
 export const fullSpanField = css({ gridColumn: '1 / -1' })
-export const tdCompact = css({ padding: '4px 10px', fontSize: '12.5px' })
+export const tdCompact = css({ padding: '4px 10px', fontSize: typeScale.sm })
 export const tfootRow = css({
   background: color.surfaceSubtle,
   borderTop: `2px solid ${color.borderStrong}`,
 })
 export const tfootCell = css({
   padding: '8px 12px',
-  fontSize: '13px',
+  fontSize: typeScale.sm,
   color: color.text,
   whiteSpace: 'nowrap',
 })
 export const tfootLabel = css({
-  fontSize: '11.5px',
+  fontSize: typeScale.xs,
   fontWeight: 700,
   textTransform: 'uppercase',
   letterSpacing: '0.03em',
@@ -803,7 +820,7 @@ export const tableViewColsRow = css({
   gap: '8px',
 })
 export const tableViewLabel = css({
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontWeight: 600,
   textTransform: 'uppercase',
   letterSpacing: '0.03em',
@@ -825,7 +842,7 @@ export const tableViewChip = css({
   background: color.surface,
   color: color.textSecondary,
   font: 'inherit',
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   fontWeight: 500,
   cursor: 'pointer',
   '&:disabled': { opacity: 0.45, cursor: 'default' },
@@ -852,7 +869,7 @@ export const chartFilterChip = css({
   background: color.brandTint,
   color: color.brandHover,
   font: 'inherit',
-  fontSize: '11.5px',
+  fontSize: typeScale.xs,
   fontWeight: 600,
   display: 'inline-flex',
   alignItems: 'center',
@@ -937,7 +954,7 @@ export const savedQueriesRow = css({
   gap: '6px',
 })
 export const savedQueriesLabel = css({
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontWeight: 600,
   textTransform: 'uppercase',
   letterSpacing: '0.03em',
@@ -959,7 +976,7 @@ export const savedQueryPillBtn = css({
   background: 'transparent',
   color: color.text,
   font: 'inherit',
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   fontWeight: 500,
   cursor: 'pointer',
   '&:hover': { background: color.brandTint, color: color.brandHover },
@@ -990,7 +1007,7 @@ export const savedQueryInput = css({
   background: color.surface,
   color: color.text,
   font: 'inherit',
-  fontSize: '12.5px',
+  fontSize: typeScale.sm,
   minWidth: '180px',
 })
 export const mapperBox = css({
@@ -1012,7 +1029,7 @@ export const mapperPreviewWrap = css({
   background: color.surfaceSubtle,
 })
 export const mapperPreviewTitle = css({
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontWeight: 600,
   textTransform: 'uppercase',
   letterSpacing: '0.03em',
@@ -1021,7 +1038,7 @@ export const mapperPreviewTitle = css({
 export const mapperPreviewGrid = css({ display: 'grid', gap: '3px' })
 export const mapperPreviewRow = css({
   fontFamily: font.mono,
-  fontSize: '11.5px',
+  fontSize: typeScale.xs,
   color: color.text,
 })
 export const mapperActions = css({
@@ -1056,8 +1073,8 @@ export const springboardTop = css({
   justifyContent: 'space-between',
   gap: '8px',
 })
-export const springboardTitle = css({ fontSize: '13.5px', fontWeight: 600, color: color.text })
-export const springboardDesc = css({ fontSize: '12px', lineHeight: 1.4 })
+export const springboardTitle = css({ fontSize: typeScale.sm, fontWeight: 600, color: color.text })
+export const springboardDesc = css({ fontSize: typeScale.xs, lineHeight: 1.4 })
 export const springboardAddTile = css({
   appearance: 'none',
   margin: 0,
@@ -1067,7 +1084,7 @@ export const springboardAddTile = css({
   background: color.surfaceSubtle,
   color: color.brand,
   font: 'inherit',
-  fontSize: '12.5px',
+  fontSize: typeScale.sm,
   fontWeight: 600,
   cursor: 'pointer',
   '&:hover': { borderColor: color.brand, background: color.brandTint },
@@ -1091,7 +1108,7 @@ export const inspectTag = css({
   borderRadius: '999px',
   background: color.brand,
   color: color.actionText,
-  fontSize: '10.5px',
+  fontSize: typeScale.xxs,
   fontWeight: 600,
   pointerEvents: 'none',
 })
@@ -1116,7 +1133,7 @@ export const inspectSubTag = css({
   borderRadius: '999px',
   background: color.brandHover,
   color: color.actionText,
-  fontSize: '10px',
+  fontSize: typeScale.xxs,
   fontWeight: 600,
   pointerEvents: 'none',
   opacity: 0,
@@ -1146,7 +1163,7 @@ export const qbeInput = css({
   background: color.surface,
   color: color.text,
   font: 'inherit',
-  fontSize: '11.5px',
+  fontSize: typeScale.xs,
   '&::placeholder': { color: color.textSecondary, opacity: 0.7 },
   '&:focus': {
     outline: `2px solid ${color.focus}`,
@@ -1163,7 +1180,7 @@ export const pasteNoticeRow = css({
   borderRadius: '6px',
   background: color.successTint,
   color: color.text,
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   fontWeight: 500,
 })
 export const pasteDismissBtn = css({
@@ -1193,7 +1210,7 @@ export const groupToggleBtn = css({
   background: 'transparent',
   color: color.text,
   font: 'inherit',
-  fontSize: '12.5px',
+  fontSize: typeScale.sm,
   display: 'inline-flex',
   alignItems: 'center',
   gap: '6px',
@@ -1202,7 +1219,7 @@ export const groupToggleBtn = css({
   '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '2px' },
 })
 export const groupColTag = css({
-  fontSize: '11.5px',
+  fontSize: typeScale.xs,
   color: color.textSecondary,
   fontWeight: 500,
 })
@@ -1215,14 +1232,14 @@ export const groupCountPill = css({
   borderRadius: '999px',
   background: color.surface,
   border: `1px solid ${color.border}`,
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontWeight: 600,
   color: color.textSecondary,
 })
 export const groupSubtotalTd = css({
   padding: '6px 10px',
   borderBottom: `1px solid ${color.border}`,
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   fontWeight: 600,
   color: color.textSecondary,
   fontVariantNumeric: 'tabular-nums',
@@ -1259,7 +1276,7 @@ export const donutCenter = css({
   padding: '0 22px',
 })
 export const donutTotalVal = css({
-  fontSize: '12.5px',
+  fontSize: typeScale.sm,
   fontWeight: 700,
   color: color.text,
   fontVariantNumeric: 'tabular-nums',
@@ -1270,7 +1287,7 @@ export const donutTotalVal = css({
   whiteSpace: 'nowrap',
 })
 export const donutTotalLabel = css({
-  fontSize: '10.5px',
+  fontSize: typeScale.xxs,
   fontWeight: 600,
   textTransform: 'uppercase',
   letterSpacing: '0.04em',
@@ -1306,7 +1323,7 @@ export const donutSwatch = css({
   display: 'inline-block',
 })
 export const donutLegendName = css({
-  fontSize: '12.5px',
+  fontSize: typeScale.sm,
   fontWeight: 500,
   color: color.text,
   overflow: 'hidden',
@@ -1314,7 +1331,7 @@ export const donutLegendName = css({
   whiteSpace: 'nowrap',
 })
 export const donutLegendShare = css({
-  fontSize: '11.5px',
+  fontSize: typeScale.xs,
   color: color.textSecondary,
   fontVariantNumeric: 'tabular-nums',
 })
@@ -1364,13 +1381,13 @@ export const handheldCardHead = css({
 })
 export const handheldCardTitleGroup = css({ display: 'grid', gap: '2px', minWidth: 0 })
 export const handheldCardTitle = css({
-  fontSize: '13.5px',
+  fontSize: typeScale.sm,
   color: color.text,
   overflow: 'hidden',
   textOverflow: 'ellipsis',
   whiteSpace: 'nowrap',
 })
-export const handheldCardSub = css({ fontSize: '12px', color: color.textSecondary })
+export const handheldCardSub = css({ fontSize: typeScale.xs, color: color.textSecondary })
 export const handheldCardRight = css({
   display: 'flex',
   alignItems: 'center',
@@ -1378,7 +1395,7 @@ export const handheldCardRight = css({
   flexShrink: 0,
 })
 export const handheldCardMetric = css({
-  fontSize: '13.5px',
+  fontSize: typeScale.sm,
   fontVariantNumeric: 'tabular-nums',
   color: color.text,
 })
@@ -1386,7 +1403,7 @@ export const handheldDetailGrid = css({
   display: 'flex',
   flexWrap: 'wrap',
   gap: '6px 12px',
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   color: color.text,
 })
 export const handheldDetailItem = css({ display: 'inline-flex', gap: '4px' })

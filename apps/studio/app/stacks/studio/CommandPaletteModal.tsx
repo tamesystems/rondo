@@ -9,6 +9,7 @@ import {
   ModalDialog,
   muted,
   requestRender,
+  typeScale,
 } from '@tamesystems/rondo-ui'
 
 // Fuzzy quick-jump command palette (`⌘K` / `Ctrl+K`) across cards, blocks, fields,
@@ -376,7 +377,7 @@ const searchInput = css({
   width: '100%',
   height: '36px',
   fontFamily: font.family,
-  fontSize: '13.5px',
+  fontSize: typeScale.sm,
   color: color.text,
 })
 const list = css({
@@ -418,7 +419,7 @@ const rowLeft = css({
 })
 const rowText = css({ display: 'grid', gap: '1px', minWidth: 0 })
 const rowLabel = css({
-  fontSize: '13px',
+  fontSize: typeScale.sm,
   fontWeight: 600,
   color: color.text,
   overflow: 'hidden',
@@ -426,7 +427,7 @@ const rowLabel = css({
   whiteSpace: 'nowrap',
 })
 const rowDetail = css({
-  fontSize: '11.5px',
+  fontSize: typeScale.xs,
   color: color.textSecondary,
   overflow: 'hidden',
   textOverflow: 'ellipsis',
@@ -434,7 +435,7 @@ const rowDetail = css({
 })
 const catPill = css({
   flexShrink: 0,
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontWeight: 600,
   padding: '1px 7px',
   borderRadius: '999px',
@@ -442,12 +443,12 @@ const catPill = css({
   background: color.surfaceSubtle,
   color: color.textSecondary,
 })
-const emptyMsg = css({ margin: '12px 0', textAlign: 'center', fontSize: '12.5px' })
+const emptyMsg = css({ margin: '12px 0', textAlign: 'center', fontSize: typeScale.sm })
 const hintBar = css({
   display: 'flex',
   alignItems: 'center',
   gap: '14px',
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   color: color.textSecondary,
   paddingTop: '4px',
   borderTop: `1px solid ${color.border}`,

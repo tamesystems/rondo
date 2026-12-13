@@ -11,6 +11,7 @@ import {
   SelectField,
   StatusBadge,
   TextAreaField,
+  typeScale,
 } from '@tamesystems/rondo-ui'
 
 import { evaluateApprovalDecision, type ApprovalSlaStatus } from '../approvals.ts'
@@ -818,7 +819,7 @@ const docViewerBar = css({
   gap: '8px',
   flexWrap: 'wrap',
 })
-const docViewerName = css({ fontSize: '12px', color: color.text })
+const docViewerName = css({ fontSize: typeScale.xs, color: color.text })
 const docViewerControls = css({ display: 'flex', alignItems: 'center', gap: '4px' })
 const docViewerStage = css({
   overflow: 'auto',

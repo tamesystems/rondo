@@ -57,6 +57,7 @@ import {
   type IconName,
   type ThemeMode,
   type Tone,
+  typeScale,
 } from '@tamesystems/rondo-ui'
 
 import { buildVersion, config } from './app-config.ts'
@@ -1738,14 +1739,14 @@ const cafeOneBarText = css({
   flexWrap: 'wrap',
   alignItems: 'center',
   gap: '8px',
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   color: color.text,
 })
 const cafeOneBarCode = css({
   padding: '1px 6px',
   borderRadius: '4px',
   background: color.surface,
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
 })
 const cafeOneStageFrame = css({
   width: '100%',
@@ -1767,7 +1768,7 @@ const offlineStrip = css({
   borderRadius: '6px',
   background: color.brandTint,
   border: `1px solid ${color.border}`,
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   color: color.text,
   '@media print': { display: 'none' },
 })
@@ -1786,7 +1787,7 @@ const offlineDismissBtn = css({
   padding: '2px 6px',
   borderRadius: '4px',
   fontFamily: 'inherit',
-  fontSize: '11.5px',
+  fontSize: typeScale.xs,
   fontWeight: 600,
   color: color.textSecondary,
   cursor: 'pointer',
@@ -1818,13 +1819,13 @@ const orchToolbarBrand = css({
   minWidth: 0,
 })
 const orchToolbarTitle = css({
-  fontSize: '13.5px',
+  fontSize: typeScale.sm,
   fontWeight: 700,
   color: color.text,
   whiteSpace: 'nowrap',
 })
 const orchToolbarSub = css({
-  fontSize: '11.5px',
+  fontSize: typeScale.xs,
   fontWeight: 500,
   color: color.textSecondary,
   whiteSpace: 'nowrap',
@@ -1837,14 +1838,14 @@ const pickerWrap = css({
   minWidth: 0,
 })
 const pickerLabel = css({
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   fontWeight: 600,
   color: color.textSecondary,
   flexShrink: 0,
 })
 const pickerSelect = css({
   height: '32px',
-  fontSize: '13px',
+  fontSize: typeScale.sm,
   fontWeight: 500,
   flex: 1,
   minWidth: '175px',
@@ -1875,7 +1876,7 @@ const importFileLabel = css({
   border: `1px solid ${color.borderStrong}`,
   background: color.surface,
   color: color.text,
-  fontSize: '13px',
+  fontSize: typeScale.sm,
   fontWeight: 600,
   cursor: 'pointer',
   '&:hover': { background: color.surfaceSubtle },
@@ -1914,7 +1915,7 @@ const tabButtonInactive = css({
   border: 'none',
   background: 'transparent',
   fontFamily: 'inherit',
-  fontSize: '13px',
+  fontSize: typeScale.sm,
   fontWeight: 500,
   color: color.textSecondary,
   cursor: 'pointer',
@@ -1924,7 +1925,7 @@ const tabButtonInactive = css({
   '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
 })
 const tabButtonSubtle = css({
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   opacity: 0.78,
 })
 const tabButtonActive = css({
@@ -1938,7 +1939,7 @@ const tabButtonActive = css({
   border: 'none',
   background: color.surface,
   fontFamily: 'inherit',
-  fontSize: '13px',
+  fontSize: typeScale.sm,
   fontWeight: 600,
   color: color.text,
   cursor: 'pointer',
@@ -1955,10 +1956,15 @@ const stageHeaderRow = css({
   gap: '10px',
 })
 const stageHeader = css({ display: 'grid', gap: '2px' })
-const stageTitle = css({ margin: 0, fontSize: '18px', fontWeight: 600, color: color.text })
-const stageDesc = css({ margin: 0, fontSize: '13px', color: color.textSecondary, lineHeight: 1.45 })
+const stageTitle = css({ margin: 0, fontSize: typeScale.lg, fontWeight: 600, color: color.text })
+const stageDesc = css({
+  margin: 0,
+  fontSize: typeScale.sm,
+  color: color.textSecondary,
+  lineHeight: 1.45,
+})
 const viewportSwitchRow = css({ display: 'flex', alignItems: 'center', gap: '10px' })
-const targetBadgeText = css({ fontSize: '12px', color: color.textSecondary })
+const targetBadgeText = css({ fontSize: typeScale.xs, color: color.textSecondary })
 const handheldBar = css({
   display: 'grid',
   gap: '8px',
@@ -1989,7 +1995,7 @@ const handheldScanInput = css({
   border: `1px solid ${color.borderStrong}`,
   background: color.surface,
   color: color.text,
-  fontSize: '13px',
+  fontSize: typeScale.sm,
   fontFamily: font.mono,
 })
 const handheldStageOuter = css({
@@ -2010,7 +2016,7 @@ const handheldDeviceBezel = css({
 const handheldDeviceStatus = css({
   display: 'flex',
   justifyContent: 'space-between',
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontWeight: 600,
   letterSpacing: '0.04em',
   color: color.headerMuted,

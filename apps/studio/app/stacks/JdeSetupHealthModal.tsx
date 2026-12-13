@@ -17,6 +17,7 @@ import {
   StatusBadge,
   type IconName,
   type Tone,
+  typeScale,
 } from '@tamesystems/rondo-ui'
 
 export interface JdeSetupHealthModalProps {
@@ -154,7 +155,7 @@ export function JdeSetupHealthModal(handle: Handle<JdeSetupHealthModalProps>) {
 }
 
 const bodyGrid = css({ display: 'grid', gap: '12px' })
-const introText = css({ margin: 0, fontSize: '12.5px', lineHeight: 1.5 })
+const introText = css({ margin: 0, fontSize: typeScale.sm, lineHeight: 1.5 })
 const footerRow = css({ display: 'flex', justifyContent: 'flex-end', gap: '8px' })
 const checkList = css({ display: 'grid', gap: '8px' })
 const checkRow = css({
@@ -171,5 +172,5 @@ const checkHead = css({
   justifyContent: 'space-between',
   gap: '8px',
 })
-const checkTitle = css({ fontSize: '13px', color: color.text })
-const checkDetail = css({ margin: 0, fontSize: '12px', lineHeight: 1.45 })
+const checkTitle = css({ fontSize: typeScale.sm, color: color.text })
+const checkDetail = css({ margin: 0, fontSize: typeScale.xs, lineHeight: 1.45 })

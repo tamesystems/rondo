@@ -20,6 +20,7 @@ import {
   SelectField,
   StatusBadge,
   TextField,
+  typeScale,
 } from '@tamesystems/rondo-ui'
 
 export type SimulatedNetworkMode = 'normal' | 'dryRun' | 'slow' | 'error' | 'unknown' | 'empty'
@@ -1013,8 +1014,8 @@ const smokeItem = css({
   border: `1px solid ${color.border}`,
 })
 const smokeItemText = css({ display: 'grid', gap: '2px', minWidth: 0 })
-const smokeItemTitle = css({ fontSize: '12px', fontWeight: 600, color: color.text })
-const smokeItemDetail = css({ fontSize: '11.5px', color: color.textSecondary })
+const smokeItemTitle = css({ fontSize: typeScale.xs, fontWeight: 600, color: color.text })
+const smokeItemDetail = css({ fontSize: typeScale.xs, color: color.textSecondary })
 const simTopRow = css({
   display: 'flex',
   flexWrap: 'wrap',
@@ -1029,8 +1030,8 @@ const simSummary = css({
   gap: '6px',
   minWidth: 0,
 })
-const simTitle = css({ fontSize: '12px', fontWeight: 600, color: color.textSecondary })
-const simMeta = css({ fontSize: '12px', color: color.textSecondary })
+const simTitle = css({ fontSize: typeScale.xs, fontWeight: 600, color: color.textSecondary })
+const simMeta = css({ fontSize: typeScale.xs, color: color.textSecondary })
 const simBtns = css({ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px' })
 const simGrid = css({
   display: 'grid',
@@ -1051,8 +1052,8 @@ const traceHeaderRow = css({
   justifyContent: 'space-between',
   gap: '8px',
 })
-const traceHeading = css({ fontSize: '12px', color: color.textSecondary })
-const traceEmpty = css({ margin: 0, fontSize: '12.5px', color: color.textSecondary })
+const traceHeading = css({ fontSize: typeScale.xs, color: color.textSecondary })
+const traceEmpty = css({ margin: 0, fontSize: typeScale.sm, color: color.textSecondary })
 const traceList = css({
   display: 'flex',
   flexDirection: 'column',
@@ -1075,19 +1076,19 @@ const traceSummary = css({
   alignItems: 'center',
   gap: '8px',
   padding: '6px 10px',
-  fontSize: '12.5px',
+  fontSize: typeScale.sm,
   '&:hover': { background: color.surfaceSubtle },
 })
 const traceOrch = css({
   fontFamily: font.mono,
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   fontWeight: 600,
   color: color.text,
 })
 const traceReadTag = css({
   padding: '1px 6px',
   borderRadius: '999px',
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontWeight: 600,
   background: color.brandTint,
   color: color.brand,
@@ -1095,14 +1096,14 @@ const traceReadTag = css({
 const traceWriteTag = css({
   padding: '1px 6px',
   borderRadius: '999px',
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontWeight: 600,
   background: color.warningTint,
   color: color.warning,
 })
 const traceMeta = css({
   marginLeft: 'auto',
-  fontSize: '11.5px',
+  fontSize: typeScale.xs,
   color: color.textSecondary,
   fontVariantNumeric: 'tabular-nums',
 })
@@ -1116,7 +1117,7 @@ const traceBodyGrid = css({
 })
 const tracePane = css({ display: 'grid', gap: '4px', minWidth: 0 })
 const tracePaneLabel = css({
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontWeight: 600,
   color: color.textSecondary,
   textTransform: 'uppercase',
@@ -1129,7 +1130,7 @@ const tracePre = css({
   border: `1px solid ${color.border}`,
   background: color.surface,
   fontFamily: font.mono,
-  fontSize: '11.5px',
+  fontSize: typeScale.xs,
   lineHeight: 1.4,
   overflowX: 'auto',
   maxHeight: '160px',
@@ -1150,7 +1151,7 @@ const stateSummaryRow = css({
   justifyContent: 'space-between',
   gap: '10px',
   padding: '6px 10px',
-  fontSize: '12.5px',
+  fontSize: typeScale.sm,
   '&:hover': { background: color.surfaceSubtle },
 })
 const stateFlatRow = css({
@@ -1163,19 +1164,19 @@ const stateFlatRow = css({
   borderRadius: '6px',
   border: `1px solid ${color.border}`,
   background: color.surface,
-  fontSize: '12.5px',
+  fontSize: typeScale.sm,
 })
 const stateBadge = css({
   padding: '1px 7px',
   borderRadius: '999px',
-  fontSize: '11.5px',
+  fontSize: typeScale.xs,
   fontWeight: 600,
   background: color.brandTint,
   color: color.brand,
 })
 const stateScalar = css({
   fontFamily: font.mono,
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   color: color.text,
   overflow: 'hidden',
   textOverflow: 'ellipsis',
@@ -1197,9 +1198,9 @@ const roleLabelWrap = css({
   alignItems: 'center',
   gap: '6px 8px',
 })
-const roleLabel = css({ fontSize: '12px', fontWeight: 600, color: color.textSecondary })
+const roleLabel = css({ fontSize: typeScale.xs, fontWeight: 600, color: color.textSecondary })
 const roleSourceTag = css({
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   color: color.textSecondary,
   padding: '1px 7px',
   borderRadius: '999px',
@@ -1223,7 +1224,7 @@ const customRoleInput = css({
   background: color.surface,
   color: color.text,
   fontFamily: font.mono,
-  fontSize: '11.5px',
+  fontSize: typeScale.xs,
   outline: 'none',
   '&:focus': { borderColor: color.brand },
 })
@@ -1236,7 +1237,7 @@ const roleChip = css({
   background: color.surface,
   color: color.textSecondary,
   fontFamily: font.mono,
-  fontSize: '11.5px',
+  fontSize: typeScale.xs,
   fontWeight: 600,
   cursor: 'pointer',
   '&:hover': { borderColor: color.brand, color: color.text },
@@ -1270,12 +1271,12 @@ const explainTextWrap = css({
   minWidth: 0,
 })
 const explainHeadline = css({
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   fontWeight: 600,
   color: color.warning,
 })
 const explainGuidance = css({
-  fontSize: '11.5px',
+  fontSize: typeScale.xs,
   color: color.text,
   lineHeight: 1.4,
 })

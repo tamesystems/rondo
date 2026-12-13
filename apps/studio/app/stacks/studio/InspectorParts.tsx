@@ -42,6 +42,7 @@ import {
   SwitchField,
   TextField,
   Tooltip,
+  typeScale,
 } from '@tamesystems/rondo-ui'
 
 import {
@@ -3818,7 +3819,7 @@ const fileBtnLabel = css({
   border: `1px solid ${color.borderStrong}`,
   background: color.surface,
   color: color.text,
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   fontWeight: 600,
   cursor: 'pointer',
   '&:hover': { background: color.surfaceSubtle },
@@ -3837,8 +3838,8 @@ const hiddenFileInput = css({
   opacity: 0,
 })
 const dangerRow = css({ paddingTop: '8px', borderTop: `1px solid ${color.border}` })
-const metaLine = css({ margin: 0, fontSize: '12px' })
-const monoInline = css({ fontFamily: font.mono, fontSize: '12px' })
+const metaLine = css({ margin: 0, fontSize: typeScale.xs })
+const monoInline = css({ fontFamily: font.mono, fontSize: typeScale.xs })
 const textareaWrap = css({ display: 'grid', gap: '4px' })
 const areaLabelRow = css({
   display: 'flex',
@@ -3846,13 +3847,13 @@ const areaLabelRow = css({
   justifyContent: 'space-between',
   gap: '8px',
 })
-const areaLabel = css({ fontSize: '13px', fontWeight: 600, color: color.text })
+const areaLabel = css({ fontSize: typeScale.sm, fontWeight: 600, color: color.text })
 const proseArea = css({
   width: '100%',
   height: 'auto',
   minHeight: '72px',
   padding: '8px 12px',
-  fontSize: '13px',
+  fontSize: typeScale.sm,
   lineHeight: 1.45,
   resize: 'vertical',
 })
@@ -3862,7 +3863,7 @@ const codeArea = css({
   minHeight: '96px',
   padding: '8px 12px',
   fontFamily: font.mono,
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   lineHeight: 1.5,
   resize: 'vertical',
 })
@@ -3885,7 +3886,7 @@ const listJumpBtn = css({
   gap: '8px',
   padding: '6px 8px',
   borderRadius: '5px',
-  fontSize: '13px',
+  fontSize: typeScale.sm,
   color: color.text,
   textAlign: 'left',
   cursor: 'pointer',
@@ -3904,7 +3905,7 @@ const listJumpMeta = css({
   alignItems: 'center',
   gap: '4px',
   flexShrink: 0,
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   color: color.textSecondary,
 })
 const autoLoadCard = css({
@@ -3921,7 +3922,7 @@ const autoLoadHeader = css({
   justifyContent: 'space-between',
   gap: '8px',
 })
-const autoLoadIdx = css({ fontSize: '11px', fontWeight: 600, color: color.textSecondary })
+const autoLoadIdx = css({ fontSize: typeScale.xxs, fontWeight: 600, color: color.textSecondary })
 const miniRemoveBtn = css({
   appearance: 'none',
   margin: 0,
@@ -3959,7 +3960,7 @@ const subSectionHeader = css({
   gap: '8px',
 })
 const subSectionTitle = css({
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   fontWeight: 600,
   color: color.text,
 })
@@ -3978,7 +3979,7 @@ const ruleRowTop = css({
   gap: '8px',
 })
 const ruleRowTitle = css({
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontWeight: 600,
   color: color.textSecondary,
 })
@@ -3999,7 +4000,7 @@ const lineageChipBtn = css({
   background: color.surface,
   color: color.text,
   font: 'inherit',
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   cursor: 'pointer',
   '&:hover': { borderColor: color.brand, background: color.brandTint, color: color.brandHover },
   '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
@@ -4017,7 +4018,7 @@ const cafeOneUrlBox = css({
   background: color.surface,
   border: `1px solid ${color.border}`,
   fontFamily: font.mono,
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   color: color.text,
   wordBreak: 'break-all',
 })

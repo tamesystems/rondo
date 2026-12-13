@@ -2,7 +2,7 @@ import { css, type Handle, type RemixNode } from 'remix/component'
 
 import { assertNever } from '@tamesystems/rondo-host'
 import type { StackBlock } from '@tamesystems/rondo-stacks'
-import { color, elevation } from '@tamesystems/rondo-ui'
+import { color, elevation, typeScale } from '@tamesystems/rondo-ui'
 
 type BlockKind = StackBlock['kind']
 type Styles = Parameters<typeof css>[0]
@@ -454,7 +454,7 @@ function sectionPreview(): RemixNode {
     borderRadius: '50%',
     background: color.action,
     color: color.actionText,
-    fontSize: '8px',
+    fontSize: typeScale.xxs,
     fontWeight: 700,
     lineHeight: 1,
     flexShrink: 0,

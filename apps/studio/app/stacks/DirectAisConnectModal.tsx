@@ -16,6 +16,7 @@ import {
   requestRender,
   SegmentedControl,
   TextField,
+  typeScale,
 } from '@tamesystems/rondo-ui'
 
 export type DirectAisAuthMode = 'token' | 'oidc'
@@ -306,7 +307,7 @@ export function DirectAisConnectModal(handle: Handle<DirectAisConnectModalProps>
 }
 
 const formGrid = css({ display: 'grid', gap: '12px' })
-const introCopy = css({ margin: 0, fontSize: '12.5px', lineHeight: 1.5 })
+const introCopy = css({ margin: 0, fontSize: typeScale.sm, lineHeight: 1.5 })
 const twoUp = css({
   display: 'grid',
   gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',

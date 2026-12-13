@@ -33,6 +33,7 @@ import {
   SelectField,
   TextAreaField,
   TextField,
+  typeScale,
 } from '@tamesystems/rondo-ui'
 
 export { detectReplyShape, humanizeColumnKey, type DetectedColumn, type DetectedReplyShape }
@@ -777,8 +778,8 @@ const boxHeader = css({
   display: 'grid',
   gap: '6px',
 })
-const boxTitle = css({ fontSize: '13px', fontWeight: 600, color: color.text })
-const hint = css({ margin: 0, fontSize: '12px', lineHeight: 1.4 })
+const boxTitle = css({ fontSize: typeScale.sm, fontWeight: 600, color: color.text })
+const hint = css({ margin: 0, fontSize: typeScale.xs, lineHeight: 1.4 })
 const resultsBox = css({ display: 'grid', gap: '8px', paddingTop: '4px' })
 const summaryRow = css({
   display: 'flex',
@@ -786,7 +787,7 @@ const summaryRow = css({
   justifyContent: 'space-between',
   gap: '8px',
 })
-const summaryLine = css({ margin: 0, fontSize: '12px', color: color.text })
+const summaryLine = css({ margin: 0, fontSize: typeScale.xs, color: color.text })
 const selectLinks = css({ display: 'inline-flex', gap: '6px' })
 const tinyLinkBtn = css({
   appearance: 'none',
@@ -795,7 +796,7 @@ const tinyLinkBtn = css({
   border: 'none',
   background: 'transparent',
   fontFamily: 'inherit',
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontWeight: 600,
   color: color.brand,
   cursor: 'pointer',
@@ -816,12 +817,12 @@ const pathRow = css({
 })
 const pathCode = css({
   fontFamily: font.mono,
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   color: color.text,
   wordBreak: 'break-all',
 })
 const matchedTag = css({
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontWeight: 600,
   color: color.successText,
 })
@@ -837,7 +838,7 @@ const colChip = css({
   borderRadius: '5px',
   background: color.surface,
   border: `1px solid ${color.border}`,
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   cursor: 'pointer',
   transition: 'border-color 100ms ease, background-color 100ms ease, opacity 100ms ease',
   '&:focus-visible': { outline: `2px solid ${color.focus}` },
@@ -851,8 +852,17 @@ const colChipOff = css({
   '&:hover': { opacity: 1, borderColor: color.borderStrong },
 })
 const colChipLabel = css({ fontWeight: 600, color: color.text })
-const colChipKey = css({ fontFamily: font.mono, fontSize: '10px', color: color.textSecondary })
-const savedNote = css({ margin: 0, fontSize: '12px', fontWeight: 600, color: color.successText })
+const colChipKey = css({
+  fontFamily: font.mono,
+  fontSize: typeScale.xxs,
+  color: color.textSecondary,
+})
+const savedNote = css({
+  margin: 0,
+  fontSize: typeScale.xs,
+  fontWeight: 600,
+  color: color.successText,
+})
 const headerActions = css({ display: 'flex', flexWrap: 'wrap', gap: '6px' })
 const pasteBox = css({ display: 'grid', gap: '8px' })
 const testInputsBox = css({
@@ -864,7 +874,7 @@ const testInputsBox = css({
   border: `1px solid ${color.border}`,
 })
 const testInputsLabel = css({
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontWeight: 600,
   color: color.textSecondary,
   textTransform: 'uppercase',
@@ -872,7 +882,7 @@ const testInputsLabel = css({
 })
 const applyBtns = css({ display: 'flex', flexWrap: 'wrap', gap: '6px' })
 const fmtTag = css({
-  fontSize: '10px',
+  fontSize: typeScale.xxs,
   fontWeight: 600,
   color: color.accent,
   background: color.surfaceSubtle,

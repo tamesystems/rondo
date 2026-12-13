@@ -39,6 +39,7 @@ import {
   SelectField,
   StatusBadge,
   TextField,
+  typeScale,
 } from '@tamesystems/rondo-ui'
 
 export interface TargetAisConnectRequest {
@@ -922,7 +923,7 @@ const planHeader = css({
 const blockerList = css({
   margin: 0,
   paddingLeft: '18px',
-  fontSize: '12.5px',
+  fontSize: typeScale.sm,
   color: color.danger,
 })
 const diffList = css({
@@ -931,14 +932,14 @@ const diffList = css({
   listStyle: 'none',
   display: 'grid',
   gap: '4px',
-  fontSize: '12px',
+  fontSize: typeScale.xs,
 })
 const diffItem = css({
   display: 'flex',
   alignItems: 'center',
   gap: '6px',
 })
-const metaLine = css({ fontSize: '12px' })
+const metaLine = css({ fontSize: typeScale.xs })
 const footerRow = css({
   display: 'flex',
   flexWrap: 'wrap',

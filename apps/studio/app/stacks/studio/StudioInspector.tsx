@@ -19,6 +19,8 @@ import {
   SegmentedControl,
   Tooltip,
   type IconName,
+  typeScale,
+  density,
 } from '@tamesystems/rondo-ui'
 
 import {
@@ -762,7 +764,7 @@ const crumbBtn = css({
   display: 'inline-flex',
   alignItems: 'center',
   gap: '3px',
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   fontWeight: 500,
   color: color.textSecondary,
   cursor: 'pointer',
@@ -835,7 +837,7 @@ const titleRow = css({
 
 const titleText = css({
   margin: 0,
-  fontSize: '15px',
+  fontSize: density.bodyFontSize,
   fontWeight: 600,
   lineHeight: 1.25,
   color: color.text,
@@ -852,7 +854,7 @@ const typeBadge = css({
   background: color.surfaceSubtle,
   border: `1px solid ${color.border}`,
   color: color.textSecondary,
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontWeight: 600,
   letterSpacing: '0.02em',
 })
@@ -865,6 +867,6 @@ const body = css({
 
 const emptyNote = css({
   margin: 0,
-  fontSize: '13px',
+  fontSize: typeScale.sm,
   lineHeight: 1.5,
 })

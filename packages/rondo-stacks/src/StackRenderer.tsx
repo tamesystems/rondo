@@ -19,6 +19,8 @@ import {
   TextField,
   type IconName,
   type Tone,
+  typeScale,
+  density,
 } from '@tamesystems/rondo-ui'
 
 import {
@@ -622,7 +624,7 @@ const reconcileAttestRow = css({
   display: 'inline-flex',
   alignItems: 'center',
   gap: '8px',
-  fontSize: '13px',
+  fontSize: typeScale.sm,
   color: color.text,
   cursor: 'pointer',
   paddingInline: '2px',
@@ -2089,12 +2091,12 @@ const hmiTagChip = css({
   background: color.surfaceSubtle,
 })
 const hmiTagLabel = css({
-  fontSize: '13px',
+  fontSize: typeScale.sm,
   fontWeight: 600,
   color: color.textSecondary,
 })
 const hmiTagValue = css({
-  fontSize: '16px',
+  fontSize: typeScale.md,
   fontWeight: 700,
   color: color.text,
   fontVariantNumeric: 'tabular-nums',
@@ -2124,11 +2126,11 @@ const refreshPill = css({
   borderRadius: '999px',
   border: `1px solid ${color.border}`,
   background: color.surface,
-  fontSize: '11.5px',
+  fontSize: typeScale.xs,
   color: color.text,
 })
 const refreshLabel = css({ fontWeight: 600, color: color.text })
-const refreshTime = css({ fontSize: '11px', fontVariantNumeric: 'tabular-nums' })
+const refreshTime = css({ fontSize: typeScale.xxs, fontVariantNumeric: 'tabular-nums' })
 const refreshToggleBtn = css({
   appearance: 'none',
   margin: 0,
@@ -2138,7 +2140,7 @@ const refreshToggleBtn = css({
   background: color.surfaceSubtle,
   color: color.brand,
   font: 'inherit',
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontWeight: 600,
   cursor: 'pointer',
   display: 'inline-flex',
@@ -2166,7 +2168,7 @@ const cardTabInactive = css({
   borderBottom: '2px solid transparent',
   background: 'transparent',
   fontFamily: 'inherit',
-  fontSize: '13px',
+  fontSize: typeScale.sm,
   fontWeight: 500,
   color: color.textSecondary,
   cursor: 'pointer',
@@ -2186,15 +2188,20 @@ const cardTabActive = css({
   borderBottom: `2px solid ${color.brand}`,
   background: 'transparent',
   fontFamily: 'inherit',
-  fontSize: '13px',
+  fontSize: typeScale.sm,
   fontWeight: 600,
   color: color.text,
   cursor: 'default',
   '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '-2px' },
 })
-const cardDesc = css({ margin: 0, fontSize: '13px', lineHeight: 1.45 })
+const cardDesc = css({ margin: 0, fontSize: typeScale.sm, lineHeight: 1.45 })
 const blockList = css({ display: 'grid', gap: '12px', minWidth: 0 })
-const confirmCopy = css({ margin: 0, fontSize: '14px', color: color.text, lineHeight: 1.5 })
+const confirmCopy = css({
+  margin: 0,
+  fontSize: density.bodyFontSize,
+  color: color.text,
+  lineHeight: 1.5,
+})
 const recoveryBox = css({ display: 'grid', gap: '6px' })
 const summaryCard = css({ padding: '12px 14px', display: 'grid', gap: '8px' })
 const summaryHeader = css({
@@ -2204,18 +2211,18 @@ const summaryHeader = css({
   justifyContent: 'space-between',
   gap: '8px',
 })
-const summaryTitle = css({ fontSize: '13px', color: color.text })
+const summaryTitle = css({ fontSize: typeScale.sm, color: color.text })
 const summaryActions = css({ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px' })
 const issueList = css({
   margin: 0,
   paddingLeft: '18px',
   display: 'grid',
   gap: '4px',
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   color: color.text,
 })
 const issueItem = css({ lineHeight: 1.4 })
-const issueMore = css({ margin: 0, fontSize: '12px' })
+const issueMore = css({ margin: 0, fontSize: typeScale.xs })
 const stepperNav = css({ flex: '1 1 auto' })
 const stepperList = css({
   listStyle: 'none',
@@ -2237,7 +2244,7 @@ const stepperBtn = css({
   alignItems: 'center',
   gap: '7px',
   fontFamily: 'inherit',
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   fontWeight: 500,
   cursor: 'pointer',
   '&:hover:not(:disabled)': { borderColor: color.borderStrong, color: color.text },
@@ -2255,7 +2262,7 @@ const stepBadge = css({
   borderRadius: '50%',
   background: color.border,
   color: color.text,
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontWeight: 700,
   display: 'inline-flex',
   alignItems: 'center',
@@ -2293,17 +2300,17 @@ const activityTop = css({
   justifyContent: 'space-between',
   gap: '8px',
 })
-const activityTitle = css({ fontSize: '13px', color: color.text })
+const activityTitle = css({ fontSize: typeScale.sm, color: color.text })
 const activityMeta = css({
   display: 'flex',
   flexWrap: 'wrap',
   alignItems: 'center',
   justifyContent: 'space-between',
   gap: '6px',
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
 })
-const activityCode = css({ fontFamily: font.mono, fontSize: '11px' })
-const activityMsg = css({ margin: 0, fontSize: '12px', color: color.text, lineHeight: 1.4 })
+const activityCode = css({ fontFamily: font.mono, fontSize: typeScale.xxs })
+const activityMsg = css({ margin: 0, fontSize: typeScale.xs, color: color.text, lineHeight: 1.4 })
 const guardedTab = css({ opacity: 0.65 })
 const blockSlotWrap = css({ display: 'grid', gap: '0px', minWidth: 0 })
 const insertRailRow = css({
@@ -2338,7 +2345,7 @@ const insertRailBtn = css({
   background: color.surface,
   color: color.brand,
   font: 'inherit',
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontWeight: 600,
   cursor: 'pointer',
   '&:hover': { background: color.brandTint },
@@ -2356,7 +2363,7 @@ const shortcutRow = css({
   alignItems: 'center',
   justifyContent: 'space-between',
   gap: '16px',
-  fontSize: '13px',
+  fontSize: typeScale.sm,
   color: color.text,
   padding: '4px 0',
   borderBottom: `1px solid ${color.border}`,
@@ -2368,7 +2375,7 @@ const shortcutKbd = css({
   border: `1px solid ${color.borderStrong}`,
   background: color.surfaceSubtle,
   fontFamily: font.mono,
-  fontSize: '11.5px',
+  fontSize: typeScale.xs,
   fontWeight: 600,
   color: color.text,
 })
@@ -2390,7 +2397,7 @@ const pdfDownloadLink = css({
   borderRadius: '6px',
   border: `1px solid ${color.border}`,
   color: color.brand,
-  fontSize: '12.5px',
+  fontSize: typeScale.sm,
   fontWeight: 600,
   textDecoration: 'none',
 })

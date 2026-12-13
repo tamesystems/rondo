@@ -16,6 +16,7 @@ import {
   ModalDialog,
   muted,
   requestRender,
+  typeScale,
 } from '@tamesystems/rondo-ui'
 
 import { humanizeFindingLocation } from './studio-helpers.ts'
@@ -292,7 +293,7 @@ export function PatchPreviewModal(handle: Handle<PatchPreviewModalProps>) {
 }
 
 const bodyGrid = css({ display: 'grid', gap: '10px', minWidth: 0 })
-const hintCopy = css({ margin: 0, fontSize: '12px', lineHeight: 1.45 })
+const hintCopy = css({ margin: 0, fontSize: typeScale.xs, lineHeight: 1.45 })
 const codeArea = css({
   width: '100%',
   boxSizing: 'border-box',
@@ -302,7 +303,7 @@ const codeArea = css({
   background: color.surfaceSubtle,
   color: color.text,
   fontFamily: font.mono,
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   lineHeight: 1.45,
   resize: 'vertical',
 })
@@ -312,7 +313,7 @@ const changeList = css({
   paddingLeft: '18px',
   display: 'grid',
   gap: '4px',
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   color: color.text,
 })
 const findingPreviewList = css({
@@ -322,7 +323,7 @@ const findingPreviewList = css({
   background: color.warningTint,
   display: 'grid',
   gap: '4px',
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   color: color.text,
 })
 const findingPreviewItem = css({

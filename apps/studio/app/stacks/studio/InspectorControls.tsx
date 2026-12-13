@@ -10,7 +10,16 @@ import {
   type StackSpec,
   type TableColumnSpec,
 } from '@tamesystems/rondo-stacks'
-import { Button, color, font, Icon, muted, SelectField, TextField } from '@tamesystems/rondo-ui'
+import {
+  Button,
+  color,
+  font,
+  Icon,
+  muted,
+  SelectField,
+  TextField,
+  typeScale,
+} from '@tamesystems/rondo-ui'
 
 export type BindableCategory =
   | 'Row columns'
@@ -795,7 +804,7 @@ export function renderPredicateRuleEditor(options: {
 
 const pickerRow = css({ display: 'flex', justifyContent: 'flex-end' })
 const inlinePickerSelect = css({
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontWeight: 600,
   color: color.brand,
   background: color.brandTint,
@@ -818,15 +827,15 @@ const ruleHeader = css({
   justifyContent: 'space-between',
   gap: '8px',
 })
-const ruleLabel = css({ fontSize: '12px', fontWeight: 600, color: color.text })
-const ruleHint = css({ margin: 0, fontSize: '12px', lineHeight: 1.4 })
+const ruleLabel = css({ fontSize: typeScale.xs, fontWeight: 600, color: color.text })
+const ruleHint = css({ margin: 0, fontSize: typeScale.xs, lineHeight: 1.4 })
 const ruleSummaryBox = css({
   margin: 0,
   padding: '6px 9px',
   borderRadius: '5px',
   background: color.brandTint,
   color: color.brandHover,
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontWeight: 500,
   lineHeight: 1.4,
 })
@@ -845,7 +854,7 @@ const clauseTop = css({
   gap: '6px',
 })
 const clauseIndex = css({
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontWeight: 600,
   color: color.textSecondary,
   textTransform: 'uppercase',
@@ -873,7 +882,7 @@ const livePreviewChip = css({
   display: 'flex',
   alignItems: 'baseline',
   gap: '6px',
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   lineHeight: 1.4,
 })
 const livePreviewLabel = css({
@@ -894,7 +903,7 @@ const unknownBindingWarn = css({
   borderRadius: '4px',
   background: color.warningTint,
   color: color.warning,
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontWeight: 600,
   lineHeight: 1.4,
 })

@@ -25,6 +25,7 @@ import {
   StatusBadge,
   TextAreaField,
   TextField,
+  typeScale,
 } from '@tamesystems/rondo-ui'
 
 import { previewAiJsonInput, type PatchPreviewSummary } from './PatchPreviewModal.tsx'
@@ -466,14 +467,14 @@ const settingsHead = css({
   gap: '8px',
 })
 const settingsLabel = css({
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   fontWeight: 600,
   color: color.text,
   fontFamily: font.mono,
 })
 const settingsGrid = css({ display: 'grid', gap: '8px' })
 const emptyBox = css({ display: 'grid', gap: '10px' })
-const emptyCopy = css({ margin: 0, fontSize: '12.5px', lineHeight: 1.5 })
+const emptyCopy = css({ margin: 0, fontSize: typeScale.sm, lineHeight: 1.5 })
 const chipList = css({ display: 'grid', gap: '6px' })
 const quickChip = css({
   appearance: 'none',
@@ -483,7 +484,7 @@ const quickChip = css({
   border: `1px solid ${color.border}`,
   background: color.surface,
   color: color.text,
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   cursor: 'pointer',
   '&:hover': { borderColor: color.brand, background: color.brandTint },
 })
@@ -498,7 +499,7 @@ const turnBubble = css({
 const userBubble = css({ background: color.brandTint, borderColor: color.brand })
 const assistantBubble = css({ background: color.surface })
 const turnRole = css({
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontWeight: 700,
   textTransform: 'uppercase',
   letterSpacing: '0.04em',
@@ -506,7 +507,7 @@ const turnRole = css({
 })
 const turnText = css({
   margin: 0,
-  fontSize: '12.5px',
+  fontSize: typeScale.sm,
   lineHeight: 1.45,
   color: color.text,
   whiteSpace: 'pre-wrap',
@@ -525,16 +526,16 @@ const proposalHead = css({
   justifyContent: 'space-between',
   gap: '8px',
 })
-const proposalTitle = css({ fontSize: '12px', color: color.text })
+const proposalTitle = css({ fontSize: typeScale.xs, color: color.text })
 const changeList = css({
   margin: 0,
   paddingLeft: '18px',
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   color: color.text,
   display: 'grid',
   gap: '2px',
 })
-const errorText = css({ margin: 0, fontSize: '12px', color: color.danger })
+const errorText = css({ margin: 0, fontSize: typeScale.xs, color: color.danger })
 const proposalActions = css({ display: 'flex', flexWrap: 'wrap', gap: '8px' })
 const composerBox = css({ display: 'grid', gap: '8px' })
 const composerActions = css({ display: 'flex', justifyContent: 'flex-end', gap: '8px' })

@@ -32,6 +32,7 @@ import {
   SwitchField,
   TextAreaField,
   TextField,
+  typeScale,
 } from '@tamesystems/rondo-ui'
 
 export interface AddOrchestrationModalProps {
@@ -1034,7 +1035,7 @@ export function AddOrchestrationModal(handle: Handle<AddOrchestrationModalProps>
 }
 
 const formGrid = css({ display: 'grid', gap: '12px' })
-const hintText = css({ margin: 0, fontSize: '12px', lineHeight: 1.4 })
+const hintText = css({ margin: 0, fontSize: typeScale.xs, lineHeight: 1.4 })
 const discoverBox = css({
   display: 'grid',
   gap: '8px',
@@ -1048,7 +1049,7 @@ const discoverRow = css({
   justifyContent: 'space-between',
   gap: '8px',
 })
-const discoverLabel = css({ fontSize: '12px', fontWeight: 600, color: color.text })
+const discoverLabel = css({ fontSize: typeScale.xs, fontWeight: 600, color: color.text })
 const discoverList = css({
   display: 'grid',
   gap: '4px',
@@ -1076,9 +1077,9 @@ const discoverItemTop = css({
   justifyContent: 'space-between',
   gap: '8px',
 })
-const discoverName = css({ fontSize: '12px', color: color.text })
+const discoverName = css({ fontSize: typeScale.xs, color: color.text })
 const discoverInputBadge = css({
-  fontSize: '10px',
+  fontSize: typeScale.xxs,
   fontWeight: 600,
   color: color.brandHover,
   background: color.brandTint,
@@ -1095,13 +1096,13 @@ const sampleDetectedBox = css({
   background: color.surface,
 })
 const samplePathText = css({
-  fontSize: '11.5px',
+  fontSize: typeScale.xs,
   fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
   color: color.brandHover,
   wordBreak: 'break-all',
 })
 const sampleErrText = css({
   margin: 0,
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   color: color.dangerText,
 })

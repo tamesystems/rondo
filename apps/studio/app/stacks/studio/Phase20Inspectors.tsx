@@ -21,6 +21,7 @@ import {
   StatusBadge,
   SwitchField,
   TextField,
+  typeScale,
 } from '@tamesystems/rondo-ui'
 
 function queryBindingOptions(
@@ -591,9 +592,9 @@ const boxStyle = css({
   border: `1px solid ${color.border}`,
   background: color.surfaceSubtle,
 })
-const boxTitle = css({ fontSize: '12px', fontWeight: 700, color: color.text })
-const subLabel = css({ fontSize: '12px', fontWeight: 600, color: color.textSecondary })
-const metaCopy = css({ margin: 0, fontSize: '12px', lineHeight: 1.4 })
+const boxTitle = css({ fontSize: typeScale.xs, fontWeight: 700, color: color.text })
+const subLabel = css({ fontSize: typeScale.xs, fontWeight: 600, color: color.textSecondary })
+const metaCopy = css({ margin: 0, fontSize: typeScale.xs, lineHeight: 1.4 })
 const headerRow = css({
   display: 'flex',
   alignItems: 'center',
@@ -615,7 +616,7 @@ const subCardStyle = css({
   border: `1px solid ${color.border}`,
   background: color.surface,
 })
-const monoKey = css({ fontFamily: font.mono, fontSize: '12px', fontWeight: 600 })
+const monoKey = css({ fontFamily: font.mono, fontSize: typeScale.xs, fontWeight: 600 })
 const inlineList = css({ display: 'grid', gap: '6px' })
 const nestedRowCard = css({
   display: 'grid',
@@ -632,7 +633,7 @@ const blueprintPre = css({
   background: color.surfaceSubtle,
   border: `1px solid ${color.border}`,
   fontFamily: font.mono,
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   maxHeight: '180px',
   overflow: 'auto',
 })

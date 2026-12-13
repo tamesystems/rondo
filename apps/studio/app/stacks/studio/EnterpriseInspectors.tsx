@@ -26,6 +26,7 @@ import {
   StatusBadge,
   SwitchField,
   TextField,
+  typeScale,
 } from '@tamesystems/rondo-ui'
 
 import { collectKnownStateKeys } from './ActionStepEditor.tsx'
@@ -710,9 +711,9 @@ const boxStyle = css({
   border: `1px solid ${color.border}`,
   background: color.surfaceSubtle,
 })
-const boxTitle = css({ fontSize: '12px', fontWeight: 700, color: color.text })
-const subLabel = css({ fontSize: '12px', fontWeight: 600, color: color.textSecondary })
-const metaCopy = css({ margin: 0, fontSize: '12px', lineHeight: 1.4 })
+const boxTitle = css({ fontSize: typeScale.xs, fontWeight: 700, color: color.text })
+const subLabel = css({ fontSize: typeScale.xs, fontWeight: 600, color: color.textSecondary })
+const metaCopy = css({ margin: 0, fontSize: typeScale.xs, lineHeight: 1.4 })
 const headerRow = css({
   display: 'flex',
   alignItems: 'center',

@@ -69,8 +69,8 @@ pnpm capture:jde --page=<slug> --orchestration=<name> --env=JDV920 --input=reply
 pnpm run check:jde-drift # verify captured AIS fixtures under fixtures/jde/ against production classification
 pnpm run check:statecharts # verify XState v6 model sources and formal protocol invariants in docs/models/
 pnpm run theme:generate    # compile root kento.toml with Kento → redwood-tokens.css, rondo-ui/src/kento-tokens.ts, & rondo-ui-native/src/kento-tokens.ts
-pnpm run theme:check       # run kento check, lint, WCAG AA/AAA test, build --check, and kento audit (baseline-ratcheted)
-pnpm run theme:audit       # audit UI source files against Kento tokens using kento-audit-baseline.json
+pnpm run theme:check       # run kento check, lint, WCAG AA/AAA test, build --check, and zero-baseline kento audit
+pnpm run theme:audit       # audit all UI source files against Kento tokens (zero findings allowed)
 ```
 
 Every command is built to work on Windows and Linux as well as macOS, and CI runs both, but nothing
@@ -108,7 +108,7 @@ endings, and tests format numbers in English whatever the machine's locale (`scr
 
 ## Conventions that keep changes local
 
-- All design tokens (colors, light/dark/high-contrast themes, desktop/HMI density axes, type sizes, spacing, radii, shadows, and z-index layers) originate in `packages/rondo-ui/tokens/*.tokens.json` and compile natively through Kento (`kento.toml` via `pnpm run theme:generate`, verified by `pnpm run theme:check` — `kento check && kento lint && kento test && kento build --check && kento audit` — `scripts/architecture.test.ts`, and `@tamesystems/kento/lint`). Never hardcode raw colors or z-index layers anywhere in UI packages, or hand-typed token scales in `styles.ts` or `theme.tsx`.
+- All design tokens (colors, light/dark/high-contrast themes, desktop/HMI density axes, type sizes, spacing, radii, shadows, and z-index layers) originate in `packages/rondo-ui/tokens/*.tokens.json` and compile natively through Kento (`kento.toml` via `pnpm run theme:generate`, verified by `pnpm run theme:check` — `kento check && kento lint && kento test && kento build --check && kento audit` with zero baseline — `scripts/architecture.test.ts`, and `@tamesystems/kento/lint`). Never hardcode raw colors, font sizes, or z-index layers anywhere in UI packages, or hand-typed token scales in `styles.ts` or `theme.tsx`.
 - Code follows the TigerStyle rubric, with these repository settings: 150 lines per
   function (JSX render bodies run long), and `any`/`!` allowed in tests only. Elsewhere an invariant
   goes through `assert` in `assert.ts`, and an exhaustive `switch` ends in `assertNever`.

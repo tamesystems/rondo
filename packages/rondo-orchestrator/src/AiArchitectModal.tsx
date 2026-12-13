@@ -9,6 +9,7 @@ import {
   requestRender,
   StatusBadge,
   TextAreaField,
+  typeScale,
 } from '@tamesystems/rondo-ui'
 
 import {
@@ -203,7 +204,7 @@ const previewCard = css({
   border: `1px solid ${color.border}`,
   background: color.surfaceSubtle,
 })
-const cardTitle = css({ fontSize: '13px', fontWeight: 700, color: color.text })
+const cardTitle = css({ fontSize: typeScale.sm, fontWeight: 700, color: color.text })
 const rowBetween = css({
   display: 'flex',
   flexWrap: 'wrap',
@@ -212,11 +213,11 @@ const rowBetween = css({
   gap: '8px',
 })
 const chipRow = css({ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px' })
-const mutedText = css({ fontSize: '12px', color: color.textSecondary, lineHeight: 1.4 })
-const mutedTiny = css({ fontSize: '11px', color: color.textSecondary })
+const mutedText = css({ fontSize: typeScale.xs, color: color.textSecondary, lineHeight: 1.4 })
+const mutedTiny = css({ fontSize: typeScale.xxs, color: color.textSecondary })
 const monoChip = css({
   fontFamily: font.mono,
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   padding: '1px 5px',
   borderRadius: '4px',
   background: color.page,
@@ -229,7 +230,7 @@ const starterPill = css({
   border: `1px solid ${color.border}`,
   background: color.surfaceSubtle,
   color: color.text,
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontWeight: 600,
   cursor: 'pointer',
   fontFamily: 'inherit',

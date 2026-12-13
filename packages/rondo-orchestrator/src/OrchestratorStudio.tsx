@@ -17,6 +17,8 @@ import {
   StatusBadge,
   zIndex,
   type Tone,
+  typeScale,
+  density,
 } from '@tamesystems/rondo-ui'
 
 import { AiArchitectModal } from './AiArchitectModal.tsx'
@@ -2183,7 +2185,7 @@ const envModePill = css({
   alignItems: 'center',
   padding: '2px 8px',
   borderRadius: '999px',
-  fontSize: '11.5px',
+  fontSize: typeScale.xs,
   fontWeight: 600,
   whiteSpace: 'nowrap',
   flexShrink: 0,
@@ -2229,14 +2231,14 @@ const docTitleGroup = css({
 })
 const monoHeaderId = css({
   fontFamily: font.mono,
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   padding: '1px 6px',
   borderRadius: '4px',
   background: color.surfaceSubtle,
   color: color.textSecondary,
   '@media (max-width: 1500px)': { display: 'none' },
 })
-const mutedTiny = css({ fontSize: '11px', color: color.textSecondary })
+const mutedTiny = css({ fontSize: typeScale.xxs, color: color.textSecondary })
 const studioSubBar = css({
   display: 'flex',
   flexWrap: 'nowrap',
@@ -2270,7 +2272,7 @@ const subFootprintChip = css({
   border: `1px solid ${color.border}`,
   background: color.surfaceSubtle,
   color: color.textSecondary,
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontWeight: 600,
   cursor: 'pointer',
   fontFamily: 'inherit',
@@ -2284,7 +2286,7 @@ const subFootprintWrite = css({
 })
 const monoTiny = css({
   fontFamily: font.mono,
-  fontSize: '10.5px',
+  fontSize: typeScale.xxs,
   color: color.text,
 })
 const subToolBtn = css({
@@ -2297,7 +2299,7 @@ const subToolBtn = css({
   border: '1px solid transparent',
   background: 'transparent',
   color: color.textSecondary,
-  fontSize: '11.5px',
+  fontSize: typeScale.xs,
   fontWeight: 600,
   whiteSpace: 'nowrap',
   cursor: 'pointer',
@@ -2315,7 +2317,7 @@ const subToolAccent = css({
   border: `1px solid ${color.borderStrong}`,
   background: color.surface,
   color: color.text,
-  fontSize: '11.5px',
+  fontSize: typeScale.xs,
   fontWeight: 600,
   whiteSpace: 'nowrap',
   cursor: 'pointer',
@@ -2333,7 +2335,7 @@ const subToolActive = css({
   border: `1px solid ${color.brand}`,
   background: color.brandTint,
   color: color.brand,
-  fontSize: '11.5px',
+  fontSize: typeScale.xs,
   fontWeight: 700,
   whiteSpace: 'nowrap',
   cursor: 'pointer',
@@ -2395,7 +2397,7 @@ const facetPill = css({
   border: `1px solid ${color.border}`,
   background: color.surfaceSubtle,
   color: color.textSecondary,
-  fontSize: '10.5px',
+  fontSize: typeScale.xxs,
   fontVariantNumeric: 'tabular-nums',
   cursor: 'pointer',
   fontFamily: 'inherit',
@@ -2417,7 +2419,7 @@ const breadcrumbBar = css({
   borderRadius: '5px',
   background: color.surfaceSubtle,
   border: `1px solid ${color.border}`,
-  fontSize: '11.5px',
+  fontSize: typeScale.xs,
 })
 const crumbBackBtn = css({
   appearance: 'none',
@@ -2426,7 +2428,7 @@ const crumbBackBtn = css({
   padding: '0 2px',
   color: color.text,
   fontWeight: 600,
-  fontSize: '11.5px',
+  fontSize: typeScale.xs,
   cursor: 'pointer',
   fontFamily: 'inherit',
   '&:hover': { color: color.brand },
@@ -2439,7 +2441,7 @@ const crumbLink = css({
   padding: 0,
   color: color.brand,
   fontWeight: 600,
-  fontSize: '11.5px',
+  fontSize: typeScale.xs,
   cursor: 'pointer',
   fontFamily: 'inherit',
   '&:hover': { textDecoration: 'underline' },
@@ -2456,7 +2458,7 @@ const tabItemBtn = css({
   borderBottom: '2px solid transparent',
   background: 'transparent',
   color: color.textSecondary,
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   fontWeight: 600,
   whiteSpace: 'nowrap',
   cursor: 'pointer',
@@ -2475,7 +2477,7 @@ const tabItemActive = css({
   borderBottom: `2px solid ${color.brand}`,
   background: 'transparent',
   color: color.brand,
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   fontWeight: 700,
   whiteSpace: 'nowrap',
   cursor: 'pointer',
@@ -2483,7 +2485,7 @@ const tabItemActive = css({
   '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '-2px' },
 })
 const tabCountBadge = css({
-  fontSize: '10px',
+  fontSize: typeScale.xxs,
   fontWeight: 700,
   fontVariantNumeric: 'tabular-nums',
   padding: '1px 5px',
@@ -2507,7 +2509,7 @@ const paneToggleBtn = css({
   border: `1px solid ${color.border}`,
   background: color.surface,
   color: color.textSecondary,
-  fontSize: '11.5px',
+  fontSize: typeScale.xs,
   fontWeight: 600,
   whiteSpace: 'nowrap',
   cursor: 'pointer',
@@ -2525,7 +2527,7 @@ const paneToggleActive = css({
   border: `1px solid ${color.border}`,
   background: color.surfaceSubtle,
   color: color.text,
-  fontSize: '11.5px',
+  fontSize: typeScale.xs,
   fontWeight: 600,
   whiteSpace: 'nowrap',
   cursor: 'pointer',
@@ -2575,13 +2577,13 @@ const sidebarHeader = css({
   gap: '6px',
 })
 const railSectionTitle = css({
-  fontSize: '10.5px',
+  fontSize: typeScale.xxs,
   fontWeight: 700,
   letterSpacing: '0.05em',
   color: color.textSecondary,
 })
 const railStatusMeta = css({
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   color: color.textSecondary,
   whiteSpace: 'nowrap',
 })
@@ -2600,7 +2602,7 @@ const railSelect = css({
   border: `1px solid ${color.borderStrong}`,
   background: color.surface,
   color: color.text,
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   fontFamily: 'inherit',
 })
 const railScopeBtn = css({
@@ -2611,7 +2613,7 @@ const railScopeBtn = css({
   border: `1px solid ${color.borderStrong}`,
   background: color.surfaceSubtle,
   color: color.textSecondary,
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontWeight: 600,
   whiteSpace: 'nowrap',
   cursor: 'pointer',
@@ -2627,7 +2629,7 @@ const railScopeActive = css({
   border: `1px solid ${color.brand}`,
   background: color.brandTint,
   color: color.brand,
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontWeight: 700,
   whiteSpace: 'nowrap',
   cursor: 'pointer',
@@ -2643,7 +2645,7 @@ const railSearchInput = css({
   border: `1px solid ${color.borderStrong}`,
   background: color.surface,
   color: color.text,
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   fontFamily: 'inherit',
   '&:focus': { outline: `2px solid ${color.focus}`, outlineOffset: '-1px' },
 })
@@ -2687,7 +2689,7 @@ const catalogItemFooter = css({
   minWidth: 0,
 })
 const catalogItemName = css({
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   fontWeight: 600,
   color: color.text,
   minWidth: 0,
@@ -2697,7 +2699,7 @@ const catalogItemName = css({
 })
 const catalogBadgeWrap = css({ flexShrink: 0 })
 const catalogItemSub = css({
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   color: color.textSecondary,
   minWidth: 0,
   flex: 1,
@@ -2705,8 +2707,8 @@ const catalogItemSub = css({
   textOverflow: 'ellipsis',
   whiteSpace: 'nowrap',
 })
-const monoSmall = css({ fontFamily: font.mono, fontSize: '11px' })
-const mutedSmall = css({ fontSize: '12px', color: color.textSecondary })
+const monoSmall = css({ fontFamily: font.mono, fontSize: typeScale.xxs })
+const mutedSmall = css({ fontSize: typeScale.xs, color: color.textSecondary })
 const centerPane = css({
   display: 'grid',
   gap: '10px',
@@ -2738,7 +2740,12 @@ const inspectorPane = css({
     boxShadow: elevation.lg,
   },
 })
-const docTitle = css({ margin: 0, fontSize: '14.5px', fontWeight: 700, color: color.text })
+const docTitle = css({
+  margin: 0,
+  fontSize: density.bodyFontSize,
+  fontWeight: 700,
+  color: color.text,
+})
 const headerActions = css({ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '5px' })
 const emptyCenter = css({
   padding: '28px',
@@ -2746,5 +2753,5 @@ const emptyCenter = css({
   border: `1px dashed ${color.borderStrong}`,
   textAlign: 'center',
   color: color.textSecondary,
-  fontSize: '13px',
+  fontSize: typeScale.sm,
 })

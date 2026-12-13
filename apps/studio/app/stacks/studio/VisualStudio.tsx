@@ -33,6 +33,7 @@ import {
   requestRender,
   tokens,
   zIndex,
+  typeScale,
 } from '@tamesystems/rondo-ui'
 
 import {
@@ -2310,7 +2311,7 @@ const cardHeaderText = css({ display: 'grid', gap: '2px', minWidth: 0 })
 
 const cardHeading = css({
   margin: 0,
-  fontSize: '18px',
+  fontSize: typeScale.lg,
   fontWeight: 600,
   color: color.text,
   lineHeight: 1.3,
@@ -2318,7 +2319,7 @@ const cardHeading = css({
 
 const cardDesc = css({
   margin: 0,
-  fontSize: '13px',
+  fontSize: typeScale.sm,
   color: color.textSecondary,
   lineHeight: 1.45,
 })
@@ -2329,7 +2330,7 @@ const cardSelectedPill = css({
   borderRadius: '999px',
   background: color.brandHover,
   color: color.actionText,
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontWeight: 600,
 })
 
@@ -2356,13 +2357,13 @@ const pickerHeader = css({
 })
 
 const pickerHeading = css({ display: 'flex', alignItems: 'baseline', gap: '8px', flexWrap: 'wrap' })
-const pickerTitle = css({ fontSize: '13px', color: color.text })
-const pickerSubtitle = css({ fontSize: '12px', color: color.textSecondary })
+const pickerTitle = css({ fontSize: typeScale.sm, color: color.text })
+const pickerSubtitle = css({ fontSize: typeScale.xs, color: color.textSecondary })
 
 const pickerGroups = css({ display: 'grid', gap: '12px' })
 const pickerGroup = css({ display: 'grid', gap: '6px' })
 const pickerGroupLabel = css({
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontWeight: 600,
   letterSpacing: '0.04em',
   textTransform: 'uppercase',
@@ -2408,10 +2409,10 @@ const pickerIconWrap = css({
   flexShrink: 0,
 })
 
-const pickerOptTitle = css({ fontSize: '13px', fontWeight: 600, color: color.text })
-const pickerOptDesc = css({ fontSize: '12px', color: color.textSecondary, lineHeight: 1.35 })
+const pickerOptTitle = css({ fontSize: typeScale.sm, fontWeight: 600, color: color.text })
+const pickerOptDesc = css({ fontSize: typeScale.xs, color: color.textSecondary, lineHeight: 1.35 })
 
-const modalHint = css({ margin: '0 0 10px', fontSize: '13px', lineHeight: 1.45 })
+const modalHint = css({ margin: '0 0 10px', fontSize: typeScale.sm, lineHeight: 1.45 })
 
 const promptPre = css({
   margin: 0,
@@ -2422,7 +2423,7 @@ const promptPre = css({
   background: color.surfaceSubtle,
   border: `1px solid ${color.border}`,
   fontFamily: font.mono,
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   lineHeight: 1.5,
   whiteSpace: 'pre-wrap',
 })
@@ -2441,7 +2442,7 @@ const livePreviewLabel = css({
   display: 'inline-flex',
   alignItems: 'center',
   gap: '6px',
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   fontWeight: 600,
   color: color.brandHover,
 })
@@ -2477,7 +2478,7 @@ const rowStepBtn = css({
   '&:focus-visible': { outline: `2px solid ${color.focus}` },
 })
 const rowStepText = css({
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontWeight: 600,
   color: color.textSecondary,
   fontVariantNumeric: 'tabular-nums',
@@ -2492,7 +2493,7 @@ const viewportRow = css({
   marginBottom: '10px',
 })
 const viewportLabel = css({
-  fontSize: '11.5px',
+  fontSize: typeScale.xs,
   fontWeight: 600,
   color: color.textSecondary,
 })
@@ -2514,7 +2515,7 @@ const viewportBtn = css({
   background: 'transparent',
   color: color.textSecondary,
   fontFamily: 'inherit',
-  fontSize: '11.5px',
+  fontSize: typeScale.xs,
   fontWeight: 600,
   cursor: 'pointer',
   transition: 'background-color 120ms ease, color 120ms ease',
@@ -2545,7 +2546,7 @@ const canvasFrameCafeOne = css({
 const inlineTitleInput = css({
   width: '100%',
   fontFamily: 'inherit',
-  fontSize: '18px',
+  fontSize: typeScale.lg,
   fontWeight: 600,
   color: color.text,
   background: color.surface,
@@ -2557,7 +2558,7 @@ const inlineTitleInput = css({
 const inlineDescInput = css({
   width: '100%',
   fontFamily: 'inherit',
-  fontSize: '13px',
+  fontSize: typeScale.sm,
   color: color.text,
   background: color.surface,
   border: `1px solid ${color.brand}`,
@@ -2605,7 +2606,7 @@ const undoToastBar = css({
   border: `1px solid ${color.borderStrong}`,
   background: color.surface,
   color: color.text,
-  fontSize: '13px',
+  fontSize: typeScale.sm,
   fontWeight: 600,
   boxShadow: elevation.lg,
 })

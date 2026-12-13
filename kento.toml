@@ -34,7 +34,6 @@ include = [
   "apps/player-android/src/**/*.{ts,tsx}",
 ]
 exclude = ["**/*.test.ts", "**/*.test.tsx", "**/testing.ts", "**/testing.tsx"]
-baseline = "kento-audit-baseline.json"
 
 [validation]
 strict = true

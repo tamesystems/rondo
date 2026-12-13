@@ -18,6 +18,7 @@ import {
   SwitchField,
   TextField,
   Tooltip,
+  typeScale,
 } from '@tamesystems/rondo-ui'
 
 import { renderBindingPreviewChip, renderInsertValuePicker } from './InspectorControls.tsx'
@@ -1406,7 +1407,7 @@ export function renderActionStepsEditor(props: ActionStepEditorProps): RemixNode
 }
 
 const pipelineBox = css({ display: 'grid', gap: '10px', minWidth: 0 })
-const sectionLabel = css({ fontSize: '13px', fontWeight: 600, color: color.text })
+const sectionLabel = css({ fontSize: typeScale.sm, fontWeight: 600, color: color.text })
 const stepCard = css({
   display: 'grid',
   gap: '10px',
@@ -1422,7 +1423,7 @@ const stepCardHeader = css({
   gap: '8px',
 })
 const stepHeaderBtns = css({ display: 'inline-flex', alignItems: 'center', gap: '2px' })
-const stepHeading = css({ fontSize: '12px', color: color.text })
+const stepHeading = css({ fontSize: typeScale.xs, color: color.text })
 const stepBody = css({ display: 'grid', gap: '8px', minWidth: 0 })
 const onSuccessBox = css({
   paddingTop: '8px',
@@ -1442,7 +1443,7 @@ const inputsHeader = css({
 })
 const inputsAddWrap = css({ flexShrink: 0, whiteSpace: 'nowrap' })
 const miniLabel = css({
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   fontWeight: 600,
   color: color.textSecondary,
   whiteSpace: 'nowrap',
@@ -1461,7 +1462,7 @@ const inputRowTop = css({
   alignItems: 'end',
   gap: '6px',
 })
-const tinyNote = css({ margin: 0, fontSize: '12px', lineHeight: 1.4 })
+const tinyNote = css({ margin: 0, fontSize: typeScale.xs, lineHeight: 1.4 })
 const addStepRow = css({ display: 'flex', flexWrap: 'wrap', gap: '6px' })
 const iconUtilBtn = css({
   appearance: 'none',

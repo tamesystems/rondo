@@ -33,6 +33,8 @@ import {
   TextAreaField,
   TextField,
   twoColumns,
+  typeScale,
+  density,
 } from '@tamesystems/rondo-ui'
 
 import { TemplateMiniPreview, templateMiniTrigger } from './TemplateMiniPreview.tsx'
@@ -1177,7 +1179,7 @@ const createTabBtn = css({
   background: 'transparent',
   color: color.textSecondary,
   font: 'inherit',
-  fontSize: '13px',
+  fontSize: typeScale.sm,
   fontWeight: 500,
   cursor: 'pointer',
   '&:hover': { background: color.surface, color: color.text },
@@ -1195,7 +1197,7 @@ const createTabActive = css({
   background: color.surface,
   color: color.text,
   font: 'inherit',
-  fontSize: '13px',
+  fontSize: typeScale.sm,
   fontWeight: 600,
   cursor: 'pointer',
   boxShadow: elevation.xs,
@@ -1224,7 +1226,7 @@ const galleryPill = css({
   background: color.surfaceSubtle,
   color: color.textSecondary,
   font: 'inherit',
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   fontWeight: 500,
   cursor: 'pointer',
   '&:hover': { borderColor: color.brand, color: color.text },
@@ -1275,8 +1277,8 @@ const liveTableTop = css({
   justifyContent: 'space-between',
   gap: '8px',
 })
-const liveTableTitle = css({ fontSize: '13.5px', fontWeight: 600, color: color.text })
-const liveTableDesc = css({ fontSize: '12px', lineHeight: 1.4 })
+const liveTableTitle = css({ fontSize: typeScale.sm, fontWeight: 600, color: color.text })
+const liveTableDesc = css({ fontSize: typeScale.xs, lineHeight: 1.4 })
 const templateGrid = css({
   display: 'grid',
   gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))',
@@ -1318,7 +1320,7 @@ const templateTitleGroup = css({
   minWidth: 0,
 })
 const templateCatPill = css({
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontWeight: 600,
   color: color.textSecondary,
   background: color.surfaceSubtle,
@@ -1329,9 +1331,9 @@ const templateCatPill = css({
   flexShrink: 0,
   whiteSpace: 'nowrap',
 })
-const templateTitle = css({ fontSize: '14px', fontWeight: 600, color: color.text })
-const templateDesc = css({ fontSize: '12px', lineHeight: 1.45, padding: '0 4px' })
-const introCopy = css({ margin: 0, fontSize: '13px', lineHeight: 1.45 })
+const templateTitle = css({ fontSize: density.bodyFontSize, fontWeight: 600, color: color.text })
+const templateDesc = css({ fontSize: typeScale.xs, lineHeight: 1.45, padding: '0 4px' })
+const introCopy = css({ margin: 0, fontSize: typeScale.sm, lineHeight: 1.45 })
 const buttonRow = css({ display: 'flex', gap: '8px' })
 const discoverBar = css({ display: 'flex', flexWrap: 'wrap', gap: '12px', alignItems: 'end' })
 const listStyle = css({ margin: 0, padding: 0, listStyle: 'none', display: 'grid', gap: '8px' })
@@ -1345,7 +1347,7 @@ const listItem = css({
 })
 const itemBody = css({ display: 'grid', gap: '4px', flex: '1 1 320px', minWidth: 0 })
 const itemHeader = css({ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' })
-const itemName = css({ fontSize: '14px', color: color.text, wordBreak: 'break-word' })
-const itemDesc = css({ margin: 0, fontSize: '13px', lineHeight: 1.4 })
+const itemName = css({ fontSize: density.bodyFontSize, color: color.text, wordBreak: 'break-word' })
+const itemDesc = css({ margin: 0, fontSize: typeScale.sm, lineHeight: 1.4 })
 const itemActions = css({ display: 'flex', gap: '8px', flexShrink: 0 })
 const sheetPickerWrap = css({ display: 'flex', alignItems: 'flex-end' })

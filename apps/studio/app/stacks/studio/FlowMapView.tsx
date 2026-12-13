@@ -15,6 +15,8 @@ import {
   muted,
   StatusBadge,
   type IconName,
+  typeScale,
+  density,
 } from '@tamesystems/rondo-ui'
 
 export interface FlowEdge {
@@ -532,9 +534,9 @@ const flowTitleRow = css({
   alignItems: 'center',
   gap: '8px',
 })
-const flowTitle = css({ margin: 0, fontSize: '18px', fontWeight: 600, color: color.text })
+const flowTitle = css({ margin: 0, fontSize: typeScale.lg, fontWeight: 600, color: color.text })
 const navPill = css({
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontWeight: 600,
   color: color.textSecondary,
   background: color.surface,
@@ -542,7 +544,7 @@ const navPill = css({
   borderRadius: '999px',
   padding: '2px 8px',
 })
-const flowSubtitle = css({ margin: 0, fontSize: '13px', lineHeight: 1.45 })
+const flowSubtitle = css({ margin: 0, fontSize: typeScale.sm, lineHeight: 1.45 })
 const flowActions = css({ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 })
 const svgMapWrap = css({
   overflowX: 'auto',
@@ -604,13 +606,13 @@ const nodeStepNum = css({
   borderRadius: '999px',
   background: color.action,
   color: color.actionText,
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontWeight: 700,
   flexShrink: 0,
 })
-const nodeTitle = css({ fontSize: '15px', fontWeight: 600, color: color.text })
+const nodeTitle = css({ fontSize: density.bodyFontSize, fontWeight: 600, color: color.text })
 const badgeRow = css({ display: 'flex', flexWrap: 'wrap', gap: '4px' })
-const nodeDesc = css({ margin: 0, fontSize: '12px', lineHeight: 1.45 })
+const nodeDesc = css({ margin: 0, fontSize: typeScale.xs, lineHeight: 1.45 })
 const metaStrip = css({
   display: 'inline-flex',
   alignItems: 'center',
@@ -619,12 +621,12 @@ const metaStrip = css({
   borderRadius: '5px',
   background: color.brandTint,
   color: color.brandHover,
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontWeight: 600,
 })
 const chipRow = css({ display: 'flex', flexWrap: 'wrap', gap: '5px' })
 const blockChip = css({
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontWeight: 500,
   color: color.textSecondary,
   background: color.surfaceSubtle,
@@ -639,13 +641,13 @@ const edgeSection = css({
   borderTop: `1px solid ${color.border}`,
 })
 const edgeHeading = css({
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontWeight: 600,
   textTransform: 'uppercase',
   letterSpacing: '0.03em',
   color: color.textSecondary,
 })
-const emptyEdgeNote = css({ margin: 0, fontSize: '12px' })
+const emptyEdgeNote = css({ margin: 0, fontSize: typeScale.xs })
 const edgeList = css({ display: 'grid', gap: '5px' })
 const edgeRowBtn = css({
   appearance: 'none',
@@ -661,7 +663,7 @@ const edgeRowBtn = css({
   border: `1px solid ${color.border}`,
   background: color.surfaceSubtle,
   fontFamily: 'inherit',
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   color: color.text,
   textAlign: 'left',
   cursor: 'pointer',

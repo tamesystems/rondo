@@ -1,6 +1,6 @@
 import { css, on, type Handle, type RemixNode } from 'remix/component'
 
-import { Button, color, font, requestRender, StatusBadge } from '@tamesystems/rondo-ui'
+import { Button, color, font, requestRender, StatusBadge, typeScale } from '@tamesystems/rondo-ui'
 
 import type {
   OrchestrationDocument,
@@ -378,7 +378,7 @@ const armedBanner = css({
   border: `1px solid ${color.brand}`,
   background: color.brandTint,
   color: color.brand,
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontWeight: 600,
   overflowWrap: 'anywhere',
 })
@@ -399,9 +399,9 @@ const loopHeader = css({
   gap: '6px',
   minWidth: 0,
 })
-const sectionLabel = css({ fontSize: '11px', fontWeight: 700, color: color.text })
+const sectionLabel = css({ fontSize: typeScale.xxs, fontWeight: 700, color: color.text })
 const mutedTiny = css({
-  fontSize: '10.5px',
+  fontSize: typeScale.xxs,
   color: color.textSecondary,
   overflow: 'hidden',
   textOverflow: 'ellipsis',
@@ -415,7 +415,7 @@ const pillBtn = css({
   border: `1px solid ${color.border}`,
   background: color.surface,
   color: color.textSecondary,
-  fontSize: '10.5px',
+  fontSize: typeScale.xxs,
   fontFamily: font.mono,
   cursor: 'pointer',
   '&:hover': { borderColor: color.brand, color: color.brand },
@@ -427,7 +427,7 @@ const pillActive = css({
   border: `1px solid ${color.brand}`,
   background: color.brandTint,
   color: color.brand,
-  fontSize: '10.5px',
+  fontSize: typeScale.xxs,
   fontWeight: 700,
   fontFamily: font.mono,
   cursor: 'pointer',
@@ -513,7 +513,7 @@ const sourcePillActive = css({
 })
 const monoLabel = css({
   fontFamily: font.mono,
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontWeight: 600,
   minWidth: 0,
   overflow: 'hidden',
@@ -552,7 +552,7 @@ const targetNameInput = css({
   background: color.surface,
   color: color.text,
   fontFamily: font.mono,
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontWeight: 600,
 })
 const wireConnectBtn = css({
@@ -566,7 +566,7 @@ const wireConnectBtn = css({
   border: `1px solid ${color.brand}`,
   background: color.brand,
   color: color.surface,
-  fontSize: '10.5px',
+  fontSize: typeScale.xxs,
   fontWeight: 700,
   cursor: 'pointer',
   whiteSpace: 'nowrap',
@@ -580,7 +580,7 @@ const miniRemoveBtn = css({
   border: `1px solid ${color.border}`,
   background: color.surface,
   color: color.danger,
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontWeight: 700,
   cursor: 'pointer',
 })
@@ -593,7 +593,7 @@ const wireRow = css({
 })
 const sourceTag = css({
   fontFamily: font.mono,
-  fontSize: '10.5px',
+  fontSize: typeScale.xxs,
   minWidth: 0,
   flex: '1 1 0',
   padding: '1px 5px',
@@ -612,7 +612,7 @@ const transformSelect = css({
   border: `1px solid ${color.border}`,
   background: color.surface,
   color: color.textSecondary,
-  fontSize: '10.5px',
+  fontSize: typeScale.xxs,
   fontFamily: 'inherit',
 })
 const previewRow = css({
@@ -623,7 +623,7 @@ const previewRow = css({
 })
 const previewCode = css({
   fontFamily: font.mono,
-  fontSize: '10.5px',
+  fontSize: typeScale.xxs,
   color: color.success,
   overflow: 'hidden',
   textOverflow: 'ellipsis',

@@ -11,6 +11,7 @@ import {
   SwitchField,
   TextAreaField,
   TextField,
+  typeScale,
 } from '@tamesystems/rondo-ui'
 
 import type {
@@ -827,8 +828,8 @@ const cardBox = css({
   border: `1px solid ${color.border}`,
   background: color.surface,
 })
-const cardTitle = css({ fontSize: '13px', fontWeight: 700, color: color.text })
-const subTitle = css({ fontSize: '12px', fontWeight: 600, color: color.textSecondary })
+const cardTitle = css({ fontSize: typeScale.sm, fontWeight: 700, color: color.text })
+const subTitle = css({ fontSize: typeScale.xs, fontWeight: 600, color: color.textSecondary })
 const rowBetween = css({
   display: 'flex',
   flexWrap: 'wrap',
@@ -864,7 +865,7 @@ const actionRow = css({
 })
 const inlineInputMono = css({
   fontFamily: font.mono,
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   height: '28px',
   width: '132px',
   padding: '0 7px',
@@ -876,7 +877,7 @@ const inlineInputMono = css({
 })
 const inlineSelect = css({
   fontFamily: 'inherit',
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   height: '28px',
   padding: '0 6px',
   borderRadius: '4px',
@@ -887,7 +888,7 @@ const inlineSelect = css({
 })
 const inlineInputGrow = css({
   fontFamily: font.mono,
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   height: '28px',
   flex: '1 1 130px',
   minWidth: '110px',
@@ -898,4 +899,4 @@ const inlineInputGrow = css({
   color: color.text,
   '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '-1px' },
 })
-const mutedText = css({ fontSize: '12px', color: color.textSecondary })
+const mutedText = css({ fontSize: typeScale.xs, color: color.textSecondary })

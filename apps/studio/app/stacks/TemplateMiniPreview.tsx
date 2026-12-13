@@ -1,6 +1,6 @@
 import { css, type Handle, type RemixNode } from 'remix/component'
 
-import { color, elevation } from '@tamesystems/rondo-ui'
+import { color, elevation, typeScale } from '@tamesystems/rondo-ui'
 
 /**
  * Miniature animated wireframes for the `+ New` template gallery.
@@ -771,7 +771,7 @@ const fileBadge = css({
   border: `1px solid ${color.success}`,
   background: color.successTint,
   color: color.successText,
-  fontSize: '8px',
+  fontSize: typeScale.xxs,
   fontWeight: 700,
   lineHeight: 1.4,
   letterSpacing: '0.02em',
@@ -795,7 +795,7 @@ const stepPillGeom = css({
   borderRadius: '50%',
   borderWidth: '1px',
   borderStyle: 'solid',
-  fontSize: '8px',
+  fontSize: typeScale.xxs,
   fontWeight: 700,
   lineHeight: 1,
   flexShrink: 0,

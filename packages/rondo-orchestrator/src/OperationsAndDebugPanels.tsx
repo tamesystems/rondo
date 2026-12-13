@@ -9,6 +9,7 @@ import {
   StatusBadge,
   type IconName,
   type Tone,
+  typeScale,
 } from '@tamesystems/rondo-ui'
 
 import type {
@@ -477,12 +478,12 @@ const cardBox = css({
   border: `1px solid ${color.border}`,
   background: color.surface,
 })
-const cardTitle = css({ fontSize: '13px', fontWeight: 700, color: color.text })
-const bodyText = css({ fontSize: '12px', color: color.text, lineHeight: 1.35 })
-const mutedText = css({ fontSize: '12px', color: color.textSecondary })
-const errText = css({ fontSize: '12px', color: color.danger })
+const cardTitle = css({ fontSize: typeScale.sm, fontWeight: 700, color: color.text })
+const bodyText = css({ fontSize: typeScale.xs, color: color.text, lineHeight: 1.35 })
+const mutedText = css({ fontSize: typeScale.xs, color: color.textSecondary })
+const errText = css({ fontSize: typeScale.xs, color: color.danger })
 const narrativeList = css({ margin: '2px 0 0', paddingLeft: '18px', display: 'grid', gap: '3px' })
-const narrativeItem = css({ fontSize: '12px', color: color.text, whiteSpace: 'pre-wrap' })
+const narrativeItem = css({ fontSize: typeScale.xs, color: color.text, whiteSpace: 'pre-wrap' })
 const footprintRow = css({ display: 'flex', flexWrap: 'wrap', gap: '4px' })
 const footprintChip = css({
   appearance: 'none',
@@ -494,7 +495,7 @@ const footprintChip = css({
   border: `1px solid ${color.border}`,
   background: color.surfaceSubtle,
   color: color.textSecondary,
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontWeight: 600,
   cursor: 'pointer',
   fontFamily: 'inherit',
@@ -538,11 +539,11 @@ const monitorChip = css({
   borderRadius: '6px',
   border: `1px solid ${color.border}`,
   background: color.surfaceSubtle,
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   color: color.text,
 })
 const rowMain = css({ display: 'grid', gap: '3px', flex: 1, minWidth: 0 })
-const caseName = css({ fontSize: '12px', fontWeight: 600, color: color.text })
+const caseName = css({ fontSize: typeScale.xs, fontWeight: 600, color: color.text })
 const watchGrid = css({
   display: 'flex',
   flexWrap: 'wrap',
@@ -556,15 +557,15 @@ const watchChip = css({
   padding: '3px 6px',
   borderRadius: '4px',
   background: color.surfaceSubtle,
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   color: color.text,
 })
 const monoChip = css({
   fontFamily: font.mono,
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   padding: '1px 5px',
   borderRadius: '4px',
   background: color.page,
   color: color.textSecondary,
 })
-const linkAnchor = css({ fontSize: '12px', fontWeight: 600, color: color.brand })
+const linkAnchor = css({ fontSize: typeScale.xs, fontWeight: 600, color: color.brand })

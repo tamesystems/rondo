@@ -8,6 +8,7 @@ import {
   requestRender,
   SegmentedControl,
   StatusBadge,
+  typeScale,
 } from '@tamesystems/rondo-ui'
 
 import {
@@ -275,7 +276,7 @@ const topBar = css({
   gap: '8px',
 })
 const chipGroup = css({ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px' })
-const metaLabel = css({ fontSize: '11.5px', fontWeight: 600, color: color.textSecondary })
+const metaLabel = css({ fontSize: typeScale.xs, fontWeight: 600, color: color.textSecondary })
 const snippetBar = css({
   display: 'flex',
   flexWrap: 'wrap',
@@ -299,7 +300,7 @@ const contractBar = css({
 })
 const monoPill = css({
   fontFamily: font.mono,
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   padding: '1px 6px',
   borderRadius: '4px',
   background: color.surface,
@@ -308,7 +309,7 @@ const monoPill = css({
 })
 const monoPillAccent = css({
   fontFamily: font.mono,
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   padding: '1px 6px',
   borderRadius: '4px',
   background: color.brandTint,
@@ -333,7 +334,7 @@ const gutterCol = css({
 })
 const gutterLine = css({
   fontFamily: font.mono,
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   lineHeight: '20px',
   color: color.textSecondary,
   fontVariantNumeric: 'tabular-nums',
@@ -348,7 +349,7 @@ const codeTextarea = css({
   background: color.page,
   color: color.text,
   fontFamily: font.mono,
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   lineHeight: '20px',
   whiteSpace: 'pre',
   overflowX: 'auto',
@@ -371,7 +372,7 @@ const gutterCell = css({
   padding: '0 8px 0 4px',
   textAlign: 'right',
   fontFamily: font.mono,
-  fontSize: '11.5px',
+  fontSize: typeScale.xs,
   color: color.textSecondary,
   borderRight: `1px solid ${color.border}`,
   userSelect: 'none',
@@ -380,7 +381,7 @@ const gutterCell = css({
 const codeContentCell = css({
   padding: '0 12px',
   fontFamily: font.mono,
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   whiteSpace: 'pre',
 })
 const tokComment = css({ color: color.textSecondary, fontStyle: 'italic' })
@@ -404,4 +405,4 @@ const diagRowError = css({
   borderColor: color.danger,
   background: color.dangerRow,
 })
-const diagText = css({ fontSize: '12px', color: color.text })
+const diagText = css({ fontSize: typeScale.xs, color: color.text })

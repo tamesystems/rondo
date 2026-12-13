@@ -16,6 +16,7 @@ import {
   tokens,
   Tooltip,
   zIndex,
+  typeScale,
 } from '@tamesystems/rondo-ui'
 
 import { buildQuickFixForFinding, humanizeFindingLocation } from './studio-helpers.ts'
@@ -528,7 +529,7 @@ const outlineToggle = css({
   background: 'transparent',
   color: color.textSecondary,
   fontFamily: 'inherit',
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   fontWeight: 600,
   cursor: 'pointer',
   transition: 'background-color 120ms ease, color 120ms ease',
@@ -549,7 +550,7 @@ const outlineToggleActive = css({
   background: color.brandTint,
   color: color.brandHover,
   fontFamily: 'inherit',
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   fontWeight: 600,
   cursor: 'pointer',
   transition: 'background-color 120ms ease',
@@ -578,7 +579,7 @@ const cardPillInactive = css({
   border: 'none',
   background: 'transparent',
   fontFamily: 'inherit',
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   fontWeight: 500,
   color: color.textSecondary,
   cursor: 'pointer',
@@ -602,7 +603,7 @@ const cardPillActive = css({
   border: 'none',
   background: color.surface,
   fontFamily: 'inherit',
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   fontWeight: 600,
   color: color.text,
   cursor: 'grab',
@@ -625,7 +626,7 @@ const cardNumInactive = css({
   borderRadius: '999px',
   background: color.border,
   color: color.textSecondary,
-  fontSize: '10px',
+  fontSize: typeScale.xxs,
   fontWeight: 700,
 })
 
@@ -638,7 +639,7 @@ const cardNumActive = css({
   borderRadius: '999px',
   background: color.brandHover,
   color: color.actionText,
-  fontSize: '10px',
+  fontSize: typeScale.xxs,
   fontWeight: 700,
 })
 
@@ -700,8 +701,8 @@ const popoverHeader = css({
 
 const popoverTitleGroup = css({ display: 'grid', gap: '2px' })
 const popoverHeaderRight = css({ display: 'inline-flex', alignItems: 'center', gap: '6px' })
-const popoverTitle = css({ fontSize: '13px', fontWeight: 600, color: color.text })
-const popoverSub = css({ fontSize: '12px', color: color.dangerText })
+const popoverTitle = css({ fontSize: typeScale.sm, fontWeight: 600, color: color.text })
+const popoverSub = css({ fontSize: typeScale.xs, color: color.dangerText })
 
 const popoverCloseBtn = css({
   appearance: 'none',
@@ -733,7 +734,7 @@ const passItem = css({
   display: 'flex',
   alignItems: 'flex-start',
   gap: '8px',
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   lineHeight: 1.4,
   color: color.text,
   '& svg': { flexShrink: 0, marginTop: '1px' },
@@ -779,13 +780,13 @@ const findingGo = css({
   display: 'inline-flex',
   alignItems: 'center',
   gap: '2px',
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontWeight: 600,
   color: color.brand,
 })
 
-const findingMsg = css({ fontSize: '12px', lineHeight: 1.4, color: color.text })
-const findingLoc = css({ fontSize: '11px' })
+const findingMsg = css({ fontSize: typeScale.xs, lineHeight: 1.4, color: color.text })
+const findingLoc = css({ fontSize: typeScale.xxs })
 
 const quickFixRow = css({
   display: 'flex',
@@ -805,7 +806,7 @@ const quickFixBtn = css({
   background: color.brandTint,
   color: color.brand,
   fontFamily: 'inherit',
-  fontSize: '11.5px',
+  fontSize: typeScale.xs,
   fontWeight: 600,
   cursor: 'pointer',
   transition: 'background-color 120ms ease',
@@ -814,7 +815,7 @@ const quickFixBtn = css({
 })
 
 const historySub = css({
-  fontSize: '11.5px',
+  fontSize: typeScale.xs,
   color: color.textSecondary,
 })
 
@@ -841,7 +842,7 @@ const historyStepBtn = css({
   background: 'transparent',
   color: color.text,
   font: 'inherit',
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   textAlign: 'left',
   cursor: 'pointer',
   '&:hover': { background: color.surfaceSubtle, borderColor: color.border },
@@ -858,7 +859,7 @@ const historyCurrentRow = css({
   borderRadius: '6px',
   background: color.brandTint,
   color: color.brandHover,
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   fontWeight: 600,
 })
 
@@ -871,14 +872,14 @@ const historyStepLabel = css({
 })
 
 const historyStepTag = css({
-  fontSize: '10.5px',
+  fontSize: typeScale.xxs,
   fontWeight: 600,
   color: color.textSecondary,
   fontVariantNumeric: 'tabular-nums',
 })
 
 const historyCurrentTag = css({
-  fontSize: '10.5px',
+  fontSize: typeScale.xxs,
   fontWeight: 600,
   color: color.brandHover,
 })

@@ -19,6 +19,7 @@ import {
   requestRender,
   StatusBadge,
   type Tone,
+  typeScale,
 } from '@tamesystems/rondo-ui'
 
 export interface DriftCheckModalProps {
@@ -178,7 +179,7 @@ export function DriftCheckModal(handle: Handle<DriftCheckModalProps>) {
 }
 
 const bodyGrid = css({ display: 'grid', gap: '10px', minWidth: 0 })
-const copy = css({ margin: 0, fontSize: '12.5px', lineHeight: 1.45 })
+const copy = css({ margin: 0, fontSize: typeScale.sm, lineHeight: 1.45 })
 const reportList = css({
   display: 'flex',
   flexDirection: 'column',
@@ -203,16 +204,20 @@ const reportTop = css({
   gap: '8px',
 })
 const reportTitleGroup = css({ display: 'grid', gap: '2px', minWidth: 0 })
-const reportTitle = css({ fontSize: '13px', fontWeight: 600, color: color.text })
-const reportCode = css({ fontFamily: font.mono, fontSize: '11.5px', color: color.textSecondary })
+const reportTitle = css({ fontSize: typeScale.sm, fontWeight: 600, color: color.text })
+const reportCode = css({
+  fontFamily: font.mono,
+  fontSize: typeScale.xs,
+  color: color.textSecondary,
+})
 const reportMetaGroup = css({ display: 'inline-flex', alignItems: 'center', gap: '8px' })
 const latencyText = css({
-  fontSize: '11.5px',
+  fontSize: typeScale.xs,
   color: color.textSecondary,
   fontVariantNumeric: 'tabular-nums',
 })
-const errorCopy = css({ margin: 0, fontSize: '12px', color: color.dangerText })
-const driftWarn = css({ margin: 0, fontSize: '12px', fontWeight: 600, color: color.warning })
+const errorCopy = css({ margin: 0, fontSize: typeScale.xs, color: color.dangerText })
+const driftWarn = css({ margin: 0, fontSize: typeScale.xs, fontWeight: 600, color: color.warning })
 const newColRow = css({
   display: 'flex',
   flexWrap: 'wrap',
@@ -222,4 +227,4 @@ const newColRow = css({
   paddingTop: '6px',
   borderTop: `1px solid ${color.border}`,
 })
-const tinyText = css({ fontSize: '11.5px', lineHeight: 1.4 })
+const tinyText = css({ fontSize: typeScale.xs, lineHeight: 1.4 })

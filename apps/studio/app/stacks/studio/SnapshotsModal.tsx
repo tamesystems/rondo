@@ -9,6 +9,7 @@ import {
   muted,
   requestRender,
   TextField,
+  typeScale,
 } from '@tamesystems/rondo-ui'
 
 import { deleteSnapshot, listSnapshots, saveSnapshot, type StackSnapshot } from './snapshots.ts'
@@ -129,7 +130,7 @@ const createRow = css({
   alignItems: 'end',
   gap: '8px',
 })
-const emptyCopy = css({ margin: 0, fontSize: '12px', lineHeight: 1.45 })
+const emptyCopy = css({ margin: 0, fontSize: typeScale.xs, lineHeight: 1.45 })
 const snapList = css({
   listStyle: 'none',
   margin: 0,
@@ -151,8 +152,8 @@ const snapRow = css({
   background: color.surfaceSubtle,
 })
 const snapInfo = css({ display: 'grid', gap: '2px', minWidth: 0 })
-const snapName = css({ fontSize: '13px', color: color.text })
-const snapMeta = css({ fontSize: '11px' })
+const snapName = css({ fontSize: typeScale.sm, color: color.text })
+const snapMeta = css({ fontSize: typeScale.xxs })
 const snapActions = css({ display: 'flex', alignItems: 'center', gap: '6px' })
 const deleteSnapBtn = css({
   appearance: 'none',

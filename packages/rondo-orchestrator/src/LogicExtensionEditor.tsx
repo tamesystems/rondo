@@ -13,6 +13,7 @@ import {
   TextField,
   type IconName,
   type Tone,
+  typeScale,
 } from '@tamesystems/rondo-ui'
 
 import {
@@ -964,8 +965,8 @@ const cardBox = css({
   border: `1px solid ${color.border}`,
   background: color.surface,
 })
-const cardTitle = css({ fontSize: '13px', fontWeight: 700, color: color.text })
-const metaLabel = css({ fontSize: '11.5px', fontWeight: 600, color: color.textSecondary })
+const cardTitle = css({ fontSize: typeScale.sm, fontWeight: 700, color: color.text })
+const metaLabel = css({ fontSize: typeScale.xs, fontWeight: 600, color: color.textSecondary })
 const rowBetween = css({
   display: 'flex',
   flexWrap: 'wrap',
@@ -997,7 +998,7 @@ const ioBadgeBtn = css({
   border: `1px solid ${color.brand}`,
   background: color.brandTint,
   color: color.brand,
-  fontSize: '10px',
+  fontSize: typeScale.xxs,
   fontWeight: 700,
   cursor: 'pointer',
   fontFamily: 'inherit',
@@ -1025,7 +1026,7 @@ const dragGrip = css({
   alignItems: 'center',
   padding: '0 2px',
   color: color.textSecondary,
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   letterSpacing: '-1px',
   cursor: 'grab',
   userSelect: 'none',
@@ -1052,10 +1053,10 @@ const stmtSummaryBtn = css({
   fontFamily: 'inherit',
   textAlign: 'left',
 })
-const stmtSummaryText = css({ fontSize: '12.5px', fontWeight: 600, color: color.text })
+const stmtSummaryText = css({ fontSize: typeScale.sm, fontWeight: 600, color: color.text })
 const monoSub = css({
   fontFamily: font.mono,
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   color: color.textSecondary,
 })
 const stmtActions = css({ display: 'inline-flex', alignItems: 'center', gap: '4px', flexShrink: 0 })
@@ -1066,7 +1067,7 @@ const miniIconBtn = css({
   border: `1px solid ${color.border}`,
   background: color.surface,
   color: color.textSecondary,
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   cursor: 'pointer',
   '&:disabled': { opacity: 0.4, cursor: 'default' },
   '&:hover:not(:disabled)': { borderColor: color.brand, color: color.brand },
@@ -1078,7 +1079,7 @@ const miniRemoveBtn = css({
   border: `1px solid ${color.border}`,
   background: color.surface,
   color: color.danger,
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontWeight: 700,
   cursor: 'pointer',
   '&:hover': { borderColor: color.danger, background: color.dangerRow },
@@ -1090,7 +1091,7 @@ const miniAddBtn = css({
   border: `1px solid ${color.border}`,
   background: color.surface,
   color: color.brand,
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontWeight: 600,
   cursor: 'pointer',
   fontFamily: 'inherit',
@@ -1119,7 +1120,7 @@ const miniInput = css({
   background: color.surface,
   color: color.text,
   fontFamily: font.mono,
-  fontSize: '11.5px',
+  fontSize: typeScale.xs,
 })
 const schemaColChip = css({
   appearance: 'none',
@@ -1128,7 +1129,7 @@ const schemaColChip = css({
   border: `1px solid ${color.border}`,
   background: color.surfaceSubtle,
   color: color.text,
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontFamily: font.mono,
   cursor: 'pointer',
   '&:hover': { borderColor: color.brand, color: color.brand, background: color.brandTint },
@@ -1166,12 +1167,12 @@ const loopLane = css({
   border: `1px solid ${color.borderStrong}`,
   background: color.surface,
 })
-const thenLabel = css({ fontSize: '11px', fontWeight: 700, color: color.success })
-const elseLabel = css({ fontSize: '11px', fontWeight: 700, color: color.warning })
-const emptyNote = css({ fontSize: '11.5px', color: color.textSecondary, fontStyle: 'italic' })
+const thenLabel = css({ fontSize: typeScale.xxs, fontWeight: 700, color: color.success })
+const elseLabel = css({ fontSize: typeScale.xxs, fontWeight: 700, color: color.warning })
+const emptyNote = css({ fontSize: typeScale.xs, color: color.textSecondary, fontStyle: 'italic' })
 const monoChip = css({
   fontFamily: font.mono,
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   padding: '1px 5px',
   borderRadius: '4px',
   background: color.page,
@@ -1206,14 +1207,14 @@ const outputBadge = css({
   borderRadius: '6px',
   background: color.surface,
   border: `1px solid ${color.border}`,
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   color: color.text,
 })
 const diagLine = css({
   display: 'flex',
   alignItems: 'center',
   gap: '8px',
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   color: color.text,
 })
 const traceCol = css({
@@ -1226,7 +1227,7 @@ const traceItem = css({
   display: 'flex',
   alignItems: 'center',
   gap: '8px',
-  fontSize: '11.5px',
+  fontSize: typeScale.xs,
   fontFamily: font.mono,
   color: color.text,
 })

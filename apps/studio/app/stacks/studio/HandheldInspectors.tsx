@@ -23,6 +23,7 @@ import {
   SwitchField,
   TextField,
   type IconName,
+  typeScale,
 } from '@tamesystems/rondo-ui'
 
 import { collectKnownStateKeys } from './ActionStepEditor.tsx'
@@ -548,18 +549,18 @@ const boxStyle = css({
   background: color.surfaceSubtle,
 })
 const boxTitle = css({
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   fontWeight: 700,
   color: color.text,
 })
 const subLabel = css({
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   fontWeight: 600,
   color: color.textSecondary,
 })
 const metaCopy = css({
   margin: 0,
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   lineHeight: 1.4,
 })
 const twoUp = css({
@@ -592,7 +593,7 @@ const ruleHeader = css({
   gap: '6px',
 })
 const ruleHeading = css({
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   color: color.text,
 })
 const ruleHeaderBtns = css({
@@ -628,7 +629,7 @@ const chipBtn = css({
   border: `1px solid ${color.border}`,
   background: color.surface,
   color: color.text,
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontWeight: 600,
   cursor: 'pointer',
 })

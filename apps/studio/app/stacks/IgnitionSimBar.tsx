@@ -6,7 +6,7 @@ import {
   type StackSpec,
   type TagQuality,
 } from '@tamesystems/rondo-stacks/core'
-import { Button, color, font, StatusBadge } from '@tamesystems/rondo-ui'
+import { Button, color, font, StatusBadge, typeScale } from '@tamesystems/rondo-ui'
 
 export interface IgnitionSimBarProps {
   readonly spec: StackSpec
@@ -205,9 +205,9 @@ const simBarTop = css({
   gap: '8px',
 })
 const titleRow = css({ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' })
-const simTitle = css({ fontSize: '13px', color: color.text })
+const simTitle = css({ fontSize: typeScale.sm, color: color.text })
 const simActions = css({ display: 'flex', flexWrap: 'wrap', gap: '6px' })
-const emptyNote = css({ margin: 0, fontSize: '12px', color: color.textSecondary })
+const emptyNote = css({ margin: 0, fontSize: typeScale.xs, color: color.textSecondary })
 const tagGrid = css({ display: 'grid', gap: '6px' })
 const tagRow = css({
   display: 'flex',
@@ -220,8 +220,8 @@ const tagRow = css({
   background: color.surface,
 })
 const tagMeta = css({ display: 'grid', gap: '1px', flex: '1 1 200px', minWidth: '180px' })
-const tagLabel = css({ fontSize: '12px', fontWeight: 600, color: color.text })
-const tagPath = css({ fontSize: '11px', fontFamily: font.mono, color: color.textSecondary })
+const tagLabel = css({ fontSize: typeScale.xs, fontWeight: 600, color: color.text })
+const tagPath = css({ fontSize: typeScale.xxs, fontFamily: font.mono, color: color.textSecondary })
 const tagInput = css({
   width: '130px',
   padding: '5px 8px',
@@ -229,7 +229,7 @@ const tagInput = css({
   border: `1px solid ${color.borderStrong}`,
   background: color.surface,
   color: color.text,
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   fontFamily: font.mono,
 })
 const qualitySelect = css({
@@ -238,7 +238,7 @@ const qualitySelect = css({
   border: `1px solid ${color.borderStrong}`,
   background: color.surface,
   color: color.text,
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   fontWeight: 600,
 })
 const writeLogBox = css({
@@ -249,9 +249,9 @@ const writeLogBox = css({
   paddingTop: '4px',
   borderTop: `1px solid ${color.border}`,
 })
-const writeLogLabel = css({ fontSize: '11.5px', fontWeight: 600, color: color.textSecondary })
+const writeLogLabel = css({ fontSize: typeScale.xs, fontWeight: 600, color: color.textSecondary })
 const writeChip = css({
-  fontSize: '11.5px',
+  fontSize: typeScale.xs,
   fontFamily: font.mono,
   padding: '2px 7px',
   borderRadius: '999px',

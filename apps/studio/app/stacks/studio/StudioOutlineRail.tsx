@@ -1,7 +1,7 @@
 import { css, on, type Handle, type RemixNode } from 'remix/component'
 
 import type { StackBlock, StackCard, StackSelection, StackSpec } from '@tamesystems/rondo-stacks'
-import { Button, color, Icon, muted, StatusBadge } from '@tamesystems/rondo-ui'
+import { Button, color, Icon, muted, StatusBadge, typeScale } from '@tamesystems/rondo-ui'
 
 export interface StudioOutlineRailProps {
   readonly spec: StackSpec
@@ -400,7 +400,7 @@ const railToolBtn = css({
   gap: '8px',
   padding: '5px 8px',
   borderRadius: '5px',
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   fontWeight: 500,
   color: color.text,
   cursor: 'pointer',
@@ -428,7 +428,7 @@ const railChipBtn = css({
   gap: '5px',
   padding: '4px 6px',
   borderRadius: '5px',
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontWeight: 600,
   color: color.textSecondary,
   cursor: 'pointer',
@@ -454,7 +454,7 @@ const railHeadingRow = css({
 })
 
 const railHeading = css({
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontWeight: 600,
   letterSpacing: '0.04em',
   textTransform: 'uppercase',
@@ -478,7 +478,7 @@ const railItem = css({
   minWidth: 0,
   padding: '6px 8px',
   borderRadius: '4px',
-  fontSize: '13px',
+  fontSize: typeScale.sm,
   color: color.text,
   cursor: 'pointer',
   transition: 'background-color 100ms ease',
@@ -501,12 +501,12 @@ const railLabel = css({
 })
 
 const railMeta = css({
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   color: color.textSecondary,
   flexShrink: 0,
 })
 
 const emptyCopy = css({
   margin: '2px 4px',
-  fontSize: '12px',
+  fontSize: typeScale.xs,
 })

@@ -13,6 +13,7 @@ import {
   TextAreaField,
   TextField,
   type Tone,
+  typeScale,
 } from '@tamesystems/rondo-ui'
 
 import {
@@ -698,7 +699,7 @@ const modalTabBtn = css({
   borderBottom: '2px solid transparent',
   background: 'transparent',
   color: color.textSecondary,
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   fontWeight: 600,
   whiteSpace: 'nowrap',
   cursor: 'pointer',
@@ -714,7 +715,7 @@ const modalTabActive = css({
   borderBottom: `2px solid ${color.brand}`,
   background: 'transparent',
   color: color.brand,
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   fontWeight: 700,
   whiteSpace: 'nowrap',
   cursor: 'pointer',
@@ -733,11 +734,11 @@ const fieldGrid = css({
   gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
   gap: '8px',
 })
-const subTitle = css({ fontSize: '12px', fontWeight: 700, color: color.text })
-const mutedText = css({ fontSize: '12px', color: color.textSecondary })
+const subTitle = css({ fontSize: typeScale.xs, fontWeight: 700, color: color.text })
+const mutedText = css({ fontSize: typeScale.xs, color: color.textSecondary })
 const monoChip = css({
   fontFamily: font.mono,
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   padding: '1px 5px',
   borderRadius: '4px',
   background: color.page,
@@ -749,7 +750,7 @@ const codePre = css({
   background: color.page,
   border: `1px solid ${color.border}`,
   fontFamily: font.mono,
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   lineHeight: 1.5,
   overflowX: 'auto',
   maxHeight: '320px',

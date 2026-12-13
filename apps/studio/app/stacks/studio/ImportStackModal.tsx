@@ -20,6 +20,7 @@ import {
   requestRender,
   StatusBadge,
   type Tone,
+  typeScale,
 } from '@tamesystems/rondo-ui'
 
 export type ImportedStackAnalysis =
@@ -288,8 +289,8 @@ const dropZoneActive = css({
   borderColor: color.brand,
   background: color.brandTint,
 })
-const dropTitle = css({ fontSize: '13.5px', fontWeight: 600, color: color.text })
-const dropHint = css({ fontSize: '12px', maxWidth: '420px' })
+const dropTitle = css({ fontSize: typeScale.sm, fontWeight: 600, color: color.text })
+const dropHint = css({ fontSize: typeScale.xs, maxWidth: '420px' })
 const filePickerBtn = css({
   display: 'inline-flex',
   alignItems: 'center',
@@ -300,7 +301,7 @@ const filePickerBtn = css({
   border: `1px solid ${color.borderStrong}`,
   background: color.surface,
   color: color.text,
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   fontWeight: 600,
   cursor: 'pointer',
   '&:hover': { borderColor: color.brand, color: color.brandHover },
@@ -319,9 +320,9 @@ const summaryBox = css({
   border: `1px solid ${color.border}`,
 })
 const summaryLeft = css({ display: 'grid', gap: '2px', minWidth: 0 })
-const summaryTitle = css({ fontSize: '13.5px', fontWeight: 600, color: color.text })
-const summaryMeta = css({ fontSize: '12px' })
-const monoId = css({ fontFamily: font.mono, fontSize: '11.5px' })
+const summaryTitle = css({ fontSize: typeScale.sm, fontWeight: 600, color: color.text })
+const summaryMeta = css({ fontSize: typeScale.xs })
+const monoId = css({ fontFamily: font.mono, fontSize: typeScale.xs })
 const diffCard = css({
   display: 'grid',
   gap: '8px',
@@ -336,7 +337,7 @@ const diffHeader = css({
   justifyContent: 'space-between',
   gap: '8px',
 })
-const diffHeading = css({ fontSize: '12.5px', fontWeight: 600, color: color.text })
+const diffHeading = css({ fontSize: typeScale.sm, fontWeight: 600, color: color.text })
 const diffList = css({
   listStyle: 'none',
   margin: 0,
@@ -350,7 +351,7 @@ const diffRow = css({
   display: 'flex',
   alignItems: 'flex-start',
   gap: '8px',
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   lineHeight: 1.4,
 })
 const diffEntryText = css({ color: color.text, minWidth: 0 })

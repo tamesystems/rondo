@@ -15,6 +15,7 @@ import {
   TextField,
   type IconName,
   type Tone,
+  typeScale,
 } from '@tamesystems/rondo-ui'
 
 import { collectMappableSources } from './draft-workspace.ts'
@@ -1185,7 +1186,7 @@ const sectionToggleBtn = css({
   alignItems: 'center',
   justifyContent: 'space-between',
   width: '100%',
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   fontWeight: 600,
   color: color.textSecondary,
   cursor: 'pointer',
@@ -1202,9 +1203,9 @@ const cardBox = css({
   background: color.surface,
   minWidth: 0,
 })
-const cardTitle = css({ fontSize: '13px', fontWeight: 700, color: color.text })
+const cardTitle = css({ fontSize: typeScale.sm, fontWeight: 700, color: color.text })
 const subTitle = css({
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   fontWeight: 600,
   color: color.textSecondary,
   marginTop: '4px',
@@ -1254,20 +1255,20 @@ const traceRow = css({
 })
 const rowMain = css({ display: 'grid', gap: '3px', flex: 1, minWidth: 0 })
 const rowHeadline = css({ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px' })
-const depName = css({ fontSize: '12px', fontWeight: 600, color: color.text })
+const depName = css({ fontSize: typeScale.xs, fontWeight: 600, color: color.text })
 const monoChip = css({
   fontFamily: font.mono,
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   padding: '1px 5px',
   borderRadius: '4px',
   background: color.page,
   color: color.textSecondary,
 })
-const mutedText = css({ fontSize: '12px', color: color.textSecondary })
-const okSmall = css({ fontSize: '12px', color: color.success })
+const mutedText = css({ fontSize: typeScale.xs, color: color.textSecondary })
+const okSmall = css({ fontSize: typeScale.xs, color: color.success })
 const driftCol = css({ display: 'grid', gap: '2px' })
-const driftItem = css({ fontSize: '12px', color: color.warning })
-const errText = css({ fontSize: '12px', color: color.danger })
+const driftItem = css({ fontSize: typeScale.xs, color: color.warning })
+const errText = css({ fontSize: typeScale.xs, color: color.danger })
 const ruleSwitchRow = css({ display: 'flex', flexWrap: 'wrap', gap: '12px', paddingTop: '4px' })
 const codePre = css({
   margin: 0,
@@ -1276,7 +1277,7 @@ const codePre = css({
   background: color.page,
   border: `1px solid ${color.border}`,
   fontFamily: font.mono,
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   lineHeight: 1.5,
   overflowX: 'auto',
   maxHeight: '440px',
@@ -1287,7 +1288,7 @@ const kvRow = css({
   alignItems: 'center',
   justifyContent: 'space-between',
   gap: '8px',
-  fontSize: '12px',
+  fontSize: typeScale.xs,
 })
 const secRow = css({ display: 'flex', flexWrap: 'wrap', gap: '6px', paddingTop: '4px' })
 const mappingTable = css({
@@ -1341,16 +1342,16 @@ const mappingFlowText = css({
 })
 const mappingSrcCode = css({
   fontFamily: font.mono,
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   color: color.textSecondary,
   overflow: 'hidden',
   textOverflow: 'ellipsis',
   whiteSpace: 'nowrap',
 })
-const mappingArrow = css({ fontSize: '11px', color: color.brand, flexShrink: 0 })
+const mappingArrow = css({ fontSize: typeScale.xxs, color: color.brand, flexShrink: 0 })
 const mappingDstCode = css({
   fontFamily: font.mono,
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontWeight: 600,
   color: color.text,
   overflow: 'hidden',
@@ -1389,8 +1390,8 @@ const inputMetaWrap = css({
   minWidth: 0,
   overflow: 'hidden',
 })
-const mutedTiny = css({ fontSize: '11px', color: color.textSecondary })
-const linkAnchor = css({ fontSize: '12px', fontWeight: 600, color: color.brand })
+const mutedTiny = css({ fontSize: typeScale.xxs, color: color.textSecondary })
+const linkAnchor = css({ fontSize: typeScale.xs, fontWeight: 600, color: color.brand })
 const footprintGrid = css({
   display: 'grid',
   gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
@@ -1417,13 +1418,13 @@ const footprintCardActive = css({
   boxShadow: `0 0 0 1px ${color.brand}`,
 })
 const schemaPeekCue = css({
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontWeight: 600,
   color: color.textSecondary,
   whiteSpace: 'nowrap',
 })
 const schemaActiveCue = css({
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontWeight: 700,
   color: color.brand,
   whiteSpace: 'nowrap',

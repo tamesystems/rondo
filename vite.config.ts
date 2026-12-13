@@ -70,7 +70,6 @@ export default defineConfig({
       'docs/**',
       '.agents/**',
       '**/dist/**',
-      'kento-audit-baseline.json',
       'packages/rondo-ui/redwood-tokens.css',
       'packages/rondo-ui/src/kento-tokens.ts',
       'packages/rondo-ui-native/src/kento-tokens.ts',
@@ -172,7 +171,10 @@ export default defineConfig({
         files: [
           'apps/player/app/**/*.{ts,tsx}',
           'apps/player-android/src/**/*.{ts,tsx}',
+          'apps/studio/app/**/*.{ts,tsx}',
           'packages/rondo-ignition-web/src/**/*.{ts,tsx}',
+          'packages/rondo-orchestrator/src/**/*.{ts,tsx}',
+          'packages/rondo-stacks/src/**/*.{ts,tsx}',
           'packages/rondo-ui/src/**/*.{ts,tsx}',
           'packages/rondo-ui-native/src/**/*.{ts,tsx}',
         ],
@@ -185,19 +187,6 @@ export default defineConfig({
           'kento/no-invalid-css-var': 'error',
           'kento/no-raw-color': 'error',
           'kento/no-raw-font-size': 'error',
-          'kento/no-raw-z-index': 'error',
-        },
-      },
-      {
-        files: [
-          'apps/studio/app/**/*.{ts,tsx}',
-          'packages/rondo-orchestrator/src/**/*.{ts,tsx}',
-          'packages/rondo-stacks/src/**/*.{ts,tsx}',
-        ],
-        excludeFiles: ['**/*.test.{ts,tsx}', '**/testing.{ts,tsx}'],
-        rules: {
-          'kento/no-invalid-css-var': 'error',
-          'kento/no-raw-color': 'error',
           'kento/no-raw-z-index': 'error',
         },
       },

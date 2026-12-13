@@ -9,6 +9,7 @@ import {
   requestRender,
   startDeclarativeDrag,
   StatusBadge,
+  typeScale,
 } from '@tamesystems/rondo-ui'
 
 import type { FormRequestDoc } from './component-codecs.ts'
@@ -491,9 +492,9 @@ const recorderCard = css({
   border: `1px solid ${color.border}`,
   background: color.surface,
 })
-const cardTitle = css({ fontSize: '13px', fontWeight: 700, color: color.text })
-const subTitle = css({ fontSize: '11.5px', fontWeight: 600, color: color.textSecondary })
-const screenTitle = css({ fontSize: '12.5px', fontWeight: 700, color: color.text })
+const cardTitle = css({ fontSize: typeScale.sm, fontWeight: 700, color: color.text })
+const subTitle = css({ fontSize: typeScale.xs, fontWeight: 600, color: color.textSecondary })
+const screenTitle = css({ fontSize: typeScale.sm, fontWeight: 700, color: color.text })
 const rowBetween = css({
   display: 'flex',
   flexWrap: 'wrap',
@@ -523,8 +524,8 @@ const fieldCell = css({
   border: `1px solid ${color.border}`,
   background: color.surface,
 })
-const fieldLabel = css({ fontSize: '11.5px', fontWeight: 600, color: color.text })
-const fieldNameText = css({ fontSize: '12px', color: color.text })
+const fieldLabel = css({ fontSize: typeScale.xs, fontWeight: 600, color: color.text })
+const fieldNameText = css({ fontSize: typeScale.xs, color: color.text })
 const recInput = css({
   width: '100%',
   boxSizing: 'border-box',
@@ -533,7 +534,7 @@ const recInput = css({
   border: `1px solid ${color.border}`,
   background: color.page,
   color: color.text,
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   fontFamily: font.mono,
   '&:disabled': { opacity: 0.65 },
 })
@@ -550,7 +551,7 @@ const gridRowBtn = css({
   border: `1px solid ${color.border}`,
   background: color.surface,
   color: color.text,
-  fontSize: '11.5px',
+  fontSize: typeScale.xs,
   cursor: 'pointer',
   textAlign: 'left',
   fontFamily: 'inherit',
@@ -567,12 +568,12 @@ const gridRowActive = css({
   border: `1px solid ${color.brand}`,
   background: color.brandTint,
   color: color.text,
-  fontSize: '11.5px',
+  fontSize: typeScale.xs,
   cursor: 'pointer',
   textAlign: 'left',
   fontFamily: 'inherit',
 })
-const gridCellSpan = css({ fontSize: '11.5px', color: color.textSecondary })
+const gridCellSpan = css({ fontSize: typeScale.xs, color: color.textSecondary })
 const tapeHeader = css({ paddingTop: '2px' })
 const tapeCol = css({ display: 'grid', gap: '5px' })
 const tapeRow = css({
@@ -588,7 +589,7 @@ const tapeRow = css({
 })
 const monoChip = css({
   fontFamily: font.mono,
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   padding: '1px 5px',
   borderRadius: '4px',
   background: color.page,
@@ -596,16 +597,20 @@ const monoChip = css({
 })
 const valueChip = css({
   fontFamily: font.mono,
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   padding: '1px 5px',
   borderRadius: '4px',
   background: color.brandTint,
   color: color.brand,
   fontWeight: 600,
 })
-const mutedMono = css({ fontFamily: font.mono, fontSize: '10.5px', color: color.textSecondary })
-const mutedTiny = css({ fontSize: '11px', color: color.textSecondary })
-const mutedText = css({ fontSize: '12px', color: color.textSecondary })
+const mutedMono = css({
+  fontFamily: font.mono,
+  fontSize: typeScale.xxs,
+  color: color.textSecondary,
+})
+const mutedTiny = css({ fontSize: typeScale.xxs, color: color.textSecondary })
+const mutedText = css({ fontSize: typeScale.xs, color: color.textSecondary })
 const presetChipBtn = css({
   appearance: 'none',
   padding: '2px 8px',
@@ -613,7 +618,7 @@ const presetChipBtn = css({
   border: `1px solid ${color.border}`,
   background: color.surfaceSubtle,
   color: color.text,
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontFamily: font.mono,
   cursor: 'pointer',
   '&:hover': { borderColor: color.brand, color: color.brand, background: color.brandTint },
@@ -625,7 +630,7 @@ const paramBtn = css({
   border: `1px solid ${color.border}`,
   background: color.surface,
   color: color.textSecondary,
-  fontSize: '10.5px',
+  fontSize: typeScale.xxs,
   fontWeight: 600,
   cursor: 'pointer',
   fontFamily: 'inherit',
@@ -637,7 +642,7 @@ const paramBtnActive = css({
   border: `1px solid ${color.brand}`,
   background: color.brandTint,
   color: color.brand,
-  fontSize: '10.5px',
+  fontSize: typeScale.xxs,
   fontWeight: 700,
   cursor: 'pointer',
   fontFamily: 'inherit',
@@ -649,7 +654,7 @@ const miniRemoveBtn = css({
   border: `1px solid ${color.border}`,
   background: color.surface,
   color: color.danger,
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontWeight: 700,
   cursor: 'pointer',
 })
@@ -660,7 +665,7 @@ const dragGripBtn = css({
   border: `1px solid ${color.border}`,
   background: color.surface,
   color: color.textSecondary,
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   lineHeight: 1,
   cursor: 'grab',
   touchAction: 'none',

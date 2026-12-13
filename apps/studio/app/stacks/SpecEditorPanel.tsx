@@ -7,7 +7,15 @@ import {
   type LintFinding,
   type StackSpec,
 } from '@tamesystems/rondo-stacks'
-import { Banner, Button, color, input, requestRender, Section } from '@tamesystems/rondo-ui'
+import {
+  Banner,
+  Button,
+  color,
+  input,
+  requestRender,
+  Section,
+  typeScale,
+} from '@tamesystems/rondo-ui'
 
 export interface SpecEditorPanelProps {
   readonly spec: StackSpec
@@ -131,7 +139,7 @@ const editorStyle = css({
   minHeight: '320px',
   padding: '10px 12px',
   fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   lineHeight: 1.5,
   resize: 'vertical',
   color: color.text,

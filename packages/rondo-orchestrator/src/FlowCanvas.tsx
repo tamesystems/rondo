@@ -13,6 +13,7 @@ import {
   StatusBadge,
   type IconName,
   type Tone,
+  typeScale,
 } from '@tamesystems/rondo-ui'
 
 import { buildStepDragCandidates, type StepBranchTarget } from './draft-workspace.ts'
@@ -975,7 +976,7 @@ const lineageRibbon = css({
   background: color.surface,
   borderTop: `1px solid ${color.border}`,
 })
-const lineageLabel = css({ fontSize: '11px', fontWeight: 600, color: color.textSecondary })
+const lineageLabel = css({ fontSize: typeScale.xxs, fontWeight: 600, color: color.textSecondary })
 const varChipBtn = css({
   appearance: 'none',
   display: 'inline-flex',
@@ -986,7 +987,7 @@ const varChipBtn = css({
   border: `1px solid ${color.border}`,
   background: color.surfaceSubtle,
   color: color.text,
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontFamily: font.mono,
   cursor: 'pointer',
   '&:hover': { borderColor: color.brand, color: color.brand },
@@ -1005,7 +1006,7 @@ const varChipClear = css({
   border: `1px solid ${color.brand}`,
   background: color.brandTint,
   color: color.brand,
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontWeight: 600,
   cursor: 'pointer',
   fontFamily: 'inherit',
@@ -1014,7 +1015,7 @@ const varChipClear = css({
 })
 const varChipCount = css({
   fontFamily: 'inherit',
-  fontSize: '10px',
+  fontSize: typeScale.xxs,
   fontVariantNumeric: 'tabular-nums',
   padding: '0 4px',
   borderRadius: '999px',
@@ -1022,7 +1023,7 @@ const varChipCount = css({
   color: color.textSecondary,
 })
 const statChip = css({
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   color: color.textSecondary,
   fontVariantNumeric: 'tabular-nums',
 })
@@ -1048,12 +1049,12 @@ const terminalNode = css({
   border: `1px solid ${color.borderStrong}`,
   background: color.surface,
   boxShadow: elevation.xs,
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   color: color.text,
 })
 const outputSummary = css({
   fontFamily: font.mono,
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   color: color.textSecondary,
 })
 const edgeWrap = css({
@@ -1097,7 +1098,7 @@ const cardInspectBtn = css({
   border: `1px solid ${color.border}`,
   background: color.surfaceSubtle,
   color: color.textSecondary,
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontWeight: 600,
   whiteSpace: 'nowrap',
   cursor: 'pointer',
@@ -1112,7 +1113,7 @@ const cardMiniBtn = css({
   border: `1px solid ${color.border}`,
   background: color.surfaceSubtle,
   color: color.textSecondary,
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontWeight: 600,
   cursor: 'pointer',
   fontFamily: 'inherit',
@@ -1126,7 +1127,7 @@ const cardMiniDangerBtn = css({
   border: `1px solid ${color.border}`,
   background: color.surfaceSubtle,
   color: color.danger,
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontWeight: 600,
   cursor: 'pointer',
   fontFamily: 'inherit',
@@ -1139,7 +1140,7 @@ const cardBpActive = css({
   border: `1px solid ${color.danger}`,
   background: color.danger,
   color: color.dangerButtonText,
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontWeight: 700,
   cursor: 'pointer',
   fontFamily: 'inherit',
@@ -1191,8 +1192,8 @@ const stepCardDragging = css({
   borderStyle: 'dashed',
   borderColor: color.brand,
 })
-const stepTitle = css({ fontSize: '13px', fontWeight: 600, color: color.text })
-const stepDesc = css({ fontSize: '12px', color: color.textSecondary, lineHeight: 1.35 })
+const stepTitle = css({ fontSize: typeScale.sm, fontWeight: 600, color: color.text })
+const stepDesc = css({ fontSize: typeScale.xs, color: color.textSecondary, lineHeight: 1.35 })
 const stepMetaRow = css({
   display: 'flex',
   flexWrap: 'wrap',
@@ -1202,13 +1203,13 @@ const stepMetaRow = css({
 })
 const codeChip = css({
   fontFamily: font.mono,
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   padding: '1px 6px',
   borderRadius: '4px',
   background: color.surfaceSubtle,
   color: color.textSecondary,
 })
-const metaMuted = css({ fontSize: '11.5px', color: color.textSecondary })
+const metaMuted = css({ fontSize: typeScale.xs, color: color.textSecondary })
 const branchGrid = css({
   display: 'grid',
   gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
@@ -1230,21 +1231,21 @@ const branchLane = css({
 const branchTrue = css({ borderColor: color.success })
 const branchFalse = css({ borderColor: color.warning })
 const branchLabelTrue = css({
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontWeight: 700,
   letterSpacing: '0.03em',
   color: color.success,
 })
 const branchLabelFalse = css({
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontWeight: 700,
   letterSpacing: '0.03em',
   color: color.warning,
 })
-const emptyBranch = css({ fontSize: '12px', color: color.textSecondary, fontStyle: 'italic' })
+const emptyBranch = css({ fontSize: typeScale.xs, color: color.textSecondary, fontStyle: 'italic' })
 const emptyFlow = css({
   padding: '16px',
-  fontSize: '13px',
+  fontSize: typeScale.sm,
   color: color.textSecondary,
   textAlign: 'center',
 })
@@ -1289,7 +1290,7 @@ const edgePlusBtn = css({
   border: `1px solid ${color.borderStrong}`,
   background: color.surface,
   color: color.textSecondary,
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   lineHeight: 1,
   fontWeight: 700,
   display: 'inline-flex',
@@ -1315,7 +1316,7 @@ const edgePlusActive = css({
   border: `1px solid ${color.brand}`,
   background: color.brand,
   color: color.surface,
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   lineHeight: 1,
   fontWeight: 700,
   display: 'inline-flex',
@@ -1342,7 +1343,7 @@ const inlineInsertOption = css({
   border: `1px solid ${color.border}`,
   background: color.surfaceSubtle,
   color: color.text,
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   fontWeight: 600,
   cursor: 'pointer',
   fontFamily: 'inherit',

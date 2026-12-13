@@ -20,6 +20,7 @@ import {
   SwitchField,
   TextField,
   Tooltip,
+  typeScale,
 } from '@tamesystems/rondo-ui'
 
 import {
@@ -608,8 +609,8 @@ const groupHeader = css({
   justifyContent: 'space-between',
   gap: '8px',
 })
-const areaLabel = css({ fontSize: '12px', fontWeight: 600, color: color.text })
-const tinyNote = css({ margin: 0, fontSize: '11px', lineHeight: 1.4 })
+const areaLabel = css({ fontSize: typeScale.xs, fontWeight: 600, color: color.text })
+const tinyNote = css({ margin: 0, fontSize: typeScale.xxs, lineHeight: 1.4 })
 const itemCard = css({
   display: 'grid',
   gap: '8px',
@@ -624,7 +625,7 @@ const itemHeader = css({
   justifyContent: 'space-between',
   gap: '6px',
 })
-const itemTitle = css({ fontSize: '12px', color: color.text })
+const itemTitle = css({ fontSize: typeScale.xs, color: color.text })
 const miniRemoveBtn = css({
   display: 'inline-flex',
   alignItems: 'center',
@@ -659,7 +660,7 @@ const jumpRowBtn = css({
   border: `1px solid ${color.border}`,
   background: color.surface,
   fontFamily: 'inherit',
-  fontSize: '13px',
+  fontSize: typeScale.sm,
   color: color.text,
   cursor: 'pointer',
   textAlign: 'left',
@@ -678,7 +679,7 @@ const jumpRowMeta = css({
   display: 'inline-flex',
   alignItems: 'center',
   gap: '4px',
-  fontSize: '11px',
+  fontSize: typeScale.xxs,
   color: color.textSecondary,
   flexShrink: 0,
 })

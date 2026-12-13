@@ -24,6 +24,7 @@ import {
   SelectField,
   StatusBadge,
   TextField,
+  typeScale,
 } from '@tamesystems/rondo-ui'
 
 import {
@@ -700,10 +701,10 @@ const summaryStrip = css({
   border: `1px solid ${color.border}`,
 })
 const summaryMain = css({ display: 'grid', gap: '2px', minWidth: 0 })
-const summaryTitle = css({ fontSize: '13.5px', fontWeight: 700, color: color.text })
-const summaryMeta = css({ fontSize: '12px' })
+const summaryTitle = css({ fontSize: typeScale.sm, fontWeight: 700, color: color.text })
+const summaryMeta = css({ fontSize: typeScale.xs })
 const sectionHeading = css({
-  fontSize: '11.5px',
+  fontSize: typeScale.xs,
   fontWeight: 700,
   letterSpacing: '0.03em',
   textTransform: 'uppercase',
@@ -723,12 +724,12 @@ const warnList = css({
   display: 'grid',
   gap: '4px',
 })
-const warnItem = css({ fontSize: '12.5px', color: color.text })
+const warnItem = css({ fontSize: typeScale.sm, color: color.text })
 const filesBox = css({ display: 'grid', gap: '6px' })
 const fileChips = css({ display: 'flex', flexWrap: 'wrap', gap: '6px' })
 const fileChip = css({
   fontFamily: font.mono,
-  fontSize: '11.5px',
+  fontSize: typeScale.xs,
   padding: '3px 7px',
   borderRadius: '4px',
   background: color.surfaceSubtle,
@@ -758,12 +759,12 @@ const stepNum = css({
   borderRadius: '999px',
   background: color.brandTint,
   color: color.brand,
-  fontSize: '11.5px',
+  fontSize: typeScale.xs,
   fontWeight: 700,
 })
 const stepCopy = css({ display: 'grid', gap: '2px', minWidth: 0 })
-const stepTitle = css({ fontSize: '13px', fontWeight: 600, color: color.text })
-const stepDetail = css({ fontSize: '12.5px', lineHeight: 1.45 })
+const stepTitle = css({ fontSize: typeScale.sm, fontWeight: 600, color: color.text })
+const stepDetail = css({ fontSize: typeScale.sm, lineHeight: 1.45 })
 const footerSpacer = css({
   display: 'inline-flex',
   flexWrap: 'wrap',
@@ -793,7 +794,7 @@ const runbookPre = css({
   background: color.surface,
   border: `1px solid ${color.border}`,
   fontFamily: font.mono,
-  fontSize: '11.5px',
+  fontSize: typeScale.xs,
   lineHeight: 1.5,
   whiteSpace: 'pre-wrap',
   maxHeight: '220px',
@@ -809,7 +810,7 @@ const cmdRow = css({
 })
 const cmdCode = css({
   fontFamily: font.mono,
-  fontSize: '11.5px',
+  fontSize: typeScale.xs,
   padding: '6px 8px',
   borderRadius: '4px',
   background: color.surface,

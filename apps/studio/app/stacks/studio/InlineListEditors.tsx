@@ -25,6 +25,7 @@ import {
   SelectField,
   TextField,
   Tooltip,
+  typeScale,
 } from '@tamesystems/rondo-ui'
 
 import {
@@ -1314,10 +1315,10 @@ const sectionBox = css({
   background: color.surfaceSubtle,
   border: `1px solid ${color.border}`,
 })
-const boxTitle = css({ fontSize: '13px', fontWeight: 600, color: color.text })
+const boxTitle = css({ fontSize: typeScale.sm, fontWeight: 600, color: color.text })
 const dynamicGroup = css({ display: 'grid', gap: '8px', paddingTop: '4px' })
 const listStack = css({ display: 'grid', gap: '8px' })
-const emptyHint = css({ margin: 0, fontSize: '12px' })
+const emptyHint = css({ margin: 0, fontSize: typeScale.xs })
 const itemCard = css({
   display: 'grid',
   gap: '6px',
@@ -1332,7 +1333,7 @@ const itemCardHeader = css({
   justifyContent: 'space-between',
   gap: '8px',
 })
-const itemIdx = css({ fontSize: '11px', fontWeight: 600, color: color.textSecondary })
+const itemIdx = css({ fontSize: typeScale.xxs, fontWeight: 600, color: color.textSecondary })
 const rowActions = css({ display: 'inline-flex', alignItems: 'center', gap: '2px' })
 const miniIconBtn = css({
   appearance: 'none',
@@ -1387,5 +1388,5 @@ const miniLabelRow = css({
   justifyContent: 'space-between',
   gap: '6px',
 })
-const miniLabel = css({ fontSize: '11px', fontWeight: 600, color: color.textSecondary })
-const compactInput = css({ height: '30px', fontSize: '12px', padding: '0 8px' })
+const miniLabel = css({ fontSize: typeScale.xxs, fontWeight: 600, color: color.textSecondary })
+const compactInput = css({ height: '30px', fontSize: typeScale.xs, padding: '0 8px' })

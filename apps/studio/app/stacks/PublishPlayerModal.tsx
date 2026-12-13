@@ -26,6 +26,7 @@ import {
   TextAreaField,
   TextField,
   type Tone,
+  typeScale,
 } from '@tamesystems/rondo-ui'
 
 import { buildVersion } from './app-config.ts'
@@ -418,7 +419,7 @@ const twoColGrid = css({
   gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
   gap: '10px',
 })
-const copy = css({ margin: 0, fontSize: '12px', lineHeight: 1.45 })
+const copy = css({ margin: 0, fontSize: typeScale.xs, lineHeight: 1.45 })
 const diffCard = css({
   display: 'grid',
   gap: '8px',
@@ -434,7 +435,7 @@ const diffHeader = css({
   justifyContent: 'space-between',
   gap: '8px',
 })
-const diffTitle = css({ fontSize: '12.5px', fontWeight: 600, color: color.text })
+const diffTitle = css({ fontSize: typeScale.sm, fontWeight: 600, color: color.text })
 const diffList = css({
   listStyle: 'none',
   margin: 0,
@@ -448,14 +449,14 @@ const diffItem = css({
   display: 'flex',
   alignItems: 'baseline',
   gap: '6px',
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   lineHeight: 1.4,
 })
 const diffKindTag = css({
   flexShrink: 0,
   padding: '0 6px',
   borderRadius: '999px',
-  fontSize: '10.5px',
+  fontSize: typeScale.xxs,
   fontWeight: 600,
   textTransform: 'uppercase',
   background: color.brandTint,
@@ -465,7 +466,7 @@ const diffKindHigh = css({
   flexShrink: 0,
   padding: '0 6px',
   borderRadius: '999px',
-  fontSize: '10.5px',
+  fontSize: typeScale.xxs,
   fontWeight: 600,
   textTransform: 'uppercase',
   background: color.warningTint,
@@ -479,7 +480,7 @@ const advancedDetails = css({
   padding: '8px 10px',
 })
 const advancedSummary = css({
-  fontSize: '12px',
+  fontSize: typeScale.xs,
   fontWeight: 600,
   color: color.textSecondary,
   cursor: 'pointer',
