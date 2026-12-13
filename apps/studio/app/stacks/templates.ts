@@ -18,6 +18,11 @@ import {
   buildCycleCountApprovalStack,
   buildRfidShipConfirmStack,
 } from './lighthouse-templates.ts'
+import {
+  buildCheckweigherSpcMonitorStack,
+  buildLotQaDispositionStack,
+  buildSupplyChainCafeOneStack,
+} from './lighthouse-wave3-templates.ts'
 
 export interface StackTemplateOption {
   readonly id: string
@@ -1298,6 +1303,33 @@ export const STACK_TEMPLATES: readonly StackTemplateOption[] = [
     description:
       'Hadrian Mfg. & Cardinal Glass pattern: multi-EPC UHF RFID carton sweep, carrier route update, P4205 ship confirmation, and ZPL pallet label printing.',
     build: buildRfidShipConfirmStack,
+  },
+  {
+    id: 'ba-lot-qa-disposition',
+    title: 'Lot Expiration & QA Hold Workbench (P4108)',
+    category: 'Real-World BA',
+    icon: 'checkCircle',
+    description:
+      'Oracle / Quest INFOCUS pattern: reactive F4108 expiring lot queue, inline split CoA PDF viewer, 2-step QA disposition Saga, and role-tiered release approval.',
+    build: buildLotQaDispositionStack,
+  },
+  {
+    id: 'ba-checkweigher-spc-monitor',
+    title: 'Checkweigher & RFID Portal SPC Monitor (P3711)',
+    category: 'Real-World BA',
+    icon: 'activity',
+    description:
+      'AMPI & Hadrian Mfg. pattern: continuous gatewayStream checkweigher SPC window, OPC-UA scale quality gate, and confirmed P3711 exception logging with PLC ack.',
+    build: buildCheckweigherSpcMonitorStack,
+  },
+  {
+    id: 'ba-supply-chain-cafeone-triage',
+    title: 'WO-to-SO CafeOne Sync & Staging Review',
+    category: 'Real-World BA',
+    icon: 'panelRight',
+    description:
+      'Fluidmaster & external staging portal pattern: live CafeOne P48013 parent-row signal listener, reactive impacted F4211 orders, and tiered CSR hold/sync decisions.',
+    build: buildSupplyChainCafeOneStack,
   },
 ]
 

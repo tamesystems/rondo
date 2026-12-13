@@ -11,7 +11,16 @@ import type {
   StackSpec,
   TableColumnSpec,
 } from '@tamesystems/rondo-stacks'
-import { Button, color, Icon, muted, SelectField, TextField, Tooltip } from '@tamesystems/rondo-ui'
+import {
+  Button,
+  color,
+  Icon,
+  muted,
+  SelectField,
+  SwitchField,
+  TextField,
+  Tooltip,
+} from '@tamesystems/rondo-ui'
 
 import {
   collectKnownStateKeys,
@@ -517,6 +526,23 @@ export function renderAttachmentsBlockFields(
           value={block.addNoteInput ?? ''}
           placeholder="Text"
           onChange={(value) => update({ addNoteInput: value.trim() || undefined })}
+        />
+        <SelectField
+          id="insp-att-preview"
+          label="Inline document viewer"
+          value={block.preview ?? 'none'}
+          options={[
+            { value: 'none', label: 'Off (download link only)' },
+            { value: 'inline', label: 'Inline PDF / image preview' },
+            { value: 'split', label: 'Side-by-side split document viewer' },
+          ]}
+          onChange={(value) => update({ preview: value === 'none' ? undefined : value })}
+        />
+        <SwitchField
+          id="insp-att-autoload"
+          label="Auto-load attachments when selected record changes"
+          checked={block.autoLoad === true}
+          onChange={(autoLoad) => update({ autoLoad })}
         />
       </>
     )

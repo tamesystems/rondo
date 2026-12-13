@@ -635,7 +635,7 @@ function renderLayoutMini(kind: LayoutKind): RemixNode {
 }
 
 function isInputKind(kind: BlockKind): kind is InputKind {
-  return kind === 'form' || kind === 'actions' || kind === 'fileUpload'
+  return kind === 'form' || kind === 'actions' || kind === 'fileUpload' || kind === 'decisionBar'
 }
 
 function isLayoutKind(kind: Exclude<BlockKind, InputKind>): kind is LayoutKind {

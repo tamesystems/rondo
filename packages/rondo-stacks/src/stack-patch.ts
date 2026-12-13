@@ -4,8 +4,11 @@ import { hasLintErrors, lintStackSpec, type LintFinding } from './lint.ts'
 import {
   parseStackSpec,
   type ActionButtonSpec,
+  type ApprovalPolicySpec,
   type FormFieldSpec,
   type OrchestrationBinding,
+  type ResourceSpec,
+  type SignalBindingSpec,
   type StackAction,
   type StackBlock,
   type StackCard,
@@ -15,6 +18,7 @@ import {
   type StackTarget,
   type TableColumnSpec,
   type TagBindingSpec,
+  type TransactionSpec,
 } from './spec.ts'
 
 // Pure, schema-validated mutation engine for visual editing and AI co-pilots.
@@ -216,6 +220,22 @@ export type StackPatch =
   | { readonly op: 'setCafeOneParams'; readonly params: Readonly<Record<string, string>> }
   | { readonly op: 'setTag'; readonly key: string; readonly tag: TagBindingSpec }
   | { readonly op: 'removeTag'; readonly key: string }
+  | { readonly op: 'setResource'; readonly key: string; readonly resource: ResourceSpec }
+  | { readonly op: 'removeResource'; readonly key: string }
+  | { readonly op: 'setSignal'; readonly key: string; readonly signal: SignalBindingSpec }
+  | { readonly op: 'removeSignal'; readonly key: string }
+  | {
+      readonly op: 'setTransaction'
+      readonly key: string
+      readonly transaction: TransactionSpec
+    }
+  | { readonly op: 'removeTransaction'; readonly key: string }
+  | {
+      readonly op: 'setApprovalPolicy'
+      readonly key: string
+      readonly policy: ApprovalPolicySpec
+    }
+  | { readonly op: 'removeApprovalPolicy'; readonly key: string }
 
 export type ApplyPatchResult =
   | { readonly ok: true; readonly spec: StackSpec; readonly findings: readonly LintFinding[] }
@@ -882,6 +902,72 @@ function applyTagOp(
   return { ...spec, tags: Object.keys(rest).length > 0 ? rest : undefined }
 }
 
+function setMapEntry<T>(
+  record: Readonly<Record<string, T>> | undefined,
+  key: string,
+  value: T,
+): Readonly<Record<string, T>> | undefined {
+  const cleanKey = key.trim()
+  return cleanKey === '' ? record : { ...record, [cleanKey]: value }
+}
+
+function removeMapEntry<T>(
+  record: Readonly<Record<string, T>> | undefined,
+  key: string,
+): Readonly<Record<string, T>> | undefined {
+  const rest = Object.fromEntries(Object.entries(record ?? {}).filter(([entry]) => entry !== key))
+  return Object.keys(rest).length > 0 ? rest : undefined
+}
+
+type Phase20Patch = Extract<
+  StackPatch,
+  {
+    op:
+      | 'setResource'
+      | 'removeResource'
+      | 'setSignal'
+      | 'removeSignal'
+      | 'setTransaction'
+      | 'removeTransaction'
+      | 'setApprovalPolicy'
+      | 'removeApprovalPolicy'
+  }
+>
+
+const PHASE20_OPS = new Set([
+  'setResource',
+  'removeResource',
+  'setSignal',
+  'removeSignal',
+  'setTransaction',
+  'removeTransaction',
+  'setApprovalPolicy',
+  'removeApprovalPolicy',
+])
+
+function applyPhase20Op(spec: StackSpec, patch: Phase20Patch): StackSpec {
+  switch (patch.op) {
+    case 'setResource':
+      return { ...spec, resources: setMapEntry(spec.resources, patch.key, patch.resource) }
+    case 'removeResource':
+      return { ...spec, resources: removeMapEntry(spec.resources, patch.key) }
+    case 'setSignal':
+      return { ...spec, signals: setMapEntry(spec.signals, patch.key, patch.signal) }
+    case 'removeSignal':
+      return { ...spec, signals: removeMapEntry(spec.signals, patch.key) }
+    case 'setTransaction':
+      return { ...spec, transactions: setMapEntry(spec.transactions, patch.key, patch.transaction) }
+    case 'removeTransaction':
+      return { ...spec, transactions: removeMapEntry(spec.transactions, patch.key) }
+    case 'setApprovalPolicy':
+      return { ...spec, approvals: setMapEntry(spec.approvals, patch.key, patch.policy) }
+    case 'removeApprovalPolicy':
+      return { ...spec, approvals: removeMapEntry(spec.approvals, patch.key) }
+    default:
+      return assertNever(patch)
+  }
+}
+
 function applyResourceOp(
   spec: StackSpec,
   patch: Extract<
@@ -1029,12 +1115,23 @@ function applyContentPatch(
         | 'setCafeOneParams'
         | 'setTag'
         | 'removeTag'
+        | 'setResource'
+        | 'removeResource'
+        | 'setSignal'
+        | 'removeSignal'
+        | 'setTransaction'
+        | 'removeTransaction'
+        | 'setApprovalPolicy'
+        | 'removeApprovalPolicy'
     }
   >,
 ): StackSpec {
   const { op } = patch
   if (op === 'setTag' || op === 'removeTag') {
     return applyTagOp(spec, patch)
+  }
+  if (PHASE20_OPS.has(op)) {
+    return applyPhase20Op(spec, patch as Phase20Patch)
   }
   if (op === 'addCardAction' || op === 'updateActionButton' || op === 'removeActionButton') {
     return applyActionOp(spec, patch)

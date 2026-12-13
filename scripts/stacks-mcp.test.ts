@@ -4,7 +4,7 @@ import { HELD_ORDERS_STACK } from '../packages/rondo-stacks/src/core.ts'
 import { handleMcpRequest } from './stacks-mcp.ts'
 
 describe('stacks-mcp local MCP server', () => {
-  it('handles initialize and lists all 6 Stack authoring tools', () => {
+  it('handles initialize and lists all 7 Stack authoring tools', () => {
     const init = handleMcpRequest({ jsonrpc: '2.0', id: 1, method: 'initialize' })
     expect(init?.error).toBeUndefined()
     const initResult = init!.result as { serverInfo: { name: string } }
@@ -19,6 +19,7 @@ describe('stacks-mcp local MCP server', () => {
       'stacks_apply_patches',
       'stacks_explain_spec',
       'stacks_infer_reply',
+      'stacks_export_approval_workflow',
     ])
   })
 

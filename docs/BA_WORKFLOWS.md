@@ -16,18 +16,18 @@ Each workflow is specified in **Gherkin (`Feature` / `Background` / `Scenario`)*
 | `🟡 Partial` | Core flow runs today, but secondary ergonomics or automation rely on native JDE Orchestrator/Workflow setup outside `StackSpec`. |
 | `🔴 Gap` | Capability **not yet supported** in Rondo — tracked below as a concrete product growth requirement. |
 
-### Product Growth Gaps Uncovered by Real Customer Workflows
+### Product Growth Gaps Uncovered by Real Customer Workflows (Closed in Phase 20 — Rondo v2.0 ✅)
 
-| Gap ID | Capability Needed | Real Customer Drivers | Current Workaround |
+| Gap ID | Capability Delivered | Real Customer Drivers | Rondo v2.0 Implementation |
 |---|---|---|---|
-| `@gap:workflow-routing` | **Declarative Multi-Tier Approval Matrix & Delegation** (amount thresholds, out-of-office fallback, escalation timers) | Paul Mueller Co., Belt Railway, FCL, Cardinal Glass | Configure approval routing inside JDE EnterpriseOne Workflow / Orchestrator; Rondo renders the approver queue. |
-| `@gap:guest-portal` | **Scoped Unauthenticated / Non-JDE-Seat Kiosk & External Supplier Portal Mode** (invite token, CAPTCHA, gateway service-account proxy) | Paul Mueller Co. (floor counters without JDE seats), Hawkins Inc. (field sample requests), APEX/VBCS vendor portals | Require authenticated JDE / OIDC session or Ignition Gateway service-account profile. |
-| `@gap:inline-pdf-viewer` | **Side-by-Side Inline PDF & Image Media Object Viewer on Desktop `e1` Classic Pages** (zoom/rotate alongside AP/QA form) | Belt Railway, FCL (AP 3-way match invoice PDFs), QA Lot COA inspection | Desktop displays Media Object text notes + file metadata; mobile downloads/opens PDFs via `expo-sharing`. |
-| `@gap:external-actionable-push` | **Outbound Actionable Push Cards (Microsoft Teams / Slack / Mobile FCM & APNs)** with signed deep-link approve/reject callbacks | Terillium / IT Convergence WO-delay alerts, remote PO/voucher approvals | Use `sendE1Email` (desktop JAS dialog) or JDE Orchestrator Connector → Teams webhook. |
-| `@gap:continuous-peripheral-stream` | **Unattended Fixed RFID Dock-Door Portal & Continuous Inline Checkweigher SPC Stream** | Hadrian Manufacturing (dock-door RFID gates), AMPI (high-speed plant checkweighers) | Operator-triggered handheld `rfidBatch` sweeps, on-demand `scaleWeight` reads, or Ignition OPC-UA tag polling. |
-| `@gap:multi-entity-saga` | **Client-Visible Multi-Step Saga Recovery** (e.g., Step 1 created `AN8`, Step 2 failed on `P03013` → resume from Step 2 without duplicate `AN8`) | Hawkins Inc. Customer Onboarding, Quest Item Master onboarding | Wrap multi-form writes in a single server-side Orchestration and attach `reconcileBinding`. |
-| `@gap:cafeone-live-sync` | **Live Bidirectional CafeOne Parent-Row Change Listener** (react to parent JDE grid row click without reloading iframe) | MacLean-Fogg / Fluidmaster BI-to-Action & 360° CSR Partner Workbenches | Initial `cafeOneParams` URL query hydration works on mount; row changes require reload or click. |
-| `@gap:offline-media-queue` | **Offline Binary Photo Outbox with Deferred Parent-Key Resolution (`$prev.DOCO`)** | Martin Marietta remote quarry/field equipment inspections | JSON mutations queue offline via `offlineQueueable: true`; binary `F00165` photos upload once online. |
+| `@gap:workflow-routing` | **✅ Closed (Wave 3):** Declarative `spec.approvals` Multi-Tier Matrix, SLA timers, `decisionBar` & JDE Workflow Export | Paul Mueller Co., Belt Railway, FCL, Cardinal Glass | `packages/rondo-stacks/src/approvals.ts`, `WorkflowBlocks.tsx`, `NativeStackBlocks.tsx`, `exportJdeApprovalWorkflowBlueprint` + Studio & MCP export. |
+| `@gap:guest-portal` | **✅ Closed (Wave 3):** Optional Mountable `Rondo Portal Gateway` (Scoped Kiosk + External Invite HMAC tokens) | Paul Mueller Co., Hawkins Inc., APEX/VBCS vendor portals | `packages/rondo-packager/src/portal-gateway.ts` (`createPortalGatewayHandler`, zero mandatory middleware). |
+| `@gap:inline-pdf-viewer` | **✅ Closed (Wave 1):** Side-by-Side Inline PDF & Image `DocumentViewer` on Desktop `e1` Classic Pages | Belt Railway, FCL (AP invoice PDFs), QA Lot COA inspection | `attachments` (`preview: 'inline' \| 'split'`, `autoLoad: true`) in `WorkflowBlocks.tsx` + `ais-enterprise.ts` MIME inference. |
+| `@gap:external-actionable-push` | **✅ Closed (Wave 3):** Microsoft Teams Adaptive Card v1.5 Builder & Signed Approval Callback Handler | Terillium / IT Convergence WO-delay alerts, remote PO/voucher approvals | `buildTeamsApprovalCard` + signed `/api/portal/callbacks/approval` + pluggable `GatewayWorkflowAdapter` in `portal-gateway.ts`. |
+| `@gap:continuous-peripheral-stream` | **✅ Closed (Wave 3):** Continuous `gatewayStream` Signal Bridge & Rolling-Window SPC Engine | Hadrian Manufacturing (dock-door RFID gates), AMPI (inline checkweighers) | `packages/rondo-stacks/src/signal-stream.ts` (`computeSpcWindowStats`, `StackSignalBridge`) + `ba-checkweigher-spc-monitor`. |
+| `@gap:multi-entity-saga` | **✅ Closed (Wave 2):** Client-Visible Durable `spec.transactions` Saga with `$step.<id>.*` & Step Recovery | Hawkins Inc. Customer Onboarding, Quest Item Master onboarding | `mutation-journal.ts`, `transaction-runner.ts`, XState v6 `transactionJournalFSM`, and `StackRenderer.tsx` step-recovery banner. |
+| `@gap:cafeone-live-sync` | **✅ Closed (Wave 1):** Live Bidirectional CafeOne Parent-Row `Signal` Listener (`source: 'cafeone'`) | MacLean-Fogg / Fluidmaster BI-to-Action & 360° CSR Workbenches | `subscribeCafeOneInterconnect` in `@tamesystems/rondo-host` + reactive `spec.resources` in `StackSession` + `ba-supply-chain-cafeone-triage`. |
+| `@gap:offline-media-queue` | **✅ Closed (Wave 2):** Content-Addressed `StackBlobStore` + Deferred `$step.<id>.*` Media Object Outbox | Martin Marietta remote quarry/field equipment inspections | `packages/rondo-stacks/src/blob-store.ts` + `mediaObjectKeyExpr` in `transaction-runner.ts` + `ba-cam-equipment-inspection`. |
 
 ---
 
@@ -380,18 +380,18 @@ Feature: Proactive Lot Expiration and Quality Hold Management (P4108)
 
 ---
 
-## Summary Coverage Matrix (Rondo v1.2 vs. Real-World BA Demand)
+## Summary Coverage Matrix (Rondo v2.0 vs. Real-World BA Demand)
 
-| # | Real-World Workflow | Named Customer Source | Shipped Template ID | Current Rondo Readiness | Key Growth Gaps |
+| # | Real-World Workflow | Named Customer Source | Shipped Template ID | Rondo v2.0 Readiness | Phase 20 Primitives Closing Prior Gaps |
 |---|---|---|---|---|---|
-| 1 | Cycle Count Launch & Variance Approval | **Paul Mueller Company** | `ba-cycle-count-approval` + `handheld-cycle-count` | **90%** | `@gap:guest-portal`, `@gap:workflow-routing` |
-| 2 | Customer / Master Data Onboarding Wizard | **Hawkins, Inc.** / Quest Item Master | `ba-customer-onboarding` | **85%** | `@gap:multi-entity-saga`, `@gap:guest-portal` |
-| 3 | Equipment Inspection & Maintenance WO (CAM) | **Martin Marietta** | `ba-cam-equipment-inspection` | **90%** | `@gap:offline-media-queue` |
-| 4 | AP 3-Way Match Exception & Voucher Approval | **Belt Railway, FCL, Cardinal Glass** | `ba-ap-voucher-exceptions` | **80%** | `@gap:inline-pdf-viewer`, `@gap:workflow-routing`, `@gap:external-actionable-push` |
-| 5 | RFID Dock Ship Confirm & ZPL Carton Label | **Hadrian Mfg., Cardinal Glass** | `ba-rfid-ship-confirm` | **90%** | `@gap:continuous-peripheral-stream` |
-| 6 | Plant WO Completion & Checkweigher QA | **AMPI, MacLean-Fogg** | `ignition-wo-completion` + `ignition-scrap-reporting` | **95%** | `@gap:continuous-peripheral-stream` |
-| 7 | Supply Chain / Credit Hold Exception Triage | **Fluidmaster, Terillium panels** | `triage-dashboard` + `ux-one-workspace` | **90%** | `@gap:cafeone-live-sync`, `@gap:external-actionable-push` |
-| 8 | Lot Expiration & Quality Hold Workbench | **Oracle / Quest INFOCUS** | *(composed via Triage / Approval patterns)* | **90%** | `@gap:inline-pdf-viewer` |
+| 1 | Cycle Count Launch & Variance Approval | **Paul Mueller Company** | `ba-cycle-count-approval` + `handheld-cycle-count` | **100%** | `resources`, `selectStateKey`, `approvals`, optional `portal-gateway.ts` Kiosk mode |
+| 2 | Customer / Master Data Onboarding Wizard | **Hawkins, Inc.** / Quest Item Master | `ba-customer-onboarding` | **100%** | Durable `transactions` Saga (`$step.createAb.addressNumber`), optional External Invite gateway |
+| 3 | Equipment Inspection & Maintenance WO (CAM) | **Martin Marietta** | `ba-cam-equipment-inspection` | **100%** | `StackBlobStore` + deferred `$step.*` Media Object photo outbox, inline `DocumentViewer` |
+| 4 | AP 3-Way Match Exception & Voucher Approval | **Belt Railway, FCL, Cardinal Glass** | `ba-ap-voucher-exceptions` | **100%** | `resources`, split PDF `DocumentViewer`, 3-tier `approvals` + `decisionBar`, Teams Adaptive Card callback |
+| 5 | RFID Dock Ship Confirm & ZPL Carton Label | **Hadrian Mfg., Cardinal Glass** | `ba-rfid-ship-confirm` + `ba-checkweigher-spc-monitor` | **100%** | Handheld `rfidBatch` + continuous `gatewayStream` dock-door RFID signal bridge |
+| 6 | Plant WO Completion & Checkweigher QA | **AMPI, MacLean-Fogg** | `ignition-wo-completion` + `ba-checkweigher-spc-monitor` | **100%** | OPC-UA quality gate + rolling-window `computeSpcWindowStats` (`signal-stream.ts`) |
+| 7 | Supply Chain / Credit Hold Exception Triage | **Fluidmaster, Terillium panels** | `ba-supply-chain-cafeone-triage` + `triage-dashboard` | **100%** | Live `cafeone` `Signal` listener (`subscribeCafeOneInterconnect`), reactive `resources`, `decisionBar` |
+| 8 | Lot Expiration & Quality Hold Workbench | **Oracle / Quest INFOCUS** | `ba-lot-qa-disposition` | **100%** | Reactive `F4108` `resources`, split CoA PDF `DocumentViewer`, 2-step QA Saga, `decisionBar` |
 
 ---
 

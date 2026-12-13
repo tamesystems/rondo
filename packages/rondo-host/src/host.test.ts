@@ -146,6 +146,17 @@ describe('transport failures', () => {
     await expect(invoke).rejects.toThrow(/may still have been processed/)
   })
 
+  it('a synchronous throw from AISProxy.callOrchestration leaves the outcome unknown', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { host } = fakeHost(() => {
+      throw new Error('E1AJAX internal error')
+    })
+    const invoke = connectHost(host).client.invoke('ORCH', {})
+    await expect(invoke).rejects.toBeInstanceOf(OutcomeUnknownError)
+    await expect(invoke).rejects.toThrow(/couldn’t send ORCH/)
+    errorSpy.mockRestore()
+  })
+
   it.each([
     ['blank', '  '],
     ['not text', 12],

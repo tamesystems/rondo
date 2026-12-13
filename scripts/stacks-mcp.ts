@@ -6,6 +6,7 @@ import {
   buildStackCatalogPrompt,
   createStarterStack,
   detectReplyShape,
+  exportJdeApprovalWorkflowBlueprint,
   hasLintErrors,
   lintStackSpec,
   parseStackSpec,
@@ -109,6 +110,19 @@ const TOOLS: readonly McpToolDef[] = [
       },
     },
   },
+  {
+    name: 'stacks_export_approval_workflow',
+    description:
+      'Compiles a declarative spec.approvals policy into a native JD Edwards Workflow & Orchestrator Notification blueprint JSON.',
+    inputSchema: {
+      type: 'object',
+      required: ['spec', 'policyId'],
+      properties: {
+        spec: { type: 'object', description: 'StackSpec JSON containing spec.approvals.' },
+        policyId: { type: 'string', description: 'Approval policy ID under spec.approvals.' },
+      },
+    },
+  },
 ]
 
 function textResult(payload: unknown, isError = false) {
@@ -199,15 +213,33 @@ function callExplainSpec(args: Record<string, unknown>) {
   const cards = spec.cards.map(
     (c) => `- ${c.title} (${c.id}): ${c.blocks.length} top-level block(s)`,
   )
+  const resourceCount = Object.keys(spec.resources ?? {}).length
+  const signalCount = Object.keys(spec.signals ?? {}).length
+  const txCount = Object.keys(spec.transactions ?? {}).length
+  const approvalCount = Object.keys(spec.approvals ?? {}).length
   const summary = [
     `Stack: ${spec.meta.title} (${spec.meta.id})`,
     `Cards (${spec.cards.length}):`,
     ...cards,
     `Orchestrations (${orchs.length}):`,
     ...orchs,
+    `Phase 20 Primitives: ${resourceCount} resource(s), ${signalCount} signal(s), ${txCount} transaction(s), ${approvalCount} approval policy(ies).`,
     `Preflight: ${findings.filter((f) => f.severity === 'error').length} error(s), ${findings.filter((f) => f.severity === 'warning').length} warning(s).`,
   ].join('\n')
   return textResult(summary)
+}
+
+function callExportApprovalWorkflow(args: Record<string, unknown>) {
+  const parsed = parseStackSpec(args.spec)
+  if (!parsed.ok) {
+    return textResult({ error: parsed.errors.join(' ') }, true)
+  }
+  const policyId = typeof args.policyId === 'string' ? args.policyId.trim() : ''
+  const blueprint = exportJdeApprovalWorkflowBlueprint(parsed.spec, policyId)
+  if (blueprint === undefined) {
+    return textResult({ error: `Approval policy "${policyId}" was not found.` }, true)
+  }
+  return textResult(blueprint)
 }
 
 function callInferReply(args: Record<string, unknown>) {
@@ -235,6 +267,8 @@ function invokeTool(name: string, args: Record<string, unknown>) {
       return callExplainSpec(args)
     case 'stacks_infer_reply':
       return callInferReply(args)
+    case 'stacks_export_approval_workflow':
+      return callExportApprovalWorkflow(args)
     default:
       return undefined
   }

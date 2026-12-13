@@ -57,6 +57,7 @@ import {
   renderTableRowButtonsEditor,
   type AddBlockTarget,
 } from './AdvancedRulesEditors.tsx'
+import { renderPhase20PrimitivesEditor } from './Phase20Inspectors.tsx'
 import {
   Gs1MapConfigPanel,
   renderActionHotkeyPicker,
@@ -366,6 +367,7 @@ export function renderStackMetaInspector(env: InspectorEnv) {
           hint="Adds an Email summary button that sends the current summary via this JD Edwards orchestration."
           onChange={(emailBinding) => env.onPatch({ op: 'setMeta', emailBinding })}
         />
+        {renderPhase20PrimitivesEditor(env.spec, env.onPatch)}
         <p mix={[muted, metaLine]}>
           Stack ID: <code mix={monoInline}>{meta.id}</code> · {env.spec.cards.length} card(s)
         </p>

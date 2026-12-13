@@ -1469,6 +1469,14 @@ const PATCH_LABELS: Record<StackPatch['op'], string> = {
   setCafeOneParams: 'Updated CafeOne interconnects',
   setTag: 'Updated PLC tag declaration',
   removeTag: 'Removed PLC tag declaration',
+  setResource: 'Updated reactive resource',
+  removeResource: 'Removed reactive resource',
+  setSignal: 'Updated live signal',
+  removeSignal: 'Removed live signal',
+  setTransaction: 'Updated durable transaction',
+  removeTransaction: 'Removed durable transaction',
+  setApprovalPolicy: 'Updated approval policy',
+  removeApprovalPolicy: 'Removed approval policy',
 }
 
 function describePatchLabel(patch: StackPatch): string {

@@ -52,6 +52,13 @@ export const BLOCK_TEMPLATES: readonly BlockTemplateOption[] = [
     description: 'Load spreadsheet rows into a table for review or batch run',
   },
   {
+    kind: 'decisionBar',
+    label: 'Approval Decision Bar',
+    category: 'Inputs & Actions',
+    icon: 'check',
+    description: 'Tiered role-gated Approve / Reject bar with SLA countdown and audit notes',
+  },
+  {
     kind: 'table',
     label: 'Data Table',
     category: 'Data & Visuals',

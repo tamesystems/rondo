@@ -1,0 +1,594 @@
+import { createUniqueId, type StackCard, type StackSpec } from '@tamesystems/rondo-stacks'
+
+function nextId(base: string, existingIds: ReadonlySet<string>): string {
+  return createUniqueId('', base, existingIds)
+}
+
+function buildLotQaQueueCard(): StackCard {
+  return {
+    id: 'lot-queue',
+    title: 'Expiring Lots & CoA',
+    description:
+      'Review expiring F4108 lots, inspect Certificate of Analysis PDFs inline, and quarantine or release with QA sign-off.',
+    blocks: [
+      {
+        kind: 'form',
+        id: 'lot-filter-form',
+        columns: 2,
+        fields: [
+          {
+            id: 'f-lot-mcu',
+            kind: 'text',
+            label: 'Branch / Plant (MCU)',
+            stateKey: 'branchPlant',
+            placeholder: '00030',
+            required: true,
+          },
+          {
+            id: 'f-lot-status',
+            kind: 'select',
+            label: 'Target Lot Status (41/L)',
+            stateKey: 'targetLotStatus',
+            udc: { sy: '41', rt: 'L' },
+            options: [
+              { value: 'Q', label: 'Q — Quarantine Hold' },
+              { value: 'H', label: 'H — Lab Inspection Hold' },
+              { value: ' ', label: 'Blank — Released for Shipment' },
+            ],
+          },
+        ],
+        actions: [],
+      },
+      {
+        kind: 'split',
+        id: 'lot-qa-split',
+        ratio: 'wideLeft',
+        left: [
+          {
+            kind: 'table',
+            id: 'lot-table',
+            title: 'Lot Master Expirations (F4108)',
+            rowsPath: 'lots',
+            selectStateKey: 'selectedLot',
+            searchable: true,
+            sortable: true,
+            emptyMessage: 'No lots matching this branch plant.',
+            columns: [
+              { key: 'F4108_LOTN', label: 'Lot #', width: 'compact' },
+              { key: 'F4108_LITM', label: 'Item', width: 'compact' },
+              { key: 'F4108_LOTS', label: 'Status', width: 'compact' },
+              { key: 'F4108_MMEJ', label: 'Expires', format: 'date' },
+              { key: 'F4108_VAL', label: 'Lot Value', format: 'currency' },
+            ],
+            rowRules: [
+              {
+                id: 'lot-quarantined',
+                label: 'Quarantine',
+                when: { op: 'eq', left: { $item: 'F4108_LOTS' }, right: 'Q' },
+                tone: 'warning',
+              },
+            ],
+          },
+        ],
+        right: [
+          {
+            kind: 'facts',
+            id: 'lot-facts',
+            title: 'Selected Lot',
+            visible: { op: 'nonEmpty', value: { $state: 'selectedLot.F4108_LOTN' } },
+            items: [
+              { label: 'Lot #', value: { $state: 'selectedLot.F4108_LOTN' } },
+              { label: 'Item', value: { $state: 'selectedLot.F4108_LITM' } },
+              { label: 'Current Status', value: { $state: 'selectedLot.F4108_LOTS' } },
+              {
+                label: 'Lot Value',
+                value: { $state: 'selectedLot.F4108_VAL' },
+                format: 'currency',
+              },
+            ],
+          },
+          {
+            kind: 'attachments',
+            id: 'lot-coa-viewer',
+            title: 'Supplier Certificate of Analysis (GT4108)',
+            binding: 'loadLotCoa',
+            inputs: {
+              LotNumber: { $state: 'selectedLot.F4108_LOTN' },
+              BranchPlant: { $state: 'branchPlant' },
+            },
+            mediaObject: {
+              structure: 'GT4108',
+              keyInputs: [
+                { $state: 'branchPlant' },
+                { $state: 'selectedLot.F4108_ITM' },
+                { $state: 'selectedLot.F4108_LOTN' },
+              ],
+            },
+            preview: 'split',
+            autoLoad: true,
+            emptyMessage: 'Select a lot to inspect its attached CoA PDF.',
+            visible: { op: 'nonEmpty', value: { $state: 'selectedLot.F4108_LOTN' } },
+          },
+          {
+            kind: 'decisionBar',
+            id: 'lot-qa-decision',
+            title: 'QA Disposition Sign-Off',
+            policyId: 'lotReleasePolicy',
+            submittedAtExpr: { $state: 'selectedLot.F4108_UPMJ' },
+            showSla: true,
+            visible: { op: 'nonEmpty', value: { $state: 'selectedLot.F4108_LOTN' } },
+          },
+          {
+            kind: 'actions',
+            id: 'lot-tx-actions',
+            visible: { op: 'nonEmpty', value: { $state: 'selectedLot.F4108_LOTN' } },
+            buttons: [
+              {
+                id: 'btn-run-lot-tx',
+                label: 'Update Lot Status & Attach QA Note',
+                variant: 'secondary',
+                actions: [{ type: 'runTransaction', transactionId: 'disposeLot', confirm: true }],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  }
+}
+
+/** Workflow 8: Lot Expiration & Quality Hold Workbench (Oracle / Quest INFOCUS). */
+export function buildLotQaDispositionStack(existingIds: ReadonlySet<string>): StackSpec {
+  return {
+    version: 1,
+    meta: {
+      id: nextId('ba-lot-qa-disposition', existingIds),
+      title: 'Lot Expiration & QA Hold Workbench (P4108)',
+      subtitle: 'Reactive F4108 lot queue, inline CoA PDF viewer, and tiered QA release sign-off',
+      description:
+        'Proactive Lot Master expiration & quarantine workbench inspired by Oracle / Quest INFOCUS QA sessions. Uses reactive resources, inline split CoA PDF viewing, durable 2-step disposition Saga, and QA role approval tiers.',
+      targets: ['e1'],
+      printable: true,
+    },
+    orchestrations: {
+      loadExpiringLots: {
+        name: 'ORCH_GET_EXPIRING_LOTS',
+        label: 'Load Expiring Lots (F4108)',
+        mode: 'query',
+        inputFormat: 'inputs',
+        resultPath: 'ServiceRequest1.fs_DATABROWSE_F4108.data.gridData.rowset',
+      },
+      loadLotCoa: {
+        name: 'ORCH_GET_LOT_COA_MO',
+        label: 'Load Lot CoA Attachments (GT4108)',
+        mode: 'query',
+        inputFormat: 'inputs',
+      },
+      updateLotStatus: {
+        name: 'ORCH_UPDATE_LOT_STATUS',
+        label: 'Update Lot Status (P4108)',
+        mode: 'mutation',
+        inputFormat: 'inputs',
+        confirmTitle: 'Update JDE Lot Status?',
+        confirmMessage: 'Post the new 41/L Lot Status code to P4108?',
+        confirmActionLabel: 'Update Lot',
+        reconcileBinding: {
+          bindingKey: 'loadExpiringLots',
+          inputs: { BranchPlant: { $state: 'branchPlant' } },
+          summaryTemplate: 'Re-check F4108 lot status in branch {{state.branchPlant}}.',
+          targetStateKey: 'lots',
+        },
+      },
+      appendLotAuditNote: {
+        name: 'ORCH_ADD_LOT_QA_NOTE',
+        label: 'Append QA Audit Note (GT4108)',
+        mode: 'mutation',
+        inputFormat: 'inputs',
+        confirmTitle: 'Save QA Audit Note?',
+        confirmMessage: 'Attach the QA inspection note to GT4108?',
+        confirmActionLabel: 'Save Note',
+      },
+    },
+    resources: {
+      lots: {
+        binding: 'loadExpiringLots',
+        params: { BranchPlant: { $state: 'branchPlant' } },
+        enabled: { op: 'nonEmpty', value: { $state: 'branchPlant' } },
+      },
+    },
+    transactions: {
+      disposeLot: {
+        label: 'Update Lot Status & Record QA Audit Note',
+        confirmTitle: 'Execute QA Lot Disposition?',
+        confirmMessage:
+          'Step 1 updates P4108 Lot Status; Step 2 attaches your QA disposition note to GT4108.',
+        steps: [
+          {
+            id: 'updateStatus',
+            label: 'Update Lot Status (P4108)',
+            kind: 'orchestration',
+            binding: 'updateLotStatus',
+            inputs: {
+              BranchPlant: { $state: 'branchPlant' },
+              LotNumber: { $state: 'selectedLot.F4108_LOTN' },
+              LotStatus: { $state: 'targetLotStatus' },
+            },
+          },
+          {
+            id: 'attachNote',
+            label: 'Attach QA Audit Note (GT4108)',
+            kind: 'orchestration',
+            binding: 'appendLotAuditNote',
+            inputs: {
+              LotNumber: { $state: 'selectedLot.F4108_LOTN' },
+              Note: { $state: 'qaDecisionNote' },
+            },
+          },
+        ],
+      },
+    },
+    approvals: {
+      lotReleasePolicy: {
+        label: 'QA Lot Release Authority',
+        amountExpr: { $state: 'selectedLot.F4108_VAL' },
+        tiers: [
+          {
+            id: 'qa-specialist',
+            label: 'QA Specialist',
+            maxAmount: 25000,
+            role: 'QA_SPEC',
+            slaHours: 12,
+            escalateToRole: 'QA_MGR',
+          },
+          {
+            id: 'qa-manager',
+            label: 'QA Manager',
+            role: 'QA_MGR',
+            slaHours: 24,
+          },
+        ],
+        approveBinding: 'updateLotStatus',
+        approveInputs: {
+          BranchPlant: { $state: 'branchPlant' },
+          LotNumber: { $state: 'selectedLot.F4108_LOTN' },
+          LotStatus: ' ',
+          Reason: { $state: 'qaDecisionNote' },
+        },
+        rejectBinding: 'updateLotStatus',
+        rejectInputs: {
+          BranchPlant: { $state: 'branchPlant' },
+          LotNumber: { $state: 'selectedLot.F4108_LOTN' },
+          LotStatus: 'Q',
+          Reason: { $state: 'qaDecisionNote' },
+        },
+        reasonStateKey: 'qaDecisionNote',
+        requireReasonOnReject: true,
+      },
+    },
+    initialState: {
+      branchPlant: '00030',
+      targetLotStatus: 'Q',
+      lots: [],
+      selectedLot: undefined,
+      qaDecisionNote: '',
+    },
+    initialCard: 'lot-queue',
+    cards: [buildLotQaQueueCard()],
+  }
+}
+
+function buildCheckweigherSpcCard(): StackCard {
+  return {
+    id: 'spc-monitor',
+    title: 'Live Line SPC Monitor',
+    description:
+      'Monitor continuous checkweigher weight stream and log confirmed P3711 QA exceptions.',
+    blocks: [
+      {
+        kind: 'facts',
+        id: 'live-stream-facts',
+        title: 'Live Edge Stream & PLC Telemetry',
+        items: [
+          { label: 'Work Center', value: { $state: 'workCenter' } },
+          { label: 'Latest Checkweigher Stream (lb)', value: { $state: 'lineWeightStream' } },
+          { label: 'OPC-UA Scale Tag (lb)', value: { $tag: 'conveyorScaleWeight' } },
+          { label: 'OPC-UA Quality', value: { $tagQuality: 'conveyorScaleWeight' } },
+          { label: 'Last Dock-Door RFID EPC', value: { $state: 'dockPortalEpc' } },
+        ],
+      },
+      {
+        kind: 'form',
+        id: 'qa-exception-form',
+        columns: 2,
+        fields: [
+          {
+            id: 'f-wc',
+            kind: 'text',
+            label: 'Work Center',
+            stateKey: 'workCenter',
+            required: true,
+          },
+          {
+            id: 'f-exc-notes',
+            kind: 'text',
+            label: 'Operator Corrective Note',
+            stateKey: 'exceptionNotes',
+            placeholder: 'Adjusted filler head pressure after 5-carton drift',
+          },
+        ],
+        actions: [
+          {
+            id: 'btn-log-qa-exc',
+            label: 'Log P3711 Quality Exception',
+            variant: 'primary',
+            disabled: { op: 'not', clause: { op: 'tagGood', tag: 'conveyorScaleWeight' } },
+            actions: [
+              {
+                type: 'callOrchestration',
+                binding: 'logQaException',
+                inputs: {
+                  WorkCenter: { $state: 'workCenter' },
+                  MeasuredWeight: { $tag: 'conveyorScaleWeight' },
+                  Notes: { $state: 'exceptionNotes' },
+                },
+                confirm: true,
+                onSuccess: [{ type: 'writeTag', tag: 'plcRejectDiverter', value: true }],
+              },
+            ],
+          },
+        ],
+      },
+      {
+        kind: 'table',
+        id: 'qa-exc-table',
+        title: 'Recent Line QA Exceptions (F3711)',
+        rowsPath: 'openExceptions',
+        emptyMessage: 'No open quality exceptions for this work center.',
+        columns: [
+          { key: 'F3711_DOCO', label: 'Work Order', width: 'compact' },
+          { key: 'F3711_QTST', label: 'Test ID', width: 'compact' },
+          { key: 'F3711_QVAL', label: 'Measured', format: 'number' },
+          { key: 'F3711_QPF', label: 'Pass/Fail', width: 'compact' },
+        ],
+      },
+    ],
+  }
+}
+
+/** Workflows 5 & 6: Continuous Checkweigher & Dock-Door RFID SPC Line Monitor (AMPI / Hadrian). */
+export function buildCheckweigherSpcMonitorStack(existingIds: ReadonlySet<string>): StackSpec {
+  return {
+    version: 1,
+    meta: {
+      id: nextId('ba-checkweigher-spc-monitor', existingIds),
+      title: 'Checkweigher & RFID Portal SPC Monitor (P3711)',
+      subtitle:
+        'Live gatewayStream checkweigher SPC rolling window, OPC-UA quality gate, and P3711 QA exception post',
+      description:
+        'Inspired by AMPI inline checkweigher QA and Hadrian fixed dock-door RFID portals (BLUEPRINT 4D / INFOCUS). Streams continuous scale readings with non-Good quality exclusion and confirmed JDE P3711 exception logging.',
+      targets: ['e1', 'ignition'],
+    },
+    orchestrations: {
+      loadLineExceptions: {
+        name: 'ORCH_GET_QA_EXCEPTIONS',
+        label: 'Load Line Quality Exceptions (F3711)',
+        mode: 'query',
+        inputFormat: 'inputs',
+        resultPath: 'ServiceRequest1.fs_DATABROWSE_F3711.data.gridData.rowset',
+      },
+      logQaException: {
+        name: 'ORCH_LOG_QA_EXCEPTION',
+        label: 'Log Overpack / Checkweigher Exception (P3711)',
+        mode: 'mutation',
+        inputFormat: 'inputs',
+        confirmTitle: 'Log Quality Exception in JDE?',
+        confirmMessage: 'Create a P3711 quality test exception and pulse the line reject diverter?',
+        confirmActionLabel: 'Log Exception',
+      },
+    },
+    tags: {
+      conveyorScaleWeight: {
+        label: 'Inline Checkweigher Net Weight (lb)',
+        defaultPath: '[default]Line2/Checkweigher/NetWeight',
+        mode: 'read',
+        dataType: 'number',
+        requireGoodQuality: true,
+      },
+      plcRejectDiverter: {
+        label: 'PLC Reject Diverter Ack',
+        defaultPath: '[default]Line2/Checkweigher/DiverterAck',
+        mode: 'write',
+        dataType: 'boolean',
+      },
+    },
+    signals: {
+      lineWeightStream: {
+        label: 'Inline Checkweigher Stream (60/min)',
+        source: 'gatewayStream',
+        key: 'line2.checkweigher.weight',
+        targetStateKey: 'lineWeightStream',
+        dataType: 'number',
+        requireGoodQuality: true,
+      },
+      dockPortalEpc: {
+        label: 'Fixed Dock-Door 4 RFID Portal',
+        source: 'gatewayStream',
+        key: 'dock4.rfid.epc',
+        targetStateKey: 'dockPortalEpc',
+        dataType: 'string',
+        requireGoodQuality: true,
+      },
+    },
+    resources: {
+      openExceptions: {
+        binding: 'loadLineExceptions',
+        params: { WorkCenter: { $state: 'workCenter' } },
+        enabled: { op: 'nonEmpty', value: { $state: 'workCenter' } },
+      },
+    },
+    initialState: {
+      workCenter: 'LINE-02',
+      lineWeightStream: '',
+      dockPortalEpc: '',
+      exceptionNotes: '',
+      openExceptions: [],
+    },
+    initialCard: 'spc-monitor',
+    cards: [buildCheckweigherSpcCard()],
+  }
+}
+
+function buildSupplyChainCafeOneCard(): StackCard {
+  return {
+    id: 'wo-so-sync',
+    title: 'CafeOne WO → SO Impact',
+    description:
+      'Automatically refreshes when a planner selects a different Work Order row in the parent P48013 CafeOne grid.',
+    blocks: [
+      {
+        kind: 'facts',
+        id: 'wo-context-facts',
+        title: 'Active Parent Work Order (Live CafeOne Signal)',
+        items: [
+          { label: 'Parent Work Order (F4801)', value: { $state: 'parentWorkOrder' } },
+          { label: 'Selected Sales Order', value: { $state: 'selectedOrder.F4211_DOCO' } },
+          {
+            label: 'Order Exposure',
+            value: { $state: 'selectedOrder.F4211_AEXP' },
+            format: 'currency',
+          },
+        ],
+      },
+      {
+        kind: 'table',
+        id: 'impacted-so-table',
+        title: 'Impacted Sales Orders (F4211)',
+        rowsPath: 'impactedOrders',
+        selectStateKey: 'selectedOrder',
+        searchable: true,
+        emptyMessage: 'Select a Work Order row in P48013 to load linked Sales Orders.',
+        columns: [
+          { key: 'F4211_DOCO', label: 'Order #', width: 'compact' },
+          { key: 'F4211_DCTO', label: 'Type', width: 'compact' },
+          { key: 'F4211_LITM', label: 'Item', width: 'compact' },
+          { key: 'F4211_PDDJ', label: 'Promise Date', format: 'date' },
+          { key: 'F4211_AEXP', label: 'Extended Amount', format: 'currency' },
+        ],
+      },
+      {
+        kind: 'decisionBar',
+        id: 'slip-decision-bar',
+        title: 'Promise Date Sync / CSR Hold Decision',
+        policyId: 'scheduleSlipApproval',
+        showSla: true,
+        visible: { op: 'nonEmpty', value: { $state: 'selectedOrder.F4211_DOCO' } },
+      },
+    ],
+  }
+}
+
+/** Workflows 2 & 7: CafeOne Live WO-to-SO Sync & External Staging Queue (Fluidmaster / Portal Gateway). */
+export function buildSupplyChainCafeOneStack(existingIds: ReadonlySet<string>): StackSpec {
+  return {
+    version: 1,
+    meta: {
+      id: nextId('ba-supply-chain-cafeone-triage', existingIds),
+      title: 'WO-to-SO CafeOne Sync & Staging Review (P48013 → P4210)',
+      subtitle:
+        'Live CafeOne parent-row signal listener, reactive impacted sales orders, and tiered CSR approval',
+      description:
+        'Inspired by Fluidmaster BI-to-Action & external vendor staging portals (BLUEPRINT 4D). Reacts live to parent P48013 grid clicks without iframe reload and reviews staged external portal updates with approval tiers.',
+      targets: ['e1'],
+    },
+    orchestrations: {
+      loadImpactedOrders: {
+        name: 'ORCH_GET_WO_IMPACTED_SO',
+        label: 'Load Impacted Sales Orders (F4211)',
+        mode: 'query',
+        inputFormat: 'inputs',
+        resultPath: 'ServiceRequest1.fs_DATABROWSE_F4211.data.gridData.rowset',
+      },
+      syncPromiseDate: {
+        name: 'ORCH_SYNC_SO_PROMISE_DATE',
+        label: 'Sync Sales Order Promise Date (P4210)',
+        mode: 'mutation',
+        inputFormat: 'inputs',
+        confirmTitle: 'Update Sales Order Promise Dates?',
+        confirmMessage:
+          'Propagate the revised work order completion date to impacted P4210 orders?',
+        confirmActionLabel: 'Sync Promise Dates',
+      },
+      holdForCsrReview: {
+        name: 'ORCH_HOLD_SO_CSR_REVIEW',
+        label: 'Place Sales Order on CSR Review Hold (P42070)',
+        mode: 'mutation',
+        inputFormat: 'inputs',
+        confirmTitle: 'Hold Order for CSR Outreach?',
+        confirmMessage: 'Place the selected order on CSR hold and log escalation rationale?',
+        confirmActionLabel: 'Place Hold',
+      },
+    },
+    cafeOneParams: {
+      parentWorkOrder: 'F4801_DOCO',
+    },
+    signals: {
+      parentWorkOrder: {
+        label: 'Parent P48013 Work Order (CafeOne Live)',
+        source: 'cafeone',
+        key: 'F4801_DOCO',
+        targetStateKey: 'parentWorkOrder',
+        dataType: 'string',
+      },
+    },
+    resources: {
+      impactedOrders: {
+        binding: 'loadImpactedOrders',
+        params: { WorkOrder: { $state: 'parentWorkOrder' } },
+        enabled: { op: 'nonEmpty', value: { $state: 'parentWorkOrder' } },
+      },
+    },
+    approvals: {
+      scheduleSlipApproval: {
+        label: 'Schedule Slip Authorization',
+        amountExpr: { $state: 'selectedOrder.F4211_AEXP' },
+        tiers: [
+          {
+            id: 'cs-lead',
+            label: 'Customer Service Lead',
+            maxAmount: 15000,
+            role: 'CS_LEAD',
+            slaHours: 8,
+            escalateToRole: 'VP_OPS',
+          },
+          {
+            id: 'vp-ops',
+            label: 'VP Operations',
+            role: 'VP_OPS',
+            slaHours: 16,
+          },
+        ],
+        approveBinding: 'syncPromiseDate',
+        approveInputs: {
+          WorkOrder: { $state: 'parentWorkOrder' },
+          SalesOrder: { $state: 'selectedOrder.F4211_DOCO' },
+          Reason: { $state: 'slipDecisionReason' },
+        },
+        rejectBinding: 'holdForCsrReview',
+        rejectInputs: {
+          SalesOrder: { $state: 'selectedOrder.F4211_DOCO' },
+          Reason: { $state: 'slipDecisionReason' },
+        },
+        reasonStateKey: 'slipDecisionReason',
+        requireReasonOnReject: true,
+      },
+    },
+    initialState: {
+      parentWorkOrder: '',
+      impactedOrders: [],
+      selectedOrder: undefined,
+      slipDecisionReason: '',
+    },
+    initialCard: 'wo-so-sync',
+    cards: [buildSupplyChainCafeOneCard()],
+  }
+}
