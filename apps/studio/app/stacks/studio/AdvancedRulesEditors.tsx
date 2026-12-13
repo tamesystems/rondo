@@ -279,7 +279,7 @@ const CHILD_SUMMARY_BY_KIND: {
   fileUpload: (b) => ({ title: b.title || 'File Upload', kind: 'Upload' }),
   banner: () => ({ title: 'Notice Banner', kind: 'Banner' }),
   actions: (b) => ({ title: `Actions (${b.buttons.length})`, kind: 'Actions' }),
-  split: () => ({ title: 'Side-by-Side Layout', kind: 'Split' }),
+  split: () => ({ title: 'Two columns', kind: 'Layout' }),
   rawResponse: (b) => ({ title: b.label || 'Reply details', kind: 'Reply' }),
   decisionBar: (b) => ({ title: b.title || `Decision (${b.policyId})`, kind: 'Approval' }),
 }

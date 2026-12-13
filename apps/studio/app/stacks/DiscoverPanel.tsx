@@ -1339,9 +1339,10 @@ const liveTableCard = css({
   background: color.surface,
   fontFamily: 'inherit',
   textAlign: 'left',
-  display: 'grid',
-  alignContent: 'start',
+  display: 'flex',
+  flexDirection: 'column',
   gap: '6px',
+  height: '100%',
   cursor: 'pointer',
   transition: 'border-color 120ms ease, background-color 120ms ease',
   '&:hover': {
@@ -1434,7 +1435,7 @@ const templateDesc = css({
 })
 const introCopy = css({ margin: 0, fontSize: typeScale.sm, lineHeight: 1.45 })
 const buttonRow = css({ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '10px' })
-const cappedFormBox = css({ display: 'grid', gap: '14px', maxWidth: '760px', width: '100%' })
+const cappedFormBox = css({ display: 'grid', gap: '14px', maxWidth: '920px', width: '100%' })
 const inlineHint = css({ fontSize: typeScale.xs })
 const dropZoneBox = css({
   display: 'grid',

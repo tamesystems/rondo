@@ -129,7 +129,7 @@ const BLOCK_HEADING_BY_KIND: {
   readonly [K in StackBlock['kind']]: (block: Extract<StackBlock, { kind: K }>) => string
 } = {
   section: (b) => b.title,
-  split: () => 'Side-by-Side Layout',
+  split: () => 'Two columns',
   table: (b) => b.title,
   chart: (b) => b.title,
   attachments: (b) => b.title,
@@ -691,7 +691,7 @@ export function StudioInspector(handle: Handle<StudioInspectorProps>) {
                   mix={[crumbBtn, on('click', () => onSelect(parent.selection))]}
                 >
                   <Icon name="chevronLeft" size={13} />
-                  <span>{parent.label}</span>
+                  <span mix={crumbLabel}>{parent.label}</span>
                 </button>
               ) : (
                 <span />
@@ -764,6 +764,8 @@ const crumbBtn = css({
   display: 'inline-flex',
   alignItems: 'center',
   gap: '3px',
+  minWidth: 0,
+  maxWidth: '100%',
   fontSize: typeScale.xs,
   fontWeight: 500,
   color: color.textSecondary,
@@ -771,8 +773,16 @@ const crumbBtn = css({
   borderRadius: '5px',
   padding: '4px 6px',
   transition: 'background-color 120ms ease, color 120ms ease',
+  '& svg': { flexShrink: 0 },
   '&:hover': { background: color.surfaceSubtle, color: color.text },
   '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+})
+
+const crumbLabel = css({
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  whiteSpace: 'nowrap',
+  minWidth: 0,
 })
 
 const headerActionGroup = css({

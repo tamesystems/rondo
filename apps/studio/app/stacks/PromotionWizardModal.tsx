@@ -789,6 +789,7 @@ function renderPromotionFields(
               onRender()
             }}
           >
+            <Icon name={st.advancedOpen ? 'chevronDown' : 'chevronRight'} size={13} />
             {st.advancedOpen ? 'Hide signing & rollback options' : 'Signing key & rollback options'}
           </Button>
           {st.advancedOpen ? (
@@ -885,15 +886,13 @@ function renderWizardFooter(options: {
   return (
     <div mix={footerRow}>
       <div mix={footerGroup}>
-        <Button size="sm" variant="secondary" disabled={st.busy} onPress={onClose}>
-          Close
-        </Button>
         <Button
           size="sm"
           variant="ghost"
           disabled={st.busy}
           onPress={() => copyGitBundleToClipboard(st, spec, enterpriseOne, onRender)}
         >
+          <Icon name="copy" size={13} />
           Copy Git JSON
         </Button>
         <Button
@@ -905,10 +904,14 @@ function renderWizardFooter(options: {
             onRender()
           }}
         >
+          <Icon name="external" size={13} />
           {st.gitPrOpen ? 'Hide Git PR' : 'Open Pull Request'}
         </Button>
       </div>
       <div mix={footerGroup}>
+        <Button size="sm" variant="secondary" disabled={st.busy} onPress={onClose}>
+          Close
+        </Button>
         <Button
           size="sm"
           variant={needsEvaluation ? 'primary' : 'secondary'}

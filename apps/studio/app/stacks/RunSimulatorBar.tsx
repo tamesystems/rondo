@@ -858,7 +858,7 @@ function renderExpandedSimTools(options: {
         variant={active || panel === 'sim' ? 'secondary' : 'ghost'}
         onPress={() => onTogglePanel('sim')}
       >
-        <Icon name="sliders" size={13} />
+        <Icon name="play" size={13} />
         {panel === 'sim' ? 'Hide simulator' : 'Simulate edge states'}
       </Button>
     </>

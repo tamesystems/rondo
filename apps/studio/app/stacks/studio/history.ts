@@ -5,20 +5,26 @@ const HISTORY_LIMIT = 50
 export interface SpecHistory<T> {
   readonly past: readonly T[]
   readonly pastLabels: readonly string[]
+  readonly pastTimestamps: readonly number[]
   readonly present: T
   readonly presentLabel: string
+  readonly presentTimestamp: number
   readonly future: readonly T[]
   readonly futureLabels: readonly string[]
+  readonly futureTimestamps: readonly number[]
 }
 
 export function createHistory<T>(initial: T, initialLabel = 'Opened stack'): SpecHistory<T> {
   return {
     past: [],
     pastLabels: [],
+    pastTimestamps: [],
     present: initial,
     presentLabel: initialLabel,
+    presentTimestamp: Date.now(),
     future: [],
     futureLabels: [],
+    futureTimestamps: [],
   }
 }
 
@@ -32,13 +38,17 @@ export function pushHistory<T>(
   }
   const past = [...history.past, history.present].slice(-HISTORY_LIMIT)
   const pastLabels = [...history.pastLabels, history.presentLabel].slice(-HISTORY_LIMIT)
+  const pastTimestamps = [...history.pastTimestamps, history.presentTimestamp].slice(-HISTORY_LIMIT)
   return {
     past,
     pastLabels,
+    pastTimestamps,
     present: next,
     presentLabel: label,
+    presentTimestamp: Date.now(),
     future: [],
     futureLabels: [],
+    futureTimestamps: [],
   }
 }
 
@@ -56,13 +66,20 @@ export function undoHistory<T>(history: SpecHistory<T>): SpecHistory<T> {
     return history
   }
   const previousLabel = history.pastLabels[history.pastLabels.length - 1] ?? 'Previous state'
+  const previousTs = history.pastTimestamps[history.pastTimestamps.length - 1] ?? Date.now()
   return {
     past: history.past.slice(0, -1),
     pastLabels: history.pastLabels.slice(0, -1),
+    pastTimestamps: history.pastTimestamps.slice(0, -1),
     present: previous,
     presentLabel: previousLabel,
+    presentTimestamp: previousTs,
     future: [history.present, ...history.future].slice(0, HISTORY_LIMIT),
     futureLabels: [history.presentLabel, ...history.futureLabels].slice(0, HISTORY_LIMIT),
+    futureTimestamps: [history.presentTimestamp, ...history.futureTimestamps].slice(
+      0,
+      HISTORY_LIMIT,
+    ),
   }
 }
 
@@ -72,13 +89,17 @@ export function redoHistory<T>(history: SpecHistory<T>): SpecHistory<T> {
     return history
   }
   const nextLabel = history.futureLabels[0] ?? 'Edited stack'
+  const nextTs = history.futureTimestamps[0] ?? Date.now()
   return {
     past: [...history.past, history.present].slice(-HISTORY_LIMIT),
     pastLabels: [...history.pastLabels, history.presentLabel].slice(-HISTORY_LIMIT),
+    pastTimestamps: [...history.pastTimestamps, history.presentTimestamp].slice(-HISTORY_LIMIT),
     present: next,
     presentLabel: nextLabel,
+    presentTimestamp: nextTs,
     future: history.future.slice(1),
     futureLabels: history.futureLabels.slice(1),
+    futureTimestamps: history.futureTimestamps.slice(1),
   }
 }
 
@@ -92,19 +113,28 @@ export function jumpToPastHistory<T>(history: SpecHistory<T>, pastIndex: number)
     return history
   }
   const targetLabel = history.pastLabels[pastIndex] ?? 'Previous state'
+  const targetTs = history.pastTimestamps[pastIndex] ?? Date.now()
   const movedFuture = [...history.past.slice(pastIndex + 1), history.present, ...history.future]
   const movedFutureLabels = [
     ...history.pastLabels.slice(pastIndex + 1),
     history.presentLabel,
     ...history.futureLabels,
   ]
+  const movedFutureTs = [
+    ...history.pastTimestamps.slice(pastIndex + 1),
+    history.presentTimestamp,
+    ...history.futureTimestamps,
+  ]
   return {
     past: history.past.slice(0, pastIndex),
     pastLabels: history.pastLabels.slice(0, pastIndex),
+    pastTimestamps: history.pastTimestamps.slice(0, pastIndex),
     present: target,
     presentLabel: targetLabel,
+    presentTimestamp: targetTs,
     future: movedFuture.slice(0, HISTORY_LIMIT),
     futureLabels: movedFutureLabels.slice(0, HISTORY_LIMIT),
+    futureTimestamps: movedFutureTs.slice(0, HISTORY_LIMIT),
   }
 }
 
@@ -121,18 +151,27 @@ export function jumpToFutureHistory<T>(
     return history
   }
   const targetLabel = history.futureLabels[futureIndex] ?? 'Edited stack'
+  const targetTs = history.futureTimestamps[futureIndex] ?? Date.now()
   const movedPast = [...history.past, history.present, ...history.future.slice(0, futureIndex)]
   const movedPastLabels = [
     ...history.pastLabels,
     history.presentLabel,
     ...history.futureLabels.slice(0, futureIndex),
   ]
+  const movedPastTs = [
+    ...history.pastTimestamps,
+    history.presentTimestamp,
+    ...history.futureTimestamps.slice(0, futureIndex),
+  ]
   return {
     past: movedPast.slice(-HISTORY_LIMIT),
     pastLabels: movedPastLabels.slice(-HISTORY_LIMIT),
+    pastTimestamps: movedPastTs.slice(-HISTORY_LIMIT),
     present: target,
     presentLabel: targetLabel,
+    presentTimestamp: targetTs,
     future: history.future.slice(futureIndex + 1),
     futureLabels: history.futureLabels.slice(futureIndex + 1),
+    futureTimestamps: history.futureTimestamps.slice(futureIndex + 1),
   }
 }

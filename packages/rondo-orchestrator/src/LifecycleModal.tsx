@@ -249,7 +249,15 @@ function renderLifecycleActionsTab(options: {
         />
       ) : null}
 
-      {renderPublishAndSaveAsCards({ st, props, canWrite, runAction, onRender })}
+      {canWrite ? (
+        renderPublishAndSaveAsCards({ st, props, canWrite, runAction, onRender })
+      ) : (
+        <div mix={mutedText}>
+          OMW publication requests and Save As Copy also require a writable DV or Sandbox
+          environment. Use <strong>OMW Checklist</strong>, <strong>Compare Envs</strong>, or{' '}
+          <strong>Import Diff</strong> above to prepare promotion handoff artifacts.
+        </div>
+      )}
     </div>
   )
 }
@@ -627,7 +635,7 @@ export function LifecycleModal(handle: Handle<LifecycleModalProps>) {
         size="xl"
         onCancel={props.onClose}
         footer={
-          <Button variant="secondary" onPress={props.onClose}>
+          <Button size="sm" variant="secondary" onPress={props.onClose}>
             Close
           </Button>
         }
@@ -635,6 +643,7 @@ export function LifecycleModal(handle: Handle<LifecycleModalProps>) {
         <div mix={stackCol}>
           <SegmentedControl<ModalTab>
             ariaLabel="Lifecycle & OMW views"
+            fullWidth
             value={st.tab}
             options={[
               { value: 'lifecycle', label: 'Reserve & Save' },
@@ -702,7 +711,7 @@ const fieldGrid = css({
   gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
   gap: '8px',
 })
-const subTitle = css({ fontSize: typeScale.xs, fontWeight: 700, color: color.text })
+const subTitle = css({ fontSize: typeScale.sm, fontWeight: 700, color: color.text })
 const mutedText = css({ fontSize: typeScale.xs, color: color.textSecondary })
 const monoChip = css({
   fontFamily: font.mono,

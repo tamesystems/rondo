@@ -223,6 +223,7 @@ interface StudioWorkbenchState {
   schedulerJobs: readonly SchedulerJobHealth[]
   failedRuns: readonly FailedRunRecord[]
   opsSamplePreview: boolean
+  showAllTestInputs: boolean
   liveRunConfirmOpen: boolean
   loadedClient?: StudioReadClient | undefined
 }
@@ -1485,6 +1486,11 @@ function renderTestStudioTab(options: {
         canRunLive: props.enterpriseOne !== undefined,
         isMutating,
         environmentName: envName,
+        showAllInputs: st.showAllTestInputs,
+        onToggleShowAllInputs: () => {
+          st.showAllTestInputs = !st.showAllTestInputs
+          onRender()
+        },
         onChangeInputMode: (mode) => {
           st.contractInputMode = mode
           onRender()
@@ -1665,6 +1671,13 @@ function formatImpactCount(depCount: number, usagesCount: number): string | unde
   return depCount > 0 ? String(depCount) : undefined
 }
 
+function formatDiffTabBadge(diffsCount: number, lintCount: number): string | undefined {
+  if (diffsCount > 0) {
+    return String(diffsCount)
+  }
+  return lintCount > 0 ? `${lintCount} lint` : undefined
+}
+
 function buildTabLabels(
   st: StudioWorkbenchState,
   draft: OrchestrationDocument,
@@ -1676,7 +1689,7 @@ function buildTabLabels(
   const diffsCount = diffOrchestrationDocuments(original, draft).length
   const lintCount = lintOrchestrationDocument(draft, effectiveDeps).length
   const impactCount = formatImpactCount(effectiveDeps.length, usagesCount)
-  const diffCountTotal = diffsCount + lintCount
+  const diffBadge = formatDiffTabBadge(diffsCount, lintCount)
   return [
     { id: 'flow', label: 'Flow' },
     { id: 'impact', label: 'Impact', count: impactCount },
@@ -1684,7 +1697,7 @@ function buildTabLabels(
     {
       id: 'diff',
       label: 'Diff & Source',
-      count: diffCountTotal > 0 ? String(diffCountTotal) : undefined,
+      count: diffBadge,
     },
     { id: 'ops', label: 'Ops' },
   ]
@@ -2654,6 +2667,7 @@ export function OrchestratorStudio(handle: Handle<OrchestratorStudioProps>) {
     schedulerJobs: createOfflineSchedulerJobs(),
     failedRuns: createOfflineFailedRuns(),
     opsSamplePreview: false,
+    showAllTestInputs: false,
     liveRunConfirmOpen: false,
   }
   const onRender = () => requestRender(handle)

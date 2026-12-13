@@ -587,6 +587,16 @@ type InputKind = Extract<BlockKind, 'form' | 'actions' | 'fileUpload' | 'decisio
 type DataKind = Extract<BlockKind, 'table' | 'metrics' | 'chart' | 'facts' | 'attachments'>
 type LayoutKind = Extract<BlockKind, 'section' | 'split' | 'banner' | 'rawResponse'>
 
+function decisionBarPreview(): RemixNode {
+  return (
+    <span mix={decisionRow}>
+      <span mix={decisionApprovePill} />
+      <span mix={decisionRejectPill} />
+      <span mix={decisionSlaPill} />
+    </span>
+  )
+}
+
 function renderInputMini(kind: InputKind): RemixNode {
   switch (kind) {
     case 'form':
@@ -596,7 +606,7 @@ function renderInputMini(kind: InputKind): RemixNode {
     case 'fileUpload':
       return fileUploadPreview()
     case 'decisionBar':
-      return actionsPreview()
+      return decisionBarPreview()
     default:
       return assertNever(kind)
   }
@@ -673,12 +683,41 @@ const stage = css({
   display: 'flex',
   alignItems: 'center',
   justifyContent: 'center',
-  height: '72px',
-  padding: '9px 10px',
+  height: '52px',
+  padding: '6px 8px',
   overflow: 'hidden',
   background: color.surfaceSubtle,
   border: `1px solid ${color.border}`,
   borderRadius: '5px',
   pointerEvents: 'none',
   userSelect: 'none',
+})
+
+const decisionRow = css({
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '6px',
+})
+
+const decisionApprovePill = css({
+  width: '30px',
+  height: '13px',
+  borderRadius: '999px',
+  background: color.success,
+})
+
+const decisionRejectPill = css({
+  width: '26px',
+  height: '13px',
+  borderRadius: '999px',
+  border: `1.5px solid ${color.danger}`,
+  background: color.dangerTint,
+})
+
+const decisionSlaPill = css({
+  width: '18px',
+  height: '11px',
+  borderRadius: '4px',
+  background: color.warningTint,
+  border: `1px solid ${color.warning}`,
 })

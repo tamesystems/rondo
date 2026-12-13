@@ -587,7 +587,7 @@ function renderTableViewToggleButton(options: {
       ariaLabel={`Customize ${block.title} columns and density`}
       onPress={() => callbacks.onSetState(viewOpenKey, !viewOpen)}
     >
-      <Icon name="sliders" size={13} />
+      <Icon name="columns" size={13} />
       View
       {hasCustomView ? <span mix={tableViewCustomDot} aria-label="Customized" /> : null}
     </Button>

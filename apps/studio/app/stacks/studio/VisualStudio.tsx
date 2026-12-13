@@ -108,7 +108,7 @@ function renderBlockPicker(
     <ModalDialog
       title={heading}
       subtitle="Choose a visual block to insert into this card."
-      size="lg"
+      size="xl"
       onCancel={onClose}
       footer={
         <Button size="sm" variant="secondary" onPress={onClose}>
@@ -1694,7 +1694,9 @@ function renderStudioTopBar(options: {
       canUndo={canUndo(st.history)}
       canRedo={canRedo(st.history)}
       historyPastLabels={st.history.pastLabels}
+      historyPastTimestamps={st.history.pastTimestamps}
       historyPresentLabel={st.history.presentLabel}
+      historyPresentTimestamp={st.history.presentTimestamp}
       historyFutureLabels={st.history.futureLabels}
       historyOpen={st.historyOpen}
       findings={findings}
@@ -2411,8 +2413,11 @@ const pickerGroupLabel = css({
 
 const pickerGrid = css({
   display: 'grid',
-  gridTemplateColumns: 'repeat(auto-fill, minmax(195px, 1fr))',
+  gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
   gap: '8px',
+  '@media (max-width: 780px)': {
+    gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+  },
 })
 
 const pickerOption = css({

@@ -38,7 +38,9 @@ export interface StudioTopBarProps {
   readonly canUndo: boolean
   readonly canRedo: boolean
   readonly historyPastLabels?: readonly string[] | undefined
+  readonly historyPastTimestamps?: readonly number[] | undefined
   readonly historyPresentLabel?: string | undefined
+  readonly historyPresentTimestamp?: number | undefined
   readonly historyFutureLabels?: readonly string[] | undefined
   readonly historyOpen?: boolean | undefined
   readonly findings: readonly LintFinding[]
@@ -176,15 +178,38 @@ function renderPreflightPopover(
   )
 }
 
+function formatRelativeHistoryTime(ts: number | undefined): string {
+  if (ts === undefined) {
+    return 'Just now'
+  }
+  const secs = Math.max(0, Math.floor((Date.now() - ts) / 1000))
+  if (secs < 45) {
+    return 'Just now'
+  }
+  const mins = Math.floor(secs / 60)
+  return mins < 60 ? `${mins}m ago` : `${Math.floor(mins / 60)}h ago`
+}
+
 function renderHistoryPopover(options: {
   readonly pastLabels: readonly string[]
+  readonly pastTimestamps: readonly number[]
   readonly presentLabel: string
+  readonly presentTimestamp: number | undefined
   readonly futureLabels: readonly string[]
   readonly onJump: (target: { readonly kind: 'past' | 'future'; readonly index: number }) => void
   readonly onOpenSnapshots?: (() => void) | undefined
   readonly onClose: () => void
 }): RemixNode {
-  const { pastLabels, presentLabel, futureLabels, onJump, onOpenSnapshots, onClose } = options
+  const {
+    pastLabels,
+    pastTimestamps,
+    presentLabel,
+    presentTimestamp,
+    futureLabels,
+    onJump,
+    onOpenSnapshots,
+    onClose,
+  } = options
   const totalEdits = pastLabels.length + futureLabels.length
   return (
     <div
@@ -213,9 +238,10 @@ function renderHistoryPopover(options: {
         {[...futureLabels].reverse().map((label, revIdx) => {
           const idx = futureLabels.length - 1 - revIdx
           return (
-            <li key={`future-${idx}`}>
+            <li key={`future-${idx}`} mix={historyListItem}>
               <button
                 type="button"
+                title={label}
                 mix={[
                   historyStepBtn,
                   historyFutureBtn,
@@ -229,24 +255,23 @@ function renderHistoryPopover(options: {
             </li>
           )
         })}
-        <li>
-          <div mix={historyCurrentRow} aria-current="step">
+        <li mix={historyListItem}>
+          <div mix={historyCurrentRow} aria-current="step" title={presentLabel}>
             <span mix={historyDotCurrent} />
             <span mix={historyStepLabel}>{presentLabel}</span>
-            <span mix={historyCurrentTag}>Current</span>
+            <span mix={historyCurrentTag}>{formatRelativeHistoryTime(presentTimestamp)}</span>
           </div>
         </li>
         {[...pastLabels].reverse().map((label, revIdx) => {
           const idx = pastLabels.length - 1 - revIdx
-          const stepsBack = pastLabels.length - idx
+          const ts = pastTimestamps[idx]
           const stepCaption =
-            idx === 0 && label === 'Opened stack'
-              ? 'Initial'
-              : `${stepsBack} ${stepsBack === 1 ? 'step' : 'steps'} ago`
+            idx === 0 && label === 'Opened stack' ? 'Initial' : formatRelativeHistoryTime(ts)
           return (
-            <li key={`past-${idx}`}>
+            <li key={`past-${idx}`} mix={historyListItem}>
               <button
                 type="button"
+                title={label}
                 mix={[historyStepBtn, on('click', () => onJump({ kind: 'past', index: idx }))]}
               >
                 <span mix={historyDotPast} />
@@ -370,7 +395,9 @@ function renderHistoryControl(props: StudioTopBarProps): RemixNode {
       {props.historyOpen
         ? renderHistoryPopover({
             pastLabels: props.historyPastLabels ?? [],
+            pastTimestamps: props.historyPastTimestamps ?? [],
             presentLabel: props.historyPresentLabel ?? 'Current state',
+            presentTimestamp: props.historyPresentTimestamp,
             futureLabels: props.historyFutureLabels ?? [],
             onJump: props.onJumpHistory,
             onOpenSnapshots: props.onOpenSnapshots,
@@ -847,15 +874,24 @@ const historyList = css({
   margin: 0,
   padding: 0,
   display: 'grid',
+  gridTemplateColumns: 'minmax(0, 1fr)',
   gap: '4px',
   maxHeight: '260px',
   overflowY: 'auto',
+  overflowX: 'hidden',
+})
+
+const historyListItem = css({
+  minWidth: 0,
+  overflow: 'hidden',
 })
 
 const historyStepBtn = css({
   appearance: 'none',
+  boxSizing: 'border-box',
   margin: 0,
   width: '100%',
+  minWidth: 0,
   display: 'flex',
   alignItems: 'center',
   gap: '8px',
@@ -875,6 +911,9 @@ const historyStepBtn = css({
 const historyFutureBtn = css({ opacity: 0.72 })
 
 const historyCurrentRow = css({
+  boxSizing: 'border-box',
+  width: '100%',
+  minWidth: 0,
   display: 'flex',
   alignItems: 'center',
   gap: '8px',
@@ -887,7 +926,7 @@ const historyCurrentRow = css({
 })
 
 const historyStepLabel = css({
-  flex: '1 1 auto',
+  flex: '1 1 0%',
   minWidth: 0,
   overflow: 'hidden',
   textOverflow: 'ellipsis',
@@ -895,6 +934,8 @@ const historyStepLabel = css({
 })
 
 const historyStepTag = css({
+  flexShrink: 0,
+  whiteSpace: 'nowrap',
   fontSize: typeScale.xxs,
   fontWeight: 600,
   color: color.textSecondary,
@@ -902,9 +943,12 @@ const historyStepTag = css({
 })
 
 const historyCurrentTag = css({
+  flexShrink: 0,
+  whiteSpace: 'nowrap',
   fontSize: typeScale.xxs,
   fontWeight: 600,
   color: color.brandHover,
+  fontVariantNumeric: 'tabular-nums',
 })
 
 const historyDotCurrent = css({

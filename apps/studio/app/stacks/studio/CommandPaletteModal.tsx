@@ -74,6 +74,22 @@ function blockLabel(block: StackBlock): string {
   return fallbackBlockLabel(block)
 }
 
+const BLOCK_KIND_FRIENDLY: Record<StackBlock['kind'], string> = {
+  section: 'Section',
+  split: 'Two columns',
+  form: 'Form',
+  table: 'Data Table',
+  facts: 'Facts',
+  metrics: 'Summary Metrics',
+  banner: 'Notice Banner',
+  actions: 'Action Bar',
+  rawResponse: 'Reply Details',
+  fileUpload: 'Spreadsheet Upload',
+  chart: 'Summary Chart',
+  attachments: 'Notes & Attachments',
+  decisionBar: 'Approval Bar',
+}
+
 function collectBlocksForPalette(
   cardId: string,
   cardTitle: string,
@@ -85,7 +101,7 @@ function collectBlocksForPalette(
       id: `block:${cardId}:${block.id}`,
       category: 'Block',
       label: blockLabel(block),
-      detail: `${cardTitle} · ${block.kind}`,
+      detail: `${cardTitle} · ${BLOCK_KIND_FRIENDLY[block.kind]}`,
       icon: block.kind === 'table' ? 'rows' : 'layout',
       selection: { kind: 'block', cardId, blockId: block.id },
     })
@@ -241,9 +257,9 @@ export function filterPaletteItems(
     .split(/\s+/)
     .filter((t) => t !== '')
   if (tokens.length === 0) {
-    const actions = items.filter((it) => it.category === 'Action').slice(0, 4)
-    const nav = items.filter((it) => it.category !== 'Action').slice(0, 14)
-    return [...nav.slice(0, 4), ...actions, ...nav.slice(4)]
+    const actions = items.filter((it) => it.category === 'Action').slice(0, 3)
+    const nav = items.filter((it) => it.category !== 'Action').slice(0, 12)
+    return [...actions, ...nav]
   }
   return items
     .filter((item) => {
@@ -251,6 +267,19 @@ export function filterPaletteItems(
       return tokens.every((tok) => hay.includes(tok))
     })
     .slice(0, 24)
+}
+
+function paletteGroupHeading(matches: readonly PaletteCommand[], idx: number): string | undefined {
+  const item = matches[idx]
+  if (!item) {
+    return undefined
+  }
+  const isAction = item.category === 'Action'
+  const prevIsAction = idx > 0 ? matches[idx - 1]?.category === 'Action' : undefined
+  if (idx !== 0 && isAction === prevIsAction) {
+    return undefined
+  }
+  return isAction ? 'Quick actions' : 'Jump to'
 }
 
 /** Keyboard-navigable `⌘K` quick-jump palette for large multi-card EnterpriseOne Stacks. */
@@ -277,15 +306,15 @@ export function CommandPaletteModal(handle: Handle<CommandPaletteModalProps>) {
     }
 
     return (
-      <ModalDialog title="Quick jump (⌘K)" onCancel={onClose}>
+      <ModalDialog title="Command palette (⌘K)" onCancel={onClose}>
         <div mix={wrap}>
           <div mix={searchRow}>
             <TextInput
               type="search"
               size="sm"
               leadingIcon="search"
-              ariaLabel="Search cards, blocks, fields, orchestrations, and actions"
-              placeholder="Jump to a card, table, field, orchestration, or action…"
+              ariaLabel="Search actions, cards, blocks, fields, and orchestrations"
+              placeholder="Run an action or jump to a card, block, field, or orchestration…"
               value={query}
               onInputRef={(el) => {
                 queueMicrotask(() => el.focus())
@@ -313,13 +342,15 @@ export function CommandPaletteModal(handle: Handle<CommandPaletteModalProps>) {
             />
           </div>
           {matches.length === 0 ? (
-            <p mix={[muted, emptyMsg]}>No matching cards, blocks, orchestrations, or actions.</p>
+            <p mix={[muted, emptyMsg]}>No matching actions, cards, blocks, or orchestrations.</p>
           ) : (
             <ul role="listbox" aria-label="Matching items" mix={list}>
               {matches.map((item, idx) => {
                 const selected = idx === clampedIndex
+                const groupHeading = paletteGroupHeading(matches, idx)
                 return (
-                  <li key={item.id} role="option" aria-selected={selected}>
+                  <li key={item.id} role="option" aria-selected={selected} mix={listEntry}>
+                    {groupHeading ? <div mix={groupHeader}>{groupHeading}</div> : null}
                     <button
                       type="button"
                       mix={[
@@ -352,7 +383,7 @@ export function CommandPaletteModal(handle: Handle<CommandPaletteModalProps>) {
           )}
           <div mix={hintBar}>
             <span>↑↓ Navigate</span>
-            <span>↵ Jump</span>
+            <span>↵ Select</span>
             <span>Esc Close</span>
           </div>
         </div>
@@ -370,12 +401,21 @@ const searchRow = css({
 const list = css({
   listStyle: 'none',
   margin: 0,
-  padding: '2px 4px 6px 0',
+  padding: '2px 4px 2px 0',
   display: 'flex',
   flexDirection: 'column',
-  gap: '4px',
-  maxHeight: '348px',
+  gap: '3px',
+  maxHeight: '380px',
   overflowY: 'auto',
+})
+const listEntry = css({ display: 'grid', gap: '3px' })
+const groupHeader = css({
+  fontSize: typeScale.xxs,
+  fontWeight: 700,
+  letterSpacing: '0.05em',
+  textTransform: 'uppercase',
+  color: color.textSecondary,
+  padding: '6px 10px 2px',
 })
 const rowBtn = css({
   appearance: 'none',

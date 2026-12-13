@@ -167,8 +167,13 @@ export function renderExecutiveNarrativeCard(
         <div mix={walkthroughWrap}>
           <div mix={mutedText}>{summary.blastRadius}</div>
           <ul mix={narrativeList}>
-            {summary.plainSteps.slice(0, 12).map((line, idx) => renderNarrativeStepLine(line, idx))}
+            {summary.plainSteps.slice(0, 5).map((line, idx) => renderNarrativeStepLine(line, idx))}
           </ul>
+          {summary.plainSteps.length > 5 ? (
+            <div mix={mutedText}>
+              {`Showing first 5 of ${summary.plainSteps.length} walkthrough lines — inspect all steps in the flow below.`}
+            </div>
+          ) : null}
         </div>
       ) : null}
     </div>
@@ -459,10 +464,9 @@ function renderLiveOpsEmptyCard(props: OperationsTabProps): RemixNode {
         ) : null}
       </div>
       <div mix={mutedText}>
-        EnterpriseOne AIS does not expose a public scheduler job list endpoint to browser clients.
-        Open the native JAS Orchestrator Monitor below to inspect live job history, exceptions, and
-        stateful instances in {envLabel} — or load sample preview data to test 1-click debugger
-        replay locally.
+        Live scheduler job history, exception logs, and stateful instances for {envLabel} are
+        managed in EnterpriseOne JAS Monitor. Open a monitor below, or load sample data to test
+        1-click debugger replay locally.
       </div>
     </div>
   )
@@ -493,8 +497,12 @@ function renderSampleOpsNoticeBar(props: OperationsTabProps): RemixNode {
 function renderJasMonitorLink(label: string, appCode: string, url: string | undefined): RemixNode {
   if (url) {
     return (
-      <a href={url} target="_blank" rel="noreferrer" mix={linkAnchor}>
-        {`${label} (${appCode}) ↗`}
+      <a href={url} target="_blank" rel="noreferrer" mix={monitorLinkCard}>
+        <span mix={monitorLinkTitle}>
+          <strong>{label}</strong>
+          <code mix={monoChip}>{appCode}</code>
+        </span>
+        <Icon name="external" size={13} color={color.brand} />
       </a>
     )
   }
@@ -577,8 +585,6 @@ const walkthroughWrap = css({
   gap: '4px',
   paddingTop: '4px',
   borderTop: `1px solid ${color.border}`,
-  maxHeight: '148px',
-  overflowY: 'auto',
 })
 const debuggerBarBox = css({
   display: 'grid',
@@ -706,4 +712,27 @@ const monoChip = css({
   background: color.page,
   color: color.textSecondary,
 })
-const linkAnchor = css({ fontSize: typeScale.xs, fontWeight: 600, color: color.brand })
+const monitorLinkCard = css({
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '10px',
+  padding: '8px 12px',
+  borderRadius: '6px',
+  border: `1px solid ${color.border}`,
+  background: color.surfaceSubtle,
+  color: color.text,
+  textDecoration: 'none',
+  fontSize: typeScale.xs,
+  transition: 'border-color 120ms ease, background-color 120ms ease',
+  '&:hover': {
+    borderColor: color.brand,
+    background: color.brandTint,
+  },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '2px' },
+})
+const monitorLinkTitle = css({
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '6px',
+})

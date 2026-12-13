@@ -473,7 +473,7 @@ const BLOCK_LOCATION_LABEL: {
   readonly [K in StackBlock['kind']]: (block: Extract<StackBlock, { kind: K }>) => string
 } = {
   section: (b) => b.title || 'Section',
-  split: () => 'Side-by-Side Layout',
+  split: () => 'Two columns',
   table: (b) => b.title || 'Data Table',
   chart: (b) => b.title || 'Summary Chart',
   attachments: (b) => b.title || 'Attachments',

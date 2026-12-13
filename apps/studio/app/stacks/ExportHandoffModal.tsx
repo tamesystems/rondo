@@ -630,7 +630,7 @@ function renderDisabledTargetCallout(
   return (
     <div mix={disabledTargetBox}>
       <div mix={disabledTargetRow}>
-        <StatusBadge tone="warning" icon="alert" label={`${label} target is off`} />
+        <StatusBadge tone="info" icon="info" label={`${label} target is off`} />
         {onEnableTarget ? (
           <Button size="sm" variant="primary" onPress={() => onEnableTarget(target)}>
             {`Enable ${label}`}
@@ -869,11 +869,17 @@ export function ExportHandoffModal(handle: Handle<ExportHandoffModalProps>) {
       st.showDevHandoff = false
     }
 
+    const declaredTargets = new Set(resolveStackTargets(spec))
+    const activeTargetEnabled = declaredTargets.has(st.activeTab)
+    const modalSubtitle = activeTargetEnabled
+      ? 'Configure deployment settings below, then download the ready-to-upload package.'
+      : `Enable ${TARGET_FRIENDLY_NAMES[st.activeTab]} below to unlock deployment settings and package download.`
+
     return (
       <ModalDialog
         size="lg"
         title={`Export ${spec.meta.title}`}
-        subtitle="Choose your deployment target below, then download the ready-to-upload package."
+        subtitle={modalSubtitle}
         onCancel={onClose}
         footer={
           <>
@@ -888,7 +894,7 @@ export function ExportHandoffModal(handle: Handle<ExportHandoffModalProps>) {
               </Button>
             </span>
             <Button size="sm" variant="secondary" onPress={onClose}>
-              Done
+              Close
             </Button>
           </>
         }
@@ -897,6 +903,7 @@ export function ExportHandoffModal(handle: Handle<ExportHandoffModalProps>) {
           <SegmentedControl<'e1' | 'android' | 'ignition'>
             ariaLabel="Export target"
             role="tablist"
+            fullWidth
             value={st.activeTab}
             options={buildExportTargetOptions(spec)}
             onChange={(tabId) => {
@@ -951,10 +958,10 @@ const summaryMeta = css({ fontSize: typeScale.xs })
 const disabledTargetBox = css({
   display: 'grid',
   gap: '6px',
-  padding: '10px 12px',
-  borderRadius: '6px',
-  background: color.warningTint,
-  border: `1px solid ${color.warning}`,
+  padding: '12px 14px',
+  borderRadius: '8px',
+  background: color.surfaceSubtle,
+  border: `1px solid ${color.border}`,
 })
 const disabledTargetRow = css({
   display: 'flex',

@@ -528,10 +528,10 @@ export const button = {
     color: color.actionText,
     '&:hover:not(:disabled)': { background: color.actionHover },
     '&:disabled, &[aria-disabled="true"]': {
-      background: color.surfaceSubtle,
+      background: color.surface,
       borderColor: color.border,
       color: color.textSecondary,
-      opacity: 0.85,
+      opacity: 0.65,
     },
   }),
   secondary: css({
@@ -544,7 +544,7 @@ export const button = {
       background: color.surface,
       borderColor: color.border,
       color: color.textSecondary,
-      opacity: 0.68,
+      opacity: 0.65,
     },
   }),
   ghost: css({
@@ -566,10 +566,10 @@ export const button = {
     color: color.dangerButtonText,
     '&:hover:not(:disabled)': { background: color.dangerHover },
     '&:disabled, &[aria-disabled="true"]': {
-      background: color.surfaceSubtle,
+      background: color.surface,
       borderColor: color.border,
       color: color.textSecondary,
-      opacity: 0.85,
+      opacity: 0.65,
     },
   }),
   small: css({ height: density.controlHeightSmall, fontSize: typeScale.sm, padding: '0 10px' }),

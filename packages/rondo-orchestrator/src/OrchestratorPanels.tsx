@@ -408,6 +408,8 @@ export interface ContractTesterPanelProps {
   readonly canRunLive: boolean
   readonly isMutating?: boolean | undefined
   readonly environmentName?: string | undefined
+  readonly showAllInputs?: boolean | undefined
+  readonly onToggleShowAllInputs?: (() => void) | undefined
   readonly onChangeInputMode?: ((mode: ContractInputMode) => void) | undefined
   readonly onPayloadChange: (text: string) => void
   readonly onResetPayload: () => void
@@ -416,9 +418,10 @@ export interface ContractTesterPanelProps {
   readonly onRunLive: () => void
 }
 
-function payloadHasUntouchedSample(payloadText: string): boolean {
+function countUntouchedSampleFields(payloadText: string): number {
   const values = parsePayloadMap(payloadText)
-  return Object.values(values).some((v) => typeof v === 'string' && v.startsWith('SAMPLE_'))
+  return Object.values(values).filter((v) => typeof v === 'string' && v.startsWith('SAMPLE_'))
+    .length
 }
 
 function parsePayloadMap(raw: string): Record<string, unknown> {
@@ -447,23 +450,45 @@ function renderGuidedInputForm(
   doc: OrchestrationDocument,
   payloadText: string,
   onPayloadChange: (text: string) => void,
+  showAllInputs: boolean,
+  onToggleShowAllInputs?: () => void,
 ): RemixNode {
   const values = parsePayloadMap(payloadText)
+  const COLLAPSED_LIMIT = 8
+  const hasOverflow = doc.inputs.length > COLLAPSED_LIMIT
+  const visibleInputs =
+    hasOverflow && !showAllInputs ? doc.inputs.slice(0, COLLAPSED_LIMIT) : doc.inputs
   return (
-    <div mix={guidedFormGrid}>
-      {doc.inputs.map((inp) => (
-        <TextField
-          key={inp.name}
-          id={`orch-form-input-${inp.name}`}
-          label={`${inp.name}${inp.required ? ' *' : ''} (${inp.type})`}
-          placeholder={inp.defaultValue ?? `Enter ${inp.name}…`}
-          value={formatInputFieldValue(values[inp.name])}
-          onChange={(nextVal) => {
-            const updated = { ...parsePayloadMap(payloadText), [inp.name]: nextVal }
-            onPayloadChange(JSON.stringify(updated, null, 2))
-          }}
-        />
-      ))}
+    <div mix={listCol}>
+      <div mix={guidedFormGrid}>
+        {visibleInputs.map((inp) => {
+          const val = formatInputFieldValue(values[inp.name])
+          const isSample = val.startsWith('SAMPLE_')
+          const labelSuffix = isSample ? ` (${inp.type} · sample)` : ` (${inp.type})`
+          return (
+            <TextField
+              key={inp.name}
+              id={`orch-form-input-${inp.name}`}
+              label={`${inp.name}${inp.required ? ' *' : ''}${labelSuffix}`}
+              placeholder={inp.defaultValue ?? `Enter ${inp.name}…`}
+              value={val}
+              onChange={(nextVal) => {
+                const updated = { ...parsePayloadMap(payloadText), [inp.name]: nextVal }
+                onPayloadChange(JSON.stringify(updated, null, 2))
+              }}
+            />
+          )
+        })}
+      </div>
+      {hasOverflow && onToggleShowAllInputs ? (
+        <div>
+          <Button size="sm" variant="ghost" onPress={onToggleShowAllInputs}>
+            {showAllInputs
+              ? `Show fewer inputs (top ${COLLAPSED_LIMIT})`
+              : `Show all ${doc.inputs.length} inputs (+${doc.inputs.length - COLLAPSED_LIMIT} more)`}
+          </Button>
+        </div>
+      ) : null}
     </div>
   )
 }
@@ -539,10 +564,11 @@ function renderContractInputCard(
 ): RemixNode {
   const effectiveMode: ContractInputMode =
     props.doc.inputs.length === 0 ? 'json' : (props.inputMode ?? 'form')
-  const liveBlockedBySample = Boolean(
-    props.isMutating && payloadHasUntouchedSample(props.payloadText),
-  )
+  const sampleCount = countUntouchedSampleFields(props.payloadText)
+  const liveBlockedBySample = Boolean(props.isMutating && sampleCount > 0)
   const envName = props.environmentName ?? 'AIS'
+  const fieldWord = sampleCount === 1 ? 'field still holds a' : 'fields still hold'
+  const pronoun = sampleCount === 1 ? 'it' : 'them'
   return (
     <div mix={cardBox}>
       <div mix={rowBetween}>
@@ -564,12 +590,17 @@ function renderContractInputCard(
       </div>
       {liveBlockedBySample ? (
         <div mix={mutedText}>
-          Replace SAMPLE_* placeholder values before running a mutating orchestration live on{' '}
-          {envName}.
+          {`${sampleCount} ${fieldWord} SAMPLE_* placeholder — replace ${pronoun} before running a mutating orchestration live on ${envName}.`}
         </div>
       ) : null}
       {effectiveMode === 'form' ? (
-        renderGuidedInputForm(props.doc, props.payloadText, props.onPayloadChange)
+        renderGuidedInputForm(
+          props.doc,
+          props.payloadText,
+          props.onPayloadChange,
+          Boolean(props.showAllInputs),
+          props.onToggleShowAllInputs,
+        )
       ) : (
         <TextAreaField
           id="orch-contract-payload"
@@ -1540,9 +1571,10 @@ const schemaActiveCue = css({
 })
 const guidedFormGrid = css({
   display: 'grid',
-  gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+  gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
+  alignItems: 'end',
   gap: '10px',
-  maxHeight: '248px',
-  overflowY: 'auto',
-  paddingRight: '4px',
+  '@media (max-width: 1120px)': {
+    gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+  },
 })
