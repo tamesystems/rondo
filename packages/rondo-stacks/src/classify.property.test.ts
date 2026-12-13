@@ -92,6 +92,20 @@ describe('classifyJdeOutcome property-based safety invariants', () => {
     expect(classifyJdeOutcome({}).status).toBe('unknown')
   })
 
+  it('treats nested and whitespace-padded WARNING status as unknown rather than success', () => {
+    const nestedReply = {
+      jde__status: 'SUCCESS',
+      ServiceRequest1: {
+        fs_P4210_W4210A: {
+          status: 'WARNING',
+          data: { row: 1 },
+        },
+      },
+    }
+    expect(classifyJdeOutcome(nestedReply).status).toBe('unknown')
+    expect(classifyJdeOutcome({ status: '  WARNING  ' }).status).toBe('unknown')
+  })
+
   it('classifies clean SUCCESS replies without problem signals as success', () => {
     fc.assert(
       fc.property(safeMessage, (msg) => {
