@@ -49,7 +49,9 @@ export function Banner(handle: Handle<BannerProps>) {
             </span>
             {note ? <span mix={bannerNote}>{note}</span> : null}
           </div>
-          {guidance ? <div mix={css({ color: color.text })}>{guidance}</div> : null}
+          {guidance ? (
+            <div mix={css({ color: color.text, overflowWrap: 'anywhere' })}>{guidance}</div>
+          ) : null}
         </div>
         {action}
       </div>

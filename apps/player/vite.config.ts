@@ -17,6 +17,7 @@ export default defineConfig(({ mode, command }) => {
   const version = buildVersion(command, REPO_ROOT, 'Rondo Player')
   return {
     base: './',
+    ...(command === 'serve' ? { envDir: REPO_ROOT } : {}),
     plugins: [versionMeta('player', version), classicPageEntry()],
     define: { __PLAYER_VERSION__: JSON.stringify(version) },
     resolve: {

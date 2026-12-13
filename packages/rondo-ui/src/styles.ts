@@ -278,13 +278,14 @@ export const pageBounds = {
   '@media (max-width: 720px)': { paddingInline: '16px' },
 } as const
 
-/** Side-by-side cards that stack in a narrow frame. */
+/** Side-by-side cards that stack in a narrow viewport or narrow container (e.g. handheld/CafeOne frames). */
 export const twoColumns = css({
   display: 'grid',
   gap: '16px',
   gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)',
   alignItems: 'stretch',
   '@media (max-width: 880px)': { gridTemplateColumns: 'minmax(0, 1fr)' },
+  '@container (max-width: 520px)': { gridTemplateColumns: 'minmax(0, 1fr)' },
 })
 
 export const sectionTitle = css({

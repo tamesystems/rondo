@@ -19,6 +19,7 @@ export default defineConfig(({ mode, command }) => {
   const studioGateway = studioGatewayFromEnv(mode, [REPO_ROOT, import.meta.dirname])
   return {
     base: './',
+    ...(command === 'serve' ? { envDir: REPO_ROOT } : {}),
     plugins: [
       versionMeta('studio', version),
       classicPageEntry(),

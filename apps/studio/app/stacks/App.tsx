@@ -2028,6 +2028,7 @@ const handheldDeviceScreen = css({
   minHeight: '640px',
   maxHeight: '720px',
   overflowY: 'auto',
+  containerType: 'inline-size',
   borderRadius: '10px',
   background: color.page,
   padding: '10px',
