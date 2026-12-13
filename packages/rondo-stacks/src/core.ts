@@ -112,6 +112,14 @@ export {
   type StackStorage,
 } from './bulk-recovery.ts'
 export {
+  createStackMutationJournalStore,
+  decodeMutationCheckpointJournal,
+  encodeMutationCheckpointAsJournal,
+  journalRecordToMutationCheckpoint,
+  mutationCheckpointScopeKey,
+  type MutationCheckpointPayload,
+} from './mutation-checkpoint-journal.ts'
+export {
   computeChartSeries,
   computeDonutArcs,
   type ChartBarDatum,

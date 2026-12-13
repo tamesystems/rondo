@@ -1,0 +1,362 @@
+import {
+  addMediaObjectText,
+  downloadMediaObjectFile,
+  getMediaObjectText,
+  listMediaObjects,
+  OutcomeUnknownError,
+  uploadMediaObjectFile,
+  type MediaObjectDownloadResult,
+} from '@tamesystems/rondo-host'
+
+import { classifyJdeOutcome, type JdeOutcomeStatus } from './classify.ts'
+import { formatDisplayValue } from './eval.ts'
+import { buildOrchestrationPayload } from './payload.ts'
+import type { SessionControllerHost } from './session-controller-host.ts'
+import {
+  isNotFoundAttachmentError,
+  readFileAsBase64,
+  resolveInputs,
+  summarizeInputs,
+  validateBinaryAttachment,
+  validatePdfBytes,
+  withClearedAttachmentPreview,
+  type CallAction,
+} from './session-helpers.ts'
+import type { BindingExpr } from './spec.ts'
+
+// Internal Media Objects (F00165), binary attachment upload, and email summary controller.
+
+export async function loadSessionNativeAttachments(
+  host: SessionControllerHost,
+  stateKey: string,
+  structure: string,
+  keyValues: readonly string[],
+  preservePreview = false,
+): Promise<boolean> {
+  const e1 = host.getEnterpriseOne()
+  if (host.isDisposed() || e1 === undefined) {
+    return false
+  }
+  const myRun = host.getRunSeq()
+  host.setBusy(true)
+  host.notify()
+  try {
+    const [text, items] = await Promise.all([
+      getMediaObjectText(e1.client, structure, keyValues).catch((caught: unknown) => {
+        if (isNotFoundAttachmentError(caught)) {
+          return ''
+        }
+        throw caught
+      }),
+      listMediaObjects(e1.client, structure, keyValues).catch((caught: unknown) => {
+        if (isNotFoundAttachmentError(caught)) {
+          return []
+        }
+        throw caught
+      }),
+    ])
+    if (myRun !== host.getRunSeq()) {
+      return false
+    }
+    const payload = {
+      text,
+      attachments: items.map((item) => ({
+        sequence: item.sequence,
+        name: item.name,
+        type: item.type,
+        url: item.link,
+      })),
+    }
+    const state = host.getState()
+    host.setStateRecord(
+      preservePreview
+        ? { ...state, [stateKey]: payload }
+        : withClearedAttachmentPreview(state, stateKey, payload),
+    )
+    host.setBusy(false)
+    host.notify()
+    return true
+  } catch (caught: unknown) {
+    host.setBusy(false)
+    host.setNotice({
+      status: 'failure',
+      headline: 'Could not load attachments',
+      guidance: caught instanceof Error ? caught.message : String(caught),
+    })
+    host.notify()
+    return false
+  }
+}
+
+export async function addSessionNativeAttachmentNote(
+  host: SessionControllerHost,
+  stateKey: string,
+  structure: string,
+  keyValues: readonly string[],
+  text: string,
+  draftKey?: string,
+): Promise<boolean> {
+  const e1 = host.getEnterpriseOne()
+  if (host.isDisposed() || e1 === undefined || text.trim() === '') {
+    return false
+  }
+  host.setBusy(true)
+  host.notify()
+  try {
+    await addMediaObjectText(e1.client, structure, keyValues, text.trim())
+    host.resourceCache.invalidate(`mo:${structure}:${keyValues.join('|')}`)
+    if (draftKey !== undefined && draftKey !== '') {
+      host.setStateRecord({
+        ...host.getState(),
+        [draftKey]: '',
+        [`__mo_composer_${stateKey}`]: false,
+        [`__mo_note_added_${stateKey}`]: Date.now(),
+      })
+    }
+    return await loadSessionNativeAttachments(host, stateKey, structure, keyValues, true)
+  } catch (caught: unknown) {
+    host.setBusy(false)
+    host.setNotice({
+      status: 'failure',
+      headline: 'Could not save attachment note',
+      guidance: caught instanceof Error ? caught.message : String(caught),
+    })
+    host.notify()
+    return false
+  }
+}
+
+export async function uploadSessionNativeAttachmentFile(
+  host: SessionControllerHost,
+  stateKey: string,
+  structure: string,
+  keyValues: readonly string[],
+  file: { readonly fileName: string; readonly mimeType: string; readonly bytes: Uint8Array },
+): Promise<boolean> {
+  const e1 = host.getEnterpriseOne()
+  if (host.isDisposed() || e1 === undefined) {
+    return false
+  }
+  host.setBusy(true)
+  host.notify()
+  try {
+    await uploadMediaObjectFile(e1.client, {
+      moStructure: structure,
+      moKey: keyValues,
+      fileName: file.fileName,
+      mimeType: file.mimeType,
+      bytes: file.bytes,
+    })
+    host.resourceCache.invalidate(`mo:${structure}:${keyValues.join('|')}`)
+    const refreshed = await loadSessionNativeAttachments(host, stateKey, structure, keyValues)
+    host.setNotice({
+      status: 'success',
+      headline: 'Attachment uploaded',
+      guidance: `Uploaded "${file.fileName}" directly to JD Edwards Media Objects.`,
+    })
+    host.notify()
+    return refreshed
+  } catch (caught: unknown) {
+    host.setBusy(false)
+    host.setNotice({
+      status: 'failure',
+      headline: 'Could not upload attachment',
+      guidance: caught instanceof Error ? caught.message : String(caught),
+    })
+    host.notify()
+    return false
+  }
+}
+
+export async function downloadSessionNativeAttachmentFile(
+  host: SessionControllerHost,
+  stateKey: string,
+  structure: string,
+  keyValues: readonly string[],
+  sequence: number,
+  fileName?: string,
+): Promise<MediaObjectDownloadResult | undefined> {
+  const e1 = host.getEnterpriseOne()
+  if (host.isDisposed() || e1 === undefined) {
+    return undefined
+  }
+  host.setBusy(true)
+  host.notify()
+  try {
+    const downloaded = await downloadMediaObjectFile(e1.client, {
+      moStructure: structure,
+      moKey: keyValues,
+      sequence,
+      fileName,
+    })
+    host.revokePreviewBlobUrl(stateKey)
+    const isPdf =
+      downloaded.mimeType.toLowerCase().includes('pdf') ||
+      downloaded.fileName.toLowerCase().endsWith('.pdf')
+    const previewError = isPdf ? validatePdfBytes(downloaded.bytes) : undefined
+    let previewUrl: string | undefined
+    if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+      previewUrl = URL.createObjectURL(
+        new Blob([Uint8Array.from(downloaded.bytes)], { type: downloaded.mimeType }),
+      )
+      host.previewBlobUrls.set(stateKey, previewUrl)
+    }
+    host.setStateRecord({
+      ...host.getState(),
+      [`__mo_preview_${stateKey}`]: {
+        sequence: downloaded.sequence,
+        fileName: downloaded.fileName,
+        mimeType: downloaded.mimeType,
+        dataUri: downloaded.dataUri,
+        previewUrl,
+        previewError,
+        byteLength: downloaded.bytes.byteLength,
+      },
+    })
+    host.setBusy(false)
+    host.notify()
+    return downloaded
+  } catch (caught: unknown) {
+    const errMsg = caught instanceof Error ? caught.message : String(caught)
+    host.setStateRecord({
+      ...host.getState(),
+      [`__mo_preview_${stateKey}`]: {
+        sequence,
+        fileName: fileName ?? `Attachment #${sequence}`,
+        mimeType: 'application/pdf',
+        dataUri: '',
+        previewError: errMsg,
+      },
+    })
+    host.setBusy(false)
+    host.notify()
+    return undefined
+  }
+}
+
+export async function uploadSessionBinaryAttachment(
+  host: SessionControllerHost,
+  options: {
+    readonly uploadBinding: string
+    readonly refreshBinding: string
+    readonly inputs: Readonly<Record<string, BindingExpr>>
+    readonly targetStateKey: string
+    readonly file: File
+    readonly acceptedFileTypes?: readonly string[] | undefined
+    readonly maxFileSizeMb?: number | undefined
+  },
+): Promise<void> {
+  const spec = host.getSpec()
+  if (host.isDisposed() || spec === undefined || host.getEnterpriseOne() === undefined) {
+    return
+  }
+  const validationErr = validateBinaryAttachment(
+    options.file,
+    options.acceptedFileTypes,
+    options.maxFileSizeMb,
+  )
+  if (validationErr !== undefined) {
+    host.setNotice({
+      status: 'failure',
+      headline: 'Attachment rejected',
+      guidance: validationErr,
+    })
+    host.notify()
+    return
+  }
+  const binding = spec.orchestrations[options.uploadBinding]
+  if (binding === undefined) {
+    return
+  }
+  const contentBase64 = await readFileAsBase64(options.file)
+  const resolvedBase = resolveInputs(options.inputs, host.context())
+  const uploadAction: CallAction = {
+    type: 'callOrchestration',
+    binding: options.uploadBinding,
+    inputs: {
+      ...Object.fromEntries(
+        Object.entries(resolvedBase).map(([k, v]) => [k, formatDisplayValue(v)]),
+      ),
+      File_Name: options.file.name,
+      Mime_Type: options.file.type || 'application/octet-stream',
+      Size_Bytes: options.file.size,
+      Content_Base64: contentBase64,
+    },
+    confirm: binding.mode === 'mutation',
+    onSuccess: [
+      {
+        type: 'callOrchestration',
+        binding: options.refreshBinding,
+        inputs: options.inputs,
+        targetStateKey: options.targetStateKey,
+      },
+    ],
+  }
+  await host.runActions([uploadAction])
+}
+
+export async function sendSessionEmailSummary(
+  host: SessionControllerHost,
+  bindingKey: string,
+  inputs: Readonly<Record<string, string>>,
+): Promise<boolean> {
+  const spec = host.getSpec()
+  const e1 = host.getEnterpriseOne()
+  if (host.isDisposed() || spec === undefined || e1 === undefined) {
+    return false
+  }
+  const binding = spec.orchestrations[bindingKey]
+  if (binding === undefined) {
+    return false
+  }
+  const myRun = host.nextRunSeq()
+  const startedAt = host.env.now()
+  host.setBusy(true)
+  host.setNotice(undefined)
+  host.notify()
+  try {
+    const reply = await e1.client.invoke(binding.name, buildOrchestrationPayload(binding, inputs))
+    if (host.isDisposed() || myRun !== host.getRunSeq()) {
+      return false
+    }
+    host.setLastResponse(reply)
+    const outcome = classifyJdeOutcome(reply)
+    host.recordActivity({
+      orchestration: binding.name,
+      label: binding.label,
+      mode: binding.mode,
+      status: outcome.status,
+      durationMs: Math.max(0, host.env.now() - startedAt),
+      message: outcome.message,
+      inputsSummary: summarizeInputs(inputs),
+    })
+    host.setNotice({
+      status: outcome.status,
+      headline:
+        outcome.status === 'success' ? 'Summary email sent' : 'Could not send summary email',
+      guidance: outcome.message,
+    })
+    host.setBusy(false)
+    host.notify()
+    return outcome.status === 'success'
+  } catch (caught: unknown) {
+    if (myRun !== host.getRunSeq()) {
+      return false
+    }
+    const status: JdeOutcomeStatus = caught instanceof OutcomeUnknownError ? 'unknown' : 'failure'
+    const guidance = caught instanceof Error ? caught.message : String(caught)
+    host.recordActivity({
+      orchestration: binding.name,
+      label: binding.label,
+      mode: binding.mode,
+      status,
+      durationMs: Math.max(0, host.env.now() - startedAt),
+      message: guidance,
+      inputsSummary: summarizeInputs(inputs),
+    })
+    host.setNotice({ status, headline: 'Could not send summary email', guidance })
+    host.setBusy(false)
+    host.notify()
+    return false
+  }
+}

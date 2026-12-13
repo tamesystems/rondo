@@ -1,10 +1,6 @@
 import {
-  addMediaObjectText,
   assertNever,
-  callAisFormService,
   createResourceCache,
-  downloadMediaObjectFile,
-  downloadUbeReportPdf,
   executeWidget,
   extractNextPageHref,
   fetchDataServiceNextPage,
@@ -13,16 +9,11 @@ import {
   getMediaObjectText,
   listMediaObjects,
   OutcomeUnknownError,
-  pollUbeJobStatus,
-  SERVICE_VERSION_2,
-  submitUbeReport,
-  uploadMediaObjectFile,
   validateE1AppLaunch,
   validateE1UbeLaunch,
   validateFastPathCommand,
   type E1AppLaunchRequest,
   type EnterpriseOne,
-  type FormServiceCommand,
   type MediaObjectDownloadResult,
   type ResourceCache,
   type UbeJobStatusResult,
@@ -31,19 +22,16 @@ import {
   type UbeSubmitResult,
 } from '@tamesystems/rondo-host'
 
-import { collectBlocksInTree, walkBlockTree } from './block-descriptors.ts'
 import {
   clearBulkLedger,
   clearBulkLedgerAsync,
   clearMutationCheckpointAsync,
   defaultStackRuntimeEnv,
-  holdStackBulkLock,
   readBulkLedger,
   readBulkLedgerAsync,
   readMutationCheckpoint,
   readMutationCheckpointAsync,
   readWhileBulkIdle,
-  writeBulkLedgerAsync,
   writeMutationCheckpointAsync,
   type BulkLedgerRecord,
   type BulkRowOutcome,
@@ -67,12 +55,13 @@ import {
   type TagSnapshot,
 } from './ignition-tags.ts'
 import { clampLabelCopies, renderZplLabel } from './label-print.ts'
+import { recoverInterruptedRunsAsync, type JournalRunRecord } from './mutation-journal.ts'
 import {
-  recoverInterruptedRunsAsync,
-  updateJournalStep,
-  upsertJournalRunAsync,
-  type JournalRunRecord,
-} from './mutation-journal.ts'
+  readOfflineQueueAsync,
+  type OfflineQueueEntry,
+  type OfflineSyncResult,
+} from './offline-queue.ts'
+import { buildOrchestrationPayload } from './payload.ts'
 import {
   collectAutoLoadAttachments,
   computeCafeOneSignalPatch,
@@ -81,11 +70,22 @@ import {
   type ReactiveResourcePlan,
 } from './resources.ts'
 import {
-  buildNewJournalRun,
-  executeJournalRun,
-  resolveBlobStore,
-  stageTransactionBlobs,
-} from './transaction-runner.ts'
+  classifyScannedBarcode,
+  evaluateScanSubmission,
+  parseGs1Barcode,
+  type ClassifiedScan,
+} from './scan.ts'
+import { checkScriptRuntimeSupport } from './script-capabilities.ts'
+import {
+  addSessionNativeAttachmentNote,
+  downloadSessionNativeAttachmentFile,
+  loadSessionNativeAttachments,
+  sendSessionEmailSummary,
+  uploadSessionBinaryAttachment,
+  uploadSessionNativeAttachmentFile,
+} from './session-attachments.ts'
+import { retrySessionFailedBulkRows, runSessionBulkAction } from './session-bulk.ts'
+import type { SessionControllerHost } from './session-controller-host.ts'
 import {
   sessionPhaseOf,
   stackSessionFSM,
@@ -95,42 +95,57 @@ import {
   type SessionFsmSnapshot,
 } from './session-fsm.ts'
 import {
-  discardOfflineEntryAsync,
-  enqueueOfflineMutationAsync,
-  flushOfflineQueueAsync,
-  readOfflineQueueAsync,
-  requeueOfflineEntryAsync,
-  type OfflineQueueEntry,
-  type OfflineSyncResult,
-} from './offline-queue.ts'
-import { AIS_DATA_SERVICE, buildDataServicePayload, buildOrchestrationPayload } from './payload.ts'
+  actionsRequireFormValidation,
+  clearStaleSelectionsForStateKey,
+  collectCardLiveMetrics,
+  collectCardUdcs,
+  extractNumericWidgetValue,
+  extractResult,
+  filterReadOnlyActions,
+  findMatchingEditableTable,
+  invokeBindingPayload,
+  isPlainRecord,
+  MAX_ACTIVITY_ENTRIES,
+  needsConfirmation,
+  outcomeHeadline,
+  readCafeOneOverrides,
+  resolveInputs,
+  resolveRepeatingRows,
+  summarizeGridErrors,
+  summarizeInputs,
+  summarizeReconcilePayload,
+  validateCardFormsForGuard,
+  validateFormFields,
+  validateFormRules,
+  withClearedAttachmentPreview,
+  type CallAction,
+  type OpenAppAction,
+} from './session-helpers.ts'
 import {
-  classifyScannedBarcode,
-  evaluateScanSubmission,
-  parseGs1Barcode,
-  type ClassifiedScan,
-} from './scan.ts'
-import { checkScriptRuntimeSupport } from './script-capabilities.ts'
+  discardSessionJournalRun,
+  discardSessionOfflineEntry,
+  enqueueSessionOfflineMutation,
+  resolveSessionUnconfirmedJournalStep,
+  resumeSessionJournalRun,
+  retrySessionOfflineEntry,
+  runSessionTransaction,
+  runSessionTransactionAction,
+  syncSessionOfflineQueue,
+  syncSessionQueuedTransactions,
+} from './session-transactions.ts'
+import { checkSessionUbeJobStatus, fetchSessionUbePdf, runSessionUbeReport } from './session-ube.ts'
 import type {
   BindingExpr,
   FormFieldSpec,
   FormValidationRule,
   LiteralValue,
   OrchestrationBinding,
-  PredicateExpr,
   StackAction,
-  StackBlock,
-  StackCard,
   StackScript,
   StackSpec,
   TableBulkActionSpec,
 } from './spec.ts'
-import {
-  collectTableValidationErrors,
-  computeMetricValue,
-  formatCellValue,
-  readAllowedUrlParams,
-} from './table-utils.ts'
+import { collectTableValidationErrors, readAllowedUrlParams } from './table-utils.ts'
 
 // Pure session controller for executing a StackSpec (zero UI runtime dependency).
 
@@ -228,705 +243,6 @@ export interface StackSessionSnapshot {
 
 const INITIAL_RECONCILE_CHECK: ReconcileCheckState = { phase: 'unchecked' }
 
-function summarizeReconcilePayload(
-  extracted: unknown,
-  summaryTemplate: string | undefined,
-  ctxFor: (item?: Record<string, unknown>) => EvalContext,
-): string {
-  const firstRow =
-    Array.isArray(extracted) && extracted.length > 0 && isPlainRecord(extracted[0])
-      ? extracted[0]
-      : undefined
-  const evidenceItem = isPlainRecord(extracted) ? extracted : firstRow
-  if (summaryTemplate !== undefined && summaryTemplate.trim() !== '') {
-    const rendered = evaluateText({ $template: summaryTemplate }, ctxFor(evidenceItem)).trim()
-    if (rendered !== '') {
-      return rendered
-    }
-  }
-  if (Array.isArray(extracted)) {
-    const noun = extracted.length === 1 ? 'record' : 'records'
-    return firstRow
-      ? `JD Edwards returned ${extracted.length} ${noun} (${summarizeInputs(firstRow)}).`
-      : `JD Edwards returned ${extracted.length} ${noun}.`
-  }
-  if (isPlainRecord(extracted)) {
-    return `JD Edwards replied: ${summarizeInputs(extracted)}.`
-  }
-  return `JD Edwards replied: ${formatDisplayValue(extracted)}.`
-}
-
-const MAX_ACTIVITY_ENTRIES = 100
-
-function summarizeInputs(inputs: Readonly<Record<string, unknown>>): string {
-  const pairs = Object.entries(inputs).slice(0, 6)
-  if (pairs.length === 0) {
-    return '(no inputs)'
-  }
-  return pairs
-    .map(([key, value]) => {
-      const text = formatDisplayValue(value)
-      return `${key}=${text.length > 40 ? `${text.slice(0, 40)}…` : text}`
-    })
-    .join(', ')
-}
-
-type CallAction = Extract<StackAction, { type: 'callOrchestration' }>
-type OpenAppAction = Extract<StackAction, { type: 'openE1App' }>
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function findTableBlocksInList(
-  blocks: readonly StackBlock[],
-  out: Extract<StackBlock, { kind: 'table' }>[],
-): void {
-  out.push(
-    ...collectBlocksInTree(
-      blocks,
-      (block): block is Extract<StackBlock, { kind: 'table' }> => block.kind === 'table',
-    ),
-  )
-}
-
-function findMatchingEditableTable(
-  spec: StackSpec,
-  predicate: (table: Extract<StackBlock, { kind: 'table' }>) => boolean,
-): Extract<StackBlock, { kind: 'table' }> | undefined {
-  const tables: Extract<StackBlock, { kind: 'table' }>[] = []
-  for (const card of spec.cards) {
-    findTableBlocksInList(card.blocks, tables)
-  }
-  return tables.find(predicate)
-}
-
-function summarizeBulkRowIds(
-  table: Extract<StackBlock, { kind: 'table' }> | undefined,
-  rows: readonly Readonly<Record<string, unknown>>[],
-): string | undefined {
-  const firstCol = table?.columns[0]
-  if (firstCol === undefined) {
-    return undefined
-  }
-  const ids = rows
-    .map((row) => formatDisplayValue(readPath(row, firstCol.key)).trim())
-    .filter((val) => val !== '')
-  if (ids.length === 0) {
-    return undefined
-  }
-  const shown = ids.slice(0, 3).join(', ')
-  const suffix = ids.length > 3 ? ` (+${ids.length - 3} more)` : ''
-  return `${firstCol.label}: ${shown}${suffix}`
-}
-
-function summarizeBulkSubtotal(
-  table: Extract<StackBlock, { kind: 'table' }> | undefined,
-  rows: readonly Readonly<Record<string, unknown>>[],
-): string | undefined {
-  const sumCol = table?.columns.find((col) => col.summary === 'sum')
-  if (sumCol === undefined) {
-    return undefined
-  }
-  const total = computeMetricValue(rows, 'sum', sumCol.key, sumCol.formula)
-  const formatted = formatCellValue(total, sumCol.format ?? 'number', {
-    decimalShift: sumCol.decimalShift,
-    currencyCode: sumCol.currencyCode,
-  })
-  return `${sumCol.label}: ${formatted}`
-}
-
-function summarizeBulkFixedInputs(bulk: TableBulkActionSpec): string | undefined {
-  const parts: string[] = []
-  for (const [key, expr] of Object.entries(bulk.inputs)) {
-    if (typeof expr === 'string' || typeof expr === 'number' || typeof expr === 'boolean') {
-      const cleanKey = key.replaceAll('_', ' ')
-      parts.push(`${cleanKey}: ${String(expr)}`)
-    }
-  }
-  return parts.length > 0 ? parts.slice(0, 2).join(' · ') : undefined
-}
-
-function isSandboxUser(user: EnterpriseOne['user'] | undefined, env: string): boolean {
-  return /(offline|sandbox|mock)/i.test(user?.userName ?? '') || /(offline|sandbox|mock)/i.test(env)
-}
-
-function formatBulkSuccessGuidance(
-  succeeded: number,
-  user: EnterpriseOne['user'] | undefined,
-): string {
-  const rowWord = succeeded === 1 ? 'row' : 'rows'
-  const env = user?.environment?.trim() || 'EnterpriseOne'
-  if (isSandboxUser(user, env)) {
-    return `All ${succeeded} selected ${rowWord} succeeded in Offline Sandbox (${env}) — no live JD Edwards records were modified.`
-  }
-  return `All ${succeeded} selected ${rowWord} succeeded in JD Edwards.`
-}
-
-function buildBulkConfirmPrompt(options: {
-  readonly spec: StackSpec
-  readonly bulk: TableBulkActionSpec
-  readonly binding: OrchestrationBinding
-  readonly rows: readonly Readonly<Record<string, unknown>>[]
-  readonly user: EnterpriseOne['user'] | undefined
-}): { readonly title: string; readonly message: string; readonly actionLabel: string } {
-  const { spec, bulk, binding, rows, user } = options
-  const rowNoun = rows.length === 1 ? 'row' : 'rows'
-  const table = findMatchingEditableTable(
-    spec,
-    (t) => t.bulkAction?.binding === bulk.binding && t.bulkAction?.label === bulk.label,
-  )
-  const summaryParts = [
-    summarizeBulkRowIds(table, rows),
-    summarizeBulkSubtotal(table, rows),
-    summarizeBulkFixedInputs(bulk),
-  ].filter((part): part is string => part !== undefined)
-  const env = user?.environment?.trim() || 'EnterpriseOne'
-  const envSentence = isSandboxUser(user, env)
-    ? `Offline Sandbox (${env}) simulation — no live JD Edwards records will be modified.`
-    : (binding.confirmMessage ??
-      `Run ${binding.label} for ${rows.length} selected ${rowNoun} in JD Edwards (${env})?`)
-  const message =
-    summaryParts.length > 0 ? `${summaryParts.join(' · ')}. ${envSentence}` : envSentence
-  return {
-    title: binding.confirmTitle
-      ? `${binding.confirmTitle} (${rows.length} ${rowNoun})`
-      : `${bulk.label} — ${rows.length} ${rowNoun}`,
-    message,
-    actionLabel: binding.confirmActionLabel ?? `${bulk.label} (${rows.length})`,
-  }
-}
-
-function summarizeGridErrors(
-  errors: readonly { readonly rowIndex: number; readonly message: string }[],
-): { readonly headline: string; readonly guidance: string } {
-  const count = errors.length
-  const first = errors[0]
-  return {
-    headline: `Fix ${count} invalid grid ${count === 1 ? 'cell' : 'cells'} before submitting`,
-    guidance: first
-      ? `Row ${first.rowIndex + 1}: ${first.message}`
-      : 'Review highlighted grid cells.',
-  }
-}
-
-function resolveRepeatingRows(
-  action: CallAction,
-  state: Readonly<Record<string, unknown>>,
-  buildCtx: (row: Record<string, unknown>) => EvalContext,
-): Record<string, unknown>[] {
-  if (!action.repeatingRowsPath?.trim()) {
-    return []
-  }
-  const rawRows = readPath(state, action.repeatingRowsPath)
-  if (!Array.isArray(rawRows)) {
-    return []
-  }
-  const records = rawRows.filter(isPlainRecord)
-  const mappings = action.repeatingInputs
-  if (mappings === undefined || Object.keys(mappings).length === 0) {
-    return records
-  }
-  return records.map((row) => resolveInputs(mappings, buildCtx(row)))
-}
-
-function resolveInputs(
-  inputs: Readonly<Record<string, BindingExpr>>,
-  ctx: EvalContext,
-): Record<string, unknown> {
-  const resolved: Record<string, unknown> = {}
-  for (const [name, expr] of Object.entries(inputs)) {
-    resolved[name] = evaluateExpr(expr, ctx)
-  }
-  return resolved
-}
-
-function extractResult(binding: OrchestrationBinding, response: unknown): unknown {
-  if (binding.resultPath === undefined || binding.resultPath.trim() === '') {
-    return response
-  }
-  const extracted = readPath(response, binding.resultPath)
-  return extracted === undefined ? response : extracted
-}
-
-function outcomeHeadline(binding: OrchestrationBinding, status: JdeOutcomeStatus): string {
-  if (status === 'success') {
-    return `${binding.label} succeeded`
-  }
-  if (status === 'failure') {
-    return `${binding.label} failed`
-  }
-  return `${binding.label} unconfirmed`
-}
-
-function needsConfirmation(action: CallAction, binding: OrchestrationBinding): boolean {
-  return (
-    binding.mode === 'mutation' && (action.confirm === true || binding.confirmMessage !== undefined)
-  )
-}
-
-function missingFieldMessage(field: FormFieldSpec): string {
-  if (field.kind === 'select' || field.kind === 'lookup') {
-    return `Choose ${field.label}.`
-  }
-  if (field.kind === 'switch') {
-    return `Turn on ${field.label} to continue.`
-  }
-  return `Enter ${field.label}.`
-}
-
-function validateNumberValue(field: FormFieldSpec, text: string): string | undefined {
-  const parsed = Number(text)
-  if (!Number.isFinite(parsed)) {
-    return 'Enter a valid number.'
-  }
-  if (field.min !== undefined && parsed < field.min) {
-    return `Must be at least ${field.min}.`
-  }
-  if (field.max !== undefined && parsed > field.max) {
-    return `Must be at most ${field.max}.`
-  }
-  return undefined
-}
-
-function validateMaxLength(field: FormFieldSpec, raw: unknown): string | undefined {
-  const isTextLike = field.kind === 'text' || field.kind === 'textarea' || field.kind === 'scan'
-  if (!isTextLike || field.maxLength === undefined || field.maxLength <= 0) {
-    return undefined
-  }
-  return formatDisplayValue(raw).length > field.maxLength
-    ? `Must be at most ${field.maxLength} characters.`
-    : undefined
-}
-
-function isExplicitBlankSelectOption(field: FormFieldSpec, raw: unknown): boolean {
-  return (
-    field.kind === 'select' &&
-    typeof raw === 'string' &&
-    raw.length > 0 &&
-    raw.trim() === '' &&
-    (field.options?.some((opt) => opt.value === raw || opt.value === ' ') ?? false)
-  )
-}
-
-function validateSingleField(field: FormFieldSpec, ctx: EvalContext): string | undefined {
-  const raw = readPath(ctx.state, field.stateKey)
-  const text = formatDisplayValue(raw).trim()
-  const isEmpty =
-    field.kind === 'switch' ? !raw : text === '' && !isExplicitBlankSelectOption(field, raw)
-  if (field.required === true && isEmpty) {
-    return missingFieldMessage(field)
-  }
-  if (isEmpty) {
-    return undefined
-  }
-  if (field.kind === 'number' || field.kind === 'quantity') {
-    return validateNumberValue(field, text)
-  }
-  return validateMaxLength(field, raw)
-}
-
-function validateFormFields(
-  fields: readonly FormFieldSpec[],
-  ctx: EvalContext,
-): Record<string, string> {
-  const errors: Record<string, string> = {}
-  for (const field of fields) {
-    if (field.visible !== undefined && !evaluatePredicate(field.visible, ctx)) {
-      continue
-    }
-    if (field.disabled !== undefined && evaluatePredicate(field.disabled, ctx)) {
-      continue
-    }
-    const problem = validateSingleField(field, ctx)
-    if (problem !== undefined) {
-      errors[field.stateKey] = problem
-    }
-  }
-  return errors
-}
-
-function validateFormRules(
-  validations: readonly FormValidationRule[] | undefined,
-  ctx: EvalContext,
-  fieldErrors: Record<string, string>,
-): string[] {
-  const formErrors: string[] = []
-  if (validations === undefined) {
-    return formErrors
-  }
-  for (const rule of validations) {
-    if (!evaluatePredicate(rule.when, ctx)) {
-      continue
-    }
-    const text =
-      evaluateText(rule.message, ctx).trim() || 'Check the form values before continuing.'
-    if (rule.fieldKey !== undefined && rule.fieldKey.trim() !== '') {
-      if (!(rule.fieldKey in fieldErrors)) {
-        fieldErrors[rule.fieldKey] = text
-      }
-    } else {
-      formErrors.push(text)
-    }
-  }
-  return formErrors
-}
-
-function collectVisibleCardForms(
-  blocks: readonly StackBlock[],
-  ctx: EvalContext,
-  out: Extract<StackBlock, { kind: 'form' }>[],
-): void {
-  walkBlockTree(blocks, (block) => {
-    if (
-      'visible' in block &&
-      block.visible !== undefined &&
-      !evaluatePredicate(block.visible, ctx)
-    ) {
-      return false
-    }
-    if (block.kind === 'form') {
-      out.push(block)
-    }
-    return undefined
-  })
-}
-
-function collectGuardMissingStateKeys(
-  expr: PredicateExpr | undefined,
-  ctx: EvalContext,
-  out: Set<string>,
-): void {
-  if (expr === undefined || evaluatePredicate(expr, ctx)) {
-    return
-  }
-  if (expr.op === 'and') {
-    for (const clause of expr.clauses) {
-      collectGuardMissingStateKeys(clause, ctx, out)
-    }
-    return
-  }
-  if (
-    expr.op === 'nonEmpty' &&
-    typeof expr.value === 'object' &&
-    expr.value !== null &&
-    '$state' in expr.value
-  ) {
-    out.add(expr.value.$state)
-  }
-}
-
-function validateCardFormsForGuard(
-  card: StackCard | undefined,
-  guardExpr: PredicateExpr | undefined,
-  ctx: EvalContext,
-): {
-  readonly fieldErrors: Record<string, string>
-  readonly formErrors: string[]
-} {
-  const fieldErrors: Record<string, string> = {}
-  const formErrors: string[] = []
-  if (card === undefined) {
-    return { fieldErrors, formErrors }
-  }
-  const forms: Extract<StackBlock, { kind: 'form' }>[] = []
-  collectVisibleCardForms(card.blocks, ctx, forms)
-  const missingGuardKeys = new Set<string>()
-  collectGuardMissingStateKeys(guardExpr, ctx, missingGuardKeys)
-  for (const form of forms) {
-    Object.assign(fieldErrors, validateFormFields(form.fields, ctx))
-    formErrors.push(...validateFormRules(form.validations, ctx, fieldErrors))
-    for (const field of form.fields) {
-      if (field.stateKey in fieldErrors || !missingGuardKeys.has(field.stateKey)) {
-        continue
-      }
-      if (field.visible !== undefined && !evaluatePredicate(field.visible, ctx)) {
-        continue
-      }
-      if (field.disabled !== undefined && evaluatePredicate(field.disabled, ctx)) {
-        continue
-      }
-      fieldErrors[field.stateKey] = missingFieldMessage(field)
-    }
-  }
-  return { fieldErrors, formErrors }
-}
-
-function actionsRequireFormValidation(actions: readonly StackAction[]): boolean {
-  return actions.some(
-    (step) =>
-      step.type === 'callOrchestration' || step.type === 'runScript' || step.type === 'openE1App',
-  )
-}
-
-function filterReadOnlyActions(spec: StackSpec, actions: readonly StackAction[]): StackAction[] {
-  return actions.filter((action) => {
-    if (action.type === 'callOrchestration') {
-      return spec.orchestrations[action.binding]?.mode === 'query'
-    }
-    if (action.type === 'runScript') {
-      return spec.scripts?.[action.scriptId]?.mutates !== true
-    }
-    if (action.type === 'writeTag' || action.type === 'runTransaction') {
-      return false
-    }
-    return true
-  })
-}
-
-function readCafeOneOverrides(
-  e1: EnterpriseOne,
-  cafeOneParams: Readonly<Record<string, string>> | undefined,
-): Record<string, string> {
-  if (cafeOneParams === undefined || e1.readCafeOneInterconnect === undefined) {
-    return {}
-  }
-  const out: Record<string, string> = {}
-  for (const [stateKey, interconnectKey] of Object.entries(cafeOneParams)) {
-    const val =
-      e1.readCafeOneInterconnect(interconnectKey, false) ??
-      e1.readCafeOneInterconnect(interconnectKey, true)
-    if (val !== undefined && val !== '') {
-      out[stateKey] = val
-    }
-  }
-  return out
-}
-
-function collectCardUdcs(
-  blocks: readonly StackBlock[],
-): readonly { readonly sy: string; readonly rt: string }[] {
-  const out: { readonly sy: string; readonly rt: string }[] = []
-  const seen = new Set<string>()
-  walkBlockTree(blocks, (block) => {
-    if (block.kind !== 'form') {
-      return
-    }
-    for (const field of block.fields) {
-      if (field.udc && field.udc.sy.trim() !== '' && field.udc.rt.trim() !== '') {
-        const key = `${field.udc.sy.trim().toUpperCase()}_${field.udc.rt.trim().toUpperCase()}`
-        if (!seen.has(key)) {
-          seen.add(key)
-          out.push({
-            sy: field.udc.sy.trim().toUpperCase(),
-            rt: field.udc.rt.trim().toUpperCase(),
-          })
-        }
-      }
-    }
-  })
-  return out
-}
-
-function collectCardLiveMetrics(
-  blocks: readonly StackBlock[],
-): readonly { readonly id: string; readonly watchlistId?: string; readonly widgetId?: string }[] {
-  const out: { readonly id: string; readonly watchlistId?: string; readonly widgetId?: string }[] =
-    []
-  walkBlockTree(blocks, (block) => {
-    if (block.kind !== 'metrics') {
-      return
-    }
-    for (const item of block.items) {
-      if (item.watchlistId || item.widgetId) {
-        out.push({
-          id: item.id,
-          ...(item.watchlistId ? { watchlistId: item.watchlistId } : {}),
-          ...(item.widgetId ? { widgetId: item.widgetId } : {}),
-        })
-      }
-    }
-  })
-  return out
-}
-
-function extractNumericWidgetValue(reply: unknown): number {
-  if (typeof reply === 'number' && Number.isFinite(reply)) {
-    return reply
-  }
-  if (typeof reply !== 'object' || reply === null) {
-    return 0
-  }
-  const record = reply as Record<string, unknown>
-  for (const key of ['value', 'count', 'total', 'records']) {
-    const raw = record[key]
-    if (typeof raw === 'number' && Number.isFinite(raw)) {
-      return raw
-    }
-    if (typeof raw === 'string' && raw.trim() !== '' && Number.isFinite(Number(raw))) {
-      return Number(raw)
-    }
-  }
-  return 0
-}
-
-async function invokeFormServiceBinding(
-  e1: EnterpriseOne,
-  binding: OrchestrationBinding,
-  resolvedInputs: Readonly<Record<string, unknown>>,
-): Promise<unknown> {
-  const fs = binding.formService
-  if (fs === undefined) {
-    return {}
-  }
-  const formActions: FormServiceCommand[] = []
-  for (const [inputKey, controlId] of Object.entries(fs.controlMap ?? {})) {
-    const val = resolvedInputs[inputKey]
-    if (val !== undefined && val !== null) {
-      formActions.push({
-        command: 'SetControlValue',
-        controlID: controlId,
-        value: formatDisplayValue(val),
-      })
-    }
-  }
-  if (fs.submitControlId?.trim()) {
-    formActions.push({ command: 'DoAction', controlID: fs.submitControlId.trim() })
-  }
-  const result = await callAisFormService(e1.client, {
-    formName: fs.formName,
-    version: fs.version,
-    formServiceAction: fs.formServiceAction,
-    formActions: formActions.length > 0 ? formActions : undefined,
-    returnControlIDs: fs.returnControlIDs,
-    maxPageSize: fs.maxPageSize !== undefined ? String(fs.maxPageSize) : undefined,
-  })
-  const allErrors = [...result.errors, ...result.sysErrors]
-  if (allErrors.length > 0) {
-    return {
-      jde__status: 'ERROR',
-      message: allErrors.map((e) => e.description || e.title).join('; '),
-      formErrors: allErrors,
-      fields: result.fields,
-      rows: result.rows,
-    }
-  }
-  return {
-    jde__status: 'SUCCESS',
-    title: result.title,
-    fields: result.fields,
-    rows: result.rows,
-    warnings: result.warnings,
-  }
-}
-
-function invokeBindingPayload(
-  e1: EnterpriseOne,
-  binding: OrchestrationBinding,
-  resolvedInputs: Readonly<Record<string, unknown>>,
-  payload: ReturnType<typeof buildOrchestrationPayload>,
-): Promise<unknown> {
-  if (binding.formService !== undefined) {
-    return invokeFormServiceBinding(e1, binding, resolvedInputs)
-  }
-  if (binding.dataService !== undefined && binding.mode === 'query') {
-    if (e1.client.callAISService === undefined) {
-      return Promise.reject(
-        new Error('AIS Data Service (/dataservice.ais) is not exposed in this environment.'),
-      )
-    }
-    return e1.client.callAISService(
-      AIS_DATA_SERVICE,
-      buildDataServicePayload(binding.dataService, resolvedInputs),
-      { version: SERVICE_VERSION_2 },
-    )
-  }
-  return e1.client.invoke(binding.name, payload)
-}
-
-function validatePdfBytes(bytes: Uint8Array): string | undefined {
-  if (bytes.byteLength < 64) {
-    return 'This PDF file is empty or incomplete and cannot be previewed inline.'
-  }
-  const head = new TextDecoder('latin1').decode(bytes.subarray(0, 16))
-  if (!head.startsWith('%PDF-')) {
-    return 'This attachment is not a valid PDF document.'
-  }
-  const body = new TextDecoder('latin1').decode(bytes)
-  if (!body.includes('%%EOF') || (!body.includes('/Root') && !body.includes('/Catalog'))) {
-    return 'This PDF file is missing required document structure and cannot be previewed inline.'
-  }
-  return undefined
-}
-
-function isNotFoundAttachmentError(caught: unknown): boolean {
-  const msg = caught instanceof Error ? caught.message : String(caught)
-  return /404|not found|no media object|does not exist/i.test(msg)
-}
-
-function withClearedAttachmentPreview(
-  state: Readonly<Record<string, unknown>>,
-  stateKey: string,
-  value: unknown,
-): Record<string, unknown> {
-  const next: Record<string, unknown> = { ...state, [stateKey]: value }
-  delete next[`__mo_preview_${stateKey}`]
-  delete next[`__mo_modal_${stateKey}`]
-  return next
-}
-
-function clearStaleSelectionsForStateKey(
-  state: Readonly<Record<string, unknown>>,
-  targetStateKey: string,
-  spec: StackSpec | undefined,
-): Record<string, unknown> {
-  if (spec === undefined) {
-    return { ...state }
-  }
-  const next: Record<string, unknown> = { ...state }
-  for (const card of spec.cards) {
-    for (const block of card.blocks) {
-      if (block.kind === 'table' && block.rowsPath === targetStateKey) {
-        delete next[`__selected_${block.id}`]
-      }
-    }
-  }
-  return next
-}
-
-function readFileAsBase64(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = () => {
-      const raw = typeof reader.result === 'string' ? reader.result : ''
-      const comma = raw.indexOf(',')
-      resolve(comma >= 0 ? raw.slice(comma + 1) : raw)
-    }
-    reader.onerror = () => reject(new Error(`Could not read file "${file.name}".`))
-    reader.readAsDataURL(file)
-  })
-}
-
-const DEFAULT_ATTACHMENT_EXTENSIONS: readonly string[] = [
-  '.pdf',
-  '.png',
-  '.jpg',
-  '.jpeg',
-  '.xlsx',
-  '.csv',
-  '.txt',
-]
-
-function validateBinaryAttachment(
-  file: File,
-  acceptedFileTypes?: readonly string[],
-  maxFileSizeMb = 5,
-): string | undefined {
-  const maxBytes = Math.max(1, maxFileSizeMb) * 1024 * 1024
-  if (file.size > maxBytes) {
-    return `"${file.name}" is larger than the ${maxFileSizeMb} MB attachment limit.`
-  }
-  const allowed =
-    acceptedFileTypes && acceptedFileTypes.length > 0
-      ? acceptedFileTypes
-      : DEFAULT_ATTACHMENT_EXTENSIONS
-  const lower = file.name.toLowerCase()
-  if (!allowed.some((ext) => lower.endsWith(ext.trim().toLowerCase()))) {
-    return `"${file.name}" is not an allowed file type (${allowed.join(', ')}).`
-  }
-  return undefined
-}
-
 export class StackSession {
   #spec: StackSpec | undefined
   #e1: EnterpriseOne | undefined
@@ -982,6 +298,7 @@ export class StackSession {
   #fsm: SessionFsmSnapshot = stackSessionFSM.getInitialSnapshot()
   #runSeq = 0
   #disposed = false
+  readonly #host: SessionControllerHost
 
   constructor(onChange: () => void, runtimeEnv?: StackRuntimeEnv) {
     this.#onChange = () => {
@@ -990,8 +307,75 @@ export class StackSession {
       }
     }
     this.#env = runtimeEnv ?? defaultStackRuntimeEnv()
+    this.#host = this.#createControllerHost()
     this.setTagBridge(this.#env.tagBridge)
     this.#bindSignalBridge()
+  }
+
+  #createControllerHost(): SessionControllerHost {
+    return {
+      env: this.#env,
+      resourceCache: this.#resourceCache,
+      previewBlobUrls: this.#previewBlobUrls,
+      isDisposed: () => this.#disposed,
+      getSpec: () => this.#spec,
+      getActiveSpecId: () => this.#activeSpecId,
+      getEnterpriseOne: () => this.#e1,
+      getState: () => this.#state,
+      setStateRecord: (next) => {
+        this.#state = next
+      },
+      getRunSeq: () => this.#runSeq,
+      nextRunSeq: () => {
+        this.#runSeq += 1
+        return this.#runSeq
+      },
+      nextActivitySeq: () => this.#activitySeq + 1,
+      nextTxSeq: () => {
+        this.#txSeq += 1
+        return this.#txSeq
+      },
+      setBusy: (busy) => {
+        this.#busy = busy
+      },
+      getNotice: () => this.#notice,
+      setNotice: (notice) => {
+        this.#notice = notice
+      },
+      setLastResponse: (reply) => {
+        this.#lastResponse = reply
+      },
+      getJournalRuns: () => this.#journalRuns,
+      setJournalRuns: (runs) => {
+        this.#journalRuns = runs
+      },
+      getOfflineQueue: () => this.#offlineQueue,
+      setOfflineQueue: (entries) => {
+        this.#offlineQueue = entries
+      },
+      getBulkSummary: () => this.#bulkSummary,
+      setBulkSummary: (summary) => {
+        this.#bulkSummary = summary
+      },
+      setBulkProgress: (progress) => {
+        this.#bulkProgress = progress
+      },
+      setRecoveredBulk: (ledger) => {
+        this.#recoveredBulk = ledger
+      },
+      getTagSnapshot: () => this.#tagSnapshot(),
+      context: (item) => this.context(item),
+      notify: () => this.#onChange(),
+      revokePreviewBlobUrl: (stateKey) => this.#revokePreviewBlobUrl(stateKey),
+      recordActivity: (entry) => this.#recordActivity(entry),
+      transitionPhase: (event) => this.#transitionPhase(event),
+      preflightMutationGate: (options) => this.#preflightMutationGate(options),
+      blockIfBulkGridInvalid: (spec, bulk, rows) => this.#blockIfBulkGridInvalid(spec, bulk, rows),
+      withCloseGuard: (active, task) => this.#withCloseGuard(active, task),
+      promptConfirm: (request) => this.#promptConfirm(request),
+      invalidateResources: (resourceIds) => this.invalidateResources(resourceIds),
+      runActions: (actions, item) => this.runActions(actions, item),
+    }
   }
 
   /** Returns the declared `spec.approvals` policies for the active StackSpec. */
@@ -1611,216 +995,17 @@ export class StackSession {
     this.#onChange()
   }
 
-  #buildTransactionHooks(
-    spec: StackSpec,
-    transaction: NonNullable<StackSpec['transactions']>[string],
-    e1: EnterpriseOne,
-  ) {
-    const blobStore = resolveBlobStore(this.#env)
-    return {
-      spec,
-      transaction,
-      e1,
-      env: this.#env,
-      blobStore,
-      getEvalContext: (stepOutputs: Readonly<Record<string, unknown>>) => ({
-        ...this.context(),
-        steps: stepOutputs,
-      }),
-      invokeStepBinding: async (
-        binding: OrchestrationBinding,
-        resolvedInputs: Readonly<Record<string, unknown>>,
-      ) => {
-        const payload = buildOrchestrationPayload(binding, resolvedInputs)
-        const reply = await this.#withCloseGuard(binding.mode === 'mutation', () =>
-          invokeBindingPayload(e1, binding, resolvedInputs, payload),
-        )
-        return { reply, extracted: extractResult(binding, reply) }
-      },
-      onApplyTargetState: (stateKey: string, value: unknown) => {
-        this.#state = { ...this.#state, [stateKey]: value }
-      },
-      onRunUpdated: (_run: JournalRunRecord, activeRuns: readonly JournalRunRecord[]) => {
-        this.#journalRuns = activeRuns
-        this.#onChange()
-      },
-    }
-  }
-
-  #reportJournalRunResult(run: JournalRunRecord): void {
-    if (run.status === 'completed') {
-      this.#notice = {
-        status: 'success',
-        headline: `Completed ${run.label}`,
-        guidance: `All ${run.steps.length} transaction steps succeeded in EnterpriseOne.`,
-      }
-      this.invalidateResources()
-    } else if (run.status === 'paused_failed') {
-      const step = run.steps[run.currentStepIndex]
-      this.#notice = {
-        status: 'failure',
-        headline: `${run.label} paused at step ${run.currentStepIndex + 1}`,
-        guidance:
-          step?.message ??
-          'Correct inputs and click Resume to continue without re-running earlier steps.',
-      }
-    } else if (run.status === 'paused_unconfirmed') {
-      const step = run.steps[run.currentStepIndex]
-      this.#notice = {
-        status: 'unknown',
-        headline: `${run.label} has an unconfirmed step`,
-        guidance: step?.message ?? 'Verify in JD Edwards before confirming or retrying this step.',
-      }
-    }
-  }
-
-  #isOfflineForTransaction(forceOfflineQueue: boolean | undefined): boolean {
-    if (forceOfflineQueue === true) {
-      return true
-    }
-    return typeof navigator !== 'undefined' && navigator.onLine === false
-  }
-
   /** Runs (or queues offline) a declared durable multi-step `StackSpec.transactions` Saga. */
   async runTransaction(
     transactionId: string,
     options?: { readonly forceOfflineQueue?: boolean | undefined },
   ): Promise<JournalRunRecord | undefined> {
-    const spec = this.#spec
-    const e1 = this.#e1
-    const tx = spec?.transactions?.[transactionId]
-    if (this.#disposed || spec === undefined || e1 === undefined || tx === undefined) {
-      return undefined
-    }
-    const blobRefs = await stageTransactionBlobs(tx, this.#state, resolveBlobStore(this.#env))
-    const runId = `tx_${this.#env.now()}_${++this.#txSeq}`
-    if (this.#isOfflineForTransaction(options?.forceOfflineQueue) && tx.offlineQueueable === true) {
-      return this.#queueTransactionOffline(spec, transactionId, tx, runId, blobRefs)
-    }
-    if (
-      !this.#preflightMutationGate({
-        label: tx.label,
-        orchestration: transactionId,
-        mode: 'mutation',
-      })
-    ) {
-      return undefined
-    }
-    return this.#executeTransactionNow(spec, transactionId, tx, e1, runId, blobRefs)
-  }
-
-  async #queueTransactionOffline(
-    spec: StackSpec,
-    transactionId: string,
-    tx: NonNullable<StackSpec['transactions']>[string],
-    runId: string,
-    blobRefs: readonly import('./mutation-journal.ts').JournalBlobRef[],
-  ): Promise<JournalRunRecord> {
-    const queued = buildNewJournalRun({
-      runId,
-      specId: spec.meta.id,
-      transactionId,
-      transaction: tx,
-      blobRefs,
-      initialStatus: 'queued',
-      now: this.#env.now(),
-    })
-    this.#journalRuns = await upsertJournalRunAsync(queued, this.#env)
-    this.#notice = {
-      status: 'success',
-      headline: `Queued ${tx.label} offline`,
-      guidance: `Saved ${tx.steps.length} step(s) and ${blobRefs.length} attachment(s) locally for sync when back online.`,
-    }
-    this.#onChange()
-    return queued
-  }
-
-  async #executeTransactionNow(
-    spec: StackSpec,
-    transactionId: string,
-    tx: NonNullable<StackSpec['transactions']>[string],
-    e1: EnterpriseOne,
-    runId: string,
-    blobRefs: readonly import('./mutation-journal.ts').JournalBlobRef[],
-  ): Promise<JournalRunRecord> {
-    this.#busy = true
-    this.#onChange()
-    try {
-      const initial = buildNewJournalRun({
-        runId,
-        specId: spec.meta.id,
-        transactionId,
-        transaction: tx,
-        blobRefs,
-        initialStatus: 'running',
-        now: this.#env.now(),
-      })
-      const finalRun = await executeJournalRun(initial, this.#buildTransactionHooks(spec, tx, e1))
-      this.#reportJournalRunResult(finalRun)
-      return finalRun
-    } finally {
-      this.#busy = false
-      this.#onChange()
-    }
+    return runSessionTransaction(this.#host, transactionId, options)
   }
 
   /** Resumes a paused failed transaction strictly from its failed step without re-running prior steps. */
   async resumeJournalRun(runId: string): Promise<JournalRunRecord | undefined> {
-    const spec = this.#spec
-    const e1 = this.#e1
-    const run = this.#journalRuns.find((entry) => entry.runId === runId)
-    const tx = run !== undefined ? spec?.transactions?.[run.transactionId] : undefined
-    if (
-      this.#disposed ||
-      spec === undefined ||
-      e1 === undefined ||
-      run === undefined ||
-      tx === undefined ||
-      run.status !== 'paused_failed'
-    ) {
-      return undefined
-    }
-    this.#busy = true
-    this.#onChange()
-    try {
-      const finalRun = await executeJournalRun(
-        { ...run, status: 'running', updatedAt: this.#env.now() },
-        this.#buildTransactionHooks(spec, tx, e1),
-      )
-      this.#reportJournalRunResult(finalRun)
-      return finalRun
-    } finally {
-      this.#busy = false
-      this.#onChange()
-    }
-  }
-
-  #buildResolvedUnconfirmedRun(
-    run: JournalRunRecord,
-    resolution: 'confirmed-succeeded' | 'explicit-retry',
-    confirmedOutput?: unknown,
-  ): JournalRunRecord {
-    const step = run.steps[run.currentStepIndex]
-    if (resolution === 'confirmed-succeeded' && step !== undefined) {
-      const stepOutputs =
-        confirmedOutput !== undefined
-          ? { ...run.stepOutputs, [step.stepId]: confirmedOutput }
-          : run.stepOutputs
-      return updateJournalStep(
-        run,
-        run.currentStepIndex,
-        { status: 'succeeded', message: 'Confirmed in JD Edwards by operator.' },
-        { status: 'running', currentStepIndex: run.currentStepIndex + 1, stepOutputs },
-        this.#env.now(),
-      )
-    }
-    return updateJournalStep(
-      run,
-      run.currentStepIndex,
-      { status: 'pending', message: 'Operator confirmed absent in JDE; retrying step.' },
-      { status: 'running' },
-      this.#env.now(),
-    )
+    return resumeSessionJournalRun(this.#host, runId)
   }
 
   /** Resolves an unconfirmed step after the operator checks JD Edwards (`confirmed-succeeded` or `explicit-retry`). */
@@ -1829,81 +1014,17 @@ export class StackSession {
     resolution: 'confirmed-succeeded' | 'explicit-retry',
     confirmedOutput?: unknown,
   ): Promise<JournalRunRecord | undefined> {
-    const spec = this.#spec
-    const e1 = this.#e1
-    const run = this.#journalRuns.find((entry) => entry.runId === runId)
-    const tx = run !== undefined ? spec?.transactions?.[run.transactionId] : undefined
-    if (
-      this.#disposed ||
-      spec === undefined ||
-      e1 === undefined ||
-      run === undefined ||
-      tx === undefined ||
-      run.status !== 'paused_unconfirmed'
-    ) {
-      return undefined
-    }
-    const nextRun = this.#buildResolvedUnconfirmedRun(run, resolution, confirmedOutput)
-    this.#busy = true
-    this.#onChange()
-    try {
-      const finalRun = await executeJournalRun(nextRun, this.#buildTransactionHooks(spec, tx, e1))
-      this.#reportJournalRunResult(finalRun)
-      return finalRun
-    } finally {
-      this.#busy = false
-      this.#onChange()
-    }
+    return resolveSessionUnconfirmedJournalStep(this.#host, runId, resolution, confirmedOutput)
   }
 
   /** Discards a paused or queued transaction and deletes any un-uploaded staged blobs. */
   async discardJournalRun(runId: string): Promise<void> {
-    const run = this.#journalRuns.find((entry) => entry.runId === runId)
-    if (run === undefined) {
-      return
-    }
-    const blobStore = resolveBlobStore(this.#env)
-    for (const ref of run.blobRefs) {
-      if (!ref.uploaded) {
-        await blobStore.remove(ref.blobId)
-      }
-    }
-    this.#journalRuns = await upsertJournalRunAsync(
-      { ...run, status: 'discarded', updatedAt: this.#env.now() },
-      this.#env,
-    )
-    this.#onChange()
+    return discardSessionJournalRun(this.#host, runId)
   }
 
   /** Synchronizes all offline-queued multi-step transactions in strict FIFO order. */
   async syncQueuedTransactions(): Promise<readonly JournalRunRecord[]> {
-    const spec = this.#spec
-    const e1 = this.#e1
-    if (this.#disposed || spec === undefined || e1 === undefined) {
-      return []
-    }
-    const queued = this.#journalRuns.filter((entry) => entry.status === 'queued')
-    const results: JournalRunRecord[] = []
-    this.#busy = true
-    this.#onChange()
-    try {
-      for (const run of queued) {
-        const tx = spec.transactions?.[run.transactionId]
-        if (tx === undefined) {
-          continue
-        }
-        const finalRun = await executeJournalRun(
-          { ...run, status: 'running', updatedAt: this.#env.now() },
-          this.#buildTransactionHooks(spec, tx, e1),
-        )
-        results.push(finalRun)
-        this.#reportJournalRunResult(finalRun)
-      }
-      return results
-    } finally {
-      this.#busy = false
-      this.#onChange()
-    }
+    return syncSessionQueuedTransactions(this.#host)
   }
 
   async #runTransactionAction(
@@ -1912,31 +1033,7 @@ export class StackSession {
     remaining: readonly StackAction[],
     item?: Record<string, unknown>,
   ): Promise<boolean> {
-    const tx = spec.transactions?.[action.transactionId]
-    if (tx === undefined) {
-      return false
-    }
-    const needsConfirm = Boolean(action.confirm || tx.confirmMessage?.trim())
-    const executeNow = async (): Promise<boolean> => {
-      const result = await this.runTransaction(action.transactionId)
-      const ok = result?.status === 'completed' || result?.status === 'queued'
-      if (ok && action.onSuccess) {
-        await this.runActions(action.onSuccess, item)
-      }
-      return ok
-    }
-    if (needsConfirm) {
-      this.#promptConfirm({
-        title: tx.confirmTitle?.trim() || `Run ${tx.label}?`,
-        message: tx.confirmMessage?.trim() || `Execute all ${tx.steps.length} steps in JD Edwards?`,
-        actionLabel: tx.confirmActionLabel?.trim() || tx.label,
-        run: executeNow,
-        remaining,
-        item,
-      })
-      return false
-    }
-    return executeNow()
+    return runSessionTransactionAction(this.#host, spec, action, remaining, item)
   }
 
   /** Clears any active inline Media Object document preview for `stateKey`. */
@@ -2028,56 +1125,7 @@ export class StackSession {
     keyValues: readonly string[],
     preservePreview = false,
   ): Promise<boolean> {
-    const e1 = this.#e1
-    if (this.#disposed || e1 === undefined) {
-      return false
-    }
-    const myRun = this.#runSeq
-    this.#busy = true
-    this.#onChange()
-    try {
-      const [text, items] = await Promise.all([
-        getMediaObjectText(e1.client, structure, keyValues).catch((caught: unknown) => {
-          if (isNotFoundAttachmentError(caught)) {
-            return ''
-          }
-          throw caught
-        }),
-        listMediaObjects(e1.client, structure, keyValues).catch((caught: unknown) => {
-          if (isNotFoundAttachmentError(caught)) {
-            return []
-          }
-          throw caught
-        }),
-      ])
-      if (myRun !== this.#runSeq) {
-        return false
-      }
-      const payload = {
-        text,
-        attachments: items.map((item) => ({
-          sequence: item.sequence,
-          name: item.name,
-          type: item.type,
-          url: item.link,
-        })),
-      }
-      this.#state = preservePreview
-        ? { ...this.#state, [stateKey]: payload }
-        : withClearedAttachmentPreview(this.#state, stateKey, payload)
-      this.#busy = false
-      this.#onChange()
-      return true
-    } catch (caught: unknown) {
-      this.#busy = false
-      this.#notice = {
-        status: 'failure',
-        headline: 'Could not load attachments',
-        guidance: caught instanceof Error ? caught.message : String(caught),
-      }
-      this.#onChange()
-      return false
-    }
+    return loadSessionNativeAttachments(this.#host, stateKey, structure, keyValues, preservePreview)
   }
 
   /** Appends a plain-text Media Object note (`F00165`) directly via AIS and refreshes the list. */
@@ -2088,34 +1136,14 @@ export class StackSession {
     text: string,
     draftKey?: string,
   ): Promise<boolean> {
-    const e1 = this.#e1
-    if (this.#disposed || e1 === undefined || text.trim() === '') {
-      return false
-    }
-    this.#busy = true
-    this.#onChange()
-    try {
-      await addMediaObjectText(e1.client, structure, keyValues, text.trim())
-      this.#resourceCache.invalidate(`mo:${structure}:${keyValues.join('|')}`)
-      if (draftKey !== undefined && draftKey !== '') {
-        this.#state = {
-          ...this.#state,
-          [draftKey]: '',
-          [`__mo_composer_${stateKey}`]: false,
-          [`__mo_note_added_${stateKey}`]: Date.now(),
-        }
-      }
-      return await this.loadNativeAttachments(stateKey, structure, keyValues, true)
-    } catch (caught: unknown) {
-      this.#busy = false
-      this.#notice = {
-        status: 'failure',
-        headline: 'Could not save attachment note',
-        guidance: caught instanceof Error ? caught.message : String(caught),
-      }
-      this.#onChange()
-      return false
-    }
+    return addSessionNativeAttachmentNote(
+      this.#host,
+      stateKey,
+      structure,
+      keyValues,
+      text,
+      draftKey,
+    )
   }
 
   /** Uploads a binary photo/file directly to JD Edwards Media Objects (`F00165`) and refreshes the list. */
@@ -2125,39 +1153,7 @@ export class StackSession {
     keyValues: readonly string[],
     file: { readonly fileName: string; readonly mimeType: string; readonly bytes: Uint8Array },
   ): Promise<boolean> {
-    const e1 = this.#e1
-    if (this.#disposed || e1 === undefined) {
-      return false
-    }
-    this.#busy = true
-    this.#onChange()
-    try {
-      await uploadMediaObjectFile(e1.client, {
-        moStructure: structure,
-        moKey: keyValues,
-        fileName: file.fileName,
-        mimeType: file.mimeType,
-        bytes: file.bytes,
-      })
-      this.#resourceCache.invalidate(`mo:${structure}:${keyValues.join('|')}`)
-      const refreshed = await this.loadNativeAttachments(stateKey, structure, keyValues)
-      this.#notice = {
-        status: 'success',
-        headline: 'Attachment uploaded',
-        guidance: `Uploaded "${file.fileName}" directly to JD Edwards Media Objects.`,
-      }
-      this.#onChange()
-      return refreshed
-    } catch (caught: unknown) {
-      this.#busy = false
-      this.#notice = {
-        status: 'failure',
-        headline: 'Could not upload attachment',
-        guidance: caught instanceof Error ? caught.message : String(caught),
-      }
-      this.#onChange()
-      return false
-    }
+    return uploadSessionNativeAttachmentFile(this.#host, stateKey, structure, keyValues, file)
   }
 
   /** Downloads a binary Media Object (`F00165`) file and caches its preview data URI in session state. */
@@ -2168,103 +1164,24 @@ export class StackSession {
     sequence: number,
     fileName?: string,
   ): Promise<MediaObjectDownloadResult | undefined> {
-    const e1 = this.#e1
-    if (this.#disposed || e1 === undefined) {
-      return undefined
-    }
-    this.#busy = true
-    this.#onChange()
-    try {
-      const downloaded = await downloadMediaObjectFile(e1.client, {
-        moStructure: structure,
-        moKey: keyValues,
-        sequence,
-        fileName,
-      })
-      this.#revokePreviewBlobUrl(stateKey)
-      const isPdf =
-        downloaded.mimeType.toLowerCase().includes('pdf') ||
-        downloaded.fileName.toLowerCase().endsWith('.pdf')
-      const previewError = isPdf ? validatePdfBytes(downloaded.bytes) : undefined
-      let previewUrl: string | undefined
-      if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
-        previewUrl = URL.createObjectURL(
-          new Blob([Uint8Array.from(downloaded.bytes)], { type: downloaded.mimeType }),
-        )
-        this.#previewBlobUrls.set(stateKey, previewUrl)
-      }
-      this.#state = {
-        ...this.#state,
-        [`__mo_preview_${stateKey}`]: {
-          sequence: downloaded.sequence,
-          fileName: downloaded.fileName,
-          mimeType: downloaded.mimeType,
-          dataUri: downloaded.dataUri,
-          previewUrl,
-          previewError,
-          byteLength: downloaded.bytes.byteLength,
-        },
-      }
-      this.#busy = false
-      this.#onChange()
-      return downloaded
-    } catch (caught: unknown) {
-      const errMsg = caught instanceof Error ? caught.message : String(caught)
-      this.#state = {
-        ...this.#state,
-        [`__mo_preview_${stateKey}`]: {
-          sequence,
-          fileName: fileName ?? `Attachment #${sequence}`,
-          mimeType: 'application/pdf',
-          dataUri: '',
-          previewError: errMsg,
-        },
-      }
-      this.#busy = false
-      this.#onChange()
-      return undefined
-    }
+    return downloadSessionNativeAttachmentFile(
+      this.#host,
+      stateKey,
+      structure,
+      keyValues,
+      sequence,
+      fileName,
+    )
   }
 
   /** Submits a JD Edwards Batch Application (UBE) via AIS `/report/execute.ais`. */
   async runUbeReport(request: UbeSubmitRequest): Promise<UbeSubmitResult | undefined> {
-    const e1 = this.#e1
-    if (this.#disposed || e1 === undefined) {
-      return undefined
-    }
-    this.#busy = true
-    this.#onChange()
-    try {
-      const submitted = await submitUbeReport(e1.client, request)
-      this.#busy = false
-      this.#notice = {
-        status: 'success',
-        headline: `Submitted ${submitted.reportName}`,
-        guidance: submitted.jobNumber
-          ? `Job ${submitted.jobNumber} queued on ${submitted.executionServer || 'EnterpriseOne'}.`
-          : 'Report submitted to JD Edwards.',
-      }
-      this.#onChange()
-      return submitted
-    } catch (caught: unknown) {
-      this.#busy = false
-      this.#notice = {
-        status: 'failure',
-        headline: `Could not submit ${request.reportName}`,
-        guidance: caught instanceof Error ? caught.message : String(caught),
-      }
-      this.#onChange()
-      return undefined
-    }
+    return runSessionUbeReport(this.#host, request)
   }
 
   /** Polls `F986110` for the latest status of a submitted UBE job. */
   async checkUbeJobStatus(jobNumber: string): Promise<UbeJobStatusResult | undefined> {
-    const e1 = this.#e1
-    if (this.#disposed || e1 === undefined) {
-      return undefined
-    }
-    return pollUbeJobStatus(e1.client, jobNumber)
+    return checkSessionUbeJobStatus(this.#host, jobNumber)
   }
 
   /** Downloads a completed UBE PDF output with a previewable data URI. */
@@ -2274,11 +1191,7 @@ export class StackSession {
     readonly reportName?: string | undefined
     readonly reportVersion?: string | undefined
   }): Promise<UbePdfDownloadResult | undefined> {
-    const e1 = this.#e1
-    if (this.#disposed || e1 === undefined) {
-      return undefined
-    }
-    return downloadUbeReportPdf(e1.client, request)
+    return fetchSessionUbePdf(this.#host, request)
   }
 
   #hydrateCardServices(spec: StackSpec, cardId: string): void {
@@ -2470,164 +1383,22 @@ export class StackSession {
     inputs: Readonly<Record<string, BindingExpr>>,
     item?: Record<string, unknown>,
   ): Promise<boolean> {
-    const spec = this.#spec
-    if (this.#disposed || spec === undefined || this.#activeSpecId === '') {
-      return false
-    }
-    const binding = spec.orchestrations[bindingKey]
-    if (binding === undefined || binding.offlineQueueable !== true) {
-      this.#notice = {
-        status: 'failure',
-        headline: 'Offline queuing is not enabled for this action',
-        guidance: 'Only orchestrations marked offlineQueueable: true can be queued while offline.',
-      }
-      this.#onChange()
-      return false
-    }
-    const resolvedInputs = resolveInputs(inputs, this.context(item))
-    const payload = buildOrchestrationPayload(binding, resolvedInputs)
-    const entryId = `oq-${this.#env.now()}-${this.#activitySeq + 1}`
-    this.#offlineQueue = await enqueueOfflineMutationAsync(
-      {
-        id: entryId,
-        specId: this.#activeSpecId,
-        bindingKey,
-        orchestration: binding.name,
-        label: binding.label,
-        resolvedInputs,
-        payload,
-        inputsSummary: summarizeInputs(resolvedInputs),
-        createdAt: this.#env.now(),
-      },
-      this.#env,
-    )
-    this.#notice = {
-      status: 'success',
-      headline: `Queued "${binding.label}" offline`,
-      guidance: `${this.#offlineQueue.length} transaction${this.#offlineQueue.length === 1 ? '' : 's'} waiting to sync with JD Edwards.`,
-    }
-    this.#onChange()
-    return true
+    return enqueueSessionOfflineMutation(this.#host, bindingKey, inputs, item)
   }
 
   /** Drains queued offline mutations in FIFO order under the unified safety gate & station lock. */
   async syncOfflineQueue(): Promise<OfflineSyncResult> {
-    const spec = this.#spec
-    const e1 = this.#e1
-    if (this.#disposed || spec === undefined || e1 === undefined || this.#activeSpecId === '') {
-      return { synced: 0, conflicts: 0, remaining: this.#offlineQueue }
-    }
-    if (
-      !this.#preflightMutationGate({
-        label: 'Offline queue sync',
-        orchestration: 'offline:sync',
-        mode: 'mutation',
-      })
-    ) {
-      return { synced: 0, conflicts: 0, remaining: this.#offlineQueue }
-    }
-    let syncResult: OfflineSyncResult = { synced: 0, conflicts: 0, remaining: this.#offlineQueue }
-    const lockResult = await holdStackBulkLock(
-      this.#activeSpecId,
-      async () => {
-        this.#busy = true
-        this.#transitionPhase({ type: 'START_WORK' })
-        this.#onChange()
-        try {
-          syncResult = await this.#withCloseGuard(true, () =>
-            flushOfflineQueueAsync(this.#activeSpecId, this.#env, async (entry) => {
-              const binding = spec.orchestrations[entry.bindingKey]
-              if (binding === undefined) {
-                return {
-                  status: 'failure',
-                  message: `Orchestration "${entry.bindingKey}" no longer exists.`,
-                }
-              }
-              const startedAt = this.#env.now()
-              try {
-                const reply = await invokeBindingPayload(
-                  e1,
-                  binding,
-                  entry.resolvedInputs,
-                  entry.payload,
-                )
-                const outcome = classifyJdeOutcome(reply)
-                this.#recordActivity({
-                  orchestration: binding.name,
-                  label: `Offline sync: ${binding.label}`,
-                  mode: binding.mode,
-                  status: outcome.status,
-                  durationMs: Math.max(0, this.#env.now() - startedAt),
-                  message: outcome.message,
-                  inputsSummary: entry.inputsSummary,
-                })
-                return { status: outcome.status, message: outcome.message }
-              } catch (caught: unknown) {
-                const status: JdeOutcomeStatus =
-                  caught instanceof OutcomeUnknownError ? 'unknown' : 'failure'
-                const message = caught instanceof Error ? caught.message : String(caught)
-                this.#recordActivity({
-                  orchestration: binding.name,
-                  label: `Offline sync: ${binding.label}`,
-                  mode: binding.mode,
-                  status,
-                  durationMs: Math.max(0, this.#env.now() - startedAt),
-                  message,
-                  inputsSummary: entry.inputsSummary,
-                })
-                return { status, message }
-              }
-            }),
-          )
-          this.#offlineQueue = syncResult.remaining
-          this.#notice =
-            syncResult.conflicts > 0
-              ? {
-                  status: 'failure',
-                  headline: `Offline sync paused (${syncResult.conflicts} conflict)`,
-                  guidance:
-                    'JD Edwards rejected or could not confirm a queued transaction. Review the conflict before retrying or discarding.',
-                }
-              : {
-                  status: 'success',
-                  headline: `Synced ${syncResult.synced} queued transaction${syncResult.synced === 1 ? '' : 's'}`,
-                  guidance: 'All offline transactions were confirmed by JD Edwards.',
-                }
-        } finally {
-          this.#busy = false
-          this.#transitionPhase({ type: 'FINISH_WORK' })
-          this.#onChange()
-        }
-      },
-      this.#env,
-    )
-    if (lockResult.kind === 'busy') {
-      this.#notice = {
-        status: 'unknown',
-        headline: 'Offline sync is already running',
-        guidance: 'Another tab is currently syncing or running a batch for this Stack.',
-      }
-      this.#onChange()
-    }
-    return syncResult
+    return syncSessionOfflineQueue(this.#host)
   }
 
   /** Re-queues a conflicted offline entry for an explicit retry on the next sync. */
   async retryOfflineEntry(entryId: string): Promise<void> {
-    if (this.#activeSpecId === '') {
-      return
-    }
-    this.#offlineQueue = await requeueOfflineEntryAsync(this.#activeSpecId, entryId, this.#env)
-    this.#onChange()
+    return retrySessionOfflineEntry(this.#host, entryId)
   }
 
   /** Permanently discards a conflicted or unneeded offline outbox entry. */
   async discardOfflineEntry(entryId: string): Promise<void> {
-    if (this.#activeSpecId === '') {
-      return
-    }
-    this.#offlineQueue = await discardOfflineEntryAsync(this.#activeSpecId, entryId, this.#env)
-    this.#onChange()
+    return discardSessionOfflineEntry(this.#host, entryId)
   }
 
   /** Confirms that the operator checked JD Edwards after an unconfirmed write so work can resume. */
@@ -2793,17 +1564,7 @@ export class StackSession {
 
   /** Retries only rows that returned a definitive failure; never auto-retries unconfirmed rows. */
   retryFailedBulkRows(): void {
-    const summary = this.#bulkSummary
-    if (summary === undefined) {
-      return
-    }
-    const failedRows = summary.outcomes
-      .filter((item) => item.status === 'failure')
-      .map((item) => item.row)
-    if (failedRows.length === 0) {
-      return
-    }
-    this.runBulkAction(summary.bulk, failedRows)
+    retrySessionFailedBulkRows(this.#host)
   }
 
   context(item?: Record<string, unknown>): EvalContext {
@@ -3116,53 +1877,7 @@ export class StackSession {
     readonly acceptedFileTypes?: readonly string[] | undefined
     readonly maxFileSizeMb?: number | undefined
   }): Promise<void> {
-    const spec = this.#spec
-    if (this.#disposed || spec === undefined || this.#e1 === undefined) {
-      return
-    }
-    const validationErr = validateBinaryAttachment(
-      options.file,
-      options.acceptedFileTypes,
-      options.maxFileSizeMb,
-    )
-    if (validationErr !== undefined) {
-      this.#notice = {
-        status: 'failure',
-        headline: 'Attachment rejected',
-        guidance: validationErr,
-      }
-      this.#onChange()
-      return
-    }
-    const binding = spec.orchestrations[options.uploadBinding]
-    if (binding === undefined) {
-      return
-    }
-    const contentBase64 = await readFileAsBase64(options.file)
-    const resolvedBase = resolveInputs(options.inputs, this.context())
-    const uploadAction: CallAction = {
-      type: 'callOrchestration',
-      binding: options.uploadBinding,
-      inputs: {
-        ...Object.fromEntries(
-          Object.entries(resolvedBase).map(([k, v]) => [k, formatDisplayValue(v)]),
-        ),
-        File_Name: options.file.name,
-        Mime_Type: options.file.type || 'application/octet-stream',
-        Size_Bytes: options.file.size,
-        Content_Base64: contentBase64,
-      },
-      confirm: binding.mode === 'mutation',
-      onSuccess: [
-        {
-          type: 'callOrchestration',
-          binding: options.refreshBinding,
-          inputs: options.inputs,
-          targetStateKey: options.targetStateKey,
-        },
-      ],
-    }
-    await this.runActions([uploadAction])
+    return uploadSessionBinaryAttachment(this.#host, options)
   }
 
   /** Sends an operator email summary through a declared EnterpriseOne email orchestration. */
@@ -3170,67 +1885,7 @@ export class StackSession {
     bindingKey: string,
     inputs: Readonly<Record<string, string>>,
   ): Promise<boolean> {
-    const spec = this.#spec
-    if (this.#disposed || spec === undefined || this.#e1 === undefined) {
-      return false
-    }
-    const binding = spec.orchestrations[bindingKey]
-    if (binding === undefined) {
-      return false
-    }
-    const myRun = ++this.#runSeq
-    const startedAt = this.#env.now()
-    this.#busy = true
-    this.#notice = undefined
-    this.#onChange()
-    try {
-      const reply = await this.#e1.client.invoke(
-        binding.name,
-        buildOrchestrationPayload(binding, inputs),
-      )
-      if (this.#disposed || myRun !== this.#runSeq) {
-        return false
-      }
-      this.#lastResponse = reply
-      const outcome = classifyJdeOutcome(reply)
-      this.#recordActivity({
-        orchestration: binding.name,
-        label: binding.label,
-        mode: binding.mode,
-        status: outcome.status,
-        durationMs: Math.max(0, this.#env.now() - startedAt),
-        message: outcome.message,
-        inputsSummary: summarizeInputs(inputs),
-      })
-      this.#notice = {
-        status: outcome.status,
-        headline:
-          outcome.status === 'success' ? 'Summary email sent' : 'Could not send summary email',
-        guidance: outcome.message,
-      }
-      this.#busy = false
-      this.#onChange()
-      return outcome.status === 'success'
-    } catch (caught: unknown) {
-      if (myRun !== this.#runSeq) {
-        return false
-      }
-      const status: JdeOutcomeStatus = caught instanceof OutcomeUnknownError ? 'unknown' : 'failure'
-      const guidance = caught instanceof Error ? caught.message : String(caught)
-      this.#recordActivity({
-        orchestration: binding.name,
-        label: binding.label,
-        mode: binding.mode,
-        status,
-        durationMs: Math.max(0, this.#env.now() - startedAt),
-        message: guidance,
-        inputsSummary: summarizeInputs(inputs),
-      })
-      this.#notice = { status, headline: 'Could not send summary email', guidance }
-      this.#busy = false
-      this.#onChange()
-      return false
-    }
+    return sendSessionEmailSummary(this.#host, bindingKey, inputs)
   }
 
   /** Validates visible form fields and declarative cross-field rules before running actions. */
@@ -3292,333 +1947,7 @@ export class StackSession {
     rows: readonly Readonly<Record<string, unknown>>[],
     onSuccessClear?: () => void,
   ): void {
-    const spec = this.#spec
-    if (spec === undefined || rows.length === 0) {
-      return
-    }
-    const binding = spec.orchestrations[bulk.binding]
-    if (binding === undefined || this.#blockIfBulkGridInvalid(spec, bulk, rows)) {
-      return
-    }
-    const confirms =
-      binding.mode === 'mutation' && (bulk.confirm === true || binding.confirmMessage !== undefined)
-    if (confirms) {
-      const prompt = buildBulkConfirmPrompt({
-        spec,
-        bulk,
-        binding,
-        rows,
-        user: this.#e1?.user,
-      })
-      this.#promptConfirm({
-        title: prompt.title,
-        message: prompt.message,
-        actionLabel: prompt.actionLabel,
-        run: () => this.#executeBulk(bulk, binding, rows, onSuccessClear),
-      })
-      return
-    }
-    void this.#executeBulk(bulk, binding, rows, onSuccessClear)
-  }
-
-  async #invokeBulkRow(
-    bulk: TableBulkActionSpec,
-    binding: OrchestrationBinding,
-    row: Readonly<Record<string, unknown>>,
-    myRun: number,
-  ): Promise<{ readonly status: JdeOutcomeStatus | 'stale'; readonly message: string }> {
-    if (this.#disposed || this.#e1 === undefined) {
-      return { status: 'stale', message: '' }
-    }
-    const resolvedInputs = resolveInputs(bulk.inputs, this.context(row))
-    const payload = buildOrchestrationPayload(binding, resolvedInputs)
-    const startedAt = this.#env.now()
-    try {
-      const reply = await invokeBindingPayload(this.#e1, binding, resolvedInputs, payload)
-      if (this.#disposed || myRun !== this.#runSeq) {
-        return { status: 'stale', message: '' }
-      }
-      this.#lastResponse = reply
-      const outcome = classifyJdeOutcome(reply)
-      this.#recordActivity({
-        orchestration: binding.name,
-        label: bulk.label,
-        mode: binding.mode,
-        status: outcome.status,
-        durationMs: Math.max(0, this.#env.now() - startedAt),
-        message: outcome.message,
-        inputsSummary: summarizeInputs(resolvedInputs),
-      })
-      return { status: outcome.status, message: outcome.message }
-    } catch (caught: unknown) {
-      if (this.#disposed || myRun !== this.#runSeq) {
-        return { status: 'stale', message: '' }
-      }
-      const message = caught instanceof Error ? caught.message : String(caught)
-      const status: JdeOutcomeStatus = caught instanceof OutcomeUnknownError ? 'unknown' : 'failure'
-      this.#recordActivity({
-        orchestration: binding.name,
-        label: bulk.label,
-        mode: binding.mode,
-        status,
-        durationMs: Math.max(0, this.#env.now() - startedAt),
-        message,
-        inputsSummary: summarizeInputs(resolvedInputs),
-      })
-      return { status, message }
-    }
-  }
-
-  async #executeBulk(
-    bulk: TableBulkActionSpec,
-    binding: OrchestrationBinding,
-    rows: readonly Readonly<Record<string, unknown>>[],
-    onSuccessClear?: () => void,
-  ): Promise<void> {
-    const spec = this.#spec
-    const specId = spec?.meta.id
-    if (this.#disposed || this.#e1 === undefined || spec === undefined || specId === undefined) {
-      return
-    }
-    if (binding.mode === 'mutation') {
-      const syntheticCall: CallAction = {
-        type: 'callOrchestration',
-        binding: bulk.binding,
-        inputs: bulk.inputs,
-      }
-      const tagFaults = findBadQualityTagsForCall(spec, syntheticCall, this.#tagSnapshot())
-      if (
-        !this.#preflightMutationGate({
-          label: bulk.label,
-          orchestration: binding.name,
-          mode: binding.mode,
-          tagFaults,
-        })
-      ) {
-        return
-      }
-    }
-    const lockResult = await holdStackBulkLock(
-      specId,
-      async () => {
-        const unacknowledged = await readBulkLedgerAsync(specId, this.#env)
-        if (unacknowledged !== undefined) {
-          this.#recoveredBulk = unacknowledged
-          this.#notice = {
-            status: 'unknown',
-            headline: 'Review previous batch before starting a new one',
-            guidance:
-              'An earlier batch stopped or was interrupted. Dismiss the recovery notice once you have checked JD Edwards.',
-          }
-          this.#onChange()
-          return
-        }
-        this.#transitionPhase({ type: 'START_BULK' })
-        try {
-          await this.#withCloseGuard(true, () =>
-            this.#runLockedBulk(specId, bulk, binding, rows, onSuccessClear),
-          )
-        } finally {
-          this.#transitionPhase({ type: 'FINISH_BULK' })
-        }
-      },
-      this.#env,
-    )
-    if (lockResult.kind === 'busy') {
-      this.#notice = {
-        status: 'unknown',
-        headline: `${bulk.label} is already running`,
-        guidance:
-          'Another tab is currently running a batch for this Stack. Wait for it to finish before starting another.',
-      }
-      this.#onChange()
-    }
-  }
-
-  async #runLockedBulk(
-    specId: string,
-    bulk: TableBulkActionSpec,
-    binding: OrchestrationBinding,
-    rows: readonly Readonly<Record<string, unknown>>[],
-    onSuccessClear?: () => void,
-  ): Promise<void> {
-    const myRun = ++this.#runSeq
-    let succeeded = 0
-    let failed = 0
-    const outcomes: BulkRowOutcome[] = []
-    this.#busy = true
-    this.#notice = undefined
-    this.#bulkSummary = undefined
-    this.#recoveredBulk = undefined
-    this.#bulkProgress = {
-      label: bulk.label,
-      completed: 0,
-      total: rows.length,
-      succeeded: 0,
-      failed: 0,
-    }
-    await writeBulkLedgerAsync(
-      {
-        ownerId: this.#env.ownerId,
-        specId,
-        label: bulk.label,
-        total: rows.length,
-        completed: 0,
-        succeeded: 0,
-        failed: 0,
-        status: 'running',
-        message: 'Batch started.',
-        updatedAt: this.#env.now(),
-      },
-      this.#env,
-    )
-    this.#onChange()
-
-    for (let i = 0; i < rows.length; i += 1) {
-      const row = rows[i]
-      if (row === undefined) {
-        continue
-      }
-      if (this.#disposed) {
-        return
-      }
-      const res = await this.#invokeBulkRow(bulk, binding, row, myRun)
-      if (this.#disposed || res.status === 'stale') {
-        return
-      }
-      outcomes.push({ rowIndex: i, row, status: res.status, message: res.message })
-      if (res.status === 'unknown') {
-        const stoppedLedger: BulkLedgerRecord = {
-          ownerId: this.#env.ownerId,
-          specId,
-          label: bulk.label,
-          total: rows.length,
-          completed: i + 1,
-          succeeded,
-          failed,
-          status: 'stopped',
-          message: res.message,
-          updatedAt: this.#env.now(),
-        }
-        await writeBulkLedgerAsync(stoppedLedger, this.#env)
-        this.#finishBulkStopped(
-          bulk,
-          i + 1,
-          rows.length,
-          succeeded,
-          failed,
-          res.message,
-          outcomes,
-          stoppedLedger,
-        )
-        return
-      }
-      if (res.status === 'success') {
-        succeeded += 1
-      } else {
-        failed += 1
-      }
-      this.#bulkProgress = {
-        label: bulk.label,
-        completed: i + 1,
-        total: rows.length,
-        succeeded,
-        failed,
-      }
-      await writeBulkLedgerAsync(
-        {
-          ownerId: this.#env.ownerId,
-          specId,
-          label: bulk.label,
-          total: rows.length,
-          completed: i + 1,
-          succeeded,
-          failed,
-          status: 'running',
-          message: `${i + 1} of ${rows.length} rows processed.`,
-          updatedAt: this.#env.now(),
-        },
-        this.#env,
-      )
-      this.#onChange()
-    }
-
-    await clearBulkLedgerAsync(specId, this.#env)
-    await this.#finishBulkDone(bulk, rows.length, succeeded, failed, outcomes, onSuccessClear)
-  }
-
-  async #finishBulkDone(
-    bulk: TableBulkActionSpec,
-    total: number,
-    succeeded: number,
-    failed: number,
-    outcomes: readonly BulkRowOutcome[],
-    onSuccessClear?: () => void,
-  ): Promise<void> {
-    this.#busy = false
-    this.#bulkProgress = undefined
-    const notice: ExecutionNotice = {
-      status: failed === 0 ? 'success' : 'failure',
-      headline: failed === 0 ? `${bulk.label} completed` : `${bulk.label} finished with issues`,
-      guidance:
-        failed === 0
-          ? formatBulkSuccessGuidance(succeeded, this.#e1?.user)
-          : `${succeeded} succeeded, ${failed} failed out of ${total} selected rows.`,
-    }
-    this.#notice = notice
-    this.#bulkSummary =
-      failed > 0
-        ? {
-            bulk,
-            label: bulk.label,
-            total,
-            succeeded,
-            failed,
-            unconfirmed: 0,
-            outcomes,
-          }
-        : undefined
-    if (failed === 0) {
-      onSuccessClear?.()
-    }
-    this.#onChange()
-    if (failed === 0 && bulk.onSuccess && bulk.onSuccess.length > 0) {
-      await this.runActions(bulk.onSuccess)
-      if (this.#notice === undefined) {
-        this.#notice = notice
-        this.#onChange()
-      }
-    }
-  }
-
-  #finishBulkStopped(
-    bulk: TableBulkActionSpec,
-    atRow: number,
-    total: number,
-    succeeded: number,
-    failed: number,
-    message: string,
-    outcomes: readonly BulkRowOutcome[],
-    stoppedLedger: BulkLedgerRecord,
-  ): void {
-    this.#busy = false
-    this.#bulkProgress = undefined
-    this.#recoveredBulk = stoppedLedger
-    this.#bulkSummary = {
-      bulk,
-      label: bulk.label,
-      total,
-      succeeded,
-      failed,
-      unconfirmed: 1,
-      outcomes,
-    }
-    this.#notice = {
-      status: 'unknown',
-      headline: `${bulk.label} stopped at row ${atRow} of ${total}`,
-      guidance: `${succeeded} completed before an unconfirmed response: ${message}`,
-    }
-    this.#onChange()
+    runSessionBulkAction(this.#host, bulk, rows, onSuccessClear)
   }
 
   async runActions(actions: readonly StackAction[], item?: Record<string, unknown>): Promise<void> {

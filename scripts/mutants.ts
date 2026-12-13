@@ -245,28 +245,28 @@ export const MUTANTS: Mutant[] = [
   },
   {
     name: 'stacks: session does not stop bulk on unknown',
-    file: 'packages/rondo-stacks/src/stack-session.ts',
-    find: "if (res.status === 'unknown') {\n        const stoppedLedger",
-    replace: 'if (false) {\n        const stoppedLedger',
+    file: 'packages/rondo-stacks/src/session-bulk.ts',
+    find: "if (res.status === 'unknown') {\n      const stoppedLedger",
+    replace: 'if (false) {\n      const stoppedLedger',
   },
   {
     name: 'stacks: session overwrites unacknowledged ledger',
-    file: 'packages/rondo-stacks/src/stack-session.ts',
+    file: 'packages/rondo-stacks/src/session-bulk.ts',
     find: 'if (unacknowledged !== undefined) {',
     replace: 'if (false) {',
   },
   {
     name: 'stacks: session retry re-sends unconfirmed rows',
-    file: 'packages/rondo-stacks/src/stack-session.ts',
+    file: 'packages/rondo-stacks/src/session-bulk.ts',
     find: ".filter((item) => item.status === 'failure')",
     replace: ".filter((item) => item.status !== 'success')",
   },
   {
     name: 'stacks: session ignores OutcomeUnknownError in bulk',
-    file: 'packages/rondo-stacks/src/stack-session.ts',
-    find: "const status: JdeOutcomeStatus = caught instanceof OutcomeUnknownError ? 'unknown' : 'failure'\n      this.#recordActivity({\n        orchestration: binding.name,\n        label: bulk.label,",
+    file: 'packages/rondo-stacks/src/session-bulk.ts',
+    find: "const status: JdeOutcomeStatus = caught instanceof OutcomeUnknownError ? 'unknown' : 'failure'\n    host.recordActivity({\n      orchestration: binding.name,\n      label: bulk.label,",
     replace:
-      "const status: JdeOutcomeStatus = 'failure'\n      this.#recordActivity({\n        orchestration: binding.name,\n        label: bulk.label,",
+      "const status: JdeOutcomeStatus = 'failure'\n    host.recordActivity({\n      orchestration: binding.name,\n      label: bulk.label,",
   },
   {
     name: 'stacks: session ignores busy Web Lock',
@@ -276,13 +276,13 @@ export const MUTANTS: Mutant[] = [
   },
   {
     name: 'stacks: session number max bound ignored',
-    file: 'packages/rondo-stacks/src/stack-session.ts',
+    file: 'packages/rondo-stacks/src/session-helpers.ts',
     find: 'if (field.max !== undefined && parsed > field.max) {',
     replace: 'if (false) {',
   },
   {
     name: 'stacks: session textarea maxLength ignored',
-    file: 'packages/rondo-stacks/src/stack-session.ts',
+    file: 'packages/rondo-stacks/src/session-helpers.ts',
     find: 'return formatDisplayValue(raw).length > field.maxLength',
     replace: 'return false',
   },
@@ -518,5 +518,18 @@ export const MUTANTS: Mutant[] = [
     file: 'packages/jde-orchestrator/src/studio.ts',
     find: '    /[\\r\\n?#]/.test(path) ||\n    /%2e/i.test(path) ||\n    /%5c/i.test(path)',
     replace: '    false',
+  },
+  {
+    name: 'wave3: mutation checkpoint skips v0.1.0 legacy upgrade',
+    file: 'packages/rondo-stacks/src/mutation-checkpoint-journal.ts',
+    find: '    if (isLegacyMutationCheckpoint(parsed)) {\n      return upgradeLegacyCheckpoint(scopeKey, parsed)\n    }',
+    replace: '    if (false) {\n      return upgradeLegacyCheckpoint(scopeKey, parsed)\n    }',
+  },
+  {
+    name: 'wave3: mutation checkpoint discards quarantined corrupt record',
+    file: 'packages/rondo-stacks/src/mutation-checkpoint-journal.ts',
+    find: "const BLOCKING_STATUSES: ReadonlySet<JournalRecord['status']> = new Set([\n  'pending',\n  'uncertain',\n  'quarantined',\n])",
+    replace:
+      "const BLOCKING_STATUSES: ReadonlySet<JournalRecord['status']> = new Set([\n  'pending',\n  'uncertain',\n])",
   },
 ]

@@ -1,9 +1,18 @@
+import type { JournalStore } from '@tamesystems/durable-effects'
 import { describeError } from '@tamesystems/rondo-host'
 
 import type { StackBlobStore } from './blob-store.ts'
 import type { JdeOutcomeStatus } from './classify.ts'
 import type { StackTagBridge } from './ignition-tags.ts'
 import type { LabelPrinterDriver } from './label-print.ts'
+import {
+  createStackMutationJournalStore,
+  decodeMutationCheckpointJournal,
+  encodeMutationCheckpointAsJournal,
+  journalRecordToMutationCheckpoint,
+  MUTATION_CHECKPOINT_PREFIX,
+  mutationCheckpointScopeKey,
+} from './mutation-checkpoint-journal.ts'
 import type { ScriptSupportResult } from './script-capabilities.ts'
 import type { StackSignalBridge } from './signal-stream.ts'
 import type { TableColumnSpec } from './spec.ts'
@@ -15,7 +24,6 @@ import { downloadTableCsv, type FileExportHandler } from './table-utils.ts'
 
 const LOCK_PREFIX = 'e1-stacks.bulk.'
 const LEDGER_PREFIX = 'e1-stacks.bulk-ledger.'
-const MUTATION_CHECKPOINT_PREFIX = 'e1-stacks.mutation-checkpoint.'
 const LOCK_TIMEOUT_MS = 2_000
 
 export type BulkLockResult<T> =
@@ -65,6 +73,8 @@ export interface StackRuntimeEnv {
   readonly blobStore?: (() => StackBlobStore | undefined) | undefined
   /** Optional rolling-window hardware/gateway signal stream bridge (fixed RFID portals, checkweigher SPC). */
   readonly signalBridge?: StackSignalBridge | undefined
+  /** Optional strict `@tamesystems/durable-effects` `JournalStore` for single-mutation checkpoints. */
+  readonly journalStore?: JournalStore | undefined
 }
 
 export interface BulkLedgerRecord {
@@ -352,7 +362,9 @@ export function writeMutationCheckpoint(
     return
   }
   try {
-    ignoreAsyncError(storage.setItem(mutationKey(record.specId), JSON.stringify(record)))
+    ignoreAsyncError(
+      storage.setItem(mutationKey(record.specId), encodeMutationCheckpointAsJournal(record)),
+    )
   } catch {
     // Storage quota failures must never block an active JDE request.
   }
@@ -362,12 +374,48 @@ export async function writeMutationCheckpointAsync(
   record: MutationCheckpoint,
   env: StackRuntimeEnv = DEFAULT_ENV,
 ): Promise<void> {
+  if (env.journalStore !== undefined) {
+    const scopeKey = mutationCheckpointScopeKey(record.specId)
+    const existing = await env.journalStore.read(scopeKey)
+    if (existing !== null) {
+      await env.journalStore.clear(scopeKey, existing.revision)
+    }
+    const rev = `mc-${record.updatedAt}`
+    const claimed = await env.journalStore.claim({
+      scopeKey,
+      attemptId: rev,
+      nextRevision: `${rev}-1`,
+      payload: {
+        specId: record.specId,
+        bindingKey: record.bindingKey,
+        orchestration: record.orchestration,
+        label: record.label,
+        inputsSummary: record.inputsSummary,
+      },
+      stepIndex: 0,
+      steps: [],
+      message: record.message,
+      nowMs: record.updatedAt,
+    })
+    if (record.status === 'unknown') {
+      await env.journalStore.settle({
+        scopeKey,
+        attemptId: claimed.attemptId,
+        expectedRevision: claimed.revision,
+        nextRevision: `${rev}-2`,
+        status: 'uncertain',
+        message: record.message,
+        nowMs: record.updatedAt,
+      })
+    }
+    return
+  }
   const storage = env.storage()
   if (storage === undefined) {
     return
   }
   try {
-    await storage.setItem(mutationKey(record.specId), JSON.stringify(record))
+    await storage.setItem(mutationKey(record.specId), encodeMutationCheckpointAsJournal(record))
   } catch {
     // Storage quota failures must never block an active JDE request.
   }
@@ -389,6 +437,18 @@ export async function clearMutationCheckpointAsync(
   specId: string,
   env: StackRuntimeEnv = DEFAULT_ENV,
 ): Promise<void> {
+  if (env.journalStore !== undefined) {
+    try {
+      const scopeKey = mutationCheckpointScopeKey(specId)
+      const existing = await env.journalStore.read(scopeKey)
+      if (existing !== null) {
+        await env.journalStore.clear(scopeKey, existing.revision)
+      }
+    } catch {
+      // Ignore storage cleanup errors.
+    }
+    return
+  }
   const storage = env.storage()
   if (storage === undefined) {
     return
@@ -400,33 +460,12 @@ export async function clearMutationCheckpointAsync(
   }
 }
 
-function isMutationCheckpoint(raw: unknown): raw is MutationCheckpoint {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
-    return false
-  }
-  const c = raw as Partial<MutationCheckpoint>
-  return (
-    typeof c.specId === 'string' &&
-    typeof c.bindingKey === 'string' &&
-    typeof c.orchestration === 'string' &&
-    typeof c.label === 'string' &&
-    typeof c.inputsSummary === 'string' &&
-    typeof c.message === 'string' &&
-    typeof c.updatedAt === 'number' &&
-    (c.status === 'in-flight' || c.status === 'unknown')
-  )
-}
-
-function parseMutationCheckpointJson(raw: string | null): MutationCheckpoint | undefined {
-  if (raw === null) {
-    return undefined
-  }
-  try {
-    const parsed: unknown = JSON.parse(raw)
-    return isMutationCheckpoint(parsed) ? parsed : undefined
-  } catch {
-    return undefined
-  }
+function parseMutationCheckpointJson(
+  specId: string,
+  raw: string | null,
+): MutationCheckpoint | undefined {
+  const journal = decodeMutationCheckpointJournal(mutationKey(specId), raw)
+  return journalRecordToMutationCheckpoint(specId, journal)
 }
 
 export function readMutationCheckpoint(
@@ -439,7 +478,7 @@ export function readMutationCheckpoint(
   }
   try {
     const raw = storage.getItem(mutationKey(specId))
-    return isPromiseLike(raw) ? undefined : parseMutationCheckpointJson(raw)
+    return isPromiseLike(raw) ? undefined : parseMutationCheckpointJson(specId, raw)
   } catch {
     return undefined
   }
@@ -449,12 +488,13 @@ export async function readMutationCheckpointAsync(
   specId: string,
   env: StackRuntimeEnv = DEFAULT_ENV,
 ): Promise<MutationCheckpoint | undefined> {
-  const storage = env.storage()
-  if (storage === undefined) {
-    return undefined
-  }
+  const store = createStackMutationJournalStore(env)
   try {
-    return parseMutationCheckpointJson(await storage.getItem(mutationKey(specId)))
+    const record = await store.read(mutationCheckpointScopeKey(specId))
+    return journalRecordToMutationCheckpoint(
+      specId,
+      record as Parameters<typeof journalRecordToMutationCheckpoint>[1],
+    )
   } catch {
     return undefined
   }
