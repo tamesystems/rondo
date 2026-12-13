@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 
@@ -13,7 +14,7 @@ import {
   buildLotQaDispositionStack,
   buildSupplyChainCafeOneStack,
 } from '../apps/studio/app/stacks/lighthouse-wave3-templates.ts'
-import { readBuildVersion } from '../packages/rondo-packager/src/build-version.ts'
+import { readBuildVersion, versionIn } from '../packages/rondo-packager/src/build-version.ts'
 import {
   bakeStackClassicPageZip,
   type BrowserZipEntry,
@@ -184,8 +185,27 @@ function collectRuntimeAssets(
   return { entryScriptPath, extraAssets }
 }
 
+function ensureFreshStudioDist(distDir: string, root: string, version: string): void {
+  const homeHtmlPath = join(distDir, 'home.html')
+  const builtVersion = existsSync(homeHtmlPath)
+    ? versionIn(readFileSync(homeHtmlPath, 'utf8'), 'studio')
+    : undefined
+  if (builtVersion === version) {
+    return
+  }
+  process.stdout.write(
+    `Rebuilding apps/studio/dist (${builtVersion ?? 'missing'} -> ${version}) so the baked Classic Page version matches...\n`,
+  )
+  const pnpmCmd = process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm'
+  const built = spawnSync(pnpmCmd, ['run', 'studio:build'], { cwd: root, stdio: 'inherit' })
+  if (built.status !== 0) {
+    throw new Error('Failed rebuilding apps/studio/dist before Classic Page bake.')
+  }
+}
+
 async function bakeClassicPage(spec: StackSpec, root: string, version: string, out?: string) {
   const distDir = join(root, 'apps/studio/dist')
+  ensureFreshStudioDist(distDir, root, version)
   const hasScripts = Object.keys(spec.scripts ?? {}).length > 0
   const { entryScriptPath, extraAssets } = collectRuntimeAssets(distDir, hasScripts)
   const baked = await bakeStackClassicPageZip({

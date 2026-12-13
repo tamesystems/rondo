@@ -97,7 +97,10 @@ export function formatLocalizedJdeDate(
     month = input.getMonth() + 1
     day = input.getDate()
   } else {
-    const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(input.trim())
+    const trimmed = input.trim()
+    const match =
+      /^(\d{4})-(\d{2})-(\d{2})/.exec(trimmed) ??
+      /^((?:19|20)\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])$/.exec(trimmed)
     if (match === null) {
       return input
     }

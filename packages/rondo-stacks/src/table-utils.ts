@@ -227,11 +227,13 @@ function formatNumericCell(
   return formatNumberWithLocale(scaled, 4, options?.localePrefs)
 }
 
+const COMPACT_JDE_DATE = /^((?:19|20)\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])$/
+
 function formatDateCell(
   text: string,
   localePrefs?: Pick<JdeLocalePreferences, 'dateFormat'>,
 ): string {
-  const iso = ISO_DATE_TEXT.exec(text)
+  const iso = ISO_DATE_TEXT.exec(text) ?? COMPACT_JDE_DATE.exec(text)
   if (iso) {
     return formatLocalizedJdeDate(
       `${iso[1]}-${iso[2]}-${iso[3]}`,

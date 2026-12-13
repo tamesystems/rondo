@@ -111,4 +111,30 @@ describe('table-utils', () => {
       readAllowedUrlParams('?branchPlant=30&ignored=1&__proto__=bad', ['branchPlant', '__proto__']),
     ).toEqual({ branchPlant: '30' })
   })
+
+  it('formats live JDE 8-digit YYYYMMDD dates across MDY, DMY, and YMD without misparsing IDs', () => {
+    expect(formatCellValue('20411231', 'date')).toBe('12/31/2041')
+    expect(
+      formatCellValue('20160921', 'date', {
+        localePrefs: {
+          locale: 'en-GB',
+          dateFormat: 'DMY',
+          decimalSeparator: '.',
+          thousandsSeparator: ',',
+        },
+      }),
+    ).toBe('21/09/2016')
+    expect(
+      formatCellValue('20111230', 'date', {
+        localePrefs: {
+          locale: 'ja-JP',
+          dateFormat: 'YMD',
+          decimalSeparator: '.',
+          thousandsSeparator: ',',
+        },
+      }),
+    ).toBe('2011-12-30')
+    expect(formatCellValue('00240118', 'date')).toBe('00240118')
+    expect(formatCellValue(null, 'date')).toBe('')
+  })
 })
