@@ -58,6 +58,7 @@ export interface StudioTopBarProps {
   readonly onJumpHistory?:
     | ((target: { readonly kind: 'past' | 'future'; readonly index: number }) => void)
     | undefined
+  readonly onOpenSnapshots?: (() => void) | undefined
   readonly onTogglePreflight: () => void
   readonly onJumpFinding: (finding: LintFinding) => void
   readonly onQuickFixFinding?: ((finding: LintFinding) => void) | undefined
@@ -180,9 +181,10 @@ function renderHistoryPopover(options: {
   readonly presentLabel: string
   readonly futureLabels: readonly string[]
   readonly onJump: (target: { readonly kind: 'past' | 'future'; readonly index: number }) => void
+  readonly onOpenSnapshots?: (() => void) | undefined
   readonly onClose: () => void
 }): RemixNode {
-  const { pastLabels, presentLabel, futureLabels, onJump, onClose } = options
+  const { pastLabels, presentLabel, futureLabels, onJump, onOpenSnapshots, onClose } = options
   const totalEdits = pastLabels.length + futureLabels.length
   return (
     <div
@@ -236,6 +238,11 @@ function renderHistoryPopover(options: {
         </li>
         {[...pastLabels].reverse().map((label, revIdx) => {
           const idx = pastLabels.length - 1 - revIdx
+          const stepsBack = pastLabels.length - idx
+          const stepCaption =
+            idx === 0 && label === 'Opened stack'
+              ? 'Initial'
+              : `${stepsBack} ${stepsBack === 1 ? 'step' : 'steps'} ago`
           return (
             <li key={`past-${idx}`}>
               <button
@@ -244,12 +251,27 @@ function renderHistoryPopover(options: {
               >
                 <span mix={historyDotPast} />
                 <span mix={historyStepLabel}>{label}</span>
-                <span mix={historyStepTag}>{`-${pastLabels.length - idx}`}</span>
+                <span mix={historyStepTag}>{stepCaption}</span>
               </button>
             </li>
           )
         })}
       </ul>
+      {onOpenSnapshots ? (
+        <div mix={historyFooter}>
+          <Button
+            size="sm"
+            variant="ghost"
+            onPress={() => {
+              onClose()
+              onOpenSnapshots()
+            }}
+          >
+            <Icon name="history" size={13} />
+            View saved snapshots →
+          </Button>
+        </div>
+      ) : null}
     </div>
   )
 }
@@ -351,6 +373,7 @@ function renderHistoryControl(props: StudioTopBarProps): RemixNode {
             presentLabel: props.historyPresentLabel ?? 'Current state',
             futureLabels: props.historyFutureLabels ?? [],
             onJump: props.onJumpHistory,
+            onOpenSnapshots: props.onOpenSnapshots,
             onClose: () => props.onCloseHistory?.(),
           })
         : null}
@@ -906,4 +929,12 @@ const historyDotFuture = css({
   borderRadius: '999px',
   border: `1.5px dashed ${color.borderStrong}`,
   flexShrink: 0,
+})
+
+const historyFooter = css({
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'flex-end',
+  paddingTop: '8px',
+  borderTop: `1px solid ${color.border}`,
 })

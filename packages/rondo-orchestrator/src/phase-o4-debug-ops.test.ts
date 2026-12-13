@@ -31,7 +31,7 @@ describe('Orchestrator Studio Phase O-4: narrative explorer, test suites, step d
 
     const narrative = summarizeOrchestrationNarrative(doc, deps, [])
     expect(narrative.riskProfile).toBe('mutates-jde')
-    expect(narrative.headline).toContain('6 input(s)')
+    expect(narrative.headline).toContain('6 inputs')
     expect(narrative.plainSteps.some((s) => s.includes('If TRUE:'))).toBe(true)
     expect(narrative.plainSteps.some((s) => s.includes('If FALSE:'))).toBe(true)
 

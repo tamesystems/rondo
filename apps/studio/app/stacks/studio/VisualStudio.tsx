@@ -105,26 +105,18 @@ function renderBlockPicker(
   const heading = target.label ? `Add a block to ${target.label}` : 'Add a block'
   const regionLabel = target.label ? `Add a block to ${target.label}` : 'Add a block to this card'
   return (
-    <div
-      role="region"
-      aria-label={regionLabel}
-      mix={[
-        pickerCard,
-        ref((node: HTMLDivElement) => {
-          node.scrollIntoView?.({ block: 'nearest' })
-        }),
-      ]}
-    >
-      <div mix={pickerHeader}>
-        <span mix={pickerHeading}>
-          <strong mix={pickerTitle}>{heading}</strong>
-          <span mix={pickerSubtitle}>Hover any block to preview</span>
-        </span>
-        <Button size="sm" variant="ghost" onPress={onClose}>
+    <ModalDialog
+      title={heading}
+      subtitle="Choose a visual block to insert into this card."
+      size="lg"
+      onCancel={onClose}
+      footer={
+        <Button size="sm" variant="secondary" onPress={onClose}>
           Close
         </Button>
-      </div>
-      <div mix={pickerGroups}>
+      }
+    >
+      <div role="region" aria-label={regionLabel} mix={pickerGroups}>
         {BLOCK_CATEGORIES.map((category) => (
           <div key={category} mix={pickerGroup}>
             <span mix={pickerGroupLabel}>{category}</span>
@@ -149,7 +141,7 @@ function renderBlockPicker(
           </div>
         ))}
       </div>
-    </div>
+    </ModalDialog>
   )
 }
 
@@ -554,21 +546,15 @@ function renderCanvasStage(opts: CanvasStageOptions): RemixNode {
           />
         </div>
 
-        {opts.addBlockTarget !== undefined ? (
-          renderBlockPicker(opts.addBlockTarget, opts.onPickBlock, () =>
-            opts.onOpenAddBlock(undefined),
-          )
-        ) : (
-          <div mix={addBlockBar}>
-            <Button
-              size="sm"
-              variant="secondary"
-              onPress={() => opts.onOpenAddBlock({ cardId: activeCard.id })}
-            >
-              + Add block
-            </Button>
-          </div>
-        )}
+        <div mix={addBlockBar}>
+          <Button
+            size="sm"
+            variant="secondary"
+            onPress={() => opts.onOpenAddBlock({ cardId: activeCard.id })}
+          >
+            + Add block
+          </Button>
+        </div>
       </div>
     </div>
   )
@@ -1314,6 +1300,48 @@ function renderAiStudioOverlays(
   )
 }
 
+function renderBlockPickerOverlay(options: {
+  readonly st: StudioState
+  readonly spec: StackSpec
+  readonly onPatch: (patch: StackPatch, nextSelection?: StackSelection) => void
+  readonly onRender: () => void
+}): RemixNode {
+  const { st, spec, onPatch, onRender } = options
+  if (st.addBlockTarget === undefined) {
+    return null
+  }
+  return renderBlockPicker(
+    st.addBlockTarget,
+    (kind) => {
+      const target = st.addBlockTarget
+      const targetCard = spec.cards.find((c) => c.id === target?.cardId) ?? spec.cards[0]
+      if (!targetCard) {
+        st.addBlockTarget = undefined
+        onRender()
+        return
+      }
+      const block = createStarterBlock(kind, collectBlockIds(targetCard.blocks))
+      st.addBlockTarget = undefined
+      st.flowMapOpen = false
+      onPatch(
+        {
+          op: 'addBlock',
+          cardId: targetCard.id,
+          parentBlockId: target?.parentBlockId,
+          pane: target?.pane,
+          index: target?.index,
+          block,
+        },
+        { kind: 'block', cardId: targetCard.id, blockId: block.id },
+      )
+    },
+    () => {
+      st.addBlockTarget = undefined
+      onRender()
+    },
+  )
+}
+
 function renderStudioOverlays(options: {
   readonly st: StudioState
   readonly spec: StackSpec
@@ -1326,6 +1354,7 @@ function renderStudioOverlays(options: {
   const { st, spec } = options
   return (
     <>
+      {renderBlockPickerOverlay(options)}
       {st.patchError ? (
         <div mix={noticeStrip}>
           <Banner tone="danger" headline="Could not apply edit" guidance={st.patchError} />
@@ -1525,9 +1554,24 @@ const PATCH_LABELS: Record<StackPatch['op'], string> = {
   removeApprovalPolicy: 'Removed approval policy',
 }
 
+function describeTitleRenamePatch(patch: StackPatch): string | undefined {
+  if (patch.op === 'updateCard' && patch.title?.trim()) {
+    return `Card title → "${patch.title.trim()}"`
+  }
+  if (patch.op === 'setMeta' && patch.title?.trim()) {
+    return `Stack title → "${patch.title.trim()}"`
+  }
+  return undefined
+}
+
 function describePatchLabel(patch: StackPatch): string {
+  const rename = describeTitleRenamePatch(patch)
+  if (rename) {
+    return rename
+  }
   if (patch.op === 'addBlock') {
-    return `Added ${patch.block.kind} block`
+    const tpl = BLOCK_TEMPLATES.find((t) => t.kind === patch.block.kind)
+    return `Added ${tpl?.label ?? patch.block.kind}`
   }
   if (patch.op === 'addFormField') {
     return `Added field "${patch.field.label}"`
@@ -1622,6 +1666,7 @@ function renderStudioTopBar(options: {
     readonly kind: 'past' | 'future'
     readonly index: number
   }) => void
+  readonly onOpenSnapshots: () => void
   readonly onRender: () => void
 }): RemixNode {
   const {
@@ -1635,6 +1680,7 @@ function renderStudioTopBar(options: {
     applyPatch,
     stepHistory,
     onJumpHistory,
+    onOpenSnapshots,
     onRender,
   } = options
   return (
@@ -1653,6 +1699,7 @@ function renderStudioTopBar(options: {
       historyOpen={st.historyOpen}
       findings={findings}
       preflightOpen={st.preflightOpen}
+      onOpenSnapshots={onOpenSnapshots}
       onToggleOutline={() => {
         st.outlineOpen = !st.outlineOpen
         onRender()
@@ -2155,6 +2202,7 @@ export function VisualStudio(handle: Handle<VisualStudioProps>) {
           applyPatch,
           stepHistory,
           onJumpHistory,
+          onOpenSnapshots: () => openModal('snapshotsOpen'),
           onRender,
         })}
         {renderStudioOverlays({
@@ -2350,25 +2398,6 @@ const addBlockBar = css({
   paddingTop: '10px',
   borderTop: `1px dashed ${color.border}`,
 })
-
-const pickerCard = css({
-  display: 'grid',
-  gap: '10px',
-  padding: '12px',
-  background: color.surfaceSubtle,
-  border: `1px solid ${color.border}`,
-  borderRadius: '6px',
-})
-
-const pickerHeader = css({
-  display: 'flex',
-  alignItems: 'center',
-  justifyContent: 'space-between',
-})
-
-const pickerHeading = css({ display: 'flex', alignItems: 'baseline', gap: '8px', flexWrap: 'wrap' })
-const pickerTitle = css({ fontSize: typeScale.sm, color: color.text })
-const pickerSubtitle = css({ fontSize: typeScale.xs, color: color.textSecondary })
 
 const pickerGroups = css({ display: 'grid', gap: '12px' })
 const pickerGroup = css({ display: 'grid', gap: '6px' })

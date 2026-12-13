@@ -1,4 +1,4 @@
-import { css, on, type Handle, type RemixNode } from 'remix/component'
+import { css, type Handle, type RemixNode } from 'remix/component'
 
 import { OutcomeUnknownError } from '@tamesystems/rondo-host'
 import {
@@ -89,6 +89,7 @@ function renderPublishAndSaveAsCards(options: {
             <TextField
               id="lc-approver-note"
               label="Note to OMW Approver"
+              placeholder={`Summarize graph, lint, and Stack impact review for ${props.draft.name}…`}
               value={st.approverNote}
               onChange={(v) => {
                 st.approverNote = v
@@ -167,18 +168,25 @@ function renderLifecycleActionsTab(options: {
         <div mix={rowBetween}>
           <strong>Environment Write Gate</strong>
           <StatusBadge
-            tone={canWrite ? 'success' : 'danger'}
-            icon={canWrite ? 'checkCircle' : 'xCircle'}
+            tone={canWrite ? 'success' : 'neutral'}
+            icon={canWrite ? 'checkCircle' : 'lock'}
             label={
               canWrite
                 ? `Writes Permitted (${props.writeClient.environment})`
-                : `Read-Only Protected (${props.writeClient.environment})`
+                : `Read-Only (${props.writeClient.environment})`
             }
           />
         </div>
+        {!canWrite ? (
+          <div mix={readOnlyNote}>
+            {props.writeClient.environment} is read-only. Switch to Sandbox or a DV environment to
+            reserve, save, or publish UDOs — you can still use OMW Checklist, Compare Envs, and
+            Import Diff.
+          </div>
+        ) : null}
         <div mix={mutedText}>
           Current lifecycle: <strong>{formatLifecycleLabel(props.draft.lifecycle)}</strong> ·
-          Expected fingerprint: <code mix={monoChip}>{props.draft.sourceFingerprint}</code>
+          Snapshot <code mix={monoChip}>{props.draft.sourceFingerprint}</code>
         </div>
         <div mix={btnRow}>
           <Button
@@ -203,11 +211,11 @@ function renderLifecycleActionsTab(options: {
               )
             }
           >
-            Save to Studio (Checked)
+            Save to Studio
           </Button>
           <Button
             size="sm"
-            variant="ghost"
+            variant="secondary"
             disabled={!canWrite || st.busy}
             onPress={() =>
               runAction(() =>
@@ -510,7 +518,7 @@ function createInitialModalState(draft: OrchestrationDocument): ModalState {
     omwProject: `PRJ_${draft.productCode}_ORCH`,
     targetEnv: 'JPY920',
     compareTargetEnv: 'JPY920',
-    approverNote: `Reviewed graph, lint, and Stack impact for ${draft.name}.`,
+    approverNote: '',
     saveAsName: `${draft.name}_V2`,
     importJson: '{}',
     ambiguousWritePending: false,
@@ -625,33 +633,21 @@ export function LifecycleModal(handle: Handle<LifecycleModalProps>) {
         }
       >
         <div mix={stackCol}>
-          <div mix={modalTabBar} role="tablist" aria-label="Lifecycle & OMW views">
-            {(
-              [
-                ['lifecycle', 'Reserve & Save'],
-                ['omw', 'OMW Checklist'],
-                ['envCompare', 'Compare Envs'],
-                ['stageImport', 'Import Diff'],
-              ] as const
-            ).map(([id, label]) => (
-              <button
-                key={id}
-                type="button"
-                role="tab"
-                aria-selected={st.tab === id}
-                mix={[
-                  st.tab === id ? modalTabActive : modalTabBtn,
-                  on('click', () => {
-                    st.tab = id
-                    st.statusBanner = undefined
-                    onRender()
-                  }),
-                ]}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+          <SegmentedControl<ModalTab>
+            ariaLabel="Lifecycle & OMW views"
+            value={st.tab}
+            options={[
+              { value: 'lifecycle', label: 'Reserve & Save' },
+              { value: 'omw', label: 'OMW Checklist' },
+              { value: 'envCompare', label: 'Compare Envs' },
+              { value: 'stageImport', label: 'Import Diff' },
+            ]}
+            onChange={(nextTab) => {
+              st.tab = nextTab
+              st.statusBanner = undefined
+              onRender()
+            }}
+          />
 
           {st.statusBanner ? (
             <Banner
@@ -685,43 +681,14 @@ const rowBetween = css({
   gap: '8px',
 })
 const btnRow = css({ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px' })
-const modalTabBar = css({
-  display: 'flex',
-  flexWrap: 'wrap',
-  alignItems: 'center',
-  gap: '4px',
-  borderBottom: `1px solid ${color.border}`,
-})
-const modalTabBtn = css({
-  appearance: 'none',
-  padding: '6px 10px',
-  marginBottom: '-1px',
-  border: 'none',
-  borderBottom: '2px solid transparent',
-  background: 'transparent',
+const readOnlyNote = css({
+  fontSize: typeScale.xs,
   color: color.textSecondary,
-  fontSize: typeScale.xs,
-  fontWeight: 600,
-  whiteSpace: 'nowrap',
-  cursor: 'pointer',
-  fontFamily: 'inherit',
-  '&:hover': { color: color.text },
-  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '-2px' },
-})
-const modalTabActive = css({
-  appearance: 'none',
+  lineHeight: 1.4,
   padding: '6px 10px',
-  marginBottom: '-1px',
-  border: 'none',
-  borderBottom: `2px solid ${color.brand}`,
-  background: 'transparent',
-  color: color.brand,
-  fontSize: typeScale.xs,
-  fontWeight: 700,
-  whiteSpace: 'nowrap',
-  cursor: 'pointer',
-  fontFamily: 'inherit',
-  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '-2px' },
+  borderRadius: '6px',
+  background: color.surface,
+  border: `1px solid ${color.border}`,
 })
 const inlineActionRow = css({
   display: 'flex',

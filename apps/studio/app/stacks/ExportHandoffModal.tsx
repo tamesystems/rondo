@@ -330,13 +330,50 @@ function renderClassicPageTab(options: {
   )
 }
 
+function renderCliCommandsBox(options: {
+  readonly commands: { readonly bakeCommand: string; readonly ejectCommand: string }
+  readonly copiedCmd: 'bake' | 'eject' | undefined
+  readonly onCopyCommand: (kind: 'bake' | 'eject', cmd: string) => void
+}) {
+  const { commands, copiedCmd, onCopyCommand } = options
+  return (
+    <div mix={runbookBox}>
+      <span mix={sectionHeading}>CLI Bake &amp; Standalone Eject Commands</span>
+      <div mix={cmdRow}>
+        <code mix={cmdCode}>{commands.bakeCommand}</code>
+        <Button
+          size="sm"
+          variant="secondary"
+          onPress={() => onCopyCommand('bake', commands.bakeCommand)}
+        >
+          <Icon name={copiedCmd === 'bake' ? 'check' : 'copy'} size={12} />
+          {copiedCmd === 'bake' ? 'Copied' : 'Copy bake'}
+        </Button>
+      </div>
+      <div mix={cmdRow}>
+        <code mix={cmdCode}>{commands.ejectCommand}</code>
+        <Button
+          size="sm"
+          variant="secondary"
+          onPress={() => onCopyCommand('eject', commands.ejectCommand)}
+        >
+          <Icon name={copiedCmd === 'eject' ? 'check' : 'copy'} size={12} />
+          {copiedCmd === 'eject' ? 'Copied' : 'Copy eject'}
+        </Button>
+      </div>
+    </div>
+  )
+}
+
 function renderAndroidExportTab(options: {
   readonly spec: StackSpec
   readonly config: AndroidExportConfig
   readonly busy: boolean
   readonly notice: string | undefined
+  readonly showDevHandoff: boolean
   readonly copiedCmd: 'bake' | 'eject' | undefined
   readonly onChangeConfig: (patch: Partial<AndroidExportConfig>) => void
+  readonly onToggleDevHandoff: () => void
   readonly onDownloadAndroidZip: () => void
   readonly onCopyCommand: (kind: 'bake' | 'eject', cmd: string) => void
 }) {
@@ -345,28 +382,31 @@ function renderAndroidExportTab(options: {
     config,
     busy,
     notice,
+    showDevHandoff,
     copiedCmd,
     onChangeConfig,
+    onToggleDevHandoff,
     onDownloadAndroidZip,
     onCopyCommand,
   } = options
   const readiness = inspectAndroidExportReadiness(spec, config)
   const commands = buildAndroidExportCommands(spec, config)
+  const issueNoun = readiness.errors.length === 1 ? 'issue' : 'issues'
 
   return (
     <div mix={androidGrid}>
       <div mix={summaryStrip}>
         <div mix={summaryMain}>
-          <strong mix={summaryTitle}>Android Rugged Handheld Export (Expo SDK 58 / RN 0.88)</strong>
+          <strong mix={summaryTitle}>Android Rugged Handheld Export</strong>
           <span mix={[muted, summaryMeta]}>
-            Generates a standalone Mode B Zebra/Honeywell project stamped with stack.json,
-            HTTPS-only AIS guard, and SQLite backup exclusions.
+            Generates a standalone Zebra/Honeywell project with stack.json, HTTPS-only AIS guard,
+            and SQLite offline durability.
           </span>
         </div>
         <StatusBadge
           tone={readiness.ok ? 'success' : 'danger'}
           icon={readiness.ok ? 'check' : 'alert'}
-          label={readiness.ok ? 'Android ready' : `${readiness.errors.length} issue(s)`}
+          label={readiness.ok ? 'Android ready' : `${readiness.errors.length} ${issueNoun}`}
         />
       </div>
 
@@ -415,7 +455,7 @@ function renderAndroidExportTab(options: {
         />
       </div>
 
-      <div>
+      <div mix={primaryExportRow}>
         <Button
           size="sm"
           variant="primary"
@@ -425,33 +465,13 @@ function renderAndroidExportTab(options: {
           <Icon name="download" size={14} />
           {busy ? 'Building Android .zip…' : 'Download Android Project (.zip)'}
         </Button>
+        <Button size="sm" variant="ghost" onPress={onToggleDevHandoff}>
+          <Icon name="code" size={13} />
+          {showDevHandoff ? 'Hide CLI commands' : 'Developer handoff (CLI)'}
+        </Button>
       </div>
 
-      <div mix={runbookBox}>
-        <span mix={sectionHeading}>CLI Bake &amp; Level 5 Eject Commands</span>
-        <div mix={cmdRow}>
-          <code mix={cmdCode}>{commands.bakeCommand}</code>
-          <Button
-            size="sm"
-            variant="secondary"
-            onPress={() => onCopyCommand('bake', commands.bakeCommand)}
-          >
-            <Icon name={copiedCmd === 'bake' ? 'check' : 'copy'} size={12} />
-            {copiedCmd === 'bake' ? 'Copied' : 'Copy bake'}
-          </Button>
-        </div>
-        <div mix={cmdRow}>
-          <code mix={cmdCode}>{commands.ejectCommand}</code>
-          <Button
-            size="sm"
-            variant="secondary"
-            onPress={() => onCopyCommand('eject', commands.ejectCommand)}
-          >
-            <Icon name={copiedCmd === 'eject' ? 'check' : 'copy'} size={12} />
-            {copiedCmd === 'eject' ? 'Copied' : 'Copy eject'}
-          </Button>
-        </div>
-      </div>
+      {showDevHandoff ? renderCliCommandsBox({ commands, copiedCmd, onCopyCommand }) : null}
     </div>
   )
 }
@@ -480,8 +500,10 @@ function renderIgnitionExportTab(options: {
   readonly config: IgnitionExportConfig
   readonly busy: boolean
   readonly notice: string | undefined
+  readonly showDevHandoff: boolean
   readonly copiedCmd: 'bake' | 'eject' | undefined
   readonly onChangeConfig: (patch: Partial<IgnitionExportConfig>) => void
+  readonly onToggleDevHandoff: () => void
   readonly onDownloadBakedZip: () => void
   readonly onDownloadLauncherZip: () => void
   readonly onCopyCommand: (kind: 'bake' | 'eject', cmd: string) => void
@@ -491,8 +513,10 @@ function renderIgnitionExportTab(options: {
     config,
     busy,
     notice,
+    showDevHandoff,
     copiedCmd,
     onChangeConfig,
+    onToggleDevHandoff,
     onDownloadBakedZip,
     onDownloadLauncherZip,
     onCopyCommand,
@@ -505,7 +529,7 @@ function renderIgnitionExportTab(options: {
       <Banner
         tone="info"
         headline="Ignition 8.3 Perspective Project (.zip)"
-        guidance={`Generates project.json, Perspective view.json (e1.stacks.player with ${tagCount} PLC tag binding${tagCount === 1 ? '' : 's'}), page-config, and Jython 2.7.4 event hooks.`}
+        guidance={`Generates project.json, Perspective view.json (${tagCount} PLC tag binding${tagCount === 1 ? '' : 's'}), page-config, and gateway hooks.`}
       />
       <TextField
         id="export-ign-project"
@@ -527,41 +551,49 @@ function renderIgnitionExportTab(options: {
         placeholder={`/e1/${spec.meta.id}`}
         onChange={(pageRoute) => onChangeConfig({ pageRoute })}
       />
-      <div mix={runbookBtns}>
-        <Button size="sm" variant="primary" disabled={busy} onPress={onDownloadBakedZip}>
-          <Icon name="download" size={14} />
-          {busy ? 'Packaging Ignition .zip…' : 'Download Mode B Baked .zip'}
-        </Button>
-        <Button size="sm" variant="secondary" disabled={busy} onPress={onDownloadLauncherZip}>
-          <Icon name="download" size={14} />
-          Download Mode A Launcher .zip
-        </Button>
-      </div>
-      <div mix={runbookBox}>
-        <span mix={sectionHeading}>CLI Bake &amp; Level 5 Eject Commands</span>
-        <div mix={cmdRow}>
-          <code mix={cmdCode}>{commands.bakeCommand}</code>
-          <Button
-            size="sm"
-            variant="secondary"
-            onPress={() => onCopyCommand('bake', commands.bakeCommand)}
-          >
-            <Icon name={copiedCmd === 'bake' ? 'check' : 'copy'} size={12} />
-            {copiedCmd === 'bake' ? 'Copied' : 'Copy bake'}
+      <div mix={primaryExportRow}>
+        <div mix={runbookBtns}>
+          <Button size="sm" variant="primary" disabled={busy} onPress={onDownloadBakedZip}>
+            <Icon name="download" size={14} />
+            {busy ? 'Packaging Ignition .zip…' : 'Download Standalone .zip'}
+          </Button>
+          <Button size="sm" variant="secondary" disabled={busy} onPress={onDownloadLauncherZip}>
+            <Icon name="download" size={14} />
+            Download Catalog Launcher .zip
           </Button>
         </div>
-        <div mix={cmdRow}>
-          <code mix={cmdCode}>{commands.ejectCommand}</code>
-          <Button
-            size="sm"
-            variant="secondary"
-            onPress={() => onCopyCommand('eject', commands.ejectCommand)}
-          >
-            <Icon name={copiedCmd === 'eject' ? 'check' : 'copy'} size={12} />
-            {copiedCmd === 'eject' ? 'Copied' : 'Copy eject'}
-          </Button>
-        </div>
+        <Button size="sm" variant="ghost" onPress={onToggleDevHandoff}>
+          <Icon name="code" size={13} />
+          {showDevHandoff ? 'Hide CLI commands' : 'Developer handoff (CLI)'}
+        </Button>
       </div>
+      {showDevHandoff ? (
+        <div mix={runbookBox}>
+          <span mix={sectionHeading}>CLI Bake &amp; Standalone Eject Commands</span>
+          <div mix={cmdRow}>
+            <code mix={cmdCode}>{commands.bakeCommand}</code>
+            <Button
+              size="sm"
+              variant="secondary"
+              onPress={() => onCopyCommand('bake', commands.bakeCommand)}
+            >
+              <Icon name={copiedCmd === 'bake' ? 'check' : 'copy'} size={12} />
+              {copiedCmd === 'bake' ? 'Copied' : 'Copy bake'}
+            </Button>
+          </div>
+          <div mix={cmdRow}>
+            <code mix={cmdCode}>{commands.ejectCommand}</code>
+            <Button
+              size="sm"
+              variant="secondary"
+              onPress={() => onCopyCommand('eject', commands.ejectCommand)}
+            >
+              <Icon name={copiedCmd === 'eject' ? 'check' : 'copy'} size={12} />
+              {copiedCmd === 'eject' ? 'Copied' : 'Copy eject'}
+            </Button>
+          </div>
+        </div>
+      ) : null}
     </div>
   )
 }
@@ -581,6 +613,15 @@ interface ExportModalState {
   ignitionConfig: IgnitionExportConfig
 }
 
+const TARGET_UNLOCK_COPY: Readonly<Record<StackTarget, string>> = {
+  e1: 'Generates a single-file Classic Page zip ready to upload into EnterpriseOne Manage Content.',
+  android:
+    'Unlocks Zebra / Honeywell barcode scanner configuration, Android preflight checks, and standalone .zip export.',
+  ios: 'Unlocks iOS handheld layout checks and mobile bundle export.',
+  ignition:
+    'Unlocks Ignition 8.3 Perspective project export, PLC tag binding validation, and gateway route configuration.',
+}
+
 function renderDisabledTargetCallout(
   target: StackTarget,
   onEnableTarget?: (target: StackTarget) => void,
@@ -589,7 +630,7 @@ function renderDisabledTargetCallout(
   return (
     <div mix={disabledTargetBox}>
       <div mix={disabledTargetRow}>
-        <StatusBadge tone="warning" icon="alert" label={`${label} target not enabled`} />
+        <StatusBadge tone="warning" icon="alert" label={`${label} target is off`} />
         {onEnableTarget ? (
           <Button size="sm" variant="primary" onPress={() => onEnableTarget(target)}>
             {`Enable ${label}`}
@@ -597,7 +638,7 @@ function renderDisabledTargetCallout(
         ) : null}
       </div>
       <span mix={[muted, summaryMeta]}>
-        {`Add ${label} to this Stack's declared targets to run ${label}-specific preflight checks and mark it ready for deployment.`}
+        {`Enable ${label} for this Stack to configure deployment settings and download a package. ${TARGET_UNLOCK_COPY[target]}`}
       </span>
     </div>
   )
@@ -668,44 +709,50 @@ function renderActiveExportTab(options: {
     )
   }
   if (st.activeTab === 'android') {
-    return (
-      <>
-        {!declared.has('android') ? renderDisabledTargetCallout('android', onEnableTarget) : null}
-        {renderAndroidExportTab({
-          spec,
-          config: st.androidConfig,
-          busy: st.androidBusy,
-          notice: st.androidNotice,
-          copiedCmd: st.copiedCmd,
-          onChangeConfig: (patch) => {
-            st.androidConfig = { ...st.androidConfig, ...patch }
-            onRender()
-          },
-          onDownloadAndroidZip,
-          onCopyCommand: copyCmd,
-        })}
-      </>
-    )
+    if (!declared.has('android')) {
+      return renderDisabledTargetCallout('android', onEnableTarget)
+    }
+    return renderAndroidExportTab({
+      spec,
+      config: st.androidConfig,
+      busy: st.androidBusy,
+      notice: st.androidNotice,
+      showDevHandoff: st.showDevHandoff,
+      copiedCmd: st.copiedCmd,
+      onChangeConfig: (patch) => {
+        st.androidConfig = { ...st.androidConfig, ...patch }
+        onRender()
+      },
+      onToggleDevHandoff: () => {
+        st.showDevHandoff = !st.showDevHandoff
+        onRender()
+      },
+      onDownloadAndroidZip,
+      onCopyCommand: copyCmd,
+    })
   }
-  return (
-    <>
-      {!declared.has('ignition') ? renderDisabledTargetCallout('ignition', onEnableTarget) : null}
-      {renderIgnitionExportTab({
-        spec,
-        config: st.ignitionConfig,
-        busy: st.ignitionBusy,
-        notice: st.ignitionNotice,
-        copiedCmd: st.copiedCmd,
-        onChangeConfig: (patch) => {
-          st.ignitionConfig = { ...st.ignitionConfig, ...patch }
-          onRender()
-        },
-        onDownloadBakedZip: () => onDownloadIgnitionZip('baked'),
-        onDownloadLauncherZip: () => onDownloadIgnitionZip('catalog'),
-        onCopyCommand: copyCmd,
-      })}
-    </>
-  )
+  if (!declared.has('ignition')) {
+    return renderDisabledTargetCallout('ignition', onEnableTarget)
+  }
+  return renderIgnitionExportTab({
+    spec,
+    config: st.ignitionConfig,
+    busy: st.ignitionBusy,
+    notice: st.ignitionNotice,
+    showDevHandoff: st.showDevHandoff,
+    copiedCmd: st.copiedCmd,
+    onChangeConfig: (patch) => {
+      st.ignitionConfig = { ...st.ignitionConfig, ...patch }
+      onRender()
+    },
+    onToggleDevHandoff: () => {
+      st.showDevHandoff = !st.showDevHandoff
+      onRender()
+    },
+    onDownloadBakedZip: () => onDownloadIgnitionZip('baked'),
+    onDownloadLauncherZip: () => onDownloadIgnitionZip('catalog'),
+    onCopyCommand: copyCmd,
+  })
 }
 
 function buildExportTargetOptions(spec: StackSpec) {

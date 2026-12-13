@@ -11,6 +11,7 @@ import {
   TextInput,
   typeScale,
 } from '@tamesystems/rondo-ui'
+import { plural } from '@tamesystems/rondo-ui/format'
 
 // Fuzzy quick-jump command palette (`⌘K` / `Ctrl+K`) across cards, blocks, fields,
 // orchestrations, scripts, and Studio tools.
@@ -46,21 +47,24 @@ export interface CommandPaletteModalProps {
 
 function fallbackBlockLabel(block: StackBlock): string {
   if (block.kind === 'form') {
-    return `Form (${block.fields.length} ${block.fields.length === 1 ? 'field' : 'fields'})`
+    return `Form (${block.fields.length})`
   }
   if (block.kind === 'actions') {
     return `Buttons (${block.buttons.length})`
   }
   if (block.kind === 'rawResponse') {
-    return block.label || 'Raw response'
+    return block.label || 'Reply details'
   }
-  if (block.kind === 'facts' || block.kind === 'metrics') {
-    return `${block.kind} (${block.items.length})`
+  if (block.kind === 'metrics') {
+    return `Summary Metrics (${block.items.length})`
+  }
+  if (block.kind === 'facts') {
+    return `Facts (${block.items.length})`
   }
   if (block.kind === 'split') {
-    return 'Split layout'
+    return `Two columns (${block.left.length}:${block.right.length})`
   }
-  return block.kind === 'banner' ? 'Banner' : block.id
+  return block.kind === 'banner' ? 'Notice Banner' : block.id
 }
 
 function blockLabel(block: StackBlock): string {
@@ -196,7 +200,7 @@ export function collectCommandPaletteItems(spec: StackSpec): PaletteCommand[] {
       id: `card:${card.id}`,
       category: 'Card',
       label: card.title,
-      detail: `${card.blocks.length} top-level block(s)`,
+      detail: plural(card.blocks.length, 'top-level block'),
       icon: 'file',
       selection: { kind: 'card', cardId: card.id },
     })
@@ -237,7 +241,9 @@ export function filterPaletteItems(
     .split(/\s+/)
     .filter((t) => t !== '')
   if (tokens.length === 0) {
-    return [...items].slice(0, 24)
+    const actions = items.filter((it) => it.category === 'Action').slice(0, 4)
+    const nav = items.filter((it) => it.category !== 'Action').slice(0, 14)
+    return [...nav.slice(0, 4), ...actions, ...nav.slice(4)]
   }
   return items
     .filter((item) => {
@@ -364,11 +370,11 @@ const searchRow = css({
 const list = css({
   listStyle: 'none',
   margin: 0,
-  padding: 0,
+  padding: '2px 4px 6px 0',
   display: 'flex',
   flexDirection: 'column',
   gap: '4px',
-  maxHeight: '320px',
+  maxHeight: '348px',
   overflowY: 'auto',
 })
 const rowBtn = css({

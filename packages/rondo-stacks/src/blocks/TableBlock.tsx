@@ -91,6 +91,7 @@ import {
   tableTopBarSelected,
   tableViewChip,
   tableViewChipActive,
+  tableViewCustomDot,
   tableViewColsRow,
   tableViewLabel,
   tableViewPanel,
@@ -587,7 +588,8 @@ function renderTableViewToggleButton(options: {
       onPress={() => callbacks.onSetState(viewOpenKey, !viewOpen)}
     >
       <Icon name="sliders" size={13} />
-      {hasCustomView ? 'View*' : 'View'}
+      View
+      {hasCustomView ? <span mix={tableViewCustomDot} aria-label="Customized" /> : null}
     </Button>
   )
 }
@@ -824,11 +826,12 @@ function renderTableRightTools(options: {
           </Button>
           <Button
             size="sm"
-            variant="ghost"
+            variant="secondary"
             disabled={visibleRows.length === 0}
             ariaLabel={`Export ${block.title} to CSV`}
             onPress={() => downloadTableCsv(block.title, visibleColumns, visibleRows)}
           >
+            <Icon name="download" size={14} />
             CSV
           </Button>
         </>
@@ -1706,6 +1709,13 @@ function buildBulkOutcomeLookup(
   return { outcomeByRow, showBulkStatus }
 }
 
+function qbePlaceholderForFormat(format: TableColumnSpec['format']): string {
+  if (format === 'date') {
+    return '> 12/01/2026'
+  }
+  return isNumericFormat(format) ? '>0 / =100' : 'Filter…'
+}
+
 function renderTableQbeRow(options: {
   readonly block: Extract<StackBlock, { kind: 'table' }>
   readonly visibleColumns: readonly TableColumnSpec[]
@@ -1743,7 +1753,7 @@ function renderTableQbeRow(options: {
               size="xs"
               dataQbeCol={col.key}
               ariaLabel={`QBE filter ${col.label} in ${block.title}`}
-              placeholder={isNumericFormat(col.format) ? '>0 / =value' : '= / != / *'}
+              placeholder={qbePlaceholderForFormat(col.format)}
               value={val}
               onChange={(nextVal) =>
                 callbacks.onSetState(qbeKey, {
@@ -2288,8 +2298,7 @@ function resolveTableViewPrefsState(
     prefs.compact ||
     prefs.hiddenKeys.length > 0 ||
     prefs.sort !== undefined ||
-    prefs.groupBy !== undefined ||
-    prefs.qbeOpen !== undefined
+    prefs.groupBy !== undefined
   return {
     prefsKey,
     viewOpenKey,

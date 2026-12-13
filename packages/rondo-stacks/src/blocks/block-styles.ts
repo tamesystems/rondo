@@ -863,10 +863,17 @@ export const tableViewChip = css({
   '&:disabled': { opacity: 0.45, cursor: 'default' },
 })
 export const tableViewChipActive = css({
-  background: color.action,
-  borderColor: color.action,
-  color: color.actionText,
+  background: color.brandTint,
+  borderColor: color.brand,
+  color: color.brandHover,
   fontWeight: 600,
+})
+export const tableViewCustomDot = css({
+  width: '6px',
+  height: '6px',
+  borderRadius: '999px',
+  background: color.brand,
+  display: 'inline-block',
 })
 export const chartHeaderRow = css({
   display: 'flex',

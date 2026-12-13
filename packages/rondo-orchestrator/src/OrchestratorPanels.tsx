@@ -406,12 +406,19 @@ export interface ContractTesterPanelProps {
     | undefined
   readonly liveBusy: boolean
   readonly canRunLive: boolean
+  readonly isMutating?: boolean | undefined
+  readonly environmentName?: string | undefined
   readonly onChangeInputMode?: ((mode: ContractInputMode) => void) | undefined
   readonly onPayloadChange: (text: string) => void
   readonly onResetPayload: () => void
   readonly onToggleRuleOverride: (stepId: string, next: boolean) => void
   readonly onRunDryRun: () => void
   readonly onRunLive: () => void
+}
+
+function payloadHasUntouchedSample(payloadText: string): boolean {
+  const values = parsePayloadMap(payloadText)
+  return Object.values(values).some((v) => typeof v === 'string' && v.startsWith('SAMPLE_'))
 }
 
 function parsePayloadMap(raw: string): Record<string, unknown> {
@@ -461,17 +468,86 @@ function renderGuidedInputForm(
   )
 }
 
+function formatRuleToggleLabel(
+  rule: OrchestrationStepNode,
+  rules: readonly OrchestrationStepNode[],
+  index: number,
+  checked: boolean,
+): string {
+  const duplicateCount = rules.filter((r) => r.name === rule.name).length
+  const occurrence =
+    duplicateCount > 1
+      ? ` (#${rules.slice(0, index + 1).filter((r) => r.name === rule.name).length})`
+      : ''
+  return `Rule "${rule.name}"${occurrence} → ${checked ? 'TRUE' : 'FALSE'}`
+}
+
+function renderContractActionButtons(
+  props: ContractTesterPanelProps,
+  liveBlockedBySample: boolean,
+  envName: string,
+): RemixNode {
+  return (
+    <div mix={btnRow}>
+      <Button size="sm" variant="ghost" onPress={props.onResetPayload}>
+        Reset Sample
+      </Button>
+      <Button size="sm" variant="primary" onPress={props.onRunDryRun}>
+        <Icon name="play" size={14} />
+        Run Local Dry-Run
+      </Button>
+      {props.canRunLive ? (
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={props.liveBusy || liveBlockedBySample}
+          onPress={props.onRunLive}
+        >
+          {props.isMutating ? <Icon name="alert" size={13} /> : null}
+          {props.liveBusy ? `Running on ${envName}…` : `Run Live on ${envName}`}
+        </Button>
+      ) : null}
+    </div>
+  )
+}
+
+function renderRuleOverrideSwitches(
+  rules: readonly OrchestrationStepNode[],
+  props: ContractTesterPanelProps,
+): RemixNode {
+  if (rules.length === 0) {
+    return null
+  }
+  return (
+    <div mix={ruleSwitchRow}>
+      {rules.map((r, idx) => (
+        <SwitchField
+          key={r.id}
+          id={`rule-sim-${r.id}`}
+          label={formatRuleToggleLabel(r, rules, idx, props.ruleOverrides[r.id] ?? true)}
+          checked={props.ruleOverrides[r.id] ?? true}
+          onChange={(val) => props.onToggleRuleOverride(r.id, val)}
+        />
+      ))}
+    </div>
+  )
+}
+
 function renderContractInputCard(
   props: ContractTesterPanelProps,
   rules: readonly OrchestrationStepNode[],
 ): RemixNode {
   const effectiveMode: ContractInputMode =
     props.doc.inputs.length === 0 ? 'json' : (props.inputMode ?? 'form')
+  const liveBlockedBySample = Boolean(
+    props.isMutating && payloadHasUntouchedSample(props.payloadText),
+  )
+  const envName = props.environmentName ?? 'AIS'
   return (
     <div mix={cardBox}>
       <div mix={rowBetween}>
         <div mix={rowHeadline}>
-          <div mix={cardTitle}>Contract Inputs</div>
+          <div mix={cardTitle}>Contract Inputs ({props.doc.inputs.length})</div>
           {props.doc.inputs.length > 0 && props.onChangeInputMode ? (
             <SegmentedControl<ContractInputMode>
               ariaLabel="Contract input mode"
@@ -484,26 +560,14 @@ function renderContractInputCard(
             />
           ) : null}
         </div>
-        <div mix={btnRow}>
-          <Button size="sm" variant="ghost" onPress={props.onResetPayload}>
-            Reset Sample
-          </Button>
-          <Button size="sm" variant="primary" onPress={props.onRunDryRun}>
-            <Icon name="play" size={14} />
-            Run Local Dry-Run
-          </Button>
-          {props.canRunLive ? (
-            <Button
-              size="sm"
-              variant="secondary"
-              disabled={props.liveBusy}
-              onPress={props.onRunLive}
-            >
-              {props.liveBusy ? 'Running on AIS…' : 'Run Live on AIS'}
-            </Button>
-          ) : null}
-        </div>
+        {renderContractActionButtons(props, liveBlockedBySample, envName)}
       </div>
+      {liveBlockedBySample ? (
+        <div mix={mutedText}>
+          Replace SAMPLE_* placeholder values before running a mutating orchestration live on{' '}
+          {envName}.
+        </div>
+      ) : null}
       {effectiveMode === 'form' ? (
         renderGuidedInputForm(props.doc, props.payloadText, props.onPayloadChange)
       ) : (
@@ -518,19 +582,7 @@ function renderContractInputCard(
       {props.parseError ? (
         <Banner tone="danger" headline="Invalid JSON input" guidance={props.parseError} />
       ) : null}
-      {rules.length > 0 ? (
-        <div mix={ruleSwitchRow}>
-          {rules.map((r) => (
-            <SwitchField
-              key={r.id}
-              id={`rule-sim-${r.id}`}
-              label={`Rule "${r.name}" → ${(props.ruleOverrides[r.id] ?? true) ? 'TRUE' : 'FALSE'}`}
-              checked={props.ruleOverrides[r.id] ?? true}
-              onChange={(val) => props.onToggleRuleOverride(r.id, val)}
-            />
-          ))}
-        </div>
-      ) : null}
+      {renderRuleOverrideSwitches(rules, props)}
     </div>
   )
 }
@@ -628,6 +680,7 @@ export interface DiffAndSourcePanelProps {
   readonly lintIssues: readonly OrchestrationLintIssue[]
   readonly sourceFormat: SourceViewFormat
   readonly onChangeSourceFormat: (format: SourceViewFormat) => void
+  readonly onJumpToStepPath?: ((path: string) => void) | undefined
 }
 
 function sourceContentForFormat(
@@ -654,7 +707,9 @@ export function renderDiffAndSourceTab(props: DiffAndSourcePanelProps): RemixNod
         <div mix={compactCardBox}>
           <div mix={rowBetween}>
             <div mix={cardTitle}>Schema-Aware Diff ({diffs.length})</div>
-            <code mix={monoChip}>fp:{doc.sourceFingerprint}</code>
+            <code mix={monoChip} title="Source snapshot fingerprint">
+              Snapshot {doc.sourceFingerprint}
+            </code>
           </div>
           {diffs.length === 0 ? (
             <div mix={okSmall}>Draft matches immutable wire snapshot cleanly (zero changes).</div>
@@ -685,6 +740,7 @@ export function renderDiffAndSourceTab(props: DiffAndSourcePanelProps): RemixNod
             <div mix={listCol}>
               {lintIssues.map((issue) => {
                 const badge = lintBadge(issue.severity)
+                const isStepPath = /^steps\[\d+\]/.test(issue.path)
                 return (
                   <div key={`${issue.code}:${issue.path}`} mix={depRow}>
                     <div mix={rowMain}>
@@ -693,7 +749,18 @@ export function renderDiffAndSourceTab(props: DiffAndSourcePanelProps): RemixNod
                         {issue.code} · {issue.path}
                       </code>
                     </div>
-                    <StatusBadge tone={badge.tone} icon={badge.icon} label={issue.severity} />
+                    <div mix={btnRow}>
+                      <StatusBadge tone={badge.tone} icon={badge.icon} label={issue.severity} />
+                      {isStepPath && props.onJumpToStepPath ? (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onPress={() => props.onJumpToStepPath?.(issue.path)}
+                        >
+                          Inspect step →
+                        </Button>
+                      ) : null}
+                    </div>
                   </div>
                 )
               })}
@@ -1473,6 +1540,9 @@ const schemaActiveCue = css({
 })
 const guidedFormGrid = css({
   display: 'grid',
-  gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
+  gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
   gap: '10px',
+  maxHeight: '248px',
+  overflowY: 'auto',
+  paddingRight: '4px',
 })

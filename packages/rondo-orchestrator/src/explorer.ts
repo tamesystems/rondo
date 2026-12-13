@@ -191,6 +191,10 @@ function appendNarrativeSteps(
   }
 }
 
+function pluralCount(count: number, singular: string, pluralForm = `${singular}s`): string {
+  return `${count} ${count === 1 ? singular : pluralForm}`
+}
+
 /** Produces an executive plain-English explanation of an orchestration for BAs and developers. */
 export function summarizeOrchestrationNarrative(
   doc: OrchestrationDocument,
@@ -211,17 +215,17 @@ export function summarizeOrchestrationNarrative(
   })
 
   const rulePhrase =
-    ruleCount > 0 ? ` with ${ruleCount} decision branch${ruleCount === 1 ? '' : 'es'}` : ''
+    ruleCount > 0 ? ` with ${pluralCount(ruleCount, 'decision branch', 'decision branches')}` : ''
   const headline =
     totalStepCount === 0
-      ? `Component definition "${doc.name}" (${doc.inputs.length} input(s), ${doc.outputs.length} output(s)).`
-      : `Accepts ${doc.inputs.length} input(s), runs ${totalStepCount} step(s)${rulePhrase}, and returns ${doc.outputs.length} output(s).`
+      ? `Component definition "${doc.name}" (${pluralCount(doc.inputs.length, 'input')}, ${pluralCount(doc.outputs.length, 'output')}).`
+      : `Accepts ${pluralCount(doc.inputs.length, 'input')}, runs ${pluralCount(totalStepCount, 'step')}${rulePhrase}, and returns ${pluralCount(doc.outputs.length, 'output')}.`
 
   const depUsesCount = dependencies.filter((d) => d.direction === 'uses').length
   const blastRadius =
     usages.length === 0
-      ? `Depends on ${depUsesCount} UDO(s). No workspace E1 Stacks currently bind to this orchestration.`
-      : `Depends on ${depUsesCount} UDO(s) and powers ${usages.length} workspace Stack app(s): ${usages.map((u) => u.stackTitle).join(', ')}.`
+      ? `Depends on ${pluralCount(depUsesCount, 'UDO')}. No workspace E1 Stacks currently bind to this orchestration.`
+      : `Depends on ${pluralCount(depUsesCount, 'UDO')} and powers ${pluralCount(usages.length, 'workspace Stack app')}: ${usages.map((u) => u.stackTitle).join(', ')}.`
 
   return {
     headline,

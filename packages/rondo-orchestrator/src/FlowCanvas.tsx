@@ -488,7 +488,7 @@ function renderStepBadges(
   return (
     <div mix={stepBadgeGroup}>
       <StatusBadge tone={badge.tone} icon={badge.icon} label={step.type} />
-      {isPaused ? <StatusBadge tone="danger" icon="play" label="Paused Here" /> : null}
+      {isPaused ? <StatusBadge tone="info" icon="play" label="Paused Here" /> : null}
       {step.iterateOver ? (
         <StatusBadge tone="info" icon="rotate" label={`Iterate: ${step.iterateOver}`} />
       ) : null}
@@ -1257,8 +1257,8 @@ const stepCardTraced = css({
   boxShadow: `0 0 0 1px ${color.success}`,
 })
 const stepCardPaused = css({
-  borderColor: color.danger,
-  boxShadow: `0 0 0 2px color-mix(in srgb, ${color.danger} 25%, transparent)`,
+  borderColor: color.brand,
+  boxShadow: `0 0 0 2px color-mix(in srgb, ${color.brand} 25%, transparent)`,
 })
 const stepCardLineageHit = css({
   borderColor: color.brand,

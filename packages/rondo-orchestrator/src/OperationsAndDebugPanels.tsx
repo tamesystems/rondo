@@ -11,6 +11,7 @@ import {
   type Tone,
   typeScale,
 } from '@tamesystems/rondo-ui'
+import { plural } from '@tamesystems/rondo-ui/format'
 
 import type {
   DebugSessionSnapshot,
@@ -43,24 +44,51 @@ function riskBadge(profile: OrchestrationRiskProfile): {
 function jobStatusBadge(status: SchedulerJobStatus): {
   readonly tone: Tone
   readonly icon: IconName
+  readonly label: string
 } {
   switch (status) {
     case 'running':
-      return { tone: 'info', icon: 'play' }
+      return { tone: 'info', icon: 'play', label: 'Running' }
     case 'scheduled':
-      return { tone: 'success', icon: 'clock' }
+      return { tone: 'success', icon: 'clock', label: 'Scheduled' }
     case 'paused':
-      return { tone: 'neutral', icon: 'minusCircle' }
+      return { tone: 'neutral', icon: 'minusCircle', label: 'Paused' }
     case 'error':
-      return { tone: 'danger', icon: 'xCircle' }
+      return { tone: 'danger', icon: 'xCircle', label: 'Error' }
   }
 }
 
 export interface ExecutiveSummaryOptions {
   readonly footprint?: readonly JdeObjectTouchpoint[] | undefined
   readonly expanded?: boolean | undefined
+  readonly hideRiskBadge?: boolean | undefined
+  readonly hideInlineToggle?: boolean | undefined
   readonly onToggleExpanded?: (() => void) | undefined
   readonly onInspectTouchpoint?: ((tp: JdeObjectTouchpoint) => void) | undefined
+}
+
+function renderNarrativeStepLine(line: string, idx: number): RemixNode {
+  const leadingSpaces = line.length - line.trimStart().length
+  const text = line.trimStart()
+  if (leadingSpaces >= 4) {
+    return (
+      <li key={`${idx}-${line}`} mix={[narrativeItem, narrativeNestedDeep]}>
+        {text}
+      </li>
+    )
+  }
+  if (leadingSpaces >= 2) {
+    return (
+      <li key={`${idx}-${line}`} mix={[narrativeItem, narrativeBranchLabel]}>
+        {text}
+      </li>
+    )
+  }
+  return (
+    <li key={`${idx}-${line}`} mix={narrativeItem}>
+      {text}
+    </li>
+  )
 }
 
 function touchpointAccessVerb(access: JdeObjectTouchpoint['access']): string {
@@ -70,57 +98,76 @@ function touchpointAccessVerb(access: JdeObjectTouchpoint['access']): string {
   return access === 'external' ? 'Calls' : 'Reads'
 }
 
+function renderFootprintChips(
+  footprint: readonly JdeObjectTouchpoint[],
+  onInspectTouchpoint?: (tp: JdeObjectTouchpoint) => void,
+): RemixNode {
+  if (footprint.length === 0) {
+    return null
+  }
+  return (
+    <div mix={footprintRow} aria-label="JDE objects touched">
+      {footprint.slice(0, 6).map((tp) => (
+        <button
+          key={`${tp.kind}:${tp.objectId}`}
+          type="button"
+          title={`Click to inspect ${tp.objectId} (${tp.sources.join(', ')})`}
+          mix={[
+            footprintChip,
+            ...(tp.access === 'write' ? [footprintChipWrite] : []),
+            on('click', () => onInspectTouchpoint?.(tp)),
+          ]}
+        >
+          <span>{touchpointAccessVerb(tp.access)}</span>
+          <code mix={monoChip}>{tp.objectId}</code>
+        </button>
+      ))}
+    </div>
+  )
+}
+
+function renderWalkthroughToggle(
+  stepCount: number,
+  expanded: boolean,
+  options?: ExecutiveSummaryOptions,
+): RemixNode {
+  const toggleHandler = options?.onToggleExpanded
+  if (options?.hideInlineToggle || stepCount === 0 || !toggleHandler) {
+    return null
+  }
+  return (
+    <Button size="sm" variant="ghost" onPress={toggleHandler}>
+      {expanded ? 'Hide walkthrough' : `Walkthrough (${stepCount})`}
+    </Button>
+  )
+}
+
 /** Compact Executive Summary Strip with JDE object footprint pills & collapsible plain-English walkthrough. */
 export function renderExecutiveNarrativeCard(
   summary: OrchestrationNarrativeSummary,
   options?: ExecutiveSummaryOptions,
 ): RemixNode {
   const badge = riskBadge(summary.riskProfile)
-  const footprint = options?.footprint ?? []
   const expanded = options?.expanded ?? false
   return (
     <div mix={narrativeCard}>
       <div mix={rowBetween}>
         <div mix={rowLeft}>
-          <StatusBadge tone={badge.tone} icon={badge.icon} label={badge.label} />
+          {options?.hideRiskBadge ? null : (
+            <StatusBadge tone={badge.tone} icon={badge.icon} label={badge.label} />
+          )}
           <span mix={bodyText}>{summary.headline}</span>
         </div>
         <div mix={rowLeft}>
-          {footprint.length > 0 ? (
-            <div mix={footprintRow} aria-label="JDE objects touched">
-              {footprint.slice(0, 6).map((tp) => (
-                <button
-                  key={`${tp.kind}:${tp.objectId}`}
-                  type="button"
-                  title={`Click to inspect ${tp.objectId} (${tp.sources.join(', ')})`}
-                  mix={[
-                    footprintChip,
-                    ...(tp.access === 'write' ? [footprintChipWrite] : []),
-                    on('click', () => options?.onInspectTouchpoint?.(tp)),
-                  ]}
-                >
-                  <span>{touchpointAccessVerb(tp.access)}</span>
-                  <code mix={monoChip}>{tp.objectId}</code>
-                </button>
-              ))}
-            </div>
-          ) : null}
-          {summary.plainSteps.length > 0 && options?.onToggleExpanded ? (
-            <Button size="sm" variant="ghost" onPress={options.onToggleExpanded}>
-              {expanded ? 'Hide walkthrough' : `Walkthrough (${summary.plainSteps.length})`}
-            </Button>
-          ) : null}
+          {renderFootprintChips(options?.footprint ?? [], options?.onInspectTouchpoint)}
+          {renderWalkthroughToggle(summary.plainSteps.length, expanded, options)}
         </div>
       </div>
       {expanded && summary.plainSteps.length > 0 ? (
         <div mix={walkthroughWrap}>
           <div mix={mutedText}>{summary.blastRadius}</div>
           <ul mix={narrativeList}>
-            {summary.plainSteps.slice(0, 10).map((line, idx) => (
-              <li key={`${idx}-${line}`} mix={narrativeItem}>
-                {line}
-              </li>
-            ))}
+            {summary.plainSteps.slice(0, 12).map((line, idx) => renderNarrativeStepLine(line, idx))}
           </ul>
         </div>
       ) : null}
@@ -138,7 +185,7 @@ export interface DebuggerControlsProps {
 
 function debugStatusTone(status: DebugSessionSnapshot['status']): Tone {
   if (status === 'paused') {
-    return 'warning'
+    return 'info'
   }
   if (status === 'completed') {
     return 'success'
@@ -153,66 +200,60 @@ function debugStatusTone(status: DebugSessionSnapshot['status']): Tone {
 export function renderDebuggerControlsBar(props: DebuggerControlsProps): RemixNode {
   const { snapshot, onStartDebug, onStepNext, onContinue, onStop } = props
   const watchEntries = Object.entries(snapshot.watchVariables)
+  const isPaused = snapshot.status === 'paused'
   return (
-    <div mix={cardBox}>
+    <div mix={debuggerBarBox}>
       <div mix={rowBetween}>
         <div mix={rowLeft}>
           <strong mix={cardTitle}>Step Debugger</strong>
           <StatusBadge
             tone={debugStatusTone(snapshot.status)}
-            icon={snapshot.status === 'paused' ? 'alert' : 'play'}
+            icon={snapshot.status === 'error' ? 'xCircle' : 'play'}
             label={`${snapshot.mode.toUpperCase()} · ${snapshot.status}`}
           />
+          {snapshot.currentStepName ? (
+            <span mix={mutedText}>
+              Paused at <strong>{snapshot.currentStepName}</strong> (#
+              {snapshot.currentStepIndex + 1})
+            </span>
+          ) : null}
           {snapshot.breakpoints.length > 0 ? (
-            <span mix={mutedText}>{snapshot.breakpoints.length} breakpoint(s)</span>
+            <span mix={mutedText}>{plural(snapshot.breakpoints.length, 'breakpoint')}</span>
           ) : null}
         </div>
         <div mix={btnRow}>
-          <Button size="sm" variant="primary" onPress={onStartDebug}>
+          <Button size="sm" variant={isPaused ? 'secondary' : 'primary'} onPress={onStartDebug}>
             <Icon name="play" size={14} />
-            {snapshot.status === 'paused' ? 'Restart Debug' : 'Start Local Debug'}
+            {isPaused ? 'Restart' : 'Start Local Debug'}
           </Button>
           <Button
             size="sm"
-            variant="secondary"
-            disabled={snapshot.status !== 'paused'}
+            variant={isPaused ? 'primary' : 'secondary'}
+            disabled={!isPaused}
             onPress={onStepNext}
           >
             Step Next
           </Button>
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled={snapshot.status !== 'paused'}
-            onPress={onContinue}
-          >
+          <Button size="sm" variant="secondary" disabled={!isPaused} onPress={onContinue}>
             Continue
           </Button>
-          <Button
-            size="sm"
-            variant="ghost"
-            disabled={snapshot.status !== 'paused'}
-            onPress={onStop}
-          >
+          <Button size="sm" variant="ghost" disabled={!isPaused} onPress={onStop}>
             Stop
           </Button>
         </div>
       </div>
-      {snapshot.currentStepName ? (
-        <div mix={mutedText}>
-          Paused at: <strong>{snapshot.currentStepName}</strong> (step #
-          {snapshot.currentStepIndex + 1})
-        </div>
-      ) : null}
       {watchEntries.length > 0 ? (
         <div mix={watchGrid}>
-          {watchEntries.slice(0, 8).map(([k, v]) => (
+          {watchEntries.slice(0, 4).map(([k, v]) => (
             <div key={k} mix={watchChip}>
               <code mix={monoChip}>{k}</code>
               <span mix={mutedText}>=</span>
               <strong>{typeof v === 'string' ? v : JSON.stringify(v)}</strong>
             </div>
           ))}
+          {watchEntries.length > 4 ? (
+            <span mix={mutedText}>+{watchEntries.length - 4} more inputs</span>
+          ) : null}
         </div>
       ) : null}
     </div>
@@ -299,9 +340,15 @@ export function renderTestSuitesCard(props: TestSuitePanelProps): RemixNode {
 export interface OperationsTabProps {
   readonly jobs: readonly SchedulerJobHealth[]
   readonly failedRuns?: readonly FailedRunRecord[] | undefined
+  readonly isLiveMode?: boolean | undefined
+  readonly isSampleData?: boolean | undefined
+  readonly environmentName?: string | undefined
+  readonly readOnlyEnv?: string | undefined
   readonly monitorUrl?: string | undefined
   readonly statefulUrl?: string | undefined
   readonly workflowUrl?: string | undefined
+  readonly onLoadSampleOps?: (() => void) | undefined
+  readonly onClearSampleOps?: (() => void) | undefined
   readonly onToggleJobPause?: ((jobName: string) => void) | undefined
   readonly onDebugFailedRun?: ((run: FailedRunRecord) => void) | undefined
 }
@@ -359,9 +406,11 @@ function renderJobSlaBadge(job: SchedulerJobHealth): RemixNode {
 
 function renderSchedulerJobRow(
   job: SchedulerJobHealth,
+  readOnlyEnv: string | undefined,
   onToggleJobPause?: (jobName: string) => void,
 ): RemixNode {
   const badge = jobStatusBadge(job.status)
+  const pauseDisabled = readOnlyEnv !== undefined
   return (
     <div key={job.jobName} mix={[caseRow, ...(job.status === 'error' ? [caseRowError] : [])]}>
       <div mix={rowMain}>
@@ -378,9 +427,14 @@ function renderSchedulerJobRow(
         {job.lastException ? <div mix={errText}>{job.lastException}</div> : null}
       </div>
       <div mix={btnRow}>
-        <StatusBadge tone={badge.tone} icon={badge.icon} label={job.status} />
+        <StatusBadge tone={badge.tone} icon={badge.icon} label={badge.label} />
         {onToggleJobPause ? (
-          <Button size="sm" variant="secondary" onPress={() => onToggleJobPause(job.jobName)}>
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={pauseDisabled}
+            onPress={() => onToggleJobPause(job.jobName)}
+          >
             {job.status === 'paused' ? 'Resume' : 'Pause'}
           </Button>
         ) : null}
@@ -389,28 +443,109 @@ function renderSchedulerJobRow(
   )
 }
 
+function renderLiveOpsEmptyCard(props: OperationsTabProps): RemixNode {
+  const envLabel = props.environmentName ?? 'EnterpriseOne'
+  return (
+    <div mix={cardBox}>
+      <div mix={rowBetween}>
+        <div mix={rowLeft}>
+          <div mix={cardTitle}>Live Scheduler & Failed Runs ({envLabel})</div>
+          <StatusBadge tone="neutral" icon="clock" label="Managed in JAS Monitor" />
+        </div>
+        {props.onLoadSampleOps ? (
+          <Button size="sm" variant="secondary" onPress={props.onLoadSampleOps}>
+            Preview Sample Ops Data
+          </Button>
+        ) : null}
+      </div>
+      <div mix={mutedText}>
+        EnterpriseOne AIS does not expose a public scheduler job list endpoint to browser clients.
+        Open the native JAS Orchestrator Monitor below to inspect live job history, exceptions, and
+        stateful instances in {envLabel} — or load sample preview data to test 1-click debugger
+        replay locally.
+      </div>
+    </div>
+  )
+}
+
+function renderSampleOpsNoticeBar(props: OperationsTabProps): RemixNode {
+  if (!props.isSampleData) {
+    return null
+  }
+  return (
+    <div mix={sampleNoticeBar}>
+      <div mix={rowLeft}>
+        <StatusBadge tone="info" icon="info" label="Sample preview data" />
+        <span mix={mutedText}>
+          Simulated scheduler jobs and failed payloads for local replay testing — not live{' '}
+          {props.environmentName ?? 'EnterpriseOne'} telemetry.
+        </span>
+      </div>
+      {props.isLiveMode && props.onClearSampleOps ? (
+        <Button size="sm" variant="ghost" onPress={props.onClearSampleOps}>
+          Exit sample preview
+        </Button>
+      ) : null}
+    </div>
+  )
+}
+
+function renderJasMonitorLink(label: string, appCode: string, url: string | undefined): RemixNode {
+  if (url) {
+    return (
+      <a href={url} target="_blank" rel="noreferrer" mix={linkAnchor}>
+        {`${label} (${appCode}) ↗`}
+      </a>
+    )
+  }
+  return (
+    <span mix={monitorChip}>
+      <strong>{label}</strong>
+      <code mix={monoChip}>{appCode}</code>
+    </span>
+  )
+}
+
 /** Operational AIS Scheduler job health dashboard + Failed Runs 1-click debugger loop. */
 export function renderOperationsTab(props: OperationsTabProps): RemixNode {
   const errorJobs = props.jobs.filter((j) => j.status === 'error')
   const failedRuns = props.failedRuns ?? []
+  const showingLiveEmpty = props.isLiveMode && !props.isSampleData && props.jobs.length === 0
   return (
     <div mix={panelStack}>
-      {errorJobs.length > 0 ? (
+      {renderSampleOpsNoticeBar(props)}
+
+      {!props.isSampleData && errorJobs.length > 0 ? (
         <Banner
           tone="danger"
-          headline={`${errorJobs.length} scheduled job(s) reported exceptions`}
+          headline={`${plural(errorJobs.length, 'scheduled job')} reported exceptions`}
           guidance="Pause failing jobs, inspect failed payloads in the Step Debugger, or open native JAS Monitor."
         />
       ) : null}
 
-      {renderFailedRunsInbox(failedRuns, props.onDebugFailedRun)}
+      {showingLiveEmpty ? (
+        renderLiveOpsEmptyCard(props)
+      ) : (
+        <>
+          {renderFailedRunsInbox(failedRuns, props.onDebugFailedRun)}
 
-      <div mix={cardBox}>
-        <div mix={cardTitle}>Scheduled Orchestration Jobs ({props.jobs.length})</div>
-        <div mix={listCol}>
-          {props.jobs.map((job) => renderSchedulerJobRow(job, props.onToggleJobPause))}
-        </div>
-      </div>
+          <div mix={cardBox}>
+            <div mix={rowBetween}>
+              <div mix={cardTitle}>Scheduled Orchestration Jobs ({props.jobs.length})</div>
+              {props.readOnlyEnv ? (
+                <span mix={mutedText}>
+                  Pause / Resume disabled while {props.readOnlyEnv} is read-only.
+                </span>
+              ) : null}
+            </div>
+            <div mix={listCol}>
+              {props.jobs.map((job) =>
+                renderSchedulerJobRow(job, props.readOnlyEnv, props.onToggleJobPause),
+              )}
+            </div>
+          </div>
+        </>
+      )}
 
       <div mix={cardBox}>
         <div mix={cardTitle}>Native EnterpriseOne JAS Operational Monitors</div>
@@ -419,36 +554,9 @@ export function renderOperationsTab(props: OperationsTabProps): RemixNode {
           in EnterpriseOne JAS.
         </div>
         <div mix={btnRow}>
-          {props.monitorUrl ? (
-            <a href={props.monitorUrl} target="_blank" rel="noreferrer" mix={linkAnchor}>
-              Orchestrator Monitor (P980060X) ↗
-            </a>
-          ) : (
-            <span mix={monitorChip}>
-              <strong>Orchestrator Monitor</strong>
-              <code mix={monoChip}>P980060X</code>
-            </span>
-          )}
-          {props.statefulUrl ? (
-            <a href={props.statefulUrl} target="_blank" rel="noreferrer" mix={linkAnchor}>
-              Stateful Orchestrations (P980080) ↗
-            </a>
-          ) : (
-            <span mix={monitorChip}>
-              <strong>Stateful Orchestrations</strong>
-              <code mix={monoChip}>P980080</code>
-            </span>
-          )}
-          {props.workflowUrl ? (
-            <a href={props.workflowUrl} target="_blank" rel="noreferrer" mix={linkAnchor}>
-              Workflow Monitor (P98860X) ↗
-            </a>
-          ) : (
-            <span mix={monitorChip}>
-              <strong>Workflow Monitor</strong>
-              <code mix={monoChip}>P98860X</code>
-            </span>
-          )}
+          {renderJasMonitorLink('Orchestrator Monitor', 'P980060X', props.monitorUrl)}
+          {renderJasMonitorLink('Stateful Orchestrations', 'P980080', props.statefulUrl)}
+          {renderJasMonitorLink('Workflow Monitor', 'P98860X', props.workflowUrl)}
         </div>
       </div>
     </div>
@@ -469,6 +577,27 @@ const walkthroughWrap = css({
   gap: '4px',
   paddingTop: '4px',
   borderTop: `1px solid ${color.border}`,
+  maxHeight: '148px',
+  overflowY: 'auto',
+})
+const debuggerBarBox = css({
+  display: 'grid',
+  gap: '6px',
+  padding: '8px 12px',
+  borderRadius: '8px',
+  border: `1px solid ${color.border}`,
+  background: color.surface,
+})
+const sampleNoticeBar = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '8px',
+  padding: '8px 12px',
+  borderRadius: '8px',
+  border: `1px solid ${color.border}`,
+  background: color.surfaceSubtle,
 })
 const cardBox = css({
   display: 'grid',
@@ -483,7 +612,16 @@ const bodyText = css({ fontSize: typeScale.xs, color: color.text, lineHeight: 1.
 const mutedText = css({ fontSize: typeScale.xs, color: color.textSecondary })
 const errText = css({ fontSize: typeScale.xs, color: color.danger })
 const narrativeList = css({ margin: '2px 0 0', paddingLeft: '18px', display: 'grid', gap: '3px' })
-const narrativeItem = css({ fontSize: typeScale.xs, color: color.text, whiteSpace: 'pre-wrap' })
+const narrativeItem = css({ fontSize: typeScale.xs, color: color.text, lineHeight: 1.35 })
+const narrativeBranchLabel = css({
+  listStyleType: 'none',
+  marginLeft: '8px',
+  fontWeight: 600,
+  color: color.textSecondary,
+})
+const narrativeNestedDeep = css({
+  marginLeft: '22px',
+})
 const footprintRow = css({ display: 'flex', flexWrap: 'wrap', gap: '4px' })
 const footprintChip = css({
   appearance: 'none',

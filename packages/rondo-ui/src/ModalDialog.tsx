@@ -109,11 +109,12 @@ export function ModalDialog(handle: Handle<ModalDialogProps>) {
 
 const dialogSurface = css({
   boxSizing: 'border-box',
+  margin: 'min(7vh, 56px) auto auto',
   border: `1px solid ${color.border}`,
   padding: 0,
   borderRadius: density.radiusCard,
   width: 'min(520px, calc(100vw - 32px))',
-  maxHeight: 'calc(100vh - 32px)',
+  maxHeight: 'calc(100vh - 88px)',
   overflow: 'hidden',
   boxShadow: elevation.lg,
   background: color.surface,
@@ -132,7 +133,7 @@ const dialogXLarge = css({
 const dialogLayout = css({
   display: 'flex',
   flexDirection: 'column',
-  maxHeight: 'calc(100vh - 32px)',
+  maxHeight: 'calc(100vh - 88px)',
   minWidth: 0,
 })
 

@@ -93,7 +93,7 @@ describe('StacksWorkbenchApp', () => {
     root.flush()
     clickButton(container, 'From JDE Data / Orchestration')
     root.flush()
-    clickButton(container, 'Discover via /discover.ais')
+    clickButton(container, 'Browse EnterpriseOne Orchestrations')
     await flushMicrotasks()
     root.flush()
 

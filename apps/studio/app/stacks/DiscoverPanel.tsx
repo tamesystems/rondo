@@ -211,7 +211,7 @@ function ManualBuilderSection(
   let manualName = ''
   let manualTitle = ''
   let manualMode: OrchestrationMode = 'mutation'
-  let manualInputs = 'Order_Number, Branch_Plant'
+  let manualInputs = ''
   let manualError: string | undefined
 
   function createManual() {
@@ -237,60 +237,65 @@ function ManualBuilderSection(
   return () => (
     <Section
       state="current"
-      title="Or connect an orchestration by name"
-      description="Know your orchestration name? Enter it below with its inputs to create a working app right away."
+      title="Connect an orchestration by name"
+      description="Already know the orchestration name? Enter it below with its inputs to create a working app."
     >
-      <div mix={twoColumns}>
-        <TextField
-          id="manual-orch-name"
-          label="Orchestration name"
-          value={manualName}
-          placeholder="ORCH_MY_SERVICE"
-          error={manualError}
-          onChange={(value) => {
-            manualName = value
-            manualError = undefined
-            requestRender(handle)
-          }}
-        />
-        <TextField
-          id="manual-orch-title"
-          label="App title (optional)"
-          value={manualTitle}
-          placeholder="Release Sales Order Hold"
-          onChange={(value) => {
-            manualTitle = value
-            requestRender(handle)
-          }}
-        />
-        <SelectField
-          id="manual-orch-mode"
-          label="What this orchestration does"
-          value={manualMode}
-          options={[
-            { value: 'mutation', label: 'Updates JD Edwards (asks operator to confirm)' },
-            { value: 'query', label: 'Read-only lookup' },
-          ]}
-          onChange={(value) => {
-            manualMode = value === 'query' ? 'query' : 'mutation'
-            requestRender(handle)
-          }}
-        />
-        <TextField
-          id="manual-orch-inputs"
-          label="Input names (comma-separated)"
-          value={manualInputs}
-          placeholder="Order_Number, Release_Reason"
-          onChange={(value) => {
-            manualInputs = value
-            requestRender(handle)
-          }}
-        />
-      </div>
-      <div mix={buttonRow}>
-        <Button variant="primary" onPress={createManual}>
-          Build starter Stack
-        </Button>
+      <div mix={cappedFormBox}>
+        <div mix={twoColumns}>
+          <TextField
+            id="manual-orch-name"
+            label="Orchestration name"
+            value={manualName}
+            placeholder="ORCH_MY_SERVICE"
+            error={manualError}
+            onChange={(value) => {
+              manualName = value
+              manualError = undefined
+              requestRender(handle)
+            }}
+          />
+          <TextField
+            id="manual-orch-title"
+            label="App title (optional)"
+            value={manualTitle}
+            placeholder="Release Sales Order Hold"
+            onChange={(value) => {
+              manualTitle = value
+              requestRender(handle)
+            }}
+          />
+          <SelectField
+            id="manual-orch-mode"
+            label="What this orchestration does"
+            value={manualMode}
+            options={[
+              { value: 'mutation', label: 'Updates JD Edwards (asks operator to confirm)' },
+              { value: 'query', label: 'Read-only lookup' },
+            ]}
+            onChange={(value) => {
+              manualMode = value === 'query' ? 'query' : 'mutation'
+              requestRender(handle)
+            }}
+          />
+          <TextField
+            id="manual-orch-inputs"
+            label="Input names (comma-separated, optional)"
+            value={manualInputs}
+            placeholder="Order_Number, Branch_Plant"
+            onChange={(value) => {
+              manualInputs = value
+              requestRender(handle)
+            }}
+          />
+        </div>
+        <div mix={buttonRow}>
+          <Button variant="primary" disabled={manualName.trim() === ''} onPress={createManual}>
+            Build starter Stack
+          </Button>
+          {manualName.trim() === '' ? (
+            <span mix={[muted, inlineHint]}>Enter an orchestration name to enable.</span>
+          ) : null}
+        </div>
       </div>
     </Section>
   )
@@ -327,20 +332,21 @@ function OptionalDiscoverSection(handle: Handle<DiscoverPanelProps>) {
     return (
       <Section
         state="current"
-        title="Or browse orchestrations from EnterpriseOne"
-        description="Search your EnterpriseOne server for available orchestrations and build a starter screen in one click."
+        title="Browse EnterpriseOne orchestrations"
+        description="Search your connected EnterpriseOne server for available orchestrations and build a starter screen in one click."
       >
         {!canDiscover ? (
           <Banner
             tone="info"
             headline="AIS discovery is not exposed in this environment"
-            guidance={`This host did not provide callAISService for ${DISCOVER_SERVICE}. Use the manual builder above or edit Stack JSON directly.`}
+            guidance={`This host did not provide callAISService for ${DISCOVER_SERVICE}. Use the manual builder below or edit Stack JSON directly.`}
           />
         ) : (
           <div mix={panelGrid}>
             <div mix={discoverBar}>
               <Button variant="secondary" disabled={busy} onPress={() => void runDiscover()}>
-                {busy ? 'Discovering…' : `Discover via ${DISCOVER_SERVICE}`}
+                <Icon name="search" size={14} />
+                {busy ? 'Loading orchestrations…' : 'Browse EnterpriseOne Orchestrations'}
               </Button>
               {discovered.length > 0 ? (
                 <div mix={css({ flex: '1 1 220px' })}>
@@ -994,27 +1000,31 @@ function renderLiveJdeTablesSection(
   return (
     <Section
       state="current"
-      title="Start from a live JD Edwards table (Zero-CNC)"
-      description="Create an immediately runnable read-only app wired directly to AIS v2 Data Service (/dataservice.ais) — no orchestration build required."
+      title="Start from a live JD Edwards table"
+      description="Create an immediately runnable read-only app queried directly from EnterpriseOne tables — no orchestration required."
     >
       <div mix={liveTableGrid}>
-        {LIVE_JDE_TABLE_STARTERS.map((starter) => (
-          <button
-            key={starter.table}
-            type="button"
-            mix={[
-              liveTableCard,
-              on('click', () => onCreateStack(buildLiveDataServiceStack(starter, existingIds))),
-            ]}
-          >
-            <div mix={liveTableTop}>
-              <Icon name="database" size={14} color={color.brand} />
-              <StatusBadge tone="info" icon="info" label={starter.table} />
-            </div>
-            <strong mix={liveTableTitle}>{starter.title}</strong>
-            <span mix={[muted, liveTableDesc]}>{starter.subtitle}</span>
-          </button>
-        ))}
+        {LIVE_JDE_TABLE_STARTERS.map((starter) => {
+          const cleanTitle = starter.title.replace(` (${starter.table})`, '')
+          return (
+            <button
+              key={starter.table}
+              type="button"
+              mix={[
+                liveTableCard,
+                on('click', () => onCreateStack(buildLiveDataServiceStack(starter, existingIds))),
+              ]}
+            >
+              <div mix={liveTableTop}>
+                <Icon name="database" size={14} color={color.brand} />
+                <StatusBadge tone="info" icon="info" label={starter.table} />
+              </div>
+              <strong mix={liveTableTitle}>{cleanTitle}</strong>
+              <span mix={[muted, liveTableDesc]}>{starter.subtitle}</span>
+              <span mix={templateActionCue}>Create app →</span>
+            </button>
+          )
+        })}
       </div>
     </Section>
   )
@@ -1023,9 +1033,10 @@ function renderLiveJdeTablesSection(
 function SpreadsheetStarterSection(
   handle: Handle<{ readonly onCreateStack: (spec: StackSpec) => void }>,
 ) {
-  let mutationName = 'ORCH_BATCH_UPLOAD_ROW'
+  let mutationName = ''
   let error: string | undefined
   let parsing = false
+  let dragActive = false
 
   function handleSpreadsheetFile(file: File | undefined) {
     if (!file) {
@@ -1064,16 +1075,85 @@ function SpreadsheetStarterSection(
     picker.click()
   }
 
+  function useSampleSpreadsheet() {
+    const spec = buildSpreadsheetUploadStack({
+      filename: 'sample-journal-entries.csv',
+      headers: ['Branch_Plant', 'Account_Number', 'Amount', 'Explanation'],
+      sampleRows: [
+        {
+          Branch_Plant: 'M30',
+          Account_Number: '30.5010',
+          Amount: '1250.00',
+          Explanation: 'Freight accrual',
+        },
+        {
+          Branch_Plant: 'S30',
+          Account_Number: '30.5020',
+          Amount: '480.50',
+          Explanation: 'Warehouse supplies',
+        },
+      ],
+      mutationName: mutationName.trim() || undefined,
+    })
+    handle.props.onCreateStack(spec)
+  }
+
   return () => (
     <Section
       state="current"
       title="Build a bulk upload app from any CSV or Excel file"
-      description="Drop an existing spreadsheet to auto-generate an upload, inline validation grid, clipboard paste, and crash-safe bulk submission app."
+      description="Drop an existing spreadsheet to auto-generate an upload screen, inline validation grid, clipboard paste, and crash-safe batch submission."
     >
-      <div mix={twoColumns}>
+      <div mix={cappedFormBox}>
+        <div
+          mix={[
+            dropZoneBox,
+            dragActive ? dropZoneActive : undefined,
+            on('dragover', (ev) => {
+              ev.preventDefault()
+              if (!dragActive) {
+                dragActive = true
+                requestRender(handle)
+              }
+            }),
+            on('dragleave', () => {
+              if (dragActive) {
+                dragActive = false
+                requestRender(handle)
+              }
+            }),
+            on('drop', (ev) => {
+              ev.preventDefault()
+              dragActive = false
+              handleSpreadsheetFile(ev.dataTransfer?.files?.[0])
+            }),
+          ]}
+        >
+          <span mix={dropZoneIconWrap} aria-hidden="true">
+            <Icon name="upload" size={22} color={color.brand} />
+          </span>
+          <strong mix={dropZoneTitle}>Drop a .xlsx or .csv spreadsheet here</strong>
+          <span mix={[muted, inlineHint]}>
+            Columns from row 1 become your editable upload grid (up to 500 preview rows).
+          </span>
+          <div mix={dropZoneActions}>
+            <Button
+              variant="primary"
+              disabled={parsing}
+              loading={parsing}
+              onPress={openSpreadsheetPicker}
+            >
+              <Icon name="upload" size={14} />
+              {parsing ? 'Reading workbook…' : 'Choose .xlsx or .csv file'}
+            </Button>
+            <Button variant="ghost" disabled={parsing} onPress={useSampleSpreadsheet}>
+              Try with sample CSV
+            </Button>
+          </div>
+        </div>
         <TextField
           id="wizard-sheet-orch"
-          label="Target orchestration per row (optional)"
+          label="Target orchestration per row (optional — can also be wired later in Design)"
           value={mutationName}
           placeholder="ORCH_BATCH_UPLOAD_ROW"
           onChange={(v) => {
@@ -1081,21 +1161,10 @@ function SpreadsheetStarterSection(
             requestRender(handle)
           }}
         />
-        <div mix={sheetPickerWrap}>
-          <Button
-            variant="secondary"
-            disabled={parsing}
-            loading={parsing}
-            onPress={openSpreadsheetPicker}
-          >
-            <Icon name="upload" size={14} />
-            {parsing ? 'Reading workbook…' : 'Choose .xlsx or .csv to generate Stack'}
-          </Button>
-        </div>
+        {error ? (
+          <Banner tone="danger" headline="Could not read spreadsheet" guidance={error} />
+        ) : null}
       </div>
-      {error ? (
-        <Banner tone="danger" headline="Could not read spreadsheet" guidance={error} />
-      ) : null}
     </Section>
   )
 }
@@ -1364,7 +1433,41 @@ const templateDesc = css({
   overflow: 'hidden',
 })
 const introCopy = css({ margin: 0, fontSize: typeScale.sm, lineHeight: 1.45 })
-const buttonRow = css({ display: 'flex', gap: '8px' })
+const buttonRow = css({ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '10px' })
+const cappedFormBox = css({ display: 'grid', gap: '14px', maxWidth: '760px', width: '100%' })
+const inlineHint = css({ fontSize: typeScale.xs })
+const dropZoneBox = css({
+  display: 'grid',
+  justifyItems: 'center',
+  textAlign: 'center',
+  gap: '8px',
+  padding: '28px 20px',
+  borderRadius: '10px',
+  border: `2px dashed ${color.borderStrong}`,
+  background: color.surfaceSubtle,
+  transition: 'border-color 120ms ease, background-color 120ms ease',
+})
+const dropZoneActive = css({
+  borderColor: color.brand,
+  background: color.brandTint,
+})
+const dropZoneIconWrap = css({
+  width: '44px',
+  height: '44px',
+  borderRadius: '10px',
+  background: color.brandTint,
+  display: 'grid',
+  placeItems: 'center',
+})
+const dropZoneTitle = css({ fontSize: typeScale.md, fontWeight: 600, color: color.text })
+const dropZoneActions = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  justifyContent: 'center',
+  gap: '10px',
+  marginTop: '6px',
+})
 const discoverBar = css({ display: 'flex', flexWrap: 'wrap', gap: '12px', alignItems: 'end' })
 const listStyle = css({ margin: 0, padding: 0, listStyle: 'none', display: 'grid', gap: '8px' })
 const listItem = css({
@@ -1380,4 +1483,3 @@ const itemHeader = css({ display: 'flex', flexWrap: 'wrap', gap: '8px', alignIte
 const itemName = css({ fontSize: density.bodyFontSize, color: color.text, wordBreak: 'break-word' })
 const itemDesc = css({ margin: 0, fontSize: typeScale.sm, lineHeight: 1.4 })
 const itemActions = css({ display: 'flex', gap: '8px', flexShrink: 0 })
-const sheetPickerWrap = css({ display: 'flex', alignItems: 'flex-end' })

@@ -149,7 +149,7 @@ describe('Phase 16 — Studio Visual Authoring Parity', () => {
 
     clickButton(container, 'From JDE Data / Orchestration')
     root.flush()
-    clickButton(container, 'Discover via /discover.ais')
+    clickButton(container, 'Browse EnterpriseOne Orchestrations')
     await vi.waitFor(() => {
       root.flush()
       expect(container.textContent).toContain('ORCH_PO_RECEIVE')

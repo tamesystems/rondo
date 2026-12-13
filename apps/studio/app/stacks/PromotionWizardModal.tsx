@@ -17,6 +17,7 @@ import {
   loadEnvironmentProfiles,
   loadJdeStackSpec,
   publishJdeStackSpec,
+  resolveStackTargets,
   rollbackJdeStackVersion,
   saveEnvironmentProfiles,
   type EnvironmentProfile,
@@ -91,6 +92,8 @@ interface WizardState {
   busy: boolean
   plan: PromotionPlan | undefined
   status: WizardStatus | undefined
+  advancedOpen: boolean
+  rollbackConfirmOpen: boolean
   gitPrOpen: boolean
   gitProvider: GitProviderKind
   gitApiBaseUrl: string
@@ -708,31 +711,36 @@ function renderTargetConnectionBox(options: {
 
 function renderPromotionFields(
   st: WizardState,
+  spec: StackSpec,
   profile: EnvironmentProfile,
   onRender: () => void,
 ): RemixNode {
+  const targets = resolveStackTargets(spec)
+  const hasHandheld = targets.includes('android') || targets.includes('ios')
   return (
     <div mix={fieldGrid}>
-      <TextField
-        id="promo-ais-url"
-        label={`${profile.label} AIS Server URL (Optional HTTPS)`}
-        placeholder="https://ais.example.com"
-        value={profile.aisBaseUrl}
-        onChange={(value) => {
-          updateProfileUrl(st, value)
-          onRender()
-        }}
-      />
-      <TextField
-        id="promo-version"
-        label="Release Version"
-        placeholder="1.0.0"
-        value={st.version}
-        onChange={(value) => {
-          st.version = value
-          onRender()
-        }}
-      />
+      <div mix={credGrid}>
+        <TextField
+          id="promo-version"
+          label="Release Version"
+          placeholder="1.0.0"
+          value={st.version}
+          onChange={(value) => {
+            st.version = value
+            onRender()
+          }}
+        />
+        <TextField
+          id="promo-ais-url"
+          label={`${profile.label} AIS Server URL (Optional HTTPS)`}
+          placeholder="https://ais.example.com"
+          value={profile.aisBaseUrl}
+          onChange={(value) => {
+            updateProfileUrl(st, value)
+            onRender()
+          }}
+        />
+      </div>
       <TextField
         id="promo-notes"
         label="Release Notes"
@@ -743,35 +751,182 @@ function renderPromotionFields(
           onRender()
         }}
       />
-      <SelectField
-        id="promo-ring"
-        label="Mode A Fleet Rollout Ring"
-        value={st.rolloutRing}
-        options={[
-          { value: 'canary', label: 'Canary (10% of handheld fleet)' },
-          { value: 'pilot', label: 'Pilot (25% of handheld fleet)' },
-          { value: 'all', label: 'Full Fleet (100%)' },
-        ]}
-        onChange={(val) => {
-          st.rolloutRing = val === 'canary' || val === 'pilot' ? val : 'all'
-          onRender()
-        }}
-      />
-      <TextField
-        id="promo-signing-secret"
-        type="password"
-        label={
-          profile.requireSignature
-            ? 'HMAC-SHA256 Signing Secret (Required for Production)'
-            : 'HMAC-SHA256 Signing Secret (Optional)'
-        }
-        placeholder="Enter team signing key"
-        value={st.signingSecret}
-        onChange={(value) => {
-          st.signingSecret = value
-          onRender()
-        }}
-      />
+      {hasHandheld ? (
+        <SelectField
+          id="promo-ring"
+          label="Handheld Fleet Rollout Ring"
+          value={st.rolloutRing}
+          options={[
+            { value: 'canary', label: 'Canary (10% of handheld fleet)' },
+            { value: 'pilot', label: 'Pilot (25% of handheld fleet)' },
+            { value: 'all', label: 'Full Fleet (100%)' },
+          ]}
+          onChange={(val) => {
+            st.rolloutRing = val === 'canary' || val === 'pilot' ? val : 'all'
+            onRender()
+          }}
+        />
+      ) : null}
+      {profile.requireSignature ? (
+        <TextField
+          id="promo-signing-secret"
+          type="password"
+          label="HMAC-SHA256 Signing Secret (Required for Production)"
+          placeholder="Enter team signing key"
+          value={st.signingSecret}
+          onChange={(value) => {
+            st.signingSecret = value
+            onRender()
+          }}
+        />
+      ) : (
+        <div mix={advancedRow}>
+          <Button
+            size="sm"
+            variant="ghost"
+            onPress={() => {
+              st.advancedOpen = !st.advancedOpen
+              onRender()
+            }}
+          >
+            {st.advancedOpen ? 'Hide signing & rollback options' : 'Signing key & rollback options'}
+          </Button>
+          {st.advancedOpen ? (
+            <div mix={advancedBox}>
+              <TextField
+                id="promo-signing-secret"
+                type="password"
+                label="HMAC-SHA256 Signing Secret (Optional)"
+                placeholder="Enter team signing key"
+                value={st.signingSecret}
+                onChange={(value) => {
+                  st.signingSecret = value
+                  onRender()
+                }}
+              />
+              <div mix={rollbackRow}>
+                <span mix={[muted, metaLine]}>
+                  Need to revert {profile.jdeEnvironment} to the previous published version?
+                </span>
+                <Button
+                  size="sm"
+                  variant="danger"
+                  disabled={st.busy}
+                  onPress={() => {
+                    st.rollbackConfirmOpen = true
+                    onRender()
+                  }}
+                >
+                  Rollback {profile.id}
+                </Button>
+              </div>
+            </div>
+          ) : null}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function renderRollbackConfirmCard(options: {
+  readonly st: WizardState
+  readonly spec: StackSpec
+  readonly profile: EnvironmentProfile
+  readonly enterpriseOne: EnterpriseOne
+  readonly onRender: () => void
+}): RemixNode {
+  const { st, spec, profile, enterpriseOne, onRender } = options
+  if (!st.rollbackConfirmOpen) {
+    return null
+  }
+  return (
+    <div mix={[card, rollbackConfirmBox]}>
+      <span mix={metaLine}>
+        Confirm rollback of <strong>{spec.meta.title}</strong> in{' '}
+        <strong>{profile.jdeEnvironment}</strong> to the previous published revision?
+      </span>
+      <div mix={footerGroup}>
+        <Button
+          size="sm"
+          variant="secondary"
+          onPress={() => {
+            st.rollbackConfirmOpen = false
+            onRender()
+          }}
+        >
+          Cancel
+        </Button>
+        <Button
+          size="sm"
+          variant="danger"
+          disabled={st.busy}
+          onPress={() => {
+            st.rollbackConfirmOpen = false
+            void runPromoteRollback(st, spec, enterpriseOne, onRender)
+          }}
+        >
+          Confirm Rollback
+        </Button>
+      </div>
+    </div>
+  )
+}
+
+function renderWizardFooter(options: {
+  readonly st: WizardState
+  readonly spec: StackSpec
+  readonly profile: EnvironmentProfile
+  readonly enterpriseOne: EnterpriseOne
+  readonly onClose: () => void
+  readonly onRender: () => void
+}): RemixNode {
+  const { st, spec, profile, enterpriseOne, onClose, onRender } = options
+  const needsEvaluation = st.plan === undefined
+  return (
+    <div mix={footerRow}>
+      <div mix={footerGroup}>
+        <Button size="sm" variant="secondary" disabled={st.busy} onPress={onClose}>
+          Close
+        </Button>
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={st.busy}
+          onPress={() => copyGitBundleToClipboard(st, spec, enterpriseOne, onRender)}
+        >
+          Copy Git JSON
+        </Button>
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={st.busy}
+          onPress={() => {
+            st.gitPrOpen = !st.gitPrOpen
+            onRender()
+          }}
+        >
+          {st.gitPrOpen ? 'Hide Git PR' : 'Open Pull Request'}
+        </Button>
+      </div>
+      <div mix={footerGroup}>
+        <Button
+          size="sm"
+          variant={needsEvaluation ? 'primary' : 'secondary'}
+          disabled={st.busy}
+          onPress={() => void runEvaluatePlan(st, spec, enterpriseOne, onRender)}
+        >
+          Evaluate Plan
+        </Button>
+        <Button
+          size="sm"
+          variant={needsEvaluation ? 'secondary' : 'primary'}
+          disabled={st.busy || needsEvaluation}
+          onPress={() => void runPromotePublish(st, spec, enterpriseOne, onRender)}
+        >
+          <Icon name="check" size={14} />
+          {st.busy ? 'Working…' : `Promote to ${profile.id}`}
+        </Button>
+      </div>
     </div>
   )
 }
@@ -794,6 +949,8 @@ export function PromotionWizardModal(handle: Handle<PromotionWizardModalProps>) 
     busy: false,
     plan: undefined,
     status: undefined,
+    advancedOpen: false,
+    rollbackConfirmOpen: false,
     gitPrOpen: false,
     gitProvider: 'github',
     gitApiBaseUrl: GIT_PROVIDER_PRESETS.github.defaultApiBaseUrl,
@@ -813,63 +970,18 @@ export function PromotionWizardModal(handle: Handle<PromotionWizardModalProps>) 
     const profile = activeProfileOf(st)
     return (
       <ModalDialog
-        title={`Promote "${spec.meta.title}" (DV → PY → PD)`}
+        title={`Promote "${spec.meta.title}"`}
+        subtitle="Verify safety checks with Evaluate Plan before publishing to DV, PY, or PD."
+        size="lg"
         onCancel={handleClose}
-        footer={
-          <div mix={footerRow}>
-            <div mix={footerGroup}>
-              <Button size="sm" variant="ghost" disabled={st.busy} onPress={handleClose}>
-                Close
-              </Button>
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={st.busy}
-                onPress={() => copyGitBundleToClipboard(st, spec, enterpriseOne, render)}
-              >
-                Copy Git JSON
-              </Button>
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={st.busy}
-                onPress={() => {
-                  st.gitPrOpen = !st.gitPrOpen
-                  render()
-                }}
-              >
-                {st.gitPrOpen ? 'Hide Git PR' : 'Open Pull Request'}
-              </Button>
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={st.busy}
-                onPress={() => void runPromoteRollback(st, spec, enterpriseOne, render)}
-              >
-                Rollback
-              </Button>
-            </div>
-            <div mix={footerGroup}>
-              <Button
-                size="sm"
-                variant="secondary"
-                disabled={st.busy}
-                onPress={() => void runEvaluatePlan(st, spec, enterpriseOne, render)}
-              >
-                Evaluate Plan
-              </Button>
-              <Button
-                size="sm"
-                variant="primary"
-                disabled={st.busy}
-                onPress={() => void runPromotePublish(st, spec, enterpriseOne, render)}
-              >
-                <Icon name="check" size={14} />
-                {st.busy ? 'Working…' : `Promote to ${profile.id}`}
-              </Button>
-            </div>
-          </div>
-        }
+        footer={renderWizardFooter({
+          st,
+          spec,
+          profile,
+          enterpriseOne,
+          onClose: handleClose,
+          onRender: render,
+        })}
       >
         <div mix={bodyGrid}>
           <SegmentedControl<EnvironmentStage>
@@ -886,10 +998,12 @@ export function PromotionWizardModal(handle: Handle<PromotionWizardModalProps>) 
               st.plan = undefined
               st.previousSpec = undefined
               st.previousSpecNote = undefined
+              st.rollbackConfirmOpen = false
               render()
             }}
           />
-          {renderPromotionFields(st, profile, render)}
+          {renderPromotionFields(st, spec, profile, render)}
+          {renderRollbackConfirmCard({ st, spec, profile, enterpriseOne, onRender: render })}
           {renderTargetConnectionBox({
             st,
             profile,
@@ -961,6 +1075,35 @@ const diffItem = css({
   gap: '6px',
 })
 const metaLine = css({ fontSize: typeScale.xs })
+const advancedRow = css({ display: 'grid', gap: '8px', justifyItems: 'start' })
+const advancedBox = css({
+  width: '100%',
+  display: 'grid',
+  gap: '10px',
+  padding: '10px 12px',
+  borderRadius: '8px',
+  border: `1px solid ${color.border}`,
+  background: color.surfaceSubtle,
+})
+const rollbackRow = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '8px',
+  paddingTop: '6px',
+  borderTop: `1px solid ${color.border}`,
+})
+const rollbackConfirmBox = css({
+  padding: '10px 12px',
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '8px',
+  borderColor: color.danger,
+  background: color.dangerRow,
+})
 const footerRow = css({
   display: 'flex',
   flexWrap: 'wrap',

@@ -327,6 +327,7 @@ const contentFullHeight = css({
   flex: '1 1 auto',
   minHeight: 0,
   overflowY: 'auto',
+  scrollbarGutter: 'stable',
   alignContent: 'start',
   padding: '10px 14px',
   gap: '10px',

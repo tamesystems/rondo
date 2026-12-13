@@ -200,6 +200,11 @@ describe('Phase 6 Studio handheld visual inspectors & export modal', () => {
 
     expect(host.textContent).toContain('Android ready')
     expect(host.textContent).toContain('Download Android Project (.zip)')
+    const cliBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+      b.textContent?.includes('Developer handoff (CLI)'),
+    )!
+    cliBtn.click()
+    root.flush()
     expect(host.textContent).toContain('pnpm stack:bake')
     expect(host.textContent).toContain('pnpm stack:eject')
   })

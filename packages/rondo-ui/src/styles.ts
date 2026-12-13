@@ -517,9 +517,6 @@ const buttonBase = {
   '& svg': { flex: 'none' },
   '&:disabled, &[aria-disabled="true"]': {
     cursor: 'not-allowed',
-    background: color.neutralTint,
-    borderColor: 'transparent',
-    color: color.textSecondary,
   },
   ...focusVisible,
 } as const
@@ -530,6 +527,12 @@ export const button = {
     background: color.action,
     color: color.actionText,
     '&:hover:not(:disabled)': { background: color.actionHover },
+    '&:disabled, &[aria-disabled="true"]': {
+      background: color.surfaceSubtle,
+      borderColor: color.border,
+      color: color.textSecondary,
+      opacity: 0.85,
+    },
   }),
   secondary: css({
     ...buttonBase,
@@ -537,6 +540,12 @@ export const button = {
     color: color.text,
     borderColor: color.borderStrong,
     '&:hover:not(:disabled)': { background: color.surfaceSubtle },
+    '&:disabled, &[aria-disabled="true"]': {
+      background: color.surface,
+      borderColor: color.border,
+      color: color.textSecondary,
+      opacity: 0.68,
+    },
   }),
   ghost: css({
     ...buttonBase,
@@ -544,12 +553,24 @@ export const button = {
     color: color.brand,
     padding: '0 8px',
     '&:hover:not(:disabled)': { background: color.brandTint },
+    '&:disabled, &[aria-disabled="true"]': {
+      background: 'transparent',
+      borderColor: 'transparent',
+      color: color.textSecondary,
+      opacity: 0.52,
+    },
   }),
   danger: css({
     ...buttonBase,
     background: color.danger,
     color: color.dangerButtonText,
     '&:hover:not(:disabled)': { background: color.dangerHover },
+    '&:disabled, &[aria-disabled="true"]': {
+      background: color.surfaceSubtle,
+      borderColor: color.border,
+      color: color.textSecondary,
+      opacity: 0.85,
+    },
   }),
   small: css({ height: density.controlHeightSmall, fontSize: typeScale.sm, padding: '0 10px' }),
 }

@@ -19,6 +19,7 @@ import {
   elevation,
   font,
   Icon,
+  ModalDialog,
   requestRender,
   Select,
   StatusBadge,
@@ -221,6 +222,8 @@ interface StudioWorkbenchState {
   testResults: readonly TestCaseRunResult[]
   schedulerJobs: readonly SchedulerJobHealth[]
   failedRuns: readonly FailedRunRecord[]
+  opsSamplePreview: boolean
+  liveRunConfirmOpen: boolean
   loadedClient?: StudioReadClient | undefined
 }
 
@@ -1198,17 +1201,20 @@ function renderFlowOrComponentTab(options: {
   readonly onRender: () => void
 }): RemixNode {
   const { st, client, draft, props, onRender } = options
+  const effectiveDeps = deriveGraphUsesDependencies(draft, st.dependencies)
   const narrative = summarizeOrchestrationNarrative(
     draft,
-    st.dependencies,
+    effectiveDeps,
     traceOrchestrationImpact(draft, props.stacks ?? []),
     st.componentDoc?.kind,
   )
-  const footprint = extractJdeFootprint(draft, st.dependencies)
+  const footprint = extractJdeFootprint(draft, effectiveDeps)
   const summaryDrawer = st.narrativeExpanded
     ? renderExecutiveNarrativeCard(narrative, {
         footprint,
         expanded: true,
+        hideRiskBadge: true,
+        hideInlineToggle: true,
         onToggleExpanded: () => {
           st.narrativeExpanded = false
           onRender()
@@ -1404,6 +1410,160 @@ function loadFailedRunIntoDebugger(
   onRender()
 }
 
+function renderOpsStudioTab(options: {
+  readonly st: StudioWorkbenchState
+  readonly client: StudioReadClient
+  readonly draft: OrchestrationDocument
+  readonly props: OrchestratorStudioProps
+  readonly onRender: () => void
+}): RemixNode {
+  const { st, client, draft, props, onRender } = options
+  const isLive = client.mode === 'live'
+  const showingSample = !isLive || st.opsSamplePreview
+  const envName = (client.environment || props.enterpriseOne?.user.environment || 'JDV920')
+    .trim()
+    .toUpperCase()
+  const readOnlyEnv =
+    isLive && !props.studioWriteClient?.canWriteInEnvironment ? envName : undefined
+  return renderOperationsTab({
+    jobs: showingSample ? st.schedulerJobs : [],
+    failedRuns: showingSample ? st.failedRuns : [],
+    isLiveMode: isLive,
+    isSampleData: showingSample,
+    environmentName: envName,
+    readOnlyEnv,
+    monitorUrl: st.monitorUrl,
+    statefulUrl: st.statefulUrl,
+    workflowUrl: st.workflowUrl,
+    onLoadSampleOps: () => {
+      st.opsSamplePreview = true
+      onRender()
+    },
+    onClearSampleOps: () => {
+      st.opsSamplePreview = false
+      onRender()
+    },
+    onToggleJobPause: (jobName) => {
+      st.schedulerJobs = toggleSchedulerJobStatus(st.schedulerJobs, jobName)
+      onRender()
+    },
+    onDebugFailedRun: (run) => loadFailedRunIntoDebugger(st, draft, run, onRender),
+  })
+}
+
+function renderTestStudioTab(options: {
+  readonly st: StudioWorkbenchState
+  readonly client: StudioReadClient
+  readonly draft: OrchestrationDocument
+  readonly analysis: ReturnType<typeof analyzeOrchestrationGraph>
+  readonly props: OrchestratorStudioProps
+  readonly onRender: () => void
+}): RemixNode {
+  const { st, client, draft, analysis, props, onRender } = options
+  const narrative = summarizeOrchestrationNarrative(
+    draft,
+    deriveGraphUsesDependencies(draft, st.dependencies),
+    traceOrchestrationImpact(draft, props.stacks ?? []),
+    st.componentDoc?.kind,
+  )
+  const isMutating = narrative.riskProfile !== 'read-only'
+  const envName = (client.environment || props.enterpriseOne?.user.environment || 'AIS')
+    .trim()
+    .toUpperCase()
+  return (
+    <div mix={centerStack}>
+      {renderContractTesterTab({
+        doc: draft,
+        analysis,
+        payloadText: st.payloadText,
+        inputMode: st.contractInputMode,
+        parseError: st.payloadParseError,
+        ruleOverrides: st.ruleOverrides,
+        dryRun: st.dryRun,
+        liveResult: st.liveResult,
+        liveBusy: st.liveBusy,
+        canRunLive: props.enterpriseOne !== undefined,
+        isMutating,
+        environmentName: envName,
+        onChangeInputMode: (mode) => {
+          st.contractInputMode = mode
+          onRender()
+        },
+        onPayloadChange: (text) => {
+          st.payloadText = text
+          onRender()
+        },
+        onResetPayload: () => {
+          st.payloadText = JSON.stringify(buildSampleContractPayload(draft), null, 2)
+          st.payloadParseError = undefined
+          onRender()
+        },
+        onToggleRuleOverride: (stepId, next) => {
+          st.ruleOverrides = { ...st.ruleOverrides, [stepId]: next }
+          runLocalContractDryRun(st)
+          onRender()
+        },
+        onRunDryRun: () => {
+          runLocalContractDryRun(st)
+          onRender()
+        },
+        onRunLive: () => {
+          if (!props.enterpriseOne) {
+            return
+          }
+          if (isMutating) {
+            st.liveRunConfirmOpen = true
+            onRender()
+            return
+          }
+          void runLiveOrchestrationCall(st, props.enterpriseOne, onRender)
+        },
+      })}
+      {renderTestSuitesCard({
+        cases: st.testCases,
+        results: st.testResults,
+        canRunLive: props.enterpriseOne !== undefined,
+        liveBusy: st.liveBusy,
+        onRunDrySuite: () => {
+          st.testResults = runTestSuiteDryRun(draft, st.testCases)
+          onRender()
+        },
+        onRunLiveSuite: () => {
+          if (!props.enterpriseOne) {
+            return
+          }
+          st.liveBusy = true
+          onRender()
+          void runTestSuiteLive(draft, st.testCases, props.enterpriseOne)
+            .then((res) => {
+              st.testResults = res
+            })
+            .finally(() => {
+              st.liveBusy = false
+              onRender()
+            })
+        },
+        onCaptureGolden: () => {
+          const parsed = parseJsonPayloadObject(st.payloadText)
+          const fixture = buildSanitizedGoldenFixture({
+            doc: draft,
+            environment: client.environment,
+            payload: parsed.ok ? parsed.value : {},
+            rawResponse: { jde__status: 'SUCCESS', captured: true },
+          })
+          props.onCaptureGoldenFixture?.(fixture)
+          st.notice = {
+            tone: 'success',
+            headline: `Captured sanitized golden fixture for ${draft.name}`,
+            detail: 'Tokens, cookies, and server hostnames were automatically stripped.',
+          }
+          onRender()
+        },
+      })}
+    </div>
+  )
+}
+
 function renderActiveStudioTab(options: {
   readonly st: StudioWorkbenchState
   readonly client: StudioReadClient
@@ -1418,118 +1578,38 @@ function renderActiveStudioTab(options: {
     return renderFlowOrComponentTab({ st, client, draft, props, onRender })
   }
   if (activeTab === 'ops') {
-    return renderOperationsTab({
-      jobs: st.schedulerJobs,
-      failedRuns: st.failedRuns,
-      monitorUrl: st.monitorUrl,
-      statefulUrl: st.statefulUrl,
-      workflowUrl: st.workflowUrl,
-      onToggleJobPause: (jobName) => {
-        st.schedulerJobs = toggleSchedulerJobStatus(st.schedulerJobs, jobName)
-        onRender()
-      },
-      onDebugFailedRun: (run) => loadFailedRunIntoDebugger(st, draft, run, onRender),
-    })
+    return renderOpsStudioTab({ st, client, draft, props, onRender })
   }
   const analysis = analyzeOrchestrationGraph(draft)
   if (activeTab === 'impact') {
     return renderImpactStudioTab({ st, client, draft, props, onRender })
   }
   if (activeTab === 'test') {
-    return (
-      <div mix={centerStack}>
-        {renderContractTesterTab({
-          doc: draft,
-          analysis,
-          payloadText: st.payloadText,
-          inputMode: st.contractInputMode,
-          parseError: st.payloadParseError,
-          ruleOverrides: st.ruleOverrides,
-          dryRun: st.dryRun,
-          liveResult: st.liveResult,
-          liveBusy: st.liveBusy,
-          canRunLive: props.enterpriseOne !== undefined,
-          onChangeInputMode: (mode) => {
-            st.contractInputMode = mode
-            onRender()
-          },
-          onPayloadChange: (text) => {
-            st.payloadText = text
-            onRender()
-          },
-          onResetPayload: () => {
-            st.payloadText = JSON.stringify(buildSampleContractPayload(draft), null, 2)
-            st.payloadParseError = undefined
-            onRender()
-          },
-          onToggleRuleOverride: (stepId, next) => {
-            st.ruleOverrides = { ...st.ruleOverrides, [stepId]: next }
-            runLocalContractDryRun(st)
-            onRender()
-          },
-          onRunDryRun: () => {
-            runLocalContractDryRun(st)
-            onRender()
-          },
-          onRunLive: () => {
-            if (props.enterpriseOne) {
-              void runLiveOrchestrationCall(st, props.enterpriseOne, onRender)
-            }
-          },
-        })}
-        {renderTestSuitesCard({
-          cases: st.testCases,
-          results: st.testResults,
-          canRunLive: props.enterpriseOne !== undefined,
-          liveBusy: st.liveBusy,
-          onRunDrySuite: () => {
-            st.testResults = runTestSuiteDryRun(draft, st.testCases)
-            onRender()
-          },
-          onRunLiveSuite: () => {
-            if (!props.enterpriseOne) {
-              return
-            }
-            st.liveBusy = true
-            onRender()
-            void runTestSuiteLive(draft, st.testCases, props.enterpriseOne)
-              .then((res) => {
-                st.testResults = res
-              })
-              .finally(() => {
-                st.liveBusy = false
-                onRender()
-              })
-          },
-          onCaptureGolden: () => {
-            const parsed = parseJsonPayloadObject(st.payloadText)
-            const fixture = buildSanitizedGoldenFixture({
-              doc: draft,
-              environment: client.environment,
-              payload: parsed.ok ? parsed.value : {},
-              rawResponse: { jde__status: 'SUCCESS', captured: true },
-            })
-            props.onCaptureGoldenFixture?.(fixture)
-            st.notice = {
-              tone: 'success',
-              headline: `Captured sanitized golden fixture for ${draft.name}`,
-              detail: 'Tokens, cookies, and server hostnames were automatically stripped.',
-            }
-            onRender()
-          },
-        })}
-      </div>
-    )
+    return renderTestStudioTab({ st, client, draft, analysis, props, onRender })
   }
   return renderDiffAndSourceTab({
     doc: draft,
     analysis,
     diffs: diffOrchestrationDocuments(original, draft),
     graphDiff: diffOrchestrationGraphs(original, draft),
-    lintIssues: lintOrchestrationDocument(draft, st.dependencies),
+    lintIssues: lintOrchestrationDocument(
+      draft,
+      deriveGraphUsesDependencies(draft, st.dependencies),
+    ),
     sourceFormat: st.sourceFormat,
     onChangeSourceFormat: (fmt) => {
       st.sourceFormat = fmt
+      onRender()
+    },
+    onJumpToStepPath: (path) => {
+      const m = /^steps\[(\d+)\]/.exec(path)
+      const stepIndex = m ? Number(m[1]) : -1
+      const targetStep = stepIndex >= 0 ? draft.steps[stepIndex] : undefined
+      if (targetStep) {
+        st.selectedStepId = targetStep.id
+        st.inspectorTab = 'step'
+      }
+      dispatchChrome(st, { type: 'SELECT_TAB', tab: 'flow' })
       onRender()
     },
   })
@@ -1595,24 +1675,18 @@ function buildTabLabels(
   const usagesCount = traceOrchestrationImpact(draft, stacks).length
   const diffsCount = diffOrchestrationDocuments(original, draft).length
   const lintCount = lintOrchestrationDocument(draft, effectiveDeps).length
-  const opsErrors = st.schedulerJobs.filter((j) => j.status === 'error').length
   const impactCount = formatImpactCount(effectiveDeps.length, usagesCount)
   const diffCountTotal = diffsCount + lintCount
   return [
     { id: 'flow', label: 'Flow' },
     { id: 'impact', label: 'Impact', count: impactCount },
-    { id: 'test', label: 'Test', count: String(st.testCases.length) },
+    { id: 'test', label: 'Test' },
     {
       id: 'diff',
       label: 'Diff & Source',
       count: diffCountTotal > 0 ? String(diffCountTotal) : undefined,
     },
-    {
-      id: 'ops',
-      label: 'Ops',
-      count: opsErrors > 0 ? String(opsErrors) : undefined,
-      alert: opsErrors > 0,
-    },
+    { id: 'ops', label: 'Ops' },
   ]
 }
 
@@ -1892,7 +1966,9 @@ function renderFlowContextTools(options: {
             }),
           ]}
         >
-          Walkthrough ({narrative.plainSteps.length})
+          {st.narrativeExpanded
+            ? 'Hide walkthrough'
+            : `Walkthrough (${narrative.plainSteps.length})`}
         </button>
       ) : null}
       {renderFlowAuthoringTools(st, onRender)}
@@ -2064,7 +2140,7 @@ function renderUnifiedStudioChrome(options: {
         </div>
         <div mix={studioTopRight}>
           {hasDoc ? renderDocumentActions({ st, history, original, props, onRender }) : null}
-          {st.chrome.context.activeTab !== 'impact'
+          {st.chrome.context.activeTab === 'flow'
             ? renderPaneToggleButton({
                 collapsed: st.inspectorCollapsed,
                 showLabel: 'Show Inspector',
@@ -2487,6 +2563,60 @@ function renderCenterMainPane(options: {
   )
 }
 
+function renderLiveRunConfirmModal(options: {
+  readonly st: StudioWorkbenchState
+  readonly draft: OrchestrationDocument | undefined
+  readonly client: StudioReadClient
+  readonly enterpriseOne: EnterpriseOne | undefined
+  readonly onRender: () => void
+}): RemixNode {
+  const { st, draft, client, enterpriseOne, onRender } = options
+  if (!st.liveRunConfirmOpen || !draft || !enterpriseOne) {
+    return null
+  }
+  const envLabel = (client.environment || enterpriseOne.user.environment || 'AIS').toUpperCase()
+  return (
+    <ModalDialog
+      title={`Run "${draft.name}" live on ${envLabel}?`}
+      subtitle="This orchestration mutates JD Edwards records."
+      onCancel={() => {
+        st.liveRunConfirmOpen = false
+        onRender()
+      }}
+      footer={
+        <>
+          <Button
+            size="sm"
+            variant="secondary"
+            onPress={() => {
+              st.liveRunConfirmOpen = false
+              onRender()
+            }}
+          >
+            Cancel
+          </Button>
+          <Button
+            size="sm"
+            variant="danger"
+            onPress={() => {
+              st.liveRunConfirmOpen = false
+              void runLiveOrchestrationCall(st, enterpriseOne, onRender)
+              onRender()
+            }}
+          >
+            Run Live Now
+          </Button>
+        </>
+      }
+    >
+      <p mix={mutedTiny}>
+        Verify your input values before executing against <strong>{envLabel}</strong>. Use{' '}
+        <strong>Run Local Dry-Run</strong> to validate inputs without modifying EnterpriseOne.
+      </p>
+    </ModalDialog>
+  )
+}
+
 /** Independent JD Edwards EnterpriseOne Orchestrator Studio Workbench built with Remix 3. */
 export function OrchestratorStudio(handle: Handle<OrchestratorStudioProps>) {
   const defaultClient = createOfflineStudioClient()
@@ -2523,6 +2653,8 @@ export function OrchestratorStudio(handle: Handle<OrchestratorStudioProps>) {
     testResults: [],
     schedulerJobs: createOfflineSchedulerJobs(),
     failedRuns: createOfflineFailedRuns(),
+    opsSamplePreview: false,
+    liveRunConfirmOpen: false,
   }
   const onRender = () => requestRender(handle)
   handle.queueTask(() => {
@@ -2539,7 +2671,7 @@ export function OrchestratorStudio(handle: Handle<OrchestratorStudioProps>) {
     const draft = history?.present
     const original = st.originalDoc
     const selectedStep = draft ? findStepById(draft.steps, st.selectedStepId) : undefined
-    const hideInspectorForTab = st.chrome.context.activeTab === 'impact'
+    const hideInspectorForTab = st.chrome.context.activeTab !== 'flow'
     const inspectorHidden = st.inspectorCollapsed || hideInspectorForTab
     const gridStyle = resolveWorkbenchGridStyle(st.catalogCollapsed, inspectorHidden)
 
@@ -2567,6 +2699,13 @@ export function OrchestratorStudio(handle: Handle<OrchestratorStudioProps>) {
           onRender,
         })}
         {renderAiArchitectOverlay(st, client, onRender)}
+        {renderLiveRunConfirmModal({
+          st,
+          draft,
+          client,
+          enterpriseOne: props.enterpriseOne,
+          onRender,
+        })}
       </section>
     )
   }

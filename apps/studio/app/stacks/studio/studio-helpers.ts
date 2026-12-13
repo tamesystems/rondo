@@ -102,7 +102,7 @@ export const BLOCK_TEMPLATES: readonly BlockTemplateOption[] = [
   },
   {
     kind: 'split',
-    label: 'Side-by-Side Layout',
+    label: 'Two columns',
     category: 'Layout & Helpers',
     icon: 'columns',
     description: 'Main list on the left with a sticky detail pane on the right',
