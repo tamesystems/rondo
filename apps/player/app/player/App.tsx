@@ -1,4 +1,4 @@
-import { css, type Handle, type RemixNode } from 'remix/component'
+import { css, on, type Handle, type RemixNode } from 'remix/component'
 
 import {
   connectHost,
@@ -483,7 +483,7 @@ function renderPlayerPersonalizePanel(options: {
       />
       {cols.length > 1 ? (
         <div mix={personalizeCols}>
-          <span mix={muted}>Columns</span>
+          <span mix={personalizeFieldLabel}>Columns</span>
           <div mix={personalizeColRow}>
             {cols.map((col) => {
               const hidden = hiddenSet.has(col.key)
@@ -561,14 +561,17 @@ function renderPlayerBody(options: {
             <Icon name="link" size={14} />
             {copied ? 'Link copied' : 'Copy direct link'}
           </Button>
-          <Button
-            size="sm"
-            variant={options.personalizeOpen ? 'secondary' : 'ghost'}
-            onPress={options.onTogglePersonalize}
+          <button
+            type="button"
+            aria-pressed={options.personalizeOpen}
+            mix={[
+              options.personalizeOpen ? personalizeToggleActive : personalizeToggle,
+              on('click', options.onTogglePersonalize),
+            ]}
           >
             <Icon name="sliders" size={14} />
-            Personalize
-          </Button>
+            <span>Personalize</span>
+          </button>
           {showRemix ? (
             <Button size="sm" variant="secondary" onPress={() => options.onRemix(e1, activeSpec)}>
               <Icon name="sparkles" size={14} />
@@ -1036,6 +1039,53 @@ const personalizeHead = css({
 const personalizeCols = css({
   display: 'grid',
   gap: '6px',
+})
+const personalizeFieldLabel = css({
+  fontSize: typeScale.xs,
+  fontWeight: 600,
+  color: color.text,
+})
+const personalizeToggle = css({
+  appearance: 'none',
+  margin: 0,
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '6px',
+  height: '30px',
+  padding: '0 10px',
+  borderRadius: '6px',
+  border: '1px solid transparent',
+  background: 'transparent',
+  color: color.textSecondary,
+  fontFamily: 'inherit',
+  fontSize: typeScale.sm,
+  fontWeight: 600,
+  cursor: 'pointer',
+  '&:hover': { background: color.surfaceSubtle, color: color.text },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+})
+const personalizeToggleActive = css({
+  appearance: 'none',
+  margin: 0,
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '6px',
+  height: '30px',
+  padding: '0 10px',
+  borderRadius: '6px',
+  border: `1px solid ${color.brand}`,
+  background: color.brandTint,
+  color: color.brandHover,
+  fontFamily: 'inherit',
+  fontSize: typeScale.sm,
+  fontWeight: 600,
+  cursor: 'pointer',
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+  '@media (forced-colors: active)': {
+    outline: '2px solid Highlight',
+    outlineOffset: '-1px',
+    color: 'Highlight',
+  },
 })
 const personalizeColRow = css({
   display: 'flex',

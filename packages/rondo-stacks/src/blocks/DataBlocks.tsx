@@ -477,10 +477,13 @@ export function renderChartBlock(
     maxBars: block.maxBars,
   })
   if (series.length === 0) {
+    const emptyText = callbacks.hasLoadError
+      ? 'Couldn’t load data — check the error banner above.'
+      : (block.emptyMessage ?? 'No chart data to display.')
     return (
       <section key={block.id} mix={[card, chartCard]}>
         <h3 mix={factsTitle}>{block.title}</h3>
-        <p mix={[muted, emptyState]}>{block.emptyMessage ?? 'No chart data to display.'}</p>
+        <p mix={[muted, emptyState]}>{emptyText}</p>
       </section>
     )
   }

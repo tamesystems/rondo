@@ -340,17 +340,18 @@ export function collectBindableValues(
     }
   }
   for (const key of Object.keys(state)) {
-    const meta = resolveKeyJdeMeta(key)
+    const valueType = inferRuntimeValueType(state[key])
+    const meta = valueType === 'list' ? { provenance: 'state' as const } : resolveKeyJdeMeta(key)
     seen.set(key, {
       key,
       token: `{{${key}}}`,
       label: key,
       category: 'Saved state',
-      valueType: inferRuntimeValueType(state[key]),
+      valueType,
       valuePreview: summarizeLiveValue(state[key]),
       ruleRef: `state:${key}`,
-      ddAlias: meta.ddAlias,
-      udcCode: meta.udcCode,
+      ddAlias: 'ddAlias' in meta ? meta.ddAlias : undefined,
+      udcCode: 'udcCode' in meta ? meta.udcCode : undefined,
       provenance: meta.provenance,
     })
   }

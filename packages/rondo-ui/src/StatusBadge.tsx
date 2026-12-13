@@ -22,6 +22,8 @@ export function StatusBadge(handle: Handle<StatusBadgeProps>) {
           alignItems: 'center',
           gap: '6px',
           height: '24px',
+          maxWidth: '100%',
+          boxSizing: 'border-box',
           padding: '0 10px 0 8px',
           borderRadius: '0.75rem',
           border: `1px solid ${tokens['core.bg.hover']}`,
@@ -33,10 +35,17 @@ export function StatusBadge(handle: Handle<StatusBadgeProps>) {
           background: colors.bg,
           color: colors.fg,
         }}
+        title={label}
       >
         <Icon name={icon} size={14} color={colors.icon} />
-        {label}
+        <span mix={badgeLabel}>{label}</span>
       </span>
     )
   }
 }
+
+const badgeLabel = css({
+  minWidth: 0,
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+})

@@ -88,6 +88,14 @@ describe('BindDataPicker & JDE DD/UDC provenance enrichment', () => {
     expect(cafeOneOrder?.provenance).toBe('cafeone')
   })
 
+  it('does not falsely infer scalar DD/UDC metadata for list-typed row sets like `lots`', () => {
+    const values = collectBindableValues(SAMPLE_SPEC)
+    const lotsRowSet = values.find((v) => v.key === 'lots')
+    expect(lotsRowSet?.valueType).toBe('list')
+    expect(lotsRowSet?.ddAlias).toBeUndefined()
+    expect(lotsRowSet?.udcCode).toBeUndefined()
+  })
+
   it('filters bindable state paths by DD alias and UDC code', () => {
     const byDd = collectBindableStatePaths(SAMPLE_SPEC, { query: 'MCU' })
     expect(byDd.some((o) => o.key === 'branchPlant')).toBe(true)

@@ -102,6 +102,13 @@ const RONDO_TONES = {
   mono: { ring: 'currentColor', quad: 'currentColor' },
 } as const
 
+const rondoRingPath = css({
+  '@media (forced-colors: active)': { fill: 'CanvasText' },
+})
+const rondoQuadPath = css({
+  '@media (forced-colors: active)': { fill: 'Highlight' },
+})
+
 /** Rondo Quadrant Shift brand mark (Balanced · Redwood Teal). */
 export function RondoMark(handle: Handle<RondoMarkProps>) {
   return () => {
@@ -118,8 +125,8 @@ export function RondoMark(handle: Handle<RondoMarkProps>) {
         aria-hidden={label ? undefined : true}
         focusable="false"
       >
-        <path d={RONDO_RING_PATH} fill={palette.ring} />
-        <path d={RONDO_QUAD_PATH} fill={palette.quad} />
+        <path d={RONDO_RING_PATH} fill={palette.ring} mix={rondoRingPath} />
+        <path d={RONDO_QUAD_PATH} fill={palette.quad} mix={rondoQuadPath} />
       </svg>
     )
   }
