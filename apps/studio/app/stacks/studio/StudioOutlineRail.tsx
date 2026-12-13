@@ -424,11 +424,12 @@ const railScrollArea = css({
 
 const railFooter = css({
   display: 'grid',
-  gap: '3px',
-  padding: '10px 10px 12px',
+  gap: '2px',
+  padding: '8px 10px 10px',
   borderTop: `1px solid ${color.border}`,
   background: color.surfaceSubtle,
   minWidth: 0,
+  flexShrink: 0,
 })
 
 const railToolBtn = css({
@@ -442,8 +443,8 @@ const railToolBtn = css({
   width: '100%',
   display: 'flex',
   alignItems: 'center',
-  gap: '8px',
-  padding: '5px 8px',
+  gap: '7px',
+  padding: '4px 8px',
   borderRadius: '5px',
   fontSize: typeScale.xs,
   fontWeight: 500,
@@ -536,6 +537,11 @@ const railItemSelected = css({
   color: color.brandHover,
   fontWeight: 600,
   '&:hover': { background: color.brandTint },
+  '@media (forced-colors: active)': {
+    outline: '2px solid Highlight',
+    outlineOffset: '-1px',
+    color: 'Highlight',
+  },
 })
 
 const railLabelWrap = css({

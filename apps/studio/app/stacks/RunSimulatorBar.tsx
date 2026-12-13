@@ -744,13 +744,29 @@ function renderStateLineageChips(
 function resolvePredicateBadge(
   kind: 'visible' | 'disabled' | 'cardGuard' | 'resourceEnabled',
   matched: boolean,
-): { readonly tone: 'success' | 'warning'; readonly label: string } {
+): {
+  readonly tone: 'success' | 'warning' | 'neutral'
+  readonly icon: 'check' | 'alert' | 'info'
+  readonly label: string
+} {
   if (kind === 'disabled') {
-    return matched ? { tone: 'warning', label: 'Disabled' } : { tone: 'success', label: 'Enabled' }
+    return matched
+      ? { tone: 'warning', icon: 'alert', label: 'Disabled' }
+      : { tone: 'success', icon: 'check', label: 'Enabled' }
+  }
+  if (kind === 'cardGuard') {
+    return matched
+      ? { tone: 'success', icon: 'check', label: 'Allowed' }
+      : { tone: 'warning', icon: 'alert', label: 'Blocked' }
+  }
+  if (kind === 'resourceEnabled') {
+    return matched
+      ? { tone: 'success', icon: 'check', label: 'Active' }
+      : { tone: 'neutral', icon: 'info', label: 'Paused' }
   }
   return matched
-    ? { tone: 'success', label: 'Active' }
-    : { tone: 'warning', label: 'Hidden / Blocked' }
+    ? { tone: 'success', icon: 'check', label: 'Visible' }
+    : { tone: 'neutral', icon: 'info', label: 'Hidden' }
 }
 
 function renderPredicateCausalSection(options: {
@@ -782,11 +798,7 @@ function renderPredicateCausalSection(options: {
           const badge = resolvePredicateBadge(entry.kind, entry.matched)
           return (
             <div key={entry.id} mix={predicateRow}>
-              <StatusBadge
-                tone={badge.tone}
-                icon={badge.tone === 'success' ? 'check' : 'alert'}
-                label={badge.label}
-              />
+              <StatusBadge tone={badge.tone} icon={badge.icon} label={badge.label} />
               <div mix={predicateCopy}>
                 <strong mix={predicateTarget}>{entry.targetLabel}</strong>
                 <span mix={predicateExpr}>{entry.summary}</span>
@@ -829,63 +841,65 @@ function renderLiveStatePanel(options: {
             : 'Live Stack values & lineage — edit scalar values to test rules live'}
         </span>
       </div>
-      {entries.length === 0 ? (
-        <p mix={traceEmpty}>No live values yet. Interact with fields or run a lookup below.</p>
-      ) : (
-        <div mix={stateList}>
-          {entries.map(([key, val]) => {
-            const info = summarizeStateValue(val)
-            const isScalar =
-              val === null ||
-              val === undefined ||
-              typeof val === 'string' ||
-              typeof val === 'number' ||
-              typeof val === 'boolean'
-            if (info.expandable) {
-              return (
-                <details key={key} mix={traceCard}>
-                  <summary mix={stateSummaryRow}>
-                    <code mix={traceOrch}>{key}</code>
-                    <span mix={stateBadge}>{info.summary}</span>
-                  </summary>
-                  {renderStateLineageChips(key, spec, onJumpSelection)}
-                  <div mix={statePreWrap}>
-                    <pre mix={tracePre}>{safeJsonPreview(val)}</pre>
-                  </div>
-                </details>
-              )
-            }
-            return (
-              <div key={key} mix={stateFlatCard}>
-                <div mix={stateFlatRow}>
-                  <code mix={traceOrch}>{key}</code>
-                  {isScalar && onOverrideStateKey ? (
-                    <div mix={stateOverrideWrap}>
-                      <TextInput
-                        size="xs"
-                        ariaLabel={`Override live value for ${key}`}
-                        value={val === null || val === undefined ? '' : String(val)}
-                        onChange={(nextVal) => onOverrideStateKey(key, nextVal)}
-                      />
+      <div mix={debuggerSplitGrid}>
+        {entries.length === 0 ? (
+          <p mix={traceEmpty}>No live values yet. Interact with fields or run a lookup below.</p>
+        ) : (
+          <div mix={stateList}>
+            {entries.map(([key, val]) => {
+              const info = summarizeStateValue(val)
+              const isScalar =
+                val === null ||
+                val === undefined ||
+                typeof val === 'string' ||
+                typeof val === 'number' ||
+                typeof val === 'boolean'
+              if (info.expandable) {
+                return (
+                  <details key={key} mix={traceCard}>
+                    <summary mix={stateSummaryRow}>
+                      <code mix={traceOrch}>{key}</code>
+                      <span mix={stateBadge}>{info.summary}</span>
+                    </summary>
+                    {renderStateLineageChips(key, spec, onJumpSelection)}
+                    <div mix={statePreWrap}>
+                      <pre mix={tracePre}>{safeJsonPreview(val)}</pre>
                     </div>
-                  ) : (
-                    <span mix={stateScalar}>{info.summary}</span>
-                  )}
+                  </details>
+                )
+              }
+              return (
+                <div key={key} mix={stateFlatCard}>
+                  <div mix={stateFlatRow}>
+                    <code mix={traceOrch}>{key}</code>
+                    {isScalar && onOverrideStateKey ? (
+                      <div mix={stateOverrideWrap}>
+                        <TextInput
+                          size="xs"
+                          ariaLabel={`Override live value for ${key}`}
+                          value={val === null || val === undefined ? '' : String(val)}
+                          onChange={(nextVal) => onOverrideStateKey(key, nextVal)}
+                        />
+                      </div>
+                    ) : (
+                      <span mix={stateScalar}>{info.summary}</span>
+                    )}
+                  </div>
+                  {renderStateLineageChips(key, spec, onJumpSelection)}
                 </div>
-                {renderStateLineageChips(key, spec, onJumpSelection)}
-              </div>
-            )
-          })}
-        </div>
-      )}
-      {renderPredicateCausalSection({
-        spec,
-        activeCardId: options.activeCardId,
-        liveState,
-        user: options.user,
-        roles: options.roles,
-        onJumpSelection,
-      })}
+              )
+            })}
+          </div>
+        )}
+        {renderPredicateCausalSection({
+          spec,
+          activeCardId: options.activeCardId,
+          liveState,
+          user: options.user,
+          roles: options.roles,
+          onJumpSelection,
+        })}
+      </div>
     </div>
   )
 }
@@ -1358,8 +1372,8 @@ const simWrapCompact = css({
   borderStyle: 'solid',
 })
 const simWrapLive = css({
-  borderColor: color.warning,
-  background: color.warningTint,
+  borderColor: color.borderStrong,
+  background: color.surfaceSubtle,
 })
 const simWrapActive = css({
   borderColor: color.warning,
@@ -1372,13 +1386,13 @@ const envDot = css({
   flexShrink: 0,
 })
 const envDotLive = css({
-  background: color.warning,
+  background: color.successText,
 })
 const envDotSandbox = css({
   background: color.brand,
 })
 const simTitleLive = css({
-  color: color.warning,
+  color: color.text,
 })
 const smokeList = css({
   listStyle: 'none',
@@ -1523,7 +1537,7 @@ const stateList = css({
   display: 'flex',
   flexDirection: 'column',
   gap: '6px',
-  maxHeight: '320px',
+  maxHeight: '220px',
   overflowY: 'auto',
 })
 const stateSummaryRow = css({
@@ -1714,15 +1728,25 @@ const lineageChip = css({
   '&:hover:not(:disabled)': { borderColor: color.brand, background: color.brandTint },
   '&:disabled': { cursor: 'default', opacity: 0.7 },
 })
+const debuggerSplitGrid = css({
+  display: 'grid',
+  gridTemplateColumns: 'minmax(0, 1.15fr) minmax(0, 1fr)',
+  gap: '10px',
+  alignItems: 'start',
+  '@media (max-width: 960px)': {
+    gridTemplateColumns: 'minmax(0, 1fr)',
+  },
+})
 const predicateCausalBox = css({
   display: 'grid',
-  gap: '8px',
-  paddingTop: '8px',
-  borderTop: `1px solid ${color.border}`,
+  gap: '6px',
+  minWidth: 0,
 })
 const predicateList = css({
   display: 'grid',
   gap: '6px',
+  maxHeight: '220px',
+  overflowY: 'auto',
 })
 const predicateRow = css({
   display: 'flex',

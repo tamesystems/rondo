@@ -213,8 +213,8 @@ function renderLauncherGrid(options: {
             <div mix={cardMetaRow}>
               <div mix={cardMetaLeft}>
                 <StatusBadge
-                  tone={entry.mutating ? 'warning' : 'info'}
-                  icon={entry.mutating ? 'alert' : 'info'}
+                  tone={entry.mutating ? 'neutral' : 'info'}
+                  icon={entry.mutating ? 'sliders' : 'info'}
                   label={entry.mutating ? 'Action' : 'Inquiry'}
                 />
                 {entry.status === 'draft' ? (
@@ -471,7 +471,7 @@ function renderPlayerPersonalizePanel(options: {
       </div>
       <TextField
         id="player-personalize-title"
-        label="Personal page title override (optional)"
+        label="Your title for this page"
         value={options.overlay.customTitle ?? ''}
         placeholder={options.spec.meta.title}
         onChange={(val) =>
@@ -483,7 +483,7 @@ function renderPlayerPersonalizePanel(options: {
       />
       {cols.length > 1 ? (
         <div mix={personalizeCols}>
-          <span mix={muted}>Toggle visible table columns:</span>
+          <span mix={muted}>Columns</span>
           <div mix={personalizeColRow}>
             {cols.map((col) => {
               const hidden = hiddenSet.has(col.key)
@@ -563,7 +563,7 @@ function renderPlayerBody(options: {
           </Button>
           <Button
             size="sm"
-            variant={options.personalizeOpen ? 'primary' : 'ghost'}
+            variant={options.personalizeOpen ? 'secondary' : 'ghost'}
             onPress={options.onTogglePersonalize}
           >
             <Icon name="sliders" size={14} />

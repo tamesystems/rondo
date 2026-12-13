@@ -65,6 +65,7 @@ import {
   type ThemeMode,
   type Tone,
   typeScale,
+  zIndex,
 } from '@tamesystems/rondo-ui'
 
 import { buildVersion, config } from './app-config.ts'
@@ -912,11 +913,48 @@ function renderEnvironmentSwitch(options: {
   )
 }
 
+function renderNarrowToolbarOverflow(options: {
+  readonly isOrchestrator: boolean
+  readonly isMissing: boolean
+  readonly onOpenImport: () => void
+  readonly onOpenHealthCheck: () => void
+  readonly onOpenPromotion: () => void
+}): RemixNode {
+  const { isOrchestrator, isMissing, onOpenImport, onOpenHealthCheck, onOpenPromotion } = options
+  return (
+    <details mix={narrowOverflowMenu}>
+      <summary mix={narrowOverflowTrigger} aria-label="More Stack tools">
+        <Icon name="sliders" size={13} />
+        <span>More</span>
+      </summary>
+      <div mix={narrowOverflowPop}>
+        {!isOrchestrator ? (
+          <Button size="sm" variant="ghost" onPress={onOpenImport}>
+            <Icon name="upload" size={13} />
+            Import .stack.json
+          </Button>
+        ) : null}
+        <Button size="sm" variant="ghost" onPress={onOpenHealthCheck}>
+          <Icon name="activity" size={13} />
+          AIS Health Check
+        </Button>
+        {!isOrchestrator ? (
+          <Button size="sm" variant="ghost" disabled={isMissing} onPress={onOpenPromotion}>
+            <Icon name="cloudUpload" size={13} />
+            Promote
+          </Button>
+        ) : null}
+      </div>
+    </details>
+  )
+}
+
 function renderWorkbenchToolbar(options: {
   readonly catalog: readonly StackSpec[]
   readonly selectedId: string
   readonly mode: WorkbenchMode
   readonly creating: boolean
+  readonly missingStack?: boolean | undefined
   readonly canExport: boolean
   readonly exporting: boolean
   readonly directAisConnected: boolean
@@ -934,6 +972,7 @@ function renderWorkbenchToolbar(options: {
   readonly onExport: () => void
 }): RemixNode {
   const isOrchestrator = !options.creating && options.mode === 'orchestrator'
+  const isMissing = options.missingStack === true
   return (
     <div mix={[card, toolbar]}>
       <div mix={toolbarLeft}>
@@ -952,7 +991,9 @@ function renderWorkbenchToolbar(options: {
                 id="stack-picker"
                 ariaLabel="Active Stack"
                 size="sm"
-                value={options.selectedId}
+                disabled={isMissing}
+                value={isMissing ? '' : options.selectedId}
+                placeholder={isMissing ? 'Stack not found' : undefined}
                 options={options.catalog.map((item) => ({
                   value: item.meta.id,
                   label: `${item.meta.title} (${item.cards.length})`,
@@ -963,17 +1004,19 @@ function renderWorkbenchToolbar(options: {
             <Button size="sm" variant="secondary" onPress={options.onStartCreate}>
               + New
             </Button>
-            <Button size="sm" variant="ghost" onPress={options.onOpenImport}>
-              <Icon name="upload" size={14} />
-              Import
-            </Button>
+            <span mix={wideOnlyBtn}>
+              <Button size="sm" variant="ghost" onPress={options.onOpenImport}>
+                <Icon name="upload" size={14} />
+                Import
+              </Button>
+            </span>
           </div>
         )}
       </div>
 
       <div role="tablist" aria-label="Active Stack view" mix={tabStrip}>
         {MODES.map(([mode, label, icon]) => {
-          const active = !options.creating && options.mode === mode
+          const active = !isMissing && !options.creating && options.mode === mode
           return (
             <button
               key={mode}
@@ -995,16 +1038,32 @@ function renderWorkbenchToolbar(options: {
       </div>
 
       <div mix={toolbarRight}>
-        <Button size="sm" variant="ghost" onPress={options.onOpenHealthCheck}>
-          <Icon name="activity" size={14} />
-          Health
-        </Button>
-        {!isOrchestrator ? (
-          <Button size="sm" variant="ghost" onPress={options.onOpenPromotion}>
-            <Icon name="cloudUpload" size={14} />
-            Promote
+        <span mix={wideOnlyBtn}>
+          <Button size="sm" variant="ghost" onPress={options.onOpenHealthCheck}>
+            <Icon name="activity" size={14} />
+            Health
           </Button>
+        </span>
+        {!isOrchestrator ? (
+          <span mix={wideOnlyBtn}>
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={isMissing}
+              onPress={options.onOpenPromotion}
+            >
+              <Icon name="cloudUpload" size={14} />
+              Promote
+            </Button>
+          </span>
         ) : null}
+        {renderNarrowToolbarOverflow({
+          isOrchestrator,
+          isMissing,
+          onOpenImport: options.onOpenImport,
+          onOpenHealthCheck: options.onOpenHealthCheck,
+          onOpenPromotion: options.onOpenPromotion,
+        })}
         {renderEnvironmentSwitch({
           canToggleSandbox: options.canToggleSandbox,
           isOfflineMock: options.isOfflineMock,
@@ -1017,7 +1076,7 @@ function renderWorkbenchToolbar(options: {
           <Button
             size="sm"
             variant="primary"
-            disabled={!options.canExport || options.exporting}
+            disabled={isMissing || !options.canExport || options.exporting}
             onPress={options.onExport}
           >
             <Icon name="download" size={14} />
@@ -2375,6 +2434,7 @@ function renderWorkbenchConnectedBody(options: {
         selectedId: st.selectedId,
         mode: st.activeMode,
         creating: st.creating,
+        missingStack: st.missingStackId !== undefined,
         canExport,
         exporting: st.exporting,
         directAisConnected: st.directConnection !== undefined || conn.isDevProxy === true,
@@ -2626,9 +2686,54 @@ const toolbar = css({
   alignItems: 'center',
   '@media (max-width: 1180px)': {
     display: 'flex',
-    flexWrap: 'wrap',
+    flexWrap: 'nowrap',
     justifyContent: 'space-between',
+    gap: '6px',
   },
+})
+const wideOnlyBtn = css({
+  display: 'inline-flex',
+  '@media (max-width: 1180px)': {
+    display: 'none',
+  },
+})
+const narrowOverflowMenu = css({
+  display: 'none',
+  position: 'relative',
+  '@media (max-width: 1180px)': {
+    display: 'inline-block',
+  },
+})
+const narrowOverflowTrigger = css({
+  listStyle: 'none',
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '4px',
+  height: '28px',
+  padding: '0 8px',
+  borderRadius: '6px',
+  border: `1px solid ${color.border}`,
+  background: color.surface,
+  color: color.text,
+  fontSize: typeScale.xs,
+  fontWeight: 600,
+  cursor: 'pointer',
+  whiteSpace: 'nowrap',
+  '&::-webkit-details-marker': { display: 'none' },
+})
+const narrowOverflowPop = css({
+  position: 'absolute',
+  right: 0,
+  top: 'calc(100% + 4px)',
+  zIndex: zIndex.dropdown,
+  minWidth: '170px',
+  padding: '6px',
+  borderRadius: '8px',
+  border: `1px solid ${color.borderStrong}`,
+  background: color.surface,
+  boxShadow: elevation.md,
+  display: 'grid',
+  gap: '4px',
 })
 const toolbarLeft = css({
   display: 'flex',
@@ -2644,9 +2749,6 @@ const toolbarRight = css({
   gap: '4px',
   justifySelf: 'end',
   minWidth: 0,
-  '@media (max-width: 1180px)': {
-    flexWrap: 'wrap',
-  },
 })
 const envSwitchGroup = css({
   display: 'inline-flex',
@@ -2699,11 +2801,21 @@ const envSegSandboxActive = css({
   color: color.text,
   borderColor: color.borderStrong,
   boxShadow: elevation.xs,
+  '@media (forced-colors: active)': {
+    outline: '2px solid Highlight',
+    outlineOffset: '-1px',
+    borderColor: 'Highlight',
+  },
 })
 const envSegLiveActive = css({
   background: color.warningTint,
   color: color.warning,
   borderColor: color.warning,
+  '@media (forced-colors: active)': {
+    outline: '2px solid Highlight',
+    outlineOffset: '-1px',
+    borderColor: 'Highlight',
+  },
 })
 const envSegDot = css({
   width: '6px',
@@ -2711,9 +2823,17 @@ const envSegDot = css({
   borderRadius: '999px',
   background: color.textSecondary,
   flexShrink: 0,
+  '@media (forced-colors: active)': {
+    background: 'CanvasText',
+    border: '1px solid CanvasText',
+  },
 })
 const envSegDotLive = css({
   background: color.warning,
+  '@media (forced-colors: active)': {
+    background: 'Highlight',
+    border: '1px solid Highlight',
+  },
 })
 const docGroup = css({
   display: 'flex',
@@ -2747,12 +2867,20 @@ const pickerWrap = css({
   width: '216px',
   flex: '0 0 216px',
   minWidth: '216px',
+  '@media (max-width: 1180px)': {
+    width: '156px',
+    flex: '0 1 156px',
+    minWidth: '132px',
+  },
 })
 const pickerLabel = css({
   fontSize: typeScale.xs,
   fontWeight: 600,
   color: color.textSecondary,
   flexShrink: 0,
+  '@media (max-width: 1180px)': {
+    display: 'none',
+  },
 })
 const createHeader = css({
   display: 'flex',
@@ -2765,17 +2893,19 @@ const createActions = css({
   display: 'flex',
   flexWrap: 'wrap',
   alignItems: 'center',
+  justifyContent: 'center',
   gap: '8px',
 })
 const tabStrip = css({
   display: 'inline-flex',
-  flexWrap: 'wrap',
+  flexWrap: 'nowrap',
   alignItems: 'center',
   gap: '2px',
   padding: '3px',
   borderRadius: '7px',
   background: color.surfaceSubtle,
   border: `1px solid ${color.border}`,
+  flexShrink: 0,
 })
 const tabButtonInactive = css({
   appearance: 'none',
@@ -2796,6 +2926,11 @@ const tabButtonInactive = css({
   transition: 'background-color 120ms ease, color 120ms ease',
   '&:hover': { background: color.surface, color: color.text },
   '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+  '@media (max-width: 1180px)': {
+    padding: '4px 7px',
+    gap: '4px',
+    fontSize: typeScale.xs,
+  },
 })
 const tabButtonSubtle = css({
   fontSize: typeScale.xs,
@@ -2819,6 +2954,16 @@ const tabButtonActive = css({
   whiteSpace: 'nowrap',
   boxShadow: elevation.xs,
   '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+  '@media (max-width: 1180px)': {
+    padding: '4px 7px',
+    gap: '4px',
+    fontSize: typeScale.xs,
+  },
+  '@media (forced-colors: active)': {
+    outline: '2px solid Highlight',
+    outlineOffset: '-1px',
+    color: 'Highlight',
+  },
 })
 const stageWrap = css({ display: 'grid', gap: '12px', minWidth: 0 })
 const stageHeaderRow = css({

@@ -1141,6 +1141,7 @@ function renderTableBlockFields(
           id="insp-tbl-rows"
           label="Data source name"
           spec={env.spec}
+          preferLists
           value={block.rowsPath}
           hint='Matches the "Save results as" name on the button that loads these rows.'
           onChange={(value) => update({ rowsPath: value })}

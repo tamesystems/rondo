@@ -73,11 +73,21 @@ const PROVIDER_OPTIONS: readonly { readonly value: AiCopilotProvider; readonly l
   { value: 'ollama', label: AI_COPILOT_PRESETS.ollama.label },
 ]
 
-const QUICK_PROMPTS: readonly string[] = [
-  'Add an Android barcode scan & quantity card for warehouse inventory moves',
-  'Add a zero-orchestration DataBrowse lookup for F41021 item availability',
-  'Add a mobileCardTemplate to the main table so it reads cleanly on handhelds',
-]
+function buildContextualQuickPrompts(
+  spec: StackSpec,
+  selection: StackSelection | undefined,
+): readonly string[] {
+  const cardTitle =
+    selection && 'cardId' in selection
+      ? spec.cards.find((c) => c.id === selection.cardId)?.title
+      : spec.cards[0]?.title
+  const scopeLabel = cardTitle ?? spec.meta.title
+  return [
+    `Add a status filter and summary KPI card to "${scopeLabel}"`,
+    `Review "${spec.meta.title}" for missing JDE validation rules or empty-state messages`,
+    'Add a zero-orchestration DataBrowse lookup for F41021 item availability',
+  ]
+}
 
 const SETTINGS_KEY = 'e1-stacks.copilot.prefs.v1'
 
@@ -126,6 +136,37 @@ function saveProviderPrefs(prefs: Omit<AiCopilotConfig, 'apiKey'>): void {
 export interface CopilotContextOptions {
   readonly selection?: StackSelection | undefined
   readonly lastFailedTrace?: SimulatorCallTrace | undefined
+}
+
+function cardDisplayName(spec: StackSpec, cardId: string): string {
+  return spec.cards.find((c) => c.id === cardId)?.title ?? cardId
+}
+
+function formatSelectionScopeBadge(
+  selection: StackSelection | undefined,
+  spec: StackSpec,
+): string | undefined {
+  if (!selection) {
+    return undefined
+  }
+  switch (selection.kind) {
+    case 'stack':
+      return `Stack: ${spec.meta.title}`
+    case 'card':
+      return `Card: ${cardDisplayName(spec, selection.cardId)}`
+    case 'block':
+      return `Block on ${cardDisplayName(spec, selection.cardId)}`
+    case 'field':
+      return `Field on ${cardDisplayName(spec, selection.cardId)}`
+    case 'column':
+      return `Column ${selection.columnKey}`
+    case 'action':
+      return `Button on ${cardDisplayName(spec, selection.cardId)}`
+    case 'orchestration':
+      return `Service: ${spec.orchestrations[selection.key]?.label ?? selection.key}`
+    case 'script':
+      return `Script: ${selection.scriptId}`
+  }
 }
 
 function summarizeSelectionForCopilot(selection: StackSelection | undefined): string | undefined {
@@ -444,6 +485,7 @@ function renderSettingsSection(options: {
 function renderCopilotBody(options: {
   readonly turns: readonly CopilotTurn[]
   readonly spec: StackSpec
+  readonly selection: StackSelection | undefined
   readonly needsKey: boolean
   readonly copiedQuickPrompt: string | undefined
   readonly rejectedByTurn: ReadonlyMap<number, ReadonlySet<number>>
@@ -473,7 +515,7 @@ function renderCopilotBody(options: {
           />
         ) : null}
         <div mix={chipList}>
-          {QUICK_PROMPTS.map((q) => (
+          {buildContextualQuickPrompts(options.spec, options.selection).map((q) => (
             <button
               key={q}
               type="button"
@@ -613,12 +655,13 @@ function copyPromptToClipboard(text: string): void {
 }
 
 function renderCopilotScopeStrip(options: {
+  readonly spec: StackSpec
   readonly selection: StackSelection | undefined
   readonly lastFailedTrace: SimulatorCallTrace | undefined
   readonly busy: boolean
   readonly onExplainFailure: (orchestration: string) => void
 }) {
-  const { selection, lastFailedTrace, busy, onExplainFailure } = options
+  const { spec, selection, lastFailedTrace, busy, onExplainFailure } = options
   if (!selection && !lastFailedTrace) {
     return null
   }
@@ -628,7 +671,7 @@ function renderCopilotScopeStrip(options: {
         <StatusBadge
           tone="info"
           icon="info"
-          label={summarizeSelectionForCopilot(selection) ?? 'Stack scope'}
+          label={formatSelectionScopeBadge(selection, spec) ?? 'Stack scope'}
         />
       ) : null}
       {lastFailedTrace ? (
@@ -721,6 +764,7 @@ function renderCopilotDrawerContent(options: {
   return (
     <div mix={drawerGrid}>
       {renderCopilotScopeStrip({
+        spec: props.spec,
         selection: props.selection,
         lastFailedTrace: props.lastFailedTrace,
         busy: st.busy,
@@ -748,6 +792,7 @@ function renderCopilotDrawerContent(options: {
       {renderCopilotBody({
         turns: st.turns,
         spec: props.spec,
+        selection: props.selection,
         needsKey,
         copiedQuickPrompt: st.copiedQuickPrompt,
         rejectedByTurn: st.rejectedByTurn,

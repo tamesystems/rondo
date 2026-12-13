@@ -30,6 +30,7 @@ export interface BindDataPickerProps {
   readonly placeholder?: string | undefined
   readonly hint?: string | undefined
   readonly allowCategories?: readonly BindableCategory[] | undefined
+  readonly preferLists?: boolean | undefined
   readonly onChange: (nextPath: string) => void
 }
 
@@ -53,6 +54,13 @@ function provenanceTag(option: BindableValueOption): string | undefined {
   return undefined
 }
 
+function listPreferenceRank(option: BindableValueOption): number {
+  if (option.valueType === 'list') {
+    return 0
+  }
+  return option.category === 'Saved state' ? 1 : 2
+}
+
 /** Filters bindable state paths by allowed categories and search query. */
 export function collectBindableStatePaths(
   spec: StackSpec,
@@ -60,13 +68,18 @@ export function collectBindableStatePaths(
     readonly previewState?: Readonly<Record<string, unknown>> | undefined
     readonly categories?: readonly BindableCategory[] | undefined
     readonly query?: string | undefined
+    readonly preferLists?: boolean | undefined
   },
 ): BindableValueOption[] {
   const allowed = new Set(options?.categories ?? DEFAULT_PATH_CATEGORIES)
   const all = collectBindableValues(spec, undefined, options?.previewState).filter((item) =>
     allowed.has(item.category),
   )
-  return filterBindableValues(all, options?.query ?? '')
+  const filtered = filterBindableValues(all, options?.query ?? '')
+  if (!options?.preferLists) {
+    return filtered
+  }
+  return [...filtered].sort((a, b) => listPreferenceRank(a) - listPreferenceRank(b))
 }
 
 function renderPickerOptionRow(
@@ -93,7 +106,16 @@ function renderPickerOptionRow(
             {entry.ddAlias ? <span mix={chipDd}>{`DD:${entry.ddAlias}`}</span> : null}
             {entry.udcCode ? <span mix={chipUdc}>{`UDC ${entry.udcCode}`}</span> : null}
             {prov ? (
-              <span mix={entry.provenance === 'jde' ? chipJde : chipInferred}>{prov}</span>
+              <span
+                mix={entry.provenance === 'jde' ? chipJde : chipInferred}
+                title={
+                  entry.provenance === 'inferred'
+                    ? 'Inferred from JD Edwards Data Dictionary alias matching'
+                    : undefined
+                }
+              >
+                {prov}
+              </span>
             ) : null}
           </span>
         ) : null}
@@ -101,8 +123,8 @@ function renderPickerOptionRow(
       <span mix={optionSampleWrap}>
         <span mix={chipType}>{entry.valueType}</span>
         {entry.valuePreview ? (
-          <span mix={sampleText} title={entry.valuePreview}>
-            {entry.valuePreview}
+          <span mix={sampleText} title={`Sample value: ${entry.valuePreview}`}>
+            {`e.g. ${entry.valuePreview}`}
           </span>
         ) : null}
       </span>
@@ -123,12 +145,18 @@ export function BindDataPicker(handle: Handle<BindDataPickerProps>) {
           previewState: props.previewState,
           categories: props.allowCategories,
           query,
+          preferLists: props.preferLists,
         })
       : []
-    const groups = BINDABLE_CATEGORY_ORDER.map((category) => ({
-      category,
-      items: matches.filter((m) => m.category === category),
-    })).filter((g) => g.items.length > 0)
+    const categoryOrder: readonly BindableCategory[] = props.preferLists
+      ? ['Saved state', ...BINDABLE_CATEGORY_ORDER.filter((category) => category !== 'Saved state')]
+      : BINDABLE_CATEGORY_ORDER
+    const groups = categoryOrder
+      .map((category) => ({
+        category,
+        items: matches.filter((m) => m.category === category),
+      }))
+      .filter((g) => g.items.length > 0)
 
     return (
       <div mix={pickerWrap} data-bind-data-picker={props.id}>
@@ -145,8 +173,8 @@ export function BindDataPicker(handle: Handle<BindDataPickerProps>) {
               rerender()
             }}
           >
-            <Icon name="link" size={12} />
-            {open ? 'Close' : 'Bind'}
+            <Icon name={open ? 'x' : 'link'} size={12} />
+            {open ? 'Done' : 'Bind'}
           </Button>
         </div>
         <TextInput
@@ -164,7 +192,7 @@ export function BindDataPicker(handle: Handle<BindDataPickerProps>) {
               size="xs"
               leadingIcon="search"
               ariaLabel={`Filter bindable paths for ${props.label}`}
-              placeholder="Search state, DD alias (MCU, LOTN), UDC (41/L)…"
+              placeholder="Search state, DD, UDC…"
               value={query}
               onChange={(next) => {
                 query = next
@@ -224,11 +252,11 @@ const popover = css({
 })
 const listWrap = css({
   display: 'grid',
-  gap: '8px',
-  maxHeight: '220px',
+  gap: '6px',
+  maxHeight: '280px',
   overflowY: 'auto',
 })
-const groupWrap = css({ display: 'grid', gap: '4px' })
+const groupWrap = css({ display: 'grid', gap: '3px' })
 const groupHeading = css({
   fontSize: typeScale.xxs,
   fontWeight: 700,
@@ -241,10 +269,10 @@ const optionRow = css({
   display: 'flex',
   alignItems: 'flex-start',
   justifyContent: 'space-between',
-  gap: '8px',
+  gap: '6px',
   width: '100%',
   textAlign: 'left',
-  padding: '6px 8px',
+  padding: '5px 7px',
   borderRadius: '6px',
   border: `1px solid ${color.border}`,
   background: color.surface,

@@ -1104,6 +1104,9 @@ function createBlockCallbacks(
 ) {
   return {
     busy: editor === undefined && busy,
+    hasLoadError:
+      editor?.previewScenario === 'error' ||
+      (editor === undefined && session.snapshot.notice?.status === 'failure'),
     specId,
     cardId,
     approvals: session.activeApprovals,

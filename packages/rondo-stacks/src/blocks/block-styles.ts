@@ -1503,3 +1503,25 @@ export const ghostDiffPillRemoved = css({
   color: color.dangerText,
   border: `1px solid ${color.dangerText}`,
 })
+export const emptyEditorColChips = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  gap: '6px',
+  minWidth: 0,
+})
+export const emptyEditorColChip = css({
+  appearance: 'none',
+  margin: 0,
+  padding: '3px 8px',
+  borderRadius: '4px',
+  border: `1px solid ${color.border}`,
+  background: color.surfaceSubtle,
+  color: color.text,
+  fontFamily: 'inherit',
+  fontSize: typeScale.xs,
+  fontWeight: 600,
+  cursor: 'pointer',
+  '&:hover': { borderColor: color.brand, background: color.brandTint, color: color.brandHover },
+  '&:focus-visible': { outline: `2px solid ${color.focus}` },
+})

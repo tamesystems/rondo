@@ -388,6 +388,12 @@ const brandLogo = css({
   borderRadius: '7px',
   background: darkTokens['core.bg.hover'],
   border: `1px solid ${darkTokens['core.neutral.secondary1']}`,
+  '@media (forced-colors: active)': {
+    forcedColorAdjust: 'none',
+    border: '1px solid CanvasText',
+    background: 'Canvas',
+    color: 'CanvasText',
+  },
 })
 
 const logo = css({

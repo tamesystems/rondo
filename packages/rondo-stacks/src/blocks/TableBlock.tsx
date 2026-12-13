@@ -59,6 +59,8 @@ import {
   checkboxCell,
   dragGhostCell,
   draggableCursor,
+  emptyEditorColChip,
+  emptyEditorColChips,
   emptyRowWrap,
   emptyState,
   factsTitle,
@@ -2243,6 +2245,46 @@ function tableHasActionColumn(
   return !isEditor && block.allowDeleteRow === true && callbacks.onDeleteTableRow !== undefined
 }
 
+function renderEditorEmptyColumnBar(
+  block: Extract<StackBlock, { kind: 'table' }>,
+  callbacks: BlockCallbacks,
+): RemixNode {
+  const editor = callbacks.editor
+  if (!editor) {
+    return null
+  }
+  return (
+    <div mix={tableTopBar}>
+      <div mix={emptyEditorColChips}>
+        {block.columns.map((col) => (
+          <button
+            key={col.key}
+            type="button"
+            mix={[
+              emptyEditorColChip,
+              on('click', (event) => {
+                event.stopPropagation()
+                editor.onSelectColumn?.(callbacks.cardId, block.id, col.key)
+              }),
+            ]}
+          >
+            {col.label}
+          </button>
+        ))}
+      </div>
+      {editor.onQuickAddColumn ? (
+        <Button
+          size="sm"
+          variant="ghost"
+          onPress={() => editor.onQuickAddColumn?.(callbacks.cardId, block.id)}
+        >
+          + Add column
+        </Button>
+      ) : null}
+    </div>
+  )
+}
+
 function renderEmptyTableBlock(
   block: Extract<StackBlock, { kind: 'table' }>,
   isEditor: boolean,
@@ -2250,10 +2292,14 @@ function renderEmptyTableBlock(
 ): RemixNode {
   const canAdd = !isEditor && block.allowAddRow === true && callbacks.onAddTableRow !== undefined
   const revertBtn = renderTableRevertButton(block, isEditor, callbacks)
+  const message = callbacks.hasLoadError
+    ? 'Couldn’t load data — check the error banner above.'
+    : (block.emptyMessage ?? 'No rows to display.')
   return (
     <section key={block.id} aria-label={block.title || 'Empty table'} mix={[card, emptyRowWrap]}>
       {block.title.trim() !== '' ? <h3 mix={factsTitle}>{block.title}</h3> : null}
-      <p mix={[muted, emptyState]}>{block.emptyMessage ?? 'No rows to display.'}</p>
+      {isEditor ? renderEditorEmptyColumnBar(block, callbacks) : null}
+      <p mix={[muted, emptyState]}>{message}</p>
       {canAdd || revertBtn !== null ? (
         <div mix={actionRow}>
           {canAdd ? (
@@ -2514,7 +2560,7 @@ function resolveEditorTableRows(
   if (editor === undefined) {
     return { allRows: liveRows, isPreview: false }
   }
-  if (editor.previewScenario === 'empty') {
+  if (editor.previewScenario === 'empty' || editor.previewScenario === 'error') {
     return { allRows: [], isPreview: false }
   }
   const hasExplicitState =

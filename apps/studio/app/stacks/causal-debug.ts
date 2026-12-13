@@ -91,6 +91,20 @@ export function describePredicate(pred: PredicateExpr): string {
   }
 }
 
+function explainPredicateWithStatus(pred: PredicateExpr, matched: boolean): string {
+  if (!('left' in pred)) {
+    if (pred.op === 'nonEmpty') {
+      const target = formatExprShort(pred.value)
+      return matched ? `${target} is set` : `Needs ${target} · currently empty`
+    }
+    if (pred.op === 'empty') {
+      const target = formatExprShort(pred.value)
+      return matched ? `${target} is empty (matches rule)` : `Shown only when ${target} is empty`
+    }
+  }
+  return describePredicate(pred)
+}
+
 function pushPredicateEntry(
   out: PredicateTraceEntry[],
   entry: Omit<PredicateTraceEntry, 'matched' | 'summary'>,
@@ -100,10 +114,11 @@ function pushPredicateEntry(
   if (pred === undefined) {
     return
   }
+  const matched = evaluatePredicate(pred, ctx)
   out.push({
     ...entry,
-    matched: evaluatePredicate(pred, ctx),
-    summary: describePredicate(pred),
+    matched,
+    summary: explainPredicateWithStatus(pred, matched),
   })
 }
 

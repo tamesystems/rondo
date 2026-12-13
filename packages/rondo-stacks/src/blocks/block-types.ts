@@ -79,6 +79,7 @@ export interface StackCanvasEditor {
 
 export interface BlockCallbacks {
   readonly busy: boolean
+  readonly hasLoadError?: boolean | undefined
   readonly cardId: string
   readonly specId?: string | undefined
   readonly approvals?: Readonly<Record<string, ApprovalPolicySpec>> | undefined

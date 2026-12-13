@@ -663,6 +663,10 @@ const draftStatusDot = css({
   borderRadius: '999px',
   background: color.brand,
   flexShrink: 0,
+  '@media (forced-colors: active)': {
+    background: 'Highlight',
+    border: '1px solid Highlight',
+  },
 })
 
 const outlineToggle = css({
@@ -705,6 +709,11 @@ const outlineToggleActive = css({
   transition: 'background-color 120ms ease',
   '&:hover': { background: color.brandTintStrong },
   '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+  '@media (forced-colors: active)': {
+    outline: '2px solid Highlight',
+    outlineOffset: '-1px',
+    color: 'Highlight',
+  },
 })
 
 const cardGroup = css({
@@ -764,6 +773,11 @@ const cardPillActive = css({
   },
   '&:active': { cursor: 'grabbing' },
   '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+  '@media (forced-colors: active)': {
+    outline: '2px solid Highlight',
+    outlineOffset: '-1px',
+    color: 'Highlight',
+  },
 })
 
 const cardNumInactive = css({
@@ -790,6 +804,10 @@ const cardNumActive = css({
   color: color.actionText,
   fontSize: typeScale.xxs,
   fontWeight: 700,
+  '@media (forced-colors: active)': {
+    border: '1px solid Highlight',
+    color: 'Highlight',
+  },
 })
 
 const cardPillDragging = css({

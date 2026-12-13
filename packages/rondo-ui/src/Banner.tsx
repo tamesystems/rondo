@@ -39,7 +39,7 @@ export function Banner(handle: Handle<BannerProps>) {
         <span mix={iconWrap} aria-hidden="true">
           <Icon name={TONE_ICONS[tone]} size={16} color={colors.icon} />
         </span>
-        <div mix={css({ flex: 1, minWidth: 0 })}>
+        <div mix={css({ flex: '1 1 200px', minWidth: 0 })}>
           <div mix={bannerHeadline}>
             <span
               mix={css({ fontWeight: 600 })}

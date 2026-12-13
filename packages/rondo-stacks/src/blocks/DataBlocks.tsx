@@ -117,22 +117,32 @@ function resolveMetricInteraction(item: MetricItemSpec, ctx: EvalContext, isEdit
   }
 }
 
+function shouldUseEditorSampleFallback(editor: BlockCallbacks['editor']): boolean {
+  if (editor === undefined) {
+    return false
+  }
+  return editor.previewScenario !== 'empty' && editor.previewScenario !== 'error'
+}
+
 function renderSingleMetricCard(
   item: MetricItemSpec,
   ctx: EvalContext,
   callbacks: BlockCallbacks,
 ): RemixNode {
   const isEditor = callbacks.editor !== undefined
-  const useSampleFallback = isEditor && callbacks.editor?.previewScenario !== 'empty'
   const liveOverride = readLiveMetricOverride(item, ctx)
   const rawVal = liveOverride
     ? liveOverride.value
-    : computeMetricDisplayValue(item, ctx, useSampleFallback)
-  const display = formatCellValue(rawVal, item.format ?? 'number', {
-    decimalShift: item.decimalShift,
-    currencyCode: item.currencyCode,
-    localePrefs: callbacks.localePrefs,
-  })
+    : computeMetricDisplayValue(item, ctx, shouldUseEditorSampleFallback(callbacks.editor))
+  const hideZeroOnError =
+    callbacks.hasLoadError === true && liveOverride === undefined && rawVal === 0
+  const display = hideZeroOnError
+    ? '—'
+    : formatCellValue(rawVal, item.format ?? 'number', {
+        decimalShift: item.decimalShift,
+        currencyCode: item.currencyCode,
+        localePrefs: callbacks.localePrefs,
+      })
   const status = liveOverride?.status ?? evaluateWatchlistStatus(item, rawVal)
   const inter = resolveMetricInteraction(item, ctx, isEditor)
   const content = (
@@ -454,11 +464,10 @@ export function renderChartBlock(
   callbacks: BlockCallbacks,
 ): RemixNode {
   const isEditor = callbacks.editor !== undefined
-  const useSampleFallback = isEditor && callbacks.editor?.previewScenario !== 'empty'
   const previewRows = chartPreviewRows(
     block,
     toRowRecords(readPath(ctx.state, block.rowsPath)),
-    useSampleFallback,
+    shouldUseEditorSampleFallback(callbacks.editor),
   )
   const series = computeChartSeries(previewRows, {
     labelKey: block.labelKey,

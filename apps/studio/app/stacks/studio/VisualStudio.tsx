@@ -45,6 +45,7 @@ import {
   SegmentedControl,
   TextInput,
   tokens,
+  type IconName,
   zIndex,
   typeScale,
 } from '@tamesystems/rondo-ui'
@@ -498,37 +499,17 @@ function resolveDesignRendererViewport(mode: CanvasViewportMode): 'desktop' | 'h
   return 'desktop'
 }
 
-function renderViewportSwitcher(
-  mode: CanvasViewportMode,
-  onChange: (next: CanvasViewportMode) => void,
-  focusMode?: boolean,
-  onToggleFocusMode?: () => void,
-): RemixNode {
-  return (
-    <div mix={viewportRow}>
-      <span mix={viewportLabel}>EnterpriseOne frame preview</span>
-      <div mix={viewportControls}>
-        <SegmentedControl<CanvasViewportMode>
-          ariaLabel="EnterpriseOne canvas viewport width"
-          size="xs"
-          value={mode}
-          options={VIEWPORT_OPTIONS}
-          onChange={onChange}
-        />
-        {onToggleFocusMode ? (
-          <Button
-            size="sm"
-            variant={focusMode ? 'primary' : 'ghost'}
-            ariaLabel={focusMode ? 'Exit focus true-size mode' : 'Focus true-size canvas mode'}
-            onPress={onToggleFocusMode}
-          >
-            <Icon name={focusMode ? 'minimize' : 'maximize'} size={13} />
-            {focusMode ? 'Exit focus' : 'Focus'}
-          </Button>
-        ) : null}
-      </div>
-    </div>
-  )
+function formatFrameReadout(viewport: CanvasViewportMode): string | undefined {
+  if (viewport === 'cafeone') {
+    return '640px CaféOne'
+  }
+  if (viewport === 'e1') {
+    return '1000px E1'
+  }
+  if (viewport === 'handheld') {
+    return '384px Handheld'
+  }
+  return undefined
 }
 
 const SCENARIO_OPTIONS: readonly { readonly value: CanvasDataScenario; readonly label: string }[] =
@@ -607,58 +588,117 @@ function findParentCardForDrawer(spec: StackSpec, drawerCardId: string): StackCa
   return parent?.card
 }
 
-function renderScenarioBar(options: {
+function renderTogglePillButton(options: {
+  readonly active: boolean
+  readonly icon: IconName
+  readonly label: string
+  readonly ariaLabel: string
+  readonly onPress: () => void
+}): RemixNode {
+  return (
+    <button
+      type="button"
+      aria-pressed={options.active}
+      aria-label={options.ariaLabel}
+      mix={[options.active ? togglePillActive : togglePill, on('click', options.onPress)]}
+    >
+      <Icon name={options.icon} size={12} />
+      <span>{options.label}</span>
+    </button>
+  )
+}
+
+function renderFocusTogglePill(
+  focusMode: boolean | undefined,
+  onToggle: (() => void) | undefined,
+): RemixNode {
+  if (!onToggle) {
+    return null
+  }
+  const active = focusMode === true
+  return renderTogglePillButton({
+    active,
+    icon: active ? 'minimize' : 'maximize',
+    label: active ? 'Exit focus' : 'Focus',
+    ariaLabel: active ? 'Exit focus true-size mode' : 'Focus true-size canvas mode',
+    onPress: onToggle,
+  })
+}
+
+function renderDrawerTogglePill(
+  parentCardTitle: string | undefined,
+  drawerContextOpen: boolean | undefined,
+  onToggle: (() => void) | undefined,
+): RemixNode {
+  if (!parentCardTitle || !onToggle) {
+    return null
+  }
+  const active = drawerContextOpen === true
+  return renderTogglePillButton({
+    active,
+    icon: 'panelRight',
+    label: active ? 'Standalone' : `Drawer over "${parentCardTitle}"`,
+    ariaLabel: 'Toggle in-context drawer editing over parent card',
+    onPress: onToggle,
+  })
+}
+
+function renderCanvasControlStrip(options: {
+  readonly viewport: CanvasViewportMode
   readonly scenario: CanvasDataScenario
   readonly busy?: boolean | undefined
+  readonly focusMode?: boolean | undefined
   readonly dockedPreviewOpen?: boolean | undefined
   readonly drawerContextOpen?: boolean | undefined
   readonly parentCardTitle?: string | undefined
+  readonly onChangeViewport?: ((next: CanvasViewportMode) => void) | undefined
+  readonly onToggleFocusMode?: (() => void) | undefined
   readonly onChangeScenario?: ((next: CanvasDataScenario) => void) | undefined
   readonly onToggleDockedPreview?: (() => void) | undefined
   readonly onToggleDrawerContext?: (() => void) | undefined
 }): RemixNode {
-  if (!options.onChangeScenario && !options.onToggleDockedPreview) {
-    return null
-  }
+  const { viewport, scenario } = options
+  const frameReadout = formatFrameReadout(viewport)
   return (
-    <div mix={scenarioBarRow} data-studio-scenario-bar="true">
+    <div mix={canvasControlStrip} data-studio-scenario-bar="true">
       <div mix={viewportControls}>
-        <span mix={scenarioLabel}>{options.busy ? 'Loading scenario…' : 'Data scenario'}</span>
+        {options.onChangeViewport ? (
+          <SegmentedControl<CanvasViewportMode>
+            ariaLabel="EnterpriseOne canvas viewport width"
+            size="xs"
+            value={viewport}
+            options={VIEWPORT_OPTIONS}
+            onChange={options.onChangeViewport}
+          />
+        ) : null}
+        {frameReadout ? <span mix={frameReadoutPill}>{frameReadout}</span> : null}
+        {renderFocusTogglePill(options.focusMode, options.onToggleFocusMode)}
+      </div>
+      <div mix={viewportControls}>
+        <span mix={scenarioLabel}>{options.busy ? 'Loading…' : 'Data'}</span>
         {options.onChangeScenario ? (
           <SegmentedControl<CanvasDataScenario>
             ariaLabel="Canvas preview data scenario"
             size="xs"
-            value={options.scenario}
+            value={scenario}
             options={SCENARIO_OPTIONS}
             onChange={options.onChangeScenario}
           />
         ) : null}
-      </div>
-      <div mix={viewportControls}>
-        {options.parentCardTitle && options.onToggleDrawerContext ? (
-          <Button
-            size="sm"
-            variant={options.drawerContextOpen ? 'primary' : 'ghost'}
-            ariaLabel="Toggle in-context drawer editing over parent card"
-            onPress={options.onToggleDrawerContext}
-          >
-            <Icon name="panelRight" size={12} />
-            {options.drawerContextOpen
-              ? 'Standalone card'
-              : `Drawer over "${options.parentCardTitle}"`}
-          </Button>
-        ) : null}
-        {options.onToggleDockedPreview ? (
-          <Button
-            size="sm"
-            variant={options.dockedPreviewOpen ? 'primary' : 'ghost'}
-            ariaLabel="Toggle docked live preview pane"
-            onPress={options.onToggleDockedPreview}
-          >
-            <Icon name="play" size={12} />
-            {options.dockedPreviewOpen ? 'Hide live preview' : 'Live preview'}
-          </Button>
-        ) : null}
+        {renderDrawerTogglePill(
+          options.parentCardTitle,
+          options.drawerContextOpen,
+          options.onToggleDrawerContext,
+        )}
+        {options.onToggleDockedPreview
+          ? renderTogglePillButton({
+              active: options.dockedPreviewOpen === true,
+              icon: 'play',
+              label: 'Live preview',
+              ariaLabel: 'Toggle docked live preview pane',
+              onPress: options.onToggleDockedPreview,
+            })
+          : null}
       </div>
     </div>
   )
@@ -689,17 +729,21 @@ function renderDockedPreviewPane(
     return null
   }
   return (
-    <div mix={dockedPreviewPane} data-studio-docked-preview="true">
+    <aside
+      mix={dockedPreviewPane}
+      data-studio-docked-preview="true"
+      aria-label="Docked live preview"
+    >
       <div mix={dockedPreviewHeader}>
-        <strong mix={dockedPreviewTitle}>Docked Live Preview (Read-Only Safe)</strong>
-        <span mix={muted}>Interactive session · mutations blocked</span>
+        <strong mix={dockedPreviewTitle}>Live Preview</strong>
+        <span mix={dockedPreviewPill}>Read-only · writes blocked</span>
       </div>
       <StackRenderer
         spec={spec}
         enterpriseOne={createReadOnlyPreviewHost(enterpriseOne, spec)}
         viewport={resolveDesignRendererViewport(viewport)}
       />
-    </div>
+    </aside>
   )
 }
 
@@ -735,100 +779,105 @@ function renderCanvasStage(opts: CanvasStageOptions): RemixNode {
   const frameStyle = VIEWPORT_FRAME_STYLE[viewport]
   const trueSizeStyle = opts.focusMode ? VIEWPORT_TRUE_SIZE_STYLE[viewport] : undefined
   const inDrawerCtx = opts.drawerContextOpen === true && opts.parentCardForDrawer !== undefined
+  const isSplitPreview = opts.dockedPreviewOpen === true
   return (
     <div mix={canvasStage} data-studio-focus-mode={opts.focusMode ? 'true' : undefined}>
-      {opts.onChangeViewport
-        ? renderViewportSwitcher(
-            viewport,
-            opts.onChangeViewport,
-            opts.focusMode,
-            opts.onToggleFocusMode,
-          )
-        : null}
-      {renderScenarioBar({
+      {renderCanvasControlStrip({
+        viewport,
         scenario,
         busy: opts.previewScenarioBusy,
+        focusMode: opts.focusMode,
         dockedPreviewOpen: opts.dockedPreviewOpen,
         drawerContextOpen: opts.drawerContextOpen,
         parentCardTitle: opts.parentCardForDrawer?.title,
+        onChangeViewport: opts.onChangeViewport,
+        onToggleFocusMode: opts.onToggleFocusMode,
         onChangeScenario: opts.onChangeScenario,
         onToggleDockedPreview: opts.onToggleDockedPreview,
         onToggleDrawerContext: opts.onToggleDrawerContext,
       })}
-      <div
-        mix={[canvasFrame, frameStyle, trueSizeStyle, inDrawerCtx ? drawerContextShell : undefined]}
-        data-studio-drawer-context={inDrawerCtx ? 'true' : undefined}
-      >
-        {renderDrawerContextHeader(opts.parentCardForDrawer, opts.drawerContextOpen)}
-        {renderGhostDiffBanner(opts)}
-        {renderLivePreviewBanner({
-          previewState: opts.previewState,
-          rowIndex: opts.previewRowIndex ?? 0,
-          rowCount: opts.previewRowCount ?? 0,
-          onStepRow: opts.onStepPreviewRow,
-          onClear: opts.onClearPreviewData,
-        })}
-        {renderCanvasHeaders(
-          spec,
-          activeCard,
-          selection,
-          opts.onSelect,
-          opts.inlineEditTarget,
-          opts.onStartInlineEdit,
-          opts.onCommitInlineEdit,
-        )}
+      <div mix={[canvasWorkSplit, isSplitPreview ? canvasWorkSplitOpen : undefined]}>
+        <div
+          mix={[
+            canvasFrame,
+            frameStyle,
+            trueSizeStyle,
+            inDrawerCtx ? drawerContextShell : undefined,
+          ]}
+          data-studio-drawer-context={inDrawerCtx ? 'true' : undefined}
+        >
+          {renderDrawerContextHeader(opts.parentCardForDrawer, opts.drawerContextOpen)}
+          {renderGhostDiffBanner(opts)}
+          {renderLivePreviewBanner({
+            previewState: opts.previewState,
+            rowIndex: opts.previewRowIndex ?? 0,
+            rowCount: opts.previewRowCount ?? 0,
+            onStepRow: opts.onStepPreviewRow,
+            onClear: opts.onClearPreviewData,
+          })}
+          {renderCanvasHeaders(
+            spec,
+            activeCard,
+            selection,
+            opts.onSelect,
+            opts.inlineEditTarget,
+            opts.onStartInlineEdit,
+            opts.onCommitInlineEdit,
+          )}
 
-        <div mix={ref((node: HTMLDivElement) => opts.onCanvasHostRef(node))}>
-          <StackRenderer
-            spec={spec}
-            enterpriseOne={opts.enterpriseOne}
-            viewport={resolveDesignRendererViewport(viewport)}
-            editor={{
-              activeCardId: activeCard.id,
-              activeDragId: opts.activeDragId,
-              previewState: opts.previewState,
-              previewScenario: scenario,
-              ghostDiff: opts.ghostDiff,
-              selection,
-              inlineRenameKey: opts.canvasInlineRenameKey,
-              onSelectCard: (cardId) => opts.onSelect({ kind: 'card', cardId }),
-              onSelectBlock: (cardId, blockId) => opts.onSelect({ kind: 'block', cardId, blockId }),
-              onSelectField: (cardId, formId, fieldId) =>
-                opts.onSelect({ kind: 'field', cardId, formId, fieldId }),
-              onSelectColumn: (cardId, tableId, columnKey) =>
-                opts.onSelect({ kind: 'column', cardId, tableId, columnKey }),
-              onSelectAction: (cardId, blockId, buttonId) =>
-                opts.onSelect({ kind: 'action', cardId, blockId, buttonId }),
-              onStartInlineRename: opts.onStartCanvasRename,
-              onCommitInlineRename: opts.onCommitCanvasRename,
-              onCancelInlineRename: opts.onCancelCanvasRename,
-              onQuickAddField: (_cardId, formId) => opts.onQuickAddField(activeCard, formId),
-              onQuickAddButton: (_cardId, blockId) => opts.onQuickAddButton(activeCard, blockId),
-              onQuickAddColumn: (_cardId, tableId) => opts.onQuickAddColumn(activeCard, tableId),
-              onQuickAddBlock: (cardId, parentBlockId, pane, label) =>
-                opts.onOpenAddBlock({ cardId, parentBlockId, pane, label }),
-              onInsertBlockAt: (cardId, index) =>
-                opts.onOpenAddBlock({
-                  cardId,
-                  index,
-                  label: `Insert at position ${index + 1}`,
-                }),
-              onMoveBlock: opts.onMoveBlock,
-              onDuplicateBlock: opts.onDuplicateBlock,
-              onDeleteBlock: opts.onDeleteBlock,
-              onDragPointerDown: opts.onDragPointerDown,
-            }}
-          />
-        </div>
+          <div mix={ref((node: HTMLDivElement) => opts.onCanvasHostRef(node))}>
+            <StackRenderer
+              spec={spec}
+              enterpriseOne={opts.enterpriseOne}
+              viewport={resolveDesignRendererViewport(viewport)}
+              editor={{
+                activeCardId: activeCard.id,
+                activeDragId: opts.activeDragId,
+                previewState: opts.previewState,
+                previewScenario: scenario,
+                ghostDiff: opts.ghostDiff,
+                selection,
+                inlineRenameKey: opts.canvasInlineRenameKey,
+                onSelectCard: (cardId) => opts.onSelect({ kind: 'card', cardId }),
+                onSelectBlock: (cardId, blockId) =>
+                  opts.onSelect({ kind: 'block', cardId, blockId }),
+                onSelectField: (cardId, formId, fieldId) =>
+                  opts.onSelect({ kind: 'field', cardId, formId, fieldId }),
+                onSelectColumn: (cardId, tableId, columnKey) =>
+                  opts.onSelect({ kind: 'column', cardId, tableId, columnKey }),
+                onSelectAction: (cardId, blockId, buttonId) =>
+                  opts.onSelect({ kind: 'action', cardId, blockId, buttonId }),
+                onStartInlineRename: opts.onStartCanvasRename,
+                onCommitInlineRename: opts.onCommitCanvasRename,
+                onCancelInlineRename: opts.onCancelCanvasRename,
+                onQuickAddField: (_cardId, formId) => opts.onQuickAddField(activeCard, formId),
+                onQuickAddButton: (_cardId, blockId) => opts.onQuickAddButton(activeCard, blockId),
+                onQuickAddColumn: (_cardId, tableId) => opts.onQuickAddColumn(activeCard, tableId),
+                onQuickAddBlock: (cardId, parentBlockId, pane, label) =>
+                  opts.onOpenAddBlock({ cardId, parentBlockId, pane, label }),
+                onInsertBlockAt: (cardId, index) =>
+                  opts.onOpenAddBlock({
+                    cardId,
+                    index,
+                    label: `Insert at position ${index + 1}`,
+                  }),
+                onMoveBlock: opts.onMoveBlock,
+                onDuplicateBlock: opts.onDuplicateBlock,
+                onDeleteBlock: opts.onDeleteBlock,
+                onDragPointerDown: opts.onDragPointerDown,
+              }}
+            />
+          </div>
 
-        <div mix={addBlockBar}>
-          <Button
-            size="sm"
-            variant="secondary"
-            onPress={() => opts.onOpenAddBlock({ cardId: activeCard.id })}
-          >
-            + Add block
-          </Button>
+          <div mix={addBlockBar}>
+            <Button
+              size="sm"
+              variant="secondary"
+              onPress={() => opts.onOpenAddBlock({ cardId: activeCard.id })}
+            >
+              + Add block
+            </Button>
+          </div>
         </div>
         {renderDockedPreviewPane(opts.dockedPreviewOpen, spec, opts.enterpriseOne, viewport)}
       </div>
@@ -2569,6 +2618,9 @@ function buildScenarioAndFlowHandlers(args: StudioWorkspaceBuilderArgs) {
       handleStudioScenarioChange(st, viewSpec, activeCard, enterpriseOne, next, onRender),
     onToggleDockedPreview: () => {
       st.dockedPreviewOpen = !st.dockedPreviewOpen
+      if (st.dockedPreviewOpen && st.inspectorOpen) {
+        st.inspectorOpen = false
+      }
       onRender()
     },
     onToggleDrawerContext: () => {
@@ -3251,13 +3303,17 @@ const rowStepText = css({
   fontVariantNumeric: 'tabular-nums',
   padding: '0 2px',
 })
-const viewportRow = css({
+const canvasControlStrip = css({
   display: 'flex',
   flexWrap: 'wrap',
   alignItems: 'center',
   justifyContent: 'space-between',
-  gap: '8px',
-  marginBottom: '10px',
+  gap: '6px 8px',
+  marginBottom: '8px',
+  padding: '4px 8px',
+  borderRadius: '6px',
+  background: color.surface,
+  border: `1px solid ${color.border}`,
 })
 const viewportControls = css({
   display: 'inline-flex',
@@ -3265,17 +3321,71 @@ const viewportControls = css({
   alignItems: 'center',
   gap: '6px',
 })
-const scenarioBarRow = css({
-  display: 'flex',
-  flexWrap: 'wrap',
+const frameReadoutPill = css({
+  fontSize: typeScale.xxs,
+  fontWeight: 600,
+  color: color.brandHover,
+  background: color.brandTint,
+  borderRadius: '999px',
+  padding: '2px 7px',
+  whiteSpace: 'nowrap',
+})
+const togglePill = css({
+  appearance: 'none',
+  margin: 0,
+  display: 'inline-flex',
   alignItems: 'center',
-  justifyContent: 'space-between',
-  gap: '8px',
-  marginBottom: '10px',
-  padding: '5px 8px',
-  borderRadius: '6px',
-  background: color.surface,
-  border: `1px solid ${color.border}`,
+  gap: '5px',
+  height: '24px',
+  padding: '0 8px',
+  borderRadius: '5px',
+  border: '1px solid transparent',
+  background: 'transparent',
+  color: color.textSecondary,
+  fontFamily: 'inherit',
+  fontSize: typeScale.xs,
+  fontWeight: 600,
+  cursor: 'pointer',
+  whiteSpace: 'nowrap',
+  '&:hover': { background: color.surfaceSubtle, color: color.text },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+})
+const togglePillActive = css({
+  appearance: 'none',
+  margin: 0,
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '5px',
+  height: '24px',
+  padding: '0 8px',
+  borderRadius: '5px',
+  border: `1px solid ${color.brand}`,
+  background: color.brandTint,
+  color: color.brandHover,
+  fontFamily: 'inherit',
+  fontSize: typeScale.xs,
+  fontWeight: 600,
+  cursor: 'pointer',
+  whiteSpace: 'nowrap',
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+  '@media (forced-colors: active)': {
+    outline: '2px solid Highlight',
+    outlineOffset: '-1px',
+    borderColor: 'Highlight',
+  },
+})
+const canvasWorkSplit = css({
+  display: 'grid',
+  gridTemplateColumns: 'minmax(0, 1fr)',
+  gap: '12px',
+  alignItems: 'start',
+  minWidth: 0,
+})
+const canvasWorkSplitOpen = css({
+  gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)',
+  '@media (max-width: 820px)': {
+    gridTemplateColumns: 'minmax(0, 1fr)',
+  },
 })
 const scenarioLabel = css({
   fontSize: typeScale.xxs,
@@ -3284,13 +3394,27 @@ const scenarioLabel = css({
   whiteSpace: 'nowrap',
 })
 const dockedPreviewPane = css({
-  marginTop: '14px',
-  padding: '14px',
+  padding: '12px',
   borderRadius: '8px',
   border: `1px solid ${color.brand}`,
   background: color.surface,
   display: 'grid',
   gap: '10px',
+  minWidth: 0,
+  alignContent: 'start',
+  position: 'sticky',
+  top: 0,
+  maxHeight: 'calc(100vh - 180px)',
+  overflowY: 'auto',
+})
+const dockedPreviewPill = css({
+  fontSize: typeScale.xxs,
+  fontWeight: 600,
+  color: color.brandHover,
+  background: color.brandTint,
+  borderRadius: '999px',
+  padding: '2px 7px',
+  whiteSpace: 'nowrap',
 })
 const dockedPreviewHeader = css({
   display: 'flex',
@@ -3327,14 +3451,6 @@ const drawerContextBanner = css({
   color: color.brandHover,
   fontSize: typeScale.xs,
   fontWeight: 600,
-})
-const viewportLabel = css({
-  fontSize: typeScale.xs,
-  fontWeight: 600,
-  color: color.textSecondary,
-  '@media (max-width: 1120px)': {
-    display: 'none',
-  },
 })
 const canvasFrameE1 = css({
   maxWidth: '1000px',
