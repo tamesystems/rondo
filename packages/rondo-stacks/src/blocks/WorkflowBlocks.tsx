@@ -1101,7 +1101,7 @@ export function renderDecisionBarBlock(
         label={requireReason ? 'Decision justification (required to reject)' : 'Decision notes'}
         value={reasonText}
         rows={2}
-        placeholder="Record approval or rejection rationale for EnterpriseOne audit..."
+        placeholder="Record approval or rejection rationale for EnterpriseOne audit…"
         disabled={disabled || !decision.authorized}
         onChange={(value) => callbacks.onSetState(reasonKey, value)}
       />

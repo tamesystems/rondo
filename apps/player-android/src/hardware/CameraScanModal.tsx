@@ -68,6 +68,7 @@ async function loadExpoCameraModule(): Promise<{
 export function CameraScanModal({ open, onScanned, onClose, renderCamera }: CameraScanModalProps) {
   const [cameraMod, setCameraMod] = useState<LoadedCameraModule | undefined>(undefined)
   const [permissionGranted, setPermissionGranted] = useState(false)
+  const [torchOn, setTorchOn] = useState(false)
   const [lastError, setLastError] = useState<string | undefined>(undefined)
   const lockedRef = useRef(false)
 
@@ -108,6 +109,7 @@ export function CameraScanModal({ open, onScanned, onClose, renderCamera }: Came
 
   const handleClose = () => {
     lockedRef.current = false
+    setTorchOn(false)
     setLastError(undefined)
     onClose()
   }
@@ -125,6 +127,7 @@ export function CameraScanModal({ open, onScanned, onClose, renderCamera }: Came
     viewfinderBody = (
       <CameraViewComp
         barcodeScannerSettings={{ barcodeTypes: [...INDUSTRIAL_BARCODE_TYPES] }}
+        enableTorch={torchOn}
         facing="back"
         onBarcodeScanned={handleBarcodeResult}
         style={styles.viewfinder}
@@ -173,9 +176,26 @@ export function CameraScanModal({ open, onScanned, onClose, renderCamera }: Came
       ) : (
         <View style={styles.viewfinderWrap} testID="camera-scan-viewfinder">
           {viewfinderBody}
+          <View pointerEvents="none" style={styles.reticleOverlay} testID="camera-scan-reticle">
+            <View style={styles.reticleBox}>
+              <View style={[styles.reticleCorner, styles.cornerTl]} />
+              <View style={[styles.reticleCorner, styles.cornerTr]} />
+              <View style={[styles.reticleCorner, styles.cornerBl]} />
+              <View style={[styles.reticleCorner, styles.cornerBr]} />
+            </View>
+          </View>
         </View>
       )}
       <FullWidthActions>
+        {granted ? (
+          <NativeButton
+            fullWidth
+            label={torchOn ? 'Flashlight On' : 'Flashlight Off'}
+            onPress={() => setTorchOn((prev) => !prev)}
+            testID="camera-scan-torch"
+            variant={torchOn ? 'filled' : 'tonal'}
+          />
+        ) : null}
         <NativeButton
           fullWidth
           label="Cancel"
@@ -196,8 +216,53 @@ const styles = StyleSheet.create({
     height: 280,
     borderRadius: m.radiusLg,
     overflow: 'hidden',
+    position: 'relative',
   },
   viewfinder: {
     flex: 1,
+  },
+  reticleOverlay: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  reticleBox: {
+    width: 220,
+    height: 120,
+    position: 'relative',
+  },
+  reticleCorner: {
+    position: 'absolute',
+    width: 24,
+    height: 24,
+    borderColor: '#FFFFFF',
+  },
+  cornerTl: {
+    top: 0,
+    left: 0,
+    borderTopWidth: 3,
+    borderLeftWidth: 3,
+  },
+  cornerTr: {
+    top: 0,
+    right: 0,
+    borderTopWidth: 3,
+    borderRightWidth: 3,
+  },
+  cornerBl: {
+    bottom: 0,
+    left: 0,
+    borderBottomWidth: 3,
+    borderLeftWidth: 3,
+  },
+  cornerBr: {
+    bottom: 0,
+    right: 0,
+    borderBottomWidth: 3,
+    borderRightWidth: 3,
   },
 })

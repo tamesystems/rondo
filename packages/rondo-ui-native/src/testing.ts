@@ -17,6 +17,7 @@ function makeHost(name: string) {
 
 export const View = makeHost('View')
 export const Text = makeHost('Text')
+export const Image = makeHost('Image')
 export const TextInput = makeHost('TextInput')
 export const Pressable = makeHost('Pressable')
 export const ScrollView = makeHost('ScrollView')

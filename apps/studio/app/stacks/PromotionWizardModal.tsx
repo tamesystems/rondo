@@ -507,7 +507,7 @@ function renderGitPrBox(options: {
           id="promo-git-token"
           type="password"
           label="Personal Access Token (never saved)"
-          placeholder="ghp_... / glpat-... / Azure PAT"
+          placeholder="ghp_… / glpat-… / Azure PAT"
           value={st.gitToken}
           onChange={(val) => {
             st.gitToken = val

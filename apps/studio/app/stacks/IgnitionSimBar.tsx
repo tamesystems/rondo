@@ -12,7 +12,11 @@ export interface IgnitionSimBarProps {
   readonly spec: StackSpec
   readonly bridge: MemoryTagBridge
   readonly gatewayConnected: boolean
+  readonly perspectiveDark: boolean
+  readonly reauthSimulated: boolean
   readonly onToggleGateway: () => void
+  readonly onToggleDarkTheme: () => void
+  readonly onToggleReauth: () => void
   readonly onResetTags: () => void
   readonly onExit: () => void
 }
@@ -40,6 +44,55 @@ function parseTagInputValue(raw: string, dataType?: 'string' | 'number' | 'boole
   return raw
 }
 
+function renderIgnitionSimBarTop(
+  options: IgnitionSimBarProps,
+  hasDeclaredTags: boolean,
+): RemixNode {
+  return (
+    <div mix={simBarTop}>
+      <div mix={titleRow}>
+        <strong mix={simTitle}>Ignition Perspective HMI Simulator (1280×800)</strong>
+        <StatusBadge
+          icon={options.gatewayConnected ? 'check' : 'alert'}
+          tone={options.gatewayConnected ? 'success' : 'danger'}
+          label={options.gatewayConnected ? 'Gateway Online' : 'Gateway Disconnected'}
+        />
+      </div>
+      <div mix={simActions}>
+        <Button
+          size="sm"
+          variant={options.perspectiveDark ? 'primary' : 'secondary'}
+          onPress={options.onToggleDarkTheme}
+        >
+          {options.perspectiveDark ? 'Perspective Dark: On' : 'Perspective Dark'}
+        </Button>
+        <Button
+          size="sm"
+          variant={options.reauthSimulated ? 'danger' : 'secondary'}
+          onPress={options.onToggleReauth}
+        >
+          {options.reauthSimulated ? 'Dismiss 444 Re-Auth' : 'Simulate 444 Re-Auth'}
+        </Button>
+        <Button
+          size="sm"
+          variant={options.gatewayConnected ? 'secondary' : 'danger'}
+          onPress={options.onToggleGateway}
+        >
+          {options.gatewayConnected ? 'Simulate Gateway Drop' : 'Reconnect Gateway'}
+        </Button>
+        {hasDeclaredTags ? (
+          <Button size="sm" variant="ghost" onPress={options.onResetTags}>
+            Reset PLC tags
+          </Button>
+        ) : null}
+        <Button size="sm" variant="ghost" onPress={options.onExit}>
+          Back to desktop
+        </Button>
+      </div>
+    </div>
+  )
+}
+
 /** Interactive mock PLC / OPC-UA tag simulator & Gateway disconnect controls for Ignition HMI Preview. */
 export function renderIgnitionSimBar(options: IgnitionSimBarProps): RemixNode {
   const declared = Object.entries(options.spec.tags ?? {})
@@ -48,33 +101,7 @@ export function renderIgnitionSimBar(options: IgnitionSimBarProps): RemixNode {
 
   return (
     <div mix={simBar} data-ignition-sim-bar="true">
-      <div mix={simBarTop}>
-        <div mix={titleRow}>
-          <strong mix={simTitle}>Ignition Perspective HMI Simulator (1280×800)</strong>
-          <StatusBadge
-            icon={options.gatewayConnected ? 'check' : 'alert'}
-            tone={options.gatewayConnected ? 'success' : 'danger'}
-            label={options.gatewayConnected ? 'Gateway Online' : 'Gateway Disconnected'}
-          />
-        </div>
-        <div mix={simActions}>
-          <Button
-            size="sm"
-            variant={options.gatewayConnected ? 'secondary' : 'danger'}
-            onPress={options.onToggleGateway}
-          >
-            {options.gatewayConnected ? 'Simulate Gateway Drop' : 'Reconnect Gateway'}
-          </Button>
-          {declared.length > 0 ? (
-            <Button size="sm" variant="ghost" onPress={options.onResetTags}>
-              Reset PLC tags
-            </Button>
-          ) : null}
-          <Button size="sm" variant="ghost" onPress={options.onExit}>
-            Back to desktop
-          </Button>
-        </div>
-      </div>
+      {renderIgnitionSimBarTop(options, declared.length > 0)}
 
       {declared.length === 0 ? (
         <p mix={emptyNote}>

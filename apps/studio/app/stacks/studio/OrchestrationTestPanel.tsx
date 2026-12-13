@@ -366,7 +366,7 @@ function renderSamplePasteBox(options: {
         label="Sample JD Edwards JSON reply"
         value={options.sampleJson}
         rows={4}
-        placeholder='{"ServiceRequest1":{"fs_DATABROWSE_F4201":{"data":{"gridData":{"rowset":[...]}}}}}'
+        placeholder='{"ServiceRequest1":{"fs_DATABROWSE_F4201":{"data":{"gridData":{"rowset":[…]}}}}}'
         onChange={options.onChange}
       />
       <div>

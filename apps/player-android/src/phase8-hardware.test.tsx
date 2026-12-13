@@ -19,6 +19,7 @@ import {
   createExpoPhotoCaptureDriver,
   decodeBase64ToBytes,
 } from './hardware/camera-driver.ts'
+import { buildPcmWavDataUri, DEFAULT_OPERATOR_SOUNDS } from './feedback/operator-feedback.ts'
 import { CameraScanModal } from './hardware/CameraScanModal.tsx'
 import {
   createScannerDriver,
@@ -182,6 +183,12 @@ describe('Phase 8 native Android scanner plugin, camera compression, and barcode
     })
 
     expect(queryByTestId(root, 'camera-scan-viewfinder')).toBeDefined()
+    expect(queryByTestId(root, 'camera-scan-reticle')).toBeDefined()
+    const torchBtn = queryByTestId(root, 'camera-scan-torch')
+    expect(torchBtn).toBeDefined()
+    act(() => {
+      torchBtn!.props['onPress']()
+    })
     expect(triggerScan).toBeDefined()
 
     // Rapid duplicate camera frames only fire once before modal closes.
@@ -195,5 +202,16 @@ describe('Phase 8 native Android scanner plugin, camera compression, and barcode
     act(() => {
       root.unmount()
     })
+  })
+
+  it('generates valid default PCM WAV data URIs for out-of-the-box warehouse chimes', () => {
+    const uri = buildPcmWavDataUri(880, 50)
+    expect(uri.startsWith('data:audio/wav;base64,')).toBe(true)
+    const raw = Buffer.from(uri.slice('data:audio/wav;base64,'.length), 'base64')
+    expect(raw.subarray(0, 4).toString('ascii')).toBe('RIFF')
+    expect(raw.subarray(8, 12).toString('ascii')).toBe('WAVE')
+    expect(DEFAULT_OPERATOR_SOUNDS.success).toEqual(
+      expect.objectContaining({ uri: expect.stringMatching(/^data:audio\/wav;base64,/) }),
+    )
   })
 })

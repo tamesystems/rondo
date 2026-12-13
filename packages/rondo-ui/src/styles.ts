@@ -207,22 +207,46 @@ export const font = {
   mono: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace',
 } as const
 
+/** Canonical 6-step Oracle JET Redwood typographic scale for ERP, handheld, and HMI surfaces. */
+export const typeScale = {
+  xs: '12px',
+  sm: '13px',
+  md: '14px',
+  lg: '16px',
+  xl: '20px',
+  xxl: '24px',
+} as const
+
+/** Standardized layering scale for sticky headers, slide-over drawers, popovers, modals, and tooltips. */
+export const zIndex = {
+  base: 0,
+  sticky: 10,
+  drawer: 100,
+  popover: 200,
+  modal: 300,
+  tooltip: 400,
+} as const
+
 export const density = {
   controlHeight: 'var(--e1-control-height, 36px)',
   controlHeightSmall: 'var(--e1-control-height-sm, 32px)',
   rowHeight: 'var(--e1-row-height, 36px)',
+  bodyFontSize: 'var(--e1-font-body, 14px)',
+  checkboxSize: 'var(--e1-checkbox-size, 15px)',
   radiusControl: tokens['radius.md'],
   radiusCard: tokens['radius.xl'],
   radiusBadge: tokens['radius.badge'],
   radiusPill: '999px',
 } as const
 
-/** Plant-floor HMI touch density scope (52px primary targets & 16px body copy for gloved hands). */
+/** Plant-floor HMI touch density scope (52px targets, 26px checkboxes & 16px body copy for 3-foot legibility). */
 export const hmiDensityScope = css({
   '--e1-control-height': '52px',
   '--e1-control-height-sm': '44px',
   '--e1-row-height': '52px',
-  fontSize: '15px',
+  '--e1-font-body': '16px',
+  '--e1-checkbox-size': '26px',
+  fontSize: 'var(--e1-font-body, 16px)',
 })
 
 const focusRing = {
@@ -278,7 +302,7 @@ export const label = css({
 
 export const input = css({
   font: 'inherit',
-  fontSize: '14px',
+  fontSize: density.bodyFontSize,
   height: density.controlHeight,
   width: '100%',
   padding: '0 12px',
@@ -302,7 +326,7 @@ const selectChevronSvg = `var(--e1-select-chevron, ${selectChevronLight})`
 
 export const select = css({
   font: 'inherit',
-  fontSize: '14px',
+  fontSize: density.bodyFontSize,
   height: density.controlHeight,
   width: '100%',
   minWidth: 0,
@@ -458,7 +482,7 @@ export const select = css({
 
 const buttonBase = {
   font: 'inherit',
-  fontSize: '14px',
+  fontSize: density.bodyFontSize,
   fontWeight: 600,
   height: density.controlHeight,
   padding: '0 16px',

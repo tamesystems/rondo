@@ -1,5 +1,5 @@
 /** @jsxImportSource react */
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { StyleSheet, View } from 'react-native'
 
 import {
@@ -34,6 +34,7 @@ import {
   Surface,
   WorkContextBar,
   WorkflowFrame,
+  type NativeThemeMode,
   type OperatorFeedback,
 } from '@tamesystems/rondo-ui-native'
 
@@ -342,9 +343,25 @@ function SignInScreen({
   )
 }
 
+function nextThemeMode(current: NativeThemeMode): NativeThemeMode {
+  if (current === 'light') {
+    return 'dark'
+  }
+  return current === 'dark' ? 'high-contrast' : 'light'
+}
+
+function themeModeLabel(mode: NativeThemeMode): string {
+  if (mode === 'dark') {
+    return 'Dark'
+  }
+  return mode === 'high-contrast' ? 'Contrast' : 'Light'
+}
+
 function renderLauncherHeaderActions(options: {
   readonly alertCount: number
   readonly loading: boolean
+  readonly themeMode: NativeThemeMode
+  readonly onCycleTheme: () => void
   readonly onOpenAlerts: () => void
   readonly onOpenDiagnostics: () => void
   readonly onOpenShiftHandoff: () => void
@@ -353,6 +370,13 @@ function renderLauncherHeaderActions(options: {
 }): ReactNode {
   return (
     <View style={styles.headerActions}>
+      <NativeButton
+        compact
+        label={themeModeLabel(options.themeMode)}
+        onPress={options.onCycleTheme}
+        testID="launcher-theme"
+        variant="text"
+      />
       <NativeButton
         compact
         label={options.alertCount > 0 ? `Alerts (${options.alertCount})` : 'Alerts'}
@@ -402,6 +426,8 @@ function LauncherScreen({
   scannerKind,
   printerSummary,
   alertCount,
+  themeMode,
+  onCycleTheme,
   onOpenAlerts,
   onOpenDiagnostics,
   onOpenPrinterSetup,
@@ -418,6 +444,8 @@ function LauncherScreen({
   readonly scannerKind: string
   readonly printerSummary: string
   readonly alertCount: number
+  readonly themeMode: NativeThemeMode
+  readonly onCycleTheme: () => void
   readonly onOpenAlerts: () => void
   readonly onOpenDiagnostics: () => void
   readonly onOpenPrinterSetup: () => void
@@ -458,13 +486,14 @@ function LauncherScreen({
       headerRight={renderLauncherHeaderActions({
         alertCount,
         loading,
+        themeMode,
+        onCycleTheme,
         onOpenAlerts,
         onOpenDiagnostics,
         onOpenShiftHandoff,
         onOpenPrinterSetup,
         onRefresh,
       })}
-      subtitle="Mode A Handheld Catalog"
       testID="android-player-launcher"
       title="Rondo Player"
     >
@@ -533,6 +562,9 @@ interface PlayerScreenParams {
   readonly isOnline: boolean
   readonly printerSummary: string
   readonly alertCount: number
+  readonly themeMode: NativeThemeMode
+  readonly onCycleTheme: () => void
+  readonly onOperatorActivity: () => void
   readonly onOpenAlerts: () => void
   readonly onOpenDiagnostics: () => void
   readonly onOpenPrinterSetup: () => void
@@ -595,6 +627,7 @@ function renderPlayerScreen(params: PlayerScreenParams): ReactNode {
         }}
         onRequestCameraScan={params.onRequestCameraScan}
         onSharePdf={params.onSharePdf}
+        onStateChange={params.onOperatorActivity}
         runtimeEnv={params.runtimeEnv}
         scanner={{
           scannerMode: params.scanner.scannerMode,
@@ -621,6 +654,8 @@ function renderPlayerScreen(params: PlayerScreenParams): ReactNode {
       scannerKind={params.scanner.kind}
       skippedCount={params.skippedCount}
       stacks={params.stacks}
+      themeMode={params.themeMode}
+      onCycleTheme={params.onCycleTheme}
       warning={params.catalogWarning}
     />
   )
@@ -1184,6 +1219,7 @@ function useAndroidPrinterRuntime(options: {
 function useShiftHandoffState(options: {
   readonly enterpriseOne: EnterpriseOne | undefined
   readonly idleLockMs: number | undefined
+  readonly activityTick: number
   readonly config: AndroidManagedConfig
   readonly storedSession: StoredAndroidSession | undefined
   readonly secureStore: SecureKeyValueStore | undefined
@@ -1211,7 +1247,7 @@ function useShiftHandoffState(options: {
       setShiftOpen(true)
     }, ms)
     return () => globalThis.clearTimeout(timer)
-  }, [lockedByIdle, options.enterpriseOne, options.idleLockMs])
+  }, [lockedByIdle, options.activityTick, options.enterpriseOne, options.idleLockMs])
 
   const submitSwitch = async (creds: { readonly userId: string; readonly password: string }) => {
     setShiftBusy(true)
@@ -1429,9 +1465,13 @@ export function AndroidPlayerApp(props: AndroidPlayerAppProps) {
     nativePrinterModule: props.nativePrinterModule,
     secureStore: props.secureStore,
   })
+  const [activityTick, setActivityTick] = useState(0)
+  const [themeMode, setThemeMode] = useState<NativeThemeMode>('light')
+  const recordOperatorActivity = useCallback(() => setActivityTick((n) => n + 1), [])
   const shift = useShiftHandoffState({
     enterpriseOne: ctrl.enterpriseOne,
     idleLockMs: props.idleLockMs,
+    activityTick,
     config: ctrl.config,
     storedSession: ctrl.storedSession,
     secureStore: props.secureStore,
@@ -1466,69 +1506,106 @@ export function AndroidPlayerApp(props: AndroidPlayerAppProps) {
   const handleBiometricUnlock = props.onBiometricUnlock ?? (() => authenticateExpoBiometric())
 
   return (
-    <NativeThemeProvider feedback={ctrl.feedback}>
-      {renderPlayerScreen({
-        booting: ctrl.booting,
-        authBusy: ctrl.authBusy,
-        authError: ctrl.authError,
-        config: ctrl.config,
-        enterpriseOne: ctrl.enterpriseOne,
-        activeStack: ctrl.activeStack,
-        stacks: ctrl.stacks,
-        skippedCount: ctrl.skippedCount,
-        catalogWarning: ctrl.catalogWarning,
-        catalogLoading: ctrl.catalogLoading,
-        runtimeEnv: printer.runtimeEnv,
-        scanner: ctrl.scanner,
-        photoDriver,
-        isOnline,
-        printerSummary: formatPrinterSummary(printer.printerSettings),
-        alertCount: alerts.alertCount,
-        onOpenAlerts: () => {
-          alerts.setAlertsOpen(true)
-          void alerts.refreshAlerts()
-        },
-        onOpenDiagnostics: () => setDiagnosticsOpen(true),
-        onOpenPrinterSetup: () => setPrinterModalOpen(true),
-        onOpenShiftHandoff: () => shift.setShiftOpen(true),
-        onRequestCameraScan: (onScanned) => setCameraScanHandler(() => onScanned),
-        onCaptureLocation: handleCaptureLocation,
-        onImportSpreadsheet: handleImportSpreadsheet,
-        onSharePdf: handleSharePdf,
-        ...signInHandlers,
-        onLaunchDemo: ctrl.handleLaunchDemo,
-        onSelectStack: ctrl.setActiveStack,
-        onCloseStack: () => ctrl.setActiveStack(undefined),
-        onRefreshCatalog: () => {
-          if (ctrl.enterpriseOne !== undefined) {
-            void ctrl.refreshCatalog(ctrl.enterpriseOne)
-          }
-        },
-        onSignOut: ctrl.handleSignOut,
-      })}
-      {renderPlayerModalSheets({
-        props,
-        ctrl,
-        printer,
-        shift,
-        alerts,
-        isOnline,
-        printerModalOpen,
-        diagnosticsOpen,
-        cameraScanHandler,
-        onClosePrinter: () => setPrinterModalOpen(false),
-        onCloseDiagnostics: () => setDiagnosticsOpen(false),
-        onClearCameraScan: () => setCameraScanHandler(undefined),
-        handleBiometricUnlock,
-      })}
+    <NativeThemeProvider feedback={ctrl.feedback} mode={themeMode}>
+      <View
+        onTouchStart={recordOperatorActivity}
+        style={styles.appRoot}
+        testID="android-player-root"
+      >
+        {renderPlayerScreen({
+          booting: ctrl.booting,
+          authBusy: ctrl.authBusy,
+          authError: ctrl.authError,
+          config: ctrl.config,
+          enterpriseOne: ctrl.enterpriseOne,
+          activeStack: ctrl.activeStack,
+          stacks: ctrl.stacks,
+          skippedCount: ctrl.skippedCount,
+          catalogWarning: ctrl.catalogWarning,
+          catalogLoading: ctrl.catalogLoading,
+          runtimeEnv: printer.runtimeEnv,
+          scanner: ctrl.scanner,
+          photoDriver,
+          isOnline,
+          printerSummary: formatPrinterSummary(printer.printerSettings),
+          alertCount: alerts.alertCount,
+          themeMode,
+          onCycleTheme: () => {
+            recordOperatorActivity()
+            setThemeMode((prev) => nextThemeMode(prev))
+          },
+          onOperatorActivity: recordOperatorActivity,
+          onOpenAlerts: () => {
+            recordOperatorActivity()
+            alerts.setAlertsOpen(true)
+            void alerts.refreshAlerts()
+          },
+          onOpenDiagnostics: () => {
+            recordOperatorActivity()
+            setDiagnosticsOpen(true)
+          },
+          onOpenPrinterSetup: () => {
+            recordOperatorActivity()
+            setPrinterModalOpen(true)
+          },
+          onOpenShiftHandoff: () => {
+            recordOperatorActivity()
+            shift.setShiftOpen(true)
+          },
+          onRequestCameraScan: (onScanned) => {
+            recordOperatorActivity()
+            setCameraScanHandler(() => onScanned)
+          },
+          onCaptureLocation: handleCaptureLocation,
+          onImportSpreadsheet: handleImportSpreadsheet,
+          onSharePdf: handleSharePdf,
+          ...signInHandlers,
+          onLaunchDemo: ctrl.handleLaunchDemo,
+          onSelectStack: (spec) => {
+            recordOperatorActivity()
+            ctrl.setActiveStack(spec)
+          },
+          onCloseStack: () => {
+            recordOperatorActivity()
+            ctrl.setActiveStack(undefined)
+          },
+          onRefreshCatalog: () => {
+            recordOperatorActivity()
+            if (ctrl.enterpriseOne !== undefined) {
+              void ctrl.refreshCatalog(ctrl.enterpriseOne)
+            }
+          },
+          onSignOut: ctrl.handleSignOut,
+        })}
+        {renderPlayerModalSheets({
+          props,
+          ctrl,
+          printer,
+          shift,
+          alerts,
+          isOnline,
+          printerModalOpen,
+          diagnosticsOpen,
+          cameraScanHandler,
+          onClosePrinter: () => setPrinterModalOpen(false),
+          onCloseDiagnostics: () => setDiagnosticsOpen(false),
+          onClearCameraScan: () => setCameraScanHandler(undefined),
+          handleBiometricUnlock,
+        })}
+      </View>
     </NativeThemeProvider>
   )
 }
 
 const styles = StyleSheet.create({
+  appRoot: {
+    flex: 1,
+  },
   headerActions: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
+    justifyContent: 'flex-end',
     gap: m.space1,
   },
   listGap: {

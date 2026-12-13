@@ -15,6 +15,7 @@ import {
   type ActionButtonSpec,
   type EvalContext,
   type GeoPoint,
+  type JournalRunRecord,
   type StackBlock,
   type StackRuntimeEnv,
   type StackSessionSnapshot,
@@ -127,11 +128,198 @@ function renderPendingReconcileOverlay(
   )
 }
 
+function formatNativeJournalStatus(status: JournalRunRecord['status']): string {
+  if (status === 'paused_failed') {
+    return 'Paused — step failed'
+  }
+  if (status === 'paused_unconfirmed') {
+    return 'Paused — confirm in JD Edwards'
+  }
+  return status === 'queued' ? 'Queued for sync' : status.replaceAll('_', ' ')
+}
+
+function journalRunTone(status: JournalRunRecord['status']): 'danger' | 'warning' | 'info' {
+  if (status === 'paused_failed') {
+    return 'danger'
+  }
+  return status === 'paused_unconfirmed' ? 'warning' : 'info'
+}
+
+function renderNativeJournalDiscardControl(options: {
+  readonly runId: string
+  readonly busy: boolean
+  readonly confirming: boolean
+  readonly onRequestDiscard: (runId: string | undefined) => void
+  readonly onConfirmDiscard: () => void
+}): ReactNode {
+  const { runId, busy, confirming, onRequestDiscard, onConfirmDiscard } = options
+  if (confirming) {
+    return (
+      <View style={styles.journalActionsGap}>
+        <NativeButton
+          disabled={busy}
+          fullWidth
+          label="Keep"
+          onPress={() => onRequestDiscard(undefined)}
+          testID={`native-journal-discard-cancel-${runId}`}
+          variant="tonal"
+        />
+        <NativeButton
+          disabled={busy}
+          fullWidth
+          label="Confirm Discard"
+          onPress={onConfirmDiscard}
+          testID={`native-journal-discard-confirm-${runId}`}
+          variant="danger"
+        />
+      </View>
+    )
+  }
+  return (
+    <NativeButton
+      disabled={busy}
+      fullWidth
+      label="Discard"
+      onPress={() => onRequestDiscard(runId)}
+      testID={`native-journal-discard-${runId}`}
+      variant="danger"
+    />
+  )
+}
+
+function renderNativeJournalActions(options: {
+  readonly run: JournalRunRecord
+  readonly busy: boolean
+  readonly session: StackSession
+  readonly confirmingDiscard: boolean
+  readonly onRequestDiscard: (runId: string | undefined) => void
+}): ReactNode {
+  const { run, busy, session, confirmingDiscard, onRequestDiscard } = options
+  const stepNum = run.currentStepIndex + 1
+  const discard = renderNativeJournalDiscardControl({
+    runId: run.runId,
+    busy,
+    confirming: confirmingDiscard,
+    onRequestDiscard,
+    onConfirmDiscard: () => {
+      onRequestDiscard(undefined)
+      void session.discardJournalRun(run.runId)
+    },
+  })
+  if (run.status === 'paused_failed') {
+    return (
+      <View style={styles.journalActionsGap}>
+        <NativeButton
+          disabled={busy}
+          fullWidth
+          label={`Resume from Step ${stepNum}`}
+          onPress={() => {
+            void session.resumeJournalRun(run.runId)
+          }}
+          testID={`native-journal-resume-${run.runId}`}
+          variant="filled"
+        />
+        {discard}
+      </View>
+    )
+  }
+  if (run.status === 'paused_unconfirmed') {
+    return (
+      <View style={styles.journalActionsGap}>
+        <NativeButton
+          disabled={busy}
+          fullWidth
+          label="Confirmed in JDE — Continue"
+          onPress={() => {
+            void session.resolveUnconfirmedJournalStep(run.runId, 'confirmed-succeeded')
+          }}
+          testID={`native-journal-confirm-${run.runId}`}
+          variant="filled"
+        />
+        <NativeButton
+          disabled={busy}
+          fullWidth
+          label={`Verified Absent — Retry Step ${stepNum}`}
+          onPress={() => {
+            void session.resolveUnconfirmedJournalStep(run.runId, 'explicit-retry')
+          }}
+          testID={`native-journal-retry-${run.runId}`}
+          variant="tonal"
+        />
+        {discard}
+      </View>
+    )
+  }
+  if (run.status === 'queued') {
+    return (
+      <View style={styles.journalActionsGap}>
+        <NativeButton
+          disabled={busy}
+          fullWidth
+          label="Sync Queued"
+          onPress={() => {
+            void session.syncQueuedTransactions()
+          }}
+          testID={`native-journal-sync-${run.runId}`}
+          variant="filled"
+        />
+        {discard}
+      </View>
+    )
+  }
+  return null
+}
+
+function renderJournalRunsOverlay(options: {
+  readonly runs: readonly JournalRunRecord[]
+  readonly busy: boolean
+  readonly session: StackSession
+  readonly confirmDiscardRunId: string | undefined
+  readonly onRequestDiscard: (runId: string | undefined) => void
+}): ReactNode {
+  const { runs, busy, session, confirmDiscardRunId, onRequestDiscard } = options
+  const visible = runs.filter(
+    (r) =>
+      r.status === 'paused_failed' || r.status === 'paused_unconfirmed' || r.status === 'queued',
+  )
+  if (visible.length === 0) {
+    return null
+  }
+  return (
+    <View style={styles.cardBody} testID="native-journal-runs">
+      {visible.map((run) => {
+        const activeStep = run.steps[run.currentStepIndex]
+        const summary = run.steps
+          .map((s, idx) => `Step ${idx + 1} (${s.label}): ${s.status}`)
+          .join(' · ')
+        return (
+          <Notice
+            key={run.runId}
+            actions={renderNativeJournalActions({
+              run,
+              busy,
+              session,
+              confirmingDiscard: confirmDiscardRunId === run.runId,
+              onRequestDiscard,
+            })}
+            message={activeStep?.message ? `${activeStep.message} (${summary})` : summary}
+            testID={`native-journal-run-${run.runId}`}
+            title={`${run.label} — ${formatNativeJournalStatus(run.status)}`}
+            tone={journalRunTone(run.status)}
+          />
+        )
+      })}
+    </View>
+  )
+}
+
 function renderSessionOverlays(
   snap: StackSessionSnapshot,
   ctx: EvalContext,
   session: StackSession,
   isOnline: boolean,
+  confirmDiscardRunId: string | undefined,
+  onRequestDiscardRun: (runId: string | undefined) => void,
 ): ReactNode {
   const { recoveredBulk, notice, bulkSummary, pendingConfirm } = snap
   return (
@@ -150,6 +338,13 @@ function renderSessionOverlays(
           void session.syncOfflineQueue()
         }}
       />
+      {renderJournalRunsOverlay({
+        runs: snap.journalRuns,
+        busy: snap.busy,
+        session,
+        confirmDiscardRunId,
+        onRequestDiscard: onRequestDiscardRun,
+      })}
       {renderPendingReconcileOverlay(snap, session)}
       {recoveredBulk ? (
         <Notice
@@ -432,6 +627,8 @@ function renderActiveStackFrame(options: {
   readonly isOnline: boolean
   readonly onSharePdf: NativeStackRendererProps['onSharePdf']
   readonly onBack: (() => void) | undefined
+  readonly confirmDiscardRunId: string | undefined
+  readonly onRequestDiscardRun: (runId: string | undefined) => void
 }): ReactNode {
   const {
     spec,
@@ -446,6 +643,8 @@ function renderActiveStackFrame(options: {
     isOnline,
     onSharePdf,
     onBack,
+    confirmDiscardRunId,
+    onRequestDiscardRun,
   } = options
   const activeDesc = activeCard.description
     ? t(`card.${activeCard.id}.description`, activeCard.description)
@@ -475,7 +674,14 @@ function renderActiveStackFrame(options: {
           value={activeCard.id}
         />
       ) : null}
-      {renderSessionOverlays(snap, ctx, session, isOnline)}
+      {renderSessionOverlays(
+        snap,
+        ctx,
+        session,
+        isOnline,
+        confirmDiscardRunId,
+        onRequestDiscardRun,
+      )}
       <View style={styles.cardBody}>
         {activeDesc ? <NativeText variant="meta">{activeDesc}</NativeText> : null}
         {activeCard.blocks.map((block) => renderNativeBlock(block, ctx, cb))}
@@ -517,6 +723,7 @@ export function NativeStackRenderer({
   const { width } = useWindowDimensions()
   const isTablet = controlledTablet ?? width >= 768
   const [, setTick] = useState(0)
+  const [confirmDiscardRunId, setConfirmDiscardRunId] = useState<string | undefined>(undefined)
   const session = useMemo(
     () =>
       new StackSession(() => {
@@ -545,9 +752,12 @@ export function NativeStackRenderer({
   useNoticeFeedback(snap.notice)
   useOfflineReconnectSync(isOnline, snap.offlineQueue.length, session)
 
+  const onStateChangeRef = useRef(onStateChange)
+  onStateChangeRef.current = onStateChange
+
   useEffect(() => {
-    onStateChange?.({ cardId: snap.currentCardId, state: snap.state })
-  }, [onStateChange, snap.currentCardId, snap.state])
+    onStateChangeRef.current?.({ cardId: snap.currentCardId, state: snap.state })
+  }, [snap.currentCardId, snap.state])
 
   const activeCard = spec.cards.find((c) => c.id === snap.currentCardId) ?? spec.cards[0]
   useExternalScannerBinding(scanner, activeCard, lintBlocked, session)
@@ -593,17 +803,24 @@ export function NativeStackRenderer({
       onCaptureLocation,
       onImportSpreadsheet,
       onCapturePhoto,
+      onSharePdf,
     },
     session,
     t,
     isOnline,
     onSharePdf,
     onBack,
+    confirmDiscardRunId,
+    onRequestDiscardRun: setConfirmDiscardRunId,
   })
 }
 
 const styles = StyleSheet.create({
   cardBody: {
     gap: m.space4,
+  },
+  journalActionsGap: {
+    gap: m.space4,
+    width: '100%',
   },
 })

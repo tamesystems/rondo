@@ -128,6 +128,22 @@ function resolveButtonLabel(label: string, busy: boolean, busyLabel?: string): s
   return busy ? (busyLabel ?? `${label}…`) : label
 }
 
+function buildNativeButtonStyle(
+  variant: NativeButtonVariant,
+  compact: boolean,
+  fullWidth: boolean,
+  colors: { readonly bg: string; readonly border: string },
+) {
+  const isPrimary = (variant === 'filled' || variant === 'danger') && !compact
+  return [
+    styles.button,
+    isPrimary && styles.buttonPrimary,
+    compact && styles.buttonCompact,
+    fullWidth && styles.fullWidth,
+    { backgroundColor: colors.bg, borderColor: colors.border },
+  ]
+}
+
 export function NativeButton({
   label,
   onPress,
@@ -144,12 +160,7 @@ export function NativeButton({
   const isDisabled = disabled || busy
   const colors = resolveButtonColors(palette, variant, isDisabled)
   const displayLabel = resolveButtonLabel(label, busy, busyLabel)
-  const buttonStyle = [
-    styles.button,
-    compact && styles.buttonCompact,
-    fullWidth && styles.fullWidth,
-    { backgroundColor: colors.bg, borderColor: colors.border },
-  ]
+  const buttonStyle = buildNativeButtonStyle(variant, compact, fullWidth, colors)
   return (
     <Pressable
       accessibilityLabel={accessibilityLabel ?? displayLabel}
@@ -157,7 +168,10 @@ export function NativeButton({
       accessibilityState={{ disabled: isDisabled, busy }}
       disabled={isDisabled}
       onPress={onPress}
-      style={buttonStyle}
+      style={({ pressed }) => [
+        ...buttonStyle,
+        pressed && !isDisabled ? styles.buttonPressed : undefined,
+      ]}
       testID={testID}
     >
       {busy ? <ActivityIndicator color={colors.fg} size="small" /> : null}
@@ -424,9 +438,16 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: m.space2,
   },
+  buttonPrimary: {
+    minHeight: 52,
+  },
   buttonCompact: {
-    minHeight: 40,
+    minHeight: m.touchTargetMin,
     paddingHorizontal: m.space3,
+  },
+  buttonPressed: {
+    opacity: 0.82,
+    transform: [{ scale: 0.98 }],
   },
   fullWidth: {
     width: '100%',
@@ -436,7 +457,7 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   fullWidthActions: {
-    gap: m.space2,
+    gap: m.space3,
     width: '100%',
   },
   badge: {
@@ -525,7 +546,7 @@ const styles = StyleSheet.create({
     paddingVertical: 2,
   },
   filterChip: {
-    minHeight: 40,
+    minHeight: m.touchTargetMin,
     paddingHorizontal: m.space3,
     borderRadius: m.radiusBadge,
     borderWidth: 1,

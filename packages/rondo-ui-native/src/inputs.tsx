@@ -313,25 +313,25 @@ export function ScanField({
   return (
     <FieldWrapper error={error} help={help} label={label} required={required} warning={warning}>
       <View style={styles.scanContainer}>
-        <View style={styles.scanRow}>
-          <TextInput
-            ref={inputRef}
-            accessibilityLabel={label}
-            autoCapitalize="none"
-            autoCorrect={false}
-            editable={editable}
-            maxLength={maxLength}
-            onChangeText={onChangeText}
-            onSubmitEditing={({ nativeEvent }) => submitValue(nativeEvent.text)}
-            placeholder={placeholder}
-            placeholderTextColor={palette.textSecondary}
-            returnKeyType="done"
-            showSoftInputOnFocus={!scannerMode || keyboardShown}
-            style={buildEditableInputStyle(styles.scanInput, error, editable, palette)}
-            submitBehavior={blurOnSubmit ? 'blurAndSubmit' : 'submit'}
-            testID={testID}
-            value={value}
-          />
+        <TextInput
+          ref={inputRef}
+          accessibilityLabel={label}
+          autoCapitalize="none"
+          autoCorrect={false}
+          editable={editable}
+          maxLength={maxLength}
+          onChangeText={onChangeText}
+          onSubmitEditing={({ nativeEvent }) => submitValue(nativeEvent.text)}
+          placeholder={placeholder}
+          placeholderTextColor={palette.textSecondary}
+          returnKeyType="done"
+          showSoftInputOnFocus={!scannerMode || keyboardShown}
+          style={buildEditableInputStyle(styles.scanInputFull, error, editable, palette)}
+          submitBehavior={blurOnSubmit ? 'blurAndSubmit' : 'submit'}
+          testID={testID}
+          value={value}
+        />
+        <View style={styles.scanActionsRow}>
           {renderScanActionButtons({
             scannerMode,
             keyboardShown,
@@ -795,6 +795,48 @@ export function LookupSearch({
   )
 }
 
+function renderSignatureInkOverlay(
+  strokes: readonly SignatureStroke[],
+  inkColor: string,
+  testID: string | undefined,
+): ReactNode {
+  if (strokes.length === 0) {
+    return null
+  }
+  const dots: ReactNode[] = []
+  for (let s = 0; s < strokes.length; s++) {
+    const stroke = strokes[s] ?? []
+    for (let p = 0; p < stroke.length; p++) {
+      const pt = stroke[p]
+      if (pt !== undefined) {
+        dots.push(
+          <View
+            key={`${s}-${p}`}
+            pointerEvents="none"
+            style={[
+              styles.signatureInkDot,
+              {
+                left: Math.max(2, Math.min(280, Math.round(pt.x))),
+                top: Math.max(2, Math.min(88, Math.round(pt.y))),
+                backgroundColor: inkColor,
+              },
+            ]}
+          />,
+        )
+      }
+    }
+  }
+  return (
+    <View
+      pointerEvents="none"
+      style={styles.signatureInkLayer}
+      testID={suffixTestId(testID, 'ink')}
+    >
+      {dots}
+    </View>
+  )
+}
+
 export interface SignatureFieldProps extends FieldMetadata {
   readonly value: string
   readonly onChange: (value: string) => void
@@ -828,6 +870,7 @@ export function SignatureField({
   placeholder = 'Signee full name or badge signature',
   testID,
 }: SignatureFieldProps) {
+  const { palette } = useNativeTheme()
   const [strokes, setStrokes] = useState<readonly SignatureStroke[]>([])
   const [pngSaved, setPngSaved] = useState(false)
   const signed = value.trim() !== '' || strokes.length > 0
@@ -889,9 +932,13 @@ export function SignatureField({
             })
           }}
           onStartShouldSetResponder={() => editable}
-          style={styles.signaturePad}
+          style={[
+            styles.signaturePad,
+            { borderColor: palette.borderStrong, backgroundColor: palette.bgElevated },
+          ]}
           testID={suffixTestId(testID, 'pad')}
         >
+          {renderSignatureInkOverlay(strokes, palette.textPrimary, testID)}
           <NativeText variant="meta">
             {strokes.length > 0
               ? `Ink captured (${strokes.length} ${strokes.length === 1 ? 'stroke' : 'strokes'})`
@@ -1074,6 +1121,15 @@ const styles = StyleSheet.create({
   scanInput: {
     flex: 1,
   },
+  scanInputFull: {
+    width: '100%',
+  },
+  scanActionsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: m.space2,
+  },
   quantityWrap: {
     gap: m.space2,
   },
@@ -1176,10 +1232,23 @@ const styles = StyleSheet.create({
     borderRadius: m.radiusMd,
     borderWidth: 1,
     borderStyle: 'dashed',
-    borderColor: '#94A3B8',
-    backgroundColor: '#F8FAFC',
     alignItems: 'center',
     justifyContent: 'center',
     padding: m.space3,
+    overflow: 'hidden',
+    position: 'relative',
+  },
+  signatureInkLayer: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+  },
+  signatureInkDot: {
+    position: 'absolute',
+    width: 4,
+    height: 4,
+    borderRadius: 2,
   },
 })

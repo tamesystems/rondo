@@ -243,7 +243,7 @@ function renderSettingsSection(options: {
               type="password"
               label="API Key (session memory only)"
               value={options.config.apiKey ?? ''}
-              placeholder="sk-... or enterprise gateway token"
+              placeholder="sk-… or enterprise gateway token"
               hint="Never saved to disk, Stack JSON, or exported packages."
               onChange={(v) => options.onChangeField({ apiKey: v })}
             />

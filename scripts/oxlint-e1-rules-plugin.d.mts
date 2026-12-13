@@ -11,6 +11,7 @@ declare const plugin: {
     readonly 'no-process-env': Rule
     readonly 'no-tls-disable': Rule
     readonly 'operator-copy-hygiene': Rule
+    readonly 'no-hidden-file-input': Rule
   }
 }
 

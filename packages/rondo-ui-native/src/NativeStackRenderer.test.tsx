@@ -12,6 +12,7 @@ import {
   NativeThemeProvider,
   QuantityField,
   ScanField,
+  SignatureField,
   type OperatorFeedbackKind,
 } from './index.ts'
 
@@ -397,6 +398,81 @@ describe('NativeStackRenderer', () => {
     })
 
     expect(collectText(root)).toContain('This app cannot run on handheld')
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('supports high-contrast native palette, visible SignatureField ink strokes, and native decisionBar parity', async () => {
+    const hc = buildNativePalette('high-contrast')
+    expect(hc.bgSurface).toBe('#FFFFFF')
+    expect(hc.textPrimary).toBe('#000000')
+
+    const onChangeSig = vi.fn()
+    const sigRoot = makeRoot()
+    act(() => {
+      sigRoot.render(
+        <NativeThemeProvider mode="high-contrast">
+          <SignatureField label="Receiver" onChange={onChangeSig} testID="sig" value="" />
+        </NativeThemeProvider>,
+      )
+    })
+    const pad = findByTestId(sigRoot, 'sig-pad')
+    act(() => {
+      pad.props.onResponderGrant({ nativeEvent: { locationX: 24, locationY: 32 } })
+      pad.props.onResponderMove({ nativeEvent: { locationX: 60, locationY: 44 } })
+    })
+    expect(findByTestId(sigRoot, 'sig-ink')).toBeDefined()
+    act(() => {
+      sigRoot.unmount()
+    })
+
+    const approvalSpec = makeAndroidWarehouseSpec({
+      approvals: {
+        poApproval: {
+          label: 'PO Release Approval',
+          amountExpr: { $state: 'orderAmount' },
+          approveBinding: 'postTransfer',
+          approveInputs: {},
+          rejectBinding: 'postTransfer',
+          requireReasonOnReject: true,
+          tiers: [
+            { id: 't1', label: 'Supervisor', role: 'SUPERVISOR', maxAmount: 10_000, slaHours: 4 },
+          ],
+        },
+      },
+      initialState: { orderAmount: 5000 },
+      cards: [
+        {
+          id: 'main',
+          title: 'Approve',
+          blocks: [{ kind: 'decisionBar', id: 'd1', policyId: 'poApproval' }],
+        },
+      ],
+    })
+    const root = makeRoot()
+    await act(async () => {
+      root.render(
+        <NativeThemeProvider>
+          <NativeStackRenderer
+            enterpriseOne={{
+              user: { userId: 'SUP1', role: 'SUPERVISOR' },
+              client: { invoke: async () => ({ jde__status: 'SUCCESS' }) },
+            }}
+            roles={['SUPERVISOR']}
+            spec={approvalSpec}
+          />
+        </NativeThemeProvider>,
+      )
+      await Promise.resolve()
+    })
+
+    expect(findByTestId(root, 'decision-approve-d1').props.disabled).toBe(false)
+    expect(findByTestId(root, 'decision-reject-d1').props.disabled).toBe(true)
+    act(() => {
+      findByTestId(root, 'decision-reason-d1').props.onChangeText('Damaged packaging')
+    })
+    expect(findByTestId(root, 'decision-reject-d1').props.disabled).toBe(false)
     act(() => {
       root.unmount()
     })

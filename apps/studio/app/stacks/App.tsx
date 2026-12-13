@@ -40,8 +40,10 @@ import {
   Button,
   card,
   color,
+  darkThemeScope,
   font,
   Icon,
+  ModalDialog,
   PageHeader,
   PageShell,
   readSavedTheme,
@@ -49,6 +51,7 @@ import {
   saveTheme,
   select,
   StateScreen,
+  TextField,
   type IconName,
   type ThemeMode,
   type Tone,
@@ -248,9 +251,11 @@ function renderCafeOnePreviewBanner(
 function renderHandheldSimBar(options: {
   readonly scanDraft: string
   readonly radioDrop: boolean
+  readonly offlineQueue: boolean
   readonly onScanDraftChange: (value: string) => void
   readonly onSimulateScan: (value: string) => void
   readonly onToggleRadioDrop: () => void
+  readonly onToggleOfflineQueue: () => void
   readonly onExit: () => void
 }): RemixNode {
   const presets = ['LOC-A01', 'LOT-2601', 'ITEM-4012', '3034257BF4000001', 'ST,GS,+00142.50 LB']
@@ -261,6 +266,13 @@ function renderHandheldSimBar(options: {
           <strong>Android Handheld Preview (360×640 Zebra/Honeywell)</strong>
         </span>
         <div mix={handheldBarActions}>
+          <Button
+            size="sm"
+            variant={options.offlineQueue ? 'danger' : 'secondary'}
+            onPress={options.onToggleOfflineQueue}
+          >
+            {options.offlineQueue ? 'Offline Queue Active' : 'Simulate Offline Queue'}
+          </Button>
           <Button
             size="sm"
             variant={options.radioDrop ? 'danger' : 'secondary'}
@@ -334,12 +346,18 @@ interface ActiveViewOptions {
   readonly previewMode: StagePreviewMode
   readonly ignitionTagBridge: MemoryTagBridge
   readonly ignitionGatewayConnected: boolean
+  readonly ignitionPerspectiveDark: boolean
+  readonly ignitionReauthOpen: boolean
+  readonly handheldOfflineQueue: boolean
   readonly simScanDraft: string
   readonly simulatedScan?: { readonly seq: number; readonly value: string } | undefined
   readonly onOpenStackInDesign: (stackId: string) => void
   readonly onCreateStackFromOrchestration: (doc: OrchestrationDocument) => void
   readonly onSetPreviewMode: (mode: StagePreviewMode) => void
   readonly onToggleIgnitionGateway: () => void
+  readonly onToggleIgnitionDark: () => void
+  readonly onToggleIgnitionReauth: () => void
+  readonly onToggleHandheldOfflineQueue: () => void
   readonly onResetIgnitionTags: () => void
   readonly onSimScanDraftChange: (value: string) => void
   readonly onSimulateScan: (value: string) => void
@@ -432,6 +450,50 @@ function renderDeviceStatusStrip(previewMode: StagePreviewMode, environment: str
   )
 }
 
+function renderStagePreviewBars(
+  options: ActiveViewOptions,
+  activeStack: StackSpec,
+  normalizedUrlSearch: string | undefined,
+): RemixNode {
+  const { previewMode } = options
+  if (previewMode === 'cafeone') {
+    return renderCafeOnePreviewBanner(true, normalizedUrlSearch, () =>
+      options.onSetPreviewMode('desktop'),
+    )
+  }
+  if (previewMode === 'handheld') {
+    return renderHandheldSimBar({
+      scanDraft: options.simScanDraft,
+      radioDrop: options.simulator.network === 'unknown',
+      offlineQueue: options.handheldOfflineQueue,
+      onScanDraftChange: options.onSimScanDraftChange,
+      onSimulateScan: options.onSimulateScan,
+      onToggleRadioDrop: () =>
+        options.onSimulatorChange({
+          ...options.simulator,
+          network: options.simulator.network === 'unknown' ? 'normal' : 'unknown',
+        }),
+      onToggleOfflineQueue: options.onToggleHandheldOfflineQueue,
+      onExit: () => options.onSetPreviewMode('desktop'),
+    })
+  }
+  if (previewMode === 'ignition') {
+    return renderIgnitionSimBar({
+      spec: activeStack,
+      bridge: options.ignitionTagBridge,
+      gatewayConnected: options.ignitionGatewayConnected,
+      perspectiveDark: options.ignitionPerspectiveDark,
+      reauthSimulated: options.ignitionReauthOpen,
+      onToggleGateway: options.onToggleIgnitionGateway,
+      onToggleDarkTheme: options.onToggleIgnitionDark,
+      onToggleReauth: options.onToggleIgnitionReauth,
+      onResetTags: options.onResetIgnitionTags,
+      onExit: () => options.onSetPreviewMode('desktop'),
+    })
+  }
+  return null
+}
+
 function renderRunStageView(options: ActiveViewOptions, activeStack: StackSpec): RemixNode {
   const mutationNames = new Set(
     Object.values(activeStack.orchestrations)
@@ -447,6 +509,7 @@ function renderRunStageView(options: ActiveViewOptions, activeStack: StackSpec):
   const activeCardTitle = activeStack.cards.find((c) => c.id === options.activeRunCardId)?.title
   const normalizedUrlSearch = normalizeUrlSearch(options.simulator.urlSearch)
   const { previewMode } = options
+  const isIgnitionDark = previewMode === 'ignition' && options.ignitionPerspectiveDark
   return (
     <section mix={stageWrap}>
       <RunSimulatorBar
@@ -465,40 +528,26 @@ function renderRunStageView(options: ActiveViewOptions, activeStack: StackSpec):
         onClearTraces={options.onClearTraces}
         onFixBindingInDesign={options.onFixBindingInDesign}
       />
-      {renderCafeOnePreviewBanner(previewMode === 'cafeone', normalizedUrlSearch, () =>
-        options.onSetPreviewMode('desktop'),
-      )}
-      {previewMode === 'handheld'
-        ? renderHandheldSimBar({
-            scanDraft: options.simScanDraft,
-            radioDrop: options.simulator.network === 'unknown',
-            onScanDraftChange: options.onSimScanDraftChange,
-            onSimulateScan: options.onSimulateScan,
-            onToggleRadioDrop: () =>
-              options.onSimulatorChange({
-                ...options.simulator,
-                network: options.simulator.network === 'unknown' ? 'normal' : 'unknown',
-              }),
-            onExit: () => options.onSetPreviewMode('desktop'),
-          })
-        : null}
-      {previewMode === 'ignition'
-        ? renderIgnitionSimBar({
-            spec: activeStack,
-            bridge: options.ignitionTagBridge,
-            gatewayConnected: options.ignitionGatewayConnected,
-            onToggleGateway: options.onToggleIgnitionGateway,
-            onResetTags: options.onResetIgnitionTags,
-            onExit: () => options.onSetPreviewMode('desktop'),
-          })
-        : null}
+      {renderStagePreviewBars(options, activeStack, normalizedUrlSearch)}
       <div mix={resolveStageContainerMix(previewMode)}>
         {previewMode === 'desktop'
           ? renderRunStageHeader(activeStack, options.onSetPreviewMode)
           : null}
         <div mix={resolveDeviceBezelMix(previewMode)}>
           {renderDeviceStatusStrip(previewMode, options.simulator.environment)}
-          <div mix={resolveDeviceScreenMix(previewMode)}>
+          <div
+            data-ignition-dark={isIgnitionDark ? 'true' : undefined}
+            mix={[resolveDeviceScreenMix(previewMode), isIgnitionDark ? darkThemeScope : undefined]}
+          >
+            {previewMode === 'handheld' && options.handheldOfflineQueue ? (
+              <div mix={offlineQueuePreviewBanner} data-handheld-offline-sim="true">
+                <Banner
+                  tone="warning"
+                  headline="Offline mode — queuing writes locally"
+                  guidance="Eligible handheld transactions are saved to the device FIFO outbox and sync in order when Wi-Fi returns."
+                />
+              </div>
+            ) : null}
             <StackRenderer
               spec={activeStack}
               enterpriseOne={runE1}
@@ -858,6 +907,9 @@ interface WorkbenchState {
   inspectMode: boolean
   previewMode: StagePreviewMode
   ignitionGatewayConnected: boolean
+  ignitionPerspectiveDark: boolean
+  ignitionReauthOpen: boolean
+  handheldOfflineQueue: boolean
   ignitionTagBridge: MemoryTagBridge
   simScanDraft: string
   simulatedScan: { readonly seq: number; readonly value: string } | undefined
@@ -906,6 +958,9 @@ function createWorkbenchState(): WorkbenchState {
     inspectMode: false,
     previewMode: 'desktop',
     ignitionGatewayConnected: true,
+    ignitionPerspectiveDark: false,
+    ignitionReauthOpen: false,
+    handheldOfflineQueue: false,
     ignitionTagBridge: createMemoryTagBridge(),
     simScanDraft: 'LOC-A01',
     simulatedScan: undefined,
@@ -1326,6 +1381,9 @@ function buildActiveViewOptions(
     previewMode: st.previewMode,
     ignitionTagBridge: st.ignitionTagBridge,
     ignitionGatewayConnected: st.ignitionGatewayConnected,
+    ignitionPerspectiveDark: st.ignitionPerspectiveDark,
+    ignitionReauthOpen: st.ignitionReauthOpen,
+    handheldOfflineQueue: st.handheldOfflineQueue,
     simScanDraft: st.simScanDraft,
     simulatedScan: st.simulatedScan,
     onOpenStackInDesign: (stackId) => {
@@ -1357,6 +1415,18 @@ function buildActiveViewOptions(
     },
     onToggleIgnitionGateway: () => {
       st.ignitionGatewayConnected = !st.ignitionGatewayConnected
+      onRender()
+    },
+    onToggleIgnitionDark: () => {
+      st.ignitionPerspectiveDark = !st.ignitionPerspectiveDark
+      onRender()
+    },
+    onToggleIgnitionReauth: () => {
+      st.ignitionReauthOpen = !st.ignitionReauthOpen
+      onRender()
+    },
+    onToggleHandheldOfflineQueue: () => {
+      st.handheldOfflineQueue = !st.handheldOfflineQueue
       onRender()
     },
     onResetIgnitionTags: () => {
@@ -1448,6 +1518,59 @@ function renderWorkbenchGovernanceModals(
             onRender()
           }}
         />
+      ) : null}
+      {st.ignitionReauthOpen ? (
+        <ModalDialog
+          title="JD Edwards session expired (Simulated 444)"
+          onCancel={() => {
+            st.ignitionReauthOpen = false
+            onRender()
+          }}
+          footer={
+            <>
+              <Button
+                variant="secondary"
+                onPress={() => {
+                  st.ignitionReauthOpen = false
+                  onRender()
+                }}
+              >
+                Cancel
+              </Button>
+              <Button
+                variant="primary"
+                onPress={() => {
+                  st.ignitionReauthOpen = false
+                  onRender()
+                }}
+              >
+                Sign in &amp; resume
+              </Button>
+            </>
+          }
+        >
+          <div mix={simReauthForm} data-ignition-reauth-sim="true">
+            <Banner
+              tone="warning"
+              headline="Simulated HTTP 444 AIS token expiry"
+              guidance="Your active StackSession and unsaved HMI entries remain mounted while the operator re-authenticates."
+            />
+            <TextField
+              id="sim-ign-reauth-user"
+              label="JD Edwards User ID"
+              value={e1.user.userId}
+              onChange={() => undefined}
+            />
+            <TextField
+              id="sim-ign-reauth-pass"
+              label="Password"
+              type="password"
+              value=""
+              placeholder="Enter password to refresh Gateway session"
+              onChange={() => undefined}
+            />
+          </div>
+        </ModalDialog>
       ) : null}
     </>
   )
@@ -1682,9 +1805,9 @@ const docGroup = css({
   display: 'flex',
   alignItems: 'center',
   gap: '6px',
-  flex: '1 1 220px',
-  minWidth: '200px',
-  maxWidth: '380px',
+  flex: '1 1 260px',
+  minWidth: '220px',
+  maxWidth: '440px',
 })
 const orchToolbarBrand = css({
   display: 'flex',
@@ -1722,8 +1845,8 @@ const pickerSelect = css({
   fontSize: '13px',
   fontWeight: 500,
   flex: 1,
-  minWidth: '140px',
-  paddingRight: '26px',
+  minWidth: '175px',
+  paddingRight: '32px',
   textOverflow: 'ellipsis',
 })
 const createHeader = css({
@@ -1923,4 +2046,11 @@ const ignitionDeviceScreen = css({
   background: color.page,
   padding: '14px',
   boxSizing: 'border-box',
+})
+const offlineQueuePreviewBanner = css({
+  marginBottom: '10px',
+})
+const simReauthForm = css({
+  display: 'grid',
+  gap: '10px',
 })

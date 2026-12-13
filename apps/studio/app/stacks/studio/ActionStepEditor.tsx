@@ -643,7 +643,7 @@ function renderMessagingStepEditor(
         id={`${idPrefix}-msg-url`}
         label="EnterpriseOne Parameterized URL"
         value={urlText}
-        placeholder="https://jde.example/jde/E1Menu.maf?..."
+        placeholder="https://jde.example/jde/E1Menu.maf?…"
         onChange={(val) => onReplace({ ...step, parameterizedURL: val })}
       />
       <TextField

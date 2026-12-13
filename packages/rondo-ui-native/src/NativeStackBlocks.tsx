@@ -1,6 +1,6 @@
 /** @jsxImportSource react */
 import { type ReactNode } from 'react'
-import { Pressable, StyleSheet, View } from 'react-native'
+import { Image, Pressable, StyleSheet, View } from 'react-native'
 
 import { assertNever } from '@tamesystems/rondo-host'
 import {
@@ -89,6 +89,7 @@ export interface NativeBlockCallbacks {
         | undefined
       >)
     | undefined
+  readonly onSharePdf?: ((fileName: string, dataUri: string) => void | Promise<void>) | undefined
 }
 
 function tr(cb: NativeBlockCallbacks, key: string, fallback: string): string {
@@ -758,7 +759,7 @@ function renderNativeNoteComposer(
         multiline
         numberOfLines={2}
         onChangeText={(next) => cb.session.setState(draftKey, next)}
-        placeholder="Enter note text to append to F00165"
+        placeholder="Enter note text…"
         testID={`field-note-${block.id}`}
         value={draft}
       />
@@ -787,6 +788,7 @@ function renderNativeAttachmentPreview(
   blockId: string,
   stateKey: string,
   ctx: EvalContext,
+  cb: NativeBlockCallbacks,
 ): ReactNode {
   const raw = readPath(ctx.state, `__mo_preview_${stateKey}`)
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -796,6 +798,7 @@ function renderNativeAttachmentPreview(
     readonly fileName?: unknown
     readonly mimeType?: unknown
     readonly byteLength?: unknown
+    readonly dataUri?: unknown
   }
   const name = formatDisplayValue(rec.fileName)
   if (name === '') {
@@ -804,12 +807,36 @@ function renderNativeAttachmentPreview(
   const kb =
     typeof rec.byteLength === 'number' ? `${Math.max(1, Math.round(rec.byteLength / 1024))} KB` : ''
   const mime = formatDisplayValue(rec.mimeType)
+  const dataUri = formatDisplayValue(rec.dataUri)
+  const isImage = mime.toLowerCase().startsWith('image/') && dataUri !== ''
+  const isPdf = mime.toLowerCase() === 'application/pdf' && dataUri !== ''
   return (
-    <DocumentCard
-      subtitle={[mime, kb].filter(Boolean).join(' · ') || 'Ready to view'}
-      testID={`mo-preview-${blockId}`}
-      title={`Downloaded: ${name}`}
-    />
+    <Surface testID={`mo-preview-${blockId}`}>
+      <DocumentCard
+        subtitle={[mime, kb].filter(Boolean).join(' · ') || 'Ready to view'}
+        title={`Downloaded: ${name}`}
+      />
+      {isImage ? (
+        <Image
+          accessibilityLabel={`Preview of ${name}`}
+          resizeMode="contain"
+          source={{ uri: dataUri }}
+          style={styles.attachmentPreviewImage}
+          testID={`mo-preview-image-${blockId}`}
+        />
+      ) : null}
+      {isPdf && cb.onSharePdf !== undefined ? (
+        <NativeButton
+          fullWidth
+          label="Open / Share PDF"
+          onPress={() => {
+            void cb.onSharePdf?.(name, dataUri)
+          }}
+          testID={`mo-preview-pdf-${blockId}`}
+          variant="filled"
+        />
+      ) : null}
+    </Surface>
   )
 }
 
@@ -937,13 +964,9 @@ function renderAttachmentsBlock(
         />
       ) : null}
       {noteText !== '' ? (
-        <DocumentCard
-          subtitle={noteText}
-          testID={`mo-note-${block.id}`}
-          title="Media Object Note"
-        />
+        <DocumentCard subtitle={noteText} testID={`mo-note-${block.id}`} title="Record Note" />
       ) : null}
-      {renderNativeAttachmentPreview(block.id, stateKey, ctx)}
+      {renderNativeAttachmentPreview(block.id, stateKey, ctx, cb)}
       {items.length === 0 ? (
         <DocumentCard title={block.emptyMessage ?? 'No attachments loaded'} />
       ) : (
@@ -1222,6 +1245,182 @@ type BlockRendererMap = {
   ) => ReactNode
 }
 
+function formatNativeEscalationNote(
+  decision: ReturnType<typeof evaluateApprovalDecision>,
+): string | undefined {
+  if (decision.authorized || decision.requiredTier === undefined) {
+    return undefined
+  }
+  if (decision.hasAmount) {
+    return `Role "${decision.requiredTier.role}" is required to approve $${decision.amount.toLocaleString('en-US')}.`
+  }
+  return `Approval requires the "${decision.requiredTier.role}" role (${decision.requiredTier.label}).`
+}
+
+function resolveSlaBadgeTone(status: 'ok' | 'warning' | 'breached'): NativeTone {
+  if (status === 'breached') {
+    return 'danger'
+  }
+  return status === 'warning' ? 'warning' : 'info'
+}
+
+function formatSlaBadgeLabel(decision: ReturnType<typeof evaluateApprovalDecision>): string {
+  if (decision.slaStatus === 'breached') {
+    return decision.hoursElapsed !== undefined
+      ? `SLA Breached (${Math.round(decision.hoursElapsed)}h)`
+      : 'SLA Breached'
+  }
+  if (decision.hoursRemaining !== undefined) {
+    return `SLA ${Math.max(0, Math.round(decision.hoursRemaining))}h left`
+  }
+  return 'Within SLA'
+}
+
+function renderNativeDecisionSlaBadge(
+  decision: ReturnType<typeof evaluateApprovalDecision>,
+  blockId: string,
+): ReactNode {
+  if (decision.slaStatus === 'none') {
+    return null
+  }
+  return (
+    <StatusBadge
+      label={formatSlaBadgeLabel(decision)}
+      testID={`decision-sla-${blockId}`}
+      tone={resolveSlaBadgeTone(decision.slaStatus)}
+    />
+  )
+}
+
+function renderNativeDecisionActions(options: {
+  readonly blockId: string
+  readonly policy: NonNullable<NonNullable<StackSession['activeApprovals']>[string]>
+  readonly busy: boolean
+  readonly authorized: boolean
+  readonly canReject: boolean
+  readonly session: StackSession
+}): ReactNode {
+  const { blockId, policy, busy, authorized, canReject, session } = options
+  const rejectBinding = policy.rejectBinding?.trim() ?? ''
+  return (
+    <View style={styles.decisionActionsGap}>
+      <NativeButton
+        disabled={busy || !authorized}
+        fullWidth
+        label="Approve"
+        onPress={() =>
+          void session.runActions([
+            {
+              type: 'callOrchestration',
+              binding: policy.approveBinding,
+              inputs: policy.approveInputs,
+              confirm: true,
+            },
+          ])
+        }
+        testID={`decision-approve-${blockId}`}
+        variant="filled"
+      />
+      {rejectBinding !== '' ? (
+        <NativeButton
+          disabled={busy || !authorized || !canReject}
+          fullWidth
+          label="Reject"
+          onPress={() =>
+            void session.runActions([
+              {
+                type: 'callOrchestration',
+                binding: rejectBinding,
+                inputs: policy.rejectInputs ?? policy.approveInputs,
+                confirm: true,
+              },
+            ])
+          }
+          testID={`decision-reject-${blockId}`}
+          variant="danger"
+        />
+      ) : null}
+    </View>
+  )
+}
+
+function renderNativeDecisionHeader(
+  title: string,
+  decision: ReturnType<typeof evaluateApprovalDecision>,
+  blockId: string,
+): ReactNode {
+  const escalationNote = formatNativeEscalationNote(decision)
+  return (
+    <>
+      <View style={styles.chartRowHead}>
+        <NativeText variant="heading">{title}</NativeText>
+        <View style={styles.decisionBadgeRow}>
+          <StatusBadge
+            label={decision.authorized ? 'Authorized' : 'Escalation Required'}
+            tone={decision.authorized ? 'success' : 'warning'}
+          />
+          {renderNativeDecisionSlaBadge(decision, blockId)}
+        </View>
+      </View>
+      {decision.requiredTier ? (
+        <NativeText variant="meta">
+          {`${decision.requiredTier.label} (${decision.requiredTier.role})`}
+        </NativeText>
+      ) : null}
+      {escalationNote !== undefined ? (
+        <NativeText variant="meta">{escalationNote}</NativeText>
+      ) : null}
+    </>
+  )
+}
+
+function renderNativeDecisionBarBlock(
+  block: Extract<StackBlock, { kind: 'decisionBar' }>,
+  ctx: EvalContext,
+  cb: NativeBlockCallbacks,
+): ReactNode {
+  const policy = cb.session.activeApprovals?.[block.policyId]
+  if (policy === undefined) {
+    return (
+      <Notice
+        key={block.id}
+        title={`Approval policy "${block.policyId}" not found`}
+        tone="warning"
+      />
+    )
+  }
+  const decision = evaluateApprovalDecision(policy, ctx, {
+    submittedAtExpr: block.submittedAtExpr,
+  })
+  const reasonKey = policy.reasonStateKey?.trim() || `__approval_reason_${block.id}`
+  const reasonText = formatDisplayValue(readPath(ctx.state, reasonKey))
+  const requireReason = policy.requireReasonOnReject !== false
+  const canReject = !requireReason || reasonText.trim() !== ''
+  return (
+    <Surface key={block.id} testID={`block-${block.id}`}>
+      {renderNativeDecisionHeader(block.title ?? policy.label, decision, block.id)}
+      <NativeTextField
+        editable={!cb.busy && decision.authorized}
+        label={requireReason ? 'Decision justification (required to reject)' : 'Decision notes'}
+        multiline
+        numberOfLines={2}
+        onChangeText={(next) => cb.session.setState(reasonKey, next)}
+        placeholder="Record approval or rejection rationale…"
+        testID={`decision-reason-${block.id}`}
+        value={reasonText}
+      />
+      {renderNativeDecisionActions({
+        blockId: block.id,
+        policy,
+        busy: cb.busy,
+        authorized: decision.authorized,
+        canReject,
+        session: cb.session,
+      })}
+    </Surface>
+  )
+}
+
 const NATIVE_BLOCK_RENDERERS: BlockRendererMap = {
   banner: (block, ctx) => renderBannerBlock(block, ctx),
   section: (block, ctx, cb) => renderSectionBlock(block, ctx, cb),
@@ -1237,55 +1436,7 @@ const NATIVE_BLOCK_RENDERERS: BlockRendererMap = {
   chart: (block, ctx, cb) => (
     <NativeBarChartSurface key={block.id} block={block} cb={cb} ctx={ctx} />
   ),
-  decisionBar: (block, ctx, cb) => {
-    const policy = cb.session.activeApprovals?.[block.policyId]
-    if (policy === undefined) {
-      return (
-        <Notice
-          key={block.id}
-          title={`Approval policy "${block.policyId}" not found`}
-          tone="warning"
-        />
-      )
-    }
-    const decision = evaluateApprovalDecision(policy, ctx, {
-      submittedAtExpr: block.submittedAtExpr,
-    })
-    return (
-      <Surface key={block.id} testID={`block-${block.id}`}>
-        <View style={styles.chartRowHead}>
-          <NativeText variant="heading">{block.title ?? policy.label}</NativeText>
-          <StatusBadge
-            label={decision.authorized ? 'Authorized' : 'Escalation Required'}
-            tone={decision.authorized ? 'success' : 'warning'}
-          />
-        </View>
-        {decision.requiredTier ? (
-          <NativeText variant="meta">
-            {`${decision.requiredTier.label} (${decision.requiredTier.role})`}
-          </NativeText>
-        ) : null}
-        <FullWidthActions>
-          <NativeButton
-            disabled={cb.busy || !decision.authorized}
-            fullWidth
-            label="Approve"
-            onPress={() =>
-              void cb.session.runActions([
-                {
-                  type: 'callOrchestration',
-                  binding: policy.approveBinding,
-                  inputs: policy.approveInputs,
-                  confirm: true,
-                },
-              ])
-            }
-            variant="filled"
-          />
-        </FullWidthActions>
-      </Surface>
-    )
-  },
+  decisionBar: (block, ctx, cb) => renderNativeDecisionBarBlock(block, ctx, cb),
 }
 
 function renderNativeBlockByKind(
@@ -1345,5 +1496,20 @@ const styles = StyleSheet.create({
   chartFill: {
     height: 12,
     borderRadius: m.radiusBadge,
+  },
+  attachmentPreviewImage: {
+    width: '100%',
+    height: 200,
+    borderRadius: m.radiusMd,
+  },
+  decisionBadgeRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: m.space1,
+    alignItems: 'center',
+  },
+  decisionActionsGap: {
+    gap: m.space4,
+    width: '100%',
   },
 })

@@ -1,6 +1,6 @@
 import { css } from 'remix/component'
 
-import { color, font } from '@tamesystems/rondo-ui'
+import { color, density, font } from '@tamesystems/rondo-ui'
 
 export const stackGap = css({ display: 'grid', gap: '12px', minWidth: 0 })
 export const singleColumn = css({ display: 'grid', gap: '12px', minWidth: 0 })
@@ -157,7 +157,7 @@ export const factItem = css({ display: 'grid', gap: '2px' })
 export const factLabel = css({ fontSize: '12px', color: color.textSecondary, fontWeight: 500 })
 export const factValue = css({
   margin: 0,
-  fontSize: '14px',
+  fontSize: density.bodyFontSize,
   fontWeight: 600,
   color: color.text,
   fontVariantNumeric: 'tabular-nums',
@@ -170,12 +170,13 @@ export const factPreviewValue = css({
 export const tableStyle = css({
   width: '100%',
   borderCollapse: 'collapse',
-  fontSize: '13px',
+  fontSize: 'var(--e1-font-body, 13px)',
   fontVariantNumeric: 'tabular-nums',
 })
 export const thStyle = css({
   textAlign: 'left',
   padding: '8px 10px',
+  height: density.rowHeight,
   background: color.surfaceSubtle,
   borderBottom: `1px solid ${color.border}`,
   color: color.textSecondary,
@@ -266,10 +267,12 @@ export const thButton = css({
   '&:focus-visible': { outline: `2px solid ${color.focus}` },
 })
 export const trStyle = css({
+  height: density.rowHeight,
   '&:hover': { background: color.surfaceSubtle },
 })
 export const tdStyle = css({
   padding: '8px 10px',
+  minHeight: density.rowHeight,
   borderBottom: `1px solid ${color.border}`,
   color: color.text,
   whiteSpace: 'nowrap',
@@ -333,10 +336,10 @@ export const gridValidationText = css({
   alignItems: 'center',
   gap: '6px',
 })
-export const checkboxCell = css({ width: '36px', textAlign: 'center', padding: '6px 8px' })
+export const checkboxCell = css({ width: '40px', textAlign: 'center', padding: '6px 8px' })
 export const checkboxInput = css({
-  width: '15px',
-  height: '15px',
+  width: density.checkboxSize,
+  height: density.checkboxSize,
   accentColor: color.brand,
   cursor: 'pointer',
 })

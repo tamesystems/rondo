@@ -156,6 +156,7 @@ export default defineConfig({
         excludeFiles: ['**/*.test.tsx', '**/testing.tsx'],
         rules: {
           'e1-rules/operator-copy-hygiene': 'error',
+          'e1-rules/no-hidden-file-input': 'error',
         },
       },
       {

@@ -204,7 +204,7 @@ export function ConfirmPanel({
   return (
     <Notice
       actions={
-        <FullWidthActions>
+        <View style={styles.confirmActionsGap}>
           <NativeButton
             disabled={busy || cancel.disabled}
             fullWidth
@@ -222,7 +222,7 @@ export function ConfirmPanel({
             testID={resolveChildTestId(confirm.testID, testID, 'confirm')}
             variant={confirmVariant}
           />
-        </FullWidthActions>
+        </View>
       }
       message={message}
       testID={testID}
@@ -723,9 +723,81 @@ function buildOfflineSummary(
   }
 }
 
+function renderOfflineEntryCard(options: {
+  readonly entry: OfflineQueueEntry
+  readonly busy: boolean
+  readonly isOnline: boolean
+  readonly armedDiscard: boolean
+  readonly onRetry: () => void
+  readonly onArmDiscard: () => void
+  readonly onCancelDiscard: () => void
+  readonly onConfirmDiscard: () => void
+}): ReactNode {
+  const { entry, busy, isOnline, armedDiscard } = options
+  return (
+    <Surface key={entry.id} testID={`offline-entry-${entry.id}`}>
+      <View style={styles.recordHead}>
+        <View style={styles.frameTitleCol}>
+          <NativeText variant="label">{entry.label}</NativeText>
+          <NativeText variant="meta">{entry.orchestration}</NativeText>
+        </View>
+        <StatusBadge
+          label={offlineEntryLabel(entry.status)}
+          tone={offlineEntryTone(entry.status)}
+        />
+      </View>
+      {entry.lastError ? <NativeText variant="meta">{entry.lastError}</NativeText> : null}
+      {armedDiscard ? (
+        <View style={styles.confirmActionsGap} testID={`offline-discard-guard-${entry.id}`}>
+          <NativeText variant="meta">
+            Discarding removes this queued write from the device without sending it to JD Edwards.
+          </NativeText>
+          <View style={styles.destructiveRowGap}>
+            <NativeButton
+              compact
+              disabled={busy}
+              label="Keep"
+              onPress={options.onCancelDiscard}
+              testID={`offline-discard-cancel-${entry.id}`}
+              variant="tonal"
+            />
+            <NativeButton
+              compact
+              disabled={busy}
+              label="Confirm Discard"
+              onPress={options.onConfirmDiscard}
+              testID={`offline-discard-confirm-${entry.id}`}
+              variant="danger"
+            />
+          </View>
+        </View>
+      ) : (
+        <View style={styles.destructiveRowGap}>
+          <NativeButton
+            compact
+            disabled={busy || !isOnline}
+            label="Retry"
+            onPress={options.onRetry}
+            testID={`offline-retry-${entry.id}`}
+            variant="filled"
+          />
+          <NativeButton
+            compact
+            disabled={busy}
+            label="Discard"
+            onPress={options.onArmDiscard}
+            testID={`offline-discard-${entry.id}`}
+            variant="danger"
+          />
+        </View>
+      )}
+    </Surface>
+  )
+}
+
 /**
  * Operator-visible offline store-and-forward outbox bar and conflict resolution sheet.
- * Never silently discards JDE rejections; every conflicted write requires explicit Retry or Discard.
+ * Never silently discards JDE rejections; every conflicted write requires explicit Retry or 2-step Discard.
  */
 export function OfflineOutboxPanel({
   isOnline,
@@ -737,6 +809,7 @@ export function OfflineOutboxPanel({
   testID = 'native-offline-outbox',
 }: OfflineOutboxPanelProps) {
   const [sheetOpen, setSheetOpen] = useState(false)
+  const [armedDiscardId, setArmedDiscardId] = useState<string | undefined>(undefined)
   if (isOnline && entries.length === 0) {
     return null
   }
@@ -776,7 +849,10 @@ export function OfflineOutboxPanel({
         ) : null}
       </Surface>
       <TaskSheet
-        onClose={() => setSheetOpen(false)}
+        onClose={() => {
+          setArmedDiscardId(undefined)
+          setSheetOpen(false)
+        }}
         open={sheetOpen}
         subtitle="FIFO store-and-forward queue for JD Edwards"
         testID="offline-outbox-sheet"
@@ -785,39 +861,24 @@ export function OfflineOutboxPanel({
         {entries.length === 0 ? (
           <NativeText variant="body">All queued transactions have been cleared.</NativeText>
         ) : (
-          entries.map((entry) => (
-            <Surface key={entry.id} testID={`offline-entry-${entry.id}`}>
-              <View style={styles.recordHead}>
-                <View style={styles.frameTitleCol}>
-                  <NativeText variant="label">{entry.label}</NativeText>
-                  <NativeText variant="meta">{entry.orchestration}</NativeText>
-                </View>
-                <StatusBadge
-                  label={offlineEntryLabel(entry.status)}
-                  tone={offlineEntryTone(entry.status)}
-                />
-              </View>
-              {entry.lastError ? <NativeText variant="meta">{entry.lastError}</NativeText> : null}
-              <View style={styles.recordActions}>
-                <NativeButton
-                  compact
-                  disabled={busy || !isOnline}
-                  label="Retry"
-                  onPress={() => onRetryEntry(entry.id)}
-                  testID={`offline-retry-${entry.id}`}
-                  variant="filled"
-                />
-                <NativeButton
-                  compact
-                  disabled={busy}
-                  label="Discard"
-                  onPress={() => onDiscardEntry(entry.id)}
-                  testID={`offline-discard-${entry.id}`}
-                  variant="danger"
-                />
-              </View>
-            </Surface>
-          ))
+          entries.map((entry) =>
+            renderOfflineEntryCard({
+              entry,
+              busy,
+              isOnline,
+              armedDiscard: armedDiscardId === entry.id,
+              onRetry: () => {
+                setArmedDiscardId(undefined)
+                onRetryEntry(entry.id)
+              },
+              onArmDiscard: () => setArmedDiscardId(entry.id),
+              onCancelDiscard: () => setArmedDiscardId(undefined),
+              onConfirmDiscard: () => {
+                setArmedDiscardId(undefined)
+                onDiscardEntry(entry.id)
+              },
+            }),
+          )
         )}
       </TaskSheet>
     </View>
@@ -915,6 +976,16 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
     gap: m.space2,
     paddingTop: m.space1,
+  },
+  confirmActionsGap: {
+    gap: m.space4,
+    width: '100%',
+  },
+  destructiveRowGap: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: m.space4,
+    paddingTop: m.space2,
   },
   statusScreen: {
     flex: 1,

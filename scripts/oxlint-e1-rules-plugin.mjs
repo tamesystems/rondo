@@ -2,6 +2,7 @@
 // - e1-rules/no-process-env: keep env reads at config/build boundaries, never in browser runtime code.
 // - e1-rules/no-tls-disable: never disable TLS verification in production or tooling code.
 // - e1-rules/operator-copy-hygiene: enforce specific button labels, Unicode ellipsis, and actionable errors.
+// - e1-rules/no-hidden-file-input: never hide file upload inputs with `display: 'none'` (breaks keyboard focus).
 
 const vagueButtonLabels = new Set(['ok', 'proceed', 'execute', 'yes'])
 const genericErrorCopy = /^(?:something went wrong|invalid input)[.!]?$/i
@@ -14,6 +15,7 @@ const copyPropNames = new Set([
   'description',
   'error',
   'warning',
+  'placeholder',
 ])
 
 function keyName(node) {
@@ -168,11 +170,59 @@ const operatorCopyHygiene = {
   },
 }
 
+function isDisplayNoneProp(prop) {
+  return (
+    prop.type === 'Property' &&
+    !prop.computed &&
+    keyName(prop.key) === 'display' &&
+    prop.value?.type === 'Literal' &&
+    prop.value.value === 'none'
+  )
+}
+
+function getCssObjectArg(init) {
+  if (init?.type !== 'CallExpression' || init.callee?.name !== 'css') {
+    return null
+  }
+  const arg = init.arguments?.[0]
+  return arg?.type === 'ObjectExpression' ? arg : null
+}
+
+const noHiddenFileInput = {
+  meta: {
+    type: 'problem',
+    messages: {
+      forbidden:
+        "Do not hide file inputs with display: 'none'; use an sr-only accessible class so keyboard Tab focus still reaches the control.",
+    },
+    schema: [],
+  },
+  create(context) {
+    return {
+      VariableDeclarator(node) {
+        if (node.id?.type !== 'Identifier' || !/fileinput/i.test(node.id.name)) {
+          return
+        }
+        const arg = getCssObjectArg(node.init)
+        if (!arg) {
+          return
+        }
+        for (const prop of arg.properties) {
+          if (isDisplayNoneProp(prop)) {
+            context.report({ node: prop, messageId: 'forbidden' })
+          }
+        }
+      },
+    }
+  },
+}
+
 export default {
   meta: { name: 'e1-rules' },
   rules: {
     'no-process-env': noProcessEnv,
     'no-tls-disable': noTlsDisable,
     'operator-copy-hygiene': operatorCopyHygiene,
+    'no-hidden-file-input': noHiddenFileInput,
   },
 }

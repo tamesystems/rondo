@@ -28,7 +28,7 @@ import {
   type StackRuntimeEnv,
 } from './bulk-recovery.ts'
 import type { JdeOutcomeStatus } from './classify.ts'
-import { evaluateText, type EvalContext } from './eval.ts'
+import { evaluateText, formatDisplayValue, type EvalContext } from './eval.ts'
 import type { StackTagBridge } from './ignition-tags.ts'
 import type { JournalRunRecord } from './mutation-journal.ts'
 import {
@@ -1589,6 +1589,53 @@ function syncRuntimeOnRender(options: {
   return undefined
 }
 
+function hmiTagTone(quality: string): Tone {
+  if (quality === 'good') {
+    return 'success'
+  }
+  if (quality === 'uncertain') {
+    return 'warning'
+  }
+  return quality === 'bad' ? 'danger' : 'neutral'
+}
+
+function renderHmiLiveTagStrip(
+  spec: StackSpec,
+  viewport: StackRendererProps['viewport'],
+  ctx: EvalContext,
+): RemixNode {
+  if (viewport !== 'hmi') {
+    return null
+  }
+  const declared = Object.entries(spec.tags ?? {})
+  if (declared.length === 0) {
+    return null
+  }
+  const tagMap = ctx.tags ?? {}
+  return (
+    <section aria-label="Live PLC Tags" data-hmi-tag-strip="true" mix={hmiTagStrip}>
+      {declared.map(([key, tagSpec]) => {
+        const reading = tagMap[key]
+        const quality = reading?.quality ?? 'unknown'
+        const rawVal = reading?.value
+        const displayVal =
+          rawVal === null || rawVal === undefined ? '—' : formatDisplayValue(rawVal)
+        return (
+          <div key={key} data-hmi-tag={key} mix={hmiTagChip}>
+            <span mix={hmiTagLabel}>{tagSpec.label}</span>
+            <strong mix={hmiTagValue}>{displayVal}</strong>
+            <StatusBadge
+              icon={quality === 'good' ? 'check' : 'alert'}
+              tone={hmiTagTone(quality)}
+              label={quality.toUpperCase()}
+            />
+          </div>
+        )
+      })}
+    </section>
+  )
+}
+
 function renderStackBody(options: {
   readonly spec: StackSpec
   readonly activeCard: StackSpec['cards'][number]
@@ -1638,6 +1685,7 @@ function renderStackBody(options: {
   }
   return (
     <>
+      {renderHmiLiveTagStrip(spec, callbacks.viewport, ctx)}
       {renderRuntimeChrome(
         spec,
         activeCard,
@@ -2021,6 +2069,35 @@ const rendererRoot = css({
   gap: '12px',
   minWidth: 0,
   containerType: 'inline-size',
+})
+const hmiTagStrip = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  gap: '8px',
+  padding: '8px 10px',
+  borderRadius: '8px',
+  border: `1px solid ${color.border}`,
+  background: color.surface,
+})
+const hmiTagChip = css({
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '8px',
+  padding: '6px 10px',
+  borderRadius: '6px',
+  border: `1px solid ${color.border}`,
+  background: color.surfaceSubtle,
+})
+const hmiTagLabel = css({
+  fontSize: '13px',
+  fontWeight: 600,
+  color: color.textSecondary,
+})
+const hmiTagValue = css({
+  fontSize: '16px',
+  fontWeight: 700,
+  color: color.text,
+  fontVariantNumeric: 'tabular-nums',
 })
 const noticeStack = css({ display: 'grid', gap: '4px' })
 const supportRow = css({ display: 'flex', justifyContent: 'flex-end' })

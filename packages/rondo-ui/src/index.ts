@@ -91,7 +91,9 @@ export {
   select,
   tone,
   twoColumns,
+  typeScale,
   visuallyHidden,
+  zIndex,
   type ThemeMode,
   type Tone,
 } from './styles.ts'

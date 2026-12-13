@@ -22,6 +22,7 @@ import {
   Button,
   color,
   darkThemeScope,
+  hmiDensityScope,
   ModalDialog,
   requestRender,
   SelectField,
@@ -497,6 +498,15 @@ function renderHostStageBody(options: {
   )
 }
 
+function needsLiveCatalogLoad(
+  props: E1StackPlayerProps,
+  staticCount: number,
+  liveCatalog: LiveCatalogState,
+  liveCatalogKey: string,
+): boolean {
+  return props.mode === 'catalog' && staticCount === 0 && liveCatalog.loadedKey !== liveCatalogKey
+}
+
 /**
  * Pure Remix 3 host rendered inside Ignition Perspective's `E1StackPlayerBridge`.
  * Preserves unsaved `StackSession` state across inline `444` re-authentication and live tag ticks.
@@ -540,11 +550,7 @@ export function IgnitionStackHost(handle: Handle<IgnitionStackHostProps>) {
     const { e1, runtimeEnv } = ensureHostConnections(conn, props, openReauth)
     const staticSpecs = props.catalogSpecs ?? []
     const liveCatalogKey = `${conn.key}|${e1.user.userId}|${props.stackId ?? ''}`
-    if (
-      props.mode === 'catalog' &&
-      staticSpecs.length === 0 &&
-      liveCatalog.loadedKey !== liveCatalogKey
-    ) {
+    if (needsLiveCatalogLoad(props, staticSpecs.length, liveCatalog, liveCatalogKey)) {
       liveCatalog.loadedKey = liveCatalogKey
       liveCatalog.loading = true
       handle.queueTask(() =>
@@ -561,11 +567,13 @@ export function IgnitionStackHost(handle: Handle<IgnitionStackHostProps>) {
     }
     const { spec, error } = resolveActiveSpec(props, selectedCatalogId, liveCatalog)
     const isDark = isDarkPerspectiveTheme(props.theme)
+    const isHmi = (props.viewport ?? 'hmi') === 'hmi'
 
     return (
       <div
         data-e1-ignition-theme={isDark ? 'dark' : 'light'}
-        mix={[hostShell, isDark ? darkThemeScope : undefined]}
+        data-e1-ignition-density={isHmi ? 'hmi' : 'standard'}
+        mix={[hostShell, isHmi ? hmiDensityScope : undefined, isDark ? darkThemeScope : undefined]}
       >
         {renderCatalogSelectorBar({
           mode: props.mode,

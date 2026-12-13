@@ -67,4 +67,52 @@ describe('e1-rules oxlint plugin', () => {
       }),
     ).toEqual([])
   })
+
+  it('flags hiddenFileInput css declarations using display: none', () => {
+    const rule = plugin.rules['no-hidden-file-input']
+    expect(
+      runRule(rule, 'VariableDeclarator', {
+        id: { type: 'Identifier', name: 'hiddenFileInput' },
+        init: {
+          type: 'CallExpression',
+          callee: { type: 'Identifier', name: 'css' },
+          arguments: [
+            {
+              type: 'ObjectExpression',
+              properties: [
+                {
+                  type: 'Property',
+                  computed: false,
+                  key: { type: 'Identifier', name: 'display' },
+                  value: { type: 'Literal', value: 'none' },
+                },
+              ],
+            },
+          ],
+        },
+      }),
+    ).toEqual(['forbidden'])
+    expect(
+      runRule(rule, 'VariableDeclarator', {
+        id: { type: 'Identifier', name: 'hiddenFileInput' },
+        init: {
+          type: 'CallExpression',
+          callee: { type: 'Identifier', name: 'css' },
+          arguments: [
+            {
+              type: 'ObjectExpression',
+              properties: [
+                {
+                  type: 'Property',
+                  computed: false,
+                  key: { type: 'Identifier', name: 'opacity' },
+                  value: { type: 'Literal', value: 0 },
+                },
+              ],
+            },
+          ],
+        },
+      }),
+    ).toEqual([])
+  })
 })

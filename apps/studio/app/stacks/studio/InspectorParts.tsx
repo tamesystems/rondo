@@ -3809,6 +3809,7 @@ export function ScriptInspectorPanel(
 const formGrid = css({ display: 'grid', gap: '12px', minWidth: 0 })
 const btnRow = css({ display: 'flex', flexWrap: 'wrap', gap: '8px', paddingTop: '4px' })
 const fileBtnLabel = css({
+  position: 'relative',
   display: 'inline-flex',
   alignItems: 'center',
   height: '30px',
@@ -3821,8 +3822,20 @@ const fileBtnLabel = css({
   fontWeight: 600,
   cursor: 'pointer',
   '&:hover': { background: color.surfaceSubtle },
+  '&:focus-within': { outline: `2px solid ${color.focus}`, outlineOffset: '2px' },
 })
-const hiddenFileInput = css({ display: 'none' })
+const hiddenFileInput = css({
+  position: 'absolute',
+  width: '1px',
+  height: '1px',
+  padding: 0,
+  margin: '-1px',
+  overflow: 'hidden',
+  clip: 'rect(0 0 0 0)',
+  whiteSpace: 'nowrap',
+  border: 0,
+  opacity: 0,
+})
 const dangerRow = css({ paddingTop: '8px', borderTop: `1px solid ${color.border}` })
 const metaLine = css({ margin: 0, fontSize: '12px' })
 const monoInline = css({ fontFamily: font.mono, fontSize: '12px' })

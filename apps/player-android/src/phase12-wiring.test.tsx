@@ -276,6 +276,12 @@ describe('Phase 12 — Last-mile mobile wiring (offline UI, camera scan, ZPL pri
 
     await act(async () => {
       findByTestId(root, 'offline-discard-off-1').props['onPress']()
+      await flushMicrotasks(4)
+    })
+    // First tap arms the 2-step discard guard without dropping the entry
+    expect(findByTestId(root, 'offline-discard-guard-off-1')).toBeTruthy()
+    await act(async () => {
+      findByTestId(root, 'offline-discard-confirm-off-1').props['onPress']()
       await flushMicrotasks(10)
     })
 

@@ -2232,7 +2232,7 @@ const monoHeaderId = css({
   borderRadius: '4px',
   background: color.surfaceSubtle,
   color: color.textSecondary,
-  '@media (max-width: 1180px)': { display: 'none' },
+  '@media (max-width: 1500px)': { display: 'none' },
 })
 const mutedTiny = css({ fontSize: '11px', color: color.textSecondary })
 const studioSubBar = css({
@@ -2346,6 +2346,9 @@ const workbenchGrid = css({
   minHeight: '520px',
   minWidth: 0,
   '@media (max-width: 1200px)': {
+    gridTemplateColumns: '228px minmax(0, 1fr)',
+  },
+  '@media (max-width: 900px)': {
     gridTemplateColumns: 'minmax(0, 1fr)',
   },
 })
@@ -2368,6 +2371,9 @@ const workbenchNoInspector = css({
   minHeight: '520px',
   minWidth: 0,
   '@media (max-width: 1200px)': {
+    gridTemplateColumns: '228px minmax(0, 1fr)',
+  },
+  '@media (max-width: 900px)': {
     gridTemplateColumns: 'minmax(0, 1fr)',
   },
 })
@@ -2543,12 +2549,12 @@ const sidebar = css({
   minWidth: 0,
   minHeight: 0,
   overflow: 'hidden',
-  '@media (max-width: 1200px)': {
+  '@media (max-width: 900px)': {
     position: 'absolute',
     top: 0,
     bottom: 0,
     left: 0,
-    width: 'min(280px, 82vw)',
+    width: 'min(264px, 82vw)',
     zIndex: 25,
     boxShadow: '0 8px 28px rgb(22 21 19 / 0.18)',
   },
