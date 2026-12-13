@@ -166,6 +166,40 @@ function renderBlockTree(
   return nodes
 }
 
+function renderPhase20OutlineSection(
+  spec: StackSpec,
+  onSelect: (selection: StackSelection) => void,
+): RemixNode {
+  const jumpToPhase20 = (section: string) => {
+    onSelect({ kind: 'stack' })
+    queueMicrotask(() => {
+      document
+        .querySelector<HTMLElement>(`[data-phase20-editor="${section}"]`)
+        ?.scrollIntoView?.({ block: 'nearest' })
+    })
+  }
+  const items: readonly (readonly [string, string, number])[] = [
+    ['resources', 'Reactive Resources', Object.keys(spec.resources ?? {}).length],
+    ['signals', 'Live Signals', Object.keys(spec.signals ?? {}).length],
+    ['transactions', 'Multi-Step Flows', Object.keys(spec.transactions ?? {}).length],
+    ['approvals', 'Approval Rules', Object.keys(spec.approvals ?? {}).length],
+  ]
+  return (
+    <div mix={railSection}>
+      <div mix={railHeading}>Workflow &amp; Live Rules</div>
+      {items.map(([section, label, count]) =>
+        OutlineItem({
+          key: `p20-${section}`,
+          label,
+          meta: String(count),
+          selected: false,
+          onPress: () => jumpToPhase20(section),
+        }),
+      )}
+    </div>
+  )
+}
+
 /** Left Studio Outline & Stack Resources rail (Cards, Block Tree, Orchestrations, Scripts). */
 export function StudioOutlineRail(handle: Handle<StudioOutlineRailProps>) {
   return () => {
@@ -236,6 +270,8 @@ export function StudioOutlineRail(handle: Handle<StudioOutlineRailProps>) {
               })
             )}
           </div>
+
+          {renderPhase20OutlineSection(spec, onSelect)}
 
           <div mix={railSection}>
             <div mix={railHeadingRow}>

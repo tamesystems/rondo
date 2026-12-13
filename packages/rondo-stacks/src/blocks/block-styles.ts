@@ -34,7 +34,49 @@ export const selectableBox = css({
   transition: 'outline-color 80ms ease, background-color 80ms ease',
   cursor: 'pointer',
   '&:hover': { outline: `1px solid ${color.focus}` },
+  '&:hover > [data-canvas-microbar="true"], &:focus-within > [data-canvas-microbar="true"], &[data-edit-selected="true"] > [data-canvas-microbar="true"]':
+    {
+      opacity: 1,
+      pointerEvents: 'auto',
+    },
   '&:focus-visible': { outline: `2px solid ${color.focus}` },
+})
+export const microToolbar = css({
+  position: 'absolute',
+  top: '-12px',
+  right: '8px',
+  zIndex: 8,
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '2px',
+  padding: '2px 4px',
+  borderRadius: '6px',
+  border: `1px solid ${color.borderStrong}`,
+  background: color.surface,
+  boxShadow: '0 2px 6px rgba(22, 21, 19, 0.14)',
+  opacity: 0,
+  pointerEvents: 'none',
+  transition: 'opacity 120ms ease',
+})
+export const microToolBtn = css({
+  appearance: 'none',
+  margin: 0,
+  width: '22px',
+  height: '22px',
+  padding: 0,
+  borderRadius: '4px',
+  border: 'none',
+  background: 'transparent',
+  color: color.textSecondary,
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  cursor: 'pointer',
+  '&:hover': { background: color.surfaceSubtle, color: color.text },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+})
+export const microToolDanger = css({
+  '&:hover': { background: color.dangerTint, color: color.dangerText },
 })
 export const selectableSelected = css({
   outline: `2px solid ${color.brand}`,

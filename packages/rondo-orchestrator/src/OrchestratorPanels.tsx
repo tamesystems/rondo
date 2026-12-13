@@ -6,6 +6,7 @@ import {
   color,
   font,
   Icon,
+  ModalDialog,
   SegmentedControl,
   SelectField,
   StatusBadge,
@@ -839,8 +840,34 @@ function renderTransformationMapper(
     onUpdateStep,
   } = props
   const sources = collectMappableSources(doc)
+  const wireModal =
+    wireMapperOpen && onToggleWireMapper ? (
+      <ModalDialog
+        title={`Visual Wire Mapper — ${step.name}`}
+        subtitle="Connect upstream outputs to step inputs and configure DataSet loops."
+        size="xl"
+        onCancel={onToggleWireMapper}
+        footer={
+          <Button size="sm" variant="primary" onPress={onToggleWireMapper}>
+            Done
+          </Button>
+        }
+      >
+        <WireMapper
+          doc={doc}
+          step={step}
+          samplePayload={samplePayload}
+          onUpsertTransformation={onUpsert}
+          onRemoveTransformation={onRemove}
+          onUpdateIterateOver={(stepId, iterateOver) =>
+            onUpdateStep(stepId, (s) => ({ ...s, iterateOver }))
+          }
+        />
+      </ModalDialog>
+    ) : null
+
   let body: RemixNode
-  if (wireMapperOpen) {
+  if (wireMapperOpen && !onToggleWireMapper) {
     body = (
       <WireMapper
         doc={doc}
@@ -925,6 +952,7 @@ function renderTransformationMapper(
         </div>
       </div>
       {body}
+      {wireModal}
     </div>
   )
 }

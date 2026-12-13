@@ -1265,7 +1265,7 @@ export const STACK_TEMPLATES: readonly StackTemplateOption[] = [
     category: 'Real-World BA',
     icon: 'checkCircle',
     description:
-      'Hawkins Inc. / Quest pattern: F0101 duplicate Tax ID check, UDC-validated credit setup, confirmed creation, and Credit Team email handoff.',
+      'Duplicate Tax ID validation against F0101, UDC-validated credit setup, confirmed customer creation, and Credit Team email handoff.',
     build: buildCustomerOnboardingStack,
   },
   {
@@ -1274,7 +1274,7 @@ export const STACK_TEMPLATES: readonly StackTemplateOption[] = [
     category: 'Real-World BA',
     icon: 'search',
     description:
-      'Martin Marietta BLUEPRINT 4D pattern: asset barcode scan, meter hours, GPS geofence, signature, GT1201 notes, and offline-capable P13714 WO creation.',
+      'Field asset barcode scan, meter hours, GPS geofence, signature capture, equipment notes, and offline-capable P13714 work order creation.',
     build: buildCamEquipmentInspectionStack,
   },
   {
@@ -1283,7 +1283,7 @@ export const STACK_TEMPLATES: readonly StackTemplateOption[] = [
     category: 'Real-World BA',
     icon: 'check',
     description:
-      'Belt Railway & FCL BLUEPRINT 4D pattern: cross-filtered F0411 exception workbench, tolerance chart, GT0411 notes drawer, and Buyer email escalation.',
+      'Cross-filtered F0411 invoice exception workbench with tolerance chart, voucher notes drawer, and Buyer email escalation.',
     build: buildApVoucherExceptionsStack,
   },
   {
@@ -1292,7 +1292,7 @@ export const STACK_TEMPLATES: readonly StackTemplateOption[] = [
     category: 'Real-World BA',
     icon: 'check',
     description:
-      'Paul Mueller Company INFOCUS pattern: 1-click P41240 count launch, F4141 variance queue, and electronic P4114 adjustment approval or recount.',
+      'One-click P41240 count launch, F4141 variance queue, and electronic P4114 adjustment approval or recount.',
     build: buildCycleCountApprovalStack,
   },
   {
@@ -1301,7 +1301,7 @@ export const STACK_TEMPLATES: readonly StackTemplateOption[] = [
     category: 'Real-World BA',
     icon: 'upload',
     description:
-      'Hadrian Mfg. & Cardinal Glass pattern: multi-EPC UHF RFID carton sweep, carrier route update, P4205 ship confirmation, and ZPL pallet label printing.',
+      'Multi-EPC UHF RFID carton sweep, carrier route update, P4205 ship confirmation, and ZPL pallet label printing.',
     build: buildRfidShipConfirmStack,
   },
   {
@@ -1310,7 +1310,7 @@ export const STACK_TEMPLATES: readonly StackTemplateOption[] = [
     category: 'Real-World BA',
     icon: 'checkCircle',
     description:
-      'Oracle / Quest INFOCUS pattern: reactive F4108 expiring lot queue, inline split CoA PDF viewer, 2-step QA disposition Saga, and role-tiered release approval.',
+      'Reactive F4108 expiring lot queue with inline split CoA PDF viewer, 2-step QA disposition flow, and role-tiered release approval.',
     build: buildLotQaDispositionStack,
   },
   {
@@ -1319,7 +1319,7 @@ export const STACK_TEMPLATES: readonly StackTemplateOption[] = [
     category: 'Real-World BA',
     icon: 'activity',
     description:
-      'AMPI & Hadrian Mfg. pattern: continuous gatewayStream checkweigher SPC window, OPC-UA scale quality gate, and confirmed P3711 exception logging with PLC ack.',
+      'Continuous checkweigher SPC window with OPC-UA scale quality gate and confirmed P3711 exception logging with PLC acknowledgment.',
     build: buildCheckweigherSpcMonitorStack,
   },
   {
@@ -1328,7 +1328,7 @@ export const STACK_TEMPLATES: readonly StackTemplateOption[] = [
     category: 'Real-World BA',
     icon: 'panelRight',
     description:
-      'Fluidmaster & external staging portal pattern: live CafeOne P48013 parent-row signal listener, reactive impacted F4211 orders, and tiered CSR hold/sync decisions.',
+      'Live CafeOne P48013 parent-row listener with reactive impacted F4211 sales orders and tiered CSR hold/sync decisions.',
     build: buildSupplyChainCafeOneStack,
   },
 ]

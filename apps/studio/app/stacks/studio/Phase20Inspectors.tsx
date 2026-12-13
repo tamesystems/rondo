@@ -190,6 +190,91 @@ function renderSignalsSection(spec: StackSpec, onPatch: (patch: StackPatch) => v
   )
 }
 
+function renderTransactionStepEditors(options: {
+  readonly txKey: string
+  readonly tx: TransactionSpec
+  readonly bindings: readonly { readonly value: string; readonly label: string }[]
+  readonly onPatch: (patch: StackPatch) => void
+}): RemixNode {
+  const { txKey, tx, bindings, onPatch } = options
+  const addStep = () => {
+    const firstBinding = bindings[0]?.value
+    if (firstBinding === undefined) {
+      return
+    }
+    const nextStep: TransactionSpec['steps'][number] = {
+      id: `step${tx.steps.length + 1}`,
+      label: `Step ${tx.steps.length + 1}`,
+      kind: 'orchestration',
+      binding: firstBinding,
+      inputs: {},
+    }
+    onPatch({
+      op: 'setTransaction',
+      key: txKey,
+      transaction: { ...tx, steps: [...tx.steps, nextStep] },
+    })
+  }
+  return (
+    <div mix={inlineList}>
+      {tx.steps.map((step, i) => {
+        const updateStep = (next: TransactionSpec['steps'][number]) => {
+          const steps = tx.steps.map((entry, idx) => (idx === i ? next : entry))
+          onPatch({ op: 'setTransaction', key: txKey, transaction: { ...tx, steps } })
+        }
+        const removeStep = () => {
+          const steps = tx.steps.filter((_, idx) => idx !== i)
+          onPatch({ op: 'setTransaction', key: txKey, transaction: { ...tx, steps } })
+        }
+        return (
+          <div key={step.id} mix={nestedRowCard}>
+            <div mix={headerRow}>
+              <span mix={subLabel}>{`Step ${i + 1}`}</span>
+              {tx.steps.length > 1 ? (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  ariaLabel={`Remove step ${step.label}`}
+                  onPress={removeStep}
+                >
+                  <Icon name="trash" size={12} />
+                </Button>
+              ) : null}
+            </div>
+            <TextField
+              id={`p20-tx-${txKey}-step-${i}-label`}
+              label="Step label"
+              value={step.label}
+              onChange={(label) => updateStep({ ...step, label })}
+            />
+            {step.kind === 'orchestration' ? (
+              <SelectField
+                id={`p20-tx-${txKey}-step-${i}-bind`}
+                label="Binding"
+                value={step.binding}
+                options={
+                  bindings.some((b) => b.value === step.binding)
+                    ? bindings
+                    : [{ value: step.binding, label: step.binding }, ...bindings]
+                }
+                onChange={(binding) => updateStep({ ...step, binding })}
+              />
+            ) : (
+              <StatusBadge tone="info" icon="info" label={`Attachment · ${step.structure}`} />
+            )}
+          </div>
+        )
+      })}
+      <div>
+        <Button size="sm" variant="ghost" disabled={bindings.length === 0} onPress={addStep}>
+          <Icon name="plus" size={12} />
+          Add step
+        </Button>
+      </div>
+    </div>
+  )
+}
+
 function renderTransactionsSection(
   spec: StackSpec,
   onPatch: (patch: StackPatch) => void,
@@ -220,7 +305,7 @@ function renderTransactionsSection(
   return (
     <div mix={boxStyle} data-phase20-editor="transactions">
       <div mix={headerRow}>
-        <span mix={boxTitle}>{`Durable Transactions / Sagas (${entries.length})`}</span>
+        <span mix={boxTitle}>{`Multi-Step Flows (${entries.length})`}</span>
         <Button
           size="sm"
           variant="secondary"
@@ -228,11 +313,11 @@ function renderTransactionsSection(
           onPress={addTransaction}
         >
           <Icon name="plus" size={12} />
-          Add Transaction
+          Add Flow
         </Button>
       </div>
       <p mix={[muted, metaCopy]}>
-        Checkpoint-before-dispatch multi-step JDE sagas with $step.&lt;id&gt;.* output chaining and
+        Checkpoint-before-dispatch multi-step JDE flows with $step.&lt;id&gt;.* output chaining and
         crash/network step recovery.
       </p>
       {entries.map(([key, tx]) => (
@@ -252,22 +337,13 @@ function renderTransactionsSection(
           </div>
           <TextField
             id={`p20-tx-label-${key}`}
-            label="Transaction label"
+            label="Flow label"
             value={tx.label}
             onChange={(label) =>
               onPatch({ op: 'setTransaction', key, transaction: { ...tx, label } })
             }
           />
-          <div mix={stepChipWrap}>
-            {tx.steps.map((step, i) => (
-              <StatusBadge
-                key={step.id}
-                tone="info"
-                icon="info"
-                label={`${i + 1}. ${step.label} → ${step.kind === 'orchestration' ? step.binding : step.structure}`}
-              />
-            ))}
-          </div>
+          {renderTransactionStepEditors({ txKey: key, tx, bindings, onPatch })}
         </div>
       ))}
     </div>
@@ -277,6 +353,104 @@ function renderTransactionsSection(
 interface ApprovalsEditorProps {
   readonly spec: StackSpec
   readonly onPatch: (patch: StackPatch) => void
+}
+
+function renderApprovalTierEditors(options: {
+  readonly policyKey: string
+  readonly policy: ApprovalPolicySpec
+  readonly onPatch: (patch: StackPatch) => void
+}): RemixNode {
+  const { policyKey, policy, onPatch } = options
+  const addTier = () => {
+    const nextTier: ApprovalTierSpec = {
+      id: `tier-${policy.tiers.length + 1}`,
+      label: `Tier ${policy.tiers.length + 1}`,
+      role: 'DIRECTOR',
+      slaHours: 24,
+    }
+    onPatch({
+      op: 'setApprovalPolicy',
+      key: policyKey,
+      policy: { ...policy, tiers: [...policy.tiers, nextTier] },
+    })
+  }
+  return (
+    <div mix={inlineList}>
+      {policy.tiers.map((tier, idx) => {
+        const updateTier = (patch: Partial<ApprovalTierSpec>) => {
+          const tiers = policy.tiers.map((t, i) => (i === idx ? { ...t, ...patch } : t))
+          onPatch({ op: 'setApprovalPolicy', key: policyKey, policy: { ...policy, tiers } })
+        }
+        const removeTier = () => {
+          const tiers = policy.tiers.filter((_, i) => i !== idx)
+          onPatch({ op: 'setApprovalPolicy', key: policyKey, policy: { ...policy, tiers } })
+        }
+        return (
+          <div key={tier.id} mix={nestedRowCard}>
+            <div mix={headerRow}>
+              <span mix={subLabel}>{`Tier ${idx + 1}`}</span>
+              {policy.tiers.length > 1 ? (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  ariaLabel={`Remove tier ${tier.label}`}
+                  onPress={removeTier}
+                >
+                  <Icon name="trash" size={12} />
+                </Button>
+              ) : null}
+            </div>
+            <div mix={twoUp}>
+              <TextField
+                id={`p20-tier-${policyKey}-${idx}-label`}
+                label="Tier label"
+                value={tier.label}
+                onChange={(label) => updateTier({ label })}
+              />
+              <TextField
+                id={`p20-tier-${policyKey}-${idx}-role`}
+                label="JDE role"
+                value={tier.role}
+                onChange={(role) => updateTier({ role })}
+              />
+            </div>
+            <div mix={twoUp}>
+              <TextField
+                id={`p20-tier-${policyKey}-${idx}-max`}
+                type="number"
+                label="Max amount (optional)"
+                value={tier.maxAmount !== undefined ? String(tier.maxAmount) : ''}
+                onChange={(raw) => {
+                  const num = Number(raw)
+                  updateTier({
+                    maxAmount: raw.trim() === '' || !Number.isFinite(num) ? undefined : num,
+                  })
+                }}
+              />
+              <TextField
+                id={`p20-tier-${policyKey}-${idx}-sla`}
+                type="number"
+                label="SLA hours"
+                value={tier.slaHours !== undefined ? String(tier.slaHours) : ''}
+                onChange={(raw) => {
+                  const num = Number(raw)
+                  updateTier({
+                    slaHours: raw.trim() === '' || !Number.isFinite(num) ? undefined : num,
+                  })
+                }}
+              />
+            </div>
+          </div>
+        )
+      })}
+      <div>
+        <Button size="sm" variant="ghost" onPress={addTier}>
+          <Icon name="plus" size={12} />
+          Add tier
+        </Button>
+      </div>
+    </div>
+  )
 }
 
 function ApprovalPoliciesEditor(handle: Handle<ApprovalsEditorProps>) {
@@ -380,16 +554,7 @@ function ApprovalPoliciesEditor(handle: Handle<ApprovalsEditorProps>) {
                 })
               }
             />
-            <div mix={stepChipWrap}>
-              {policy.tiers.map((tier) => (
-                <StatusBadge
-                  key={tier.id}
-                  tone="info"
-                  icon="info"
-                  label={`${tier.label} · ${tier.role}${tier.slaHours !== undefined ? ` (${tier.slaHours}h)` : ''}`}
-                />
-              ))}
-            </div>
+            {renderApprovalTierEditors({ policyKey: key, policy, onPatch })}
             {exportedPolicyId === key && exportedJson !== undefined ? (
               <pre mix={blueprintPre} data-testid={`jde-workflow-blueprint-${key}`}>
                 {exportedJson}
@@ -451,7 +616,15 @@ const subCardStyle = css({
   background: color.surface,
 })
 const monoKey = css({ fontFamily: font.mono, fontSize: '12px', fontWeight: 600 })
-const stepChipWrap = css({ display: 'flex', flexWrap: 'wrap', gap: '6px' })
+const inlineList = css({ display: 'grid', gap: '6px' })
+const nestedRowCard = css({
+  display: 'grid',
+  gap: '6px',
+  padding: '8px',
+  borderRadius: '5px',
+  border: `1px solid ${color.border}`,
+  background: color.surfaceSubtle,
+})
 const blueprintPre = css({
   margin: 0,
   padding: '8px',

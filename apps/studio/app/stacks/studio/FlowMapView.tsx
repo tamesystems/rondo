@@ -335,6 +335,122 @@ function renderCardNode(node: FlowCardNode, selected: boolean, props: FlowMapVie
   )
 }
 
+function renderCardTransitionSvg(nodes: readonly FlowCardNode[]): RemixNode {
+  if (nodes.length < 2) {
+    return null
+  }
+  const colW = 210
+  const nodeW = 160
+  const nodeH = 44
+  const padX = 24
+  const topY = 54
+  const svgW = Math.max(480, padX * 2 + nodes.length * colW - (colW - nodeW))
+  const svgH = 132
+  const indexById = new Map(nodes.map((n, i) => [n.card.id, i]))
+  const transitions: {
+    readonly from: number
+    readonly to: number
+    readonly label: string
+    readonly isDrawer: boolean
+  }[] = []
+  for (const node of nodes) {
+    for (const edge of node.edges) {
+      if (edge.targetCardId !== undefined) {
+        const to = indexById.get(edge.targetCardId)
+        if (to !== undefined && to !== node.index) {
+          transitions.push({
+            from: node.index,
+            to,
+            label: edge.triggerLabel,
+            isDrawer: edge.kind === 'drawer',
+          })
+        }
+      }
+    }
+  }
+  return (
+    <div mix={svgMapWrap}>
+      <svg
+        role="img"
+        aria-label="Card workflow transitions diagram"
+        viewBox={`0 0 ${svgW} ${svgH}`}
+        mix={svgMapEl}
+      >
+        <defs>
+          <marker
+            id="rondo-flow-arrow"
+            viewBox="0 0 10 10"
+            refX="8"
+            refY="5"
+            markerWidth="6"
+            markerHeight="6"
+            orient="auto-start-reverse"
+          >
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="currentColor" />
+          </marker>
+        </defs>
+        {transitions.map((tr, idx) => {
+          const x1 = padX + tr.from * colW + nodeW / 2
+          const x2 = padX + tr.to * colW + nodeW / 2
+          const forward = tr.to > tr.from
+          const yAnchor = forward ? topY : topY + nodeH
+          const arcY = forward ? Math.max(12, topY - 30 - (idx % 2) * 12) : topY + nodeH + 28
+          const d = `M ${x1} ${yAnchor} C ${x1} ${arcY}, ${x2} ${arcY}, ${x2} ${yAnchor}`
+          return (
+            <g key={`${tr.from}-${tr.to}-${idx}`} style={{ color: color.brand }}>
+              <path
+                d={d}
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-dasharray={tr.isDrawer ? '4 3' : undefined}
+                marker-end="url(#rondo-flow-arrow)"
+              />
+              <text
+                x={(x1 + x2) / 2}
+                y={forward ? arcY + 4 : arcY + 12}
+                text-anchor="middle"
+                fill="currentColor"
+                font-size="10"
+                font-weight="600"
+              >
+                {tr.label.slice(0, 18)}
+              </text>
+            </g>
+          )
+        })}
+        {nodes.map((node) => {
+          const x = padX + node.index * colW
+          return (
+            <g key={node.card.id}>
+              <rect
+                x={x}
+                y={topY}
+                width={nodeW}
+                height={nodeH}
+                rx="8"
+                fill="var(--e1-surface, #ffffff)"
+                stroke="var(--e1-brand, #00688c)"
+                stroke-width={node.isInitial ? '2' : '1.2'}
+              />
+              <text
+                x={x + nodeW / 2}
+                y={topY + 26}
+                text-anchor="middle"
+                fill="var(--e1-text, #161513)"
+                font-size="11.5"
+                font-weight="600"
+              >
+                {`${node.index + 1}. ${node.card.title.slice(0, 18)}`}
+              </text>
+            </g>
+          )
+        })}
+      </svg>
+    </div>
+  )
+}
+
 /** Interactive HyperCard-style card flow map showing cards, auto-load lookups, guards, and transitions. */
 export function renderFlowMapView(props: FlowMapViewProps): RemixNode {
   const nodes = extractCardFlowGraph(props.spec)
@@ -364,6 +480,8 @@ export function renderFlowMapView(props: FlowMapViewProps): RemixNode {
             </Button>
           </div>
         </div>
+
+        {renderCardTransitionSvg(nodes)}
 
         <div mix={flowGrid}>
           {nodes.map((node) => {
@@ -418,6 +536,19 @@ const navPill = css({
 })
 const flowSubtitle = css({ margin: 0, fontSize: '13px', lineHeight: 1.45 })
 const flowActions = css({ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 })
+const svgMapWrap = css({
+  overflowX: 'auto',
+  padding: '8px 12px',
+  borderRadius: '8px',
+  border: `1px solid ${color.border}`,
+  background: color.surface,
+})
+const svgMapEl = css({
+  display: 'block',
+  width: '100%',
+  height: '132px',
+  minWidth: '460px',
+})
 const flowGrid = css({
   display: 'grid',
   gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))',

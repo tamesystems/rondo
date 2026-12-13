@@ -58,6 +58,8 @@ describe('StacksWorkbenchApp', () => {
 
     clickButton(container, '+ New')
     root.flush()
+    clickButton(container, 'From JDE Data / Orchestration')
+    root.flush()
     expect(container.textContent).toContain('AIS discovery is not exposed in this environment')
 
     const nameInput = container.querySelector<HTMLInputElement>('#manual-orch-name')!
@@ -88,6 +90,8 @@ describe('StacksWorkbenchApp', () => {
     root.flush()
 
     clickButton(container, '+ New')
+    root.flush()
+    clickButton(container, 'From JDE Data / Orchestration')
     root.flush()
     clickButton(container, 'Discover via /discover.ais')
     await flushMicrotasks()
@@ -407,6 +411,66 @@ describe('StacksWorkbenchApp', () => {
     root.flush()
     expect(container.textContent).toContain('Spreadsheet Upload & Bulk Run')
     expect(container.textContent).toContain('Choose CSV or Excel file')
+
+    root.dispose()
+  })
+
+  it('provides 3-tab Create launcher, Orchestrator keepalive, Phase 20 outline shortcuts, Design viewports, and block micro-toolbar Undo toast', async () => {
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    root.render(<StacksWorkbenchApp enterpriseOne={createOfflineEnterpriseOne('BAUSER')} />)
+    root.flush()
+
+    // 1. 3-tab Create launcher with target pills & clean jargon-free template copy
+    clickButton(container, '+ New')
+    root.flush()
+    expect(
+      container.querySelector('[role="tablist"][aria-label="Create Stack source"]'),
+    ).not.toBeNull()
+    expect(container.textContent).not.toContain('BLUEPRINT 4D')
+    expect(container.textContent).not.toContain('INFOCUS')
+    clickButton(container, 'Ignition HMI')
+    root.flush()
+    expect(container.textContent).toContain('Work Order Completion + Scale Weight')
+
+    // 2. Keep OrchestratorStudio mounted across workspace switches
+    clickButton(container, 'Orchestrations')
+    root.flush()
+    expect(container.querySelector('[data-orchestrator-keepalive="true"]')).not.toBeNull()
+    clickButton(container, 'Design')
+    root.flush()
+    const keepalive = container.querySelector<HTMLElement>('[data-orchestrator-keepalive="true"]')
+    expect(keepalive).not.toBeNull()
+    expect(keepalive?.style.display).toBe('none')
+
+    // 3. Design mode unified Handheld & Ignition HMI viewport preview + Phase 20 Outline items
+    clickButton(container, 'Handheld 360px')
+    root.flush()
+    expect(container.querySelector('[data-e1-viewport="handheld"]')).not.toBeNull()
+    clickButton(container, 'Ignition HMI')
+    root.flush()
+    expect(container.querySelector('[data-e1-viewport="hmi"]')).not.toBeNull()
+
+    clickButton(container, 'Outline')
+    root.flush()
+    expect(container.textContent).toContain('Reactive Resources')
+    expect(container.textContent).toContain('Multi-Step Flows')
+    expect(container.textContent).toContain('Approval Rules')
+
+    // 4. Canvas micro-toolbar Delete triggers Undo Toast that restores the block
+    const deleteMicro = container.querySelector<HTMLButtonElement>(
+      '[data-canvas-microbar="true"] button[title="Delete"]',
+    )
+    expect(deleteMicro).not.toBeNull()
+    deleteMicro!.click()
+    root.flush()
+    const toast = container.querySelector('[data-studio-undo-toast="true"]')
+    expect(toast?.textContent).toContain('Removed block')
+    const undoBtn = toast?.querySelector<HTMLButtonElement>('button')
+    undoBtn?.click()
+    root.flush()
+    expect(container.querySelector('[data-studio-undo-toast="true"]')).toBeNull()
 
     root.dispose()
   })

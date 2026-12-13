@@ -193,5 +193,59 @@ describe('<OrchestratorStudio /> World-Class UI Flows (W1–W8)', () => {
     clickButton(container, 'Compile to Form Request')
     await flushMicrotasks()
     expect(container.textContent).toContain('Compiled to Form Request')
+
+    // Sprint 2: Inline-editable Form Actions (no static read-only chips)
+    const ctrlInput = container.querySelector<HTMLInputElement>(
+      'input[aria-label="Action 1 control ID"]',
+    )
+    expect(ctrlInput).not.toBeNull()
+  })
+
+  it('shows calm Read-Only Environment Mode pill for JPD920, avoids nested buttons on FlowCanvas, and opens wide SVG Wire Mapper modal', async () => {
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    roots.push(root)
+    root.render(
+      <OrchestratorStudio
+        studioClient={createOfflineStudioClient()}
+        enterpriseOne={{
+          user: { userId: 'PROD_BA', environment: 'JPD920' },
+          client: {
+            async invoke() {
+              return {}
+            },
+          },
+        }}
+      />,
+    )
+    root.flush()
+    await flushMicrotasks()
+    root.flush()
+
+    // Calm Environment Mode pill for PD
+    const envPill = container.querySelector('[data-env-mode="read-only"]')
+    expect(envPill?.textContent).toContain('Inspecting JPD920 · Read-Only')
+
+    // WCAG: zero nested <button> inside [role="button"] in FlowCanvas step cards
+    const stepCards = [...container.querySelectorAll('[data-step-id]')]
+    expect(stepCards.length).toBeGreaterThan(0)
+    for (const card of stepCards) {
+      expect(card.getAttribute('role')).not.toBe('button')
+    }
+
+    // Open Inspector (collapsed by default on narrow viewports) and launch Visual Wire Mapper modal
+    const showInsp = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
+      b.textContent?.includes('Show Inspector'),
+    )
+    showInsp?.click()
+    await flushMicrotasks()
+    root.flush()
+    clickButton(container, 'Visual Wire')
+    await flushMicrotasks()
+    root.flush()
+    const dialog = container.querySelector('dialog')
+    expect(dialog).not.toBeNull()
+    expect(dialog?.querySelector('svg[aria-label*="Visual variable mapping wires"]')).not.toBeNull()
   })
 })

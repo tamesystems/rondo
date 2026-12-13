@@ -1,6 +1,6 @@
 import { on, ref, type RemixNode } from 'remix/component'
 
-import { Button, muted } from '@tamesystems/rondo-ui'
+import { Button, Icon, muted } from '@tamesystems/rondo-ui'
 
 import { dragTargetKey, type StackDragTarget } from '../drag-candidates.ts'
 import { evaluatePredicate, type EvalContext } from '../eval.ts'
@@ -21,6 +21,9 @@ import {
   inspectSubTag,
   inspectTag,
   inspectWrapper,
+  microToolbar,
+  microToolBtn,
+  microToolDanger,
   selectableBox,
   selectableSelected,
   selectionPill,
@@ -154,6 +157,106 @@ function renderSelectableBadge(
   )
 }
 
+export interface BlockMicroToolbarActions {
+  readonly onMoveUp?: (() => void) | undefined
+  readonly onMoveDown?: (() => void) | undefined
+  readonly onDuplicate?: (() => void) | undefined
+  readonly onDelete?: (() => void) | undefined
+}
+
+function renderBlockMicroToolbar(
+  kindLabel: string,
+  actions: BlockMicroToolbarActions | undefined,
+): RemixNode {
+  if (
+    actions === undefined ||
+    (!actions.onMoveUp && !actions.onMoveDown && !actions.onDuplicate && !actions.onDelete)
+  ) {
+    return null
+  }
+  return (
+    <div
+      mix={[
+        microToolbar,
+        on('pointerdown', (event) => {
+          event.stopPropagation()
+        }),
+      ]}
+      data-canvas-microbar="true"
+    >
+      {actions.onMoveUp ? (
+        <button
+          type="button"
+          aria-label={`Move ${kindLabel} up`}
+          title="Move up"
+          mix={[
+            microToolBtn,
+            on('click', (event) => {
+              event.stopPropagation()
+              event.preventDefault()
+              actions.onMoveUp?.()
+            }),
+          ]}
+        >
+          <Icon name="arrowUp" size={12} />
+        </button>
+      ) : null}
+      {actions.onMoveDown ? (
+        <button
+          type="button"
+          aria-label={`Move ${kindLabel} down`}
+          title="Move down"
+          mix={[
+            microToolBtn,
+            on('click', (event) => {
+              event.stopPropagation()
+              event.preventDefault()
+              actions.onMoveDown?.()
+            }),
+          ]}
+        >
+          <Icon name="arrowDown" size={12} />
+        </button>
+      ) : null}
+      {actions.onDuplicate ? (
+        <button
+          type="button"
+          aria-label={`Duplicate ${kindLabel}`}
+          title="Duplicate"
+          mix={[
+            microToolBtn,
+            on('click', (event) => {
+              event.stopPropagation()
+              event.preventDefault()
+              actions.onDuplicate?.()
+            }),
+          ]}
+        >
+          <Icon name="copy" size={12} />
+        </button>
+      ) : null}
+      {actions.onDelete ? (
+        <button
+          type="button"
+          aria-label={`Delete ${kindLabel}`}
+          title="Delete"
+          mix={[
+            microToolBtn,
+            microToolDanger,
+            on('click', (event) => {
+              event.stopPropagation()
+              event.preventDefault()
+              actions.onDelete?.()
+            }),
+          ]}
+        >
+          <Icon name="trash" size={12} />
+        </button>
+      ) : null}
+    </div>
+  )
+}
+
 export function wrapSelectable(options: {
   readonly key: string
   readonly kindLabel: string
@@ -164,6 +267,7 @@ export function wrapSelectable(options: {
   readonly conditionalHidden?: boolean | undefined
   readonly inertInner?: boolean | undefined
   readonly inlineRename?: InlineRenameConfig | undefined
+  readonly microActions?: BlockMicroToolbarActions | undefined
   readonly onSelect: () => void
   readonly onDragPointerDown?: ((event: PointerEvent, sourceEl: HTMLElement) => void) | undefined
   readonly children: RemixNode
@@ -220,6 +324,7 @@ export function wrapSelectable(options: {
         options.conditionalHidden,
         rename,
       )}
+      {renderBlockMicroToolbar(options.kindLabel, options.microActions)}
       <div mix={options.inertInner ? inertInnerStyle : undefined}>{options.children}</div>
     </div>
   )
@@ -415,6 +520,24 @@ export function buildBlockInlineRename(
   return undefined
 }
 
+function buildBlockMicroActions(
+  editor: StackCanvasEditor,
+  cardId: string,
+  blockId: string,
+): BlockMicroToolbarActions | undefined {
+  if (!editor.onMoveBlock && !editor.onDuplicateBlock && !editor.onDeleteBlock) {
+    return undefined
+  }
+  return {
+    onMoveUp: editor.onMoveBlock ? () => editor.onMoveBlock?.(cardId, blockId, -1) : undefined,
+    onMoveDown: editor.onMoveBlock ? () => editor.onMoveBlock?.(cardId, blockId, 1) : undefined,
+    onDuplicate: editor.onDuplicateBlock
+      ? () => editor.onDuplicateBlock?.(cardId, blockId)
+      : undefined,
+    onDelete: editor.onDeleteBlock ? () => editor.onDeleteBlock?.(cardId, blockId) : undefined,
+  }
+}
+
 export function decorateBlockForCanvas(options: {
   readonly block: StackBlock
   readonly visible: boolean
@@ -483,6 +606,7 @@ export function decorateBlockForCanvas(options: {
     blockId: block.id,
   }
   const dragId = dragTargetKey(blockTarget)
+  const microActions = buildBlockMicroActions(editor, callbacks.cardId, block.id)
   return wrapSelectable({
     key: block.id,
     kindLabel,
@@ -492,6 +616,7 @@ export function decorateBlockForCanvas(options: {
     dragging: editor.activeDragId === dragId,
     conditionalHidden: !visible,
     inlineRename: buildBlockInlineRename(block, callbacks.cardId, editor),
+    microActions,
     onSelect: () => editor.onSelectBlock?.(callbacks.cardId, block.id),
     onDragPointerDown: editor.onDragPointerDown
       ? (event, el) => editor.onDragPointerDown?.(blockTarget, event, el)

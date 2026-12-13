@@ -63,6 +63,9 @@ export interface StackCanvasEditor {
     | ((cardId: string, parentBlockId: string, pane?: 'left' | 'right', label?: string) => void)
     | undefined
   readonly onInsertBlockAt?: ((cardId: string, index: number) => void) | undefined
+  readonly onMoveBlock?: ((cardId: string, blockId: string, direction: -1 | 1) => void) | undefined
+  readonly onDuplicateBlock?: ((cardId: string, blockId: string) => void) | undefined
+  readonly onDeleteBlock?: ((cardId: string, blockId: string) => void) | undefined
   readonly onDragPointerDown?:
     | ((target: StackDragTarget, event: PointerEvent, sourceEl: HTMLElement) => void)
     | undefined

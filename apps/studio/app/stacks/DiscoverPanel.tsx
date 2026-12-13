@@ -372,42 +372,177 @@ function OptionalDiscoverSection(handle: Handle<DiscoverPanelProps>) {
   }
 }
 
-function renderTemplatesSection(
-  existingIds: readonly string[],
-  onCreateStack: (spec: StackSpec) => void,
-): RemixNode {
-  const idSet = new Set(existingIds)
-  return (
-    <Section
-      state="current"
-      title="Start from a template"
-      description="Pick the layout closest to your workflow — every template works right away and can be customized visually. Hover any template to preview how it works."
-    >
-      <div mix={templateGrid}>
-        {STACK_TEMPLATES.map((tpl) => (
-          <button
-            key={tpl.id}
-            type="button"
-            mix={[
-              templateCard,
-              templateMiniTrigger,
-              on('click', () => onCreateStack(tpl.build(idSet))),
-            ]}
-          >
-            <TemplateMiniPreview templateId={tpl.id} />
-            <div mix={templateTopRow}>
-              <span mix={templateTitleGroup}>
-                <Icon name={tpl.icon} size={14} color={color.brand} />
-                <strong mix={templateTitle}>{tpl.title}</strong>
-              </span>
-              <span mix={templateCatPill}>{tpl.category}</span>
-            </div>
-            <span mix={[muted, templateDesc]}>{tpl.description}</span>
-          </button>
-        ))}
+type CreateLauncherTab = 'templates' | 'jde' | 'file'
+type TemplateTargetFilter = 'all' | 'e1' | 'handheld' | 'ignition'
+
+function templateTargetBucket(tpl: (typeof STACK_TEMPLATES)[number]): TemplateTargetFilter {
+  if (
+    tpl.category === 'Handheld' ||
+    tpl.id.startsWith('handheld-') ||
+    tpl.id === 'ba-cam-equipment-inspection' ||
+    tpl.id === 'ba-rfid-ship-confirm'
+  ) {
+    return 'handheld'
+  }
+  if (
+    tpl.category === 'Ignition HMI' ||
+    tpl.id.startsWith('ignition-') ||
+    tpl.id === 'ba-checkweigher-spc-monitor'
+  ) {
+    return 'ignition'
+  }
+  return 'e1'
+}
+
+function templateTargetLabel(bucket: TemplateTargetFilter): string {
+  if (bucket === 'handheld') {
+    return 'Handheld + E1'
+  }
+  if (bucket === 'ignition') {
+    return 'Ignition HMI'
+  }
+  return 'Classic Page'
+}
+
+function filterTemplates(
+  query: string,
+  targetFilter: TemplateTargetFilter,
+  categoryFilter: string,
+): readonly (typeof STACK_TEMPLATES)[number][] {
+  const needle = query.trim().toLowerCase()
+  return STACK_TEMPLATES.filter((tpl) => {
+    if (targetFilter !== 'all' && templateTargetBucket(tpl) !== targetFilter) {
+      return false
+    }
+    if (categoryFilter !== 'all' && tpl.category !== categoryFilter) {
+      return false
+    }
+    if (needle === '') {
+      return true
+    }
+    return (
+      tpl.title.toLowerCase().includes(needle) ||
+      tpl.description.toLowerCase().includes(needle) ||
+      tpl.category.toLowerCase().includes(needle)
+    )
+  })
+}
+
+const TARGET_PILLS: readonly (readonly [TemplateTargetFilter, string])[] = [
+  ['all', 'All targets'],
+  ['e1', 'Classic Page'],
+  ['handheld', 'Handheld'],
+  ['ignition', 'Ignition HMI'],
+]
+
+function TemplatesGallerySection(
+  handle: Handle<{
+    readonly existingIds: readonly string[]
+    readonly onCreateStack: (spec: StackSpec) => void
+  }>,
+) {
+  let query = ''
+  let targetFilter: TemplateTargetFilter = 'all'
+  let categoryFilter = 'all'
+  const categories = ['all', ...new Set(STACK_TEMPLATES.map((t) => t.category))]
+
+  return () => {
+    const idSet = new Set(handle.props.existingIds)
+    const visible = filterTemplates(query, targetFilter, categoryFilter)
+    return (
+      <div mix={panelGrid}>
+        <div mix={galleryFilterBar}>
+          <div mix={gallerySearchWrap}>
+            <TextField
+              id="template-gallery-search"
+              label="Search templates"
+              value={query}
+              placeholder="Search by workflow, JDE app, or table (e.g. P4108, AP, handheld)…"
+              onChange={(val) => {
+                query = val
+                requestRender(handle)
+              }}
+            />
+          </div>
+          <div mix={galleryPillGroup} role="group" aria-label="Filter templates by target">
+            {TARGET_PILLS.map(([bucket, label]) => (
+              <button
+                key={bucket}
+                type="button"
+                aria-pressed={targetFilter === bucket}
+                mix={[
+                  galleryPill,
+                  targetFilter === bucket ? galleryPillActive : undefined,
+                  on('click', () => {
+                    targetFilter = bucket
+                    requestRender(handle)
+                  }),
+                ]}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <div mix={galleryPillGroup} role="group" aria-label="Filter templates by domain">
+            {categories.map((cat) => (
+              <button
+                key={cat}
+                type="button"
+                aria-pressed={categoryFilter === cat}
+                mix={[
+                  galleryPill,
+                  categoryFilter === cat ? galleryPillActive : undefined,
+                  on('click', () => {
+                    categoryFilter = cat
+                    requestRender(handle)
+                  }),
+                ]}
+              >
+                {cat === 'all' ? `All (${STACK_TEMPLATES.length})` : cat}
+              </button>
+            ))}
+          </div>
+        </div>
+        {visible.length === 0 ? (
+          <Banner
+            tone="neutral"
+            headline="No templates match your search"
+            guidance="Clear the search term or switch target filters to browse all starter templates."
+          />
+        ) : (
+          <div mix={templateGrid}>
+            {visible.map((tpl) => {
+              const bucket = templateTargetBucket(tpl)
+              return (
+                <button
+                  key={tpl.id}
+                  type="button"
+                  mix={[
+                    templateCard,
+                    templateMiniTrigger,
+                    on('click', () => handle.props.onCreateStack(tpl.build(idSet))),
+                  ]}
+                >
+                  <TemplateMiniPreview templateId={tpl.id} />
+                  <div mix={templateTopRow}>
+                    <span mix={templateTitleGroup}>
+                      <Icon name={tpl.icon} size={14} color={color.brand} />
+                      <strong mix={templateTitle}>{tpl.title}</strong>
+                    </span>
+                  </div>
+                  <div mix={templateMetaPills}>
+                    <span mix={templateCatPill}>{templateTargetLabel(bucket)}</span>
+                    <span mix={templateCatPill}>{tpl.category}</span>
+                  </div>
+                  <span mix={[muted, templateDesc]}>{tpl.description}</span>
+                </button>
+              )
+            })}
+          </div>
+        )}
       </div>
-    </Section>
-  )
+    )
+  }
 }
 
 function LiveCallMasterDetailSection(handle: Handle<DiscoverPanelProps>) {
@@ -952,26 +1087,160 @@ function SpreadsheetStarterSection(
   )
 }
 
-/** Discovery-optional starter Stack builder: live JDE tables, spreadsheet wizard, templates, live-call wizard, manual definition, and `/discover.ais`. */
+const CREATE_TABS: readonly (readonly [
+  CreateLauncherTab,
+  string,
+  'layout' | 'database' | 'upload',
+])[] = [
+  ['templates', `Templates (${STACK_TEMPLATES.length})`, 'layout'],
+  ['jde', 'From JDE Data / Orchestration', 'database'],
+  ['file', 'From Excel / CSV File', 'upload'],
+]
+
+/** Task-first 3-tab starter Stack launcher: Templates gallery, JDE Data / Orchestration discovery, and Excel/CSV upload. */
 export function DiscoverPanel(handle: Handle<DiscoverPanelProps>) {
+  let activeTab: CreateLauncherTab = 'templates'
+
   return () => (
     <div mix={panelGrid}>
-      {renderLiveJdeTablesSection(handle.props.existingIds ?? [], handle.props.onCreateStack)}
-      <SpreadsheetStarterSection onCreateStack={handle.props.onCreateStack} />
-      {renderTemplatesSection(handle.props.existingIds ?? [], handle.props.onCreateStack)}
-      <LiveCallMasterDetailSection
-        client={handle.props.client}
-        existingIds={handle.props.existingIds}
-        onCreateStack={handle.props.onCreateStack}
-      />
-      <ManualBuilderSection onCreateStack={handle.props.onCreateStack} />
-      <OptionalDiscoverSection
-        client={handle.props.client}
-        onCreateStack={handle.props.onCreateStack}
-      />
+      <div role="tablist" aria-label="Create Stack source" mix={createTabStrip}>
+        {CREATE_TABS.map(([tabId, label, icon]) => {
+          const selected = activeTab === tabId
+          return (
+            <button
+              key={tabId}
+              type="button"
+              role="tab"
+              aria-selected={selected}
+              mix={[
+                selected ? createTabActive : createTabBtn,
+                on('click', () => {
+                  activeTab = tabId
+                  requestRender(handle)
+                }),
+              ]}
+            >
+              <Icon name={icon} size={14} />
+              <span>{label}</span>
+            </button>
+          )
+        })}
+      </div>
+      {activeTab === 'templates' ? (
+        <TemplatesGallerySection
+          existingIds={handle.props.existingIds ?? []}
+          onCreateStack={handle.props.onCreateStack}
+        />
+      ) : null}
+      {activeTab === 'jde' ? (
+        <div mix={panelGrid}>
+          {renderLiveJdeTablesSection(handle.props.existingIds ?? [], handle.props.onCreateStack)}
+          <OptionalDiscoverSection
+            client={handle.props.client}
+            onCreateStack={handle.props.onCreateStack}
+          />
+          <ManualBuilderSection onCreateStack={handle.props.onCreateStack} />
+          <LiveCallMasterDetailSection
+            client={handle.props.client}
+            existingIds={handle.props.existingIds}
+            onCreateStack={handle.props.onCreateStack}
+          />
+        </div>
+      ) : null}
+      {activeTab === 'file' ? (
+        <SpreadsheetStarterSection onCreateStack={handle.props.onCreateStack} />
+      ) : null}
     </div>
   )
 }
+
+const createTabStrip = css({
+  display: 'inline-flex',
+  flexWrap: 'wrap',
+  gap: '4px',
+  padding: '4px',
+  borderRadius: '8px',
+  background: color.surfaceSubtle,
+  border: `1px solid ${color.border}`,
+  justifySelf: 'start',
+})
+const createTabBtn = css({
+  appearance: 'none',
+  margin: 0,
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '6px',
+  padding: '6px 12px',
+  borderRadius: '6px',
+  border: 'none',
+  background: 'transparent',
+  color: color.textSecondary,
+  font: 'inherit',
+  fontSize: '13px',
+  fontWeight: 500,
+  cursor: 'pointer',
+  '&:hover': { background: color.surface, color: color.text },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+})
+const createTabActive = css({
+  appearance: 'none',
+  margin: 0,
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '6px',
+  padding: '6px 12px',
+  borderRadius: '6px',
+  border: 'none',
+  background: color.surface,
+  color: color.text,
+  font: 'inherit',
+  fontSize: '13px',
+  fontWeight: 600,
+  cursor: 'pointer',
+  boxShadow: '0 1px 2px rgba(20, 20, 20, 0.1)',
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+})
+const galleryFilterBar = css({
+  display: 'grid',
+  gap: '8px',
+  padding: '12px 14px',
+  borderRadius: '8px',
+  background: color.surface,
+  border: `1px solid ${color.border}`,
+})
+const gallerySearchWrap = css({ maxWidth: '460px' })
+const galleryPillGroup = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  gap: '6px',
+})
+const galleryPill = css({
+  appearance: 'none',
+  margin: 0,
+  padding: '4px 10px',
+  borderRadius: '999px',
+  border: `1px solid ${color.border}`,
+  background: color.surfaceSubtle,
+  color: color.textSecondary,
+  font: 'inherit',
+  fontSize: '12px',
+  fontWeight: 500,
+  cursor: 'pointer',
+  '&:hover': { borderColor: color.brand, color: color.text },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+})
+const galleryPillActive = css({
+  background: color.brandTint,
+  borderColor: color.brand,
+  color: color.brandHover,
+  fontWeight: 600,
+})
+const templateMetaPills = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  gap: '4px',
+  padding: '0 4px',
+})
 
 const panelGrid = css({ display: 'grid', gap: '14px', minWidth: 0 })
 const liveTableGrid = css({

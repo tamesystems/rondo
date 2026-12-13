@@ -615,6 +615,7 @@ export function LifecycleModal(handle: Handle<LifecycleModalProps>) {
     return (
       <ModalDialog
         title={`UDO Lifecycle & OMW — ${props.draft.name}`}
+        size="xl"
         onCancel={props.onClose}
         footer={
           <Button variant="secondary" onPress={props.onClose}>

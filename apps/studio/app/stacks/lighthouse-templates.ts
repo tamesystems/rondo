@@ -1275,7 +1275,7 @@ export function buildCycleCountApprovalStack(existingIds: ReadonlySet<string>): 
       subtitle:
         'One-click P41240 cycle count launch and electronic F4141 / P4114 variance sign-off',
       description:
-        'Eliminates 24-click cycle count creation and paper adjustment routing — inspired by Paul Mueller Company (Quest / INFOCUS, 80% setup time reduction).',
+        'Streamlines cycle count launch and electronic variance approval across P41240, F4141, and P4114.',
       targets: ['e1', 'android'],
     },
     orchestrations: {
@@ -1474,7 +1474,7 @@ export function buildRfidShipConfirmStack(existingIds: ReadonlySet<string>): Sta
       subtitle:
         'Multi-EPC UHF RFID carton sweep, route update, P4205 confirmation, and ZPL printing',
       description:
-        'Combines Hadrian Manufacturing RFID WMS sweeps (INFOCUS) with Cardinal Glass self-service route updates and carton labeling (BLUEPRINT 4D).',
+        'Combines multi-EPC UHF RFID carton sweeps with self-service carrier route updates, P4205 ship confirmation, and ZPL carton labeling.',
       targets: ['e1', 'android'],
     },
     orchestrations: {

@@ -188,14 +188,16 @@ function renderSettingsSection(options: {
   readonly onChangeField: (patch: Partial<AiCopilotConfig>) => void
 }): RemixNode {
   const preset = AI_COPILOT_PRESETS[options.config.provider]
+  const needsKey = preset.requiresKey && (options.config.apiKey ?? '').trim() === ''
   return (
     <div mix={settingsCard}>
       <div mix={settingsHead}>
         <span mix={settingsLabel}>
-          {`${options.managed ? 'Corporate gateway · ' : ''}Model: ${options.config.model || preset.defaultModel}`}
+          {`${options.managed ? 'Corporate gateway · ' : ''}${options.config.model || preset.defaultModel}${needsKey ? ' · API key needed' : ''}`}
         </span>
         <Button size="sm" variant="ghost" onPress={options.onToggle}>
-          {options.open ? 'Hide settings' : 'Configure LLM'}
+          <Icon name="sliders" size={12} />
+          {options.open ? 'Hide settings' : 'AI Settings'}
         </Button>
       </div>
       {options.open ? (
@@ -313,7 +315,7 @@ export function AiCopilotDrawer(handle: Handle<AiCopilotDrawerProps>) {
   })
   const initial = loadSavedProviderPrefs(envDefaults)
   let config: AiCopilotConfig = { ...initial, apiKey: '' }
-  let settingsOpen = AI_COPILOT_PRESETS[config.provider].requiresKey
+  let settingsOpen = false
   let turns: CopilotTurn[] = []
   let draft = ''
   let busy = false

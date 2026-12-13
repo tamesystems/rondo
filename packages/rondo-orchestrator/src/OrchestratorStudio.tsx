@@ -1684,6 +1684,24 @@ function renderPaneToggleButton(options: {
   )
 }
 
+function renderEnvironmentModePill(environment: string | undefined): RemixNode {
+  const env = (environment ?? 'JDV920').trim().toUpperCase()
+  const isProtected = /^(J?P[DYS]|PROD|UA)/i.test(env)
+  return (
+    <span
+      data-env-mode={isProtected ? 'read-only' : 'authoring'}
+      mix={[envModePill, isProtected ? envModeReadOnly : envModeAuthoring]}
+      title={
+        isProtected
+          ? `${env} is protected: inspection and dry-run only.`
+          : `${env} allows guarded local drafting and DV write operations.`
+      }
+    >
+      {isProtected ? `Inspecting ${env} · Read-Only` : `Authoring ${env}`}
+    </span>
+  )
+}
+
 function renderUnifiedStudioChrome(options: {
   readonly st: StudioWorkbenchState
   readonly client: StudioReadClient
@@ -1713,6 +1731,7 @@ function renderUnifiedStudioChrome(options: {
           })}
           {st.navTrail.length > 0 && draft ? renderBreadcrumbTrail(st, client, onRender) : null}
           {renderStudioTitleMeta(st, draft, stacks)}
+          {renderEnvironmentModePill(props.enterpriseOne?.user.environment)}
         </div>
         <div mix={studioTopRight}>
           {hasDoc ? renderDocumentActions({ st, history, original, props, onRender }) : null}
@@ -2157,13 +2176,33 @@ const studioChromeHeader = css({
   background: color.surface,
   borderBottom: `1px solid ${color.border}`,
 })
+const envModePill = css({
+  display: 'inline-flex',
+  alignItems: 'center',
+  padding: '2px 8px',
+  borderRadius: '999px',
+  fontSize: '11.5px',
+  fontWeight: 600,
+  whiteSpace: 'nowrap',
+  flexShrink: 0,
+})
+const envModeReadOnly = css({
+  background: color.neutralTint,
+  color: color.textSecondary,
+  border: `1px solid ${color.border}`,
+})
+const envModeAuthoring = css({
+  background: color.brandTint,
+  color: color.brandHover,
+  border: `1px solid ${color.brand}`,
+})
 const studioTopBar = css({
   display: 'flex',
   flexWrap: 'wrap',
   alignItems: 'center',
   justifyContent: 'space-between',
-  gap: '6px',
-  padding: '6px 10px',
+  gap: '5px 8px',
+  padding: '5px 10px',
   borderBottom: `1px solid ${color.border}`,
 })
 const studioTopLeft = css({
@@ -2198,12 +2237,13 @@ const monoHeaderId = css({
 const mutedTiny = css({ fontSize: '11px', color: color.textSecondary })
 const studioSubBar = css({
   display: 'flex',
-  flexWrap: 'wrap',
+  flexWrap: 'nowrap',
   alignItems: 'center',
   justifyContent: 'space-between',
   gap: '8px',
-  padding: '0 12px',
+  padding: '0 10px',
   background: color.surface,
+  overflowX: 'auto',
 })
 const subBarTools = css({
   display: 'flex',
@@ -2299,46 +2339,44 @@ const subToolActive = css({
   '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
 })
 const workbenchGrid = css({
+  position: 'relative',
   display: 'grid',
   gridTemplateColumns: '248px minmax(0, 1fr) 296px',
-  height: 'calc(100vh - 172px)',
-  minHeight: '560px',
+  height: 'calc(100dvh - 118px)',
+  minHeight: '520px',
   minWidth: 0,
-  '@media (max-width: 1180px)': {
-    gridTemplateColumns: '220px minmax(0, 1fr)',
-  },
-  '@media (max-width: 760px)': {
-    gridTemplateColumns: '1fr',
-    height: 'auto',
+  '@media (max-width: 1200px)': {
+    gridTemplateColumns: 'minmax(0, 1fr)',
   },
 })
 const workbenchNoCatalog = css({
+  position: 'relative',
   display: 'grid',
   gridTemplateColumns: 'minmax(0, 1fr) 296px',
-  height: 'calc(100vh - 172px)',
-  minHeight: '560px',
+  height: 'calc(100dvh - 118px)',
+  minHeight: '520px',
   minWidth: 0,
-  '@media (max-width: 820px)': {
-    gridTemplateColumns: '1fr',
-    height: 'auto',
+  '@media (max-width: 1200px)': {
+    gridTemplateColumns: 'minmax(0, 1fr)',
   },
 })
 const workbenchNoInspector = css({
+  position: 'relative',
   display: 'grid',
   gridTemplateColumns: '248px minmax(0, 1fr)',
-  height: 'calc(100vh - 172px)',
-  minHeight: '560px',
+  height: 'calc(100dvh - 118px)',
+  minHeight: '520px',
   minWidth: 0,
-  '@media (max-width: 760px)': {
-    gridTemplateColumns: '1fr',
-    height: 'auto',
+  '@media (max-width: 1200px)': {
+    gridTemplateColumns: 'minmax(0, 1fr)',
   },
 })
 const workbenchCenterOnly = css({
+  position: 'relative',
   display: 'grid',
   gridTemplateColumns: 'minmax(0, 1fr)',
-  height: 'calc(100vh - 172px)',
-  minHeight: '560px',
+  height: 'calc(100dvh - 118px)',
+  minHeight: '520px',
   minWidth: 0,
 })
 const facetRow = css({ display: 'flex', flexWrap: 'wrap', gap: '3px' })
@@ -2505,6 +2543,15 @@ const sidebar = css({
   minWidth: 0,
   minHeight: 0,
   overflow: 'hidden',
+  '@media (max-width: 1200px)': {
+    position: 'absolute',
+    top: 0,
+    bottom: 0,
+    left: 0,
+    width: 'min(280px, 82vw)',
+    zIndex: 25,
+    boxShadow: '0 8px 28px rgb(22 21 19 / 0.18)',
+  },
 })
 const sidebarTopControls = css({
   display: 'grid',
@@ -2673,10 +2720,14 @@ const inspectorPane = css({
   overflowY: 'auto',
   minWidth: 0,
   minHeight: 0,
-  '@media (max-width: 1180px)': {
-    gridColumn: '1 / -1',
-    borderLeft: 'none',
-    borderTop: `1px solid ${color.border}`,
+  '@media (max-width: 1200px)': {
+    position: 'absolute',
+    top: 0,
+    bottom: 0,
+    right: 0,
+    width: 'min(320px, 86vw)',
+    zIndex: 25,
+    boxShadow: '-8px 0 28px rgb(22 21 19 / 0.18)',
   },
 })
 const docTitle = css({ margin: 0, fontSize: '14.5px', fontWeight: 700, color: color.text })

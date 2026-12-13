@@ -198,6 +198,9 @@ interface CanvasStageOptions {
   readonly onQuickAddField: (card: StackCard, formId: string) => void
   readonly onQuickAddButton: (card: StackCard, blockId: string) => void
   readonly onQuickAddColumn: (card: StackCard, tableId: string) => void
+  readonly onMoveBlock?: ((cardId: string, blockId: string, direction: -1 | 1) => void) | undefined
+  readonly onDuplicateBlock?: ((cardId: string, blockId: string) => void) | undefined
+  readonly onDeleteBlock?: ((cardId: string, blockId: string) => void) | undefined
   readonly onOpenAddBlock: (target: AddBlockTarget | undefined) => void
   readonly onPickBlock: (kind: StackBlock['kind']) => void
   readonly onStepPreviewRow?: ((delta: -1 | 1) => void) | undefined
@@ -432,14 +435,26 @@ function renderCanvasHeaders(
   )
 }
 
-type CanvasViewportMode = 'full' | 'e1' | 'cafeone' | 'print'
+type CanvasViewportMode = 'full' | 'e1' | 'cafeone' | 'handheld' | 'hmi' | 'print'
 
 const VIEWPORT_OPTIONS: readonly { readonly id: CanvasViewportMode; readonly label: string }[] = [
   { id: 'full', label: 'Full' },
   { id: 'e1', label: 'E1 1000px' },
   { id: 'cafeone', label: 'CaféOne 640px' },
+  { id: 'handheld', label: 'Handheld 360px' },
+  { id: 'hmi', label: 'Ignition HMI' },
   { id: 'print', label: 'Print A4' },
 ]
+
+function resolveDesignRendererViewport(mode: CanvasViewportMode): 'desktop' | 'handheld' | 'hmi' {
+  if (mode === 'handheld') {
+    return 'handheld'
+  }
+  if (mode === 'hmi') {
+    return 'hmi'
+  }
+  return 'desktop'
+}
 
 function renderViewportSwitcher(
   mode: CanvasViewportMode,
@@ -500,6 +515,7 @@ function renderCanvasStage(opts: CanvasStageOptions): RemixNode {
           <StackRenderer
             spec={spec}
             enterpriseOne={opts.enterpriseOne}
+            viewport={resolveDesignRendererViewport(viewport)}
             editor={{
               activeCardId: activeCard.id,
               activeDragId: opts.activeDragId,
@@ -528,6 +544,9 @@ function renderCanvasStage(opts: CanvasStageOptions): RemixNode {
                   index,
                   label: `Insert at position ${index + 1}`,
                 }),
+              onMoveBlock: opts.onMoveBlock,
+              onDuplicateBlock: opts.onDuplicateBlock,
+              onDeleteBlock: opts.onDeleteBlock,
               onDragPointerDown: opts.onDragPointerDown,
             }}
           />
@@ -747,6 +766,7 @@ interface StudioWorkspaceProps {
   ) => void
   readonly onCloseOutline: () => void
   readonly onPatch: (patch: StackPatch, nextSelection?: StackSelection) => void
+  readonly onDeleteBlockWithToast?: ((cardId: string, blockId: string) => void) | undefined
   readonly onOpenAddBlock: (target: AddBlockTarget | undefined) => void
   readonly onDuplicateSelection: (selection: StackSelection) => void
   readonly onPreviewData: (entries: Readonly<Record<string, unknown>>) => void
@@ -818,6 +838,13 @@ function renderWorkspaceCenter(opts: StudioWorkspaceProps): RemixNode {
     onQuickAddColumn: (card, tableId) => {
       const { patch, next } = buildQuickColumnPatch(card, tableId)
       opts.onPatch(patch, next)
+    },
+    onMoveBlock: (cardId, blockId, direction) =>
+      opts.onPatch({ op: 'moveBlock', cardId, blockId, direction }),
+    onDuplicateBlock: (cardId, blockId) =>
+      opts.onDuplicateSelection({ kind: 'block', cardId, blockId }),
+    onDeleteBlock: (cardId, blockId) => {
+      opts.onDeleteBlockWithToast?.(cardId, blockId)
     },
     onOpenAddBlock: opts.onOpenAddBlock,
     onStepPreviewRow: opts.onStepPreviewRow,
@@ -938,6 +965,7 @@ interface StudioState {
   publishOpen: boolean
   driftOpen: boolean
   copiedPrompt: boolean
+  undoToast: string | undefined
   patchError: string | undefined
   scriptSig: string
   scriptFindings: readonly LintFinding[]
@@ -997,6 +1025,7 @@ function createInitialStudioState(): StudioState {
     publishOpen: false,
     driftOpen: false,
     copiedPrompt: false,
+    undoToast: undefined,
     patchError: undefined,
     scriptSig: '',
     scriptFindings: [],
@@ -1928,6 +1957,10 @@ function renderConnectedWorkspace(args: StudioWorkspaceBuilderArgs) {
       onRender()
     },
     onPatch: applyPatch,
+    onDeleteBlockWithToast: (cardId, blockId) => {
+      st.undoToast = 'Removed block'
+      applyPatch({ op: 'removeBlock', cardId, blockId }, { kind: 'card', cardId })
+    },
     onOpenAddBlock: (target) => {
       st.addBlockTarget = target
       onRender()
@@ -2133,6 +2166,32 @@ export function VisualStudio(handle: Handle<VisualStudioProps>) {
           openModal,
           onRender,
         })}
+        {st.undoToast !== undefined ? (
+          <div role="status" mix={undoToastBar} data-studio-undo-toast="true">
+            <span>{st.undoToast}</span>
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={!canUndo(st.history)}
+              onPress={() => {
+                st.undoToast = undefined
+                stepHistory('undo')
+              }}
+            >
+              Undo
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              onPress={() => {
+                st.undoToast = undefined
+                onRender()
+              }}
+            >
+              Dismiss
+            </Button>
+          </div>
+        ) : null}
       </section>
     )
   }
@@ -2512,9 +2571,46 @@ const canvasFramePrint = css({
   background: color.surface,
   boxShadow: '0 6px 24px rgb(0 0 0 / 0.08)',
 })
+const canvasFrameHandheld = css({
+  maxWidth: '384px',
+  margin: '0 auto',
+  padding: '12px',
+  borderRadius: '16px',
+  border: `2px solid ${color.borderStrong}`,
+  background: color.surface,
+  boxShadow: '0 8px 24px rgb(0 0 0 / 0.12)',
+})
+const canvasFrameHmi = css({
+  maxWidth: '1280px',
+  margin: '0 auto',
+  padding: '14px 16px',
+  borderRadius: '10px',
+  border: `2px solid ${color.headerBorder}`,
+  background: color.surface,
+})
+const undoToastBar = css({
+  position: 'fixed',
+  bottom: '16px',
+  left: '50%',
+  transform: 'translateX(-50%)',
+  zIndex: 90,
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '10px',
+  padding: '8px 14px',
+  borderRadius: '8px',
+  border: `1px solid ${color.borderStrong}`,
+  background: color.surface,
+  color: color.text,
+  fontSize: '13px',
+  fontWeight: 600,
+  boxShadow: '0 6px 20px rgb(22 21 19 / 0.2)',
+})
 const VIEWPORT_FRAME_STYLE: Record<CanvasViewportMode, ReturnType<typeof css> | undefined> = {
   full: undefined,
   e1: canvasFrameE1,
   cafeone: canvasFrameCafeOne,
+  handheld: canvasFrameHandheld,
+  hmi: canvasFrameHmi,
   print: canvasFramePrint,
 }

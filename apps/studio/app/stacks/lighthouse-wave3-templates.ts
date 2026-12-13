@@ -207,7 +207,7 @@ export function buildLotQaDispositionStack(existingIds: ReadonlySet<string>): St
       title: 'Lot Expiration & QA Hold Workbench (P4108)',
       subtitle: 'Reactive F4108 lot queue, inline CoA PDF viewer, and tiered QA release sign-off',
       description:
-        'Proactive Lot Master expiration & quarantine workbench inspired by Oracle / Quest INFOCUS QA sessions. Uses reactive resources, inline split CoA PDF viewing, durable 2-step disposition Saga, and QA role approval tiers.',
+        'Proactive Lot Master expiration and quarantine workbench using reactive resources, inline split CoA PDF viewing, durable 2-step disposition, and QA role approval tiers.',
       targets: ['e1'],
       printable: true,
     },
@@ -432,7 +432,7 @@ export function buildCheckweigherSpcMonitorStack(existingIds: ReadonlySet<string
       subtitle:
         'Live gatewayStream checkweigher SPC rolling window, OPC-UA quality gate, and P3711 QA exception post',
       description:
-        'Inspired by AMPI inline checkweigher QA and Hadrian fixed dock-door RFID portals (BLUEPRINT 4D / INFOCUS). Streams continuous scale readings with non-Good quality exclusion and confirmed JDE P3711 exception logging.',
+        'Streams continuous inline checkweigher readings with non-Good quality exclusion and confirmed JDE P3711 exception logging with PLC acknowledgment.',
       targets: ['e1', 'ignition'],
     },
     orchestrations: {

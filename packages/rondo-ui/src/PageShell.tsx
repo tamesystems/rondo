@@ -174,6 +174,8 @@ export interface PageShellProps {
   accessibilityMode?: boolean | undefined
   /** Compact padding for embedded EnterpriseOne Classic Page iframes. */
   compact?: boolean | undefined
+  /** Locks the outer shell to `100dvh` with an internal flex viewport for zero-outer-scroll workbenches. */
+  fullHeight?: boolean | undefined
 }
 
 /** Standard outer shell for an EnterpriseOne Classic Page (Oracle JET Redwood warm stone canvas). */
@@ -187,6 +189,7 @@ export function PageShell(handle: Handle<PageShellProps>) {
       dir,
       accessibilityMode,
       compact = false,
+      fullHeight = false,
     } = handle.props
     return (
       <div
@@ -194,10 +197,23 @@ export function PageShell(handle: Handle<PageShellProps>) {
         class={theme === 'dark' ? 'oj-color-invert' : undefined}
         data-theme={theme}
         data-a11y={accessibilityMode ? 'true' : undefined}
-        mix={[page, theme === 'dark' ? darkThemeScope : undefined]}
+        data-full-height={fullHeight ? 'true' : undefined}
+        mix={[
+          page,
+          fullHeight ? pageFullHeight : undefined,
+          theme === 'dark' ? darkThemeScope : undefined,
+        ]}
       >
         {header}
-        <main mix={[content, compact ? contentCompact : undefined]}>{children}</main>
+        <main
+          mix={[
+            content,
+            compact ? contentCompact : undefined,
+            fullHeight ? contentFullHeight : undefined,
+          ]}
+        >
+          {children}
+        </main>
         {overlay}
       </div>
     )
@@ -267,6 +283,15 @@ const page = css({
   '& *, & *::before, & *::after': { boxSizing: 'border-box' },
 })
 
+const pageFullHeight = css({
+  height: '100dvh',
+  minHeight: '100dvh',
+  display: 'flex',
+  flexDirection: 'column',
+  overflow: 'hidden',
+  '@media print': { height: 'auto', overflow: 'visible' },
+})
+
 const content = css({
   padding: '24px',
   display: 'grid',
@@ -279,6 +304,18 @@ const content = css({
 const contentCompact = css({
   padding: '14px 16px',
   gap: '12px',
+})
+
+const contentFullHeight = css({
+  width: '100%',
+  maxWidth: '100%',
+  flex: '1 1 auto',
+  minHeight: 0,
+  overflowY: 'auto',
+  alignContent: 'start',
+  padding: '10px 14px',
+  gap: '10px',
+  '@media print': { overflow: 'visible' },
 })
 
 const bar = css({

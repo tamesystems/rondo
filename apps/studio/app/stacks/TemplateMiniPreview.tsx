@@ -369,6 +369,57 @@ function renderTriageDashboard(): RemixNode {
   )
 }
 
+function renderHandheldScan(): RemixNode {
+  return (
+    <div mix={handheldFrame}>
+      <div mix={handheldBezel}>
+        <div mix={handheldStatus} />
+        <div mix={[rowGeom, handheldScanRow]} data-tpl-mini="rowTint">
+          <span mix={barcodeBars} />
+          {bar('52%', color.brand)}
+        </div>
+        <div mix={handheldCards}>
+          <div mix={[rowGeom, rowStatic]}>
+            {bar('42%')}
+            {bar('22%', color.brand)}
+          </div>
+          <div mix={[rowGeom, rowStatic]} data-tpl-mini="risingRow" data-tpl-step="1">
+            {bar('50%')}
+            {bar('18%')}
+          </div>
+        </div>
+        <div mix={handheldCta} data-tpl-mini="bulkBar" data-tpl-step="2" />
+      </div>
+    </div>
+  )
+}
+
+function renderIgnitionHmi(): RemixNode {
+  return (
+    <div mix={hmiFrame}>
+      <div mix={hmiHeader}>
+        <span mix={hmiTagDot} />
+        {bar('36%', color.success)}
+        <span mix={hmiTagDot} />
+        {bar('28%', color.brand)}
+      </div>
+      <div mix={hmiBody}>
+        <div mix={hmiGauge}>
+          {bar('45%')}
+          <div mix={hmiBarTrack}>
+            <span mix={hmiBarFill} data-tpl-mini="chartBar" />
+          </div>
+          {bar('60%', color.brand)}
+        </div>
+        <div mix={hmiControls}>
+          <span mix={hmiBigBtn} data-tpl-mini="bulkBar" data-tpl-step="1" />
+          <span mix={hmiSecBtn} data-tpl-mini="rowTint" data-tpl-step="2" />
+        </div>
+      </div>
+    </div>
+  )
+}
+
 const PREVIEWS: ReadonlyMap<string, () => RemixNode> = new Map([
   ['blank', renderBlank],
   ['lookup-detail', renderLookupDetail],
@@ -378,11 +429,21 @@ const PREVIEWS: ReadonlyMap<string, () => RemixNode> = new Map([
   ['multi-line-entry', renderMultiLineEntry],
   ['triage-dashboard', renderTriageDashboard],
   ['ux-one-workspace', renderTriageDashboard],
+  ['handheld-inventory-transfer', renderHandheldScan],
+  ['handheld-po-receiving', renderHandheldScan],
+  ['handheld-cycle-count', renderHandheldScan],
+  ['handheld-item-inquiry', renderHandheldScan],
+  ['ignition-wo-completion', renderIgnitionHmi],
+  ['ignition-scrap-reporting', renderIgnitionHmi],
+  ['ignition-material-issue', renderIgnitionHmi],
   ['ba-customer-onboarding', renderGuidedUpdate],
-  ['ba-cam-equipment-inspection', renderGuidedUpdate],
+  ['ba-cam-equipment-inspection', renderHandheldScan],
   ['ba-ap-voucher-exceptions', renderTriageDashboard],
   ['ba-cycle-count-approval', renderBulkApproval],
-  ['ba-rfid-ship-confirm', renderLookupDetail],
+  ['ba-rfid-ship-confirm', renderHandheldScan],
+  ['ba-lot-qa-disposition', renderTriageDashboard],
+  ['ba-checkweigher-spc-monitor', renderIgnitionHmi],
+  ['ba-supply-chain-cafeone-triage', renderLookupDetail],
 ])
 
 /** Decorative miniature of a template's workflow. Unknown ids fall back to the blank canvas. */
@@ -409,6 +470,108 @@ const stage = css({
   background: color.surfaceSubtle,
   pointerEvents: 'none',
   userSelect: 'none',
+})
+const handheldFrame = css({
+  display: 'grid',
+  placeItems: 'center',
+  height: '100%',
+})
+const handheldBezel = css({
+  width: '66px',
+  height: '100%',
+  boxSizing: 'border-box',
+  padding: '4px 5px',
+  borderRadius: '8px',
+  border: `2px solid ${color.text}`,
+  background: color.surface,
+  display: 'grid',
+  gridTemplateRows: '3px auto 1fr 10px',
+  gap: '4px',
+})
+const handheldStatus = css({
+  width: '18px',
+  height: '2px',
+  borderRadius: '2px',
+  background: color.borderStrong,
+  justifySelf: 'center',
+})
+const handheldScanRow = css({ height: '12px', gap: '4px', padding: '0 4px' })
+const barcodeBars = css({
+  width: '8px',
+  height: '6px',
+  borderRadius: '1px',
+  background: `repeating-linear-gradient(90deg, ${color.text} 0 1px, transparent 1px 2px)`,
+  flexShrink: 0,
+})
+const handheldCards = css({ display: 'grid', gap: '3px', alignContent: 'start' })
+const handheldCta = css({
+  height: '10px',
+  borderRadius: '3px',
+  borderWidth: '1px',
+  borderStyle: 'solid',
+})
+const hmiFrame = css({
+  display: 'grid',
+  gridTemplateRows: 'auto 1fr',
+  gap: '5px',
+  height: '100%',
+  padding: '5px',
+  boxSizing: 'border-box',
+  borderRadius: '5px',
+  border: `1px solid ${color.borderStrong}`,
+  background: color.headerBg,
+})
+const hmiHeader = css({
+  display: 'flex',
+  alignItems: 'center',
+  gap: '4px',
+})
+const hmiTagDot = css({
+  width: '5px',
+  height: '5px',
+  borderRadius: '50%',
+  background: color.success,
+  flexShrink: 0,
+})
+const hmiBody = css({
+  display: 'grid',
+  gridTemplateColumns: '1.2fr 0.8fr',
+  gap: '5px',
+  alignItems: 'stretch',
+})
+const hmiGauge = css({
+  display: 'grid',
+  alignContent: 'center',
+  gap: '4px',
+  padding: '4px 6px',
+  borderRadius: '4px',
+  background: color.surface,
+})
+const hmiBarTrack = css({
+  height: '6px',
+  borderRadius: '3px',
+  background: color.surfaceSubtle,
+  overflow: 'hidden',
+})
+const hmiBarFill = css({
+  display: 'block',
+  width: '82%',
+  height: '100%',
+  borderRadius: '3px',
+  background: color.brand,
+})
+const hmiControls = css({ display: 'grid', gap: '4px' })
+const hmiBigBtn = css({
+  display: 'block',
+  borderRadius: '4px',
+  borderWidth: '1px',
+  borderStyle: 'solid',
+})
+const hmiSecBtn = css({
+  display: 'block',
+  borderRadius: '4px',
+  borderWidth: '1px',
+  borderStyle: 'solid',
 })
 const stack = css({ display: 'grid', alignContent: 'start', gap: '4px', height: '100%' })
 const barBase = css({ display: 'block', height: '3px', borderRadius: '2px', flexShrink: 0 })

@@ -1,4 +1,4 @@
-import { css, type Handle, type RemixNode } from 'remix/component'
+import { css, on, type Handle, type RemixNode } from 'remix/component'
 
 import {
   Banner,
@@ -8,7 +8,6 @@ import {
   Icon,
   requestRender,
   SelectField,
-  StatusBadge,
   SwitchField,
   TextAreaField,
   TextField,
@@ -177,36 +176,81 @@ function renderFormRequestEditor(
         {renderFormSchemaPickers(doc, schema, onChange)}
       </div>
 
-      <div mix={cardBox}>
-        <div mix={rowBetween}>
-          <div mix={cardTitle}>Form Actions ({doc.actions.length})</div>
-          <Button
-            size="sm"
-            variant="secondary"
-            onPress={() =>
+      {renderFormActionsList(doc, onChange)}
+    </div>
+  )
+}
+
+function renderFormActionsList(
+  doc: FormRequestDoc,
+  onChange: (next: ComponentCodecDocument) => void,
+): RemixNode {
+  return (
+    <div mix={cardBox}>
+      <div mix={rowBetween}>
+        <div mix={cardTitle}>Form Actions ({doc.actions.length})</div>
+        <Button
+          size="sm"
+          variant="secondary"
+          onPress={() =>
+            onChange({
+              ...doc,
+              actions: [
+                ...doc.actions,
+                { controlId: '1[20]', command: 'SetControlValue', value: '', extra: {} },
+              ],
+            })
+          }
+        >
+          + Add Action
+        </Button>
+      </div>
+      {doc.actions.length === 0 ? (
+        <div mix={mutedText}>No form actions mapped yet. Use Lookup Controls or + Add Action.</div>
+      ) : (
+        <div mix={listCol}>
+          {doc.actions.map((act, idx) => {
+            const updateAct = (patch: Partial<FormRequestDoc['actions'][number]>) =>
               onChange({
                 ...doc,
-                actions: [
-                  ...doc.actions,
-                  { controlId: '1[20]', command: 'SetControlValue', value: '', extra: {} },
-                ],
+                actions: doc.actions.map((entry, i) =>
+                  i === idx ? { ...entry, ...patch } : entry,
+                ),
               })
-            }
-          >
-            + Add Action
-          </Button>
-        </div>
-        {doc.actions.length === 0 ? (
-          <div mix={mutedText}>
-            No form actions mapped yet. Use Lookup Controls or + Add Action.
-          </div>
-        ) : (
-          <div mix={listCol}>
-            {doc.actions.map((act, idx) => (
-              <div key={`${act.controlId}-${idx}`} mix={actionRow}>
-                <code mix={monoChip}>{act.controlId}</code>
-                <StatusBadge tone="info" icon="code" label={act.command} />
-                <span mix={mutedText}>{act.value ?? '(click)'}</span>
+            return (
+              <div key={`act-${idx}`} mix={actionRow}>
+                <input
+                  aria-label={`Action ${idx + 1} control ID`}
+                  value={act.controlId}
+                  placeholder="1[20]"
+                  mix={[
+                    inlineInputMono,
+                    on('input', (ev) => updateAct({ controlId: ev.currentTarget.value })),
+                  ]}
+                />
+                <select
+                  aria-label={`Action ${idx + 1} command`}
+                  value={act.command}
+                  mix={[
+                    inlineSelect,
+                    on('change', (ev) => updateAct({ command: ev.currentTarget.value })),
+                  ]}
+                >
+                  <option value="SetControlValue">SetControlValue</option>
+                  <option value="DoAction">DoAction</option>
+                  <option value="SelectRow">SelectRow</option>
+                  <option value="SelectAllRows">SelectAllRows</option>
+                  <option value="SetQBEValue">SetQBEValue</option>
+                </select>
+                <input
+                  aria-label={`Action ${idx + 1} value`}
+                  value={act.value ?? ''}
+                  placeholder="${Variable} or blank"
+                  mix={[
+                    inlineInputGrow,
+                    on('input', (ev) => updateAct({ value: ev.currentTarget.value || undefined })),
+                  ]}
+                />
                 <Button
                   size="sm"
                   variant="ghost"
@@ -217,10 +261,10 @@ function renderFormRequestEditor(
                   Remove
                 </Button>
               </div>
-            ))}
-          </div>
-        )}
-      </div>
+            )
+          })}
+        </div>
+      )}
     </div>
   )
 }
@@ -305,38 +349,84 @@ function renderDataRequestEditor(
         ) : null}
       </div>
 
-      <div mix={cardBox}>
-        <div mix={rowBetween}>
-          <div mix={cardTitle}>
-            Filters ({doc.filters.length}) & Return Fields ({doc.returnFields.length})
-          </div>
-          <Button
-            size="sm"
-            variant="secondary"
-            onPress={() =>
-              onChange({
-                ...doc,
-                filters: [
-                  ...doc.filters,
-                  {
-                    column: `${doc.targetName || 'F41021'}.MCU`,
-                    operator: 'EQUAL',
-                    value: '',
-                    extra: {},
-                  },
-                ],
-              })
-            }
-          >
-            + Add Filter
-          </Button>
+      {renderDataFiltersAndReturns(doc, onChange)}
+    </div>
+  )
+}
+
+function renderDataFiltersAndReturns(
+  doc: DataRequestDoc,
+  onChange: (next: ComponentCodecDocument) => void,
+): RemixNode {
+  return (
+    <div mix={cardBox}>
+      <div mix={rowBetween}>
+        <div mix={cardTitle}>
+          Filters ({doc.filters.length}) &amp; Return Fields ({doc.returnFields.length})
         </div>
-        <div mix={listCol}>
-          {doc.filters.map((f, idx) => (
+        <Button
+          size="sm"
+          variant="secondary"
+          onPress={() =>
+            onChange({
+              ...doc,
+              filters: [
+                ...doc.filters,
+                {
+                  column: `${doc.targetName || 'F41021'}.MCU`,
+                  operator: 'EQUAL',
+                  value: '',
+                  extra: {},
+                },
+              ],
+            })
+          }
+        >
+          + Add Filter
+        </Button>
+      </div>
+      <div mix={listCol}>
+        {doc.filters.map((f, idx) => {
+          const updateFilter = (patch: Partial<DataRequestDoc['filters'][number]>) =>
+            onChange({
+              ...doc,
+              filters: doc.filters.map((entry, i) => (i === idx ? { ...entry, ...patch } : entry)),
+            })
+          return (
             <div key={`flt-${idx}`} mix={actionRow}>
-              <code mix={monoChip}>{f.column}</code>
-              <StatusBadge tone="info" icon="search" label={f.operator} />
-              <span mix={mutedText}>{f.value || '(input)'}</span>
+              <input
+                aria-label={`Filter ${idx + 1} column`}
+                value={f.column}
+                mix={[
+                  inlineInputMono,
+                  on('input', (ev) => updateFilter({ column: ev.currentTarget.value })),
+                ]}
+              />
+              <select
+                aria-label={`Filter ${idx + 1} operator`}
+                value={f.operator}
+                mix={[
+                  inlineSelect,
+                  on('change', (ev) => updateFilter({ operator: ev.currentTarget.value })),
+                ]}
+              >
+                <option value="EQUAL">EQUAL</option>
+                <option value="NOT_EQUAL">NOT_EQUAL</option>
+                <option value="GREATER">GREATER</option>
+                <option value="GREATER_EQUAL">GREATER_EQUAL</option>
+                <option value="LESS">LESS</option>
+                <option value="LESS_EQUAL">LESS_EQUAL</option>
+                <option value="CONTAINS">CONTAINS</option>
+              </select>
+              <input
+                aria-label={`Filter ${idx + 1} value`}
+                value={f.value}
+                placeholder="${Input} or literal"
+                mix={[
+                  inlineInputGrow,
+                  on('input', (ev) => updateFilter({ value: ev.currentTarget.value })),
+                ]}
+              />
               <Button
                 size="sm"
                 variant="ghost"
@@ -347,11 +437,37 @@ function renderDataRequestEditor(
                 Remove
               </Button>
             </div>
-          ))}
-          {doc.returnFields.map((r, idx) => (
+          )
+        })}
+        {doc.returnFields.map((r, idx) => {
+          const updateRet = (patch: Partial<DataRequestDoc['returnFields'][number]>) =>
+            onChange({
+              ...doc,
+              returnFields: doc.returnFields.map((entry, i) =>
+                i === idx ? { ...entry, ...patch } : entry,
+              ),
+            })
+          return (
             <div key={`ret-${idx}`} mix={actionRow}>
-              <code mix={monoChip}>{r.column}</code>
-              <span mix={mutedText}>{r.alias ?? r.aggregate ?? 'column'}</span>
+              <input
+                aria-label={`Return field ${idx + 1} column`}
+                value={r.column}
+                mix={[
+                  inlineInputMono,
+                  on('input', (ev) => updateRet({ column: ev.currentTarget.value })),
+                ]}
+              />
+              <input
+                aria-label={`Return field ${idx + 1} alias`}
+                value={r.alias ?? ''}
+                placeholder="Output alias"
+                mix={[
+                  inlineInputGrow,
+                  on('input', (ev) =>
+                    updateRet({ alias: ev.currentTarget.value.trim() || undefined }),
+                  ),
+                ]}
+              />
               <Button
                 size="sm"
                 variant="ghost"
@@ -362,8 +478,8 @@ function renderDataRequestEditor(
                 Remove
               </Button>
             </div>
-          ))}
-        </div>
+          )
+        })}
       </div>
     </div>
   )
@@ -442,22 +558,63 @@ function renderRuleEditor(
               }
             />
             <div mix={listCol}>
-              {doc.conditions.map((cond, idx) => (
-                <div key={`cond-${idx}`} mix={actionRow}>
-                  <code mix={monoChip}>{cond.left}</code>
-                  <StatusBadge tone="warning" icon="alert" label={cond.operator} />
-                  <code mix={monoChip}>{cond.right || '""'}</code>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onPress={() =>
-                      onChange({ ...doc, conditions: doc.conditions.filter((_, i) => i !== idx) })
-                    }
-                  >
-                    Remove
-                  </Button>
-                </div>
-              ))}
+              {doc.conditions.map((cond, idx) => {
+                const updateCond = (patch: Partial<RuleDoc['conditions'][number]>) =>
+                  onChange({
+                    ...doc,
+                    conditions: doc.conditions.map((entry, i) =>
+                      i === idx ? { ...entry, ...patch } : entry,
+                    ),
+                  })
+                return (
+                  <div key={`cond-${idx}`} mix={actionRow}>
+                    <input
+                      aria-label={`Condition ${idx + 1} left operand`}
+                      value={cond.left}
+                      mix={[
+                        inlineInputMono,
+                        on('input', (ev) => updateCond({ left: ev.currentTarget.value })),
+                      ]}
+                    />
+                    <select
+                      aria-label={`Condition ${idx + 1} operator`}
+                      value={cond.operator}
+                      mix={[
+                        inlineSelect,
+                        on('change', (ev) => updateCond({ operator: ev.currentTarget.value })),
+                      ]}
+                    >
+                      <option value="==">==</option>
+                      <option value="!=">!=</option>
+                      <option value=">=">&gt;=</option>
+                      <option value="<=">&lt;=</option>
+                      <option value=">">&gt;</option>
+                      <option value="<">&lt;</option>
+                    </select>
+                    <input
+                      aria-label={`Condition ${idx + 1} right operand`}
+                      value={cond.right}
+                      placeholder="Value or variable"
+                      mix={[
+                        inlineInputGrow,
+                        on('input', (ev) => updateCond({ right: ev.currentTarget.value })),
+                      ]}
+                    />
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onPress={() =>
+                        onChange({
+                          ...doc,
+                          conditions: doc.conditions.filter((_, i) => i !== idx),
+                        })
+                      }
+                    >
+                      Remove
+                    </Button>
+                  </div>
+                )
+              })}
             </div>
           </>
         )}
@@ -705,12 +862,40 @@ const actionRow = css({
   borderRadius: '6px',
   background: color.surfaceSubtle,
 })
-const monoChip = css({
+const inlineInputMono = css({
   fontFamily: font.mono,
-  fontSize: '11px',
-  padding: '1px 5px',
+  fontSize: '12px',
+  height: '28px',
+  width: '132px',
+  padding: '0 7px',
   borderRadius: '4px',
-  background: color.page,
-  color: color.textSecondary,
+  border: `1px solid ${color.borderStrong}`,
+  background: color.surface,
+  color: color.text,
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '-1px' },
+})
+const inlineSelect = css({
+  fontFamily: 'inherit',
+  fontSize: '12px',
+  height: '28px',
+  padding: '0 6px',
+  borderRadius: '4px',
+  border: `1px solid ${color.borderStrong}`,
+  background: color.surface,
+  color: color.text,
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '-1px' },
+})
+const inlineInputGrow = css({
+  fontFamily: font.mono,
+  fontSize: '12px',
+  height: '28px',
+  flex: '1 1 130px',
+  minWidth: '110px',
+  padding: '0 7px',
+  borderRadius: '4px',
+  border: `1px solid ${color.borderStrong}`,
+  background: color.surface,
+  color: color.text,
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '-1px' },
 })
 const mutedText = css({ fontSize: '12px', color: color.textSecondary })

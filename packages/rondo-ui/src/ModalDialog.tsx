@@ -6,6 +6,8 @@ export interface ModalDialogProps {
   title: string
   subtitle?: string | undefined
   titleId?: string | undefined
+  /** Dialog width preset: `'md'` (520px, default), `'lg'` (760px), or `'xl'` (900px). */
+  size?: 'md' | 'lg' | 'xl' | undefined
   /** Called when the user presses Escape (default browser close is prevented). */
   onCancel?: (() => void) | undefined
   /** Returns the element that should receive initial focus when the dialog opens. */
@@ -39,6 +41,7 @@ export function ModalDialog(handle: Handle<ModalDialogProps>) {
       title,
       subtitle,
       titleId = `${handle.id}-title`,
+      size = 'md',
       onCancel,
       initialFocus,
       footer,
@@ -50,6 +53,8 @@ export function ModalDialog(handle: Handle<ModalDialogProps>) {
         aria-labelledby={titleId}
         mix={[
           dialogSurface,
+          size === 'lg' ? dialogLarge : undefined,
+          size === 'xl' ? dialogXLarge : undefined,
           ref((node: HTMLDialogElement) => {
             if (!node.open) {
               node.showModal()
@@ -93,6 +98,14 @@ const dialogSurface = css({
   background: color.surface,
   color: color.text,
   '&::backdrop': { background: color.scrim },
+})
+
+const dialogLarge = css({
+  width: 'min(760px, calc(100vw - 32px))',
+})
+
+const dialogXLarge = css({
+  width: 'min(900px, calc(100vw - 32px))',
 })
 
 const dialogBody = css({

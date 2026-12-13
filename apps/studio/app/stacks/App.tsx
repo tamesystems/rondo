@@ -318,6 +318,7 @@ function renderHandheldSimBar(options: {
 interface ActiveViewOptions {
   readonly creating: boolean
   readonly mode: WorkbenchMode
+  readonly orchestratorMounted: boolean
   readonly catalog: readonly StackSpec[]
   readonly catalogIds: readonly string[]
   readonly activeStack: StackSpec | undefined
@@ -521,52 +522,11 @@ function renderRunStageView(options: ActiveViewOptions, activeStack: StackSpec):
 }
 
 function renderActiveView(options: ActiveViewOptions): RemixNode {
-  if (options.creating) {
-    return (
-      <section mix={stageWrap}>
-        <div mix={createHeader}>
-          <div>
-            <h2 mix={stageTitle}>Create a new Stack</h2>
-            <p mix={stageDesc}>
-              Pick a ready-made template, connect a JD Edwards orchestration, or import a saved
-              Stack file.
-            </p>
-          </div>
-          <div mix={createActions}>
-            <label mix={importFileLabel}>
-              <Icon name="upload" size={14} />
-              Import .stack.json
-              <input
-                type="file"
-                accept=".json,application/json"
-                mix={[
-                  hiddenFileInput,
-                  on('change', (event) => {
-                    const file = event.currentTarget.files?.[0]
-                    event.currentTarget.value = ''
-                    if (file) {
-                      void file.text().then((text) => options.onImportJson(text))
-                    }
-                  }),
-                ]}
-              />
-            </label>
-            <Button size="sm" variant="secondary" onPress={options.onCancelCreate}>
-              ← Back to Stack
-            </Button>
-          </div>
-        </div>
-        <DiscoverPanel
-          client={options.e1.client}
-          existingIds={options.catalogIds}
-          onCreateStack={options.onSelectOrInsert}
-        />
-      </section>
-    )
-  }
   const { e1 } = options
-  if (options.mode === 'orchestrator') {
-    return (
+  const isOrch = !options.creating && options.mode === 'orchestrator'
+  const showOrch = isOrch || options.orchestratorMounted
+  const orchestratorNode = showOrch ? (
+    <div style={{ display: isOrch ? 'block' : 'none' }} data-orchestrator-keepalive="true">
       <OrchestratorStudio
         studioClient={options.studioClient}
         studioWriteClient={options.studioWriteClient}
@@ -575,14 +535,65 @@ function renderActiveView(options: ActiveViewOptions): RemixNode {
         onOpenStack={options.onOpenStackInDesign}
         onCreateStackFromOrchestration={options.onCreateStackFromOrchestration}
       />
+    </div>
+  ) : null
+
+  if (isOrch) {
+    return orchestratorNode
+  }
+  if (options.creating) {
+    return (
+      <>
+        {orchestratorNode}
+        <section mix={stageWrap}>
+          <div mix={createHeader}>
+            <div>
+              <h2 mix={stageTitle}>Create a new Stack</h2>
+              <p mix={stageDesc}>
+                Pick a ready-made template, connect a JD Edwards orchestration, or import a saved
+                Stack file.
+              </p>
+            </div>
+            <div mix={createActions}>
+              <label mix={importFileLabel}>
+                <Icon name="upload" size={14} />
+                Import .stack.json
+                <input
+                  type="file"
+                  accept=".json,application/json"
+                  mix={[
+                    hiddenFileInput,
+                    on('change', (event) => {
+                      const file = event.currentTarget.files?.[0]
+                      event.currentTarget.value = ''
+                      if (file) {
+                        void file.text().then((text) => options.onImportJson(text))
+                      }
+                    }),
+                  ]}
+                />
+              </label>
+              <Button size="sm" variant="secondary" onPress={options.onCancelCreate}>
+                ← Back to Stack
+              </Button>
+            </div>
+          </div>
+          <DiscoverPanel
+            client={options.e1.client}
+            existingIds={options.catalogIds}
+            onCreateStack={options.onSelectOrInsert}
+          />
+        </section>
+      </>
     )
   }
   const { activeStack } = options
   if (activeStack === undefined) {
-    return null
+    return orchestratorNode
   }
+  let body: RemixNode
   if (options.mode === 'design') {
-    return (
+    body = (
       <VisualStudio
         spec={activeStack}
         enterpriseOne={e1}
@@ -591,11 +602,17 @@ function renderActiveView(options: ActiveViewOptions): RemixNode {
         stackActions={options.stackActions}
       />
     )
+  } else if (options.mode === 'json') {
+    body = <SpecEditorPanel spec={activeStack} onApply={options.onSelectOrInsert} />
+  } else {
+    body = renderRunStageView(options, activeStack)
   }
-  if (options.mode === 'json') {
-    return <SpecEditorPanel spec={activeStack} onApply={options.onSelectOrInsert} />
-  }
-  return renderRunStageView(options, activeStack)
+  return (
+    <>
+      {orchestratorNode}
+      {body}
+    </>
+  )
 }
 
 function renderWorkbenchToolbar(options: {
@@ -828,6 +845,7 @@ interface WorkbenchState {
   catalog: StackSpec[]
   selectedId: string
   activeMode: WorkbenchMode
+  orchestratorMounted: boolean
   creating: boolean
   exporting: boolean
   exportNotice: ExportNotice | undefined
@@ -869,11 +887,13 @@ function readInitialModeFromUrl(): WorkbenchMode {
 
 function createWorkbenchState(): WorkbenchState {
   const initial = loadDraftCatalog()
+  const initialMode = readInitialModeFromUrl()
   return {
     fallback: undefined,
     catalog: initial.catalog,
     selectedId: initial.selectedId,
-    activeMode: readInitialModeFromUrl(),
+    activeMode: initialMode,
+    orchestratorMounted: initialMode === 'orchestrator',
     creating: false,
     exporting: false,
     exportNotice: undefined,
@@ -1290,6 +1310,7 @@ function buildActiveViewOptions(
   return {
     creating: st.creating,
     mode: st.activeMode,
+    orchestratorMounted: st.orchestratorMounted,
     catalog: st.catalog,
     catalogIds: st.catalog.map((item) => item.meta.id),
     activeStack,
@@ -1475,6 +1496,8 @@ export function StacksWorkbenchApp(handle: Handle<StacksWorkbenchAppProps>) {
     return (
       <PageShell
         theme={theme}
+        compact
+        fullHeight
         dir={shellPrefs.dir}
         accessibilityMode={shellPrefs.accessibilityMode}
         header={
@@ -1484,6 +1507,7 @@ export function StacksWorkbenchApp(handle: Handle<StacksWorkbenchAppProps>) {
             version={buildVersion}
             user={e1?.user}
             theme={theme}
+            compact
             onToggleTheme={toggleTheme}
             onPrint={st.activeMode === 'run' ? () => window.print() : undefined}
           />
@@ -1549,6 +1573,9 @@ export function StacksWorkbenchApp(handle: Handle<StacksWorkbenchAppProps>) {
               onSelectMode: (mode) => {
                 st.creating = false
                 st.activeMode = mode
+                if (mode === 'orchestrator') {
+                  st.orchestratorMounted = true
+                }
                 onRender()
               },
               onExport: () => {
@@ -1643,11 +1670,11 @@ const offlineDismissBtn = css({
   '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
 })
 const toolbar = css({
-  padding: '7px 12px',
+  padding: '5px 10px',
   '@media print': { display: 'none' },
   display: 'flex',
   flexWrap: 'wrap',
-  gap: '6px 10px',
+  gap: '6px 8px',
   alignItems: 'center',
   justifyContent: 'space-between',
 })
@@ -1655,9 +1682,9 @@ const docGroup = css({
   display: 'flex',
   alignItems: 'center',
   gap: '6px',
-  flex: '1 1 310px',
-  minWidth: '280px',
-  maxWidth: '460px',
+  flex: '1 1 220px',
+  minWidth: '200px',
+  maxWidth: '380px',
 })
 const orchToolbarBrand = css({
   display: 'flex',
@@ -1695,7 +1722,7 @@ const pickerSelect = css({
   fontSize: '13px',
   fontWeight: 500,
   flex: 1,
-  minWidth: '185px',
+  minWidth: '140px',
   paddingRight: '26px',
   textOverflow: 'ellipsis',
 })
@@ -1713,6 +1740,7 @@ const createActions = css({
   gap: '8px',
 })
 const importFileLabel = css({
+  position: 'relative',
   display: 'inline-flex',
   alignItems: 'center',
   gap: '6px',
@@ -1726,8 +1754,20 @@ const importFileLabel = css({
   fontWeight: 600,
   cursor: 'pointer',
   '&:hover': { background: color.surfaceSubtle },
+  '&:focus-within': { outline: `2px solid ${color.focus}`, outlineOffset: '2px' },
 })
-const hiddenFileInput = css({ display: 'none' })
+const hiddenFileInput = css({
+  position: 'absolute',
+  width: '1px',
+  height: '1px',
+  padding: 0,
+  margin: '-1px',
+  overflow: 'hidden',
+  clip: 'rect(0 0 0 0)',
+  whiteSpace: 'nowrap',
+  border: 0,
+  opacity: 0,
+})
 const tabStrip = css({
   display: 'inline-flex',
   flexWrap: 'wrap',

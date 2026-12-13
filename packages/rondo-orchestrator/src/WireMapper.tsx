@@ -192,6 +192,53 @@ function renderTargetRow(options: {
   )
 }
 
+function renderBezierWireSvg(
+  sources: readonly UpstreamVariableItem[],
+  transformations: readonly StepTransformation[],
+): RemixNode {
+  const rowCount = Math.max(sources.length, transformations.length, 1)
+  const height = Math.max(96, rowCount * 42)
+  const sourceIndexByPath = new Map(sources.map((s, idx) => [s.path, idx]))
+  const wires: { readonly srcIdx: number; readonly dstIdx: number; readonly label: string }[] = []
+  transformations.forEach((tr, dstIdx) => {
+    const parsed = parseWireExpression(tr.mapFrom)
+    const srcIdx = sourceIndexByPath.get(parsed.sourcePath)
+    if (srcIdx !== undefined) {
+      wires.push({ srcIdx, dstIdx, label: `${parsed.sourcePath} → ${tr.input}` })
+    }
+  })
+  return (
+    <div mix={wireSvgCol} aria-hidden={wires.length === 0 ? 'true' : undefined}>
+      <svg
+        role="img"
+        aria-label={`Visual variable mapping wires (${wires.length} connected)`}
+        viewBox={`0 0 84 ${height}`}
+        mix={wireSvgEl}
+        style={{ height: `${height}px` }}
+      >
+        {wires.map((w, idx) => {
+          const y1 = 22 + w.srcIdx * 40
+          const y2 = 24 + w.dstIdx * 42
+          const d = `M 4 ${y1} C 42 ${y1}, 42 ${y2}, 80 ${y2}`
+          return (
+            <g key={`${w.srcIdx}-${w.dstIdx}-${idx}`}>
+              <circle cx="4" cy={y1} r="3" fill="var(--e1-brand, #00688c)" />
+              <path
+                d={d}
+                fill="none"
+                stroke="var(--e1-brand, #00688c)"
+                stroke-width="2"
+                stroke-linecap="round"
+              />
+              <circle cx="80" cy={y2} r="3" fill="var(--e1-brand, #00688c)" />
+            </g>
+          )
+        })}
+      </svg>
+    </div>
+  )
+}
+
 /** Interactive split-pane Visual Wire Mapper & DataSet Loop editor for orchestration step inputs. */
 export function WireMapper(handle: Handle<WireMapperProps>) {
   let armedSource: string | undefined
@@ -239,6 +286,8 @@ export function WireMapper(handle: Handle<WireMapperProps>) {
             armedSource = next
             onRender()
           })}
+
+          {renderBezierWireSvg(sources, step.transformations)}
 
           <div mix={laneBox}>
             <div mix={laneHeader}>
@@ -383,7 +432,29 @@ const pillActive = css({
   fontFamily: font.mono,
   cursor: 'pointer',
 })
-const splitGrid = css({ display: 'grid', gap: '8px', minWidth: 0 })
+const splitGrid = css({
+  display: 'grid',
+  gap: '8px',
+  minWidth: 0,
+  '@media (min-width: 680px)': {
+    gridTemplateColumns: 'minmax(0, 1fr) 84px minmax(0, 1.25fr)',
+    alignItems: 'start',
+  },
+})
+const wireSvgCol = css({
+  display: 'none',
+  '@media (min-width: 680px)': {
+    display: 'flex',
+    alignItems: 'flex-start',
+    justifyContent: 'center',
+    paddingTop: '28px',
+  },
+})
+const wireSvgEl = css({
+  display: 'block',
+  width: '84px',
+  overflow: 'visible',
+})
 const laneBox = css({
   display: 'grid',
   gap: '5px',

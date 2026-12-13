@@ -548,13 +548,11 @@ function renderStepCard(
   const isDimmedByLineage = ctx.highlightedVariable !== undefined && !isLineageHit
   return (
     <div key={step.id} mix={stepWrapper}>
-      <div
-        role="button"
-        tabIndex={0}
+      <article
         data-step-id={step.id}
         data-drag-id={step.id}
         data-dragging={isDragging ? 'true' : undefined}
-        aria-pressed={isSelected}
+        aria-label={step.name}
         mix={[
           ...stepCardMixStyles({
             isSelected,
@@ -570,10 +568,8 @@ function renderStepCard(
             }
             ctx.onBeginStepDrag(step.id, ev, ev.currentTarget)
           }),
-          on('click', () => ctx.onSelectStep(step.id)),
-          on('keydown', (ev) => {
-            if (ev.key === 'Enter' || ev.key === ' ') {
-              ev.preventDefault()
+          on('click', (ev) => {
+            if (!isInteractiveChild(ev.target)) {
               ctx.onSelectStep(step.id)
             }
           }),
@@ -583,15 +579,21 @@ function renderStepCard(
           {renderStepBadges(step, isPaused, isTraced, timing, lineageRefs)}
           {renderStepInlineControls(step, index, total, ctx)}
         </div>
-        <div mix={stepTitle}>{step.name}</div>
-        {step.description ? <div mix={stepDesc}>{step.description}</div> : null}
+        <button
+          type="button"
+          aria-pressed={isSelected}
+          mix={[stepSelectBtn, on('click', () => ctx.onSelectStep(step.id))]}
+        >
+          <span mix={stepTitle}>{step.name}</span>
+          {step.description ? <span mix={stepDesc}>{step.description}</span> : null}
+        </button>
         <div mix={stepMetaRow}>
           {step.udoName ? <code mix={codeChip}>{step.udoName}</code> : <span />}
           <span mix={metaMuted}>
             {step.transformations.length} mapping{step.transformations.length === 1 ? '' : 's'}
           </span>
         </div>
-      </div>
+      </article>
       {renderRuleBranches(step, ctx)}
     </div>
   )
@@ -1251,9 +1253,24 @@ const stageContent = css({
   width: '100%',
   transformOrigin: 'top center',
 })
-const stageZoom85 = css({ transform: 'scale(0.88)' })
-const stageZoom100 = css({ transform: 'none' })
-const stageZoom115 = css({ transform: 'scale(1.06)' })
+const stepSelectBtn = css({
+  appearance: 'none',
+  margin: 0,
+  padding: 0,
+  border: 'none',
+  background: 'transparent',
+  textAlign: 'left',
+  font: 'inherit',
+  display: 'grid',
+  gap: '3px',
+  width: '100%',
+  cursor: 'pointer',
+  borderRadius: '4px',
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '2px' },
+})
+const stageZoom85 = css({ transform: 'scale(0.85)', transformOrigin: 'top center' })
+const stageZoom100 = css({ transform: 'none', transformOrigin: 'top center' })
+const stageZoom115 = css({ transform: 'scale(1.15)', transformOrigin: 'top center' })
 const edgeInteractiveWrap = css({
   display: 'grid',
   justifyItems: 'center',
