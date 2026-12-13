@@ -32,6 +32,7 @@ include = [
   "apps/studio/app/**/*.{ts,tsx}",
   "apps/player/app/**/*.{ts,tsx}",
   "apps/player-android/src/**/*.{ts,tsx}",
+  "apps/web/app/**/*.{ts,tsx}",
 ]
 exclude = ["**/*.test.ts", "**/*.test.tsx", "**/testing.ts", "**/testing.tsx"]
 

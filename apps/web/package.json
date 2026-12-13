@@ -1,0 +1,32 @@
+{
+  "name": "@tamesystems/rondo-web",
+  "version": "0.0.0",
+  "private": true,
+  "homepage": "https://github.com/tamesystems/rondo#readme",
+  "bugs": {
+    "url": "https://github.com/tamesystems/rondo/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/tamesystems/rondo.git",
+    "directory": "apps/web"
+  },
+  "type": "module",
+  "scripts": {
+    "build": "vp build",
+    "deploy": "vp build && wrangler deploy",
+    "dev": "vp dev",
+    "preview": "vp preview"
+  },
+  "dependencies": {
+    "@tamesystems/rondo-host": "workspace:*",
+    "@tamesystems/rondo-studio": "workspace:*",
+    "@tamesystems/rondo-ui": "workspace:*",
+    "pele": "catalog:",
+    "remix": "catalog:"
+  },
+  "devDependencies": {
+    "@tamesystems/rondo-packager": "workspace:*",
+    "vite-plus": "catalog:"
+  }
+}

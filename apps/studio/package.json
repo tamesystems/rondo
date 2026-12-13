@@ -12,6 +12,9 @@
     "directory": "apps/studio"
   },
   "type": "module",
+  "exports": {
+    "./workbench": "./app/workbench.ts"
+  },
   "scripts": {
     "build": "vp build",
     "dev": "vp dev",

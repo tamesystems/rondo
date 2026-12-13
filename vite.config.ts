@@ -132,6 +132,7 @@ export default defineConfig({
       ),
       '@tamesystems/rondo-packager/vite': resolve(ROOT, 'packages/rondo-packager/src/vite.ts'),
       '@tamesystems/rondo-packager': resolve(ROOT, 'packages/rondo-packager/src/index.ts'),
+      '@tamesystems/rondo-studio/workbench': resolve(ROOT, 'apps/studio/app/workbench.ts'),
       '@tamesystems/rondo-stacks/core': resolve(ROOT, 'packages/rondo-stacks/src/core.ts'),
       '@tamesystems/rondo-stacks/scripts': resolve(
         ROOT,
@@ -281,6 +282,7 @@ export default defineConfig({
           'apps/player/app/**/*.{ts,tsx}',
           'apps/player-android/src/**/*.{ts,tsx}',
           'apps/studio/app/**/*.{ts,tsx}',
+          'apps/web/app/**/*.{ts,tsx}',
           'packages/rondo-ignition-web/src/**/*.{ts,tsx}',
           'packages/rondo-orchestrator/src/**/*.{ts,tsx}',
           'packages/rondo-stacks/src/**/*.{ts,tsx}',

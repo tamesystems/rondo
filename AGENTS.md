@@ -48,6 +48,7 @@ zips for EnterpriseOne, which supplies identity and AIS orchestration calls. See
 - `apps/studio` (`@tamesystems/rondo-studio`): the E1 Stacks visual Studio Workbench (with Android Handheld Preview Simulator) & standalone baked runner.
 - `apps/player` (`@tamesystems/rondo-player`): the Mode A single-deploy E1 Stack Player launcher for EnterpriseOne Classic Pages.
 - `apps/player-android` (`@tamesystems/rondo-player-android`): the Expo SDK 58 / React Native 0.88 Mode A Android Handheld Player for Zebra & Honeywell scanners (`expo-sqlite` WAL+FULL durability, `expo-secure-store`, AIS token + OIDC PKCE auth, `operator-feedback`, pluggable `ScannerDriver`).
+- `apps/web` (`@tamesystems/rondo-web`): the Cloudflare Workers Static Assets SPA hosting the Rondo marketing site (`/`), bundled Markdown docs (`/docs/*`), and live offline-sandbox Rondo Studio (`/studio`).
 
 ## Commands
 
@@ -56,6 +57,8 @@ pnpm install
 pnpm dev        # vp dev (apps/studio — E1 Stacks Studio Workbench)
 pnpm stacks:dev # vp dev (apps/studio — E1 Stacks Studio Workbench)
 pnpm player:dev # vp dev (apps/player — Mode A E1 Stack Player)
+pnpm web:dev    # vp dev (apps/web — Rondo marketing, docs & live Studio SPA)
+pnpm web:deploy # build apps/web and deploy to Cloudflare Workers Static Assets
 pnpm build      # vp build (apps/studio → apps/studio/dist/, entry is home.html)
 pnpm run verify # format, lint, types, theme, drift, statecharts, tests across all apps and packages
 pnpm run package # verify, build, Chrome smoke, check Oracle's upload rules, zip → release/stacks-classic-page-<version>.zip

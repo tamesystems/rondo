@@ -1,0 +1,85 @@
+import type { StagePreviewMode, WorkbenchMode } from '@tamesystems/rondo-studio/workbench'
+
+export type WebRoute =
+  | { readonly kind: 'home' }
+  | { readonly kind: 'docs'; readonly slug: string }
+  | {
+      readonly kind: 'studio'
+      readonly mode?: WorkbenchMode | undefined
+      readonly preview?: StagePreviewMode | undefined
+      readonly stack?: string | undefined
+    }
+  | { readonly kind: 'not-found'; readonly path: string }
+
+export const DEFAULT_DOC_SLUG = 'overview'
+
+function parseStudioMode(raw: string | null): WorkbenchMode | undefined {
+  if (raw === 'run' || raw === 'design' || raw === 'orchestrator' || raw === 'json') {
+    return raw
+  }
+  return undefined
+}
+
+function parseStudioPreview(raw: string | null): StagePreviewMode | undefined {
+  if (raw === 'desktop' || raw === 'cafeone' || raw === 'handheld' || raw === 'ignition') {
+    return raw
+  }
+  return undefined
+}
+
+export function normalizePathname(pathname: string): string {
+  const trimmed = pathname.replace(/\/+$/, '')
+  return trimmed === '' ? '/' : trimmed
+}
+
+export function parseRoute(pathname: string, search = ''): WebRoute {
+  const path = normalizePathname(pathname)
+  if (path === '/' || path === '/home' || path === '/index.html') {
+    return { kind: 'home' }
+  }
+  if (path === '/docs') {
+    return { kind: 'docs', slug: DEFAULT_DOC_SLUG }
+  }
+  if (path.startsWith('/docs/')) {
+    const slug = decodeURIComponent(path.slice('/docs/'.length)).replace(/\/+$/, '')
+    return { kind: 'docs', slug: slug === '' ? DEFAULT_DOC_SLUG : slug }
+  }
+  if (path === '/studio' || path === '/playground') {
+    const params = new URLSearchParams(search)
+    return {
+      kind: 'studio',
+      mode: parseStudioMode(params.get('mode')),
+      preview: parseStudioPreview(params.get('preview')),
+      stack: params.get('stack') ?? undefined,
+    }
+  }
+  return { kind: 'not-found', path }
+}
+
+export function studioHref(options?: {
+  readonly mode?: WorkbenchMode | undefined
+  readonly preview?: StagePreviewMode | undefined
+  readonly stack?: string | undefined
+}): string {
+  const params = new URLSearchParams()
+  if (options?.mode !== undefined) {
+    params.set('mode', options.mode)
+  }
+  if (options?.preview !== undefined) {
+    params.set('preview', options.preview)
+  }
+  if (options?.stack !== undefined) {
+    params.set('stack', options.stack)
+  }
+  const query = params.toString()
+  return query === '' ? '/studio' : `/studio?${query}`
+}
+
+export function docHref(slug: string, hash?: string): string {
+  const base = slug === DEFAULT_DOC_SLUG ? '/docs' : `/docs/${encodeURIComponent(slug)}`
+  return hash ? `${base}#${encodeURIComponent(hash)}` : base
+}
+
+export function isModifiedClick(event: MouseEvent): boolean {
+  return event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0
+}

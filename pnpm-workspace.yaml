@@ -24,6 +24,7 @@ catalog:
   expo-web-browser: ~58.1.0
   fast-check: 4.11.0
   happy-dom: 21.0.4
+  pele: 1.13.0
   psychoscript: 0.16.0
   react: 19.3.1
   react-native: 0.88.1
