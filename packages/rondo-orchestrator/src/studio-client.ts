@@ -840,6 +840,7 @@ export function createStudioReadClient(options: StudioReadClientOptions): Studio
   const origin = normalizeBaseOrigin(options.session.endpoint, options)
   const requestJson = (method: 'GET' | 'POST', path: string, body?: unknown) =>
     dispatchStudioReadJson(origin, options, method, path, body)
+  let e1LaunchBasePromise: Promise<string> | undefined
 
   return {
     mode: 'live',
@@ -920,9 +921,13 @@ export function createStudioReadClient(options: StudioReadClientOptions): Studio
     async getJasMonitorUrl(
       target: 'monitor' | 'stateful' | 'workflow',
     ): Promise<string | undefined> {
-      const raw = await requestJson('POST', '/jderest/studio/getE1LaunchUrl', {})
-      const rec = isPlainRecord(raw) ? raw : {}
-      return buildJasLaunchUrl(readString(rec, 'genericInput'), target)
+      e1LaunchBasePromise ??= requestJson('POST', '/jderest/studio/getE1LaunchUrl', {})
+        .then((raw) => (isPlainRecord(raw) ? readString(raw, 'genericInput') : ''))
+        .catch((err: unknown) => {
+          e1LaunchBasePromise = undefined
+          throw err
+        })
+      return buildJasLaunchUrl(await e1LaunchBasePromise, target)
     },
 
     async getTableOrViewSchema(tableOrView: string): Promise<readonly StudioTableColumnInfo[]> {

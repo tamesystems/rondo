@@ -115,4 +115,91 @@ describe('e1-rules oxlint plugin', () => {
       }),
     ).toEqual([])
   })
+
+  it('flags Promise.all combining multiple fetch calls in UI files', () => {
+    const rule = plugin.rules['no-blocking-multi-fetch-in-ui']
+    const makeCall = (name: string) => ({
+      type: 'CallExpression',
+      callee: {
+        type: 'MemberExpression',
+        computed: false,
+        object: { type: 'Identifier', name: 'client' },
+        property: { type: 'Identifier', name },
+      },
+      arguments: [],
+    })
+    expect(
+      runRule(rule, 'CallExpression', {
+        callee: {
+          type: 'MemberExpression',
+          computed: false,
+          object: { type: 'Identifier', name: 'Promise' },
+          property: { type: 'Identifier', name: 'all' },
+        },
+        arguments: [
+          {
+            type: 'ArrayExpression',
+            elements: [makeCall('getSingleUdo'), makeCall('getDependencies')],
+          },
+        ],
+      }),
+    ).toEqual(['blockingMultiFetch'])
+    expect(
+      runRule(rule, 'CallExpression', {
+        callee: {
+          type: 'MemberExpression',
+          computed: false,
+          object: { type: 'Identifier', name: 'Promise' },
+          property: { type: 'Identifier', name: 'all' },
+        },
+        arguments: [
+          {
+            type: 'ArrayExpression',
+            elements: [makeCall('getSingleUdo')],
+          },
+        ],
+      }),
+    ).toEqual([])
+  })
+
+  it('flags loading state trapped only in an empty branch when aria-busy is absent', () => {
+    const rule = plugin.rules['no-hidden-loading-in-empty-branch']
+    const emptyBranchLoading = {
+      type: 'ConditionalExpression',
+      test: { type: 'Identifier', name: 'draft' },
+      consequent: { type: 'JSXElement', children: [] },
+      alternate: {
+        type: 'JSXElement',
+        children: [
+          {
+            type: 'JSXExpressionContainer',
+            expression: {
+              type: 'ConditionalExpression',
+              test: {
+                type: 'MemberExpression',
+                computed: false,
+                object: { type: 'Identifier', name: 'st' },
+                property: { type: 'Identifier', name: 'loadingItem' },
+              },
+              consequent: { type: 'Literal', value: 'Loading…' },
+              alternate: { type: 'Literal', value: 'Empty' },
+            },
+          },
+        ],
+      },
+    }
+
+    const reportedWithoutBusy: string[] = []
+    const h1 = rule.create({ report: (e) => reportedWithoutBusy.push(e.messageId) })
+    h1['ConditionalExpression']?.(emptyBranchLoading)
+    h1['Program:exit']?.({})
+    expect(reportedWithoutBusy).toEqual(['hiddenLoading'])
+
+    const reportedWithBusy: string[] = []
+    const h2 = rule.create({ report: (e) => reportedWithBusy.push(e.messageId) })
+    h2['JSXAttribute']?.({ name: { type: 'JSXIdentifier', name: 'aria-busy' } })
+    h2['ConditionalExpression']?.(emptyBranchLoading)
+    h2['Program:exit']?.({})
+    expect(reportedWithBusy).toEqual([])
+  })
 })

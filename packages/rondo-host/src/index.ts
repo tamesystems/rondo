@@ -206,6 +206,13 @@ export {
   type JdeDateParts,
 } from './jde-codec.ts'
 export {
+  createLatestTracker,
+  createResourceCache,
+  type LatestTracker,
+  type ResourceCache,
+  type ResourceCacheOptions,
+} from './resource-cache.ts'
+export {
   DEFAULT_TIMEOUT_MS,
   OrchestrationTimeoutError,
   OutcomeUnknownError,

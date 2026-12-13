@@ -1,6 +1,12 @@
 import { css, on, type Handle, type RemixNode } from 'remix/component'
 
-import type { EnterpriseOne } from '@tamesystems/rondo-host'
+import {
+  createLatestTracker,
+  createResourceCache,
+  type EnterpriseOne,
+  type LatestTracker,
+  type ResourceCache,
+} from '@tamesystems/rondo-host'
 import {
   classifyJdeOutcome,
   type JdeOutcomeStatus,
@@ -181,11 +187,9 @@ interface StudioWorkbenchState {
   loadingCatalog: boolean
   loadingItem: boolean
   loadingDeps: boolean
-  loadSeq: number
-  udoCache: Map<string, StudioSingleUdoResponse>
-  depsCache: Map<string, readonly UdoDependencyRef[]>
-  inFlightUdo: Map<string, Promise<StudioSingleUdoResponse>>
-  inFlightDeps: Map<string, Promise<readonly UdoDependencyRef[]>>
+  udoLoad: LatestTracker
+  catalogLoad: LatestTracker
+  cache: ResourceCache
   error?: string | undefined
   notice?: { readonly tone: Tone; readonly headline: string; readonly detail: string } | undefined
   versionInfo?: StudioVersionInfo | undefined
@@ -290,22 +294,16 @@ function insertDraftStep(
   st.selectedStepId = nextStep.id
 }
 
-const MAX_CACHED_UDOS = 80
-
-function udoCacheKey(udoType: string, omwObjectName: string): string {
-  return `${udoType}:${omwObjectName}`
+function udoKey(udoType: string, omwObjectName: string): string {
+  return `udo:${udoType}:${omwObjectName}`
 }
 
-function rememberBounded<T>(cache: Map<string, T>, key: string, value: T): void {
-  if (cache.has(key)) {
-    cache.delete(key)
-  } else if (cache.size >= MAX_CACHED_UDOS) {
-    const oldest = cache.keys().next().value
-    if (oldest !== undefined) {
-      cache.delete(oldest)
-    }
-  }
-  cache.set(key, value)
+function depsKey(udoType: string, omwObjectName: string): string {
+  return `deps:${udoType}:${omwObjectName}`
+}
+
+function treeKey(componentId: StudioComponentId): string {
+  return `tree:${componentId}`
 }
 
 function fetchSingleUdoCached(
@@ -314,28 +312,9 @@ function fetchSingleUdoCached(
   udoType: UdoCatalogItem['udoType'],
   omwObjectName: string,
 ): Promise<StudioSingleUdoResponse> {
-  const key = udoCacheKey(udoType, omwObjectName)
-  const cached = st.udoCache.get(key)
-  if (cached !== undefined) {
-    return Promise.resolve(cached)
-  }
-  const existing = st.inFlightUdo.get(key)
-  if (existing !== undefined) {
-    return existing
-  }
-  const pending = client
-    .getSingleUdo(udoType, omwObjectName)
-    .then((single) => {
-      if (st.loadedClient === client || st.loadedClient === undefined) {
-        rememberBounded(st.udoCache, key, single)
-      }
-      return single
-    })
-    .finally(() => {
-      st.inFlightUdo.delete(key)
-    })
-  st.inFlightUdo.set(key, pending)
-  return pending
+  return st.cache.load(udoKey(udoType, omwObjectName), () =>
+    client.getSingleUdo(udoType, omwObjectName),
+  )
 }
 
 function fetchDependenciesCached(
@@ -344,28 +323,9 @@ function fetchDependenciesCached(
   udoType: UdoCatalogItem['udoType'],
   omwObjectName: string,
 ): Promise<readonly UdoDependencyRef[]> {
-  const key = udoCacheKey(udoType, omwObjectName)
-  const cached = st.depsCache.get(key)
-  if (cached !== undefined) {
-    return Promise.resolve(cached)
-  }
-  const existing = st.inFlightDeps.get(key)
-  if (existing !== undefined) {
-    return existing
-  }
-  const pending = client
-    .getDependencies(udoType, omwObjectName)
-    .then((deps) => {
-      if (st.loadedClient === client || st.loadedClient === undefined) {
-        rememberBounded(st.depsCache, key, deps)
-      }
-      return deps
-    })
-    .finally(() => {
-      st.inFlightDeps.delete(key)
-    })
-  st.inFlightDeps.set(key, pending)
-  return pending
+  return st.cache.load(depsKey(udoType, omwObjectName), () =>
+    client.getDependencies(udoType, omwObjectName),
+  )
 }
 
 function prefetchCatalogItem(
@@ -373,14 +333,12 @@ function prefetchCatalogItem(
   client: StudioReadClient,
   item: UdoCatalogItem,
 ): void {
-  if (client.mode !== 'live' || st.inFlightUdo.size >= 2) {
+  if (client.mode !== 'live') {
     return
   }
-  const key = udoCacheKey(item.udoType, item.omwObjectName)
-  if (st.udoCache.has(key) || st.inFlightUdo.has(key)) {
-    return
-  }
-  void fetchSingleUdoCached(st, client, item.udoType, item.omwObjectName).catch(() => undefined)
+  st.cache.prefetch(udoKey(item.udoType, item.omwObjectName), () =>
+    client.getSingleUdo(item.udoType, item.omwObjectName),
+  )
 }
 
 function applyLoadedSingleUdo(
@@ -420,8 +378,9 @@ function hydrateDependenciesInBackground(
   seq: number,
   onRender: () => void,
 ): void {
-  const key = udoCacheKey(item.udoType, item.omwObjectName)
-  const cachedDeps = st.depsCache.get(key)
+  const cachedDeps = st.cache.get<readonly UdoDependencyRef[]>(
+    depsKey(item.udoType, item.omwObjectName),
+  )
   if (cachedDeps !== undefined) {
     st.dependencies = cachedDeps
     st.loadingDeps = false
@@ -430,7 +389,7 @@ function hydrateDependenciesInBackground(
   st.loadingDeps = true
   void fetchDependenciesCached(st, client, item.udoType, item.omwObjectName)
     .then((deps) => {
-      if (st.loadSeq !== seq) {
+      if (!st.udoLoad.isCurrent(seq)) {
         return
       }
       st.dependencies = deps
@@ -438,7 +397,7 @@ function hydrateDependenciesInBackground(
       onRender()
     })
     .catch(() => {
-      if (st.loadSeq === seq) {
+      if (st.udoLoad.isCurrent(seq)) {
         st.loadingDeps = false
       }
     })
@@ -450,8 +409,7 @@ async function loadSelectedUdo(
   item: UdoCatalogItem,
   onRender: () => void,
 ): Promise<void> {
-  const seq = st.loadSeq + 1
-  st.loadSeq = seq
+  const seq = st.udoLoad.begin()
   st.selectedOmwId = item.omwObjectName
   st.currentCatalogItem = item
   st.error = undefined
@@ -460,10 +418,12 @@ async function loadSelectedUdo(
   st.dryRun = undefined
   st.highlightedVariable = undefined
   st.schemaPeek = undefined
-  const key = udoCacheKey(item.udoType, item.omwObjectName)
-  const cachedSingle = st.udoCache.get(key)
+  const cachedSingle = st.cache.get<StudioSingleUdoResponse>(
+    udoKey(item.udoType, item.omwObjectName),
+  )
   if (cachedSingle !== undefined) {
-    const cachedDeps = st.depsCache.get(key) ?? []
+    const cachedDeps =
+      st.cache.get<readonly UdoDependencyRef[]>(depsKey(item.udoType, item.omwObjectName)) ?? []
     applyLoadedSingleUdo(st, item, cachedSingle, cachedDeps)
     st.loadingItem = false
     hydrateDependenciesInBackground(st, client, item, seq, onRender)
@@ -474,25 +434,68 @@ async function loadSelectedUdo(
   onRender()
   try {
     const single = await fetchSingleUdoCached(st, client, item.udoType, item.omwObjectName)
-    if (st.loadSeq !== seq) {
+    if (!st.udoLoad.isCurrent(seq)) {
       return
     }
-    const cachedDeps = st.depsCache.get(key) ?? []
+    const cachedDeps =
+      st.cache.get<readonly UdoDependencyRef[]>(depsKey(item.udoType, item.omwObjectName)) ?? []
     applyLoadedSingleUdo(st, item, single, cachedDeps)
     st.loadingItem = false
     hydrateDependenciesInBackground(st, client, item, seq, onRender)
   } catch (caught: unknown) {
-    if (st.loadSeq !== seq) {
+    if (!st.udoLoad.isCurrent(seq)) {
       return
     }
     st.error = caught instanceof Error ? caught.message : String(caught)
     st.loadingItem = false
   } finally {
-    if (st.loadSeq === seq) {
+    if (st.udoLoad.isCurrent(seq)) {
       st.loadingItem = false
       onRender()
     }
   }
+}
+
+function hydrateStudioMetadataInBackground(
+  st: StudioWorkbenchState,
+  client: StudioReadClient,
+  udoType: UdoCatalogItem['udoType'],
+  seq: number,
+  onRender: () => void,
+): void {
+  void st.cache
+    .load('meta:version', () => client.getStudioVersion())
+    .then((versionInfo) => {
+      if (st.catalogLoad.isCurrent(seq)) {
+        st.versionInfo = versionInfo
+        onRender()
+      }
+    })
+    .catch(() => undefined)
+  void st.cache
+    .load(`meta:security:${udoType}`, () => client.getActionSecurity(udoType))
+    .then((security) => {
+      if (st.catalogLoad.isCurrent(seq)) {
+        st.security = security
+        onRender()
+      }
+    })
+    .catch(() => undefined)
+  void st.cache
+    .load('meta:launchUrls', async () => ({
+      monitor: await client.getJasMonitorUrl('monitor').catch(() => undefined),
+      stateful: await client.getJasMonitorUrl('stateful').catch(() => undefined),
+      workflow: await client.getJasMonitorUrl('workflow').catch(() => undefined),
+    }))
+    .then((urls) => {
+      if (st.catalogLoad.isCurrent(seq)) {
+        st.monitorUrl = urls.monitor
+        st.statefulUrl = urls.stateful
+        st.workflowUrl = urls.workflow
+        onRender()
+      }
+    })
+    .catch(() => undefined)
 }
 
 async function loadComponentCatalog(
@@ -501,28 +504,37 @@ async function loadComponentCatalog(
   componentId: StudioComponentId,
   onRender: () => void,
 ): Promise<void> {
+  const seq = st.catalogLoad.begin()
+  const desc = findComponentDescriptor(componentId)
   st.componentId = componentId
-  st.loadingCatalog = true
   st.error = undefined
+  hydrateStudioMetadataInBackground(st, client, desc.udoType, seq, onRender)
+
+  const cachedItems = st.globalSearchMode
+    ? undefined
+    : st.cache.get<readonly UdoCatalogItem[]>(treeKey(componentId))
+  if (cachedItems !== undefined) {
+    st.items = cachedItems
+    st.loadingCatalog = false
+    onRender()
+    if (cachedItems[0] !== undefined) {
+      await loadSelectedUdo(st, client, cachedItems[0], onRender)
+    }
+    return
+  }
+
+  st.loadingCatalog = true
   onRender()
   try {
-    const desc = findComponentDescriptor(componentId)
-    const [versionInfo, security, items, monitorUrl, statefulUrl, workflowUrl] = await Promise.all([
-      client.getStudioVersion(),
-      client.getActionSecurity(desc.udoType),
-      st.globalSearchMode
-        ? searchAcrossStudioCatalog(client, st.search)
-        : client.listComponentTree(componentId),
-      client.getJasMonitorUrl('monitor').catch(() => undefined),
-      client.getJasMonitorUrl('stateful').catch(() => undefined),
-      client.getJasMonitorUrl('workflow').catch(() => undefined),
-    ])
-    st.versionInfo = versionInfo
-    st.security = security
-    st.monitorUrl = monitorUrl
-    st.statefulUrl = statefulUrl
-    st.workflowUrl = workflowUrl
+    const items = st.globalSearchMode
+      ? await searchAcrossStudioCatalog(client, st.search)
+      : await st.cache.load(treeKey(componentId), () => client.listComponentTree(componentId))
+    if (!st.catalogLoad.isCurrent(seq)) {
+      return
+    }
     st.items = items
+    st.loadingCatalog = false
+    onRender()
     if (items[0] !== undefined) {
       await loadSelectedUdo(st, client, items[0], onRender)
     } else {
@@ -533,10 +545,14 @@ async function loadComponentCatalog(
       st.dependencies = []
     }
   } catch (caught: unknown) {
-    st.error = caught instanceof Error ? caught.message : String(caught)
+    if (st.catalogLoad.isCurrent(seq)) {
+      st.error = caught instanceof Error ? caught.message : String(caught)
+    }
   } finally {
-    st.loadingCatalog = false
-    onRender()
+    if (st.catalogLoad.isCurrent(seq)) {
+      st.loadingCatalog = false
+      onRender()
+    }
   }
 }
 
@@ -805,7 +821,9 @@ async function inspectJdeTouchpoint(
   onRender()
   try {
     if (tp.kind === 'table' || tp.kind === 'view') {
-      const columns = await client.getTableOrViewSchema(tp.objectId)
+      const columns = await st.cache.load(`schema:table:${tp.objectId}`, () =>
+        client.getTableOrViewSchema(tp.objectId),
+      )
       st.schemaPeek = {
         objectId: tp.objectId,
         kind: tp.kind,
@@ -817,7 +835,9 @@ async function inspectJdeTouchpoint(
             : undefined,
       }
     } else if (tp.kind === 'application') {
-      const forms = await client.getApplicationForms(tp.objectId)
+      const forms = await st.cache.load(`schema:app:${tp.objectId}`, () =>
+        client.getApplicationForms(tp.objectId),
+      )
       st.schemaPeek = {
         objectId: tp.objectId,
         kind: tp.kind,
@@ -2029,14 +2049,15 @@ function renderLifecycleOverlay(options: {
       onAppliedWrite={(result) => {
         if (result.omwObjectName && result.omwObjectName !== draft.omwObjectName) {
           // Save As Copy created a distinct UDO; leave the currently open UDO's fingerprint intact.
+          st.cache.invalidate(treeKey(st.componentId))
           void loadComponentCatalog(st, client, st.componentId, onRender)
           onRender()
           return
         }
         deleteLocalOrchestrationDraft(draft.omwObjectName)
-        const cacheKey = udoCacheKey(desc.udoType, draft.omwObjectName)
-        st.udoCache.delete(cacheKey)
-        st.depsCache.delete(cacheKey)
+        st.cache.invalidate(udoKey(desc.udoType, draft.omwObjectName))
+        st.cache.invalidate(depsKey(desc.udoType, draft.omwObjectName))
+        st.cache.invalidate(treeKey(st.componentId))
         const updated: OrchestrationDocument = {
           ...draft,
           lifecycle: result.lifecycle,
@@ -2276,12 +2297,10 @@ function bindStudioKeyboardShortcuts(
 
 function resetStateForClientSwitch(st: StudioWorkbenchState, client: StudioReadClient): void {
   st.loadedClient = client
-  st.loadSeq += 1
+  st.udoLoad.cancel()
+  st.catalogLoad.cancel()
   st.loadingDeps = false
-  st.udoCache.clear()
-  st.depsCache.clear()
-  st.inFlightUdo.clear()
-  st.inFlightDeps.clear()
+  st.cache.clear()
   st.items = []
   st.navTrail = []
   st.originalDoc = undefined
@@ -2395,11 +2414,9 @@ export function OrchestratorStudio(handle: Handle<OrchestratorStudioProps>) {
     loadingCatalog: false,
     loadingItem: false,
     loadingDeps: false,
-    loadSeq: 0,
-    udoCache: new Map(),
-    depsCache: new Map(),
-    inFlightUdo: new Map(),
-    inFlightDeps: new Map(),
+    udoLoad: createLatestTracker(),
+    catalogLoad: createLatestTracker(),
+    cache: createResourceCache({ maxEntries: 120, maxPrefetchInFlight: 2 }),
     items: [],
     dependencies: [],
     payloadText: '{}',

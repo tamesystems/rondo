@@ -3,6 +3,8 @@
 // - e1-rules/no-tls-disable: never disable TLS verification in production or tooling code.
 // - e1-rules/operator-copy-hygiene: enforce specific button labels, Unicode ellipsis, and actionable errors.
 // - e1-rules/no-hidden-file-input: never hide file upload inputs with `display: 'none'` (breaks keyboard focus).
+// - e1-rules/no-blocking-multi-fetch-in-ui: prevent Promise.all waterfalls across multiple fetches in UI `.tsx` files.
+// - e1-rules/no-hidden-loading-in-empty-branch: prevent loading flags from only rendering when empty without `aria-busy`.
 
 const vagueButtonLabels = new Set(['ok', 'proceed', 'execute', 'yes'])
 const genericErrorCopy = /^(?:something went wrong|invalid input)[.!]?$/i
@@ -217,6 +219,146 @@ const noHiddenFileInput = {
   },
 }
 
+const fetchMethodPattern =
+  /^(?:get|list|load|fetch|invoke|callAISService|discover|search|query|read)/
+const promiseChainMethods = new Set(['catch', 'then', 'finally'])
+
+function isFetchMemberCallee(callee) {
+  if (callee.computed) {
+    return false
+  }
+  const prop = keyName(callee.property)
+  if (typeof prop !== 'string') {
+    return false
+  }
+  return promiseChainMethods.has(prop)
+    ? isFetchLikeCall(callee.object)
+    : fetchMethodPattern.test(prop)
+}
+
+function isFetchLikeCall(node) {
+  if (!node) {
+    return false
+  }
+  if (node.type === 'ConditionalExpression') {
+    return isFetchLikeCall(node.consequent) || isFetchLikeCall(node.alternate)
+  }
+  if (node.type !== 'CallExpression') {
+    return false
+  }
+  const callee = node.callee
+  if (callee?.type === 'MemberExpression') {
+    return isFetchMemberCallee(callee)
+  }
+  return callee?.type === 'Identifier' && fetchMethodPattern.test(callee.name)
+}
+
+function isPromiseAllCall(node) {
+  const callee = node.callee
+  return (
+    callee?.type === 'MemberExpression' &&
+    !callee.computed &&
+    callee.object?.type === 'Identifier' &&
+    callee.object.name === 'Promise' &&
+    keyName(callee.property) === 'all'
+  )
+}
+
+const noBlockingMultiFetchInUi = {
+  meta: {
+    type: 'problem',
+    messages: {
+      blockingMultiFetch:
+        'Avoid blocking UI paint with Promise.all(...) across multiple fetches in .tsx components. Load the primary resource via createResourceCache and hydrate secondary metadata in the background.',
+    },
+    schema: [],
+  },
+  create(context) {
+    return {
+      CallExpression(node) {
+        if (!isPromiseAllCall(node)) {
+          return
+        }
+        const firstArg = node.arguments?.[0]
+        if (firstArg?.type !== 'ArrayExpression') {
+          return
+        }
+        const fetchCount = firstArg.elements.filter((el) => isFetchLikeCall(el)).length
+        if (fetchCount >= 2) {
+          context.report({ node, messageId: 'blockingMultiFetch' })
+        }
+      },
+    }
+  },
+}
+
+const loadingNamePattern = /^(?:loading[A-Z]|isLoading)/
+
+function isLoadingExpr(node) {
+  if (!node) {
+    return false
+  }
+  if (node.type === 'Identifier') {
+    return loadingNamePattern.test(node.name)
+  }
+  if (node.type === 'MemberExpression' && !node.computed) {
+    const prop = keyName(node.property)
+    return typeof prop === 'string' && loadingNamePattern.test(prop)
+  }
+  return false
+}
+
+function containsLoadingTernary(node) {
+  if (!node) {
+    return false
+  }
+  if (node.type === 'ConditionalExpression') {
+    return isLoadingExpr(node.test)
+  }
+  if (node.type === 'JSXExpressionContainer') {
+    return containsLoadingTernary(node.expression)
+  }
+  if (node.type === 'JSXElement' && Array.isArray(node.children)) {
+    return node.children.some((child) => containsLoadingTernary(child))
+  }
+  return false
+}
+
+const noHiddenLoadingInEmptyBranch = {
+  meta: {
+    type: 'problem',
+    messages: {
+      hiddenLoading:
+        'Loading state is only shown in the empty branch, leaving already-loaded panels frozen with no feedback while switching. Add aria-busy or an inline loading indicator on the populated pane.',
+    },
+    schema: [],
+  },
+  create(context) {
+    let hasAriaBusy = false
+    const suspectNodes = []
+    return {
+      JSXAttribute(node) {
+        if (node.name?.type === 'JSXIdentifier' && node.name.name === 'aria-busy') {
+          hasAriaBusy = true
+        }
+      },
+      ConditionalExpression(node) {
+        if (!isLoadingExpr(node.test) && containsLoadingTernary(node.alternate)) {
+          suspectNodes.push(node)
+        }
+      },
+      'Program:exit'() {
+        if (hasAriaBusy) {
+          return
+        }
+        for (const node of suspectNodes) {
+          context.report({ node, messageId: 'hiddenLoading' })
+        }
+      },
+    }
+  },
+}
+
 export default {
   meta: { name: 'e1-rules' },
   rules: {
@@ -224,5 +366,7 @@ export default {
     'no-tls-disable': noTlsDisable,
     'operator-copy-hygiene': operatorCopyHygiene,
     'no-hidden-file-input': noHiddenFileInput,
+    'no-blocking-multi-fetch-in-ui': noBlockingMultiFetchInUi,
+    'no-hidden-loading-in-empty-branch': noHiddenLoadingInEmptyBranch,
   },
 }

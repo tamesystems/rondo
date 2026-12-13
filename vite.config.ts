@@ -165,6 +165,8 @@ export default defineConfig({
         rules: {
           'e1-rules/operator-copy-hygiene': 'error',
           'e1-rules/no-hidden-file-input': 'error',
+          'e1-rules/no-blocking-multi-fetch-in-ui': 'error',
+          'e1-rules/no-hidden-loading-in-empty-branch': 'error',
         },
       },
       {
