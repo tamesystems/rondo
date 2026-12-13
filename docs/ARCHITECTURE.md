@@ -1,6 +1,6 @@
 # Rondo (`e1-pages`) Architecture
 
-The map: what the standalone JD Edwards App Builder & Orchestrator Workbench owns, where each package lives, and how Rondo Studio, Mode A Players, multi-target builds (`e1`, `android`/`ios`, `ignition`), and Phase 20 primitives work. See [`docs/ROADMAP.md`](./ROADMAP.md) for the consolidated multi-target roadmap and completed milestones.
+The map: what the standalone JD Edwards App Builder & Orchestrator Workbench owns, where each package lives, and how Rondo Studio, Mode A Players, multi-target builds (`e1`, `android`/`ios`, `ignition`), and Phase 20 primitives work. See [`docs/ROADMAP.md`](./ROADMAP.md) for upcoming work and open product decisions.
 
 ## Purpose and boundary
 
@@ -48,3 +48,14 @@ Enforced automatically by `scripts/architecture.test.ts` during `pnpm run verify
 - **Inherited write safety & durable client Sagas (Phase 20 Wave 2):** `StackSession` (`stack-session.ts`) routes every JDE reply through `classifyJdeOutcome`, enforces Web Lock / async mutex mutual exclusion and a durable recovery ledger, and executes multi-step `spec.transactions` through `MutationJournal` + XState v6 `transactionJournalFSM` + content-addressed `StackBlobStore` (`transaction-runner.ts`). Every step commits a durable `dispatched` checkpoint before calling AIS, chains outputs via `$step.<id>.*`, resolves deferred offline binary Media Object keys, and surfaces explicit **Resume from Step N** / **Confirmed in JDE — Continue** recovery on failure or `unknown` outcomes.
 - **Enterprise approvals & optional portal gateway (Phase 20 Wave 3):** `spec.approvals` (`approvals.ts`) evaluates amount/role escalation tiers and SLA timers client-side for `<DecisionBar>` and compiles native JD Edwards Workflow blueprints (`exportJdeApprovalWorkflowBlueprint`). Organizations needing non-JDE kiosk access, expiring external vendor invites, or Microsoft Teams Adaptive Card callbacks can mount the zero-dependency `createPortalGatewayHandler` (`portal-gateway.ts`) on any existing Node proxy or serverless function, with a pluggable `GatewayWorkflowAdapter` hook for multi-day durable server timers (e.g., Rivet Workflows / DBOS).
 - **Zero-server E1 deployment modes & AI/MCP bridge:** **Mode B** bakes a `StackSpec` into an Oracle Classic Page `.zip`, Android/iOS Expo project, or Ignition Perspective `.zip` (`pnpm stack:bake`); **Mode A** publishes versioned specs to `F55STACKS`; **Level 5** ejects standalone Git projects (`pnpm stack:eject`). `buildStackCatalogPrompt`, `applyStackPatch`, and `scripts/stacks-mcp.ts` (`pnpm run mcp:stacks`, 7 tools including `stacks_export_approval_workflow`) keep Studio's AI Co-Pilot and external coding agents strictly schema-validated.
+
+## Non-negotiable safety invariants
+
+- **Shared JDE domain (all targets):** Uncertain writes never auto-replay (settle to `unknown` behind `GuardedReconcileNotice`); pending mutation checkpoints commit durably *before* AIS dispatch; leading-zero identifiers (`AN8`, `MCU`, `DOCO`, `KCOO`, `LITM`, `LOTN`) remain strings; quantity `0` is never treated as blank; UI role checks are ergonomics only while EnterpriseOne enforces UDO authority server-side.
+- **Ignition HMI (`ignition`):** Never coerce `Bad`/`Uncertain` OPC-UA tags to `0` or `""` (block mutations unless `Good`); block `writeTag` in `onEnter`/`onChange` (chain inside mutation `onSuccess`); disable mutations explicitly on Gateway disconnect unless `offlineQueueable: true`.
+- **Orchestrator Studio:** Allowlisted `/jderest/studio/*` routes only; writes (`reserve`, `save`, `requestpublish`) blocked on `PY`/`PD` by default with `sourceFingerprint` concurrency checks; lossless `rawSnapshot` round-trip and secret redaction on exports.
+
+## Durable execution boundary (Zone 1 vs. Zone 2)
+
+- **Zone 1 (Client core — Classic Pages, RN Hermes, Ignition browser):** Zero-dependency `MutationJournal` verified by XState v6 MBT & DST. No server workflow engine dependency; static zero-backend zips enforce checkpoint-before-dispatch and halt on `unknown`.
+- **Zone 2 (Optional server-side `Rondo Portal Gateway`):** Mountable zero-dependency Node handler (`portal-gateway.ts`) with a `GatewayWorkflowAdapter` hook for multi-day SLA timers, Teams/Slack callbacks, or continuous hardware streams (recommended adapter: self-hosted Rivet Workflows with embedded SQLite and `maxRetries: 0`; runner-up: DBOS Transact for PostgreSQL shops).

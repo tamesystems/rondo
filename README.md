@@ -130,4 +130,4 @@ pnpm stack:eject held-orders my-held-orders
 - **Architecture & design:** [Architecture Map](./docs/ARCHITECTURE.md) · [Interface Design Brief](./docs/DESIGN.md) · [Brand & Logo Spec](./docs/brand/BRAND.md) · [Operator Writing Style](./WRITING_STYLE.md)
 - **EnterpriseOne & target deep dives:** [JDE Classic Pages Rules](./docs/JDE_CLASSIC_PAGES.md) · [Tools 9.2.26.2 Host Surface](./docs/JDE_HOST_SURFACE.md) · [Orchestrator Studio Surface](./docs/JDE_ORCHESTRATOR_STUDIO_SURFACE.md) · [Ignition 8.3 Setup](./docs/IGNITION_SETUP.md) · [Android Build & Device Guide](./docs/ANDROID_BUILD_AND_DEVICE_GUIDE.md)
 - **Verification & release:** [Testing Strategy](./docs/TESTING.md) · [Releasing Guide](./docs/RELEASING.md) · [Agent & Contributor Guide](./AGENTS.md)
-- **Roadmap:** [Rondo Roadmap (Vision, Multi-Target Architecture & Active Backlog)](./docs/ROADMAP.md)
+- **Roadmap:** [Rondo Roadmap (North Star, Up Next & Open Decisions)](./docs/ROADMAP.md)

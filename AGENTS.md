@@ -79,7 +79,7 @@ endings, and tests format numbers in English whatever the machine's locale (`scr
 
 ## Docs
 
-- `docs/ROADMAP.md` is the consolidated Rondo roadmap covering the HyperCard vision, multi-target architecture (`e1`, `android`/`ios`, `ignition`, and Orchestrator Studio), active backlog (Phase 19, Ignition production wiring & Phase I-6), and completed milestones.
+- `docs/ROADMAP.md` is the forward-looking Rondo roadmap covering the 5-level gentle slope, unshipped backlog items, and open product/rollout decisions.
 - `docs/ARCHITECTURE.md` is the map: the boundary, the code map and dependency order, the runtime
   flows, and where state lives. Update it when a flow or a dependency changes.
 - `docs/DESIGN.md` is the interface brief: principles, tokens, and the review rubric.
