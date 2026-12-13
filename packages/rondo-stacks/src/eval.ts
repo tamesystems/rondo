@@ -16,6 +16,8 @@ export interface EvalContext {
   readonly tags?: TagSnapshot | undefined
   /** Declared tag metadata from `StackSpec.tags` (used to enforce `requireGoodQuality`). */
   readonly tagSpecs?: Readonly<Record<string, TagBindingSpec>> | undefined
+  /** Completed durable transaction step outputs addressable via `{ $step: 'stepId.field' }`. */
+  readonly steps?: Readonly<Record<string, unknown>> | undefined
   /** Optional clock override for deterministic `$today` / `{{today}}` evaluation in tests. */
   readonly now?: Date | undefined
 }
@@ -139,6 +141,9 @@ function resolveTemplateToken(token: string, ctx: EvalContext): string {
   if (token.startsWith('tagQuality.')) {
     return resolveTagQuality(token.slice('tagQuality.'.length), ctx)
   }
+  if (token.startsWith('step.')) {
+    return formatDisplayValue(readPath(ctx.steps, token.slice('step.'.length)))
+  }
   return formatDisplayValue(readPath(ctx.state, token))
 }
 
@@ -188,6 +193,9 @@ function evaluateComputedObjectExpr(
   }
   if ('$tagQuality' in expr) {
     return resolveTagQuality(expr.$tagQuality, ctx)
+  }
+  if ('$step' in expr) {
+    return readPath(ctx.steps, expr.$step)
   }
   if ('$cond' in expr) {
     return evaluatePredicate(expr.$cond, ctx)

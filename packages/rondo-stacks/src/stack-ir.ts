@@ -58,7 +58,8 @@ function visitObjectBindingExpr(
     '$count' in expr ||
     '$today' in expr ||
     '$tag' in expr ||
-    '$tagQuality' in expr
+    '$tagQuality' in expr ||
+    '$step' in expr
   ) {
     return
   }
@@ -180,6 +181,9 @@ const ACTION_CHILD_WALKERS: {
     walkBindingExpr(action.recipients, ctx, visitor)
   },
   runUbe: () => {},
+  runTransaction: (action, trigger, ctx, visitor) => {
+    walkStackActions(action.onSuccess, trigger, ctx, visitor)
+  },
   resetState: () => {},
 }
 

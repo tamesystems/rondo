@@ -257,21 +257,9 @@ function buildOnboardingReviewCard(): StackCard {
             variant: 'primary',
             actions: [
               {
-                type: 'callOrchestration',
-                binding: 'createCustomer',
+                type: 'runTransaction',
+                transactionId: 'onboardCustomer',
                 confirm: true,
-                inputs: {
-                  AlphaName: { $state: 'alphaName' },
-                  TaxId: { $state: 'taxId' },
-                  SearchType: { $state: 'searchType' },
-                  BranchPlant: { $state: 'branchPlant' },
-                  CreditLimit: { $state: 'creditLimit' },
-                  CreditMessage: { $state: 'creditMessage' },
-                  PaymentTerms: { $state: 'paymentTerms' },
-                  CurrencyCode: { $state: 'currencyCode' },
-                  ContactEmail: { $state: 'contactEmail' },
-                },
-                targetStateKey: 'createdAddressNumber',
               },
             ],
           },
@@ -352,6 +340,54 @@ export function buildCustomerOnboardingStack(existingIds: ReadonlySet<string>): 
           targetStateKey: 'duplicateMatches',
         },
       },
+      setupCustomerCredit: {
+        name: 'ORCH_SETUP_CUSTOMER_CREDIT',
+        label: 'Configure Customer Master Credit & Billing (P03013)',
+        mode: 'mutation',
+        inputFormat: 'inputs',
+        confirmTitle: 'Configure customer credit?',
+        confirmMessage: 'Save Customer Master (P03013) credit and billing defaults in JDE?',
+      },
+    },
+    transactions: {
+      onboardCustomer: {
+        label: 'Onboard Customer (P01012 → P03013)',
+        description:
+          'Creates Address Book AN8 first, then configures Customer Master credit limits using $step.createAddressBook.addressNumber so failures resume cleanly at Step 2 without duplicate AN8s.',
+        confirmTitle: 'Onboard customer in EnterpriseOne?',
+        confirmMessage:
+          'Create Address Book (P01012) and configure Customer Master (P03013) in JDE?',
+        confirmActionLabel: 'Create Customer',
+        steps: [
+          {
+            id: 'createAddressBook',
+            label: 'Create Address Book (P01012)',
+            kind: 'orchestration',
+            binding: 'createCustomer',
+            targetStateKey: 'createdAddressNumber',
+            inputs: {
+              AlphaName: { $state: 'alphaName' },
+              TaxId: { $state: 'taxId' },
+              SearchType: { $state: 'searchType' },
+              BranchPlant: { $state: 'branchPlant' },
+            },
+          },
+          {
+            id: 'setupCustomerCredit',
+            label: 'Setup AR Credit & Billing (P03013)',
+            kind: 'orchestration',
+            binding: 'setupCustomerCredit',
+            inputs: {
+              AddressNumber: { $step: 'createAddressBook.addressNumber' },
+              CreditLimit: { $state: 'creditLimit' },
+              CreditMessage: { $state: 'creditMessage' },
+              PaymentTerms: { $state: 'paymentTerms' },
+              CurrencyCode: { $state: 'currencyCode' },
+              ContactEmail: { $state: 'contactEmail' },
+            },
+          },
+        ],
+      },
     },
     initialState: {
       alphaName: '',
@@ -404,19 +440,9 @@ function buildCamInspectionActions(): Extract<
       variant: 'primary',
       actions: [
         {
-          type: 'callOrchestration',
-          binding: 'createMaintenanceWo',
+          type: 'runTransaction',
+          transactionId: 'logInspectionWithPhotos',
           confirm: true,
-          inputs: {
-            AssetNumber: { $state: 'assetNumber' },
-            MeterHours: { $state: 'meterHours' },
-            Priority: { $state: 'woPriority' },
-            EquipmentStatus: { $state: 'equipmentStatus' },
-            FaultDescription: { $state: 'faultDescription' },
-            GpsCoordinates: { $state: 'gpsCoords' },
-            TechnicianSignature: { $state: 'technicianSignature' },
-          },
-          targetStateKey: 'createdWoNumber',
         },
       ],
     },
@@ -541,6 +567,54 @@ function buildCamInspectionForm(): StackCard['blocks'][number] {
   }
 }
 
+function buildCamInspectionCard(): StackCard {
+  return {
+    id: 'inspect',
+    title: 'Inspect & Log WO',
+    description: 'Scan equipment tag, capture field evidence, and submit to P13714.',
+    blocks: [
+      buildCamInspectionForm(),
+      {
+        kind: 'table',
+        id: 'asset-summary-table',
+        title: 'Matched Asset Master (F1201)',
+        rowsPath: 'assetRows',
+        emptyMessage: 'Scan an asset tag or tap Lookup Asset to verify equipment details.',
+        mobileCardTemplate: {
+          titleKey: 'F1201_DL01',
+          subtitleKey: 'F1201_ASID',
+          badgeKey: 'F1201_EQST',
+          metricKey: 'F1201_NUMB',
+        },
+        columns: [
+          { key: 'F1201_NUMB', label: 'Asset #', width: 'compact' },
+          { key: 'F1201_ASID', label: 'Serial / Unit', width: 'compact' },
+          { key: 'F1201_DL01', label: 'Description', width: 'wide' },
+          { key: 'F1201_EQST', label: 'Status', width: 'compact' },
+        ],
+        rowActionLabel: 'Select Asset',
+        rowActions: [{ type: 'setState', key: 'assetNumber', value: { $item: 'F1201_NUMB' } }],
+      },
+      {
+        kind: 'attachments',
+        id: 'asset-mo-notes',
+        title: 'Equipment Inspection Notes (GT1201)',
+        binding: 'loadAssetNotes',
+        inputs: { AssetNumber: { $state: 'assetNumber' } },
+        mediaObject: {
+          structure: 'GT1201',
+          keyInputs: [{ $state: 'assetNumber' }],
+        },
+        preview: 'inline',
+        autoLoad: true,
+        addBinding: 'addAssetNote',
+        emptyMessage: 'No inspection notes recorded yet for this equipment asset.',
+        visible: { op: 'nonEmpty', value: { $state: 'assetNumber' } },
+      },
+    ],
+  }
+}
+
 /** Real-world Martin Marietta Equipment Inspection & Maintenance WO (P1201 + P13714). */
 export function buildCamEquipmentInspectionStack(existingIds: ReadonlySet<string>): StackSpec {
   return {
@@ -600,6 +674,44 @@ export function buildCamEquipmentInspectionStack(existingIds: ReadonlySet<string
         confirmMessage: 'Append this inspection note to Asset Media Objects (F00165)?',
       },
     },
+    transactions: {
+      logInspectionWithPhotos: {
+        label: 'Log Inspection WO & Attach Defect Photos',
+        description:
+          'Creates P13714 Equipment Work Order and attaches staged defect photos to GT4801 using $step.createWo.workOrderNumber — fully queueable offline.',
+        offlineQueueable: true,
+        confirmTitle: 'Create maintenance work order?',
+        confirmMessage:
+          'Log meter reading, create Equipment Work Order (P13714), and upload defect photos to JDE?',
+        confirmActionLabel: 'Create Work Order',
+        steps: [
+          {
+            id: 'createWo',
+            label: 'Create Equipment WO (P13714)',
+            kind: 'orchestration',
+            binding: 'createMaintenanceWo',
+            targetStateKey: 'createdWoNumber',
+            inputs: {
+              AssetNumber: { $state: 'assetNumber' },
+              MeterHours: { $state: 'meterHours' },
+              Priority: { $state: 'woPriority' },
+              EquipmentStatus: { $state: 'equipmentStatus' },
+              FaultDescription: { $state: 'faultDescription' },
+              GpsCoordinates: { $state: 'gpsCoords' },
+              TechnicianSignature: { $state: 'technicianSignature' },
+            },
+          },
+          {
+            id: 'attachDefectPhotos',
+            label: 'Upload Defect Photos (GT4801)',
+            kind: 'mediaUpload',
+            structure: 'GT4801',
+            keyInputs: [{ $step: 'createWo.workOrderNumber' }],
+            filesStateKey: 'defectPhotos',
+          },
+        ],
+      },
+    },
     initialState: {
       scanInput: '',
       assetNumber: '',
@@ -609,57 +721,12 @@ export function buildCamEquipmentInspectionStack(existingIds: ReadonlySet<string
       faultDescription: '',
       gpsCoords: '',
       technicianSignature: '',
+      defectPhotos: [],
       assetRows: [],
       createdWoNumber: '',
     },
     initialCard: 'inspect',
-    cards: [
-      {
-        id: 'inspect',
-        title: 'Inspect & Log WO',
-        description: 'Scan equipment tag, capture field evidence, and submit to P13714.',
-        blocks: [
-          buildCamInspectionForm(),
-          {
-            kind: 'table',
-            id: 'asset-summary-table',
-            title: 'Matched Asset Master (F1201)',
-            rowsPath: 'assetRows',
-            emptyMessage: 'Scan an asset tag or tap Lookup Asset to verify equipment details.',
-            mobileCardTemplate: {
-              titleKey: 'F1201_DL01',
-              subtitleKey: 'F1201_ASID',
-              badgeKey: 'F1201_EQST',
-              metricKey: 'F1201_NUMB',
-            },
-            columns: [
-              { key: 'F1201_NUMB', label: 'Asset #', width: 'compact' },
-              { key: 'F1201_ASID', label: 'Serial / Unit', width: 'compact' },
-              { key: 'F1201_DL01', label: 'Description', width: 'wide' },
-              { key: 'F1201_EQST', label: 'Status', width: 'compact' },
-            ],
-            rowActionLabel: 'Select Asset',
-            rowActions: [{ type: 'setState', key: 'assetNumber', value: { $item: 'F1201_NUMB' } }],
-          },
-          {
-            kind: 'attachments',
-            id: 'asset-mo-notes',
-            title: 'Equipment Inspection Notes (GT1201)',
-            binding: 'loadAssetNotes',
-            inputs: { AssetNumber: { $state: 'assetNumber' } },
-            mediaObject: {
-              structure: 'GT1201',
-              keyInputs: [{ $state: 'assetNumber' }],
-            },
-            preview: 'inline',
-            autoLoad: true,
-            addBinding: 'addAssetNote',
-            emptyMessage: 'No inspection notes recorded yet for this equipment asset.',
-            visible: { op: 'nonEmpty', value: { $state: 'assetNumber' } },
-          },
-        ],
-      },
-    ],
+    cards: [buildCamInspectionCard()],
   }
 }
 

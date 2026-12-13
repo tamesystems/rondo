@@ -141,6 +141,7 @@ export type BindingExpr =
   | { readonly $today: TodayExprSpec }
   | { readonly $tag: string }
   | { readonly $tagQuality: string }
+  | { readonly $step: string }
   | {
       readonly $cond: PredicateExpr
       readonly whenTrue: BindingExpr
@@ -281,6 +282,12 @@ export type StackAction =
       readonly tag: string
       readonly value: BindingExpr
       readonly confirm?: boolean | undefined
+    }
+  | {
+      readonly type: 'runTransaction'
+      readonly transactionId: string
+      readonly confirm?: boolean | undefined
+      readonly onSuccess?: readonly StackAction[] | undefined
     }
   | { readonly type: 'resetState' }
 
@@ -800,10 +807,44 @@ export interface SignalBindingSpec {
   readonly requireGoodQuality?: boolean | undefined
 }
 
+export type TransactionStepSpec =
+  | {
+      readonly id: string
+      readonly label: string
+      readonly kind: 'orchestration'
+      readonly binding: string
+      readonly inputs: Readonly<Record<string, BindingExpr>>
+      readonly targetStateKey?: string | undefined
+      readonly reconcile?: ReconcileBindingSpec | undefined
+    }
+  | {
+      readonly id: string
+      readonly label: string
+      readonly kind: 'mediaUpload'
+      readonly structure: string
+      readonly keyInputs: readonly BindingExpr[]
+      /** State key holding pending binary attachments (`{ fileName, mimeType, bytes }[]`). */
+      readonly filesStateKey: string
+    }
+
+/** Durable multi-step client Saga executed via `MutationJournal` with `$step.<id>.*` output chaining. */
+export interface TransactionSpec {
+  readonly label: string
+  readonly description?: string | undefined
+  /** Allow queuing this entire multi-step transaction + binary blobs when offline. */
+  readonly offlineQueueable?: boolean | undefined
+  readonly confirmTitle?: string | undefined
+  readonly confirmMessage?: string | undefined
+  readonly confirmActionLabel?: string | undefined
+  readonly steps: readonly TransactionStepSpec[]
+}
+
 export interface StackSpec {
   readonly version: 1
   readonly meta: StackMeta
   readonly orchestrations: Readonly<Record<string, OrchestrationBinding>>
+  /** Optional durable multi-step transactions (Sagas) with checkpoint-before-dispatch & step resume. */
+  readonly transactions?: Readonly<Record<string, TransactionSpec>> | undefined
   /** Optional reactive read-only query & Media Object resources auto-refreshed on dependency changes. */
   readonly resources?: Readonly<Record<string, ResourceSpec>> | undefined
   /** Optional cross-target read-only external signals (live CafeOne row sync, OPC-UA tags, Gateway streams). */
@@ -931,6 +972,28 @@ function checkSingleTag(key: string, entry: unknown, errors: string[]): void {
 
 const VALID_SIGNAL_SOURCES = new Set<SignalSourceKind>(['cafeone', 'opcua', 'gatewayStream'])
 
+function checkTransactions(transactions: unknown, errors: string[]): void {
+  if (transactions === undefined) {
+    return
+  }
+  if (!isRecord(transactions)) {
+    errors.push('transactions must be an object.')
+    return
+  }
+  for (const [key, entry] of Object.entries(transactions)) {
+    if (!isRecord(entry)) {
+      errors.push(`transactions.${key} must be an object.`)
+      continue
+    }
+    if (typeof entry.label !== 'string' || entry.label.trim() === '') {
+      errors.push(`transactions.${key}.label must be a non-empty string.`)
+    }
+    if (!Array.isArray(entry.steps) || entry.steps.length === 0) {
+      errors.push(`transactions.${key}.steps must be a non-empty array.`)
+    }
+  }
+}
+
 function checkResources(resources: unknown, errors: string[]): void {
   if (resources === undefined) {
     return
@@ -1008,6 +1071,7 @@ export function parseStackSpec(raw: unknown): ParseStackResult {
   }
   checkMeta(raw.meta, errors)
   checkOrchestrations(raw.orchestrations, errors)
+  checkTransactions(raw.transactions, errors)
   checkResources(raw.resources, errors)
   checkSignals(raw.signals, errors)
   checkTags(raw.tags, errors)

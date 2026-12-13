@@ -429,19 +429,52 @@ function seedSingleResourceLineage(
   }
 }
 
-function seedResourcesAndSignalsLineage(collector: Collector, spec: StackSpec): void {
-  for (const stateKey of Object.keys(spec.cafeOneParams ?? {})) {
-    recordStateWrite(collector, stateKey, 'CaféOne parameter', { kind: 'stack' })
+function seedSingleTransactionLineage(
+  collector: Collector,
+  txId: string,
+  tx: NonNullable<StackSpec['transactions']>[string],
+): void {
+  const label = `Transaction "${tx.label || txId}"`
+  for (const step of tx.steps) {
+    if (step.kind === 'orchestration') {
+      recordOrchUse(collector, step.binding, `${label} · ${step.label}`, { kind: 'stack' })
+      if (step.targetStateKey !== undefined && step.targetStateKey.trim() !== '') {
+        recordStateWrite(collector, step.targetStateKey, `${label} · ${step.label}`, {
+          kind: 'stack',
+        })
+      }
+      for (const expr of Object.values(step.inputs)) {
+        visitBindingExpr(collector, expr, `${label} · ${step.label}`, { kind: 'stack' })
+      }
+    } else {
+      recordStateRead(collector, step.filesStateKey, `${label} · ${step.label}`, { kind: 'stack' })
+      for (const expr of step.keyInputs) {
+        visitBindingExpr(collector, expr, `${label} · ${step.label}`, { kind: 'stack' })
+      }
+    }
   }
-  for (const [resId, res] of Object.entries(spec.resources ?? {})) {
-    seedSingleResourceLineage(collector, resId, res)
-  }
+}
+
+function seedSignalsLineage(collector: Collector, spec: StackSpec): void {
   for (const [sigId, sig] of Object.entries(spec.signals ?? {})) {
     const targetKey = sig.targetStateKey?.trim()
     if (targetKey !== undefined && targetKey !== '') {
       recordStateWrite(collector, targetKey, `Signal "${sig.label || sigId}"`, { kind: 'stack' })
     }
   }
+}
+
+function seedResourcesAndSignalsLineage(collector: Collector, spec: StackSpec): void {
+  for (const stateKey of Object.keys(spec.cafeOneParams ?? {})) {
+    recordStateWrite(collector, stateKey, 'CaféOne parameter', { kind: 'stack' })
+  }
+  for (const [txId, tx] of Object.entries(spec.transactions ?? {})) {
+    seedSingleTransactionLineage(collector, txId, tx)
+  }
+  for (const [resId, res] of Object.entries(spec.resources ?? {})) {
+    seedSingleResourceLineage(collector, resId, res)
+  }
+  seedSignalsLineage(collector, spec)
 }
 
 function seedTopLevelLineage(collector: Collector, spec: StackSpec): void {

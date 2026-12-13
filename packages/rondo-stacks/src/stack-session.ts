@@ -65,12 +65,24 @@ import {
 } from './ignition-tags.ts'
 import { clampLabelCopies, renderZplLabel } from './label-print.ts'
 import {
+  recoverInterruptedRunsAsync,
+  updateJournalStep,
+  upsertJournalRunAsync,
+  type JournalRunRecord,
+} from './mutation-journal.ts'
+import {
   collectAutoLoadAttachments,
   computeCafeOneSignalPatch,
   evaluateReactiveResources,
   type AutoLoadAttachmentPlan,
   type ReactiveResourcePlan,
 } from './resources.ts'
+import {
+  buildNewJournalRun,
+  executeJournalRun,
+  resolveBlobStore,
+  stageTransactionBlobs,
+} from './transaction-runner.ts'
 import {
   sessionPhaseOf,
   stackSessionFSM,
@@ -188,6 +200,8 @@ export interface StackSessionSnapshot {
   readonly pendingReconcile: MutationCheckpoint | undefined
   readonly reconcileCheck: ReconcileCheckState
   readonly offlineQueue: readonly OfflineQueueEntry[]
+  /** Active or queued durable multi-step transactions (Sagas) from `MutationJournal`. */
+  readonly journalRuns: readonly JournalRunRecord[]
   readonly activePdfPreview: ActivePdfPreview | undefined
   readonly notice: ExecutionNotice | undefined
   readonly pendingConfirm: PendingConfirmation | undefined
@@ -546,7 +560,7 @@ function filterReadOnlyActions(spec: StackSpec, actions: readonly StackAction[])
     if (action.type === 'runScript') {
       return spec.scripts?.[action.scriptId]?.mutates !== true
     }
-    if (action.type === 'writeTag') {
+    if (action.type === 'writeTag' || action.type === 'runTransaction') {
       return false
     }
     return true
@@ -794,6 +808,8 @@ export class StackSession {
   #pendingReconcile: MutationCheckpoint | undefined
   #reconcileCheck: ReconcileCheckState = INITIAL_RECONCILE_CHECK
   #offlineQueue: readonly OfflineQueueEntry[] = []
+  #journalRuns: readonly JournalRunRecord[] = []
+  #txSeq = 0
   #activePdfPreview: ActivePdfPreview | undefined
   #notice: ExecutionNotice | undefined
   #pendingConfirm: PendingConfirmation | undefined
@@ -989,6 +1005,7 @@ export class StackSession {
       pendingReconcile: this.#pendingReconcile,
       reconcileCheck: this.#reconcileCheck,
       offlineQueue: this.#offlineQueue,
+      journalRuns: this.#journalRuns,
       activePdfPreview: this.#activePdfPreview,
       notice: this.#notice,
       pendingConfirm: this.#pendingConfirm,
@@ -1043,6 +1060,7 @@ export class StackSession {
     this.#pendingReconcile = undefined
     this.#reconcileCheck = INITIAL_RECONCILE_CHECK
     this.#offlineQueue = []
+    this.#journalRuns = []
     this.#activePdfPreview = undefined
     this.#notice = undefined
     this.#pendingConfirm = undefined
@@ -1069,6 +1087,7 @@ export class StackSession {
       }
       void this.#checkBulkRecovery(specId, expectedSeq)
       void this.#hydrateOfflineQueue(specId, expectedSeq)
+      void this.#hydrateJournalRuns(specId, expectedSeq)
       this.#triggerOnEnter(this.#spec, this.#currentCardId)
       this.#hydrateCardServices(this.#spec, this.#currentCardId)
       this.#evaluateReactiveResources()
@@ -1270,6 +1289,351 @@ export class StackSession {
     } catch {
       // Auto-loaded attachment panels stay interactive for manual Refresh on transient failure.
     }
+  }
+
+  async #hydrateJournalRuns(specId: string, expectedSeq: number): Promise<void> {
+    const recovered = await recoverInterruptedRunsAsync(specId, this.#env)
+    if (this.#disposed || this.#activeSpecId !== specId || this.#runSeq !== expectedSeq) {
+      return
+    }
+    this.#journalRuns = recovered
+    if (recovered.some((run) => run.status === 'paused_unconfirmed')) {
+      this.#notice = {
+        status: 'unknown',
+        headline: 'Unconfirmed transaction step requires review',
+        guidance:
+          'A multi-step transaction was interrupted while a step was in flight. Verify in JD Edwards before continuing or retrying.',
+      }
+    }
+    this.#onChange()
+  }
+
+  #buildTransactionHooks(
+    spec: StackSpec,
+    transaction: NonNullable<StackSpec['transactions']>[string],
+    e1: EnterpriseOne,
+  ) {
+    const blobStore = resolveBlobStore(this.#env)
+    return {
+      spec,
+      transaction,
+      e1,
+      env: this.#env,
+      blobStore,
+      getEvalContext: (stepOutputs: Readonly<Record<string, unknown>>) => ({
+        ...this.context(),
+        steps: stepOutputs,
+      }),
+      invokeStepBinding: async (
+        binding: OrchestrationBinding,
+        resolvedInputs: Readonly<Record<string, unknown>>,
+      ) => {
+        const payload = buildOrchestrationPayload(binding, resolvedInputs)
+        const reply = await this.#withCloseGuard(binding.mode === 'mutation', () =>
+          invokeBindingPayload(e1, binding, resolvedInputs, payload),
+        )
+        return { reply, extracted: extractResult(binding, reply) }
+      },
+      onApplyTargetState: (stateKey: string, value: unknown) => {
+        this.#state = { ...this.#state, [stateKey]: value }
+      },
+      onRunUpdated: (_run: JournalRunRecord, activeRuns: readonly JournalRunRecord[]) => {
+        this.#journalRuns = activeRuns
+        this.#onChange()
+      },
+    }
+  }
+
+  #reportJournalRunResult(run: JournalRunRecord): void {
+    if (run.status === 'completed') {
+      this.#notice = {
+        status: 'success',
+        headline: `Completed ${run.label}`,
+        guidance: `All ${run.steps.length} transaction steps succeeded in EnterpriseOne.`,
+      }
+      this.invalidateResources()
+    } else if (run.status === 'paused_failed') {
+      const step = run.steps[run.currentStepIndex]
+      this.#notice = {
+        status: 'failure',
+        headline: `${run.label} paused at step ${run.currentStepIndex + 1}`,
+        guidance:
+          step?.message ??
+          'Correct inputs and click Resume to continue without re-running earlier steps.',
+      }
+    } else if (run.status === 'paused_unconfirmed') {
+      const step = run.steps[run.currentStepIndex]
+      this.#notice = {
+        status: 'unknown',
+        headline: `${run.label} has an unconfirmed step`,
+        guidance: step?.message ?? 'Verify in JD Edwards before confirming or retrying this step.',
+      }
+    }
+  }
+
+  #isOfflineForTransaction(forceOfflineQueue: boolean | undefined): boolean {
+    if (forceOfflineQueue === true) {
+      return true
+    }
+    return typeof navigator !== 'undefined' && navigator.onLine === false
+  }
+
+  /** Runs (or queues offline) a declared durable multi-step `StackSpec.transactions` Saga. */
+  async runTransaction(
+    transactionId: string,
+    options?: { readonly forceOfflineQueue?: boolean | undefined },
+  ): Promise<JournalRunRecord | undefined> {
+    const spec = this.#spec
+    const e1 = this.#e1
+    const tx = spec?.transactions?.[transactionId]
+    if (this.#disposed || spec === undefined || e1 === undefined || tx === undefined) {
+      return undefined
+    }
+    const blobRefs = await stageTransactionBlobs(tx, this.#state, resolveBlobStore(this.#env))
+    const runId = `tx_${this.#env.now()}_${++this.#txSeq}`
+    if (this.#isOfflineForTransaction(options?.forceOfflineQueue) && tx.offlineQueueable === true) {
+      return this.#queueTransactionOffline(spec, transactionId, tx, runId, blobRefs)
+    }
+    if (
+      !this.#preflightMutationGate({
+        label: tx.label,
+        orchestration: transactionId,
+        mode: 'mutation',
+      })
+    ) {
+      return undefined
+    }
+    return this.#executeTransactionNow(spec, transactionId, tx, e1, runId, blobRefs)
+  }
+
+  async #queueTransactionOffline(
+    spec: StackSpec,
+    transactionId: string,
+    tx: NonNullable<StackSpec['transactions']>[string],
+    runId: string,
+    blobRefs: readonly import('./mutation-journal.ts').JournalBlobRef[],
+  ): Promise<JournalRunRecord> {
+    const queued = buildNewJournalRun({
+      runId,
+      specId: spec.meta.id,
+      transactionId,
+      transaction: tx,
+      blobRefs,
+      initialStatus: 'queued',
+      now: this.#env.now(),
+    })
+    this.#journalRuns = await upsertJournalRunAsync(queued, this.#env)
+    this.#notice = {
+      status: 'success',
+      headline: `Queued ${tx.label} offline`,
+      guidance: `Saved ${tx.steps.length} step(s) and ${blobRefs.length} attachment(s) locally for sync when back online.`,
+    }
+    this.#onChange()
+    return queued
+  }
+
+  async #executeTransactionNow(
+    spec: StackSpec,
+    transactionId: string,
+    tx: NonNullable<StackSpec['transactions']>[string],
+    e1: EnterpriseOne,
+    runId: string,
+    blobRefs: readonly import('./mutation-journal.ts').JournalBlobRef[],
+  ): Promise<JournalRunRecord> {
+    this.#busy = true
+    this.#onChange()
+    try {
+      const initial = buildNewJournalRun({
+        runId,
+        specId: spec.meta.id,
+        transactionId,
+        transaction: tx,
+        blobRefs,
+        initialStatus: 'running',
+        now: this.#env.now(),
+      })
+      const finalRun = await executeJournalRun(initial, this.#buildTransactionHooks(spec, tx, e1))
+      this.#reportJournalRunResult(finalRun)
+      return finalRun
+    } finally {
+      this.#busy = false
+      this.#onChange()
+    }
+  }
+
+  /** Resumes a paused failed transaction strictly from its failed step without re-running prior steps. */
+  async resumeJournalRun(runId: string): Promise<JournalRunRecord | undefined> {
+    const spec = this.#spec
+    const e1 = this.#e1
+    const run = this.#journalRuns.find((entry) => entry.runId === runId)
+    const tx = run !== undefined ? spec?.transactions?.[run.transactionId] : undefined
+    if (
+      this.#disposed ||
+      spec === undefined ||
+      e1 === undefined ||
+      run === undefined ||
+      tx === undefined ||
+      run.status !== 'paused_failed'
+    ) {
+      return undefined
+    }
+    this.#busy = true
+    this.#onChange()
+    try {
+      const finalRun = await executeJournalRun(
+        { ...run, status: 'running', updatedAt: this.#env.now() },
+        this.#buildTransactionHooks(spec, tx, e1),
+      )
+      this.#reportJournalRunResult(finalRun)
+      return finalRun
+    } finally {
+      this.#busy = false
+      this.#onChange()
+    }
+  }
+
+  #buildResolvedUnconfirmedRun(
+    run: JournalRunRecord,
+    resolution: 'confirmed-succeeded' | 'explicit-retry',
+    confirmedOutput?: unknown,
+  ): JournalRunRecord {
+    const step = run.steps[run.currentStepIndex]
+    if (resolution === 'confirmed-succeeded' && step !== undefined) {
+      const stepOutputs =
+        confirmedOutput !== undefined
+          ? { ...run.stepOutputs, [step.stepId]: confirmedOutput }
+          : run.stepOutputs
+      return updateJournalStep(
+        run,
+        run.currentStepIndex,
+        { status: 'succeeded', message: 'Confirmed in JD Edwards by operator.' },
+        { status: 'running', currentStepIndex: run.currentStepIndex + 1, stepOutputs },
+        this.#env.now(),
+      )
+    }
+    return updateJournalStep(
+      run,
+      run.currentStepIndex,
+      { status: 'pending', message: 'Operator confirmed absent in JDE; retrying step.' },
+      { status: 'running' },
+      this.#env.now(),
+    )
+  }
+
+  /** Resolves an unconfirmed step after the operator checks JD Edwards (`confirmed-succeeded` or `explicit-retry`). */
+  async resolveUnconfirmedJournalStep(
+    runId: string,
+    resolution: 'confirmed-succeeded' | 'explicit-retry',
+    confirmedOutput?: unknown,
+  ): Promise<JournalRunRecord | undefined> {
+    const spec = this.#spec
+    const e1 = this.#e1
+    const run = this.#journalRuns.find((entry) => entry.runId === runId)
+    const tx = run !== undefined ? spec?.transactions?.[run.transactionId] : undefined
+    if (
+      this.#disposed ||
+      spec === undefined ||
+      e1 === undefined ||
+      run === undefined ||
+      tx === undefined ||
+      run.status !== 'paused_unconfirmed'
+    ) {
+      return undefined
+    }
+    const nextRun = this.#buildResolvedUnconfirmedRun(run, resolution, confirmedOutput)
+    this.#busy = true
+    this.#onChange()
+    try {
+      const finalRun = await executeJournalRun(nextRun, this.#buildTransactionHooks(spec, tx, e1))
+      this.#reportJournalRunResult(finalRun)
+      return finalRun
+    } finally {
+      this.#busy = false
+      this.#onChange()
+    }
+  }
+
+  /** Discards a paused or queued transaction and deletes any un-uploaded staged blobs. */
+  async discardJournalRun(runId: string): Promise<void> {
+    const run = this.#journalRuns.find((entry) => entry.runId === runId)
+    if (run === undefined) {
+      return
+    }
+    const blobStore = resolveBlobStore(this.#env)
+    for (const ref of run.blobRefs) {
+      if (!ref.uploaded) {
+        await blobStore.remove(ref.blobId)
+      }
+    }
+    this.#journalRuns = await upsertJournalRunAsync(
+      { ...run, status: 'discarded', updatedAt: this.#env.now() },
+      this.#env,
+    )
+    this.#onChange()
+  }
+
+  /** Synchronizes all offline-queued multi-step transactions in strict FIFO order. */
+  async syncQueuedTransactions(): Promise<readonly JournalRunRecord[]> {
+    const spec = this.#spec
+    const e1 = this.#e1
+    if (this.#disposed || spec === undefined || e1 === undefined) {
+      return []
+    }
+    const queued = this.#journalRuns.filter((entry) => entry.status === 'queued')
+    const results: JournalRunRecord[] = []
+    this.#busy = true
+    this.#onChange()
+    try {
+      for (const run of queued) {
+        const tx = spec.transactions?.[run.transactionId]
+        if (tx === undefined) {
+          continue
+        }
+        const finalRun = await executeJournalRun(
+          { ...run, status: 'running', updatedAt: this.#env.now() },
+          this.#buildTransactionHooks(spec, tx, e1),
+        )
+        results.push(finalRun)
+        this.#reportJournalRunResult(finalRun)
+      }
+      return results
+    } finally {
+      this.#busy = false
+      this.#onChange()
+    }
+  }
+
+  async #runTransactionAction(
+    spec: StackSpec,
+    action: Extract<StackAction, { type: 'runTransaction' }>,
+    remaining: readonly StackAction[],
+    item?: Record<string, unknown>,
+  ): Promise<boolean> {
+    const tx = spec.transactions?.[action.transactionId]
+    if (tx === undefined) {
+      return false
+    }
+    const needsConfirm = Boolean(action.confirm || tx.confirmMessage?.trim())
+    const executeNow = async (): Promise<boolean> => {
+      const result = await this.runTransaction(action.transactionId)
+      const ok = result?.status === 'completed' || result?.status === 'queued'
+      if (ok && action.onSuccess) {
+        await this.runActions(action.onSuccess, item)
+      }
+      return ok
+    }
+    if (needsConfirm) {
+      this.#promptConfirm({
+        title: tx.confirmTitle?.trim() || `Run ${tx.label}?`,
+        message: tx.confirmMessage?.trim() || `Execute all ${tx.steps.length} steps in JD Edwards?`,
+        actionLabel: tx.confirmActionLabel?.trim() || tx.label,
+        run: executeNow,
+        remaining,
+        item,
+      })
+      return false
+    }
+    return executeNow()
   }
 
   /** Clears any active inline Media Object document preview for `stateKey`. */
@@ -3944,6 +4308,51 @@ export class StackSession {
     return Promise.resolve(false)
   }
 
+  #resetSessionState(spec: StackSpec): void {
+    this.#state = { ...spec.initialState }
+    this.#tableBaselines.clear()
+    this.#editedTableRows.clear()
+    this.#fieldErrors = {}
+    this.#formErrors = []
+    this.#notice = undefined
+    this.#dirty = false
+    this.#onChange()
+  }
+
+  #isUiStateAction(
+    action: StackAction,
+  ): action is Extract<
+    StackAction,
+    { type: 'setState' | 'resetState' | 'navigate' | 'closeDrawer' }
+  > {
+    return (
+      action.type === 'setState' ||
+      action.type === 'resetState' ||
+      action.type === 'navigate' ||
+      action.type === 'closeDrawer'
+    )
+  }
+
+  #runUiStateAction(
+    spec: StackSpec,
+    action: Extract<StackAction, { type: 'setState' | 'resetState' | 'navigate' | 'closeDrawer' }>,
+    item?: Record<string, unknown>,
+  ): boolean {
+    if (action.type === 'setState') {
+      this.setState(action.key, evaluateExpr(action.value, this.context(item)))
+      return true
+    }
+    if (action.type === 'resetState') {
+      this.#resetSessionState(spec)
+      return true
+    }
+    if (action.type === 'navigate') {
+      return this.#runNavigate(spec, action)
+    }
+    this.closeDrawer()
+    return true
+  }
+
   async #runSingle(
     action: StackAction,
     remaining: readonly StackAction[],
@@ -3956,25 +4365,10 @@ export class StackSession {
     if (this.#isShellHostAction(action)) {
       return this.#runShellHostAction(action, item)
     }
+    if (this.#isUiStateAction(action)) {
+      return this.#runUiStateAction(spec, action, item)
+    }
     switch (action.type) {
-      case 'setState':
-        this.setState(action.key, evaluateExpr(action.value, this.context(item)))
-        return true
-      case 'resetState':
-        this.#state = { ...spec.initialState }
-        this.#tableBaselines.clear()
-        this.#editedTableRows.clear()
-        this.#fieldErrors = {}
-        this.#formErrors = []
-        this.#notice = undefined
-        this.#dirty = false
-        this.#onChange()
-        return true
-      case 'navigate':
-        return this.#runNavigate(spec, action)
-      case 'closeDrawer':
-        this.closeDrawer()
-        return true
       case 'callOrchestration':
         return this.#runCallAction(spec, action, remaining, item)
       case 'runScript':
@@ -3985,6 +4379,8 @@ export class StackSession {
         return this.#runUbeAction(action)
       case 'writeTag':
         return this.#runWriteTagAction(spec, action, remaining, item)
+      case 'runTransaction':
+        return this.#runTransactionAction(spec, action, remaining, item)
       default:
         return assertNever(action)
     }

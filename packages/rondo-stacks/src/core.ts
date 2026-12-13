@@ -2,6 +2,36 @@
 // Safe to import in Node tools, preflight checks, MCP servers, or tests without a DOM.
 
 export {
+  computeBlobContentId,
+  createMemoryBlobStore,
+  createStorageBlobStore,
+  type BlobUploadInput,
+  type StackBlobStore,
+  type StoredBlobRecord,
+} from './blob-store.ts'
+export {
+  hasUnconfirmedJournalStep,
+  readJournalRunsAsync,
+  recoverInterruptedRunsAsync,
+  transactionJournalFSM,
+  updateJournalStep,
+  upsertJournalRunAsync,
+  writeJournalRunsAsync,
+  type JournalBlobRef,
+  type JournalRunRecord,
+  type JournalRunStatus,
+  type JournalStepRecord,
+  type JournalStepStatus,
+  type TransactionFsmEvent,
+} from './mutation-journal.ts'
+export {
+  buildNewJournalRun,
+  executeJournalRun,
+  resolveBlobStore,
+  stageTransactionBlobs,
+  type TransactionExecutionHooks,
+} from './transaction-runner.ts'
+export {
   clampQuantityValue,
   computeMetricDisplayValue,
   evaluateWatchlistStatus,
@@ -380,6 +410,8 @@ export {
   type SignalBindingSpec,
   type SignalSourceKind,
   type TagBindingSpec,
+  type TransactionSpec,
+  type TransactionStepSpec,
   type TodayExprSpec,
   type UdcSourceSpec,
   type UserBindingField,

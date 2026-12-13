@@ -61,6 +61,8 @@ export interface LintFinding {
     | 'IGNITION_TAG_WRITE_BEFORE_CONFIRM'
     | 'IGNITION_NON_IGNITION_TAG_USAGE'
     | 'RESOURCE_MUTATION_FORBIDDEN'
+    | 'UNKNOWN_TRANSACTION'
+    | 'DUPLICATE_TRANSACTION_STEP'
   readonly message: string
   readonly location: string
 }
@@ -465,6 +467,21 @@ function lintRunUbeAction(
   }
 }
 
+function lintNavigateAction(
+  action: Extract<StackAction, { type: 'navigate' }>,
+  location: string,
+  env: LintEnv,
+): void {
+  if (!env.cardIds.has(action.cardId)) {
+    env.findings.push({
+      severity: 'error',
+      code: 'UNKNOWN_NAV_TARGET',
+      message: `Card "${action.cardId}" does not exist.`,
+      location,
+    })
+  }
+}
+
 function lintSingleAction(
   action: StackAction,
   location: string,
@@ -481,14 +498,7 @@ function lintSingleAction(
     case 'closeDrawer':
       break
     case 'navigate':
-      if (!env.cardIds.has(action.cardId)) {
-        env.findings.push({
-          severity: 'error',
-          code: 'UNKNOWN_NAV_TARGET',
-          message: `Card "${action.cardId}" does not exist.`,
-          location,
-        })
-      }
+      lintNavigateAction(action, location, env)
       break
     case 'callOrchestration':
       lintOrchestrationCall(action, location, env, trigger)
@@ -504,6 +514,9 @@ function lintSingleAction(
       break
     case 'writeTag':
       lintWriteTagAction(action, location, env, trigger)
+      break
+    case 'runTransaction':
+      lintTransactionCall(action, location, env, trigger)
       break
     default:
       assertNever(action)
@@ -837,6 +850,62 @@ function lintBlocks(blocks: readonly StackBlock[], location: string, env: LintEn
   }
 }
 
+function lintTransactionCall(
+  action: Extract<StackAction, { type: 'runTransaction' }>,
+  location: string,
+  env: LintEnv,
+  trigger: ActionTrigger,
+): void {
+  const tx = env.spec.transactions?.[action.transactionId]
+  if (tx === undefined) {
+    env.findings.push({
+      severity: 'error',
+      code: 'UNKNOWN_TRANSACTION',
+      message: `Transaction "${action.transactionId}" is not declared.`,
+      location,
+    })
+    return
+  }
+  lintMutationTrigger(`Transaction "${tx.label}"`, trigger, location, env)
+  const hasConfirm = Boolean(action.confirm || tx.confirmMessage?.trim())
+  if (!hasConfirm) {
+    env.findings.push({
+      severity: 'warning',
+      code: 'MUTATION_WITHOUT_CONFIRM',
+      message: `Transaction "${tx.label}" has no confirmation prompt.`,
+      location,
+    })
+  }
+  if (action.onSuccess !== undefined) {
+    lintActions(action.onSuccess, `${location}.onSuccess`, env, trigger)
+  }
+}
+
+function lintTransactions(spec: StackSpec, findings: LintFinding[]): void {
+  for (const [txId, tx] of Object.entries(spec.transactions ?? {})) {
+    const seenSteps = new Set<string>()
+    for (const step of tx.steps) {
+      if (seenSteps.has(step.id)) {
+        findings.push({
+          severity: 'error',
+          code: 'DUPLICATE_TRANSACTION_STEP',
+          message: `Transaction "${txId}" declares duplicate step ID "${step.id}".`,
+          location: `transactions.${txId}.steps.${step.id}`,
+        })
+      }
+      seenSteps.add(step.id)
+      if (step.kind === 'orchestration' && spec.orchestrations[step.binding] === undefined) {
+        findings.push({
+          severity: 'error',
+          code: 'UNKNOWN_ORCHESTRATION',
+          message: `Transaction "${txId}" step "${step.id}" references undeclared orchestration "${step.binding}".`,
+          location: `transactions.${txId}.steps.${step.id}`,
+        })
+      }
+    }
+  }
+}
+
 function lintResources(spec: StackSpec, findings: LintFinding[]): void {
   for (const [resId, res] of Object.entries(spec.resources ?? {})) {
     if (res.binding === undefined || res.binding.trim() === '') {
@@ -1057,6 +1126,7 @@ export function lintStackSpec(spec: StackSpec): LintFinding[] {
     })
   }
   const targets = new Set<StackTarget>(resolveStackTargets(spec))
+  lintTransactions(spec, findings)
   lintResources(spec, findings)
   lintDataServiceBindings(spec, findings)
   lintFormServiceBindings(spec, findings)

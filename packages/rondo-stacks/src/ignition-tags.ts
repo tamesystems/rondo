@@ -148,7 +148,8 @@ function collectObjectExprTags(
     '$user' in expr ||
     '$item' in expr ||
     '$count' in expr ||
-    '$today' in expr
+    '$today' in expr ||
+    '$step' in expr
   ) {
     return
   }

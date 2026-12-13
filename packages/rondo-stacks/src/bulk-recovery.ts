@@ -1,5 +1,6 @@
 import { describeError } from '@tamesystems/rondo-host'
 
+import type { StackBlobStore } from './blob-store.ts'
 import type { JdeOutcomeStatus } from './classify.ts'
 import type { StackTagBridge } from './ignition-tags.ts'
 import type { LabelPrinterDriver } from './label-print.ts'
@@ -59,6 +60,8 @@ export interface StackRuntimeEnv {
   readonly tagBridge?: StackTagBridge | undefined
   /** Optional live Gateway connectivity status probe (defaults to connected when omitted). */
   readonly isGatewayConnected?: (() => boolean) | undefined
+  /** Optional content-addressed binary blob store for offline Media Object uploads (`expo-file-system` / IndexedDB). */
+  readonly blobStore?: (() => StackBlobStore | undefined) | undefined
 }
 
 export interface BulkLedgerRecord {

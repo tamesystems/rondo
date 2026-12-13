@@ -30,6 +30,7 @@ import {
 import type { JdeOutcomeStatus } from './classify.ts'
 import { evaluateText, type EvalContext } from './eval.ts'
 import type { StackTagBridge } from './ignition-tags.ts'
+import type { JournalRunRecord } from './mutation-journal.ts'
 import {
   createStackTranslator,
   resolveJdeLocalePreferences,
@@ -286,6 +287,141 @@ function renderConfirmModal(
   )
 }
 
+function renderJournalRunActions(run: JournalRunRecord, session: StackSession): RemixNode {
+  const stepNum = run.currentStepIndex + 1
+  if (run.status === 'paused_failed') {
+    return (
+      <div mix={journalActionRow}>
+        <Button
+          size="sm"
+          variant="primary"
+          onPress={() => {
+            void session.resumeJournalRun(run.runId)
+          }}
+        >
+          {`Resume from Step ${stepNum}`}
+        </Button>
+        <Button
+          size="sm"
+          variant="ghost"
+          onPress={() => {
+            void session.discardJournalRun(run.runId)
+          }}
+        >
+          Discard
+        </Button>
+      </div>
+    )
+  }
+  if (run.status === 'paused_unconfirmed') {
+    return (
+      <div mix={journalActionRow}>
+        <Button
+          size="sm"
+          variant="primary"
+          onPress={() => {
+            void session.resolveUnconfirmedJournalStep(run.runId, 'confirmed-succeeded')
+          }}
+        >
+          Confirmed in JDE — Continue
+        </Button>
+        <Button
+          size="sm"
+          variant="secondary"
+          onPress={() => {
+            void session.resolveUnconfirmedJournalStep(run.runId, 'explicit-retry')
+          }}
+        >
+          {`Verified Absent — Retry Step ${stepNum}`}
+        </Button>
+        <Button
+          size="sm"
+          variant="ghost"
+          onPress={() => {
+            void session.discardJournalRun(run.runId)
+          }}
+        >
+          Discard
+        </Button>
+      </div>
+    )
+  }
+  if (run.status === 'queued') {
+    return (
+      <div mix={journalActionRow}>
+        <Button
+          size="sm"
+          variant="primary"
+          onPress={() => {
+            void session.syncQueuedTransactions()
+          }}
+        >
+          Sync Queued
+        </Button>
+        <Button
+          size="sm"
+          variant="ghost"
+          onPress={() => {
+            void session.discardJournalRun(run.runId)
+          }}
+        >
+          Discard
+        </Button>
+      </div>
+    )
+  }
+  return null
+}
+
+function journalRunTone(status: JournalRunRecord['status']): Tone {
+  if (status === 'paused_failed') {
+    return 'danger'
+  }
+  if (status === 'paused_unconfirmed') {
+    return 'warning'
+  }
+  return 'info'
+}
+
+function renderJournalRunsBanner(
+  runs: readonly JournalRunRecord[],
+  session: StackSession,
+): RemixNode {
+  const visible = runs.filter(
+    (run) =>
+      run.status === 'paused_failed' ||
+      run.status === 'paused_unconfirmed' ||
+      run.status === 'queued',
+  )
+  if (visible.length === 0) {
+    return null
+  }
+  return (
+    <div mix={journalBannerStack}>
+      {visible.map((run) => {
+        const activeStep = run.steps[run.currentStepIndex]
+        const summary = run.steps
+          .map((step, idx) => `Step ${idx + 1} (${step.label}): ${step.status}`)
+          .join(' · ')
+        return (
+          <div key={run.runId} data-journal-run={run.runId} mix={[card, journalRunCard]}>
+            <Banner
+              tone={journalRunTone(run.status)}
+              headline={`${run.label} — ${run.status.replace('_', ' ')}`}
+              guidance={activeStep?.message ? `${activeStep.message} (${summary})` : summary}
+            />
+            {renderJournalRunActions(run, session)}
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
+const journalBannerStack = css({ display: 'grid', gap: '8px' })
+const journalRunCard = css({ display: 'grid', gap: '8px', padding: '10px' })
+const journalActionRow = css({ display: 'flex', gap: '8px', flexWrap: 'wrap' })
+
 function renderRecoveredBulkBanner(
   recovered: BulkLedgerRecord | undefined,
   onDismiss: () => void,
@@ -446,6 +582,7 @@ function renderRuntimeBanners(session: StackSession, onCopySupportBundle?: () =>
         () => session.acknowledgeReconcile(),
       )}
       {renderRecoveredBulkBanner(snap.recoveredBulk, () => session.dismissRecoveredBulk())}
+      {renderJournalRunsBanner(snap.journalRuns, session)}
       {progress ? (
         <Banner
           tone="info"

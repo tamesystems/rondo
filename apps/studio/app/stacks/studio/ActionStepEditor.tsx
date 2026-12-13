@@ -775,6 +775,32 @@ function renderRunUbeStepEditor(
   )
 }
 
+function renderRunTransactionStepEditor(
+  idPrefix: string,
+  step: Extract<StackAction, { type: 'runTransaction' }>,
+  env: InspectorEnv,
+  onReplace: (next: StackAction) => void,
+): RemixNode {
+  const txs = Object.entries(env.spec.transactions ?? {})
+  return (
+    <div mix={stepBody}>
+      <SelectField
+        id={`insp-step-${idPrefix}-tx`}
+        label="Durable transaction (Saga)"
+        value={step.transactionId}
+        options={txs.map(([id, tx]) => ({ value: id, label: tx.label }))}
+        onChange={(transactionId) => onReplace({ ...step, transactionId })}
+      />
+      <SwitchField
+        id={`insp-step-${idPrefix}-tx-confirm`}
+        label="Ask for confirmation before running"
+        checked={step.confirm === true}
+        onChange={(confirm) => onReplace({ ...step, confirm: confirm || undefined })}
+      />
+    </div>
+  )
+}
+
 function renderRunScriptStepEditor(
   idPrefix: string,
   step: Extract<StackAction, { type: 'runScript' }>,
@@ -932,6 +958,8 @@ function renderStepBody(options: {
       return renderOpenE1AppStepEditor({ idPrefix, step, env, knownKeys, itemColumns, onReplace })
     case 'writeTag':
       return renderWriteTagStepEditor(idPrefix, step, env, itemColumns, onReplace)
+    case 'runTransaction':
+      return renderRunTransactionStepEditor(idPrefix, step, env, onReplace)
   }
 }
 
@@ -1131,6 +1159,7 @@ const STEP_TITLE_BUILDERS: {
   printLabel: (step) => `Print label (${step.label})`,
   runUbe: (step) => `Run UBE ${step.reportName} (${step.reportVersion})`,
   writeTag: (step) => `Write PLC tag (${step.tag})`,
+  runTransaction: (step) => `Run transaction (${step.transactionId})`,
 }
 
 function stepTitle(step: StackAction): string {
