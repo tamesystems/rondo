@@ -251,19 +251,33 @@ function packageViolation(file: string, specifier: string): string | undefined {
   return pureSubpathViolation(file, specifier)
 }
 
+const SKIP_DIRS: ReadonlySet<string> = new Set([
+  'node_modules',
+  'dist',
+  'build',
+  '.gradle',
+  '.git',
+  'release',
+  'android',
+  'ios',
+])
+
 function sourceFiles(root: string): string[] {
   const found: string[] = []
-  for (const entry of readdirSync(root, { recursive: true, withFileTypes: true })) {
-    const parent = entry.parentPath.replaceAll('\\', '/')
-    if (
-      !entry.isFile() ||
-      !/\.tsx?$/.test(entry.name) ||
-      parent.includes('node_modules') ||
-      parent.includes('/dist')
-    ) {
-      continue
+  const stack: string[] = [root.replaceAll('\\', '/').replace(/\/+$/, '')]
+  while (stack.length > 0) {
+    const dir = stack.pop()!
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.isDirectory()) {
+        if (!SKIP_DIRS.has(entry.name)) {
+          stack.push(posix.join(dir, entry.name))
+        }
+        continue
+      }
+      if (entry.isFile() && /\.tsx?$/.test(entry.name)) {
+        found.push(posix.join(dir, entry.name))
+      }
     }
-    found.push(posix.join(parent, entry.name))
   }
   return found.sort()
 }
