@@ -2,6 +2,11 @@ import { css, on, type Handle, type RemixNode } from 'remix/component'
 
 import { Field, describedBy, type SelectOption } from './Field.tsx'
 import { Icon } from './icons.tsx'
+import {
+  createListboxController,
+  renderAccessibleListbox,
+  type ListboxController,
+} from './listbox.tsx'
 import { requestRender } from './render.ts'
 import { color, elevation, input, muted, typeScale, zIndex } from './styles.ts'
 
@@ -39,7 +44,6 @@ function labelForValue(options: readonly SelectOption[], value: string): string 
 interface LookupState {
   open: boolean
   query: string
-  activeIndex: number
   searching: boolean
   searchError: string | undefined
   remoteOptions: readonly SelectOption[] | undefined
@@ -47,29 +51,31 @@ interface LookupState {
   debounceTimer: ReturnType<typeof setTimeout> | undefined
 }
 
-function renderListbox(options: {
-  readonly listId: string
+function renderLookupListbox(options: {
+  readonly controller: ListboxController
+  readonly label: string
   readonly shown: readonly SelectOption[]
   readonly totalMatches: number
-  readonly activeIndex: number
   readonly searching: boolean
   readonly searchError: string | undefined
   readonly selectedValue: string
   readonly onPick: (opt: SelectOption) => void
+  readonly onRender: () => void
 }): RemixNode {
   const {
-    listId,
+    controller,
+    label,
     shown,
     totalMatches,
-    activeIndex,
     searching,
     searchError,
     selectedValue,
     onPick,
+    onRender,
   } = options
   const extra = totalMatches - shown.length
-  return (
-    <div id={listId} role="listbox" mix={listbox}>
+  const header = (
+    <>
       {searching ? (
         <div mix={statusRow}>
           <Icon name="loader" size={14} />
@@ -80,78 +86,38 @@ function renderListbox(options: {
       {!searching && !searchError && shown.length === 0 ? (
         <div mix={[muted, statusRow]}>No matching entries found.</div>
       ) : null}
-      {shown.map((opt, idx) => {
-        const active = idx === activeIndex
-        const selected = opt.value === selectedValue
-        return (
-          <button
-            key={opt.value}
-            id={`${listId}-opt-${idx}`}
-            type="button"
-            role="option"
-            tabIndex={-1}
-            aria-selected={selected}
-            mix={[
-              optionBtn,
-              active ? optionActive : undefined,
-              selected ? optionSelected : undefined,
-              on('mousedown', (event) => {
-                event.preventDefault()
-                onPick(opt)
-              }),
-            ]}
-          >
-            <span mix={optionLabel}>{opt.label}</span>
-            {opt.label !== opt.value ? <span mix={optionCode}>{opt.value}</span> : null}
-          </button>
-        )
-      })}
-      {extra > 0 ? (
-        <div mix={[muted, statusRow]}>{`+${extra} more matches — keep typing to narrow`}</div>
-      ) : null}
-    </div>
+    </>
   )
-}
-
-function handleLookupKey(
-  event: KeyboardEvent,
-  st: LookupState,
-  listId: string,
-  shown: readonly SelectOption[],
-  pickOption: (opt: SelectOption) => void,
-  render: () => void,
-): void {
-  if (event.key === 'Escape') {
-    if (st.open) {
-      event.stopPropagation()
-    }
-    st.open = false
-    st.query = ''
-    render()
-    return
-  }
-  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-    event.preventDefault()
-    st.open = true
-    const delta = event.key === 'ArrowDown' ? 1 : -1
-    st.activeIndex = shown.length > 0 ? (st.activeIndex + delta + shown.length) % shown.length : 0
-    render()
-    queueMicrotask(() => {
-      document.getElementById(`${listId}-opt-${st.activeIndex}`)?.scrollIntoView?.({
-        block: 'nearest',
-      })
-    })
-    return
-  }
-  const activeOpt = shown[st.activeIndex]
-  if (event.key === 'Enter' && st.open && activeOpt !== undefined) {
-    event.preventDefault()
-    pickOption(activeOpt)
-  }
+  const footer =
+    extra > 0 ? (
+      <div mix={[muted, statusRow]}>{`+${extra} more matches — keep typing to narrow`}</div>
+    ) : undefined
+  return renderAccessibleListbox({
+    controller,
+    ariaLabel: `${label} options`,
+    items: shown,
+    getKey: (opt) => opt.value,
+    isSelected: (opt) => opt.value === selectedValue,
+    renderOption: (opt) => (
+      <>
+        <span mix={optionLabel}>{opt.label}</span>
+        {opt.label !== opt.value ? <span mix={optionCode}>{opt.value}</span> : null}
+      </>
+    ),
+    onSelect: onPick,
+    onRender,
+    listMix: listbox,
+    optionMix: optionBtn,
+    activeOptionMix: optionActive,
+    selectedOptionMix: optionSelected,
+    header,
+    footer,
+  })
 }
 
 function scheduleRemoteSearch(
   st: LookupState,
+  controller: ListboxController,
   term: string,
   onSearch: LookupFieldProps['onSearch'],
   render: () => void,
@@ -175,7 +141,7 @@ function scheduleRemoteSearch(
         }
         st.remoteOptions = results
         st.searching = false
-        st.activeIndex = 0
+        controller.reset()
         render()
       })
       .catch((caught: unknown) => {
@@ -217,7 +183,6 @@ export function LookupField(handle: Handle<LookupFieldProps>) {
   const st: LookupState = {
     open: false,
     query: '',
-    activeIndex: 0,
     searching: false,
     searchError: undefined,
     remoteOptions: undefined,
@@ -225,6 +190,8 @@ export function LookupField(handle: Handle<LookupFieldProps>) {
     debounceTimer: undefined,
   }
   const render = () => requestRender(handle)
+  let controller = createListboxController(handle.props.id)
+  let controllerId = handle.props.id
 
   handle.signal.addEventListener(
     'abort',
@@ -239,16 +206,20 @@ export function LookupField(handle: Handle<LookupFieldProps>) {
   return () => {
     const { id, label, value, options, placeholder, hint, error, disabled, onChange, onSearch } =
       handle.props
+    if (controllerId !== id) {
+      controller = createListboxController(id)
+      controllerId = id
+    }
     const sourceOptions = st.remoteOptions ?? options
     const filtered = onSearch ? sourceOptions : filterOptions(sourceOptions, st.query)
     const shown = filtered.slice(0, MAX_VISIBLE_OPTIONS)
     const displayText = st.open ? st.query : labelForValue(sourceOptions, value)
-    const listId = `${id}-listbox`
+    const combo = controller.comboboxProps(st.open, shown.length)
 
     const pickOption = (opt: SelectOption) => {
       st.open = false
       st.query = ''
-      st.activeIndex = 0
+      controller.reset()
       onChange(opt.value)
       render()
     }
@@ -263,15 +234,11 @@ export function LookupField(handle: Handle<LookupFieldProps>) {
             <input
               id={id}
               type="text"
-              role="combobox"
-              aria-expanded={st.open}
-              aria-controls={listId}
-              aria-activedescendant={
-                st.open && shown[st.activeIndex] !== undefined
-                  ? `${listId}-opt-${st.activeIndex}`
-                  : undefined
-              }
-              aria-autocomplete="list"
+              role={combo.role}
+              aria-expanded={combo.ariaExpanded}
+              aria-controls={combo.ariaControls}
+              aria-activedescendant={combo.ariaActiveDescendant}
+              aria-autocomplete={combo.ariaAutocomplete}
               aria-invalid={error ? 'true' : undefined}
               aria-describedby={describedBy(id, hint, error)}
               value={displayText}
@@ -287,9 +254,9 @@ export function LookupField(handle: Handle<LookupFieldProps>) {
                   }
                   st.open = true
                   st.query = ''
-                  st.activeIndex = 0
+                  controller.reset()
                   if (onSearch && st.remoteOptions === undefined) {
-                    scheduleRemoteSearch(st, '', onSearch, render)
+                    scheduleRemoteSearch(st, controller, '', onSearch, render)
                   } else {
                     render()
                   }
@@ -308,16 +275,30 @@ export function LookupField(handle: Handle<LookupFieldProps>) {
                 on('input', (event) => {
                   st.open = true
                   st.query = event.currentTarget.value
-                  st.activeIndex = 0
+                  controller.reset()
                   if (onSearch) {
-                    scheduleRemoteSearch(st, st.query, onSearch, render)
+                    scheduleRemoteSearch(st, controller, st.query, onSearch, render)
                   } else {
                     render()
                   }
                 }),
-                on('keydown', (event) =>
-                  handleLookupKey(event, st, listId, shown, pickOption, render),
-                ),
+                on('keydown', (event) => {
+                  controller.handleKeyDown(event, {
+                    open: st.open,
+                    items: shown,
+                    onOpen: () => {
+                      st.open = true
+                      render()
+                    },
+                    onSelect: pickOption,
+                    onEscape: () => {
+                      st.open = false
+                      st.query = ''
+                      render()
+                    },
+                    onRender: render,
+                  })
+                }),
               ]}
             />
             {renderClearButton(label, value !== '' && !disabled, () => {
@@ -328,15 +309,16 @@ export function LookupField(handle: Handle<LookupFieldProps>) {
             })}
           </div>
           {st.open && !disabled
-            ? renderListbox({
-                listId,
+            ? renderLookupListbox({
+                controller,
+                label,
                 shown,
                 totalMatches: filtered.length,
-                activeIndex: st.activeIndex,
                 searching: st.searching,
                 searchError: st.searchError,
                 selectedValue: value,
                 onPick: pickOption,
+                onRender: render,
               })
             : null}
         </div>

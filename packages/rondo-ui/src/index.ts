@@ -43,6 +43,16 @@ export { FilterBar, type FilterBarProps, type FilterOption } from './FilterBar.t
 export { capitalize, nounFor, plural, type Noun } from './format.ts'
 export { Icon, RondoMark, type IconName, type IconProps, type RondoMarkProps } from './icons.tsx'
 export { webLink } from './links.ts'
+export {
+  createListboxController,
+  flattenListboxGroups,
+  renderAccessibleListbox,
+  type AccessibleListboxOptions,
+  type ComboboxAriaProps,
+  type ListboxController,
+  type ListboxGroup,
+  type ListboxKeyOptions,
+} from './listbox.tsx'
 export { LookupField, type LookupFieldProps } from './LookupField.tsx'
 export { ModalDialog, type ModalDialogProps } from './ModalDialog.tsx'
 export { hasActiveOverlayLayer, isTopOverlayLayer, registerOverlayLayer } from './overlay-stack.ts'

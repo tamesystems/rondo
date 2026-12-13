@@ -1,12 +1,16 @@
-import { css, on, type Handle } from 'remix/component'
+import { css, type Handle } from 'remix/component'
 
 import type { StackBlock, StackSelection, StackSpec } from '@tamesystems/rondo-stacks'
 import {
   color,
+  createListboxController,
+  flattenListboxGroups,
   Icon,
   type IconName,
+  type ListboxGroup,
   ModalDialog,
   muted,
+  renderAccessibleListbox,
   requestRender,
   TextInput,
   typeScale,
@@ -278,50 +282,39 @@ export function filterPaletteItems(
     .slice(0, 24)
 }
 
-function paletteGroupHeading(matches: readonly PaletteCommand[], idx: number): string | undefined {
-  const item = matches[idx]
-  if (!item) {
-    return undefined
+function groupPaletteMatches(matches: readonly PaletteCommand[]): ListboxGroup<PaletteCommand>[] {
+  const actions = matches.filter((m) => m.category === 'Action')
+  const targets = matches.filter((m) => m.category !== 'Action')
+  const groups: ListboxGroup<PaletteCommand>[] = []
+  if (actions.length > 0) {
+    groups.push({ id: 'actions', label: 'Quick actions', items: actions })
   }
-  const isAction = item.category === 'Action'
-  const prevIsAction = idx > 0 ? matches[idx - 1]?.category === 'Action' : undefined
-  if (idx !== 0 && isAction === prevIsAction) {
-    return undefined
+  if (targets.length > 0) {
+    groups.push({ id: 'targets', label: 'Jump to', items: targets })
   }
-  return isAction ? 'Quick actions' : 'Jump to'
+  return groups
 }
 
 /** Keyboard-navigable `⌘K` quick-jump palette for large multi-card EnterpriseOne Stacks. */
 export function CommandPaletteModal(handle: Handle<CommandPaletteModalProps>) {
   let query = ''
-  let activeIndex = 0
+  const controller = createListboxController(handle.id)
+  const render = () => requestRender(handle)
 
   return () => {
     const { spec, onSelectTarget, onRunAction, onClose } = handle.props
     const allItems = collectCommandPaletteItems(spec)
-    const matches = filterPaletteItems(allItems, query)
-    const clampedIndex = matches.length === 0 ? 0 : Math.min(activeIndex, matches.length - 1)
+    const groups = groupPaletteMatches(filterPaletteItems(allItems, query))
+    const ordered = flattenListboxGroups(groups)
+    const combo = controller.comboboxProps(ordered.length > 0, ordered.length)
 
-    const activate = (item: PaletteCommand | undefined) => {
-      if (!item) {
-        return
-      }
+    const activate = (item: PaletteCommand) => {
       if (item.selection) {
         onSelectTarget(item.selection)
       } else if (item.actionId) {
         onRunAction(item.actionId)
       }
       onClose()
-    }
-
-    const listId = `${handle.id}-listbox`
-    const activeOptionId = matches.length > 0 ? `${listId}-opt-${clampedIndex}` : undefined
-
-    const scrollActiveIntoView = () => {
-      queueMicrotask(() => {
-        const el = document.getElementById(`${listId}-opt-${activeIndex}`)
-        el?.scrollIntoView?.({ block: 'nearest' })
-      })
     }
 
     return (
@@ -332,11 +325,10 @@ export function CommandPaletteModal(handle: Handle<CommandPaletteModalProps>) {
               type="search"
               size="sm"
               leadingIcon="search"
-              role="combobox"
-              ariaAutocomplete="list"
-              ariaExpanded={matches.length > 0}
-              ariaControls={matches.length > 0 ? listId : undefined}
-              ariaActiveDescendant={activeOptionId}
+              ariaAutocomplete={combo.ariaAutocomplete}
+              ariaExpanded={combo.ariaExpanded}
+              ariaControls={combo.ariaControls}
+              ariaActiveDescendant={combo.ariaActiveDescendant}
               ariaLabel="Search actions, cards, blocks, fields, and orchestrations"
               placeholder="Run an action or jump to a card, block, field, or orchestration…"
               value={query}
@@ -345,82 +337,56 @@ export function CommandPaletteModal(handle: Handle<CommandPaletteModalProps>) {
               }}
               onChange={(nextVal) => {
                 query = nextVal
-                activeIndex = 0
-                requestRender(handle)
+                controller.reset()
+                render()
               }}
               onKeyDown={(event) => {
-                if (event.key === 'ArrowDown') {
-                  event.preventDefault()
-                  activeIndex = matches.length === 0 ? 0 : (clampedIndex + 1) % matches.length
-                  requestRender(handle)
-                  scrollActiveIntoView()
-                } else if (event.key === 'ArrowUp') {
-                  event.preventDefault()
-                  activeIndex =
-                    matches.length === 0 ? 0 : (clampedIndex - 1 + matches.length) % matches.length
-                  requestRender(handle)
-                  scrollActiveIntoView()
-                } else if (event.key === 'Enter') {
-                  event.preventDefault()
-                  activate(matches[clampedIndex])
-                }
+                controller.handleKeyDown(event, {
+                  open: ordered.length > 0,
+                  items: ordered,
+                  allowHomeEnd: true,
+                  onSelect: activate,
+                  onRender: render,
+                })
               }}
             />
           </div>
-          {matches.length === 0 ? (
+          {ordered.length === 0 ? (
             <p mix={[muted, emptyMsg]}>No matching actions, cards, blocks, or orchestrations.</p>
           ) : (
-            <ul id={listId} role="listbox" aria-label="Matching items" mix={list}>
-              {matches.map((item, idx) => {
-                const selected = idx === clampedIndex
-                const groupHeading = paletteGroupHeading(matches, idx)
-                return (
-                  <li
-                    key={item.id}
-                    id={`${listId}-opt-${idx}`}
-                    role="option"
-                    aria-selected={selected}
-                    mix={listEntry}
-                  >
-                    {groupHeading ? <div mix={groupHeader}>{groupHeading}</div> : null}
-                    <button
-                      type="button"
-                      tabIndex={-1}
-                      mix={[
-                        rowBtn,
-                        selected ? rowBtnActive : undefined,
-                        on('pointermove', () => {
-                          if (activeIndex !== idx) {
-                            activeIndex = idx
-                            requestRender(handle)
-                          }
-                        }),
-                        on('click', () => activate(item)),
-                      ]}
-                    >
-                      <span mix={rowLeft}>
-                        <Icon
-                          name={item.icon}
-                          size={14}
-                          color={selected ? color.brand : color.textSecondary}
-                        />
-                        <span mix={rowText}>
-                          <span mix={rowLabel}>{item.label}</span>
-                          <span mix={rowDetail}>{item.detail}</span>
-                        </span>
-                      </span>
-                      <span mix={catPill}>{item.category}</span>
-                    </button>
-                  </li>
-                )
-              })}
-            </ul>
+            renderAccessibleListbox({
+              controller,
+              ariaLabel: 'Matching items',
+              groups,
+              getKey: (item) => item.id,
+              renderOption: (item, { active }) => (
+                <>
+                  <span mix={rowLeft}>
+                    <Icon
+                      name={item.icon}
+                      size={14}
+                      color={active ? color.brand : color.textSecondary}
+                    />
+                    <span mix={rowText}>
+                      <span mix={rowLabel}>{item.label}</span>
+                      <span mix={rowDetail}>{item.detail}</span>
+                    </span>
+                  </span>
+                  <span mix={catPill}>{item.category}</span>
+                </>
+              ),
+              onSelect: activate,
+              onRender: render,
+              listMix: list,
+              optionMix: rowBtn,
+              activeOptionMix: rowBtnActive,
+            })
           )}
           <div mix={hintBar}>
             <span>↑↓ Navigate</span>
             <span>↵ Select</span>
             <span>Esc Close</span>
-            {query.trim() === '' && allItems.length > matches.length ? (
+            {query.trim() === '' && allItems.length > ordered.length ? (
               <span mix={hintCount}>{`Type to search all ${allItems.length} items`}</span>
             ) : null}
           </div>
@@ -437,23 +403,9 @@ const searchRow = css({
   minWidth: 0,
 })
 const list = css({
-  listStyle: 'none',
-  margin: 0,
   padding: '2px 2px 2px 0',
-  display: 'flex',
-  flexDirection: 'column',
   gap: '3px',
   maxHeight: '460px',
-  overflowY: 'auto',
-})
-const listEntry = css({ display: 'grid', gap: '3px', flexShrink: 0 })
-const groupHeader = css({
-  fontSize: typeScale.xxs,
-  fontWeight: 700,
-  letterSpacing: '0.05em',
-  textTransform: 'uppercase',
-  color: color.textSecondary,
-  padding: '6px 10px 2px',
 })
 const rowBtn = css({
   appearance: 'none',

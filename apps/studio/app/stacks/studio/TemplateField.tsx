@@ -3,14 +3,19 @@ import { css, on, ref, type Handle, type RemixNode } from 'remix/component'
 import { evaluateText, type StackSpec, type TableColumnSpec } from '@tamesystems/rondo-stacks'
 import {
   color,
+  createListboxController,
   elevation,
+  flattenListboxGroups,
   font,
   Icon,
   input,
+  renderAccessibleListbox,
   requestRender,
   TextInput,
   typeScale,
   zIndex,
+  type ListboxController,
+  type ListboxGroup,
 } from '@tamesystems/rondo-ui'
 
 import {
@@ -21,7 +26,6 @@ import {
   findUnknownTemplateTokens,
   insertTemplateTokenAt,
   suggestClosestTemplateToken,
-  type BindableCategory,
   type BindableValueOption,
   type BindableValueType,
 } from './InspectorControls.tsx'
@@ -46,10 +50,10 @@ export interface TemplateFieldProps {
 interface TemplateFieldState {
   menuMode: 'closed' | 'trigger' | 'picker'
   pickerFilter: string
-  activeIndex: number
   caret: number
   inputEl?: HTMLInputElement | HTMLTextAreaElement | undefined
-  listEl?: HTMLDivElement | undefined
+  controller: ListboxController
+  controllerId: string
 }
 
 function columnType(format: string | undefined): BindableValueType {
@@ -97,9 +101,9 @@ function typeBadgeMix(valueType: BindableValueType) {
 
 function groupOptions(
   options: readonly BindableValueOption[],
-): { readonly category: BindableCategory; readonly items: readonly BindableValueOption[] }[] {
+): ListboxGroup<BindableValueOption>[] {
   return BINDABLE_CATEGORY_ORDER.map((category) => ({
-    category,
+    label: category,
     items: options.filter((entry) => entry.category === category),
   })).filter((group) => group.items.length > 0)
 }
@@ -114,7 +118,7 @@ function commitTokenInsertion(
   const inserted = insertTemplateTokenAt(props.value, caret, token)
   st.menuMode = 'closed'
   st.pickerFilter = ''
-  st.activeIndex = 0
+  st.controller.reset()
   st.caret = inserted.caret
   props.onChange(inserted.value)
   rerender()
@@ -139,52 +143,8 @@ function openVariablePicker(
   st.caret = st.inputEl?.selectionStart ?? props.value.length
   st.menuMode = 'picker'
   st.pickerFilter = ''
-  st.activeIndex = 0
+  st.controller.reset()
   rerender()
-}
-
-function scrollActiveOptionIntoView(st: TemplateFieldState, optionId: string): void {
-  queueMicrotask(() => {
-    const target =
-      st.listEl?.querySelector(`[id="${optionId}"]`) ?? document.getElementById(optionId)
-    if (target instanceof HTMLElement && typeof target.scrollIntoView === 'function') {
-      target.scrollIntoView({ block: 'nearest' })
-    }
-  })
-}
-
-function handleOpenMenuKeyDown(
-  event: KeyboardEvent,
-  st: TemplateFieldState,
-  props: TemplateFieldProps,
-  ordered: readonly BindableValueOption[],
-  rerender: () => void,
-): void {
-  if (event.key === 'Escape') {
-    event.preventDefault()
-    st.menuMode = 'closed'
-    st.pickerFilter = ''
-    rerender()
-    return
-  }
-  if (ordered.length === 0) {
-    return
-  }
-  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-    event.preventDefault()
-    const delta = event.key === 'ArrowDown' ? 1 : -1
-    st.activeIndex = (st.activeIndex + delta + ordered.length) % ordered.length
-    rerender()
-    scrollActiveOptionIntoView(st, `${props.id}-opt-${st.activeIndex}`)
-    return
-  }
-  if (event.key === 'Enter' || event.key === 'Tab') {
-    const chosen = ordered[st.activeIndex] ?? ordered[0]
-    if (chosen) {
-      event.preventDefault()
-      commitTokenInsertion(st, props, chosen.token, rerender)
-    }
-  }
 }
 
 function handleFieldKeyDown(
@@ -201,26 +161,31 @@ function handleFieldKeyDown(
     }
     return
   }
-  handleOpenMenuKeyDown(event, st, props, ordered, rerender)
+  st.controller.handleKeyDown(event, {
+    open: true,
+    items: ordered,
+    selectOnTab: true,
+    allowHomeEnd: st.menuMode === 'picker',
+    onSelect: (chosen) => commitTokenInsertion(st, props, chosen.token, rerender),
+    onEscape: () => {
+      st.menuMode = 'closed'
+      st.pickerFilter = ''
+      rerender()
+    },
+    onRender: rerender,
+  })
 }
 
 function renderSuggestionMenu(options: {
-  readonly id: string
   readonly st: TemplateFieldState
   readonly props: TemplateFieldProps
-  readonly grouped: readonly {
-    readonly category: BindableCategory
-    readonly items: readonly BindableValueOption[]
-  }[]
+  readonly grouped: readonly ListboxGroup<BindableValueOption>[]
   readonly ordered: readonly BindableValueOption[]
   readonly activeQuery: string | undefined
   readonly rerender: () => void
 }): RemixNode {
-  const { id, st, props, grouped, ordered, activeQuery, rerender } = options
-  const listboxId = `${id}-suggestions`
-  const activeOptionId = ordered.length > 0 ? `${id}-opt-${st.activeIndex}` : undefined
-  const flatIndex = new Map<string, number>()
-  ordered.forEach((entry, idx) => flatIndex.set(entry.key, idx))
+  const { st, props, grouped, ordered, activeQuery, rerender } = options
+  const pickerCombo = st.controller.comboboxProps(ordered.length > 0, ordered.length)
 
   return (
     <div mix={[popover, on('mousedown', (event) => event.preventDefault())]}>
@@ -232,17 +197,16 @@ function renderSuggestionMenu(options: {
               size="xs"
               leadingIcon="search"
               autoFocus
-              role="combobox"
-              ariaAutocomplete="list"
-              ariaExpanded={ordered.length > 0}
-              ariaControls={listboxId}
-              ariaActiveDescendant={activeOptionId}
+              ariaAutocomplete={pickerCombo.ariaAutocomplete}
+              ariaExpanded={pickerCombo.ariaExpanded}
+              ariaControls={pickerCombo.ariaControls}
+              ariaActiveDescendant={pickerCombo.ariaActiveDescendant}
               ariaLabel="Filter variables"
               placeholder="Filter by name, type, or value…"
               value={st.pickerFilter}
               onChange={(val) => {
                 st.pickerFilter = val
-                st.activeIndex = 0
+                st.controller.reset()
                 rerender()
               }}
               onKeyDown={(event) => handleFieldKeyDown(event, st, props, ordered, rerender)}
@@ -275,73 +239,35 @@ function renderSuggestionMenu(options: {
           No matching variables in this Stack.
         </p>
       ) : (
-        <div
-          id={listboxId}
-          role="listbox"
-          aria-label="Template variables"
-          mix={[
-            popoverList,
-            ref((el: HTMLDivElement) => {
-              st.listEl = el
-            }),
-          ]}
-        >
-          {grouped.map((group, groupIdx) => {
-            const groupHeadingId = `${id}-grp-${groupIdx}`
-            return (
-              <div
-                key={group.category}
-                role="group"
-                aria-labelledby={groupHeadingId}
-                mix={groupWrap}
-              >
-                <div id={groupHeadingId} mix={groupTitle}>
-                  {group.category}
-                </div>
-                {group.items.map((entry) => {
-                  const idx = flatIndex.get(entry.key) ?? 0
-                  const isActive = idx === st.activeIndex
-                  return (
-                    <button
-                      key={entry.key}
-                      id={`${id}-opt-${idx}`}
-                      type="button"
-                      role="option"
-                      tabIndex={-1}
-                      aria-selected={isActive}
-                      mix={[
-                        optionBtn,
-                        isActive ? optionBtnActive : undefined,
-                        on('pointermove', () => {
-                          if (st.activeIndex !== idx) {
-                            st.activeIndex = idx
-                            rerender()
-                          }
-                        }),
-                        on('click', () => commitTokenInsertion(st, props, entry.token, rerender)),
-                      ]}
-                    >
-                      <span mix={optionMain}>
-                        <span mix={optionLabel}>{entry.label}</span>
-                        <code mix={optionToken}>{entry.token}</code>
-                      </span>
-                      <span mix={optionRight}>
-                        <span mix={[typeBadgeBase, typeBadgeMix(entry.valueType)]}>
-                          {typeBadgeLabel(entry.valueType)}
-                        </span>
-                        {entry.valuePreview !== undefined ? (
-                          <span mix={optionPreview} title={entry.valuePreview}>
-                            {entry.valuePreview}
-                          </span>
-                        ) : null}
-                      </span>
-                    </button>
-                  )
-                })}
-              </div>
-            )
-          })}
-        </div>
+        renderAccessibleListbox({
+          controller: st.controller,
+          ariaLabel: 'Template variables',
+          groups: grouped,
+          getKey: (entry) => entry.key,
+          renderOption: (entry) => (
+            <>
+              <span mix={optionMain}>
+                <span mix={optionLabel}>{entry.label}</span>
+                <code mix={optionToken}>{entry.token}</code>
+              </span>
+              <span mix={optionRight}>
+                <span mix={[typeBadgeBase, typeBadgeMix(entry.valueType)]}>
+                  {typeBadgeLabel(entry.valueType)}
+                </span>
+                {entry.valuePreview !== undefined ? (
+                  <span mix={optionPreview} title={entry.valuePreview}>
+                    {entry.valuePreview}
+                  </span>
+                ) : null}
+              </span>
+            </>
+          ),
+          onSelect: (entry) => commitTokenInsertion(st, props, entry.token, rerender),
+          onRender: rerender,
+          listMix: popoverList,
+          optionMix: optionBtn,
+          activeOptionMix: optionBtnActive,
+        })
       )}
     </div>
   )
@@ -494,34 +420,36 @@ export function TemplateField(handle: Handle<TemplateFieldProps>) {
   const st: TemplateFieldState = {
     menuMode: 'closed',
     pickerFilter: '',
-    activeIndex: 0,
     caret: 0,
+    controller: createListboxController(handle.props.id),
+    controllerId: handle.props.id,
   }
   const rerender = () => requestRender(handle)
 
   return () => {
     const props = handle.props
+    if (st.controllerId !== props.id) {
+      st.controller = createListboxController(props.id)
+      st.controllerId = props.id
+    }
     const allOptions = buildOptionsForField(props)
     const activeMatch = findActiveTemplateQuery(props.value, st.caret)
     const query = resolveMenuQuery(st.menuMode, activeMatch?.query, st.pickerFilter)
     const isMenuOpen = st.menuMode !== 'closed'
     const grouped = isMenuOpen ? groupOptions(filterBindableValues(allOptions, query)) : []
-    const ordered = grouped.flatMap((group) => group.items)
-    if (st.activeIndex >= ordered.length) {
-      st.activeIndex = 0
-    }
-    const listboxId = `${props.id}-suggestions`
-    const activeOptionId =
-      st.menuMode === 'trigger' && ordered.length > 0
-        ? `${props.id}-opt-${st.activeIndex}`
-        : undefined
+    const ordered = flattenListboxGroups(grouped)
+    st.controller.clamp(ordered.length)
+    const combo = st.controller.comboboxProps(
+      isMenuOpen,
+      st.menuMode === 'trigger' ? ordered.length : 0,
+    )
 
     const syncFromInput = (nextValue: string, caretPos: number) => {
       st.caret = caretPos
       const match = findActiveTemplateQuery(nextValue, caretPos)
       if (match) {
         st.menuMode = 'trigger'
-        st.activeIndex = 0
+        st.controller.reset()
       } else if (st.menuMode === 'trigger') {
         st.menuMode = 'closed'
       }
@@ -548,7 +476,7 @@ export function TemplateField(handle: Handle<TemplateFieldProps>) {
                 st.caret = st.inputEl?.selectionStart ?? props.value.length
                 st.menuMode = st.menuMode === 'picker' ? 'closed' : 'picker'
                 st.pickerFilter = ''
-                st.activeIndex = 0
+                st.controller.reset()
                 rerender()
               }),
             ]}
@@ -564,14 +492,13 @@ export function TemplateField(handle: Handle<TemplateFieldProps>) {
             st,
             ordered,
             isMenuOpen,
-            listboxId,
-            activeOptionId,
+            listboxId: st.controller.listboxId,
+            activeOptionId: combo.ariaActiveDescendant,
             syncFromInput,
             rerender,
           })}
           {isMenuOpen
             ? renderSuggestionMenu({
-                id: props.id,
                 st,
                 props,
                 grouped,
@@ -718,29 +645,9 @@ const popoverCloseBtn = css({
 })
 
 const popoverList = css({
-  display: 'flex',
-  flexDirection: 'column',
   gap: '6px',
   padding: '6px',
   maxHeight: '240px',
-  overflowY: 'auto',
-  overflowX: 'hidden',
-})
-
-const groupWrap = css({
-  display: 'flex',
-  flexDirection: 'column',
-  gap: '2px',
-  flexShrink: 0,
-})
-
-const groupTitle = css({
-  fontSize: typeScale.xxs,
-  fontWeight: 700,
-  letterSpacing: '0.05em',
-  textTransform: 'uppercase',
-  color: color.textSecondary,
-  padding: '2px 6px',
 })
 
 const optionBtn = css({
