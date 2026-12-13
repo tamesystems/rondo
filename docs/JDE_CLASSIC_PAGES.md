@@ -29,9 +29,9 @@ Each statement is tagged with how far it can be trusted:
 ## The zip
 
 `pnpm run package` builds `release/studio-classic-page-<version>.zip` and refuses to if these rules
-would fail, or if the build has no version from git. The rules live in `packages/rondo-packager/src/classic-page.ts`. The
-version is in `home.html` as `<meta name="studio-version">`, not in a file of its own, because the
-default extension list allows neither `.json` nor `.txt`. See the README's Releasing section.
+would fail, or if the build has no version from git. The rules live in `packages/jde-classic-page/src/classic-page.ts`
+(re-exported through `@tamesystems/rondo-packager`). The version is in `home.html` as `<meta name="studio-version">`,
+not in a file of its own, because the default extension list allows neither `.json` nor `.txt`. See [`RELEASING.md`](./RELEASING.md).
 
 - **Entry file:** `home.html` at the root of the zip, "for EnterpriseOne to recognize and display it".
   [Oracle 9.1][design] The 9.2 tutorials still use `home.html`. [Oracle][jet-test] What a zip without

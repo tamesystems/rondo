@@ -16,15 +16,15 @@ matters breaks, so a test that can't fail that way should be deleted, not kept.
 | Autonomous LTL browser explorer (`scripts/browser-ltl.ts`) | `pnpm run fuzz:browser` (`SEED=<n> STEPS=<k>`) | Bombadil-style seeded autonomous exploration of `apps/studio` in real Chrome at 1000×800 checking LTL properties (`always_no_page_or_console_errors`, `always_within_1000px_classic_page_budget`, `always_design_mode_write_firewall`, `always_preflight_blocks_export_on_errors`, `always_cancel_or_escape_closes_modal`, `eventually_calling_banner_settles`). | Live AIS replies or non-Chrome engines. |
 | Model-based & formal protocols (`*.model.test.ts`, `docs/models/*.json`) | `pnpm run check:statecharts` & `pnpm test` | Exhaustive edge & randomized `@xstate/test` verification of `StackSession` lifecycles, plus formal multi-frame Web Lock / ledger protocol invariants (`stacks-bulk-protocol.json`). | Host behavior outside the modeled assumptions. |
 | Deterministic simulation (`packages/rondo-stacks/src/simulation.test.ts`) | `pnpm run sim` (or `SEED=<n> RUNS=<k> pnpm run sim`) | Multi-frame seeded DST with virtual clock, shared Web Locks, quota-faulting `sessionStorage`, out-of-order AIS latencies/drops, and abrupt iframe unmounts; verifies concurrency, unconfirmed-row, foreign-ledger, stale-reply, and quiescence invariants deterministically. | Real browser rendering or live JDE AIS replies. |
-| Mutation (`scripts/mutation-check.ts`) | `pnpm run mutation` | The suite catches 175 listed plausible breaks across Rondo Stacks, host/packager, and releases (recognizing Vitest, `@xstate/test`, and `fast-check` assertion failures). | Breaks nobody listed. |
+| Mutation (`scripts/mutation-check.ts`) | `pnpm run mutation` | The suite catches 85 listed plausible breaks across Rondo Stacks, durable checkpoints, offline queue, Ignition locks, Orchestrator Studio guards, host/packager, and releases (recognizing Vitest, `@xstate/test`, and `fast-check` assertion failures). | Breaks nobody listed. |
 
 `scripts/architecture.test.ts` checks the documented module boundaries during `verify`. Browser-entry
 tests cover successful mounting, render/task failures, and a missing container. The real-Chrome smoke
 check also builds with sentinel dev settings and rejects production assets containing those values.
 Both `pnpm run package` and `pnpm release` run the smoke check before saving a zip.
 
-Test at the lowest level that represents the risk. The classifier's rules live in one decision table
-in `execution/execution.test.ts`; app tests prove a verdict reaches the user, not each verdict again.
+Test at the lowest level that represents the risk. The classifier's rules live in `@tamesystems/jde-wire`
+and `packages/rondo-stacks/src/classify.property.test.ts`; app tests prove a verdict reaches the user, not each verdict again.
 
 ## Rules for a test
 
@@ -34,8 +34,8 @@ in `execution/execution.test.ts`; app tests prove a verdict reaches the user, no
   test can't catch that code being wrong, so contracts with EnterpriseOne are literals in tests.
 - A negative check needs a positive control, or it passes on a page that never rendered.
 - Wait on what changes (`settle`, `ready`, `vi.waitFor`), never a delay. `settle` sees the page and
-  the requests, not other work: to prove something didn't happen after hidden work, wait for that
-  work first, as the email test does with its workbook.
+  the requests, not other work: to prove something didn't happen after hidden async work, wait for that
+  work to finish first.
 - Time limits catch hangs and nothing else. No test asserts on elapsed time.
 - A double behaves like the thing it stands for. Replies arrive in a later task, as real ones do,
   and `createLockManager` refuses the calls Rondo must not make.

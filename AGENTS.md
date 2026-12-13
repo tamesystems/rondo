@@ -127,29 +127,23 @@ endings, and tests format numbers in English whatever the machine's locale (`scr
 - All design tokens (colors, light/dark/high-contrast themes, desktop/HMI density axes, type sizes, spacing, radii, shadows, and z-index layers) originate in `packages/rondo-ui/tokens/*.tokens.json` and compile natively through Kento (`kento.toml` via `pnpm run theme:generate`, verified by `pnpm run theme:check` — `kento check && kento lint && kento test && kento build --check && kento audit` with zero baseline — `scripts/architecture.test.ts`, and `@tamesystems/kento/lint`). Never hardcode raw colors, font sizes, or z-index layers anywhere in UI packages, or hand-typed token scales in `styles.ts` or `theme.tsx`.
 - Code follows the TigerStyle rubric, with these repository settings: 150 lines per
   function (JSX render bodies run long), and `any`/`!` allowed in tests only. Elsewhere an invariant
-  goes through `assert` in `assert.ts`, and an exhaustive `switch` ends in `assertNever`.
+  goes through `assert` (exported from `@tamesystems/rondo-host`), and an exhaustive `switch` ends in `assertNever`.
 - User-facing copy is kept on one line, even past 100 columns, so it stays searchable.
 - `xlsx` comes from SheetJS's own CDN because its npm package stopped receiving releases at 0.18.5;
   the lockfile pins the tarball's integrity.
-- Parse external data once, where it enters, then trust the type. `remix/data-schema` covers shapes
-  Rondo knows (specs, catalog rows, the run record). Execution responses don't get a schema: each
-  orchestration defines its own, so `classifyJdeOutcome` is their parse step and keeps the raw body.
-- New states go in the owning union or table: `ROW_STATUSES`, `PHASES` (which `RunState` derives from),
-  `EXPORTS`, `LOOKUPS`. The `SETTLED` status table and `LookupFixtures` make a missing entry
-  a compile error, but not everything is forced: a new row
-  status still needs a decision about what produces it, and `decideOutcome` treats anything short of
-  every row succeeding as needing a look, never as success.
-- `Operation` in code, "service" only in user-facing copy. The run record is the "ledger" in code,
-  because "record" means an input row (`DataRecord`). Each vertical's `testing.ts` holds its doubles
-  and fixtures, which production code doesn't import.
-- Session state is replaced, not cleared. Async work checks it still belongs to the session.
-- Test doubles and the offline mock answer lookups through `lookupResponse` in `fake-client.ts`, so the
-  production `Lookup` contract holds only what the app reads. The mock's
-  `LookupFixtures` must be complete, so a new lookup is a compile error there; tests supply only
-  the lookups they use, and an unexpected call throws.
+- Parse external data once, where it enters, then trust the type. `parseStackSpec` (`packages/rondo-stacks/src/spec.ts`)
+  and `parseStackPatch` (`packages/rondo-stacks/src/stack-patch.ts`) validate recursive `StackSpec` and patch payloads
+  at every entry point. Execution responses don't get a schema: each orchestration defines its own, so
+  `classifyJdeOutcome` / `@tamesystems/jde-wire` `classifyReply` is their parse step and keeps the raw body.
+- Block container traversal and `{{...}}` binding-reference parsing live in single authorities
+  (`packages/rondo-stacks/src/block-descriptors.ts` and `binding-refs.ts`), enforced by `scripts/architecture.test.ts`.
+  Never duplicate `section`/`split` recursion or template-prefix tables outside them.
+- Session state is replaced, not cleared. Async work checks it still belongs to the session, and
+  uncertain/unconfirmed writes settle to `unknown` behind explicit operator reconciliation—never silently retried.
 - Assert user-facing wording in the tests of the module that owns it, not in app-level tests.
 - Lint enforces `complexity`, `max-lines-per-function`, `no-nested-ternary`, `no-console`
-  (except `console.error`), and promise and switch checks. Fix the cause rather than disabling.
+  (except `console.error`), `e1-rules/no-adhoc-toggle-or-tab` (with legacy ratchet in `scripts/architecture.test.ts`),
+  and promise and switch checks. Fix the cause rather than disabling.
 
 ## State machines & model-based testing (XState v6)
 
