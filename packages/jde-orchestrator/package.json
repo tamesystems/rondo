@@ -1,0 +1,70 @@
+{
+  "name": "@tamesystems/jde-orchestrator",
+  "version": "0.1.0",
+  "description": "Offline JD Edwards EnterpriseOne Orchestration Graph IR, lossless 19-family component codecs, diff, golden trace redaction, read-only Studio client, and optional Stately/XState graph analysis",
+  "homepage": "https://github.com/tamesystems/rondo#readme",
+  "bugs": {
+    "url": "https://github.com/tamesystems/rondo/issues"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tamesystems/rondo.git",
+    "directory": "packages/jde-orchestrator"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.ts",
+    "./analyze": "./src/analyze.ts",
+    "./studio": "./src/studio.ts"
+  },
+  "publishConfig": {
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.mts",
+        "default": "./dist/index.mjs"
+      },
+      "./analyze": {
+        "types": "./dist/analyze.d.mts",
+        "default": "./dist/analyze.mjs"
+      },
+      "./studio": {
+        "types": "./dist/studio.d.mts",
+        "default": "./dist/studio.mjs"
+      }
+    },
+    "access": "public"
+  },
+  "scripts": {
+    "build": "vp pack",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@tamesystems/jde-ais": "workspace:*",
+    "@tamesystems/jde-wire": "workspace:*"
+  },
+  "devDependencies": {
+    "@statelyai/graph": "catalog:",
+    "fast-check": "catalog:",
+    "typescript": "catalog:",
+    "vite-plus": "catalog:",
+    "xstate": "catalog:"
+  },
+  "peerDependencies": {
+    "@statelyai/graph": ">=2.0.0",
+    "xstate": ">=5.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@statelyai/graph": {
+      "optional": true
+    },
+    "xstate": {
+      "optional": true
+    }
+  }
+}

@@ -1,0 +1,238 @@
+import { AttemptConflictError, CheckpointWriteError } from './errors.ts'
+import {
+  JOURNAL_RECORD_VERSION,
+  encodeJournalRecord,
+  type ClaimRequest,
+  type JournalRecord,
+  type JournalRecordStatus,
+  type SettleRequest,
+} from './types.ts'
+
+const KEY_UNITS_MAX = 16_384
+const ROW_BYTES_MAX = 33_554_432
+const SURROGATE_RE = /[\uD800-\uDFFF]/u
+
+let fallbackCounter = 0
+
+/** Generates a collision-resistant identifier without depending on DOM or Node type libs. */
+export function createDefaultId(): string {
+  const maybeCrypto = (globalThis as { readonly crypto?: { readonly randomUUID?: () => string } })
+    .crypto
+  if (typeof maybeCrypto?.randomUUID === 'function') {
+    return maybeCrypto.randomUUID()
+  }
+  fallbackCounter += 1
+  const rand = Math.random().toString(36).slice(2, 10)
+  return `de-${Date.now().toString(36)}-${fallbackCounter.toString(36)}-${rand}`
+}
+
+/** Returns true when `status` blocks claiming any new attempt on the same scope. */
+export function isBlockingStatus(status: JournalRecordStatus): boolean {
+  return status === 'pending' || status === 'uncertain' || status === 'quarantined'
+}
+
+/** Validates a scope key against empty strings, length limits, and unpaired UTF-16 surrogates. */
+export function assertValidScopeKey(scopeKey: string): void {
+  if (scopeKey.trim().length === 0) {
+    throw new CheckpointWriteError('Journal scopeKey must be a non-empty string.', { scopeKey })
+  }
+  if (scopeKey.length > KEY_UNITS_MAX || SURROGATE_RE.test(scopeKey)) {
+    throw new CheckpointWriteError('Journal scopeKey is invalid or exceeds key length limits.', {
+      scopeKey,
+    })
+  }
+}
+
+/** Computes UTF-8 byte length using pure ES2022 without requiring DOM `TextEncoder` types. */
+export function utf8ByteLength(text: string): number {
+  let bytes = 0
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i)
+    if (code <= 0x7f) {
+      bytes += 1
+    } else if (code <= 0x7ff) {
+      bytes += 2
+    } else if (code >= 0xd800 && code <= 0xdbff) {
+      bytes += 4
+      i += 1
+    } else {
+      bytes += 3
+    }
+  }
+  return bytes
+}
+
+/** Validates serialized JSON size before writing to durable storage. */
+export function serializeCheckedRecord(
+  scopeKey: string,
+  record: JournalRecord<unknown, unknown>,
+): string {
+  let encoded: string
+  try {
+    encoded = encodeJournalRecord(record)
+  } catch (caught: unknown) {
+    throw new CheckpointWriteError('Journal record could not be serialized.', {
+      cause: caught,
+      scopeKey,
+    })
+  }
+  if (utf8ByteLength(scopeKey) + utf8ByteLength(encoded) > ROW_BYTES_MAX) {
+    throw new CheckpointWriteError('Journal record exceeds maximum storage byte limit.', {
+      scopeKey,
+    })
+  }
+  return encoded
+}
+
+/** Validates claim preconditions against `existing` and produces the next `'pending'` record. */
+export function computeClaimRecord<Payload, Output>(
+  existing: JournalRecord<unknown, unknown> | null,
+  request: ClaimRequest<Payload>,
+): JournalRecord<Payload, Output> {
+  if (existing !== null && isBlockingStatus(existing.status)) {
+    throw new AttemptConflictError(
+      `Scope "${request.scopeKey}" is locked by ${existing.status} attempt "${existing.attemptId}".`,
+      {
+        scopeKey: request.scopeKey,
+        existingAttemptId: existing.attemptId,
+        existingStatus: existing.status,
+        expectedRevision: request.expectedRevision,
+        actualRevision: existing.revision,
+      },
+    )
+  }
+  if (request.expectedRevision !== undefined) {
+    const actualRevision = existing?.revision
+    if (actualRevision !== request.expectedRevision) {
+      throw new AttemptConflictError(
+        `Revision mismatch while claiming scope "${request.scopeKey}".`,
+        {
+          scopeKey: request.scopeKey,
+          existingAttemptId: existing?.attemptId,
+          existingStatus: existing?.status,
+          expectedRevision: request.expectedRevision,
+          actualRevision,
+        },
+      )
+    }
+  }
+  return {
+    schemaVersion: JOURNAL_RECORD_VERSION,
+    scopeKey: request.scopeKey,
+    attemptId: request.attemptId,
+    revision: request.nextRevision,
+    status: 'pending',
+    stepIndex: request.stepIndex,
+    steps: request.steps,
+    payload: request.payload,
+    output: request.output as Output | undefined,
+    message: request.message,
+    createdAtMs: request.nowMs,
+    updatedAtMs: request.nowMs,
+  }
+}
+
+/** Validates settlement preconditions against `existing` and produces the settled record. */
+export function computeSettledRecord<Payload, Output>(
+  existing: JournalRecord<unknown, unknown> | null,
+  request: SettleRequest<Output>,
+): JournalRecord<Payload, Output> {
+  if (existing === null) {
+    throw new AttemptConflictError(
+      `Cannot settle scope "${request.scopeKey}": no journal record exists.`,
+      {
+        scopeKey: request.scopeKey,
+        expectedRevision: request.expectedRevision,
+      },
+    )
+  }
+  if (existing.status === 'quarantined') {
+    throw new AttemptConflictError(
+      `Cannot settle quarantined record on scope "${request.scopeKey}".`,
+      {
+        scopeKey: request.scopeKey,
+        existingAttemptId: existing.attemptId,
+        existingStatus: existing.status,
+        expectedRevision: request.expectedRevision,
+        actualRevision: existing.revision,
+      },
+    )
+  }
+  if (existing.attemptId !== request.attemptId || existing.revision !== request.expectedRevision) {
+    throw new AttemptConflictError(
+      `Stale attempt or revision while settling scope "${request.scopeKey}".`,
+      {
+        scopeKey: request.scopeKey,
+        existingAttemptId: existing.attemptId,
+        existingStatus: existing.status,
+        expectedRevision: request.expectedRevision,
+        actualRevision: existing.revision,
+      },
+    )
+  }
+  return {
+    schemaVersion: JOURNAL_RECORD_VERSION,
+    scopeKey: existing.scopeKey,
+    attemptId: existing.attemptId,
+    revision: request.nextRevision,
+    status: request.status,
+    stepIndex: request.stepIndex ?? existing.stepIndex,
+    steps: request.steps ?? existing.steps,
+    payload: existing.payload as Payload,
+    output: request.output !== undefined ? request.output : (existing.output as Output | undefined),
+    message: request.message,
+    createdAtMs: existing.createdAtMs,
+    updatedAtMs: request.nowMs,
+  }
+}
+
+/** Validates clear preconditions against `existing`. */
+export function assertCanClearRecord(
+  scopeKey: string,
+  existing: JournalRecord<unknown, unknown> | null,
+  expectedRevision: string,
+): void {
+  if (existing === null || existing.revision !== expectedRevision) {
+    throw new AttemptConflictError(`Revision mismatch while clearing scope "${scopeKey}".`, {
+      scopeKey,
+      existingAttemptId: existing?.attemptId,
+      existingStatus: existing?.status,
+      expectedRevision,
+      actualRevision: existing?.revision,
+    })
+  }
+}
+
+/** Keyed in-process async mutex preserving strict FIFO serialization per key. */
+export class KeyedMutex {
+  private readonly chains: Map<string, Promise<unknown>> = new Map()
+
+  run<T>(key: string, work: () => Promise<T>): Promise<T> {
+    const prev = this.chains.get(key) ?? Promise.resolve()
+    const next = prev.then(work)
+    const settled = next.then(
+      () => undefined,
+      () => undefined,
+    )
+    this.chains.set(key, settled)
+    return next.finally(() => {
+      if (this.chains.get(key) === settled) {
+        this.chains.delete(key)
+      }
+    })
+  }
+}
+
+/** Serializes all operations on a single resource in strict FIFO order. */
+export class SerialQueue {
+  private tail: Promise<unknown> = Promise.resolve()
+
+  run<T>(work: () => Promise<T>): Promise<T> {
+    const next = this.tail.then(work)
+    this.tail = next.then(
+      () => undefined,
+      () => undefined,
+    )
+    return next
+  }
+}

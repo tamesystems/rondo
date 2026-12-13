@@ -1,3 +1,4 @@
+import { CheckpointWriteError } from '@tamesystems/durable-effects'
 import { createFSM } from 'xstate/fsm'
 
 import type { StackRuntimeEnv } from './bulk-recovery.ts'
@@ -164,24 +165,40 @@ export async function readJournalRunsAsync(
   }
 }
 
-/** Persists the active journal run list for `specId`. */
+/** Persists the active journal run list for `specId`, failing closed if storage is unavailable. */
 export async function writeJournalRunsAsync(
   specId: string,
   runs: readonly JournalRunRecord[],
   env: StackRuntimeEnv,
 ): Promise<void> {
-  const storage = env.storage()
-  if (storage === undefined || specId.trim() === '') {
+  if (specId.trim() === '') {
     return
   }
   const active = runs
     .filter((run) => run.status !== 'completed' && run.status !== 'discarded')
     .slice(0, MAX_JOURNAL_RUNS)
-  if (active.length === 0) {
-    await storage.removeItem(journalStorageKey(specId))
-    return
+  const storage = env.storage()
+  if (storage === undefined) {
+    if (active.length === 0) {
+      return
+    }
+    throw new CheckpointWriteError(
+      'Cannot persist durable transaction journal: storage is unavailable.',
+      { scopeKey: specId },
+    )
   }
-  await storage.setItem(journalStorageKey(specId), JSON.stringify(active))
+  try {
+    if (active.length === 0) {
+      await storage.removeItem(journalStorageKey(specId))
+      return
+    }
+    await storage.setItem(journalStorageKey(specId), JSON.stringify(active))
+  } catch (cause: unknown) {
+    throw new CheckpointWriteError('Cannot persist durable transaction journal.', {
+      scopeKey: specId,
+      cause,
+    })
+  }
 }
 
 function recoverSingleRun(run: JournalRunRecord, now: number): JournalRunRecord {

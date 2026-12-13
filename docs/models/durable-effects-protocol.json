@@ -1,0 +1,142 @@
+{
+  "id": "durableEffectsProtocol",
+  "type": "parallel",
+  "states": {
+    "workerA": {
+      "initial": "idle",
+      "states": {
+        "idle": {
+          "on": {
+            "CLAIM_A": {
+              "target": "claimed",
+              "guard": "canClaim",
+              "actions": [{ "type": "claimA" }]
+            },
+            "RECONCILE_CONFIRM_A": {
+              "guard": "canReconcile",
+              "actions": [{ "type": "reconcileConfirmed" }]
+            },
+            "RECONCILE_ABSENT_A": {
+              "guard": "canReconcile",
+              "actions": [{ "type": "reconcileAbsent" }]
+            },
+            "RECONCILE_UNKNOWN_A": {
+              "guard": "canReconcile",
+              "actions": [{ "type": "reconcileUnknown" }]
+            }
+          }
+        },
+        "claimed": {
+          "on": {
+            "DISPATCH_A": {
+              "target": "dispatched",
+              "guard": "ownsPendingA"
+            },
+            "CRASH_A": {
+              "target": "crashed",
+              "actions": [{ "type": "crashA" }]
+            }
+          }
+        },
+        "dispatched": {
+          "on": {
+            "SETTLE_CONFIRM_A": {
+              "target": "idle",
+              "guard": "ownsPendingA",
+              "actions": [{ "type": "settleConfirmedA" }]
+            },
+            "SETTLE_REJECT_A": {
+              "target": "idle",
+              "guard": "ownsPendingA",
+              "actions": [{ "type": "settleRejectedA" }]
+            },
+            "SETTLE_UNCERTAIN_A": {
+              "target": "idle",
+              "guard": "ownsPendingA",
+              "actions": [{ "type": "settleUncertainA" }]
+            },
+            "CRASH_A": {
+              "target": "crashed",
+              "actions": [{ "type": "crashA" }]
+            }
+          }
+        },
+        "crashed": {
+          "on": {
+            "RESTART_A": {
+              "target": "idle"
+            }
+          }
+        }
+      }
+    },
+    "workerB": {
+      "initial": "idle",
+      "states": {
+        "idle": {
+          "on": {
+            "CLAIM_B": {
+              "target": "claimed",
+              "guard": "canClaim",
+              "actions": [{ "type": "claimB" }]
+            },
+            "RECONCILE_CONFIRM_B": {
+              "guard": "canReconcile",
+              "actions": [{ "type": "reconcileConfirmed" }]
+            },
+            "RECONCILE_ABSENT_B": {
+              "guard": "canReconcile",
+              "actions": [{ "type": "reconcileAbsent" }]
+            },
+            "RECONCILE_UNKNOWN_B": {
+              "guard": "canReconcile",
+              "actions": [{ "type": "reconcileUnknown" }]
+            }
+          }
+        },
+        "claimed": {
+          "on": {
+            "DISPATCH_B": {
+              "target": "dispatched",
+              "guard": "ownsPendingB"
+            },
+            "CRASH_B": {
+              "target": "crashed",
+              "actions": [{ "type": "crashB" }]
+            }
+          }
+        },
+        "dispatched": {
+          "on": {
+            "SETTLE_CONFIRM_B": {
+              "target": "idle",
+              "guard": "ownsPendingB",
+              "actions": [{ "type": "settleConfirmedB" }]
+            },
+            "SETTLE_REJECT_B": {
+              "target": "idle",
+              "guard": "ownsPendingB",
+              "actions": [{ "type": "settleRejectedB" }]
+            },
+            "SETTLE_UNCERTAIN_B": {
+              "target": "idle",
+              "guard": "ownsPendingB",
+              "actions": [{ "type": "settleUncertainB" }]
+            },
+            "CRASH_B": {
+              "target": "crashed",
+              "actions": [{ "type": "crashB" }]
+            }
+          }
+        },
+        "crashed": {
+          "on": {
+            "RESTART_B": {
+              "target": "idle"
+            }
+          }
+        }
+      }
+    }
+  }
+}

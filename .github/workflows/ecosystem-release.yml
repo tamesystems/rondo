@@ -1,0 +1,89 @@
+name: Ecosystem Packages
+
+on:
+  pull_request:
+    paths:
+      - 'packages/jde/**'
+      - 'packages/jde-*/**'
+      - 'packages/durable-effects/**'
+      - 'packages/floor-*/**'
+      - 'scripts/api-report.ts'
+      - 'scripts/verify-tarballs.ts'
+      - 'scripts/pack-ecosystem.ts'
+      - '.changeset/**'
+      - '.github/workflows/ecosystem-release.yml'
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Run Changesets release / npm publish (requires NPM_TOKEN secret)'
+        required: false
+        type: boolean
+        default: false
+      provenance:
+        description: 'Attach npm OIDC provenance (public GitHub repositories only)'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  verify-ecosystem:
+    name: Build, API Report, Tarball Smokes & Pack
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: pnpm/action-setup@7088e561eb65bb68695d245aa206f005ef30921d # v4.1.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24.11.0
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Build all ecosystem packages (vp pack + isolatedDeclarations)
+        run: pnpm run ecosystem:build
+      - name: Verify API Extractor .api.md reports
+        run: pnpm run ecosystem:api
+      - name: Verify formal statechart protocol invariants
+        run: pnpm run check:statecharts
+      - name: Run packed-tarball smokes (publint, attw, TS 7.0.2, Metro/Hermes, vanilla Classic Page)
+        run: pnpm run ecosystem:verify-tarballs
+      - name: Run Orchestrator Gate 3 offline safety invariants
+        run: pnpm run ecosystem:gate3
+      - name: Pack release tarballs & SHA-256 manifest
+        run: pnpm run ecosystem:pack
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ecosystem-packages-tarballs
+          path: release/packages/
+          retention-days: 14
+
+  publish:
+    name: Publish Ecosystem Packages (Changesets)
+    needs: verify-ecosystem
+    if: github.event_name == 'workflow_dispatch' && inputs.publish == true && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@7088e561eb65bb68695d245aa206f005ef30921d # v4.1.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24.11.0
+          registry-url: 'https://registry.npmjs.org'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run ecosystem:build && pnpm run ecosystem:api && pnpm run ecosystem:verify-tarballs
+      - name: Publish via Changesets
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NPM_CONFIG_PROVENANCE: ${{ inputs.provenance }}
+        run: pnpm exec changeset publish

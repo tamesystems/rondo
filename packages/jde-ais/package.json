@@ -1,0 +1,108 @@
+{
+  "name": "@tamesystems/jde-ais",
+  "version": "0.1.0",
+  "description": "Platform-neutral JD Edwards EnterpriseOne AIS REST transport, token and OIDC auth, v2/v3 servlets, recovery-grid reconciliation, and conformance testing",
+  "homepage": "https://github.com/tamesystems/rondo#readme",
+  "bugs": {
+    "url": "https://github.com/tamesystems/rondo/issues"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tamesystems/rondo.git",
+    "directory": "packages/jde-ais"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.ts",
+    "./app-stack": "./src/app-stack.ts",
+    "./auth": "./src/auth.ts",
+    "./data-service": "./src/data-service.ts",
+    "./dev-proxy": "./src/dev-proxy.ts",
+    "./discover": "./src/discover.ts",
+    "./form-service": "./src/form-service.ts",
+    "./jargon": "./src/jargon.ts",
+    "./media-objects": "./src/media-objects.ts",
+    "./reconcile": "./src/reconcile.ts",
+    "./testing": "./src/testing.ts",
+    "./ube": "./src/ube.ts",
+    "./udc": "./src/udc.ts",
+    "./watchlist": "./src/watchlist.ts"
+  },
+  "publishConfig": {
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.mts",
+        "default": "./dist/index.mjs"
+      },
+      "./app-stack": {
+        "types": "./dist/app-stack.d.mts",
+        "default": "./dist/app-stack.mjs"
+      },
+      "./auth": {
+        "types": "./dist/auth.d.mts",
+        "default": "./dist/auth.mjs"
+      },
+      "./data-service": {
+        "types": "./dist/data-service.d.mts",
+        "default": "./dist/data-service.mjs"
+      },
+      "./dev-proxy": {
+        "types": "./dist/dev-proxy.d.mts",
+        "default": "./dist/dev-proxy.mjs"
+      },
+      "./discover": {
+        "types": "./dist/discover.d.mts",
+        "default": "./dist/discover.mjs"
+      },
+      "./form-service": {
+        "types": "./dist/form-service.d.mts",
+        "default": "./dist/form-service.mjs"
+      },
+      "./jargon": {
+        "types": "./dist/jargon.d.mts",
+        "default": "./dist/jargon.mjs"
+      },
+      "./media-objects": {
+        "types": "./dist/media-objects.d.mts",
+        "default": "./dist/media-objects.mjs"
+      },
+      "./reconcile": {
+        "types": "./dist/reconcile.d.mts",
+        "default": "./dist/reconcile.mjs"
+      },
+      "./testing": {
+        "types": "./dist/testing.d.mts",
+        "default": "./dist/testing.mjs"
+      },
+      "./ube": {
+        "types": "./dist/ube.d.mts",
+        "default": "./dist/ube.mjs"
+      },
+      "./udc": {
+        "types": "./dist/udc.d.mts",
+        "default": "./dist/udc.mjs"
+      },
+      "./watchlist": {
+        "types": "./dist/watchlist.d.mts",
+        "default": "./dist/watchlist.mjs"
+      }
+    },
+    "access": "public"
+  },
+  "scripts": {
+    "build": "vp pack",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@tamesystems/jde-wire": "workspace:*"
+  },
+  "devDependencies": {
+    "vite-plus": "catalog:"
+  }
+}

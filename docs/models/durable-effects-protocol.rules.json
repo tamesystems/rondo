@@ -1,0 +1,129 @@
+{
+  "context": {
+    "recordStatus": ["none", "pending", "confirmed", "rejected", "uncertain"],
+    "recordOwner": ["none", "A", "B"],
+    "activeHolder": ["none", "A", "B"]
+  },
+  "init": {
+    "recordStatus": "none",
+    "recordOwner": "none",
+    "activeHolder": "none"
+  },
+  "guards": {
+    "canClaim": "activeHolder == 'none' && recordStatus != 'pending' && recordStatus != 'uncertain'",
+    "ownsPendingA": "activeHolder == 'A' && recordOwner == 'A' && recordStatus == 'pending'",
+    "ownsPendingB": "activeHolder == 'B' && recordOwner == 'B' && recordStatus == 'pending'",
+    "canReconcile": "activeHolder == 'none' && (recordStatus == 'pending' || recordStatus == 'uncertain')"
+  },
+  "actions": {
+    "claimA": {
+      "recordStatus": "'pending'",
+      "recordOwner": "'A'",
+      "activeHolder": "'A'"
+    },
+    "claimB": {
+      "recordStatus": "'pending'",
+      "recordOwner": "'B'",
+      "activeHolder": "'B'"
+    },
+    "settleConfirmedA": {
+      "recordStatus": "'confirmed'",
+      "activeHolder": "'none'"
+    },
+    "settleRejectedA": {
+      "recordStatus": "'rejected'",
+      "activeHolder": "'none'"
+    },
+    "settleUncertainA": {
+      "recordStatus": "'uncertain'",
+      "activeHolder": "'none'"
+    },
+    "crashA": {
+      "activeHolder": "'none'"
+    },
+    "settleConfirmedB": {
+      "recordStatus": "'confirmed'",
+      "activeHolder": "'none'"
+    },
+    "settleRejectedB": {
+      "recordStatus": "'rejected'",
+      "activeHolder": "'none'"
+    },
+    "settleUncertainB": {
+      "recordStatus": "'uncertain'",
+      "activeHolder": "'none'"
+    },
+    "crashB": {
+      "activeHolder": "'none'"
+    },
+    "reconcileConfirmed": {
+      "recordStatus": "'confirmed'"
+    },
+    "reconcileAbsent": {
+      "recordStatus": "'rejected'"
+    },
+    "reconcileUnknown": {
+      "recordStatus": "'uncertain'"
+    }
+  },
+  "citations": {
+    "canClaim": [
+      "packages/durable-effects/src/kernel.ts:219-244",
+      "packages/durable-effects/src/internal-utils.ts:38-40"
+    ],
+    "ownsPendingA": "packages/durable-effects/src/kernel.ts:246-288",
+    "ownsPendingB": "packages/durable-effects/src/kernel.ts:246-288",
+    "canReconcile": "packages/durable-effects/src/kernel.ts:390-480",
+    "claimA": "packages/durable-effects/src/kernel.ts:219-244",
+    "claimB": "packages/durable-effects/src/kernel.ts:219-244",
+    "settleConfirmedA": "packages/durable-effects/src/kernel.ts:337-360",
+    "settleRejectedA": "packages/durable-effects/src/kernel.ts:337-360",
+    "settleUncertainA": "packages/durable-effects/src/kernel.ts:337-360",
+    "crashA": "packages/durable-effects/src/kernel.ts:219-244",
+    "settleConfirmedB": "packages/durable-effects/src/kernel.ts:337-360",
+    "settleRejectedB": "packages/durable-effects/src/kernel.ts:337-360",
+    "settleUncertainB": "packages/durable-effects/src/kernel.ts:337-360",
+    "crashB": "packages/durable-effects/src/kernel.ts:219-244",
+    "reconcileConfirmed": "packages/durable-effects/src/kernel.ts:440-480",
+    "reconcileAbsent": "packages/durable-effects/src/kernel.ts:440-480",
+    "reconcileUnknown": "packages/durable-effects/src/kernel.ts:440-480"
+  },
+  "rules": [
+    {
+      "id": "NoConcurrentDispatches",
+      "description": "Two workers never dispatch remote mutations concurrently on the same durable scope.",
+      "kind": "never",
+      "when": "in('workerA.dispatched') && in('workerB.dispatched')"
+    },
+    {
+      "id": "NoConcurrentClaims",
+      "description": "Two workers never simultaneously hold an active claim on the same durable scope.",
+      "kind": "never",
+      "when": "(in('workerA.claimed') || in('workerA.dispatched')) && (in('workerB.claimed') || in('workerB.dispatched'))"
+    },
+    {
+      "id": "DispatchRequiresPendingRecordA",
+      "description": "Worker A only dispatches while owning a persisted pending checkpoint.",
+      "kind": "never",
+      "when": "in('workerA.dispatched') && (recordStatus != 'pending' || recordOwner != 'A')"
+    },
+    {
+      "id": "DispatchRequiresPendingRecordB",
+      "description": "Worker B only dispatches while owning a persisted pending checkpoint.",
+      "kind": "never",
+      "when": "in('workerB.dispatched') && (recordStatus != 'pending' || recordOwner != 'B')"
+    },
+    {
+      "id": "NoSilentReplayOverUncertainA",
+      "description": "Worker A never claims or dispatches while the scope holds an unresolved uncertain checkpoint.",
+      "kind": "never",
+      "when": "(in('workerA.claimed') || in('workerA.dispatched')) && recordStatus == 'uncertain'"
+    },
+    {
+      "id": "NoSilentReplayOverUncertainB",
+      "description": "Worker B never claims or dispatches while the scope holds an unresolved uncertain checkpoint.",
+      "kind": "never",
+      "when": "(in('workerB.claimed') || in('workerB.dispatched')) && recordStatus == 'uncertain'"
+    }
+  ]
+}

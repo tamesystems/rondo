@@ -1,0 +1,607 @@
+import { assertNever } from './assert.ts'
+import { isJdeConfigurationError, JdeConfigurationError, JdeError } from './errors.ts'
+import { isCompleteEnvelope } from './grid.ts'
+import type { JdeBrowseGrid } from './grid.ts'
+import { classifyReply, RESPONSE_BYTES_MAX } from './reply.ts'
+import type { JdeReplyClassification, JdeReplyPolicy } from './reply.ts'
+import { isPlainRecord, ownField } from './reply-scan.ts'
+import { isStandardSchema, validateSync } from './standard-schema.ts'
+import type { StandardSchemaV1, StandardSchemaV1Issue } from './standard-schema.ts'
+
+/**
+ * Wire payload encoding accepted by JD Edwards AIS orchestrations.
+ *
+ * @public
+ */
+export type JdeWireEncoding = 'tuples' | 'fields' | 'repeating' | 'inputs'
+
+/**
+ * Side-effect classification of a JD Edwards operation.
+ *
+ * @public
+ */
+export type JdeOperationEffect = 'read' | 'mutation'
+
+/**
+ * Declarative JD Edwards orchestration contract backed by synchronous Standard Schema v1 validators.
+ *
+ * @public
+ */
+export interface JdeOperation<Input = unknown, Output = unknown> {
+  readonly path: `orchestrator/${string}` | `v3/orchestrator/${string}`
+  readonly inputs: StandardSchemaV1<Input, unknown>
+  readonly response: StandardSchemaV1<unknown, Output>
+  readonly effect: JdeOperationEffect
+  readonly encoding: JdeWireEncoding
+  readonly responseBytesMax: number
+  readonly businessMessage?: ((reply: unknown) => string | undefined) | undefined
+  readonly domainExceptions?: readonly string[] | undefined
+  readonly recoveryGrids?: readonly JdeBrowseGrid[] | undefined
+  /** A mutation that can commit part of its input before JDE rejects the rest. */
+  readonly partialCommit?: boolean | ((input: Input) => boolean) | undefined
+}
+
+/**
+ * Definition options accepted by {@link defineOperation}.
+ *
+ * @public
+ */
+export interface DefineOperationOptions<Input = unknown, Output = unknown> {
+  readonly path: `orchestrator/${string}` | `v3/orchestrator/${string}`
+  readonly inputs: StandardSchemaV1<Input, unknown>
+  readonly response: StandardSchemaV1<unknown, Output>
+  readonly effect?: JdeOperationEffect | undefined
+  readonly encoding?: JdeWireEncoding | undefined
+  readonly responseBytesMax?: number | undefined
+  readonly businessMessage?: ((reply: unknown) => string | undefined) | undefined
+  readonly domainExceptions?: readonly string[] | undefined
+  readonly recoveryGrids?: readonly JdeBrowseGrid[] | undefined
+  readonly partialCommit?: boolean | ((input: NoInfer<Input>) => boolean) | undefined
+}
+
+/**
+ * Discriminated result of {@link decodeOperationResponse}.
+ *
+ * @public
+ */
+export type DecodeOperationResult<Output> =
+  | {
+      readonly outcome: 'confirmed'
+      readonly value: Output
+      readonly reply: JdeReplyClassification
+    }
+  | {
+      readonly outcome: 'rejected'
+      readonly error: JdeError
+      readonly reply: JdeReplyClassification
+    }
+  | {
+      readonly outcome: 'uncertain'
+      readonly error: JdeError
+      readonly reply: JdeReplyClassification
+    }
+
+/**
+ * Options for `parseAisEndpoint`.
+ *
+ * @public
+ */
+export interface ParseAisEndpointOptions {
+  /** Only enable for local dev proxies or simulators; production deployments require HTTPS. */
+  readonly allowInsecureHttp?: boolean | undefined
+  /** Permit same-origin relative proxy paths such as `/api/studio` or `/ais`. */
+  readonly allowRelative?: boolean | undefined
+}
+
+/**
+ * AIS orchestration URL version selector.
+ *
+ * @public
+ */
+export type AisOrchestrationVersion = 'auto' | 'v2' | 'v3'
+
+/**
+ * Options for {@link mapAisServiceUrl}.
+ *
+ * @public
+ */
+export interface MapAisServiceUrlOptions {
+  readonly version?: string | undefined
+  readonly path?: readonly string[] | undefined
+}
+
+/**
+ * Single name/value tuple in Oracle's standard orchestration `inputs` array.
+ *
+ * @public
+ */
+export interface NameValue {
+  readonly name: string
+  readonly value: string
+}
+
+/**
+ * Oracle standard orchestration request payload wrapping named input tuples.
+ *
+ * @public
+ */
+export interface InputsPayload {
+  readonly inputs: readonly NameValue[]
+}
+
+const OPERATION_PATH_RE = /^(?:v3\/)?orchestrator\/[A-Za-z0-9_-]+$/
+const RESERVED_FIELDS: readonly string[] = [
+  'appVersion',
+  'deviceName',
+  'token',
+  'inputs',
+  'detailInputs',
+]
+const REPEATING_GRID_NAME = 'GridData'
+const LEGACY_DATA_SERVICE = '/v2/dataservice'
+const VALID_SERVICE_VERSIONS: ReadonlySet<string> = new Set(['v1', 'v2', 'v3'])
+
+function formatIssues(issues: readonly StandardSchemaV1Issue[]): string {
+  const first = issues[0]
+  return first ? first.message : 'Schema validation failed.'
+}
+
+function isEmptyRecord(value: unknown): boolean {
+  if (!isPlainRecord(value)) {
+    return true
+  }
+  return Object.keys(value).length === 0
+}
+
+function assertValidOperationConfig<Input, Output>(
+  options: DefineOperationOptions<Input, Output>,
+  responseBytesMax: number,
+): void {
+  if (
+    !OPERATION_PATH_RE.test(options.path) ||
+    !Number.isSafeInteger(responseBytesMax) ||
+    responseBytesMax < 1 ||
+    responseBytesMax > RESPONSE_BYTES_MAX
+  ) {
+    throw new JdeConfigurationError(`Invalid JDE operation configuration for "${options.path}".`)
+  }
+  if (!isStandardSchema(options.inputs) || !isStandardSchema(options.response)) {
+    throw new JdeConfigurationError(
+      `Operation "${options.path}" requires Standard Schema v1 inputs and response validators.`,
+    )
+  }
+}
+
+/**
+ * Validates and freezes a JD Edwards orchestration operation contract.
+ * Throws {@link JdeConfigurationError} if path, schemas, or byte bounds are invalid.
+ *
+ * @public
+ */
+export function defineOperation<Input, Output>(
+  options: DefineOperationOptions<Input, Output>,
+): JdeOperation<Input, Output> {
+  const responseBytesMax = options.responseBytesMax ?? RESPONSE_BYTES_MAX
+  assertValidOperationConfig(options, responseBytesMax)
+  const operation: JdeOperation<Input, Output> = {
+    path: options.path,
+    inputs: options.inputs,
+    response: options.response,
+    effect: options.effect ?? 'read',
+    encoding: options.encoding ?? 'tuples',
+    responseBytesMax,
+    ...(options.businessMessage !== undefined ? { businessMessage: options.businessMessage } : {}),
+    ...(options.domainExceptions !== undefined
+      ? { domainExceptions: Object.freeze([...options.domainExceptions]) }
+      : {}),
+    ...(options.recoveryGrids !== undefined
+      ? { recoveryGrids: Object.freeze([...options.recoveryGrids]) }
+      : {}),
+    ...(options.partialCommit !== undefined ? { partialCommit: options.partialCommit } : {}),
+  }
+  return Object.freeze(operation)
+}
+
+function encodeTuples(
+  fields: Record<string, unknown>,
+): readonly { readonly name: string; readonly value: unknown }[] {
+  return Object.entries(fields).map(([name, value]) => ({ name, value }))
+}
+
+function hasNoReservedFields(fields: Record<string, unknown>): boolean {
+  return RESERVED_FIELDS.every((key) => !Object.hasOwn(fields, key))
+}
+
+function encodeRepeatingPayload(data: unknown, path: string): Record<string, unknown> {
+  if (!isPlainRecord(data)) {
+    throw new JdeConfigurationError(`Repeating inputs for "${path}" must be an object.`)
+  }
+  const keys = Object.keys(data)
+  if (keys.length !== 2 || !Object.hasOwn(data, 'header') || !Object.hasOwn(data, 'rows')) {
+    throw new JdeConfigurationError(
+      `Repeating inputs for "${path}" must contain only "header" and "rows".`,
+    )
+  }
+  const header = ownField(data, 'header')
+  const rows = ownField(data, 'rows')
+  if (!isPlainRecord(header) || !Array.isArray(rows) || !rows.every(isPlainRecord)) {
+    throw new JdeConfigurationError(
+      `Repeating inputs for "${path}" require object "header" and object-array "rows".`,
+    )
+  }
+  return {
+    detailInputs: [
+      {
+        name: REPEATING_GRID_NAME,
+        repeatingInputs: rows.map((row) => ({ inputs: encodeTuples(row) })),
+      },
+    ],
+    inputs: encodeTuples(header),
+  }
+}
+
+/**
+ * Synchronously validates and encodes operation inputs into the JD Edwards wire payload shape.
+ * Throws {@link JdeConfigurationError} (`dispatch: 'not-sent'`) on invalid inputs or async schemas.
+ *
+ * @public
+ */
+export function encodeOperationInputs<Input>(
+  operation: JdeOperation<Input, unknown>,
+  input: NoInfer<Input>,
+): Record<string, unknown> {
+  const validated = validateSync(operation.inputs, input, `${operation.path} inputs`)
+  if (validated.issues !== undefined) {
+    throw new JdeConfigurationError(
+      `Invalid inputs for "${operation.path}": ${formatIssues(validated.issues)}`,
+    )
+  }
+  const data = validated.value
+  switch (operation.encoding) {
+    case 'fields': {
+      if (!isPlainRecord(data) || !hasNoReservedFields(data)) {
+        throw new JdeConfigurationError(
+          `Field inputs for "${operation.path}" must be a plain object without reserved metadata keys.`,
+        )
+      }
+      return { ...data }
+    }
+    case 'tuples': {
+      if (!isPlainRecord(data)) {
+        throw new JdeConfigurationError(
+          `Tuple inputs for "${operation.path}" must be a plain object.`,
+        )
+      }
+      return { inputs: encodeTuples(data) }
+    }
+    case 'repeating':
+      return encodeRepeatingPayload(data, operation.path)
+    case 'inputs':
+      return { inputs: data }
+    default:
+      return assertNever(operation.encoding)
+  }
+}
+
+function makeReplyError(
+  code: 'expired' | 'rejected' | 'uncertain' | 'protocol',
+  reply: JdeReplyClassification,
+): JdeError {
+  return new JdeError(code, {
+    dispatch: 'sent',
+    ...(reply.message !== undefined ? { businessMessage: reply.message } : {}),
+    ...(reply.domainCode !== undefined ? { domainCode: reply.domainCode } : {}),
+  })
+}
+
+function decodeSchemaResponse<Input, Output>(
+  operation: JdeOperation<Input, Output>,
+  raw: unknown,
+  reply: JdeReplyClassification,
+): DecodeOperationResult<Output> {
+  if (operation.effect === 'mutation' && (!isCompleteEnvelope(raw) || isEmptyRecord(raw))) {
+    return {
+      outcome: 'uncertain',
+      error: new JdeError('uncertain', {
+        dispatch: 'sent',
+        message: 'JD Edwards mutation reply lacked positive confirmation evidence.',
+      }),
+      reply,
+    }
+  }
+  try {
+    const validated = validateSync(operation.response, raw, `${operation.path} response`)
+    if (validated.issues !== undefined) {
+      return {
+        outcome: 'uncertain',
+        error: new JdeError(operation.effect === 'mutation' ? 'uncertain' : 'protocol', {
+          dispatch: 'sent',
+          message: formatIssues(validated.issues),
+        }),
+        reply,
+      }
+    }
+    return { outcome: 'confirmed', value: validated.value, reply }
+  } catch (err: unknown) {
+    if (operation.effect === 'mutation') {
+      return {
+        outcome: 'uncertain',
+        error: new JdeError('uncertain', {
+          dispatch: 'sent',
+          cause: err,
+        }),
+        reply,
+      }
+    }
+    if (isJdeConfigurationError(err)) {
+      throw err
+    }
+    return {
+      outcome: 'uncertain',
+      error: new JdeError('protocol', { dispatch: 'sent', cause: err }),
+      reply,
+    }
+  }
+}
+
+/**
+ * Classifies and decodes a JD Edwards orchestration response.
+ * For `mutation` operations, any response-side schema validation failure, incomplete envelope,
+ * warning, expiry, or async schema error settles as `outcome: 'uncertain'` — never `'rejected'`.
+ *
+ * @public
+ */
+export function decodeOperationResponse<Input, Output>(
+  operation: JdeOperation<Input, Output>,
+  raw: unknown,
+): DecodeOperationResult<Output> {
+  const policy: JdeReplyPolicy = {
+    ...(operation.businessMessage !== undefined
+      ? { businessMessage: operation.businessMessage }
+      : {}),
+    ...(operation.domainExceptions !== undefined
+      ? { domainExceptions: operation.domainExceptions }
+      : {}),
+  }
+  const reply = classifyReply(raw, policy)
+  switch (reply.status) {
+    case 'expired':
+      return {
+        outcome: operation.effect === 'mutation' ? 'uncertain' : 'rejected',
+        error: makeReplyError('expired', reply),
+        reply,
+      }
+    case 'error':
+      return {
+        outcome: 'rejected',
+        error: makeReplyError('rejected', reply),
+        reply,
+      }
+    case 'warning':
+      return {
+        outcome: 'uncertain',
+        error: makeReplyError('uncertain', reply),
+        reply,
+      }
+    case 'invalid':
+      return {
+        outcome: 'uncertain',
+        error: makeReplyError(operation.effect === 'mutation' ? 'uncertain' : 'protocol', reply),
+        reply,
+      }
+    case 'ok':
+      return decodeSchemaResponse(operation, raw, reply)
+    default:
+      return assertNever(reply.status)
+  }
+}
+
+/**
+ * Predicate for `partialCommit`: a repeating write with more than one row can commit earlier
+ * rows before JD Edwards rejects a later row.
+ *
+ * @public
+ */
+export function commitsRowsSeparately(input: { readonly rows: readonly unknown[] }): boolean {
+  return input.rows.length > 1
+}
+
+function hasControlChar(text: string): boolean {
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i)
+    if (code <= 0x1f || code === 0x7f) {
+      return true
+    }
+  }
+  return false
+}
+
+const ABSOLUTE_URL_RE = /^([A-Za-z][A-Za-z0-9+.-]*):\/\/([^/]+)(\/.*)?$/
+const IPV6_AUTHORITY_RE = /^(\[[0-9A-Fa-f:.]+\])(?::(\d+))?$/
+const HOST_AUTHORITY_RE = /^([A-Za-z0-9.-]+)(?::(\d+))?$/
+
+function validatePort(portText: string | undefined, scheme: string): string {
+  if (portText === undefined) {
+    return ''
+  }
+  const port = Number(portText)
+  if (!Number.isSafeInteger(port) || port < 1 || port > 65535) {
+    throw new JdeConfigurationError('AIS endpoint contains an invalid port.')
+  }
+  if ((scheme === 'https' && port === 443) || (scheme === 'http' && port === 80)) {
+    return ''
+  }
+  return `:${port}`
+}
+
+function normalizeAuthority(authority: string, scheme: string): string {
+  if (authority.includes('@')) {
+    throw new JdeConfigurationError('AIS endpoint must not embed credentials.')
+  }
+  const ipv6 = IPV6_AUTHORITY_RE.exec(authority)
+  if (ipv6?.[1] !== undefined) {
+    return `${ipv6[1].toLowerCase()}${validatePort(ipv6[2], scheme)}`
+  }
+  const hostMatch = HOST_AUTHORITY_RE.exec(authority)
+  if (hostMatch === null || hostMatch[1] === undefined) {
+    throw new JdeConfigurationError('AIS endpoint is not a valid URL.')
+  }
+  const host = hostMatch[1]
+  if (host === '' || host.startsWith('.') || host.endsWith('.') || host.includes('..')) {
+    throw new JdeConfigurationError('AIS endpoint is not a valid URL.')
+  }
+  return `${host.toLowerCase()}${validatePort(hostMatch[2], scheme)}`
+}
+
+function parseRelativeEndpoint(trimmed: string): string {
+  if (trimmed.includes('..')) {
+    throw new JdeConfigurationError('AIS endpoint must not contain path traversal segments.')
+  }
+  return trimmed.replace(/\/+$/, '') || '/'
+}
+
+function parseAbsoluteEndpoint(trimmed: string, options: ParseAisEndpointOptions): string {
+  const match = ABSOLUTE_URL_RE.exec(trimmed)
+  if (!match?.[1] || !match[2]) {
+    throw new JdeConfigurationError('AIS endpoint is not a valid URL.')
+  }
+  const scheme = match[1].toLowerCase()
+  const allowedProtocol =
+    scheme === 'https' || (options.allowInsecureHttp === true && scheme === 'http')
+  if (!allowedProtocol) {
+    throw new JdeConfigurationError('AIS endpoint must use HTTPS.')
+  }
+  const authority = normalizeAuthority(match[2], scheme)
+  const rawPath = match[3] ?? ''
+  if (rawPath.split('/').includes('..')) {
+    throw new JdeConfigurationError('AIS endpoint must not contain path traversal segments.')
+  }
+  return `${scheme}://${authority}${rawPath.replace(/\/+$/, '')}`
+}
+
+/**
+ * Validates and normalizes an AIS server base URL without relying on DOM/Node `URL` globals.
+ * Rejects embedded credentials, query strings, fragments, control characters, and insecure HTTP
+ * unless `allowInsecureHttp` is enabled.
+ *
+ * @public
+ */
+export function parseAisEndpoint(raw: string, options: ParseAisEndpointOptions = {}): string {
+  const trimmed = raw.trim()
+  if (trimmed === '' || hasControlChar(raw) || /[\s\\?#]/.test(trimmed)) {
+    throw new JdeConfigurationError(
+      'AIS endpoint must be an HTTPS URL without credentials, query parameters, or fragments.',
+    )
+  }
+  if (options.allowRelative === true && trimmed.startsWith('/') && !trimmed.startsWith('//')) {
+    return parseRelativeEndpoint(trimmed)
+  }
+  return parseAbsoluteEndpoint(trimmed, options)
+}
+
+function normalizeEndpointPrefix(baseUrl: string): string {
+  const stripped = baseUrl.replace(/\/+$/, '')
+  return stripped.endsWith('/jderest') ? stripped : `${stripped}/jderest`
+}
+
+/**
+ * Builds a direct AIS orchestration URL. Defaults to `'auto'` (`/jderest/orchestrator/<name>`).
+ *
+ * @public
+ */
+export function buildAisOrchestrationUrl(
+  baseUrl: string,
+  orchestration: string,
+  version: AisOrchestrationVersion = 'auto',
+): string {
+  const clean = orchestration.trim()
+  if (
+    clean === '' ||
+    clean === '.' ||
+    clean === '..' ||
+    hasControlChar(clean) ||
+    /[/\\?#]/.test(clean)
+  ) {
+    throw new JdeConfigurationError(`Invalid orchestration name: ${orchestration}`)
+  }
+  const prefix = normalizeEndpointPrefix(baseUrl)
+  if (version === 'auto') {
+    return `${prefix}/orchestrator/${encodeURIComponent(clean)}`
+  }
+  return `${prefix}/${version}/orchestrator/${encodeURIComponent(clean)}`
+}
+
+function normalizeServiceSlug(service: string): {
+  readonly slug: string
+  readonly inferredVersion?: string
+  readonly unversioned?: boolean
+} {
+  const trimmed = service.trim()
+  if (trimmed === LEGACY_DATA_SERVICE) {
+    return { slug: 'dataservice', inferredVersion: 'v2' }
+  }
+  const withoutPrefix = trimmed.replace(/^\/+/, '').replace(/\.ais$/i, '')
+  if (withoutPrefix.toLowerCase() === 'discover') {
+    return { slug: 'discover', unversioned: true }
+  }
+  if (withoutPrefix.toLowerCase() === 'capabilities') {
+    return { slug: 'defaultconfig', inferredVersion: 'v2' }
+  }
+  const versionMatch = /^(v[23])\/(.+)$/i.exec(withoutPrefix)
+  if (versionMatch?.[1] && versionMatch[2]) {
+    return { slug: versionMatch[2], inferredVersion: versionMatch[1].toLowerCase() }
+  }
+  return { slug: withoutPrefix }
+}
+
+function encodePathSegments(segments: readonly string[] | undefined): string[] {
+  return (segments ?? [])
+    .map((segment) => segment.trim())
+    .filter((segment) => segment !== '')
+    .map((segment) => {
+      if (segment === '.' || segment === '..') {
+        throw new JdeConfigurationError(`Invalid AIS path segment: ${segment}`)
+      }
+      return encodeURIComponent(segment)
+    })
+}
+
+/**
+ * Maps a JAS `AISProxy` logical service path (e.g. `/dataservice.ais`, `/discover.ais`,
+ * `/capabilities.ais`, `/file/list.ais`) to a direct AIS REST URL under `/jderest/`.
+ *
+ * @public
+ */
+export function mapAisServiceUrl(
+  baseUrl: string,
+  service: string,
+  options?: MapAisServiceUrlOptions,
+): string {
+  const prefix = normalizeEndpointPrefix(baseUrl)
+  const { slug, inferredVersion, unversioned } = normalizeServiceSlug(service)
+  if (slug === '' || slug.includes('..') || hasControlChar(slug)) {
+    throw new JdeConfigurationError(`Invalid AIS service path: ${service}`)
+  }
+  const extraSegments = encodePathSegments(options?.path)
+  if (unversioned) {
+    const basePath = `${prefix}/${slug}`
+    return extraSegments.length > 0 ? `${basePath}/${extraSegments.join('/')}` : basePath
+  }
+  const version = options?.version ?? inferredVersion ?? 'v2'
+  if (!VALID_SERVICE_VERSIONS.has(version)) {
+    throw new JdeConfigurationError(`Unsupported AIS service version: ${version}`)
+  }
+  const basePath = `${prefix}/${version}/${slug}`
+  return extraSegments.length > 0 ? `${basePath}/${extraSegments.join('/')}` : basePath
+}
+
+/**
+ * Converts a string map into Oracle's standard `{ inputs: [{ name, value }] }` orchestration payload.
+ *
+ * @public
+ */
+export function toInputs(values: Readonly<Record<string, string>>): InputsPayload {
+  return {
+    inputs: Object.entries(values).map(([name, value]) => ({ name, value })),
+  }
+}

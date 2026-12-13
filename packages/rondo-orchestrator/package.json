@@ -18,6 +18,7 @@
   },
   "dependencies": {
     "@statelyai/graph": "catalog:",
+    "@tamesystems/jde-orchestrator": "workspace:*",
     "@tamesystems/rondo-host": "workspace:*",
     "@tamesystems/rondo-stacks": "workspace:*",
     "@tamesystems/rondo-ui": "workspace:*",

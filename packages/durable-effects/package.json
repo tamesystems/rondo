@@ -1,0 +1,61 @@
+{
+  "name": "@tamesystems/durable-effects",
+  "version": "0.1.0",
+  "license": "MIT",
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.ts",
+    "./expo-sqlite": "./src/expo-sqlite.ts",
+    "./indexeddb": "./src/indexeddb.ts",
+    "./node-sqlite": "./src/node-sqlite.ts",
+    "./testing": "./src/testing.ts"
+  },
+  "publishConfig": {
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.mts",
+        "default": "./dist/index.mjs"
+      },
+      "./expo-sqlite": {
+        "types": "./dist/expo-sqlite.d.mts",
+        "default": "./dist/expo-sqlite.mjs"
+      },
+      "./indexeddb": {
+        "types": "./dist/indexeddb.d.mts",
+        "default": "./dist/indexeddb.mjs"
+      },
+      "./node-sqlite": {
+        "types": "./dist/node-sqlite.d.mts",
+        "default": "./dist/node-sqlite.mjs"
+      },
+      "./testing": {
+        "types": "./dist/testing.d.mts",
+        "default": "./dist/testing.mjs"
+      }
+    },
+    "access": "public"
+  },
+  "scripts": {
+    "build": "vp pack",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@xstate/test": "catalog:",
+    "fast-check": "catalog:",
+    "vite-plus": "catalog:",
+    "xstate": "catalog:"
+  },
+  "peerDependencies": {
+    "expo-sqlite": ">=54.0.0"
+  },
+  "peerDependenciesMeta": {
+    "expo-sqlite": {
+      "optional": true
+    }
+  }
+}

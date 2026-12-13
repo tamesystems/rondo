@@ -1,0 +1,197 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tamesystems/rondo/schemas/stackspec-v1.schema.json",
+  "title": "Rondo StackSpec v1",
+  "description": "Declarative, data-only JD Edwards EnterpriseOne application specification targeting Classic Pages (e1), rugged handhelds (android/ios), and Ignition 8.3 Perspective HMIs (ignition).",
+  "type": "object",
+  "required": ["version", "meta", "orchestrations", "initialState", "initialCard", "cards"],
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "const": 1,
+      "description": "Schema major version (always 1 for StackSpec v1.x)."
+    },
+    "meta": {
+      "$ref": "#/$defs/StackMeta"
+    },
+    "orchestrations": {
+      "type": "object",
+      "description": "Explicit map of orchestration, Data Service, or Form Service bindings referenced by cards and actions.",
+      "additionalProperties": {
+        "$ref": "#/$defs/OrchestrationBinding"
+      }
+    },
+    "approvals": {
+      "type": "object",
+      "description": "Optional multi-tier approval policies for decisionBar blocks and JDE Workflow export.",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["label", "tiers"],
+        "properties": {
+          "label": { "type": "string", "minLength": 1 },
+          "tiers": { "type": "array", "minItems": 1, "items": { "type": "object" } }
+        }
+      }
+    },
+    "transactions": {
+      "type": "object",
+      "description": "Optional durable multi-step client Sagas with checkpoint-before-dispatch and step resume.",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["label", "steps"],
+        "properties": {
+          "label": { "type": "string", "minLength": 1 },
+          "steps": { "type": "array", "minItems": 1, "items": { "type": "object" } }
+        }
+      }
+    },
+    "resources": {
+      "type": "object",
+      "description": "Optional reactive read-only query and Media Object resources.",
+      "additionalProperties": {
+        "type": "object"
+      }
+    },
+    "signals": {
+      "type": "object",
+      "description": "Optional read-only external signals (CafeOne row sync, OPC-UA tags, Gateway streams).",
+      "additionalProperties": {
+        "type": "object"
+      }
+    },
+    "tags": {
+      "type": "object",
+      "description": "Optional Ignition Perspective OPC-UA / PLC tag declarations for ignition targets.",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["path", "label"],
+        "properties": {
+          "path": { "type": "string", "minLength": 1 },
+          "label": { "type": "string", "minLength": 1 },
+          "writable": { "type": "boolean" },
+          "unit": { "type": "string" }
+        }
+      }
+    },
+    "scripts": {
+      "type": "object",
+      "description": "Optional confined Level-4 Psychoscript handlers.",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["label", "code"],
+        "properties": {
+          "label": { "type": "string", "minLength": 1 },
+          "code": { "type": "string" }
+        }
+      }
+    },
+    "initialState": {
+      "type": "object",
+      "description": "Initial key-value state map for the stack session."
+    },
+    "urlParams": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "description": "Optional allowlist of initialState keys pre-filled from URL query parameters."
+    },
+    "cafeOneParams": {
+      "type": "object",
+      "additionalProperties": { "type": "string" },
+      "description": "Optional mapping of initialState keys pre-filled from CafeOne Form Interconnects."
+    },
+    "initialCard": {
+      "type": "string",
+      "minLength": 1,
+      "description": "ID of the card displayed when the stack opens; must match a card in cards[]."
+    },
+    "cards": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/StackCard"
+      }
+    }
+  },
+  "$defs": {
+    "StackTarget": {
+      "type": "string",
+      "enum": ["e1", "android", "ios", "ignition"]
+    },
+    "StackMeta": {
+      "type": "object",
+      "required": ["id", "title"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "title": { "type": "string", "minLength": 1 },
+        "subtitle": { "type": "string" },
+        "description": { "type": "string" },
+        "icon": { "type": "string" },
+        "category": { "type": "string" },
+        "version": { "type": "string" },
+        "targets": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/StackTarget" }
+        },
+        "allowedRoles": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "translations": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": { "type": "string" }
+          }
+        }
+      }
+    },
+    "OrchestrationBinding": {
+      "type": "object",
+      "required": ["name", "label", "mode", "inputFormat"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "label": { "type": "string", "minLength": 1 },
+        "mode": { "type": "string", "enum": ["query", "mutation"] },
+        "inputFormat": { "type": "string", "enum": ["inputs", "generic", "repeating"] },
+        "resultPath": { "type": "string" },
+        "detailName": { "type": "string" },
+        "offlineQueueable": { "type": "boolean" },
+        "containsContinueOnError": { "type": "boolean" },
+        "fileInputs": { "type": "boolean" },
+        "fileInputsRequired": { "type": "boolean" },
+        "fileOutputs": { "type": "boolean" },
+        "confirmTitle": { "type": "string" },
+        "confirmMessage": { "type": "string" },
+        "confirmActionLabel": { "type": "string" },
+        "dataService": { "type": "object" },
+        "formService": { "type": "object" },
+        "reconcileBinding": { "type": "object" },
+        "declaredInputs": { "type": "array", "items": { "type": "object" } },
+        "declaredOutputs": { "type": "array", "items": { "type": "object" } }
+      }
+    },
+    "StackCard": {
+      "type": "object",
+      "required": ["id", "title", "blocks"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "title": { "type": "string", "minLength": 1 },
+        "subtitle": { "type": "string" },
+        "onEnter": { "type": "array", "items": { "type": "object" } },
+        "guard": { "type": "object" },
+        "headerActions": { "type": "array", "items": { "type": "object" } },
+        "blocks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "type"],
+            "properties": {
+              "id": { "type": "string", "minLength": 1 },
+              "type": { "type": "string", "minLength": 1 }
+            }
+          }
+        }
+      }
+    }
+  }
+}

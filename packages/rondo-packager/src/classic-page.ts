@@ -1,4 +1,7 @@
 // What EnterpriseOne accepts in an "Upload HTML Content" zip. See docs/JDE_CLASSIC_PAGES.md.
+// Kept pure (zero `node:*` imports) because `browser-zip.ts` (`@tamesystems/rondo-packager/browser`)
+// is bundled into browser apps (`apps/studio`), whereas `@tamesystems/jde-classic-page` imports
+// `node:fs` and `node:path`. Node-side packaging in `index.ts` delegates to `@tamesystems/jde-classic-page`.
 
 /**
  * Oracle's 9.2 docs still name this file. Only its 9.1 guide states that it must be at the zip root.

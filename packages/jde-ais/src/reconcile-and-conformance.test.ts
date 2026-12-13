@@ -1,0 +1,258 @@
+import { defineOperation, jdeBrowseGrid, type StandardSchemaV1 } from '@tamesystems/jde-wire'
+import { describe, expect, expectTypeOf, it } from 'vite-plus/test'
+
+import {
+  createAisRestClient,
+  type AisTokenSession,
+  type FetchResponseLike,
+  type OrchestrationClient,
+} from './index.ts'
+import { createRecoveryGridReconciler, type RecoveryGridReconciler } from './reconcile.ts'
+import {
+  runTransportConformance,
+  type TransportConformanceFactory,
+  type TransportScenarioKind,
+} from './testing.ts'
+
+function jsonReply(body: unknown, status = 200): FetchResponseLike {
+  const text = typeof body === 'string' ? body : JSON.stringify(body)
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    statusText: status === 200 ? 'OK' : 'Error',
+    headers: { get: () => null },
+    text: async () => text,
+    arrayBuffer: async () => new TextEncoder().encode(text).buffer,
+  }
+}
+
+const ANY_SCHEMA: StandardSchemaV1<unknown, unknown> = {
+  '~standard': {
+    version: 1,
+    vendor: 'test',
+    validate: (value: unknown) => ({ value }),
+  },
+}
+
+const ADJUST_OP = defineOperation({
+  path: 'orchestrator/ADJUST_INVENTORY',
+  effect: 'mutation',
+  encoding: 'tuples',
+  inputs: ANY_SCHEMA,
+  response: ANY_SCHEMA,
+  recoveryGrids: [jdeBrowseGrid('F4111', [1])],
+})
+
+describe('createRecoveryGridReconciler', () => {
+  it('returns confirmed when complete recovery grid contains a matching row', async () => {
+    const client: OrchestrationClient = {
+      invoke: async () => ({
+        ServiceRequest1: {
+          fs_DATABROWSE_F4111: {
+            moreRecords: false,
+            data: {
+              gridData: {
+                rowset: [{ F4111_DOC: '55100', F4111_LITM: 'WIDGET' }],
+                summary: { records: 1 },
+              },
+            },
+          },
+        },
+      }),
+    }
+
+    const reconciler = createRecoveryGridReconciler<
+      { readonly doc: string },
+      { readonly doc: string }
+    >({
+      operation: ADJUST_OP,
+      client,
+      orchestration: 'READ_CARDEX',
+      buildPayload: (p) => ({ inputs: [{ name: 'doc', value: p.doc }] }),
+      match: (rows, payload) => {
+        const hit = rows.find(
+          (row) => (row as Record<string, unknown>)['F4111_DOC'] === payload.doc,
+        )
+        return hit !== undefined
+          ? { matched: true, evidence: { doc: payload.doc }, message: 'Found in F4111' }
+          : { matched: false }
+      },
+    })
+
+    const result = await reconciler({ payload: { doc: '55100' } })
+    expect(result).toEqual({
+      verdict: 'confirmed',
+      evidence: { doc: '55100' },
+      message: 'Found in F4111',
+    })
+  })
+
+  it('returns absent ONLY when all recovery grids are complete and no row matches', async () => {
+    const reconciler = createRecoveryGridReconciler<{ readonly doc: string }>({
+      operation: ADJUST_OP,
+      query: async () => ({
+        ServiceRequest1: {
+          fs_DATABROWSE_F4111: {
+            moreRecords: false,
+            data: {
+              gridData: {
+                rowset: [{ F4111_DOC: '99999' }],
+                summary: { records: 1 },
+              },
+            },
+          },
+        },
+      }),
+      match: (rows, payload) =>
+        rows.some((row) => (row as Record<string, unknown>)['F4111_DOC'] === payload.doc),
+    })
+
+    expect(await reconciler({ payload: { doc: '55100' } })).toEqual({ verdict: 'absent' })
+  })
+
+  it('returns unknown (never absent) on moreRecords: true, summary.records mismatch, or query error', async () => {
+    const truncated = createRecoveryGridReconciler<{ readonly doc: string }>({
+      operation: ADJUST_OP,
+      query: async () => ({
+        ServiceRequest1: {
+          fs_DATABROWSE_F4111: {
+            moreRecords: true,
+            data: { gridData: { rowset: [], summary: { records: 0 } } },
+          },
+        },
+      }),
+      match: () => false,
+    })
+    expect((await truncated({ payload: { doc: '1' } })).verdict).toBe('unknown')
+
+    const mismatchedCount = createRecoveryGridReconciler<{ readonly doc: string }>({
+      operation: ADJUST_OP,
+      query: async () => ({
+        ServiceRequest1: {
+          fs_DATABROWSE_F4111: {
+            moreRecords: false,
+            data: { gridData: { rowset: [], summary: { records: 3 } } },
+          },
+        },
+      }),
+      match: () => false,
+    })
+    expect((await mismatchedCount({ payload: { doc: '1' } })).verdict).toBe('unknown')
+
+    const failedQuery = createRecoveryGridReconciler<{ readonly doc: string }>({
+      operation: ADJUST_OP,
+      query: async () => {
+        throw new Error('network lost')
+      },
+      match: () => false,
+    })
+    const netResult = await failedQuery({ payload: { doc: '1' } })
+    expect(netResult.verdict).toBe('unknown')
+    expect(netResult.message).toBe('network lost')
+
+    const noGrids = createRecoveryGridReconciler({
+      query: async () => ({}),
+      match: () => false,
+    })
+    expect((await noGrids({ payload: {} })).verdict).toBe('unknown')
+  })
+
+  it('is structurally compatible with durable-effects Reconciler', () => {
+    type DurableEffectsReconciler<P, E> = (
+      record: { readonly payload: P; readonly scopeKey: string; readonly attemptId: string },
+      signal?: { readonly aborted: boolean; readonly reason?: unknown },
+    ) => Promise<{
+      readonly verdict: 'confirmed' | 'absent' | 'unknown'
+      readonly evidence?: E | undefined
+      readonly message?: string | undefined
+    }>
+
+    expectTypeOf<RecoveryGridReconciler<{ readonly id: string }, string>>().toExtend<
+      DurableEffectsReconciler<{ readonly id: string }, string>
+    >()
+  })
+})
+
+const CONFORMANCE_SESSION: AisTokenSession = {
+  version: 1,
+  endpoint: 'https://ais.example.com/jderest',
+  deviceName: 'conformance-device',
+  token: 'tok-conformance',
+  user: { userId: 'JDE_OPERATOR', environment: 'JDV920', role: 'WAREHOUSE' },
+}
+
+const createAisRestConformanceFixture: TransportConformanceFactory = (
+  scenario: TransportScenarioKind,
+) => {
+  let dispatches = 0
+  const client = createAisRestClient({
+    auth: { mode: 'token', session: CONFORMANCE_SESSION },
+    timeoutMs: scenario === 'timeout' ? 15 : 5_000,
+    fetch: async () => {
+      dispatches += 1
+      switch (scenario) {
+        case 'dropped':
+          throw new TypeError('connection reset by peer')
+        case 'timeout':
+          return new Promise<FetchResponseLike>(() => undefined)
+        case 'http-444':
+          return jsonReply({ message: 'Session Expired' }, 444)
+        case 'expired-body':
+          return jsonReply({ message: 'Invalid Token' }, 200)
+        case 'malformed-sibling':
+          return jsonReply({
+            ServiceRequest1: {
+              forms: [
+                {
+                  fs_P4114_W4114A: { errors: [] },
+                  fs_P4114_W4114B: { errors: [{ DESC: 'Sibling form failed' }] },
+                },
+              ],
+            },
+          })
+        case 'truncated-grid':
+          return jsonReply({
+            ServiceRequest1: {
+              fs_DATABROWSE_F41021: {
+                moreRecords: true,
+                data: {
+                  gridData: {
+                    rowset: [{ F41021_LITM: 'OTHER' }],
+                    summary: { records: 1 },
+                  },
+                },
+              },
+            },
+          })
+        case 'confirmed-read':
+          return jsonReply({ jde__status: 'SUCCESS', ok: true })
+        case 'confirmed-mutation':
+          return jsonReply({
+            ServiceRequest1: {
+              forms: [{ fs_P4114_W4114A: { errors: [] } }],
+            },
+          })
+      }
+    },
+  })
+
+  return {
+    client,
+    dispatchCount: () => dispatches,
+    capabilities: ['orchestrator', 'dataservice'],
+  }
+}
+
+runTransportConformance('createAisRestClient', createAisRestConformanceFixture, { describe, it })
+
+describe('runTransportConformance standalone summary mode', () => {
+  it('executes all conformance cases sequentially and returns a summary', async () => {
+    const summary = await runTransportConformance(
+      'createAisRestClient',
+      createAisRestConformanceFixture,
+    )
+    expect(summary.suiteName).toBe('createAisRestClient')
+    expect(summary.passed).toBe(8)
+    expect(summary.caseNames).toHaveLength(8)
+  })
+})

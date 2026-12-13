@@ -1,0 +1,386 @@
+/**
+ * Durability tier advertised by a `JournalStore` adapter.
+ *
+ * - `'strict'`: Atomic claim, revision-checked settlement, and crash-durable writes verified by
+ *   the conformance suite.
+ * - `'best-effort'`: Writes are not guaranteed crash-durable across abrupt power loss or
+ *   multi-tab races. Mutations fail closed unless `allowBestEffortMutations: true` is passed.
+ *
+ * @public
+ */
+export type DurabilityTier = 'strict' | 'best-effort'
+
+/**
+ * Terminal or unresolved outcome returned by a durable effect or step execution.
+ *
+ * @public
+ */
+export type EffectOutcome = 'confirmed' | 'rejected' | 'uncertain'
+
+/**
+ * Verdict returned by a caller-supplied `Reconciler` when checking an unresolved attempt.
+ *
+ * - `'confirmed'`: Remote state positively proves the effect committed.
+ * - `'absent'`: Remote state positively proves the effect never committed (enables a new explicit attempt; never auto-replays).
+ * - `'unknown'`: Remote state is inconclusive; attempt remains locked in `'uncertain'`.
+ *
+ * @public
+ */
+export type ReconcileVerdict = 'confirmed' | 'absent' | 'unknown'
+
+/**
+ * Persistent lifecycle status of a `JournalRecord`.
+ *
+ * @public
+ */
+export type JournalRecordStatus = 'pending' | 'confirmed' | 'rejected' | 'uncertain' | 'quarantined'
+
+/**
+ * Persistent lifecycle status of a step inside a multi-step `JournalRecord`.
+ *
+ * @public
+ */
+export type JournalStepStatus = 'pending' | 'confirmed' | 'rejected' | 'uncertain'
+
+/**
+ * Current schema version of persisted `JournalRecord` snapshots.
+ *
+ * @public
+ */
+export type JournalRecordVersion = 1
+
+/**
+ * Constant schema version tag written into every persisted `JournalRecord`.
+ *
+ * @public
+ */
+export const JOURNAL_RECORD_VERSION: JournalRecordVersion = 1
+
+/**
+ * Minimal structural subset of standard `AbortSignal` kept DOM-free for ES2022-only consumers.
+ * Standard browser, Node, and Hermes `AbortSignal` instances satisfy this interface.
+ *
+ * @public
+ */
+export interface EffectAbortSignal {
+  readonly aborted: boolean
+  readonly reason?: unknown
+}
+
+/**
+ * Persisted progress record for a single step inside a multi-step durable journal.
+ *
+ * @public
+ */
+export interface JournalStepRecord<StepOutput = unknown> {
+  readonly stepId: string
+  readonly status: JournalStepStatus
+  readonly attemptId?: string | undefined
+  readonly attempts: number
+  readonly output?: StepOutput | undefined
+  readonly message?: string | undefined
+  readonly updatedAtMs: number
+}
+
+/**
+ * Versioned persistent checkpoint record stored under a single `scopeKey`.
+ *
+ * @public
+ */
+export interface JournalRecord<Payload = unknown, Output = unknown> {
+  readonly schemaVersion: JournalRecordVersion
+  readonly scopeKey: string
+  readonly attemptId: string
+  readonly revision: string
+  readonly status: JournalRecordStatus
+  readonly stepIndex: number
+  readonly steps: readonly JournalStepRecord[]
+  readonly payload: Payload
+  readonly output?: Output | undefined
+  readonly message?: string | undefined
+  readonly quarantineReason?: string | undefined
+  readonly rawCorruptSnapshot?: string | undefined
+  readonly createdAtMs: number
+  readonly updatedAtMs: number
+}
+
+/**
+ * Atomic compare-and-swap claim request written BEFORE dispatching any side effect.
+ *
+ * @public
+ */
+export interface ClaimRequest<Payload = unknown> {
+  readonly scopeKey: string
+  readonly attemptId: string
+  readonly nextRevision: string
+  readonly expectedRevision?: string | undefined
+  readonly payload: Payload
+  readonly stepIndex: number
+  readonly steps: readonly JournalStepRecord[]
+  readonly output?: unknown
+  readonly message?: string | undefined
+  readonly nowMs: number
+}
+
+/**
+ * Atomic revision-checked settlement request transitioning a claimed attempt.
+ *
+ * @public
+ */
+export interface SettleRequest<Output = unknown> {
+  readonly scopeKey: string
+  readonly attemptId: string
+  readonly expectedRevision: string
+  readonly nextRevision: string
+  readonly status: EffectOutcome
+  readonly stepIndex?: number | undefined
+  readonly steps?: readonly JournalStepRecord[] | undefined
+  readonly output?: Output | undefined
+  readonly message?: string | undefined
+  readonly nowMs: number
+}
+
+/**
+ * Result returned by a caller-supplied `Reconciler`.
+ *
+ * @public
+ */
+export interface ReconcileResult<Evidence = unknown> {
+  readonly verdict: ReconcileVerdict
+  readonly evidence?: Evidence | undefined
+  readonly message?: string | undefined
+}
+
+/**
+ * Callback port implemented by callers (for example, an ERP read-back check) to determine
+ * whether an unresolved attempt committed remotely.
+ *
+ * @public
+ */
+export type Reconciler<Payload = unknown, Evidence = unknown> = (
+  record: JournalRecord<Payload, unknown>,
+  signal?: EffectAbortSignal,
+) => Promise<ReconcileResult<Evidence>>
+
+/**
+ * Storage port enforcing atomic claim, revision-checked settlement, and fail-closed corruption
+ * quarantine. Generic key-value `getItem`/`setItem` pairs are insufficient to implement this port.
+ *
+ * @public
+ */
+export interface JournalStore {
+  /** Declared durability tier verified by `@tamesystems/durable-effects/testing`. */
+  readonly durability: DurabilityTier
+  /**
+   * Reads the persisted record for `scopeKey`, returning `null` if absent.
+   * Undecodable or unknown-version records MUST be returned with `status: 'quarantined'`
+   * rather than discarded as `null`.
+   */
+  read<Payload = unknown, Output = unknown>(
+    scopeKey: string,
+  ): Promise<JournalRecord<Payload, Output> | null>
+  /**
+   * Atomically claims `scopeKey` by persisting a `'pending'` record before dispatch.
+   * Rejects with `AttemptConflictError` if an unresolved/quarantined record exists or
+   * `expectedRevision` does not match, and `CheckpointWriteError` if storage fails.
+   */
+  claim<Payload = unknown, Output = unknown>(
+    request: ClaimRequest<Payload>,
+  ): Promise<JournalRecord<Payload, Output>>
+  /**
+   * Atomically settles an existing record matching both `attemptId` and `expectedRevision`.
+   * Rejects with `AttemptConflictError` on revision/attempt mismatch or quarantine.
+   */
+  settle<Payload = unknown, Output = unknown>(
+    request: SettleRequest<Output>,
+  ): Promise<JournalRecord<Payload, Output>>
+  /**
+   * Atomically removes the record for `scopeKey` if and only if its revision matches
+   * `expectedRevision`. Rejects with `AttemptConflictError` otherwise.
+   */
+  clear(scopeKey: string, expectedRevision: string): Promise<void>
+}
+
+const VALID_RECORD_STATUSES: ReadonlySet<string> = new Set([
+  'pending',
+  'confirmed',
+  'rejected',
+  'uncertain',
+  'quarantined',
+])
+
+const VALID_STEP_STATUSES: ReadonlySet<string> = new Set([
+  'pending',
+  'confirmed',
+  'rejected',
+  'uncertain',
+])
+
+const QUARANTINE_SNAPSHOT_MAX = 4096
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function fnv1aHex(input: string): string {
+  let hash = 0x811c9dc5
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i)
+    hash = Math.imul(hash, 0x01000193)
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0')
+}
+
+/**
+ * Builds a deterministic quarantined `JournalRecord` representing an undecodable or
+ * unsupported-version persisted entry so callers can inspect or explicitly clear it
+ * while blocking any conflicting dispatch.
+ *
+ * @public
+ */
+export function buildQuarantinedRecord(
+  scopeKey: string,
+  reason: string,
+  rawSnapshot: string,
+): JournalRecord<undefined, undefined> {
+  return {
+    schemaVersion: JOURNAL_RECORD_VERSION,
+    scopeKey,
+    attemptId: 'quarantined',
+    revision: `quarantined:${fnv1aHex(rawSnapshot)}`,
+    status: 'quarantined',
+    stepIndex: 0,
+    steps: [],
+    payload: undefined,
+    quarantineReason: reason,
+    rawCorruptSnapshot: rawSnapshot.slice(0, QUARANTINE_SNAPSHOT_MAX),
+    createdAtMs: 0,
+    updatedAtMs: 0,
+  }
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0
+}
+
+function isOptionalString(value: unknown): boolean {
+  return value === undefined || typeof value === 'string'
+}
+
+function isNonNegativeInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0
+}
+
+function isValidStepRecord(value: unknown): value is JournalStepRecord {
+  if (!isPlainObject(value)) {
+    return false
+  }
+  const status = value['status']
+  const updatedAtMs = value['updatedAtMs']
+  return (
+    isNonEmptyString(value['stepId']) &&
+    typeof status === 'string' &&
+    VALID_STEP_STATUSES.has(status) &&
+    isNonNegativeInt(value['attempts']) &&
+    typeof updatedAtMs === 'number' &&
+    Number.isFinite(updatedAtMs) &&
+    isOptionalString(value['attemptId']) &&
+    isOptionalString(value['message'])
+  )
+}
+
+function validateRecordMetadata(raw: Record<string, unknown>, scopeKey: string): string | null {
+  if (raw['schemaVersion'] !== JOURNAL_RECORD_VERSION) {
+    return `Unsupported journal schemaVersion: ${String(raw['schemaVersion'])}.`
+  }
+  if (raw['scopeKey'] !== scopeKey) {
+    return 'Persisted journal scopeKey does not match requested scope.'
+  }
+  if (typeof raw['attemptId'] !== 'string' || raw['attemptId'].length === 0) {
+    return 'Persisted journal record is missing a valid attemptId.'
+  }
+  if (typeof raw['revision'] !== 'string' || raw['revision'].length === 0) {
+    return 'Persisted journal record is missing a valid revision.'
+  }
+  if (typeof raw['status'] !== 'string' || !VALID_RECORD_STATUSES.has(raw['status'])) {
+    return `Persisted journal record has invalid status: ${String(raw['status'])}.`
+  }
+  return null
+}
+
+function validateRecordShape(raw: Record<string, unknown>, scopeKey: string): string | null {
+  const metaError = validateRecordMetadata(raw, scopeKey)
+  if (metaError !== null) {
+    return metaError
+  }
+  const stepIndex = raw['stepIndex']
+  if (typeof stepIndex !== 'number' || !Number.isInteger(stepIndex) || stepIndex < 0) {
+    return 'Persisted journal record has an invalid stepIndex.'
+  }
+  const steps = raw['steps']
+  if (!Array.isArray(steps) || !steps.every(isValidStepRecord)) {
+    return 'Persisted journal record contains malformed step entries.'
+  }
+  const createdAtMs = raw['createdAtMs']
+  const updatedAtMs = raw['updatedAtMs']
+  if (
+    typeof createdAtMs !== 'number' ||
+    !Number.isFinite(createdAtMs) ||
+    typeof updatedAtMs !== 'number' ||
+    !Number.isFinite(updatedAtMs)
+  ) {
+    return 'Persisted journal record contains invalid timestamps.'
+  }
+  return null
+}
+
+/**
+ * Parses and validates a serialized `JournalRecord` JSON string.
+ * Any corrupt JSON, unknown schema version, or invalid field produces a deterministic
+ * `'quarantined'` record instead of throwing or silently returning `null`.
+ *
+ * @public
+ */
+export function decodeJournalRecord<Payload = unknown, Output = unknown>(
+  scopeKey: string,
+  rawJson: string,
+): JournalRecord<Payload, Output> {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(rawJson)
+  } catch {
+    return buildQuarantinedRecord(
+      scopeKey,
+      'Persisted journal record is not valid JSON.',
+      rawJson,
+    ) as JournalRecord<Payload, Output>
+  }
+  if (!isPlainObject(parsed)) {
+    return buildQuarantinedRecord(
+      scopeKey,
+      'Persisted journal record must be a JSON object.',
+      rawJson,
+    ) as JournalRecord<Payload, Output>
+  }
+  const validationError = validateRecordShape(parsed, scopeKey)
+  if (validationError !== null) {
+    return buildQuarantinedRecord(scopeKey, validationError, rawJson) as JournalRecord<
+      Payload,
+      Output
+    >
+  }
+  return parsed as unknown as JournalRecord<Payload, Output>
+}
+
+/**
+ * Serializes a `JournalRecord` to JSON for durable storage.
+ *
+ * @public
+ */
+export function encodeJournalRecord(record: JournalRecord<unknown, unknown>): string {
+  const encoded = JSON.stringify(record)
+  if (typeof encoded !== 'string') {
+    throw new TypeError('Journal record could not be serialized to JSON.')
+  }
+  return encoded
+}

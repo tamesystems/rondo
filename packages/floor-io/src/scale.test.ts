@@ -1,0 +1,99 @@
+import { describe, expect, expectTypeOf, it } from 'vite-plus/test'
+
+import {
+  formatScaleWeightSummary,
+  isScaleWeightUnit,
+  parseScaleWeightValue,
+  validateScaleWeightReading,
+  type ScaleDriver,
+  type ScaleWeightReading,
+} from './scale.ts'
+
+describe('Weigh scale packet parsing & validation', () => {
+  it('validates canonical unit tokens', () => {
+    expect(isScaleWeightUnit('LB')).toBe(true)
+    expect(isScaleWeightUnit('KG')).toBe(true)
+    expect(isScaleWeightUnit('G')).toBe(true)
+    expect(isScaleWeightUnit('OZ')).toBe(true)
+    expect(isScaleWeightUnit('LBS')).toBe(false)
+    expectTypeOf<ScaleDriver['emitRawPacket']>().toEqualTypeOf<
+      (packet: string | ScaleWeightReading) => ScaleWeightReading | undefined
+    >()
+  })
+
+  it('parses industrial serial frames, plain strings, JSON strings, and structured records', () => {
+    expect(parseScaleWeightValue('ST,GS,+00142.50 LB')).toEqual({
+      grossWeight: 142.5,
+      tareWeight: 0,
+      netWeight: 142.5,
+      unit: 'LB',
+      stable: true,
+    })
+
+    expect(parseScaleWeightValue('US,NT,12.4 kg')).toEqual({
+      grossWeight: 12.4,
+      tareWeight: 0,
+      netWeight: 12.4,
+      unit: 'KG',
+      stable: false,
+    })
+
+    expect(parseScaleWeightValue('250 gm')).toEqual({
+      grossWeight: 250,
+      tareWeight: 0,
+      netWeight: 250,
+      unit: 'G',
+      stable: true,
+    })
+
+    expect(parseScaleWeightValue('{"grossWeight":50,"tareWeight":5,"unit":"lbs"}')).toEqual({
+      grossWeight: 50,
+      tareWeight: 5,
+      netWeight: 45,
+      unit: 'LB',
+      stable: true,
+    })
+
+    expect(parseScaleWeightValue('')).toBeUndefined()
+    expect(parseScaleWeightValue('{bad json')).toBeUndefined()
+    expect(parseScaleWeightValue(123)).toBeUndefined()
+  })
+
+  it('treats net weight 0 as valid and rejects unstable, mismatched, negative, or out-of-bounds readings', () => {
+    const zeroTared = parseScaleWeightValue({
+      grossWeight: 25,
+      tareWeight: 25,
+      unit: 'LB',
+      stable: true,
+    })
+    expect(zeroTared?.netWeight).toBe(0)
+    expect(validateScaleWeightReading(zeroTared, { expectedUnit: 'LB', minNetWeight: 0 })).toEqual({
+      valid: true,
+    })
+    expect(formatScaleWeightSummary(zeroTared!)).toBe('0 LB (Gross 25 − Tare 25) · Stable')
+
+    expect(validateScaleWeightReading(undefined).valid).toBe(false)
+
+    const unstable = parseScaleWeightValue('US,NT,12.4 kg')
+    expect(
+      validateScaleWeightReading(unstable, { expectedUnit: 'KG', requireStable: true }).valid,
+    ).toBe(false)
+    expect(
+      validateScaleWeightReading(unstable, { expectedUnit: 'KG', requireStable: false }).valid,
+    ).toBe(true)
+
+    const stableLb = parseScaleWeightValue('ST,GS,100 LB')
+    expect(validateScaleWeightReading(stableLb, { expectedUnit: 'KG' }).reason).toMatch(
+      /unit mismatch/i,
+    )
+    expect(
+      validateScaleWeightReading(stableLb, { expectedUnit: 'LB', minNetWeight: 150 }).reason,
+    ).toMatch(/below minimum/i)
+    expect(
+      validateScaleWeightReading(stableLb, { expectedUnit: 'LB', maxNetWeight: 50 }).reason,
+    ).toMatch(/exceeds maximum/i)
+
+    const negative = parseScaleWeightValue({ grossWeight: 5, tareWeight: 10, unit: 'LB' })
+    expect(validateScaleWeightReading(negative, { expectedUnit: 'LB' }).reason).toMatch(/negative/i)
+  })
+})

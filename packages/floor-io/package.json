@@ -1,0 +1,65 @@
+{
+  "name": "@tamesystems/floor-io",
+  "version": "0.1.0",
+  "description": "Zero-dependency platform-neutral shop-floor I/O ports and pure industrial codecs for barcode scanners, GS1, quantities, ZPL labels, UHF RFID, weigh scales, signatures, and geofences",
+  "homepage": "https://github.com/tamesystems/rondo#readme",
+  "bugs": {
+    "url": "https://github.com/tamesystems/rondo/issues"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tamesystems/rondo.git",
+    "directory": "packages/floor-io"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.ts",
+    "./geo": "./src/geo.ts",
+    "./rfid": "./src/rfid.ts",
+    "./scale": "./src/scale.ts",
+    "./signature": "./src/signature.ts",
+    "./zpl": "./src/zpl.ts"
+  },
+  "publishConfig": {
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.mts",
+        "default": "./dist/index.mjs"
+      },
+      "./geo": {
+        "types": "./dist/geo.d.mts",
+        "default": "./dist/geo.mjs"
+      },
+      "./rfid": {
+        "types": "./dist/rfid.d.mts",
+        "default": "./dist/rfid.mjs"
+      },
+      "./scale": {
+        "types": "./dist/scale.d.mts",
+        "default": "./dist/scale.mjs"
+      },
+      "./signature": {
+        "types": "./dist/signature.d.mts",
+        "default": "./dist/signature.mjs"
+      },
+      "./zpl": {
+        "types": "./dist/zpl.d.mts",
+        "default": "./dist/zpl.mjs"
+      }
+    },
+    "access": "public"
+  },
+  "scripts": {
+    "build": "vp pack",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "vite-plus": "catalog:"
+  }
+}

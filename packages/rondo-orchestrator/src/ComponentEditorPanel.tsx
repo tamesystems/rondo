@@ -21,9 +21,36 @@ import type {
   CustomRequestDoc,
   DataRequestDoc,
   FormRequestDoc,
+  LogicExtensionDoc,
   NotificationDoc,
   RuleDoc,
 } from './component-codecs.ts'
+
+export type EditableComponentCodecDocument =
+  | FormRequestDoc
+  | DataRequestDoc
+  | RuleDoc
+  | CustomRequestDoc
+  | ConnectorDoc
+  | NotificationDoc
+  | LogicExtensionDoc
+
+const EDITABLE_COMPONENT_KINDS: ReadonlySet<ComponentCodecDocument['kind']> = new Set([
+  'form_request',
+  'data_request',
+  'rule',
+  'custom_request',
+  'connector',
+  'notification',
+  'message',
+  'logic_extension',
+])
+
+export function isEditableComponentCodecDocument(
+  doc: ComponentCodecDocument | undefined,
+): doc is EditableComponentCodecDocument {
+  return doc !== undefined && EDITABLE_COMPONENT_KINDS.has(doc.kind)
+}
 import { FormRecorderPanel } from './FormRecorderPanel.tsx'
 import { GroovyCodeEditor } from './GroovyCodeEditor.tsx'
 import { JDE_GROOVY_SNIPPETS } from './groovy-lex.ts'
@@ -36,9 +63,9 @@ import type {
 } from './studio-client.ts'
 
 export interface ComponentEditorPanelProps {
-  readonly doc: ComponentCodecDocument
+  readonly doc: EditableComponentCodecDocument
   readonly studioClient: StudioReadClient
-  readonly onChange: (next: ComponentCodecDocument) => void
+  readonly onChange: (next: EditableComponentCodecDocument) => void
 }
 
 interface SchemaLookupState {
@@ -52,7 +79,7 @@ interface SchemaLookupState {
 function renderFormSchemaPickers(
   doc: FormRequestDoc,
   schema: SchemaLookupState,
-  onChange: (next: ComponentCodecDocument) => void,
+  onChange: (next: EditableComponentCodecDocument) => void,
 ): RemixNode {
   return (
     <>
@@ -113,7 +140,7 @@ function renderFormRequestEditor(
   doc: FormRequestDoc,
   schema: SchemaLookupState,
   studioClient: StudioReadClient,
-  onChange: (next: ComponentCodecDocument) => void,
+  onChange: (next: EditableComponentCodecDocument) => void,
   onLookupApp: (app: string) => void,
   onLookupControls: (formName: string, version: string) => void,
 ): RemixNode {
@@ -185,7 +212,7 @@ function renderFormRequestEditor(
 
 function renderFormActionsList(
   doc: FormRequestDoc,
-  onChange: (next: ComponentCodecDocument) => void,
+  onChange: (next: EditableComponentCodecDocument) => void,
 ): RemixNode {
   return (
     <div mix={cardBox}>
@@ -271,7 +298,7 @@ function renderFormActionsList(
 function renderDataRequestEditor(
   doc: DataRequestDoc,
   schema: SchemaLookupState,
-  onChange: (next: ComponentCodecDocument) => void,
+  onChange: (next: EditableComponentCodecDocument) => void,
   onLookupTable: (targetName: string) => void,
 ): RemixNode {
   return (
@@ -355,7 +382,7 @@ function renderDataRequestEditor(
 
 function renderDataFiltersAndReturns(
   doc: DataRequestDoc,
-  onChange: (next: ComponentCodecDocument) => void,
+  onChange: (next: EditableComponentCodecDocument) => void,
 ): RemixNode {
   return (
     <div mix={cardBox}>
@@ -483,7 +510,7 @@ function defaultGroovyRuleScript(): string {
 
 function renderRuleEditor(
   doc: RuleDoc,
-  onChange: (next: ComponentCodecDocument) => void,
+  onChange: (next: EditableComponentCodecDocument) => void,
 ): RemixNode {
   const isGroovy = doc.customGroovy === true
   return (
@@ -613,7 +640,7 @@ function renderRuleEditor(
 
 function renderCustomEditor(
   doc: CustomRequestDoc,
-  onChange: (next: ComponentCodecDocument) => void,
+  onChange: (next: EditableComponentCodecDocument) => void,
 ): RemixNode {
   return (
     <div mix={cardBox}>
@@ -650,7 +677,7 @@ function renderCustomEditor(
 
 function renderConnectorEditor(
   doc: ConnectorDoc,
-  onChange: (next: ComponentCodecDocument) => void,
+  onChange: (next: EditableComponentCodecDocument) => void,
 ): RemixNode {
   return (
     <div mix={cardBox}>
@@ -689,7 +716,7 @@ function renderConnectorEditor(
 
 function renderNotificationEditor(
   doc: NotificationDoc,
-  onChange: (next: ComponentCodecDocument) => void,
+  onChange: (next: EditableComponentCodecDocument) => void,
 ): RemixNode {
   return (
     <div mix={cardBox}>
@@ -788,6 +815,7 @@ export function ComponentEditorPanel(handle: Handle<ComponentEditorPanelProps>) 
         body = renderConnectorEditor(doc, onChange)
         break
       case 'notification':
+      case 'message':
         body = renderNotificationEditor(doc, onChange)
         break
       case 'logic_extension':

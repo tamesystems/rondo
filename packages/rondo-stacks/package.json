@@ -15,9 +15,13 @@
   "exports": {
     ".": "./src/index.ts",
     "./core": "./src/core.ts",
+    "./schema/stackspec.schema.json": "./schema/stackspec.schema.json",
     "./scripts": "./src/script-runner.ts"
   },
   "dependencies": {
+    "@tamesystems/durable-effects": "workspace:*",
+    "@tamesystems/floor-io": "workspace:*",
+    "@tamesystems/jde-wire": "workspace:*",
     "@tamesystems/rondo-host": "workspace:*",
     "@tamesystems/rondo-ui": "workspace:*",
     "psychoscript": "catalog:",

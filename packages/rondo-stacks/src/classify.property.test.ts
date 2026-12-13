@@ -88,6 +88,10 @@ describe('classifyJdeOutcome property-based safety invariants', () => {
     )
   })
 
+  it('never classifies empty `{}` object replies as success', () => {
+    expect(classifyJdeOutcome({}).status).toBe('unknown')
+  })
+
   it('classifies clean SUCCESS replies without problem signals as success', () => {
     fc.assert(
       fc.property(safeMessage, (msg) => {

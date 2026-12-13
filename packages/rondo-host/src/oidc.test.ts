@@ -1,15 +1,15 @@
 import { describe, expect, it, vi } from 'vite-plus/test'
 
-import { AisSessionExpiredError } from './ais-auth.ts'
-import { observeEnterpriseOneExpiry } from './ais-rest-client.ts'
 import {
+  AisSessionExpiredError,
   createOidcTokenManager,
   decodeJwtClaims,
   discoverOidcProvider,
   exchangeOidcAuthorizationCode,
   extractOidcUser,
-} from './oidc.ts'
-import type { EnterpriseOne } from './orchestration.ts'
+  observeEnterpriseOneExpiry,
+  type EnterpriseOne,
+} from './index.ts'
 import { createFakeOrchestrationClient } from './testing.ts'
 
 function fakeJwt(claims: Record<string, unknown>): string {

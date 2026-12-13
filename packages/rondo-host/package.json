@@ -15,5 +15,11 @@
   "exports": {
     ".": "./src/index.ts",
     "./testing": "./src/testing.ts"
+  },
+  "dependencies": {
+    "@tamesystems/jde-ais": "workspace:*",
+    "@tamesystems/jde-jas": "workspace:*",
+    "@tamesystems/jde-testing": "workspace:*",
+    "@tamesystems/jde-wire": "workspace:*"
   }
 }

@@ -1,4 +1,4 @@
-import { parseAisEndpoint } from './ais-wire.ts'
+import { parseAisEndpoint } from '@tamesystems/jde-wire'
 
 // Vendor-neutral BYO-LLM client for the In-Studio AI Co-Pilot sidebar.
 // Lives in `@tamesystems/rondo-host` so all HTTP transport stays behind the host boundary.

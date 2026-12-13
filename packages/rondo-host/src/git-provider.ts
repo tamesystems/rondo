@@ -1,4 +1,4 @@
-import { parseAisEndpoint } from './ais-wire.ts'
+import { parseAisEndpoint } from '@tamesystems/jde-wire'
 
 // Direct Git Provider Sync adapter (Phase 19).
 // Pushes canonical `buildGitStackBundle()` files to a new branch and opens a Pull Request /

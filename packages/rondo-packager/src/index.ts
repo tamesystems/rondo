@@ -1,4 +1,10 @@
 export {
+  formatPackageSummary,
+  packageClassicPage,
+  type PackageClassicPageOptions,
+  type PackageClassicPageResult as PackageResult,
+} from '@tamesystems/jde-classic-page'
+export {
   STATUS_ARGS,
   TAG_PATTERN,
   UNKNOWN_VERSION,
@@ -50,12 +56,6 @@ export {
   type InteractiveShellServerOptions,
   type ProductionConfigCheckOptions,
 } from './e1-shell.ts'
-export {
-  formatPackageSummary,
-  packageClassicPage,
-  type PackageClassicPageOptions,
-  type PackageResult,
-} from './package-classic-page.ts'
 export {
   buildTeamsApprovalCard,
   createPortalGatewayHandler,

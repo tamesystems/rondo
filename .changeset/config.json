@@ -1,0 +1,23 @@
+{
+  "$schema": "https://unpkg.com/@changesets/config@3.1.1/schema.json",
+  "changelog": "@changesets/cli/changelog",
+  "commit": false,
+  "fixed": [],
+  "linked": [],
+  "access": "public",
+  "baseBranch": "main",
+  "updateInternalDependencies": "patch",
+  "ignore": [
+    "@tamesystems/rondo-studio",
+    "@tamesystems/rondo-player",
+    "@tamesystems/rondo-player-android",
+    "@tamesystems/rondo-host",
+    "@tamesystems/rondo-ui",
+    "@tamesystems/rondo-ui-native",
+    "@tamesystems/rondo-stacks",
+    "@tamesystems/rondo-orchestrator",
+    "@tamesystems/rondo-packager",
+    "@tamesystems/rondo-ignition-web",
+    "@tamesystems/rondo-ignition-module"
+  ]
+}

@@ -1,3 +1,4 @@
+import { classifyReply } from '@tamesystems/jde-wire'
 import { RESPONSE_CHARS_MAX } from '@tamesystems/rondo-host'
 
 // Shared JD Edwards orchestration response classification for Stack apps.
@@ -113,6 +114,34 @@ function extractMessage(inner: readonly ResponseBody[], fallback: string): strin
   return fallback
 }
 
+function classifyWireLevel(response: ResponseBody, rawBody: string): JdeOutcome | undefined {
+  if (Object.keys(response).length === 0) {
+    return {
+      status: 'unknown',
+      message: 'JD Edwards didn’t confirm this request. Check EnterpriseOne before trying again.',
+      rawBody,
+    }
+  }
+  const wire = classifyReply(response)
+  if (wire.status === 'expired') {
+    return {
+      status: 'failure',
+      message: wire.message ?? 'Your EnterpriseOne session expired. Sign in again to continue.',
+      rawBody,
+    }
+  }
+  if (wire.status === 'warning' || wire.status === 'invalid') {
+    return {
+      status: 'unknown',
+      message:
+        wire.message ??
+        'JD Edwards didn’t confirm this request. Check EnterpriseOne before trying again.',
+      rawBody,
+    }
+  }
+  return undefined
+}
+
 /** Classifies an AIS orchestration reply as `success`, `failure`, or `unknown` (Unconfirmed). */
 export function classifyJdeOutcome(response: unknown): JdeOutcome {
   let rawBody: string
@@ -132,6 +161,10 @@ export function classifyJdeOutcome(response: unknown): JdeOutcome {
       message: 'JD Edwards didn’t confirm this request. Check EnterpriseOne before trying again.',
       rawBody: response === undefined ? 'no response body' : rawBody,
     }
+  }
+  const wireResult = classifyWireLevel(response, rawBody)
+  if (wireResult !== undefined) {
+    return wireResult
   }
   const inner = scopes(response)
   if (inner.some(hasFailureSignal)) {

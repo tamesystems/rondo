@@ -1,0 +1,385 @@
+import { isJdeConfigurationError } from '@tamesystems/jde-wire'
+import { describe, expect, it } from 'vite-plus/test'
+
+import { APP_STACK_SERVICE, executeAisAppStack } from './app-stack.ts'
+import {
+  DATA_SERVICE,
+  DATA_SERVICE_NEXT,
+  extractNextPageHref,
+  fetchDataServiceNextPage,
+} from './data-service.ts'
+import {
+  createHttpOrchestrationClient,
+  parseDevProxy,
+  parseLink,
+  parseProxyPath,
+  readSetting,
+} from './dev-proxy.ts'
+import {
+  CAPABILITIES_SERVICE,
+  DISCOVER_SERVICE,
+  parseCapabilitiesResponse,
+  parseDiscoverResponse,
+  SERVICE_VERSION_2,
+  SERVICE_VERSION_3,
+} from './discover.ts'
+import { callAisFormService, FORM_SERVICE, parseAisFormServiceResponse } from './form-service.ts'
+import type { FetchResponseLike, OrchestrationClient } from './index.ts'
+import { isOutcomeUnknownError } from './index.ts'
+import { fetchJargonLabels, JARGON_SERVICE } from './jargon.ts'
+import {
+  addMediaObjectText,
+  buildBinaryDataUri,
+  bytesToBase64,
+  downloadMediaObjectFile,
+  getMediaObjectText,
+  listMediaObjects,
+  MEDIA_OBJECT_ADDTEXT_SERVICE,
+  MEDIA_OBJECT_DOWNLOAD_SERVICE,
+  MEDIA_OBJECT_LIST_SERVICE,
+  MEDIA_OBJECT_TEXT_SERVICE,
+  MEDIA_OBJECT_UPLOAD_SERVICE,
+  uploadMediaObjectFile,
+} from './media-objects.ts'
+import {
+  downloadUbeReportPdf,
+  pollUbeJobStatus,
+  REPORT_DOWNLOAD_SERVICE,
+  REPORT_EXECUTE_SERVICE,
+  REPORT_STATUS_SERVICE,
+  submitUbeReport,
+} from './ube.ts'
+import { fetchUdcOptions } from './udc.ts'
+import {
+  discoverWidgets,
+  executeWidget,
+  fetchWatchlistCount,
+  listJdeNotifications,
+  NOTIFICATIONS_SERVICE,
+  pollWatchlistAlerts,
+  WATCHLIST_SERVICE,
+  WIDGET_DISCOVERY_SERVICE,
+  WIDGET_EXECUTE_SERVICE,
+} from './watchlist.ts'
+
+function jsonReply(body: unknown, status = 200): FetchResponseLike {
+  const text = typeof body === 'string' ? body : JSON.stringify(body)
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    statusText: status === 200 ? 'OK' : 'Error',
+    headers: { get: () => null },
+    text: async () => text,
+    arrayBuffer: async () => new TextEncoder().encode(text).buffer,
+  }
+}
+
+describe('AIS v2/v3 servlet subpaths', () => {
+  it('fails closed pre-dispatch when callAISService capability is absent', async () => {
+    const bareClient: OrchestrationClient = {
+      invoke: async () => ({}),
+    }
+    const err = await callAisFormService(bareClient, {
+      formName: 'P4101_W4101A',
+      formServiceAction: 'R',
+    }).catch((e: unknown) => e)
+    expect(isJdeConfigurationError(err)).toBe(true)
+    expect(isJdeConfigurationError(err) && err.dispatch).toBe('not-sent')
+  })
+
+  it('supports ./form-service and ./app-stack', async () => {
+    const client: OrchestrationClient = {
+      invoke: async () => ({}),
+      callAISService: async (service) => {
+        if (service === FORM_SERVICE) {
+          return {
+            fs_P4101_W4101A: {
+              title: 'Work With Item Master',
+              data: {
+                txtItem: { value: '220' },
+                gridData: { rowset: [{ z_LITM_1: { value: '220' } }] },
+              },
+              errors: [],
+              warnings: [{ CODE: 'W1', DESC: 'Watch out' }],
+            },
+          }
+        }
+        if (service === APP_STACK_SERVICE) {
+          return {
+            stackId: 7,
+            stateId: 2,
+            rid: 'rid-9',
+            currentApp: 'P4101_W4101A',
+            fs_P4101_W4101A: { title: 'Item Master', data: {}, errors: [] },
+          }
+        }
+        return {}
+      },
+    }
+
+    const form = await callAisFormService(client, {
+      formName: 'p4101_w4101a',
+      formServiceAction: 'R',
+    })
+    expect(form.title).toBe('Work With Item Master')
+    expect(form.fields['txtItem']).toBe('220')
+    expect(form.rows).toEqual([{ z_LITM_1: '220' }])
+    expect(form.warnings[0]?.code).toBe('W1')
+
+    const parsed = parseAisFormServiceResponse({ sysErrors: [{ TITLE: 'Sys' }] }, 'P01012_W01012A')
+    expect(parsed.sysErrors[0]?.title).toBe('Sys')
+
+    const stack = await executeAisAppStack(client, { action: 'open', stackId: 7 })
+    expect(stack.stackId).toBe(7)
+    expect(stack.stateId).toBe(2)
+    expect(stack.rid).toBe('rid-9')
+    expect(stack.currentApp).toBe('P4101_W4101A')
+  })
+
+  it('supports ./ube submission, F986110 polling, and PDF download', async () => {
+    expect(REPORT_STATUS_SERVICE).toBe('/report/status.ais')
+    const client: OrchestrationClient = {
+      invoke: async () => ({}),
+      callAISService: async (service) => {
+        if (service === REPORT_EXECUTE_SERVICE) {
+          return { jobNumber: '9001', executionServer: 'ENT01' }
+        }
+        if (service === DATA_SERVICE) {
+          return {
+            fs_DATABROWSE_F986110: {
+              data: {
+                gridData: {
+                  rowset: [
+                    {
+                      F986110_JCJOBSTS: 'D',
+                      F986110_JCFNDFUF2: 'R014021_XJDE0001',
+                      F986110_JCEXEHOST: 'ENT01',
+                    },
+                  ],
+                },
+              },
+            },
+          }
+        }
+        if (service === REPORT_DOWNLOAD_SERVICE) {
+          return new Uint8Array([0x25, 0x50, 0x44, 0x46])
+        }
+        return {}
+      },
+    }
+
+    const submitted = await submitUbeReport(client, {
+      reportName: 'r014021',
+      reportVersion: 'xjde0001',
+    })
+    expect(submitted.jobNumber).toBe('9001')
+
+    const status = await pollUbeJobStatus(client, '9001')
+    expect(status.status).toBe('done')
+    expect(status.reportName).toBe('R014021')
+    expect(status.version).toBe('XJDE0001')
+
+    const pdf = await downloadUbeReportPdf(client, {
+      jobNumber: '9001',
+      executionServer: 'ENT01',
+      reportName: 'R014021',
+    })
+    expect(pdf.mimeType).toBe('application/pdf')
+    expect(pdf.dataUri).toBe('data:application/pdf;base64,JVBERg==')
+  })
+
+  it('supports ./media-objects list, text, upload, download, and pure base64', async () => {
+    expect(bytesToBase64(new Uint8Array([72, 105]))).toBe('SGk=')
+    expect(buildBinaryDataUri(new Uint8Array([72, 105]), 'text/plain')).toBe(
+      'data:text/plain;base64,SGk=',
+    )
+
+    const client: OrchestrationClient = {
+      invoke: async () => ({}),
+      callAISService: async (service) => {
+        if (service === MEDIA_OBJECT_LIST_SERVICE) {
+          return { mediaObjects: [{ sequence: 1, itemName: 'Photo.jpg', moType: 'FILE' }] }
+        }
+        if (service === MEDIA_OBJECT_TEXT_SERVICE) {
+          return { text: 'Inspect pallet' }
+        }
+        if (service === MEDIA_OBJECT_ADDTEXT_SERVICE) {
+          return { ok: true }
+        }
+        if (service === MEDIA_OBJECT_UPLOAD_SERVICE) {
+          return { sequence: 2 }
+        }
+        if (service === MEDIA_OBJECT_DOWNLOAD_SERVICE) {
+          return { bytes: new Uint8Array([1, 2, 3]), mimeType: 'application/octet-stream' }
+        }
+        return {}
+      },
+    }
+
+    const list = await listMediaObjects(client, 'abgt', ['6001'])
+    expect(list).toEqual([{ sequence: 1, name: 'Photo.jpg', type: 'FILE' }])
+    expect(await getMediaObjectText(client, 'abgt', ['6001'])).toBe('Inspect pallet')
+    expect(await addMediaObjectText(client, 'abgt', ['6001'], 'Note')).toEqual({ ok: true })
+
+    const uploaded = await uploadMediaObjectFile(client, {
+      moStructure: 'abgt',
+      moKey: ['6001'],
+      fileName: 'pic.png',
+      mimeType: 'image/png',
+      bytes: new Uint8Array([1, 2, 3]),
+    })
+    expect(uploaded.sequence).toBe(2)
+
+    const downloaded = await downloadMediaObjectFile(client, {
+      moStructure: 'abgt',
+      moKey: ['6001'],
+      sequence: 2,
+      fileName: 'pic.png',
+    })
+    expect(downloaded.mimeType).toBe('image/png')
+    expect(downloaded.dataUri.startsWith('data:image/png;base64,')).toBe(true)
+  })
+
+  it('supports ./data-service, ./discover, ./watchlist, ./udc, and ./jargon', async () => {
+    expect(DISCOVER_SERVICE).toBe('/discover.ais')
+    expect(CAPABILITIES_SERVICE).toBe('/capabilities.ais')
+    expect(SERVICE_VERSION_2).toBe('v2')
+    expect(SERVICE_VERSION_3).toBe('v3')
+
+    const nextHref = extractNextPageHref({
+      fs_DATABROWSE_F4101: { links: [{ rel: 'next', href: '/next?token=abc&page=2' }] },
+    })
+    expect(nextHref).toBe('/next?token=abc&page=2')
+
+    const seenQueries: Record<string, unknown>[] = []
+    const client: OrchestrationClient = {
+      invoke: async () => ({}),
+      callAISService: async (service, payload) => {
+        if (service === DATA_SERVICE_NEXT) {
+          seenQueries.push(payload as Record<string, unknown>)
+          return { rows: [2] }
+        }
+        if (service === WATCHLIST_SERVICE) {
+          return {
+            rowcount: { records: 12 },
+            warningThreshold: 5,
+            criticalThreshold: 10,
+            name: 'Late Orders',
+          }
+        }
+        if (service === NOTIFICATIONS_SERVICE) {
+          return {
+            notifications: [{ id: 'N1', subject: 'Alert', body: 'Check bin', unread: true }],
+          }
+        }
+        if (service === WIDGET_DISCOVERY_SERVICE) {
+          return { widgets: [{ id: 'W1', name: 'KPI Tile', type: 'METRIC' }] }
+        }
+        if (service === WIDGET_EXECUTE_SERVICE) {
+          return { value: 99 }
+        }
+        if (service === DATA_SERVICE) {
+          return {
+            fs_DATABROWSE_F0005: {
+              data: {
+                gridData: {
+                  rowset: [
+                    { F0005_KY: ' ', F0005_DL01: 'Released' },
+                    { F0005_KY: 'H', F0005_DL01: 'Hold' },
+                  ],
+                },
+              },
+            },
+          }
+        }
+        if (service === JARGON_SERVICE) {
+          return { requestedItems: [{ szDict: 'LITM', colTitle: '2nd Item\nNumber' }] }
+        }
+        return {}
+      },
+    }
+
+    expect(await fetchDataServiceNextPage(client, nextHref ?? '')).toEqual({ rows: [2] })
+    expect(seenQueries[0]).toEqual({ token: 'abc', page: '2' })
+
+    const wl = await fetchWatchlistCount(client, 'WL_1')
+    expect(wl.status).toBe('critical')
+    expect(wl.count).toBe(12)
+
+    const polled = await pollWatchlistAlerts(client, [{ watchlistId: 'WL_1' }], {})
+    expect(polled.alerts).toHaveLength(1)
+    expect(polled.nextCounts['WL_1']).toBe(12)
+
+    const notifs = await listJdeNotifications(client, { unreadOnly: true })
+    expect(notifs[0]?.id).toBe('N1')
+
+    const widgets = await discoverWidgets(client)
+    expect(widgets[0]?.id).toBe('W1')
+    expect(await executeWidget(client, 'W1')).toEqual({ value: 99 })
+
+    const udcs = await fetchUdcOptions(client, '41', 'L')
+    expect(udcs).toEqual([
+      { code: ' ', description: 'Released' },
+      { code: 'H', description: 'Hold' },
+    ])
+
+    const labels = await fetchJargonLabels(client, ['F4101.LITM', 'bad!'])
+    expect(labels).toEqual({ LITM: '2nd Item Number' })
+
+    expect(parseDiscoverResponse([{ name: 'B' }, { name: 'A' }]).map((o) => o.name)).toEqual([
+      'A',
+      'B',
+    ])
+    expect(parseCapabilitiesResponse({ aisVersion: '9.2', capabilities: ['v2', 'v2'] })).toEqual({
+      aisVersion: '9.2',
+      capabilities: ['v2'],
+    })
+  })
+
+  it('supports ./dev-proxy env parsers and HTTP proxy client', async () => {
+    expect(readSetting({ A: '  hi  ' }, 'A')).toBe('hi')
+    expect(parseLink({ U: 'https://example.com/docs?x=1' }, 'U')).toBe(
+      'https://example.com/docs?x=1',
+    )
+    expect(() => parseLink({ U: 'ftp://bad' }, 'U')).toThrow()
+    expect(parseProxyPath({ VITE_AIS_PROXY_PATH: '/ais' })).toBe('/ais')
+    expect(
+      parseDevProxy({
+        VITE_AIS_PROXY_PATH: '/ais',
+        AIS_URL: 'https://ais.example.com',
+        AIS_USERNAME: 'jde',
+        AIS_PASSWORD: 'pw',
+      }),
+    ).toEqual({
+      path: '/ais',
+      target: 'https://ais.example.com',
+      insecureTls: false,
+      auth: 'jde:pw',
+    })
+
+    const client = createHttpOrchestrationClient('/ais', {
+      baseOrigin: 'http://localhost:5173',
+      fetch: async (url) => {
+        if (url.endsWith('/ais/MISSING')) {
+          return jsonReply({ message: 'Endpoint not defined: MISSING' }, 500)
+        }
+        if (url.endsWith('/ais/BOOM')) {
+          return jsonReply('Internal Server Error', 500)
+        }
+        return jsonResponseProxy({ url })
+      },
+    })
+
+    expect(await client.invoke('TEST', { x: 1 })).toEqual({
+      url: 'http://localhost:5173/ais/TEST',
+    })
+    const missingErr = await client.invoke('MISSING', {}).catch((e: unknown) => e)
+    expect(isOutcomeUnknownError(missingErr)).toBe(false)
+    const boomErr = await client.invoke('BOOM', {}).catch((e: unknown) => e)
+    expect(isOutcomeUnknownError(boomErr)).toBe(true)
+  })
+})
+
+function jsonResponseProxy(body: unknown): FetchResponseLike {
+  return jsonReply(body, 200)
+}

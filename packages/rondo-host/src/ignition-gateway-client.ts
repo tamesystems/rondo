@@ -1,16 +1,18 @@
-import { AisSessionExpiredError } from './ais-auth.ts'
-import { sendAisJsonRequest } from './ais-json-transport.ts'
 import {
   DEFAULT_TIMEOUT_MS,
   OutcomeUnknownError,
   RESPONSE_CHARS_MAX,
+  sendAisJsonRequest,
+  type AISBinaryUploadPart,
   type AISServiceOptions,
+  type BinaryFileLike,
   type EnterpriseOne,
   type EnterpriseUser,
   type OrchestrationClient,
   type OrchestrationFileOptions,
   type OrchestrationPayload,
-} from './orchestration.ts'
+} from '@tamesystems/jde-ais'
+import { AisSessionExpiredError } from '@tamesystems/jde-ais/auth'
 
 // Browser-side transport for Ignition 8.3 Gateway RouteGroup proxy (`/data/e1-stacks/*`).
 // All browser-to-AIS calls pass through the Ignition Gateway so credentials stay server-side,
@@ -195,11 +197,45 @@ function postGatewayJson(
   })
 }
 
+async function appendUploadPart(
+  form: FormData,
+  part: BinaryFileLike | AISBinaryUploadPart,
+): Promise<void> {
+  if (typeof Blob !== 'undefined' && part instanceof Blob) {
+    const fileName = 'name' in part && typeof part.name === 'string' ? part.name : 'upload.bin'
+    form.append('file', part, fileName)
+    return
+  }
+  if ('fileName' in part) {
+    const copy = new Uint8Array(part.bytes.byteLength)
+    copy.set(part.bytes)
+    form.append('file', new Blob([copy], { type: part.mimeType }), part.fileName)
+    return
+  }
+  let bytes: Uint8Array
+  if (part.bytes instanceof Uint8Array) {
+    bytes = part.bytes
+  } else if (typeof part.bytes === 'function') {
+    bytes = await part.bytes()
+  } else if (typeof part.arrayBuffer === 'function') {
+    bytes = new Uint8Array(await part.arrayBuffer())
+  } else {
+    bytes = new Uint8Array(0)
+  }
+  const copy = new Uint8Array(bytes.byteLength)
+  copy.set(bytes)
+  form.append(
+    'file',
+    new Blob([copy], { type: part.type ?? 'application/octet-stream' }),
+    part.name,
+  )
+}
+
 async function postGatewayFiles(
   cfg: GatewayPostConfig,
   name: string,
   payload: OrchestrationPayload,
-  files: readonly File[] | null,
+  files: readonly (BinaryFileLike | AISBinaryUploadPart)[] | null,
   fileOptions?: OrchestrationFileOptions,
 ): Promise<unknown> {
   const form = new FormData()
@@ -214,7 +250,7 @@ async function postGatewayFiles(
     }),
   )
   for (const file of files ?? []) {
-    form.append('file', file, file.name)
+    await appendUploadPart(form, file)
   }
   const response = await fetchWithTimeout(
     cfg.fetchFn,
@@ -329,7 +365,7 @@ export function createIgnitionGatewayClient(
     invokeWithFiles(
       name: string,
       payload: OrchestrationPayload,
-      files: readonly File[] | null,
+      files: readonly (BinaryFileLike | AISBinaryUploadPart)[] | null,
       fileOptions?: OrchestrationFileOptions,
     ): Promise<unknown> {
       return postGatewayFiles(cfg, name, payload, files, fileOptions)

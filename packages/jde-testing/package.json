@@ -1,0 +1,66 @@
+{
+  "name": "@tamesystems/jde-testing",
+  "version": "0.1.0",
+  "description": "Universal JD Edwards EnterpriseOne test doubles, synthetic JDE fixtures, payload sanitizer, optional MSW handlers, and Node fixture drift CLI",
+  "homepage": "https://github.com/tamesystems/rondo#readme",
+  "bugs": {
+    "url": "https://github.com/tamesystems/rondo/issues"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tamesystems/rondo.git",
+    "directory": "packages/jde-testing"
+  },
+  "bin": {
+    "jde-fixtures": "./dist/cli.mjs"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.ts",
+    "./msw": "./src/msw.ts",
+    "./node": "./src/node.ts"
+  },
+  "publishConfig": {
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.mts",
+        "default": "./dist/index.mjs"
+      },
+      "./msw": {
+        "types": "./dist/msw.d.mts",
+        "default": "./dist/msw.mjs"
+      },
+      "./node": {
+        "types": "./dist/node.d.mts",
+        "default": "./dist/node.mjs"
+      }
+    },
+    "access": "public"
+  },
+  "scripts": {
+    "build": "vp pack",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@tamesystems/jde-ais": "workspace:*",
+    "@tamesystems/jde-wire": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "vite-plus": "catalog:"
+  },
+  "peerDependencies": {
+    "msw": ">=2.0.0"
+  },
+  "peerDependenciesMeta": {
+    "msw": {
+      "optional": true
+    }
+  }
+}

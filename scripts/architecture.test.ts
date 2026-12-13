@@ -156,22 +156,87 @@ function pureSubpathViolation(file: string, specifier: string): string | undefin
   return undefined
 }
 
-function packageViolation(file: string, specifier: string): string | undefined {
-  if (isTest(file)) {
+const ECOSYSTEM_PREFIXES = ['jde-', 'floor-'] as const
+const ECOSYSTEM_EXACT = new Set(['durable-effects', 'jde'])
+const ZERO_DEP_ECOSYSTEM_PACKAGES = new Set(['jde-wire', 'durable-effects', 'floor-io'])
+const NODE_ALLOWED_ECOSYSTEM_FILES: ReadonlySet<string> = new Set([
+  'packages/durable-effects/src/node-sqlite.ts',
+])
+const OPTIONAL_PEER_ALLOWED_FILES: Readonly<Record<string, readonly string[]>> = {
+  'packages/jde-wire/src/zod.ts': ['zod'],
+  'packages/durable-effects/src/expo-sqlite.ts': ['expo-sqlite'],
+  'packages/jde-orchestrator/src/analyze.ts': ['@statelyai/graph', 'xstate'],
+}
+
+function isEcosystemDir(pkg: string): boolean {
+  return ECOSYSTEM_EXACT.has(pkg) || ECOSYSTEM_PREFIXES.some((prefix) => pkg.startsWith(prefix))
+}
+
+const ECOSYSTEM_ALWAYS_FORBIDDEN = [
+  '@tamesystems/rondo-',
+  'remix',
+  'xstate',
+  'react',
+  'react-native',
+  'expo',
+  'psychoscript',
+  'xlsx',
+] as const
+
+function ecosystemViolation(pkg: string, file: string, specifier: string): string | undefined {
+  if (!isEcosystemDir(pkg)) {
     return undefined
   }
-  const pkg = file.slice('packages/'.length).split('/')[0] ?? ''
+  const allowedPeers = OPTIONAL_PEER_ALLOWED_FILES[file] ?? []
+  if (allowedPeers.some((peer) => specifier === peer || specifier.startsWith(`${peer}/`))) {
+    return undefined
+  }
+  if (
+    ECOSYSTEM_ALWAYS_FORBIDDEN.some((prefix) =>
+      prefix.endsWith('-') || prefix.endsWith('/')
+        ? specifier.startsWith(prefix)
+        : specifier === prefix || specifier.startsWith(`${prefix}/`),
+    )
+  ) {
+    return `ecosystem package packages/${pkg} may not import ${specifier}`
+  }
+  if (pkg === 'durable-effects' && specifier.startsWith('@tamesystems/jde-')) {
+    return 'packages/durable-effects must remain JDE-agnostic'
+  }
+  if (
+    ZERO_DEP_ECOSYSTEM_PACKAGES.has(pkg) &&
+    isBuiltin(specifier) &&
+    !NODE_ALLOWED_ECOSYSTEM_FILES.has(file)
+  ) {
+    return `portable ecosystem package packages/${pkg} may not import Node built-in ${specifier}`
+  }
+  return undefined
+}
+
+function importsAnApp(file: string, specifier: string): boolean {
   if (
     specifier.startsWith('.') &&
     posix.normalize(posix.join(dirname(file), specifier)).startsWith('apps/')
   ) {
-    return 'shared package imports an app'
+    return true
   }
-  if (
+  return (
     specifier.startsWith('@tamesystems/rondo-studio') ||
     specifier.startsWith('@tamesystems/rondo-player')
-  ) {
+  )
+}
+
+function packageViolation(file: string, specifier: string): string | undefined {
+  if (isTest(file)) {
+    return undefined
+  }
+  if (importsAnApp(file, specifier)) {
     return 'shared package imports an app'
+  }
+  const pkg = file.slice('packages/'.length).split('/')[0] ?? ''
+  const ecoIssue = ecosystemViolation(pkg, file, specifier)
+  if (ecoIssue !== undefined) {
+    return ecoIssue
   }
   if (
     pkg === 'rondo-ui-native' &&
@@ -224,7 +289,11 @@ interface WorkspaceProject {
   readonly group: 'apps' | 'packages'
   readonly manifest: {
     readonly name: string
-    readonly exports?: Record<string, string>
+    readonly sideEffects?: boolean | readonly string[]
+    readonly exports?: Record<string, unknown>
+    readonly publishConfig?: {
+      readonly exports?: Record<string, unknown>
+    }
     readonly dependencies?: Record<string, string>
     readonly devDependencies?: Record<string, string>
     readonly peerDependencies?: Record<string, string>
@@ -264,6 +333,58 @@ function allDepsOf(manifest: WorkspaceProject['manifest']): Record<string, strin
   }
 }
 
+function checkEcosystemTsconfig(directory: string): string[] {
+  const tsconfigPath = `${directory}/tsconfig.json`
+  if (!existsSync(tsconfigPath)) {
+    return [`${directory}/tsconfig.json: missing isolatedDeclarations tsconfig`]
+  }
+  const tsconfig = JSON.parse(readFileSync(tsconfigPath, 'utf8')) as {
+    readonly compilerOptions?: {
+      readonly isolatedDeclarations?: boolean
+      readonly declaration?: boolean
+    }
+  }
+  const failures: string[] = []
+  if (tsconfig.compilerOptions?.isolatedDeclarations !== true) {
+    failures.push(`${directory}/tsconfig.json: isolatedDeclarations must be true`)
+  }
+  if (tsconfig.compilerOptions?.declaration !== true) {
+    failures.push(`${directory}/tsconfig.json: declaration must be true`)
+  }
+  return failures
+}
+
+function checkEcosystemManifest(
+  directory: string,
+  manifest: WorkspaceProject['manifest'],
+): string[] {
+  const pkg = directory.slice('packages/'.length)
+  if (!directory.startsWith('packages/') || !isEcosystemDir(pkg)) {
+    return []
+  }
+  const failures: string[] = []
+  if (manifest.sideEffects !== false) {
+    failures.push(`${directory}/package.json: ecosystem packages must declare "sideEffects": false`)
+  }
+  if (ZERO_DEP_ECOSYSTEM_PACKAGES.has(pkg) && Object.keys(manifest.dependencies ?? {}).length > 0) {
+    failures.push(
+      `${directory}/package.json: Layer 0 / durable kernel must have zero runtime dependencies`,
+    )
+  }
+  const publishExports = manifest.publishConfig?.exports
+  if (publishExports === undefined || Object.keys(publishExports).length === 0) {
+    failures.push(
+      `${directory}/package.json: ecosystem packages must declare publishConfig.exports`,
+    )
+  } else if (JSON.stringify(publishExports).includes('./src/')) {
+    failures.push(
+      `${directory}/package.json: publishConfig.exports must point to dist/, never ./src/`,
+    )
+  }
+  failures.push(...checkEcosystemTsconfig(directory))
+  return failures
+}
+
 function checkProjectManifests(
   projects: readonly WorkspaceProject[],
   byName: ReadonlyMap<string, WorkspaceProject>,
@@ -287,6 +408,7 @@ function checkProjectManifests(
         failures.push(`${directory}/package.json: lifecycle script "${hook}" is forbidden`)
       }
     }
+    failures.push(...checkEcosystemManifest(directory, manifest))
   }
   return failures
 }

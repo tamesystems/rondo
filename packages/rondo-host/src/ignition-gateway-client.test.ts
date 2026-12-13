@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vite-plus/test'
 
-import { AisSessionExpiredError } from './ais-auth.ts'
-import { createIgnitionGatewayClient } from './ignition-gateway-client.ts'
-import { OutcomeUnknownError } from './orchestration.ts'
+import {
+  AisSessionExpiredError,
+  OutcomeUnknownError,
+  createIgnitionGatewayClient,
+} from './index.ts'
 
 function urlOf(input: RequestInfo | URL): string {
   if (typeof input === 'string') {

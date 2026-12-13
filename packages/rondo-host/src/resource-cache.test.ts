@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vite-plus/test'
 
-import { createLatestTracker, createResourceCache } from './resource-cache.ts'
+import { createLatestTracker, createResourceCache } from './index.ts'
 
 describe('createResourceCache', () => {
   it('deduplicates concurrent loads, caches resolved values, and enforces LRU bounds', async () => {

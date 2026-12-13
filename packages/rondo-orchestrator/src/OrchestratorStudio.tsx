@@ -31,12 +31,12 @@ import {
 } from '@tamesystems/rondo-ui'
 
 import { AiArchitectModal } from './AiArchitectModal.tsx'
+import { parseComponentDocument, serializeComponentDocument } from './component-codecs.ts'
 import {
-  parseComponentDocument,
-  serializeComponentDocument,
-  type ComponentCodecDocument,
-} from './component-codecs.ts'
-import { ComponentEditorPanel } from './ComponentEditorPanel.tsx'
+  ComponentEditorPanel,
+  isEditableComponentCodecDocument,
+  type EditableComponentCodecDocument,
+} from './ComponentEditorPanel.tsx'
 import {
   buildOrchestratorGitBundle,
   createDraftHistory,
@@ -204,7 +204,7 @@ interface StudioWorkbenchState {
   selectedOmwId?: string | undefined
   originalDoc?: OrchestrationDocument | undefined
   draftHistory?: DraftHistory<OrchestrationDocument> | undefined
-  componentDoc?: ComponentCodecDocument | undefined
+  componentDoc?: EditableComponentCodecDocument | undefined
   dependencies: readonly UdoDependencyRef[]
   selectedStepId?: string | undefined
   payloadText: string
@@ -347,6 +347,18 @@ function prefetchCatalogItem(
   )
 }
 
+function parseEditableComponentDoc(
+  componentId: StudioComponentId,
+  metaData: Readonly<Record<string, unknown>>,
+  name: string,
+): EditableComponentCodecDocument | undefined {
+  if (componentId === 'orchestration') {
+    return undefined
+  }
+  const parsed = parseComponentDocument(componentId, metaData, name)
+  return isEditableComponentCodecDocument(parsed) ? parsed : undefined
+}
+
 function applyLoadedSingleUdo(
   st: StudioWorkbenchState,
   item: UdoCatalogItem,
@@ -365,7 +377,7 @@ function applyLoadedSingleUdo(
   const active = savedDraft ? hydrateStoredDraft(savedDraft, baseline) : baseline
   st.originalDoc = baseline
   st.draftHistory = createDraftHistory(active)
-  st.componentDoc = parseComponentDocument(item.componentId, single.metaData, single.name)
+  st.componentDoc = parseEditableComponentDoc(item.componentId, single.metaData, single.name)
   st.dependencies = deps
   st.selectedStepId = active.steps[0]?.id
   st.payloadText = JSON.stringify(buildSampleContractPayload(active), null, 2)
@@ -1709,7 +1721,7 @@ function resyncDerivedComponentDoc(st: StudioWorkbenchState): void {
     st.componentDoc = undefined
     return
   }
-  st.componentDoc = parseComponentDocument(st.componentId, present.rawSnapshot, present.name)
+  st.componentDoc = parseEditableComponentDoc(st.componentId, present.rawSnapshot, present.name)
 }
 
 function renderUndoRedoButtons(

@@ -1,0 +1,154 @@
+import { DATA_SERVICE } from './data-service.ts'
+import {
+  SERVICE_VERSION_2,
+  type AisCapabilities,
+  type DiscoveredInput,
+  type DiscoveredInputFormat,
+  type DiscoveredOrchestration,
+  type DiscoveredOutput,
+} from './discover.ts'
+import {
+  requireAisService,
+  type AISBinaryUploadPart,
+  type AISServiceOptions,
+  type OrchestrationClient,
+  type OrchestrationFileOptions,
+  type OrchestrationPayload,
+} from './orchestration.ts'
+import { isPlainRecord, readDisplayString } from './runtime.ts'
+import type { BinaryFileLike } from './transport-types.ts'
+import type { InputsPayload, NameValue } from '@tamesystems/jde-wire'
+
+/**
+ * Normalized JD Edwards User Defined Code (`F0005`) entry.
+ *
+ * @public
+ */
+export interface UdcOption {
+  readonly code: string
+  readonly description: string
+  readonly description2?: string | undefined
+}
+
+function findFirstFormNode(
+  record: Record<string, unknown>,
+  formPrefix: string,
+): Record<string, unknown> | undefined {
+  for (const [key, val] of Object.entries(record)) {
+    if (key.startsWith(formPrefix) && isPlainRecord(val)) {
+      return val
+    }
+    if (isPlainRecord(val) && isPlainRecord(val[formPrefix])) {
+      return val[formPrefix] as Record<string, unknown>
+    }
+  }
+  return undefined
+}
+
+function extractBrowseRowset(reply: unknown, formPrefix: string): Record<string, unknown>[] {
+  if (!isPlainRecord(reply)) {
+    return []
+  }
+  const direct = reply[formPrefix]
+  const node = isPlainRecord(direct) ? direct : findFirstFormNode(reply, formPrefix)
+  if (
+    !isPlainRecord(node) ||
+    !isPlainRecord(node['data']) ||
+    !isPlainRecord(node['data']['gridData'])
+  ) {
+    return []
+  }
+  const rows = node['data']['gridData']['rowset']
+  return Array.isArray(rows) ? rows.filter(isPlainRecord) : []
+}
+
+function makeUdcOption(code: string, description: string, description2: string): UdcOption {
+  return description2 === '' ? { code, description } : { code, description, description2 }
+}
+
+function parseUdcRow(row: Record<string, unknown>): UdcOption | undefined {
+  const rawKey = row['F0005_KY'] ?? row['KY'] ?? row['code']
+  const trimmedCode = readDisplayString(rawKey)
+  const description = readDisplayString(row['F0005_DL01'] ?? row['DL01'] ?? row['description'])
+  const description2 = readDisplayString(row['F0005_DL02'] ?? row['DL02'])
+  if (trimmedCode !== '') {
+    return makeUdcOption(trimmedCode, description || trimmedCode, description2)
+  }
+  // Preserve legitimate JDE blank UDC entries (for example 41/L blank = Released) when a description exists.
+  if (typeof rawKey === 'string' && rawKey.length > 0 && description !== '') {
+    return makeUdcOption(' ', description, description2)
+  }
+  return undefined
+}
+
+/**
+ * Fetches live JD Edwards UDC (`F0005`) code/description pairs via AIS v2 Data Service.
+ *
+ * @public
+ */
+export async function fetchUdcOptions(
+  client: OrchestrationClient,
+  systemCode: string,
+  userDefinedCode: string,
+  maxPageSize = 200,
+): Promise<UdcOption[]> {
+  const callService = requireAisService(client, 'Data Service (/dataservice.ais)')
+  const sy = systemCode.trim().toUpperCase()
+  const rt = userDefinedCode.trim().toUpperCase()
+  if (sy === '' || rt === '') {
+    return []
+  }
+  const payload = {
+    targetName: 'F0005',
+    targetType: 'table',
+    dataServiceType: 'BROWSE',
+    outputType: 'GRID_DATA',
+    findOnEntry: 'TRUE',
+    maxPageSize: String(maxPageSize),
+    returnControlIDs: 'F0005.KY|F0005.DL01|F0005.DL02',
+    query: {
+      matchType: 'MATCH_ALL',
+      condition: [
+        {
+          controlId: 'F0005.SY',
+          operator: 'EQUAL',
+          value: [{ content: sy, specialValueId: 'LITERAL' }],
+        },
+        {
+          controlId: 'F0005.RT',
+          operator: 'EQUAL',
+          value: [{ content: rt, specialValueId: 'LITERAL' }],
+        },
+      ],
+      orderBy: [{ column: 'F0005.KY', direction: 'ASC' }],
+    },
+  }
+  const reply = await callService(DATA_SERVICE, payload, { version: SERVICE_VERSION_2 })
+  const rows = extractBrowseRowset(reply, 'fs_DATABROWSE_F0005')
+  const seen = new Set<string>()
+  const out: UdcOption[] = []
+  for (const row of rows) {
+    const parsed = parseUdcRow(row)
+    if (parsed !== undefined && !seen.has(parsed.code)) {
+      seen.add(parsed.code)
+      out.push(parsed)
+    }
+  }
+  return out
+}
+
+export type {
+  AISBinaryUploadPart,
+  AisCapabilities,
+  AISServiceOptions,
+  BinaryFileLike,
+  DiscoveredInput,
+  DiscoveredInputFormat,
+  DiscoveredOrchestration,
+  DiscoveredOutput,
+  InputsPayload,
+  NameValue,
+  OrchestrationClient,
+  OrchestrationFileOptions,
+  OrchestrationPayload,
+}

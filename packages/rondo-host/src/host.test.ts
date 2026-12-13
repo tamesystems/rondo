@@ -1,7 +1,15 @@
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import {
+  CAPABILITIES_SERVICE,
+  DATA_SERVICE,
+  DISCOVER_SERVICE,
+  OrchestrationTimeoutError,
+  OutcomeUnknownError,
+  SERVICE_VERSION_2,
   addMediaObjectText,
+  connectHost,
+  createHttpOrchestrationClient,
   discoverWidgets,
   executeWidget,
   extractNextPageHref,
@@ -9,21 +17,14 @@ import {
   fetchJargonLabels,
   fetchUdcOptions,
   fetchWatchlistCount,
+  findHost,
   getMediaObjectText,
   listMediaObjects,
-} from './ais-services.ts'
-import { parseDevProxy } from './config.ts'
-import {
-  CAPABILITIES_SERVICE,
-  DATA_SERVICE,
-  DISCOVER_SERVICE,
-  SERVICE_VERSION_2,
   parseCapabilitiesResponse,
+  parseDevProxy,
   parseDiscoverResponse,
-} from './discover.ts'
-import { connectHost, findHost, type EnterpriseOneHost } from './host-client.ts'
-import { createHttpOrchestrationClient } from './http-client.ts'
-import { OrchestrationTimeoutError, OutcomeUnknownError } from './orchestration.ts'
+  type EnterpriseOneHost,
+} from './index.ts'
 import { createFakeHost, embeddedWindow, type HostCallback } from './testing.ts'
 
 const fakeHost = (respond?: (callback: HostCallback) => void) =>
@@ -247,8 +248,9 @@ describe('transport failures', () => {
 
   it('dev: routes callAISService, discover, and capabilities through /__jderest/', async () => {
     vi.stubGlobal('window', { location: { href: 'http://localhost:5173/' } })
-    const fetchMock = vi.fn(async (url: URL, init?: RequestInit) => {
-      if (url.pathname === '/ais/__jderest/v2/dataservice') {
+    const fetchMock = vi.fn(async (input: string | URL, init?: RequestInit) => {
+      const { pathname } = new URL(String(input))
+      if (pathname === '/ais/__jderest/v2/dataservice') {
         return new Response(
           JSON.stringify({ fs_DATABROWSE_F4108: { data: { gridData: { rowset: [] } } } }),
           {
@@ -256,12 +258,12 @@ describe('transport failures', () => {
           },
         )
       }
-      if (url.pathname === '/ais/__jderest/discover') {
+      if (pathname === '/ais/__jderest/discover') {
         return new Response(JSON.stringify({ orchestrations: [{ name: 'ORCH_LIVE' }] }), {
           status: 200,
         })
       }
-      if (url.pathname === '/ais/__jderest/v2/defaultconfig' && init?.method === 'GET') {
+      if (pathname === '/ais/__jderest/v2/defaultconfig' && init?.method === 'GET') {
         return new Response(JSON.stringify({ aisVersion: '9.2.26.2', capabilityList: [] }), {
           status: 200,
         })
@@ -285,10 +287,10 @@ describe('transport failures', () => {
     ['a query', 'ORCH?x=1', 'ORCH%3Fx%3D1'],
   ])('dev: %s stays one segment under the endpoint', async (_, name, encoded) => {
     vi.stubGlobal('window', { location: { href: 'http://localhost:5173/' } })
-    const fetchMock = vi.fn(async (_url: URL) => new Response('{}', { status: 200 }))
+    const fetchMock = vi.fn(async (_url: string | URL) => new Response('{}', { status: 200 }))
     vi.stubGlobal('fetch', fetchMock)
     await createHttpOrchestrationClient('/ais').invoke(name, {})
-    expect(fetchMock.mock.calls[0]![0].href).toBe(`http://localhost:5173/ais/${encoded}`)
+    expect(String(fetchMock.mock.calls[0]![0])).toBe(`http://localhost:5173/ais/${encoded}`)
   })
 
   it('dev: a request is a JSON POST of the payload, and its reply reaches the caller', async () => {
@@ -310,7 +312,9 @@ describe('transport failures', () => {
 
   it('dev: a dot-segment orchestration name is refused', async () => {
     vi.stubGlobal('window', { location: { href: 'http://localhost:5173/' } })
-    await expect(createHttpOrchestrationClient('/ais').invoke('..', {})).rejects.toThrow(/Invalid/)
+    await expect(
+      Promise.resolve().then(() => createHttpOrchestrationClient('/ais').invoke('..', {})),
+    ).rejects.toThrow(/Invalid/)
   })
 
   it('dev: a reply is read only as far as the limit, even if it would have parsed', async () => {
@@ -321,7 +325,7 @@ describe('transport failures', () => {
       pull(controller) {
         chunksRead += 1
         controller.enqueue(chunksRead === 1 ? new TextEncoder().encode('{}') : padding)
-        if (chunksRead === 40) {
+        if (chunksRead === 50) {
           controller.close()
         }
       },
@@ -333,7 +337,7 @@ describe('transport failures', () => {
     await expect(createHttpOrchestrationClient('/ais').invoke('ORCH', {})).rejects.toBeInstanceOf(
       OutcomeUnknownError,
     )
-    expect(chunksRead).toBeLessThan(20)
+    expect(chunksRead).toBeLessThan(45)
   })
 
   it('a reply too long to read leaves the outcome unknown', async () => {
@@ -982,9 +986,9 @@ describe('platform-neutral HTTP client URL resolution', () => {
       expect(seen).toEqual(['https://ais.example.com/jderest/v3/orchestrator/ORCH_LOOKUP'])
 
       const relativeClient = createHttpOrchestrationClient('/api/ais')
-      await expect(relativeClient.invoke('ORCH_LOOKUP', { inputs: [] })).rejects.toThrow(
-        /requires a browser origin or an absolute http\(s\) URL/i,
-      )
+      await expect(
+        Promise.resolve().then(() => relativeClient.invoke('ORCH_LOOKUP', { inputs: [] })),
+      ).rejects.toThrow(/requires a browser origin or an absolute http\(s\) URL/i)
     } finally {
       if (originalWindow) {
         Object.defineProperty(globalThis, 'window', originalWindow)

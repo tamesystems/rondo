@@ -6,25 +6,25 @@ import type { Mutant } from './mutation-check.ts'
 export const MUTANTS: Mutant[] = [
   {
     name: 'host: throw is plain error',
-    file: 'packages/rondo-host/src/host-client.ts',
+    file: 'packages/jde-jas/src/host-client.ts',
     find: 'reject(outcomeUnknown(`EnterpriseOne couldn’t send ${orchestration}.`, error))',
     replace: 'reject(error as Error)',
   },
   {
     name: 'host: blank id allowed',
-    file: 'packages/rondo-host/src/host-client.ts',
+    file: 'packages/jde-jas/src/user-profile.ts',
     find: "if (typeof userId === 'string' && userId.trim() !== '') {",
     replace: "if (typeof userId === 'string') {",
   },
   {
     name: 'host: default deadline halved',
-    file: 'packages/rondo-host/src/host-client.ts',
-    find: 'timeoutMs = DEFAULT_TIMEOUT_MS,',
-    replace: 'timeoutMs = DEFAULT_TIMEOUT_MS / 2,',
+    file: 'packages/jde-jas/src/host-client.ts',
+    find: 'const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS',
+    replace: 'const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS / 2',
   },
   {
     name: 'dev: a request drops its payload',
-    file: 'packages/rondo-host/src/http-client.ts',
+    file: 'packages/jde-ais/src/dev-proxy.ts',
     find: 'body: JSON.stringify(payload),',
     replace: "body: '{}',",
   },
@@ -42,13 +42,13 @@ export const MUTANTS: Mutant[] = [
   },
   {
     name: 'version: new files hidden by a personal setting',
-    file: 'packages/rondo-packager/src/build-version.ts',
-    find: "  '--untracked-files=normal',\n",
+    file: 'packages/jde-classic-page/src/build-version.ts',
+    find: "'--untracked-files=normal', ",
     replace: '',
   },
   {
     name: 'version: a candidate beats its release',
-    file: 'packages/rondo-packager/src/build-version.ts',
+    file: 'packages/jde-classic-page/src/build-version.ts',
     find: "const final = releases.filter((release) => !release.includes('-'))",
     replace: 'const final: string[] = []',
     // Stopped by describeBuild's own refusal: it throws rather than give a wrong version.
@@ -56,37 +56,37 @@ export const MUTANTS: Mutant[] = [
   },
   {
     name: 'version: two releases on a commit allowed',
-    file: 'packages/rondo-packager/src/build-version.ts',
+    file: 'packages/jde-classic-page/src/build-version.ts',
     find: 'if (candidates.length > 1) {',
     replace: 'if (candidates.length > 9) {',
   },
   {
     name: 'version: leading zeros accepted',
-    file: 'packages/rondo-packager/src/build-version.ts',
+    file: 'packages/jde-classic-page/src/build-version.ts',
     find: "const NUMBER = '(?:0|[1-9]\\\\d*)'",
     replace: "const NUMBER = '\\\\d+'",
   },
   {
     name: 'version: a release zip replaced',
-    file: 'packages/rondo-packager/src/build-version.ts',
+    file: 'packages/jde-classic-page/src/build-version.ts',
     find: 'isScratch(version) ? renameSync(partial, path) : linkSync(partial, path)',
     replace: 'renameSync(partial, path)',
   },
   {
     name: 'version: every build treated as scratch',
-    file: 'packages/rondo-packager/src/build-version.ts',
+    file: 'packages/jde-classic-page/src/build-version.ts',
     find: "return version.split('+')[1]?.split('.').includes('dirty') === true",
     replace: 'return true',
   },
   {
     name: 'version: page version not checked',
-    file: 'packages/rondo-packager/src/build-version.ts',
+    file: 'packages/jde-classic-page/src/build-version.ts',
     find: 'return version !== undefined && isBuildVersion(version) ? version : undefined',
     replace: 'return version',
   },
   {
     name: 'version: tags read in columns',
-    file: 'packages/rondo-packager/src/build-version.ts',
+    file: 'packages/jde-classic-page/src/build-version.ts',
     find: "'--no-column', '--points-at'",
     replace: "'--points-at'",
     // Stopped by describeBuild's own refusal: it throws rather than give a wrong version.
@@ -94,7 +94,7 @@ export const MUTANTS: Mutant[] = [
   },
   {
     name: 'version: describe trusted over the release',
-    file: 'packages/rondo-packager/src/build-version.ts',
+    file: 'packages/jde-classic-page/src/build-version.ts',
     find: 'const release = releaseAt(git, `${tag}^{commit}`)',
     replace: 'const release = releaseOf(tag)',
   },
@@ -332,25 +332,25 @@ export const MUTANTS: Mutant[] = [
   // --- Direct AIS REST transport safety invariants ---
   {
     name: 'ais-rest: allows insecure http endpoint by default',
-    file: 'packages/rondo-host/src/ais-wire.ts',
-    find: "(options.allowInsecureHttp === true && parsed.protocol === 'http:')",
-    replace: "(parsed.protocol === 'http:')",
+    file: 'packages/jde-wire/src/operation.ts',
+    find: "(options.allowInsecureHttp === true && scheme === 'http')",
+    replace: "(scheme === 'http')",
   },
   {
     name: 'ais-rest: silently truncates grid when moreRecords is true',
-    file: 'packages/rondo-host/src/ais-wire.ts',
+    file: 'packages/jde-wire/src/grid.ts',
     find: 'if (!allowMoreRecords && hasMoreRecords(form)) {',
     replace: 'if (false) {',
   },
   {
     name: 'ais-rest: treats HTTP 5xx as plain error instead of OutcomeUnknownError',
-    file: 'packages/rondo-host/src/ais-rest-client.ts',
+    file: 'packages/jde-ais/src/ais-rest-client.ts',
     find: 'throw response.status >= 500 ? new OutcomeUnknownError(detail) : new Error(detail)',
     replace: 'throw new Error(detail)',
   },
   {
     name: 'ais-rest: ignores HTTP 444 session expiry',
-    file: 'packages/rondo-host/src/ais-rest-client.ts',
+    file: 'packages/jde-ais/src/ais-rest-client.ts',
     find: "if (response.status === 444 || (authMode === 'bearer' && response.status === 401)) {",
     replace: 'if (false) {',
   },
@@ -381,7 +381,7 @@ export const MUTANTS: Mutant[] = [
   },
   {
     name: 'orch: Golden Trace secret redaction skipped',
-    file: 'packages/rondo-orchestrator/src/golden-trace.ts',
+    file: 'packages/jde-orchestrator/src/golden-trace.ts',
     find: "out[k] = SENSITIVE_KEY_RE.test(k) ? '[REDACTED]' : redactValue(v)",
     replace: 'out[k] = redactValue(v)',
   },

@@ -1,0 +1,258 @@
+{
+  "name": "@tamesystems/jde",
+  "version": "0.1.0",
+  "description": "Cohesive JD Edwards EnterpriseOne SDK — import only the subpaths you need (@tamesystems/jde/wire, /ais, /jas, /durable, /testing, /classic-page).",
+  "license": "MIT",
+  "files": [
+    "dist",
+    "INDEX.md",
+    "README.md"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.ts",
+    "./ais": "./src/ais.ts",
+    "./ais/app-stack": "./src/ais-app-stack.ts",
+    "./ais/auth": "./src/ais-auth.ts",
+    "./ais/data-service": "./src/ais-data-service.ts",
+    "./ais/dev-proxy": "./src/ais-dev-proxy.ts",
+    "./ais/discover": "./src/ais-discover.ts",
+    "./ais/form-service": "./src/ais-form-service.ts",
+    "./ais/jargon": "./src/ais-jargon.ts",
+    "./ais/media-objects": "./src/ais-media-objects.ts",
+    "./ais/reconcile": "./src/ais-reconcile.ts",
+    "./ais/testing": "./src/ais-testing.ts",
+    "./ais/ube": "./src/ais-ube.ts",
+    "./ais/udc": "./src/ais-udc.ts",
+    "./ais/watchlist": "./src/ais-watchlist.ts",
+    "./classic-page": "./src/classic-page.ts",
+    "./classic-page/testing": "./src/classic-page-testing.ts",
+    "./classic-page/vite": "./src/classic-page-vite.ts",
+    "./durable": "./src/durable.ts",
+    "./durable/expo-sqlite": "./src/durable-expo-sqlite.ts",
+    "./durable/indexeddb": "./src/durable-indexeddb.ts",
+    "./durable/node-sqlite": "./src/durable-node-sqlite.ts",
+    "./durable/testing": "./src/durable-testing.ts",
+    "./floor": "./src/floor.ts",
+    "./floor/geo": "./src/floor-geo.ts",
+    "./floor/rfid": "./src/floor-rfid.ts",
+    "./floor/scale": "./src/floor-scale.ts",
+    "./floor/signature": "./src/floor-signature.ts",
+    "./floor/zpl": "./src/floor-zpl.ts",
+    "./jas": "./src/jas.ts",
+    "./orchestrator": "./src/orchestrator.ts",
+    "./orchestrator/analyze": "./src/orchestrator-analyze.ts",
+    "./orchestrator/studio": "./src/orchestrator-studio.ts",
+    "./testing": "./src/testing.ts",
+    "./testing/msw": "./src/testing-msw.ts",
+    "./testing/node": "./src/testing-node.ts",
+    "./wire": "./src/wire.ts",
+    "./wire/zod": "./src/wire-zod.ts"
+  },
+  "publishConfig": {
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.mts",
+        "default": "./dist/index.mjs"
+      },
+      "./ais": {
+        "types": "./dist/ais.d.mts",
+        "default": "./dist/ais.mjs"
+      },
+      "./ais/app-stack": {
+        "types": "./dist/ais-app-stack.d.mts",
+        "default": "./dist/ais-app-stack.mjs"
+      },
+      "./ais/auth": {
+        "types": "./dist/ais-auth.d.mts",
+        "default": "./dist/ais-auth.mjs"
+      },
+      "./ais/data-service": {
+        "types": "./dist/ais-data-service.d.mts",
+        "default": "./dist/ais-data-service.mjs"
+      },
+      "./ais/dev-proxy": {
+        "types": "./dist/ais-dev-proxy.d.mts",
+        "default": "./dist/ais-dev-proxy.mjs"
+      },
+      "./ais/discover": {
+        "types": "./dist/ais-discover.d.mts",
+        "default": "./dist/ais-discover.mjs"
+      },
+      "./ais/form-service": {
+        "types": "./dist/ais-form-service.d.mts",
+        "default": "./dist/ais-form-service.mjs"
+      },
+      "./ais/jargon": {
+        "types": "./dist/ais-jargon.d.mts",
+        "default": "./dist/ais-jargon.mjs"
+      },
+      "./ais/media-objects": {
+        "types": "./dist/ais-media-objects.d.mts",
+        "default": "./dist/ais-media-objects.mjs"
+      },
+      "./ais/reconcile": {
+        "types": "./dist/ais-reconcile.d.mts",
+        "default": "./dist/ais-reconcile.mjs"
+      },
+      "./ais/testing": {
+        "types": "./dist/ais-testing.d.mts",
+        "default": "./dist/ais-testing.mjs"
+      },
+      "./ais/ube": {
+        "types": "./dist/ais-ube.d.mts",
+        "default": "./dist/ais-ube.mjs"
+      },
+      "./ais/udc": {
+        "types": "./dist/ais-udc.d.mts",
+        "default": "./dist/ais-udc.mjs"
+      },
+      "./ais/watchlist": {
+        "types": "./dist/ais-watchlist.d.mts",
+        "default": "./dist/ais-watchlist.mjs"
+      },
+      "./classic-page": {
+        "types": "./dist/classic-page.d.mts",
+        "default": "./dist/classic-page.mjs"
+      },
+      "./classic-page/testing": {
+        "types": "./dist/classic-page-testing.d.mts",
+        "default": "./dist/classic-page-testing.mjs"
+      },
+      "./classic-page/vite": {
+        "types": "./dist/classic-page-vite.d.mts",
+        "default": "./dist/classic-page-vite.mjs"
+      },
+      "./durable": {
+        "types": "./dist/durable.d.mts",
+        "default": "./dist/durable.mjs"
+      },
+      "./durable/expo-sqlite": {
+        "types": "./dist/durable-expo-sqlite.d.mts",
+        "default": "./dist/durable-expo-sqlite.mjs"
+      },
+      "./durable/indexeddb": {
+        "types": "./dist/durable-indexeddb.d.mts",
+        "default": "./dist/durable-indexeddb.mjs"
+      },
+      "./durable/node-sqlite": {
+        "types": "./dist/durable-node-sqlite.d.mts",
+        "default": "./dist/durable-node-sqlite.mjs"
+      },
+      "./durable/testing": {
+        "types": "./dist/durable-testing.d.mts",
+        "default": "./dist/durable-testing.mjs"
+      },
+      "./floor": {
+        "types": "./dist/floor.d.mts",
+        "default": "./dist/floor.mjs"
+      },
+      "./floor/geo": {
+        "types": "./dist/floor-geo.d.mts",
+        "default": "./dist/floor-geo.mjs"
+      },
+      "./floor/rfid": {
+        "types": "./dist/floor-rfid.d.mts",
+        "default": "./dist/floor-rfid.mjs"
+      },
+      "./floor/scale": {
+        "types": "./dist/floor-scale.d.mts",
+        "default": "./dist/floor-scale.mjs"
+      },
+      "./floor/signature": {
+        "types": "./dist/floor-signature.d.mts",
+        "default": "./dist/floor-signature.mjs"
+      },
+      "./floor/zpl": {
+        "types": "./dist/floor-zpl.d.mts",
+        "default": "./dist/floor-zpl.mjs"
+      },
+      "./jas": {
+        "types": "./dist/jas.d.mts",
+        "default": "./dist/jas.mjs"
+      },
+      "./orchestrator": {
+        "types": "./dist/orchestrator.d.mts",
+        "default": "./dist/orchestrator.mjs"
+      },
+      "./orchestrator/analyze": {
+        "types": "./dist/orchestrator-analyze.d.mts",
+        "default": "./dist/orchestrator-analyze.mjs"
+      },
+      "./orchestrator/studio": {
+        "types": "./dist/orchestrator-studio.d.mts",
+        "default": "./dist/orchestrator-studio.mjs"
+      },
+      "./testing": {
+        "types": "./dist/testing.d.mts",
+        "default": "./dist/testing.mjs"
+      },
+      "./testing/msw": {
+        "types": "./dist/testing-msw.d.mts",
+        "default": "./dist/testing-msw.mjs"
+      },
+      "./testing/node": {
+        "types": "./dist/testing-node.d.mts",
+        "default": "./dist/testing-node.mjs"
+      },
+      "./wire": {
+        "types": "./dist/wire.d.mts",
+        "default": "./dist/wire.mjs"
+      },
+      "./wire/zod": {
+        "types": "./dist/wire-zod.d.mts",
+        "default": "./dist/wire-zod.mjs"
+      }
+    },
+    "access": "public"
+  },
+  "scripts": {
+    "build": "vp pack",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@tamesystems/durable-effects": "workspace:*",
+    "@tamesystems/floor-io": "workspace:*",
+    "@tamesystems/jde-ais": "workspace:*",
+    "@tamesystems/jde-classic-page": "workspace:*",
+    "@tamesystems/jde-jas": "workspace:*",
+    "@tamesystems/jde-orchestrator": "workspace:*",
+    "@tamesystems/jde-testing": "workspace:*",
+    "@tamesystems/jde-wire": "workspace:*"
+  },
+  "devDependencies": {
+    "@statelyai/graph": "catalog:",
+    "vite": "npm:@voidzero-dev/vite-plus-core@8.4.2000",
+    "vite-plus": "catalog:",
+    "xstate": "catalog:"
+  },
+  "peerDependencies": {
+    "@statelyai/graph": ">=2.0.0",
+    "expo-sqlite": ">=54.0.0",
+    "msw": ">=2.0.0",
+    "vite": ">=6.0.0",
+    "xstate": ">=5.0.0",
+    "zod": "^4.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@statelyai/graph": {
+      "optional": true
+    },
+    "expo-sqlite": {
+      "optional": true
+    },
+    "msw": {
+      "optional": true
+    },
+    "vite": {
+      "optional": true
+    },
+    "xstate": {
+      "optional": true
+    },
+    "zod": {
+      "optional": true
+    }
+  }
+}

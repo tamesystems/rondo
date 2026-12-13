@@ -1,0 +1,53 @@
+{
+  "name": "@tamesystems/floor-native",
+  "version": "0.1.0-alpha.0",
+  "private": true,
+  "description": "Gated Wave 2 pre-release React Native hardware bridge adapters implementing @tamesystems/floor-io ports for Zebra DataWedge, Honeywell Scan-to-Intent, UHF RFID, weigh scales, ZPL thermal printers, and camera capture",
+  "homepage": "https://github.com/tamesystems/rondo#readme",
+  "bugs": {
+    "url": "https://github.com/tamesystems/rondo/issues"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tamesystems/rondo.git",
+    "directory": "packages/floor-native"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "DEVICE_MATRIX.md"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "publishConfig": {
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.mts",
+        "default": "./dist/index.mjs"
+      }
+    },
+    "access": "public"
+  },
+  "scripts": {
+    "build": "vp pack",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@tamesystems/floor-io": "workspace:*"
+  },
+  "devDependencies": {
+    "vite-plus": "catalog:"
+  },
+  "peerDependencies": {
+    "react-native": ">=0.76.0"
+  },
+  "peerDependenciesMeta": {
+    "react-native": {
+      "optional": true
+    }
+  }
+}

@@ -21,6 +21,12 @@
     "check:statecharts": "node scripts/check-statecharts.ts",
     "dev": "pnpm --filter @tamesystems/rondo-studio dev",
     "e1:shell": "node scripts/e1-shell.ts",
+    "ecosystem:api": "node scripts/api-report.ts",
+    "ecosystem:api:update": "node scripts/api-report.ts --local",
+    "ecosystem:build": "pnpm --filter @tamesystems/jde-wire --filter @tamesystems/durable-effects --filter @tamesystems/floor-io --filter @tamesystems/floor-native --filter @tamesystems/jde-classic-page --filter @tamesystems/jde-ais --filter @tamesystems/jde-jas --filter @tamesystems/jde-orchestrator --filter @tamesystems/jde-testing --filter @tamesystems/jde build",
+    "ecosystem:gate3": "node scripts/verify-orchestrator-gate3.ts",
+    "ecosystem:pack": "node scripts/pack-ecosystem.ts",
+    "ecosystem:verify-tarballs": "node scripts/verify-tarballs.ts",
     "fuzz:browser": "pnpm run stacks:build && node scripts/browser-ltl.ts",
     "fuzz:orchestrator": "pnpm run stacks:build && node scripts/browser-ltl.ts --mode=orchestrator",
     "ignition:build": "pnpm run ignition:web:build && gradle -p packages/rondo-ignition-module build --no-daemon",
@@ -55,18 +61,24 @@
     "theme:audit": "kento audit",
     "theme:check": "kento check && kento lint && kento test && kento build --check && kento audit",
     "theme:generate": "kento build",
-    "verify": "vp check && pnpm run theme:check && pnpm run check:jde-drift && pnpm run check:statecharts && vp test run"
+    "verify": "vp check && pnpm run theme:check && pnpm run check:jde-drift && pnpm run check:statecharts && pnpm run ecosystem:build && pnpm run ecosystem:api && vp test run"
   },
   "devDependencies": {
+    "@arethetypeswrong/cli": "^0.18.5",
+    "@arethetypeswrong/core": "^0.18.5",
+    "@changesets/cli": "^3.2.0",
+    "@microsoft/api-extractor": "7.61.0",
     "@tamesystems/kento": "0.4.0",
     "@xstate/test": "catalog:",
     "fast-check": "catalog:",
     "happy-dom": "catalog:",
+    "publint": "^0.3.25",
     "remix": "catalog:",
     "typescript": "catalog:",
     "vite-plus": "catalog:",
     "xlsx": "catalog:",
-    "xstate": "catalog:"
+    "xstate": "catalog:",
+    "zod": "^4.6.7"
   },
   "engines": {
     "node": ">=24.11.0"
