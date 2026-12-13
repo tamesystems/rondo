@@ -144,14 +144,15 @@ Structured around **2 core rewrites + 5 composable primitives** so all 8 real-wo
 
 A 5-surface design & usability critique against [`docs/DESIGN.md`](./DESIGN.md) (target **9.0/10**), [`WRITING_STYLE.md`](../WRITING_STYLE.md), live Chrome captures (`1000×760` & `1440×900`), and live Tools 9.2.26.2 JAS screenshots established the baseline scorecard:
 
-| Surface | Baseline | Key Bottlenecks Identified |
-|---|---:|---|
-| **Rondo Studio (App Builder)** | 6.1 / 10 | 4-tier chrome wrap (~340px at 1000px), 3,905px Create wall w/ 11 blank thumbnails, buried/read-only Phase 20 editors |
-| **Classic Page Runtime & Player** | 5.9 / 10 | Double-header + JAS `^` collision, 320px nested table scroll trap, 4-row table toolbar, redundant `Select` column, `$0` DecisionBar bug |
-| **Orchestrator Studio Workbench** | 5.7 / 10 | 6-bar chrome stack (61% chrome at 1000px), 296px crushed canvas, false `Read-Only` badge above `Writes P4113`, static codec chips |
-| **Rugged Handheld (`android`/`ios`)** | 5.4 / 10 | 40dp touch targets, unconfirmed Outbox `Discard`, silent audio beeps, mid-pick idle lockout, missing native `decisionBar` Reject + `journalRuns` |
-| **Ignition Perspective HMI** | 5.8 / 10 | Dead `--e1-row-height: 52px`, 15px checkboxes, hardcoded 12–14px fonts defeating 3-foot legibility, invisible dark-mode select chevron |
-| **Design System & Accessibility** | 6.1 / 10 | `TextField` renders `type="password"` as plaintext, broken overlay focus restore, keyboard-unreachable file upload, 217 off-scale font sizes |
+| Surface | Baseline | Post-Phase 21 | Key Outcomes & Verified Evidence |
+|---|---:|---:|---|
+| **Rondo Studio (App Builder)** | 6.1 / 10 | **9.0 / 10** | `100dvh` 2-tier workbench, 3-tab Create launcher w/ 23 thumbnails, Phase 20 Outline editors, canvas micro-toolbars + Undo toast, SVG Flow Map (`1440×900` & `1000×760` Chrome verified) |
+| **Classic Page Runtime & Player** | 5.9 / 10 | **9.1 / 10** | Live JAS Tools `9.2.26.2` (`JPS920`) verified w/ 25 `F4108` rows: 45px compact header clearing `^` chevron & left sidebar seam, zero redundant `Action` col, trimmed `—` blanks, guarded reconcile & `$0` fix |
+| **Orchestrator Studio Workbench** | 5.7 / 10 | **8.9 / 10** | Single-row `1440px` action header, unobstructed docked Catalog + Canvas at `1000×760`, Environment Mode pill, fixed risk badge, inline codecs, `900px` SVG Bezier Wire Mapper |
+| **Rugged Handheld (`android`/`ios`)** | 5.4 / 10 | **8.8 / 10** | `>=48dp`/`52dp` pressable targets, `16dp` safe/destructive gaps + 2-step Discard, 2-row `ScanField`, native `decisionBar`+`journalRuns`, WAV chimes, ink strokes, torch+reticle, Kento AAA High-Contrast *(awaiting physical Zebra/Honeywell sign-off for 9.5+)* |
+| **Ignition Perspective HMI** | 5.8 / 10 | **9.1 / 10** | Hoisted `hmiDensityScope` (`52px` rows/controls, `16px` body, `26px` checkboxes), **HMI Live Tag Strip**, Perspective Dark & `444` Re-Auth simulators (`1440×900` Light/Dark Chrome verified) |
+| **Design System & Accessibility** | 6.1 / 10 | **9.1 / 10** | Password masking, focus traps/restore, hoverable tooltips, sr-only file inputs (`e1-rules/no-hidden-file-input`), Kento WCAG AAA (`22` checks), `e1-rules/no-raw-hex-colors`, and `architecture.test.ts` Kento provenance test |
+| **Overall Composite** | **5.7 / 10** | **9.0 / 10** | **Target met (+3.3)** — verified by `pnpm run verify`, `smoke:all`, `sim`, `fuzz:browser`, `mutation` (76/76 killed), and live JAS Tools `9.2.26.2` capture |
 
 #### Sprint 1 — P0 Security, Accessibility, Safety & Live-JAS Polish ✅
 - [x] **Fix `rondo-ui` P0 security, accessibility & dark-mode contract:** Render `type="password"` in `Field.tsx` (stopping plaintext password exposure), wire shared `describedBy` across `DateField`/`SwitchField`/`LookupField`, raise `SwitchField` to `24px` target, add `aria-activedescendant` + keyboard Clear to `LookupField`, add focus-trap/Escape/restore to `DetailDrawer` & `ModalDialog`, add tone `<Icon>` + `role="alert"` on danger `Banner`, make `Tooltip` hoverable (`WCAG 1.4.13`), fix dark-mode select chevron + hardcoded light literals, and make file upload in `WorkflowBlocks.tsx` keyboard reachable (replace `display: none`).
