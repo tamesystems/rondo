@@ -552,6 +552,8 @@ export type StackBlock =
       readonly title: string
       readonly description?: string | undefined
       readonly step?: number | undefined
+      readonly collapsible?: boolean | undefined
+      readonly defaultCollapsed?: boolean | undefined
       readonly blocks: readonly StackBlock[]
       readonly visible?: PredicateExpr | undefined
     }

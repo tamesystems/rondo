@@ -541,7 +541,8 @@ function TemplatesGallerySection(
                   </div>
                   <div mix={templateMetaPills}>
                     <span mix={templateCatPill}>{templateTargetLabel(bucket)}</span>
-                    {tpl.category !== templateTargetLabel(bucket) ? (
+                    {tpl.category !== templateTargetLabel(bucket) &&
+                    !TARGET_DUP_CATEGORIES.has(tpl.category) ? (
                       <span mix={templateCatPill}>{tpl.category}</span>
                     ) : null}
                   </div>
@@ -1353,7 +1354,15 @@ const templateCatPill = css({
   whiteSpace: 'nowrap',
 })
 const templateTitle = css({ fontSize: density.bodyFontSize, fontWeight: 600, color: color.text })
-const templateDesc = css({ fontSize: typeScale.xs, lineHeight: 1.45, padding: '0 4px' })
+const templateDesc = css({
+  fontSize: typeScale.xs,
+  lineHeight: 1.4,
+  padding: '0 4px',
+  display: '-webkit-box',
+  WebkitLineClamp: 3,
+  WebkitBoxOrient: 'vertical',
+  overflow: 'hidden',
+})
 const introCopy = css({ margin: 0, fontSize: typeScale.sm, lineHeight: 1.45 })
 const buttonRow = css({ display: 'flex', gap: '8px' })
 const discoverBar = css({ display: 'flex', flexWrap: 'wrap', gap: '12px', alignItems: 'end' })

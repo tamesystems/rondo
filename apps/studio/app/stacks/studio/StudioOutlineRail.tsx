@@ -42,7 +42,7 @@ const BLOCK_LABEL_BY_KIND: {
   readonly [K in StackBlock['kind']]: (block: Extract<StackBlock, { kind: K }>) => string
 } = {
   section: (b) => b.title,
-  split: (b) => `Split (${b.left.length} / ${b.right.length})`,
+  split: (b) => `Two columns (${b.left.length}:${b.right.length})`,
   table: (b) => b.title,
   chart: (b) => b.title,
   attachments: (b) => b.title,
@@ -92,7 +92,7 @@ function OutlineItem(options: {
       type="button"
       title={options.label}
       aria-current={options.selected ? 'true' : undefined}
-      style={{ paddingLeft: `${8 + (options.indent ?? 0) * 12}px` }}
+      style={{ paddingLeft: `${8 + (options.indent ?? 0) * 9}px` }}
       mix={[
         railItem,
         options.selected ? railItemSelected : undefined,

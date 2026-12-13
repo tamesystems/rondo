@@ -67,6 +67,8 @@ function buildLotQaDetailBlocks(): readonly StackBlock[] {
       kind: 'section',
       id: 'lot-custom-disposition',
       title: 'Custom Lot Status & Audit Note',
+      collapsible: true,
+      defaultCollapsed: true,
       visible: { op: 'nonEmpty', value: { $state: 'selectedLot.F4108_LOTN' } },
       blocks: [
         {

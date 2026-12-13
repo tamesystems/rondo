@@ -717,6 +717,27 @@ function renderTableFillToggleButton(options: {
   )
 }
 
+function renderIdleBulkButton(
+  block: Extract<StackBlock, { kind: 'table' }>,
+  isEditor: boolean,
+  selectedCount: number,
+): RemixNode {
+  if (isEditor || block.bulkAction === undefined || selectedCount > 0) {
+    return null
+  }
+  return (
+    <Button
+      size="sm"
+      variant="secondary"
+      disabled
+      ariaLabel={`Check rows below to ${block.bulkAction.label.toLowerCase()}`}
+      onPress={() => undefined}
+    >
+      {block.bulkAction.label}
+    </Button>
+  )
+}
+
 function renderTableRightTools(options: {
   readonly block: Extract<StackBlock, { kind: 'table' }>
   readonly visibleColumns: readonly TableColumnSpec[]
@@ -732,6 +753,7 @@ function renderTableRightTools(options: {
   readonly viewOpen: boolean
   readonly viewOpenKey: string
   readonly hasCustomView: boolean
+  readonly selectedCount: number
   readonly callbacks: BlockCallbacks
 }): RemixNode {
   const {
@@ -749,6 +771,7 @@ function renderTableRightTools(options: {
     viewOpen,
     viewOpenKey,
     hasCustomView,
+    selectedCount,
     callbacks,
   } = options
   const editor = callbacks.editor
@@ -809,6 +832,7 @@ function renderTableRightTools(options: {
         hasCustomView,
         callbacks,
       })}
+      {renderIdleBulkButton(block, isEditor, selectedCount)}
       {showExport ? (
         <>
           <Button
@@ -893,6 +917,7 @@ function renderTableControls(options: {
   readonly viewOpen: boolean
   readonly viewOpenKey: string
   readonly hasCustomView: boolean
+  readonly selectedCount: number
   readonly callbacks: BlockCallbacks
 }): RemixNode {
   const { block, callbacks } = options
@@ -1025,36 +1050,33 @@ function renderBulkSelectionBar(options: {
     return null
   }
   const count = selectedRows.length
+  if (count === 0) {
+    return null
+  }
   return (
     <div mix={bulkBarWrap}>
-      <div mix={[bulkBar, count > 0 ? bulkBarActive : undefined]}>
-        <span mix={bulkCountText}>
-          {count === 0
-            ? 'Check rows below to run a bulk action.'
-            : `${count} ${count === 1 ? 'row' : 'rows'} selected`}
-        </span>
+      <div mix={[bulkBar, bulkBarActive]}>
+        <span mix={bulkCountText}>{`${count} ${count === 1 ? 'row' : 'rows'} selected`}</span>
         <div mix={bulkBtns}>
-          {count > 0 ? (
-            <Button
-              size="sm"
-              variant="ghost"
-              disabled={callbacks.busy}
-              onPress={() => callbacks.onSetState(selectKey, [])}
-            >
-              Clear
-            </Button>
-          ) : null}
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={callbacks.busy}
+            onPress={() => callbacks.onSetState(selectKey, [])}
+          >
+            Clear
+          </Button>
           <Button
             size="sm"
             variant="primary"
-            disabled={count === 0 || callbacks.busy}
+            disabled={callbacks.busy}
             onPress={() =>
               callbacks.onRunBulkAction?.(bulk, selectedRows, () =>
                 callbacks.onSetState(selectKey, []),
               )
             }
           >
-            {count > 0 ? `${bulk.label} (${count})` : bulk.label}
+            {`${bulk.label} (${count})`}
           </Button>
         </div>
       </div>
@@ -2512,6 +2534,7 @@ export function renderTableBlock(
         viewOpen: vp.viewOpen,
         viewOpenKey: vp.viewOpenKey,
         hasCustomView: vp.hasCustomView,
+        selectedCount: sel.selectedRows.length,
         callbacks,
       })}
       {renderTableRuntimeBanners(block, allRows, ctx, isEditor, callbacks)}

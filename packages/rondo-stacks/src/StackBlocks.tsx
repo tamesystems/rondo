@@ -1,8 +1,10 @@
-import type { RemixNode } from 'remix/component'
+import { css, on, type RemixNode } from 'remix/component'
 
-import { Section } from '@tamesystems/rondo-ui'
+import { card, color, Icon, Section } from '@tamesystems/rondo-ui'
 
 import {
+  factsCard,
+  factsTitle,
   splitEqual,
   splitGrid,
   splitRightPane,
@@ -27,7 +29,7 @@ import {
   renderDecisionBarBlock,
   renderFileUploadBlock,
 } from './blocks/WorkflowBlocks.tsx'
-import type { EvalContext } from './eval.ts'
+import { readPath, type EvalContext } from './eval.ts'
 import type { StackBlock } from './spec.ts'
 
 export type {
@@ -107,6 +109,73 @@ function renderSplitBlock(
   )
 }
 
+function renderSectionBlock(
+  b: Extract<StackBlock, { kind: 'section' }>,
+  ctx: EvalContext,
+  cb: BlockCallbacks,
+): RemixNode {
+  const children = (
+    <div mix={stackGap}>
+      {renderContainerBlocks({
+        blocks: b.blocks,
+        ctx,
+        callbacks: cb,
+        emptyPrompt: 'This section has no blocks yet. Add a block or drag one in.',
+        emptyButtonLabel: '+ Add block to section',
+        parentBlockId: b.id,
+        targetLabel: b.title || 'section',
+      })}
+    </div>
+  )
+  if (b.collapsible === true && cb.editor === undefined) {
+    const stateKey = `__sec_open_${b.id}`
+    const stored = readPath(ctx.state, stateKey)
+    const isOpen = typeof stored === 'boolean' ? stored : b.defaultCollapsed !== true
+    return (
+      <section key={b.id} mix={[card, factsCard]}>
+        <button
+          type="button"
+          aria-expanded={isOpen}
+          mix={[collapsibleSectionBtn, on('click', () => cb.onSetState(stateKey, !isOpen))]}
+        >
+          <Icon
+            name={isOpen ? 'chevronDown' : 'chevronRight'}
+            size={14}
+            color={color.textSecondary}
+          />
+          <span mix={factsTitle}>{b.title}</span>
+        </button>
+        {isOpen ? children : null}
+      </section>
+    )
+  }
+  return (
+    <Section key={b.id} step={b.step} title={b.title} state="current" description={b.description}>
+      {children}
+    </Section>
+  )
+}
+
+const collapsibleSectionBtn = css({
+  appearance: 'none',
+  margin: 0,
+  padding: 0,
+  border: 'none',
+  background: 'transparent',
+  display: 'flex',
+  alignItems: 'center',
+  gap: '6px',
+  width: '100%',
+  textAlign: 'left',
+  cursor: 'pointer',
+  color: color.text,
+  '&:focus-visible': {
+    outline: `2px solid ${color.focus}`,
+    outlineOffset: '2px',
+    borderRadius: '4px',
+  },
+})
+
 const BLOCK_RENDERERS: {
   readonly [K in StackBlock['kind']]: (
     block: Extract<StackBlock, { kind: K }>,
@@ -115,21 +184,7 @@ const BLOCK_RENDERERS: {
   ) => RemixNode
 } = {
   banner: (b, ctx) => renderBannerBlock(b, ctx),
-  section: (b, ctx, cb) => (
-    <Section key={b.id} step={b.step} title={b.title} state="current" description={b.description}>
-      <div mix={stackGap}>
-        {renderContainerBlocks({
-          blocks: b.blocks,
-          ctx,
-          callbacks: cb,
-          emptyPrompt: 'This section has no blocks yet. Add a block or drag one in.',
-          emptyButtonLabel: '+ Add block to section',
-          parentBlockId: b.id,
-          targetLabel: b.title || 'section',
-        })}
-      </div>
-    </Section>
-  ),
+  section: (b, ctx, cb) => renderSectionBlock(b, ctx, cb),
   split: (b, ctx, cb) => renderSplitBlock(b, ctx, cb),
   form: (b, ctx, cb) => renderFormBlock(b, ctx, cb),
   facts: (b, ctx, cb) => renderFactsBlock(b, ctx, cb.editor !== undefined),

@@ -313,6 +313,8 @@ function renderSettingsSection(options: {
 function renderCopilotBody(options: {
   readonly turns: readonly CopilotTurn[]
   readonly spec: StackSpec
+  readonly needsKey: boolean
+  readonly copiedQuickPrompt: string | undefined
   readonly onSelectQuickPrompt: (prompt: string) => void
   readonly onApplyTurn: (turnId: number, nextSpec: StackSpec) => void
   readonly onInspect: (rawJson: string) => void
@@ -321,17 +323,30 @@ function renderCopilotBody(options: {
     return (
       <div mix={emptyBox}>
         <p mix={[muted, emptyCopy]}>
-          Ask Co-Pilot to add E1 or Android handheld cards, barcode scan rules, DataBrowse lookups,
-          or fix preflight lint warnings. Every proposed patch is lint-checked before applying.
+          {options.needsKey
+            ? 'Configure an API key above to run prompts directly, or click any starter below to copy a ready-to-paste prompt for your own LLM.'
+            : 'Ask Co-Pilot to add E1 or Android handheld cards, barcode scan rules, DataBrowse lookups, or fix preflight lint warnings. Every proposed patch is lint-checked before applying.'}
         </p>
+        {options.copiedQuickPrompt ? (
+          <Banner
+            tone="success"
+            headline="Prompt copied to clipboard"
+            guidance={`Paste into your LLM for "${options.copiedQuickPrompt}", then click Apply JSON patch below.`}
+          />
+        ) : null}
         <div mix={chipList}>
           {QUICK_PROMPTS.map((q) => (
             <button
               key={q}
               type="button"
-              mix={[quickChip, on('click', () => options.onSelectQuickPrompt(q))]}
+              mix={[
+                quickChip,
+                options.needsKey ? quickChipKeyless : undefined,
+                on('click', () => options.onSelectQuickPrompt(q)),
+              ]}
             >
-              {q}
+              <span>{q}</span>
+              {options.needsKey ? <span mix={quickChipTag}>Copy prompt</span> : null}
             </button>
           ))}
         </div>
@@ -362,8 +377,36 @@ function resolveComposerHint(config: AiCopilotConfig): string {
   const needsKey =
     AI_COPILOT_PRESETS[config.provider].requiresKey && (config.apiKey ?? '').trim() === ''
   return needsKey
-    ? 'Add an API key in AI Settings, then enter a prompt'
+    ? 'Click Configure key above, or use the keyless Copy prompt / Apply patch tools below'
     : 'Type a request or pick a suggestion above'
+}
+
+function renderKeylessHandoffCard(options: {
+  readonly copiedBasePrompt: boolean
+  readonly onCopyCatalogPrompt: () => void
+  readonly onOpenApplyPatch: () => void
+}): RemixNode {
+  return (
+    <div mix={keylessCard}>
+      <div mix={keylessText}>
+        <strong mix={proposalTitle}>No API key? Use any external LLM</strong>
+        <span mix={[muted, composerHint]}>
+          Copy this Stack&apos;s schema prompt, paste into ChatGPT / Claude / Gemini, then paste the
+          JSON patch back here.
+        </span>
+      </div>
+      <div mix={proposalActions}>
+        <Button size="sm" variant="secondary" onPress={options.onCopyCatalogPrompt}>
+          <Icon name={options.copiedBasePrompt ? 'check' : 'copy'} size={13} />
+          {options.copiedBasePrompt ? 'Copied prompt' : 'Copy prompt'}
+        </Button>
+        <Button size="sm" variant="secondary" onPress={options.onOpenApplyPatch}>
+          <Icon name="code" size={13} />
+          Apply JSON patch
+        </Button>
+      </div>
+    </div>
+  )
 }
 
 function renderCopilotComposer(options: {
@@ -429,6 +472,8 @@ export function AiCopilotDrawer(handle: Handle<AiCopilotDrawerProps>) {
   let draft = ''
   let busy = false
   let error: string | undefined
+  let copiedQuickPrompt: string | undefined
+  let copiedBasePrompt = false
   let nextSeq = 1
 
   const rerender = () => requestRender(handle)
@@ -476,6 +521,8 @@ export function AiCopilotDrawer(handle: Handle<AiCopilotDrawerProps>) {
 
   return () => {
     const props = handle.props
+    const needsKey =
+      AI_COPILOT_PRESETS[config.provider].requiresKey && (config.apiKey ?? '').trim() === ''
     return (
       <DetailDrawer
         title="AI Co-Pilot"
@@ -506,8 +553,16 @@ export function AiCopilotDrawer(handle: Handle<AiCopilotDrawerProps>) {
           {renderCopilotBody({
             turns,
             spec: props.spec,
+            needsKey,
+            copiedQuickPrompt,
             onSelectQuickPrompt: (q) => {
-              draft = q
+              if (needsKey) {
+                const fullPrompt = `${buildStackCatalogPrompt({ currentSpec: props.spec })}\n\nRequest: ${q}`
+                void navigator.clipboard?.writeText(fullPrompt).catch(() => undefined)
+                copiedQuickPrompt = q
+              } else {
+                draft = q
+              }
               rerender()
             },
             onApplyTurn: (turnId, nextSpec) => {
@@ -529,12 +584,25 @@ export function AiCopilotDrawer(handle: Handle<AiCopilotDrawerProps>) {
             onClear: () => {
               turns = []
               error = undefined
+              copiedQuickPrompt = undefined
               rerender()
             },
             onSend: () => {
               void sendPrompt(draft)
             },
           })}
+          {needsKey
+            ? renderKeylessHandoffCard({
+                copiedBasePrompt,
+                onCopyCatalogPrompt: () => {
+                  const fullPrompt = buildStackCatalogPrompt({ currentSpec: props.spec })
+                  void navigator.clipboard?.writeText(fullPrompt).catch(() => undefined)
+                  copiedBasePrompt = true
+                  rerender()
+                },
+                onOpenApplyPatch: () => props.onInspectInPatchModal(''),
+              })
+            : null}
         </div>
       </DetailDrawer>
     )
@@ -577,6 +645,10 @@ const quickChip = css({
   appearance: 'none',
   fontFamily: 'inherit',
   textAlign: 'left',
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '8px',
   padding: '8px 10px',
   borderRadius: '6px',
   border: `1px solid ${color.border}`,
@@ -587,6 +659,29 @@ const quickChip = css({
   cursor: 'pointer',
   '&:hover': { borderColor: color.brand, background: color.brandTint },
   '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+})
+const quickChipKeyless = css({
+  borderStyle: 'dashed',
+  background: color.surfaceSubtle,
+})
+const quickChipTag = css({
+  flexShrink: 0,
+  fontSize: typeScale.xxs,
+  fontWeight: 600,
+  color: color.brand,
+  whiteSpace: 'nowrap',
+})
+const keylessCard = css({
+  display: 'grid',
+  gap: '8px',
+  padding: '10px 12px',
+  borderRadius: '6px',
+  border: `1px solid ${color.border}`,
+  background: color.surfaceSubtle,
+})
+const keylessText = css({
+  display: 'grid',
+  gap: '2px',
 })
 const transcriptList = css({ display: 'grid', gap: '10px', maxHeight: '420px', overflowY: 'auto' })
 const turnBubble = css({

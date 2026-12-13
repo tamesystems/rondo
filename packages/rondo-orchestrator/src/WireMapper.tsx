@@ -97,7 +97,9 @@ function renderLoopStrip(
 function renderSourceColumn(
   sources: readonly UpstreamVariableItem[],
   armedSource: string | undefined,
+  hoveredSource: string | undefined,
   onSelectSource: (path: string | undefined) => void,
+  onHoverSource: (path: string | undefined) => void,
 ): RemixNode {
   return (
     <div mix={laneBox}>
@@ -110,6 +112,7 @@ function renderSourceColumn(
       <div mix={laneList}>
         {sources.map((src) => {
           const isArmed = armedSource === src.path
+          const isHovered = hoveredSource === src.path
           return (
             <button
               key={src.path}
@@ -117,7 +120,11 @@ function renderSourceColumn(
               data-wire-source={src.path}
               aria-pressed={isArmed}
               mix={[
-                isArmed ? sourcePillActive : sourcePill,
+                isArmed || isHovered ? sourcePillActive : sourcePill,
+                on('mouseenter', () => onHoverSource(src.path)),
+                on('mouseleave', () => onHoverSource(undefined)),
+                on('focus', () => onHoverSource(src.path)),
+                on('blur', () => onHoverSource(undefined)),
                 on('click', () => onSelectSource(isArmed ? undefined : src.path)),
               ]}
             >
@@ -131,25 +138,55 @@ function renderSourceColumn(
   )
 }
 
+function formatSourceCaption(
+  sourcePath: string,
+  targetInput: string,
+  transform: WireTransformKind,
+): string {
+  if (!sourcePath) {
+    return '(unmapped)'
+  }
+  return sourcePath === targetInput && transform === 'raw' ? '← same name' : `← ${sourcePath}`
+}
+
 function renderTargetRow(options: {
   readonly step: OrchestrationStepNode
   readonly tr: StepTransformation
   readonly idx: number
   readonly armedSource: string | undefined
+  readonly activeWire: boolean
   readonly samplePayload: Readonly<Record<string, unknown>>
+  readonly onHoverTarget: (sourcePath: string | undefined, idx: number | undefined) => void
   readonly onWireArmed: (idx: number) => void
   readonly onUpsert: WireMapperProps['onUpsertTransformation']
   readonly onRemove: WireMapperProps['onRemoveTransformation']
 }): RemixNode {
-  const { step, tr, idx, armedSource, samplePayload, onWireArmed, onUpsert, onRemove } = options
+  const {
+    step,
+    tr,
+    idx,
+    armedSource,
+    activeWire,
+    samplePayload,
+    onHoverTarget,
+    onWireArmed,
+    onUpsert,
+    onRemove,
+  } = options
   const parsed = parseWireExpression(tr.mapFrom)
   const preview = previewWireMapping(tr, samplePayload)
   const hasConcretePreview = preview !== '' && preview !== '(runtime value)'
+  const sourceCaption = formatSourceCaption(parsed.sourcePath, tr.input, parsed.transform)
   return (
     <div
       key={`${tr.input}-${idx}`}
       data-wire-target={String(idx)}
-      mix={[targetCard, ...(armedSource ? [targetCardReady] : [])]}
+      mix={[
+        targetCard,
+        ...(armedSource || activeWire ? [targetCardReady] : []),
+        on('mouseenter', () => onHoverTarget(parsed.sourcePath || undefined, idx)),
+        on('mouseleave', () => onHoverTarget(undefined, undefined)),
+      ]}
     >
       <div mix={targetTop}>
         <TextInput
@@ -180,7 +217,7 @@ function renderTargetRow(options: {
       </div>
       <div mix={wireRow}>
         <code mix={[sourceTag, !parsed.sourcePath ? sourceTagUnmapped : undefined]}>
-          {parsed.sourcePath ? `← ${parsed.sourcePath}` : '(unmapped)'}
+          {sourceCaption}
         </code>
         {hasConcretePreview ? (
           <code mix={previewCode} title={`Sample preview: ${preview}`}>
@@ -208,6 +245,8 @@ function renderTargetRow(options: {
 
 interface MeasuredWire {
   readonly key: string
+  readonly srcPath: string
+  readonly dstIdx: number
   readonly x1: number
   readonly y1: number
   readonly x2: number
@@ -294,6 +333,8 @@ function measureDomWires(
     }
     measured.push({
       key: `${wire.srcIdx}-${wire.dstIdx}`,
+      srcPath: wire.srcPath,
+      dstIdx: wire.dstIdx,
       x1: Math.round(srcRect.right - gridRect.left),
       y1: Math.round(srcRect.top + srcRect.height / 2 - gridRect.top),
       x2: Math.round(dstRect.left - gridRect.left),
@@ -319,7 +360,10 @@ function renderBezierWireOverlay(
   sources: readonly UpstreamVariableItem[],
   transformations: readonly StepTransformation[],
   measured: MeasuredWireOverlay | undefined,
+  activeSource: string | undefined,
+  activeTargetIdx: number | undefined,
 ): RemixNode {
+  const hasFocus = activeSource !== undefined || activeTargetIdx !== undefined
   if (measured !== undefined) {
     return (
       <svg
@@ -331,19 +375,21 @@ function renderBezierWireOverlay(
         {measured.wires.map((w) => {
           const span = Math.max(24, (w.x2 - w.x1) * 0.48)
           const d = `M ${w.x1} ${w.y1} C ${w.x1 + span} ${w.y1}, ${w.x2 - span} ${w.y2}, ${w.x2} ${w.y2}`
+          const isHighlighted =
+            !hasFocus || w.srcPath === activeSource || w.dstIdx === activeTargetIdx
           return (
-            <g key={w.key}>
+            <g key={w.key} style={{ opacity: isHighlighted ? 1 : 0.22 }}>
               <path
                 d={d}
                 fill="none"
                 stroke={color.brand}
-                stroke-width="2"
+                stroke-width={hasFocus && isHighlighted ? '2.75' : '1.75'}
                 stroke-linecap="round"
               />
               <circle
                 cx={w.x1}
                 cy={w.y1}
-                r="4"
+                r={hasFocus && isHighlighted ? '4.5' : '3.5'}
                 fill={color.brand}
                 stroke={color.surface}
                 stroke-width="1.5"
@@ -351,7 +397,7 @@ function renderBezierWireOverlay(
               <circle
                 cx={w.x2}
                 cy={w.y2}
-                r="4"
+                r={hasFocus && isHighlighted ? '4.5' : '3.5'}
                 fill={color.brand}
                 stroke={color.surface}
                 stroke-width="1.5"
@@ -401,7 +447,10 @@ function renderTargetColumn(options: {
   readonly sources: readonly UpstreamVariableItem[]
   readonly autoMatches: ReturnType<typeof computeAutoWireMatches>
   readonly armedSource: string | undefined
+  readonly activeSource: string | undefined
+  readonly activeTargetIdx: number | undefined
   readonly samplePayload: Readonly<Record<string, unknown>>
+  readonly onHoverTarget: (sourcePath: string | undefined, idx: number | undefined) => void
   readonly onUpsertTransformation: WireMapperProps['onUpsertTransformation']
   readonly onRemoveTransformation: WireMapperProps['onRemoveTransformation']
   readonly onClearArmed: () => void
@@ -411,7 +460,10 @@ function renderTargetColumn(options: {
     sources,
     autoMatches,
     armedSource,
+    activeSource,
+    activeTargetIdx,
     samplePayload,
+    onHoverTarget,
     onUpsertTransformation,
     onRemoveTransformation,
     onClearArmed,
@@ -467,13 +519,19 @@ function renderTargetColumn(options: {
                   Number.MAX_SAFE_INTEGER,
               }))
               .sort((a, b) => a.srcOrder - b.srcOrder || a.idx - b.idx)
-            return ordered.map(({ tr, idx }) =>
-              renderTargetRow({
+            return ordered.map(({ tr, idx }) => {
+              const parsedSrc = parseWireExpression(tr.mapFrom).sourcePath
+              const activeWire =
+                activeTargetIdx === idx ||
+                (activeSource !== undefined && parsedSrc === activeSource)
+              return renderTargetRow({
                 step,
                 tr,
                 idx,
                 armedSource,
+                activeWire,
                 samplePayload,
+                onHoverTarget,
                 onWireArmed: (targetIdx) => {
                   if (!armedSource) {
                     return
@@ -491,8 +549,8 @@ function renderTargetColumn(options: {
                 },
                 onUpsert: onUpsertTransformation,
                 onRemove: onRemoveTransformation,
-              }),
-            )
+              })
+            })
           })()}
         </div>
       )}
@@ -503,6 +561,8 @@ function renderTargetColumn(options: {
 /** Interactive split-pane Visual Wire Mapper & DataSet Loop editor for orchestration step inputs. */
 export function WireMapper(handle: Handle<WireMapperProps>) {
   let armedSource: string | undefined
+  let hoveredSource: string | undefined
+  let hoveredTargetIdx: number | undefined
   let gridEl: HTMLDivElement | undefined
   let measuredOverlay: MeasuredWireOverlay | undefined
   let lastLayoutKey = ''
@@ -580,15 +640,31 @@ export function WireMapper(handle: Handle<WireMapperProps>) {
             }),
           ]}
         >
-          {renderSourceColumn(sources, armedSource, (next) => {
-            armedSource = next
-            onRender()
-          })}
+          {renderSourceColumn(
+            sources,
+            armedSource,
+            hoveredSource,
+            (next) => {
+              armedSource = next
+              onRender()
+            },
+            (src) => {
+              hoveredSource = src
+              hoveredTargetIdx = undefined
+              onRender()
+            },
+          )}
 
           {measuredOverlay !== undefined ? (
             <div aria-hidden="true" mix={wireSpacerCol} />
           ) : (
-            renderBezierWireOverlay(sources, step.transformations, undefined)
+            renderBezierWireOverlay(
+              sources,
+              step.transformations,
+              undefined,
+              hoveredSource ?? armedSource,
+              hoveredTargetIdx,
+            )
           )}
 
           {renderTargetColumn({
@@ -596,7 +672,14 @@ export function WireMapper(handle: Handle<WireMapperProps>) {
             sources,
             autoMatches,
             armedSource,
+            activeSource: hoveredSource ?? armedSource,
+            activeTargetIdx: hoveredTargetIdx,
             samplePayload,
+            onHoverTarget: (src, idx) => {
+              hoveredSource = src
+              hoveredTargetIdx = idx
+              onRender()
+            },
             onUpsertTransformation,
             onRemoveTransformation,
             onClearArmed: () => {
@@ -606,7 +689,13 @@ export function WireMapper(handle: Handle<WireMapperProps>) {
           })}
 
           {measuredOverlay !== undefined
-            ? renderBezierWireOverlay(sources, step.transformations, measuredOverlay)
+            ? renderBezierWireOverlay(
+                sources,
+                step.transformations,
+                measuredOverlay,
+                hoveredSource ?? armedSource,
+                hoveredTargetIdx,
+              )
             : null}
         </div>
       </div>
@@ -830,14 +919,21 @@ const wireConnectBtn = css({
 const miniRemoveBtn = css({
   appearance: 'none',
   flexShrink: 0,
-  padding: '1px 5px',
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  width: '26px',
+  height: '26px',
+  padding: 0,
   borderRadius: '4px',
   border: `1px solid ${color.border}`,
   background: color.surface,
   color: color.danger,
-  fontSize: typeScale.xxs,
+  fontSize: typeScale.sm,
   fontWeight: 700,
   cursor: 'pointer',
+  '&:hover': { background: color.dangerTint, borderColor: color.danger },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
 })
 const wireRow = css({
   display: 'flex',

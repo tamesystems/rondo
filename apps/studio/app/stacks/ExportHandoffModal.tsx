@@ -10,6 +10,7 @@ import {
   resolveStackTargets,
   type LintFinding,
   type StackSpec,
+  type StackTarget,
 } from '@tamesystems/rondo-stacks'
 import {
   Banner,
@@ -67,6 +68,7 @@ export interface ExportHandoffModalProps {
   readonly result?: ExportHandoffResult | undefined
   readonly warnings?: readonly LintFinding[] | undefined
   readonly busy?: boolean | undefined
+  readonly onEnableTarget?: ((target: StackTarget) => void) | undefined
   readonly onRedownloadZip: () => void
   readonly onDownloadJson: () => void
   readonly onClose: () => void
@@ -139,6 +141,19 @@ function renderExportBanner(result: ExportHandoffResult | undefined) {
   )
 }
 
+const TARGET_FRIENDLY_NAMES: Readonly<Record<StackTarget, string>> = {
+  e1: 'Classic Page (E1)',
+  android: 'Android Handheld',
+  ios: 'iOS Handheld',
+  ignition: 'Ignition Perspective',
+}
+
+function formatFriendlyTargets(spec: StackSpec): string {
+  return resolveStackTargets(spec)
+    .map((t) => TARGET_FRIENDLY_NAMES[t])
+    .join(', ')
+}
+
 function renderSummaryStrip(spec: StackSpec, warnings: readonly LintFinding[]) {
   const orchCount = Object.keys(spec.orchestrations).length
   const hasWrites = Object.values(spec.orchestrations).some((b) => b.mode === 'mutation')
@@ -155,7 +170,7 @@ function renderSummaryStrip(spec: StackSpec, warnings: readonly LintFinding[]) {
       <div mix={summaryMain}>
         <strong mix={summaryTitle}>{spec.meta.title}</strong>
         <span mix={[muted, summaryMeta]}>
-          {`${spec.cards.length} ${cardNoun} · ${orchCount} ${orchNoun} · ${hasWrites ? 'Read + Write' : 'Read-only'} · Targets: ${resolveStackTargets(spec).join(' + ')}`}
+          {`${spec.cards.length} ${cardNoun} · ${orchCount} ${orchNoun} · ${hasWrites ? 'Read + Write' : 'Read-only'} · Targets: ${formatFriendlyTargets(spec)}`}
         </span>
       </div>
       <StatusBadge
@@ -565,12 +580,35 @@ interface ExportModalState {
   ignitionConfig: IgnitionExportConfig
 }
 
+function renderDisabledTargetCallout(
+  target: StackTarget,
+  onEnableTarget?: (target: StackTarget) => void,
+) {
+  const label = TARGET_FRIENDLY_NAMES[target]
+  return (
+    <div mix={disabledTargetBox}>
+      <div mix={disabledTargetRow}>
+        <StatusBadge tone="warning" icon="alert" label={`${label} target not enabled`} />
+        {onEnableTarget ? (
+          <Button size="sm" variant="primary" onPress={() => onEnableTarget(target)}>
+            {`Enable ${label}`}
+          </Button>
+        ) : null}
+      </div>
+      <span mix={[muted, summaryMeta]}>
+        {`Add ${label} to this Stack's declared targets to run ${label}-specific preflight checks and mark it ready for deployment.`}
+      </span>
+    </div>
+  )
+}
+
 function renderActiveExportTab(options: {
   readonly st: ExportModalState
   readonly spec: StackSpec
   readonly result: ExportHandoffResult | undefined
   readonly warnings: readonly LintFinding[]
   readonly busy: boolean
+  readonly onEnableTarget?: ((target: StackTarget) => void) | undefined
   readonly onExportClassic: () => void
   readonly onRender: () => void
   readonly onDownloadAndroidZip: () => void
@@ -582,74 +620,91 @@ function renderActiveExportTab(options: {
     result,
     warnings,
     busy,
+    onEnableTarget,
     onExportClassic,
     onRender,
     onDownloadAndroidZip,
     onDownloadIgnitionZip,
   } = options
+  const declared = new Set(resolveStackTargets(spec))
   const copyCmd = (kind: 'bake' | 'eject', cmd: string) => {
     void navigator.clipboard?.writeText(cmd).catch(() => undefined)
     st.copiedCmd = kind
     onRender()
   }
   if (st.activeTab === 'e1') {
-    return renderClassicPageTab({
-      spec,
-      result,
-      warnings,
-      busy,
-      copiedRunbook: st.copiedRunbook,
-      showRunbookPreview: st.showRunbookPreview,
-      showDevHandoff: st.showDevHandoff,
-      copiedCmd: st.copiedCmd,
-      onExportClassic,
-      onCopyRunbook: () => {
-        void navigator.clipboard
-          ?.writeText(buildCncRunbookMarkdown(spec, buildVersion))
-          .catch(() => undefined)
-        st.copiedRunbook = true
-        onRender()
-      },
-      onToggleRunbook: () => {
-        st.showRunbookPreview = !st.showRunbookPreview
-        onRender()
-      },
-      onToggleDevHandoff: () => {
-        st.showDevHandoff = !st.showDevHandoff
-        onRender()
-      },
-      onCopyCommand: copyCmd,
-    })
+    return (
+      <>
+        {!declared.has('e1') ? renderDisabledTargetCallout('e1', onEnableTarget) : null}
+        {renderClassicPageTab({
+          spec,
+          result,
+          warnings,
+          busy,
+          copiedRunbook: st.copiedRunbook,
+          showRunbookPreview: st.showRunbookPreview,
+          showDevHandoff: st.showDevHandoff,
+          copiedCmd: st.copiedCmd,
+          onExportClassic,
+          onCopyRunbook: () => {
+            void navigator.clipboard
+              ?.writeText(buildCncRunbookMarkdown(spec, buildVersion))
+              .catch(() => undefined)
+            st.copiedRunbook = true
+            onRender()
+          },
+          onToggleRunbook: () => {
+            st.showRunbookPreview = !st.showRunbookPreview
+            onRender()
+          },
+          onToggleDevHandoff: () => {
+            st.showDevHandoff = !st.showDevHandoff
+            onRender()
+          },
+          onCopyCommand: copyCmd,
+        })}
+      </>
+    )
   }
   if (st.activeTab === 'android') {
-    return renderAndroidExportTab({
-      spec,
-      config: st.androidConfig,
-      busy: st.androidBusy,
-      notice: st.androidNotice,
-      copiedCmd: st.copiedCmd,
-      onChangeConfig: (patch) => {
-        st.androidConfig = { ...st.androidConfig, ...patch }
-        onRender()
-      },
-      onDownloadAndroidZip,
-      onCopyCommand: copyCmd,
-    })
+    return (
+      <>
+        {!declared.has('android') ? renderDisabledTargetCallout('android', onEnableTarget) : null}
+        {renderAndroidExportTab({
+          spec,
+          config: st.androidConfig,
+          busy: st.androidBusy,
+          notice: st.androidNotice,
+          copiedCmd: st.copiedCmd,
+          onChangeConfig: (patch) => {
+            st.androidConfig = { ...st.androidConfig, ...patch }
+            onRender()
+          },
+          onDownloadAndroidZip,
+          onCopyCommand: copyCmd,
+        })}
+      </>
+    )
   }
-  return renderIgnitionExportTab({
-    spec,
-    config: st.ignitionConfig,
-    busy: st.ignitionBusy,
-    notice: st.ignitionNotice,
-    copiedCmd: st.copiedCmd,
-    onChangeConfig: (patch) => {
-      st.ignitionConfig = { ...st.ignitionConfig, ...patch }
-      onRender()
-    },
-    onDownloadBakedZip: () => onDownloadIgnitionZip('baked'),
-    onDownloadLauncherZip: () => onDownloadIgnitionZip('catalog'),
-    onCopyCommand: copyCmd,
-  })
+  return (
+    <>
+      {!declared.has('ignition') ? renderDisabledTargetCallout('ignition', onEnableTarget) : null}
+      {renderIgnitionExportTab({
+        spec,
+        config: st.ignitionConfig,
+        busy: st.ignitionBusy,
+        notice: st.ignitionNotice,
+        copiedCmd: st.copiedCmd,
+        onChangeConfig: (patch) => {
+          st.ignitionConfig = { ...st.ignitionConfig, ...patch }
+          onRender()
+        },
+        onDownloadBakedZip: () => onDownloadIgnitionZip('baked'),
+        onDownloadLauncherZip: () => onDownloadIgnitionZip('catalog'),
+        onCopyCommand: copyCmd,
+      })}
+    </>
+  )
 }
 
 function buildExportTargetOptions(spec: StackSpec) {
@@ -657,19 +712,17 @@ function buildExportTargetOptions(spec: StackSpec) {
   return [
     {
       value: 'e1' as const,
-      label: declaredTargets.has('e1')
-        ? 'EnterpriseOne Classic Page'
-        : 'EnterpriseOne Classic Page (not enabled)',
+      label: declaredTargets.has('e1') ? 'Classic Page (E1)' : 'Classic Page (Off)',
     },
     {
       value: 'android' as const,
-      label: declaredTargets.has('android') ? 'Android Handheld' : 'Android Handheld (not enabled)',
+      label: declaredTargets.has('android') ? 'Android Handheld' : 'Android Handheld (Off)',
     },
     {
       value: 'ignition' as const,
       label: declaredTargets.has('ignition')
         ? 'Ignition Perspective'
-        : 'Ignition Perspective (not enabled)',
+        : 'Ignition Perspective (Off)',
     },
   ]
 }
@@ -741,6 +794,7 @@ export function ExportHandoffModal(handle: Handle<ExportHandoffModalProps>) {
       result,
       warnings = result?.warnings ?? [],
       busy = false,
+      onEnableTarget,
       onRedownloadZip,
       onDownloadJson,
       onClose,
@@ -804,6 +858,7 @@ export function ExportHandoffModal(handle: Handle<ExportHandoffModalProps>) {
             result,
             warnings,
             busy,
+            onEnableTarget,
             onExportClassic: onRedownloadZip,
             onRender,
             onDownloadAndroidZip: () => {
@@ -841,6 +896,21 @@ const summaryStrip = css({
 const summaryMain = css({ display: 'grid', gap: '2px', minWidth: 0 })
 const summaryTitle = css({ fontSize: typeScale.sm, fontWeight: 700, color: color.text })
 const summaryMeta = css({ fontSize: typeScale.xs })
+const disabledTargetBox = css({
+  display: 'grid',
+  gap: '6px',
+  padding: '10px 12px',
+  borderRadius: '6px',
+  background: color.warningTint,
+  border: `1px solid ${color.warning}`,
+})
+const disabledTargetRow = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '8px',
+})
 const sectionHeading = css({
   fontSize: typeScale.xs,
   fontWeight: 700,

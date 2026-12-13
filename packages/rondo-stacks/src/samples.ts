@@ -59,7 +59,6 @@ export const HELD_ORDERS_STACK: StackSpec = {
     {
       id: 'search',
       title: 'Held Orders',
-      description: 'Search JD Edwards for open sales orders currently on hold.',
       onEnter: [
         {
           type: 'callOrchestration',
@@ -88,8 +87,7 @@ export const HELD_ORDERS_STACK: StackSpec = {
                   kind: 'text',
                   label: 'Branch / Plant',
                   stateKey: 'branchPlant',
-                  placeholder: 'All branches (e.g. 30)',
-                  hint: 'Leading spaces or zeros stay text (MCU).',
+                  placeholder: 'All branches (e.g. 30, MCU)',
                 },
                 {
                   id: 'hold-code',
@@ -142,6 +140,8 @@ export const HELD_ORDERS_STACK: StackSpec = {
               id: 'orders-table',
               title: 'Held sales orders',
               rowsPath: 'orders',
+              filterField: 'F4201_HOLD',
+              filterLabel: 'Hold code',
               searchable: true,
               sortable: true,
               emptyMessage: 'No held orders match these filters.',

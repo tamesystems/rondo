@@ -57,6 +57,7 @@ import {
   SegmentedControl,
   Select,
   StateScreen,
+  StatusBadge,
   TextField,
   TextInput,
   type IconName,
@@ -264,6 +265,8 @@ function renderHandheldSimBar(options: {
   readonly scanDraft: string
   readonly radioDrop: boolean
   readonly offlineQueue: boolean
+  readonly targetEnabled: boolean
+  readonly onEnableTarget: () => void
   readonly onScanDraftChange: (value: string) => void
   readonly onSimulateScan: (value: string) => void
   readonly onToggleRadioDrop: () => void
@@ -279,7 +282,15 @@ function renderHandheldSimBar(options: {
           Exit preview
         </Button>
       </div>
-      <span mix={targetBadgeText}>360×640 Zebra / Honeywell viewport</span>
+      <span mix={targetBadgeText}>360×640 Zebra / Honeywell · Scaled 90%</span>
+      {!options.targetEnabled ? (
+        <div mix={previewTargetWarnBox}>
+          <StatusBadge icon="alert" tone="warning" label="Preview only · target not enabled" />
+          <Button size="sm" variant="secondary" onPress={options.onEnableTarget}>
+            Enable Handheld target
+          </Button>
+        </div>
+      ) : null}
       <div mix={handheldScanStack}>
         <TextInput
           type="text"
@@ -371,6 +382,7 @@ interface ActiveViewOptions {
   readonly onToggleHandheldOfflineQueue: () => void
   readonly onResetIgnitionTags: () => void
   readonly onAddSampleIgnitionTags: () => void
+  readonly onEnableTarget: (target: 'e1' | 'android' | 'ignition') => void
   readonly onSimScanDraftChange: (value: string) => void
   readonly onSimulateScan: (value: string) => void
   readonly onToggleInspectMode: () => void
@@ -456,9 +468,9 @@ function renderRunStageHeader(
 function renderDeviceStatusStrip(previewMode: StagePreviewMode, environment: string): RemixNode {
   let banner: string | undefined
   if (previewMode === 'handheld') {
-    banner = STACK_TARGET_DESCRIPTORS.android.previewFrame?.banner
+    banner = `${STACK_TARGET_DESCRIPTORS.android.previewFrame?.banner ?? 'ZEBRA / HONEYWELL · 360×640'} · Scaled 90%`
   } else if (previewMode === 'ignition') {
-    banner = STACK_TARGET_DESCRIPTORS.ignition.previewFrame?.banner
+    banner = `${STACK_TARGET_DESCRIPTORS.ignition.previewFrame?.banner ?? 'IGNITION PERSPECTIVE · 1280×800'} · Scaled 68%`
   }
   if (banner === undefined) {
     return null
@@ -477,6 +489,7 @@ function renderStagePreviewBars(
   normalizedUrlSearch: string | undefined,
 ): RemixNode {
   const { previewMode } = options
+  const declaredTargets = new Set(resolveStackTargets(activeStack))
   if (previewMode === 'cafeone') {
     return renderCafeOnePreviewBanner(true, normalizedUrlSearch, () =>
       options.onSetPreviewMode('desktop'),
@@ -487,6 +500,8 @@ function renderStagePreviewBars(
       scanDraft: options.simScanDraft,
       radioDrop: options.simulator.network === 'unknown',
       offlineQueue: options.handheldOfflineQueue,
+      targetEnabled: declaredTargets.has('android') || declaredTargets.has('ios'),
+      onEnableTarget: () => options.onEnableTarget('android'),
       onScanDraftChange: options.onSimScanDraftChange,
       onSimulateScan: options.onSimulateScan,
       onToggleRadioDrop: () =>
@@ -505,6 +520,8 @@ function renderStagePreviewBars(
       gatewayConnected: options.ignitionGatewayConnected,
       perspectiveDark: options.ignitionPerspectiveDark,
       reauthSimulated: options.ignitionReauthOpen,
+      targetEnabled: declaredTargets.has('ignition'),
+      onEnableTarget: () => options.onEnableTarget('ignition'),
       onToggleGateway: options.onToggleIgnitionGateway,
       onToggleDarkTheme: options.onToggleIgnitionDark,
       onToggleReauth: options.onToggleIgnitionReauth,
@@ -514,6 +531,13 @@ function renderStagePreviewBars(
     })
   }
   return null
+}
+
+function resolveDeviceScaleViewportMix(previewMode: StagePreviewMode) {
+  if (previewMode === 'handheld') {
+    return handheldScaleViewport
+  }
+  return previewMode === 'ignition' ? ignitionScaleViewport : undefined
 }
 
 function renderDeviceStageBezel(options: {
@@ -526,38 +550,42 @@ function renderDeviceStageBezel(options: {
   const { previewMode } = view
   const isIgnitionDark = previewMode === 'ignition' && view.ignitionPerspectiveDark
   const showDeviceTitle = previewMode === 'handheld' || previewMode === 'ignition'
+  const innerScreen = (
+    <div
+      data-ignition-dark={isIgnitionDark ? 'true' : undefined}
+      mix={[resolveDeviceScreenMix(previewMode), isIgnitionDark ? darkThemeScope : undefined]}
+    >
+      {showDeviceTitle ? <div mix={deviceStackTitle}>{activeStack.meta.title}</div> : null}
+      {previewMode === 'handheld' && view.handheldOfflineQueue ? (
+        <div mix={offlineQueuePreviewBanner} data-handheld-offline-sim="true">
+          <Banner
+            tone="warning"
+            headline="Offline mode — queuing writes locally"
+            guidance="Eligible handheld transactions are saved to the device FIFO outbox and sync in order when Wi-Fi returns."
+          />
+        </div>
+      ) : null}
+      <StackRenderer
+        key={`${activeStack.meta.id}:${view.isOfflineMock ? 'offline' : 'live'}`}
+        spec={activeStack}
+        enterpriseOne={runE1}
+        urlSearch={normalizedUrlSearch}
+        roles={view.simulator.roles}
+        viewport={resolveStageViewport(previewMode)}
+        tagBridge={previewMode === 'ignition' ? view.ignitionTagBridge : undefined}
+        gatewayConnected={previewMode === 'ignition' ? view.ignitionGatewayConnected : true}
+        simulatedScan={view.simulatedScan}
+        inspectMode={view.inspectMode}
+        onInspectTarget={view.onInspectTarget}
+        onStateChange={view.onLiveStateChange}
+      />
+    </div>
+  )
+  const scaleWrap = resolveDeviceScaleViewportMix(previewMode)
   return (
     <div mix={resolveDeviceBezelMix(previewMode)}>
       {renderDeviceStatusStrip(previewMode, view.simulator.environment)}
-      <div
-        data-ignition-dark={isIgnitionDark ? 'true' : undefined}
-        mix={[resolveDeviceScreenMix(previewMode), isIgnitionDark ? darkThemeScope : undefined]}
-      >
-        {showDeviceTitle ? <div mix={deviceStackTitle}>{activeStack.meta.title}</div> : null}
-        {previewMode === 'handheld' && view.handheldOfflineQueue ? (
-          <div mix={offlineQueuePreviewBanner} data-handheld-offline-sim="true">
-            <Banner
-              tone="warning"
-              headline="Offline mode — queuing writes locally"
-              guidance="Eligible handheld transactions are saved to the device FIFO outbox and sync in order when Wi-Fi returns."
-            />
-          </div>
-        ) : null}
-        <StackRenderer
-          key={`${activeStack.meta.id}:${view.isOfflineMock ? 'offline' : 'live'}`}
-          spec={activeStack}
-          enterpriseOne={runE1}
-          urlSearch={normalizedUrlSearch}
-          roles={view.simulator.roles}
-          viewport={resolveStageViewport(previewMode)}
-          tagBridge={previewMode === 'ignition' ? view.ignitionTagBridge : undefined}
-          gatewayConnected={previewMode === 'ignition' ? view.ignitionGatewayConnected : true}
-          simulatedScan={view.simulatedScan}
-          inspectMode={view.inspectMode}
-          onInspectTarget={view.onInspectTarget}
-          onStateChange={view.onLiveStateChange}
-        />
-      </div>
+      <div mix={scaleWrap}>{innerScreen}</div>
     </div>
   )
 }
@@ -1462,6 +1490,7 @@ function renderWorkbenchExportModal(
       result={st.exportHandoff}
       warnings={st.exportWarnings}
       busy={st.exporting}
+      onEnableTarget={(target) => enableTargetOnWorkbench(st, activeStack, target, onRender)}
       onRedownloadZip={() => onDownloadClassic(activeStack)}
       onDownloadJson={() => {
         const jsonOut = downloadStackJson(activeStack)
@@ -1658,6 +1687,27 @@ function resolveStudioSubtitle(e1: EnterpriseOne | undefined): string {
     : 'Interactive EnterpriseOne apps on JDE Orchestrations'
 }
 
+function enableTargetOnWorkbench(
+  st: WorkbenchState,
+  activeStack: StackSpec | undefined,
+  target: 'e1' | 'android' | 'ios' | 'ignition',
+  onRender: () => void,
+): void {
+  if (activeStack === undefined) {
+    return
+  }
+  const currentTargets = resolveStackTargets(activeStack)
+  if (currentTargets.includes(target)) {
+    return
+  }
+  const updated: StackSpec = {
+    ...activeStack,
+    meta: { ...activeStack.meta, targets: [...currentTargets, target] },
+  }
+  upsertCatalogStack(st, updated, false)
+  onRender()
+}
+
 function addSampleIgnitionTagsToWorkbench(
   st: WorkbenchState,
   activeStack: StackSpec | undefined,
@@ -1783,6 +1833,7 @@ function buildActiveViewOptions(
       onRender()
     },
     onAddSampleIgnitionTags: () => addSampleIgnitionTagsToWorkbench(st, activeStack, onRender),
+    onEnableTarget: (target) => enableTargetOnWorkbench(st, activeStack, target, onRender),
     onSimScanDraftChange: (value) => {
       st.simScanDraft = value
       onRender()
@@ -2452,8 +2503,16 @@ const handheldStageOuter = css({
   justifyContent: 'center',
   padding: '4px 0 12px',
 })
+const previewTargetWarnBox = css({
+  display: 'grid',
+  gap: '6px',
+  padding: '8px',
+  borderRadius: '6px',
+  border: `1px solid ${color.warning}`,
+  background: color.warningTint,
+})
 const handheldDeviceBezel = css({
-  width: '384px',
+  width: '348px',
   maxWidth: '100%',
   borderRadius: '18px',
   padding: '10px 12px 14px',
@@ -2471,11 +2530,17 @@ const handheldDeviceStatus = css({
   color: color.headerMuted,
   padding: '0 4px',
 })
+const handheldScaleViewport = css({
+  width: '324px',
+  height: '576px',
+  overflow: 'hidden',
+  borderRadius: '10px',
+})
 const handheldDeviceScreen = css({
   width: '360px',
-  maxWidth: '100%',
-  height: '580px',
-  maxHeight: 'calc(100vh - 240px)',
+  height: '640px',
+  transform: 'scale(0.9)',
+  transformOrigin: 'top left',
   overflowY: 'auto',
   containerType: 'inline-size',
   borderRadius: '10px',
@@ -2484,7 +2549,7 @@ const handheldDeviceScreen = css({
   boxSizing: 'border-box',
 })
 const ignitionDeviceBezel = css({
-  width: 'min(100%, 1280px)',
+  width: '894px',
   maxWidth: '100%',
   minWidth: 0,
   boxSizing: 'border-box',
@@ -2495,10 +2560,18 @@ const ignitionDeviceBezel = css({
   display: 'grid',
   gap: '6px',
 })
+const ignitionScaleViewport = css({
+  width: '870px',
+  maxWidth: '100%',
+  height: '544px',
+  overflow: 'hidden',
+  borderRadius: '8px',
+})
 const ignitionDeviceScreen = css({
-  width: '100%',
-  height: '530px',
-  maxHeight: 'calc(100vh - 295px)',
+  width: '1280px',
+  height: '800px',
+  transform: 'scale(0.68)',
+  transformOrigin: 'top left',
   overflowY: 'auto',
   borderRadius: '8px',
   background: color.page,

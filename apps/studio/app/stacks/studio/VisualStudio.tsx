@@ -315,6 +315,7 @@ function renderInlineHeaderInput(
 
 function renderStackTitleHeader(
   spec: StackSpec,
+  hideDuplicateDesc: boolean,
   stackSelected: boolean,
   editing: boolean,
   onSelect: (next: StackSelection) => void,
@@ -352,7 +353,9 @@ function renderStackTitleHeader(
     >
       <div mix={cardHeaderText}>
         <h2 mix={cardHeading}>{spec.meta.title}</h2>
-        {spec.meta.description ? <p mix={cardDesc}>{spec.meta.description}</p> : null}
+        {spec.meta.description && !hideDuplicateDesc ? (
+          <p mix={cardDesc}>{spec.meta.description}</p>
+        ) : null}
       </div>
       {stackSelected ? <span mix={cardSelectedPill}>Stack</span> : null}
     </button>
@@ -418,10 +421,14 @@ function renderCanvasHeaders(
 ): RemixNode {
   const stackSelected = selection.kind === 'stack'
   const cardSelected = selection.kind === 'card' && selection.cardId === activeCard.id
+  const hideDuplicateDesc =
+    Boolean(activeCard.description?.trim()) &&
+    (spec.cards.length === 1 || activeCard.description?.trim() === spec.meta.description?.trim())
   return (
     <>
       {renderStackTitleHeader(
         spec,
+        hideDuplicateDesc,
         stackSelected,
         inlineEditTarget === 'stackTitle',
         onSelect,
@@ -443,10 +450,10 @@ function renderCanvasHeaders(
 type CanvasViewportMode = 'full' | 'e1' | 'cafeone' | 'handheld' | 'hmi' | 'print'
 
 const VIEWPORT_OPTIONS: readonly { readonly id: CanvasViewportMode; readonly label: string }[] = [
-  { id: 'full', label: 'Full' },
+  { id: 'full', label: 'Classic Page' },
   { id: 'e1', label: 'E1 1000px' },
   { id: 'cafeone', label: 'CaféOne 640px' },
-  { id: 'handheld', label: 'Handheld 360px' },
+  { id: 'handheld', label: 'Handheld' },
   { id: 'hmi', label: 'Ignition HMI' },
   { id: 'print', label: 'Print A4' },
 ]

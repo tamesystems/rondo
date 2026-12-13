@@ -331,7 +331,7 @@ export function renderDependenciesAndImpactTab(props: DependenciesPanelProps): R
         )}
       </div>
 
-      <div mix={splitGrid}>
+      <div mix={usedBy.length === 0 ? splitGridWideLeft : splitGrid}>
         <div mix={cardBox}>
           <div mix={cardTitle}>Upstream / Uses ({uses.length})</div>
           {uses.length === 0 ? (
@@ -910,9 +910,17 @@ function renderTransformationMapper(
   } else if (step.transformations.length === 0) {
     body = <div mix={mutedText}>No input transformations mapped.</div>
   } else {
+    const sourceOrder = new Map(sources.map((src, order) => [src, order]))
+    const orderedRows = step.transformations
+      .map((tr, idx) => ({
+        tr,
+        idx,
+        srcOrder: sourceOrder.get(tr.mapFrom) ?? Number.MAX_SAFE_INTEGER,
+      }))
+      .sort((a, b) => a.srcOrder - b.srcOrder || a.idx - b.idx)
     body = (
       <div mix={mappingTable}>
-        {step.transformations.map((tr, idx) => {
+        {orderedRows.map(({ tr, idx }) => {
           const isOpen = expandedMappingIndex === idx
           return (
             <div key={`${step.id}-tr-${idx}`} mix={mappingRowShell}>
@@ -1241,6 +1249,13 @@ const splitGrid = css({
   gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
   gap: '10px',
   alignItems: 'start',
+})
+const splitGridWideLeft = css({
+  display: 'grid',
+  gridTemplateColumns: 'minmax(0, 1.75fr) minmax(240px, 1fr)',
+  gap: '10px',
+  alignItems: 'start',
+  '@media (max-width: 820px)': { gridTemplateColumns: 'minmax(0, 1fr)' },
 })
 const listCol = css({ display: 'grid', gap: '6px' })
 const rowBetween = css({

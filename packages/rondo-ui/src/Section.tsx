@@ -36,16 +36,16 @@ export function Section(handle: Handle<SectionProps>) {
         mix={[
           card,
           css({
-            padding: '20px 24px',
+            padding: '16px 20px',
             display: 'grid',
-            gap: '16px',
+            gap: '12px',
             gridTemplateColumns: 'minmax(0, 1fr)',
             minWidth: 0,
           }),
         ]}
       >
         <header
-          mix={css({ display: 'flex', gap: '12px', minHeight: '36px' })}
+          mix={css({ display: 'flex', gap: '10px', minHeight: '28px' })}
           style={{ alignItems: description ? 'flex-start' : 'center' }}
         >
           {step !== undefined || marker.icon !== undefined ? (

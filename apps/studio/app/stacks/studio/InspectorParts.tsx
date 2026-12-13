@@ -421,7 +421,7 @@ const CARD_BLOCK_SUMMARY: {
   readonly [K in StackBlock['kind']]: (block: Extract<StackBlock, { kind: K }>) => string
 } = {
   section: (b) => b.title,
-  split: (b) => `Split (${b.left.length} / ${b.right.length})`,
+  split: (b) => `Two columns (${b.left.length}:${b.right.length})`,
   table: (b) => b.title,
   chart: (b) => b.title,
   attachments: (b) => b.title,

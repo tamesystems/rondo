@@ -27,6 +27,8 @@ export interface IgnitionSimBarProps {
   readonly onToggleReauth: () => void
   readonly onResetTags: () => void
   readonly onAddSampleTags?: (() => void) | undefined
+  readonly targetEnabled?: boolean | undefined
+  readonly onEnableTarget?: (() => void) | undefined
   readonly onExit: () => void
 }
 
@@ -72,6 +74,17 @@ function renderIgnitionTagAction(
   ) : null
 }
 
+function renderEnableIgnitionButton(options: IgnitionSimBarProps): RemixNode {
+  if (options.targetEnabled !== false || !options.onEnableTarget) {
+    return null
+  }
+  return (
+    <Button size="sm" variant="primary" onPress={options.onEnableTarget}>
+      Enable Ignition target
+    </Button>
+  )
+}
+
 function renderIgnitionSimBarTop(
   options: IgnitionSimBarProps,
   hasDeclaredTags: boolean,
@@ -79,14 +92,18 @@ function renderIgnitionSimBarTop(
   return (
     <div mix={simBarTop}>
       <div mix={titleRow}>
-        <strong mix={simTitle}>Ignition Perspective HMI Simulator (1280×800)</strong>
+        <strong mix={simTitle}>Ignition Perspective HMI Simulator</strong>
         <StatusBadge
           icon={options.gatewayConnected ? 'check' : 'alert'}
           tone={options.gatewayConnected ? 'success' : 'danger'}
           label={options.gatewayConnected ? 'Gateway Online' : 'Gateway Disconnected'}
         />
+        {options.targetEnabled === false ? (
+          <StatusBadge icon="alert" tone="warning" label="Preview only · target not enabled" />
+        ) : null}
       </div>
       <div mix={simActions}>
+        {renderEnableIgnitionButton(options)}
         {renderIgnitionTagAction(hasDeclaredTags, options.onResetTags, options.onAddSampleTags)}
         <Button
           size="sm"

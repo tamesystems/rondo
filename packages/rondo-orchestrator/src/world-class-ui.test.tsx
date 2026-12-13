@@ -225,7 +225,7 @@ describe('<OrchestratorStudio /> World-Class UI Flows (W1–W8)', () => {
 
     // Calm Environment Mode pill for PD
     const envPill = container.querySelector('[data-env-mode="read-only"]')
-    expect(envPill?.textContent).toContain('Inspecting JPD920 · Read-Only')
+    expect(envPill?.textContent).toContain('Local draft · JPD920 read-only')
 
     // WCAG: zero nested <button> inside [role="button"] in FlowCanvas step cards
     const stepCards = [...container.querySelectorAll('[data-step-id]')]

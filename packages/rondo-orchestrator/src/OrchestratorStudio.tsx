@@ -674,6 +674,13 @@ function deriveGraphUsesDependencies(
   return derived.length > 0 ? [...derived, ...reported] : reported
 }
 
+function formatCatalogItemName(name: string): string {
+  if (name.length <= 34) {
+    return name
+  }
+  return `${name.slice(0, 18)}…${name.slice(-14)}`
+}
+
 function renderCatalogItemsList(
   st: StudioWorkbenchState,
   client: StudioReadClient,
@@ -712,7 +719,7 @@ function renderCatalogItemsList(
         ]}
       >
         <div mix={catalogItemName} title={item.name}>
-          {item.name}
+          {formatCatalogItemName(item.name)}
         </div>
         <div mix={catalogItemFooter}>
           <span
@@ -1624,32 +1631,38 @@ function renderUndoRedoButtons(
 ): RemixNode {
   return (
     <>
-      <Button
-        size="sm"
-        variant="ghost"
+      <button
+        type="button"
         disabled={history.past.length === 0}
-        onPress={() => {
-          st.draftHistory = undoDraft(history)
-          resyncDerivedComponentDoc(st)
-          onRender()
-        }}
+        title={history.past.length === 0 ? 'Nothing to undo' : 'Undo last local draft change'}
+        mix={[
+          subToolBtn,
+          on('click', () => {
+            st.draftHistory = undoDraft(history)
+            resyncDerivedComponentDoc(st)
+            onRender()
+          }),
+        ]}
       >
-        <Icon name="undo" size={13} />
+        <Icon name="undo" size={12} />
         Undo
-      </Button>
-      <Button
-        size="sm"
-        variant="ghost"
+      </button>
+      <button
+        type="button"
         disabled={history.future.length === 0}
-        onPress={() => {
-          st.draftHistory = redoDraft(history)
-          resyncDerivedComponentDoc(st)
-          onRender()
-        }}
+        title={history.future.length === 0 ? 'Nothing to redo' : 'Redo local draft change'}
+        mix={[
+          subToolBtn,
+          on('click', () => {
+            st.draftHistory = redoDraft(history)
+            resyncDerivedComponentDoc(st)
+            onRender()
+          }),
+        ]}
       >
-        <Icon name="redo" size={13} />
+        <Icon name="redo" size={12} />
         Redo
-      </Button>
+      </button>
     </>
   )
 }
@@ -1838,10 +1851,10 @@ function renderFlowContextTools(options: {
   readonly onRender: () => void
 }): RemixNode {
   const { st, client, history, draft, props, onRender } = options
-  const undoRedo = renderUndoRedoButtons(st, history, onRender)
   if (st.chrome.context.activeTab !== 'flow') {
-    return <div mix={subBarTools}>{undoRedo}</div>
+    return null
   }
+  const undoRedo = renderUndoRedoButtons(st, history, onRender)
   const footprint = extractJdeFootprint(draft, st.dependencies)
   const narrative = summarizeOrchestrationNarrative(
     draft,
@@ -1985,7 +1998,7 @@ function renderEnvironmentModePill(
           mix={[envModePill, envModeReadOnly]}
           title={`${hostEnv} server is read-only; edits stay local in your browser workspace.`}
         >
-          {`Inspecting ${hostEnv} · Read-Only`}
+          {`Local draft · ${hostEnv} read-only`}
         </span>
       )
     }
@@ -2011,7 +2024,7 @@ function renderEnvironmentModePill(
           : `${env} server is read-only; edits stay local in your browser workspace.`
       }
     >
-      {canAuthor ? `Authoring ${env}` : `Inspecting ${env} · Read-Only`}
+      {canAuthor ? `Authoring ${env}` : `Local draft · ${env} read-only`}
     </span>
   )
 }
