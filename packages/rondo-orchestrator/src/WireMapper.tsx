@@ -8,6 +8,7 @@ import {
   Select,
   StatusBadge,
   TextInput,
+  ToggleButton,
   typeScale,
 } from '@tamesystems/rondo-ui'
 
@@ -68,17 +69,15 @@ function renderLoopStrip(
         {iterables.map((item) => {
           const active = step.iterateOver === item.path
           return (
-            <button
+            <ToggleButton
               key={item.path}
-              type="button"
-              aria-pressed={active}
-              mix={[
-                active ? pillActive : pillBtn,
-                on('click', () => onUpdateIterateOver(step.id, active ? undefined : item.path)),
-              ]}
+              variant="chip"
+              size="xs"
+              pressed={active}
+              onToggle={() => onUpdateIterateOver(step.id, active ? undefined : item.path)}
             >
               {item.label}
-            </button>
+            </ToggleButton>
           )
         })}
         {step.iterateOver ? (
@@ -112,25 +111,18 @@ function renderSourceColumn(
       <div mix={laneList}>
         {sources.map((src) => {
           const isArmed = armedSource === src.path
-          const isHovered = hoveredSource === src.path
           return (
-            <button
+            <ToggleButton
               key={src.path}
-              type="button"
-              data-wire-source={src.path}
-              aria-pressed={isArmed}
-              mix={[
-                isArmed || isHovered ? sourcePillActive : sourcePill,
-                on('mouseenter', () => onHoverSource(src.path)),
-                on('mouseleave', () => onHoverSource(undefined)),
-                on('focus', () => onHoverSource(src.path)),
-                on('blur', () => onHoverSource(undefined)),
-                on('click', () => onSelectSource(isArmed ? undefined : src.path)),
-              ]}
+              variant="card"
+              dataWireSource={src.path}
+              pressed={isArmed}
+              onHoverChange={(hovered) => onHoverSource(hovered ? src.path : undefined)}
+              onToggle={() => onSelectSource(isArmed ? undefined : src.path)}
             >
               <span mix={monoLabel}>{src.label}</span>
               <span mix={mutedTiny}>{src.samplePreview ?? src.dataType}</span>
-            </button>
+            </ToggleButton>
           )
         })}
       </div>
@@ -758,18 +750,6 @@ const pillBtn = css({
   cursor: 'pointer',
   '&:hover': { borderColor: color.brand, color: color.brand },
 })
-const pillActive = css({
-  appearance: 'none',
-  padding: '2px 7px',
-  borderRadius: '999px',
-  border: `1px solid ${color.brand}`,
-  background: color.brandTint,
-  color: color.brand,
-  fontSize: typeScale.xxs,
-  fontWeight: 700,
-  fontFamily: font.mono,
-  cursor: 'pointer',
-})
 const splitGrid = css({
   position: 'relative',
   display: 'grid',
@@ -832,43 +812,6 @@ const laneHeader = css({
   minWidth: 0,
 })
 const laneList = css({ display: 'grid', gap: '4px', minWidth: 0 })
-const sourcePill = css({
-  appearance: 'none',
-  display: 'flex',
-  alignItems: 'center',
-  justifyContent: 'space-between',
-  gap: '6px',
-  width: '100%',
-  minWidth: 0,
-  boxSizing: 'border-box',
-  padding: '4px 7px',
-  borderRadius: '5px',
-  border: `1px solid ${color.border}`,
-  background: color.surfaceSubtle,
-  color: color.text,
-  textAlign: 'left',
-  cursor: 'pointer',
-  fontFamily: 'inherit',
-  '&:hover': { borderColor: color.brand },
-})
-const sourcePillActive = css({
-  appearance: 'none',
-  display: 'flex',
-  alignItems: 'center',
-  justifyContent: 'space-between',
-  gap: '6px',
-  width: '100%',
-  minWidth: 0,
-  boxSizing: 'border-box',
-  padding: '4px 7px',
-  borderRadius: '5px',
-  border: `1px solid ${color.brand}`,
-  background: color.brandTint,
-  color: color.brand,
-  textAlign: 'left',
-  cursor: 'pointer',
-  fontFamily: 'inherit',
-})
 const monoLabel = css({
   fontFamily: font.mono,
   fontSize: typeScale.xxs,

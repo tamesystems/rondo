@@ -19,15 +19,18 @@ import {
   parseScaleWeightValue,
   readPath,
   readRfidBatchState,
+  resolveAttachmentsStatusViewModel,
   resolveColumnValue,
   validateScaleWeightReading,
   resolveHandheldCardFields,
   resolveJdeLocalePreferences,
   resolveQuantityUnit,
   resolveSelectOptions,
+  resolveTableStatusViewModel,
   searchTableRows,
   toRowRecords,
   uiStateKey,
+  type AttachmentLinkItem,
   type EvalContext,
   type FormFieldSpec,
   type GeoPoint,
@@ -70,6 +73,7 @@ import { DocumentCard, RecordRow, type RecordRowAction } from './workflow.tsx'
 export interface NativeBlockCallbacks {
   readonly session: StackSession
   readonly busy: boolean
+  readonly hasLoadError?: boolean | undefined
   readonly scannerMode: boolean
   readonly isTablet?: boolean | undefined
   readonly fieldErrors: Readonly<Record<string, string>>
@@ -655,6 +659,28 @@ function filterAndSearchTableRows(
     : afterFilter
 }
 
+function renderNativeTableBody(options: {
+  readonly block: Extract<StackBlock, { kind: 'table' }>
+  readonly cols: HandheldCardFields
+  readonly rows: readonly Readonly<Record<string, unknown>>[]
+  readonly statusVm: ReturnType<typeof resolveTableStatusViewModel>
+  readonly ctx: EvalContext
+  readonly cb: NativeBlockCallbacks
+}): ReactNode {
+  const { block, cols, rows, statusVm, ctx, cb } = options
+  if (statusVm.status === 'ready') {
+    return rows.map((row, idx) => renderTableCardItem(block, cols, row, idx, ctx, cb))
+  }
+  if (statusVm.status === 'error') {
+    return <Notice message={statusVm.emptyMessage} tone="danger" />
+  }
+  return (
+    <Surface>
+      <NativeText variant="meta">{statusVm.emptyMessage}</NativeText>
+    </Surface>
+  )
+}
+
 function renderTableBlock(
   block: Extract<StackBlock, { kind: 'table' }>,
   ctx: EvalContext,
@@ -671,6 +697,15 @@ function renderTableBlock(
   const filterValues = filterField
     ? [...new Set(allRows.map((r) => formatDisplayValue(readPath(r, filterField))).filter(Boolean))]
     : []
+
+  const tableStatus = resolveTableStatusViewModel({
+    block,
+    totalRowCount: allRows.length,
+    visibleRowCount: rows.length,
+    searchQuery,
+    busy: cb.busy,
+    hasLoadError: cb.hasLoadError,
+  })
 
   return (
     <View key={block.id} style={styles.stackGap} testID={`block-${block.id}`}>
@@ -693,13 +728,7 @@ function renderTableBlock(
           value={activeFilter}
         />
       ) : null}
-      {rows.length === 0 ? (
-        <Surface>
-          <NativeText variant="meta">{block.emptyMessage ?? 'No records to show.'}</NativeText>
-        </Surface>
-      ) : (
-        rows.map((row, idx) => renderTableCardItem(block, cols, row, idx, ctx, cb))
-      )}
+      {renderNativeTableBody({ block, cols, rows, statusVm: tableStatus, ctx, cb })}
       {cb.session.hasMoreRows(block.rowsPath) ? (
         <NativeButton
           busy={cb.busy}
@@ -715,20 +744,6 @@ function renderTableBlock(
       ) : null}
     </View>
   )
-}
-
-function readAttachmentItems(
-  data: Readonly<Record<string, unknown>> | undefined,
-  itemsPath: string | undefined,
-): readonly Readonly<Record<string, unknown>>[] {
-  if (data === undefined) {
-    return []
-  }
-  const primary = itemsPath ? readPath(data, itemsPath) : undefined
-  if (Array.isArray(primary)) {
-    return toRowRecords(primary)
-  }
-  return toRowRecords(data.attachments ?? data.items)
 }
 
 function resolveMediaObjectKeys(
@@ -842,7 +857,7 @@ function renderNativeAttachmentPreview(
 
 function renderNativeAttachmentListItem(options: {
   readonly block: Extract<StackBlock, { kind: 'attachments' }>
-  readonly item: Readonly<Record<string, unknown>>
+  readonly item: AttachmentLinkItem
   readonly idx: number
   readonly stateKey: string
   readonly ctx: EvalContext
@@ -850,10 +865,9 @@ function renderNativeAttachmentListItem(options: {
 }): ReactNode {
   const { block, item, idx, stateKey, ctx, cb } = options
   const mo = block.mediaObject
-  const rawName = item[block.nameKey ?? 'name'] ?? item.itemName ?? item.fileName
-  const itemTitle = formatDisplayValue(rawName) || `Attachment ${idx + 1}`
-  const seq = typeof item.sequence === 'number' ? item.sequence : idx + 1
-  const subtitle = formatDisplayValue(item.itemType ?? item.moType ?? item.type ?? '') || undefined
+  const itemTitle = item.name || `Attachment ${idx + 1}`
+  const seq = item.sequence ?? idx + 1
+  const subtitle = item.type
   return (
     <DocumentCard
       key={idx}
@@ -913,12 +927,26 @@ async function captureAndUploadAttachmentPhoto(
   }
 }
 
-function readAttachmentStateRecord(
-  rawData: unknown,
-): Readonly<Record<string, unknown>> | undefined {
-  return rawData !== null && typeof rawData === 'object' && !Array.isArray(rawData)
-    ? (rawData as Readonly<Record<string, unknown>>)
-    : undefined
+function renderNativeAttachmentsContent(options: {
+  readonly block: Extract<StackBlock, { kind: 'attachments' }>
+  readonly statusVm: ReturnType<typeof resolveAttachmentsStatusViewModel>
+  readonly stateKey: string
+  readonly ctx: EvalContext
+  readonly cb: NativeBlockCallbacks
+}): ReactNode {
+  const { block, statusVm, stateKey, ctx, cb } = options
+  if (statusVm.items.length > 0) {
+    return statusVm.items.map((item, idx) =>
+      renderNativeAttachmentListItem({ block, item, idx, stateKey, ctx, cb }),
+    )
+  }
+  if (statusVm.status === 'error') {
+    return <Notice message={statusVm.emptyMessage} tone="danger" />
+  }
+  if (statusVm.noteText === '') {
+    return <DocumentCard title={statusVm.emptyMessage} />
+  }
+  return null
 }
 
 function renderAttachmentsBlock(
@@ -927,9 +955,15 @@ function renderAttachmentsBlock(
   cb: NativeBlockCallbacks,
 ): ReactNode {
   const stateKey = `__mo_${block.id}`
-  const data = readAttachmentStateRecord(readPath(ctx.state, stateKey))
-  const noteText = data ? formatDisplayValue(data[block.textKey ?? 'text']).trim() : ''
-  const items = readAttachmentItems(data, block.itemsPath)
+  const loaded = readPath(ctx.state, stateKey)
+  const statusVm = resolveAttachmentsStatusViewModel({
+    block,
+    loaded,
+    busy: cb.busy,
+    hasLoadError: cb.hasLoadError,
+    promptLoadMessage: 'Tap Refresh JDE Attachments to load notes and files.',
+  })
+  const { noteText } = statusVm
   const mo = block.mediaObject
   const canCapturePhoto =
     cb.onCapturePhoto !== undefined && (block.uploadBinding !== undefined || mo !== undefined)
@@ -967,13 +1001,7 @@ function renderAttachmentsBlock(
         <DocumentCard subtitle={noteText} testID={`mo-note-${block.id}`} title="Record Note" />
       ) : null}
       {renderNativeAttachmentPreview(block.id, stateKey, ctx, cb)}
-      {items.length === 0 ? (
-        <DocumentCard title={block.emptyMessage ?? 'No attachments loaded'} />
-      ) : (
-        items.map((item, idx) =>
-          renderNativeAttachmentListItem({ block, item, idx, stateKey, ctx, cb }),
-        )
-      )}
+      {renderNativeAttachmentsContent({ block, statusVm, stateKey, ctx, cb })}
       {renderNativeNoteComposer(block, stateKey, ctx, cb)}
     </View>
   )

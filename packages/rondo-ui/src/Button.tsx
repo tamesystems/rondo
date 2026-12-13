@@ -7,14 +7,18 @@ export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger'
 export type ButtonSize = 'sm' | 'md'
 
 export interface ButtonProps {
+  id?: string | undefined
   variant?: ButtonVariant | undefined
   size?: ButtonSize | undefined
   type?: 'button' | 'submit' | 'reset' | undefined
   disabled?: boolean | undefined
   loading?: boolean | undefined
   onPress?: (() => void) | undefined
+  title?: string | undefined
   ariaDescribedBy?: string | undefined
   ariaLabel?: string | undefined
+  ariaExpanded?: boolean | undefined
+  ariaControls?: string | undefined
   buttonRef?: ((node: HTMLButtonElement) => void) | undefined
   children: RemixNode
 }
@@ -30,14 +34,18 @@ function resolveButtonSizeStyle(variant: ButtonVariant, size: ButtonSize) {
 export function Button(handle: Handle<ButtonProps>) {
   return () => {
     const {
+      id,
       variant = 'primary',
       size = 'md',
       type = 'button',
       disabled = false,
       loading = false,
       onPress,
+      title,
       ariaDescribedBy,
       ariaLabel,
+      ariaExpanded,
+      ariaControls,
       buttonRef,
       children,
     } = handle.props
@@ -46,11 +54,15 @@ export function Button(handle: Handle<ButtonProps>) {
 
     return (
       <button
+        id={id}
         type={type}
+        title={title}
         disabled={disabled || loading}
         aria-busy={loading || undefined}
         aria-describedby={ariaDescribedBy}
         aria-label={ariaLabel}
+        aria-expanded={ariaExpanded}
+        aria-controls={ariaControls}
         mix={[
           button[variant],
           sizeStyle,

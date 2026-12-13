@@ -11,6 +11,7 @@ import {
   SegmentedControl,
   startDeclarativeDrag,
   StatusBadge,
+  ToggleButton,
   type IconName,
   type Tone,
   typeScale,
@@ -302,19 +303,16 @@ function renderStepDebugButton(stepId: string, ctx: StepRenderContext): RemixNod
     return null
   }
   return (
-    <button
-      type="button"
-      aria-pressed={hasBp}
-      mix={[
-        hasBp ? cardBpActive : cardMiniBtn,
-        on('click', (ev) => {
-          ev.stopPropagation()
-          ctx.onToggleBreakpoint?.(stepId)
-        }),
-      ]}
+    <ToggleButton
+      variant="chip"
+      size="xs"
+      tone="danger"
+      stopPropagation
+      pressed={hasBp}
+      onToggle={() => ctx.onToggleBreakpoint?.(stepId)}
     >
       {hasBp ? '● BP' : '○ BP'}
-    </button>
+    </ToggleButton>
   )
 }
 
@@ -596,19 +594,16 @@ function renderStepCard(
           {renderStepBadges(step, isPaused, isTraced, timing, lineageRefs)}
           {renderStepInlineControls(step, index, total, ctx)}
         </div>
-        <button
-          type="button"
-          data-drag-body="true"
-          aria-pressed={isSelected}
-          mix={[
-            stepSelectBtn,
-            ...(ctx.onBeginStepDrag ? [stepCardDraggable] : []),
-            on('click', () => ctx.onSelectStep(step.id)),
-          ]}
+        <ToggleButton
+          variant="card"
+          dataDragBody
+          draggable={ctx.onBeginStepDrag !== undefined}
+          pressed={isSelected}
+          onToggle={() => ctx.onSelectStep(step.id)}
         >
           <span mix={stepTitle}>{step.name}</span>
           {step.description ? <span mix={stepDesc}>{step.description}</span> : null}
-        </button>
+        </ToggleButton>
         <div mix={stepMetaRow}>
           {step.udoName ? <code mix={codeChip}>{step.udoName}</code> : <span />}
           <span mix={metaMuted}>
@@ -679,22 +674,19 @@ function renderVariableLineageRibbon(
         const active = highlightedVariable === inp.name
         const count = countByVar.get(inp.name) ?? 0
         return (
-          <button
+          <ToggleButton
             key={inp.name}
-            type="button"
-            aria-pressed={active}
-            mix={[
-              varChipBtn,
-              ...(active ? [varChipActive] : []),
-              on('click', () => onSelectVariable?.(active ? undefined : inp.name)),
-            ]}
+            variant="chip"
+            size="xs"
+            pressed={active}
+            onToggle={() => onSelectVariable?.(active ? undefined : inp.name)}
           >
             <span>
               {inp.name}
               {inp.required ? '*' : ''}
             </span>
             <span mix={varChipCount}>{count}</span>
-          </button>
+          </ToggleButton>
         )
       })}
     </div>
@@ -1213,18 +1205,6 @@ const cardMiniDangerBtn = css({
   fontFamily: 'inherit',
   '&:hover': { borderColor: color.danger, background: color.dangerRow },
 })
-const cardBpActive = css({
-  appearance: 'none',
-  padding: '2px 6px',
-  borderRadius: '4px',
-  border: `1px solid ${color.danger}`,
-  background: color.danger,
-  color: color.dangerButtonText,
-  fontSize: typeScale.xxs,
-  fontWeight: 700,
-  cursor: 'pointer',
-  fontFamily: 'inherit',
-})
 const branchHeaderRow = css({
   display: 'flex',
   alignItems: 'center',
@@ -1337,22 +1317,6 @@ const stageContent = css({
   justifyItems: 'center',
   width: '100%',
   transformOrigin: 'top center',
-})
-const stepSelectBtn = css({
-  appearance: 'none',
-  margin: 0,
-  padding: 0,
-  border: 'none',
-  background: 'transparent',
-  textAlign: 'left',
-  font: 'inherit',
-  display: 'grid',
-  gap: '3px',
-  width: '100%',
-  minWidth: 0,
-  cursor: 'pointer',
-  borderRadius: '4px',
-  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '2px' },
 })
 const stageZoom85 = css({ transform: 'scale(0.85)', transformOrigin: 'top center' })
 const stageZoom100 = css({ transform: 'none', transformOrigin: 'top center' })

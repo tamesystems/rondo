@@ -13,6 +13,7 @@ import {
   SwitchField,
   TextAreaField,
   TextField,
+  ToggleButton,
   type IconName,
   type Tone,
   typeScale,
@@ -206,15 +207,11 @@ function renderJdeFootprintCard(
             const badge = touchpointBadge(tp.access)
             const isActive = activeObjectId === tp.objectId
             return (
-              <button
+              <ToggleButton
                 key={`${tp.kind}:${tp.objectId}`}
-                type="button"
-                aria-pressed={isActive}
-                mix={[
-                  footprintCardBtn,
-                  ...(isActive ? [footprintCardActive] : []),
-                  on('click', () => onInspectTouchpoint?.(tp)),
-                ]}
+                variant="card"
+                pressed={isActive}
+                onToggle={() => onInspectTouchpoint?.(tp)}
               >
                 <div mix={rowBetween}>
                   <div mix={rowHeadline}>
@@ -226,7 +223,7 @@ function renderJdeFootprintCard(
                   </span>
                 </div>
                 <div mix={mutedText}>{tp.sources.join(' · ')}</div>
-              </button>
+              </ToggleButton>
             )
           })}
         </div>
@@ -1559,26 +1556,6 @@ const footprintGrid = css({
   display: 'grid',
   gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
   gap: '8px',
-})
-const footprintCardBtn = css({
-  appearance: 'none',
-  textAlign: 'left',
-  display: 'grid',
-  gap: '5px',
-  padding: '9px 11px',
-  borderRadius: '6px',
-  border: `1px solid ${color.border}`,
-  background: color.surfaceSubtle,
-  cursor: 'pointer',
-  fontFamily: 'inherit',
-  transition: 'border-color 120ms ease, background 120ms ease',
-  '&:hover': { borderColor: color.brand, background: color.brandTint },
-  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
-})
-const footprintCardActive = css({
-  borderColor: color.brand,
-  background: color.brandTint,
-  boxShadow: `0 0 0 1px ${color.brand}`,
 })
 const schemaPeekCue = css({
   fontSize: typeScale.xxs,

@@ -21,9 +21,13 @@ import {
   Icon,
   ModalDialog,
   requestRender,
+  SegmentedControl,
+  segmentedPanelId,
+  segmentedTabId,
   Select,
   StatusBadge,
   TextInput,
+  ToggleButton,
   zIndex,
   type Tone,
   typeScale,
@@ -972,21 +976,18 @@ function renderCatalogFacets(
       {lifecycleTabs.length > 1 ? (
         <div mix={facetRow} role="group" aria-label="Filter by lifecycle">
           {lifecycleTabs.map(([key, label]) => (
-            <button
+            <ToggleButton
               key={key}
-              type="button"
-              aria-pressed={st.lifecycleFilter === key}
-              mix={[
-                facetPill,
-                ...(st.lifecycleFilter === key ? [facetPillActive] : []),
-                on('click', () => {
-                  st.lifecycleFilter = key
-                  onRender()
-                }),
-              ]}
+              variant="chip"
+              size="xs"
+              pressed={st.lifecycleFilter === key}
+              onToggle={() => {
+                st.lifecycleFilter = key
+                onRender()
+              }}
             >
               {label}
-            </button>
+            </ToggleButton>
           ))}
         </div>
       ) : null}
@@ -1022,36 +1023,30 @@ function renderProductCodeFilter(
   }
   return (
     <div mix={facetRow} role="group" aria-label="Filter by JDE product code">
-      <button
-        type="button"
-        aria-pressed={st.productFilter === 'all'}
-        mix={[
-          facetPill,
-          ...(st.productFilter === 'all' ? [facetPillActive] : []),
-          on('click', () => {
-            st.productFilter = 'all'
-            onRender()
-          }),
-        ]}
+      <ToggleButton
+        variant="chip"
+        size="xs"
+        pressed={st.productFilter === 'all'}
+        onToggle={() => {
+          st.productFilter = 'all'
+          onRender()
+        }}
       >
         All Sys
-      </button>
+      </ToggleButton>
       {productCodes.map((code) => (
-        <button
+        <ToggleButton
           key={code}
-          type="button"
-          aria-pressed={st.productFilter === code}
-          mix={[
-            facetPill,
-            ...(st.productFilter === code ? [facetPillActive] : []),
-            on('click', () => {
-              st.productFilter = code
-              onRender()
-            }),
-          ]}
+          variant="chip"
+          size="xs"
+          pressed={st.productFilter === code}
+          onToggle={() => {
+            st.productFilter = code
+            onRender()
+          }}
         >
           Sys {code}
-        </button>
+        </ToggleButton>
       ))}
     </div>
   )
@@ -1070,7 +1065,7 @@ function renderCatalogSidebar(options: {
   })
   const shortTools = formatShortToolsVersion(st.versionInfo?.version)
   return (
-    <aside mix={sidebar} aria-label="JDE UDO Catalog">
+    <aside id="orch-catalog-sidebar" mix={sidebar} aria-label="JDE UDO Catalog">
       <div mix={sidebarTopControls}>
         <div mix={sidebarHeader}>
           <span mix={railSectionTitle}>UDO CATALOG</span>
@@ -1094,26 +1089,24 @@ function renderCatalogSidebar(options: {
               void loadComponentCatalog(st, client, nextVal as StudioComponentId, onRender)
             }}
           />
-          <button
-            type="button"
-            aria-pressed={st.globalSearchMode}
+          <ToggleButton
+            variant="toolbar"
+            size="sm"
+            pressed={st.globalSearchMode}
             title={
               st.globalSearchMode
                 ? 'Showing all 19 UDO families'
                 : 'Search across all 19 UDO families'
             }
-            mix={[
-              st.globalSearchMode ? railScopeActive : railScopeBtn,
-              on('click', () => {
-                st.globalSearchMode = !st.globalSearchMode
-                st.lifecycleFilter = 'all'
-                st.productFilter = 'all'
-                void loadComponentCatalog(st, client, st.componentId, onRender)
-              }),
-            ]}
+            onToggle={(next) => {
+              st.globalSearchMode = next
+              st.lifecycleFilter = 'all'
+              st.productFilter = 'all'
+              void loadComponentCatalog(st, client, st.componentId, onRender)
+            }}
           >
             {st.globalSearchMode ? 'All 19 ✓' : 'All 19'}
-          </button>
+          </ToggleButton>
         </div>
         <TextInput
           id="orch-catalog-search"
@@ -1894,60 +1887,52 @@ function renderFlowAuthoringTools(st: StudioWorkbenchState, onRender: () => void
   return (
     <>
       <span mix={subDivider} aria-hidden="true" />
-      <button
-        type="button"
-        aria-pressed={dbgActive}
-        mix={[
-          dbgActive ? subToolActive : subToolBtn,
-          on('click', () => {
-            dispatchChrome(st, { type: 'TOGGLE_DEBUGGER' })
-            onRender()
-          }),
-        ]}
+      <ToggleButton
+        variant="toolbar"
+        size="sm"
+        icon="play"
+        pressed={dbgActive}
+        onToggle={() => {
+          dispatchChrome(st, { type: 'TOGGLE_DEBUGGER' })
+          onRender()
+        }}
       >
-        <Icon name="play" size={12} />
         {debuggerOpen ? 'Hide Debugger' : 'Debugger'}
-      </button>
-      <button
-        type="button"
-        aria-pressed={editStepsOpen}
-        mix={[
-          editStepsOpen ? subToolActive : subToolBtn,
-          on('click', () => {
-            dispatchChrome(st, { type: 'TOGGLE_EDIT_STEPS' })
-            onRender()
-          }),
-        ]}
+      </ToggleButton>
+      <ToggleButton
+        variant="toolbar"
+        size="sm"
+        pressed={editStepsOpen}
+        onToggle={() => {
+          dispatchChrome(st, { type: 'TOGGLE_EDIT_STEPS' })
+          onRender()
+        }}
       >
         {editStepsOpen ? 'Done' : 'Reorder'}
-      </button>
-      <button
-        type="button"
-        aria-pressed={aiOpen}
-        mix={[
-          aiOpen ? subToolActive : subToolBtn,
-          on('click', () => {
-            dispatchChrome(st, { type: aiOpen ? 'CLOSE_MODAL' : 'OPEN_AI_ARCHITECT' })
-            onRender()
-          }),
-        ]}
+      </ToggleButton>
+      <ToggleButton
+        variant="toolbar"
+        size="sm"
+        pressed={aiOpen}
+        onToggle={() => {
+          dispatchChrome(st, { type: aiOpen ? 'CLOSE_MODAL' : 'OPEN_AI_ARCHITECT' })
+          onRender()
+        }}
       >
         AI Architect
-      </button>
-      <button
-        type="button"
-        aria-pressed={addStepOpen}
-        mix={[
-          addStepOpen ? subToolActive : subToolAccent,
-          on('click', () => {
-            dispatchChrome(st, { type: 'TOGGLE_ADD_STEP' })
-            onRender()
-          }),
-        ]}
+      </ToggleButton>
+      <ToggleButton
+        variant="toolbar"
+        size="sm"
+        icon="plus"
+        pressed={addStepOpen}
+        onToggle={() => {
+          dispatchChrome(st, { type: 'TOGGLE_ADD_STEP' })
+          onRender()
+        }}
       >
-        <Icon name="plus" size={12} />
         Add Step
-      </button>
+      </ToggleButton>
     </>
   )
 }
@@ -1990,21 +1975,19 @@ function renderFlowContextTools(options: {
         </button>
       ))}
       {narrative.plainSteps.length > 0 ? (
-        <button
-          type="button"
-          aria-pressed={st.narrativeExpanded}
-          mix={[
-            st.narrativeExpanded ? subToolActive : subToolBtn,
-            on('click', () => {
-              st.narrativeExpanded = !st.narrativeExpanded
-              onRender()
-            }),
-          ]}
+        <ToggleButton
+          variant="toolbar"
+          size="sm"
+          pressed={st.narrativeExpanded}
+          onToggle={(next) => {
+            st.narrativeExpanded = next
+            onRender()
+          }}
         >
           {st.narrativeExpanded
             ? 'Hide walkthrough'
             : `Walkthrough (${narrative.plainSteps.length})`}
-        </button>
+        </ToggleButton>
       ) : null}
       {renderFlowAuthoringTools(st, onRender)}
       <span mix={subDivider} aria-hidden="true" />
@@ -2046,31 +2029,23 @@ function renderStudioTabStrip(
   onRender: () => void,
 ): RemixNode {
   return (
-    <div mix={tabBar} role="tablist" aria-label="Orchestrator Studio views">
-      {tabs.map((tab) => {
-        const active = st.chrome.context.activeTab === tab.id
-        return (
-          <button
-            key={tab.id}
-            type="button"
-            role="tab"
-            aria-selected={active}
-            mix={[
-              active ? tabItemActive : tabItemBtn,
-              on('click', () => {
-                dispatchChrome(st, { type: 'SELECT_TAB', tab: tab.id })
-                onRender()
-              }),
-            ]}
-          >
-            <span>{tab.label}</span>
-            {tab.count ? (
-              <span mix={[tabCountBadge, ...(tab.alert ? [tabCountAlert] : [])]}>{tab.count}</span>
-            ) : null}
-          </button>
-        )
-      })}
-    </div>
+    <SegmentedControl
+      role="tablist"
+      idPrefix="orch-studio"
+      ariaLabel="Orchestrator Studio views"
+      size="sm"
+      value={st.chrome.context.activeTab}
+      options={tabs.map((tab) => ({
+        value: tab.id,
+        label: tab.label,
+        badge: tab.count,
+        badgeAlert: tab.alert,
+      }))}
+      onChange={(nextTab) => {
+        dispatchChrome(st, { type: 'SELECT_TAB', tab: nextTab })
+        onRender()
+      }}
+    />
   )
 }
 
@@ -2078,20 +2053,23 @@ function renderPaneToggleButton(options: {
   readonly collapsed: boolean
   readonly showLabel: string
   readonly hideLabel: string
+  readonly controlsId?: string | undefined
   readonly icon?: boolean | undefined
   readonly onToggle: () => void
 }): RemixNode {
   const label = options.collapsed ? options.showLabel : options.hideLabel
   return (
-    <button
-      type="button"
-      aria-pressed={!options.collapsed}
+    <Button
+      variant={options.collapsed ? 'ghost' : 'secondary'}
+      size="sm"
       title={label}
-      mix={[options.collapsed ? paneToggleBtn : paneToggleActive, on('click', options.onToggle)]}
+      ariaExpanded={!options.collapsed}
+      ariaControls={options.controlsId}
+      onPress={options.onToggle}
     >
       {options.icon ? <Icon name="layout" size={13} /> : null}
       {label}
-    </button>
+    </Button>
   )
 }
 
@@ -2163,6 +2141,7 @@ function renderUnifiedStudioChrome(options: {
             collapsed: st.catalogCollapsed,
             showLabel: 'Show Catalog',
             hideLabel: 'Hide Catalog',
+            controlsId: 'orch-catalog-sidebar',
             icon: true,
             onToggle: () => {
               st.catalogCollapsed = !st.catalogCollapsed
@@ -2618,7 +2597,12 @@ function renderCenterMainPane(options: {
     <main mix={centerPane} aria-busy={st.loadingItem ? 'true' : undefined}>
       {renderCenterStatusBanners(st, draft !== undefined, onRender)}
       {history && draft && original ? (
-        <div mix={st.loadingItem ? [centerStack, paneLoadingDim] : centerStack}>
+        <div
+          role="tabpanel"
+          id={segmentedPanelId('orch-studio', st.chrome.context.activeTab)}
+          aria-labelledby={segmentedTabId('orch-studio', st.chrome.context.activeTab)}
+          mix={st.loadingItem ? [centerStack, paneLoadingDim] : centerStack}
+        >
           {renderActiveStudioTab({ st, client, draft, original, props, onRender })}
         </div>
       ) : (
@@ -2943,41 +2927,6 @@ const subToolBtn = css({
   '&:hover': { borderColor: color.brand, color: color.brand, background: color.surface },
   '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
 })
-const subToolAccent = css({
-  appearance: 'none',
-  display: 'inline-flex',
-  alignItems: 'center',
-  gap: '4px',
-  padding: '4px 8px',
-  borderRadius: '5px',
-  border: `1px solid ${color.borderStrong}`,
-  background: color.surface,
-  color: color.text,
-  fontSize: typeScale.xs,
-  fontWeight: 600,
-  whiteSpace: 'nowrap',
-  cursor: 'pointer',
-  fontFamily: 'inherit',
-  '&:hover': { borderColor: color.brand, color: color.brand },
-  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
-})
-const subToolActive = css({
-  appearance: 'none',
-  display: 'inline-flex',
-  alignItems: 'center',
-  gap: '4px',
-  padding: '4px 8px',
-  borderRadius: '5px',
-  border: `1px solid ${color.brand}`,
-  background: color.brandTint,
-  color: color.brand,
-  fontSize: typeScale.xs,
-  fontWeight: 700,
-  whiteSpace: 'nowrap',
-  cursor: 'pointer',
-  fontFamily: 'inherit',
-  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
-})
 const workbenchGrid = css({
   position: 'relative',
   display: 'grid',
@@ -3026,26 +2975,6 @@ const workbenchCenterOnly = css({
   minWidth: 0,
 })
 const facetRow = css({ display: 'flex', flexWrap: 'wrap', gap: '3px' })
-const facetPill = css({
-  appearance: 'none',
-  padding: '2px 6px',
-  borderRadius: '999px',
-  border: `1px solid ${color.border}`,
-  background: color.surfaceSubtle,
-  color: color.textSecondary,
-  fontSize: typeScale.xxs,
-  fontVariantNumeric: 'tabular-nums',
-  cursor: 'pointer',
-  fontFamily: 'inherit',
-  '&:hover': { borderColor: color.brand, color: color.brand },
-  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
-})
-const facetPillActive = css({
-  borderColor: color.brand,
-  background: color.brandTint,
-  color: color.brand,
-  fontWeight: 600,
-})
 const breadcrumbBar = css({
   display: 'inline-flex',
   flexWrap: 'wrap',
@@ -3081,99 +3010,6 @@ const crumbLink = css({
   cursor: 'pointer',
   fontFamily: 'inherit',
   '&:hover': { textDecoration: 'underline' },
-})
-const tabBar = css({ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '2px' })
-const tabItemBtn = css({
-  appearance: 'none',
-  display: 'inline-flex',
-  alignItems: 'center',
-  gap: '5px',
-  padding: '8px 10px',
-  marginBottom: '-1px',
-  border: 'none',
-  borderBottom: '2px solid transparent',
-  background: 'transparent',
-  color: color.textSecondary,
-  fontSize: typeScale.xs,
-  fontWeight: 600,
-  whiteSpace: 'nowrap',
-  cursor: 'pointer',
-  fontFamily: 'inherit',
-  '&:hover': { color: color.text },
-  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '-2px' },
-})
-const tabItemActive = css({
-  appearance: 'none',
-  display: 'inline-flex',
-  alignItems: 'center',
-  gap: '5px',
-  padding: '8px 10px',
-  marginBottom: '-1px',
-  border: 'none',
-  borderBottom: `2px solid ${color.brand}`,
-  background: 'transparent',
-  color: color.brand,
-  fontSize: typeScale.xs,
-  fontWeight: 700,
-  whiteSpace: 'nowrap',
-  cursor: 'pointer',
-  fontFamily: 'inherit',
-  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '-2px' },
-})
-const tabCountBadge = css({
-  fontSize: typeScale.xxs,
-  fontWeight: 700,
-  fontVariantNumeric: 'tabular-nums',
-  padding: '1px 5px',
-  borderRadius: '999px',
-  background: color.surfaceSubtle,
-  color: color.textSecondary,
-  border: `1px solid ${color.border}`,
-})
-const tabCountAlert = css({
-  background: color.danger,
-  color: color.dangerButtonText,
-  borderColor: color.danger,
-})
-const paneToggleBtn = css({
-  appearance: 'none',
-  display: 'inline-flex',
-  alignItems: 'center',
-  gap: '5px',
-  height: '30px',
-  padding: '0 9px',
-  borderRadius: '5px',
-  border: `1px solid ${color.border}`,
-  background: color.surface,
-  color: color.textSecondary,
-  fontSize: typeScale.xs,
-  fontWeight: 600,
-  whiteSpace: 'nowrap',
-  flexShrink: 0,
-  cursor: 'pointer',
-  fontFamily: 'inherit',
-  '&:hover': { borderColor: color.brand, color: color.brand },
-  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
-})
-const paneToggleActive = css({
-  appearance: 'none',
-  display: 'inline-flex',
-  alignItems: 'center',
-  gap: '5px',
-  height: '30px',
-  padding: '0 9px',
-  borderRadius: '5px',
-  border: `1px solid ${color.border}`,
-  background: color.surfaceSubtle,
-  color: color.text,
-  flexShrink: 0,
-  fontSize: typeScale.xs,
-  fontWeight: 600,
-  whiteSpace: 'nowrap',
-  cursor: 'pointer',
-  fontFamily: 'inherit',
-  '&:hover': { borderColor: color.brand, color: color.brand },
-  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
 })
 const inlineDrawerStrip = css({
   display: 'flex',
@@ -3232,37 +3068,6 @@ const familyPickerRow = css({
   alignItems: 'center',
   gap: '5px',
   minWidth: 0,
-})
-const railScopeBtn = css({
-  appearance: 'none',
-  height: '28px',
-  padding: '0 8px',
-  borderRadius: '5px',
-  border: `1px solid ${color.borderStrong}`,
-  background: color.surfaceSubtle,
-  color: color.textSecondary,
-  fontSize: typeScale.xxs,
-  fontWeight: 600,
-  whiteSpace: 'nowrap',
-  cursor: 'pointer',
-  fontFamily: 'inherit',
-  flexShrink: 0,
-  '&:hover': { borderColor: color.brand, color: color.brand },
-})
-const railScopeActive = css({
-  appearance: 'none',
-  height: '28px',
-  padding: '0 8px',
-  borderRadius: '5px',
-  border: `1px solid ${color.brand}`,
-  background: color.brandTint,
-  color: color.brand,
-  fontSize: typeScale.xxs,
-  fontWeight: 700,
-  whiteSpace: 'nowrap',
-  cursor: 'pointer',
-  fontFamily: 'inherit',
-  flexShrink: 0,
 })
 const catalogList = css({
   display: 'flex',

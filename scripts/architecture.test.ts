@@ -654,6 +654,45 @@ function checkTemplateTokenizerAuthority(): string[] {
   return failures
 }
 
+const ADHOC_TOGGLE_OR_TAB_RATCHET: Readonly<Record<string, number>> = {
+  'apps/player/app/player/App.tsx': 1,
+  'apps/studio/app/stacks/App.tsx': 3,
+  'apps/studio/app/stacks/DiscoverPanel.tsx': 3,
+  'apps/studio/app/stacks/RunSimulatorBar.tsx': 2,
+  'apps/studio/app/stacks/studio/HandheldInspectors.tsx': 1,
+  'apps/studio/app/stacks/studio/InspectorParts.tsx': 1,
+  'apps/studio/app/stacks/studio/OrchestrationTestPanel.tsx': 1,
+  'apps/studio/app/stacks/studio/Phase20Inspectors.tsx': 1,
+  'apps/studio/app/stacks/studio/StudioTopBar.tsx': 4,
+  'apps/studio/app/stacks/studio/VisualStudio.tsx': 1,
+  'apps/web/app/SiteHeader.tsx': 1,
+  'packages/rondo-stacks/src/StackRenderer.tsx': 1,
+  'packages/rondo-stacks/src/blocks/DataBlocks.tsx': 4,
+  'packages/rondo-stacks/src/blocks/TableBlock.tsx': 4,
+  'packages/rondo-stacks/src/blocks/canvas-decorator.tsx': 1,
+}
+
+function checkAdhocToggleOrTabRatchet(): string[] {
+  const failures: string[] = []
+  const pattern = /\b(?:aria-pressed=|role=['"]tab['"])/g
+  for (const root of ['packages/', 'apps/']) {
+    for (const file of sourceFiles(root)) {
+      if (isTest(file) || !file.endsWith('.tsx') || file.startsWith('packages/rondo-ui/')) {
+        continue
+      }
+      const source = readFileSync(file, 'utf8')
+      const count = Array.from(source.matchAll(pattern)).length
+      const allowed = ADHOC_TOGGLE_OR_TAB_RATCHET[file] ?? 0
+      if (count > allowed) {
+        failures.push(
+          `${file}: has ${count} raw aria-pressed/role="tab" control(s) (ratchet cap ${allowed}); use <ToggleButton>, <Button ariaExpanded>, or <SegmentedControl role="tablist"> from @tamesystems/rondo-ui`,
+        )
+      }
+    }
+  }
+  return failures
+}
+
 describe('architectural boundaries', () => {
   it('derives all rondo-ui and rondo-ui-native token scales directly from Kento outputs', () => {
     expect(checkKentoTokenProvenance()).toEqual([])
@@ -661,6 +700,9 @@ describe('architectural boundaries', () => {
   it('centralizes StackBlock container traversal in block-descriptors.ts and {{...}} tokenization in binding-refs.ts', () => {
     expect(checkBlockTreeAuthority()).toEqual([])
     expect(checkTemplateTokenizerAuthority()).toEqual([])
+  })
+  it('enforces the measured ratchet on ad-hoc aria-pressed and role="tab" controls outside @tamesystems/rondo-ui', () => {
+    expect(checkAdhocToggleOrTabRatchet()).toEqual([])
   })
   it('keeps shared packages independent of apps and enforces pure boundaries', () => {
     expect(scan('packages/', packageViolation)).toEqual([])

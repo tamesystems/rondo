@@ -16,7 +16,11 @@ import {
 
 import { evaluateApprovalDecision, type ApprovalSlaStatus } from '../approvals.ts'
 import { formatCellValue } from '../table-utils.ts'
-import { selectAttachmentsViewModel, uiStateKey } from '../block-viewmodels.ts'
+import {
+  resolveAttachmentsStatusViewModel,
+  uiStateKey,
+  type AttachmentLinkItem,
+} from '../block-viewmodels.ts'
 import {
   evaluatePredicate,
   evaluateText,
@@ -950,7 +954,7 @@ function renderInlineDocumentViewer(options: {
 
 function isPreviewForItem(
   preview: InlinePreviewState | undefined,
-  item: ReturnType<typeof selectAttachmentsViewModel>['items'][number],
+  item: AttachmentLinkItem,
 ): boolean {
   if (preview === undefined) {
     return false
@@ -962,7 +966,7 @@ function isPreviewForItem(
 }
 
 function renderAttachmentRow(options: {
-  readonly item: ReturnType<typeof selectAttachmentsViewModel>['items'][number]
+  readonly item: AttachmentLinkItem
   readonly index: number
   readonly nativeMo: Extract<StackBlock, { kind: 'attachments' }>['mediaObject']
   readonly canPreviewBinary: boolean
@@ -1039,7 +1043,7 @@ function renderAttachmentRow(options: {
 }
 
 function renderAttachmentItemsList(options: {
-  readonly items: ReturnType<typeof selectAttachmentsViewModel>['items']
+  readonly items: readonly AttachmentLinkItem[]
   readonly nativeMo: Extract<StackBlock, { kind: 'attachments' }>['mediaObject']
   readonly allowInlinePreview: boolean
   readonly activePreview: InlinePreviewState | undefined
@@ -1098,16 +1102,6 @@ function triggerAttachmentRefresh(
   ])
 }
 
-function attachmentEmptyText(loaded: unknown, customMessage: string | undefined): string {
-  if (loaded === undefined) {
-    return customMessage ?? 'Click Load attachments to view notes and files from JD Edwards.'
-  }
-  if (customMessage !== undefined && !/\bselect\b/i.test(customMessage)) {
-    return customMessage
-  }
-  return 'No notes or attachments found for this record.'
-}
-
 function attachmentSummaryLabel(noteCount: number, fileCount: number): string | undefined {
   const parts: string[] = []
   if (noteCount > 0) {
@@ -1129,11 +1123,17 @@ export function renderAttachmentsBlock(
   const loaded = readPath(ctx.state, stateKey)
   const draftText = formatDisplayValue(readPath(ctx.state, draftKey))
   const disabled = callbacks.editor !== undefined || callbacks.busy
-  const { noteText, items } = selectAttachmentsViewModel(block, loaded)
+  const statusVm = resolveAttachmentsStatusViewModel({
+    block,
+    loaded,
+    busy: callbacks.editor === undefined && callbacks.busy,
+    hasLoadError: callbacks.hasLoadError,
+  })
+  const { noteText, items } = statusVm
   const noteEntries = parseAttachmentNoteEntries(noteText)
   const noteAddedAt = readPath(ctx.state, `__mo_note_added_${stateKey}`)
   const justAddedNote = typeof noteAddedAt === 'number' && Date.now() - noteAddedAt < 60_000
-  const hasData = noteEntries.length > 0 || items.length > 0
+  const hasData = statusVm.status === 'ready'
   const allowInlinePreview = block.preview === 'inline' || block.preview === 'split'
   const activePreview = allowInlinePreview ? readInlinePreview(ctx.state, stateKey) : undefined
   const previewMatchedItem =
@@ -1146,7 +1146,12 @@ export function renderAttachmentsBlock(
   const summaryLabel = attachmentSummaryLabel(noteEntries.length, items.length)
 
   return (
-    <section key={block.id} aria-label={block.title} mix={[card, attachCard]}>
+    <section
+      key={block.id}
+      aria-label={block.title}
+      aria-busy={statusVm.refreshing ? 'true' : undefined}
+      mix={[card, attachCard]}
+    >
       <div mix={attachHeader}>
         <div mix={attachHeaderTitleGroup}>
           <h3 mix={factsTitle}>{block.title}</h3>
@@ -1159,7 +1164,7 @@ export function renderAttachmentsBlock(
           onPress={() => triggerAttachmentRefresh(block, stateKey, ctx, callbacks)}
         >
           <Icon name="rotate" size={12} />
-          {loaded === undefined ? 'Load attachments' : 'Refresh'}
+          {statusVm.actionLabel}
         </Button>
       </div>
       <div mix={docViewerCol}>
@@ -1177,9 +1182,7 @@ export function renderAttachmentsBlock(
         {activePreview !== undefined && !previewMatchedItem
           ? renderInlineDocumentViewer({ preview: activePreview, stateKey, ctx, callbacks })
           : null}
-        {!hasData ? (
-          <p mix={[muted, emptyState]}>{attachmentEmptyText(loaded, block.emptyMessage)}</p>
-        ) : null}
+        {!hasData ? <p mix={[muted, emptyState]}>{statusVm.emptyMessage}</p> : null}
         {renderAttachmentNoteComposer({
           block,
           ctx,

@@ -279,6 +279,16 @@ export default defineConfig({
       },
       {
         files: [
+          'packages/rondo-ignition-web/src/**/*.tsx',
+          'packages/rondo-orchestrator/src/**/*.tsx',
+        ],
+        excludeFiles: ['**/*.test.tsx', '**/testing.tsx'],
+        rules: {
+          'e1-rules/no-adhoc-toggle-or-tab': 'error',
+        },
+      },
+      {
+        files: [
           'apps/player/app/**/*.{ts,tsx}',
           'apps/player-android/src/**/*.{ts,tsx}',
           'apps/studio/app/**/*.{ts,tsx}',

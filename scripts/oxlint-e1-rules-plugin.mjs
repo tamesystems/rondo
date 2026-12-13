@@ -6,6 +6,7 @@
 // - e1-rules/no-blocking-multi-fetch-in-ui: prevent Promise.all waterfalls across multiple fetches in UI `.tsx` files.
 // - e1-rules/no-hidden-loading-in-empty-branch: prevent loading flags from only rendering when empty without `aria-busy`.
 // - e1-rules/no-raw-native-controls: enforce @tamesystems/rondo-ui primitives instead of raw <select>, <dialog>, or non-file <input> elements.
+// - e1-rules/no-adhoc-toggle-or-tab: enforce <ToggleButton> (pressed controls), <Button ariaExpanded> (disclosures), and <SegmentedControl role="tablist"> (WAI-ARIA tabs).
 
 const vagueButtonLabels = new Set(['ok', 'proceed', 'execute', 'yes'])
 const genericErrorCopy = /^(?:something went wrong|invalid input)[.!]?$/i
@@ -429,6 +430,52 @@ const noRawNativeControls = {
   },
 }
 
+function findJsxAttr(attributes, attrName) {
+  if (!Array.isArray(attributes)) {
+    return null
+  }
+  for (const attr of attributes) {
+    if (
+      attr.type === 'JSXAttribute' &&
+      attr.name?.type === 'JSXIdentifier' &&
+      attr.name.name === attrName
+    ) {
+      return attr
+    }
+  }
+  return null
+}
+
+const noAdhocToggleOrTab = {
+  meta: {
+    type: 'problem',
+    messages: {
+      adhocToggle:
+        'Use <ToggleButton> from @tamesystems/rondo-ui for pressed controls (or <Button ariaExpanded={...}> for pane disclosures) instead of a raw <button aria-pressed>.',
+      adhocTab:
+        'Use <SegmentedControl role="tablist"> from @tamesystems/rondo-ui for tabs (for WAI-ARIA arrow-key navigation and tabpanel linkage) instead of a raw <button role="tab">.',
+    },
+    schema: [],
+  },
+  create(context) {
+    return {
+      JSXOpeningElement(node) {
+        if (node.name?.type !== 'JSXIdentifier' || node.name.name !== 'button') {
+          return
+        }
+        const roleAttr = findJsxAttr(node.attributes, 'role')
+        if (roleAttr && staticString(roleAttr.value) === 'tab') {
+          context.report({ node, messageId: 'adhocTab' })
+          return
+        }
+        if (findJsxAttr(node.attributes, 'aria-pressed')) {
+          context.report({ node, messageId: 'adhocToggle' })
+        }
+      },
+    }
+  },
+}
+
 export default {
   meta: { name: 'e1-rules' },
   rules: {
@@ -439,5 +486,6 @@ export default {
     'no-blocking-multi-fetch-in-ui': noBlockingMultiFetchInUi,
     'no-hidden-loading-in-empty-branch': noHiddenLoadingInEmptyBranch,
     'no-raw-native-controls': noRawNativeControls,
+    'no-adhoc-toggle-or-tab': noAdhocToggleOrTab,
   },
 }

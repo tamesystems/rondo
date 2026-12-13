@@ -73,6 +73,8 @@ export {
 export { ScrollingTable, type ScrollingTableProps } from './ScrollingTable.tsx'
 export {
   SegmentedControl,
+  segmentedPanelId,
+  segmentedTabId,
   type SegmentedControlProps,
   type SegmentedOption,
 } from './SegmentedControl.tsx'
@@ -86,6 +88,13 @@ export {
 export { StateScreen, type StateScreenProps } from './StateScreen.tsx'
 export { StatusBadge, type StatusBadgeProps } from './StatusBadge.tsx'
 export { SwitchField, type SwitchFieldProps } from './SwitchField.tsx'
+export {
+  ToggleButton,
+  type ToggleButtonProps,
+  type ToggleButtonSize,
+  type ToggleButtonTone,
+  type ToggleButtonVariant,
+} from './ToggleButton.tsx'
 export { Tooltip, type TooltipAlign, type TooltipProps } from './Tooltip.tsx'
 export {
   button,

@@ -253,4 +253,44 @@ describe('e1-rules oxlint plugin', () => {
       }),
     ).toEqual([])
   })
+
+  it('flags raw <button aria-pressed> and <button role="tab"> while allowing disclosure <button aria-expanded>', () => {
+    const rule = plugin.rules['no-adhoc-toggle-or-tab']
+    expect(
+      runRule(rule, 'JSXOpeningElement', {
+        name: { type: 'JSXIdentifier', name: 'button' },
+        attributes: [
+          { type: 'JSXAttribute', name: { type: 'JSXIdentifier', name: 'aria-pressed' } },
+        ],
+      }),
+    ).toEqual(['adhocToggle'])
+    expect(
+      runRule(rule, 'JSXOpeningElement', {
+        name: { type: 'JSXIdentifier', name: 'button' },
+        attributes: [
+          {
+            type: 'JSXAttribute',
+            name: { type: 'JSXIdentifier', name: 'role' },
+            value: { type: 'Literal', value: 'tab' },
+          },
+        ],
+      }),
+    ).toEqual(['adhocTab'])
+    expect(
+      runRule(rule, 'JSXOpeningElement', {
+        name: { type: 'JSXIdentifier', name: 'button' },
+        attributes: [
+          { type: 'JSXAttribute', name: { type: 'JSXIdentifier', name: 'aria-expanded' } },
+        ],
+      }),
+    ).toEqual([])
+    expect(
+      runRule(rule, 'JSXOpeningElement', {
+        name: { type: 'JSXIdentifier', name: 'ToggleButton' },
+        attributes: [
+          { type: 'JSXAttribute', name: { type: 'JSXIdentifier', name: 'aria-pressed' } },
+        ],
+      }),
+    ).toEqual([])
+  })
 })

@@ -50,6 +50,25 @@ export interface AttachmentLinkItem {
   readonly type?: string | undefined
 }
 
+export type TableViewStatus = 'ready' | 'loading' | 'error' | 'filteredEmpty' | 'empty'
+
+export interface TableStatusViewModel {
+  readonly status: TableViewStatus
+  readonly refreshing: boolean
+  readonly emptyMessage: string
+}
+
+export type AttachmentsViewStatus = 'ready' | 'loading' | 'error' | 'unloaded' | 'empty'
+
+export interface AttachmentsStatusViewModel {
+  readonly status: AttachmentsViewStatus
+  readonly refreshing: boolean
+  readonly noteText: string
+  readonly items: readonly AttachmentLinkItem[]
+  readonly emptyMessage: string
+  readonly actionLabel: 'Load attachments' | 'Refresh'
+}
+
 export interface HandheldCardFields {
   readonly titleCol: TableColumnSpec | undefined
   readonly subtitleCol: TableColumnSpec | undefined
@@ -252,6 +271,50 @@ export function matchTableRowRule(
   return rules.find((rule) => evaluatePredicate(rule.when, rowCtx))
 }
 
+function resolveRawAttachmentList(
+  block: Extract<StackBlock, { kind: 'attachments' }>,
+  loaded: unknown,
+): unknown {
+  if (block.itemsPath && block.itemsPath.trim() !== '') {
+    return readPath(loaded, block.itemsPath)
+  }
+  const primary = readPath(loaded, 'attachments')
+  return Array.isArray(primary) ? primary : readPath(loaded, 'items')
+}
+
+function firstDefinedPath(
+  row: Readonly<Record<string, unknown>>,
+  keys: readonly string[],
+): unknown {
+  for (const key of keys) {
+    const val = readPath(row, key)
+    if (val !== undefined) {
+      return val
+    }
+  }
+  return undefined
+}
+
+function normalizeAttachmentLinkItem(
+  row: Readonly<Record<string, unknown>>,
+  nameKey: string,
+  urlKey: string,
+): AttachmentLinkItem {
+  const name = formatDisplayValue(firstDefinedPath(row, [nameKey, 'itemName', 'fileName'])).trim()
+  const rawUrl = formatDisplayValue(readPath(row, urlKey)).trim()
+  const safeUrl = rawUrl !== '' ? webLink(rawUrl) : undefined
+  const rawSeq = readPath(row, 'sequence')
+  const sequence = typeof rawSeq === 'number' && Number.isFinite(rawSeq) ? rawSeq : undefined
+  const rawType = firstDefinedPath(row, ['type', 'itemType', 'moType'])
+  const type = typeof rawType === 'string' && rawType.trim() !== '' ? rawType.trim() : undefined
+  return {
+    name: name || safeUrl || 'Attachment',
+    ...(safeUrl !== undefined ? { url: safeUrl } : {}),
+    ...(sequence !== undefined ? { sequence } : {}),
+    ...(type !== undefined ? { type } : {}),
+  }
+}
+
 /** Parses Media Object (`F00165`) / attachment orchestration payloads into safe note + links. */
 export function selectAttachmentsViewModel(
   block: Extract<StackBlock, { kind: 'attachments' }>,
@@ -260,30 +323,104 @@ export function selectAttachmentsViewModel(
   const noteKey = block.textKey?.trim() || 'text'
   const rawText = typeof loaded === 'string' ? loaded : readPath(loaded, noteKey)
   const noteText = typeof rawText === 'string' ? rawText.trim() : ''
-  const rawList =
-    block.itemsPath && block.itemsPath.trim() !== ''
-      ? readPath(loaded, block.itemsPath)
-      : readPath(loaded, 'attachments')
+  const rawList = resolveRawAttachmentList(block, loaded)
   const nameKey = block.nameKey?.trim() || 'name'
   const urlKey = block.urlKey?.trim() || 'url'
-  const items: AttachmentLinkItem[] = toRowRecords(rawList)
-    .map((row) => {
-      const name = formatDisplayValue(readPath(row, nameKey)).trim()
-      const rawUrl = formatDisplayValue(readPath(row, urlKey)).trim()
-      const safeUrl = rawUrl !== '' ? webLink(rawUrl) : undefined
-      const rawSeq = readPath(row, 'sequence')
-      const sequence = typeof rawSeq === 'number' && Number.isFinite(rawSeq) ? rawSeq : undefined
-      const rawType = readPath(row, 'type')
-      const type = typeof rawType === 'string' && rawType.trim() !== '' ? rawType.trim() : undefined
-      return {
-        name: name || safeUrl || 'Attachment',
-        ...(safeUrl !== undefined ? { url: safeUrl } : {}),
-        ...(sequence !== undefined ? { sequence } : {}),
-        ...(type !== undefined ? { type } : {}),
-      }
-    })
+  const items = toRowRecords(rawList)
+    .map((row) => normalizeAttachmentLinkItem(row, nameKey, urlKey))
     .filter((entry) => entry.name !== '')
   return { noteText, items }
+}
+
+/**
+ * Resolves table loading, load-error, filtered-empty, empty, and ready-while-refreshing status.
+ * Shared across Web, Ignition HMI, and React Native so load errors are never masked as empty results.
+ */
+export function resolveTableStatusViewModel(options: {
+  readonly block: Extract<StackBlock, { kind: 'table' }>
+  readonly totalRowCount: number
+  readonly visibleRowCount: number
+  readonly searchQuery?: string | undefined
+  readonly busy?: boolean | undefined
+  readonly hasLoadError?: boolean | undefined
+}): TableStatusViewModel {
+  const refreshing = options.busy === true
+  if (options.visibleRowCount > 0) {
+    return { status: 'ready', refreshing, emptyMessage: '' }
+  }
+  if (options.totalRowCount > 0) {
+    const trimmed = options.searchQuery?.trim() ?? ''
+    const emptyMessage =
+      trimmed !== ''
+        ? `No rows match "${trimmed}".`
+        : (options.block.emptyMessage ?? 'No rows to display.')
+    return { status: 'filteredEmpty', refreshing, emptyMessage }
+  }
+  if (options.hasLoadError === true) {
+    return {
+      status: 'error',
+      refreshing: false,
+      emptyMessage: 'Couldn’t load data — check the error banner above.',
+    }
+  }
+  if (refreshing) {
+    return { status: 'loading', refreshing: true, emptyMessage: 'Loading data…' }
+  }
+  return {
+    status: 'empty',
+    refreshing: false,
+    emptyMessage: options.block.emptyMessage ?? 'No rows to display.',
+  }
+}
+
+/**
+ * Resolves attachment loading, load-error, unloaded, loaded-empty, and ready status across
+ * Web, Ignition HMI, and React Native.
+ */
+export function resolveAttachmentsStatusViewModel(options: {
+  readonly block: Extract<StackBlock, { kind: 'attachments' }>
+  readonly loaded: unknown
+  readonly busy?: boolean | undefined
+  readonly hasLoadError?: boolean | undefined
+  readonly promptLoadMessage?: string | undefined
+}): AttachmentsStatusViewModel {
+  const { block, loaded, busy, hasLoadError, promptLoadMessage } = options
+  const { noteText, items } = selectAttachmentsViewModel(block, loaded)
+  const refreshing = busy === true
+  const actionLabel = loaded === undefined ? 'Load attachments' : 'Refresh'
+  if (noteText !== '' || items.length > 0) {
+    return { status: 'ready', refreshing, noteText, items, emptyMessage: '', actionLabel }
+  }
+  if (hasLoadError === true) {
+    return {
+      status: 'error',
+      refreshing: false,
+      noteText,
+      items,
+      emptyMessage: 'Couldn’t load attachments — check the error banner above.',
+      actionLabel,
+    }
+  }
+  if (loaded === undefined) {
+    return {
+      status: refreshing ? 'loading' : 'unloaded',
+      refreshing,
+      noteText,
+      items,
+      emptyMessage: refreshing
+        ? 'Loading attachments…'
+        : (block.emptyMessage ??
+          promptLoadMessage ??
+          'Click Load attachments to view notes and files from JD Edwards.'),
+      actionLabel,
+    }
+  }
+  const customMessage = block.emptyMessage
+  const emptyMessage =
+    customMessage !== undefined && !/\bselect\b/i.test(customMessage)
+      ? customMessage
+      : 'No notes or attachments found for this record.'
+  return { status: 'empty', refreshing, noteText, items, emptyMessage, actionLabel }
 }
 
 function pickCardColumn(

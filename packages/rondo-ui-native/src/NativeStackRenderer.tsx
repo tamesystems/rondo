@@ -784,6 +784,7 @@ export function NativeStackRenderer({
     cb: {
       session,
       busy: snap.busy,
+      hasLoadError: snap.notice?.status === 'failure',
       scannerMode: scanner?.scannerMode ?? true,
       isTablet,
       fieldErrors: snap.fieldErrors,

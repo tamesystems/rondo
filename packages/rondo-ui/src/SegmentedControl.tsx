@@ -6,6 +6,9 @@ export interface SegmentedOption<T extends string> {
   readonly value: T
   readonly label: string
   readonly disabled?: boolean | undefined
+  readonly badge?: number | string | undefined
+  readonly badgeAlert?: boolean | undefined
+  readonly panelId?: string | undefined
 }
 
 export interface SegmentedControlProps<T extends string> {
@@ -14,9 +17,20 @@ export interface SegmentedControlProps<T extends string> {
   readonly options: readonly SegmentedOption<T>[]
   readonly onChange: (value: T) => void
   readonly role?: 'group' | 'tablist' | undefined
+  readonly idPrefix?: string | undefined
   readonly size?: 'xs' | 'sm' | undefined
   readonly mono?: boolean | undefined
   readonly fullWidth?: boolean | undefined
+}
+
+/** Deterministic tab button ID helper for WAI-ARIA `aria-labelledby` linkage on `role="tabpanel"`. */
+export function segmentedTabId(idPrefix: string, value: string): string {
+  return `${idPrefix}-tab-${value}`
+}
+
+/** Deterministic tab panel ID helper for WAI-ARIA `aria-controls` linkage on `role="tab"`. */
+export function segmentedPanelId(idPrefix: string, value: string): string {
+  return `${idPrefix}-panel-${value}`
 }
 
 function buttonStyleFor(size: 'xs' | 'sm', active: boolean) {
@@ -26,15 +40,104 @@ function buttonStyleFor(size: 'xs' | 'sm', active: boolean) {
   return active ? btnSmActive : btnSm
 }
 
+function nextEnabledTabIndex<T extends string>(
+  options: readonly SegmentedOption<T>[],
+  currentIndex: number,
+  key: string,
+): number | undefined {
+  const enabled = options
+    .map((opt, idx) => (opt.disabled === true ? -1 : idx))
+    .filter((idx) => idx >= 0)
+  if (enabled.length === 0) {
+    return undefined
+  }
+  if (key === 'Home') {
+    return enabled[0]
+  }
+  if (key === 'End') {
+    return enabled[enabled.length - 1]
+  }
+  const pos = enabled.indexOf(currentIndex)
+  if (pos < 0) {
+    return enabled[0]
+  }
+  if (key === 'ArrowRight' || key === 'ArrowDown') {
+    return enabled[(pos + 1) % enabled.length]
+  }
+  if (key === 'ArrowLeft' || key === 'ArrowUp') {
+    return enabled[(pos - 1 + enabled.length) % enabled.length]
+  }
+  return undefined
+}
+
+function focusTabSibling(target: EventTarget | null, index: number): void {
+  const buttonEl = target instanceof HTMLElement ? target : null
+  const parent = buttonEl?.parentElement
+  if (!parent) {
+    return
+  }
+  const tabs = parent.querySelectorAll<HTMLButtonElement>('[role="tab"]')
+  tabs[index]?.focus()
+}
+
+function resolveTabAriaAttrs<T extends string>(
+  props: SegmentedControlProps<T>,
+  opt: SegmentedOption<T>,
+  active: boolean,
+  isTablist: boolean,
+) {
+  if (!isTablist) {
+    return {
+      tabId: undefined,
+      controlsId: undefined,
+      tabIndex: undefined,
+      ariaSelected: undefined,
+      ariaPressed: active,
+    }
+  }
+  return {
+    tabId: props.idPrefix ? segmentedTabId(props.idPrefix, opt.value) : undefined,
+    controlsId:
+      opt.panelId ?? (props.idPrefix ? segmentedPanelId(props.idPrefix, opt.value) : undefined),
+    tabIndex: active ? 0 : -1,
+    ariaSelected: active,
+    ariaPressed: undefined,
+  }
+}
+
+function handleTabKeyDown<T extends string>(
+  props: SegmentedControlProps<T>,
+  idx: number,
+  event: KeyboardEvent,
+): void {
+  const nextIdx = nextEnabledTabIndex(props.options, idx, event.key)
+  if (nextIdx === undefined || nextIdx === idx) {
+    return
+  }
+  const nextOpt = props.options[nextIdx]
+  if (nextOpt === undefined) {
+    return
+  }
+  event.preventDefault()
+  props.onChange(nextOpt.value)
+  focusTabSibling(event.currentTarget, nextIdx)
+}
+
+function hasVisibleBadge(badge: number | string | undefined): boolean {
+  return badge !== undefined && badge !== '' && badge !== 0
+}
+
 /**
- * Shared Oracle JET Redwood segmented switcher primitive.
- * Uses mutually exclusive active/inactive classes to avoid CSS shorthand cascade conflicts.
+ * Shared Oracle JET Redwood segmented switcher / WAI-ARIA Tabs primitive.
+ * In `role="tablist"` mode, provides roving `tabIndex`, ArrowLeft/ArrowRight/Home/End keyboard
+ * navigation, `aria-selected`, `aria-controls` linkage, and `forced-colors: active` outlines.
  */
 export function SegmentedControl<T extends string>(handle: Handle<SegmentedControlProps<T>>) {
   return (): RemixNode => {
     const props = handle.props
     const role = props.role ?? 'group'
-    const itemRole = role === 'tablist' ? 'tab' : undefined
+    const isTablist = role === 'tablist'
+    const itemRole = isTablist ? 'tab' : undefined
     const size = props.size ?? 'sm'
     return (
       <div
@@ -42,28 +145,39 @@ export function SegmentedControl<T extends string>(handle: Handle<SegmentedContr
         aria-label={props.ariaLabel}
         mix={[wrapBase, ...(props.fullWidth ? [wrapFull] : [])]}
       >
-        {props.options.map((opt) => {
+        {props.options.map((opt, idx) => {
           const active = opt.value === props.value
-          const baseCls = buttonStyleFor(size, active)
+          const aria = resolveTabAriaAttrs(props, opt, active, isTablist)
           return (
             <button
               key={opt.value}
+              id={aria.tabId}
               type="button"
               role={itemRole}
+              tabIndex={aria.tabIndex}
               disabled={opt.disabled === true}
-              aria-selected={role === 'tablist' ? active : undefined}
-              aria-pressed={role === 'group' ? active : undefined}
+              aria-selected={aria.ariaSelected}
+              aria-controls={aria.controlsId}
+              aria-pressed={aria.ariaPressed}
               mix={[
-                baseCls,
+                buttonStyleFor(size, active),
                 ...(props.mono ? [monoText] : []),
                 on('click', () => {
                   if (!active && !opt.disabled) {
                     props.onChange(opt.value)
                   }
                 }),
+                on('keydown', (event) => {
+                  if (isTablist) {
+                    handleTabKeyDown(props, idx, event)
+                  }
+                }),
               ]}
             >
-              {opt.label}
+              <span>{opt.label}</span>
+              {hasVisibleBadge(opt.badge) ? (
+                <span mix={opt.badgeAlert ? badgeAlert : badgeNormal}>{opt.badge}</span>
+              ) : null}
             </button>
           )
         })}
@@ -89,8 +203,38 @@ const wrapFull = css({
   boxSizing: 'border-box',
 })
 const monoText = css({ fontFamily: font.mono })
+const badgeNormal = css({
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  minWidth: '16px',
+  padding: '0 4px',
+  borderRadius: '999px',
+  background: color.surfaceSubtle,
+  color: color.textSecondary,
+  fontSize: typeScale.xxs,
+  fontWeight: 700,
+  lineHeight: 1.35,
+})
+const badgeAlert = css({
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  minWidth: '16px',
+  padding: '0 4px',
+  borderRadius: '999px',
+  background: color.warningTint,
+  color: color.warning,
+  fontSize: typeScale.xxs,
+  fontWeight: 700,
+  lineHeight: 1.35,
+})
 const btnSm = css({
   appearance: 'none',
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  gap: '5px',
   border: 'none',
   background: 'transparent',
   color: color.textSecondary,
@@ -107,6 +251,10 @@ const btnSm = css({
 })
 const btnSmActive = css({
   appearance: 'none',
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  gap: '5px',
   border: 'none',
   background: color.surface,
   color: color.brand,
@@ -126,6 +274,10 @@ const btnSmActive = css({
 })
 const btnXs = css({
   appearance: 'none',
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  gap: '4px',
   border: 'none',
   background: 'transparent',
   color: color.textSecondary,
@@ -142,6 +294,10 @@ const btnXs = css({
 })
 const btnXsActive = css({
   appearance: 'none',
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  gap: '4px',
   border: 'none',
   background: color.surface,
   color: color.brand,

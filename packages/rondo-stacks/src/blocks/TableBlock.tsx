@@ -17,7 +17,12 @@ import {
   type Tone,
 } from '@tamesystems/rondo-ui'
 
-import { matchTableRowRule, toRowRecords, uiStateKey } from '../block-viewmodels.ts'
+import {
+  matchTableRowRule,
+  resolveTableStatusViewModel,
+  toRowRecords,
+  uiStateKey,
+} from '../block-viewmodels.ts'
 import type { BulkRowOutcome } from '../bulk-recovery.ts'
 import { dragTargetKey, type StackDragTarget } from '../drag-candidates.ts'
 import { evaluatePredicate, formatDisplayValue, readPath, type EvalContext } from '../eval.ts'
@@ -2211,17 +2216,6 @@ function renderTableGrid(options: {
   )
 }
 
-function tableEmptyMessage(
-  block: Extract<StackBlock, { kind: 'table' }>,
-  searchQuery: string,
-): string {
-  const trimmed = searchQuery.trim()
-  if (trimmed !== '') {
-    return `No rows match "${trimmed}".`
-  }
-  return block.emptyMessage ?? 'No rows to display.'
-}
-
 function tableSummaryLabel(rowCount: number, isPreview: boolean): string {
   const rowWord = rowCount === 1 ? 'row' : 'rows'
   const suffix = isPreview ? ' (sample preview)' : ''
@@ -2292,14 +2286,23 @@ function renderEmptyTableBlock(
 ): RemixNode {
   const canAdd = !isEditor && block.allowAddRow === true && callbacks.onAddTableRow !== undefined
   const revertBtn = renderTableRevertButton(block, isEditor, callbacks)
-  const message = callbacks.hasLoadError
-    ? 'Couldn’t load data — check the error banner above.'
-    : (block.emptyMessage ?? 'No rows to display.')
+  const statusVm = resolveTableStatusViewModel({
+    block,
+    totalRowCount: 0,
+    visibleRowCount: 0,
+    busy: !isEditor && callbacks.busy,
+    hasLoadError: callbacks.hasLoadError,
+  })
   return (
-    <section key={block.id} aria-label={block.title || 'Empty table'} mix={[card, emptyRowWrap]}>
+    <section
+      key={block.id}
+      aria-label={block.title || 'Empty table'}
+      aria-busy={statusVm.refreshing ? 'true' : undefined}
+      mix={[card, emptyRowWrap]}
+    >
       {block.title.trim() !== '' ? <h3 mix={factsTitle}>{block.title}</h3> : null}
       {isEditor ? renderEditorEmptyColumnBar(block, callbacks) : null}
-      <p mix={[muted, emptyState]}>{message}</p>
+      <p mix={[muted, emptyState]}>{statusVm.emptyMessage}</p>
       {canAdd || revertBtn !== null ? (
         <div mix={actionRow}>
           {canAdd ? (
@@ -2521,7 +2524,15 @@ function renderTableBodySection(options: {
   const { block, isEditor, isPreview, vp, view, slice, ctx, handlers, pageKey, sel, callbacks } =
     options
   if (view.rows.length === 0 && !view.qbeOpen) {
-    return <p mix={[muted, emptyState]}>{tableEmptyMessage(block, view.searchQuery)}</p>
+    const statusVm = resolveTableStatusViewModel({
+      block,
+      totalRowCount: 1,
+      visibleRowCount: 0,
+      searchQuery: view.searchQuery,
+      busy: !isEditor && callbacks.busy,
+      hasLoadError: callbacks.hasLoadError,
+    })
+    return <p mix={[muted, emptyState]}>{statusVm.emptyMessage}</p>
   }
   if (callbacks.viewport === 'handheld' && !isEditor) {
     return renderHandheldTableCards(block, vp.visibleColumns, slice.items, ctx, callbacks)
