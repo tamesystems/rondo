@@ -470,4 +470,98 @@ describe('Ignition Perspective Phase I-2: bridge, runtime env & inline 444 re-au
     root.dispose()
     container.remove()
   })
+
+  it('fails closed on Gateway checkpoint write errors, non-OK/network lock errors, and overlapping local acquisitions', async () => {
+    const failingCheckpointEnv = createIgnitionRuntimeEnv({
+      stationKey: 'line-fail',
+      fetch: async (_input, init) => {
+        if (init?.method === 'PUT') {
+          return new Response('disk error', { status: 500 })
+        }
+        if (init?.method === 'DELETE') {
+          return new Response('service unavailable', { status: 503 })
+        }
+        return new Response('', { status: 404 })
+      },
+    })
+    await expect(failingCheckpointEnv.storage()?.setItem('k1', 'v1')).rejects.toThrow(/HTTP 500/)
+    await expect(failingCheckpointEnv.storage()?.removeItem('k1')).rejects.toThrow(/HTTP 503/)
+
+    // Non-OK HTTP statuses (401, 500, 409) and network errors fail closed by default.
+    for (const status of [401, 409, 423, 500, 503]) {
+      const env = createIgnitionRuntimeEnv({
+        stationKey: 'line-lock',
+        fetch: async () => new Response('denied', { status }),
+      })
+      const granted = await env
+        .locks()
+        ?.request('bulk-1', { ifAvailable: true }, (lock) => lock !== null)
+      expect(granted).toBe(false)
+    }
+
+    const networkErrorEnv = createIgnitionRuntimeEnv({
+      stationKey: 'line-net',
+      fetch: async () => {
+        throw new Error('Gateway unreachable')
+      },
+    })
+    expect(
+      await networkErrorEnv
+        .locks()
+        ?.request('bulk-1', { ifAvailable: false }, (lock) => lock !== null),
+    ).toBe(false)
+
+    // Explicit dev-only opt-in allows local fallback on network error.
+    const devFallbackEnv = createIgnitionRuntimeEnv({
+      stationKey: 'line-dev',
+      allowInsecureLocalLockFallback: true,
+      fetch: async () => {
+        throw new Error('Gateway unreachable')
+      },
+    })
+    expect(
+      await devFallbackEnv
+        .locks()
+        ?.request('bulk-1', { ifAvailable: true }, (lock) => lock !== null),
+    ).toBe(true)
+
+    // Overlapping acquisitions in the same station frame (even ifAvailable: false) are blocked
+    // locally before touching the Gateway, and sequential acquisitions use distinct owner IDs.
+    const seenOwners: string[] = []
+    let releaseFirst!: () => void
+    const firstHold = new Promise<void>((res) => {
+      releaseFirst = res
+    })
+    const overlapEnv = createIgnitionRuntimeEnv({
+      stationKey: 'line-overlap',
+      fetch: async (_input, init) => {
+        if (init?.method === 'POST') {
+          const body = JSON.parse(bodyTextOf(init.body)) as { ownerId?: string }
+          if (body.ownerId) {
+            seenOwners.push(body.ownerId)
+          }
+        }
+        return new Response(JSON.stringify({ ok: true }), { status: 200 })
+      },
+    })
+    const firstLockPromise = overlapEnv
+      .locks()
+      ?.request('station-write', { ifAvailable: false }, async (lock) => {
+        expect(lock).not.toBeNull()
+        // Overlapping caller with ifAvailable: false MUST be denied locally.
+        const secondGranted = await overlapEnv
+          .locks()
+          ?.request('station-write', { ifAvailable: false }, (inner) => inner !== null)
+        expect(secondGranted).toBe(false)
+        await firstHold
+        return true
+      })
+    releaseFirst()
+    expect(await firstLockPromise).toBe(true)
+    await overlapEnv.locks()?.request('station-write', { ifAvailable: true }, (lock) => {
+      expect(lock).not.toBeNull()
+    })
+    expect(seenOwners).toHaveLength(2)
+    expect(seenOwners[0]).not.toBe(seenOwners[1])
+  })
 })

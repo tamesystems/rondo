@@ -243,14 +243,7 @@ describe('Orchestrator Studio Phase O-2: codecs, round-trip corpus, draft histor
         role: '*ALL',
       },
       fetch: async (input) => {
-        let url: string
-        if (typeof input === 'string') {
-          url = input
-        } else if (input instanceof URL) {
-          url = input.href
-        } else {
-          url = input.url
-        }
+        const url = input
         if (url.includes('/getTableOrView/F41021')) {
           return new Response(
             JSON.stringify({

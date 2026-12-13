@@ -3,7 +3,7 @@
 Forward-looking plan for **Rondo (`e1-pages`)** — the standalone, HyperCard-style **JD Edwards EnterpriseOne App Builder & Orchestrator Workbench** targeting Classic Pages (`e1`), Rugged Handhelds (`android` / `ios`), and Ignition 8.3 Perspective HMIs (`ignition`).
 
 > Completed work lives in git history. For current architecture, invariants, design rubric, and workflows, see:
-> [`ARCHITECTURE.md`](./ARCHITECTURE.md) · [`ECOSYSTEM_PACKAGES.md`](./ECOSYSTEM_PACKAGES.md) · [`DESIGN.md`](./DESIGN.md) · [`PAGE_BUILDER_HILL_CLIMB.md`](./PAGE_BUILDER_HILL_CLIMB.md) · [`TESTING.md`](./TESTING.md) · [`BA_WORKFLOWS.md`](./BA_WORKFLOWS.md) · [`IGNITION_SETUP.md`](./IGNITION_SETUP.md)
+> [`ARCHITECTURE.md`](./ARCHITECTURE.md) · [`ECOSYSTEM_PACKAGES.md`](./ECOSYSTEM_PACKAGES.md) · [`DESIGN.md`](./DESIGN.md) · [`PAGE_BUILDER_HILL_CLIMB.md`](./PAGE_BUILDER_HILL_CLIMB.md) · [`STRUCTURAL_REWRITES.md`](./STRUCTURAL_REWRITES.md) · [`TESTING.md`](./TESTING.md) · [`BA_WORKFLOWS.md`](./BA_WORKFLOWS.md) · [`IGNITION_SETUP.md`](./IGNITION_SETUP.md)
 
 ## North Star: The 5-Level Gentle Slope
 

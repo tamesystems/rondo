@@ -119,6 +119,7 @@ function isBuiltinTemplateToken(token: string): boolean {
     token.startsWith('item.') ||
     token.startsWith('user.') ||
     token.startsWith('response.') ||
+    token.startsWith('step.') ||
     token.startsWith('tag.') ||
     token.startsWith('tagQuality.') ||
     token === 'today' ||

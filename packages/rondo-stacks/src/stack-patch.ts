@@ -3,6 +3,7 @@ import { assertNever } from '@tamesystems/rondo-host'
 import { hasLintErrors, lintStackSpec, type LintFinding } from './lint.ts'
 import {
   parseStackSpec,
+  validateStackBlock,
   type ActionButtonSpec,
   type ApprovalPolicySpec,
   type FormFieldSpec,
@@ -428,6 +429,44 @@ function insertBlockIntoSection(
   })
 }
 
+function blockContainsDescendant(block: StackBlock, descendantId: string): boolean {
+  if (block.kind === 'section') {
+    return findBlockInTree(block.blocks, descendantId) !== undefined
+  }
+  if (block.kind === 'split') {
+    return (
+      findBlockInTree(block.left, descendantId) !== undefined ||
+      findBlockInTree(block.right, descendantId) !== undefined
+    )
+  }
+  return false
+}
+
+function validateMoveBlockToContainer(
+  spec: StackSpec,
+  patch: Extract<StackPatch, { op: 'moveBlockToContainer' }>,
+): readonly string[] {
+  const card = spec.cards.find((c) => c.id === patch.cardId)
+  if (card === undefined) {
+    return [`Card "${patch.cardId}" was not found.`]
+  }
+  const target = findBlockInTree(card.blocks, patch.blockId)
+  if (target === undefined) {
+    return [`Block "${patch.blockId}" was not found on card "${patch.cardId}".`]
+  }
+  if (patch.toSectionId === undefined) {
+    return []
+  }
+  if (patch.toSectionId === patch.blockId || blockContainsDescendant(target, patch.toSectionId)) {
+    return [`Cannot move block "${patch.blockId}" into itself or one of its nested blocks.`]
+  }
+  const dest = findBlockInTree(card.blocks, patch.toSectionId)
+  if (dest === undefined || dest.kind !== 'section') {
+    return [`Destination section "${patch.toSectionId}" was not found on card "${patch.cardId}".`]
+  }
+  return []
+}
+
 function moveBlockAcrossTree(
   blocks: readonly StackBlock[],
   blockId: string,
@@ -438,12 +477,14 @@ function moveBlockAcrossTree(
   if (target === undefined) {
     return [...blocks]
   }
-  if (
-    toSectionId !== undefined &&
-    (toSectionId === blockId ||
-      (target.kind === 'section' && findBlockInTree(target.blocks, toSectionId) !== undefined))
-  ) {
-    return [...blocks]
+  if (toSectionId !== undefined) {
+    if (toSectionId === blockId || blockContainsDescendant(target, toSectionId)) {
+      return [...blocks]
+    }
+    const dest = findBlockInTree(blocks, toSectionId)
+    if (dest === undefined || dest.kind !== 'section') {
+      return [...blocks]
+    }
   }
   const stripped = filterBlocks(blocks, blockId)
   if (toSectionId === undefined) {
@@ -1142,9 +1183,299 @@ function applyContentPatch(
   return applyColumnOp(spec, patch as Parameters<typeof applyColumnOp>[1])
 }
 
+type PatchFieldKind = 'string' | 'number' | 'direction' | 'record' | 'array' | 'block' | 'card'
+
+interface PatchFieldRule {
+  readonly key: string
+  readonly kind: PatchFieldKind
+}
+
+const PATCH_OP_RULES: Readonly<Record<StackPatch['op'], readonly PatchFieldRule[]>> = {
+  setMeta: [],
+  addCard: [{ key: 'card', kind: 'card' }],
+  updateCard: [{ key: 'cardId', kind: 'string' }],
+  removeCard: [{ key: 'cardId', kind: 'string' }],
+  reorderCard: [
+    { key: 'cardId', kind: 'string' },
+    { key: 'toIndex', kind: 'number' },
+  ],
+  addBlock: [
+    { key: 'cardId', kind: 'string' },
+    { key: 'block', kind: 'block' },
+  ],
+  updateBlock: [
+    { key: 'cardId', kind: 'string' },
+    { key: 'blockId', kind: 'string' },
+    { key: 'patch', kind: 'record' },
+  ],
+  removeBlock: [
+    { key: 'cardId', kind: 'string' },
+    { key: 'blockId', kind: 'string' },
+  ],
+  moveBlock: [
+    { key: 'cardId', kind: 'string' },
+    { key: 'blockId', kind: 'string' },
+    { key: 'direction', kind: 'direction' },
+  ],
+  reorderBlock: [
+    { key: 'cardId', kind: 'string' },
+    { key: 'blockId', kind: 'string' },
+    { key: 'toIndex', kind: 'number' },
+  ],
+  moveBlockToContainer: [
+    { key: 'cardId', kind: 'string' },
+    { key: 'blockId', kind: 'string' },
+    { key: 'toIndex', kind: 'number' },
+  ],
+  addFormField: [
+    { key: 'cardId', kind: 'string' },
+    { key: 'field', kind: 'record' },
+  ],
+  updateFormField: [
+    { key: 'cardId', kind: 'string' },
+    { key: 'fieldId', kind: 'string' },
+    { key: 'patch', kind: 'record' },
+  ],
+  removeFormField: [
+    { key: 'cardId', kind: 'string' },
+    { key: 'fieldId', kind: 'string' },
+  ],
+  moveFormField: [
+    { key: 'cardId', kind: 'string' },
+    { key: 'fieldId', kind: 'string' },
+    { key: 'direction', kind: 'direction' },
+  ],
+  reorderFormField: [
+    { key: 'cardId', kind: 'string' },
+    { key: 'fieldId', kind: 'string' },
+    { key: 'toIndex', kind: 'number' },
+  ],
+  transferFormField: [
+    { key: 'cardId', kind: 'string' },
+    { key: 'fromFormId', kind: 'string' },
+    { key: 'toFormId', kind: 'string' },
+    { key: 'fieldId', kind: 'string' },
+    { key: 'toIndex', kind: 'number' },
+  ],
+  addTableColumn: [
+    { key: 'cardId', kind: 'string' },
+    { key: 'column', kind: 'record' },
+  ],
+  addTableColumns: [
+    { key: 'cardId', kind: 'string' },
+    { key: 'columns', kind: 'array' },
+  ],
+  updateTableColumn: [
+    { key: 'cardId', kind: 'string' },
+    { key: 'columnKey', kind: 'string' },
+    { key: 'patch', kind: 'record' },
+  ],
+  removeTableColumn: [
+    { key: 'cardId', kind: 'string' },
+    { key: 'columnKey', kind: 'string' },
+  ],
+  moveTableColumn: [
+    { key: 'cardId', kind: 'string' },
+    { key: 'columnKey', kind: 'string' },
+    { key: 'direction', kind: 'direction' },
+  ],
+  reorderTableColumn: [
+    { key: 'cardId', kind: 'string' },
+    { key: 'columnKey', kind: 'string' },
+    { key: 'toIndex', kind: 'number' },
+  ],
+  addCardAction: [
+    { key: 'cardId', kind: 'string' },
+    { key: 'button', kind: 'record' },
+  ],
+  updateActionButton: [
+    { key: 'cardId', kind: 'string' },
+    { key: 'blockId', kind: 'string' },
+    { key: 'buttonId', kind: 'string' },
+    { key: 'patch', kind: 'record' },
+  ],
+  removeActionButton: [
+    { key: 'cardId', kind: 'string' },
+    { key: 'blockId', kind: 'string' },
+    { key: 'buttonId', kind: 'string' },
+  ],
+  setOrchestration: [
+    { key: 'key', kind: 'string' },
+    { key: 'binding', kind: 'record' },
+  ],
+  removeOrchestration: [{ key: 'key', kind: 'string' }],
+  setScript: [
+    { key: 'scriptId', kind: 'string' },
+    { key: 'script', kind: 'record' },
+  ],
+  removeScript: [{ key: 'scriptId', kind: 'string' }],
+  setInitialValue: [{ key: 'key', kind: 'string' }],
+  setUrlParams: [{ key: 'keys', kind: 'array' }],
+  setCafeOneParams: [{ key: 'params', kind: 'record' }],
+  setTag: [
+    { key: 'key', kind: 'string' },
+    { key: 'tag', kind: 'record' },
+  ],
+  removeTag: [{ key: 'key', kind: 'string' }],
+  setResource: [
+    { key: 'key', kind: 'string' },
+    { key: 'resource', kind: 'record' },
+  ],
+  removeResource: [{ key: 'key', kind: 'string' }],
+  setSignal: [
+    { key: 'key', kind: 'string' },
+    { key: 'signal', kind: 'record' },
+  ],
+  removeSignal: [{ key: 'key', kind: 'string' }],
+  setTransaction: [
+    { key: 'key', kind: 'string' },
+    { key: 'transaction', kind: 'record' },
+  ],
+  removeTransaction: [{ key: 'key', kind: 'string' }],
+  setApprovalPolicy: [
+    { key: 'key', kind: 'string' },
+    { key: 'policy', kind: 'record' },
+  ],
+  removeApprovalPolicy: [{ key: 'key', kind: 'string' }],
+}
+
+function isPlainObj(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function checkPatchCard(val: unknown, errors: string[]): void {
+  if (!isPlainObj(val)) {
+    errors.push('card must be an object.')
+    return
+  }
+  if (typeof val.id !== 'string' || val.id.trim() === '') {
+    errors.push('card.id must be a non-empty string.')
+  }
+  if (typeof val.title !== 'string' || val.title.trim() === '') {
+    errors.push('card.title must be a non-empty string.')
+  }
+  if (!Array.isArray(val.blocks)) {
+    errors.push('card.blocks must be an array.')
+    return
+  }
+  val.blocks.forEach((b, idx) => {
+    errors.push(...validateStackBlock(b, `card.blocks[${idx}]`))
+  })
+}
+
+const PATCH_FIELD_CHECKERS: Readonly<
+  Record<PatchFieldKind, (val: unknown, key: string, errors: string[]) => void>
+> = {
+  string: (val, key, errors) => {
+    if (typeof val !== 'string' || val.trim() === '') {
+      errors.push(`patch.${key} must be a non-empty string.`)
+    }
+  },
+  number: (val, key, errors) => {
+    if (typeof val !== 'number' || !Number.isFinite(val)) {
+      errors.push(`patch.${key} must be a finite number.`)
+    }
+  },
+  direction: (val, key, errors) => {
+    if (val !== -1 && val !== 1) {
+      errors.push(`patch.${key} must be -1 or 1.`)
+    }
+  },
+  record: (val, key, errors) => {
+    if (!isPlainObj(val)) {
+      errors.push(`patch.${key} must be an object.`)
+    }
+  },
+  array: (val, key, errors) => {
+    if (!Array.isArray(val)) {
+      errors.push(`patch.${key} must be an array.`)
+    }
+  },
+  block: (val, key, errors) => {
+    errors.push(...validateStackBlock(val, `patch.${key}`))
+  },
+  card: (val, _key, errors) => {
+    checkPatchCard(val, errors)
+  },
+}
+
+function checkPatchField(
+  obj: Record<string, unknown>,
+  rule: PatchFieldRule,
+  errors: string[],
+): void {
+  PATCH_FIELD_CHECKERS[rule.kind](obj[rule.key], rule.key, errors)
+}
+
+export type ParsePatchResult =
+  | { readonly ok: true; readonly patch: StackPatch }
+  | { readonly ok: false; readonly errors: readonly string[] }
+
+export type ParsePatchesResult =
+  | { readonly ok: true; readonly patches: readonly StackPatch[] }
+  | { readonly ok: false; readonly failedAt: number; readonly errors: readonly string[] }
+
+/** Validates an untrusted JSON patch operation before applying or previewing it. */
+export function parseStackPatch(raw: unknown): ParsePatchResult {
+  if (!isPlainObj(raw)) {
+    return { ok: false, errors: ['Patch operation must be a JSON object.'] }
+  }
+  const op = raw.op
+  if (typeof op !== 'string' || !Object.hasOwn(PATCH_OP_RULES, op)) {
+    return { ok: false, errors: [`Unknown or missing patch op "${String(op)}".`] }
+  }
+  const errors: string[] = []
+  for (const rule of PATCH_OP_RULES[op as StackPatch['op']]) {
+    checkPatchField(raw, rule, errors)
+  }
+  return errors.length === 0
+    ? { ok: true, patch: raw as unknown as StackPatch }
+    : { ok: false, errors }
+}
+
+function unwrapRawPatchItems(raw: unknown): readonly unknown[] | undefined {
+  if (Array.isArray(raw)) {
+    return raw as readonly unknown[]
+  }
+  if (!isPlainObj(raw)) {
+    return undefined
+  }
+  if (Array.isArray(raw.patches)) {
+    return raw.patches as readonly unknown[]
+  }
+  return typeof raw.op === 'string' ? [raw] : undefined
+}
+
+/** Validates an array (or `{ patches }` wrapper or single object) of untrusted StackPatch operations. */
+export function parseStackPatches(raw: unknown): ParsePatchesResult {
+  const items = unwrapRawPatchItems(raw)
+  if (items === undefined) {
+    return { ok: false, failedAt: 0, errors: ['Expected a StackPatch array or patch object.'] }
+  }
+  const patches: StackPatch[] = []
+  for (let i = 0; i < items.length; i += 1) {
+    const parsed = parseStackPatch(items[i])
+    if (!parsed.ok) {
+      return { ok: false, failedAt: i, errors: parsed.errors }
+    }
+    patches.push(parsed.patch)
+  }
+  return { ok: true, patches }
+}
+
 /** Applies a structured patch and validates both schema integrity and safety preflight rules. */
 export function applyStackPatch(spec: StackSpec, patch: StackPatch): ApplyPatchResult {
-  const candidate = applyRawPatch(spec, patch)
+  const parsedPatch = parseStackPatch(patch)
+  if (!parsedPatch.ok) {
+    return { ok: false, errors: parsedPatch.errors }
+  }
+  if (parsedPatch.patch.op === 'moveBlockToContainer') {
+    const moveErrors = validateMoveBlockToContainer(spec, parsedPatch.patch)
+    if (moveErrors.length > 0) {
+      return { ok: false, errors: moveErrors }
+    }
+  }
+  const candidate = applyRawPatch(spec, parsedPatch.patch)
   const parsed = parseStackSpec(candidate)
   if (!parsed.ok) {
     return { ok: false, errors: parsed.errors }

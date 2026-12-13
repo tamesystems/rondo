@@ -5,7 +5,11 @@ import type { StackSpec } from './spec.ts'
 export {
   applyStackPatch,
   createUniqueId,
+  parseStackPatch,
+  parseStackPatches,
   type ApplyPatchResult,
+  type ParsePatchResult,
+  type ParsePatchesResult,
   type StackPatch,
   type StackSelection,
 } from './stack-patch.ts'

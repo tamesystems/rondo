@@ -3,6 +3,7 @@ import { css, on, type Handle, type RemixNode } from 'remix/component'
 import {
   applyStackPatch,
   lintStackSpec,
+  parseStackPatches,
   parseStackSpec,
   type LintFinding,
   type StackPatch,
@@ -65,21 +66,8 @@ export function summarizePatchOp(patch: StackPatch, spec: StackSpec): string {
 }
 
 export function extractPatchArray(parsed: unknown): readonly StackPatch[] | undefined {
-  if (
-    Array.isArray(parsed) &&
-    parsed.every((item) => typeof item === 'object' && item !== null && 'op' in item)
-  ) {
-    return parsed as StackPatch[]
-  }
-  if (typeof parsed === 'object' && parsed !== null) {
-    if ('patches' in parsed && Array.isArray((parsed as { patches?: unknown }).patches)) {
-      return extractPatchArray((parsed as { patches: unknown }).patches)
-    }
-    if ('op' in parsed && typeof (parsed as { op?: unknown }).op === 'string') {
-      return [parsed as StackPatch]
-    }
-  }
-  return undefined
+  const result = parseStackPatches(parsed)
+  return result.ok ? result.patches : undefined
 }
 
 function countBySeverity(findings: readonly LintFinding[], severity: 'error' | 'warning'): number {
@@ -102,6 +90,55 @@ function failPreview(
   }
 }
 
+function isPatchPayloadCandidate(parsed: unknown): boolean {
+  if (Array.isArray(parsed)) {
+    return true
+  }
+  return typeof parsed === 'object' && parsed !== null && ('patches' in parsed || 'op' in parsed)
+}
+
+function previewParsedPatches(
+  currentSpec: StackSpec,
+  parsed: unknown,
+  beforeErrors: number,
+): PatchPreviewSummary {
+  const parsedPatches = parseStackPatches(parsed)
+  if (!parsedPatches.ok) {
+    return failPreview(
+      `Patch #${parsedPatches.failedAt + 1} is invalid: ${parsedPatches.errors.join(' ')}`,
+      beforeErrors,
+    )
+  }
+  let working = currentSpec
+  const lines: string[] = []
+  for (let i = 0; i < parsedPatches.patches.length; i += 1) {
+    const patch = parsedPatches.patches[i]
+    if (patch === undefined) {
+      continue
+    }
+    const res = applyStackPatch(working, patch)
+    if (!res.ok) {
+      return failPreview(
+        `Patch #${i + 1} (${patch.op}) failed: ${res.errors.join(' ')}`,
+        beforeErrors,
+        lines,
+      )
+    }
+    working = res.spec
+    lines.push(summarizePatchOp(patch, working))
+  }
+  const afterFindings = lintStackSpec(working)
+  return {
+    ok: true,
+    nextSpec: working,
+    changeLines: lines.length > 0 ? lines : ['No changes in patch array.'],
+    beforeErrors,
+    afterErrors: countBySeverity(afterFindings, 'error'),
+    afterWarnings: countBySeverity(afterFindings, 'warning'),
+    afterFindings,
+  }
+}
+
 /** Validates pasted AI JSON (either `StackPatch[]` or a full `StackSpec`) and returns a safe preview. */
 export function previewAiJsonInput(currentSpec: StackSpec, rawText: string): PatchPreviewSummary {
   const trimmed = rawText.trim()
@@ -119,36 +156,8 @@ export function previewAiJsonInput(currentSpec: StackSpec, rawText: string): Pat
     )
   }
 
-  const patches = extractPatchArray(parsed)
-  if (patches !== undefined) {
-    let working = currentSpec
-    const lines: string[] = []
-    for (let i = 0; i < patches.length; i += 1) {
-      const patch = patches[i]
-      if (patch === undefined) {
-        continue
-      }
-      const res = applyStackPatch(working, patch)
-      if (!res.ok) {
-        return failPreview(
-          `Patch #${i + 1} (${patch.op}) failed: ${res.errors.join(' ')}`,
-          beforeErrors,
-          lines,
-        )
-      }
-      working = res.spec
-      lines.push(summarizePatchOp(patch, working))
-    }
-    const afterFindings = lintStackSpec(working)
-    return {
-      ok: true,
-      nextSpec: working,
-      changeLines: lines.length > 0 ? lines : ['No changes in patch array.'],
-      beforeErrors,
-      afterErrors: countBySeverity(afterFindings, 'error'),
-      afterWarnings: countBySeverity(afterFindings, 'warning'),
-      afterFindings,
-    }
+  if (isPatchPayloadCandidate(parsed)) {
+    return previewParsedPatches(currentSpec, parsed, beforeErrors)
   }
 
   const full = parseStackSpec(parsed)

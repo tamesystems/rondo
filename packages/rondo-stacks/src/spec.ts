@@ -938,20 +938,197 @@ function checkBinding(key: string, entry: unknown, errors: string[]): void {
   }
 }
 
+const MAX_BLOCK_DEPTH = 20
+
+const VALID_BANNER_TONES = new Set(['info', 'warning', 'danger', 'success'])
+
+function checkRequiredString(
+  obj: Record<string, unknown>,
+  field: string,
+  path: string,
+  errors: string[],
+  allowEmpty = false,
+): void {
+  const val = obj[field]
+  if (typeof val !== 'string' || (!allowEmpty && val.trim() === '')) {
+    errors.push(`${path}.${field} must be a ${allowEmpty ? 'string' : 'non-empty string'}.`)
+  }
+}
+
+function checkActionButtons(raw: unknown, path: string, errors: string[]): void {
+  if (!Array.isArray(raw)) {
+    errors.push(`${path} must be an array.`)
+    return
+  }
+  raw.forEach((btn, idx) => {
+    if (!isRecord(btn)) {
+      errors.push(`${path}[${idx}] must be an object.`)
+      return
+    }
+    checkRequiredString(btn, 'id', `${path}[${idx}]`, errors)
+    checkRequiredString(btn, 'label', `${path}[${idx}]`, errors, true)
+    if (!Array.isArray(btn.actions)) {
+      errors.push(`${path}[${idx}].actions must be an array.`)
+    }
+  })
+}
+
+function checkFormBlock(block: Record<string, unknown>, path: string, errors: string[]): void {
+  if (!Array.isArray(block.fields)) {
+    errors.push(`${path}.fields must be an array.`)
+  } else {
+    block.fields.forEach((fld, idx) => {
+      if (!isRecord(fld)) {
+        errors.push(`${path}.fields[${idx}] must be an object.`)
+        return
+      }
+      checkRequiredString(fld, 'id', `${path}.fields[${idx}]`, errors)
+      checkRequiredString(fld, 'kind', `${path}.fields[${idx}]`, errors)
+      checkRequiredString(fld, 'label', `${path}.fields[${idx}]`, errors, true)
+      checkRequiredString(fld, 'stateKey', `${path}.fields[${idx}]`, errors, true)
+    })
+  }
+  checkActionButtons(block.actions, `${path}.actions`, errors)
+}
+
+function checkTableBlock(block: Record<string, unknown>, path: string, errors: string[]): void {
+  checkRequiredString(block, 'title', path, errors, true)
+  checkRequiredString(block, 'rowsPath', path, errors, true)
+  if (!Array.isArray(block.columns)) {
+    errors.push(`${path}.columns must be an array.`)
+    return
+  }
+  block.columns.forEach((col, idx) => {
+    if (!isRecord(col)) {
+      errors.push(`${path}.columns[${idx}] must be an object.`)
+      return
+    }
+    checkRequiredString(col, 'key', `${path}.columns[${idx}]`, errors, true)
+    checkRequiredString(col, 'label', `${path}.columns[${idx}]`, errors, true)
+  })
+}
+
+function checkLabeledItems(raw: unknown, path: string, errors: string[]): void {
+  if (!Array.isArray(raw)) {
+    errors.push(`${path} must be an array.`)
+    return
+  }
+  raw.forEach((item, idx) => {
+    if (!isRecord(item)) {
+      errors.push(`${path}[${idx}] must be an object.`)
+      return
+    }
+    checkRequiredString(item, 'label', `${path}[${idx}]`, errors, true)
+  })
+}
+
+function checkContainerBlocks(raw: unknown, path: string, errors: string[], depth: number): void {
+  if (!Array.isArray(raw)) {
+    errors.push(`${path} must be an array.`)
+    return
+  }
+  raw.forEach((child, idx) => checkBlock(child, `${path}[${idx}]`, errors, depth + 1))
+}
+
+const BLOCK_VALIDATORS: Readonly<
+  Record<
+    StackBlock['kind'],
+    (block: Record<string, unknown>, path: string, errors: string[], depth: number) => void
+  >
+> = {
+  banner: (b, path, errors) => {
+    if (typeof b.tone !== 'string' || !VALID_BANNER_TONES.has(b.tone)) {
+      errors.push(`${path}.tone must be "info", "warning", "danger", or "success".`)
+    }
+    if (b.message === undefined) {
+      errors.push(`${path}.message is required.`)
+    }
+  },
+  section: (b, path, errors, depth) => {
+    checkRequiredString(b, 'title', path, errors, true)
+    checkContainerBlocks(b.blocks, `${path}.blocks`, errors, depth)
+  },
+  split: (b, path, errors, depth) => {
+    checkContainerBlocks(b.left, `${path}.left`, errors, depth)
+    checkContainerBlocks(b.right, `${path}.right`, errors, depth)
+  },
+  form: (b, path, errors) => checkFormBlock(b, path, errors),
+  facts: (b, path, errors) => checkLabeledItems(b.items, `${path}.items`, errors),
+  metrics: (b, path, errors) => checkLabeledItems(b.items, `${path}.items`, errors),
+  table: (b, path, errors) => checkTableBlock(b, path, errors),
+  chart: (b, path, errors) => {
+    checkRequiredString(b, 'title', path, errors, true)
+    checkRequiredString(b, 'rowsPath', path, errors, true)
+    checkRequiredString(b, 'labelKey', path, errors, true)
+  },
+  actions: (b, path, errors) => checkActionButtons(b.buttons, `${path}.buttons`, errors),
+  rawResponse: (b, path, errors) => {
+    checkRequiredString(b, 'label', path, errors, true)
+    checkRequiredString(b, 'valuePath', path, errors, true)
+  },
+  attachments: (b, path, errors) => {
+    checkRequiredString(b, 'title', path, errors, true)
+    checkRequiredString(b, 'binding', path, errors, true)
+    if (!isRecord(b.inputs)) {
+      errors.push(`${path}.inputs must be an object.`)
+    }
+  },
+  fileUpload: (b, path, errors) => {
+    checkRequiredString(b, 'title', path, errors, true)
+    checkRequiredString(b, 'targetStateKey', path, errors, true)
+  },
+  decisionBar: (b, path, errors) => {
+    checkRequiredString(b, 'policyId', path, errors, true)
+  },
+}
+
+function checkBlock(block: unknown, path: string, errors: string[], depth = 0): void {
+  if (depth > MAX_BLOCK_DEPTH) {
+    errors.push(`${path} exceeds maximum nesting depth (${MAX_BLOCK_DEPTH}).`)
+    return
+  }
+  if (!isRecord(block)) {
+    errors.push(`${path} must be an object.`)
+    return
+  }
+  checkRequiredString(block, 'id', path, errors)
+  const kind = block.kind
+  if (typeof kind !== 'string' || !Object.hasOwn(BLOCK_VALIDATORS, kind)) {
+    errors.push(`${path}.kind must be a supported StackBlock kind.`)
+    return
+  }
+  BLOCK_VALIDATORS[kind as StackBlock['kind']](block, path, errors, depth)
+}
+
+/** Validates a single untrusted StackBlock tree and returns any structural errors. */
+export function validateStackBlock(block: unknown, path = 'block'): readonly string[] {
+  const errors: string[] = []
+  checkBlock(block, path, errors, 0)
+  return errors
+}
+
 function checkCard(card: unknown, index: number, errors: string[]): void {
+  const path = `cards[${index}]`
   if (!isRecord(card)) {
-    errors.push(`cards[${index}] must be an object.`)
+    errors.push(`${path} must be an object.`)
     return
   }
   if (typeof card.id !== 'string' || card.id.trim() === '') {
-    errors.push(`cards[${index}].id must be a non-empty string.`)
+    errors.push(`${path}.id must be a non-empty string.`)
   }
   if (typeof card.title !== 'string' || card.title.trim() === '') {
-    errors.push(`cards[${index}].title must be a non-empty string.`)
+    errors.push(`${path}.title must be a non-empty string.`)
+  }
+  if (card.onEnter !== undefined && !Array.isArray(card.onEnter)) {
+    errors.push(`${path}.onEnter must be an array.`)
   }
   if (!Array.isArray(card.blocks)) {
-    errors.push(`cards[${index}].blocks must be an array.`)
+    errors.push(`${path}.blocks must be an array.`)
+    return
   }
+  card.blocks.forEach((block, blockIdx) =>
+    checkBlock(block, `${path}.blocks[${blockIdx}]`, errors, 0),
+  )
 }
 
 function checkMeta(meta: unknown, errors: string[]): void {

@@ -116,8 +116,12 @@ export {
   applyStackPatch,
   buildStackCatalogPrompt,
   createUniqueId,
+  parseStackPatch,
+  parseStackPatches,
   type ApplyPatchResult,
   type CatalogPromptOptions,
+  type ParsePatchResult,
+  type ParsePatchesResult,
   type StackPatch,
   type StackSelection,
 } from './catalog-prompt.ts'
@@ -391,6 +395,7 @@ export {
 export {
   parseStackSpec,
   resolveStackTargets,
+  validateStackBlock,
   type ActionButtonSpec,
   type ApprovalPolicySpec,
   type ApprovalTierSpec,

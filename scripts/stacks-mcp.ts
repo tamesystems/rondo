@@ -9,9 +9,9 @@ import {
   exportJdeApprovalWorkflowBlueprint,
   hasLintErrors,
   lintStackSpec,
+  parseStackPatch,
   parseStackSpec,
   toDetectedTableColumns,
-  type StackPatch,
   type StackSpec,
 } from '../packages/rondo-stacks/src/core.ts'
 
@@ -189,8 +189,11 @@ function callApplyPatches(args: Record<string, unknown>) {
   }
   let working: StackSpec = parsed.spec
   for (let i = 0; i < args.patches.length; i += 1) {
-    const patch = args.patches[i] as StackPatch
-    const res = applyStackPatch(working, patch)
+    const parsedPatch = parseStackPatch(args.patches[i])
+    if (!parsedPatch.ok) {
+      return textResult({ ok: false, failedAt: i, errors: parsedPatch.errors }, true)
+    }
+    const res = applyStackPatch(working, parsedPatch.patch)
     if (!res.ok) {
       return textResult({ ok: false, failedAt: i, errors: res.errors }, true)
     }

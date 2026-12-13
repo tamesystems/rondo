@@ -11,8 +11,12 @@ import type { JdeOutcomeStatus } from './classify.ts'
 
 const OFFLINE_QUEUE_PREFIX = 'e1-stacks.offline-queue.'
 const MAX_OFFLINE_QUEUE_ITEMS = 200
+const INTERRUPTED_DISPATCH_MESSAGE =
+  'Interrupted while sending to JD Edwards — verify in EnterpriseOne before retrying or discarding.'
+const SETTLEMENT_WRITE_ERROR_MESSAGE =
+  'Confirmed by JD Edwards, but failed to update the local outbox — verify in EnterpriseOne before retrying.'
 
-export type OfflineQueueStatus = 'queued' | 'syncing' | 'conflict'
+export type OfflineQueueStatus = 'queued' | 'syncing' | 'dispatching' | 'conflict'
 
 export interface OfflineQueueEntry {
   readonly id: string
@@ -26,6 +30,7 @@ export interface OfflineQueueEntry {
   readonly createdAt: number
   readonly status: OfflineQueueStatus
   readonly attempts: number
+  readonly attemptId?: string | undefined
   readonly lastError?: string | undefined
 }
 
@@ -54,8 +59,22 @@ function isOfflineEntry(raw: unknown): raw is OfflineQueueEntry {
     typeof raw.orchestration === 'string' &&
     typeof raw.label === 'string' &&
     typeof raw.createdAt === 'number' &&
-    (raw.status === 'queued' || raw.status === 'syncing' || raw.status === 'conflict')
+    (raw.status === 'queued' ||
+      raw.status === 'syncing' ||
+      raw.status === 'dispatching' ||
+      raw.status === 'conflict')
   )
+}
+
+function normalizePersistedEntry(entry: OfflineQueueEntry): OfflineQueueEntry {
+  if (entry.status === 'dispatching' || entry.status === 'syncing') {
+    return {
+      ...entry,
+      status: 'conflict',
+      lastError: entry.lastError ?? INTERRUPTED_DISPATCH_MESSAGE,
+    }
+  }
+  return entry
 }
 
 function parseQueue(raw: string | null): readonly OfflineQueueEntry[] {
@@ -67,7 +86,10 @@ function parseQueue(raw: string | null): readonly OfflineQueueEntry[] {
     if (!Array.isArray(parsed)) {
       return []
     }
-    return parsed.filter(isOfflineEntry).slice(0, MAX_OFFLINE_QUEUE_ITEMS)
+    return parsed
+      .filter(isOfflineEntry)
+      .slice(0, MAX_OFFLINE_QUEUE_ITEMS)
+      .map(normalizePersistedEntry)
   } catch {
     return []
   }
@@ -142,16 +164,56 @@ export async function requeueOfflineEntryAsync(
 ): Promise<readonly OfflineQueueEntry[]> {
   const existing = await readOfflineQueueAsync(specId, env)
   const next = existing.map((entry) =>
-    entry.id === entryId ? { ...entry, status: 'queued' as const, lastError: undefined } : entry,
+    entry.id === entryId
+      ? { ...entry, status: 'queued' as const, attemptId: undefined, lastError: undefined }
+      : entry,
   )
   await writeOfflineQueueAsync(specId, next, env)
   return next
 }
 
+async function persistEntryDispatching(
+  specId: string,
+  queue: OfflineQueueEntry[],
+  index: number,
+  entry: OfflineQueueEntry,
+  env: StackRuntimeEnv,
+): Promise<OfflineQueueEntry> {
+  const nextAttempts = entry.attempts + 1
+  const attemptId = `${entry.id}:${nextAttempts}:${env.now()}`
+  const dispatching: OfflineQueueEntry = {
+    ...entry,
+    status: 'dispatching',
+    attempts: nextAttempts,
+    attemptId,
+  }
+  queue[index] = dispatching
+  await writeOfflineQueueAsync(specId, queue, env)
+  return dispatching
+}
+
+async function runOfflineAttempt(
+  entry: OfflineQueueEntry,
+  execute: (
+    entry: OfflineQueueEntry,
+  ) => Promise<{ readonly status: JdeOutcomeStatus; readonly message: string }>,
+): Promise<{ readonly status: JdeOutcomeStatus; readonly message: string }> {
+  try {
+    return await execute(entry)
+  } catch (caught: unknown) {
+    return {
+      status: 'unknown',
+      message: caught instanceof Error ? caught.message : String(caught),
+    }
+  }
+}
+
 /**
  * Drains queued offline entries in deterministic FIFO order.
- * Removes entries only when JD Edwards explicitly returns `success`; stops and marks
- * `conflict` with the exact error on any `failure` or `unknown` reply.
+ * Persists `status: 'dispatching'` before invoking JD Edwards so crashes or failed
+ * settlement writes never auto-replay an already-dispatched mutation. Removes entries
+ * only when JD Edwards explicitly returns `success` and local persistence succeeds;
+ * stops and marks `conflict` on any `failure`, `unknown`, or settlement write failure.
  */
 export async function flushOfflineQueueAsync(
   specId: string,
@@ -177,16 +239,29 @@ export async function flushOfflineQueueAsync(
       i += 1
       continue
     }
-    const result = await execute(entry)
+    const dispatching = await persistEntryDispatching(specId, queue, i, entry, env)
+    const result = await runOfflineAttempt(dispatching, execute)
     if (result.status === 'success') {
-      queue.splice(i, 1)
-      synced += 1
-      await writeOfflineQueueAsync(specId, queue, env)
+      const remainingAfterSuccess = queue.filter((_, idx) => idx !== i)
+      try {
+        await writeOfflineQueueAsync(specId, remainingAfterSuccess, env)
+        queue.splice(i, 1)
+        synced += 1
+      } catch {
+        // Storage still holds `dispatching` (which normalizes to `conflict` on reload);
+        // never auto-replay a confirmed mutation when local removal fails.
+        queue[i] = {
+          ...dispatching,
+          status: 'conflict',
+          lastError: SETTLEMENT_WRITE_ERROR_MESSAGE,
+        }
+        conflicts += 1
+        break
+      }
     } else {
       queue[i] = {
-        ...entry,
+        ...dispatching,
         status: 'conflict',
-        attempts: entry.attempts + 1,
         lastError: result.message,
       }
       conflicts += 1

@@ -375,7 +375,7 @@ export const MUTANTS: Mutant[] = [
   },
   {
     name: 'orch: DV hardcoded host hazard ignored on PY/PD promote',
-    file: 'packages/rondo-orchestrator/src/env-compare.ts',
+    file: 'packages/jde-orchestrator/src/env-compare.ts',
     find: '  const match = DV_HOST_RE.exec(serialized)\n  if (match) {',
     replace: '  const match = DV_HOST_RE.exec(serialized)\n  if (false && match) {',
   },
@@ -473,5 +473,49 @@ export const MUTANTS: Mutant[] = [
     file: 'packages/rondo-packager/src/portal-gateway.ts',
     find: "  if (orchestration === '' || !rt.kioskAllow.has(orchestration)) {",
     replace: "  if (orchestration === '') {",
+  },
+  // --- Wave 0 structural safety invariants ---
+  {
+    name: 'wave0: offline queue skips pre-dispatch persistence before execute',
+    file: 'packages/rondo-stacks/src/offline-queue.ts',
+    find: '  queue[index] = dispatching\n  await writeOfflineQueueAsync(specId, queue, env)\n  return dispatching',
+    replace: '  queue[index] = dispatching\n  return dispatching',
+  },
+  {
+    name: 'wave0: offline queue reload leaves interrupted dispatching entry active',
+    file: 'packages/rondo-stacks/src/offline-queue.ts',
+    find: "  if (entry.status === 'dispatching' || entry.status === 'syncing') {",
+    replace: '  if (false) {',
+  },
+  {
+    name: 'wave0: Ignition Gateway checkpoint PUT ignores HTTP error status',
+    file: 'packages/rondo-ignition-web/src/runtime-env.ts',
+    find: '      if (!res.ok) {\n        throw new Error(`Gateway checkpoint write failed (HTTP ${res.status}) for "${key}".`)\n      }',
+    replace:
+      '      if (false) {\n        throw new Error(`Gateway checkpoint write failed (HTTP ${res.status}) for "${key}".`)\n      }',
+  },
+  {
+    name: 'wave0: Ignition Gateway lock fails open on non-OK HTTP status',
+    file: 'packages/rondo-ignition-web/src/runtime-env.ts',
+    find: "    return res.ok ? 'remote' : 'denied'",
+    replace: "    return res.status === 409 ? 'denied' : 'remote'",
+  },
+  {
+    name: 'wave0: moveBlockToContainer ignores split descendant guard',
+    file: 'packages/rondo-stacks/src/stack-patch.ts',
+    find: "  if (block.kind === 'split') {\n    return (\n      findBlockInTree(block.left, descendantId) !== undefined ||\n      findBlockInTree(block.right, descendantId) !== undefined\n    )\n  }",
+    replace: "  if (block.kind === 'split') {\n    return false\n  }",
+  },
+  {
+    name: 'wave0: parseStackSpec skips recursive card block validation',
+    file: 'packages/rondo-stacks/src/spec.ts',
+    find: '  card.blocks.forEach((block, blockIdx) =>\n    checkBlock(block, `${path}.blocks[${blockIdx}]`, errors, 0),\n  )',
+    replace: '  void card.blocks',
+  },
+  {
+    name: 'wave0: Studio read path allowlist allows query/fragment/encoded traversal smuggling',
+    file: 'packages/jde-orchestrator/src/studio.ts',
+    find: '    /[\\r\\n?#]/.test(path) ||\n    /%2e/i.test(path) ||\n    /%5c/i.test(path)',
+    replace: '    false',
   },
 ]

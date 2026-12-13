@@ -184,10 +184,27 @@
           "type": "array",
           "items": {
             "type": "object",
-            "required": ["id", "type"],
+            "required": ["id", "kind"],
             "properties": {
               "id": { "type": "string", "minLength": 1 },
-              "type": { "type": "string", "minLength": 1 }
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "banner",
+                  "section",
+                  "form",
+                  "facts",
+                  "metrics",
+                  "table",
+                  "chart",
+                  "actions",
+                  "rawResponse",
+                  "split",
+                  "attachments",
+                  "fileUpload",
+                  "decisionBar"
+                ]
+              }
             }
           }
         }

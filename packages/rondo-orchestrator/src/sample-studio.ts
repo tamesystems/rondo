@@ -683,6 +683,10 @@ export function createOfflineStudioClient(): StudioReadClient {
     username: 'STUDIO_SANDBOX',
     endpoint: 'offline://studio-sandbox',
 
+    async requestReadJson(): Promise<unknown> {
+      return {}
+    },
+
     async getStudioVersion(): Promise<StudioVersionInfo> {
       return { version: '9.2.26.2 (Offline Sandbox)', defaultThreads: '10', maxThreads: '40' }
     },

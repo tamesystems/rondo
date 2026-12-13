@@ -56,14 +56,7 @@ describe('@tamesystems/rondo-orchestrator/core', () => {
         expiredFired = true
       },
       fetch: async (input, init) => {
-        let url: string
-        if (typeof input === 'string') {
-          url = input
-        } else if (input instanceof URL) {
-          url = input.href
-        } else {
-          url = input.url
-        }
+        const url = input
         seenHeaders.push((init?.headers ?? {}) as Record<string, string>)
         seenBodies[url] = typeof init?.body === 'string' ? init.body : undefined
         if (url.endsWith('/getStudioVersion')) {
@@ -328,14 +321,7 @@ describe('@tamesystems/rondo-orchestrator/core', () => {
         role: '*ALL',
       },
       fetch: async (input) => {
-        let url: string
-        if (typeof input === 'string') {
-          url = input
-        } else if (input instanceof URL) {
-          url = input.href
-        } else {
-          url = input.url
-        }
+        const url = input
         if (url.includes('/getTableOrView/F41021')) {
           return new Response(
             JSON.stringify({

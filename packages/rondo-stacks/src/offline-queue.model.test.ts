@@ -329,4 +329,74 @@ describe('OfflineQueue — XState v6 FIFO Durability & Conflict Barrier MBT', ()
       sutComparisons: 1,
     })
   })
+
+  it('persists dispatching before execute and never auto-replays after a post-success write failure or crash', async () => {
+    const rawStore = new Map<string, string>()
+    let failRemoval = false
+    const env: StackRuntimeEnv = {
+      ownerId: 'mbt-handheld-crash',
+      now: () => 1_700_000_000_000,
+      setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
+      clearTimeout: (id) => globalThis.clearTimeout(id as ReturnType<typeof setTimeout>),
+      locks: () => undefined,
+      storage: () => ({
+        getItem: (key: string) => rawStore.get(key) ?? null,
+        setItem: (key: string, value: string) => {
+          rawStore.set(key, value)
+        },
+        removeItem: (key: string) => {
+          if (failRemoval) {
+            throw new Error('Disk full on post-success settlement')
+          }
+          rawStore.delete(key)
+        },
+      }),
+    }
+
+    await enqueueOfflineMutationAsync(
+      {
+        id: 'off-replay-guard',
+        specId: 'spec-replay',
+        bindingKey: 'postReceipt',
+        orchestration: 'ORCH_P4312_Receipt',
+        label: 'Post Receipt',
+        resolvedInputs: { DOCO: '1001' },
+        payload: { format: 'inputs', inputs: { inputs: [{ name: 'DOCO', value: '1001' }] } },
+        inputsSummary: 'DOCO=1001',
+        createdAt: 1_700_000_000_000,
+      },
+      env,
+    )
+
+    failRemoval = true
+    let dispatchCount = 0
+    let snapshotDuringExecute = ''
+    let attemptIdDuringExecute: string | undefined
+    const first = await flushOfflineQueueAsync('spec-replay', env, async (entry) => {
+      dispatchCount += 1
+      snapshotDuringExecute = rawStore.get('e1-stacks.offline-queue.spec-replay') ?? ''
+      attemptIdDuringExecute = entry.attemptId
+      return { status: 'success', message: 'Confirmed in JDE' }
+    })
+
+    // Pre-dispatch state MUST already be persisted as dispatching before execute runs.
+    expect(snapshotDuringExecute).toContain('"status":"dispatching"')
+    expect(attemptIdDuringExecute).toBeTruthy()
+    expect(dispatchCount).toBe(1)
+    expect(first.synced).toBe(0)
+    expect(first.conflicts).toBe(1)
+    expect(first.remaining[0]?.status).toBe('conflict')
+
+    // Reloading storage normalizes leftover `dispatching` to `conflict` — draining again MUST execute 0 times.
+    failRemoval = false
+    const reloaded = await readOfflineQueueAsync('spec-replay', env)
+    expect(reloaded[0]?.status).toBe('conflict')
+
+    const second = await flushOfflineQueueAsync('spec-replay', env, async () => {
+      dispatchCount += 1
+      return { status: 'success', message: 'Duplicate replay!' }
+    })
+    expect(dispatchCount).toBe(1)
+    expect(second.synced).toBe(0)
+  })
 })

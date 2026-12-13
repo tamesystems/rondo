@@ -116,6 +116,8 @@ export interface IgnitionRuntimeEnvOptions {
   readonly tagBridge?: StackTagBridge | undefined
   readonly isGatewayConnected?: (() => boolean) | undefined
   readonly fetch?: typeof fetch | undefined
+  /** Dev-only opt-in allowing station-local lock fallback when Gateway lock endpoint is unreachable. */
+  readonly allowInsecureLocalLockFallback?: boolean | undefined
 }
 
 function resolveCsrf(opt: string | (() => string | undefined) | undefined): string | undefined {
@@ -176,20 +178,51 @@ function createGatewayCheckpointStorage(options: {
       }
     },
     async setItem(key: string, value: string): Promise<void> {
-      await options.fetchFn(endpointFor(key), {
+      const res = await options.fetchFn(endpointFor(key), {
         method: 'PUT',
         credentials: 'same-origin',
         headers: gatewayHeaders(options.stationKey, options.csrfToken, true),
         body: JSON.stringify({ value }),
       })
+      if (!res.ok) {
+        throw new Error(`Gateway checkpoint write failed (HTTP ${res.status}) for "${key}".`)
+      }
     },
     async removeItem(key: string): Promise<void> {
-      await options.fetchFn(endpointFor(key), {
+      const res = await options.fetchFn(endpointFor(key), {
         method: 'DELETE',
         credentials: 'same-origin',
         headers: gatewayHeaders(options.stationKey, options.csrfToken, false),
       })
+      if (!res.ok && res.status !== 404) {
+        throw new Error(`Gateway checkpoint delete failed (HTTP ${res.status}) for "${key}".`)
+      }
     },
+  }
+}
+
+async function acquireRemoteGatewayLock(options: {
+  readonly lockUrl: string
+  readonly stationKey: string
+  readonly requestOwnerId: string
+  readonly ifAvailable: boolean | undefined
+  readonly csrfToken: string | (() => string | undefined) | undefined
+  readonly fetchFn: typeof fetch
+  readonly allowInsecureLocalLockFallback: boolean
+}): Promise<'remote' | 'local-fallback' | 'denied'> {
+  try {
+    const res = await options.fetchFn(options.lockUrl, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: gatewayHeaders(options.stationKey, options.csrfToken, true),
+      body: JSON.stringify({
+        ownerId: options.requestOwnerId,
+        ifAvailable: options.ifAvailable,
+      }),
+    })
+    return res.ok ? 'remote' : 'denied'
+  } catch {
+    return options.allowInsecureLocalLockFallback ? 'local-fallback' : 'denied'
   }
 }
 
@@ -199,41 +232,43 @@ function createGatewayLockManager(options: {
   readonly ownerId: string
   readonly csrfToken: string | (() => string | undefined) | undefined
   readonly fetchFn: typeof fetch
+  readonly allowInsecureLocalLockFallback: boolean
 }): StackLockManager {
   const localLocks = new Set<string>()
+  let lockSeq = 0
   return {
     async request<T>(
       name: string,
       lockOpts: { readonly ifAvailable?: boolean | undefined },
       callback: (lock: object | null) => Promise<T> | T,
     ): Promise<T> {
-      const lockUrl = `${options.basePath}/locks/${encodeURIComponent(options.stationKey)}/${encodeURIComponent(name)}`
-      if (localLocks.has(name) && lockOpts.ifAvailable === true) {
+      if (localLocks.has(name)) {
         return callback(null)
       }
+      const requestOwnerId = `${options.ownerId}:${++lockSeq}`
+      const lockUrl = `${options.basePath}/locks/${encodeURIComponent(options.stationKey)}/${encodeURIComponent(name)}`
+      localLocks.add(name)
       let remoteAcquired = false
       try {
-        const res = await options.fetchFn(lockUrl, {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: gatewayHeaders(options.stationKey, options.csrfToken, true),
-          body: JSON.stringify({ ownerId: options.ownerId, ifAvailable: lockOpts.ifAvailable }),
+        const outcome = await acquireRemoteGatewayLock({
+          lockUrl,
+          stationKey: options.stationKey,
+          requestOwnerId,
+          ifAvailable: lockOpts.ifAvailable,
+          csrfToken: options.csrfToken,
+          fetchFn: options.fetchFn,
+          allowInsecureLocalLockFallback: options.allowInsecureLocalLockFallback,
         })
-        if (res.status === 409 || res.status === 423) {
-          return callback(null)
+        if (outcome === 'denied') {
+          return await callback(null)
         }
-        remoteAcquired = res.ok
-      } catch {
-        // Fallback to station-local mutual exclusion when Gateway lock endpoint is absent in dev.
-      }
-      localLocks.add(name)
-      try {
-        return await callback({ name, ownerId: options.ownerId })
+        remoteAcquired = outcome === 'remote'
+        return await callback({ name, ownerId: requestOwnerId })
       } finally {
         localLocks.delete(name)
         if (remoteAcquired) {
           void options
-            .fetchFn(lockUrl, {
+            .fetchFn(`${lockUrl}?ownerId=${encodeURIComponent(requestOwnerId)}`, {
               method: 'DELETE',
               credentials: 'same-origin',
               headers: gatewayHeaders(options.stationKey, options.csrfToken, false),
@@ -265,6 +300,7 @@ export function createIgnitionRuntimeEnv(options: IgnitionRuntimeEnvOptions): St
     ownerId: base.ownerId,
     csrfToken: options.csrfToken,
     fetchFn,
+    allowInsecureLocalLockFallback: options.allowInsecureLocalLockFallback === true,
   })
   return {
     ...base,
