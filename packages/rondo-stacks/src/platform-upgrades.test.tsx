@@ -659,8 +659,8 @@ describe('Core platform upgrades: UI blocks (chart, multi-row buttons, editable 
     root.render(<StackRenderer spec={spec} enterpriseOne={enterpriseOne} />)
     await flushUi()
 
-    // Pure-SVG chart rendered both groups
-    expect(host.querySelectorAll('svg rect').length).toBeGreaterThanOrEqual(2)
+    // Bar chart rendered both groups
+    expect(host.querySelectorAll('[data-chart-bar="true"]').length).toBeGreaterThanOrEqual(2)
     expect(host.textContent).toContain('Held value by code')
 
     // Multi-row action button launches P4210 with row's order number

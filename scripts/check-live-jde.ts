@@ -452,9 +452,12 @@ async function signInToJas(cdp: SimpleCdp, config: LiveConfig): Promise<void> {
   for (let i = 0; i < 30; i += 1) {
     await delay(1000)
     const ready = await cdp
-      .eval(`Boolean(window.AISProxy && typeof window.showHomePageManagementPane === 'function')`)
+      .eval(
+        `Boolean(window.AISProxy && typeof window.showHomePageManagementPane === 'function' && document.getElementById('e1menuAppIframe'))`,
+      )
       .catch(() => false)
     if (ready === true) {
+      await delay(1500)
       return
     }
   }

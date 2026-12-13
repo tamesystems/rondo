@@ -609,10 +609,10 @@ export const chartBarTrack = css({
   background: color.surfaceSubtle,
   overflow: 'hidden',
 })
-export const chartBarSvg = css({
-  display: 'block',
-  width: '100%',
+export const chartBarFill = css({
   height: '100%',
+  borderRadius: '4px',
+  transition: 'width 180ms ease',
 })
 export const chartBarVal = css({
   fontVariantNumeric: 'tabular-nums',
@@ -646,11 +646,13 @@ export const chartColTrack = css({
   borderRadius: '4px',
   background: color.surfaceSubtle,
   overflow: 'hidden',
+  display: 'flex',
+  alignItems: 'flex-end',
 })
-export const chartColSvg = css({
-  display: 'block',
+export const chartColFill = css({
   width: '100%',
-  height: '100%',
+  borderRadius: '4px 4px 0 0',
+  transition: 'height 180ms ease',
 })
 export const chartColLabel = css({
   fontSize: typeScale.xxs,

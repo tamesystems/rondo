@@ -33,7 +33,7 @@ export function Banner(handle: Handle<BannerProps>) {
         style={{
           background: colors.bg,
           color: colors.fg,
-          borderLeft: `3px solid ${colors.icon}`,
+          border: `1px solid color-mix(in srgb, ${colors.icon} 28%, transparent)`,
         }}
       >
         <span mix={iconWrap} aria-hidden="true">

@@ -22,19 +22,19 @@ import type { ColumnFormat, MetricItemSpec, StackBlock, TableColumnSpec } from '
 import { formatCellValue } from '../table-utils.ts'
 import {
   chartBarBtn,
+  chartBarFill,
   chartBarLabel,
   chartBarLi,
   chartBarList,
   chartBarRow,
-  chartBarSvg,
   chartBarTrack,
   chartBarVal,
   chartCard,
   chartClickable,
   chartColBtn,
+  chartColFill,
   chartColItem,
   chartColLabel,
-  chartColSvg,
   chartColTrack,
   chartColVal,
   chartDimmedItem,
@@ -274,16 +274,14 @@ function renderChartBars(options: {
             >
               <span mix={chartColVal}>{datum.formattedValue}</span>
               <div mix={chartColTrack}>
-                <svg viewBox="0 0 24 100" preserveAspectRatio="none" mix={chartColSvg}>
-                  <rect
-                    x="0"
-                    y={100 - datum.percent}
-                    width="24"
-                    height={datum.percent}
-                    rx="3"
-                    fill={dvt[idx % dvt.length]}
-                  />
-                </svg>
+                <div
+                  data-chart-bar="true"
+                  mix={chartColFill}
+                  style={{
+                    height: `${datum.percent}%`,
+                    backgroundColor: dvt[idx % dvt.length],
+                  }}
+                />
               </div>
               <span mix={chartColLabel} title={datum.label}>
                 {datum.label}
@@ -318,16 +316,14 @@ function renderChartBars(options: {
                 {datum.label}
               </span>
               <div mix={chartBarTrack}>
-                <svg viewBox="0 0 100 10" preserveAspectRatio="none" mix={chartBarSvg}>
-                  <rect
-                    x="0"
-                    y="0"
-                    width={datum.percent}
-                    height="10"
-                    rx="3"
-                    fill={dvt[idx % dvt.length]}
-                  />
-                </svg>
+                <div
+                  data-chart-bar="true"
+                  mix={chartBarFill}
+                  style={{
+                    width: `${datum.percent}%`,
+                    backgroundColor: dvt[idx % dvt.length],
+                  }}
+                />
               </div>
               <span mix={chartBarVal}>{datum.formattedValue}</span>
             </button>
