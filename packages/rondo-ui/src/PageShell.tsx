@@ -302,7 +302,7 @@ const content = css({
 })
 
 const contentCompact = css({
-  padding: '14px 16px',
+  padding: '14px 20px 20px 24px',
   gap: '12px',
 })
 
@@ -328,7 +328,7 @@ const bar = css({
 })
 
 const barCompact = css({
-  padding: '7px 48px 7px 16px',
+  padding: '7px 108px 7px 24px',
   gap: '8px 14px',
   flexWrap: 'nowrap',
 })
