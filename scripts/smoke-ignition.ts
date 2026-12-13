@@ -1,4 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process'
+import { X509Certificate } from 'node:crypto'
 import {
   existsSync,
   mkdirSync,
@@ -520,17 +521,97 @@ async function runChromeSmoke(
   }
 }
 
-function findBuiltModlPath(): string {
+function findBuiltModlPath(preferSigned = false): string {
   if (!existsSync(MODL_BUILD_DIR)) {
     throw new Error('Built .modl directory missing; run `pnpm run ignition:build` first.')
   }
-  const match = readdirSync(MODL_BUILD_DIR).find((f) => f.endsWith('.modl'))
+  const files = readdirSync(MODL_BUILD_DIR).filter((f) => f.endsWith('.modl'))
+  const match = preferSigned ? (files.find((f) => !f.includes('.unsigned.')) ?? files[0]) : files[0]
   if (match === undefined) {
     throw new Error(
       `No .modl found under ${MODL_BUILD_DIR}; run \`pnpm run ignition:build\` first.`,
     )
   }
   return join(MODL_BUILD_DIR, match)
+}
+
+function buildEphemeralSignedModl(stagingDir: string): {
+  readonly modlPath: string
+  readonly certFingerprint: string
+} {
+  const keystore = join(stagingDir, 'smoke.p12')
+  const certFile = join(stagingDir, 'smoke.pem')
+  const pass = 'smoke1234'
+  const gen = spawnSync(
+    'keytool',
+    [
+      '-genkeypair',
+      '-alias',
+      'e1stacks',
+      '-keyalg',
+      'RSA',
+      '-keysize',
+      '2048',
+      '-validity',
+      '30',
+      '-storetype',
+      'PKCS12',
+      '-keystore',
+      keystore,
+      '-storepass',
+      pass,
+      '-keypass',
+      pass,
+      '-dname',
+      'CN=E1Stacks Smoke, O=TameSystems, C=US',
+    ],
+    { encoding: 'utf8' },
+  )
+  if (gen.status !== 0) {
+    throw new Error(`Failed generating ephemeral PKCS#12 cert: ${gen.stderr || gen.stdout}`)
+  }
+  const exp = spawnSync(
+    'keytool',
+    [
+      '-exportcert',
+      '-rfc',
+      '-alias',
+      'e1stacks',
+      '-keystore',
+      keystore,
+      '-storepass',
+      pass,
+      '-file',
+      certFile,
+    ],
+    { encoding: 'utf8' },
+  )
+  if (exp.status !== 0) {
+    throw new Error(`Failed exporting ephemeral PEM cert: ${exp.stderr || exp.stdout}`)
+  }
+  const certFingerprint = new X509Certificate(readFileSync(certFile, 'utf8')).fingerprint
+    .replaceAll(':', '')
+    .toLowerCase()
+  const sign = spawnSync(
+    'gradle',
+    ['-p', 'packages/rondo-ignition-module', 'modl', '--no-daemon'],
+    {
+      cwd: resolve('.'),
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        IGNITION_SIGNING_KEYSTORE_FILE: keystore,
+        IGNITION_SIGNING_KEYSTORE_PASSWORD: pass,
+        IGNITION_SIGNING_CERT_FILE: certFile,
+        IGNITION_SIGNING_CERT_ALIAS: 'e1stacks',
+        IGNITION_SIGNING_CERT_PASSWORD: pass,
+      },
+    },
+  )
+  if (sign.status !== 0) {
+    throw new Error(`Failed signing E1Stacks.modl with Gradle: ${sign.stderr || sign.stdout}`)
+  }
+  return { modlPath: findBuiltModlPath(true), certFingerprint }
 }
 
 function materializeIgnitionProjectDir(targetDir: string): void {
@@ -557,7 +638,7 @@ async function waitForIgnitionGateway(gatewayPort: number): Promise<void> {
       const res = await fetch(`http://127.0.0.1:${gatewayPort}/StatusPing`)
       if (res.ok) {
         const text = await res.text()
-        if (text.includes('RUNNING')) {
+        if (text.includes('RUNNING') && !text.toUpperCase().includes('COMMISSIONING')) {
           return
         }
       }
@@ -567,13 +648,100 @@ async function waitForIgnitionGateway(gatewayPort: number): Promise<void> {
     await delay(2_000)
   }
   throw new Error(
-    `Ignition 8.3 Docker Gateway did not reach RUNNING within ${DOCKER_READY_TIMEOUT_MS}ms.`,
+    `Ignition 8.3 Docker Gateway did not reach commissioned RUNNING within ${DOCKER_READY_TIMEOUT_MS}ms.`,
   )
 }
 
+function installModlIntoCommissionedGateway(options: {
+  readonly containerName: string
+  readonly modlPath: string
+  readonly certFingerprint: string
+  readonly profilesFile: string
+  readonly projectDir: string
+  readonly stagingDir: string
+}): void {
+  const { containerName, modlPath, certFingerprint, profilesFile, projectDir, stagingDir } = options
+  const mkdirs = spawnSync(
+    'docker',
+    [
+      'exec',
+      containerName,
+      'sh',
+      '-c',
+      'mkdir -p /usr/local/bin/ignition/data/config/modules/com.e1pages.ignition.stacks /usr/local/bin/ignition/data/projects/E1Stacks_Smoke',
+    ],
+    { encoding: 'utf8' },
+  )
+  if (mkdirs.status !== 0) {
+    throw new Error(`Failed creating Ignition module/project dirs: ${mkdirs.stderr}`)
+  }
+  const copies: readonly (readonly [string, string])[] = [
+    [modlPath, '/usr/local/bin/ignition/user-lib/modules/E1Stacks.modl'],
+    [
+      profilesFile,
+      '/usr/local/bin/ignition/data/config/modules/com.e1pages.ignition.stacks/profiles.json',
+    ],
+    [`${projectDir}/.`, '/usr/local/bin/ignition/data/projects/E1Stacks_Smoke/'],
+  ]
+  for (const [src, dest] of copies) {
+    const res = spawnSync('docker', ['cp', src, `${containerName}:${dest}`], { encoding: 'utf8' })
+    if (res.status !== 0) {
+      throw new Error(`Failed copying ${src} -> ${dest}: ${res.stderr}`)
+    }
+  }
+  const readJson = spawnSync(
+    'docker',
+    ['exec', containerName, 'cat', '/usr/local/bin/ignition/data/modules.json'],
+    { encoding: 'utf8' },
+  )
+  if (readJson.status !== 0) {
+    throw new Error(`Failed reading Ignition 8.3 modules.json: ${readJson.stderr}`)
+  }
+  const modulesMap = JSON.parse(readJson.stdout) as Record<string, unknown>
+  modulesMap['com.e1pages.ignition.stacks'] = {
+    filename: '/usr/local/bin/ignition/user-lib/modules/E1Stacks.modl',
+    onStartup: 'enabled',
+    certFingerprint,
+  }
+  const nextModulesFile = join(stagingDir, 'modules.json')
+  writeFileSync(nextModulesFile, `${JSON.stringify(modulesMap, null, 2)}\n`, 'utf8')
+  const cpJson = spawnSync(
+    'docker',
+    ['cp', nextModulesFile, `${containerName}:/usr/local/bin/ignition/data/modules.json`],
+    { encoding: 'utf8' },
+  )
+  if (cpJson.status !== 0) {
+    throw new Error(`Failed updating Ignition 8.3 modules.json: ${cpJson.stderr}`)
+  }
+  const chown = spawnSync(
+    'docker',
+    [
+      'exec',
+      '-u',
+      'root',
+      containerName,
+      'chown',
+      '-R',
+      '2003:2003',
+      '/usr/local/bin/ignition/user-lib/modules/E1Stacks.modl',
+      '/usr/local/bin/ignition/data/modules.json',
+      '/usr/local/bin/ignition/data/config/modules/com.e1pages.ignition.stacks',
+      '/usr/local/bin/ignition/data/projects/E1Stacks_Smoke',
+    ],
+    { encoding: 'utf8' },
+  )
+  if (chown.status !== 0) {
+    throw new Error(`Failed setting Ignition file ownership: ${chown.stderr}`)
+  }
+  const restart = spawnSync('docker', ['restart', containerName], { encoding: 'utf8' })
+  if (restart.status !== 0) {
+    throw new Error(`Failed restarting Ignition 8.3 container: ${restart.stderr}`)
+  }
+}
+
 async function runDockerGatewayCheck(aisPort: number): Promise<Buffer> {
-  const modlPath = findBuiltModlPath()
   const staging = mkdtempSync(join(tmpdir(), 'e1-ignition-docker-'))
+  const { modlPath, certFingerprint } = buildEphemeralSignedModl(staging)
   const containerName = `e1-ignition-smoke-${Date.now()}`
   const hostPort = 18_088
   const projectDir = join(staging, 'project')
@@ -605,7 +773,6 @@ async function runDockerGatewayCheck(aisPort: number): Promise<Buffer> {
     [
       'run',
       '-d',
-      '--rm',
       '--name',
       containerName,
       '-p',
@@ -619,15 +786,7 @@ async function runDockerGatewayCheck(aisPort: number): Promise<Buffer> {
       'GATEWAY_ADMIN_PASSWORD=password',
       '-e',
       'IGNITION_EDITION=standard',
-      '-v',
-      `${modlPath}:/usr/local/bin/ignition/user-lib/modules/E1Stacks.modl:ro`,
-      '-v',
-      `${profilesFile}:/usr/local/bin/ignition/data/config/modules/com.e1pages.ignition.stacks/profiles.json:ro`,
-      '-v',
-      `${projectDir}:/usr/local/bin/ignition/data/projects/E1Stacks_Smoke`,
       IGNITION_IMAGE,
-      '--',
-      '-Dignition.allowunsignedmodules=true',
     ],
     { encoding: 'utf8' },
   )
@@ -638,8 +797,18 @@ async function runDockerGatewayCheck(aisPort: number): Promise<Buffer> {
 
   try {
     process.stdout.write(
-      `Waiting for Ignition 8.3 Gateway (${containerName}) on port ${hostPort}...\n`,
+      `Waiting for Ignition 8.3 Gateway (${containerName}) initial commissioning on port ${hostPort}...\n`,
     )
+    await waitForIgnitionGateway(hostPort)
+    installModlIntoCommissionedGateway({
+      containerName,
+      modlPath,
+      certFingerprint,
+      profilesFile,
+      projectDir,
+      stagingDir: staging,
+    })
+    await delay(4_000)
     await waitForIgnitionGateway(hostPort)
     const res = await fetch(
       `http://127.0.0.1:${hostPort}/res/e1-stacks/e1-stacks-perspective.umd.js`,

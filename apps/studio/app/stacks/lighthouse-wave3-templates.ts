@@ -1,7 +1,74 @@
-import { createUniqueId, type StackCard, type StackSpec } from '@tamesystems/rondo-stacks/core'
+import {
+  createUniqueId,
+  type StackBlock,
+  type StackCard,
+  type StackSpec,
+} from '@tamesystems/rondo-stacks/core'
 
 function nextId(base: string, existingIds: ReadonlySet<string>): string {
   return createUniqueId('', base, existingIds)
+}
+
+function buildLotQaDetailBlocks(): readonly StackBlock[] {
+  return [
+    {
+      kind: 'facts',
+      id: 'lot-facts',
+      title: 'Selected Lot',
+      visible: { op: 'nonEmpty', value: { $state: 'selectedLot.F4108_LOTN' } },
+      items: [
+        { label: 'Branch / Plant', value: { $state: 'selectedLot.F4108_MCU' } },
+        { label: 'Lot #', value: { $state: 'selectedLot.F4108_LOTN' } },
+        { label: 'Item', value: { $state: 'selectedLot.F4108_LITM' } },
+        { label: 'Current Status', value: { $state: 'selectedLot.F4108_LOTS' } },
+        { label: 'Expires', value: { $state: 'selectedLot.F4108_MMEJ' }, format: 'date' },
+      ],
+    },
+    {
+      kind: 'attachments',
+      id: 'lot-coa-viewer',
+      title: 'Supplier Certificate of Analysis (GT4108)',
+      binding: 'loadLotCoa',
+      inputs: {
+        LotNumber: { $state: 'selectedLot.F4108_LOTN' },
+        BranchPlant: { $state: 'selectedLot.F4108_MCU' },
+      },
+      mediaObject: {
+        structure: 'GT4108',
+        keyInputs: [
+          { $state: 'selectedLot.F4108_MCU' },
+          { $state: 'selectedLot.F4108_ITM' },
+          { $state: 'selectedLot.F4108_LOTN' },
+        ],
+      },
+      preview: 'split',
+      autoLoad: true,
+      emptyMessage: 'Select a lot to inspect its attached CoA PDF.',
+      visible: { op: 'nonEmpty', value: { $state: 'selectedLot.F4108_LOTN' } },
+    },
+    {
+      kind: 'decisionBar',
+      id: 'lot-qa-decision',
+      title: 'QA Disposition Sign-Off',
+      policyId: 'lotReleasePolicy',
+      submittedAtExpr: { $state: 'selectedLot.F4108_UPMJ' },
+      showSla: true,
+      visible: { op: 'nonEmpty', value: { $state: 'selectedLot.F4108_LOTN' } },
+    },
+    {
+      kind: 'actions',
+      id: 'lot-tx-actions',
+      visible: { op: 'nonEmpty', value: { $state: 'selectedLot.F4108_LOTN' } },
+      buttons: [
+        {
+          id: 'btn-run-lot-tx',
+          label: 'Update Lot Status & Attach QA Note',
+          variant: 'secondary',
+          actions: [{ type: 'runTransaction', transactionId: 'disposeLot', confirm: true }],
+        },
+      ],
+    },
+  ]
 }
 
 function buildLotQaQueueCard(): StackCard {
@@ -12,6 +79,36 @@ function buildLotQaQueueCard(): StackCard {
       'Review expiring F4108 lots, inspect Certificate of Analysis PDFs inline, and quarantine or release with QA sign-off.',
     blocks: [
       {
+        kind: 'metrics',
+        id: 'lot-qa-metrics',
+        title: 'Live Lot Master Summary (F4108)',
+        items: [
+          {
+            id: 'm-lot-count',
+            label: 'Loaded Lots',
+            rowsPath: 'lots',
+            aggregate: 'count',
+            format: 'number',
+          },
+          {
+            id: 'm-lot-quarantine',
+            label: 'Quarantined (Status Q)',
+            rowsPath: 'lots',
+            aggregate: 'count',
+            where: { op: 'eq', left: { $item: 'F4108_LOTS' }, right: 'Q' },
+            format: 'number',
+          },
+          {
+            id: 'm-lot-with-expiry',
+            label: 'Lots with Expiration Date',
+            rowsPath: 'lots',
+            aggregate: 'count',
+            where: { op: 'nonEmpty', value: { $item: 'F4108_MMEJ' } },
+            format: 'number',
+          },
+        ],
+      },
+      {
         kind: 'form',
         id: 'lot-filter-form',
         columns: 2,
@@ -19,10 +116,9 @@ function buildLotQaQueueCard(): StackCard {
           {
             id: 'f-lot-mcu',
             kind: 'text',
-            label: 'Branch / Plant (MCU)',
+            label: 'Branch / Plant Filter (MCU)',
             stateKey: 'branchPlant',
-            placeholder: '00030',
-            required: true,
+            placeholder: 'All branches (e.g. 20 or 30)',
           },
           {
             id: 'f-lot-status',
@@ -37,7 +133,32 @@ function buildLotQaQueueCard(): StackCard {
             ],
           },
         ],
-        actions: [],
+        actions: [
+          {
+            id: 'btn-refresh-lots',
+            label: 'Refresh Live F4108 Lots',
+            variant: 'secondary',
+            actions: [
+              {
+                type: 'callOrchestration',
+                binding: 'loadExpiringLots',
+                inputs: { BranchPlant: { $state: 'branchPlant' } },
+                targetStateKey: 'lots',
+              },
+            ],
+          },
+        ],
+      },
+      {
+        kind: 'chart',
+        id: 'lot-branch-chart',
+        title: 'Lots by Branch / Plant (F4108)',
+        chartType: 'horizontalBar',
+        rowsPath: 'lots',
+        labelKey: 'F4108_MCU',
+        aggregate: 'count',
+        maxBars: 8,
+        emptyMessage: 'Load live F4108 lots to view branch distribution.',
       },
       {
         kind: 'split',
@@ -54,11 +175,12 @@ function buildLotQaQueueCard(): StackCard {
             sortable: true,
             emptyMessage: 'No lots matching this branch plant.',
             columns: [
+              { key: 'F4108_MCU', label: 'Branch', width: 'compact' },
               { key: 'F4108_LOTN', label: 'Lot #', width: 'compact' },
               { key: 'F4108_LITM', label: 'Item', width: 'compact' },
               { key: 'F4108_LOTS', label: 'Status', width: 'compact' },
               { key: 'F4108_MMEJ', label: 'Expires', format: 'date' },
-              { key: 'F4108_VAL', label: 'Lot Value', format: 'currency' },
+              { key: 'F4108_UPMJ', label: 'Updated', format: 'date' },
             ],
             rowRules: [
               {
@@ -70,68 +192,7 @@ function buildLotQaQueueCard(): StackCard {
             ],
           },
         ],
-        right: [
-          {
-            kind: 'facts',
-            id: 'lot-facts',
-            title: 'Selected Lot',
-            visible: { op: 'nonEmpty', value: { $state: 'selectedLot.F4108_LOTN' } },
-            items: [
-              { label: 'Lot #', value: { $state: 'selectedLot.F4108_LOTN' } },
-              { label: 'Item', value: { $state: 'selectedLot.F4108_LITM' } },
-              { label: 'Current Status', value: { $state: 'selectedLot.F4108_LOTS' } },
-              {
-                label: 'Lot Value',
-                value: { $state: 'selectedLot.F4108_VAL' },
-                format: 'currency',
-              },
-            ],
-          },
-          {
-            kind: 'attachments',
-            id: 'lot-coa-viewer',
-            title: 'Supplier Certificate of Analysis (GT4108)',
-            binding: 'loadLotCoa',
-            inputs: {
-              LotNumber: { $state: 'selectedLot.F4108_LOTN' },
-              BranchPlant: { $state: 'branchPlant' },
-            },
-            mediaObject: {
-              structure: 'GT4108',
-              keyInputs: [
-                { $state: 'branchPlant' },
-                { $state: 'selectedLot.F4108_ITM' },
-                { $state: 'selectedLot.F4108_LOTN' },
-              ],
-            },
-            preview: 'split',
-            autoLoad: true,
-            emptyMessage: 'Select a lot to inspect its attached CoA PDF.',
-            visible: { op: 'nonEmpty', value: { $state: 'selectedLot.F4108_LOTN' } },
-          },
-          {
-            kind: 'decisionBar',
-            id: 'lot-qa-decision',
-            title: 'QA Disposition Sign-Off',
-            policyId: 'lotReleasePolicy',
-            submittedAtExpr: { $state: 'selectedLot.F4108_UPMJ' },
-            showSla: true,
-            visible: { op: 'nonEmpty', value: { $state: 'selectedLot.F4108_LOTN' } },
-          },
-          {
-            kind: 'actions',
-            id: 'lot-tx-actions',
-            visible: { op: 'nonEmpty', value: { $state: 'selectedLot.F4108_LOTN' } },
-            buttons: [
-              {
-                id: 'btn-run-lot-tx',
-                label: 'Update Lot Status & Attach QA Note',
-                variant: 'secondary',
-                actions: [{ type: 'runTransaction', transactionId: 'disposeLot', confirm: true }],
-              },
-            ],
-          },
-        ],
+        right: buildLotQaDetailBlocks(),
       },
     ],
   }
@@ -156,7 +217,14 @@ export function buildLotQaDispositionStack(existingIds: ReadonlySet<string>): St
         label: 'Load Expiring Lots (F4108)',
         mode: 'query',
         inputFormat: 'inputs',
-        resultPath: 'ServiceRequest1.fs_DATABROWSE_F4108.data.gridData.rowset',
+        dataService: {
+          targetName: 'F4108',
+          targetType: 'table',
+          returnControlIDs:
+            'F4108.LOTN|F4108.LITM|F4108.MCU|F4108.LOTS|F4108.MMEJ|F4108.ITM|F4108.UPMJ',
+          maxPageSize: 25,
+        },
+        resultPath: 'fs_DATABROWSE_F4108.data.gridData.rowset',
       },
       loadLotCoa: {
         name: 'ORCH_GET_LOT_COA_MO',
@@ -193,7 +261,6 @@ export function buildLotQaDispositionStack(existingIds: ReadonlySet<string>): St
       lots: {
         binding: 'loadExpiringLots',
         params: { BranchPlant: { $state: 'branchPlant' } },
-        enabled: { op: 'nonEmpty', value: { $state: 'branchPlant' } },
       },
     },
     transactions: {
@@ -266,7 +333,7 @@ export function buildLotQaDispositionStack(existingIds: ReadonlySet<string>): St
       },
     },
     initialState: {
-      branchPlant: '00030',
+      branchPlant: '',
       targetLotStatus: 'Q',
       lots: [],
       selectedLot: undefined,
@@ -374,7 +441,14 @@ export function buildCheckweigherSpcMonitorStack(existingIds: ReadonlySet<string
         label: 'Load Line Quality Exceptions (F3711)',
         mode: 'query',
         inputFormat: 'inputs',
-        resultPath: 'ServiceRequest1.fs_DATABROWSE_F3711.data.gridData.rowset',
+        dataService: {
+          targetName: 'F3711',
+          targetType: 'table',
+          returnControlIDs:
+            'F3711.DOCO|F3711.DCTO|F3711.MCU|F3711.ITM|F3711.QTST|F3711.QVAL|F3711.QPF',
+          maxPageSize: 25,
+        },
+        resultPath: 'fs_DATABROWSE_F3711.data.gridData.rowset',
       },
       logQaException: {
         name: 'ORCH_LOG_QA_EXCEPTION',
@@ -506,7 +580,14 @@ export function buildSupplyChainCafeOneStack(existingIds: ReadonlySet<string>): 
         label: 'Load Impacted Sales Orders (F4211)',
         mode: 'query',
         inputFormat: 'inputs',
-        resultPath: 'ServiceRequest1.fs_DATABROWSE_F4211.data.gridData.rowset',
+        dataService: {
+          targetName: 'F4211',
+          targetType: 'table',
+          returnControlIDs:
+            'F4211.DOCO|F4211.DCTO|F4211.KCOO|F4211.LNID|F4211.LITM|F4211.MCU|F4211.PDDJ|F4211.AEXP|F4211.NXTR|F4211.LTTR',
+          maxPageSize: 25,
+        },
+        resultPath: 'fs_DATABROWSE_F4211.data.gridData.rowset',
       },
       syncPromiseDate: {
         name: 'ORCH_SYNC_SO_PROMISE_DATE',
