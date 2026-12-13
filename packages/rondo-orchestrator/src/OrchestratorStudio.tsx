@@ -146,6 +146,8 @@ import {
 } from './udo-catalog.ts'
 
 export interface OrchestratorStudioProps {
+  /** Whether the Orchestrator view is currently visible (when mounted in a keep-alive container). */
+  readonly active?: boolean | undefined
   readonly studioClient?: StudioReadClient | undefined
   readonly studioWriteClient?: StudioWriteClient | undefined
   readonly enterpriseOne?: EnterpriseOne | undefined
@@ -963,6 +965,7 @@ function renderFlowOrComponentTab(options: {
       <div mix={centerStack}>
         {summaryDrawer}
         <ComponentEditorPanel
+          key={draft.omwObjectName}
           doc={st.componentDoc}
           studioClient={client}
           onChange={(nextComponent) => {
@@ -1353,6 +1356,15 @@ function buildTabLabels(
   ]
 }
 
+function resyncDerivedComponentDoc(st: StudioWorkbenchState): void {
+  const present = st.draftHistory?.present
+  if (st.componentId === 'orchestration' || present === undefined) {
+    st.componentDoc = undefined
+    return
+  }
+  st.componentDoc = parseComponentDocument(st.componentId, present.rawSnapshot, present.name)
+}
+
 function renderDocumentActions(options: {
   readonly st: StudioWorkbenchState
   readonly history: DraftHistory<OrchestrationDocument>
@@ -1371,6 +1383,7 @@ function renderDocumentActions(options: {
         disabled={history.past.length === 0}
         onPress={() => {
           st.draftHistory = undoDraft(history)
+          resyncDerivedComponentDoc(st)
           onRender()
         }}
       >
@@ -1383,6 +1396,7 @@ function renderDocumentActions(options: {
         disabled={history.future.length === 0}
         onPress={() => {
           st.draftHistory = redoDraft(history)
+          resyncDerivedComponentDoc(st)
           onRender()
         }}
       >
@@ -1413,6 +1427,7 @@ function renderDocumentActions(options: {
             onPress={() => {
               deleteLocalOrchestrationDraft(original.omwObjectName)
               st.draftHistory = createDraftHistory(original)
+              resyncDerivedComponentDoc(st)
               st.notice = undefined
               onRender()
             }}
@@ -1452,7 +1467,7 @@ function renderDocumentActions(options: {
         <Icon name="download" size={14} />
         Export Git Bundle
       </Button>
-      {props.onCreateStackFromOrchestration ? (
+      {props.onCreateStackFromOrchestration && st.componentId === 'orchestration' ? (
         <Button
           size="sm"
           variant="primary"
@@ -1688,20 +1703,48 @@ function renderPaneToggleButton(options: {
   )
 }
 
-function renderEnvironmentModePill(environment: string | undefined): RemixNode {
-  const env = (environment ?? 'JDV920').trim().toUpperCase()
-  const isProtected = /^(J?P[DYS]|PROD|UA)/i.test(env)
+function renderEnvironmentModePill(
+  client: StudioReadClient,
+  writeClient: StudioWriteClient,
+  hostEnvironment: string | undefined,
+): RemixNode {
+  if (client.mode === 'offline') {
+    const hostEnv = (hostEnvironment ?? '').trim().toUpperCase()
+    const isProtectedHost = /^(J?P[DYS]|PROD|UA)/i.test(hostEnv)
+    if (isProtectedHost) {
+      return (
+        <span
+          data-env-mode="read-only"
+          mix={[envModePill, envModeReadOnly]}
+          title={`${hostEnv} is protected: inspection and dry-run only.`}
+        >
+          {`Inspecting ${hostEnv} · Read-Only`}
+        </span>
+      )
+    }
+    return (
+      <span
+        data-env-mode="sandbox"
+        mix={[envModePill, envModeReadOnly]}
+        title="Offline Sandbox catalog — local drafting and dry-run simulation only."
+      >
+        Offline Sandbox
+      </span>
+    )
+  }
+  const env = (client.environment || writeClient.environment || 'JDV920').trim().toUpperCase()
+  const canAuthor = writeClient.canWriteInEnvironment
   return (
     <span
-      data-env-mode={isProtected ? 'read-only' : 'authoring'}
-      mix={[envModePill, isProtected ? envModeReadOnly : envModeAuthoring]}
+      data-env-mode={canAuthor ? 'authoring' : 'read-only'}
+      mix={[envModePill, canAuthor ? envModeAuthoring : envModeReadOnly]}
       title={
-        isProtected
-          ? `${env} is protected: inspection and dry-run only.`
-          : `${env} allows guarded local drafting and DV write operations.`
+        canAuthor
+          ? `${env} allows guarded local drafting and DV write operations.`
+          : `${env} is protected: inspection and dry-run only.`
       }
     >
-      {isProtected ? `Inspecting ${env} · Read-Only` : `Authoring ${env}`}
+      {canAuthor ? `Authoring ${env}` : `Inspecting ${env} · Read-Only`}
     </span>
   )
 }
@@ -1709,12 +1752,13 @@ function renderEnvironmentModePill(environment: string | undefined): RemixNode {
 function renderUnifiedStudioChrome(options: {
   readonly st: StudioWorkbenchState
   readonly client: StudioReadClient
+  readonly writeClient: StudioWriteClient
   readonly history: DraftHistory<OrchestrationDocument> | undefined
   readonly original: OrchestrationDocument | undefined
   readonly props: OrchestratorStudioProps
   readonly onRender: () => void
 }): RemixNode {
-  const { st, client, history, original, props, onRender } = options
+  const { st, client, writeClient, history, original, props, onRender } = options
   const draft = history?.present
   const stacks = props.stacks ?? []
   const hasDoc = history !== undefined && draft !== undefined && original !== undefined
@@ -1735,7 +1779,7 @@ function renderUnifiedStudioChrome(options: {
           })}
           {st.navTrail.length > 0 && draft ? renderBreadcrumbTrail(st, client, onRender) : null}
           {renderStudioTitleMeta(st, draft, stacks)}
-          {renderEnvironmentModePill(props.enterpriseOne?.user.environment)}
+          {renderEnvironmentModePill(client, writeClient, props.enterpriseOne?.user.environment)}
         </div>
         <div mix={studioTopRight}>
           {hasDoc ? renderDocumentActions({ st, history, original, props, onRender }) : null}
@@ -1817,6 +1861,13 @@ function renderLifecycleOverlay(options: {
       readClient={client}
       writeClient={props.studioWriteClient ?? defaultWriteClient}
       onAppliedWrite={(result) => {
+        if (result.omwObjectName && result.omwObjectName !== draft.omwObjectName) {
+          // Save As Copy created a distinct UDO; leave the currently open UDO's fingerprint intact.
+          void loadComponentCatalog(st, client, st.componentId, onRender)
+          onRender()
+          return
+        }
+        deleteLocalOrchestrationDraft(draft.omwObjectName)
         const updated: OrchestrationDocument = {
           ...draft,
           lifecycle: result.lifecycle,
@@ -1824,6 +1875,8 @@ function renderLifecycleOverlay(options: {
         }
         st.originalDoc = updated
         st.draftHistory = createDraftHistory(updated)
+        resyncDerivedComponentDoc(st)
+        void loadComponentCatalog(st, client, st.componentId, onRender)
         onRender()
       }}
       onClose={() => {
@@ -1884,7 +1937,8 @@ function renderInspectorAside(
               onRender()
             },
             onUpsertTransformation: (stepId, index, tr) => {
-              commitDraftEdit(st, upsertStepTransformation(draft, stepId, index, tr))
+              const current = st.draftHistory?.present ?? draft
+              commitDraftEdit(st, upsertStepTransformation(current, stepId, index, tr))
               onRender()
             },
             onRemoveTransformation: (stepId, index) => {
@@ -2010,6 +2064,7 @@ function handleStudioUndoRedoKey(
   if (nextHistory) {
     event.preventDefault()
     st.draftHistory = nextHistory
+    resyncDerivedComponentDoc(st)
     onRender()
   }
 }
@@ -2017,12 +2072,16 @@ function handleStudioUndoRedoKey(
 function bindStudioKeyboardShortcuts(
   signal: AbortSignal,
   st: StudioWorkbenchState,
+  isActive: () => boolean,
   onRender: () => void,
 ): void {
   if (typeof window === 'undefined') {
     return
   }
   const onKeyDown = (event: KeyboardEvent) => {
+    if (!isActive()) {
+      return
+    }
     if (event.key === 'Escape') {
       const prev = st.chrome
       dispatchChrome(st, { type: 'ESCAPE' })
@@ -2039,6 +2098,31 @@ function bindStudioKeyboardShortcuts(
   window.addEventListener('keydown', onKeyDown)
   signal.addEventListener('abort', () => window.removeEventListener('keydown', onKeyDown), {
     once: true,
+  })
+}
+
+function resetStateForClientSwitch(st: StudioWorkbenchState, client: StudioReadClient): void {
+  st.loadedClient = client
+  st.items = []
+  st.navTrail = []
+  st.originalDoc = undefined
+  st.draftHistory = undefined
+  st.componentDoc = undefined
+  st.error = undefined
+}
+
+function syncClientCatalog(
+  st: StudioWorkbenchState,
+  client: StudioReadClient,
+  queueTask: (fn: () => void) => void,
+  onRender: () => void,
+): void {
+  if (st.loadedClient === client) {
+    return
+  }
+  resetStateForClientSwitch(st, client)
+  queueTask(() => {
+    void loadComponentCatalog(st, client, st.componentId, onRender)
   })
 }
 
@@ -2078,18 +2162,14 @@ export function OrchestratorStudio(handle: Handle<OrchestratorStudioProps>) {
   const onRender = () => requestRender(handle)
   handle.queueTask(() => {
     bindResponsiveInspector(handle.signal, st, onRender)
-    bindStudioKeyboardShortcuts(handle.signal, st, onRender)
+    bindStudioKeyboardShortcuts(handle.signal, st, () => handle.props.active !== false, onRender)
   })
 
   return () => {
     const props = handle.props
     const client = props.studioClient ?? defaultClient
-    if (st.loadedClient !== client) {
-      st.loadedClient = client
-      handle.queueTask(() => {
-        void loadComponentCatalog(st, client, st.componentId, onRender)
-      })
-    }
+    const writeClient = props.studioWriteClient ?? defaultWriteClient
+    syncClientCatalog(st, client, (fn) => handle.queueTask(fn), onRender)
     const history = st.draftHistory
     const draft = history?.present
     const original = st.originalDoc
@@ -2098,7 +2178,7 @@ export function OrchestratorStudio(handle: Handle<OrchestratorStudioProps>) {
 
     return (
       <section mix={orchStudioShell} aria-label="JDE Orchestrator Studio">
-        {renderUnifiedStudioChrome({ st, client, history, original, props, onRender })}
+        {renderUnifiedStudioChrome({ st, client, writeClient, history, original, props, onRender })}
 
         <div mix={gridStyle}>
           {!st.catalogCollapsed ? renderCatalogSidebar({ st, client, onRender }) : null}

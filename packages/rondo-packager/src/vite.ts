@@ -1,3 +1,4 @@
+import { execFile } from 'node:child_process'
 import { loadEnv, type Plugin, type ProxyOptions } from 'vite-plus'
 
 import { parseDevProxy, type Environment } from '@tamesystems/rondo-host'
@@ -48,6 +49,71 @@ function isEnabledFlag(value: string): boolean {
   return lower === 'true' || lower === '1'
 }
 
+function isLocalhostEndpoint(urlStr: string): boolean {
+  try {
+    const { hostname } = new URL(urlStr)
+    return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1'
+  } catch {
+    return false
+  }
+}
+
+function parseCurlResponse(stdout: string): Response {
+  let sep = stdout.indexOf('\r\n\r\n')
+  let rest = stdout
+  // Skip interim 100 Continue header blocks if present.
+  while (sep >= 0 && rest.startsWith('HTTP/1.1 100')) {
+    rest = rest.slice(sep + 4)
+    sep = rest.indexOf('\r\n\r\n')
+  }
+  const rawHeaders = sep >= 0 ? rest.slice(0, sep) : ''
+  const body = sep >= 0 ? rest.slice(sep + 4) : rest
+  const lines = rawHeaders.split('\r\n')
+  const statusLine = lines[0] ?? 'HTTP/1.1 502'
+  const status = Number(statusLine.split(' ')[1] ?? '502') || 502
+  const resHeaders = new Headers()
+  for (const line of lines.slice(1)) {
+    const idx = line.indexOf(':')
+    if (idx > 0) {
+      resHeaders.append(line.slice(0, idx).trim(), line.slice(idx + 1).trim())
+    }
+  }
+  return new Response(body, { status, headers: resHeaders })
+}
+
+function resolveFetchUrl(input: string | URL | Request): string {
+  if (typeof input === 'string') {
+    return input
+  }
+  return input instanceof URL ? input.href : input.url
+}
+
+function createLocalhostDevFetch(): typeof globalThis.fetch {
+  return (input, init) => {
+    const url = resolveFetchUrl(input)
+    const method = (init?.method ?? 'GET').toUpperCase()
+    const args = ['-sS', '-k', '-i', '-X', method]
+    if (init?.headers) {
+      new Headers(init.headers).forEach((value, key) => {
+        args.push('-H', `${key}: ${value}`)
+      })
+    }
+    if (typeof init?.body === 'string' && method !== 'GET' && method !== 'HEAD') {
+      args.push('--data-raw', init.body)
+    }
+    args.push(url)
+    return new Promise((resolve, reject) => {
+      execFile('curl', args, { maxBuffer: 8 * 1024 * 1024 }, (err, stdout) => {
+        if (err) {
+          reject(err)
+          return
+        }
+        resolve(parseCurlResponse(stdout))
+      })
+    })
+  }
+}
+
 /**
  * Parses `E1_STUDIO_*` (or `AIS_URL`) env variables into `StudioGatewayOptions`, returning
  * `undefined` when no upstream Studio/AIS URL is configured.
@@ -59,12 +125,20 @@ export function parseStudioGatewayEnv(
   if (upstreamBaseUrl === '') {
     return undefined
   }
+  const environment = readTrimmedEnv(env, 'E1_STUDIO_ENV', readTrimmedEnv(env, 'AIS_ENV', 'JDV920'))
+  const username = readTrimmedEnv(env, 'AIS_USERNAME')
+  const password = env['AIS_PASSWORD'] ?? ''
+  const insecureTls = isEnabledFlag(readTrimmedEnv(env, 'AIS_INSECURE_TLS'))
   return {
     upstreamBaseUrl,
-    environment: readTrimmedEnv(env, 'E1_STUDIO_ENV', 'JDV920'),
+    environment,
     mountPath: readTrimmedEnv(env, 'E1_STUDIO_MOUNT_PATH', '/api/studio'),
     allowWrites: isEnabledFlag(readTrimmedEnv(env, 'E1_STUDIO_ALLOW_WRITES')),
-    allowInsecureHttp: isEnabledFlag(readTrimmedEnv(env, 'AIS_INSECURE_TLS')),
+    allowInsecureHttp: insecureTls,
+    ...(insecureTls && isLocalhostEndpoint(upstreamBaseUrl)
+      ? { fetch: createLocalhostDevFetch() }
+      : {}),
+    ...(username !== '' && password !== '' ? { devAuth: { username, password, environment } } : {}),
   }
 }
 
@@ -107,7 +181,13 @@ export function aisProxy(
       changeOrigin: true,
       secure: !insecureTls,
       ...(auth === undefined ? {} : { auth }),
-      rewrite: (url) => `/jderest/orchestrator${url.slice(path.length)}`,
+      rewrite: (url) => {
+        const suffix = url.slice(path.length)
+        if (suffix.startsWith('/__jderest/')) {
+          return `/jderest${suffix.slice('/__jderest'.length)}`
+        }
+        return `/jderest/orchestrator${suffix}`
+      },
     },
   }
 }

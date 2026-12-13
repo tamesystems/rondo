@@ -399,10 +399,21 @@ function validateMaxLength(field: FormFieldSpec, raw: unknown): string | undefin
     : undefined
 }
 
+function isExplicitBlankSelectOption(field: FormFieldSpec, raw: unknown): boolean {
+  return (
+    field.kind === 'select' &&
+    typeof raw === 'string' &&
+    raw.length > 0 &&
+    raw.trim() === '' &&
+    (field.options?.some((opt) => opt.value === raw || opt.value === ' ') ?? false)
+  )
+}
+
 function validateSingleField(field: FormFieldSpec, ctx: EvalContext): string | undefined {
   const raw = readPath(ctx.state, field.stateKey)
   const text = formatDisplayValue(raw).trim()
-  const isEmpty = field.kind === 'switch' ? !raw : text === ''
+  const isEmpty =
+    field.kind === 'switch' ? !raw : text === '' && !isExplicitBlankSelectOption(field, raw)
   if (field.required === true && isEmpty) {
     return missingFieldMessage(field)
   }
@@ -739,6 +750,41 @@ function invokeBindingPayload(
     )
   }
   return e1.client.invoke(binding.name, payload)
+}
+
+function isNotFoundAttachmentError(caught: unknown): boolean {
+  const msg = caught instanceof Error ? caught.message : String(caught)
+  return /404|not found|no media object|does not exist/i.test(msg)
+}
+
+function withClearedAttachmentPreview(
+  state: Readonly<Record<string, unknown>>,
+  stateKey: string,
+  value: unknown,
+): Record<string, unknown> {
+  const next: Record<string, unknown> = { ...state, [stateKey]: value }
+  delete next[`__mo_preview_${stateKey}`]
+  delete next[`__mo_modal_${stateKey}`]
+  return next
+}
+
+function clearStaleSelectionsForStateKey(
+  state: Readonly<Record<string, unknown>>,
+  targetStateKey: string,
+  spec: StackSpec | undefined,
+): Record<string, unknown> {
+  if (spec === undefined) {
+    return { ...state }
+  }
+  const next: Record<string, unknown> = { ...state }
+  for (const card of spec.cards) {
+    for (const block of card.blocks) {
+      if (block.kind === 'table' && block.rowsPath === targetStateKey) {
+        delete next[`__selected_${block.id}`]
+      }
+    }
+  }
+  return next
 }
 
 function readFileAsBase64(file: File): Promise<string> {
@@ -1246,18 +1292,15 @@ export class StackSession {
         if (this.#disposed || myRun !== this.#runSeq || this.#resourceGen.get(plan.id) !== gen) {
           return
         }
-        this.#state = {
-          ...this.#state,
-          [plan.targetStateKey]: {
-            text,
-            attachments: items.map((item) => ({
-              sequence: item.sequence,
-              name: item.name,
-              type: item.type,
-              url: item.link,
-            })),
-          },
-        }
+        this.#state = withClearedAttachmentPreview(this.#state, plan.targetStateKey, {
+          text,
+          attachments: items.map((item) => ({
+            sequence: item.sequence,
+            name: item.name,
+            type: item.type,
+            url: item.link,
+          })),
+        })
         this.#onChange()
         return
       }
@@ -1265,12 +1308,24 @@ export class StackSession {
       if (binding === undefined || binding.mode !== 'query') {
         return
       }
+      const startedAt = this.#env.now()
       const payload = buildOrchestrationPayload(binding, plan.resolvedInputs)
       const reply = await invokeBindingPayload(e1, binding, plan.resolvedInputs, payload)
       if (this.#disposed || myRun !== this.#runSeq || this.#resourceGen.get(plan.id) !== gen) {
         return
       }
-      this.#state = { ...this.#state, [plan.targetStateKey]: extractResult(binding, reply) }
+      const extracted = extractResult(binding, reply)
+      const baseState = clearStaleSelectionsForStateKey(this.#state, plan.targetStateKey, spec)
+      this.#state = { ...baseState, [plan.targetStateKey]: extracted }
+      this.#recordActivity({
+        orchestration: binding.name,
+        label: binding.label,
+        mode: binding.mode,
+        status: 'success',
+        durationMs: Math.max(0, this.#env.now() - startedAt),
+        message: 'Loaded reactive resource.',
+        inputsSummary: summarizeInputs(plan.resolvedInputs),
+      })
       this.#onChange()
     } catch {
       // Reactive background queries never corrupt operator state; retry on next dependency change.
@@ -1294,18 +1349,15 @@ export class StackSession {
         if (this.#disposed || myRun !== this.#runSeq || this.#resourceGen.get(sigKey) !== gen) {
           return
         }
-        this.#state = {
-          ...this.#state,
-          [plan.stateKey]: {
-            text,
-            attachments: items.map((item) => ({
-              sequence: item.sequence,
-              name: item.name,
-              type: item.type,
-              url: item.link,
-            })),
-          },
-        }
+        this.#state = withClearedAttachmentPreview(this.#state, plan.stateKey, {
+          text,
+          attachments: items.map((item) => ({
+            sequence: item.sequence,
+            name: item.name,
+            type: item.type,
+            url: item.link,
+          })),
+        })
         this.#onChange()
         return
       }
@@ -1318,7 +1370,11 @@ export class StackSession {
       if (this.#disposed || myRun !== this.#runSeq || this.#resourceGen.get(sigKey) !== gen) {
         return
       }
-      this.#state = { ...this.#state, [plan.stateKey]: extractResult(binding, reply) }
+      this.#state = withClearedAttachmentPreview(
+        this.#state,
+        plan.stateKey,
+        extractResult(binding, reply),
+      )
       this.#onChange()
     } catch {
       // Auto-loaded attachment panels stay interactive for manual Refresh on transient failure.
@@ -1766,24 +1822,31 @@ export class StackSession {
     this.#onChange()
     try {
       const [text, items] = await Promise.all([
-        getMediaObjectText(e1.client, structure, keyValues).catch(() => ''),
-        listMediaObjects(e1.client, structure, keyValues).catch(() => []),
+        getMediaObjectText(e1.client, structure, keyValues).catch((caught: unknown) => {
+          if (isNotFoundAttachmentError(caught)) {
+            return ''
+          }
+          throw caught
+        }),
+        listMediaObjects(e1.client, structure, keyValues).catch((caught: unknown) => {
+          if (isNotFoundAttachmentError(caught)) {
+            return []
+          }
+          throw caught
+        }),
       ])
       if (myRun !== this.#runSeq) {
         return false
       }
-      this.#state = {
-        ...this.#state,
-        [stateKey]: {
-          text,
-          attachments: items.map((item) => ({
-            sequence: item.sequence,
-            name: item.name,
-            type: item.type,
-            url: item.link,
-          })),
-        },
-      }
+      this.#state = withClearedAttachmentPreview(this.#state, stateKey, {
+        text,
+        attachments: items.map((item) => ({
+          sequence: item.sequence,
+          name: item.name,
+          type: item.type,
+          url: item.link,
+        })),
+      })
       this.#busy = false
       this.#onChange()
       return true
@@ -1805,6 +1868,7 @@ export class StackSession {
     structure: string,
     keyValues: readonly string[],
     text: string,
+    draftKey?: string,
   ): Promise<boolean> {
     const e1 = this.#e1
     if (this.#disposed || e1 === undefined || text.trim() === '') {
@@ -1814,6 +1878,9 @@ export class StackSession {
     this.#onChange()
     try {
       await addMediaObjectText(e1.client, structure, keyValues, text.trim())
+      if (draftKey !== undefined && draftKey !== '') {
+        this.#state = { ...this.#state, [draftKey]: '' }
+      }
       return await this.loadNativeAttachments(stateKey, structure, keyValues)
     } catch (caught: unknown) {
       this.#busy = false
@@ -2029,14 +2096,25 @@ export class StackSession {
     }
   }
 
-  /** Re-runs strictly read-only `onEnter` lookups for the active card (used by live auto-refresh). */
+  /** Dismisses the active runtime notice banner. */
+  dismissNotice(): void {
+    if (this.#notice !== undefined) {
+      this.#notice = undefined
+      this.#onChange()
+    }
+  }
+
+  /** Re-runs strictly read-only `onEnter` lookups and reactive resources for the active card. */
   refreshCurrentCard(): void {
     const spec = this.#spec
     if (this.#disposed || spec === undefined || this.#busy || this.#pendingConfirm !== undefined) {
       return
     }
+    this.invalidateResources()
     const card = spec.cards.find((candidate) => candidate.id === this.#currentCardId)
     if (!card?.onEnter || card.onEnter.length === 0) {
+      this.#lastRefreshedAt = this.#env.now()
+      this.#onChange()
       return
     }
     const safeActions = filterReadOnlyActions(spec, card.onEnter)

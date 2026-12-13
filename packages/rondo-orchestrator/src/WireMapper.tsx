@@ -1,4 +1,4 @@
-import { css, on, type Handle, type RemixNode } from 'remix/component'
+import { css, on, ref, type Handle, type RemixNode } from 'remix/component'
 
 import { Button, color, font, requestRender, StatusBadge, typeScale } from '@tamesystems/rondo-ui'
 
@@ -103,6 +103,7 @@ function renderSourceColumn(
             <button
               key={src.path}
               type="button"
+              data-wire-source={src.path}
               aria-pressed={isArmed}
               mix={[
                 isArmed ? sourcePillActive : sourcePill,
@@ -133,7 +134,11 @@ function renderTargetRow(options: {
   const parsed = parseWireExpression(tr.mapFrom)
   const preview = previewWireMapping(tr, samplePayload)
   return (
-    <div key={`${tr.input}-${idx}`} mix={[targetCard, ...(armedSource ? [targetCardReady] : [])]}>
+    <div
+      key={`${tr.input}-${idx}`}
+      data-wire-target={String(idx)}
+      mix={[targetCard, ...(armedSource ? [targetCardReady] : [])]}
+    >
       <div mix={targetTop}>
         <input
           aria-label={`Target input name ${idx + 1}`}
@@ -192,37 +197,133 @@ function renderTargetRow(options: {
   )
 }
 
-function renderBezierWireSvg(
+interface MeasuredWire {
+  readonly key: string
+  readonly x1: number
+  readonly y1: number
+  readonly x2: number
+  readonly y2: number
+  readonly label: string
+}
+
+interface MeasuredWireOverlay {
+  readonly width: number
+  readonly height: number
+  readonly wires: readonly MeasuredWire[]
+}
+
+function collectConnectedWires(
   sources: readonly UpstreamVariableItem[],
   transformations: readonly StepTransformation[],
-): RemixNode {
-  const rowCount = Math.max(sources.length, transformations.length, 1)
-  const height = Math.max(96, rowCount * 42)
+): readonly {
+  readonly srcIdx: number
+  readonly srcPath: string
+  readonly dstIdx: number
+  readonly label: string
+}[] {
   const sourceIndexByPath = new Map(sources.map((s, idx) => [s.path, idx]))
-  const wires: { readonly srcIdx: number; readonly dstIdx: number; readonly label: string }[] = []
+  const wires: {
+    readonly srcIdx: number
+    readonly srcPath: string
+    readonly dstIdx: number
+    readonly label: string
+  }[] = []
   transformations.forEach((tr, dstIdx) => {
     const parsed = parseWireExpression(tr.mapFrom)
     const srcIdx = sourceIndexByPath.get(parsed.sourcePath)
     if (srcIdx !== undefined) {
-      wires.push({ srcIdx, dstIdx, label: `${parsed.sourcePath} → ${tr.input}` })
+      wires.push({
+        srcIdx,
+        srcPath: parsed.sourcePath,
+        dstIdx,
+        label: `${parsed.sourcePath} → ${tr.input}`,
+      })
     }
   })
-  return (
-    <div mix={wireSvgCol} aria-hidden={wires.length === 0 ? 'true' : undefined}>
+  return wires
+}
+
+function measureDomWires(
+  gridEl: HTMLDivElement | undefined,
+  sources: readonly UpstreamVariableItem[],
+  transformations: readonly StepTransformation[],
+): MeasuredWireOverlay | undefined {
+  if (!gridEl) {
+    return undefined
+  }
+  const gridRect = gridEl.getBoundingClientRect()
+  if (gridRect.width <= 0 || gridRect.height <= 0) {
+    return undefined
+  }
+  const connected = collectConnectedWires(sources, transformations)
+  const sourceEls = new Map<string, HTMLElement>()
+  for (const el of gridEl.querySelectorAll<HTMLElement>('[data-wire-source]')) {
+    const key = el.dataset.wireSource
+    if (key) {
+      sourceEls.set(key, el)
+    }
+  }
+  const targetEls = new Map<number, HTMLElement>()
+  for (const el of gridEl.querySelectorAll<HTMLElement>('[data-wire-target]')) {
+    const idx = Number(el.dataset.wireTarget)
+    if (Number.isInteger(idx)) {
+      targetEls.set(idx, el)
+    }
+  }
+  const measured: MeasuredWire[] = []
+  for (const wire of connected) {
+    const srcEl = sourceEls.get(wire.srcPath)
+    const dstEl = targetEls.get(wire.dstIdx)
+    if (!srcEl || !dstEl) {
+      continue
+    }
+    const srcRect = srcEl.getBoundingClientRect()
+    const dstRect = dstEl.getBoundingClientRect()
+    // Only draw horizontal wires when the two columns are side by side.
+    if (srcRect.right >= dstRect.left) {
+      return { width: gridRect.width, height: gridRect.height, wires: [] }
+    }
+    measured.push({
+      key: `${wire.srcIdx}-${wire.dstIdx}`,
+      x1: Math.round(srcRect.right - gridRect.left),
+      y1: Math.round(srcRect.top + srcRect.height / 2 - gridRect.top),
+      x2: Math.round(dstRect.left - gridRect.left),
+      y2: Math.round(dstRect.top + dstRect.height / 2 - gridRect.top),
+      label: wire.label,
+    })
+  }
+  return {
+    width: Math.round(gridRect.width),
+    height: Math.round(gridRect.height),
+    wires: measured,
+  }
+}
+
+function wireOverlaySignature(overlay: MeasuredWireOverlay | undefined): string {
+  if (!overlay) {
+    return 'none'
+  }
+  return `${overlay.width}x${overlay.height}:${overlay.wires.map((w) => `${w.key}@${w.x1},${w.y1}-${w.x2},${w.y2}`).join('|')}`
+}
+
+function renderBezierWireOverlay(
+  sources: readonly UpstreamVariableItem[],
+  transformations: readonly StepTransformation[],
+  measured: MeasuredWireOverlay | undefined,
+): RemixNode {
+  if (measured !== undefined) {
+    return (
       <svg
         role="img"
-        aria-label={`Visual variable mapping wires (${wires.length} connected)`}
-        viewBox={`0 0 84 ${height}`}
-        mix={wireSvgEl}
-        style={{ height: `${height}px` }}
+        aria-label={`Visual variable mapping wires (${measured.wires.length} connected)`}
+        viewBox={`0 0 ${measured.width} ${measured.height}`}
+        mix={wireOverlaySvg}
       >
-        {wires.map((w, idx) => {
-          const y1 = 22 + w.srcIdx * 40
-          const y2 = 24 + w.dstIdx * 42
-          const d = `M 4 ${y1} C 42 ${y1}, 42 ${y2}, 80 ${y2}`
+        {measured.wires.map((w) => {
+          const span = Math.max(24, (w.x2 - w.x1) * 0.48)
+          const d = `M ${w.x1} ${w.y1} C ${w.x1 + span} ${w.y1}, ${w.x2 - span} ${w.y2}, ${w.x2} ${w.y2}`
           return (
-            <g key={`${w.srcIdx}-${w.dstIdx}-${idx}`}>
-              <circle cx="4" cy={y1} r="3" fill={color.brand} />
+            <g key={w.key}>
               <path
                 d={d}
                 fill="none"
@@ -230,7 +331,54 @@ function renderBezierWireSvg(
                 stroke-width="2"
                 stroke-linecap="round"
               />
-              <circle cx="80" cy={y2} r="3" fill={color.brand} />
+              <circle
+                cx={w.x1}
+                cy={w.y1}
+                r="4"
+                fill={color.brand}
+                stroke={color.surface}
+                stroke-width="1.5"
+              />
+              <circle
+                cx={w.x2}
+                cy={w.y2}
+                r="4"
+                fill={color.brand}
+                stroke={color.surface}
+                stroke-width="1.5"
+              />
+            </g>
+          )
+        })}
+      </svg>
+    )
+  }
+  const connected = collectConnectedWires(sources, transformations)
+  const height = Math.max(96, Math.max(sources.length * 36, transformations.length * 98))
+  return (
+    <div mix={wireSvgCol} aria-hidden={connected.length === 0 ? 'true' : undefined}>
+      <svg
+        role="img"
+        aria-label={`Visual variable mapping wires (${connected.length} connected)`}
+        viewBox={`0 0 84 ${height}`}
+        mix={wireSvgEl}
+        style={{ height: `${height}px` }}
+      >
+        {connected.map((w, idx) => {
+          const y1 = 44 + w.srcIdx * 34
+          const y2 = 74 + w.dstIdx * 98
+          const d = `M 4 ${y1} C 42 ${y1}, 42 ${y2}, 80 ${y2}`
+          return (
+            <g key={`${w.srcIdx}-${w.dstIdx}-${idx}`}>
+              <circle cx="4" cy={y1} r="3.5" fill={color.brand} />
+              <path
+                d={d}
+                fill="none"
+                stroke={color.brand}
+                stroke-width="2"
+                stroke-linecap="round"
+              />
+              <circle cx="80" cy={y2} r="3.5" fill={color.brand} />
             </g>
           )
         })}
@@ -239,10 +387,115 @@ function renderBezierWireSvg(
   )
 }
 
+function renderTargetColumn(options: {
+  readonly step: OrchestrationStepNode
+  readonly sources: readonly UpstreamVariableItem[]
+  readonly autoMatches: ReturnType<typeof computeAutoWireMatches>
+  readonly armedSource: string | undefined
+  readonly samplePayload: Readonly<Record<string, unknown>>
+  readonly onUpsertTransformation: WireMapperProps['onUpsertTransformation']
+  readonly onRemoveTransformation: WireMapperProps['onRemoveTransformation']
+  readonly onClearArmed: () => void
+}): RemixNode {
+  const {
+    step,
+    sources,
+    autoMatches,
+    armedSource,
+    samplePayload,
+    onUpsertTransformation,
+    onRemoveTransformation,
+    onClearArmed,
+  } = options
+  return (
+    <div mix={laneBox}>
+      <div mix={laneHeader}>
+        <span mix={sectionLabel}>Step Inputs ({step.transformations.length})</span>
+        <div mix={chipRow}>
+          {autoMatches.length > 0 ? (
+            <Button
+              size="sm"
+              variant="secondary"
+              onPress={() => {
+                for (const m of autoMatches) {
+                  onUpsertTransformation(step.id, m.index, m.next)
+                }
+                onClearArmed()
+              }}
+            >
+              Auto-Wire ({autoMatches.length})
+            </Button>
+          ) : null}
+          <Button
+            size="sm"
+            variant="ghost"
+            onPress={() => {
+              const source = armedSource ?? sources[0]?.path ?? ''
+              onUpsertTransformation(step.id, undefined, {
+                input: `Input_${step.transformations.length + 1}`,
+                mapFrom: source,
+                extra: {},
+              })
+              onClearArmed()
+            }}
+          >
+            + Wire Input
+          </Button>
+        </div>
+      </div>
+      {step.transformations.length === 0 ? (
+        <div mix={mutedTiny}>Pick an upstream output and click + Wire Input.</div>
+      ) : (
+        <div mix={laneList}>
+          {step.transformations.map((tr, idx) =>
+            renderTargetRow({
+              step,
+              tr,
+              idx,
+              armedSource,
+              samplePayload,
+              onWireArmed: (targetIdx) => {
+                if (!armedSource) {
+                  return
+                }
+                const current = step.transformations[targetIdx]
+                if (!current) {
+                  return
+                }
+                const parsed = parseWireExpression(current.mapFrom)
+                onUpsertTransformation(step.id, targetIdx, {
+                  ...current,
+                  mapFrom: formatWireExpression(armedSource, parsed.transform),
+                })
+                onClearArmed()
+              },
+              onUpsert: onUpsertTransformation,
+              onRemove: onRemoveTransformation,
+            }),
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
 /** Interactive split-pane Visual Wire Mapper & DataSet Loop editor for orchestration step inputs. */
 export function WireMapper(handle: Handle<WireMapperProps>) {
   let armedSource: string | undefined
+  let gridEl: HTMLDivElement | undefined
+  let measuredOverlay: MeasuredWireOverlay | undefined
+  let lastLayoutKey = ''
+  let latestSources: readonly UpstreamVariableItem[] = []
+  let latestTransformations: readonly StepTransformation[] = []
   const onRender = () => requestRender(handle)
+
+  const syncWireGeometry = () => {
+    const next = measureDomWires(gridEl, latestSources, latestTransformations)
+    if (wireOverlaySignature(next) !== wireOverlaySignature(measuredOverlay)) {
+      measuredOverlay = next
+      onRender()
+    }
+  }
 
   return () => {
     const {
@@ -256,6 +509,13 @@ export function WireMapper(handle: Handle<WireMapperProps>) {
     const sources = collectUpstreamCatalog(doc, step.id, samplePayload)
     const iterables = collectIterableDataSets(doc, step.id, samplePayload)
     const autoMatches = computeAutoWireMatches(doc, step)
+    latestSources = sources
+    latestTransformations = step.transformations
+    const layoutKey = `${step.id}:${sources.map((s) => s.path).join(',')}:${step.transformations.map((t) => `${t.input}=${t.mapFrom}`).join(',')}`
+    if (layoutKey !== lastLayoutKey) {
+      lastLayoutKey = layoutKey
+      handle.queueTask(() => syncWireGeometry())
+    }
 
     return (
       <div mix={mapperRoot} aria-label="Visual Wire Mapper">
@@ -281,84 +541,52 @@ export function WireMapper(handle: Handle<WireMapperProps>) {
           </div>
         ) : null}
 
-        <div mix={splitGrid}>
+        <div
+          mix={[
+            splitGrid,
+            ref((node: HTMLDivElement, signal) => {
+              gridEl = node
+              const observer = new ResizeObserver(syncWireGeometry)
+              observer.observe(node)
+              window.addEventListener('resize', syncWireGeometry, { signal })
+              handle.queueTask(() => syncWireGeometry())
+              signal.addEventListener('abort', () => {
+                observer.disconnect()
+                if (gridEl === node) {
+                  gridEl = undefined
+                }
+              })
+            }),
+          ]}
+        >
           {renderSourceColumn(sources, armedSource, (next) => {
             armedSource = next
             onRender()
           })}
 
-          {renderBezierWireSvg(sources, step.transformations)}
+          {measuredOverlay !== undefined ? (
+            <div aria-hidden="true" mix={wireSpacerCol} />
+          ) : (
+            renderBezierWireOverlay(sources, step.transformations, undefined)
+          )}
 
-          <div mix={laneBox}>
-            <div mix={laneHeader}>
-              <span mix={sectionLabel}>Step Inputs ({step.transformations.length})</span>
-              <div mix={chipRow}>
-                {autoMatches.length > 0 ? (
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    onPress={() => {
-                      for (const m of autoMatches) {
-                        onUpsertTransformation(step.id, m.index, m.next)
-                      }
-                      onRender()
-                    }}
-                  >
-                    Auto-Wire ({autoMatches.length})
-                  </Button>
-                ) : null}
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onPress={() => {
-                    const source = armedSource ?? sources[0]?.path ?? ''
-                    onUpsertTransformation(step.id, undefined, {
-                      input: `Input_${step.transformations.length + 1}`,
-                      mapFrom: source,
-                      extra: {},
-                    })
-                    armedSource = undefined
-                    onRender()
-                  }}
-                >
-                  + Wire Input
-                </Button>
-              </div>
-            </div>
-            {step.transformations.length === 0 ? (
-              <div mix={mutedTiny}>Pick an upstream output and click + Wire Input.</div>
-            ) : (
-              <div mix={laneList}>
-                {step.transformations.map((tr, idx) =>
-                  renderTargetRow({
-                    step,
-                    tr,
-                    idx,
-                    armedSource,
-                    samplePayload,
-                    onWireArmed: (targetIdx) => {
-                      if (!armedSource) {
-                        return
-                      }
-                      const current = step.transformations[targetIdx]
-                      if (!current) {
-                        return
-                      }
-                      const parsed = parseWireExpression(current.mapFrom)
-                      onUpsertTransformation(step.id, targetIdx, {
-                        ...current,
-                        mapFrom: formatWireExpression(armedSource, parsed.transform),
-                      })
-                      armedSource = undefined
-                      onRender()
-                    },
-                    onUpsert: onUpsertTransformation,
-                    onRemove: onRemoveTransformation,
-                  }),
-                )}
-              </div>
-            )}
-          </div>
+          {renderTargetColumn({
+            step,
+            sources,
+            autoMatches,
+            armedSource,
+            samplePayload,
+            onUpsertTransformation,
+            onRemoveTransformation,
+            onClearArmed: () => {
+              armedSource = undefined
+              onRender()
+            },
+          })}
+
+          {measuredOverlay !== undefined
+            ? renderBezierWireOverlay(sources, step.transformations, measuredOverlay)
+            : null}
         </div>
       </div>
     )
@@ -433,12 +661,32 @@ const pillActive = css({
   cursor: 'pointer',
 })
 const splitGrid = css({
+  position: 'relative',
   display: 'grid',
   gap: '8px',
   minWidth: 0,
   '@media (min-width: 680px)': {
     gridTemplateColumns: 'minmax(0, 1fr) 84px minmax(0, 1.25fr)',
     alignItems: 'start',
+  },
+})
+const wireSpacerCol = css({
+  display: 'none',
+  '@media (min-width: 680px)': {
+    display: 'block',
+    width: '84px',
+  },
+})
+const wireOverlaySvg = css({
+  display: 'none',
+  '@media (min-width: 680px)': {
+    display: 'block',
+    position: 'absolute',
+    inset: 0,
+    width: '100%',
+    height: '100%',
+    pointerEvents: 'none',
+    overflow: 'visible',
   },
 })
 const wireSvgCol = css({

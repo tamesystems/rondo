@@ -43,7 +43,7 @@ function downloadBlob(blob: Blob, filename: string): void {
   link.href = url
   link.download = filename
   link.click()
-  URL.revokeObjectURL(url)
+  setTimeout(() => URL.revokeObjectURL(url), 1_000)
 }
 
 function downloadOmwManifest(spec: StackSpec): void {
@@ -220,20 +220,28 @@ function renderClassicPageTab(options: {
         </div>
       ) : null}
 
-      <div mix={stepsSection}>
-        <span mix={sectionHeading}>How to upload to JD Edwards EnterpriseOne</span>
-        <ol mix={stepsList}>
-          {UPLOAD_STEPS.map((step, index) => (
-            <li key={step.title} mix={stepRow}>
-              <span mix={stepNum}>{index + 1}</span>
-              <div mix={stepCopy}>
-                <strong mix={stepTitle}>{step.title}</strong>
-                <span mix={[muted, stepDetail]}>{step.detail}</span>
-              </div>
-            </li>
-          ))}
-        </ol>
-      </div>
+      {result.kind === 'zip' ? (
+        <div mix={stepsSection}>
+          <span mix={sectionHeading}>How to upload to JD Edwards EnterpriseOne</span>
+          <ol mix={stepsList}>
+            {UPLOAD_STEPS.map((step, index) => (
+              <li key={step.title} mix={stepRow}>
+                <span mix={stepNum}>{index + 1}</span>
+                <div mix={stepCopy}>
+                  <strong mix={stepTitle}>{step.title}</strong>
+                  <span mix={[muted, stepDetail]}>{step.detail}</span>
+                </div>
+              </li>
+            ))}
+          </ol>
+        </div>
+      ) : (
+        <Banner
+          tone="info"
+          headline="Dev-server export saved .stack.json"
+          guidance={`Run \`pnpm stack:bake ${result.filename}\` to build the uploadable Oracle Classic Page \`.zip\`, or open Studio via \`pnpm e1:shell studio\` to bake zips directly in the browser.`}
+        />
+      )}
     </>
   )
 }
@@ -579,6 +587,8 @@ export function ExportHandoffModal(handle: Handle<ExportHandoffModalProps>) {
       copy.set(baked.bytes)
       downloadBlob(new Blob([copy], { type: 'application/zip' }), baked.filename)
       st.androidNotice = `Downloaded ${baked.filename} (${baked.files.length} files, ${formatKb(baked.bytes.byteLength)}).`
+    } catch (caught: unknown) {
+      st.androidNotice = `Android export failed: ${caught instanceof Error ? caught.message : String(caught)}`
     } finally {
       st.androidBusy = false
       onRender()
@@ -602,6 +612,8 @@ export function ExportHandoffModal(handle: Handle<ExportHandoffModalProps>) {
       copy.set(baked.bytes)
       downloadBlob(new Blob([copy], { type: 'application/zip' }), baked.filename)
       st.ignitionNotice = `Downloaded ${baked.filename} (${baked.files.length} files, ${formatKb(baked.bytes.byteLength)}).`
+    } catch (caught: unknown) {
+      st.ignitionNotice = `Ignition export failed: ${caught instanceof Error ? caught.message : String(caught)}`
     } finally {
       st.ignitionBusy = false
       onRender()

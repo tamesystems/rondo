@@ -77,7 +77,7 @@ function renderListbox(options: {
         </div>
       ) : null}
       {searchError ? <div mix={errorRow}>{searchError}</div> : null}
-      {!searching && shown.length === 0 ? (
+      {!searching && !searchError && shown.length === 0 ? (
         <div mix={[muted, statusRow]}>No matching entries found.</div>
       ) : null}
       {shown.map((opt, idx) => {
@@ -120,6 +120,9 @@ function handleLookupKey(
   render: () => void,
 ): void {
   if (event.key === 'Escape') {
+    if (st.open) {
+      event.stopPropagation()
+    }
     st.open = false
     st.query = ''
     render()
@@ -287,6 +290,12 @@ export function LookupField(handle: Handle<LookupFieldProps>) {
                 on('blur', () => {
                   st.open = false
                   st.query = ''
+                  if (st.debounceTimer !== undefined) {
+                    clearTimeout(st.debounceTimer)
+                    st.debounceTimer = undefined
+                  }
+                  st.searchSeq += 1
+                  st.searching = false
                   render()
                 }),
                 on('input', (event) => {

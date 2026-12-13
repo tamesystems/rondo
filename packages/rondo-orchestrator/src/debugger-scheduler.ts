@@ -510,14 +510,14 @@ export function createOfflineFailedRuns(): readonly FailedRunRecord[] {
     {
       runId: 'RUN-20261211-0388',
       orchestrationName: 'ORCH_CustomerLookup',
-      omwObjectName: 'ORCH_260101002',
+      omwObjectName: 'ORCH_260101003',
       failedAt: '2026-12-11 17:00:04',
-      failedStepId: 'step_lookup',
+      failedStepId: 'step_ab_read',
       failedStepName: 'Query F0101 Address Book',
       errorMessage: 'AIS HTTP 500: Record locked in F03012 for AN8 4242.',
       durationMs: 1840,
       payload: {
-        CustomerNumber: '4242',
+        AddressNumber: '4242',
       },
     },
   ]

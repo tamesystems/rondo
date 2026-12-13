@@ -9,7 +9,7 @@ import { compileStackIR } from './stack-ir.ts'
 // Note: client-side `hasRole` is UI ergonomics only; real JDE security is enforced server-side
 // by Orchestration View/Action Security (P00950 / F00950) and UDO security on every call.
 
-export const DEFAULT_USER_ROLES_ORCHESTRATION = 'E1STACKS_ORCH_USER_ROLES'
+export const DEFAULT_USER_ROLES_ORCHESTRATION = 'E1STACKS_ORCH_USERROLES'
 
 export interface LoadedJdeRoles {
   readonly roles: readonly string[]
@@ -17,6 +17,8 @@ export interface LoadedJdeRoles {
 }
 
 const ROLE_KEY_CANDIDATES: readonly string[] = [
+  'F95921_FRROLE',
+  'FRROLE',
   'F95921_RLTOROLE',
   'RLTOROLE',
   'TOROLE',
@@ -107,14 +109,14 @@ export async function loadJdeUserRoles(
   try {
     const reply = await enterpriseOne.client.invoke(
       orchName,
-      toInputs({ User_Id: enterpriseOne.user.userId }),
+      toInputs({ USER: enterpriseOne.user.userId }),
     )
     const parsed = extractRolesFromF95921Reply(reply)
     if (parsed.length > 0) {
       return { roles: parsed, source: 'f95921' }
     }
   } catch {
-    // Environments without E1STACKS_ORCH_USER_ROLES gracefully fall back to the host sign-in role.
+    // Environments without E1STACKS_ORCH_USERROLES gracefully fall back to the host sign-in role.
   }
   const hostRole = normalizeRole(enterpriseOne.user.role)
   if (hostRole !== undefined) {

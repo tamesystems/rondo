@@ -80,6 +80,18 @@ export function createOfflinePlayerHost(userId = 'DEV_OPERATOR'): EnterpriseOne 
       async invoke(orchestration, payload) {
         return mockCatalogInvoke(orchestration, payload)
       },
+      async callAISService(service, payload) {
+        if (service.includes('dataservice')) {
+          const target =
+            typeof payload === 'object' &&
+            payload !== null &&
+            typeof (payload as { targetName?: unknown }).targetName === 'string'
+              ? (payload as { targetName: string }).targetName.toUpperCase()
+              : 'F4201'
+          return browse(`fs_DATABROWSE_${target}`, MOCK_HELD_ORDERS)
+        }
+        return { jde__status: 'SUCCESS' }
+      },
     },
   }
 }

@@ -1,3 +1,5 @@
+import { isJdeUnsetDate, parseJdeDateIso } from '@tamesystems/rondo-host'
+
 import { formatDisplayValue, readPath } from './eval.ts'
 import {
   formatLocalizedJdeDate,
@@ -134,7 +136,6 @@ export function nextTableSort(
 
 const FORMULA_PREFIX = /^[=+\-@\t\r]/
 const FORBIDDEN_URL_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype'])
-const ISO_DATE_TEXT = /^(\d{4})-(\d{2})-(\d{2})(?:T.*)?$/
 const JDE_JULIAN_TEXT = /^([012]?)(\d{2})(\d{3})$/
 
 /** Converts a JD Edwards 5- or 6-digit CYYDDD Julian date (e.g. `126101`) to localized date text. */
@@ -143,24 +144,13 @@ export function formatJdeJulianDate(
   localePrefs?: Pick<JdeLocalePreferences, 'dateFormat'>,
 ): string | undefined {
   const text = formatDisplayValue(raw).trim()
-  const match = JDE_JULIAN_TEXT.exec(text)
-  if (!match) {
+  if (isJdeUnsetDate(text) || !JDE_JULIAN_TEXT.test(text)) {
     return undefined
   }
-  const century = match[1] === '' ? 0 : Number(match[1])
-  const yearOffset = Number(match[2])
-  const dayOfYear = Number(match[3])
-  const fullYear = 1900 + century * 100 + yearOffset
-  const isLeap = (fullYear % 4 === 0 && fullYear % 100 !== 0) || fullYear % 400 === 0
-  const maxDay = isLeap ? 366 : 365
-  if (dayOfYear < 1 || dayOfYear > maxDay) {
-    return undefined
-  }
-  const date = new Date(Date.UTC(fullYear, 0, dayOfYear))
-  const yyyy = String(date.getUTCFullYear()).padStart(4, '0')
-  const mm = String(date.getUTCMonth() + 1).padStart(2, '0')
-  const dd = String(date.getUTCDate()).padStart(2, '0')
-  return formatLocalizedJdeDate(`${yyyy}-${mm}-${dd}`, localePrefs ?? { dateFormat: 'MDY' })
+  const iso = parseJdeDateIso(text)
+  return iso !== undefined
+    ? formatLocalizedJdeDate(iso, localePrefs ?? { dateFormat: 'MDY' })
+    : undefined
 }
 
 export function isNumericFormat(format: ColumnFormat | undefined): boolean {
@@ -227,20 +217,18 @@ function formatNumericCell(
   return formatNumberWithLocale(scaled, 4, options?.localePrefs)
 }
 
-const COMPACT_JDE_DATE = /^((?:19|20)\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])$/
-
 function formatDateCell(
   text: string,
   localePrefs?: Pick<JdeLocalePreferences, 'dateFormat'>,
 ): string {
-  const iso = ISO_DATE_TEXT.exec(text) ?? COMPACT_JDE_DATE.exec(text)
-  if (iso) {
-    return formatLocalizedJdeDate(
-      `${iso[1]}-${iso[2]}-${iso[3]}`,
-      localePrefs ?? { dateFormat: 'MDY' },
-    )
+  if (isJdeUnsetDate(text)) {
+    return ''
   }
-  return formatJdeJulianDate(text, localePrefs) ?? text
+  const iso = parseJdeDateIso(text)
+  if (iso !== undefined) {
+    return formatLocalizedJdeDate(iso, localePrefs ?? { dateFormat: 'MDY' })
+  }
+  return text
 }
 
 /** Formats a raw JDE cell or fact value with optional JDE CDEC decimal shift, CRCD currency code, and JDE locale preferences. */
@@ -254,6 +242,9 @@ export function formatCellValue(
     return text
   }
   if (format === 'jdeJulian') {
+    if (isJdeUnsetDate(text)) {
+      return ''
+    }
     return formatJdeJulianDate(text, options?.localePrefs) ?? text
   }
   if (format === 'date') {

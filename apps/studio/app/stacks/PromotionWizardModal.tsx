@@ -70,7 +70,7 @@ export interface PromotionWizardModalProps {
 }
 
 interface WizardStatus {
-  readonly tone: 'success' | 'danger' | 'info'
+  readonly tone: 'success' | 'warning' | 'danger' | 'info'
   readonly headline: string
   readonly guidance: string
 }
@@ -268,6 +268,19 @@ async function runEvaluatePlan(
   }
 }
 
+function statusFromJdeWrite(
+  action: 'Promotion' | 'Rollback',
+  result: { readonly status: 'success' | 'failure' | 'unknown'; readonly message: string },
+): WizardStatus {
+  return {
+    tone: result.status === 'unknown' ? 'warning' : 'danger',
+    headline: result.status === 'unknown' ? `${action} unconfirmed` : `${action} failed`,
+    guidance:
+      result.message ||
+      `EnterpriseOne did not confirm this ${action.toLowerCase()}. Verify Mode A status before retrying.`,
+  }
+}
+
 async function runPromotePublish(
   st: WizardState,
   spec: StackSpec,
@@ -283,7 +296,7 @@ async function runPromotePublish(
   render()
   try {
     const secret = st.signingSecret.trim()
-    await publishJdeStackSpec(activeE1.client, spec, {
+    const publishResult = await publishJdeStackSpec(activeE1.client, spec, {
       category: 'Operations',
       role: activeE1.user.role || '*ALL',
       environment: st.plan.targetProfile.jdeEnvironment,
@@ -292,6 +305,10 @@ async function runPromotePublish(
       notes: st.plan.releaseNotes || undefined,
       ...(secret ? { signing: { secret, keyId: `${st.targetStage.toLowerCase()}-key` } } : {}),
     })
+    if (publishResult.status !== 'success') {
+      st.status = statusFromJdeWrite('Promotion', publishResult)
+      return
+    }
     const targetNote =
       st.targetConnection !== undefined
         ? `direct ${st.targetConnection.aisBaseUrl}`
@@ -325,11 +342,15 @@ async function runPromoteRollback(
   st.status = undefined
   render()
   try {
-    await rollbackJdeStackVersion(activeE1.client, {
+    const rollbackResult = await rollbackJdeStackVersion(activeE1.client, {
       stackId: spec.meta.id,
       targetVersion,
       reason: st.releaseNotes.trim() || 'Studio rollback',
     })
+    if (rollbackResult.status !== 'success') {
+      st.status = statusFromJdeWrite('Rollback', rollbackResult)
+      return
+    }
     st.status = {
       tone: 'info',
       headline: `Rolled back ${spec.meta.id}`,

@@ -1,3 +1,4 @@
+import { parseJdeDateUtcMs } from '@tamesystems/rondo-host'
 import { evaluateExpr, evaluateText, type EvalContext } from './eval.ts'
 import type { ApprovalPolicySpec, ApprovalTierSpec, StackSpec } from './spec.ts'
 
@@ -80,15 +81,8 @@ export function resolveApprovalTier(
   return unbounded ?? bounded[bounded.length - 1]
 }
 
-const COMPACT_JDE_DATE = /^(\d{4})(\d{2})(\d{2})$/
-
 function parseSlaTimestampMs(raw: string): number {
-  const trimmed = raw.trim()
-  const compact = COMPACT_JDE_DATE.exec(trimmed)
-  if (compact !== null) {
-    return Date.parse(`${compact[1]}-${compact[2]}-${compact[3]}T00:00:00Z`)
-  }
-  return Date.parse(trimmed)
+  return parseJdeDateUtcMs(raw)
 }
 
 function evaluateSla(

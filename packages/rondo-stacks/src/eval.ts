@@ -1,4 +1,4 @@
-import { assertNever, type EnterpriseUser } from '@tamesystems/rondo-host'
+import { assertNever, jdeEquals, type EnterpriseUser } from '@tamesystems/rondo-host'
 
 import type { TagQuality, TagSnapshot } from './ignition-tags.ts'
 import type { BindingExpr, PredicateExpr, TagBindingSpec } from './spec.ts'
@@ -242,10 +242,10 @@ function evaluateBinaryPredicate(
   ctx: EvalContext,
 ): boolean {
   if (predicate.op === 'eq') {
-    return evaluateExpr(predicate.left, ctx) === evaluateExpr(predicate.right, ctx)
+    return jdeEquals(evaluateExpr(predicate.left, ctx), evaluateExpr(predicate.right, ctx))
   }
   if (predicate.op === 'ne') {
-    return evaluateExpr(predicate.left, ctx) !== evaluateExpr(predicate.right, ctx)
+    return !jdeEquals(evaluateExpr(predicate.left, ctx), evaluateExpr(predicate.right, ctx))
   }
   if (predicate.op === 'contains') {
     return evaluateText(predicate.left, ctx)

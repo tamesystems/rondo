@@ -1,4 +1,4 @@
-import type { RemixNode } from 'remix/component'
+import { on, type RemixNode } from 'remix/component'
 
 import { Button, card, StatusBadge, type Tone } from '@tamesystems/rondo-ui'
 
@@ -23,6 +23,20 @@ import {
 } from './block-styles.ts'
 import { TONE_ICONS, tr, type BlockCallbacks } from './block-types.ts'
 
+function runHandheldRowSelection(
+  block: Extract<StackBlock, { kind: 'table' }>,
+  row: Readonly<Record<string, unknown>>,
+  callbacks: BlockCallbacks,
+): void {
+  if (block.selectStateKey) {
+    callbacks.onSetState(block.selectStateKey, row)
+  }
+  const rowActions = block.rowActions ?? []
+  if (rowActions.length > 0) {
+    callbacks.onRunActions(rowActions, row)
+  }
+}
+
 function renderHandheldCardActions(
   block: Extract<StackBlock, { kind: 'table' }>,
   row: Readonly<Record<string, unknown>>,
@@ -33,22 +47,24 @@ function renderHandheldCardActions(
   const rowButtons = (block.rowButtons ?? []).filter(
     (btn) => btn.visible === undefined || evaluatePredicate(btn.visible, rowCtx),
   )
-  if (rowActions.length === 0 && rowButtons.length === 0) {
+  const hasPrimary = rowActions.length > 0 || Boolean(block.selectStateKey)
+  if (!hasPrimary && rowButtons.length === 0) {
     return null
   }
   const primaryDisabled =
     callbacks.busy ||
     (block.rowActionDisabled !== undefined && evaluatePredicate(block.rowActionDisabled, rowCtx))
+  const primaryLabel = block.rowActionLabel ?? (rowActions.length > 0 ? 'Open' : 'Select')
   return (
     <div mix={handheldCardActions}>
-      {rowActions.length > 0 ? (
+      {hasPrimary ? (
         <Button
           size="sm"
           variant="secondary"
           disabled={primaryDisabled}
-          onPress={() => callbacks.onRunActions(rowActions, row)}
+          onPress={() => runHandheldRowSelection(block, row, callbacks)}
         >
-          {block.rowActionLabel ?? 'Open'}
+          {primaryLabel}
         </Button>
       ) : null}
       {rowButtons.map((btn) => (
@@ -60,7 +76,12 @@ function renderHandheldCardActions(
             callbacks.busy ||
             (btn.disabled !== undefined && evaluatePredicate(btn.disabled, rowCtx))
           }
-          onPress={() => callbacks.onRunActions(btn.actions, row)}
+          onPress={() => {
+            if (block.selectStateKey) {
+              callbacks.onSetState(block.selectStateKey, row)
+            }
+            callbacks.onRunActions(btn.actions, row)
+          }}
         >
           {btn.label}
         </Button>
@@ -84,6 +105,28 @@ function formatHandheldColumnText(
   })
 }
 
+function readHandheldColText(
+  row: Readonly<Record<string, unknown>>,
+  col: TableColumnSpec | undefined,
+  fallback = '',
+): string {
+  return col !== undefined ? formatDisplayValue(resolveColumnValue(row, col)).trim() : fallback
+}
+
+function handleHandheldCardClick(
+  event: Event,
+  block: Extract<StackBlock, { kind: 'table' }>,
+  row: Readonly<Record<string, unknown>>,
+  callbacks: BlockCallbacks,
+): void {
+  if (!block.selectStateKey || (block.rowActions?.length ?? 0) > 0) {
+    return
+  }
+  if (!(event.target as HTMLElement | null)?.closest('button')) {
+    runHandheldRowSelection(block, row, callbacks)
+  }
+}
+
 function renderHandheldCardRow(
   block: Extract<StackBlock, { kind: 'table' }>,
   fields: HandheldCardFields,
@@ -93,22 +136,20 @@ function renderHandheldCardRow(
   callbacks: BlockCallbacks,
 ): RemixNode {
   const rowCtx: EvalContext = { ...ctx, item: row }
-  const titleText =
-    fields.titleCol !== undefined
-      ? formatDisplayValue(resolveColumnValue(row, fields.titleCol))
-      : `Row ${idx + 1}`
-  const subtitleText =
-    fields.subtitleCol !== undefined
-      ? formatDisplayValue(resolveColumnValue(row, fields.subtitleCol))
-      : ''
-  const badgeRaw =
-    fields.badgeCol !== undefined
-      ? formatDisplayValue(resolveColumnValue(row, fields.badgeCol))
-      : ''
+  const titleText = readHandheldColText(row, fields.titleCol, `Row ${idx + 1}`)
+  const subtitleText = readHandheldColText(row, fields.subtitleCol)
+  const badgeRaw = readHandheldColText(row, fields.badgeCol)
   const badgeTone: Tone = fields.badgeCol?.toneMap?.[badgeRaw] ?? 'neutral'
   const metricText = formatHandheldColumnText(row, fields.metricCol, callbacks.localePrefs)
   return (
-    <div key={idx} mix={[card, handheldRowCard]}>
+    <div
+      key={idx}
+      mix={[
+        card,
+        handheldRowCard,
+        on('click', (event) => handleHandheldCardClick(event, block, row, callbacks)),
+      ]}
+    >
       <div mix={handheldCardHead}>
         <div mix={handheldCardTitleGroup}>
           <strong mix={handheldCardTitle}>{titleText || '—'}</strong>

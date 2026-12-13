@@ -62,7 +62,7 @@ export function buildOmwTransferManifest(
       : []),
     ...(roles.length > 0
       ? [
-          `Ensure E1STACKS_ORCH_USER_ROLES (F95921) is deployed for UI role rules (${roles.join(', ')}).`,
+          `Ensure E1STACKS_ORCH_USERROLES (F95921) is deployed for UI role rules (${roles.join(', ')}).`,
         ]
       : []),
     'Approve and Share the Classic Page UDO in P98220U / P98220W and advance OMW project via Transfer Activity Rules.',

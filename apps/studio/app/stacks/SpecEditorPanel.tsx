@@ -45,13 +45,13 @@ function validateDraft(text: string): ValidationState {
 
 /** Live JSON Stack editor with instant schema validation and safety preflight feedback. */
 export function SpecEditorPanel(handle: Handle<SpecEditorPanelProps>) {
-  let syncedSpecId = ''
+  let syncedSpec: StackSpec | undefined
   let draft = ''
 
   return () => {
     const { spec } = handle.props
-    if (syncedSpecId !== spec.meta.id) {
-      syncedSpecId = spec.meta.id
+    if (syncedSpec !== spec) {
+      syncedSpec = spec
       draft = JSON.stringify(spec, null, 2)
     }
     const validation = validateDraft(draft)

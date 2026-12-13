@@ -8,6 +8,7 @@ import {
   color,
   DetailDrawer,
   font,
+  hasActiveOverlayLayer,
   hmiDensityScope,
   Icon,
   ModalDialog,
@@ -730,14 +731,17 @@ function renderRuntimeBanners(options: {
             headline={snap.notice.headline}
             guidance={snap.notice.guidance}
           />
-          {snap.notice.status !== 'success' && onCopySupportBundle ? (
-            <div mix={supportRow}>
+          <div mix={supportRow}>
+            {snap.notice.status !== 'success' && onCopySupportBundle ? (
               <Button size="sm" variant="ghost" onPress={onCopySupportBundle}>
                 <Icon name="copy" size={13} />
                 Copy support bundle
               </Button>
-            </div>
-          ) : null}
+            ) : null}
+            <Button size="sm" variant="ghost" onPress={() => session.dismissNotice()}>
+              Dismiss
+            </Button>
+          </div>
         </div>
       ) : null}
       {renderBulkSummaryPanel(
@@ -872,7 +876,7 @@ function renderActivityDrawer(options: {
   return (
     <DetailDrawer
       title="Session activity log"
-      subtitle="Chronological trace of JD Edwards calls in this session."
+      subtitle="Recent trace of JD Edwards calls in this session (newest first)."
       onClose={options.onClose}
       footer={
         <>
@@ -1120,8 +1124,9 @@ function createBlockCallbacks(
       structure: string,
       keyValues: readonly string[],
       text: string,
+      draftKey?: string,
     ) => {
-      void session.addNativeAttachmentNote(stateKey, structure, keyValues, text)
+      void session.addNativeAttachmentNote(stateKey, structure, keyValues, text, draftKey)
     },
     onPreviewNativeAttachment: (
       stateKey: string,
@@ -1217,12 +1222,13 @@ function renderRuntimeOverlays(options: {
   readonly spec: StackSpec
   readonly session: StackSession
   readonly ctx: EvalContext
+  readonly viewport?: 'desktop' | 'handheld' | 'hmi' | undefined
   readonly email: EmailDraftState
   readonly activityOpen: boolean
   readonly onCloseActivity: () => void
   readonly render: () => void
 }): RemixNode {
-  const { spec, session, ctx, email, activityOpen, onCloseActivity, render } = options
+  const { spec, session, ctx, viewport, email, activityOpen, onCloseActivity, render } = options
   const snap = session.snapshot
   const drawerCard =
     snap.drawerCardId !== undefined ? spec.cards.find((c) => c.id === snap.drawerCardId) : undefined
@@ -1256,7 +1262,7 @@ function renderRuntimeOverlays(options: {
                 snap.busy,
                 undefined,
                 undefined,
-                undefined,
+                viewport,
                 resolveJdeLocalePreferences(ctx.user),
                 createStackTranslator(spec, ctx.user.locale),
               ),
@@ -1397,17 +1403,7 @@ function attachRunModeHotkeys(options: {
   if (typeof window === 'undefined') {
     return
   }
-  const onKeyDown = (event: KeyboardEvent) => {
-    if (options.isEditor() || event.metaKey || event.ctrlKey || event.altKey) {
-      return
-    }
-    if (event.key === 'Escape') {
-      options.onEscape()
-      return
-    }
-    if (isEditableKeyboardTarget(event.target)) {
-      return
-    }
+  const handleGlobalShortcut = (event: KeyboardEvent) => {
     if (event.key === '/') {
       const searchEl = options
         .getRootEl()
@@ -1426,6 +1422,20 @@ function attachRunModeHotkeys(options: {
     if (event.key === '?') {
       event.preventDefault()
       options.onToggleShortcuts()
+    }
+  }
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (options.isEditor() || event.metaKey || event.ctrlKey || event.altKey) {
+      return
+    }
+    if (event.key === 'Escape') {
+      if (!hasActiveOverlayLayer()) {
+        options.onEscape()
+      }
+      return
+    }
+    if (!isEditableKeyboardTarget(event.target)) {
+      handleGlobalShortcut(event)
     }
   }
   window.addEventListener('keydown', onKeyDown)
@@ -1708,6 +1718,7 @@ function renderStackBody(options: {
         spec,
         session,
         ctx,
+        viewport: callbacks.viewport,
         email,
         activityOpen,
         onCloseActivity,

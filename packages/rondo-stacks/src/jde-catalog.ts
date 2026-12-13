@@ -165,6 +165,12 @@ async function resolveCatalogRoles(
     config.userRolesOrchestration,
     toInputs({ [config.userRolesInput]: userId }),
   )
+  const roleOutcome = classifyJdeOutcome(roleReply)
+  if (roleOutcome.status === 'failure') {
+    throw new Error(
+      roleOutcome.message || `Could not load roles from ${config.userRolesOrchestration}.`,
+    )
+  }
   const roles = [
     ...new Set(
       extractBrowseRows(roleReply, config.userRolesForm)
@@ -177,6 +183,40 @@ async function resolveCatalogRoles(
     roles.push(cleanFallback)
   }
   return roles
+}
+
+async function loadStacksForRole(
+  client: OrchestrationClient,
+  role: string,
+  config: StackCatalogConfig,
+): Promise<
+  | { readonly ok: true; readonly entries: readonly CatalogStackEntry[] }
+  | { readonly ok: false; readonly warning: string }
+> {
+  try {
+    const reply = await client.invoke(
+      config.stackListOrchestration,
+      toInputs({ [config.stackListInput]: role }),
+    )
+    const listOutcome = classifyJdeOutcome(reply)
+    if (listOutcome.status === 'failure') {
+      return {
+        ok: false,
+        warning: `Could not load Stacks for role ${role}: ${listOutcome.message || 'EnterpriseOne returned an error.'}`,
+      }
+    }
+    const entries: CatalogStackEntry[] = []
+    for (const row of extractBrowseRows(reply, config.stackListForm)) {
+      const entry = parseCatalogRow(row)
+      if (entry !== undefined) {
+        entries.push(entry)
+      }
+    }
+    return { ok: true, entries }
+  } catch (caught: unknown) {
+    const detail = caught instanceof Error ? caught.message : String(caught)
+    return { ok: false, warning: `Could not load Stacks for role ${role}: ${detail}` }
+  }
 }
 
 /** Loads the deduplicated, sorted list of Stack catalog entries authorized for `userId`. */
@@ -196,21 +236,16 @@ export async function loadJdeStackCatalog(
   let succeededRoles = 0
 
   for (const role of roles) {
-    try {
-      const reply = await client.invoke(
-        config.stackListOrchestration,
-        toInputs({ [config.stackListInput]: role }),
-      )
-      succeededRoles += 1
-      for (const row of extractBrowseRows(reply, config.stackListForm)) {
-        const entry = parseCatalogRow(row)
-        if (entry !== undefined && !byId.has(entry.id)) {
-          byId.set(entry.id, entry)
-        }
+    const result = await loadStacksForRole(client, role, config)
+    if (!result.ok) {
+      warnings.push(result.warning)
+      continue
+    }
+    succeededRoles += 1
+    for (const entry of result.entries) {
+      if (!byId.has(entry.id)) {
+        byId.set(entry.id, entry)
       }
-    } catch (caught: unknown) {
-      const detail = caught instanceof Error ? caught.message : String(caught)
-      warnings.push(`Could not load Stacks for role ${role}: ${detail}`)
     }
   }
 

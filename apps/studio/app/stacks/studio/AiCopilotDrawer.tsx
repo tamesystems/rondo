@@ -132,6 +132,25 @@ function renderProposalCard(options: {
   if (rawJson === undefined) {
     return null
   }
+  if (options.turn.applied === true) {
+    return (
+      <div mix={proposalCard}>
+        <div mix={proposalHead}>
+          <strong mix={proposalTitle}>Proposed Stack Patch</strong>
+          <StatusBadge tone="success" icon="check" label="Applied" />
+        </div>
+        <div mix={proposalActions}>
+          <Button size="sm" variant="primary" disabled>
+            <Icon name="check" size={13} />
+            Applied
+          </Button>
+          <Button size="sm" variant="secondary" onPress={() => options.onInspect(rawJson)}>
+            Inspect diff
+          </Button>
+        </div>
+      </div>
+    )
+  }
   const preview: PatchPreviewSummary = previewAiJsonInput(options.spec, rawJson)
   const cleanPass = preview.ok && preview.afterErrors === 0
   const badgeLabel = preview.ok
@@ -161,7 +180,7 @@ function renderProposalCard(options: {
         <Button
           size="sm"
           variant="primary"
-          disabled={nextSpec === undefined || options.turn.applied === true}
+          disabled={nextSpec === undefined}
           onPress={() => {
             if (nextSpec !== undefined) {
               options.onApply(nextSpec)
@@ -304,6 +323,9 @@ function renderCopilotBody(options: {
 }
 
 /** Integrated BYO-LLM AI Co-Pilot sidebar grounded in `buildStackCatalogPrompt`. */
+// In-memory only for the current browser tab so closing/reopening preserves the API key.
+let sessionCopilotApiKey = ''
+
 export function AiCopilotDrawer(handle: Handle<AiCopilotDrawerProps>) {
   // Read ONLY explicit non-secret corporate gateway VITE_AI_COPILOT_* keys statically so Vite
   // never inlines the full `import.meta.env` object (e.g. dev proxy sentinels) into prod bundles.
@@ -315,8 +337,9 @@ export function AiCopilotDrawer(handle: Handle<AiCopilotDrawerProps>) {
     VITE_AI_COPILOT_LOCK_ENDPOINT: import.meta.env.VITE_AI_COPILOT_LOCK_ENDPOINT,
   })
   const initial = loadSavedProviderPrefs(envDefaults)
-  let config: AiCopilotConfig = { ...initial, apiKey: '' }
-  let settingsOpen = false
+  const initialNeedsKey = AI_COPILOT_PRESETS[initial.provider].requiresKey
+  let config: AiCopilotConfig = { ...initial, apiKey: sessionCopilotApiKey }
+  let settingsOpen = initialNeedsKey && (config.apiKey ?? '').trim() === ''
   let turns: CopilotTurn[] = []
   let draft = ''
   let busy = false
@@ -327,10 +350,14 @@ export function AiCopilotDrawer(handle: Handle<AiCopilotDrawerProps>) {
 
   const updateConfig = (patch: Partial<AiCopilotConfig>) => {
     config = { ...config, ...patch }
+    if (patch.apiKey !== undefined) {
+      sessionCopilotApiKey = patch.apiKey
+    }
     saveProviderPrefs({
       provider: config.provider,
       baseUrl: config.baseUrl,
       model: config.model,
+      apiVersion: config.apiVersion,
     })
     rerender()
   }

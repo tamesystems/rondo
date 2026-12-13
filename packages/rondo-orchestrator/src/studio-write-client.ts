@@ -1,6 +1,7 @@
 import {
   AisSessionExpiredError,
   DEFAULT_TIMEOUT_MS,
+  extractAisErrorMessage,
   isInvalidAisTokenReply,
   OutcomeUnknownError,
   parseAisEndpoint,
@@ -322,12 +323,20 @@ function handleStudioWriteResponse(
     throw expired
   }
   if (response.status >= 500) {
+    const detail = extractAisErrorMessage(parsed)
     throw new OutcomeUnknownError(
-      `Studio write ${path} returned HTTP ${response.status}. Reconcile server state before retrying.`,
+      detail
+        ? `${detail} (HTTP ${response.status}). Reconcile server state before retrying.`
+        : `Studio write ${path} returned HTTP ${response.status}. Reconcile server state before retrying.`,
     )
   }
   if (!response.ok) {
-    throw new Error(`Studio write ${path} rejected with HTTP ${response.status}.`)
+    const detail = extractAisErrorMessage(parsed)
+    throw new Error(
+      detail
+        ? `Studio write ${path} rejected: ${detail}`
+        : `Studio write ${path} rejected with HTTP ${response.status}.`,
+    )
   }
   // Oracle 9.2.26.2 Studio returns HTTP 200 with `{ error: "..." }` on validation/duplicate-name failures.
   if (
@@ -359,9 +368,11 @@ async function dispatchStudioWriteJson(
         Accept: 'application/json',
         'Accept-Encoding': 'identity',
         'Content-Type': 'application/json',
-        'jde-AIS-Auth': options.session.token,
+        ...(options.session.token.trim() !== '' ? { 'jde-AIS-Auth': options.session.token } : {}),
         'jde-AIS-Auth-Device': options.session.deviceName?.trim() || STUDIO_AUTH_DEVICE,
-        'jde-User-Name': options.session.username,
+        ...(options.session.username.trim() !== ''
+          ? { 'jde-User-Name': options.session.username }
+          : {}),
       },
       body: JSON.stringify(body),
       signal: controller.signal,
@@ -521,7 +532,10 @@ function createStudioNotesAndImportOps(
 }
 
 export function createStudioWriteClient(options: StudioWriteClientOptions): StudioWriteClient {
-  const origin = parseAisEndpoint(options.session.endpoint, options).replace(/\/jderest$/i, '')
+  const origin = parseAisEndpoint(options.session.endpoint, {
+    ...options,
+    allowRelative: true,
+  }).replace(/\/jderest$/i, '')
   const env = options.session.environment
   const canWrite = isWriteAllowedEnvironment(env, options.policy)
   const postWrite = (path: string, body: unknown) =>

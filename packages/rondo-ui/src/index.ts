@@ -36,6 +36,7 @@ export { Icon, RondoMark, type IconName, type IconProps, type RondoMarkProps } f
 export { webLink } from './links.ts'
 export { LookupField, type LookupFieldProps } from './LookupField.tsx'
 export { ModalDialog, type ModalDialogProps } from './ModalDialog.tsx'
+export { hasActiveOverlayLayer, isTopOverlayLayer, registerOverlayLayer } from './overlay-stack.ts'
 export {
   PageHeader,
   PageShell,

@@ -559,6 +559,15 @@ export function compileStackIR(spec: StackSpec): CompiledStackIR {
     },
   })
 
+  for (const policy of Object.values(spec.approvals ?? {})) {
+    for (const tier of policy.tiers) {
+      const role = tier.role.trim().toUpperCase()
+      if (role !== '') {
+        roles.add(role)
+      }
+    }
+  }
+
   const reachableCardIds = computeReachableCards(spec, cardEdges)
   const unreachableCardIds = spec.cards.map((c) => c.id).filter((id) => !reachableCardIds.has(id))
 

@@ -222,6 +222,7 @@ export function buildLotQaDispositionStack(existingIds: ReadonlySet<string>): St
           targetType: 'table',
           returnControlIDs:
             'F4108.LOTN|F4108.LITM|F4108.MCU|F4108.LOTS|F4108.MMEJ|F4108.ITM|F4108.UPMJ',
+          queryConditions: [{ field: 'MCU', operator: 'EQUAL', valueInput: 'BranchPlant' }],
           maxPageSize: 25,
         },
         resultPath: 'fs_DATABROWSE_F4108.data.gridData.rowset',
@@ -446,6 +447,7 @@ export function buildCheckweigherSpcMonitorStack(existingIds: ReadonlySet<string
           targetType: 'table',
           returnControlIDs:
             'F3711.DOCO|F3711.DCTO|F3711.MCU|F3711.ITM|F3711.QTST|F3711.QVAL|F3711.QPF',
+          queryConditions: [{ field: 'MCU', operator: 'EQUAL', valueInput: 'WorkCenter' }],
           maxPageSize: 25,
         },
         resultPath: 'fs_DATABROWSE_F3711.data.gridData.rowset',
@@ -585,6 +587,7 @@ export function buildSupplyChainCafeOneStack(existingIds: ReadonlySet<string>): 
           targetType: 'table',
           returnControlIDs:
             'F4211.DOCO|F4211.DCTO|F4211.KCOO|F4211.LNID|F4211.LITM|F4211.MCU|F4211.PDDJ|F4211.AEXP|F4211.NXTR|F4211.LTTR',
+          queryConditions: [{ field: 'DOCO', operator: 'EQUAL', valueInput: 'WorkOrder' }],
           maxPageSize: 25,
         },
         resultPath: 'fs_DATABROWSE_F4211.data.gridData.rowset',

@@ -1,6 +1,7 @@
 import {
   AisSessionExpiredError,
   DEFAULT_TIMEOUT_MS,
+  extractAisErrorMessage,
   isInvalidAisTokenReply,
   parseAisEndpoint,
   parseDiscoverResponse,
@@ -176,7 +177,7 @@ function encodeSegment(segment: string): string {
 }
 
 function normalizeBaseOrigin(rawEndpoint: string, options: ParseAisEndpointOptions): string {
-  const parsed = parseAisEndpoint(rawEndpoint, options)
+  const parsed = parseAisEndpoint(rawEndpoint, { ...options, allowRelative: true })
   return parsed.replace(/\/jderest$/i, '')
 }
 
@@ -498,9 +499,11 @@ function buildStudioRequestInit(
   const headers: Record<string, string> = {
     Accept: 'application/json',
     'Accept-Encoding': 'identity',
-    'jde-AIS-Auth': options.session.token,
+    ...(options.session.token.trim() !== '' ? { 'jde-AIS-Auth': options.session.token } : {}),
     'jde-AIS-Auth-Device': options.session.deviceName?.trim() || STUDIO_AUTH_DEVICE,
-    'jde-User-Name': options.session.username,
+    ...(options.session.username.trim() !== ''
+      ? { 'jde-User-Name': options.session.username }
+      : {}),
   }
   if (method === 'POST') {
     headers['Content-Type'] = 'application/json'
@@ -535,7 +538,12 @@ async function dispatchStudioReadJson(
       throw expired
     }
     if (!response.ok) {
-      throw new Error(`Studio request ${path} failed with HTTP ${response.status}.`)
+      const detail = extractAisErrorMessage(parsed)
+      throw new Error(
+        detail
+          ? `${detail} (HTTP ${response.status})`
+          : `Studio request ${path} failed with HTTP ${response.status}.`,
+      )
     }
     return parsed
   } finally {
@@ -787,6 +795,45 @@ function parseFormControls(payload: unknown): readonly StudioFormControlInfo[] {
     })
   }
   return out
+}
+
+export interface StudioGatewayStatusInfo {
+  readonly mountPath: string
+  readonly environment: string
+  readonly writesAllowed: boolean
+  readonly hasDevAuth: boolean
+  readonly username?: string | undefined
+}
+
+/** Probes a same-origin Studio Gateway (`/__status`) without exposing any credentials. */
+export async function probeStudioGatewayStatus(
+  mountPath = '/api/studio',
+  fetchFn: typeof globalThis.fetch = globalThis.fetch,
+): Promise<StudioGatewayStatusInfo | undefined> {
+  const cleanMount = mountPath.replace(/\/+$/, '') || '/api/studio'
+  try {
+    const res = await fetchFn(`${cleanMount}/__status`, { headers: { Accept: 'application/json' } })
+    if (!res.ok) {
+      return undefined
+    }
+    const parsed = await parseBoundedJsonResponse(res)
+    if (!isPlainRecord(parsed) || parsed['configured'] !== true) {
+      return undefined
+    }
+    const environment = readString(parsed, 'environment')
+    if (environment === '') {
+      return undefined
+    }
+    return {
+      mountPath: cleanMount,
+      environment,
+      writesAllowed: parsed['writesAllowed'] === true,
+      hasDevAuth: parsed['hasDevAuth'] === true,
+      username: readOptionalString(parsed, 'username'),
+    }
+  } catch {
+    return undefined
+  }
 }
 
 export function createStudioReadClient(options: StudioReadClientOptions): StudioReadClient {

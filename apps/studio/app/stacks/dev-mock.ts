@@ -334,8 +334,9 @@ function mockInvoke(orchestration: string, payload: unknown): unknown {
   if (serialized.includes('WARN')) {
     return { status: 'WARNING', message: 'Simulated EnterpriseOne Continue on Error warning.' }
   }
-  if (orchestration === 'E1STACKS_ORCH_USER_ROLES') {
-    return { rowset: SAMPLE_F95921_ROLES }
+  const extraQueryReply = MOCK_TEMPLATE_QUERY_REPLIES[orchestration]
+  if (extraQueryReply !== undefined) {
+    return extraQueryReply
   }
   const tableRows = MOCK_LOOKUP_TABLES[orchestration]
   if (tableRows !== undefined) {
@@ -371,6 +372,303 @@ function mockInvoke(orchestration: string, payload: unknown): unknown {
   }
 }
 
+const MOCK_TEMPLATE_QUERY_REPLIES: Readonly<Record<string, unknown>> = {
+  E1STACKS_ORCH_USERROLES: { rowset: SAMPLE_F95921_ROLES },
+  E1STACKS_ORCH_USER_ROLES: { rowset: SAMPLE_F95921_ROLES },
+  ORCH_SEARCH_RECORDS: {
+    rows: [
+      { id: '10042', name: 'Mountain Touring Bike', status: 'Active', branch: 'M30' },
+      { id: '10088', name: 'Carbon Rim Assembly', status: 'Hold', branch: 'S30' },
+    ],
+  },
+  ORCH_GET_ITEM_AVAILABILITY: {
+    rows: [
+      {
+        item: '210',
+        branch: 'M30',
+        location: 'A-01-02',
+        lot: 'LOT-2601',
+        onHand: 140,
+        available: 120,
+      },
+      {
+        item: '220',
+        branch: 'M30',
+        location: 'B-02-01',
+        lot: 'LOT-2604',
+        onHand: 45,
+        available: 45,
+      },
+    ],
+  },
+  ORCH_GET_OPEN_PO_LINES: {
+    rows: [
+      {
+        orderNumber: '450018',
+        lineNumber: '1.000',
+        item: '210',
+        openQty: 25,
+        uom: 'EA',
+        location: 'RCV-01',
+      },
+      {
+        orderNumber: '450018',
+        lineNumber: '2.000',
+        item: '220',
+        openQty: 12,
+        uom: 'EA',
+        location: 'RCV-01',
+      },
+    ],
+  },
+  ORCH_GET_CYCLE_COUNT_LINES: {
+    rows: [
+      {
+        countNumber: 'CC-2604',
+        item: '210',
+        location: 'A-01-02',
+        lot: 'LOT-2601',
+        systemQty: 120,
+        countedQty: 0,
+      },
+      {
+        countNumber: 'CC-2604',
+        item: '220',
+        location: 'B-02-01',
+        lot: 'LOT-2604',
+        systemQty: 45,
+        countedQty: 0,
+      },
+    ],
+  },
+  ORCH_P48013_WO_Detail: {
+    workOrder: 'WO-88412',
+    itemNumber: '210',
+    branchPlant: 'M30',
+    quantityOrdered: 100,
+    quantityCompleted: 64,
+    status: '40',
+  },
+  ORCH_F41021_Lot_Availability: {
+    rows: [
+      {
+        F41021_ITM: '210',
+        F41021_MCU: 'M30',
+        F41021_LOCN: 'A-01-02',
+        F41021_LOTN: 'LOT-2601',
+        F41021_PQOH: 140,
+      },
+    ],
+  },
+  ORCH_F00165_List_Notes: {
+    text: 'Standard QA & packaging notes verified.',
+    attachments: [{ sequence: 1, name: 'COA-LOT-2601.pdf', type: 'FILE' }],
+  },
+  ORCH_GET_ORDER_NOTES: {
+    text: 'Customer requested expedited shipment once credit hold clears.',
+    attachments: [],
+  },
+}
+
+const MOCK_DATASERVICE_TABLES: Readonly<Record<string, readonly Record<string, unknown>[]>> = {
+  F4108: [
+    {
+      F4108_MCU: 'M30',
+      F4108_LOTN: 'LOT-2601',
+      F4108_LITM: '210',
+      F4108_ITM: '10042',
+      F4108_LOTS: 'Q',
+      F4108_MMEJ: '126140',
+      F4108_UPMJ: '126101',
+    },
+    {
+      F4108_MCU: 'S30',
+      F4108_LOTN: 'LOT-2604',
+      F4108_LITM: '220',
+      F4108_ITM: '10088',
+      F4108_LOTS: ' ',
+      F4108_MMEJ: '126180',
+      F4108_UPMJ: '126102',
+    },
+    {
+      F4108_MCU: 'M30',
+      F4108_LOTN: 'LOT-2609',
+      F4108_LITM: '72101',
+      F4108_ITM: '72101',
+      F4108_LOTS: 'Q',
+      F4108_MMEJ: '126125',
+      F4108_UPMJ: '126100',
+    },
+  ],
+  F3711: [
+    {
+      F3711_DOCO: '88412',
+      F3711_DCTO: 'WO',
+      F3711_MCU: 'M30',
+      F3711_ITM: '10042',
+      F3711_QTST: 'NETWT',
+      F3711_QVAL: '14.82',
+      F3711_QPF: 'F',
+    },
+    {
+      F3711_DOCO: '88415',
+      F3711_DCTO: 'WO',
+      F3711_MCU: 'M30',
+      F3711_ITM: '10088',
+      F3711_QTST: 'NETWT',
+      F3711_QVAL: '15.01',
+      F3711_QPF: 'P',
+    },
+  ],
+  F4211: [
+    {
+      F4211_DOCO: '240118',
+      F4211_DCTO: 'SO',
+      F4211_KCOO: '00001',
+      F4211_LNID: '1.000',
+      F4211_LITM: '210',
+      F4211_MCU: 'M30',
+      F4211_PDDJ: '126150',
+      F4211_AEXP: 1845000,
+      F4211_NXTR: '560',
+      F4211_LTTR: '540',
+    },
+    {
+      F4211_DOCO: '240145',
+      F4211_DCTO: 'SO',
+      F4211_KCOO: '00001',
+      F4211_LNID: '2.000',
+      F4211_LITM: '220',
+      F4211_MCU: 'S30',
+      F4211_PDDJ: '126165',
+      F4211_AEXP: 920000,
+      F4211_NXTR: '540',
+      F4211_LTTR: '520',
+    },
+  ],
+  F41021: [
+    {
+      F41021_ITM: '10042',
+      F41021_MCU: 'M30',
+      F41021_LOCN: 'A-01-02',
+      F41021_LOTN: 'LOT-2601',
+      F41021_PQOH: 4500000,
+      F41021_PCOM: 200000,
+    },
+    {
+      F41021_ITM: '10088',
+      F41021_MCU: 'S30',
+      F41021_LOCN: 'B-04-01',
+      F41021_LOTN: 'LOT-2604',
+      F41021_PQOH: 1200000,
+      F41021_PCOM: 100000,
+    },
+  ],
+  F03B11: [
+    {
+      F03B11_AN8: '4242',
+      F03B11_DOC: '900112',
+      F03B11_DCT: 'RI',
+      F03B11_AG: 1850000,
+      F03B11_AAP: 450000,
+      F03B11_CRCD: 'USD',
+      F03B11_DDJ: 126115,
+    },
+    {
+      F03B11_AN8: '5180',
+      F03B11_DOC: '900145',
+      F03B11_DCT: 'RI',
+      F03B11_AG: 940050,
+      F03B11_AAP: 940050,
+      F03B11_CRCD: 'EUR',
+      F03B11_DDJ: 126120,
+    },
+  ],
+  F0411: [
+    {
+      F0411_AN8: '4343',
+      F0411_DOC: '77102',
+      F0411_VINV: 'INV-88412',
+      F0411_AG: 642500,
+      F0411_AAP: 642500,
+      F0411_CRCD: 'USD',
+      F0411_PST: 'A',
+    },
+    {
+      F0411_AN8: '4388',
+      F0411_DOC: '77119',
+      F0411_VINV: 'INV-90211',
+      F0411_AG: 315000,
+      F0411_AAP: 0,
+      F0411_CRCD: 'USD',
+      F0411_PST: 'P',
+    },
+  ],
+  F4311: [
+    {
+      F4311_DOCO: '450018',
+      F4311_DCTO: 'OP',
+      F4311_AN8: '4343',
+      F4311_LITM: '210',
+      F4311_MCU: 'M30',
+      F4311_UORG: 25,
+      F4311_AEXP: 425000,
+    },
+    {
+      F4311_DOCO: '450021',
+      F4311_DCTO: 'OP',
+      F4311_AN8: '4388',
+      F4311_LITM: '220',
+      F4311_MCU: 'S30',
+      F4311_UORG: 12,
+      F4311_AEXP: 192000,
+    },
+  ],
+  F0005: [
+    { F0005_SY: '41', F0005_RT: 'L', F0005_KY: ' ', F0005_DL01: 'Released / Available' },
+    { F0005_SY: '41', F0005_RT: 'L', F0005_KY: 'Q', F0005_DL01: 'QA Quarantine Hold' },
+    { F0005_SY: '41', F0005_RT: 'L', F0005_KY: 'E', F0005_DL01: 'Expired — Do Not Ship' },
+  ],
+}
+
+function readMockScalar(value: unknown): string {
+  if (typeof value === 'string') {
+    return value.trim()
+  }
+  return typeof value === 'number' || typeof value === 'boolean' ? String(value) : ''
+}
+
+function filterDataServiceMockRows(
+  rows: readonly Record<string, unknown>[],
+  payload: unknown,
+): readonly Record<string, unknown>[] {
+  if (typeof payload !== 'object' || payload === null) {
+    return rows
+  }
+  const query = (payload as { readonly query?: { readonly condition?: unknown } }).query
+  const conditions = Array.isArray(query?.condition) ? query.condition : []
+  if (conditions.length === 0) {
+    return rows
+  }
+  return rows.filter((row) =>
+    conditions.every((cond) => {
+      if (typeof cond !== 'object' || cond === null) {
+        return true
+      }
+      const c = cond as {
+        readonly controlId?: unknown
+        readonly value?: readonly { readonly content?: unknown }[]
+      }
+      const key = typeof c.controlId === 'string' ? c.controlId.replace('.', '_') : ''
+      const expected = readMockScalar(c.value?.[0]?.content)
+      if (key === '' || expected === '' || !Object.hasOwn(row, key)) {
+        return true
+      }
+      return readMockScalar(row[key]).toUpperCase().includes(expected.toUpperCase())
+    }),
+  )
+}
+
 function mockDataService(payload: unknown): unknown {
   const rawTarget =
     typeof payload === 'object' && payload !== null && 'targetName' in payload
@@ -378,61 +676,11 @@ function mockDataService(payload: unknown): unknown {
       : undefined
   const target =
     typeof rawTarget === 'string' && rawTarget.trim() !== '' ? rawTarget.toUpperCase() : 'F4201'
-  if (target === 'F41021') {
-    return {
-      fs_DATABROWSE_F41021: {
-        data: {
-          gridData: {
-            rowset: [
-              {
-                F41021_ITM: '10042',
-                F41021_MCU: '00030',
-                F41021_LOCN: 'A-01-02',
-                F41021_PQOH: 4500000,
-              },
-              {
-                F41021_ITM: '10088',
-                F41021_MCU: '00040',
-                F41021_LOCN: 'B-04-01',
-                F41021_PQOH: 1200000,
-              },
-            ],
-          },
-        },
-      },
-    }
-  }
-  if (target === 'F03B11') {
-    return {
-      fs_DATABROWSE_F03B11: {
-        data: {
-          gridData: {
-            rowset: [
-              {
-                F03B11_AN8: '4242',
-                F03B11_DOC: '900112',
-                F03B11_DCT: 'RI',
-                F03B11_AG: 1850000,
-                F03B11_CRCD: 'USD',
-                F03B11_DDJ: 126115,
-              },
-              {
-                F03B11_AN8: '5180',
-                F03B11_DOC: '900145',
-                F03B11_DCT: 'RI',
-                F03B11_AG: 940050,
-                F03B11_CRCD: 'EUR',
-                F03B11_DDJ: 126120,
-              },
-            ],
-          },
-        },
-      },
-    }
-  }
+  const tableRows = MOCK_DATASERVICE_TABLES[target] ?? SAMPLE_HELD_ORDERS
+  const filtered = filterDataServiceMockRows(tableRows, payload)
   return {
     [`fs_DATABROWSE_${target}`]: {
-      data: { gridData: { rowset: SAMPLE_HELD_ORDERS } },
+      data: { gridData: { rowset: filtered } },
     },
   }
 }

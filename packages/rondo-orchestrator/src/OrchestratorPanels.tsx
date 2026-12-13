@@ -855,6 +855,7 @@ function renderTransformationMapper(
         }
       >
         <WireMapper
+          key={step.id}
           doc={doc}
           step={step}
           samplePayload={samplePayload}
@@ -871,6 +872,7 @@ function renderTransformationMapper(
   if (wireMapperOpen && !onToggleWireMapper) {
     body = (
       <WireMapper
+        key={step.id}
         doc={doc}
         step={step}
         samplePayload={samplePayload}
@@ -1014,7 +1016,7 @@ function renderStepAdvancedSection(
     Boolean(step.errorHandler) ||
     step.continueOnError === true ||
     (step.retryCount ?? 0) > 0
-  const expanded = advancedOpen || hasAdvanced
+  const expanded = advancedOpen
   return (
     <div mix={inspectorDividerSection}>
       <button
@@ -1022,7 +1024,7 @@ function renderStepAdvancedSection(
         aria-expanded={expanded}
         mix={[sectionToggleBtn, on('click', () => onToggleAdvanced?.())]}
       >
-        <span>Iteration & Error Handling</span>
+        <span>{hasAdvanced ? 'Iteration & Error Handling •' : 'Iteration & Error Handling'}</span>
         <span mix={mutedTiny}>{expanded ? 'Hide' : 'Configure'}</span>
       </button>
       {expanded ? (

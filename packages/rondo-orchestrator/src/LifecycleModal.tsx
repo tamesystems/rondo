@@ -643,6 +643,7 @@ export function LifecycleModal(handle: Handle<LifecycleModalProps>) {
                   st.tab === id ? modalTabActive : modalTabBtn,
                   on('click', () => {
                     st.tab = id
+                    st.statusBanner = undefined
                     onRender()
                   }),
                 ]}

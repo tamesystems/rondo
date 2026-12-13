@@ -96,7 +96,13 @@ export interface BlockCallbacks {
     | ((stateKey: string, structure: string, keyValues: readonly string[]) => void)
     | undefined
   readonly onAddNativeAttachmentNote?:
-    | ((stateKey: string, structure: string, keyValues: readonly string[], text: string) => void)
+    | ((
+        stateKey: string,
+        structure: string,
+        keyValues: readonly string[],
+        text: string,
+        draftKey?: string,
+      ) => void)
     | undefined
   readonly onPreviewNativeAttachment?:
     | ((

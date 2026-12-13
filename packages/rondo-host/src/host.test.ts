@@ -200,6 +200,84 @@ describe('transport failures', () => {
     )
   })
 
+  it('dev: extracts JDE JSON error messages and treats Endpoint not defined as a clean failure', async () => {
+    vi.stubGlobal('window', { location: { href: 'http://localhost:5173/' } })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              message:
+                'Endpoint not defined: DEMO_ORCH_HELD_ORDERS_GET. Add the orchestration, or make sure it is shared to this user.',
+              status: 'ERROR',
+            }),
+            { status: 500, statusText: 'Internal Server Error' },
+          ),
+      ),
+    )
+    const err = await createHttpOrchestrationClient('/ais')
+      .invoke('DEMO_ORCH_HELD_ORDERS_GET', {})
+      .catch((caught: unknown) => caught)
+    expect(err).toBeInstanceOf(Error)
+    expect(err).not.toBeInstanceOf(OutcomeUnknownError)
+    expect((err as Error).message).toBe(
+      'Endpoint not defined: DEMO_ORCH_HELD_ORDERS_GET. Add the orchestration, or make sure it is shared to this user.',
+    )
+  })
+
+  it('dev: keeps generic HTTP 500 JSON errors as OutcomeUnknownError with a clean message', async () => {
+    vi.stubGlobal('window', { location: { href: 'http://localhost:5173/' } })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response(JSON.stringify({ message: 'Database connection reset' }), {
+            status: 500,
+            statusText: 'Internal Server Error',
+          }),
+      ),
+    )
+    const err = await createHttpOrchestrationClient('/ais')
+      .invoke('ORCH', {})
+      .catch((caught: unknown) => caught)
+    expect(err).toBeInstanceOf(OutcomeUnknownError)
+    expect((err as Error).message).toBe('Database connection reset')
+  })
+
+  it('dev: routes callAISService, discover, and capabilities through /__jderest/', async () => {
+    vi.stubGlobal('window', { location: { href: 'http://localhost:5173/' } })
+    const fetchMock = vi.fn(async (url: URL, init?: RequestInit) => {
+      if (url.pathname === '/ais/__jderest/v2/dataservice') {
+        return new Response(
+          JSON.stringify({ fs_DATABROWSE_F4108: { data: { gridData: { rowset: [] } } } }),
+          {
+            status: 200,
+          },
+        )
+      }
+      if (url.pathname === '/ais/__jderest/discover') {
+        return new Response(JSON.stringify({ orchestrations: [{ name: 'ORCH_LIVE' }] }), {
+          status: 200,
+        })
+      }
+      if (url.pathname === '/ais/__jderest/v2/defaultconfig' && init?.method === 'GET') {
+        return new Response(JSON.stringify({ aisVersion: '9.2.26.2', capabilityList: [] }), {
+          status: 200,
+        })
+      }
+      return new Response('not found', { status: 404 })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const client = createHttpOrchestrationClient('/ais')
+    const browse = await client.callAISService?.('/dataservice.ais', { targetName: 'F4108' })
+    expect(browse).toEqual({ fs_DATABROWSE_F4108: { data: { gridData: { rowset: [] } } } })
+    const discovered = await client.discover?.()
+    expect(discovered?.map((o) => o.name)).toEqual(['ORCH_LIVE'])
+    const caps = await client.capabilities?.()
+    expect(caps?.aisVersion).toBe('9.2.26.2')
+  })
+
   it.each([
     ['an absolute URL', 'https://elsewhere.example/x', 'https%3A%2F%2Felsewhere.example%2Fx'],
     ['a rooted path', '/other', '%2Fother'],

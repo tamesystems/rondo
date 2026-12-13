@@ -975,27 +975,42 @@ interface StudioState {
   scriptFindings: readonly LintFinding[]
 }
 
+function resetStudioOverlays(st: StudioState): void {
+  st.patchError = undefined
+  st.addBlockTarget = undefined
+  st.flowMapOpen = false
+  st.copilotOpen = false
+  st.preflightOpen = false
+  st.historyOpen = false
+  st.addOrchOpen = false
+  st.patchPreviewOpen = false
+  st.snapshotsOpen = false
+  st.publishOpen = false
+  st.driftOpen = false
+  st.undoToast = undefined
+  st.previewState = undefined
+  st.previewRowIndex = 0
+}
+
+function selectInitialStudioCard(st: StudioState, spec: StackSpec): void {
+  const initialCard = spec.cards.find((c) => c.id === spec.initialCard) ?? spec.cards[0]
+  st.activeCardId = initialCard?.id ?? ''
+  st.selection = initialCard ? { kind: 'card', cardId: initialCard.id } : { kind: 'stack' }
+}
+
 function syncStudioState(st: StudioState, spec: StackSpec): void {
   if (st.trackedSpecId !== spec.meta.id || st.history.present === undefined) {
     st.trackedSpecId = spec.meta.id
     st.history = createHistory<StackSpec | undefined>(spec)
-    const firstCard = spec.cards[0]
-    st.activeCardId = firstCard?.id ?? ''
-    st.selection = firstCard ? { kind: 'card', cardId: firstCard.id } : { kind: 'stack' }
-    st.patchError = undefined
-    st.addBlockTarget = undefined
-    st.flowMapOpen = false
-    st.previewState = undefined
-    st.previewRowIndex = 0
+    selectInitialStudioCard(st, spec)
+    resetStudioOverlays(st)
     return
   }
   if (st.history.present !== spec) {
     st.history = { ...st.history, present: spec }
   }
   if (!spec.cards.some((c) => c.id === st.activeCardId)) {
-    const firstCard = spec.cards[0]
-    st.activeCardId = firstCard?.id ?? ''
-    st.selection = firstCard ? { kind: 'card', cardId: firstCard.id } : { kind: 'stack' }
+    selectInitialStudioCard(st, spec)
   }
 }
 
@@ -2062,10 +2077,7 @@ function bindResponsiveOutline(signal: AbortSignal, st: StudioState, onRender: (
 /** Live split-canvas visual builder for E1 Stacks (Outline + Live Canvas + Contextual Inspector). */
 export function VisualStudio(handle: Handle<VisualStudioProps>) {
   const st = createInitialStudioState()
-  if (handle.props.initialSelection !== undefined) {
-    st.selection = handle.props.initialSelection
-  }
-  let lastInitialSel = handle.props.initialSelection
+  let lastInitialSel: StackSelection | undefined
   const onRender = () => requestRender(handle)
   const onChange = (next: StackSpec) => handle.props.onChange(next)
   const stepHistory = (dir: 'undo' | 'redo') => stepStudioHistory(st, dir, onChange, onRender)

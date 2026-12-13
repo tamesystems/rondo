@@ -305,6 +305,18 @@ function renderEditableCell(options: {
   )
 }
 
+function resolveCellToneBadge(
+  column: TableColumnSpec,
+  rawText: string,
+): { readonly tone: Tone; readonly label: string } | undefined {
+  const trimmed = rawText.trim()
+  if (trimmed === '') {
+    return undefined
+  }
+  const tone = column.toneMap?.[trimmed] ?? column.toneMap?.[rawText]
+  return tone !== undefined ? { tone, label: trimmed } : undefined
+}
+
 function renderCell(
   block: Extract<StackBlock, { kind: 'table' }>,
   column: TableColumnSpec,
@@ -330,9 +342,9 @@ function renderCell(
       callbacks,
     })
   }
-  const tone = column.toneMap?.[rawText]
-  if (tone !== undefined) {
-    return <StatusBadge tone={tone} icon={TONE_ICONS[tone]} label={rawText} />
+  const badge = resolveCellToneBadge(column, rawText)
+  if (badge !== undefined) {
+    return <StatusBadge tone={badge.tone} icon={TONE_ICONS[badge.tone]} label={badge.label} />
   }
   const dynamicCurrency =
     column.currencyKey !== undefined
@@ -352,7 +364,7 @@ function buildFilterOptions(
 ): FilterOption[] {
   const counts = new Map<string, number>()
   for (const row of rows) {
-    const val = formatDisplayValue(readPath(row, field))
+    const val = formatDisplayValue(readPath(row, field)).trim()
     if (val !== '') {
       counts.set(val, (counts.get(val) ?? 0) + 1)
     }
@@ -1529,7 +1541,11 @@ function filterTableRows(
   if (!filterField || activeFilter === '') {
     return allRows
   }
-  return allRows.filter((row) => formatDisplayValue(readPath(row, filterField)) === activeFilter)
+  const target = activeFilter.trim()
+  if (target === '(Blank)') {
+    return allRows.filter((row) => formatDisplayValue(readPath(row, filterField)).trim() === '')
+  }
+  return allRows.filter((row) => formatDisplayValue(readPath(row, filterField)).trim() === target)
 }
 
 function readQbeFilters(

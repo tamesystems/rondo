@@ -1,5 +1,6 @@
 import { css, on, ref, type Handle, type RemixNode } from 'remix/component'
 
+import { isTopOverlayLayer, registerOverlayLayer } from './overlay-stack.ts'
 import { color, density, elevation, muted, typeScale } from './styles.ts'
 
 export interface ModalDialogProps {
@@ -26,9 +27,13 @@ export function ModalDialog(handle: Handle<ModalDialogProps>) {
       ? document.activeElement
       : undefined
 
+  const layerId = `modal:${handle.id}`
+  const unregisterLayer = registerOverlayLayer(layerId)
+
   handle.signal.addEventListener(
     'abort',
     () => {
+      unregisterLayer()
       if (previouslyFocused !== undefined && previouslyFocused.isConnected) {
         previouslyFocused.focus()
       }
@@ -61,8 +66,13 @@ export function ModalDialog(handle: Handle<ModalDialogProps>) {
             }
             initialFocus?.()?.focus()
           }),
+          on('keydown', (event) => {
+            if (event.key === 'Escape' && isTopOverlayLayer(layerId)) {
+              event.stopPropagation()
+            }
+          }),
           on('cancel', (event) => {
-            if (onCancel) {
+            if (onCancel && isTopOverlayLayer(layerId)) {
               event.preventDefault()
               onCancel()
             }

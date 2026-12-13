@@ -31,6 +31,8 @@ const LEGACY_DATA_SERVICE = '/v2/dataservice'
 export interface ParseAisEndpointOptions {
   /** Only enable for local dev proxies or simulators; production Android requires HTTPS. */
   readonly allowInsecureHttp?: boolean | undefined
+  /** Permit same-origin relative proxy paths such as `/api/studio` or `/ais`. */
+  readonly allowRelative?: boolean | undefined
 }
 
 function parseUrlOrThrow(raw: string): URL {
@@ -41,15 +43,14 @@ function parseUrlOrThrow(raw: string): URL {
   }
 }
 
-/** Validates and normalizes an AIS server base URL (no credentials, query, fragment, or trailing slash). */
-export function parseAisEndpoint(raw: string, options: ParseAisEndpointOptions = {}): string {
-  const trimmed = raw.trim()
-  if (trimmed === '' || hasControlChar(raw) || /[\\?#]/.test(trimmed)) {
-    throw new Error(
-      'AIS endpoint must be an HTTPS URL without credentials, query parameters, or fragments.',
-    )
+function parseRelativeEndpoint(trimmed: string): string {
+  if (trimmed.includes('..')) {
+    throw new Error('AIS endpoint must not contain path traversal segments.')
   }
-  const parsed = parseUrlOrThrow(trimmed)
+  return trimmed.replace(/\/+$/, '') || '/'
+}
+
+function validateAbsoluteEndpoint(parsed: URL, options: ParseAisEndpointOptions): string {
   const allowedProtocol =
     parsed.protocol === 'https:' ||
     (options.allowInsecureHttp === true && parsed.protocol === 'http:')
@@ -63,6 +64,20 @@ export function parseAisEndpoint(raw: string, options: ParseAisEndpointOptions =
     throw new Error('AIS endpoint must not include query parameters or fragments.')
   }
   return parsed.href.replace(/\/+$/, '')
+}
+
+/** Validates and normalizes an AIS server base URL (no credentials, query, fragment, or trailing slash). */
+export function parseAisEndpoint(raw: string, options: ParseAisEndpointOptions = {}): string {
+  const trimmed = raw.trim()
+  if (trimmed === '' || hasControlChar(raw) || /[\\?#]/.test(trimmed)) {
+    throw new Error(
+      'AIS endpoint must be an HTTPS URL without credentials, query parameters, or fragments.',
+    )
+  }
+  if (options.allowRelative === true && trimmed.startsWith('/') && !trimmed.startsWith('//')) {
+    return parseRelativeEndpoint(trimmed)
+  }
+  return validateAbsoluteEndpoint(parseUrlOrThrow(trimmed), options)
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -343,6 +358,32 @@ export function mapAisServiceUrl(
 
 export type AisOrchestrationVersion = 'auto' | 'v2' | 'v3'
 
+/** Extracts a concise human-readable error message from a JDE AIS or Studio Gateway JSON body. */
+export function extractAisErrorMessage(parsed: unknown): string | undefined {
+  if (!isPlainRecord(parsed)) {
+    return undefined
+  }
+  for (const key of ['message', 'jde__simpleMessage', 'error', 'exception'] as const) {
+    const val = ownField(parsed, key)
+    if (typeof val === 'string' && val.trim() !== '') {
+      return val.trim()
+    }
+  }
+  const sysErrors = ownField(parsed, 'sysErrors')
+  if (Array.isArray(sysErrors)) {
+    for (const item of sysErrors) {
+      if (!isPlainRecord(item)) {
+        continue
+      }
+      const desc = ownField(item, 'DESC') ?? ownField(item, 'TITLE') ?? ownField(item, 'message')
+      if (typeof desc === 'string' && desc.trim() !== '') {
+        return desc.trim()
+      }
+    }
+  }
+  return undefined
+}
+
 /**
  * Builds a direct AIS orchestration URL. Defaults to `'auto'` (`/jderest/orchestrator/<name>`),
  * which EnterpriseOne AIS routes cleanly for both v2 and v3 orchestrations.
@@ -353,7 +394,13 @@ export function buildAisOrchestrationUrl(
   version: AisOrchestrationVersion = 'auto',
 ): string {
   const clean = orchestration.trim()
-  if (clean === '' || clean === '.' || clean === '..' || !/^[A-Za-z0-9_.-]+$/.test(clean)) {
+  if (
+    clean === '' ||
+    clean === '.' ||
+    clean === '..' ||
+    hasControlChar(clean) ||
+    /[/\\?#]/.test(clean)
+  ) {
     throw new Error(`Invalid orchestration name: ${orchestration}`)
   }
   const prefix = normalizeEndpointPrefix(baseUrl.replace(/\/+$/, ''))

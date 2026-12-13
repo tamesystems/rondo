@@ -691,6 +691,7 @@ function renderControlForField(
           id={field.id}
           label={label}
           value={value}
+          dateFormat={callbacks.localePrefs?.dateFormat}
           hint={hint}
           error={error}
           disabled={disabled}

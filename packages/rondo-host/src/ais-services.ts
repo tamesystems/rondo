@@ -111,14 +111,23 @@ function findFirstFormNode(
   return undefined
 }
 
-function parseUdcRow(row: Record<string, unknown>): UdcOption | undefined {
-  const code = readStr(row.F0005_KY ?? row.KY ?? row.code)
-  if (code === '') {
-    return undefined
-  }
-  const description = readStr(row.F0005_DL01 ?? row.DL01 ?? row.description) || code
-  const description2 = readStr(row.F0005_DL02 ?? row.DL02)
+function makeUdcOption(code: string, description: string, description2: string): UdcOption {
   return description2 === '' ? { code, description } : { code, description, description2 }
+}
+
+function parseUdcRow(row: Record<string, unknown>): UdcOption | undefined {
+  const rawKey = row.F0005_KY ?? row.KY ?? row.code
+  const trimmedCode = readStr(rawKey)
+  const description = readStr(row.F0005_DL01 ?? row.DL01 ?? row.description)
+  const description2 = readStr(row.F0005_DL02 ?? row.DL02)
+  if (trimmedCode !== '') {
+    return makeUdcOption(trimmedCode, description || trimmedCode, description2)
+  }
+  // Preserve legitimate JDE blank UDC entries (e.g. 41/L blank = Released) when a description exists.
+  if (typeof rawKey === 'string' && rawKey.length > 0 && description !== '') {
+    return makeUdcOption(' ', description, description2)
+  }
+  return undefined
 }
 
 /** Fetches live JD Edwards UDC (`F0005`) code/description pairs via AIS v2 Data Service. */

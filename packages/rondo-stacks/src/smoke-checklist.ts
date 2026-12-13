@@ -31,13 +31,20 @@ function flushMicrotasks(): Promise<void> {
 
 function countInitialCardReadLookups(spec: StackSpec): number {
   const initialCard = spec.cards.find((c) => c.id === spec.initialCard) ?? spec.cards[0]
-  if (initialCard?.onEnter === undefined) {
-    return 0
-  }
-  return initialCard.onEnter.filter(
+  const onEnterCount = (initialCard?.onEnter ?? []).filter(
     (step) =>
       step.type === 'callOrchestration' && spec.orchestrations[step.binding]?.mode === 'query',
   ).length
+  const resourceCount = Object.values(spec.resources ?? {}).filter((res) => {
+    const scopeOk =
+      res.cardIds === undefined ||
+      res.cardIds.length === 0 ||
+      (initialCard !== undefined && res.cardIds.includes(initialCard.id))
+    return (
+      scopeOk && res.binding !== undefined && spec.orchestrations[res.binding]?.mode === 'query'
+    )
+  }).length
+  return onEnterCount + resourceCount
 }
 
 async function runOnEnterScenario(
@@ -130,6 +137,21 @@ function evaluateScenarioCheck(options: {
   }
 }
 
+function buildEmptyBrowseReply(payload: unknown): Record<string, unknown> {
+  const target =
+    typeof payload === 'object' &&
+    payload !== null &&
+    typeof (payload as { targetName?: unknown }).targetName === 'string'
+      ? (payload as { targetName: string }).targetName
+      : 'EMPTY'
+  return {
+    jde__status: 'SUCCESS',
+    [`fs_DATABROWSE_${target}`]: { data: { gridData: { rowset: [] } } },
+    ServiceRequest1: { fs_DATABROWSE_EMPTY: { data: { gridData: { rowset: [] } } } },
+    rows: [],
+  }
+}
+
 async function checkEdgeScenarios(
   spec: StackSpec,
   base: EnterpriseOne,
@@ -147,12 +169,11 @@ async function checkEdgeScenarios(
   const emptyE1: EnterpriseOne = {
     user: base.user,
     client: {
-      async invoke() {
-        return {
-          jde__status: 'SUCCESS',
-          ServiceRequest1: { fs_DATABROWSE_EMPTY: { data: { gridData: { rowset: [] } } } },
-          rows: [],
-        }
+      async invoke(_orch, payload) {
+        return buildEmptyBrowseReply(payload)
+      },
+      async callAISService(_service, payload) {
+        return buildEmptyBrowseReply(payload)
       },
     },
   }
@@ -162,6 +183,9 @@ async function checkEdgeScenarios(
       async invoke(orch) {
         return { status: 'ERROR', message: `Simulated error from ${orch}` }
       },
+      async callAISService(service) {
+        return { status: 'ERROR', message: `Simulated error from ${service}` }
+      },
     },
   }
   const timeoutE1: EnterpriseOne = {
@@ -169,6 +193,9 @@ async function checkEdgeScenarios(
     client: {
       async invoke(orch) {
         throw new OutcomeUnknownError(`Simulated timeout from ${orch}`)
+      },
+      async callAISService(service) {
+        throw new OutcomeUnknownError(`Simulated timeout from ${service}`)
       },
     },
   }

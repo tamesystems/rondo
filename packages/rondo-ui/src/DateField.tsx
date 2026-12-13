@@ -1,3 +1,4 @@
+import { formatJdeDateOrder, parseJdeDateIso, type JdeDateOrder } from '@tamesystems/rondo-host'
 import { on, type Handle } from 'remix/component'
 
 import { Field, describedBy } from './Field.tsx'
@@ -6,57 +7,39 @@ import { input } from './styles.ts'
 export interface DateFieldProps {
   id?: string | undefined
   label: string
-  /** Stored as `MM/DD/YYYY` (JDE standard) or `YYYY-MM-DD` (ISO). */
+  /** Stored as `MM/DD/YYYY` (JDE standard), `YYYY-MM-DD`, `YYYYMMDD`, or `CYYDDD` Julian. */
   value: string
+  /** Optional JDE user date order (`MDY`, `DMY`, or `YMD`); defaults to `MDY`. */
+  dateFormat?: JdeDateOrder | undefined
   hint?: string | undefined
   error?: string | undefined
   disabled?: boolean | undefined
   onChange?: ((jdeDate: string) => void) | undefined
 }
 
-const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})$/
-const JDE_DATE = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/
-
-/** Converts `MM/DD/YYYY` or `YYYY-MM-DD` into HTML `<input type="date">` `YYYY-MM-DD` format. */
-export function toIsoDateValue(value: string): string {
-  const trimmed = value.trim()
-  if (ISO_DATE.test(trimmed)) {
-    return trimmed
-  }
-  const match = JDE_DATE.exec(trimmed)
-  if (match === null) {
-    return ''
-  }
-  const [, month, day, year] = match
-  return `${year}-${(month ?? '').padStart(2, '0')}-${(day ?? '').padStart(2, '0')}`
+/** Converts JDE/ISO dates (`MM/DD/YYYY`, `YYYY-MM-DD`, `YYYYMMDD`, `CYYDDD`) into `<input type="date">` `YYYY-MM-DD`. */
+export function toIsoDateValue(value: string, dateFormat: JdeDateOrder = 'MDY'): string {
+  return parseJdeDateIso(value, dateFormat) ?? ''
 }
 
-/** Converts HTML `YYYY-MM-DD` (or already-formatted `MM/DD/YYYY`) to JDE `MM/DD/YYYY`. */
-export function toJdeDateValue(value: string): string {
+/** Converts HTML `YYYY-MM-DD` (or any JDE date string) into the requested JDE date order (default `MM/DD/YYYY`). */
+export function toJdeDateValue(value: string, dateFormat: JdeDateOrder = 'MDY'): string {
   const trimmed = value.trim()
   if (trimmed === '') {
     return ''
   }
-  const iso = ISO_DATE.exec(trimmed)
-  if (iso !== null) {
-    const [, year, month, day] = iso
-    return `${month}/${day}/${year}`
-  }
-  const jde = JDE_DATE.exec(trimmed)
-  if (jde !== null) {
-    const [, month, day, year] = jde
-    return `${(month ?? '').padStart(2, '0')}/${(day ?? '').padStart(2, '0')}/${year}`
-  }
-  return trimmed
+  const iso = parseJdeDateIso(trimmed, dateFormat)
+  return iso !== undefined ? formatJdeDateOrder(iso, dateFormat) : trimmed
 }
 
-/** Desktop JDE date picker: native browser calendar UI emitting four-digit-year `MM/DD/YYYY`. */
+/** Desktop JDE date picker: native browser calendar UI emitting four-digit-year JDE dates. */
 export function DateField(handle: Handle<DateFieldProps>) {
   return () => {
     const {
       id = `${handle.id}-date`,
       label,
       value,
+      dateFormat = 'MDY',
       hint,
       error,
       disabled = false,
@@ -67,13 +50,15 @@ export function DateField(handle: Handle<DateFieldProps>) {
         <input
           id={id}
           type="date"
-          value={toIsoDateValue(value)}
+          value={toIsoDateValue(value, dateFormat)}
           disabled={disabled}
           aria-invalid={error ? 'true' : undefined}
           aria-describedby={describedBy(id, hint, error)}
           mix={[
             input,
-            on('change', (event) => onChange?.(toJdeDateValue(event.currentTarget.value))),
+            on('change', (event) =>
+              onChange?.(toJdeDateValue(event.currentTarget.value, dateFormat)),
+            ),
           ]}
         />
       </Field>

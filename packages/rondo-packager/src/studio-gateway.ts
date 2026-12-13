@@ -26,10 +26,22 @@ const GATEWAY_READ_PREFIXES: readonly string[] = [
   '/jderest/studio/udo/readSingle/',
   '/jderest/studio/udo/dependencies/',
   '/jderest/studio/udo/getnotes/',
+  '/jderest/studio/orchestrator/getInputs',
+  '/jderest/studio/orchestrator/getStepInputs',
+  '/jderest/studio/orchestrator/getAvailableOutputs',
   '/jderest/studio/datarequest/getTableOrView/',
   '/jderest/studio/formrequest/getFormList/',
   '/jderest/studio/formrequest/getVersionList/',
   '/jderest/studio/formrequest/getFormSpecs/',
+  '/jderest/studio/studioFormService',
+  '/jderest/studio/connector/getSoftCodingList',
+  '/jderest/studio/scheduler/getSchedulerData',
+  '/jderest/studio/client/orchestrator/',
+  '/jderest/v2/scheduler/discover',
+  '/jderest/v2/scheduler/list',
+  '/jderest/v2/scheduler/listJobs',
+  '/jderest/v2/scheduler/listExecuting',
+  '/jderest/v2/scheduler/view',
 ]
 
 const GATEWAY_WRITE_PREFIXES: readonly string[] = [
@@ -40,6 +52,7 @@ const GATEWAY_WRITE_PREFIXES: readonly string[] = [
   '/jderest/studio/udo/requestpublish/',
   '/jderest/studio/udo/updatenote/',
   '/jderest/studio/udo/deletenote/',
+  '/jderest/studio/clearAllUserCaches',
   '/jderest/studio/importexport/export/',
   '/jderest/studio/importexport/uploadFile/',
   '/jderest/studio/importexport/saveUploadedFile/',
@@ -47,6 +60,15 @@ const GATEWAY_WRITE_PREFIXES: readonly string[] = [
 
 const DEFAULT_DV_ENV_RE = /^(?:J?DV|DEV|SANDBOX)/i
 const REQUEST_BYTES_MAX = 2 * 1024 * 1024
+const STUDIO_AUTH_DEVICE = 'JDE__Studio'
+
+export interface StudioGatewayDevAuth {
+  readonly username: string
+  readonly password: string
+  readonly environment?: string | undefined
+  readonly role?: string | undefined
+  readonly deviceName?: string | undefined
+}
 
 export interface StudioGatewayAuditRecord {
   readonly requestId: string
@@ -68,6 +90,8 @@ export interface StudioGatewayOptions extends ParseAisEndpointOptions {
   /** Enables guarded write routes only when environment also matches `allowedEnvironmentPattern`. */
   readonly allowWrites?: boolean | undefined
   readonly allowedEnvironmentPattern?: RegExp | undefined
+  /** Dev-only server-side Studio login credentials (never exposed to browser bundles). */
+  readonly devAuth?: StudioGatewayDevAuth | undefined
   readonly fetch?: typeof globalThis.fetch | undefined
   /** Structured audit sink (guaranteed free of wire bodies, tokens, cookies, and passwords). */
   readonly onAudit?: ((record: StudioGatewayAuditRecord) => void) | undefined
@@ -86,6 +110,13 @@ export interface StudioGatewayResponse {
   readonly body: string
 }
 
+interface CachedDevSession {
+  readonly token: string
+  readonly username: string
+  readonly deviceName: string
+  readonly cookie?: string | undefined
+}
+
 function matchesPrefix(path: string, prefixes: readonly string[]): boolean {
   if (path.includes('..') || path.includes('\\') || /[\r\n]/.test(path)) {
     return false
@@ -93,8 +124,11 @@ function matchesPrefix(path: string, prefixes: readonly string[]): boolean {
   return prefixes.some((p) => path === p || (p.endsWith('/') && path.startsWith(p)))
 }
 
-function classifyGatewayPath(upstreamPath: string): 'read' | 'write' | 'denied' {
+function classifyGatewayPath(upstreamPath: string): 'status' | 'read' | 'write' | 'denied' {
   const pathOnly = upstreamPath.split('?', 1)[0] ?? ''
+  if (pathOnly === '/__status') {
+    return 'status'
+  }
   if (matchesPrefix(pathOnly, GATEWAY_READ_PREFIXES)) {
     return 'read'
   }
@@ -125,9 +159,36 @@ function extractCookiePair(setCookieHeader: string | null): string | undefined {
   return pair && pair.includes('=') ? pair : undefined
 }
 
+function readNonEmptyString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined
+}
+
+function parseStudioLoginToken(body: string): {
+  readonly token?: string | undefined
+  readonly cookie?: string | undefined
+} {
+  try {
+    const parsed: unknown = JSON.parse(body)
+    if (typeof parsed !== 'object' || parsed === null) {
+      return {}
+    }
+    const rec = parsed as Record<string, unknown>
+    const userInfo =
+      typeof rec.userInfo === 'object' && rec.userInfo !== null
+        ? (rec.userInfo as Record<string, unknown>)
+        : undefined
+    const token = readNonEmptyString(userInfo?.token) ?? readNonEmptyString(rec.token)
+    const cookie = readNonEmptyString(rec.aisSessionCookie)
+    return { token, cookie }
+  } catch {
+    return {}
+  }
+}
+
 function buildUpstreamHeaders(
   req: StudioGatewayRequest,
   storedCookie: string | undefined,
+  devSession: CachedDevSession | undefined,
 ): Record<string, string> {
   const out: Record<string, string> = {
     Accept: 'application/json',
@@ -140,10 +201,75 @@ function buildUpstreamHeaders(
       out[name] = val
     }
   }
-  if (storedCookie) {
-    out['Cookie'] = storedCookie
+  if (!out['jde-ais-auth'] && devSession !== undefined) {
+    out['jde-ais-auth'] = devSession.token
+    out['jde-ais-auth-device'] = devSession.deviceName
+    out['jde-user-name'] = devSession.username
+  }
+  const cookie = storedCookie ?? devSession?.cookie
+  if (cookie) {
+    out['Cookie'] = cookie
   }
   return out
+}
+
+async function loginDevStudioSession(
+  origin: string,
+  devAuth: StudioGatewayDevAuth,
+  environment: string,
+  fetchFn: typeof globalThis.fetch,
+): Promise<CachedDevSession | undefined> {
+  const deviceName = devAuth.deviceName?.trim() || STUDIO_AUTH_DEVICE
+  const res = await fetchFn(`${origin}/jderest/studio/login`, {
+    method: 'POST',
+    headers: {
+      Accept: 'application/json',
+      'Accept-Encoding': 'identity',
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      username: devAuth.username,
+      password: devAuth.password,
+      deviceName,
+      environment: devAuth.environment?.trim() || environment,
+      role: devAuth.role?.trim() || '*ALL',
+    }),
+  })
+  if (!res.ok) {
+    return undefined
+  }
+  const { token, cookie } = parseStudioLoginToken(await res.text())
+  if (!token) {
+    return undefined
+  }
+  return {
+    token,
+    username: devAuth.username,
+    deviceName,
+    cookie: extractCookiePair(res.headers.get('set-cookie')) ?? cookie,
+  }
+}
+
+function jsonGatewayResponse(
+  status: number,
+  requestId: string,
+  payload: unknown,
+): StudioGatewayResponse {
+  return {
+    status,
+    headers: { 'content-type': 'application/json', 'x-e1-request-id': requestId },
+    body: JSON.stringify(payload),
+  }
+}
+
+function buildUpstreamInit(
+  method: string,
+  headers: Record<string, string>,
+  body: string | undefined,
+): RequestInit {
+  return method === 'GET' || method === 'HEAD'
+    ? { method, headers }
+    : { method, headers, body: body ?? '' }
 }
 
 /**
@@ -159,6 +285,47 @@ export function createStudioGatewayHandler(options: StudioGatewayOptions): {
   const envPattern = options.allowedEnvironmentPattern ?? DEFAULT_DV_ENV_RE
   const writesAllowed = options.allowWrites === true && envPattern.test(options.environment.trim())
   const cookieJar = new Map<string, string>()
+  let cachedDevSession: CachedDevSession | undefined
+
+  async function resolveDevSession(req: StudioGatewayRequest, forceRefresh = false) {
+    if (headerValue(req.headers, 'jde-ais-auth') || options.devAuth === undefined) {
+      return undefined
+    }
+    if (forceRefresh || cachedDevSession === undefined) {
+      cachedDevSession = await loginDevStudioSession(
+        origin,
+        options.devAuth,
+        options.environment,
+        fetchFn,
+      )
+    }
+    return cachedDevSession
+  }
+
+  async function forwardRequest(
+    req: StudioGatewayRequest,
+    upstreamPath: string,
+  ): Promise<Response> {
+    const method = req.method.toUpperCase()
+    const hasCallerAuth = Boolean(headerValue(req.headers, 'jde-ais-auth'))
+    let devSession = await resolveDevSession(req)
+    const userKey = headerValue(req.headers, 'jde-user-name') ?? devSession?.username ?? 'default'
+    let headers = buildUpstreamHeaders(req, cookieJar.get(userKey), devSession)
+    let res = await fetchFn(
+      `${origin}${upstreamPath}`,
+      buildUpstreamInit(method, headers, req.body),
+    )
+    if (res.status === 444 && !hasCallerAuth && options.devAuth !== undefined) {
+      devSession = await resolveDevSession(req, true)
+      headers = buildUpstreamHeaders(req, undefined, devSession)
+      res = await fetchFn(`${origin}${upstreamPath}`, buildUpstreamInit(method, headers, req.body))
+    }
+    const cookiePair = extractCookiePair(res.headers.get('set-cookie'))
+    if (cookiePair) {
+      cookieJar.set(userKey, cookiePair)
+    }
+    return res
+  }
 
   return {
     async handle(req: StudioGatewayRequest): Promise<StudioGatewayResponse> {
@@ -180,37 +347,30 @@ export function createStudioGatewayHandler(options: StudioGatewayOptions): {
         })
       }
 
+      if (kind === 'status') {
+        emit(200)
+        return jsonGatewayResponse(200, requestId, {
+          configured: true,
+          environment: options.environment,
+          writesAllowed,
+          hasDevAuth: options.devAuth !== undefined,
+          username: options.devAuth?.username,
+        })
+      }
       if (kind === 'denied') {
         emit(403)
-        return {
-          status: 403,
-          headers: { 'content-type': 'application/json', 'x-e1-request-id': requestId },
-          body: JSON.stringify({ error: 'Route is not allowlisted by Studio Gateway.' }),
-        }
+        return jsonGatewayResponse(403, requestId, {
+          error: 'Route is not allowlisted by Studio Gateway.',
+        })
       }
       if (kind === 'write' && !writesAllowed) {
         emit(403)
-        return {
-          status: 403,
-          headers: { 'content-type': 'application/json', 'x-e1-request-id': requestId },
-          body: JSON.stringify({
-            error: `Studio write routes are disabled for environment "${options.environment}".`,
-          }),
-        }
+        return jsonGatewayResponse(403, requestId, {
+          error: `Studio write routes are disabled for environment "${options.environment}".`,
+        })
       }
 
-      const userKey = headerValue(req.headers, 'jde-user-name') ?? 'default'
-      const upstreamHeaders = buildUpstreamHeaders(req, cookieJar.get(userKey))
-      const method = req.method.toUpperCase()
-      const init: RequestInit =
-        method === 'GET' || method === 'HEAD'
-          ? { method, headers: upstreamHeaders }
-          : { method, headers: upstreamHeaders, body: req.body ?? '' }
-      const upstreamRes = await fetchFn(`${origin}${upstreamPath}`, init)
-      const cookiePair = extractCookiePair(upstreamRes.headers.get('set-cookie'))
-      if (cookiePair) {
-        cookieJar.set(userKey, cookiePair)
-      }
+      const upstreamRes = await forwardRequest(req, upstreamPath)
       const body = await upstreamRes.text()
       emit(upstreamRes.status)
       return {

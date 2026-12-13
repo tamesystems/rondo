@@ -31,6 +31,8 @@ export interface DirectAisConnection {
 export interface DirectAisConnectModalProps {
   readonly initialEndpoint?: string | undefined
   readonly activeConnection?: DirectAisConnection | undefined
+  readonly devProxyActive?: boolean | undefined
+  readonly devProxyEnv?: string | undefined
   readonly onConnected: (connection: DirectAisConnection) => void
   readonly onDisconnect?: (() => void) | undefined
   readonly onClose: () => void
@@ -221,6 +223,29 @@ function renderDirectAisFormFields(st: DirectAisFormState, rerender: () => void)
   )
 }
 
+function renderConnectionStatusBanner(props: DirectAisConnectModalProps) {
+  if (props.activeConnection) {
+    const env = props.activeConnection.enterpriseOne.user.environment
+    return (
+      <Banner
+        tone="success"
+        headline={`Connected to ${props.activeConnection.endpoint}`}
+        guidance={`Signed in as ${props.activeConnection.enterpriseOne.user.userId}${env ? ` (${env})` : ''}.`}
+      />
+    )
+  }
+  if (props.devProxyActive) {
+    return (
+      <Banner
+        tone="info"
+        headline={`Connected via Vite dev AIS proxy${props.devProxyEnv ? ` (${props.devProxyEnv})` : ''}`}
+        guidance="Requests are forwarded server-side using your local .env.local credentials without browser CORS limits. You can still sign in to another AIS server below to override it."
+      />
+    )
+  }
+  return null
+}
+
 /** Standalone Studio sign-in dialog connecting directly to any EnterpriseOne AIS REST server. */
 export function DirectAisConnectModal(handle: Handle<DirectAisConnectModalProps>) {
   const st: DirectAisFormState = {
@@ -247,7 +272,11 @@ export function DirectAisConnectModal(handle: Handle<DirectAisConnectModalProps>
       st.busy = false
       handle.props.onConnected(connection)
     } catch (caught: unknown) {
-      st.error = caught instanceof Error ? caught.message : 'Unable to connect to JD Edwards AIS.'
+      const rawMsg =
+        caught instanceof Error ? caught.message : 'Unable to connect to JD Edwards AIS.'
+      st.error = /could not reach|failed to fetch|network/i.test(rawMsg)
+        ? `${rawMsg} Check that AIS allows browser CORS from this origin and that any self-signed HTTPS certificate is trusted (or use the Vite dev proxy in .env.local).`
+        : rawMsg
       st.busy = false
       rerender()
     }
@@ -289,13 +318,7 @@ export function DirectAisConnectModal(handle: Handle<DirectAisConnectModalProps>
             discover orchestrations, query DataBrowse tables, and test E1 &amp; Android apps without
             deploying Studio inside JAS. Credentials stay in memory for this browser tab only.
           </p>
-          {props.activeConnection ? (
-            <Banner
-              tone="success"
-              headline={`Connected to ${props.activeConnection.endpoint}`}
-              guidance={`Signed in as ${props.activeConnection.enterpriseOne.user.userId}${props.activeConnection.enterpriseOne.user.environment ? ` (${props.activeConnection.enterpriseOne.user.environment})` : ''}.`}
-            />
-          ) : null}
+          {renderConnectionStatusBanner(props)}
           {st.error ? (
             <Banner tone="danger" headline="Connection failed" guidance={st.error} />
           ) : null}

@@ -308,12 +308,12 @@ export function createOfflineTargetEnvClient(
       if (omwObjectName === 'LEX_260101030' || omwObjectName === 'SREQ_260101025') {
         throw new Error(`${omwObjectName} not found in ${targetEnv}`)
       }
-      if (targetEnv === 'JPD920' && omwObjectName === 'NTF_260101012') {
+      if (targetEnv === 'JPD920' && omwObjectName === 'NTF_260101013') {
         throw new Error(`${omwObjectName} not found in ${targetEnv}`)
       }
       const orig = await base.getSingleUdo(udoType, omwObjectName)
       // Simulate realistic drift on P4113 Form Request or main Orchestration in PY/PD
-      if (omwObjectName === 'SREQ_260101011' || omwObjectName === 'ORCH_260101001') {
+      if (omwObjectName === 'SREQ_260101012' || omwObjectName === 'ORCH_260101001') {
         return {
           ...orig,
           description: `${orig.description} (${targetEnv} prior release baseline)`,

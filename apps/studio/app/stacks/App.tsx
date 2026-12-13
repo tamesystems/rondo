@@ -12,7 +12,9 @@ import {
   createStudioReadClient,
   createStudioWriteClient,
   OrchestratorStudio,
+  probeStudioGatewayStatus,
   type OrchestrationDocument,
+  type StudioGatewayStatusInfo,
   type StudioReadClient,
   type StudioWriteClient,
 } from '@tamesystems/rondo-orchestrator'
@@ -27,6 +29,7 @@ import {
   lintStackSpecDeep,
   parseStackSpec,
   resolveStackTargets,
+  SAMPLE_STACKS,
   seedTagSnapshotFromSpec,
   STACK_TARGET_DESCRIPTORS,
   StackRenderer,
@@ -75,6 +78,7 @@ import {
 } from './draft-storage.ts'
 import { ExportHandoffModal, type ExportHandoffResult } from './ExportHandoffModal.tsx'
 import { renderIgnitionSimBar } from './IgnitionSimBar.tsx'
+import { buildLotQaDispositionStack } from './lighthouse-wave3-templates.ts'
 import {
   defaultSimulatorConfig,
   RunSimulatorBar,
@@ -105,6 +109,7 @@ const MODES: readonly (readonly [WorkbenchMode, string, IconName])[] = [
 interface ResolvedConnection {
   readonly enterpriseOne?: EnterpriseOne | undefined
   readonly isOfflineMock: boolean
+  readonly isDevProxy?: boolean | undefined
   readonly error?: string | undefined
 }
 
@@ -126,6 +131,7 @@ function readBakedStack(): StackSpec | undefined {
 function connectEnterpriseOne(): {
   enterpriseOne?: EnterpriseOne | undefined
   isOfflineMock: boolean
+  isDevProxy?: boolean | undefined
 } {
   const host = findHost()
   if (host !== undefined) {
@@ -136,9 +142,10 @@ function connectEnterpriseOne(): {
       return {
         enterpriseOne: {
           client: createHttpOrchestrationClient(config.aisProxyPath),
-          user: { userId: config.devUserId ?? 'DEV_PROXY_USER', environment: 'JDV920' },
+          user: { userId: config.devUserId ?? 'DEV_PROXY_USER', environment: 'Live AIS' },
         },
         isOfflineMock: false,
+        isDevProxy: true,
       }
     }
     return { enterpriseOne: createOfflineEnterpriseOne(config.devUserId), isOfflineMock: true }
@@ -338,6 +345,7 @@ interface ActiveViewOptions {
   readonly catalogIds: readonly string[]
   readonly activeStack: StackSpec | undefined
   readonly e1: EnterpriseOne
+  readonly isOfflineMock: boolean
   readonly studioClient: StudioReadClient
   readonly studioWriteClient: StudioWriteClient
   readonly simulator: SimulatorConfig
@@ -519,6 +527,7 @@ function renderRunStageView(options: ActiveViewOptions, activeStack: StackSpec):
         base={options.e1}
         spec={activeStack}
         config={options.simulator}
+        connectionLabel={options.isOfflineMock ? 'Offline Sandbox' : 'Live AIS'}
         traces={options.traces}
         liveState={options.liveState}
         activeCardTitle={activeCardTitle}
@@ -552,6 +561,7 @@ function renderRunStageView(options: ActiveViewOptions, activeStack: StackSpec):
               </div>
             ) : null}
             <StackRenderer
+              key={`${activeStack.meta.id}:${options.isOfflineMock ? 'offline' : 'live'}`}
               spec={activeStack}
               enterpriseOne={runE1}
               urlSearch={normalizedUrlSearch}
@@ -580,6 +590,7 @@ function renderActiveView(options: ActiveViewOptions): RemixNode {
   const orchestratorNode = showOrch ? (
     <div style={{ display: isOrch ? 'block' : 'none' }} data-orchestrator-keepalive="true">
       <OrchestratorStudio
+        active={isOrch}
         studioClient={options.studioClient}
         studioWriteClient={options.studioWriteClient}
         enterpriseOne={e1}
@@ -667,6 +678,22 @@ function renderActiveView(options: ActiveViewOptions): RemixNode {
   )
 }
 
+function renderSandboxToggleButton(
+  canToggleSandbox: boolean,
+  isOfflineMock: boolean,
+  onToggleSandbox: () => void,
+): RemixNode {
+  if (!canToggleSandbox) {
+    return null
+  }
+  return (
+    <Button size="sm" variant={isOfflineMock ? 'secondary' : 'ghost'} onPress={onToggleSandbox}>
+      <Icon name={isOfflineMock ? 'play' : 'sliders'} size={14} />
+      {isOfflineMock ? 'Use Live AIS' : 'Sandbox'}
+    </Button>
+  )
+}
+
 function renderWorkbenchToolbar(options: {
   readonly catalog: readonly StackSpec[]
   readonly selectedId: string
@@ -675,6 +702,9 @@ function renderWorkbenchToolbar(options: {
   readonly canExport: boolean
   readonly exporting: boolean
   readonly directAisConnected: boolean
+  readonly isOfflineMock: boolean
+  readonly canToggleSandbox: boolean
+  readonly onToggleSandbox: () => void
   readonly onSelectStack: (id: string) => void
   readonly onStartCreate: () => void
   readonly onOpenImport: () => void
@@ -759,6 +789,11 @@ function renderWorkbenchToolbar(options: {
             Promote
           </Button>
         ) : null}
+        {renderSandboxToggleButton(
+          options.canToggleSandbox,
+          options.isOfflineMock,
+          options.onToggleSandbox,
+        )}
         <Button size="sm" variant="ghost" onPress={options.onOpenDirectAis}>
           <Icon name="external" size={14} />
           {options.directAisConnected ? 'AIS Connected' : 'Connect AIS'}
@@ -834,7 +869,7 @@ async function exportStackArchive(spec: StackSpec, version: string): Promise<Exp
       notice: {
         tone: 'info',
         headline: `Downloaded ${jsonOut.filename}`,
-        guidance: `Run \`pnpm stack:bake ${jsonOut.filename}\` or export from a built Classic Page (\`pnpm e1:shell stacks\`) to download the full Oracle Classic Page \`.zip\`.`,
+        guidance: `Run \`pnpm stack:bake ${jsonOut.filename}\` or export from a built Classic Page (\`pnpm e1:shell studio\`) to download the full Oracle Classic Page \`.zip\`.`,
       },
       handoff: {
         kind: 'json',
@@ -894,6 +929,9 @@ function renderBakedPage(
 
 interface WorkbenchState {
   fallback: ResolvedConnection | undefined
+  offlineHost: EnterpriseOne | undefined
+  devStudioGateway: StudioGatewayStatusInfo | undefined
+  devGatewayProbed: boolean
   catalog: StackSpec[]
   selectedId: string
   activeMode: WorkbenchMode
@@ -940,13 +978,50 @@ function readInitialModeFromUrl(): WorkbenchMode {
   return 'run'
 }
 
-function createWorkbenchState(): WorkbenchState {
+function isMockOnlySample(spec: StackSpec | undefined): boolean {
+  if (spec === undefined) {
+    return false
+  }
+  if (!SAMPLE_STACKS.some((sample) => sample.meta.id === spec.meta.id)) {
+    return false
+  }
+  return Object.values(spec.orchestrations).some(
+    (b) => b.dataService === undefined && b.name.startsWith('DEMO_ORCH_'),
+  )
+}
+
+function ensureLiveFriendlyDefault(
+  catalog: readonly StackSpec[],
+  selectedId: string,
+): { readonly catalog: StackSpec[]; readonly selectedId: string } {
+  const active = catalog.find((item) => item.meta.id === selectedId) ?? catalog[0]
+  if (!isMockOnlySample(active)) {
+    return { catalog: [...catalog], selectedId }
+  }
+  const existingLive = catalog.find((item) => item.meta.id === 'ba-lot-qa-disposition')
+  if (existingLive !== undefined) {
+    return { catalog: [...catalog], selectedId: existingLive.meta.id }
+  }
+  const liveDefault = buildLotQaDispositionStack(new Set(catalog.map((s) => s.meta.id)))
+  return { catalog: [liveDefault, ...catalog], selectedId: liveDefault.meta.id }
+}
+
+function createWorkbenchState(hasProvidedHost: boolean): WorkbenchState {
   const initial = loadDraftCatalog()
   const initialMode = readInitialModeFromUrl()
+  const isLiveStart =
+    !hasProvidedHost &&
+    (findHost() !== undefined || (import.meta.env.DEV && config.aisProxyPath !== undefined))
+  const resolved = isLiveStart
+    ? ensureLiveFriendlyDefault(initial.catalog, initial.selectedId)
+    : initial
   return {
     fallback: undefined,
-    catalog: initial.catalog,
-    selectedId: initial.selectedId,
+    offlineHost: undefined,
+    devStudioGateway: undefined,
+    devGatewayProbed: false,
+    catalog: resolved.catalog,
+    selectedId: resolved.selectedId,
     activeMode: initialMode,
     orchestratorMounted: initialMode === 'orchestrator',
     creating: false,
@@ -980,32 +1055,126 @@ function createWorkbenchState(): WorkbenchState {
   }
 }
 
-function resolveStudioClients(st: WorkbenchState): {
+function probeDevStudioGateway(st: WorkbenchState, onRender: () => void): void {
+  if (
+    st.devGatewayProbed ||
+    !import.meta.env.DEV ||
+    import.meta.env.MODE === 'test' ||
+    config.aisProxyPath === undefined ||
+    findHost() !== undefined
+  ) {
+    return
+  }
+  st.devGatewayProbed = true
+  void probeStudioGatewayStatus('/api/studio').then((data) => {
+    if (data === undefined) {
+      return
+    }
+    st.devStudioGateway = data
+    if (st.fallback?.isDevProxy && st.fallback.enterpriseOne !== undefined) {
+      st.fallback = {
+        ...st.fallback,
+        enterpriseOne: {
+          ...st.fallback.enterpriseOne,
+          user: {
+            ...st.fallback.enterpriseOne.user,
+            environment: data.environment,
+            ...(data.username ? { userId: data.username } : {}),
+          },
+        },
+      }
+      st.simulator = undefined
+    }
+    onRender()
+  })
+}
+
+function buildDirectStudioClients(
+  session: NonNullable<DirectAisConnection['tokenSession']>,
+  st: WorkbenchState,
+  onRender: () => void,
+): { readonly readClient: StudioReadClient; readonly writeClient: StudioWriteClient } {
+  const allowInsecureHttp =
+    session.endpoint.startsWith('http://localhost') ||
+    session.endpoint.startsWith('http://127.0.0.1')
+  const onSessionExpired = () => {
+    st.directAisModalOpen = true
+    st.exportNotice = {
+      tone: 'warning',
+      headline: 'EnterpriseOne Studio session expired',
+      guidance: 'Re-authenticate to JD Edwards AIS to continue inspecting or saving UDOs.',
+    }
+    onRender()
+  }
+  const studioSession = {
+    endpoint: session.endpoint,
+    token: session.token,
+    username: session.user.userId,
+    environment: session.user.environment ?? 'JDV920',
+    role: session.user.role ?? '*ALL',
+    deviceName: session.deviceName,
+  }
+  const readClient = createStudioReadClient({
+    allowInsecureHttp,
+    session: studioSession,
+    onSessionExpired,
+  })
+  const writeClient = createStudioWriteClient({
+    allowInsecureHttp,
+    session: studioSession,
+    readClient,
+    onSessionExpired,
+  })
+  return { readClient, writeClient }
+}
+
+function buildDevGatewayStudioClients(gw: StudioGatewayStatusInfo): {
+  readonly readClient: StudioReadClient
+  readonly writeClient: StudioWriteClient
+} {
+  const studioSession = {
+    endpoint: gw.mountPath,
+    token: '',
+    username: gw.username ?? config.devUserId ?? 'JDE',
+    environment: gw.environment,
+    role: '*ALL',
+    deviceName: 'JDE__Studio',
+  }
+  const readClient = createStudioReadClient({ session: studioSession })
+  const writeClient = createStudioWriteClient({
+    session: studioSession,
+    readClient,
+    policy: gw.writesAllowed ? undefined : { allowedEnvironmentPattern: /^$/ },
+  })
+  return { readClient, writeClient }
+}
+
+function resolveStudioClients(
+  st: WorkbenchState,
+  isOfflineMock: boolean,
+  onRender: () => void,
+): {
   readonly readClient: StudioReadClient
   readonly writeClient: StudioWriteClient
 } {
   const session = st.directConnection?.tokenSession
-  const nextKey = session ? `${session.endpoint}|${session.token}` : 'offline'
+  const gw = !isOfflineMock ? st.devStudioGateway : undefined
+  let nextKey = 'offline'
+  if (session) {
+    nextKey = `direct:${session.endpoint}|${session.token}`
+  } else if (gw?.hasDevAuth) {
+    nextKey = `gateway:${gw.mountPath}|${gw.environment}|${gw.writesAllowed}`
+  }
   if (st.studioClientKey !== nextKey) {
     st.studioClientKey = nextKey
     if (session) {
-      const allowInsecureHttp =
-        session.endpoint.startsWith('http://localhost') ||
-        session.endpoint.startsWith('http://127.0.0.1')
-      const studioSession = {
-        endpoint: session.endpoint,
-        token: session.token,
-        username: session.user.userId,
-        environment: session.user.environment ?? 'JDV920',
-        role: session.user.role ?? '*ALL',
-        deviceName: session.deviceName,
-      }
-      st.studioClient = createStudioReadClient({ allowInsecureHttp, session: studioSession })
-      st.studioWriteClient = createStudioWriteClient({
-        allowInsecureHttp,
-        session: studioSession,
-        readClient: st.studioClient,
-      })
+      const built = buildDirectStudioClients(session, st, onRender)
+      st.studioClient = built.readClient
+      st.studioWriteClient = built.writeClient
+    } else if (gw?.hasDevAuth) {
+      const built = buildDevGatewayStudioClients(gw)
+      st.studioClient = built.readClient
+      st.studioWriteClient = built.writeClient
     } else {
       st.studioClient = createOfflineStudioClient()
       st.studioWriteClient = createOfflineStudioWriteClient()
@@ -1057,14 +1226,40 @@ function createStackSpecFromOrchestration(
   return applyGeneratedCardToSpec(baseSpec, generated)
 }
 
+function resetRuntimeStateForStack(st: WorkbenchState, stack: StackSpec | undefined): void {
+  st.runTraces = []
+  st.liveState = undefined
+  st.activeRunCardId = undefined
+  st.inspectMode = false
+  st.pendingDesignSelection = undefined
+  st.simulatedScan = undefined
+  if (stack === undefined) {
+    st.previewMode = 'desktop'
+    return
+  }
+  const targets = resolveStackTargets(stack)
+  if (targets.length === 1 && targets[0] === 'ignition') {
+    st.previewMode = 'ignition'
+    st.ignitionTagBridge.setSnapshot(seedTagSnapshotFromSpec(stack))
+  } else if (st.previewMode === 'ignition') {
+    st.ignitionTagBridge.setSnapshot(seedTagSnapshotFromSpec(stack))
+  } else {
+    st.previewMode = 'desktop'
+  }
+}
+
 function upsertCatalogStack(st: WorkbenchState, next: StackSpec, switchToRun: boolean): void {
   const idx = st.catalog.findIndex((item) => item.meta.id === next.meta.id)
+  const switchedStack = st.selectedId !== next.meta.id
   st.catalog =
     idx >= 0 ? st.catalog.map((item, i) => (i === idx ? next : item)) : [next, ...st.catalog]
   st.selectedId = next.meta.id
   st.creating = false
   if (switchToRun) {
     st.activeMode = 'run'
+  }
+  if (switchedStack) {
+    resetRuntimeStateForStack(st, next)
   }
   st.exportNotice = undefined
   saveDraftCatalog(st.catalog, st.selectedId)
@@ -1246,25 +1441,37 @@ function selectWorkbenchStack(st: WorkbenchState, value: string, onRender: () =>
   st.selectedId = value
   st.creating = false
   st.exportNotice = undefined
-  st.runTraces = []
-  st.liveState = undefined
-  st.activeRunCardId = undefined
+  const nextStack = st.catalog.find((item) => item.meta.id === value)
+  resetRuntimeStateForStack(st, nextStack)
   saveDraftCatalog(st.catalog, st.selectedId)
   onRender()
 }
 
-function renderWorkbenchDirectAisModal(st: WorkbenchState, onRender: () => void): RemixNode {
+function renderWorkbenchDirectAisModal(
+  st: WorkbenchState,
+  conn: ResolvedConnection,
+  onRender: () => void,
+): RemixNode {
   if (!st.directAisModalOpen) {
     return null
   }
   return (
     <DirectAisConnectModal
       activeConnection={st.directConnection}
+      devProxyActive={conn.isDevProxy === true}
+      devProxyEnv={st.devStudioGateway?.environment ?? conn.enterpriseOne?.user.environment}
       onConnected={(connection) => {
         st.directConnection = connection
         st.directAisModalOpen = false
         st.offlineSandboxActive = false
         st.simulator = undefined
+        const safe = ensureLiveFriendlyDefault(st.catalog, st.selectedId)
+        st.catalog = safe.catalog
+        st.selectedId = safe.selectedId
+        resetRuntimeStateForStack(
+          st,
+          st.catalog.find((s) => s.meta.id === st.selectedId),
+        )
         st.exportNotice = {
           tone: 'success',
           headline: `Connected to JD Edwards AIS (${connection.endpoint})`,
@@ -1362,6 +1569,7 @@ function buildActiveViewOptions(
   st: WorkbenchState,
   activeStack: StackSpec | undefined,
   e1: EnterpriseOne,
+  isOfflineMock: boolean,
   stackActions: StackLifecycleActions,
   onRender: () => void,
 ): ActiveViewOptions {
@@ -1373,8 +1581,9 @@ function buildActiveViewOptions(
     catalogIds: st.catalog.map((item) => item.meta.id),
     activeStack,
     e1,
-    studioClient: resolveStudioClients(st).readClient,
-    studioWriteClient: resolveStudioClients(st).writeClient,
+    isOfflineMock,
+    studioClient: resolveStudioClients(st, isOfflineMock, onRender).readClient,
+    studioWriteClient: resolveStudioClients(st, isOfflineMock, onRender).writeClient,
     simulator: st.simulator ?? defaultSimulatorConfig(e1),
     traces: st.runTraces,
     liveState: st.liveState,
@@ -1579,11 +1788,121 @@ function renderWorkbenchGovernanceModals(
   )
 }
 
+function canToggleDevSandbox(st: WorkbenchState, hasProvidedHost: boolean): boolean {
+  return (
+    st.directConnection === undefined &&
+    !hasProvidedHost &&
+    findHost() === undefined &&
+    import.meta.env.DEV &&
+    config.aisProxyPath !== undefined
+  )
+}
+
+function toggleDevSandbox(st: WorkbenchState, onRender: () => void): void {
+  st.offlineSandboxActive = !st.offlineSandboxActive
+  st.simulator = undefined
+  st.runTraces = []
+  st.liveState = undefined
+  st.offlineNoticeDismissed = false
+  onRender()
+}
+
+function renderWorkbenchConnectedBody(options: {
+  readonly st: WorkbenchState
+  readonly conn: ResolvedConnection
+  readonly e1: EnterpriseOne
+  readonly activeStack: StackSpec | undefined
+  readonly canExport: boolean
+  readonly hasProvidedHost: boolean
+  readonly stackActions: StackLifecycleActions
+  readonly handleExport: (spec: StackSpec) => Promise<void>
+  readonly onRender: () => void
+}): RemixNode {
+  const {
+    st,
+    conn,
+    e1,
+    activeStack,
+    canExport,
+    hasProvidedHost,
+    stackActions,
+    handleExport,
+    onRender,
+  } = options
+  return (
+    <div mix={shellGrid}>
+      {renderWorkbenchNotices(
+        conn.isOfflineMock,
+        st.offlineNoticeDismissed,
+        () => {
+          st.offlineNoticeDismissed = true
+          onRender()
+        },
+        st.exportNotice,
+      )}
+      {renderWorkbenchToolbar({
+        catalog: st.catalog,
+        selectedId: st.selectedId,
+        mode: st.activeMode,
+        creating: st.creating,
+        canExport,
+        exporting: st.exporting,
+        directAisConnected: st.directConnection !== undefined || conn.isDevProxy === true,
+        isOfflineMock: conn.isOfflineMock,
+        canToggleSandbox: canToggleDevSandbox(st, hasProvidedHost),
+        onToggleSandbox: () => toggleDevSandbox(st, onRender),
+        onSelectStack: (value) => selectWorkbenchStack(st, value, onRender),
+        onStartCreate: () => {
+          st.creating = true
+          onRender()
+        },
+        onOpenImport: () => {
+          st.importModalOpen = true
+          onRender()
+        },
+        onOpenDirectAis: () => {
+          st.directAisModalOpen = true
+          onRender()
+        },
+        onOpenHealthCheck: () => {
+          st.healthModalOpen = true
+          onRender()
+        },
+        onOpenPromotion: () => {
+          st.promotionModalOpen = true
+          onRender()
+        },
+        onSelectMode: (mode) => {
+          st.creating = false
+          st.activeMode = mode
+          if (mode === 'orchestrator') {
+            st.orchestratorMounted = true
+          }
+          onRender()
+        },
+        onExport: () => {
+          if (activeStack !== undefined) {
+            void handleExport(activeStack)
+          }
+        },
+      })}
+      {renderActiveView(
+        buildActiveViewOptions(st, activeStack, e1, conn.isOfflineMock, stackActions, onRender),
+      )}
+      {renderWorkbenchExportModal(st, activeStack, (s) => void handleExport(s), onRender)}
+      {renderWorkbenchImportModal(st, onRender)}
+      {renderWorkbenchDirectAisModal(st, conn, onRender)}
+      {renderWorkbenchGovernanceModals(st, activeStack, e1, onRender)}
+    </div>
+  )
+}
+
 /** E1 Stacks Classic Page: runs standalone when baked via `./stack.js`, or as the full Workbench. */
 export function StacksWorkbenchApp(handle: Handle<StacksWorkbenchAppProps>) {
-  const st = createWorkbenchState()
+  const st = createWorkbenchState(handle.props.enterpriseOne !== undefined)
   let theme: ThemeMode = readSavedTheme()
   const onRender = () => requestRender(handle)
+  probeDevStudioGateway(st, onRender)
   const unsubIgnitionTags = st.ignitionTagBridge.subscribe(onRender)
   handle.signal.addEventListener('abort', unsubIgnitionTags, { once: true })
   const toggleTheme = () => {
@@ -1602,7 +1921,8 @@ export function StacksWorkbenchApp(handle: Handle<StacksWorkbenchAppProps>) {
       return { enterpriseOne: provided, isOfflineMock: false }
     }
     if (st.offlineSandboxActive) {
-      return { enterpriseOne: createOfflineEnterpriseOne(config.devUserId), isOfflineMock: true }
+      st.offlineHost ??= createOfflineEnterpriseOne(config.devUserId)
+      return { enterpriseOne: st.offlineHost, isOfflineMock: true }
     }
     st.fallback ??= tryConnectEnterpriseOne()
     return st.fallback
@@ -1654,68 +1974,20 @@ export function StacksWorkbenchApp(handle: Handle<StacksWorkbenchAppProps>) {
                 onRender()
               },
             })}
-            {renderWorkbenchDirectAisModal(st, onRender)}
+            {renderWorkbenchDirectAisModal(st, conn, onRender)}
           </>
         ) : (
-          <div mix={shellGrid}>
-            {renderWorkbenchNotices(
-              conn.isOfflineMock,
-              st.offlineNoticeDismissed,
-              () => {
-                st.offlineNoticeDismissed = true
-                onRender()
-              },
-              st.exportNotice,
-            )}
-            {renderWorkbenchToolbar({
-              catalog: st.catalog,
-              selectedId: st.selectedId,
-              mode: st.activeMode,
-              creating: st.creating,
-              canExport,
-              exporting: st.exporting,
-              directAisConnected: st.directConnection !== undefined,
-              onSelectStack: (value) => selectWorkbenchStack(st, value, onRender),
-              onStartCreate: () => {
-                st.creating = true
-                onRender()
-              },
-              onOpenImport: () => {
-                st.importModalOpen = true
-                onRender()
-              },
-              onOpenDirectAis: () => {
-                st.directAisModalOpen = true
-                onRender()
-              },
-              onOpenHealthCheck: () => {
-                st.healthModalOpen = true
-                onRender()
-              },
-              onOpenPromotion: () => {
-                st.promotionModalOpen = true
-                onRender()
-              },
-              onSelectMode: (mode) => {
-                st.creating = false
-                st.activeMode = mode
-                if (mode === 'orchestrator') {
-                  st.orchestratorMounted = true
-                }
-                onRender()
-              },
-              onExport: () => {
-                if (activeStack !== undefined) {
-                  void handleExport(activeStack)
-                }
-              },
-            })}
-            {renderActiveView(buildActiveViewOptions(st, activeStack, e1, stackActions, onRender))}
-            {renderWorkbenchExportModal(st, activeStack, (s) => void handleExport(s), onRender)}
-            {renderWorkbenchImportModal(st, onRender)}
-            {renderWorkbenchDirectAisModal(st, onRender)}
-            {renderWorkbenchGovernanceModals(st, activeStack, e1, onRender)}
-          </div>
+          renderWorkbenchConnectedBody({
+            st,
+            conn,
+            e1,
+            activeStack,
+            canExport,
+            hasProvidedHost: handle.props.enterpriseOne !== undefined,
+            stackActions,
+            handleExport,
+            onRender,
+          })
         )}
       </PageShell>
     )

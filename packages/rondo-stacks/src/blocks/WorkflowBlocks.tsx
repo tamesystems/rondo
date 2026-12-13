@@ -15,6 +15,7 @@ import {
 } from '@tamesystems/rondo-ui'
 
 import { evaluateApprovalDecision, type ApprovalSlaStatus } from '../approvals.ts'
+import { formatCellValue } from '../table-utils.ts'
 import { selectAttachmentsViewModel, uiStateKey } from '../block-viewmodels.ts'
 import {
   evaluatePredicate,
@@ -377,8 +378,7 @@ function renderAttachmentNoteComposer(options: {
   const handleSave = () => {
     if (nativeMo && callbacks.onAddNativeAttachmentNote) {
       const keys = nativeMo.keyInputs.map((expr) => evaluateText(expr, ctx))
-      callbacks.onSetState(draftKey, '')
-      callbacks.onAddNativeAttachmentNote(stateKey, nativeMo.structure, keys, draftText)
+      callbacks.onAddNativeAttachmentNote(stateKey, nativeMo.structure, keys, draftText, draftKey)
       return
     }
     callbacks.onRunActions([
@@ -995,54 +995,69 @@ function renderDecisionBadges(
   )
 }
 
+function makeDecisionAction(
+  binding: string,
+  inputs: NonNullable<BlockCallbacks['approvals']>[string]['approveInputs'],
+  reasonKey: string,
+): StackAction {
+  return {
+    type: 'callOrchestration',
+    binding,
+    inputs,
+    confirm: true,
+    onSuccess: [{ type: 'setState', key: reasonKey, value: '' }],
+  }
+}
+
 function renderDecisionActions(options: {
   readonly policy: NonNullable<BlockCallbacks['approvals']>[string]
+  readonly reasonKey: string
   readonly disabled: boolean
   readonly authorized: boolean
   readonly reasonText: string
   readonly callbacks: BlockCallbacks
 }): RemixNode {
-  const { policy, disabled, authorized, reasonText, callbacks } = options
+  const { policy, reasonKey, disabled, authorized, reasonText, callbacks } = options
   const rejectBinding = policy.rejectBinding?.trim() ?? ''
   const requireReason = policy.requireReasonOnReject !== false
-  const canReject = rejectBinding !== '' && (!requireReason || reasonText.trim() !== '')
+  const missingRejectReason = requireReason && reasonText.trim() === ''
+  const canReject = rejectBinding !== '' && !missingRejectReason
   return (
-    <div mix={actionRow}>
-      <Button
-        size="sm"
-        variant="primary"
-        disabled={disabled || !authorized}
-        onPress={() =>
-          callbacks.onRunActions([
-            {
-              type: 'callOrchestration',
-              binding: policy.approveBinding,
-              inputs: policy.approveInputs,
-              confirm: true,
-            },
-          ])
-        }
-      >
-        Approve
-      </Button>
-      {rejectBinding !== '' ? (
+    <div mix={decisionActionWrap}>
+      <div mix={actionRow}>
         <Button
           size="sm"
-          variant="danger"
-          disabled={disabled || !authorized || !canReject}
+          variant="primary"
+          disabled={disabled || !authorized}
           onPress={() =>
             callbacks.onRunActions([
-              {
-                type: 'callOrchestration',
-                binding: rejectBinding,
-                inputs: policy.rejectInputs ?? policy.approveInputs,
-                confirm: true,
-              },
+              makeDecisionAction(policy.approveBinding, policy.approveInputs, reasonKey),
             ])
           }
         >
-          Reject
+          Approve
         </Button>
+        {rejectBinding !== '' ? (
+          <Button
+            size="sm"
+            variant="danger"
+            disabled={disabled || !authorized || !canReject}
+            onPress={() =>
+              callbacks.onRunActions([
+                makeDecisionAction(
+                  rejectBinding,
+                  policy.rejectInputs ?? policy.approveInputs,
+                  reasonKey,
+                ),
+              ])
+            }
+          >
+            Reject
+          </Button>
+        ) : null}
+      </div>
+      {authorized && rejectBinding !== '' && missingRejectReason ? (
+        <p mix={muted}>Enter a justification above to enable Reject.</p>
       ) : null}
     </div>
   )
@@ -1050,12 +1065,16 @@ function renderDecisionActions(options: {
 
 function formatEscalationNote(
   decision: ReturnType<typeof evaluateApprovalDecision>,
+  callbacks: BlockCallbacks,
 ): string | undefined {
   if (decision.authorized || decision.requiredTier === undefined) {
     return undefined
   }
   if (decision.hasAmount) {
-    return `Role "${decision.requiredTier.role}" is required to approve $${decision.amount.toLocaleString('en-US')}.`
+    const formatted = formatCellValue(decision.amount, 'currency', {
+      localePrefs: callbacks.localePrefs,
+    })
+    return `Role "${decision.requiredTier.role}" is required to approve ${formatted}.`
   }
   return `Approval requires the "${decision.requiredTier.role}" role (${decision.requiredTier.label}).`
 }
@@ -1083,7 +1102,7 @@ export function renderDecisionBarBlock(
   const reasonText = formatDisplayValue(readPath(ctx.state, reasonKey))
   const disabled = callbacks.editor !== undefined || callbacks.busy
   const requireReason = policy.requireReasonOnReject !== false
-  const escalationNote = formatEscalationNote(decision)
+  const escalationNote = formatEscalationNote(decision, callbacks)
 
   return (
     <section
@@ -1108,6 +1127,7 @@ export function renderDecisionBarBlock(
       />
       {renderDecisionActions({
         policy,
+        reasonKey,
         disabled,
         authorized: decision.authorized,
         reasonText,
@@ -1118,6 +1138,7 @@ export function renderDecisionBarBlock(
 }
 
 const decisionCard = css({ display: 'grid', gap: '10px', padding: '12px' })
+const decisionActionWrap = css({ display: 'grid', gap: '6px' })
 const decisionHeader = css({
   display: 'flex',
   alignItems: 'center',

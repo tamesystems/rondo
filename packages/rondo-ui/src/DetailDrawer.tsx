@@ -1,6 +1,7 @@
 import { css, on, ref, type Handle, type RemixNode } from 'remix/component'
 
 import { Icon } from './icons.tsx'
+import { isTopOverlayLayer, registerOverlayLayer } from './overlay-stack.ts'
 import { color, density, elevation, typeScale, zIndex } from './styles.ts'
 
 export interface DetailDrawerProps {
@@ -46,6 +47,8 @@ export function DetailDrawer(handle: Handle<DetailDrawerProps>) {
     typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
       ? document.activeElement
       : undefined
+  const layerId = `drawer:${handle.id}`
+  const unregisterLayer = registerOverlayLayer(layerId)
   let panelEl: HTMLElement | undefined
   let didInitialFocus = false
 
@@ -54,11 +57,14 @@ export function DetailDrawer(handle: Handle<DetailDrawerProps>) {
       'keydown',
       (event: KeyboardEvent) => {
         if (event.key === 'Escape') {
+          if (!isTopOverlayLayer(layerId)) {
+            return
+          }
           event.stopPropagation()
           handle.props.onClose()
           return
         }
-        if (event.key === 'Tab' && panelEl !== undefined) {
+        if (event.key === 'Tab' && panelEl !== undefined && isTopOverlayLayer(layerId)) {
           trapTabKey(event, panelEl)
         }
       },
@@ -69,6 +75,7 @@ export function DetailDrawer(handle: Handle<DetailDrawerProps>) {
   handle.signal.addEventListener(
     'abort',
     () => {
+      unregisterLayer()
       if (previouslyFocused !== undefined && previouslyFocused.isConnected) {
         previouslyFocused.focus()
       }

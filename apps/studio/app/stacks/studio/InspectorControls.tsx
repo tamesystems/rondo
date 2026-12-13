@@ -163,7 +163,7 @@ export function collectBindableValues(
     token: '{{user.userId}}',
     label: 'Signed-in user ID',
     category: 'User & E1',
-    valuePreview: 'LMURDOCK',
+    valuePreview: 'JDE_USER',
     ruleRef: 'user:userId',
   })
   seen.set('today', {
@@ -311,7 +311,7 @@ export function renderBindingPreviewChip(options: {
   const state = mergedPreviewState(options.spec, options.previewState)
   const resolved = evaluateText(options.expr, {
     state,
-    user: { userId: 'LMURDOCK', environment: 'JDV920' },
+    user: { userId: 'JDE_USER', environment: 'JDV920' },
   }).trim()
   return (
     <p mix={livePreviewChip}>

@@ -1,6 +1,10 @@
 import { css, on, type Handle } from 'remix/component'
 
-import { OutcomeUnknownError, type EnterpriseOne } from '@tamesystems/rondo-host'
+import {
+  OutcomeUnknownError,
+  wrapOrchestrationClient,
+  type EnterpriseOne,
+} from '@tamesystems/rondo-host'
 import {
   classifyJdeOutcome,
   detectReplyShape,
@@ -127,48 +131,91 @@ function parseSimCafeOneMap(raw: string | undefined): Record<string, string> {
   return out
 }
 
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms))
+function buildEnvOptions(currentEnv: string): readonly { value: string; label: string }[] {
+  const base = [
+    { value: 'JDV920', label: 'JDV920 (Development)' },
+    { value: 'JPY920', label: 'JPY920 (Prototype)' },
+    { value: 'JPD920', label: 'JPD920 (Production)' },
+  ]
+  const clean = currentEnv.trim()
+  if (clean !== '' && !base.some((o) => o.value === clean)) {
+    return [{ value: clean, label: `${clean} (Active)` }, ...base]
+  }
+  return base
 }
 
-async function executeSimulatedCall(
-  base: EnterpriseOne,
+function describeServiceTarget(service: string, payload: unknown): string {
+  if (
+    typeof payload === 'object' &&
+    payload !== null &&
+    typeof (payload as { targetName?: unknown }).targetName === 'string'
+  ) {
+    return `${service} (${(payload as { targetName: string }).targetName})`
+  }
+  return service
+}
+
+function isMutatingAisService(service: string): boolean {
+  const lower = service.toLowerCase()
+  return (
+    lower.includes('addtext') ||
+    lower.includes('upload') ||
+    lower.includes('formservice') ||
+    lower.includes('appstack') ||
+    lower.includes('report/execute')
+  )
+}
+
+function resolveSimulatedMode(
+  call: { readonly kind: 'orchestration' | 'service'; readonly target: string },
+  mutationNames?: ReadonlySet<string>,
+): 'read' | 'write' {
+  if (call.kind === 'service') {
+    return isMutatingAisService(call.target) ? 'write' : 'read'
+  }
+  return mutationNames?.has(call.target) ? 'write' : 'read'
+}
+
+async function runSimulatedInterceptorCall(
   sim: SimulatorConfig,
-  mutationNames: ReadonlySet<string> | undefined,
-  orchestration: string,
-  payload: Parameters<EnterpriseOne['client']['invoke']>[1],
-): Promise<{ readonly reply: unknown; readonly dryRun?: boolean | undefined }> {
-  if (sim.network === 'dryRun' && mutationNames?.has(orchestration)) {
+  mode: 'read' | 'write',
+  label: string,
+  payload: unknown,
+  next: () => Promise<unknown>,
+): Promise<{ readonly reply: unknown; readonly dryRun: boolean }> {
+  if (sim.network === 'dryRun' && mode === 'write') {
     return {
       dryRun: true,
       reply: {
         jde__status: 'SUCCESS',
         dryRun: true,
-        orchestration,
+        orchestration: label,
+        message: `Dry-run simulated ${label} (no live JD Edwards write was sent).`,
         payload,
-        message: `Dry-run intercepted ${orchestration} — no EnterpriseOne records were changed.`,
       },
     }
   }
   if (sim.network === 'slow') {
-    await delay(1_500)
-    return { reply: await base.client.invoke(orchestration, payload) }
+    await new Promise((resolve) => setTimeout(resolve, 1_500))
   }
   if (sim.network === 'error') {
     return {
+      dryRun: false,
       reply: {
         status: 'ERROR',
-        message: `Simulated EnterpriseOne rejection from ${orchestration}.`,
+        message: `Simulated JDE error from ${label}.`,
+        sysErrors: [{ TITLE: 'Simulated failure', DESC: `Rejected ${label} for testing.` }],
       },
     }
   }
   if (sim.network === 'unknown') {
     throw new OutcomeUnknownError(
-      `Simulated timeout waiting for ${orchestration}. Check EnterpriseOne before retrying.`,
+      `Simulated network timeout from ${label} — verify EnterpriseOne before retrying.`,
     )
   }
-  if (sim.network === 'empty') {
+  if (sim.network === 'empty' && mode === 'read') {
     return {
+      dryRun: false,
       reply: {
         jde__status: 'SUCCESS',
         ServiceRequest1: { fs_DATABROWSE_EMPTY: { data: { gridData: { rowset: [] } } } },
@@ -176,10 +223,10 @@ async function executeSimulatedCall(
       },
     }
   }
-  return { reply: await base.client.invoke(orchestration, payload) }
+  return { dryRun: false, reply: await next() }
 }
 
-/** Wraps an EnterpriseOne connection with optional Studio Run-mode fault injection, dry-run writes, and call tracing. */
+/** Wraps an EnterpriseOne connection with optional Studio Run-mode fault injection, dry-run writes, and call tracing for both `invoke` and `callAISService`. */
 export function wrapSimulatedEnterpriseOne(
   base: EnterpriseOne,
   sim: SimulatorConfig,
@@ -205,51 +252,44 @@ export function wrapSimulatedEnterpriseOne(
             simCafeOne[keyOrId.trim()] ?? base.readCafeOneInterconnect?.(keyOrId, byDesc),
         }
       : {}),
-    client: {
-      ...base.client,
-      async invoke(orchestration, payload) {
-        const started = Date.now()
-        const mode: 'read' | 'write' = mutationNames?.has(orchestration) ? 'write' : 'read'
-        const id = `trace-${++traceSeq}`
-        try {
-          const result = await executeSimulatedCall(
-            base,
-            sim,
-            mutationNames,
-            orchestration,
-            payload,
-          )
-          const parsed = result.dryRun
-            ? { status: 'dryRun' as const, rowCount: undefined }
-            : detectReplyOutcome(result.reply)
-          onTrace?.({
-            id,
-            time: formatTraceTime(),
-            orchestration,
-            mode,
-            status: parsed.status,
-            durationMs: Date.now() - started,
-            rowCount: parsed.rowCount,
-            inputs: payload,
-            reply: result.reply,
-          })
-          return result.reply
-        } catch (caught: unknown) {
-          const status = caught instanceof OutcomeUnknownError ? 'unknown' : 'error'
-          onTrace?.({
-            id,
-            time: formatTraceTime(),
-            orchestration,
-            mode,
-            status,
-            durationMs: Date.now() - started,
-            inputs: payload,
-            errorMessage: caught instanceof Error ? caught.message : String(caught),
-          })
-          throw caught
-        }
-      },
-    },
+    client: wrapOrchestrationClient(base.client, async (call, next) => {
+      const started = Date.now()
+      const mode = resolveSimulatedMode(call, mutationNames)
+      const label =
+        call.kind === 'service' ? describeServiceTarget(call.target, call.payload) : call.target
+      const id = `trace-${++traceSeq}`
+      try {
+        const result = await runSimulatedInterceptorCall(sim, mode, label, call.payload, next)
+        const parsed = result.dryRun
+          ? { status: 'dryRun' as const, rowCount: undefined }
+          : detectReplyOutcome(result.reply)
+        onTrace?.({
+          id,
+          time: formatTraceTime(),
+          orchestration: label,
+          mode,
+          status: parsed.status,
+          durationMs: Date.now() - started,
+          rowCount: parsed.rowCount,
+          inputs: call.payload,
+          reply: result.reply,
+        })
+        return result.reply
+      } catch (caught: unknown) {
+        const status = caught instanceof OutcomeUnknownError ? 'unknown' : 'error'
+        onTrace?.({
+          id,
+          time: formatTraceTime(),
+          orchestration: label,
+          mode,
+          status,
+          durationMs: Date.now() - started,
+          inputs: call.payload,
+          errorMessage: caught instanceof Error ? caught.message : String(caught),
+        })
+        throw caught
+      }
+    }),
   }
 }
 
@@ -269,6 +309,7 @@ export interface RunSimulatorBarProps {
   readonly onFixBindingInDesign?: ((bindingKey: string) => void) | undefined
   readonly inspectMode?: boolean | undefined
   readonly onToggleInspectMode?: (() => void) | undefined
+  readonly connectionLabel?: string | undefined
 }
 
 const NETWORK_LABELS: Record<SimulatedNetworkMode, string> = {
@@ -563,11 +604,7 @@ function renderSimulatorControls(
           id="sim-env"
           label="Simulated environment"
           value={config.environment}
-          options={[
-            { value: 'JDV920', label: 'JDV920 (Development)' },
-            { value: 'JPY920', label: 'JPY920 (Prototype)' },
-            { value: 'JPD920', label: 'JPD920 (Production)' },
-          ]}
+          options={buildEnvOptions(config.environment)}
           onChange={(environment) => onChange({ ...config, environment })}
         />
         <TextField
@@ -776,6 +813,7 @@ function renderSmokeCheckButton(
 
 function renderSimulatorTopRow(options: {
   readonly active: boolean
+  readonly connectionLabel: string
   readonly panel: SimulatorPanel
   readonly summaryText: string
   readonly traceCount: number
@@ -790,6 +828,7 @@ function renderSimulatorTopRow(options: {
 }) {
   const {
     active,
+    connectionLabel,
     panel,
     summaryText,
     traceCount,
@@ -806,7 +845,7 @@ function renderSimulatorTopRow(options: {
     <div mix={simTopRow}>
       <div mix={simSummary}>
         <Icon name="sliders" size={13} color={active ? color.warning : color.textSecondary} />
-        <span mix={simTitle}>Simulator</span>
+        <span mix={simTitle}>{active ? 'Simulator' : connectionLabel}</span>
         {active ? (
           <StatusBadge tone="warning" icon="alert" label={summaryText} />
         ) : (
@@ -883,6 +922,7 @@ export function RunSimulatorBar(handle: Handle<RunSimulatorBarProps>) {
       onFixBindingInDesign,
       inspectMode = false,
       onToggleInspectMode,
+      connectionLabel = 'Simulator',
     } = handle.props
     const active = isSimulatorActive(config, base)
     const summaryText = formatSimulatorSummary(config)
@@ -937,6 +977,7 @@ export function RunSimulatorBar(handle: Handle<RunSimulatorBarProps>) {
       >
         {renderSimulatorTopRow({
           active,
+          connectionLabel,
           panel,
           summaryText,
           traceCount: traces.length,

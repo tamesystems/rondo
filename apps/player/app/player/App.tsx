@@ -69,7 +69,7 @@ function connectPlayer(): ResolvedConnection {
         return {
           enterpriseOne: {
             client: createHttpOrchestrationClient(config.aisProxyPath),
-            user: { userId: config.devUserId ?? 'DEV_PROXY_USER', environment: 'JDV920' },
+            user: { userId: config.devUserId ?? 'DEV_PROXY_USER', environment: 'Live AIS' },
           },
           isOfflineMock: false,
         }
@@ -266,6 +266,7 @@ interface LauncherState {
   readonly showDrafts: boolean
   readonly openingKey: string | undefined
   readonly onRetryCatalog: () => void
+  readonly onUseOfflineDemo?: (() => void) | undefined
   readonly onSearch: (value: string) => void
   readonly onModeFilter: (value: string) => void
   readonly onCategoryFilter: (value: string) => void
@@ -277,16 +278,29 @@ interface LauncherState {
 
 function renderLauncherContent(state: LauncherState): RemixNode {
   if (state.catalogError) {
+    const missingCatalog = /endpoint not defined|E1STACKS_ORCH_/i.test(state.catalogError)
+    const guidance = missingCatalog
+      ? `${state.catalogError} Install the Mode A catalog kit (\`pnpm run jde:setup-kit\`, docs/jde-setup-kit/) or switch to the offline demo catalog.`
+      : state.catalogError
     return (
       <StateScreen
         icon="alert"
         tone="danger"
         title="Could not load Stack catalog"
-        message={state.catalogError}
+        message={guidance}
         actions={
-          <Button variant="primary" onPress={state.onRetryCatalog}>
-            Try loading again
-          </Button>
+          <div
+            mix={css({ display: 'flex', flexWrap: 'wrap', gap: '8px', justifyContent: 'center' })}
+          >
+            <Button variant="primary" onPress={state.onRetryCatalog}>
+              Try loading again
+            </Button>
+            {state.onUseOfflineDemo ? (
+              <Button variant="secondary" onPress={state.onUseOfflineDemo}>
+                Use offline demo catalog
+              </Button>
+            ) : null}
+          </div>
         }
       />
     )
@@ -562,6 +576,15 @@ function buildPlayerLauncherState(options: {
         onLoadCatalog(e1)
       }
     },
+    onUseOfflineDemo:
+      !conn.isOfflineMock && import.meta.env.DEV && findHost() === undefined
+        ? () => {
+            const offlineE1 = createOfflinePlayerHost(config.devUserId)
+            st.fallback = { enterpriseOne: offlineE1, isOfflineMock: true }
+            st.catalogError = undefined
+            onLoadCatalog(offlineE1)
+          }
+        : undefined,
     onSearch: (value) => {
       st.search = value
       onRender()

@@ -232,9 +232,25 @@ export async function runTestSuiteLive(
     try {
       const response = await enterpriseOne.client.invoke(doc.name, testCase.payload)
       const outcome = classifyJdeOutcome(response)
+      const explicitLive = testCase.assertions.filter(
+        (a) => a.kind === 'outcomeStatus' || a.kind === 'outputFieldPresent',
+      )
       const assertions = testCase.assertions.map((a) =>
         evaluateLiveAssertion(a, outcome.status, response),
       )
+      if (explicitLive.length === 0) {
+        const expectedStatus: JdeOutcomeStatus = testCase.id.includes('missing')
+          ? 'failure'
+          : 'success'
+        assertions.push({
+          assertion: { kind: 'outcomeStatus', expected: expectedStatus },
+          passed: outcome.status === expectedStatus,
+          message:
+            outcome.status === expectedStatus
+              ? `Live AIS outcome "${outcome.status}" matched expected.`
+              : `Live AIS returned "${outcome.status}" (expected "${expectedStatus}"): ${outcome.message}`,
+        })
+      }
       results.push({
         caseId: testCase.id,
         caseName: testCase.name,

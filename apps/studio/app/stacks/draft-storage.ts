@@ -47,6 +47,18 @@ function parseStoredRecord(parsed: unknown): StoredCatalog | undefined {
   return { catalog: valid, selectedId }
 }
 
+export function hasSavedDraftCatalog(storage: Storage | undefined = getDefaultStorage()): boolean {
+  if (storage === undefined) {
+    return false
+  }
+  try {
+    const raw = storage.getItem(DRAFT_STORAGE_KEY)
+    return raw ? parseStoredRecord(JSON.parse(raw)) !== undefined : false
+  } catch {
+    return false
+  }
+}
+
 export function loadDraftCatalog(
   storage: Storage | undefined = getDefaultStorage(),
 ): StoredCatalog {

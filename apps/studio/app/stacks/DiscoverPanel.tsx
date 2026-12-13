@@ -723,7 +723,7 @@ const LIVE_JDE_TABLE_STARTERS: readonly LiveTableStarter[] = [
     subtitle: 'Live read-only browse of open sales orders with Branch/Plant filter & order totals.',
     filterField: 'MCU',
     filterLabel: 'Branch / Plant',
-    filterDefault: '00030',
+    filterDefault: '',
     returnControlIDs: 'F4201.DOCO|F4201.DCTO|F4201.AN8|F4201.MCU|F4201.HOLD|F4201.OTOT|F4201.CRCD',
     columns: [
       { key: 'F4201_DOCO', label: 'Order' },
@@ -740,7 +740,7 @@ const LIVE_JDE_TABLE_STARTERS: readonly LiveTableStarter[] = [
     subtitle: 'Live warehouse stock & commitments by Branch/Plant, location, and lot.',
     filterField: 'MCU',
     filterLabel: 'Branch / Plant',
-    filterDefault: '00030',
+    filterDefault: '',
     returnControlIDs: 'F41021.ITM|F41021.MCU|F41021.LOCN|F41021.LOTN|F41021.PQOH|F41021.PCOM',
     columns: [
       { key: 'F41021_ITM', label: 'Item' },
@@ -791,7 +791,7 @@ const LIVE_JDE_TABLE_STARTERS: readonly LiveTableStarter[] = [
     subtitle: 'Live open PO lines, ordered quantities, extended costs, and buyer branches.',
     filterField: 'MCU',
     filterLabel: 'Branch / Plant',
-    filterDefault: '00030',
+    filterDefault: '',
     returnControlIDs: 'F4311.DOCO|F4311.DCTO|F4311.AN8|F4311.LITM|F4311.UORG|F4311.AEXP',
     columns: [
       { key: 'F4311_DOCO', label: 'PO Number' },

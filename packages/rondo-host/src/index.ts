@@ -121,6 +121,7 @@ export {
 } from './ais-services.ts'
 export {
   buildAisOrchestrationUrl,
+  extractAisErrorMessage,
   extractJdeGridRows,
   formatJdeDate,
   formatJdeTime,
@@ -179,6 +180,11 @@ export {
   type PageHelperAppRunner,
   type PageHelperWindow,
 } from './host-client.ts'
+export {
+  wrapOrchestrationClient,
+  type OrchestrationCallContext,
+  type OrchestrationClientInterceptor,
+} from './client-middleware.ts'
 export { createHttpOrchestrationClient } from './http-client.ts'
 export {
   createIgnitionGatewayClient,
@@ -187,6 +193,18 @@ export {
   type IgnitionGatewayHealth,
   type IgnitionReauthCredentials,
 } from './ignition-gateway-client.ts'
+export {
+  formatJdeDateOrder,
+  isJdeBlank,
+  isJdeUnsetDate,
+  jdeEquals,
+  normalizeJdeText,
+  parseJdeDateIso,
+  parseJdeDateParts,
+  parseJdeDateUtcMs,
+  type JdeDateOrder,
+  type JdeDateParts,
+} from './jde-codec.ts'
 export {
   DEFAULT_TIMEOUT_MS,
   OrchestrationTimeoutError,
