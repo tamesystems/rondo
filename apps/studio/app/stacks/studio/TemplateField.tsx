@@ -49,6 +49,7 @@ interface TemplateFieldState {
   activeIndex: number
   caret: number
   inputEl?: HTMLInputElement | HTMLTextAreaElement | undefined
+  listEl?: HTMLDivElement | undefined
 }
 
 function columnType(format: string | undefined): BindableValueType {
@@ -142,11 +143,21 @@ function openVariablePicker(
   rerender()
 }
 
+function scrollActiveOptionIntoView(st: TemplateFieldState, optionId: string): void {
+  queueMicrotask(() => {
+    const target =
+      st.listEl?.querySelector(`[id="${optionId}"]`) ?? document.getElementById(optionId)
+    if (target instanceof HTMLElement && typeof target.scrollIntoView === 'function') {
+      target.scrollIntoView({ block: 'nearest' })
+    }
+  })
+}
+
 function handleOpenMenuKeyDown(
   event: KeyboardEvent,
   st: TemplateFieldState,
   props: TemplateFieldProps,
-  filtered: readonly BindableValueOption[],
+  ordered: readonly BindableValueOption[],
   rerender: () => void,
 ): void {
   if (event.key === 'Escape') {
@@ -156,18 +167,19 @@ function handleOpenMenuKeyDown(
     rerender()
     return
   }
-  if (filtered.length === 0) {
+  if (ordered.length === 0) {
     return
   }
   if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
     event.preventDefault()
     const delta = event.key === 'ArrowDown' ? 1 : -1
-    st.activeIndex = (st.activeIndex + delta + filtered.length) % filtered.length
+    st.activeIndex = (st.activeIndex + delta + ordered.length) % ordered.length
     rerender()
+    scrollActiveOptionIntoView(st, `${props.id}-opt-${st.activeIndex}`)
     return
   }
   if (event.key === 'Enter' || event.key === 'Tab') {
-    const chosen = filtered[st.activeIndex] ?? filtered[0]
+    const chosen = ordered[st.activeIndex] ?? ordered[0]
     if (chosen) {
       event.preventDefault()
       commitTokenInsertion(st, props, chosen.token, rerender)
@@ -179,7 +191,7 @@ function handleFieldKeyDown(
   event: KeyboardEvent,
   st: TemplateFieldState,
   props: TemplateFieldProps,
-  filtered: readonly BindableValueOption[],
+  ordered: readonly BindableValueOption[],
   rerender: () => void,
 ): void {
   if (st.menuMode === 'closed') {
@@ -189,29 +201,29 @@ function handleFieldKeyDown(
     }
     return
   }
-  handleOpenMenuKeyDown(event, st, props, filtered, rerender)
+  handleOpenMenuKeyDown(event, st, props, ordered, rerender)
 }
 
 function renderSuggestionMenu(options: {
   readonly id: string
   readonly st: TemplateFieldState
   readonly props: TemplateFieldProps
-  readonly filtered: readonly BindableValueOption[]
+  readonly grouped: readonly {
+    readonly category: BindableCategory
+    readonly items: readonly BindableValueOption[]
+  }[]
+  readonly ordered: readonly BindableValueOption[]
   readonly activeQuery: string | undefined
   readonly rerender: () => void
 }): RemixNode {
-  const { id, st, props, filtered, activeQuery, rerender } = options
-  const grouped = groupOptions(filtered)
+  const { id, st, props, grouped, ordered, activeQuery, rerender } = options
+  const listboxId = `${id}-suggestions`
+  const activeOptionId = ordered.length > 0 ? `${id}-opt-${st.activeIndex}` : undefined
   const flatIndex = new Map<string, number>()
-  filtered.forEach((entry, idx) => flatIndex.set(entry.key, idx))
+  ordered.forEach((entry, idx) => flatIndex.set(entry.key, idx))
 
   return (
-    <div
-      role="listbox"
-      id={`${id}-suggestions`}
-      aria-label="Template variables"
-      mix={[popover, on('mousedown', (event) => event.preventDefault())]}
-    >
+    <div mix={[popover, on('mousedown', (event) => event.preventDefault())]}>
       <div mix={popoverTop}>
         {st.menuMode === 'picker' ? (
           <div mix={pickerSearchWrap}>
@@ -219,6 +231,12 @@ function renderSuggestionMenu(options: {
               type="search"
               size="xs"
               leadingIcon="search"
+              autoFocus
+              role="combobox"
+              ariaAutocomplete="list"
+              ariaExpanded={ordered.length > 0}
+              ariaControls={listboxId}
+              ariaActiveDescendant={activeOptionId}
               ariaLabel="Filter variables"
               placeholder="Filter by name, type, or value…"
               value={st.pickerFilter}
@@ -227,14 +245,14 @@ function renderSuggestionMenu(options: {
                 st.activeIndex = 0
                 rerender()
               }}
-              onKeyDown={(event) => handleFieldKeyDown(event, st, props, filtered, rerender)}
+              onKeyDown={(event) => handleFieldKeyDown(event, st, props, ordered, rerender)}
             />
           </div>
         ) : (
-          <span mix={popoverHint}>
+          <span mix={popoverHint} aria-live="polite">
             {activeQuery
-              ? `Matching {{${activeQuery}}} · ↑↓ navigate · ↵ insert`
-              : 'Insert variable · ↑↓ navigate · ↵ insert'}
+              ? `Matching {{${activeQuery}}} (${ordered.length}) · ↑↓ · ↵`
+              : `Insert variable (${ordered.length}) · ↑↓ · ↵`}
           </span>
         )}
         <button
@@ -252,53 +270,77 @@ function renderSuggestionMenu(options: {
           <Icon name="x" size={12} />
         </button>
       </div>
-      {filtered.length === 0 ? (
-        <p mix={emptyMenuCopy}>No matching variables in this Stack.</p>
+      {ordered.length === 0 ? (
+        <p mix={emptyMenuCopy} role="status">
+          No matching variables in this Stack.
+        </p>
       ) : (
-        <div mix={popoverList}>
-          {grouped.map((group) => (
-            <div key={group.category} mix={groupWrap}>
-              <div mix={groupTitle}>{group.category}</div>
-              {group.items.map((entry) => {
-                const idx = flatIndex.get(entry.key) ?? 0
-                const isActive = idx === st.activeIndex
-                return (
-                  <button
-                    key={entry.key}
-                    type="button"
-                    role="option"
-                    aria-selected={isActive}
-                    mix={[
-                      optionBtn,
-                      isActive ? optionBtnActive : undefined,
-                      on('mouseenter', () => {
-                        if (st.activeIndex !== idx) {
-                          st.activeIndex = idx
-                          rerender()
-                        }
-                      }),
-                      on('click', () => commitTokenInsertion(st, props, entry.token, rerender)),
-                    ]}
-                  >
-                    <span mix={optionMain}>
-                      <span mix={optionLabel}>{entry.label}</span>
-                      <code mix={optionToken}>{entry.token}</code>
-                    </span>
-                    <span mix={optionRight}>
-                      <span mix={[typeBadgeBase, typeBadgeMix(entry.valueType)]}>
-                        {typeBadgeLabel(entry.valueType)}
+        <div
+          id={listboxId}
+          role="listbox"
+          aria-label="Template variables"
+          mix={[
+            popoverList,
+            ref((el: HTMLDivElement) => {
+              st.listEl = el
+            }),
+          ]}
+        >
+          {grouped.map((group, groupIdx) => {
+            const groupHeadingId = `${id}-grp-${groupIdx}`
+            return (
+              <div
+                key={group.category}
+                role="group"
+                aria-labelledby={groupHeadingId}
+                mix={groupWrap}
+              >
+                <div id={groupHeadingId} mix={groupTitle}>
+                  {group.category}
+                </div>
+                {group.items.map((entry) => {
+                  const idx = flatIndex.get(entry.key) ?? 0
+                  const isActive = idx === st.activeIndex
+                  return (
+                    <button
+                      key={entry.key}
+                      id={`${id}-opt-${idx}`}
+                      type="button"
+                      role="option"
+                      tabIndex={-1}
+                      aria-selected={isActive}
+                      mix={[
+                        optionBtn,
+                        isActive ? optionBtnActive : undefined,
+                        on('pointermove', () => {
+                          if (st.activeIndex !== idx) {
+                            st.activeIndex = idx
+                            rerender()
+                          }
+                        }),
+                        on('click', () => commitTokenInsertion(st, props, entry.token, rerender)),
+                      ]}
+                    >
+                      <span mix={optionMain}>
+                        <span mix={optionLabel}>{entry.label}</span>
+                        <code mix={optionToken}>{entry.token}</code>
                       </span>
-                      {entry.valuePreview !== undefined ? (
-                        <span mix={optionPreview} title={entry.valuePreview}>
-                          {entry.valuePreview}
+                      <span mix={optionRight}>
+                        <span mix={[typeBadgeBase, typeBadgeMix(entry.valueType)]}>
+                          {typeBadgeLabel(entry.valueType)}
                         </span>
-                      ) : null}
-                    </span>
-                  </button>
-                )
-              })}
-            </div>
-          ))}
+                        {entry.valuePreview !== undefined ? (
+                          <span mix={optionPreview} title={entry.valuePreview}>
+                            {entry.valuePreview}
+                          </span>
+                        ) : null}
+                      </span>
+                    </button>
+                  )
+                })}
+              </div>
+            )
+          })}
         </div>
       )}
     </div>
@@ -374,6 +416,76 @@ function resolveMenuQuery(
   return ''
 }
 
+function renderTemplateInputControl(options: {
+  readonly props: TemplateFieldProps
+  readonly st: TemplateFieldState
+  readonly ordered: readonly BindableValueOption[]
+  readonly isMenuOpen: boolean
+  readonly listboxId: string
+  readonly activeOptionId: string | undefined
+  readonly syncFromInput: (nextValue: string, caretPos: number) => void
+  readonly rerender: () => void
+}): RemixNode {
+  const { props, st, ordered, isMenuOpen, listboxId, activeOptionId, syncFromInput, rerender } =
+    options
+  const closeTriggerOnBlur = () => {
+    if (st.menuMode === 'trigger') {
+      st.menuMode = 'closed'
+      rerender()
+    }
+  }
+  if (props.multiline) {
+    return (
+      <textarea
+        id={props.id}
+        rows={props.rows ?? 3}
+        value={props.value}
+        placeholder={props.placeholder}
+        aria-autocomplete="list"
+        aria-expanded={isMenuOpen}
+        aria-controls={isMenuOpen ? listboxId : undefined}
+        aria-activedescendant={activeOptionId}
+        mix={[
+          input,
+          areaInput,
+          ref((el: HTMLTextAreaElement) => {
+            st.inputEl = el
+          }),
+          on('input', (event) => {
+            const el = event.currentTarget
+            syncFromInput(el.value, el.selectionStart ?? el.value.length)
+          }),
+          on('keydown', (event) => handleFieldKeyDown(event, st, props, ordered, rerender)),
+          on('blur', closeTriggerOnBlur),
+        ]}
+      />
+    )
+  }
+  return (
+    <TextInput
+      id={props.id}
+      type="text"
+      size={props.compact ? 'xs' : 'md'}
+      value={props.value}
+      placeholder={props.placeholder}
+      role="combobox"
+      ariaAutocomplete="list"
+      ariaExpanded={isMenuOpen}
+      ariaControls={isMenuOpen ? listboxId : undefined}
+      ariaActiveDescendant={activeOptionId}
+      onInputRef={(el) => {
+        st.inputEl = el
+      }}
+      onChange={(nextValue) => {
+        const caretPos = st.inputEl?.selectionStart ?? nextValue.length
+        syncFromInput(nextValue, caretPos)
+      }}
+      onKeyDown={(event) => handleFieldKeyDown(event, st, props, ordered, rerender)}
+      onBlur={closeTriggerOnBlur}
+    />
+  )
+}
+
 /**
  * IDE-style template input with live `{{` autocomplete, typed variable badges,
  * evaluated value previews, keyboard navigation, and 1-click typo quick-fixes.
@@ -392,10 +504,17 @@ export function TemplateField(handle: Handle<TemplateFieldProps>) {
     const allOptions = buildOptionsForField(props)
     const activeMatch = findActiveTemplateQuery(props.value, st.caret)
     const query = resolveMenuQuery(st.menuMode, activeMatch?.query, st.pickerFilter)
-    const filtered = st.menuMode === 'closed' ? [] : filterBindableValues(allOptions, query)
-    if (st.activeIndex >= filtered.length) {
+    const isMenuOpen = st.menuMode !== 'closed'
+    const grouped = isMenuOpen ? groupOptions(filterBindableValues(allOptions, query)) : []
+    const ordered = grouped.flatMap((group) => group.items)
+    if (st.activeIndex >= ordered.length) {
       st.activeIndex = 0
     }
+    const listboxId = `${props.id}-suggestions`
+    const activeOptionId =
+      st.menuMode === 'trigger' && ordered.length > 0
+        ? `${props.id}-opt-${st.activeIndex}`
+        : undefined
 
     const syncFromInput = (nextValue: string, caretPos: number) => {
       st.caret = caretPos
@@ -419,11 +538,11 @@ export function TemplateField(handle: Handle<TemplateFieldProps>) {
           <button
             type="button"
             aria-haspopup="listbox"
-            aria-expanded={st.menuMode !== 'closed'}
+            aria-expanded={isMenuOpen}
             title="Browse typed variables (or type {{)"
             mix={[
               varTriggerBtn,
-              st.menuMode !== 'closed' ? varTriggerBtnOpen : undefined,
+              isMenuOpen ? varTriggerBtnOpen : undefined,
               on('mousedown', (event) => event.preventDefault()),
               on('click', () => {
                 st.caret = st.inputEl?.selectionStart ?? props.value.length
@@ -440,61 +559,23 @@ export function TemplateField(handle: Handle<TemplateFieldProps>) {
         </div>
 
         <div mix={controlAnchor}>
-          {props.multiline ? (
-            <textarea
-              id={props.id}
-              rows={props.rows ?? 3}
-              value={props.value}
-              placeholder={props.placeholder}
-              mix={[
-                input,
-                areaInput,
-                ref((el: HTMLTextAreaElement) => {
-                  st.inputEl = el
-                }),
-                on('input', (event) => {
-                  const el = event.currentTarget
-                  syncFromInput(el.value, el.selectionStart ?? el.value.length)
-                }),
-                on('keydown', (event) => handleFieldKeyDown(event, st, props, filtered, rerender)),
-                on('blur', () => {
-                  if (st.menuMode === 'trigger') {
-                    st.menuMode = 'closed'
-                    rerender()
-                  }
-                }),
-              ]}
-            />
-          ) : (
-            <TextInput
-              id={props.id}
-              type="text"
-              size={props.compact ? 'xs' : 'md'}
-              value={props.value}
-              placeholder={props.placeholder}
-              onInputRef={(el) => {
-                st.inputEl = el
-              }}
-              onChange={(nextValue) => {
-                const caretPos = st.inputEl?.selectionStart ?? nextValue.length
-                syncFromInput(nextValue, caretPos)
-              }}
-              onKeyDown={(event) => handleFieldKeyDown(event, st, props, filtered, rerender)}
-              onBlur={() => {
-                if (st.menuMode === 'trigger') {
-                  st.menuMode = 'closed'
-                  rerender()
-                }
-              }}
-            />
-          )}
-
-          {st.menuMode !== 'closed'
+          {renderTemplateInputControl({
+            props,
+            st,
+            ordered,
+            isMenuOpen,
+            listboxId,
+            activeOptionId,
+            syncFromInput,
+            rerender,
+          })}
+          {isMenuOpen
             ? renderSuggestionMenu({
                 id: props.id,
                 st,
                 props,
-                filtered,
+                grouped,
+                ordered,
                 activeQuery: activeMatch?.query,
                 rerender,
               })

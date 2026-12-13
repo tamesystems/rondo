@@ -314,6 +314,16 @@ export function CommandPaletteModal(handle: Handle<CommandPaletteModalProps>) {
       onClose()
     }
 
+    const listId = `${handle.id}-listbox`
+    const activeOptionId = matches.length > 0 ? `${listId}-opt-${clampedIndex}` : undefined
+
+    const scrollActiveIntoView = () => {
+      queueMicrotask(() => {
+        const el = document.getElementById(`${listId}-opt-${activeIndex}`)
+        el?.scrollIntoView?.({ block: 'nearest' })
+      })
+    }
+
     return (
       <ModalDialog title="Command palette (⌘K)" onCancel={onClose}>
         <div mix={wrap}>
@@ -322,6 +332,11 @@ export function CommandPaletteModal(handle: Handle<CommandPaletteModalProps>) {
               type="search"
               size="sm"
               leadingIcon="search"
+              role="combobox"
+              ariaAutocomplete="list"
+              ariaExpanded={matches.length > 0}
+              ariaControls={matches.length > 0 ? listId : undefined}
+              ariaActiveDescendant={activeOptionId}
               ariaLabel="Search actions, cards, blocks, fields, and orchestrations"
               placeholder="Run an action or jump to a card, block, field, or orchestration…"
               value={query}
@@ -338,11 +353,13 @@ export function CommandPaletteModal(handle: Handle<CommandPaletteModalProps>) {
                   event.preventDefault()
                   activeIndex = matches.length === 0 ? 0 : (clampedIndex + 1) % matches.length
                   requestRender(handle)
+                  scrollActiveIntoView()
                 } else if (event.key === 'ArrowUp') {
                   event.preventDefault()
                   activeIndex =
                     matches.length === 0 ? 0 : (clampedIndex - 1 + matches.length) % matches.length
                   requestRender(handle)
+                  scrollActiveIntoView()
                 } else if (event.key === 'Enter') {
                   event.preventDefault()
                   activate(matches[clampedIndex])
@@ -353,21 +370,30 @@ export function CommandPaletteModal(handle: Handle<CommandPaletteModalProps>) {
           {matches.length === 0 ? (
             <p mix={[muted, emptyMsg]}>No matching actions, cards, blocks, or orchestrations.</p>
           ) : (
-            <ul role="listbox" aria-label="Matching items" mix={list}>
+            <ul id={listId} role="listbox" aria-label="Matching items" mix={list}>
               {matches.map((item, idx) => {
                 const selected = idx === clampedIndex
                 const groupHeading = paletteGroupHeading(matches, idx)
                 return (
-                  <li key={item.id} role="option" aria-selected={selected} mix={listEntry}>
+                  <li
+                    key={item.id}
+                    id={`${listId}-opt-${idx}`}
+                    role="option"
+                    aria-selected={selected}
+                    mix={listEntry}
+                  >
                     {groupHeading ? <div mix={groupHeader}>{groupHeading}</div> : null}
                     <button
                       type="button"
+                      tabIndex={-1}
                       mix={[
                         rowBtn,
                         selected ? rowBtnActive : undefined,
-                        on('mouseenter', () => {
-                          activeIndex = idx
-                          requestRender(handle)
+                        on('pointermove', () => {
+                          if (activeIndex !== idx) {
+                            activeIndex = idx
+                            requestRender(handle)
+                          }
                         }),
                         on('click', () => activate(item)),
                       ]}

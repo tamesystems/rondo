@@ -89,6 +89,7 @@ function renderListbox(options: {
             id={`${listId}-opt-${idx}`}
             type="button"
             role="option"
+            tabIndex={-1}
             aria-selected={selected}
             mix={[
               optionBtn,
@@ -115,6 +116,7 @@ function renderListbox(options: {
 function handleLookupKey(
   event: KeyboardEvent,
   st: LookupState,
+  listId: string,
   shown: readonly SelectOption[],
   pickOption: (opt: SelectOption) => void,
   render: () => void,
@@ -134,6 +136,11 @@ function handleLookupKey(
     const delta = event.key === 'ArrowDown' ? 1 : -1
     st.activeIndex = shown.length > 0 ? (st.activeIndex + delta + shown.length) % shown.length : 0
     render()
+    queueMicrotask(() => {
+      document.getElementById(`${listId}-opt-${st.activeIndex}`)?.scrollIntoView?.({
+        block: 'nearest',
+      })
+    })
     return
   }
   const activeOpt = shown[st.activeIndex]
@@ -308,7 +315,9 @@ export function LookupField(handle: Handle<LookupFieldProps>) {
                     render()
                   }
                 }),
-                on('keydown', (event) => handleLookupKey(event, st, shown, pickOption, render)),
+                on('keydown', (event) =>
+                  handleLookupKey(event, st, listId, shown, pickOption, render),
+                ),
               ]}
             />
             {renderClearButton(label, value !== '' && !disabled, () => {

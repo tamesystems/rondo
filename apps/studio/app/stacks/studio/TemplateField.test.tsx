@@ -160,4 +160,77 @@ describe('TemplateField & typed variable autocomplete', () => {
 
     container.remove()
   })
+
+  it('walks strictly in visual group order on ArrowDown/ArrowUp, scrolls active option into view, and satisfies WAI-ARIA combobox semantics', async () => {
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    let value = ''
+    const root = createRoot(container)
+    const rerender = () => {
+      root.render(
+        <TemplateField
+          id="a11y-tpl"
+          label="Voice prompt"
+          spec={SAMPLE_SPEC}
+          value={value}
+          onChange={(next) => {
+            value = next
+            rerender()
+          }}
+        />,
+      )
+      root.flush()
+    }
+    rerender()
+
+    const inputEl = container.querySelector('#a11y-tpl') as HTMLInputElement
+    expect(inputEl.getAttribute('role')).toBe('combobox')
+    expect(inputEl.getAttribute('aria-autocomplete')).toBe('list')
+    expect(inputEl.getAttribute('aria-expanded')).toBe('false')
+
+    inputEl.value = '{{'
+    inputEl.setSelectionRange(2, 2)
+    inputEl.dispatchEvent(new Event('input', { bubbles: true }))
+    root.flush()
+
+    expect(inputEl.getAttribute('aria-expanded')).toBe('true')
+    const listbox = container.querySelector('[role="listbox"]') as HTMLElement
+    expect(listbox).not.toBeNull()
+    expect(inputEl.getAttribute('aria-controls')).toBe(listbox.id)
+    // Close button lives outside role="listbox"; groups use role="group"
+    expect(listbox.querySelector('button[aria-label="Close variable suggestions"]')).toBeNull()
+    expect(listbox.querySelectorAll('[role="group"]').length).toBeGreaterThanOrEqual(3)
+
+    const domOptions = [...listbox.querySelectorAll('[role="option"]')] as HTMLElement[]
+    expect(domOptions.length).toBeGreaterThanOrEqual(6)
+
+    // Spy on scrollIntoView across all rendered options
+    const scrolledIds: string[] = []
+    for (const opt of domOptions) {
+      opt.scrollIntoView = () => {
+        scrolledIds.push(opt.id)
+      }
+    }
+
+    // Walk across multiple groups (Form fields -> Selected row -> PLC tags) strictly in DOM order
+    for (let step = 0; step < 5; step++) {
+      const activeId = inputEl.getAttribute('aria-activedescendant')
+      expect(activeId).toBe(domOptions[step]?.id)
+      expect(domOptions[step]?.getAttribute('aria-selected')).toBe('true')
+      inputEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+      root.flush()
+    }
+    await Promise.resolve()
+    expect(scrolledIds).toEqual([
+      domOptions[1]?.id,
+      domOptions[2]?.id,
+      domOptions[3]?.id,
+      domOptions[4]?.id,
+      domOptions[5]?.id,
+    ])
+    expect(inputEl.getAttribute('aria-activedescendant')).toBe(domOptions[5]?.id)
+    expect(domOptions[5]?.getAttribute('aria-selected')).toBe('true')
+
+    container.remove()
+  })
 })

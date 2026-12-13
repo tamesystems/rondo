@@ -84,6 +84,11 @@ export interface TextInputProps {
   readonly onBlur?: ((event: FocusEvent) => void) | undefined
   readonly onInputRef?: ((el: HTMLInputElement) => void) | undefined
   readonly leadingIcon?: IconName | undefined
+  readonly role?: 'combobox' | undefined
+  readonly ariaAutocomplete?: 'list' | 'both' | 'inline' | 'none' | undefined
+  readonly ariaExpanded?: boolean | undefined
+  readonly ariaControls?: string | undefined
+  readonly ariaActiveDescendant?: string | undefined
 }
 
 function textInputSizeStyle(size: TextInputSize) {
@@ -124,6 +129,12 @@ function renderTypedInput(p: TextInputProps): RemixNode {
     'aria-invalid': p.invalid ? ('true' as const) : undefined,
     'aria-describedby': p.describedBy,
   }
+  const comboboxAria = {
+    'aria-autocomplete': p.ariaAutocomplete,
+    'aria-expanded': p.ariaExpanded,
+    'aria-controls': p.ariaControls,
+    'aria-activedescendant': p.ariaActiveDescendant,
+  }
   const refMix = p.onInputRef ? ref((el: HTMLInputElement) => p.onInputRef?.(el)) : undefined
   const onInput = on<HTMLInputElement, 'input'>('input', (event) =>
     p.onChange?.(event.currentTarget.value),
@@ -138,12 +149,23 @@ function renderTypedInput(p: TextInputProps): RemixNode {
     return <input {...common} type="number" min={p.min} max={p.max} step={p.step} mix={mixList} />
   }
   if (type === 'search') {
-    return <input {...common} type="search" maxLength={p.maxLength} mix={mixList} />
+    return (
+      <input {...common} {...comboboxAria} type="search" maxLength={p.maxLength} mix={mixList} />
+    )
   }
   if (type === 'password') {
     return <input {...common} type="password" maxLength={p.maxLength} mix={mixList} />
   }
-  return <input {...common} type="text" maxLength={p.maxLength} mix={mixList} />
+  return (
+    <input
+      {...common}
+      {...comboboxAria}
+      role={p.role}
+      type="text"
+      maxLength={p.maxLength}
+      mix={mixList}
+    />
+  )
 }
 
 /**
