@@ -243,6 +243,16 @@ export interface StackSessionSnapshot {
 
 const INITIAL_RECONCILE_CHECK: ReconcileCheckState = { phase: 'unchecked' }
 
+function resolveHostIdentity(e1: EnterpriseOne): string {
+  const user = e1.user.userId.trim().toLowerCase()
+  const env = (e1.user.environment ?? '').trim().toLowerCase()
+  return `${user}|${env}`
+}
+
+function matchesOwnerIdentity(recordOwner: string | undefined, activeOwner: string): boolean {
+  return recordOwner === undefined || recordOwner === '' || recordOwner === activeOwner
+}
+
 export class StackSession {
   #spec: StackSpec | undefined
   #e1: EnterpriseOne | undefined
@@ -250,6 +260,7 @@ export class StackSession {
   #env: StackRuntimeEnv
   #activeSpecId = ''
   #activeUrlSearch: string | undefined
+  #activeHostIdentity = ''
   #activeRoles: readonly string[] | undefined
   #currentCardId = ''
   #drawerCardId: string | undefined
@@ -296,6 +307,7 @@ export class StackSession {
   #resourceGen = new Map<string, number>()
   #gatewayConnectedOverride: boolean | undefined
   #fsm: SessionFsmSnapshot = stackSessionFSM.getInitialSnapshot()
+  #sessionEpoch = 0
   #runSeq = 0
   #disposed = false
   readonly #host: SessionControllerHost
@@ -320,6 +332,7 @@ export class StackSession {
       isDisposed: () => this.#disposed,
       getSpec: () => this.#spec,
       getActiveSpecId: () => this.#activeSpecId,
+      getActiveHostIdentity: () => this.#activeHostIdentity,
       getEnterpriseOne: () => this.#e1,
       getState: () => this.#state,
       setStateRecord: (next) => {
@@ -549,6 +562,7 @@ export class StackSession {
   /** Invalidates all in-flight calls and stops further state updates when the frame unmounts. */
   dispose(): void {
     this.#disposed = true
+    this.#sessionEpoch += 1
     this.#runSeq += 1
     this.#tagUnsub?.()
     this.#tagUnsub = undefined
@@ -610,7 +624,12 @@ export class StackSession {
     this.#e1 = enterpriseOne
     this.#spec = spec
     this.#activeRoles = roles
-    if (this.#activeSpecId === spec.meta.id && this.#activeUrlSearch === urlSearch) {
+    const nextHostIdentity = resolveHostIdentity(enterpriseOne)
+    if (
+      this.#activeSpecId === spec.meta.id &&
+      this.#activeUrlSearch === urlSearch &&
+      this.#activeHostIdentity === nextHostIdentity
+    ) {
       if (!spec.cards.some((card) => card.id === this.#currentCardId)) {
         this.#currentCardId = spec.initialCard
       }
@@ -629,6 +648,7 @@ export class StackSession {
     }
     this.#activeSpecId = spec.meta.id
     this.#activeUrlSearch = urlSearch
+    this.#activeHostIdentity = nextHostIdentity
     this.#currentCardId = spec.initialCard
     this.#drawerCardId = undefined
     const cafeOneOverrides = this.#readInitialCafeOneOverrides(enterpriseOne, spec)
@@ -659,6 +679,7 @@ export class StackSession {
     this.#editedTableRows.clear()
     this.#nextPageLinks.clear()
     this.#fsm = stackSessionFSM.getInitialSnapshot()
+    this.#sessionEpoch += 1
     this.#runSeq += 1
     return true
   }
@@ -666,18 +687,21 @@ export class StackSession {
   startCurrentCard(): void {
     if (this.#spec !== undefined) {
       const specId = this.#spec.meta.id
-      const expectedSeq = this.#runSeq
+      const expectedEpoch = this.#sessionEpoch
       const syncCheckpoint = readMutationCheckpoint(specId, this.#env)
-      if (syncCheckpoint !== undefined) {
+      if (
+        syncCheckpoint !== undefined &&
+        matchesOwnerIdentity(syncCheckpoint.ownerIdentity, this.#activeHostIdentity)
+      ) {
         this.#pendingReconcile = syncCheckpoint
         this.#reconcileCheck = INITIAL_RECONCILE_CHECK
         this.#onChange()
-      } else {
-        void this.#checkAsyncMutationCheckpoint(specId, expectedSeq)
+      } else if (syncCheckpoint === undefined) {
+        void this.#checkAsyncMutationCheckpoint(specId, expectedEpoch)
       }
-      void this.#checkBulkRecovery(specId, expectedSeq)
-      void this.#hydrateOfflineQueue(specId, expectedSeq)
-      void this.#hydrateJournalRuns(specId, expectedSeq)
+      void this.#checkBulkRecovery(specId, expectedEpoch)
+      void this.#hydrateOfflineQueue(specId, expectedEpoch)
+      void this.#hydrateJournalRuns(specId, expectedEpoch)
       this.#triggerOnEnter(this.#spec, this.#currentCardId)
       this.#hydrateCardServices(this.#spec, this.#currentCardId)
       this.#evaluateReactiveResources()
@@ -774,7 +798,7 @@ export class StackSession {
       const gen = (this.#resourceGen.get(plan.id) ?? 0) + 1
       this.#resourceGen.set(plan.id, gen)
       if (plan.enabled) {
-        void this.#runReactiveResource(spec, e1, plan, gen, this.#runSeq)
+        void this.#runReactiveResource(spec, e1, plan, gen, this.#sessionEpoch)
       }
     }
     for (const plan of collectAutoLoadAttachments(spec, ctx, activeCards)) {
@@ -785,7 +809,7 @@ export class StackSession {
       this.#resourceSignatures.set(sigKey, plan.signature)
       const gen = (this.#resourceGen.get(sigKey) ?? 0) + 1
       this.#resourceGen.set(sigKey, gen)
-      void this.#runAutoLoadAttachment(spec, e1, plan, sigKey, gen, this.#runSeq)
+      void this.#runAutoLoadAttachment(spec, e1, plan, sigKey, gen, this.#sessionEpoch)
     }
   }
 
@@ -850,11 +874,15 @@ export class StackSession {
     e1: EnterpriseOne,
     plan: Extract<ReactiveResourcePlan, { kind: 'mediaObject' }>,
     gen: number,
-    myRun: number,
+    myEpoch: number,
   ): Promise<void> {
     try {
       const moValue = await this.#loadCachedMediaObjectBundle(e1, plan.structure, plan.keyValues)
-      if (this.#disposed || myRun !== this.#runSeq || this.#resourceGen.get(plan.id) !== gen) {
+      if (
+        this.#disposed ||
+        myEpoch !== this.#sessionEpoch ||
+        this.#resourceGen.get(plan.id) !== gen
+      ) {
         return
       }
       this.#state = withClearedAttachmentPreview(this.#state, plan.targetStateKey, moValue)
@@ -891,10 +919,10 @@ export class StackSession {
     e1: EnterpriseOne,
     plan: ReactiveResourcePlan,
     gen: number,
-    myRun: number,
+    myEpoch: number,
   ): Promise<void> {
     if (plan.kind === 'mediaObject') {
-      await this.#runReactiveMediaObject(e1, plan, gen, myRun)
+      await this.#runReactiveMediaObject(e1, plan, gen, myEpoch)
       return
     }
     const binding = spec.orchestrations[plan.binding]
@@ -917,7 +945,11 @@ export class StackSession {
         plan.resolvedInputs,
         resCacheKey,
       )
-      if (this.#disposed || myRun !== this.#runSeq || this.#resourceGen.get(plan.id) !== gen) {
+      if (
+        this.#disposed ||
+        myEpoch !== this.#sessionEpoch ||
+        this.#resourceGen.get(plan.id) !== gen
+      ) {
         return
       }
       const baseState = clearStaleSelectionsForStateKey(this.#state, plan.targetStateKey, spec)
@@ -933,7 +965,11 @@ export class StackSession {
       })
       this.#onChange()
     } catch (caught: unknown) {
-      if (this.#disposed || myRun !== this.#runSeq || this.#resourceGen.get(plan.id) !== gen) {
+      if (
+        this.#disposed ||
+        myEpoch !== this.#sessionEpoch ||
+        this.#resourceGen.get(plan.id) !== gen
+      ) {
         return
       }
       this.#applyReactiveResourceFailure(binding, caught, startedAt, plan.resolvedInputs)
@@ -946,12 +982,16 @@ export class StackSession {
     plan: AutoLoadAttachmentPlan,
     sigKey: string,
     gen: number,
-    myRun: number,
+    myEpoch: number,
   ): Promise<void> {
     try {
       if (plan.kind === 'native') {
         const moValue = await this.#loadCachedMediaObjectBundle(e1, plan.structure, plan.keyValues)
-        if (this.#disposed || myRun !== this.#runSeq || this.#resourceGen.get(sigKey) !== gen) {
+        if (
+          this.#disposed ||
+          myEpoch !== this.#sessionEpoch ||
+          this.#resourceGen.get(sigKey) !== gen
+        ) {
           return
         }
         this.#state = withClearedAttachmentPreview(this.#state, plan.stateKey, moValue)
@@ -964,7 +1004,11 @@ export class StackSession {
       }
       const payload = buildOrchestrationPayload(binding, plan.resolvedInputs)
       const reply = await invokeBindingPayload(e1, binding, plan.resolvedInputs, payload)
-      if (this.#disposed || myRun !== this.#runSeq || this.#resourceGen.get(sigKey) !== gen) {
+      if (
+        this.#disposed ||
+        myEpoch !== this.#sessionEpoch ||
+        this.#resourceGen.get(sigKey) !== gen
+      ) {
         return
       }
       this.#state = withClearedAttachmentPreview(
@@ -978,13 +1022,16 @@ export class StackSession {
     }
   }
 
-  async #hydrateJournalRuns(specId: string, expectedSeq: number): Promise<void> {
+  async #hydrateJournalRuns(specId: string, expectedEpoch: number): Promise<void> {
     const recovered = await recoverInterruptedRunsAsync(specId, this.#env)
-    if (this.#disposed || this.#activeSpecId !== specId || this.#runSeq !== expectedSeq) {
+    if (this.#disposed || this.#activeSpecId !== specId || this.#sessionEpoch !== expectedEpoch) {
       return
     }
-    this.#journalRuns = recovered
-    if (recovered.some((run) => run.status === 'paused_unconfirmed')) {
+    const owned = recovered.filter((run) =>
+      matchesOwnerIdentity(run.ownerIdentity, this.#activeHostIdentity),
+    )
+    this.#journalRuns = owned
+    if (owned.some((run) => run.status === 'paused_unconfirmed')) {
       this.#notice = {
         status: 'unknown',
         headline: 'Unconfirmed transaction step requires review',
@@ -1049,13 +1096,14 @@ export class StackSession {
     this.#onChange()
   }
 
-  async #checkAsyncMutationCheckpoint(specId: string, expectedSeq: number): Promise<void> {
+  async #checkAsyncMutationCheckpoint(specId: string, expectedEpoch: number): Promise<void> {
     const checkpoint = await readMutationCheckpointAsync(specId, this.#env)
     if (
       checkpoint !== undefined &&
+      matchesOwnerIdentity(checkpoint.ownerIdentity, this.#activeHostIdentity) &&
       !this.#disposed &&
       this.#activeSpecId === specId &&
-      this.#runSeq === expectedSeq &&
+      this.#sessionEpoch === expectedEpoch &&
       this.#pendingReconcile === undefined
     ) {
       this.#pendingReconcile = checkpoint
@@ -1366,10 +1414,12 @@ export class StackSession {
     return await this.#executeReconcileQuery(e1, recSpec, queryBinding)
   }
 
-  async #hydrateOfflineQueue(specId: string, expectedSeq: number): Promise<void> {
+  async #hydrateOfflineQueue(specId: string, expectedEpoch: number): Promise<void> {
     const entries = await readOfflineQueueAsync(specId, this.#env)
-    if (!this.#disposed && this.#activeSpecId === specId && this.#runSeq === expectedSeq) {
-      this.#offlineQueue = entries
+    if (!this.#disposed && this.#activeSpecId === specId && this.#sessionEpoch === expectedEpoch) {
+      this.#offlineQueue = entries.filter((entry) =>
+        matchesOwnerIdentity(entry.ownerIdentity, this.#activeHostIdentity),
+      )
       this.#onChange()
     }
   }
@@ -1434,13 +1484,19 @@ export class StackSession {
     return { allowed: false, reason }
   }
 
-  async #checkBulkRecovery(specId: string, expectedSeq: number): Promise<void> {
+  async #checkBulkRecovery(specId: string, expectedEpoch: number): Promise<void> {
     const recovered = await readWhileBulkIdle(
       specId,
       () => readBulkLedgerAsync(specId, this.#env),
       this.#env,
     )
-    if (recovered !== undefined && this.#activeSpecId === specId && this.#runSeq === expectedSeq) {
+    if (
+      recovered !== undefined &&
+      matchesOwnerIdentity(recovered.ownerIdentity, this.#activeHostIdentity) &&
+      !this.#disposed &&
+      this.#activeSpecId === specId &&
+      this.#sessionEpoch === expectedEpoch
+    ) {
       this.#recoveredBulk = recovered
       this.#onChange()
     }
@@ -2022,6 +2078,7 @@ export class StackSession {
   ): Promise<MutationCheckpoint> {
     const checkpoint: MutationCheckpoint = {
       specId: this.#activeSpecId,
+      ...(this.#activeHostIdentity !== '' ? { ownerIdentity: this.#activeHostIdentity } : {}),
       bindingKey,
       orchestration,
       label,
@@ -2063,14 +2120,28 @@ export class StackSession {
       return
     }
     if (status === 'unknown') {
-      this.#pendingReconcile = await this.#recordMutationCheckpoint(
-        bindingKey,
-        binding.name,
-        binding.label,
-        inputsSummary,
-        'unknown',
-        message,
-      )
+      try {
+        this.#pendingReconcile = await this.#recordMutationCheckpoint(
+          bindingKey,
+          binding.name,
+          binding.label,
+          inputsSummary,
+          'unknown',
+          message,
+        )
+      } catch {
+        this.#pendingReconcile = {
+          specId: this.#activeSpecId,
+          ...(this.#activeHostIdentity !== '' ? { ownerIdentity: this.#activeHostIdentity } : {}),
+          bindingKey,
+          orchestration: binding.name,
+          label: binding.label,
+          inputsSummary,
+          status: 'unknown',
+          message,
+          updatedAt: this.#env.now(),
+        }
+      }
       this.#reconcileCheck = INITIAL_RECONCILE_CHECK
     } else {
       await clearMutationCheckpointAsync(this.#activeSpecId, this.#env)
@@ -2178,7 +2249,19 @@ export class StackSession {
     this.#notice = undefined
     this.#onChange()
     const { resolvedInputs, payload, inputsSummary } = this.#prepareCallInput(action, binding, item)
-    await this.#startMutationCheckpoint(action.binding, binding, inputsSummary)
+    try {
+      await this.#startMutationCheckpoint(action.binding, binding, inputsSummary)
+    } catch (caught: unknown) {
+      const guidance = caught instanceof Error ? caught.message : String(caught)
+      this.#notice = {
+        status: 'failure',
+        headline: `${binding.label} blocked before sending`,
+        guidance,
+      }
+      this.#finishWorkPhase(false)
+      this.#onChange()
+      return false
+    }
     if (this.#disposed || myRun !== this.#runSeq) {
       return false
     }
@@ -2324,14 +2407,26 @@ export class StackSession {
     this.#notice = undefined
     this.#onChange()
     if (script.mutates === true && this.#activeSpecId !== '') {
-      await this.#recordMutationCheckpoint(
-        script.label,
-        `script:${script.label}`,
-        script.label,
-        inputsSummary,
-        'in-flight',
-        'Waiting for EnterpriseOne script to finish.',
-      )
+      try {
+        await this.#recordMutationCheckpoint(
+          script.label,
+          `script:${script.label}`,
+          script.label,
+          inputsSummary,
+          'in-flight',
+          'Waiting for EnterpriseOne script to finish.',
+        )
+      } catch (caught: unknown) {
+        const guidance = caught instanceof Error ? caught.message : String(caught)
+        this.#notice = {
+          status: 'failure',
+          headline: `${script.label} blocked before sending`,
+          guidance,
+        }
+        this.#finishWorkPhase(false)
+        this.#onChange()
+        return false
+      }
       if (this.#disposed || myRun !== this.#runSeq) {
         return false
       }

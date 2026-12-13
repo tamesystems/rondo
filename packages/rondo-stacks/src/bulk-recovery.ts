@@ -1,4 +1,8 @@
-import type { JournalStore } from '@tamesystems/durable-effects'
+import {
+  AttemptConflictError,
+  CheckpointWriteError,
+  type JournalStore,
+} from '@tamesystems/durable-effects'
 import { describeError } from '@tamesystems/rondo-host'
 
 import type { StackBlobStore } from './blob-store.ts'
@@ -79,6 +83,7 @@ export interface StackRuntimeEnv {
 
 export interface BulkLedgerRecord {
   readonly ownerId: string
+  readonly ownerIdentity?: string | undefined
   readonly specId: string
   readonly label: string
   readonly total: number
@@ -100,6 +105,7 @@ export interface BulkRowOutcome {
 /** Persisted single-mutation checkpoint so uncertain writes or tab unmounts require explicit review. */
 export interface MutationCheckpoint {
   readonly specId: string
+  readonly ownerIdentity?: string | undefined
   readonly bindingKey: string
   readonly orchestration: string
   readonly label: string
@@ -370,54 +376,113 @@ export function writeMutationCheckpoint(
   }
 }
 
+function checkpointPayloadOf(record: MutationCheckpoint) {
+  return {
+    specId: record.specId,
+    bindingKey: record.bindingKey,
+    orchestration: record.orchestration,
+    label: record.label,
+    inputsSummary: record.inputsSummary,
+    ...(record.ownerIdentity !== undefined ? { ownerIdentity: record.ownerIdentity } : {}),
+  }
+}
+
+function isUnresolvedJournalStatus(status: string): boolean {
+  return status === 'pending' || status === 'uncertain' || status === 'quarantined'
+}
+
+async function claimCheckpointInJournalStore(
+  store: JournalStore,
+  scopeKey: string,
+  record: MutationCheckpoint,
+) {
+  const rev = `mc-${record.updatedAt}`
+  return store.claim({
+    scopeKey,
+    attemptId: rev,
+    nextRevision: `${rev}-1`,
+    payload: checkpointPayloadOf(record),
+    stepIndex: 0,
+    steps: [],
+    message: record.message,
+    nowMs: record.updatedAt,
+  })
+}
+
+async function writeMutationCheckpointToJournalStore(
+  store: JournalStore,
+  record: MutationCheckpoint,
+): Promise<void> {
+  const scopeKey = mutationCheckpointScopeKey(record.specId)
+  const existing = await store.read(scopeKey)
+  if (record.status === 'in-flight') {
+    if (existing !== null && isUnresolvedJournalStatus(existing.status)) {
+      throw new AttemptConflictError(
+        'Cannot claim a new mutation checkpoint while an unresolved checkpoint exists.',
+        { scopeKey, existingAttemptId: existing.attemptId },
+      )
+    }
+    if (existing !== null) {
+      await store.clear(scopeKey, existing.revision)
+    }
+    await claimCheckpointInJournalStore(store, scopeKey, record)
+    return
+  }
+
+  // Settling a dispatched mutation to `unknown`: preserve existing attempt & revision check.
+  if (existing !== null && existing.status === 'pending') {
+    await store.settle({
+      scopeKey,
+      attemptId: existing.attemptId,
+      expectedRevision: existing.revision,
+      nextRevision: `${existing.attemptId}-uncertain-${record.updatedAt}`,
+      status: 'uncertain',
+      message: record.message,
+      nowMs: record.updatedAt,
+    })
+    return
+  }
+  if (existing !== null && isUnresolvedJournalStatus(existing.status)) {
+    return
+  }
+  if (existing !== null) {
+    await store.clear(scopeKey, existing.revision)
+  }
+  const claimed = await claimCheckpointInJournalStore(store, scopeKey, record)
+  await store.settle({
+    scopeKey,
+    attemptId: claimed.attemptId,
+    expectedRevision: claimed.revision,
+    nextRevision: `${claimed.attemptId}-2`,
+    status: 'uncertain',
+    message: record.message,
+    nowMs: record.updatedAt,
+  })
+}
+
 export async function writeMutationCheckpointAsync(
   record: MutationCheckpoint,
   env: StackRuntimeEnv = DEFAULT_ENV,
 ): Promise<void> {
   if (env.journalStore !== undefined) {
-    const scopeKey = mutationCheckpointScopeKey(record.specId)
-    const existing = await env.journalStore.read(scopeKey)
-    if (existing !== null) {
-      await env.journalStore.clear(scopeKey, existing.revision)
-    }
-    const rev = `mc-${record.updatedAt}`
-    const claimed = await env.journalStore.claim({
-      scopeKey,
-      attemptId: rev,
-      nextRevision: `${rev}-1`,
-      payload: {
-        specId: record.specId,
-        bindingKey: record.bindingKey,
-        orchestration: record.orchestration,
-        label: record.label,
-        inputsSummary: record.inputsSummary,
-      },
-      stepIndex: 0,
-      steps: [],
-      message: record.message,
-      nowMs: record.updatedAt,
-    })
-    if (record.status === 'unknown') {
-      await env.journalStore.settle({
-        scopeKey,
-        attemptId: claimed.attemptId,
-        expectedRevision: claimed.revision,
-        nextRevision: `${rev}-2`,
-        status: 'uncertain',
-        message: record.message,
-        nowMs: record.updatedAt,
-      })
-    }
+    await writeMutationCheckpointToJournalStore(env.journalStore, record)
     return
   }
   const storage = env.storage()
+  const scopeKey = mutationKey(record.specId)
   if (storage === undefined) {
-    return
+    throw new CheckpointWriteError(
+      'Durable checkpoint storage is unavailable; update blocked before sending.',
+      { scopeKey },
+    )
   }
   try {
-    await storage.setItem(mutationKey(record.specId), encodeMutationCheckpointAsJournal(record))
-  } catch {
-    // Storage quota failures must never block an active JDE request.
+    await storage.setItem(scopeKey, encodeMutationCheckpointAsJournal(record))
+  } catch (cause: unknown) {
+    throw new CheckpointWriteError(
+      'Failed to persist mutation checkpoint before sending update to JD Edwards.',
+      { scopeKey, cause },
+    )
   }
 }
 

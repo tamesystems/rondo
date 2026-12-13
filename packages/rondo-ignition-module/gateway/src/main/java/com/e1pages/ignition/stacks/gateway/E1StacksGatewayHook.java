@@ -243,9 +243,12 @@ public final class E1StacksGatewayHook extends AbstractGatewayModuleHook {
                 dispatch(
                     ctx,
                     res,
-                    req ->
-                        routeCore.handleReleaseLock(
-                            req, ctx.getParameter("station"), ctx.getParameter("name"))))
+                    req -> {
+                      HttpServletRequest servletReq = ctx.getRequest();
+                      String ownerId = servletReq != null ? servletReq.getParameter("ownerId") : "";
+                      return routeCore.handleReleaseLock(
+                          req, ctx.getParameter("station"), ctx.getParameter("name"), ownerId);
+                    }))
         .mount();
 
     routes

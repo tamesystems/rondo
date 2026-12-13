@@ -175,9 +175,11 @@ async function runLockedBulk(
     succeeded: 0,
     failed: 0,
   })
+  const ownerIdentity = host.getActiveHostIdentity()
   await writeBulkLedgerAsync(
     {
       ownerId: host.env.ownerId,
+      ...(ownerIdentity !== '' ? { ownerIdentity } : {}),
       specId,
       label: bulk.label,
       total: rows.length,
@@ -208,6 +210,7 @@ async function runLockedBulk(
     if (res.status === 'unknown') {
       const stoppedLedger: BulkLedgerRecord = {
         ownerId: host.env.ownerId,
+        ...(ownerIdentity !== '' ? { ownerIdentity } : {}),
         specId,
         label: bulk.label,
         total: rows.length,

@@ -8,6 +8,8 @@ import {
 import { hasLintErrors, lintStackSpec, type LintFinding } from './lint.ts'
 import {
   parseStackSpec,
+  validateActionButton,
+  validateStackActions,
   validateStackBlock,
   type ActionButtonSpec,
   type ApprovalPolicySpec,
@@ -1153,7 +1155,15 @@ function applyContentPatch(
   return applyColumnOp(spec, patch as Parameters<typeof applyColumnOp>[1])
 }
 
-type PatchFieldKind = 'string' | 'number' | 'direction' | 'record' | 'array' | 'block' | 'card'
+type PatchFieldKind =
+  | 'string'
+  | 'number'
+  | 'direction'
+  | 'record'
+  | 'array'
+  | 'block'
+  | 'card'
+  | 'button'
 
 interface PatchFieldRule {
   readonly key: string
@@ -1256,7 +1266,7 @@ const PATCH_OP_RULES: Readonly<Record<StackPatch['op'], readonly PatchFieldRule[
   ],
   addCardAction: [
     { key: 'cardId', kind: 'string' },
-    { key: 'button', kind: 'record' },
+    { key: 'button', kind: 'button' },
   ],
   updateActionButton: [
     { key: 'cardId', kind: 'string' },
@@ -1324,6 +1334,9 @@ function checkPatchCard(val: unknown, errors: string[]): void {
   if (typeof val.title !== 'string' || val.title.trim() === '') {
     errors.push('card.title must be a non-empty string.')
   }
+  if (val.onEnter !== undefined) {
+    errors.push(...validateStackActions(val.onEnter, 'card.onEnter'))
+  }
   if (!Array.isArray(val.blocks)) {
     errors.push('card.blocks must be an array.')
     return
@@ -1331,6 +1344,65 @@ function checkPatchCard(val: unknown, errors: string[]): void {
   val.blocks.forEach((b, idx) => {
     errors.push(...validateStackBlock(b, `card.blocks[${idx}]`))
   })
+}
+
+function checkButtonArraySubfield(
+  container: Record<string, unknown>,
+  field: string,
+  prefix: string,
+  errors: string[],
+): void {
+  const value = container[field]
+  if (value === undefined) {
+    return
+  }
+  if (!Array.isArray(value)) {
+    errors.push(`${prefix}.${field} must be an array.`)
+    return
+  }
+  value.forEach((btn, idx) =>
+    errors.push(...validateActionButton(btn, `${prefix}.${field}[${idx}]`)),
+  )
+}
+
+function checkFieldActionSubfields(fieldObj: unknown, prefix: string, errors: string[]): void {
+  if (!isPlainObj(fieldObj)) {
+    return
+  }
+  if (fieldObj.onChange !== undefined) {
+    errors.push(...validateStackActions(fieldObj.onChange, `${prefix}.onChange`))
+  }
+  if (fieldObj.onScan !== undefined) {
+    errors.push(...validateStackActions(fieldObj.onScan, `${prefix}.onScan`))
+  }
+}
+
+function checkPatchActionSubfields(raw: Record<string, unknown>, errors: string[]): void {
+  const op = raw.op
+  if (op === 'updateCard' && raw.onEnter !== undefined && raw.onEnter !== null) {
+    errors.push(...validateStackActions(raw.onEnter, 'patch.onEnter'))
+    return
+  }
+  if (op === 'updateActionButton' && isPlainObj(raw.patch) && raw.patch.actions !== undefined) {
+    errors.push(...validateStackActions(raw.patch.actions, 'patch.patch.actions'))
+    return
+  }
+  if (op === 'addFormField') {
+    checkFieldActionSubfields(raw.field, 'patch.field', errors)
+    return
+  }
+  if (op === 'updateFormField') {
+    checkFieldActionSubfields(raw.patch, 'patch.patch', errors)
+    return
+  }
+  if (op === 'updateBlock' && isPlainObj(raw.patch)) {
+    if (raw.patch.rowActions !== undefined) {
+      errors.push(...validateStackActions(raw.patch.rowActions, 'patch.patch.rowActions'))
+    }
+    checkButtonArraySubfield(raw.patch, 'buttons', 'patch.patch', errors)
+    checkButtonArraySubfield(raw.patch, 'actions', 'patch.patch', errors)
+    checkButtonArraySubfield(raw.patch, 'rowButtons', 'patch.patch', errors)
+  }
 }
 
 const PATCH_FIELD_CHECKERS: Readonly<
@@ -1367,6 +1439,9 @@ const PATCH_FIELD_CHECKERS: Readonly<
   card: (val, _key, errors) => {
     checkPatchCard(val, errors)
   },
+  button: (val, key, errors) => {
+    errors.push(...validateActionButton(val, `patch.${key}`))
+  },
 }
 
 function checkPatchField(
@@ -1398,6 +1473,7 @@ export function parseStackPatch(raw: unknown): ParsePatchResult {
   for (const rule of PATCH_OP_RULES[op as StackPatch['op']]) {
     checkPatchField(raw, rule, errors)
   }
+  checkPatchActionSubfields(raw, errors)
   return errors.length === 0
     ? { ok: true, patch: raw as unknown as StackPatch }
     : { ok: false, errors }

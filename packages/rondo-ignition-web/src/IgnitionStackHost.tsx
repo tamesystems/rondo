@@ -16,6 +16,7 @@ import {
   type CatalogStackEntry,
   type StackRuntimeEnv,
   type StackSpec,
+  type VerifyStackEnvelopeOptions,
 } from '@tamesystems/rondo-stacks'
 import {
   Banner,
@@ -73,6 +74,8 @@ export interface E1StackPlayerProps {
   readonly fetch?: typeof fetch | undefined
   /** Optional pre-constructed `EnterpriseOne` client override (primarily for tests). */
   readonly enterpriseOne?: IgnitionGatewayEnterpriseOne | undefined
+  /** Optional signature verification policy applied when loading Mode A catalog specs. */
+  readonly verifyOptions?: VerifyStackEnvelopeOptions | undefined
 }
 
 export interface IgnitionStackHostProps {
@@ -334,6 +337,7 @@ function fetchCatalogSpecEntry(
   entry: CatalogStackEntry,
   onSelected: (id: string) => void,
   render: () => void,
+  verifyOptions?: VerifyStackEnvelopeOptions,
 ): void {
   if (liveCatalog.loadedSpecs.has(entry.id)) {
     return
@@ -341,7 +345,7 @@ function fetchCatalogSpecEntry(
   liveCatalog.loading = true
   liveCatalog.error = undefined
   render()
-  void loadJdeStackSpec(e1.client, entry.mediaObjectKey)
+  void loadJdeStackSpec(e1.client, entry.mediaObjectKey, undefined, verifyOptions)
     .then((loadedSpec) => {
       const targets = resolveStackTargets(loadedSpec)
       if (loadedSpec.meta.targets !== undefined && !targets.includes('ignition')) {
@@ -387,7 +391,7 @@ function loadLiveStationCatalog(options: {
         return
       }
       onSelected(preferred.id)
-      fetchCatalogSpecEntry(liveCatalog, e1, preferred, onSelected, render)
+      fetchCatalogSpecEntry(liveCatalog, e1, preferred, onSelected, render, props.verifyOptions)
     })
     .catch((caught: unknown) => {
       liveCatalog.loading = false
@@ -585,7 +589,14 @@ export function IgnitionStackHost(handle: Handle<IgnitionStackHostProps>) {
             selectedCatalogId = nextId
             const liveEntry = liveCatalog.entries.find((item) => item.id === nextId)
             if (staticSpecs.length === 0 && liveEntry !== undefined) {
-              fetchCatalogSpecEntry(liveCatalog, e1, liveEntry, setSelectedId, render)
+              fetchCatalogSpecEntry(
+                liveCatalog,
+                e1,
+                liveEntry,
+                setSelectedId,
+                render,
+                props.verifyOptions,
+              )
             } else {
               render()
             }

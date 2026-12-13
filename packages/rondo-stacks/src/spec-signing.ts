@@ -200,6 +200,7 @@ export async function verifySignedStackEnvelope(
       error: `Signed Stack definition is invalid: ${parsedSpec.errors.join(' ')}`,
     }
   }
+  let verifiedSignature = false
   const secret = options.secret?.trim() ?? ''
   if (secret !== '') {
     const message = buildSigningMessage({
@@ -216,6 +217,7 @@ export async function verifySignedStackEnvelope(
         error: `Signature verification failed for Stack "${parsedSpec.spec.meta.title}" (v${raw.version}).`,
       }
     }
+    verifiedSignature = true
   } else if (options.requireSignature === true) {
     return {
       ok: false,
@@ -225,7 +227,7 @@ export async function verifySignedStackEnvelope(
   return {
     ok: true,
     spec: parsedSpec.spec,
-    signed: true,
+    signed: verifiedSignature,
     version: raw.version,
     keyId: raw.keyId,
   }

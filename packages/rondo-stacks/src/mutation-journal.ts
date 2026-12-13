@@ -49,6 +49,7 @@ export interface JournalStepRecord {
 export interface JournalRunRecord {
   readonly runId: string
   readonly specId: string
+  readonly ownerIdentity?: string | undefined
   readonly transactionId: string
   readonly label: string
   readonly status: JournalRunStatus

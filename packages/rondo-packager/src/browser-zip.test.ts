@@ -2,6 +2,7 @@ import { inflateRawSync } from 'node:zlib'
 
 import { describe, expect, it } from 'vite-plus/test'
 
+import { buildAndroidProjectFiles } from './android-project.ts'
 import { bakeStackClassicPageZip, createBrowserZip, renderBakedStackScript } from './browser-zip.ts'
 import { createZip } from './zip.ts'
 
@@ -62,5 +63,21 @@ describe('isomorphic browser zip writer & Classic Page stack baker', () => {
         extraAssets: [{ path: 'extra.wasm', data: encoder.encode('x') }],
       }),
     ).rejects.toThrow(/\.wasm/)
+  })
+
+  it('Wave A.9: Android browser export emits src/App.tsx, src/storage.ts (queued locks), and Expo configs', () => {
+    const files = buildAndroidProjectFiles({
+      spec: { version: 1, meta: { id: 'lot-qa', title: 'Lot QA' } },
+      version: '0.2.0',
+      androidPackage: 'com.tamesystems.lotqa',
+      normalizedAisUrl: 'https://ais.example.com',
+      scannerPreset: 'zebra-datawedge',
+    })
+    expect(files['index.ts']).toContain('./src/App.tsx')
+    expect(files['src/App.tsx']).toContain('export function StandaloneAndroidApp')
+    expect(files['src/storage.ts']).toContain('const tails = new Map<string, Promise<unknown>>()')
+    expect(files['src/spec.ts']).toContain('STACK_SPEC')
+    expect(files['tsconfig.json']).toBeDefined()
+    expect(files['metro.config.cjs']).toBeDefined()
   })
 })

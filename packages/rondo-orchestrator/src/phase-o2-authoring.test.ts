@@ -199,6 +199,18 @@ describe('Orchestrator Studio Phase O-2: codecs, round-trip corpus, draft histor
     expect(loaded[baseline.omwObjectName]?.sourceFingerprint).toBe(baseline.sourceFingerprint)
     const hydrated = hydrateStoredDraft(saved, baseline)
     expect(hydrated.steps[0]?.id).toBe('step_rule_lot_ok')
+    expect(hydrated.sourceFingerprint).toBe(baseline.sourceFingerprint)
+
+    // Wave A.6: when the server baseline advances, hydrating an older local draft MUST preserve
+    // the draft's original `sourceFingerprint` so optimistic concurrency detects the conflict.
+    const newerServerBaseline = {
+      ...baseline,
+      sourceFingerprint: `${baseline.sourceFingerprint}-server-v2`,
+    }
+    const staleHydrated = hydrateStoredDraft(saved, newerServerBaseline)
+    expect(staleHydrated.sourceFingerprint).toBe(baseline.sourceFingerprint)
+    expect(staleHydrated.sourceFingerprint).not.toBe(newerServerBaseline.sourceFingerprint)
+
     deleteLocalOrchestrationDraft(baseline.omwObjectName, store)
     expect(loadLocalOrchestrationDrafts(store)[baseline.omwObjectName]).toBeUndefined()
 

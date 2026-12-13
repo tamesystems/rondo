@@ -70,6 +70,160 @@ function generatedImport(clause: string, specifier: string): string {
   return `${'imp'}ort ${clause} ${'fr'}om '${specifier}'`
 }
 
+function generatedDynamicImport(specifier: string): string {
+  return `${'imp'}ort('${specifier}')`
+}
+
+function buildPackagedStorageTs(slug: string): string {
+  return `${generatedImport('type { StackLockManager, StackRuntimeEnv, StackStorage }', '@tamesystems/rondo-stacks/core')}
+
+interface SqliteDb {
+  execAsync(sql: string): Promise<void>
+  getAllAsync(sql: string, ...params: readonly (string | number)[]): Promise<readonly unknown[]>
+  runAsync(sql: string, ...params: readonly (string | number)[]): Promise<unknown>
+  withTransactionAsync(run: () => Promise<void>): Promise<void>
+}
+
+function createSqliteStorage(db: SqliteDb): StackStorage {
+  let ready: Promise<void> | undefined
+  const ensureReady = () => {
+    ready ??= db
+      .execAsync(
+        'PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA busy_timeout = 5000; CREATE TABLE IF NOT EXISTS e1_stack_entries (key TEXT PRIMARY KEY COLLATE BINARY NOT NULL, value TEXT NOT NULL);',
+      )
+      .then(() => undefined)
+    return ready
+  }
+  return {
+    async getItem(key) {
+      await ensureReady()
+      const rows = await db.getAllAsync('SELECT value FROM e1_stack_entries WHERE key = ? LIMIT 1', key)
+      const first = rows[0] as { readonly value?: unknown } | undefined
+      return typeof first?.value === 'string' ? first.value : null
+    },
+    async setItem(key, value) {
+      await ensureReady()
+      await db.withTransactionAsync(async () => {
+        await db.runAsync(
+          'INSERT INTO e1_stack_entries (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+          key,
+          value,
+        )
+      })
+    },
+    async removeItem(key) {
+      await ensureReady()
+      await db.withTransactionAsync(async () => {
+        await db.runAsync('DELETE FROM e1_stack_entries WHERE key = ?', key)
+      })
+    },
+  }
+}
+
+function createLocks(): StackLockManager {
+  const tails = new Map<string, Promise<unknown>>()
+  return {
+    async request(name, options, callback) {
+      const existing = tails.get(name)
+      if (options.ifAvailable === true && existing !== undefined) {
+        return await callback(null)
+      }
+      const prev = existing ?? Promise.resolve()
+      let release!: () => void
+      const gate = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      const next = prev.catch(() => undefined).then(() => gate)
+      tails.set(name, next)
+      await prev.catch(() => undefined)
+      try {
+        return await callback({ name })
+      } finally {
+        release()
+        if (tails.get(name) === next) {
+          tails.delete(name)
+        }
+      }
+    },
+  }
+}
+
+export async function openStandaloneRuntimeEnv(): Promise<StackRuntimeEnv> {
+  const sqlite = await ${generatedDynamicImport('expo-sqlite')}
+  const cryptoMod = await ${generatedDynamicImport('expo-crypto')}
+  const db = await sqlite.openDatabaseAsync(${JSON.stringify(`${slug}.db`)})
+  const storage = createSqliteStorage(db)
+  const locks = createLocks()
+  return {
+    ownerId: cryptoMod.randomUUID(),
+    storage: () => storage,
+    locks: () => locks,
+    now: () => Date.now(),
+    setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
+    clearTimeout: (handle) => globalThis.clearTimeout(handle),
+  }
+}
+`
+}
+
+function buildPackagedAppTsx(title: string, defaultAisUrl: string): string {
+  return `/** @jsxImportSource react */
+${generatedImport('{ useState }', 'react')}
+
+${generatedImport('{ connectAisRest, createAisTokenAuthClient, parseAisEndpoint, type EnterpriseOne }', '@tamesystems/rondo-host')}
+${generatedImport('type { StackRuntimeEnv }', '@tamesystems/rondo-stacks/core')}
+${generatedImport('{ FullWidthActions, NativeButton, NativeStackRenderer, NativeTextField, NativeThemeProvider, WorkflowFrame }', '@tamesystems/rondo-ui-native')}
+${generatedImport('{ STACK_SPEC }', './spec.ts')}
+${generatedImport('{ openStandaloneRuntimeEnv }', './storage.ts')}
+
+export function StandaloneAndroidApp() {
+  const [aisUrl, setAisUrl] = useState(${JSON.stringify(defaultAisUrl)})
+  const [username, setUsername] = useState('')
+  const [password, setPassword] = useState('')
+  const [environment, setEnvironment] = useState('JDV920')
+  const [error, setError] = useState<string | undefined>()
+  const [busy, setBusy] = useState(false)
+  const [e1, setE1] = useState<EnterpriseOne | undefined>()
+  const [runtimeEnv, setRuntimeEnv] = useState<StackRuntimeEnv | undefined>()
+
+  const signIn = async () => {
+    setBusy(true)
+    setError(undefined)
+    try {
+      const baseUrl = parseAisEndpoint(aisUrl)
+      const auth = createAisTokenAuthClient({ baseUrl })
+      const session = await auth.signIn({ username: username.trim(), password, environment: environment.trim() })
+      const env = await openStandaloneRuntimeEnv()
+      setRuntimeEnv(env)
+      setE1(connectAisRest({ baseUrl, auth, initialSession: session }))
+    } catch (caught: unknown) {
+      setError(caught instanceof Error ? caught.message : String(caught))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <NativeThemeProvider>
+      {e1 && runtimeEnv ? (
+        <NativeStackRenderer spec={STACK_SPEC} enterpriseOne={e1} runtimeEnv={runtimeEnv} />
+      ) : (
+        <WorkflowFrame title={${JSON.stringify(title)}} subtitle="Sign in to JD Edwards AIS" status={error}>
+          <NativeTextField label="AIS URL" value={aisUrl} onChangeText={setAisUrl} />
+          <NativeTextField label="Environment" value={environment} onChangeText={setEnvironment} />
+          <NativeTextField label="User ID" value={username} onChangeText={setUsername} />
+          <NativeTextField label="Password" value={password} onChangeText={setPassword} secureTextEntry />
+          <FullWidthActions>
+            <NativeButton label={busy ? 'Signing in...' : 'Sign in'} onPress={() => void signIn()} disabled={busy} />
+          </FullWidthActions>
+        </WorkflowFrame>
+      )}
+    </NativeThemeProvider>
+  )
+}
+`
+}
+
 export function buildAndroidProjectFiles(
   options: AndroidProjectOptions,
 ): Readonly<Record<string, string>> {
@@ -169,8 +323,26 @@ export function buildAndroidProjectFiles(
       null,
       2,
     )}\n`,
+    'tsconfig.json': `${JSON.stringify(
+      {
+        compilerOptions: {
+          strict: true,
+          jsx: 'react-jsx',
+          module: 'ESNext',
+          moduleResolution: 'bundler',
+          noEmit: true,
+          skipLibCheck: true,
+        },
+        include: ['index.ts', 'src/**/*.ts', 'src/**/*.tsx'],
+      },
+      null,
+      2,
+    )}\n`,
+    'metro.config.cjs': `const { getDefaultConfig } = require('expo/metro-config')\nmodule.exports = getDefaultConfig(__dirname)\n`,
     'stack.json': `${JSON.stringify(androidSpec, null, 2)}\n`,
     'src/spec.ts': `${generatedImport('type { StackSpec }', '@tamesystems/rondo-stacks/core')}\n\n${generatedImport('rawSpec', '../stack.json')} with { type: 'json' }\n\nexport const STACK_SPEC = rawSpec as unknown as StackSpec\n`,
+    'src/storage.ts': buildPackagedStorageTs(slug),
+    'src/App.tsx': buildPackagedAppTsx(androidSpec.meta.title, options.normalizedAisUrl),
     'index.ts': `${generatedImport('{ registerRootComponent }', 'expo')}\n\n${generatedImport('{ StandaloneAndroidApp }', './src/App.tsx')}\n\nregisterRootComponent(StandaloneAndroidApp)\n`,
     'README.md': `# ${androidSpec.meta.title} (Android Handheld)\n\n- Android Package: \`${pkg}\`\n- Scanner Preset: \`${options.scannerPreset}\`\n- Default AIS URL: ${options.normalizedAisUrl || 'Configured at sign-in'}\n\n## Build\n\n\`\`\`sh\npnpm install\npnpm --filter @tamesystems/rondo-${slug} prebuild\npnpm --filter @tamesystems/rondo-${slug} android\n\`\`\`\n`,
   }

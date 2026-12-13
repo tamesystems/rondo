@@ -515,7 +515,7 @@ export function hydrateStoredDraft(
   })
   return {
     ...parsed,
-    sourceFingerprint: baseline.sourceFingerprint,
+    sourceFingerprint: stored.sourceFingerprint,
     rawSnapshot: baseline.rawSnapshot,
   }
 }

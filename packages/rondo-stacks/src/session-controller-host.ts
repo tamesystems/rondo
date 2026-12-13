@@ -42,6 +42,7 @@ export interface SessionControllerHost {
   readonly isDisposed: () => boolean
   readonly getSpec: () => StackSpec | undefined
   readonly getActiveSpecId: () => string
+  readonly getActiveHostIdentity: () => string
   readonly getEnterpriseOne: () => EnterpriseOne | undefined
   readonly getState: () => Readonly<Record<string, unknown>>
   readonly setStateRecord: (next: Record<string, unknown>) => void

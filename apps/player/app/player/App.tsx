@@ -13,6 +13,7 @@ import {
   walkBlockTree,
   type CatalogStackEntry,
   type StackSpec,
+  type VerifyStackEnvelopeOptions,
 } from '@tamesystems/rondo-stacks'
 import {
   Banner,
@@ -56,6 +57,7 @@ export interface StackPlayerAppProps {
   readonly enterpriseOne?: EnterpriseOne | undefined
   readonly initialStackId?: string | undefined
   readonly embedded?: boolean | undefined
+  readonly verifyOptions?: VerifyStackEnvelopeOptions | undefined
 }
 
 interface ResolvedConnection {
@@ -791,7 +793,12 @@ export function StackPlayerApp(handle: Handle<StackPlayerAppProps>) {
     st.openError = undefined
     onRender()
     try {
-      st.activeSpec = await loadJdeStackSpec(e1.client, entry.mediaObjectKey)
+      st.activeSpec = await loadJdeStackSpec(
+        e1.client,
+        entry.mediaObjectKey,
+        undefined,
+        handle.props.verifyOptions,
+      )
       st.recentIds = recordRecentId(e1.user.userId, entry.id)
       personalizeOpen = false
       personalizeOverlay = loadPersonalizeOverlay(e1.user.userId, st.activeSpec.meta.id)

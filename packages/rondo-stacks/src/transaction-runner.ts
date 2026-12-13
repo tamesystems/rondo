@@ -110,6 +110,7 @@ export async function stageTransactionBlobs(
 export function buildNewJournalRun(options: {
   readonly runId: string
   readonly specId: string
+  readonly ownerIdentity?: string | undefined
   readonly transactionId: string
   readonly transaction: TransactionSpec
   readonly blobRefs: readonly JournalBlobRef[]
@@ -127,6 +128,9 @@ export function buildNewJournalRun(options: {
   return {
     runId: options.runId,
     specId: options.specId,
+    ...(options.ownerIdentity !== undefined && options.ownerIdentity !== ''
+      ? { ownerIdentity: options.ownerIdentity }
+      : {}),
     transactionId: options.transactionId,
     label: options.transaction.label,
     status: options.initialStatus,
@@ -160,7 +164,13 @@ async function haltStepRun(
     { status: isUnknown ? 'paused_unconfirmed' : 'paused_failed', currentStepIndex: stepIndex },
     hooks.env.now(),
   )
-  hooks.onRunUpdated(halted, await upsertJournalRunAsync(halted, hooks.env))
+  try {
+    hooks.onRunUpdated(halted, await upsertJournalRunAsync(halted, hooks.env))
+  } catch {
+    // Storage still holds the pre-dispatch `dispatched` record (which recovers as `paused_unconfirmed`);
+    // surface the halted record in memory without turning a confirmed/dispatched step into `paused_failed`.
+    hooks.onRunUpdated(halted, [halted])
+  }
   return { run: halted, ok: false }
 }
 
@@ -198,18 +208,25 @@ async function executeOrchestrationStep(
   )
   hooks.onRunUpdated(dispatched, await upsertJournalRunAsync(dispatched, hooks.env))
 
+  let reply: unknown
+  let extracted: unknown
   try {
-    const { reply, extracted } = await hooks.invokeStepBinding(binding, resolvedInputs)
-    const outcome = classifyJdeOutcome(reply)
-    if (outcome.status !== 'success') {
-      return haltStepRun(
-        dispatched,
-        stepIndex,
-        outcome.status === 'unknown',
-        outcome.message,
-        hooks,
-      )
-    }
+    const res = await hooks.invokeStepBinding(binding, resolvedInputs)
+    reply = res.reply
+    extracted = res.extracted
+  } catch (caught: unknown) {
+    const message = caught instanceof Error ? caught.message : String(caught)
+    return haltStepRun(dispatched, stepIndex, caught instanceof OutcomeUnknownError, message, hooks)
+  }
+
+  const outcome = classifyJdeOutcome(reply)
+  if (outcome.status !== 'success') {
+    return haltStepRun(dispatched, stepIndex, outcome.status === 'unknown', outcome.message, hooks)
+  }
+
+  // JD Edwards confirmed success: any post-reply state/settlement error MUST halt as `paused_unconfirmed`
+  // (never `paused_failed`) so resuming can never double-dispatch an already-confirmed step.
+  try {
     if (step.targetStateKey !== undefined && step.targetStateKey.trim() !== '') {
       hooks.onApplyTargetState(step.targetStateKey, extracted)
     }
@@ -227,8 +244,14 @@ async function executeOrchestrationStep(
     hooks.onRunUpdated(succeeded, await upsertJournalRunAsync(succeeded, hooks.env))
     return { run: succeeded, ok: true }
   } catch (caught: unknown) {
-    const message = caught instanceof Error ? caught.message : String(caught)
-    return haltStepRun(dispatched, stepIndex, caught instanceof OutcomeUnknownError, message, hooks)
+    const detail = caught instanceof Error ? caught.message : String(caught)
+    return haltStepRun(
+      dispatched,
+      stepIndex,
+      true,
+      `EnterpriseOne confirmed this step, but saving the local journal failed (${detail}). Verify in JD Edwards before continuing.`,
+      hooks,
+    )
   }
 }
 
@@ -252,13 +275,15 @@ async function executeMediaUploadStep(
   )
   hooks.onRunUpdated(currentRun, await upsertJournalRunAsync(currentRun, hooks.env))
 
+  let uploadedCount = 0
+  let remoteUploadAttempted = false
   try {
-    let uploadedCount = 0
     for (const ref of pendingRefs) {
       const stored = await hooks.blobStore.get(ref.blobId)
       if (stored === undefined) {
         continue
       }
+      remoteUploadAttempted = true
       await uploadMediaObjectFile(hooks.e1.client, {
         moStructure: step.structure,
         moKey: keyValues,
@@ -297,23 +322,17 @@ async function executeMediaUploadStep(
     hooks.onRunUpdated(succeeded, await upsertJournalRunAsync(succeeded, hooks.env))
     return { run: succeeded, ok: true }
   } catch (caught: unknown) {
-    const isUnknown = caught instanceof OutcomeUnknownError
+    const isUnknown =
+      caught instanceof OutcomeUnknownError || uploadedCount > 0 || remoteUploadAttempted
     const message = caught instanceof Error ? caught.message : String(caught)
-    const halted = updateJournalStep(
-      currentRun,
-      stepIndex,
-      { status: isUnknown ? 'unconfirmed' : 'failed', message },
-      { status: isUnknown ? 'paused_unconfirmed' : 'paused_failed', currentStepIndex: stepIndex },
-      hooks.env.now(),
-    )
-    hooks.onRunUpdated(halted, await upsertJournalRunAsync(halted, hooks.env))
-    return { run: halted, ok: false }
+    return haltStepRun(currentRun, stepIndex, isUnknown, message, hooks)
   }
 }
 
 /**
  * Executes a `JournalRunRecord` starting strictly at `run.currentStepIndex`.
- * Never re-runs previously succeeded steps (`0..currentStepIndex - 1`).
+ * Never re-runs previously succeeded steps (`0..currentStepIndex - 1`) and refuses
+ * to auto-dispatch any step whose journal status is still `dispatched`.
  */
 export async function executeJournalRun(
   initialRun: JournalRunRecord,
@@ -324,6 +343,16 @@ export async function executeJournalRun(
     const step = hooks.transaction.steps[i]
     if (step === undefined) {
       continue
+    }
+    if (run.steps[i]?.status === 'dispatched') {
+      const halted = await haltStepRun(
+        run,
+        i,
+        true,
+        'Step is still marked dispatched from a prior attempt. Verify in JD Edwards before confirming or retrying.',
+        hooks,
+      )
+      return halted.run
     }
     const result =
       step.kind === 'orchestration'

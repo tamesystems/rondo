@@ -939,8 +939,11 @@ function checkBinding(key: string, entry: unknown, errors: string[]): void {
 }
 
 const MAX_BLOCK_DEPTH = 20
+const MAX_ACTION_DEPTH = 10
 
 const VALID_BANNER_TONES = new Set(['info', 'warning', 'danger', 'success'])
+const VALID_PRINT_FORMATS = new Set(['zpl', 'jdeReport'])
+const VALID_PRESENTATIONS = new Set(['card', 'drawer'])
 
 function checkRequiredString(
   obj: Record<string, unknown>,
@@ -955,22 +958,172 @@ function checkRequiredString(
   }
 }
 
+const ACTION_VALIDATORS: Readonly<
+  Record<
+    StackAction['type'],
+    (act: Record<string, unknown>, path: string, errors: string[], depth: number) => void
+  >
+> = {
+  setState: (a, path, errors) => {
+    checkRequiredString(a, 'key', path, errors)
+    if (a.value === undefined) {
+      errors.push(`${path}.value is required.`)
+    }
+  },
+  navigate: (a, path, errors) => {
+    checkRequiredString(a, 'cardId', path, errors)
+    if (
+      a.presentation !== undefined &&
+      (typeof a.presentation !== 'string' || !VALID_PRESENTATIONS.has(a.presentation))
+    ) {
+      errors.push(`${path}.presentation must be "card" or "drawer".`)
+    }
+  },
+  closeDrawer: () => {},
+  callOrchestration: (a, path, errors, depth) => {
+    checkRequiredString(a, 'binding', path, errors)
+    if (!isRecord(a.inputs)) {
+      errors.push(`${path}.inputs must be an object.`)
+    }
+    if (a.repeatingInputs !== undefined && !isRecord(a.repeatingInputs)) {
+      errors.push(`${path}.repeatingInputs must be an object.`)
+    }
+    if (a.onSuccess !== undefined) {
+      checkActionList(a.onSuccess, `${path}.onSuccess`, errors, depth + 1)
+    }
+  },
+  runScript: (a, path, errors) => {
+    checkRequiredString(a, 'scriptId', path, errors)
+  },
+  openE1App: (a, path, errors) => {
+    checkRequiredString(a, 'appId', path, errors)
+    checkRequiredString(a, 'formId', path, errors)
+    if (a.params !== undefined && !isRecord(a.params)) {
+      errors.push(`${path}.params must be an object.`)
+    }
+  },
+  openE1Ube: (a, path, errors) => {
+    checkRequiredString(a, 'ubeId', path, errors)
+  },
+  openFastPath: (a, path, errors) => {
+    checkRequiredString(a, 'command', path, errors)
+  },
+  openMessageCenter: () => {},
+  sendE1Email: (a, path, errors) => {
+    if (a.formTitle === undefined) {
+      errors.push(`${path}.formTitle is required.`)
+    }
+    if (a.parameterizedURL === undefined) {
+      errors.push(`${path}.parameterizedURL is required.`)
+    }
+  },
+  sendE1MeetingInvite: (a, path, errors) => {
+    if (a.formTitle === undefined) {
+      errors.push(`${path}.formTitle is required.`)
+    }
+    if (a.parameterizedURL === undefined) {
+      errors.push(`${path}.parameterizedURL is required.`)
+    }
+  },
+  printLabel: (a, path, errors) => {
+    checkRequiredString(a, 'label', path, errors, true)
+    if (typeof a.format !== 'string' || !VALID_PRINT_FORMATS.has(a.format)) {
+      errors.push(`${path}.format must be "zpl" or "jdeReport".`)
+    }
+    if (a.inputs !== undefined && !isRecord(a.inputs)) {
+      errors.push(`${path}.inputs must be an object.`)
+    }
+  },
+  runUbe: (a, path, errors) => {
+    checkRequiredString(a, 'reportName', path, errors)
+    checkRequiredString(a, 'reportVersion', path, errors)
+  },
+  writeTag: (a, path, errors) => {
+    checkRequiredString(a, 'tag', path, errors)
+    if (a.value === undefined) {
+      errors.push(`${path}.value is required.`)
+    }
+  },
+  runTransaction: (a, path, errors, depth) => {
+    checkRequiredString(a, 'transactionId', path, errors)
+    if (a.onSuccess !== undefined) {
+      checkActionList(a.onSuccess, `${path}.onSuccess`, errors, depth + 1)
+    }
+  },
+  resetState: () => {},
+}
+
+function checkAction(action: unknown, path: string, errors: string[], depth: number): void {
+  if (depth > MAX_ACTION_DEPTH) {
+    errors.push(`${path} exceeds maximum action nesting depth (${MAX_ACTION_DEPTH}).`)
+    return
+  }
+  if (!isRecord(action)) {
+    errors.push(`${path} must be an object.`)
+    return
+  }
+  const type = action.type
+  if (typeof type !== 'string' || !Object.hasOwn(ACTION_VALIDATORS, type)) {
+    errors.push(`${path}.type must be a supported StackAction type.`)
+    return
+  }
+  ACTION_VALIDATORS[type as StackAction['type']](action, path, errors, depth)
+}
+
+function checkActionList(raw: unknown, path: string, errors: string[], depth = 0): void {
+  if (!Array.isArray(raw)) {
+    errors.push(`${path} must be an array.`)
+    return
+  }
+  raw.forEach((act, idx) => checkAction(act, `${path}[${idx}]`, errors, depth))
+}
+
+/** Validates an untrusted `StackAction[]` list recursively (including nested `onSuccess`). */
+export function validateStackActions(actions: unknown, path = 'actions'): readonly string[] {
+  const errors: string[] = []
+  checkActionList(actions, path, errors, 0)
+  return errors
+}
+
+function checkActionButton(btn: unknown, path: string, errors: string[]): void {
+  if (!isRecord(btn)) {
+    errors.push(`${path} must be an object.`)
+    return
+  }
+  checkRequiredString(btn, 'id', path, errors)
+  checkRequiredString(btn, 'label', path, errors, true)
+  checkActionList(btn.actions, `${path}.actions`, errors, 0)
+}
+
+/** Validates a single untrusted `ActionButtonSpec` including its recursive `actions` array. */
+export function validateActionButton(button: unknown, path = 'button'): readonly string[] {
+  const errors: string[] = []
+  checkActionButton(button, path, errors)
+  return errors
+}
+
 function checkActionButtons(raw: unknown, path: string, errors: string[]): void {
   if (!Array.isArray(raw)) {
     errors.push(`${path} must be an array.`)
     return
   }
-  raw.forEach((btn, idx) => {
-    if (!isRecord(btn)) {
-      errors.push(`${path}[${idx}] must be an object.`)
-      return
-    }
-    checkRequiredString(btn, 'id', `${path}[${idx}]`, errors)
-    checkRequiredString(btn, 'label', `${path}[${idx}]`, errors, true)
-    if (!Array.isArray(btn.actions)) {
-      errors.push(`${path}[${idx}].actions must be an array.`)
-    }
-  })
+  raw.forEach((btn, idx) => checkActionButton(btn, `${path}[${idx}]`, errors))
+}
+
+function checkFormFieldActions(fld: Record<string, unknown>, path: string, errors: string[]): void {
+  if (fld.onChange !== undefined) {
+    checkActionList(fld.onChange, `${path}.onChange`, errors, 0)
+  }
+  if (fld.onScan !== undefined) {
+    checkActionList(fld.onScan, `${path}.onScan`, errors, 0)
+  }
+  if (Array.isArray(fld.scanRules)) {
+    fld.scanRules.forEach((rule, idx) => {
+      if (isRecord(rule) && rule.onMatch !== undefined) {
+        checkActionList(rule.onMatch, `${path}.scanRules[${idx}].onMatch`, errors, 0)
+      }
+    })
+  }
 }
 
 function checkFormBlock(block: Record<string, unknown>, path: string, errors: string[]): void {
@@ -978,14 +1131,16 @@ function checkFormBlock(block: Record<string, unknown>, path: string, errors: st
     errors.push(`${path}.fields must be an array.`)
   } else {
     block.fields.forEach((fld, idx) => {
+      const fPath = `${path}.fields[${idx}]`
       if (!isRecord(fld)) {
-        errors.push(`${path}.fields[${idx}] must be an object.`)
+        errors.push(`${fPath} must be an object.`)
         return
       }
-      checkRequiredString(fld, 'id', `${path}.fields[${idx}]`, errors)
-      checkRequiredString(fld, 'kind', `${path}.fields[${idx}]`, errors)
-      checkRequiredString(fld, 'label', `${path}.fields[${idx}]`, errors, true)
-      checkRequiredString(fld, 'stateKey', `${path}.fields[${idx}]`, errors, true)
+      checkRequiredString(fld, 'id', fPath, errors)
+      checkRequiredString(fld, 'kind', fPath, errors)
+      checkRequiredString(fld, 'label', fPath, errors, true)
+      checkRequiredString(fld, 'stateKey', fPath, errors, true)
+      checkFormFieldActions(fld, fPath, errors)
     })
   }
   checkActionButtons(block.actions, `${path}.actions`, errors)
@@ -996,19 +1151,33 @@ function checkTableBlock(block: Record<string, unknown>, path: string, errors: s
   checkRequiredString(block, 'rowsPath', path, errors, true)
   if (!Array.isArray(block.columns)) {
     errors.push(`${path}.columns must be an array.`)
-    return
+  } else {
+    block.columns.forEach((col, idx) => {
+      if (!isRecord(col)) {
+        errors.push(`${path}.columns[${idx}] must be an object.`)
+        return
+      }
+      checkRequiredString(col, 'key', `${path}.columns[${idx}]`, errors, true)
+      checkRequiredString(col, 'label', `${path}.columns[${idx}]`, errors, true)
+    })
   }
-  block.columns.forEach((col, idx) => {
-    if (!isRecord(col)) {
-      errors.push(`${path}.columns[${idx}] must be an object.`)
-      return
-    }
-    checkRequiredString(col, 'key', `${path}.columns[${idx}]`, errors, true)
-    checkRequiredString(col, 'label', `${path}.columns[${idx}]`, errors, true)
-  })
+  if (block.rowActions !== undefined) {
+    checkActionList(block.rowActions, `${path}.rowActions`, errors, 0)
+  }
+  if (block.rowButtons !== undefined) {
+    checkActionButtons(block.rowButtons, `${path}.rowButtons`, errors)
+  }
+  if (isRecord(block.bulkAction) && block.bulkAction.onSuccess !== undefined) {
+    checkActionList(block.bulkAction.onSuccess, `${path}.bulkAction.onSuccess`, errors, 0)
+  }
 }
 
-function checkLabeledItems(raw: unknown, path: string, errors: string[]): void {
+function checkLabeledItems(
+  raw: unknown,
+  path: string,
+  errors: string[],
+  checkOnClick = false,
+): void {
   if (!Array.isArray(raw)) {
     errors.push(`${path} must be an array.`)
     return
@@ -1019,6 +1188,9 @@ function checkLabeledItems(raw: unknown, path: string, errors: string[]): void {
       return
     }
     checkRequiredString(item, 'label', `${path}[${idx}]`, errors, true)
+    if (checkOnClick && item.onClick !== undefined) {
+      checkActionList(item.onClick, `${path}[${idx}].onClick`, errors, 0)
+    }
   })
 }
 
@@ -1054,7 +1226,7 @@ const BLOCK_VALIDATORS: Readonly<
   },
   form: (b, path, errors) => checkFormBlock(b, path, errors),
   facts: (b, path, errors) => checkLabeledItems(b.items, `${path}.items`, errors),
-  metrics: (b, path, errors) => checkLabeledItems(b.items, `${path}.items`, errors),
+  metrics: (b, path, errors) => checkLabeledItems(b.items, `${path}.items`, errors, true),
   table: (b, path, errors) => checkTableBlock(b, path, errors),
   chart: (b, path, errors) => {
     checkRequiredString(b, 'title', path, errors, true)
@@ -1119,8 +1291,8 @@ function checkCard(card: unknown, index: number, errors: string[]): void {
   if (typeof card.title !== 'string' || card.title.trim() === '') {
     errors.push(`${path}.title must be a non-empty string.`)
   }
-  if (card.onEnter !== undefined && !Array.isArray(card.onEnter)) {
-    errors.push(`${path}.onEnter must be an array.`)
+  if (card.onEnter !== undefined) {
+    checkActionList(card.onEnter, `${path}.onEnter`, errors, 0)
   }
   if (!Array.isArray(card.blocks)) {
     errors.push(`${path}.blocks must be an array.`)

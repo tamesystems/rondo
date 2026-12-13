@@ -395,8 +395,9 @@ export const MUTANTS: Mutant[] = [
   {
     name: 'offline: flush skips unresolved conflict head-of-line barrier',
     file: 'packages/rondo-stacks/src/offline-queue.ts',
-    find: "if (entry.status === 'conflict') {",
-    replace: 'if (false) {',
+    find: "    const head = live.find((item) => item.status === 'conflict' || item.status === 'queued')\n    if (head === undefined || head.status === 'conflict') {",
+    replace:
+      "    const head = live.find((item) => item.status === 'queued')\n    if (head === undefined) {",
   },
   {
     name: 'offline: flush drops uncertain unknown JDE reply as success',
@@ -407,8 +408,8 @@ export const MUTANTS: Mutant[] = [
   {
     name: 'offline: flush continues past new conflict instead of halting FIFO',
     file: 'packages/rondo-stacks/src/offline-queue.ts',
-    find: '      // Preserve FIFO ordering: halt remaining dependent entries until operator resolves conflict.\n      break',
-    replace: '      i += 1',
+    find: '    const updated = live.map((item) => (item.id === dispatching.id ? conflicted : item))',
+    replace: '    const updated = live.filter((item) => item.id !== dispatching.id)',
   },
   // --- Ignition Perspective SCADA OPC-UA tag quality safety invariants ---
   {
@@ -478,8 +479,9 @@ export const MUTANTS: Mutant[] = [
   {
     name: 'wave0: offline queue skips pre-dispatch persistence before execute',
     file: 'packages/rondo-stacks/src/offline-queue.ts',
-    find: '  queue[index] = dispatching\n  await writeOfflineQueueAsync(specId, queue, env)\n  return dispatching',
-    replace: '  queue[index] = dispatching\n  return dispatching',
+    find: "    const updated = live.map((item) => (item.id === head.id ? dispatching : item))\n    await writeOfflineQueueAsync(specId, updated, env)\n    return { kind: 'claimed', entry: dispatching }",
+    replace:
+      "    const updated = live.map((item) => (item.id === head.id ? dispatching : item))\n    void updated\n    return { kind: 'claimed', entry: dispatching }",
   },
   {
     name: 'wave0: offline queue reload leaves interrupted dispatching entry active',
@@ -531,5 +533,62 @@ export const MUTANTS: Mutant[] = [
     find: "const BLOCKING_STATUSES: ReadonlySet<JournalRecord['status']> = new Set([\n  'pending',\n  'uncertain',\n  'quarantined',\n])",
     replace:
       "const BLOCKING_STATUSES: ReadonlySet<JournalRecord['status']> = new Set([\n  'pending',\n  'uncertain',\n])",
+  },
+  {
+    name: 'waveA: session startup hydration uses runSeq instead of sessionEpoch',
+    file: 'packages/rondo-stacks/src/stack-session.ts',
+    find: '      const expectedEpoch = this.#sessionEpoch',
+    replace: '      const expectedEpoch = this.#runSeq',
+  },
+  {
+    name: 'waveA: session sync ignores host user/env identity switch',
+    file: 'packages/rondo-stacks/src/stack-session.ts',
+    find: '      this.#activeSpecId === spec.meta.id &&\n      this.#activeUrlSearch === urlSearch &&\n      this.#activeHostIdentity === nextHostIdentity',
+    replace:
+      '      this.#activeSpecId === spec.meta.id &&\n      this.#activeUrlSearch === urlSearch',
+  },
+  {
+    name: 'waveA: transaction post-reply settlement error halts as paused_failed',
+    file: 'packages/rondo-stacks/src/transaction-runner.ts',
+    find: '    return haltStepRun(\n      dispatched,\n      stepIndex,\n      true,\n      `EnterpriseOne confirmed this step, but saving the local journal failed (${detail}). Verify in JD Edwards before continuing.`,',
+    replace:
+      '    return haltStepRun(\n      dispatched,\n      stepIndex,\n      false,\n      `EnterpriseOne confirmed this step, but saving the local journal failed (${detail}). Verify in JD Edwards before continuing.`,',
+  },
+  {
+    name: 'waveA: executeJournalRun dispatches step already marked dispatched',
+    file: 'packages/rondo-stacks/src/transaction-runner.ts',
+    find: "    if (run.steps[i]?.status === 'dispatched') {",
+    replace: '    if (false) {',
+  },
+  {
+    name: 'waveA: offline queue settle ignores newly enqueued items by reading stale snapshot',
+    file: 'packages/rondo-stacks/src/offline-queue.ts',
+    find: '    const remainingAfterSuccess = live.filter((item) => item.id !== dispatching.id)',
+    replace: '    const remainingAfterSuccess: readonly OfflineQueueEntry[] = []',
+  },
+  {
+    name: 'waveA: writeMutationCheckpointAsync clears unresolved journal record before claim',
+    file: 'packages/rondo-stacks/src/bulk-recovery.ts',
+    find: '    if (existing !== null && isUnresolvedJournalStatus(existing.status)) {\n      throw new AttemptConflictError(',
+    replace: '    if (false && existing !== null) {\n      throw new AttemptConflictError(',
+  },
+  {
+    name: 'waveA: hydrateStoredDraft overwrites stale fingerprint with server baseline',
+    file: 'packages/rondo-orchestrator/src/draft-workspace.ts',
+    find: '    sourceFingerprint: stored.sourceFingerprint,',
+    replace: '    sourceFingerprint: baseline.sourceFingerprint,',
+  },
+  {
+    name: 'waveA: parseStackSpec skips card onEnter action validation',
+    file: 'packages/rondo-stacks/src/spec.ts',
+    find: '  if (card.onEnter !== undefined) {\n    checkActionList(card.onEnter, `${path}.onEnter`, errors, 0)\n  }',
+    replace:
+      '  if (card.onEnter !== undefined && !Array.isArray(card.onEnter)) {\n    errors.push(`${path}.onEnter must be an array.`)\n  }',
+  },
+  {
+    name: 'waveA: verifySignedStackEnvelope marks unverified envelope as signed',
+    file: 'packages/rondo-stacks/src/spec-signing.ts',
+    find: '    signed: verifiedSignature,',
+    replace: '    signed: true,',
   },
 ]

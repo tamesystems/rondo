@@ -26,6 +26,7 @@ export interface MutationCheckpointPayload {
   readonly orchestration: string
   readonly label: string
   readonly inputsSummary: string
+  readonly ownerIdentity?: string | undefined
 }
 
 const BLOCKING_STATUSES: ReadonlySet<JournalRecord['status']> = new Set([
@@ -96,6 +97,7 @@ function upgradeLegacyCheckpoint(
       orchestration: legacy.orchestration,
       label: legacy.label,
       inputsSummary: legacy.inputsSummary,
+      ...(legacy.ownerIdentity !== undefined ? { ownerIdentity: legacy.ownerIdentity } : {}),
     },
     message: legacy.message,
     createdAtMs: legacy.updatedAt,
@@ -154,6 +156,9 @@ export function journalRecordToMutationCheckpoint(
     orchestration: record.payload.orchestration,
     label: record.payload.label,
     inputsSummary: record.payload.inputsSummary,
+    ...(record.payload.ownerIdentity !== undefined
+      ? { ownerIdentity: record.payload.ownerIdentity }
+      : {}),
     status: record.status === 'pending' ? 'in-flight' : 'unknown',
     message: record.message ?? 'Waiting for EnterpriseOne to confirm this update.',
     updatedAt: record.updatedAtMs,
@@ -178,6 +183,7 @@ export function encodeMutationCheckpointAsJournal(record: MutationCheckpoint): s
       orchestration: record.orchestration,
       label: record.label,
       inputsSummary: record.inputsSummary,
+      ...(record.ownerIdentity !== undefined ? { ownerIdentity: record.ownerIdentity } : {}),
     },
     message: record.message,
     createdAtMs: record.updatedAt,

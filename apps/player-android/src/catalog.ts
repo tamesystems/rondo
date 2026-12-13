@@ -9,6 +9,7 @@ import {
   resolveStackTargets,
   type StackCatalogConfig,
   type StackSpec,
+  type VerifyStackEnvelopeOptions,
 } from '@tamesystems/rondo-stacks/core'
 
 export interface AndroidCatalogResult {
@@ -222,6 +223,7 @@ export function createDemoAndroidStacks(): readonly StackSpec[] {
 async function fetchCatalogSpecsFromJde(
   enterpriseOne: EnterpriseOne,
   config: StackCatalogConfig,
+  verifyOptions?: VerifyStackEnvelopeOptions,
 ): Promise<{ readonly specs: readonly StackSpec[]; readonly warnings: readonly string[] }> {
   const specs: StackSpec[] = []
   const warnings: string[] = []
@@ -235,7 +237,9 @@ async function fetchCatalogSpecsFromJde(
     warnings.push(...catalog.warnings)
     for (const entry of catalog.stacks) {
       try {
-        specs.push(await loadJdeStackSpec(enterpriseOne.client, entry.mediaObjectKey, config))
+        specs.push(
+          await loadJdeStackSpec(enterpriseOne.client, entry.mediaObjectKey, config, verifyOptions),
+        )
       } catch (caught: unknown) {
         const msg = caught instanceof Error ? caught.message : String(caught)
         warnings.push(`Skipped "${entry.title}": ${msg}`)
@@ -256,10 +260,15 @@ export async function loadAndroidJdeCatalog(
     readonly config?: StackCatalogConfig | undefined
     readonly fallbackSpecs?: readonly StackSpec[] | undefined
     readonly deviceId?: string | undefined
+    readonly verifyOptions?: VerifyStackEnvelopeOptions | undefined
   },
 ): Promise<AndroidCatalogResult> {
   const config = options?.config ?? DEFAULT_STACK_CATALOG_CONFIG
-  const { specs: loadedSpecs, warnings } = await fetchCatalogSpecsFromJde(enterpriseOne, config)
+  const { specs: loadedSpecs, warnings } = await fetchCatalogSpecsFromJde(
+    enterpriseOne,
+    config,
+    options?.verifyOptions,
+  )
   const fromJde = loadedSpecs.length > 0
   const { eligible, skippedCount } = filterAndroidCatalogStacks(
     fromJde ? loadedSpecs : (options?.fallbackSpecs ?? []),

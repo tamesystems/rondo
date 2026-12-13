@@ -115,6 +115,7 @@ async function queueTransactionOffline(
   const queued = buildNewJournalRun({
     runId,
     specId: spec.meta.id,
+    ownerIdentity: host.getActiveHostIdentity(),
     transactionId,
     transaction: tx,
     blobRefs,
@@ -146,6 +147,7 @@ async function executeTransactionNow(
     const initial = buildNewJournalRun({
       runId,
       specId: spec.meta.id,
+      ownerIdentity: host.getActiveHostIdentity(),
       transactionId,
       transaction: tx,
       blobRefs,
@@ -203,7 +205,8 @@ export async function resumeSessionJournalRun(
     e1 === undefined ||
     run === undefined ||
     tx === undefined ||
-    run.status !== 'paused_failed'
+    run.status !== 'paused_failed' ||
+    run.steps.some((step) => step.status === 'dispatched')
   ) {
     return undefined
   }
@@ -397,10 +400,12 @@ export async function enqueueSessionOfflineMutation(
   const resolvedInputs = resolveInputs(inputs, host.context(item))
   const payload = buildOrchestrationPayload(binding, resolvedInputs)
   const entryId = `oq-${host.env.now()}-${host.nextActivitySeq()}`
+  const ownerIdentity = host.getActiveHostIdentity()
   const nextQueue = await enqueueOfflineMutationAsync(
     {
       id: entryId,
       specId: activeSpecId,
+      ...(ownerIdentity !== '' ? { ownerIdentity } : {}),
       bindingKey,
       orchestration: binding.name,
       label: binding.label,

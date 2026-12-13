@@ -522,17 +522,28 @@ function createSqliteStorage(db: SqliteDb): StackStorage {
 }
 
 function createLocks(): StackLockManager {
-  const active = new Set<string>()
+  const tails = new Map<string, Promise<unknown>>()
   return {
     async request(name, options, callback) {
-      if (options.ifAvailable === true && active.has(name)) {
+      const existing = tails.get(name)
+      if (options.ifAvailable === true && existing !== undefined) {
         return await callback(null)
       }
-      active.add(name)
+      const prev = existing ?? Promise.resolve()
+      let release!: () => void
+      const gate = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      const next = prev.catch(() => undefined).then(() => gate)
+      tails.set(name, next)
+      await prev.catch(() => undefined)
       try {
         return await callback({ name })
       } finally {
-        active.delete(name)
+        release()
+        if (tails.get(name) === next) {
+          tails.delete(name)
+        }
       }
     },
   }

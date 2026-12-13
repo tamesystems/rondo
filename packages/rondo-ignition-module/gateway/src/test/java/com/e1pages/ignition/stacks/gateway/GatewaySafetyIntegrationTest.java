@@ -248,10 +248,25 @@ final class GatewaySafetyIntegrationTest {
             "bulk-wo");
     assertEquals(409, second.statusCode());
 
+    // A foreign/stale owner release must NOT steal or delete tab-A's active lock.
     assertEquals(
         200,
         routeCore
-            .handleReleaseLock(authedReq("DELETE", "csrf-token-123", ""), "line-1", "bulk-wo")
+            .handleReleaseLock(authedReq("DELETE", "csrf-token-123", ""), "line-1", "bulk-wo", "tab-B")
+            .statusCode());
+    assertEquals(
+        409,
+        routeCore
+            .handleAcquireLock(
+                authedReq("POST", "csrf-token-123", "{\"ownerId\":\"tab-B\"}"),
+                "line-1",
+                "bulk-wo")
+            .statusCode());
+
+    assertEquals(
+        200,
+        routeCore
+            .handleReleaseLock(authedReq("DELETE", "csrf-token-123", ""), "line-1", "bulk-wo", "tab-A")
             .statusCode());
     assertEquals(
         200,

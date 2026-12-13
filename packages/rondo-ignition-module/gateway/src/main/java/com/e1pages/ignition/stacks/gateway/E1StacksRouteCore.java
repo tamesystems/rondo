@@ -199,13 +199,23 @@ public final class E1StacksRouteCore {
   }
 
   public HttpRes handleReleaseLock(HttpReq req, String stationKey, String lockName) {
+    return handleReleaseLock(req, stationKey, lockName, "");
+  }
+
+  public HttpRes handleReleaseLock(
+      HttpReq req, String stationKey, String lockName, String queryOwnerId) {
     HttpRes guard = enforceSessionAndCsrf(req, true);
     if (guard != null) {
       return guard;
     }
-    checkpointStore.releaseLock(stationKey, lockName, null);
+    JsonObject body = parseObject(req.bodyJson());
+    String ownerId =
+        pickFirstNonBlank(
+            queryOwnerId, pickFirstNonBlank(readString(body, "ownerId"), req.caller().sessionId()));
+    checkpointStore.releaseLock(stationKey, lockName, ownerId);
     JsonObject out = new JsonObject();
     out.addProperty("released", true);
+    out.addProperty("ownerId", ownerId);
     return HttpRes.json(200, out);
   }
 
