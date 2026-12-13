@@ -258,7 +258,9 @@ describe('Phase 20 Wave 1 — Reactive resources, live CafeOne signals, and inli
             }
           }
           if (service === MEDIA_OBJECT_DOWNLOAD_SERVICE) {
-            return new TextEncoder().encode('%PDF-1.4\n% Sample Invoice\n%%EOF\n')
+            return new TextEncoder().encode(
+              '%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [] /Count 0 >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n',
+            )
           }
           return {}
         },
@@ -275,7 +277,7 @@ describe('Phase 20 Wave 1 — Reactive resources, live CafeOne signals, and inli
     expect(container.textContent).toContain('Verified supplier invoice variance.')
     expect(container.textContent).toContain('Invoice_550112.pdf')
 
-    // Click "Preview" to render inline PDF viewer
+    // Click "Preview" to render inline PDF viewer directly attached to the file row
     const previewBtn = Array.from(container.querySelectorAll('button')).find((b) =>
       b.textContent?.includes('Preview'),
     )
@@ -283,11 +285,16 @@ describe('Phase 20 Wave 1 — Reactive resources, live CafeOne signals, and inli
     previewBtn!.click()
     await flushUi(40)
 
-    const pdfObj = container.querySelector('object[type="application/pdf"]')
-    expect(pdfObj).not.toBeNull()
-    expect(pdfObj?.getAttribute('data')).toContain('data:application/pdf;base64,')
+    const pdfFrame = container.querySelector('iframe[aria-label*="Invoice_550112.pdf"]')
+    expect(pdfFrame).not.toBeNull()
+    expect(pdfFrame?.getAttribute('src')).toMatch(/^(blob:|data:application\/pdf;base64,)/)
 
-    // Zoom + Rotate controls update preview transform
+    // Click "Expand" to open full Document Viewer modal with Zoom + Rotate controls
+    const expandBtn = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'Expand',
+    )
+    expandBtn!.click()
+    await flushUi(20)
     const zoomInBtn = Array.from(container.querySelectorAll('button')).find(
       (b) => b.textContent?.trim() === '+',
     )
@@ -295,12 +302,12 @@ describe('Phase 20 Wave 1 — Reactive resources, live CafeOne signals, and inli
     await flushUi(20)
     expect(container.textContent).toContain('125%')
 
-    const closeBtn = Array.from(container.querySelectorAll('button')).find(
-      (b) => b.textContent?.trim() === 'Close',
+    const hideBtn = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'Hide preview',
     )
-    closeBtn!.click()
+    hideBtn!.click()
     await flushUi(20)
-    expect(container.querySelector('object[type="application/pdf"]')).toBeNull()
+    expect(container.querySelector('iframe[aria-label*="Invoice_550112.pdf"]')).toBeNull()
 
     root.dispose()
     container.remove()

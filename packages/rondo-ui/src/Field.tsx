@@ -238,6 +238,7 @@ export interface TextAreaFieldProps {
   readOnly?: boolean | undefined
   maxLength?: number | undefined
   onChange?: ((value: string) => void) | undefined
+  onKeyDown?: ((event: KeyboardEvent) => void) | undefined
 }
 
 /** Multi-line text input with Oracle JET Redwood border, focus ring, and accessible error semantics. */
@@ -255,6 +256,7 @@ export function TextAreaField(handle: Handle<TextAreaFieldProps>) {
       readOnly = false,
       maxLength,
       onChange,
+      onKeyDown,
     } = handle.props
     return (
       <Field id={id} label={label} hint={hint} error={error}>
@@ -272,6 +274,7 @@ export function TextAreaField(handle: Handle<TextAreaFieldProps>) {
             input,
             textareaControl,
             on('input', (event) => onChange?.(event.currentTarget.value)),
+            onKeyDown ? on('keydown', (event) => onKeyDown(event)) : undefined,
           ]}
         />
       </Field>

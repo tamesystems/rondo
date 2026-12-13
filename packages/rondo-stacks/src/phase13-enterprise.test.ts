@@ -225,6 +225,31 @@ describe('Phase 13 — Form Service bindings, Binary Media Objects, UBE polling 
       mimeType: 'image/png',
     })
 
+    // Adding a note preserves an already-open inline preview
+    const addedNote = await session.addNativeAttachmentNote(
+      '__mo_1',
+      'GT4311',
+      ['1001'],
+      'Verified pallet photo',
+      '__mo_draft_1',
+    )
+    expect(addedNote).toBe(true)
+    expect(session.snapshot.state['__mo_preview___mo_1']).toMatchObject({
+      fileName: 'damage.png',
+    })
+
+    // Truncated/corrupt PDF bytes trigger a themed previewError instead of feeding Chrome's broken PDF canvas
+    callAISService.mockImplementationOnce(async () => ({
+      bytes: new TextEncoder().encode('%PDF-1.4\n% truncated\n'),
+      mimeType: 'application/pdf',
+      fileName: 'broken.pdf',
+    }))
+    await session.downloadNativeAttachmentFile('__mo_1', 'GT4311', ['1001'], 99, 'broken.pdf')
+    expect(
+      (session.snapshot.state['__mo_preview___mo_1'] as { previewError?: string } | undefined)
+        ?.previewError,
+    ).toContain('incomplete')
+
     const job = await session.runUbeReport({ reportName: 'R43500', reportVersion: 'ZJDE0001' })
     expect(job?.jobNumber).toBe('77001')
     const status = await session.checkUbeJobStatus('77001')

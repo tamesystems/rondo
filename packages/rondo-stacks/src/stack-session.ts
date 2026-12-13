@@ -855,6 +855,21 @@ function invokeBindingPayload(
   return e1.client.invoke(binding.name, payload)
 }
 
+function validatePdfBytes(bytes: Uint8Array): string | undefined {
+  if (bytes.byteLength < 64) {
+    return 'This PDF file is empty or incomplete and cannot be previewed inline.'
+  }
+  const head = new TextDecoder('latin1').decode(bytes.subarray(0, 16))
+  if (!head.startsWith('%PDF-')) {
+    return 'This attachment is not a valid PDF document.'
+  }
+  const body = new TextDecoder('latin1').decode(bytes)
+  if (!body.includes('%%EOF') || (!body.includes('/Root') && !body.includes('/Catalog'))) {
+    return 'This PDF file is missing required document structure and cannot be previewed inline.'
+  }
+  return undefined
+}
+
 function isNotFoundAttachmentError(caught: unknown): boolean {
   const msg = caught instanceof Error ? caught.message : String(caught)
   return /404|not found|no media object|does not exist/i.test(msg)
@@ -971,6 +986,17 @@ export class StackSession {
   #tagUnsub: (() => void) | undefined
   #signalUnsub: (() => void) | undefined
   #cafeOneUnsub: (() => void) | undefined
+  readonly #previewBlobUrls = new Map<string, string>()
+
+  #revokePreviewBlobUrl(stateKey: string): void {
+    const prev = this.#previewBlobUrls.get(stateKey)
+    if (prev !== undefined) {
+      this.#previewBlobUrls.delete(stateKey)
+      if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+        URL.revokeObjectURL(prev)
+      }
+    }
+  }
   #resourceSignatures = new Map<string, string>()
   #resourceGen = new Map<string, number>()
   #gatewayConnectedOverride: boolean | undefined
@@ -1167,6 +1193,9 @@ export class StackSession {
     this.#signalUnsub = undefined
     this.#cafeOneUnsub?.()
     this.#cafeOneUnsub = undefined
+    for (const key of this.#previewBlobUrls.keys()) {
+      this.#revokePreviewBlobUrl(key)
+    }
   }
 
   get snapshot(): StackSessionSnapshot {
@@ -1919,6 +1948,7 @@ export class StackSession {
 
   /** Clears any active inline Media Object document preview for `stateKey`. */
   clearAttachmentPreview(stateKey: string): void {
+    this.#revokePreviewBlobUrl(stateKey)
     const previewKey = `__mo_preview_${stateKey}`
     if (!(previewKey in this.#state)) {
       return
@@ -2003,6 +2033,7 @@ export class StackSession {
     stateKey: string,
     structure: string,
     keyValues: readonly string[],
+    preservePreview = false,
   ): Promise<boolean> {
     const e1 = this.#e1
     if (this.#disposed || e1 === undefined) {
@@ -2029,7 +2060,7 @@ export class StackSession {
       if (myRun !== this.#runSeq) {
         return false
       }
-      this.#state = withClearedAttachmentPreview(this.#state, stateKey, {
+      const payload = {
         text,
         attachments: items.map((item) => ({
           sequence: item.sequence,
@@ -2037,7 +2068,10 @@ export class StackSession {
           type: item.type,
           url: item.link,
         })),
-      })
+      }
+      this.#state = preservePreview
+        ? { ...this.#state, [stateKey]: payload }
+        : withClearedAttachmentPreview(this.#state, stateKey, payload)
       this.#busy = false
       this.#onChange()
       return true
@@ -2071,9 +2105,14 @@ export class StackSession {
       await addMediaObjectText(e1.client, structure, keyValues, text.trim())
       this.#resourceCache.invalidate(`mo:${structure}:${keyValues.join('|')}`)
       if (draftKey !== undefined && draftKey !== '') {
-        this.#state = { ...this.#state, [draftKey]: '' }
+        this.#state = {
+          ...this.#state,
+          [draftKey]: '',
+          [`__mo_composer_${stateKey}`]: false,
+          [`__mo_note_added_${stateKey}`]: Date.now(),
+        }
       }
-      return await this.loadNativeAttachments(stateKey, structure, keyValues)
+      return await this.loadNativeAttachments(stateKey, structure, keyValues, true)
     } catch (caught: unknown) {
       this.#busy = false
       this.#notice = {
@@ -2149,6 +2188,18 @@ export class StackSession {
         sequence,
         fileName,
       })
+      this.#revokePreviewBlobUrl(stateKey)
+      const isPdf =
+        downloaded.mimeType.toLowerCase().includes('pdf') ||
+        downloaded.fileName.toLowerCase().endsWith('.pdf')
+      const previewError = isPdf ? validatePdfBytes(downloaded.bytes) : undefined
+      let previewUrl: string | undefined
+      if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+        previewUrl = URL.createObjectURL(
+          new Blob([Uint8Array.from(downloaded.bytes)], { type: downloaded.mimeType }),
+        )
+        this.#previewBlobUrls.set(stateKey, previewUrl)
+      }
       this.#state = {
         ...this.#state,
         [`__mo_preview_${stateKey}`]: {
@@ -2156,6 +2207,8 @@ export class StackSession {
           fileName: downloaded.fileName,
           mimeType: downloaded.mimeType,
           dataUri: downloaded.dataUri,
+          previewUrl,
+          previewError,
           byteLength: downloaded.bytes.byteLength,
         },
       }
@@ -2163,12 +2216,18 @@ export class StackSession {
       this.#onChange()
       return downloaded
     } catch (caught: unknown) {
-      this.#busy = false
-      this.#notice = {
-        status: 'failure',
-        headline: 'Could not download attachment',
-        guidance: caught instanceof Error ? caught.message : String(caught),
+      const errMsg = caught instanceof Error ? caught.message : String(caught)
+      this.#state = {
+        ...this.#state,
+        [`__mo_preview_${stateKey}`]: {
+          sequence,
+          fileName: fileName ?? `Attachment #${sequence}`,
+          mimeType: 'application/pdf',
+          dataUri: '',
+          previewError: errMsg,
+        },
       }
+      this.#busy = false
       this.#onChange()
       return undefined
     }

@@ -747,19 +747,221 @@ const STATIC_AIS_MOCKS: Readonly<Record<string, unknown>> = {
     widgets: [{ id: 'WGT_OPEN_SO', name: 'Open Sales Orders', type: 'BADGE' }],
   },
   [WIDGET_EXECUTE_SERVICE]: { value: 42 },
-  [MEDIA_OBJECT_LIST_SERVICE]: {
-    mediaObjects: [{ sequence: 1, itemName: 'CreditApproval.pdf', moType: 'FILE' }],
-  },
-  [MEDIA_OBJECT_TEXT_SERVICE]: { text: 'Credit review approved for standard release.' },
-  [MEDIA_OBJECT_ADDTEXT_SERVICE]: { jde__status: 'SUCCESS' },
+}
+
+const mockMediaNotes = new Map<string, string>()
+
+function escapePdfText(text: string): string {
+  return text.replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)')
+}
+
+/** Builds a valid, spec-compliant PDF 1.4 document with exact xref byte offsets for Chrome PDFium. */
+function buildValidSamplePdf(
+  title: string,
+  subtitle: string,
+  rows: readonly (readonly [string, string])[],
+  footer: string,
+): Uint8Array {
+  const enc = new TextEncoder()
+  const pageHeight = Math.max(340, 148 + rows.length * 28 + 64)
+  const topY = pageHeight - 62
+  const streamLines: string[] = [
+    '0.19 0.18 0.16 rg',
+    `32 ${topY} 548 44 re f`,
+    'BT',
+    '/F2 14 Tf',
+    '1 1 1 rg',
+    `44 ${topY + 24} Td`,
+    `(${escapePdfText(title)}) Tj`,
+    '/F1 9.5 Tf',
+    '0.92 0.90 0.87 rg',
+    '0 -14 Td',
+    `(${escapePdfText(subtitle)}) Tj`,
+    'ET',
+    '0.85 0.84 0.82 RG',
+    '0.75 w',
+    `32 ${topY - 14} m 580 ${topY - 14} l S`,
+  ]
+  let y = topY - 38
+  for (const [k, v] of rows) {
+    streamLines.push(
+      'BT',
+      '/F2 10 Tf',
+      '0.36 0.34 0.32 rg',
+      `44 ${y} Td`,
+      `(${escapePdfText(k)}) Tj`,
+      '/F1 10.5 Tf',
+      '0.09 0.08 0.07 rg',
+      '170 0 Td',
+      `(${escapePdfText(v)}) Tj`,
+      'ET',
+      '0.92 0.91 0.89 RG',
+      '0.5 w',
+      `44 ${y - 10} m 568 ${y - 10} l S`,
+    )
+    y -= 28
+  }
+  streamLines.push(
+    '0.92 0.97 0.87 rg',
+    `44 ${y - 20} 524 28 re f`,
+    'BT',
+    '/F2 10 Tf',
+    '0.26 0.42 0.11 rg',
+    `56 ${y - 10} Td`,
+    `(${escapePdfText(footer)}) Tj`,
+    'ET',
+  )
+  const content = streamLines.join('\n')
+  const contentLen = enc.encode(content).byteLength
+  const objects = [
+    '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
+    '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n',
+    `3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 ${pageHeight}] /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> /Contents 6 0 R >>\nendobj\n`,
+    '4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n',
+    '5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>\nendobj\n',
+    `6 0 obj\n<< /Length ${contentLen} >>\nstream\n${content}\nendstream\nendobj\n`,
+  ]
+  const header = '%PDF-1.4\n'
+  const offsets: number[] = []
+  let body = header
+  for (const obj of objects) {
+    offsets.push(enc.encode(body).byteLength)
+    body += obj
+  }
+  const xrefOffset = enc.encode(body).byteLength
+  const xrefLines = [
+    `xref\n0 ${objects.length + 1}\n`,
+    '0000000000 65535 f \n',
+    ...offsets.map((off) => `${String(off).padStart(10, '0')} 00000 n \n`),
+    `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`,
+  ]
+  return enc.encode(body + xrefLines.join(''))
+}
+
+function readMockMoKey(payload: unknown): { readonly structure: string; readonly keyId: string } {
+  const rec =
+    typeof payload === 'object' && payload !== null ? (payload as Record<string, unknown>) : {}
+  const structure = typeof rec['moStructure'] === 'string' ? rec['moStructure'].toUpperCase() : ''
+  const rawKeys = Array.isArray(rec['moKey']) ? rec['moKey'] : []
+  const keyId =
+    rawKeys
+      .map((k) => String(k ?? '').trim())
+      .filter(Boolean)
+      .join('_') || 'SAMPLE'
+  return { structure, keyId }
+}
+
+function defaultMockMoNote(isLotQa: boolean): string {
+  return isLotQa
+    ? '[M. Chen · QA Lab · Today]\nQA potency & microbiological assay passed within specification (CoA #COA-2026-4108). Moisture 0.42%, Purity 99.4%.'
+    : '[K. Patel · Credit Desk · Today]\nCredit review approved for standard release.'
+}
+
+function buildMockMoPdf(isLotQa: boolean, keyId: string): Uint8Array {
+  if (isLotQa) {
+    return buildValidSamplePdf(
+      'Supplier Certificate of Analysis (GT4108)',
+      'JD Edwards EnterpriseOne | Quality Assurance Lab Record (Sandbox)',
+      [
+        ['Lot Key / Reference', keyId],
+        ['Certificate ID', 'COA-2026-4108-A'],
+        ['Assay Purity (HPLC)', '99.4%  (Spec: >= 98.5%)'],
+        ['Moisture (Karl Fischer)', '0.42%  (Spec: <= 0.75%)'],
+        ['Microbiological Screen', 'PASS - No growth detected'],
+        ['Storage Condition', '15 C - 25 C dry controlled'],
+        ['QA Lab Reviewer', 'M. Chen, Senior QA Analyst'],
+      ],
+      'DISPOSITION STATUS: WITHIN SPECIFICATION - READY FOR QA SIGN-OFF',
+    )
+  }
+  return buildValidSamplePdf(
+    'Credit Hold Release Approval',
+    'JD Edwards EnterpriseOne | Order Management Media Object (Sandbox)',
+    [
+      ['Record Key', keyId],
+      ['Credit Analyst', 'K. Patel, AR Credit Desk'],
+      ['Payment History', 'Current - 0 invoices > 30 days'],
+      ['Authorized Limit', '$250,000.00 USD'],
+      ['Release Authority', 'Standard Manager Release'],
+    ],
+    'APPROVAL STATUS: APPROVED FOR STANDARD ORDER RELEASE',
+  )
+}
+
+function appendMockMoNote(
+  storeKey: string,
+  isLotQa: boolean,
+  payload: unknown,
+): { jde__status: string } {
+  const rec =
+    typeof payload === 'object' && payload !== null ? (payload as Record<string, unknown>) : {}
+  const added = typeof rec['inputText'] === 'string' ? rec['inputText'].trim() : ''
+  if (added !== '') {
+    const prev = mockMediaNotes.get(storeKey) ?? defaultMockMoNote(isLotQa)
+    mockMediaNotes.set(storeKey, `${prev}\n\n[DEV_BA · Just now]\n${added}`)
+  }
+  return { jde__status: 'SUCCESS' }
+}
+
+function listMockMediaObjects(
+  isLotQa: boolean,
+  keyId: string,
+): {
+  readonly mediaObjects: readonly {
+    readonly sequence: number
+    readonly itemName: string
+    readonly moType: string
+  }[]
+} {
+  const fileName = isLotQa ? `CoA_Lot_${keyId}.pdf` : `CreditApproval_${keyId}.pdf`
+  const showEdgeFiles =
+    typeof window !== 'undefined' && window.location.search.includes('mo-edge=1')
+  if (showEdgeFiles && isLotQa) {
+    return {
+      mediaObjects: [
+        { sequence: 1, itemName: fileName, moType: 'FILE' },
+        {
+          sequence: 2,
+          itemName: 'Supplier_Microbiological_Stability_Study_Rev14_2026_Final_Signed.pdf',
+          moType: 'FILE',
+        },
+        { sequence: 99, itemName: 'Legacy_Scan_Corrupted.pdf', moType: 'FILE' },
+      ],
+    }
+  }
+  return { mediaObjects: [{ sequence: 1, itemName: fileName, moType: 'FILE' }] }
+}
+
+function mockMediaObjectService(service: string, payload: unknown): unknown {
+  const { structure, keyId } = readMockMoKey(payload)
+  const storeKey = `${structure}:${keyId}`
+  const isLotQa = structure === 'GT4108'
+  if (service === MEDIA_OBJECT_LIST_SERVICE) {
+    return listMockMediaObjects(isLotQa, keyId)
+  }
+  if (service === MEDIA_OBJECT_TEXT_SERVICE) {
+    return { text: mockMediaNotes.get(storeKey) ?? defaultMockMoNote(isLotQa) }
+  }
+  if (service === MEDIA_OBJECT_ADDTEXT_SERVICE) {
+    return appendMockMoNote(storeKey, isLotQa, payload)
+  }
+  if (service === MEDIA_OBJECT_DOWNLOAD_SERVICE) {
+    const rec =
+      typeof payload === 'object' && payload !== null ? (payload as Record<string, unknown>) : {}
+    return rec['sequence'] === 99
+      ? new TextEncoder().encode('%PDF-1.4\n% truncated\n')
+      : buildMockMoPdf(isLotQa, keyId)
+  }
+  return undefined
 }
 
 function mockAuxAisService(service: string, payload: unknown): unknown {
   if (service === DATA_SERVICE || service === '/v2/dataservice') {
     return mockDataService(payload)
   }
-  if (service === MEDIA_OBJECT_DOWNLOAD_SERVICE) {
-    return new TextEncoder().encode('%PDF-1.4\n% Rondo Offline Sample Invoice\n%%EOF\n')
+  const moReply = mockMediaObjectService(service, payload)
+  if (moReply !== undefined) {
+    return moReply
   }
   return STATIC_AIS_MOCKS[service] ?? {}
 }

@@ -706,7 +706,9 @@ export const splitRightPane = css({
 export const attachCard = css({
   padding: '14px 16px',
   display: 'grid',
-  gap: '10px',
+  gap: '12px',
+  minWidth: 0,
+  containerType: 'inline-size',
 })
 export const attachHeader = css({
   display: 'flex',
@@ -714,6 +716,7 @@ export const attachHeader = css({
   alignItems: 'center',
   justifyContent: 'space-between',
   gap: '8px',
+  minWidth: 0,
 })
 export const attachNotePre = css({
   margin: 0,
@@ -721,9 +724,9 @@ export const attachNotePre = css({
   borderRadius: '6px',
   background: color.surfaceSubtle,
   border: `1px solid ${color.border}`,
-  fontFamily: font.mono,
+  fontFamily: 'inherit',
   fontSize: typeScale.xs,
-  lineHeight: 1.45,
+  lineHeight: 1.5,
   whiteSpace: 'pre-wrap',
   wordBreak: 'break-word',
   color: color.text,
@@ -732,12 +735,22 @@ export const attachList = css({
   margin: 0,
   padding: 0,
   listStyle: 'none',
-  display: 'grid',
+  display: 'flex',
+  flexDirection: 'column',
   gap: '6px',
+  minWidth: 0,
 })
 export const attachItem = css({
-  fontSize: typeScale.sm,
+  display: 'grid',
+  gap: 0,
+  borderRadius: '8px',
+  border: `1px solid ${color.border}`,
+  background: color.surface,
+  fontSize: typeScale.xs,
   color: color.text,
+  minWidth: 0,
+  overflow: 'hidden',
+  transition: 'border-color 120ms ease, background-color 120ms ease',
 })
 export const attachLink = css({
   display: 'inline-flex',
@@ -746,13 +759,18 @@ export const attachLink = css({
   color: color.accent,
   textDecoration: 'none',
   fontWeight: 500,
+  minWidth: 0,
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  whiteSpace: 'nowrap',
   '&:hover': { textDecoration: 'underline' },
 })
 export const attachComposer = css({
   display: 'grid',
   gap: '8px',
-  paddingTop: '6px',
+  paddingTop: '10px',
   borderTop: `1px solid ${color.border}`,
+  minWidth: 0,
 })
 export const emptyContainerBox = css({
   display: 'flex',

@@ -40,7 +40,6 @@ import {
   attachItem,
   attachLink,
   attachList,
-  attachNotePre,
   attachUploadBtn,
   attachUploadDisabled,
   attachUploadHint,
@@ -399,26 +398,67 @@ function renderAttachmentNoteComposer(options: {
       },
     ])
   }
+  const composerKey = `__mo_composer_${stateKey}`
+  const isOpen = readPath(ctx.state, composerKey) === true || draftText.trim() !== ''
+  const canSave = !disabled && draftText.trim() !== ''
+  if (!isOpen) {
+    return (
+      <div mix={attachComposerCollapsed}>
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={disabled}
+          onPress={() => callbacks.onSetState(composerKey, true)}
+        >
+          <Icon name="plus" size={13} />
+          Add note
+        </Button>
+      </div>
+    )
+  }
   return (
     <div mix={attachComposer}>
       <TextAreaField
         id={`attach-note-${block.id}`}
         label="Add note"
         value={draftText}
-        rows={3}
-        placeholder="Enter a note to save to JD Edwards…"
+        rows={2}
+        placeholder="Record a note in JD Edwards…"
         disabled={disabled}
         onChange={(value) => callbacks.onSetState(draftKey, value)}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && canSave) {
+            event.preventDefault()
+            handleSave()
+          } else if (event.key === 'Escape') {
+            event.preventDefault()
+            callbacks.onSetState(composerKey, false)
+          }
+        }}
       />
-      <div>
-        <Button
-          size="sm"
-          variant="secondary"
-          disabled={disabled || draftText.trim() === ''}
-          onPress={handleSave}
-        >
-          Save note to EnterpriseOne
-        </Button>
+      <div mix={attachComposerActions}>
+        <span mix={attachShortcutHint}>⌘↵ to save</span>
+        <div mix={attachComposerBtns}>
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={disabled}
+            onPress={() => {
+              callbacks.onSetState(draftKey, '')
+              callbacks.onSetState(composerKey, false)
+            }}
+          >
+            Cancel
+          </Button>
+          <Button
+            size="sm"
+            variant={canSave ? 'primary' : 'secondary'}
+            disabled={!canSave}
+            onPress={handleSave}
+          >
+            Save note
+          </Button>
+        </div>
       </div>
     </div>
   )
@@ -477,6 +517,9 @@ interface InlinePreviewState {
   readonly fileName: string
   readonly mimeType: string
   readonly dataUri: string
+  readonly previewUrl?: string | undefined
+  readonly previewError?: string | undefined
+  readonly byteLength?: number | undefined
   readonly sequence?: number | undefined
 }
 
@@ -488,6 +531,15 @@ function isSafePreviewUri(uri: string): boolean {
   )
 }
 
+function optionalSafeUri(raw: unknown): string | undefined {
+  const trimmed = typeof raw === 'string' ? raw.trim() : ''
+  return trimmed !== '' && isSafePreviewUri(trimmed) ? trimmed : undefined
+}
+
+function nonEmptyString(raw: unknown): string | undefined {
+  return typeof raw === 'string' && raw.trim() !== '' ? raw.trim() : undefined
+}
+
 function readInlinePreview(
   state: Readonly<Record<string, unknown>>,
   stateKey: string,
@@ -497,16 +549,156 @@ function readInlinePreview(
     return undefined
   }
   const rec = raw as Record<string, unknown>
-  const uri = typeof rec['dataUri'] === 'string' ? rec['dataUri'].trim() : ''
-  if (uri === '' || !isSafePreviewUri(uri)) {
+  const uri = optionalSafeUri(rec['dataUri'])
+  const previewError = nonEmptyString(rec['previewError'])
+  if (uri === undefined && previewError === undefined) {
     return undefined
   }
-  const fileName =
-    typeof rec['fileName'] === 'string' && rec['fileName'] !== '' ? rec['fileName'] : 'Attachment'
-  const mimeType =
-    typeof rec['mimeType'] === 'string' ? rec['mimeType'] : 'application/octet-stream'
-  const sequence = typeof rec['sequence'] === 'number' ? rec['sequence'] : undefined
-  return { fileName, mimeType, dataUri: uri, sequence }
+  return {
+    fileName: nonEmptyString(rec['fileName']) ?? 'Attachment',
+    mimeType: nonEmptyString(rec['mimeType']) ?? 'application/octet-stream',
+    dataUri: uri ?? '',
+    previewUrl: optionalSafeUri(rec['previewUrl']),
+    previewError,
+    byteLength: typeof rec['byteLength'] === 'number' ? rec['byteLength'] : undefined,
+    sequence: typeof rec['sequence'] === 'number' ? rec['sequence'] : undefined,
+  }
+}
+
+interface ParsedNoteEntry {
+  readonly header?: string | undefined
+  readonly body: string
+}
+
+function parseAttachmentNoteEntries(noteText: string): ParsedNoteEntry[] {
+  const chunks = noteText
+    .split(/\n{2,}/)
+    .map((chunk) => chunk.trim())
+    .filter(Boolean)
+  return chunks.map((chunk) => {
+    const lines = chunk.split('\n')
+    const first = lines[0]?.trim() ?? ''
+    if (lines.length >= 2 && first.startsWith('[') && first.endsWith(']')) {
+      return { header: first.slice(1, -1).trim(), body: lines.slice(1).join('\n').trim() }
+    }
+    return { body: chunk }
+  })
+}
+
+function renderAttachmentNotes(
+  noteEntries: readonly ParsedNoteEntry[],
+  justAdded: boolean,
+): RemixNode {
+  if (noteEntries.length === 0) {
+    return null
+  }
+  return (
+    <div mix={noteListWrap}>
+      {noteEntries.map((entry, idx) => {
+        const isNewest = justAdded && idx === noteEntries.length - 1
+        return (
+          <div key={`note-${idx}`} mix={[noteEntryCard, isNewest ? noteEntryCardFresh : undefined]}>
+            <div mix={noteCardHeader}>
+              <span mix={noteCardEyebrow}>
+                <Icon name="file" size={12} color={color.textSecondary} />
+                <span>{entry.header ?? 'EnterpriseOne text note'}</span>
+              </span>
+              {isNewest ? <span mix={noteFreshPill}>Saved</span> : null}
+            </div>
+            <p mix={noteEntryBody}>{entry.body}</p>
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
+function formatAttachmentBytes(bytes: number | undefined): string | undefined {
+  if (bytes === undefined || bytes <= 0) {
+    return undefined
+  }
+  if (bytes < 1024) {
+    return `${bytes} B`
+  }
+  if (bytes < 1024 * 1024) {
+    return `${(bytes / 1024).toFixed(1)} KB`
+  }
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+function fileExtensionBadge(fileName: string): {
+  readonly label: string
+  readonly tone: 'pdf' | 'img' | 'other'
+} {
+  const lower = fileName.toLowerCase()
+  if (lower.endsWith('.pdf')) {
+    return { label: 'PDF', tone: 'pdf' }
+  }
+  if (/\.(png|jpe?g|gif|webp|bmp|svg)$/.test(lower)) {
+    return { label: 'IMG', tone: 'img' }
+  }
+  const ext = lower.includes('.') ? lower.split('.').pop()?.toUpperCase().slice(0, 4) : undefined
+  return { label: ext || 'FILE', tone: 'other' }
+}
+
+function renderDocumentErrorFallback(options: {
+  readonly preview: InlinePreviewState
+  readonly onRetry?: (() => void) | undefined
+}): RemixNode {
+  const { preview, onRetry } = options
+  const downloadHref = preview.previewUrl ?? preview.dataUri
+  return (
+    <div mix={docErrorBox} role="alert">
+      <div mix={docErrorHead}>
+        <Icon name="alert" size={16} color={color.dangerText} />
+        <strong mix={docErrorTitle}>Could not preview this document</strong>
+      </div>
+      <p mix={docErrorMsg}>{preview.previewError}</p>
+      <div mix={docErrorActions}>
+        {onRetry ? (
+          <Button size="sm" variant="secondary" onPress={onRetry}>
+            <Icon name="rotate" size={12} />
+            Retry
+          </Button>
+        ) : null}
+        {downloadHref !== '' ? (
+          <a href={downloadHref} download={preview.fileName} mix={docToolBtn}>
+            <Icon name="download" size={12} />
+            <span>Download</span>
+          </a>
+        ) : null}
+      </div>
+    </div>
+  )
+}
+
+function renderPdfStage(
+  preview: InlinePreviewState,
+  src: string,
+  zoom: number,
+  rotation: number,
+  tall: boolean,
+): RemixNode {
+  const frameStyle = tall
+    ? {
+        width: `${zoom}%`,
+        minWidth: '100%',
+        transform: rotation !== 0 ? `rotate(${rotation}deg)` : undefined,
+        margin: rotation % 180 !== 0 ? '80px auto' : undefined,
+      }
+    : undefined
+  const iframeStyle = tall ? { height: `${Math.round((560 * zoom) / 100) + 12}px` } : undefined
+  return (
+    <div mix={[docPageFrame, tall ? docPageFrameModal : undefined]} style={frameStyle}>
+      <iframe
+        src={`${src}#toolbar=0&navpanes=0&scrollbar=0&view=Fit`}
+        title={`Inline PDF preview of ${preview.fileName}`}
+        aria-label={`Inline PDF preview of ${preview.fileName}`}
+        mix={[docViewerPdf, tall ? docViewerPdfTall : undefined]}
+        style={iframeStyle}
+      />
+    </div>
+  )
 }
 
 function renderDocumentStage(options: {
@@ -515,30 +707,170 @@ function renderDocumentStage(options: {
   readonly zoom: number
   readonly rotation: number
   readonly tall?: boolean | undefined
+  readonly onRetry?: (() => void) | undefined
 }): RemixNode {
-  const { preview, isPdf, zoom, rotation, tall = false } = options
-  if (isPdf) {
-    return (
-      <object
-        data={preview.dataUri}
-        type="application/pdf"
-        aria-label={`Inline PDF preview of ${preview.fileName}`}
-        mix={[docViewerPdf, tall ? docViewerPdfTall : undefined]}
-        style={{ transform: `scale(${zoom / 100}) rotate(${rotation}deg)` }}
-      >
-        <p mix={muted}>
-          PDF preview unavailable in this browser. Download or open directly from JD Edwards.
-        </p>
-      </object>
-    )
+  const { preview, isPdf, zoom, rotation, tall = false, onRetry } = options
+  if (preview.previewError !== undefined) {
+    return renderDocumentErrorFallback({ preview, onRetry })
   }
+  const src = preview.previewUrl ?? preview.dataUri
+  if (isPdf) {
+    return renderPdfStage(preview, src, zoom, rotation, tall)
+  }
+  const imgStyle =
+    zoom !== 100 || rotation !== 0
+      ? { transform: `scale(${zoom / 100}) rotate(${rotation}deg)` }
+      : undefined
   return (
-    <img
-      src={preview.dataUri}
-      alt={`Inline preview of ${preview.fileName}`}
-      mix={docViewerImg}
-      style={{ transform: `scale(${zoom / 100}) rotate(${rotation}deg)` }}
-    />
+    <div mix={docPageFrame}>
+      <img
+        src={src}
+        alt={`Inline preview of ${preview.fileName}`}
+        mix={docViewerImg}
+        style={imgStyle}
+      />
+    </div>
+  )
+}
+
+function renderViewerTransformTools(options: {
+  readonly zoom: number
+  readonly rotation: number
+  readonly zoomKey: string
+  readonly rotKey: string
+  readonly callbacks: BlockCallbacks
+}): RemixNode {
+  const { zoom, rotation, zoomKey, rotKey, callbacks } = options
+  return (
+    <div mix={docToolGroup}>
+      <button
+        type="button"
+        aria-label="Zoom out"
+        title="Zoom out"
+        mix={[
+          docToolIconBtn,
+          on('click', () => callbacks.onSetState(zoomKey, Math.max(50, zoom - 25))),
+        ]}
+      >
+        −
+      </button>
+      <button
+        type="button"
+        title="Reset zoom and rotation"
+        mix={[
+          docToolZoomBtn,
+          on('click', () => {
+            callbacks.onSetState(zoomKey, 100)
+            callbacks.onSetState(rotKey, 0)
+          }),
+        ]}
+      >
+        {`${zoom}%`}
+      </button>
+      <button
+        type="button"
+        aria-label="Zoom in"
+        title="Zoom in"
+        mix={[
+          docToolIconBtn,
+          on('click', () => callbacks.onSetState(zoomKey, Math.min(200, zoom + 25))),
+        ]}
+      >
+        +
+      </button>
+      <button
+        type="button"
+        title="Rotate 90° clockwise"
+        mix={[docToolBtn, on('click', () => callbacks.onSetState(rotKey, (rotation + 90) % 360))]}
+      >
+        <Icon name="rotate" size={12} />
+        <span>Rotate</span>
+      </button>
+    </div>
+  )
+}
+
+function isPdfPreview(preview: InlinePreviewState): boolean {
+  return (
+    preview.mimeType.toLowerCase().includes('pdf') ||
+    preview.dataUri.startsWith('data:application/pdf;') ||
+    preview.fileName.toLowerCase().endsWith('.pdf')
+  )
+}
+
+function renderFileBadge(fileName: string): RemixNode {
+  const badge = fileExtensionBadge(fileName)
+  return (
+    <span
+      mix={[
+        fileBadgeBase,
+        badge.tone === 'pdf' ? fileBadgePdf : undefined,
+        badge.tone === 'img' ? fileBadgeImg : undefined,
+      ]}
+    >
+      {badge.label}
+    </span>
+  )
+}
+
+function renderExpandedDocumentModal(options: {
+  readonly preview: InlinePreviewState
+  readonly isPdf: boolean
+  readonly zoom: number
+  readonly rotation: number
+  readonly zoomKey: string
+  readonly rotKey: string
+  readonly modalKey: string
+  readonly downloadHref: string
+  readonly sizeLabel: string | undefined
+  readonly callbacks: BlockCallbacks
+  readonly onRetry?: (() => void) | undefined
+}): RemixNode {
+  const {
+    preview,
+    isPdf,
+    zoom,
+    rotation,
+    zoomKey,
+    rotKey,
+    modalKey,
+    downloadHref,
+    sizeLabel,
+    callbacks,
+    onRetry,
+  } = options
+  return (
+    <ModalDialog
+      title={preview.fileName}
+      size="xl"
+      onCancel={() => callbacks.onSetState(modalKey, false)}
+    >
+      <div mix={docViewerModalBody}>
+        <div mix={docModalToolbar}>
+          <div mix={docModalMeta}>
+            {renderFileBadge(preview.fileName)}
+            {sizeLabel ? <span mix={docSizeLabel}>{sizeLabel}</span> : null}
+          </div>
+          <div mix={docViewerControls}>
+            {renderViewerTransformTools({ zoom, rotation, zoomKey, rotKey, callbacks })}
+            {downloadHref !== '' ? (
+              <a
+                href={downloadHref}
+                download={preview.fileName}
+                title={`Download ${preview.fileName}`}
+                mix={docToolBtn}
+              >
+                <Icon name="download" size={12} />
+                <span>Download</span>
+              </a>
+            ) : null}
+          </div>
+        </div>
+        <div mix={docViewerModalStage}>
+          {renderDocumentStage({ preview, isPdf, zoom, rotation, tall: true, onRetry })}
+        </div>
+      </div>
+    </ModalDialog>
   )
 }
 
@@ -547,8 +879,9 @@ function renderInlineDocumentViewer(options: {
   readonly stateKey: string
   readonly ctx: EvalContext
   readonly callbacks: BlockCallbacks
+  readonly onRetry?: (() => void) | undefined
 }): RemixNode {
-  const { preview, stateKey, ctx, callbacks } = options
+  const { preview, stateKey, ctx, callbacks, onRetry } = options
   const zoomKey = `__mo_zoom_${stateKey}`
   const rotKey = `__mo_rot_${stateKey}`
   const modalKey = `__mo_modal_${stateKey}`
@@ -557,87 +890,151 @@ function renderInlineDocumentViewer(options: {
   const rawRot = readPath(ctx.state, rotKey)
   const rotation = typeof rawRot === 'number' ? rawRot % 360 : 0
   const expanded = readPath(ctx.state, modalKey) === true
-  const isPdf =
-    preview.mimeType.toLowerCase().includes('pdf') ||
-    preview.dataUri.startsWith('data:application/pdf;') ||
-    preview.fileName.toLowerCase().endsWith('.pdf')
-
-  const controls = (
-    <div mix={docViewerControls}>
-      <Button
-        size="sm"
-        variant="ghost"
-        ariaLabel="Zoom out"
-        onPress={() => callbacks.onSetState(zoomKey, Math.max(50, zoom - 25))}
-      >
-        -
-      </Button>
-      <span mix={muted}>{`${zoom}%`}</span>
-      <Button
-        size="sm"
-        variant="ghost"
-        ariaLabel="Zoom in"
-        onPress={() => callbacks.onSetState(zoomKey, Math.min(200, zoom + 25))}
-      >
-        +
-      </Button>
-      <Button
-        size="sm"
-        variant="ghost"
-        onPress={() => callbacks.onSetState(rotKey, (rotation + 90) % 360)}
-      >
-        Rotate
-      </Button>
-      {!expanded ? (
-        <Button size="sm" variant="ghost" onPress={() => callbacks.onSetState(modalKey, true)}>
-          Expand
-        </Button>
-      ) : null}
-      <Button
-        size="sm"
-        variant="ghost"
-        onPress={() => {
-          callbacks.onSetState(modalKey, false)
-          callbacks.onClearAttachmentPreview?.(stateKey)
-        }}
-      >
-        Close
-      </Button>
-    </div>
-  )
+  const isPdf = isPdfPreview(preview)
+  const downloadHref = preview.previewUrl ?? preview.dataUri
+  const sizeLabel = formatAttachmentBytes(preview.byteLength)
 
   return (
     <>
-      <div mix={docViewerBox} data-doc-viewer={stateKey}>
-        <div mix={docViewerBar}>
-          <strong mix={docViewerName}>{preview.fileName}</strong>
-          {controls}
-        </div>
-        <div mix={docViewerStage}>{renderDocumentStage({ preview, isPdf, zoom, rotation })}</div>
-      </div>
-      {expanded ? (
-        <ModalDialog
-          title={preview.fileName}
-          onCancel={() => callbacks.onSetState(modalKey, false)}
-          footer={
-            <Button
-              size="sm"
-              variant="secondary"
-              onPress={() => callbacks.onSetState(modalKey, false)}
-            >
-              Done
-            </Button>
-          }
-        >
-          <div mix={docViewerModalBody}>
-            {controls}
-            <div mix={docViewerModalStage}>
-              {renderDocumentStage({ preview, isPdf, zoom, rotation, tall: true })}
+      <div mix={docViewerAttached} data-doc-viewer={stateKey}>
+        {preview.previewError === undefined ? (
+          <div mix={docSlimBar}>
+            <span mix={docSizeLabel}>{sizeLabel ?? 'Ready to view'}</span>
+            <div mix={docViewerControls}>
+              {!isPdf
+                ? renderViewerTransformTools({ zoom, rotation, zoomKey, rotKey, callbacks })
+                : null}
+              {downloadHref !== '' ? (
+                <a
+                  href={downloadHref}
+                  download={preview.fileName}
+                  title={`Download ${preview.fileName}`}
+                  mix={docToolBtn}
+                >
+                  <Icon name="download" size={12} />
+                  <span>Download</span>
+                </a>
+              ) : null}
+              <button
+                type="button"
+                mix={[docToolBtn, on('click', () => callbacks.onSetState(modalKey, true))]}
+              >
+                <Icon name="external" size={12} />
+                <span>Expand</span>
+              </button>
             </div>
           </div>
-        </ModalDialog>
-      ) : null}
+        ) : null}
+        <div mix={docViewerStage}>
+          {renderDocumentStage({ preview, isPdf, zoom, rotation, onRetry })}
+        </div>
+      </div>
+      {expanded
+        ? renderExpandedDocumentModal({
+            preview,
+            isPdf,
+            zoom,
+            rotation,
+            zoomKey,
+            rotKey,
+            modalKey,
+            downloadHref,
+            sizeLabel,
+            callbacks,
+            onRetry,
+          })
+        : null}
     </>
+  )
+}
+
+function isPreviewForItem(
+  preview: InlinePreviewState | undefined,
+  item: ReturnType<typeof selectAttachmentsViewModel>['items'][number],
+): boolean {
+  if (preview === undefined) {
+    return false
+  }
+  return (
+    (item.sequence !== undefined && preview.sequence === item.sequence) ||
+    preview.fileName === item.name
+  )
+}
+
+function renderAttachmentRow(options: {
+  readonly item: ReturnType<typeof selectAttachmentsViewModel>['items'][number]
+  readonly index: number
+  readonly nativeMo: Extract<StackBlock, { kind: 'attachments' }>['mediaObject']
+  readonly canPreviewBinary: boolean
+  readonly activePreview: InlinePreviewState | undefined
+  readonly stateKey: string
+  readonly ctx: EvalContext
+  readonly disabled: boolean
+  readonly callbacks: BlockCallbacks
+}): RemixNode {
+  const {
+    item,
+    index,
+    nativeMo,
+    canPreviewBinary,
+    activePreview,
+    stateKey,
+    ctx,
+    disabled,
+    callbacks,
+  } = options
+  const seq = item.sequence
+  const isViewing = isPreviewForItem(activePreview, item)
+  const triggerPreview =
+    nativeMo !== undefined && seq !== undefined
+      ? () => {
+          const keys = nativeMo.keyInputs.map((expr) => evaluateText(expr, ctx))
+          callbacks.onPreviewNativeAttachment?.(stateKey, nativeMo.structure, keys, seq, item.name)
+        }
+      : undefined
+  return (
+    <li key={`${item.name}-${index}`} mix={[attachItem, isViewing ? attachItemActive : undefined]}>
+      <div mix={[attachItemRow, isViewing ? attachItemRowActive : undefined]}>
+        <div mix={attachItemMain}>
+          {renderFileBadge(item.name)}
+          {item.url ? (
+            <a href={item.url} target="_blank" rel="noopener noreferrer" mix={attachLink}>
+              <span>{item.name}</span>
+              <Icon name="external" size={12} />
+            </a>
+          ) : (
+            <span mix={attachFileName} title={item.name}>
+              {item.name}
+            </span>
+          )}
+        </div>
+        {canPreviewBinary && triggerPreview ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={disabled}
+            onPress={() => {
+              if (isViewing) {
+                callbacks.onClearAttachmentPreview?.(stateKey)
+                return
+              }
+              triggerPreview()
+            }}
+          >
+            {isViewing ? 'Hide preview' : 'Preview'}
+          </Button>
+        ) : null}
+      </div>
+      {isViewing && activePreview !== undefined
+        ? renderInlineDocumentViewer({
+            preview: activePreview,
+            stateKey,
+            ctx,
+            callbacks,
+            onRetry: triggerPreview,
+          })
+        : null}
+    </li>
   )
 }
 
@@ -645,12 +1042,14 @@ function renderAttachmentItemsList(options: {
   readonly items: ReturnType<typeof selectAttachmentsViewModel>['items']
   readonly nativeMo: Extract<StackBlock, { kind: 'attachments' }>['mediaObject']
   readonly allowInlinePreview: boolean
+  readonly activePreview: InlinePreviewState | undefined
   readonly stateKey: string
   readonly ctx: EvalContext
   readonly disabled: boolean
   readonly callbacks: BlockCallbacks
 }): RemixNode {
-  const { items, nativeMo, allowInlinePreview, stateKey, ctx, disabled, callbacks } = options
+  const { items, nativeMo, allowInlinePreview, activePreview, stateKey, ctx, disabled, callbacks } =
+    options
   if (items.length === 0) {
     return null
   }
@@ -660,40 +1059,19 @@ function renderAttachmentItemsList(options: {
     callbacks.onPreviewNativeAttachment !== undefined
   return (
     <ul mix={attachList}>
-      {items.map((item, idx) => {
-        const seq = item.sequence
-        return (
-          <li key={`${item.name}-${idx}`} mix={attachItem}>
-            {item.url ? (
-              <a href={item.url} target="_blank" rel="noopener noreferrer" mix={attachLink}>
-                <span>{item.name}</span>
-                <Icon name="external" size={13} />
-              </a>
-            ) : (
-              <span>{item.name}</span>
-            )}
-            {canPreviewBinary && seq !== undefined ? (
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={disabled}
-                onPress={() => {
-                  const keys = nativeMo.keyInputs.map((expr) => evaluateText(expr, ctx))
-                  callbacks.onPreviewNativeAttachment?.(
-                    stateKey,
-                    nativeMo.structure,
-                    keys,
-                    seq,
-                    item.name,
-                  )
-                }}
-              >
-                Preview
-              </Button>
-            ) : null}
-          </li>
-        )
-      })}
+      {items.map((item, index) =>
+        renderAttachmentRow({
+          item,
+          index,
+          nativeMo,
+          canPreviewBinary,
+          activePreview,
+          stateKey,
+          ctx,
+          disabled,
+          callbacks,
+        }),
+      )}
     </ul>
   )
 }
@@ -730,6 +1108,17 @@ function attachmentEmptyText(loaded: unknown, customMessage: string | undefined)
   return 'No notes or attachments found for this record.'
 }
 
+function attachmentSummaryLabel(noteCount: number, fileCount: number): string | undefined {
+  const parts: string[] = []
+  if (noteCount > 0) {
+    parts.push(`${noteCount} ${noteCount === 1 ? 'note' : 'notes'}`)
+  }
+  if (fileCount > 0) {
+    parts.push(`${fileCount} ${fileCount === 1 ? 'file' : 'files'}`)
+  }
+  return parts.length > 0 ? parts.join(' · ') : undefined
+}
+
 export function renderAttachmentsBlock(
   block: Extract<StackBlock, { kind: 'attachments' }>,
   ctx: EvalContext,
@@ -741,121 +1130,398 @@ export function renderAttachmentsBlock(
   const draftText = formatDisplayValue(readPath(ctx.state, draftKey))
   const disabled = callbacks.editor !== undefined || callbacks.busy
   const { noteText, items } = selectAttachmentsViewModel(block, loaded)
-  const hasData = noteText !== '' || items.length > 0
+  const noteEntries = parseAttachmentNoteEntries(noteText)
+  const noteAddedAt = readPath(ctx.state, `__mo_note_added_${stateKey}`)
+  const justAddedNote = typeof noteAddedAt === 'number' && Date.now() - noteAddedAt < 60_000
+  const hasData = noteEntries.length > 0 || items.length > 0
   const allowInlinePreview = block.preview === 'inline' || block.preview === 'split'
   const activePreview = allowInlinePreview ? readInlinePreview(ctx.state, stateKey) : undefined
-  const bodyLayout =
-    block.preview === 'split' && activePreview !== undefined ? docViewerSplit : undefined
+  const previewMatchedItem =
+    activePreview !== undefined &&
+    items.some(
+      (it) =>
+        (it.sequence !== undefined && activePreview.sequence === it.sequence) ||
+        activePreview.fileName === it.name,
+    )
+  const summaryLabel = attachmentSummaryLabel(noteEntries.length, items.length)
 
   return (
     <section key={block.id} aria-label={block.title} mix={[card, attachCard]}>
       <div mix={attachHeader}>
-        <h3 mix={factsTitle}>{block.title}</h3>
+        <div mix={attachHeaderTitleGroup}>
+          <h3 mix={factsTitle}>{block.title}</h3>
+          {summaryLabel ? <span mix={attachSummaryPill}>{summaryLabel}</span> : null}
+        </div>
         <Button
           size="sm"
           variant="secondary"
           disabled={disabled}
           onPress={() => triggerAttachmentRefresh(block, stateKey, ctx, callbacks)}
         >
-          {loaded === undefined ? 'Load attachments' : 'Refresh attachments'}
+          <Icon name="rotate" size={12} />
+          {loaded === undefined ? 'Load attachments' : 'Refresh'}
         </Button>
       </div>
-      <div mix={bodyLayout}>
-        <div mix={docViewerCol}>
-          {noteText !== '' ? <pre mix={attachNotePre}>{noteText}</pre> : null}
-          {renderAttachmentItemsList({
-            items,
-            nativeMo: block.mediaObject,
-            allowInlinePreview,
-            stateKey,
-            ctx,
-            disabled,
-            callbacks,
-          })}
-          {!hasData ? (
-            <p mix={[muted, emptyState]}>{attachmentEmptyText(loaded, block.emptyMessage)}</p>
-          ) : null}
-          {renderAttachmentNoteComposer({
-            block,
-            ctx,
-            stateKey,
-            draftKey,
-            draftText,
-            disabled,
-            callbacks,
-          })}
-          {renderAttachmentBinaryUploader({ block, stateKey, disabled, callbacks })}
-        </div>
-        {activePreview !== undefined
+      <div mix={docViewerCol}>
+        {renderAttachmentNotes(noteEntries, justAddedNote)}
+        {renderAttachmentItemsList({
+          items,
+          nativeMo: block.mediaObject,
+          allowInlinePreview,
+          activePreview,
+          stateKey,
+          ctx,
+          disabled,
+          callbacks,
+        })}
+        {activePreview !== undefined && !previewMatchedItem
           ? renderInlineDocumentViewer({ preview: activePreview, stateKey, ctx, callbacks })
           : null}
+        {!hasData ? (
+          <p mix={[muted, emptyState]}>{attachmentEmptyText(loaded, block.emptyMessage)}</p>
+        ) : null}
+        {renderAttachmentNoteComposer({
+          block,
+          ctx,
+          stateKey,
+          draftKey,
+          draftText,
+          disabled,
+          callbacks,
+        })}
+        {renderAttachmentBinaryUploader({ block, stateKey, disabled, callbacks })}
       </div>
     </section>
   )
 }
 
-const docViewerSplit = css({
-  display: 'grid',
-  gridTemplateColumns: 'minmax(0, 1fr)',
-  gap: '12px',
-  alignItems: 'start',
-  '@container (min-width: 640px)': {
-    gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1.25fr)',
-  },
+const attachHeaderTitleGroup = css({
+  display: 'flex',
+  alignItems: 'center',
+  flexWrap: 'wrap',
+  gap: '8px',
+  minWidth: 0,
 })
-const docViewerCol = css({ display: 'grid', gap: '8px', minWidth: 0 })
-const docViewerBox = css({
-  display: 'grid',
-  gap: '6px',
+const attachSummaryPill = css({
+  fontSize: typeScale.xxs,
+  fontWeight: 600,
+  color: color.textSecondary,
+  background: color.surfaceSubtle,
   border: `1px solid ${color.border}`,
+  borderRadius: '999px',
+  padding: '2px 8px',
+  whiteSpace: 'nowrap',
+})
+const noteListWrap = css({
+  display: 'grid',
+  gap: '8px',
+  minWidth: 0,
+})
+const noteEntryCard = css({
+  display: 'grid',
+  gap: '4px',
+  padding: '9px 12px',
   borderRadius: '6px',
   background: color.surfaceSubtle,
-  padding: '8px',
+  border: `1px solid ${color.border}`,
+  minWidth: 0,
 })
-const docViewerBar = css({
+const noteEntryCardFresh = css({
+  background: color.successTint,
+  borderColor: `color-mix(in srgb, ${color.successText} 35%, transparent)`,
+})
+const noteCardHeader = css({
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '8px',
+})
+const noteCardEyebrow = css({
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '5px',
+  fontSize: typeScale.xxs,
+  fontWeight: 600,
+  color: color.textSecondary,
+})
+const noteFreshPill = css({
+  fontSize: typeScale.xxs,
+  fontWeight: 700,
+  color: color.successText,
+  background: color.surface,
+  border: `1px solid color-mix(in srgb, ${color.successText} 30%, transparent)`,
+  borderRadius: '999px',
+  padding: '1px 6px',
+})
+const noteEntryBody = css({
+  margin: 0,
+  fontSize: typeScale.xs,
+  lineHeight: 1.5,
+  whiteSpace: 'pre-wrap',
+  wordBreak: 'break-word',
+  color: color.text,
+})
+const attachItemActive = css({
+  borderColor: color.brand,
+})
+const attachItemRow = css({
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '8px',
+  padding: '7px 10px',
+  minWidth: 0,
+  transition: 'background-color 120ms ease',
+  '&:hover': { background: color.surfaceSubtle },
+})
+const attachItemRowActive = css({
+  background: color.brandTint,
+  '&:hover': { background: color.brandTint },
+})
+const attachItemMain = css({
+  display: 'flex',
+  alignItems: 'center',
+  gap: '8px',
+  minWidth: 0,
+  flex: '1 1 auto',
+})
+const attachFileName = css({
+  fontWeight: 600,
+  color: color.text,
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  whiteSpace: 'nowrap',
+})
+const attachComposerCollapsed = css({
+  display: 'flex',
+  alignItems: 'center',
+  paddingTop: '4px',
+  borderTop: `1px solid ${color.border}`,
+})
+const attachComposerActions = css({
   display: 'flex',
   alignItems: 'center',
   justifyContent: 'space-between',
   gap: '8px',
   flexWrap: 'wrap',
 })
-const docViewerName = css({ fontSize: typeScale.xs, color: color.text })
-const docViewerControls = css({ display: 'flex', alignItems: 'center', gap: '4px' })
-const docViewerStage = css({
-  overflow: 'auto',
-  maxHeight: '380px',
+const attachShortcutHint = css({
+  fontSize: typeScale.xxs,
+  color: color.textSecondary,
+})
+const attachComposerBtns = css({
+  display: 'flex',
+  alignItems: 'center',
+  gap: '6px',
+})
+const fileBadgeBase = css({
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  padding: '2px 6px',
   borderRadius: '4px',
+  fontSize: typeScale.xxs,
+  fontWeight: 700,
+  letterSpacing: '0.03em',
+  flexShrink: 0,
+  background: color.surfaceSubtle,
+  color: color.textSecondary,
+  border: `1px solid ${color.border}`,
+})
+const fileBadgePdf = css({
+  background: color.dangerTint,
+  color: color.dangerText,
+  borderColor: `color-mix(in srgb, ${color.dangerText} 25%, transparent)`,
+})
+const fileBadgeImg = css({
+  background: color.brandTint,
+  color: color.brandHover,
+  borderColor: `color-mix(in srgb, ${color.brand} 25%, transparent)`,
+})
+const docViewerCol = css({ display: 'grid', gap: '10px', minWidth: 0 })
+const docViewerAttached = css({
+  display: 'grid',
+  gap: 0,
+  borderTop: `1px solid ${color.border}`,
+  background: color.surfaceSubtle,
+  minWidth: 0,
+})
+const docSlimBar = css({
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '8px',
+  padding: '6px 10px',
+  borderBottom: `1px solid ${color.border}`,
+  background: color.surfaceSubtle,
+  flexWrap: 'wrap',
+})
+const docSizeLabel = css({
+  fontSize: typeScale.xxs,
+  fontWeight: 600,
+  color: color.textSecondary,
+  whiteSpace: 'nowrap',
+})
+const docViewerControls = css({
+  display: 'flex',
+  alignItems: 'center',
+  flexWrap: 'wrap',
+  gap: '4px',
+})
+const docToolGroup = css({
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '2px',
+  marginRight: '4px',
+})
+const docToolBtn = css({
+  appearance: 'none',
+  margin: 0,
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '5px',
+  height: '26px',
+  padding: '0 8px',
+  borderRadius: '5px',
+  border: `1px solid transparent`,
+  background: 'transparent',
+  color: color.brand,
+  fontFamily: 'inherit',
+  fontSize: typeScale.xs,
+  fontWeight: 600,
+  textDecoration: 'none',
+  cursor: 'pointer',
+  transition: 'background-color 120ms ease, border-color 120ms ease',
+  '&:hover': { background: color.surface, borderColor: color.border },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+})
+const docToolIconBtn = css({
+  appearance: 'none',
+  margin: 0,
+  width: '26px',
+  height: '26px',
+  borderRadius: '5px',
+  border: `1px solid ${color.border}`,
+  background: color.surface,
+  color: color.text,
+  fontFamily: 'inherit',
+  fontSize: typeScale.xs,
+  fontWeight: 600,
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  cursor: 'pointer',
+  '&:hover': { background: color.surfaceSubtle, borderColor: color.borderStrong },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+})
+const docToolZoomBtn = css({
+  appearance: 'none',
+  margin: 0,
+  height: '26px',
+  padding: '0 7px',
+  borderRadius: '5px',
+  border: 'none',
+  background: 'transparent',
+  color: color.textSecondary,
+  fontFamily: 'inherit',
+  fontSize: typeScale.xs,
+  fontWeight: 600,
+  fontVariantNumeric: 'tabular-nums',
+  cursor: 'pointer',
+  '&:hover': { background: color.surface, color: color.text },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+})
+const docModalToolbar = css({
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '8px',
+  flexWrap: 'wrap',
+  paddingBottom: '8px',
+  borderBottom: `1px solid ${color.border}`,
+})
+const docModalMeta = css({
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '8px',
+})
+const docViewerStage = css({
+  padding: '8px',
+  background: color.surfaceSubtle,
+  overflow: 'hidden',
+})
+const docPageFrame = css({
+  borderRadius: '5px',
+  overflow: 'hidden',
   background: color.surface,
   border: `1px solid ${color.border}`,
-  padding: '6px',
+  transformOrigin: 'center center',
+})
+const docPageFrameModal = css({
+  margin: '0 auto',
 })
 const docViewerPdf = css({
   display: 'block',
-  width: '100%',
-  height: '340px',
+  width: 'calc(100% + 12px)',
+  height: '352px',
+  margin: '-6px',
   border: 'none',
-  transformOrigin: 'top center',
+  background: color.surface,
 })
 const docViewerPdfTall = css({
-  height: '65vh',
+  margin: '-6px',
+  width: 'calc(100% + 12px)',
+  height: '572px',
 })
 const docViewerModalBody = css({
   display: 'grid',
   gap: '10px',
+  minWidth: 0,
 })
 const docViewerModalStage = css({
   overflow: 'auto',
-  maxHeight: '70vh',
-  borderRadius: '4px',
+  height: '68vh',
+  padding: '10px',
+  borderRadius: '6px',
   background: color.surfaceSubtle,
   border: `1px solid ${color.border}`,
-  padding: '6px',
+})
+const docErrorBox = css({
+  display: 'grid',
+  gap: '8px',
+  padding: '18px 16px',
+  borderRadius: '6px',
+  background: color.surface,
+  border: `1px solid color-mix(in srgb, ${color.dangerText} 28%, transparent)`,
+})
+const docErrorHead = css({
+  display: 'flex',
+  alignItems: 'center',
+  gap: '8px',
+})
+const docErrorTitle = css({
+  fontSize: typeScale.sm,
+  color: color.text,
+})
+const docErrorMsg = css({
+  margin: 0,
+  fontSize: typeScale.xs,
+  lineHeight: 1.45,
+  color: color.textSecondary,
+})
+const docErrorActions = css({
+  display: 'flex',
+  alignItems: 'center',
+  gap: '8px',
+  flexWrap: 'wrap',
+  paddingTop: '2px',
 })
 const docViewerImg = css({
   display: 'block',
   maxWidth: '100%',
   height: 'auto',
   margin: '0 auto',
+  padding: '8px',
   transformOrigin: 'center center',
 })
 
