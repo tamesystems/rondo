@@ -173,8 +173,8 @@ async function scenario() {
   third.remove()
   await untilAsync(async () => (await locks(first)).length === 0, 'lock released after unmount')
   const fourth = await openFrame()
-  report.lockedAfterFrameRemoved = await locks(fourth)
   await until(() => textOf(fourth).includes('was interrupted'), 'recovered notice in Frame 4')
+  report.lockedAfterFrameRemoved = await locks(fourth)
   report.recoveredText = textOf(fourth)
 
   // Late reply to removed Frame 3 must not send a 4th request or touch the ledger
