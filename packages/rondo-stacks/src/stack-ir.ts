@@ -1,5 +1,7 @@
 import { assertNever } from '@tamesystems/rondo-host'
 
+import { extractTemplateRefs } from './binding-refs.ts'
+import { getBlockChildLists } from './block-descriptors.ts'
 import type {
   ActionButtonSpec,
   BindingExpr,
@@ -36,8 +38,6 @@ export interface StackSpecVisitor {
   readonly onExpr?: ((expr: BindingExpr, ctx: StackWalkContext) => void) | undefined
   readonly onPredicate?: ((predicate: PredicateExpr, ctx: StackWalkContext) => void) | undefined
 }
-
-const TEMPLATE_TAG_RE = /\{\{\s*(tag|tagQuality)\.([A-Za-z0-9_-]+)\s*\}\}/g
 
 function visitObjectBindingExpr(
   expr: Exclude<BindingExpr, string | number | boolean | null>,
@@ -345,11 +345,8 @@ const BLOCK_CHILD_WALKERS: {
   table: walkTableBlock,
   actions: (block, ctx, visitor) => walkButtons(block.buttons, ctx, visitor),
   attachments: walkAttachmentsBlock,
-  section: (block, ctx, visitor) => walkStackBlocks(block.blocks, ctx.card, ctx.location, visitor),
-  split: (block, ctx, visitor) => {
-    walkStackBlocks(block.left, ctx.card, `${ctx.location}.left`, visitor)
-    walkStackBlocks(block.right, ctx.card, `${ctx.location}.right`, visitor)
-  },
+  section: () => {},
+  split: () => {},
   chart: () => {},
   fileUpload: () => {},
   rawResponse: () => {},
@@ -369,6 +366,10 @@ function walkBlockChildren(
     v: StackSpecVisitor,
   ) => void
   fn(block, ctx, visitor)
+  for (const child of getBlockChildLists(block)) {
+    const childLoc = child.slot === 'blocks' ? ctx.location : `${ctx.location}.${child.slot}`
+    walkStackBlocks(child.blocks, ctx.card, childLoc, visitor)
+  }
 }
 
 /** Exhaustively walks a list of blocks inside a card. */
@@ -449,11 +450,13 @@ function collectExprTagRefs(expr: BindingExpr, location: string, out: CompiledTa
   } else if ('$tagQuality' in expr) {
     out.push({ tagKey: expr.$tagQuality, kind: 'quality', location })
   } else if ('$template' in expr) {
-    for (const match of expr.$template.matchAll(TEMPLATE_TAG_RE)) {
-      const kind = match[1] === 'tagQuality' ? 'quality' : 'read'
-      const tagKey = match[2]
-      if (tagKey !== undefined && tagKey !== '') {
-        out.push({ tagKey, kind, location })
+    for (const ref of extractTemplateRefs(expr.$template)) {
+      if ((ref.kind === 'tag' || ref.kind === 'tagQuality') && ref.key !== '') {
+        out.push({
+          tagKey: ref.key,
+          kind: ref.kind === 'tagQuality' ? 'quality' : 'read',
+          location,
+        })
       }
     }
   }

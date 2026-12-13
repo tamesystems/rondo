@@ -1,11 +1,12 @@
 import { css, on, type RemixNode } from 'remix/component'
 
-import type {
-  StackAction,
-  StackBlock,
-  StackCard,
-  StackSelection,
-  StackSpec,
+import {
+  getBlockChildLists,
+  type StackAction,
+  type StackBlock,
+  type StackCard,
+  type StackSelection,
+  type StackSpec,
 } from '@tamesystems/rondo-stacks'
 import {
   Button,
@@ -181,11 +182,10 @@ function collectCardBlockEdges(
       collectButtonListEdges(spec, cardId, block.id, block.buttons, out)
     } else if (block.kind === 'table') {
       collectTableEdges(spec, cardId, block, out)
-    } else if (block.kind === 'section') {
-      collectCardBlockEdges(spec, cardId, block.blocks, out, summary)
-    } else if (block.kind === 'split') {
-      collectCardBlockEdges(spec, cardId, block.left, out, summary)
-      collectCardBlockEdges(spec, cardId, block.right, out, summary)
+    } else {
+      for (const child of getBlockChildLists(block)) {
+        collectCardBlockEdges(spec, cardId, child.blocks, out, summary)
+      }
     }
   }
 }

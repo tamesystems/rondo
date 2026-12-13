@@ -5,11 +5,13 @@ import {
   analyzeStackDataFlow,
   buildDirectF0005UdcBinding,
   createUniqueId,
+  findBlockInTree,
   humanizeColumnKey,
   JDE_CAFEONE_PRESETS,
   JDE_DATA_DICTIONARY,
   resolveStackTargets,
   STACK_TARGET_LIST,
+  walkBlockTree,
   type ActionButtonSpec,
   type BindingExpr,
   type ColumnFormat,
@@ -1402,23 +1404,15 @@ function buildPresetFieldPatch(
 ): { readonly patch: StackPatch; readonly next: StackSelection } {
   const existingIds = new Set<string>()
   const existingKeys = new Set<string>(Object.keys(spec.initialState))
-  const visit = (blocks: readonly StackBlock[]) => {
-    for (const b of blocks) {
+  for (const c of spec.cards) {
+    walkBlockTree(c.blocks, (b) => {
       if (b.kind === 'form') {
         for (const f of b.fields) {
           existingIds.add(f.id)
           existingKeys.add(f.stateKey)
         }
-      } else if (b.kind === 'section') {
-        visit(b.blocks)
-      } else if (b.kind === 'split') {
-        visit(b.left)
-        visit(b.right)
       }
-    }
-  }
-  for (const c of spec.cards) {
-    visit(c.blocks)
+    })
   }
   const fieldId = createUniqueId('field', preset.id, existingIds)
   const stateKey = uniqueStateKey(preset.baseKey, existingKeys)
@@ -1709,8 +1703,8 @@ function renderFileUploadBlockFields(
 function collectColumnsForRowsPath(spec: StackSpec, rowsPath: string): TableColumnSpec[] {
   const found: TableColumnSpec[] = []
   const seen = new Set<string>()
-  const visit = (blocks: readonly StackBlock[]) => {
-    for (const block of blocks) {
+  for (const card of spec.cards) {
+    walkBlockTree(card.blocks, (block) => {
       if (block.kind === 'table' && block.rowsPath === rowsPath) {
         for (const col of block.columns) {
           if (!seen.has(col.key)) {
@@ -1718,16 +1712,8 @@ function collectColumnsForRowsPath(spec: StackSpec, rowsPath: string): TableColu
             found.push(col)
           }
         }
-      } else if (block.kind === 'section') {
-        visit(block.blocks)
-      } else if (block.kind === 'split') {
-        visit(block.left)
-        visit(block.right)
       }
-    }
-  }
-  for (const card of spec.cards) {
-    visit(card.blocks)
+    })
   }
   return found
 }
@@ -1787,8 +1773,8 @@ function collectTableSourceOptions(
   currentValue: string,
 ): { readonly value: string; readonly label: string }[] {
   const byPath = new Map<string, string>()
-  const visit = (blocks: readonly StackBlock[]) => {
-    for (const block of blocks) {
+  for (const card of spec.cards) {
+    walkBlockTree(card.blocks, (block) => {
       if (block.kind === 'table' && block.rowsPath.trim() !== '' && !byPath.has(block.rowsPath)) {
         byPath.set(
           block.rowsPath,
@@ -1798,16 +1784,8 @@ function collectTableSourceOptions(
         if (!byPath.has(block.targetStateKey)) {
           byPath.set(block.targetStateKey, block.targetStateKey)
         }
-      } else if (block.kind === 'section') {
-        visit(block.blocks)
-      } else if (block.kind === 'split') {
-        visit(block.left)
-        visit(block.right)
       }
-    }
-  }
-  for (const card of spec.cards) {
-    visit(card.blocks)
+    })
   }
   const options = [...byPath.entries()].map(([value, label]) => ({ value, label }))
   if (currentValue !== '' && !byPath.has(currentValue)) {
@@ -2801,26 +2779,8 @@ function findTableColumnsOnCard(
   if (!card) {
     return []
   }
-  const search = (blocks: readonly StackBlock[]): readonly TableColumnSpec[] | undefined => {
-    for (const block of blocks) {
-      if (block.kind === 'table' && block.id === tableId) {
-        return block.columns
-      }
-      if (block.kind === 'section') {
-        const found = search(block.blocks)
-        if (found) {
-          return found
-        }
-      } else if (block.kind === 'split') {
-        const found = search(block.left) ?? search(block.right)
-        if (found) {
-          return found
-        }
-      }
-    }
-    return undefined
-  }
-  return search(card.blocks) ?? []
+  const found = findBlockInTree(card.blocks, tableId)
+  return found?.kind === 'table' ? found.columns : []
 }
 
 function renderColumnValueSource(

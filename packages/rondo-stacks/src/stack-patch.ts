@@ -1,5 +1,10 @@
 import { assertNever } from '@tamesystems/rondo-host'
 
+import {
+  blockContainsDescendantId,
+  findBlockInTree,
+  mapBlockChildLists,
+} from './block-descriptors.ts'
 import { hasLintErrors, lintStackSpec, type LintFinding } from './lint.ts'
 import {
   parseStackSpec,
@@ -315,13 +320,7 @@ function mapChildLists(
   block: StackBlock,
   mapList: (list: readonly StackBlock[]) => StackBlock[],
 ): StackBlock {
-  if (block.kind === 'section') {
-    return { ...block, blocks: mapList(block.blocks) }
-  }
-  if (block.kind === 'split') {
-    return { ...block, left: mapList(block.left), right: mapList(block.right) }
-  }
-  return block
+  return mapBlockChildLists(block, (list) => mapList(list))
 }
 
 function mapBlocks(
@@ -363,26 +362,6 @@ function reorderBlockInTree(
   return blocks.map((block) =>
     mapChildLists(block, (list) => reorderBlockInTree(list, blockId, toIndex)),
   )
-}
-
-function findBlockInTree(blocks: readonly StackBlock[], blockId: string): StackBlock | undefined {
-  for (const block of blocks) {
-    if (block.id === blockId) {
-      return block
-    }
-    if (block.kind === 'section') {
-      const nested = findBlockInTree(block.blocks, blockId)
-      if (nested !== undefined) {
-        return nested
-      }
-    } else if (block.kind === 'split') {
-      const nested = findBlockInTree(block.left, blockId) ?? findBlockInTree(block.right, blockId)
-      if (nested !== undefined) {
-        return nested
-      }
-    }
-  }
-  return undefined
 }
 
 function insertAtIndex<T>(items: readonly T[], item: T, index: number): T[] {
@@ -430,16 +409,7 @@ function insertBlockIntoSection(
 }
 
 function blockContainsDescendant(block: StackBlock, descendantId: string): boolean {
-  if (block.kind === 'section') {
-    return findBlockInTree(block.blocks, descendantId) !== undefined
-  }
-  if (block.kind === 'split') {
-    return (
-      findBlockInTree(block.left, descendantId) !== undefined ||
-      findBlockInTree(block.right, descendantId) !== undefined
-    )
-  }
-  return false
+  return blockContainsDescendantId(block, descendantId)
 }
 
 function validateMoveBlockToContainer(

@@ -1,3 +1,4 @@
+import { getBlockChildLists } from './block-descriptors.ts'
 import { uiStateKey } from './block-viewmodels.ts'
 import { evaluateExpr, evaluatePredicate, evaluateText, type EvalContext } from './eval.ts'
 import type { ResourceSpec, StackBlock, StackSpec } from './spec.ts'
@@ -132,13 +133,11 @@ function visitAutoLoadBlocks(
     if (block.visible !== undefined && !evaluatePredicate(block.visible, ctx)) {
       continue
     }
-    if (block.kind === 'section') {
-      visitAutoLoadBlocks(block.blocks, ctx, out)
-      continue
-    }
-    if (block.kind === 'split') {
-      visitAutoLoadBlocks(block.left, ctx, out)
-      visitAutoLoadBlocks(block.right, ctx, out)
+    const childLists = getBlockChildLists(block)
+    if (childLists.length > 0) {
+      for (const child of childLists) {
+        visitAutoLoadBlocks(child.blocks, ctx, out)
+      }
       continue
     }
     if (block.kind !== 'attachments' || block.autoLoad !== true) {

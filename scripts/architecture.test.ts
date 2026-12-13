@@ -117,6 +117,8 @@ const PURE_ORCHESTRATOR_FILES: ReadonlySet<string> = new Set([
 
 const PURE_STACK_FILES: ReadonlySet<string> = new Set([
   'packages/rondo-stacks/src/core.ts',
+  'packages/rondo-stacks/src/binding-refs.ts',
+  'packages/rondo-stacks/src/block-descriptors.ts',
   'packages/rondo-stacks/src/catalog-prompt.ts',
   'packages/rondo-stacks/src/drag-candidates.ts',
   'packages/rondo-stacks/src/stack-patch.ts',
@@ -598,9 +600,67 @@ function checkKentoTokenProvenance(): string[] {
   return failures
 }
 
+const BLOCK_TREE_ALLOWED_FILES: ReadonlySet<string> = new Set([
+  'packages/rondo-stacks/src/block-descriptors.ts',
+  'packages/rondo-stacks/src/spec.ts',
+  'packages/rondo-stacks/src/StackBlocks.tsx',
+  'packages/rondo-ui-native/src/NativeStackBlocks.tsx',
+  'packages/rondo-stacks/src/stack-patch.ts',
+])
+
+const TEMPLATE_REGEX_ALLOWED_FILES: ReadonlySet<string> = new Set([
+  'packages/rondo-stacks/src/binding-refs.ts',
+])
+
+function checkBlockTreeAuthority(): string[] {
+  const failures: string[] = []
+  for (const root of ['packages/', 'apps/']) {
+    for (const file of sourceFiles(root)) {
+      if (isTest(file) || BLOCK_TREE_ALLOWED_FILES.has(file)) {
+        continue
+      }
+      const source = readFileSync(file, 'utf8')
+      const handlesSection =
+        /(?:\.kind\s*===\s*['"]section['"]|case\s+['"]section['"]:|\bsection\s*:\s*\()/.test(
+          source,
+        ) && /\b(?:block|b|copy|match|node)\.blocks\b(?!\.length)/.test(source)
+      const handlesSplit =
+        /(?:\.kind\s*===\s*['"]split['"]|case\s+['"]split['"]:|\bsplit\s*:\s*\()/.test(source) &&
+        /\b(?:block|b|copy|match|node)\.left\b(?!\.length)/.test(source) &&
+        /\b(?:block|b|copy|match|node)\.right\b(?!\.length)/.test(source)
+      if (handlesSection && handlesSplit) {
+        failures.push(
+          `${file}: manual section/split container traversal belongs in packages/rondo-stacks/src/block-descriptors.ts (use walkBlockTree/mapBlockTree/getBlockChildLists/findBlockInTree)`,
+        )
+      }
+    }
+  }
+  return failures
+}
+
+function checkTemplateTokenizerAuthority(): string[] {
+  const failures: string[] = []
+  for (const file of sourceFiles('packages/rondo-stacks/src')) {
+    if (isTest(file) || TEMPLATE_REGEX_ALLOWED_FILES.has(file)) {
+      continue
+    }
+    const source = readFileSync(file, 'utf8')
+    if (/\/\\\{\\\{/.test(source)) {
+      failures.push(
+        `${file}: duplicate {{...}} template regex; import TEMPLATE_TOKEN_RE / extractTemplateRefs from ./binding-refs.ts`,
+      )
+    }
+  }
+  return failures
+}
+
 describe('architectural boundaries', () => {
   it('derives all rondo-ui and rondo-ui-native token scales directly from Kento outputs', () => {
     expect(checkKentoTokenProvenance()).toEqual([])
+  })
+  it('centralizes StackBlock container traversal in block-descriptors.ts and {{...}} tokenization in binding-refs.ts', () => {
+    expect(checkBlockTreeAuthority()).toEqual([])
+    expect(checkTemplateTokenizerAuthority()).toEqual([])
   })
   it('keeps shared packages independent of apps and enforces pure boundaries', () => {
     expect(scan('packages/', packageViolation)).toEqual([])

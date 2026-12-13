@@ -3,8 +3,10 @@ import { css, on, type RemixNode } from 'remix/component'
 import {
   evaluateText,
   formatRelativeDate,
+  getBlockChildLists,
   JDE_DATA_DICTIONARY,
   readPath,
+  walkBlockTree,
   type BindingExpr,
   type FormFieldSpec,
   type JdeDataDictionaryEntry,
@@ -279,11 +281,10 @@ function visitBlocksForValues(
           })
         }
       }
-    } else if (block.kind === 'section') {
-      visitBlocksForValues(block.blocks, state, seen)
-    } else if (block.kind === 'split') {
-      visitBlocksForValues(block.left, state, seen)
-      visitBlocksForValues(block.right, state, seen)
+    } else {
+      for (const child of getBlockChildLists(block)) {
+        visitBlocksForValues(child.blocks, state, seen)
+      }
     }
   }
 }
@@ -868,8 +869,8 @@ function collectFieldChoiceMap(
   spec: StackSpec,
 ): ReadonlyMap<string, readonly { readonly value: string; readonly label: string }[]> {
   const choices = new Map<string, readonly { readonly value: string; readonly label: string }[]>()
-  const visit = (blocks: readonly StackBlock[]) => {
-    for (const block of blocks) {
+  for (const card of spec.cards) {
+    walkBlockTree(card.blocks, (block) => {
       if (block.kind === 'form') {
         for (const field of block.fields) {
           if (field.kind === 'switch') {
@@ -887,16 +888,8 @@ function collectFieldChoiceMap(
             )
           }
         }
-      } else if (block.kind === 'section') {
-        visit(block.blocks)
-      } else if (block.kind === 'split') {
-        visit(block.left)
-        visit(block.right)
       }
-    }
-  }
-  for (const card of spec.cards) {
-    visit(card.blocks)
+    })
   }
   return choices
 }

@@ -1,5 +1,6 @@
 import type { DiscoveredOrchestration } from '@tamesystems/rondo-host'
 
+import { STACK_BLOCK_DESCRIPTORS, STACK_BLOCK_KINDS } from './block-descriptors.ts'
 import type { StackSpec } from './spec.ts'
 
 export {
@@ -48,19 +49,7 @@ export function buildStackCatalogPrompt(options: CatalogPromptOptions = {}): str
     '- initialState: Record<string, unknown>, urlParams?: string[], cafeOneParams?: Record<string, string>, initialCard: string, cards: [{ id, title, description?, refreshSeconds?, guard?: { allow: PredicateExpr, message: BindingExpr }, onEnter?, blocks }]',
     '',
     'Allowed UI block kinds (closed @tamesystems/rondo-ui catalog — never emit raw HTML or CSS):',
-    '- banner: { kind, id, tone: info|warning|danger|success, title?, message, visible? }',
-    '- section: { kind, id, title, description?, step?, blocks, visible? }',
-    '- split: { kind, id, ratio?: "equal"|"wideLeft"|"wideRight", left: StackBlock[], right: StackBlock[], visible? }',
-    '- form: { kind, id, columns?: 1|2, fields: [{ id, kind: text|textarea|number|quantity|scan|select|lookup|date|switch|signature|location|rfidBatch|scaleWeight, label, stateKey, placeholder?, hint?, unit?, unitKey?, udc?: { sy, rt }, accumulateSuffix?, clearOnScan?, scanRules?: [{ id, label, tone?, prefix?, stripPrefix?, pattern?, targetStateKey?, onMatch? }], onScan?: StackAction[], options?, optionsSource?: { rowsPath, valueKey, labelKey? }, lookupBinding?, lookupQueryInput?, lookupValueKey?, lookupLabelKey?, required?, maxLength?, min?, max?, step?, rows?, visible?, disabled?, onChange?: StackAction[] }], validations?: [{ id, fieldKey?, when: PredicateExpr, message: BindingExpr }], actions }',
-    '- facts: { kind, id, title?, items: [{ label, value, format?: text|currency|number|percent|date }] }',
-    '- metrics: { kind, id, title?, items: [{ id, label, rowsPath, aggregate: count|sum|avg|min|max, fieldKey?, format?, where?, onClick?, watchlistId?, widgetId? }] }',
-    '- chart: { kind, id, title, chartType?: "horizontalBar"|"bar"|"donut", rowsPath, labelKey, valueKey?, aggregate?: "sum"|"count"|"avg", format?, maxBars?, filterStateKey?, emptyMessage?, visible? }',
-    '- attachments: { kind, id, title, binding, inputs, mediaObject?: { structure, keyInputs }, preview?: "none"|"inline"|"split", autoLoad?: boolean, textKey?, itemsPath?, nameKey?, urlKey?, addBinding?, addNoteInput?, uploadBinding?, emptyMessage?, visible? }',
-    '- decisionBar: { kind, id, policyId, title?, submittedAtExpr?, showSla?: boolean, visible? }',
-    '- table: { kind, id, title, rowsPath, columns: [{ key, label, format?, toneMap?, template?, formula?: { op: add|sub|mul|div, leftKey, rightKey }, editable?, editType?: text|number|select, editOptions? }], mobileCardTemplate?: { titleKey, subtitleKey?, badgeKey?, metricKey?, detailKeys? }, rowRules?: [{ id, when, tone, badgeLabel? }], filterField?, searchable?, sortable?, exportable?, pageSize?, selectStateKey?, rowActionLabel?, rowActionDisabled?, rowActions?, rowButtons?: ActionButtonSpec[], bulkAction?: { label, binding, inputs, confirm?, onSuccess? }, allowAddRow?, allowDeleteRow?, newRowTemplate? }',
-    '- fileUpload: { kind, id, title, description?, targetStateKey, requiredColumns?, maxRows?, visible? }',
-    '- actions: { kind, id, layout?: "buttons"|"tiles", buttons: [{ id, label, description?, badge?, hotkey?, variant?: primary|secondary|ghost|danger, visible?, disabled?, actions }] }',
-    '- rawResponse: { kind, id, label, valuePath, visible? }',
+    ...STACK_BLOCK_KINDS.map((kind) => `- ${STACK_BLOCK_DESCRIPTORS[kind].promptSpec}`),
     '',
     'Expressions (strict-CSP, zero eval): literal | { $state } | { $user } | { $item } | { $step } | { $template } | { $count } | { $today } | { $tag } | { $tagQuality } | { $cond, whenTrue, whenFalse }.',
     'Predicates: eq, ne, gt, gte, lt, lte, contains, startsWith, endsWith, in, empty, nonEmpty, hasRole, tagGood, and, or, not.',

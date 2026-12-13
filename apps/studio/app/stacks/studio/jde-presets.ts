@@ -1,5 +1,6 @@
 import {
   createUniqueId,
+  findBlockInTree,
   type FormFieldSpec,
   type OrchestrationBinding,
   type StackPatch,
@@ -153,23 +154,11 @@ function collectFieldIds(spec: StackSpec, cardId: string, formId: string): Set<s
   if (!card) {
     return new Set()
   }
-  const ids = new Set<string>()
-  const visit = (blocks: typeof card.blocks) => {
-    for (const block of blocks) {
-      if (block.kind === 'form' && block.id === formId) {
-        for (const f of block.fields) {
-          ids.add(f.id)
-        }
-      } else if (block.kind === 'section') {
-        visit(block.blocks)
-      } else if (block.kind === 'split') {
-        visit(block.left)
-        visit(block.right)
-      }
-    }
+  const form = findBlockInTree(card.blocks, formId)
+  if (!form || form.kind !== 'form') {
+    return new Set()
   }
-  visit(card.blocks)
-  return ids
+  return new Set(form.fields.map((f) => f.id))
 }
 
 function uniqueStateKey(spec: StackSpec, base: string): string {

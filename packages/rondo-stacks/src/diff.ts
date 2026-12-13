@@ -1,3 +1,4 @@
+import { walkBlockTree } from './block-descriptors.ts'
 import { lintStackSpec } from './lint.ts'
 import type { OrchestrationBinding, StackBlock, StackCard, StackSpec } from './spec.ts'
 
@@ -28,14 +29,9 @@ export interface StackDiffSummary {
 
 function countBlocks(blocks: readonly StackBlock[]): number {
   let total = 0
-  for (const block of blocks) {
+  walkBlockTree(blocks, () => {
     total += 1
-    if (block.kind === 'section') {
-      total += countBlocks(block.blocks)
-    } else if (block.kind === 'split') {
-      total += countBlocks(block.left) + countBlocks(block.right)
-    }
-  }
+  })
   return total
 }
 

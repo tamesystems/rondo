@@ -10,6 +10,7 @@ import {
   loadJdeStackCatalog,
   loadJdeStackSpec,
   StackRenderer,
+  walkBlockTree,
   type CatalogStackEntry,
   type StackSpec,
 } from '@tamesystems/rondo-stacks'
@@ -433,22 +434,14 @@ function collectStackTableColumns(
   spec: StackSpec,
 ): readonly { readonly key: string; readonly label: string }[] {
   const seen = new Map<string, string>()
-  const visit = (blocks: StackSpec['cards'][number]['blocks']) => {
-    for (const block of blocks) {
+  for (const card of spec.cards) {
+    walkBlockTree(card.blocks, (block) => {
       if (block.kind === 'table') {
         for (const col of block.columns) {
           seen.set(col.key, col.label)
         }
-      } else if (block.kind === 'section') {
-        visit(block.blocks)
-      } else if (block.kind === 'split') {
-        visit(block.left)
-        visit(block.right)
       }
-    }
-  }
-  for (const card of spec.cards) {
-    visit(card.blocks)
+    })
   }
   return [...seen.entries()].map(([key, label]) => ({ key, label }))
 }

@@ -1,5 +1,6 @@
 import { isJdeUnsetDate, parseJdeDateIso } from '@tamesystems/rondo-host'
 
+import { classifyTemplateToken, TEMPLATE_TOKEN_RE } from './binding-refs.ts'
 import { formatDisplayValue, readPath } from './eval.ts'
 import {
   formatLocalizedJdeDate,
@@ -16,7 +17,6 @@ export interface TableSortState {
 }
 
 const NUMERIC_TEXT = /^-?\$?\s*\d{1,3}(?:,\d{3})*(?:\.\d+)?$|^-?\$?\s*\d+(?:\.\d+)?$/
-const ROW_TEMPLATE_TOKEN = /\{\{\s*(?:item\.)?([A-Za-z0-9_.-]+)\s*\}\}/g
 
 function parseComparableNumber(text: string): number | undefined {
   const trimmed = text.trim()
@@ -58,9 +58,11 @@ export function resolveColumnValue(
     return computeFormula(row, column.formula)
   }
   if (column.template !== undefined && column.template.trim() !== '') {
-    return column.template.replaceAll(ROW_TEMPLATE_TOKEN, (_, token: string) =>
-      formatDisplayValue(readPath(row, token)),
-    )
+    return column.template.replaceAll(TEMPLATE_TOKEN_RE, (_, token: string) => {
+      const ref = classifyTemplateToken(token)
+      const path = ref.kind === 'item' ? ref.path : token
+      return formatDisplayValue(readPath(row, path))
+    })
   }
   return readPath(row, column.key)
 }

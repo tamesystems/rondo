@@ -1,5 +1,6 @@
 import { assertNever } from '@tamesystems/rondo-host'
 
+import { extractTemplateRefs } from './binding-refs.ts'
 import type { BindingExpr, PredicateExpr, StackAction, StackSpec, TagBindingSpec } from './spec.ts'
 
 // Platform-neutral OPC-UA / PLC tag bridge contract & quality gate helpers.
@@ -41,7 +42,6 @@ export interface TagQualityFault {
   readonly quality: TagQuality
 }
 
-const TEMPLATE_TAG_TOKEN = /\{\{\s*(tag|tagQuality)\.([A-Za-z0-9_-]+)\s*\}\}/g
 const BAD_QUALITY_PATTERN = /^(?:bad(?:[_ ]|$)|error$|stale$)/
 const GOOD_QUALITY_PATTERN = /^good(?:[_ ]|$)/
 const UNCERTAIN_QUALITY_PATTERN = /^uncertain(?:[_ ]|$)/
@@ -113,10 +113,9 @@ export function createMemoryTagBridge(initial: TagSnapshot = {}): MemoryTagBridg
 }
 
 function collectTemplateTags(template: string, out: Set<string>): void {
-  for (const match of template.matchAll(TEMPLATE_TAG_TOKEN)) {
-    const key = match[2]
-    if (key !== undefined && key !== '') {
-      out.add(key)
+  for (const ref of extractTemplateRefs(template)) {
+    if ((ref.kind === 'tag' || ref.kind === 'tagQuality') && ref.key !== '') {
+      out.add(ref.key)
     }
   }
 }

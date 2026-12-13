@@ -1,4 +1,9 @@
-import type { CatalogStackEntry, StackBlock, StackSpec } from '@tamesystems/rondo-stacks'
+import {
+  mapBlockTree,
+  type CatalogStackEntry,
+  type StackBlock,
+  type StackSpec,
+} from '@tamesystems/rondo-stacks'
 
 // Per-user pinned & recently opened Stack preferences, Level-2 Personalize overlay, and shareable deep-link builder.
 
@@ -64,22 +69,12 @@ function applyHiddenColumnsToBlocks(
   blocks: readonly StackBlock[],
   hidden: ReadonlySet<string>,
 ): StackBlock[] {
-  return blocks.map((block) => {
+  return mapBlockTree(blocks, (block) => {
     if (block.kind === 'table') {
       const visibleCols = block.columns.filter((c) => !hidden.has(c.key))
       return {
         ...block,
         columns: visibleCols.length > 0 ? visibleCols : block.columns,
-      }
-    }
-    if (block.kind === 'section') {
-      return { ...block, blocks: applyHiddenColumnsToBlocks(block.blocks, hidden) }
-    }
-    if (block.kind === 'split') {
-      return {
-        ...block,
-        left: applyHiddenColumnsToBlocks(block.left, hidden),
-        right: applyHiddenColumnsToBlocks(block.right, hidden),
       }
     }
     return block

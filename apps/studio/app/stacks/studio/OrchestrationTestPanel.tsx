@@ -14,6 +14,7 @@ import {
   detectReplyShape,
   humanizeColumnKey,
   toDetectedTableColumns,
+  walkBlockTree,
   type DetectedColumn,
   type DetectedReplyShape,
   type OrchestrationBinding,
@@ -49,16 +50,11 @@ function collectTablesOnCard(
   cardId: string,
   out: TableTarget[],
 ): void {
-  for (const block of blocks) {
+  walkBlockTree(blocks, (block) => {
     if (block.kind === 'table') {
       out.push({ cardId, tableId: block.id, label: block.title })
-    } else if (block.kind === 'section') {
-      collectTablesOnCard(block.blocks, cardId, out)
-    } else if (block.kind === 'split') {
-      collectTablesOnCard(block.left, cardId, out)
-      collectTablesOnCard(block.right, cardId, out)
     }
-  }
+  })
 }
 
 export interface OrchestrationTestPanelProps {
@@ -109,8 +105,9 @@ function collectBindingCalls(
   bindingKey: string,
 ): Extract<StackAction, { type: 'callOrchestration' }>[] {
   const calls: Extract<StackAction, { type: 'callOrchestration' }>[] = []
-  const visit = (blocks: readonly StackBlock[]) => {
-    for (const block of blocks) {
+  for (const card of spec.cards) {
+    collectActionCalls(card.onEnter, bindingKey, calls)
+    walkBlockTree(card.blocks, (block) => {
       if (block.kind === 'form') {
         for (const btn of block.actions) {
           collectActionCalls(btn.actions, bindingKey, calls)
@@ -119,17 +116,8 @@ function collectBindingCalls(
         for (const btn of block.buttons) {
           collectActionCalls(btn.actions, bindingKey, calls)
         }
-      } else if (block.kind === 'section') {
-        visit(block.blocks)
-      } else if (block.kind === 'split') {
-        visit(block.left)
-        visit(block.right)
       }
-    }
-  }
-  for (const card of spec.cards) {
-    collectActionCalls(card.onEnter, bindingKey, calls)
-    visit(card.blocks)
+    })
   }
   return calls
 }
@@ -184,20 +172,12 @@ function buildPreviewEntries(
   }
   const firstRow = sampleRows[0]
   if (firstRow !== undefined) {
-    const visit = (blocks: readonly StackBlock[]) => {
-      for (const block of blocks) {
+    for (const card of spec.cards) {
+      walkBlockTree(card.blocks, (block) => {
         if (block.kind === 'table' && targetKeys.has(block.rowsPath) && block.selectStateKey) {
           entries[block.selectStateKey] = firstRow
-        } else if (block.kind === 'section') {
-          visit(block.blocks)
-        } else if (block.kind === 'split') {
-          visit(block.left)
-          visit(block.right)
         }
-      }
-    }
-    for (const card of spec.cards) {
-      visit(card.blocks)
+      })
     }
   }
   return entries

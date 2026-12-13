@@ -502,9 +502,10 @@ export const MUTANTS: Mutant[] = [
   },
   {
     name: 'wave0: moveBlockToContainer ignores split descendant guard',
-    file: 'packages/rondo-stacks/src/stack-patch.ts',
-    find: "  if (block.kind === 'split') {\n    return (\n      findBlockInTree(block.left, descendantId) !== undefined ||\n      findBlockInTree(block.right, descendantId) !== undefined\n    )\n  }",
-    replace: "  if (block.kind === 'split') {\n    return false\n  }",
+    file: 'packages/rondo-stacks/src/block-descriptors.ts',
+    find: 'export function blockContainsDescendantId(block: StackBlock, descendantId: string): boolean {\n  for (const child of getBlockChildLists(block)) {\n    if (findBlockInTree(child.blocks, descendantId) !== undefined) {\n      return true\n    }\n  }\n  return false\n}',
+    replace:
+      'export function blockContainsDescendantId(_block: StackBlock, _descendantId: string): boolean {\n  return false\n}',
   },
   {
     name: 'wave0: parseStackSpec skips recursive card block validation',

@@ -478,6 +478,29 @@ export {
   type StackViewport,
 } from './targets.ts'
 export {
+  classifyTemplateToken,
+  extractBindingExprRefs,
+  extractTemplateRefs,
+  TEMPLATE_TOKEN_RE,
+  type TemplateTokenRef,
+} from './binding-refs.ts'
+export {
+  BLOCK_CHILD_SLOTS,
+  blockContainsDescendantId,
+  collectBlocksInTree,
+  filterBlockTree,
+  findBlockInTree,
+  findBlockPathInTree,
+  getBlockChildLists,
+  mapBlockChildLists,
+  mapBlockTree,
+  STACK_BLOCK_DESCRIPTORS,
+  STACK_BLOCK_KINDS,
+  walkBlockTree,
+  type BlockChildSlot,
+  type StackBlockDescriptor,
+} from './block-descriptors.ts'
+export {
   compileStackIR,
   findFirstScanFieldInCard,
   walkBindingExpr,

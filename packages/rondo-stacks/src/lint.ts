@@ -6,6 +6,7 @@ import {
 } from '@tamesystems/rondo-host'
 import { webLink } from '@tamesystems/rondo-ui/links'
 
+import { getBlockChildLists } from './block-descriptors.ts'
 import { analyzeStackDataFlow } from './data-flow.ts'
 import { validateScanRulePattern } from './scan.ts'
 import {
@@ -837,11 +838,8 @@ const BLOCK_LINTERS: {
       })
     }
   },
-  section: (b, here, env) => lintBlocks(b.blocks, here, env),
-  split: (b, here, env) => {
-    lintBlocks(b.left, `${here}.left`, env)
-    lintBlocks(b.right, `${here}.right`, env)
-  },
+  section: () => {},
+  split: () => {},
   form: (b, here, env) => {
     lintFormFields(b, here, env)
     lintButtonList(b.actions, here, env)
@@ -853,6 +851,11 @@ const BLOCK_LINTERS: {
 function lintSingleBlock(block: StackBlock, here: string, env: LintEnv): void {
   const fn = BLOCK_LINTERS[block.kind] as (b: StackBlock, loc: string, e: LintEnv) => void
   fn(block, here, env)
+  const childSlots = getBlockChildLists(block)
+  for (const child of childSlots) {
+    const childLoc = childSlots.length === 1 ? here : `${here}.${child.slot}`
+    lintBlocks(child.blocks, childLoc, env)
+  }
 }
 
 function lintBlocks(blocks: readonly StackBlock[], location: string, env: LintEnv): void {

@@ -1,3 +1,5 @@
+import { extractTemplateRefs } from './binding-refs.ts'
+import { getBlockChildLists } from './block-descriptors.ts'
 import type { BindingExpr, StackAction, StackBlock, StackCard, StackSpec } from './spec.ts'
 import type { StackSelection } from './stack-patch.ts'
 
@@ -41,7 +43,6 @@ interface Collector {
   readonly rowReaders: UnwiredStateRead[]
 }
 
-const TEMPLATE_TOKEN = /\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}/g
 const SCRIPT_SET_STATE = /\bsetState\s*\(\s*['"]([A-Za-z0-9_.-]+)['"]/g
 
 function rootStateKey(path: string): string {
@@ -114,31 +115,15 @@ function recordOrchUse(
   addUniqueRef(list, { label, selection, role: 'reader' })
 }
 
-function isBuiltinTemplateToken(token: string): boolean {
-  return (
-    token.startsWith('item.') ||
-    token.startsWith('user.') ||
-    token.startsWith('response.') ||
-    token.startsWith('step.') ||
-    token.startsWith('tag.') ||
-    token.startsWith('tagQuality.') ||
-    token === 'today' ||
-    token === 'today.julian'
-  )
-}
-
 function visitTemplateTokens(
   collector: Collector,
   template: string,
   label: string,
   selection: StackSelection,
 ): void {
-  for (const match of template.matchAll(TEMPLATE_TOKEN)) {
-    const token = match[1] ?? ''
-    if (token.startsWith('state.')) {
-      recordStateRead(collector, token.slice('state.'.length), label, selection)
-    } else if (!isBuiltinTemplateToken(token)) {
-      recordStateRead(collector, token, label, selection)
+  for (const ref of extractTemplateRefs(template)) {
+    if (ref.kind === 'state') {
+      recordStateRead(collector, ref.path, label, selection)
     }
   }
 }
@@ -365,15 +350,12 @@ function visitActionsBlock(
 
 function visitBlock(collector: Collector, card: StackCard, block: StackBlock): void {
   const sel: StackSelection = { kind: 'block', cardId: card.id, blockId: block.id }
-  if (block.kind === 'section') {
-    for (const child of block.blocks) {
-      visitBlock(collector, card, child)
-    }
-    return
-  }
-  if (block.kind === 'split') {
-    for (const child of [...block.left, ...block.right]) {
-      visitBlock(collector, card, child)
+  const childLists = getBlockChildLists(block)
+  if (childLists.length > 0) {
+    for (const slot of childLists) {
+      for (const child of slot.blocks) {
+        visitBlock(collector, card, child)
+      }
     }
     return
   }

@@ -1,6 +1,7 @@
 import { assertNever } from '@tamesystems/rondo-host'
 
 import type { StackBlock, StackCard, StackSpec } from './spec.ts'
+import { collectBlocksInTree, findBlockInTree, getBlockChildLists } from './block-descriptors.ts'
 import { applyStackPatch, type StackPatch } from './stack-patch.ts'
 
 // Declarative Dragging (D2) target descriptors & pure candidate-state enumerators.
@@ -46,37 +47,14 @@ export function dragTargetKey(target: StackDragTarget): string {
 }
 
 function findBlockById(blocks: readonly StackBlock[], blockId: string): StackBlock | undefined {
-  for (const block of blocks) {
-    if (block.id === blockId) {
-      return block
-    }
-    if (block.kind === 'section') {
-      const found = findBlockById(block.blocks, blockId)
-      if (found !== undefined) {
-        return found
-      }
-    } else if (block.kind === 'split') {
-      const found = findBlockById(block.left, blockId) ?? findBlockById(block.right, blockId)
-      if (found !== undefined) {
-        return found
-      }
-    }
-  }
-  return undefined
+  return findBlockInTree(blocks, blockId)
 }
 
 function collectForms(blocks: readonly StackBlock[]): Extract<StackBlock, { kind: 'form' }>[] {
-  const forms: Extract<StackBlock, { kind: 'form' }>[] = []
-  for (const block of blocks) {
-    if (block.kind === 'form') {
-      forms.push(block)
-    } else if (block.kind === 'section') {
-      forms.push(...collectForms(block.blocks))
-    } else if (block.kind === 'split') {
-      forms.push(...collectForms(block.left), ...collectForms(block.right))
-    }
-  }
-  return forms
+  return collectBlocksInTree(
+    blocks,
+    (block): block is Extract<StackBlock, { kind: 'form' }> => block.kind === 'form',
+  )
 }
 
 interface BlockContainerInfo {
@@ -96,7 +74,9 @@ function collectValidBlockContainers(
       }
       if (block.kind === 'section') {
         containers.push({ sectionId: block.id, blocks: block.blocks })
-        visit(block.blocks)
+      }
+      for (const child of getBlockChildLists(block)) {
+        visit(child.blocks)
       }
     }
   }

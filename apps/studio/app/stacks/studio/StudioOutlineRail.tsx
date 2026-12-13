@@ -1,6 +1,12 @@
 import { css, on, type Handle, type RemixNode } from 'remix/component'
 
-import type { StackBlock, StackCard, StackSelection, StackSpec } from '@tamesystems/rondo-stacks'
+import {
+  getBlockChildLists,
+  type StackBlock,
+  type StackCard,
+  type StackSelection,
+  type StackSpec,
+} from '@tamesystems/rondo-stacks'
 import {
   Button,
   color,
@@ -134,13 +140,11 @@ function renderBlockTree(
         onPress: () => onSelect(blockSel),
       }),
     )
-    if (block.kind === 'section') {
-      nodes.push(...renderBlockTree(cardId, block.blocks, depth + 1, selection, onSelect))
-    } else if (block.kind === 'split') {
-      nodes.push(
-        ...renderBlockTree(cardId, block.left, depth + 1, selection, onSelect),
-        ...renderBlockTree(cardId, block.right, depth + 1, selection, onSelect),
-      )
+    const childSlots = getBlockChildLists(block)
+    if (childSlots.length > 0) {
+      for (const child of childSlots) {
+        nodes.push(...renderBlockTree(cardId, child.blocks, depth + 1, selection, onSelect))
+      }
     } else if (block.kind === 'form') {
       for (const field of block.fields) {
         const fieldSel: StackSelection = {

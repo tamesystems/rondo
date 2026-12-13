@@ -21,6 +21,7 @@ import {
 import { bakeCurrentPageStackZip } from '@tamesystems/rondo-packager/browser'
 import {
   applyGeneratedCardToSpec,
+  collectBlocksInTree,
   collectSpecReferencedRoles,
   createMemoryTagBridge,
   generateCardFromOrchestration,
@@ -281,21 +282,11 @@ function renderCafeOnePreviewBanner(
 }
 
 function stackHasScanField(spec: StackSpec): boolean {
-  const visit = (blocks: readonly StackSpec['cards'][number]['blocks'][number][]): boolean => {
-    for (const block of blocks) {
-      if (block.kind === 'form' && block.fields.some((f) => f.kind === 'scan')) {
-        return true
-      }
-      if (block.kind === 'section' && visit(block.blocks)) {
-        return true
-      }
-      if (block.kind === 'split' && (visit(block.left) || visit(block.right))) {
-        return true
-      }
-    }
-    return false
-  }
-  return spec.cards.some((card) => visit(card.blocks))
+  return spec.cards.some((card) =>
+    collectBlocksInTree(card.blocks).some(
+      (block) => block.kind === 'form' && block.fields.some((f) => f.kind === 'scan'),
+    ),
+  )
 }
 
 function renderHandheldSimBar(options: {

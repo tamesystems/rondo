@@ -1,5 +1,6 @@
 import { assertNever, jdeEquals, type EnterpriseUser } from '@tamesystems/rondo-host'
 
+import { classifyTemplateToken, TEMPLATE_TOKEN_RE } from './binding-refs.ts'
 import type { TagQuality, TagSnapshot } from './ignition-tags.ts'
 import type { BindingExpr, PredicateExpr, TagBindingSpec } from './spec.ts'
 
@@ -23,7 +24,6 @@ export interface EvalContext {
 }
 
 const FORBIDDEN_SEGMENTS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype'])
-const TEMPLATE_TOKEN = /\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}/g
 
 /** Reads a dot-separated path safely without crossing prototype properties. */
 export function readPath(source: unknown, path: string): unknown {
@@ -117,34 +117,27 @@ function resolveTagValue(tagKey: string, ctx: EvalContext): unknown {
 }
 
 function resolveTemplateToken(token: string, ctx: EvalContext): string {
-  if (token === 'today') {
-    return formatRelativeDate(0, 'iso', ctx.now)
+  const ref = classifyTemplateToken(token)
+  switch (ref.kind) {
+    case 'today':
+      return formatRelativeDate(0, ref.julian ? 'jdeJulian' : 'iso', ctx.now)
+    case 'state':
+      return formatDisplayValue(readPath(ctx.state, ref.path))
+    case 'item':
+      return formatDisplayValue(readPath(ctx.item, ref.path))
+    case 'user':
+      return formatDisplayValue(readPath(ctx.user, ref.path))
+    case 'response':
+      return formatDisplayValue(readPath(ctx.lastResponse, ref.path))
+    case 'step':
+      return formatDisplayValue(readPath(ctx.steps, ref.path))
+    case 'tag':
+      return formatDisplayValue(resolveTagValue(ref.key, ctx))
+    case 'tagQuality':
+      return resolveTagQuality(ref.key, ctx)
+    default:
+      return assertNever(ref)
   }
-  if (token === 'today.julian') {
-    return formatRelativeDate(0, 'jdeJulian', ctx.now)
-  }
-  if (token.startsWith('state.')) {
-    return formatDisplayValue(readPath(ctx.state, token.slice('state.'.length)))
-  }
-  if (token.startsWith('item.')) {
-    return formatDisplayValue(readPath(ctx.item, token.slice('item.'.length)))
-  }
-  if (token.startsWith('user.')) {
-    return formatDisplayValue(readPath(ctx.user, token.slice('user.'.length)))
-  }
-  if (token.startsWith('response.')) {
-    return formatDisplayValue(readPath(ctx.lastResponse, token.slice('response.'.length)))
-  }
-  if (token.startsWith('tag.')) {
-    return formatDisplayValue(resolveTagValue(token.slice('tag.'.length), ctx))
-  }
-  if (token.startsWith('tagQuality.')) {
-    return resolveTagQuality(token.slice('tagQuality.'.length), ctx)
-  }
-  if (token.startsWith('step.')) {
-    return formatDisplayValue(readPath(ctx.steps, token.slice('step.'.length)))
-  }
-  return formatDisplayValue(readPath(ctx.state, token))
 }
 
 function compareNumbers(op: 'gt' | 'gte' | 'lt' | 'lte', left: unknown, right: unknown): boolean {
@@ -219,7 +212,7 @@ function evaluateObjectExpr(
     return readPath(ctx.item, expr.$item)
   }
   if ('$template' in expr) {
-    return expr.$template.replaceAll(TEMPLATE_TOKEN, (_, token: string) =>
+    return expr.$template.replaceAll(TEMPLATE_TOKEN_RE, (_, token: string) =>
       resolveTemplateToken(token, ctx),
     )
   }

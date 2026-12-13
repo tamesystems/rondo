@@ -8,6 +8,7 @@ import {
   evaluatePredicate,
   evaluateText,
   findFirstScanFieldInCard,
+  getBlockChildLists,
   hasLintErrors,
   lintStackSpec,
   resolveJdeLocalePreferences,
@@ -420,14 +421,11 @@ function findNestedHotkeyButton(
   normalizedKey: string,
   ctx: EvalContext,
 ): ActionButtonSpec | undefined {
-  if (block.kind === 'section') {
-    return findHotkeyButton(block.blocks, normalizedKey, ctx)
-  }
-  if (block.kind === 'split') {
-    return (
-      findHotkeyButton(block.left, normalizedKey, ctx) ??
-      findHotkeyButton(block.right, normalizedKey, ctx)
-    )
+  for (const child of getBlockChildLists(block)) {
+    const found = findHotkeyButton(child.blocks, normalizedKey, ctx)
+    if (found !== undefined) {
+      return found
+    }
   }
   return undefined
 }

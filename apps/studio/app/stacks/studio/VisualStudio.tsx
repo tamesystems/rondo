@@ -17,10 +17,12 @@ import {
   detectReplyShape,
   dragTargetKey,
   enumerateDragCandidates,
+  findBlockInTree,
   generateCardFromOrchestration,
   lintStackScripts,
   lintStackSpec,
   StackRenderer,
+  walkBlockTree,
   type CanvasDataScenario,
   type CanvasGhostDiffStatus,
   type CanvasInlineRenameTarget,
@@ -1057,22 +1059,13 @@ function buildQuickFieldPatch(
 
 function collectCardButtonIds(card: StackCard): string[] {
   const ids: string[] = []
-  const stack: StackBlock[] = [...card.blocks]
-  while (stack.length > 0) {
-    const block = stack.pop()
-    if (!block) {
-      continue
-    }
+  walkBlockTree(card.blocks, (block) => {
     if (block.kind === 'form') {
       ids.push(...block.actions.map((b) => b.id))
     } else if (block.kind === 'actions') {
       ids.push(...block.buttons.map((b) => b.id))
-    } else if (block.kind === 'section') {
-      stack.push(...block.blocks)
-    } else if (block.kind === 'split') {
-      stack.push(...block.left, ...block.right)
     }
-  }
+  })
   return ids
 }
 
@@ -2380,23 +2373,15 @@ function stepLivePreviewRow(st: StudioState, spec: StackSpec, delta: -1 | 1): vo
   const nextIndex = (st.previewRowIndex + delta + count) % count
   st.previewRowIndex = nextIndex
   const nextPreview: Record<string, unknown> = { ...st.previewState }
-  const visit = (blocks: readonly StackBlock[]) => {
-    for (const block of blocks) {
+  for (const card of spec.cards) {
+    walkBlockTree(card.blocks, (block) => {
       if (block.kind === 'table' && block.selectStateKey) {
         const rows = nextPreview[block.rowsPath]
         if (Array.isArray(rows) && rows[nextIndex] !== undefined) {
           nextPreview[block.selectStateKey] = rows[nextIndex]
         }
-      } else if (block.kind === 'section') {
-        visit(block.blocks)
-      } else if (block.kind === 'split') {
-        visit(block.left)
-        visit(block.right)
       }
-    }
-  }
-  for (const card of spec.cards) {
-    visit(card.blocks)
+    })
   }
   st.previewState = nextPreview
 }
@@ -2445,23 +2430,7 @@ function syncScriptLint(
 let copiedBlockClipboard: StackBlock | undefined
 
 function findBlockById(blocks: readonly StackBlock[], blockId: string): StackBlock | undefined {
-  for (const block of blocks) {
-    if (block.id === blockId) {
-      return block
-    }
-    if (block.kind === 'section') {
-      const hit = findBlockById(block.blocks, blockId)
-      if (hit) {
-        return hit
-      }
-    } else if (block.kind === 'split') {
-      const hit = findBlockById(block.left, blockId) ?? findBlockById(block.right, blockId)
-      if (hit) {
-        return hit
-      }
-    }
-  }
-  return undefined
+  return findBlockInTree(blocks, blockId)
 }
 
 function bindStudioShortcuts(options: {

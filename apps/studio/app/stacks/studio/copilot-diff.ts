@@ -1,6 +1,7 @@
 import {
   applyStackPatch,
   lintStackSpec,
+  walkBlockTree,
   type CanvasGhostDiffStatus,
   type StackBlock,
   type StackPatch,
@@ -30,15 +31,9 @@ function indexCardBlocks(
   cardId: string,
   out: Map<string, string>,
 ): void {
-  for (const block of blocks) {
+  walkBlockTree(blocks, (block) => {
     out.set(`${cardId}:${block.id}`, JSON.stringify(block))
-    if (block.kind === 'section') {
-      indexCardBlocks(block.blocks, cardId, out)
-    } else if (block.kind === 'split') {
-      indexCardBlocks(block.left, cardId, out)
-      indexCardBlocks(block.right, cardId, out)
-    }
-  }
+  })
 }
 
 function indexSpecBlocks(spec: StackSpec): Map<string, string> {

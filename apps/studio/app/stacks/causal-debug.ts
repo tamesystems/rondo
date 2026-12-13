@@ -1,6 +1,7 @@
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
 import {
   evaluatePredicate,
+  getBlockChildLists,
   type BindingExpr,
   type EvalContext,
   type PredicateExpr,
@@ -216,11 +217,10 @@ function collectBlockPredicates(
       }
     } else if (block.kind === 'actions') {
       collectButtonPredicates(cardId, block.id, block.buttons, ctx, out)
-    } else if (block.kind === 'section') {
-      collectBlockPredicates(cardId, block.blocks, ctx, out)
-    } else if (block.kind === 'split') {
-      collectBlockPredicates(cardId, block.left, ctx, out)
-      collectBlockPredicates(cardId, block.right, ctx, out)
+    } else {
+      for (const child of getBlockChildLists(block)) {
+        collectBlockPredicates(cardId, child.blocks, ctx, out)
+      }
     }
   }
 }

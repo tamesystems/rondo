@@ -1,15 +1,16 @@
 import { css, on, type Handle, type RemixNode } from 'remix/component'
 
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
-import type {
-  ActionButtonSpec,
-  FormFieldSpec,
-  StackBlock,
-  StackCard,
-  StackPatch,
-  StackSelection,
-  StackSpec,
-  TableColumnSpec,
+import {
+  findBlockInTree,
+  type ActionButtonSpec,
+  type FormFieldSpec,
+  type StackBlock,
+  type StackCard,
+  type StackPatch,
+  type StackSelection,
+  type StackSpec,
+  type TableColumnSpec,
 } from '@tamesystems/rondo-stacks'
 import {
   color,
@@ -76,24 +77,7 @@ function findBlockRecursive(
   blocks: readonly StackBlock[],
   blockId: string,
 ): StackBlock | undefined {
-  for (const block of blocks) {
-    if (block.id === blockId) {
-      return block
-    }
-    if (block.kind === 'section') {
-      const nested = findBlockRecursive(block.blocks, blockId)
-      if (nested !== undefined) {
-        return nested
-      }
-    } else if (block.kind === 'split') {
-      const nested =
-        findBlockRecursive(block.left, blockId) ?? findBlockRecursive(block.right, blockId)
-      if (nested !== undefined) {
-        return nested
-      }
-    }
-  }
-  return undefined
+  return findBlockInTree(blocks, blockId)
 }
 
 function findCard(spec: StackSpec, cardId: string): StackCard | undefined {

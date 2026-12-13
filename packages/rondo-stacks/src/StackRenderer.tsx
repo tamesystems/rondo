@@ -30,6 +30,7 @@ import {
   makePreviewRows,
   type CanvasDataScenario,
 } from './blocks/block-types.ts'
+import { collectBlocksInTree } from './block-descriptors.ts'
 import { toRowRecords } from './block-viewmodels.ts'
 import {
   downloadBulkIssuesCsv,
@@ -1934,16 +1935,12 @@ function collectCardTablesForPreview(
   blocks: readonly StackBlock[],
   out: Extract<StackBlock, { kind: 'table' }>[],
 ): void {
-  for (const block of blocks) {
-    if (block.kind === 'table') {
-      out.push(block)
-    } else if (block.kind === 'section') {
-      collectCardTablesForPreview(block.blocks, out)
-    } else if (block.kind === 'split') {
-      collectCardTablesForPreview(block.left, out)
-      collectCardTablesForPreview(block.right, out)
-    }
-  }
+  out.push(
+    ...collectBlocksInTree(
+      blocks,
+      (block): block is Extract<StackBlock, { kind: 'table' }> => block.kind === 'table',
+    ),
+  )
 }
 
 function buildEditorPreviewState(

@@ -31,6 +31,7 @@ import {
   type UbeSubmitResult,
 } from '@tamesystems/rondo-host'
 
+import { collectBlocksInTree, walkBlockTree } from './block-descriptors.ts'
 import {
   clearBulkLedger,
   clearBulkLedgerAsync,
@@ -281,16 +282,12 @@ function findTableBlocksInList(
   blocks: readonly StackBlock[],
   out: Extract<StackBlock, { kind: 'table' }>[],
 ): void {
-  for (const block of blocks) {
-    if (block.kind === 'table') {
-      out.push(block)
-    } else if (block.kind === 'section') {
-      findTableBlocksInList(block.blocks, out)
-    } else if (block.kind === 'split') {
-      findTableBlocksInList(block.left, out)
-      findTableBlocksInList(block.right, out)
-    }
-  }
+  out.push(
+    ...collectBlocksInTree(
+      blocks,
+      (block): block is Extract<StackBlock, { kind: 'table' }> => block.kind === 'table',
+    ),
+  )
 }
 
 function findMatchingEditableTable(
@@ -580,23 +577,19 @@ function collectVisibleCardForms(
   ctx: EvalContext,
   out: Extract<StackBlock, { kind: 'form' }>[],
 ): void {
-  for (const block of blocks) {
+  walkBlockTree(blocks, (block) => {
     if (
       'visible' in block &&
       block.visible !== undefined &&
       !evaluatePredicate(block.visible, ctx)
     ) {
-      continue
+      return false
     }
     if (block.kind === 'form') {
       out.push(block)
-    } else if (block.kind === 'section') {
-      collectVisibleCardForms(block.blocks, ctx, out)
-    } else if (block.kind === 'split') {
-      collectVisibleCardForms(block.left, ctx, out)
-      collectVisibleCardForms(block.right, ctx, out)
     }
-  }
+    return undefined
+  })
 }
 
 function collectGuardMissingStateKeys(
@@ -705,30 +698,23 @@ function collectCardUdcs(
 ): readonly { readonly sy: string; readonly rt: string }[] {
   const out: { readonly sy: string; readonly rt: string }[] = []
   const seen = new Set<string>()
-  const walk = (list: readonly StackBlock[]) => {
-    for (const block of list) {
-      if (block.kind === 'form') {
-        for (const field of block.fields) {
-          if (field.udc && field.udc.sy.trim() !== '' && field.udc.rt.trim() !== '') {
-            const key = `${field.udc.sy.trim().toUpperCase()}_${field.udc.rt.trim().toUpperCase()}`
-            if (!seen.has(key)) {
-              seen.add(key)
-              out.push({
-                sy: field.udc.sy.trim().toUpperCase(),
-                rt: field.udc.rt.trim().toUpperCase(),
-              })
-            }
-          }
+  walkBlockTree(blocks, (block) => {
+    if (block.kind !== 'form') {
+      return
+    }
+    for (const field of block.fields) {
+      if (field.udc && field.udc.sy.trim() !== '' && field.udc.rt.trim() !== '') {
+        const key = `${field.udc.sy.trim().toUpperCase()}_${field.udc.rt.trim().toUpperCase()}`
+        if (!seen.has(key)) {
+          seen.add(key)
+          out.push({
+            sy: field.udc.sy.trim().toUpperCase(),
+            rt: field.udc.rt.trim().toUpperCase(),
+          })
         }
-      } else if (block.kind === 'section') {
-        walk(block.blocks)
-      } else if (block.kind === 'split') {
-        walk(block.left)
-        walk(block.right)
       }
     }
-  }
-  walk(blocks)
+  })
   return out
 }
 
@@ -737,27 +723,20 @@ function collectCardLiveMetrics(
 ): readonly { readonly id: string; readonly watchlistId?: string; readonly widgetId?: string }[] {
   const out: { readonly id: string; readonly watchlistId?: string; readonly widgetId?: string }[] =
     []
-  const walk = (list: readonly StackBlock[]) => {
-    for (const block of list) {
-      if (block.kind === 'metrics') {
-        for (const item of block.items) {
-          if (item.watchlistId || item.widgetId) {
-            out.push({
-              id: item.id,
-              ...(item.watchlistId ? { watchlistId: item.watchlistId } : {}),
-              ...(item.widgetId ? { widgetId: item.widgetId } : {}),
-            })
-          }
-        }
-      } else if (block.kind === 'section') {
-        walk(block.blocks)
-      } else if (block.kind === 'split') {
-        walk(block.left)
-        walk(block.right)
+  walkBlockTree(blocks, (block) => {
+    if (block.kind !== 'metrics') {
+      return
+    }
+    for (const item of block.items) {
+      if (item.watchlistId || item.widgetId) {
+        out.push({
+          id: item.id,
+          ...(item.watchlistId ? { watchlistId: item.watchlistId } : {}),
+          ...(item.widgetId ? { widgetId: item.widgetId } : {}),
+        })
       }
     }
-  }
-  walk(blocks)
+  })
   return out
 }
 

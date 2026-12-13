@@ -1,20 +1,20 @@
 import { css, on, type RemixNode } from 'remix/component'
 
-import type {
-  BadgeTone,
-  BindingExpr,
-  ColumnFormat,
-  DynamicOptionsSpec,
-  FactItemSpec,
-  FormFieldSpec,
-  MetricAggregate,
-  MetricItemSpec,
-  SelectOptionSpec,
-  StackAction,
-  StackBlock,
-  StackSpec,
-  TableBulkActionSpec,
-  TableColumnSpec,
+import {
+  walkBlockTree,
+  type BadgeTone,
+  type BindingExpr,
+  type ColumnFormat,
+  type DynamicOptionsSpec,
+  type FactItemSpec,
+  type FormFieldSpec,
+  type MetricAggregate,
+  type MetricItemSpec,
+  type SelectOptionSpec,
+  type StackAction,
+  type StackSpec,
+  type TableBulkActionSpec,
+  type TableColumnSpec,
 } from '@tamesystems/rondo-stacks'
 import {
   Button,
@@ -118,14 +118,10 @@ function collectSavedResultKeys(spec: StackSpec): string[] {
       }
     }
   }
-  const inspectBlocks = (blocks: readonly StackBlock[]) => {
-    for (const block of blocks) {
-      if (block.kind === 'section') {
-        inspectBlocks(block.blocks)
-      } else if (block.kind === 'split') {
-        inspectBlocks(block.left)
-        inspectBlocks(block.right)
-      } else if (block.kind === 'form') {
+  for (const card of spec.cards) {
+    inspectActions(card.onEnter)
+    walkBlockTree(card.blocks, (block) => {
+      if (block.kind === 'form') {
         for (const btn of block.actions) {
           inspectActions(btn.actions)
         }
@@ -138,11 +134,7 @@ function collectSavedResultKeys(spec: StackSpec): string[] {
       } else if (block.kind === 'fileUpload' && block.targetStateKey) {
         keys.add(block.targetStateKey)
       }
-    }
-  }
-  for (const card of spec.cards) {
-    inspectActions(card.onEnter)
-    inspectBlocks(card.blocks)
+    })
   }
   for (const key of Object.keys(spec.initialState)) {
     keys.add(key)
@@ -477,8 +469,8 @@ interface SelectableTableSource {
 
 function collectSelectableTableSources(spec: StackSpec): SelectableTableSource[] {
   const found: SelectableTableSource[] = []
-  const visit = (blocks: readonly StackBlock[]) => {
-    for (const block of blocks) {
+  for (const card of spec.cards) {
+    walkBlockTree(card.blocks, (block) => {
       if (block.kind === 'table' && block.selectStateKey && block.columns.length > 0) {
         found.push({
           id: block.id,
@@ -486,16 +478,8 @@ function collectSelectableTableSources(spec: StackSpec): SelectableTableSource[]
           selectStateKey: block.selectStateKey,
           columns: block.columns,
         })
-      } else if (block.kind === 'section') {
-        visit(block.blocks)
-      } else if (block.kind === 'split') {
-        visit(block.left)
-        visit(block.right)
       }
-    }
-  }
-  for (const card of spec.cards) {
-    visit(card.blocks)
+    })
   }
   return found
 }
@@ -634,8 +618,8 @@ interface MetricTableSource {
 
 function collectMetricTableSources(spec: StackSpec): MetricTableSource[] {
   const byPath = new Map<string, MetricTableSource>()
-  const visit = (blocks: readonly StackBlock[]) => {
-    for (const block of blocks) {
+  for (const card of spec.cards) {
+    walkBlockTree(card.blocks, (block) => {
       if (block.kind === 'table' && block.rowsPath.trim() !== '') {
         const existing = byPath.get(block.rowsPath)
         if (existing) {
@@ -653,16 +637,8 @@ function collectMetricTableSources(spec: StackSpec): MetricTableSource[] {
             columns: [...block.columns],
           })
         }
-      } else if (block.kind === 'section') {
-        visit(block.blocks)
-      } else if (block.kind === 'split') {
-        visit(block.left)
-        visit(block.right)
       }
-    }
-  }
-  for (const card of spec.cards) {
-    visit(card.blocks)
+    })
   }
   for (const key of collectSavedResultKeys(spec)) {
     if (!byPath.has(key)) {
@@ -919,22 +895,14 @@ function collectFormStateOptions(spec: StackSpec): readonly {
   readonly label: string
 }[] {
   const seen = new Map<string, string>()
-  const visit = (blocks: readonly StackBlock[]) => {
-    for (const block of blocks) {
+  for (const card of spec.cards) {
+    walkBlockTree(card.blocks, (block) => {
       if (block.kind === 'form') {
         for (const field of block.fields) {
           seen.set(field.stateKey, `Field: ${field.label} (${field.stateKey})`)
         }
-      } else if (block.kind === 'section') {
-        visit(block.blocks)
-      } else if (block.kind === 'split') {
-        visit(block.left)
-        visit(block.right)
       }
-    }
-  }
-  for (const card of spec.cards) {
-    visit(card.blocks)
+    })
   }
   return [...seen.entries()].map(([key, label]) => ({ key, label }))
 }

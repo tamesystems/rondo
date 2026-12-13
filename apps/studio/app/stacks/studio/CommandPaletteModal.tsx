@@ -1,6 +1,11 @@
 import { css, type Handle } from 'remix/component'
 
-import type { StackBlock, StackSelection, StackSpec } from '@tamesystems/rondo-stacks'
+import {
+  getBlockChildLists,
+  type StackBlock,
+  type StackSelection,
+  type StackSpec,
+} from '@tamesystems/rondo-stacks'
 import {
   color,
   createListboxController,
@@ -121,11 +126,10 @@ function collectBlocksForPalette(
           selection: { kind: 'field', cardId, formId: block.id, fieldId: field.id },
         })
       }
-    } else if (block.kind === 'section') {
-      collectBlocksForPalette(cardId, cardTitle, block.blocks, out)
-    } else if (block.kind === 'split') {
-      collectBlocksForPalette(cardId, cardTitle, block.left, out)
-      collectBlocksForPalette(cardId, cardTitle, block.right, out)
+    } else {
+      for (const child of getBlockChildLists(block)) {
+        collectBlocksForPalette(cardId, cardTitle, child.blocks, out)
+      }
     }
   }
 }

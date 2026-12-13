@@ -1,13 +1,13 @@
 import { css, on, type RemixNode } from 'remix/component'
 
-import type {
-  ActionButtonSpec,
-  BindingExpr,
-  DeclaredOrchestrationInput,
-  StackAction,
-  StackBlock,
-  StackSpec,
-  TableColumnSpec,
+import {
+  walkBlockTree,
+  type ActionButtonSpec,
+  type BindingExpr,
+  type DeclaredOrchestrationInput,
+  type StackAction,
+  type StackSpec,
+  type TableColumnSpec,
 } from '@tamesystems/rondo-stacks'
 import {
   Button,
@@ -52,22 +52,14 @@ export function collectKnownStateKeys(spec: StackSpec): KnownStateOption[] {
   for (const key of Object.keys(spec.initialState)) {
     seen.set(key, key)
   }
-  const visit = (blocks: readonly StackBlock[]) => {
-    for (const block of blocks) {
+  for (const card of spec.cards) {
+    walkBlockTree(card.blocks, (block) => {
       if (block.kind === 'form') {
         for (const field of block.fields) {
           seen.set(field.stateKey, `${field.label} (${field.stateKey})`)
         }
-      } else if (block.kind === 'section') {
-        visit(block.blocks)
-      } else if (block.kind === 'split') {
-        visit(block.left)
-        visit(block.right)
       }
-    }
-  }
-  for (const card of spec.cards) {
-    visit(card.blocks)
+    })
   }
   return [...seen.entries()].map(([key, label]) => ({ key, label }))
 }
@@ -129,8 +121,8 @@ function collectSpecTableSources(spec: StackSpec): readonly {
     string,
     { readonly rowsPath: string; readonly label: string; readonly columns: TableColumnSpec[] }
   >()
-  const visit = (blocks: readonly StackBlock[]) => {
-    for (const block of blocks) {
+  for (const card of spec.cards) {
+    walkBlockTree(card.blocks, (block) => {
       if (block.kind === 'table' && block.rowsPath.trim() !== '') {
         const existing = byPath.get(block.rowsPath)
         if (existing) {
@@ -148,16 +140,8 @@ function collectSpecTableSources(spec: StackSpec): readonly {
             columns: [...block.columns],
           })
         }
-      } else if (block.kind === 'section') {
-        visit(block.blocks)
-      } else if (block.kind === 'split') {
-        visit(block.left)
-        visit(block.right)
       }
-    }
-  }
-  for (const card of spec.cards) {
-    visit(card.blocks)
+    })
   }
   return [...byPath.values()]
 }

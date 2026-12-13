@@ -1,6 +1,10 @@
 import {
   applyStackPatch,
   createUniqueId,
+  findBlockInTree,
+  getBlockChildLists,
+  mapBlockChildLists,
+  walkBlockTree,
   type ActionButtonSpec,
   type FormFieldSpec,
   type LintFinding,
@@ -123,42 +127,21 @@ export const BLOCK_TEMPLATES: readonly BlockTemplateOption[] = [
   },
 ]
 
-function childBlockLists(block: StackBlock): readonly StackBlock[] {
-  if (block.kind === 'section') {
-    return block.blocks
-  }
-  if (block.kind === 'split') {
-    return [...block.left, ...block.right]
-  }
-  return []
-}
-
 export function collectBlockIds(blocks: readonly StackBlock[]): string[] {
   const ids: string[] = []
-  for (const block of blocks) {
+  walkBlockTree(blocks, (block) => {
     ids.push(block.id)
-    const nested = childBlockLists(block)
-    if (nested.length > 0) {
-      ids.push(...collectBlockIds(nested))
-    }
-  }
+  })
   return ids
 }
 
 export function collectAllCardFieldIds(card: StackCard): string[] {
   const ids: string[] = []
-  const stack: StackBlock[] = [...card.blocks]
-  while (stack.length > 0) {
-    const block = stack.pop()
-    if (!block) {
-      continue
-    }
+  walkBlockTree(card.blocks, (block) => {
     if (block.kind === 'form') {
       ids.push(...block.fields.map((field) => field.id))
-    } else {
-      stack.push(...childBlockLists(block))
     }
-  }
+  })
   return ids
 }
 
@@ -173,48 +156,23 @@ export function reconcileSelectionAfterSpecChange(
   if (!card) {
     return selection
   }
-  const stack: StackBlock[] = [...card.blocks]
-  while (stack.length > 0) {
-    const block = stack.pop()
-    if (!block) {
-      continue
-    }
+  let matchedFormId: string | undefined
+  walkBlockTree(card.blocks, (block) => {
     if (block.kind === 'form' && block.fields.some((f) => f.id === selection.fieldId)) {
-      return { ...selection, formId: block.id }
+      matchedFormId = block.id
     }
-    stack.push(...childBlockLists(block))
-  }
-  return selection
+  })
+  return matchedFormId !== undefined ? { ...selection, formId: matchedFormId } : selection
 }
 
 export function collectFormFieldIds(card: StackCard, formId: string): string[] {
-  const stack: StackBlock[] = [...card.blocks]
-  while (stack.length > 0) {
-    const block = stack.pop()
-    if (!block) {
-      continue
-    }
-    if (block.id === formId && block.kind === 'form') {
-      return block.fields.map((field) => field.id)
-    }
-    stack.push(...childBlockLists(block))
-  }
-  return []
+  const block = findBlockInTree(card.blocks, formId)
+  return block?.kind === 'form' ? block.fields.map((field) => field.id) : []
 }
 
 export function collectTableColumnKeys(card: StackCard, tableId: string): string[] {
-  const stack: StackBlock[] = [...card.blocks]
-  while (stack.length > 0) {
-    const block = stack.pop()
-    if (!block) {
-      continue
-    }
-    if (block.id === tableId && block.kind === 'table') {
-      return block.columns.map((col) => col.key)
-    }
-    stack.push(...childBlockLists(block))
-  }
-  return []
+  const block = findBlockInTree(card.blocks, tableId)
+  return block?.kind === 'table' ? block.columns.map((col) => col.key) : []
 }
 
 const STARTER_BLOCK_FACTORY: Record<StackBlock['kind'], (id: string) => StackBlock> = {
@@ -436,14 +394,18 @@ function walkDotBlocks(
     return { rest: segments }
   }
   const tail = segments.slice(1)
-  if (match.kind === 'section' && tail.length > 0) {
-    const nested = walkDotBlocks(match.blocks, tail)
+  const childSlots = getBlockChildLists(match)
+  const onlySlot = childSlots[0]
+  if (childSlots.length === 1 && onlySlot !== undefined && tail.length > 0) {
+    const nested = walkDotBlocks(onlySlot.blocks, tail)
     return nested.block ? nested : { block: match, rest: tail }
   }
-  if (match.kind === 'split' && (tail[0] === 'left' || tail[0] === 'right')) {
-    const branch = tail[0] === 'right' ? match.right : match.left
-    const nested = walkDotBlocks(branch, tail.slice(1))
-    return nested.block ? nested : { block: match, rest: tail }
+  if (childSlots.length > 1 && tail.length > 0) {
+    const slotMatch = childSlots.find((s) => s.slot === tail[0])
+    if (slotMatch !== undefined) {
+      const nested = walkDotBlocks(slotMatch.blocks, tail.slice(1))
+      return nested.block ? nested : { block: match, rest: tail }
+    }
   }
   return { block: match, rest: tail }
 }
@@ -617,15 +579,9 @@ function locateBlockWithParent(
     if (block.id === blockId) {
       return { block, parentBlockId, pane }
     }
-    if (block.kind === 'section') {
-      const nested = locateBlockWithParent(block.blocks, blockId, block.id)
-      if (nested) {
-        return nested
-      }
-    } else if (block.kind === 'split') {
-      const nested =
-        locateBlockWithParent(block.left, blockId, block.id, 'left') ??
-        locateBlockWithParent(block.right, blockId, block.id, 'right')
+    for (const child of getBlockChildLists(block)) {
+      const childPane = child.slot === 'left' || child.slot === 'right' ? child.slot : undefined
+      const nested = locateBlockWithParent(child.blocks, blockId, block.id, childPane)
       if (nested) {
         return nested
       }
@@ -636,47 +592,31 @@ function locateBlockWithParent(
 
 function collectAllStateKeys(spec: StackSpec): Set<string> {
   const keys = new Set<string>(Object.keys(spec.initialState))
-  const visit = (blocks: readonly StackBlock[]) => {
-    for (const block of blocks) {
+  for (const card of spec.cards) {
+    walkBlockTree(card.blocks, (block) => {
       if (block.kind === 'form') {
         for (const field of block.fields) {
           keys.add(field.stateKey)
         }
-      } else if (block.kind === 'section') {
-        visit(block.blocks)
-      } else if (block.kind === 'split') {
-        visit(block.left)
-        visit(block.right)
       }
-    }
-  }
-  for (const card of spec.cards) {
-    visit(card.blocks)
+    })
   }
   return keys
 }
 
 function collectCardButtonIdSet(card: StackCard): Set<string> {
   const ids = new Set<string>()
-  const visit = (blocks: readonly StackBlock[]) => {
-    for (const block of blocks) {
-      if (block.kind === 'form') {
-        for (const btn of block.actions) {
-          ids.add(btn.id)
-        }
-      } else if (block.kind === 'actions') {
-        for (const btn of block.buttons) {
-          ids.add(btn.id)
-        }
-      } else if (block.kind === 'section') {
-        visit(block.blocks)
-      } else if (block.kind === 'split') {
-        visit(block.left)
-        visit(block.right)
+  walkBlockTree(card.blocks, (block) => {
+    if (block.kind === 'form') {
+      for (const btn of block.actions) {
+        ids.add(btn.id)
+      }
+    } else if (block.kind === 'actions') {
+      for (const btn of block.buttons) {
+        ids.add(btn.id)
       }
     }
-  }
-  visit(card.blocks)
+  })
   return ids
 }
 
@@ -719,19 +659,12 @@ function cloneBlockWithFreshIds(
   const copy = structuredClone(block)
   const nextId = createUniqueId(copy.kind, 'copy', ids.blockIds)
   ids.blockIds.add(nextId)
-  if (copy.kind === 'section') {
+  if (getBlockChildLists(copy).length > 0) {
     return {
-      ...copy,
+      ...mapBlockChildLists(copy, (list) =>
+        list.map((child) => cloneBlockWithFreshIds(child, ids)),
+      ),
       id: nextId,
-      blocks: copy.blocks.map((child) => cloneBlockWithFreshIds(child, ids)),
-    }
-  }
-  if (copy.kind === 'split') {
-    return {
-      ...copy,
-      id: nextId,
-      left: copy.left.map((child) => cloneBlockWithFreshIds(child, ids)),
-      right: copy.right.map((child) => cloneBlockWithFreshIds(child, ids)),
     }
   }
   if (copy.kind === 'form') {
@@ -1226,15 +1159,7 @@ function valueReferencesStateKey(value: unknown, stateKey: string): boolean {
 }
 
 function walkCardBlocks(blocks: readonly StackBlock[], visit: (block: StackBlock) => void): void {
-  for (const block of blocks) {
-    visit(block)
-    if (block.kind === 'section') {
-      walkCardBlocks(block.blocks, visit)
-    } else if (block.kind === 'split') {
-      walkCardBlocks(block.left, visit)
-      walkCardBlocks(block.right, visit)
-    }
-  }
+  walkBlockTree(blocks, visit)
 }
 
 function blockActionButtons(block: StackBlock): readonly ActionButtonSpec[] {
