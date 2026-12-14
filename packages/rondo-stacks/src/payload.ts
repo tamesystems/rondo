@@ -1,6 +1,7 @@
 import { DATA_SERVICE, toInputs, type OrchestrationPayload } from '@tamesystems/rondo-host'
 
 import { formatDisplayValue } from './eval.ts'
+import { measureUtf8Bytes } from './prepared-dispatch.ts'
 import type { DataServiceQuerySpec, OrchestrationBinding } from './spec.ts'
 
 // Shared JD Edwards AIS orchestration payload builder supporting:
@@ -87,6 +88,52 @@ function buildDataServiceConditions(
     })
   }
   return conditions
+}
+
+export interface RepeatingPayloadLimitCheck {
+  readonly ok: boolean
+  readonly payloadBytes: number
+  readonly reason?: string | undefined
+}
+
+/**
+ * Validates optional row-count (`maxRows` / `binding.maxRepeatingRows`) and final serialized
+ * UTF-8 payload byte limits (`maxBytes` / `binding.maxPayloadBytes`) BEFORE checkpointing or sending.
+ */
+export function validateRepeatingPayloadLimits(options: {
+  readonly binding: OrchestrationBinding
+  readonly payload: unknown
+  readonly rowCount?: number | undefined
+  readonly maxRows?: number | undefined
+  readonly maxBytes?: number | undefined
+}): RepeatingPayloadLimitCheck {
+  const payloadBytes = measureUtf8Bytes(options.payload)
+  const effectiveMaxRows = options.maxRows ?? options.binding.maxRepeatingRows
+  if (
+    effectiveMaxRows !== undefined &&
+    effectiveMaxRows > 0 &&
+    options.rowCount !== undefined &&
+    options.rowCount > effectiveMaxRows
+  ) {
+    return {
+      ok: false,
+      payloadBytes,
+      reason: `Request contains ${options.rowCount} detail rows, exceeding the ${effectiveMaxRows}-row limit for "${options.binding.label}". Split the batch before posting.`,
+    }
+  }
+  const effectiveMaxBytes = options.maxBytes ?? options.binding.maxPayloadBytes
+  if (
+    effectiveMaxBytes !== undefined &&
+    effectiveMaxBytes > 0 &&
+    payloadBytes > effectiveMaxBytes
+  ) {
+    return {
+      ok: false,
+      payloadBytes,
+      reason: `Serialized request payload is ${payloadBytes.toLocaleString('en-US')} bytes, exceeding the ${effectiveMaxBytes.toLocaleString('en-US')}-byte limit for "${options.binding.label}". Split the batch before posting.`,
+    }
+  }
+  return { ok: true, payloadBytes }
 }
 
 /** Builds an official Oracle AIS v2 `/dataservice.ais` read-only BROWSE request for a JDE table or view. */

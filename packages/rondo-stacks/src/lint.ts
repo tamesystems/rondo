@@ -1035,13 +1035,34 @@ function lintTransactions(spec: StackSpec, findings: LintFinding[]): void {
         })
       }
       seenSteps.add(step.id)
-      if (step.kind === 'orchestration' && spec.orchestrations[step.binding] === undefined) {
+      if (
+        (step.kind === 'orchestration' || step.kind === 'forEach') &&
+        spec.orchestrations[step.binding] === undefined
+      ) {
         findings.push({
           severity: 'error',
           code: 'UNKNOWN_ORCHESTRATION',
           message: `Transaction "${txId}" step "${step.id}" references undeclared orchestration "${step.binding}".`,
           location: `transactions.${txId}.steps.${step.id}`,
         })
+      }
+      if (step.kind === 'freshness') {
+        const b = spec.orchestrations[step.binding]
+        if (b === undefined) {
+          findings.push({
+            severity: 'error',
+            code: 'UNKNOWN_ORCHESTRATION',
+            message: `Transaction "${txId}" freshness step "${step.id}" references undeclared orchestration "${step.binding}".`,
+            location: `transactions.${txId}.steps.${step.id}`,
+          })
+        } else if (b.mode !== 'query') {
+          findings.push({
+            severity: 'error',
+            code: 'MUTATION_IN_FRESHNESS_CHECK',
+            message: `Transaction "${txId}" freshness step "${step.id}" must use a read-only (mode: "query") orchestration.`,
+            location: `transactions.${txId}.steps.${step.id}`,
+          })
+        }
       }
     }
   }

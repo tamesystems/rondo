@@ -1,4 +1,5 @@
 import {
+  assertNever,
   OutcomeUnknownError,
   uploadMediaObjectFile,
   type EnterpriseOne,
@@ -12,7 +13,7 @@ import {
 } from './blob-store.ts'
 import type { StackRuntimeEnv } from './bulk-recovery.ts'
 import { classifyJdeOutcome } from './classify.ts'
-import { evaluateExpr, evaluateText, type EvalContext } from './eval.ts'
+import { evaluateExpr, evaluateText, readPath, type EvalContext } from './eval.ts'
 import {
   updateJournalStep,
   upsertJournalRunAsync,
@@ -20,12 +21,19 @@ import {
   type JournalRunRecord,
   type JournalStepRecord,
 } from './mutation-journal.ts'
+import { buildOrchestrationPayload, validateRepeatingPayloadLimits } from './payload.ts'
+import { freezeJsonClone } from './prepared-dispatch.ts'
 import type {
   OrchestrationBinding,
   StackSpec,
   TransactionSpec,
   TransactionStepSpec,
 } from './spec.ts'
+import {
+  executeForEachStep,
+  executeFreshnessStep,
+  executePrintLabelStep,
+} from './transaction-foreach.ts'
 
 // Durable multi-step client Saga runner (Phase 20 — Wave 2).
 // Guarantees checkpoint-before-dispatch on every step, `$step.<id>.*` output chaining across
@@ -41,6 +49,7 @@ export interface TransactionExecutionHooks {
   readonly invokeStepBinding: (
     binding: OrchestrationBinding,
     resolvedInputs: Readonly<Record<string, unknown>>,
+    preparedPayload?: unknown,
   ) => Promise<{ readonly reply: unknown; readonly extracted: unknown }>
   readonly onApplyTargetState: (stateKey: string, value: unknown) => void
   readonly onRunUpdated: (run: JournalRunRecord, activeRuns: readonly JournalRunRecord[]) => void
@@ -174,6 +183,43 @@ async function haltStepRun(
   return { run: halted, ok: false }
 }
 
+function prepareOrchestrationStepPayload(
+  step: Extract<TransactionStepSpec, { kind: 'orchestration' }>,
+  binding: OrchestrationBinding,
+  ctx: EvalContext,
+):
+  | {
+      readonly ok: true
+      readonly frozenInputs: Readonly<Record<string, unknown>>
+      readonly frozenPayload: unknown
+    }
+  | { readonly ok: false; readonly reason: string } {
+  const resolvedInputs: Record<string, unknown> = {}
+  for (const [key, expr] of Object.entries(step.inputs)) {
+    resolvedInputs[key] = evaluateExpr(expr, ctx)
+  }
+  const repeatingRows =
+    binding.inputFormat === 'repeating' && step.repeatingRowsPath?.trim()
+      ? resolveStepRepeatingRows(step, ctx)
+      : undefined
+  const preparedPayload = buildOrchestrationPayload(binding, resolvedInputs, repeatingRows)
+  const limits = validateRepeatingPayloadLimits({
+    binding,
+    payload: preparedPayload,
+    rowCount: repeatingRows?.length,
+    maxRows: step.maxRows,
+    maxBytes: step.maxBytes,
+  })
+  if (!limits.ok) {
+    return { ok: false, reason: limits.reason ?? 'Payload exceeds limit.' }
+  }
+  return {
+    ok: true,
+    frozenInputs: freezeJsonClone(resolvedInputs),
+    frozenPayload: freezeJsonClone(preparedPayload),
+  }
+}
+
 async function executeOrchestrationStep(
   run: JournalRunRecord,
   stepIndex: number,
@@ -191,18 +237,28 @@ async function executeOrchestrationStep(
     )
   }
 
-  const ctx = hooks.getEvalContext(run.stepOutputs)
-  const resolvedInputs: Record<string, unknown> = {}
-  for (const [key, expr] of Object.entries(step.inputs)) {
-    resolvedInputs[key] = evaluateExpr(expr, ctx)
+  const prepared = prepareOrchestrationStepPayload(
+    step,
+    binding,
+    hooks.getEvalContext(run.stepOutputs),
+  )
+  if (!prepared.ok) {
+    return haltStepRun(run, stepIndex, false, prepared.reason, hooks)
   }
+  const { frozenInputs, frozenPayload } = prepared
 
-  // Checkpoint `dispatched` durably BEFORE sending the AIS write.
+  // Checkpoint `dispatched` + frozen payload durably BEFORE sending the AIS write.
   const prevAttempts = run.steps[stepIndex]?.attempts ?? 0
   const dispatched = updateJournalStep(
     run,
     stepIndex,
-    { status: 'dispatched', attempts: prevAttempts + 1, message: undefined },
+    {
+      status: 'dispatched',
+      attempts: prevAttempts + 1,
+      preparedInputs: frozenInputs,
+      preparedPayload: frozenPayload,
+      message: undefined,
+    },
     { status: 'running', currentStepIndex: stepIndex },
     hooks.env.now(),
   )
@@ -211,7 +267,7 @@ async function executeOrchestrationStep(
   let reply: unknown
   let extracted: unknown
   try {
-    const res = await hooks.invokeStepBinding(binding, resolvedInputs)
+    const res = await hooks.invokeStepBinding(binding, frozenInputs, frozenPayload)
     reply = res.reply
     extracted = res.extracted
   } catch (caught: unknown) {
@@ -329,10 +385,54 @@ async function executeMediaUploadStep(
   }
 }
 
+function resolveStepRepeatingRows(
+  step: Extract<TransactionStepSpec, { kind: 'orchestration' }>,
+  ctx: EvalContext,
+): readonly Readonly<Record<string, unknown>>[] {
+  const raw = readPath(ctx.state, step.repeatingRowsPath?.trim() ?? '')
+  if (!Array.isArray(raw)) {
+    return []
+  }
+  const rows = raw.filter(isPlainRecord)
+  if (step.repeatingInputs === undefined) {
+    return rows
+  }
+  return rows.map((row) => {
+    const mapped: Record<string, unknown> = {}
+    const rowCtx = { ...ctx, item: row }
+    for (const [key, expr] of Object.entries(step.repeatingInputs ?? {})) {
+      mapped[key] = evaluateExpr(expr, rowCtx)
+    }
+    return mapped
+  })
+}
+
+async function dispatchTransactionStep(
+  run: JournalRunRecord,
+  stepIndex: number,
+  step: TransactionStepSpec,
+  hooks: TransactionExecutionHooks,
+): Promise<{ readonly run: JournalRunRecord; readonly ok: boolean }> {
+  switch (step.kind) {
+    case 'orchestration':
+      return executeOrchestrationStep(run, stepIndex, step, hooks)
+    case 'mediaUpload':
+      return executeMediaUploadStep(run, stepIndex, step, hooks)
+    case 'forEach':
+      return executeForEachStep(run, stepIndex, step, hooks, haltStepRun)
+    case 'printLabel':
+      return executePrintLabelStep(run, stepIndex, step, hooks, haltStepRun)
+    case 'freshness':
+      return executeFreshnessStep(run, stepIndex, step, hooks, haltStepRun)
+    default:
+      return assertNever(step)
+  }
+}
+
 /**
  * Executes a `JournalRunRecord` starting strictly at `run.currentStepIndex`.
  * Never re-runs previously succeeded steps (`0..currentStepIndex - 1`) and refuses
- * to auto-dispatch any step whose journal status is still `dispatched`.
+ * to auto-dispatch any step or sub-unit whose journal status is still `dispatched`.
  */
 export async function executeJournalRun(
   initialRun: JournalRunRecord,
@@ -344,7 +444,9 @@ export async function executeJournalRun(
     if (step === undefined) {
       continue
     }
-    if (run.steps[i]?.status === 'dispatched') {
+    const stepRec = run.steps[i]
+    const hasDispatchedUnit = stepRec?.subUnits?.some((u) => u.status === 'dispatched') === true
+    if (stepRec?.status === 'dispatched' || hasDispatchedUnit) {
       const halted = await haltStepRun(
         run,
         i,
@@ -354,10 +456,7 @@ export async function executeJournalRun(
       )
       return halted.run
     }
-    const result =
-      step.kind === 'orchestration'
-        ? await executeOrchestrationStep(run, i, step, hooks)
-        : await executeMediaUploadStep(run, i, step, hooks)
+    const result = await dispatchTransactionStep(run, i, step, hooks)
     run = result.run
     if (!result.ok) {
       return run

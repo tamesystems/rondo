@@ -491,21 +491,31 @@ function seedSingleTransactionLineage(
 ): void {
   const label = `Transaction "${tx.label || txId}"`
   for (const step of tx.steps) {
+    const stepLabel = `${label} · ${step.label}`
     if (step.kind === 'orchestration') {
-      recordOrchUse(collector, step.binding, `${label} · ${step.label}`, { kind: 'stack' })
+      recordOrchUse(collector, step.binding, stepLabel, { kind: 'stack' })
       if (step.targetStateKey !== undefined && step.targetStateKey.trim() !== '') {
-        recordStateWrite(collector, step.targetStateKey, `${label} · ${step.label}`, {
-          kind: 'stack',
-        })
+        recordStateWrite(collector, step.targetStateKey, stepLabel, { kind: 'stack' })
       }
-      for (const expr of Object.values(step.inputs)) {
-        visitBindingExpr(collector, expr, `${label} · ${step.label}`, { kind: 'stack' })
-      }
-    } else {
-      recordStateRead(collector, step.filesStateKey, `${label} · ${step.label}`, { kind: 'stack' })
+      visitActionInputs(collector, step.inputs, stepLabel, { kind: 'stack' })
+    } else if (step.kind === 'mediaUpload') {
+      recordStateRead(collector, step.filesStateKey, stepLabel, { kind: 'stack' })
       for (const expr of step.keyInputs) {
-        visitBindingExpr(collector, expr, `${label} · ${step.label}`, { kind: 'stack' })
+        visitBindingExpr(collector, expr, stepLabel, { kind: 'stack' })
       }
+    } else if (step.kind === 'forEach') {
+      recordOrchUse(collector, step.binding, stepLabel, { kind: 'stack' })
+      recordStateRead(collector, rootStateKey(step.rowsPath), stepLabel, { kind: 'stack' })
+      if (step.childRowsPath) {
+        recordStateRead(collector, rootStateKey(step.childRowsPath), stepLabel, { kind: 'stack' })
+      }
+      visitActionInputs(collector, step.inputs, stepLabel, { kind: 'stack' })
+    } else if (step.kind === 'freshness') {
+      recordOrchUse(collector, step.binding, stepLabel, { kind: 'stack' })
+      recordStateRead(collector, rootStateKey(step.stagedRowsPath), stepLabel, { kind: 'stack' })
+      visitActionInputs(collector, step.inputs, stepLabel, { kind: 'stack' })
+    } else {
+      visitBindingExpr(collector, step.copies, stepLabel, { kind: 'stack' })
     }
   }
 }

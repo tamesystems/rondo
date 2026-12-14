@@ -511,10 +511,20 @@ function walkTransactions(spec: StackSpec, visitor: StackSpecVisitor): void {
       const stepLoc = `${txLoc}.steps.${idx}`
       if (step.kind === 'orchestration') {
         walkExprRecord(step.inputs, { location: `${stepLoc}.inputs` }, visitor)
-      } else {
+        walkExprRecord(step.repeatingInputs, { location: `${stepLoc}.repeatingInputs` }, visitor)
+      } else if (step.kind === 'mediaUpload') {
         step.keyInputs.forEach((expr, keyIdx) =>
           walkBindingExpr(expr, { location: `${stepLoc}.keyInputs.${keyIdx}` }, visitor),
         )
+      } else if (step.kind === 'forEach') {
+        walkExprRecord(step.inputs, { location: `${stepLoc}.inputs` }, visitor)
+        walkExprRecord(step.repeatingInputs, { location: `${stepLoc}.repeatingInputs` }, visitor)
+      } else if (step.kind === 'printLabel') {
+        walkBindingExpr(step.copies, { location: `${stepLoc}.copies` }, visitor)
+        walkBindingExpr(step.printerEndpoint, { location: `${stepLoc}.printerEndpoint` }, visitor)
+      } else {
+        walkExprRecord(step.inputs, { location: `${stepLoc}.inputs` }, visitor)
+        walkBindingExpr(step.message, { location: `${stepLoc}.message` }, visitor)
       }
     })
   }
@@ -656,6 +666,33 @@ function computeReachableCards(
  * for linting, role hydration, OPC-UA tag auditing, drift checking, Orchestrator impact,
  * and card reachability analysis.
  */
+function collectTransactionOrchestrationCalls(
+  tx: NonNullable<StackSpec['transactions']>[string],
+  location: string,
+  out: CompiledOrchestrationCallSite[],
+): void {
+  tx.steps.forEach((step, idx) => {
+    if (step.kind === 'orchestration') {
+      out.push({
+        bindingKey: step.binding,
+        cardId: '',
+        location: `${location}.steps.${idx}`,
+        trigger: 'transaction',
+        mappedInputs: Object.keys(step.inputs),
+        targetStateKey: step.targetStateKey,
+      })
+    } else if (step.kind === 'forEach' || step.kind === 'freshness') {
+      out.push({
+        bindingKey: step.binding,
+        cardId: '',
+        location: `${location}.steps.${idx}`,
+        trigger: 'transaction',
+        mappedInputs: Object.keys(step.inputs),
+      })
+    }
+  })
+}
+
 export function compileStackIR(spec: StackSpec): CompiledStackIR {
   const roles = new Set<string>()
   const tagRefs: CompiledTagRef[] = []
@@ -737,18 +774,7 @@ export function compileStackIR(spec: StackSpec): CompiledStackIR {
       }
     },
     onTransaction(_key, tx, location) {
-      tx.steps.forEach((step, idx) => {
-        if (step.kind === 'orchestration') {
-          orchestrationCalls.push({
-            bindingKey: step.binding,
-            cardId: '',
-            location: `${location}.steps.${idx}`,
-            trigger: 'transaction',
-            mappedInputs: Object.keys(step.inputs),
-            targetStateKey: step.targetStateKey,
-          })
-        }
-      })
+      collectTransactionOrchestrationCalls(tx, location, orchestrationCalls)
     },
     onApproval(_key, policy, location) {
       for (const tier of policy.tiers) {

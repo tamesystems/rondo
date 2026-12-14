@@ -133,6 +133,10 @@ export interface OrchestrationBinding {
   readonly resultPath?: string | undefined
   /** Optional repeating detail grid name for `inputFormat: 'repeating'` (defaults to `GridData`). */
   readonly detailName?: string | undefined
+  /** Optional maximum repeating detail rows allowed per dispatch (checked before sending). */
+  readonly maxRepeatingRows?: number | undefined
+  /** Optional maximum serialized UTF-8 payload byte size allowed per dispatch (e.g. `16384`). */
+  readonly maxPayloadBytes?: number | undefined
   readonly confirmTitle?: string | undefined
   readonly confirmMessage?: string | undefined
   readonly confirmActionLabel?: string | undefined
@@ -261,6 +265,10 @@ export type StackAction =
       readonly repeatingRowsPath?: string | undefined
       /** Per-row input bindings evaluated with `$item` for `inputFormat: 'repeating'` bindings. */
       readonly repeatingInputs?: Readonly<Record<string, BindingExpr>> | undefined
+      /** Optional maximum repeating detail rows allowed before dispatch. */
+      readonly maxRows?: number | undefined
+      /** Optional maximum serialized UTF-8 payload byte size (e.g. `16384`) checked before dispatch. */
+      readonly maxBytes?: number | undefined
       readonly targetStateKey?: string | undefined
       readonly confirm?: boolean | undefined
       readonly onSuccess?: readonly StackAction[] | undefined
@@ -1016,6 +1024,10 @@ export type TransactionStepSpec =
       readonly kind: 'orchestration'
       readonly binding: string
       readonly inputs: Readonly<Record<string, BindingExpr>>
+      readonly repeatingRowsPath?: string | undefined
+      readonly repeatingInputs?: Readonly<Record<string, BindingExpr>> | undefined
+      readonly maxRows?: number | undefined
+      readonly maxBytes?: number | undefined
       readonly targetStateKey?: string | undefined
       readonly reconcile?: ReconcileBindingSpec | undefined
     }
@@ -1027,6 +1039,55 @@ export type TransactionStepSpec =
       readonly keyInputs: readonly BindingExpr[]
       /** State key holding pending binary attachments (`{ fileName, mimeType, bytes }[]`). */
       readonly filesStateKey: string
+    }
+  | {
+      readonly id: string
+      readonly label: string
+      readonly kind: 'forEach'
+      /** State path holding the items to iterate (e.g. `pallets` or `stagedLines`). */
+      readonly rowsPath: string
+      /** Composite identity key fields on each item producing stable per-unit journal keys. */
+      readonly itemKeyFields: readonly string[]
+      /** Maximum items allowed in one bounded `forEach` plan (defaults to `200`). */
+      readonly maxItems?: number | undefined
+      readonly binding: string
+      readonly inputs: Readonly<Record<string, BindingExpr>>
+      /** Optional prior `forEach` step ID whose `idMap` maps `parentKeyField` temporary IDs to JDE server IDs. */
+      readonly parentStepId?: string | undefined
+      /** Optional state path holding child rows grouped under each parent item via `parentKeyField`. */
+      readonly childRowsPath?: string | undefined
+      /** Field on each child row (or current row when using `parentStepId`) linking to the parent container ID. */
+      readonly parentKeyField?: string | undefined
+      /** Field on each parent item matched by `parentKeyField` (defaults to `itemKeyFields[0]`). */
+      readonly parentIdField?: string | undefined
+      /** Per-child-row input bindings evaluated with `$item` = child row for `inputFormat: 'repeating'` calls. */
+      readonly repeatingInputs?: Readonly<Record<string, BindingExpr>> | undefined
+      readonly maxRows?: number | undefined
+      /** Optional serialized UTF-8 byte cap checked across every unit BEFORE unit 0 is sent. */
+      readonly maxBytes?: number | undefined
+      /** Optional client temporary ID field mapped to JDE's assigned server ID in `stepOutputs[id].idMap`. */
+      readonly tempIdField?: string | undefined
+      /** Optional dot-path inside the AIS reply extracting the JDE-assigned server ID for `idMap`. */
+      readonly serverIdPath?: string | undefined
+    }
+  | {
+      readonly id: string
+      readonly label: string
+      readonly kind: 'printLabel'
+      readonly zplTemplate: string
+      readonly copies?: BindingExpr | undefined
+      readonly printerEndpoint?: BindingExpr | undefined
+    }
+  | {
+      readonly id: string
+      readonly label: string
+      readonly kind: 'freshness'
+      readonly binding: string
+      readonly inputs: Readonly<Record<string, BindingExpr>>
+      readonly stagedRowsPath: string
+      readonly keys: readonly string[]
+      readonly expect?: readonly CompareFieldExpectation[] | undefined
+      readonly message?: BindingExpr | undefined
     }
 
 /** Durable multi-step client Saga executed via `MutationJournal` with `$step.<id>.*` output chaining. */

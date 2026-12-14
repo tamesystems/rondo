@@ -53,8 +53,12 @@ function buildTransactionHooks(
     invokeStepBinding: async (
       binding: OrchestrationBinding,
       resolvedInputs: Readonly<Record<string, unknown>>,
+      preparedPayload?: unknown,
     ) => {
-      const payload = buildOrchestrationPayload(binding, resolvedInputs)
+      const payload =
+        preparedPayload !== undefined
+          ? (preparedPayload as ReturnType<typeof buildOrchestrationPayload>)
+          : buildOrchestrationPayload(binding, resolvedInputs)
       const reply = await host.withCloseGuard(binding.mode === 'mutation', () =>
         invokeBindingPayload(e1, binding, resolvedInputs, payload),
       )
@@ -206,7 +210,12 @@ export async function resumeSessionJournalRun(
     run === undefined ||
     tx === undefined ||
     run.status !== 'paused_failed' ||
-    run.steps.some((step) => step.status === 'dispatched')
+    run.steps.some(
+      (step) =>
+        step.status === 'dispatched' ||
+        step.subUnits?.some((u) => u.status === 'dispatched' || u.status === 'unconfirmed') ===
+          true,
+    )
   ) {
     return undefined
   }
@@ -233,6 +242,29 @@ function buildResolvedUnconfirmedRun(
 ): JournalRunRecord {
   const step = run.steps[run.currentStepIndex]
   if (resolution === 'confirmed-succeeded' && step !== undefined) {
+    if (step.subUnits !== undefined && step.subUnits.some((u) => u.status === 'unconfirmed')) {
+      const nextSubUnits = step.subUnits.map((u) =>
+        u.status === 'unconfirmed'
+          ? {
+              ...u,
+              status: 'succeeded' as const,
+              message: 'Confirmed in JD Edwards by operator.',
+              updatedAt: now,
+            }
+          : u,
+      )
+      return updateJournalStep(
+        run,
+        run.currentStepIndex,
+        {
+          status: 'pending',
+          subUnits: nextSubUnits,
+          message: 'Operator confirmed unconfirmed unit.',
+        },
+        { status: 'running' },
+        now,
+      )
+    }
     const stepOutputs =
       confirmedOutput !== undefined
         ? { ...run.stepOutputs, [step.stepId]: confirmedOutput }
@@ -245,10 +277,27 @@ function buildResolvedUnconfirmedRun(
       now,
     )
   }
+  const retrySubUnits =
+    step?.subUnits !== undefined
+      ? step.subUnits.map((u) =>
+          u.status === 'unconfirmed'
+            ? {
+                ...u,
+                status: 'pending' as const,
+                message: 'Operator confirmed absent in JDE; retrying unit.',
+                updatedAt: now,
+              }
+            : u,
+        )
+      : undefined
   return updateJournalStep(
     run,
     run.currentStepIndex,
-    { status: 'pending', message: 'Operator confirmed absent in JDE; retrying step.' },
+    {
+      status: 'pending',
+      ...(retrySubUnits !== undefined ? { subUnits: retrySubUnits } : {}),
+      message: 'Operator confirmed absent in JDE; retrying step.',
+    },
     { status: 'running' },
     now,
   )

@@ -75,14 +75,37 @@ export interface JournalBlobRef {
   readonly uploaded: boolean
 }
 
+export type JournalStepKind =
+  | 'orchestration'
+  | 'mediaUpload'
+  | 'forEach'
+  | 'printLabel'
+  | 'freshness'
+
+/** Frozen per-item dispatch unit persisted inside a bounded `forEach` transaction step. */
+export interface JournalSubUnitRecord {
+  readonly unitKey: string
+  readonly status: JournalStepStatus
+  readonly attempts: number
+  readonly resolvedInputs: Readonly<Record<string, unknown>>
+  readonly mappedPayload: unknown
+  readonly tempId?: string | undefined
+  readonly serverId?: string | undefined
+  readonly message?: string | undefined
+  readonly updatedAt: number
+}
+
 export interface JournalStepRecord {
   readonly stepId: string
   readonly label: string
-  readonly kind: 'orchestration' | 'mediaUpload'
+  readonly kind: JournalStepKind
   readonly status: JournalStepStatus
   readonly attempts: number
   readonly message?: string | undefined
   readonly inputsSummary?: string | undefined
+  readonly preparedInputs?: Readonly<Record<string, unknown>> | undefined
+  readonly preparedPayload?: unknown
+  readonly subUnits?: readonly JournalSubUnitRecord[] | undefined
   readonly updatedAt: number
 }
 
@@ -387,23 +410,54 @@ export async function writeJournalRunsAsync(
   }
 }
 
+function recoverSingleStep(
+  step: JournalStepRecord,
+  now: number,
+): { readonly step: JournalStepRecord; readonly hadDispatched: boolean } {
+  let hadDispatched = step.status === 'dispatched'
+  let subUnits = step.subUnits
+  if (subUnits !== undefined) {
+    subUnits = subUnits.map((unit) => {
+      if (unit.status !== 'dispatched') {
+        return unit
+      }
+      hadDispatched = true
+      return {
+        ...unit,
+        status: 'unconfirmed' as const,
+        message:
+          'Session closed or interrupted while this unit was in flight. Verify in JD Edwards before retrying or continuing.',
+        updatedAt: now,
+      }
+    })
+  }
+  if (!hadDispatched) {
+    return { step, hadDispatched: false }
+  }
+  return {
+    hadDispatched: true,
+    step: {
+      ...step,
+      ...(subUnits !== undefined ? { subUnits } : {}),
+      status: 'unconfirmed' as const,
+      message:
+        'Session closed or interrupted while this step was in flight. Verify in JD Edwards before retrying or continuing.',
+      updatedAt: now,
+    },
+  }
+}
+
 function recoverSingleRun(run: JournalRunRecord, now: number): JournalRunRecord {
   if (run.status !== 'running') {
     return run
   }
   let hadDispatched = false
   const recoveredSteps = run.steps.map((step) => {
-    if (step.status !== 'dispatched') {
-      return step
+    const recovered = recoverSingleStep(step, now)
+    if (recovered.hadDispatched) {
+      hadDispatched = true
     }
-    hadDispatched = true
-    return {
-      ...step,
-      status: 'unconfirmed' as const,
-      message:
-        'Session closed or interrupted while this step was in flight. Verify in JD Edwards before retrying or continuing.',
-      updatedAt: now,
-    }
+    return recovered.step
   })
   if (hadDispatched) {
     return {
@@ -487,9 +541,15 @@ export function updateJournalStep(
   }
 }
 
-/** Checks whether a run has any step in `unconfirmed` status requiring operator reconciliation. */
+/** Checks whether a run has any step or sub-unit in `unconfirmed` status requiring reconciliation. */
 export function hasUnconfirmedJournalStep(run: JournalRunRecord): boolean {
   return (
-    run.status === 'paused_unconfirmed' || run.steps.some((step) => step.status === 'unconfirmed')
+    run.status === 'paused_unconfirmed' ||
+    run.steps.some(
+      (step) =>
+        step.status === 'unconfirmed' ||
+        step.subUnits?.some((u) => u.status === 'unconfirmed' || u.status === 'dispatched') ===
+          true,
+    )
   )
 }

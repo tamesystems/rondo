@@ -470,7 +470,13 @@ export {
   buildOmwTransferManifest,
   type OmwTransferManifest,
 } from './omw-manifest.ts'
-export { AIS_DATA_SERVICE, buildDataServicePayload, buildOrchestrationPayload } from './payload.ts'
+export {
+  AIS_DATA_SERVICE,
+  buildDataServicePayload,
+  buildOrchestrationPayload,
+  validateRepeatingPayloadLimits,
+  type RepeatingPayloadLimitCheck,
+} from './payload.ts'
 export {
   deleteSavedQuery,
   EMPTY_TABLE_VIEW_PREFS,

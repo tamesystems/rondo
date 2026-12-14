@@ -499,6 +499,21 @@ function renderTxStepInputsEditor(options: {
   )
 }
 
+function describeNonOrchTxStep(
+  step: Exclude<TransactionSpec['steps'][number], { kind: 'orchestration' }>,
+): string {
+  if (step.kind === 'mediaUpload') {
+    return `Attachment · ${step.structure}`
+  }
+  if (step.kind === 'forEach') {
+    return `ForEach · ${step.rowsPath} → ${step.binding}`
+  }
+  if (step.kind === 'printLabel') {
+    return `Print label · ${step.label}`
+  }
+  return `Freshness check · ${step.binding}`
+}
+
 function renderTransactionStepEditors(options: {
   readonly spec: StackSpec
   readonly txKey: string
@@ -592,7 +607,7 @@ function renderTransactionStepEditors(options: {
                 })}
               </>
             ) : (
-              <StatusBadge tone="info" icon="info" label={`Attachment · ${step.structure}`} />
+              <StatusBadge tone="info" icon="info" label={describeNonOrchTxStep(step)} />
             )}
           </div>
         )

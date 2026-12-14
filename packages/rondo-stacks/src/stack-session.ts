@@ -88,7 +88,7 @@ import {
   type OfflineQueueEntry,
   type OfflineSyncResult,
 } from './offline-queue.ts'
-import { buildOrchestrationPayload } from './payload.ts'
+import { buildOrchestrationPayload, validateRepeatingPayloadLimits } from './payload.ts'
 import { createPreparedDispatchUnit, dispatchPreparedMutation } from './prepared-dispatch.ts'
 import {
   collectAutoLoadAttachments,
@@ -2689,7 +2689,7 @@ export class StackSession {
       repeatingRows !== undefined
         ? `${summarizeInputs(resolvedInputs)} (${repeatingRows.length} detail ${repeatingRows.length === 1 ? 'row' : 'rows'})`
         : summarizeInputs(resolvedInputs)
-    return { resolvedInputs, payload, inputsSummary }
+    return { resolvedInputs, repeatingRows, payload, inputsSummary }
   }
 
   #captureBaselineRows(
@@ -2986,6 +2986,23 @@ export class StackSession {
     this.#notice = undefined
     this.#onChange()
     const prepared = this.#prepareCallInput(action, binding, item)
+    const limits = validateRepeatingPayloadLimits({
+      binding,
+      payload: prepared.payload,
+      rowCount: prepared.repeatingRows?.length,
+      maxRows: action.maxRows,
+      maxBytes: action.maxBytes,
+    })
+    if (!limits.ok) {
+      this.#notice = {
+        status: 'failure',
+        headline: `${binding.label} blocked — payload too large`,
+        guidance: limits.reason ?? 'Request payload exceeds JD Edwards size limit.',
+      }
+      this.#finishWorkPhase(false)
+      this.#onChange()
+      return false
+    }
     if (binding.mode === 'mutation' && dispatchedSpecId !== '') {
       return this.#executeMutationCall(
         e1,
