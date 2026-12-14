@@ -1,15 +1,29 @@
 import { webLink } from '@tamesystems/rondo-ui/links'
 
+import {
+  evaluateApprovalDecision,
+  type ApprovalSlaStatus,
+  type EvaluatedApprovalDecision,
+} from './approvals.ts'
 import { evaluatePredicate, formatDisplayValue, readPath, type EvalContext } from './eval.ts'
+import type { JdeLocalePreferences } from './i18n.ts'
 import type {
+  ActionButtonSpec,
+  ApprovalPolicySpec,
   FormFieldSpec,
   MetricItemSpec,
   SelectOptionSpec,
+  StackAction,
   StackBlock,
   TableColumnSpec,
   TableRowRuleSpec,
 } from './spec.ts'
-import { computeMetricValue, isNumericFormat } from './table-utils.ts'
+import {
+  computeMetricValue,
+  formatCellValue,
+  isNumericFormat,
+  resolveColumnValue,
+} from './table-utils.ts'
 
 // Pure, framework-agnostic Block ViewModels & canonical UI-state key namespace (`@tamesystems/rondo-stacks/core`).
 // Shared verbatim across Remix 3 Web (`StackRenderer`), Ignition Perspective HMI, and React Native (`NativeStackRenderer`).
@@ -461,4 +475,235 @@ export function resolveHandheldCardFields(
       ? tpl.detailKeys.map((k) => byKey.get(k)).filter((c): c is TableColumnSpec => c !== undefined)
       : remaining.filter((col) => !excluded.has(col.key))
   return { titleCol, subtitleCol, badgeCol, metricCol, detailCols }
+}
+
+/**
+ * Formats a table column value with per-row `currencyKey` resolution, `decimalShift`,
+ * and JDE locale preferences. Shared identically across Desktop Table, Web Handheld Cards,
+ * Ignition HMI, and React Native renderers.
+ */
+export function formatTableColumnValue(
+  row: Readonly<Record<string, unknown>>,
+  col: TableColumnSpec | undefined,
+  localePrefs?: JdeLocalePreferences,
+): string {
+  if (col === undefined) {
+    return ''
+  }
+  const rowCurrency =
+    col.currencyKey !== undefined ? formatDisplayValue(readPath(row, col.currencyKey)).trim() : ''
+  const currencyCode = rowCurrency !== '' ? rowCurrency : col.currencyCode
+  return formatCellValue(resolveColumnValue(row, col), col.format, {
+    decimalShift: col.decimalShift,
+    currencyCode,
+    localePrefs,
+  })
+}
+
+/** Resolves the canonical state key for a table's active filter (honoring `filterStateKey`). */
+export function resolveTableFilterStateKey(block: Extract<StackBlock, { kind: 'table' }>): string {
+  const custom = block.filterStateKey?.trim()
+  return custom !== undefined && custom !== '' ? custom : uiStateKey.tableFilter(block.id)
+}
+
+/** Resolves a stable row identity key combining the primary column value (when present) and index. */
+export function resolveTableRowIdentityKey(
+  block: Extract<StackBlock, { kind: 'table' }>,
+  row: Readonly<Record<string, unknown>>,
+  index: number,
+): string {
+  const primaryKey = block.mobileCardTemplate?.titleKey?.trim() || block.columns[0]?.key?.trim()
+  if (primaryKey !== undefined && primaryKey !== '') {
+    const val = formatDisplayValue(readPath(row, primaryKey)).trim()
+    if (val !== '') {
+      return `${block.id}:${val}:${index}`
+    }
+  }
+  return `${block.id}:${index}`
+}
+
+export interface ActionAvailability {
+  readonly visible: boolean
+  readonly disabled: boolean
+}
+
+/** Evaluates visibility and disabled state for an `ActionButtonSpec` consistently across hosts. */
+export function resolveActionAvailability(
+  button: ActionButtonSpec,
+  ctx: EvalContext,
+  busy: boolean,
+): ActionAvailability {
+  const visible = button.visible === undefined || evaluatePredicate(button.visible, ctx)
+  const disabled =
+    busy || (button.disabled !== undefined && evaluatePredicate(button.disabled, ctx))
+  return { visible, disabled }
+}
+
+export interface DecisionSlaBadgeViewModel {
+  readonly visible: boolean
+  readonly tone: 'danger' | 'warning' | 'success' | 'neutral'
+  readonly label: string
+}
+
+export interface DecisionBarViewModel {
+  readonly title: string
+  readonly decision: EvaluatedApprovalDecision
+  readonly tierLabel: string
+  readonly escalationNote: string | undefined
+  readonly slaBadge: DecisionSlaBadgeViewModel
+  readonly reasonKey: string
+  readonly reasonText: string
+  readonly requireReason: boolean
+  readonly missingRejectReason: boolean
+  readonly rejectBinding: string
+  readonly canApprove: boolean
+  readonly canReject: boolean
+  readonly approveActions: readonly StackAction[]
+  readonly rejectActions: readonly StackAction[]
+}
+
+function resolveDecisionSlaTone(status: ApprovalSlaStatus): DecisionSlaBadgeViewModel['tone'] {
+  if (status === 'breached') {
+    return 'danger'
+  }
+  if (status === 'warning') {
+    return 'warning'
+  }
+  if (status === 'ok') {
+    return 'success'
+  }
+  return 'neutral'
+}
+
+function resolveDecisionSlaLabel(
+  status: ApprovalSlaStatus,
+  hoursRemaining: number | undefined,
+): string {
+  if (status === 'breached') {
+    return 'SLA Breached'
+  }
+  if (hoursRemaining !== undefined) {
+    return `${Math.max(0, Math.ceil(hoursRemaining))}h SLA left`
+  }
+  return 'SLA Active'
+}
+
+function buildDecisionCallAction(
+  binding: string,
+  inputs: ApprovalPolicySpec['approveInputs'],
+  reasonKey: string,
+): StackAction {
+  return {
+    type: 'callOrchestration',
+    binding,
+    inputs,
+    confirm: true,
+    onSuccess: [{ type: 'setState', key: reasonKey, value: '' }],
+  }
+}
+
+function formatDecisionEscalationNote(
+  decision: EvaluatedApprovalDecision,
+  localePrefs: JdeLocalePreferences | undefined,
+): string | undefined {
+  if (decision.authorized || decision.requiredTier === undefined) {
+    return undefined
+  }
+  if (decision.hasAmount) {
+    const formatted = formatCellValue(decision.amount, 'currency', { localePrefs })
+    return `Role "${decision.requiredTier.role}" is required to approve ${formatted}.`
+  }
+  return `Approval requires the "${decision.requiredTier.role}" role (${decision.requiredTier.label}).`
+}
+
+function buildRejectActions(
+  policy: ApprovalPolicySpec,
+  rejectBinding: string,
+  reasonKey: string,
+): readonly StackAction[] {
+  if (rejectBinding === '') {
+    return []
+  }
+  return [
+    buildDecisionCallAction(rejectBinding, policy.rejectInputs ?? policy.approveInputs, reasonKey),
+  ]
+}
+
+function buildDecisionSlaBadge(
+  block: Extract<StackBlock, { kind: 'decisionBar' }>,
+  decision: EvaluatedApprovalDecision,
+): DecisionSlaBadgeViewModel {
+  return {
+    visible: block.showSla !== false && decision.slaStatus !== 'none',
+    tone: resolveDecisionSlaTone(decision.slaStatus),
+    label: resolveDecisionSlaLabel(decision.slaStatus, decision.hoursRemaining),
+  }
+}
+
+function resolveDecisionTierLabel(decision: EvaluatedApprovalDecision): string {
+  return decision.requiredTier
+    ? `${decision.requiredTier.label} (${decision.requiredTier.role})`
+    : 'Default Tier'
+}
+
+function resolveDecisionReasonState(
+  blockId: string,
+  policy: ApprovalPolicySpec,
+  ctx: EvalContext,
+): {
+  readonly reasonKey: string
+  readonly reasonText: string
+  readonly requireReason: boolean
+  readonly missingRejectReason: boolean
+  readonly rejectBinding: string
+} {
+  const reasonKey = policy.reasonStateKey?.trim() || `__approval_reason_${blockId}`
+  const reasonText = formatDisplayValue(readPath(ctx.state, reasonKey))
+  const requireReason = policy.requireReasonOnReject !== false
+  const rejectBinding = policy.rejectBinding?.trim() ?? ''
+  return {
+    reasonKey,
+    reasonText,
+    requireReason,
+    missingRejectReason: requireReason && reasonText.trim() === '',
+    rejectBinding,
+  }
+}
+
+/**
+ * Pure headless ViewModel for `decisionBar` blocks shared identically across Web, Ignition HMI,
+ * and React Native renderers (locale currency formatting, SLA rounding/tone, and post-decision
+ * justification reset).
+ */
+export function resolveDecisionBarViewModel(
+  block: Extract<StackBlock, { kind: 'decisionBar' }>,
+  policy: ApprovalPolicySpec,
+  ctx: EvalContext,
+  options?: {
+    readonly disabled?: boolean | undefined
+    readonly localePrefs?: JdeLocalePreferences | undefined
+    readonly nowMs?: number | undefined
+  },
+): DecisionBarViewModel {
+  const decision = evaluateApprovalDecision(policy, ctx, {
+    submittedAtExpr: block.submittedAtExpr,
+    nowMs: options?.nowMs,
+  })
+  const reason = resolveDecisionReasonState(block.id, policy, ctx)
+  const canApprove = options?.disabled !== true && decision.authorized
+  const canReject = canApprove && reason.rejectBinding !== '' && !reason.missingRejectReason
+  return {
+    title: block.title ?? policy.label,
+    decision,
+    tierLabel: resolveDecisionTierLabel(decision),
+    escalationNote: formatDecisionEscalationNote(decision, options?.localePrefs),
+    slaBadge: buildDecisionSlaBadge(block, decision),
+    ...reason,
+    canApprove,
+    canReject,
+    approveActions: [
+      buildDecisionCallAction(policy.approveBinding, policy.approveInputs, reason.reasonKey),
+    ],
+    rejectActions: buildRejectActions(policy, reason.rejectBinding, reason.reasonKey),
+  }
 }

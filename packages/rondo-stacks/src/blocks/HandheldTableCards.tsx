@@ -2,11 +2,17 @@ import { on, type RemixNode } from 'remix/component'
 
 import { Button, card, StatusBadge, type Tone } from '@tamesystems/rondo-ui'
 
-import { resolveHandheldCardFields, type HandheldCardFields } from '../block-viewmodels.ts'
+import {
+  formatTableColumnValue,
+  resolveActionAvailability,
+  resolveHandheldCardFields,
+  resolveTableRowIdentityKey,
+  type HandheldCardFields,
+} from '../block-viewmodels.ts'
 import { evaluatePredicate, formatDisplayValue, type EvalContext } from '../eval.ts'
 import type { JdeLocalePreferences } from '../i18n.ts'
 import type { StackBlock, TableColumnSpec } from '../spec.ts'
-import { formatCellValue, resolveColumnValue } from '../table-utils.ts'
+import { resolveColumnValue } from '../table-utils.ts'
 import {
   handheldCardActions,
   handheldCardHead,
@@ -67,25 +73,25 @@ function renderHandheldCardActions(
           {primaryLabel}
         </Button>
       ) : null}
-      {rowButtons.map((btn) => (
-        <Button
-          key={btn.id}
-          size="sm"
-          variant={btn.variant ?? 'secondary'}
-          disabled={
-            callbacks.busy ||
-            (btn.disabled !== undefined && evaluatePredicate(btn.disabled, rowCtx))
-          }
-          onPress={() => {
-            if (block.selectStateKey) {
-              callbacks.onSetState(block.selectStateKey, row)
-            }
-            callbacks.onRunActions(btn.actions, row)
-          }}
-        >
-          {btn.label}
-        </Button>
-      ))}
+      {rowButtons.map((btn) => {
+        const availability = resolveActionAvailability(btn, rowCtx, callbacks.busy)
+        return (
+          <Button
+            key={btn.id}
+            size="sm"
+            variant={btn.variant ?? 'secondary'}
+            disabled={availability.disabled}
+            onPress={() => {
+              if (block.selectStateKey) {
+                callbacks.onSetState(block.selectStateKey, row)
+              }
+              callbacks.onRunActions(btn.actions, row)
+            }}
+          >
+            {btn.label}
+          </Button>
+        )
+      })}
     </div>
   )
 }
@@ -95,14 +101,7 @@ function formatHandheldColumnText(
   col: TableColumnSpec | undefined,
   localePrefs?: JdeLocalePreferences,
 ): string {
-  if (col === undefined) {
-    return ''
-  }
-  return formatCellValue(resolveColumnValue(row, col), col.format, {
-    decimalShift: col.decimalShift,
-    currencyCode: col.currencyCode,
-    localePrefs,
-  })
+  return formatTableColumnValue(row, col, localePrefs)
 }
 
 function readHandheldColText(
@@ -143,7 +142,7 @@ function renderHandheldCardRow(
   const metricText = formatHandheldColumnText(row, fields.metricCol, callbacks.localePrefs)
   return (
     <div
-      key={idx}
+      key={resolveTableRowIdentityKey(block, row, idx)}
       mix={[
         card,
         handheldRowCard,

@@ -6,31 +6,36 @@ import { assertNever } from '@tamesystems/rondo-host'
 import {
   computeChartSeries,
   computeMetricDisplayValue,
-  evaluateApprovalDecision,
   evaluateExpr,
   evaluatePredicate,
   evaluateText,
   formatCellValue,
   formatDisplayValue,
   formatScaleWeightSummary,
+  formatTableColumnValue,
   mapRowsToLookupOptions,
   mergeRfidBatch,
   parseRfidBurstInput,
   parseScaleWeightValue,
   readPath,
   readRfidBatchState,
+  resolveActionAvailability,
   resolveAttachmentsStatusViewModel,
   resolveColumnValue,
+  resolveDecisionBarViewModel,
   validateScaleWeightReading,
   resolveHandheldCardFields,
   resolveJdeLocalePreferences,
   resolveQuantityUnit,
   resolveSelectOptions,
+  resolveTableFilterStateKey,
+  resolveTableRowIdentityKey,
   resolveTableStatusViewModel,
   searchTableRows,
   toRowRecords,
   uiStateKey,
   type AttachmentLinkItem,
+  type DecisionBarViewModel,
   type EvalContext,
   type FormFieldSpec,
   type GeoPoint,
@@ -558,14 +563,7 @@ function formatTableCol(
   col: TableColumnSpec | undefined,
   localePrefs?: JdeLocalePreferences,
 ): string {
-  if (col === undefined) {
-    return ''
-  }
-  return formatCellValue(resolveColumnValue(row, col), col.format, {
-    decimalShift: col.decimalShift,
-    currencyCode: col.currencyCode,
-    localePrefs,
-  })
+  return formatTableColumnValue(row, col, localePrefs)
 }
 
 function buildRowActions(
@@ -590,15 +588,14 @@ function buildRowActions(
     })
   }
   for (const btn of block.rowButtons ?? []) {
-    if (btn.visible !== undefined && !evaluatePredicate(btn.visible, rowCtx)) {
+    const availability = resolveActionAvailability(btn, rowCtx, cb.busy)
+    if (!availability.visible) {
       continue
     }
-    const disabled =
-      cb.busy || (btn.disabled !== undefined && evaluatePredicate(btn.disabled, rowCtx))
     actions.push({
       id: btn.id,
       label: btn.label,
-      disabled,
+      disabled: availability.disabled,
       variant: mapButtonVariant(btn.variant),
       onPress: () => {
         void cb.session.runActions(btn.actions, row)
@@ -628,7 +625,7 @@ function renderTableCardItem(
   const metric = formatTableCol(row, cols.metricCol, cb.localePrefs) || undefined
   return (
     <RecordRow
-      key={idx}
+      key={resolveTableRowIdentityKey(block, row, idx)}
       actions={buildRowActions(block, row, rowCtx, cb)}
       badge={badgeRaw ? { label: badgeRaw, tone: badgeTone } : undefined}
       details={cols.detailCols.slice(0, 4).map((col) => ({
@@ -688,7 +685,7 @@ function renderTableBlock(
 ): ReactNode {
   const allRows = toRowRecords(readPath(ctx.state, block.rowsPath))
   const searchKey = uiStateKey.tableSearch(block.id)
-  const filterKey = uiStateKey.tableFilter(block.id)
+  const filterKey = resolveTableFilterStateKey(block)
   const searchQuery = formatDisplayValue(readPath(ctx.state, searchKey))
   const activeFilter = formatDisplayValue(readPath(ctx.state, filterKey)) || 'all'
   const rows = filterAndSearchTableRows(block, allRows, activeFilter, searchQuery)
@@ -1273,97 +1270,41 @@ type BlockRendererMap = {
   ) => ReactNode
 }
 
-function formatNativeEscalationNote(
-  decision: ReturnType<typeof evaluateApprovalDecision>,
-): string | undefined {
-  if (decision.authorized || decision.requiredTier === undefined) {
-    return undefined
-  }
-  if (decision.hasAmount) {
-    return `Role "${decision.requiredTier.role}" is required to approve $${decision.amount.toLocaleString('en-US')}.`
-  }
-  return `Approval requires the "${decision.requiredTier.role}" role (${decision.requiredTier.label}).`
-}
-
-function resolveSlaBadgeTone(status: 'ok' | 'warning' | 'breached'): NativeTone {
-  if (status === 'breached') {
-    return 'danger'
-  }
-  return status === 'warning' ? 'warning' : 'info'
-}
-
-function formatSlaBadgeLabel(decision: ReturnType<typeof evaluateApprovalDecision>): string {
-  if (decision.slaStatus === 'breached') {
-    return decision.hoursElapsed !== undefined
-      ? `SLA Breached (${Math.round(decision.hoursElapsed)}h)`
-      : 'SLA Breached'
-  }
-  if (decision.hoursRemaining !== undefined) {
-    return `SLA ${Math.max(0, Math.round(decision.hoursRemaining))}h left`
-  }
-  return 'Within SLA'
-}
-
-function renderNativeDecisionSlaBadge(
-  decision: ReturnType<typeof evaluateApprovalDecision>,
-  blockId: string,
-): ReactNode {
-  if (decision.slaStatus === 'none') {
+function renderNativeDecisionSlaBadge(vm: DecisionBarViewModel, blockId: string): ReactNode {
+  if (!vm.slaBadge.visible) {
     return null
   }
   return (
     <StatusBadge
-      label={formatSlaBadgeLabel(decision)}
+      label={vm.slaBadge.label}
       testID={`decision-sla-${blockId}`}
-      tone={resolveSlaBadgeTone(decision.slaStatus)}
+      tone={vm.slaBadge.tone as NativeTone}
     />
   )
 }
 
 function renderNativeDecisionActions(options: {
   readonly blockId: string
-  readonly policy: NonNullable<NonNullable<StackSession['activeApprovals']>[string]>
-  readonly busy: boolean
-  readonly authorized: boolean
-  readonly canReject: boolean
+  readonly vm: DecisionBarViewModel
   readonly session: StackSession
 }): ReactNode {
-  const { blockId, policy, busy, authorized, canReject, session } = options
-  const rejectBinding = policy.rejectBinding?.trim() ?? ''
+  const { blockId, vm, session } = options
   return (
     <View style={styles.decisionActionsGap}>
       <NativeButton
-        disabled={busy || !authorized}
+        disabled={!vm.canApprove}
         fullWidth
         label="Approve"
-        onPress={() =>
-          void session.runActions([
-            {
-              type: 'callOrchestration',
-              binding: policy.approveBinding,
-              inputs: policy.approveInputs,
-              confirm: true,
-            },
-          ])
-        }
+        onPress={() => void session.runActions(vm.approveActions)}
         testID={`decision-approve-${blockId}`}
         variant="filled"
       />
-      {rejectBinding !== '' ? (
+      {vm.rejectBinding !== '' ? (
         <NativeButton
-          disabled={busy || !authorized || !canReject}
+          disabled={!vm.canReject}
           fullWidth
           label="Reject"
-          onPress={() =>
-            void session.runActions([
-              {
-                type: 'callOrchestration',
-                binding: rejectBinding,
-                inputs: policy.rejectInputs ?? policy.approveInputs,
-                confirm: true,
-              },
-            ])
-          }
+          onPress={() => void session.runActions(vm.rejectActions)}
           testID={`decision-reject-${blockId}`}
           variant="danger"
         />
@@ -1372,31 +1313,22 @@ function renderNativeDecisionActions(options: {
   )
 }
 
-function renderNativeDecisionHeader(
-  title: string,
-  decision: ReturnType<typeof evaluateApprovalDecision>,
-  blockId: string,
-): ReactNode {
-  const escalationNote = formatNativeEscalationNote(decision)
+function renderNativeDecisionHeader(vm: DecisionBarViewModel, blockId: string): ReactNode {
   return (
     <>
       <View style={styles.chartRowHead}>
-        <NativeText variant="heading">{title}</NativeText>
+        <NativeText variant="heading">{vm.title}</NativeText>
         <View style={styles.decisionBadgeRow}>
           <StatusBadge
-            label={decision.authorized ? 'Authorized' : 'Escalation Required'}
-            tone={decision.authorized ? 'success' : 'warning'}
+            label={vm.decision.authorized ? 'Authorized' : 'Escalation Required'}
+            tone={vm.decision.authorized ? 'success' : 'warning'}
           />
-          {renderNativeDecisionSlaBadge(decision, blockId)}
+          {renderNativeDecisionSlaBadge(vm, blockId)}
         </View>
       </View>
-      {decision.requiredTier ? (
-        <NativeText variant="meta">
-          {`${decision.requiredTier.label} (${decision.requiredTier.role})`}
-        </NativeText>
-      ) : null}
-      {escalationNote !== undefined ? (
-        <NativeText variant="meta">{escalationNote}</NativeText>
+      {vm.decision.requiredTier ? <NativeText variant="meta">{vm.tierLabel}</NativeText> : null}
+      {vm.escalationNote !== undefined ? (
+        <NativeText variant="meta">{vm.escalationNote}</NativeText>
       ) : null}
     </>
   )
@@ -1417,32 +1349,26 @@ function renderNativeDecisionBarBlock(
       />
     )
   }
-  const decision = evaluateApprovalDecision(policy, ctx, {
-    submittedAtExpr: block.submittedAtExpr,
+  const vm = resolveDecisionBarViewModel(block, policy, ctx, {
+    disabled: cb.busy,
+    localePrefs: cb.localePrefs,
   })
-  const reasonKey = policy.reasonStateKey?.trim() || `__approval_reason_${block.id}`
-  const reasonText = formatDisplayValue(readPath(ctx.state, reasonKey))
-  const requireReason = policy.requireReasonOnReject !== false
-  const canReject = !requireReason || reasonText.trim() !== ''
   return (
     <Surface key={block.id} testID={`block-${block.id}`}>
-      {renderNativeDecisionHeader(block.title ?? policy.label, decision, block.id)}
+      {renderNativeDecisionHeader(vm, block.id)}
       <NativeTextField
-        editable={!cb.busy && decision.authorized}
-        label={requireReason ? 'Decision justification (required to reject)' : 'Decision notes'}
+        editable={!cb.busy && vm.decision.authorized}
+        label={vm.requireReason ? 'Decision justification (required to reject)' : 'Decision notes'}
         multiline
         numberOfLines={2}
-        onChangeText={(next) => cb.session.setState(reasonKey, next)}
+        onChangeText={(next) => cb.session.setState(vm.reasonKey, next)}
         placeholder="Record approval or rejection rationale…"
         testID={`decision-reason-${block.id}`}
-        value={reasonText}
+        value={vm.reasonText}
       />
       {renderNativeDecisionActions({
         blockId: block.id,
-        policy,
-        busy: cb.busy,
-        authorized: decision.authorized,
-        canReject,
+        vm,
         session: cb.session,
       })}
     </Surface>

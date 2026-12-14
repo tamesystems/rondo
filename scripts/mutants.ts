@@ -634,4 +634,10 @@ export const MUTANTS: Mutant[] = [
     replace:
       'export function walkStackSpec(spec: StackSpec, visitor: StackSpecVisitor): void {\n  void walkTopLevelSpecSections',
   },
+  {
+    name: 'waveE: decisionBar view model drops post-decision reject reason reset',
+    file: 'packages/rondo-stacks/src/block-viewmodels.ts',
+    find: "    onSuccess: [{ type: 'setState', key: reasonKey, value: '' }],",
+    replace: '    onSuccess: [],',
+  },
 ]
