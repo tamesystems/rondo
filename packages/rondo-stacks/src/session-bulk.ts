@@ -277,7 +277,7 @@ export async function executeSessionBulk(
   onSuccessClear?: () => void,
 ): Promise<void> {
   const spec = host.getSpec()
-  const specId = spec?.meta.id
+  const specId = host.getActiveSpecId() || spec?.meta.id
   if (
     host.isDisposed() ||
     host.getEnterpriseOne() === undefined ||

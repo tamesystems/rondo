@@ -510,6 +510,8 @@ function renderPlayerPersonalizePanel(options: {
 function renderPlayerBody(options: {
   readonly conn: ResolvedConnection
   readonly activeSpec: StackSpec | undefined
+  readonly operatingContext: HostOperatingContext | undefined
+  readonly onSwitchBranchPlant: (branchPlant: string) => void
   readonly remixedId: string | undefined
   readonly personalizeOpen: boolean
   readonly personalizeOverlay: StackPersonalizeOverlay
@@ -587,6 +589,8 @@ function renderPlayerBody(options: {
         <StackRenderer
           spec={applyPersonalizeOverlay(activeSpec, options.personalizeOverlay)}
           enterpriseOne={e1}
+          operatingContext={options.operatingContext}
+          onSwitchBranchPlant={options.onSwitchBranchPlant}
         />
       </div>
     )
@@ -737,7 +741,13 @@ function shellDir(e1: EnterpriseOne | undefined): 'rtl' | undefined {
   return e1?.user.isRtl ? 'rtl' : undefined
 }
 
-function renderEmbeddedPlayer(spec: StackSpec, e1: EnterpriseOne, theme: ThemeMode): RemixNode {
+function renderEmbeddedPlayer(
+  spec: StackSpec,
+  e1: EnterpriseOne,
+  theme: ThemeMode,
+  operatingContext: HostOperatingContext | undefined,
+  onSwitchBranchPlant: (branchPlant: string) => void,
+): RemixNode {
   return (
     <main
       dir={shellDir(e1)}
@@ -745,7 +755,12 @@ function renderEmbeddedPlayer(spec: StackSpec, e1: EnterpriseOne, theme: ThemeMo
       class={theme === 'dark' ? 'oj-color-invert' : undefined}
       mix={embedMain}
     >
-      <StackRenderer spec={spec} enterpriseOne={e1} />
+      <StackRenderer
+        spec={spec}
+        enterpriseOne={e1}
+        operatingContext={operatingContext}
+        onSwitchBranchPlant={onSwitchBranchPlant}
+      />
     </main>
   )
 }
@@ -873,7 +888,7 @@ export function StackPlayerApp(handle: Handle<StackPlayerAppProps>) {
     return st.fallback
   }
 
-  const { openEntry, loadCatalog } = createPlayerCatalogLoader({
+  const { openEntry, loadCatalog, getController } = createPlayerCatalogLoader({
     st,
     getProps: () => handle.props,
     onSpecOpened: (userId, specId) => {
@@ -882,6 +897,14 @@ export function StackPlayerApp(handle: Handle<StackPlayerAppProps>) {
     },
     onRender,
   })
+  const switchBranchPlant = (branchPlant: string) => {
+    if (getController()?.switchBranchPlant(branchPlant)) {
+      onRender()
+    }
+  }
+
+  const resolveActiveOperatingContext = (): HostOperatingContext | undefined =>
+    getController()?.getSnapshot().operatingContext ?? handle.props.operatingContext
 
   return () => {
     const conn = resolveConnection()
@@ -890,11 +913,19 @@ export function StackPlayerApp(handle: Handle<StackPlayerAppProps>) {
       st.catalogLoaded = true
       handle.queueTask(() => void loadCatalog(e1))
     }
+    const activeOperatingContext = resolveActiveOperatingContext()
     const isEmbedded = handle.props.embedded ?? readEmbedMode()
     if (isEmbedded && st.activeSpec !== undefined && e1 !== undefined) {
-      return renderEmbeddedPlayer(st.activeSpec, e1, theme)
+      return renderEmbeddedPlayer(
+        st.activeSpec,
+        e1,
+        theme,
+        activeOperatingContext,
+        switchBranchPlant,
+      )
     }
     const embeddedInJas = findHost() !== undefined
+    const onPrint = st.activeSpec !== undefined ? () => window.print() : undefined
 
     return (
       <PageShell
@@ -911,13 +942,15 @@ export function StackPlayerApp(handle: Handle<StackPlayerAppProps>) {
             theme={theme}
             compact={embeddedInJas}
             onToggleTheme={toggleTheme}
-            onPrint={st.activeSpec ? () => window.print() : undefined}
+            onPrint={onPrint}
           />
         }
       >
         {renderPlayerBody({
           conn,
           activeSpec: st.activeSpec,
+          operatingContext: activeOperatingContext,
+          onSwitchBranchPlant: switchBranchPlant,
           remixedId: st.remixedId,
           personalizeOpen,
           personalizeOverlay,

@@ -170,6 +170,7 @@ export type UserBindingField =
   | 'decimalFormat'
   | 'timeZone'
   | 'servicePack'
+  | 'branchPlant'
 
 export type BindingExpr =
   | LiteralValue
@@ -233,6 +234,7 @@ export type PredicateExpr =
   | { readonly op: 'empty' | 'nonEmpty'; readonly value: BindingExpr }
   | { readonly op: 'some' | 'every'; readonly from: string; readonly where: PredicateExpr }
   | { readonly op: 'hasRole'; readonly role: string }
+  | { readonly op: 'hasEntitlement'; readonly entitlement: string }
   | { readonly op: 'tagGood'; readonly tag: string }
   | { readonly op: 'and' | 'or'; readonly clauses: readonly PredicateExpr[] }
   | { readonly op: 'not'; readonly clause: PredicateExpr }

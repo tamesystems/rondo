@@ -138,6 +138,16 @@ function visitNonBinaryPredicate(
   ctx: StackExprContext,
   visitor: StackSpecVisitor,
 ): void {
+  if ('clauses' in predicate) {
+    for (const clause of predicate.clauses) {
+      walkPredicateExpr(clause, ctx, visitor)
+    }
+    return
+  }
+  if ('clause' in predicate) {
+    walkPredicateExpr(predicate.clause, ctx, visitor)
+    return
+  }
   switch (predicate.op) {
     case 'in':
     case 'empty':
@@ -149,16 +159,8 @@ function visitNonBinaryPredicate(
       walkPredicateExpr(predicate.where, ctx, visitor)
       return
     case 'hasRole':
+    case 'hasEntitlement':
     case 'tagGood':
-      return
-    case 'and':
-    case 'or':
-      for (const clause of predicate.clauses) {
-        walkPredicateExpr(clause, ctx, visitor)
-      }
-      return
-    case 'not':
-      walkPredicateExpr(predicate.clause, ctx, visitor)
       return
     default:
       assertNever(predicate)

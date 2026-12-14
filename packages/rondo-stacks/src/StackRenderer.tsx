@@ -15,6 +15,7 @@ import {
   ModalDialog,
   muted,
   requestRender,
+  SelectField,
   StateScreen,
   StatusBadge,
   TextAreaField,
@@ -40,6 +41,7 @@ import {
 } from './bulk-recovery.ts'
 import type { JdeOutcomeStatus } from './classify.ts'
 import { evaluateText, formatDisplayValue, type EvalContext } from './eval.ts'
+import type { HostOperatingContext } from './host-controller.ts'
 import type { StackTagBridge } from './ignition-tags.ts'
 import type { JournalRunRecord } from './mutation-journal.ts'
 import {
@@ -71,6 +73,10 @@ export interface StackRendererProps {
   readonly urlSearch?: string | undefined
   /** Optional active JD Edwards roles (`F95921`) used for `hasRole` visibility predicates. */
   readonly roles?: readonly string[] | undefined
+  /** Optional host-owned operating context (branch/plant, authorized branches, employee entitlements, work center). */
+  readonly operatingContext?: HostOperatingContext | undefined
+  /** Optional callback notified when the operator switches to another host-authorized Branch/Plant. */
+  readonly onSwitchBranchPlant?: ((branchPlant: string) => void) | undefined
   /** Optional live-state observer for Run-mode debugging drawers. */
   readonly onStateChange?:
     | ((snapshot: {
@@ -695,21 +701,16 @@ function renderOfflineSnapshotsBanner(
   )
 }
 
-function renderRuntimeBanners(options: {
-  readonly spec: StackSpec
-  readonly session: StackSession
-  readonly safety: BannerSafetyState
-  readonly render: () => void
-  readonly onCopySupportBundle?: (() => void) | undefined
-}): RemixNode {
-  const { spec, session, safety, render, onCopySupportBundle } = options
-  const snap = session.snapshot
-  const progress = snap.bulkProgress
-  const pending = snap.pendingReconcile
-  const pendingId = pending !== undefined ? `${pending.bindingKey}:${pending.updatedAt}` : undefined
-  const attested = pendingId !== undefined && safety.reconcileAttestedId === pendingId
+function renderSystemHealthBanners(snap: StackSession['snapshot']): RemixNode {
   return (
     <>
+      {snap.entitlementDenied !== undefined ? (
+        <Banner
+          tone="danger"
+          headline="Read-only — missing workflow entitlement"
+          guidance={snap.entitlementDenied}
+        />
+      ) : null}
       {!snap.gatewayConnected ? (
         <Banner
           tone="danger"
@@ -726,6 +727,26 @@ function renderRuntimeBanners(options: {
             .join(' · ')}
         />
       ) : null}
+    </>
+  )
+}
+
+function renderRuntimeBanners(options: {
+  readonly spec: StackSpec
+  readonly session: StackSession
+  readonly safety: BannerSafetyState
+  readonly render: () => void
+  readonly onCopySupportBundle?: (() => void) | undefined
+}): RemixNode {
+  const { spec, session, safety, render, onCopySupportBundle } = options
+  const snap = session.snapshot
+  const progress = snap.bulkProgress
+  const pending = snap.pendingReconcile
+  const pendingId = pending !== undefined ? `${pending.bindingKey}:${pending.updatedAt}` : undefined
+  const attested = pendingId !== undefined && safety.reconcileAttestedId === pendingId
+  return (
+    <>
+      {renderSystemHealthBanners(snap)}
       {renderOfflineSnapshotsBanner(snap.activeSnapshots, snap.busy, () =>
         session.refreshOfflineSnapshots(),
       )}
@@ -1708,6 +1729,79 @@ function renderHmiLiveTagStrip(
   )
 }
 
+function hasVisibleOperatingContext(ctx: HostOperatingContext): boolean {
+  return (
+    (ctx.branchPlant?.trim() ?? '') !== '' ||
+    (ctx.authorizedBranches?.length ?? 0) > 0 ||
+    (ctx.workCenter?.trim() ?? '') !== '' ||
+    (ctx.employeeId?.trim() ?? '') !== ''
+  )
+}
+
+function renderOperatingBranchSwitcher(options: {
+  readonly branches: NonNullable<HostOperatingContext['authorizedBranches']>
+  readonly activeBranch: string
+  readonly busy: boolean
+  readonly onSwitchBranchPlant: (branchPlant: string) => void
+}): RemixNode {
+  if (options.branches.length <= 1) {
+    return null
+  }
+  return (
+    <div mix={operatingBranchSelect}>
+      <SelectField
+        id="stack-branch-plant-switcher"
+        label="Branch/Plant"
+        value={options.activeBranch}
+        disabled={options.busy}
+        options={options.branches.map((opt) => ({
+          value: opt.code.trim(),
+          label: opt.label ? `${opt.code.trim()} — ${opt.label}` : opt.code.trim(),
+        }))}
+        onChange={options.onSwitchBranchPlant}
+      />
+    </div>
+  )
+}
+
+function renderContextMetaItem(label: string, value: string): RemixNode {
+  if (value === '') {
+    return null
+  }
+  return (
+    <span mix={operatingContextItem}>
+      <span mix={operatingContextLabel}>{label}</span>
+      <strong mix={operatingContextValue}>{value}</strong>
+    </span>
+  )
+}
+
+function renderOperatingContextBar(options: {
+  readonly user: EnterpriseOne['user']
+  readonly operatingContext: HostOperatingContext
+  readonly busy: boolean
+  readonly onSwitchBranchPlant: (branchPlant: string) => void
+}): RemixNode {
+  const { user, operatingContext, busy, onSwitchBranchPlant } = options
+  if (!hasVisibleOperatingContext(operatingContext)) {
+    return null
+  }
+  const branches = operatingContext.authorizedBranches ?? []
+  const activeBranch = operatingContext.branchPlant?.trim() ?? ''
+  const operatorLabel = operatingContext.employeeId?.trim() || user.userId || 'Operator'
+  const workCenter = operatingContext.workCenter?.trim() ?? ''
+  return (
+    <div mix={operatingContextBar} data-e1-operating-context="true">
+      <div mix={operatingContextMeta}>
+        {renderContextMetaItem('Operator', operatorLabel)}
+        {branches.length <= 1 ? renderContextMetaItem('Branch/Plant', activeBranch) : null}
+        {renderContextMetaItem('Work Center', workCenter)}
+      </div>
+      {renderOperatingBranchSwitcher({ branches, activeBranch, busy, onSwitchBranchPlant })}
+    </div>
+  )
+}
+
 function renderStackBody(options: {
   readonly spec: StackSpec
   readonly activeCard: StackSpec['cards'][number]
@@ -1722,6 +1816,7 @@ function renderStackBody(options: {
   readonly onOpenEmail: () => void
   readonly onOpenActivity: () => void
   readonly onCloseActivity: () => void
+  readonly onSwitchBranchPlant: (branchPlant: string) => void
   readonly render: () => void
 }): RemixNode {
   const {
@@ -1738,6 +1833,7 @@ function renderStackBody(options: {
     onOpenEmail,
     onOpenActivity,
     onCloseActivity,
+    onSwitchBranchPlant,
     render,
   } = options
   if (editor !== undefined) {
@@ -1757,6 +1853,12 @@ function renderStackBody(options: {
   }
   return (
     <>
+      {renderOperatingContextBar({
+        user: ctx.user,
+        operatingContext: session.snapshot.operatingContext,
+        busy: session.snapshot.busy,
+        onSwitchBranchPlant,
+      })}
       {renderHmiLiveTagStrip(spec, callbacks.viewport, ctx)}
       {renderRuntimeChrome(
         spec,
@@ -1915,6 +2017,7 @@ interface RendererEffectsState {
   lastErrorSig: string
   lastSimScanSeq: number
   lastStateOverrideSeq: number
+  lastOperatingCtxSig: string
 }
 
 function flushRendererPostEffects(options: {
@@ -2037,6 +2140,7 @@ function resolveEvalContext(
       roles: props.roles,
       tags: props.tagBridge?.getSnapshot(),
       tagSpecs: props.spec.tags,
+      operatingContext: props.operatingContext,
     }
   }
   return session.context()
@@ -2087,8 +2191,32 @@ function createRendererLocalState() {
       lastErrorSig: '',
       lastSimScanSeq: 0,
       lastStateOverrideSeq: 0,
+      lastOperatingCtxSig: '',
     } as RendererEffectsState,
   }
+}
+
+function syncRendererBridgesOnRender(options: {
+  readonly props: StackRendererProps
+  readonly session: StackSession
+  readonly effects: RendererEffectsState
+  readonly queueTask: (fn: () => void) => void
+}): void {
+  const { props, session, effects, queueTask } = options
+  if (props.tagBridge !== undefined) {
+    session.setTagBridge(props.tagBridge)
+  }
+  if (props.operatingContext !== undefined) {
+    const ctxSig = JSON.stringify(props.operatingContext)
+    if (ctxSig !== effects.lastOperatingCtxSig) {
+      effects.lastOperatingCtxSig = ctxSig
+      const branchChanged = session.syncOperatingContext(props.operatingContext)
+      if (branchChanged && props.editor === undefined && session.snapshot.activeSpecId !== '') {
+        queueTask(() => session.hydrateCurrentBranchScope())
+      }
+    }
+  }
+  session.syncGatewayConnected(props.gatewayConnected)
 }
 
 /** Renders and executes a validated declarative StackSpec using only vetted `@tamesystems/rondo-ui` blocks. */
@@ -2117,10 +2245,12 @@ export function StackRenderer(handle: Handle<StackRendererProps>) {
 
   return () => {
     const { spec, enterpriseOne, editor } = handle.props
-    if (handle.props.tagBridge !== undefined) {
-      session.setTagBridge(handle.props.tagBridge)
-    }
-    session.syncGatewayConnected(handle.props.gatewayConnected)
+    syncRendererBridgesOnRender({
+      props: handle.props,
+      session,
+      effects,
+      queueTask: (fn) => handle.queueTask(fn),
+    })
     if (editor === undefined) {
       applyPendingStateOverride(handle.props, session, effects)
       const lintError = syncRuntimeOnRender({
@@ -2225,6 +2355,11 @@ export function StackRenderer(handle: Handle<StackRendererProps>) {
           onCloseActivity: () => {
             ui.activityOpen = false
             render()
+          },
+          onSwitchBranchPlant: (nextBranch) => {
+            if (session.switchBranchPlant(nextBranch)) {
+              handle.props.onSwitchBranchPlant?.(nextBranch)
+            }
           },
           render,
         })}
@@ -2573,4 +2708,40 @@ const pdfDownloadLink = css({
   fontSize: typeScale.sm,
   fontWeight: 600,
   textDecoration: 'none',
+})
+const operatingContextBar = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '10px 16px',
+  padding: '8px 12px',
+  borderRadius: '6px',
+  border: `1px solid ${color.border}`,
+  background: color.surfaceSubtle,
+})
+const operatingContextMeta = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  gap: '8px 16px',
+})
+const operatingContextItem = css({
+  display: 'inline-flex',
+  alignItems: 'baseline',
+  gap: '6px',
+  fontSize: typeScale.xs,
+  color: color.text,
+})
+const operatingContextLabel = css({
+  color: color.textSecondary,
+  fontWeight: 500,
+})
+const operatingContextValue = css({
+  fontFamily: font.mono,
+  fontWeight: 600,
+  color: color.text,
+})
+const operatingBranchSelect = css({
+  minWidth: '180px',
 })

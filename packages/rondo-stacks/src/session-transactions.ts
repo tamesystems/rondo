@@ -121,7 +121,7 @@ async function queueTransactionOffline(
 ): Promise<JournalRunRecord> {
   const queued = buildNewJournalRun({
     runId,
-    specId: spec.meta.id,
+    specId: host.getActiveSpecId() || spec.meta.id,
     ownerIdentity: host.getActiveHostIdentity(),
     transactionId,
     transaction: tx,
@@ -153,7 +153,7 @@ async function executeTransactionNow(
   try {
     const initial = buildNewJournalRun({
       runId,
-      specId: spec.meta.id,
+      specId: host.getActiveSpecId() || spec.meta.id,
       ownerIdentity: host.getActiveHostIdentity(),
       transactionId,
       transaction: tx,

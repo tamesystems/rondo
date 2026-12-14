@@ -350,6 +350,7 @@ export {
   stackHostPhaseOf,
   type AuthorizedBranchOption,
   type HostOperatingContext,
+  type HostSessionContext,
   type StackHostController,
   type StackHostControllerOptions,
   type StackHostEvent,

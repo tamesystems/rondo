@@ -14,6 +14,7 @@ import {
   StackSession,
   type EvalContext,
   type GeoPoint,
+  type HostOperatingContext,
   type JournalRunRecord,
   type StackRuntimeEnv,
   type StackSessionSnapshot,
@@ -56,6 +57,10 @@ export interface NativeStackRendererProps {
   readonly enterpriseOne: EnterpriseOne
   readonly runtimeEnv?: StackRuntimeEnv | undefined
   readonly roles?: readonly string[] | undefined
+  /** Optional host-owned operating context (branch/plant, authorized branches, employee entitlements, work center). */
+  readonly operatingContext?: HostOperatingContext | undefined
+  /** Optional callback notified when the operator switches to another host-authorized Branch/Plant. */
+  readonly onSwitchBranchPlant?: ((branchPlant: string) => void) | undefined
   readonly scanner?: NativeScannerBridge | undefined
   /** Current network reachability state (defaults to `true`); transitions `false -> true` trigger FIFO offline sync. */
   readonly isOnline?: boolean | undefined
@@ -372,6 +377,14 @@ function renderSessionOverlays(
   const { recoveredBulk, notice, bulkSummary, pendingConfirm } = snap
   return (
     <>
+      {snap.entitlementDenied !== undefined ? (
+        <Notice
+          message={snap.entitlementDenied}
+          testID="native-entitlement-denied"
+          title="Read-only — missing workflow entitlement"
+          tone="danger"
+        />
+      ) : null}
       <OfflineOutboxPanel
         busy={snap.busy}
         entries={snap.offlineQueue}
@@ -579,12 +592,20 @@ function useExternalScannerBinding(
   }, [activeCard, lintBlocked, scanner, session])
 }
 
-function buildContextItems(user: EnterpriseOne['user']): readonly {
+function buildContextItems(
+  user: EnterpriseOne['user'],
+  operatingContext: HostOperatingContext,
+): readonly {
   readonly label: string
   readonly value: string
 }[] {
+  const operator = operatingContext.employeeId?.trim() || user.userId || 'Operator'
+  const branch = operatingContext.branchPlant?.trim()
+  const workCenter = operatingContext.workCenter?.trim()
   return [
-    { label: 'User', value: user.userId || 'Operator' },
+    { label: 'User', value: operator },
+    ...(branch ? [{ label: 'Branch', value: branch }] : []),
+    ...(workCenter ? [{ label: 'Work Ctr', value: workCenter }] : []),
     ...(user.environment ? [{ label: 'Env', value: user.environment }] : []),
   ]
 }
@@ -662,6 +683,33 @@ function renderPdfPreviewSheet(
   )
 }
 
+function renderNativeBranchSwitcher(options: {
+  readonly operatingContext: HostOperatingContext
+  readonly busy: boolean
+  readonly session: StackSession
+  readonly onSwitchBranchPlant: ((branchPlant: string) => void) | undefined
+}): ReactNode {
+  const authorizedBranches = options.operatingContext.authorizedBranches ?? []
+  if (authorizedBranches.length <= 1) {
+    return null
+  }
+  return (
+    <FilterBar
+      onChange={(code) => {
+        if (!options.busy && options.session.switchBranchPlant(code)) {
+          options.onSwitchBranchPlant?.(code)
+        }
+      }}
+      options={authorizedBranches.map((opt) => ({
+        value: opt.code.trim(),
+        label: opt.label ? `${opt.code.trim()} · ${opt.label}` : opt.code.trim(),
+      }))}
+      testID="native-branch-switcher"
+      value={options.operatingContext.branchPlant?.trim() ?? ''}
+    />
+  )
+}
+
 function renderActiveStackFrame(options: {
   readonly spec: StackSpec
   readonly activeCard: StackSpec['cards'][number]
@@ -679,6 +727,7 @@ function renderActiveStackFrame(options: {
   readonly onRequestDiscardRun: (runId: string | undefined) => void
   readonly editRowTarget: NativeRowEditTarget | undefined
   readonly onCloseRowEditor: () => void
+  readonly onSwitchBranchPlant?: ((branchPlant: string) => void) | undefined
 }): ReactNode {
   const {
     spec,
@@ -697,6 +746,7 @@ function renderActiveStackFrame(options: {
     onRequestDiscardRun,
     editRowTarget,
     onCloseRowEditor,
+    onSwitchBranchPlant,
   } = options
   const activeDesc = activeCard.description
     ? t(`card.${activeCard.id}.description`, activeCard.description)
@@ -707,12 +757,20 @@ function renderActiveStackFrame(options: {
   return (
     <WorkflowFrame
       backDisabled={snap.busy}
-      contextBar={<WorkContextBar items={buildContextItems(enterpriseOne.user)} />}
+      contextBar={
+        <WorkContextBar items={buildContextItems(enterpriseOne.user, snap.operatingContext)} />
+      }
       onBack={onBack}
       subtitle={spec.meta.subtitle ? t('meta.subtitle', spec.meta.subtitle) : undefined}
       testID={`native-stack-${spec.meta.id}`}
       title={t('meta.title', spec.meta.title)}
     >
+      {renderNativeBranchSwitcher({
+        operatingContext: snap.operatingContext,
+        busy: snap.busy,
+        session,
+        onSwitchBranchPlant,
+      })}
       {spec.cards.length > 1 ? (
         <FilterBar
           onChange={(cardId) => {
@@ -773,6 +831,8 @@ export function NativeStackRenderer({
   enterpriseOne,
   runtimeEnv,
   roles,
+  operatingContext,
+  onSwitchBranchPlant,
   scanner,
   isOnline = true,
   isTablet: controlledTablet,
@@ -806,12 +866,15 @@ export function NativeStackRenderer({
     if (lintBlocked) {
       return
     }
+    if (operatingContext !== undefined) {
+      session.setOperatingContext(operatingContext)
+    }
     const reset = session.sync(spec, enterpriseOne, undefined, roles)
     if (reset) {
       session.startCurrentCard()
     }
     setTick((n) => n + 1)
-  }, [enterpriseOne, lintBlocked, roles, session, spec])
+  }, [enterpriseOne, lintBlocked, operatingContext, roles, session, spec])
 
   const snap = session.snapshot
   useNoticeFeedback(snap.notice, snap.lastFeedback)
@@ -881,6 +944,7 @@ export function NativeStackRenderer({
     onRequestDiscardRun: setConfirmDiscardRunId,
     editRowTarget,
     onCloseRowEditor: () => setEditRowTarget(undefined),
+    onSwitchBranchPlant,
   })
 }
 

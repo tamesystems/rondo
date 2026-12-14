@@ -2,7 +2,7 @@
 
 Living execution plan for adding the Tier-1 declarative primitives required so real JD Edwards shop-floor workflows (validated against all 9 production workflows in `wex@14e8073:workflows/*` and 8 legacy RN apps) are **extremely easy** to build across EnterpriseOne Classic Pages (`e1`), Rugged Android/iOS Handhelds (`android`/`ios`), and Ignition HMIs (`ignition`) — without Psychoscript escape hatches on Mode A handhelds.
 
-> **Status:** Full 3-way consensus signed off (Antigravity, Claude Opus 5.5, Codex Sol 6.2) on 2026-12-13 — covering both the 3-wave primitives roadmap and the staged structural rewrites (Wave 0, Wave 2-Pre, Wave 3-Pre).
+> **Status:** Complete — all waves (Wave 0, Wave 1, Wave 2-Pre, Wave 2, Wave 3-Pre, and Wave 3) implemented and verified against the 3-way consensus plan (Antigravity, Claude Opus 5.5, Codex Sol 6.2).
 
 ---
 
@@ -51,7 +51,7 @@ Land these four targeted rewrites **in order** before Wave 1. Together they eras
 
 ## Wave 3-Pre — Host Controller Wiring *(Before Wave 3)*
 
-- [ ] **S3.1 — Fix & Connect `createStackHostController` Across All 3 Hosts**
+- [x] **S3.1 — Fix & Connect `createStackHostController` Across All 3 Hosts**
   - Keep `host-controller.ts` trust policy intact; fix its two lifecycle gaps first (preserve `catalogWarnings`, invalidate request epoch on `reauthRequired`, and define behavior for ignored events during open/load).
   - Connect `createStackHostController` to `apps/player`, `apps/player-android`, and `IgnitionStackHost`, surfacing `operatingContext` (`user`, `branchPlant`, employee workflow assignments) into `StackSession` and `StackScopeKey` — preserving mounted sessions on same-scope reauth and fencing pending work on identity/scope change.
 
@@ -103,11 +103,11 @@ Unlocks crash-safe multi-step posting, freshness guards, read-back verification,
 
 Unlocks multi-key lookup UX, interactive pallet/container management, and employee-derived branch/assignment gating across all 9 workflows.
 
-- [ ] **3.1 Multi-Mode Lookup Search (`searchModes`)**
+- [x] **3.1 Multi-Mode Lookup Search (`searchModes`)**
   - Add declarative `searchModes: [{ id, label, kind: 'scan' | 'text' | 'date', binding, queryInput, keyboard? }]` wired to the existing `LookupSearch` primitive in `rondo-ui-native` and a matching Redwood search bar on web.
-- [ ] **3.2 Interactive Grouped List Headers (`groupBy` Totals & Actions)**
+- [x] **3.2 Interactive Grouped List Headers (`groupBy` Totals & Actions)**
   - Upgrade display-only `groupBy` on tables/lists so group headers render bound aggregates (`$count`, `$sum`) and group-scoped actions (e.g., "Move pallet", "Print pallet label", "Close box").
-- [ ] **3.3 Host Operating Context & Employee Workflow Entitlements**
+- [x] **3.3 Host Operating Context & Employee Workflow Entitlements**
   - Add `$user.branchPlant` (preserving leading zeros as strings) and host-owned `sessionContext` (employee-derived workflow assignments distinct from AIS connection role).
   - Enforce entitlements at launcher entry and dispatch, display active operator/branch/work context bar, and support switching among host-authorized branches while keeping drafts and pending effects strictly scoped to their originating branch.
 

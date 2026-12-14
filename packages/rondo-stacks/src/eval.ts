@@ -1,6 +1,7 @@
 import { assertNever, jdeEquals, type EnterpriseUser } from '@tamesystems/rondo-host'
 
 import { classifyTemplateToken, TEMPLATE_TOKEN_RE } from './binding-refs.ts'
+import type { HostOperatingContext } from './host-controller.ts'
 import type { TagQuality, TagSnapshot } from './ignition-tags.ts'
 import type { BindingExpr, PredicateExpr, TagBindingSpec, TodayExprSpec } from './spec.ts'
 import {
@@ -29,6 +30,8 @@ export interface EvalContext {
   readonly steps?: Readonly<Record<string, unknown>> | undefined
   /** Named pure derived expressions declared in `StackSpec.derived`. */
   readonly derivedDefs?: Readonly<Record<string, BindingExpr>> | undefined
+  /** Host-owned operating context (`branchPlant` preserving leading zeros, employee entitlements, workCenter). */
+  readonly operatingContext?: HostOperatingContext | undefined
   /** Optional clock override for deterministic `$today` / `{{today}}` evaluation in tests. */
   readonly now?: Date | undefined
 }
@@ -126,6 +129,13 @@ function resolveTagValue(tagKey: string, ctx: EvalContext): unknown {
   return entry.value ?? null
 }
 
+function resolveUserBindingField(field: string, ctx: EvalContext): unknown {
+  if (field === 'branchPlant') {
+    return ctx.operatingContext?.branchPlant?.trim() ?? ''
+  }
+  return readPath(ctx.user, field)
+}
+
 function resolveTemplateToken(token: string, ctx: EvalContext): string {
   const ref = classifyTemplateToken(token)
   switch (ref.kind) {
@@ -136,7 +146,7 @@ function resolveTemplateToken(token: string, ctx: EvalContext): string {
     case 'item':
       return formatDisplayValue(readPath(ctx.item, ref.path))
     case 'user':
-      return formatDisplayValue(readPath(ctx.user, ref.path))
+      return formatDisplayValue(resolveUserBindingField(ref.path, ctx))
     case 'response':
       return formatDisplayValue(readPath(ctx.lastResponse, ref.path))
     case 'step':
@@ -335,7 +345,7 @@ function evaluateObjectExpr(
     return readPath(ctx.state, expr.$state)
   }
   if ('$user' in expr) {
-    return ctx.user[expr.$user]
+    return resolveUserBindingField(expr.$user, ctx)
   }
   if ('$item' in expr) {
     return readPath(ctx.item, expr.$item)
@@ -413,10 +423,29 @@ function matchesJdeRole(requiredRole: string, activeRoles?: readonly string[]): 
   })
 }
 
-export function evaluatePredicate(predicate: PredicateExpr, ctx: EvalContext): boolean {
-  if ('left' in predicate) {
-    return evaluateBinaryPredicate(predicate, ctx)
+function matchesEntitlement(
+  requiredEntitlement: string,
+  grantedEntitlements?: readonly string[],
+): boolean {
+  const clean = requiredEntitlement.trim().toUpperCase()
+  if (clean === '') {
+    return true
   }
+  if (grantedEntitlements === undefined || grantedEntitlements.length === 0) {
+    return false
+  }
+  return grantedEntitlements.some((entry) => entry.trim().toUpperCase() === clean)
+}
+
+function evaluateLeafPredicate(
+  predicate: Exclude<
+    PredicateExpr,
+    | { readonly left: BindingExpr }
+    | { readonly clauses: readonly PredicateExpr[] }
+    | { readonly clause: PredicateExpr }
+  >,
+  ctx: EvalContext,
+): boolean {
   switch (predicate.op) {
     case 'in': {
       const target = evaluateExpr(predicate.value, ctx)
@@ -436,15 +465,26 @@ export function evaluatePredicate(predicate: PredicateExpr, ctx: EvalContext): b
     }
     case 'hasRole':
       return matchesJdeRole(predicate.role, ctx.roles)
+    case 'hasEntitlement':
+      return matchesEntitlement(predicate.entitlement, ctx.operatingContext?.entitlements)
     case 'tagGood':
       return resolveTagQuality(predicate.tag, ctx) === 'good'
-    case 'and':
-      return predicate.clauses.every((clause) => evaluatePredicate(clause, ctx))
-    case 'or':
-      return predicate.clauses.some((clause) => evaluatePredicate(clause, ctx))
-    case 'not':
-      return !evaluatePredicate(predicate.clause, ctx)
     default:
       return assertNever(predicate)
   }
+}
+
+export function evaluatePredicate(predicate: PredicateExpr, ctx: EvalContext): boolean {
+  if ('left' in predicate) {
+    return evaluateBinaryPredicate(predicate, ctx)
+  }
+  if ('clauses' in predicate) {
+    return predicate.op === 'and'
+      ? predicate.clauses.every((clause) => evaluatePredicate(clause, ctx))
+      : predicate.clauses.some((clause) => evaluatePredicate(clause, ctx))
+  }
+  if ('clause' in predicate) {
+    return !evaluatePredicate(predicate.clause, ctx)
+  }
+  return evaluateLeafPredicate(predicate, ctx)
 }

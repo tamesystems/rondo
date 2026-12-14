@@ -76,10 +76,14 @@ function formatExprShort(expr: BindingExpr): string {
   return formatObjectExprShort(expr)
 }
 
-export function describePredicate(pred: PredicateExpr): string {
-  if ('left' in pred) {
-    return `${formatExprShort(pred.left)} ${pred.op} ${formatExprShort(pred.right)}`
-  }
+function describeLeafPredicate(
+  pred: Exclude<
+    PredicateExpr,
+    | { readonly left: BindingExpr }
+    | { readonly clauses: readonly PredicateExpr[] }
+    | { readonly clause: PredicateExpr }
+  >,
+): string {
   switch (pred.op) {
     case 'empty':
       return `${formatExprShort(pred.value)} is empty`
@@ -87,6 +91,8 @@ export function describePredicate(pred: PredicateExpr): string {
       return `${formatExprShort(pred.value)} is non-empty`
     case 'hasRole':
       return `user has role "${pred.role}"`
+    case 'hasEntitlement':
+      return `operator has entitlement "${pred.entitlement}"`
     case 'tagGood':
       return `PLC tag "${pred.tag}" quality is Good`
     case 'in':
@@ -95,13 +101,20 @@ export function describePredicate(pred: PredicateExpr): string {
       return `some(${pred.from}: ${describePredicate(pred.where)})`
     case 'every':
       return `every(${pred.from}: ${describePredicate(pred.where)})`
-    case 'not':
-      return `NOT (${describePredicate(pred.clause)})`
-    case 'and':
-      return pred.clauses.map(describePredicate).join(' AND ')
-    case 'or':
-      return pred.clauses.map(describePredicate).join(' OR ')
   }
+}
+
+export function describePredicate(pred: PredicateExpr): string {
+  if ('left' in pred) {
+    return `${formatExprShort(pred.left)} ${pred.op} ${formatExprShort(pred.right)}`
+  }
+  if ('clauses' in pred) {
+    return pred.clauses.map(describePredicate).join(pred.op === 'and' ? ' AND ' : ' OR ')
+  }
+  if ('clause' in pred) {
+    return `NOT (${describePredicate(pred.clause)})`
+  }
+  return describeLeafPredicate(pred)
 }
 
 function explainPredicateWithStatus(pred: PredicateExpr, matched: boolean): string {

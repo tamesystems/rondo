@@ -58,6 +58,9 @@ export interface HostOperatingContext {
   readonly workCenter?: string | undefined
 }
 
+/** Alias for `HostOperatingContext` matching host-owned employee/branch session context terminology. */
+export type HostSessionContext = HostOperatingContext
+
 export const stackHostFSM = createFSM<Record<string, never>, StackHostEvent>({
   id: 'stackHostLifecycle',
   initial: 'idle',

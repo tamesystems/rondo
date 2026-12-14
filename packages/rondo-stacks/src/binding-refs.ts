@@ -162,6 +162,7 @@ export function extractPredicateExprRefs(
     case 'tagGood':
       return [{ kind: 'tag', key: pred.tag }]
     case 'hasRole':
+    case 'hasEntitlement':
       return []
     default:
       return assertNever(pred)

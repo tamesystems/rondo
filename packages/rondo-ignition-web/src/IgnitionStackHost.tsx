@@ -481,10 +481,23 @@ function renderHostStageBody(options: {
   readonly e1: IgnitionGatewayEnterpriseOne
   readonly tagBridge: PerspectiveTagBridge
   readonly runtimeEnv: StackRuntimeEnv
+  readonly operatingContext: HostOperatingContext | undefined
+  readonly onSwitchBranchPlant: (branchPlant: string) => void
   readonly emitEvent: IgnitionEventEmitter | undefined
   readonly onCardId: (stackId: string, cardId: string) => void
 }): RemixNode {
-  const { spec, error, props, e1, tagBridge, runtimeEnv, emitEvent, onCardId } = options
+  const {
+    spec,
+    error,
+    props,
+    e1,
+    tagBridge,
+    runtimeEnv,
+    operatingContext,
+    onSwitchBranchPlant,
+    emitEvent,
+    onCardId,
+  } = options
   if (spec === undefined) {
     return (
       <StateScreen
@@ -500,6 +513,8 @@ function renderHostStageBody(options: {
       spec={spec}
       enterpriseOne={e1}
       roles={props.roles}
+      operatingContext={operatingContext}
+      onSwitchBranchPlant={onSwitchBranchPlant}
       viewport={props.viewport ?? 'hmi'}
       tagBridge={tagBridge}
       gatewayConnected={props.gatewayConnected ?? true}
@@ -576,6 +591,13 @@ export function IgnitionStackHost(handle: Handle<IgnitionStackHostProps>) {
   const setSelectedId = (id: string) => {
     selectedCatalogId = id
   }
+  const resolveHostOperatingContext = (props: E1StackPlayerProps) =>
+    conn.hostController?.getSnapshot().operatingContext ?? props.operatingContext
+  const handleSwitchBranchPlant = (nextBranch: string) => {
+    if (conn.hostController?.switchBranchPlant(nextBranch)) {
+      render()
+    }
+  }
   const openReauth = () => {
     conn.hostController?.notifySessionExpired()
     reauth.open = true
@@ -610,6 +632,7 @@ export function IgnitionStackHost(handle: Handle<IgnitionStackHostProps>) {
     const { spec, error } = resolveActiveSpec(props, selectedCatalogId, liveCatalog)
     const isDark = isDarkPerspectiveTheme(props.theme)
     const isHmi = (props.viewport ?? 'hmi') === 'hmi'
+    const operatingContext = resolveHostOperatingContext(props)
 
     return (
       <div
@@ -649,6 +672,8 @@ export function IgnitionStackHost(handle: Handle<IgnitionStackHostProps>) {
           e1,
           tagBridge,
           runtimeEnv,
+          operatingContext,
+          onSwitchBranchPlant: handleSwitchBranchPlant,
           emitEvent: handle.props.emitEvent,
           onCardId: (stackId, cardId) => {
             if (cardId !== lastCardId) {

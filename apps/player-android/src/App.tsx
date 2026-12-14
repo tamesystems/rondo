@@ -558,6 +558,8 @@ interface PlayerScreenParams {
   readonly config: AndroidManagedConfig
   readonly enterpriseOne: EnterpriseOne | undefined
   readonly activeStack: StackSpec | undefined
+  readonly operatingContext: HostOperatingContext
+  readonly onSwitchBranchPlant: (branchPlant: string) => void
   readonly stacks: readonly StackSpec[]
   readonly skippedCount: number
   readonly catalogWarning: string | undefined
@@ -634,6 +636,8 @@ function renderPlayerScreen(params: PlayerScreenParams): ReactNode {
         onRequestCameraScan={params.onRequestCameraScan}
         onSharePdf={params.onSharePdf}
         onStateChange={params.onOperatorActivity}
+        onSwitchBranchPlant={params.onSwitchBranchPlant}
+        operatingContext={params.operatingContext}
         runtimeEnv={params.runtimeEnv}
         scanner={{
           scannerMode: params.scanner.scannerMode,
@@ -1603,6 +1607,8 @@ export function AndroidPlayerApp(props: AndroidPlayerAppProps) {
           config: ctrl.config,
           enterpriseOne: ctrl.enterpriseOne,
           activeStack: ctrl.activeStack,
+          operatingContext: ctrl.operatingContext,
+          onSwitchBranchPlant: ctrl.switchBranchPlant,
           stacks: ctrl.stacks,
           skippedCount: ctrl.skippedCount,
           catalogWarning: ctrl.catalogWarning,

@@ -71,6 +71,11 @@ import {
   type EvalContext,
 } from './eval.ts'
 import {
+  isStackEntitled,
+  type AuthorizedBranchOption,
+  type HostOperatingContext,
+} from './host-controller.ts'
+import {
   findBadQualityDeclaredTags,
   findBadQualityTagsForCall,
   type StackTagBridge,
@@ -301,16 +306,52 @@ export interface StackSessionSnapshot {
   readonly badQualityTags: readonly TagQualityFault[]
   /** False when Ignition Gateway connection is lost (mutations disabled). */
   readonly gatewayConnected: boolean
+  /** Host-owned operating context (branch/plant, authorized branches, employee entitlements, work center). */
+  readonly operatingContext: HostOperatingContext
+  /** Non-empty explanation when the operator lacks `meta.requiredEntitlements` (writes blocked fail-closed). */
+  readonly entitlementDenied: string | undefined
   /** Explicit XState v6 FSM phase for the session lifecycle. */
   readonly sessionPhase: SessionControlPhase
 }
 
 const INITIAL_RECONCILE_CHECK: ReconcileCheckState = { phase: 'unchecked' }
 
-function resolveHostIdentity(e1: EnterpriseOne): string {
+function resolveHostIdentity(e1: EnterpriseOne, branchPlant?: string): string {
   const user = e1.user.userId.trim().toLowerCase()
   const env = (e1.user.environment ?? '').trim().toLowerCase()
-  return `${user}|${env}`
+  const cleanBranch = branchPlant?.trim() ?? ''
+  return cleanBranch !== '' ? `${user}|${env}|${cleanBranch}` : `${user}|${env}`
+}
+
+function sameStringList(
+  a: readonly string[] | undefined,
+  b: readonly string[] | undefined,
+): boolean {
+  const left = a ?? []
+  const right = b ?? []
+  return left.length === right.length && left.every((val, idx) => val === right[idx])
+}
+
+function sameAuthorizedBranches(
+  a: readonly AuthorizedBranchOption[] | undefined,
+  b: readonly AuthorizedBranchOption[] | undefined,
+): boolean {
+  const left = a ?? []
+  const right = b ?? []
+  return (
+    left.length === right.length &&
+    left.every((item, idx) => item.code === right[idx]?.code && item.label === right[idx]?.label)
+  )
+}
+
+function sameOperatingContext(a: HostOperatingContext, b: HostOperatingContext): boolean {
+  return (
+    (a.branchPlant?.trim() || undefined) === (b.branchPlant?.trim() || undefined) &&
+    a.employeeId === b.employeeId &&
+    a.workCenter === b.workCenter &&
+    sameStringList(a.entitlements, b.entitlements) &&
+    sameAuthorizedBranches(a.authorizedBranches, b.authorizedBranches)
+  )
 }
 
 function matchesOwnerIdentity(recordOwner: string | undefined, activeOwner: string): boolean {
@@ -326,6 +367,7 @@ export class StackSession {
   #activeUrlSearch: string | undefined
   #activeHostIdentity = ''
   #branchPlant: string | undefined
+  #operatingContext: HostOperatingContext = {}
   #activeDraftScopeKey = ''
   #draftRevision = 0
   #pendingDraft: StackDraftRecord | undefined
@@ -419,7 +461,7 @@ export class StackSession {
       previewBlobUrls: this.#previewBlobUrls,
       isDisposed: () => this.#disposed,
       getSpec: () => this.#spec,
-      getActiveSpecId: () => this.#activeSpecId,
+      getActiveSpecId: () => this.#effectScopeId(),
       getActiveHostIdentity: () => this.#activeHostIdentity,
       getEnterpriseOne: () => this.#e1,
       getState: () => this.#state,
@@ -605,6 +647,27 @@ export class StackSession {
     }
   }
 
+  #effectScopeId(): string {
+    if (this.#activeSpecId === '') {
+      return ''
+    }
+    const cleanBranch = this.#branchPlant?.trim() ?? ''
+    return cleanBranch !== ''
+      ? `${this.#activeSpecId}::mcu:${encodeURIComponent(cleanBranch)}`
+      : this.#activeSpecId
+  }
+
+  #entitlementDeniedReason(): string | undefined {
+    const required = this.#spec?.meta.requiredEntitlements
+    if (required === undefined || required.length === 0) {
+      return undefined
+    }
+    if (isStackEntitled(required, this.#operatingContext)) {
+      return undefined
+    }
+    return `Your operator profile lacks the required workflow entitlement (${required.join(' or ')}) to submit updates in this Stack.`
+  }
+
   #preflightMutationGate(options: {
     readonly label: string
     readonly orchestration: string
@@ -614,6 +677,25 @@ export class StackSession {
   }): boolean {
     if (this.#blockIfReconcilePending(options.label)) {
       this.#transitionPhase({ type: 'REQUIRE_RECONCILE' })
+      return false
+    }
+    const entitlementDenied = this.#entitlementDeniedReason()
+    if (entitlementDenied !== undefined) {
+      this.#recordActivity({
+        orchestration: options.orchestration,
+        label: options.label,
+        mode: options.mode,
+        status: 'failure',
+        durationMs: 0,
+        message: entitlementDenied,
+        inputsSummary: '(blocked: missing workflow entitlement)',
+      })
+      this.#notice = {
+        status: 'failure',
+        headline: `${options.label} blocked — missing workflow entitlement`,
+        guidance: entitlementDenied,
+      }
+      this.#onChange()
       return false
     }
     if (this.#offlineSnapshotNeedsFreshness && options.allowSnapshotFreshnessStep !== true) {
@@ -779,6 +861,8 @@ export class StackSession {
       tags,
       badQualityTags: this.#spec !== undefined ? findBadQualityDeclaredTags(this.#spec, tags) : [],
       gatewayConnected: this.#isGatewayConnected(),
+      operatingContext: this.#operatingContext,
+      entitlementDenied: this.#entitlementDeniedReason(),
       sessionPhase: sessionPhaseOf(this.#fsm),
     }
   }
@@ -793,7 +877,7 @@ export class StackSession {
     this.#e1 = enterpriseOne
     this.#spec = spec
     this.#activeRoles = roles
-    const nextHostIdentity = resolveHostIdentity(enterpriseOne)
+    const nextHostIdentity = resolveHostIdentity(enterpriseOne, this.#branchPlant)
     if (
       this.#activeSpecId === spec.meta.id &&
       this.#activeUrlSearch === urlSearch &&
@@ -867,25 +951,32 @@ export class StackSession {
     return true
   }
 
+  #hydrateEffectsForCurrentScope(expectedEpoch: number): void {
+    const scopeId = this.#effectScopeId()
+    if (scopeId === '') {
+      return
+    }
+    const syncCheckpoint = readMutationCheckpoint(scopeId, this.#env)
+    if (
+      syncCheckpoint !== undefined &&
+      matchesOwnerIdentity(syncCheckpoint.ownerIdentity, this.#activeHostIdentity)
+    ) {
+      this.#pendingReconcile = syncCheckpoint
+      this.#reconcileCheck = INITIAL_RECONCILE_CHECK
+      this.#transitionPhase({ type: 'REQUIRE_RECONCILE' })
+      this.#onChange()
+    } else if (syncCheckpoint === undefined) {
+      void this.#checkAsyncMutationCheckpoint(scopeId, expectedEpoch)
+    }
+    void this.#checkBulkRecovery(scopeId, expectedEpoch)
+    void this.#hydrateOfflineQueue(scopeId, expectedEpoch)
+    this.#startJournalHydration(scopeId, expectedEpoch)
+  }
+
   startCurrentCard(): void {
     if (this.#spec !== undefined) {
-      const specId = this.#spec.meta.id
       const expectedEpoch = this.#sessionEpoch
-      const syncCheckpoint = readMutationCheckpoint(specId, this.#env)
-      if (
-        syncCheckpoint !== undefined &&
-        matchesOwnerIdentity(syncCheckpoint.ownerIdentity, this.#activeHostIdentity)
-      ) {
-        this.#pendingReconcile = syncCheckpoint
-        this.#reconcileCheck = INITIAL_RECONCILE_CHECK
-        this.#transitionPhase({ type: 'REQUIRE_RECONCILE' })
-        this.#onChange()
-      } else if (syncCheckpoint === undefined) {
-        void this.#checkAsyncMutationCheckpoint(specId, expectedEpoch)
-      }
-      void this.#checkBulkRecovery(specId, expectedEpoch)
-      void this.#hydrateOfflineQueue(specId, expectedEpoch)
-      this.#startJournalHydration(specId, expectedEpoch)
+      this.#hydrateEffectsForCurrentScope(expectedEpoch)
       void this.#hydrateDraftForCurrentScope(expectedEpoch)
       this.#triggerOnEnter(this.#spec, this.#currentCardId)
       this.#hydrateCardServices(this.#spec, this.#currentCardId)
@@ -1456,8 +1547,9 @@ export class StackSession {
   }
 
   async #awaitJournalHydration(): Promise<void> {
-    if (this.#journalHydration === 'idle' && this.#activeSpecId !== '') {
-      this.#startJournalHydration(this.#activeSpecId, this.#sessionEpoch)
+    const scopeId = this.#effectScopeId()
+    if (this.#journalHydration === 'idle' && scopeId !== '') {
+      this.#startJournalHydration(scopeId, this.#sessionEpoch)
     }
     if (this.#journalHydration === 'hydrating' && this.#journalHydrationPromise !== undefined) {
       await this.#journalHydrationPromise
@@ -1467,7 +1559,11 @@ export class StackSession {
   async #hydrateJournalRuns(specId: string, expectedEpoch: number): Promise<void> {
     try {
       const recovered = await recoverInterruptedRunsAsync(specId, this.#env)
-      if (this.#disposed || this.#activeSpecId !== specId || this.#sessionEpoch !== expectedEpoch) {
+      if (
+        this.#disposed ||
+        this.#effectScopeId() !== specId ||
+        this.#sessionEpoch !== expectedEpoch
+      ) {
         return
       }
       const owned = recovered.filter((run) =>
@@ -1486,7 +1582,11 @@ export class StackSession {
       }
       this.#onChange()
     } catch (caught: unknown) {
-      if (this.#disposed || this.#activeSpecId !== specId || this.#sessionEpoch !== expectedEpoch) {
+      if (
+        this.#disposed ||
+        this.#effectScopeId() !== specId ||
+        this.#sessionEpoch !== expectedEpoch
+      ) {
         return
       }
       this.#markJournalCorrupt(
@@ -1558,7 +1658,7 @@ export class StackSession {
       checkpoint !== undefined &&
       matchesOwnerIdentity(checkpoint.ownerIdentity, this.#activeHostIdentity) &&
       !this.#disposed &&
-      this.#activeSpecId === specId &&
+      this.#effectScopeId() === specId &&
       this.#sessionEpoch === expectedEpoch &&
       this.#pendingReconcile === undefined
     ) {
@@ -1897,7 +1997,11 @@ export class StackSession {
 
   async #hydrateOfflineQueue(specId: string, expectedEpoch: number): Promise<void> {
     const entries = await readOfflineQueueAsync(specId, this.#env)
-    if (!this.#disposed && this.#activeSpecId === specId && this.#sessionEpoch === expectedEpoch) {
+    if (
+      !this.#disposed &&
+      this.#effectScopeId() === specId &&
+      this.#sessionEpoch === expectedEpoch
+    ) {
       this.#offlineQueue = entries.filter((entry) =>
         matchesOwnerIdentity(entry.ownerIdentity, this.#activeHostIdentity),
       )
@@ -1934,8 +2038,9 @@ export class StackSession {
 
   /** Confirms that the operator checked JD Edwards after an unconfirmed write so work can resume. */
   acknowledgeReconcile(): void {
-    if (this.#activeSpecId !== '') {
-      void clearMutationCheckpointAsync(this.#activeSpecId, this.#env)
+    const scopeId = this.#effectScopeId()
+    if (scopeId !== '') {
+      void clearMutationCheckpointAsync(scopeId, this.#env)
     }
     this.#pendingReconcile = undefined
     this.#reconcileCheck = INITIAL_RECONCILE_CHECK
@@ -1975,7 +2080,7 @@ export class StackSession {
       recovered !== undefined &&
       matchesOwnerIdentity(recovered.ownerIdentity, this.#activeHostIdentity) &&
       !this.#disposed &&
-      this.#activeSpecId === specId &&
+      this.#effectScopeId() === specId &&
       this.#sessionEpoch === expectedEpoch
     ) {
       this.#recoveredBulk = recovered
@@ -1985,7 +2090,7 @@ export class StackSession {
 
   dismissRecoveredBulk(): void {
     const recovered = this.#recoveredBulk
-    const specId = this.#activeSpecId
+    const specId = this.#effectScopeId()
     if (specId !== '' && recovered !== undefined) {
       const current = readBulkLedger(specId, this.#env)
       if (current !== undefined) {
@@ -2051,20 +2156,127 @@ export class StackSession {
     }
   }
 
-  /** Sets the verified EnterpriseOne Branch/Plant (`MCU`) used to scope drafts and offline caches. */
+  #applyBranchPlantChange(clean: string | undefined, notify: boolean): void {
+    this.#branchPlant = clean
+    if (this.#e1 !== undefined) {
+      this.#activeHostIdentity = resolveHostIdentity(this.#e1, clean)
+    }
+    this.#sessionEpoch += 1
+    this.#activeDraftScopeKey = ''
+    this.#draftRevision = 0
+    this.#pendingDraft = undefined
+    this.#draftError = undefined
+    this.#activeSnapshots.clear()
+    this.#offlineSnapshotNeedsFreshness = false
+    this.#pendingReconcile = undefined
+    this.#reconcileCheck = INITIAL_RECONCILE_CHECK
+    this.#recoveredBulk = undefined
+    this.#offlineQueue = []
+    this.#journalRuns = []
+    this.#journalHydration = 'idle'
+    this.#journalCorruptMessage = undefined
+    this.#journalHydrationPromise = undefined
+    this.#resourceSignatures.clear()
+    this.#resourceCache.clear()
+    if (sessionPhaseOf(this.#fsm) === 'reconciling') {
+      this.#fsm = stackSessionFSM.getInitialSnapshot()
+    }
+    if (!notify) {
+      return
+    }
+    const expectedEpoch = this.#sessionEpoch
+    if (this.#spec !== undefined) {
+      this.#hydrateEffectsForCurrentScope(expectedEpoch)
+      if (this.#spec.meta.draft !== undefined) {
+        void this.#hydrateDraftForCurrentScope(expectedEpoch)
+      }
+      this.#evaluateReactiveResources()
+    }
+    this.#onChange()
+  }
+
+  /** Sets the verified EnterpriseOne Branch/Plant (`MCU`) used to scope drafts, caches, and pending effects. */
   setBranchPlant(branchPlant: string | undefined): void {
     const clean = branchPlant?.trim() || undefined
     if (this.#branchPlant === clean) {
       return
     }
-    this.#branchPlant = clean
-    this.#activeDraftScopeKey = ''
-    this.#draftRevision = 0
-    this.#pendingDraft = undefined
-    this.#draftError = undefined
-    if (this.#spec?.meta.draft !== undefined) {
-      void this.#hydrateDraftForCurrentScope(this.#sessionEpoch)
+    this.#operatingContext = { ...this.#operatingContext, branchPlant: clean }
+    this.#applyBranchPlantChange(clean, true)
+  }
+
+  /** Synchronizes host operating context silently during render without invoking `onChange`; returns true if branch scope changed. */
+  syncOperatingContext(next: HostOperatingContext | undefined): boolean {
+    const incoming = next ?? {}
+    const nextBranch = incoming.branchPlant?.trim() || undefined
+    const normalized: HostOperatingContext =
+      nextBranch !== undefined
+        ? { ...incoming, branchPlant: nextBranch }
+        : { ...incoming, branchPlant: undefined }
+    if (sameOperatingContext(this.#operatingContext, normalized)) {
+      return false
     }
+    const prevBranch = this.#branchPlant
+    this.#operatingContext = normalized
+    if (prevBranch !== nextBranch) {
+      this.#applyBranchPlantChange(nextBranch, false)
+      return true
+    }
+    return false
+  }
+
+  /** Re-hydrates branch-scoped effects, drafts, and reactive resources after a silent `syncOperatingContext` branch change. */
+  hydrateCurrentBranchScope(): void {
+    if (this.#spec === undefined) {
+      return
+    }
+    const expectedEpoch = this.#sessionEpoch
+    this.#hydrateEffectsForCurrentScope(expectedEpoch)
+    if (this.#spec.meta.draft !== undefined) {
+      void this.#hydrateDraftForCurrentScope(expectedEpoch)
+    }
+    this.#evaluateReactiveResources()
+  }
+
+  /** Synchronizes host-owned operating context (branch/plant, authorized branches, entitlements, work center). */
+  setOperatingContext(next: HostOperatingContext | undefined): void {
+    const incoming = next ?? {}
+    const nextBranch = incoming.branchPlant?.trim() || undefined
+    const normalized: HostOperatingContext =
+      nextBranch !== undefined
+        ? { ...incoming, branchPlant: nextBranch }
+        : { ...incoming, branchPlant: undefined }
+    if (sameOperatingContext(this.#operatingContext, normalized)) {
+      return
+    }
+    const prevBranch = this.#branchPlant
+    this.#operatingContext = normalized
+    if (prevBranch !== nextBranch) {
+      this.#applyBranchPlantChange(nextBranch, true)
+      return
+    }
+    this.#onChange()
+  }
+
+  /** Switches active Branch/Plant among host-authorized branches (preserving leading zeros); fails closed if unauthorized or busy. */
+  switchBranchPlant(branchPlant: string): boolean {
+    if (this.#isBusy) {
+      return false
+    }
+    const clean = branchPlant.trim()
+    if (clean === '') {
+      return false
+    }
+    const authorized = this.#operatingContext.authorizedBranches
+    if (
+      authorized !== undefined &&
+      authorized.length > 0 &&
+      !authorized.some((option) => option.code.trim() === clean)
+    ) {
+      return false
+    }
+    this.setBranchPlant(clean)
+    return true
   }
 
   #resolveActiveDraftScopeKey(): string | undefined {
@@ -2379,6 +2591,7 @@ export class StackSession {
       tags: this.#tagSnapshot(),
       tagSpecs: this.#spec?.tags,
       derivedDefs: this.#spec?.derived,
+      operatingContext: this.#operatingContext,
     }
   }
 
@@ -2902,7 +3115,7 @@ export class StackSession {
     inputsSummary: string,
     status: 'in-flight' | 'unknown',
     message: string,
-    specId = this.#activeSpecId,
+    specId = this.#effectScopeId(),
     ownerIdentity = this.#activeHostIdentity,
   ): Promise<MutationCheckpoint> {
     const checkpoint: MutationCheckpoint = {
@@ -3282,7 +3495,7 @@ export class StackSession {
       return false
     }
     const myRun = ++this.#runSeq
-    const dispatchedSpecId = this.#activeSpecId
+    const dispatchedSpecId = this.#effectScopeId()
     const dispatchedOwner = this.#activeHostIdentity
     const startedAt = this.#env.now()
     this.#transitionPhase({ type: 'START_WORK' })
