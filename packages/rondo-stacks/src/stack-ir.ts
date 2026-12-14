@@ -4,25 +4,42 @@ import { extractTemplateRefs } from './binding-refs.ts'
 import { getBlockChildLists } from './block-descriptors.ts'
 import type {
   ActionButtonSpec,
+  ApprovalPolicySpec,
   BindingExpr,
   FormFieldSpec,
   PredicateExpr,
+  ResourceSpec,
+  SignalBindingSpec,
   StackAction,
   StackBlock,
   StackCard,
+  StackScript,
   StackSpec,
+  TransactionSpec,
 } from './spec.ts'
 
 // Single exhaustive, `assertNever`-verified AST walker & semantic IR compiler for `StackSpec`.
-// Replaces ad-hoc recursive walkers across linting, drift checking, role discovery, OPC-UA tag
-// auditing, Orchestrator impact tracing, and card flow graph analysis so new schema features
-// propagate everywhere automatically.
+// Covers both cards/blocks/actions AND top-level `resources`, `signals`, `transactions`,
+// `approvals`, and `scripts` so linting, drift checking, role discovery, OPC-UA tag auditing,
+// Orchestrator impact tracing, and card flow graph analysis stay 100% consistent.
 
-export type ActionTriggerKind = 'manual' | 'onEnter' | 'onChange' | 'onScan'
+export type ActionTriggerKind =
+  | 'manual'
+  | 'onEnter'
+  | 'onChange'
+  | 'onScan'
+  | 'resource'
+  | 'transaction'
+  | 'approval'
+  | 'script'
 
-export interface StackWalkContext {
-  readonly card: StackCard
+export interface StackExprContext {
+  readonly card?: StackCard | undefined
   readonly location: string
+}
+
+export interface StackWalkContext extends StackExprContext {
+  readonly card: StackCard
 }
 
 export interface StackSpecVisitor {
@@ -35,13 +52,26 @@ export interface StackSpecVisitor {
   readonly onAction?:
     | ((action: StackAction, trigger: ActionTriggerKind, ctx: StackWalkContext) => void)
     | undefined
-  readonly onExpr?: ((expr: BindingExpr, ctx: StackWalkContext) => void) | undefined
-  readonly onPredicate?: ((predicate: PredicateExpr, ctx: StackWalkContext) => void) | undefined
+  readonly onExpr?: ((expr: BindingExpr, ctx: StackExprContext) => void) | undefined
+  readonly onPredicate?: ((predicate: PredicateExpr, ctx: StackExprContext) => void) | undefined
+  readonly onResource?:
+    | ((key: string, resource: ResourceSpec, location: string) => void)
+    | undefined
+  readonly onSignal?:
+    | ((key: string, signal: SignalBindingSpec, location: string) => void)
+    | undefined
+  readonly onTransaction?:
+    | ((key: string, tx: TransactionSpec, location: string) => void)
+    | undefined
+  readonly onApproval?:
+    | ((key: string, policy: ApprovalPolicySpec, location: string) => void)
+    | undefined
+  readonly onScript?: ((key: string, script: StackScript, location: string) => void) | undefined
 }
 
 function visitObjectBindingExpr(
   expr: Exclude<BindingExpr, string | number | boolean | null>,
-  ctx: StackWalkContext,
+  ctx: StackExprContext,
   visitor: StackSpecVisitor,
 ): void {
   if ('$cond' in expr) {
@@ -69,7 +99,7 @@ function visitObjectBindingExpr(
 /** Exhaustively walks a `BindingExpr` tree, including nested `$cond` predicates and branches. */
 export function walkBindingExpr(
   expr: BindingExpr | undefined,
-  ctx: StackWalkContext,
+  ctx: StackExprContext,
   visitor: StackSpecVisitor,
 ): void {
   if (expr === undefined) {
@@ -83,7 +113,7 @@ export function walkBindingExpr(
 
 function visitNonBinaryPredicate(
   predicate: Exclude<PredicateExpr, { readonly left: BindingExpr }>,
-  ctx: StackWalkContext,
+  ctx: StackExprContext,
   visitor: StackSpecVisitor,
 ): void {
   switch (predicate.op) {
@@ -112,7 +142,7 @@ function visitNonBinaryPredicate(
 /** Exhaustively walks a `PredicateExpr` tree and all embedded `BindingExpr` operands. */
 export function walkPredicateExpr(
   predicate: PredicateExpr | undefined,
-  ctx: StackWalkContext,
+  ctx: StackExprContext,
   visitor: StackSpecVisitor,
 ): void {
   if (predicate === undefined) {
@@ -129,7 +159,7 @@ export function walkPredicateExpr(
 
 function walkExprRecord(
   record: Readonly<Record<string, BindingExpr>> | undefined,
-  ctx: StackWalkContext,
+  ctx: StackExprContext,
   visitor: StackSpecVisitor,
 ): void {
   if (record === undefined) {
@@ -387,8 +417,62 @@ export function walkStackBlocks(
   }
 }
 
-/** Exhaustively walks every card, guard, `onEnter`, block, field, button, action, expr, and predicate. */
+const SCRIPT_CALL_RE = /\bcall\s*\(\s*['"]([A-Za-z0-9_.-]+)['"]/g
+
+function walkResources(spec: StackSpec, visitor: StackSpecVisitor): void {
+  for (const [resKey, resource] of Object.entries(spec.resources ?? {})) {
+    const loc = `resources.${resKey}`
+    visitor.onResource?.(resKey, resource, loc)
+    walkExprRecord(resource.params, { location: `${loc}.params` }, visitor)
+    walkPredicateExpr(resource.enabled, { location: `${loc}.enabled` }, visitor)
+    resource.mediaObject?.keyInputs.forEach((expr, idx) =>
+      walkBindingExpr(expr, { location: `${loc}.mediaObject.keyInputs.${idx}` }, visitor),
+    )
+  }
+}
+
+function walkTransactions(spec: StackSpec, visitor: StackSpecVisitor): void {
+  for (const [txKey, tx] of Object.entries(spec.transactions ?? {})) {
+    const txLoc = `transactions.${txKey}`
+    visitor.onTransaction?.(txKey, tx, txLoc)
+    tx.steps.forEach((step, idx) => {
+      const stepLoc = `${txLoc}.steps.${idx}`
+      if (step.kind === 'orchestration') {
+        walkExprRecord(step.inputs, { location: `${stepLoc}.inputs` }, visitor)
+      } else {
+        step.keyInputs.forEach((expr, keyIdx) =>
+          walkBindingExpr(expr, { location: `${stepLoc}.keyInputs.${keyIdx}` }, visitor),
+        )
+      }
+    })
+  }
+}
+
+function walkApprovals(spec: StackSpec, visitor: StackSpecVisitor): void {
+  for (const [policyKey, policy] of Object.entries(spec.approvals ?? {})) {
+    const polLoc = `approvals.${policyKey}`
+    visitor.onApproval?.(policyKey, policy, polLoc)
+    walkBindingExpr(policy.amountExpr, { location: `${polLoc}.amountExpr` }, visitor)
+    walkExprRecord(policy.approveInputs, { location: `${polLoc}.approveInputs` }, visitor)
+    walkExprRecord(policy.rejectInputs, { location: `${polLoc}.rejectInputs` }, visitor)
+  }
+}
+
+function walkTopLevelSpecSections(spec: StackSpec, visitor: StackSpecVisitor): void {
+  walkResources(spec, visitor)
+  for (const [sigKey, signal] of Object.entries(spec.signals ?? {})) {
+    visitor.onSignal?.(sigKey, signal, `signals.${sigKey}`)
+  }
+  walkTransactions(spec, visitor)
+  walkApprovals(spec, visitor)
+  for (const [scriptKey, script] of Object.entries(spec.scripts ?? {})) {
+    visitor.onScript?.(scriptKey, script, `scripts.${scriptKey}`)
+  }
+}
+
+/** Exhaustively walks cards AND top-level resources, signals, transactions, approvals, and scripts. */
 export function walkStackSpec(spec: StackSpec, visitor: StackSpecVisitor): void {
+  walkTopLevelSpecSections(spec, visitor)
   for (const card of spec.cards) {
     visitor.onCard?.(card)
     const cardLoc = `cards.${card.id}`
@@ -560,16 +644,76 @@ export function compileStackIR(spec: StackSpec): CompiledStackIR {
         tagRefs.push({ tagKey: predicate.tag, kind: 'quality', location: ctx.location })
       }
     },
-  })
-
-  for (const policy of Object.values(spec.approvals ?? {})) {
-    for (const tier of policy.tiers) {
-      const role = tier.role.trim().toUpperCase()
-      if (role !== '') {
-        roles.add(role)
+    onResource(_key, resource, location) {
+      if (resource.binding !== undefined && resource.binding.trim() !== '') {
+        orchestrationCalls.push({
+          bindingKey: resource.binding,
+          cardId: resource.cardIds?.[0] ?? '',
+          location,
+          trigger: 'resource',
+          mappedInputs: Object.keys(resource.params ?? {}),
+          targetStateKey: resource.targetStateKey,
+        })
       }
-    }
-  }
+    },
+    onSignal(_key, signal, location) {
+      if (signal.source === 'opcua' && signal.key !== undefined && signal.key.trim() !== '') {
+        tagRefs.push({ tagKey: signal.key, kind: 'read', location: `${location}.key` })
+      }
+    },
+    onTransaction(_key, tx, location) {
+      tx.steps.forEach((step, idx) => {
+        if (step.kind === 'orchestration') {
+          orchestrationCalls.push({
+            bindingKey: step.binding,
+            cardId: '',
+            location: `${location}.steps.${idx}`,
+            trigger: 'transaction',
+            mappedInputs: Object.keys(step.inputs),
+            targetStateKey: step.targetStateKey,
+          })
+        }
+      })
+    },
+    onApproval(_key, policy, location) {
+      for (const tier of policy.tiers) {
+        const role = tier.role.trim().toUpperCase()
+        if (role !== '') {
+          roles.add(role)
+        }
+      }
+      orchestrationCalls.push({
+        bindingKey: policy.approveBinding,
+        cardId: '',
+        location: `${location}.approveBinding`,
+        trigger: 'approval',
+        mappedInputs: Object.keys(policy.approveInputs),
+      })
+      if (policy.rejectBinding !== undefined && policy.rejectBinding.trim() !== '') {
+        orchestrationCalls.push({
+          bindingKey: policy.rejectBinding,
+          cardId: '',
+          location: `${location}.rejectBinding`,
+          trigger: 'approval',
+          mappedInputs: Object.keys(policy.rejectInputs ?? {}),
+        })
+      }
+    },
+    onScript(_key, script, location) {
+      for (const match of script.code.matchAll(SCRIPT_CALL_RE)) {
+        const bindingKey = match[1]
+        if (bindingKey) {
+          orchestrationCalls.push({
+            bindingKey,
+            cardId: '',
+            location,
+            trigger: 'script',
+            mappedInputs: [],
+          })
+        }
+      }
+    },
+  })
 
   const reachableCardIds = computeReachableCards(spec, cardEdges)
   const unreachableCardIds = spec.cards.map((c) => c.id).filter((id) => !reachableCardIds.has(id))

@@ -418,6 +418,17 @@ export {
   type StackSignalBridge,
 } from './signal-stream.ts'
 export {
+  generateStackSpecJsonSchema,
+  STACK_SPEC_REQUIRED_KEYS,
+  STACK_SPEC_TOP_LEVEL_PROPERTIES,
+  stackPatchesSchema,
+  stackPatchSchema,
+  stackSpecSchema,
+  type RondoStandardSchema,
+  type StandardSchemaIssue,
+  type StandardSchemaResult,
+} from './spec-schema.ts'
+export {
   parseStackSpec,
   resolveStackTargets,
   validateStackBlock,

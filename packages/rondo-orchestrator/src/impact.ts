@@ -46,35 +46,45 @@ function normalizeOrchKey(raw: string): string {
   return raw.trim().toLowerCase()
 }
 
-function collectBindingMappedInputs(spec: StackSpec, bindingKey: string): ReadonlySet<string> {
-  const keys = new Set<string>()
-  for (const call of compileStackIR(spec).orchestrationCalls) {
-    if (call.bindingKey === bindingKey) {
-      for (const inputKey of call.mappedInputs) {
-        keys.add(inputKey)
-      }
-    }
-  }
-  return keys
-}
-
-function computeDriftWarnings(
+function computeDriftWarningsForCallSites(
   declaredInputs: ReadonlySet<string>,
   requiredInputs: readonly string[],
-  mappedInputs: ReadonlySet<string>,
+  spec: StackSpec,
+  bindingKey: string,
 ): readonly string[] {
-  if (declaredInputs.size === 0 || mappedInputs.size === 0) {
+  if (declaredInputs.size === 0) {
+    return []
+  }
+  const sites = compileStackIR(spec).orchestrationCalls.filter(
+    (call) => call.bindingKey === bindingKey && call.trigger !== 'script',
+  )
+  if (sites.length === 0) {
     return []
   }
   const warnings: string[] = []
-  for (const sent of mappedInputs) {
-    if (!declaredInputs.has(sent)) {
-      warnings.push(`Stack maps unknown input "${sent}" not declared on orchestration.`)
+  const seen = new Set<string>()
+  const pushUnique = (msg: string) => {
+    if (!seen.has(msg)) {
+      seen.add(msg)
+      warnings.push(msg)
     }
   }
-  for (const req of requiredInputs) {
-    if (!mappedInputs.has(req)) {
-      warnings.push(`Required orchestration input "${req}" is not mapped by Stack.`)
+  const multiSite = sites.length > 1
+  for (const site of sites) {
+    const mapped = new Set(site.mappedInputs)
+    if (mapped.size === 0 && requiredInputs.length === 0) {
+      continue
+    }
+    const prefix = multiSite ? `${site.location}: ` : ''
+    for (const sent of mapped) {
+      if (!declaredInputs.has(sent)) {
+        pushUnique(`${prefix}Stack maps unknown input "${sent}" not declared on orchestration.`)
+      }
+    }
+    for (const req of requiredInputs) {
+      if (!mapped.has(req)) {
+        pushUnique(`${prefix}Required orchestration input "${req}" is not mapped by Stack.`)
+      }
     }
   }
   return warnings
@@ -102,7 +112,6 @@ export function traceOrchestrationImpact(
       if (!targetsToMatch.has(normalizeOrchKey(binding.name))) {
         continue
       }
-      const mappedInputs = collectBindingMappedInputs(stack, bindingKey)
       usages.push({
         stackId: stack.meta.id,
         stackTitle: stack.meta.title,
@@ -110,7 +119,12 @@ export function traceOrchestrationImpact(
         bindingKey,
         orchestrationName: binding.name,
         mode: binding.mode,
-        driftWarnings: computeDriftWarnings(declaredInputs, requiredInputs, mappedInputs),
+        driftWarnings: computeDriftWarningsForCallSites(
+          declaredInputs,
+          requiredInputs,
+          stack,
+          bindingKey,
+        ),
       })
     }
   }

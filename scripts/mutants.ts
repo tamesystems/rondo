@@ -627,4 +627,11 @@ export const MUTANTS: Mutant[] = [
     find: "  reconciling: new Set(['ACK_RECONCILE', 'RESET']),",
     replace: "  reconciling: new Set(['ACK_RECONCILE', 'RESET', 'START_WORK']),",
   },
+  {
+    name: 'waveD: walkStackSpec skips top-level resources/signals/transactions/approvals',
+    file: 'packages/rondo-stacks/src/stack-ir.ts',
+    find: 'export function walkStackSpec(spec: StackSpec, visitor: StackSpecVisitor): void {\n  walkTopLevelSpecSections(spec, visitor)',
+    replace:
+      'export function walkStackSpec(spec: StackSpec, visitor: StackSpecVisitor): void {\n  void walkTopLevelSpecSections',
+  },
 ]
