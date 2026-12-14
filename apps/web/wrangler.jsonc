@@ -4,6 +4,12 @@
   "account_id": "8818a1fbe40a0fdc63ec6ab52cb62e3b",
   "compatibility_date": "2026-12-01",
   "workers_dev": true,
+  "routes": [
+    {
+      "pattern": "rondo.tamesystems.org",
+      "custom_domain": true,
+    },
+  ],
   "assets": {
     "directory": "./dist",
     "not_found_handling": "single-page-application",
