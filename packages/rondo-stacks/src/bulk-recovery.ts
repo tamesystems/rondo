@@ -1,6 +1,7 @@
 import {
   AttemptConflictError,
   attestAttempt,
+  isBlockingStatus,
   type JournalRecord,
   type JournalRecordStatus,
   type JournalStore,
@@ -18,13 +19,17 @@ import {
   createUniqueToken,
   decodeBulkLedgerJournal,
   decodeMutationCheckpointJournal,
+  effectScopeSpecId,
   journalRecordToBulkLedger,
   journalRecordToMutationCheckpoint,
-  MUTATION_CHECKPOINT_PREFIX,
+  legacyBulkLedgerScopeKey,
+  legacyMutationCheckpointScopeKey,
   mutationCheckpointScopeKey,
+  readBlockingScopeWithLegacyFallback,
   type BulkLedgerPayload,
   type MutationCheckpointPayload,
 } from './mutation-checkpoint-journal.ts'
+import type { EffectScopeInput } from './scope-key.ts'
 import type { ScriptSupportResult } from './script-capabilities.ts'
 import type { StackSignalBridge } from './signal-stream.ts'
 import type { TableColumnSpec } from './spec.ts'
@@ -111,6 +116,7 @@ export interface BulkLedgerRecord {
   readonly quarantined?: boolean | undefined
   readonly ownerIdentity?: string | undefined
   readonly specId: string
+  readonly branchPlant?: string | undefined
   readonly label: string
   readonly total: number
   readonly completed: number
@@ -138,6 +144,7 @@ export interface MutationCheckpointToken {
 /** Persisted single-mutation checkpoint so uncertain writes or tab unmounts require explicit review. */
 export interface MutationCheckpoint {
   readonly specId: string
+  readonly branchPlant?: string | undefined
   /** Canonical durable journal scope key owning this checkpoint. */
   readonly scopeKey?: string | undefined
   /** Collision-resistant attempt ID bound to the claimed durable record. */
@@ -265,9 +272,14 @@ function requestLock<T>(
   })
 }
 
+function bulkLockName(scope: EffectScopeInput): string {
+  const specId = effectScopeSpecId(scope)
+  return specId !== '' ? `${LOCK_PREFIX}${bulkLedgerScopeKey(scope)}` : LOCK_PREFIX
+}
+
 /** Ensures only one tab or frame runs a bulk batch for the same Stack at a time. */
 export async function holdStackBulkLock<T>(
-  specId: string,
+  scope: EffectScopeInput,
   task: () => Promise<T>,
   env: StackRuntimeEnv = DEFAULT_ENV,
 ): Promise<BulkLockResult<T>> {
@@ -276,13 +288,13 @@ export async function holdStackBulkLock<T>(
   if (locks === undefined) {
     return granted()
   }
-  const result = await requestLock(`${LOCK_PREFIX}${specId}`, locks, env, granted)
+  const result = await requestLock(bulkLockName(scope), locks, env, granted)
   return result === 'busy' ? { kind: 'busy' } : result
 }
 
 /** Reads while no bulk batch is holding the lock; returns undefined if another tab is active. */
 export async function readWhileBulkIdle<T>(
-  specId: string,
+  scope: EffectScopeInput,
   read: () => T | Promise<T>,
   env: StackRuntimeEnv = DEFAULT_ENV,
 ): Promise<T | undefined> {
@@ -291,7 +303,7 @@ export async function readWhileBulkIdle<T>(
     return read()
   }
   try {
-    const result = await requestLock(`${LOCK_PREFIX}${specId}`, locks, env, async () => ({
+    const result = await requestLock(bulkLockName(scope), locks, env, async () => ({
       value: await read(),
     }))
     return result === 'busy' ? undefined : result.value
@@ -338,7 +350,12 @@ export async function resolveBulkLedgerAsync(options: ResolveBulkLedgerOptions):
     throw new AttemptConflictError(
       'Cannot resolve bulk ledger without an immutable (scopeKey, attemptId, revision) token.',
       {
-        scopeKey: options.ledger.scopeKey ?? bulkLedgerScopeKey(options.ledger.specId),
+        scopeKey:
+          options.ledger.scopeKey ??
+          bulkLedgerScopeKey({
+            stackId: options.ledger.specId,
+            branchPlant: options.ledger.branchPlant,
+          }),
       },
     )
   }
@@ -357,45 +374,80 @@ export async function resolveBulkLedgerAsync(options: ResolveBulkLedgerOptions):
   return { resolved: true, record: attested.record }
 }
 
+function selectSyncBlockingRecord<Payload>(
+  v2Rec: JournalRecord<Payload, undefined> | null,
+  legacyRec: JournalRecord<Payload, undefined> | null,
+): JournalRecord<Payload, undefined> | null {
+  const v2Blocking = v2Rec !== null && isBlockingStatus(v2Rec.status)
+  const legacyBlocking = legacyRec !== null && isBlockingStatus(legacyRec.status)
+  if (v2Blocking && legacyBlocking) {
+    return {
+      ...v2Rec,
+      status: 'quarantined',
+      quarantineReason: `Ambiguous blocking records exist for both "${v2Rec.scopeKey}" and legacy "${legacyRec.scopeKey}". Verify in JD Edwards and resolve both before continuing.`,
+    }
+  }
+  if (v2Blocking) {
+    return v2Rec
+  }
+  return legacyBlocking ? legacyRec : null
+}
+
 /**
  * Reads a synchronously persisted bulk ledger from `env.storage()` when no async `JournalStore`
  * is configured. Propagates storage read errors instead of failing open.
  */
 export function readBulkLedger(
-  specId: string,
+  scope: EffectScopeInput,
   env: StackRuntimeEnv = DEFAULT_ENV,
 ): BulkLedgerRecord | undefined {
-  if (env.journalStore !== undefined) {
+  const specId = effectScopeSpecId(scope)
+  if (specId === '' || env.journalStore !== undefined) {
     return undefined
   }
   const storage = env.storage()
   if (storage === undefined) {
     return undefined
   }
-  const raw = storage.getItem(bulkLedgerScopeKey(specId))
-  if (isPromiseLike(raw)) {
-    raw.catch(() => undefined)
+  const v2Key = bulkLedgerScopeKey(scope)
+  const legacyKey = legacyBulkLedgerScopeKey(scope)
+  const rawV2 = storage.getItem(v2Key)
+  if (isPromiseLike(rawV2)) {
+    rawV2.catch(() => undefined)
     return undefined
   }
-  const journal = decodeBulkLedgerJournal(bulkLedgerScopeKey(specId), raw)
-  return journalRecordToBulkLedger(specId, journal)
+  const rawLegacy = legacyKey !== '' ? storage.getItem(legacyKey) : null
+  if (isPromiseLike(rawLegacy)) {
+    rawLegacy.catch(() => undefined)
+    return undefined
+  }
+  const selected = selectSyncBlockingRecord(
+    decodeBulkLedgerJournal(v2Key, rawV2),
+    legacyKey !== '' ? decodeBulkLedgerJournal(legacyKey, rawLegacy) : null,
+  )
+  return journalRecordToBulkLedger(specId, selected)
 }
 
 /**
- * Reads the persisted bulk ledger through the unified `JournalStore` authority.
+ * Reads the persisted bulk ledger through the unified `JournalStore` authority with read-only
+ * legacy lookup during admission/recovery (failing closed on ambiguous dual records).
  * Propagates storage read errors rather than swallowing them as `undefined`.
  */
 export async function readBulkLedgerAsync(
-  specId: string,
+  scope: EffectScopeInput,
   env: StackRuntimeEnv = DEFAULT_ENV,
 ): Promise<BulkLedgerRecord | undefined> {
+  const specId = effectScopeSpecId(scope)
+  if (specId === '') {
+    return undefined
+  }
   const store = createStackMutationJournalStore(env)
-  const record = await store.read<BulkLedgerPayload, undefined>(bulkLedgerScopeKey(specId))
+  const { record } = await readBlockingScopeWithLegacyFallback<BulkLedgerPayload>({
+    store,
+    v2Key: bulkLedgerScopeKey(scope),
+    legacyKey: legacyBulkLedgerScopeKey(scope),
+  })
   return journalRecordToBulkLedger(specId, record)
-}
-
-function mutationKey(specId: string): string {
-  return `${MUTATION_CHECKPOINT_PREFIX}${specId}`
 }
 
 /** Extracts the immutable `(scopeKey, attemptId, revision)` claim token from a checkpoint. */
@@ -450,7 +502,11 @@ export async function resolveMutationCheckpointAsync(
       'Cannot resolve mutation checkpoint without an immutable (scopeKey, attemptId, revision) token.',
       {
         scopeKey:
-          options.checkpoint.scopeKey ?? mutationCheckpointScopeKey(options.checkpoint.specId),
+          options.checkpoint.scopeKey ??
+          mutationCheckpointScopeKey({
+            stackId: options.checkpoint.specId,
+            branchPlant: options.checkpoint.branchPlant,
+          }),
       },
     )
   }
@@ -470,26 +526,23 @@ export async function resolveMutationCheckpointAsync(
   return { resolved: true, record: attested.record }
 }
 
-function parseMutationCheckpointJson(
-  specId: string,
-  raw: string | null,
-): MutationCheckpoint | undefined {
-  const journal = decodeMutationCheckpointJournal(mutationKey(specId), raw)
-  return journalRecordToMutationCheckpoint(specId, journal)
-}
-
 export type SyncMutationCheckpointInspection =
   | { readonly kind: 'ready'; readonly checkpoint: MutationCheckpoint | undefined }
   | { readonly kind: 'async' }
 
 /**
- * Synchronously inspects `env.storage()` when no async `JournalStore` is configured.
+ * Synchronously inspects `env.storage()` when no async `JournalStore` is configured, including
+ * read-only legacy key lookup (failing closed if both current and legacy keys are blocking).
  * Propagates storage read exceptions instead of swallowing them as `undefined`.
  */
 export function inspectMutationCheckpointSync(
-  specId: string,
+  scope: EffectScopeInput,
   env: StackRuntimeEnv = DEFAULT_ENV,
 ): SyncMutationCheckpointInspection {
+  const specId = effectScopeSpecId(scope)
+  if (specId === '') {
+    return { kind: 'ready', checkpoint: undefined }
+  }
   if (env.journalStore !== undefined) {
     return { kind: 'async' }
   }
@@ -497,12 +550,23 @@ export function inspectMutationCheckpointSync(
   if (storage === undefined) {
     return { kind: 'ready', checkpoint: undefined }
   }
-  const raw = storage.getItem(mutationKey(specId))
-  if (isPromiseLike(raw)) {
-    raw.catch(() => undefined)
+  const v2Key = mutationCheckpointScopeKey(scope)
+  const legacyKey = legacyMutationCheckpointScopeKey(scope)
+  const rawV2 = storage.getItem(v2Key)
+  if (isPromiseLike(rawV2)) {
+    rawV2.catch(() => undefined)
     return { kind: 'async' }
   }
-  return { kind: 'ready', checkpoint: parseMutationCheckpointJson(specId, raw) }
+  const rawLegacy = legacyKey !== '' ? storage.getItem(legacyKey) : null
+  if (isPromiseLike(rawLegacy)) {
+    rawLegacy.catch(() => undefined)
+    return { kind: 'async' }
+  }
+  const selected = selectSyncBlockingRecord(
+    decodeMutationCheckpointJournal(v2Key, rawV2),
+    legacyKey !== '' ? decodeMutationCheckpointJournal(legacyKey, rawLegacy) : null,
+  )
+  return { kind: 'ready', checkpoint: journalRecordToMutationCheckpoint(specId, selected) }
 }
 
 /**
@@ -510,25 +574,32 @@ export function inspectMutationCheckpointSync(
  * empty, absent, or asynchronous; storage read errors propagate instead of failing open.
  */
 export function readMutationCheckpoint(
-  specId: string,
+  scope: EffectScopeInput,
   env: StackRuntimeEnv = DEFAULT_ENV,
 ): MutationCheckpoint | undefined {
-  const inspected = inspectMutationCheckpointSync(specId, env)
+  const inspected = inspectMutationCheckpointSync(scope, env)
   return inspected.kind === 'ready' ? inspected.checkpoint : undefined
 }
 
 /**
- * Reads the persisted mutation checkpoint through the unified `JournalStore` authority.
+ * Reads the persisted mutation checkpoint through the unified `JournalStore` authority with
+ * read-only legacy lookup during admission/recovery (failing closed on ambiguous dual records).
  * Propagates storage read errors rather than swallowing them as `undefined`.
  */
 export async function readMutationCheckpointAsync(
-  specId: string,
+  scope: EffectScopeInput,
   env: StackRuntimeEnv = DEFAULT_ENV,
 ): Promise<MutationCheckpoint | undefined> {
+  const specId = effectScopeSpecId(scope)
+  if (specId === '') {
+    return undefined
+  }
   const store = createStackMutationJournalStore(env)
-  const record = await store.read<MutationCheckpointPayload, undefined>(
-    mutationCheckpointScopeKey(specId),
-  )
+  const { record } = await readBlockingScopeWithLegacyFallback<MutationCheckpointPayload>({
+    store,
+    v2Key: mutationCheckpointScopeKey(scope),
+    legacyKey: legacyMutationCheckpointScopeKey(scope),
+  })
   return journalRecordToMutationCheckpoint(specId, record)
 }
 

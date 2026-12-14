@@ -25,6 +25,7 @@ import {
   enqueueOfflineMutationAsync,
   flushOfflineQueueAsync,
   offlineEntryScopeKey,
+  offlineItemScopeKey,
 } from './offline-queue.ts'
 import type { StackSpec } from './spec.ts'
 import { StackSession } from './stack-session.ts'
@@ -166,7 +167,7 @@ describe('R5.8 — Single Durable Lifecycle, JournalStore.list(prefix), Media/Pr
           discardedMidClaim = true
           // Simulate concurrent operator discard of the queued item record before dispatch executes.
           await discardOfflineEntryAsync(specId, 'non-matching-noop', baseEnv)
-          const itemKey = `e1-stacks.offline-item.${specId}.${entryId}`
+          const itemKey = offlineItemScopeKey(specId, entryId)
           const itemRec = await baseStore.read(itemKey)
           if (itemRec !== null) {
             await baseStore.clear(itemKey, itemRec.revision)
@@ -243,7 +244,7 @@ describe('R5.8 — Single Durable Lifecycle, JournalStore.list(prefix), Media/Pr
       async claim<P = unknown, O = unknown>(req: Parameters<typeof baseStore.claim>[0]) {
         if (
           failParentConfirmWrite &&
-          req.scopeKey.startsWith('e1-stacks.tx-run.') &&
+          req.scopeKey.startsWith('v2|tx-run|') &&
           JSON.stringify(req.payload).includes('"currentStepIndex":1')
         ) {
           throw new Error('Transient SQLite busy error on parent run commit')
@@ -353,7 +354,7 @@ describe('R5.8 — Single Durable Lifecycle, JournalStore.list(prefix), Media/Pr
       journalStore: baseStore,
       labelPrinter: {
         async printZpl(req) {
-          const printClaims = await baseStore.list('e1-stacks.tx-print.')
+          const printClaims = await baseStore.list('v2|tx-print|')
           if (printClaims.some((r) => r.status === 'pending')) {
             claimedBeforePrint = true
           }

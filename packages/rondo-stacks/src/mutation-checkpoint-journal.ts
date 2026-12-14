@@ -19,6 +19,13 @@ import type {
   StackRuntimeEnv,
   StackStorage,
 } from './bulk-recovery.ts'
+import {
+  effectScopeKey,
+  legacyEffectScopeSegment,
+  parseEffectScopeKey,
+  resolveEffectScope,
+  type EffectScopeInput,
+} from './scope-key.ts'
 
 // Selective `@tamesystems/durable-effects` `JournalStore` adapter for Stack mutation checkpoints,
 // bulk ledgers, transaction steps/sub-units, offline entries, and confined scripts.
@@ -31,6 +38,7 @@ export const BULK_LEDGER_PREFIX = 'e1-stacks.bulk-ledger.'
 
 export interface MutationCheckpointPayload {
   readonly specId: string
+  readonly branchPlant?: string | undefined
   readonly bindingKey: string
   readonly orchestration: string
   readonly label: string
@@ -47,6 +55,7 @@ export interface BulkLedgerPayload {
   readonly ownerId: string
   readonly ownerIdentity?: string | undefined
   readonly specId: string
+  readonly branchPlant?: string | undefined
   readonly label: string
   readonly total: number
   readonly completed: number
@@ -77,12 +86,67 @@ function fnv1aHex(input: string): string {
   return (hash >>> 0).toString(16).padStart(8, '0')
 }
 
-export function mutationCheckpointScopeKey(specId: string): string {
-  return `${MUTATION_CHECKPOINT_PREFIX}${specId}`
+export function mutationCheckpointScopeKey(scope: EffectScopeInput): string {
+  return effectScopeKey('mutation-checkpoint', scope)
 }
 
-export function bulkLedgerScopeKey(specId: string): string {
-  return `${BULK_LEDGER_PREFIX}${specId}`
+export function bulkLedgerScopeKey(scope: EffectScopeInput): string {
+  return effectScopeKey('bulk-ledger', scope)
+}
+
+/** Read-only pre-v2 legacy checkpoint key used solely during admission and recovery. */
+export function legacyMutationCheckpointScopeKey(scope: EffectScopeInput): string {
+  const seg = legacyEffectScopeSegment(scope)
+  return seg !== '' ? `${MUTATION_CHECKPOINT_PREFIX}${seg}` : ''
+}
+
+/** Read-only pre-v2 legacy bulk ledger key used solely during admission and recovery. */
+export function legacyBulkLedgerScopeKey(scope: EffectScopeInput): string {
+  const seg = legacyEffectScopeSegment(scope)
+  return seg !== '' ? `${BULK_LEDGER_PREFIX}${seg}` : ''
+}
+
+/**
+ * Reads a v2 blocking scope record with read-only fallback to its legacy key during admission
+ * and recovery. Fails closed (`ambiguous: true`) when BOTH current and legacy keys hold blocking
+ * records simultaneously so neither unresolved record is ever hidden or overwritten.
+ */
+export async function readBlockingScopeWithLegacyFallback<Payload>(options: {
+  readonly store: JournalStore
+  readonly v2Key: string
+  readonly legacyKey: string
+}): Promise<{
+  readonly record: JournalRecord<Payload, undefined> | null
+  readonly ambiguous: boolean
+}> {
+  const v2Rec = await options.store.read<Payload, undefined>(options.v2Key)
+  const legacyRec =
+    options.legacyKey !== '' && options.legacyKey !== options.v2Key
+      ? await options.store.read<Payload, undefined>(options.legacyKey)
+      : null
+  const v2Blocking = v2Rec !== null && isBlockingStatus(v2Rec.status)
+  const legacyBlocking = legacyRec !== null && isBlockingStatus(legacyRec.status)
+  if (v2Blocking && legacyBlocking) {
+    return {
+      record: {
+        ...v2Rec,
+        status: 'quarantined',
+        quarantineReason: `Ambiguous blocking records exist for both "${v2Rec.scopeKey}" and legacy "${legacyRec.scopeKey}". Verify in JD Edwards and resolve both before continuing.`,
+      },
+      ambiguous: true,
+    }
+  }
+  if (v2Blocking) {
+    return { record: v2Rec, ambiguous: false }
+  }
+  if (legacyBlocking) {
+    return { record: legacyRec, ambiguous: false }
+  }
+  return { record: null, ambiguous: false }
+}
+
+export function effectScopeSpecId(scope: EffectScopeInput): string {
+  return resolveEffectScope(scope).stackId
 }
 
 interface LegacyMutationCheckpointRaw {
@@ -319,10 +383,11 @@ function decodeLegacyStackRecord(
   scopeKey: string,
   rawJson: string,
 ): JournalRecord<unknown, undefined> | null {
-  if (scopeKey.startsWith(MUTATION_CHECKPOINT_PREFIX)) {
+  const kind = parseEffectScopeKey(scopeKey)?.kind
+  if (kind === 'mutation-checkpoint' || scopeKey.startsWith(MUTATION_CHECKPOINT_PREFIX)) {
     return decodeLegacyMutationCheckpoint(scopeKey, rawJson)
   }
-  if (scopeKey.startsWith(BULK_LEDGER_PREFIX)) {
+  if (kind === 'bulk-ledger' || scopeKey.startsWith(BULK_LEDGER_PREFIX)) {
     return decodeLegacyBulkLedger(scopeKey, rawJson)
   }
   return null
@@ -370,6 +435,7 @@ function extractOptionalCheckpointFields(
   payload: MutationCheckpointPayload,
 ): Partial<MutationCheckpoint> {
   return {
+    ...(payload.branchPlant !== undefined ? { branchPlant: payload.branchPlant } : {}),
     ...(payload.unitId !== undefined ? { unitId: payload.unitId } : {}),
     ...(payload.resolvedInputs !== undefined ? { resolvedInputs: payload.resolvedInputs } : {}),
     ...(payload.mappedPayload !== undefined ? { mappedPayload: payload.mappedPayload } : {}),
@@ -458,6 +524,9 @@ export function journalRecordToBulkLedger(
     ...token,
     ...(record.payload.ownerIdentity !== undefined
       ? { ownerIdentity: record.payload.ownerIdentity }
+      : {}),
+    ...(record.payload.branchPlant !== undefined
+      ? { branchPlant: record.payload.branchPlant }
       : {}),
     specId: record.payload.specId,
     label: record.payload.label,

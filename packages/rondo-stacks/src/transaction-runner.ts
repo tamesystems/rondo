@@ -17,6 +17,7 @@ import type { StackRuntimeEnv } from './bulk-recovery.ts'
 import { classifyThrown, isThrownNotSentRejection } from './classify.ts'
 import { invokePermittedMediaUpload } from './durable-write-capability.ts'
 import { evaluateExpr, evaluateText, readPath, type EvalContext } from './eval.ts'
+import type { TransactionExecutionEnvelope } from './execution-envelope.ts'
 import {
   bindingResultToDispatchResult,
   type InvokeBindingReplied,
@@ -31,6 +32,7 @@ import {
   captureTransactionStepOutput,
   commitJournalRunAsync,
   isJournalStepInFlight,
+  journalRunEffectScope,
   transactionBlobScopeKey,
   transactionStepScopeKey,
   updateJournalStep,
@@ -144,7 +146,9 @@ export async function stageTransactionBlobs(
 export function buildNewJournalRun(options: {
   readonly runId: string
   readonly specId: string
+  readonly branchPlant?: string | undefined
   readonly ownerIdentity?: string | undefined
+  readonly executionEnvelope?: TransactionExecutionEnvelope | undefined
   readonly transactionId: string
   readonly transaction: TransactionSpec
   readonly blobRefs: readonly JournalBlobRef[]
@@ -162,8 +166,14 @@ export function buildNewJournalRun(options: {
   return {
     runId: options.runId,
     specId: options.specId,
+    ...(options.branchPlant !== undefined && options.branchPlant.trim() !== ''
+      ? { branchPlant: options.branchPlant.trim() }
+      : {}),
     ...(options.ownerIdentity !== undefined && options.ownerIdentity !== ''
       ? { ownerIdentity: options.ownerIdentity }
+      : {}),
+    ...(options.executionEnvelope !== undefined
+      ? { executionEnvelope: options.executionEnvelope }
       : {}),
     transactionId: options.transactionId,
     label: options.transaction.label,
@@ -427,7 +437,7 @@ async function executeOrchestrationStep(
   }
   const { frozenInputs, frozenPayload } = prepared
   const store = createStackMutationJournalStore(hooks.env)
-  const scopeKey = transactionStepScopeKey(run.specId, run.runId, step.id)
+  const scopeKey = transactionStepScopeKey(journalRunEffectScope(run), run.runId, step.id)
   const prevAttempts = run.steps[stepIndex]?.attempts ?? 0
   let dispatchedRun = run
 
@@ -647,7 +657,7 @@ async function uploadSingleTransactionBlob(options: {
     return { ...halted, uploaded: false }
   }
   const blobScopeKey = transactionBlobScopeKey(
-    currentRun.specId,
+    journalRunEffectScope(currentRun),
     currentRun.runId,
     step.id,
     ref.blobId,

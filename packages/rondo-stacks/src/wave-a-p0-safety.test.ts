@@ -264,7 +264,7 @@ describe('Wave A P0 safety & integrity invariants', () => {
   it('A.3: transaction post-reply settlement write failure halts as paused_unconfirmed and refuses double-dispatch', async () => {
     const { env } = createAsyncEnv({
       failOnSet: (key, value) =>
-        key.startsWith('e1-stacks.tx-run.') && value.includes('"currentStepIndex":1'),
+        key.startsWith('v2|tx-run|') && value.includes('"currentStepIndex":1'),
     })
     const spec = makeBaseSpec({
       cards: [{ id: 'main', title: 'Main', blocks: [] }],

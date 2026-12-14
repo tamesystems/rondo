@@ -88,9 +88,9 @@
     },
     {
       "file": "packages/rondo-stacks/src/scope-key.ts",
-      "total": 14,
-      "killed": 12,
-      "crashed": 2,
+      "total": 58,
+      "killed": 51,
+      "crashed": 7,
       "compileError": 0,
       "survived": 0,
       "timeout": 0,

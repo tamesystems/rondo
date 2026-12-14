@@ -108,6 +108,7 @@ export async function dispatchGuardedJdeWrite<T>(
 
       const unit = createPreparedDispatchUnit({
         specId,
+        branchPlant: ticket.branchPlant,
         bindingKey: options.bindingKey,
         orchestration: options.orchestration,
         label: options.label,

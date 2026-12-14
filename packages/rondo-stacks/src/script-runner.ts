@@ -14,6 +14,7 @@ import { invokeMutation, invokeQuery, type InvokeBindingReplied } from './invoke
 import { createUniqueToken } from './mutation-checkpoint-journal.ts'
 import { buildOrchestrationPayload } from './payload.ts'
 import { createPreparedDispatchUnit, dispatchPreparedMutation } from './prepared-dispatch.ts'
+import { effectScopeKey } from './scope-key.ts'
 import type { MutationBinding, OrchestrationBinding, StackScript, StackSpec } from './spec.ts'
 
 // Confined Level 4 scripting ("Modern HyperTalk") backed by `anomalyco/psychoscript`.
@@ -23,7 +24,6 @@ import type { MutationBinding, OrchestrationBinding, StackScript, StackSpec } fr
 
 const SCRIPT_ACTIVE_TIMEOUT_MS = 10_000
 const SCRIPT_MAX_OUTPUT_BYTES = 256_000
-const SCRIPT_CALL_SCOPE_PREFIX = 'e1-stacks.script-call.'
 
 export interface CompiledScriptCheck {
   readonly ok: boolean
@@ -51,6 +51,7 @@ export interface ScriptHostBridge {
   /** Durable runtime environment required for every mutation call inside a script. */
   readonly env?: StackRuntimeEnv | undefined
   readonly scopeId?: string | undefined
+  readonly branchPlant?: string | undefined
   readonly ownerIdentity?: string | undefined
   readonly getState: (path?: string) => unknown
   readonly setState: (key: string, value: unknown) => void
@@ -159,8 +160,14 @@ async function invokeDurableScriptMutation(options: {
   }
   const resolvedInputs = isPlainObject(rawInputs) ? rawInputs : {}
   const unit = createPreparedDispatchUnit({
-    scopeKey: `${SCRIPT_CALL_SCOPE_PREFIX}${scopeId}.${scriptRunToken}.${callIndex}`,
+    scopeKey: effectScopeKey(
+      'script-call',
+      { stackId: scopeId, branchPlant: bridge.branchPlant },
+      scriptRunToken,
+      String(callIndex),
+    ),
     specId: scopeId,
+    branchPlant: bridge.branchPlant,
     bindingKey,
     orchestration: binding.name,
     label: `${bridge.script.label}: ${binding.label}`,

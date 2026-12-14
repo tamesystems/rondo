@@ -1819,6 +1819,148 @@ function checkProtocolModelCitations(): string[] {
   return failures
 }
 
+function hasMatchingAstNode(
+  root: unknown,
+  predicate: (node: Record<string, unknown>) => boolean,
+): boolean {
+  let found = false
+  walkAstNodes(root, (node) => {
+    if (!found && predicate(node)) {
+      found = true
+    }
+  })
+  return found
+}
+
+function checkSessionScopeFabrication(): string[] {
+  const sessionPath = 'packages/rondo-stacks/src/stack-session.ts'
+  const sessionAst = parseSync(sessionPath, readFileSync(sessionPath, 'utf8'), {
+    sourceType: 'module',
+  })
+  const hasForbiddenSessionScope = hasMatchingAstNode(sessionAst.program, (node) => {
+    if (node['type'] === 'PrivateIdentifier' && node['name'] === 'effectScopeId') {
+      return true
+    }
+    if (node['type'] === 'TemplateElement') {
+      const raw = (node['value'] as { raw?: unknown } | undefined)?.raw
+      return typeof raw === 'string' && raw.includes('::mcu:')
+    }
+    return (
+      node['type'] === 'Literal' &&
+      typeof node['value'] === 'string' &&
+      node['value'].includes('::mcu:')
+    )
+  })
+  return hasForbiddenSessionScope
+    ? [
+        `${sessionPath}: ad-hoc #effectScopeId / "::mcu:" scope fabrication is forbidden (use Tier-0 scope-key.ts EffectScope)`,
+      ]
+    : []
+}
+
+function checkScopeBuilderFile(file: string, functions: readonly string[]): string[] {
+  const failures: string[] = []
+  const ast = parseSync(file, readFileSync(file, 'utf8'), { sourceType: 'module' })
+  const importsScopeKey = ast.program.body.some(
+    (stmt) =>
+      stmt.type === 'ImportDeclaration' &&
+      stmt.source.value === './scope-key.ts' &&
+      stmt.specifiers.some(
+        (s) =>
+          s.type === 'ImportSpecifier' &&
+          s.imported.type === 'Identifier' &&
+          s.imported.name === 'effectScopeKey',
+      ),
+  )
+  if (!importsScopeKey) {
+    failures.push(`${file}: must import effectScopeKey from ./scope-key.ts`)
+  }
+  for (const fnName of functions) {
+    const decl = ast.program.body.find(
+      (stmt) =>
+        stmt.type === 'ExportNamedDeclaration' &&
+        stmt.declaration?.type === 'FunctionDeclaration' &&
+        stmt.declaration.id?.name === fnName,
+    )
+    const callsEffectScopeKey =
+      decl !== undefined &&
+      hasMatchingAstNode(decl, (node) => {
+        const callee = node['callee'] as Record<string, unknown> | undefined
+        return (
+          node['type'] === 'CallExpression' &&
+          callee?.['type'] === 'Identifier' &&
+          callee['name'] === 'effectScopeKey'
+        )
+      })
+    if (!callsEffectScopeKey) {
+      failures.push(
+        `${file}: ${fnName} must delegate to Tier-0 effectScopeKey(...) instead of raw dot concatenation`,
+      )
+    }
+  }
+  return failures
+}
+
+function checkExecutionEnvelopeWiring(): string[] {
+  const txCtrlPath = 'packages/rondo-stacks/src/session-transactions.ts'
+  const txCtrlAst = parseSync(txCtrlPath, readFileSync(txCtrlPath, 'utf8'), {
+    sourceType: 'module',
+  })
+  const importedFromEnvelope = new Set<string>()
+  for (const stmt of txCtrlAst.program.body) {
+    if (stmt.type === 'ImportDeclaration' && stmt.source.value === './execution-envelope.ts') {
+      for (const s of stmt.specifiers) {
+        if (s.type === 'ImportSpecifier' && s.imported.type === 'Identifier') {
+          importedFromEnvelope.add(s.imported.name)
+        }
+      }
+    }
+  }
+  return [
+    'buildOfflineExecutionEnvelope',
+    'buildTransactionExecutionEnvelope',
+    'verifyOfflineExecutionEnvelope',
+    'verifyTransactionExecutionEnvelope',
+  ]
+    .filter((req) => !importedFromEnvelope.has(req))
+    .map((req) => `${txCtrlPath}: must import ${req} from ./execution-envelope.ts`)
+}
+
+function checkEffectScopeKeyAuthority(): string[] {
+  const buildersByFile: readonly {
+    readonly file: string
+    readonly functions: readonly string[]
+  }[] = [
+    {
+      file: 'packages/rondo-stacks/src/mutation-checkpoint-journal.ts',
+      functions: ['mutationCheckpointScopeKey', 'bulkLedgerScopeKey'],
+    },
+    {
+      file: 'packages/rondo-stacks/src/offline-queue.ts',
+      functions: ['offlineEntryScopeKey', 'offlineItemScopeKey'],
+    },
+    {
+      file: 'packages/rondo-stacks/src/mutation-journal.ts',
+      functions: [
+        'transactionRunScopeKey',
+        'transactionStepScopeKey',
+        'transactionSubUnitScopeKey',
+        'transactionBlobScopeKey',
+        'transactionPrintScopeKey',
+      ],
+    },
+    {
+      file: 'packages/rondo-stacks/src/script-runner.ts',
+      functions: [],
+    },
+  ]
+  return [
+    ...checkSessionScopeFabrication(),
+    ...buildersByFile.flatMap((spec) => checkScopeBuilderFile(spec.file, spec.functions)),
+    ...checkExecutionEnvelopeWiring(),
+  ]
+}
+
 function checkVerifiabilityLedgers(): string[] {
   const failures: string[] = [...checkTier0Purity(), ...checkProtocolModelCitations()]
   const manifest = loadTier0Manifest()
@@ -1840,6 +1982,7 @@ describe('architectural boundaries', () => {
     expect(checkClassificationAuthority()).toEqual([])
     expect(checkPureDecisionSplitAuthority()).toEqual([])
     expect(checkJournalStoreAuthority()).toEqual([])
+    expect(checkEffectScopeKeyAuthority()).toEqual([])
   })
   it('enforces the measured ratchet on ad-hoc aria-pressed and role="tab" controls outside @tamesystems/rondo-ui', () => {
     expect(checkAdhocToggleOrTabRatchet()).toEqual([])

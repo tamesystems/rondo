@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from 'vite-plus/test'
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
 import { createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
 import {
+  buildOfflineExecutionEnvelope,
   enqueueOfflineMutationAsync,
   type StackRuntimeEnv,
   type StackSpec,
@@ -189,10 +190,28 @@ describe('Phase 12 — Last-mile mobile wiring (offline UI, camera scan, ZPL pri
     const runtimeEnv = createMemoryRuntimeEnv(storage, 'device-1')
     const spec = buildPhase12Spec()
 
+    let callCount = 0
+    const { client } = createFakeOrchestrationClient((call) => {
+      callCount += 1
+      const payload = call.payload as Record<string, unknown> | undefined
+      if (payload?.['Item'] === 'BAD-LOT') {
+        return { jde__status: 'ERROR', message: 'Invalid Lot Number' }
+      }
+      return { jde__status: 'SUCCESS' }
+    })
+    const e1: EnterpriseOne = { user: { userId: 'OP1' }, client }
+    const executionEnvelope = buildOfflineExecutionEnvelope({
+      spec,
+      enterpriseOne: e1,
+      bindingKey: 'transfer',
+      binding: spec.orchestrations['transfer']!,
+    })
+
     await enqueueOfflineMutationAsync(
       {
         id: 'off-1',
         specId: spec.meta.id,
+        executionEnvelope,
         bindingKey: 'transfer',
         orchestration: 'ORCH_INVENTORY_TRANSFER',
         label: 'Transfer #1 (Bad Lot)',
@@ -207,6 +226,7 @@ describe('Phase 12 — Last-mile mobile wiring (offline UI, camera scan, ZPL pri
       {
         id: 'off-2',
         specId: spec.meta.id,
+        executionEnvelope,
         bindingKey: 'transfer',
         orchestration: 'ORCH_INVENTORY_TRANSFER',
         label: 'Transfer #2 (Good)',
@@ -217,17 +237,6 @@ describe('Phase 12 — Last-mile mobile wiring (offline UI, camera scan, ZPL pri
       },
       runtimeEnv,
     )
-
-    let callCount = 0
-    const { client } = createFakeOrchestrationClient((call) => {
-      callCount += 1
-      const payload = call.payload as Record<string, unknown> | undefined
-      if (payload?.['Item'] === 'BAD-LOT') {
-        return { jde__status: 'ERROR', message: 'Invalid Lot Number' }
-      }
-      return { jde__status: 'SUCCESS' }
-    })
-    const e1: EnterpriseOne = { user: { userId: 'OP1' }, client }
 
     const root = createRoot()
     await act(async () => {

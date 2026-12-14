@@ -37,7 +37,12 @@ import {
   type StackDraftRecord,
 } from './draft-store.ts'
 import { evaluateScanMatch } from './scan-match.ts'
-import { buildStackScopeKey, resolveStackScope } from './scope-key.ts'
+import {
+  buildStackScopeKey,
+  resolveStackScope,
+  sameEffectScope,
+  type EffectScope,
+} from './scope-key.ts'
 import {
   defaultStackRuntimeEnv,
   inspectMutationCheckpointSync,
@@ -515,7 +520,9 @@ export class StackSession {
       previewBlobUrls: this.#previewBlobUrls,
       isDisposed: () => this.#disposed,
       getSpec: () => this.#spec,
-      getActiveSpecId: () => this.#effectScopeId(),
+      getActiveSpecId: () => this.#activeSpecId,
+      getActiveBranchPlant: () => this.#branchPlant,
+      getActiveEffectScope: () => this.#effectScope(),
       getActiveHostIdentity: () => this.#activeHostIdentity,
       getEnterpriseOne: () => this.#e1,
       getState: () => this.#state,
@@ -667,7 +674,9 @@ export class StackSession {
     const runSeq = options?.advanceRunSeq === false ? this.#runSeq : ++this.#runSeq
     const ticketId = ++this.#workTicketSeq
     this.#activeWorkTicketId = ticketId
-    const capturedScopeId = this.#effectScopeId()
+    const capturedScopeId = this.#activeSpecId
+    const capturedBranchPlant = this.#branchPlant
+    const capturedEffectScope = this.#effectScope()
     const capturedOwnerIdentity = this.#activeHostIdentity
     const capturedSpec = this.#spec
     const capturedE1 = this.#e1
@@ -681,6 +690,8 @@ export class StackSession {
       epoch,
       runSeq,
       scopeId: capturedScopeId,
+      branchPlant: capturedBranchPlant,
+      effectScope: capturedEffectScope,
       ownerIdentity: capturedOwnerIdentity,
       spec: capturedSpec,
       e1: capturedE1,
@@ -770,14 +781,13 @@ export class StackSession {
     }
   }
 
-  #effectScopeId(): string {
-    if (this.#activeSpecId === '') {
-      return ''
+  #effectScope(): EffectScope | undefined {
+    const stackId = this.#activeSpecId.trim()
+    if (stackId === '') {
+      return undefined
     }
     const cleanBranch = this.#branchPlant?.trim() ?? ''
-    return cleanBranch !== ''
-      ? `${this.#activeSpecId}::mcu:${encodeURIComponent(cleanBranch)}`
-      : this.#activeSpecId
+    return cleanBranch !== '' ? { stackId, branchPlant: cleanBranch } : { stackId }
   }
 
   #entitlementDeniedReason(): string | undefined {
@@ -1093,9 +1103,9 @@ export class StackSession {
     this.#onChange()
   }
 
-  #startCheckpointHydration(scopeId: string, expectedEpoch: number): void {
+  #startCheckpointHydration(scope: EffectScope, expectedEpoch: number): void {
     try {
-      const inspected = inspectMutationCheckpointSync(scopeId, this.#env)
+      const inspected = inspectMutationCheckpointSync(scope, this.#env)
       if (inspected.kind === 'ready') {
         this.#checkpointHydration = 'ready'
         this.#checkpointReadError = undefined
@@ -1117,13 +1127,13 @@ export class StackSession {
     }
     this.#checkpointHydration = 'hydrating'
     this.#checkpointReadError = undefined
-    this.#checkpointHydrationPromise = this.#checkAsyncMutationCheckpoint(scopeId, expectedEpoch)
+    this.#checkpointHydrationPromise = this.#checkAsyncMutationCheckpoint(scope, expectedEpoch)
   }
 
   async #awaitCheckpointHydration(): Promise<void> {
-    const scopeId = this.#effectScopeId()
-    if (this.#checkpointHydration === 'idle' && scopeId !== '') {
-      this.#startCheckpointHydration(scopeId, this.#sessionEpoch)
+    const scope = this.#effectScope()
+    if (this.#checkpointHydration === 'idle' && scope !== undefined) {
+      this.#startCheckpointHydration(scope, this.#sessionEpoch)
     }
     if (
       this.#checkpointHydration === 'hydrating' &&
@@ -1134,14 +1144,14 @@ export class StackSession {
   }
 
   #hydrateEffectsForCurrentScope(expectedEpoch: number): void {
-    const scopeId = this.#effectScopeId()
-    if (scopeId === '') {
+    const scope = this.#effectScope()
+    if (scope === undefined) {
       return
     }
-    this.#startCheckpointHydration(scopeId, expectedEpoch)
-    void this.#checkBulkRecovery(scopeId, expectedEpoch)
-    this.#startOfflineHydration(scopeId, expectedEpoch)
-    this.#startJournalHydration(scopeId, expectedEpoch)
+    this.#startCheckpointHydration(scope, expectedEpoch)
+    void this.#checkBulkRecovery(scope, expectedEpoch)
+    this.#startOfflineHydration(scope, expectedEpoch)
+    this.#startJournalHydration(scope, expectedEpoch)
   }
 
   startCurrentCard(): void {
@@ -1691,8 +1701,8 @@ export class StackSession {
     this.#onChange()
   }
 
-  #startJournalHydration(specId: string, expectedEpoch: number): void {
-    const syncCheck = inspectJournalRunsSync(specId, this.#env)
+  #startJournalHydration(scope: EffectScope, expectedEpoch: number): void {
+    const syncCheck = inspectJournalRunsSync(scope, this.#env)
     if (syncCheck !== undefined) {
       if (syncCheck.status === 'corrupt') {
         this.#markJournalCorrupt(syncCheck.message)
@@ -1717,27 +1727,23 @@ export class StackSession {
     }
     this.#journalHydration = 'hydrating'
     this.#journalCorruptMessage = undefined
-    this.#journalHydrationPromise = this.#hydrateJournalRuns(specId, expectedEpoch)
+    this.#journalHydrationPromise = this.#hydrateJournalRuns(scope, expectedEpoch)
   }
 
   async #awaitJournalHydration(): Promise<void> {
-    const scopeId = this.#effectScopeId()
-    if (this.#journalHydration === 'idle' && scopeId !== '') {
-      this.#startJournalHydration(scopeId, this.#sessionEpoch)
+    const scope = this.#effectScope()
+    if (this.#journalHydration === 'idle' && scope !== undefined) {
+      this.#startJournalHydration(scope, this.#sessionEpoch)
     }
     if (this.#journalHydration === 'hydrating' && this.#journalHydrationPromise !== undefined) {
       await this.#journalHydrationPromise
     }
   }
 
-  async #hydrateJournalRuns(specId: string, expectedEpoch: number): Promise<void> {
+  async #hydrateJournalRuns(scope: EffectScope, expectedEpoch: number): Promise<void> {
     try {
-      const recovered = await recoverInterruptedRunsAsync(specId, this.#env)
-      if (
-        this.#disposed ||
-        this.#effectScopeId() !== specId ||
-        this.#sessionEpoch !== expectedEpoch
-      ) {
+      const recovered = await recoverInterruptedRunsAsync(scope, this.#env)
+      if (!this.#isCurrentScopeEpoch(scope, expectedEpoch)) {
         return
       }
       const visible = recovered
@@ -1754,11 +1760,7 @@ export class StackSession {
       }
       this.#onChange()
     } catch (caught: unknown) {
-      if (
-        this.#disposed ||
-        this.#effectScopeId() !== specId ||
-        this.#sessionEpoch !== expectedEpoch
-      ) {
+      if (!this.#isCurrentScopeEpoch(scope, expectedEpoch)) {
         return
       }
       this.#markJournalCorrupt(
@@ -1826,9 +1828,11 @@ export class StackSession {
     this.#onChange()
   }
 
-  #isCurrentScopeEpoch(specId: string, expectedEpoch: number): boolean {
+  #isCurrentScopeEpoch(scope: EffectScope | undefined, expectedEpoch: number): boolean {
     return (
-      !this.#disposed && this.#effectScopeId() === specId && this.#sessionEpoch === expectedEpoch
+      !this.#disposed &&
+      sameEffectScope(this.#effectScope(), scope) &&
+      this.#sessionEpoch === expectedEpoch
     )
   }
 
@@ -1848,10 +1852,10 @@ export class StackSession {
     }
   }
 
-  async #checkAsyncMutationCheckpoint(specId: string, expectedEpoch: number): Promise<void> {
+  async #checkAsyncMutationCheckpoint(scope: EffectScope, expectedEpoch: number): Promise<void> {
     try {
-      const checkpoint = await readMutationCheckpointAsync(specId, this.#env)
-      if (!this.#isCurrentScopeEpoch(specId, expectedEpoch)) {
+      const checkpoint = await readMutationCheckpointAsync(scope, this.#env)
+      if (!this.#isCurrentScopeEpoch(scope, expectedEpoch)) {
         return
       }
       this.#checkpointHydration = 'ready'
@@ -1860,7 +1864,7 @@ export class StackSession {
         this.#applyHydratedCheckpoint(checkpoint)
       }
     } catch (caught: unknown) {
-      if (!this.#isCurrentScopeEpoch(specId, expectedEpoch)) {
+      if (!this.#isCurrentScopeEpoch(scope, expectedEpoch)) {
         return
       }
       this.#markCheckpointReadError(
@@ -2241,26 +2245,26 @@ export class StackSession {
     this.#onChange()
   }
 
-  #startOfflineHydration(specId: string, expectedEpoch: number): void {
+  #startOfflineHydration(scope: EffectScope, expectedEpoch: number): void {
     this.#offlineHydration = 'hydrating'
     this.#offlineReadError = undefined
-    this.#offlineHydrationPromise = this.#hydrateOfflineQueue(specId, expectedEpoch)
+    this.#offlineHydrationPromise = this.#hydrateOfflineQueue(scope, expectedEpoch)
   }
 
   async #awaitOfflineHydration(): Promise<void> {
-    const scopeId = this.#effectScopeId()
-    if (this.#offlineHydration === 'idle' && scopeId !== '') {
-      this.#startOfflineHydration(scopeId, this.#sessionEpoch)
+    const scope = this.#effectScope()
+    if (this.#offlineHydration === 'idle' && scope !== undefined) {
+      this.#startOfflineHydration(scope, this.#sessionEpoch)
     }
     if (this.#offlineHydration === 'hydrating' && this.#offlineHydrationPromise !== undefined) {
       await this.#offlineHydrationPromise
     }
   }
 
-  async #hydrateOfflineQueue(specId: string, expectedEpoch: number): Promise<void> {
+  async #hydrateOfflineQueue(scope: EffectScope, expectedEpoch: number): Promise<void> {
     try {
-      const entries = await readOfflineQueueAsync(specId, this.#env)
-      if (!this.#isCurrentScopeEpoch(specId, expectedEpoch)) {
+      const entries = await readOfflineQueueAsync(scope, this.#env)
+      if (!this.#isCurrentScopeEpoch(scope, expectedEpoch)) {
         return
       }
       this.#offlineQueue = entries
@@ -2268,7 +2272,7 @@ export class StackSession {
       this.#offlineReadError = undefined
       this.#onChange()
     } catch (caught: unknown) {
-      if (!this.#isCurrentScopeEpoch(specId, expectedEpoch)) {
+      if (!this.#isCurrentScopeEpoch(scope, expectedEpoch)) {
         return
       }
       this.#markOfflineReadError(
@@ -2350,7 +2354,11 @@ export class StackSession {
     }
   }
 
-  #handleAcknowledgeReconcileFailure(caught: unknown, myScope: string, myEpoch: number): void {
+  #handleAcknowledgeReconcileFailure(
+    caught: unknown,
+    myScope: EffectScope | undefined,
+    myEpoch: number,
+  ): void {
     if (!this.#isCurrentScopeEpoch(myScope, myEpoch)) {
       return
     }
@@ -2358,7 +2366,7 @@ export class StackSession {
     this.#reconcileCheck = { ...this.#reconcileCheck, error: guidance }
     this.#notice = { status: 'unknown', headline: 'Could not unlock unconfirmed update', guidance }
     this.#onChange()
-    if (caught instanceof AttemptConflictError && myScope !== '') {
+    if (caught instanceof AttemptConflictError && myScope !== undefined) {
       void this.#checkAsyncMutationCheckpoint(myScope, myEpoch)
     }
   }
@@ -2386,7 +2394,7 @@ export class StackSession {
       return false
     }
     const myEpoch = this.#sessionEpoch
-    const myScope = this.#effectScopeId()
+    const myScope = this.#effectScope()
     this.#acknowledgingReconcileToken = target.tokenKey
     try {
       await resolveMutationCheckpointAsync({
@@ -2436,16 +2444,16 @@ export class StackSession {
     return { allowed: false, reason }
   }
 
-  async #checkBulkRecovery(specId: string, expectedEpoch: number): Promise<void> {
+  async #checkBulkRecovery(scope: EffectScope, expectedEpoch: number): Promise<void> {
     let recovered: BulkLedgerRecord | undefined
     try {
       recovered = await readWhileBulkIdle(
-        specId,
-        () => readBulkLedgerAsync(specId, this.#env),
+        scope,
+        () => readBulkLedgerAsync(scope, this.#env),
         this.#env,
       )
     } catch (caught: unknown) {
-      if (!this.#isCurrentScopeEpoch(specId, expectedEpoch)) {
+      if (!this.#isCurrentScopeEpoch(scope, expectedEpoch)) {
         return
       }
       this.#markCheckpointReadError(
@@ -2455,7 +2463,7 @@ export class StackSession {
       )
       return
     }
-    if (recovered !== undefined && this.#isCurrentScopeEpoch(specId, expectedEpoch)) {
+    if (recovered !== undefined && this.#isCurrentScopeEpoch(scope, expectedEpoch)) {
       this.#recoveredBulk = recovered
       this.#transitionPhase({ type: 'REQUIRE_RECONCILE' })
       this.#onChange()
@@ -2475,8 +2483,8 @@ export class StackSession {
 
   async dismissRecoveredBulk(): Promise<boolean> {
     const recovered = this.#recoveredBulk
-    const specId = this.#effectScopeId()
-    if (specId === '' || recovered === undefined) {
+    const scope = this.#effectScope()
+    if (scope === undefined || recovered === undefined) {
       return false
     }
     const expectedEpoch = this.#sessionEpoch
@@ -3611,6 +3619,7 @@ export class StackSession {
         : undefined
     const unit = createPreparedDispatchUnit({
       specId: dispatchedSpecId,
+      branchPlant: ticket.branchPlant,
       bindingKey: action.binding,
       orchestration: binding.name,
       label: binding.label,
@@ -4070,7 +4079,7 @@ export class StackSession {
     specRef: StackSpec,
     e1Ref: EnterpriseOne,
     ticket: SessionWorkTicket,
-    scopeId: string,
+    scope: EffectScope | undefined,
     ownerIdentity: string,
     item?: Record<string, unknown>,
   ): Promise<{ readonly status: JdeOutcomeStatus; readonly message: string }> {
@@ -4081,7 +4090,8 @@ export class StackSession {
         script,
         enterpriseOne: e1Ref,
         env: this.#env,
-        scopeId,
+        scopeId: scope?.stackId,
+        branchPlant: scope?.branchPlant,
         ownerIdentity,
         item,
         getState: (path) => (path === undefined ? this.#state : readPath(this.#state, path)),
@@ -4108,14 +4118,15 @@ export class StackSession {
     specRef: StackSpec,
     e1Ref: EnterpriseOne,
     inputsSummary: string,
-    dispatchedScopeId: string,
+    dispatchedScope: EffectScope,
     dispatchedOwner: string,
     ticket: SessionWorkTicket,
     startedAt: number,
     item?: Record<string, unknown>,
   ): Promise<boolean> {
     const unit = createPreparedDispatchUnit({
-      specId: dispatchedScopeId,
+      specId: dispatchedScope.stackId,
+      branchPlant: dispatchedScope.branchPlant,
       bindingKey: script.label,
       orchestration: `script:${script.label}`,
       label: script.label,
@@ -4138,7 +4149,7 @@ export class StackSession {
           specRef,
           e1Ref,
           ticket,
-          dispatchedScopeId,
+          dispatchedScope,
           dispatchedOwner,
           item,
         ),
@@ -4204,7 +4215,7 @@ export class StackSession {
     const startedAt = this.#env.now()
     const specRef = this.#spec
     const e1Ref = this.#e1
-    const dispatchedScopeId = this.#effectScopeId()
+    const dispatchedScope = this.#effectScope()
     const dispatchedOwner = this.#activeHostIdentity
     const ok = await this.#runWork<boolean>(
       'work',
@@ -4214,7 +4225,7 @@ export class StackSession {
           this.#onChange()
         })
         if (script.mutates === true) {
-          if (dispatchedScopeId === '') {
+          if (dispatchedScope === undefined) {
             ticket.commit(() => {
               this.#notice = {
                 status: 'failure',
@@ -4230,7 +4241,7 @@ export class StackSession {
             specRef,
             e1Ref,
             inputsSummary,
-            dispatchedScopeId,
+            dispatchedScope,
             dispatchedOwner,
             ticket,
             startedAt,
@@ -4242,7 +4253,7 @@ export class StackSession {
           specRef,
           e1Ref,
           ticket,
-          dispatchedScopeId,
+          dispatchedScope,
           dispatchedOwner,
           item,
         )
@@ -4482,6 +4493,7 @@ export class StackSession {
         }
         const unit = createPreparedDispatchUnit({
           specId: dispatchedScopeId,
+          branchPlant: ticket.branchPlant,
           bindingKey: `print:${action.label}`,
           orchestration: `print:${action.label}`,
           label: action.label,

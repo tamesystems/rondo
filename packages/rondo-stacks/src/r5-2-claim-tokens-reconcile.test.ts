@@ -396,11 +396,13 @@ describe('R5.2: immutable claim tokens, active-ownership reconcile guard, and li
     session.sync(spec, e1)
     session.startCurrentCard()
 
-    // 1. Successful mutating script clears its branch-scoped checkpoint (`::mcu:00030`).
+    // 1. Successful mutating script clears its branch-scoped checkpoint (`v2|mutation-checkpoint|r5-2-spec|00030`).
     const first = await session.runActions([{ type: 'runScript', scriptId: 'postViaScript' }])
     expect(first).toBe('completed')
     expect(writeCalls).toBe(1)
-    expect(await readMutationCheckpointAsync('r5-2-spec::mcu:00030', env)).toBeUndefined()
+    expect(
+      await readMutationCheckpointAsync({ stackId: 'r5-2-spec', branchPlant: '00030' }, env),
+    ).toBeUndefined()
 
     // 2. Follow-up mutation in the same branch is NOT blocked by a leaked in-flight checkpoint.
     const second = await session.runActions([
@@ -416,10 +418,14 @@ describe('R5.2: immutable claim tokens, active-ownership reconcile guard, and li
     // 3. Unknown mutating script persists a token-bound branch-scoped checkpoint and unlocks cleanly.
     throwUnknown = true
     await session.runActions([{ type: 'runScript', scriptId: 'postViaScript' }])
-    expect(session.snapshot.pendingReconcile?.scopeKey).toContain('r5-2-spec::mcu:00030')
+    expect(session.snapshot.pendingReconcile?.scopeKey).toBe(
+      'v2|mutation-checkpoint|r5-2-spec|00030',
+    )
     expect(session.snapshot.sessionPhase).toBe('reconciling')
     expect(await session.acknowledgeReconcile()).toBe(true)
-    expect(await readMutationCheckpointAsync('r5-2-spec::mcu:00030', env)).toBeUndefined()
+    expect(
+      await readMutationCheckpointAsync({ stackId: 'r5-2-spec', branchPlant: '00030' }, env),
+    ).toBeUndefined()
   })
 
   it('propagates readMutationCheckpointAsync errors and blocks StackSession mutations fail-closed', async () => {

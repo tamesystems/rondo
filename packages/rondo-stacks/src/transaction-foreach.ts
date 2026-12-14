@@ -22,6 +22,7 @@ import {
   buildForEachStepOutput,
   commitJournalRunAsync,
   isJournalStepInFlight,
+  journalRunEffectScope,
   transactionPrintScopeKey,
   transactionSubUnitScopeKey,
   updateJournalStep,
@@ -644,7 +645,12 @@ async function dispatchSingleForEachUnit(options: {
   }
 
   const store = createStackMutationJournalStore(hooks.env)
-  const scopeKey = transactionSubUnitScopeKey(run.specId, run.runId, step.id, unit.unitKey)
+  const scopeKey = transactionSubUnitScopeKey(
+    journalRunEffectScope(run),
+    run.runId,
+    step.id,
+    unit.unitKey,
+  )
   let dispatchedRun = run
   let dispatchedUnits = subUnits
 
@@ -1131,7 +1137,7 @@ export async function executePrintLabelStep(
   }
 
   const store = createStackMutationJournalStore(hooks.env)
-  const scopeKey = transactionPrintScopeKey(run.specId, run.runId, step.id)
+  const scopeKey = transactionPrintScopeKey(journalRunEffectScope(run), run.runId, step.id)
 
   let effectResult: Awaited<ReturnType<typeof dispatchPhysicalPrintEffect>>['effectResult']
   let dispatchedRun: JournalRunRecord

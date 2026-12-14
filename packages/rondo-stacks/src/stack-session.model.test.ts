@@ -320,7 +320,7 @@ function wireReply(kind: ReplyKind): unknown {
 }
 
 async function flushMicrotasks(): Promise<void> {
-  for (let i = 0; i < 96; i += 1) {
+  for (let i = 0; i < 160; i += 1) {
     await Promise.resolve()
   }
 }
@@ -458,8 +458,7 @@ function createStackSessionSut() {
         },
         read: () => {
           const snap = session.snapshot
-          const hasStoredLedger =
-            storage.getItem(`e1-stacks.bulk-ledger.${MODEL_SPEC.meta.id}`) !== null
+          const hasStoredLedger = storage.getItem(bulkLedgerScopeKey(MODEL_SPEC.meta.id)) !== null
           return {
             busy: snap.busy,
             hasPendingConfirm: snap.pendingConfirm !== undefined,

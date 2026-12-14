@@ -642,11 +642,11 @@ describe('platform-neutral Phase 1 adapters (async storage, saved queries, file 
     ])
     expect(session.snapshot.notice?.status).toBe('failure')
     expect(events).toEqual(['checkpoint-ready'])
-    expect(log.some((entry) => entry.startsWith('set:e1-stacks.mutation-checkpoint.'))).toBe(true)
+    expect(log.some((entry) => entry.startsWith('set:v2|mutation-checkpoint|'))).toBe(true)
     expect(await readMutationCheckpointAsync(spec.meta.id, env)).toBeUndefined()
     session.dispose()
 
-    // Simulate a killed Android process leaving an in-flight checkpoint in SQLite.
+    // Simulate a killed Android process leaving an in-flight legacy v0.1.0 checkpoint in SQLite.
     await storage.setItem(
       `e1-stacks.mutation-checkpoint.${spec.meta.id}`,
       JSON.stringify({

@@ -1,3 +1,4 @@
+import fc from 'fast-check'
 import { describe, expect, it } from 'vite-plus/test'
 
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
@@ -7,15 +8,25 @@ import {
   buildStackScopeKey,
   commitJournalRunAsync,
   createMemoryStackRuntimeEnv,
+  EFFECT_SCOPE_KEY_PREFIX,
+  EFFECT_SCOPE_KEY_VERSION,
+  effectScopeKey,
+  effectScopePrefix,
   hasVerifiedBranchPlant,
   inspectJournalRunsAsync,
   JournalCorruptionError,
+  legacyEffectScopeSegment,
+  matchEffectScopeKey,
   matchesStackScope,
+  parseEffectScopeKey,
   readJournalRunsAsync,
+  resolveEffectScope,
   resolveStackScope,
+  sameEffectScope,
   StackSession,
   UNSPECIFIED_BRANCH_PLANT,
   writeJournalRunsAsync,
+  type EffectScopeKind,
   type JournalRunRecord,
   type StackSpec,
 } from './core.ts'
@@ -156,5 +167,115 @@ describe('Wave 0 S0.1 — fail-closed journal & canonical StackScopeKey', () => 
     ])
     const concurrentStored = await readJournalRunsAsync('stack-c', env2)
     expect(concurrentStored.map((r) => r.runId).sort()).toEqual(['c1', 'c2', 'c3'])
+  })
+
+  it('encodes, parses, and exact-matches versioned v2 effectScopeKey tuples across all kinds with zero prefix collisions', () => {
+    expect(EFFECT_SCOPE_KEY_VERSION).toBe('v2')
+    expect(EFFECT_SCOPE_KEY_PREFIX).toBe('v2|')
+
+    const allKinds: readonly EffectScopeKind[] = [
+      'mutation-checkpoint',
+      'bulk-ledger',
+      'offline-item',
+      'offline-entry',
+      'tx-run',
+      'tx-step',
+      'tx-unit',
+      'tx-blob',
+      'tx-print',
+      'script-call',
+    ]
+    for (const kind of allKinds) {
+      const k = effectScopeKey(kind, { stackId: 'recv', branchPlant: '00030' }, 'seg.1', 'seg|2')
+      expect(k.startsWith(EFFECT_SCOPE_KEY_PREFIX)).toBe(true)
+      const parsed = parseEffectScopeKey(k)
+      expect(parsed).toEqual({
+        version: 'v2',
+        kind,
+        stackId: 'recv',
+        branchPlant: '00030',
+        segments: ['seg.1', 'seg|2'],
+      })
+      expect(matchEffectScopeKey(k, kind, { stackId: 'recv', branchPlant: '00030' }, 2)).toEqual([
+        'seg.1',
+        'seg|2',
+      ])
+    }
+
+    // Cross-spec prefix isolation: `recv` vs `recv.v2` vs `recv|v2` and `*NONE` vs `00030`.
+    const recvPrefix = effectScopePrefix('tx-run', 'recv')
+    expect(recvPrefix).toBe('v2|tx-run|recv|*NONE|')
+    const recvV2Key = effectScopeKey('tx-run', 'recv.v2', 'run.1')
+    const recvPipeKey = effectScopeKey('tx-run', 'recv|v2', 'run.1')
+    const recvBranchKey = effectScopeKey('tx-run', { stackId: 'recv', branchPlant: '00030' }, 'r1')
+    expect(recvV2Key.startsWith(recvPrefix)).toBe(false)
+    expect(recvPipeKey.startsWith(recvPrefix)).toBe(false)
+    expect(recvBranchKey.startsWith(recvPrefix)).toBe(false)
+    expect(matchEffectScopeKey(recvV2Key, 'tx-run', 'recv')).toBeUndefined()
+    expect(matchEffectScopeKey(recvV2Key, 'tx-step', 'recv.v2')).toBeUndefined()
+    expect(matchEffectScopeKey(recvBranchKey, 'tx-run', 'recv')).toBeUndefined()
+    expect(matchEffectScopeKey(recvV2Key, 'tx-run', 'recv.v2', 2)).toBeUndefined()
+    expect(matchEffectScopeKey(recvV2Key, 'tx-run', 'recv.v2')).toEqual(['run.1'])
+    expect(matchEffectScopeKey('not-a-v2-key', 'tx-run', 'recv')).toBeUndefined()
+
+    // resolveEffectScope / sameEffectScope / legacyEffectScopeSegment edge cases.
+    expect(resolveEffectScope('  po-recv  ')).toEqual({
+      stackId: 'po-recv',
+      branchPlant: UNSPECIFIED_BRANCH_PLANT,
+    })
+    expect(resolveEffectScope({ stackId: ' po-recv ', branchPlant: '  ' })).toEqual({
+      stackId: 'po-recv',
+      branchPlant: UNSPECIFIED_BRANCH_PLANT,
+    })
+    expect(sameEffectScope(undefined, undefined)).toBe(true)
+    expect(sameEffectScope(undefined, 'recv')).toBe(false)
+    expect(sameEffectScope('recv', undefined)).toBe(false)
+    expect(sameEffectScope('recv', { stackId: 'recv' })).toBe(true)
+    expect(sameEffectScope('recv', { stackId: 'recv', branchPlant: '00030' })).toBe(false)
+    expect(sameEffectScope('recv', 'recv.v2')).toBe(false)
+    expect(legacyEffectScopeSegment('')).toBe('')
+    expect(legacyEffectScopeSegment('recv')).toBe('recv')
+    expect(legacyEffectScopeSegment({ stackId: 'recv', branchPlant: '00030' })).toBe(
+      'recv::mcu:00030',
+    )
+
+    // Validation & malformed key rejection.
+    expect(() => effectScopeKey('tx-run', '')).toThrow(/stackId/)
+    expect(() => effectScopeKey('tx-run', '   ')).toThrow(/stackId/)
+    expect(() => effectScopeKey('tx-run', 'recv', '   ')).toThrow(/segments/)
+    expect(parseEffectScopeKey('v1|tx-run|recv|*NONE')).toBeUndefined()
+    expect(parseEffectScopeKey('v2')).toBeUndefined()
+    expect(parseEffectScopeKey('v2|unknown-kind|recv|*NONE')).toBeUndefined()
+    expect(parseEffectScopeKey('v2|tx-run|recv')).toBeUndefined()
+    expect(parseEffectScopeKey('v2|tx-run||*NONE')).toBeUndefined()
+    expect(parseEffectScopeKey('v2|tx-run|recv|')).toBeUndefined()
+    expect(parseEffectScopeKey('v2|tx-run|recv|*NONE|')).toBeUndefined()
+    expect(parseEffectScopeKey('v2|tx-run|%E0%A4%A|*NONE')).toBeUndefined()
+    expect(parseEffectScopeKey('v2|tx-run|recv|%E0%A4%A')).toBeUndefined()
+    expect(parseEffectScopeKey('v2|tx-run|recv|*NONE|%E0%A4%A')).toBeUndefined()
+
+    // Property-based injectivity & exact round-trip across arbitrary non-blank Unicode strings.
+    const nonBlank = fc.string({ minLength: 1, maxLength: 20 }).filter((s) => s.trim() !== '')
+    fc.assert(
+      fc.property(
+        fc.constantFrom<EffectScopeKind>(...allKinds),
+        nonBlank,
+        fc.option(nonBlank, { nil: undefined }),
+        fc.array(nonBlank, { minLength: 0, maxLength: 3 }),
+        (kind, stackId, branchPlant, segments) => {
+          const scope = branchPlant !== undefined ? { stackId, branchPlant } : { stackId }
+          const encoded = effectScopeKey(kind, scope, ...segments)
+          const parsed = parseEffectScopeKey(encoded)
+          expect(parsed).toBeDefined()
+          expect(parsed?.kind).toBe(kind)
+          expect(parsed?.stackId).toBe(stackId.trim().toWellFormed())
+          expect(parsed?.branchPlant).toBe(
+            (branchPlant?.trim() || UNSPECIFIED_BRANCH_PLANT).toWellFormed(),
+          )
+          expect(parsed?.segments).toEqual(segments.map((s) => s.trim().toWellFormed()))
+        },
+      ),
+      { numRuns: 100 },
+    )
   })
 })

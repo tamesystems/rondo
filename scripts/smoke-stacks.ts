@@ -180,7 +180,9 @@ async function scenario() {
   report.recoveredText = textOf(fourth)
 
   // Late reply to removed Frame 3 must not send a 4th request or touch the ledger
-  const ledgerKey = Object.keys(sessionStorage).find((k) => k.startsWith('e1-stacks.bulk-ledger.'))
+  const ledgerKey = Object.keys(sessionStorage).find(
+    (k) => k.startsWith('v2|bulk-ledger|') || k.startsWith('e1-stacks.bulk-ledger.'),
+  )
   const ledgerBefore = ledgerKey ? sessionStorage.getItem(ledgerKey) : null
   try {
     releaseReply()

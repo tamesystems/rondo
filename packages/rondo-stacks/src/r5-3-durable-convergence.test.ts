@@ -455,7 +455,7 @@ describe('R5.3: durable-effects convergence across bulk, transactions/forEach, o
     expect(
       (await readJournalRunsAsync(txSpec.meta.id, env)).some((r) => r.runId === paused!.runId),
     ).toBe(false)
-    expect(transactionStepScopeKey('s', 'r', 'k')).toBe('e1-stacks.tx-step.s.r.k')
+    expect(transactionStepScopeKey('s', 'r', 'k')).toBe('v2|tx-step|s|*NONE|r|k')
     session2.dispose()
     session.dispose()
   })

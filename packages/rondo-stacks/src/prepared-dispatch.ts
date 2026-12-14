@@ -2,6 +2,7 @@ import {
   AttemptConflictError,
   CheckpointWriteError,
   DurabilityPolicyError,
+  isBlockingStatus,
   runDurableEffect,
   type ClaimedAttempt,
   type DispatchResult,
@@ -13,6 +14,7 @@ import {
   createStackMutationJournalStore,
   createUniqueToken,
   journalRecordToMutationCheckpoint,
+  legacyMutationCheckpointScopeKey,
   mutationCheckpointScopeKey,
   type MutationCheckpointPayload,
 } from './mutation-checkpoint-journal.ts'
@@ -26,6 +28,7 @@ export interface PreparedDispatchUnit {
   readonly unitId: string
   readonly scopeKey: string
   readonly specId: string
+  readonly branchPlant?: string | undefined
   readonly bindingKey: string
   readonly orchestration: string
   readonly label: string
@@ -43,6 +46,7 @@ export interface CreatePreparedDispatchUnitOptions {
   readonly unitId?: string | undefined
   readonly scopeKey?: string | undefined
   readonly specId: string
+  readonly branchPlant?: string | undefined
   readonly bindingKey: string
   readonly orchestration: string
   readonly label: string
@@ -111,18 +115,39 @@ export function measureUtf8Bytes(value: unknown): number {
   return bytes
 }
 
+function optionalPreparedUnitFields(
+  options: CreatePreparedDispatchUnitOptions,
+): Partial<
+  Pick<PreparedDispatchUnit, 'branchPlant' | 'baselineRows' | 'reconcileInputs' | 'ownerIdentity'>
+> {
+  const cleanBranch = options.branchPlant?.trim() ?? ''
+  return {
+    ...(cleanBranch !== '' ? { branchPlant: cleanBranch } : {}),
+    ...(options.baselineRows !== undefined
+      ? { baselineRows: freezeJsonClone(options.baselineRows) }
+      : {}),
+    ...(options.reconcileInputs !== undefined
+      ? { reconcileInputs: freezeJsonClone(options.reconcileInputs) }
+      : {}),
+    ...(options.ownerIdentity !== undefined && options.ownerIdentity !== ''
+      ? { ownerIdentity: options.ownerIdentity }
+      : {}),
+  }
+}
+
 /** Builds a frozen, immutable dispatch unit carrying exact attempted inputs, payload, and baseline. */
 export function createPreparedDispatchUnit(
   options: CreatePreparedDispatchUnitOptions,
 ): PreparedDispatchUnit {
   const unitId = options.unitId?.trim() || createUniqueToken('du')
-  const scopeKey = options.scopeKey?.trim() || mutationCheckpointScopeKey(options.specId)
+  const scopeKey =
+    options.scopeKey?.trim() ||
+    mutationCheckpointScopeKey({
+      stackId: options.specId,
+      branchPlant: options.branchPlant,
+    })
   const resolvedInputs = freezeJsonClone(options.resolvedInputs)
   const mappedPayload = freezeJsonClone(options.mappedPayload)
-  const baselineRows =
-    options.baselineRows !== undefined ? freezeJsonClone(options.baselineRows) : undefined
-  const reconcileInputs =
-    options.reconcileInputs !== undefined ? freezeJsonClone(options.reconcileInputs) : undefined
   const payloadBytes = measureUtf8Bytes(mappedPayload)
   return Object.freeze({
     unitId,
@@ -134,11 +159,7 @@ export function createPreparedDispatchUnit(
     inputsSummary: options.inputsSummary,
     resolvedInputs,
     mappedPayload,
-    ...(baselineRows !== undefined ? { baselineRows } : {}),
-    ...(reconcileInputs !== undefined ? { reconcileInputs } : {}),
-    ...(options.ownerIdentity !== undefined && options.ownerIdentity !== ''
-      ? { ownerIdentity: options.ownerIdentity }
-      : {}),
+    ...optionalPreparedUnitFields(options),
     createdAt: options.now,
     payloadBytes,
   })
@@ -150,6 +171,7 @@ export function preparedUnitToCheckpointPayload(
 ): MutationCheckpointPayload {
   return {
     specId: unit.specId,
+    ...(unit.branchPlant !== undefined ? { branchPlant: unit.branchPlant } : {}),
     bindingKey: unit.bindingKey,
     orchestration: unit.orchestration,
     label: unit.label,
@@ -206,6 +228,7 @@ function buildFallbackUnknownCheckpoint(
 ): MutationCheckpoint {
   return {
     specId: unit.specId,
+    ...(unit.branchPlant !== undefined ? { branchPlant: unit.branchPlant } : {}),
     scopeKey: record.scopeKey,
     attemptId: record.attemptId,
     revision: record.revision,
@@ -311,6 +334,26 @@ export async function dispatchPreparedMutation<T>(
   let capturedValue: T | undefined
 
   try {
+    // Read-only legacy admission gate: an unresolved legacy checkpoint for this scope MUST block
+    // new v2 claims instead of allowing concurrent dispatch across key versions.
+    const legacyKey = legacyMutationCheckpointScopeKey({
+      stackId: unit.specId,
+      branchPlant: unit.branchPlant,
+    })
+    if (legacyKey !== '' && legacyKey !== unit.scopeKey) {
+      const legacyRecord = await store.read(legacyKey)
+      if (legacyRecord !== null && isBlockingStatus(legacyRecord.status)) {
+        throw new AttemptConflictError(
+          `Blocked mutation: unresolved legacy checkpoint "${legacyKey}" must be reconciled before sending a new update.`,
+          {
+            scopeKey: legacyKey,
+            existingAttemptId: legacyRecord.attemptId,
+            existingStatus: legacyRecord.status,
+            actualRevision: legacyRecord.revision,
+          },
+        )
+      }
+    }
     const effectResult = await runDurableEffect<MutationCheckpointPayload, T>({
       store,
       scopeKey: unit.scopeKey,

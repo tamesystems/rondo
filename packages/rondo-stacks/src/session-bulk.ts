@@ -26,6 +26,7 @@ import {
   type BulkLedgerPayload,
 } from './mutation-checkpoint-journal.ts'
 import { buildOrchestrationPayload } from './payload.ts'
+import type { EffectScope } from './scope-key.ts'
 import type { SessionControllerHost, SessionWorkTicket } from './session-controller-host.ts'
 import {
   buildBulkConfirmPrompt,
@@ -187,6 +188,7 @@ async function dispatchDurableBulkRow(options: {
   readonly host: SessionControllerHost
   readonly store: JournalStore
   readonly specId: string
+  readonly branchPlant?: string | undefined
   readonly scopeKey: string
   readonly ownerIdentity: string
   readonly bulk: TableBulkActionSpec
@@ -202,6 +204,7 @@ async function dispatchDurableBulkRow(options: {
     host,
     store,
     specId,
+    branchPlant,
     scopeKey,
     ownerIdentity,
     bulk,
@@ -229,6 +232,9 @@ async function dispatchDurableBulkRow(options: {
     ownerId: host.env.ownerId,
     ...(ownerIdentity !== '' ? { ownerIdentity } : {}),
     specId,
+    ...(branchPlant !== undefined && branchPlant.trim() !== ''
+      ? { branchPlant: branchPlant.trim() }
+      : {}),
     label: bulk.label,
     total,
     completed: rowIndex + 1,
@@ -469,15 +475,15 @@ function handleBulkRowOutcome(options: {
 async function runLockedBulk(
   host: SessionControllerHost,
   ticket: SessionWorkTicket,
-  specId: string,
+  effectScope: EffectScope,
   bulk: TableBulkActionSpec,
   binding: OrchestrationBinding,
   rows: readonly Readonly<Record<string, unknown>>[],
   onSuccessClear?: () => void,
 ): Promise<{ readonly notice: ExecutionNotice; readonly runOnSuccess: boolean } | undefined> {
   const store = createStackMutationJournalStore(host.env)
-  const scopeKey = bulkLedgerScopeKey(specId)
-  const ownerIdentity = host.getActiveHostIdentity()
+  const scopeKey = bulkLedgerScopeKey(effectScope)
+  const ownerIdentity = ticket.ownerIdentity
   const state: BulkRunLoopState = {
     succeeded: 0,
     failed: 0,
@@ -510,7 +516,8 @@ async function runLockedBulk(
         ? await dispatchDurableBulkRow({
             host,
             store,
-            specId,
+            specId: effectScope.stackId,
+            branchPlant: effectScope.branchPlant,
             scopeKey,
             ownerIdentity,
             bulk,
@@ -562,6 +569,22 @@ async function runLockedBulk(
   )
 }
 
+function resolveBulkEffectScope(
+  host: SessionControllerHost,
+  fallbackSpecId: string,
+): EffectScope | undefined {
+  const existing = host.getActiveEffectScope?.()
+  if (existing !== undefined) {
+    return existing
+  }
+  const specId = host.getActiveSpecId() || fallbackSpecId
+  if (specId === '') {
+    return undefined
+  }
+  const branchPlant = host.getActiveBranchPlant?.()
+  return branchPlant !== undefined ? { stackId: specId, branchPlant } : { stackId: specId }
+}
+
 export async function executeSessionBulk(
   host: SessionControllerHost,
   bulk: TableBulkActionSpec,
@@ -570,13 +593,11 @@ export async function executeSessionBulk(
   onSuccessClear?: () => void,
 ): Promise<void> {
   const spec = host.getSpec()
-  const specId = host.getActiveSpecId() || spec?.meta.id
-  if (
-    host.isDisposed() ||
-    host.getEnterpriseOne() === undefined ||
-    spec === undefined ||
-    specId === undefined
-  ) {
+  if (host.isDisposed() || host.getEnterpriseOne() === undefined || spec === undefined) {
+    return
+  }
+  const effectScope = resolveBulkEffectScope(host, spec.meta.id)
+  if (effectScope === undefined) {
     return
   }
   if (binding.mode === 'mutation') {
@@ -599,11 +620,11 @@ export async function executeSessionBulk(
     }
   }
   const lockResult = await holdStackBulkLock(
-    specId,
+    effectScope,
     async () => {
       let unacknowledged: BulkLedgerRecord | undefined
       try {
-        unacknowledged = await readBulkLedgerAsync(specId, host.env)
+        unacknowledged = await readBulkLedgerAsync(effectScope, host.env)
       } catch (caught: unknown) {
         const detail = caught instanceof Error ? caught.message : String(caught)
         host.setNotice({
@@ -627,7 +648,15 @@ export async function executeSessionBulk(
       }
       const bulkOutcome = await host.runWork('bulk', (ticket) =>
         host.withCloseGuard(true, () =>
-          runLockedBulk(host, ticket, specId, bulk, binding, rows, onSuccessClear),
+          runLockedBulk(
+            host,
+            ticket,
+            ticket.effectScope ?? effectScope,
+            bulk,
+            binding,
+            rows,
+            onSuccessClear,
+          ),
         ),
       )
       if (bulkOutcome?.runOnSuccess === true && bulk.onSuccess !== undefined) {

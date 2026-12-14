@@ -5,6 +5,7 @@ import type { EvalContext } from './eval.ts'
 import type { TagQualityFault, TagSnapshot } from './ignition-tags.ts'
 import type { JournalRunRecord } from './mutation-journal.ts'
 import type { OfflineQueueEntry } from './offline-queue.ts'
+import type { EffectScope } from './scope-key.ts'
 import type { StackAction, StackSpec, TableBulkActionSpec } from './spec.ts'
 import type {
   ActionRunOutcome,
@@ -48,8 +49,12 @@ export interface SessionWorkTicket {
   readonly kind: SessionWorkKind
   readonly epoch: number
   readonly runSeq: number
-  /** Active branch/spec effect scope captured synchronously BEFORE the first `await`. */
+  /** Active stack ID captured synchronously BEFORE the first `await`. */
   readonly scopeId: string
+  /** Active branch/plant captured synchronously BEFORE the first `await`. */
+  readonly branchPlant?: string | undefined
+  /** Canonical `{ stackId, branchPlant }` effect scope captured synchronously BEFORE the first `await`. */
+  readonly effectScope?: EffectScope | undefined
   /** Active host/user/branch identity captured synchronously BEFORE the first `await`. */
   readonly ownerIdentity: string
   /** Active StackSpec captured synchronously BEFORE the first `await`. */
@@ -78,6 +83,8 @@ export interface SessionControllerHost {
   readonly isDisposed: () => boolean
   readonly getSpec: () => StackSpec | undefined
   readonly getActiveSpecId: () => string
+  readonly getActiveBranchPlant?: (() => string | undefined) | undefined
+  readonly getActiveEffectScope?: (() => EffectScope | undefined) | undefined
   readonly getActiveHostIdentity: () => string
   readonly getEnterpriseOne: () => EnterpriseOne | undefined
   readonly getState: () => Readonly<Record<string, unknown>>

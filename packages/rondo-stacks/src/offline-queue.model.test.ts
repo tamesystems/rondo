@@ -8,6 +8,7 @@ import {
   enqueueOfflineMutationAsync,
   flushOfflineQueueAsync,
   isOfflineConflictStatus,
+  offlineEntryScopeKey,
   readOfflineQueueAsync,
   requeueOfflineEntryAsync,
   type StackRuntimeEnv,
@@ -375,10 +376,10 @@ describe('OfflineQueue — XState v6 FIFO Durability & Conflict Barrier MBT', ()
     let dispatchCount = 0
     let claimDuringExecute = ''
     let attemptIdDuringExecute: string | undefined
+    const claimKey = offlineEntryScopeKey('spec-replay', 'off-replay-guard')
     const first = await flushOfflineQueueAsync('spec-replay', env, async (entry) => {
       dispatchCount += 1
-      claimDuringExecute =
-        rawStore.get('e1-stacks.offline-entry.spec-replay.off-replay-guard') ?? ''
+      claimDuringExecute = rawStore.get(claimKey) ?? ''
       attemptIdDuringExecute = entry.attemptId
       return { status: 'success', message: 'Confirmed in JDE' }
     })
@@ -390,16 +391,14 @@ describe('OfflineQueue — XState v6 FIFO Durability & Conflict Barrier MBT', ()
     expect(first.synced).toBe(0)
     expect(first.conflicts).toBe(1)
     // Confirmed receipt is RETAINED in JournalStore rather than dropped to 'uncertain'.
-    expect(rawStore.get('e1-stacks.offline-entry.spec-replay.off-replay-guard')).toContain(
-      '"status":"confirmed"',
-    )
+    expect(rawStore.get(claimKey)).toContain('"status":"confirmed"')
 
     // Once storage recovers, reading the queue finalizes cleanup from the retained 'confirmed'
     // receipt without demoting to 'uncertain' and NEVER re-dispatches the entry.
     failRemoval = false
     const reloaded = await readOfflineQueueAsync('spec-replay', env)
     expect(reloaded).toEqual([])
-    expect(rawStore.get('e1-stacks.offline-entry.spec-replay.off-replay-guard')).toBeUndefined()
+    expect(rawStore.get(claimKey)).toBeUndefined()
 
     const second = await flushOfflineQueueAsync('spec-replay', env, async () => {
       dispatchCount += 1
