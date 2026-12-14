@@ -5,12 +5,12 @@ import { createMachine, types } from 'xstate'
 
 import { createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
 
+import { type StackLockManager, type StackRuntimeEnv, type StackStorage } from './bulk-recovery.ts'
 import {
-  writeBulkLedgerAsync,
-  type StackLockManager,
-  type StackRuntimeEnv,
-  type StackStorage,
-} from './bulk-recovery.ts'
+  bulkLedgerScopeKey,
+  createStackMutationJournalStore,
+  createUniqueToken,
+} from './mutation-checkpoint-journal.ts'
 import type { StackSpec, TableBulkActionSpec } from './spec.ts'
 import { StackSession } from './stack-session.ts'
 
@@ -320,7 +320,7 @@ function wireReply(kind: ReplyKind): unknown {
 }
 
 async function flushMicrotasks(): Promise<void> {
-  for (let i = 0; i < 48; i += 1) {
+  for (let i = 0; i < 96; i += 1) {
     await Promise.resolve()
   }
 }
@@ -398,8 +398,12 @@ function createStackSessionSut() {
             otherFrameLocked = !otherFrameLocked
           },
           INJECT_FOREIGN_LEDGER: async () => {
-            await writeBulkLedgerAsync(
-              {
+            const store = createStackMutationJournalStore(env)
+            await store.claim({
+              scopeKey: bulkLedgerScopeKey(MODEL_SPEC.meta.id),
+              attemptId: createUniqueToken('bl-att'),
+              nextRevision: createUniqueToken('bl-rev'),
+              payload: {
                 ownerId: 'other-frame',
                 specId: MODEL_SPEC.meta.id,
                 label: 'Approve selected',
@@ -407,12 +411,12 @@ function createStackSessionSut() {
                 completed: 1,
                 succeeded: 1,
                 failed: 0,
-                status: 'pending',
-                message: 'Interrupted in another frame.',
-                updatedAt: env.now(),
               },
-              env,
-            )
+              stepIndex: 0,
+              steps: [],
+              message: 'Interrupted in another frame.',
+              nowMs: env.now(),
+            })
             session.startCurrentCard()
             await flushMicrotasks()
           },

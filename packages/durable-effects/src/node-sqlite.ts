@@ -7,11 +7,14 @@ import {
   computeSettledRecord,
   serializeCheckedRecord,
 } from './internal-utils.ts'
+import { createInProcessDispatchOwnership } from './ownership.ts'
 import {
   decodeJournalRecord,
   type ClaimRequest,
+  type ClearRecordOptions,
   type DurabilityTier,
   type EffectOutcome,
+  type JournalDispatchOwnership,
   type JournalRecord,
   type JournalRecordStatus,
   type JournalRecordVersion,
@@ -23,8 +26,10 @@ import {
 
 export type {
   ClaimRequest,
+  ClearRecordOptions,
   DurabilityTier,
   EffectOutcome,
+  JournalDispatchOwnership,
   JournalRecord,
   JournalRecordStatus,
   JournalRecordVersion,
@@ -227,6 +232,7 @@ export function createNodeSqliteJournalStore(
   const durability: DurabilityTier = options.durability ?? 'strict'
 
   const queue = new SerialQueue()
+  const ownership = createInProcessDispatchOwnership()
   let db: NodeSqliteDatabaseLike | undefined = options.database
   let initialized = false
   let closed = false
@@ -251,6 +257,7 @@ export function createNodeSqliteJournalStore(
 
   return {
     durability,
+    ownership,
     read<Payload = unknown, Output = unknown>(
       scopeKey: string,
     ): Promise<JournalRecord<Payload, Output> | null> {
@@ -313,7 +320,11 @@ export function createNodeSqliteJournalStore(
         }
       })
     },
-    clear(scopeKey: string, expectedRevision: string): Promise<void> {
+    clear(
+      scopeKey: string,
+      expectedRevision: string,
+      clearOptions?: ClearRecordOptions,
+    ): Promise<void> {
       return queue.run(async () => {
         try {
           assertValidScopeKey(scopeKey)
@@ -321,7 +332,12 @@ export function createNodeSqliteJournalStore(
           withImmediateTransaction(conn, () => {
             const raw = readRawRow(conn, tableName, scopeKey)
             const existing = raw === null ? null : decodeJournalRecord(scopeKey, raw)
-            assertCanClearRecord(scopeKey, existing, expectedRevision)
+            assertCanClearRecord(
+              scopeKey,
+              existing,
+              expectedRevision,
+              clearOptions?.allowQuarantined === true,
+            )
             conn.prepare(`DELETE FROM "${tableName}" WHERE scope_key = ?`).run(scopeKey)
           })
         } catch (caught: unknown) {

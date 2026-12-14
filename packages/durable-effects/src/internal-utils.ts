@@ -176,11 +176,16 @@ export function computeSettledRecord<Payload, Output>(
   }
 }
 
-/** Validates clear preconditions against `existing`. */
+/**
+ * Validates clear preconditions against `existing`.
+ * Only terminal (`'confirmed'` / `'rejected'`) records may be cleared directly unless
+ * `allowQuarantined` is explicitly enabled to discard a `'quarantined'` record.
+ */
 export function assertCanClearRecord(
   scopeKey: string,
   existing: JournalRecord<unknown, unknown> | null,
   expectedRevision: string,
+  allowQuarantined = false,
 ): void {
   if (existing === null || existing.revision !== expectedRevision) {
     throw new AttemptConflictError(`Revision mismatch while clearing scope "${scopeKey}".`, {
@@ -190,6 +195,20 @@ export function assertCanClearRecord(
       expectedRevision,
       actualRevision: existing?.revision,
     })
+  }
+  const isTerminal = existing.status === 'confirmed' || existing.status === 'rejected'
+  const canDiscardQuarantined = allowQuarantined && existing.status === 'quarantined'
+  if (!isTerminal && !canDiscardQuarantined) {
+    throw new AttemptConflictError(
+      `Cannot clear non-terminal ${existing.status} record on scope "${scopeKey}".`,
+      {
+        scopeKey,
+        existingAttemptId: existing.attemptId,
+        existingStatus: existing.status,
+        expectedRevision,
+        actualRevision: existing.revision,
+      },
+    )
   }
 }
 

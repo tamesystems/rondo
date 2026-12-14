@@ -7,11 +7,14 @@ import {
   computeSettledRecord,
   serializeCheckedRecord,
 } from './internal-utils.ts'
+import { createInProcessDispatchOwnership } from './ownership.ts'
 import {
   decodeJournalRecord,
   type ClaimRequest,
+  type ClearRecordOptions,
   type DurabilityTier,
   type EffectOutcome,
+  type JournalDispatchOwnership,
   type JournalRecord,
   type JournalRecordStatus,
   type JournalRecordVersion,
@@ -23,8 +26,10 @@ import {
 
 export type {
   ClaimRequest,
+  ClearRecordOptions,
   DurabilityTier,
   EffectOutcome,
+  JournalDispatchOwnership,
   JournalRecord,
   JournalRecordStatus,
   JournalRecordVersion,
@@ -198,6 +203,17 @@ function wrapExpoError(caught: unknown, scopeKey?: string): never {
   })
 }
 
+const expoDatabaseOwnership = new WeakMap<ExpoSqliteDatabaseLike, Map<string, number>>()
+
+function getExpoOwnershipCounts(database: ExpoSqliteDatabaseLike): Map<string, number> {
+  let counts = expoDatabaseOwnership.get(database)
+  if (counts === undefined) {
+    counts = new Map<string, number>()
+    expoDatabaseOwnership.set(database, counts)
+  }
+  return counts
+}
+
 /**
  * Creates a `JournalStore` backed by an `expo-sqlite` database configured with
  * `PRAGMA journal_mode = WAL` and `PRAGMA synchronous = FULL`.
@@ -214,6 +230,7 @@ export function createExpoSqliteJournalStore(
   const busyTimeoutMs = validateBusyTimeout(options?.busyTimeoutMs ?? DEFAULT_BUSY_TIMEOUT_MS)
 
   const queue = new SerialQueue()
+  const ownership = createInProcessDispatchOwnership(getExpoOwnershipCounts(database))
   let initialized = false
 
   async function ensureReady(): Promise<void> {
@@ -225,6 +242,7 @@ export function createExpoSqliteJournalStore(
 
   return {
     durability: 'best-effort',
+    ownership,
     read<Payload = unknown, Output = unknown>(
       scopeKey: string,
     ): Promise<JournalRecord<Payload, Output> | null> {
@@ -303,7 +321,11 @@ export function createExpoSqliteJournalStore(
         }
       })
     },
-    clear(scopeKey: string, expectedRevision: string): Promise<void> {
+    clear(
+      scopeKey: string,
+      expectedRevision: string,
+      clearOptions?: ClearRecordOptions,
+    ): Promise<void> {
       return queue.run(async () => {
         try {
           assertValidScopeKey(scopeKey)
@@ -311,7 +333,12 @@ export function createExpoSqliteJournalStore(
           await runExclusiveTransaction(database, async () => {
             const raw = await readRawRowAsync(database, tableName, scopeKey)
             const existing = raw === null ? null : decodeJournalRecord(scopeKey, raw)
-            assertCanClearRecord(scopeKey, existing, expectedRevision)
+            assertCanClearRecord(
+              scopeKey,
+              existing,
+              expectedRevision,
+              clearOptions?.allowQuarantined === true,
+            )
             await database.runAsync(`DELETE FROM "${tableName}" WHERE scope_key = ?`, scopeKey)
           })
         } catch (caught: unknown) {

@@ -1,14 +1,11 @@
 import {
-  AttemptConflictError,
   buildLegacyJournalRecord,
   createKeyValueJournalStore,
+  createLayeredJournalStore,
   decodeJournalRecord,
-  encodeJournalRecord,
   isBlockingStatus,
-  type ClaimRequest,
   type JournalRecord,
   type JournalStore,
-  type SettleRequest,
 } from '@tamesystems/durable-effects'
 import { createIndexedDbJournalStore } from '@tamesystems/durable-effects/indexeddb'
 
@@ -470,24 +467,6 @@ export function journalRecordToBulkLedger(
   }
 }
 
-/** Encodes a `MutationCheckpoint` as a v1 `@tamesystems/durable-effects` `JournalRecord` JSON string. */
-export function encodeMutationCheckpointAsJournal(record: MutationCheckpoint): string {
-  const scopeKey = record.scopeKey ?? mutationCheckpointScopeKey(record.specId)
-  const attemptId = record.attemptId ?? createUniqueToken('att')
-  const revision = record.revision ?? createUniqueToken('rev')
-  const journalRecord = buildLegacyJournalRecord({
-    scopeKey,
-    attemptId,
-    revision,
-    status: record.status === 'pending' ? 'pending' : 'uncertain',
-    payload: toCheckpointPayload(record),
-    message: record.message,
-    createdAtMs: record.updatedAt,
-    updatedAtMs: record.updatedAt,
-  })
-  return encodeJournalRecord(journalRecord)
-}
-
 const browserJournalCache = new Map<string, JournalStore>()
 
 function resolveDefaultBrowserNamespace(): string {
@@ -561,68 +540,9 @@ function createEnvKeyValueJournalStore(
   })
 }
 
-/**
- * Wraps a primary `JournalStore` so unresolved or corrupt legacy `v0.1.0` records persisted in
- * `env.storage()` continue to block new claims under the exact same admission authority.
- */
 function withLegacyStorageAdmission(primary: JournalStore, env: StackRuntimeEnv): JournalStore {
   const legacyStore = createEnvKeyValueJournalStore(env, 'e1-stacks.legacy-claim.')
-  return {
-    durability: primary.durability,
-    async read<Payload = unknown, Output = unknown>(
-      scopeKey: string,
-    ): Promise<JournalRecord<Payload, Output> | null> {
-      const found = await primary.read<Payload, Output>(scopeKey)
-      if (found !== null) {
-        return found
-      }
-      return legacyStore.read<Payload, Output>(scopeKey)
-    },
-    async claim<Payload = unknown, Output = unknown>(
-      request: ClaimRequest<Payload>,
-    ): Promise<JournalRecord<Payload, Output>> {
-      const legacy = await legacyStore.read(request.scopeKey)
-      if (legacy !== null && isBlockingStatus(legacy.status)) {
-        throw new AttemptConflictError(
-          `Scope "${request.scopeKey}" is locked by unresolved legacy ${legacy.status} attempt "${legacy.attemptId}".`,
-          {
-            scopeKey: request.scopeKey,
-            existingAttemptId: legacy.attemptId,
-            existingStatus: legacy.status,
-            expectedRevision: request.expectedRevision,
-            actualRevision: legacy.revision,
-          },
-        )
-      }
-      return primary.claim<Payload, Output>(request)
-    },
-    async settle<Payload = unknown, Output = unknown>(
-      request: SettleRequest<Output>,
-    ): Promise<JournalRecord<Payload, Output>> {
-      const found = await primary.read(request.scopeKey)
-      if (found !== null) {
-        return primary.settle<Payload, Output>(request)
-      }
-      const legacy = await legacyStore.read(request.scopeKey)
-      if (legacy !== null) {
-        return legacyStore.settle<Payload, Output>(request)
-      }
-      return primary.settle<Payload, Output>(request)
-    },
-    async clear(scopeKey: string, expectedRevision: string): Promise<void> {
-      const found = await primary.read(scopeKey)
-      if (found !== null) {
-        await primary.clear(scopeKey, expectedRevision)
-        return
-      }
-      const legacy = await legacyStore.read(scopeKey)
-      if (legacy !== null) {
-        await legacyStore.clear(scopeKey, expectedRevision)
-        return
-      }
-      await primary.clear(scopeKey, expectedRevision)
-    },
-  }
+  return createLayeredJournalStore(primary, legacyStore)
 }
 
 /**

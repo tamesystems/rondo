@@ -1,7 +1,6 @@
 import {
   AttemptConflictError,
-  isBlockingStatus,
-  reconcileAttempt,
+  attestAttempt,
   type JournalRecord,
   type JournalRecordStatus,
   type JournalStore,
@@ -300,21 +299,6 @@ export async function readWhileBulkIdle<T>(
   }
 }
 
-function bulkLedgerPayloadOf(record: BulkLedgerRecord): BulkLedgerPayload {
-  return {
-    ownerId: record.ownerId,
-    ...(record.ownerIdentity !== undefined && record.ownerIdentity !== ''
-      ? { ownerIdentity: record.ownerIdentity }
-      : {}),
-    specId: record.specId,
-    label: record.label,
-    total: record.total,
-    completed: record.completed,
-    succeeded: record.succeeded,
-    failed: record.failed,
-  }
-}
-
 /** Extracts the immutable `(scopeKey, attemptId, revision)` claim token from a bulk ledger. */
 export function bulkLedgerTokenOf(ledger: BulkLedgerRecord): MutationCheckpointToken | undefined {
   const { scopeKey, attemptId, revision } = ledger
@@ -331,113 +315,6 @@ export function bulkLedgerTokenOf(ledger: BulkLedgerRecord): MutationCheckpointT
   return { scopeKey, attemptId, revision }
 }
 
-async function claimBulkLedgerInJournalStore(
-  store: JournalStore,
-  scopeKey: string,
-  record: BulkLedgerRecord,
-): Promise<JournalRecord<BulkLedgerPayload, undefined>> {
-  const attemptId = record.attemptId?.trim() || createUniqueToken('bl-att')
-  return store.claim<BulkLedgerPayload, undefined>({
-    scopeKey,
-    attemptId,
-    nextRevision: createUniqueToken('bl-rev'),
-    payload: bulkLedgerPayloadOf(record),
-    stepIndex: 0,
-    steps: [],
-    message: record.message,
-    nowMs: record.updatedAt,
-  })
-}
-
-async function settleUncertainBulkLedgerInJournalStore(
-  store: JournalStore,
-  scopeKey: string,
-  existing: JournalRecord<BulkLedgerPayload, undefined> | null,
-  record: BulkLedgerRecord,
-): Promise<JournalRecord<BulkLedgerPayload, undefined>> {
-  if (existing !== null && existing.status === 'pending') {
-    return store.settle<BulkLedgerPayload, undefined>({
-      scopeKey,
-      attemptId: record.attemptId ?? existing.attemptId,
-      expectedRevision: record.revision ?? existing.revision,
-      nextRevision: createUniqueToken('bl-rev'),
-      status: 'uncertain',
-      message: record.message,
-      nowMs: record.updatedAt,
-    })
-  }
-  if (existing !== null && isBlockingStatus(existing.status)) {
-    return existing
-  }
-  if (existing !== null) {
-    await store.clear(scopeKey, existing.revision)
-  }
-  const claimed = await claimBulkLedgerInJournalStore(store, scopeKey, record)
-  return store.settle<BulkLedgerPayload, undefined>({
-    scopeKey,
-    attemptId: claimed.attemptId,
-    expectedRevision: claimed.revision,
-    nextRevision: createUniqueToken('bl-rev'),
-    status: 'uncertain',
-    message: record.message,
-    nowMs: record.updatedAt,
-  })
-}
-
-/**
- * Persists a bulk recovery ledger record through the unified `JournalStore` authority and returns
- * the committed `BulkLedgerRecord` carrying its `(scopeKey, attemptId, revision)` claim token.
- * Fails closed on quota/storage errors or existing blocking claims instead of swallowing them.
- */
-export async function writeBulkLedgerAsync(
-  record: BulkLedgerRecord,
-  env: StackRuntimeEnv = DEFAULT_ENV,
-): Promise<BulkLedgerRecord> {
-  const store = createStackMutationJournalStore(env)
-  const scopeKey = record.scopeKey?.trim() || bulkLedgerScopeKey(record.specId)
-  const existing = await store.read<BulkLedgerPayload, undefined>(scopeKey)
-  let saved: JournalRecord<BulkLedgerPayload, undefined>
-  if (record.status === 'pending') {
-    if (existing !== null && isBlockingStatus(existing.status)) {
-      throw new AttemptConflictError(
-        'Cannot claim a new bulk ledger while an unresolved batch record exists.',
-        {
-          scopeKey,
-          existingAttemptId: existing.attemptId,
-          existingStatus: existing.status,
-          actualRevision: existing.revision,
-        },
-      )
-    }
-    if (existing !== null) {
-      await store.clear(scopeKey, existing.revision)
-    }
-    saved = await claimBulkLedgerInJournalStore(store, scopeKey, record)
-  } else {
-    saved = await settleUncertainBulkLedgerInJournalStore(store, scopeKey, existing, record)
-  }
-  return (
-    journalRecordToBulkLedger(record.specId, saved) ?? {
-      ...record,
-      scopeKey: saved.scopeKey,
-      attemptId: saved.attemptId,
-      revision: saved.revision,
-    }
-  )
-}
-
-/**
- * Revision-checked bulk ledger clear. Requires the exact `(scopeKey, attemptId, revision)` token
- * and fails closed with `AttemptConflictError` / `CheckpointWriteError` on mismatch or I/O error.
- */
-export async function clearBulkLedgerByTokenAsync(
-  token: MutationCheckpointToken,
-  env: StackRuntimeEnv = DEFAULT_ENV,
-): Promise<void> {
-  const store = createStackMutationJournalStore(env)
-  await store.clear(token.scopeKey, token.revision)
-}
-
 export interface ResolveBulkLedgerOptions {
   readonly ledger: BulkLedgerRecord
   readonly verdict?: 'confirmed' | 'absent' | undefined
@@ -447,7 +324,7 @@ export interface ResolveBulkLedgerOptions {
 
 /**
  * Resolves an unresolved or quarantined `BulkLedgerRecord` strictly bound to its immutable
- * `(scopeKey, attemptId, revision)` claim token via `@tamesystems/durable-effects` `reconcileAttempt`.
+ * `(scopeKey, attemptId, revision)` claim token via `@tamesystems/durable-effects` `attestAttempt`.
  */
 export async function resolveBulkLedgerAsync(options: ResolveBulkLedgerOptions): Promise<{
   readonly resolved: true
@@ -464,33 +341,18 @@ export async function resolveBulkLedgerAsync(options: ResolveBulkLedgerOptions):
     )
   }
   const store = createStackMutationJournalStore(env)
-  if (options.ledger.status === 'quarantined' || options.ledger.quarantined === true) {
-    await store.clear(token.scopeKey, token.revision)
-    return { resolved: true, record: null }
-  }
-  const verdict = options.verdict ?? 'absent'
-  const reconciled = await reconcileAttempt<BulkLedgerPayload, unknown>({
+  const isQuarantined =
+    options.ledger.status === 'quarantined' || options.ledger.quarantined === true
+  const attested = await attestAttempt<BulkLedgerPayload, unknown>({
     store,
-    scopeKey: token.scopeKey,
-    attemptId: token.attemptId,
-    expectedRevision: token.revision,
+    token,
+    verdict: isQuarantined ? 'discard-quarantined' : (options.verdict ?? 'absent'),
+    message: options.message ?? 'Operator acknowledged bulk recovery notice.',
     allowBestEffortMutations: env.mutationDurability === 'accept-best-effort',
-    releaseMode: verdict === 'absent' ? 'clear' : 'reject',
     clock: env.now,
     createId: () => createUniqueToken('bl-rev'),
-    reconciler: async () => ({
-      verdict,
-      message: options.message ?? 'Operator acknowledged bulk recovery notice.',
-    }),
   })
-  if (verdict === 'confirmed' && reconciled.record !== null) {
-    try {
-      await store.clear(token.scopeKey, reconciled.record.revision)
-    } catch {
-      // Settled `confirmed` records are non-blocking.
-    }
-  }
-  return { resolved: true, record: reconciled.record }
+  return { resolved: true, record: attested.record }
 }
 
 /**
@@ -560,133 +422,6 @@ export function mutationCheckpointTokenKey(checkpoint: MutationCheckpoint): stri
     : undefined
 }
 
-function checkpointPayloadOf(record: MutationCheckpoint): MutationCheckpointPayload {
-  return {
-    specId: record.specId,
-    bindingKey: record.bindingKey,
-    orchestration: record.orchestration,
-    label: record.label,
-    inputsSummary: record.inputsSummary,
-    ...(record.unitId !== undefined ? { unitId: record.unitId } : {}),
-    ...(record.resolvedInputs !== undefined ? { resolvedInputs: record.resolvedInputs } : {}),
-    ...(record.mappedPayload !== undefined ? { mappedPayload: record.mappedPayload } : {}),
-    ...(record.baselineRows !== undefined ? { baselineRows: record.baselineRows } : {}),
-    ...(record.reconcileInputs !== undefined ? { reconcileInputs: record.reconcileInputs } : {}),
-    ...(record.ownerIdentity !== undefined ? { ownerIdentity: record.ownerIdentity } : {}),
-  }
-}
-
-async function claimCheckpointInJournalStore(
-  store: JournalStore,
-  scopeKey: string,
-  record: MutationCheckpoint,
-): Promise<JournalRecord<MutationCheckpointPayload, undefined>> {
-  const attemptId = record.attemptId?.trim() || record.unitId?.trim() || createUniqueToken('att')
-  return store.claim<MutationCheckpointPayload, undefined>({
-    scopeKey,
-    attemptId,
-    nextRevision: createUniqueToken('rev'),
-    payload: checkpointPayloadOf(record),
-    stepIndex: 0,
-    steps: [],
-    message: record.message,
-    nowMs: record.updatedAt,
-  })
-}
-
-async function settleUnknownCheckpointInJournalStore(
-  store: JournalStore,
-  scopeKey: string,
-  existing: JournalRecord<MutationCheckpointPayload, undefined> | null,
-  record: MutationCheckpoint,
-): Promise<JournalRecord<MutationCheckpointPayload, undefined>> {
-  if (existing !== null && existing.status === 'pending') {
-    return store.settle<MutationCheckpointPayload, undefined>({
-      scopeKey,
-      attemptId: record.attemptId ?? existing.attemptId,
-      expectedRevision: record.revision ?? existing.revision,
-      nextRevision: createUniqueToken('rev'),
-      status: 'uncertain',
-      message: record.message,
-      nowMs: record.updatedAt,
-    })
-  }
-  if (existing !== null && isBlockingStatus(existing.status)) {
-    return existing
-  }
-  if (existing !== null) {
-    await store.clear(scopeKey, existing.revision)
-  }
-  const claimed = await claimCheckpointInJournalStore(store, scopeKey, record)
-  return store.settle<MutationCheckpointPayload, undefined>({
-    scopeKey,
-    attemptId: claimed.attemptId,
-    expectedRevision: claimed.revision,
-    nextRevision: createUniqueToken('rev'),
-    status: 'uncertain',
-    message: record.message,
-    nowMs: record.updatedAt,
-  })
-}
-
-async function writeMutationCheckpointToJournalStore(
-  store: JournalStore,
-  record: MutationCheckpoint,
-): Promise<JournalRecord<MutationCheckpointPayload, undefined>> {
-  const scopeKey = record.scopeKey?.trim() || mutationCheckpointScopeKey(record.specId)
-  const existing = await store.read<MutationCheckpointPayload, undefined>(scopeKey)
-  if (record.status === 'pending') {
-    if (existing !== null && isBlockingStatus(existing.status)) {
-      throw new AttemptConflictError(
-        'Cannot claim a new mutation checkpoint while an unresolved checkpoint exists.',
-        {
-          scopeKey,
-          existingAttemptId: existing.attemptId,
-          existingStatus: existing.status,
-          actualRevision: existing.revision,
-        },
-      )
-    }
-    if (existing !== null) {
-      await store.clear(scopeKey, existing.revision)
-    }
-    return claimCheckpointInJournalStore(store, scopeKey, record)
-  }
-  return settleUnknownCheckpointInJournalStore(store, scopeKey, existing, record)
-}
-
-/**
- * Persists a single-mutation checkpoint through the unified `JournalStore` authority and returns
- * the committed `MutationCheckpoint` carrying its `(scopeKey, attemptId, revision)` claim token.
- */
-export async function writeMutationCheckpointAsync(
-  record: MutationCheckpoint,
-  env: StackRuntimeEnv = DEFAULT_ENV,
-): Promise<MutationCheckpoint> {
-  const store = createStackMutationJournalStore(env)
-  const saved = await writeMutationCheckpointToJournalStore(store, record)
-  return (
-    journalRecordToMutationCheckpoint(record.specId, saved) ?? {
-      ...record,
-      scopeKey: saved.scopeKey,
-      attemptId: saved.attemptId,
-      revision: saved.revision,
-    }
-  )
-}
-
-/**
- * Revision-checked checkpoint clear. Requires the exact `(scopeKey, attemptId, revision)` token
- * and fails closed with `AttemptConflictError` / `CheckpointWriteError` on mismatch or I/O error.
- */
-export async function clearMutationCheckpointByTokenAsync(
-  token: MutationCheckpointToken,
-  env: StackRuntimeEnv = DEFAULT_ENV,
-): Promise<void> {
-  const store = createStackMutationJournalStore(env)
-  await store.clear(token.scopeKey, token.revision)
-}
-
 export interface ResolveMutationCheckpointOptions {
   readonly checkpoint: MutationCheckpoint
   readonly verdict: 'confirmed' | 'absent'
@@ -697,7 +432,7 @@ export interface ResolveMutationCheckpointOptions {
 
 /**
  * Resolves an unresolved or quarantined `MutationCheckpoint` strictly bound to its immutable
- * `(scopeKey, attemptId, revision)` claim token via `@tamesystems/durable-effects` `reconcileAttempt`.
+ * `(scopeKey, attemptId, revision)` claim token via `@tamesystems/durable-effects` `attestAttempt`.
  * Throws `AttemptConflictError` if the token is missing, stale, or still actively dispatching.
  */
 export async function resolveMutationCheckpointAsync(
@@ -718,33 +453,19 @@ export async function resolveMutationCheckpointAsync(
     )
   }
   const store = createStackMutationJournalStore(env)
-  if (options.checkpoint.status === 'quarantined' || options.checkpoint.quarantined === true) {
-    await store.clear(token.scopeKey, token.revision)
-    return { resolved: true, record: null }
-  }
-  const reconciled = await reconcileAttempt<MutationCheckpointPayload, unknown>({
+  const isQuarantined =
+    options.checkpoint.status === 'quarantined' || options.checkpoint.quarantined === true
+  const attested = await attestAttempt<MutationCheckpointPayload, unknown>({
     store,
-    scopeKey: token.scopeKey,
-    attemptId: token.attemptId,
-    expectedRevision: token.revision,
+    token,
+    verdict: isQuarantined ? 'discard-quarantined' : options.verdict,
+    evidence: options.evidence,
+    message: options.message,
     allowBestEffortMutations: env.mutationDurability === 'accept-best-effort',
-    releaseMode: options.verdict === 'absent' ? 'clear' : 'reject',
     clock: env.now,
     createId: () => createUniqueToken('rev'),
-    reconciler: async () => ({
-      verdict: options.verdict,
-      evidence: options.evidence,
-      message: options.message,
-    }),
   })
-  if (options.verdict === 'confirmed' && reconciled.record !== null) {
-    try {
-      await store.clear(token.scopeKey, reconciled.record.revision)
-    } catch {
-      // Settled `confirmed` records are already non-blocking; cleanup failure never reopens a write.
-    }
-  }
-  return { resolved: true, record: reconciled.record }
+  return { resolved: true, record: attested.record }
 }
 
 function parseMutationCheckpointJson(

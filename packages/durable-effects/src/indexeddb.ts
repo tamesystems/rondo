@@ -7,11 +7,14 @@ import {
   computeSettledRecord,
   serializeCheckedRecord,
 } from './internal-utils.ts'
+import { createLockManagerDispatchOwnership } from './ownership.ts'
 import {
   decodeJournalRecord,
   type ClaimRequest,
+  type ClearRecordOptions,
   type DurabilityTier,
   type EffectOutcome,
+  type JournalDispatchOwnership,
   type JournalRecord,
   type JournalRecordStatus,
   type JournalRecordVersion,
@@ -23,8 +26,10 @@ import {
 
 export type {
   ClaimRequest,
+  ClearRecordOptions,
   DurabilityTier,
   EffectOutcome,
+  JournalDispatchOwnership,
   JournalRecord,
   JournalRecordStatus,
   JournalRecordVersion,
@@ -127,7 +132,10 @@ export interface IndexedDbFactoryLike {
 export interface WebLockManagerLike {
   request<T>(
     name: string,
-    options: { readonly mode?: 'exclusive' | 'shared' | undefined },
+    options: {
+      readonly mode?: 'exclusive' | 'shared' | undefined
+      readonly ifAvailable?: boolean | undefined
+    },
     callback: (lock: unknown) => Promise<T> | T,
   ): Promise<T>
 }
@@ -475,6 +483,10 @@ export function createIndexedDbJournalStore(
     config
 
   const mutex = new KeyedMutex()
+  const ownership = createLockManagerDispatchOwnership({
+    locks: () => locks,
+    lockPrefix: `durable-effects:dispatch:${databaseName}:${namespace}:`,
+  })
   let dbPromise: Promise<IndexedDbDatabaseLike> | undefined
   let closed = false
 
@@ -513,9 +525,32 @@ export function createIndexedDbJournalStore(
     })
   }
 
+  function runScopedMutation<T>(
+    scopeKey: string,
+    decide: (currentRaw: string | null) => IdbMutationDecision<T>,
+  ): Promise<T> {
+    return withScopeLock(scopeKey, async () => {
+      try {
+        assertValidScopeKey(scopeKey)
+        const db = await ensureDatabase(scopeKey)
+        return await runAtomicIdbMutation<T>(
+          db,
+          storeName,
+          scopedStorageKey(scopeKey),
+          scopeKey,
+          strictTransactions,
+          decide,
+        )
+      } catch (caught: unknown) {
+        wrapIndexedDbError(caught, scopeKey)
+      }
+    })
+  }
+
   return {
     durability,
     namespace,
+    ownership,
     read<Payload = unknown, Output = unknown>(
       scopeKey: string,
     ): Promise<JournalRecord<Payload, Output> | null> {
@@ -533,76 +568,39 @@ export function createIndexedDbJournalStore(
     claim<Payload = unknown, Output = unknown>(
       request: ClaimRequest<Payload>,
     ): Promise<JournalRecord<Payload, Output>> {
-      return withScopeLock(request.scopeKey, async () => {
-        try {
-          assertValidScopeKey(request.scopeKey)
-          const db = await ensureDatabase(request.scopeKey)
-          return await runAtomicIdbMutation<JournalRecord<Payload, Output>>(
-            db,
-            storeName,
-            scopedStorageKey(request.scopeKey),
-            request.scopeKey,
-            strictTransactions,
-            (currentRaw) => {
-              const existing =
-                currentRaw === null ? null : decodeJournalRecord(request.scopeKey, currentRaw)
-              const next = computeClaimRecord<Payload, Output>(existing, request)
-              const encoded = serializeCheckedRecord(request.scopeKey, next)
-              return { action: 'put', value: encoded, result: next }
-            },
-          )
-        } catch (caught: unknown) {
-          wrapIndexedDbError(caught, request.scopeKey)
-        }
+      return runScopedMutation<JournalRecord<Payload, Output>>(request.scopeKey, (currentRaw) => {
+        const existing =
+          currentRaw === null ? null : decodeJournalRecord(request.scopeKey, currentRaw)
+        const next = computeClaimRecord<Payload, Output>(existing, request)
+        const encoded = serializeCheckedRecord(request.scopeKey, next)
+        return { action: 'put', value: encoded, result: next }
       })
     },
     settle<Payload = unknown, Output = unknown>(
       request: SettleRequest<Output>,
     ): Promise<JournalRecord<Payload, Output>> {
-      return withScopeLock(request.scopeKey, async () => {
-        try {
-          assertValidScopeKey(request.scopeKey)
-          const db = await ensureDatabase(request.scopeKey)
-          return await runAtomicIdbMutation<JournalRecord<Payload, Output>>(
-            db,
-            storeName,
-            scopedStorageKey(request.scopeKey),
-            request.scopeKey,
-            strictTransactions,
-            (currentRaw) => {
-              const existing =
-                currentRaw === null ? null : decodeJournalRecord(request.scopeKey, currentRaw)
-              const next = computeSettledRecord<Payload, Output>(existing, request)
-              const encoded = serializeCheckedRecord(request.scopeKey, next)
-              return { action: 'put', value: encoded, result: next }
-            },
-          )
-        } catch (caught: unknown) {
-          wrapIndexedDbError(caught, request.scopeKey)
-        }
+      return runScopedMutation<JournalRecord<Payload, Output>>(request.scopeKey, (currentRaw) => {
+        const existing =
+          currentRaw === null ? null : decodeJournalRecord(request.scopeKey, currentRaw)
+        const next = computeSettledRecord<Payload, Output>(existing, request)
+        const encoded = serializeCheckedRecord(request.scopeKey, next)
+        return { action: 'put', value: encoded, result: next }
       })
     },
-    clear(scopeKey: string, expectedRevision: string): Promise<void> {
-      return withScopeLock(scopeKey, async () => {
-        try {
-          assertValidScopeKey(scopeKey)
-          const db = await ensureDatabase(scopeKey)
-          await runAtomicIdbMutation<void>(
-            db,
-            storeName,
-            scopedStorageKey(scopeKey),
-            scopeKey,
-            strictTransactions,
-            (currentRaw) => {
-              const existing =
-                currentRaw === null ? null : decodeJournalRecord(scopeKey, currentRaw)
-              assertCanClearRecord(scopeKey, existing, expectedRevision)
-              return { action: 'delete', result: undefined }
-            },
-          )
-        } catch (caught: unknown) {
-          wrapIndexedDbError(caught, scopeKey)
-        }
+    clear(
+      scopeKey: string,
+      expectedRevision: string,
+      clearOptions?: ClearRecordOptions,
+    ): Promise<void> {
+      return runScopedMutation<void>(scopeKey, (currentRaw) => {
+        const existing = currentRaw === null ? null : decodeJournalRecord(scopeKey, currentRaw)
+        assertCanClearRecord(
+          scopeKey,
+          existing,
+          expectedRevision,
+          clearOptions?.allowQuarantined === true,
+        )
+        return { action: 'delete', result: undefined }
       })
     },
     async close(): Promise<void> {

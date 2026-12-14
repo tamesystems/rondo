@@ -29,6 +29,11 @@ export interface ClaimRequest<Payload = unknown> {
 }
 
 // @public
+export interface ClearRecordOptions {
+    readonly allowQuarantined?: boolean | undefined;
+}
+
+// @public
 export interface ConformanceRunSummary {
     // (undocumented)
     readonly caseNames: readonly string[];
@@ -86,6 +91,12 @@ export type FaultTrigger = boolean | (() => boolean | Error);
 
 // @public
 export function getJournalStoreConformanceCases(createStore: ConformanceStoreFactory): readonly ConformanceTestCase[];
+
+// @public
+export interface JournalDispatchOwnership {
+    hold<T>(key: string, work: () => Promise<T>): Promise<T>;
+    isHeld(key: string): boolean | Promise<boolean>;
+}
 
 // @public
 export interface JournalRecord<Payload = unknown, Output = unknown> {
@@ -149,8 +160,9 @@ export type JournalStepStatus = "pending" | "confirmed" | "rejected" | "uncertai
 // @public
 export interface JournalStore {
     claim<Payload = unknown, Output = unknown>(request: ClaimRequest<Payload>): Promise<JournalRecord<Payload, Output>>;
-    clear(scopeKey: string, expectedRevision: string): Promise<void>;
+    clear(scopeKey: string, expectedRevision: string, options?: ClearRecordOptions): Promise<void>;
     readonly durability: DurabilityTier;
+    readonly ownership?: JournalDispatchOwnership | undefined;
     read<Payload = unknown, Output = unknown>(scopeKey: string): Promise<JournalRecord<Payload, Output> | null>;
     settle<Payload = unknown, Output = unknown>(request: SettleRequest<Output>): Promise<JournalRecord<Payload, Output>>;
 }

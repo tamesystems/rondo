@@ -4,8 +4,9 @@ import { createRoot, type Root, type TestInstance } from 'test-renderer'
 import { describe, expect, it } from 'vite-plus/test'
 
 import {
+  createPreparedDispatchUnit,
+  dispatchPreparedMutation,
   readMutationCheckpointAsync,
-  writeMutationCheckpointAsync,
   type StackSpec,
 } from '@tamesystems/rondo-stacks/core'
 
@@ -135,19 +136,25 @@ describe('Android Player durable SQLite StackRuntimeEnv', () => {
     expect(env.journalStore?.durability).toBe('best-effort')
     expect(env.mutationDurability).toBe('accept-best-effort')
 
-    await writeMutationCheckpointAsync(
-      {
-        specId: 'transfer-app',
-        bindingKey: 'postTransfer',
-        orchestration: 'ORCH_INVENTORY_TRANSFER',
-        label: 'Post Transfer',
-        inputsSummary: 'Item=4012, Qty=5',
-        status: 'pending',
-        message: 'Awaiting JD Edwards confirmation.',
-        updatedAt: Date.now(),
-      },
+    const unit = createPreparedDispatchUnit({
+      specId: 'transfer-app',
+      bindingKey: 'postTransfer',
+      orchestration: 'ORCH_INVENTORY_TRANSFER',
+      label: 'Post Transfer',
+      inputsSummary: 'Item=4012, Qty=5',
+      resolvedInputs: { Item: '4012', Qty: 5 },
+      mappedPayload: { inputs: [] },
+      now: Date.now(),
+    })
+    const dispatched = await dispatchPreparedMutation({
+      unit,
       env,
-    )
+      send: async () => {
+        throw new Error('Network dropped before confirmation')
+      },
+      classify: () => ({ status: 'unknown', message: 'Awaiting JD Edwards confirmation.' }),
+    })
+    expect(dispatched.outcome).toBe('uncertain')
 
     // Simulate app restart reading back from the same durable SQLite file
     const storage = createSqliteStackStorage(db)

@@ -5,7 +5,6 @@ import {
   runDurableEffect,
   type DispatchResult,
   type JournalRecord,
-  type JournalStore,
 } from '@tamesystems/durable-effects'
 import type { MutationCheckpoint, StackRuntimeEnv } from './bulk-recovery.ts'
 import { isThrownNotSentRejection, type JdeOutcomeStatus } from './classify.ts'
@@ -225,18 +224,6 @@ function buildFallbackUnknownCheckpoint(
   }
 }
 
-async function bestEffortClearSettled(
-  store: JournalStore,
-  scopeKey: string,
-  revision: string,
-): Promise<void> {
-  try {
-    await store.clear(scopeKey, revision)
-  } catch {
-    // Settled `confirmed`/`rejected` records are non-blocking; cleanup errors never reopen a write.
-  }
-}
-
 function classifyPreClaimError(caught: unknown): {
   readonly outcome: 'blocked'
   readonly error: unknown
@@ -267,17 +254,15 @@ function classifyDispatchReply<T>(
   return { outcome: 'uncertain', message: classified.message }
 }
 
-async function projectDurableEffectResult<T>(options: {
+function projectDurableEffectResult<T>(options: {
   readonly unit: PreparedDispatchUnit
   readonly env: StackRuntimeEnv
-  readonly store: JournalStore
   readonly effectResult: Awaited<ReturnType<typeof runDurableEffect<MutationCheckpointPayload, T>>>
   readonly capturedValue: T | undefined
   readonly abortedBeforeSend: boolean
-}): Promise<DispatchPreparedMutationResult<T>> {
-  const { unit, env, store, effectResult, capturedValue, abortedBeforeSend } = options
+}): DispatchPreparedMutationResult<T> {
+  const { unit, env, effectResult, capturedValue, abortedBeforeSend } = options
   if (effectResult.outcome === 'confirmed') {
-    await bestEffortClearSettled(store, unit.scopeKey, effectResult.record.revision)
     return {
       outcome: 'confirmed',
       value: effectResult.output,
@@ -285,7 +270,6 @@ async function projectDurableEffectResult<T>(options: {
     }
   }
   if (effectResult.outcome === 'rejected') {
-    await bestEffortClearSettled(store, unit.scopeKey, effectResult.record.revision)
     return {
       outcome: 'rejected',
       notSent: abortedBeforeSend || effectResult.error !== undefined,
@@ -334,6 +318,7 @@ export async function dispatchPreparedMutation<T>(
       attemptId: unit.unitId,
       payload: preparedUnitToCheckpointPayload(unit),
       allowBestEffortMutations: env.mutationDurability === 'accept-best-effort',
+      retainTerminal: false,
       clock: env.now,
       createId: () => createUniqueToken('rev'),
       isRejectedError: isThrownNotSentRejection,
@@ -354,7 +339,6 @@ export async function dispatchPreparedMutation<T>(
     return projectDurableEffectResult({
       unit,
       env,
-      store,
       effectResult,
       capturedValue,
       abortedBeforeSend,

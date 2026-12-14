@@ -6,6 +6,7 @@ import {
   DurabilityPolicyError,
   JOURNAL_RECORD_VERSION,
   QuarantinedRecordError,
+  attestAttempt,
   decodeJournalRecord,
   isAttemptConflictError,
   isCheckpointWriteError,
@@ -89,7 +90,7 @@ describe('decodeJournalRecord and quarantine', () => {
     expect(wrongScope.quarantineReason).toContain('scopeKey')
   })
 
-  it('allows explicit clear of a quarantined record only with its exact revision', async () => {
+  it('blocks direct store.clear on quarantined records and clears only via attestAttempt discard-quarantined with exact token', async () => {
     const store = createMemoryJournalStore()
     store.seedRawRecord('legacy:1', '{"schemaVersion":0}')
 
@@ -97,7 +98,43 @@ describe('decodeJournalRecord and quarantine', () => {
     expect(quarantined?.status).toBe('quarantined')
 
     await expect(store.clear('legacy:1', 'wrong-rev')).rejects.toSatisfy(isAttemptConflictError)
-    await store.clear('legacy:1', quarantined!.revision)
+    await expect(store.clear('legacy:1', quarantined!.revision)).rejects.toSatisfy(
+      isAttemptConflictError,
+    )
+    await expect(
+      attestAttempt({
+        store,
+        token: {
+          scopeKey: 'legacy:1',
+          attemptId: quarantined!.attemptId,
+          revision: 'wrong-rev',
+        },
+        verdict: 'discard-quarantined',
+      }),
+    ).rejects.toSatisfy(isAttemptConflictError)
+    await expect(
+      attestAttempt({
+        store,
+        token: {
+          scopeKey: 'legacy:1',
+          attemptId: quarantined!.attemptId,
+          revision: quarantined!.revision,
+        },
+        verdict: 'absent',
+      }),
+    ).rejects.toSatisfy(isAttemptConflictError)
+
+    const discarded = await attestAttempt({
+      store,
+      token: {
+        scopeKey: 'legacy:1',
+        attemptId: quarantined!.attemptId,
+        revision: quarantined!.revision,
+      },
+      verdict: 'discard-quarantined',
+    })
+    expect(discarded.verdict).toBe('discard-quarantined')
+    expect(discarded.released).toBe(true)
     expect(await store.read('legacy:1')).toBeNull()
   })
 })
@@ -217,6 +254,95 @@ describe('runDurableEffect', () => {
     ).rejects.toSatisfy(isDurabilityPolicyError)
     expect(dispatched).toBe(false)
     expect(await store.read('eff:policy')).toBeNull()
+  })
+
+  it('clears terminal records automatically when retainTerminal is false while keeping uncertain records intact', async () => {
+    const store = createMemoryJournalStore()
+    const confirmed = await runDurableEffect({
+      store,
+      scopeKey: 'eff:retain-false-ok',
+      payload: { n: 1 },
+      retainTerminal: false,
+      dispatch: async () => ({ outcome: 'confirmed', output: 'ok' }),
+    })
+    expect(confirmed.outcome).toBe('confirmed')
+    expect(await store.read('eff:retain-false-ok')).toBeNull()
+
+    const rejected = await runDurableEffect({
+      store,
+      scopeKey: 'eff:retain-false-rej',
+      payload: { n: 2 },
+      retainTerminal: false,
+      dispatch: async () => ({ outcome: 'rejected', dispatch: 'sent', message: 'Denied' }),
+    })
+    expect(rejected.outcome).toBe('rejected')
+    expect(await store.read('eff:retain-false-rej')).toBeNull()
+
+    const uncertain = await runDurableEffect({
+      store,
+      scopeKey: 'eff:retain-false-unc',
+      payload: { n: 3 },
+      retainTerminal: false,
+      dispatch: async () => ({ outcome: 'uncertain', message: 'Timeout' }),
+    })
+    expect(uncertain.outcome).toBe('uncertain')
+    expect((await store.read('eff:retain-false-unc'))?.status).toBe('uncertain')
+  })
+})
+
+describe('attestAttempt', () => {
+  it('requires exact non-empty (scopeKey, attemptId, revision) token, enforces terminal-only clear, and checks active dispatch ownership', async () => {
+    const store = createMemoryJournalStore()
+    const unc = await runDurableEffect({
+      store,
+      scopeKey: 'att:1',
+      payload: { order: 1 },
+      dispatch: async () => ({ outcome: 'uncertain', message: 'Timed out' }),
+    })
+
+    // Direct store.clear on uncertain record must fail closed.
+    await expect(store.clear('att:1', unc.record.revision)).rejects.toSatisfy(
+      isAttemptConflictError,
+    )
+
+    // Missing/blank token fields fail closed.
+    await expect(
+      attestAttempt({
+        store,
+        token: { scopeKey: 'att:1', attemptId: '', revision: unc.record.revision },
+        verdict: 'absent',
+      }),
+    ).rejects.toSatisfy(isAttemptConflictError)
+
+    // discard-quarantined rejects non-quarantined records.
+    await expect(
+      attestAttempt({
+        store,
+        token: {
+          scopeKey: 'att:1',
+          attemptId: unc.record.attemptId,
+          revision: unc.record.revision,
+        },
+        verdict: 'discard-quarantined',
+      }),
+    ).rejects.toSatisfy(isAttemptConflictError)
+
+    // Attesting confirmed settles and clears terminal record by default.
+    const confirmed = await attestAttempt({
+      store,
+      token: {
+        scopeKey: 'att:1',
+        attemptId: unc.record.attemptId,
+        revision: unc.record.revision,
+      },
+      verdict: 'confirmed',
+      evidence: { doc: 'SO-1' },
+      message: 'Verified in JDE',
+    })
+    expect(confirmed.verdict).toBe('confirmed')
+    expect(confirmed.released).toBe(true)
+    expect(confirmed.record).toBeNull()
+    expect(await store.read('att:1')).toBeNull()
   })
 })
 

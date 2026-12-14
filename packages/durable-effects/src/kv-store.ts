@@ -1,15 +1,18 @@
-import { CheckpointWriteError } from './errors.ts'
+import { AttemptConflictError, CheckpointWriteError } from './errors.ts'
 import {
   KeyedMutex,
   assertCanClearRecord,
   assertValidScopeKey,
   computeClaimRecord,
   computeSettledRecord,
+  isBlockingStatus,
   serializeCheckedRecord,
 } from './internal-utils.ts'
+import { createLockManagerDispatchOwnership } from './ownership.ts'
 import {
   decodeJournalRecord,
   type ClaimRequest,
+  type ClearRecordOptions,
   type JournalRecord,
   type JournalStore,
   type SettleRequest,
@@ -71,9 +74,25 @@ export interface KeyValueJournalStoreOptions {
   readonly legacyDecode?: LegacyJournalRecordDecoder | undefined
 }
 
-// Share one KeyedMutex per underlying storage object so separate `createKeyValueJournalStore`
-// handles pointing at the same backing storage serialize concurrent same-scope operations.
+// Share one KeyedMutex and fallback ownership map per underlying storage object so separate
+// `createKeyValueJournalStore` handles pointing at the same backing storage coordinate safely.
 const storageMutexes = new WeakMap<object, KeyedMutex>()
+const storageFallbackOwnership = new WeakMap<object, Map<string, number>>()
+
+function getFallbackOwnershipFor(
+  storage: KeyValueStorageLike | undefined,
+  fallback: Map<string, number>,
+): Map<string, number> {
+  if (storage === undefined) {
+    return fallback
+  }
+  let counts = storageFallbackOwnership.get(storage)
+  if (counts === undefined) {
+    counts = new Map<string, number>()
+    storageFallbackOwnership.set(storage, counts)
+  }
+  return counts
+}
 
 function resolveStorage(
   source: KeyValueJournalStoreOptions['storage'],
@@ -171,8 +190,14 @@ function decodeStoredRecord<Payload, Output>(
  */
 export function createKeyValueJournalStore(options: KeyValueJournalStoreOptions): JournalStore {
   const fallbackMutex = new KeyedMutex()
+  const fallbackCounts = new Map<string, number>()
   const lockPrefix = options.lockPrefix ?? DEFAULT_LOCK_PREFIX
   const legacyDecode = options.legacyDecode
+  const ownership = createLockManagerDispatchOwnership({
+    locks: () => resolveLocks(options.locks),
+    lockPrefix: `${lockPrefix}dispatch.`,
+    fallbackCounts: () => getFallbackOwnershipFor(resolveStorage(options.storage), fallbackCounts),
+  })
 
   const runSerialized = <T>(
     scopeKey: string,
@@ -194,6 +219,7 @@ export function createKeyValueJournalStore(options: KeyValueJournalStoreOptions)
 
   return {
     durability: 'best-effort',
+    ownership,
     read<Payload = unknown, Output = unknown>(
       scopeKey: string,
     ): Promise<JournalRecord<Payload, Output> | null> {
@@ -242,7 +268,11 @@ export function createKeyValueJournalStore(options: KeyValueJournalStoreOptions)
         return next
       })
     },
-    clear(scopeKey: string, expectedRevision: string): Promise<void> {
+    clear(
+      scopeKey: string,
+      expectedRevision: string,
+      clearOptions?: ClearRecordOptions,
+    ): Promise<void> {
       return runSerialized(scopeKey, async (storage) => {
         assertValidScopeKey(scopeKey)
         if (storage === undefined) {
@@ -250,9 +280,92 @@ export function createKeyValueJournalStore(options: KeyValueJournalStoreOptions)
         }
         const raw = await readRawFromStorage(storage, scopeKey)
         const existing = decodeStoredRecord(scopeKey, raw, legacyDecode)
-        assertCanClearRecord(scopeKey, existing, expectedRevision)
+        assertCanClearRecord(
+          scopeKey,
+          existing,
+          expectedRevision,
+          clearOptions?.allowQuarantined === true,
+        )
         await removeRawFromStorage(storage, scopeKey)
       })
+    },
+  }
+}
+
+/**
+ * Wraps a primary `JournalStore` with a read/admission/recovery fallback `legacy` store so
+ * unresolved or quarantined legacy records continue to block new claims and resolve cleanly
+ * through the exact same `JournalStore` and dispatch ownership port.
+ *
+ * @public
+ */
+export function createLayeredJournalStore(
+  primary: JournalStore,
+  legacy: JournalStore,
+): JournalStore {
+  return {
+    get durability() {
+      return primary.durability
+    },
+    get ownership() {
+      return primary.ownership
+    },
+    async read<Payload = unknown, Output = unknown>(
+      scopeKey: string,
+    ): Promise<JournalRecord<Payload, Output> | null> {
+      const found = await primary.read<Payload, Output>(scopeKey)
+      if (found !== null) {
+        return found
+      }
+      return legacy.read<Payload, Output>(scopeKey)
+    },
+    async claim<Payload = unknown, Output = unknown>(
+      request: ClaimRequest<Payload>,
+    ): Promise<JournalRecord<Payload, Output>> {
+      const legacyRecord = await legacy.read(request.scopeKey)
+      if (legacyRecord !== null && isBlockingStatus(legacyRecord.status)) {
+        throw new AttemptConflictError(
+          `Scope "${request.scopeKey}" is locked by unresolved legacy ${legacyRecord.status} attempt "${legacyRecord.attemptId}".`,
+          {
+            scopeKey: request.scopeKey,
+            existingAttemptId: legacyRecord.attemptId,
+            existingStatus: legacyRecord.status,
+            expectedRevision: request.expectedRevision,
+            actualRevision: legacyRecord.revision,
+          },
+        )
+      }
+      return primary.claim<Payload, Output>(request)
+    },
+    async settle<Payload = unknown, Output = unknown>(
+      request: SettleRequest<Output>,
+    ): Promise<JournalRecord<Payload, Output>> {
+      const found = await primary.read(request.scopeKey)
+      if (found !== null) {
+        return primary.settle<Payload, Output>(request)
+      }
+      const legacyRecord = await legacy.read(request.scopeKey)
+      if (legacyRecord !== null) {
+        return legacy.settle<Payload, Output>(request)
+      }
+      return primary.settle<Payload, Output>(request)
+    },
+    async clear(
+      scopeKey: string,
+      expectedRevision: string,
+      clearOptions?: ClearRecordOptions,
+    ): Promise<void> {
+      const found = await primary.read(scopeKey)
+      if (found !== null) {
+        await primary.clear(scopeKey, expectedRevision, clearOptions)
+        return
+      }
+      const legacyRecord = await legacy.read(scopeKey)
+      if (legacyRecord !== null) {
+        await legacy.clear(scopeKey, expectedRevision, clearOptions)
+        return
+      }
+      await primary.clear(scopeKey, expectedRevision, clearOptions)
     },
   }
 }

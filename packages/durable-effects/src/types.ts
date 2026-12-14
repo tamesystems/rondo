@@ -163,6 +163,48 @@ export type Reconciler<Payload = unknown, Evidence = unknown> = (
 ) => Promise<ReconcileResult<Evidence>>
 
 /**
+ * Immutable claim token binding an attempt strictly to its persisted
+ * `(scopeKey, attemptId, revision)` identity.
+ *
+ * @public
+ */
+export interface AttemptToken {
+  readonly scopeKey: string
+  readonly attemptId: string
+  readonly revision: string
+}
+
+/**
+ * Optional modifiers for `JournalStore.clear`.
+ *
+ * @public
+ */
+export interface ClearRecordOptions {
+  /**
+   * Explicitly permits deleting a `'quarantined'` corrupt/legacy record.
+   * Non-terminal `'pending'` and `'uncertain'` records are NEVER clearable directly.
+   */
+  readonly allowQuarantined?: boolean | undefined
+}
+
+/**
+ * Backend-scoped dispatch ownership port held for the lifetime of an active remote dispatch.
+ *
+ * Implementations bind ownership to the shared storage backend (Web Locks for browser
+ * IndexedDB/KV stores, Gateway lock leases for Ignition, or a backend-scoped map for
+ * single-process SQLite/memory stores) so separate handles, wrappers, frames, or tabs
+ * observe active dispatch ownership and release it automatically on completion or crash.
+ *
+ * @public
+ */
+export interface JournalDispatchOwnership {
+  /** Holds exclusive active-dispatch ownership for `key` across `work`. */
+  hold<T>(key: string, work: () => Promise<T>): Promise<T>
+  /** Returns true when `key` is actively held by any handle on the same backend. */
+  isHeld(key: string): boolean | Promise<boolean>
+}
+
+/**
  * Storage port enforcing atomic claim, revision-checked settlement, and fail-closed corruption
  * quarantine. Generic key-value `getItem`/`setItem` pairs are insufficient to implement this port.
  *
@@ -171,6 +213,11 @@ export type Reconciler<Payload = unknown, Evidence = unknown> = (
 export interface JournalStore {
   /** Declared durability tier verified by `@tamesystems/durable-effects/testing`. */
   readonly durability: DurabilityTier
+  /**
+   * Optional backend-scoped active-dispatch ownership port used by `runDurableEffect`,
+   * `runDurableSteps`, `reconcileAttempt`, and `attestAttempt`.
+   */
+  readonly ownership?: JournalDispatchOwnership | undefined
   /**
    * Reads the persisted record for `scopeKey`, returning `null` if absent.
    * Undecodable or unknown-version records MUST be returned with `status: 'quarantined'`
@@ -195,10 +242,11 @@ export interface JournalStore {
     request: SettleRequest<Output>,
   ): Promise<JournalRecord<Payload, Output>>
   /**
-   * Atomically removes the record for `scopeKey` if and only if its revision matches
-   * `expectedRevision`. Rejects with `AttemptConflictError` otherwise.
+   * Atomically removes a terminal (`'confirmed'` or `'rejected'`) record for `scopeKey` if and
+   * only if its revision matches `expectedRevision` (or a `'quarantined'` record when
+   * `options.allowQuarantined` is true). Rejects with `AttemptConflictError` otherwise.
    */
-  clear(scopeKey: string, expectedRevision: string): Promise<void>
+  clear(scopeKey: string, expectedRevision: string, options?: ClearRecordOptions): Promise<void>
 }
 
 const VALID_RECORD_STATUSES: ReadonlySet<string> = new Set([

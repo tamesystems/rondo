@@ -27,9 +27,13 @@ export {
 } from './errors.ts'
 
 export {
+  attestAttempt,
   reconcileAttempt,
   runDurableEffect,
   runDurableSteps,
+  type AttestAttemptOptions,
+  type AttestAttemptResult,
+  type AttestVerdict,
   type DispatchResult,
   type DurableEffectResult,
   type DurableStepContext,
@@ -47,10 +51,13 @@ export {
   buildQuarantinedRecord,
   decodeJournalRecord,
   encodeJournalRecord,
+  type AttemptToken,
   type ClaimRequest,
+  type ClearRecordOptions,
   type DurabilityTier,
   type EffectAbortSignal,
   type EffectOutcome,
+  type JournalDispatchOwnership,
   type JournalRecord,
   type JournalRecordStatus,
   type JournalRecordVersion,
@@ -68,6 +75,7 @@ export { isBlockingStatus } from './internal-utils.ts'
 
 export {
   createKeyValueJournalStore,
+  createLayeredJournalStore,
   type KeyValueJournalStoreOptions,
   type KeyValueLockManagerLike,
   type KeyValueStorageLike,

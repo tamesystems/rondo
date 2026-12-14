@@ -281,18 +281,6 @@ function patchSubUnit(
   )
 }
 
-async function bestEffortClearUnitClaim(
-  store: JournalStore,
-  scopeKey: string,
-  revision: string,
-): Promise<void> {
-  try {
-    await store.clear(scopeKey, revision)
-  } catch {
-    // Settled `confirmed`/`rejected` records are non-blocking.
-  }
-}
-
 function buildSubUnitTokenFields(
   tokenPatch:
     | {
@@ -493,8 +481,6 @@ async function handleForEachUnitClaimConflict(options: {
 
 async function applyForEachUnitEffectResult(options: {
   readonly effectResult: Awaited<ReturnType<typeof runDurableEffect<unknown, InvokeBindingReplied>>>
-  readonly store: JournalStore
-  readonly scopeKey: string
   readonly dispatchedRun: JournalRunRecord
   readonly dispatchedUnits: readonly JournalSubUnitRecord[]
   readonly stepIndex: number
@@ -503,20 +489,9 @@ async function applyForEachUnitEffectResult(options: {
   readonly unitIndex: number
   readonly hooks: TransactionExecutionHooks
 }): Promise<StepExecResult> {
-  const {
-    effectResult,
-    store,
-    scopeKey,
-    dispatchedRun,
-    dispatchedUnits,
-    stepIndex,
-    step,
-    unit,
-    unitIndex,
-    hooks,
-  } = options
+  const { effectResult, dispatchedRun, dispatchedUnits, stepIndex, step, unit, unitIndex, hooks } =
+    options
   if (effectResult.outcome === 'rejected') {
-    await bestEffortClearUnitClaim(store, scopeKey, effectResult.record.revision)
     return haltSubUnitRun({
       run: dispatchedRun,
       stepIndex,
@@ -545,7 +520,6 @@ async function applyForEachUnitEffectResult(options: {
       },
     })
   }
-  await bestEffortClearUnitClaim(store, scopeKey, effectResult.record.revision)
   return settleConfirmedForEachUnit({
     dispatchedRun,
     dispatchedUnits,
@@ -604,6 +578,7 @@ async function dispatchSingleForEachUnit(options: {
         mappedPayload: unit.mappedPayload,
       },
       allowBestEffortMutations: hooks.env.mutationDurability === 'accept-best-effort',
+      retainTerminal: false,
       clock: hooks.env.now,
       createId: () => createUniqueToken('txu-rev'),
       isRejectedError: isThrownNotSentRejection,
@@ -651,8 +626,6 @@ async function dispatchSingleForEachUnit(options: {
     })
     return applyForEachUnitEffectResult({
       effectResult,
-      store,
-      scopeKey,
       dispatchedRun,
       dispatchedUnits,
       stepIndex,

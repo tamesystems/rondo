@@ -3,7 +3,6 @@ import { describe, expect, it, vi } from 'vite-plus/test'
 import {
   applyJargonLabelsToColumns,
   bulkLedgerTokenOf,
-  clearBulkLedgerByTokenAsync,
   classifyJdeOutcome,
   createStarterStack,
   defaultStackRuntimeEnv,
@@ -24,6 +23,7 @@ import {
   readMutationCheckpointAsync,
   readPath,
   resetTableViewPrefs,
+  resolveBulkLedgerAsync,
   SAMPLE_STACKS,
   saveFilterQuery,
   saveTableViewPrefs,
@@ -719,7 +719,8 @@ describe('platform-neutral Phase 1 adapters (async storage, saved queries, file 
     session.dispose()
     const token = ledger ? bulkLedgerTokenOf(ledger) : undefined
     expect(token).toBeDefined()
-    await clearBulkLedgerByTokenAsync(token!, env)
+    await resolveBulkLedgerAsync({ ledger: ledger!, verdict: 'absent', env })
+    expect(await readBulkLedgerAsync(spec.meta.id, env)).toBeUndefined()
   })
 
   it('supports injected storage for saved queries and table view prefs without window.localStorage', () => {

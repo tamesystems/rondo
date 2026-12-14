@@ -14,83 +14,107 @@ import {
 import {
   AttemptConflictError,
   CheckpointWriteError,
+  attestAttempt,
+  createKeyValueJournalStore,
   reconcileAttempt,
   runDurableEffect,
   type JournalStore,
+  type KeyValueLockManagerLike,
+  type KeyValueStorageLike,
 } from './index.ts'
 import { createNodeSqliteJournalStore } from './node-sqlite.ts'
 import { createFaultyJournalStore, createMemoryJournalStore } from './testing.ts'
 
 // Model-driven protocol trace-replay conformance tests for `@tamesystems/durable-effects`.
-// Every scenario runs real `runDurableEffect` / `reconcileAttempt` calls over `createTracingJournalStore`
-// and replays the recorded `stately.trace.v1` JSONL directly through `.agents/skills/stately/scripts/native-conform.mjs`
-// against `docs/models/durable-effects-protocol.json` + `.rules.json`.
+// Every scenario runs real `runDurableEffect` / `reconcileAttempt` / `attestAttempt` calls over
+// `createTracingJournalStore` with an independent fake-remote commit ledger and backend-scoped
+// ownership observations, replaying every recorded `stately.trace.v1` JSONL trace directly
+// through `.agents/skills/stately/scripts/native-conform.mjs` against
+// `docs/models/durable-effects-protocol.json` + `.rules.json`.
 
 const SOURCE = 'packages/durable-effects/src/protocol-conformance.test.ts'
 
 interface BackendFixture {
   readonly name: string
-  readonly createStore: () => JournalStore
-  readonly reopenStore: () => JournalStore
+  readonly allowBestEffort?: boolean | undefined
+  readonly createHandleA: () => JournalStore
+  readonly createHandleB: () => JournalStore
+  readonly simulateCrashA: () => void
+  readonly reopenHandleB: () => JournalStore
   readonly seedCorrupt: (scopeKey: string, rawJson: string) => Promise<void> | void
   readonly cleanup: () => Promise<void> | void
 }
 
+function createFakeRemote(): {
+  readonly markCommitted: (attemptId: string) => void
+  readonly isCommitted: (attemptId: string) => boolean
+} {
+  const committed = new Set<string>()
+  return {
+    markCommitted: (attemptId) => {
+      committed.add(attemptId)
+    },
+    isCommitted: (attemptId) => committed.has(attemptId),
+  }
+}
+
 function createMemoryBackend(): BackendFixture {
   const mem = createMemoryJournalStore()
+  const createReopened = (): JournalStore => {
+    // Separate restarted worker realm sharing raw persisted bytes without the crashed process's in-memory ownership.
+    const restarted = createMemoryJournalStore()
+    return {
+      durability: mem.durability,
+      ownership: restarted.ownership,
+      read<Payload = unknown, Output = unknown>(scopeKey: string) {
+        const raw = mem.snapshotRaw(scopeKey)
+        if (raw !== undefined) {
+          restarted.seedRawRecord(scopeKey, raw)
+        }
+        return restarted.read<Payload, Output>(scopeKey)
+      },
+      async claim<Payload = unknown, Output = unknown>(req: Parameters<JournalStore['claim']>[0]) {
+        const raw = mem.snapshotRaw(req.scopeKey)
+        if (raw !== undefined) {
+          restarted.seedRawRecord(req.scopeKey, raw)
+        }
+        const res = await restarted.claim<Payload, Output>(req as never)
+        const nextRaw = restarted.snapshotRaw(req.scopeKey)
+        if (nextRaw !== undefined) {
+          mem.seedRawRecord(req.scopeKey, nextRaw)
+        }
+        return res
+      },
+      async settle<Payload = unknown, Output = unknown>(
+        req: Parameters<JournalStore['settle']>[0],
+      ) {
+        const raw = mem.snapshotRaw(req.scopeKey)
+        if (raw !== undefined) {
+          restarted.seedRawRecord(req.scopeKey, raw)
+        }
+        const res = await restarted.settle<Payload, Output>(req as never)
+        const nextRaw = restarted.snapshotRaw(req.scopeKey)
+        if (nextRaw !== undefined) {
+          mem.seedRawRecord(req.scopeKey, nextRaw)
+        }
+        return res
+      },
+      clear: async (scopeKey, expectedRevision, clearOptions) => {
+        const raw = mem.snapshotRaw(scopeKey)
+        if (raw !== undefined) {
+          restarted.seedRawRecord(scopeKey, raw)
+        }
+        await restarted.clear(scopeKey, expectedRevision, clearOptions)
+        await mem.clear(scopeKey, expectedRevision, clearOptions)
+      },
+    }
+  }
   return {
     name: 'memory',
-    createStore: () => mem,
-    reopenStore: (): JournalStore => {
-      // Simulate a restarted worker realm sharing the persisted raw bytes without in-memory active dispatches.
-      const restarted = createMemoryJournalStore()
-      return {
-        durability: mem.durability,
-        read<Payload = unknown, Output = unknown>(scopeKey: string) {
-          const raw = mem.snapshotRaw(scopeKey)
-          if (raw !== undefined) {
-            restarted.seedRawRecord(scopeKey, raw)
-          }
-          return restarted.read<Payload, Output>(scopeKey)
-        },
-        async claim<Payload = unknown, Output = unknown>(
-          req: Parameters<JournalStore['claim']>[0],
-        ) {
-          const raw = mem.snapshotRaw(req.scopeKey)
-          if (raw !== undefined) {
-            restarted.seedRawRecord(req.scopeKey, raw)
-          }
-          const res = await restarted.claim<Payload, Output>(req as never)
-          const nextRaw = restarted.snapshotRaw(req.scopeKey)
-          if (nextRaw !== undefined) {
-            mem.seedRawRecord(req.scopeKey, nextRaw)
-          }
-          return res
-        },
-        async settle<Payload = unknown, Output = unknown>(
-          req: Parameters<JournalStore['settle']>[0],
-        ) {
-          const raw = mem.snapshotRaw(req.scopeKey)
-          if (raw !== undefined) {
-            restarted.seedRawRecord(req.scopeKey, raw)
-          }
-          const res = await restarted.settle<Payload, Output>(req as never)
-          const nextRaw = restarted.snapshotRaw(req.scopeKey)
-          if (nextRaw !== undefined) {
-            mem.seedRawRecord(req.scopeKey, nextRaw)
-          }
-          return res
-        },
-        clear: async (scopeKey, expectedRevision) => {
-          const raw = mem.snapshotRaw(scopeKey)
-          if (raw !== undefined) {
-            restarted.seedRawRecord(scopeKey, raw)
-          }
-          await restarted.clear(scopeKey, expectedRevision)
-          await mem.clear(scopeKey, expectedRevision)
-        },
-      }
-    },
+    createHandleA: () => mem,
+    createHandleB: () => mem,
+    simulateCrashA: () => undefined,
+    reopenHandleB: createReopened,
     seedCorrupt: (scopeKey, rawJson) => {
       mem.seedRawRecord(scopeKey, rawJson)
     },
@@ -107,10 +131,17 @@ function createSqliteBackend(): BackendFixture {
     stores.push(s)
     return s
   }
+  let sharedHandle: ReturnType<typeof createNodeSqliteJournalStore> | undefined
+  const getShared = () => {
+    sharedHandle ??= open()
+    return sharedHandle
+  }
   return {
     name: 'node-sqlite',
-    createStore: open,
-    reopenStore: open,
+    createHandleA: getShared,
+    createHandleB: getShared,
+    simulateCrashA: () => undefined,
+    reopenHandleB: open,
     seedCorrupt: async (scopeKey, rawJson) => {
       const s = open()
       await s.read(scopeKey)
@@ -132,15 +163,93 @@ function createSqliteBackend(): BackendFixture {
   }
 }
 
+function createCrossHandleKvLocksBackend(): BackendFixture {
+  // Two completely separate KV store handles + separate storage wrappers sharing ONLY the
+  // backing data Map and a shared fake LockManager (simulating two browser tabs / iframes).
+  const backing = new Map<string, string>()
+  const makeStorageView = (): KeyValueStorageLike => ({
+    getItem: (key) => backing.get(key) ?? null,
+    setItem: (key, value) => {
+      backing.set(key, value)
+    },
+    removeItem: (key) => {
+      backing.delete(key)
+    },
+  })
+
+  const activeByName = new Map<string, string>()
+  const chains = new Map<string, Promise<unknown>>()
+  const makeOwnerLocks = (owner: string): KeyValueLockManagerLike => ({
+    async request(name, options, callback) {
+      if (options.ifAvailable === true && activeByName.has(name)) {
+        return await callback(null)
+      }
+      const prev = chains.get(name) ?? Promise.resolve()
+      const next = prev.then(async () => {
+        activeByName.set(name, owner)
+        try {
+          return await callback({ name, owner })
+        } finally {
+          if (activeByName.get(name) === owner) {
+            activeByName.delete(name)
+          }
+        }
+      })
+      const settled = next.then(
+        () => undefined,
+        () => undefined,
+      )
+      chains.set(name, settled)
+      try {
+        return await next
+      } finally {
+        if (chains.get(name) === settled) {
+          chains.delete(name)
+        }
+      }
+    },
+  })
+
+  const makeHandle = (owner: string): JournalStore =>
+    createKeyValueJournalStore({
+      storage: makeStorageView(),
+      locks: makeOwnerLocks(owner),
+      lockPrefix: 'proto.shared-kv.',
+    })
+
+  return {
+    name: 'cross-handle-kv-locks',
+    allowBestEffort: true,
+    createHandleA: () => makeHandle('tab-A'),
+    createHandleB: () => makeHandle('tab-B'),
+    simulateCrashA: () => {
+      // Simulate browser releasing all Web Locks held by crashed tab A.
+      for (const [name, holder] of activeByName.entries()) {
+        if (holder === 'tab-A') {
+          activeByName.delete(name)
+          chains.delete(name)
+        }
+      }
+    },
+    reopenHandleB: () => makeHandle('tab-B-reopened'),
+    seedCorrupt: (scopeKey, rawJson) => {
+      backing.set(scopeKey, rawJson)
+    },
+    cleanup: () => undefined,
+  }
+}
+
 async function runFailedClaimScenario(backend: BackendFixture): Promise<RecordedProtocolTrace> {
   const scopeKey = `proto:${backend.name}:claim-fail`
+  const fakeRemote = createFakeRemote()
   const recorder = new DurableProtocolTraceRecorder({
     name: `${backend.name}-failed-claim`,
     source: SOURCE,
     scopeKey,
+    isRemoteCommitted: fakeRemote.isCommitted,
   })
-  const base = backend.createStore()
-  const failing = createFaultyJournalStore(base, { failClaim: true })
+  const baseA = backend.createHandleA()
+  const failing = createFaultyJournalStore(baseA, { failClaim: true })
   const storeA = recorder.wrapStore('A', failing)
 
   let dispatched = 0
@@ -149,16 +258,18 @@ async function runFailedClaimScenario(backend: BackendFixture): Promise<Recorded
       store: storeA,
       scopeKey,
       payload: { qty: 1 },
-      dispatch: async () => {
+      allowBestEffortMutations: backend.allowBestEffort,
+      dispatch: async (attempt) => {
         dispatched += 1
         recorder.recordDispatch('A')
+        fakeRemote.markCommitted(attempt.attemptId)
         return { outcome: 'confirmed', output: undefined }
       },
     }),
   ).rejects.toThrow(CheckpointWriteError)
 
   expect(dispatched).toBe(0)
-  expect(await base.read(scopeKey)).toBeNull()
+  expect(await baseA.read(scopeKey)).toBeNull()
   return recorder.finalize()
 }
 
@@ -166,14 +277,17 @@ async function runLiveReconcileAndStaleAckScenario(
   backend: BackendFixture,
 ): Promise<RecordedProtocolTrace> {
   const scopeKey = `proto:${backend.name}:live-reconcile-stale-ack`
+  const fakeRemote = createFakeRemote()
   const recorder = new DurableProtocolTraceRecorder({
     name: `${backend.name}-live-reconcile-and-stale-ack`,
     source: SOURCE,
     scopeKey,
+    isRemoteCommitted: fakeRemote.isCommitted,
   })
-  const base = backend.createStore()
-  const storeA = recorder.wrapStore('A', base)
-  const storeB = recorder.wrapStore('B', base)
+  const handleA = backend.createHandleA()
+  const handleB = backend.createHandleB()
+  const storeA = recorder.wrapStore('A', handleA)
+  const storeB = recorder.wrapStore('B', handleB)
 
   let releaseDispatch!: () => void
   const dispatchGate = new Promise<void>((resolve) => {
@@ -185,39 +299,46 @@ async function runLiveReconcileAndStaleAckScenario(
     store: storeA,
     scopeKey,
     payload: { order: 'SO-100' },
+    allowBestEffortMutations: backend.allowBestEffort,
     dispatch: async (attempt) => {
       inFlight = { attemptId: attempt.attemptId, revision: attempt.revision }
       recorder.recordDispatch('A')
       await dispatchGate
-      recorder.setRemoteCommitted(true)
+      fakeRemote.markCommitted(attempt.attemptId)
       return { outcome: 'confirmed', output: { receipt: 'R-100' } }
     },
   })
 
-  // Wait until Worker A has claimed and entered dispatch.
   await viWaitUntil(() => inFlight !== undefined)
 
-  // Worker B attempts competing claim while A is live -> must fail with AttemptConflictError.
+  // Worker B (separate handle / wrapper) attempts competing claim while A is live -> must fail.
   await expect(
     runDurableEffect({
       store: storeB,
       scopeKey,
       payload: { order: 'SO-100' },
+      allowBestEffortMutations: backend.allowBestEffort,
       dispatch: async () => ({ outcome: 'confirmed', output: undefined }),
     }),
   ).rejects.toThrow(AttemptConflictError)
 
-  // Worker B attempts live reconcile while A is actively dispatching -> must fail closed!
+  // Worker B attempts live reconcile while A is actively dispatching -> must fail closed via ownership port!
   await expect(
     reconcileAttempt({
       store: storeB,
       scopeKey,
       attemptId: inFlight.attemptId,
       expectedRevision: inFlight.revision,
+      allowBestEffortMutations: backend.allowBestEffort,
       reconciler: async () => ({ verdict: 'confirmed', message: 'should never run' }),
     }),
   ).rejects.toThrow(AttemptConflictError)
-  recorder.recordReconcileRejected('B', 'confirmed', 'match')
+  await recorder.recordReconcileRejected('B', {
+    verdict: 'confirmed',
+    attemptId: inFlight.attemptId,
+    expectedRevision: inFlight.revision,
+    store: storeB,
+  })
 
   // Stale settlement attempt with wrong revision while A is live -> must fail closed!
   await expect(
@@ -238,7 +359,7 @@ async function runLiveReconcileAndStaleAckScenario(
   // Stale clear with old revision rejected, matching clear succeeds.
   await expect(storeA.clear(scopeKey, 'rev-stale')).rejects.toThrow(AttemptConflictError)
   await storeA.clear(scopeKey, confirmed.record.revision)
-  expect(await base.read(scopeKey)).toBeNull()
+  expect(await handleB.read(scopeKey)).toBeNull()
   return recorder.finalize()
 }
 
@@ -246,32 +367,36 @@ async function runSettleWriteFailAndLostReplyScenario(
   backend: BackendFixture,
 ): Promise<RecordedProtocolTrace> {
   const scopeKey = `proto:${backend.name}:settle-fail-and-lost-reply`
+  const fakeRemote = createFakeRemote()
   const recorder = new DurableProtocolTraceRecorder({
     name: `${backend.name}-settle-write-fail-and-lost-reply`,
     source: SOURCE,
     scopeKey,
+    isRemoteCommitted: fakeRemote.isCommitted,
   })
-  const base = backend.createStore()
+  const handleA = backend.createHandleA()
+  const handleB = backend.createHandleB()
   let failSettle = true
-  const flakyA = createFaultyJournalStore(base, {
+  const flakyA = createFaultyJournalStore(handleA, {
     killBeforeSettle: () => failSettle,
   })
   const storeA = recorder.wrapStore('A', flakyA)
-  const storeB = recorder.wrapStore('B', base)
+  const storeB = recorder.wrapStore('B', handleB)
 
   // 1. Settle write fails after remote commit -> stays pending, blocks Worker B, then reconciles confirmed.
   const writeFailRes = await runDurableEffect({
     store: storeA,
     scopeKey,
     payload: { doc: '100' },
-    dispatch: async () => {
+    allowBestEffortMutations: backend.allowBestEffort,
+    dispatch: async (attempt) => {
       recorder.recordDispatch('A')
-      recorder.setRemoteCommitted(true)
+      fakeRemote.markCommitted(attempt.attemptId)
       return { outcome: 'confirmed', output: { doc: '100' } }
     },
   })
   expect(writeFailRes.outcome).toBe('uncertain')
-  const stuck = await base.read(scopeKey)
+  const stuck = await handleB.read(scopeKey)
   expect(stuck?.status).toBe('pending')
 
   await expect(
@@ -279,6 +404,7 @@ async function runSettleWriteFailAndLostReplyScenario(
       store: storeB,
       scopeKey,
       payload: { doc: '100' },
+      allowBestEffortMutations: backend.allowBestEffort,
       dispatch: async () => ({ outcome: 'confirmed', output: undefined }),
     }),
   ).rejects.toThrow(AttemptConflictError)
@@ -289,6 +415,7 @@ async function runSettleWriteFailAndLostReplyScenario(
     scopeKey,
     attemptId: stuck!.attemptId,
     expectedRevision: stuck!.revision,
+    allowBestEffortMutations: backend.allowBestEffort,
     reconciler: async () => ({ verdict: 'confirmed', message: 'Observed committed' }),
   })
   expect(reconciled1.record?.status).toBe('confirmed')
@@ -300,9 +427,10 @@ async function runSettleWriteFailAndLostReplyScenario(
     store: storeA,
     scopeKey,
     payload: { doc: '101' },
-    dispatch: async () => {
+    allowBestEffortMutations: backend.allowBestEffort,
+    dispatch: async (attempt) => {
       recorder.recordDispatch('A')
-      recorder.setRemoteCommitted(true)
+      fakeRemote.markCommitted(attempt.attemptId)
       throw new Error('ECONNRESET after remote commit')
     },
   })
@@ -313,6 +441,7 @@ async function runSettleWriteFailAndLostReplyScenario(
       store: storeB,
       scopeKey,
       payload: { doc: '101' },
+      allowBestEffortMutations: backend.allowBestEffort,
       dispatch: async () => ({ outcome: 'confirmed', output: undefined }),
     }),
   ).rejects.toThrow(AttemptConflictError)
@@ -323,16 +452,23 @@ async function runSettleWriteFailAndLostReplyScenario(
       scopeKey,
       attemptId: lostReplyRes.record.attemptId,
       expectedRevision: 'rev-stale-token',
+      allowBestEffortMutations: backend.allowBestEffort,
       reconciler: async () => ({ verdict: 'confirmed', message: 'stale' }),
     }),
   ).rejects.toThrow(AttemptConflictError)
-  recorder.recordReconcileRejected('B', 'confirmed', 'stale')
+  await recorder.recordReconcileRejected('B', {
+    verdict: 'confirmed',
+    attemptId: lostReplyRes.record.attemptId,
+    expectedRevision: 'rev-stale-token',
+    store: storeB,
+  })
 
   const unknownCheck = await reconcileAttempt({
     store: storeB,
     scopeKey,
     attemptId: lostReplyRes.record.attemptId,
     expectedRevision: lostReplyRes.record.revision,
+    allowBestEffortMutations: backend.allowBestEffort,
     reconciler: async () => ({ verdict: 'unknown', message: 'JDE read-back unavailable' }),
   })
   expect(unknownCheck.record?.status).toBe('uncertain')
@@ -342,6 +478,7 @@ async function runSettleWriteFailAndLostReplyScenario(
     scopeKey,
     attemptId: unknownCheck.record!.attemptId,
     expectedRevision: unknownCheck.record!.revision,
+    allowBestEffortMutations: backend.allowBestEffort,
     reconciler: async () => ({ verdict: 'confirmed', message: 'Verified in JDE' }),
   })
   expect(confirmedCheck.record?.status).toBe('confirmed')
@@ -352,22 +489,24 @@ async function runFrameCrashWithRemoteCommitScenario(
   backend: BackendFixture,
 ): Promise<RecordedProtocolTrace> {
   const scopeKey = `proto:${backend.name}:crash-remote-commit`
+  const fakeRemote = createFakeRemote()
   const recorder = new DurableProtocolTraceRecorder({
     name: `${backend.name}-frame-crash-remote-commit`,
     source: SOURCE,
     scopeKey,
+    isRemoteCommitted: fakeRemote.isCommitted,
   })
-  const storeARaw = backend.createStore()
+  const storeARaw = backend.createHandleA()
   const storeA = recorder.wrapStore('A', storeARaw)
 
-  let enteredDispatch = false
-  // Worker A claims and dispatches, then its JS realm vanishes before settlement while JDE commits!
+  let crashedAttemptId: string | undefined
   const abandonedPromise = runDurableEffect({
     store: storeA,
     scopeKey,
     payload: { order: 'SO-CRASH' },
-    dispatch: async () => {
-      enteredDispatch = true
+    allowBestEffortMutations: backend.allowBestEffort,
+    dispatch: async (attempt) => {
+      crashedAttemptId = attempt.attemptId
       recorder.recordDispatch('A')
       return new Promise(() => {
         // Crashed frame never resolves its continuation.
@@ -376,11 +515,13 @@ async function runFrameCrashWithRemoteCommitScenario(
   })
   void abandonedPromise
 
-  await viWaitUntil(() => enteredDispatch)
-  recorder.recordCrash('A', { remoteCommitted: true })
+  await viWaitUntil(() => crashedAttemptId !== undefined)
+  fakeRemote.markCommitted(crashedAttemptId!)
+  backend.simulateCrashA()
+  recorder.recordCrash('A')
 
   // Worker B opens the same durable store in a separate process/frame realm.
-  const storeBRaw = backend.reopenStore()
+  const storeBRaw = backend.reopenHandleB()
   const storeB = recorder.wrapStore('B', storeBRaw)
 
   // Competing claim is blocked by the orphaned pending checkpoint.
@@ -389,6 +530,7 @@ async function runFrameCrashWithRemoteCommitScenario(
       store: storeB,
       scopeKey,
       payload: { order: 'SO-CRASH' },
+      allowBestEffortMutations: backend.allowBestEffort,
       dispatch: async () => ({ outcome: 'confirmed', output: undefined }),
     }),
   ).rejects.toThrow(AttemptConflictError)
@@ -402,6 +544,7 @@ async function runFrameCrashWithRemoteCommitScenario(
     scopeKey,
     attemptId: orphaned!.attemptId,
     expectedRevision: orphaned!.revision,
+    allowBestEffortMutations: backend.allowBestEffort,
     reconciler: async () => ({
       verdict: 'confirmed',
       message: 'Remote commit verified after crash',
@@ -418,15 +561,18 @@ async function runQuarantinedRecordScenario(
   backend: BackendFixture,
 ): Promise<RecordedProtocolTrace> {
   const scopeKey = `proto:${backend.name}:quarantined`
+  const fakeRemote = createFakeRemote()
   const recorder = new DurableProtocolTraceRecorder({
     name: `${backend.name}-quarantined-blocked-and-cleared`,
     source: SOURCE,
     scopeKey,
+    isRemoteCommitted: fakeRemote.isCommitted,
   })
   await backend.seedCorrupt(scopeKey, '{corrupt json record')
-  const base = backend.createStore()
-  const storeA = recorder.wrapStore('A', base)
-  const storeB = recorder.wrapStore('B', base)
+  const handleA = backend.createHandleA()
+  const handleB = backend.createHandleB()
+  const storeA = recorder.wrapStore('A', handleA)
+  const storeB = recorder.wrapStore('B', handleB)
 
   const quarantined = await storeA.read(scopeKey)
   expect(quarantined?.status).toBe('quarantined')
@@ -437,22 +583,33 @@ async function runQuarantinedRecordScenario(
       store: storeB,
       scopeKey,
       payload: { retry: true },
+      allowBestEffortMutations: backend.allowBestEffort,
       dispatch: async () => ({ outcome: 'confirmed', output: undefined }),
     }),
   ).rejects.toThrow(AttemptConflictError)
 
-  // Stale clear fails closed; matching revision clears quarantine cleanly.
+  // Stale clear fails closed; attestAttempt discard-quarantined clears quarantine cleanly.
   await expect(storeB.clear(scopeKey, 'wrong-quarantine-rev')).rejects.toThrow(AttemptConflictError)
-  await storeB.clear(scopeKey, quarantined!.revision)
+  await attestAttempt({
+    store: storeB,
+    token: {
+      scopeKey,
+      attemptId: quarantined!.attemptId,
+      revision: quarantined!.revision,
+    },
+    verdict: 'discard-quarantined',
+    allowBestEffortMutations: backend.allowBestEffort,
+  })
 
-  // After explicit clear, Worker B can claim, dispatch, and settle normally.
+  // After explicit quarantine discard, Worker B can claim, dispatch, and settle normally.
   const afterClear = await runDurableEffect({
     store: storeB,
     scopeKey,
     payload: { retry: true },
-    dispatch: async () => {
+    allowBestEffortMutations: backend.allowBestEffort,
+    dispatch: async (attempt) => {
       recorder.recordDispatch('B')
-      recorder.setRemoteCommitted(true)
+      fakeRemote.markCommitted(attempt.attemptId)
       return { outcome: 'confirmed', output: 'ok' }
     },
   })
@@ -461,7 +618,7 @@ async function runQuarantinedRecordScenario(
 }
 
 async function viWaitUntil(predicate: () => boolean): Promise<void> {
-  for (let i = 0; i < 50; i += 1) {
+  for (let i = 0; i < 80; i += 1) {
     if (predicate()) {
       return
     }
@@ -471,9 +628,15 @@ async function viWaitUntil(predicate: () => boolean): Promise<void> {
 }
 
 describe('durable-effects model-driven protocol trace conformance (native-conform.mjs)', () => {
-  for (const makeBackend of [createMemoryBackend, createSqliteBackend]) {
-    it(`conforms to docs/models/durable-effects-protocol.json across all required fault paths (${makeBackend === createMemoryBackend ? 'memory' : 'node-sqlite'})`, async () => {
-      const backend = makeBackend()
+  const backends: readonly { readonly label: string; readonly make: () => BackendFixture }[] = [
+    { label: 'memory', make: createMemoryBackend },
+    { label: 'node-sqlite', make: createSqliteBackend },
+    { label: 'cross-handle-kv-locks', make: createCrossHandleKvLocksBackend },
+  ]
+
+  for (const { label, make } of backends) {
+    it(`conforms to docs/models/durable-effects-protocol.json across all required fault paths (${label})`, async () => {
+      const backend = make()
       try {
         const traces = [
           await runFailedClaimScenario(backend),
@@ -494,6 +657,140 @@ describe('durable-effects model-driven protocol trace conformance (native-confor
       }
     })
   }
+
+  describe('discriminating negative controls (honest trace projection)', () => {
+    it('detects wrong persisted status when a buggy store persists rejected on a confirmed settle', async () => {
+      const scopeKey = 'neg:wrong-persisted-status'
+      const fakeRemote = createFakeRemote()
+      const recorder = new DurableProtocolTraceRecorder({
+        name: 'neg-wrong-persisted-status',
+        source: SOURCE,
+        scopeKey,
+        isRemoteCommitted: fakeRemote.isCommitted,
+      })
+      const base = createMemoryJournalStore()
+      const buggyStore: JournalStore = {
+        durability: base.durability,
+        ownership: base.ownership,
+        read: (k) => base.read(k),
+        claim: (req) => base.claim(req),
+        settle: (req) => base.settle({ ...req, status: 'rejected' }),
+        clear: (k, r, o) => base.clear(k, r, o),
+      }
+      const storeA = recorder.wrapStore('A', buggyStore)
+
+      await runDurableEffect({
+        store: storeA,
+        scopeKey,
+        payload: { id: 1 },
+        dispatch: async (attempt) => {
+          recorder.recordDispatch('A')
+          fakeRemote.markCommitted(attempt.attemptId)
+          return { outcome: 'confirmed', output: 'ok' }
+        },
+      })
+
+      const res = await verifyProtocolTraces({ traces: [recorder.finalize()] })
+      expect(res.ok).toBe(false)
+      expect(res.failures.some((msg) => msg.includes('diverges'))).toBe(true)
+    })
+
+    it('detects unchanged revision when a buggy store fails to advance revision on settle', async () => {
+      const scopeKey = 'neg:unchanged-revision'
+      const fakeRemote = createFakeRemote()
+      const recorder = new DurableProtocolTraceRecorder({
+        name: 'neg-unchanged-revision',
+        source: SOURCE,
+        scopeKey,
+        isRemoteCommitted: fakeRemote.isCommitted,
+      })
+      const base = createMemoryJournalStore()
+      const buggyStore: JournalStore = {
+        durability: base.durability,
+        ownership: base.ownership,
+        read: (k) => base.read(k),
+        claim: (req) => base.claim(req),
+        settle: (req) => base.settle({ ...req, nextRevision: req.expectedRevision }),
+        clear: (k, r, o) => base.clear(k, r, o),
+      }
+      const storeA = recorder.wrapStore('A', buggyStore)
+
+      await runDurableEffect({
+        store: storeA,
+        scopeKey,
+        payload: { id: 2 },
+        dispatch: async (attempt) => {
+          recorder.recordDispatch('A')
+          fakeRemote.markCommitted(attempt.attemptId)
+          return { outcome: 'confirmed', output: 'ok' }
+        },
+      })
+
+      const res = await verifyProtocolTraces({ traces: [recorder.finalize()] })
+      expect(res.ok).toBe(false)
+      expect(res.failures.some((msg) => msg.includes('diverges'))).toBe(true)
+    })
+
+    it('detects cross-handle live reconciliation when a broken store handle drops shared ownership', async () => {
+      const scopeKey = 'neg:cross-handle-live-reconcile'
+      const fakeRemote = createFakeRemote()
+      const recorder = new DurableProtocolTraceRecorder({
+        name: 'neg-cross-handle-live-reconcile',
+        source: SOURCE,
+        scopeKey,
+        isRemoteCommitted: fakeRemote.isCommitted,
+      })
+      const base = createMemoryJournalStore()
+      // Broken handle B omits `ownership`, simulating broken cross-handle ownership sharing.
+      const brokenHandleB: JournalStore = {
+        durability: base.durability,
+        ownership: undefined,
+        read: (k) => base.read(k),
+        claim: (req) => base.claim(req),
+        settle: (req) => base.settle(req),
+        clear: (k, r, o) => base.clear(k, r, o),
+      }
+      const storeA = recorder.wrapStore('A', base)
+      const storeB = recorder.wrapStore('B', brokenHandleB)
+
+      let releaseDispatch!: () => void
+      const gate = new Promise<void>((resolve) => {
+        releaseDispatch = resolve
+      })
+      let inFlight!: { readonly attemptId: string; readonly revision: string }
+      const liveRun = runDurableEffect({
+        store: storeA,
+        scopeKey,
+        payload: { id: 3 },
+        dispatch: async (attempt) => {
+          inFlight = { attemptId: attempt.attemptId, revision: attempt.revision }
+          recorder.recordDispatch('A')
+          await gate
+          fakeRemote.markCommitted(attempt.attemptId)
+          return { outcome: 'confirmed', output: 'ok' }
+        },
+      })
+
+      await viWaitUntil(() => inFlight !== undefined)
+
+      // Because brokenHandleB lacks shared ownership, reconcileAttempt illegally succeeds while A is live!
+      const illegal = await reconcileAttempt({
+        store: storeB,
+        scopeKey,
+        attemptId: inFlight.attemptId,
+        expectedRevision: inFlight.revision,
+        reconciler: async () => ({ verdict: 'confirmed', message: 'illegal live reconcile' }),
+      })
+      expect(illegal.record?.status).toBe('confirmed')
+
+      releaseDispatch()
+      await liveRun
+
+      const res = await verifyProtocolTraces({ traces: [recorder.finalize()] })
+      expect(res.ok).toBe(false)
+      expect(res.failures.some((msg) => msg.includes('diverges'))).toBe(true)
+    })
+  })
 
   describe('strict conformance harness negative self-tests', () => {
     it('rejects unknown events and unexplored payloads', async () => {
@@ -599,20 +896,20 @@ describe('durable-effects model-driven protocol trace conformance (native-confor
           seq: 2,
           event: { type: 'RECONCILE_CONFIRM_B', token: 'match' as const },
           expect: {
-            context: { recordStatus: 'confirmed' as const, activeHolder: 'none' as const },
+            context: { recordStatus: 'confirmed' as const, activeHolder: 'A' as const },
             ignored: false,
           },
         },
       ]
       const badTrace: RecordedProtocolTrace = {
-        name: 'broken-live-reconcile',
+        name: 'divergent-live-reconcile',
         source: SOURCE,
         activeHolderAtEnd: 'none',
         steps,
         jsonl: [
           JSON.stringify({
             format: 'stately.trace.v1',
-            name: 'broken-live-reconcile',
+            name: 'divergent-live-reconcile',
             source: SOURCE,
           }),
           ...steps.map((s) => JSON.stringify(s)),

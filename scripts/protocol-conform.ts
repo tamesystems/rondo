@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
+import { dispatchOwnershipKey } from '../packages/durable-effects/src/ownership.ts'
 import {
   createTracingJournalStore,
   type JournalRecordStatus,
@@ -13,12 +14,12 @@ import {
 // Model-driven protocol trace recorder and strict `.agents/skills/stately/scripts/native-conform.mjs`
 // replay harness bound to `docs/models/durable-effects-protocol.json` + `.rules.json`.
 // Enforces:
-// 1. Zero divergences / zero inconclusive verdicts from `native-conform.mjs`
-// 2. Zero warnings (strictly rejecting unknown events and unexplored payloads)
-// 3. Complete traces (non-empty, every step carries explicit `expect` assertions, no open active dispatch)
-// 4. Required fault-path coverage across a conformance suite (failed claim, competing claim blocked,
-//    live reconcile rejected, stale ack rejected, settle write failure, remote commit after lost reply,
-//    remote commit after frame loss, and quarantined record blocked & cleared)
+// 1. Honest projection of ACTUAL persisted record status, attemptId, revision, and token match
+//    relationships (never synthesizing `r1`/`r2` or copying `requestedStatus` onto expectations).
+// 2. Independent fake-remote `isRemoteCommitted(attemptId)` and real backend-scoped
+//    `store.ownership.isHeld(...)` observations.
+// 3. Zero divergences / zero inconclusive verdicts / zero warnings from `native-conform.mjs`.
+// 4. Complete traces and full required fault-path coverage.
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)))
 const DEFAULT_MODEL_PATH = resolve(ROOT, 'docs/models/durable-effects-protocol.json')
@@ -81,6 +82,26 @@ export const ALL_REQUIRED_FAULT_PATHS: readonly RequiredFaultPath[] = [
   'remote-commit-after-frame-loss',
   'quarantined-blocked-and-cleared',
 ]
+
+export interface DurableProtocolTraceRecorderOptions {
+  readonly name: string
+  readonly source: string
+  readonly scopeKey: string
+  /**
+   * Independent fake-remote commit observer keyed by concrete `attemptId`.
+   * When provided, `remoteCommitted` is projected strictly from the fake remote rather than
+   * inferred from journal settlement requests.
+   */
+  readonly isRemoteCommitted?: ((attemptId: string) => boolean) | undefined
+}
+
+export interface RecordReconcileRejectedOptions {
+  readonly verdict: 'confirmed' | 'absent' | 'unknown'
+  readonly attemptId: string
+  readonly expectedRevision: string
+  readonly store?: JournalStore | undefined
+  readonly releaseMode?: 'reject' | 'clear' | undefined
+}
 
 interface NativeConformWarning {
   readonly line: number
@@ -194,38 +215,42 @@ function reconcileEventForVerdict(
 }
 
 /**
- * Stateful recorder that hooks `createTracingJournalStore` callbacks plus dispatch/crash lifecycle
- * observations for a single durable scope and emits a `stately.trace.v1` JSONL trace.
+ * Stateful recorder that hooks `createTracingJournalStore` callbacks plus independent fake-remote
+ * and backend-scoped ownership observations for a single durable scope and emits a
+ * `stately.trace.v1` JSONL trace honestly projected from actual persisted store records.
  */
 export class DurableProtocolTraceRecorder {
   readonly #name: string
   readonly #source: string
   readonly #scopeKey: string
+  readonly #isRemoteCommitted?: ((attemptId: string) => boolean) | undefined
   readonly #steps: ProtocolTraceStep[] = []
+  readonly #fallbackCommittedAttempts = new Set<string>()
+  readonly #storesByActor = new Map<ProtocolActor, JournalStore>()
   #seq = 0
-  #recordStatus: ProtocolRecordStatus = 'none'
-  #recordOwner: 'none' | ProtocolActor = 'none'
-  #recordAttempt: 'none' | 'a1' | 'b1' = 'none'
-  #recordRevision: 'r0' | 'r1' | 'r2' = 'r0'
+  #actualStatus: ProtocolRecordStatus = 'none'
+  #actualAttemptId: string | undefined = undefined
+  #actualRevision: string | undefined = undefined
+  #claimAttemptId: string | undefined = undefined
+  #claimRevision: string | undefined = undefined
+  #claimOwner: 'none' | ProtocolActor = 'none'
+  #revisionAdvanced = true
   #activeHolder: 'none' | ProtocolActor = 'none'
-  #remoteCommitted = false
   #workerState: Record<ProtocolActor, 'idle' | 'claimed' | 'dispatched' | 'crashed'> = {
     A: 'idle',
     B: 'idle',
   }
 
-  constructor(options: {
-    readonly name: string
-    readonly source: string
-    readonly scopeKey: string
-  }) {
+  constructor(options: DurableProtocolTraceRecorderOptions) {
     this.#name = options.name
     this.#source = options.source
     this.#scopeKey = options.scopeKey
+    this.#isRemoteCommitted = options.isRemoteCommitted
   }
 
   /** Wraps a `JournalStore` for `actor` so every real claim/settle/clear/read feeds this trace. */
   wrapStore(actor: ProtocolActor, inner: JournalStore): TracingJournalStore {
+    this.#storesByActor.set(actor, inner)
     return createTracingJournalStore(inner, {
       actor,
       onEvent: (entry) => {
@@ -237,9 +262,20 @@ export class DurableProtocolTraceRecorder {
     })
   }
 
-  /** Marks whether the simulated remote target actually committed the current in-flight attempt. */
-  setRemoteCommitted(committed: boolean): void {
-    this.#remoteCommitted = committed
+  /**
+   * Marks an attempt as remotely committed when no external `isRemoteCommitted` observer is wired.
+   * Passing `attemptId` binds the observation to that concrete attempt.
+   */
+  setRemoteCommitted(committed: boolean, attemptId?: string): void {
+    const targetAttempt = attemptId ?? this.#actualAttemptId
+    if (targetAttempt === undefined) {
+      return
+    }
+    if (committed) {
+      this.#fallbackCommittedAttempts.add(targetAttempt)
+    } else {
+      this.#fallbackCommittedAttempts.delete(targetAttempt)
+    }
   }
 
   /** Records entry into the live remote dispatch callback for `actor`. */
@@ -252,16 +288,16 @@ export class DurableProtocolTraceRecorder {
     })
   }
 
-  /** Records an abrupt frame/process crash after claim or dispatch (releasing in-memory ownership). */
+  /** Records an abrupt frame/process crash after claim or dispatch (releasing ownership). */
   recordCrash(
     actor: ProtocolActor,
     options?: { readonly remoteCommitted?: boolean | undefined },
   ): void {
-    const committed = options?.remoteCommitted ?? this.#remoteCommitted
     const wasDispatched = this.#workerState[actor] === 'dispatched'
-    if (committed) {
-      this.#remoteCommitted = true
+    if (options?.remoteCommitted === true) {
+      this.setRemoteCommitted(true)
     }
+    const committed = this.#observeRemoteCommitted()
     this.#workerState[actor] = 'crashed'
     if (this.#activeHolder === actor) {
       this.#activeHolder = 'none'
@@ -285,17 +321,19 @@ export class DurableProtocolTraceRecorder {
   }
 
   /**
-   * Records a rejected `reconcileAttempt` / `acknowledgeReconcile` call that failed before reaching
-   * `store.settle` (e.g., active-ownership guard or stale revision check in `loadUnresolvedForReconcile`).
+   * Records a rejected `reconcileAttempt` / `attestAttempt` call that failed before reaching
+   * `store.settle`, computing token match honestly from concrete `{ attemptId, expectedRevision }`
+   * and probing the caller's backend-scoped `store.ownership` port directly.
    */
-  recordReconcileRejected(
+  async recordReconcileRejected(
     actor: ProtocolActor,
-    verdict: 'confirmed' | 'absent' | 'unknown',
-    token: ProtocolTokenMatch,
-    releaseMode?: 'reject' | 'clear',
-  ): void {
-    this.#pushStep(reconcileEventForVerdict(actor, verdict, releaseMode), token, {
-      context: this.#contextSnapshot(),
+    options: RecordReconcileRejectedOptions,
+  ): Promise<void> {
+    const token = this.#computeAttemptTokenMatch(options.attemptId, options.expectedRevision)
+    const store = options.store ?? this.#storesByActor.get(actor)
+    const observedActiveHolder = await this.#observeActiveHolderFromStore(store, options.attemptId)
+    this.#pushStep(reconcileEventForVerdict(actor, options.verdict, options.releaseMode), token, {
+      context: this.#contextSnapshot(observedActiveHolder),
       ignored: true,
     })
   }
@@ -317,14 +355,111 @@ export class DurableProtocolTraceRecorder {
     }
   }
 
-  #contextSnapshot(): ProtocolTraceContext {
+  #observeRemoteCommitted(): boolean {
+    if (
+      this.#actualStatus === 'none' ||
+      this.#actualStatus === 'quarantined' ||
+      this.#actualAttemptId === undefined
+    ) {
+      return false
+    }
+    if (this.#isRemoteCommitted !== undefined) {
+      return this.#isRemoteCommitted(this.#actualAttemptId)
+    }
+    return this.#fallbackCommittedAttempts.has(this.#actualAttemptId)
+  }
+
+  async #observeActiveHolderFromStore(
+    store: JournalStore | undefined,
+    attemptId: string,
+  ): Promise<'none' | ProtocolActor> {
+    if (store?.ownership === undefined) {
+      return 'none'
+    }
+    const held = await store.ownership.isHeld(dispatchOwnershipKey(this.#scopeKey, attemptId))
+    if (!held) {
+      return 'none'
+    }
+    return this.#activeHolder !== 'none' ? this.#activeHolder : this.#claimOwner
+  }
+
+  #projectRecordOwner(): 'none' | ProtocolActor {
+    if (this.#actualStatus === 'none' || this.#actualStatus === 'quarantined') {
+      return 'none'
+    }
+    return this.#claimOwner
+  }
+
+  #projectRecordAttempt(): 'none' | 'a1' | 'b1' {
+    if (this.#actualStatus === 'none' || this.#actualStatus === 'quarantined') {
+      return 'none'
+    }
+    if (
+      this.#actualAttemptId === undefined ||
+      this.#actualAttemptId === '' ||
+      this.#actualAttemptId !== this.#claimAttemptId
+    ) {
+      return 'none'
+    }
+    if (this.#claimOwner === 'A') {
+      return 'a1'
+    }
+    if (this.#claimOwner === 'B') {
+      return 'b1'
+    }
+    return 'none'
+  }
+
+  #projectRecordRevision(): 'r0' | 'r1' | 'r2' {
+    if (
+      this.#actualStatus === 'none' ||
+      this.#actualRevision === undefined ||
+      this.#actualRevision === ''
+    ) {
+      return 'r0'
+    }
+    if (this.#actualRevision === this.#claimRevision || !this.#revisionAdvanced) {
+      return 'r1'
+    }
+    return 'r2'
+  }
+
+  #computeAttemptTokenMatch(
+    attemptId: string | undefined,
+    expectedRevision: string | undefined,
+  ): ProtocolTokenMatch {
+    if (
+      attemptId !== undefined &&
+      expectedRevision !== undefined &&
+      this.#actualAttemptId !== undefined &&
+      this.#actualRevision !== undefined &&
+      attemptId === this.#actualAttemptId &&
+      expectedRevision === this.#actualRevision
+    ) {
+      return 'match'
+    }
+    return 'stale'
+  }
+
+  #computeRevisionTokenMatch(expectedRevision: string | undefined): ProtocolTokenMatch {
+    if (
+      expectedRevision !== undefined &&
+      this.#actualRevision !== undefined &&
+      expectedRevision === this.#actualRevision
+    ) {
+      return 'match'
+    }
+    return 'stale'
+  }
+
+  #contextSnapshot(activeHolderOverride?: 'none' | ProtocolActor): ProtocolTraceContext {
     return {
-      recordStatus: this.#recordStatus,
-      recordOwner: this.#recordOwner,
-      recordAttempt: this.#recordAttempt,
-      recordRevision: this.#recordRevision,
-      activeHolder: this.#activeHolder,
-      remoteCommitted: this.#remoteCommitted ? 'yes' : 'no',
+      recordStatus: this.#actualStatus,
+      recordOwner: this.#projectRecordOwner(),
+      recordAttempt: this.#projectRecordAttempt(),
+      recordRevision: this.#projectRecordRevision(),
+      activeHolder: activeHolderOverride ?? this.#activeHolder,
+      remoteCommitted: this.#observeRemoteCommitted() ? 'yes' : 'no',
     }
   }
 
@@ -362,13 +497,15 @@ export class DurableProtocolTraceRecorder {
     if (
       entry.outcome === 'ok' &&
       entry.recordStatus === 'quarantined' &&
-      this.#recordStatus !== 'quarantined'
+      this.#actualStatus !== 'quarantined'
     ) {
-      this.#recordStatus = 'quarantined'
-      this.#recordOwner = 'none'
-      this.#recordAttempt = 'none'
-      this.#recordRevision = 'r1'
-      this.#remoteCommitted = false
+      this.#actualStatus = 'quarantined'
+      this.#actualAttemptId = entry.recordAttemptId
+      this.#actualRevision = entry.recordRevision
+      this.#claimAttemptId = undefined
+      this.#claimRevision = entry.recordRevision
+      this.#claimOwner = 'none'
+      this.#revisionAdvanced = true
       this.#pushStep(`QUARANTINE_${actor}`, undefined, {
         context: this.#contextSnapshot(),
         ignored: false,
@@ -378,12 +515,14 @@ export class DurableProtocolTraceRecorder {
 
   #handleClaim(actor: ProtocolActor, entry: JournalTraceEntry): void {
     if (entry.outcome === 'ok') {
-      this.#recordStatus = 'pending'
-      this.#recordOwner = actor
-      this.#recordAttempt = actor === 'A' ? 'a1' : 'b1'
-      this.#recordRevision = 'r1'
+      this.#actualStatus = entry.recordStatus ?? 'none'
+      this.#actualAttemptId = entry.recordAttemptId
+      this.#actualRevision = entry.recordRevision
+      this.#claimAttemptId = entry.attemptId
+      this.#claimRevision = entry.recordRevision
+      this.#claimOwner = actor
+      this.#revisionAdvanced = true
       this.#activeHolder = actor
-      this.#remoteCommitted = false
       this.#workerState[actor] = 'claimed'
       this.#pushStep(`CLAIM_${actor}`, undefined, {
         in: [workerStateName(actor, 'claimed')],
@@ -409,38 +548,48 @@ export class DurableProtocolTraceRecorder {
   }
 
   #handleSettle(actor: ProtocolActor, entry: JournalTraceEntry): void {
+    const token = this.#computeAttemptTokenMatch(entry.attemptId, entry.expectedRevision)
     const isActiveDispatchSettle = this.#activeHolder === actor
     if (entry.outcome === 'conflict') {
       const eventType = isActiveDispatchSettle
-        ? settleEventForStatus(actor, entry.requestedStatus, this.#remoteCommitted)
+        ? settleEventForStatus(actor, entry.requestedStatus, this.#observeRemoteCommitted())
         : reconcileEventForStatus(actor, entry.requestedStatus)
-      this.#pushStep(eventType, 'stale', {
+      this.#pushStep(eventType, token, {
         context: this.#contextSnapshot(),
         ignored: true,
       })
       return
     }
     if (isActiveDispatchSettle) {
-      this.#handleActiveDispatchSettle(actor, entry)
+      this.#handleActiveDispatchSettle(actor, entry, token)
       return
     }
     if (entry.outcome === 'ok') {
-      this.#recordStatus = entry.requestedStatus ?? 'uncertain'
-      this.#recordRevision = 'r2'
-      this.#pushStep(reconcileEventForStatus(actor, entry.requestedStatus), 'match', {
+      const prevRevision = this.#actualRevision
+      this.#actualStatus = entry.recordStatus ?? 'none'
+      this.#actualAttemptId = entry.recordAttemptId
+      this.#actualRevision = entry.recordRevision
+      this.#revisionAdvanced =
+        entry.recordRevision !== undefined &&
+        entry.recordRevision !== '' &&
+        entry.recordRevision !== prevRevision
+      this.#pushStep(reconcileEventForStatus(actor, entry.requestedStatus), token, {
         context: this.#contextSnapshot(),
         ignored: false,
       })
     }
   }
 
-  #handleActiveDispatchSettle(actor: ProtocolActor, entry: JournalTraceEntry): void {
+  #handleActiveDispatchSettle(
+    actor: ProtocolActor,
+    entry: JournalTraceEntry,
+    token: ProtocolTokenMatch,
+  ): void {
     const prevWorkerState = this.#workerState[actor]
     this.#activeHolder = 'none'
     this.#workerState[actor] = 'idle'
     if (entry.outcome === 'write-error') {
-      this.#remoteCommitted = true
-      this.#pushStep(`SETTLE_WRITE_FAIL_${actor}`, 'match', {
+      this.#pushStep(`SETTLE_WRITE_FAIL_${actor}`, token, {
         in: [workerStateName(actor, 'idle')],
         context: this.#contextSnapshot(),
         ignored: false,
@@ -450,10 +599,16 @@ export class DurableProtocolTraceRecorder {
     if (entry.outcome !== 'ok') {
       return
     }
+    const prevRevision = this.#actualRevision
+    this.#actualStatus = entry.recordStatus ?? 'none'
+    this.#actualAttemptId = entry.recordAttemptId
+    this.#actualRevision = entry.recordRevision
+    this.#revisionAdvanced =
+      entry.recordRevision !== undefined &&
+      entry.recordRevision !== '' &&
+      entry.recordRevision !== prevRevision
+
     if (prevWorkerState === 'claimed' && entry.requestedStatus === 'rejected') {
-      this.#recordStatus = 'rejected'
-      this.#recordRevision = 'r2'
-      this.#remoteCommitted = false
       this.#pushStep(`ABORT_BEFORE_DISPATCH_${actor}`, undefined, {
         in: [workerStateName(actor, 'idle')],
         context: this.#contextSnapshot(),
@@ -461,15 +616,12 @@ export class DurableProtocolTraceRecorder {
       })
       return
     }
-    const status = entry.requestedStatus ?? 'uncertain'
-    this.#recordStatus = status
-    this.#recordRevision = 'r2'
-    if (status === 'confirmed') {
-      this.#remoteCommitted = true
-    } else if (status === 'rejected') {
-      this.#remoteCommitted = false
-    }
-    this.#pushStep(settleEventForStatus(actor, status, this.#remoteCommitted), 'match', {
+    const eventType = settleEventForStatus(
+      actor,
+      entry.requestedStatus,
+      this.#observeRemoteCommitted(),
+    )
+    this.#pushStep(eventType, token, {
       in: [workerStateName(actor, 'idle')],
       context: this.#contextSnapshot(),
       ignored: false,
@@ -477,21 +629,24 @@ export class DurableProtocolTraceRecorder {
   }
 
   #handleClear(actor: ProtocolActor, entry: JournalTraceEntry): void {
+    const token = this.#computeRevisionTokenMatch(entry.expectedRevision)
     const eventType = this.#clearEventType(actor)
     if (entry.outcome === 'conflict') {
-      this.#pushStep(eventType, 'stale', {
+      this.#pushStep(eventType, token, {
         context: this.#contextSnapshot(),
         ignored: true,
       })
       return
     }
     if (entry.outcome === 'ok') {
-      this.#recordStatus = 'none'
-      this.#recordOwner = 'none'
-      this.#recordAttempt = 'none'
-      this.#recordRevision = 'r0'
-      this.#remoteCommitted = false
-      this.#pushStep(eventType, 'match', {
+      this.#actualStatus = entry.recordStatus ?? 'none'
+      this.#actualAttemptId = undefined
+      this.#actualRevision = undefined
+      this.#claimAttemptId = undefined
+      this.#claimRevision = undefined
+      this.#claimOwner = 'none'
+      this.#revisionAdvanced = true
+      this.#pushStep(eventType, token, {
         context: this.#contextSnapshot(),
         ignored: false,
       })
@@ -499,10 +654,10 @@ export class DurableProtocolTraceRecorder {
   }
 
   #clearEventType(actor: ProtocolActor): string {
-    if (this.#recordStatus === 'quarantined') {
+    if (this.#actualStatus === 'quarantined') {
       return `CLEAR_QUARANTINED_${actor}`
     }
-    if (this.#recordStatus === 'pending' || this.#recordStatus === 'uncertain') {
+    if (this.#actualStatus === 'pending' || this.#actualStatus === 'uncertain') {
       return `RECONCILE_CLEAR_ABSENT_${actor}`
     }
     return `CLEAR_SETTLED_${actor}`

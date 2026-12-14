@@ -614,10 +614,15 @@ describe('StackRenderer', () => {
   })
 
   it('recovers interrupted bulk ledger, retries failed rows only, and runs onSuccess table refresh', async () => {
-    const { writeBulkLedgerAsync } = await import('./bulk-recovery.ts')
+    const { bulkLedgerScopeKey, createStackMutationJournalStore, createUniqueToken } =
+      await import('./mutation-checkpoint-journal.ts')
     const runtimeEnv = createMemoryStackRuntimeEnv('bulk-ui-test')
-    await writeBulkLedgerAsync(
-      {
+    const store = createStackMutationJournalStore(runtimeEnv)
+    await store.claim({
+      scopeKey: bulkLedgerScopeKey('durable-bulk-spec'),
+      attemptId: createUniqueToken('bl-att'),
+      nextRevision: createUniqueToken('bl-rev'),
+      payload: {
         ownerId: 'previous-tab',
         specId: 'durable-bulk-spec',
         label: 'Approve selected',
@@ -625,12 +630,12 @@ describe('StackRenderer', () => {
         completed: 2,
         succeeded: 2,
         failed: 0,
-        status: 'pending',
-        message: 'Interrupted mid-run.',
-        updatedAt: Date.now(),
       },
-      runtimeEnv,
-    )
+      stepIndex: 0,
+      steps: [],
+      message: 'Interrupted mid-run.',
+      nowMs: Date.now(),
+    })
 
     let failSecondRowOnce = true
     const { client, calls } = createFakeOrchestrationClient(async ({ orchestration, payload }) => {

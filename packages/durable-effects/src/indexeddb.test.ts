@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vite-plus/test'
 
-import { isCheckpointWriteError, isDurabilityPolicyError, runDurableEffect } from './index.ts'
+import {
+  attestAttempt,
+  isAttemptConflictError,
+  isCheckpointWriteError,
+  isDurabilityPolicyError,
+  reconcileAttempt,
+  runDurableEffect,
+} from './index.ts'
 import {
   createIndexedDbJournalStore,
   type IndexedDbDatabaseLike,
@@ -22,23 +29,41 @@ interface FakeIdbHarness {
   failNextWriteWithQuota: boolean
 }
 
-function createFakeIdbHarness(): FakeIdbHarness {
+function createFakeIdbHarness(): FakeIdbHarness & { readonly forceReleaseLocks: () => void } {
   const stores = new Map<string, Map<string, unknown>>()
   const lockChains = new Map<string, Promise<unknown>>()
+  const activeLocks = new Set<string>()
   const transactionOptionsLog: (IndexedDbTransactionOptionsLike | undefined)[] = []
 
-  const harness: FakeIdbHarness = {
+  const harness: FakeIdbHarness & { readonly forceReleaseLocks: () => void } = {
     records: new Map<string, unknown>(),
     transactionOptionsLog,
     failNextWriteWithQuota: false,
+    forceReleaseLocks: () => {
+      activeLocks.clear()
+      lockChains.clear()
+    },
     locks: {
       async request<T>(
         name: string,
-        _options: { readonly mode?: 'exclusive' | 'shared' | undefined },
+        options: {
+          readonly mode?: 'exclusive' | 'shared' | undefined
+          readonly ifAvailable?: boolean | undefined
+        },
         callback: (lock: unknown) => Promise<T> | T,
       ): Promise<T> {
+        if (options.ifAvailable === true && activeLocks.has(name)) {
+          return await callback(null)
+        }
         const prev = lockChains.get(name) ?? Promise.resolve()
-        const next = prev.then(() => callback({ name }))
+        const next = prev.then(async () => {
+          activeLocks.add(name)
+          try {
+            return await callback({ name })
+          } finally {
+            activeLocks.delete(name)
+          }
+        })
         const settled = next.then(
           () => undefined,
           () => undefined,
@@ -312,5 +337,78 @@ describe('indexeddb origin-scoping, durability tier, and fault handling', () => 
       }),
     ).rejects.toSatisfy(isCheckpointWriteError)
     expect(dispatched).toBe(false)
+  })
+
+  it('enforces cross-handle active-dispatch ownership over shared Web Locks and releases on simulated tab crash', async () => {
+    const harness = createFakeIdbHarness()
+    const storeA = createIndexedDbJournalStore({
+      namespace: 'shared-app',
+      indexedDB: harness.factory,
+      locks: harness.locks,
+    })
+    const storeB = createIndexedDbJournalStore({
+      namespace: 'shared-app',
+      indexedDB: harness.factory,
+      locks: harness.locks,
+    })
+
+    let enteredDispatch = false
+    const abandoned = runDurableEffect({
+      store: storeA,
+      scopeKey: 'cross:1',
+      payload: { doc: 'SO-1' },
+      dispatch: async () => {
+        enteredDispatch = true
+        return new Promise(() => {
+          // Simulates an active tab dispatch that later crashes.
+        })
+      },
+    })
+    void abandoned
+    for (let i = 0; i < 50 && !enteredDispatch; i += 1) {
+      await new Promise((r) => setTimeout(r, 1))
+    }
+    expect(enteredDispatch).toBe(true)
+
+    const liveRec = await storeB.read('cross:1')
+    expect(liveRec?.status).toBe('pending')
+
+    // Separate handle B observes active Web Lock ownership and MUST reject live reconcile & attest.
+    await expect(
+      reconcileAttempt({
+        store: storeB,
+        scopeKey: 'cross:1',
+        attemptId: liveRec!.attemptId,
+        expectedRevision: liveRec!.revision,
+        reconciler: async () => ({ verdict: 'confirmed' }),
+      }),
+    ).rejects.toSatisfy(isAttemptConflictError)
+
+    await expect(
+      attestAttempt({
+        store: storeB,
+        token: {
+          scopeKey: 'cross:1',
+          attemptId: liveRec!.attemptId,
+          revision: liveRec!.revision,
+        },
+        verdict: 'absent',
+      }),
+    ).rejects.toSatisfy(isAttemptConflictError)
+
+    // Simulated tab A crash releases its Web Locks -> Handle B can now attest cleanly.
+    harness.forceReleaseLocks()
+    const recovered = await attestAttempt({
+      store: storeB,
+      token: {
+        scopeKey: 'cross:1',
+        attemptId: liveRec!.attemptId,
+        revision: liveRec!.revision,
+      },
+      verdict: 'confirmed',
+      message: 'Verified after tab crash',
+    })
+    expect(recovered.released).toBe(true)
+    expect(await storeB.read('cross:1')).toBeNull()
   })
 })

@@ -38,6 +38,58 @@ export interface AttemptConflictErrorOptions {
 }
 
 // @public
+export interface AttemptToken {
+    // (undocumented)
+    readonly attemptId: string;
+    // (undocumented)
+    readonly revision: string;
+    // (undocumented)
+    readonly scopeKey: string;
+}
+
+// @public
+export function attestAttempt<Payload = unknown, Evidence = unknown>(options: AttestAttemptOptions<Evidence>): Promise<AttestAttemptResult<Payload, Evidence>>;
+
+// @public
+export interface AttestAttemptOptions<Evidence = unknown> {
+    // (undocumented)
+    readonly allowBestEffortMutations?: boolean | undefined;
+    // (undocumented)
+    readonly clock?: (() => number) | undefined;
+    // (undocumented)
+    readonly createId?: (() => string) | undefined;
+    // (undocumented)
+    readonly evidence?: Evidence | undefined;
+    // (undocumented)
+    readonly message?: string | undefined;
+    readonly retainTerminal?: boolean | undefined;
+    // (undocumented)
+    readonly signal?: EffectAbortSignal | undefined;
+    // (undocumented)
+    readonly store: JournalStore;
+    readonly token: AttemptToken;
+    // (undocumented)
+    readonly verdict: AttestVerdict;
+}
+
+// @public
+export interface AttestAttemptResult<Payload = unknown, Evidence = unknown> {
+    // (undocumented)
+    readonly evidence?: Evidence | undefined;
+    // (undocumented)
+    readonly message?: string | undefined;
+    // (undocumented)
+    readonly record: JournalRecord<Payload, unknown> | null;
+    // (undocumented)
+    readonly released: true;
+    // (undocumented)
+    readonly verdict: AttestVerdict;
+}
+
+// @public
+export type AttestVerdict = "confirmed" | "absent" | "discard-quarantined";
+
+// @public
 export function buildLegacyJournalRecord<Payload = unknown>(options: LegacyJournalRecordOptions<Payload>): JournalRecord<Payload, undefined>;
 
 // @public
@@ -85,7 +137,15 @@ export interface ClaimRequest<Payload = unknown> {
 }
 
 // @public
+export interface ClearRecordOptions {
+    readonly allowQuarantined?: boolean | undefined;
+}
+
+// @public
 export function createKeyValueJournalStore(options: KeyValueJournalStoreOptions): JournalStore;
+
+// @public
+export function createLayeredJournalStore(primary: JournalStore, legacy: JournalStore): JournalStore;
 
 // @public
 export function decodeJournalRecord<Payload = unknown, Output = unknown>(scopeKey: string, rawJson: string): JournalRecord<Payload, Output>;
@@ -272,6 +332,12 @@ export function isQuarantinedRecordError(value: unknown): value is QuarantinedRe
 export const JOURNAL_RECORD_VERSION: JournalRecordVersion;
 
 // @public
+export interface JournalDispatchOwnership {
+    hold<T>(key: string, work: () => Promise<T>): Promise<T>;
+    isHeld(key: string): boolean | Promise<boolean>;
+}
+
+// @public
 export interface JournalRecord<Payload = unknown, Output = unknown> {
     // (undocumented)
     readonly attemptId: string;
@@ -333,8 +399,9 @@ export type JournalStepStatus = "pending" | "confirmed" | "rejected" | "uncertai
 // @public
 export interface JournalStore {
     claim<Payload = unknown, Output = unknown>(request: ClaimRequest<Payload>): Promise<JournalRecord<Payload, Output>>;
-    clear(scopeKey: string, expectedRevision: string): Promise<void>;
+    clear(scopeKey: string, expectedRevision: string, options?: ClearRecordOptions): Promise<void>;
     readonly durability: DurabilityTier;
+    readonly ownership?: JournalDispatchOwnership | undefined;
     read<Payload = unknown, Output = unknown>(scopeKey: string): Promise<JournalRecord<Payload, Output> | null>;
     settle<Payload = unknown, Output = unknown>(request: SettleRequest<Output>): Promise<JournalRecord<Payload, Output>>;
 }
@@ -509,6 +576,7 @@ export interface RunDurableEffectOptions<Payload = unknown, Output = unknown> {
     readonly isRejectedError?: ((error: unknown) => boolean) | undefined;
     // (undocumented)
     readonly payload: Payload;
+    readonly retainTerminal?: boolean | undefined;
     // (undocumented)
     readonly scopeKey: string;
     // (undocumented)

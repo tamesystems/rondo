@@ -568,11 +568,10 @@ export const MUTANTS: Mutant[] = [
     replace: '    const remainingAfterSuccess: readonly OfflineQueueEntry[] = []',
   },
   {
-    name: 'waveA: writeMutationCheckpointAsync clears unresolved journal record before claim',
-    file: 'packages/rondo-stacks/src/bulk-recovery.ts',
-    find: "    if (existing !== null && isBlockingStatus(existing.status)) {\n      throw new AttemptConflictError(\n        'Cannot claim a new mutation checkpoint while an unresolved checkpoint exists.',",
-    replace:
-      "    if (false && existing !== null) {\n      throw new AttemptConflictError(\n        'Cannot claim a new mutation checkpoint while an unresolved checkpoint exists.',",
+    name: 'waveA: active-dispatch ownership guard skips live reconcile check',
+    file: 'packages/durable-effects/src/kernel.ts',
+    find: '  if (await isActiveDispatch(store, scopeKey, attemptId)) {',
+    replace: '  if (false) {',
   },
   {
     name: 'waveA: hydrateStoredDraft overwrites stale fingerprint with server baseline',

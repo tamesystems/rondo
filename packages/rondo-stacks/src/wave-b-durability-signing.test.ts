@@ -5,9 +5,9 @@ import { OutcomeUnknownError, type EnterpriseOne } from '@tamesystems/rondo-host
 import { createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
 
 import {
-  clearMutationCheckpointByTokenAsync,
   mutationCheckpointTokenOf,
   readMutationCheckpointAsync,
+  resolveMutationCheckpointAsync,
   type StackRuntimeEnv,
 } from './bulk-recovery.ts'
 import { SAMPLE_STACKS } from './samples.ts'
@@ -297,7 +297,7 @@ describe('Wave B: unified fail-closed writes, host JournalStore fallback & Ed255
 
     const token = mutationCheckpointTokenOf(recovered!)
     expect(token).toBeDefined()
-    await clearMutationCheckpointByTokenAsync(token!, env)
+    await resolveMutationCheckpointAsync({ checkpoint: recovered!, verdict: 'absent', env })
     expect(await readMutationCheckpointAsync('legacy-app', env)).toBeUndefined()
     expect(data.has(legacyKey)).toBe(false)
   })

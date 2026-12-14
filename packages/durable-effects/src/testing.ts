@@ -13,12 +13,14 @@ import {
   serializeCheckedRecord,
 } from './internal-utils.ts'
 import { reconcileAttempt, runDurableEffect } from './kernel.ts'
-import { registerWrappedJournalStore } from './store-identity.ts'
+import { createInProcessDispatchOwnership } from './ownership.ts'
 import {
   decodeJournalRecord,
   type ClaimRequest,
+  type ClearRecordOptions,
   type DurabilityTier,
   type EffectOutcome,
+  type JournalDispatchOwnership,
   type JournalRecord,
   type JournalRecordStatus,
   type JournalRecordVersion,
@@ -30,8 +32,10 @@ import {
 
 export type {
   ClaimRequest,
+  ClearRecordOptions,
   DurabilityTier,
   EffectOutcome,
+  JournalDispatchOwnership,
   JournalRecord,
   JournalRecordStatus,
   JournalRecordVersion,
@@ -72,10 +76,12 @@ export interface MemoryJournalStore extends JournalStore {
 export function createMemoryJournalStore(options?: MemoryJournalStoreOptions): MemoryJournalStore {
   const entries = new Map<string, string>()
   const mutex = new KeyedMutex()
+  const ownership = createInProcessDispatchOwnership()
   const durability: DurabilityTier = options?.durability ?? 'strict'
 
   return {
     durability,
+    ownership,
     seedRawRecord(scopeKey: string, rawJson: string): void {
       entries.set(scopeKey, rawJson)
     },
@@ -115,12 +121,21 @@ export function createMemoryJournalStore(options?: MemoryJournalStoreOptions): M
         return next
       })
     },
-    clear(scopeKey: string, expectedRevision: string): Promise<void> {
+    clear(
+      scopeKey: string,
+      expectedRevision: string,
+      clearOptions?: ClearRecordOptions,
+    ): Promise<void> {
       return mutex.run(scopeKey, async () => {
         assertValidScopeKey(scopeKey)
         const raw = entries.get(scopeKey)
         const existing = raw === undefined ? null : decodeJournalRecord(scopeKey, raw)
-        assertCanClearRecord(scopeKey, existing, expectedRevision)
+        assertCanClearRecord(
+          scopeKey,
+          existing,
+          expectedRevision,
+          clearOptions?.allowQuarantined === true,
+        )
         entries.delete(scopeKey)
       })
     },
@@ -183,9 +198,12 @@ export function createFaultyJournalStore(
   inner: JournalStore,
   faults: JournalStoreFaults,
 ): JournalStore {
-  const wrapper: JournalStore = {
+  return {
     get durability(): DurabilityTier {
       return faults.durabilityOverride ?? inner.durability
+    },
+    get ownership(): JournalDispatchOwnership | undefined {
+      return inner.ownership
     },
     async read<Payload = unknown, Output = unknown>(
       scopeKey: string,
@@ -218,13 +236,15 @@ export function createFaultyJournalStore(
       )
       return await inner.settle<Payload, Output>(request)
     },
-    async clear(scopeKey: string, expectedRevision: string): Promise<void> {
+    async clear(
+      scopeKey: string,
+      expectedRevision: string,
+      clearOptions?: ClearRecordOptions,
+    ): Promise<void> {
       maybeThrowFault(faults.failClear, 'Injected storage failure during clear.', scopeKey)
-      return await inner.clear(scopeKey, expectedRevision)
+      return await inner.clear(scopeKey, expectedRevision, clearOptions)
     },
   }
-  registerWrappedJournalStore(wrapper, inner)
-  return wrapper
 }
 
 /**
@@ -331,6 +351,9 @@ export function createTracingJournalStore(
     get durability(): DurabilityTier {
       return inner.durability
     },
+    get ownership(): JournalDispatchOwnership | undefined {
+      return inner.ownership
+    },
     get events(): readonly JournalTraceEntry[] {
       return entries
     },
@@ -417,9 +440,13 @@ export function createTracingJournalStore(
         throw caught
       }
     },
-    async clear(scopeKey: string, expectedRevision: string): Promise<void> {
+    async clear(
+      scopeKey: string,
+      expectedRevision: string,
+      clearOptions?: ClearRecordOptions,
+    ): Promise<void> {
       try {
-        await inner.clear(scopeKey, expectedRevision)
+        await inner.clear(scopeKey, expectedRevision, clearOptions)
         record({
           op: 'clear',
           scopeKey,
@@ -438,7 +465,6 @@ export function createTracingJournalStore(
       }
     },
   }
-  registerWrappedJournalStore(wrapper, inner)
   return wrapper
 }
 
@@ -819,6 +845,17 @@ async function testReconciliationAndRevisionCheckedClear(
     dispatch: async () => ({ outcome: 'uncertain', message: 'timeout' }),
   })
   assertCondition(uncertain.outcome === 'uncertain', 'initial effect must be uncertain')
+
+  let nonTerminalClearErr: unknown
+  try {
+    await store.clear('conformance:reconcile', uncertain.record.revision)
+  } catch (caught: unknown) {
+    nonTerminalClearErr = caught
+  }
+  assertCondition(
+    isAttemptConflictError(nonTerminalClearErr),
+    'clear on non-terminal uncertain record must throw AttemptConflictError',
+  )
 
   const unknownCheck = await reconcileAttempt({
     store,

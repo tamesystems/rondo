@@ -1,4 +1,4 @@
-import { isBlockingStatus, reconcileAttempt } from '@tamesystems/durable-effects'
+import { AttemptConflictError, attestAttempt, isBlockingStatus } from '@tamesystems/durable-effects'
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
 
 import { holdStackBulkLock, type StackRuntimeEnv } from './bulk-recovery.ts'
@@ -51,32 +51,51 @@ async function reconcileStepScopeInJournalStore(options: {
   if (existing === null || !isBlockingStatus(existing.status)) {
     return
   }
-  if (existing.status === 'quarantined') {
-    await store.clear(existing.scopeKey, options.revision ?? existing.revision)
-    return
+  const attemptId = options.attemptId?.trim() ?? ''
+  const revision = options.revision?.trim() ?? ''
+  if (attemptId === '' || revision === '') {
+    throw new AttemptConflictError(
+      'Cannot reconcile transaction step without an immutable (scopeKey, attemptId, revision) token.',
+      {
+        scopeKey: options.scopeKey,
+        existingAttemptId: existing.attemptId,
+        existingStatus: existing.status,
+        actualRevision: existing.revision,
+      },
+    )
   }
-  const attemptId = options.attemptId ?? existing.attemptId
-  const expectedRevision = options.revision ?? existing.revision
-  const reconciled = await reconcileAttempt({
+  await attestAttempt({
     store,
-    scopeKey: options.scopeKey,
-    attemptId,
-    expectedRevision,
+    token: { scopeKey: options.scopeKey, attemptId, revision },
+    verdict: existing.status === 'quarantined' ? 'discard-quarantined' : options.verdict,
+    message: options.message,
     allowBestEffortMutations: options.env.mutationDurability === 'accept-best-effort',
-    releaseMode: options.verdict === 'absent' ? 'clear' : 'reject',
     clock: options.env.now,
     createId: () => createUniqueToken('txr-rev'),
-    reconciler: async () => ({
-      verdict: options.verdict,
-      message: options.message,
-    }),
   })
-  if (options.verdict === 'confirmed' && reconciled.record !== null) {
-    try {
-      await store.clear(options.scopeKey, reconciled.record.revision)
-    } catch {
-      // Settled `confirmed` records are non-blocking.
+}
+
+async function reconcileMediaStepClaimsAsync(
+  run: JournalRunRecord,
+  step: JournalStepRecord,
+  verdict: 'confirmed' | 'absent',
+  message: string,
+  env: StackRuntimeEnv,
+): Promise<void> {
+  for (const ref of run.blobRefs) {
+    if (ref.stepId !== step.stepId || ref.uploaded) {
+      continue
     }
+    const blobScopeKey = transactionBlobScopeKey(run.specId, run.runId, step.stepId, ref.blobId)
+    const matchingToken = step.scopeKey === blobScopeKey
+    await reconcileStepScopeInJournalStore({
+      scopeKey: blobScopeKey,
+      attemptId: matchingToken ? step.attemptId : undefined,
+      revision: matchingToken ? step.revision : undefined,
+      verdict,
+      message,
+      env,
+    })
   }
 }
 
@@ -107,17 +126,7 @@ async function reconcileStepClaimsAsync(
     return
   }
   if (step.kind === 'mediaUpload') {
-    for (const ref of run.blobRefs) {
-      if (ref.stepId !== step.stepId || ref.uploaded) {
-        continue
-      }
-      await reconcileStepScopeInJournalStore({
-        scopeKey: transactionBlobScopeKey(run.specId, run.runId, step.stepId, ref.blobId),
-        verdict,
-        message,
-        env,
-      })
-    }
+    await reconcileMediaStepClaimsAsync(run, step, verdict, message, env)
     return
   }
   const scopeKey = step.scopeKey ?? transactionStepScopeKey(run.specId, run.runId, step.stepId)

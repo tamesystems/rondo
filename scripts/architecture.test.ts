@@ -1074,21 +1074,42 @@ function checkClaimTokenAuthority(mcjSource: string, bulkSource: string): string
   for (const forbidden of [
     'export function clearMutationCheckpoint(',
     'export async function clearMutationCheckpointAsync(',
+    'export async function clearMutationCheckpointByTokenAsync(',
     'export function writeMutationCheckpoint(',
+    'export async function writeMutationCheckpointAsync(',
     'export function writeBulkLedger(',
+    'export async function writeBulkLedgerAsync(',
     'export function clearBulkLedger(',
     'export async function clearBulkLedgerAsync(',
+    'export async function clearBulkLedgerByTokenAsync(',
   ]) {
     if (bulkSource.includes(forbidden)) {
       failures.push(
-        `packages/rondo-stacks/src/bulk-recovery.ts: blind scope-only or error-swallowing API "${forbidden}" is forbidden (require immutable (scopeKey, attemptId, revision) tokens via JournalStore)`,
+        `packages/rondo-stacks/src/bulk-recovery.ts: blind scope-only or dead write/clear API "${forbidden}" is forbidden (use runDurableEffect / attestAttempt via JournalStore)`,
       )
     }
+  }
+  if (mcjSource.includes('export function encodeMutationCheckpointAsJournal(')) {
+    failures.push(
+      'packages/rondo-stacks/src/mutation-checkpoint-journal.ts: dead encodeMutationCheckpointAsJournal export is forbidden',
+    )
   }
   if (/mc-\$\{/.test(mcjSource) || /mc-\$\{/.test(bulkSource)) {
     failures.push(
       'packages/rondo-stacks/src/: non-unique "mc-<ms>-<seq>" attempt IDs are forbidden; use createUniqueToken()',
     )
+  }
+  for (const tokenFile of [
+    'packages/rondo-stacks/src/offline-queue.ts',
+    'packages/rondo-stacks/src/session-transactions.ts',
+    'packages/rondo-stacks/src/bulk-recovery.ts',
+  ]) {
+    const tokenSrc = readFileSync(tokenFile, 'utf8')
+    if (/\?\?\s*(?:record|existing)\.(?:attemptId|revision)\b/.test(tokenSrc)) {
+      failures.push(
+        `${tokenFile}: token fallback "?? record/existing.(attemptId|revision)" is forbidden; require exact immutable tokens`,
+      )
+    }
   }
   const rendererPath = 'packages/rondo-stacks/src/StackRenderer.tsx'
   if (readFileSync(rendererPath, 'utf8').includes('pending.updatedAt')) {
@@ -1140,8 +1161,123 @@ function checkDurableConvergenceAuthority(): string[] {
   return failures
 }
 
-function checkJournalStoreAuthority(): string[] {
+const JOURNAL_STORE_RECEIVER_NAMES = new Set([
+  'store',
+  'journalStore',
+  'primary',
+  'legacy',
+  'legacyStore',
+  'createStackMutationJournalStore',
+  'createBrowserJournalStore',
+  'createKeyValueJournalStore',
+  'createLayeredJournalStore',
+])
+
+function isAstNode(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function readIdentifierName(node: unknown): string | undefined {
+  if (isAstNode(node) && node['type'] === 'Identifier' && typeof node['name'] === 'string') {
+    return node['name']
+  }
+  return undefined
+}
+
+function isClearMemberProperty(member: Record<string, unknown>): boolean {
+  const prop = member['property']
+  if (!isAstNode(prop)) {
+    return false
+  }
+  if (member['computed'] === false) {
+    return prop['type'] === 'Identifier' && prop['name'] === 'clear'
+  }
+  return prop['type'] === 'Literal' && prop['value'] === 'clear'
+}
+
+function readClearReceiverName(obj: unknown): string | undefined {
+  if (!isAstNode(obj)) {
+    return undefined
+  }
+  if (obj['type'] === 'MemberExpression') {
+    return readIdentifierName(obj['property'])
+  }
+  if (obj['type'] === 'CallExpression') {
+    return readIdentifierName(obj['callee'])
+  }
+  return readIdentifierName(obj)
+}
+
+function isForbiddenClearCallNode(node: Record<string, unknown>): boolean {
+  if (node['type'] !== 'CallExpression' || !isAstNode(node['callee'])) {
+    return false
+  }
+  const callee = node['callee']
+  if (callee['type'] !== 'MemberExpression' || !isClearMemberProperty(callee)) {
+    return false
+  }
+  const args = Array.isArray(node['arguments']) ? node['arguments'] : []
+  if (args.length > 0) {
+    return true
+  }
+  const receiver = readClearReceiverName(callee['object'])
+  return receiver !== undefined && JOURNAL_STORE_RECEIVER_NAMES.has(receiver)
+}
+
+function pushChildAstValues(node: Record<string, unknown>, stack: unknown[]): void {
+  for (const [key, value] of Object.entries(node)) {
+    if (
+      key !== 'start' &&
+      key !== 'end' &&
+      key !== 'type' &&
+      typeof value === 'object' &&
+      value !== null
+    ) {
+      stack.push(value)
+    }
+  }
+}
+
+function findForbiddenJournalStoreClearCalls(file: string, source: string): string[] {
+  const parsed = parseSync(file, source)
+  const violations: string[] = []
+  const stack: unknown[] = [parsed.program]
+  while (stack.length > 0) {
+    const current = stack.pop()
+    if (Array.isArray(current)) {
+      stack.push(...current)
+      continue
+    }
+    if (!isAstNode(current)) {
+      continue
+    }
+    if (isForbiddenClearCallNode(current)) {
+      const start = typeof current['start'] === 'number' ? current['start'] : 0
+      violations.push(
+        `${file}:${offsetToLine(source, start)}: direct JournalStore.clear(...) is forbidden outside packages/durable-effects (use runDurableEffect({ retainTerminal: false }) or attestAttempt)`,
+      )
+    }
+    pushChildAstValues(current, stack)
+  }
+  return violations
+}
+
+function checkExternalJournalStoreUsage(): string[] {
   const failures: string[] = []
+  if (existsSync('packages/durable-effects/src/store-identity.ts')) {
+    failures.push(
+      'packages/durable-effects/src/store-identity.ts: in-process wrapper WeakMap registry must be deleted (use backend-scoped JournalStore.ownership)',
+    )
+  }
+  if (
+    readFileSync('packages/durable-effects/src/kernel.ts', 'utf8').includes(
+      'activeDispatchesByStore',
+    )
+  ) {
+    failures.push(
+      'packages/durable-effects/src/kernel.ts: in-process activeDispatchesByStore WeakMap is forbidden (use JournalStore.ownership)',
+    )
+  }
   for (const root of ['packages/', 'apps/']) {
     for (const file of sourceFiles(root)) {
       if (isTest(file) || file.startsWith('packages/durable-effects/')) {
@@ -1153,8 +1289,19 @@ function checkJournalStoreAuthority(): string[] {
           `${file}: ad-hoc JOURNAL_RECORD_VERSION record construction belongs exclusively in packages/durable-effects (use buildLegacyJournalRecord / createKeyValueJournalStore)`,
         )
       }
+      if (/\bbestEffortClear\w*\b/.test(source)) {
+        failures.push(
+          `${file}: ad-hoc bestEffortClear* helper is forbidden outside packages/durable-effects (use runDurableEffect({ retainTerminal: false }))`,
+        )
+      }
+      failures.push(...findForbiddenJournalStoreClearCalls(file, source))
     }
   }
+  return failures
+}
+
+function checkJournalStoreAuthority(): string[] {
+  const failures: string[] = checkExternalJournalStoreUsage()
   const mcjPath = 'packages/rondo-stacks/src/mutation-checkpoint-journal.ts'
   const mcjSource = readFileSync(mcjPath, 'utf8')
   if (!mcjSource.includes('createKeyValueJournalStore')) {

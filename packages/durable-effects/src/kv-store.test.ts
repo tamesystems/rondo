@@ -2,15 +2,19 @@ import { describe, expect, it } from 'vite-plus/test'
 
 import {
   AttemptConflictError,
+  attestAttempt,
   buildLegacyJournalRecord,
   createKeyValueJournalStore,
+  createLayeredJournalStore,
+  isAttemptConflictError,
   isCheckpointWriteError,
   isDurabilityPolicyError,
+  reconcileAttempt,
   runDurableEffect,
   type KeyValueLockManagerLike,
   type KeyValueStorageLike,
 } from './index.ts'
-import { runJournalStoreConformance } from './testing.ts'
+import { createMemoryJournalStore, runJournalStoreConformance } from './testing.ts'
 
 function createMapStorage(): {
   readonly data: Map<string, string>
@@ -213,5 +217,119 @@ describe('createKeyValueJournalStore', () => {
     }
     const failingStore = createKeyValueJournalStore({ storage: throwing })
     await expect(failingStore.read('kv:scope')).rejects.toSatisfy(isCheckpointWriteError)
+  })
+
+  it('enforces cross-handle active-dispatch ownership via shared LockManager across distinct storage wrappers and layered stores', async () => {
+    const sharedData = new Map<string, string>()
+    const makeStorageView = (): KeyValueStorageLike => ({
+      getItem: (key) => sharedData.get(key) ?? null,
+      setItem: (key, value) => {
+        sharedData.set(key, value)
+      },
+      removeItem: (key) => {
+        sharedData.delete(key)
+      },
+    })
+
+    const activeLocks = new Set<string>()
+    const chains = new Map<string, Promise<unknown>>()
+    const sharedLocks: KeyValueLockManagerLike = {
+      async request(name, options, callback) {
+        if (options.ifAvailable === true && activeLocks.has(name)) {
+          return await callback(null)
+        }
+        const prev = chains.get(name) ?? Promise.resolve()
+        const next = prev.then(async () => {
+          activeLocks.add(name)
+          try {
+            return await callback({ name })
+          } finally {
+            activeLocks.delete(name)
+          }
+        })
+        const settled = next.then(
+          () => undefined,
+          () => undefined,
+        )
+        chains.set(name, settled)
+        try {
+          return await next
+        } finally {
+          if (chains.get(name) === settled) {
+            chains.delete(name)
+          }
+        }
+      },
+    }
+
+    // Two completely separate KV store handles + separate storage wrappers sharing only backing data & LockManager.
+    const storeA = createKeyValueJournalStore({
+      storage: makeStorageView(),
+      locks: sharedLocks,
+      lockPrefix: 'shared.kv.',
+    })
+    const storeB = createKeyValueJournalStore({
+      storage: makeStorageView(),
+      locks: sharedLocks,
+      lockPrefix: 'shared.kv.',
+    })
+
+    let releaseDispatch!: () => void
+    let entered = false
+    const gate = new Promise<void>((resolve) => {
+      releaseDispatch = resolve
+    })
+    const liveRun = runDurableEffect({
+      store: storeA,
+      scopeKey: 'kv:cross-lock',
+      payload: { id: 1 },
+      allowBestEffortMutations: true,
+      dispatch: async () => {
+        entered = true
+        await gate
+        return { outcome: 'uncertain', message: 'Timeout' }
+      },
+    })
+    for (let i = 0; i < 30 && !entered; i += 1) {
+      await Promise.resolve()
+    }
+    expect(entered).toBe(true)
+
+    const liveRec = await storeB.read('kv:cross-lock')
+    expect(liveRec?.status).toBe('pending')
+
+    // Handle B sees active ownership via sharedLocks and rejects both reconcileAttempt and attestAttempt.
+    await expect(
+      reconcileAttempt({
+        store: storeB,
+        scopeKey: 'kv:cross-lock',
+        attemptId: liveRec!.attemptId,
+        expectedRevision: liveRec!.revision,
+        allowBestEffortMutations: true,
+        reconciler: async () => ({ verdict: 'confirmed' }),
+      }),
+    ).rejects.toSatisfy(isAttemptConflictError)
+
+    await expect(
+      attestAttempt({
+        store: storeB,
+        token: {
+          scopeKey: 'kv:cross-lock',
+          attemptId: liveRec!.attemptId,
+          revision: liveRec!.revision,
+        },
+        verdict: 'absent',
+        allowBestEffortMutations: true,
+      }),
+    ).rejects.toSatisfy(isAttemptConflictError)
+
+    releaseDispatch()
+    const settled = await liveRun
+    expect(settled.outcome).toBe('uncertain')
+
+    // Layered store delegates primary.ownership cleanly.
+    const primary = createMemoryJournalStore()
+    const layered = createLayeredJournalStore(primary, storeB)
+    expect(layered.ownership).toBe(primary.ownership)
   })
 })

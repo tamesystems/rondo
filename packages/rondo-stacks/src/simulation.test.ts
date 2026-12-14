@@ -149,8 +149,8 @@ class SimDurableJournalCluster {
       read: (scopeKey) => runOp(scopeKey, (s) => s.read(scopeKey)),
       claim: (request) => runOp(request.scopeKey, (s) => s.claim(request)),
       settle: (request) => runOp(request.scopeKey, (s) => s.settle(request)),
-      clear: (scopeKey, expectedRevision) =>
-        runOp(scopeKey, (s) => s.clear(scopeKey, expectedRevision)),
+      clear: (scopeKey, expectedRevision, clearOptions) =>
+        runOp(scopeKey, (s) => s.clear(scopeKey, expectedRevision, clearOptions)),
     }
   }
 }

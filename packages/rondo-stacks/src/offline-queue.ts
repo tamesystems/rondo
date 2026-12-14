@@ -1,7 +1,7 @@
 import {
   AttemptConflictError,
+  attestAttempt,
   isBlockingStatus,
-  reconcileAttempt,
   runDurableEffect,
   type DispatchResult,
   type JournalRecordStatus,
@@ -298,47 +298,31 @@ async function releaseEntryJournalClaimAsync(
   const store = createStackMutationJournalStore(env)
   const scopeKey = entry.scopeKey ?? offlineEntryScopeKey(specId, entry.id)
   const record = await store.read(scopeKey)
-  if (record === null) {
+  if (record === null || !isBlockingStatus(record.status)) {
     return
   }
-  if (record.status === 'quarantined') {
-    await store.clear(scopeKey, entry.revision ?? record.revision)
-    return
+  const attemptId = entry.attemptId?.trim() ?? ''
+  const revision = entry.revision?.trim() ?? ''
+  if (attemptId === '' || revision === '') {
+    throw new AttemptConflictError(
+      'Cannot release offline queue entry without an immutable (scopeKey, attemptId, revision) token.',
+      {
+        scopeKey,
+        existingAttemptId: record.attemptId,
+        existingStatus: record.status,
+        actualRevision: record.revision,
+      },
+    )
   }
-  if (!isBlockingStatus(record.status)) {
-    try {
-      await store.clear(scopeKey, record.revision)
-    } catch {
-      // Already non-blocking.
-    }
-    return
-  }
-  await reconcileAttempt({
+  await attestAttempt({
     store,
-    scopeKey,
-    attemptId: entry.attemptId ?? record.attemptId,
-    expectedRevision: entry.revision ?? record.revision,
+    token: { scopeKey, attemptId, revision },
+    verdict: record.status === 'quarantined' ? 'discard-quarantined' : 'absent',
+    message,
     allowBestEffortMutations: env.mutationDurability === 'accept-best-effort',
-    releaseMode: 'clear',
     clock: env.now,
     createId: () => createUniqueToken('oqr-rev'),
-    reconciler: async () => ({
-      verdict: 'absent',
-      message,
-    }),
   })
-}
-
-async function bestEffortClearOfflineClaim(
-  store: JournalStore,
-  scopeKey: string,
-  revision: string,
-): Promise<void> {
-  try {
-    await store.clear(scopeKey, revision)
-  } catch {
-    // Settled `confirmed`/`rejected` records are non-blocking.
-  }
 }
 
 /** Appends a mutation entry to the durable FIFO outbox under a serialized read-modify-write lock. */
@@ -533,6 +517,27 @@ function classifyOfflineExecuteResult(result: {
   return { outcome: 'uncertain', message: result.message }
 }
 
+async function readBlockingTokenForConflict(
+  store: JournalStore,
+  scopeKey: string,
+  caught: unknown,
+): Promise<
+  { readonly scopeKey: string; readonly attemptId: string; readonly revision: string } | undefined
+> {
+  if (!(caught instanceof AttemptConflictError)) {
+    return undefined
+  }
+  const blocking = await store.read(scopeKey).catch(() => null)
+  if (blocking === null || !isBlockingStatus(blocking.status)) {
+    return undefined
+  }
+  return {
+    scopeKey: blocking.scopeKey,
+    attemptId: blocking.attemptId,
+    revision: blocking.revision,
+  }
+}
+
 /**
  * Drains queued offline entries in deterministic FIFO order through `@tamesystems/durable-effects`
  * `runDurableEffect`.
@@ -571,6 +576,7 @@ export async function flushOfflineQueueAsync(
         attemptId: createUniqueToken('oq-att'),
         payload: head,
         allowBestEffortMutations: env.mutationDurability === 'accept-best-effort',
+        retainTerminal: false,
         clock: env.now,
         createId: () => createUniqueToken('oq-rev'),
         isRejectedError: isThrownNotSentRejection,
@@ -618,13 +624,20 @@ export async function flushOfflineQueueAsync(
     } catch (caught: unknown) {
       const detail = caught instanceof Error ? caught.message : String(caught)
       const status = caught instanceof AttemptConflictError ? 'uncertain' : 'rejected'
-      remaining = await settleEntryOutcomeById(specId, pendingEntry, status, detail, env)
+      const blockingToken = await readBlockingTokenForConflict(store, scopeKey, caught)
+      remaining = await settleEntryOutcomeById(
+        specId,
+        pendingEntry,
+        status,
+        detail,
+        env,
+        blockingToken,
+      )
       conflicts += 1
       break
     }
 
     if (effectResult.outcome === 'confirmed') {
-      await bestEffortClearOfflineClaim(store, scopeKey, effectResult.record.revision)
       const settled = await settleEntrySuccessById(specId, pendingEntry, env)
       remaining = settled.remaining
       if (settled.ok) {
@@ -634,7 +647,6 @@ export async function flushOfflineQueueAsync(
         break
       }
     } else if (effectResult.outcome === 'rejected') {
-      await bestEffortClearOfflineClaim(store, scopeKey, effectResult.record.revision)
       remaining = await settleEntryOutcomeById(
         specId,
         pendingEntry,

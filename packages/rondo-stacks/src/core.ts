@@ -163,8 +163,6 @@ export {
 } from './alerts.ts'
 export {
   bulkLedgerTokenOf,
-  clearBulkLedgerByTokenAsync,
-  clearMutationCheckpointByTokenAsync,
   createMemoryStackRuntimeEnv,
   defaultStackRuntimeEnv,
   downloadBulkIssuesCsv,
@@ -179,8 +177,6 @@ export {
   readWhileBulkIdle,
   resolveBulkLedgerAsync,
   resolveMutationCheckpointAsync,
-  writeBulkLedgerAsync,
-  writeMutationCheckpointAsync,
   type BlockingJournalStatus,
   type BulkLedgerRecord,
   type BulkLockResult,
@@ -202,7 +198,6 @@ export {
   createUniqueToken,
   decodeBulkLedgerJournal,
   decodeMutationCheckpointJournal,
-  encodeMutationCheckpointAsJournal,
   journalRecordToBulkLedger,
   journalRecordToMutationCheckpoint,
   mutationCheckpointScopeKey,

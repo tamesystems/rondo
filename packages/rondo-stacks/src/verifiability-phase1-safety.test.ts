@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from 'vite-plus/test'
 
-import { AttemptConflictError, DurabilityPolicyError } from '@tamesystems/durable-effects'
+import {
+  AttemptConflictError,
+  DurabilityPolicyError,
+  attestAttempt,
+} from '@tamesystems/durable-effects'
 import { createMemoryJournalStore } from '@tamesystems/durable-effects/testing'
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
 
@@ -821,11 +825,20 @@ describe('Verifiability Phase 1 — Boundary Safety Fixes', () => {
     }
     expect(send).not.toHaveBeenCalled()
 
-    // Clearing via the store's revision-checked API removes the legacy record and unblocks strict claims.
+    // Direct store.clear on non-terminal legacy pending record fails closed; attestAttempt releases cleanly.
     const store = createStackMutationJournalStore(env)
     const legacyRec = await store.read(key)
     expect(legacyRec?.status).toBe('pending')
-    await store.clear(key, legacyRec!.revision)
+    await expect(store.clear(key, legacyRec!.revision)).rejects.toBeInstanceOf(AttemptConflictError)
+    await attestAttempt({
+      store,
+      token: {
+        scopeKey: key,
+        attemptId: legacyRec!.attemptId,
+        revision: legacyRec!.revision,
+      },
+      verdict: 'absent',
+    })
     expect(legacyData.has(key)).toBe(false)
 
     // Corrupt legacy JSON must also quarantine and block strict claims.
@@ -843,9 +856,20 @@ describe('Verifiability Phase 1 — Boundary Safety Fixes', () => {
     }
     expect(send).not.toHaveBeenCalled()
 
-    // Clear quarantined legacy record with its deterministic revision, then strict claim succeeds.
+    // Direct store.clear on quarantined record fails closed; attestAttempt discard-quarantined clears it.
     const quarantined = await store.read(key)
-    await store.clear(key, quarantined!.revision)
+    await expect(store.clear(key, quarantined!.revision)).rejects.toBeInstanceOf(
+      AttemptConflictError,
+    )
+    await attestAttempt({
+      store,
+      token: {
+        scopeKey: key,
+        attemptId: quarantined!.attemptId,
+        revision: quarantined!.revision,
+      },
+      verdict: 'discard-quarantined',
+    })
     const allowed = await dispatchPreparedMutation({
       unit,
       env,

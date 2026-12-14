@@ -39,31 +39,14 @@ import type { ExecutionNotice } from './stack-session.ts'
 // Internal Web Lock + `@tamesystems/durable-effects` guarded bulk batch execution,
 // interrupted-ledger recovery, and retry controller.
 
-async function bestEffortClearBulkSettled(
-  store: JournalStore,
-  scopeKey: string,
-  revision: string | undefined,
-): Promise<void> {
-  if (revision === undefined) {
-    return
-  }
-  try {
-    await store.clear(scopeKey, revision)
-  } catch {
-    // Settled `confirmed`/`rejected` records are non-blocking; cleanup errors never reopen a write.
-  }
-}
-
 type BulkRowDispatchOutcome =
   | {
       readonly kind: 'confirmed'
-      readonly revision: string | undefined
       readonly message: string
       readonly staleView: boolean
     }
   | {
       readonly kind: 'rejected'
-      readonly revision: string | undefined
       readonly message: string
       readonly notSent: boolean
       readonly staleView: boolean
@@ -90,7 +73,6 @@ async function dispatchQueryBulkRow(
   if (host.isDisposed() || e1 === undefined || myRun !== host.getRunSeq()) {
     return {
       kind: 'rejected',
-      revision: undefined,
       message: 'Session changed before sending.',
       notSent: true,
       staleView: true,
@@ -117,14 +99,12 @@ async function dispatchQueryBulkRow(
     if (invoked.outcome.status === 'success') {
       return {
         kind: 'confirmed',
-        revision: undefined,
         message: invoked.outcome.message,
         staleView,
       }
     }
     return {
       kind: 'rejected',
-      revision: undefined,
       message: invoked.outcome.message,
       notSent: false,
       staleView,
@@ -143,7 +123,6 @@ async function dispatchQueryBulkRow(
   }
   return {
     kind: 'rejected',
-    revision: undefined,
     message: invoked.thrown.message,
     notSent: false,
     staleView,
@@ -174,7 +153,6 @@ function projectDurableBulkEffectResult(options: {
   if (effectResult.outcome === 'confirmed') {
     return {
       kind: 'confirmed',
-      revision: effectResult.record.revision,
       message: effectResult.message ?? 'OK',
       staleView,
     }
@@ -182,7 +160,6 @@ function projectDurableBulkEffectResult(options: {
   if (effectResult.outcome === 'rejected') {
     return {
       kind: 'rejected',
-      revision: effectResult.record.revision,
       message: effectResult.message ?? 'EnterpriseOne rejected this row.',
       notSent: abortedBeforeSend,
       staleView,
@@ -214,7 +191,6 @@ async function dispatchDurableBulkRow(options: {
   readonly total: number
   readonly succeeded: number
   readonly failed: number
-  readonly expectedRevision: string | undefined
   readonly myRun: number
 }): Promise<BulkRowDispatchOutcome> {
   const {
@@ -230,14 +206,12 @@ async function dispatchDurableBulkRow(options: {
     total,
     succeeded,
     failed,
-    expectedRevision,
     myRun,
   } = options
   const e1 = host.getEnterpriseOne()
   if (host.isDisposed() || e1 === undefined || myRun !== host.getRunSeq()) {
     return {
       kind: 'rejected',
-      revision: expectedRevision,
       message: 'Session changed before sending.',
       notSent: true,
       staleView: true,
@@ -265,9 +239,9 @@ async function dispatchDurableBulkRow(options: {
       store,
       scopeKey,
       attemptId: createUniqueToken('bulk-row'),
-      expectedRevision,
       payload: ledgerPayload,
       allowBestEffortMutations: host.env.mutationDurability === 'accept-best-effort',
+      retainTerminal: false,
       clock: host.env.now,
       createId: () => createUniqueToken('bl-rev'),
       isRejectedError: isThrownNotSentRejection,
@@ -432,14 +406,11 @@ function finishBulkBlocked(
 interface BulkRunLoopState {
   succeeded: number
   failed: number
-  lastSettledRevision: string | undefined
   readonly outcomes: BulkRowOutcome[]
 }
 
-async function handleBulkRowOutcome(options: {
+function handleBulkRowOutcome(options: {
   readonly host: SessionControllerHost
-  readonly store: JournalStore
-  readonly scopeKey: string
   readonly bulk: TableBulkActionSpec
   readonly row: Readonly<Record<string, unknown>>
   readonly rowIndex: number
@@ -447,10 +418,9 @@ async function handleBulkRowOutcome(options: {
   readonly myRun: number
   readonly res: BulkRowDispatchOutcome
   readonly state: BulkRunLoopState
-}): Promise<'continue' | 'stop'> {
-  const { host, store, scopeKey, bulk, row, rowIndex, total, myRun, res, state } = options
+}): 'continue' | 'stop' {
+  const { host, bulk, row, rowIndex, total, myRun, res, state } = options
   if (res.kind === 'blocked') {
-    await bestEffortClearBulkSettled(store, scopeKey, state.lastSettledRevision)
     if (!host.isDisposed() && myRun === host.getRunSeq()) {
       finishBulkBlocked(
         host,
@@ -482,18 +452,12 @@ async function handleBulkRowOutcome(options: {
     }
     return 'stop'
   }
-  state.lastSettledRevision = res.revision
   if (res.kind === 'confirmed') {
     state.succeeded += 1
     state.outcomes.push({ rowIndex, row, status: 'success', message: res.message })
-    if (res.staleView) {
-      await bestEffortClearBulkSettled(store, scopeKey, state.lastSettledRevision)
-      return 'stop'
-    }
-    return 'continue'
+    return res.staleView ? 'stop' : 'continue'
   }
   if (res.notSent || res.staleView) {
-    await bestEffortClearBulkSettled(store, scopeKey, state.lastSettledRevision)
     return 'stop'
   }
   state.failed += 1
@@ -516,7 +480,6 @@ async function runLockedBulk(
   const state: BulkRunLoopState = {
     succeeded: 0,
     failed: 0,
-    lastSettledRevision: undefined,
     outcomes: [],
   }
   host.setBusy(true)
@@ -538,7 +501,6 @@ async function runLockedBulk(
       continue
     }
     if (host.isDisposed() || myRun !== host.getRunSeq()) {
-      await bestEffortClearBulkSettled(store, scopeKey, state.lastSettledRevision)
       return
     }
     const res =
@@ -556,15 +518,12 @@ async function runLockedBulk(
             total: rows.length,
             succeeded: state.succeeded,
             failed: state.failed,
-            expectedRevision: state.lastSettledRevision,
             myRun,
           })
         : await dispatchQueryBulkRow(host, bulk, binding, row, myRun)
 
-    const next = await handleBulkRowOutcome({
+    const next = handleBulkRowOutcome({
       host,
-      store,
-      scopeKey,
       bulk,
       row,
       rowIndex: i,
@@ -586,7 +545,6 @@ async function runLockedBulk(
     host.notify()
   }
 
-  await bestEffortClearBulkSettled(store, scopeKey, state.lastSettledRevision)
   if (!host.isDisposed() && myRun === host.getRunSeq()) {
     await finishBulkDone(
       host,

@@ -3,11 +3,8 @@ import { createMemoryJournalStore } from '@tamesystems/durable-effects/testing'
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
 import { describe, expect, it, vi } from 'vite-plus/test'
 
-import {
-  writeMutationCheckpointAsync,
-  type StackRuntimeEnv,
-  type StackStorage,
-} from './bulk-recovery.ts'
+import { type StackRuntimeEnv, type StackStorage } from './bulk-recovery.ts'
+import { createPreparedDispatchUnit, dispatchPreparedMutation } from './prepared-dispatch.ts'
 import { lintStackSpec } from './lint.ts'
 import { commitJournalRunAsync } from './mutation-journal.ts'
 import {
@@ -131,20 +128,23 @@ describe('Wave A P0 safety & integrity invariants', () => {
     })
 
     // Seed persisted unknown checkpoint, interrupted transaction run, and offline queue entry.
-    await writeMutationCheckpointAsync(
-      {
+    const seeded = await dispatchPreparedMutation({
+      unit: createPreparedDispatchUnit({
         specId: spec.meta.id,
         ownerIdentity: 'user_a|jdv920',
         bindingKey: 'postUpdate',
         orchestration: 'ORCH_POST',
         label: 'Post Update',
         inputsSummary: 'Order=1001',
-        status: 'uncertain',
-        message: 'Previous write unconfirmed.',
-        updatedAt: 100,
-      },
+        resolvedInputs: { Order: '1001' },
+        mappedPayload: {},
+        now: 100,
+      }),
       env,
-    )
+      send: async () => ({ status: 'WARNING', message: 'Previous write unconfirmed.' }),
+      classify: () => ({ status: 'unknown', message: 'Previous write unconfirmed.' }),
+    })
+    expect(seeded.outcome).toBe('uncertain')
     await enqueueOfflineMutationAsync(
       {
         id: 'oq-1',
@@ -209,20 +209,23 @@ describe('Wave A P0 safety & integrity invariants', () => {
       },
     })
 
-    await writeMutationCheckpointAsync(
-      {
+    const seededUserA = await dispatchPreparedMutation({
+      unit: createPreparedDispatchUnit({
         specId: spec.meta.id,
         ownerIdentity: 'user_a|jpd920',
         bindingKey: 'postUpdate',
         orchestration: 'ORCH_POST',
         label: 'Post Update',
         inputsSummary: 'Order=1001',
-        status: 'uncertain',
-        message: 'User A unconfirmed write.',
-        updatedAt: 100,
-      },
+        resolvedInputs: { Order: '1001' },
+        mappedPayload: {},
+        now: 100,
+      }),
       env,
-    )
+      send: async () => ({ status: 'WARNING', message: 'User A unconfirmed write.' }),
+      classify: () => ({ status: 'unknown', message: 'User A unconfirmed write.' }),
+    })
+    expect(seededUserA.outcome).toBe('uncertain')
 
     let resolveUserA!: (val: unknown) => void
     const userAE1 = makeE1(
@@ -388,21 +391,25 @@ describe('Wave A P0 safety & integrity invariants', () => {
     const session = new StackSession(() => {}, failingEnv)
     session.sync(spec, makeE1('USER_A', 'JDV920', invoke))
 
-    await expect(
-      writeMutationCheckpointAsync(
-        {
-          specId: spec.meta.id,
-          bindingKey: 'postUpdate',
-          orchestration: 'ORCH_POST',
-          label: 'Post Update',
-          inputsSummary: 'Order=1001',
-          status: 'pending',
-          message: 'Sending',
-          updatedAt: 100,
-        },
-        failingEnv,
-      ),
-    ).rejects.toBeInstanceOf(CheckpointWriteError)
+    const blockedOnStorage = await dispatchPreparedMutation({
+      unit: createPreparedDispatchUnit({
+        specId: spec.meta.id,
+        bindingKey: 'postUpdate',
+        orchestration: 'ORCH_POST',
+        label: 'Post Update',
+        inputsSummary: 'Order=1001',
+        resolvedInputs: { Order: '1001' },
+        mappedPayload: {},
+        now: 100,
+      }),
+      env: failingEnv,
+      send: async () => ({ jde__status: 'SUCCESS' }),
+      classify: () => ({ status: 'success', message: 'OK' }),
+    })
+    expect(blockedOnStorage.outcome).toBe('blocked')
+    if (blockedOnStorage.outcome === 'blocked') {
+      expect(blockedOnStorage.error).toBeInstanceOf(CheckpointWriteError)
+    }
 
     await session.runActions([
       { type: 'callOrchestration', binding: 'postUpdate', inputs: { Order: '1001' } },
@@ -413,34 +420,42 @@ describe('Wave A P0 safety & integrity invariants', () => {
     // With a strict JournalStore, claiming a new in-flight checkpoint must NEVER wipe an existing `uncertain` record.
     const strictStore = createMemoryJournalStore({ durability: 'strict' })
     const { env: strictEnv } = createAsyncEnv({ journalStore: strictStore })
-    await writeMutationCheckpointAsync(
-      {
+    const firstUncertain = await dispatchPreparedMutation({
+      unit: createPreparedDispatchUnit({
         specId: spec.meta.id,
         bindingKey: 'postUpdate',
         orchestration: 'ORCH_POST',
         label: 'Post Update',
         inputsSummary: 'Order=1001',
-        status: 'uncertain',
-        message: 'Timed out',
-        updatedAt: 100,
-      },
-      strictEnv,
-    )
-    await expect(
-      writeMutationCheckpointAsync(
-        {
-          specId: spec.meta.id,
-          bindingKey: 'postUpdate',
-          orchestration: 'ORCH_POST',
-          label: 'Post Update',
-          inputsSummary: 'Order=1002',
-          status: 'pending',
-          message: 'Retry without reconcile',
-          updatedAt: 200,
-        },
-        strictEnv,
-      ),
-    ).rejects.toBeInstanceOf(AttemptConflictError)
+        resolvedInputs: { Order: '1001' },
+        mappedPayload: {},
+        now: 100,
+      }),
+      env: strictEnv,
+      send: async () => ({ status: 'WARNING', message: 'Timed out' }),
+      classify: () => ({ status: 'unknown', message: 'Timed out' }),
+    })
+    expect(firstUncertain.outcome).toBe('uncertain')
+
+    const secondBlocked = await dispatchPreparedMutation({
+      unit: createPreparedDispatchUnit({
+        specId: spec.meta.id,
+        bindingKey: 'postUpdate',
+        orchestration: 'ORCH_POST',
+        label: 'Post Update',
+        inputsSummary: 'Order=1002',
+        resolvedInputs: { Order: '1002' },
+        mappedPayload: {},
+        now: 200,
+      }),
+      env: strictEnv,
+      send: async () => ({ jde__status: 'SUCCESS' }),
+      classify: () => ({ status: 'success', message: 'OK' }),
+    })
+    expect(secondBlocked.outcome).toBe('blocked')
+    if (secondBlocked.outcome === 'blocked') {
+      expect(secondBlocked.error).toBeInstanceOf(AttemptConflictError)
+    }
   })
 
   it('A.7: parseStackSpec & parseStackPatch reject malformed StackAction entries recursively before lintStackSpec runs', () => {

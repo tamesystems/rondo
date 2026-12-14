@@ -108,6 +108,7 @@ function reopenSharedMemoryStore(backing: MemoryJournalStore): JournalStore {
   }
   return {
     durability: backing.durability,
+    ownership: fresh.ownership,
     read<Payload = unknown, Output = unknown>(scopeKey: string) {
       syncIn(scopeKey)
       return fresh.read<Payload, Output>(scopeKey)
@@ -124,10 +125,10 @@ function reopenSharedMemoryStore(backing: MemoryJournalStore): JournalStore {
       syncOut(req.scopeKey)
       return res
     },
-    clear: async (scopeKey, expectedRevision) => {
+    clear: async (scopeKey, expectedRevision, clearOptions) => {
       syncIn(scopeKey)
-      await fresh.clear(scopeKey, expectedRevision)
-      await backing.clear(scopeKey, expectedRevision)
+      await fresh.clear(scopeKey, expectedRevision, clearOptions)
+      await backing.clear(scopeKey, expectedRevision, clearOptions)
     },
   }
 }
@@ -259,7 +260,12 @@ async function recordSingleMutationLiveReconcileAndLostReply(): Promise<Recorded
       env: envB,
     }),
   ).rejects.toThrow(AttemptConflictError)
-  recorder.recordReconcileRejected('B', 'confirmed', 'match')
+  await recorder.recordReconcileRejected('B', {
+    verdict: 'confirmed',
+    attemptId: liveCheckpoint!.attemptId!,
+    expectedRevision: liveCheckpoint!.revision!,
+    store: storeB,
+  })
 
   // Finish Frame A's send with lost reply after remote commit.
   releaseSend()
@@ -277,7 +283,12 @@ async function recordSingleMutationLiveReconcileAndLostReply(): Promise<Recorded
       env: envB,
     }),
   ).rejects.toThrow(AttemptConflictError)
-  recorder.recordReconcileRejected('B', 'confirmed', 'stale')
+  await recorder.recordReconcileRejected('B', {
+    verdict: 'confirmed',
+    attemptId: liveCheckpoint!.attemptId!,
+    expectedRevision: liveCheckpoint!.revision!,
+    store: storeB,
+  })
 
   // Matching reconcile confirms and clears cleanly.
   const token = mutationCheckpointTokenOf(resA.checkpoint)

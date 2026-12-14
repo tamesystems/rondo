@@ -4,22 +4,55 @@ import { OutcomeUnknownError, type EnterpriseOne } from '@tamesystems/rondo-host
 import { describe, expect, it, vi } from 'vite-plus/test'
 
 import {
-  clearMutationCheckpointByTokenAsync,
   createMemoryStackRuntimeEnv,
   mutationCheckpointTokenOf,
   readMutationCheckpointAsync,
   resolveMutationCheckpointAsync,
-  writeMutationCheckpointAsync,
+  type MutationCheckpoint,
   type StackRuntimeEnv,
   type StackStorage,
 } from './bulk-recovery.ts'
-import { createPreparedDispatchUnit } from './prepared-dispatch.ts'
+import { createPreparedDispatchUnit, dispatchPreparedMutation } from './prepared-dispatch.ts'
 import type { StackSpec } from './spec.ts'
 import { StackSession } from './stack-session.ts'
+
+async function dispatchUncertainCheckpoint(
+  env: StackRuntimeEnv,
+  overrides: {
+    readonly specId: string
+    readonly ownerIdentity?: string | undefined
+    readonly inputsSummary?: string | undefined
+    readonly message: string
+    readonly now: number
+  },
+): Promise<MutationCheckpoint> {
+  const unit = createPreparedDispatchUnit({
+    specId: overrides.specId,
+    bindingKey: 'postReceipt',
+    orchestration: 'ORCH_POST_RECEIPT',
+    label: 'Post Receipt',
+    inputsSummary: overrides.inputsSummary ?? 'OrderNumber=ORD-100',
+    resolvedInputs: { OrderNumber: 'ORD-100' },
+    mappedPayload: {},
+    ...(overrides.ownerIdentity !== undefined ? { ownerIdentity: overrides.ownerIdentity } : {}),
+    now: overrides.now,
+  })
+  const res = await dispatchPreparedMutation({
+    unit,
+    env,
+    send: async () => ({ status: 'WARNING', message: overrides.message }),
+    classify: () => ({ status: 'unknown', message: overrides.message }),
+  })
+  if (res.outcome !== 'uncertain') {
+    throw new Error(`Expected uncertain checkpoint outcome, got ${res.outcome}`)
+  }
+  return res.checkpoint
+}
 
 function createFrozenEnv(options?: {
   readonly backing?: Map<string, string>
   readonly failGet?: () => boolean
+  readonly failSet?: () => boolean
   readonly failRemove?: () => boolean
   readonly journalStore?: StackRuntimeEnv['journalStore']
 }): { readonly env: StackRuntimeEnv; readonly backing: Map<string, string> } {
@@ -34,6 +67,9 @@ function createFrozenEnv(options?: {
     },
     async setItem(key, value) {
       await Promise.resolve()
+      if (options?.failSet?.()) {
+        throw new Error('Injected storage write error')
+      }
       backing.set(key, value)
     },
     async removeItem(key) {
@@ -125,46 +161,34 @@ describe('R5.2: immutable claim tokens, active-ownership reconcile guard, and li
     expect(unit1.unitId).not.toBe(unit2.unitId)
     expect(unit1.unitId).not.toMatch(/^mc-\d+-\d+$/)
 
-    const cp1 = await writeMutationCheckpointAsync(
-      {
-        specId: 'r5-2-spec',
-        bindingKey: 'postReceipt',
-        orchestration: 'ORCH_POST_RECEIPT',
-        label: 'Post Receipt',
-        inputsSummary: 'OrderNumber=ORD-100',
-        status: 'uncertain',
-        message: 'Timed out',
-        updatedAt: 1_750_000_000_000,
-      },
-      env,
-    )
+    const cp1 = await dispatchUncertainCheckpoint(env, {
+      specId: 'r5-2-spec',
+      message: 'Timed out',
+      now: 1_750_000_000_000,
+    })
     const token1 = mutationCheckpointTokenOf(cp1)
     expect(token1).toBeDefined()
     expect(token1!.attemptId).not.toMatch(/^mc-\d+/)
 
-    // Stale revision clear fails closed with AttemptConflictError and preserves the stored checkpoint.
+    // Stale revision resolve fails closed with AttemptConflictError and preserves the stored checkpoint.
     await expect(
-      clearMutationCheckpointByTokenAsync({ ...token1!, revision: 'stale-rev' }, env),
+      resolveMutationCheckpointAsync({
+        checkpoint: { ...cp1, revision: 'stale-rev' },
+        verdict: 'absent',
+        env,
+      }),
     ).rejects.toBeInstanceOf(AttemptConflictError)
     expect(await readMutationCheckpointAsync('r5-2-spec', env)).toBeDefined()
 
-    // Exact token clears cleanly, then a second checkpoint at the same frozen timestamp gets distinct IDs.
-    await clearMutationCheckpointByTokenAsync(token1!, env)
+    // Exact token resolves cleanly, then a second checkpoint at the same frozen timestamp gets distinct IDs.
+    await resolveMutationCheckpointAsync({ checkpoint: cp1, verdict: 'absent', env })
     expect(await readMutationCheckpointAsync('r5-2-spec', env)).toBeUndefined()
 
-    const cp2 = await writeMutationCheckpointAsync(
-      {
-        specId: 'r5-2-spec',
-        bindingKey: 'postReceipt',
-        orchestration: 'ORCH_POST_RECEIPT',
-        label: 'Post Receipt',
-        inputsSummary: 'OrderNumber=ORD-100',
-        status: 'uncertain',
-        message: 'Timed out again',
-        updatedAt: 1_750_000_000_000,
-      },
-      env,
-    )
+    const cp2 = await dispatchUncertainCheckpoint(env, {
+      specId: 'r5-2-spec',
+      message: 'Timed out again',
+      now: 1_750_000_000_000,
+    })
     const token2 = mutationCheckpointTokenOf(cp2)
     expect(token2).toBeDefined()
     expect(token2!.attemptId).not.toBe(token1!.attemptId)
@@ -227,8 +251,8 @@ describe('R5.2: immutable claim tokens, active-ownership reconcile guard, and li
   })
 
   it('keeps UI locked if revision-checked resolution fails and rejects stale expectedToken', async () => {
-    let blockRemove = true
-    const { env } = createFrozenEnv({ failRemove: () => blockRemove })
+    let blockSettleWrite = false
+    const { env } = createFrozenEnv({ failSet: () => blockSettleWrite })
     const spec = makeReconcileSpec()
     const e1: EnterpriseOne = {
       user: { userId: 'OP1', environment: 'JDV920' },
@@ -263,14 +287,15 @@ describe('R5.2: immutable claim tokens, active-ownership reconcile guard, and li
     expect(session.snapshot.pendingReconcile).toBeDefined()
     expect(session.snapshot.sessionPhase).toBe('reconciling')
 
-    // Storage failure during resolution keeps UI locked in reconciling with an error message.
+    // Storage failure during settlement keeps UI locked in reconciling with an error message.
+    blockSettleWrite = true
     expect(await session.acknowledgeReconcile({ expectedToken: token })).toBe(false)
     expect(session.snapshot.pendingReconcile).toBeDefined()
     expect(session.snapshot.sessionPhase).toBe('reconciling')
-    expect(session.snapshot.reconcileCheck.error).toContain('Failed to clear journal record')
+    expect(session.snapshot.reconcileCheck.error).toContain('Failed to write journal record')
 
-    // Once storage recovers, revision-checked resolution unlocks cleanly.
-    blockRemove = false
+    // Once storage recovers, revision-checked resolution unlocks cleanly with the original token.
+    blockSettleWrite = false
     expect(await session.acknowledgeReconcile({ expectedToken: token })).toBe(true)
     expect(session.snapshot.pendingReconcile).toBeUndefined()
     expect(session.snapshot.sessionPhase).toBe('idle')
@@ -427,20 +452,12 @@ describe('R5.2: immutable claim tokens, active-ownership reconcile guard, and li
     const { env } = createFrozenEnv()
     const spec = makeReconcileSpec()
 
-    await writeMutationCheckpointAsync(
-      {
-        specId: spec.meta.id,
-        ownerIdentity: 'user_a|jpd920',
-        bindingKey: 'postReceipt',
-        orchestration: 'ORCH_POST_RECEIPT',
-        label: 'Post Receipt',
-        inputsSummary: 'OrderNumber=ORD-100',
-        status: 'uncertain',
-        message: 'User A unconfirmed write',
-        updatedAt: 1_750_000_000_000,
-      },
-      env,
-    )
+    await dispatchUncertainCheckpoint(env, {
+      specId: spec.meta.id,
+      ownerIdentity: 'user_a|jpd920',
+      message: 'User A unconfirmed write',
+      now: 1_750_000_000_000,
+    })
 
     const invoke = vi.fn(async () => ({ jde__status: 'SUCCESS' }))
     const session = new StackSession(() => {}, env)

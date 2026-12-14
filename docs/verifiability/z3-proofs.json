@@ -45,12 +45,12 @@
     {
       "id": "THM-DE-03",
       "kernel": "packages/durable-effects/src/internal-utils.ts",
-      "property": "clear is rejected with AttemptConflictError when record is absent or revision does not match expectedRevision",
+      "property": "clear is restricted strictly to terminal (confirmed/rejected) records with matching expectedRevision, or quarantined records only when allowQuarantined is explicitly true",
       "method": "production-table-smt",
       "safetyVerdict": "unsat",
       "reachabilityVerdict": "sat",
-      "observedRows": 12,
-      "synthesizedWitnesses": 2
+      "observedRows": 24,
+      "synthesizedWitnesses": 3
     },
     {
       "id": "THM-FR-01",

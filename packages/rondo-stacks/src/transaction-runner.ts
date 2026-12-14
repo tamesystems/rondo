@@ -170,18 +170,6 @@ function captureStepOutput(reply: unknown, extracted: unknown): unknown {
   return extracted !== undefined ? extracted : reply
 }
 
-async function bestEffortClearStepClaim(
-  store: JournalStore,
-  scopeKey: string,
-  revision: string,
-): Promise<void> {
-  try {
-    await store.clear(scopeKey, revision)
-  } catch {
-    // Settled `confirmed`/`rejected` records are non-blocking.
-  }
-}
-
 async function haltStepRun(
   run: JournalRunRecord,
   stepIndex: number,
@@ -388,6 +376,7 @@ async function executeOrchestrationStep(
         payload: frozenPayload,
       },
       allowBestEffortMutations: hooks.env.mutationDurability === 'accept-best-effort',
+      retainTerminal: false,
       clock: hooks.env.now,
       createId: () => createUniqueToken('txs-rev'),
       isRejectedError: isThrownNotSentRejection,
@@ -432,7 +421,6 @@ async function executeOrchestrationStep(
   }
 
   if (effectResult.outcome === 'rejected') {
-    await bestEffortClearStepClaim(store, scopeKey, effectResult.record.revision)
     return haltStepRun(
       dispatchedRun,
       stepIndex,
@@ -455,7 +443,6 @@ async function executeOrchestrationStep(
       },
     )
   }
-  await bestEffortClearStepClaim(store, scopeKey, effectResult.record.revision)
   return settleConfirmedOrchestrationStep({
     dispatchedRun,
     stepIndex,
@@ -501,6 +488,7 @@ async function uploadSingleTransactionBlob(options: {
       moKey: keyValues,
     },
     allowBestEffortMutations: hooks.env.mutationDurability === 'accept-best-effort',
+    retainTerminal: false,
     clock: hooks.env.now,
     createId: () => createUniqueToken('txb-rev'),
     isRejectedError: isThrownNotSentRejection,
@@ -531,7 +519,6 @@ async function uploadSingleTransactionBlob(options: {
     )
     return { ...halted, uploaded: false }
   }
-  await bestEffortClearStepClaim(store, blobScopeKey, uploadEffect.record.revision)
   if (uploadEffect.outcome === 'rejected') {
     const halted = await haltStepRun(
       currentRun,

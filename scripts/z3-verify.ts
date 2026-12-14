@@ -373,6 +373,7 @@ async function proveDurableEffectsClear(z3: Context<'main'>): Promise<Z3TheoremR
   const clearRows: {
     readonly statusCode: number
     readonly revMatch: boolean
+    readonly allowQuarantined: boolean
     readonly allowed: boolean
     readonly threwConflict: boolean
   }[] = []
@@ -380,15 +381,22 @@ async function proveDurableEffectsClear(z3: Context<'main'>): Promise<Z3TheoremR
   for (let statusCode = 0; statusCode < JOURNAL_STATUSES.length; statusCode += 1) {
     const existing = existingRecordAt(statusCode)
     for (const revMatch of [false, true]) {
-      let allowed = false
-      let threwConflict = false
-      try {
-        assertCanClearRecord('stack:test:scope', existing, revMatch ? 'rev-1' : 'rev-stale')
-        allowed = true
-      } catch (caught: unknown) {
-        threwConflict = caught instanceof AttemptConflictError
+      for (const allowQuarantined of [false, true]) {
+        let allowed = false
+        let threwConflict = false
+        try {
+          assertCanClearRecord(
+            'stack:test:scope',
+            existing,
+            revMatch ? 'rev-1' : 'rev-stale',
+            allowQuarantined,
+          )
+          allowed = true
+        } catch (caught: unknown) {
+          threwConflict = caught instanceof AttemptConflictError
+        }
+        clearRows.push({ statusCode, revMatch, allowQuarantined, allowed, threwConflict })
       }
-      clearRows.push({ statusCode, revMatch, allowed, threwConflict })
     }
   }
 
@@ -396,11 +404,12 @@ async function proveDurableEffectsClear(z3: Context<'main'>): Promise<Z3TheoremR
     id: 'THM-DE-03',
     kernel: 'packages/durable-effects/src/internal-utils.ts',
     property:
-      'clear is rejected with AttemptConflictError when record is absent or revision does not match expectedRevision',
+      'clear is restricted strictly to terminal (confirmed/rejected) records with matching expectedRevision, or quarantined records only when allowQuarantined is explicitly true',
     rows: clearRows,
     declareVars: (ctx) => ({
       statusCode: ctx.Int.const('de_clear_status'),
       revMatch: ctx.Bool.const('de_clear_rev'),
+      allowQuarantined: ctx.Bool.const('de_clear_allow_quarantined'),
       allowed: ctx.Bool.const('de_clear_allowed'),
       threwConflict: ctx.Bool.const('de_clear_conflict'),
     }),
@@ -408,30 +417,46 @@ async function proveDurableEffectsClear(z3: Context<'main'>): Promise<Z3TheoremR
       ctx.And(
         v.statusCode.eq(r.statusCode),
         v.revMatch.eq(r.revMatch),
+        v.allowQuarantined.eq(r.allowQuarantined),
         v.allowed.eq(r.allowed),
         v.threwConflict.eq(r.threwConflict),
       ),
     unsafePredicate: (ctx, v) => {
-      const invalid = ctx.Or(v.statusCode.eq(0), ctx.Not(v.revMatch))
+      const isTerminal = ctx.Or(v.statusCode.eq(4), v.statusCode.eq(5))
+      const canDiscardQuarantined = ctx.And(v.statusCode.eq(3), v.allowQuarantined)
+      const valid = ctx.And(v.revMatch, ctx.Or(isTerminal, canDiscardQuarantined))
       return ctx.Or(
-        ctx.And(invalid, v.allowed),
-        ctx.And(ctx.Not(invalid), ctx.Not(v.allowed)),
+        ctx.And(ctx.Not(valid), v.allowed),
+        ctx.And(valid, ctx.Not(v.allowed)),
         ctx.And(ctx.Not(v.allowed), ctx.Not(v.threwConflict)),
       )
     },
     reachability: [
       {
-        name: 'clear-allowed',
-        predicate: (_ctx, v) => v.allowed,
+        name: 'clear-terminal-allowed',
+        predicate: (ctx, v) => ctx.And(v.allowed, ctx.Or(v.statusCode.eq(4), v.statusCode.eq(5))),
         verifyModel: (model, v) => {
-          assertCondition(readModelInt(model, v.statusCode) > 0, 'allowed clear needs existing row')
+          const code = readModelInt(model, v.statusCode)
+          assertCondition(code === 4 || code === 5, 'terminal clear needs confirmed or rejected')
         },
       },
       {
-        name: 'clear-stale-rejected',
-        predicate: (ctx, v) => ctx.And(v.statusCode.gt(0), ctx.Not(v.revMatch)),
+        name: 'clear-non-terminal-blocked',
+        predicate: (ctx, v) =>
+          ctx.And(ctx.Or(v.statusCode.eq(1), v.statusCode.eq(2)), v.revMatch, v.allowQuarantined),
         verifyModel: (model, v) => {
-          assertCondition(readModelBool(model, v.threwConflict), 'stale clear must throw conflict')
+          assertCondition(!readModelBool(model, v.allowed), 'pending/uncertain clear must fail')
+          assertCondition(readModelBool(model, v.threwConflict), 'must throw AttemptConflictError')
+        },
+      },
+      {
+        name: 'clear-quarantined-requires-opt-in',
+        predicate: (ctx, v) => ctx.And(v.statusCode.eq(3), v.revMatch, ctx.Not(v.allowQuarantined)),
+        verifyModel: (model, v) => {
+          assertCondition(
+            !readModelBool(model, v.allowed),
+            'quarantined clear without opt-in must fail',
+          )
         },
       },
     ],
