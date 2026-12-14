@@ -25,6 +25,8 @@ export interface MutationGateOptions {
   readonly mode: 'query' | 'mutation' | 'script'
   readonly inputsSummary?: string | undefined
   readonly tagFaults?: readonly TagQualityFault[] | undefined
+  /** True when the transaction starts with a live `freshness` step that verifies snapshot state before posting. */
+  readonly allowSnapshotFreshnessStep?: boolean | undefined
 }
 
 export interface ConfirmPromptRequest {
@@ -71,6 +73,7 @@ export interface SessionControllerHost {
   readonly recordActivity: (entry: Omit<ActivityLogEntry, 'id' | 'timestamp'>) => void
   readonly transitionPhase: (event: SessionControlEvent) => void
   readonly preflightMutationGate: (options: MutationGateOptions) => boolean
+  readonly clearOfflineSnapshotGuard: () => void
   readonly blockIfBulkGridInvalid: (
     spec: StackSpec,
     bulk: TableBulkActionSpec,

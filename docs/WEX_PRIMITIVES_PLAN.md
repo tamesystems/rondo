@@ -43,7 +43,7 @@ Land these four targeted rewrites **in order** before Wave 1. Together they eras
 
 ## Wave 2-Pre — Prepared Immutable Dispatch Unit on `@tamesystems/durable-effects` *(Before Wave 2)*
 
-- [ ] **S2.1 — Unified Prepared Dispatch & Durable Kernel Adapter**
+- [x] **S2.1 — Unified Prepared Dispatch & Durable Kernel Adapter**
   - Introduce a Prepared Immutable Dispatch Unit (`scopeKey`, `unitId`, `resolvedInputs`, `mappedPayload`, `optionalBaseline`) as the payload of `@tamesystems/durable-effects` claims (`runDurableEffect`, `runDurableSteps`, `reconcileAttempt`, `DraftStore`) — retiring ~1,200–1,600 lines of hand-rolled durability glue across 7 files while preserving distinct bulk (row identity, stop/continue) and offline queue (ordering, attachments, retry/reconcile) semantics.
   - Prove on single writes first, then extend to `forEach` / transactions / bulk. Guard `runDurableSteps` resume against caller `options.payload` mismatch by binding resume to persisted unit identity and preparing/checkpointing dependent mapped payloads only after prerequisites confirm. Retain backward-compatible `v0.1.0` legacy upgrade readers and fail-closed `best-effort` handling; retire legacy glue only after restart-with-uncertain-write, resumed-batch, and queued-offline-run migration tests pass.
 
@@ -83,17 +83,17 @@ Unlocks staged multi-line workflows (`pick-pack`, `purchase-order-receipts`, `in
 
 Unlocks crash-safe multi-step posting, freshness guards, read-back verification, and offline active-document continuity.
 
-- [ ] **2.1 Frozen Attempted Inputs & Pre-Write Baseline in `MutationCheckpoint`**
+- [x] **2.1 Frozen Attempted Inputs & Pre-Write Baseline in `MutationCheckpoint`**
   - Extend `MutationCheckpoint` / `MutationCheckpointPayload` to persist frozen `resolvedInputs` (and optional pre-write baseline rows) instead of only an `inputsSummary` string, preserving backward compatibility with existing checkpoints.
-- [ ] **2.2 Unified `compare` Primitive (Pre-Submit Freshness + Bounded Read-Back Evidence)**
+- [x] **2.2 Unified `compare` Primitive (Pre-Submit Freshness + Bounded Read-Back Evidence)**
   - Build one pure `compare(stagedOrAttempted, freshRows, keys, expect?)` engine with complete-result checks (rejecting truncated `moreRecords` reads as inconclusive).
   - **Pre-dispatch (`freshness` / `assert` step):** re-reads fresh JDE rows and compares against the frozen staged revision; any drift or unavailable live read aborts cleanly as `not-sent` before the first write.
   - **Post-unknown (`reconcileBinding.match`):** compares frozen attempted inputs (+ optional baseline delta) against complete fresh JDE rows to produce `confirmed | absent | ambiguous` evidence. Verdict is **evidence only** — the operator still attests/unlocks, and `absent` never triggers automatic replay.
-- [ ] **2.3 Mapped Repeating Caps (`maxBytes`), Parent Container Keys & Bounded `forEach` Dispatch**
+- [x] **2.3 Mapped Repeating Caps (`maxBytes`), Parent Container Keys & Bounded `forEach` Dispatch**
   - Extend `repeatingRowsPath` / `repeatingInputs` with `maxRows` and a final serialized UTF-8 `maxBytes` guard (e.g., 16,384-byte Pick Pack limit) checked before dispatch.
   - Support keyed parent container references (`palletId` / `boxId`) and bounded `forEach` transaction steps that freeze a dynamic dispatch plan with stable per-unit journal keys and optional temporary-to-server ID mapping.
   - Keep post-confirm label printing (`printLabel`) as a separately recoverable unit so a printer failure leaves the confirmed JDE receipt reprintable without re-posting.
-- [ ] **2.4 Scoped Offline Read Snapshot (`cacheOffline`)**
+- [x] **2.4 Scoped Offline Read Snapshot (`cacheOffline`)**
   - Add opt-in `cacheOffline: { ttlSeconds }` on read-only query resources/bindings, keyed by `(env, user, branchPlant, stackId, docScope, binding, resolvedInputs)` via `StackRuntimeEnv.storage`.
   - Render mandatory "as of" stale age & refresh status; enforce a hard guardrail that snapshot-staged mutations **must** pass a live freshness check before posting.
 

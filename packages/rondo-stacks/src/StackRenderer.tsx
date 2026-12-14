@@ -50,6 +50,7 @@ import {
 } from './i18n.ts'
 import { collectSpecReferencedRoles, loadJdeUserRoles } from './jde-roles.ts'
 import { hasLintErrors, lintStackSpec, type LintFinding } from './lint.ts'
+import { formatSnapshotAsOf, type ActiveReadSnapshot } from './read-snapshot-store.ts'
 import type { FormFieldSpec, StackBlock, StackCard, StackSpec } from './spec.ts'
 import { findFirstScanFieldInCard } from './stack-ir.ts'
 import type { StackSelection } from './stack-patch.ts'
@@ -660,6 +661,40 @@ interface BannerSafetyState {
   confirmDiscardRunId: string | undefined
 }
 
+function renderOfflineSnapshotsBanner(
+  snapshots: readonly ActiveReadSnapshot[],
+  busy: boolean,
+  onRefresh: () => void,
+): RemixNode {
+  const offline = snapshots.filter((entry) => entry.fromOfflineCache)
+  if (offline.length === 0) {
+    return null
+  }
+  const now = Date.now()
+  const anyStale = offline.some((entry) => entry.stale)
+  const details = offline
+    .map((entry) => `${entry.label} ${formatSnapshotAsOf(entry.cachedAt, now, entry.ttlSeconds)}`)
+    .join(' · ')
+  return (
+    <section aria-label="Offline read snapshot status" mix={recoveryBox}>
+      <Banner
+        tone="warning"
+        headline={
+          anyStale
+            ? 'Showing stale offline snapshot — refresh live data before posting'
+            : 'Showing cached offline snapshot — live freshness check required to post'
+        }
+        guidance={details}
+      />
+      <div mix={summaryActions}>
+        <Button size="sm" variant="secondary" disabled={busy} onPress={onRefresh}>
+          Refresh live data
+        </Button>
+      </div>
+    </section>
+  )
+}
+
 function renderRuntimeBanners(options: {
   readonly spec: StackSpec
   readonly session: StackSession
@@ -691,6 +726,9 @@ function renderRuntimeBanners(options: {
             .join(' · ')}
         />
       ) : null}
+      {renderOfflineSnapshotsBanner(snap.activeSnapshots, snap.busy, () =>
+        session.refreshOfflineSnapshots(),
+      )}
       {renderPendingReconcileBanner({
         spec,
         checkpoint: snap.pendingReconcile,

@@ -106,6 +106,14 @@ export interface FormServiceBindingSpec {
   readonly maxPageSize?: number | undefined
 }
 
+/** Opt-in scoped offline read snapshot policy on read-only query bindings and resources (Wave 2.4). */
+export interface OfflineCacheSpec {
+  /** Freshness window in seconds; older snapshots still render offline but display a stale badge. */
+  readonly ttlSeconds: number
+  /** Optional UTF-8 byte cap for a stored snapshot blob (defaults to `512_000`). */
+  readonly maxBytes?: number | undefined
+}
+
 export interface OrchestrationBinding {
   readonly name: string
   readonly label: string
@@ -119,6 +127,8 @@ export interface OrchestrationBinding {
   readonly reconcileBinding?: ReconcileBindingSpec | undefined
   /** Explicit opt-in allowing offline FIFO store-and-forward queuing when connectivity drops. */
   readonly offlineQueueable?: boolean | undefined
+  /** Optional scoped offline read snapshot caching (`mode: 'query'` bindings only). */
+  readonly cacheOffline?: OfflineCacheSpec | undefined
   /** Optional input schema captured from `/discover.ais` or declared for auto-mapping. */
   readonly declaredInputs?: readonly DeclaredOrchestrationInput[] | undefined
   /** Optional output schema captured from `/discover.ais`. */
@@ -998,6 +1008,8 @@ export interface ResourceSpec {
   readonly targetStateKey?: string | undefined
   /** Optional list of card IDs where this resource is active (omit to stay active on all cards). */
   readonly cardIds?: readonly string[] | undefined
+  /** Optional scoped offline read snapshot caching (`ttlSeconds`) for read-only query resources. */
+  readonly cacheOffline?: OfflineCacheSpec | undefined
 }
 
 export type SignalSourceKind = 'cafeone' | 'opcua' | 'gatewayStream'

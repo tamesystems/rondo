@@ -91,6 +91,14 @@ import {
 import { buildOrchestrationPayload, validateRepeatingPayloadLimits } from './payload.ts'
 import { createPreparedDispatchUnit, dispatchPreparedMutation } from './prepared-dispatch.ts'
 import {
+  buildReadSnapshotStorageKey,
+  formatSnapshotAsOf,
+  isReadSnapshotStale,
+  readOfflineSnapshotAsync,
+  writeOfflineSnapshotAsync,
+  type ActiveReadSnapshot,
+} from './read-snapshot-store.ts'
+import {
   collectAutoLoadAttachments,
   computeCafeOneSignalPatch,
   evaluateReactiveResources,
@@ -272,6 +280,10 @@ export interface StackSessionSnapshot {
   readonly offlineQueue: readonly OfflineQueueEntry[]
   /** Active or queued durable multi-step transactions (Sagas) from `MutationJournal`. */
   readonly journalRuns: readonly JournalRunRecord[]
+  /** Scoped offline read snapshots currently active in this session (with stale/as-of status). */
+  readonly activeSnapshots: readonly ActiveReadSnapshot[]
+  /** True when active data came from an offline snapshot and mutations require a live freshness check. */
+  readonly offlineSnapshotNeedsFreshness: boolean
   readonly activePdfPreview: ActivePdfPreview | undefined
   readonly notice: ExecutionNotice | undefined
   readonly pendingConfirm: PendingConfirmation | undefined
@@ -349,6 +361,8 @@ export class StackSession {
   #reconcileCheck: ReconcileCheckState = INITIAL_RECONCILE_CHECK
   #offlineQueue: readonly OfflineQueueEntry[] = []
   #journalRuns: readonly JournalRunRecord[] = []
+  #activeSnapshots = new Map<string, ActiveReadSnapshot>()
+  #offlineSnapshotNeedsFreshness = false
   #journalHydration: 'idle' | 'hydrating' | 'ready' | 'corrupt' = 'idle'
   #journalCorruptMessage: string | undefined
   #journalHydrationPromise: Promise<void> | undefined
@@ -473,6 +487,9 @@ export class StackSession {
       recordActivity: (entry) => this.#recordActivity(entry),
       transitionPhase: (event) => this.#transitionPhase(event),
       preflightMutationGate: (options) => this.#preflightMutationGate(options),
+      clearOfflineSnapshotGuard: () => {
+        this.#clearOfflineSnapshotGuard()
+      },
       blockIfBulkGridInvalid: (spec, bulk, rows) => this.#blockIfBulkGridInvalid(spec, bulk, rows),
       withCloseGuard: (active, task) => this.#withCloseGuard(active, task),
       promptConfirm: (request) => this.#promptConfirm(request),
@@ -593,9 +610,30 @@ export class StackSession {
     readonly orchestration: string
     readonly mode: ActivityLogEntry['mode']
     readonly tagFaults?: readonly TagQualityFault[] | undefined
+    readonly allowSnapshotFreshnessStep?: boolean | undefined
   }): boolean {
     if (this.#blockIfReconcilePending(options.label)) {
       this.#transitionPhase({ type: 'REQUIRE_RECONCILE' })
+      return false
+    }
+    if (this.#offlineSnapshotNeedsFreshness && options.allowSnapshotFreshnessStep !== true) {
+      const guidance =
+        'Data in this session was loaded from an offline snapshot. Refresh live JD Edwards data or pass a live freshness check before posting updates.'
+      this.#recordActivity({
+        orchestration: options.orchestration,
+        label: options.label,
+        mode: options.mode,
+        status: 'failure',
+        durationMs: 0,
+        message: guidance,
+        inputsSummary: '(blocked: offline snapshot requires live freshness check)',
+      })
+      this.#notice = {
+        status: 'failure',
+        headline: `${options.label} blocked — offline snapshot requires live freshness check`,
+        guidance,
+      }
+      this.#onChange()
       return false
     }
     if (!this.#isGatewayConnected()) {
@@ -720,6 +758,8 @@ export class StackSession {
       reconcileCheck: this.#reconcileCheck,
       offlineQueue: this.#offlineQueue,
       journalRuns: this.#journalRuns,
+      activeSnapshots: [...this.#activeSnapshots.values()],
+      offlineSnapshotNeedsFreshness: this.#offlineSnapshotNeedsFreshness,
       activePdfPreview: this.#activePdfPreview,
       notice: this.#notice,
       pendingConfirm: this.#pendingConfirm,
@@ -801,6 +841,8 @@ export class StackSession {
     this.#reconcileCheck = INITIAL_RECONCILE_CHECK
     this.#offlineQueue = []
     this.#journalRuns = []
+    this.#activeSnapshots.clear()
+    this.#offlineSnapshotNeedsFreshness = false
     this.#journalHydration = 'idle'
     this.#journalCorruptMessage = undefined
     this.#journalHydrationPromise = undefined
@@ -1036,12 +1078,143 @@ export class StackSession {
     }
   }
 
+  #clearOfflineSnapshotGuard(): void {
+    this.#offlineSnapshotNeedsFreshness = false
+    for (const [stateKey, snap] of this.#activeSnapshots.entries()) {
+      if (snap.fromOfflineCache) {
+        this.#activeSnapshots.set(stateKey, { ...snap, fromOfflineCache: false, stale: false })
+      }
+    }
+  }
+
+  #buildReadSnapshotKey(
+    spec: StackSpec,
+    e1: EnterpriseOne,
+    bindingKey: string,
+    resolvedInputs: Readonly<Record<string, unknown>>,
+  ): { readonly storageKey: string; readonly scopeKey: string } {
+    const draft = spec.meta.draft
+    const docScope =
+      draft?.scopeKey !== undefined ? evaluateText(draft.scopeKey, this.context()).trim() : ''
+    const scope = resolveStackScope({
+      environment: e1.user.environment,
+      userId: e1.user.userId,
+      branchPlant: this.#branchPlant,
+      stackId: spec.meta.id,
+      docScope: docScope || undefined,
+    })
+    return {
+      storageKey: buildReadSnapshotStorageKey(scope, bindingKey, resolvedInputs),
+      scopeKey: buildStackScopeKey(scope),
+    }
+  }
+
+  #recordLiveSnapshotRead(options: {
+    readonly spec: StackSpec
+    readonly e1: EnterpriseOne
+    readonly bindingKey: string
+    readonly binding: OrchestrationBinding
+    readonly targetStateKey: string
+    readonly resolvedInputs: Readonly<Record<string, unknown>>
+    readonly reply: unknown
+    readonly extracted: unknown
+    readonly cacheSpec: NonNullable<OrchestrationBinding['cacheOffline']>
+  }): void {
+    const now = this.#env.now()
+    const { storageKey, scopeKey } = this.#buildReadSnapshotKey(
+      options.spec,
+      options.e1,
+      options.bindingKey,
+      options.resolvedInputs,
+    )
+    if (!isTruncatedJdeReply(options.reply)) {
+      void writeOfflineSnapshotAsync(
+        storageKey,
+        {
+          schemaVersion: 1,
+          scopeKey,
+          binding: options.bindingKey,
+          cachedAt: now,
+          ttlSeconds: options.cacheSpec.ttlSeconds,
+          data: options.extracted,
+        },
+        this.#env,
+        options.cacheSpec.maxBytes,
+      )
+    }
+    this.#activeSnapshots.set(options.targetStateKey, {
+      stateKey: options.targetStateKey,
+      binding: options.bindingKey,
+      label: options.binding.label,
+      cachedAt: now,
+      ttlSeconds: options.cacheSpec.ttlSeconds,
+      stale: false,
+      fromOfflineCache: false,
+    })
+    const anyOffline = [...this.#activeSnapshots.values()].some((entry) => entry.fromOfflineCache)
+    if (!anyOffline) {
+      this.#offlineSnapshotNeedsFreshness = false
+    }
+  }
+
+  async #tryFallbackOfflineSnapshot(options: {
+    readonly spec: StackSpec
+    readonly e1: EnterpriseOne
+    readonly bindingKey: string
+    readonly binding: OrchestrationBinding
+    readonly targetStateKey: string
+    readonly resolvedInputs: Readonly<Record<string, unknown>>
+    readonly cacheSpec: NonNullable<OrchestrationBinding['cacheOffline']>
+  }): Promise<boolean> {
+    const { storageKey } = this.#buildReadSnapshotKey(
+      options.spec,
+      options.e1,
+      options.bindingKey,
+      options.resolvedInputs,
+    )
+    const cached = await readOfflineSnapshotAsync(storageKey, this.#env)
+    if (cached === undefined) {
+      return false
+    }
+    const now = this.#env.now()
+    const stale = isReadSnapshotStale(cached, now)
+    const baseState = clearStaleSelectionsForStateKey(
+      this.#state,
+      options.targetStateKey,
+      options.spec,
+    )
+    this.#state = { ...baseState, [options.targetStateKey]: cached.data }
+    this.#activeSnapshots.set(options.targetStateKey, {
+      stateKey: options.targetStateKey,
+      binding: options.bindingKey,
+      label: options.binding.label,
+      cachedAt: cached.cachedAt,
+      ttlSeconds: cached.ttlSeconds,
+      stale,
+      fromOfflineCache: true,
+    })
+    this.#offlineSnapshotNeedsFreshness = true
+    const asOf = formatSnapshotAsOf(cached.cachedAt, now, cached.ttlSeconds)
+    this.#notice = {
+      status: 'unknown',
+      headline: `Offline snapshot loaded for ${options.binding.label}`,
+      guidance: `Showing cached data ${asOf}. Verify live freshness before posting any updates.`,
+    }
+    this.#onChange()
+    return true
+  }
+
+  /** Invalidates and re-fetches reactive resources to refresh any active offline snapshots. */
+  refreshOfflineSnapshots(): void {
+    this.invalidateResources()
+  }
+
   async #fetchClassifiedReactiveQuery(
     e1: EnterpriseOne,
     binding: OrchestrationBinding,
     inputs: Readonly<Record<string, unknown>>,
     resCacheKey: string,
-  ): Promise<unknown> {
+  ): Promise<{ readonly reply: unknown; readonly extracted: unknown }> {
     const payload = buildOrchestrationPayload(binding, inputs)
     return this.#resourceCache.load(resCacheKey, async () => {
       const reply = await invokeBindingPayload(e1, binding, inputs, payload)
@@ -1054,8 +1227,79 @@ export class StackSession {
           outcome.message ?? `${binding.label} returned an unconfirmed response from JD Edwards.`,
         )
       }
-      return extractResult(binding, reply)
+      return { reply, extracted: extractResult(binding, reply) }
     })
+  }
+
+  #isResourceRunCurrent(planId: string, gen: number, myEpoch: number): boolean {
+    return (
+      !this.#disposed && myEpoch === this.#sessionEpoch && this.#resourceGen.get(planId) === gen
+    )
+  }
+
+  #applyReactiveResourceSuccess(options: {
+    readonly spec: StackSpec
+    readonly e1: EnterpriseOne
+    readonly plan: Extract<ReactiveResourcePlan, { kind: 'orchestration' }>
+    readonly binding: OrchestrationBinding
+    readonly reply: unknown
+    readonly extracted: unknown
+    readonly cacheSpec: OrchestrationBinding['cacheOffline']
+    readonly startedAt: number
+  }): void {
+    const { spec, e1, plan, binding, reply, extracted, cacheSpec, startedAt } = options
+    const baseState = clearStaleSelectionsForStateKey(this.#state, plan.targetStateKey, spec)
+    this.#state = { ...baseState, [plan.targetStateKey]: extracted }
+    if (cacheSpec !== undefined) {
+      this.#recordLiveSnapshotRead({
+        spec,
+        e1,
+        bindingKey: plan.binding,
+        binding,
+        targetStateKey: plan.targetStateKey,
+        resolvedInputs: plan.resolvedInputs,
+        reply,
+        extracted,
+        cacheSpec,
+      })
+    }
+    this.#recordActivity({
+      orchestration: binding.name,
+      label: binding.label,
+      mode: binding.mode,
+      status: 'success',
+      durationMs: Math.max(0, this.#env.now() - startedAt),
+      message: 'Loaded reactive resource.',
+      inputsSummary: summarizeInputs(plan.resolvedInputs),
+    })
+    this.#onChange()
+  }
+
+  async #handleReactiveResourceError(options: {
+    readonly spec: StackSpec
+    readonly e1: EnterpriseOne
+    readonly plan: Extract<ReactiveResourcePlan, { kind: 'orchestration' }>
+    readonly binding: OrchestrationBinding
+    readonly cacheSpec: OrchestrationBinding['cacheOffline']
+    readonly caught: unknown
+    readonly startedAt: number
+  }): Promise<void> {
+    const { spec, e1, plan, binding, cacheSpec, caught, startedAt } = options
+    if (cacheSpec !== undefined) {
+      const restored = await this.#tryFallbackOfflineSnapshot({
+        spec,
+        e1,
+        bindingKey: plan.binding,
+        binding,
+        targetStateKey: plan.targetStateKey,
+        resolvedInputs: plan.resolvedInputs,
+        cacheSpec,
+      })
+      if (restored) {
+        return
+      }
+    }
+    this.#applyReactiveResourceFailure(binding, caught, startedAt, plan.resolvedInputs)
   }
 
   async #runReactiveResource(
@@ -1073,50 +1317,52 @@ export class StackSession {
     if (binding === undefined || binding.mode !== 'query') {
       return
     }
+    const cacheSpec = spec.resources?.[plan.id]?.cacheOffline ?? binding.cacheOffline
     const resCacheKey = `res:${plan.id}:${plan.signature}`
-    const cachedExtracted = this.#resourceCache.get<unknown>(resCacheKey)
-    if (cachedExtracted !== undefined) {
+    const cachedEntry = this.#resourceCache.get<{
+      readonly reply: unknown
+      readonly extracted: unknown
+    }>(resCacheKey)
+    if (cachedEntry !== undefined) {
       const baseState = clearStaleSelectionsForStateKey(this.#state, plan.targetStateKey, spec)
-      this.#state = { ...baseState, [plan.targetStateKey]: cachedExtracted }
+      this.#state = { ...baseState, [plan.targetStateKey]: cachedEntry.extracted }
       this.#onChange()
       return
     }
     const startedAt = this.#env.now()
     try {
-      const extracted = await this.#fetchClassifiedReactiveQuery(
+      const { reply, extracted } = await this.#fetchClassifiedReactiveQuery(
         e1,
         binding,
         plan.resolvedInputs,
         resCacheKey,
       )
-      if (
-        this.#disposed ||
-        myEpoch !== this.#sessionEpoch ||
-        this.#resourceGen.get(plan.id) !== gen
-      ) {
+      if (!this.#isResourceRunCurrent(plan.id, gen, myEpoch)) {
         return
       }
-      const baseState = clearStaleSelectionsForStateKey(this.#state, plan.targetStateKey, spec)
-      this.#state = { ...baseState, [plan.targetStateKey]: extracted }
-      this.#recordActivity({
-        orchestration: binding.name,
-        label: binding.label,
-        mode: binding.mode,
-        status: 'success',
-        durationMs: Math.max(0, this.#env.now() - startedAt),
-        message: 'Loaded reactive resource.',
-        inputsSummary: summarizeInputs(plan.resolvedInputs),
+      this.#applyReactiveResourceSuccess({
+        spec,
+        e1,
+        plan,
+        binding,
+        reply,
+        extracted,
+        cacheSpec,
+        startedAt,
       })
-      this.#onChange()
     } catch (caught: unknown) {
-      if (
-        this.#disposed ||
-        myEpoch !== this.#sessionEpoch ||
-        this.#resourceGen.get(plan.id) !== gen
-      ) {
+      if (!this.#isResourceRunCurrent(plan.id, gen, myEpoch)) {
         return
       }
-      this.#applyReactiveResourceFailure(binding, caught, startedAt, plan.resolvedInputs)
+      await this.#handleReactiveResourceError({
+        spec,
+        e1,
+        plan,
+        binding,
+        cacheSpec,
+        caught,
+        startedAt,
+      })
     }
   }
 
@@ -2832,6 +3078,51 @@ export class StackSession {
     return ok
   }
 
+  #maybeCacheQueryCallSnapshot(
+    e1: EnterpriseOne,
+    action: CallAction,
+    binding: OrchestrationBinding,
+    resolvedInputs: Readonly<Record<string, unknown>>,
+    reply: unknown,
+  ): void {
+    const targetKey = action.targetStateKey?.trim()
+    if (binding.cacheOffline === undefined || !targetKey || this.#spec === undefined) {
+      return
+    }
+    this.#recordLiveSnapshotRead({
+      spec: this.#spec,
+      e1,
+      bindingKey: action.binding,
+      binding,
+      targetStateKey: targetKey,
+      resolvedInputs,
+      reply,
+      extracted: extractResult(binding, reply),
+      cacheSpec: binding.cacheOffline,
+    })
+  }
+
+  async #maybeRestoreQueryCallSnapshot(
+    e1: EnterpriseOne,
+    action: CallAction,
+    binding: OrchestrationBinding,
+    resolvedInputs: Readonly<Record<string, unknown>>,
+  ): Promise<boolean> {
+    const targetKey = action.targetStateKey?.trim()
+    if (binding.cacheOffline === undefined || !targetKey || this.#spec === undefined) {
+      return false
+    }
+    return this.#tryFallbackOfflineSnapshot({
+      spec: this.#spec,
+      e1,
+      bindingKey: action.binding,
+      binding,
+      targetStateKey: targetKey,
+      resolvedInputs,
+      cacheSpec: binding.cacheOffline,
+    })
+  }
+
   async #executeQueryCall(
     e1: EnterpriseOne,
     action: CallAction,
@@ -2850,8 +3141,7 @@ export class StackSession {
         invokeBindingPayload(e1, binding, prepared.resolvedInputs, prepared.payload),
       )
       const outcome = classifyJdeOutcome(reply)
-      const isCurrentScope = !this.#disposed && myRun === this.#runSeq
-      if (!isCurrentScope) {
+      if (this.#disposed || myRun !== this.#runSeq) {
         return false
       }
       this.#recordActivity({
@@ -2864,14 +3154,27 @@ export class StackSession {
         inputsSummary: prepared.inputsSummary,
       })
       const ok = this.#applyReply(action, binding, reply)
+      if (ok) {
+        this.#maybeCacheQueryCallSnapshot(e1, action, binding, prepared.resolvedInputs, reply)
+      }
       this.#finishWorkPhase(false)
       this.#onChange()
       await this.#afterCallFinished(ok, outcome.status, binding, action, item)
       return ok
     } catch (caught: unknown) {
-      const isCurrentScope = !this.#disposed && myRun === this.#runSeq
-      if (!isCurrentScope) {
+      if (this.#disposed || myRun !== this.#runSeq) {
         return false
+      }
+      const restored = await this.#maybeRestoreQueryCallSnapshot(
+        e1,
+        action,
+        binding,
+        prepared.resolvedInputs,
+      )
+      if (restored) {
+        this.#finishWorkPhase(false)
+        this.#onChange()
+        return true
       }
       const status: JdeOutcomeStatus = caught instanceof OutcomeUnknownError ? 'unknown' : 'failure'
       const guidance = caught instanceof Error ? caught.message : String(caught)
@@ -4187,6 +4490,7 @@ export class StackSession {
     if (action.targetStateKey?.trim()) {
       this.#state = { ...this.#state, [action.targetStateKey.trim()]: extracted }
     }
+    this.#clearOfflineSnapshotGuard()
     this.#onChange()
     return true
   }

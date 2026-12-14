@@ -7,6 +7,7 @@ import {
   createStackTranslator,
   evaluateText,
   findActiveHotkeyButton,
+  formatSnapshotAsOf,
   hasLintErrors,
   lintStackSpec,
   resolveJdeLocalePreferences,
@@ -325,6 +326,41 @@ function renderJournalRunsOverlay(options: {
   )
 }
 
+function renderOfflineSnapshotsOverlay(
+  snap: StackSessionSnapshot,
+  session: StackSession,
+): ReactNode {
+  const offline = snap.activeSnapshots.filter((entry) => entry.fromOfflineCache)
+  if (offline.length === 0) {
+    return null
+  }
+  const now = Date.now()
+  const anyStale = offline.some((entry) => entry.stale)
+  const details = offline
+    .map((entry) => `${entry.label} ${formatSnapshotAsOf(entry.cachedAt, now, entry.ttlSeconds)}`)
+    .join(' · ')
+  return (
+    <Notice
+      actions={
+        <FullWidthActions>
+          <NativeButton
+            disabled={snap.busy}
+            fullWidth
+            label="Refresh Live Data"
+            onPress={() => session.refreshOfflineSnapshots()}
+            testID="native-snapshot-refresh"
+            variant="tonal"
+          />
+        </FullWidthActions>
+      }
+      message={`${details}. Updates require a live freshness check before posting.`}
+      testID="native-offline-snapshot"
+      title={anyStale ? 'Stale offline snapshot' : 'Offline snapshot active'}
+      tone="warning"
+    />
+  )
+}
+
 function renderSessionOverlays(
   snap: StackSessionSnapshot,
   ctx: EvalContext,
@@ -357,6 +393,7 @@ function renderSessionOverlays(
         confirmDiscardRunId,
         onRequestDiscard: onRequestDiscardRun,
       })}
+      {renderOfflineSnapshotsOverlay(snap, session)}
       {renderPendingReconcileOverlay(snap, session)}
       {recoveredBulk ? (
         <Notice

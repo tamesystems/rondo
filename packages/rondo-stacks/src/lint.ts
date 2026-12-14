@@ -72,6 +72,7 @@ export interface LintFinding {
     | 'UNKNOWN_APPROVAL_POLICY'
     | 'MUTATION_IN_FRESHNESS_CHECK'
     | 'INVALID_FRESHNESS_KEYS'
+    | 'CACHE_OFFLINE_ON_MUTATION'
   readonly message: string
   readonly location: string
 }
@@ -1102,6 +1103,14 @@ function lintDataServiceBindings(spec: StackSpec, findings: LintFinding[]): void
         code: 'DATASERVICE_ON_MUTATION',
         message: `Binding "${binding.label}" uses direct AIS Data Service, which is strictly read-only.`,
         location: `orchestrations.${key}`,
+      })
+    }
+    if (binding.cacheOffline !== undefined && binding.mode === 'mutation') {
+      findings.push({
+        severity: 'error',
+        code: 'CACHE_OFFLINE_ON_MUTATION',
+        message: `Binding "${binding.label}" cannot enable cacheOffline because it is a mutation. Use cacheOffline on read-only queries only.`,
+        location: `orchestrations.${key}.cacheOffline`,
       })
     }
   }

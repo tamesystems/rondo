@@ -209,9 +209,31 @@ describe('Ignition Perspective Phase I-2: bridge, runtime env & inline 444 re-au
     const writes: { tagKey: string; value: unknown }[] = []
     const events: { name: string; payload: Readonly<Record<string, unknown>> }[] = []
 
+    const checkpointStore = new Map<string, string>()
+    const handleCheckpoint = (url: string, method: string, body?: BodyInit | null): Response => {
+      if (method === 'PUT') {
+        const parsed = JSON.parse(bodyTextOf(body)) as { value?: string }
+        checkpointStore.set(url, parsed.value ?? '')
+        return new Response(JSON.stringify({ ok: true }), { status: 200 })
+      }
+      if (method === 'GET') {
+        const val = checkpointStore.get(url)
+        return val !== undefined
+          ? new Response(JSON.stringify({ value: val }), { status: 200 })
+          : new Response('', { status: 404 })
+      }
+      if (method === 'DELETE') {
+        checkpointStore.delete(url)
+        return new Response('', { status: 204 })
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 })
+    }
     const mockFetch: typeof fetch = async (input, init) => {
       const url = urlOf(input)
-      if (url.includes('/checkpoints/') || url.includes('/locks/')) {
+      if (url.includes('/checkpoints/')) {
+        return handleCheckpoint(url, init?.method ?? 'GET', init?.body)
+      }
+      if (url.includes('/locks/')) {
         return new Response(JSON.stringify({ ok: true }), { status: 200 })
       }
       if (url.endsWith('/ais/reauth')) {

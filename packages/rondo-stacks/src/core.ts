@@ -455,6 +455,16 @@ export {
   type ReconcileEvidenceVerdict,
 } from './compare.ts'
 export {
+  buildReadSnapshotStorageKey,
+  clearOfflineSnapshotAsync,
+  formatSnapshotAsOf,
+  isReadSnapshotStale,
+  readOfflineSnapshotAsync,
+  writeOfflineSnapshotAsync,
+  type ActiveReadSnapshot,
+  type ReadSnapshotRecord,
+} from './read-snapshot-store.ts'
+export {
   createPreparedDispatchUnit,
   dispatchPreparedMutation,
   freezeJsonClone,

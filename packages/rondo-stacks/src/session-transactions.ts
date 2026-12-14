@@ -67,7 +67,10 @@ function buildTransactionHooks(
     onApplyTargetState: (stateKey: string, value: unknown) => {
       host.setStateRecord({ ...host.getState(), [stateKey]: value })
     },
-    onRunUpdated: (_run: JournalRunRecord, activeRuns: readonly JournalRunRecord[]) => {
+    onRunUpdated: (run: JournalRunRecord, activeRuns: readonly JournalRunRecord[]) => {
+      if (run.steps.some((step) => step.kind === 'freshness' && step.status === 'succeeded')) {
+        host.clearOfflineSnapshotGuard()
+      }
       host.setJournalRuns(activeRuns)
       host.notify()
     },
@@ -183,11 +186,13 @@ export async function runSessionTransaction(
   if (isOfflineForTransaction(options?.forceOfflineQueue) && tx.offlineQueueable === true) {
     return queueTransactionOffline(host, spec, transactionId, tx, runId, blobRefs)
   }
+  const startsWithFreshness = tx.steps[0]?.kind === 'freshness'
   if (
     !host.preflightMutationGate({
       label: tx.label,
       orchestration: transactionId,
       mode: 'mutation',
+      allowSnapshotFreshnessStep: startsWithFreshness,
     })
   ) {
     return undefined

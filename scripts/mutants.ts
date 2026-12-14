@@ -557,7 +557,7 @@ export const MUTANTS: Mutant[] = [
   {
     name: 'waveA: executeJournalRun dispatches step already marked dispatched',
     file: 'packages/rondo-stacks/src/transaction-runner.ts',
-    find: "    if (run.steps[i]?.status === 'dispatched') {",
+    find: "    if (stepRec?.status === 'dispatched' || hasDispatchedUnit) {",
     replace: '    if (false) {',
   },
   {
@@ -592,10 +592,10 @@ export const MUTANTS: Mutant[] = [
     replace: '    signed: true,',
   },
   {
-    name: 'waveB: dispatchGuardedJdeWrite swallows OutcomeUnknownError as failure',
-    file: 'packages/rondo-stacks/src/guarded-write.ts',
-    find: '  const isUnknown = caught instanceof OutcomeUnknownError',
-    replace: '  const isUnknown = false',
+    name: 'waveB: dispatchPreparedMutation swallows OutcomeUnknownError as failure',
+    file: 'packages/rondo-stacks/src/prepared-dispatch.ts',
+    find: '      isRejectedError: (error) => !(error instanceof OutcomeUnknownError),',
+    replace: '      isRejectedError: () => true,',
   },
   {
     name: 'waveB: session reconcile gate ignores paused_unconfirmed transaction runs',
