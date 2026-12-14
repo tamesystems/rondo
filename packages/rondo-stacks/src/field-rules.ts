@@ -33,9 +33,6 @@ export interface ValueValidationIssue {
 }
 
 function formatRawText(raw: unknown): string {
-  if (raw === undefined || raw === null) {
-    return ''
-  }
   if (typeof raw === 'string') {
     return raw
   }

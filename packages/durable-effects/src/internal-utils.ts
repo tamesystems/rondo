@@ -12,20 +12,6 @@ const KEY_UNITS_MAX = 16_384
 const ROW_BYTES_MAX = 33_554_432
 const SURROGATE_RE = /[\uD800-\uDFFF]/u
 
-let fallbackCounter = 0
-
-/** Generates a collision-resistant identifier without depending on DOM or Node type libs. */
-export function createDefaultId(): string {
-  const maybeCrypto = (globalThis as { readonly crypto?: { readonly randomUUID?: () => string } })
-    .crypto
-  if (typeof maybeCrypto?.randomUUID === 'function') {
-    return maybeCrypto.randomUUID()
-  }
-  fallbackCounter += 1
-  const rand = Math.random().toString(36).slice(2, 10)
-  return `de-${Date.now().toString(36)}-${fallbackCounter.toString(36)}-${rand}`
-}
-
 /** Returns true when `status` blocks claiming any new attempt on the same scope. */
 export function isBlockingStatus(status: JournalRecordStatus): boolean {
   return status === 'pending' || status === 'uncertain' || status === 'quarantined'

@@ -153,9 +153,23 @@ describe('classifyMutationOutcome', () => {
         ServiceRequest1: { forms: [{ fs_P4114_W4114A: { errors: [] } }] },
       }).outcome,
     ).toBe('confirmed')
-    expect(classifyMutationOutcome({ jde__status: 'ERROR', message: 'Bad item' }).outcome).toBe(
-      'rejected',
+    const errOutcome = classifyMutationOutcome({ jde__status: 'ERROR', message: 'Bad item' })
+    expect(errOutcome.outcome).toBe('rejected')
+    expect(errOutcome.message).toBe('Bad item')
+    expect('domainCode' in errOutcome).toBe(false)
+
+    const domainOutcome = classifyMutationOutcome(
+      { errorCode: 'ITEM_LOCKED', detail: 'Held' },
+      { domainExceptions: ['ITEM_LOCKED'], businessMessage: () => 'Locked' },
     )
+    expect(domainOutcome.outcome).toBe('uncertain')
+    expect(domainOutcome.domainCode).toBe('ITEM_LOCKED')
+    expect(domainOutcome.message).toBe('Locked')
+
+    const cleanSuccess = classifyMutationOutcome({ jde__status: 'SUCCESS' })
+    expect(cleanSuccess.outcome).toBe('confirmed')
+    expect('message' in cleanSuccess).toBe(false)
+    expect('domainCode' in cleanSuccess).toBe(false)
     expect(
       classifyMutationOutcome({
         jde__status: 'WARNING',

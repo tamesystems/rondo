@@ -207,7 +207,12 @@ export {
   type StackPatch,
   type StackSelection,
 } from './catalog-prompt.ts'
-export { classifyJdeOutcome, type JdeOutcome, type JdeOutcomeStatus } from './classify.ts'
+export {
+  classifyJdeMutationOutcome,
+  classifyJdeOutcome,
+  type JdeOutcome,
+  type JdeOutcomeStatus,
+} from './classify.ts'
 export {
   analyzeStackDataFlow,
   type DataFlowRef,

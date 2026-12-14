@@ -276,114 +276,163 @@ export function createBrowserJournalStore(namespace?: string): JournalStore | un
   return store
 }
 
+const fallbackStoreMutexes = new WeakMap<object, Map<string, Promise<unknown>>>()
+
+function withFallbackScopeMutex<T>(
+  env: StackRuntimeEnv,
+  scopeKey: string,
+  task: () => Promise<T>,
+): Promise<T> {
+  const storageKey = (env.storage() as object | undefined) ?? (env as object)
+  let byScope = fallbackStoreMutexes.get(storageKey)
+  if (byScope === undefined) {
+    byScope = new Map<string, Promise<unknown>>()
+    fallbackStoreMutexes.set(storageKey, byScope)
+  }
+  const previous = byScope.get(scopeKey) ?? Promise.resolve()
+  const runTask = async (): Promise<T> => {
+    const locks = env.locks()
+    if (locks !== undefined) {
+      return locks.request(`e1-stacks.claim.${scopeKey}`, { ifAvailable: false }, async () =>
+        task(),
+      )
+    }
+    return task()
+  }
+  const current = previous.then(runTask, runTask)
+  const settled = current.then(
+    () => undefined,
+    () => undefined,
+  )
+  byScope.set(scopeKey, settled)
+  void settled.finally(() => {
+    if (byScope.get(scopeKey) === settled) {
+      byScope.delete(scopeKey)
+    }
+  })
+  return current
+}
+
 /**
  * Returns the host's strict `JournalStore` if configured on `env.journalStore`, or adapts
- * `env.storage()` as a `'best-effort'` `JournalStore` with v0.1.0 legacy upgrade support.
+ * `env.storage()` as a `'best-effort'` `JournalStore` with per-scope serialized atomic claims
+ * and v0.1.0 legacy upgrade support.
  */
 export function createStackMutationJournalStore(env: StackRuntimeEnv): JournalStore {
   if (env.journalStore !== undefined) {
     return env.journalStore
   }
+  const readRecord = async <Payload = unknown, Output = unknown>(
+    scopeKey: string,
+  ): Promise<JournalRecord<Payload, Output> | null> => {
+    const storage = env.storage()
+    if (storage === undefined) {
+      return null
+    }
+    const raw = await storage.getItem(scopeKey)
+    return decodeMutationCheckpointJournal(scopeKey, raw) as JournalRecord<Payload, Output> | null
+  }
   return {
     durability: 'best-effort',
-    async read<Payload = unknown, Output = unknown>(
-      scopeKey: string,
-    ): Promise<JournalRecord<Payload, Output> | null> {
-      const storage = env.storage()
-      if (storage === undefined) {
-        return null
-      }
-      const raw = await storage.getItem(scopeKey)
-      return decodeMutationCheckpointJournal(scopeKey, raw) as JournalRecord<Payload, Output> | null
-    },
-    async claim<Payload = unknown, Output = unknown>(
+    read: readRecord,
+    claim<Payload = unknown, Output = unknown>(
       request: ClaimRequest<Payload>,
     ): Promise<JournalRecord<Payload, Output>> {
-      const existing = await this.read<Payload, Output>(request.scopeKey)
-      if (existing !== null && BLOCKING_STATUSES.has(existing.status)) {
-        throw new AttemptConflictError(
-          `Scope "${request.scopeKey}" already has an unresolved checkpoint (${existing.status}).`,
-          {
-            scopeKey: request.scopeKey,
-            existingAttemptId: existing.attemptId,
-          },
-        )
-      }
-      if (
-        request.expectedRevision !== undefined &&
-        existing?.revision !== request.expectedRevision
-      ) {
-        throw new AttemptConflictError(`Revision mismatch while claiming "${request.scopeKey}".`, {
+      return withFallbackScopeMutex(env, request.scopeKey, async () => {
+        const existing = await readRecord<Payload, Output>(request.scopeKey)
+        if (existing !== null && BLOCKING_STATUSES.has(existing.status)) {
+          throw new AttemptConflictError(
+            `Scope "${request.scopeKey}" already has an unresolved checkpoint (${existing.status}).`,
+            {
+              scopeKey: request.scopeKey,
+              existingAttemptId: existing.attemptId,
+            },
+          )
+        }
+        if (
+          request.expectedRevision !== undefined &&
+          existing?.revision !== request.expectedRevision
+        ) {
+          throw new AttemptConflictError(
+            `Revision mismatch while claiming "${request.scopeKey}".`,
+            { scopeKey: request.scopeKey },
+          )
+        }
+        const record: JournalRecord<Payload, Output> = {
+          schemaVersion: JOURNAL_RECORD_VERSION,
           scopeKey: request.scopeKey,
-        })
-      }
-      const record: JournalRecord<Payload, Output> = {
-        schemaVersion: JOURNAL_RECORD_VERSION,
-        scopeKey: request.scopeKey,
-        attemptId: request.attemptId,
-        revision: request.nextRevision,
-        status: 'pending',
-        stepIndex: request.stepIndex,
-        steps: request.steps,
-        payload: request.payload,
-        ...(request.output !== undefined ? { output: request.output as Output } : {}),
-        ...(request.message !== undefined ? { message: request.message } : {}),
-        createdAtMs: request.nowMs,
-        updatedAtMs: request.nowMs,
-      }
-      await persistRecord(env, request.scopeKey, record)
-      return record
+          attemptId: request.attemptId,
+          revision: request.nextRevision,
+          status: 'pending',
+          stepIndex: request.stepIndex,
+          steps: request.steps,
+          payload: request.payload,
+          ...(request.output !== undefined ? { output: request.output as Output } : {}),
+          ...(request.message !== undefined ? { message: request.message } : {}),
+          createdAtMs: request.nowMs,
+          updatedAtMs: request.nowMs,
+        }
+        await persistRecord(env, request.scopeKey, record)
+        return record
+      })
     },
-    async settle<Payload = unknown, Output = unknown>(
+    settle<Payload = unknown, Output = unknown>(
       request: SettleRequest<Output>,
     ): Promise<JournalRecord<Payload, Output>> {
-      const existing = await this.read<Payload, Output>(request.scopeKey)
-      if (
-        existing === null ||
-        existing.status === 'quarantined' ||
-        existing.attemptId !== request.attemptId ||
-        existing.revision !== request.expectedRevision
-      ) {
-        throw new AttemptConflictError(
-          `Cannot settle "${request.scopeKey}": attempt or revision mismatch.`,
-          {
-            scopeKey: request.scopeKey,
-            existingAttemptId: existing?.attemptId,
-          },
-        )
-      }
-      const next: JournalRecord<Payload, Output> = {
-        ...existing,
-        revision: request.nextRevision,
-        status: request.status,
-        stepIndex: request.stepIndex ?? existing.stepIndex,
-        steps: request.steps ?? existing.steps,
-        ...(request.output !== undefined ? { output: request.output } : {}),
-        ...(request.message !== undefined ? { message: request.message } : {}),
-        updatedAtMs: request.nowMs,
-      }
-      await persistRecord(env, request.scopeKey, next)
-      return next
+      return withFallbackScopeMutex(env, request.scopeKey, async () => {
+        const existing = await readRecord<Payload, Output>(request.scopeKey)
+        if (
+          existing === null ||
+          existing.status === 'quarantined' ||
+          existing.attemptId !== request.attemptId ||
+          existing.revision !== request.expectedRevision
+        ) {
+          throw new AttemptConflictError(
+            `Cannot settle "${request.scopeKey}": attempt or revision mismatch.`,
+            {
+              scopeKey: request.scopeKey,
+              existingAttemptId: existing?.attemptId,
+            },
+          )
+        }
+        const next: JournalRecord<Payload, Output> = {
+          ...existing,
+          revision: request.nextRevision,
+          status: request.status,
+          stepIndex: request.stepIndex ?? existing.stepIndex,
+          steps: request.steps ?? existing.steps,
+          ...(request.output !== undefined ? { output: request.output } : {}),
+          ...(request.message !== undefined ? { message: request.message } : {}),
+          updatedAtMs: request.nowMs,
+        }
+        await persistRecord(env, request.scopeKey, next)
+        return next
+      })
     },
-    async clear(scopeKey: string, expectedRevision: string): Promise<void> {
-      const storage = env.storage()
-      if (storage === undefined) {
-        return
-      }
-      const existing = await this.read(scopeKey)
-      if (existing === null) {
-        return
-      }
-      if (existing.revision !== expectedRevision) {
-        throw new AttemptConflictError(`Revision mismatch while clearing "${scopeKey}".`, {
-          scopeKey,
-        })
-      }
-      try {
-        await storage.removeItem(scopeKey)
-      } catch (cause: unknown) {
-        throw new CheckpointWriteError('Failed to clear mutation checkpoint.', { scopeKey, cause })
-      }
+    clear(scopeKey: string, expectedRevision: string): Promise<void> {
+      return withFallbackScopeMutex(env, scopeKey, async () => {
+        const storage = env.storage()
+        if (storage === undefined) {
+          return
+        }
+        const existing = await readRecord(scopeKey)
+        if (existing === null) {
+          return
+        }
+        if (existing.revision !== expectedRevision) {
+          throw new AttemptConflictError(`Revision mismatch while clearing "${scopeKey}".`, {
+            scopeKey,
+          })
+        }
+        try {
+          await storage.removeItem(scopeKey)
+        } catch (cause: unknown) {
+          throw new CheckpointWriteError('Failed to clear mutation checkpoint.', {
+            scopeKey,
+            cause,
+          })
+        }
+      })
     },
   }
 }

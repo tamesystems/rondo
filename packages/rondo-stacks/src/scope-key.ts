@@ -54,16 +54,21 @@ export function hasVerifiedBranchPlant(scope: StackScopeDescriptor): boolean {
   return trimmed !== '' && trimmed !== UNSPECIFIED_BRANCH_PLANT
 }
 
+function encodeScopeSegment(segment: string): string {
+  // Replace unpaired UTF-16 surrogates with U+FFFD so encoding is total across all JS strings.
+  return encodeURIComponent(segment.toWellFormed())
+}
+
 /** Encodes a `StackScopeDescriptor` into an unambiguous delimiter-safe storage scope key. */
 export function buildStackScopeKey(scope: StackScopeDescriptor): string {
   const parts = [
-    encodeURIComponent(scope.environment),
-    encodeURIComponent(scope.userId),
-    encodeURIComponent(scope.branchPlant),
-    encodeURIComponent(scope.stackId),
+    encodeScopeSegment(scope.environment),
+    encodeScopeSegment(scope.userId),
+    encodeScopeSegment(scope.branchPlant),
+    encodeScopeSegment(scope.stackId),
   ]
   if (scope.docScope !== undefined && scope.docScope.trim() !== '') {
-    parts.push(encodeURIComponent(scope.docScope.trim()))
+    parts.push(encodeScopeSegment(scope.docScope.trim()))
   }
   return parts.join('|')
 }

@@ -197,6 +197,25 @@ function evaluateFieldExpectation(
   return evaluateDeltaExpectation(exp, mode, freshNum.value, stagedNum.value, baselineRow, tol)
 }
 
+function buildStrictRowIdentityKey(
+  row: Readonly<Record<string, unknown>>,
+  keys: readonly string[],
+): string | undefined {
+  if (keys.length === 0) {
+    return undefined
+  }
+  for (const keyField of keys) {
+    const raw = row[keyField]
+    if (raw === undefined || raw === null) {
+      return undefined
+    }
+    if (formatDisplayValue(raw).trim() === '') {
+      return undefined
+    }
+  }
+  return buildRowIdentityKey(row, keys)
+}
+
 function indexRowsByIdentity(
   rows: readonly Readonly<Record<string, unknown>>[],
   keys: readonly string[],
@@ -207,7 +226,7 @@ function indexRowsByIdentity(
   const byKey = new Map<string, Readonly<Record<string, unknown>>>()
   const duplicates: string[] = []
   for (const row of rows) {
-    const key = buildRowIdentityKey(row, keys)
+    const key = buildStrictRowIdentityKey(row, keys)
     if (key === undefined) {
       continue
     }
@@ -254,7 +273,7 @@ function compareSingleExpectedRow(
   baselineIndex: ReadonlyMap<string, Readonly<Record<string, unknown>>>,
   diffs: CompareRowDiff[],
 ): 'matched' | 'unchanged-baseline' | 'drifted' | 'invalid-key' {
-  const key = buildRowIdentityKey(row, keys)
+  const key = buildStrictRowIdentityKey(row, keys)
   if (key === undefined) {
     diffs.push({
       key: '(missing)',

@@ -126,12 +126,8 @@ export function aggregate<T>(
     }
     count += 1
     sum = decimalAdd(sum, num)
-    if (num < min) {
-      min = num
-    }
-    if (num > max) {
-      max = num
-    }
+    min = Math.min(min, num)
+    max = Math.max(max, num)
   }
   if (count === 0) {
     return 0

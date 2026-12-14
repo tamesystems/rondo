@@ -74,6 +74,8 @@ describe('Wave 0 S0.3 — canonical values, aggregate, and field-rules', () => {
     // Average skips blanks (divides by 3 valid numbers, not 5)
     expect(aggregate(rows, 'avg', (r) => r.qty, { allowCurrencyAndCommas: true })).toBe(333.6)
     expect(aggregate([], 'min', () => 1)).toBe(0)
+    expect(aggregate([{ q: 2 }, { q: 8 }, { q: 5 }], 'min', (r) => r.q)).toBe(2)
+    expect(aggregate([{ q: 2 }, { q: 8 }, { q: 5 }], 'max', (r) => r.q)).toBe(8)
 
     expect(computeMetricValue(rows, 'sum', 'qty')).toBe(1000.8)
     const series = computeChartSeries(rows, {
@@ -106,6 +108,66 @@ describe('Wave 0 S0.3 — canonical values, aggregate, and field-rules', () => {
 
     const nonNegCol: TableColumnSpec = { ...adjCol, min: 0 }
     expect(validateEditableCell(nonNegCol, '-5')).toBe('Adjustment Qty must be at least 0.')
+  })
+
+  it('exercises all field-rules boundaries (formatRawText, max, pattern, maxLength, switch)', () => {
+    // formatRawText: null/undefined/object become empty, number/boolean stringify
+    expect(validateValue({ label: 'Field', required: true }, null)?.message).toContain('required')
+    expect(validateValue({ label: 'Field', required: true }, undefined)?.message).toContain(
+      'required',
+    )
+    expect(validateValue({ label: 'Field', required: true }, { nested: 1 })?.message).toContain(
+      'required',
+    )
+    expect(validateValue({ label: 'Field', required: true }, 42)).toBeUndefined()
+    expect(validateValue({ label: 'Field', required: true }, false)).toBeUndefined()
+
+    // Exact numeric min and max boundaries (min: 0 passes 0, fails -1; max: 10 passes 10, fails 11)
+    expect(validateValue({ label: 'Qty', kind: 'number', min: 0 }, '0')).toBeUndefined()
+    expect(validateValue({ label: 'Qty', kind: 'number', min: 0 }, '-1')?.message).toContain(
+      'at least 0',
+    )
+    expect(validateValue({ label: 'Qty', kind: 'number' }, '-5')).toBeUndefined()
+    expect(validateValue({ label: 'Qty', kind: 'number', max: 10 }, '10')).toBeUndefined()
+    expect(validateValue({ label: 'Qty', kind: 'number', max: 10 }, '11')?.message).toContain(
+      'at most 10',
+    )
+
+    // Pattern validation (blank pattern ignored, match passes, mismatch fails)
+    expect(validateValue({ label: 'Code', pattern: '   ' }, 'anything')).toBeUndefined()
+    expect(validateValue({ label: 'Code', pattern: '^[A-Z]+$' }, 'ABC')).toBeUndefined()
+    expect(validateValue({ label: 'Code', pattern: '^[A-Z]+$' }, '123')?.message).toContain(
+      'does not match',
+    )
+
+    // maxLength (<= 0 ignored, exact length passes, checkRawLength true vs false)
+    expect(validateValue({ label: 'Note', maxLength: 0 }, 'abcdef')).toBeUndefined()
+    expect(validateValue({ label: 'Note', maxLength: 3 }, 'abc')).toBeUndefined()
+    expect(validateValue({ label: 'Note', maxLength: 3 }, 'abcd')?.message).toContain(
+      '3 characters or fewer',
+    )
+    expect(
+      validateValue({ label: 'Note', maxLength: 3, checkRawLength: false }, '  ab  '),
+    ).toBeUndefined()
+    expect(
+      validateValue({ label: 'Note', maxLength: 3, checkRawLength: true }, '  ab  ')?.message,
+    ).toContain('3 characters or fewer')
+
+    // Switch kind required check
+    expect(
+      validateValue({ label: 'Confirm', kind: 'switch', required: true }, false)?.message,
+    ).toContain('required')
+    expect(
+      validateValue({ label: 'Confirm', kind: 'switch', required: true }, true),
+    ).toBeUndefined()
+
+    // explicitBlankAllowed (JDE UDC explicit space option)
+    expect(
+      validateValue({ label: 'UDC', required: true, explicitBlankAllowed: true }, ' '),
+    ).toBeUndefined()
+    expect(
+      validateValue({ label: 'UDC', required: true, explicitBlankAllowed: false }, ' ')?.message,
+    ).toContain('required')
   })
 
   it('emits preflight warning when lt/lte predicate reads an optional blankable form field', () => {

@@ -1,4 +1,4 @@
-import { classifyReply } from '@tamesystems/jde-wire'
+import { classifyReply, isMutationAck } from '@tamesystems/jde-wire'
 import { RESPONSE_CHARS_MAX } from '@tamesystems/rondo-host'
 
 // Shared JD Edwards orchestration response classification for Stack apps.
@@ -189,5 +189,52 @@ export function classifyJdeOutcome(response: unknown): JdeOutcome {
     status: 'success',
     message: typeof simple === 'string' && simple.trim() !== '' ? simple.trim() : 'Completed.',
     rawBody,
+  }
+}
+
+const MUTATION_ACK_STATUSES: ReadonlySet<string> = new Set(['SUCCESS', 'OK'])
+
+function hasScopeMutationAck(scope: ResponseBody): boolean {
+  if (scope.ok === true || scope.success === true) {
+    return true
+  }
+  if (
+    MUTATION_ACK_STATUSES.has(normalized(scope.jde__status)) ||
+    MUTATION_ACK_STATUSES.has(normalized(scope.status))
+  ) {
+    return true
+  }
+  const numericStatus = typeof scope.status === 'number' ? scope.status : Number.NaN
+  if (numericStatus >= 200 && numericStatus < 300) {
+    return true
+  }
+  return typeof scope.jde__simpleMessage === 'string' && scope.jde__simpleMessage.trim() !== ''
+}
+
+function hasPositiveMutationEvidence(response: ResponseBody): boolean {
+  if (isMutationAck(response)) {
+    return true
+  }
+  return scopes(response).some(hasScopeMutationAck)
+}
+
+/**
+ * Classifies a dispatched JD Edwards mutation reply using positive-evidence rules aligned with
+ * `@tamesystems/jde-wire` `classifyMutationOutcome`: an arbitrary unrecognized object lacking
+ * explicit confirmation evidence (e.g. `{ foo: 1 }`) settles to `unknown`, never `success`.
+ */
+export function classifyJdeMutationOutcome(response: unknown): JdeOutcome {
+  const outcome = classifyJdeOutcome(response)
+  if (outcome.status !== 'success') {
+    return outcome
+  }
+  if (isRecord(response) && hasPositiveMutationEvidence(response)) {
+    return outcome
+  }
+  return {
+    status: 'unknown',
+    message:
+      'JD Edwards returned a reply without explicit confirmation evidence. Check EnterpriseOne before trying again.',
+    rawBody: outcome.rawBody,
   }
 }

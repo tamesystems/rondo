@@ -5,7 +5,8 @@ import {
   isAttemptConflictError,
   isCheckpointWriteError,
 } from './errors.ts'
-import { createDefaultId, isBlockingStatus } from './internal-utils.ts'
+import { createDefaultId } from './default-id.ts'
+import { isBlockingStatus } from './internal-utils.ts'
 import type {
   EffectAbortSignal,
   JournalRecord,

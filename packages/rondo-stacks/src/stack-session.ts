@@ -53,7 +53,11 @@ import {
   type MutationCheckpoint,
   type StackRuntimeEnv,
 } from './bulk-recovery.ts'
-import { classifyJdeOutcome, type JdeOutcomeStatus } from './classify.ts'
+import {
+  classifyJdeMutationOutcome,
+  classifyJdeOutcome,
+  type JdeOutcomeStatus,
+} from './classify.ts'
 import {
   compareRows,
   evaluateReconcileEvidence,
@@ -3205,7 +3209,7 @@ export class StackSession {
             unit.mappedPayload as ReturnType<typeof buildOrchestrationPayload>,
           ),
         ),
-      classify: (reply) => classifyJdeOutcome(reply),
+      classify: (reply) => classifyJdeMutationOutcome(reply),
     })
 
     const isCurrentScope = !this.#disposed && myRun === this.#runSeq

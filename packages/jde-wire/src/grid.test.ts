@@ -211,5 +211,16 @@ describe('positive-evidence envelope predicates', () => {
       },
     }
     expect(isNamedFormAck(siblingError, 'fs_P4114_W4114A')).toBe(false)
+
+    // Malformed form entries and invalid root/ServiceRequest1 envelopes must never confirm
+    expect(isFormlessEnvelope(null)).toBe(false)
+    expect(isMutationAck({ ServiceRequest1: { forms: ['not-a-record'] } })).toBe(false)
+    expect(isMutationAck({ ServiceRequest1: { forms: [{}] } })).toBe(false)
+    expect(isMutationAck({ ServiceRequest1: { forms: [{ badKey: { errors: [] } }] } })).toBe(false)
+    expect(
+      isMutationAck({ ServiceRequest1: { forms: [{ fs_P4114_W4114A: { errors: 'not-array' } }] } }),
+    ).toBe(false)
+    expect(isMutationAck({ jde__status: 'SUCCESS', forms: ['bad'] })).toBe(false)
+    expect(isNamedFormAck({ ServiceRequest1: { forms: ['bad'] } }, 'fs_P4114_W4114A')).toBe(false)
   })
 })
