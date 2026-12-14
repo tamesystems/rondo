@@ -3,6 +3,7 @@ import {
   isBlockingStatus,
   runDurableEffect,
   type ClaimedAttempt,
+  type EffectAbortSignal,
   type JournalStore,
 } from '@tamesystems/durable-effects'
 import { assertNever, type EnterpriseOne } from '@tamesystems/rondo-host'
@@ -80,6 +81,43 @@ export interface TransactionExecutionHooks {
   readonly onRunUpdated: (run: JournalRunRecord, activeRuns: readonly JournalRunRecord[]) => void
   /** Optional ticket-liveness guard checked before every step dispatch and after durable claim. */
   readonly beforeStepSend?: (() => boolean) | undefined
+}
+
+/**
+ * Shared live-ownership and work-ticket barrier evaluated immediately before calling remote
+ * transport (both before and AFTER any parent journal commit `await`) so stale sessions or
+ * lapsed Ignition leases fail closed with `dispatch: 'not-sent'` and zero remote calls.
+ */
+export function checkStepSendBarrier(
+  hooks: Pick<TransactionExecutionHooks, 'beforeStepSend'>,
+  signal: EffectAbortSignal | undefined,
+):
+  | {
+      readonly outcome: 'rejected'
+      readonly dispatch: 'not-sent'
+      readonly error?: unknown
+      readonly message: string
+    }
+  | undefined {
+  if (signal?.aborted === true) {
+    return {
+      outcome: 'rejected',
+      dispatch: 'not-sent',
+      error: signal.reason,
+      message:
+        signal.reason instanceof Error
+          ? signal.reason.message
+          : 'Active lock lease aborted before sending.',
+    }
+  }
+  if (hooks.beforeStepSend !== undefined && !hooks.beforeStepSend()) {
+    return {
+      outcome: 'rejected',
+      dispatch: 'not-sent',
+      message: 'Session changed before sending.',
+    }
+  }
+  return undefined
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -472,13 +510,10 @@ async function executeOrchestrationStep(
       clock: hooks.env.now,
       createId: () => createUniqueToken('txs-rev'),
       isRejectedError: isThrownNotSentRejection,
-      dispatch: async (attempt) => {
-        if (hooks.beforeStepSend !== undefined && !hooks.beforeStepSend()) {
-          return {
-            outcome: 'rejected',
-            dispatch: 'not-sent',
-            message: 'Session changed before sending.',
-          }
+      dispatch: async (attempt, signal) => {
+        const preCommitAbort = checkStepSendBarrier(hooks, signal)
+        if (preCommitAbort !== undefined) {
+          return preCommitAbort
         }
         const nextDispatched = updateJournalStep(
           run,
@@ -509,6 +544,10 @@ async function executeOrchestrationStep(
             error: commitError,
             message: commitError instanceof Error ? commitError.message : String(commitError),
           }
+        }
+        const postCommitAbort = checkStepSendBarrier(hooks, signal)
+        if (postCommitAbort !== undefined) {
+          return postCommitAbort
         }
         const invoked =
           binding.mode === 'mutation'
@@ -679,13 +718,10 @@ async function uploadSingleTransactionBlob(options: {
     clock: hooks.env.now,
     createId: () => createUniqueToken('txb-rev'),
     isRejectedError: isThrownNotSentRejection,
-    dispatch: async (attempt) => {
-      if (hooks.beforeStepSend !== undefined && !hooks.beforeStepSend()) {
-        return {
-          outcome: 'rejected',
-          dispatch: 'not-sent',
-          message: 'Session changed before sending.',
-        }
+    dispatch: async (attempt, signal) => {
+      const preCommitAbort = checkStepSendBarrier(hooks, signal)
+      if (preCommitAbort !== undefined) {
+        return preCommitAbort
       }
       const nextRefs = patchRunBlobRef(currentRun, ref, {
         status: 'pending',
@@ -720,6 +756,10 @@ async function uploadSingleTransactionBlob(options: {
           error: commitError,
           message: commitError instanceof Error ? commitError.message : String(commitError),
         }
+      }
+      const postCommitAbort = checkStepSendBarrier(hooks, signal)
+      if (postCommitAbort !== undefined) {
+        return postCommitAbort
       }
       options.markRemoteAttempted()
       const uploaded = await invokePermittedMediaUpload(
@@ -827,6 +867,9 @@ async function executeMediaUploadStep(
   let remoteUploadAttempted = false
   try {
     for (const ref of pendingRefs) {
+      if (hooks.beforeStepSend !== undefined && !hooks.beforeStepSend()) {
+        return haltStepRun(currentRun, stepIndex, false, 'Session changed before sending.', hooks)
+      }
       const res = await uploadSingleTransactionBlob({
         currentRun,
         stepIndex,

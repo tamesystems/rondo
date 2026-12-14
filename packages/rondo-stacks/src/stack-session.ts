@@ -1,5 +1,5 @@
 import { AttemptConflictError } from '@tamesystems/durable-effects'
-import { isJdeError } from '@tamesystems/jde-wire'
+import { isJdeError, JdeConfigurationError } from '@tamesystems/jde-wire'
 import {
   assertNever,
   createResourceCache,
@@ -4082,8 +4082,19 @@ export class StackSession {
     scope: EffectScope | undefined,
     ownerIdentity: string,
     item?: Record<string, unknown>,
+    signal?: { readonly aborted: boolean; readonly reason?: unknown },
   ): Promise<{ readonly status: JdeOutcomeStatus; readonly message: string }> {
     const { runStackScript } = await import('./script-runner.ts')
+    if (signal?.aborted === true) {
+      throw new JdeConfigurationError(
+        signal.reason instanceof Error
+          ? signal.reason.message
+          : 'Active lock lease aborted before running script.',
+      )
+    }
+    if (!ticket.isCurrent()) {
+      throw new JdeConfigurationError('Session changed before running script.')
+    }
     return this.#withCloseGuard(script.mutates === true, () =>
       runStackScript({
         spec: specRef,
@@ -4094,6 +4105,7 @@ export class StackSession {
         branchPlant: scope?.branchPlant,
         ownerIdentity,
         item,
+        beforeSend: () => ticket.isCurrent() && signal?.aborted !== true,
         getState: (path) => (path === undefined ? this.#state : readPath(this.#state, path)),
         setState: (key, value) => {
           ticket.commit(() => {
@@ -4143,7 +4155,7 @@ export class StackSession {
       unit,
       env: this.#env,
       beforeSend: () => ticket.isCurrent(),
-      send: () =>
+      send: (_attempt, signal) =>
         this.#invokeConfinedScript(
           script,
           specRef,
@@ -4152,6 +4164,7 @@ export class StackSession {
           dispatchedScope,
           dispatchedOwner,
           item,
+          signal,
         ),
       classify: (result) => result,
     })

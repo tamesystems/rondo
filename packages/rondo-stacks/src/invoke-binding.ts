@@ -3,7 +3,7 @@ import {
   type ClaimedAttempt,
   type DispatchResult,
 } from '@tamesystems/durable-effects'
-import { assertNever, JdeConfigurationError } from '@tamesystems/jde-wire'
+import { assertNever, classifyFormServiceReply, JdeConfigurationError } from '@tamesystems/jde-wire'
 import {
   callAisFormService,
   SERVICE_VERSION_2,
@@ -92,10 +92,6 @@ function rejectedNotSent<Mode extends OrchestrationBinding['mode']>(
   }
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
 function buildFormServiceRequest(
   binding: OrchestrationBinding,
   resolvedInputs: Readonly<Record<string, unknown>>,
@@ -128,90 +124,41 @@ function buildFormServiceRequest(
   }
 }
 
-function collectRawFormNodes(raw: unknown): readonly Record<string, unknown>[] {
-  if (!isPlainObject(raw)) {
-    return []
-  }
-  const nodes: Record<string, unknown>[] = []
-  for (const [key, val] of Object.entries(raw)) {
-    if (key.startsWith('fs_') && isPlainObject(val)) {
-      nodes.push(val)
-    }
-  }
-  return nodes
-}
-
-function hasPositiveFormServiceAck(
-  mode: OrchestrationBinding['mode'],
-  raw: unknown,
-  wireOutcome: JdeOutcome,
-): boolean {
-  const formNodes = collectRawFormNodes(raw)
-  if (formNodes.length === 0) {
-    return false
-  }
-  if (mode === 'query') {
-    return wireOutcome.status === 'success'
-  }
-  if (wireOutcome.status === 'success') {
-    return true
-  }
-  // Direct /jderest/v2/formservice mutation replies carry `fs_<formName>: { errors: [], ... }`.
-  // Require every `fs_*` node to explicitly report an empty `errors: []` array and zero warnings.
-  return formNodes.every((node) => {
-    const errs = node['errors']
-    const warns = node['warnings']
-    return (
-      Array.isArray(errs) &&
-      errs.length === 0 &&
-      (warns === undefined || (Array.isArray(warns) && warns.length === 0))
-    )
-  })
-}
-
 function classifyFormServiceRawReply(
   mode: OrchestrationBinding['mode'],
   parsed: AisFormServiceResult,
 ): JdeOutcome {
   const wireOutcome = classifyBindingOutcome(mode, parsed.raw)
   const allErrors = [...parsed.errors, ...parsed.sysErrors]
-  if (allErrors.length > 0) {
-    return {
-      status: 'failure',
-      message: allErrors.map((e) => e.description || e.title).join('; '),
-      rawBody: wireOutcome.rawBody,
-    }
-  }
-  if (wireOutcome.status === 'failure') {
-    return wireOutcome
-  }
-  if (parsed.warnings.length > 0) {
-    return {
-      status: 'unknown',
-      message: parsed.warnings.map((w) => w.description || w.title).join('; '),
-      rawBody: wireOutcome.rawBody,
-    }
-  }
-  const rawReadCheck = classifyBindingOutcome('query', parsed.raw)
-  if (rawReadCheck.status !== 'success') {
-    return {
-      status: 'unknown',
-      message: wireOutcome.message,
-      rawBody: wireOutcome.rawBody,
-    }
-  }
-  if (hasPositiveFormServiceAck(mode, parsed.raw, wireOutcome)) {
-    return {
-      status: 'success',
-      message: wireOutcome.status === 'success' ? wireOutcome.message : 'Completed.',
-      rawBody: wireOutcome.rawBody,
-    }
-  }
-  return {
-    status: 'unknown',
-    message:
-      'JD Edwards Form Service returned a reply without positive form confirmation evidence. Check EnterpriseOne before trying again.',
-    rawBody: wireOutcome.rawBody,
+  const classified = classifyFormServiceReply(
+    parsed.raw,
+    mode === 'mutation' ? 'mutation' : 'read',
+    {
+      errors: allErrors.map((e) => e.description || e.title),
+      warnings: parsed.warnings.map((w) => w.description || w.title),
+    },
+  )
+  switch (classified.outcome) {
+    case 'confirmed':
+      return {
+        status: 'success',
+        message: classified.message ?? 'Completed.',
+        rawBody: wireOutcome.rawBody,
+      }
+    case 'rejected':
+      return {
+        status: 'failure',
+        message: classified.message ?? wireOutcome.message,
+        rawBody: wireOutcome.rawBody,
+      }
+    case 'uncertain':
+      return {
+        status: 'unknown',
+        message: classified.message ?? wireOutcome.message,
+        rawBody: wireOutcome.rawBody,
+      }
+    default:
+      return assertNever(classified.outcome)
   }
 }
 

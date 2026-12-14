@@ -12,9 +12,13 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -105,6 +109,17 @@ final class GatewaySafetyIntegrationTest {
   }
 
   private E1StacksRouteCore.HttpReq authedReq(String method, String csrf, String body) {
+    return authedReqForSession("sess-1", method, csrf, body, "", "", "");
+  }
+
+  private E1StacksRouteCore.HttpReq authedReqForSession(
+      String sessionId,
+      String method,
+      String csrf,
+      String body,
+      String lockName,
+      String lockFence,
+      String lockOwner) {
     return new E1StacksRouteCore.HttpReq(
         method,
         "default",
@@ -112,8 +127,11 @@ final class GatewaySafetyIntegrationTest {
         csrf,
         "csrf-token-123",
         true,
-        new AisProxyClient.CallerAuth("sess-1", "JDE_OP", "", "JDV920", "*ALL"),
-        body);
+        new AisProxyClient.CallerAuth(sessionId, "JDE_OP", "", "JDV920", "*ALL"),
+        body,
+        lockName,
+        lockFence,
+        lockOwner);
   }
 
   @Test
@@ -157,21 +175,49 @@ final class GatewaySafetyIntegrationTest {
 
   @Test
   void leaseRenewalAndGatewayDispatchLeaseGuardFailClosed() {
+    E1StacksRouteCore.HttpRes acquired =
+        routeCore.handleAcquireLock(
+            authedReq("POST", "csrf-token-123", "{\"ownerId\":\"frame-2:1\"}"),
+            "line-1",
+            "bulk-wo");
+    assertEquals(200, acquired.statusCode());
+    JsonObject leaseA = JsonParser.parseString(acquired.bodyJson()).getAsJsonObject();
+    String ownerA = leaseA.get("ownerId").getAsString();
+    String fenceA = leaseA.get("fenceToken").getAsString();
+    assertTrue(ownerA.startsWith("sess-1::"));
+    assertTrue(fenceA.startsWith("ft-"));
+
+    // Cross-session collision check: a DIFFERENT Perspective session sending the EXACT same
+    // client ownerId ("frame-2:1") MUST be rejected with 409 LOCKED!
     assertEquals(
-        200,
+        409,
         routeCore
             .handleAcquireLock(
-                authedReq("POST", "csrf-token-123", "{\"ownerId\":\"tab-A\"}"),
+                authedReqForSession(
+                    "sess-2", "POST", "csrf-token-123", "{\"ownerId\":\"frame-2:1\"}", "", "", ""),
                 "line-1",
                 "bulk-wo")
             .statusCode());
 
-    // Active owner can renew; foreign owner receives 409 LOCK_LOST.
+    // Even the SAME session attempting a fresh acquire while unexpired MUST fail closed (no re-entry).
+    assertEquals(
+        409,
+        routeCore
+            .handleAcquireLock(
+                authedReq("POST", "csrf-token-123", "{\"ownerId\":\"frame-2:1\"}"),
+                "line-1",
+                "bulk-wo")
+            .statusCode());
+
+    // Active owner with matching fenceToken can renew; wrong fenceToken or foreign session gets 409 LOCK_LOST.
     assertEquals(
         200,
         routeCore
             .handleRenewLock(
-                authedReq("POST", "csrf-token-123", "{\"ownerId\":\"tab-A\"}"),
+                authedReq(
+                    "POST",
+                    "csrf-token-123",
+                    "{\"ownerId\":\"" + ownerA + "\",\"fenceToken\":\"" + fenceA + "\"}"),
                 "line-1",
                 "bulk-wo")
             .statusCode());
@@ -179,44 +225,137 @@ final class GatewaySafetyIntegrationTest {
         409,
         routeCore
             .handleRenewLock(
-                authedReq("POST", "csrf-token-123", "{\"ownerId\":\"tab-B\"}"),
+                authedReq(
+                    "POST",
+                    "csrf-token-123",
+                    "{\"ownerId\":\"" + ownerA + "\",\"fenceToken\":\"ft-stale\"}"),
+                "line-1",
+                "bulk-wo")
+            .statusCode());
+    assertEquals(
+        409,
+        routeCore
+            .handleRenewLock(
+                authedReqForSession(
+                    "sess-2",
+                    "POST",
+                    "csrf-token-123",
+                    "{\"ownerId\":\"" + ownerA + "\",\"fenceToken\":\"" + fenceA + "\"}",
+                    "",
+                    "",
+                    ""),
                 "line-1",
                 "bulk-wo")
             .statusCode());
 
-    // Gateway-side lease check at dispatch blocks stale/foreign owner before calling AIS.
-    String staleDispatch =
+    // Gateway-side lease check at dispatch blocks stale fenceToken, missing fenceToken, and foreign session before AIS.
+    String staleFenceDispatch =
         """
         {
           "kind": "orchestration",
           "stationKey": "line-1",
           "lockName": "bulk-wo",
-          "lockOwnerId": "tab-B",
+          "lockOwnerId": "%s",
+          "lockFenceToken": "ft-stale",
           "name": "ORCH_WO_COMPLETE",
           "payload": {}
         }
-        """;
+        """
+            .formatted(ownerA);
     E1StacksRouteCore.HttpRes denied =
-        routeCore.handleInvoke(authedReq("POST", "csrf-token-123", staleDispatch));
+        routeCore.handleInvoke(authedReq("POST", "csrf-token-123", staleFenceDispatch));
     assertEquals(409, denied.statusCode());
     assertTrue(denied.bodyJson().contains("LOCK_LOST"));
-    assertEquals(0, aisCalls.get(), "Dispatch must be aborted before contacting AIS when lease is lost.");
+    assertEquals(
+        0, aisCalls.get(), "Dispatch must be aborted before contacting AIS when lease fence is stale.");
 
-    // Active lease owner proceeds normally.
+    // Foreign session presenting ownerA + fenceA is also rejected before AIS.
     String validDispatch =
         """
         {
           "kind": "orchestration",
           "stationKey": "line-1",
           "lockName": "bulk-wo",
-          "lockOwnerId": "tab-A",
+          "lockOwnerId": "%s",
+          "lockFenceToken": "%s",
           "name": "ORCH_WO_COMPLETE",
           "payload": {}
         }
-        """;
+        """
+            .formatted(ownerA, fenceA);
+    assertEquals(
+        409,
+        routeCore
+            .handleInvoke(
+                authedReqForSession(
+                    "sess-2", "POST", "csrf-token-123", validDispatch, "", "", ""))
+            .statusCode());
+    assertEquals(0, aisCalls.get());
+
+    // Fenced checkpoint PUT/DELETE rejects stale fenceToken without mutating SQLite, and accepts active fenceToken.
+    E1StacksRouteCore.HttpRes badPut =
+        routeCore.handlePutCheckpoint(
+            authedReqForSession(
+                "sess-1",
+                "PUT",
+                "csrf-token-123",
+                "{\"value\":\"stale-write\"}",
+                "bulk-wo",
+                "ft-stale",
+                ownerA),
+            "line-1",
+            "cp-fenced");
+    assertEquals(409, badPut.statusCode());
+    assertTrue(checkpointStore.getCheckpoint("line-1", "cp-fenced").isEmpty());
+
+    E1StacksRouteCore.HttpRes okPut =
+        routeCore.handlePutCheckpoint(
+            authedReqForSession(
+                "sess-1",
+                "PUT",
+                "csrf-token-123",
+                "{\"value\":\"active-write\"}",
+                "bulk-wo",
+                fenceA,
+                ownerA),
+            "line-1",
+            "cp-fenced");
+    assertEquals(200, okPut.statusCode());
+    assertEquals(Optional.of("active-write"), checkpointStore.getCheckpoint("line-1", "cp-fenced"));
+
+    E1StacksRouteCore.HttpRes badDel =
+        routeCore.handleDeleteCheckpoint(
+            authedReqForSession(
+                "sess-1", "DELETE", "csrf-token-123", "", "bulk-wo", "ft-stale", ownerA),
+            "line-1",
+            "cp-fenced");
+    assertEquals(409, badDel.statusCode());
+    assertEquals(Optional.of("active-write"), checkpointStore.getCheckpoint("line-1", "cp-fenced"));
+
+    // Active lease owner proceeds normally on AIS invoke.
     E1StacksRouteCore.HttpRes allowed =
         routeCore.handleInvoke(authedReq("POST", "csrf-token-123", validDispatch));
     assertEquals(200, allowed.statusCode());
+    assertEquals(1, aisCalls.get());
+
+    // After release, old fenceToken is rejected on both AIS invoke and checkpoint writes.
+    assertEquals(
+        200,
+        routeCore
+            .handleReleaseLock(
+                authedReq("DELETE", "csrf-token-123", ""), "line-1", "bulk-wo", ownerA, fenceA)
+            .statusCode());
+    assertEquals(
+        409, routeCore.handleInvoke(authedReq("POST", "csrf-token-123", validDispatch)).statusCode());
+    assertEquals(
+        409,
+        routeCore
+            .handleDeleteCheckpoint(
+                authedReqForSession(
+                    "sess-1", "DELETE", "csrf-token-123", "", "bulk-wo", fenceA, ownerA),
+                "line-1",
+                "cp-fenced")
+            .statusCode());
     assertEquals(1, aisCalls.get());
   }
 
@@ -390,5 +529,85 @@ final class GatewaySafetyIntegrationTest {
         routeCore.handleCatalog(authedReq("GET", "", ""), "default", "WH_OP");
     assertEquals(200, catRes.statusCode());
     assertTrue(catRes.bodyJson().contains("fs_DATABROWSE_F55STACKS"));
+  }
+
+  @Test
+  void expiredLeaseCanBeTakenOverAtomicallyAndInvalidatesLapsedFencingToken() {
+    AtomicLong nowMs = new AtomicLong(1_700_000_000_000L);
+    Clock mutableClock =
+        new Clock() {
+          @Override
+          public ZoneOffset getZone() {
+            return ZoneOffset.UTC;
+          }
+
+          @Override
+          public Clock withZone(java.time.ZoneId zone) {
+            return this;
+          }
+
+          @Override
+          public Instant instant() {
+            return Instant.ofEpochMilli(nowMs.get());
+          }
+        };
+
+    try (CheckpointStore timedStore =
+        new CheckpointStore(tempDir.resolve("timed-checkpoints.db"), mutableClock)) {
+      Optional<CheckpointStore.LockLease> leaseA =
+          timedStore.acquireLockLease("line-1", "op-lock", "sess-1::nonce-a", 5_000L);
+      assertTrue(leaseA.isPresent());
+
+      // Before expiry, even the same owner or another owner cannot take over via acquireLockLease.
+      assertTrue(
+          timedStore.acquireLockLease("line-1", "op-lock", "sess-1::nonce-a", 5_000L).isEmpty());
+      assertTrue(
+          timedStore.acquireLockLease("line-1", "op-lock", "sess-2::nonce-b", 5_000L).isEmpty());
+
+      // Advance past TTL: lease A lapses and session B atomically acquires a new fencing token.
+      nowMs.addAndGet(6_000L);
+      assertFalse(
+          timedStore.putCheckpointFenced(
+              "line-1",
+              "cp-1",
+              "{\"stale\":true}",
+              "op-lock",
+              leaseA.get().ownerId(),
+              leaseA.get().fenceToken()));
+      assertTrue(timedStore.getCheckpoint("line-1", "cp-1").isEmpty());
+
+      Optional<CheckpointStore.LockLease> leaseB =
+          timedStore.acquireLockLease("line-1", "op-lock", "sess-2::nonce-b", 5_000L);
+      assertTrue(leaseB.isPresent());
+      assertFalse(leaseA.get().fenceToken().equals(leaseB.get().fenceToken()));
+
+      // Lapsed lease A cannot renew, write checkpoints, or release lease B.
+      assertFalse(
+          timedStore.renewLock(
+              "line-1", "op-lock", leaseA.get().ownerId(), leaseA.get().fenceToken(), 5_000L));
+      assertFalse(
+          timedStore.putCheckpointFenced(
+              "line-1",
+              "cp-1",
+              "{\"stale\":true}",
+              "op-lock",
+              leaseA.get().ownerId(),
+              leaseA.get().fenceToken()));
+      timedStore.releaseLock("line-1", "op-lock", leaseA.get().ownerId(), leaseA.get().fenceToken());
+      assertTrue(
+          timedStore.isLockHeldByFence(
+              "line-1", "op-lock", leaseB.get().ownerId(), leaseB.get().fenceToken()));
+
+      // Active lease B writes checkpoint cleanly.
+      assertTrue(
+          timedStore.putCheckpointFenced(
+              "line-1",
+              "cp-1",
+              "{\"owner\":\"B\"}",
+              "op-lock",
+              leaseB.get().ownerId(),
+              leaseB.get().fenceToken()));
+      assertEquals(Optional.of("{\"owner\":\"B\"}"), timedStore.getCheckpoint("line-1", "cp-1"));
+    }
   }
 }

@@ -1,9 +1,11 @@
+import { isJdeError } from '@tamesystems/jde-wire'
 import { describe, expect, it } from 'vite-plus/test'
 
 import {
   AisSessionExpiredError,
   OutcomeUnknownError,
   createIgnitionGatewayClient,
+  type IgnitionLockLease,
 } from './index.ts'
 
 function urlOf(input: RequestInfo | URL): string {
@@ -118,5 +120,56 @@ describe('createIgnitionGatewayClient', () => {
     expect(health.aisReachable).toBe(true)
     expect(health.sqliteReady).toBe(true)
     expect(health.authMode).toBe('oidc')
+  })
+
+  it('forwards active lease fencing headers/body on AIS invoke and fails closed not-sent on aborted or 409 LOCK_LOST leases', async () => {
+    const controller = new AbortController()
+    const activeLease: IgnitionLockLease = {
+      lockName: 'e1-stacks.dispatch.wo:att-1',
+      ownerId: 'sess-1::nonce-1',
+      fenceToken: 'ft-abc-999',
+      signal: controller.signal,
+    }
+    const calls: { headers: Headers; body: Record<string, unknown> }[] = []
+    let nextStatus = 200
+    const mockFetch: typeof fetch = async (_input, init) => {
+      calls.push({
+        headers: new Headers(init?.headers),
+        body: JSON.parse(bodyTextOf(init?.body)) as Record<string, unknown>,
+      })
+      if (nextStatus === 409) {
+        return new Response(
+          JSON.stringify({ error: 'LOCK_LOST', message: 'Lease expired on Gateway' }),
+          { status: 409 },
+        )
+      }
+      return new Response(JSON.stringify({ jde__status: 'SUCCESS' }), { status: 200 })
+    }
+
+    const e1 = createIgnitionGatewayClient({
+      stationKey: 'line-01',
+      user: { userId: 'OP01' },
+      fetch: mockFetch,
+      getActiveLockLease: () => activeLease,
+    })
+
+    await e1.client.invoke('ORCH_WO', { wo: '100' })
+    expect(calls).toHaveLength(1)
+    expect(calls[0]?.headers.get('X-E1-Lock-Name')).toBe('e1-stacks.dispatch.wo:att-1')
+    expect(calls[0]?.headers.get('X-E1-Lock-Owner')).toBe('sess-1::nonce-1')
+    expect(calls[0]?.headers.get('X-E1-Lock-Fence')).toBe('ft-abc-999')
+    expect(calls[0]?.body['lockFenceToken']).toBe('ft-abc-999')
+
+    nextStatus = 409
+    const serverDenied = await e1.client.invoke('ORCH_WO', { wo: '100' }).catch((e: unknown) => e)
+    expect(isJdeError(serverDenied)).toBe(true)
+    expect(isJdeError(serverDenied) && serverDenied.dispatch).toBe('not-sent')
+    expect(isJdeError(serverDenied) && serverDenied.domainCode).toBe('LOCK_LOST')
+
+    controller.abort(new Error('Renewal failed'))
+    const preSendDenied = await e1.client.invoke('ORCH_WO', { wo: '100' }).catch((e: unknown) => e)
+    expect(isJdeError(preSendDenied)).toBe(true)
+    expect(isJdeError(preSendDenied) && preSendDenied.dispatch).toBe('not-sent')
+    expect(calls).toHaveLength(2)
   })
 })

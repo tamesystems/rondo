@@ -1106,6 +1106,33 @@ export interface FlushOfflineQueueOptions {
   readonly verifyEnvelope?:
     | ((entry: OfflineQueueEntry) => ExecutionEnvelopeVerification)
     | undefined
+  /** Optional session/work-ticket liveness guard checked before and after lock/journal awaits. */
+  readonly beforeSend?: (() => boolean) | undefined
+}
+
+function checkOfflineSendBarrier(
+  beforeSend: (() => boolean) | undefined,
+  signal: { readonly aborted: boolean; readonly reason?: unknown } | undefined,
+): DispatchResult<unknown> | undefined {
+  if (signal?.aborted === true) {
+    return {
+      outcome: 'rejected',
+      dispatch: 'not-sent',
+      error: signal.reason,
+      message:
+        signal.reason instanceof Error
+          ? signal.reason.message
+          : 'Active lock lease aborted before sending.',
+    }
+  }
+  if (beforeSend !== undefined && !beforeSend()) {
+    return {
+      outcome: 'rejected',
+      dispatch: 'not-sent',
+      message: 'Session changed before sending.',
+    }
+  }
+  return undefined
 }
 
 async function dispatchQueuedHeadEntry(options: {
@@ -1117,6 +1144,7 @@ async function dispatchQueuedHeadEntry(options: {
   readonly verifyEnvelope?:
     | ((entry: OfflineQueueEntry) => ExecutionEnvelopeVerification)
     | undefined
+  readonly beforeSend?: (() => boolean) | undefined
   readonly execute: (
     entry: OfflineQueueEntry,
     attempt: ClaimedAttempt<OfflineQueueEntry>,
@@ -1126,7 +1154,7 @@ async function dispatchQueuedHeadEntry(options: {
   readonly pendingEntry: OfflineQueueEntry
   readonly discardedBeforeSend: boolean
 }> {
-  const { specId, head, scopeKey, store, env, verifyEnvelope, execute } = options
+  const { specId, head, scopeKey, store, env, verifyEnvelope, beforeSend, execute } = options
   let pendingEntry: OfflineQueueEntry = head
   let discardedBeforeSend = false
 
@@ -1140,7 +1168,11 @@ async function dispatchQueuedHeadEntry(options: {
     clock: env.now,
     createId: () => createUniqueToken('oq-rev'),
     isRejectedError: isThrownNotSentRejection,
-    dispatch: async (attempt): Promise<DispatchResult<unknown>> => {
+    dispatch: async (attempt, signal): Promise<DispatchResult<unknown>> => {
+      const preBarrier = checkOfflineSendBarrier(beforeSend, signal)
+      if (preBarrier !== undefined) {
+        return preBarrier
+      }
       try {
         const verified = await verifyAndMarkEntryPending(
           specId,
@@ -1170,6 +1202,10 @@ async function dispatchQueuedHeadEntry(options: {
           error: writeErr,
           message: writeErr instanceof Error ? writeErr.message : String(writeErr),
         }
+      }
+      const postBarrier = checkOfflineSendBarrier(beforeSend, signal)
+      if (postBarrier !== undefined) {
+        return postBarrier
       }
       try {
         const res = await execute(pendingEntry, attempt)
@@ -1324,6 +1360,7 @@ export async function flushOfflineQueueAsync(
         store,
         env,
         verifyEnvelope: options?.verifyEnvelope,
+        beforeSend: options?.beforeSend,
         execute,
       })
     } catch (caught: unknown) {

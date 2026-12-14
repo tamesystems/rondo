@@ -2065,6 +2065,52 @@ function checkVerifiabilityLedgers(): string[] {
   return failures
 }
 
+function checkR64aServletAndIgnitionBoundaries(): string[] {
+  const failures: string[] = []
+  const manifest = loadTier0Manifest()
+  const servletFile = 'packages/jde-wire/src/servlet-evidence.ts'
+  const servletPurity = checkKernelSourceAst(
+    servletFile,
+    readFileSync(servletFile, 'utf8'),
+    manifest.purityRules,
+  )
+  for (const v of servletPurity) {
+    failures.push(`servlet-evidence.ts purity violation: ${v}`)
+  }
+
+  const requiredDelegations: readonly [string, readonly string[]][] = [
+    [
+      'packages/jde-ais/src/media-objects.ts',
+      ['classifyMediaObjectUploadReply', 'classifyMediaObjectTextReply'],
+    ],
+    ['packages/jde-ais/src/ube.ts', ['classifyUbeSubmitReply']],
+    ['packages/rondo-stacks/src/invoke-binding.ts', ['classifyFormServiceReply']],
+  ]
+  for (const [file, symbols] of requiredDelegations) {
+    const wireImports = collectProgramValueImports(parseAstProgram(file)).get(
+      '@tamesystems/jde-wire',
+    )
+    for (const symbol of symbols) {
+      if (!(wireImports?.has(symbol) ?? false)) {
+        failures.push(`${file} must delegate ${symbol} to @tamesystems/jde-wire`)
+      }
+    }
+  }
+
+  const ignRuntimeSrc = readFileSync('packages/rondo-ignition-web/src/runtime-env.ts', 'utf8')
+  if (/\blocalLocks\b/.test(ignRuntimeSrc)) {
+    failures.push(
+      'packages/rondo-ignition-web/src/runtime-env.ts must not re-introduce client localLocks re-entry bypass',
+    )
+  }
+  if (/defaultStackRuntimeEnv\(\s*\)/.test(ignRuntimeSrc)) {
+    failures.push(
+      'packages/rondo-ignition-web/src/runtime-env.ts must pass a unique client nonce to defaultStackRuntimeEnv',
+    )
+  }
+  return failures
+}
+
 describe('architectural boundaries', () => {
   it('enforces Tier-0 AST purity and plain-text verifiability ledger integrity', () => {
     expect(checkVerifiabilityLedgers()).toEqual([])
@@ -2105,6 +2151,10 @@ describe('architectural boundaries', () => {
 
   it('routes all EnterpriseOne transport through @tamesystems/rondo-host, never direct fetch or AISProxy', () => {
     expect(checkDirectTransport()).toEqual([])
+  })
+
+  it('enforces R6.4a single servlet positive-evidence authority in @tamesystems/jde-wire and Ignition lease fencing', () => {
+    expect(checkR64aServletAndIgnitionBoundaries()).toEqual([])
   })
 
   it('keeps relative Markdown links pointing to existing files', () => {

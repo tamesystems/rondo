@@ -142,6 +142,31 @@ interface MockGatewayControl {
   readonly locks: Map<string, string>
 }
 
+function handleMockLock(
+  req: IncomingMessage,
+  res: ServerResponse,
+  key: string,
+  body: string,
+  ctrl: MockGatewayControl,
+): boolean {
+  if (req.method === 'POST') {
+    const parsed = JSON.parse(body || '{}') as { readonly ownerId?: string }
+    const ownerId = parsed.ownerId || 'smoke'
+    const fenceToken = `ft-smoke-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+    ctrl.locks.set(key, `${ownerId}|${fenceToken}`)
+    res
+      .writeHead(200, { 'Content-Type': 'application/json' })
+      .end(JSON.stringify({ acquired: true, ownerId, fenceToken }))
+    return true
+  }
+  if (req.method === 'DELETE') {
+    ctrl.locks.delete(key)
+    res.writeHead(200, { 'Content-Type': 'application/json' }).end('{"released":true}')
+    return true
+  }
+  return false
+}
+
 function handleMockCheckpointOrLock(
   req: IncomingMessage,
   res: ServerResponse,
@@ -177,17 +202,7 @@ function handleMockCheckpointOrLock(
     }
   }
   if (pathname.startsWith('/data/e1-stacks/locks/')) {
-    const key = pathname.slice('/data/e1-stacks/locks/'.length)
-    if (req.method === 'POST') {
-      ctrl.locks.set(key, 'smoke')
-      res.writeHead(200, { 'Content-Type': 'application/json' }).end('{"acquired":true}')
-      return true
-    }
-    if (req.method === 'DELETE') {
-      ctrl.locks.delete(key)
-      res.writeHead(200, { 'Content-Type': 'application/json' }).end('{"released":true}')
-      return true
-    }
+    return handleMockLock(req, res, pathname.slice('/data/e1-stacks/locks/'.length), body, ctrl)
   }
   return false
 }

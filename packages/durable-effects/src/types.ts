@@ -282,8 +282,12 @@ export interface ClearRecordOptions {
  * @public
  */
 export interface JournalDispatchOwnership {
-  /** Holds exclusive active-dispatch ownership for `key` across `work`. */
-  hold<T>(key: string, work: () => Promise<T>): Promise<T>
+  /**
+   * Holds exclusive active-dispatch ownership for `key` across `work`.
+   * Backends with renewable leases (such as Ignition Gateway locks) pass a live
+   * `EffectAbortSignal` that aborts immediately if lease renewal fails.
+   */
+  hold<T>(key: string, work: (signal?: EffectAbortSignal) => Promise<T>): Promise<T>
   /** Returns true when `key` is actively held by any handle on the same backend. */
   isHeld(key: string): boolean | Promise<boolean>
 }

@@ -6,6 +6,7 @@ import {
   runDurableEffect,
   type ClaimedAttempt,
   type DispatchResult,
+  type EffectAbortSignal,
   type JournalRecord,
 } from '@tamesystems/durable-effects'
 import type { MutationCheckpoint, StackRuntimeEnv } from './bulk-recovery.ts'
@@ -190,7 +191,10 @@ export interface DispatchPreparedMutationOptions<T> {
   readonly env: StackRuntimeEnv
   /** Optional check executed right after durable claim, before remote send. Returning false aborts as `not-sent`. */
   readonly beforeSend?: (() => boolean) | undefined
-  readonly send: (attempt: ClaimedAttempt<MutationCheckpointPayload>) => Promise<T>
+  readonly send: (
+    attempt: ClaimedAttempt<MutationCheckpointPayload>,
+    signal?: EffectAbortSignal,
+  ) => Promise<T>
   readonly classify: (value: T) => { readonly status: JdeOutcomeStatus; readonly message: string }
 }
 
@@ -364,7 +368,18 @@ export async function dispatchPreparedMutation<T>(
       clock: env.now,
       createId: () => createUniqueToken('rev'),
       isRejectedError: isThrownNotSentRejection,
-      dispatch: async (attempt): Promise<DispatchResult<T>> => {
+      dispatch: async (attempt, signal): Promise<DispatchResult<T>> => {
+        if (signal?.aborted === true) {
+          return {
+            outcome: 'rejected',
+            dispatch: 'not-sent',
+            error: signal.reason,
+            message:
+              signal.reason instanceof Error
+                ? signal.reason.message
+                : 'Active lock lease aborted before sending.',
+          }
+        }
         if (options.beforeSend !== undefined && !options.beforeSend()) {
           return {
             outcome: 'rejected',
@@ -372,7 +387,7 @@ export async function dispatchPreparedMutation<T>(
             message: 'Session changed before sending.',
           }
         }
-        const value = await options.send(attempt)
+        const value = await options.send(attempt, signal)
         capturedValue = value
         return classifyDispatchReply(value, options.classify)
       },

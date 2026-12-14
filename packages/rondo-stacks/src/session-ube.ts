@@ -58,7 +58,10 @@ export async function runSessionUbeReport(
     mode: 'mutation',
     inputsSummary: `${request.reportName}${versionLabel}`,
     failureHeadline: `Could not submit ${request.reportName}`,
-    invoke: (attempt) => invokePermittedUbeSubmit(e1.client, request, attempt),
+    invoke: (attempt, ticket) => {
+      const activeE1 = ticket.e1 ?? e1
+      return invokePermittedUbeSubmit(activeE1.client, request, attempt)
+    },
     classifyResult: mapUbeSubmitOutcome,
     formatSuccessNotice: (submitted) => ({
       headline: `Submitted ${submitted.reportName}`,

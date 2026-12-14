@@ -36,6 +36,7 @@ import {
 import {
   createIgnitionRuntimeEnv,
   createPerspectiveTagBridge,
+  type IgnitionRuntimeEnv,
   type PerspectiveTagBridge,
   type PerspectiveTagInputMap,
 } from './runtime-env.ts'
@@ -288,7 +289,7 @@ function renderInlineReauthModal(
 interface HostConnections {
   key: string
   e1: IgnitionGatewayEnterpriseOne | undefined
-  runtimeEnv: StackRuntimeEnv | undefined
+  runtimeEnv: IgnitionRuntimeEnv | undefined
   tagBridge: PerspectiveTagBridge
   hostController: StackHostController | undefined
 }
@@ -307,6 +308,16 @@ function ensureHostConnections(
 ): { readonly e1: IgnitionGatewayEnterpriseOne; readonly runtimeEnv: StackRuntimeEnv } {
   const key = connectionKeyFor(props)
   const keyChanged = conn.key !== key
+  if (conn.runtimeEnv === undefined || keyChanged) {
+    conn.key = key
+    conn.runtimeEnv = createIgnitionRuntimeEnv({
+      basePath: props.basePath,
+      stationKey: props.stationKey ?? 'hmi-station',
+      csrfToken: props.csrfToken,
+      tagBridge: conn.tagBridge,
+      fetch: props.fetch,
+    })
+  }
   if (props.enterpriseOne !== undefined) {
     conn.e1 = props.enterpriseOne
   } else if (conn.e1 === undefined || keyChanged) {
@@ -318,19 +329,10 @@ function ensureHostConnections(
       csrfToken: props.csrfToken,
       fetch: props.fetch,
       onSessionExpired,
+      getActiveLockLease: conn.runtimeEnv.getActiveLockLease,
     })
   } else if (props.user !== undefined) {
     conn.e1.setUser(props.user)
-  }
-  if (conn.runtimeEnv === undefined || keyChanged) {
-    conn.key = key
-    conn.runtimeEnv = createIgnitionRuntimeEnv({
-      basePath: props.basePath,
-      stationKey: props.stationKey ?? 'hmi-station',
-      csrfToken: props.csrfToken,
-      tagBridge: conn.tagBridge,
-      fetch: props.fetch,
-    })
   }
   return { e1: conn.e1, runtimeEnv: conn.runtimeEnv }
 }

@@ -775,6 +775,34 @@ function makeStaticOutcome(site: AstMutantSite, status: 'compile-error'): AstMut
   }
 }
 
+/**
+ * Evaluates a mutated kernel against its declared `kernelTests` without file-scheduling flakiness:
+ * `--bail 1` stops on the first failing test file, which can report `'crashed'` when Vitest runs
+ * a throwing integration test file (e.g. `grid.test.ts`) ahead of a direct assertion test file
+ * (e.g. `reply.test.ts`). When the first run crashes and other declared `kernelTests` did not run,
+ * evaluate each remaining declared test file so behavioral assertion kills are order-independent.
+ */
+export async function evaluateKernelTargets(
+  kernelTests: readonly string[],
+  runTargets: (targets: readonly string[]) => Promise<Verdict>,
+): Promise<Verdict> {
+  const initial = await runTargets(kernelTests)
+  if (initial.kind !== 'crashed' || kernelTests.length <= 1) {
+    return initial
+  }
+  const crashedFile = initial.by.split(' > ')[0]
+  for (const testFile of kernelTests) {
+    if (testFile === crashedFile) {
+      continue
+    }
+    const next = await runTargets([testFile])
+    if (next.kind === 'killed') {
+      return next
+    }
+  }
+  return initial
+}
+
 async function evaluateSingleSite(options: {
   readonly copy: string
   readonly absCopyPath: string
@@ -811,17 +839,16 @@ async function evaluateSingleSite(options: {
     return outcome
   }
   writeFileSync(absCopyPath, mutated)
-  let verdict = await runVitestTargetsAsync(copy, kernelTests, {
-    timeoutMs: MUTANT_TIMEOUT_MS,
-    singleWorker: true,
-  })
-  if (fallbackDir && verdict.kind === 'survived') {
-    const pkgDir = packageDirOf(kernel.file)
-    const fallbackTarget = pkgDir !== undefined ? `${pkgDir}/src` : dirname(kernel.file)
-    verdict = await runVitestTargetsAsync(copy, [fallbackTarget], {
+  const runTargets = (targets: readonly string[]) =>
+    runVitestTargetsAsync(copy, targets, {
       timeoutMs: MUTANT_TIMEOUT_MS,
       singleWorker: true,
     })
+  let verdict = await evaluateKernelTargets(kernelTests, runTargets)
+  if (fallbackDir && verdict.kind === 'survived') {
+    const pkgDir = packageDirOf(kernel.file)
+    const fallbackTarget = pkgDir !== undefined ? `${pkgDir}/src` : dirname(kernel.file)
+    verdict = await runTargets([fallbackTarget])
   }
   writeFileSync(absCopyPath, originalSource)
   const outcome = buildOutcomeFromVerdict(site, verdict)

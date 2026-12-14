@@ -13,6 +13,15 @@ import {
   type OrchestrationPayload,
 } from '@tamesystems/jde-ais'
 import { AisSessionExpiredError } from '@tamesystems/jde-ais/auth'
+import { JdeError } from '@tamesystems/jde-wire'
+
+/** Active Ignition Gateway station lock lease forwarded on AIS invoke and checkpoint requests. */
+export interface IgnitionLockLease {
+  readonly lockName: string
+  readonly ownerId: string
+  readonly fenceToken: string
+  readonly signal?: { readonly aborted: boolean; readonly reason?: unknown } | undefined
+}
 
 // Browser-side transport for Ignition 8.3 Gateway RouteGroup proxy (`/data/e1-stacks/*`).
 // All browser-to-AIS calls pass through the Ignition Gateway so credentials stay server-side,
@@ -37,6 +46,8 @@ export interface IgnitionGatewayClientOptions {
   readonly fetch?: typeof fetch | undefined
   /** Called immediately when the Gateway returns HTTP 444 / 401 (`SESSION_EXPIRED`). */
   readonly onSessionExpired?: (() => void) | undefined
+  /** Optional provider returning the active Gateway lock lease to fence AIS dispatch server-side. */
+  readonly getActiveLockLease?: (() => IgnitionLockLease | undefined) | undefined
 }
 
 export interface IgnitionGatewayHealth {
@@ -138,6 +149,7 @@ interface GatewayPostConfig {
   readonly maxResponseChars: number
   readonly fetchFn: typeof fetch
   readonly onSessionExpired: (() => void) | undefined
+  readonly getActiveLockLease: (() => IgnitionLockLease | undefined) | undefined
 }
 
 async function fetchWithTimeout(
@@ -161,7 +173,11 @@ async function fetchWithTimeout(
   }
 }
 
-function buildGatewayHeaders(cfg: GatewayPostConfig, isJson: boolean): Record<string, string> {
+function buildGatewayHeaders(
+  cfg: GatewayPostConfig,
+  isJson: boolean,
+  lease?: IgnitionLockLease,
+): Record<string, string> {
   const headers: Record<string, string> = {
     Accept: 'application/json',
     'X-E1-Connection-Profile': cfg.connectionProfile,
@@ -174,27 +190,109 @@ function buildGatewayHeaders(cfg: GatewayPostConfig, isJson: boolean): Record<st
   if (csrf !== undefined && csrf !== '') {
     headers['X-CSRF-Token'] = csrf
   }
+  if (lease !== undefined) {
+    headers['X-E1-Lock-Name'] = lease.lockName
+    headers['X-E1-Lock-Owner'] = lease.ownerId
+    headers['X-E1-Lock-Fence'] = lease.fenceToken
+  }
   return headers
 }
 
-function postGatewayJson(
+function readCheckedLease(
+  cfg: GatewayPostConfig,
+  includeLease: boolean,
+): IgnitionLockLease | undefined {
+  if (!includeLease) {
+    return undefined
+  }
+  const lease = cfg.getActiveLockLease?.()
+  if (lease === undefined) {
+    return undefined
+  }
+  if (lease.signal?.aborted === true) {
+    const detail =
+      lease.signal.reason instanceof Error
+        ? lease.signal.reason.message
+        : `Station lock '${lease.lockName}' lease was lost before dispatch.`
+    throw new JdeError('rejected', {
+      message: detail,
+      status: 409,
+      domainCode: 'LOCK_LOST',
+      dispatch: 'not-sent',
+    })
+  }
+  return lease
+}
+
+function withLeaseFields(
+  body: Readonly<Record<string, unknown>>,
+  lease: IgnitionLockLease | undefined,
+): Record<string, unknown> {
+  if (lease === undefined) {
+    return { ...body }
+  }
+  return {
+    ...body,
+    lockName: lease.lockName,
+    lockOwnerId: lease.ownerId,
+    lockFenceToken: lease.fenceToken,
+  }
+}
+
+async function postGatewayJson(
   cfg: GatewayPostConfig,
   subpath: string,
-  body: unknown,
+  body: Readonly<Record<string, unknown>>,
   label: string,
+  includeLease = false,
 ): Promise<unknown> {
-  return sendAisJsonRequest({
-    url: `${cfg.basePath}${subpath}`,
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: buildGatewayHeaders(cfg, true),
-    body,
-    label,
-    timeoutMs: cfg.timeoutMs,
-    maxResponseChars: cfg.maxResponseChars,
-    fetch: cfg.fetchFn,
-    onSessionExpired: cfg.onSessionExpired,
-  })
+  const lease = readCheckedLease(cfg, includeLease)
+  const payloadBody = withLeaseFields(body, lease)
+  let lockLostMessage: string | undefined
+  const interceptingFetch: typeof fetch = async (input, init) => {
+    const res = await cfg.fetchFn(input, init)
+    if (res.status === 409) {
+      const cloned = res.clone()
+      const text = await cloned.text().catch(() => '')
+      try {
+        const parsed = JSON.parse(text) as { readonly error?: unknown; readonly message?: unknown }
+        if (parsed.error === 'LOCK_LOST') {
+          lockLostMessage =
+            typeof parsed.message === 'string' && parsed.message.trim() !== ''
+              ? parsed.message
+              : `Station lock '${lease?.lockName ?? ''}' is no longer held; dispatch aborted.`
+        }
+      } catch {
+        // Non-JSON 409 body falls through to standard HTTP error handling.
+      }
+    }
+    return res
+  }
+  try {
+    return await sendAisJsonRequest({
+      url: `${cfg.basePath}${subpath}`,
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: buildGatewayHeaders(cfg, true, lease),
+      body: payloadBody,
+      label,
+      timeoutMs: cfg.timeoutMs,
+      maxResponseChars: cfg.maxResponseChars,
+      fetch: interceptingFetch,
+      onSessionExpired: cfg.onSessionExpired,
+    })
+  } catch (caught: unknown) {
+    if (lockLostMessage !== undefined) {
+      throw new JdeError('rejected', {
+        message: lockLostMessage,
+        status: 409,
+        domainCode: 'LOCK_LOST',
+        dispatch: 'not-sent',
+        cause: caught,
+      })
+    }
+    throw caught
+  }
 }
 
 async function appendUploadPart(
@@ -231,6 +329,30 @@ async function appendUploadPart(
   )
 }
 
+function throwIfGatewayLockLost(
+  status: number,
+  parsed: unknown,
+  lease: IgnitionLockLease | undefined,
+): void {
+  if (status !== 409 || typeof parsed !== 'object' || parsed === null) {
+    return
+  }
+  const rec = parsed as Record<string, unknown>
+  if (rec['error'] !== 'LOCK_LOST') {
+    return
+  }
+  const msg =
+    typeof rec['message'] === 'string' && rec['message'].trim() !== ''
+      ? rec['message']
+      : `Station lock '${lease?.lockName ?? ''}' is no longer held; dispatch aborted.`
+  throw new JdeError('rejected', {
+    message: msg,
+    status: 409,
+    domainCode: 'LOCK_LOST',
+    dispatch: 'not-sent',
+  })
+}
+
 async function postGatewayFiles(
   cfg: GatewayPostConfig,
   name: string,
@@ -238,16 +360,22 @@ async function postGatewayFiles(
   files: readonly (BinaryFileLike | AISBinaryUploadPart)[] | null,
   fileOptions?: OrchestrationFileOptions,
 ): Promise<unknown> {
+  const lease = readCheckedLease(cfg, true)
   const form = new FormData()
   form.append(
     'request',
-    JSON.stringify({
-      connectionProfile: cfg.connectionProfile,
-      stationKey: cfg.stationKey,
-      name,
-      payload,
-      isDownload: fileOptions?.isDownload,
-    }),
+    JSON.stringify(
+      withLeaseFields(
+        {
+          connectionProfile: cfg.connectionProfile,
+          stationKey: cfg.stationKey,
+          name,
+          payload,
+          isDownload: fileOptions?.isDownload,
+        },
+        lease,
+      ),
+    ),
   )
   for (const file of files ?? []) {
     await appendUploadPart(form, file)
@@ -258,7 +386,7 @@ async function postGatewayFiles(
     {
       method: 'POST',
       credentials: 'same-origin',
-      headers: buildGatewayHeaders(cfg, false),
+      headers: buildGatewayHeaders(cfg, false, lease),
       body: form,
     },
     cfg.timeoutMs,
@@ -277,7 +405,9 @@ async function postGatewayFiles(
     )
   }
   const text = await readBoundedText(response, cfg.maxResponseChars)
-  return parseGatewayJson(text, name)
+  const parsed = parseGatewayJson(text, name)
+  throwIfGatewayLockLost(response.status, parsed, lease)
+  return parsed
 }
 
 async function fetchGatewayHealth(cfg: GatewayPostConfig): Promise<IgnitionGatewayHealth> {
@@ -331,6 +461,7 @@ export function createIgnitionGatewayClient(
     maxResponseChars: options.maxResponseChars ?? RESPONSE_CHARS_MAX,
     fetchFn,
     onSessionExpired: options.onSessionExpired,
+    getActiveLockLease: options.getActiveLockLease,
   }
   let currentUser: EnterpriseUser = { ...options.user }
 
@@ -341,6 +472,7 @@ export function createIgnitionGatewayClient(
         '/ais/invoke',
         { kind: 'orchestration', connectionProfile, stationKey, name, payload },
         name,
+        true,
       )
     },
     callAISService(
@@ -360,6 +492,7 @@ export function createIgnitionGatewayClient(
           version: serviceOptions?.version,
         },
         service,
+        true,
       )
     },
     invokeWithFiles(

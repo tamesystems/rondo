@@ -17,6 +17,15 @@ export function assertNever(value: never): never;
 export function buildAisOrchestrationUrl(baseUrl: string, orchestration: string, version?: AisOrchestrationVersion): string;
 
 // @public
+export function classifyFormServiceReply(raw: unknown, effect: JdeOperationEffect, hints?: FormServiceEvidenceHints): ServletWriteOutcome;
+
+// @public
+export function classifyMediaObjectTextReply(reply: unknown): MediaObjectWriteOutcome;
+
+// @public
+export function classifyMediaObjectUploadReply(reply: unknown): MediaObjectWriteOutcome;
+
+// @public
 export function classifyMutationOutcome(value: unknown, policy?: JdeReplyPolicy): JdeMutationOutcome;
 
 // @public
@@ -27,6 +36,17 @@ export function classifyReadOutcome(value: unknown, policy?: JdeReplyPolicy): Jd
 
 // @public
 export function classifyReply(value: unknown, policy?: JdeReplyPolicy): JdeReplyClassification;
+
+// @public
+export function classifyUbeSubmitReply(reply: unknown): ServletWriteOutcome;
+
+// @public
+export function combineServletEvidence(options: {
+    readonly effect: JdeOperationEffect;
+    readonly wire: JdeMutationOutcome;
+    readonly endpoint: ServletEndpointEvidence;
+    readonly messages: ServletEvidenceMessages;
+}): ServletWriteOutcome;
 
 // @public
 export function commitsRowsSeparately(input: {
@@ -105,6 +125,14 @@ export function formatJdeDateOrder(iso: string, dateFormat?: JdeDateOrder): stri
 
 // @public
 export function formatJdeTime(date: Date, format: JdeTimeFormat): string;
+
+// @public
+export interface FormServiceEvidenceHints {
+    // (undocumented)
+    readonly errors?: readonly string[] | undefined;
+    // (undocumented)
+    readonly warnings?: readonly string[] | undefined;
+}
 
 // @public
 export const GRID_PATH_MAX: number;
@@ -320,6 +348,16 @@ export interface MapAisServiceUrlOptions {
 }
 
 // @public
+export interface MediaObjectWriteOutcome {
+    // (undocumented)
+    readonly message?: string | undefined;
+    // (undocumented)
+    readonly outcome: "confirmed" | "rejected" | "uncertain";
+    // (undocumented)
+    readonly sequence?: number | undefined;
+}
+
+// @public
 export interface NameValue {
     // (undocumented)
     readonly name: string;
@@ -352,6 +390,9 @@ export function parseJdeDateParts(raw: unknown, dateFormat?: JdeDateOrder): JdeD
 export function parseJdeDateUtcMs(raw: unknown, dateFormat?: JdeDateOrder): number;
 
 // @public
+export function parseValidUbeJobNumber(raw: unknown): string | undefined;
+
+// @public
 export const REPLY_DEPTH_MAX: number;
 
 // @public
@@ -359,6 +400,43 @@ export const REPLY_NODES_MAX: number;
 
 // @public
 export const RESPONSE_BYTES_MAX: number;
+
+// @public
+export interface ServletEndpointEvidence {
+    // (undocumented)
+    readonly ambiguous: boolean;
+    // (undocumented)
+    readonly ambiguousMessage?: string | undefined;
+    // (undocumented)
+    readonly message?: string | undefined;
+    // (undocumented)
+    readonly negative: boolean;
+    // (undocumented)
+    readonly positive: boolean;
+    // (undocumented)
+    readonly rejectMessage?: string | undefined;
+    readonly requireEndpointPositive?: boolean | undefined;
+}
+
+// @public
+export interface ServletEvidenceMessages {
+    // (undocumented)
+    readonly contradictionFallback: string;
+    // (undocumented)
+    readonly missingPositiveFallback: string;
+    // (undocumented)
+    readonly rejectFallback: string;
+    // (undocumented)
+    readonly uncertainFallback: string;
+}
+
+// @public
+export interface ServletWriteOutcome {
+    // (undocumented)
+    readonly message?: string | undefined;
+    // (undocumented)
+    readonly outcome: "confirmed" | "rejected" | "uncertain";
+}
 
 // @public
 export interface StandardSchemaV1<Input = unknown, Output = Input> {

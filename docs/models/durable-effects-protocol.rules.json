@@ -172,82 +172,82 @@
   },
   "citations": {
     "canAcquireOwnershipA": [
-      "packages/durable-effects/src/kernel.ts#runDurableEffect:462-537",
-      "packages/durable-effects/src/ownership.ts#createInProcessDispatchOwnership:29-51",
-      "packages/durable-effects/src/ownership.ts#createLockManagerDispatchOwnership:69-114"
+      "packages/durable-effects/src/kernel.ts#runDurableEffect:483-559",
+      "packages/durable-effects/src/ownership.ts#createInProcessDispatchOwnership:52-74",
+      "packages/durable-effects/src/ownership.ts#createLockManagerDispatchOwnership:99-145"
     ],
     "canAcquireOwnershipB": [
-      "packages/durable-effects/src/kernel.ts#runDurableEffect:462-537",
-      "packages/durable-effects/src/ownership.ts#createInProcessDispatchOwnership:29-51",
-      "packages/durable-effects/src/ownership.ts#createLockManagerDispatchOwnership:69-114"
+      "packages/durable-effects/src/kernel.ts#runDurableEffect:483-559",
+      "packages/durable-effects/src/ownership.ts#createInProcessDispatchOwnership:52-74",
+      "packages/durable-effects/src/ownership.ts#createLockManagerDispatchOwnership:99-145"
     ],
-    "holdsOwnershipA": "packages/durable-effects/src/kernel.ts#runDurableEffect:462-537",
-    "holdsOwnershipB": "packages/durable-effects/src/kernel.ts#runDurableEffect:462-537",
+    "holdsOwnershipA": "packages/durable-effects/src/kernel.ts#runDurableEffect:483-559",
+    "holdsOwnershipB": "packages/durable-effects/src/kernel.ts#runDurableEffect:483-559",
     "canClaimA": [
-      "packages/durable-effects/src/kernel.ts#runDurableEffect:462-537",
+      "packages/durable-effects/src/kernel.ts#runDurableEffect:483-559",
       "packages/durable-effects/src/internal-utils.ts#isBlockingStatus:43-45",
       "packages/durable-effects/src/internal-utils.ts#computeClaimRecord:248-300"
     ],
     "canClaimB": [
-      "packages/durable-effects/src/kernel.ts#runDurableEffect:462-537",
+      "packages/durable-effects/src/kernel.ts#runDurableEffect:483-559",
       "packages/durable-effects/src/internal-utils.ts#isBlockingStatus:43-45",
       "packages/durable-effects/src/internal-utils.ts#computeClaimRecord:248-300"
     ],
     "ownsPendingA": [
-      "packages/durable-effects/src/kernel.ts#runDurableEffect:462-537",
+      "packages/durable-effects/src/kernel.ts#runDurableEffect:483-559",
       "packages/durable-effects/src/internal-utils.ts#computeSettledRecord:306-357"
     ],
     "ownsPendingB": [
-      "packages/durable-effects/src/kernel.ts#runDurableEffect:462-537",
+      "packages/durable-effects/src/kernel.ts#runDurableEffect:483-559",
       "packages/durable-effects/src/internal-utils.ts#computeSettledRecord:306-357"
     ],
     "canSettleA": [
-      "packages/durable-effects/src/kernel.ts#runDurableEffect:462-537",
+      "packages/durable-effects/src/kernel.ts#runDurableEffect:483-559",
       "packages/durable-effects/src/internal-utils.ts#canSettleTransition:53-55",
       "packages/durable-effects/src/internal-utils.ts#computeSettledRecord:306-357"
     ],
     "canSettleB": [
-      "packages/durable-effects/src/kernel.ts#runDurableEffect:462-537",
+      "packages/durable-effects/src/kernel.ts#runDurableEffect:483-559",
       "packages/durable-effects/src/internal-utils.ts#canSettleTransition:53-55",
       "packages/durable-effects/src/internal-utils.ts#computeSettledRecord:306-357"
     ],
     "canReconcile": [
-      "packages/durable-effects/src/kernel.ts#reconcileAttempt:638-656",
-      "packages/durable-effects/src/kernel.ts#attestAttempt:685-755"
+      "packages/durable-effects/src/kernel.ts#reconcileAttempt:659-677",
+      "packages/durable-effects/src/kernel.ts#attestAttempt:706-777"
     ],
     "canReconcileAbsent": [
-      "packages/durable-effects/src/kernel.ts#reconcileAttempt:638-656",
-      "packages/durable-effects/src/kernel.ts#attestAttempt:685-755"
+      "packages/durable-effects/src/kernel.ts#reconcileAttempt:659-677",
+      "packages/durable-effects/src/kernel.ts#attestAttempt:706-777"
     ],
     "canQuarantine": "packages/durable-effects/src/types.ts#decodeJournalRecord:527-556",
     "canClearQuarantined": [
-      "packages/durable-effects/src/kernel.ts#attestAttempt:685-755",
+      "packages/durable-effects/src/kernel.ts#attestAttempt:706-777",
       "packages/durable-effects/src/internal-utils.ts#assertCanClearRecord:364-393"
     ],
     "canClearSettled": "packages/durable-effects/src/internal-utils.ts#assertCanClearRecord:364-393",
-    "acquireOwnershipA": "packages/durable-effects/src/kernel.ts#runDurableEffect:462-537",
-    "acquireOwnershipB": "packages/durable-effects/src/kernel.ts#runDurableEffect:462-537",
-    "releaseOwnershipA": "packages/durable-effects/src/kernel.ts#runDurableEffect:462-537",
-    "releaseOwnershipB": "packages/durable-effects/src/kernel.ts#runDurableEffect:462-537",
+    "acquireOwnershipA": "packages/durable-effects/src/kernel.ts#runDurableEffect:483-559",
+    "acquireOwnershipB": "packages/durable-effects/src/kernel.ts#runDurableEffect:483-559",
+    "releaseOwnershipA": "packages/durable-effects/src/kernel.ts#runDurableEffect:483-559",
+    "releaseOwnershipB": "packages/durable-effects/src/kernel.ts#runDurableEffect:483-559",
     "claimA": "packages/durable-effects/src/internal-utils.ts#computeClaimRecord:248-300",
     "claimB": "packages/durable-effects/src/internal-utils.ts#computeClaimRecord:248-300",
     "settleConfirmedA": "packages/durable-effects/src/internal-utils.ts#computeSettledRecord:306-357",
     "settleRejectedA": "packages/durable-effects/src/internal-utils.ts#computeSettledRecord:306-357",
     "settleUncertainA": "packages/durable-effects/src/internal-utils.ts#computeSettledRecord:306-357",
     "settleUncertainRemoteCommitA": "packages/durable-effects/src/internal-utils.ts#computeSettledRecord:306-357",
-    "settleWriteFailA": "packages/durable-effects/src/kernel.ts#runDurableEffect:462-537",
-    "crashA": "packages/durable-effects/src/kernel.ts#runDurableEffect:462-537",
-    "crashRemoteCommitA": "packages/durable-effects/src/kernel.ts#runDurableEffect:462-537",
+    "settleWriteFailA": "packages/durable-effects/src/kernel.ts#runDurableEffect:483-559",
+    "crashA": "packages/durable-effects/src/kernel.ts#runDurableEffect:483-559",
+    "crashRemoteCommitA": "packages/durable-effects/src/kernel.ts#runDurableEffect:483-559",
     "settleConfirmedB": "packages/durable-effects/src/internal-utils.ts#computeSettledRecord:306-357",
     "settleRejectedB": "packages/durable-effects/src/internal-utils.ts#computeSettledRecord:306-357",
     "settleUncertainB": "packages/durable-effects/src/internal-utils.ts#computeSettledRecord:306-357",
     "settleUncertainRemoteCommitB": "packages/durable-effects/src/internal-utils.ts#computeSettledRecord:306-357",
-    "settleWriteFailB": "packages/durable-effects/src/kernel.ts#runDurableEffect:462-537",
-    "crashB": "packages/durable-effects/src/kernel.ts#runDurableEffect:462-537",
-    "crashRemoteCommitB": "packages/durable-effects/src/kernel.ts#runDurableEffect:462-537",
-    "reconcileConfirmed": "packages/durable-effects/src/kernel.ts#reconcileAttempt:638-656",
-    "reconcileAbsent": "packages/durable-effects/src/kernel.ts#reconcileAttempt:638-656",
-    "reconcileUnknown": "packages/durable-effects/src/kernel.ts#reconcileAttempt:638-656",
+    "settleWriteFailB": "packages/durable-effects/src/kernel.ts#runDurableEffect:483-559",
+    "crashB": "packages/durable-effects/src/kernel.ts#runDurableEffect:483-559",
+    "crashRemoteCommitB": "packages/durable-effects/src/kernel.ts#runDurableEffect:483-559",
+    "reconcileConfirmed": "packages/durable-effects/src/kernel.ts#reconcileAttempt:659-677",
+    "reconcileAbsent": "packages/durable-effects/src/kernel.ts#reconcileAttempt:659-677",
+    "reconcileUnknown": "packages/durable-effects/src/kernel.ts#reconcileAttempt:659-677",
     "quarantineRecord": "packages/durable-effects/src/types.ts#buildQuarantinedRecord:424-443",
     "clearRecord": "packages/durable-effects/src/internal-utils.ts#assertCanClearRecord:364-393"
   },

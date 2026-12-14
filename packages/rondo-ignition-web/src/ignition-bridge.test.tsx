@@ -228,13 +228,27 @@ describe('Ignition Perspective Phase I-2: bridge, runtime env & inline 444 re-au
       }
       return new Response(JSON.stringify({ ok: true }), { status: 200 })
     }
+    const handleLock = (url: string, init?: RequestInit): Response => {
+      if ((init?.method ?? 'GET') === 'POST' && !url.endsWith('/renew')) {
+        const parsed = JSON.parse(bodyTextOf(init?.body)) as { ownerId?: string }
+        return new Response(
+          JSON.stringify({
+            acquired: true,
+            ownerId: `sess-test::${parsed.ownerId ?? 'client'}`,
+            fenceToken: `ft-test-${Math.random().toString(36).slice(2, 10)}`,
+          }),
+          { status: 200 },
+        )
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 })
+    }
     const mockFetch: typeof fetch = async (input, init) => {
       const url = urlOf(input)
       if (url.includes('/checkpoints/')) {
         return handleCheckpoint(url, init?.method ?? 'GET', init?.body)
       }
       if (url.includes('/locks/')) {
-        return new Response(JSON.stringify({ ok: true }), { status: 200 })
+        return handleLock(url, init)
       }
       if (url.endsWith('/ais/reauth')) {
         return444 = false
@@ -575,22 +589,68 @@ describe('Ignition Perspective Phase I-2: bridge, runtime env & inline 444 re-au
         ?.request('bulk-1', { ifAvailable: true }, (lock) => lock !== null),
     ).toBe(true)
 
-    // Overlapping acquisitions in the same station frame:
-    // - ifAvailable: true probe receives null
-    // - ifAvailable: false blocking re-entry THROWS and NEVER invokes callback(null)
+    // Overlapping acquisitions contend directly on the Gateway with distinct client nonces (no localLocks special case):
+    // - ifAvailable: true probe receives null on 409
+    // - ifAvailable: false blocking acquisition THROWS and NEVER invokes callback(null)
+    // - Distinct createIgnitionRuntimeEnv instances mint unique UUID-based ownerIds (never frame-2 collisions)
+    const envA = createIgnitionRuntimeEnv({
+      stationKey: 'line-id',
+      fetch: async () => new Response('', { status: 404 }),
+    })
+    const envB = createIgnitionRuntimeEnv({
+      stationKey: 'line-id',
+      fetch: async () => new Response('', { status: 404 }),
+    })
+    expect(envA.ownerId).not.toBe(envB.ownerId)
+    expect(envA.ownerId).not.toMatch(/^frame-\d+$/)
+
     const seenOwners: string[] = []
+    const heldByName = new Map<string, { ownerId: string; fenceToken: string }>()
+    let fenceSeq = 0
     let releaseFirst!: () => void
     const firstHold = new Promise<void>((res) => {
       releaseFirst = res
     })
+    const handleOverlapAcquire = (
+      lockKey: string,
+      bodyRaw: BodyInit | null | undefined,
+    ): Response => {
+      const body = JSON.parse(bodyTextOf(bodyRaw)) as { ownerId?: string }
+      if (body.ownerId) {
+        seenOwners.push(body.ownerId)
+      }
+      if (heldByName.has(lockKey)) {
+        return new Response(JSON.stringify({ error: 'LOCKED' }), { status: 409 })
+      }
+      fenceSeq += 1
+      const lease = {
+        ownerId: `sess-1::${body.ownerId ?? 'anon'}`,
+        fenceToken: `ft-overlap-${fenceSeq}`,
+      }
+      heldByName.set(lockKey, lease)
+      return new Response(JSON.stringify({ acquired: true, ...lease }), { status: 200 })
+    }
+    const handleOverlapRelease = (lockKey: string, url: string): Response => {
+      const parsedUrl = new URL(url, 'http://localhost')
+      const ownerParam = parsedUrl.searchParams.get('ownerId')
+      const fenceParam = parsedUrl.searchParams.get('fenceToken')
+      const current = heldByName.get(lockKey)
+      if (current && current.ownerId === ownerParam && current.fenceToken === fenceParam) {
+        heldByName.delete(lockKey)
+      }
+      return new Response(JSON.stringify({ released: true }), { status: 200 })
+    }
     const overlapEnv = createIgnitionRuntimeEnv({
       stationKey: 'line-overlap',
-      fetch: async (_input, init) => {
-        if (init?.method === 'POST') {
-          const body = JSON.parse(bodyTextOf(init.body)) as { ownerId?: string }
-          if (body.ownerId) {
-            seenOwners.push(body.ownerId)
-          }
+      fetch: async (input, init) => {
+        const url = urlOf(input)
+        const method = init?.method ?? 'GET'
+        const lockKey = /\/locks\/[^/]+\/([^/?]+)/.exec(url)?.[1] ?? 'default'
+        if (method === 'POST' && !url.endsWith('/renew')) {
+          return handleOverlapAcquire(lockKey, init?.body)
+        }
+        if (method === 'DELETE') {
+          return handleOverlapRelease(lockKey, url)
         }
         return new Response(JSON.stringify({ ok: true }), { status: 200 })
       },
@@ -610,7 +670,7 @@ describe('Ignition Perspective Phase I-2: bridge, runtime env & inline 444 re-au
             innerCbCalls += 1
             return true
           }),
-        ).rejects.toThrow(/already held locally/i)
+        ).rejects.toThrow(/HTTP 409/)
         expect(innerCbCalls).toBe(0)
 
         await firstHold
@@ -618,14 +678,18 @@ describe('Ignition Perspective Phase I-2: bridge, runtime env & inline 444 re-au
       })
     releaseFirst()
     expect(await firstLockPromise).toBe(true)
+    // Wait a tick for async DELETE release to complete on mock Gateway.
+    await new Promise((resolve) => setTimeout(resolve, 10))
     await overlapEnv.locks()?.request('station-write', { ifAvailable: true }, (lock) => {
       expect(lock).not.toBeNull()
     })
-    expect(seenOwners).toHaveLength(2)
-    expect(seenOwners[0]).not.toBe(seenOwners[1])
+    expect(seenOwners.length).toBeGreaterThanOrEqual(3)
+    expect(new Set(seenOwners).size).toBe(seenOwners.length)
 
-    // Lease-renewal HTTP 409/500 failure aborts the lock signal and notifies onLeaseLost.
+    // Lease-renewal HTTP 409/500 failure aborts the lock signal, propagates through
+    // JournalDispatchOwnership.hold, and blocks fenced checkpoint writes.
     const lostEvents: string[] = []
+    const checkpointHeaders: Headers[] = []
     const renewFailEnv = createIgnitionRuntimeEnv({
       stationKey: 'line-lease-lost',
       lockRenewIntervalMs: 10,
@@ -637,22 +701,38 @@ describe('Ignition Perspective Phase I-2: bridge, runtime env & inline 444 re-au
         if (url.endsWith('/renew') && init?.method === 'POST') {
           return new Response('lease expired', { status: 409 })
         }
+        if (url.includes('/checkpoints/') && init?.method === 'PUT') {
+          checkpointHeaders.push(new Headers(init.headers))
+          return new Response(JSON.stringify({ ok: true }), { status: 200 })
+        }
+        if (url.includes('/locks/') && init?.method === 'POST') {
+          return new Response(
+            JSON.stringify({ acquired: true, ownerId: 'sess-1::n1', fenceToken: 'ft-renew-1' }),
+            { status: 200 },
+          )
+        }
         return new Response(JSON.stringify({ ok: true }), { status: 200 })
       },
     })
-    let observedSignal: AbortSignal | undefined
-    await renewFailEnv.locks()?.request('long-write', { ifAvailable: false }, async (lock) => {
-      observedSignal = (lock as { readonly signal?: AbortSignal } | null)?.signal
-      expect(observedSignal?.aborted).toBe(false)
+    let observedSignal: { readonly aborted: boolean } | undefined
+    await renewFailEnv.journalStore?.ownership.hold('scope:att-1', async (signal) => {
+      observedSignal = signal
+      expect(signal?.aborted).toBe(false)
+      await renewFailEnv.storage()?.setItem('fenced-key', '{"v":1}')
+      expect(checkpointHeaders[0]?.get('X-E1-Lock-Fence')).toBe('ft-renew-1')
       await new Promise((resolve) => setTimeout(resolve, 35))
-      expect(observedSignal?.aborted).toBe(true)
+      expect(signal?.aborted).toBe(true)
+      await expect(renewFailEnv.storage()?.setItem('fenced-key', '{"v":2}')).rejects.toThrow(
+        /lease.*lost/i,
+      )
     })
+    expect(observedSignal?.aborted).toBe(true)
     expect(lostEvents).toHaveLength(1)
-    expect(lostEvents[0]).toContain('long-write')
+    expect(lostEvents[0]).toContain('scope:att-1')
     expect(lostEvents[0]).toContain('HTTP 409')
   })
 
-  it('wires Gateway JournalStore and periodically renews long-running lock leases until release', async () => {
+  it('wires Gateway JournalStore and periodically renews long-running lock leases with fencing token until release', async () => {
     const renewCalls: string[] = []
     const releasedUrls: string[] = []
     const env = createIgnitionRuntimeEnv({
@@ -664,6 +744,16 @@ describe('Ignition Perspective Phase I-2: bridge, runtime env & inline 444 re-au
         if (url.endsWith('/renew') && init?.method === 'POST') {
           renewCalls.push(bodyTextOf(init.body))
           return new Response(JSON.stringify({ renewed: true }), { status: 200 })
+        }
+        if (url.includes('/locks/') && init?.method === 'POST') {
+          return new Response(
+            JSON.stringify({
+              acquired: true,
+              ownerId: 'sess-renew::n1',
+              fenceToken: 'ft-long-bulk-1',
+            }),
+            { status: 200 },
+          )
         }
         if (url.includes('/locks/') && init?.method === 'DELETE') {
           releasedUrls.push(url)
@@ -681,7 +771,9 @@ describe('Ignition Perspective Phase I-2: bridge, runtime env & inline 444 re-au
     })
 
     expect(renewCalls.length).toBeGreaterThanOrEqual(1)
+    expect(renewCalls[0]).toContain('"fenceToken":"ft-long-bulk-1"')
     expect(releasedUrls).toHaveLength(1)
     expect(releasedUrls[0]).toContain('ownerId=')
+    expect(releasedUrls[0]).toContain('fenceToken=ft-long-bulk-1')
   })
 })

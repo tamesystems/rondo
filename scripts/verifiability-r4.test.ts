@@ -10,6 +10,7 @@ import {
   collectKernelRegressions,
   computeKernelCacheSalt,
   enumerateAstMutants,
+  evaluateKernelTargets,
   GLOBAL_MUTATION_INPUT_FILES,
   mergeBaselineSummaries,
   selectChangedKernels,
@@ -270,6 +271,47 @@ describe('honest verdict separation and clean-suite preflight', () => {
     await expect(
       verifyCleanBaselineAsync('/tmp/fake', ['a.test.ts'], async () => ({ kind: 'survived' })),
     ).resolves.toBeUndefined()
+  })
+
+  it('keeps behavioral kills order-independent when --bail 1 hits a crash in another declared kernel test file first', async () => {
+    const calls: (readonly string[])[] = []
+    const verdict = await evaluateKernelTargets(
+      ['packages/jde-wire/src/reply.test.ts', 'packages/jde-wire/src/grid.test.ts'],
+      async (targets) => {
+        calls.push(targets)
+        if (targets.length > 1) {
+          return {
+            kind: 'crashed',
+            by: 'packages/jde-wire/src/grid.test.ts > extracts rows',
+            detail: 'RangeError: Failed JDE grid.',
+          }
+        }
+        return {
+          kind: 'killed',
+          by: 'packages/jde-wire/src/reply.test.ts > classifies envelopes',
+        }
+      },
+    )
+    expect(verdict).toEqual({
+      kind: 'killed',
+      by: 'packages/jde-wire/src/reply.test.ts > classifies envelopes',
+    })
+    expect(calls).toEqual([
+      ['packages/jde-wire/src/reply.test.ts', 'packages/jde-wire/src/grid.test.ts'],
+      ['packages/jde-wire/src/reply.test.ts'],
+    ])
+
+    // Preserves crash when no other declared kernel test file produces an assertion kill.
+    const stillCrashed = await evaluateKernelTargets(['a.test.ts', 'b.test.ts'], async (targets) =>
+      targets.length > 1
+        ? { kind: 'crashed', by: 'a.test.ts > throws', detail: 'TypeError: boom' }
+        : { kind: 'survived' },
+    )
+    expect(stillCrashed).toEqual({
+      kind: 'crashed',
+      by: 'a.test.ts > throws',
+      detail: 'TypeError: boom',
+    })
   })
 })
 

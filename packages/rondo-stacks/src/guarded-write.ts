@@ -1,8 +1,9 @@
-import type { ClaimedAttempt } from '@tamesystems/durable-effects'
+import type { ClaimedAttempt, EffectAbortSignal } from '@tamesystems/durable-effects'
+import { JdeConfigurationError } from '@tamesystems/jde-wire'
 import type { JdeOutcomeStatus } from './classify.ts'
 import type { MutationCheckpointPayload } from './mutation-checkpoint-journal.ts'
 import { createPreparedDispatchUnit, dispatchPreparedMutation } from './prepared-dispatch.ts'
-import type { SessionControllerHost } from './session-controller-host.ts'
+import type { SessionControllerHost, SessionWorkTicket } from './session-controller-host.ts'
 
 // Shared fail-closed JDE write pipeline for non-bulk session mutations (F00165 attachments,
 // UBE batch submissions, email summaries). Enforces:
@@ -22,7 +23,11 @@ export interface GuardedWriteMetadata {
 }
 
 export interface GuardedWriteOptions<T> extends GuardedWriteMetadata {
-  readonly invoke: (attempt: ClaimedAttempt<MutationCheckpointPayload>) => Promise<T>
+  readonly invoke: (
+    attempt: ClaimedAttempt<MutationCheckpointPayload>,
+    ticket: SessionWorkTicket,
+    signal?: EffectAbortSignal,
+  ) => Promise<T>
   readonly classifyResult: (value: T) => {
     readonly status: JdeOutcomeStatus
     readonly message: string
@@ -124,7 +129,19 @@ export async function dispatchGuardedJdeWrite<T>(
         unit,
         env: host.env,
         beforeSend: () => ticket.isCurrent(),
-        send: (attempt) => host.withCloseGuard(true, () => options.invoke(attempt)),
+        send: (attempt, signal) => {
+          if (signal?.aborted === true) {
+            throw new JdeConfigurationError(
+              signal.reason instanceof Error
+                ? signal.reason.message
+                : 'Active lock lease aborted before sending.',
+            )
+          }
+          if (!ticket.isCurrent()) {
+            throw new JdeConfigurationError('Session changed before sending.')
+          }
+          return host.withCloseGuard(true, () => options.invoke(attempt, ticket, signal))
+        },
         classify: options.classifyResult,
       })
 

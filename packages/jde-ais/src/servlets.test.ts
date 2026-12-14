@@ -390,8 +390,12 @@ describe('AIS v2/v3 servlet subpaths', () => {
 
     expect(classifyMediaObjectUploadReply({}).outcome).toBe('uncertain')
     expect(classifyMediaObjectUploadReply({ fileUploaded: false }).outcome).toBe('rejected')
+    expect(
+      classifyMediaObjectUploadReply({ jde__status: 'SUCCESS', sequence: 3, fileUploaded: false })
+        .outcome,
+    ).toBe('uncertain')
     expect(classifyMediaObjectUploadReply({ fileUploaded: false, sequence: 3 }).outcome).toBe(
-      'rejected',
+      'uncertain',
     )
     expect(classifyMediaObjectUploadReply({ fileUploaded: 'partial', sequence: 3 }).outcome).toBe(
       'uncertain',
@@ -399,13 +403,14 @@ describe('AIS v2/v3 servlet subpaths', () => {
     expect(classifyMediaObjectUploadReply({ fileUploaded: true }).outcome).toBe('confirmed')
     expect(classifyMediaObjectUploadReply({ sequence: 3 }).outcome).toBe('confirmed')
     expect(classifyMediaObjectUploadReply({ sequence: 3, jde__status: 'ERROR' }).outcome).toBe(
-      'rejected',
+      'uncertain',
     )
 
     expect(classifyMediaObjectTextReply({}).outcome).toBe('uncertain')
     expect(classifyMediaObjectTextReply({ addTextStatus: 'Success' }).outcome).toBe('confirmed')
+    expect(classifyMediaObjectTextReply({ addTextStatus: 'Failure' }).outcome).toBe('rejected')
     expect(classifyMediaObjectTextReply({ addTextStatus: 'Failure', sequence: 1 }).outcome).toBe(
-      'rejected',
+      'uncertain',
     )
     expect(classifyMediaObjectTextReply({ addTextStatus: 'Partial', sequence: 1 }).outcome).toBe(
       'uncertain',
@@ -414,12 +419,19 @@ describe('AIS v2/v3 servlet subpaths', () => {
 
     expect(classifyUbeSubmitReply({}).outcome).toBe('uncertain')
     expect(classifyUbeSubmitReply({ jobNumber: '9001' }).outcome).toBe('confirmed')
+    expect(classifyUbeSubmitReply({ jobNumber: 'unknown' }).outcome).toBe('uncertain')
+    expect(classifyUbeSubmitReply({ jobNumber: 'unknown', jde__status: 'SUCCESS' }).outcome).toBe(
+      'uncertain',
+    )
     expect(classifyUbeSubmitReply({ jobNumber: '0' }).outcome).toBe('uncertain')
     expect(classifyUbeSubmitReply({ jobNumber: '0', jde__status: 'SUCCESS' }).outcome).toBe(
       'uncertain',
     )
     expect(classifyUbeSubmitReply({ jobNumber: '9001', jobNbr: '9002' }).outcome).toBe('uncertain')
     expect(classifyUbeSubmitReply({ jobNumber: '9001', jobStatus: 'E' }).outcome).toBe('uncertain')
+    expect(classifyUbeSubmitReply({ jobNumber: '9001', jde__status: 'ERROR' }).outcome).toBe(
+      'uncertain',
+    )
     expect(classifyUbeSubmitReply({ jobNumber: '9001', submitted: false }).outcome).toBe(
       'uncertain',
     )

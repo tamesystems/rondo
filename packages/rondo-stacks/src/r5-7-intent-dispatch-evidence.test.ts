@@ -319,9 +319,19 @@ describe('R5.7: Parse/Type-Enforced Invocation Intent & Unified Fail-Closed Disp
       classifyMediaObjectUploadReply({ fileUploaded: false, message: 'Quota full' }).outcome,
     ).toBe('rejected')
     expect(
+      classifyMediaObjectUploadReply({ jde__status: 'ERROR', message: 'Denied' }).outcome,
+    ).toBe('rejected')
+    expect(
       classifyMediaObjectUploadReply({ sequence: 2, jde__status: 'ERROR', message: 'Denied' })
         .outcome,
-    ).toBe('rejected')
+    ).toBe('uncertain')
+    expect(
+      classifyMediaObjectUploadReply({
+        jde__status: 'SUCCESS',
+        sequence: 3,
+        fileUploaded: false,
+      }).outcome,
+    ).toBe('uncertain')
     expect(classifyMediaObjectUploadReply({ sequence: 2 }).outcome).toBe('confirmed')
     expect(classifyMediaObjectUploadReply({ fileUploaded: true }).outcome).toBe('confirmed')
 

@@ -1222,6 +1222,7 @@ export async function syncSessionOfflineQueue(
               return { status, message }
             },
             {
+              beforeSend: () => ticket.isCurrent(),
               verifyEnvelope: (entry) =>
                 verifyOfflineExecutionEnvelope({
                   persisted: entry.executionEnvelope,

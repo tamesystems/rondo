@@ -21,6 +21,7 @@ export {
 export {
   createIgnitionRuntimeEnv,
   createPerspectiveTagBridge,
+  type IgnitionRuntimeEnv,
   type IgnitionRuntimeEnvOptions,
   type PerspectiveTagBridge,
   type PerspectiveTagInputMap,

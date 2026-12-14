@@ -1,3 +1,4 @@
+import type { IgnitionLockLease } from '@tamesystems/rondo-host'
 import {
   createStackMutationJournalStore,
   defaultStackRuntimeEnv,
@@ -12,7 +13,8 @@ import {
 
 // Ignition Perspective runtime environment:
 // - `createPerspectiveTagBridge`: adapts Designer `props.tagInputs` + `writeTag` delegate into `StackTagBridge`
-// - `createIgnitionRuntimeEnv`: wires Gateway SQLite `/data/e1-stacks/checkpoints/*` storage & lock leases
+// - `createIgnitionRuntimeEnv`: wires Gateway SQLite `/data/e1-stacks/checkpoints/*` storage &
+//   server-fenced Gateway lock leases (propagating active lease fencing tokens and `AbortSignal`s)
 
 export interface PerspectiveTagInputObject {
   readonly value: unknown
@@ -27,6 +29,31 @@ export type PerspectiveTagInputMap = Readonly<
 
 export interface PerspectiveTagBridge extends StackTagBridge {
   syncInputs(inputs: PerspectiveTagInputMap | undefined): void
+}
+
+export interface IgnitionRuntimeEnv extends StackRuntimeEnv {
+  /** Returns the innermost active Gateway lock lease for server-side AIS & checkpoint fencing. */
+  readonly getActiveLockLease: () => IgnitionLockLease | undefined
+}
+
+let fallbackNonceSeq = 0
+
+function createClientNonce(): string {
+  const cryptoObj = globalThis.crypto
+  if (cryptoObj !== undefined && typeof cryptoObj.randomUUID === 'function') {
+    return cryptoObj.randomUUID()
+  }
+  if (cryptoObj !== undefined && typeof cryptoObj.getRandomValues === 'function') {
+    const bytes = new Uint8Array(16)
+    cryptoObj.getRandomValues(bytes)
+    let hex = ''
+    for (const b of bytes) {
+      hex += b.toString(16).padStart(2, '0')
+    }
+    return hex
+  }
+  fallbackNonceSeq += 1
+  return `${Date.now().toString(36)}-${fallbackNonceSeq.toString(36)}`
 }
 
 function toTagValueEntry(raw: unknown): TagValueEntry {
@@ -141,6 +168,7 @@ function gatewayHeaders(
   stationKey: string,
   csrfOption: string | (() => string | undefined) | undefined,
   json: boolean,
+  lease?: IgnitionLockLease,
 ): Record<string, string> {
   const headers: Record<string, string> = {
     Accept: 'application/json',
@@ -153,7 +181,29 @@ function gatewayHeaders(
   if (csrf !== undefined && csrf !== '') {
     headers['X-CSRF-Token'] = csrf
   }
+  if (lease !== undefined) {
+    headers['X-E1-Lock-Name'] = lease.lockName
+    headers['X-E1-Lock-Owner'] = lease.ownerId
+    headers['X-E1-Lock-Fence'] = lease.fenceToken
+  }
   return headers
+}
+
+function readActiveLeaseForCheckpoint(
+  getActiveLockLease: () => IgnitionLockLease | undefined,
+  op: 'write' | 'delete',
+  key: string,
+): IgnitionLockLease | undefined {
+  const lease = getActiveLockLease()
+  if (lease === undefined) {
+    return undefined
+  }
+  if (lease.signal?.aborted === true) {
+    throw new Error(
+      `Ignition Gateway lock lease "${lease.lockName}" was lost; refusing checkpoint ${op} for "${key}".`,
+    )
+  }
+  return lease
 }
 
 function createGatewayCheckpointStorage(options: {
@@ -161,6 +211,7 @@ function createGatewayCheckpointStorage(options: {
   readonly stationKey: string
   readonly csrfToken: string | (() => string | undefined) | undefined
   readonly fetchFn: typeof fetch
+  readonly getActiveLockLease: () => IgnitionLockLease | undefined
 }): StackStorage {
   const endpointFor = (key: string) =>
     `${options.basePath}/checkpoints/${encodeURIComponent(options.stationKey)}/${encodeURIComponent(key)}`
@@ -182,21 +233,32 @@ function createGatewayCheckpointStorage(options: {
       return typeof parsed.value === 'string' ? parsed.value : null
     },
     async setItem(key: string, value: string): Promise<void> {
+      const lease = readActiveLeaseForCheckpoint(options.getActiveLockLease, 'write', key)
       const res = await options.fetchFn(endpointFor(key), {
         method: 'PUT',
         credentials: 'same-origin',
-        headers: gatewayHeaders(options.stationKey, options.csrfToken, true),
-        body: JSON.stringify({ value }),
+        headers: gatewayHeaders(options.stationKey, options.csrfToken, true, lease),
+        body: JSON.stringify({
+          value,
+          ...(lease !== undefined
+            ? {
+                lockName: lease.lockName,
+                lockOwnerId: lease.ownerId,
+                lockFenceToken: lease.fenceToken,
+              }
+            : {}),
+        }),
       })
       if (!res.ok) {
         throw new Error(`Gateway checkpoint write failed (HTTP ${res.status}) for "${key}".`)
       }
     },
     async removeItem(key: string): Promise<void> {
+      const lease = readActiveLeaseForCheckpoint(options.getActiveLockLease, 'delete', key)
       const res = await options.fetchFn(endpointFor(key), {
         method: 'DELETE',
         credentials: 'same-origin',
-        headers: gatewayHeaders(options.stationKey, options.csrfToken, false),
+        headers: gatewayHeaders(options.stationKey, options.csrfToken, false, lease),
       })
       if (!res.ok && res.status !== 404) {
         throw new Error(`Gateway checkpoint delete failed (HTTP ${res.status}) for "${key}".`)
@@ -206,14 +268,18 @@ function createGatewayCheckpointStorage(options: {
 }
 
 type RemoteLockOutcome =
-  | { readonly kind: 'remote' }
-  | { readonly kind: 'local-fallback' }
+  | {
+      readonly kind: 'remote'
+      readonly ownerId: string
+      readonly fenceToken: string
+    }
+  | { readonly kind: 'local-fallback'; readonly ownerId: string }
   | { readonly kind: 'denied'; readonly status?: number | undefined; readonly reason: string }
 
 async function acquireRemoteGatewayLock(options: {
   readonly lockUrl: string
   readonly stationKey: string
-  readonly requestOwnerId: string
+  readonly clientNonce: string
   readonly ifAvailable: boolean | undefined
   readonly csrfToken: string | (() => string | undefined) | undefined
   readonly fetchFn: typeof fetch
@@ -225,21 +291,41 @@ async function acquireRemoteGatewayLock(options: {
       credentials: 'same-origin',
       headers: gatewayHeaders(options.stationKey, options.csrfToken, true),
       body: JSON.stringify({
-        ownerId: options.requestOwnerId,
+        ownerId: options.clientNonce,
+        clientNonce: options.clientNonce,
         ifAvailable: options.ifAvailable,
       }),
     })
-    if (res.ok) {
-      return { kind: 'remote' }
+    if (!res.ok) {
+      return {
+        kind: 'denied',
+        status: res.status,
+        reason: `Ignition Gateway denied lock acquisition (HTTP ${res.status}).`,
+      }
     }
-    return {
-      kind: 'denied',
-      status: res.status,
-      reason: `Ignition Gateway denied lock acquisition (HTTP ${res.status}).`,
+    const parsed = (await res.json().catch(() => ({}))) as {
+      readonly ownerId?: unknown
+      readonly fenceToken?: unknown
     }
+    const fenceToken =
+      typeof parsed.fenceToken === 'string' && parsed.fenceToken.trim() !== ''
+        ? parsed.fenceToken.trim()
+        : ''
+    if (fenceToken === '') {
+      return {
+        kind: 'denied',
+        status: res.status,
+        reason: 'Ignition Gateway lock response did not include a server fencing token.',
+      }
+    }
+    const ownerId =
+      typeof parsed.ownerId === 'string' && parsed.ownerId.trim() !== ''
+        ? parsed.ownerId.trim()
+        : options.clientNonce
+    return { kind: 'remote', ownerId, fenceToken }
   } catch (caught: unknown) {
     if (options.allowInsecureLocalLockFallback) {
-      return { kind: 'local-fallback' }
+      return { kind: 'local-fallback', ownerId: options.clientNonce }
     }
     const detail = caught instanceof Error ? caught.message : String(caught)
     return {
@@ -255,7 +341,7 @@ function startLockLeaseRenewal(options: {
   readonly lockName: string
   readonly lockUrl: string
   readonly stationKey: string
-  readonly requestOwnerId: string
+  readonly lease: IgnitionLockLease
   readonly csrfToken: string | (() => string | undefined) | undefined
   readonly fetchFn: typeof fetch
   readonly renewIntervalMs: number
@@ -291,8 +377,11 @@ function startLockLeaseRenewal(options: {
         .fetchFn(`${options.lockUrl}/renew`, {
           method: 'POST',
           credentials: 'same-origin',
-          headers: gatewayHeaders(options.stationKey, options.csrfToken, true),
-          body: JSON.stringify({ ownerId: options.requestOwnerId }),
+          headers: gatewayHeaders(options.stationKey, options.csrfToken, true, options.lease),
+          body: JSON.stringify({
+            ownerId: options.lease.ownerId,
+            fenceToken: options.lease.fenceToken,
+          }),
         })
         .then(
           (res) => {
@@ -330,10 +419,33 @@ function startLockLeaseRenewal(options: {
   }
 }
 
+async function runDevFallbackLock<T>(
+  devFallbackLocks: Set<string>,
+  name: string,
+  ownerId: string,
+  isProbe: boolean,
+  callback: (lock: object | null) => Promise<T> | T,
+): Promise<T> {
+  if (devFallbackLocks.has(name)) {
+    if (isProbe) {
+      return await callback(null)
+    }
+    throw new Error(
+      `Dev fallback lock "${name}" is already held locally; blocking acquisition denied.`,
+    )
+  }
+  devFallbackLocks.add(name)
+  try {
+    return await callback({ name, ownerId })
+  } finally {
+    devFallbackLocks.delete(name)
+  }
+}
+
 function createGatewayLockManager(options: {
   readonly basePath: string
   readonly stationKey: string
-  readonly ownerId: string
+  readonly clientId: string
   readonly csrfToken: string | (() => string | undefined) | undefined
   readonly fetchFn: typeof fetch
   readonly allowInsecureLocalLockFallback: boolean
@@ -341,9 +453,9 @@ function createGatewayLockManager(options: {
   readonly setTimeoutFn: StackRuntimeEnv['setTimeout']
   readonly clearTimeoutFn: StackRuntimeEnv['clearTimeout']
   readonly onLeaseLost?: ((lockName: string, reason: Error) => void) | undefined
+  readonly activeLeases: IgnitionLockLease[]
 }): StackLockManager {
-  const localLocks = new Set<string>()
-  let lockSeq = 0
+  const devFallbackLocks = new Set<string>()
   return {
     async request<T>(
       name: string,
@@ -351,24 +463,15 @@ function createGatewayLockManager(options: {
       callback: (lock: object | null) => Promise<T> | T,
     ): Promise<T> {
       const isProbe = lockOpts.ifAvailable === true
-      if (localLocks.has(name)) {
-        if (isProbe) {
-          return callback(null)
-        }
-        throw new Error(
-          `Ignition Gateway lock "${name}" is already held locally; blocking acquisition denied.`,
-        )
-      }
-      const requestOwnerId = `${options.ownerId}:${++lockSeq}`
+      const clientNonce = `${options.clientId}:${createClientNonce()}`
       const lockUrl = `${options.basePath}/locks/${encodeURIComponent(options.stationKey)}/${encodeURIComponent(name)}`
-      localLocks.add(name)
-      let remoteAcquired = false
+      let remoteLease: IgnitionLockLease | undefined
       let stopRenewal: (() => void) | undefined
       try {
         const outcome = await acquireRemoteGatewayLock({
           lockUrl,
           stationKey: options.stationKey,
-          requestOwnerId,
+          clientNonce,
           ifAvailable: lockOpts.ifAvailable,
           csrfToken: options.csrfToken,
           fetchFn: options.fetchFn,
@@ -380,40 +483,59 @@ function createGatewayLockManager(options: {
           }
           throw new Error(outcome.reason)
         }
-        remoteAcquired = outcome.kind === 'remote'
+        if (outcome.kind === 'local-fallback') {
+          return await runDevFallbackLock(
+            devFallbackLocks,
+            name,
+            outcome.ownerId,
+            isProbe,
+            callback,
+          )
+        }
         const leaseController =
           typeof AbortController !== 'undefined' ? new AbortController() : undefined
-        if (remoteAcquired) {
-          stopRenewal = startLockLeaseRenewal({
-            lockName: name,
-            lockUrl,
-            stationKey: options.stationKey,
-            requestOwnerId,
-            csrfToken: options.csrfToken,
-            fetchFn: options.fetchFn,
-            renewIntervalMs: options.renewIntervalMs,
-            setTimeoutFn: options.setTimeoutFn,
-            clearTimeoutFn: options.clearTimeoutFn,
-            onLeaseLost: (reason) => {
-              leaseController?.abort(reason)
-              options.onLeaseLost?.(name, reason)
-            },
-          })
+        const lease: IgnitionLockLease = {
+          lockName: name,
+          ownerId: outcome.ownerId,
+          fenceToken: outcome.fenceToken,
+          ...(leaseController !== undefined ? { signal: leaseController.signal } : {}),
         }
+        remoteLease = lease
+        options.activeLeases.push(lease)
+        stopRenewal = startLockLeaseRenewal({
+          lockName: name,
+          lockUrl,
+          stationKey: options.stationKey,
+          lease,
+          csrfToken: options.csrfToken,
+          fetchFn: options.fetchFn,
+          renewIntervalMs: options.renewIntervalMs,
+          setTimeoutFn: options.setTimeoutFn,
+          clearTimeoutFn: options.clearTimeoutFn,
+          onLeaseLost: (reason) => {
+            leaseController?.abort(reason)
+            options.onLeaseLost?.(name, reason)
+          },
+        })
         return await callback({
           name,
-          ownerId: requestOwnerId,
+          ownerId: lease.ownerId,
+          fenceToken: lease.fenceToken,
           ...(leaseController !== undefined ? { signal: leaseController.signal } : {}),
         })
       } finally {
         stopRenewal?.()
-        localLocks.delete(name)
-        if (remoteAcquired) {
+        if (remoteLease !== undefined) {
+          const idx = options.activeLeases.indexOf(remoteLease)
+          if (idx >= 0) {
+            options.activeLeases.splice(idx, 1)
+          }
+          const releaseUrl = `${lockUrl}?ownerId=${encodeURIComponent(remoteLease.ownerId)}&fenceToken=${encodeURIComponent(remoteLease.fenceToken)}`
           void options
-            .fetchFn(`${lockUrl}?ownerId=${encodeURIComponent(requestOwnerId)}`, {
+            .fetchFn(releaseUrl, {
               method: 'DELETE',
               credentials: 'same-origin',
-              headers: gatewayHeaders(options.stationKey, options.csrfToken, false),
+              headers: gatewayHeaders(options.stationKey, options.csrfToken, false, remoteLease),
             })
             .catch(() => undefined)
         }
@@ -423,23 +545,29 @@ function createGatewayLockManager(options: {
 }
 
 /**
- * Builds a `StackRuntimeEnv` backed by Ignition 8.3 Gateway SQLite durable checkpoints,
- * Gateway lock leases (with automatic lease renewal), and the Perspective OPC-UA `StackTagBridge`.
+ * Builds an `IgnitionRuntimeEnv` backed by Ignition 8.3 Gateway SQLite durable checkpoints,
+ * server-fenced Gateway lock leases (with automatic renewal and `AbortSignal` loss propagation),
+ * and the Perspective OPC-UA `StackTagBridge`.
  */
-export function createIgnitionRuntimeEnv(options: IgnitionRuntimeEnvOptions): StackRuntimeEnv {
-  const base = defaultStackRuntimeEnv()
+export function createIgnitionRuntimeEnv(options: IgnitionRuntimeEnvOptions): IgnitionRuntimeEnv {
+  const base = defaultStackRuntimeEnv(`ign-${createClientNonce()}`)
   const basePath = normalizePath(options.basePath)
   const fetchFn = options.fetch ?? globalThis.fetch.bind(globalThis)
+  const activeLeases: IgnitionLockLease[] = []
+  const getActiveLockLease = (): IgnitionLockLease | undefined =>
+    activeLeases.length > 0 ? activeLeases[activeLeases.length - 1] : undefined
+
   const storage = createGatewayCheckpointStorage({
     basePath,
     stationKey: options.stationKey,
     csrfToken: options.csrfToken,
     fetchFn,
+    getActiveLockLease,
   })
   const locks = createGatewayLockManager({
     basePath,
     stationKey: options.stationKey,
-    ownerId: base.ownerId,
+    clientId: base.ownerId,
     csrfToken: options.csrfToken,
     fetchFn,
     allowInsecureLocalLockFallback: options.allowInsecureLocalLockFallback === true,
@@ -447,6 +575,7 @@ export function createIgnitionRuntimeEnv(options: IgnitionRuntimeEnvOptions): St
     setTimeoutFn: base.setTimeout,
     clearTimeoutFn: base.clearTimeout,
     onLeaseLost: options.onLeaseLost,
+    activeLeases,
   })
   const gatewayJournalStore = createStackMutationJournalStore({
     ...base,
@@ -459,6 +588,7 @@ export function createIgnitionRuntimeEnv(options: IgnitionRuntimeEnvOptions): St
     storage: () => storage,
     locks: () => locks,
     journalStore: gatewayJournalStore,
+    getActiveLockLease,
     // Ignition Perspective persists checkpoints via Gateway SQLite KV + Gateway station lock leases.
     mutationDurability: 'accept-best-effort',
     tagBridge: options.tagBridge,

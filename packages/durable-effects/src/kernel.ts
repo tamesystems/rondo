@@ -217,11 +217,31 @@ function requireOwnership(store: JournalStore, scopeKey: string) {
   return ownership
 }
 
+function combineAbortSignals(
+  callerSignal: EffectAbortSignal | undefined,
+  ownershipSignal: EffectAbortSignal | undefined,
+): EffectAbortSignal | undefined {
+  if (callerSignal === undefined) {
+    return ownershipSignal
+  }
+  if (ownershipSignal === undefined) {
+    return callerSignal
+  }
+  return {
+    get aborted(): boolean {
+      return callerSignal.aborted || ownershipSignal.aborted
+    },
+    get reason(): unknown {
+      return callerSignal.aborted ? callerSignal.reason : ownershipSignal.reason
+    },
+  }
+}
+
 async function holdDispatchOwnership<T>(
   store: JournalStore,
   scopeKey: string,
   attemptId: string,
-  work: () => Promise<T>,
+  work: (ownershipSignal?: EffectAbortSignal) => Promise<T>,
 ): Promise<T> {
   const ownership = requireOwnership(store, scopeKey)
   return ownership.hold(dispatchOwnershipKey(scopeKey, attemptId), work)
@@ -475,8 +495,9 @@ export async function runDurableEffect<Payload = unknown, Output = unknown>(
     options.store,
     options.scopeKey,
     attemptId,
-    async (): Promise<DurableEffectResult<Payload, Output>> => {
-      assertNotAborted(options.signal)
+    async (ownershipSignal): Promise<DurableEffectResult<Payload, Output>> => {
+      const effectiveSignal = combineAbortSignals(options.signal, ownershipSignal)
+      assertNotAborted(effectiveSignal)
       const claimed = await claimCheckpoint<Payload>(options.store, {
         scopeKey: options.scopeKey,
         attemptId,
@@ -488,14 +509,14 @@ export async function runDurableEffect<Payload = unknown, Output = unknown>(
         nowMs: clock(),
       })
 
-      if (options.signal?.aborted === true) {
+      if (effectiveSignal?.aborted === true) {
         return await finalizeEffectResult(
           options.store,
           claimed,
           {
             outcome: 'rejected',
             dispatch: 'not-sent',
-            error: options.signal.reason,
+            error: effectiveSignal.reason,
             message: 'Effect aborted before dispatch.',
           },
           clock,
@@ -507,7 +528,7 @@ export async function runDurableEffect<Payload = unknown, Output = unknown>(
       const claimedAttempt = mintClaimedAttempt(claimed)
       try {
         try {
-          dispatchResult = await options.dispatch(claimedAttempt, options.signal)
+          dispatchResult = await options.dispatch(claimedAttempt, effectiveSignal)
         } catch (caught: unknown) {
           return await handleThrownDispatch(
             options.store,

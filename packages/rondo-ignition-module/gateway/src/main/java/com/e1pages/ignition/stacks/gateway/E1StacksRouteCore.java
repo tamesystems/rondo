@@ -9,13 +9,14 @@ import java.util.Objects;
 import java.util.Optional;
 
 /**
- * Pure HTTP route controller for {@code /data/e1-stacks/*}. Enforces authenticated sessions and
- * {@code X-CSRF-Token} verification on every state-changing endpoint before delegating to
- * {@link AisProxyClient} and {@link CheckpointStore}.
+ * Pure HTTP route controller for {@code /data/e1-stacks/*}. Enforces authenticated sessions,
+ * {@code X-CSRF-Token} verification, and server-bound lease fencing tokens on state-changing
+ * endpoints before delegating to {@link AisProxyClient} and {@link CheckpointStore}.
  */
 public final class E1StacksRouteCore {
 
   private static final Gson GSON = new Gson();
+  private static final String SESSION_OWNER_SEP = "::";
 
   public record HttpReq(
       String method,
@@ -25,7 +26,34 @@ public final class E1StacksRouteCore {
       String expectedCsrfToken,
       boolean authenticated,
       AisProxyClient.CallerAuth caller,
-      String bodyJson) {}
+      String bodyJson,
+      String lockNameHeader,
+      String lockFenceHeader,
+      String lockOwnerHeader) {
+
+    public HttpReq(
+        String method,
+        String profileHeader,
+        String stationHeader,
+        String csrfHeader,
+        String expectedCsrfToken,
+        boolean authenticated,
+        AisProxyClient.CallerAuth caller,
+        String bodyJson) {
+      this(
+          method,
+          profileHeader,
+          stationHeader,
+          csrfHeader,
+          expectedCsrfToken,
+          authenticated,
+          caller,
+          bodyJson,
+          "",
+          "",
+          "");
+    }
+  }
 
   public record HttpRes(int statusCode, String bodyJson) {
     public static HttpRes ok(String bodyJson) {
@@ -43,6 +71,9 @@ public final class E1StacksRouteCore {
       return json(status, err);
     }
   }
+
+  private record ParsedLeaseFence(
+      boolean requested, String lockName, String ownerId, String fenceToken) {}
 
   private final ProfileRegistry profileRegistry;
   private final AisProxyClient aisProxyClient;
@@ -69,21 +100,26 @@ public final class E1StacksRouteCore {
     String profileId = pickFirstNonBlank(readString(body, "connectionProfile"), req.profileHeader());
     Optional<ConnectionProfileConfig> profileOpt = profileRegistry.find(profileId);
     if (profileOpt.isEmpty()) {
-      return HttpRes.error(404, "PROFILE_NOT_FOUND", "Unknown JDE AIS connection profile: " + profileId);
+      return HttpRes.error(
+          404, "PROFILE_NOT_FOUND", "Unknown JDE AIS connection profile: " + profileId);
     }
     ConnectionProfileConfig profile = profileOpt.get();
     String stationKey = pickFirstNonBlank(readString(body, "stationKey"), req.stationHeader());
-    String lockName = readString(body, "lockName");
-    String lockOwnerId = readString(body, "lockOwnerId");
-    if (!lockName.isEmpty() || !lockOwnerId.isEmpty()) {
+    ParsedLeaseFence fence = readLeaseFence(req, body);
+    if (fence.requested()) {
+      String boundOwner = resolveSessionBoundOwner(req.caller().sessionId(), fence.ownerId());
       if (stationKey.isEmpty()
-          || lockName.isEmpty()
-          || lockOwnerId.isEmpty()
-          || !checkpointStore.isLockHeldBy(stationKey, lockName, lockOwnerId)) {
+          || fence.lockName().isEmpty()
+          || fence.fenceToken().isEmpty()
+          || boundOwner == null
+          || !checkpointStore.isLockHeldByFence(
+              stationKey, fence.lockName(), boundOwner, fence.fenceToken())) {
         return HttpRes.error(
             409,
             "LOCK_LOST",
-            "Station lock '" + lockName + "' is no longer held by this session; dispatch aborted.");
+            "Station lock '"
+                + fence.lockName()
+                + "' is no longer held by this session; dispatch aborted.");
       }
     }
     String kind = readString(body, "kind");
@@ -127,7 +163,8 @@ public final class E1StacksRouteCore {
     String profileId = pickFirstNonBlank(readString(body, "connectionProfile"), req.profileHeader());
     Optional<ConnectionProfileConfig> profileOpt = profileRegistry.find(profileId);
     if (profileOpt.isEmpty()) {
-      return HttpRes.error(404, "PROFILE_NOT_FOUND", "Unknown JDE AIS connection profile: " + profileId);
+      return HttpRes.error(
+          404, "PROFILE_NOT_FOUND", "Unknown JDE AIS connection profile: " + profileId);
     }
     try {
       AisSessionVault.SessionToken token =
@@ -173,9 +210,28 @@ public final class E1StacksRouteCore {
     }
     JsonObject body = parseObject(req.bodyJson());
     if (!body.has("value") || body.get("value").isJsonNull()) {
-      return HttpRes.error(400, "BAD_REQUEST", "Checkpoint payload requires a string 'value' field.");
+      return HttpRes.error(
+          400, "BAD_REQUEST", "Checkpoint payload requires a string 'value' field.");
     }
-    checkpointStore.putCheckpoint(stationKey, storageKey, body.get("value").getAsString());
+    String valueJson = body.get("value").getAsString();
+    ParsedLeaseFence fence = readLeaseFence(req, body);
+    if (fence.requested()) {
+      String boundOwner = resolveSessionBoundOwner(req.caller().sessionId(), fence.ownerId());
+      if (fence.lockName().isEmpty()
+          || fence.fenceToken().isEmpty()
+          || boundOwner == null
+          || !checkpointStore.putCheckpointFenced(
+              stationKey, storageKey, valueJson, fence.lockName(), boundOwner, fence.fenceToken())) {
+        return HttpRes.error(
+            409,
+            "LOCK_LOST",
+            "Station lock '"
+                + fence.lockName()
+                + "' is no longer held by this session; checkpoint write rejected.");
+      }
+    } else {
+      checkpointStore.putCheckpoint(stationKey, storageKey, valueJson);
+    }
     JsonObject out = new JsonObject();
     out.addProperty("ok", true);
     return HttpRes.json(200, out);
@@ -186,7 +242,25 @@ public final class E1StacksRouteCore {
     if (guard != null) {
       return guard;
     }
-    checkpointStore.deleteCheckpoint(stationKey, storageKey);
+    JsonObject body = parseObject(req.bodyJson());
+    ParsedLeaseFence fence = readLeaseFence(req, body);
+    if (fence.requested()) {
+      String boundOwner = resolveSessionBoundOwner(req.caller().sessionId(), fence.ownerId());
+      if (fence.lockName().isEmpty()
+          || fence.fenceToken().isEmpty()
+          || boundOwner == null
+          || !checkpointStore.deleteCheckpointFenced(
+              stationKey, storageKey, fence.lockName(), boundOwner, fence.fenceToken())) {
+        return HttpRes.error(
+            409,
+            "LOCK_LOST",
+            "Station lock '"
+                + fence.lockName()
+                + "' is no longer held by this session; checkpoint delete rejected.");
+      }
+    } else {
+      checkpointStore.deleteCheckpoint(stationKey, storageKey);
+    }
     JsonObject out = new JsonObject();
     out.addProperty("ok", true);
     return HttpRes.json(200, out);
@@ -198,14 +272,22 @@ public final class E1StacksRouteCore {
       return guard;
     }
     JsonObject body = parseObject(req.bodyJson());
-    String ownerId = pickFirstNonBlank(readString(body, "ownerId"), req.caller().sessionId());
-    boolean acquired = checkpointStore.acquireLock(stationKey, lockName, ownerId);
-    if (!acquired) {
-      return HttpRes.error(409, "LOCKED", "Station lock '" + lockName + "' is held by another session.");
+    String clientNonce =
+        pickFirstNonBlank(readString(body, "clientNonce"), readString(body, "ownerId"));
+    String boundOwner = bindSessionOwner(req.caller().sessionId(), clientNonce);
+    Optional<CheckpointStore.LockLease> leaseOpt =
+        checkpointStore.acquireLockLease(stationKey, lockName, boundOwner);
+    if (leaseOpt.isEmpty()) {
+      return HttpRes.error(
+          409, "LOCKED", "Station lock '" + lockName + "' is held by another session.");
     }
+    CheckpointStore.LockLease lease = leaseOpt.get();
     JsonObject out = new JsonObject();
     out.addProperty("acquired", true);
-    out.addProperty("ownerId", ownerId);
+    out.addProperty("lockName", lockName);
+    out.addProperty("ownerId", lease.ownerId());
+    out.addProperty("fenceToken", lease.fenceToken());
+    out.addProperty("expiresAtMs", lease.expiresAtMs());
     return HttpRes.json(200, out);
   }
 
@@ -215,36 +297,67 @@ public final class E1StacksRouteCore {
       return guard;
     }
     JsonObject body = parseObject(req.bodyJson());
-    String ownerId = pickFirstNonBlank(readString(body, "ownerId"), req.caller().sessionId());
-    boolean renewed = checkpointStore.renewLock(stationKey, lockName, ownerId);
+    String fenceToken =
+        pickFirstNonBlank(
+            readString(body, "fenceToken"),
+            pickFirstNonBlank(readString(body, "lockFenceToken"), req.lockFenceHeader()));
+    String rawOwner = pickFirstNonBlank(readString(body, "ownerId"), req.lockOwnerHeader());
+    String boundOwner = resolveSessionBoundOwner(req.caller().sessionId(), rawOwner);
+    boolean renewed =
+        !fenceToken.isEmpty()
+            && boundOwner != null
+            && checkpointStore.renewLock(stationKey, lockName, boundOwner, fenceToken);
     if (!renewed) {
       return HttpRes.error(
-          409, "LOCK_LOST", "Station lock '" + lockName + "' expired or is held by another session.");
+          409,
+          "LOCK_LOST",
+          "Station lock '" + lockName + "' expired or is held by another session.");
     }
     JsonObject out = new JsonObject();
     out.addProperty("renewed", true);
-    out.addProperty("ownerId", ownerId);
+    out.addProperty("ownerId", boundOwner);
+    out.addProperty("fenceToken", fenceToken);
     return HttpRes.json(200, out);
   }
 
   public HttpRes handleReleaseLock(HttpReq req, String stationKey, String lockName) {
-    return handleReleaseLock(req, stationKey, lockName, "");
+    return handleReleaseLock(req, stationKey, lockName, "", "");
   }
 
   public HttpRes handleReleaseLock(
       HttpReq req, String stationKey, String lockName, String queryOwnerId) {
+    return handleReleaseLock(req, stationKey, lockName, queryOwnerId, "");
+  }
+
+  public HttpRes handleReleaseLock(
+      HttpReq req,
+      String stationKey,
+      String lockName,
+      String queryOwnerId,
+      String queryFenceToken) {
     HttpRes guard = enforceSessionAndCsrf(req, true);
     if (guard != null) {
       return guard;
     }
     JsonObject body = parseObject(req.bodyJson());
-    String ownerId =
+    String rawOwner =
         pickFirstNonBlank(
-            queryOwnerId, pickFirstNonBlank(readString(body, "ownerId"), req.caller().sessionId()));
-    checkpointStore.releaseLock(stationKey, lockName, ownerId);
+            queryOwnerId, pickFirstNonBlank(readString(body, "ownerId"), req.lockOwnerHeader()));
+    String fenceToken =
+        pickFirstNonBlank(
+            queryFenceToken,
+            pickFirstNonBlank(readString(body, "fenceToken"), req.lockFenceHeader()));
+    String boundOwner = resolveSessionBoundOwner(req.caller().sessionId(), rawOwner);
+    if (boundOwner != null) {
+      if (!fenceToken.isEmpty()) {
+        checkpointStore.releaseLock(stationKey, lockName, boundOwner, fenceToken);
+      } else {
+        checkpointStore.releaseLock(stationKey, lockName, boundOwner);
+      }
+    }
     JsonObject out = new JsonObject();
     out.addProperty("released", true);
-    out.addProperty("ownerId", ownerId);
+    out.addProperty("ownerId", boundOwner != null ? boundOwner : "");
     return HttpRes.json(200, out);
   }
 
@@ -299,7 +412,8 @@ public final class E1StacksRouteCore {
             : "E1STACKS_ORCH_STACKLIST";
     try {
       AisProxyClient.ProxyReply reply =
-          aisProxyClient.invokeOrchestration(profile, req.caller(), "catalog", catalogOrch, payload);
+          aisProxyClient.invokeOrchestration(
+              profile, req.caller(), "catalog", catalogOrch, payload);
       return new HttpRes(reply.statusCode(), reply.bodyJson());
     } catch (AisProxyClient.AisSessionExpiredException ex) {
       return HttpRes.error(444, "SESSION_EXPIRED", ex.getMessage());
@@ -310,9 +424,59 @@ public final class E1StacksRouteCore {
     }
   }
 
+  private static ParsedLeaseFence readLeaseFence(HttpReq req, JsonObject body) {
+    String lockName = pickFirstNonBlank(readString(body, "lockName"), req.lockNameHeader());
+    String fenceToken =
+        pickFirstNonBlank(
+            readString(body, "lockFenceToken"),
+            pickFirstNonBlank(readString(body, "fenceToken"), req.lockFenceHeader()));
+    String ownerId = pickFirstNonBlank(readString(body, "lockOwnerId"), req.lockOwnerHeader());
+    boolean requested = !lockName.isEmpty() || !fenceToken.isEmpty() || !ownerId.isEmpty();
+    return new ParsedLeaseFence(requested, lockName, ownerId, fenceToken);
+  }
+
+  /**
+   * Binds a client-provided nonce/owner string strictly to the authenticated Perspective session ID
+   * so two sessions with identical client labels (for example, {@code frame-2}) can never collide.
+   */
+  private static String bindSessionOwner(String sessionId, String rawClientNonce) {
+    String cleanSession = sessionId != null && !sessionId.isBlank() ? sessionId.trim() : "anonymous";
+    String prefix = cleanSession + SESSION_OWNER_SEP;
+    String cleanNonce = rawClientNonce != null ? rawClientNonce.trim() : "";
+    if (cleanNonce.isEmpty()) {
+      return prefix + "session";
+    }
+    if (cleanNonce.startsWith(prefix) && cleanNonce.length() > prefix.length()) {
+      return cleanNonce;
+    }
+    return prefix + cleanNonce;
+  }
+
+  /**
+   * Resolves an owner string against the caller's authenticated session ID. Returns {@code null} if
+   * the caller supplied an already-bound owner string belonging to a DIFFERENT session.
+   */
+  private static String resolveSessionBoundOwner(String sessionId, String rawOwner) {
+    String cleanSession = sessionId != null && !sessionId.isBlank() ? sessionId.trim() : "anonymous";
+    String prefix = cleanSession + SESSION_OWNER_SEP;
+    String cleanOwner = rawOwner != null ? rawOwner.trim() : "";
+    if (cleanOwner.isEmpty()) {
+      return prefix + "session";
+    }
+    if (cleanOwner.startsWith(prefix)) {
+      return cleanOwner;
+    }
+    if (cleanOwner.contains(SESSION_OWNER_SEP)) {
+      // Explicit cross-session owner prefix — reject fail-closed.
+      return null;
+    }
+    return prefix + cleanOwner;
+  }
+
   private static HttpRes enforceSessionAndCsrf(HttpReq req, boolean mutating) {
     if (!req.authenticated() || req.caller() == null) {
-      return HttpRes.error(401, "UNAUTHENTICATED", "An authenticated Ignition Perspective session is required.");
+      return HttpRes.error(
+          401, "UNAUTHENTICATED", "An authenticated Ignition Perspective session is required.");
     }
     if (mutating) {
       String expected = req.expectedCsrfToken();

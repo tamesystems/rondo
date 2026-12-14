@@ -498,8 +498,9 @@ export const MUTANTS: Mutant[] = [
   {
     name: 'wave0: Ignition Gateway lock fails open on non-OK HTTP status',
     file: 'packages/rondo-ignition-web/src/runtime-env.ts',
-    find: "    if (res.ok) {\n      return { kind: 'remote' }\n    }",
-    replace: "    if (res.status !== 409) {\n      return { kind: 'remote' }\n    }",
+    find: "    if (!res.ok) {\n      return {\n        kind: 'denied',\n        status: res.status,\n        reason: `Ignition Gateway denied lock acquisition (HTTP ${res.status}).`,\n      }\n    }",
+    replace:
+      "    if (res.status === 409) {\n      return {\n        kind: 'denied',\n        status: res.status,\n        reason: `Ignition Gateway denied lock acquisition (HTTP ${res.status}).`,\n      }\n    }",
   },
   {
     name: 'wave0: moveBlockToContainer ignores split descendant guard',

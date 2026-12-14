@@ -29,6 +29,7 @@ export {
   type IgnitionGatewayClientOptions,
   type IgnitionGatewayEnterpriseOne,
   type IgnitionGatewayHealth,
+  type IgnitionLockLease,
   type IgnitionReauthCredentials,
 } from './ignition-gateway-client.ts'
 

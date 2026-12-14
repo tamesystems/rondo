@@ -1,5 +1,20 @@
 import { CheckpointWriteError } from './errors.ts'
-import type { JournalDispatchOwnership } from './types.ts'
+import type { EffectAbortSignal, JournalDispatchOwnership } from './types.ts'
+
+function extractLockSignal(lock: unknown): EffectAbortSignal | undefined {
+  if (typeof lock !== 'object' || lock === null || !('signal' in lock)) {
+    return undefined
+  }
+  const candidate = (lock as { readonly signal?: unknown }).signal
+  if (
+    typeof candidate === 'object' &&
+    candidate !== null &&
+    typeof (candidate as { readonly aborted?: unknown }).aborted === 'boolean'
+  ) {
+    return candidate as EffectAbortSignal
+  }
+  return undefined
+}
 
 /**
  * Minimal lock manager interface accepted by backend-scoped dispatch ownership adapters.
@@ -39,10 +54,10 @@ export function createInProcessDispatchOwnership(
 ): JournalDispatchOwnership {
   const active = backingCounts ?? new Map<string, number>()
   return {
-    async hold<T>(key: string, work: () => Promise<T>): Promise<T> {
+    async hold<T>(key: string, work: (signal?: EffectAbortSignal) => Promise<T>): Promise<T> {
       active.set(key, (active.get(key) ?? 0) + 1)
       try {
-        return await work()
+        return await work(undefined)
       } finally {
         const count = active.get(key) ?? 0
         if (count <= 1) {
@@ -88,7 +103,7 @@ export function createLockManagerDispatchOwnership(
   const handleLocal = createInProcessDispatchOwnership(handleCounts)
 
   return {
-    hold<T>(key: string, work: () => Promise<T>): Promise<T> {
+    hold<T>(key: string, work: (signal?: EffectAbortSignal) => Promise<T>): Promise<T> {
       const locks = options.locks()
       if (locks !== undefined) {
         return locks.request(
@@ -100,7 +115,8 @@ export function createLockManagerDispatchOwnership(
                 `Exclusive dispatch ownership lock "${options.lockPrefix}${key}" was denied.`,
               )
             }
-            return handleLocal.hold(key, work)
+            const lockSignal = extractLockSignal(lock)
+            return handleLocal.hold(key, () => work(lockSignal))
           },
         )
       }

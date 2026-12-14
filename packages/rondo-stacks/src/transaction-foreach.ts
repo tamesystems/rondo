@@ -32,7 +32,7 @@ import {
 import { buildOrchestrationPayload, validateRepeatingPayloadLimits } from './payload.ts'
 import { freezeJsonClone } from './prepared-dispatch.ts'
 import type { OrchestrationBinding, TransactionStepSpec } from './spec.ts'
-import type { TransactionExecutionHooks } from './transaction-runner.ts'
+import { checkStepSendBarrier, type TransactionExecutionHooks } from './transaction-runner.ts'
 
 // Bounded `forEach` (with parent container keys & temp->server ID mapping) and independently
 // recoverable `printLabel` steps for durable transactions (Wave 2.3 / R5.3).
@@ -687,6 +687,7 @@ async function dispatchSingleForEachUnit(options: {
       isRejectedError: isThrownNotSentRejection,
       dispatch: async (
         attempt,
+        signal,
       ): Promise<
         DispatchResult<
           InvokeBindingReplied & {
@@ -695,12 +696,9 @@ async function dispatchSingleForEachUnit(options: {
           }
         >
       > => {
-        if (hooks.beforeStepSend !== undefined && !hooks.beforeStepSend()) {
-          return {
-            outcome: 'rejected',
-            dispatch: 'not-sent',
-            message: 'Session changed before sending.',
-          }
+        const preCommitAbort = checkStepSendBarrier(hooks, signal)
+        if (preCommitAbort !== undefined) {
+          return preCommitAbort
         }
         try {
           const committed = await commitClaimedForEachUnitInRun({
@@ -721,6 +719,10 @@ async function dispatchSingleForEachUnit(options: {
             error: commitError,
             message: commitError instanceof Error ? commitError.message : String(commitError),
           }
+        }
+        const postCommitAbort = checkStepSendBarrier(hooks, signal)
+        if (postCommitAbort !== undefined) {
+          return postCommitAbort
         }
         const invoked =
           binding.mode === 'mutation'
@@ -837,6 +839,9 @@ export async function executeForEachStep(
 
   const total = currentRun.steps[stepIndex]?.subUnits?.length ?? 0
   for (let u = 0; u < total; u += 1) {
+    if (hooks.beforeStepSend !== undefined && !hooks.beforeStepSend()) {
+      return haltStep(currentRun, stepIndex, false, 'Session changed before sending.', hooks)
+    }
     const unitRes = await dispatchSingleForEachUnit({
       run: currentRun,
       stepIndex,
@@ -1028,13 +1033,10 @@ async function dispatchPhysicalPrintEffect(options: {
     clock: hooks.env.now,
     createId: () => createUniqueToken('txp-rev'),
     isRejectedError: isThrownNotSentRejection,
-    dispatch: async (attempt) => {
-      if (hooks.beforeStepSend !== undefined && !hooks.beforeStepSend()) {
-        return {
-          outcome: 'rejected',
-          dispatch: 'not-sent',
-          message: 'Session changed before sending.',
-        }
+    dispatch: async (attempt, signal) => {
+      const preCommitAbort = checkStepSendBarrier(hooks, signal)
+      if (preCommitAbort !== undefined) {
+        return preCommitAbort
       }
       const claimed = updateJournalStep(
         run,
@@ -1063,6 +1065,10 @@ async function dispatchPhysicalPrintEffect(options: {
           error: commitError,
           message: commitError instanceof Error ? commitError.message : String(commitError),
         }
+      }
+      const postCommitAbort = checkStepSendBarrier(hooks, signal)
+      if (postCommitAbort !== undefined) {
+        return postCommitAbort
       }
       try {
         await invokePermittedLabelPrint(

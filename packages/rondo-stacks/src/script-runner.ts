@@ -58,6 +58,8 @@ export interface ScriptHostBridge {
   readonly navigate: (cardId: string) => void
   readonly openE1App?: ((request: E1AppLaunchRequest) => boolean) | undefined
   readonly item?: Readonly<Record<string, unknown>> | undefined
+  /** Optional ticket/lease liveness barrier checked before every script mutation send. */
+  readonly beforeSend?: (() => boolean) | undefined
 }
 
 export interface ScriptExecutionResult {
@@ -180,6 +182,7 @@ async function invokeDurableScriptMutation(options: {
   const dispatched = await dispatchPreparedMutation<InvokeBindingReplied>({
     unit,
     env: bridge.env,
+    beforeSend: bridge.beforeSend,
     send: async (attempt) => {
       const invoked = await invokeMutation(bridge.enterpriseOne, binding, resolvedInputs, attempt, {
         preparedPayload: payload,

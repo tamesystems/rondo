@@ -135,8 +135,10 @@ export async function addSessionNativeAttachmentNote(
     mode: 'mutation',
     inputsSummary: `${structure}(${keyValues.join('|')})`,
     failureHeadline: 'Could not save attachment note',
-    invoke: (attempt) =>
-      invokePermittedMediaAddText(e1.client, structure, keyValues, trimmed, attempt),
+    invoke: (attempt, ticket) => {
+      const activeE1 = ticket.e1 ?? e1
+      return invokePermittedMediaAddText(activeE1.client, structure, keyValues, trimmed, attempt)
+    },
     classifyResult: (reply) =>
       mapMediaObjectOutcome(
         classifyMediaObjectTextReply(reply),
@@ -178,9 +180,10 @@ export async function uploadSessionNativeAttachmentFile(
     mode: 'mutation',
     inputsSummary: `${structure}(${keyValues.join('|')}) · ${file.fileName}`,
     failureHeadline: 'Could not upload attachment',
-    invoke: (attempt) =>
-      invokePermittedMediaUpload(
-        e1.client,
+    invoke: (attempt, ticket) => {
+      const activeE1 = ticket.e1 ?? e1
+      return invokePermittedMediaUpload(
+        activeE1.client,
         {
           moStructure: structure,
           moKey: keyValues,
@@ -189,7 +192,8 @@ export async function uploadSessionNativeAttachmentFile(
           bytes: file.bytes,
         },
         attempt,
-      ),
+      )
+    },
     classifyResult: (uploaded) =>
       mapMediaObjectOutcome(
         uploaded,
@@ -318,7 +322,15 @@ export async function uploadSessionBinaryAttachment(
   if (binding === undefined) {
     return
   }
+  const startBranch = host.getActiveBranchPlant?.()
   const contentBase64 = await readFileAsBase64(options.file)
+  if (
+    host.isDisposed() ||
+    host.getSpec() !== spec ||
+    host.getActiveBranchPlant?.() !== startBranch
+  ) {
+    return
+  }
   const resolvedBase = resolveInputs(options.inputs, host.context())
   const uploadAction: CallAction = {
     type: 'callOrchestration',
@@ -366,15 +378,18 @@ export async function sendSessionEmailSummary(
     mode: binding.mode,
     inputsSummary: summarizeInputs(inputs),
     failureHeadline: 'Could not send summary email',
-    invoke: async (attempt) => {
+    invoke: async (attempt, ticket) => {
+      const activeE1 = ticket.e1 ?? e1
       const invoked =
         binding.mode === 'mutation'
-          ? await invokeMutation(e1, binding, inputs, attempt)
-          : await invokeQuery(e1, binding, inputs)
+          ? await invokeMutation(activeE1, binding, inputs, attempt)
+          : await invokeQuery(activeE1, binding, inputs)
       if (invoked.kind === 'thrown') {
         throw invoked.error
       }
-      host.setLastResponse(invoked.reply)
+      ticket.commit(() => {
+        host.setLastResponse(invoked.reply)
+      })
       return invoked
     },
     classifyResult: (invoked) => invoked.outcome,

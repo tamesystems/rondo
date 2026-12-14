@@ -261,8 +261,14 @@ public final class E1StacksGatewayHook extends AbstractGatewayModuleHook {
                     req -> {
                       HttpServletRequest servletReq = ctx.getRequest();
                       String ownerId = servletReq != null ? servletReq.getParameter("ownerId") : "";
+                      String fenceToken =
+                          servletReq != null ? servletReq.getParameter("fenceToken") : "";
                       return routeCore.handleReleaseLock(
-                          req, ctx.getParameter("station"), ctx.getParameter("name"), ownerId);
+                          req,
+                          ctx.getParameter("station"),
+                          ctx.getParameter("name"),
+                          ownerId,
+                          fenceToken);
                     }))
         .mount();
 
@@ -339,6 +345,9 @@ public final class E1StacksGatewayHook extends AbstractGatewayModuleHook {
     String profileHeader =
         servletReq != null ? servletReq.getHeader("X-E1-Connection-Profile") : "";
     String stationHeader = servletReq != null ? servletReq.getHeader("X-E1-Station-Key") : "";
+    String lockNameHeader = servletReq != null ? servletReq.getHeader("X-E1-Lock-Name") : "";
+    String lockFenceHeader = servletReq != null ? servletReq.getHeader("X-E1-Lock-Fence") : "";
+    String lockOwnerHeader = servletReq != null ? servletReq.getHeader("X-E1-Lock-Owner") : "";
     String body =
         ctx.getMethod() == HttpMethod.POST || ctx.getMethod() == HttpMethod.PUT
             ? ctx.readBody()
@@ -355,7 +364,10 @@ public final class E1StacksGatewayHook extends AbstractGatewayModuleHook {
         expectedCsrf,
         authenticated,
         caller,
-        body);
+        body,
+        lockNameHeader,
+        lockFenceHeader,
+        lockOwnerHeader);
   }
 
   private static String readCsrfCookie(HttpServletRequest req) {

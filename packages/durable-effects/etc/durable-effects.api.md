@@ -329,7 +329,7 @@ export const JOURNAL_RECORD_VERSION: JournalRecordVersion;
 
 // @public
 export interface JournalDispatchOwnership {
-    hold<T>(key: string, work: () => Promise<T>): Promise<T>;
+    hold<T>(key: string, work: (signal?: EffectAbortSignal) => Promise<T>): Promise<T>;
     isHeld(key: string): boolean | Promise<boolean>;
 }
 

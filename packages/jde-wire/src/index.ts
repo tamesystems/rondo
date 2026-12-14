@@ -70,6 +70,21 @@ export type {
   JdeReplyPolicy,
   JdeReplyStatus,
 } from './reply.ts'
+export {
+  classifyFormServiceReply,
+  classifyMediaObjectTextReply,
+  classifyMediaObjectUploadReply,
+  classifyUbeSubmitReply,
+  combineServletEvidence,
+  parseValidUbeJobNumber,
+} from './servlet-evidence.ts'
+export type {
+  FormServiceEvidenceHints,
+  MediaObjectWriteOutcome,
+  ServletEndpointEvidence,
+  ServletEvidenceMessages,
+  ServletWriteOutcome,
+} from './servlet-evidence.ts'
 export { isStandardSchema, validateSync } from './standard-schema.ts'
 export type {
   StandardSchemaV1,

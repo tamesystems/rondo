@@ -22,7 +22,13 @@ import {
   readFiniteNumber,
 } from './runtime.ts'
 import type { BinaryFileLike } from './transport-types.ts'
-import { classifyMutationOutcome, type InputsPayload, type NameValue } from '@tamesystems/jde-wire'
+import {
+  classifyMediaObjectTextReply,
+  classifyMediaObjectUploadReply,
+  type InputsPayload,
+  type MediaObjectWriteOutcome,
+  type NameValue,
+} from '@tamesystems/jde-wire'
 
 /**
  * AIS v2 Media Object list servlet path (`/file/list.ais`).
@@ -86,16 +92,8 @@ export interface MediaObjectUploadRequest {
   readonly itemName?: string | undefined
 }
 
-/**
- * Positive-evidence write classification for Media Object upload and note mutations.
- *
- * @public
- */
-export interface MediaObjectWriteOutcome {
-  readonly outcome: 'confirmed' | 'rejected' | 'uncertain'
-  readonly sequence?: number | undefined
-  readonly message?: string | undefined
-}
+export { classifyMediaObjectTextReply, classifyMediaObjectUploadReply }
+export type { MediaObjectWriteOutcome }
 
 /**
  * Normalized result returned by `uploadMediaObjectFile`.
@@ -265,155 +263,6 @@ export async function addMediaObjectText(
     { ...buildMediaObjectPayload(moStructure, moKey), inputText },
     { version: SERVICE_VERSION_2 },
   )
-}
-
-function extractPositiveSequence(reply: unknown): number | undefined {
-  if (!isPlainRecord(reply)) {
-    return undefined
-  }
-  const sequence = readFiniteNumber(reply['sequence'])
-  return sequence !== undefined && Number.isInteger(sequence) && sequence >= 1
-    ? sequence
-    : undefined
-}
-
-function checkMediaObjectWirePrecondition(
-  reply: unknown,
-  rejectFallback: string,
-  uncertainFallback: string,
-):
-  | { readonly settled: MediaObjectWriteOutcome }
-  | { readonly wireConfirmed: boolean; readonly wireMessage?: string | undefined } {
-  const wire = classifyMutationOutcome(reply)
-  if (wire.outcome === 'rejected') {
-    return { settled: { outcome: 'rejected', message: wire.message ?? rejectFallback } }
-  }
-  if (wire.replyStatus !== 'ok') {
-    return { settled: { outcome: 'uncertain', message: wire.message ?? uncertainFallback } }
-  }
-  return { wireConfirmed: wire.outcome === 'confirmed', wireMessage: wire.message }
-}
-
-function buildConfirmedMediaOutcome(
-  sequence: number | undefined,
-  message: string | undefined,
-): MediaObjectWriteOutcome {
-  return {
-    outcome: 'confirmed',
-    ...(sequence !== undefined ? { sequence } : {}),
-    ...(message !== undefined ? { message } : {}),
-  }
-}
-
-const EXPLICIT_MEDIA_FAILURE_STATUSES: ReadonlySet<string> = new Set([
-  'fail',
-  'failed',
-  'failure',
-  'error',
-  'false',
-  'rejected',
-])
-
-function classifyExplicitMediaStatusFlag(
-  raw: unknown,
-  fallbackReject: string,
-  fallbackUncertain: string,
-): 'positive' | 'absent' | MediaObjectWriteOutcome {
-  if (raw === undefined) {
-    return 'absent'
-  }
-  if (raw === true) {
-    return 'positive'
-  }
-  if (raw === false) {
-    return { outcome: 'rejected', message: fallbackReject }
-  }
-  if (typeof raw === 'string') {
-    const normalized = raw.trim().toLowerCase()
-    if (normalized === 'success' || normalized === 'ok' || normalized === 'true') {
-      return 'positive'
-    }
-    if (EXPLICIT_MEDIA_FAILURE_STATUSES.has(normalized)) {
-      return { outcome: 'rejected', message: fallbackReject }
-    }
-  }
-  return { outcome: 'uncertain', message: fallbackUncertain }
-}
-
-/**
- * Classifies a `/file/upload.ais` reply fail-closed: requires positive confirmation evidence
- * (a 1-based F00165 `sequence`, `fileUploaded: true`, or an explicit JDE mutation ack) with no
- * error, warning, truncation, expiry, or contradictory `fileUploaded` signals.
- *
- * @public
- */
-export function classifyMediaObjectUploadReply(reply: unknown): MediaObjectWriteOutcome {
-  const pre = checkMediaObjectWirePrecondition(
-    reply,
-    'JD Edwards rejected the Media Object upload.',
-    'JD Edwards did not confirm the Media Object upload.',
-  )
-  if ('settled' in pre) {
-    return pre.settled
-  }
-  const rec = isPlainRecord(reply) ? reply : undefined
-  const uploadStatus = classifyExplicitMediaStatusFlag(
-    rec?.['fileUploaded'],
-    readDisplayString(rec?.['message']) ||
-      'JD Edwards reported that the Media Object file was not uploaded.',
-    'JD Edwards returned an ambiguous Media Object upload status.',
-  )
-  if (typeof uploadStatus === 'object') {
-    return uploadStatus
-  }
-  const sequence = extractPositiveSequence(reply)
-  if (pre.wireConfirmed || sequence !== undefined || uploadStatus === 'positive') {
-    return buildConfirmedMediaOutcome(sequence, pre.wireMessage)
-  }
-  return {
-    outcome: 'uncertain',
-    message:
-      pre.wireMessage ??
-      'JD Edwards returned a reply without Media Object upload confirmation evidence.',
-  }
-}
-
-/**
- * Classifies a `/file/addtext.ais` reply fail-closed: requires positive confirmation evidence
- * (`addTextStatus: "Success"`, a 1-based `sequence`, or an explicit JDE mutation ack) with no
- * error, warning, truncation, expiry, or contradictory `addTextStatus` signals.
- *
- * @public
- */
-export function classifyMediaObjectTextReply(reply: unknown): MediaObjectWriteOutcome {
-  const pre = checkMediaObjectWirePrecondition(
-    reply,
-    'JD Edwards rejected the Media Object note.',
-    'JD Edwards did not confirm the Media Object note.',
-  )
-  if ('settled' in pre) {
-    return pre.settled
-  }
-  const rec = isPlainRecord(reply) ? reply : undefined
-  const addTextStatus = classifyExplicitMediaStatusFlag(
-    rec?.['addTextStatus'],
-    readDisplayString(rec?.['message']) ||
-      'JD Edwards reported that the Media Object note was not saved.',
-    'JD Edwards returned an ambiguous Media Object note status.',
-  )
-  if (typeof addTextStatus === 'object') {
-    return addTextStatus
-  }
-  const sequence = extractPositiveSequence(reply)
-  if (pre.wireConfirmed || sequence !== undefined || addTextStatus === 'positive') {
-    return buildConfirmedMediaOutcome(sequence, pre.wireMessage)
-  }
-  return {
-    outcome: 'uncertain',
-    message:
-      pre.wireMessage ??
-      'JD Edwards returned a reply without Media Object note confirmation evidence.',
-  }
 }
 
 /**

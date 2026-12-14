@@ -19,6 +19,7 @@ import {
   type ClaimRequest,
   type ClearRecordOptions,
   type DurabilityTier,
+  type EffectAbortSignal,
   type EffectOutcome,
   type JournalDispatchOwnership,
   type JournalRecord,
@@ -399,9 +400,9 @@ export function createTracingJournalStore(
   }
 
   const tracedOwnership: JournalDispatchOwnership = {
-    async hold<T>(key: string, work: () => Promise<T>): Promise<T> {
+    async hold<T>(key: string, work: (signal?: EffectAbortSignal) => Promise<T>): Promise<T> {
       const { scopeKey, attemptId } = parseDispatchOwnershipKey(key)
-      return await inner.ownership.hold(key, async () => {
+      return await inner.ownership.hold(key, async (signal) => {
         record({
           op: 'ownership-acquire',
           scopeKey,
@@ -409,7 +410,7 @@ export function createTracingJournalStore(
           outcome: 'ok',
         })
         try {
-          return await work()
+          return await work(signal)
         } finally {
           record({
             op: 'ownership-release',

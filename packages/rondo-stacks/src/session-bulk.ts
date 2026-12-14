@@ -256,7 +256,19 @@ async function dispatchDurableBulkRow(options: {
       clock: host.env.now,
       createId: () => createUniqueToken('bl-rev'),
       isRejectedError: isThrownNotSentRejection,
-      dispatch: async (attempt): Promise<DispatchResult<InvokeBindingReplied>> => {
+      dispatch: async (attempt, signal): Promise<DispatchResult<InvokeBindingReplied>> => {
+        if (signal?.aborted === true) {
+          abortedBeforeSend = true
+          return {
+            outcome: 'rejected',
+            dispatch: 'not-sent',
+            error: signal.reason,
+            message:
+              signal.reason instanceof Error
+                ? signal.reason.message
+                : 'Active lock lease aborted before sending.',
+          }
+        }
         if (!ticket.isCurrent()) {
           abortedBeforeSend = true
           return {
