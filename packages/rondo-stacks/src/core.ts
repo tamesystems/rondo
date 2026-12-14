@@ -210,6 +210,24 @@ export {
   type EvalContext,
 } from './eval.ts'
 export {
+  validateValue,
+  type ValidationSeverity,
+  type ValueValidationIssue,
+  type ValueValidationRule,
+} from './field-rules.ts'
+export {
+  aggregate,
+  decimalAdd,
+  decimalDiv,
+  decimalMul,
+  decimalSub,
+  normalizeDecimal,
+  parseDecimal,
+  parseDecimalNumber,
+  type ParsedDecimal,
+  type ParseDecimalOptions,
+} from './values.ts'
+export {
   applyColumnMapping,
   parseCsvMatrix,
   parseCsvRecords,

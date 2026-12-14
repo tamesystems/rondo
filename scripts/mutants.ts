@@ -276,15 +276,15 @@ export const MUTANTS: Mutant[] = [
   },
   {
     name: 'stacks: session number max bound ignored',
-    file: 'packages/rondo-stacks/src/session-helpers.ts',
-    find: 'if (field.max !== undefined && parsed > field.max) {',
+    file: 'packages/rondo-stacks/src/field-rules.ts',
+    find: 'if (rule.max !== undefined && parsed.value > rule.max) {',
     replace: 'if (false) {',
   },
   {
     name: 'stacks: session textarea maxLength ignored',
-    file: 'packages/rondo-stacks/src/session-helpers.ts',
-    find: 'return formatDisplayValue(raw).length > field.maxLength',
-    replace: 'return false',
+    file: 'packages/rondo-stacks/src/field-rules.ts',
+    find: 'if (measured <= rule.maxLength) {',
+    replace: 'if (true) {',
   },
   {
     name: 'stacks: urlParams allowlist bypassed',

@@ -3,6 +3,7 @@ import { assertNever, jdeEquals, type EnterpriseUser } from '@tamesystems/rondo-
 import { classifyTemplateToken, TEMPLATE_TOKEN_RE } from './binding-refs.ts'
 import type { TagQuality, TagSnapshot } from './ignition-tags.ts'
 import type { BindingExpr, PredicateExpr, TagBindingSpec } from './spec.ts'
+import { parseDecimal } from './values.ts'
 
 // Zero-dependency, strict-CSP-safe evaluator for Tier 1 declarative bindings and predicates.
 // Never uses `eval` or `new Function`, and blocks prototype-chain traversal on every path lookup.
@@ -141,20 +142,20 @@ function resolveTemplateToken(token: string, ctx: EvalContext): string {
 }
 
 function compareNumbers(op: 'gt' | 'gte' | 'lt' | 'lte', left: unknown, right: unknown): boolean {
-  const a = Number(left)
-  const b = Number(right)
-  if (Number.isNaN(a) || Number.isNaN(b)) {
+  const a = parseDecimal(left, { allowCurrencyAndCommas: true })
+  const b = parseDecimal(right, { allowCurrencyAndCommas: true })
+  if (a.kind !== 'number' || b.kind !== 'number') {
     return false
   }
   switch (op) {
     case 'gt':
-      return a > b
+      return a.value > b.value
     case 'gte':
-      return a >= b
+      return a.value >= b.value
     case 'lt':
-      return a < b
+      return a.value < b.value
     case 'lte':
-      return a <= b
+      return a.value <= b.value
     default:
       return assertNever(op)
   }

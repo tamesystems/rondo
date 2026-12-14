@@ -131,6 +131,8 @@ const PURE_STACK_FILES: ReadonlySet<string> = new Set([
   'packages/rondo-stacks/src/stack-ir.ts',
   'packages/rondo-stacks/src/session-fsm.ts',
   'packages/rondo-stacks/src/eval.ts',
+  'packages/rondo-stacks/src/field-rules.ts',
+  'packages/rondo-stacks/src/values.ts',
   'packages/rondo-stacks/src/ignition-tags.ts',
   'packages/rondo-stacks/src/jde-catalog.ts',
   'packages/rondo-stacks/src/jde-metadata.ts',

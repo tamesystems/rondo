@@ -2,12 +2,21 @@ import { isJdeUnsetDate, parseJdeDateIso } from '@tamesystems/rondo-host'
 
 import { classifyTemplateToken, TEMPLATE_TOKEN_RE } from './binding-refs.ts'
 import { formatDisplayValue, readPath } from './eval.ts'
+import { validateValue } from './field-rules.ts'
 import {
   formatLocalizedJdeDate,
   formatLocalizedJdeNumber,
   type JdeLocalePreferences,
 } from './i18n.ts'
 import type { ColumnFormat, ColumnFormulaSpec, MetricAggregate, TableColumnSpec } from './spec.ts'
+import {
+  aggregate,
+  decimalAdd,
+  decimalDiv,
+  decimalMul,
+  decimalSub,
+  parseDecimalNumber,
+} from './values.ts'
 
 export type SortDirection = 'asc' | 'desc'
 
@@ -16,16 +25,8 @@ export interface TableSortState {
   readonly dir: SortDirection
 }
 
-const NUMERIC_TEXT = /^-?\$?\s*\d{1,3}(?:,\d{3})*(?:\.\d+)?$|^-?\$?\s*\d+(?:\.\d+)?$/
-
 function parseComparableNumber(text: string): number | undefined {
-  const trimmed = text.trim()
-  if (!NUMERIC_TEXT.test(trimmed)) {
-    return undefined
-  }
-  const normalized = trimmed.replaceAll(/[$,\s]/g, '')
-  const num = Number(normalized)
-  return Number.isFinite(num) ? num : undefined
+  return parseDecimalNumber(text, { allowCurrencyAndCommas: true })
 }
 
 function computeFormula(
@@ -39,13 +40,13 @@ function computeFormula(
   }
   switch (formula.op) {
     case 'add':
-      return left + right
+      return decimalAdd(left, right)
     case 'sub':
-      return left - right
+      return decimalSub(left, right)
     case 'mul':
-      return left * right
+      return decimalMul(left, right)
     case 'div':
-      return right === 0 ? undefined : left / right
+      return decimalDiv(left, right)
   }
 }
 
@@ -270,33 +271,19 @@ function readMetricRowNumber(
 /** Computes a pure client-side KPI aggregate (`count`, `sum`, `avg`, `min`, `max`) over table rows or row formulas. */
 export function computeMetricValue(
   rows: readonly Readonly<Record<string, unknown>>[],
-  aggregate: MetricAggregate,
+  aggregateOp: MetricAggregate,
   fieldKey?: string,
   formula?: ColumnFormulaSpec,
 ): number {
-  if (aggregate === 'count') {
+  if (aggregateOp === 'count') {
     return rows.length
   }
   if (formula === undefined && (!fieldKey || fieldKey.trim() === '')) {
     return 0
   }
-  const nums: number[] = []
-  for (const row of rows) {
-    const parsed = readMetricRowNumber(row, fieldKey, formula)
-    if (parsed !== undefined) {
-      nums.push(parsed)
-    }
-  }
-  if (nums.length === 0) {
-    return 0
-  }
-  if (aggregate === 'sum') {
-    return nums.reduce((acc, val) => acc + val, 0)
-  }
-  if (aggregate === 'avg') {
-    return nums.reduce((acc, val) => acc + val, 0) / nums.length
-  }
-  return aggregate === 'min' ? Math.min(...nums) : Math.max(...nums)
+  return aggregate(rows, aggregateOp, (row) => readMetricRowNumber(row, fieldKey, formula), {
+    allowCurrencyAndCommas: true,
+  })
 }
 
 export interface PaginatedSlice<T> {
@@ -461,18 +448,7 @@ function excelNumberFormat(column: TableColumnSpec): string {
 }
 
 function parseExportNumber(raw: unknown): number | undefined {
-  if (typeof raw === 'number') {
-    return Number.isFinite(raw) ? raw : undefined
-  }
-  if (typeof raw !== 'string') {
-    return undefined
-  }
-  const clean = raw.replaceAll(/[$,\s]/g, '').trim()
-  if (clean === '') {
-    return undefined
-  }
-  const n = Number(clean)
-  return Number.isFinite(n) ? n : undefined
+  return parseDecimalNumber(raw, { allowCurrencyAndCommas: true })
 }
 
 function buildXlsxCell(
@@ -625,21 +601,6 @@ export interface TableCellValidationError {
   readonly message: string
 }
 
-function validateNumericBounds(column: TableColumnSpec, text: string): string | undefined {
-  const num = Number(text)
-  if (!Number.isFinite(num)) {
-    return `${column.label} must be a valid number.`
-  }
-  const minVal = column.min ?? (column.editType === 'number' ? 0 : undefined)
-  if (minVal !== undefined && num < minVal) {
-    return `${column.label} must be at least ${minVal}.`
-  }
-  if (column.max !== undefined && num > column.max) {
-    return `${column.label} must be at most ${column.max}.`
-  }
-  return undefined
-}
-
 /** Validates a single editable table cell against declarative `TableColumnSpec` constraints. */
 export function validateEditableCell(
   column: TableColumnSpec,
@@ -648,30 +609,19 @@ export function validateEditableCell(
   if (column.editable !== true) {
     return undefined
   }
-  const text = formatDisplayValue(rawValue).trim()
-  if (text === '') {
-    return column.required === true ? `${column.label} is required.` : undefined
-  }
-  if (column.editType === 'number') {
-    const numErr = validateNumericBounds(column, text)
-    if (numErr !== undefined) {
-      return numErr
-    }
-  }
-  if (column.maxLength !== undefined && text.length > column.maxLength) {
-    return `${column.label} must be ${column.maxLength} characters or fewer.`
-  }
-  if (column.pattern !== undefined && column.pattern.trim() !== '') {
-    try {
-      const regex = new RegExp(column.pattern)
-      if (!regex.test(text)) {
-        return `${column.label} does not match the required format.`
-      }
-    } catch {
-      return undefined
-    }
-  }
-  return undefined
+  const issue = validateValue(
+    {
+      label: column.label,
+      kind: column.editType === 'number' ? 'number' : 'text',
+      required: column.required,
+      min: column.min,
+      max: column.max,
+      maxLength: column.maxLength,
+      pattern: column.pattern,
+    },
+    rawValue,
+  )
+  return issue?.message
 }
 
 /** Collects every editable-cell validation error across a table's current rows. */

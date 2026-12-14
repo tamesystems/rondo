@@ -1,6 +1,7 @@
 import { formatDisplayValue, readPath } from './eval.ts'
 import type { ChartAggregate, ColumnFormat } from './spec.ts'
 import { formatCellValue } from './table-utils.ts'
+import { aggregate } from './values.ts'
 
 // Pure aggregation helper for strict-CSP SVG chart blocks in `@tamesystems/rondo-stacks`.
 
@@ -31,53 +32,39 @@ export interface ChartSeriesOptions {
 const DEFAULT_MAX_BARS = 10
 const HARD_MAX_BARS = 24
 
-function parseFiniteNumber(raw: unknown): number | undefined {
-  if (typeof raw === 'number' && Number.isFinite(raw)) {
-    return raw
-  }
-  if (typeof raw === 'string' && raw.trim() !== '') {
-    const parsed = Number(raw.replaceAll(',', ''))
-    return Number.isFinite(parsed) ? parsed : undefined
-  }
-  return undefined
-}
-
 /** Groups table rows by `labelKey` and aggregates counts, sums, or averages into chart bars. */
 export function computeChartSeries(
   rows: readonly Readonly<Record<string, unknown>>[],
   options: ChartSeriesOptions,
 ): ChartBarDatum[] {
-  const aggregate: ChartAggregate = options.aggregate ?? (options.valueKey ? 'sum' : 'count')
-  const groups = new Map<string, { sum: number; count: number }>()
+  const aggregateOp: ChartAggregate = options.aggregate ?? (options.valueKey ? 'sum' : 'count')
+  const groups = new Map<string, Readonly<Record<string, unknown>>[]>()
 
   for (const row of rows) {
     const rawLabel = formatDisplayValue(readPath(row, options.labelKey)).trim()
     const label = rawLabel === '' ? '(Blank)' : rawLabel
-    const bucket = groups.get(label) ?? { sum: 0, count: 0 }
-    if (aggregate === 'count') {
-      bucket.count += 1
-      bucket.sum += 1
-    } else if (options.valueKey) {
-      const numeric = parseFiniteNumber(readPath(row, options.valueKey))
-      if (numeric !== undefined) {
-        bucket.sum += numeric
-        bucket.count += 1
-      }
+    const bucket = groups.get(label)
+    if (bucket === undefined) {
+      groups.set(label, [row])
+    } else {
+      bucket.push(row)
     }
-    groups.set(label, bucket)
   }
 
   const maxBars = Math.min(
     HARD_MAX_BARS,
     Math.max(1, Math.trunc(options.maxBars ?? DEFAULT_MAX_BARS)),
   )
+  const valueKey = options.valueKey
   const rawBars = [...groups.entries()]
-    .map(([label, bucket]) => {
-      let value = bucket.count
-      if (aggregate === 'sum') {
-        value = bucket.sum
-      } else if (aggregate === 'avg') {
-        value = bucket.count > 0 ? bucket.sum / bucket.count : 0
+    .map(([label, bucketRows]) => {
+      let value = 0
+      if (aggregateOp === 'count') {
+        value = bucketRows.length
+      } else if (valueKey !== undefined && valueKey !== '') {
+        value = aggregate(bucketRows, aggregateOp, (row) => readPath(row, valueKey), {
+          allowCurrencyAndCommas: true,
+        })
       }
       return { label, value }
     })
@@ -86,7 +73,7 @@ export function computeChartSeries(
 
   const maxAbs = rawBars.reduce((acc, bar) => Math.max(acc, Math.abs(bar.value)), 0)
   const totalAbs = rawBars.reduce((acc, bar) => acc + Math.abs(bar.value), 0)
-  const format: ColumnFormat = options.format ?? (aggregate === 'count' ? 'number' : 'number')
+  const format: ColumnFormat = options.format ?? (aggregateOp === 'count' ? 'number' : 'number')
 
   return rawBars.map((bar) => ({
     label: bar.label,

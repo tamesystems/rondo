@@ -6,17 +6,19 @@ import {
 } from '@tamesystems/rondo-host'
 import { webLink } from '@tamesystems/rondo-ui/links'
 
+import { extractBindingExprRefs } from './binding-refs.ts'
 import { getBlockChildLists } from './block-descriptors.ts'
 import { analyzeStackDataFlow } from './data-flow.ts'
 import { validateScanRulePattern } from './scan.ts'
 import {
   resolveStackTargets,
+  type PredicateExpr,
   type StackAction,
   type StackBlock,
   type StackSpec,
   type StackTarget,
 } from './spec.ts'
-import { compileStackIR } from './stack-ir.ts'
+import { compileStackIR, walkStackSpec } from './stack-ir.ts'
 
 // Automated safety preflight linter for BA-authored Stacks.
 // Hard errors block execution/export; warnings highlight ergonomics or confirmation gaps.
@@ -28,6 +30,7 @@ export interface LintFinding {
   readonly code:
     | 'MISSING_INITIAL_CARD'
     | 'DUPLICATE_CARD_ID'
+    | 'NUMERIC_PREDICATE_ON_BLANKABLE_FIELD'
     | 'UNKNOWN_ORCHESTRATION'
     | 'UNKNOWN_SCRIPT'
     | 'SCRIPT_SYNTAX_ERROR'
@@ -1117,6 +1120,73 @@ function lintIgnitionTargetRules(spec: StackSpec, env: LintEnv): void {
   }
 }
 
+function collectBlankableFieldKeys(spec: StackSpec): Set<string> {
+  const requiredKeys = new Set<string>()
+  const optionalKeys = new Set<string>()
+  walkStackSpec(spec, {
+    onBlock: (block) => {
+      if (block.kind !== 'form') {
+        return
+      }
+      for (const field of block.fields) {
+        if (field.required === true) {
+          requiredKeys.add(field.stateKey)
+        } else {
+          optionalKeys.add(field.stateKey)
+        }
+      }
+    },
+  })
+  const blankable = new Set<string>()
+  for (const key of optionalKeys) {
+    if (!requiredKeys.has(key)) {
+      blankable.add(key)
+    }
+  }
+  return blankable
+}
+
+function lintNumericPredicateOnBlankable(
+  pred: PredicateExpr,
+  location: string,
+  blankableKeys: ReadonlySet<string>,
+  seen: Set<string>,
+  findings: LintFinding[],
+): void {
+  if (pred.op !== 'lt' && pred.op !== 'lte') {
+    return
+  }
+  for (const ref of extractBindingExprRefs(pred.left)) {
+    if (ref.kind !== 'state' || !blankableKeys.has(ref.rootKey)) {
+      continue
+    }
+    const dedupe = `${location}:${ref.rootKey}:${pred.op}`
+    if (seen.has(dedupe)) {
+      continue
+    }
+    seen.add(dedupe)
+    findings.push({
+      severity: 'warning',
+      code: 'NUMERIC_PREDICATE_ON_BLANKABLE_FIELD',
+      message: `Numeric comparison "${pred.op}" reads optional field "${ref.rootKey}". Blank values evaluate to false (not 0); add an explicit empty check or mark the field required if blank should trigger.`,
+      location,
+    })
+  }
+}
+
+function lintNumericPredicatesOnBlankableFields(spec: StackSpec, findings: LintFinding[]): void {
+  const blankableKeys = collectBlankableFieldKeys(spec)
+  if (blankableKeys.size === 0) {
+    return
+  }
+  const seen = new Set<string>()
+  walkStackSpec(spec, {
+    onPredicate: (pred, ctx) => {
+      lintNumericPredicateOnBlankable(pred, ctx.location, blankableKeys, seen, findings)
+    },
+  })
+}
+
 /** Runs safety and referential-integrity checks on a StackSpec before run or export. */
 export function lintStackSpec(spec: StackSpec): LintFinding[] {
   const findings: LintFinding[] = []
@@ -1177,6 +1247,7 @@ export function lintStackSpec(spec: StackSpec): LintFinding[] {
   for (const card of spec.cards) {
     lintCard(card, env)
   }
+  lintNumericPredicatesOnBlankableFields(spec, findings)
   for (const unwired of analyzeStackDataFlow(spec).unwiredReads) {
     findings.push({
       severity: 'warning',

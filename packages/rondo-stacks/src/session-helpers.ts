@@ -16,6 +16,7 @@ import {
   readPath,
   type EvalContext,
 } from './eval.ts'
+import { validateValue } from './field-rules.ts'
 import { AIS_DATA_SERVICE, buildDataServicePayload, buildOrchestrationPayload } from './payload.ts'
 import type {
   BindingExpr,
@@ -281,30 +282,6 @@ function missingFieldMessage(field: FormFieldSpec): string {
   return `Enter ${field.label}.`
 }
 
-function validateNumberValue(field: FormFieldSpec, text: string): string | undefined {
-  const parsed = Number(text)
-  if (!Number.isFinite(parsed)) {
-    return 'Enter a valid number.'
-  }
-  if (field.min !== undefined && parsed < field.min) {
-    return `Must be at least ${field.min}.`
-  }
-  if (field.max !== undefined && parsed > field.max) {
-    return `Must be at most ${field.max}.`
-  }
-  return undefined
-}
-
-function validateMaxLength(field: FormFieldSpec, raw: unknown): string | undefined {
-  const isTextLike = field.kind === 'text' || field.kind === 'textarea' || field.kind === 'scan'
-  if (!isTextLike || field.maxLength === undefined || field.maxLength <= 0) {
-    return undefined
-  }
-  return formatDisplayValue(raw).length > field.maxLength
-    ? `Must be at most ${field.maxLength} characters.`
-    : undefined
-}
-
 function isExplicitBlankSelectOption(field: FormFieldSpec, raw: unknown): boolean {
   return (
     field.kind === 'select' &&
@@ -317,19 +294,33 @@ function isExplicitBlankSelectOption(field: FormFieldSpec, raw: unknown): boolea
 
 export function validateSingleField(field: FormFieldSpec, ctx: EvalContext): string | undefined {
   const raw = readPath(ctx.state, field.stateKey)
-  const text = formatDisplayValue(raw).trim()
-  const isEmpty =
-    field.kind === 'switch' ? !raw : text === '' && !isExplicitBlankSelectOption(field, raw)
-  if (field.required === true && isEmpty) {
-    return missingFieldMessage(field)
+  const isTextLike = field.kind === 'text' || field.kind === 'textarea' || field.kind === 'scan'
+  const isNumberLike = field.kind === 'number' || field.kind === 'quantity'
+  let ruleKind: 'text' | 'number' | 'switch' = 'text'
+  if (field.kind === 'switch') {
+    ruleKind = 'switch'
+  } else if (isNumberLike) {
+    ruleKind = 'number'
   }
-  if (isEmpty) {
-    return undefined
-  }
-  if (field.kind === 'number' || field.kind === 'quantity') {
-    return validateNumberValue(field, text)
-  }
-  return validateMaxLength(field, raw)
+  const issue = validateValue(
+    {
+      label: field.label,
+      kind: ruleKind,
+      required: field.required,
+      requiredMessage: missingFieldMessage(field),
+      invalidNumberMessage: 'Enter a valid number.',
+      minMessage: (min) => `Must be at least ${min}.`,
+      maxMessage: (max) => `Must be at most ${max}.`,
+      maxLengthMessage: (maxLength) => `Must be at most ${maxLength} characters.`,
+      min: isNumberLike ? field.min : undefined,
+      max: isNumberLike ? field.max : undefined,
+      maxLength: isTextLike ? field.maxLength : undefined,
+      explicitBlankAllowed: isExplicitBlankSelectOption(field, raw),
+      checkRawLength: true,
+    },
+    raw,
+  )
+  return issue?.message
 }
 
 export function validateFormFields(
