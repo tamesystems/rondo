@@ -444,6 +444,17 @@ export {
   type LintSeverity,
 } from './lint.ts'
 export {
+  compareRows,
+  evaluateReconcileEvidence,
+  extractRowsForCompare,
+  isTruncatedJdeReply,
+  type CompareRowDiff,
+  type CompareRowsOptions,
+  type CompareRowsResult,
+  type ReconcileEvidenceResult,
+  type ReconcileEvidenceVerdict,
+} from './compare.ts'
+export {
   createPreparedDispatchUnit,
   dispatchPreparedMutation,
   freezeJsonClone,

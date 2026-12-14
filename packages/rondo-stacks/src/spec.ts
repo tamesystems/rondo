@@ -51,6 +51,28 @@ export interface DataServiceQuerySpec {
   readonly orderBy?: readonly DataServiceOrderBySpec[] | undefined
 }
 
+/** Field expectation evaluated by the unified `compare` engine (`freshnessCheck` & `reconcileBinding.match`). */
+export interface CompareFieldExpectation {
+  /** Field name on the live JD Edwards row to verify. */
+  readonly field: string
+  /** Optional field name on the staged or attempted row (defaults to `field`). */
+  readonly stagedField?: string | undefined
+  /** Comparison mode: `'eq'`, `'lte'`, `'gte'`, `'delta'` (`fresh - baseline == staged`), or `'decreasedBy'` (`baseline - fresh == staged`). */
+  readonly mode?: 'eq' | 'lte' | 'gte' | 'delta' | 'decreasedBy' | undefined
+  /** Optional numeric tolerance for decimal comparisons (defaults to `0`). */
+  readonly tolerance?: number | undefined
+}
+
+/** Read-back matching rules comparing frozen attempted inputs (+ optional baseline) against live JDE rows. */
+export interface ReconcileMatchSpec {
+  /** Composite identity fields preserving leading zeros (e.g. `['orderNumber', 'lineNumber']`). */
+  readonly keys: readonly string[]
+  /** Optional field expectations checked on matched live rows. */
+  readonly expect?: readonly CompareFieldExpectation[] | undefined
+  /** Optional key inside frozen `resolvedInputs` holding attempted detail rows. */
+  readonly attemptedRowsKey?: string | undefined
+}
+
 /** Read-only query binding run when an operator taps "Check JDE" after an unconfirmed mutation. */
 export interface ReconcileBindingSpec {
   /** Key in `spec.orchestrations` for a read-only (`mode: 'query'`) verification service. */
@@ -63,6 +85,8 @@ export interface ReconcileBindingSpec {
   readonly targetStateKey?: string | undefined
   /** Optional state path whose rows are frozen as pre-write baseline before dispatching the mutation. */
   readonly baselineRowsPath?: string | undefined
+  /** Optional bounded read-back comparison rules producing `confirmed | absent | ambiguous` evidence. */
+  readonly match?: ReconcileMatchSpec | undefined
 }
 
 /** Direct zero-orchestration AIS Form Service binding (`/jderest/v2/formservice`). */
@@ -389,6 +413,22 @@ export type StackAction =
       readonly type: 'focusField'
       readonly fieldId?: string | undefined
       readonly stateKey?: string | undefined
+    }
+  | {
+      readonly type: 'freshnessCheck'
+      /** Key in `spec.orchestrations` for a read-only (`mode: 'query'`) live JDE verification call. */
+      readonly binding: string
+      readonly inputs: Readonly<Record<string, BindingExpr>>
+      /** State path holding the staged rows to compare against live JDE rows. */
+      readonly stagedRowsPath: string
+      /** Composite identity key fields matching staged rows to live JDE rows. */
+      readonly keys: readonly string[]
+      /** Optional field expectations checked on every matched row. */
+      readonly expect?: readonly CompareFieldExpectation[] | undefined
+      /** Optional state key updated with the fresh rows on pass. */
+      readonly targetStateKey?: string | undefined
+      /** Optional custom guidance shown when drift or truncation aborts the submit as `not-sent`. */
+      readonly message?: BindingExpr | undefined
     }
   | { readonly type: 'resetState' }
 
@@ -1245,6 +1285,16 @@ const ACTION_VALIDATORS: Readonly<
     const hasState = typeof a.stateKey === 'string' && a.stateKey.trim() !== ''
     if (!hasField && !hasState) {
       errors.push(`${path} must specify fieldId or stateKey.`)
+    }
+  },
+  freshnessCheck: (a, path, errors) => {
+    checkRequiredString(a, 'binding', path, errors)
+    checkRequiredString(a, 'stagedRowsPath', path, errors)
+    if (!isRecord(a.inputs)) {
+      errors.push(`${path}.inputs must be an object.`)
+    }
+    if (!Array.isArray(a.keys) || a.keys.length === 0) {
+      errors.push(`${path}.keys must be a non-empty array of field names.`)
     }
   },
   resetState: () => {},

@@ -273,6 +273,10 @@ const ACTION_CHILD_WALKERS: {
     walkBindingExpr(action.speak, ctx, visitor)
   },
   focusField: () => {},
+  freshnessCheck: (action, _t, ctx, visitor) => {
+    walkExprRecord(action.inputs, ctx, visitor)
+    walkBindingExpr(action.message, ctx, visitor)
+  },
   resetState: () => {},
 }
 

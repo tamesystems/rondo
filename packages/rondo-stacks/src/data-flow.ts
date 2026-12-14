@@ -156,12 +156,33 @@ function visitPredicateStateReads(
   }
 }
 
+function visitFreshnessCheckAction(
+  collector: Collector,
+  action: Extract<StackAction, { type: 'freshnessCheck' }>,
+  label: string,
+  selection: StackSelection,
+): void {
+  recordOrchUse(collector, action.binding, label, selection)
+  recordStateRead(collector, rootStateKey(action.stagedRowsPath), label, selection)
+  visitActionInputs(collector, action.inputs, label, selection)
+  if (action.targetStateKey) {
+    recordStateWrite(collector, action.targetStateKey, label, selection)
+  }
+  if (action.message !== undefined) {
+    visitBindingExpr(collector, action.message, label, selection)
+  }
+}
+
 function visitFlowAction(
   collector: Collector,
   action: StackAction,
   label: string,
   selection: StackSelection,
 ): void {
+  if (action.type === 'freshnessCheck') {
+    visitFreshnessCheckAction(collector, action, label, selection)
+    return
+  }
   if (action.type === 'collection') {
     recordStateWrite(collector, action.target, label, selection)
     visitActionInputs(collector, action.values, label, selection)

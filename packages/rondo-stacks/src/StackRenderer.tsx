@@ -596,11 +596,12 @@ function renderPendingReconcileBanner(options: {
   const { headline, guidance } = formatReconcileCopy(spec, checkpoint, reconcileCheck)
   const checking = reconcileCheck.phase === 'checking'
   const checkedLive = reconcileCheck.phase === 'checked'
-  const canContinue = !checking && (checkedLive || attested)
+  const requiresAttestation = !checkedLive || reconcileCheck.verdict === 'ambiguous'
+  const canContinue = !checking && (!requiresAttestation || attested)
   return (
     <section aria-label="Reconcile unconfirmed update" mix={recoveryBox}>
       <Banner tone="warning" headline={headline} guidance={guidance} />
-      {!checkedLive ? (
+      {requiresAttestation ? (
         <div mix={reconcileAttestRow}>
           <Checkbox
             checked={attested}

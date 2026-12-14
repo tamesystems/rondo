@@ -70,6 +70,8 @@ export interface LintFinding {
     | 'UNKNOWN_TRANSACTION'
     | 'DUPLICATE_TRANSACTION_STEP'
     | 'UNKNOWN_APPROVAL_POLICY'
+    | 'MUTATION_IN_FRESHNESS_CHECK'
+    | 'INVALID_FRESHNESS_KEYS'
   readonly message: string
   readonly location: string
 }
@@ -546,6 +548,37 @@ function lintNestedActionControlFlow(
   }
 }
 
+function lintFreshnessCheckAction(
+  action: Extract<StackAction, { type: 'freshnessCheck' }>,
+  location: string,
+  env: LintEnv,
+): void {
+  const binding = env.spec.orchestrations[action.binding]
+  if (binding === undefined) {
+    env.findings.push({
+      severity: 'error',
+      code: 'UNKNOWN_ORCHESTRATION',
+      message: `Freshness check references unknown orchestration "${action.binding}".`,
+      location,
+    })
+  } else if (binding.mode !== 'query') {
+    env.findings.push({
+      severity: 'error',
+      code: 'MUTATION_IN_FRESHNESS_CHECK',
+      message: `Freshness check "${action.binding}" must reference a read-only (mode: "query") orchestration.`,
+      location,
+    })
+  }
+  if (action.keys.every((k) => k.trim() === '')) {
+    env.findings.push({
+      severity: 'error',
+      code: 'INVALID_FRESHNESS_KEYS',
+      message: 'Freshness check requires at least one non-empty identity key.',
+      location,
+    })
+  }
+}
+
 function lintSingleAction(
   action: StackAction,
   location: string,
@@ -584,6 +617,9 @@ function lintSingleAction(
       break
     case 'runTransaction':
       lintTransactionCall(action, location, env, trigger)
+      break
+    case 'freshnessCheck':
+      lintFreshnessCheckAction(action, location, env)
       break
     default:
       assertNever(action)

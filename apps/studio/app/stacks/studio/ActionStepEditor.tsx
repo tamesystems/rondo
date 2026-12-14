@@ -850,6 +850,7 @@ type SimpleStackAction = Extract<
       | 'confirm'
       | 'feedback'
       | 'focusField'
+      | 'freshnessCheck'
   }
 >
 
@@ -864,6 +865,7 @@ const SIMPLE_STEP_TYPES = new Set<StackAction['type']>([
   'confirm',
   'feedback',
   'focusField',
+  'freshnessCheck',
 ])
 
 function isSimpleStep(step: StackAction): step is SimpleStackAction {
@@ -1189,6 +1191,7 @@ const STEP_TITLE_BUILDERS: {
   confirm: () => 'Ask operator to confirm',
   feedback: (step) => `Operator feedback (${step.tone})`,
   focusField: (step) => `Focus field "${step.fieldId ?? step.stateKey ?? ''}"`,
+  freshnessCheck: (step) => `Verify live freshness (${step.binding})`,
 }
 
 function stepTitle(step: StackAction): string {

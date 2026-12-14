@@ -35,6 +35,12 @@ export const STACK_ACTION_DESCRIPTORS: Readonly<
   confirm: { type: 'confirm', childSlots: ['onConfirm'], baseEffect: 'ui', validatesForm: false },
   feedback: { type: 'feedback', childSlots: [], baseEffect: 'ui', validatesForm: false },
   focusField: { type: 'focusField', childSlots: [], baseEffect: 'ui', validatesForm: false },
+  freshnessCheck: {
+    type: 'freshnessCheck',
+    childSlots: [],
+    baseEffect: 'read',
+    validatesForm: false,
+  },
   resetState: { type: 'resetState', childSlots: [], baseEffect: 'pure', validatesForm: false },
   navigate: { type: 'navigate', childSlots: [], baseEffect: 'ui', validatesForm: false },
   closeDrawer: { type: 'closeDrawer', childSlots: [], baseEffect: 'ui', validatesForm: false },

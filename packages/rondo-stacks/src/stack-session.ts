@@ -55,6 +55,14 @@ import {
 } from './bulk-recovery.ts'
 import { classifyJdeOutcome, type JdeOutcomeStatus } from './classify.ts'
 import {
+  compareRows,
+  evaluateReconcileEvidence,
+  extractRowsForCompare,
+  isTruncatedJdeReply,
+  type CompareRowDiff,
+  type ReconcileEvidenceVerdict,
+} from './compare.ts'
+import {
   evaluateExpr,
   evaluatePredicate,
   evaluateText,
@@ -232,6 +240,8 @@ export interface ActivityLogEntry {
 export interface ReconcileCheckState {
   readonly phase: 'unchecked' | 'checking' | 'checked'
   readonly summary?: string | undefined
+  readonly verdict?: ReconcileEvidenceVerdict | undefined
+  readonly diffs?: readonly CompareRowDiff[] | undefined
   readonly error?: string | undefined
   readonly checkedAt?: number | undefined
 }
@@ -1542,6 +1552,28 @@ export class StackSession {
     }
   }
 
+  #buildReconcileCheckOutcome(
+    recSpec: NonNullable<OrchestrationBinding['reconcileBinding']>,
+    reply: unknown,
+    extracted: unknown,
+  ): ReconcileCheckState {
+    const checkpoint = this.#pendingReconcile
+    if (recSpec.match !== undefined && checkpoint !== undefined) {
+      const evidence = evaluateReconcileEvidence(checkpoint, reply, extracted, recSpec.match)
+      return {
+        phase: 'checked',
+        verdict: evidence.verdict,
+        diffs: evidence.diffs,
+        summary: evidence.summary,
+        checkedAt: this.#env.now(),
+      }
+    }
+    const summary = summarizeReconcilePayload(extracted, recSpec.summaryTemplate, (item) =>
+      this.context(item),
+    )
+    return { phase: 'checked', summary, checkedAt: this.#env.now() }
+  }
+
   async #executeReconcileQuery(
     e1: EnterpriseOne,
     recSpec: NonNullable<OrchestrationBinding['reconcileBinding']>,
@@ -1577,10 +1609,7 @@ export class StackSession {
         this.#onChange()
         return false
       }
-      const summary = summarizeReconcilePayload(extracted, recSpec.summaryTemplate, (item) =>
-        this.context(item),
-      )
-      this.#reconcileCheck = { phase: 'checked', summary, checkedAt: this.#env.now() }
+      this.#reconcileCheck = this.#buildReconcileCheckOutcome(recSpec, reply, extracted)
       this.#onChange()
       return true
     } catch (caught: unknown) {
@@ -4040,6 +4069,111 @@ export class StackSession {
     }
   }
 
+  #failFreshnessNotice(headline: string, guidance: string): false {
+    this.#notice = { status: 'failure', headline, guidance }
+    this.#onChange()
+    return false
+  }
+
+  async #fetchFreshnessReply(
+    e1: EnterpriseOne,
+    binding: OrchestrationBinding,
+    resolvedInputs: Readonly<Record<string, unknown>>,
+    inputsSummary: string,
+  ): Promise<{ readonly ok: true; readonly reply: unknown } | { readonly ok: false }> {
+    const startedAt = this.#env.now()
+    const payload = buildOrchestrationPayload(binding, resolvedInputs)
+    try {
+      const reply = await invokeBindingPayload(e1, binding, resolvedInputs, payload)
+      const outcome = classifyJdeOutcome(reply)
+      this.#recordActivity({
+        orchestration: binding.name,
+        label: `Freshness check (${binding.label})`,
+        mode: 'query',
+        status: outcome.status,
+        durationMs: Math.max(0, this.#env.now() - startedAt),
+        message: outcome.message,
+        inputsSummary,
+      })
+      if (outcome.status !== 'success') {
+        this.#failFreshnessNotice(
+          'Live freshness check failed — update not sent',
+          `${outcome.message} Nothing was posted to JD Edwards.`,
+        )
+        return { ok: false }
+      }
+      return { ok: true, reply }
+    } catch (caught: unknown) {
+      const detail = caught instanceof Error ? caught.message : String(caught)
+      this.#recordActivity({
+        orchestration: binding.name,
+        label: `Freshness check (${binding.label})`,
+        mode: 'query',
+        status: 'failure',
+        durationMs: Math.max(0, this.#env.now() - startedAt),
+        message: detail,
+        inputsSummary,
+      })
+      this.#failFreshnessNotice(
+        'Live freshness check failed — update not sent',
+        `${detail} Refresh live JD Edwards data before retrying.`,
+      )
+      return { ok: false }
+    }
+  }
+
+  async #runFreshnessCheck(
+    spec: StackSpec,
+    action: Extract<StackAction, { type: 'freshnessCheck' }>,
+    item?: Record<string, unknown>,
+  ): Promise<boolean> {
+    const binding = spec.orchestrations[action.binding]
+    const e1 = this.#e1
+    if (binding === undefined || binding.mode !== 'query' || e1 === undefined) {
+      return this.#failFreshnessNotice(
+        'Freshness check unavailable — update not sent',
+        'Live JD Edwards verification query is unavailable. Nothing was posted.',
+      )
+    }
+    const ctx = this.context(item)
+    const resolvedInputs = resolveInputs(action.inputs, ctx)
+    const fetched = await this.#fetchFreshnessReply(
+      e1,
+      binding,
+      resolvedInputs,
+      summarizeInputs(resolvedInputs),
+    )
+    if (!fetched.ok) {
+      return false
+    }
+    const extracted = binding.resultPath
+      ? readPath(fetched.reply, binding.resultPath)
+      : fetched.reply
+    const compared = compareRows(
+      extractRowsForCompare(readPath(this.#state, action.stagedRowsPath)),
+      extractRowsForCompare(extracted),
+      {
+        keys: action.keys,
+        expect: action.expect,
+        truncated: isTruncatedJdeReply(fetched.reply),
+      },
+    )
+    if (compared.status !== 'fresh') {
+      const custom = action.message !== undefined ? evaluateText(action.message, ctx).trim() : ''
+      return this.#failFreshnessNotice(
+        compared.truncated
+          ? 'Freshness check incomplete — update not sent'
+          : 'Live data changed — update not sent',
+        custom !== '' ? `${custom} (${compared.summary})` : compared.summary,
+      )
+    }
+    if (action.targetStateKey?.trim()) {
+      this.#state = { ...this.#state, [action.targetStateKey.trim()]: extracted }
+    }
+    this.#onChange()
+    return true
+  }
+
   async #runSingle(
     action: StackAction,
     remaining: readonly StackAction[],
@@ -4071,6 +4205,8 @@ export class StackSession {
         return this.#runWriteTagAction(spec, action, remaining, item)
       case 'runTransaction':
         return this.#runTransactionAction(spec, action, remaining, item)
+      case 'freshnessCheck':
+        return this.#runFreshnessCheck(spec, action, item)
       default:
         return assertNever(action)
     }

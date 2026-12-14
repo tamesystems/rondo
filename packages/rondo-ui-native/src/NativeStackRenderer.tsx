@@ -85,6 +85,21 @@ function noticeToneOf(status: 'success' | 'failure' | 'unknown'): 'success' | 'd
   return status === 'failure' ? 'danger' : 'warning'
 }
 
+function formatReconcileVerdictTag(
+  verdict: StackSessionSnapshot['reconcileCheck']['verdict'],
+): string {
+  if (verdict === 'confirmed') {
+    return '[Confirmed in JDE] '
+  }
+  if (verdict === 'absent') {
+    return '[Not found in JDE] '
+  }
+  if (verdict === 'ambiguous') {
+    return '[Ambiguous — verify manually] '
+  }
+  return ''
+}
+
 function renderPendingReconcileOverlay(
   snap: StackSessionSnapshot,
   session: StackSession,
@@ -102,13 +117,12 @@ function renderPendingReconcileOverlay(
   const uncheckedMessage = reconcileCheck.error
     ? `${baseMsg} Last check failed: ${reconcileCheck.error}`
     : `${baseMsg} Tap Check JDE to verify whether this transaction posted before sending another write.`
+  const verdictTag = formatReconcileVerdictTag(reconcileCheck.verdict)
   return (
     <GuardedReconcileNotice
       checkLabel={reconcileCheck.phase === 'checked' ? 'Check JDE Again' : 'Check JDE'}
       checkTestID="native-reconcile-check"
-      checkedMessage={
-        reconcileCheck.summary ?? 'JD Edwards check complete. Confirm status before unlocking.'
-      }
+      checkedMessage={`${verdictTag}${reconcileCheck.summary ?? 'JD Edwards check complete. Confirm status before unlocking.'}`}
       onCheck={() => {
         void session.checkPendingReconcile()
       }}
