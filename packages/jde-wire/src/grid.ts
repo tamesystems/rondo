@@ -158,9 +158,6 @@ export function jdeBrowseGrid(
 }
 
 function hasEmptyErrors(body: unknown): boolean {
-  if (!isPlainRecord(body)) {
-    return false
-  }
   const errors = ownField(body, 'errors')
   return Array.isArray(errors) && errors.length === 0
 }
@@ -251,6 +248,13 @@ function validateCompleteEnvelopeNode(
   return validateCompleteEnvelopeRecord(value as Record<string, unknown>, depth, formless, budget)
 }
 
+function isValidatedEnvelope(value: unknown, formless: boolean): boolean {
+  return (
+    isJdeSuccess(value) &&
+    validateCompleteEnvelopeNode(value, 0, formless, { remaining: REPLY_NODES_MAX })
+  )
+}
+
 /**
  * Validates that a JD Edwards reply is a successful envelope with no truncated grids (`moreRecords` /
  * `summary.records` mismatch) and that every `forms` entry explicitly reports empty `errors: []`.
@@ -258,10 +262,7 @@ function validateCompleteEnvelopeNode(
  * @public
  */
 export function isCompleteEnvelope(value: unknown): boolean {
-  if (!isPlainRecord(value) || !isJdeSuccess(value)) {
-    return false
-  }
-  return validateCompleteEnvelopeNode(value, 0, false, { remaining: REPLY_NODES_MAX })
+  return isValidatedEnvelope(value, false)
 }
 
 /**
@@ -270,26 +271,18 @@ export function isCompleteEnvelope(value: unknown): boolean {
  * @public
  */
 export function isFormlessEnvelope(value: unknown): boolean {
-  if (!isPlainRecord(value) || !isJdeSuccess(value)) {
-    return false
-  }
-  return validateCompleteEnvelopeNode(value, 0, true, { remaining: REPLY_NODES_MAX })
+  return isValidatedEnvelope(value, true)
 }
 
 export function hasExplicitSuccessStatus(value: unknown): boolean {
-  if (!isPlainRecord(value)) {
-    return false
-  }
-  if (ownField(value, 'jde__status') === 'SUCCESS' || ownField(value, 'status') === 'SUCCESS') {
-    return true
-  }
-  return ownField(ownField(value, 'ServiceRequest1'), 'status') === 'SUCCESS'
+  return (
+    ownField(value, 'jde__status') === 'SUCCESS' ||
+    ownField(value, 'status') === 'SUCCESS' ||
+    ownField(ownField(value, 'ServiceRequest1'), 'status') === 'SUCCESS'
+  )
 }
 
 function hasFormAck(value: unknown, entryPredicate: (entry: unknown) => boolean): boolean {
-  if (!isPlainRecord(value)) {
-    return false
-  }
   const sr1Forms = ownField(ownField(value, 'ServiceRequest1'), 'forms')
   const rootForms = ownField(value, 'forms')
   if (sr1Forms !== undefined && !isAcknowledgedFormsList(sr1Forms, entryPredicate)) {
@@ -333,21 +326,7 @@ export function isNamedFormAck(
     return false
   }
   return hasFormAck(value, (entry) => {
-    if (!isPlainRecord(entry)) {
-      return false
-    }
     const target = ownField(entry, formKey)
-    if (!hasEmptyErrors(target)) {
-      return false
-    }
-    if (predicate !== undefined && !predicate(target)) {
-      return false
-    }
-    for (const key of Object.keys(entry)) {
-      if (key !== formKey && !hasEmptyErrors(ownField(entry, key))) {
-        return false
-      }
-    }
-    return true
+    return target !== undefined && (predicate === undefined || predicate(target))
   })
 }

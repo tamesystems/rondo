@@ -52,6 +52,13 @@
       "witnessReplayed": true
     },
     {
+      "id": "THM-GRID-01",
+      "kernel": "packages/jde-wire/src/grid.ts",
+      "property": "grid/envelope mutation ack is unreachable on failed, truncated, unacknowledged-forms, or unwrapped root-forms replies lacking explicit SUCCESS",
+      "result": "unsat-proved",
+      "witnessReplayed": true
+    },
+    {
       "id": "THM-VAL-01",
       "kernel": "packages/rondo-stacks/src/values.ts",
       "property": "ParsedDecimal blank, number(0), and invalid partitions are strictly disjoint",

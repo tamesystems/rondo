@@ -378,31 +378,39 @@ function runVitestTargetsAsync(
     const nodeOpts = [process.env.NODE_OPTIONS ?? '', '--no-experimental-webstorage']
       .join(' ')
       .trim()
-    const child = spawn(process.execPath, [vp, 'test', 'run', '--bail', '1', ...targets], {
-      cwd: copy,
-      env: { ...process.env, NO_COLOR: '1', NODE_OPTIONS: nodeOpts },
-      stdio: ['ignore', 'pipe', 'pipe'],
-    })
-    let output = ''
+    const child = spawn(
+      process.execPath,
+      [vp, 'test', 'run', '--bail', '1', '--maxWorkers=1', ...targets],
+      {
+        cwd: copy,
+        env: { ...process.env, NO_COLOR: '1', NODE_OPTIONS: nodeOpts },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      },
+    )
+    let stdout = ''
+    let stderr = ''
     let timedOut = false
     const timer = setTimeout(() => {
       timedOut = true
       child.kill('SIGKILL')
     }, MUTANT_TIMEOUT_MS)
-    const append = (chunk: Buffer) => {
-      if (output.length < OUTPUT_BYTES_MAX) {
-        output += chunk.toString('utf8')
+    child.stdout.on('data', (chunk: Buffer) => {
+      if (stdout.length < OUTPUT_BYTES_MAX) {
+        stdout += chunk.toString('utf8')
       }
-    }
-    child.stdout.on('data', append)
-    child.stderr.on('data', append)
+    })
+    child.stderr.on('data', (chunk: Buffer) => {
+      if (stderr.length < OUTPUT_BYTES_MAX) {
+        stderr += chunk.toString('utf8')
+      }
+    })
     child.on('close', (code) => {
       clearTimeout(timer)
-      resolvePromise(readRun(timedOut ? null : code, output))
+      resolvePromise(readRun(timedOut ? null : code, `${stdout}\n${stderr}`))
     })
     child.on('error', () => {
       clearTimeout(timer)
-      resolvePromise(readRun(null, output))
+      resolvePromise(readRun(null, `${stdout}\n${stderr}`))
     })
   })
 }
@@ -506,7 +514,9 @@ async function evaluateSingleSite(options: {
     status,
     ...(verdict.kind === 'killed' || verdict.kind === 'crashed' ? { killedBy: verdict.by } : {}),
   }
-  cache[cacheKey] = outcome
+  if (status !== 'inconclusive' && status !== 'timeout') {
+    cache[cacheKey] = outcome
+  }
   return outcome
 }
 
@@ -688,11 +698,12 @@ function printKernelReport(
   survivors: readonly AstMutantOutcome[],
 ): void {
   process.stdout.write(
-    `${summary.file}: ${summary.resolvedPct}% resolved (${summary.killed} killed, ${summary.equivalentWithProof} Z3-equiv, ${summary.compileError} compile-err, ${summary.survived} survived / ${summary.total} total)\n`,
+    `${summary.file}: ${summary.resolvedPct}% resolved (${summary.killed} killed, ${summary.equivalentWithProof} Z3-equiv, ${summary.compileError} compile-err, ${summary.survived} survived, ${summary.timeout} timeout, ${summary.inconclusive} inconclusive / ${summary.total} total)\n`,
   )
   for (const s of survivors) {
+    const tag = s.status === 'inconclusive' ? 'INCONCLUSIVE' : 'SURVIVOR'
     process.stdout.write(
-      `  SURVIVOR [${s.id}] L${s.line} (${s.enclosingSymbol}): ${s.original} -> ${s.replacement}\n`,
+      `  ${tag} [${s.id}] L${s.line} (${s.enclosingSymbol}): ${s.original} -> ${s.replacement}\n`,
     )
   }
 }
@@ -717,6 +728,24 @@ function loadBaselineMap(): ReadonlyMap<string, KernelRatchetSummary> {
   }
   const existing = JSON.parse(readFileSync(BASELINE_PATH, 'utf8')) as RatchetBaselineFile
   return new Map((existing.kernels ?? []).map((entry) => [entry.file, entry]))
+}
+
+function collectKernelRegressions(
+  summary: KernelRatchetSummary,
+  prev: KernelRatchetSummary | undefined,
+): readonly string[] {
+  const issues: string[] = []
+  if (summary.inconclusive > 0 || summary.timeout > 0) {
+    issues.push(
+      `${summary.file}: unresolved non-deterministic outcomes (${summary.timeout} timeout, ${summary.inconclusive} inconclusive)`,
+    )
+  }
+  if (prev !== undefined && summary.survived > prev.maxSurvivedCeiling) {
+    issues.push(
+      `${summary.file}: survived count regressed (${summary.survived} > ceiling ${prev.maxSurvivedCeiling})`,
+    )
+  }
+  return issues
 }
 
 async function main(): Promise<void> {
@@ -772,11 +801,8 @@ async function main(): Promise<void> {
       const { summary, survivors } = summarizeKernel(item.kernel.file, outcomes)
       summaries.push(summary)
       printKernelReport(summary, survivors)
-      const prev = baselineByFile.get(item.kernel.file)
-      if (!updateBaseline && prev !== undefined && summary.survived > prev.maxSurvivedCeiling) {
-        regressions.push(
-          `${item.kernel.file}: survived count regressed (${summary.survived} > ceiling ${prev.maxSurvivedCeiling})`,
-        )
+      if (!updateBaseline) {
+        regressions.push(...collectKernelRegressions(summary, baselineByFile.get(item.kernel.file)))
       }
     }
   } finally {

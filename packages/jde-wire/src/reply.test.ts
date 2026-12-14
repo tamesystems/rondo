@@ -56,7 +56,19 @@ describe('classifyReply and envelope helpers', () => {
     expect(classifyReply(undefined).status).toBe('invalid')
     expect(classifyReply([]).status).toBe('invalid')
     expect(classifyReply('plain text').status).toBe('invalid')
-    expect(classifyReply('JAS session is invalid').status).toBe('expired')
+    expect(classifyReply('JAS session is invalid')).toMatchObject({
+      status: 'expired',
+      message: 'JAS session is invalid',
+    })
+    expect(classifyReply('Continued on error')).toMatchObject({
+      status: 'warning',
+      message: 'Continued on error',
+    })
+    expect(classifyReply({ error: {} }).status).toBe('ok')
+    expect(classifyReply({ error: { detail: 'bad' } }).status).toBe('error')
+    expect(classifyReply({ status: 'Invalid Token' }).status).toBe('expired')
+    expect(classifyReply({ warnings: ['Over-tolerance'] }).status).toBe('warning')
+    expect(hasContinueOnErrorWarning({ CONTINUE_ON_ERROR: true })).toBe(true)
   })
 
   it('honors domainExceptions and custom businessMessage policy', () => {

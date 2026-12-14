@@ -10,6 +10,7 @@ import {
   isNamedFormAck,
   jdeBrowseGrid,
 } from './grid.ts'
+import { REPLY_DEPTH_MAX, REPLY_NODES_MAX } from './reply-scan.ts'
 
 describe('extractJdeGridRows', () => {
   it('extracts rows from nested ServiceRequest and fs_DATABROWSE forms', () => {
@@ -222,5 +223,129 @@ describe('positive-evidence envelope predicates', () => {
     ).toBe(false)
     expect(isMutationAck({ jde__status: 'SUCCESS', forms: ['bad'] })).toBe(false)
     expect(isNamedFormAck({ ServiceRequest1: { forms: ['bad'] } }, 'fs_P4114_W4114A')).toBe(false)
+  })
+
+  it('enforces exact depth, budget, count, and ancestor-path boundaries', () => {
+    // Ancestor moreRecords along gridPath refuses unless allowMoreRecords is explicitly true.
+    const ancestorTruncated = {
+      ServiceRequest1: {
+        moreRecords: true,
+        fs_DATABROWSE_F41021: { rowset: [{ a: 1 }] },
+      },
+    }
+    expect(() =>
+      extractJdeGridRows(ancestorTruncated, ['ServiceRequest1', 'fs_DATABROWSE_F41021']),
+    ).toThrow('Incomplete JDE grid (moreRecords is true).')
+    expect(
+      extractJdeGridRows(ancestorTruncated, ['ServiceRequest1', 'fs_DATABROWSE_F41021'], {
+        allowMoreRecords: true,
+      }),
+    ).toEqual([{ a: 1 }])
+
+    // Nested moreRecords detected at exact depth 8 and bounded at depth 9.
+    const nestMoreRecords = (depth: number): Record<string, unknown> => {
+      let node: Record<string, unknown> = { moreRecords: true }
+      for (let i = 0; i < depth; i += 1) {
+        node = { nested: node }
+      }
+      return { rowset: [{ a: 1 }], meta: node }
+    }
+    expect(() => extractJdeGridRows(nestMoreRecords(7), [])).toThrow(
+      'Incomplete JDE grid (nested moreRecords is true).',
+    )
+    expect(extractJdeGridRows(nestMoreRecords(8), [])).toEqual([{ a: 1 }])
+
+    // Exact gridPath, maxRows, and safe-integer bounds.
+    const nestPath = (len: number): Record<string, unknown> => {
+      let node: unknown = { rowset: [{ ok: 1 }] }
+      for (let i = 0; i < len; i += 1) {
+        node = { p: node }
+      }
+      return node as Record<string, unknown>
+    }
+    const maxPath = Array.from({ length: GRID_PATH_MAX }, () => 'p')
+    expect(extractJdeGridRows(nestPath(GRID_PATH_MAX), maxPath)).toEqual([{ ok: 1 }])
+    expect(() => extractJdeGridRows(nestPath(GRID_PATH_MAX + 1), [...maxPath, 'p'])).toThrow(
+      'Invalid JDE grid bounds.',
+    )
+    expect(extractJdeGridRows([], [], { maxRows: 0 })).toEqual([])
+    expect(extractJdeGridRows([{ a: 1 }], [], { maxRows: 1 })).toEqual([{ a: 1 }])
+    expect(() => extractJdeGridRows([{ a: 1 }, { a: 2 }], [], { maxRows: 1 })).toThrow(
+      'Missing or oversized JDE grid.',
+    )
+    expect(() => extractJdeGridRows([], [], { maxRows: -1 })).toThrow('Invalid JDE grid bounds.')
+    expect(() => extractJdeGridRows([], [], { maxRows: 1.5 })).toThrow('Invalid JDE grid bounds.')
+
+    // Non-record or non-array empty string errors must never count as errors: [].
+    expect(isMutationAck({ ServiceRequest1: { forms: [{ fs_P4114_W4114A: null }] } })).toBe(false)
+    expect(
+      isMutationAck({ ServiceRequest1: { forms: [{ fs_P4114_W4114A: { errors: '' } }] } }),
+    ).toBe(false)
+
+    // Forms list length upper bound (100 allowed, 101 rejected).
+    const makeForms = (n: number) => Array.from({ length: n }, () => ({ fs_A: { errors: [] } }))
+    expect(isCompleteEnvelope({ ServiceRequest1: { forms: makeForms(100) } })).toBe(true)
+    expect(isCompleteEnvelope({ ServiceRequest1: { forms: makeForms(101) } })).toBe(false)
+
+    // Complete embedded grid passes isCompleteEnvelope; error envelope fails directly.
+    expect(
+      isCompleteEnvelope({
+        jde__status: 'SUCCESS',
+        ServiceRequest1: {
+          fs_DATABROWSE_F41021: {
+            data: {
+              gridData: {
+                summary: { records: 1, moreRecords: false },
+                rowset: [{ a: 1 }],
+              },
+            },
+          },
+        },
+      }),
+    ).toBe(true)
+    expect(isCompleteEnvelope({ jde__status: 'ERROR' })).toBe(false)
+    expect(isFormlessEnvelope({ jde__status: 'ERROR' })).toBe(false)
+
+    // Envelope validation enforces exact REPLY_DEPTH_MAX and REPLY_NODES_MAX boundaries on non-envelope subtrees.
+    const nestExtra = (depth: number): Record<string, unknown> => {
+      let node: Record<string, unknown> = {}
+      for (let i = 0; i < depth; i += 1) {
+        node = { extra: node }
+      }
+      return { jde__status: 'SUCCESS', ...node }
+    }
+    expect(isCompleteEnvelope(nestExtra(REPLY_DEPTH_MAX))).toBe(true)
+    expect(isCompleteEnvelope(nestExtra(REPLY_DEPTH_MAX + 1))).toBe(false)
+
+    const exactBudget = {
+      jde__status: 'SUCCESS',
+      extra: Array.from({ length: REPLY_NODES_MAX - 2 }, () => ({})),
+    }
+    const overBudget = {
+      jde__status: 'SUCCESS',
+      extra: Array.from({ length: REPLY_NODES_MAX - 1 }, () => ({})),
+    }
+    expect(isCompleteEnvelope(exactBudget)).toBe(true)
+    expect(isCompleteEnvelope(overBudget)).toBe(false)
+
+    // isNamedFormAck rejects envelopes where ServiceRequest1.forms matches but root forms does not.
+    expect(
+      isNamedFormAck(
+        {
+          ServiceRequest1: { forms: [{ fs_P4114_W4114A: { errors: [] } }] },
+          forms: [{ fs_OTHER: { errors: [] } }],
+        },
+        'fs_P4114_W4114A',
+      ),
+    ).toBe(false)
+    expect(
+      isNamedFormAck(
+        {
+          ServiceRequest1: { forms: [{ fs_P4114_W4114A: { errors: [] } }] },
+          forms: [{ fs_P4114_W4114A: { errors: [] } }],
+        },
+        'fs_P4114_W4114A',
+      ),
+    ).toBe(true)
   })
 })

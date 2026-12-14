@@ -12,6 +12,12 @@ import {
   computeClaimRecord,
   computeSettledRecord,
 } from '../packages/durable-effects/src/internal-utils.ts'
+import {
+  extractJdeGridRows,
+  isCompleteEnvelope,
+  isMutationAck,
+  isNamedFormAck,
+} from '../packages/jde-wire/src/grid.ts'
 import { classifyMutationOutcome } from '../packages/jde-wire/src/reply.ts'
 import type { MutationCheckpoint } from '../packages/rondo-stacks/src/bulk-recovery.ts'
 import { classifyJdeMutationOutcome } from '../packages/rondo-stacks/src/classify.ts'
@@ -471,6 +477,100 @@ async function provePositiveEvidenceLattice(
   ]
 }
 
+async function proveGridAndEnvelopeSafety(
+  z3: Context<'main'>,
+): Promise<readonly Z3TheoremRecord[]> {
+  const isSuccess = z3.Bool.const('grid_is_success')
+  const moreRecords = z3.Bool.const('grid_more_records')
+  const recordsMismatch = z3.Bool.const('grid_records_mismatch')
+  const hasForms = z3.Bool.const('grid_has_forms')
+  const hasSr1Forms = z3.Bool.const('grid_has_sr1_forms')
+  const hasRootForms = z3.Bool.const('grid_has_root_forms')
+  const sr1Ack = z3.Bool.const('grid_sr1_ack')
+  const rootAck = z3.Bool.const('grid_root_ack')
+  const hasExplicitSuccess = z3.Bool.const('grid_explicit_success')
+
+  const hasAnyForms = z3.Implies(z3.Or(hasSr1Forms, hasRootForms), hasForms)
+  const isComplete = z3.And(isSuccess, z3.Not(moreRecords), z3.Not(recordsMismatch))
+  const formlessAck = z3.And(isComplete, z3.Not(hasForms), hasExplicitSuccess)
+  const formsValid = z3.And(
+    z3.Implies(hasSr1Forms, sr1Ack),
+    z3.Implies(hasRootForms, rootAck),
+    z3.Or(hasSr1Forms, z3.And(hasRootForms, hasExplicitSuccess)),
+  )
+  const ackConfirmed = z3.Or(formlessAck, z3.And(isComplete, hasForms, formsValid))
+
+  await expectUnsat(
+    z3,
+    [
+      hasAnyForms,
+      ackConfirmed,
+      z3.Or(
+        z3.Not(isSuccess),
+        moreRecords,
+        recordsMismatch,
+        z3.And(z3.Not(hasExplicitSuccess), z3.Not(hasSr1Forms)),
+        z3.And(hasSr1Forms, z3.Not(sr1Ack)),
+        z3.And(hasRootForms, z3.Not(rootAck)),
+      ),
+    ],
+    'THM-GRID-01',
+  )
+  await expectSat(z3, [hasAnyForms, ackConfirmed], 'THM-GRID-01-SAT')
+
+  // Live replay against extractJdeGridRows, isCompleteEnvelope, isMutationAck, isNamedFormAck
+  let threwTruncated = false
+  try {
+    extractJdeGridRows(
+      {
+        jde__status: 'SUCCESS',
+        data: { gridData: { summary: { records: 2, moreRecords: false }, rowset: [{ a: 1 }] } },
+      },
+      [],
+    )
+  } catch (caught: unknown) {
+    threwTruncated = caught instanceof RangeError
+  }
+  assertCondition(threwTruncated, 'extractJdeGridRows must reject summary.records mismatch')
+  assertCondition(
+    !isCompleteEnvelope({ jde__status: 'SUCCESS', moreRecords: true }),
+    'isCompleteEnvelope must reject moreRecords: true',
+  )
+  assertCondition(
+    !isMutationAck({ forms: [{ fs_P4114_W4114A: { errors: [] } }] }),
+    'unwrapped root forms without explicit SUCCESS must never confirm',
+  )
+  assertCondition(
+    isMutationAck({ jde__status: 'SUCCESS', forms: [{ fs_P4114_W4114A: { errors: [] } }] }),
+    'root forms with explicit SUCCESS must confirm',
+  )
+  assertCondition(
+    !isMutationAck({ ServiceRequest1: { forms: [{ fs_P4114_W4114A: { errors: '' } }] } }),
+    'non-array empty string errors must never confirm',
+  )
+  assertCondition(
+    !isNamedFormAck(
+      {
+        ServiceRequest1: { forms: [{ fs_P4114_W4114A: { errors: [] } }] },
+        forms: [{ fs_OTHER: { errors: [] } }],
+      },
+      'fs_P4114_W4114A',
+    ),
+    'mismatched root forms must block isNamedFormAck even when ServiceRequest1.forms matches',
+  )
+
+  return [
+    {
+      id: 'THM-GRID-01',
+      kernel: 'packages/jde-wire/src/grid.ts',
+      property:
+        'grid/envelope mutation ack is unreachable on failed, truncated, unacknowledged-forms, or unwrapped root-forms replies lacking explicit SUCCESS',
+      result: 'unsat-proved',
+      witnessReplayed: true,
+    },
+  ]
+}
+
 async function main(): Promise<void> {
   const update = process.argv.includes('--update')
   const { Context } = await init()
@@ -480,6 +580,7 @@ async function main(): Promise<void> {
     ...(await proveDurableEffectsSafety(z3)),
     ...(await proveCompareEvidenceSafety(z3)),
     ...(await proveFieldRulesAndValues(z3)),
+    ...(await proveGridAndEnvelopeSafety(z3)),
     ...(await provePositiveEvidenceLattice(z3)),
   ].sort((a, b) => a.id.localeCompare(b.id))
 

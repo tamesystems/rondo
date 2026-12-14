@@ -10,6 +10,7 @@ import {
   createPreparedDispatchUnit,
   dispatchPreparedMutation,
   evaluateReconcileEvidence,
+  isTruncatedJdeReply,
   resolveStackScope,
   StackSession,
   type StackSpec,
@@ -38,6 +39,7 @@ describe('Verifiability Phase 1 — Boundary Safety Fixes', () => {
       { keys: ['id'] },
     )
     expect(evidence.verdict).toBe('ambiguous')
+    expect(evidence.truncated).toBe(false)
   })
 
   it('requires positive confirmation evidence for mutation replies (rejects unrecognized { foo: 1 } as unknown)', async () => {
@@ -264,17 +266,21 @@ describe('Verifiability Phase 1 — Boundary Safety Fixes', () => {
     )
     expect(movedDifferently.verdict).toBe('ambiguous')
 
-    // Repeating payload extraction skips malformed entries and keeps valid rows
+    // Repeating payload extraction skips malformed entries (including non-iterable repeatingInputs and null/non-string tuples) and keeps valid rows
     const repeatingEv = evaluateReconcileEvidence(
       {
         ...baseCp,
         mappedPayload: {
           detailInputs: [
             'bad-detail',
+            { repeatingInputs: 123 },
             {
               repeatingInputs: [
                 'bad-entry',
-                { inputs: ['bad-tuple', { name: 'id', value: 'R1' }] },
+                { inputs: 'not-array' },
+                {
+                  inputs: [null, { name: 123, value: 'SPOOF' }, { name: 'id', value: 'R1' }],
+                },
               ],
             },
           ],
@@ -282,9 +288,243 @@ describe('Verifiability Phase 1 — Boundary Safety Fixes', () => {
       },
       { moreRecords: false },
       [{ id: 'R1' }],
-      { keys: ['id'] },
+      { keys: ['id'], expect: [{ field: '123', mode: 'eq' }] },
     )
     expect(repeatingEv.verdict).toBe('confirmed')
     expect(repeatingEv.matchedCount).toBe(1)
+  })
+
+  it('enforces compare truncation depth, tolerance, leading-zero codes, lte/gte/delta, and baseline guards', () => {
+    // Truncation scanning: non-records, all flags, and exact depth 6 vs 7 boundary.
+    expect(isTruncatedJdeReply(null)).toBe(false)
+    expect(isTruncatedJdeReply(['not-record'])).toBe(false)
+    expect(isTruncatedJdeReply({ hasMoreRecords: true })).toBe(true)
+    expect(isTruncatedJdeReply({ hasMoreRecords: false })).toBe(false)
+    expect(isTruncatedJdeReply({ truncated: true })).toBe(true)
+    expect(isTruncatedJdeReply({ truncated: false })).toBe(false)
+    expect(isTruncatedJdeReply({ nextPageLink: '   ' })).toBe(false)
+    const nestTrunc = (depth: number): Record<string, unknown> => {
+      let node: Record<string, unknown> = { moreRecords: true }
+      for (let i = 0; i < depth; i += 1) {
+        node = { sub: node }
+      }
+      return node
+    }
+    expect(isTruncatedJdeReply(nestTrunc(6))).toBe(true)
+    expect(isTruncatedJdeReply(nestTrunc(7))).toBe(false)
+
+    // valuesEqual: leading-zero codes (both directions), decimal zero/fraction equivalence, tolerance & 1e-9 boundaries, strings & mixed types.
+    expect(
+      compareRows([{ id: '1', code: '001' }], [{ id: '1', code: '1' }], {
+        keys: ['id'],
+        expect: [{ field: 'code', mode: 'eq' }],
+      }).status,
+    ).toBe('drifted')
+    expect(
+      compareRows([{ id: '1', code: '1' }], [{ id: '1', code: '001' }], {
+        keys: ['id'],
+        expect: [{ field: 'code', mode: 'eq' }],
+      }).status,
+    ).toBe('drifted')
+    expect(
+      compareRows([{ id: '1', code: '001' }], [{ id: '1', code: ' 001 ' }], {
+        keys: ['id'],
+        expect: [{ field: 'code', mode: 'eq' }],
+      }).status,
+    ).toBe('fresh')
+    expect(
+      compareRows([{ id: '1', code: '0.5' }], [{ id: '1', code: '0.50' }], {
+        keys: ['id'],
+        expect: [{ field: 'code', mode: 'eq' }],
+      }).status,
+    ).toBe('fresh')
+    expect(
+      compareRows([{ id: '1', code: '001' }], [{ id: '1', code: 1 }], {
+        keys: ['id'],
+        expect: [{ field: 'code', mode: 'eq' }],
+      }).status,
+    ).toBe('fresh')
+    expect(
+      compareRows([{ id: '1', qty: 0 }], [{ id: '1', qty: 1e-9 }], {
+        keys: ['id'],
+        expect: [{ field: 'qty', mode: 'eq' }],
+      }).status,
+    ).toBe('fresh')
+    expect(
+      compareRows([{ id: '1', qty: 10 }], [{ id: '1', qty: 10.5 }], {
+        keys: ['id'],
+        expect: [{ field: 'qty', mode: 'eq', tolerance: 0.5 }],
+      }).status,
+    ).toBe('fresh')
+    expect(
+      compareRows([{ id: '1', qty: 10 }], [{ id: '1', qty: 10.6 }], {
+        keys: ['id'],
+        expect: [{ field: 'qty', mode: 'eq', tolerance: 0.5 }],
+      }).status,
+    ).toBe('drifted')
+    expect(
+      compareRows([{ id: '1', status: 'OPEN' }], [{ id: '1', status: 'OPEN' }], {
+        keys: ['id'],
+        expect: [{ field: 'status', mode: 'eq' }],
+      }).status,
+    ).toBe('fresh')
+    expect(
+      compareRows([{ id: '1', status: 'OPEN' }], [{ id: '1', status: 'CLOSED' }], {
+        keys: ['id'],
+        expect: [{ field: 'status', mode: 'eq' }],
+      }).status,
+    ).toBe('drifted')
+    expect(
+      compareRows([{ id: '1', status: '10' }], [{ id: '1', status: 'OPEN' }], {
+        keys: ['id'],
+        expect: [{ field: 'status', mode: 'eq' }],
+      }).status,
+    ).toBe('drifted')
+    expect(
+      compareRows([{ id: '1', status: 'OPEN' }], [{ id: '1', status: '10' }], {
+        keys: ['id'],
+        expect: [{ field: 'status', mode: 'eq' }],
+      }).status,
+    ).toBe('drifted')
+    expect(
+      compareRows([{ id: '1', sci: '1e-7' }], [{ id: '1', sci: 1e-7 }], {
+        keys: ['id'],
+        expect: [{ field: 'sci', mode: 'eq' }],
+      }).status,
+    ).toBe('fresh')
+
+    // lte / gte boundaries and non-numeric rejections.
+    expect(
+      compareRows([{ id: '1', qty: 5 }], [{ id: '1', qty: 5 }], {
+        keys: ['id'],
+        expect: [{ field: 'qty', mode: 'lte' }],
+      }).status,
+    ).toBe('fresh')
+    const lteFail = compareRows([{ id: '1', qty: 5 }], [{ id: '1', qty: 6 }], {
+      keys: ['id'],
+      expect: [{ field: 'qty', mode: 'lte' }],
+    })
+    expect(lteFail.status).toBe('drifted')
+    expect(lteFail.diffs[0]?.expected).toBe('<= 5')
+    expect(
+      compareRows([{ id: '1', qty: 5 }], [{ id: '1', qty: 5 }], {
+        keys: ['id'],
+        expect: [{ field: 'qty', mode: 'gte' }],
+      }).status,
+    ).toBe('fresh')
+    const gteFail = compareRows([{ id: '1', qty: 5 }], [{ id: '1', qty: 4 }], {
+      keys: ['id'],
+      expect: [{ field: 'qty', mode: 'gte' }],
+    })
+    expect(gteFail.status).toBe('drifted')
+    expect(gteFail.diffs[0]?.expected).toBe('>= 5')
+    const nonNumFresh = compareRows([{ id: '1', qty: 5 }], [{ id: '1', qty: 'N/A' }], {
+      keys: ['id'],
+      expect: [{ field: 'qty', mode: 'lte' }],
+    })
+    expect(nonNumFresh.status).toBe('drifted')
+    expect(nonNumFresh.diffs[0]?.message).toContain('requires numeric values')
+    const nonNumStaged = compareRows([{ id: '1', qty: 'N/A' }], [{ id: '1', qty: 5 }], {
+      keys: ['id'],
+      expect: [{ field: 'qty', mode: 'gte' }],
+    })
+    expect(nonNumStaged.status).toBe('drifted')
+    expect(nonNumStaged.diffs[0]?.message).toContain('requires numeric values')
+
+    // delta / decreasedBy: missing baseline, exact tolerance, detail signs, and isRowAtBaseline guards.
+    expect(
+      compareRows([{ id: '1', qty: 5 }], [{ id: '1', onHand: 15 }], {
+        keys: ['id'],
+        expect: [{ field: 'onHand', stagedField: 'qty', mode: 'delta' }],
+      }).status,
+    ).toBe('drifted')
+    expect(
+      compareRows([{ id: '1', qty: 5 }], [{ id: '1', onHand: 15.5 }], {
+        keys: ['id'],
+        baselineRows: [{ id: '1', onHand: 10 }],
+        expect: [{ field: 'onHand', stagedField: 'qty', mode: 'delta', tolerance: 0.5 }],
+      }).status,
+    ).toBe('fresh')
+    const deltaFail = compareRows([{ id: '1', qty: 5 }], [{ id: '1', onHand: 12 }], {
+      keys: ['id'],
+      baselineRows: [{ id: '1', onHand: 10 }],
+      expect: [{ field: 'onHand', stagedField: 'qty', mode: 'delta' }],
+    })
+    expect(deltaFail.status).toBe('drifted')
+    expect(deltaFail.diffs[0]?.message).toContain('expected +5')
+    const decFail = compareRows([{ id: '1', qty: 5 }], [{ id: '1', onHand: 8 }], {
+      keys: ['id'],
+      baselineRows: [{ id: '1', onHand: 10 }],
+      expect: [{ field: 'onHand', stagedField: 'qty', mode: 'decreasedBy' }],
+    })
+    expect(decFail.status).toBe('drifted')
+    expect(decFail.diffs[0]?.message).toContain('expected -5')
+
+    // isRowAtBaseline: delta unchanged, tolerance boundary, eq-only with baseline, non-numeric fresh/base, missing baseline.
+    const baseCp = {
+      specId: 'cmp2',
+      bindingKey: 'post',
+      orchestration: 'ORCH_POST',
+      label: 'Post',
+      inputsSummary: 'id=1',
+      status: 'unknown' as const,
+      message: 'Timeout',
+      updatedAt: 1000,
+    }
+    expect(
+      evaluateReconcileEvidence(
+        { ...baseCp, resolvedInputs: { id: '1', qty: 5 }, baselineRows: [{ id: '1', onHand: 10 }] },
+        {},
+        [{ id: '1', onHand: 10 }],
+        { keys: ['id'], expect: [{ field: 'onHand', stagedField: 'qty', mode: 'delta' }] },
+      ).verdict,
+    ).toBe('absent')
+    expect(
+      evaluateReconcileEvidence(
+        { ...baseCp, resolvedInputs: { id: '1', qty: 5 }, baselineRows: [{ id: '1', onHand: 10 }] },
+        {},
+        [{ id: '1', onHand: 10.5 }],
+        {
+          keys: ['id'],
+          expect: [{ field: 'onHand', stagedField: 'qty', mode: 'delta', tolerance: 0.5 }],
+        },
+      ).verdict,
+    ).toBe('absent')
+    expect(
+      evaluateReconcileEvidence(
+        { ...baseCp, resolvedInputs: { id: '1', qty: 5 }, baselineRows: [{ id: '1', qty: 10 }] },
+        {},
+        [{ id: '1', qty: 10 }],
+        { keys: ['id'], expect: [{ field: 'qty', mode: 'eq' }] },
+      ).verdict,
+    ).toBe('ambiguous')
+    expect(
+      evaluateReconcileEvidence(
+        { ...baseCp, resolvedInputs: { id: '1', qty: 5 } },
+        {},
+        [{ id: '1', qty: 10 }],
+        { keys: ['id'], expect: [{ field: 'qty', mode: 'eq' }] },
+      ).verdict,
+    ).toBe('ambiguous')
+    expect(
+      evaluateReconcileEvidence(
+        {
+          ...baseCp,
+          resolvedInputs: { id: '1', qty: 5 },
+          baselineRows: [{ id: '1', onHand: 'bad' }],
+        },
+        {},
+        [{ id: '1', onHand: 10 }],
+        { keys: ['id'], expect: [{ field: 'onHand', stagedField: 'qty', mode: 'decreasedBy' }] },
+      ).verdict,
+    ).toBe('ambiguous')
+    expect(
+      evaluateReconcileEvidence(
+        { ...baseCp, resolvedInputs: { id: '1', qty: 5 }, baselineRows: [{ id: '1', onHand: 10 }] },
+        {},
+        [{ id: '1', onHand: 'bad' }],
+        { keys: ['id'], expect: [{ field: 'onHand', stagedField: 'qty', mode: 'decreasedBy' }] },
+      ).verdict,
+    ).toBe('ambiguous')
   })
 })

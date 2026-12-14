@@ -67,7 +67,7 @@ function scanTruncatedFlag(value: unknown, depth: number): boolean {
     return true
   }
   for (const nested of Object.values(value)) {
-    if (isPlainRecord(nested) && scanTruncatedFlag(nested, depth + 1)) {
+    if (scanTruncatedFlag(nested, depth + 1)) {
       return true
     }
   }
@@ -86,6 +86,8 @@ function normalizeStringValue(value: unknown): string {
   return formatDisplayValue(value).trim()
 }
 
+const LEADING_ZERO_CODE_RE = /^0\d+$/
+
 function valuesEqual(actual: unknown, expected: unknown, tolerance: number): boolean {
   const actualNum = parseDecimal(actual)
   const expectedNum = parseDecimal(expected)
@@ -97,9 +99,7 @@ function valuesEqual(actual: unknown, expected: unknown, tolerance: number): boo
     if (
       typeof actual === 'string' &&
       typeof expected === 'string' &&
-      (actual.trim().startsWith('0') || expected.trim().startsWith('0')) &&
-      actual.trim() !== '0' &&
-      expected.trim() !== '0'
+      (LEADING_ZERO_CODE_RE.test(actual.trim()) || LEADING_ZERO_CODE_RE.test(expected.trim()))
     ) {
       return actual.trim() === expected.trim()
     }
@@ -201,15 +201,8 @@ function buildStrictRowIdentityKey(
   row: Readonly<Record<string, unknown>>,
   keys: readonly string[],
 ): string | undefined {
-  if (keys.length === 0) {
-    return undefined
-  }
   for (const keyField of keys) {
-    const raw = row[keyField]
-    if (raw === undefined || raw === null) {
-      return undefined
-    }
-    if (formatDisplayValue(raw).trim() === '') {
+    if (formatDisplayValue(row[keyField]).trim() === '') {
       return undefined
     }
   }
@@ -244,7 +237,7 @@ function isRowAtBaseline(
   baselineRow: Readonly<Record<string, unknown>> | undefined,
   expectations: readonly CompareFieldExpectation[],
 ): boolean {
-  if (baselineRow === undefined || expectations.length === 0) {
+  if (baselineRow === undefined) {
     return false
   }
   let checkedDelta = false

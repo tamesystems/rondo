@@ -16,27 +16,27 @@
     },
     {
       "file": "packages/jde-wire/src/grid.ts",
-      "total": 137,
-      "killed": 112,
+      "total": 115,
+      "killed": 115,
       "equivalentWithProof": 0,
       "compileError": 0,
-      "survived": 21,
+      "survived": 0,
       "timeout": 0,
-      "inconclusive": 4,
-      "resolvedPct": 81.75,
-      "maxSurvivedCeiling": 21
+      "inconclusive": 0,
+      "resolvedPct": 100,
+      "maxSurvivedCeiling": 0
     },
     {
       "file": "packages/jde-wire/src/reply-scan.ts",
       "total": 150,
-      "killed": 100,
+      "killed": 107,
       "equivalentWithProof": 0,
       "compileError": 0,
-      "survived": 50,
+      "survived": 43,
       "timeout": 0,
       "inconclusive": 0,
-      "resolvedPct": 66.67,
-      "maxSurvivedCeiling": 50
+      "resolvedPct": 71.33,
+      "maxSurvivedCeiling": 43
     },
     {
       "file": "packages/jde-wire/src/reply.ts",
@@ -52,15 +52,15 @@
     },
     {
       "file": "packages/rondo-stacks/src/compare.ts",
-      "total": 134,
-      "killed": 89,
+      "total": 123,
+      "killed": 123,
       "equivalentWithProof": 0,
       "compileError": 0,
-      "survived": 43,
+      "survived": 0,
       "timeout": 0,
-      "inconclusive": 2,
-      "resolvedPct": 66.42,
-      "maxSurvivedCeiling": 43
+      "inconclusive": 0,
+      "resolvedPct": 100,
+      "maxSurvivedCeiling": 0
     },
     {
       "file": "packages/rondo-stacks/src/field-rules.ts",
