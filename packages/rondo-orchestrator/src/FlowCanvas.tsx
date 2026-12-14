@@ -1136,8 +1136,15 @@ const stepTopBar = css({
   alignItems: 'center',
   justifyContent: 'space-between',
   gap: '6px',
+  minWidth: 0,
 })
-const stepBadgeGroup = css({ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '5px' })
+const stepBadgeGroup = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  gap: '5px',
+  minWidth: 0,
+})
 const cardInlineActions = css({
   display: 'inline-flex',
   alignItems: 'center',
@@ -1219,6 +1226,7 @@ const stepCard = css({
   minWidth: 0,
   overflow: 'hidden',
   display: 'grid',
+  gridTemplateColumns: 'minmax(0, 1fr)',
   gap: '5px',
   padding: '10px 12px',
   borderRadius: '8px',

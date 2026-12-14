@@ -87,7 +87,7 @@ export const HELD_ORDERS_STACK: StackSpec = {
                   kind: 'text',
                   label: 'Branch / Plant',
                   stateKey: 'branchPlant',
-                  placeholder: 'All branches (e.g. 30, MCU)',
+                  hint: 'Leave blank for all branches, or enter one such as 30.',
                 },
                 {
                   id: 'hold-code',

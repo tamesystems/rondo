@@ -244,7 +244,7 @@ function renderLauncherGrid(options: {
               </Button>
               <Button
                 size="sm"
-                variant="secondary"
+                variant="primary"
                 disabled={options.openingKey !== undefined}
                 loading={opening}
                 onPress={() => options.onOpen(entry)}
@@ -338,9 +338,8 @@ function renderLauncherContent(state: LauncherState): RemixNode {
           <div mix={searchWrap}>
             <TextField
               id="player-search"
-              label="Find a Stack"
+              label="Find a Stack by name or category"
               value={state.search}
-              placeholder="Search by name or category"
               onChange={state.onSearch}
             />
           </div>

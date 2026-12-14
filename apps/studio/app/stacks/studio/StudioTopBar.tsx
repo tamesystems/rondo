@@ -497,11 +497,11 @@ function renderTopBarRightGroup(props: StudioTopBarProps): RemixNode {
           <Button
             size="sm"
             variant="ghost"
-            ariaLabel="Open quick jump command palette"
+            ariaLabel="Search this Stack"
             onPress={props.onOpenCommandPalette}
           >
             <Icon name="search" size={14} />
-            {apple ? '⌘K' : 'Ctrl+K'}
+            Search
           </Button>
         </Tooltip>
       ) : null}

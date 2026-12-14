@@ -107,6 +107,8 @@ export interface StackRendererProps {
   readonly stateOverrideCommand?:
     | { readonly seq: number; readonly key: string; readonly value: unknown }
     | undefined
+  /** Optional host handler to open AIS connection settings when a table read requires direct AIS. */
+  readonly onConnectAis?: (() => void) | undefined
 }
 
 function outcomeTone(status: JdeOutcomeStatus): Tone {
@@ -739,8 +741,9 @@ function renderRuntimeBanners(options: {
   readonly safety: BannerSafetyState
   readonly render: () => void
   readonly onCopySupportBundle?: (() => void) | undefined
+  readonly onConnectAis?: (() => void) | undefined
 }): RemixNode {
-  const { spec, session, safety, render, onCopySupportBundle } = options
+  const { spec, session, safety, render, onCopySupportBundle, onConnectAis } = options
   const snap = session.snapshot
   const progress = snap.bulkProgress
   const pending = snap.pendingReconcile
@@ -813,6 +816,11 @@ function renderRuntimeBanners(options: {
             guidance={snap.notice.guidance}
             action={
               <div mix={supportRow}>
+                {snap.notice.actionHint === 'connect-ais' && onConnectAis ? (
+                  <Button size="sm" variant="secondary" onPress={onConnectAis}>
+                    Connect AIS
+                  </Button>
+                ) : null}
                 {snap.notice.status !== 'success' && onCopySupportBundle ? (
                   <Button size="sm" variant="ghost" onPress={onCopySupportBundle}>
                     <Icon name="copy" size={13} />
@@ -1106,6 +1114,7 @@ function renderRuntimeChrome(
   onOpenEmail: () => void,
   onOpenActivity: () => void,
   onCopySupportBundle: () => void,
+  onConnectAis?: () => void,
   t?: StackTranslator,
   viewport?: 'desktop' | 'handheld' | 'hmi',
 ): RemixNode {
@@ -1148,7 +1157,7 @@ function renderRuntimeChrome(
           {utilities}
         </div>
       ) : null}
-      {renderRuntimeBanners({ spec, session, safety, render, onCopySupportBundle })}
+      {renderRuntimeBanners({ spec, session, safety, render, onCopySupportBundle, onConnectAis })}
       {renderCardSubtitleRow(hasTabs, cardDescText, utilities)}
     </>
   )
@@ -1812,6 +1821,20 @@ function renderOperatingContextBar(options: {
   )
 }
 
+function openEmailDraft(
+  email: EmailDraftState,
+  spec: StackSpec,
+  cardTitle: string,
+  session: StackSession,
+  render: () => void,
+): void {
+  email.open = true
+  email.subject = `${spec.meta.title} — ${cardTitle}`
+  email.body = buildDefaultEmailBody(spec, cardTitle, session)
+  email.error = undefined
+  render()
+}
+
 function renderStackBody(options: {
   readonly spec: StackSpec
   readonly activeCard: StackSpec['cards'][number]
@@ -1826,6 +1849,7 @@ function renderStackBody(options: {
   readonly onOpenEmail: () => void
   readonly onOpenActivity: () => void
   readonly onCloseActivity: () => void
+  readonly onConnectAis?: (() => void) | undefined
   readonly onSwitchBranchPlant: (branchPlant: string) => void
   readonly render: () => void
 }): RemixNode {
@@ -1843,6 +1867,7 @@ function renderStackBody(options: {
     onOpenEmail,
     onOpenActivity,
     onCloseActivity,
+    onConnectAis,
     onSwitchBranchPlant,
     render,
   } = options
@@ -1880,6 +1905,7 @@ function renderStackBody(options: {
         onOpenEmail,
         onOpenActivity,
         copySupportBundle,
+        onConnectAis,
         callbacks.t,
         callbacks.viewport,
       )}
@@ -2351,13 +2377,7 @@ export function StackRenderer(handle: Handle<StackRendererProps>) {
           email,
           safety,
           activityOpen: ui.activityOpen,
-          onOpenEmail: () => {
-            email.open = true
-            email.subject = `${spec.meta.title} — ${activeCard.title}`
-            email.body = buildDefaultEmailBody(spec, activeCard.title, session)
-            email.error = undefined
-            render()
-          },
+          onOpenEmail: () => openEmailDraft(email, spec, activeCard.title, session, render),
           onOpenActivity: () => {
             ui.activityOpen = true
             render()
@@ -2366,6 +2386,7 @@ export function StackRenderer(handle: Handle<StackRendererProps>) {
             ui.activityOpen = false
             render()
           },
+          onConnectAis: handle.props.onConnectAis,
           onSwitchBranchPlant: (nextBranch) => {
             if (session.switchBranchPlant(nextBranch)) {
               handle.props.onSwitchBranchPlant?.(nextBranch)

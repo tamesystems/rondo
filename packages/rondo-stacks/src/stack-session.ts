@@ -1,4 +1,5 @@
 import { AttemptConflictError } from '@tamesystems/durable-effects'
+import { isJdeError } from '@tamesystems/jde-wire'
 import {
   assertNever,
   createResourceCache,
@@ -202,11 +203,39 @@ import { collectTableValidationErrors, readAllowedUrlParams } from './table-util
 
 class ReactiveQueryFailureError extends Error {
   readonly status: 'failure' | 'unknown'
+  readonly technicalDetail?: string | undefined
+  readonly actionHint?: 'connect-ais' | undefined
 
-  constructor(status: 'failure' | 'unknown', message: string) {
+  constructor(
+    status: 'failure' | 'unknown',
+    message: string,
+    meta?: {
+      readonly technicalDetail?: string | undefined
+      readonly actionHint?: 'connect-ais' | undefined
+    },
+  ) {
     super(message)
     this.name = 'ReactiveQueryFailureError'
     this.status = status
+    this.technicalDetail = meta?.technicalDetail
+    this.actionHint = meta?.actionHint
+  }
+}
+
+function extractThrownNoticeMeta(caught: unknown): {
+  readonly technicalDetail?: string | undefined
+  readonly actionHint?: 'connect-ais' | undefined
+} {
+  if (!isJdeError(caught)) {
+    return {}
+  }
+  return {
+    ...(typeof caught.cause === 'string' && caught.cause.trim() !== ''
+      ? { technicalDetail: caught.cause }
+      : {}),
+    ...(caught.domainCode === 'ais_data_service_unavailable'
+      ? { actionHint: 'connect-ais' as const }
+      : {}),
   }
 }
 
@@ -236,6 +265,8 @@ export interface ExecutionNotice {
   readonly status: JdeOutcomeStatus
   readonly headline: string
   readonly guidance: string
+  readonly technicalDetail?: string | undefined
+  readonly actionHint?: 'connect-ais' | undefined
 }
 
 export interface BulkRunProgress {
@@ -1269,13 +1300,20 @@ export class StackSession {
   ): void {
     const classified =
       caught instanceof ReactiveQueryFailureError
-        ? { status: caught.status, message: caught.message }
-        : classifyThrown(caught)
-    const { status, message } = classified
+        ? {
+            status: caught.status,
+            message: caught.message,
+            technicalDetail: caught.technicalDetail,
+            actionHint: caught.actionHint,
+          }
+        : { ...classifyThrown(caught), ...extractThrownNoticeMeta(caught) }
+    const { status, message, technicalDetail, actionHint } = classified
     this.#notice = {
       status,
       headline: outcomeHeadline(binding, status),
       guidance: message,
+      ...(technicalDetail !== undefined ? { technicalDetail } : {}),
+      ...(actionHint !== undefined ? { actionHint } : {}),
     }
     this.#recordActivity({
       orchestration: binding.name,
@@ -1451,7 +1489,11 @@ export class StackSession {
     return this.#resourceCache.load(resCacheKey, async () => {
       const invoked = await invokeQuery(e1, binding, inputs)
       if (invoked.kind === 'thrown') {
-        throw new ReactiveQueryFailureError(invoked.thrown.status, invoked.thrown.message)
+        throw new ReactiveQueryFailureError(
+          invoked.thrown.status,
+          invoked.thrown.message,
+          extractThrownNoticeMeta(invoked.error),
+        )
       }
       if (invoked.outcome.status !== 'success') {
         throw new ReactiveQueryFailureError(invoked.outcome.status, invoked.outcome.message)
@@ -3768,6 +3810,7 @@ export class StackSession {
         return { ok: true, outcomeStatus: 'success', stale: false }
       }
       const { status, message: guidance } = invoked.thrown
+      const meta = extractThrownNoticeMeta(invoked.error)
       ticket.commit(() => {
         this.#recordActivity({
           orchestration: binding.name,
@@ -3778,7 +3821,13 @@ export class StackSession {
           message: guidance,
           inputsSummary: prepared.inputsSummary,
         })
-        this.#notice = { status, headline: outcomeHeadline(binding, status), guidance }
+        this.#notice = {
+          status,
+          headline: outcomeHeadline(binding, status),
+          guidance,
+          ...(meta.technicalDetail !== undefined ? { technicalDetail: meta.technicalDetail } : {}),
+          ...(meta.actionHint !== undefined ? { actionHint: meta.actionHint } : {}),
+        }
         this.#onChange()
       })
       return { ok: false, outcomeStatus: status, stale: false }

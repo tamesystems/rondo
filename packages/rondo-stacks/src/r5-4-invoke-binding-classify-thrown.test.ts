@@ -12,6 +12,7 @@ import { describe, expect, it, vi } from 'vite-plus/test'
 
 import {
   bindingResultToDispatchResult,
+  buildSupportBundle,
   classifyBindingOutcome,
   classifyJdeMutationOutcome,
   classifyJdeOutcome,
@@ -230,6 +231,39 @@ describe('R5.4: intent-typed invokeBinding, fail-closed classifyThrown & post-po
     }
     const invokedMissing = await invokeQuery(e1NoService, dataBinding, {})
     expect(invokedMissing.kind).toBe('thrown')
+    if (invokedMissing.kind === 'thrown') {
+      expect(invokedMissing.thrown.message).toBe(
+        "This EnterpriseOne session can't read tables directly. Connect AIS to load live rows.",
+      )
+      expect(invokedMissing.thrown.message).not.toContain('/dataservice.ais')
+      const cause =
+        invokedMissing.error instanceof Error && typeof invokedMissing.error.cause === 'string'
+          ? invokedMissing.error.cause
+          : undefined
+      expect(cause).toContain('/dataservice.ais')
+      const bundle = buildSupportBundle({
+        spec: {
+          version: 1,
+          meta: { id: 'r5-4-bundle', title: 'Bundle Check' },
+          initialState: {},
+          initialCard: 'main',
+          orchestrations: { items: dataBinding },
+          cards: [{ id: 'main', title: 'Main', blocks: [] }],
+        },
+        user: { userId: 'OP1' },
+        activeCardId: 'main',
+        activity: [],
+        notice: {
+          status: invokedMissing.thrown.status,
+          headline: 'Items failed',
+          guidance: invokedMissing.thrown.message,
+          technicalDetail: cause,
+          actionHint: 'connect-ais',
+        },
+      })
+      expect(bundle).toContain('Technical Detail:')
+      expect(bundle).toContain('/dataservice.ais')
+    }
     const dispatchRes = bindingResultToDispatchResult(invokedMissing)
     expect(dispatchRes.outcome).toBe('rejected')
     if (dispatchRes.outcome === 'rejected') {

@@ -279,7 +279,11 @@ function sendNonFormBindingRequest(
     if (e1.client.callAISService === undefined) {
       return Promise.reject(
         new JdeConfigurationError(
-          'AIS Data Service (/dataservice.ais) is not exposed in this environment.',
+          "This EnterpriseOne session can't read tables directly. Connect AIS to load live rows.",
+          {
+            domainCode: 'ais_data_service_unavailable',
+            cause: 'AIS Data Service (/dataservice.ais) is not exposed in this environment.',
+          },
         ),
       )
     }

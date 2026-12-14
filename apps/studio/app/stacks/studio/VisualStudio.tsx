@@ -3228,12 +3228,21 @@ const headerTargetBtn = css({
   transition: 'border-color 120ms ease, background-color 120ms ease',
   '&:hover': { borderColor: color.brandTint, background: color.surface },
   '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '2px' },
+  '@media (forced-colors: active)': {
+    borderColor: 'Canvas',
+    '&:hover': { borderColor: 'CanvasText' },
+    '&:focus-visible': { outline: '2px solid Highlight' },
+  },
 })
 
 const headerTargetSelected = css({
   borderColor: color.brandHover,
   background: color.surface,
   '&:hover': { borderColor: color.brandHover, background: color.surface },
+  '@media (forced-colors: active)': {
+    borderColor: 'Highlight',
+    '&:hover': { borderColor: 'Highlight' },
+  },
 })
 
 const cardHeaderText = css({ display: 'grid', gap: '2px', minWidth: 0 })
@@ -3261,6 +3270,12 @@ const cardSelectedPill = css({
   color: color.actionText,
   fontSize: typeScale.xxs,
   fontWeight: 600,
+  '@media (forced-colors: active)': {
+    forcedColorAdjust: 'none',
+    border: '1px solid Highlight',
+    background: 'Highlight',
+    color: 'HighlightText',
+  },
 })
 
 const addBlockBar = css({

@@ -28,6 +28,7 @@ import {
   Banner,
   Button,
   color,
+  font,
   ModalDialog,
   muted,
   requestRender,
@@ -565,7 +566,7 @@ function renderFormServiceModalFields(st: OrchModalFormState, onRender: () => vo
         id="add-fs-form"
         label="E1 Form Name (App_Form)"
         value={st.fsFormName}
-        placeholder="P4101_W4101E"
+        hint="Application and form, for example P4101_W4101E."
         onChange={(v) => {
           st.fsFormName = v
           onRender()
@@ -575,7 +576,7 @@ function renderFormServiceModalFields(st: OrchModalFormState, onRender: () => vo
         id="add-fs-version"
         label="Form version (optional)"
         value={st.fsVersion}
-        placeholder="ZJDE0001"
+        hint="For example ZJDE0001. Leave blank for the default version."
         onChange={(v) => {
           st.fsVersion = v
           onRender()
@@ -593,7 +594,7 @@ function renderFormServiceModalFields(st: OrchModalFormState, onRender: () => vo
         ]}
         onChange={(v) => {
           st.fsAction = v === 'C' || v === 'U' || v === 'D' ? v : 'R'
-          st.fsSubmitControl = st.fsAction === 'R' ? '15' : '12'
+          st.fsSubmitControl = st.fsAction === 'R' ? '' : '12'
           onRender()
         }}
       />
@@ -601,27 +602,29 @@ function renderFormServiceModalFields(st: OrchModalFormState, onRender: () => vo
         id="add-fs-label"
         label="Display label (optional)"
         value={st.label}
-        placeholder="Item Master Inquiry"
+        hint="For example Item Master Inquiry."
         onChange={(v) => {
           st.label = v
           onRender()
         }}
       />
-      <TextField
-        id="add-fs-submit-ctrl"
-        label="Find / OK button Control ID"
-        value={st.fsSubmitControl}
-        placeholder="15 (Find) or 12 (OK)"
-        onChange={(v) => {
-          st.fsSubmitControl = v
-          onRender()
-        }}
-      />
+      {st.fsAction !== 'R' ? (
+        <TextField
+          id="add-fs-submit-ctrl"
+          label="OK button control ID"
+          value={st.fsSubmitControl}
+          hint="Leave blank to use 12, the standard OK button."
+          onChange={(v) => {
+            st.fsSubmitControl = v
+            onRender()
+          }}
+        />
+      ) : null}
       <TextField
         id="add-fs-retcols"
-        label="Return Control IDs (pipe-separated, optional)"
+        label="Return Control IDs (optional)"
         value={st.fsReturnCols}
-        placeholder="19|20|50"
+        hint="Control IDs separated by |, for example 19|20|50."
         onChange={(v) => {
           st.fsReturnCols = v
           onRender()
@@ -826,7 +829,7 @@ function createInitialOrchModalState(
     fsVersion: 'ZJDE0001',
     fsAction: 'R',
     fsReturnCols: '',
-    fsSubmitControl: '15',
+    fsSubmitControl: '',
     discovering: false,
     discoverError: undefined,
     discovered: [],
@@ -1136,7 +1139,7 @@ const sampleDetectedBox = css({
 })
 const samplePathText = css({
   fontSize: typeScale.xs,
-  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+  fontFamily: font.mono,
   color: color.brandHover,
   wordBreak: 'break-all',
 })

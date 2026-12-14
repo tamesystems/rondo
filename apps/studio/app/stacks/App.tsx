@@ -449,6 +449,7 @@ interface ActiveViewOptions {
   readonly onSimScanDraftChange: (value: string) => void
   readonly onSimulateScan: (value: string) => void
   readonly onToggleInspectMode: () => void
+  readonly onConnectAis: () => void
   readonly onInspectTarget: (selection: StackSelection) => void
   readonly onFixBindingInDesign: (bindingKey: string) => void
   readonly onLiveStateChange: (snapshot: {
@@ -643,6 +644,7 @@ function renderDeviceStageBezel(options: {
         inspectMode={view.inspectMode}
         onInspectTarget={view.onInspectTarget}
         onStateChange={view.onLiveStateChange}
+        onConnectAis={view.onConnectAis}
       />
     </div>
   )
@@ -659,7 +661,7 @@ function resolveRunConnectionLabel(options: ActiveViewOptions): string {
   if (options.isOfflineMock) {
     return 'Offline Sandbox'
   }
-  return options.e1.client.callAISService !== undefined ? 'Live AIS' : 'E1 Shell (AIS v1)'
+  return options.e1.client.callAISService !== undefined ? 'Live AIS' : 'EnterpriseOne session'
 }
 
 function renderRunStageView(options: ActiveViewOptions, activeStack: StackSpec): RemixNode {
@@ -2241,6 +2243,10 @@ function buildActiveViewOptions(
     },
     onToggleInspectMode: () => {
       st.inspectMode = !st.inspectMode
+      onRender()
+    },
+    onConnectAis: () => {
+      st.activeOverlay = openWorkbenchOverlay('directAis')
       onRender()
     },
     onInspectTarget: (selection) => jumpToDesignSelection(st, selection, onRender),

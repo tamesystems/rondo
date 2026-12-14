@@ -49,6 +49,11 @@ export const selectableBox = css({
       pointerEvents: 'auto',
     },
   '&:focus-visible': { outline: `2px solid ${color.focus}` },
+  '@media (forced-colors: active)': {
+    outlineColor: 'Canvas',
+    '&:hover': { outlineColor: 'CanvasText' },
+    '&:focus-visible': { outline: '2px solid Highlight' },
+  },
 })
 export const microToolbar = css({
   position: 'absolute',
@@ -91,6 +96,10 @@ export const selectableSelected = css({
   outline: `2px solid ${color.brand}`,
   outlineOffset: '4px',
   '&:hover': { outline: `2px solid ${color.brand}` },
+  '@media (forced-colors: active)': {
+    outline: '2px solid Highlight',
+    '&:hover': { outline: '2px solid Highlight' },
+  },
 })
 export const draggableCursor = css({
   cursor: 'grab',
@@ -127,6 +136,12 @@ export const selectionPill = css({
   letterSpacing: '0.02em',
   lineHeight: 1.5,
   pointerEvents: 'none',
+  '@media (forced-colors: active)': {
+    forcedColorAdjust: 'none',
+    border: '1px solid Highlight',
+    background: 'Highlight',
+    color: 'HighlightText',
+  },
 })
 export const inlineRenameFloat = css({
   position: 'absolute',

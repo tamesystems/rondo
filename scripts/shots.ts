@@ -221,6 +221,38 @@ async function run() {
     check: 'Reader/writer chips, inline state overrides, predicate traces, and Copy redacted fixture button are visible.',
   })
 
+  // 8e. 1000x760 Add Data Source Modal — Form Service (Read & Create)
+  await post('/emulate', { width: 1000, height: 760, colorScheme: 'light', forcedColors: 'none' })
+  const fsFrame = await openScene('${STUDIO_PATH}home.html?mode=design&theme=light', (d) => Array.from(d.querySelectorAll('button')).some((b) => (b.textContent || '').includes('JDE data')), 'Add Data Source modal')
+  const addDataBtn = Array.from(fsFrame.contentDocument.querySelectorAll('button')).find((b) => (b.textContent || '').includes('JDE data'))
+  if (addDataBtn) {
+    addDataBtn.click()
+    await wait(250)
+    const fsSourceSelect = fsFrame.contentDocument.querySelector('#add-orch-source-kind')
+    if (fsSourceSelect) {
+      fsSourceSelect.value = 'formService'
+      fsSourceSelect.dispatchEvent(new Event('change', { bubbles: true }))
+      await wait(250)
+    }
+    const fsActionSelect = fsFrame.contentDocument.querySelector('#add-fs-action')
+    if (fsActionSelect) {
+      fsActionSelect.value = 'C'
+      fsActionSelect.dispatchEvent(new Event('change', { bubbles: true }))
+      await wait(250)
+      const submitCtrl = fsFrame.contentDocument.querySelector('#add-fs-submit-ctrl')
+      if (submitCtrl) {
+        submitCtrl.scrollIntoView({ block: 'center' })
+        await wait(150)
+      }
+    }
+  }
+  await post('/capture', {
+    id: 'e1-1000-form-service-modal',
+    title: 'E1 1000×760 — Add Data Source (Form Service Create)',
+    action: 'Open + JDE data modal, select Form Service, and switch action to Create.',
+    check: 'OK button control ID appears only for mutations, with hints replacing placeholders.',
+  })
+
   // 9. 1000x760 Mode A Player (Light & Dark)
   await post('/emulate', { width: 1000, height: 760, colorScheme: 'light', forcedColors: 'none' })
   await openScene('${PLAYER_PATH}home.html?theme=light', (d) => (d.body?.innerText || '').includes('Sales Order Hold Release'), 'Player 1000px light')

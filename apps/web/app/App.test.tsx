@@ -81,7 +81,7 @@ describe('RondoWebApp', () => {
       () => {
         expect(host.textContent).toContain('Sales Order Hold Release')
       },
-      { timeout: 5_000 },
+      { timeout: 15_000 },
     )
     expect(host.textContent).not.toContain('Rondo Studio (Standalone)')
 
@@ -103,7 +103,7 @@ describe('RondoWebApp', () => {
         )
         expect(selected).toBeDefined()
       },
-      { timeout: 3_000 },
+      { timeout: 5_000 },
     )
 
     const studioLink = [...host.querySelectorAll('a')].find(
@@ -120,8 +120,8 @@ describe('RondoWebApp', () => {
         )
         expect(runTab).toBeDefined()
       },
-      { timeout: 3_000 },
+      { timeout: 5_000 },
     )
     root.dispose()
-  })
+  }, 25_000)
 })

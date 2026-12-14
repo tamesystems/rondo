@@ -598,69 +598,68 @@ export function renderFormServiceBindingEditor(
   return (
     <div mix={boxStyle}>
       <span mix={boxTitle}>Direct AIS Form Service (/jderest/v2/formservice)</span>
-      <div mix={twoUp}>
-        <TextField
-          id={`${idPrefix}-formname`}
-          label="E1 Form Name (App_Form)"
-          value={fs.formName}
-          placeholder="P4101_W4101E"
-          onChange={(v) => patchFs({ formName: v.trim().toUpperCase() })}
-        />
-        <TextField
-          id={`${idPrefix}-version`}
-          label="Version (optional)"
-          value={fs.version ?? ''}
-          placeholder="ZJDE0001"
-          onChange={(v) => patchFs({ version: v.trim() || undefined })}
-        />
-      </div>
-      <div mix={twoUp}>
-        <SelectField
-          id={`${idPrefix}-action`}
-          label="Form Service Action"
-          value={fs.formServiceAction}
-          options={FORM_SERVICE_ACTION_OPTIONS}
-          onChange={(v) => {
-            if (isFormActionCode(v)) {
-              patchFs(
-                v === 'R'
-                  ? { formServiceAction: v, submitControlId: undefined }
-                  : { formServiceAction: v },
-              )
-            }
-          }}
-        />
-        {fs.formServiceAction !== 'R' ? (
-          <TextField
-            id={`${idPrefix}-submitctrl`}
-            label="OK Control ID"
-            value={fs.submitControlId ?? ''}
-            placeholder="12 (OK)"
-            onChange={(v) => patchFs({ submitControlId: v.trim() || undefined })}
-          />
-        ) : null}
-      </div>
-      <div mix={twoUp}>
-        <TextField
-          id={`${idPrefix}-retcols`}
-          label="Return Control IDs"
-          value={fs.returnControlIDs ?? ''}
-          placeholder="19|20|50"
-          onChange={(v) => patchFs({ returnControlIDs: v.trim() || undefined })}
-        />
-        <TextField
-          id={`${idPrefix}-maxrows`}
-          type="number"
-          label="Max grid rows"
-          value={fs.maxPageSize === undefined ? '' : String(fs.maxPageSize)}
-          placeholder="50"
-          onChange={(v) =>
-            patchFs({
-              maxPageSize: v.trim() === '' ? undefined : parsePositiveInt(v, 50, 500),
-            })
+      <TextField
+        id={`${idPrefix}-formname`}
+        label="E1 Form Name (App_Form)"
+        value={fs.formName}
+        hint="Application and form, for example P4101_W4101E."
+        onChange={(v) => patchFs({ formName: v.trim().toUpperCase() })}
+      />
+      <TextField
+        id={`${idPrefix}-version`}
+        label="Version (optional)"
+        value={fs.version ?? ''}
+        hint="For example ZJDE0001. Leave blank for the default version."
+        onChange={(v) => patchFs({ version: v.trim() || undefined })}
+      />
+      <SelectField
+        id={`${idPrefix}-action`}
+        label="Form Service Action"
+        value={fs.formServiceAction}
+        options={FORM_SERVICE_ACTION_OPTIONS}
+        onChange={(v) => {
+          if (isFormActionCode(v)) {
+            patchFs(
+              v === 'R'
+                ? { formServiceAction: v, submitControlId: undefined }
+                : { formServiceAction: v, submitControlId: fs.submitControlId?.trim() || '12' },
+            )
           }
+        }}
+      />
+      {fs.formServiceAction !== 'R' ? (
+        <TextField
+          id={`${idPrefix}-submitctrl`}
+          label="OK button control ID"
+          value={fs.submitControlId ?? ''}
+          hint="Control ID of the form's OK button, usually 12."
+          error={
+            fs.submitControlId?.trim()
+              ? undefined
+              : 'Enter the OK button control ID. Without it the form is never submitted.'
+          }
+          onChange={(v) => patchFs({ submitControlId: v.trim() || undefined })}
         />
-      </div>
+      ) : null}
+      <TextField
+        id={`${idPrefix}-retcols`}
+        label="Return Control IDs"
+        value={fs.returnControlIDs ?? ''}
+        hint="Control IDs separated by |, for example 19|20|50."
+        onChange={(v) => patchFs({ returnControlIDs: v.trim() || undefined })}
+      />
+      <TextField
+        id={`${idPrefix}-maxrows`}
+        type="number"
+        label="Max grid rows"
+        value={fs.maxPageSize === undefined ? '' : String(fs.maxPageSize)}
+        hint="Up to 500 rows."
+        onChange={(v) =>
+          patchFs({
+            maxPageSize: v.trim() === '' ? undefined : parsePositiveInt(v, 50, 500),
+          })
+        }
+      />
       <div mix={headerRow}>
         <span mix={subLabel}>{`Input → Control ID Map (${controlEntries.length})`}</span>
         <Button
@@ -683,7 +682,6 @@ export function renderFormServiceBindingEditor(
             id={`${idPrefix}-map-in-${idx}`}
             label="Stack input name"
             value={inputName}
-            placeholder="Item"
             onChange={(nextIn) =>
               saveControlMapPairs(
                 controlEntries.map((pair, i) => (i === idx ? [nextIn, pair[1]] : pair)),
@@ -695,7 +693,6 @@ export function renderFormServiceBindingEditor(
             id={`${idPrefix}-map-ctrl-${idx}`}
             label="JDE Control ID"
             value={controlId}
-            placeholder="18"
             onChange={(nextCtrl) =>
               saveControlMapPairs(
                 controlEntries.map((pair, i) => (i === idx ? [pair[0], nextCtrl] : pair)),

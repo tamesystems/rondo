@@ -54,6 +54,9 @@ export function buildSupportBundle(options: SupportBundleOptions): string {
     lines.push(
       `- **Last Notice (${notice.status.toUpperCase()}):** ${notice.headline} — ${notice.guidance}`,
     )
+    if (notice.technicalDetail !== undefined) {
+      lines.push(`- **Technical Detail:** ${notice.technicalDetail}`)
+    }
   }
   lines.push('', `## Recent JD Edwards Calls (${Math.min(activity.length, 15)})`)
   if (activity.length === 0) {

@@ -155,7 +155,7 @@ function buildLotQaQueueCard(): StackCard {
                 kind: 'text',
                 label: 'Branch / Plant Filter (MCU)',
                 stateKey: 'branchPlant',
-                placeholder: 'All branches (e.g. 20 or 30)',
+                hint: 'Leave blank for all branches, or enter one such as 20 or 30.',
               },
             ],
             actions: [
