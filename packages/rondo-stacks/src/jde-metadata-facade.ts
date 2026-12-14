@@ -288,13 +288,36 @@ interface ClassifiedError {
   readonly message: string
 }
 
+function pushUniqueMessage(out: string[], candidate: string): void {
+  const clean = candidate.trim()
+  if (clean === '') {
+    return
+  }
+  const lower = clean.toLowerCase()
+  for (let i = 0; i < out.length; i += 1) {
+    const existing = out[i]
+    if (existing === undefined) {
+      continue
+    }
+    const existingLower = existing.toLowerCase()
+    if (existingLower === lower || existingLower.includes(lower)) {
+      return
+    }
+    if (lower.includes(existingLower)) {
+      out[i] = clean
+      return
+    }
+  }
+  out.push(clean)
+}
+
 function collectErrorArrayMessages(raw: unknown, out: string[]): void {
   if (!Array.isArray(raw)) {
     return
   }
   for (const item of raw) {
-    if (typeof item === 'string' && item.trim() !== '') {
-      out.push(item.trim())
+    if (typeof item === 'string') {
+      pushUniqueMessage(out, item)
       continue
     }
     if (!isRecord(item)) {
@@ -307,7 +330,7 @@ function collectErrorArrayMessages(raw: unknown, out: string[]): void {
       readTrimmed(item['message']),
     ].filter((part) => part !== '')
     if (parts.length > 0) {
-      out.push(parts.join(': '))
+      pushUniqueMessage(out, parts.join(': '))
     }
   }
 }
@@ -316,7 +339,7 @@ function collectReplyErrorMessages(reply: unknown, formPrefix: string): string[]
   const messages: string[] = []
   const topMsg = extractAisErrorMessage(reply)
   if (topMsg) {
-    messages.push(topMsg)
+    pushUniqueMessage(messages, topMsg)
   }
   if (!isRecord(reply)) {
     return messages

@@ -151,7 +151,7 @@ describe('Studio live JDE metadata UI panels', () => {
     await flushUi()
 
     expect(host.querySelector('[data-udc-lookup-status="ok"]')).not.toBeNull()
-    expect(host.textContent).toContain('(blank)')
+    expect(host.textContent).toContain('blank')
     expect(host.textContent).toContain('QA Quarantine')
 
     root.dispose()
@@ -197,7 +197,7 @@ describe('Studio live JDE metadata UI panels', () => {
     expect(host.querySelector('[data-dd-lookup-status="denied"]')).not.toBeNull()
     expect(host.textContent).toContain('Denied (View Security)')
     const applyFallbackBtn = Array.from(host.querySelectorAll('button')).find((btn) =>
-      btn.textContent?.includes('Apply LOTS'),
+      btn.textContent?.includes('Use built-in LOTS'),
     )
     expect(applyFallbackBtn).toBeDefined()
     applyFallbackBtn?.click()

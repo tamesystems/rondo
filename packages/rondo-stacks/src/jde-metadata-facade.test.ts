@@ -333,6 +333,7 @@ describe('Studio live JDE metadata façade', () => {
     expect(deniedWithFallback.status).toBe('denied')
     if (deniedWithFallback.status === 'denied') {
       expect(deniedWithFallback.code).toBe('SECURITY_DENIED')
+      expect(deniedWithFallback.message).not.toContain(' · ')
       expect(deniedWithFallback.fallback?.alias).toBe('LOTS')
       expect(deniedWithFallback.fallback?.udc).toEqual({ productCode: '41', userDefinedCodes: 'L' })
     }

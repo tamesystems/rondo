@@ -384,6 +384,7 @@ function renderDataServiceForm(options: {
       />
       <DataServiceCatalogSearch
         metadataFacade={options.metadataFacade}
+        selectedObjectName={options.targetName}
         onPickObject={options.onPickCatalogObject}
       />
       <SelectField
