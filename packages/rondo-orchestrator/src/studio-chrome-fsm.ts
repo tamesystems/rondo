@@ -5,7 +5,11 @@ import { setup, types } from 'xstate/fsm'
 // Eliminates impossible simultaneous modal booleans and centralizes layered Escape dismissal.
 
 export type StudioTab = 'flow' | 'impact' | 'test' | 'diff' | 'ops'
-export type StudioModalPhase = 'idle' | 'lifecycleModal' | 'aiArchitectModal'
+export type StudioModalPhase =
+  | 'idle'
+  | 'lifecycleModal'
+  | 'aiArchitectModal'
+  | 'liveRunConfirmModal'
 
 export interface StudioChromeContext {
   readonly activeTab: StudioTab
@@ -21,6 +25,7 @@ export type StudioChromeEvent =
   | { readonly type: 'TOGGLE_ADD_STEP' }
   | { readonly type: 'OPEN_LIFECYCLE_MODAL' }
   | { readonly type: 'OPEN_AI_ARCHITECT' }
+  | { readonly type: 'OPEN_LIVE_RUN_CONFIRM' }
   | { readonly type: 'CLOSE_MODAL' }
   | { readonly type: 'APPLY_AI_BLUEPRINT' }
   | { readonly type: 'DEBUG_FAILED_RUN' }
@@ -57,6 +62,7 @@ const chromeSetup = setup({
       TOGGLE_ADD_STEP: types<Record<string, never>>(),
       OPEN_LIFECYCLE_MODAL: types<Record<string, never>>(),
       OPEN_AI_ARCHITECT: types<Record<string, never>>(),
+      OPEN_LIVE_RUN_CONFIRM: types<Record<string, never>>(),
       CLOSE_MODAL: types<Record<string, never>>(),
       APPLY_AI_BLUEPRINT: types<Record<string, never>>(),
       DEBUG_FAILED_RUN: types<Record<string, never>>(),
@@ -91,6 +97,7 @@ export const studioChromeFSM = chromeSetup.createFSM({
         }),
         OPEN_LIFECYCLE_MODAL: { target: 'lifecycleModal' },
         OPEN_AI_ARCHITECT: { target: 'aiArchitectModal' },
+        OPEN_LIVE_RUN_CONFIRM: { target: 'liveRunConfirmModal' },
         DEBUG_FAILED_RUN: ({ context }) => ({
           context: {
             ...context,
@@ -136,6 +143,7 @@ export const studioChromeFSM = chromeSetup.createFSM({
         CLOSE_MODAL: { target: 'idle' },
         ESCAPE: { target: 'idle' },
         OPEN_LIFECYCLE_MODAL: { target: 'lifecycleModal' },
+        OPEN_LIVE_RUN_CONFIRM: { target: 'liveRunConfirmModal' },
         APPLY_AI_BLUEPRINT: ({ context }) => ({
           target: 'idle',
           context: { ...context, activeTab: 'flow', addStepOpen: false },
@@ -149,6 +157,18 @@ export const studioChromeFSM = chromeSetup.createFSM({
             addStepOpen: false,
           },
         }),
+        RESET_FOR_UDO: ({ context }) => ({
+          target: 'idle',
+          context: { ...context, activeTab: 'flow', addStepOpen: false },
+        }),
+      },
+    },
+    liveRunConfirmModal: {
+      on: {
+        CLOSE_MODAL: { target: 'idle' },
+        ESCAPE: { target: 'idle' },
+        OPEN_LIFECYCLE_MODAL: { target: 'lifecycleModal' },
+        OPEN_AI_ARCHITECT: { target: 'aiArchitectModal' },
         RESET_FOR_UDO: ({ context }) => ({
           target: 'idle',
           context: { ...context, activeTab: 'flow', addStepOpen: false },

@@ -231,7 +231,6 @@ interface StudioWorkbenchState {
   failedRuns: readonly FailedRunRecord[]
   opsSamplePreview: boolean
   showAllTestInputs: boolean
-  liveRunConfirmOpen: boolean
   loadedClient?: StudioReadClient | undefined
   appliedFocusOrchestration?: string | undefined
 }
@@ -1527,7 +1526,7 @@ function renderTestStudioTab(options: {
             return
           }
           if (isMutating) {
-            st.liveRunConfirmOpen = true
+            dispatchChrome(st, { type: 'OPEN_LIVE_RUN_CONFIRM' })
             onRender()
             return
           }
@@ -2624,7 +2623,7 @@ function renderLiveRunConfirmModal(options: {
   readonly onRender: () => void
 }): RemixNode {
   const { st, draft, client, enterpriseOne, onRender } = options
-  if (!st.liveRunConfirmOpen || !draft || !enterpriseOne) {
+  if (studioModalOf(st.chrome) !== 'liveRunConfirmModal' || !draft || !enterpriseOne) {
     return null
   }
   const envLabel = (client.environment || enterpriseOne.user.environment || 'AIS').toUpperCase()
@@ -2633,7 +2632,7 @@ function renderLiveRunConfirmModal(options: {
       title={`Run "${draft.name}" live on ${envLabel}?`}
       subtitle="This orchestration mutates JD Edwards records."
       onCancel={() => {
-        st.liveRunConfirmOpen = false
+        dispatchChrome(st, { type: 'CLOSE_MODAL' })
         onRender()
       }}
       footer={
@@ -2642,7 +2641,7 @@ function renderLiveRunConfirmModal(options: {
             size="sm"
             variant="secondary"
             onPress={() => {
-              st.liveRunConfirmOpen = false
+              dispatchChrome(st, { type: 'CLOSE_MODAL' })
               onRender()
             }}
           >
@@ -2652,7 +2651,7 @@ function renderLiveRunConfirmModal(options: {
             size="sm"
             variant="danger"
             onPress={() => {
-              st.liveRunConfirmOpen = false
+              dispatchChrome(st, { type: 'CLOSE_MODAL' })
               void runLiveOrchestrationCall(st, enterpriseOne, onRender)
               onRender()
             }}
@@ -2708,7 +2707,6 @@ export function OrchestratorStudio(handle: Handle<OrchestratorStudioProps>) {
     failedRuns: createOfflineFailedRuns(),
     opsSamplePreview: false,
     showAllTestInputs: false,
-    liveRunConfirmOpen: false,
   }
   const onRender = () => requestRender(handle)
   handle.queueTask(() => {

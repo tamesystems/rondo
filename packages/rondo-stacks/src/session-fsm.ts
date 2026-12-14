@@ -1,7 +1,9 @@
 import { createFSM } from 'xstate/fsm'
 
-// Explicit XState v6 compact FSM modeling StackSession's top-level control lifecycle.
-// Replaces ad-hoc overlapping boolean combinations with a single inspectable state graph.
+// Explicit XState v6 compact FSM owning StackSession's top-level control lifecycle.
+// Authoritative source of truth for `sessionPhase` and `busy` — disallowed transitions
+// (e.g., starting work or bulk while reconciling) are explicitly rejected rather than
+// allowed to drift via shadow booleans.
 
 export type SessionControlPhase = 'idle' | 'confirming' | 'running' | 'bulkRunning' | 'reconciling'
 
@@ -15,6 +17,16 @@ export type SessionControlEvent =
   | { readonly type: 'REQUIRE_RECONCILE' }
   | { readonly type: 'ACK_RECONCILE' }
   | { readonly type: 'RESET' }
+
+const ALLOWED_EVENTS_BY_PHASE: Readonly<
+  Record<SessionControlPhase, ReadonlySet<SessionControlEvent['type']>>
+> = {
+  idle: new Set(['PROMPT_CONFIRM', 'START_WORK', 'START_BULK', 'REQUIRE_RECONCILE', 'RESET']),
+  confirming: new Set(['CANCEL_CONFIRM', 'START_WORK', 'START_BULK', 'REQUIRE_RECONCILE', 'RESET']),
+  running: new Set(['FINISH_WORK', 'PROMPT_CONFIRM', 'REQUIRE_RECONCILE', 'RESET']),
+  bulkRunning: new Set(['FINISH_BULK', 'REQUIRE_RECONCILE', 'RESET']),
+  reconciling: new Set(['ACK_RECONCILE', 'RESET']),
+}
 
 export const stackSessionFSM = createFSM<Record<string, never>, SessionControlEvent>({
   id: 'stackSessionControl',
@@ -65,12 +77,45 @@ export const stackSessionFSM = createFSM<Record<string, never>, SessionControlEv
 
 export type SessionFsmSnapshot = ReturnType<typeof stackSessionFSM.getInitialSnapshot>
 
+export interface SessionFsmTransitionResult {
+  readonly accepted: boolean
+  readonly snapshot: SessionFsmSnapshot
+}
+
+/** Returns `true` when the FSM phase represents active foreground or bulk execution. */
+export function isSessionBusyPhase(phase: SessionControlPhase): boolean {
+  return phase === 'running' || phase === 'bulkRunning'
+}
+
+/** Returns `true` iff `event` is permitted from `current`'s control phase. */
+export function canTransitionSessionFsm(
+  current: SessionFsmSnapshot,
+  event: SessionControlEvent,
+): boolean {
+  const phase = sessionPhaseOf(current)
+  return ALLOWED_EVENTS_BY_PHASE[phase].has(event.type)
+}
+
+/**
+ * Attempts to transition the compact StackSession control FSM, reporting whether the event
+ * was accepted or rejected by the current phase.
+ */
+export function tryTransitionSessionFsm(
+  current: SessionFsmSnapshot,
+  event: SessionControlEvent,
+): SessionFsmTransitionResult {
+  if (!canTransitionSessionFsm(current, event)) {
+    return { accepted: false, snapshot: current }
+  }
+  return { accepted: true, snapshot: stackSessionFSM.transition(current, event)[0] }
+}
+
 /** Transitions the compact StackSession control FSM to its next phase. */
 export function transitionSessionFsm(
   current: SessionFsmSnapshot,
   event: SessionControlEvent,
 ): SessionFsmSnapshot {
-  return stackSessionFSM.transition(current, event)[0]
+  return tryTransitionSessionFsm(current, event).snapshot
 }
 
 /** Reads the strongly typed `SessionControlPhase` from an FSM snapshot. */

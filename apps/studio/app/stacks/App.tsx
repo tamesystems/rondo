@@ -71,6 +71,13 @@ import {
 
 import { buildVersion, config } from './app-config.ts'
 import { createOfflineEnterpriseOne } from './dev-mock.ts'
+import {
+  isWorkbenchOverlay,
+  openWorkbenchOverlay,
+  toggleWorkbenchOverlay,
+  WORKBENCH_OVERLAY_NONE,
+  type WorkbenchActiveOverlay,
+} from './workbench-overlay.ts'
 import { computeStateDiff, type StateDiffEntry } from './causal-debug.ts'
 import { DirectAisConnectModal, type DirectAisConnection } from './DirectAisConnectModal.tsx'
 import { DiscoverPanel } from './DiscoverPanel.tsx'
@@ -1218,7 +1225,7 @@ interface WorkbenchState {
   runMounted: boolean
   creating: boolean
   exporting: boolean
-  exportModalOpen: boolean
+  activeOverlay: WorkbenchActiveOverlay
   exportWarnings: readonly LintFinding[]
   exportNotice: ExportNotice | undefined
   exportHandoff: ExportHandoffResult | undefined
@@ -1235,15 +1242,10 @@ interface WorkbenchState {
   previewMode: StagePreviewMode
   ignitionGatewayConnected: boolean
   ignitionPerspectiveDark: boolean
-  ignitionReauthOpen: boolean
   handheldOfflineQueue: boolean
   ignitionTagBridge: MemoryTagBridge
   simScanDraft: string
   simulatedScan: { readonly seq: number; readonly value: string } | undefined
-  importModalOpen: boolean
-  directAisModalOpen: boolean
-  healthModalOpen: boolean
-  promotionModalOpen: boolean
   directConnection: DirectAisConnection | undefined
   offlineSandboxActive: boolean
   studioClient: StudioReadClient
@@ -1429,7 +1431,7 @@ function createWorkbenchState(options: {
     runMounted: initialMode === 'run',
     creating: false,
     exporting: false,
-    exportModalOpen: false,
+    activeOverlay: WORKBENCH_OVERLAY_NONE,
     exportWarnings: [],
     exportNotice: undefined,
     exportHandoff: undefined,
@@ -1444,15 +1446,10 @@ function createWorkbenchState(options: {
     previewMode: initialPreview,
     ignitionGatewayConnected: true,
     ignitionPerspectiveDark: false,
-    ignitionReauthOpen: false,
     handheldOfflineQueue: false,
     ignitionTagBridge: createMemoryTagBridge(),
     simScanDraft: 'LOC-A01',
     simulatedScan: undefined,
-    importModalOpen: false,
-    directAisModalOpen: false,
-    healthModalOpen: false,
-    promotionModalOpen: false,
     directConnection: undefined,
     offlineSandboxActive: options.defaultOfflineSandbox && findHost() === undefined,
     studioClient: createOfflineStudioClient(),
@@ -1506,7 +1503,7 @@ function buildDirectStudioClients(
     session.endpoint.startsWith('http://localhost') ||
     session.endpoint.startsWith('http://127.0.0.1')
   const onSessionExpired = () => {
-    st.directAisModalOpen = true
+    st.activeOverlay = openWorkbenchOverlay('directAis')
     st.exportNotice = {
       tone: 'warning',
       headline: 'EnterpriseOne Studio session expired',
@@ -1741,7 +1738,7 @@ function buildLifecycleActions(
       onRender()
     },
     onOpenImportModal: () => {
-      st.importModalOpen = true
+      st.activeOverlay = openWorkbenchOverlay('import')
       onRender()
     },
     onTestCafeOne: (urlSearch) => {
@@ -1796,7 +1793,7 @@ function renderWorkbenchExportModal(
   onDownloadClassic: (spec: StackSpec) => void,
   onRender: () => void,
 ): RemixNode {
-  if (!st.exportModalOpen || !activeStack) {
+  if (!isWorkbenchOverlay(st.activeOverlay, 'export') || !activeStack) {
     return null
   }
   return (
@@ -1819,7 +1816,7 @@ function renderWorkbenchExportModal(
         onRender()
       }}
       onClose={() => {
-        st.exportModalOpen = false
+        st.activeOverlay = WORKBENCH_OVERLAY_NONE
         st.exportHandoff = undefined
         onRender()
       }}
@@ -1859,7 +1856,7 @@ function renderWorkbenchDirectAisModal(
   conn: ResolvedConnection,
   onRender: () => void,
 ): RemixNode {
-  if (!st.directAisModalOpen) {
+  if (!isWorkbenchOverlay(st.activeOverlay, 'directAis')) {
     return null
   }
   return (
@@ -1869,7 +1866,7 @@ function renderWorkbenchDirectAisModal(
       devProxyEnv={st.devStudioGateway?.environment ?? conn.enterpriseOne?.user.environment}
       onConnected={(connection) => {
         st.directConnection = connection
-        st.directAisModalOpen = false
+        st.activeOverlay = WORKBENCH_OVERLAY_NONE
         st.offlineSandboxActive = false
         st.simulator = undefined
         const safe = ensureLiveFriendlyDefault(st.catalog, st.selectedId)
@@ -1888,12 +1885,12 @@ function renderWorkbenchDirectAisModal(
       }}
       onDisconnect={() => {
         st.directConnection = undefined
-        st.directAisModalOpen = false
+        st.activeOverlay = WORKBENCH_OVERLAY_NONE
         st.simulator = undefined
         onRender()
       }}
       onClose={() => {
-        st.directAisModalOpen = false
+        st.activeOverlay = WORKBENCH_OVERLAY_NONE
         onRender()
       }}
     />
@@ -1901,14 +1898,14 @@ function renderWorkbenchDirectAisModal(
 }
 
 function renderWorkbenchImportModal(st: WorkbenchState, onRender: () => void): RemixNode {
-  if (!st.importModalOpen) {
+  if (!isWorkbenchOverlay(st.activeOverlay, 'import')) {
     return null
   }
   return (
     <ImportStackModal
       catalog={st.catalog}
       onReplace={(spec) => {
-        st.importModalOpen = false
+        st.activeOverlay = WORKBENCH_OVERLAY_NONE
         upsertCatalogStack(st, spec, false)
         st.activeMode = 'design'
         st.exportNotice = {
@@ -1919,7 +1916,7 @@ function renderWorkbenchImportModal(st: WorkbenchState, onRender: () => void): R
         onRender()
       }}
       onImportCopy={(spec) => {
-        st.importModalOpen = false
+        st.activeOverlay = WORKBENCH_OVERLAY_NONE
         const copy = duplicateStackSpec(
           spec,
           st.catalog.map((s) => s.meta.id),
@@ -1935,7 +1932,7 @@ function renderWorkbenchImportModal(st: WorkbenchState, onRender: () => void): R
         onRender()
       }}
       onClose={() => {
-        st.importModalOpen = false
+        st.activeOverlay = WORKBENCH_OVERLAY_NONE
         onRender()
       }}
     />
@@ -1966,7 +1963,7 @@ async function openWorkbenchExportModal(
   }
   st.exportWarnings = deepFindings.filter((f) => f.severity === 'warning')
   st.exportHandoff = undefined
-  st.exportModalOpen = true
+  st.activeOverlay = openWorkbenchOverlay('export')
   onRender()
 }
 
@@ -2083,7 +2080,7 @@ function buildDesignDeepLinkOptions(st: WorkbenchState, onRender: () => void) {
       onRender()
     },
     onOpenImportFromMissing: () => {
-      st.importModalOpen = true
+      st.activeOverlay = openWorkbenchOverlay('import')
       onRender()
     },
   }
@@ -2178,7 +2175,7 @@ function buildActiveViewOptions(
     ignitionTagBridge: st.ignitionTagBridge,
     ignitionGatewayConnected: st.ignitionGatewayConnected,
     ignitionPerspectiveDark: st.ignitionPerspectiveDark,
-    ignitionReauthOpen: st.ignitionReauthOpen,
+    ignitionReauthOpen: isWorkbenchOverlay(st.activeOverlay, 'ignitionReauth'),
     handheldOfflineQueue: st.handheldOfflineQueue,
     simScanDraft: st.simScanDraft,
     simulatedScan: st.simulatedScan,
@@ -2213,7 +2210,7 @@ function buildActiveViewOptions(
       onRender()
     },
     onToggleIgnitionReauth: () => {
-      st.ignitionReauthOpen = !st.ignitionReauthOpen
+      st.activeOverlay = toggleWorkbenchOverlay(st.activeOverlay, 'ignitionReauth')
       onRender()
     },
     onToggleHandheldOfflineQueue: () => {
@@ -2297,30 +2294,30 @@ function renderWorkbenchGovernanceModals(
 ): RemixNode {
   return (
     <>
-      {st.healthModalOpen ? (
+      {isWorkbenchOverlay(st.activeOverlay, 'health') ? (
         <JdeSetupHealthModal
           enterpriseOne={e1}
           onClose={() => {
-            st.healthModalOpen = false
+            st.activeOverlay = WORKBENCH_OVERLAY_NONE
             onRender()
           }}
         />
       ) : null}
-      {st.promotionModalOpen && activeStack !== undefined ? (
+      {isWorkbenchOverlay(st.activeOverlay, 'promotion') && activeStack !== undefined ? (
         <PromotionWizardModal
           spec={activeStack}
           enterpriseOne={e1}
           onClose={() => {
-            st.promotionModalOpen = false
+            st.activeOverlay = WORKBENCH_OVERLAY_NONE
             onRender()
           }}
         />
       ) : null}
-      {st.ignitionReauthOpen ? (
+      {isWorkbenchOverlay(st.activeOverlay, 'ignitionReauth') ? (
         <ModalDialog
           title="JD Edwards session expired (Simulated 444)"
           onCancel={() => {
-            st.ignitionReauthOpen = false
+            st.activeOverlay = WORKBENCH_OVERLAY_NONE
             onRender()
           }}
           footer={
@@ -2328,7 +2325,7 @@ function renderWorkbenchGovernanceModals(
               <Button
                 variant="secondary"
                 onPress={() => {
-                  st.ignitionReauthOpen = false
+                  st.activeOverlay = WORKBENCH_OVERLAY_NONE
                   onRender()
                 }}
               >
@@ -2337,7 +2334,7 @@ function renderWorkbenchGovernanceModals(
               <Button
                 variant="primary"
                 onPress={() => {
-                  st.ignitionReauthOpen = false
+                  st.activeOverlay = WORKBENCH_OVERLAY_NONE
                   onRender()
                 }}
               >
@@ -2447,19 +2444,19 @@ function renderWorkbenchConnectedBody(options: {
           onRender()
         },
         onOpenImport: () => {
-          st.importModalOpen = true
+          st.activeOverlay = openWorkbenchOverlay('import')
           onRender()
         },
         onOpenDirectAis: () => {
-          st.directAisModalOpen = true
+          st.activeOverlay = openWorkbenchOverlay('directAis')
           onRender()
         },
         onOpenHealthCheck: () => {
-          st.healthModalOpen = true
+          st.activeOverlay = openWorkbenchOverlay('health')
           onRender()
         },
         onOpenPromotion: () => {
-          st.promotionModalOpen = true
+          st.activeOverlay = openWorkbenchOverlay('promotion')
           onRender()
         },
         onSelectMode: (mode) => {
@@ -2610,7 +2607,7 @@ export function StacksWorkbenchApp(handle: Handle<StacksWorkbenchAppProps>) {
                 conn.error ??
                 'Connect directly to a JD Edwards EnterpriseOne AIS server or launch the offline sandbox to build E1 Classic Pages and Android handheld apps.',
               onConnectAis: () => {
-                st.directAisModalOpen = true
+                st.activeOverlay = openWorkbenchOverlay('directAis')
                 onRender()
               },
               onStartOffline: () => {

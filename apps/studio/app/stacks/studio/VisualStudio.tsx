@@ -60,6 +60,12 @@ import { AiCopilotDrawer } from './AiCopilotDrawer.tsx'
 import { BlockMiniPreview, blockMiniTrigger } from './BlockMiniPreview.tsx'
 import { CommandPaletteModal, type PaletteCommand } from './CommandPaletteModal.tsx'
 import { d, startDeclarativeDrag } from './declarative-drag.ts'
+import {
+  advanceDocumentRevision,
+  captureDocumentRevision,
+  isSameDocumentRevision,
+  type DocumentRevisionToken,
+} from './document-revision.ts'
 import { DriftCheckModal } from './DriftCheckModal.tsx'
 import { extractCardFlowGraph, renderFlowMapView } from './FlowMapView.tsx'
 import {
@@ -1390,6 +1396,8 @@ function renderStudioWorkspace(opts: StudioWorkspaceProps): RemixNode {
 interface StudioState {
   history: ReturnType<typeof createHistory<StackSpec | undefined>>
   trackedSpecId: string
+  documentRevision: number
+  previewScenarioSeq: number
   activeCardId: string
   selection: StackSelection
   previewState: Readonly<Record<string, unknown>> | undefined
@@ -1400,7 +1408,11 @@ interface StudioState {
   previewRowIndex: number
   dragPreviewSpec: StackSpec | undefined
   copilotGhostPreview:
-    | { readonly spec: StackSpec; readonly diff: Readonly<Record<string, CanvasGhostDiffStatus>> }
+    | {
+        readonly spec: StackSpec
+        readonly diff: Readonly<Record<string, CanvasGhostDiffStatus>>
+        readonly token: DocumentRevisionToken
+      }
     | undefined
   activeDragId: string | undefined
   canvasHostEl: HTMLElement | undefined
@@ -1443,6 +1455,8 @@ function selectInitialStudioCard(st: StudioState, spec: StackSpec): void {
 function syncStudioState(st: StudioState, spec: StackSpec): void {
   if (st.trackedSpecId !== spec.meta.id || st.history.present === undefined) {
     st.trackedSpecId = spec.meta.id
+    st.documentRevision = advanceDocumentRevision(st.documentRevision)
+    st.previewScenarioSeq += 1
     st.history = createHistory<StackSpec | undefined>(spec)
     selectInitialStudioCard(st, spec)
     resetStudioOverlays(st)
@@ -1450,6 +1464,9 @@ function syncStudioState(st: StudioState, spec: StackSpec): void {
   }
   if (st.history.present !== spec) {
     st.history = { ...st.history, present: spec }
+    st.documentRevision = advanceDocumentRevision(st.documentRevision)
+    st.copilotGhostPreview = undefined
+    st.dragPreviewSpec = undefined
   }
   if (!spec.cards.some((c) => c.id === st.activeCardId)) {
     selectInitialStudioCard(st, spec)
@@ -1466,6 +1483,8 @@ function createInitialStudioState(props?: Partial<VisualStudioProps>): StudioSta
   return {
     history: createHistory<StackSpec | undefined>(undefined),
     trackedSpecId: '',
+    documentRevision: 0,
+    previewScenarioSeq: 0,
     activeCardId: props?.initialCardId ?? '',
     selection: { kind: 'stack' },
     previewState: undefined,
@@ -1731,9 +1750,20 @@ function renderAiStudioOverlays(
         spec={spec}
         selection={st.selection}
         lastFailedTrace={lastFailedTrace}
-        ghostPreviewActive={st.copilotGhostPreview !== undefined}
+        ghostPreviewActive={
+          st.copilotGhostPreview !== undefined &&
+          isSameDocumentRevision(
+            st.copilotGhostPreview.token,
+            st.trackedSpecId,
+            st.documentRevision,
+          )
+        }
         onPreviewGhostDiff={(nextSpec, diff) => {
-          st.copilotGhostPreview = { spec: nextSpec, diff }
+          st.copilotGhostPreview = {
+            spec: nextSpec,
+            diff,
+            token: captureDocumentRevision(st.trackedSpecId, st.documentRevision),
+          }
           onRender()
         }}
         onClearGhostDiff={() => {
@@ -1961,6 +1991,9 @@ function stepStudioHistory(
     return
   }
   st.history = direction === 'undo' ? undoHistory(st.history) : redoHistory(st.history)
+  st.documentRevision = advanceDocumentRevision(st.documentRevision)
+  st.copilotGhostPreview = undefined
+  st.dragPreviewSpec = undefined
   if (st.history.present !== undefined) {
     onChange(st.history.present)
   }
@@ -2074,6 +2107,9 @@ function jumpStudioHistory(
     target.kind === 'past'
       ? jumpToPastHistory(st.history, target.index)
       : jumpToFutureHistory(st.history, target.index)
+  st.documentRevision = advanceDocumentRevision(st.documentRevision)
+  st.copilotGhostPreview = undefined
+  st.dragPreviewSpec = undefined
   closeStudioOverlay(st)
   if (st.history.present !== undefined) {
     st.selection = reconcileSelectionAfterSpecChange(st.history.present, st.selection)
@@ -2112,6 +2148,9 @@ function commitStudioSpec(
   coalesceKey?: string,
 ): void {
   st.patchError = undefined
+  st.documentRevision = advanceDocumentRevision(st.documentRevision)
+  st.copilotGhostPreview = undefined
+  st.dragPreviewSpec = undefined
   st.history = pushHistory(st.history, nextSpec, label, coalesceKey)
   st.selection = reconcileSelectionAfterSpecChange(nextSpec, nextSelection ?? st.selection)
   onChange(nextSpec)
@@ -2585,10 +2624,21 @@ function handleStudioScenarioChange(
   onRender: () => void,
 ): void {
   st.previewScenario = next
+  const reqSeq = ++st.previewScenarioSeq
   if (next === 'sandbox' && activeCard !== undefined) {
+    const revToken = captureDocumentRevision(st.trackedSpecId, st.documentRevision)
+    const targetCardId = activeCard.id
     st.previewScenarioBusy = true
     onRender()
     void runCardReadOnlySandboxPreview(viewSpec, activeCard, enterpriseOne).then((entries) => {
+      if (
+        st.previewScenarioSeq !== reqSeq ||
+        st.previewScenario !== 'sandbox' ||
+        st.activeCardId !== targetCardId ||
+        !isSameDocumentRevision(revToken, st.trackedSpecId, st.documentRevision)
+      ) {
+        return
+      }
       st.previewScenarioBusy = false
       st.previewState = entries
       st.previewRowIndex = 0
@@ -2596,6 +2646,7 @@ function handleStudioScenarioChange(
     })
     return
   }
+  st.previewScenarioBusy = false
   if (next === 'sample' || next === 'dense') {
     st.previewState = undefined
   }
@@ -2649,7 +2700,7 @@ function buildGhostPreviewProps(
   onRender: () => void,
 ) {
   const ghost = st.copilotGhostPreview
-  if (!ghost) {
+  if (!ghost || !isSameDocumentRevision(ghost.token, st.trackedSpecId, st.documentRevision)) {
     return {}
   }
   return {
@@ -2886,7 +2937,12 @@ function renderUndoToast(
 
 /** Live split-canvas visual builder for E1 Stacks (Outline + Live Canvas + Contextual Inspector). */
 function resolveStudioViewSpec(st: StudioState, spec: StackSpec): StackSpec {
-  return st.dragPreviewSpec ?? st.copilotGhostPreview?.spec ?? spec
+  const validGhost =
+    st.copilotGhostPreview !== undefined &&
+    isSameDocumentRevision(st.copilotGhostPreview.token, st.trackedSpecId, st.documentRevision)
+      ? st.copilotGhostPreview.spec
+      : undefined
+  return st.dragPreviewSpec ?? validGhost ?? spec
 }
 
 export function VisualStudio(handle: Handle<VisualStudioProps>) {

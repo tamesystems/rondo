@@ -488,12 +488,16 @@ export {
 } from './starter.ts'
 export { buildSupportBundle, type SupportBundleOptions } from './support-bundle.ts'
 export {
+  canTransitionSessionFsm,
+  isSessionBusyPhase,
   sessionPhaseOf,
   stackSessionFSM,
   transitionSessionFsm,
+  tryTransitionSessionFsm,
   type SessionControlEvent,
   type SessionControlPhase,
   type SessionFsmSnapshot,
+  type SessionFsmTransitionResult,
 } from './session-fsm.ts'
 export {
   getStackTargetDescriptor,

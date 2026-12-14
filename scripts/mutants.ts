@@ -621,4 +621,10 @@ export const MUTANTS: Mutant[] = [
     find: '    !isProductionJdeEnvironment(options.environment) &&',
     replace: '    true &&',
   },
+  {
+    name: 'waveC: session FSM accepts START_WORK while reconciling',
+    file: 'packages/rondo-stacks/src/session-fsm.ts',
+    find: "  reconciling: new Set(['ACK_RECONCILE', 'RESET']),",
+    replace: "  reconciling: new Set(['ACK_RECONCILE', 'RESET', 'START_WORK']),",
+  },
 ]

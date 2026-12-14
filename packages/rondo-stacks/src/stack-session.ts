@@ -87,9 +87,10 @@ import {
 import { retrySessionFailedBulkRows, runSessionBulkAction } from './session-bulk.ts'
 import type { SessionControllerHost } from './session-controller-host.ts'
 import {
+  isSessionBusyPhase,
   sessionPhaseOf,
   stackSessionFSM,
-  transitionSessionFsm,
+  tryTransitionSessionFsm,
   type SessionControlEvent,
   type SessionControlPhase,
   type SessionFsmSnapshot,
@@ -268,7 +269,6 @@ export class StackSession {
   #fieldErrors: Record<string, string> = {}
   #formErrors: string[] = []
   #lastResponse: unknown
-  #busy = false
   #dirty = false
   #activity: ActivityLogEntry[] = []
   #activitySeq = 0
@@ -349,7 +349,16 @@ export class StackSession {
         return this.#txSeq
       },
       setBusy: (busy) => {
-        this.#busy = busy
+        if (busy) {
+          this.#transitionPhase({ type: 'START_WORK' })
+        } else {
+          const phase = sessionPhaseOf(this.#fsm)
+          if (phase === 'bulkRunning') {
+            this.#transitionPhase({ type: 'FINISH_BULK' })
+          } else if (phase === 'running') {
+            this.#transitionPhase({ type: 'FINISH_WORK' })
+          }
+        }
       },
       getNotice: () => this.#notice,
       setNotice: (notice) => {
@@ -379,6 +388,9 @@ export class StackSession {
       setPendingReconcile: (checkpoint) => {
         this.#pendingReconcile = checkpoint
         this.#reconcileCheck = INITIAL_RECONCILE_CHECK
+        if (checkpoint !== undefined) {
+          this.#transitionPhase({ type: 'REQUIRE_RECONCILE' })
+        }
       },
       getTagSnapshot: () => this.#tagSnapshot(),
       context: (item) => this.context(item),
@@ -425,8 +437,21 @@ export class StackSession {
     })
   }
 
-  #transitionPhase(event: SessionControlEvent): void {
-    this.#fsm = transitionSessionFsm(this.#fsm, event)
+  get #isBusy(): boolean {
+    return (
+      isSessionBusyPhase(sessionPhaseOf(this.#fsm)) || this.#reconcileCheck.phase === 'checking'
+    )
+  }
+
+  #transitionPhase(event: SessionControlEvent): boolean {
+    const prevPhase = sessionPhaseOf(this.#fsm)
+    const result = tryTransitionSessionFsm(this.#fsm, event)
+    this.#fsm = result.snapshot
+    const nextPhase = sessionPhaseOf(this.#fsm)
+    if (prevPhase === 'confirming' && nextPhase !== 'confirming') {
+      this.#pendingConfirm = undefined
+    }
+    return result.accepted
   }
 
   #promptConfirm(options: {
@@ -589,7 +614,7 @@ export class StackSession {
       fieldErrors: this.#fieldErrors,
       formErrors: this.#formErrors,
       lastResponse: this.#lastResponse,
-      busy: this.#busy,
+      busy: this.#isBusy,
       dirty: this.#dirty,
       activity: this.#activity,
       bulkProgress: this.#bulkProgress,
@@ -613,8 +638,7 @@ export class StackSession {
       tags,
       badQualityTags: this.#spec !== undefined ? findBadQualityDeclaredTags(this.#spec, tags) : [],
       gatewayConnected: this.#isGatewayConnected(),
-      sessionPhase:
-        this.#pendingReconcile !== undefined ? 'reconciling' : sessionPhaseOf(this.#fsm),
+      sessionPhase: sessionPhaseOf(this.#fsm),
     }
   }
 
@@ -665,7 +689,6 @@ export class StackSession {
     this.#fieldErrors = {}
     this.#formErrors = []
     this.#lastResponse = undefined
-    this.#busy = false
     this.#dirty = false
     this.#activity = []
     this.#bulkProgress = undefined
@@ -699,6 +722,7 @@ export class StackSession {
       ) {
         this.#pendingReconcile = syncCheckpoint
         this.#reconcileCheck = INITIAL_RECONCILE_CHECK
+        this.#transitionPhase({ type: 'REQUIRE_RECONCILE' })
         this.#onChange()
       } else if (syncCheckpoint === undefined) {
         void this.#checkAsyncMutationCheckpoint(specId, expectedEpoch)
@@ -1112,6 +1136,7 @@ export class StackSession {
     ) {
       this.#pendingReconcile = checkpoint
       this.#reconcileCheck = INITIAL_RECONCILE_CHECK
+      this.#transitionPhase({ type: 'REQUIRE_RECONCILE' })
       this.#onChange()
     }
   }
@@ -1134,7 +1159,7 @@ export class StackSession {
       return false
     }
     const myRun = this.#runSeq
-    this.#busy = true
+    this.#transitionPhase({ type: 'START_WORK' })
     this.#onChange()
     try {
       const reply = await fetchDataServiceNextPage(e1.client, cursor.href)
@@ -1155,11 +1180,11 @@ export class StackSession {
       } else {
         this.#nextPageLinks.delete(rowsPath)
       }
-      this.#busy = false
+      this.#transitionPhase({ type: 'FINISH_WORK' })
       this.#onChange()
       return true
     } catch (caught: unknown) {
-      this.#busy = false
+      this.#transitionPhase({ type: 'FINISH_WORK' })
       this.#notice = {
         status: 'failure',
         headline: 'Could not load next page',
@@ -1323,7 +1348,12 @@ export class StackSession {
   /** Re-runs strictly read-only `onEnter` lookups and reactive resources for the active card. */
   refreshCurrentCard(): void {
     const spec = this.#spec
-    if (this.#disposed || spec === undefined || this.#busy || this.#pendingConfirm !== undefined) {
+    if (
+      this.#disposed ||
+      spec === undefined ||
+      this.#isBusy ||
+      this.#pendingConfirm !== undefined
+    ) {
       return
     }
     this.invalidateResources()
@@ -2210,7 +2240,7 @@ export class StackSession {
       inputsSummary,
     })
     this.#notice = { status, headline: outcomeHeadline(binding, status), guidance }
-    this.#busy = false
+    this.#finishWorkPhase(binding.mode === 'mutation' && status === 'unknown')
     this.#onChange()
     return false
   }
@@ -2235,7 +2265,6 @@ export class StackSession {
   }
 
   #finishWorkPhase(requiresReconcile: boolean): void {
-    this.#busy = false
     this.#transitionPhase(
       requiresReconcile ? { type: 'REQUIRE_RECONCILE' } : { type: 'FINISH_WORK' },
     )
@@ -2269,7 +2298,6 @@ export class StackSession {
     }
     const myRun = ++this.#runSeq
     const startedAt = this.#env.now()
-    this.#busy = true
     this.#transitionPhase({ type: 'START_WORK' })
     this.#notice = undefined
     this.#onChange()
@@ -2427,7 +2455,6 @@ export class StackSession {
     }
     const myRun = ++this.#runSeq
     const startedAt = this.#env.now()
-    this.#busy = true
     this.#transitionPhase({ type: 'START_WORK' })
     this.#notice = undefined
     this.#onChange()
