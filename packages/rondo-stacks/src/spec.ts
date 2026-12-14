@@ -518,6 +518,19 @@ export interface GeofenceFieldSpec {
   readonly label?: string | undefined
 }
 
+/** One search mode inside a multi-mode `lookup` field (`Scan`, `Text`, `Date`, etc.). */
+export interface SearchModeSpec {
+  readonly id: string
+  readonly label: string
+  readonly kind: 'scan' | 'text' | 'date'
+  /** Key in `spec.orchestrations` (`mode: 'query'` only). */
+  readonly binding: string
+  /** Input parameter name passed to `binding` with the operator's search term. */
+  readonly queryInput: string
+  readonly keyboard?: 'default' | 'numeric' | 'none' | undefined
+  readonly placeholder?: string | undefined
+}
+
 export interface FormFieldSpec {
   readonly id: string
   readonly kind:
@@ -545,6 +558,8 @@ export interface FormFieldSpec {
   readonly lookupQueryInput?: string | undefined
   readonly lookupValueKey?: string | undefined
   readonly lookupLabelKey?: string | undefined
+  /** Optional multi-mode search bar (`Scan | Supplier | Date`) wired to `LookupField` & native `LookupSearch`. */
+  readonly searchModes?: readonly SearchModeSpec[] | undefined
   /** Hardware keyboard-wedge suffix that keeps accumulating a multi-part scan (e.g. `.`). */
   readonly accumulateSuffix?: string | undefined
   /** Clears the scan field after `onScan` / rule routing so the next wedge scan starts empty. */

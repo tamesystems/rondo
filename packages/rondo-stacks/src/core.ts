@@ -620,6 +620,7 @@ export {
   type PredicateExpr,
   type ReconcileBindingSpec,
   type ScanClassificationRule,
+  type SearchModeSpec,
   type SelectOptionSpec,
   type SplitRatio,
   type StackAction,

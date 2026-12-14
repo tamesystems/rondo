@@ -1,4 +1,4 @@
-import { on, type RemixNode } from 'remix/component'
+import { css, on, type RemixNode } from 'remix/component'
 
 import { assertNever } from '@tamesystems/rondo-host'
 import {
@@ -8,6 +8,7 @@ import {
   Icon,
   lightColor,
   LookupField,
+  SegmentedControl,
   SelectField,
   StatusBadge,
   SwitchField,
@@ -83,6 +84,43 @@ import {
   wrapSubInspectTarget,
 } from './canvas-decorator.tsx'
 
+function defaultSearchModePlaceholder(mode: {
+  readonly kind: 'scan' | 'text' | 'date'
+  readonly label: string
+  readonly placeholder?: string | undefined
+}): string {
+  if (mode.placeholder !== undefined && mode.placeholder.trim() !== '') {
+    return mode.placeholder
+  }
+  if (mode.kind === 'date') {
+    return 'YYYY-MM-DD'
+  }
+  if (mode.kind === 'scan') {
+    return `Scan ${mode.label}…`
+  }
+  return `Search by ${mode.label}…`
+}
+
+const lookupModeStack = css({ display: 'grid', gap: '6px' })
+
+function resolveActiveLookupMode(
+  field: FormFieldSpec,
+  ctx: EvalContext,
+  callbacks: BlockCallbacks,
+) {
+  const modes = field.searchModes ?? []
+  const modeStateKey = `__search_mode_${field.id}`
+  const rawModeId = typeof ctx.state[modeStateKey] === 'string' ? ctx.state[modeStateKey] : ''
+  const activeMode = modes.find((m) => m.id === rawModeId) ?? modes[0]
+  const bindingKey = activeMode?.binding ?? field.lookupBinding
+  const queryInput = activeMode?.queryInput ?? field.lookupQueryInput ?? 'Query'
+  const placeholder =
+    activeMode !== undefined
+      ? defaultSearchModePlaceholder(activeMode)
+      : trOpt(callbacks, `field.${field.id}.placeholder`, field.placeholder)
+  return { modes, modeStateKey, activeMode, bindingKey, queryInput, placeholder }
+}
+
 function renderLookupFieldControl(
   field: FormFieldSpec,
   value: string,
@@ -92,28 +130,44 @@ function renderLookupFieldControl(
   callbacks: BlockCallbacks,
   onChange: (next: unknown) => void,
 ): RemixNode {
-  const bindingKey = field.lookupBinding
+  const { modes, modeStateKey, activeMode, bindingKey, queryInput, placeholder } =
+    resolveActiveLookupMode(field, ctx, callbacks)
   const lookupQuery = callbacks.onLookupQuery
   const onSearch =
     bindingKey && callbacks.editor === undefined && lookupQuery !== undefined
       ? async (term: string) => {
-          const rows = await lookupQuery(bindingKey, field.lookupQueryInput ?? 'Query', term)
+          const rows = await lookupQuery(bindingKey, queryInput, term)
           return mapRowsToLookupOptions(rows, field.lookupValueKey, field.lookupLabelKey)
         }
       : undefined
-  return (
+  const lookupNode = (
     <LookupField
       id={field.id}
       label={tr(callbacks, `field.${field.id}.label`, field.label)}
       value={value}
       options={resolveSelectOptions(field, ctx)}
-      placeholder={trOpt(callbacks, `field.${field.id}.placeholder`, field.placeholder)}
+      placeholder={placeholder}
       hint={trOpt(callbacks, `field.${field.id}.hint`, field.hint)}
       error={error}
       disabled={disabled}
       onChange={onChange}
       onSearch={onSearch}
     />
+  )
+  if (modes.length === 0) {
+    return lookupNode
+  }
+  return (
+    <div mix={lookupModeStack}>
+      <SegmentedControl
+        ariaLabel={`${field.label} search mode`}
+        size="sm"
+        value={activeMode?.id ?? ''}
+        options={modes.map((mode) => ({ value: mode.id, label: mode.label }))}
+        onChange={(nextModeId) => callbacks.onSetState(modeStateKey, nextModeId)}
+      />
+      {lookupNode}
+    </div>
   )
 }
 

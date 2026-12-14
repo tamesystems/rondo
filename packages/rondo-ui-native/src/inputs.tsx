@@ -26,7 +26,7 @@ import {
   type SignatureStroke,
 } from '@tamesystems/rondo-stacks/core'
 
-import { NativeButton, NativeText, StatusBadge } from './primitives.tsx'
+import { FilterBar, NativeButton, NativeText, StatusBadge } from './primitives.tsx'
 import { handheldMetrics as m, useNativeTheme, type NativeTone } from './theme.tsx'
 
 export interface FieldHandle {
@@ -707,17 +707,120 @@ export function NativeSwitchField({
   )
 }
 
+export interface LookupSearchModeOption {
+  readonly id: string
+  readonly label: string
+  readonly kind: 'scan' | 'text' | 'date'
+  readonly keyboard?: 'default' | 'numeric' | 'none' | undefined
+  readonly placeholder?: string | undefined
+}
+
 export interface LookupSearchProps extends FieldMetadata {
   readonly value: string
   readonly options: readonly SelectOptionItem[]
   readonly onChange: (value: string) => void
   readonly onSearch?: ((term: string) => Promise<readonly SelectOptionItem[]>) | undefined
+  readonly searchModes?: readonly LookupSearchModeOption[] | undefined
+  readonly onSearchMode?:
+    | ((modeId: string, term: string) => Promise<readonly SelectOptionItem[]>)
+    | undefined
   readonly placeholder?: string | undefined
   readonly disabled?: boolean | undefined
   readonly testID?: string | undefined
 }
 
-/** Searchable JDE lookup control supporting both static UDC options and live AIS query search. */
+function lookupModePlaceholder(mode: LookupSearchModeOption | undefined, fallback: string): string {
+  if (mode === undefined) {
+    return fallback
+  }
+  if (mode.placeholder !== undefined && mode.placeholder.trim() !== '') {
+    return mode.placeholder
+  }
+  if (mode.kind === 'date') {
+    return 'YYYY-MM-DD'
+  }
+  if (mode.kind === 'scan') {
+    return `Scan ${mode.label}`
+  }
+  return `Search ${mode.label}`
+}
+
+function LookupQueryBar(props: {
+  readonly label: string
+  readonly activeMode: LookupSearchModeOption | undefined
+  readonly disabled: boolean
+  readonly searching: boolean
+  readonly placeholder: string
+  readonly term: string
+  readonly testID: string | undefined
+  readonly onChangeTerm: (next: string) => void
+  readonly onRunSearch: () => void
+}) {
+  return (
+    <View style={styles.scanRow}>
+      <View style={styles.scanInput}>
+        <NativeTextField
+          editable={!props.disabled}
+          label={
+            props.activeMode ? `${props.label} (${props.activeMode.label})` : `Find ${props.label}`
+          }
+          numeric={props.activeMode?.keyboard === 'numeric'}
+          onChangeText={props.onChangeTerm}
+          onSubmitEditing={props.onRunSearch}
+          placeholder={props.placeholder}
+          testID={props.testID ? `${props.testID}-query` : undefined}
+          value={props.term}
+        />
+      </View>
+      <NativeButton
+        busy={props.searching}
+        compact
+        disabled={props.disabled}
+        label="Search"
+        onPress={props.onRunSearch}
+        testID={props.testID ? `${props.testID}-search` : undefined}
+        variant="tonal"
+      />
+    </View>
+  )
+}
+
+async function executeLookupQuery(options: {
+  readonly activeMode: LookupSearchModeOption | undefined
+  readonly term: string
+  readonly fallback: readonly SelectOptionItem[]
+  readonly onSearch: LookupSearchProps['onSearch']
+  readonly onSearchMode: LookupSearchProps['onSearchMode']
+}): Promise<readonly SelectOptionItem[]> {
+  if (options.activeMode !== undefined && options.onSearchMode !== undefined) {
+    return options.onSearchMode(options.activeMode.id, options.term)
+  }
+  if (options.onSearch !== undefined) {
+    return options.onSearch(options.term)
+  }
+  return options.fallback
+}
+
+function LookupModeStrip(props: {
+  readonly modes: readonly LookupSearchModeOption[]
+  readonly activeModeId: string
+  readonly testID: string | undefined
+  readonly onChange: (id: string) => void
+}) {
+  if (props.modes.length === 0) {
+    return null
+  }
+  return (
+    <FilterBar
+      onChange={props.onChange}
+      options={props.modes.map((mode) => ({ value: mode.id, label: mode.label }))}
+      testID={props.testID ? `${props.testID}-modes` : undefined}
+      value={props.activeModeId}
+    />
+  )
+}
+
+/** Searchable JDE lookup control supporting static UDC options, live AIS search, and multi-mode search. */
 export function LookupSearch({
   label,
   required,
@@ -728,26 +831,41 @@ export function LookupSearch({
   options,
   onChange,
   onSearch,
+  searchModes,
+  onSearchMode,
   placeholder = 'Search JDE lookup',
   disabled = false,
   testID,
 }: LookupSearchProps) {
+  const modes = searchModes ?? []
   const [results, setResults] = useState<readonly SelectOptionItem[]>(options)
   const [term, setTerm] = useState('')
   const [searching, setSearching] = useState(false)
+  const [activeModeId, setActiveModeId] = useState<string>(modes[0]?.id ?? '')
 
   useEffect(() => {
     setResults(options)
   }, [options])
 
+  const activeMode = modes.find((m) => m.id === activeModeId) ?? modes[0]
+  const canSearch = Boolean(onSearch || (activeMode !== undefined && onSearchMode !== undefined))
+  const resolvedPlaceholder = lookupModePlaceholder(activeMode, placeholder)
+
   const runSearch = async () => {
-    if (!onSearch) {
+    if (!canSearch) {
       return
     }
     setSearching(true)
     try {
-      const next = await onSearch(term.trim())
-      setResults(next)
+      setResults(
+        await executeLookupQuery({
+          activeMode,
+          term: term.trim(),
+          fallback: results,
+          onSearch,
+          onSearchMode,
+        }),
+      )
     } finally {
       setSearching(false)
     }
@@ -755,27 +873,24 @@ export function LookupSearch({
 
   return (
     <View style={styles.lookupWrap}>
-      {onSearch ? (
-        <View style={styles.scanRow}>
-          <View style={styles.scanInput}>
-            <NativeTextField
-              editable={!disabled}
-              label={`Find ${label}`}
-              onChangeText={setTerm}
-              onSubmitEditing={() => void runSearch()}
-              placeholder={placeholder}
-              value={term}
-            />
-          </View>
-          <NativeButton
-            busy={searching}
-            compact
-            disabled={disabled}
-            label="Search"
-            onPress={() => void runSearch()}
-            variant="tonal"
-          />
-        </View>
+      <LookupModeStrip
+        activeModeId={activeMode?.id ?? ''}
+        modes={modes}
+        onChange={setActiveModeId}
+        testID={testID}
+      />
+      {canSearch ? (
+        <LookupQueryBar
+          activeMode={activeMode}
+          disabled={disabled}
+          label={label}
+          onChangeTerm={setTerm}
+          onRunSearch={() => void runSearch()}
+          placeholder={resolvedPlaceholder}
+          searching={searching}
+          term={term}
+          testID={testID}
+        />
       ) : null}
       <SelectControl
         disabled={disabled}
@@ -784,7 +899,7 @@ export function LookupSearch({
         label={label}
         onChange={onChange}
         options={results}
-        placeholder={placeholder}
+        placeholder={resolvedPlaceholder}
         required={required}
         searchable
         testID={testID}

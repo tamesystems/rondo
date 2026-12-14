@@ -190,6 +190,7 @@ function renderLookupControl(
   cb: NativeBlockCallbacks,
 ): ReactNode {
   const bindingKey = field.lookupBinding
+  const searchModes = field.searchModes
   const onSearch = bindingKey
     ? async (term: string): Promise<readonly SelectOptionItem[]> => {
         const rows = await cb.session.runLookupQuery(
@@ -200,6 +201,17 @@ function renderLookupControl(
         return mapRowsToLookupOptions(rows, field.lookupValueKey, field.lookupLabelKey)
       }
     : undefined
+  const onSearchMode =
+    searchModes && searchModes.length > 0
+      ? async (modeId: string, term: string): Promise<readonly SelectOptionItem[]> => {
+          const mode = searchModes.find((entry) => entry.id === modeId) ?? searchModes[0]
+          if (mode === undefined) {
+            return []
+          }
+          const rows = await cb.session.runLookupQuery(mode.binding, mode.queryInput, term)
+          return mapRowsToLookupOptions(rows, field.lookupValueKey, field.lookupLabelKey)
+        }
+      : undefined
   return (
     <LookupSearch
       key={field.id}
@@ -209,9 +221,11 @@ function renderLookupControl(
       label={tr(cb, `field.${field.id}.label`, field.label)}
       onChange={(next) => cb.session.setFieldValue(field, next)}
       onSearch={onSearch}
+      onSearchMode={onSearchMode}
       options={resolveSelectOptions(field, ctx)}
       placeholder={trOpt(cb, `field.${field.id}.placeholder`, field.placeholder)}
       required={field.required}
+      searchModes={searchModes}
       testID={`field-${field.id}`}
       value={value}
     />

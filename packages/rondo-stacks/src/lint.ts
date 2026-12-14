@@ -651,29 +651,48 @@ function lintActions(
   }
 }
 
-function lintLookupField(
-  field: Extract<StackBlock, { kind: 'form' }>['fields'][number],
-  here: string,
+function lintLookupBindingKey(
+  bindingKey: string,
+  fieldLabel: string,
+  location: string,
   env: LintEnv,
 ): void {
-  if (field.kind !== 'lookup' || !field.lookupBinding) {
-    return
-  }
-  const binding = env.spec.orchestrations[field.lookupBinding]
+  const binding = env.spec.orchestrations[bindingKey]
   if (binding === undefined) {
     env.findings.push({
       severity: 'error',
       code: 'UNKNOWN_ORCHESTRATION',
-      message: `Lookup field "${field.label}" points to unknown orchestration "${field.lookupBinding}".`,
-      location: `${here}.${field.id}`,
+      message: `Lookup field "${fieldLabel}" points to unknown orchestration "${bindingKey}".`,
+      location,
     })
   } else if (binding.mode === 'mutation') {
     env.findings.push({
       severity: 'error',
       code: 'MUTATION_ON_ENTER',
-      message: `Lookup field "${field.label}" cannot use write orchestration "${binding.name}".`,
-      location: `${here}.${field.id}`,
+      message: `Lookup field "${fieldLabel}" cannot use write orchestration "${binding.name}".`,
+      location,
     })
+  }
+}
+
+function lintLookupField(
+  field: Extract<StackBlock, { kind: 'form' }>['fields'][number],
+  here: string,
+  env: LintEnv,
+): void {
+  if (field.kind !== 'lookup') {
+    return
+  }
+  if (field.lookupBinding) {
+    lintLookupBindingKey(field.lookupBinding, field.label, `${here}.${field.id}`, env)
+  }
+  for (const mode of field.searchModes ?? []) {
+    lintLookupBindingKey(
+      mode.binding,
+      field.label,
+      `${here}.${field.id}.searchModes.${mode.id}`,
+      env,
+    )
   }
 }
 

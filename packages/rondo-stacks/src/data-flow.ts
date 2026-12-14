@@ -276,6 +276,9 @@ function visitFormBlock(
     if (field.lookupBinding) {
       recordOrchUse(collector, field.lookupBinding, label, sel)
     }
+    for (const mode of field.searchModes ?? []) {
+      recordOrchUse(collector, mode.binding, `${label} · Search "${mode.label}"`, sel)
+    }
     if (field.unitKey) {
       recordStateRead(collector, field.unitKey, label, sel)
     }
