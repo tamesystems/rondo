@@ -2,13 +2,20 @@ import {
   assertNever,
   classifyMutationOutcome,
   classifyReadOutcome,
+  isJdeError,
   type JdeMutationOutcome,
   type JdeOperationEffect,
 } from '@tamesystems/jde-wire'
-import { RESPONSE_CHARS_MAX } from '@tamesystems/rondo-host'
+import {
+  isAisAuthError,
+  isAisSessionExpiredError,
+  RESPONSE_CHARS_MAX,
+} from '@tamesystems/rondo-host'
 
-// Thin Rondo Stacks adapter over `@tamesystems/jde-wire` (the sole classification authority).
-// Adds bounded raw-body serialization diagnostics and operator-facing copy fallbacks.
+// Thin Rondo Stacks adapter over `@tamesystems/jde-wire` (the sole wire classification authority).
+// Wire policy always decides the outcome first; bounded raw-body serialization runs afterward
+// purely for diagnostics. Thrown errors fail closed to `uncertain` unless carrying positive
+// `not-sent` evidence.
 
 export type JdeOutcomeStatus = 'success' | 'failure' | 'unknown'
 
@@ -16,6 +23,15 @@ export interface JdeOutcome {
   readonly status: JdeOutcomeStatus
   readonly message: string
   readonly rawBody: string
+}
+
+export type ThrownOutcome = 'rejected' | 'uncertain'
+
+export interface ClassifiedThrownError {
+  readonly outcome: ThrownOutcome
+  readonly dispatch: 'not-sent' | 'sent'
+  readonly status: 'failure' | 'unknown'
+  readonly message: string
 }
 
 const RESPONSE_NODE_COUNT_MAX = 200_000
@@ -39,6 +55,17 @@ function serialize(response: unknown): string {
       return value
     }) ?? ''
   )
+}
+
+function serializeDiagnostics(response: unknown, fallbackSummary: string): string {
+  if (response === undefined) {
+    return 'no response body'
+  }
+  try {
+    return serialize(response)
+  } catch {
+    return fallbackSummary
+  }
 }
 
 function uncertainFallback(wire: JdeMutationOutcome, effect: JdeOperationEffect): string {
@@ -82,21 +109,10 @@ function mapWireOutcome(
 }
 
 function classifyWithEffect(response: unknown, effect: JdeOperationEffect): JdeOutcome {
-  let rawBody: string
-  try {
-    rawBody = serialize(response)
-  } catch (error: unknown) {
-    const detail = error instanceof Error ? error.message : String(error)
-    return {
-      status: 'unknown',
-      message: `JD Edwards returned a response that could not be read (${detail}). Check EnterpriseOne before trying again.`,
-      rawBody: '',
-    }
-  }
-  const normalizedBody = response === undefined ? 'no response body' : rawBody
   const wire =
     effect === 'mutation' ? classifyMutationOutcome(response) : classifyReadOutcome(response)
-  return mapWireOutcome(wire, effect, normalizedBody)
+  const rawBody = serializeDiagnostics(response, wire.rawSummary)
+  return mapWireOutcome(wire, effect, rawBody)
 }
 
 /** Classifies a JD Edwards read/query reply as `success`, `failure`, or `unknown` (Unconfirmed). */
@@ -111,4 +127,67 @@ export function classifyJdeOutcome(response: unknown): JdeOutcome {
  */
 export function classifyJdeMutationOutcome(response: unknown): JdeOutcome {
   return classifyWithEffect(response, 'mutation')
+}
+
+/** Classifies a JD Edwards reply by switching exhaustively on binding mode (`query` | `mutation`). */
+export function classifyBindingOutcome(mode: 'query' | 'mutation', response: unknown): JdeOutcome {
+  switch (mode) {
+    case 'query':
+      return classifyWithEffect(response, 'read')
+    case 'mutation':
+      return classifyWithEffect(response, 'mutation')
+    default:
+      return assertNever(mode)
+  }
+}
+
+/**
+ * Returns true ONLY when `error` carries positive, typed pre-execution `not-sent` evidence from
+ * the wire or auth boundary:
+ * - `JdeError` / `JdeConfigurationError` with `dispatch: 'not-sent'`
+ * - `AisAuthError` with `dispatch: 'not-sent'`
+ * - `AisSessionExpiredError` rejected at the AIS HTTP auth filter (`status === 444 || status === 401`)
+ *   before orchestration execution (HTTP 200 expired-token envelopes stay `uncertain`).
+ */
+export function hasNotSentEvidence(error: unknown): boolean {
+  if (isJdeError(error)) {
+    return error.dispatch === 'not-sent'
+  }
+  if (isAisSessionExpiredError(error)) {
+    return error.status === 444 || error.status === 401
+  }
+  if (isAisAuthError(error)) {
+    return error.dispatch === 'not-sent'
+  }
+  return false
+}
+
+/**
+ * Classifies any exception thrown while invoking JD Edwards fail-closed:
+ * - Returns `rejected` (`dispatch: 'not-sent'`, `status: 'failure'`) ONLY when positive
+ *   `not-sent` evidence is present (`hasNotSentEvidence(error)`).
+ * - Settles every other exception (network drop, timeout, `OutcomeUnknownError`, HTTP 5xx,
+ *   expired session, untyped `Error`, or non-Error throw) to `uncertain` (`status: 'unknown'`).
+ */
+export function classifyThrown(error: unknown): ClassifiedThrownError {
+  const message = error instanceof Error ? error.message : String(error)
+  if (hasNotSentEvidence(error)) {
+    return {
+      outcome: 'rejected',
+      dispatch: 'not-sent',
+      status: 'failure',
+      message,
+    }
+  }
+  return {
+    outcome: 'uncertain',
+    dispatch: 'sent',
+    status: 'unknown',
+    message,
+  }
+}
+
+/** Predicate for `@tamesystems/durable-effects` `runDurableEffect({ isRejectedError })`. */
+export function isThrownNotSentRejection(error: unknown): boolean {
+  return classifyThrown(error).outcome === 'rejected'
 }

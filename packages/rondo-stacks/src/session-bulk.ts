@@ -3,7 +3,6 @@ import {
   type DispatchResult,
   type JournalStore,
 } from '@tamesystems/durable-effects'
-import { OutcomeUnknownError } from '@tamesystems/rondo-host'
 
 import {
   holdStackBulkLock,
@@ -11,8 +10,13 @@ import {
   type BulkLedgerRecord,
   type BulkRowOutcome,
 } from './bulk-recovery.ts'
-import { classifyJdeMutationOutcome, type JdeOutcomeStatus } from './classify.ts'
+import { isThrownNotSentRejection, type JdeOutcomeStatus } from './classify.ts'
 import { findBadQualityTagsForCall } from './ignition-tags.ts'
+import {
+  bindingResultToDispatchResult,
+  invokeBinding,
+  type InvokeBindingReplied,
+} from './invoke-binding.ts'
 import {
   bulkLedgerScopeKey,
   createStackMutationJournalStore,
@@ -25,7 +29,6 @@ import type { SessionControllerHost } from './session-controller-host.ts'
 import {
   buildBulkConfirmPrompt,
   formatBulkSuccessGuidance,
-  invokeBindingPayload,
   resolveInputs,
   summarizeInputs,
   type CallAction,
@@ -76,33 +79,6 @@ type BulkRowDispatchOutcome =
       readonly message: string
     }
 
-function classifyBulkRowReply(reply: unknown): {
-  readonly dispatch: DispatchResult<unknown>
-  readonly status: JdeOutcomeStatus
-  readonly message: string
-} {
-  const outcome = classifyJdeMutationOutcome(reply)
-  if (outcome.status === 'success') {
-    return {
-      dispatch: { outcome: 'confirmed', output: reply, message: outcome.message },
-      status: outcome.status,
-      message: outcome.message,
-    }
-  }
-  if (outcome.status === 'failure') {
-    return {
-      dispatch: { outcome: 'rejected', dispatch: 'sent', message: outcome.message },
-      status: outcome.status,
-      message: outcome.message,
-    }
-  }
-  return {
-    dispatch: { outcome: 'uncertain', message: outcome.message },
-    status: outcome.status,
-    message: outcome.message,
-  }
-}
-
 async function dispatchQueryBulkRow(
   host: SessionControllerHost,
   bulk: TableBulkActionSpec,
@@ -123,48 +99,54 @@ async function dispatchQueryBulkRow(
   const resolvedInputs = resolveInputs(bulk.inputs, host.context(row))
   const payload = buildOrchestrationPayload(binding, resolvedInputs)
   const startedAt = host.env.now()
-  try {
-    const reply = await invokeBindingPayload(e1, binding, resolvedInputs, payload)
-    const staleView = host.isDisposed() || myRun !== host.getRunSeq()
-    const outcome = classifyJdeMutationOutcome(reply)
+  const invoked = await invokeBinding(e1, binding, resolvedInputs, { preparedPayload: payload })
+  const staleView = host.isDisposed() || myRun !== host.getRunSeq()
+  if (invoked.kind === 'replied') {
     if (!staleView) {
-      host.setLastResponse(reply)
+      host.setLastResponse(invoked.reply)
       host.recordActivity({
         orchestration: binding.name,
         label: bulk.label,
         mode: binding.mode,
-        status: outcome.status,
+        status: invoked.outcome.status,
         durationMs: Math.max(0, host.env.now() - startedAt),
-        message: outcome.message,
+        message: invoked.outcome.message,
         inputsSummary: summarizeInputs(resolvedInputs),
       })
     }
-    if (outcome.status === 'success') {
-      return { kind: 'confirmed', revision: undefined, message: outcome.message, staleView }
+    if (invoked.outcome.status === 'success') {
+      return {
+        kind: 'confirmed',
+        revision: undefined,
+        message: invoked.outcome.message,
+        staleView,
+      }
     }
     return {
       kind: 'rejected',
       revision: undefined,
-      message: outcome.message,
+      message: invoked.outcome.message,
       notSent: false,
       staleView,
     }
-  } catch (caught: unknown) {
-    const staleView = host.isDisposed() || myRun !== host.getRunSeq()
-    const message = caught instanceof Error ? caught.message : String(caught)
-    const status: JdeOutcomeStatus = caught instanceof OutcomeUnknownError ? 'unknown' : 'failure'
-    if (!staleView) {
-      host.recordActivity({
-        orchestration: binding.name,
-        label: bulk.label,
-        mode: binding.mode,
-        status,
-        durationMs: Math.max(0, host.env.now() - startedAt),
-        message,
-        inputsSummary: summarizeInputs(resolvedInputs),
-      })
-    }
-    return { kind: 'rejected', revision: undefined, message, notSent: false, staleView }
+  }
+  if (!staleView) {
+    host.recordActivity({
+      orchestration: binding.name,
+      label: bulk.label,
+      mode: binding.mode,
+      status: invoked.thrown.status,
+      durationMs: Math.max(0, host.env.now() - startedAt),
+      message: invoked.thrown.message,
+      inputsSummary: summarizeInputs(resolvedInputs),
+    })
+  }
+  return {
+    kind: 'rejected',
+    revision: undefined,
+    message: invoked.thrown.message,
+    notSent: false,
+    staleView,
   }
 }
 
@@ -279,7 +261,7 @@ async function dispatchDurableBulkRow(options: {
   let capturedReply: unknown
   let hasReply = false
   try {
-    const effectResult = await runDurableEffect<BulkLedgerPayload, unknown>({
+    const effectResult = await runDurableEffect<BulkLedgerPayload, InvokeBindingReplied>({
       store,
       scopeKey,
       attemptId: createUniqueToken('bulk-row'),
@@ -288,8 +270,8 @@ async function dispatchDurableBulkRow(options: {
       allowBestEffortMutations: host.env.mutationDurability === 'accept-best-effort',
       clock: host.env.now,
       createId: () => createUniqueToken('bl-rev'),
-      isRejectedError: (error) => !(error instanceof OutcomeUnknownError),
-      dispatch: async (): Promise<DispatchResult<unknown>> => {
+      isRejectedError: isThrownNotSentRejection,
+      dispatch: async (): Promise<DispatchResult<InvokeBindingReplied>> => {
         if (host.isDisposed() || myRun !== host.getRunSeq()) {
           abortedBeforeSend = true
           return {
@@ -298,10 +280,14 @@ async function dispatchDurableBulkRow(options: {
             message: 'Session changed before sending.',
           }
         }
-        const reply = await invokeBindingPayload(e1, binding, resolvedInputs, payload)
-        capturedReply = reply
-        hasReply = true
-        return classifyBulkRowReply(reply).dispatch
+        const invoked = await invokeBinding(e1, binding, resolvedInputs, {
+          preparedPayload: payload,
+        })
+        if (invoked.kind === 'replied') {
+          capturedReply = invoked.reply
+          hasReply = true
+        }
+        return bindingResultToDispatchResult(invoked)
       },
     })
     const staleView = host.isDisposed() || myRun !== host.getRunSeq()

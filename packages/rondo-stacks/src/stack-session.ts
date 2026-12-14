@@ -9,7 +9,6 @@ import {
   fetchWatchlistCount,
   getMediaObjectText,
   listMediaObjects,
-  OutcomeUnknownError,
   validateE1AppLaunch,
   validateE1UbeLaunch,
   validateFastPathCommand,
@@ -54,11 +53,7 @@ import {
   type MutationCheckpointToken,
   type StackRuntimeEnv,
 } from './bulk-recovery.ts'
-import {
-  classifyJdeMutationOutcome,
-  classifyJdeOutcome,
-  type JdeOutcomeStatus,
-} from './classify.ts'
+import { classifyThrown, type JdeOutcome, type JdeOutcomeStatus } from './classify.ts'
 import {
   compareRows,
   evaluateReconcileEvidence,
@@ -87,6 +82,7 @@ import {
   type TagQualityFault,
   type TagSnapshot,
 } from './ignition-tags.ts'
+import { invokeBinding, type InvokeBindingReplied } from './invoke-binding.ts'
 import { clampLabelCopies, renderZplLabel } from './label-print.ts'
 import {
   inspectJournalRunsSync,
@@ -150,7 +146,6 @@ import {
   extractResult,
   filterReadOnlyActions,
   findMatchingEditableTable,
-  invokeBindingPayload,
   isPlainRecord,
   MAX_ACTIVITY_ENTRIES,
   needsConfirmation,
@@ -196,6 +191,16 @@ import type {
 import { collectTableValidationErrors, readAllowedUrlParams } from './table-utils.ts'
 
 // Pure session controller for executing a StackSpec (zero UI runtime dependency).
+
+class ReactiveQueryFailureError extends Error {
+  readonly status: 'failure' | 'unknown'
+
+  constructor(status: 'failure' | 'unknown', message: string) {
+    super(message)
+    this.name = 'ReactiveQueryFailureError'
+    this.status = status
+  }
+}
 
 export interface PendingConfirmation {
   readonly title: string
@@ -1180,12 +1185,14 @@ export class StackSession {
     startedAt: number,
     inputs: Readonly<Record<string, unknown>>,
   ): void {
-    const isUnknown = caught instanceof OutcomeUnknownError
-    const status = isUnknown ? 'unknown' : 'failure'
-    const message = caught instanceof Error ? caught.message : String(caught)
+    const classified =
+      caught instanceof ReactiveQueryFailureError
+        ? { status: caught.status, message: caught.message }
+        : classifyThrown(caught)
+    const { status, message } = classified
     this.#notice = {
       status,
-      headline: isUnknown ? `${binding.label} unconfirmed` : `${binding.label} failed`,
+      headline: outcomeHeadline(binding, status),
       guidance: message,
     }
     this.#recordActivity({
@@ -1359,19 +1366,15 @@ export class StackSession {
     inputs: Readonly<Record<string, unknown>>,
     resCacheKey: string,
   ): Promise<{ readonly reply: unknown; readonly extracted: unknown }> {
-    const payload = buildOrchestrationPayload(binding, inputs)
     return this.#resourceCache.load(resCacheKey, async () => {
-      const reply = await invokeBindingPayload(e1, binding, inputs, payload)
-      const outcome = classifyJdeOutcome(reply)
-      if (outcome.status === 'failure') {
-        throw new Error(outcome.message ?? `${binding.label} returned an error from JD Edwards.`)
+      const invoked = await invokeBinding(e1, binding, inputs)
+      if (invoked.kind === 'thrown') {
+        throw new ReactiveQueryFailureError(invoked.thrown.status, invoked.thrown.message)
       }
-      if (outcome.status === 'unknown') {
-        throw new OutcomeUnknownError(
-          outcome.message ?? `${binding.label} returned an unconfirmed response from JD Edwards.`,
-        )
+      if (invoked.outcome.status !== 'success') {
+        throw new ReactiveQueryFailureError(invoked.outcome.status, invoked.outcome.message)
       }
-      return { reply, extracted: extractResult(binding, reply) }
+      return { reply: invoked.reply, extracted: invoked.extracted }
     })
   }
 
@@ -1536,20 +1539,16 @@ export class StackSession {
       if (binding === undefined || binding.mode !== 'query') {
         return
       }
-      const payload = buildOrchestrationPayload(binding, plan.resolvedInputs)
-      const reply = await invokeBindingPayload(e1, binding, plan.resolvedInputs, payload)
+      const invoked = await invokeBinding(e1, binding, plan.resolvedInputs)
       if (
+        invoked.kind === 'thrown' ||
         this.#disposed ||
         myEpoch !== this.#sessionEpoch ||
         this.#resourceGen.get(sigKey) !== gen
       ) {
         return
       }
-      this.#state = withClearedAttachmentPreview(
-        this.#state,
-        plan.stateKey,
-        extractResult(binding, reply),
-      )
+      this.#state = withClearedAttachmentPreview(this.#state, plan.stateKey, invoked.extracted)
       this.#onChange()
     } catch {
       // Auto-loaded attachment panels stay interactive for manual Refresh on transient failure.
@@ -2021,10 +2020,10 @@ export class StackSession {
     recSpec: NonNullable<OrchestrationBinding['reconcileBinding']>,
     queryBinding: OrchestrationBinding,
     resolvedInputs: Readonly<Record<string, unknown>>,
-    reply: unknown,
+    invoked: InvokeBindingReplied,
     startedAt: number,
   ): boolean {
-    const outcome = classifyJdeOutcome(reply)
+    const { outcome, reply, extracted } = invoked
     this.#recordActivity({
       orchestration: queryBinding.name,
       label: `Check JDE (${queryBinding.label})`,
@@ -2039,7 +2038,6 @@ export class StackSession {
       this.#onChange()
       return false
     }
-    const extracted = queryBinding.resultPath ? readPath(reply, queryBinding.resultPath) : reply
     if (recSpec.targetStateKey) {
       this.#state = { ...this.#state, [recSpec.targetStateKey]: extracted }
     }
@@ -2059,35 +2057,29 @@ export class StackSession {
     const startedAt = this.#env.now()
     this.#reconcileCheck = { phase: 'checking' }
     this.#onChange()
-    try {
-      const resolvedInputs =
-        checkpoint.reconcileInputs ?? resolveInputs(recSpec.inputs ?? {}, this.context())
-      const payload = buildOrchestrationPayload(queryBinding, resolvedInputs)
-      const reply = await invokeBindingPayload(e1, queryBinding, resolvedInputs, payload)
-      if (
-        this.#disposed ||
-        myRun !== this.#runSeq ||
-        !this.#matchesActiveReconcileToken(expectedTokenKey)
-      ) {
-        return false
-      }
-      return this.#applyReconcileQueryReply(
-        checkpoint,
-        recSpec,
-        queryBinding,
-        resolvedInputs,
-        reply,
-        startedAt,
-      )
-    } catch (caught: unknown) {
-      if (this.#disposed || myRun !== this.#runSeq) {
-        return false
-      }
-      const message = caught instanceof Error ? caught.message : String(caught)
-      this.#reconcileCheck = { phase: 'unchecked', error: message }
+    const resolvedInputs =
+      checkpoint.reconcileInputs ?? resolveInputs(recSpec.inputs ?? {}, this.context())
+    const invoked = await invokeBinding(e1, queryBinding, resolvedInputs)
+    if (
+      this.#disposed ||
+      myRun !== this.#runSeq ||
+      !this.#matchesActiveReconcileToken(expectedTokenKey)
+    ) {
+      return false
+    }
+    if (invoked.kind === 'thrown') {
+      this.#reconcileCheck = { phase: 'unchecked', error: invoked.thrown.message }
       this.#onChange()
       return false
     }
+    return this.#applyReconcileQueryReply(
+      checkpoint,
+      recSpec,
+      queryBinding,
+      resolvedInputs,
+      invoked,
+      startedAt,
+    )
   }
 
   /**
@@ -3127,13 +3119,14 @@ export class StackSession {
     }
     const inputName = queryInput.trim() || 'Query'
     const resolved = { [inputName]: query }
-    const payload = buildOrchestrationPayload(binding, resolved)
-    const reply = await invokeBindingPayload(this.#e1, binding, resolved, payload)
-    const extracted = extractResult(binding, reply)
-    if (!Array.isArray(extracted)) {
+    const invoked = await invokeBinding(this.#e1, binding, resolved)
+    if (invoked.kind === 'thrown') {
+      throw invoked.error
+    }
+    if (!Array.isArray(invoked.extracted)) {
       return []
     }
-    return extracted.filter(
+    return invoked.extracted.filter(
       (entry): entry is Readonly<Record<string, unknown>> =>
         typeof entry === 'object' && entry !== null && !Array.isArray(entry),
     )
@@ -3270,10 +3263,13 @@ export class StackSession {
     }
   }
 
-  #applyReply(action: CallAction, binding: OrchestrationBinding, reply: unknown): boolean {
+  #applyReply(
+    action: CallAction,
+    binding: OrchestrationBinding,
+    reply: unknown,
+    outcome: JdeOutcome,
+  ): boolean {
     this.#lastResponse = reply
-    const outcome =
-      binding.mode === 'mutation' ? classifyJdeMutationOutcome(reply) : classifyJdeOutcome(reply)
     if (action.targetStateKey !== undefined) {
       this.#state = { ...this.#state, [action.targetStateKey]: extractResult(binding, reply) }
       this.#tableBaselines.delete(action.targetStateKey)
@@ -3439,20 +3435,21 @@ export class StackSession {
       ownerIdentity: dispatchedOwner,
       now: startedAt,
     })
-    const result = await dispatchPreparedMutation<unknown>({
+    const result = await dispatchPreparedMutation<InvokeBindingReplied>({
       unit,
       env: this.#env,
       beforeSend: () => !this.#disposed && myRun === this.#runSeq,
       send: () =>
-        this.#withCloseGuard(true, () =>
-          invokeBindingPayload(
-            e1,
-            binding,
-            unit.resolvedInputs,
-            unit.mappedPayload as ReturnType<typeof buildOrchestrationPayload>,
-          ),
-        ),
-      classify: (reply) => classifyJdeMutationOutcome(reply),
+        this.#withCloseGuard(true, async () => {
+          const invoked = await invokeBinding(e1, binding, unit.resolvedInputs, {
+            preparedPayload: unit.mappedPayload as ReturnType<typeof buildOrchestrationPayload>,
+          })
+          if (invoked.kind === 'thrown') {
+            throw invoked.error
+          }
+          return invoked
+        }),
+      classify: (invoked) => invoked.outcome,
     })
 
     const isCurrentScope = !this.#disposed && myRun === this.#runSeq
@@ -3484,7 +3481,7 @@ export class StackSession {
         inputsSummary: prepared.inputsSummary,
       })
       if (result.value !== undefined) {
-        this.#applyReply(action, binding, result.value)
+        this.#applyReply(action, binding, result.value.reply, result.value.outcome)
       } else {
         this.#notice = {
           status: 'unknown',
@@ -3508,7 +3505,7 @@ export class StackSession {
         inputsSummary: prepared.inputsSummary,
       })
       if (result.value !== undefined) {
-        this.#applyReply(action, binding, result.value)
+        this.#applyReply(action, binding, result.value.reply, result.value.outcome)
       } else {
         this.#notice = {
           status: 'failure',
@@ -3531,7 +3528,7 @@ export class StackSession {
       message: result.message,
       inputsSummary: prepared.inputsSummary,
     })
-    const ok = this.#applyReply(action, binding, result.value)
+    const ok = this.#applyReply(action, binding, result.value.reply, result.value.outcome)
     this.#finishWorkPhase(false)
     this.#onChange()
     await this.#afterCallFinished(ok, 'success', binding, action, item)
@@ -3596,35 +3593,13 @@ export class StackSession {
     startedAt: number,
     item?: Record<string, unknown>,
   ): Promise<boolean> {
-    try {
-      const reply = await this.#withCloseGuard(false, () =>
-        invokeBindingPayload(e1, binding, prepared.resolvedInputs, prepared.payload),
-      )
-      const outcome = classifyJdeOutcome(reply)
-      if (this.#disposed || myRun !== this.#runSeq) {
-        return false
-      }
-      this.#recordActivity({
-        orchestration: binding.name,
-        label: binding.label,
-        mode: binding.mode,
-        status: outcome.status,
-        durationMs: Math.max(0, this.#env.now() - startedAt),
-        message: outcome.message,
-        inputsSummary: prepared.inputsSummary,
-      })
-      const ok = this.#applyReply(action, binding, reply)
-      if (ok) {
-        this.#maybeCacheQueryCallSnapshot(e1, action, binding, prepared.resolvedInputs, reply)
-      }
-      this.#finishWorkPhase(false)
-      this.#onChange()
-      await this.#afterCallFinished(ok, outcome.status, binding, action, item)
-      return ok
-    } catch (caught: unknown) {
-      if (this.#disposed || myRun !== this.#runSeq) {
-        return false
-      }
+    const invoked = await this.#withCloseGuard(false, () =>
+      invokeBinding(e1, binding, prepared.resolvedInputs, { preparedPayload: prepared.payload }),
+    )
+    if (this.#disposed || myRun !== this.#runSeq) {
+      return false
+    }
+    if (invoked.kind === 'thrown') {
       const restored = await this.#maybeRestoreQueryCallSnapshot(
         e1,
         action,
@@ -3636,8 +3611,7 @@ export class StackSession {
         this.#onChange()
         return true
       }
-      const status: JdeOutcomeStatus = caught instanceof OutcomeUnknownError ? 'unknown' : 'failure'
-      const guidance = caught instanceof Error ? caught.message : String(caught)
+      const { status, message: guidance } = invoked.thrown
       this.#recordActivity({
         orchestration: binding.name,
         label: binding.label,
@@ -3650,9 +3624,26 @@ export class StackSession {
       this.#notice = { status, headline: outcomeHeadline(binding, status), guidance }
       this.#finishWorkPhase(false)
       this.#onChange()
-      await this.#afterCallThrown(true, caught, action, item)
+      await this.#afterCallFinished(false, status, binding, action, item)
       return false
     }
+    this.#recordActivity({
+      orchestration: binding.name,
+      label: binding.label,
+      mode: binding.mode,
+      status: invoked.outcome.status,
+      durationMs: Math.max(0, this.#env.now() - startedAt),
+      message: invoked.outcome.message,
+      inputsSummary: prepared.inputsSummary,
+    })
+    const ok = this.#applyReply(action, binding, invoked.reply, invoked.outcome)
+    if (ok) {
+      this.#maybeCacheQueryCallSnapshot(e1, action, binding, prepared.resolvedInputs, invoked.reply)
+    }
+    this.#finishWorkPhase(false)
+    this.#onChange()
+    await this.#afterCallFinished(ok, invoked.outcome.status, binding, action, item)
+    return ok
   }
 
   #canExecuteCall(action: CallAction, binding: OrchestrationBinding): boolean {
@@ -3713,22 +3704,6 @@ export class StackSession {
     }
   }
 
-  async #afterCallThrown(
-    isCurrentScope: boolean,
-    caught: unknown,
-    action: CallAction,
-    item?: Record<string, unknown>,
-  ): Promise<void> {
-    if (
-      isCurrentScope &&
-      !(caught instanceof OutcomeUnknownError) &&
-      action.onFailure &&
-      action.onFailure.length > 0
-    ) {
-      await this.runActions(action.onFailure, item)
-    }
-  }
-
   async #executeCall(
     action: CallAction,
     binding: OrchestrationBinding,
@@ -3767,20 +3742,35 @@ export class StackSession {
       this.#onChange()
       return false
     }
-    if (binding.mode === 'mutation' && dispatchedSpecId !== '') {
-      return this.#executeMutationCall(
-        e1,
-        action,
-        binding,
-        prepared,
-        myRun,
-        dispatchedSpecId,
-        dispatchedOwner,
-        startedAt,
-        item,
-      )
+    switch (binding.mode) {
+      case 'mutation': {
+        if (dispatchedSpecId === '') {
+          this.#notice = {
+            status: 'failure',
+            headline: `${binding.label} blocked before sending`,
+            guidance: 'Active Stack scope is required before sending a JD Edwards mutation.',
+          }
+          this.#finishWorkPhase(false)
+          this.#onChange()
+          return false
+        }
+        return this.#executeMutationCall(
+          e1,
+          action,
+          binding,
+          prepared,
+          myRun,
+          dispatchedSpecId,
+          dispatchedOwner,
+          startedAt,
+          item,
+        )
+      }
+      case 'query':
+        return this.#executeQueryCall(e1, action, binding, prepared, myRun, startedAt, item)
+      default:
+        return assertNever(binding.mode)
     }
-    return this.#executeQueryCall(e1, action, binding, prepared, myRun, startedAt, item)
   }
 
   #requestConfirmation(
@@ -3982,7 +3972,17 @@ export class StackSession {
     this.#transitionPhase({ type: 'START_WORK' })
     this.#notice = undefined
     this.#onChange()
-    if (script.mutates === true && dispatchedScopeId !== '') {
+    if (script.mutates === true) {
+      if (dispatchedScopeId === '') {
+        this.#notice = {
+          status: 'failure',
+          headline: `${script.label} blocked before sending`,
+          guidance: 'Active Stack scope is required before running a mutating Stack script.',
+        }
+        this.#finishWorkPhase(false)
+        this.#onChange()
+        return false
+      }
       return this.#executeMutatingScript(
         script,
         specRef,
@@ -4940,44 +4940,40 @@ export class StackSession {
     inputsSummary: string,
   ): Promise<{ readonly ok: true; readonly reply: unknown } | { readonly ok: false }> {
     const startedAt = this.#env.now()
-    const payload = buildOrchestrationPayload(binding, resolvedInputs)
-    try {
-      const reply = await invokeBindingPayload(e1, binding, resolvedInputs, payload)
-      const outcome = classifyJdeOutcome(reply)
+    const invoked = await invokeBinding(e1, binding, resolvedInputs)
+    if (invoked.kind === 'thrown') {
       this.#recordActivity({
         orchestration: binding.name,
         label: `Freshness check (${binding.label})`,
         mode: 'query',
-        status: outcome.status,
+        status: invoked.thrown.status,
         durationMs: Math.max(0, this.#env.now() - startedAt),
-        message: outcome.message,
-        inputsSummary,
-      })
-      if (outcome.status !== 'success') {
-        this.#failFreshnessNotice(
-          'Live freshness check failed — update not sent',
-          `${outcome.message} Nothing was posted to JD Edwards.`,
-        )
-        return { ok: false }
-      }
-      return { ok: true, reply }
-    } catch (caught: unknown) {
-      const detail = caught instanceof Error ? caught.message : String(caught)
-      this.#recordActivity({
-        orchestration: binding.name,
-        label: `Freshness check (${binding.label})`,
-        mode: 'query',
-        status: 'failure',
-        durationMs: Math.max(0, this.#env.now() - startedAt),
-        message: detail,
+        message: invoked.thrown.message,
         inputsSummary,
       })
       this.#failFreshnessNotice(
         'Live freshness check failed — update not sent',
-        `${detail} Refresh live JD Edwards data before retrying.`,
+        `${invoked.thrown.message} Refresh live JD Edwards data before retrying.`,
       )
       return { ok: false }
     }
+    this.#recordActivity({
+      orchestration: binding.name,
+      label: `Freshness check (${binding.label})`,
+      mode: 'query',
+      status: invoked.outcome.status,
+      durationMs: Math.max(0, this.#env.now() - startedAt),
+      message: invoked.outcome.message,
+      inputsSummary,
+    })
+    if (invoked.outcome.status !== 'success') {
+      this.#failFreshnessNotice(
+        'Live freshness check failed — update not sent',
+        `${invoked.outcome.message} Nothing was posted to JD Edwards.`,
+      )
+      return { ok: false }
+    }
+    return { ok: true, reply: invoked.reply }
   }
 
   async #runFreshnessCheck(

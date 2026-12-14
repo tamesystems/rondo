@@ -230,11 +230,26 @@ export {
   type StackSelection,
 } from './catalog-prompt.ts'
 export {
+  classifyBindingOutcome,
   classifyJdeMutationOutcome,
   classifyJdeOutcome,
+  classifyThrown,
+  hasNotSentEvidence,
+  isThrownNotSentRejection,
+  type ClassifiedThrownError,
   type JdeOutcome,
   type JdeOutcomeStatus,
+  type ThrownOutcome,
 } from './classify.ts'
+export {
+  bindingResultToDispatchResult,
+  extractBindingResult,
+  invokeBinding,
+  type InvokeBindingOptions,
+  type InvokeBindingReplied,
+  type InvokeBindingResult,
+  type InvokeBindingThrown,
+} from './invoke-binding.ts'
 export {
   analyzeStackDataFlow,
   type DataFlowRef,

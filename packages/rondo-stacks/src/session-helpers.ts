@@ -1,9 +1,4 @@
-import {
-  callAisFormService,
-  SERVICE_VERSION_2,
-  type EnterpriseOne,
-  type FormServiceCommand,
-} from '@tamesystems/rondo-host'
+import type { EnterpriseOne } from '@tamesystems/rondo-host'
 
 import { actionTreeRequiresFormValidation, projectReadOnlyActions } from './action-descriptors.ts'
 import { collectBlocksInTree, walkBlockTree } from './block-descriptors.ts'
@@ -17,7 +12,7 @@ import {
   type EvalContext,
 } from './eval.ts'
 import { validateValue } from './field-rules.ts'
-import { AIS_DATA_SERVICE, buildDataServicePayload, buildOrchestrationPayload } from './payload.ts'
+import { extractBindingResult } from './invoke-binding.ts'
 import { parseDecimalNumber } from './values.ts'
 import type {
   BindingExpr,
@@ -250,11 +245,7 @@ export function resolveInputs(
 }
 
 export function extractResult(binding: OrchestrationBinding, response: unknown): unknown {
-  if (binding.resultPath === undefined || binding.resultPath.trim() === '') {
-    return response
-  }
-  const extracted = readPath(response, binding.resultPath)
-  return extracted === undefined ? response : extracted
+  return extractBindingResult(binding, response)
 }
 
 export function outcomeHeadline(binding: OrchestrationBinding, status: JdeOutcomeStatus): string {
@@ -575,80 +566,6 @@ export function extractNumericWidgetValue(reply: unknown): number {
     }
   }
   return 0
-}
-
-async function invokeFormServiceBinding(
-  e1: EnterpriseOne,
-  binding: OrchestrationBinding,
-  resolvedInputs: Readonly<Record<string, unknown>>,
-): Promise<unknown> {
-  const fs = binding.formService
-  if (fs === undefined) {
-    return {}
-  }
-  const formActions: FormServiceCommand[] = []
-  for (const [inputKey, controlId] of Object.entries(fs.controlMap ?? {})) {
-    const val = resolvedInputs[inputKey]
-    if (val !== undefined && val !== null) {
-      formActions.push({
-        command: 'SetControlValue',
-        controlID: controlId,
-        value: formatDisplayValue(val),
-      })
-    }
-  }
-  if (fs.submitControlId?.trim()) {
-    formActions.push({ command: 'DoAction', controlID: fs.submitControlId.trim() })
-  }
-  const result = await callAisFormService(e1.client, {
-    formName: fs.formName,
-    version: fs.version,
-    formServiceAction: fs.formServiceAction,
-    formActions: formActions.length > 0 ? formActions : undefined,
-    returnControlIDs: fs.returnControlIDs,
-    maxPageSize: fs.maxPageSize !== undefined ? String(fs.maxPageSize) : undefined,
-  })
-  const allErrors = [...result.errors, ...result.sysErrors]
-  if (allErrors.length > 0) {
-    return {
-      jde__status: 'ERROR',
-      message: allErrors.map((e) => e.description || e.title).join('; '),
-      formErrors: allErrors,
-      fields: result.fields,
-      rows: result.rows,
-    }
-  }
-  return {
-    jde__status: 'SUCCESS',
-    title: result.title,
-    fields: result.fields,
-    rows: result.rows,
-    warnings: result.warnings,
-  }
-}
-
-export function invokeBindingPayload(
-  e1: EnterpriseOne,
-  binding: OrchestrationBinding,
-  resolvedInputs: Readonly<Record<string, unknown>>,
-  payload: ReturnType<typeof buildOrchestrationPayload>,
-): Promise<unknown> {
-  if (binding.formService !== undefined) {
-    return invokeFormServiceBinding(e1, binding, resolvedInputs)
-  }
-  if (binding.dataService !== undefined && binding.mode === 'query') {
-    if (e1.client.callAISService === undefined) {
-      return Promise.reject(
-        new Error('AIS Data Service (/dataservice.ais) is not exposed in this environment.'),
-      )
-    }
-    return e1.client.callAISService(
-      AIS_DATA_SERVICE,
-      buildDataServicePayload(binding.dataService, resolvedInputs),
-      { version: SERVICE_VERSION_2 },
-    )
-  }
-  return e1.client.invoke(binding.name, payload)
 }
 
 export function validatePdfBytes(bytes: Uint8Array): string | undefined {

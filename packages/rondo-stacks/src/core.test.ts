@@ -629,7 +629,7 @@ describe('platform-neutral Phase 1 adapters (async storage, saved queries, file 
         async invoke() {
           const persisted = await readMutationCheckpointAsync(spec.meta.id, env)
           events.push(persisted?.status === 'pending' ? 'checkpoint-ready' : 'missing')
-          throw new Error('dropped')
+          return { jde__status: 'ERROR', message: 'Validation failed in JDE' }
         },
       },
     })

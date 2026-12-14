@@ -7,10 +7,10 @@ import {
   type JournalRecordStatus,
   type JournalStore,
 } from '@tamesystems/durable-effects'
-import { OutcomeUnknownError, type OrchestrationPayload } from '@tamesystems/rondo-host'
+import type { OrchestrationPayload } from '@tamesystems/rondo-host'
 
 import type { StackRuntimeEnv } from './bulk-recovery.ts'
-import type { JdeOutcomeStatus } from './classify.ts'
+import { classifyThrown, isThrownNotSentRejection, type JdeOutcomeStatus } from './classify.ts'
 import {
   createStackMutationJournalStore,
   createUniqueToken,
@@ -573,7 +573,7 @@ export async function flushOfflineQueueAsync(
         allowBestEffortMutations: env.mutationDurability === 'accept-best-effort',
         clock: env.now,
         createId: () => createUniqueToken('oq-rev'),
-        isRejectedError: (error) => !(error instanceof OutcomeUnknownError),
+        isRejectedError: isThrownNotSentRejection,
         dispatch: async (attempt): Promise<DispatchResult<unknown>> => {
           try {
             pendingEntry = await persistEntryPendingById(
@@ -598,10 +598,19 @@ export async function flushOfflineQueueAsync(
             const res = await execute(pendingEntry)
             return classifyOfflineExecuteResult(res)
           } catch (caught: unknown) {
+            const thrown = classifyThrown(caught)
+            if (thrown.outcome === 'rejected') {
+              return {
+                outcome: 'rejected',
+                dispatch: 'not-sent',
+                error: caught,
+                message: thrown.message,
+              }
+            }
             return {
               outcome: 'uncertain',
               error: caught,
-              message: caught instanceof Error ? caught.message : String(caught),
+              message: thrown.message,
             }
           }
         },

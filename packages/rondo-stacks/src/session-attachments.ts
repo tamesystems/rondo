@@ -7,10 +7,9 @@ import {
   type MediaObjectDownloadResult,
 } from '@tamesystems/rondo-host'
 
-import { classifyJdeMutationOutcome } from './classify.ts'
 import { formatDisplayValue } from './eval.ts'
 import { dispatchGuardedJdeWrite } from './guarded-write.ts'
-import { buildOrchestrationPayload } from './payload.ts'
+import { invokeBinding, type InvokeBindingReplied } from './invoke-binding.ts'
 import type { SessionControllerHost } from './session-controller-host.ts'
 import {
   isNotFoundAttachmentError,
@@ -307,20 +306,23 @@ export async function sendSessionEmailSummary(
   if (binding === undefined) {
     return false
   }
-  const result = await dispatchGuardedJdeWrite(host, {
+  const result = await dispatchGuardedJdeWrite<InvokeBindingReplied>(host, {
     bindingKey,
     orchestration: binding.name,
     label: binding.label ?? binding.name,
-    mode: 'mutation',
+    mode: binding.mode,
     inputsSummary: summarizeInputs(inputs),
     failureHeadline: 'Could not send summary email',
     invoke: async () => {
-      const reply = await e1.client.invoke(binding.name, buildOrchestrationPayload(binding, inputs))
-      host.setLastResponse(reply)
-      return reply
+      const invoked = await invokeBinding(e1, binding, inputs)
+      if (invoked.kind === 'thrown') {
+        throw invoked.error
+      }
+      host.setLastResponse(invoked.reply)
+      return invoked
     },
-    classifyResult: (reply) => classifyJdeMutationOutcome(reply),
-    formatSuccessNotice: (_reply, message) => ({
+    classifyResult: (invoked) => invoked.outcome,
+    formatSuccessNotice: (_invoked, message) => ({
       headline: 'Summary email sent',
       guidance: message,
     }),

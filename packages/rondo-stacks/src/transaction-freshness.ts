@@ -1,4 +1,3 @@
-import { classifyJdeOutcome } from './classify.ts'
 import { compareRows, extractRowsForCompare, isTruncatedJdeReply } from './compare.ts'
 import { evaluateExpr, evaluateText, readPath } from './eval.ts'
 import {
@@ -44,32 +43,26 @@ export async function executeFreshnessStep(
   for (const [key, expr] of Object.entries(step.inputs)) {
     resolvedInputs[key] = evaluateExpr(expr, ctx)
   }
-  let reply: unknown
-  let extracted: unknown
-  try {
-    const res = await hooks.invokeStepBinding(binding, resolvedInputs)
-    reply = res.reply
-    extracted = res.extracted
-  } catch (caught: unknown) {
-    const detail = caught instanceof Error ? caught.message : String(caught)
+  const res = await hooks.invokeStepBinding(binding, resolvedInputs)
+  if (res.kind === 'thrown') {
     return haltStep(
       run,
       stepIndex,
       false,
-      `Live freshness check failed (${detail}) — transaction aborted before posting.`,
+      `Live freshness check failed (${res.thrown.message}) — transaction aborted before posting.`,
       hooks,
     )
   }
-  const outcome = classifyJdeOutcome(reply)
-  if (outcome.status !== 'success') {
+  if (res.outcome.status !== 'success') {
     return haltStep(
       run,
       stepIndex,
       false,
-      `Live freshness check failed (${outcome.message}) — transaction aborted before posting.`,
+      `Live freshness check failed (${res.outcome.message}) — transaction aborted before posting.`,
       hooks,
     )
   }
+  const { reply, extracted } = res
   const stagedRows = extractRowsForCompare(readPath(ctx.state, step.stagedRowsPath))
   const freshRows = extractRowsForCompare(extracted)
   const compared = compareRows(stagedRows, freshRows, {

@@ -12,6 +12,7 @@ import {
   enqueueOfflineMutationAsync,
   executeJournalRun,
   flushOfflineQueueAsync,
+  invokeBinding,
   offlineEntryScopeKey,
   readBulkLedgerAsync,
   readJournalRunsAsync,
@@ -420,7 +421,10 @@ describe('R5.3: durable-effects convergence across bulk, transactions/forEach, o
       env,
       blobStore: resolveBlobStore(env),
       getEvalContext: () => session.context(),
-      invokeStepBinding: async () => ({ reply: { jde__status: 'SUCCESS' }, extracted: {} }),
+      invokeStepBinding: (binding, inputs, payload) =>
+        invokeBinding(e1, binding, inputs, {
+          preparedPayload: payload as never,
+        }),
       onApplyTargetState: () => undefined,
       onRunUpdated: () => undefined,
     })

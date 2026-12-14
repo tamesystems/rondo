@@ -5,12 +5,12 @@ import {
   type DispatchResult,
   type JournalStore,
 } from '@tamesystems/durable-effects'
-import { OutcomeUnknownError } from '@tamesystems/rondo-host'
 
-import { classifyJdeMutationOutcome } from './classify.ts'
+import { isThrownNotSentRejection } from './classify.ts'
 import { extractRowsForCompare } from './compare.ts'
 import { evaluateExpr, evaluateText, formatDisplayValue, readPath } from './eval.ts'
 import { buildRowIdentityKey } from './identity-key.ts'
+import { bindingResultToDispatchResult, type InvokeBindingReplied } from './invoke-binding.ts'
 import { clampLabelCopies, renderZplLabel } from './label-print.ts'
 import {
   createStackMutationJournalStore,
@@ -491,19 +491,8 @@ async function handleForEachUnitClaimConflict(options: {
   })
 }
 
-function classifyForEachUnitReply(reply: unknown): DispatchResult<unknown> {
-  const outcome = classifyJdeMutationOutcome(reply)
-  if (outcome.status === 'success') {
-    return { outcome: 'confirmed', output: reply, message: outcome.message }
-  }
-  if (outcome.status === 'failure') {
-    return { outcome: 'rejected', dispatch: 'sent', message: outcome.message }
-  }
-  return { outcome: 'uncertain', message: outcome.message }
-}
-
 async function applyForEachUnitEffectResult(options: {
-  readonly effectResult: Awaited<ReturnType<typeof runDurableEffect<unknown, unknown>>>
+  readonly effectResult: Awaited<ReturnType<typeof runDurableEffect<unknown, InvokeBindingReplied>>>
   readonly store: JournalStore
   readonly scopeKey: string
   readonly dispatchedRun: JournalRunRecord
@@ -564,7 +553,7 @@ async function applyForEachUnitEffectResult(options: {
     step,
     unit,
     unitIndex,
-    reply: effectResult.output,
+    reply: effectResult.output.reply,
     message: effectResult.message ?? 'OK',
     hooks,
   })
@@ -617,8 +606,8 @@ async function dispatchSingleForEachUnit(options: {
       allowBestEffortMutations: hooks.env.mutationDurability === 'accept-best-effort',
       clock: hooks.env.now,
       createId: () => createUniqueToken('txu-rev'),
-      isRejectedError: (error) => !(error instanceof OutcomeUnknownError),
-      dispatch: async (attempt): Promise<DispatchResult<unknown>> => {
+      isRejectedError: isThrownNotSentRejection,
+      dispatch: async (attempt): Promise<DispatchResult<InvokeBindingReplied>> => {
         const now = hooks.env.now()
         const claimedUnits = patchSubUnit(
           subUnits,
@@ -655,8 +644,9 @@ async function dispatchSingleForEachUnit(options: {
             message: commitError instanceof Error ? commitError.message : String(commitError),
           }
         }
-        const res = await hooks.invokeStepBinding(binding, unit.resolvedInputs, unit.mappedPayload)
-        return classifyForEachUnitReply(res.reply)
+        return bindingResultToDispatchResult(
+          await hooks.invokeStepBinding(binding, unit.resolvedInputs, unit.mappedPayload),
+        )
       },
     })
     return applyForEachUnitEffectResult({

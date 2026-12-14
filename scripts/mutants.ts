@@ -263,9 +263,9 @@ export const MUTANTS: Mutant[] = [
   },
   {
     name: 'stacks: session ignores OutcomeUnknownError in bulk',
-    file: 'packages/rondo-stacks/src/session-bulk.ts',
-    find: '      isRejectedError: (error) => !(error instanceof OutcomeUnknownError),',
-    replace: '      isRejectedError: () => true,',
+    file: 'packages/rondo-stacks/src/invoke-binding.ts',
+    find: "    if (result.thrown.outcome === 'rejected') {",
+    replace: '    if (true) {',
   },
   {
     name: 'stacks: session ignores busy Web Lock',
@@ -596,7 +596,7 @@ export const MUTANTS: Mutant[] = [
   {
     name: 'waveB: dispatchPreparedMutation swallows OutcomeUnknownError as failure',
     file: 'packages/rondo-stacks/src/prepared-dispatch.ts',
-    find: '      isRejectedError: (error) => !(error instanceof OutcomeUnknownError),',
+    find: '      isRejectedError: isThrownNotSentRejection,',
     replace: '      isRejectedError: () => true,',
   },
   {

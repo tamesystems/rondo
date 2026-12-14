@@ -644,13 +644,23 @@ const IDENTITY_KEY_ALLOWED_FILES: ReadonlySet<string> = new Set([
   'packages/rondo-stacks/src/identity-key.ts',
 ])
 
-const MUTATION_DISPATCHER_FILES: readonly string[] = [
-  'packages/rondo-stacks/src/session-bulk.ts',
-  'packages/rondo-stacks/src/transaction-runner.ts',
-  'packages/rondo-stacks/src/transaction-foreach.ts',
-  'packages/rondo-stacks/src/session-attachments.ts',
-  'packages/rondo-stacks/src/session-transactions.ts',
-]
+const CLASSIFIER_ALLOWED_FILES: ReadonlySet<string> = new Set([
+  'packages/rondo-stacks/src/classify.ts',
+  'packages/rondo-stacks/src/invoke-binding.ts',
+  'packages/rondo-stacks/src/jde-catalog.ts',
+  'packages/rondo-stacks/src/core.ts',
+])
+
+const DIRECT_CLIENT_INVOKE_ALLOWED_FILES: ReadonlySet<string> = new Set([
+  'packages/rondo-stacks/src/invoke-binding.ts',
+  'packages/rondo-stacks/src/jde-catalog.ts',
+  'packages/rondo-stacks/src/jde-roles.ts',
+])
+
+const THROWN_UNKNOWN_CHECK_ALLOWED_FILES: ReadonlySet<string> = new Set([
+  'packages/rondo-stacks/src/classify.ts',
+  'packages/rondo-stacks/src/smoke-checklist.ts',
+])
 
 function checkBlockTreeAuthority(): string[] {
   const failures: string[] = []
@@ -710,16 +720,23 @@ function checkIdentityKeyAuthority(): string[] {
   return failures
 }
 
-function checkClassificationAuthority(): string[] {
+function checkClassifyModuleInvariants(classifyFile: string): string[] {
   const failures: string[] = []
-  const classifyFile = 'packages/rondo-stacks/src/classify.ts'
-  const classifySource = readFileSync(classifyFile, 'utf8')
-  if (
-    !classifySource.includes('classifyMutationOutcome') ||
-    !classifySource.includes('classifyReadOutcome')
-  ) {
+  const source = readFileSync(classifyFile, 'utf8')
+  if (!source.includes('classifyMutationOutcome') || !source.includes('classifyReadOutcome')) {
     failures.push(
       `${classifyFile}: must delegate read and mutation classification directly to @tamesystems/jde-wire`,
+    )
+  }
+  if (!source.includes('export function classifyThrown(')) {
+    failures.push(`${classifyFile}: must export centralized fail-closed classifyThrown(error)`)
+  }
+  const effectIdx = source.indexOf('function classifyWithEffect(')
+  const wireIdx = source.indexOf('classifyMutationOutcome(response)', effectIdx)
+  const diagIdx = source.indexOf('serializeDiagnostics(', effectIdx)
+  if (effectIdx < 0 || wireIdx < 0 || diagIdx < 0 || wireIdx > diagIdx) {
+    failures.push(
+      `${classifyFile}: diagnostics serialization must run strictly after @tamesystems/jde-wire classification`,
     )
   }
   for (const forbidden of [
@@ -728,17 +745,80 @@ function checkClassificationAuthority(): string[] {
     'hasWarningOrErrors',
     'hasScopeMutationAck',
   ]) {
-    if (classifySource.includes(forbidden)) {
+    if (source.includes(forbidden)) {
       failures.push(
         `${classifyFile}: duplicated JDE envelope classifier helper "${forbidden}" belongs exclusively in @tamesystems/jde-wire`,
       )
     }
   }
-  for (const file of MUTATION_DISPATCHER_FILES) {
+  return failures
+}
+
+function checkInvokeBindingInvariants(): string[] {
+  const failures: string[] = []
+  const invokeFile = 'packages/rondo-stacks/src/invoke-binding.ts'
+  const invokeSource = readFileSync(invokeFile, 'utf8')
+  if (
+    !invokeSource.includes('export async function invokeBinding(') ||
+    !invokeSource.includes('switch (mode)') ||
+    !invokeSource.includes('assertNever(mode)') ||
+    !invokeSource.includes('classifyThrown(')
+  ) {
+    failures.push(
+      `${invokeFile}: invokeBinding must switch exhaustively on binding.mode and classify thrown errors via classifyThrown`,
+    )
+  }
+  const sessionSource = readFileSync('packages/rondo-stacks/src/stack-session.ts', 'utf8')
+  if (
+    /binding\.mode\s*===\s*['"]mutation['"]\s*&&\s*dispatchedSpecId\s*!==\s*['"]['"]/.test(
+      sessionSource,
+    ) ||
+    /script\.mutates\s*===\s*true\s*&&\s*dispatchedScopeId\s*!==\s*['"]['"]/.test(sessionSource)
+  ) {
+    failures.push(
+      'packages/rondo-stacks/src/stack-session.ts: empty spec/scope ID on mutation must fail closed, never fall through to query/unscoped execution',
+    )
+  }
+  const guardedSource = readFileSync('packages/rondo-stacks/src/guarded-write.ts', 'utf8')
+  if (guardedSource.includes('runUnscopedGuardedWrite')) {
+    failures.push(
+      'packages/rondo-stacks/src/guarded-write.ts: unscoped write fail-open is forbidden; fail closed when active spec scope is empty',
+    )
+  }
+  return failures
+}
+
+function checkClassificationAuthority(): string[] {
+  const failures: string[] = [
+    ...checkClassifyModuleInvariants('packages/rondo-stacks/src/classify.ts'),
+    ...checkInvokeBindingInvariants(),
+  ]
+  for (const file of sourceFiles('packages/rondo-stacks/src')) {
+    if (isTest(file)) {
+      continue
+    }
     const source = readFileSync(file, 'utf8')
-    if (/\b(?:classifyJdeOutcome|classifyReadOutcome|classifyReply)\b/.test(source)) {
+    if (
+      !CLASSIFIER_ALLOWED_FILES.has(file) &&
+      /\b(?:classifyJdeOutcome|classifyJdeMutationOutcome|classifyReadOutcome|classifyMutationOutcome|classifyReply)\b/.test(
+        source,
+      )
+    ) {
       failures.push(
-        `${file}: mutation dispatcher must not import or call read-reply classifiers (use classifyJdeMutationOutcome)`,
+        `${file}: direct reply classifier call is forbidden; route OrchestrationBinding execution through invokeBinding()`,
+      )
+    }
+    if (!DIRECT_CLIENT_INVOKE_ALLOWED_FILES.has(file) && /\.client\.invoke\(/.test(source)) {
+      failures.push(
+        `${file}: direct client.invoke(...) call is forbidden; route OrchestrationBinding execution through invokeBinding()`,
+      )
+    }
+    if (
+      !THROWN_UNKNOWN_CHECK_ALLOWED_FILES.has(file) &&
+      /\binstanceof\s+OutcomeUnknownError\b/.test(source)
+    ) {
+      failures.push(
+        `${file}: ad-hoc instanceof OutcomeUnknownError check is forbidden; use centralized fail-closed classifyThrown() / isThrownNotSentRejection()`,
       )
     }
   }

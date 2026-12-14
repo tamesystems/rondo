@@ -5,6 +5,7 @@ import { createMachine, types } from 'xstate'
 
 import {
   buildNewJournalRun,
+  classifyBindingOutcome,
   commitJournalRunAsync,
   createMemoryBlobStore,
   executeJournalRun,
@@ -12,6 +13,7 @@ import {
   recoverInterruptedRunsAsync,
   updateJournalStep,
   type JournalRunRecord,
+  type OrchestrationBinding,
   type StackRuntimeEnv,
   type StackSpec,
 } from './core.ts'
@@ -186,17 +188,33 @@ function makeHooks(
       user: { userId: 'MBT', environment: 'JDV920' },
       steps: stepOutputs,
     }),
-    invokeStepBinding: async (binding: { readonly name: string }) => {
+    invokeStepBinding: async (binding: OrchestrationBinding) => {
       if (binding.name === 'ORCH_STEP1') {
         harness.step1Calls += 1
-        return behavior.s1 === 'ok'
-          ? { reply: { jde__status: 'SUCCESS', headerId: '0088412' }, extracted: '0088412' }
-          : { reply: { status: 'ERROR', message: 'Step 1 rejected' }, extracted: undefined }
+        const reply =
+          behavior.s1 === 'ok'
+            ? { jde__status: 'SUCCESS', headerId: '0088412' }
+            : { status: 'ERROR', message: 'Step 1 rejected' }
+        return {
+          kind: 'replied' as const,
+          mode: binding.mode,
+          reply,
+          extracted: behavior.s1 === 'ok' ? '0088412' : undefined,
+          outcome: classifyBindingOutcome(binding.mode, reply),
+        }
       }
       harness.step2Calls += 1
-      return behavior.s2 === 'ok'
-        ? { reply: { jde__status: 'SUCCESS' }, extracted: 'OK' }
-        : { reply: { status: 'ERROR', message: 'Credit validation failed' }, extracted: undefined }
+      const reply =
+        behavior.s2 === 'ok'
+          ? { jde__status: 'SUCCESS' }
+          : { status: 'ERROR', message: 'Credit validation failed' }
+      return {
+        kind: 'replied' as const,
+        mode: binding.mode,
+        reply,
+        extracted: behavior.s2 === 'ok' ? 'OK' : undefined,
+        outcome: classifyBindingOutcome(binding.mode, reply),
+      }
     },
     onApplyTargetState: () => {},
     onRunUpdated: (run: JournalRunRecord) => {

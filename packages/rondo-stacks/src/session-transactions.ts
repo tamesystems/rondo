@@ -1,8 +1,8 @@
 import { isBlockingStatus, reconcileAttempt } from '@tamesystems/durable-effects'
-import { OutcomeUnknownError, type EnterpriseOne } from '@tamesystems/rondo-host'
+import type { EnterpriseOne } from '@tamesystems/rondo-host'
 
 import { holdStackBulkLock, type StackRuntimeEnv } from './bulk-recovery.ts'
-import { classifyJdeMutationOutcome, type JdeOutcomeStatus } from './classify.ts'
+import { invokeBinding } from './invoke-binding.ts'
 import {
   createStackMutationJournalStore,
   createUniqueToken,
@@ -27,12 +27,7 @@ import {
 } from './offline-queue.ts'
 import { buildOrchestrationPayload } from './payload.ts'
 import type { SessionControllerHost } from './session-controller-host.ts'
-import {
-  extractResult,
-  invokeBindingPayload,
-  resolveInputs,
-  summarizeInputs,
-} from './session-helpers.ts'
+import { resolveInputs, summarizeInputs } from './session-helpers.ts'
 import type { BindingExpr, OrchestrationBinding, StackAction, StackSpec } from './spec.ts'
 import {
   buildNewJournalRun,
@@ -153,20 +148,18 @@ function buildTransactionHooks(
       ...host.context(),
       steps: stepOutputs,
     }),
-    invokeStepBinding: async (
+    invokeStepBinding: (
       binding: OrchestrationBinding,
       resolvedInputs: Readonly<Record<string, unknown>>,
       preparedPayload?: unknown,
-    ) => {
-      const payload =
-        preparedPayload !== undefined
-          ? (preparedPayload as ReturnType<typeof buildOrchestrationPayload>)
-          : buildOrchestrationPayload(binding, resolvedInputs)
-      const reply = await host.withCloseGuard(binding.mode === 'mutation', () =>
-        invokeBindingPayload(e1, binding, resolvedInputs, payload),
-      )
-      return { reply, extracted: extractResult(binding, reply) }
-    },
+    ) =>
+      host.withCloseGuard(binding.mode === 'mutation', () =>
+        invokeBinding(e1, binding, resolvedInputs, {
+          preparedPayload: preparedPayload as
+            | ReturnType<typeof buildOrchestrationPayload>
+            | undefined,
+        }),
+      ),
     onApplyTargetState: (stateKey: string, value: unknown) => {
       host.setStateRecord({ ...host.getState(), [stateKey]: value })
     },
@@ -692,39 +685,23 @@ export async function syncSessionOfflineQueue(
               }
             }
             const startedAt = host.env.now()
-            try {
-              const reply = await invokeBindingPayload(
-                e1,
-                binding,
-                entry.resolvedInputs,
-                entry.payload,
-              )
-              const outcome = classifyJdeMutationOutcome(reply)
-              host.recordActivity({
-                orchestration: binding.name,
-                label: `Offline sync: ${binding.label}`,
-                mode: binding.mode,
-                status: outcome.status,
-                durationMs: Math.max(0, host.env.now() - startedAt),
-                message: outcome.message,
-                inputsSummary: entry.inputsSummary,
-              })
-              return { status: outcome.status, message: outcome.message }
-            } catch (caught: unknown) {
-              const status: JdeOutcomeStatus =
-                caught instanceof OutcomeUnknownError ? 'unknown' : 'failure'
-              const message = caught instanceof Error ? caught.message : String(caught)
-              host.recordActivity({
-                orchestration: binding.name,
-                label: `Offline sync: ${binding.label}`,
-                mode: binding.mode,
-                status,
-                durationMs: Math.max(0, host.env.now() - startedAt),
-                message,
-                inputsSummary: entry.inputsSummary,
-              })
-              return { status, message }
-            }
+            const invoked = await invokeBinding(e1, binding, entry.resolvedInputs, {
+              preparedPayload: entry.payload,
+            })
+            const status =
+              invoked.kind === 'replied' ? invoked.outcome.status : invoked.thrown.status
+            const message =
+              invoked.kind === 'replied' ? invoked.outcome.message : invoked.thrown.message
+            host.recordActivity({
+              orchestration: binding.name,
+              label: `Offline sync: ${binding.label}`,
+              mode: binding.mode,
+              status,
+              durationMs: Math.max(0, host.env.now() - startedAt),
+              message,
+              inputsSummary: entry.inputsSummary,
+            })
+            return { status, message }
           }),
         )
         host.setOfflineQueue(syncResult.remaining)

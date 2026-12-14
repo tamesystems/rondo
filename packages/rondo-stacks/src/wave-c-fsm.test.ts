@@ -95,7 +95,7 @@ describe('Wave C.1: authoritative StackSession FSM & derived busy/confirm/reconc
       if (mode === 'unknown') {
         throw new OutcomeUnknownError('Socket closed mid-write')
       }
-      throw new Error('Validation failed in JDE')
+      return { jde__status: 'ERROR', message: 'Validation failed in JDE' }
     })
     const e1: EnterpriseOne = {
       user: { userId: 'OP01', environment: 'JDV920', role: '*ALL' },

@@ -124,6 +124,8 @@ export {
   discoverOidcProvider,
   exchangeOidcAuthorizationCode,
   extractOidcUser,
+  isAisAuthError,
+  isAisSessionExpiredError,
   parseAisTokenSession,
   refreshOidcTokens,
   type AisAuthErrorCode,

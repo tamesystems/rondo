@@ -2,15 +2,9 @@ import {
   AttemptConflictError,
   isBlockingStatus,
   runDurableEffect,
-  type DispatchResult,
   type JournalStore,
 } from '@tamesystems/durable-effects'
-import {
-  assertNever,
-  OutcomeUnknownError,
-  uploadMediaObjectFile,
-  type EnterpriseOne,
-} from '@tamesystems/rondo-host'
+import { assertNever, uploadMediaObjectFile, type EnterpriseOne } from '@tamesystems/rondo-host'
 
 import {
   createMemoryBlobStore,
@@ -19,8 +13,13 @@ import {
   type StackBlobStore,
 } from './blob-store.ts'
 import type { StackRuntimeEnv } from './bulk-recovery.ts'
-import { classifyJdeMutationOutcome } from './classify.ts'
+import { classifyThrown, isThrownNotSentRejection } from './classify.ts'
 import { evaluateExpr, evaluateText, readPath, type EvalContext } from './eval.ts'
+import {
+  bindingResultToDispatchResult,
+  type InvokeBindingReplied,
+  type InvokeBindingResult,
+} from './invoke-binding.ts'
 import {
   createStackMutationJournalStore,
   createUniqueToken,
@@ -62,7 +61,7 @@ export interface TransactionExecutionHooks {
     binding: OrchestrationBinding,
     resolvedInputs: Readonly<Record<string, unknown>>,
     preparedPayload?: unknown,
-  ) => Promise<{ readonly reply: unknown; readonly extracted: unknown }>
+  ) => Promise<InvokeBindingResult>
   readonly onApplyTargetState: (stateKey: string, value: unknown) => void
   readonly onRunUpdated: (run: JournalRunRecord, activeRuns: readonly JournalRunRecord[]) => void
 }
@@ -333,20 +332,6 @@ async function settleConfirmedOrchestrationStep(options: {
   }
 }
 
-function classifyStepReply(res: {
-  readonly reply: unknown
-  readonly extracted: unknown
-}): DispatchResult<{ readonly reply: unknown; readonly extracted: unknown }> {
-  const outcome = classifyJdeMutationOutcome(res.reply)
-  if (outcome.status === 'success') {
-    return { outcome: 'confirmed', output: res, message: outcome.message }
-  }
-  if (outcome.status === 'failure') {
-    return { outcome: 'rejected', dispatch: 'sent', message: outcome.message }
-  }
-  return { outcome: 'uncertain', message: outcome.message }
-}
-
 async function executeOrchestrationStep(
   run: JournalRunRecord,
   stepIndex: number,
@@ -387,7 +372,7 @@ async function executeOrchestrationStep(
           readonly inputs: Readonly<Record<string, unknown>>
           readonly payload: unknown
         },
-        { readonly reply: unknown; readonly extracted: unknown }
+        InvokeBindingReplied
       >
     >
   >
@@ -405,7 +390,7 @@ async function executeOrchestrationStep(
       allowBestEffortMutations: hooks.env.mutationDurability === 'accept-best-effort',
       clock: hooks.env.now,
       createId: () => createUniqueToken('txs-rev'),
-      isRejectedError: (error) => !(error instanceof OutcomeUnknownError),
+      isRejectedError: isThrownNotSentRejection,
       dispatch: async (attempt) => {
         const nextDispatched = updateJournalStep(
           run,
@@ -437,7 +422,7 @@ async function executeOrchestrationStep(
             message: commitError instanceof Error ? commitError.message : String(commitError),
           }
         }
-        return classifyStepReply(
+        return bindingResultToDispatchResult(
           await hooks.invokeStepBinding(binding, frozenInputs, frozenPayload),
         )
       },
@@ -518,7 +503,7 @@ async function uploadSingleTransactionBlob(options: {
     allowBestEffortMutations: hooks.env.mutationDurability === 'accept-best-effort',
     clock: hooks.env.now,
     createId: () => createUniqueToken('txb-rev'),
-    isRejectedError: (error) => !(error instanceof OutcomeUnknownError),
+    isRejectedError: isThrownNotSentRejection,
     dispatch: async () => {
       options.markRemoteAttempted()
       await uploadMediaObjectFile(hooks.e1.client, {
@@ -667,10 +652,9 @@ async function executeMediaUploadStep(
     hooks.onRunUpdated(committed.run, committed.activeRuns)
     return { run: committed.run, ok: true }
   } catch (caught: unknown) {
-    const isUnknown =
-      caught instanceof OutcomeUnknownError || uploadedCount > 0 || remoteUploadAttempted
-    const message = caught instanceof Error ? caught.message : String(caught)
-    return haltStepRun(currentRun, stepIndex, isUnknown, message, hooks)
+    const thrown = classifyThrown(caught)
+    const isUnknown = thrown.outcome === 'uncertain' || uploadedCount > 0 || remoteUploadAttempted
+    return haltStepRun(currentRun, stepIndex, isUnknown, thrown.message, hooks)
   }
 }
 

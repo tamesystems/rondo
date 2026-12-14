@@ -130,7 +130,7 @@ async function handleAisJsonResponse(
     options.onSessionExpired?.()
     throw new AisSessionExpiredError(
       `Session expired during ${options.label}. Sign in again to continue.`,
-      444,
+      response.status,
     )
   }
   if (!response.ok) {

@@ -1,7 +1,6 @@
-import { SERVICE_VERSION_2, type EnterpriseOne } from '@tamesystems/rondo-host'
+import type { EnterpriseOne } from '@tamesystems/rondo-host'
 
-import { classifyJdeOutcome } from './classify.ts'
-import { AIS_DATA_SERVICE, buildDataServicePayload, buildOrchestrationPayload } from './payload.ts'
+import { invokeBinding } from './invoke-binding.ts'
 import { detectReplyShape, type DetectedColumn } from './reply-inspect.ts'
 import type { OrchestrationBinding, StackSpec } from './spec.ts'
 import { compileStackIR } from './stack-ir.ts'
@@ -74,24 +73,6 @@ function defaultInputsForBinding(
   return inputs
 }
 
-async function invokeReadBinding(
-  binding: OrchestrationBinding,
-  inputs: Readonly<Record<string, unknown>>,
-  enterpriseOne: EnterpriseOne,
-): Promise<unknown> {
-  if (binding.dataService !== undefined) {
-    if (enterpriseOne.client.callAISService === undefined) {
-      throw new Error('AIS Data Service (/dataservice.ais) is not exposed in this environment.')
-    }
-    const payload = buildDataServicePayload(binding.dataService, inputs)
-    return enterpriseOne.client.callAISService(AIS_DATA_SERVICE, payload, {
-      version: SERVICE_VERSION_2,
-    })
-  }
-  const payload = buildOrchestrationPayload(binding, inputs)
-  return enterpriseOne.client.invoke(binding.name, payload)
-}
-
 async function checkSingleQueryBinding(
   spec: StackSpec,
   bindingKey: string,
@@ -100,63 +81,61 @@ async function checkSingleQueryBinding(
 ): Promise<BindingDriftReport> {
   const affectedTables = findAffectedTables(spec, bindingKey)
   const started = Date.now()
-  try {
-    const reply = await invokeReadBinding(
-      binding,
-      defaultInputsForBinding(spec, binding),
-      enterpriseOne,
-    )
-    const latencyMs = Date.now() - started
-    const outcome = classifyJdeOutcome(reply)
-    if (outcome.status === 'failure') {
-      return {
-        bindingKey,
-        orchestrationName: binding.dataService?.targetName ?? binding.name,
-        label: binding.label,
-        isDataService: binding.dataService !== undefined,
-        status: 'error',
-        latencyMs,
-        rowCount: 0,
-        missingColumns: [],
-        newColumns: [],
-        affectedTables,
-        errorMessage: outcome.message,
-      }
-    }
-    const shape = detectReplyShape(reply)
-    const returnedSet = new Set(shape.columns.map((c) => c.key))
-    const expectedKeys = new Set(affectedTables.flatMap((t) => t.columnKeys))
-    const missingColumns =
-      shape.rowCount > 0 ? [...expectedKeys].filter((k) => !returnedSet.has(k)) : []
-    const newColumns = shape.columns.filter(
-      (c) => !expectedKeys.has(c.key) && !AUDIT_KEY_RE.test(c.key),
-    )
-    return {
-      bindingKey,
-      orchestrationName: binding.dataService?.targetName ?? binding.name,
-      label: binding.label,
-      isDataService: binding.dataService !== undefined,
-      status: missingColumns.length > 0 ? 'drift' : 'ok',
-      latencyMs,
-      rowCount: shape.rowCount,
-      missingColumns,
-      newColumns,
-      affectedTables,
-    }
-  } catch (caught: unknown) {
+  const invoked = await invokeBinding(
+    enterpriseOne,
+    binding,
+    defaultInputsForBinding(spec, binding),
+  )
+  const latencyMs = Date.now() - started
+  if (invoked.kind === 'thrown') {
     return {
       bindingKey,
       orchestrationName: binding.dataService?.targetName ?? binding.name,
       label: binding.label,
       isDataService: binding.dataService !== undefined,
       status: 'error',
-      latencyMs: Date.now() - started,
+      latencyMs,
       rowCount: 0,
       missingColumns: [],
       newColumns: [],
       affectedTables,
-      errorMessage: caught instanceof Error ? caught.message : String(caught),
+      errorMessage: invoked.thrown.message,
     }
+  }
+  if (invoked.outcome.status === 'failure') {
+    return {
+      bindingKey,
+      orchestrationName: binding.dataService?.targetName ?? binding.name,
+      label: binding.label,
+      isDataService: binding.dataService !== undefined,
+      status: 'error',
+      latencyMs,
+      rowCount: 0,
+      missingColumns: [],
+      newColumns: [],
+      affectedTables,
+      errorMessage: invoked.outcome.message,
+    }
+  }
+  const shape = detectReplyShape(invoked.reply)
+  const returnedSet = new Set(shape.columns.map((c) => c.key))
+  const expectedKeys = new Set(affectedTables.flatMap((t) => t.columnKeys))
+  const missingColumns =
+    shape.rowCount > 0 ? [...expectedKeys].filter((k) => !returnedSet.has(k)) : []
+  const newColumns = shape.columns.filter(
+    (c) => !expectedKeys.has(c.key) && !AUDIT_KEY_RE.test(c.key),
+  )
+  return {
+    bindingKey,
+    orchestrationName: binding.dataService?.targetName ?? binding.name,
+    label: binding.label,
+    isDataService: binding.dataService !== undefined,
+    status: missingColumns.length > 0 ? 'drift' : 'ok',
+    latencyMs,
+    rowCount: shape.rowCount,
+    missingColumns,
+    newColumns,
+    affectedTables,
   }
 }
 

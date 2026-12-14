@@ -1,19 +1,16 @@
 import { Host, Runtime } from 'psychoscript'
 
 import {
-  OutcomeUnknownError,
+  assertNever,
   validateE1AppLaunch,
   type E1AppLaunchRequest,
   type EnterpriseOne,
 } from '@tamesystems/rondo-host'
 
 import type { StackRuntimeEnv } from './bulk-recovery.ts'
-import {
-  classifyJdeMutationOutcome,
-  classifyJdeOutcome,
-  type JdeOutcomeStatus,
-} from './classify.ts'
-import { formatDisplayValue, readPath } from './eval.ts'
+import type { JdeOutcomeStatus } from './classify.ts'
+import { formatDisplayValue } from './eval.ts'
+import { invokeBinding, type InvokeBindingReplied } from './invoke-binding.ts'
 import { createUniqueToken } from './mutation-checkpoint-journal.ts'
 import { buildOrchestrationPayload } from './payload.ts'
 import { createPreparedDispatchUnit, dispatchPreparedMutation } from './prepared-dispatch.ts'
@@ -84,14 +81,6 @@ function buildPayload(binding: OrchestrationBinding, rawInputs: unknown) {
   return buildOrchestrationPayload(binding, record)
 }
 
-function extractResult(binding: OrchestrationBinding, response: unknown): unknown {
-  if (binding.resultPath === undefined || binding.resultPath.trim() === '') {
-    return response
-  }
-  const extracted = readPath(response, binding.resultPath)
-  return extracted === undefined ? response : extracted
-}
-
 function mergeOutcomeStatus(current: JdeOutcomeStatus, next: JdeOutcomeStatus): JdeOutcomeStatus {
   if (current === 'unknown' || next === 'unknown') {
     return 'unknown'
@@ -110,6 +99,34 @@ function defaultScriptMessage(label: string, status: JdeOutcomeStatus): string {
     return 'An EnterpriseOne call in this script reported a failure.'
   }
   return `${label} completed.`
+}
+
+function projectScriptMutationOutcome(
+  dispatched: Awaited<ReturnType<typeof dispatchPreparedMutation<InvokeBindingReplied>>>,
+): {
+  readonly status: JdeOutcomeStatus
+  readonly message: string
+  readonly data: unknown
+  readonly raw: unknown
+} {
+  if (dispatched.outcome === 'blocked') {
+    throw Host.fail('capability', dispatched.message)
+  }
+  if (dispatched.outcome === 'confirmed') {
+    return {
+      status: 'success',
+      message: dispatched.message,
+      data: dispatched.value.extracted,
+      raw: dispatched.value.reply,
+    }
+  }
+  const status: JdeOutcomeStatus = dispatched.outcome === 'rejected' ? 'failure' : 'unknown'
+  return {
+    status,
+    message: dispatched.message,
+    data: dispatched.value?.extracted ?? null,
+    raw: dispatched.value?.reply ?? null,
+  }
 }
 
 async function invokeDurableScriptMutation(options: {
@@ -133,7 +150,13 @@ async function invokeDurableScriptMutation(options: {
       `Blocked mutation "${binding.name}" in "${bridge.script.label}": durable StackRuntimeEnv is required for script mutations.`,
     )
   }
-  const scopeId = bridge.scopeId?.trim() || bridge.spec.meta.id
+  const scopeId = (bridge.scopeId ?? bridge.spec.meta.id).trim()
+  if (scopeId === '') {
+    throw Host.fail(
+      'capability',
+      `Blocked mutation "${binding.name}" in "${bridge.script.label}": active Stack scope is required for script mutations.`,
+    )
+  }
   const resolvedInputs = isPlainObject(rawInputs) ? rawInputs : {}
   const unit = createPreparedDispatchUnit({
     scopeKey: `${SCRIPT_CALL_SCOPE_PREFIX}${scopeId}.${scriptRunToken}.${callIndex}`,
@@ -147,37 +170,21 @@ async function invokeDurableScriptMutation(options: {
     ownerIdentity: bridge.ownerIdentity,
     now: bridge.env.now(),
   })
-  const dispatched = await dispatchPreparedMutation<unknown>({
+  const dispatched = await dispatchPreparedMutation<InvokeBindingReplied>({
     unit,
     env: bridge.env,
-    send: () => bridge.enterpriseOne.client.invoke(binding.name, payload),
-    classify: (reply) => classifyJdeMutationOutcome(reply),
+    send: async () => {
+      const invoked = await invokeBinding(bridge.enterpriseOne, binding, resolvedInputs, {
+        preparedPayload: payload,
+      })
+      if (invoked.kind === 'thrown') {
+        throw invoked.error
+      }
+      return invoked
+    },
+    classify: (invoked) => invoked.outcome,
   })
-  if (dispatched.outcome === 'blocked') {
-    throw Host.fail('capability', dispatched.message)
-  }
-  if (dispatched.outcome === 'confirmed') {
-    return {
-      status: 'success',
-      message: dispatched.message,
-      data: extractResult(binding, dispatched.value),
-      raw: dispatched.value,
-    }
-  }
-  if (dispatched.outcome === 'rejected') {
-    return {
-      status: 'failure',
-      message: dispatched.message,
-      data: dispatched.value !== undefined ? extractResult(binding, dispatched.value) : null,
-      raw: dispatched.value ?? null,
-    }
-  }
-  return {
-    status: 'unknown',
-    message: dispatched.message,
-    data: dispatched.value !== undefined ? extractResult(binding, dispatched.value) : null,
-    raw: dispatched.value ?? null,
-  }
+  return projectScriptMutationOutcome(dispatched)
 }
 
 function createOrchestrationInvoker(bridge: ScriptHostBridge) {
@@ -205,36 +212,45 @@ function createOrchestrationInvoker(bridge: ScriptHostBridge) {
         )
       }
       const payload = buildPayload(binding, args[1])
-      if (binding.mode === 'mutation') {
-        callIndex += 1
-        const result = await invokeDurableScriptMutation({
-          bridge,
-          bindingKey,
-          binding,
-          rawInputs: args[1],
-          payload,
-          scriptRunToken,
-          callIndex,
-        })
-        worstStatus = mergeOutcomeStatus(worstStatus, result.status)
-        return result
-      }
-      try {
-        const reply = await bridge.enterpriseOne.client.invoke(binding.name, payload)
-        const outcome = classifyJdeOutcome(reply)
-        worstStatus = mergeOutcomeStatus(worstStatus, outcome.status)
-        return {
-          status: outcome.status,
-          message: outcome.message,
-          data: extractResult(binding, reply),
-          raw: reply,
+      switch (binding.mode) {
+        case 'mutation': {
+          callIndex += 1
+          const result = await invokeDurableScriptMutation({
+            bridge,
+            bindingKey,
+            binding,
+            rawInputs: args[1],
+            payload,
+            scriptRunToken,
+            callIndex,
+          })
+          worstStatus = mergeOutcomeStatus(worstStatus, result.status)
+          return result
         }
-      } catch (caught: unknown) {
-        const status: JdeOutcomeStatus =
-          caught instanceof OutcomeUnknownError ? 'unknown' : 'failure'
-        worstStatus = mergeOutcomeStatus(worstStatus, status)
-        const message = caught instanceof Error ? caught.message : String(caught)
-        return { status, message, data: null, raw: null }
+        case 'query': {
+          const resolvedInputs = isPlainObject(args[1]) ? args[1] : {}
+          const invoked = await invokeBinding(bridge.enterpriseOne, binding, resolvedInputs, {
+            preparedPayload: payload,
+          })
+          if (invoked.kind === 'thrown') {
+            worstStatus = mergeOutcomeStatus(worstStatus, invoked.thrown.status)
+            return {
+              status: invoked.thrown.status,
+              message: invoked.thrown.message,
+              data: null,
+              raw: null,
+            }
+          }
+          worstStatus = mergeOutcomeStatus(worstStatus, invoked.outcome.status)
+          return {
+            status: invoked.outcome.status,
+            message: invoked.outcome.message,
+            data: invoked.extracted,
+            raw: invoked.reply,
+          }
+        }
+        default:
+          return assertNever(binding.mode)
       }
     },
     {

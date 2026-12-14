@@ -7,10 +7,8 @@ import {
   type JournalRecord,
   type JournalStore,
 } from '@tamesystems/durable-effects'
-import { OutcomeUnknownError } from '@tamesystems/rondo-host'
-
 import type { MutationCheckpoint, StackRuntimeEnv } from './bulk-recovery.ts'
-import type { JdeOutcomeStatus } from './classify.ts'
+import { isThrownNotSentRejection, type JdeOutcomeStatus } from './classify.ts'
 import {
   createStackMutationJournalStore,
   createUniqueToken,
@@ -338,7 +336,7 @@ export async function dispatchPreparedMutation<T>(
       allowBestEffortMutations: env.mutationDurability === 'accept-best-effort',
       clock: env.now,
       createId: () => createUniqueToken('rev'),
-      isRejectedError: (error) => !(error instanceof OutcomeUnknownError),
+      isRejectedError: isThrownNotSentRejection,
       dispatch: async (): Promise<DispatchResult<T>> => {
         if (options.beforeSend !== undefined && !options.beforeSend()) {
           abortedBeforeSend = true

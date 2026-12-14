@@ -320,7 +320,7 @@ function wireReply(kind: ReplyKind): unknown {
 }
 
 async function flushMicrotasks(): Promise<void> {
-  for (let i = 0; i < 32; i += 1) {
+  for (let i = 0; i < 48; i += 1) {
     await Promise.resolve()
   }
 }

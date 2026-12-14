@@ -55,48 +55,6 @@ function recordWriteActivity(
   })
 }
 
-async function runUnscopedGuardedWrite<T>(
-  host: SessionControllerHost,
-  options: GuardedWriteOptions<T>,
-  startedAt: number,
-): Promise<GuardedWriteResult<T>> {
-  try {
-    const value = await host.withCloseGuard(true, options.invoke)
-    const classified = options.classifyResult?.(value) ?? { status: 'success', message: 'OK' }
-    recordWriteActivity(host, options, classified.status, startedAt, classified.message)
-    host.setBusy(false)
-    host.transitionPhase({
-      type: classified.status === 'unknown' ? 'REQUIRE_RECONCILE' : 'FINISH_WORK',
-    })
-    if (classified.status === 'success') {
-      if (options.formatSuccessNotice !== undefined) {
-        host.setNotice({
-          status: 'success',
-          ...options.formatSuccessNotice(value, classified.message),
-        })
-      }
-      host.notify()
-      return { ok: true, status: 'success', value, message: classified.message }
-    }
-    host.setNotice({
-      status: classified.status,
-      headline:
-        classified.status === 'unknown' ? `${options.label} unconfirmed` : options.failureHeadline,
-      guidance: classified.message,
-    })
-    host.notify()
-    return { ok: false, status: classified.status, message: classified.message }
-  } catch (caught: unknown) {
-    const message = caught instanceof Error ? caught.message : String(caught)
-    recordWriteActivity(host, options, 'failure', startedAt, message)
-    host.setBusy(false)
-    host.transitionPhase({ type: 'FINISH_WORK' })
-    host.setNotice({ status: 'failure', headline: options.failureHeadline, guidance: message })
-    host.notify()
-    return { ok: false, status: 'failure', message }
-  }
-}
-
 /**
  * Executes a single JDE write through the unified fail-closed prepared-dispatch & durable kernel pipeline.
  */
@@ -126,7 +84,16 @@ export async function dispatchGuardedJdeWrite<T>(
 
   const specId = host.getActiveSpecId()
   if (specId === '') {
-    return runUnscopedGuardedWrite(host, options, startedAt)
+    const message = 'Active Stack scope is required before sending a JD Edwards write.'
+    host.setBusy(false)
+    host.transitionPhase({ type: 'FINISH_WORK' })
+    host.setNotice({
+      status: 'failure',
+      headline: `${options.label} blocked before sending`,
+      guidance: message,
+    })
+    host.notify()
+    return { ok: false, status: 'blocked', message }
   }
 
   const unit = createPreparedDispatchUnit({
