@@ -4,7 +4,9 @@ import { Image, Pressable, StyleSheet, View } from 'react-native'
 
 import { assertNever } from '@tamesystems/rondo-host'
 import {
+  buildGroupActionItem,
   computeChartSeries,
+  computeGroupHeaderAggregates,
   computeMetricDisplayValue,
   decodeTableFilterOption,
   evaluateExpr,
@@ -677,17 +679,86 @@ function renderTableCardItem(
   )
 }
 
+function renderNativeGroupSection(options: {
+  readonly block: Extract<StackBlock, { kind: 'table' }>
+  readonly group: NonNullable<ReturnType<typeof resolveTableView>['groups']>[number]
+  readonly cols: HandheldCardFields
+  readonly allRows: readonly Readonly<Record<string, unknown>>[]
+  readonly ctx: EvalContext
+  readonly cb: NativeBlockCallbacks
+}): ReactNode {
+  const { block, group, cols, allRows, ctx, cb } = options
+  const aggregates = computeGroupHeaderAggregates(group, block.groupHeader?.aggregates)
+  const actions = block.groupHeader?.actions ?? []
+  const groupItem = buildGroupActionItem(group, block.groupBy ?? '')
+  const groupCtx: EvalContext = { ...ctx, item: groupItem }
+  const visibleActions = actions.filter(
+    (btn) => btn.visible === undefined || evaluatePredicate(btn.visible, groupCtx),
+  )
+  const summaryParts = [
+    `${group.rows.length} ${group.rows.length === 1 ? 'row' : 'rows'}`,
+    ...aggregates.map((agg) => `${agg.label}: ${agg.formatted}`),
+  ]
+  return (
+    <View
+      key={`group-${group.key}`}
+      style={styles.stackGap}
+      testID={`group-${block.id}-${group.key}`}
+    >
+      <Surface>
+        <View style={styles.groupHeaderRow}>
+          <View style={styles.groupHeaderTitleCol}>
+            <NativeText variant="heading">{group.label}</NativeText>
+            <NativeText variant="meta">{summaryParts.join(' · ')}</NativeText>
+          </View>
+          {visibleActions.length > 0 ? (
+            <View style={styles.groupHeaderActions}>
+              {visibleActions.map((btn) => {
+                const disabled =
+                  cb.busy ||
+                  (btn.disabled !== undefined && evaluatePredicate(btn.disabled, groupCtx))
+                return (
+                  <NativeButton
+                    key={btn.id}
+                    compact
+                    disabled={disabled}
+                    label={tr(cb, `button.${btn.id}.label`, btn.label)}
+                    onPress={() => {
+                      void cb.session.runActions(btn.actions, groupItem)
+                    }}
+                    testID={`group-action-${block.id}-${group.key}-${btn.id}`}
+                    variant={btn.variant === 'primary' ? 'filled' : 'tonal'}
+                  />
+                )
+              })}
+            </View>
+          ) : null}
+        </View>
+      </Surface>
+      {group.rows.map((row, idx) =>
+        renderTableCardItem(block, cols, row, idx, allRows.indexOf(row), ctx, cb),
+      )}
+    </View>
+  )
+}
+
 function renderNativeTableBody(options: {
   readonly block: Extract<StackBlock, { kind: 'table' }>
   readonly cols: HandheldCardFields
   readonly allRows: readonly Readonly<Record<string, unknown>>[]
   readonly rows: readonly Readonly<Record<string, unknown>>[]
+  readonly groups: ReturnType<typeof resolveTableView>['groups']
   readonly statusVm: ReturnType<typeof resolveTableStatusViewModel>
   readonly ctx: EvalContext
   readonly cb: NativeBlockCallbacks
 }): ReactNode {
-  const { block, cols, allRows, rows, statusVm, ctx, cb } = options
+  const { block, cols, allRows, rows, groups, statusVm, ctx, cb } = options
   if (statusVm.status === 'ready') {
+    if (groups !== undefined && groups.length > 0) {
+      return groups.map((group) =>
+        renderNativeGroupSection({ block, group, cols, allRows, ctx, cb }),
+      )
+    }
     return rows.map((row, idx) =>
       renderTableCardItem(block, cols, row, idx, allRows.indexOf(row), ctx, cb),
     )
@@ -750,6 +821,7 @@ function renderTableBlock(
         cols,
         allRows: view.allRows,
         rows: view.rows,
+        groups: view.groups,
         statusVm: tableStatus,
         ctx,
         cb,
@@ -1526,5 +1598,21 @@ const styles = StyleSheet.create({
   decisionActionsGap: {
     gap: m.space4,
     width: '100%',
+  },
+  groupHeaderRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: m.space2,
+  },
+  groupHeaderTitleCol: {
+    flexShrink: 1,
+    gap: m.space1,
+  },
+  groupHeaderActions: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: m.space2,
   },
 })

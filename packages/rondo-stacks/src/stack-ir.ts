@@ -370,6 +370,11 @@ function walkTableBlock(
     visitor,
   )
   walkButtons(block.rowButtons, { card: ctx.card, location: `${ctx.location}.rowButtons` }, visitor)
+  walkButtons(
+    block.groupHeader?.actions,
+    { card: ctx.card, location: `${ctx.location}.groupHeader.actions` },
+    visitor,
+  )
   for (const rule of block.rowRules ?? []) {
     walkPredicateExpr(
       rule.when,

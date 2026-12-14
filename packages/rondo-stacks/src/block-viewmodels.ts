@@ -24,6 +24,7 @@ import type {
   StackAction,
   StackBlock,
   TableColumnSpec,
+  TableGroupAggregateSpec,
   TableRowRuleSpec,
   TabsPaneSpec,
 } from './spec.ts'
@@ -39,7 +40,7 @@ import {
   type TableRowGroup,
   type TableSortState,
 } from './table-utils.ts'
-import { parseDecimalNumber } from './values.ts'
+import { aggregate, parseDecimalNumber } from './values.ts'
 
 // Pure, framework-agnostic Block ViewModels & canonical UI-state key namespace (`@tamesystems/rondo-stacks/core`).
 // Shared verbatim across Remix 3 Web (`StackRenderer`), Ignition Perspective HMI, and React Native (`NativeStackRenderer`).
@@ -1159,6 +1160,52 @@ function resolveTableGroups(
     return undefined
   }
   return groupTableRows(rows, groupByKey, block.columns)
+}
+
+export interface ResolvedGroupAggregate {
+  readonly label: string
+  readonly value: number
+  readonly formatted: string
+}
+
+/** Computes bound header aggregates for a grouped table/list section via canonical `aggregate()`. */
+export function computeGroupHeaderAggregates(
+  group: TableRowGroup,
+  specs: readonly TableGroupAggregateSpec[] | undefined,
+): readonly ResolvedGroupAggregate[] {
+  if (specs === undefined || specs.length === 0) {
+    return []
+  }
+  return specs.map((spec) => {
+    const field = spec.field?.trim()
+    const raw = aggregate(group.rows, spec.op, field ? (row) => row[field] : undefined)
+    const value = raw ?? 0
+    let formatted: string
+    if (spec.format !== undefined) {
+      formatted = formatCellValue(value, spec.format)
+    } else if (Number.isInteger(value)) {
+      formatted = String(value)
+    } else {
+      formatted = value.toFixed(2).replace(/\.?0+$/, '')
+    }
+    return { label: spec.label, value, formatted }
+  })
+}
+
+/** Builds the `$item` context record passed to group-scoped action buttons on `groupBy` headers. */
+export function buildGroupActionItem(
+  group: TableRowGroup,
+  groupByKey: string,
+): Record<string, unknown> {
+  const first = group.rows[0] ?? {}
+  return {
+    ...first,
+    ...(groupByKey.trim() !== '' ? { [groupByKey.trim()]: group.key } : {}),
+    groupKey: group.key,
+    groupValue: group.label,
+    count: group.rows.length,
+    rows: group.rows,
+  }
 }
 
 /**

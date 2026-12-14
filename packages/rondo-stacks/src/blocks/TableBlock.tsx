@@ -18,6 +18,8 @@ import {
 } from '@tamesystems/rondo-ui'
 
 import {
+  buildGroupActionItem,
+  computeGroupHeaderAggregates,
   decodeTableFilterOption,
   matchTableRowRule,
   resolveTableStatusViewModel,
@@ -75,6 +77,8 @@ import {
   gridValidationText,
   groupColTag,
   groupCountPill,
+  groupActionsWrap,
+  groupHeaderFlex,
   groupHeaderTd,
   groupHeaderTr,
   groupSubtotalTd,
@@ -1702,7 +1706,48 @@ function readCollapsedGroups(
   return new Set(raw.filter((item): item is string => typeof item === 'string'))
 }
 
+function renderTableGroupHeaderActions(
+  block: Extract<StackBlock, { kind: 'table' }>,
+  group: TableRowGroup,
+  ctx: EvalContext,
+  callbacks: BlockCallbacks,
+): RemixNode {
+  const actions = block.groupHeader?.actions ?? []
+  if (actions.length === 0) {
+    return null
+  }
+  const groupItem = buildGroupActionItem(group, block.groupBy ?? '')
+  const groupCtx: EvalContext = { ...ctx, item: groupItem }
+  const visibleButtons = actions.filter(
+    (btn) => btn.visible === undefined || evaluatePredicate(btn.visible, groupCtx),
+  )
+  if (visibleButtons.length === 0) {
+    return null
+  }
+  return (
+    <span mix={groupActionsWrap}>
+      {visibleButtons.map((btn) => {
+        const disabled =
+          callbacks.busy ||
+          (btn.disabled !== undefined && evaluatePredicate(btn.disabled, groupCtx))
+        return (
+          <Button
+            key={btn.id}
+            size="sm"
+            variant={btn.variant ?? 'secondary'}
+            disabled={disabled}
+            onPress={() => callbacks.onRunActions(btn.actions, groupItem)}
+          >
+            {callbacks.t ? callbacks.t(`button.${btn.id}.label`, btn.label) : btn.label}
+          </Button>
+        )
+      })}
+    </span>
+  )
+}
+
 function renderTableGroupHeaderRow(options: {
+  readonly block: Extract<StackBlock, { kind: 'table' }>
   readonly group: TableRowGroup
   readonly groupColLabel: string
   readonly collapsed: boolean
@@ -1710,9 +1755,12 @@ function renderTableGroupHeaderRow(options: {
   readonly showCheckboxes: boolean
   readonly showBulkStatus: boolean
   readonly hasAction: boolean
+  readonly ctx: EvalContext
+  readonly callbacks: BlockCallbacks
   readonly onToggle: () => void
 }): RemixNode {
   const {
+    block,
     group,
     groupColLabel,
     collapsed,
@@ -1720,9 +1768,12 @@ function renderTableGroupHeaderRow(options: {
     showCheckboxes,
     showBulkStatus,
     hasAction,
+    ctx,
+    callbacks,
     onToggle,
   } = options
   const rowWord = group.rows.length === 1 ? 'row' : 'rows'
+  const aggregates = computeGroupHeaderAggregates(group, block.groupHeader?.aggregates)
   const firstSummaryIdx = visibleColumns.findIndex((col) => group.subtotals[col.key] !== undefined)
   const labelSpan =
     firstSummaryIdx === -1
@@ -1731,16 +1782,22 @@ function renderTableGroupHeaderRow(options: {
   return (
     <tr key={`group-${group.key}`} data-group-key={group.key} mix={groupHeaderTr}>
       <td colSpan={labelSpan} mix={groupHeaderTd}>
-        <button
-          type="button"
-          aria-expanded={!collapsed}
-          mix={[groupToggleBtn, on('click', onToggle)]}
-        >
-          <Icon name={collapsed ? 'chevronRight' : 'chevronDown'} size={13} />
-          <span mix={groupColTag}>{`${groupColLabel}:`}</span>
-          <strong mix={groupValueLabel}>{group.label}</strong>
-          <span mix={groupCountPill}>{`${group.rows.length} ${rowWord}`}</span>
-        </button>
+        <div mix={groupHeaderFlex}>
+          <button
+            type="button"
+            aria-expanded={!collapsed}
+            mix={[groupToggleBtn, on('click', onToggle)]}
+          >
+            <Icon name={collapsed ? 'chevronRight' : 'chevronDown'} size={13} />
+            <span mix={groupColTag}>{`${groupColLabel}:`}</span>
+            <strong mix={groupValueLabel}>{group.label}</strong>
+            <span mix={groupCountPill}>{`${group.rows.length} ${rowWord}`}</span>
+            {aggregates.map((agg) => (
+              <span key={agg.label} mix={groupCountPill}>{`${agg.label}: ${agg.formatted}`}</span>
+            ))}
+          </button>
+          {renderTableGroupHeaderActions(block, group, ctx, callbacks)}
+        </div>
       </td>
       {firstSummaryIdx !== -1
         ? visibleColumns.slice(firstSummaryIdx).map((col) => {
@@ -1800,6 +1857,7 @@ function renderGroupedTableBody(options: {
     const collapsed = collapsedGroups.has(group.key)
     rendered.push(
       renderTableGroupHeaderRow({
+        block,
         group,
         groupColLabel,
         collapsed,
@@ -1807,6 +1865,8 @@ function renderGroupedTableBody(options: {
         showCheckboxes,
         showBulkStatus,
         hasAction,
+        ctx,
+        callbacks,
         onToggle: () => onToggleGroup(group.key),
       }),
     )

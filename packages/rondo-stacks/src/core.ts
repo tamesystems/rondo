@@ -79,7 +79,9 @@ export {
   type TransactionExecutionHooks,
 } from './transaction-runner.ts'
 export {
+  buildGroupActionItem,
   clampQuantityValue,
+  computeGroupHeaderAggregates,
   computeMetricDisplayValue,
   decodeTableFilterOption,
   encodeTableFilterOption,
@@ -117,6 +119,7 @@ export {
   type DecisionBarViewModel,
   type DecisionSlaBadgeViewModel,
   type HandheldCardFields,
+  type ResolvedGroupAggregate,
   type ResolvedTableView,
   type ResolveTableViewOptions,
   type TableFilterOption,
@@ -634,6 +637,8 @@ export {
   type StackTarget,
   type TableBulkActionSpec,
   type TableColumnSpec,
+  type TableGroupAggregateSpec,
+  type TableGroupHeaderSpec,
   type TableMobileCardSpec,
   type TableRowRuleSpec,
   type TabsPaneSpec,

@@ -815,6 +815,9 @@ function lintTableBlock(
   if (block.rowButtons !== undefined) {
     lintButtonList(block.rowButtons, `${here}.rowButtons`, env)
   }
+  if (block.groupHeader?.actions !== undefined) {
+    lintButtonList(block.groupHeader.actions, `${here}.groupHeader.actions`, env)
+  }
   if (block.bulkAction !== undefined) {
     lintOrchestrationCall(
       {

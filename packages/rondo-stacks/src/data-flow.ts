@@ -330,6 +330,9 @@ function visitTableBlock(
   for (const btn of block.rowButtons ?? []) {
     visitActions(collector, btn.actions, `${label} · ${btn.label}`, sel)
   }
+  for (const btn of block.groupHeader?.actions ?? []) {
+    visitActions(collector, btn.actions, `${label} · Group · ${btn.label}`, sel)
+  }
   if (block.bulkAction) {
     recordOrchUse(collector, block.bulkAction.binding, `${label} · ${block.bulkAction.label}`, sel)
     for (const expr of Object.values(block.bulkAction.inputs)) {

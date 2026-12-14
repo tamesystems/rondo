@@ -1263,6 +1263,21 @@ export const pasteDismissBtn = css({
 export const groupHeaderTr = css({
   background: color.surfaceSubtle,
 })
+export const groupHeaderFlex = css({
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '8px',
+  flexWrap: 'wrap',
+})
+
+export const groupActionsWrap = css({
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '6px',
+  flexWrap: 'wrap',
+})
+
 export const groupHeaderTd = css({
   padding: '6px 10px',
   borderBottom: `1px solid ${color.border}`,

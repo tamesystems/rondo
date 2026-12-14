@@ -671,6 +671,20 @@ export interface TableRowRuleSpec {
   readonly label?: string | undefined
 }
 
+/** Bound aggregate rendered in a grouped table/list header (evaluated via canonical `aggregate()`). */
+export interface TableGroupAggregateSpec {
+  readonly label: string
+  readonly op: 'count' | 'sum' | 'min' | 'max' | 'avg'
+  readonly field?: string | undefined
+  readonly format?: ColumnFormat | undefined
+}
+
+/** Interactive group header configuration (bound totals + group-scoped actions) for `groupBy` tables. */
+export interface TableGroupHeaderSpec {
+  readonly aggregates?: readonly TableGroupAggregateSpec[] | undefined
+  readonly actions?: readonly ActionButtonSpec[] | undefined
+}
+
 export interface TableBulkActionSpec {
   readonly label: string
   readonly binding: string
@@ -812,6 +826,8 @@ export type StackBlock =
       readonly qbeRow?: boolean | undefined
       /** Optional column key used to group table rows into collapsible subtotal buckets. */
       readonly groupBy?: string | undefined
+      /** Optional interactive group header totals and group-scoped action buttons (e.g. Move pallet, Print label). */
+      readonly groupHeader?: TableGroupHeaderSpec | undefined
       /** Conditional row highlighting rules evaluated per row (`$item`) for UX One exception severity styling. */
       readonly rowRules?: readonly TableRowRuleSpec[] | undefined
       /** Optional default values used when adding a new line item row. */
