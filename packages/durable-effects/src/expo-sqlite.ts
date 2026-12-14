@@ -214,6 +214,35 @@ function getExpoOwnershipCounts(database: ExpoSqliteDatabaseLike): Map<string, n
   return counts
 }
 
+async function listExpoRowsAsync<Payload, Output>(
+  database: ExpoSqliteDatabaseLike,
+  tableName: string,
+  prefix: string,
+): Promise<readonly JournalRecord<Payload, Output>[]> {
+  const rows =
+    prefix === ''
+      ? await database.getAllAsync(
+          `SELECT scope_key, record_json FROM "${tableName}" ORDER BY scope_key ASC`,
+        )
+      : await database.getAllAsync(
+          `SELECT scope_key, record_json FROM "${tableName}" WHERE substr(scope_key, 1, length(?)) = ? ORDER BY scope_key ASC`,
+          prefix,
+          prefix,
+        )
+  const records: JournalRecord<Payload, Output>[] = []
+  for (const row of rows) {
+    const scopeKey = readStringColumn(row, 'scope_key')
+    const raw = readStringColumn(row, 'record_json')
+    if (scopeKey === undefined || raw === undefined) {
+      throw new CheckpointWriteError(
+        'Persisted SQLite journal row is missing scope_key or record_json.',
+      )
+    }
+    records.push(decodeJournalRecord<Payload, Output>(scopeKey, raw))
+  }
+  return records
+}
+
 /**
  * Creates a `JournalStore` backed by an `expo-sqlite` database configured with
  * `PRAGMA journal_mode = WAL` and `PRAGMA synchronous = FULL`.
@@ -254,6 +283,18 @@ export function createExpoSqliteJournalStore(
           return raw === null ? null : decodeJournalRecord<Payload, Output>(scopeKey, raw)
         } catch (caught: unknown) {
           wrapExpoError(caught, scopeKey)
+        }
+      })
+    },
+    list<Payload = unknown, Output = unknown>(
+      prefix = '',
+    ): Promise<readonly JournalRecord<Payload, Output>[]> {
+      return queue.run(async () => {
+        try {
+          await ensureReady()
+          return await listExpoRowsAsync<Payload, Output>(database, tableName, prefix)
+        } catch (caught: unknown) {
+          wrapExpoError(caught, prefix || undefined)
         }
       })
     },

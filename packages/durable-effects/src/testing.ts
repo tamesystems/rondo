@@ -97,6 +97,21 @@ export function createMemoryJournalStore(options?: MemoryJournalStoreOptions): M
         return raw === undefined ? null : decodeJournalRecord<Payload, Output>(scopeKey, raw)
       })
     },
+    async list<Payload = unknown, Output = unknown>(
+      prefix = '',
+    ): Promise<readonly JournalRecord<Payload, Output>[]> {
+      const matching = Array.from(entries.keys())
+        .filter((key) => key.startsWith(prefix))
+        .sort()
+      const records: JournalRecord<Payload, Output>[] = []
+      for (const scopeKey of matching) {
+        const raw = entries.get(scopeKey)
+        if (raw !== undefined) {
+          records.push(decodeJournalRecord<Payload, Output>(scopeKey, raw))
+        }
+      }
+      return records
+    },
     claim<Payload = unknown, Output = unknown>(
       request: ClaimRequest<Payload>,
     ): Promise<JournalRecord<Payload, Output>> {
@@ -214,6 +229,18 @@ export function createFaultyJournalStore(
         return decodeJournalRecord<Payload, Output>(scopeKey, corrupt)
       }
       return await inner.read<Payload, Output>(scopeKey)
+    },
+    async list<Payload = unknown, Output = unknown>(
+      prefix = '',
+    ): Promise<readonly JournalRecord<Payload, Output>[]> {
+      maybeThrowFault(faults.failRead, 'Injected storage failure during list.', prefix || '*')
+      const records = await inner.list<Payload, Output>(prefix)
+      return records.map((rec) => {
+        const corrupt = faults.corruptRecord?.(rec.scopeKey)
+        return corrupt !== undefined
+          ? decodeJournalRecord<Payload, Output>(rec.scopeKey, corrupt)
+          : rec
+      })
     },
     async claim<Payload = unknown, Output = unknown>(
       request: ClaimRequest<Payload>,
@@ -379,6 +406,11 @@ export function createTracingJournalStore(
         record({ op: 'read', scopeKey, ...classifyTraceError(caught) })
         throw caught
       }
+    },
+    async list<Payload = unknown, Output = unknown>(
+      prefix = '',
+    ): Promise<readonly JournalRecord<Payload, Output>[]> {
+      return await inner.list<Payload, Output>(prefix)
     },
     async claim<Payload = unknown, Output = unknown>(
       request: ClaimRequest<Payload>,
@@ -899,6 +931,67 @@ async function testReconciliationAndRevisionCheckedClear(
   assertCondition(afterClear === null, 'clear with matching revision must remove record')
 }
 
+async function testPrefixListAndQuarantineInclusion(
+  fixture: ConformanceStoreFixture,
+): Promise<void> {
+  const { store } = fixture
+  const allowBestEffort = store.durability === 'best-effort'
+  const first = await runDurableEffect({
+    store,
+    scopeKey: 'conformance:list:b',
+    payload: { order: 2 },
+    allowBestEffortMutations: allowBestEffort,
+    retainTerminal: true,
+    dispatch: async () => ({ outcome: 'confirmed', output: 'ok-b' }),
+  })
+  await runDurableEffect({
+    store,
+    scopeKey: 'conformance:list:a',
+    payload: { order: 1 },
+    allowBestEffortMutations: allowBestEffort,
+    dispatch: async () => ({ outcome: 'uncertain', message: 'timeout-a' }),
+  })
+  await runDurableEffect({
+    store,
+    scopeKey: 'conformance:other:z',
+    payload: { order: 3 },
+    allowBestEffortMutations: allowBestEffort,
+    retainTerminal: true,
+    dispatch: async () => ({ outcome: 'confirmed', output: 'ok-z' }),
+  })
+  if (fixture.seedCorruptRaw !== undefined) {
+    await fixture.seedCorruptRaw('conformance:list:corrupt', '{not-json')
+  }
+
+  const listed = await store.list('conformance:list:')
+  const expectedKeys =
+    fixture.seedCorruptRaw !== undefined
+      ? ['conformance:list:a', 'conformance:list:b', 'conformance:list:corrupt']
+      : ['conformance:list:a', 'conformance:list:b']
+  assertCondition(
+    listed.length === expectedKeys.length &&
+      listed.every((rec, idx) => rec.scopeKey === expectedKeys[idx]),
+    `list(prefix) must return sorted matching keys ${expectedKeys.join(', ')} (got ${listed.map((r) => r.scopeKey).join(', ')})`,
+  )
+  assertCondition(
+    listed[0]?.status === 'uncertain' && listed[1]?.status === 'confirmed',
+    'list(prefix) must preserve record statuses',
+  )
+  if (fixture.seedCorruptRaw !== undefined) {
+    assertCondition(
+      listed[2]?.status === 'quarantined',
+      'list(prefix) must surface corrupt records as quarantined rather than dropping them',
+    )
+  }
+
+  await store.clear('conformance:list:b', first.record.revision)
+  const afterClear = await store.list('conformance:list:')
+  assertCondition(
+    afterClear.every((rec) => rec.scopeKey !== 'conformance:list:b'),
+    'list(prefix) must omit cleared records',
+  )
+}
+
 /**
  * Returns the full set of adapter conformance test cases bound to `createStore`.
  *
@@ -939,6 +1032,10 @@ export function getJournalStoreConformanceCases(
     {
       name: 'reconciliation enforces unknown lock, absent unlock without replay, and revision-checked clear',
       run: () => withFixture(createStore, testReconciliationAndRevisionCheckedClear),
+    },
+    {
+      name: 'list(prefix) returns sorted matching records including quarantined entries and omits cleared records',
+      run: () => withFixture(createStore, testPrefixListAndQuarantineInclusion),
     },
   ]
 }

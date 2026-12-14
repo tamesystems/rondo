@@ -5,7 +5,6 @@ import type { EvalContext } from './eval.ts'
 import type { TagQualityFault, TagSnapshot } from './ignition-tags.ts'
 import type { JournalRunRecord } from './mutation-journal.ts'
 import type { OfflineQueueEntry } from './offline-queue.ts'
-import type { SessionControlEvent } from './session-fsm.ts'
 import type { StackAction, StackSpec, TableBulkActionSpec } from './spec.ts'
 import type {
   ActionRunOutcome,
@@ -38,6 +37,32 @@ export interface ConfirmPromptRequest {
   readonly item?: Record<string, unknown> | undefined
 }
 
+export type SessionWorkKind = 'work' | 'bulk'
+
+/**
+ * Structured work ticket minted by `StackSession.#runWork` after `tryTransitionSessionFsm`
+ * accepts `START_WORK` / `START_BULK`. Guarantees `FINISH_*` (or `REQUIRE_RECONCILE`) in `finally`
+ * and gates all post-await state commits against disposal, spec switches, and superseded runs.
+ */
+export interface SessionWorkTicket {
+  readonly kind: SessionWorkKind
+  readonly epoch: number
+  readonly runSeq: number
+  /** True iff the session is still undisposed and at the same `#sessionEpoch` and `#runSeq`. */
+  isCurrent(): boolean
+  /** Applies `fn()` strictly when `isCurrent()` holds, returning `undefined` if stale/disposed. */
+  commit<T>(fn: () => T): T | undefined
+  /** Transitions the FSM to `REQUIRE_RECONCILE` instead of `FINISH_*` when this work exits. */
+  requireReconcile(): void
+}
+
+export interface RunWorkOptions<T> {
+  /** Defaults to `true` (bumping `#runSeq`); set `false` for non-superseding pagination/read loads. */
+  readonly advanceRunSeq?: boolean | undefined
+  /** Invoked synchronously if `tryTransitionSessionFsm` rejects starting work in the current phase. */
+  readonly onRejected?: (() => T) | undefined
+}
+
 export interface SessionControllerHost {
   readonly env: StackRuntimeEnv
   readonly resourceCache: ResourceCache
@@ -49,11 +74,13 @@ export interface SessionControllerHost {
   readonly getEnterpriseOne: () => EnterpriseOne | undefined
   readonly getState: () => Readonly<Record<string, unknown>>
   readonly setStateRecord: (next: Record<string, unknown>) => void
-  readonly getRunSeq: () => number
-  readonly nextRunSeq: () => number
   readonly nextActivitySeq: () => number
   readonly nextTxSeq: () => number
-  readonly setBusy: (busy: boolean) => void
+  readonly runWork: <T>(
+    kind: SessionWorkKind,
+    fn: (ticket: SessionWorkTicket) => Promise<T>,
+    options?: RunWorkOptions<T>,
+  ) => Promise<T | undefined>
   readonly getNotice: () => ExecutionNotice | undefined
   readonly setNotice: (notice: ExecutionNotice | undefined) => void
   readonly setLastResponse: (reply: unknown) => void
@@ -71,8 +98,8 @@ export interface SessionControllerHost {
   readonly notify: () => void
   readonly revokePreviewBlobUrl: (stateKey: string) => void
   readonly recordActivity: (entry: Omit<ActivityLogEntry, 'id' | 'timestamp'>) => void
-  readonly transitionPhase: (event: SessionControlEvent) => void
   readonly preflightMutationGate: (options: MutationGateOptions) => boolean
+  readonly awaitHydration: () => Promise<void>
   readonly clearOfflineSnapshotGuard: () => void
   readonly blockIfBulkGridInvalid: (
     spec: StackSpec,

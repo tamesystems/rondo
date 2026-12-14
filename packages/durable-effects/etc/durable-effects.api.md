@@ -266,46 +266,6 @@ export type DurableEffectResult<Payload = unknown, Output = unknown> = {
 };
 
 // @public
-export interface DurableStepContext<Payload = unknown> {
-    // (undocumented)
-    readonly payload: Payload;
-    // (undocumented)
-    readonly record: ClaimedAttempt<Payload>;
-    // (undocumented)
-    readonly stepId: string;
-    // (undocumented)
-    readonly stepIndex: number;
-    // (undocumented)
-    readonly stepOutputs: Readonly<Record<string, unknown>>;
-}
-
-// @public
-export interface DurableStepDefinition<Payload = unknown, Output = unknown> {
-    // (undocumented)
-    readonly dispatch: (context: DurableStepContext<Payload>, signal?: EffectAbortSignal) => Promise<DispatchResult<Output>>;
-    // (undocumented)
-    readonly stepId: string;
-}
-
-// @public
-export interface DurableStepsResult<Payload = unknown> {
-    // (undocumented)
-    readonly completedSteps: number;
-    // (undocumented)
-    readonly error?: unknown;
-    // (undocumented)
-    readonly failedStepIndex?: number | undefined;
-    // (undocumented)
-    readonly message?: string | undefined;
-    // (undocumented)
-    readonly outcome: "confirmed" | "rejected" | "uncertain";
-    // (undocumented)
-    readonly record: JournalRecord<Payload, Readonly<Record<string, unknown>>>;
-    // (undocumented)
-    readonly stepOutputs: Readonly<Record<string, unknown>>;
-}
-
-// @public
 export interface EffectAbortSignal {
     // (undocumented)
     readonly aborted: boolean;
@@ -413,6 +373,7 @@ export interface JournalStore {
     claim<Payload = unknown, Output = unknown>(request: ClaimRequest<Payload>): Promise<JournalRecord<Payload, Output>>;
     clear(scopeKey: string, expectedRevision: string, options?: ClearRecordOptions): Promise<void>;
     readonly durability: DurabilityTier;
+    list<Payload = unknown, Output = unknown>(prefix?: string): Promise<readonly JournalRecord<Payload, Output>[]>;
     readonly ownership?: JournalDispatchOwnership | undefined;
     read<Payload = unknown, Output = unknown>(scopeKey: string): Promise<JournalRecord<Payload, Output> | null>;
     settle<Payload = unknown, Output = unknown>(request: SettleRequest<Output>): Promise<JournalRecord<Payload, Output>>;
@@ -438,6 +399,9 @@ export interface KeyValueLockManagerLike {
 export interface KeyValueStorageLike {
     // (undocumented)
     getItem(key: string): string | null | Promise<string | null>;
+    key?(index: number): string | null;
+    keys?(): readonly string[] | Promise<readonly string[]>;
+    readonly length?: number | undefined;
     // (undocumented)
     removeItem(key: string): void | Promise<void>;
     // (undocumented)
@@ -545,6 +509,21 @@ export interface ReconcileResult<Evidence = unknown> {
 export type ReconcileVerdict = "confirmed" | "absent" | "unknown";
 
 // @public
+export function releaseTerminalRecord(options: ReleaseTerminalRecordOptions): Promise<boolean>;
+
+// @public
+export interface ReleaseTerminalRecordOptions {
+    // (undocumented)
+    readonly allowBestEffortMutations?: boolean | undefined;
+    // (undocumented)
+    readonly signal?: EffectAbortSignal | undefined;
+    // (undocumented)
+    readonly store: JournalStore;
+    // (undocumented)
+    readonly token: AttemptToken;
+}
+
+// @public
 export function runDurableDraftEffect<Draft, Result, RejectedError = unknown, Signal extends EffectAbortSignal = EffectAbortSignal>(options: RunDurableDraftEffectOptions<Draft, Result, RejectedError, Signal>): Promise<DraftEffectResult<Draft, Result, RejectedError>>;
 
 // @public
@@ -593,35 +572,6 @@ export interface RunDurableEffectOptions<Payload = unknown, Output = unknown> {
     readonly scopeKey: string;
     // (undocumented)
     readonly signal?: EffectAbortSignal | undefined;
-    // (undocumented)
-    readonly store: JournalStore;
-}
-
-// @public
-export function runDurableSteps<Payload = unknown>(options: RunDurableStepsOptions<Payload>): Promise<DurableStepsResult<Payload>>;
-
-// @public
-export interface RunDurableStepsOptions<Payload = unknown> {
-    // (undocumented)
-    readonly allowBestEffortMutations?: boolean | undefined;
-    // (undocumented)
-    readonly clock?: (() => number) | undefined;
-    // (undocumented)
-    readonly createId?: (() => string) | undefined;
-    // (undocumented)
-    readonly expectedRevision?: string | undefined;
-    // (undocumented)
-    readonly isRejectedError?: ((error: unknown) => boolean) | undefined;
-    // (undocumented)
-    readonly payload: Payload;
-    // (undocumented)
-    readonly resume?: boolean | undefined;
-    // (undocumented)
-    readonly scopeKey: string;
-    // (undocumented)
-    readonly signal?: EffectAbortSignal | undefined;
-    // (undocumented)
-    readonly steps: readonly DurableStepDefinition<Payload>[];
     // (undocumented)
     readonly store: JournalStore;
 }

@@ -14,10 +14,10 @@ import {
   isDurabilityPolicyError,
   isQuarantinedRecordError,
   reconcileAttempt,
+  releaseTerminalRecord,
   runDurableEffect,
-  runDurableSteps,
 } from './index.ts'
-import { createFaultyJournalStore, createMemoryJournalStore } from './testing.ts'
+import { createMemoryJournalStore } from './testing.ts'
 
 describe('branded errors and guards', () => {
   it('identifies errors via Symbol.for brands independent of instanceof', () => {
@@ -436,7 +436,7 @@ describe('reconcileAttempt', () => {
     expect(await store.read('rec:clear')).toBeNull()
   })
 
-  it('rejects concurrent reconcileAttempt while a pending runDurableEffect or runDurableSteps attempt is actively dispatching, while still allowing orphaned pending recovery', async () => {
+  it('rejects concurrent reconcileAttempt while a pending runDurableEffect attempt is actively dispatching, while still allowing orphaned pending recovery', async () => {
     const store = createMemoryJournalStore()
     let releaseDispatch!: (result: {
       readonly outcome: 'uncertain'
@@ -496,43 +496,6 @@ describe('reconcileAttempt', () => {
     expect(afterDone.released).toBe(true)
     expect(await store.read('rec:live-pending')).toBeNull()
 
-    // Live runDurableSteps step is also protected while actively dispatching.
-    let releaseStep!: (result: { readonly outcome: 'confirmed'; readonly output: string }) => void
-    let markStepDispatched!: () => void
-    const stepDispatched = new Promise<void>((resolve) => {
-      markStepDispatched = resolve
-    })
-    const stepRun = runDurableSteps({
-      store,
-      scopeKey: 'rec:live-step',
-      payload: { doc: 100 },
-      steps: [
-        {
-          stepId: 's1',
-          dispatch: async () => {
-            markStepDispatched()
-            return new Promise((resolve) => {
-              releaseStep = resolve
-            })
-          },
-        },
-      ],
-    })
-    await stepDispatched
-    const liveStepRec = await store.read('rec:live-step')
-    expect(liveStepRec?.status).toBe('pending')
-    await expect(
-      reconcileAttempt({
-        store,
-        scopeKey: 'rec:live-step',
-        attemptId: liveStepRec!.attemptId,
-        expectedRevision: liveStepRec!.revision,
-        reconciler: async () => ({ verdict: 'confirmed' }),
-      }),
-    ).rejects.toSatisfy(isAttemptConflictError)
-    releaseStep({ outcome: 'confirmed', output: 'ok' })
-    expect((await stepRun).outcome).toBe('confirmed')
-
     // An orphaned pending record (e.g. from a crashed process with no active dispatch) CAN be reconciled.
     const orphaned = await store.claim({
       scopeKey: 'rec:orphaned-pending',
@@ -555,183 +518,60 @@ describe('reconcileAttempt', () => {
   })
 })
 
-describe('runDurableSteps', () => {
-  it('executes sequential steps, persists outputs, halts on uncertain, and resumes after reconciliation without re-running completed steps', async () => {
+describe('releaseTerminalRecord', () => {
+  it('clears retained confirmed/rejected terminal receipts strictly by immutable token and refuses blocking or stale records', async () => {
     const store = createMemoryJournalStore()
-    const log: string[] = []
-    let failStep2 = true
-
-    const steps = [
-      {
-        stepId: 'create-header',
-        dispatch: async () => {
-          log.push('create-header')
-          return { outcome: 'confirmed' as const, output: { orderNumber: 'SO-700' } }
-        },
-      },
-      {
-        stepId: 'issue-inventory',
-        dispatch: async (ctx: { readonly stepOutputs: Readonly<Record<string, unknown>> }) => {
-          log.push(`issue-inventory:${JSON.stringify(ctx.stepOutputs['create-header'])}`)
-          if (failStep2) {
-            return { outcome: 'uncertain' as const, message: 'timeout on inventory issue' }
-          }
-          return { outcome: 'confirmed' as const, output: { batchId: 'B-9' } }
-        },
-      },
-      {
-        stepId: 'print-label',
-        dispatch: async (ctx: { readonly stepOutputs: Readonly<Record<string, unknown>> }) => {
-          log.push(`print-label:${JSON.stringify(ctx.stepOutputs['issue-inventory'])}`)
-          return { outcome: 'confirmed' as const, output: { printed: true } }
-        },
-      },
-    ]
-
-    // First run halts at step 1 (issue-inventory) as uncertain; step 2 never runs.
-    const first = await runDurableSteps({
+    const confirmed = await runDurableEffect({
       store,
-      scopeKey: 'saga:order-700',
-      payload: { lineCount: 3 },
-      steps,
+      scopeKey: 'term:confirmed',
+      payload: { doc: 1 },
+      retainTerminal: true,
+      dispatch: async () => ({ outcome: 'confirmed', output: { ok: true } }),
     })
-    expect(first.outcome).toBe('uncertain')
-    expect(first.completedSteps).toBe(1)
-    expect(first.failedStepIndex).toBe(1)
-    expect(first.stepOutputs).toEqual({ 'create-header': { orderNumber: 'SO-700' } })
-    expect(log).toEqual(['create-header', 'issue-inventory:{"orderNumber":"SO-700"}'])
+    expect((await store.read('term:confirmed'))?.status).toBe('confirmed')
 
-    // Blind resume while step 1 is uncertain is BLOCKED!
+    // Wrong revision or attemptId is rejected and preserves the receipt.
     await expect(
-      runDurableSteps({
+      releaseTerminalRecord({
         store,
-        scopeKey: 'saga:order-700',
-        payload: { lineCount: 3 },
-        steps,
+        token: {
+          scopeKey: 'term:confirmed',
+          attemptId: confirmed.record.attemptId,
+          revision: 'wrong-rev',
+        },
       }),
     ).rejects.toSatisfy(isAttemptConflictError)
+    expect((await store.read('term:confirmed'))?.status).toBe('confirmed')
 
-    // Reconcile step 1 as CONFIRMED remotely -> advances stepIndex to 2 with evidence!
-    const reconciled = await reconcileAttempt({
+    // Matching token clears the retained terminal receipt cleanly.
+    const released = await releaseTerminalRecord({
       store,
-      scopeKey: 'saga:order-700',
-      attemptId: first.record.attemptId,
-      expectedRevision: first.record.revision,
-      reconciler: async () => ({ verdict: 'confirmed', evidence: { batchId: 'B-9-RECONCILED' } }),
+      token: {
+        scopeKey: confirmed.record.scopeKey,
+        attemptId: confirmed.record.attemptId,
+        revision: confirmed.record.revision,
+      },
     })
-    expect(reconciled.verdict).toBe('confirmed')
-    expect(reconciled.record?.stepIndex).toBe(2)
+    expect(released).toBe(true)
+    expect(await store.read('term:confirmed')).toBeNull()
 
-    // Resume now executes ONLY step 2 (print-label) using reconciled output from step 1!
-    const resumed = await runDurableSteps({
+    // Non-terminal uncertain record cannot be released via releaseTerminalRecord.
+    const uncertain = await runDurableEffect({
       store,
-      scopeKey: 'saga:order-700',
-      payload: { lineCount: 3 },
-      steps,
+      scopeKey: 'term:uncertain',
+      payload: { doc: 2 },
+      dispatch: async () => ({ outcome: 'uncertain', message: 'timeout' }),
     })
-    expect(resumed.outcome).toBe('confirmed')
-    expect(resumed.completedSteps).toBe(3)
-    expect(resumed.stepOutputs).toEqual({
-      'create-header': { orderNumber: 'SO-700' },
-      'issue-inventory': { batchId: 'B-9-RECONCILED' },
-      'print-label': { printed: true },
-    })
-    expect(log).toEqual([
-      'create-header',
-      'issue-inventory:{"orderNumber":"SO-700"}',
-      'print-label:{"batchId":"B-9-RECONCILED"}',
-    ])
-
-    // Also test absent verdict resuming AT the absent step without re-running step 0!
-    log.length = 0
-    failStep2 = true
-    const runB = await runDurableSteps({
-      store,
-      scopeKey: 'saga:order-701',
-      payload: { lineCount: 1 },
-      steps,
-    })
-    expect(runB.outcome).toBe('uncertain')
-
-    await reconcileAttempt({
-      store,
-      scopeKey: 'saga:order-701',
-      attemptId: runB.record.attemptId,
-      expectedRevision: runB.record.revision,
-      reconciler: async () => ({ verdict: 'absent', message: 'not posted' }),
-    })
-
-    failStep2 = false
-    const resumedB = await runDurableSteps({
-      store,
-      scopeKey: 'saga:order-701',
-      payload: { lineCount: 1 },
-      steps,
-    })
-    expect(resumedB.outcome).toBe('confirmed')
-    // create-header ran ONCE, issue-inventory ran twice (initial uncertain + new explicit attempt), print-label ran ONCE
-    expect(log).toEqual([
-      'create-header',
-      'issue-inventory:{"orderNumber":"SO-700"}',
-      'issue-inventory:{"orderNumber":"SO-700"}',
-      'print-label:{"batchId":"B-9"}',
-    ])
-  })
-
-  it('halts in uncertain when settlement fails mid-saga and rejects invalid step definitions', async () => {
-    const inner = createMemoryJournalStore()
-    let stepCalls = 0
-    const faulty = createFaultyJournalStore(inner, {
-      killBeforeSettle: () => stepCalls === 2,
-    })
-
-    const res = await runDurableSteps({
-      store: faulty,
-      scopeKey: 'saga:kill',
-      payload: {},
-      steps: [
-        {
-          stepId: 's1',
-          dispatch: async () => {
-            stepCalls += 1
-            return { outcome: 'confirmed', output: 1 }
-          },
-        },
-        {
-          stepId: 's2',
-          dispatch: async () => {
-            stepCalls += 1
-            return { outcome: 'confirmed', output: 2 }
-          },
-        },
-        {
-          stepId: 's3',
-          dispatch: async () => {
-            stepCalls += 1
-            return { outcome: 'confirmed', output: 3 }
-          },
-        },
-      ],
-    })
-
-    expect(res.outcome).toBe('uncertain')
-    expect(res.failedStepIndex).toBe(1)
-    expect(stepCalls).toBe(2)
-
     await expect(
-      runDurableSteps({ store: inner, scopeKey: 'saga:empty', payload: {}, steps: [] }),
-    ).rejects.toThrow(RangeError)
-
-    await expect(
-      runDurableSteps({
-        store: inner,
-        scopeKey: 'saga:dup',
-        payload: {},
-        steps: [
-          { stepId: 'a', dispatch: async () => ({ outcome: 'confirmed', output: 1 }) },
-          { stepId: 'a', dispatch: async () => ({ outcome: 'confirmed', output: 2 }) },
-        ],
+      releaseTerminalRecord({
+        store,
+        token: {
+          scopeKey: uncertain.record.scopeKey,
+          attemptId: uncertain.record.attemptId,
+          revision: uncertain.record.revision,
+        },
       }),
-    ).rejects.toThrow(RangeError)
+    ).rejects.toSatisfy(isAttemptConflictError)
+    expect((await store.read('term:uncertain'))?.status).toBe('uncertain')
   })
 })

@@ -96,8 +96,8 @@ const stackSessionModel = createMachine({
           context: { ...context, hasRecoveredLedger: false },
         }),
         START_BULK: ({ context }) => ({
-          target: 'confirming' as const,
-          context: { ...context, hasPendingConfirm: true, batchTotal: BATCH_ROWS.length },
+          target: 'recoveryPending' as const,
+          context: { ...context, hasPendingConfirm: false },
         }),
       },
     },

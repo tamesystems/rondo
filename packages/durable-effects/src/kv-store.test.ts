@@ -29,6 +29,7 @@ function createMapStorage(): {
     removeItem: (key) => {
       data.delete(key)
     },
+    keys: () => Array.from(data.keys()),
   }
   return { data, storage }
 }
@@ -138,6 +139,7 @@ describe('createKeyValueJournalStore', () => {
       },
       setItem: (key, value) => storage.setItem(key, value),
       removeItem: (key) => storage.removeItem(key),
+      keys: () => Array.from(data.keys()),
     }
 
     const acquiredLocks: string[] = []
@@ -331,5 +333,69 @@ describe('createKeyValueJournalStore', () => {
     const primary = createMemoryJournalStore()
     const layered = createLayeredJournalStore(primary, storeB)
     expect(layered.ownership).toBe(primary.ownership)
+  })
+
+  it('supports list(prefix) on minimal getItem/setItem/removeItem storage via fallback key index and merges layered stores', async () => {
+    const data = new Map<string, string>()
+    const minimalStorage: KeyValueStorageLike = {
+      getItem: (key) => data.get(key) ?? null,
+      setItem: (key, value) => {
+        data.set(key, value)
+      },
+      removeItem: (key) => {
+        data.delete(key)
+      },
+    }
+    const kv = createKeyValueJournalStore({ storage: minimalStorage })
+    const res1 = await runDurableEffect({
+      store: kv,
+      scopeKey: 'idx:b',
+      payload: { n: 2 },
+      allowBestEffortMutations: true,
+      retainTerminal: true,
+      dispatch: async () => ({ outcome: 'confirmed', output: 'b' }),
+    })
+    await runDurableEffect({
+      store: kv,
+      scopeKey: 'idx:a',
+      payload: { n: 1 },
+      allowBestEffortMutations: true,
+      dispatch: async () => ({ outcome: 'uncertain', message: 'wait' }),
+    })
+    await runDurableEffect({
+      store: kv,
+      scopeKey: 'other:c',
+      payload: { n: 3 },
+      allowBestEffortMutations: true,
+      retainTerminal: true,
+      dispatch: async () => ({ outcome: 'confirmed', output: 'c' }),
+    })
+
+    const listed = await kv.list('idx:')
+    expect(listed.map((r) => r.scopeKey)).toEqual(['idx:a', 'idx:b'])
+
+    // Layered store merges primary + legacy, letting primary win on duplicate keys.
+    const primary = createMemoryJournalStore()
+    await runDurableEffect({
+      store: primary,
+      scopeKey: 'idx:b',
+      payload: { n: 20 },
+      retainTerminal: true,
+      dispatch: async () => ({ outcome: 'confirmed', output: 'primary-b' }),
+    })
+    await runDurableEffect({
+      store: primary,
+      scopeKey: 'idx:c',
+      payload: { n: 30 },
+      retainTerminal: true,
+      dispatch: async () => ({ outcome: 'confirmed', output: 'primary-c' }),
+    })
+    const layered = createLayeredJournalStore(primary, kv)
+    const merged = await layered.list('idx:')
+    expect(merged.map((r) => r.scopeKey)).toEqual(['idx:a', 'idx:b', 'idx:c'])
+    expect(merged[1]?.output).toBe('primary-b')
+
+    await kv.clear('idx:b', res1.record.revision)
+    expect((await kv.list('idx:')).map((r) => r.scopeKey)).toEqual(['idx:a'])
   })
 })

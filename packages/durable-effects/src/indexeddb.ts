@@ -74,6 +74,7 @@ export interface IndexedDbObjectStoreLike {
   get(key: string): IndexedDbRequestLike<unknown>
   put(value: unknown, key?: string): IndexedDbRequestLike<unknown>
   delete(key: string): IndexedDbRequestLike<unknown>
+  getAllKeys?(): IndexedDbRequestLike<readonly unknown[]>
 }
 
 /**
@@ -296,6 +297,78 @@ function readRawFromIdb(
           scopeKey,
         }),
       )
+    }
+  })
+}
+
+function listRawFromIdb(
+  db: IndexedDbDatabaseLike,
+  storeName: string,
+  namespacePrefix: string,
+  scopePrefix: string,
+): Promise<readonly { readonly scopeKey: string; readonly raw: string }[]> {
+  return new Promise((resolve, reject) => {
+    let tx: IndexedDbTransactionLike
+    try {
+      tx = db.transaction(storeName, 'readonly')
+    } catch (caught: unknown) {
+      reject(
+        new CheckpointWriteError('Failed to start IndexedDB list transaction.', { cause: caught }),
+      )
+      return
+    }
+    const store = tx.objectStore(storeName)
+    if (typeof store.getAllKeys !== 'function') {
+      reject(
+        new CheckpointWriteError(
+          'IndexedDB object store does not support getAllKeys() for list().',
+        ),
+      )
+      return
+    }
+    const fullPrefix = `${namespacePrefix}${scopePrefix}`
+    const results: { readonly scopeKey: string; readonly raw: string }[] = []
+    let hasError = false
+    const fail = (err: unknown, message: string) => {
+      if (!hasError) {
+        hasError = true
+        reject(new CheckpointWriteError(message, { cause: err }))
+      }
+    }
+    const keysReq = store.getAllKeys()
+    keysReq.onsuccess = () => {
+      const rawKeys = Array.isArray(keysReq.result) ? keysReq.result : []
+      const matching = rawKeys
+        .filter((k): k is string => typeof k === 'string' && k.startsWith(fullPrefix))
+        .sort()
+      for (const storageKey of matching) {
+        const scopeKey = storageKey.slice(namespacePrefix.length)
+        const getReq = store.get(storageKey)
+        getReq.onsuccess = () => {
+          const val = getReq.result
+          if (val !== undefined && val !== null) {
+            const raw = typeof val === 'string' ? val : JSON.stringify(val)
+            results.push({ scopeKey, raw })
+          }
+        }
+        getReq.onerror = () => {
+          fail(getReq.error, 'Failed to read IndexedDB journal entry during list().')
+        }
+      }
+    }
+    keysReq.onerror = () => {
+      fail(keysReq.error, 'Failed to list IndexedDB journal keys.')
+    }
+    tx.oncomplete = () => {
+      if (!hasError) {
+        resolve(results)
+      }
+    }
+    tx.onerror = () => {
+      fail(tx.error, 'IndexedDB list transaction failed.')
+    }
+    tx.onabort = () => {
+      fail(tx.error, 'IndexedDB list transaction aborted.')
     }
   })
 }
@@ -564,6 +637,19 @@ export function createIndexedDbJournalStore(
           wrapIndexedDbError(caught, scopeKey)
         }
       })
+    },
+    async list<Payload = unknown, Output = unknown>(
+      prefix = '',
+    ): Promise<readonly JournalRecord<Payload, Output>[]> {
+      try {
+        const db = await ensureDatabase(prefix || namespace)
+        const entries = await listRawFromIdb(db, storeName, `${namespace}::`, prefix)
+        return entries.map((entry) =>
+          decodeJournalRecord<Payload, Output>(entry.scopeKey, entry.raw),
+        )
+      } catch (caught: unknown) {
+        wrapIndexedDbError(caught, prefix || namespace)
+      }
     },
     claim<Payload = unknown, Output = unknown>(
       request: ClaimRequest<Payload>,

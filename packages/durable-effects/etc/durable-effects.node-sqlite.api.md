@@ -112,6 +112,7 @@ export interface JournalStore {
     claim<Payload = unknown, Output = unknown>(request: ClaimRequest<Payload>): Promise<JournalRecord<Payload, Output>>;
     clear(scopeKey: string, expectedRevision: string, options?: ClearRecordOptions): Promise<void>;
     readonly durability: DurabilityTier;
+    list<Payload = unknown, Output = unknown>(prefix?: string): Promise<readonly JournalRecord<Payload, Output>[]>;
     readonly ownership?: JournalDispatchOwnership | undefined;
     read<Payload = unknown, Output = unknown>(scopeKey: string): Promise<JournalRecord<Payload, Output> | null>;
     settle<Payload = unknown, Output = unknown>(request: SettleRequest<Output>): Promise<JournalRecord<Payload, Output>>;
@@ -149,6 +150,8 @@ export interface NodeSqliteJournalStoreOptions {
 
 // @public
 export interface NodeSqliteStatementLike {
+    // (undocumented)
+    all?(...params: readonly (string | number)[]): readonly unknown[];
     // (undocumented)
     get(...params: readonly (string | number)[]): unknown;
     // (undocumented)

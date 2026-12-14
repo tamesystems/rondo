@@ -332,7 +332,7 @@ describe('OfflineQueue — XState v6 FIFO Durability & Conflict Barrier MBT', ()
     })
   })
 
-  it('persists dispatching before execute and never auto-replays after a post-success write failure or crash', async () => {
+  it('persists pending claim before execute, retains confirmed receipts across outbox cleanup failure, and never auto-replays after crash-before-settle', async () => {
     const rawStore = new Map<string, string>()
     let failRemoval = false
     const env: StackRuntimeEnv = {
@@ -373,27 +373,33 @@ describe('OfflineQueue — XState v6 FIFO Durability & Conflict Barrier MBT', ()
 
     failRemoval = true
     let dispatchCount = 0
-    let snapshotDuringExecute = ''
+    let claimDuringExecute = ''
     let attemptIdDuringExecute: string | undefined
     const first = await flushOfflineQueueAsync('spec-replay', env, async (entry) => {
       dispatchCount += 1
-      snapshotDuringExecute = rawStore.get('e1-stacks.offline-queue.spec-replay') ?? ''
+      claimDuringExecute =
+        rawStore.get('e1-stacks.offline-entry.spec-replay.off-replay-guard') ?? ''
       attemptIdDuringExecute = entry.attemptId
       return { status: 'success', message: 'Confirmed in JDE' }
     })
 
-    // Pre-dispatch state MUST already be persisted as pending before execute runs.
-    expect(snapshotDuringExecute).toContain('"status":"pending"')
+    // Pre-dispatch state MUST already be persisted as pending in JournalStore before execute runs.
+    expect(claimDuringExecute).toContain('"status":"pending"')
     expect(attemptIdDuringExecute).toBeTruthy()
     expect(dispatchCount).toBe(1)
     expect(first.synced).toBe(0)
     expect(first.conflicts).toBe(1)
-    expect(first.remaining[0]?.status).toBe('uncertain')
+    // Confirmed receipt is RETAINED in JournalStore rather than dropped to 'uncertain'.
+    expect(rawStore.get('e1-stacks.offline-entry.spec-replay.off-replay-guard')).toContain(
+      '"status":"confirmed"',
+    )
 
-    // Reloading storage normalizes leftover `pending` to `uncertain` — draining again MUST execute 0 times.
+    // Once storage recovers, reading the queue finalizes cleanup from the retained 'confirmed'
+    // receipt without demoting to 'uncertain' and NEVER re-dispatches the entry.
     failRemoval = false
     const reloaded = await readOfflineQueueAsync('spec-replay', env)
-    expect(reloaded[0]?.status).toBe('uncertain')
+    expect(reloaded).toEqual([])
+    expect(rawStore.get('e1-stacks.offline-entry.spec-replay.off-replay-guard')).toBeUndefined()
 
     const second = await flushOfflineQueueAsync('spec-replay', env, async () => {
       dispatchCount += 1

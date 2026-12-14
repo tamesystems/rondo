@@ -14,6 +14,31 @@ interface FakeExpoDb {
   readonly pragmasExecuted: string[]
 }
 
+function queryFakeExpoRows(
+  map: Map<string, string>,
+  sql: string,
+  params: readonly ExpoSqlParam[],
+): readonly unknown[] {
+  if (sql.includes('SELECT scope_key, record_json')) {
+    const prefix = params.length > 0 ? String(params[0] ?? '') : ''
+    return Array.from(map.entries())
+      .filter(([k]) => k.startsWith(prefix))
+      .sort(([a], [b]) => {
+        if (a < b) {
+          return -1
+        }
+        return a > b ? 1 : 0
+      })
+      .map(([scope_key, record_json]) => ({ scope_key, record_json }))
+  }
+  if (sql.includes('SELECT record_json')) {
+    const key = String(params[0] ?? '')
+    const val = map.get(key)
+    return val === undefined ? [] : [{ record_json: val }]
+  }
+  return []
+}
+
 function createFakeExpoDatabase(options?: {
   readonly journalMode?: string
   readonly synchronous?: number
@@ -38,12 +63,7 @@ function createFakeExpoDatabase(options?: {
       if (sql === 'PRAGMA synchronous') {
         return [{ synchronous: options?.synchronous ?? 2 }]
       }
-      if (sql.includes('SELECT record_json')) {
-        const key = String(params[0] ?? '')
-        const val = currentMap().get(key)
-        return val === undefined ? [] : [{ record_json: val }]
-      }
-      return []
+      return queryFakeExpoRows(currentMap(), sql, params)
     },
     async runAsync(sql: string, ...params: readonly ExpoSqlParam[]): Promise<unknown> {
       const target = currentMap()

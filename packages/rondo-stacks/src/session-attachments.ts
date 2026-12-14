@@ -40,55 +40,59 @@ export async function loadSessionNativeAttachments(
   if (host.isDisposed() || e1 === undefined) {
     return false
   }
-  const myRun = host.getRunSeq()
-  host.setBusy(true)
-  host.notify()
-  try {
-    const [text, items] = await Promise.all([
-      getMediaObjectText(e1.client, structure, keyValues).catch((caught: unknown) => {
-        if (isNotFoundAttachmentError(caught)) {
-          return ''
-        }
-        throw caught
-      }),
-      listMediaObjects(e1.client, structure, keyValues).catch((caught: unknown) => {
-        if (isNotFoundAttachmentError(caught)) {
-          return []
-        }
-        throw caught
-      }),
-    ])
-    if (myRun !== host.getRunSeq()) {
-      return false
-    }
-    const payload = {
-      text,
-      attachments: items.map((item) => ({
-        sequence: item.sequence,
-        name: item.name,
-        type: item.type,
-        url: item.link,
-      })),
-    }
-    const state = host.getState()
-    host.setStateRecord(
-      preservePreview
-        ? { ...state, [stateKey]: payload }
-        : withClearedAttachmentPreview(state, stateKey, payload),
-    )
-    host.setBusy(false)
-    host.notify()
-    return true
-  } catch (caught: unknown) {
-    host.setBusy(false)
-    host.setNotice({
-      status: 'failure',
-      headline: 'Could not load attachments',
-      guidance: caught instanceof Error ? caught.message : String(caught),
-    })
-    host.notify()
-    return false
-  }
+  const loaded = await host.runWork<boolean>(
+    'work',
+    async (ticket) => {
+      try {
+        const [text, items] = await Promise.all([
+          getMediaObjectText(e1.client, structure, keyValues).catch((caught: unknown) => {
+            if (isNotFoundAttachmentError(caught)) {
+              return ''
+            }
+            throw caught
+          }),
+          listMediaObjects(e1.client, structure, keyValues).catch((caught: unknown) => {
+            if (isNotFoundAttachmentError(caught)) {
+              return []
+            }
+            throw caught
+          }),
+        ])
+        const applied = ticket.commit(() => {
+          const payload = {
+            text,
+            attachments: items.map((item) => ({
+              sequence: item.sequence,
+              name: item.name,
+              type: item.type,
+              url: item.link,
+            })),
+          }
+          const state = host.getState()
+          host.setStateRecord(
+            preservePreview
+              ? { ...state, [stateKey]: payload }
+              : withClearedAttachmentPreview(state, stateKey, payload),
+          )
+          host.notify()
+          return true
+        })
+        return applied === true
+      } catch (caught: unknown) {
+        ticket.commit(() => {
+          host.setNotice({
+            status: 'failure',
+            headline: 'Could not load attachments',
+            guidance: caught instanceof Error ? caught.message : String(caught),
+          })
+          host.notify()
+        })
+        return false
+      }
+    },
+    { advanceRunSeq: false, onRejected: () => false },
+  )
+  return loaded === true
 }
 
 function mapMediaObjectOutcome(
@@ -213,58 +217,64 @@ export async function downloadSessionNativeAttachmentFile(
   if (host.isDisposed() || e1 === undefined) {
     return undefined
   }
-  host.setBusy(true)
-  host.notify()
-  try {
-    const downloaded = await downloadMediaObjectFile(e1.client, {
-      moStructure: structure,
-      moKey: keyValues,
-      sequence,
-      fileName,
-    })
-    host.revokePreviewBlobUrl(stateKey)
-    const isPdf =
-      downloaded.mimeType.toLowerCase().includes('pdf') ||
-      downloaded.fileName.toLowerCase().endsWith('.pdf')
-    const previewError = isPdf ? validatePdfBytes(downloaded.bytes) : undefined
-    let previewUrl: string | undefined
-    if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
-      previewUrl = URL.createObjectURL(
-        new Blob([Uint8Array.from(downloaded.bytes)], { type: downloaded.mimeType }),
-      )
-      host.previewBlobUrls.set(stateKey, previewUrl)
-    }
-    host.setStateRecord({
-      ...host.getState(),
-      [`__mo_preview_${stateKey}`]: {
-        sequence: downloaded.sequence,
-        fileName: downloaded.fileName,
-        mimeType: downloaded.mimeType,
-        dataUri: downloaded.dataUri,
-        previewUrl,
-        previewError,
-        byteLength: downloaded.bytes.byteLength,
-      },
-    })
-    host.setBusy(false)
-    host.notify()
-    return downloaded
-  } catch (caught: unknown) {
-    const errMsg = caught instanceof Error ? caught.message : String(caught)
-    host.setStateRecord({
-      ...host.getState(),
-      [`__mo_preview_${stateKey}`]: {
-        sequence,
-        fileName: fileName ?? `Attachment #${sequence}`,
-        mimeType: 'application/pdf',
-        dataUri: '',
-        previewError: errMsg,
-      },
-    })
-    host.setBusy(false)
-    host.notify()
-    return undefined
-  }
+  return await host.runWork<MediaObjectDownloadResult | undefined>(
+    'work',
+    async (ticket) => {
+      try {
+        const downloaded = await downloadMediaObjectFile(e1.client, {
+          moStructure: structure,
+          moKey: keyValues,
+          sequence,
+          fileName,
+        })
+        return ticket.commit(() => {
+          host.revokePreviewBlobUrl(stateKey)
+          const isPdf =
+            downloaded.mimeType.toLowerCase().includes('pdf') ||
+            downloaded.fileName.toLowerCase().endsWith('.pdf')
+          const previewError = isPdf ? validatePdfBytes(downloaded.bytes) : undefined
+          let previewUrl: string | undefined
+          if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+            previewUrl = URL.createObjectURL(
+              new Blob([Uint8Array.from(downloaded.bytes)], { type: downloaded.mimeType }),
+            )
+            host.previewBlobUrls.set(stateKey, previewUrl)
+          }
+          host.setStateRecord({
+            ...host.getState(),
+            [`__mo_preview_${stateKey}`]: {
+              sequence: downloaded.sequence,
+              fileName: downloaded.fileName,
+              mimeType: downloaded.mimeType,
+              dataUri: downloaded.dataUri,
+              previewUrl,
+              previewError,
+              byteLength: downloaded.bytes.byteLength,
+            },
+          })
+          host.notify()
+          return downloaded
+        })
+      } catch (caught: unknown) {
+        const errMsg = caught instanceof Error ? caught.message : String(caught)
+        ticket.commit(() => {
+          host.setStateRecord({
+            ...host.getState(),
+            [`__mo_preview_${stateKey}`]: {
+              sequence,
+              fileName: fileName ?? `Attachment #${sequence}`,
+              mimeType: 'application/pdf',
+              dataUri: '',
+              previewError: errMsg,
+            },
+          })
+          host.notify()
+        })
+        return undefined
+      }
+    },
+    { advanceRunSeq: false, onRejected: () => undefined },
+  )
 }
 
 export async function uploadSessionBinaryAttachment(

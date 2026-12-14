@@ -1,3 +1,4 @@
+import { JdeError } from '@tamesystems/jde-wire'
 import { OutcomeUnknownError, type EnterpriseOne } from '@tamesystems/rondo-host'
 import { describe, expect, it } from 'vite-plus/test'
 
@@ -190,7 +191,10 @@ describe('Wave 2.3: Repeating byte caps, bounded forEach with parent container I
       labelPrinter: {
         async printZpl(req) {
           if (failPrinter) {
-            throw new Error('Bluetooth printer offline')
+            throw new JdeError('network', {
+              dispatch: 'not-sent',
+              message: 'Bluetooth printer offline',
+            })
           }
           printedZpl.push(req.zpl)
         },

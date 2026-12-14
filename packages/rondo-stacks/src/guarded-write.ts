@@ -68,6 +68,10 @@ export async function dispatchGuardedJdeWrite<T>(
   if (host.isDisposed()) {
     return { ok: false, status: 'blocked', message: 'Session disposed.' }
   }
+  await host.awaitHydration()
+  if (host.isDisposed()) {
+    return { ok: false, status: 'blocked', message: 'Session disposed.' }
+  }
   if (
     !host.preflightMutationGate({
       label: options.label,
@@ -80,94 +84,120 @@ export async function dispatchGuardedJdeWrite<T>(
   }
 
   const startedAt = host.env.now()
-  host.setBusy(true)
-  host.transitionPhase({ type: 'START_WORK' })
-  host.setNotice(undefined)
-  host.notify()
+  const runResult = await host.runWork<GuardedWriteResult<T>>(
+    'work',
+    async (ticket) => {
+      ticket.commit(() => {
+        host.setNotice(undefined)
+        host.notify()
+      })
 
-  const specId = host.getActiveSpecId()
-  if (specId === '') {
-    const message = 'Active Stack scope is required before sending a JD Edwards write.'
-    host.setBusy(false)
-    host.transitionPhase({ type: 'FINISH_WORK' })
-    host.setNotice({
-      status: 'failure',
-      headline: `${options.label} blocked before sending`,
-      guidance: message,
-    })
-    host.notify()
-    return { ok: false, status: 'blocked', message }
-  }
+      const specId = host.getActiveSpecId()
+      if (specId === '') {
+        const message = 'Active Stack scope is required before sending a JD Edwards write.'
+        ticket.commit(() => {
+          host.setNotice({
+            status: 'failure',
+            headline: `${options.label} blocked before sending`,
+            guidance: message,
+          })
+          host.notify()
+        })
+        return { ok: false, status: 'blocked', message }
+      }
 
-  const unit = createPreparedDispatchUnit({
-    specId,
-    bindingKey: options.bindingKey,
-    orchestration: options.orchestration,
-    label: options.label,
-    inputsSummary: options.inputsSummary,
-    resolvedInputs: options.resolvedInputs ?? {},
-    mappedPayload: options.mappedPayload ?? null,
-    baselineRows: options.baselineRows,
-    ownerIdentity: host.getActiveHostIdentity(),
-    now: startedAt,
-  })
+      const unit = createPreparedDispatchUnit({
+        specId,
+        bindingKey: options.bindingKey,
+        orchestration: options.orchestration,
+        label: options.label,
+        inputsSummary: options.inputsSummary,
+        resolvedInputs: options.resolvedInputs ?? {},
+        mappedPayload: options.mappedPayload ?? null,
+        baselineRows: options.baselineRows,
+        ownerIdentity: host.getActiveHostIdentity(),
+        now: startedAt,
+      })
 
-  const result = await dispatchPreparedMutation<T>({
-    unit,
-    env: host.env,
-    send: (attempt) => host.withCloseGuard(true, () => options.invoke(attempt)),
-    classify: options.classifyResult,
-  })
+      const result = await dispatchPreparedMutation<T>({
+        unit,
+        env: host.env,
+        beforeSend: () => ticket.isCurrent(),
+        send: (attempt) => host.withCloseGuard(true, () => options.invoke(attempt)),
+        classify: options.classifyResult,
+      })
 
-  if (result.outcome === 'blocked') {
-    host.setBusy(false)
-    host.transitionPhase({ type: 'FINISH_WORK' })
-    host.setNotice({
-      status: 'failure',
-      headline: `${options.label} blocked before sending`,
-      guidance: result.message,
-    })
-    host.notify()
-    return { ok: false, status: 'blocked', message: result.message }
-  }
+      if (!ticket.isCurrent()) {
+        return { ok: false, status: 'blocked', message: 'Session changed while sending.' }
+      }
 
-  if (result.outcome === 'uncertain') {
-    host.setPendingReconcile(result.checkpoint)
-    host.transitionPhase({ type: 'REQUIRE_RECONCILE' })
-    recordWriteActivity(host, options, 'unknown', startedAt, result.message)
-    host.setBusy(false)
-    host.setNotice({
-      status: 'unknown',
-      headline: `${options.label} unconfirmed`,
-      guidance:
-        result.error !== undefined
-          ? `${result.message} Verify in JD Edwards before retrying.`
-          : result.message,
-    })
-    host.notify()
-    return { ok: false, status: 'unknown', message: result.message }
-  }
+      if (result.outcome === 'blocked') {
+        ticket.commit(() => {
+          host.setNotice({
+            status: 'failure',
+            headline: `${options.label} blocked before sending`,
+            guidance: result.message,
+          })
+          host.notify()
+        })
+        return { ok: false, status: 'blocked', message: result.message }
+      }
 
-  if (result.outcome === 'rejected') {
-    recordWriteActivity(host, options, 'failure', startedAt, result.message)
-    host.setBusy(false)
-    host.transitionPhase({ type: 'FINISH_WORK' })
-    host.setNotice({
-      status: 'failure',
-      headline: options.failureHeadline,
-      guidance: result.message,
-    })
-    host.notify()
-    return { ok: false, status: 'failure', message: result.message }
-  }
+      if (result.outcome === 'uncertain') {
+        ticket.requireReconcile()
+        ticket.commit(() => {
+          host.setPendingReconcile(result.checkpoint)
+          recordWriteActivity(host, options, 'unknown', startedAt, result.message)
+          host.setNotice({
+            status: 'unknown',
+            headline: `${options.label} unconfirmed`,
+            guidance:
+              result.error !== undefined
+                ? `${result.message} Verify in JD Edwards before retrying.`
+                : result.message,
+          })
+          host.notify()
+        })
+        return { ok: false, status: 'unknown', message: result.message }
+      }
 
-  recordWriteActivity(host, options, 'success', startedAt, result.message)
-  host.setBusy(false)
-  host.transitionPhase({ type: 'FINISH_WORK' })
-  if (options.formatSuccessNotice !== undefined) {
-    const notice = options.formatSuccessNotice(result.value, result.message)
-    host.setNotice({ status: 'success', ...notice })
-  }
-  host.notify()
-  return { ok: true, status: 'success', value: result.value, message: result.message }
+      if (result.outcome === 'rejected') {
+        ticket.commit(() => {
+          recordWriteActivity(host, options, 'failure', startedAt, result.message)
+          host.setNotice({
+            status: 'failure',
+            headline: options.failureHeadline,
+            guidance: result.message,
+          })
+          host.notify()
+        })
+        return { ok: false, status: 'failure', message: result.message }
+      }
+
+      ticket.commit(() => {
+        recordWriteActivity(host, options, 'success', startedAt, result.message)
+        if (options.formatSuccessNotice !== undefined) {
+          const notice = options.formatSuccessNotice(result.value, result.message)
+          host.setNotice({ status: 'success', ...notice })
+        }
+        host.notify()
+      })
+      return { ok: true, status: 'success', value: result.value, message: result.message }
+    },
+    {
+      onRejected: () => ({
+        ok: false,
+        status: 'blocked',
+        message: 'Session is busy or awaiting reconciliation.',
+      }),
+    },
+  )
+
+  return (
+    runResult ?? {
+      ok: false,
+      status: 'blocked',
+      message: 'Session is busy or awaiting reconciliation.',
+    }
+  )
 }

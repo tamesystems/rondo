@@ -1325,6 +1325,75 @@ function checkRatchetBaseline(
   return failures
 }
 
+function checkSessionControllerHostContract(): string[] {
+  const failures: string[] = []
+  const hostPath = 'packages/rondo-stacks/src/session-controller-host.ts'
+  const hostSource = readFileSync(hostPath, 'utf8')
+  const hostAst = parseSync(hostPath, hostSource, { lang: 'ts', sourceType: 'module' })
+  for (const stmt of hostAst.program.body) {
+    const decl = stmt.type === 'ExportNamedDeclaration' ? stmt.declaration : stmt
+    if (decl?.type !== 'TSInterfaceDeclaration' || decl.id.name !== 'SessionControllerHost') {
+      continue
+    }
+    const members = new Set<string>()
+    for (const member of decl.body.body) {
+      if (member.type === 'TSPropertySignature' && member.key.type === 'Identifier') {
+        members.add(member.key.name)
+      }
+    }
+    if (!members.has('runWork')) {
+      failures.push(`${hostPath}: SessionControllerHost must expose structured runWork`)
+    }
+    for (const forbidden of ['setBusy', 'transitionPhase', 'nextRunSeq', 'getRunSeq']) {
+      if (members.has(forbidden)) {
+        failures.push(
+          `${hostPath}: SessionControllerHost.${forbidden} is forbidden (use structured host.runWork tickets)`,
+        )
+      }
+    }
+  }
+  return failures
+}
+
+function checkR58WorkTicketsAndReceipts(): string[] {
+  const failures: string[] = [...checkSessionControllerHostContract()]
+  const sessionPath = 'packages/rondo-stacks/src/stack-session.ts'
+  const sessionSource = readFileSync(sessionPath, 'utf8')
+  if (sessionSource.includes('current.updatedAt === recovered.updatedAt')) {
+    failures.push(
+      `${sessionPath}: recovered bulk dismissal must compare revision tokens, never updatedAt timestamps`,
+    )
+  }
+  if (sessionSource.includes('matchesOwnerIdentity')) {
+    failures.push(
+      `${sessionPath}: matchesOwnerIdentity must be deleted — never hide blocking checkpoints, bulk ledgers, offline entries, or transaction runs on the active JournalStore scope`,
+    )
+  }
+  if (!sessionSource.includes('#runWork(') && !sessionSource.includes('#runWork<')) {
+    failures.push(
+      `${sessionPath}: StackSession must route foreground/bulk work through structured #runWork(kind, ticket) tickets`,
+    )
+  }
+  const durableIndexPath = 'packages/durable-effects/src/index.ts'
+  if (readFileSync(durableIndexPath, 'utf8').includes('runDurableSteps')) {
+    failures.push(
+      `${durableIndexPath}: unused runDurableSteps must remain retired from @tamesystems/durable-effects`,
+    )
+  }
+  for (const receiptFile of [
+    'packages/rondo-stacks/src/offline-queue.ts',
+    'packages/rondo-stacks/src/transaction-runner.ts',
+    'packages/rondo-stacks/src/transaction-foreach.ts',
+  ]) {
+    if (!readFileSync(receiptFile, 'utf8').includes('retainTerminal: true')) {
+      failures.push(
+        `${receiptFile}: must retain terminal receipts (retainTerminal: true) until parent/outbox commit completes`,
+      )
+    }
+  }
+  return failures
+}
+
 function checkClaimTokenAuthority(mcjSource: string, bulkSource: string): string[] {
   const failures: string[] = []
   for (const forbidden of [
@@ -1373,22 +1442,7 @@ function checkClaimTokenAuthority(mcjSource: string, bulkSource: string): string
       `${rendererPath}: reconcile attestation must bind to mutationCheckpointTokenKey(pending), never pending.updatedAt`,
     )
   }
-  const sessionPath = 'packages/rondo-stacks/src/stack-session.ts'
-  const sessionSource = readFileSync(sessionPath, 'utf8')
-  if (sessionSource.includes('current.updatedAt === recovered.updatedAt')) {
-    failures.push(
-      `${sessionPath}: recovered bulk dismissal must compare revision tokens, never updatedAt timestamps`,
-    )
-  }
-  if (
-    /matchesOwnerIdentity\(\s*(?:syncCheckpoint|checkpoint|recovered)\.ownerIdentity/.test(
-      sessionSource,
-    )
-  ) {
-    failures.push(
-      `${sessionPath}: matchesOwnerIdentity must never hide a blocking checkpoint or bulk ledger on the active JournalStore scopeKey`,
-    )
-  }
+  failures.push(...checkR58WorkTicketsAndReceipts())
   return failures
 }
 

@@ -50,6 +50,14 @@ function installFakeIndexedDb(): () => void {
       })
       return req
     },
+    getAllKeys() {
+      const req = makeRequest(Array.from(backing.keys()))
+      queueMicrotask(() => {
+        req.onsuccess?.({})
+        queueMicrotask(() => tx.oncomplete?.({}))
+      })
+      return req
+    },
   })
   const db = {
     objectStoreNames: { contains: (name: string) => stores.has(name) },

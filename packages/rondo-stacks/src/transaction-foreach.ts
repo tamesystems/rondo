@@ -6,19 +6,21 @@ import {
   type JournalStore,
 } from '@tamesystems/durable-effects'
 
-import { isThrownNotSentRejection } from './classify.ts'
+import { classifyThrown, isThrownNotSentRejection } from './classify.ts'
 import { extractRowsForCompare } from './compare.ts'
 import { evaluateExpr, evaluateText, formatDisplayValue, readPath } from './eval.ts'
 import { buildRowIdentityKey } from './identity-key.ts'
 import { bindingResultToDispatchResult, type InvokeBindingReplied } from './invoke-binding.ts'
 import { clampLabelCopies, renderZplLabel } from './label-print.ts'
 import {
+  bestEffortReleaseTerminalRecord,
   createStackMutationJournalStore,
   createUniqueToken,
 } from './mutation-checkpoint-journal.ts'
 import {
   commitJournalRunAsync,
   isJournalStepInFlight,
+  transactionPrintScopeKey,
   transactionSubUnitScopeKey,
   updateJournalStep,
   type JournalRunRecord,
@@ -368,6 +370,12 @@ async function settleConfirmedForEachUnit(options: {
   readonly unitIndex: number
   readonly reply: unknown
   readonly message: string
+  readonly store: JournalStore
+  readonly receiptToken: {
+    readonly scopeKey: string
+    readonly attemptId: string
+    readonly revision: string
+  }
   readonly hooks: TransactionExecutionHooks
 }): Promise<StepExecResult> {
   const {
@@ -379,6 +387,8 @@ async function settleConfirmedForEachUnit(options: {
     unitIndex,
     reply,
     message,
+    store,
+    receiptToken,
     hooks,
   } = options
   try {
@@ -390,6 +400,8 @@ async function settleConfirmedForEachUnit(options: {
       unitIndex,
       {
         status: 'confirmed',
+        attemptId: undefined,
+        revision: undefined,
         message,
         ...(serverId !== undefined ? { serverId } : {}),
       },
@@ -409,6 +421,7 @@ async function settleConfirmedForEachUnit(options: {
     const committed = await commitJournalRunAsync(cleanStepRun, hooks.env, {
       expectedRevision: dispatchedRun.revision,
     })
+    await bestEffortReleaseTerminalRecord({ store, token: receiptToken, env: hooks.env })
     hooks.onRunUpdated(committed.run, committed.activeRuns)
     return { run: committed.run, ok: true }
   } catch (caught: unknown) {
@@ -420,7 +433,7 @@ async function settleConfirmedForEachUnit(options: {
       subUnits: dispatchedUnits,
       unitIndex,
       isUnknown: true,
-      message: `EnterpriseOne confirmed unit "${unit.unitKey}", but saving the local journal failed (${detail}). Verify in JD Edwards before continuing.`,
+      message: `EnterpriseOne confirmed unit "${unit.unitKey}", but saving the local journal failed (${detail}). Receipt retained for automatic recovery.`,
       hooks,
     })
   }
@@ -487,12 +500,27 @@ async function applyForEachUnitEffectResult(options: {
   readonly step: ForEachStep
   readonly unit: JournalSubUnitRecord
   readonly unitIndex: number
+  readonly store: JournalStore
   readonly hooks: TransactionExecutionHooks
 }): Promise<StepExecResult> {
-  const { effectResult, dispatchedRun, dispatchedUnits, stepIndex, step, unit, unitIndex, hooks } =
-    options
+  const {
+    effectResult,
+    dispatchedRun,
+    dispatchedUnits,
+    stepIndex,
+    step,
+    unit,
+    unitIndex,
+    store,
+    hooks,
+  } = options
+  const receiptToken = {
+    scopeKey: effectResult.record.scopeKey,
+    attemptId: effectResult.record.attemptId,
+    revision: effectResult.record.revision,
+  }
   if (effectResult.outcome === 'rejected') {
-    return haltSubUnitRun({
+    const halted = await haltSubUnitRun({
       run: dispatchedRun,
       stepIndex,
       step,
@@ -502,6 +530,8 @@ async function applyForEachUnitEffectResult(options: {
       message: effectResult.message ?? `Unit "${unit.unitKey}" was rejected by EnterpriseOne.`,
       hooks,
     })
+    await bestEffortReleaseTerminalRecord({ store, token: receiptToken, env: hooks.env })
+    return halted
   }
   if (effectResult.outcome === 'uncertain') {
     return haltSubUnitRun({
@@ -513,11 +543,7 @@ async function applyForEachUnitEffectResult(options: {
       isUnknown: true,
       message: effectResult.message ?? `Unit "${unit.unitKey}" was not confirmed by EnterpriseOne.`,
       hooks,
-      tokenPatch: {
-        scopeKey: effectResult.record.scopeKey,
-        attemptId: effectResult.record.attemptId,
-        revision: effectResult.record.revision,
-      },
+      tokenPatch: receiptToken,
     })
   }
   return settleConfirmedForEachUnit({
@@ -529,6 +555,8 @@ async function applyForEachUnitEffectResult(options: {
     unitIndex,
     reply: effectResult.output.reply,
     message: effectResult.message ?? 'OK',
+    store,
+    receiptToken,
     hooks,
   })
 }
@@ -578,7 +606,7 @@ async function dispatchSingleForEachUnit(options: {
         mappedPayload: unit.mappedPayload,
       },
       allowBestEffortMutations: hooks.env.mutationDurability === 'accept-best-effort',
-      retainTerminal: false,
+      retainTerminal: true,
       clock: hooks.env.now,
       createId: () => createUniqueToken('txu-rev'),
       isRejectedError: isThrownNotSentRejection,
@@ -639,6 +667,7 @@ async function dispatchSingleForEachUnit(options: {
       step,
       unit,
       unitIndex,
+      store,
       hooks,
     })
   } catch (caught: unknown) {
@@ -765,19 +794,231 @@ export async function executeForEachStep(
   return { run: committed.run, ok: true }
 }
 
-/** Executes an independently recoverable `printLabel` step (reprintable on failure without re-posting JDE writes). */
+type HaltStepFn = (
+  run: JournalRunRecord,
+  stepIndex: number,
+  isUnknown: boolean,
+  message: string,
+  hooks: TransactionExecutionHooks,
+  tokenPatch?: {
+    readonly scopeKey?: string | undefined
+    readonly attemptId?: string | undefined
+    readonly revision?: string | undefined
+  },
+) => Promise<{ readonly run: JournalRunRecord; readonly ok: false }>
+
+async function handlePrintClaimConflict(options: {
+  readonly run: JournalRunRecord
+  readonly stepIndex: number
+  readonly scopeKey: string
+  readonly store: JournalStore
+  readonly caught: unknown
+  readonly hooks: TransactionExecutionHooks
+  readonly haltStep: HaltStepFn
+}): Promise<StepExecResult> {
+  const { run, stepIndex, scopeKey, store, caught, hooks, haltStep } = options
+  const message = caught instanceof Error ? caught.message : String(caught)
+  const isConflict = caught instanceof AttemptConflictError
+  let blockingToken:
+    | { readonly scopeKey: string; readonly attemptId: string; readonly revision: string }
+    | undefined
+  if (isConflict) {
+    const existing = await store.read(scopeKey).catch(() => null)
+    if (existing !== null && isBlockingStatus(existing.status)) {
+      blockingToken = {
+        scopeKey: existing.scopeKey,
+        attemptId: existing.attemptId,
+        revision: existing.revision,
+      }
+    }
+  }
+  return haltStep(run, stepIndex, isConflict, message, hooks, blockingToken)
+}
+
+async function commitConfirmedPrintStep(options: {
+  readonly dispatchedRun: JournalRunRecord
+  readonly stepIndex: number
+  readonly step: PrintLabelStep
+  readonly copies: number
+  readonly output: { readonly printed: true; readonly copies: number; readonly zpl: string }
+  readonly message: string | undefined
+  readonly store: JournalStore
+  readonly receiptToken: {
+    readonly scopeKey: string
+    readonly attemptId: string
+    readonly revision: string
+  }
+  readonly hooks: TransactionExecutionHooks
+  readonly haltStep: HaltStepFn
+}): Promise<StepExecResult> {
+  const {
+    dispatchedRun,
+    stepIndex,
+    step,
+    copies,
+    output,
+    message,
+    store,
+    receiptToken,
+    hooks,
+    haltStep,
+  } = options
+  try {
+    const nextOutputs = {
+      ...dispatchedRun.stepOutputs,
+      [step.id]: output,
+    }
+    const succeeded = updateJournalStep(
+      dispatchedRun,
+      stepIndex,
+      {
+        status: 'confirmed',
+        attemptId: undefined,
+        revision: undefined,
+        message: message ?? `Printed ${copies} label copy/copies for "${step.label}".`,
+      },
+      { currentStepIndex: stepIndex + 1, stepOutputs: nextOutputs },
+      hooks.env.now(),
+    )
+    const committed = await commitJournalRunAsync(succeeded, hooks.env, {
+      expectedRevision: dispatchedRun.revision,
+    })
+    await bestEffortReleaseTerminalRecord({ store, token: receiptToken, env: hooks.env })
+    hooks.onRunUpdated(committed.run, committed.activeRuns)
+    return { run: committed.run, ok: true }
+  } catch (caught: unknown) {
+    const detail = caught instanceof Error ? caught.message : String(caught)
+    return haltStep(
+      dispatchedRun,
+      stepIndex,
+      true,
+      `Printed "${step.label}", but saving the local journal failed (${detail}). Receipt retained for automatic recovery.`,
+      hooks,
+    )
+  }
+}
+
+async function dispatchPhysicalPrintEffect(options: {
+  readonly run: JournalRunRecord
+  readonly stepIndex: number
+  readonly step: PrintLabelStep
+  readonly prevAttempts: number
+  readonly copies: number
+  readonly endpoint: string | undefined
+  readonly zpl: string
+  readonly printer: NonNullable<TransactionExecutionHooks['env']['labelPrinter']>
+  readonly store: JournalStore
+  readonly scopeKey: string
+  readonly hooks: TransactionExecutionHooks
+}) {
+  const {
+    run,
+    stepIndex,
+    step,
+    prevAttempts,
+    copies,
+    endpoint,
+    zpl,
+    printer,
+    store,
+    scopeKey,
+    hooks,
+  } = options
+  let dispatchedRun = run
+  const effectResult = await runDurableEffect<
+    {
+      readonly runId: string
+      readonly stepId: string
+      readonly label: string
+      readonly copies: number
+      readonly endpoint?: string | undefined
+    },
+    { readonly printed: true; readonly copies: number; readonly zpl: string }
+  >({
+    store,
+    scopeKey,
+    attemptId: createUniqueToken('txp'),
+    payload: {
+      runId: run.runId,
+      stepId: step.id,
+      label: step.label,
+      copies,
+      ...(endpoint !== undefined ? { endpoint } : {}),
+    },
+    allowBestEffortMutations: hooks.env.mutationDurability === 'accept-best-effort',
+    retainTerminal: true,
+    clock: hooks.env.now,
+    createId: () => createUniqueToken('txp-rev'),
+    isRejectedError: isThrownNotSentRejection,
+    dispatch: async (attempt) => {
+      const claimed = updateJournalStep(
+        run,
+        stepIndex,
+        {
+          status: 'pending',
+          attempts: prevAttempts + 1,
+          scopeKey: attempt.scopeKey,
+          attemptId: attempt.attemptId,
+          revision: attempt.revision,
+          message: undefined,
+        },
+        { status: 'running', currentStepIndex: stepIndex },
+        hooks.env.now(),
+      )
+      try {
+        const committed = await commitJournalRunAsync(claimed, hooks.env, {
+          expectedRevision: run.revision,
+        })
+        dispatchedRun = committed.run
+        hooks.onRunUpdated(committed.run, committed.activeRuns)
+      } catch (commitError: unknown) {
+        return {
+          outcome: 'rejected',
+          dispatch: 'not-sent',
+          error: commitError,
+          message: commitError instanceof Error ? commitError.message : String(commitError),
+        }
+      }
+      try {
+        await printer.printZpl({ label: step.label, zpl, copies, endpoint })
+        return {
+          outcome: 'confirmed',
+          output: { printed: true, copies, zpl },
+          message: `Printed ${copies} label copy/copies for "${step.label}".`,
+        }
+      } catch (caught: unknown) {
+        const thrown = classifyThrown(caught)
+        if (thrown.outcome === 'rejected') {
+          return {
+            outcome: 'rejected',
+            dispatch: 'not-sent',
+            error: caught,
+            message: `Label print failed before sending (${thrown.message}). JD Edwards updates remain confirmed; retry to reprint without re-posting.`,
+          }
+        }
+        return {
+          outcome: 'uncertain',
+          error: caught,
+          message: `Label print outcome is unconfirmed (${thrown.message}). Check the printer before confirming or reprinting.`,
+        }
+      }
+    },
+  })
+  return { effectResult, dispatchedRun }
+}
+
+/**
+ * Executes a `printLabel` step. When a physical `labelPrinter` is connected, applies strict
+ * claim-before-send via `@tamesystems/durable-effects` `runDurableEffect` (`retainTerminal: true`)
+ * so uncertain socket/Bluetooth disconnects halt as `paused_unconfirmed` instead of silently
+ * reprinting duplicate physical labels.
+ */
 export async function executePrintLabelStep(
   run: JournalRunRecord,
   stepIndex: number,
   step: PrintLabelStep,
   hooks: TransactionExecutionHooks,
-  haltStep: (
-    run: JournalRunRecord,
-    stepIndex: number,
-    isUnknown: boolean,
-    message: string,
-    hooks: TransactionExecutionHooks,
-  ) => Promise<{ readonly run: JournalRunRecord; readonly ok: false }>,
+  haltStep: HaltStepFn,
 ): Promise<StepExecResult> {
   const ctx = hooks.getEvalContext(run.stepOutputs)
   const copies = step.copies !== undefined ? clampLabelCopies(evaluateExpr(step.copies, ctx)) : 1
@@ -786,24 +1027,15 @@ export async function executePrintLabelStep(
   const prevAttempts = run.steps[stepIndex]?.attempts ?? 0
 
   const printer = hooks.env.labelPrinter
-  try {
-    if (printer !== undefined) {
-      await printer.printZpl({ label: step.label, zpl, copies, endpoint })
-    }
-    const nextOutputs = {
-      ...run.stepOutputs,
-      [step.id]: { printed: printer !== undefined, copies, zpl },
-    }
+  if (printer === undefined) {
+    const nextOutputs = { ...run.stepOutputs, [step.id]: { printed: false, copies, zpl } }
     const succeeded = updateJournalStep(
       run,
       stepIndex,
       {
         status: 'confirmed',
         attempts: prevAttempts + 1,
-        message:
-          printer !== undefined
-            ? `Printed ${copies} label copy/copies for "${step.label}".`
-            : `Rendered ${copies} ZPL label preview copy/copies for "${step.label}".`,
+        message: `Rendered ${copies} ZPL label preview copy/copies for "${step.label}".`,
       },
       { currentStepIndex: stepIndex + 1, stepOutputs: nextOutputs },
       hooks.env.now(),
@@ -813,21 +1045,69 @@ export async function executePrintLabelStep(
     })
     hooks.onRunUpdated(committed.run, committed.activeRuns)
     return { run: committed.run, ok: true }
-  } catch (caught: unknown) {
-    const detail = caught instanceof Error ? caught.message : String(caught)
-    const attemptedRun = updateJournalStep(
+  }
+
+  const store = createStackMutationJournalStore(hooks.env)
+  const scopeKey = transactionPrintScopeKey(run.specId, run.runId, step.id)
+
+  let effectResult: Awaited<ReturnType<typeof dispatchPhysicalPrintEffect>>['effectResult']
+  let dispatchedRun: JournalRunRecord
+  try {
+    const dispatched = await dispatchPhysicalPrintEffect({
       run,
       stepIndex,
-      { attempts: prevAttempts + 1 },
-      {},
-      hooks.env.now(),
-    )
-    return haltStep(
-      attemptedRun,
+      step,
+      prevAttempts,
+      copies,
+      endpoint,
+      zpl,
+      printer,
+      store,
+      scopeKey,
+      hooks,
+    })
+    effectResult = dispatched.effectResult
+    dispatchedRun = dispatched.dispatchedRun
+  } catch (caught: unknown) {
+    return handlePrintClaimConflict({ run, stepIndex, scopeKey, store, caught, hooks, haltStep })
+  }
+
+  const receiptToken = {
+    scopeKey: effectResult.record.scopeKey,
+    attemptId: effectResult.record.attemptId,
+    revision: effectResult.record.revision,
+  }
+  if (effectResult.outcome === 'rejected') {
+    const halted = await haltStep(
+      dispatchedRun,
       stepIndex,
       false,
-      `Label print failed (${detail}). JD Edwards updates remain confirmed; retry to reprint without re-posting.`,
+      effectResult.message ?? 'Label print failed before sending.',
       hooks,
     )
+    await bestEffortReleaseTerminalRecord({ store, token: receiptToken, env: hooks.env })
+    return halted
   }
+  if (effectResult.outcome === 'uncertain') {
+    return haltStep(
+      dispatchedRun,
+      stepIndex,
+      true,
+      effectResult.message ?? 'Label print was not confirmed.',
+      hooks,
+      receiptToken,
+    )
+  }
+  return commitConfirmedPrintStep({
+    dispatchedRun,
+    stepIndex,
+    step,
+    copies,
+    output: effectResult.output,
+    message: effectResult.message,
+    store,
+    receiptToken,
+    hooks,
+    haltStep,
+  })
 }

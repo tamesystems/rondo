@@ -32,7 +32,7 @@ Cohesive, subpath-oriented JD Edwards EnterpriseOne SDK. Install `@tamesystems/j
 
 ### Durable Mutation Safety (`@tamesystems/durable-effects`, JDE-Agnostic)
 
-- `@tamesystems/jde/durable` — Zero-dep atomic claim + revision-checked settlement journal kernel (`runDurableEffect`, `reconcileAttempt`, `runDurableSteps`) and single-record draft durability (`DraftStore`, `submitDurably`, `runDurableDraftEffect`, `isNotSentError`), with fail-closed `best-effort` mutation guard and corrupt-record quarantine.
+- `@tamesystems/jde/durable` — Zero-dep atomic claim + revision-checked settlement journal kernel (`runDurableEffect`, `reconcileAttempt`, `attestAttempt`, `releaseTerminalRecord`, `JournalStore.list(prefix)`) and single-record draft durability (`DraftStore`, `submitDurably`, `runDurableDraftEffect`, `isNotSentError`), with fail-closed `best-effort` mutation guard and corrupt-record quarantine.
 - `@tamesystems/jde/durable/node-sqlite` — Built-in `node:sqlite` (`WAL` + `FULL`, `durability: 'strict'`).
 - `@tamesystems/jde/durable/indexeddb` — Origin-scoped `namespace` + `durability: 'strict'` IndexedDB + Web Lock.
 - `@tamesystems/jde/durable/expo-sqlite` _(optional peer `expo-sqlite >=54.0.0`)_ — SQLite `WAL` + `FULL` (labeled `best-effort` until device matrix sign-off).

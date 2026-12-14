@@ -179,9 +179,9 @@ const CLAIMED_ATTEMPT_RUNTIME_BRAND: symbol = Symbol.for(
 )
 
 /**
- * Active durable attempt minted by `runDurableEffect` or `runDurableSteps` strictly AFTER
- * committing a `'pending'` checkpoint. Mutation dispatchers accept `ClaimedAttempt` so
- * remote writes cannot bypass durable claiming at compile time or runtime.
+ * Active durable attempt minted by `runDurableEffect` strictly AFTER committing a `'pending'`
+ * checkpoint. Mutation dispatchers accept `ClaimedAttempt` so remote writes cannot bypass
+ * durable claiming at compile time or runtime.
  *
  * @public
  */
@@ -192,7 +192,7 @@ export interface ClaimedAttempt<Payload = unknown> extends JournalRecord<Payload
 
 /**
  * Runtime guard verifying that `value` is a live `'pending'` `ClaimedAttempt` minted by
- * `runDurableEffect` or `runDurableSteps` (rejecting plain-object lookalikes).
+ * `runDurableEffect` (rejecting plain-object lookalikes).
  *
  * @public
  */
@@ -272,7 +272,7 @@ export interface JournalStore {
   readonly durability: DurabilityTier
   /**
    * Optional backend-scoped active-dispatch ownership port used by `runDurableEffect`,
-   * `runDurableSteps`, `reconcileAttempt`, and `attestAttempt`.
+   * `reconcileAttempt`, and `attestAttempt`.
    */
   readonly ownership?: JournalDispatchOwnership | undefined
   /**
@@ -283,6 +283,15 @@ export interface JournalStore {
   read<Payload = unknown, Output = unknown>(
     scopeKey: string,
   ): Promise<JournalRecord<Payload, Output> | null>
+  /**
+   * Lists persisted records whose `scopeKey` starts with `prefix` (or all records when
+   * `prefix` is omitted or empty), sorted deterministically by `scopeKey`.
+   * Undecodable or unknown-version records matching `prefix` MUST be returned with
+   * `status: 'quarantined'` rather than skipped or discarded.
+   */
+  list<Payload = unknown, Output = unknown>(
+    prefix?: string,
+  ): Promise<readonly JournalRecord<Payload, Output>[]>
   /**
    * Atomically claims `scopeKey` by persisting a `'pending'` record before dispatch.
    * Rejects with `AttemptConflictError` if an unresolved/quarantined record exists or

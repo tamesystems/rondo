@@ -113,6 +113,9 @@ function reopenSharedMemoryStore(backing: MemoryJournalStore): JournalStore {
       syncIn(scopeKey)
       return fresh.read<Payload, Output>(scopeKey)
     },
+    list<Payload = unknown, Output = unknown>(prefix = '') {
+      return backing.list<Payload, Output>(prefix)
+    },
     async claim<Payload = unknown, Output = unknown>(req: Parameters<JournalStore['claim']>[0]) {
       syncIn(req.scopeKey)
       const res = await fresh.claim<Payload, Output>(req as never)

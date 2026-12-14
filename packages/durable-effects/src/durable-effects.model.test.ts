@@ -164,6 +164,7 @@ function wrapFaultInjectableStore(inner: JournalStore): {
     store: {
       durability: inner.durability,
       read: inner.read.bind(inner),
+      list: inner.list.bind(inner),
       async claim<Payload = unknown, Output = unknown>(req: Parameters<JournalStore['claim']>[0]) {
         if (wrapper.failNextClaim) {
           wrapper.failNextClaim = false

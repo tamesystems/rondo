@@ -22,6 +22,7 @@ import {
   type InvokeBindingResult,
 } from './invoke-binding.ts'
 import {
+  bestEffortReleaseTerminalRecord,
   createStackMutationJournalStore,
   createUniqueToken,
 } from './mutation-checkpoint-journal.ts'
@@ -197,9 +198,13 @@ async function haltStepRun(
     {
       status: isUnknown ? 'uncertain' : 'rejected',
       message,
-      ...(tokenPatch?.scopeKey !== undefined ? { scopeKey: tokenPatch.scopeKey } : {}),
-      ...(tokenPatch?.attemptId !== undefined ? { attemptId: tokenPatch.attemptId } : {}),
-      ...(tokenPatch?.revision !== undefined ? { revision: tokenPatch.revision } : {}),
+      ...(isUnknown
+        ? {
+            ...(tokenPatch?.scopeKey !== undefined ? { scopeKey: tokenPatch.scopeKey } : {}),
+            ...(tokenPatch?.attemptId !== undefined ? { attemptId: tokenPatch.attemptId } : {}),
+            ...(tokenPatch?.revision !== undefined ? { revision: tokenPatch.revision } : {}),
+          }
+        : { attemptId: undefined, revision: undefined }),
     },
     { status: isUnknown ? 'paused_unconfirmed' : 'paused_failed', currentStepIndex: stepIndex },
     hooks.env.now(),
@@ -292,11 +297,19 @@ async function settleConfirmedOrchestrationStep(options: {
   readonly reply: unknown
   readonly extracted: unknown
   readonly message: string
+  readonly store: JournalStore
+  readonly receiptToken: {
+    readonly scopeKey: string
+    readonly attemptId: string
+    readonly revision: string
+  }
   readonly hooks: TransactionExecutionHooks
 }): Promise<{ readonly run: JournalRunRecord; readonly ok: boolean }> {
-  const { dispatchedRun, stepIndex, step, reply, extracted, message, hooks } = options
-  // JD Edwards confirmed success: any post-reply state/settlement error MUST halt as `paused_unconfirmed`
-  // (never `paused_failed`) so resuming can never double-dispatch an already-confirmed step.
+  const { dispatchedRun, stepIndex, step, reply, extracted, message, store, receiptToken, hooks } =
+    options
+  // JD Edwards confirmed success: retain the 'confirmed' receipt until the parent run commits.
+  // Any post-reply commit error leaves the 'confirmed' receipt intact for recovery instead of
+  // demoting a confirmed write into an unrecoverable uncertain state.
   try {
     if (step.targetStateKey !== undefined && step.targetStateKey.trim() !== '') {
       hooks.onApplyTargetState(step.targetStateKey, extracted)
@@ -308,13 +321,14 @@ async function settleConfirmedOrchestrationStep(options: {
     const succeeded = updateJournalStep(
       dispatchedRun,
       stepIndex,
-      { status: 'confirmed', message },
+      { status: 'confirmed', attemptId: undefined, revision: undefined, message },
       { currentStepIndex: stepIndex + 1, stepOutputs: nextOutputs },
       hooks.env.now(),
     )
     const committed = await commitJournalRunAsync(succeeded, hooks.env, {
       expectedRevision: dispatchedRun.revision,
     })
+    await bestEffortReleaseTerminalRecord({ store, token: receiptToken, env: hooks.env })
     hooks.onRunUpdated(committed.run, committed.activeRuns)
     return { run: committed.run, ok: true }
   } catch (caught: unknown) {
@@ -323,7 +337,7 @@ async function settleConfirmedOrchestrationStep(options: {
       dispatchedRun,
       stepIndex,
       true,
-      `EnterpriseOne confirmed this step, but saving the local journal failed (${detail}). Verify in JD Edwards before continuing.`,
+      `EnterpriseOne confirmed this step, but saving the local journal failed (${detail}). Receipt retained for automatic recovery.`,
       hooks,
     )
   }
@@ -385,7 +399,7 @@ async function executeOrchestrationStep(
         payload: frozenPayload,
       },
       allowBestEffortMutations: hooks.env.mutationDurability === 'accept-best-effort',
-      retainTerminal: false,
+      retainTerminal: true,
       clock: hooks.env.now,
       createId: () => createUniqueToken('txs-rev'),
       isRejectedError: isThrownNotSentRejection,
@@ -431,14 +445,22 @@ async function executeOrchestrationStep(
     return handleStepClaimConflict(run, stepIndex, scopeKey, store, caught, hooks)
   }
 
+  const receiptToken = {
+    scopeKey: effectResult.record.scopeKey,
+    attemptId: effectResult.record.attemptId,
+    revision: effectResult.record.revision,
+  }
+
   if (effectResult.outcome === 'rejected') {
-    return haltStepRun(
+    const halted = await haltStepRun(
       dispatchedRun,
       stepIndex,
       false,
       effectResult.message ?? 'EnterpriseOne rejected this step.',
       hooks,
     )
+    await bestEffortReleaseTerminalRecord({ store, token: receiptToken, env: hooks.env })
+    return halted
   }
   if (effectResult.outcome === 'uncertain') {
     return haltStepRun(
@@ -447,11 +469,7 @@ async function executeOrchestrationStep(
       true,
       effectResult.message ?? 'EnterpriseOne did not confirm this step.',
       hooks,
-      {
-        scopeKey: effectResult.record.scopeKey,
-        attemptId: effectResult.record.attemptId,
-        revision: effectResult.record.revision,
-      },
+      receiptToken,
     )
   }
   return settleConfirmedOrchestrationStep({
@@ -461,8 +479,102 @@ async function executeOrchestrationStep(
     reply: effectResult.output.reply,
     extracted: effectResult.output.extracted,
     message: effectResult.message ?? 'OK',
+    store,
+    receiptToken,
     hooks,
   })
+}
+
+function patchRunBlobRef(
+  run: JournalRunRecord,
+  ref: JournalBlobRef,
+  patch: Partial<JournalBlobRef>,
+): readonly JournalBlobRef[] {
+  return run.blobRefs.map((entry) =>
+    entry.stepId === ref.stepId && entry.blobId === ref.blobId ? { ...entry, ...patch } : entry,
+  )
+}
+
+async function settleSingleUploadedBlob(options: {
+  readonly dispatchedRun: JournalRunRecord
+  readonly stepIndex: number
+  readonly ref: JournalBlobRef
+  readonly store: JournalStore
+  readonly uploadedCount: number
+  readonly hooks: TransactionExecutionHooks
+  readonly uploadEffect: Awaited<ReturnType<typeof runDurableEffect>>
+}): Promise<{ readonly run: JournalRunRecord; readonly ok: boolean; readonly uploaded: boolean }> {
+  const { dispatchedRun, stepIndex, ref, store, uploadedCount, hooks, uploadEffect } = options
+  const receiptToken = {
+    scopeKey: uploadEffect.record.scopeKey,
+    attemptId: uploadEffect.record.attemptId,
+    revision: uploadEffect.record.revision,
+  }
+  if (uploadEffect.outcome === 'uncertain') {
+    // Keep staged bytes intact in blobStore until upload confirmation or explicit discard!
+    const uncertainRefs = patchRunBlobRef(dispatchedRun, ref, {
+      status: 'uncertain',
+      scopeKey: receiptToken.scopeKey,
+      attemptId: receiptToken.attemptId,
+      revision: receiptToken.revision,
+      message: uploadEffect.message ?? 'Media Object upload was not confirmed.',
+    })
+    const halted = await haltStepRun(
+      { ...dispatchedRun, blobRefs: uncertainRefs },
+      stepIndex,
+      true,
+      uploadEffect.message ?? 'Media Object upload was not confirmed.',
+      hooks,
+      receiptToken,
+    )
+    return { ...halted, uploaded: false }
+  }
+  if (uploadEffect.outcome === 'rejected') {
+    const rejectedRefs = patchRunBlobRef(dispatchedRun, ref, {
+      status: 'rejected',
+      scopeKey: undefined,
+      attemptId: undefined,
+      revision: undefined,
+      message: uploadEffect.message ?? 'Media Object upload failed.',
+    })
+    const halted = await haltStepRun(
+      { ...dispatchedRun, blobRefs: rejectedRefs },
+      stepIndex,
+      uploadedCount > 0,
+      uploadEffect.message ?? 'Media Object upload failed.',
+      hooks,
+    )
+    await bestEffortReleaseTerminalRecord({ store, token: receiptToken, env: hooks.env })
+    return { ...halted, uploaded: false }
+  }
+  // Commit uploaded: true FIRST before deleting staged bytes or releasing the 'confirmed' receipt!
+  const nextRefs = patchRunBlobRef(dispatchedRun, ref, {
+    uploaded: true,
+    status: 'confirmed',
+    scopeKey: undefined,
+    attemptId: undefined,
+    revision: undefined,
+    message: uploadEffect.message,
+  })
+  const committedRun = updateJournalStep(
+    dispatchedRun,
+    stepIndex,
+    {
+      status: 'pending',
+      scopeKey: undefined,
+      attemptId: undefined,
+      revision: undefined,
+    },
+    { blobRefs: nextRefs },
+    hooks.env.now(),
+  )
+  const committed = await commitJournalRunAsync(committedRun, hooks.env, {
+    expectedRevision: dispatchedRun.revision,
+  })
+  await hooks.blobStore.remove(ref.blobId)
+  await bestEffortReleaseTerminalRecord({ store, token: receiptToken, env: hooks.env })
+  hooks.onRunUpdated(committed.run, committed.activeRuns)
+  return { run: committed.run, ok: true, uploaded: true }
 }
 
 async function uploadSingleTransactionBlob(options: {
@@ -479,7 +591,14 @@ async function uploadSingleTransactionBlob(options: {
   const { currentRun, stepIndex, step, ref, keyValues, store, uploadedCount, hooks } = options
   const stored = await hooks.blobStore.get(ref.blobId)
   if (stored === undefined) {
-    return { run: currentRun, ok: true, uploaded: false }
+    const halted = await haltStepRun(
+      currentRun,
+      stepIndex,
+      uploadedCount > 0,
+      `Staged attachment "${ref.fileName}" is missing from local storage and cannot be uploaded.`,
+      hooks,
+    )
+    return { ...halted, uploaded: false }
   }
   const blobScopeKey = transactionBlobScopeKey(
     currentRun.specId,
@@ -487,6 +606,7 @@ async function uploadSingleTransactionBlob(options: {
     step.id,
     ref.blobId,
   )
+  let dispatchedRun = currentRun
   const uploadEffect = await runDurableEffect({
     store,
     scopeKey: blobScopeKey,
@@ -499,11 +619,45 @@ async function uploadSingleTransactionBlob(options: {
       moKey: keyValues,
     },
     allowBestEffortMutations: hooks.env.mutationDurability === 'accept-best-effort',
-    retainTerminal: false,
+    retainTerminal: true,
     clock: hooks.env.now,
     createId: () => createUniqueToken('txb-rev'),
     isRejectedError: isThrownNotSentRejection,
-    dispatch: async () => {
+    dispatch: async (attempt) => {
+      const nextRefs = patchRunBlobRef(currentRun, ref, {
+        status: 'pending',
+        scopeKey: attempt.scopeKey,
+        attemptId: attempt.attemptId,
+        revision: attempt.revision,
+        message: undefined,
+      })
+      const claimedRun = updateJournalStep(
+        currentRun,
+        stepIndex,
+        {
+          status: 'pending',
+          scopeKey: attempt.scopeKey,
+          attemptId: attempt.attemptId,
+          revision: attempt.revision,
+          message: undefined,
+        },
+        { status: 'running', currentStepIndex: stepIndex, blobRefs: nextRefs },
+        hooks.env.now(),
+      )
+      try {
+        const committed = await commitJournalRunAsync(claimedRun, hooks.env, {
+          expectedRevision: currentRun.revision,
+        })
+        dispatchedRun = committed.run
+        hooks.onRunUpdated(committed.run, committed.activeRuns)
+      } catch (commitError: unknown) {
+        return {
+          outcome: 'rejected',
+          dispatch: 'not-sent',
+          error: commitError,
+          message: commitError instanceof Error ? commitError.message : String(commitError),
+        }
+      }
       options.markRemoteAttempted()
       const uploaded = await uploadMediaObjectFile(hooks.e1.client, {
         moStructure: step.structure,
@@ -535,44 +689,16 @@ async function uploadSingleTransactionBlob(options: {
       }
     },
   })
-  if (uploadEffect.outcome === 'uncertain') {
-    const halted = await haltStepRun(
-      currentRun,
-      stepIndex,
-      true,
-      uploadEffect.message ?? 'Media Object upload was not confirmed.',
-      hooks,
-      {
-        scopeKey: uploadEffect.record.scopeKey,
-        attemptId: uploadEffect.record.attemptId,
-        revision: uploadEffect.record.revision,
-      },
-    )
-    return { ...halted, uploaded: false }
-  }
-  if (uploadEffect.outcome === 'rejected') {
-    const halted = await haltStepRun(
-      currentRun,
-      stepIndex,
-      uploadedCount > 0,
-      uploadEffect.message ?? 'Media Object upload failed.',
-      hooks,
-    )
-    return { ...halted, uploaded: false }
-  }
-  await hooks.blobStore.remove(ref.blobId)
-  const nextRefs = currentRun.blobRefs.map((entry) =>
-    entry.stepId === ref.stepId && entry.blobId === ref.blobId
-      ? { ...entry, uploaded: true }
-      : entry,
-  )
-  const committed = await commitJournalRunAsync(
-    { ...currentRun, blobRefs: nextRefs, updatedAt: hooks.env.now() },
-    hooks.env,
-    { expectedRevision: currentRun.revision },
-  )
-  hooks.onRunUpdated(committed.run, committed.activeRuns)
-  return { run: committed.run, ok: true, uploaded: true }
+
+  return settleSingleUploadedBlob({
+    dispatchedRun,
+    stepIndex,
+    ref,
+    store,
+    uploadedCount,
+    hooks,
+    uploadEffect,
+  })
 }
 
 function mediaUploadSuccessMessage(uploadedCount: number, structure: string): string {
@@ -593,7 +719,9 @@ async function commitStartedMediaUploadStep(
     {
       status: 'pending',
       attempts: prevAttempts + 1,
-      attemptId: createUniqueToken('txm'),
+      scopeKey: undefined,
+      attemptId: undefined,
+      revision: undefined,
       message: undefined,
     },
     { status: 'running', currentStepIndex: stepIndex },
@@ -625,7 +753,10 @@ async function executeMediaUploadStep(
     return haltStepRun(run, stepIndex, false, message, hooks)
   }
 
-  let uploadedCount = 0
+  const alreadyUploaded = run.blobRefs.filter(
+    (ref) => ref.stepId === step.id && ref.uploaded,
+  ).length
+  let uploadedCount = alreadyUploaded
   let remoteUploadAttempted = false
   try {
     for (const ref of pendingRefs) {
@@ -738,10 +869,18 @@ export async function executeJournalRun(
     const stepRec = run.steps[i]
     const hasInFlightUnit =
       stepRec?.subUnits?.some((u) => u.status === 'uncertain' || isJournalStepInFlight(u)) === true
+    const hasInFlightBlob = run.blobRefs.some(
+      (ref) =>
+        ref.stepId === step.id &&
+        !ref.uploaded &&
+        (ref.status === 'uncertain' ||
+          (ref.status === 'pending' && typeof ref.attemptId === 'string' && ref.attemptId !== '')),
+    )
     if (
       (stepRec !== undefined &&
         (stepRec.status === 'uncertain' || isJournalStepInFlight(stepRec))) ||
-      hasInFlightUnit
+      hasInFlightUnit ||
+      hasInFlightBlob
     ) {
       const halted = await haltStepRun(
         run,

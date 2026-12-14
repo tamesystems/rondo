@@ -127,7 +127,12 @@ import {
   uploadSessionNativeAttachmentFile,
 } from './session-attachments.ts'
 import { retrySessionFailedBulkRows, runSessionBulkAction } from './session-bulk.ts'
-import type { SessionControllerHost } from './session-controller-host.ts'
+import type {
+  RunWorkOptions,
+  SessionControllerHost,
+  SessionWorkKind,
+  SessionWorkTicket,
+} from './session-controller-host.ts'
 import {
   isSessionBusyPhase,
   sessionPhaseOf,
@@ -366,10 +371,6 @@ function sameOperatingContext(a: HostOperatingContext, b: HostOperatingContext):
   )
 }
 
-function matchesOwnerIdentity(recordOwner: string | undefined, activeOwner: string): boolean {
-  return recordOwner === undefined || recordOwner === '' || recordOwner === activeOwner
-}
-
 export class StackSession {
   #spec: StackSpec | undefined
   #e1: EnterpriseOne | undefined
@@ -418,6 +419,9 @@ export class StackSession {
   #checkpointHydrationPromise: Promise<void> | undefined
   #acknowledgingReconcileToken: string | undefined
   #offlineQueue: readonly OfflineQueueEntry[] = []
+  #offlineHydration: 'idle' | 'hydrating' | 'ready' | 'error' = 'idle'
+  #offlineReadError: string | undefined
+  #offlineHydrationPromise: Promise<void> | undefined
   #journalRuns: readonly JournalRunRecord[] = []
   #activeSnapshots = new Map<string, ActiveReadSnapshot>()
   #offlineSnapshotNeedsFreshness = false
@@ -484,28 +488,12 @@ export class StackSession {
       setStateRecord: (next) => {
         this.#state = next
       },
-      getRunSeq: () => this.#runSeq,
-      nextRunSeq: () => {
-        this.#runSeq += 1
-        return this.#runSeq
-      },
       nextActivitySeq: () => this.#activitySeq + 1,
       nextTxSeq: () => {
         this.#txSeq += 1
         return this.#txSeq
       },
-      setBusy: (busy) => {
-        if (busy) {
-          this.#transitionPhase({ type: 'START_WORK' })
-        } else {
-          const phase = sessionPhaseOf(this.#fsm)
-          if (phase === 'bulkRunning') {
-            this.#transitionPhase({ type: 'FINISH_BULK' })
-          } else if (phase === 'running') {
-            this.#transitionPhase({ type: 'FINISH_WORK' })
-          }
-        }
-      },
+      runWork: (kind, fn, options) => this.#runWork(kind, fn, options),
       getNotice: () => this.#notice,
       setNotice: (notice) => {
         this.#notice = notice
@@ -543,8 +531,12 @@ export class StackSession {
       notify: () => this.#onChange(),
       revokePreviewBlobUrl: (stateKey) => this.#revokePreviewBlobUrl(stateKey),
       recordActivity: (entry) => this.#recordActivity(entry),
-      transitionPhase: (event) => this.#transitionPhase(event),
       preflightMutationGate: (options) => this.#preflightMutationGate(options),
+      awaitHydration: async () => {
+        await this.#awaitCheckpointHydration()
+        await this.#awaitJournalHydration()
+        await this.#awaitOfflineHydration()
+      },
       clearOfflineSnapshotGuard: () => {
         this.#clearOfflineSnapshotGuard()
       },
@@ -603,6 +595,64 @@ export class StackSession {
     return result.accepted
   }
 
+  /**
+   * Executes foreground (`'work'`) or bulk (`'bulk'`) asynchronous work under strict FSM control.
+   *
+   * - Refuses to start when `tryTransitionSessionFsm` rejects `START_WORK` / `START_BULK`
+   *   (for example while reconciling or while another foreground/bulk task is already running).
+   * - Guarantees `FINISH_WORK` / `FINISH_BULK` (or `REQUIRE_RECONCILE` if `ticket.requireReconcile()`
+   *   was called) in `finally` whenever the ticket is still current.
+   * - Gates all post-await state/notice/activity writes through `ticket.commit(fn)`.
+   */
+  #workTransitionEvents(kind: SessionWorkKind): {
+    readonly start: SessionControlEvent
+    readonly finish: SessionControlEvent
+  } {
+    if (kind === 'bulk') {
+      return { start: { type: 'START_BULK' }, finish: { type: 'FINISH_BULK' } }
+    }
+    return { start: { type: 'START_WORK' }, finish: { type: 'FINISH_WORK' } }
+  }
+
+  async #runWork<T>(
+    kind: SessionWorkKind,
+    fn: (ticket: SessionWorkTicket) => Promise<T>,
+    options?: RunWorkOptions<T>,
+  ): Promise<T | undefined> {
+    const events = this.#workTransitionEvents(kind)
+    if (this.#disposed || !this.#transitionPhase(events.start)) {
+      return options?.onRejected?.()
+    }
+
+    const epoch = this.#sessionEpoch
+    const runSeq = options?.advanceRunSeq === false ? this.#runSeq : ++this.#runSeq
+    let needsReconcile = false
+
+    const isCurrent = (): boolean =>
+      !this.#disposed && this.#sessionEpoch === epoch && this.#runSeq === runSeq
+
+    const ticket: SessionWorkTicket = {
+      kind,
+      epoch,
+      runSeq,
+      isCurrent,
+      commit: <R>(apply: () => R): R | undefined => (isCurrent() ? apply() : undefined),
+      requireReconcile: () => {
+        needsReconcile = true
+      },
+    }
+
+    this.#onChange()
+    try {
+      return await fn(ticket)
+    } finally {
+      if (isCurrent()) {
+        this.#transitionPhase(needsReconcile ? { type: 'REQUIRE_RECONCILE' } : events.finish)
+        this.#onChange()
+      }
+    }
+  }
+
   #promptConfirm(options: {
     readonly title: string
     readonly message: string
@@ -614,7 +664,9 @@ export class StackSession {
     const expectedEpoch = this.#sessionEpoch
     const expectedStateRevision = this.#stateRevision
     const expectedSpec = this.#spec
-    this.#transitionPhase({ type: 'PROMPT_CONFIRM' })
+    if (!this.#transitionPhase({ type: 'PROMPT_CONFIRM' })) {
+      return
+    }
     this.#pendingConfirm = {
       title: options.title,
       message: options.message,
@@ -944,6 +996,9 @@ export class StackSession {
     this.#checkpointHydrationPromise = undefined
     this.#acknowledgingReconcileToken = undefined
     this.#offlineQueue = []
+    this.#offlineHydration = 'idle'
+    this.#offlineReadError = undefined
+    this.#offlineHydrationPromise = undefined
     this.#journalRuns = []
     this.#activeSnapshots.clear()
     this.#offlineSnapshotNeedsFreshness = false
@@ -1029,7 +1084,7 @@ export class StackSession {
     }
     this.#startCheckpointHydration(scopeId, expectedEpoch)
     void this.#checkBulkRecovery(scopeId, expectedEpoch)
-    void this.#hydrateOfflineQueue(scopeId, expectedEpoch)
+    this.#startOfflineHydration(scopeId, expectedEpoch)
     this.#startJournalHydration(scopeId, expectedEpoch)
   }
 
@@ -1577,11 +1632,7 @@ export class StackSession {
         return
       }
       if (syncCheck.runs.every((run) => run.status !== 'running')) {
-        const visible = syncCheck.runs.filter(
-          (run) =>
-            run.status === 'paused_unconfirmed' ||
-            matchesOwnerIdentity(run.ownerIdentity, this.#activeHostIdentity),
-        )
+        const visible = syncCheck.runs
         this.#journalRuns = visible
         this.#journalHydration = 'ready'
         this.#journalCorruptMessage = undefined
@@ -1622,11 +1673,7 @@ export class StackSession {
       ) {
         return
       }
-      const visible = recovered.filter(
-        (run) =>
-          run.status === 'paused_unconfirmed' ||
-          matchesOwnerIdentity(run.ownerIdentity, this.#activeHostIdentity),
-      )
+      const visible = recovered
       this.#journalRuns = visible
       this.#journalHydration = 'ready'
       this.#journalCorruptMessage = undefined
@@ -1662,6 +1709,7 @@ export class StackSession {
   ): Promise<JournalRunRecord | undefined> {
     await this.#awaitCheckpointHydration()
     await this.#awaitJournalHydration()
+    await this.#awaitOfflineHydration()
     return runSessionTransaction(this.#host, transactionId, options)
   }
 
@@ -1773,41 +1821,45 @@ export class StackSession {
     if (binding === undefined) {
       return false
     }
-    const myRun = this.#runSeq
-    this.#transitionPhase({ type: 'START_WORK' })
-    this.#onChange()
-    try {
-      const reply = await fetchDataServiceNextPage(e1.client, cursor.href)
-      if (myRun !== this.#runSeq) {
-        return false
-      }
-      const nextRows: unknown = extractResult(binding, reply)
-      const existing = Array.isArray(this.#state[rowsPath])
-        ? (this.#state[rowsPath] as unknown[])
-        : []
-      const appended = Array.isArray(nextRows)
-        ? [...existing, ...(nextRows as unknown[])]
-        : existing
-      this.#state = { ...this.#state, [rowsPath]: appended }
-      const nextHref = extractNextPageHref(reply)
-      if (nextHref !== undefined) {
-        this.#nextPageLinks.set(rowsPath, { bindingKey: cursor.bindingKey, href: nextHref })
-      } else {
-        this.#nextPageLinks.delete(rowsPath)
-      }
-      this.#transitionPhase({ type: 'FINISH_WORK' })
-      this.#onChange()
-      return true
-    } catch (caught: unknown) {
-      this.#transitionPhase({ type: 'FINISH_WORK' })
-      this.#notice = {
-        status: 'failure',
-        headline: 'Could not load next page',
-        guidance: caught instanceof Error ? caught.message : String(caught),
-      }
-      this.#onChange()
-      return false
-    }
+    const loaded = await this.#runWork<boolean>(
+      'work',
+      async (ticket) => {
+        try {
+          const reply = await fetchDataServiceNextPage(e1.client, cursor.href)
+          const applied = ticket.commit(() => {
+            const nextRows: unknown = extractResult(binding, reply)
+            const existing = Array.isArray(this.#state[rowsPath])
+              ? (this.#state[rowsPath] as unknown[])
+              : []
+            const appended = Array.isArray(nextRows)
+              ? [...existing, ...(nextRows as unknown[])]
+              : existing
+            this.#state = { ...this.#state, [rowsPath]: appended }
+            const nextHref = extractNextPageHref(reply)
+            if (nextHref !== undefined) {
+              this.#nextPageLinks.set(rowsPath, { bindingKey: cursor.bindingKey, href: nextHref })
+            } else {
+              this.#nextPageLinks.delete(rowsPath)
+            }
+            this.#onChange()
+            return true
+          })
+          return applied === true
+        } catch (caught: unknown) {
+          ticket.commit(() => {
+            this.#notice = {
+              status: 'failure',
+              headline: 'Could not load next page',
+              guidance: caught instanceof Error ? caught.message : String(caught),
+            }
+            this.#onChange()
+          })
+          return false
+        }
+      },
+      { advanceRunSeq: false, onRejected: () => false },
+    )
+    return loaded === true
   }
 
   /** Reads native JD Edwards Media Object (`F00165`) notes and attachments directly via AIS. */
@@ -2110,21 +2162,53 @@ export class StackSession {
     return await this.#executeReconcileQuery(e1, checkpoint, recSpec, queryBinding)
   }
 
+  #markOfflineReadError(message: string): void {
+    this.#offlineHydration = 'error'
+    this.#offlineReadError = message
+    this.#notice = {
+      status: 'unknown',
+      headline: 'Offline outbox could not be read — writes blocked',
+      guidance: message,
+    }
+    this.#transitionPhase({ type: 'REQUIRE_RECONCILE' })
+    this.#onChange()
+  }
+
+  #startOfflineHydration(specId: string, expectedEpoch: number): void {
+    this.#offlineHydration = 'hydrating'
+    this.#offlineReadError = undefined
+    this.#offlineHydrationPromise = this.#hydrateOfflineQueue(specId, expectedEpoch)
+  }
+
+  async #awaitOfflineHydration(): Promise<void> {
+    const scopeId = this.#effectScopeId()
+    if (this.#offlineHydration === 'idle' && scopeId !== '') {
+      this.#startOfflineHydration(scopeId, this.#sessionEpoch)
+    }
+    if (this.#offlineHydration === 'hydrating' && this.#offlineHydrationPromise !== undefined) {
+      await this.#offlineHydrationPromise
+    }
+  }
+
   async #hydrateOfflineQueue(specId: string, expectedEpoch: number): Promise<void> {
     try {
       const entries = await readOfflineQueueAsync(specId, this.#env)
-      if (
-        !this.#disposed &&
-        this.#effectScopeId() === specId &&
-        this.#sessionEpoch === expectedEpoch
-      ) {
-        this.#offlineQueue = entries.filter((entry) =>
-          matchesOwnerIdentity(entry.ownerIdentity, this.#activeHostIdentity),
-        )
-        this.#onChange()
+      if (!this.#isCurrentScopeEpoch(specId, expectedEpoch)) {
+        return
       }
-    } catch {
-      // Storage read errors are already surfaced fail-closed by checkpoint and journal hydration.
+      this.#offlineQueue = entries
+      this.#offlineHydration = 'ready'
+      this.#offlineReadError = undefined
+      this.#onChange()
+    } catch (caught: unknown) {
+      if (!this.#isCurrentScopeEpoch(specId, expectedEpoch)) {
+        return
+      }
+      this.#markOfflineReadError(
+        caught instanceof Error
+          ? caught.message
+          : 'Durable offline outbox storage could not be read. Writes are blocked until storage recovers.',
+      )
     }
   }
 
@@ -2137,11 +2221,15 @@ export class StackSession {
     inputs: Readonly<Record<string, BindingExpr>>,
     item?: Record<string, unknown>,
   ): Promise<boolean> {
+    await this.#awaitOfflineHydration()
     return enqueueSessionOfflineMutation(this.#host, bindingKey, inputs, item)
   }
 
   /** Drains queued offline mutations in FIFO order under the unified safety gate & station lock. */
   async syncOfflineQueue(): Promise<OfflineSyncResult> {
+    await this.#awaitCheckpointHydration()
+    await this.#awaitJournalHydration()
+    await this.#awaitOfflineHydration()
     return syncSessionOfflineQueue(this.#host)
   }
 
@@ -2289,16 +2377,20 @@ export class StackSession {
         () => readBulkLedgerAsync(specId, this.#env),
         this.#env,
       )
-    } catch {
+    } catch (caught: unknown) {
+      if (!this.#isCurrentScopeEpoch(specId, expectedEpoch)) {
+        return
+      }
+      this.#markCheckpointReadError(
+        caught instanceof Error
+          ? caught.message
+          : 'Durable bulk recovery storage could not be read. Writes are blocked until storage recovers.',
+      )
       return
     }
-    if (
-      recovered !== undefined &&
-      !this.#disposed &&
-      this.#effectScopeId() === specId &&
-      this.#sessionEpoch === expectedEpoch
-    ) {
+    if (recovered !== undefined && this.#isCurrentScopeEpoch(specId, expectedEpoch)) {
       this.#recoveredBulk = recovered
+      this.#transitionPhase({ type: 'REQUIRE_RECONCILE' })
       this.#onChange()
     }
   }
@@ -2411,6 +2503,9 @@ export class StackSession {
     this.#acknowledgingReconcileToken = undefined
     this.#recoveredBulk = undefined
     this.#offlineQueue = []
+    this.#offlineHydration = 'idle'
+    this.#offlineReadError = undefined
+    this.#offlineHydrationPromise = undefined
     this.#journalRuns = []
     this.#journalHydration = 'idle'
     this.#journalCorruptMessage = undefined
@@ -3197,6 +3292,7 @@ export class StackSession {
 
   dismissConfirm(): void {
     this.#pendingConfirm = undefined
+    this.#transitionPhase({ type: 'CANCEL_CONFIRM' })
     this.#onChange()
   }
 
@@ -3296,46 +3392,65 @@ export class StackSession {
     return outcome.status === 'success'
   }
 
-  #blockIfReconcilePending(label: string): boolean {
+  #hydrationBlockingNotice(label: string): ExecutionNotice | undefined {
     if (this.#checkpointHydration === 'error') {
-      this.#notice = {
+      return {
         status: 'unknown',
         headline: `Saved checkpoint unreadable — ${label} blocked`,
         guidance:
           this.#checkpointReadError ??
           'Durable checkpoint storage could not be read. Resolve storage errors before sending another write.',
       }
-      this.#onChange()
-      return true
     }
     if (this.#checkpointHydration === 'hydrating') {
-      this.#notice = {
+      return {
         status: 'unknown',
         headline: `Checking saved update checkpoint before running ${label}`,
         guidance:
           'Wait for saved update checkpoint recovery to finish loading before sending a write.',
       }
-      this.#onChange()
-      return true
     }
     if (this.#journalHydration === 'corrupt') {
-      this.#notice = {
+      return {
         status: 'unknown',
         headline: `Transaction journal corrupt — ${label} blocked`,
         guidance:
           this.#journalCorruptMessage ??
           'Durable transaction journal could not be read. Inspect quarantined storage before sending another write.',
       }
-      this.#onChange()
-      return true
     }
     if (this.#journalHydration === 'hydrating') {
-      this.#notice = {
+      return {
         status: 'unknown',
         headline: `Checking saved transaction journal before running ${label}`,
         guidance:
           'Wait for saved transaction recovery state to finish loading before sending a write.',
       }
+    }
+    if (this.#offlineHydration === 'error') {
+      return {
+        status: 'unknown',
+        headline: `Offline outbox unreadable — ${label} blocked`,
+        guidance:
+          this.#offlineReadError ??
+          'Durable offline outbox storage could not be read. Resolve storage errors before sending another write.',
+      }
+    }
+    if (this.#offlineHydration === 'hydrating') {
+      return {
+        status: 'unknown',
+        headline: `Checking offline outbox before running ${label}`,
+        guidance:
+          'Wait for offline outbox recovery state to finish loading before sending a write.',
+      }
+    }
+    return undefined
+  }
+
+  #blockIfReconcilePending(label: string): boolean {
+    const hydrationNotice = this.#hydrationBlockingNotice(label)
+    if (hydrationNotice !== undefined) {
+      this.#notice = hydrationNotice
       this.#onChange()
       return true
     }
@@ -3414,12 +3529,16 @@ export class StackSession {
       readonly payload: ReturnType<typeof buildOrchestrationPayload>
       readonly inputsSummary: string
     },
-    myRun: number,
+    ticket: SessionWorkTicket,
     dispatchedSpecId: string,
     dispatchedOwner: string,
     startedAt: number,
     item?: Record<string, unknown>,
-  ): Promise<boolean> {
+  ): Promise<{
+    readonly ok: boolean
+    readonly outcomeStatus: JdeOutcomeStatus
+    readonly stale: boolean
+  }> {
     const reconcileInputs =
       binding.reconcileBinding?.inputs !== undefined
         ? resolveInputs(binding.reconcileBinding.inputs, this.context(item))
@@ -3440,7 +3559,7 @@ export class StackSession {
     const result = await dispatchPreparedMutation<InvokeBindingReplied>({
       unit,
       env: this.#env,
-      beforeSend: () => !this.#disposed && myRun === this.#runSeq,
+      beforeSend: () => ticket.isCurrent(),
       send: (attempt) =>
         this.#withCloseGuard(true, async () => {
           const invoked = await invokeMutation(e1, binding, unit.resolvedInputs, attempt, {
@@ -3454,87 +3573,91 @@ export class StackSession {
       classify: (invoked) => invoked.outcome,
     })
 
-    const isCurrentScope = !this.#disposed && myRun === this.#runSeq
-    if (!isCurrentScope) {
-      return false
+    if (!ticket.isCurrent()) {
+      return { ok: false, outcomeStatus: 'unknown', stale: true }
     }
 
     if (result.outcome === 'blocked') {
-      this.#notice = {
-        status: 'failure',
-        headline: `${binding.label} blocked before sending`,
-        guidance: result.message,
-      }
-      this.#finishWorkPhase(false)
-      this.#onChange()
-      return false
+      ticket.commit(() => {
+        this.#notice = {
+          status: 'failure',
+          headline: `${binding.label} blocked before sending`,
+          guidance: result.message,
+        }
+        this.#onChange()
+      })
+      return { ok: false, outcomeStatus: 'unknown', stale: false }
     }
 
     if (result.outcome === 'uncertain') {
-      this.#pendingReconcile = result.checkpoint
-      this.#reconcileCheck = INITIAL_RECONCILE_CHECK
-      this.#recordActivity({
-        orchestration: binding.name,
-        label: binding.label,
-        mode: binding.mode,
-        status: 'unknown',
-        durationMs: Math.max(0, this.#env.now() - startedAt),
-        message: result.message,
-        inputsSummary: prepared.inputsSummary,
-      })
-      if (result.value !== undefined) {
-        this.#applyReply(action, binding, result.value.reply, result.value.outcome)
-      } else {
-        this.#notice = {
+      ticket.requireReconcile()
+      ticket.commit(() => {
+        this.#pendingReconcile = result.checkpoint
+        this.#reconcileCheck = INITIAL_RECONCILE_CHECK
+        this.#recordActivity({
+          orchestration: binding.name,
+          label: binding.label,
+          mode: binding.mode,
           status: 'unknown',
-          headline: outcomeHeadline(binding, 'unknown'),
-          guidance: result.message,
+          durationMs: Math.max(0, this.#env.now() - startedAt),
+          message: result.message,
+          inputsSummary: prepared.inputsSummary,
+        })
+        if (result.value !== undefined) {
+          this.#applyReply(action, binding, result.value.reply, result.value.outcome)
+        } else {
+          this.#notice = {
+            status: 'unknown',
+            headline: outcomeHeadline(binding, 'unknown'),
+            guidance: result.message,
+          }
         }
-      }
-      this.#finishWorkPhase(true)
-      this.#onChange()
-      return false
+        this.#onChange()
+      })
+      return { ok: false, outcomeStatus: 'unknown', stale: false }
     }
 
     if (result.outcome === 'rejected') {
-      this.#recordActivity({
-        orchestration: binding.name,
-        label: binding.label,
-        mode: binding.mode,
-        status: 'failure',
-        durationMs: Math.max(0, this.#env.now() - startedAt),
-        message: result.message,
-        inputsSummary: prepared.inputsSummary,
-      })
-      if (result.value !== undefined) {
-        this.#applyReply(action, binding, result.value.reply, result.value.outcome)
-      } else {
-        this.#notice = {
+      ticket.commit(() => {
+        this.#recordActivity({
+          orchestration: binding.name,
+          label: binding.label,
+          mode: binding.mode,
           status: 'failure',
-          headline: outcomeHeadline(binding, 'failure'),
-          guidance: result.message,
+          durationMs: Math.max(0, this.#env.now() - startedAt),
+          message: result.message,
+          inputsSummary: prepared.inputsSummary,
+        })
+        if (result.value !== undefined) {
+          this.#applyReply(action, binding, result.value.reply, result.value.outcome)
+        } else {
+          this.#notice = {
+            status: 'failure',
+            headline: outcomeHeadline(binding, 'failure'),
+            guidance: result.message,
+          }
         }
-      }
-      this.#finishWorkPhase(false)
-      this.#onChange()
-      await this.#afterCallFinished(false, 'failure', binding, action, item)
-      return false
+        this.#onChange()
+      })
+      return { ok: false, outcomeStatus: 'failure', stale: false }
     }
 
-    this.#recordActivity({
-      orchestration: binding.name,
-      label: binding.label,
-      mode: binding.mode,
-      status: 'success',
-      durationMs: Math.max(0, this.#env.now() - startedAt),
-      message: result.message,
-      inputsSummary: prepared.inputsSummary,
-    })
-    const ok = this.#applyReply(action, binding, result.value.reply, result.value.outcome)
-    this.#finishWorkPhase(false)
-    this.#onChange()
-    await this.#afterCallFinished(ok, 'success', binding, action, item)
-    return ok
+    const ok =
+      ticket.commit(() => {
+        this.#recordActivity({
+          orchestration: binding.name,
+          label: binding.label,
+          mode: binding.mode,
+          status: 'success',
+          durationMs: Math.max(0, this.#env.now() - startedAt),
+          message: result.message,
+          inputsSummary: prepared.inputsSummary,
+        })
+        const applied = this.#applyReply(action, binding, result.value.reply, result.value.outcome)
+        this.#onChange()
+        return applied
+      }) === true
+    return { ok, outcomeStatus: 'success', stale: false }
   }
 
   #maybeCacheQueryCallSnapshot(
@@ -3591,15 +3714,18 @@ export class StackSession {
       readonly payload: ReturnType<typeof buildOrchestrationPayload>
       readonly inputsSummary: string
     },
-    myRun: number,
+    ticket: SessionWorkTicket,
     startedAt: number,
-    item?: Record<string, unknown>,
-  ): Promise<boolean> {
+  ): Promise<{
+    readonly ok: boolean
+    readonly outcomeStatus: JdeOutcomeStatus
+    readonly stale: boolean
+  }> {
     const invoked = await this.#withCloseGuard(false, () =>
       invokeQuery(e1, binding, prepared.resolvedInputs, { preparedPayload: prepared.payload }),
     )
-    if (this.#disposed || myRun !== this.#runSeq) {
-      return false
+    if (!ticket.isCurrent()) {
+      return { ok: false, outcomeStatus: 'unknown', stale: true }
     }
     if (invoked.kind === 'thrown') {
       const restored = await this.#maybeRestoreQueryCallSnapshot(
@@ -3608,44 +3734,56 @@ export class StackSession {
         binding,
         prepared.resolvedInputs,
       )
+      if (!ticket.isCurrent()) {
+        return { ok: false, outcomeStatus: 'unknown', stale: true }
+      }
       if (restored) {
-        this.#finishWorkPhase(false)
-        this.#onChange()
-        return true
+        ticket.commit(() => {
+          this.#onChange()
+        })
+        return { ok: true, outcomeStatus: 'success', stale: false }
       }
       const { status, message: guidance } = invoked.thrown
-      this.#recordActivity({
-        orchestration: binding.name,
-        label: binding.label,
-        mode: binding.mode,
-        status,
-        durationMs: Math.max(0, this.#env.now() - startedAt),
-        message: guidance,
-        inputsSummary: prepared.inputsSummary,
+      ticket.commit(() => {
+        this.#recordActivity({
+          orchestration: binding.name,
+          label: binding.label,
+          mode: binding.mode,
+          status,
+          durationMs: Math.max(0, this.#env.now() - startedAt),
+          message: guidance,
+          inputsSummary: prepared.inputsSummary,
+        })
+        this.#notice = { status, headline: outcomeHeadline(binding, status), guidance }
+        this.#onChange()
       })
-      this.#notice = { status, headline: outcomeHeadline(binding, status), guidance }
-      this.#finishWorkPhase(false)
-      this.#onChange()
-      await this.#afterCallFinished(false, status, binding, action, item)
-      return false
+      return { ok: false, outcomeStatus: status, stale: false }
     }
-    this.#recordActivity({
-      orchestration: binding.name,
-      label: binding.label,
-      mode: binding.mode,
-      status: invoked.outcome.status,
-      durationMs: Math.max(0, this.#env.now() - startedAt),
-      message: invoked.outcome.message,
-      inputsSummary: prepared.inputsSummary,
-    })
-    const ok = this.#applyReply(action, binding, invoked.reply, invoked.outcome)
-    if (ok) {
-      this.#maybeCacheQueryCallSnapshot(e1, action, binding, prepared.resolvedInputs, invoked.reply)
-    }
-    this.#finishWorkPhase(false)
-    this.#onChange()
-    await this.#afterCallFinished(ok, invoked.outcome.status, binding, action, item)
-    return ok
+    const ok =
+      ticket.commit(() => {
+        this.#recordActivity({
+          orchestration: binding.name,
+          label: binding.label,
+          mode: binding.mode,
+          status: invoked.outcome.status,
+          durationMs: Math.max(0, this.#env.now() - startedAt),
+          message: invoked.outcome.message,
+          inputsSummary: prepared.inputsSummary,
+        })
+        const applied = this.#applyReply(action, binding, invoked.reply, invoked.outcome)
+        if (applied) {
+          this.#maybeCacheQueryCallSnapshot(
+            e1,
+            action,
+            binding,
+            prepared.resolvedInputs,
+            invoked.reply,
+          )
+        }
+        this.#onChange()
+        return applied
+      }) === true
+    return { ok, outcomeStatus: invoked.outcome.status, stale: false }
   }
 
   #canExecuteCall(action: CallAction, binding: OrchestrationBinding): boolean {
@@ -3665,12 +3803,6 @@ export class StackSession {
       mode: binding.mode,
       tagFaults,
     })
-  }
-
-  #finishWorkPhase(requiresReconcile: boolean): void {
-    this.#transitionPhase(
-      requiresReconcile ? { type: 'REQUIRE_RECONCILE' } : { type: 'FINISH_WORK' },
-    )
   }
 
   async #afterCallCompleted(
@@ -3714,65 +3846,85 @@ export class StackSession {
     if (binding.mode === 'mutation') {
       await this.#awaitCheckpointHydration()
       await this.#awaitJournalHydration()
+      await this.#awaitOfflineHydration()
     }
     const e1 = this.#e1
     if (!this.#canExecuteCall(action, binding) || e1 === undefined) {
       return false
     }
-    const myRun = ++this.#runSeq
     const dispatchedSpecId = this.#effectScopeId()
     const dispatchedOwner = this.#activeHostIdentity
     const startedAt = this.#env.now()
-    this.#transitionPhase({ type: 'START_WORK' })
-    this.#notice = undefined
-    this.#onChange()
-    const prepared = this.#prepareCallInput(action, binding, item)
-    const limits = validateRepeatingPayloadLimits({
-      binding,
-      payload: prepared.payload,
-      rowCount: prepared.repeatingRows?.length,
-      maxRows: action.maxRows,
-      maxBytes: action.maxBytes,
-    })
-    if (!limits.ok) {
-      this.#notice = {
-        status: 'failure',
-        headline: `${binding.label} blocked — payload too large`,
-        guidance: limits.reason ?? 'Request payload exceeds JD Edwards size limit.',
-      }
-      this.#finishWorkPhase(false)
-      this.#onChange()
+    const outcome = await this.#runWork(
+      'work',
+      async (ticket) => {
+        ticket.commit(() => {
+          this.#notice = undefined
+          this.#onChange()
+        })
+        const prepared = this.#prepareCallInput(action, binding, item)
+        const limits = validateRepeatingPayloadLimits({
+          binding,
+          payload: prepared.payload,
+          rowCount: prepared.repeatingRows?.length,
+          maxRows: action.maxRows,
+          maxBytes: action.maxBytes,
+        })
+        if (!limits.ok) {
+          ticket.commit(() => {
+            this.#notice = {
+              status: 'failure',
+              headline: `${binding.label} blocked — payload too large`,
+              guidance: limits.reason ?? 'Request payload exceeds JD Edwards size limit.',
+            }
+            this.#onChange()
+          })
+          return { ok: false, outcomeStatus: 'unknown' as JdeOutcomeStatus, stale: false }
+        }
+        switch (binding.mode) {
+          case 'mutation': {
+            if (dispatchedSpecId === '') {
+              ticket.commit(() => {
+                this.#notice = {
+                  status: 'failure',
+                  headline: `${binding.label} blocked before sending`,
+                  guidance: 'Active Stack scope is required before sending a JD Edwards mutation.',
+                }
+                this.#onChange()
+              })
+              return { ok: false, outcomeStatus: 'unknown' as JdeOutcomeStatus, stale: false }
+            }
+            return this.#executeMutationCall(
+              e1,
+              action,
+              binding,
+              prepared,
+              ticket,
+              dispatchedSpecId,
+              dispatchedOwner,
+              startedAt,
+              item,
+            )
+          }
+          case 'query':
+            return this.#executeQueryCall(e1, action, binding, prepared, ticket, startedAt)
+          default:
+            return assertNever(binding)
+        }
+      },
+      {
+        onRejected: () => ({
+          ok: false,
+          outcomeStatus: 'unknown' as JdeOutcomeStatus,
+          stale: true,
+        }),
+      },
+    )
+    if (outcome === undefined || outcome.stale) {
       return false
     }
-    switch (binding.mode) {
-      case 'mutation': {
-        if (dispatchedSpecId === '') {
-          this.#notice = {
-            status: 'failure',
-            headline: `${binding.label} blocked before sending`,
-            guidance: 'Active Stack scope is required before sending a JD Edwards mutation.',
-          }
-          this.#finishWorkPhase(false)
-          this.#onChange()
-          return false
-        }
-        return this.#executeMutationCall(
-          e1,
-          action,
-          binding,
-          prepared,
-          myRun,
-          dispatchedSpecId,
-          dispatchedOwner,
-          startedAt,
-          item,
-        )
-      }
-      case 'query':
-        return this.#executeQueryCall(e1, action, binding, prepared, myRun, startedAt, item)
-      default:
-        return assertNever(binding)
-    }
+    await this.#afterCallFinished(outcome.ok, outcome.outcomeStatus, binding, action, item)
+    return outcome.ok
   }
 
   #requestConfirmation(
@@ -3841,7 +3993,7 @@ export class StackSession {
     script: StackScript,
     specRef: StackSpec,
     e1Ref: EnterpriseOne,
-    myRun: number,
+    ticket: SessionWorkTicket,
     scopeId: string,
     ownerIdentity: string,
     item?: Record<string, unknown>,
@@ -3858,15 +4010,17 @@ export class StackSession {
         item,
         getState: (path) => (path === undefined ? this.#state : readPath(this.#state, path)),
         setState: (key, value) => {
-          if (myRun === this.#runSeq) {
+          ticket.commit(() => {
             this.#state = { ...this.#state, [key]: value }
-          }
+          })
         },
         navigate: (cardId) => {
-          if (myRun === this.#runSeq && this.#spec !== undefined) {
-            this.#currentCardId = cardId
-            this.#triggerOnEnter(this.#spec, cardId)
-          }
+          ticket.commit(() => {
+            if (this.#spec !== undefined) {
+              this.#currentCardId = cardId
+              this.#triggerOnEnter(this.#spec, cardId)
+            }
+          })
         },
         openE1App: e1Ref.openApp,
       }),
@@ -3880,7 +4034,7 @@ export class StackSession {
     inputsSummary: string,
     dispatchedScopeId: string,
     dispatchedOwner: string,
-    myRun: number,
+    ticket: SessionWorkTicket,
     startedAt: number,
     item?: Record<string, unknown>,
   ): Promise<boolean> {
@@ -3901,30 +4055,31 @@ export class StackSession {
     }>({
       unit,
       env: this.#env,
-      beforeSend: () => !this.#disposed && myRun === this.#runSeq,
+      beforeSend: () => ticket.isCurrent(),
       send: () =>
         this.#invokeConfinedScript(
           script,
           specRef,
           e1Ref,
-          myRun,
+          ticket,
           dispatchedScopeId,
           dispatchedOwner,
           item,
         ),
       classify: (result) => result,
     })
-    if (this.#disposed || myRun !== this.#runSeq) {
+    if (!ticket.isCurrent()) {
       return false
     }
     if (dispatched.outcome === 'blocked') {
-      this.#notice = {
-        status: 'failure',
-        headline: `${script.label} blocked before sending`,
-        guidance: dispatched.message,
-      }
-      this.#finishWorkPhase(false)
-      this.#onChange()
+      ticket.commit(() => {
+        this.#notice = {
+          status: 'failure',
+          headline: `${script.label} blocked before sending`,
+          guidance: dispatched.message,
+        }
+        this.#onChange()
+      })
       return false
     }
     let status: JdeOutcomeStatus
@@ -3932,27 +4087,31 @@ export class StackSession {
       status = 'success'
     } else if (dispatched.outcome === 'uncertain') {
       status = 'unknown'
-      this.#pendingReconcile = dispatched.checkpoint
-      this.#reconcileCheck = INITIAL_RECONCILE_CHECK
+      ticket.requireReconcile()
     } else {
       status = 'failure'
     }
-    this.#recordActivity({
-      orchestration: `script:${script.label}`,
-      label: script.label,
-      mode: 'script',
-      status,
-      durationMs: Math.max(0, this.#env.now() - startedAt),
-      message: dispatched.message,
-      inputsSummary,
+    ticket.commit(() => {
+      if (dispatched.outcome === 'uncertain') {
+        this.#pendingReconcile = dispatched.checkpoint
+        this.#reconcileCheck = INITIAL_RECONCILE_CHECK
+      }
+      this.#recordActivity({
+        orchestration: `script:${script.label}`,
+        label: script.label,
+        mode: 'script',
+        status,
+        durationMs: Math.max(0, this.#env.now() - startedAt),
+        message: dispatched.message,
+        inputsSummary,
+      })
+      this.#notice = {
+        status,
+        headline: outcomeHeadline({ label: script.label } as OrchestrationBinding, status),
+        guidance: dispatched.message,
+      }
+      this.#onChange()
     })
-    this.#notice = {
-      status,
-      headline: outcomeHeadline({ label: script.label } as OrchestrationBinding, status),
-      guidance: dispatched.message,
-    }
-    this.#finishWorkPhase(status === 'unknown')
-    this.#onChange()
     return status === 'success'
   }
 
@@ -3961,71 +4120,87 @@ export class StackSession {
     if (script.mutates === true) {
       await this.#awaitCheckpointHydration()
       await this.#awaitJournalHydration()
+      await this.#awaitOfflineHydration()
     }
     if (!this.#canExecuteScript(script, inputsSummary) || !this.#spec || !this.#e1) {
       return false
     }
-    const myRun = ++this.#runSeq
     const startedAt = this.#env.now()
     const specRef = this.#spec
     const e1Ref = this.#e1
     const dispatchedScopeId = this.#effectScopeId()
     const dispatchedOwner = this.#activeHostIdentity
-    this.#transitionPhase({ type: 'START_WORK' })
-    this.#notice = undefined
-    this.#onChange()
-    if (script.mutates === true) {
-      if (dispatchedScopeId === '') {
-        this.#notice = {
-          status: 'failure',
-          headline: `${script.label} blocked before sending`,
-          guidance: 'Active Stack scope is required before running a mutating Stack script.',
+    const ok = await this.#runWork<boolean>(
+      'work',
+      async (ticket) => {
+        ticket.commit(() => {
+          this.#notice = undefined
+          this.#onChange()
+        })
+        if (script.mutates === true) {
+          if (dispatchedScopeId === '') {
+            ticket.commit(() => {
+              this.#notice = {
+                status: 'failure',
+                headline: `${script.label} blocked before sending`,
+                guidance: 'Active Stack scope is required before running a mutating Stack script.',
+              }
+              this.#onChange()
+            })
+            return false
+          }
+          return this.#executeMutatingScript(
+            script,
+            specRef,
+            e1Ref,
+            inputsSummary,
+            dispatchedScopeId,
+            dispatchedOwner,
+            ticket,
+            startedAt,
+            item,
+          )
         }
-        this.#finishWorkPhase(false)
-        this.#onChange()
-        return false
-      }
-      return this.#executeMutatingScript(
-        script,
-        specRef,
-        e1Ref,
-        inputsSummary,
-        dispatchedScopeId,
-        dispatchedOwner,
-        myRun,
-        startedAt,
-        item,
-      )
-    }
-    const result = await this.#invokeConfinedScript(
-      script,
-      specRef,
-      e1Ref,
-      myRun,
-      dispatchedScopeId,
-      dispatchedOwner,
-      item,
+        const result = await this.#invokeConfinedScript(
+          script,
+          specRef,
+          e1Ref,
+          ticket,
+          dispatchedScopeId,
+          dispatchedOwner,
+          item,
+        )
+        if (!ticket.isCurrent()) {
+          return false
+        }
+        if (result.status === 'unknown') {
+          ticket.requireReconcile()
+        }
+        ticket.commit(() => {
+          this.#recordActivity({
+            orchestration: `script:${script.label}`,
+            label: script.label,
+            mode: 'script',
+            status: result.status,
+            durationMs: Math.max(0, this.#env.now() - startedAt),
+            message: result.message,
+            inputsSummary,
+          })
+          this.#notice = {
+            status: result.status,
+            headline: outcomeHeadline(
+              { label: script.label } as OrchestrationBinding,
+              result.status,
+            ),
+            guidance: result.message,
+          }
+          this.#onChange()
+        })
+        return result.status === 'success'
+      },
+      { onRejected: () => false },
     )
-    if (this.#disposed || myRun !== this.#runSeq) {
-      return false
-    }
-    this.#recordActivity({
-      orchestration: `script:${script.label}`,
-      label: script.label,
-      mode: 'script',
-      status: result.status,
-      durationMs: Math.max(0, this.#env.now() - startedAt),
-      message: result.message,
-      inputsSummary,
-    })
-    this.#notice = {
-      status: result.status,
-      headline: outcomeHeadline({ label: script.label } as OrchestrationBinding, result.status),
-      guidance: result.message,
-    }
-    this.#finishWorkPhase(result.status === 'unknown')
-    this.#onChange()
-    return result.status === 'success'
+    return ok === true
   }
 
   #requestScriptConfirmation(
@@ -4200,25 +4375,101 @@ export class StackSession {
       this.#onChange()
       return true
     }
-    try {
-      await printer.printZpl({ label: action.label, zpl, copies, endpoint })
-      this.#state = { ...this.#state, __lastRenderedZpl: zpl }
-      this.#notice = {
-        status: 'success',
-        headline: `Printed "${action.label}"`,
-        guidance: `Sent ${copies} ${copyWord} to Zebra printer${endpoint ? ` (${endpoint})` : ''}.`,
-      }
-      this.#onChange()
-      return true
-    } catch (caught: unknown) {
-      this.#notice = {
-        status: 'failure',
-        headline: `Could not print "${action.label}"`,
-        guidance: caught instanceof Error ? caught.message : String(caught),
-      }
-      this.#onChange()
+    await this.#awaitCheckpointHydration()
+    await this.#awaitJournalHydration()
+    await this.#awaitOfflineHydration()
+    if (
+      !this.#preflightMutationGate({
+        label: action.label,
+        orchestration: `print:${action.label}`,
+        mode: 'mutation',
+      })
+    ) {
       return false
     }
+    const dispatchedScopeId = this.#effectScopeId()
+    const dispatchedOwner = this.#activeHostIdentity
+    const startedAt = this.#env.now()
+    const ok = await this.#runWork<boolean>(
+      'work',
+      async (ticket) => {
+        if (dispatchedScopeId === '') {
+          ticket.commit(() => {
+            this.#notice = {
+              status: 'failure',
+              headline: `Could not print "${action.label}"`,
+              guidance: 'Active Stack scope is required before sending a physical label print.',
+            }
+            this.#onChange()
+          })
+          return false
+        }
+        const unit = createPreparedDispatchUnit({
+          specId: dispatchedScopeId,
+          bindingKey: `print:${action.label}`,
+          orchestration: `print:${action.label}`,
+          label: action.label,
+          inputsSummary: `${copies} ${copyWord}${endpoint ? ` (${endpoint})` : ''}`,
+          resolvedInputs: { copies, ...(endpoint ? { endpoint } : {}) },
+          mappedPayload: { label: action.label, zpl, copies, endpoint },
+          ownerIdentity: dispatchedOwner,
+          now: startedAt,
+        })
+        const dispatched = await dispatchPreparedMutation<{ readonly printed: true }>({
+          unit,
+          env: this.#env,
+          beforeSend: () => ticket.isCurrent(),
+          send: async () => {
+            await printer.printZpl({ label: action.label, zpl, copies, endpoint })
+            return { printed: true }
+          },
+          classify: () => ({
+            status: 'success',
+            message: `Sent ${copies} ${copyWord} to Zebra printer${endpoint ? ` (${endpoint})` : ''}.`,
+          }),
+        })
+        if (!ticket.isCurrent()) {
+          return false
+        }
+        if (dispatched.outcome === 'confirmed') {
+          ticket.commit(() => {
+            this.#state = { ...this.#state, __lastRenderedZpl: zpl }
+            this.#notice = {
+              status: 'success',
+              headline: `Printed "${action.label}"`,
+              guidance: dispatched.message,
+            }
+            this.#onChange()
+          })
+          return true
+        }
+        if (dispatched.outcome === 'uncertain') {
+          ticket.requireReconcile()
+          ticket.commit(() => {
+            this.#pendingReconcile = dispatched.checkpoint
+            this.#reconcileCheck = INITIAL_RECONCILE_CHECK
+            this.#notice = {
+              status: 'unknown',
+              headline: `Print outcome unconfirmed for "${action.label}"`,
+              guidance: dispatched.message,
+            }
+            this.#onChange()
+          })
+          return false
+        }
+        ticket.commit(() => {
+          this.#notice = {
+            status: 'failure',
+            headline: `Could not print "${action.label}"`,
+            guidance: dispatched.message,
+          }
+          this.#onChange()
+        })
+        return false
+      },
+      { onRejected: () => false },
+    )
+    return ok === true
   }
 
   /** Closes the active UBE PDF preview modal/sheet. */
@@ -4567,6 +4818,20 @@ export class StackSession {
     }
   }
 
+  async #awaitHydrationAndPreflight(options: {
+    readonly label: string
+    readonly orchestration: string
+    readonly mode: 'query' | 'mutation' | 'script' | 'app'
+  }): Promise<boolean> {
+    await this.#awaitCheckpointHydration()
+    await this.#awaitJournalHydration()
+    await this.#awaitOfflineHydration()
+    if (this.#disposed) {
+      return false
+    }
+    return this.#preflightMutationGate(options)
+  }
+
   async #executeWriteTag(
     spec: StackSpec,
     action: Extract<StackAction, { type: 'writeTag' }>,
@@ -4575,11 +4840,11 @@ export class StackSession {
     const tagSpec = spec.tags?.[action.tag]
     const label = tagSpec?.label ?? action.tag
     if (
-      !this.#preflightMutationGate({
+      !(await this.#awaitHydrationAndPreflight({
         label: `Write PLC Tag (${label})`,
         orchestration: `tag:${action.tag}`,
         mode: 'app',
-      })
+      }))
     ) {
       return false
     }
@@ -4940,44 +5205,49 @@ export class StackSession {
     binding: QueryBinding,
     resolvedInputs: Readonly<Record<string, unknown>>,
     inputsSummary: string,
-    myEpoch: number,
-    myRun: number,
+    ticket: SessionWorkTicket,
   ): Promise<{ readonly ok: true; readonly reply: unknown } | { readonly ok: false }> {
     const startedAt = this.#env.now()
     const invoked = await invokeQuery(e1, binding, resolvedInputs)
-    if (this.#disposed || this.#sessionEpoch !== myEpoch || myRun !== this.#runSeq) {
+    if (!ticket.isCurrent()) {
       return { ok: false }
     }
     if (invoked.kind === 'thrown') {
+      ticket.commit(() => {
+        this.#recordActivity({
+          orchestration: binding.name,
+          label: `Freshness check (${binding.label})`,
+          mode: 'query',
+          status: invoked.thrown.status,
+          durationMs: Math.max(0, this.#env.now() - startedAt),
+          message: invoked.thrown.message,
+          inputsSummary,
+        })
+        this.#failFreshnessNotice(
+          'Live freshness check failed — update not sent',
+          `${invoked.thrown.message} Refresh live JD Edwards data before retrying.`,
+        )
+      })
+      return { ok: false }
+    }
+    ticket.commit(() => {
       this.#recordActivity({
         orchestration: binding.name,
         label: `Freshness check (${binding.label})`,
         mode: 'query',
-        status: invoked.thrown.status,
+        status: invoked.outcome.status,
         durationMs: Math.max(0, this.#env.now() - startedAt),
-        message: invoked.thrown.message,
+        message: invoked.outcome.message,
         inputsSummary,
       })
-      this.#failFreshnessNotice(
-        'Live freshness check failed — update not sent',
-        `${invoked.thrown.message} Refresh live JD Edwards data before retrying.`,
-      )
-      return { ok: false }
-    }
-    this.#recordActivity({
-      orchestration: binding.name,
-      label: `Freshness check (${binding.label})`,
-      mode: 'query',
-      status: invoked.outcome.status,
-      durationMs: Math.max(0, this.#env.now() - startedAt),
-      message: invoked.outcome.message,
-      inputsSummary,
     })
     if (invoked.outcome.status !== 'success') {
-      this.#failFreshnessNotice(
-        'Live freshness check failed — update not sent',
-        `${invoked.outcome.message} Nothing was posted to JD Edwards.`,
-      )
+      ticket.commit(() => {
+        this.#failFreshnessNotice(
+          'Live freshness check failed — update not sent',
+          `${invoked.outcome.message} Nothing was posted to JD Edwards.`,
+        )
+      })
       return { ok: false }
     }
     return { ok: true, reply: invoked.reply }
@@ -5026,34 +5296,31 @@ export class StackSession {
         'Live JD Edwards verification query is unavailable. Nothing was posted.',
       )
     }
-    const myEpoch = this.#sessionEpoch
-    const myRun = ++this.#runSeq
     const ctx = this.context(item)
     const resolvedInputs = resolveInputs(action.inputs, ctx)
     const stagedRows = extractRowsForCompare(readPath(this.#state, action.stagedRowsPath))
-    const isCurrent = () =>
-      !this.#disposed && this.#sessionEpoch === myEpoch && myRun === this.#runSeq
-    this.#transitionPhase({ type: 'START_WORK' })
-    this.#onChange()
-    let fetched: { readonly ok: true; readonly reply: unknown } | { readonly ok: false }
-    try {
-      fetched = await this.#fetchFreshnessReply(
-        e1,
-        binding,
-        resolvedInputs,
-        summarizeInputs(resolvedInputs),
-        myEpoch,
-        myRun,
-      )
-    } finally {
-      if (isCurrent()) {
-        this.#finishWorkPhase(false)
-      }
-    }
-    if (!isCurrent() || !fetched.ok) {
-      return false
-    }
-    return this.#applyFreshnessResult(action, binding, ctx, stagedRows, fetched.reply)
+    const ok = await this.#runWork<boolean>(
+      'work',
+      async (ticket) => {
+        const fetched = await this.#fetchFreshnessReply(
+          e1,
+          binding,
+          resolvedInputs,
+          summarizeInputs(resolvedInputs),
+          ticket,
+        )
+        if (!fetched.ok) {
+          return false
+        }
+        return (
+          ticket.commit(() =>
+            this.#applyFreshnessResult(action, binding, ctx, stagedRows, fetched.reply),
+          ) === true
+        )
+      },
+      { onRejected: () => false },
+    )
+    return ok === true
   }
 
   async #runSingle(

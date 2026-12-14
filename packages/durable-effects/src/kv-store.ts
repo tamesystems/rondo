@@ -19,6 +19,7 @@ import {
 } from './types.ts'
 
 const DEFAULT_LOCK_PREFIX = 'durable-effects.kv.'
+const KV_KEY_INDEX_SUFFIX = '__durable_effects_kv_keys__'
 
 /**
  * Minimal synchronous or asynchronous key-value storage port accepted by
@@ -30,6 +31,12 @@ export interface KeyValueStorageLike {
   getItem(key: string): string | null | Promise<string | null>
   setItem(key: string, value: string): void | Promise<void>
   removeItem(key: string): void | Promise<void>
+  /** Optional native key enumeration (used by `list(prefix)` when provided). */
+  keys?(): readonly string[] | Promise<readonly string[]>
+  /** Optional Web Storage (`sessionStorage`/`localStorage`) length property. */
+  readonly length?: number | undefined
+  /** Optional Web Storage (`sessionStorage`/`localStorage`) key accessor. */
+  key?(index: number): string | null
 }
 
 /**
@@ -178,6 +185,96 @@ function decodeStoredRecord<Payload, Output>(
   return decodeJournalRecord<Payload, Output>(scopeKey, raw)
 }
 
+function hasNativeKeyEnumeration(storage: KeyValueStorageLike): boolean {
+  return (
+    typeof storage.keys === 'function' ||
+    (typeof storage.length === 'number' && typeof storage.key === 'function')
+  )
+}
+
+function kvIndexKeyFor(lockPrefix: string): string {
+  return `${lockPrefix}${KV_KEY_INDEX_SUFFIX}`
+}
+
+async function readIndexedKeys(
+  storage: KeyValueStorageLike,
+  indexKey: string,
+): Promise<readonly string[]> {
+  const raw = await readRawFromStorage(storage, indexKey)
+  if (raw === null || raw.trim() === '') {
+    return []
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (!Array.isArray(parsed)) {
+      return []
+    }
+    return parsed.filter((item): item is string => typeof item === 'string' && item !== indexKey)
+  } catch {
+    return []
+  }
+}
+
+async function enumerateStorageKeys(
+  storage: KeyValueStorageLike,
+  indexKey: string,
+): Promise<readonly string[]> {
+  if (typeof storage.keys === 'function') {
+    try {
+      const keys = await storage.keys()
+      return keys.filter((key) => key !== indexKey)
+    } catch (cause: unknown) {
+      throw new CheckpointWriteError('Failed to enumerate keys from key-value journal storage.', {
+        cause,
+      })
+    }
+  }
+  if (typeof storage.length === 'number' && typeof storage.key === 'function') {
+    const out: string[] = []
+    for (let i = 0; i < storage.length; i += 1) {
+      const candidate = storage.key(i)
+      if (candidate !== null && candidate !== indexKey) {
+        out.push(candidate)
+      }
+    }
+    return out
+  }
+  return readIndexedKeys(storage, indexKey)
+}
+
+async function updateFallbackKeyIndex(
+  storage: KeyValueStorageLike,
+  mutex: KeyedMutex,
+  indexKey: string,
+  scopeKey: string,
+  action: 'add' | 'remove',
+): Promise<void> {
+  if (hasNativeKeyEnumeration(storage)) {
+    return
+  }
+  await mutex.run(indexKey, async () => {
+    const current = await readIndexedKeys(storage, indexKey)
+    const set = new Set(current)
+    if (action === 'add') {
+      if (set.has(scopeKey)) {
+        return
+      }
+      set.add(scopeKey)
+    } else {
+      if (!set.has(scopeKey)) {
+        return
+      }
+      set.delete(scopeKey)
+    }
+    const next = Array.from(set).sort()
+    if (next.length === 0) {
+      await removeRawFromStorage(storage, indexKey)
+    } else {
+      await writeRawToStorage(storage, indexKey, JSON.stringify(next))
+    }
+  })
+}
+
 /**
  * Adapts a key-value `getItem`/`setItem`/`removeItem` backend into a `'best-effort'`
  * `JournalStore` backed by `@tamesystems/durable-effects`'s proven claim/settle/clear kernel.
@@ -192,6 +289,7 @@ export function createKeyValueJournalStore(options: KeyValueJournalStoreOptions)
   const fallbackMutex = new KeyedMutex()
   const fallbackCounts = new Map<string, number>()
   const lockPrefix = options.lockPrefix ?? DEFAULT_LOCK_PREFIX
+  const indexKey = kvIndexKeyFor(lockPrefix)
   const legacyDecode = options.legacyDecode
   const ownership = createLockManagerDispatchOwnership({
     locks: () => resolveLocks(options.locks),
@@ -232,6 +330,26 @@ export function createKeyValueJournalStore(options: KeyValueJournalStoreOptions)
         return decodeStoredRecord<Payload, Output>(scopeKey, raw, legacyDecode)
       })
     },
+    list<Payload = unknown, Output = unknown>(
+      prefix = '',
+    ): Promise<readonly JournalRecord<Payload, Output>[]> {
+      return runSerialized(indexKey, async (storage) => {
+        if (storage === undefined) {
+          return []
+        }
+        const allKeys = await enumerateStorageKeys(storage, indexKey)
+        const matching = allKeys.filter((key) => key.startsWith(prefix)).sort()
+        const records: JournalRecord<Payload, Output>[] = []
+        for (const key of matching) {
+          const raw = await readRawFromStorage(storage, key)
+          const decoded = decodeStoredRecord<Payload, Output>(key, raw, legacyDecode)
+          if (decoded !== null) {
+            records.push(decoded)
+          }
+        }
+        return records
+      })
+    },
     claim<Payload = unknown, Output = unknown>(
       request: ClaimRequest<Payload>,
     ): Promise<JournalRecord<Payload, Output>> {
@@ -247,6 +365,13 @@ export function createKeyValueJournalStore(options: KeyValueJournalStoreOptions)
         const next = computeClaimRecord<Payload, Output>(existing, request)
         const encoded = serializeCheckedRecord(request.scopeKey, next)
         await writeRawToStorage(storage, request.scopeKey, encoded)
+        await updateFallbackKeyIndex(
+          storage,
+          getMutexFor(storage, fallbackMutex),
+          indexKey,
+          request.scopeKey,
+          'add',
+        )
         return next
       })
     },
@@ -287,6 +412,13 @@ export function createKeyValueJournalStore(options: KeyValueJournalStoreOptions)
           clearOptions?.allowQuarantined === true,
         )
         await removeRawFromStorage(storage, scopeKey)
+        await updateFallbackKeyIndex(
+          storage,
+          getMutexFor(storage, fallbackMutex),
+          indexKey,
+          scopeKey,
+          'remove',
+        )
       })
     },
   }
@@ -318,6 +450,27 @@ export function createLayeredJournalStore(
         return found
       }
       return legacy.read<Payload, Output>(scopeKey)
+    },
+    async list<Payload = unknown, Output = unknown>(
+      prefix = '',
+    ): Promise<readonly JournalRecord<Payload, Output>[]> {
+      const [primaryRecords, legacyRecords] = await Promise.all([
+        primary.list<Payload, Output>(prefix),
+        legacy.list<Payload, Output>(prefix),
+      ])
+      const byScope = new Map<string, JournalRecord<Payload, Output>>()
+      for (const rec of legacyRecords) {
+        byScope.set(rec.scopeKey, rec)
+      }
+      for (const rec of primaryRecords) {
+        byScope.set(rec.scopeKey, rec)
+      }
+      return Array.from(byScope.values()).sort((a, b) => {
+        if (a.scopeKey < b.scopeKey) {
+          return -1
+        }
+        return a.scopeKey > b.scopeKey ? 1 : 0
+      })
     },
     async claim<Payload = unknown, Output = unknown>(
       request: ClaimRequest<Payload>,

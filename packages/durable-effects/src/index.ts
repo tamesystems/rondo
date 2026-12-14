@@ -29,20 +29,17 @@ export {
 export {
   attestAttempt,
   reconcileAttempt,
+  releaseTerminalRecord,
   runDurableEffect,
-  runDurableSteps,
   type AttestAttemptOptions,
   type AttestAttemptResult,
   type AttestVerdict,
   type DispatchResult,
   type DurableEffectResult,
-  type DurableStepContext,
-  type DurableStepDefinition,
-  type DurableStepsResult,
   type ReconcileAttemptOptions,
   type ReconcileAttemptResult,
+  type ReleaseTerminalRecordOptions,
   type RunDurableEffectOptions,
-  type RunDurableStepsOptions,
 } from './kernel.ts'
 
 export {

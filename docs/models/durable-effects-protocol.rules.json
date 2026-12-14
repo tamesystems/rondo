@@ -165,37 +165,37 @@
   },
   "citations": {
     "canClaim": [
-      "packages/durable-effects/src/kernel.ts#runDurableEffect:498-568",
+      "packages/durable-effects/src/kernel.ts#runDurableEffect:449-517",
       "packages/durable-effects/src/internal-utils.ts#isBlockingStatus:20-22",
       "packages/durable-effects/src/internal-utils.ts#computeClaimRecord:78-123"
     ],
     "ownsPendingA": [
-      "packages/durable-effects/src/kernel.ts#runDurableEffect:498-568",
+      "packages/durable-effects/src/kernel.ts#runDurableEffect:449-517",
       "packages/durable-effects/src/internal-utils.ts#computeSettledRecord:126-177"
     ],
     "ownsPendingB": [
-      "packages/durable-effects/src/kernel.ts#runDurableEffect:498-568",
+      "packages/durable-effects/src/kernel.ts#runDurableEffect:449-517",
       "packages/durable-effects/src/internal-utils.ts#computeSettledRecord:126-177"
     ],
     "canSettleA": [
-      "packages/durable-effects/src/kernel.ts#runDurableEffect:498-568",
+      "packages/durable-effects/src/kernel.ts#runDurableEffect:449-517",
       "packages/durable-effects/src/internal-utils.ts#computeSettledRecord:126-177"
     ],
     "canSettleB": [
-      "packages/durable-effects/src/kernel.ts#runDurableEffect:498-568",
+      "packages/durable-effects/src/kernel.ts#runDurableEffect:449-517",
       "packages/durable-effects/src/internal-utils.ts#computeSettledRecord:126-177"
     ],
     "canReconcile": [
-      "packages/durable-effects/src/kernel.ts#reconcileAttempt:738-756",
-      "packages/durable-effects/src/kernel.ts#attestAttempt:785-861"
+      "packages/durable-effects/src/kernel.ts#reconcileAttempt:689-707",
+      "packages/durable-effects/src/kernel.ts#attestAttempt:736-812"
     ],
     "canReconcileAbsent": [
-      "packages/durable-effects/src/kernel.ts#reconcileAttempt:738-756",
-      "packages/durable-effects/src/kernel.ts#attestAttempt:785-861"
+      "packages/durable-effects/src/kernel.ts#reconcileAttempt:689-707",
+      "packages/durable-effects/src/kernel.ts#attestAttempt:736-812"
     ],
-    "canQuarantine": "packages/durable-effects/src/types.ts#decodeJournalRecord:490-519",
+    "canQuarantine": "packages/durable-effects/src/types.ts#decodeJournalRecord:499-528",
     "canClearQuarantined": [
-      "packages/durable-effects/src/kernel.ts#attestAttempt:785-861",
+      "packages/durable-effects/src/kernel.ts#attestAttempt:736-812",
       "packages/durable-effects/src/internal-utils.ts#assertCanClearRecord:184-213"
     ],
     "canClearSettled": "packages/durable-effects/src/internal-utils.ts#assertCanClearRecord:184-213",
@@ -205,20 +205,20 @@
     "settleRejectedA": "packages/durable-effects/src/internal-utils.ts#computeSettledRecord:126-177",
     "settleUncertainA": "packages/durable-effects/src/internal-utils.ts#computeSettledRecord:126-177",
     "settleUncertainRemoteCommitA": "packages/durable-effects/src/internal-utils.ts#computeSettledRecord:126-177",
-    "settleWriteFailA": "packages/durable-effects/src/kernel.ts#runDurableEffect:498-568",
-    "crashA": "packages/durable-effects/src/kernel.ts#runDurableEffect:498-568",
-    "crashRemoteCommitA": "packages/durable-effects/src/kernel.ts#runDurableEffect:498-568",
+    "settleWriteFailA": "packages/durable-effects/src/kernel.ts#runDurableEffect:449-517",
+    "crashA": "packages/durable-effects/src/kernel.ts#runDurableEffect:449-517",
+    "crashRemoteCommitA": "packages/durable-effects/src/kernel.ts#runDurableEffect:449-517",
     "settleConfirmedB": "packages/durable-effects/src/internal-utils.ts#computeSettledRecord:126-177",
     "settleRejectedB": "packages/durable-effects/src/internal-utils.ts#computeSettledRecord:126-177",
     "settleUncertainB": "packages/durable-effects/src/internal-utils.ts#computeSettledRecord:126-177",
     "settleUncertainRemoteCommitB": "packages/durable-effects/src/internal-utils.ts#computeSettledRecord:126-177",
-    "settleWriteFailB": "packages/durable-effects/src/kernel.ts#runDurableEffect:498-568",
-    "crashB": "packages/durable-effects/src/kernel.ts#runDurableEffect:498-568",
-    "crashRemoteCommitB": "packages/durable-effects/src/kernel.ts#runDurableEffect:498-568",
-    "reconcileConfirmed": "packages/durable-effects/src/kernel.ts#reconcileAttempt:738-756",
-    "reconcileAbsent": "packages/durable-effects/src/kernel.ts#reconcileAttempt:738-756",
-    "reconcileUnknown": "packages/durable-effects/src/kernel.ts#reconcileAttempt:738-756",
-    "quarantineRecord": "packages/durable-effects/src/types.ts#buildQuarantinedRecord:387-406",
+    "settleWriteFailB": "packages/durable-effects/src/kernel.ts#runDurableEffect:449-517",
+    "crashB": "packages/durable-effects/src/kernel.ts#runDurableEffect:449-517",
+    "crashRemoteCommitB": "packages/durable-effects/src/kernel.ts#runDurableEffect:449-517",
+    "reconcileConfirmed": "packages/durable-effects/src/kernel.ts#reconcileAttempt:689-707",
+    "reconcileAbsent": "packages/durable-effects/src/kernel.ts#reconcileAttempt:689-707",
+    "reconcileUnknown": "packages/durable-effects/src/kernel.ts#reconcileAttempt:689-707",
+    "quarantineRecord": "packages/durable-effects/src/types.ts#buildQuarantinedRecord:396-415",
     "clearRecord": "packages/durable-effects/src/internal-utils.ts#assertCanClearRecord:184-213"
   },
   "rules": [

@@ -100,6 +100,17 @@ function createFakeIdbHarness(): FakeIdbHarness & { readonly forceReleaseLocks: 
             const backing = stores.get(targetName) ?? harness.records
             let aborted = false
             const staged = new Map(backing)
+            let pendingReadOps = 0
+            const finishReadOp = () => {
+              pendingReadOps -= 1
+              if (mode === 'readonly' && !aborted && pendingReadOps === 0) {
+                queueMicrotask(() => {
+                  if (!aborted && pendingReadOps === 0) {
+                    tx.oncomplete?.({})
+                  }
+                })
+              }
+            }
 
             const tx: IndexedDbTransactionLike = {
               oncomplete: null,
@@ -114,6 +125,7 @@ function createFakeIdbHarness(): FakeIdbHarness & { readonly forceReleaseLocks: 
               objectStore(): IndexedDbObjectStoreLike {
                 return {
                   get(key: string): IndexedDbRequestLike<unknown> {
+                    pendingReadOps += 1
                     const req: IndexedDbRequestLike<unknown> = {
                       result: staged.get(key),
                       onsuccess: null,
@@ -121,11 +133,20 @@ function createFakeIdbHarness(): FakeIdbHarness & { readonly forceReleaseLocks: 
                     }
                     queueMicrotask(() => {
                       req.onsuccess?.({})
-                      if (mode === 'readonly' && !aborted) {
-                        queueMicrotask(() => {
-                          tx.oncomplete?.({})
-                        })
-                      }
+                      finishReadOp()
+                    })
+                    return req
+                  },
+                  getAllKeys(): IndexedDbRequestLike<readonly unknown[]> {
+                    pendingReadOps += 1
+                    const req: IndexedDbRequestLike<readonly unknown[]> = {
+                      result: Array.from(staged.keys()),
+                      onsuccess: null,
+                      onerror: null,
+                    }
+                    queueMicrotask(() => {
+                      req.onsuccess?.({})
+                      finishReadOp()
                     })
                     return req
                   },

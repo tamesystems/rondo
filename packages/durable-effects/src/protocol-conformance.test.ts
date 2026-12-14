@@ -73,6 +73,9 @@ function createMemoryBackend(): BackendFixture {
         }
         return restarted.read<Payload, Output>(scopeKey)
       },
+      list<Payload = unknown, Output = unknown>(prefix = '') {
+        return mem.list<Payload, Output>(prefix)
+      },
       async claim<Payload = unknown, Output = unknown>(req: Parameters<JournalStore['claim']>[0]) {
         const raw = mem.snapshotRaw(req.scopeKey)
         if (raw !== undefined) {
@@ -673,6 +676,7 @@ describe('durable-effects model-driven protocol trace conformance (native-confor
         durability: base.durability,
         ownership: base.ownership,
         read: (k) => base.read(k),
+        list: (p) => base.list(p),
         claim: (req) => base.claim(req),
         settle: (req) => base.settle({ ...req, status: 'rejected' }),
         clear: (k, r, o) => base.clear(k, r, o),
@@ -709,6 +713,7 @@ describe('durable-effects model-driven protocol trace conformance (native-confor
         durability: base.durability,
         ownership: base.ownership,
         read: (k) => base.read(k),
+        list: (p) => base.list(p),
         claim: (req) => base.claim(req),
         settle: (req) => base.settle({ ...req, nextRevision: req.expectedRevision }),
         clear: (k, r, o) => base.clear(k, r, o),
@@ -746,6 +751,7 @@ describe('durable-effects model-driven protocol trace conformance (native-confor
         durability: base.durability,
         ownership: undefined,
         read: (k) => base.read(k),
+        list: (p) => base.list(p),
         claim: (req) => base.claim(req),
         settle: (req) => base.settle(req),
         clear: (k, r, o) => base.clear(k, r, o),

@@ -26,7 +26,7 @@ import {
   type BulkLedgerPayload,
 } from './mutation-checkpoint-journal.ts'
 import { buildOrchestrationPayload } from './payload.ts'
-import type { SessionControllerHost } from './session-controller-host.ts'
+import type { SessionControllerHost, SessionWorkTicket } from './session-controller-host.ts'
 import {
   buildBulkConfirmPrompt,
   formatBulkSuccessGuidance,
@@ -73,10 +73,10 @@ async function dispatchQueryBulkRow(
   bulk: TableBulkActionSpec,
   binding: QueryBinding,
   row: Readonly<Record<string, unknown>>,
-  myRun: number,
+  ticket: SessionWorkTicket,
 ): Promise<BulkRowDispatchOutcome> {
   const e1 = host.getEnterpriseOne()
-  if (host.isDisposed() || e1 === undefined || myRun !== host.getRunSeq()) {
+  if (!ticket.isCurrent() || e1 === undefined) {
     return {
       kind: 'rejected',
       message: 'Session changed before sending.',
@@ -88,9 +88,9 @@ async function dispatchQueryBulkRow(
   const payload = buildOrchestrationPayload(binding, resolvedInputs)
   const startedAt = host.env.now()
   const invoked = await invokeQuery(e1, binding, resolvedInputs, { preparedPayload: payload })
-  const staleView = host.isDisposed() || myRun !== host.getRunSeq()
+  const staleView = !ticket.isCurrent()
   if (invoked.kind === 'replied') {
-    if (!staleView) {
+    ticket.commit(() => {
       host.setLastResponse(invoked.reply)
       host.recordActivity({
         orchestration: binding.name,
@@ -101,7 +101,7 @@ async function dispatchQueryBulkRow(
         message: invoked.outcome.message,
         inputsSummary: summarizeInputs(resolvedInputs),
       })
-    }
+    })
     if (invoked.outcome.status === 'success') {
       return {
         kind: 'confirmed',
@@ -116,7 +116,7 @@ async function dispatchQueryBulkRow(
       staleView,
     }
   }
-  if (!staleView) {
+  ticket.commit(() => {
     host.recordActivity({
       orchestration: binding.name,
       label: bulk.label,
@@ -126,7 +126,7 @@ async function dispatchQueryBulkRow(
       message: invoked.thrown.message,
       inputsSummary: summarizeInputs(resolvedInputs),
     })
-  }
+  })
   return {
     kind: 'rejected',
     message: invoked.thrown.message,
@@ -196,7 +196,7 @@ async function dispatchDurableBulkRow(options: {
   readonly total: number
   readonly succeeded: number
   readonly failed: number
-  readonly myRun: number
+  readonly ticket: SessionWorkTicket
 }): Promise<BulkRowDispatchOutcome> {
   const {
     host,
@@ -211,10 +211,10 @@ async function dispatchDurableBulkRow(options: {
     total,
     succeeded,
     failed,
-    myRun,
+    ticket,
   } = options
   const e1 = host.getEnterpriseOne()
-  if (host.isDisposed() || e1 === undefined || myRun !== host.getRunSeq()) {
+  if (!ticket.isCurrent() || e1 === undefined) {
     return {
       kind: 'rejected',
       message: 'Session changed before sending.',
@@ -251,7 +251,7 @@ async function dispatchDurableBulkRow(options: {
       createId: () => createUniqueToken('bl-rev'),
       isRejectedError: isThrownNotSentRejection,
       dispatch: async (attempt): Promise<DispatchResult<InvokeBindingReplied>> => {
-        if (host.isDisposed() || myRun !== host.getRunSeq()) {
+        if (!ticket.isCurrent()) {
           abortedBeforeSend = true
           return {
             outcome: 'rejected',
@@ -269,19 +269,21 @@ async function dispatchDurableBulkRow(options: {
         return bindingResultToDispatchResult(invoked)
       },
     })
-    const staleView = host.isDisposed() || myRun !== host.getRunSeq()
-    if (!abortedBeforeSend && !staleView) {
-      if (hasReply) {
-        host.setLastResponse(capturedReply)
-      }
-      host.recordActivity({
-        orchestration: binding.name,
-        label: bulk.label,
-        mode: binding.mode,
-        status: effectOutcomeToActivityStatus(effectResult.outcome),
-        durationMs: Math.max(0, host.env.now() - startedAt),
-        message: effectResult.message ?? '',
-        inputsSummary,
+    const staleView = !ticket.isCurrent()
+    if (!abortedBeforeSend) {
+      ticket.commit(() => {
+        if (hasReply) {
+          host.setLastResponse(capturedReply)
+        }
+        host.recordActivity({
+          orchestration: binding.name,
+          label: bulk.label,
+          mode: binding.mode,
+          status: effectOutcomeToActivityStatus(effectResult.outcome),
+          durationMs: Math.max(0, host.env.now() - startedAt),
+          message: effectResult.message ?? '',
+          inputsSummary,
+        })
       })
     }
     return projectDurableBulkEffectResult({
@@ -297,7 +299,7 @@ async function dispatchDurableBulkRow(options: {
   }
 }
 
-async function finishBulkDone(
+function finishBulkDone(
   host: SessionControllerHost,
   bulk: TableBulkActionSpec,
   total: number,
@@ -305,8 +307,7 @@ async function finishBulkDone(
   failed: number,
   outcomes: readonly BulkRowOutcome[],
   onSuccessClear?: () => void,
-): Promise<void> {
-  host.setBusy(false)
+): { readonly notice: ExecutionNotice; readonly runOnSuccess: boolean } {
   host.setBulkProgress(undefined)
   const notice: ExecutionNotice = {
     status: failed === 0 ? 'success' : 'failure',
@@ -334,12 +335,9 @@ async function finishBulkDone(
     onSuccessClear?.()
   }
   host.notify()
-  if (failed === 0 && bulk.onSuccess && bulk.onSuccess.length > 0) {
-    await host.runActions(bulk.onSuccess)
-    if (host.getNotice() === undefined) {
-      host.setNotice(notice)
-      host.notify()
-    }
+  return {
+    notice,
+    runOnSuccess: failed === 0 && bulk.onSuccess !== undefined && bulk.onSuccess.length > 0,
   }
 }
 
@@ -354,7 +352,6 @@ function finishBulkStopped(
   outcomes: readonly BulkRowOutcome[],
   stoppedLedger: BulkLedgerRecord,
 ): void {
-  host.setBusy(false)
   host.setBulkProgress(undefined)
   host.setRecoveredBulk(stoppedLedger)
   host.setBulkSummary({
@@ -384,7 +381,6 @@ function finishBulkBlocked(
   message: string,
   outcomes: readonly BulkRowOutcome[],
 ): void {
-  host.setBusy(false)
   host.setBulkProgress(undefined)
   host.setBulkSummary(
     outcomes.length > 0 && failed > 0
@@ -419,13 +415,13 @@ function handleBulkRowOutcome(options: {
   readonly row: Readonly<Record<string, unknown>>
   readonly rowIndex: number
   readonly total: number
-  readonly myRun: number
+  readonly ticket: SessionWorkTicket
   readonly res: BulkRowDispatchOutcome
   readonly state: BulkRunLoopState
 }): 'continue' | 'stop' {
-  const { host, bulk, row, rowIndex, total, myRun, res, state } = options
+  const { host, bulk, row, rowIndex, total, ticket, res, state } = options
   if (res.kind === 'blocked') {
-    if (!host.isDisposed() && myRun === host.getRunSeq()) {
+    ticket.commit(() => {
       finishBulkBlocked(
         host,
         bulk,
@@ -436,12 +432,13 @@ function handleBulkRowOutcome(options: {
         res.message,
         state.outcomes,
       )
-    }
+    })
     return 'stop'
   }
   if (res.kind === 'uncertain') {
     state.outcomes.push({ rowIndex, row, status: 'unknown', message: res.message })
-    if (!res.staleView) {
+    ticket.requireReconcile()
+    ticket.commit(() => {
       finishBulkStopped(
         host,
         bulk,
@@ -453,7 +450,7 @@ function handleBulkRowOutcome(options: {
         state.outcomes,
         res.ledger,
       )
-    }
+    })
     return 'stop'
   }
   if (res.kind === 'confirmed') {
@@ -471,13 +468,13 @@ function handleBulkRowOutcome(options: {
 
 async function runLockedBulk(
   host: SessionControllerHost,
+  ticket: SessionWorkTicket,
   specId: string,
   bulk: TableBulkActionSpec,
   binding: OrchestrationBinding,
   rows: readonly Readonly<Record<string, unknown>>[],
   onSuccessClear?: () => void,
-): Promise<void> {
-  const myRun = host.nextRunSeq()
+): Promise<{ readonly notice: ExecutionNotice; readonly runOnSuccess: boolean } | undefined> {
   const store = createStackMutationJournalStore(host.env)
   const scopeKey = bulkLedgerScopeKey(specId)
   const ownerIdentity = host.getActiveHostIdentity()
@@ -486,26 +483,27 @@ async function runLockedBulk(
     failed: 0,
     outcomes: [],
   }
-  host.setBusy(true)
-  host.setNotice(undefined)
-  host.setBulkSummary(undefined)
-  host.setRecoveredBulk(undefined)
-  host.setBulkProgress({
-    label: bulk.label,
-    completed: 0,
-    total: rows.length,
-    succeeded: 0,
-    failed: 0,
+  ticket.commit(() => {
+    host.setNotice(undefined)
+    host.setBulkSummary(undefined)
+    host.setRecoveredBulk(undefined)
+    host.setBulkProgress({
+      label: bulk.label,
+      completed: 0,
+      total: rows.length,
+      succeeded: 0,
+      failed: 0,
+    })
+    host.notify()
   })
-  host.notify()
 
   for (let i = 0; i < rows.length; i += 1) {
     const row = rows[i]
     if (row === undefined) {
       continue
     }
-    if (host.isDisposed() || myRun !== host.getRunSeq()) {
-      return
+    if (!ticket.isCurrent()) {
+      return undefined
     }
     const res =
       binding.mode === 'mutation'
@@ -522,9 +520,9 @@ async function runLockedBulk(
             total: rows.length,
             succeeded: state.succeeded,
             failed: state.failed,
-            myRun,
+            ticket,
           })
-        : await dispatchQueryBulkRow(host, bulk, binding, row, myRun)
+        : await dispatchQueryBulkRow(host, bulk, binding, row, ticket)
 
     const next = handleBulkRowOutcome({
       host,
@@ -532,25 +530,27 @@ async function runLockedBulk(
       row,
       rowIndex: i,
       total: rows.length,
-      myRun,
+      ticket,
       res,
       state,
     })
     if (next === 'stop') {
-      return
+      return undefined
     }
-    host.setBulkProgress({
-      label: bulk.label,
-      completed: i + 1,
-      total: rows.length,
-      succeeded: state.succeeded,
-      failed: state.failed,
+    ticket.commit(() => {
+      host.setBulkProgress({
+        label: bulk.label,
+        completed: i + 1,
+        total: rows.length,
+        succeeded: state.succeeded,
+        failed: state.failed,
+      })
+      host.notify()
     })
-    host.notify()
   }
 
-  if (!host.isDisposed() && myRun === host.getRunSeq()) {
-    await finishBulkDone(
+  return ticket.commit(() =>
+    finishBulkDone(
       host,
       bulk,
       rows.length,
@@ -558,8 +558,8 @@ async function runLockedBulk(
       state.failed,
       state.outcomes,
       onSuccessClear,
-    )
-  }
+    ),
+  )
 }
 
 export async function executeSessionBulk(
@@ -580,6 +580,7 @@ export async function executeSessionBulk(
     return
   }
   if (binding.mode === 'mutation') {
+    await host.awaitHydration()
     const syntheticCall: CallAction = {
       type: 'callOrchestration',
       binding: bulk.binding,
@@ -624,13 +625,17 @@ export async function executeSessionBulk(
         host.notify()
         return
       }
-      host.transitionPhase({ type: 'START_BULK' })
-      try {
-        await host.withCloseGuard(true, () =>
-          runLockedBulk(host, specId, bulk, binding, rows, onSuccessClear),
-        )
-      } finally {
-        host.transitionPhase({ type: 'FINISH_BULK' })
+      const bulkOutcome = await host.runWork('bulk', (ticket) =>
+        host.withCloseGuard(true, () =>
+          runLockedBulk(host, ticket, specId, bulk, binding, rows, onSuccessClear),
+        ),
+      )
+      if (bulkOutcome?.runOnSuccess === true && bulk.onSuccess !== undefined) {
+        await host.runActions(bulk.onSuccess)
+        if (host.getNotice() === undefined) {
+          host.setNotice(bulkOutcome.notice)
+          host.notify()
+        }
       }
     },
     host.env,

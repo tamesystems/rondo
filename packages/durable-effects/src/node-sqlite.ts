@@ -51,6 +51,7 @@ const NODE_SQLITE_SPECIFIER = 'node:sqlite'
  */
 export interface NodeSqliteStatementLike {
   get(...params: readonly (string | number)[]): unknown
+  all?(...params: readonly (string | number)[]): readonly unknown[]
   run(...params: readonly (string | number)[]): unknown
 }
 
@@ -210,6 +211,35 @@ async function openNodeSqliteDatabase(path: string): Promise<NodeSqliteDatabaseL
   return new mod.DatabaseSync(path)
 }
 
+function listNodeRows<Payload, Output>(
+  conn: NodeSqliteDatabaseLike,
+  tableName: string,
+  prefix: string,
+): readonly JournalRecord<Payload, Output>[] {
+  const stmt =
+    prefix === ''
+      ? conn.prepare(`SELECT scope_key, record_json FROM "${tableName}" ORDER BY scope_key ASC`)
+      : conn.prepare(
+          `SELECT scope_key, record_json FROM "${tableName}" WHERE substr(scope_key, 1, length(?)) = ? ORDER BY scope_key ASC`,
+        )
+  if (typeof stmt.all !== 'function') {
+    throw new CheckpointWriteError('SQLite statement does not support all() for list().')
+  }
+  const rows = prefix === '' ? stmt.all() : stmt.all(prefix, prefix)
+  const records: JournalRecord<Payload, Output>[] = []
+  for (const row of rows) {
+    const scopeKey = readStringColumn(row, 'scope_key')
+    const raw = readStringColumn(row, 'record_json')
+    if (scopeKey === undefined || raw === undefined) {
+      throw new CheckpointWriteError(
+        'Persisted SQLite journal row is missing scope_key or record_json.',
+      )
+    }
+    records.push(decodeJournalRecord<Payload, Output>(scopeKey, raw))
+  }
+  return records
+}
+
 /**
  * Creates a crash-durable `JournalStore` backed by Node's built-in `node:sqlite` (`DatabaseSync`).
  * Configures `PRAGMA journal_mode = WAL`, `PRAGMA synchronous = FULL`, and uses `BEGIN IMMEDIATE`
@@ -269,6 +299,18 @@ export function createNodeSqliteJournalStore(
           return raw === null ? null : decodeJournalRecord<Payload, Output>(scopeKey, raw)
         } catch (caught: unknown) {
           wrapStorageError(caught, scopeKey)
+        }
+      })
+    },
+    list<Payload = unknown, Output = unknown>(
+      prefix = '',
+    ): Promise<readonly JournalRecord<Payload, Output>[]> {
+      return queue.run(async () => {
+        try {
+          const conn = await ensureReady()
+          return listNodeRows<Payload, Output>(conn, tableName, prefix)
+        } catch (caught: unknown) {
+          wrapStorageError(caught, prefix || undefined)
         }
       })
     },

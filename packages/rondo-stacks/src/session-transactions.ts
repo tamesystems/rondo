@@ -16,6 +16,7 @@ import {
   commitJournalRunAsync,
   isJournalStepInFlight,
   transactionBlobScopeKey,
+  transactionPrintScopeKey,
   transactionStepScopeKey,
   transactionSubUnitScopeKey,
   updateJournalStep,
@@ -80,28 +81,78 @@ async function reconcileStepScopeInJournalStore(options: {
   })
 }
 
+function findBlockingMediaBlobRef(
+  run: JournalRunRecord,
+  step: JournalStepRecord,
+): JournalBlobRef | undefined {
+  const stepBlobs = run.blobRefs.filter((ref) => ref.stepId === step.stepId && !ref.uploaded)
+  if (stepBlobs.length === 0) {
+    return undefined
+  }
+  if (step.scopeKey !== undefined) {
+    const byScope = stepBlobs.find(
+      (ref) =>
+        (ref.scopeKey ??
+          transactionBlobScopeKey(run.specId, run.runId, step.stepId, ref.blobId)) ===
+        step.scopeKey,
+    )
+    if (byScope !== undefined) {
+      return byScope
+    }
+  }
+  return (
+    stepBlobs.find(
+      (ref) =>
+        ref.status === 'uncertain' ||
+        (ref.status === 'pending' && typeof ref.attemptId === 'string' && ref.attemptId !== ''),
+    ) ?? stepBlobs[0]
+  )
+}
+
+async function reconcileSingleMediaBlobClaimAsync(
+  run: JournalRunRecord,
+  step: JournalStepRecord,
+  ref: JournalBlobRef,
+  verdict: 'confirmed' | 'absent',
+  message: string,
+  env: StackRuntimeEnv,
+): Promise<void> {
+  const blobScopeKey =
+    ref.scopeKey ?? transactionBlobScopeKey(run.specId, run.runId, step.stepId, ref.blobId)
+  const matchingStepToken = step.scopeKey === blobScopeKey
+  await reconcileStepScopeInJournalStore({
+    scopeKey: blobScopeKey,
+    attemptId: ref.attemptId ?? (matchingStepToken ? step.attemptId : undefined),
+    revision: ref.revision ?? (matchingStepToken ? step.revision : undefined),
+    verdict,
+    message,
+    env,
+  })
+}
+
 async function reconcileMediaStepClaimsAsync(
   run: JournalRunRecord,
   step: JournalStepRecord,
   verdict: 'confirmed' | 'absent',
   message: string,
   env: StackRuntimeEnv,
-): Promise<void> {
+  singleBlobOnly: boolean,
+): Promise<JournalBlobRef | undefined> {
+  if (singleBlobOnly) {
+    const target = findBlockingMediaBlobRef(run, step)
+    if (target === undefined) {
+      return undefined
+    }
+    await reconcileSingleMediaBlobClaimAsync(run, step, target, verdict, message, env)
+    return target
+  }
   for (const ref of run.blobRefs) {
     if (ref.stepId !== step.stepId || ref.uploaded) {
       continue
     }
-    const blobScopeKey = transactionBlobScopeKey(run.specId, run.runId, step.stepId, ref.blobId)
-    const matchingToken = step.scopeKey === blobScopeKey
-    await reconcileStepScopeInJournalStore({
-      scopeKey: blobScopeKey,
-      attemptId: matchingToken ? step.attemptId : undefined,
-      revision: matchingToken ? step.revision : undefined,
-      verdict,
-      message,
-      env,
-    })
+    await reconcileSingleMediaBlobClaimAsync(run, step, ref, verdict, message, env)
   }
+  return undefined
 }
 
 async function reconcileStepClaimsAsync(
@@ -110,7 +161,8 @@ async function reconcileStepClaimsAsync(
   verdict: 'confirmed' | 'absent',
   message: string,
   env: StackRuntimeEnv,
-): Promise<void> {
+  singleMediaBlobOnly = false,
+): Promise<JournalBlobRef | undefined> {
   if (step.subUnits !== undefined) {
     for (const unit of step.subUnits) {
       if (unit.status !== 'uncertain' && !isJournalStepInFlight(unit)) {
@@ -128,13 +180,16 @@ async function reconcileStepClaimsAsync(
         env,
       })
     }
-    return
+    return undefined
   }
   if (step.kind === 'mediaUpload') {
-    await reconcileMediaStepClaimsAsync(run, step, verdict, message, env)
-    return
+    return reconcileMediaStepClaimsAsync(run, step, verdict, message, env, singleMediaBlobOnly)
   }
-  const scopeKey = step.scopeKey ?? transactionStepScopeKey(run.specId, run.runId, step.stepId)
+  const scopeKey =
+    step.scopeKey ??
+    (step.kind === 'printLabel'
+      ? transactionPrintScopeKey(run.specId, run.runId, step.stepId)
+      : transactionStepScopeKey(run.specId, run.runId, step.stepId))
   await reconcileStepScopeInJournalStore({
     scopeKey,
     attemptId: step.attemptId,
@@ -143,6 +198,7 @@ async function reconcileStepClaimsAsync(
     message,
     env,
   })
+  return undefined
 }
 
 function buildTransactionHooks(
@@ -269,10 +325,8 @@ async function executeTransactionNow(
   e1: EnterpriseOne,
   runId: string,
   blobRefs: readonly JournalBlobRef[],
-): Promise<JournalRunRecord> {
-  host.setBusy(true)
-  host.notify()
-  try {
+): Promise<JournalRunRecord | undefined> {
+  return host.runWork('work', async (ticket) => {
     const initial = buildNewJournalRun({
       runId,
       specId: host.getActiveSpecId() || spec.meta.id,
@@ -284,12 +338,23 @@ async function executeTransactionNow(
       now: host.env.now(),
     })
     const finalRun = await executeJournalRun(initial, buildTransactionHooks(host, spec, tx, e1))
-    reportJournalRunResult(host, finalRun)
+    ticket.commit(() => {
+      reportJournalRunResult(host, finalRun)
+      host.notify()
+    })
     return finalRun
-  } finally {
-    host.setBusy(false)
-    host.notify()
+  })
+}
+
+async function awaitHydrationAndPreflightGate(
+  host: SessionControllerHost,
+  options: Parameters<SessionControllerHost['preflightMutationGate']>[0],
+): Promise<boolean> {
+  await host.awaitHydration()
+  if (host.isDisposed()) {
+    return false
   }
+  return host.preflightMutationGate(options)
 }
 
 export async function runSessionTransaction(
@@ -310,12 +375,12 @@ export async function runSessionTransaction(
   }
   const startsWithFreshness = tx.steps[0]?.kind === 'freshness'
   if (
-    !host.preflightMutationGate({
+    !(await awaitHydrationAndPreflightGate(host, {
       label: tx.label,
       orchestration: transactionId,
       mode: 'mutation',
       allowSnapshotFreshnessStep: startsWithFreshness,
-    })
+    }))
   ) {
     return undefined
   }
@@ -362,33 +427,108 @@ export async function resumeSessionJournalRun(
     return undefined
   }
   const { spec, e1, run, tx } = target
-  host.setBusy(true)
-  host.notify()
-  try {
-    const committed = await commitJournalRunAsync(
-      { ...run, status: 'running', updatedAt: host.env.now() },
-      host.env,
-      { expectedRevision: run.revision },
+  return host.runWork('work', async (ticket) => {
+    try {
+      const committed = await commitJournalRunAsync(
+        { ...run, status: 'running', updatedAt: host.env.now() },
+        host.env,
+        { expectedRevision: run.revision },
+      )
+      ticket.commit(() => {
+        host.setJournalRuns(committed.activeRuns)
+      })
+      const finalRun = await executeJournalRun(
+        committed.run,
+        buildTransactionHooks(host, spec, tx, e1),
+      )
+      ticket.commit(() => {
+        reportJournalRunResult(host, finalRun)
+        host.notify()
+      })
+      return finalRun
+    } catch (caught: unknown) {
+      const detail = caught instanceof Error ? caught.message : String(caught)
+      ticket.commit(() => {
+        host.setNotice({
+          status: 'failure',
+          headline: `Could not resume ${run.label}`,
+          guidance: detail,
+        })
+        host.notify()
+      })
+      return undefined
+    }
+  })
+}
+
+function buildResolvedMediaStepRun(
+  run: JournalRunRecord,
+  step: JournalStepRecord,
+  targetBlob: JournalBlobRef,
+  resolution: 'confirmed-succeeded' | 'explicit-retry',
+  now: number,
+): JournalRunRecord {
+  const nextBlobRefs = run.blobRefs.map((ref) => {
+    if (ref.stepId !== targetBlob.stepId || ref.blobId !== targetBlob.blobId) {
+      return ref
+    }
+    if (resolution === 'confirmed-succeeded') {
+      return {
+        ...ref,
+        uploaded: true,
+        status: 'confirmed' as const,
+        scopeKey: undefined,
+        attemptId: undefined,
+        revision: undefined,
+        message: 'Confirmed in JD Edwards by operator.',
+      }
+    }
+    return {
+      ...ref,
+      uploaded: false,
+      status: 'pending' as const,
+      scopeKey: undefined,
+      attemptId: undefined,
+      revision: undefined,
+      message: 'Operator confirmed absent in JDE; retrying attachment.',
+    }
+  })
+  const allUploaded = nextBlobRefs.every((ref) => ref.stepId !== step.stepId || ref.uploaded)
+  if (resolution === 'confirmed-succeeded' && allUploaded) {
+    return updateJournalStep(
+      run,
+      run.currentStepIndex,
+      {
+        status: 'confirmed',
+        scopeKey: undefined,
+        attemptId: undefined,
+        revision: undefined,
+        message: 'Confirmed in JD Edwards by operator.',
+      },
+      {
+        status: 'running',
+        currentStepIndex: run.currentStepIndex + 1,
+        blobRefs: nextBlobRefs,
+      },
+      now,
     )
-    host.setJournalRuns(committed.activeRuns)
-    const finalRun = await executeJournalRun(
-      committed.run,
-      buildTransactionHooks(host, spec, tx, e1),
-    )
-    reportJournalRunResult(host, finalRun)
-    return finalRun
-  } catch (caught: unknown) {
-    const detail = caught instanceof Error ? caught.message : String(caught)
-    host.setNotice({
-      status: 'failure',
-      headline: `Could not resume ${run.label}`,
-      guidance: detail,
-    })
-    return undefined
-  } finally {
-    host.setBusy(false)
-    host.notify()
   }
+  return updateJournalStep(
+    run,
+    run.currentStepIndex,
+    {
+      status: 'pending',
+      scopeKey: undefined,
+      attemptId: undefined,
+      revision: undefined,
+      message:
+        resolution === 'confirmed-succeeded'
+          ? 'Operator confirmed attachment upload; continuing remaining attachments.'
+          : 'Operator confirmed attachment absent in JDE; retrying upload.',
+    },
+    { status: 'running', blobRefs: nextBlobRefs },
+    now,
+  )
 }
 
 function buildResolvedUnconfirmedRun(
@@ -396,8 +536,12 @@ function buildResolvedUnconfirmedRun(
   resolution: 'confirmed-succeeded' | 'explicit-retry',
   now: number,
   confirmedOutput?: unknown,
+  reconciledMediaBlob?: JournalBlobRef,
 ): JournalRunRecord {
   const step = run.steps[run.currentStepIndex]
+  if (step?.kind === 'mediaUpload' && reconciledMediaBlob !== undefined) {
+    return buildResolvedMediaStepRun(run, step, reconciledMediaBlob, resolution, now)
+  }
   if (resolution === 'confirmed-succeeded' && step !== undefined) {
     if (
       step.subUnits !== undefined &&
@@ -488,36 +632,52 @@ export async function resolveSessionUnconfirmedJournalStep(
     resolution === 'confirmed-succeeded'
       ? 'Confirmed in JD Edwards by operator.'
       : 'Operator confirmed absent in JDE; releasing lock for explicit retry.'
-  host.setBusy(true)
-  host.notify()
-  try {
-    const activeStep = run.steps[run.currentStepIndex]
-    if (activeStep !== undefined) {
-      await reconcileStepClaimsAsync(run, activeStep, verdict, reason, host.env)
+  return host.runWork('work', async (ticket) => {
+    try {
+      const activeStep = run.steps[run.currentStepIndex]
+      const reconciledMediaBlob =
+        activeStep !== undefined
+          ? await reconcileStepClaimsAsync(run, activeStep, verdict, reason, host.env, true)
+          : undefined
+      const nextRun = buildResolvedUnconfirmedRun(
+        run,
+        resolution,
+        host.env.now(),
+        confirmedOutput,
+        reconciledMediaBlob,
+      )
+      const committed = await commitJournalRunAsync(nextRun, host.env, {
+        expectedRevision: run.revision,
+      })
+      // Delete staged bytes ONLY AFTER upload confirmation has been durably committed.
+      if (resolution === 'confirmed-succeeded' && reconciledMediaBlob !== undefined) {
+        await resolveBlobStore(host.env).remove(reconciledMediaBlob.blobId)
+      }
+      ticket.commit(() => {
+        host.setJournalRuns(committed.activeRuns)
+      })
+      const finalRun = await executeJournalRun(
+        committed.run,
+        buildTransactionHooks(host, spec, tx, e1),
+      )
+      ticket.commit(() => {
+        reportJournalRunResult(host, finalRun)
+        host.notify()
+      })
+      return finalRun
+    } catch (caught: unknown) {
+      const detail = caught instanceof Error ? caught.message : String(caught)
+      ticket.commit(() => {
+        host.setNotice({
+          status: 'failure',
+          headline: `Could not resolve unconfirmed step for ${run.label}`,
+          guidance: detail,
+        })
+        host.notify()
+      })
+      return undefined
     }
-    const nextRun = buildResolvedUnconfirmedRun(run, resolution, host.env.now(), confirmedOutput)
-    const committed = await commitJournalRunAsync(nextRun, host.env, {
-      expectedRevision: run.revision,
-    })
-    host.setJournalRuns(committed.activeRuns)
-    const finalRun = await executeJournalRun(
-      committed.run,
-      buildTransactionHooks(host, spec, tx, e1),
-    )
-    reportJournalRunResult(host, finalRun)
-    return finalRun
-  } catch (caught: unknown) {
-    const detail = caught instanceof Error ? caught.message : String(caught)
-    host.setNotice({
-      status: 'failure',
-      headline: `Could not resolve unconfirmed step for ${run.label}`,
-      guidance: detail,
-    })
-    return undefined
-  } finally {
-    host.setBusy(false)
-    host.notify()
-  }
+  })
 }
 
 export async function discardSessionJournalRun(
@@ -561,11 +721,12 @@ export async function syncSessionQueuedTransactions(
     return []
   }
   const queued = host.getJournalRuns().filter((entry) => entry.status === 'queued')
-  const results: JournalRunRecord[] = []
-  host.setBusy(true)
-  host.notify()
-  try {
+  const synced = await host.runWork('work', async (ticket) => {
+    const results: JournalRunRecord[] = []
     for (const run of queued) {
+      if (!ticket.isCurrent()) {
+        break
+      }
       const tx = spec.transactions?.[run.transactionId]
       if (tx === undefined) {
         continue
@@ -575,19 +736,22 @@ export async function syncSessionQueuedTransactions(
         host.env,
         { expectedRevision: run.revision },
       )
-      host.setJournalRuns(committed.activeRuns)
+      ticket.commit(() => {
+        host.setJournalRuns(committed.activeRuns)
+      })
       const finalRun = await executeJournalRun(
         committed.run,
         buildTransactionHooks(host, spec, tx, e1),
       )
       results.push(finalRun)
-      reportJournalRunResult(host, finalRun)
+      ticket.commit(() => {
+        reportJournalRunResult(host, finalRun)
+        host.notify()
+      })
     }
     return results
-  } finally {
-    host.setBusy(false)
-    host.notify()
-  }
+  })
+  return synced ?? []
 }
 
 export async function runSessionTransactionAction(
@@ -683,6 +847,10 @@ export async function syncSessionOfflineQueue(
   if (host.isDisposed() || spec === undefined || e1 === undefined || activeSpecId === '') {
     return { synced: 0, conflicts: 0, remaining: host.getOfflineQueue() }
   }
+  await host.awaitHydration()
+  if (host.isDisposed()) {
+    return { synced: 0, conflicts: 0, remaining: host.getOfflineQueue() }
+  }
   if (
     !host.preflightMutationGate({
       label: 'Offline queue sync',
@@ -696,10 +864,7 @@ export async function syncSessionOfflineQueue(
   const lockResult = await holdStackBulkLock(
     activeSpecId,
     async () => {
-      host.setBusy(true)
-      host.transitionPhase({ type: 'START_WORK' })
-      host.notify()
-      try {
+      await host.runWork('work', async (ticket) => {
         syncResult = await host.withCloseGuard(true, () =>
           flushOfflineQueueAsync(activeSpecId, host.env, async (entry, attempt) => {
             const binding = spec.orchestrations[entry.bindingKey]
@@ -722,38 +887,39 @@ export async function syncSessionOfflineQueue(
               invoked.kind === 'replied' ? invoked.outcome.status : invoked.thrown.status
             const message =
               invoked.kind === 'replied' ? invoked.outcome.message : invoked.thrown.message
-            host.recordActivity({
-              orchestration: binding.name,
-              label: `Offline sync: ${binding.label}`,
-              mode: binding.mode,
-              status,
-              durationMs: Math.max(0, host.env.now() - startedAt),
-              message,
-              inputsSummary: entry.inputsSummary,
+            ticket.commit(() => {
+              host.recordActivity({
+                orchestration: binding.name,
+                label: `Offline sync: ${binding.label}`,
+                mode: binding.mode,
+                status,
+                durationMs: Math.max(0, host.env.now() - startedAt),
+                message,
+                inputsSummary: entry.inputsSummary,
+              })
             })
             return { status, message }
           }),
         )
-        host.setOfflineQueue(syncResult.remaining)
-        host.setNotice(
-          syncResult.conflicts > 0
-            ? {
-                status: 'failure',
-                headline: `Offline sync paused (${syncResult.conflicts} conflict)`,
-                guidance:
-                  'JD Edwards rejected or could not confirm a queued transaction. Review the conflict before retrying or discarding.',
-              }
-            : {
-                status: 'success',
-                headline: `Synced ${syncResult.synced} queued transaction${syncResult.synced === 1 ? '' : 's'}`,
-                guidance: 'All offline transactions were confirmed by JD Edwards.',
-              },
-        )
-      } finally {
-        host.setBusy(false)
-        host.transitionPhase({ type: 'FINISH_WORK' })
-        host.notify()
-      }
+        ticket.commit(() => {
+          host.setOfflineQueue(syncResult.remaining)
+          host.setNotice(
+            syncResult.conflicts > 0
+              ? {
+                  status: 'failure',
+                  headline: `Offline sync paused (${syncResult.conflicts} conflict)`,
+                  guidance:
+                    'JD Edwards rejected or could not confirm a queued transaction. Review the conflict before retrying or discarding.',
+                }
+              : {
+                  status: 'success',
+                  headline: `Synced ${syncResult.synced} queued transaction${syncResult.synced === 1 ? '' : 's'}`,
+                  guidance: 'All offline transactions were confirmed by JD Edwards.',
+                },
+          )
+          host.notify()
+        })
+      })
     },
     host.env,
   )

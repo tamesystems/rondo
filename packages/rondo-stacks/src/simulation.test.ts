@@ -147,6 +147,15 @@ class SimDurableJournalCluster {
     return {
       durability: 'strict',
       read: (scopeKey) => runOp(scopeKey, (s) => s.read(scopeKey)),
+      list: async (prefix = '') => {
+        const snapshot = createMemoryJournalStore({ durability: 'strict' })
+        for (const [k, raw] of this.#rawEntries.entries()) {
+          if (k.startsWith(prefix)) {
+            snapshot.seedRawRecord(k, raw)
+          }
+        }
+        return snapshot.list(prefix)
+      },
       claim: (request) => runOp(request.scopeKey, (s) => s.claim(request)),
       settle: (request) => runOp(request.scopeKey, (s) => s.settle(request)),
       clear: (scopeKey, expectedRevision, clearOptions) =>

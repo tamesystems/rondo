@@ -407,8 +407,9 @@ export const MUTANTS: Mutant[] = [
   {
     name: 'offline: flush continues past new conflict instead of halting FIFO',
     file: 'packages/rondo-stacks/src/offline-queue.ts',
-    find: '    const updated = live.map((item) => (item.id === pending.id ? settled : item))',
-    replace: '    const updated = live.filter((item) => item.id !== pending.id)',
+    find: '      await persistOfflineItemAsync(settled, store, env)',
+    replace:
+      '      await deleteJournalIndexRecord({ store, scopeKey: offlineItemScopeKey(specId, pending.id), nowMs: env.now() })',
   },
   // --- Ignition Perspective SCADA OPC-UA tag quality safety invariants ---
   {
@@ -435,9 +436,8 @@ export const MUTANTS: Mutant[] = [
   {
     name: 'phase20: crash recovery treats dispatched Saga step as safe paused_failed',
     file: 'packages/rondo-stacks/src/mutation-journal.ts',
-    find: "  if (hadInFlight) {\n    return {\n      ...run,\n      revision: createUniqueToken('txrev'),\n      status: 'paused_unconfirmed',",
-    replace:
-      "  if (hadInFlight) {\n    return {\n      ...run,\n      revision: createUniqueToken('txrev'),\n      status: 'paused_failed',",
+    find: "  if (hadInFlight) {\n    return 'paused_unconfirmed'",
+    replace: "  if (hadInFlight) {\n    return 'paused_failed'",
   },
   {
     name: 'phase20: approval role authority bypassed',
@@ -479,9 +479,8 @@ export const MUTANTS: Mutant[] = [
   {
     name: 'wave0: offline queue skips pre-dispatch persistence before execute',
     file: 'packages/rondo-stacks/src/offline-queue.ts',
-    find: '    const updated = live.map((item) => (item.id === entry.id ? pending : item))\n    await writeOfflineQueueAsync(specId, updated, env)\n    return pending',
-    replace:
-      '    const updated = live.map((item) => (item.id === entry.id ? pending : item))\n    void updated\n    return pending',
+    find: '    await persistOfflineItemAsync(pending, store, env)\n    return { ok: true, entry: pending }',
+    replace: '    void pending\n    return { ok: true, entry: pending }',
   },
   {
     name: 'wave0: offline queue reload leaves interrupted dispatching entry active',
@@ -551,9 +550,9 @@ export const MUTANTS: Mutant[] = [
   {
     name: 'waveA: transaction post-reply settlement error halts as paused_failed',
     file: 'packages/rondo-stacks/src/transaction-runner.ts',
-    find: '    return haltStepRun(\n      dispatchedRun,\n      stepIndex,\n      true,\n      `EnterpriseOne confirmed this step, but saving the local journal failed (${detail}). Verify in JD Edwards before continuing.`,',
+    find: '    return haltStepRun(\n      dispatchedRun,\n      stepIndex,\n      true,\n      `EnterpriseOne confirmed this step, but saving the local journal failed (${detail}). Receipt retained for automatic recovery.`,',
     replace:
-      '    return haltStepRun(\n      dispatchedRun,\n      stepIndex,\n      false,\n      `EnterpriseOne confirmed this step, but saving the local journal failed (${detail}). Verify in JD Edwards before continuing.`,',
+      '    return haltStepRun(\n      dispatchedRun,\n      stepIndex,\n      false,\n      `EnterpriseOne confirmed this step, but saving the local journal failed (${detail}). Receipt retained for automatic recovery.`,',
   },
   {
     name: 'waveA: executeJournalRun dispatches step already marked dispatched',
@@ -564,8 +563,8 @@ export const MUTANTS: Mutant[] = [
   {
     name: 'waveA: offline queue settle ignores newly enqueued items by reading stale snapshot',
     file: 'packages/rondo-stacks/src/offline-queue.ts',
-    find: '    const remainingAfterSuccess = live.filter((item) => item.id !== pending.id)',
-    replace: '    const remainingAfterSuccess: readonly OfflineQueueEntry[] = []',
+    find: '      const remaining = await readOfflineQueueAsync(specId, env)\n      return { ok: true, remaining }',
+    replace: '      return { ok: true, remaining: [] }',
   },
   {
     name: 'waveA: active-dispatch ownership guard skips live reconcile check',

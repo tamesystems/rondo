@@ -55,6 +55,7 @@ export interface StackStorage {
   getItem(key: string): string | null | Promise<string | null>
   setItem(key: string, value: string): void | Promise<void>
   removeItem(key: string): void | Promise<void>
+  keys?(): readonly string[] | Promise<readonly string[]>
 }
 
 function isPromiseLike<T>(value: T | Promise<T>): value is Promise<T> {
@@ -198,6 +199,7 @@ export function createMemoryStackRuntimeEnv(
     removeItem: (key) => {
       data.delete(key)
     },
+    keys: () => Array.from(data.keys()),
   }
   return {
     ownerId: ownerId ?? `mem-${nextOwnerSeq}`,

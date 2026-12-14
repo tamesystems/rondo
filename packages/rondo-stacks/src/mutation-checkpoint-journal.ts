@@ -1,9 +1,13 @@
 import {
+  AttemptConflictError,
+  attestAttempt,
   buildLegacyJournalRecord,
   createKeyValueJournalStore,
   createLayeredJournalStore,
   decodeJournalRecord,
   isBlockingStatus,
+  releaseTerminalRecord,
+  type AttemptToken,
   type JournalRecord,
   type JournalStore,
 } from '@tamesystems/durable-effects'
@@ -579,4 +583,151 @@ export function createStackMutationJournalStore(env: StackRuntimeEnv): JournalSt
     store,
   })
   return store
+}
+
+/**
+ * Persists a workflow index document (transaction run or offline outbox entry) directly inside
+ * `JournalStore` so workflow indexes share the exact same durability domain as their claims.
+ * Uses `claim` + `settle('confirmed')` with optional compare-and-swap `expectedRevision`.
+ */
+export async function putJournalIndexRecord<Payload>(options: {
+  readonly store: JournalStore
+  readonly scopeKey: string
+  readonly payload: Payload
+  readonly expectedRevision?: string | undefined
+  readonly nowMs: number
+  readonly idPrefix?: string | undefined
+}): Promise<JournalRecord<Payload, undefined>> {
+  const prefix = options.idPrefix ?? 'idx'
+  let expectedRevision = options.expectedRevision
+  const existing = await options.store.read(options.scopeKey)
+  if (existing !== null && existing.status === 'pending') {
+    // Recover an interrupted pure-local index write before advancing to the next revision.
+    if (expectedRevision !== undefined && existing.revision !== expectedRevision) {
+      throw new AttemptConflictError(
+        `Revision mismatch while updating index scope "${options.scopeKey}".`,
+        {
+          scopeKey: options.scopeKey,
+          existingAttemptId: existing.attemptId,
+          existingStatus: existing.status,
+          expectedRevision,
+          actualRevision: existing.revision,
+        },
+      )
+    }
+    const settledPending = await options.store.settle({
+      scopeKey: options.scopeKey,
+      attemptId: existing.attemptId,
+      expectedRevision: existing.revision,
+      nextRevision: createUniqueToken(`${prefix}-rec`),
+      status: 'confirmed',
+      nowMs: options.nowMs,
+    })
+    expectedRevision = settledPending.revision
+  }
+  const attemptId = createUniqueToken(`${prefix}-att`)
+  const claimed = await options.store.claim<Payload, undefined>({
+    scopeKey: options.scopeKey,
+    attemptId,
+    nextRevision: createUniqueToken(`${prefix}-rev`),
+    ...(expectedRevision !== undefined ? { expectedRevision } : {}),
+    payload: options.payload,
+    stepIndex: 0,
+    steps: [],
+    nowMs: options.nowMs,
+  })
+  return options.store.settle<Payload, undefined>({
+    scopeKey: options.scopeKey,
+    attemptId: claimed.attemptId,
+    expectedRevision: claimed.revision,
+    nextRevision: createUniqueToken(`${prefix}-rev`),
+    status: 'confirmed',
+    nowMs: options.nowMs,
+  })
+}
+
+/**
+ * Removes a workflow index document from `JournalStore` via `@tamesystems/durable-effects`
+ * `releaseTerminalRecord` (or `attestAttempt` with `'discard-quarantined'` when explicitly
+ * discarding a quarantined index entry).
+ */
+export async function deleteJournalIndexRecord(options: {
+  readonly store: JournalStore
+  readonly scopeKey: string
+  readonly nowMs: number
+  readonly allowQuarantined?: boolean | undefined
+}): Promise<void> {
+  const existing = await options.store.read(options.scopeKey)
+  if (existing === null) {
+    return
+  }
+  if (existing.status === 'quarantined') {
+    if (options.allowQuarantined !== true) {
+      throw new AttemptConflictError(
+        `Cannot remove quarantined index record on scope "${options.scopeKey}" without explicit discard.`,
+        {
+          scopeKey: options.scopeKey,
+          existingAttemptId: existing.attemptId,
+          existingStatus: existing.status,
+          actualRevision: existing.revision,
+        },
+      )
+    }
+    await attestAttempt({
+      store: options.store,
+      token: {
+        scopeKey: existing.scopeKey,
+        attemptId: existing.attemptId,
+        revision: existing.revision,
+      },
+      verdict: 'discard-quarantined',
+      allowBestEffortMutations: true,
+      clock: () => options.nowMs,
+      createId: () => createUniqueToken('idx-disc'),
+    })
+    return
+  }
+  let target = existing
+  if (target.status === 'pending') {
+    target = await options.store.settle({
+      scopeKey: target.scopeKey,
+      attemptId: target.attemptId,
+      expectedRevision: target.revision,
+      nextRevision: createUniqueToken('idx-fin'),
+      status: 'confirmed',
+      nowMs: options.nowMs,
+    })
+  }
+  if (target.status === 'confirmed' || target.status === 'rejected') {
+    await releaseTerminalRecord({
+      store: options.store,
+      token: {
+        scopeKey: target.scopeKey,
+        attemptId: target.attemptId,
+        revision: target.revision,
+      },
+      allowBestEffortMutations: true,
+    })
+  }
+}
+
+/**
+ * Releases a retained terminal (`'confirmed'` / `'rejected'`) remote-effect receipt AFTER parent
+ * or outbox state has durably committed. Swallows cleanup errors because the retained terminal
+ * receipt is already safely non-blocking and idempotent on recovery.
+ */
+export async function bestEffortReleaseTerminalRecord(options: {
+  readonly store: JournalStore
+  readonly token: AttemptToken
+  readonly env: StackRuntimeEnv
+}): Promise<boolean> {
+  try {
+    return await releaseTerminalRecord({
+      store: options.store,
+      token: options.token,
+      allowBestEffortMutations: options.env.mutationDurability === 'accept-best-effort',
+    })
+  } catch {
+    return false
+  }
 }

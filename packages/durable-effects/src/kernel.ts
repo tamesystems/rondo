@@ -6,7 +6,6 @@ import {
   isCheckpointWriteError,
 } from './errors.ts'
 import { createDefaultId } from './default-id.ts'
-import { isBlockingStatus } from './internal-utils.ts'
 import { dispatchOwnershipKey } from './ownership.ts'
 import {
   mintClaimedAttempt,
@@ -21,8 +20,7 @@ import {
 } from './types.ts'
 
 /**
- * Outcome returned by a caller-supplied `dispatch` callback in `runDurableEffect` or
- * `runDurableSteps`.
+ * Outcome returned by a caller-supplied `dispatch` callback in `runDurableEffect`.
  *
  * @public
  */
@@ -175,63 +173,16 @@ export interface AttestAttemptResult<Payload = unknown, Evidence = unknown> {
 }
 
 /**
- * Context passed to each step's `dispatch` callback in `runDurableSteps`.
+ * Options for `releaseTerminalRecord`, clearing a retained terminal (`'confirmed'` or `'rejected'`)
+ * journal receipt strictly bound to its immutable `(scopeKey, attemptId, revision)` token.
  *
  * @public
  */
-export interface DurableStepContext<Payload = unknown> {
-  readonly record: ClaimedAttempt<Payload>
-  readonly stepId: string
-  readonly stepIndex: number
-  readonly payload: Payload
-  readonly stepOutputs: Readonly<Record<string, unknown>>
-}
-
-/**
- * Definition of one sequential step inside `runDurableSteps`.
- *
- * @public
- */
-export interface DurableStepDefinition<Payload = unknown, Output = unknown> {
-  readonly stepId: string
-  readonly dispatch: (
-    context: DurableStepContext<Payload>,
-    signal?: EffectAbortSignal,
-  ) => Promise<DispatchResult<Output>>
-}
-
-/**
- * Options for `runDurableSteps`.
- *
- * @public
- */
-export interface RunDurableStepsOptions<Payload = unknown> {
+export interface ReleaseTerminalRecordOptions {
   readonly store: JournalStore
-  readonly scopeKey: string
-  readonly payload: Payload
-  readonly steps: readonly DurableStepDefinition<Payload>[]
-  readonly signal?: EffectAbortSignal | undefined
-  readonly expectedRevision?: string | undefined
+  readonly token: AttemptToken
   readonly allowBestEffortMutations?: boolean | undefined
-  readonly resume?: boolean | undefined
-  readonly clock?: (() => number) | undefined
-  readonly createId?: (() => string) | undefined
-  readonly isRejectedError?: ((error: unknown) => boolean) | undefined
-}
-
-/**
- * Result returned by `runDurableSteps`.
- *
- * @public
- */
-export interface DurableStepsResult<Payload = unknown> {
-  readonly outcome: 'confirmed' | 'rejected' | 'uncertain'
-  readonly record: JournalRecord<Payload, Readonly<Record<string, unknown>>>
-  readonly completedSteps: number
-  readonly failedStepIndex?: number | undefined
-  readonly stepOutputs: Readonly<Record<string, unknown>>
-  readonly error?: unknown
-  readonly message?: string | undefined
+  readonly signal?: EffectAbortSignal | undefined
 }
 
 async function holdDispatchOwnership<T>(
@@ -860,344 +811,41 @@ export async function attestAttempt<Payload = unknown, Evidence = unknown>(
   }
 }
 
-function validateStepDefinitions<Payload>(steps: readonly DurableStepDefinition<Payload>[]): void {
-  if (steps.length === 0) {
-    throw new RangeError('runDurableSteps requires at least one step definition.')
-  }
-  const seen = new Set<string>()
-  for (const step of steps) {
-    if (step.stepId.trim().length === 0) {
-      throw new RangeError('Every durable step must have a non-empty stepId.')
-    }
-    if (seen.has(step.stepId)) {
-      throw new RangeError(`Duplicate durable stepId "${step.stepId}".`)
-    }
-    seen.add(step.stepId)
-  }
-}
-
-function canResumeExistingSteps<Payload>(
-  existing: JournalRecord<Payload, unknown>,
-  steps: readonly DurableStepDefinition<Payload>[],
-): boolean {
-  if (existing.steps.length !== steps.length || existing.stepIndex >= steps.length) {
-    return false
-  }
-  for (let i = 0; i < steps.length; i += 1) {
-    const existingStep = existing.steps[i]
-    const defStep = steps[i]
-    if (
-      existingStep === undefined ||
-      defStep === undefined ||
-      existingStep.stepId !== defStep.stepId
-    ) {
-      return false
-    }
-    if (i < existing.stepIndex && existingStep.status !== 'confirmed') {
-      return false
-    }
-  }
-  return true
-}
-
-function collectCompletedStepOutputs(
-  stepRecords: readonly JournalStepRecord[],
-  completedCount: number,
-): Record<string, unknown> {
-  const outputs: Record<string, unknown> = {}
-  for (let i = 0; i < completedCount; i += 1) {
-    const entry = stepRecords[i]
-    if (entry !== undefined && entry.output !== undefined) {
-      outputs[entry.stepId] = entry.output
-    }
-  }
-  return outputs
-}
-
-interface InitialStepPlan {
-  readonly startIndex: number
-  readonly stepRecords: readonly JournalStepRecord[]
-  readonly stepOutputs: Record<string, unknown>
-  readonly currentRevision: string | undefined
-}
-
-async function resolveInitialStepPlan<Payload>(
-  options: RunDurableStepsOptions<Payload>,
-  nowMs: number,
-): Promise<InitialStepPlan> {
-  const existing = await options.store.read<Payload, unknown>(options.scopeKey)
-  if (existing !== null) {
-    if (options.expectedRevision !== undefined && existing.revision !== options.expectedRevision) {
-      throw new AttemptConflictError(
-        `Revision mismatch while starting durable steps for scope "${options.scopeKey}".`,
-        {
-          scopeKey: options.scopeKey,
-          existingAttemptId: existing.attemptId,
-          existingStatus: existing.status,
-          expectedRevision: options.expectedRevision,
-          actualRevision: existing.revision,
-        },
-      )
-    }
-    if (isBlockingStatus(existing.status)) {
-      throw new AttemptConflictError(
-        `Scope "${options.scopeKey}" is locked by ${existing.status} attempt "${existing.attemptId}".`,
-        {
-          scopeKey: options.scopeKey,
-          existingAttemptId: existing.attemptId,
-          existingStatus: existing.status,
-          expectedRevision: options.expectedRevision,
-          actualRevision: existing.revision,
-        },
-      )
-    }
-    if (options.resume !== false && canResumeExistingSteps(existing, options.steps)) {
-      return {
-        startIndex: existing.stepIndex,
-        stepRecords: existing.steps,
-        stepOutputs: collectCompletedStepOutputs(existing.steps, existing.stepIndex),
-        currentRevision: existing.revision,
-      }
-    }
-  } else if (options.expectedRevision !== undefined) {
-    throw new AttemptConflictError(
-      `Revision mismatch while starting durable steps for scope "${options.scopeKey}": no existing record.`,
-      {
-        scopeKey: options.scopeKey,
-        expectedRevision: options.expectedRevision,
-      },
-    )
-  }
-
-  return {
-    startIndex: 0,
-    stepRecords: options.steps.map((step) => ({
-      stepId: step.stepId,
-      status: 'pending',
-      attempts: 0,
-      updatedAtMs: nowMs,
-    })),
-    stepOutputs: {},
-    currentRevision: existing?.revision,
-  }
-}
-
-async function executeSingleStep<Payload>(
-  options: RunDurableStepsOptions<Payload>,
-  step: DurableStepDefinition<Payload>,
-  stepIndex: number,
-  stepRecords: readonly JournalStepRecord[],
-  stepOutputs: Record<string, unknown>,
-  expectedRevision: string | undefined,
-  clock: () => number,
-  createId: () => string,
-): Promise<{
-  readonly outcome: 'confirmed' | 'rejected' | 'uncertain'
-  readonly record: JournalRecord<Payload, Readonly<Record<string, unknown>>>
-  readonly stepRecords: readonly JournalStepRecord[]
-  readonly error?: unknown
-  readonly message?: string | undefined
-}> {
-  const prevAttempts = stepRecords[stepIndex]?.attempts ?? 0
-  const stepAttemptId = createId()
-  const claimNow = clock()
-  const claimedSteps = patchStepAt(
-    stepRecords,
-    stepIndex,
-    { status: 'pending', attemptId: stepAttemptId, attempts: prevAttempts + 1, message: undefined },
-    claimNow,
-  )
-
-  const claimed = await claimCheckpoint<Payload>(options.store, {
-    scopeKey: options.scopeKey,
-    attemptId: stepAttemptId,
-    nextRevision: createId(),
-    expectedRevision,
-    payload: options.payload,
-    stepIndex,
-    steps: claimedSteps,
-    output: { ...stepOutputs },
-    nowMs: claimNow,
-  })
-
-  return await holdDispatchOwnership(
-    options.store,
-    claimed.scopeKey,
-    claimed.attemptId,
-    async () => {
-      let result: DispatchResult<unknown>
-      const claimedAttempt = mintClaimedAttempt(claimed)
-      try {
-        result = await step.dispatch(
-          {
-            record: claimedAttempt,
-            stepId: step.stepId,
-            stepIndex,
-            payload: options.payload,
-            stepOutputs: { ...stepOutputs },
-          },
-          options.signal,
-        )
-      } catch (caught: unknown) {
-        const rejected = options.isRejectedError?.(caught) === true
-        result = rejected
-          ? {
-              outcome: 'rejected',
-              dispatch: 'not-sent',
-              error: caught,
-              message: formatErrorMessage(caught),
-            }
-          : { outcome: 'uncertain', error: caught, message: formatErrorMessage(caught) }
-      }
-
-      const settleNow = clock()
-      if (result.outcome === 'confirmed') {
-        stepOutputs[step.stepId] = result.output
-        const confirmedSteps = patchStepAt(
-          claimedSteps,
-          stepIndex,
-          { status: 'confirmed', output: result.output, message: result.message },
-          settleNow,
-        )
-        const settlement = await settleOrKeepUncertain<Payload, Readonly<Record<string, unknown>>>(
-          options.store,
-          claimed,
-          {
-            status: 'confirmed',
-            nextRevision: createId(),
-            stepIndex: stepIndex + 1,
-            steps: confirmedSteps,
-            output: { ...stepOutputs },
-            message: result.message,
-            nowMs: settleNow,
-          },
-        )
-        if (settlement.settled === null) {
-          return {
-            outcome: 'uncertain',
-            record: claimed as JournalRecord<Payload, Readonly<Record<string, unknown>>>,
-            stepRecords: claimedSteps,
-            error: settlement.error,
-            message: 'Step confirmed remotely, but settlement checkpoint could not be persisted.',
-          }
-        }
-        return {
-          outcome: 'confirmed',
-          record: settlement.settled,
-          stepRecords: confirmedSteps,
-          message: result.message,
-        }
-      }
-
-      const haltStatus = result.outcome === 'rejected' ? 'rejected' : 'uncertain'
-      const haltedSteps = patchStepAt(
-        claimedSteps,
-        stepIndex,
-        { status: haltStatus, message: result.message },
-        settleNow,
-      )
-      const settlement = await settleOrKeepUncertain<Payload, Readonly<Record<string, unknown>>>(
-        options.store,
-        claimed,
-        {
-          status: haltStatus,
-          nextRevision: createId(),
-          stepIndex,
-          steps: haltedSteps,
-          output: { ...stepOutputs },
-          message: result.message,
-          nowMs: settleNow,
-        },
-      )
-      if (settlement.settled === null) {
-        return {
-          outcome: 'uncertain',
-          record: claimed as JournalRecord<Payload, Readonly<Record<string, unknown>>>,
-          stepRecords: claimedSteps,
-          error: settlement.error ?? result.error,
-          message: result.message,
-        }
-      }
-      return {
-        outcome: haltStatus,
-        record: settlement.settled,
-        stepRecords: haltedSteps,
-        error: result.error,
-        message: result.message,
-      }
-    },
-  )
-}
-
 /**
- * Executes a sequential multi-step durable journal built on the same checkpoint-before-dispatch
- * and revision-checked settlement invariants as `runDurableEffect`.
+ * Releases a retained terminal (`'confirmed'` or `'rejected'`) journal receipt strictly bound
+ * to its immutable `(scopeKey, attemptId, revision)` token after parent/outbox state commits.
  *
- * Halts immediately at the first `'rejected'` or `'uncertain'` step, persists completed step
- * outputs before advancing, and resumes cleanly from the next pending step after explicit
- * reconciliation without re-running previously confirmed steps.
+ * Rejects with `AttemptConflictError` if the stored record is missing, non-terminal, or has a
+ * mismatched `attemptId` / `revision`.
  *
  * @public
  */
-export async function runDurableSteps<Payload = unknown>(
-  options: RunDurableStepsOptions<Payload>,
-): Promise<DurableStepsResult<Payload>> {
-  assertDurabilityPolicy(options.store, options.scopeKey, options.allowBestEffortMutations)
-  validateStepDefinitions(options.steps)
+export async function releaseTerminalRecord(
+  options: ReleaseTerminalRecordOptions,
+): Promise<boolean> {
+  const { store, token } = options
+  assertValidAttemptToken(token)
+  assertDurabilityPolicy(store, token.scopeKey, options.allowBestEffortMutations)
   assertNotAborted(options.signal)
 
-  const clock = options.clock ?? Date.now
-  const createId = options.createId ?? createDefaultId
-
-  const plan = await resolveInitialStepPlan(options, clock())
-  let stepRecords = plan.stepRecords
-  let currentRevision = plan.currentRevision
-  const stepOutputs = plan.stepOutputs
-  let lastRecord: JournalRecord<Payload, Readonly<Record<string, unknown>>> | undefined
-
-  for (let i = plan.startIndex; i < options.steps.length; i += 1) {
-    assertNotAborted(options.signal)
-    const step = options.steps[i]
-    if (step === undefined) {
-      continue
-    }
-    const stepResult = await executeSingleStep(
-      options,
-      step,
-      i,
-      stepRecords,
-      stepOutputs,
-      currentRevision,
-      clock,
-      createId,
-    )
-    lastRecord = stepResult.record
-    stepRecords = stepResult.stepRecords
-    currentRevision = stepResult.record.revision
-    if (stepResult.outcome !== 'confirmed') {
-      return {
-        outcome: stepResult.outcome,
-        record: stepResult.record,
-        completedSteps: i,
-        failedStepIndex: i,
-        stepOutputs: { ...stepOutputs },
-        error: stepResult.error,
-        message: stepResult.message,
-      }
-    }
-  }
-
-  if (lastRecord === undefined) {
+  const current = await store.read(token.scopeKey)
+  if (
+    current === null ||
+    (current.status !== 'confirmed' && current.status !== 'rejected') ||
+    current.attemptId !== token.attemptId ||
+    current.revision !== token.revision
+  ) {
     throw new AttemptConflictError(
-      `No executable steps remained for scope "${options.scopeKey}".`,
-      { scopeKey: options.scopeKey },
+      `Cannot release terminal record on scope "${token.scopeKey}": record is missing, non-terminal, or token is stale.`,
+      {
+        scopeKey: token.scopeKey,
+        existingAttemptId: current?.attemptId,
+        existingStatus: current?.status,
+        expectedRevision: token.revision,
+        actualRevision: current?.revision,
+      },
     )
   }
-
-  return {
-    outcome: 'confirmed',
-    record: lastRecord,
-    completedSteps: options.steps.length,
-    stepOutputs: { ...stepOutputs },
-  }
+  await store.clear(token.scopeKey, token.revision)
+  return true
 }

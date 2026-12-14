@@ -2,31 +2,42 @@ import {
   AttemptConflictError,
   CheckpointWriteError,
   isBlockingStatus,
+  type JournalRecord,
   type JournalStepStatus,
+  type JournalStore,
 } from '@tamesystems/durable-effects'
 import { createFSM } from 'xstate/fsm'
 
 import type { StackRuntimeEnv } from './bulk-recovery.ts'
 import {
+  bestEffortReleaseTerminalRecord,
   createStackMutationJournalStore,
   createUniqueToken,
+  deleteJournalIndexRecord,
+  putJournalIndexRecord,
 } from './mutation-checkpoint-journal.ts'
 
-// Durable Step Journal & XState v6 Transaction FSM (Phase 20 — Wave 2 / R5.3).
-// Converged onto `@tamesystems/durable-effects`: every mutating step and `forEach` sub-unit
-// claims a durable `JournalRecord` BEFORE hitting AIS/F00165, run updates use revision-checked
-// compare-and-swap under cross-tab Web Locks (eliminating last-writer-wins double-dispatch),
-// and step statuses align directly with `JournalStepStatus` (`pending|confirmed|rejected|uncertain`).
+// Durable Step Journal & XState v6 Transaction FSM (Phase 20 — Wave 2 / R5.3 / R5.8).
+// Converged onto `@tamesystems/durable-effects`: active transaction runs (`e1-stacks.tx-run.*`)
+// and all mutating step/unit/blob/print claims live in the same `JournalStore` durability domain
+// (indexed via `JournalStore.list(prefix)`), eliminating split sessionStorage-vs-IndexedDB orphans.
 
 export type { JournalStepStatus }
 
 const JOURNAL_PREFIX = 'e1-stacks.mutation-journal.'
 const JOURNAL_LOCK_PREFIX = 'e1-stacks.mutation-journal-lock.'
 const JOURNAL_QUARANTINE_PREFIX = 'e1-stacks.mutation-journal.quarantine.'
+const TX_SCOPE_PREFIX = 'e1-stacks.tx-'
+const TX_RUN_SCOPE_PREFIX = 'e1-stacks.tx-run.'
 const TX_STEP_SCOPE_PREFIX = 'e1-stacks.tx-step.'
 const TX_UNIT_SCOPE_PREFIX = 'e1-stacks.tx-unit.'
 const TX_BLOB_SCOPE_PREFIX = 'e1-stacks.tx-blob.'
+const TX_PRINT_SCOPE_PREFIX = 'e1-stacks.tx-print.'
 const MAX_JOURNAL_RUNS = 50
+
+export function transactionRunScopeKey(specId: string, runId: string): string {
+  return `${TX_RUN_SCOPE_PREFIX}${specId}.${runId}`
+}
 
 export function transactionStepScopeKey(specId: string, runId: string, stepId: string): string {
   return `${TX_STEP_SCOPE_PREFIX}${specId}.${runId}.${stepId}`
@@ -48,6 +59,10 @@ export function transactionBlobScopeKey(
   blobId: string,
 ): string {
   return `${TX_BLOB_SCOPE_PREFIX}${specId}.${runId}.${stepId}.${blobId}`
+}
+
+export function transactionPrintScopeKey(specId: string, runId: string, stepId: string): string {
+  return `${TX_PRINT_SCOPE_PREFIX}${specId}.${runId}.${stepId}`
 }
 
 export class JournalCorruptionError extends CheckpointWriteError {
@@ -115,6 +130,11 @@ export interface JournalBlobRef {
   readonly fileName: string
   readonly mimeType: string
   readonly uploaded: boolean
+  readonly status?: JournalStepStatus | undefined
+  readonly scopeKey?: string | undefined
+  readonly attemptId?: string | undefined
+  readonly revision?: string | undefined
+  readonly message?: string | undefined
 }
 
 export type JournalStepKind =
@@ -419,13 +439,19 @@ function parseJournalRaw(
   }
 }
 
-/**
- * Inspects persisted journal runs for `specId` without swallowing corruption.
- * Upgrades legacy `v0.1.0` step statuses (`dispatched`/`succeeded`/`failed`/`unconfirmed`) on read.
- * Malformed JSON, non-array payloads, or invalid entries copy the raw blob to a quarantine key
- * and return `{ status: 'corrupt' }` so unconfirmed writes can never be silently erased.
- */
-export async function inspectJournalRunsAsync(
+function sortJournalRuns(runs: readonly JournalRunRecord[]): readonly JournalRunRecord[] {
+  return [...runs].sort((a, b) => {
+    if (a.createdAt !== b.createdAt) {
+      return a.createdAt - b.createdAt
+    }
+    if (a.runId < b.runId) {
+      return -1
+    }
+    return a.runId > b.runId ? 1 : 0
+  })
+}
+
+async function readLegacyJournalRunsAsync(
   specId: string,
   env: StackRuntimeEnv,
 ): Promise<JournalReadResult> {
@@ -458,58 +484,208 @@ export async function inspectJournalRunsAsync(
   return { status: 'ok', runs: checked.runs }
 }
 
+function extractRunIdFromClaimScope(
+  scopeKey: string,
+  prefix: string,
+  payload: unknown,
+): string | undefined {
+  if (isPlainRecord(payload) && typeof payload['runId'] === 'string' && payload['runId'] !== '') {
+    return payload['runId']
+  }
+  const suffix = scopeKey.slice(prefix.length)
+  const dot = suffix.indexOf('.')
+  return dot > 0 ? suffix.slice(0, dot) : undefined
+}
+
+function findOrphanedBlockingClaimsInList(
+  specId: string,
+  knownRunIds: ReadonlySet<string>,
+  txRecords: readonly JournalRecord<unknown, unknown>[],
+): string | undefined {
+  const claimPrefixes = [
+    `${TX_STEP_SCOPE_PREFIX}${specId}.`,
+    `${TX_UNIT_SCOPE_PREFIX}${specId}.`,
+    `${TX_BLOB_SCOPE_PREFIX}${specId}.`,
+    `${TX_PRINT_SCOPE_PREFIX}${specId}.`,
+  ]
+  for (const rec of txRecords) {
+    if (!isBlockingStatus(rec.status)) {
+      continue
+    }
+    const matchedPrefix = claimPrefixes.find((prefix) => rec.scopeKey.startsWith(prefix))
+    if (matchedPrefix === undefined) {
+      continue
+    }
+    const runId = extractRunIdFromClaimScope(rec.scopeKey, matchedPrefix, rec.payload)
+    if (runId === undefined || !knownRunIds.has(runId)) {
+      return `Orphaned ${rec.status} transaction claim "${rec.scopeKey}" has no parent run record. Verify in JD Edwards before continuing.`
+    }
+  }
+  return undefined
+}
+
 /**
- * Fast synchronous check for synchronous storage adapters (`sessionStorage` / in-memory).
- * Returns `undefined` when storage is asynchronous (`Promise`-returning) so callers await async hydration.
+ * Inspects persisted journal runs for `specId` across the single `JournalStore` index
+ * (`e1-stacks.tx-run.<specId>.*`) plus any legacy storage entries without swallowing corruption.
+ * Detects quarantined runs, corrupt legacy blobs, and orphaned blocking step/unit/blob/print
+ * claims in a single prefix scan so unconfirmed writes can never be silently erased or hidden.
  */
-export function inspectJournalRunsSync(
+function collectTxRunRecordsIntoMap(
+  runPrefix: string,
+  allTxRecords: readonly JournalRecord<unknown, unknown>[],
+  runsById: Map<string, JournalRunRecord>,
+): JournalReadResult | undefined {
+  for (const rec of allTxRecords) {
+    if (!rec.scopeKey.startsWith(runPrefix)) {
+      continue
+    }
+    if (rec.status === 'quarantined') {
+      return {
+        status: 'corrupt',
+        quarantineKey: rec.scopeKey,
+        message:
+          rec.quarantineReason ??
+          'Durable transaction journal contains a quarantined record. Verify in JD Edwards before continuing.',
+      }
+    }
+    const upgraded = upgradeJournalRun(rec.payload)
+    if (upgraded === undefined) {
+      return {
+        status: 'corrupt',
+        quarantineKey: rec.scopeKey,
+        message:
+          'Durable transaction journal contains unrecognized or malformed entries. Preserved raw record for recovery and blocked new writes.',
+      }
+    }
+    runsById.set(upgraded.runId, upgraded)
+  }
+  return undefined
+}
+
+export async function inspectJournalRunsAsync(
   specId: string,
   env: StackRuntimeEnv,
-): JournalReadResult | undefined {
-  const storage = env.storage()
-  if (storage === undefined || specId.trim() === '') {
+  options?: { readonly allowedRunIds?: ReadonlySet<string> | undefined },
+): Promise<JournalReadResult> {
+  if (specId.trim() === '') {
     return { status: 'ok', runs: [] }
   }
-  let raw: string | null | Promise<string | null>
+  const legacy = await readLegacyJournalRunsAsync(specId, env)
+  if (legacy.status === 'corrupt') {
+    return legacy
+  }
+  const store = createStackMutationJournalStore(env)
+  let allTxRecords: readonly JournalRecord<unknown, unknown>[]
   try {
-    raw = storage.getItem(journalStorageKey(specId))
+    allTxRecords = await store.list(TX_SCOPE_PREFIX)
   } catch (cause: unknown) {
-    const quarantineKey = `${JOURNAL_QUARANTINE_PREFIX}${specId}.${env.now()}`
     return {
       status: 'corrupt',
-      quarantineKey,
+      quarantineKey: `${JOURNAL_QUARANTINE_PREFIX}${specId}.${env.now()}`,
       message:
         cause instanceof Error
           ? `Cannot read durable transaction journal: ${cause.message}`
           : 'Cannot read durable transaction journal.',
     }
   }
-  if (raw !== null && typeof raw === 'object' && 'then' in raw) {
-    raw.catch(() => undefined)
+
+  const runsById = new Map<string, JournalRunRecord>()
+  for (const legacyRun of legacy.runs) {
+    runsById.set(legacyRun.runId, legacyRun)
+  }
+  const corrupt = collectTxRunRecordsIntoMap(
+    `${TX_RUN_SCOPE_PREFIX}${specId}.`,
+    allTxRecords,
+    runsById,
+  )
+  if (corrupt !== undefined) {
+    return corrupt
+  }
+
+  const knownRunIds = new Set([...runsById.keys(), ...(options?.allowedRunIds ?? [])])
+  const orphanMessage = findOrphanedBlockingClaimsInList(specId, knownRunIds, allTxRecords)
+  if (orphanMessage !== undefined) {
+    return {
+      status: 'corrupt',
+      quarantineKey: `${JOURNAL_QUARANTINE_PREFIX}${specId}.orphan`,
+      message: orphanMessage,
+    }
+  }
+
+  return { status: 'ok', runs: sortJournalRuns(Array.from(runsById.values())) }
+}
+
+function quarantineCorruptSyncRaw(
+  storage: NonNullable<ReturnType<StackRuntimeEnv['storage']>>,
+  specId: string,
+  raw: string,
+  env: StackRuntimeEnv,
+): JournalReadResult | undefined {
+  if (raw.trim() === '') {
     return undefined
   }
-  if (raw === null || raw.trim() === '') {
+  const checked = parseJournalRaw(raw)
+  if (checked.ok) {
+    return undefined
+  }
+  const quarantineKey = `${JOURNAL_QUARANTINE_PREFIX}${specId}.${env.now()}`
+  try {
+    void storage.setItem(quarantineKey, raw)
+  } catch {
+    // Best-effort copy; original key stays preserved because writes fail closed.
+  }
+  return { status: 'corrupt', quarantineKey, message: checked.message }
+}
+
+/**
+ * Fast synchronous check for legacy synchronous-only storage adapters without a `JournalStore`.
+ * Returns `undefined` whenever a `JournalStore` is configured or storage is async so callers
+ * always await authoritative `JournalStore.list(prefix)` hydration.
+ */
+export function inspectJournalRunsSync(
+  specId: string,
+  env: StackRuntimeEnv,
+): JournalReadResult | undefined {
+  if (specId.trim() === '') {
     return { status: 'ok', runs: [] }
   }
-  const checked = parseJournalRaw(raw)
-  if (!checked.ok) {
-    const quarantineKey = `${JOURNAL_QUARANTINE_PREFIX}${specId}.${env.now()}`
-    try {
-      void storage.setItem(quarantineKey, raw)
-    } catch {
-      // Best-effort copy; original key stays preserved because writes fail closed.
-    }
-    return { status: 'corrupt', quarantineKey, message: checked.message }
+  if (env.journalStore !== undefined) {
+    return undefined
   }
-  return { status: 'ok', runs: checked.runs }
+  const storage = env.storage()
+  if (storage === undefined) {
+    return { status: 'ok', runs: [] }
+  }
+  let raw: string | null | Promise<string | null>
+  try {
+    raw = storage.getItem(journalStorageKey(specId))
+  } catch (cause: unknown) {
+    return {
+      status: 'corrupt',
+      quarantineKey: `${JOURNAL_QUARANTINE_PREFIX}${specId}.${env.now()}`,
+      message:
+        cause instanceof Error
+          ? `Cannot read durable transaction journal: ${cause.message}`
+          : 'Cannot read durable transaction journal.',
+    }
+  }
+  if (typeof raw === 'string') {
+    return quarantineCorruptSyncRaw(storage, specId, raw, env)
+  }
+  if (raw !== null) {
+    raw.catch(() => undefined)
+  }
+  // Always defer to async JournalStore.list(prefix) so tx-run.* records and claims are hydrated.
+  return undefined
 }
 
 /** Reads all persisted journal runs for `specId`, throwing `JournalCorruptionError` on corruption. */
 export async function readJournalRunsAsync(
   specId: string,
   env: StackRuntimeEnv,
+  options?: { readonly allowedRunIds?: ReadonlySet<string> | undefined },
 ): Promise<readonly JournalRunRecord[]> {
-  const inspected = await inspectJournalRunsAsync(specId, env)
+  const inspected = await inspectJournalRunsAsync(specId, env, options)
   if (inspected.status === 'corrupt') {
     throw new JournalCorruptionError(inspected.message, {
       scopeKey: specId,
@@ -542,8 +718,8 @@ function boundActiveRunsPreservingUnsettled(
 }
 
 /**
- * Persists the active journal run list for `specId`, failing closed if storage is unavailable
- * or if the existing stored blob is corrupt. Never evicts unsettled runs.
+ * Persists the active journal run list for `specId` inside `JournalStore` (`e1-stacks.tx-run.*`),
+ * failing closed if storage is unavailable or corrupt. Never evicts unsettled runs.
  */
 export async function writeJournalRunsAsync(
   specId: string,
@@ -553,7 +729,8 @@ export async function writeJournalRunsAsync(
   if (specId.trim() === '') {
     return
   }
-  const existing = await inspectJournalRunsAsync(specId, env)
+  const allowedRunIds = new Set(runs.map((run) => run.runId))
+  const existing = await inspectJournalRunsAsync(specId, env, { allowedRunIds })
   if (existing.status === 'corrupt') {
     throw new JournalCorruptionError(existing.message, {
       scopeKey: specId,
@@ -561,23 +738,38 @@ export async function writeJournalRunsAsync(
     })
   }
   const active = boundActiveRunsPreservingUnsettled(runs)
-  const storage = env.storage()
-  if (storage === undefined) {
-    if (active.length === 0) {
-      return
-    }
-    throw new CheckpointWriteError(
-      'Cannot persist durable transaction journal: storage is unavailable.',
-      { scopeKey: specId },
-    )
-  }
+  const store = createStackMutationJournalStore(env)
+  const runPrefix = `${TX_RUN_SCOPE_PREFIX}${specId}.`
+  const nowMs = env.now()
   try {
-    if (active.length === 0) {
-      await storage.removeItem(journalStorageKey(specId))
-      return
+    const activeIds = new Set(active.map((run) => run.runId))
+    for (const run of active) {
+      await putJournalIndexRecord({
+        store,
+        scopeKey: transactionRunScopeKey(specId, run.runId),
+        payload: run,
+        nowMs,
+        idPrefix: 'txr',
+      })
     }
-    await storage.setItem(journalStorageKey(specId), JSON.stringify(active))
+    const persisted = await store.list<JournalRunRecord>(runPrefix)
+    for (const rec of persisted) {
+      const runId = rec.scopeKey.slice(runPrefix.length)
+      if (!activeIds.has(runId)) {
+        await deleteJournalIndexRecord({ store, scopeKey: rec.scopeKey, nowMs })
+      }
+    }
+    const storage = env.storage()
+    if (storage !== undefined) {
+      const legacyRaw = await storage.getItem(journalStorageKey(specId))
+      if (legacyRaw !== null) {
+        await storage.removeItem(journalStorageKey(specId))
+      }
+    }
   } catch (cause: unknown) {
+    if (cause instanceof CheckpointWriteError || cause instanceof AttemptConflictError) {
+      throw cause
+    }
     throw new CheckpointWriteError('Cannot persist durable transaction journal.', {
       scopeKey: specId,
       cause,
@@ -585,20 +777,47 @@ export async function writeJournalRunsAsync(
   }
 }
 
+interface ReceiptToken {
+  readonly scopeKey: string
+  readonly attemptId: string
+  readonly revision: string
+}
+
 async function recoverSubUnitsWithJournalStore(
   run: JournalRunRecord,
   stepId: string,
   subUnits: readonly JournalSubUnitRecord[],
-  store: ReturnType<typeof createStackMutationJournalStore>,
+  store: JournalStore,
   now: number,
-): Promise<{ readonly subUnits: readonly JournalSubUnitRecord[]; readonly hadInFlight: boolean }> {
+  receiptsToRelease: ReceiptToken[],
+): Promise<{
+  readonly subUnits: readonly JournalSubUnitRecord[]
+  readonly hadInFlight: boolean
+  readonly recoveredConfirmed: boolean
+}> {
   let hadInFlight = false
+  let recoveredConfirmed = false
   const recoveredUnits: JournalSubUnitRecord[] = []
   for (const unit of subUnits) {
     const scopeKey =
       unit.scopeKey ?? transactionSubUnitScopeKey(run.specId, run.runId, stepId, unit.unitKey)
-    const blocking = await store.read(scopeKey)
-    const hasBlocking = blocking !== null && isBlockingStatus(blocking.status)
+    const claim = await store.read(scopeKey)
+    if (claim !== null && claim.status === 'confirmed' && unit.status !== 'confirmed') {
+      recoveredConfirmed = true
+      receiptsToRelease.push({
+        scopeKey: claim.scopeKey,
+        attemptId: claim.attemptId,
+        revision: claim.revision,
+      })
+      recoveredUnits.push({
+        ...unit,
+        status: 'confirmed',
+        message: claim.message ?? 'Recovered confirmed unit from durable receipt.',
+        updatedAt: now,
+      })
+      continue
+    }
+    const hasBlocking = claim !== null && isBlockingStatus(claim.status)
     if (!hasBlocking && !isJournalStepInFlight(unit)) {
       recoveredUnits.push(unit)
       continue
@@ -608,9 +827,9 @@ async function recoverSubUnitsWithJournalStore(
       ...unit,
       ...(hasBlocking
         ? {
-            scopeKey: blocking.scopeKey,
-            attemptId: blocking.attemptId,
-            revision: blocking.revision,
+            scopeKey: claim.scopeKey,
+            attemptId: claim.attemptId,
+            revision: claim.revision,
           }
         : {}),
       status: 'uncertain',
@@ -619,52 +838,277 @@ async function recoverSubUnitsWithJournalStore(
       updatedAt: now,
     })
   }
-  return { subUnits: recoveredUnits, hadInFlight }
+  return { subUnits: recoveredUnits, hadInFlight, recoveredConfirmed }
+}
+
+async function recoverMediaStepBlobsWithJournalStore(options: {
+  readonly run: JournalRunRecord
+  readonly step: JournalStepRecord
+  readonly store: JournalStore
+  readonly now: number
+  readonly receiptsToRelease: ReceiptToken[]
+}): Promise<{
+  readonly blobRefs: readonly JournalBlobRef[]
+  readonly hadInFlight: boolean
+  readonly recoveredConfirmed: boolean
+  readonly tokenPatch: Partial<Pick<JournalStepRecord, 'scopeKey' | 'attemptId' | 'revision'>>
+}> {
+  const { run, step, store, receiptsToRelease } = options
+  let hadInFlight = false
+  let recoveredConfirmed = false
+  let tokenPatch: Partial<Pick<JournalStepRecord, 'scopeKey' | 'attemptId' | 'revision'>> = {}
+  const updatedRefs: JournalBlobRef[] = []
+
+  for (const ref of run.blobRefs) {
+    if (ref.stepId !== step.stepId || ref.uploaded) {
+      updatedRefs.push(ref)
+      continue
+    }
+    const blobScopeKey =
+      ref.scopeKey ?? transactionBlobScopeKey(run.specId, run.runId, step.stepId, ref.blobId)
+    const claim = await store.read(blobScopeKey)
+    if (claim !== null && claim.status === 'confirmed') {
+      recoveredConfirmed = true
+      receiptsToRelease.push({
+        scopeKey: claim.scopeKey,
+        attemptId: claim.attemptId,
+        revision: claim.revision,
+      })
+      updatedRefs.push({
+        ...ref,
+        uploaded: true,
+        status: 'confirmed',
+        scopeKey: undefined,
+        attemptId: undefined,
+        revision: undefined,
+        message: claim.message ?? 'Recovered confirmed attachment upload from durable receipt.',
+      })
+      continue
+    }
+    if (claim !== null && isBlockingStatus(claim.status)) {
+      hadInFlight = true
+      if (tokenPatch.scopeKey === undefined) {
+        tokenPatch = {
+          scopeKey: claim.scopeKey,
+          attemptId: claim.attemptId,
+          revision: claim.revision,
+        }
+      }
+      updatedRefs.push({
+        ...ref,
+        status: 'uncertain',
+        scopeKey: claim.scopeKey,
+        attemptId: claim.attemptId,
+        revision: claim.revision,
+        message:
+          claim.message ??
+          'Session interrupted while uploading this attachment. Verify in JD Edwards before retrying or continuing.',
+      })
+      continue
+    }
+    updatedRefs.push(ref)
+  }
+
+  return { blobRefs: updatedRefs, hadInFlight, recoveredConfirmed, tokenPatch }
+}
+
+function stepClaimScopeKey(run: JournalRunRecord, step: JournalStepRecord): string | undefined {
+  if (step.kind === 'orchestration') {
+    return step.scopeKey ?? transactionStepScopeKey(run.specId, run.runId, step.stepId)
+  }
+  if (step.kind === 'printLabel') {
+    return step.scopeKey ?? transactionPrintScopeKey(run.specId, run.runId, step.stepId)
+  }
+  return undefined
+}
+
+interface StepRecoveryOutcome {
+  readonly step: JournalStepRecord
+  readonly blobRefs: readonly JournalBlobRef[]
+  readonly hadInFlight: boolean
+  readonly recoveredConfirmed: boolean
+}
+
+async function recoverDirectStepClaim(
+  run: JournalRunRecord,
+  step: JournalStepRecord,
+  store: JournalStore,
+  now: number,
+  receiptsToRelease: ReceiptToken[],
+): Promise<{
+  readonly confirmedStep?: JournalStepRecord | undefined
+  readonly hadInFlight: boolean
+  readonly tokenPatch: Partial<Pick<JournalStepRecord, 'scopeKey' | 'attemptId' | 'revision'>>
+}> {
+  const directScopeKey = stepClaimScopeKey(run, step)
+  if (directScopeKey === undefined) {
+    return { hadInFlight: false, tokenPatch: {} }
+  }
+  const claim = await store.read(directScopeKey)
+  if (claim !== null && claim.status === 'confirmed' && step.status !== 'confirmed') {
+    receiptsToRelease.push({
+      scopeKey: claim.scopeKey,
+      attemptId: claim.attemptId,
+      revision: claim.revision,
+    })
+    return {
+      hadInFlight: false,
+      tokenPatch: {},
+      confirmedStep: {
+        ...step,
+        status: 'confirmed',
+        attemptId: undefined,
+        revision: undefined,
+        message: claim.message ?? 'Recovered confirmed step from durable receipt.',
+        updatedAt: now,
+      },
+    }
+  }
+  if (claim !== null && isBlockingStatus(claim.status)) {
+    return {
+      hadInFlight: true,
+      tokenPatch: {
+        scopeKey: claim.scopeKey,
+        attemptId: claim.attemptId,
+        revision: claim.revision,
+      },
+    }
+  }
+  return { hadInFlight: false, tokenPatch: {} }
 }
 
 async function recoverStepWithJournalStore(
   run: JournalRunRecord,
   step: JournalStepRecord,
-  env: StackRuntimeEnv,
+  store: JournalStore,
   now: number,
-): Promise<{ readonly step: JournalStepRecord; readonly hadInFlight: boolean }> {
-  const store = createStackMutationJournalStore(env)
+  receiptsToRelease: ReceiptToken[],
+): Promise<StepRecoveryOutcome> {
   let hadInFlight = isJournalStepInFlight(step)
+  let recoveredConfirmed = false
   let tokenPatch: Partial<Pick<JournalStepRecord, 'scopeKey' | 'attemptId' | 'revision'>> = {}
+  let blobRefs = run.blobRefs
 
-  if (step.kind === 'orchestration') {
-    const scopeKey = step.scopeKey ?? transactionStepScopeKey(run.specId, run.runId, step.stepId)
-    const blocking = await store.read(scopeKey)
-    if (blocking !== null && isBlockingStatus(blocking.status)) {
+  const direct = await recoverDirectStepClaim(run, step, store, now, receiptsToRelease)
+  if (direct.confirmedStep !== undefined) {
+    return {
+      hadInFlight: false,
+      recoveredConfirmed: true,
+      blobRefs,
+      step: direct.confirmedStep,
+    }
+  }
+  if (direct.hadInFlight) {
+    hadInFlight = true
+    tokenPatch = direct.tokenPatch
+  }
+
+  if (step.kind === 'mediaUpload') {
+    const media = await recoverMediaStepBlobsWithJournalStore({
+      run,
+      step,
+      store,
+      now,
+      receiptsToRelease,
+    })
+    blobRefs = media.blobRefs
+    recoveredConfirmed = media.recoveredConfirmed
+    if (media.hadInFlight) {
       hadInFlight = true
-      tokenPatch = {
-        scopeKey: blocking.scopeKey,
-        attemptId: blocking.attemptId,
-        revision: blocking.revision,
+      tokenPatch = media.tokenPatch
+    } else if (
+      media.recoveredConfirmed &&
+      blobRefs.every((ref) => ref.stepId !== step.stepId || ref.uploaded)
+    ) {
+      return {
+        hadInFlight: false,
+        recoveredConfirmed: true,
+        blobRefs,
+        step: {
+          ...step,
+          status: 'confirmed',
+          scopeKey: undefined,
+          attemptId: undefined,
+          revision: undefined,
+          message: 'Recovered confirmed attachments from durable receipt.',
+          updatedAt: now,
+        },
       }
     }
   }
 
+  return finalizeStepRecoveryWithSubUnits({
+    run,
+    step,
+    store,
+    now,
+    receiptsToRelease,
+    blobRefs,
+    hadInFlight,
+    recoveredConfirmed,
+    tokenPatch,
+  })
+}
+
+async function finalizeStepRecoveryWithSubUnits(options: {
+  readonly run: JournalRunRecord
+  readonly step: JournalStepRecord
+  readonly store: JournalStore
+  readonly now: number
+  readonly receiptsToRelease: ReceiptToken[]
+  readonly blobRefs: readonly JournalBlobRef[]
+  readonly hadInFlight: boolean
+  readonly recoveredConfirmed: boolean
+  readonly tokenPatch: Partial<Pick<JournalStepRecord, 'scopeKey' | 'attemptId' | 'revision'>>
+}): Promise<StepRecoveryOutcome> {
+  const { run, step, store, now, receiptsToRelease, blobRefs, tokenPatch } = options
+  let hadInFlight = options.hadInFlight
+  let recoveredConfirmed = options.recoveredConfirmed
   let subUnits = step.subUnits
+
   if (subUnits !== undefined) {
-    const recoveredUnits = await recoverSubUnitsWithJournalStore(
+    const units = await recoverSubUnitsWithJournalStore(
       run,
       step.stepId,
       subUnits,
       store,
       now,
+      receiptsToRelease,
     )
-    subUnits = recoveredUnits.subUnits
-    if (recoveredUnits.hadInFlight) {
+    subUnits = units.subUnits
+    recoveredConfirmed = recoveredConfirmed || units.recoveredConfirmed
+    if (units.hadInFlight) {
       hadInFlight = true
+    } else if (units.recoveredConfirmed && subUnits.every((unit) => unit.status === 'confirmed')) {
+      return {
+        hadInFlight: false,
+        recoveredConfirmed: true,
+        blobRefs,
+        step: {
+          ...step,
+          status: 'confirmed',
+          attemptId: undefined,
+          revision: undefined,
+          subUnits,
+          message: `Recovered ${subUnits.length} confirmed unit(s) from durable receipt.`,
+          updatedAt: now,
+        },
+      }
     }
   }
 
   if (!hadInFlight) {
-    return { step, hadInFlight: false }
+    return {
+      step: subUnits !== step.subUnits ? { ...step, subUnits, updatedAt: now } : step,
+      blobRefs,
+      hadInFlight: false,
+      recoveredConfirmed,
+    }
   }
   return {
     hadInFlight: true,
+    recoveredConfirmed,
+    blobRefs,
     step: {
       ...step,
       ...tokenPatch,
@@ -677,45 +1121,85 @@ async function recoverStepWithJournalStore(
   }
 }
 
+function advanceConfirmedStepIndex(
+  startIndex: number,
+  steps: readonly JournalStepRecord[],
+): number {
+  let idx = startIndex
+  while (idx < steps.length && steps[idx]?.status === 'confirmed') {
+    idx += 1
+  }
+  return idx
+}
+
+function resolveRecoveredRunStatus(
+  hadInFlight: boolean,
+  nextStepIndex: number,
+  totalSteps: number,
+  recoveredConfirmed: boolean,
+): 'paused_unconfirmed' | 'completed' | 'paused_failed' {
+  if (hadInFlight) {
+    return 'paused_unconfirmed'
+  }
+  if (nextStepIndex >= totalSteps && recoveredConfirmed) {
+    return 'completed'
+  }
+  return 'paused_failed'
+}
+
 async function recoverSingleRunAsync(
   run: JournalRunRecord,
-  env: StackRuntimeEnv,
+  store: JournalStore,
   now: number,
+  receiptsToRelease: ReceiptToken[],
 ): Promise<JournalRunRecord> {
-  if (run.status !== 'running') {
+  if (run.status !== 'running' && run.status !== 'paused_unconfirmed') {
     return run
   }
   let hadInFlight = false
+  let recoveredConfirmed = false
+  let currentBlobRefs = run.blobRefs
   const recoveredSteps: JournalStepRecord[] = []
   for (const step of run.steps) {
-    const recovered = await recoverStepWithJournalStore(run, step, env, now)
-    if (recovered.hadInFlight) {
-      hadInFlight = true
-    }
+    const recovered = await recoverStepWithJournalStore(
+      { ...run, blobRefs: currentBlobRefs },
+      step,
+      store,
+      now,
+      receiptsToRelease,
+    )
+    currentBlobRefs = recovered.blobRefs
+    hadInFlight = hadInFlight || recovered.hadInFlight
+    recoveredConfirmed = recoveredConfirmed || recovered.recoveredConfirmed
     recoveredSteps.push(recovered.step)
   }
-  if (hadInFlight) {
-    return {
-      ...run,
-      revision: createUniqueToken('txrev'),
-      status: 'paused_unconfirmed',
-      steps: recoveredSteps,
-      updatedAt: now,
-    }
+
+  if (run.status === 'paused_unconfirmed' && !recoveredConfirmed) {
+    return run
   }
-  // Interrupted between steps before claiming the next step: safe to pause for manual resume.
+  const nextStepIndex = advanceConfirmedStepIndex(run.currentStepIndex, recoveredSteps)
+  const nextStatus = resolveRecoveredRunStatus(
+    hadInFlight,
+    nextStepIndex,
+    recoveredSteps.length,
+    recoveredConfirmed,
+  )
   return {
     ...run,
     revision: createUniqueToken('txrev'),
-    status: 'paused_failed',
+    status: nextStatus,
+    currentStepIndex: nextStatus === 'completed' ? recoveredSteps.length : nextStepIndex,
+    steps: recoveredSteps,
+    blobRefs: currentBlobRefs,
     updatedAt: now,
   }
 }
 
 /**
  * Recovers persisted journal runs after a reload or crash.
- * Any step or sub-unit that was claimed (`pending` with `attemptId` or blocking in `JournalStore`)
- * transitions to `uncertain` / `paused_unconfirmed` and NEVER auto-replays.
+ * Any step, sub-unit, blob, or print claim with a retained `'confirmed'` receipt promotes
+ * cleanly to `'confirmed'` without double-dispatch or false `'uncertain'` alarms. Any in-flight
+ * or blocking claim transitions to `uncertain` / `paused_unconfirmed` and NEVER auto-replays.
  */
 export async function recoverInterruptedRunsAsync(
   specId: string,
@@ -726,11 +1210,13 @@ export async function recoverInterruptedRunsAsync(
     if (existing.length === 0) {
       return []
     }
+    const store = createStackMutationJournalStore(env)
     const now = env.now()
     let mutated = false
+    const receiptsToRelease: ReceiptToken[] = []
     const recovered: JournalRunRecord[] = []
     for (const run of existing) {
-      const next = await recoverSingleRunAsync(run, env, now)
+      const next = await recoverSingleRunAsync(run, store, now, receiptsToRelease)
       if (next !== run) {
         mutated = true
       }
@@ -739,7 +1225,10 @@ export async function recoverInterruptedRunsAsync(
     if (mutated) {
       await writeJournalRunsAsync(specId, recovered, env)
     }
-    return recovered
+    for (const token of receiptsToRelease) {
+      await bestEffortReleaseTerminalRecord({ store, token, env })
+    }
+    return boundActiveRunsPreservingUnsettled(recovered)
   })
 }
 
@@ -766,7 +1255,9 @@ export async function commitJournalRunAsync(
   options?: CommitJournalRunOptions,
 ): Promise<CommitJournalRunResult> {
   return withJournalLock(run.specId, env, async () => {
-    const existing = await readJournalRunsAsync(run.specId, env)
+    const existing = await readJournalRunsAsync(run.specId, env, {
+      allowedRunIds: new Set([run.runId]),
+    })
     const current = existing.find((entry) => entry.runId === run.runId)
     const expectedRevision = options?.expectedRevision
     if (current !== undefined) {
@@ -826,7 +1317,7 @@ export function updateJournalStep(
   }
 }
 
-/** Checks whether a run has any step or sub-unit in `uncertain` or in-flight `pending` status requiring reconciliation. */
+/** Checks whether a run has any step, sub-unit, or blob in `uncertain` or in-flight `pending` status requiring reconciliation. */
 export function hasUnconfirmedJournalStep(run: JournalRunRecord): boolean {
   return (
     run.status === 'paused_unconfirmed' ||
@@ -835,6 +1326,12 @@ export function hasUnconfirmedJournalStep(run: JournalRunRecord): boolean {
         step.status === 'uncertain' ||
         isJournalStepInFlight(step) ||
         step.subUnits?.some((u) => u.status === 'uncertain' || isJournalStepInFlight(u)) === true,
+    ) ||
+    run.blobRefs.some(
+      (ref) =>
+        !ref.uploaded &&
+        (ref.status === 'uncertain' ||
+          (ref.status === 'pending' && typeof ref.attemptId === 'string' && ref.attemptId !== '')),
     )
   )
 }
