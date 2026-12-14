@@ -31,18 +31,17 @@ Living engineering plan for raising Rondo (`e1-pages`) beyond conventional test 
   - [x] Implemented native Rust `oxc-parser` AST purity gate (`scripts/tier0-purity.ts`) wired into `scripts/architecture.test.ts` (0 violations across all 8 kernels; extracted `createDefaultId` to `packages/durable-effects/src/default-id.ts` with 0 public API diff).
 - [x] **1.3 AST Mutation Engine + Plain-Text Ratchet Baseline (`scripts/ast-mutate.ts`)**
   - [x] Implemented deterministic parallel Oxc AST mutation engine (`BooleanLiteral`, `ConditionalBoundary`, `EqualityOperator`, `LogicalOperator`, `UnaryNegation`) with Oxc syntax pre-check, isolated `stdout`/`stderr` capture + `--maxWorkers=1` per worker (eliminating Vitest `--bail 1` multi-worker drop races so `inconclusive === 0` is enforced as a ratchet gate), content-hashed local verdict cache in `.verifiability-cache/ast-mutants-v1.json`, Z3 equivalence proof lookup, and `--list` / `--file=...` / `--changed` / `--jobs=N` / `--update-baseline` modes.
-  - [x] Committed deterministic sorted plain-text baseline `docs/verifiability/ratchet-baseline.json` enforcing monotonic non-regression (`maxSurvivedCeiling`, plus `0` timeout/inconclusive) across all 8 Tier-0 kernels (483 total AST mutant sites after Guarantee 3 simplifications).
+  - [x] Committed deterministic sorted plain-text baseline `docs/verifiability/ratchet-baseline.json` enforcing monotonic non-regression (`maxSurvivedCeiling`, plus `0` timeout/inconclusive) across all 8 Tier-0 kernels (455 total AST mutant sites after Guarantee 3 simplifications).
 
 ---
 
 ## Phase 2 — Direct Z3 SMT Witness Synthesis, Equivalence Proofs & Protocol Conformance
 
 - [x] **2.1 Direct Z3 SMT Verification & Witness Synthesis (`scripts/z3-verify.ts`)**
-  - [x] Implemented `scripts/z3-verify.ts` (`pnpm run verify:z3`, wired into `pnpm run verify`) proving 10 core safety theorems `UNSAT` via `z3-solver` with direct live TypeScript witness replay across `durable-effects`, `compare.ts`, `field-rules.ts`, `grid.ts` (`THM-GRID-01`), `values.ts`, `jde-wire`, and `classify.ts`.
+  - [x] Implemented `scripts/z3-verify.ts` (`pnpm run verify:z3`, wired into `pnpm run verify`) proving 11 core safety theorems `UNSAT` via `z3-solver` with direct live TypeScript witness replay across `durable-effects`, `compare.ts`, `field-rules.ts`, `grid.ts` (`THM-GRID-01`), `reply-scan.ts` (`THM-SCAN-01`), `values.ts`, `jde-wire`, and `classify.ts`.
   - [x] Committed sorted plain-text proof ledger `docs/verifiability/z3-proofs.json` (checked by both `pnpm run verify:z3` and `scripts/architecture.test.ts`).
-- [ ] **2.2 Ratchet Tier-0 Kernels Toward 100% Resolved AST Mutation Obligations**
-  - [x] Driven **7 of 8 Tier-0 kernels to 100.00% resolved (`maxSurvivedCeiling: 0`, `inconclusive: 0`)**: `durable-effects/src/internal-utils.ts` (29/29), `jde-wire/src/grid.ts` (115/115; eliminated 22 redundant AST branches + fixed `ast-mutate.ts` worker determinism), `jde-wire/src/reply.ts` (2/2), `rondo-stacks/src/compare.ts` (123/123; eliminated 11 redundant AST branches + tightened leading-zero code matching so `'0.5'` vs `'0.50'` compares numerically), `rondo-stacks/src/field-rules.ts` (31/31), `rondo-stacks/src/scope-key.ts` (14/14), `rondo-stacks/src/values.ts` (19/19).
-  - [ ] Drive the final pinned Tier-0 parser kernel (`packages/jde-wire/src/reply-scan.ts`, currently 107/150 = 71.33%, `maxSurvivedCeiling: 43`) to 100% resolved via Guarantee 3 structural simplification, targeted tests, and Z3 proofs.
+- [x] **2.2 Ratchet Tier-0 Kernels Toward 100% Resolved AST Mutation Obligations**
+  - [x] Driven **all 8 of 8 pinned Tier-0 kernels to 100.00% resolved (`maxSurvivedCeiling: 0`, `inconclusive: 0`, `455/455` killed)**: `durable-effects/src/internal-utils.ts` (29/29), `jde-wire/src/grid.ts` (115/115; eliminated 22 redundant AST branches + fixed `ast-mutate.ts` worker determinism), `jde-wire/src/reply.ts` (2/2), `jde-wire/src/reply-scan.ts` (122/122; eliminated 28 redundant AST branches via `ReadonlySet` policy tables, `Math.min`, and unified `for (let node = ...)` worklist loops + exact depth/budget/summary/isolation tests + Z3 `THM-SCAN-01`), `rondo-stacks/src/compare.ts` (123/123; eliminated 11 redundant AST branches + tightened leading-zero code matching so `'0.5'` vs `'0.50'` compares numerically), `rondo-stacks/src/field-rules.ts` (31/31), `rondo-stacks/src/scope-key.ts` (14/14), `rondo-stacks/src/values.ts` (19/19).
 - [x] **2.3 Upgrade Formal Protocol Models, Production Trace Replay & Browser-LTL Triggers**
   - [x] Upgraded `docs/models/durable-effects-protocol.json` + `.rules.json` with `recordAttempt`, `recordRevision`, `CLAIM_FAIL`, `SETTLE_WRITE_FAIL`, and `SETTLE_UNCERTAIN_REMOTE_COMMIT` + `RemoteCommitNeverSilentlyRejected` invariant (0 broken via `pnpm run check:statecharts`).
   - [x] Fixed stale `packages/e1-stacks` citations in `docs/models/stacks-bulk-protocol.rules.json` → `packages/rondo-stacks`.
@@ -64,7 +63,8 @@ Living engineering plan for raising Rondo (`e1-pages`) beyond conventional test 
 - [ ] **4.1 Promote Additional Pure Safety Kernels to Tier-0**
   - [ ] Pin `packages/rondo-stacks/src/classify.ts`, `packages/rondo-stacks/src/scan-match.ts`, and `packages/rondo-stacks/src/collections.ts` in `docs/verifiability/tier0-manifest.json` under the Oxc AST purity gate and drive each to 100% resolved AST mutation obligations.
 - [ ] **4.2 Expand Z3 SMT Theorems & Formal Protocol Conformance**
-  - [ ] Add Z3 SMT UNSAT theorems + live TS witness replay for `jde-wire/src/reply-scan.ts` (grid rowset isolation & budget/depth fail-closed bounds) and `rondo-stacks/src/classify.ts` (positive-evidence parity with `jde-wire`).
+  - [x] Added Z3 SMT UNSAT theorem + live TS witness replay (`THM-SCAN-01`) for `jde-wire/src/reply-scan.ts` (grid rowset/gridData isolation & `REPLY_DEPTH_MAX`/`REPLY_NODES_MAX` fail-closed bounds).
+  - [ ] Add Z3 SMT UNSAT theorem + live TS witness replay for `rondo-stacks/src/classify.ts` (positive-evidence parity with `jde-wire`).
   - [ ] Add production trace-replay conformance tests for `docs/models/stacks-bulk-protocol.json` against `StackSession` / `bulk-recovery.ts` (mirroring `durable-effects/src/protocol-conformance.test.ts`).
 - [ ] **4.3 Expand Multi-Frame DST & Non-Vacuous Browser-LTL Coverage**
   - [ ] Add multi-frame DST fault scenarios covering `compare.ts` freshness-check drift + post-unknown reconcile-check races under virtual-clock latency and storage quota faults.

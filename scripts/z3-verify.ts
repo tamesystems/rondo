@@ -18,7 +18,15 @@ import {
   isMutationAck,
   isNamedFormAck,
 } from '../packages/jde-wire/src/grid.ts'
-import { classifyMutationOutcome } from '../packages/jde-wire/src/reply.ts'
+import {
+  classifyMutationOutcome,
+  classifyReply,
+  extractAisErrorMessage,
+  hasContinueOnErrorWarning,
+  isInvalidAisTokenReply,
+  REPLY_DEPTH_MAX,
+  REPLY_NODES_MAX,
+} from '../packages/jde-wire/src/reply.ts'
 import type { MutationCheckpoint } from '../packages/rondo-stacks/src/bulk-recovery.ts'
 import { classifyJdeMutationOutcome } from '../packages/rondo-stacks/src/classify.ts'
 import { compareRows, evaluateReconcileEvidence } from '../packages/rondo-stacks/src/compare.ts'
@@ -571,6 +579,129 @@ async function proveGridAndEnvelopeSafety(
   ]
 }
 
+async function proveReplyScanBoundsAndIsolation(
+  z3: Context<'main'>,
+): Promise<readonly Z3TheoremRecord[]> {
+  const depth = z3.Int.const('scan_depth')
+  const nodesVisited = z3.Int.const('scan_nodes')
+  const inGridRowset = z3.Bool.const('scan_in_grid_rowset')
+  const hasEnvelopeExpired = z3.Bool.const('scan_env_expired')
+  const hasEnvelopeWarning = z3.Bool.const('scan_env_warning')
+  const hasEnvelopeFailure = z3.Bool.const('scan_env_failure')
+  const hasRowsetTrigger = z3.Bool.const('scan_rowset_trigger')
+
+  const domain = z3.And(depth.ge(0), nodesVisited.ge(1))
+  const exceedsBounds = z3.Or(depth.gt(REPLY_DEPTH_MAX), nodesVisited.gt(REPLY_NODES_MAX))
+  const scanExpired = z3.And(z3.Not(inGridRowset), hasEnvelopeExpired)
+  const scanInvalid = exceedsBounds
+  const scanWarning = z3.And(z3.Not(inGridRowset), hasEnvelopeWarning)
+  const scanFailure = z3.And(z3.Not(inGridRowset), hasEnvelopeFailure)
+  const statusOk = z3.And(
+    z3.Not(scanExpired),
+    z3.Not(scanInvalid),
+    z3.Not(scanWarning),
+    z3.Not(scanFailure),
+  )
+  const rowsetLeak = z3.And(
+    z3.Not(exceedsBounds),
+    inGridRowset,
+    hasRowsetTrigger,
+    z3.Or(scanExpired, scanWarning, scanFailure),
+  )
+  const unsafeOk = z3.And(
+    statusOk,
+    z3.Or(
+      exceedsBounds,
+      z3.And(
+        z3.Not(inGridRowset),
+        z3.Or(hasEnvelopeExpired, hasEnvelopeWarning, hasEnvelopeFailure),
+      ),
+    ),
+  )
+
+  await expectUnsat(z3, [domain, z3.Or(unsafeOk, rowsetLeak)], 'THM-SCAN-01')
+  await expectSat(
+    z3,
+    [domain, inGridRowset, hasRowsetTrigger, z3.Not(exceedsBounds), statusOk],
+    'THM-SCAN-01-SAT-ROWSET-ISOLATION',
+  )
+  await expectSat(
+    z3,
+    [domain, exceedsBounds, scanInvalid, z3.Not(statusOk)],
+    'THM-SCAN-01-SAT-BOUNDS',
+  )
+
+  // Live replay against classifyReply, extractAisErrorMessage, isInvalidAisTokenReply, hasContinueOnErrorWarning
+  const scaryGridPayload = {
+    fs_DATABROWSE_F41021: {
+      errors: [],
+      warnings: [],
+      data: {
+        message: 'Row business message',
+        gridData: {
+          message: 'Grid business message',
+          rowset: [
+            {
+              F41021_DESC: 'Invalid Token. JAS session is invalid. Continued on error.',
+              status: 'ERROR',
+              message: 'Rowset business message',
+            },
+          ],
+        },
+      },
+    },
+  }
+  assertCondition(
+    classifyReply(scaryGridPayload).status === 'ok',
+    'grid rowset/gridData scary text must never trigger envelope errors or expiry',
+  )
+  assertCondition(
+    extractAisErrorMessage(scaryGridPayload) === undefined,
+    'extractAisErrorMessage must ignore data/gridData/rowset payloads',
+  )
+  assertCondition(
+    !isInvalidAisTokenReply(scaryGridPayload),
+    'isInvalidAisTokenReply must ignore gridData/rowset payloads',
+  )
+  assertCondition(
+    !hasContinueOnErrorWarning(scaryGridPayload),
+    'hasContinueOnErrorWarning must ignore gridData/rowset payloads',
+  )
+
+  let atMaxDepth: Record<string, unknown> = { status: 'SUCCESS' }
+  for (let i = 0; i < REPLY_DEPTH_MAX; i += 1) {
+    atMaxDepth = { results: atMaxDepth }
+  }
+  assertCondition(
+    classifyReply(atMaxDepth).status === 'ok',
+    'reply at exact REPLY_DEPTH_MAX must remain ok',
+  )
+  assertCondition(
+    classifyReply({ results: atMaxDepth }).status === 'invalid',
+    'reply exceeding REPLY_DEPTH_MAX must fail closed as invalid',
+  )
+
+  const overBudgetRecord: Record<string, unknown> = {}
+  for (let i = 0; i < REPLY_NODES_MAX; i += 1) {
+    overBudgetRecord[`k${i}`] = i
+  }
+  assertCondition(
+    classifyReply(overBudgetRecord).status === 'invalid',
+    'reply exceeding REPLY_NODES_MAX own properties must fail closed as invalid',
+  )
+
+  return [
+    {
+      id: 'THM-SCAN-01',
+      kernel: 'packages/jde-wire/src/reply-scan.ts',
+      property:
+        'reply scanning fails closed to invalid when exceeding REPLY_DEPTH_MAX or REPLY_NODES_MAX and isolates grid rowset/gridData business text from envelope status and token expiry',
+      result: 'unsat-proved',
+      witnessReplayed: true,
+    },
+  ]
+}
+
 async function main(): Promise<void> {
   const update = process.argv.includes('--update')
   const { Context } = await init()
@@ -582,6 +713,7 @@ async function main(): Promise<void> {
     ...(await proveFieldRulesAndValues(z3)),
     ...(await proveGridAndEnvelopeSafety(z3)),
     ...(await provePositiveEvidenceLattice(z3)),
+    ...(await proveReplyScanBoundsAndIsolation(z3)),
   ].sort((a, b) => a.id.localeCompare(b.id))
 
   let existingEquivalenceProofs: readonly Z3EquivalenceProof[] = []

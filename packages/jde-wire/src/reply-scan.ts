@@ -74,8 +74,22 @@ const MESSAGE_FIELDS: ReadonlySet<string> = new Set([
   'jde__message',
   'jde__simpleMessage',
 ])
+const ENVELOPE_DESCENT_KEYS: ReadonlySet<string> = new Set([
+  'errorDescription',
+  'JAS Response',
+  'forms',
+  'results',
+  'userInfo',
+])
+const IGNORED_ERROR_MESSAGE_KEYS: ReadonlySet<string> = new Set(['rowset', 'gridData', 'data'])
+const ERROR_MESSAGE_ARRAY_KEYS: ReadonlySet<string> = new Set(['forms', 'results'])
+const IGNORED_PATTERN_KEYS: ReadonlySet<string> = new Set(['rowset', 'gridData'])
 const SUMMARY_MAX_CHARS = 512
 const SUMMARY_MAX_NODES = 64
+const SUMMARY_MAX_DEPTH = 4
+const SUMMARY_MAX_ARRAY_ITEMS = 8
+const SUMMARY_MAX_KEYS = 12
+const SUMMARY_MAX_STRING_CHARS = 160
 
 export function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -100,22 +114,14 @@ function isPopulated(value: unknown): boolean {
     }
     return false
   }
-  return typeof value === 'string' ? value.trim().length > 0 : Boolean(value)
+  return typeof value === 'string' ? value.trim() !== '' : Boolean(value)
 }
 
 function shouldDescendEnvelopeKey(key: string, errorContext: boolean): boolean {
   if (errorContext || ERROR_FIELDS.has(key) || WARNING_FIELDS.has(key) || MESSAGE_FIELDS.has(key)) {
     return true
   }
-  return (
-    key === 'errorDescription' ||
-    key === 'JAS Response' ||
-    key === 'forms' ||
-    key === 'results' ||
-    key === 'userInfo' ||
-    key.startsWith('fs_') ||
-    SERVICE_REQUEST_RE.test(key)
-  )
+  return ENVELOPE_DESCENT_KEYS.has(key) || key.startsWith('fs_') || SERVICE_REQUEST_RE.test(key)
 }
 
 function sanitizeSummaryArray(
@@ -125,11 +131,12 @@ function sanitizeSummaryArray(
   depth: number,
 ): unknown[] {
   const out: unknown[] = []
-  for (let i = 0; i < items.length && i < 8; i += 1) {
+  const limit = Math.min(items.length, SUMMARY_MAX_ARRAY_ITEMS)
+  for (let i = 0; i < limit; i += 1) {
     out.push(sanitizeSummaryNode(items[i], seen, budget, depth + 1))
   }
-  if (items.length > 8) {
-    out.push(`...(${items.length - 8} more)`)
+  if (items.length > SUMMARY_MAX_ARRAY_ITEMS) {
+    out.push(`...(${items.length - SUMMARY_MAX_ARRAY_ITEMS} more)`)
   }
   return out
 }
@@ -140,7 +147,7 @@ function sanitizeSummaryNode(
   budget: { remaining: number },
   depth: number,
 ): unknown {
-  if (budget.remaining <= 0 || depth > 4) {
+  if (budget.remaining <= 0 || depth > SUMMARY_MAX_DEPTH) {
     return '[Truncated]'
   }
   budget.remaining -= 1
@@ -148,7 +155,9 @@ function sanitizeSummaryNode(
     return value
   }
   if (typeof value === 'string') {
-    return value.length > 160 ? `${value.slice(0, 157)}...` : value
+    return value.length > SUMMARY_MAX_STRING_CHARS
+      ? `${value.slice(0, SUMMARY_MAX_STRING_CHARS - 3)}...`
+      : value
   }
   if (typeof value !== 'object') {
     return `[${typeof value}]`
@@ -172,7 +181,7 @@ function sanitizeSummaryRecord(
   const out: Record<string, unknown> = {}
   let count = 0
   for (const key of Object.keys(record)) {
-    if (count >= 12) {
+    if (count >= SUMMARY_MAX_KEYS) {
       out['...'] = 'truncated'
       break
     }
@@ -364,9 +373,8 @@ function inspectEnvelopeObject(
     invalid: false,
     domainCode: undefined,
   }
-  while (work.length > 0) {
-    const node = work.pop()
-    if (node === undefined || node.depth > REPLY_DEPTH_MAX || --state.budget < 0) {
+  for (let node = work.pop(); node !== undefined; node = work.pop()) {
+    if (node.depth > REPLY_DEPTH_MAX || --state.budget < 0) {
       state.invalid = true
       break
     }
@@ -436,13 +444,13 @@ function enqueueErrorMessageChildren(
   nextDepth: number,
 ): void {
   for (const key of Object.keys(record)) {
-    if (key === 'rowset' || key === 'gridData' || key === 'data') {
+    if (IGNORED_ERROR_MESSAGE_KEYS.has(key)) {
       continue
     }
     const child = ownField(record, key)
     if (isPlainRecord(child)) {
       work.push({ depth: nextDepth, node: child })
-    } else if (Array.isArray(child) && (key === 'forms' || key === 'results')) {
+    } else if (Array.isArray(child) && ERROR_MESSAGE_ARRAY_KEYS.has(key)) {
       for (const entry of child) {
         if (isPlainRecord(entry)) {
           work.push({ depth: nextDepth, node: entry })
@@ -465,9 +473,8 @@ export function extractAisErrorMessage(value: unknown): string | undefined {
     { depth: 0, node: value },
   ]
   let budget = REPLY_NODES_MAX
-  while (work.length > 0) {
-    const item = work.shift()
-    if (item === undefined || item.depth > REPLY_DEPTH_MAX || --budget < 0) {
+  for (let item = work.shift(); item !== undefined; item = work.shift()) {
+    if (item.depth > REPLY_DEPTH_MAX || --budget < 0) {
       return undefined
     }
     const found = extractRecordErrorMessage(item.node)
@@ -495,7 +502,7 @@ function enqueuePatternChildren(
     return false
   }
   for (const key of Object.keys(nodeValue)) {
-    if (key === 'rowset' || key === 'gridData') {
+    if (IGNORED_PATTERN_KEYS.has(key)) {
       continue
     }
     const child = ownField(nodeValue, key)
@@ -514,9 +521,8 @@ function scanEnvelopePattern(
 ): boolean {
   const work: { readonly depth: number; readonly value: unknown }[] = [{ depth: 0, value }]
   let budget = REPLY_NODES_MAX
-  while (work.length > 0) {
-    const node = work.pop()
-    if (node === undefined || node.depth > REPLY_DEPTH_MAX || --budget < 0) {
+  for (let node = work.pop(); node !== undefined; node = work.pop()) {
+    if (node.depth > REPLY_DEPTH_MAX || --budget < 0) {
       return false
     }
     if (typeof node.value === 'string') {

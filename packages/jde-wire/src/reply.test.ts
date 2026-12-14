@@ -11,6 +11,7 @@ import {
   REPLY_DEPTH_MAX,
   REPLY_NODES_MAX,
 } from './reply.ts'
+import { summarizeReply } from './reply-scan.ts'
 
 describe('classifyReply and envelope helpers', () => {
   it('classifies success, error, warning, expired, and invalid envelopes accurately', () => {
@@ -151,6 +152,185 @@ describe('classifyReply and envelope helpers', () => {
         ServiceRequest1: { fs_P4114_W4114A: { errors: ['Invalid quantity'] } },
       }),
     ).toBe('Invalid quantity')
+  })
+
+  it('treats blank error/status strings as unpopulated and descends envelope containers & error contexts', () => {
+    expect(classifyReply({ error: '', status: '   ' }).status).toBe('ok')
+    expect(classifyReply({ error: '   ' }).status).toBe('ok')
+
+    // Envelope descent keys
+    expect(classifyReply({ errorDescription: 'JAS session is invalid' }).status).toBe('expired')
+    expect(classifyReply({ 'JAS Response': { status: 'ERROR' } }).status).toBe('error')
+    expect(classifyReply({ forms: [{ status: 'ERROR' }] }).status).toBe('error')
+    expect(classifyReply({ results: { status: 'ERROR' } }).status).toBe('error')
+    expect(classifyReply({ userInfo: { message: 'Invalid Token' } }).status).toBe('expired')
+    expect(classifyReply({ fs_P4114_W4114A: { status: 'ERROR' } }).status).toBe('error')
+    expect(classifyReply({ ServiceRequest1: { status: 'ERROR' } }).status).toBe('error')
+
+    // Nested arbitrary keys are descended once inside error or warning context (propagating across depths)
+    expect(classifyReply({ error: { detail: { inner: 'Invalid Token' } } }).status).toBe('expired')
+    expect(classifyReply({ warnings: { detail: { inner: 'Invalid Token' } } }).status).toBe(
+      'expired',
+    )
+  })
+
+  it('enforces exact depth, record-key, array-budget, and stop-on-invalid bounds in classifyReply', () => {
+    // Exact depth REPLY_DEPTH_MAX (12) is valid; REPLY_DEPTH_MAX + 1 (13) is invalid
+    let atMaxDepth: Record<string, unknown> = { status: 'SUCCESS' }
+    for (let i = 0; i < REPLY_DEPTH_MAX; i += 1) {
+      atMaxDepth = { results: atMaxDepth }
+    }
+    expect(classifyReply(atMaxDepth).status).toBe('ok')
+    expect(classifyReply({ results: atMaxDepth }).status).toBe('invalid')
+
+    // Wide record exact own-key budget: root pop uses 1, leaving REPLY_NODES_MAX - 1 keys valid
+    const maxRecord: Record<string, unknown> = {}
+    for (let i = 0; i < REPLY_NODES_MAX - 1; i += 1) {
+      maxRecord[`k${i}`] = i
+    }
+    expect(classifyReply(maxRecord).status).toBe('ok')
+    maxRecord[`k${REPLY_NODES_MAX}`] = REPLY_NODES_MAX
+    expect(classifyReply(maxRecord).status).toBe('invalid')
+
+    // Wide array exact budget: root pop (1) + 'forms' key (1) + array pop (1) = 3, leaving REPLY_NODES_MAX - 3 elements
+    const exactArray = Array.from({ length: REPLY_NODES_MAX - 3 }, () => 0)
+    expect(classifyReply({ forms: exactArray }).status).toBe('ok')
+    const overArray = Array.from({ length: REPLY_NODES_MAX - 2 }, () => 0)
+    expect(classifyReply({ forms: overArray }).status).toBe('invalid')
+
+    // Stop-on-invalid short-circuits before scanning remaining siblings on the LIFO stack
+    expect(
+      classifyReply({
+        message: 'Invalid Token',
+        errors: Array.from({ length: REPLY_NODES_MAX + 1 }, () => 'e'),
+      }).status,
+    ).toBe('invalid')
+  })
+
+  it('bounds summarizeReply primitives, strings, arrays, record keys, depth, node budget, and char cap', () => {
+    expect(summarizeReply(undefined)).toBe('undefined')
+    expect(summarizeReply(null)).toBe('null')
+    expect(summarizeReply(true)).toBe('true')
+    expect(summarizeReply(42)).toBe('42')
+    expect(summarizeReply(Symbol('opaque'))).toBe('"[symbol]"')
+
+    // String length 160 untouched vs 161 truncated
+    const str160 = 'a'.repeat(160)
+    expect(summarizeReply(str160)).toBe(JSON.stringify(str160))
+    const str161 = 'a'.repeat(161)
+    expect(summarizeReply(str161)).toBe(JSON.stringify(`${'a'.repeat(157)}...`))
+
+    // Array 8 items untouched vs 9 items truncated with ...(1 more)
+    const arr8 = [1, 2, 3, 4, 5, 6, 7, 8]
+    expect(summarizeReply(arr8)).toBe(JSON.stringify(arr8))
+    const arr9 = [1, 2, 3, 4, 5, 6, 7, 8, 9]
+    expect(summarizeReply(arr9)).toBe(JSON.stringify([...arr8, '...(1 more)']))
+
+    // Record 12 keys untouched vs 13 keys truncated
+    const rec12: Record<string, number> = {}
+    for (let i = 0; i < 12; i += 1) {
+      rec12[`k${i}`] = i
+    }
+    expect(summarizeReply(rec12)).toBe(JSON.stringify(rec12))
+    const rec13 = { ...rec12, k12: 12 }
+    expect(summarizeReply(rec13)).toBe(JSON.stringify({ ...rec12, '...': 'truncated' }))
+
+    // Depth 4 untouched vs depth 5 truncated
+    const depth4 = { a: { b: { c: { d: 1 } } } }
+    expect(summarizeReply(depth4)).toBe(JSON.stringify(depth4))
+    const depth5 = { a: { b: { c: { d: { e: 1 } } } } }
+    expect(summarizeReply(depth5)).toBe(
+      JSON.stringify({ a: { b: { c: { d: { e: '[Truncated]' } } } } }),
+    )
+
+    // Node budget 64 exact: root (1) + 7 groups * (1 array + 8 items) = 1 + 63 = 64 nodes -> untouched
+    const makeBudgetTree = (extra: boolean): Record<string, unknown> => {
+      const obj: Record<string, unknown> = {}
+      for (let g = 0; g < 7; g += 1) {
+        obj[`g${g}`] = [1, 2, 3, 4, 5, 6, 7, 8]
+      }
+      if (extra) {
+        obj.g7 = 9
+      }
+      return obj
+    }
+    expect(summarizeReply(makeBudgetTree(false))).not.toContain('[Truncated]')
+    expect(summarizeReply(makeBudgetTree(true))).toContain('"g7":"[Truncated]"')
+
+    // Encoded JSON exact 512 chars untouched vs 513 chars truncated
+    // {"a":"<160>","b":"<160>","c":"<160>","d":"<len>"}
+    const base = { a: 'a'.repeat(160), b: 'b'.repeat(160), c: 'c'.repeat(160), d: '' }
+    const padLen = 512 - JSON.stringify(base).length
+    const exact512 = { ...base, d: 'd'.repeat(padLen) }
+    expect(JSON.stringify(exact512).length).toBe(512)
+    expect(summarizeReply(exact512)).toBe(JSON.stringify(exact512))
+
+    const over513 = { ...base, d: 'd'.repeat(padLen + 1) }
+    expect(JSON.stringify(over513).length).toBe(513)
+    const truncated = summarizeReply(over513)
+    expect(truncated.length).toBe(512)
+    expect(truncated.endsWith('...')).toBe(true)
+  })
+
+  it('isolates grid containers and enforces exact bounds in extractAisErrorMessage and pattern scanners', () => {
+    // Grid/data containers never leak into extractAisErrorMessage
+    expect(extractAisErrorMessage({ data: { message: 'Row text' } })).toBeUndefined()
+    expect(extractAisErrorMessage({ gridData: { message: 'Row text' } })).toBeUndefined()
+    expect(extractAisErrorMessage({ rowset: { message: 'Row text' } })).toBeUndefined()
+
+    // forms[] and results[] arrays are descended; arbitrary arrays are not
+    expect(extractAisErrorMessage({ forms: [{ message: 'Form error' }] })).toBe('Form error')
+    expect(extractAisErrorMessage({ results: [{ message: 'Result error' }] })).toBe('Result error')
+    expect(extractAisErrorMessage({ items: [{ message: 'Not an error' }] })).toBeUndefined()
+
+    // extractAisErrorMessage exact depth boundary (12 ok, 13 undefined)
+    let deepMsg: Record<string, unknown> = { message: 'Deep error' }
+    for (let i = 0; i < REPLY_DEPTH_MAX; i += 1) {
+      deepMsg = { results: deepMsg }
+    }
+    expect(extractAisErrorMessage(deepMsg)).toBe('Deep error')
+    expect(extractAisErrorMessage({ results: deepMsg })).toBeUndefined()
+
+    // extractAisErrorMessage exact budget boundary (root + 2046 empty + 1 match = 2048 ok; +1 empty = undefined)
+    const exactBudgetMsg: Record<string, unknown> = {}
+    for (let i = 0; i < REPLY_NODES_MAX - 2; i += 1) {
+      exactBudgetMsg[`k${i}`] = {}
+    }
+    exactBudgetMsg.last = { message: 'At budget' }
+    expect(extractAisErrorMessage(exactBudgetMsg)).toBe('At budget')
+
+    const overBudgetMsg: Record<string, unknown> = {}
+    for (let i = 0; i < REPLY_NODES_MAX - 1; i += 1) {
+      overBudgetMsg[`k${i}`] = {}
+    }
+    overBudgetMsg.last = { message: 'Over budget' }
+    expect(extractAisErrorMessage(overBudgetMsg)).toBeUndefined()
+
+    // Pattern scanner non-record primitives stay false
+    expect(isInvalidAisTokenReply({ DocumentNumber: 42, ok: true, empty: null })).toBe(false)
+    expect(hasContinueOnErrorWarning({ DocumentNumber: 42, ok: true, empty: null })).toBe(false)
+    expect(isInvalidAisTokenReply(null)).toBe(false)
+    expect(isInvalidAisTokenReply(42)).toBe(false)
+
+    // Pattern scanner exact depth boundary (12 true, 13 false)
+    let deepToken: unknown = 'Invalid Token'
+    for (let i = 0; i < REPLY_DEPTH_MAX; i += 1) {
+      deepToken = { nested: deepToken }
+    }
+    expect(isInvalidAisTokenReply(deepToken)).toBe(true)
+    expect(isInvalidAisTokenReply({ nested: deepToken })).toBe(false)
+
+    // Pattern scanner exact budget boundary (root array = 1, plus 2047 items = 2048 total pops -> index 0 popped last)
+    const exactBudgetTokens: unknown[] = [
+      'Invalid Token',
+      ...Array.from({ length: REPLY_NODES_MAX - 2 }, () => 0),
+    ]
+    expect(isInvalidAisTokenReply(exactBudgetTokens)).toBe(true)
+    const overBudgetTokens: unknown[] = [
+      'Invalid Token',
+      ...Array.from({ length: REPLY_NODES_MAX - 1 }, () => 0),
+    ]
+    expect(isInvalidAisTokenReply(overBudgetTokens)).toBe(false)
   })
 })
 

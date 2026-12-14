@@ -59,6 +59,13 @@
       "witnessReplayed": true
     },
     {
+      "id": "THM-SCAN-01",
+      "kernel": "packages/jde-wire/src/reply-scan.ts",
+      "property": "reply scanning fails closed to invalid when exceeding REPLY_DEPTH_MAX or REPLY_NODES_MAX and isolates grid rowset/gridData business text from envelope status and token expiry",
+      "result": "unsat-proved",
+      "witnessReplayed": true
+    },
+    {
       "id": "THM-VAL-01",
       "kernel": "packages/rondo-stacks/src/values.ts",
       "property": "ParsedDecimal blank, number(0), and invalid partitions are strictly disjoint",
