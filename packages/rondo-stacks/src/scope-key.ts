@@ -1,5 +1,7 @@
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
 
+import { canonicalKeyScalar } from './identity-key.ts'
+
 // Canonical scope identity for durable Rondo drafts, checkpoints, transaction journals, and
 // offline read snapshots. Preserves leading zeros on JDE Employee IDs and Branch/Plant codes.
 
@@ -48,15 +50,18 @@ export function resolveStackScope(options: ResolveStackScopeOptions): StackScope
     : { environment, userId, branchPlant, stackId }
 }
 
-/** Returns true when the scope carries an explicit, non-placeholder branch/plant. */
+/** Returns true when the scope carries an explicit, non-placeholder well-formed branch/plant. */
 export function hasVerifiedBranchPlant(scope: StackScopeDescriptor): boolean {
-  const trimmed = scope.branchPlant.trim()
-  return trimmed !== '' && trimmed !== UNSPECIFIED_BRANCH_PLANT
+  const branch = canonicalKeyScalar(scope.branchPlant)
+  return branch !== undefined && branch !== UNSPECIFIED_BRANCH_PLANT
 }
 
-function encodeScopeSegment(segment: string): string {
-  // Replace unpaired UTF-16 surrogates with U+FFFD so encoding is total across all JS strings.
-  return encodeURIComponent(segment.toWellFormed())
+function encodeScopeSegment(segment: unknown): string {
+  const scalar = canonicalKeyScalar(segment)
+  if (scalar === undefined) {
+    throw new Error('Scope key segment must be a non-empty well-formed scalar.')
+  }
+  return encodeURIComponent(scalar)
 }
 
 /** Encodes a `StackScopeDescriptor` into an unambiguous delimiter-safe storage scope key. */
@@ -67,8 +72,12 @@ export function buildStackScopeKey(scope: StackScopeDescriptor): string {
     encodeScopeSegment(scope.branchPlant),
     encodeScopeSegment(scope.stackId),
   ]
-  if (scope.docScope !== undefined && scope.docScope.trim() !== '') {
-    parts.push(encodeScopeSegment(scope.docScope.trim()))
+  const docScope = canonicalKeyScalar(scope.docScope, { allowBlank: true })
+  if (docScope === undefined) {
+    throw new Error('Scope key docScope must be a well-formed scalar.')
+  }
+  if (docScope !== '') {
+    parts.push(encodeURIComponent(docScope))
   }
   return parts.join('|')
 }
@@ -78,10 +87,9 @@ export function matchesStackScope(
   storedScopeKey: string | undefined,
   expectedScopeKey: string,
 ): boolean {
-  if (storedScopeKey === undefined || storedScopeKey.trim() === '') {
-    return false
-  }
-  return storedScopeKey === expectedScopeKey
+  const stored = canonicalKeyScalar(storedScopeKey)
+  const expected = canonicalKeyScalar(expectedScopeKey)
+  return stored !== undefined && stored === expected
 }
 
 export const EFFECT_SCOPE_KEY_VERSION = 'v2'
@@ -170,21 +178,26 @@ export function effectScopeKey(
   ...segments: readonly string[]
 ): string {
   const resolved = resolveEffectScope(scope)
-  if (resolved.stackId === '') {
-    throw new Error(`Effect scope key (${kind}) requires a non-empty stackId.`)
+  const stackId = canonicalKeyScalar(resolved.stackId)
+  if (stackId === undefined) {
+    throw new Error(`Effect scope key (${kind}) requires a non-empty well-formed stackId.`)
+  }
+  const branchPlant = canonicalKeyScalar(resolved.branchPlant)
+  if (branchPlant === undefined) {
+    throw new Error(`Effect scope key (${kind}) requires a well-formed branchPlant.`)
   }
   const parts = [
     EFFECT_SCOPE_KEY_VERSION,
     kind,
-    encodeScopeSegment(resolved.stackId),
-    encodeScopeSegment(resolved.branchPlant),
+    encodeURIComponent(stackId),
+    encodeURIComponent(branchPlant),
   ]
   for (const segment of segments) {
-    const trimmed = segment.trim()
-    if (trimmed === '') {
-      throw new Error(`Effect scope key (${kind}) segments must be non-empty.`)
+    const scalar = canonicalKeyScalar(segment)
+    if (scalar === undefined) {
+      throw new Error(`Effect scope key (${kind}) segments must be non-empty well-formed scalars.`)
     }
-    parts.push(encodeScopeSegment(trimmed))
+    parts.push(encodeURIComponent(scalar))
   }
   return parts.join('|')
 }
@@ -267,10 +280,16 @@ export function matchEffectScopeKey(
  */
 export function legacyEffectScopeSegment(scope: EffectScopeInput): string {
   const resolved = resolveEffectScope(scope)
-  if (resolved.stackId === '') {
+  const stackId = canonicalKeyScalar(resolved.stackId)
+  if (stackId === undefined) {
     return ''
   }
-  return resolved.branchPlant !== UNSPECIFIED_BRANCH_PLANT
-    ? `${resolved.stackId}::mcu:${encodeScopeSegment(resolved.branchPlant)}`
-    : resolved.stackId
+  if (resolved.branchPlant === UNSPECIFIED_BRANCH_PLANT) {
+    return stackId
+  }
+  const branchPlant = canonicalKeyScalar(resolved.branchPlant)
+  if (branchPlant === undefined) {
+    return ''
+  }
+  return `${stackId}::mcu:${encodeURIComponent(branchPlant)}`
 }

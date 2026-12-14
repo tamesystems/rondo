@@ -13,6 +13,7 @@ import {
   applyCollectionAction,
   buildRowIdentityKey,
   buildStackScopeKey,
+  canonicalKeyScalar,
   classifyJdeMutationOutcome,
   compareRows,
   createMemoryStackRuntimeEnv,
@@ -162,14 +163,21 @@ describe('Verifiability Phase 1 — Boundary Safety Fixes', () => {
     expect(sendCount).toBe(1)
   })
 
-  it('handles unpaired UTF-16 surrogates safely in buildStackScopeKey without throwing URIError', () => {
+  it('rejects unpaired UTF-16 surrogates in buildStackScopeKey instead of folding to U+FFFD or throwing URIError', () => {
     const scope = resolveStackScope({
       environment: 'JDV920',
       userId: 'OP\ud8001',
       branchPlant: '00030',
       stackId: 'stack-\udfff',
     })
-    const encoded = buildStackScopeKey(scope)
+    expect(() => buildStackScopeKey(scope)).toThrow(/well-formed scalar/)
+    const valid = resolveStackScope({
+      environment: 'JDV920',
+      userId: 'OP1',
+      branchPlant: '00030',
+      stackId: 'stack-🚀',
+    })
+    const encoded = buildStackScopeKey(valid)
     expect(encoded).toContain('00030')
     expect(() => decodeURIComponent(encoded)).not.toThrow()
   })
@@ -414,6 +422,43 @@ describe('Verifiability Phase 1 — Boundary Safety Fixes', () => {
         expect: [{ field: 'sci', mode: 'eq' }],
       }).status,
     ).toBe('fresh')
+    expect(
+      compareRows([{ id: '1', flag: true }], [{ id: '1', flag: 'true' }], {
+        keys: ['id'],
+        expect: [{ field: 'flag', mode: 'eq' }],
+      }).status,
+    ).toBe('fresh')
+    expect(
+      compareRows([{ id: '1', flag: true }], [{ id: '1', flag: false }], {
+        keys: ['id'],
+        expect: [{ field: 'flag', mode: 'eq' }],
+      }).status,
+    ).toBe('drifted')
+    // Non-scalars, NaN, and ill-formed UTF-16 never match in compareRows valuesEqual
+    expect(
+      compareRows([{ id: '1', meta: {} }], [{ id: '1', meta: {} }], {
+        keys: ['id'],
+        expect: [{ field: 'meta', mode: 'eq' }],
+      }).status,
+    ).toBe('drifted')
+    expect(
+      compareRows([{ id: '1', meta: [1] }], [{ id: '1', meta: '[1]' }], {
+        keys: ['id'],
+        expect: [{ field: 'meta', mode: 'eq' }],
+      }).status,
+    ).toBe('drifted')
+    expect(
+      compareRows([{ id: '1', qty: Number.NaN }], [{ id: '1', qty: Number.NaN }], {
+        keys: ['id'],
+        expect: [{ field: 'qty', mode: 'eq' }],
+      }).status,
+    ).toBe('drifted')
+    expect(
+      compareRows([{ id: '1', code: 'bad\uD800' }], [{ id: '1', code: 'bad\uD800' }], {
+        keys: ['id'],
+        expect: [{ field: 'code', mode: 'eq' }],
+      }).status,
+    ).toBe('drifted')
 
     // lte / gte boundaries and non-numeric rejections.
     expect(
@@ -551,14 +596,42 @@ describe('Verifiability Phase 1 — Boundary Safety Fixes', () => {
   })
 
   it('R3.1: enforces strict Tier-0 identity keys, array truncation scanning, invalid-key fresh rows, keyed collection rejection, and unique pack matching', () => {
-    // 1. Strict Tier-0 buildRowIdentityKey (identity-key.ts)
+    // 1. Strict Tier-0 canonicalKeyScalar & buildRowIdentityKey (identity-key.ts)
+    expect(canonicalKeyScalar(undefined)).toBeUndefined()
+    expect(canonicalKeyScalar(null)).toBeUndefined()
+    expect(canonicalKeyScalar(undefined, { allowBlank: true })).toBe('')
+    expect(canonicalKeyScalar(null, { allowBlank: true })).toBe('')
+    expect(canonicalKeyScalar('   ')).toBeUndefined()
+    expect(canonicalKeyScalar('   ', { allowBlank: true })).toBe('')
+    expect(canonicalKeyScalar('  0012  ')).toBe('0012')
+    expect(canonicalKeyScalar('  ab-01 ', { uppercase: true })).toBe('AB-01')
+    expect(canonicalKeyScalar('  ab-01 ', { uppercase: false })).toBe('ab-01')
+    expect(canonicalKeyScalar(42)).toBe('42')
+    expect(canonicalKeyScalar(-0)).toBe('0')
+    expect(canonicalKeyScalar(true)).toBe('true')
+    expect(canonicalKeyScalar(false, { uppercase: true })).toBe('FALSE')
+    expect(canonicalKeyScalar(Number.NaN)).toBeUndefined()
+    expect(canonicalKeyScalar(Number.POSITIVE_INFINITY)).toBeUndefined()
+    expect(canonicalKeyScalar(Number.NEGATIVE_INFINITY)).toBeUndefined()
+    expect(canonicalKeyScalar({})).toBeUndefined()
+    expect(canonicalKeyScalar([1])).toBeUndefined()
+    expect(canonicalKeyScalar({}, { allowBlank: true })).toBeUndefined()
+    expect(canonicalKeyScalar(Number.NaN, { allowBlank: true })).toBeUndefined()
+    expect(canonicalKeyScalar('\uD800')).toBeUndefined()
+    expect(canonicalKeyScalar('\uD800', { allowBlank: true })).toBeUndefined()
+    expect(canonicalKeyScalar('\uD83D\uDE80')).toBe('\uD83D\uDE80')
+
     expect(buildRowIdentityKey({ id: '0012', loc: 'A1' }, [])).toBeUndefined()
     expect(buildRowIdentityKey({}, ['id'])).toBeUndefined()
     expect(buildRowIdentityKey({ id: '   ' }, ['id'])).toBeUndefined()
     expect(buildRowIdentityKey({ id: '0012', loc: '' }, ['id', 'loc'])).toBeUndefined()
     expect(buildRowIdentityKey({ id: '0012', loc: 'A/1' }, ['id', 'loc'])).toBe('0012|A%2F1')
+    expect(buildRowIdentityKey({ id: 12 }, ['id'])).toBe('12')
+    expect(buildRowIdentityKey({ id: {} }, ['id'])).toBeUndefined()
+    expect(buildRowIdentityKey({ id: [1] }, ['id'])).toBeUndefined()
+    expect(buildRowIdentityKey({ id: Number.NaN }, ['id'])).toBeUndefined()
     expect(() => buildRowIdentityKey({ id: '\uD800' }, ['id'])).not.toThrow()
-    expect(buildRowIdentityKey({ id: '\uD800' }, ['id'])).toBe(encodeURIComponent('\uFFFD'))
+    expect(buildRowIdentityKey({ id: '\uD800' }, ['id'])).toBeUndefined()
 
     // 2. compare.ts traverses arrays in scanTruncatedFlag and fails closed on invalid-key fresh rows ([{}])
     expect(isTruncatedJdeReply({ results: [{ moreRecords: true }] })).toBe(true)
@@ -913,38 +986,42 @@ describe('Verifiability Phase 1 — Boundary Safety Fixes', () => {
     expect(settled.message).toBeUndefined()
   })
 
-  it('exhaustive 56-row decision table & property: buildRowIdentityKey is total across unpaired surrogates, rejects blanks/empty keys, and preserves injectivity', () => {
+  it('exhaustive 72-row decision table & property: buildRowIdentityKey rejects blanks, non-scalars, NaN, and unpaired surrogates while preserving injectivity', () => {
     const idField1Samples = [
-      { blank: true, value: undefined },
-      { blank: true, value: null },
-      { blank: true, value: '   ' },
-      { blank: false, value: '001' },
-      { blank: false, value: '1' },
-      { blank: false, value: 'a|b' },
-      { blank: false, value: 'bad\uD800surrogate' },
+      { invalid: true, value: undefined },
+      { invalid: true, value: null },
+      { invalid: true, value: '   ' },
+      { invalid: true, value: {} },
+      { invalid: true, value: [1] },
+      { invalid: true, value: Number.NaN },
+      { invalid: true, value: 'bad\uD800surrogate' },
+      { invalid: false, value: '001' },
+      { invalid: false, value: '1' },
+      { invalid: false, value: 1 },
+      { invalid: false, value: 'a|b' },
     ] as const
     const idField2Samples = [
-      { blank: true, value: undefined },
-      { blank: true, value: '' },
-      { blank: false, value: 'c' },
-      { blank: false, value: 'b|c' },
+      { invalid: true, value: undefined },
+      { invalid: true, value: '' },
+      { invalid: false, value: 'c' },
+      { invalid: false, value: 'b|c' },
     ] as const
 
     let validHits = 0
-    let blankRejectedHits = 0
+    let rejectedHits = 0
 
     for (const emptyKeys of [false, true]) {
       for (const f1 of idField1Samples) {
         for (const f2 of idField2Samples) {
-          const anyFieldBlank = f1.blank || f2.blank
+          const anyFieldInvalid = f1.invalid || f2.invalid
           const result = buildRowIdentityKey(
             { K1: f1.value, K2: f2.value },
             emptyKeys ? [] : ['K1', 'K2'],
           )
-          if (emptyKeys || anyFieldBlank) {
+          if (emptyKeys || anyFieldInvalid) {
             expect(result).toBeUndefined()
-            if (!emptyKeys && anyFieldBlank) {
-              blankRejectedHits += 1
+            if (!emptyKeys && anyFieldInvalid) {
+              rejectedHits += 1
             }
           } else {
             expect(result).toBeDefined()
@@ -955,8 +1032,11 @@ describe('Verifiability Phase 1 — Boundary Safety Fixes', () => {
     }
 
     expect(validHits).toBeGreaterThan(0)
-    expect(blankRejectedHits).toBeGreaterThan(0)
+    expect(rejectedHits).toBeGreaterThan(0)
     expect(buildRowIdentityKey({ K1: '001', K2: 'c' }, ['K1', 'K2'])).not.toBe(
+      buildRowIdentityKey({ K1: '1', K2: 'c' }, ['K1', 'K2']),
+    )
+    expect(buildRowIdentityKey({ K1: 1, K2: 'c' }, ['K1', 'K2'])).toBe(
       buildRowIdentityKey({ K1: '1', K2: 'c' }, ['K1', 'K2']),
     )
     expect(buildRowIdentityKey({ K1: 'a|b', K2: 'c' }, ['K1', 'K2'])).not.toBe(
@@ -988,7 +1068,7 @@ describe('Verifiability Phase 1 — Boundary Safety Fixes', () => {
     )
   })
 
-  it('exhaustive 120-row decision table & property: scope-key encoding is total across unpaired surrogates, validates branch/plant, and refuses blank stored keys', () => {
+  it('exhaustive 120-row decision table & property: scope-key encoding rejects unpaired surrogates, validates branch/plant, and refuses blank/ill-formed stored keys', () => {
     const envs = [undefined, 'jdv920'] as const
     const users = [undefined, '00123', 'a|b'] as const
     const branches = [undefined, '  ', UNSPECIFIED_BRANCH_PLANT, '00030', '30'] as const
@@ -996,6 +1076,7 @@ describe('Verifiability Phase 1 — Boundary Safety Fixes', () => {
 
     let verifiedHits = 0
     let unverifiedHits = 0
+    let illFormedRejectedHits = 0
 
     for (const environment of envs) {
       for (const userId of users) {
@@ -1013,11 +1094,18 @@ describe('Verifiability Phase 1 — Boundary Safety Fixes', () => {
             })
             const verified = hasVerifiedBranchPlant(scope)
             expect(verified).toBe(branchVerifiedExpected)
+            if (docScope !== undefined && !docScope.isWellFormed()) {
+              expect(() => buildStackScopeKey(scope)).toThrow(/well-formed scalar/)
+              illFormedRejectedHits += 1
+              continue
+            }
             const key = buildStackScopeKey(scope)
             expect(key.length).toBeGreaterThan(0)
             expect(matchesStackScope(key, key)).toBe(true)
             expect(matchesStackScope(undefined, key)).toBe(false)
             expect(matchesStackScope('  ', key)).toBe(false)
+            expect(matchesStackScope('bad\uD800key', key)).toBe(false)
+            expect(matchesStackScope(key, 'bad\uD800key')).toBe(false)
             if (verified) {
               verifiedHits += 1
             } else {
@@ -1030,6 +1118,17 @@ describe('Verifiability Phase 1 — Boundary Safety Fixes', () => {
 
     expect(verifiedHits).toBeGreaterThan(0)
     expect(unverifiedHits).toBeGreaterThan(0)
+    expect(illFormedRejectedHits).toBeGreaterThan(0)
+    expect(
+      hasVerifiedBranchPlant(
+        resolveStackScope({
+          environment: 'JDV',
+          userId: 'OP1',
+          branchPlant: '00\uD80030',
+          stackId: 's',
+        }),
+      ),
+    ).toBe(false)
     expect(
       buildStackScopeKey(
         resolveStackScope({

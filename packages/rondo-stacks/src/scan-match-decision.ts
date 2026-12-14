@@ -1,4 +1,5 @@
-import { formatDisplayValue, parseDecimalNumber } from './values.ts'
+import { canonicalKeyScalar } from './identity-key.ts'
+import { parseDecimalNumber } from './values.ts'
 
 // Pure Tier-0 decision kernel for `scanMatch` barcode-to-line matching.
 // Zero `eval.ts`, host, or wall-clock dependencies: callers evaluate expressions/paths in
@@ -26,7 +27,7 @@ export interface ResolvedScanCandidateRow {
 }
 
 export interface ResolvedScanMatchInput {
-  readonly rawBarcode: string
+  readonly rawBarcode: unknown
   readonly pick: 'first' | 'unique'
   readonly packEntries: readonly ResolvedPackConversionEntry[]
   readonly rows: readonly ResolvedScanCandidateRow[]
@@ -53,9 +54,10 @@ type PackConversionResult =
       readonly packQty?: number | undefined
     }
   | { readonly status: 'ambiguous'; readonly matchCount: number }
+  | { readonly status: 'invalidPack' }
 
-function normalizeScanToken(raw: unknown): string {
-  return formatDisplayValue(raw).trim().toUpperCase()
+function normalizeScanToken(raw: unknown): string | undefined {
+  return canonicalKeyScalar(raw, { uppercase: true })
 }
 
 function decidePackConversion(
@@ -63,7 +65,7 @@ function decidePackConversion(
   pick: 'first' | 'unique',
   packEntries: readonly ResolvedPackConversionEntry[],
 ): PackConversionResult {
-  const needle = normalizeScanToken(rawBarcode)
+  const needle = rawBarcode.toUpperCase()
   const hits = packEntries.filter((pack) => normalizeScanToken(pack.barcode) === needle)
   const hit = hits[0]
   if (hit === undefined) {
@@ -72,11 +74,14 @@ function decidePackConversion(
   if (pick === 'unique' && hits.length > 1) {
     return { status: 'ambiguous', matchCount: hits.length }
   }
-  const mappedItem = formatDisplayValue(hit.item).trim()
+  const mappedItem = canonicalKeyScalar(hit.item)
+  if (mappedItem === undefined) {
+    return { status: 'invalidPack' }
+  }
   const packQty = parseDecimalNumber(hit.quantity, { allowCurrencyAndCommas: true })
   return {
     status: 'resolved',
-    lookupValue: mappedItem !== '' ? mappedItem : rawBarcode,
+    lookupValue: mappedItem,
     packQty,
   }
 }
@@ -111,11 +116,22 @@ function collectScanMatches(
   return matches
 }
 
+function isBlankScanValue(raw: unknown): boolean {
+  return raw === undefined || raw === null || (typeof raw === 'string' && raw.trim() === '')
+}
+
 /** Purely decides barcode-to-row match, pack conversion, quantity resolution, and ambiguity. */
 export function decideScanMatch(input: ResolvedScanMatchInput): ScanMatchResult {
-  const rawBarcode = input.rawBarcode.trim()
-  if (rawBarcode === '') {
+  if (isBlankScanValue(input.rawBarcode)) {
     return { status: 'noMatch', reason: 'Scanned barcode is empty.', matchCount: 0 }
+  }
+  const rawBarcode = canonicalKeyScalar(input.rawBarcode)
+  if (rawBarcode === undefined) {
+    return {
+      status: 'noMatch',
+      reason: 'Scanned barcode is not a valid scalar value.',
+      matchCount: 0,
+    }
   }
   const packConversion = decidePackConversion(rawBarcode, input.pick, input.packEntries)
   if (packConversion.status === 'ambiguous') {
@@ -125,8 +141,15 @@ export function decideScanMatch(input: ResolvedScanMatchInput): ScanMatchResult 
       matchCount: packConversion.matchCount,
     }
   }
+  if (packConversion.status === 'invalidPack') {
+    return {
+      status: 'noMatch',
+      reason: `Pack conversion for "${rawBarcode}" is missing a valid item.`,
+      matchCount: 0,
+    }
+  }
   const { lookupValue, packQty } = packConversion
-  const matches = collectScanMatches(input.rows, normalizeScanToken(lookupValue))
+  const matches = collectScanMatches(input.rows, lookupValue.toUpperCase())
   const winner = matches[0]
   if (winner === undefined) {
     return {

@@ -132,10 +132,10 @@ describe('decideCollectionAction (pure Tier-0 decision kernel)', () => {
       error: 'Already scanned',
     })
 
-    // Append with explicit onDuplicate='merge' merges even at max cap, handles blank/invalid sum values
+    // Append with explicit onDuplicate='merge' merges formatted quantities even at max cap, handles blank sum values, and fails closed on invalid non-numeric values
     const mergedAtMax = decideCollectionAction(
       [
-        { item: '0012', qty: '0.1', extra: 'not-num', keep: 'yes' },
+        { item: '0012', qty: '1,000.1', extra: '', keep: 'yes' },
         { item: '12', qty: 5 },
       ],
       {
@@ -150,12 +150,27 @@ describe('decideCollectionAction (pure Tier-0 decision kernel)', () => {
     expect(mergedAtMax).toEqual({
       ok: true,
       rows: [
-        { item: '0012', qty: 0.3, extra: 3.5, keep: 'yes' },
+        { item: '0012', qty: 1000.3, extra: 3.5, keep: 'yes' },
         { item: '12', qty: 5 },
       ],
       changed: true,
       matchedIndex: 0,
     })
+
+    // Invalid non-numeric existing or incoming sum value fails closed instead of silently dropping data
+    const invalidMergeSum = decideCollectionAction(
+      [{ item: '0012', qty: '0.1', extra: 'not-num' }],
+      {
+        op: 'append',
+        identity: ['item'],
+        onDuplicate: 'merge',
+        mergeSumKeys: ['qty', 'extra'],
+        incoming: { item: '0012', qty: '0.2', extra: '3.5' },
+      },
+    )
+    expect(invalidMergeSum.ok).toBe(false)
+    expect(invalidMergeSum.changed).toBe(false)
+    expect(invalidMergeSum.error).toContain('extra')
 
     // Merge sum treats blank incoming value as 0
     const blankAddend = decideCollectionAction([{ item: '0012', qty: 4 }], {

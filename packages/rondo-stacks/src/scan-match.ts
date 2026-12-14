@@ -1,4 +1,4 @@
-import { evaluatePredicate, evaluateText, readPath, type EvalContext } from './eval.ts'
+import { evaluateExpr, evaluatePredicate, readPath, type EvalContext } from './eval.ts'
 import {
   decideScanMatch,
   type ResolvedPackConversionEntry,
@@ -56,10 +56,8 @@ export function resolveScanMatchInput(
   ctx: EvalContext,
   fallbackBarcode?: string,
 ): ResolvedScanMatchInput {
-  const rawBarcode =
-    action.value !== undefined
-      ? evaluateText(action.value, ctx).trim()
-      : (fallbackBarcode?.trim() ?? '')
+  const rawBarcode: unknown =
+    action.value !== undefined ? evaluateExpr(action.value, ctx) : fallbackBarcode
   const packEntries = resolvePackEntries(action, ctx)
   const rows: ResolvedScanCandidateRow[] = toRecordRows(readPath(ctx.state, action.rowsPath)).map(
     (row) => ({

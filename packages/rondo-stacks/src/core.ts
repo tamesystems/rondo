@@ -37,7 +37,11 @@ export {
   type CollectionMutationResult,
   type ResolvedCollectionInput,
 } from './collections.ts'
-export { buildRowIdentityKey } from './identity-key.ts'
+export {
+  buildRowIdentityKey,
+  canonicalKeyScalar,
+  type CanonicalKeyScalarOptions,
+} from './identity-key.ts'
 export {
   clearStackDraftAsync,
   DEFAULT_DRAFT_MAX_BYTES,

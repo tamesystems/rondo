@@ -1,5 +1,5 @@
 import { buildRowIdentityKey } from './identity-key.ts'
-import { decimalAdd, parseDecimalNumber } from './values.ts'
+import { decimalAdd, parseDecimal } from './values.ts'
 
 // Pure Tier-0 decision kernel for keyed collection reducers (`append`, `upsert`, `patch`,
 // `remove`, `clear`). Zero `eval.ts`, host, or wall-clock dependencies: callers evaluate
@@ -41,6 +41,11 @@ export type ResolvedCollectionInput =
     }
 
 const FORBIDDEN_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype'])
+const DEFAULT_DUPLICATE_MESSAGE = 'That item is already in the list.'
+
+type MergeRowResult =
+  | { readonly ok: true; readonly row: Record<string, unknown> }
+  | { readonly ok: false; readonly error: string }
 
 function sanitizeRowRecord(record: Readonly<Record<string, unknown>>): Record<string, unknown> {
   const out: Record<string, unknown> = {}
@@ -56,7 +61,7 @@ function mergeRowValues(
   existing: Readonly<Record<string, unknown>>,
   incoming: Readonly<Record<string, unknown>>,
   mergeSumKeys: readonly string[] | undefined,
-): Record<string, unknown> {
+): MergeRowResult {
   const sumSet = new Set(mergeSumKeys ?? [])
   const merged: Record<string, unknown> = { ...existing }
   for (const [key, value] of Object.entries(incoming)) {
@@ -64,14 +69,49 @@ function mergeRowValues(
       continue
     }
     if (sumSet.has(key)) {
-      const prevNum = parseDecimalNumber(existing[key]) ?? 0
-      const addNum = parseDecimalNumber(value) ?? 0
+      const prev = parseDecimal(existing[key], { allowCurrencyAndCommas: true })
+      const add = parseDecimal(value, { allowCurrencyAndCommas: true })
+      if (prev.kind === 'invalid' || add.kind === 'invalid') {
+        return { ok: false, error: `Cannot sum non-numeric value for "${key}".` }
+      }
+      const prevNum = prev.kind === 'number' ? prev.value : 0
+      const addNum = add.kind === 'number' ? add.value : 0
       merged[key] = decimalAdd(prevNum, addNum)
     } else {
       merged[key] = value
     }
   }
-  return merged
+  return { ok: true, row: merged }
+}
+
+function validatePostWriteKeys(
+  nextRows: readonly Record<string, unknown>[],
+  modifiedIndices: ReadonlySet<number>,
+  identity: readonly string[],
+  duplicateError: string,
+): string | undefined {
+  if (identity.length === 0) {
+    return undefined
+  }
+  const seen = new Set<string>()
+  for (let idx = 0; idx < nextRows.length; idx += 1) {
+    const row = nextRows[idx]
+    if (row === undefined) {
+      continue
+    }
+    const key = buildRowIdentityKey(row, identity)
+    if (key === undefined) {
+      if (modifiedIndices.has(idx)) {
+        return `Item is missing required identity field(s): ${identity.join(', ')}.`
+      }
+      continue
+    }
+    if (seen.has(key)) {
+      return duplicateError
+    }
+    seen.add(key)
+  }
+  return undefined
 }
 
 function resolveRowSelection(
@@ -94,6 +134,11 @@ function resolveRowSelection(
   return currentRows.map((row) => buildRowIdentityKey(row, keys) === targetKey)
 }
 
+function resolveDuplicateError(message: string | undefined): string {
+  const trimmed = message?.trim() ?? ''
+  return trimmed !== '' ? trimmed : DEFAULT_DUPLICATE_MESSAGE
+}
+
 function decideDuplicateRow(
   currentRows: readonly Record<string, unknown>[],
   existing: Readonly<Record<string, unknown>>,
@@ -101,20 +146,81 @@ function decideDuplicateRow(
   incoming: Readonly<Record<string, unknown>>,
   input: Extract<ResolvedCollectionInput, { readonly op: 'append' | 'upsert' }>,
 ): CollectionMutationResult {
+  const duplicateError = resolveDuplicateError(input.duplicateMessage)
   const duplicateMode = input.onDuplicate ?? (input.op === 'upsert' ? 'merge' : 'reject')
   if (duplicateMode === 'reject') {
-    const customMsg = input.duplicateMessage?.trim() ?? ''
     return {
       ok: false,
       rows: currentRows,
       changed: false,
       matchedIndex,
-      error: customMsg !== '' ? customMsg : 'That item is already in the list.',
+      error: duplicateError,
     }
   }
   const merged = mergeRowValues(existing, incoming, input.mergeSumKeys)
-  const nextRows = currentRows.map((row, idx) => (idx === matchedIndex ? merged : row))
+  if (!merged.ok) {
+    return {
+      ok: false,
+      rows: currentRows,
+      changed: false,
+      matchedIndex,
+      error: merged.error,
+    }
+  }
+  const nextRows = currentRows.map((row, idx) => (idx === matchedIndex ? merged.row : row))
+  const keyError = validatePostWriteKeys(
+    nextRows,
+    new Set([matchedIndex]),
+    input.identity ?? [],
+    duplicateError,
+  )
+  if (keyError !== undefined) {
+    return {
+      ok: false,
+      rows: currentRows,
+      changed: false,
+      matchedIndex,
+      error: keyError,
+    }
+  }
   return { ok: true, rows: nextRows, changed: true, matchedIndex }
+}
+
+function insertNewRow(
+  currentRows: readonly Record<string, unknown>[],
+  incoming: Record<string, unknown>,
+  identity: readonly string[],
+  input: Extract<ResolvedCollectionInput, { readonly op: 'append' | 'upsert' }>,
+): CollectionMutationResult {
+  if (input.max !== undefined && input.max >= 0 && currentRows.length >= input.max) {
+    return {
+      ok: false,
+      rows: currentRows,
+      changed: false,
+      error: `Cannot add more than ${input.max} rows.`,
+    }
+  }
+  const nextRows = [...currentRows, incoming]
+  const keyError = validatePostWriteKeys(
+    nextRows,
+    new Set([currentRows.length]),
+    identity,
+    resolveDuplicateError(input.duplicateMessage),
+  )
+  if (keyError !== undefined) {
+    return {
+      ok: false,
+      rows: currentRows,
+      changed: false,
+      error: keyError,
+    }
+  }
+  return {
+    ok: true,
+    rows: nextRows,
+    changed: true,
+    matchedIndex: currentRows.length,
+  }
 }
 
 function decideAppendOrUpsert(
@@ -143,20 +249,7 @@ function decideAppendOrUpsert(
   if (existing !== undefined) {
     return decideDuplicateRow(currentRows, existing, matchedIndex, incoming, input)
   }
-  if (input.max !== undefined && input.max >= 0 && currentRows.length >= input.max) {
-    return {
-      ok: false,
-      rows: currentRows,
-      changed: false,
-      error: `Cannot add more than ${input.max} rows.`,
-    }
-  }
-  return {
-    ok: true,
-    rows: [...currentRows, incoming],
-    changed: true,
-    matchedIndex: currentRows.length,
-  }
+  return insertNewRow(currentRows, incoming, identity, input)
 }
 
 function decidePatchOrRemove(
@@ -173,15 +266,37 @@ function decidePatchOrRemove(
     const nextRows = currentRows.filter((_, idx) => !selected[idx])
     return { ok: true, rows: nextRows, changed: nextRows.length !== currentRows.length }
   }
-  let changed = false
-  const nextRows = currentRows.map((row, idx) => {
-    if (!selected[idx]) {
-      return row
+  const modifiedIndices = new Set<number>()
+  const nextRows: Record<string, unknown>[] = []
+  for (let idx = 0; idx < currentRows.length; idx += 1) {
+    const row = currentRows[idx]
+    if (row === undefined) {
+      continue
     }
-    changed = true
-    return mergeRowValues(row, input.rowPatches[idx] ?? {}, input.mergeSumKeys)
-  })
-  return { ok: true, rows: nextRows, changed }
+    if (!selected[idx]) {
+      nextRows.push(row)
+      continue
+    }
+    const merged = mergeRowValues(row, input.rowPatches[idx] ?? {}, input.mergeSumKeys)
+    if (!merged.ok) {
+      return { ok: false, rows: currentRows, changed: false, error: merged.error }
+    }
+    modifiedIndices.add(idx)
+    nextRows.push(merged.row)
+  }
+  if (modifiedIndices.size === 0) {
+    return { ok: true, rows: currentRows, changed: false }
+  }
+  const keyError = validatePostWriteKeys(
+    nextRows,
+    modifiedIndices,
+    input.identity ?? [],
+    DEFAULT_DUPLICATE_MESSAGE,
+  )
+  if (keyError !== undefined) {
+    return { ok: false, rows: currentRows, changed: false, error: keyError }
+  }
+  return { ok: true, rows: nextRows, changed: true }
 }
 
 /** Purely decides a keyed collection mutation (`append`, `upsert`, `patch`, `remove`, `clear`). */

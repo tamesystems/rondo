@@ -705,6 +705,20 @@ function checkTemplateTokenizerAuthority(): string[] {
   return failures
 }
 
+const CANONICAL_KEY_SCALAR_CONSUMERS: readonly string[] = [
+  'packages/rondo-stacks/src/scope-key.ts',
+  'packages/rondo-stacks/src/compare.ts',
+  'packages/rondo-stacks/src/scan-match-decision.ts',
+]
+
+const NO_TO_WELL_FORMED_FILES: readonly string[] = [
+  'packages/rondo-stacks/src/identity-key.ts',
+  'packages/rondo-stacks/src/scope-key.ts',
+  'packages/rondo-stacks/src/compare.ts',
+  'packages/rondo-stacks/src/scan-match-decision.ts',
+  'packages/rondo-stacks/src/collections-decision.ts',
+]
+
 function checkIdentityKeyAuthority(): string[] {
   const failures: string[] = []
   for (const file of sourceFiles('packages/rondo-stacks/src')) {
@@ -715,6 +729,38 @@ function checkIdentityKeyAuthority(): string[] {
     if (/\bfunction\s+build(?:Strict)?RowIdentityKey\b/.test(source)) {
       failures.push(
         `${file}: duplicate row identity-key builder; import strict buildRowIdentityKey from ./identity-key.ts`,
+      )
+    }
+    if (/\bfunction\s+canonicalKeyScalar\b/.test(source)) {
+      failures.push(
+        `${file}: duplicate canonicalKeyScalar authority; import canonicalKeyScalar from ./identity-key.ts`,
+      )
+    }
+  }
+  for (const file of CANONICAL_KEY_SCALAR_CONSUMERS) {
+    const program = parseAstProgram(file)
+    const body = (program['body'] ?? []) as readonly Record<string, unknown>[]
+    const importsScalar = body.some(
+      (stmt) =>
+        stmt['type'] === 'ImportDeclaration' &&
+        (stmt['source'] as Record<string, unknown> | undefined)?.['value'] ===
+          './identity-key.ts' &&
+        ((stmt['specifiers'] ?? []) as readonly Record<string, unknown>[]).some(
+          (spec) =>
+            spec['type'] === 'ImportSpecifier' &&
+            (spec['imported'] as Record<string, unknown> | undefined)?.['name'] ===
+              'canonicalKeyScalar',
+        ),
+    )
+    if (!importsScalar) {
+      failures.push(`${file}: must import canonicalKeyScalar from ./identity-key.ts`)
+    }
+  }
+  for (const file of NO_TO_WELL_FORMED_FILES) {
+    const source = readFileSync(file, 'utf8')
+    if (source.includes('toWellFormed(')) {
+      failures.push(
+        `${file}: must not fold ill-formed UTF-16 via toWellFormed(); reject via canonicalKeyScalar`,
       )
     }
   }
@@ -1096,10 +1142,15 @@ function checkPureDecisionSplitAuthority(): string[] {
   }[] = [
     {
       kernel: 'packages/rondo-stacks/src/scan-match-decision.ts',
-      allowedImports: new Set(['./values.ts']),
+      allowedImports: new Set(['./identity-key.ts', './values.ts']),
       adapter: 'packages/rondo-stacks/src/scan-match.ts',
       requiredCall: 'decideScanMatch(',
-      forbiddenInAdapter: ['normalizeScanToken', 'parseDecimalNumber', 'formatDisplayValue'],
+      forbiddenInAdapter: [
+        'normalizeScanToken',
+        'parseDecimalNumber',
+        'formatDisplayValue',
+        'evaluateText',
+      ],
     },
     {
       kernel: 'packages/rondo-stacks/src/collections-decision.ts',

@@ -234,15 +234,22 @@ describe('Wave 0 S0.1 — fail-closed journal & canonical StackScopeKey', () => 
     expect(sameEffectScope('recv', { stackId: 'recv', branchPlant: '00030' })).toBe(false)
     expect(sameEffectScope('recv', 'recv.v2')).toBe(false)
     expect(legacyEffectScopeSegment('')).toBe('')
+    expect(legacyEffectScopeSegment('bad\uD800stack')).toBe('')
+    expect(legacyEffectScopeSegment({ stackId: 'recv', branchPlant: '00\uD80030' })).toBe('')
     expect(legacyEffectScopeSegment('recv')).toBe('recv')
     expect(legacyEffectScopeSegment({ stackId: 'recv', branchPlant: '00030' })).toBe(
       'recv::mcu:00030',
     )
 
-    // Validation & malformed key rejection.
+    // Validation & malformed key rejection (including ill-formed UTF-16 surrogates).
     expect(() => effectScopeKey('tx-run', '')).toThrow(/stackId/)
     expect(() => effectScopeKey('tx-run', '   ')).toThrow(/stackId/)
+    expect(() => effectScopeKey('tx-run', 'bad\uD800stack')).toThrow(/stackId/)
+    expect(() => effectScopeKey('tx-run', { stackId: 'recv', branchPlant: '00\uD80030' })).toThrow(
+      /branchPlant/,
+    )
     expect(() => effectScopeKey('tx-run', 'recv', '   ')).toThrow(/segments/)
+    expect(() => effectScopeKey('tx-run', 'recv', 'seg\uDFFF1')).toThrow(/segments/)
     expect(parseEffectScopeKey('v1|tx-run|recv|*NONE')).toBeUndefined()
     expect(parseEffectScopeKey('v2')).toBeUndefined()
     expect(parseEffectScopeKey('v2|unknown-kind|recv|*NONE')).toBeUndefined()
@@ -254,8 +261,10 @@ describe('Wave 0 S0.1 — fail-closed journal & canonical StackScopeKey', () => 
     expect(parseEffectScopeKey('v2|tx-run|recv|%E0%A4%A')).toBeUndefined()
     expect(parseEffectScopeKey('v2|tx-run|recv|*NONE|%E0%A4%A')).toBeUndefined()
 
-    // Property-based injectivity & exact round-trip across arbitrary non-blank Unicode strings.
-    const nonBlank = fc.string({ minLength: 1, maxLength: 20 }).filter((s) => s.trim() !== '')
+    // Property-based injectivity & exact round-trip across arbitrary non-blank well-formed Unicode strings.
+    const nonBlank = fc
+      .string({ minLength: 1, maxLength: 20 })
+      .filter((s) => s.trim() !== '' && s.isWellFormed())
     fc.assert(
       fc.property(
         fc.constantFrom<EffectScopeKind>(...allKinds),
@@ -268,11 +277,9 @@ describe('Wave 0 S0.1 — fail-closed journal & canonical StackScopeKey', () => 
           const parsed = parseEffectScopeKey(encoded)
           expect(parsed).toBeDefined()
           expect(parsed?.kind).toBe(kind)
-          expect(parsed?.stackId).toBe(stackId.trim().toWellFormed())
-          expect(parsed?.branchPlant).toBe(
-            (branchPlant?.trim() || UNSPECIFIED_BRANCH_PLANT).toWellFormed(),
-          )
-          expect(parsed?.segments).toEqual(segments.map((s) => s.trim().toWellFormed()))
+          expect(parsed?.stackId).toBe(stackId.trim())
+          expect(parsed?.branchPlant).toBe(branchPlant?.trim() || UNSPECIFIED_BRANCH_PLANT)
+          expect(parsed?.segments).toEqual(segments.map((s) => s.trim()))
         },
       ),
       { numRuns: 100 },

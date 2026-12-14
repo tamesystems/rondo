@@ -75,7 +75,7 @@ describe('decideScanMatch (pure Tier-0 decision kernel)', () => {
     })
   })
 
-  it('resolves pack conversions, falls back when pack item is blank, and handles packQty=0 vs undefined', () => {
+  it('resolves pack conversions, fails closed when pack item is blank/invalid, and handles packQty=0 vs undefined', () => {
     const rowA = { lineNo: '1', item: 'ITEM-A', qty: 9 }
     const rowPack = { lineNo: '2', item: 'CASE-RAW', qty: '7' }
 
@@ -94,7 +94,7 @@ describe('decideScanMatch (pure Tier-0 decision kernel)', () => {
       quantity: 0,
     })
 
-    // Pack conversion with blank item falls back to rawBarcode, and invalid packQty falls back to row quantity
+    // Pack conversion with blank item fails closed (never silently falls back to rawBarcode)
     const blankPackItem = decideScanMatch({
       rawBarcode: 'CASE-RAW',
       pick: 'unique',
@@ -102,11 +102,24 @@ describe('decideScanMatch (pure Tier-0 decision kernel)', () => {
       rows: [makeRow(rowPack, ['item'], { quantity: rowPack.qty })],
     })
     expect(blankPackItem).toEqual({
+      status: 'noMatch',
+      reason: 'Pack conversion for "CASE-RAW" is missing a valid item.',
+      matchCount: 0,
+    })
+
+    // Pack conversion with invalid/blank packQty falls back to row quantity when item is valid
+    const invalidPackQty = decideScanMatch({
+      rawBarcode: 'CASE-ITEM-A',
+      pick: 'unique',
+      packEntries: [{ barcode: 'CASE-ITEM-A', item: 'ITEM-A', quantity: 'not-a-number' }],
+      rows: [makeRow(rowA, ['item'], { quantity: rowA.qty })],
+    })
+    expect(invalidPackQty).toEqual({
       status: 'matched',
-      row: rowPack,
+      row: rowA,
       matchedKey: 'item',
-      resolvedBarcode: 'CASE-RAW',
-      quantity: 7,
+      resolvedBarcode: 'ITEM-A',
+      quantity: 9,
     })
 
     // Non-matching pack entries pass rawBarcode straight through

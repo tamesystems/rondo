@@ -1,5 +1,5 @@
 import type { MutationCheckpoint } from './bulk-recovery.ts'
-import { buildRowIdentityKey } from './identity-key.ts'
+import { buildRowIdentityKey, canonicalKeyScalar } from './identity-key.ts'
 import type { CompareFieldExpectation, ReconcileMatchSpec } from './spec.ts'
 import { formatDisplayValue, parseDecimal } from './values.ts'
 
@@ -110,7 +110,9 @@ function valuesEqual(actual: unknown, expected: unknown, tolerance: number): boo
     }
     return Math.abs(actualNum.value - expectedNum.value) <= 1e-9
   }
-  return normalizeStringValue(actual) === normalizeStringValue(expected)
+  const left = canonicalKeyScalar(actual, { allowBlank: true })
+  const right = canonicalKeyScalar(expected, { allowBlank: true })
+  return left !== undefined && left === right
 }
 
 function evaluateDeltaExpectation(
