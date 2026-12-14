@@ -60,6 +60,8 @@ function runPurityStep(): StepResult {
 function summarizeLedgers(): {
   readonly tier0Kernels: number
   readonly tier0TotalSites: number
+  readonly tier0Killed: number
+  readonly tier0Crashed: number
   readonly tier0Resolved: number
   readonly tier0Survived: number
   readonly z3Theorems: number
@@ -76,14 +78,18 @@ function summarizeLedgers(): {
   const kernels = baseline?.kernels ?? []
   const theorems = z3?.theorems ?? []
   const tier0TotalSites = kernels.reduce((sum, k) => sum + k.total, 0)
+  const tier0Killed = kernels.reduce((sum, k) => sum + k.killed, 0)
+  const tier0Crashed = kernels.reduce((sum, k) => sum + (k.crashed ?? 0), 0)
   const tier0Resolved = kernels.reduce(
-    (sum, k) => sum + k.killed + k.equivalentWithProof + k.compileError,
+    (sum, k) => sum + k.killed + (k.crashed ?? 0) + k.equivalentWithProof + k.compileError,
     0,
   )
   const tier0Survived = kernels.reduce((sum, k) => sum + k.survived, 0)
   return {
     tier0Kernels: kernels.length,
     tier0TotalSites,
+    tier0Killed,
+    tier0Crashed,
     tier0Resolved,
     tier0Survived,
     z3Theorems: theorems.length,
@@ -104,9 +110,9 @@ function main(): void {
     runCommandStep('z3-smt-proofs', process.execPath, ['scripts/z3-verify.ts']),
     runCommandStep('statechart-protocols', process.execPath, ['scripts/check-statecharts.ts']),
     runCommandStep(
-      full ? 'tier0-ast-mutation-full' : 'tier0-ast-mutation-changed',
+      full ? 'tier0-ast-mutation-cold' : 'tier0-ast-mutation-changed',
       process.execPath,
-      full ? ['scripts/ast-mutate.ts'] : ['scripts/ast-mutate.ts', '--changed'],
+      full ? ['scripts/ast-mutate.ts', '--no-cache'] : ['scripts/ast-mutate.ts', '--changed'],
     ),
     runCommandStep('deterministic-simulation', 'pnpm', ['run', 'sim']),
   ]
@@ -130,7 +136,7 @@ function main(): void {
     process.stdout.write(`  [${tag}] ${step.name} (${step.durationMs}ms) — ${step.detail}\n`)
   }
   process.stdout.write(
-    `  Ledger: ${ledgers.tier0Kernels} Tier-0 kernels (${ledgers.tier0Resolved}/${ledgers.tier0TotalSites} resolved = ${resolvedPct}%, ${ledgers.tier0Survived} ceiling), ${ledgers.z3Theorems} implementation-bound Z3 theorems (${ledgers.z3ObservedRows} prod rows, ${ledgers.z3Witnesses} extracted witnesses), ${ledgers.z3EquivalenceProofs} Z3 equivalence proofs.\n`,
+    `  Ledger: ${ledgers.tier0Kernels} Tier-0 kernels (${ledgers.tier0Resolved}/${ledgers.tier0TotalSites} resolved = ${resolvedPct}%; ${ledgers.tier0Killed} killed, ${ledgers.tier0Crashed} crashed, ${ledgers.tier0Survived} ceiling), ${ledgers.z3Theorems} implementation-bound Z3 theorems (${ledgers.z3ObservedRows} prod rows, ${ledgers.z3Witnesses} extracted witnesses), ${ledgers.z3EquivalenceProofs} Z3 equivalence proofs.\n`,
   )
 
   if (!allOk) {

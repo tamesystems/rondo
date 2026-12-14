@@ -1,11 +1,12 @@
-import { existsSync, readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { dirname, posix, relative, resolve } from 'node:path'
 import { parseSync } from 'oxc-parser'
 
 // Native Oxc AST purity & verifiability gate for Tier-0 decision kernels.
-// Ensures every kernel pinned in `docs/verifiability/tier0-manifest.json` stays strictly pure
-// (zero IO, DOM, network, storage, UI, clock, or randomness dependencies) so it can be
-// exhaustively AST-mutated and formally verified with Z3 SMT.
+// Verifies every kernel pinned in `docs/verifiability/tier0-manifest.json` AND its entire
+// transitive value-import closure stay strictly pure (zero IO, DOM, network, storage, UI, clock,
+// randomness, dynamic import, or ambient global host access) and enforces strict per-package test
+// ownership (no cross-package kill credit for public `@tamesystems/*` kernels).
 
 export interface Tier0KernelSpec {
   readonly file: string
@@ -37,6 +38,17 @@ interface EstreeNode {
 export function loadTier0Manifest(rootDir = resolve('.')): Tier0Manifest {
   const manifestPath = resolve(rootDir, 'docs/verifiability/tier0-manifest.json')
   return JSON.parse(readFileSync(manifestPath, 'utf8')) as Tier0Manifest
+}
+
+function toPosixPath(filePath: string): string {
+  return filePath.replaceAll('\\', '/')
+}
+
+/** Returns the owning workspace package directory (e.g. `packages/jde-wire`) for a repo-relative path. */
+export function packageDirOf(repoRelativeFile: string): string | undefined {
+  const normalized = toPosixPath(repoRelativeFile)
+  const match = /^((?:packages|apps)\/[^/]+)\//.exec(normalized)
+  return match?.[1]
 }
 
 function lineOfOffset(sourceText: string, offset: number): number {
@@ -103,6 +115,230 @@ function walkEstree(
   }
 }
 
+function isTypeOnlyImportDeclaration(node: EstreeNode): boolean {
+  if (node.importKind === 'type') {
+    return true
+  }
+  const specifiers = Array.isArray(node.specifiers) ? node.specifiers : []
+  if (specifiers.length === 0) {
+    return false
+  }
+  return specifiers.every((spec) => isEstreeNode(spec) && spec.importKind === 'type')
+}
+
+function isTypeOnlyExportDeclaration(node: EstreeNode): boolean {
+  if (node.exportKind === 'type') {
+    return true
+  }
+  if (node.type === 'ExportAllDeclaration') {
+    return false
+  }
+  const specifiers = Array.isArray(node.specifiers) ? node.specifiers : []
+  if (specifiers.length === 0) {
+    return false
+  }
+  return specifiers.every((spec) => isEstreeNode(spec) && spec.exportKind === 'type')
+}
+
+/** Extracts direct runtime (non-`type`-only) import/re-export specifiers via Oxc AST. */
+export function extractValueImportSpecifiers(file: string, sourceText: string): readonly string[] {
+  const parsed = parseSync(file, sourceText)
+  if (parsed.errors.length > 0) {
+    return []
+  }
+  const program = parsed.program as unknown as EstreeNode
+  const body = Array.isArray(program.body) ? program.body : []
+  const specifiers: string[] = []
+  for (const stmt of body) {
+    if (
+      !isEstreeNode(stmt) ||
+      !isEstreeNode(stmt.source) ||
+      typeof stmt.source.value !== 'string'
+    ) {
+      continue
+    }
+    if (stmt.type === 'ImportDeclaration' && !isTypeOnlyImportDeclaration(stmt)) {
+      specifiers.push(stmt.source.value)
+    } else if (
+      (stmt.type === 'ExportNamedDeclaration' || stmt.type === 'ExportAllDeclaration') &&
+      !isTypeOnlyExportDeclaration(stmt)
+    ) {
+      specifiers.push(stmt.source.value)
+    }
+  }
+  return specifiers
+}
+
+function extractExportTarget(entry: unknown): string | undefined {
+  if (typeof entry === 'string') {
+    return entry
+  }
+  if (typeof entry !== 'object' || entry === null) {
+    return undefined
+  }
+  const record = entry as Record<string, unknown>
+  for (const key of ['source', 'import', 'default']) {
+    if (typeof record[key] === 'string') {
+      return record[key]
+    }
+  }
+  return undefined
+}
+
+function loadWorkspacePackageExports(rootDir: string): ReadonlyMap<string, string> {
+  const map = new Map<string, string>()
+  const packagesDir = resolve(rootDir, 'packages')
+  if (!existsSync(packagesDir)) {
+    return map
+  }
+  for (const entry of readdirSync(packagesDir, { withFileTypes: true })) {
+    if (!entry.isDirectory()) {
+      continue
+    }
+    const pkgJsonPath = resolve(packagesDir, entry.name, 'package.json')
+    if (!existsSync(pkgJsonPath)) {
+      continue
+    }
+    const pkg = JSON.parse(readFileSync(pkgJsonPath, 'utf8')) as {
+      readonly name?: string
+      readonly exports?: Record<string, unknown>
+    }
+    if (typeof pkg.name !== 'string' || pkg.exports === undefined) {
+      continue
+    }
+    for (const [subpath, target] of Object.entries(pkg.exports)) {
+      const relTarget = extractExportTarget(target)
+      if (relTarget === undefined) {
+        continue
+      }
+      const specifier = subpath === '.' ? pkg.name : `${pkg.name}${subpath.slice(1)}`
+      const resolved = posix.normalize(posix.join('packages', entry.name, relTarget))
+      map.set(specifier, resolved)
+    }
+  }
+  return map
+}
+
+function resolveLocalFileCandidate(rootDir: string, basePosixPath: string): string | undefined {
+  const candidates = [
+    basePosixPath,
+    `${basePosixPath}.ts`,
+    `${basePosixPath}.tsx`,
+    `${basePosixPath}.mts`,
+    `${basePosixPath}.mjs`,
+    `${basePosixPath}.js`,
+    `${basePosixPath}/index.ts`,
+    `${basePosixPath}/index.tsx`,
+  ]
+  if (basePosixPath.endsWith('.js') || basePosixPath.endsWith('.mjs')) {
+    const stem = basePosixPath.replace(/\.m?js$/, '')
+    candidates.push(`${stem}.ts`, `${stem}.tsx`, `${stem}.mts`)
+  }
+  for (const candidate of candidates) {
+    const abs = resolve(rootDir, candidate)
+    if (existsSync(abs) && statSync(abs).isFile()) {
+      return toPosixPath(relative(rootDir, abs))
+    }
+  }
+  return undefined
+}
+
+function resolveValueSpecifier(
+  fromFile: string,
+  specifier: string,
+  rootDir: string,
+  workspaceExports: ReadonlyMap<string, string>,
+): string | undefined {
+  if (specifier.startsWith('.')) {
+    const joined = posix.normalize(posix.join(dirname(toPosixPath(fromFile)), specifier))
+    return resolveLocalFileCandidate(rootDir, joined)
+  }
+  const workspaceTarget = workspaceExports.get(specifier)
+  if (workspaceTarget !== undefined) {
+    return resolveLocalFileCandidate(rootDir, workspaceTarget)
+  }
+  return undefined
+}
+
+/**
+ * Computes the deterministic, sorted transitive closure of all workspace files reachable via
+ * runtime value imports/re-exports starting at `entryFile` (ignoring `import type` edges).
+ */
+export function computeTransitiveValueClosure(
+  entryFile: string,
+  rootDir = resolve('.'),
+  workspaceExports = loadWorkspacePackageExports(rootDir),
+): readonly string[] {
+  const normalizedEntry = toPosixPath(entryFile)
+  const visited = new Set<string>()
+  const queue: string[] = [normalizedEntry]
+  while (queue.length > 0) {
+    const current = queue.shift()
+    if (current === undefined || visited.has(current)) {
+      continue
+    }
+    const absPath = resolve(rootDir, current)
+    if (!existsSync(absPath) || !statSync(absPath).isFile()) {
+      continue
+    }
+    visited.add(current)
+    const sourceText = readFileSync(absPath, 'utf8')
+    for (const specifier of extractValueImportSpecifiers(current, sourceText)) {
+      const target = resolveValueSpecifier(current, specifier, rootDir, workspaceExports)
+      if (target !== undefined && !visited.has(target)) {
+        queue.push(target)
+      }
+    }
+  }
+  return [...visited].sort((a, b) => a.localeCompare(b))
+}
+
+function discoverPackageTestFiles(pkgDir: string, rootDir: string): readonly string[] {
+  const srcDir = resolve(rootDir, pkgDir, 'src')
+  if (!existsSync(srcDir)) {
+    return []
+  }
+  const found: string[] = []
+  const walk = (dir: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = resolve(dir, entry.name)
+      if (entry.isDirectory()) {
+        walk(full)
+      } else if (entry.isFile() && /\.test\.tsx?$/.test(entry.name)) {
+        found.push(toPosixPath(relative(rootDir, full)))
+      }
+    }
+  }
+  walk(srcDir)
+  return found.sort((a, b) => a.localeCompare(b))
+}
+
+/**
+ * Derives the per-package test set for a Tier-0 kernel, rejecting any cross-package test path so
+ * public `@tamesystems/*` kernels cannot claim kill credit from downstream consumers.
+ */
+export function resolveKernelTestFiles(
+  kernel: Tier0KernelSpec,
+  rootDir = resolve('.'),
+): readonly string[] {
+  const pkgDir = packageDirOf(kernel.file)
+  if (pkgDir === undefined) {
+    throw new Error(`${kernel.file}: Tier-0 kernel must reside inside a workspace package`)
+  }
+  const tests =
+    kernel.tests.length > 0
+      ? kernel.tests.map(toPosixPath)
+      : discoverPackageTestFiles(pkgDir, rootDir)
+  for (const testFile of tests) {
+    if (packageDirOf(testFile) !== pkgDir) {
+      throw new Error(
+        `${kernel.file}: cross-package test "${testFile}" is forbidden (must live inside "${pkgDir}/")`,
+      )
+    }
+  }
+  return tests
+}
+
 function checkImportViolation(
   file: string,
   node: EstreeNode,
@@ -161,6 +397,11 @@ export function checkKernelSourceAst(
       checkImportViolation(file, node, rules.forbiddenImportPrefixes, violations)
       return
     }
+    if (node.type === 'ImportExpression') {
+      const line = lineOfOffset(sourceText, node.start ?? 0)
+      violations.push(`${file}:${line}: forbidden dynamic import() in Tier-0 kernel`)
+      return
+    }
     if (node.type === 'MemberExpression') {
       checkMemberViolation(file, sourceText, node, forbiddenMembers, violations)
       return
@@ -179,9 +420,35 @@ export function checkKernelSourceAst(
   return violations
 }
 
-/** Verifies AST purity and test-mapping integrity for every Tier-0 kernel in `tier0-manifest.json`. */
+function checkKernelTestsOwnership(kernel: Tier0KernelSpec, rootDir: string): readonly string[] {
+  const violations: string[] = []
+  const pkgDir = packageDirOf(kernel.file)
+  if (pkgDir === undefined) {
+    violations.push(
+      `${kernel.file}: Tier-0 kernel must reside under packages/<pkg>/ or apps/<app>/`,
+    )
+    return violations
+  }
+  for (const testFile of kernel.tests) {
+    if (!existsSync(resolve(rootDir, testFile))) {
+      violations.push(`${kernel.file}: declared test "${testFile}" does not exist`)
+    }
+    if (packageDirOf(testFile) !== pkgDir) {
+      violations.push(
+        `${kernel.file}: cross-package test "${testFile}" is forbidden (must live inside "${pkgDir}/")`,
+      )
+    }
+  }
+  return violations
+}
+
+/**
+ * Verifies transitive AST purity and per-package test-mapping integrity for every Tier-0 kernel in
+ * `docs/verifiability/tier0-manifest.json`.
+ */
 export function checkTier0Purity(rootDir = resolve('.')): readonly string[] {
   const manifest = loadTier0Manifest(rootDir)
+  const workspaceExports = loadWorkspacePackageExports(rootDir)
   const violations: string[] = []
   for (const kernel of manifest.kernels) {
     const absPath = resolve(rootDir, kernel.file)
@@ -189,13 +456,17 @@ export function checkTier0Purity(rootDir = resolve('.')): readonly string[] {
       violations.push(`${kernel.file}: Tier-0 kernel file is missing`)
       continue
     }
-    for (const testFile of kernel.tests) {
-      if (!existsSync(resolve(rootDir, testFile))) {
-        violations.push(`${kernel.file}: declared test "${testFile}" does not exist`)
+    violations.push(...checkKernelTestsOwnership(kernel, rootDir))
+    const closure = computeTransitiveValueClosure(kernel.file, rootDir, workspaceExports)
+    for (const memberFile of closure) {
+      const sourceText = readFileSync(resolve(rootDir, memberFile), 'utf8')
+      const memberViolations = checkKernelSourceAst(memberFile, sourceText, manifest.purityRules)
+      for (const issue of memberViolations) {
+        violations.push(
+          memberFile === kernel.file ? issue : `${kernel.file} (via ${memberFile}): ${issue}`,
+        )
       }
     }
-    const sourceText = readFileSync(absPath, 'utf8')
-    violations.push(...checkKernelSourceAst(kernel.file, sourceText, manifest.purityRules))
   }
   return violations
 }

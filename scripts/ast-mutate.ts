@@ -1,26 +1,27 @@
-import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import {
-  cpSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  symlinkSync,
-  unlinkSync,
-  writeFileSync,
-} from 'node:fs'
-import { availableParallelism, tmpdir } from 'node:os'
-import { basename, dirname, join, resolve } from 'node:path'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { availableParallelism } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
 import { parseSync } from 'oxc-parser'
 
-import { gitAt } from '../packages/rondo-packager/src/index.ts'
-import { readRun } from './mutation-check.ts'
-import { loadTier0Manifest, type Tier0KernelSpec } from './tier0-purity.ts'
+import {
+  copyWorkspaceForMutants,
+  listChangedFiles,
+  removeWorkspaceCopy,
+  runVitestTargetsAsync,
+  verifyCleanBaselineAsync,
+  type Verdict,
+} from './mutation-runner.ts'
+import {
+  computeTransitiveValueClosure,
+  loadTier0Manifest,
+  packageDirOf,
+  resolveKernelTestFiles,
+  type Tier0KernelSpec,
+} from './tier0-purity.ts'
 
-// Native Oxc AST Mutation Engine + Plain-Text Ratchet (`docs/verifiability/ratchet-baseline.json`).
+// Native Oxc AST Mutation Engine (`oxc-ast-v2`) + Plain-Text Ratchet
+// (`docs/verifiability/ratchet-baseline.json`).
 // Inspired by `mizchi/mutator` (Oxc AST instrumentation, diff-driven scoping, local verdict cache
 // in `.verifiability-cache/`) and SQLite's TH3 qualification model.
 
@@ -28,17 +29,19 @@ const ROOT = resolve('.')
 const BASELINE_PATH = resolve(ROOT, 'docs/verifiability/ratchet-baseline.json')
 const Z3_PROOFS_PATH = resolve(ROOT, 'docs/verifiability/z3-proofs.json')
 const CACHE_DIR = resolve(ROOT, '.verifiability-cache')
-const CACHE_FILE = resolve(CACHE_DIR, 'ast-mutants-v1.json')
+const CACHE_SCHEMA_VERSION = 'ast-mutants-v2'
+const CACHE_FILE = resolve(CACHE_DIR, `${CACHE_SCHEMA_VERSION}.json`)
 const MUTANT_TIMEOUT_MS = 60_000
-const OUTPUT_BYTES_MAX = 32 * 1024 * 1024
-const SKIPPED_ENTRIES = new Set([
-  'node_modules',
-  '.git',
-  '.env.local',
-  '.xstate-test',
-  '.verifiability-cache',
-  'mutants.test.ts',
+
+const TOOLING_TRIGGER_FILES = new Set([
+  'docs/verifiability/tier0-manifest.json',
+  'docs/verifiability/z3-proofs.json',
+  'scripts/ast-mutate.ts',
+  'scripts/mutation-runner.ts',
+  'scripts/tier0-purity.ts',
 ])
+
+const DISCRIMINANT_RETURN_KEYS = new Set(['status', 'outcome', 'verdict', 'kind'])
 
 export type AstMutantOperator =
   | 'BooleanLiteral'
@@ -46,6 +49,9 @@ export type AstMutantOperator =
   | 'EqualityOperator'
   | 'LogicalOperator'
   | 'UnaryNegation'
+  | 'SetEntryDeletion'
+  | 'PolicyTableEntryDeletion'
+  | 'ReturnValueMutation'
 
 export interface AstMutantSite {
   readonly id: string
@@ -61,6 +67,7 @@ export interface AstMutantSite {
 
 export type AstMutantStatus =
   | 'killed'
+  | 'crashed'
   | 'survived'
   | 'equivalent-with-proof'
   | 'compile-error'
@@ -76,6 +83,7 @@ export interface AstMutantOutcome {
   readonly replacement: string
   readonly status: AstMutantStatus
   readonly killedBy?: string | undefined
+  readonly crashDetail?: string | undefined
   readonly proofId?: string | undefined
 }
 
@@ -83,6 +91,7 @@ export interface KernelRatchetSummary {
   readonly file: string
   readonly total: number
   readonly killed: number
+  readonly crashed: number
   readonly equivalentWithProof: number
   readonly compileError: number
   readonly survived: number
@@ -93,7 +102,7 @@ export interface KernelRatchetSummary {
 }
 
 export interface RatchetBaselineFile {
-  readonly version: 1
+  readonly version: 2
   readonly operatorVersion: string
   readonly kernels: readonly KernelRatchetSummary[]
 }
@@ -195,6 +204,19 @@ function isSkippedTypeNode(node: EstreeNode): boolean {
   )
 }
 
+function functionReturnsBoolean(node: EstreeNode, fallback: boolean): boolean {
+  if (
+    node.type !== 'FunctionDeclaration' &&
+    node.type !== 'FunctionExpression' &&
+    node.type !== 'ArrowFunctionExpression'
+  ) {
+    return fallback
+  }
+  const ret = isEstreeNode(node.returnType) ? node.returnType : undefined
+  const ann = ret !== undefined && isEstreeNode(ret.typeAnnotation) ? ret.typeAnnotation : undefined
+  return ann?.type === 'TSBooleanKeyword'
+}
+
 type PushSiteFn = (
   sym: string,
   operator: AstMutantOperator,
@@ -202,6 +224,7 @@ type PushSiteFn = (
   end: number,
   original: string,
   replacement: string,
+  lineOffset?: number,
 ) => void
 
 function collectBinaryMutant(
@@ -222,32 +245,268 @@ function collectBinaryMutant(
   }
 }
 
-function collectNodeMutant(
+function collectArrayDeletionMutants(
+  arr: EstreeNode,
+  operator: 'SetEntryDeletion' | 'PolicyTableEntryDeletion',
+  sym: string,
+  sourceText: string,
+  pushSite: PushSiteFn,
+): void {
+  const rawElements = Array.isArray(arr.elements) ? arr.elements : []
+  const elements = rawElements.filter(isEstreeNode)
+  if (elements.length !== rawElements.length) {
+    return
+  }
+  const slices = elements.map((el) => sourceText.slice(el.start, el.end))
+  for (let idx = 0; idx < elements.length; idx += 1) {
+    const target = elements[idx]
+    if (target === undefined) {
+      continue
+    }
+    const kept = slices.filter((_, j) => j !== idx)
+    const replacement = `[${kept.join(', ')}]`
+    pushSite(sym, operator, arr.start, arr.end, slices[idx] ?? '', replacement, target.start)
+  }
+}
+
+function isStringLiteralArray(node: EstreeNode): boolean {
+  if (node.type !== 'ArrayExpression' || !Array.isArray(node.elements)) {
+    return false
+  }
+  if (node.elements.length < 2) {
+    return false
+  }
+  return node.elements.every(
+    (el) => isEstreeNode(el) && el.type === 'Literal' && typeof el.value === 'string',
+  )
+}
+
+function unwrapTypeWrapper(node: EstreeNode): EstreeNode {
+  let current = node
+  while (
+    (current.type === 'TSAsExpression' || current.type === 'TSSatisfiesExpression') &&
+    isEstreeNode(current.expression)
+  ) {
+    current = current.expression
+  }
+  return current
+}
+
+function collectModuleObjectPolicyMutants(
   node: EstreeNode,
   sym: string,
   sourceText: string,
   pushSite: PushSiteFn,
 ): void {
+  if (node.type !== 'VariableDeclarator' || !isEstreeNode(node.init)) {
+    return
+  }
+  const obj = unwrapTypeWrapper(node.init)
+  if (obj.type !== 'ObjectExpression' || !Array.isArray(obj.properties)) {
+    return
+  }
+  const props = obj.properties.filter(isEstreeNode)
+  if (props.length < 2 || props.some((p) => p.type !== 'Property')) {
+    return
+  }
+  const slices = props.map((p) => sourceText.slice(p.start, p.end))
+  for (let idx = 0; idx < props.length; idx += 1) {
+    const target = props[idx]
+    if (target === undefined) {
+      continue
+    }
+    const kept = slices.filter((_, j) => j !== idx)
+    pushSite(
+      sym,
+      'PolicyTableEntryDeletion',
+      obj.start,
+      obj.end,
+      slices[idx] ?? '',
+      `{ ${kept.join(', ')} }`,
+      target.start,
+    )
+  }
+}
+
+function propertyKeyName(prop: EstreeNode): string | undefined {
+  if (prop.computed === true || !isEstreeNode(prop.key)) {
+    return undefined
+  }
+  if (prop.key.type === 'Identifier' && typeof prop.key.name === 'string') {
+    return prop.key.name
+  }
+  if (prop.key.type === 'Literal' && typeof prop.key.value === 'string') {
+    return prop.key.value
+  }
+  return undefined
+}
+
+function collectObjectReturnDiscriminants(
+  arg: EstreeNode,
+  sym: string,
+  sourceText: string,
+  pushSite: PushSiteFn,
+): void {
+  if (!Array.isArray(arg.properties)) {
+    return
+  }
+  for (const prop of arg.properties) {
+    if (!isEstreeNode(prop) || prop.type !== 'Property' || !isEstreeNode(prop.value)) {
+      continue
+    }
+    const keyName = propertyKeyName(prop)
+    if (
+      keyName !== undefined &&
+      DISCRIMINANT_RETURN_KEYS.has(keyName) &&
+      prop.value.type === 'Literal' &&
+      typeof prop.value.value === 'string'
+    ) {
+      const orig = sourceText.slice(prop.value.start, prop.value.end)
+      pushSite(
+        sym,
+        'ReturnValueMutation',
+        prop.value.start,
+        prop.value.end,
+        `${keyName}: ${orig}`,
+        "'__mutated__'",
+      )
+    }
+  }
+}
+
+function collectReturnMutant(
+  node: EstreeNode,
+  sym: string,
+  fnReturnsBoolean: boolean,
+  sourceText: string,
+  pushSite: PushSiteFn,
+): void {
+  if (!isEstreeNode(node.argument)) {
+    return
+  }
+  const arg = node.argument
+  if (arg.type === 'Literal' && typeof arg.value === 'string') {
+    const orig = sourceText.slice(arg.start, arg.end)
+    pushSite(
+      sym,
+      'ReturnValueMutation',
+      arg.start,
+      arg.end,
+      orig,
+      arg.value === '' ? "'__mutated__'" : "''",
+    )
+    return
+  }
+  if (arg.type === 'Literal' && typeof arg.value === 'number') {
+    const orig = sourceText.slice(arg.start, arg.end)
+    pushSite(sym, 'ReturnValueMutation', arg.start, arg.end, orig, arg.value === 0 ? '1' : '0')
+    return
+  }
+  if (fnReturnsBoolean && arg.type === 'CallExpression') {
+    const orig = sourceText.slice(arg.start, arg.end)
+    pushSite(sym, 'ReturnValueMutation', arg.start, arg.end, orig, `!(${orig})`)
+    return
+  }
+  if (arg.type === 'ObjectExpression') {
+    collectObjectReturnDiscriminants(arg, sym, sourceText, pushSite)
+  }
+}
+
+interface CollectContext {
+  readonly sym: string
+  readonly fnReturnsBoolean: boolean
+  readonly inModuleScope: boolean
+  readonly setArrayNodes: Set<EstreeNode>
+  readonly sourceText: string
+  readonly pushSite: PushSiteFn
+}
+
+function extractSetArrayArgument(node: EstreeNode): EstreeNode | undefined {
+  if (
+    node.type !== 'NewExpression' ||
+    !isEstreeNode(node.callee) ||
+    node.callee.type !== 'Identifier' ||
+    node.callee.name !== 'Set' ||
+    !Array.isArray(node.arguments)
+  ) {
+    return undefined
+  }
+  const first: unknown = node.arguments[0]
+  return isEstreeNode(first) && first.type === 'ArrayExpression' ? first : undefined
+}
+
+function collectPolicyOrReturnMutant(node: EstreeNode, ctx: CollectContext): void {
+  const setArr = extractSetArrayArgument(node)
+  if (setArr !== undefined) {
+    ctx.setArrayNodes.add(setArr)
+    collectArrayDeletionMutants(setArr, 'SetEntryDeletion', ctx.sym, ctx.sourceText, ctx.pushSite)
+    return
+  }
+  if (
+    node.type === 'ArrayExpression' &&
+    !ctx.setArrayNodes.has(node) &&
+    isStringLiteralArray(node)
+  ) {
+    collectArrayDeletionMutants(
+      node,
+      'PolicyTableEntryDeletion',
+      ctx.sym,
+      ctx.sourceText,
+      ctx.pushSite,
+    )
+    return
+  }
+  if (ctx.inModuleScope && node.type === 'VariableDeclarator') {
+    collectModuleObjectPolicyMutants(node, ctx.sym, ctx.sourceText, ctx.pushSite)
+    return
+  }
+  if (node.type === 'ReturnStatement') {
+    collectReturnMutant(node, ctx.sym, ctx.fnReturnsBoolean, ctx.sourceText, ctx.pushSite)
+  }
+}
+
+function collectNodeMutant(node: EstreeNode, ctx: CollectContext): void {
   if (node.type === 'Literal' && typeof node.value === 'boolean') {
     const orig = node.value ? 'true' : 'false'
-    pushSite(sym, 'BooleanLiteral', node.start, node.end, orig, node.value ? 'false' : 'true')
+    ctx.pushSite(
+      ctx.sym,
+      'BooleanLiteral',
+      node.start,
+      node.end,
+      orig,
+      node.value ? 'false' : 'true',
+    )
     return
   }
   if (node.type === 'BinaryExpression' || node.type === 'LogicalExpression') {
-    collectBinaryMutant(node, sym, sourceText, pushSite)
+    collectBinaryMutant(node, ctx.sym, ctx.sourceText, ctx.pushSite)
     return
   }
   if (node.type === 'UnaryExpression' && node.operator === '!' && isEstreeNode(node.argument)) {
-    const argText = sourceText.slice(node.argument.start, node.argument.end)
-    pushSite(sym, 'UnaryNegation', node.start, node.end, `!${argText}`, `(${argText})`)
+    const argText = ctx.sourceText.slice(node.argument.start, node.argument.end)
+    ctx.pushSite(ctx.sym, 'UnaryNegation', node.start, node.end, `!${argText}`, `(${argText})`)
+    return
   }
+  collectPolicyOrReturnMutant(node, ctx)
+}
+
+function isFunctionBoundary(node: EstreeNode): boolean {
+  return (
+    node.type === 'FunctionDeclaration' ||
+    node.type === 'FunctionExpression' ||
+    node.type === 'ArrowFunctionExpression' ||
+    node.type === 'MethodDefinition'
+  )
 }
 
 function walkChildEstree(
   node: EstreeNode,
   sym: string,
-  visit: (child: EstreeNode, s: string) => void,
+  fnReturnsBoolean: boolean,
+  inModuleScope: boolean,
+  visit: (child: EstreeNode, s: string, retBool: boolean, modScope: boolean) => void,
 ): void {
+  const childModScope = inModuleScope && !isFunctionBoundary(node)
   for (const [key, value] of Object.entries(node)) {
     if (key === 'type' || key === 'start' || key === 'end' || key === 'typeAnnotation') {
       continue
@@ -255,11 +514,11 @@ function walkChildEstree(
     if (Array.isArray(value)) {
       for (const item of value) {
         if (isEstreeNode(item)) {
-          visit(item, sym)
+          visit(item, sym, fnReturnsBoolean, childModScope)
         }
       }
     } else if (isEstreeNode(value)) {
-      visit(value, sym)
+      visit(value, sym, fnReturnsBoolean, childModScope)
     }
   }
 }
@@ -276,14 +535,16 @@ export function enumerateAstMutants(
   }
   const sites: AstMutantSite[] = []
   const seenCount = new Map<string, number>()
+  const setArrayNodes = new Set<EstreeNode>()
 
-  const pushSite = (
-    sym: string,
-    operator: AstMutantOperator,
-    start: number,
-    end: number,
-    original: string,
-    replacement: string,
+  const pushSite: PushSiteFn = (
+    sym,
+    operator,
+    start,
+    end,
+    original,
+    replacement,
+    lineOffset = start,
   ) => {
     if (!enabledOperators.has(operator)) {
       return
@@ -298,7 +559,7 @@ export function enumerateAstMutants(
       file,
       operator,
       enclosingSymbol: sym,
-      line: lineOfOffset(sourceText, start),
+      line: lineOfOffset(sourceText, lineOffset),
       start,
       end,
       original,
@@ -306,113 +567,53 @@ export function enumerateAstMutants(
     })
   }
 
-  const visit = (node: EstreeNode, currentSym: string): void => {
+  const visit = (
+    node: EstreeNode,
+    currentSym: string,
+    fnReturnsBoolean: boolean,
+    inModuleScope: boolean,
+  ): void => {
     if (isSkippedTypeNode(node)) {
       return
     }
     const sym = symbolNameForNode(node, currentSym)
-    collectNodeMutant(node, sym, sourceText, pushSite)
-    walkChildEstree(node, sym, visit)
+    const retBool = functionReturnsBoolean(node, fnReturnsBoolean)
+    collectNodeMutant(node, {
+      sym,
+      fnReturnsBoolean: retBool,
+      inModuleScope,
+      setArrayNodes,
+      sourceText,
+      pushSite,
+    })
+    walkChildEstree(node, sym, retBool, inModuleScope, visit)
   }
 
-  visit(parsed.program as unknown as EstreeNode, '<module>')
+  visit(parsed.program as unknown as EstreeNode, '<module>', false, true)
   return sites
 }
 
-function applyMutantSource(sourceText: string, site: AstMutantSite): string {
+export function applyMutantSource(sourceText: string, site: AstMutantSite): string {
   return `${sourceText.slice(0, site.start)}${site.replacement}${sourceText.slice(site.end)}`
 }
 
-function workspaceNodeModules(): string[] {
-  const dirs = ['node_modules']
-  for (const group of ['apps', 'packages']) {
-    const groupPath = join(ROOT, group)
-    if (!existsSync(groupPath)) {
-      continue
-    }
-    for (const entry of readdirSync(groupPath, { withFileTypes: true })) {
-      if (!entry.isDirectory()) {
-        continue
-      }
-      const rel = join(group, entry.name, 'node_modules')
-      if (existsSync(join(ROOT, rel))) {
-        dirs.push(rel)
-      }
-    }
+/**
+ * Honestly separates assertion kills, runtime crashes, survivors, timeouts, and inconclusive runs.
+ * Crashes are never folded into assertion kills.
+ */
+export function classifyVerdictStatus(verdict: Verdict): AstMutantStatus {
+  switch (verdict.kind) {
+    case 'killed':
+      return 'killed'
+    case 'crashed':
+      return 'crashed'
+    case 'survived':
+      return 'survived'
+    case 'inconclusive':
+      return verdict.reason === 'timed out' || verdict.reason === 'a test timed out'
+        ? 'timeout'
+        : 'inconclusive'
   }
-  return dirs
-}
-
-function copyWorkspaceForMutants(): string {
-  const copy = mkdtempSync(join(tmpdir(), 'e1-pages-ast-mut-'))
-  cpSync(ROOT, copy, {
-    recursive: true,
-    filter: (path) => {
-      const name = basename(path)
-      return !SKIPPED_ENTRIES.has(name) && !name.startsWith('repomix') && !name.endsWith('.zip')
-    },
-  })
-  for (const rel of workspaceNodeModules()) {
-    symlinkSync(join(ROOT, rel), join(copy, rel), 'junction')
-  }
-  return copy
-}
-
-function removeCopy(copy: string): void {
-  for (const rel of workspaceNodeModules()) {
-    try {
-      unlinkSync(join(copy, rel))
-    } catch {
-      return
-    }
-  }
-  rmSync(copy, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 })
-}
-
-function runVitestTargetsAsync(
-  copy: string,
-  targets: readonly string[],
-): Promise<ReturnType<typeof readRun>> {
-  return new Promise((resolvePromise) => {
-    const vp = join(copy, 'node_modules', 'vite-plus', 'bin', 'vp')
-    const nodeOpts = [process.env.NODE_OPTIONS ?? '', '--no-experimental-webstorage']
-      .join(' ')
-      .trim()
-    const child = spawn(
-      process.execPath,
-      [vp, 'test', 'run', '--bail', '1', '--maxWorkers=1', ...targets],
-      {
-        cwd: copy,
-        env: { ...process.env, NO_COLOR: '1', NODE_OPTIONS: nodeOpts },
-        stdio: ['ignore', 'pipe', 'pipe'],
-      },
-    )
-    let stdout = ''
-    let stderr = ''
-    let timedOut = false
-    const timer = setTimeout(() => {
-      timedOut = true
-      child.kill('SIGKILL')
-    }, MUTANT_TIMEOUT_MS)
-    child.stdout.on('data', (chunk: Buffer) => {
-      if (stdout.length < OUTPUT_BYTES_MAX) {
-        stdout += chunk.toString('utf8')
-      }
-    })
-    child.stderr.on('data', (chunk: Buffer) => {
-      if (stderr.length < OUTPUT_BYTES_MAX) {
-        stderr += chunk.toString('utf8')
-      }
-    })
-    child.on('close', (code) => {
-      clearTimeout(timer)
-      resolvePromise(readRun(timedOut ? null : code, `${stdout}\n${stderr}`))
-    })
-    child.on('error', () => {
-      clearTimeout(timer)
-      resolvePromise(readRun(null, `${stdout}\n${stderr}`))
-    })
-  })
 }
 
 function loadCache(): Record<string, AstMutantOutcome> {
@@ -443,68 +644,41 @@ function loadEquivalenceProofs(): ReadonlyMap<string, Z3EquivalenceProofEntry> {
   return map
 }
 
-function computeKernelCacheSalt(kernel: Tier0KernelSpec, operatorVersion: string): string {
-  const hash = createHash('sha256').update(operatorVersion)
-  hash.update(readFileSync(resolve(ROOT, kernel.file), 'utf8'))
-  for (const testFile of kernel.tests) {
-    hash.update(readFileSync(resolve(ROOT, testFile), 'utf8'))
+/**
+ * Computes a deterministic cache salt across the operator version, the kernel's entire transitive
+ * value-import closure, and the transitive value-import closure of every per-package test file.
+ */
+export function computeKernelCacheSalt(
+  kernel: Tier0KernelSpec,
+  kernelTests: readonly string[],
+  operatorVersion: string,
+  rootDir = ROOT,
+): string {
+  const hash = createHash('sha256')
+    .update(CACHE_SCHEMA_VERSION)
+    .update('\0')
+    .update(operatorVersion)
+  const deps = new Set<string>()
+  for (const dep of computeTransitiveValueClosure(kernel.file, rootDir)) {
+    deps.add(dep)
+  }
+  for (const testFile of kernelTests) {
+    for (const dep of computeTransitiveValueClosure(testFile, rootDir)) {
+      deps.add(dep)
+    }
+  }
+  for (const relPath of [...deps].sort((a, b) => a.localeCompare(b))) {
+    hash.update('\0')
+    hash.update(relPath)
+    hash.update('\0')
+    hash.update(readFileSync(resolve(rootDir, relPath), 'utf8'))
   }
   return hash.digest('hex').slice(0, 16)
 }
 
-async function evaluateSingleSite(options: {
-  readonly copy: string
-  readonly absCopyPath: string
-  readonly originalSource: string
-  readonly kernel: Tier0KernelSpec
-  readonly site: AstMutantSite
-  readonly salt: string
-  readonly cache: Record<string, AstMutantOutcome>
-  readonly proofs: ReadonlyMap<string, Z3EquivalenceProofEntry>
-  readonly fallbackDir: boolean
-}): Promise<AstMutantOutcome> {
-  const { copy, absCopyPath, originalSource, kernel, site, salt, cache, proofs, fallbackDir } =
-    options
-  const proof = proofs.get(site.id)
-  if (proof !== undefined) {
-    return {
-      id: site.id,
-      operator: site.operator,
-      line: site.line,
-      enclosingSymbol: site.enclosingSymbol,
-      original: site.original,
-      replacement: site.replacement,
-      status: 'equivalent-with-proof',
-      proofId: proof.proofId,
-    }
-  }
-  const cacheKey = `${salt}:${site.id}`
-  const cached = cache[cacheKey]
-  if (cached !== undefined) {
-    return cached
-  }
-  const mutated = applyMutantSource(originalSource, site)
-  if (parseSync(kernel.file, mutated).errors.length > 0) {
-    const outcome: AstMutantOutcome = {
-      id: site.id,
-      operator: site.operator,
-      line: site.line,
-      enclosingSymbol: site.enclosingSymbol,
-      original: site.original,
-      replacement: site.replacement,
-      status: 'compile-error',
-    }
-    cache[cacheKey] = outcome
-    return outcome
-  }
-  writeFileSync(absCopyPath, mutated)
-  let verdict = await runVitestTargetsAsync(copy, kernel.tests)
-  if (fallbackDir && verdict.kind === 'survived') {
-    verdict = await runVitestTargetsAsync(copy, [dirname(kernel.file)])
-  }
-  writeFileSync(absCopyPath, originalSource)
+function buildOutcomeFromVerdict(site: AstMutantSite, verdict: Verdict): AstMutantOutcome {
   const status = classifyVerdictStatus(verdict)
-  const outcome: AstMutantOutcome = {
+  return {
     id: site.id,
     operator: site.operator,
     line: site.line,
@@ -513,8 +687,84 @@ async function evaluateSingleSite(options: {
     replacement: site.replacement,
     status,
     ...(verdict.kind === 'killed' || verdict.kind === 'crashed' ? { killedBy: verdict.by } : {}),
+    ...(verdict.kind === 'crashed' ? { crashDetail: verdict.detail } : {}),
   }
-  if (status !== 'inconclusive' && status !== 'timeout') {
+}
+
+function makeStaticOutcome(
+  site: AstMutantSite,
+  status: 'equivalent-with-proof' | 'compile-error',
+  proofId?: string,
+): AstMutantOutcome {
+  return {
+    id: site.id,
+    operator: site.operator,
+    line: site.line,
+    enclosingSymbol: site.enclosingSymbol,
+    original: site.original,
+    replacement: site.replacement,
+    status,
+    ...(proofId !== undefined ? { proofId } : {}),
+  }
+}
+
+async function evaluateSingleSite(options: {
+  readonly copy: string
+  readonly absCopyPath: string
+  readonly originalSource: string
+  readonly kernel: Tier0KernelSpec
+  readonly kernelTests: readonly string[]
+  readonly site: AstMutantSite
+  readonly salt: string
+  readonly cache: Record<string, AstMutantOutcome>
+  readonly noCache: boolean
+  readonly proofs: ReadonlyMap<string, Z3EquivalenceProofEntry>
+  readonly fallbackDir: boolean
+}): Promise<AstMutantOutcome> {
+  const {
+    copy,
+    absCopyPath,
+    originalSource,
+    kernel,
+    kernelTests,
+    site,
+    salt,
+    cache,
+    noCache,
+    proofs,
+    fallbackDir,
+  } = options
+  const proof = proofs.get(site.id)
+  if (proof !== undefined) {
+    return makeStaticOutcome(site, 'equivalent-with-proof', proof.proofId)
+  }
+  const cacheKey = `${salt}:${site.id}`
+  const cached = noCache ? undefined : cache[cacheKey]
+  if (cached !== undefined) {
+    return cached
+  }
+  const mutated = applyMutantSource(originalSource, site)
+  if (parseSync(kernel.file, mutated).errors.length > 0) {
+    const outcome = makeStaticOutcome(site, 'compile-error')
+    cache[cacheKey] = outcome
+    return outcome
+  }
+  writeFileSync(absCopyPath, mutated)
+  let verdict = await runVitestTargetsAsync(copy, kernelTests, {
+    timeoutMs: MUTANT_TIMEOUT_MS,
+    singleWorker: true,
+  })
+  if (fallbackDir && verdict.kind === 'survived') {
+    const pkgDir = packageDirOf(kernel.file)
+    const fallbackTarget = pkgDir !== undefined ? `${pkgDir}/src` : dirname(kernel.file)
+    verdict = await runVitestTargetsAsync(copy, [fallbackTarget], {
+      timeoutMs: MUTANT_TIMEOUT_MS,
+      singleWorker: true,
+    })
+  }
+  writeFileSync(absCopyPath, originalSource)
+  const outcome = buildOutcomeFromVerdict(site, verdict)
+  if (outcome.status !== 'inconclusive' && outcome.status !== 'timeout') {
     cache[cacheKey] = outcome
   }
   return outcome
@@ -523,13 +773,15 @@ async function evaluateSingleSite(options: {
 async function evaluateKernelSites(options: {
   readonly copies: readonly string[]
   readonly kernel: Tier0KernelSpec
+  readonly kernelTests: readonly string[]
   readonly sites: readonly AstMutantSite[]
   readonly salt: string
   readonly cache: Record<string, AstMutantOutcome>
+  readonly noCache: boolean
   readonly proofs: ReadonlyMap<string, Z3EquivalenceProofEntry>
   readonly fallbackDir: boolean
 }): Promise<readonly AstMutantOutcome[]> {
-  const { copies, kernel, sites, salt, cache, proofs, fallbackDir } = options
+  const { copies, kernel, kernelTests, sites, salt, cache, noCache, proofs, fallbackDir } = options
   const results: (AstMutantOutcome | undefined)[] = Array.from(
     { length: sites.length },
     () => undefined,
@@ -554,9 +806,11 @@ async function evaluateKernelSites(options: {
         absCopyPath,
         originalSource,
         kernel,
+        kernelTests,
         site,
         salt,
         cache,
+        noCache,
         proofs,
         fallbackDir,
       })
@@ -567,37 +821,30 @@ async function evaluateKernelSites(options: {
   return results.filter((item): item is AstMutantOutcome => item !== undefined)
 }
 
-function classifyVerdictStatus(verdict: ReturnType<typeof readRun>): AstMutantStatus {
-  if (verdict.kind === 'killed' || verdict.kind === 'crashed') {
-    return 'killed'
-  }
-  if (verdict.kind === 'survived') {
-    return 'survived'
-  }
-  return verdict.reason === 'timed out' ? 'timeout' : 'inconclusive'
-}
-
-function summarizeKernel(
+export function summarizeKernel(
   file: string,
   outcomes: readonly AstMutantOutcome[],
 ): {
   readonly summary: KernelRatchetSummary
   readonly survivors: readonly AstMutantOutcome[]
+  readonly crashes: readonly AstMutantOutcome[]
 } {
   const killed = outcomes.filter((o) => o.status === 'killed').length
+  const crashed = outcomes.filter((o) => o.status === 'crashed').length
   const equivalentWithProof = outcomes.filter((o) => o.status === 'equivalent-with-proof').length
   const compileError = outcomes.filter((o) => o.status === 'compile-error').length
   const survived = outcomes.filter((o) => o.status === 'survived').length
   const timeout = outcomes.filter((o) => o.status === 'timeout').length
   const inconclusive = outcomes.filter((o) => o.status === 'inconclusive').length
   const total = outcomes.length
-  const resolved = killed + equivalentWithProof + compileError
+  const resolved = killed + crashed + equivalentWithProof + compileError
   const resolvedPct = total === 0 ? 100 : Number(((resolved / total) * 100).toFixed(2))
   return {
     summary: {
       file,
       total,
       killed,
+      crashed,
       equivalentWithProof,
       compileError,
       survived,
@@ -606,8 +853,44 @@ function summarizeKernel(
       resolvedPct,
       maxSurvivedCeiling: survived,
     },
-    survivors: outcomes.filter((o) => o.status === 'survived' || o.status === 'inconclusive'),
+    survivors: outcomes.filter(
+      (o) => o.status === 'survived' || o.status === 'timeout' || o.status === 'inconclusive',
+    ),
+    crashes: outcomes.filter((o) => o.status === 'crashed'),
   }
+}
+
+/**
+ * Selects which Tier-0 kernels are impacted by a set of changed repo-relative paths using each
+ * kernel's transitive value-import closure and its per-package test closure.
+ */
+export function selectChangedKernels(
+  allKernels: readonly Tier0KernelSpec[],
+  changedFiles: readonly string[],
+  rootDir = ROOT,
+): readonly Tier0KernelSpec[] {
+  const changed = new Set(changedFiles)
+  for (const trigger of TOOLING_TRIGGER_FILES) {
+    if (changed.has(trigger)) {
+      return allKernels
+    }
+  }
+  return allKernels.filter((kernel) => {
+    for (const dep of computeTransitiveValueClosure(kernel.file, rootDir)) {
+      if (changed.has(dep)) {
+        return true
+      }
+    }
+    const tests = resolveKernelTestFiles(kernel, rootDir)
+    for (const testFile of tests) {
+      for (const dep of computeTransitiveValueClosure(testFile, rootDir)) {
+        if (changed.has(dep)) {
+          return true
+        }
+      }
+    }
+    return false
+  })
 }
 
 function selectTargetKernels(
@@ -620,13 +903,13 @@ function selectTargetKernels(
     return allKernels.filter((k) => k.file === target || k.file.endsWith(target))
   }
   if (args.includes('--changed')) {
-    const git = gitAt(ROOT)
-    const ref = git(['describe', '--tags', '--abbrev=0', '--match', 'v[0-9]*']) ?? 'HEAD~1'
-    const diff = git(['diff', '--name-only', ref, '--']) ?? ''
-    const changed = new Set(diff.split('\n').filter(Boolean))
-    return allKernels.filter(
-      (k) => changed.has(k.file) || k.tests.some((testFile) => changed.has(testFile)),
-    )
+    const baseFlag = args.find((arg) => arg.startsWith('--base='))
+    const baseRef = baseFlag?.slice('--base='.length)
+    const changedFiles = listChangedFiles(ROOT, baseRef)
+    if (changedFiles === undefined) {
+      return allKernels
+    }
+    return selectChangedKernels(allKernels, changedFiles, ROOT)
   }
   return allKernels
 }
@@ -685,7 +968,7 @@ function writeBaseline(
     merged.set(summary.file, summary)
   }
   const nextBaseline: RatchetBaselineFile = {
-    version: 1,
+    version: 2,
     operatorVersion,
     kernels: [...merged.values()].sort((a, b) => a.file.localeCompare(b.file)),
   }
@@ -693,18 +976,37 @@ function writeBaseline(
   process.stdout.write(`Updated plain-text ratchet baseline: ${BASELINE_PATH}\n`)
 }
 
+function formatSurvivorTag(status: AstMutantStatus): string {
+  if (status === 'inconclusive') {
+    return 'INCONCLUSIVE'
+  }
+  if (status === 'timeout') {
+    return 'TIMEOUT'
+  }
+  return 'SURVIVOR'
+}
+
 function printKernelReport(
   summary: KernelRatchetSummary,
   survivors: readonly AstMutantOutcome[],
+  crashes: readonly AstMutantOutcome[],
+  showCrashes: boolean,
 ): void {
   process.stdout.write(
-    `${summary.file}: ${summary.resolvedPct}% resolved (${summary.killed} killed, ${summary.equivalentWithProof} Z3-equiv, ${summary.compileError} compile-err, ${summary.survived} survived, ${summary.timeout} timeout, ${summary.inconclusive} inconclusive / ${summary.total} total)\n`,
+    `${summary.file}: ${summary.resolvedPct}% resolved (${summary.killed} killed, ${summary.crashed} crashed, ${summary.equivalentWithProof} Z3-equiv, ${summary.compileError} compile-err, ${summary.survived} survived, ${summary.timeout} timeout, ${summary.inconclusive} inconclusive / ${summary.total} total)\n`,
   )
   for (const s of survivors) {
-    const tag = s.status === 'inconclusive' ? 'INCONCLUSIVE' : 'SURVIVOR'
+    const tag = formatSurvivorTag(s.status)
     process.stdout.write(
       `  ${tag} [${s.id}] L${s.line} (${s.enclosingSymbol}): ${s.original} -> ${s.replacement}\n`,
     )
+  }
+  if (showCrashes) {
+    for (const c of crashes) {
+      process.stdout.write(
+        `  CRASHED [${c.id}] L${c.line} (${c.enclosingSymbol}): ${c.original} -> ${c.replacement} (${c.crashDetail ?? 'runtime error'})\n`,
+      )
+    }
   }
 }
 
@@ -730,7 +1032,7 @@ function loadBaselineMap(): ReadonlyMap<string, KernelRatchetSummary> {
   return new Map((existing.kernels ?? []).map((entry) => [entry.file, entry]))
 }
 
-function collectKernelRegressions(
+export function collectKernelRegressions(
   summary: KernelRatchetSummary,
   prev: KernelRatchetSummary | undefined,
 ): readonly string[] {
@@ -748,10 +1050,72 @@ function collectKernelRegressions(
   return issues
 }
 
+interface PreparedKernelRun {
+  readonly kernel: Tier0KernelSpec
+  readonly kernelTests: readonly string[]
+  readonly sites: readonly AstMutantSite[]
+  readonly salt: string
+  readonly uncached: number
+}
+
+async function runPreparedKernels(options: {
+  readonly prepared: readonly PreparedKernelRun[]
+  readonly copies: readonly string[]
+  readonly cache: Record<string, AstMutantOutcome>
+  readonly proofs: ReadonlyMap<string, Z3EquivalenceProofEntry>
+  readonly baselineByFile: ReadonlyMap<string, KernelRatchetSummary>
+  readonly noCache: boolean
+  readonly fallbackDir: boolean
+  readonly showCrashes: boolean
+  readonly updateBaseline: boolean
+}): Promise<{
+  readonly summaries: readonly KernelRatchetSummary[]
+  readonly regressions: readonly string[]
+}> {
+  const summaries: KernelRatchetSummary[] = []
+  const regressions: string[] = []
+  const preflightChecked = new Set<string>()
+  for (const item of options.prepared) {
+    if (item.uncached > 0 && options.copies[0] !== undefined) {
+      const preflightKey = [...item.kernelTests].sort((a, b) => a.localeCompare(b)).join('\0')
+      if (!preflightChecked.has(preflightKey)) {
+        await verifyCleanBaselineAsync(options.copies[0], item.kernelTests)
+        preflightChecked.add(preflightKey)
+      }
+    }
+    const outcomes =
+      item.uncached === 0 || options.copies.length === 0
+        ? resolveCachedOutcomes(item.sites, item.salt, options.cache, options.proofs)
+        : await evaluateKernelSites({
+            copies: options.copies,
+            kernel: item.kernel,
+            kernelTests: item.kernelTests,
+            sites: item.sites,
+            salt: item.salt,
+            cache: options.cache,
+            noCache: options.noCache,
+            proofs: options.proofs,
+            fallbackDir: options.fallbackDir,
+          })
+    saveCache(options.cache)
+    const { summary, survivors, crashes } = summarizeKernel(item.kernel.file, outcomes)
+    summaries.push(summary)
+    printKernelReport(summary, survivors, crashes, options.showCrashes)
+    if (!options.updateBaseline) {
+      regressions.push(
+        ...collectKernelRegressions(summary, options.baselineByFile.get(item.kernel.file)),
+      )
+    }
+  }
+  return { summaries, regressions }
+}
+
 async function main(): Promise<void> {
   const args = process.argv.slice(2)
   const updateBaseline = args.includes('--update-baseline')
-  const fallbackDir = args.includes('--fallback-dir')
+  const fallbackDir = args.includes('--fallback-dir') || args.includes('--fallback-package')
+  const noCache = args.includes('--no-cache') || args.includes('--cold')
+  const showCrashes = args.includes('--show-crashes')
   const manifest = loadTier0Manifest(ROOT)
   const enabledOps = new Set(manifest.operators)
   const selected = selectTargetKernels(manifest.kernels, args)
@@ -767,56 +1131,53 @@ async function main(): Promise<void> {
 
   const cache = loadCache()
   const proofs = loadEquivalenceProofs()
-  const prepared = selected.map((kernel) => {
+  const prepared: PreparedKernelRun[] = selected.map((kernel) => {
     const src = readFileSync(resolve(ROOT, kernel.file), 'utf8')
+    const kernelTests = resolveKernelTestFiles(kernel, ROOT)
     const sites = enumerateAstMutants(kernel.file, src, enabledOps)
-    const salt = computeKernelCacheSalt(kernel, manifest.operatorVersion)
+    const salt = computeKernelCacheSalt(kernel, kernelTests, manifest.operatorVersion, ROOT)
     const uncached = sites.filter(
-      (site) => !proofs.has(site.id) && cache[`${salt}:${site.id}`] === undefined,
+      (site) => !proofs.has(site.id) && (noCache || cache[`${salt}:${site.id}`] === undefined),
     ).length
-    return { kernel, sites, salt, uncached }
+    return { kernel, kernelTests, sites, salt, uncached }
   })
   const totalUncached = prepared.reduce((acc, item) => acc + item.uncached, 0)
   const jobCount = totalUncached === 0 ? 0 : parseJobsArg(args, totalUncached)
-  const copies = Array.from({ length: jobCount }, () => copyWorkspaceForMutants())
+  const copies = Array.from({ length: jobCount }, () =>
+    copyWorkspaceForMutants(ROOT, 'e1-pages-ast-mut-'),
+  )
   const baselineByFile = loadBaselineMap()
-  const summaries: KernelRatchetSummary[] = []
-  const regressions: string[] = []
 
+  let result: {
+    readonly summaries: readonly KernelRatchetSummary[]
+    readonly regressions: readonly string[]
+  }
   try {
-    for (const item of prepared) {
-      const outcomes =
-        copies.length === 0
-          ? resolveCachedOutcomes(item.sites, item.salt, cache, proofs)
-          : await evaluateKernelSites({
-              copies,
-              kernel: item.kernel,
-              sites: item.sites,
-              salt: item.salt,
-              cache,
-              proofs,
-              fallbackDir,
-            })
-      saveCache(cache)
-      const { summary, survivors } = summarizeKernel(item.kernel.file, outcomes)
-      summaries.push(summary)
-      printKernelReport(summary, survivors)
-      if (!updateBaseline) {
-        regressions.push(...collectKernelRegressions(summary, baselineByFile.get(item.kernel.file)))
-      }
-    }
+    result = await runPreparedKernels({
+      prepared,
+      copies,
+      cache,
+      proofs,
+      baselineByFile,
+      noCache,
+      fallbackDir,
+      showCrashes,
+      updateBaseline,
+    })
   } finally {
     for (const copy of copies) {
-      removeCopy(copy)
+      removeWorkspaceCopy(ROOT, copy)
     }
   }
 
   if (updateBaseline) {
-    writeBaseline(baselineByFile, summaries, manifest.operatorVersion)
+    writeBaseline(baselineByFile, result.summaries, manifest.operatorVersion)
     return
   }
-  if (regressions.length > 0) {
-    process.stderr.write(`\nTier-0 AST mutation ratchet regressions:\n${regressions.join('\n')}\n`)
+  if (result.regressions.length > 0) {
+    process.stderr.write(
+      `\nTier-0 AST mutation ratchet regressions:\n${result.regressions.join('\n')}\n`,
+    )
     process.exitCode = 1
   }
 }

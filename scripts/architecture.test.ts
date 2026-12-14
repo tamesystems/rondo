@@ -17,6 +17,11 @@ import {
 } from '../packages/rondo-ui/src/index.ts'
 import { themes as nativeThemes } from '../packages/rondo-ui-native/src/kento-tokens.ts'
 import { buildNativePalette } from '../packages/rondo-ui-native/src/theme.tsx'
+import {
+  enumerateAstMutants,
+  type KernelRatchetSummary,
+  type RatchetBaselineFile,
+} from './ast-mutate.ts'
 import { checkKernelSourceAst, checkTier0Purity, loadTier0Manifest } from './tier0-purity.ts'
 import { validateEquivalenceProofEntries, type Z3ProofsManifest } from './z3-engine.ts'
 
@@ -897,29 +902,96 @@ function checkZ3ProofsLedger(
   return failures
 }
 
+function checkRatchetBaselineEntry(
+  baselinePath: string,
+  entry: KernelRatchetSummary,
+  liveCount: number,
+): string[] {
+  const failures: string[] = []
+  if (entry.total !== liveCount) {
+    failures.push(
+      `${baselinePath}: "${entry.file}" baseline total (${entry.total}) does not match live enumerateAstMutants() count (${liveCount}); run pnpm run mutate:tier0 -- --file=${entry.file} --update-baseline`,
+    )
+  }
+  const sum =
+    entry.killed +
+    entry.crashed +
+    entry.equivalentWithProof +
+    entry.compileError +
+    entry.survived +
+    entry.timeout +
+    entry.inconclusive
+  if (sum !== entry.total) {
+    failures.push(
+      `${baselinePath}: "${entry.file}" verdict counts sum to ${sum}, expected total ${entry.total}`,
+    )
+  }
+  if (entry.timeout !== 0 || entry.inconclusive !== 0) {
+    failures.push(
+      `${baselinePath}: "${entry.file}" has unresolved timeout (${entry.timeout}) or inconclusive (${entry.inconclusive}) verdicts`,
+    )
+  }
+  if (entry.survived > entry.maxSurvivedCeiling) {
+    failures.push(
+      `${baselinePath}: "${entry.file}" survived (${entry.survived}) exceeds maxSurvivedCeiling (${entry.maxSurvivedCeiling})`,
+    )
+  }
+  return failures
+}
+
+function checkRatchetBaseline(
+  baselinePath: string,
+  manifest: ReturnType<typeof loadTier0Manifest>,
+): string[] {
+  if (!existsSync(baselinePath)) {
+    return [`${baselinePath}: missing Tier-0 AST mutation ratchet baseline`]
+  }
+  const failures: string[] = []
+  const baseline = JSON.parse(readFileSync(baselinePath, 'utf8')) as Partial<RatchetBaselineFile>
+  if (baseline.version !== 2) {
+    failures.push(`${baselinePath}: expected version=2 (got ${String(baseline.version)})`)
+  }
+  if (baseline.operatorVersion !== manifest.operatorVersion) {
+    failures.push(
+      `${baselinePath}: operatorVersion "${String(baseline.operatorVersion)}" does not match tier0-manifest.json "${manifest.operatorVersion}"`,
+    )
+  }
+  const entries = baseline.kernels ?? []
+  const files = entries.map((k) => k.file)
+  const sortedFiles = [...files].sort((a, b) => a.localeCompare(b))
+  if (JSON.stringify(files) !== JSON.stringify(sortedFiles)) {
+    failures.push(`${baselinePath}: kernels must be deterministically sorted by file`)
+  }
+  const manifestFiles = new Set(manifest.kernels.map((k) => k.file))
+  const byFile = new Map(entries.map((entry) => [entry.file, entry]))
+  for (const entry of entries) {
+    if (!manifestFiles.has(entry.file)) {
+      failures.push(
+        `${baselinePath}: stale baseline entry not in tier0-manifest.json: "${entry.file}"`,
+      )
+    }
+  }
+  const enabledOps = new Set(manifest.operators)
+  for (const kernel of manifest.kernels) {
+    const entry = byFile.get(kernel.file)
+    if (entry === undefined) {
+      failures.push(`${baselinePath}: missing baseline entry for Tier-0 kernel "${kernel.file}"`)
+      continue
+    }
+    const liveSites = enumerateAstMutants(
+      kernel.file,
+      readFileSync(kernel.file, 'utf8'),
+      enabledOps,
+    )
+    failures.push(...checkRatchetBaselineEntry(baselinePath, entry, liveSites.length))
+  }
+  return failures
+}
+
 function checkVerifiabilityLedgers(): string[] {
   const failures: string[] = [...checkTier0Purity()]
   const manifest = loadTier0Manifest()
-  const baselinePath = 'docs/verifiability/ratchet-baseline.json'
-  if (!existsSync(baselinePath)) {
-    failures.push(`${baselinePath}: missing Tier-0 AST mutation ratchet baseline`)
-  } else {
-    const baseline = JSON.parse(readFileSync(baselinePath, 'utf8')) as {
-      readonly operatorVersion?: string
-      readonly kernels?: readonly { readonly file: string; readonly maxSurvivedCeiling: number }[]
-    }
-    if (baseline.operatorVersion !== manifest.operatorVersion) {
-      failures.push(
-        `${baselinePath}: operatorVersion "${String(baseline.operatorVersion)}" does not match tier0-manifest.json "${manifest.operatorVersion}"`,
-      )
-    }
-    const baselineFiles = new Set((baseline.kernels ?? []).map((k) => k.file))
-    for (const kernel of manifest.kernels) {
-      if (!baselineFiles.has(kernel.file)) {
-        failures.push(`${baselinePath}: missing baseline entry for Tier-0 kernel "${kernel.file}"`)
-      }
-    }
-  }
+  failures.push(...checkRatchetBaseline('docs/verifiability/ratchet-baseline.json', manifest))
   failures.push(...checkZ3ProofsLedger('docs/verifiability/z3-proofs.json', manifest))
   return failures
 }

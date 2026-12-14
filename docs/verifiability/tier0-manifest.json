@@ -1,12 +1,15 @@
 {
   "version": 1,
-  "operatorVersion": "oxc-ast-v1",
+  "operatorVersion": "oxc-ast-v2",
   "operators": [
     "BooleanLiteral",
     "ConditionalBoundary",
     "EqualityOperator",
     "LogicalOperator",
-    "UnaryNegation"
+    "UnaryNegation",
+    "SetEntryDeletion",
+    "PolicyTableEntryDeletion",
+    "ReturnValueMutation"
   ],
   "purityRules": {
     "forbiddenImportPrefixes": [
@@ -31,7 +34,10 @@
       "setInterval",
       "Date",
       "crypto",
-      "process"
+      "process",
+      "globalThis",
+      "self",
+      "top"
     ],
     "forbiddenMemberCalls": ["Math.random"]
   },
@@ -46,10 +52,7 @@
     {
       "file": "packages/jde-wire/src/reply-scan.ts",
       "owner": "jde-wire",
-      "tests": [
-        "packages/jde-wire/src/reply.test.ts",
-        "packages/rondo-stacks/src/classify.property.test.ts"
-      ],
+      "tests": ["packages/jde-wire/src/reply.test.ts", "packages/jde-wire/src/grid.test.ts"],
       "tier": 0,
       "guarantee": "truthful-outcomes"
     },

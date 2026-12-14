@@ -1,0 +1,308 @@
+import { spawn, spawnSync } from 'node:child_process'
+import {
+  cpSync,
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { basename, join } from 'node:path'
+
+import { gitAt } from '../packages/rondo-packager/src/index.ts'
+
+// Shared isolated-copy Vitest execution runner used by both handcrafted mutation checks
+// (`scripts/mutation-check.ts`) and the Tier-0 Oxc AST mutation ratchet (`scripts/ast-mutate.ts`).
+
+export const DEFAULT_OUTPUT_BYTES_MAX = 64 * 1024 * 1024
+
+// `mutants.test.ts` fails on any applied handcrafted mutant by design, so it would "kill" every
+// one of them; `.verifiability-cache` and `dist` are local build/cache artifacts.
+const SKIPPED_ENTRIES = new Set([
+  'node_modules',
+  'dist',
+  '.git',
+  '.env.local',
+  '.xstate-test',
+  '.verifiability-cache',
+  'mutants.test.ts',
+])
+
+export type Verdict =
+  | { readonly kind: 'killed'; readonly by: string }
+  | { readonly kind: 'crashed'; readonly by: string; readonly detail: string }
+  | { readonly kind: 'survived' }
+  | { readonly kind: 'inconclusive'; readonly reason: string }
+
+function isAssertionKill(cause: string | undefined, detail: string): boolean {
+  if (cause === 'AssertionError' || cause === 'ModelTestFailureError') {
+    return true
+  }
+  return cause === 'Error' && detail.startsWith(': Property failed after')
+}
+
+/**
+ * A kill needs a named test whose assertion failed. A timeout, a crash, or a file that wouldn't
+ * load also exit non-zero, but none of them says a test assertion noticed the break.
+ */
+export function readRun(status: number | null, output: string): Verdict {
+  if (status === 0) {
+    return { kind: 'survived' }
+  }
+  if (status === null) {
+    return { kind: 'inconclusive', reason: 'timed out' }
+  }
+  if (output.includes('Test timed out')) {
+    return { kind: 'inconclusive', reason: 'a test timed out' }
+  }
+  const failed = /^\s*FAIL\s+(\S.* > .+?)\r?\n\s*(\w+)(.*)/m.exec(output)
+  const [, by, cause, detail = ''] = failed ?? []
+  if (status !== 1 || by === undefined) {
+    return { kind: 'inconclusive', reason: `exit ${status} with no failing test named` }
+  }
+  return isAssertionKill(cause, detail)
+    ? { kind: 'killed', by }
+    : { kind: 'crashed', by, detail: `${cause}${detail}` }
+}
+
+function workspaceNodeModules(rootDir: string): string[] {
+  const dirs = ['node_modules']
+  for (const group of ['apps', 'packages']) {
+    const groupPath = join(rootDir, group)
+    if (!existsSync(groupPath)) {
+      continue
+    }
+    for (const entry of readdirSync(groupPath, { withFileTypes: true })) {
+      if (!entry.isDirectory()) {
+        continue
+      }
+      const rel = join(group, entry.name, 'node_modules')
+      if (existsSync(join(rootDir, rel))) {
+        dirs.push(rel)
+      }
+    }
+  }
+  return dirs
+}
+
+/** Creates an isolated throwaway workspace copy with junction-linked `node_modules`. */
+export function copyWorkspaceForMutants(rootDir: string, prefix = 'e1-pages-mut-'): string {
+  const copy = mkdtempSync(join(tmpdir(), prefix))
+  cpSync(rootDir, copy, {
+    recursive: true,
+    filter: (path) => {
+      const name = basename(path)
+      return !SKIPPED_ENTRIES.has(name) && !name.startsWith('repomix') && !name.endsWith('.zip')
+    },
+  })
+  // Junctions on Windows need no administrator rights or Developer Mode; ignored elsewhere.
+  for (const rel of workspaceNodeModules(rootDir)) {
+    symlinkSync(join(rootDir, rel), join(copy, rel), 'junction')
+  }
+  return copy
+}
+
+/** Unlinks `node_modules` junctions first so removing the throwaway copy cannot reach real deps. */
+export function removeWorkspaceCopy(rootDir: string, copy: string): void {
+  for (const rel of workspaceNodeModules(rootDir)) {
+    try {
+      unlinkSync(join(copy, rel))
+    } catch (error: unknown) {
+      console.error(`The copy at ${copy} was left in place, still linked to ${rel}:`, error)
+      return
+    }
+  }
+  rmSync(copy, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 })
+}
+
+export interface RunVitestOptions {
+  readonly timeoutMs?: number | undefined
+  readonly maxOutputBytes?: number | undefined
+  readonly singleWorker?: boolean | undefined
+}
+
+function buildVitestEnv(): NodeJS.ProcessEnv {
+  const nodeOpts = [process.env.NODE_OPTIONS ?? '', '--no-experimental-webstorage'].join(' ').trim()
+  return { ...process.env, NO_COLOR: '1', NODE_OPTIONS: nodeOpts }
+}
+
+function buildVitestArgs(
+  copy: string,
+  targets: readonly string[],
+  singleWorker: boolean,
+): readonly string[] {
+  const vp = join(copy, 'node_modules', 'vite-plus', 'bin', 'vp')
+  return [vp, 'test', 'run', '--bail', '1', ...(singleWorker ? ['--maxWorkers=1'] : []), ...targets]
+}
+
+/** Runs Vitest synchronously inside a throwaway workspace copy (used by `mutation-check.ts`). */
+export function runVitestTargetsSync(
+  copy: string,
+  targets: readonly string[],
+  options: RunVitestOptions = {},
+): Verdict {
+  const timeoutMs = options.timeoutMs ?? 180_000
+  const maxBuffer = options.maxOutputBytes ?? DEFAULT_OUTPUT_BYTES_MAX
+  const args = buildVitestArgs(copy, targets, options.singleWorker ?? false)
+  // Node runs vp itself: no pnpm shim, so no shell on Windows.
+  const run = spawnSync(process.execPath, [...args], {
+    cwd: copy,
+    encoding: 'utf8',
+    env: buildVitestEnv(),
+    maxBuffer,
+    timeout: timeoutMs,
+  })
+  return readRun(run.status, `${run.stdout ?? ''}\n${run.stderr ?? ''}`)
+}
+
+/** Runs Vitest asynchronously inside a throwaway workspace copy (used by parallel `ast-mutate.ts`). */
+export function runVitestTargetsAsync(
+  copy: string,
+  targets: readonly string[],
+  options: RunVitestOptions = {},
+): Promise<Verdict> {
+  const timeoutMs = options.timeoutMs ?? 60_000
+  const maxBytes = options.maxOutputBytes ?? 32 * 1024 * 1024
+  const args = buildVitestArgs(copy, targets, options.singleWorker ?? true)
+  return new Promise((resolvePromise) => {
+    const child = spawn(process.execPath, [...args], {
+      cwd: copy,
+      env: buildVitestEnv(),
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    let stdout = ''
+    let stderr = ''
+    let timedOut = false
+    const timer = setTimeout(() => {
+      timedOut = true
+      child.kill('SIGKILL')
+    }, timeoutMs)
+    child.stdout.on('data', (chunk: Buffer) => {
+      if (stdout.length < maxBytes) {
+        stdout += chunk.toString('utf8')
+      }
+    })
+    child.stderr.on('data', (chunk: Buffer) => {
+      if (stderr.length < maxBytes) {
+        stderr += chunk.toString('utf8')
+      }
+    })
+    child.on('close', (code) => {
+      clearTimeout(timer)
+      resolvePromise(readRun(timedOut ? null : code, `${stdout}\n${stderr}`))
+    })
+    child.on('error', () => {
+      clearTimeout(timer)
+      resolvePromise(readRun(null, `${stdout}\n${stderr}`))
+    })
+  })
+}
+
+export function describeVerdictFailure(verdict: Verdict): string {
+  switch (verdict.kind) {
+    case 'killed':
+      return `failing test: ${verdict.by}`
+    case 'crashed':
+      return `crashed test: ${verdict.by} (${verdict.detail})`
+    case 'inconclusive':
+      return `inconclusive (${verdict.reason})`
+    case 'survived':
+      return 'passed'
+  }
+}
+
+/**
+ * Clean-suite preflight: verifies the unmutated workspace copy passes the target test suite so a
+ * pre-existing failure, crash, or timeout can never be miscredited as a mutant kill.
+ */
+export async function verifyCleanBaselineAsync(
+  copy: string,
+  targets: readonly string[],
+  runTargets: (copyDir: string, testTargets: readonly string[]) => Promise<Verdict> = (c, t) =>
+    runVitestTargetsAsync(c, t, { timeoutMs: 120_000, singleWorker: true }),
+): Promise<void> {
+  const verdict = await runTargets(copy, targets)
+  if (verdict.kind !== 'survived') {
+    const scope = targets.length > 0 ? targets.join(', ') : 'full suite'
+    throw new Error(
+      `Clean-suite preflight failed with no mutant applied (${scope}; ${describeVerdictFailure(verdict)}). Mutation kills would be meaningless.`,
+    )
+  }
+}
+
+export interface ChangedRefContext {
+  readonly explicitRef?: string | undefined
+  readonly env?: Readonly<Record<string, string | undefined>> | undefined
+  readonly git: (args: readonly string[]) => string | undefined
+}
+
+function resolveExplicitCommit(git: ChangedRefContext['git'], explicitRef: string): string {
+  const commit = git(['rev-parse', '--verify', '--end-of-options', `${explicitRef}^{commit}`])
+  if (commit === undefined) {
+    throw new Error(`No commit for mutation baseline ${explicitRef}`)
+  }
+  return commit
+}
+
+function resolveCiBaseCommit(
+  git: ChangedRefContext['git'],
+  env: Readonly<Record<string, string | undefined>>,
+): string | undefined {
+  const baseBranch = env['GITHUB_BASE_REF']?.trim()
+  if (baseBranch !== undefined && baseBranch !== '') {
+    const mergeBase =
+      git(['merge-base', `origin/${baseBranch}`, 'HEAD']) ?? git(['merge-base', baseBranch, 'HEAD'])
+    if (mergeBase !== undefined) {
+      return mergeBase
+    }
+  }
+  if (env['CI'] === 'true' || env['CI'] === '1') {
+    return git(['rev-parse', '--verify', 'HEAD~1^{commit}'])
+  }
+  return undefined
+}
+
+/**
+ * Resolves the git diff base commit for `--changed` mutation runs:
+ * 1. Explicit `--base=<ref>` or positional ref (must resolve to a commit).
+ * 2. GitHub Actions pull request (`GITHUB_BASE_REF`): merge-base with `origin/<base>` (or `<base>`).
+ * 3. GitHub Actions push (`CI=true`): `HEAD~1`.
+ * 4. Local checkout: latest `v*` release tag, falling back to `HEAD~1`.
+ */
+export function resolveChangedBaseRef(context: ChangedRefContext): string | undefined {
+  const { explicitRef, env = process.env, git } = context
+  if (explicitRef !== undefined) {
+    return resolveExplicitCommit(git, explicitRef)
+  }
+  const ciCommit = resolveCiBaseCommit(git, env)
+  if (ciCommit !== undefined) {
+    return ciCommit
+  }
+  const tag = git(['describe', '--tags', '--abbrev=0', '--match', 'v[0-9]*'])
+  if (tag !== undefined) {
+    return git(['rev-parse', '--verify', '--end-of-options', `${tag}^{commit}`])
+  }
+  return git(['rev-parse', '--verify', 'HEAD~1^{commit}'])
+}
+
+/** Lists all modified and untracked repo-relative paths relative to `baseCommit`. */
+export function listChangedFiles(
+  rootDir: string,
+  explicitRef?: string,
+): readonly string[] | undefined {
+  const git = gitAt(rootDir)
+  const commit = resolveChangedBaseRef({ explicitRef, git })
+  if (commit === undefined) {
+    return undefined
+  }
+  const changed = git(['diff', '--name-only', '-z', commit, '--'])
+  const added = git(['ls-files', '--others', '--exclude-standard', '-z'])
+  if (changed === undefined || added === undefined) {
+    throw new Error('Could not determine changed files; no mutation check was run.')
+  }
+  return [...new Set(`${changed}\0${added}`.split('\0').filter(Boolean))].sort((a, b) =>
+    a.localeCompare(b),
+  )
+}

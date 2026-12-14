@@ -261,7 +261,7 @@ function compareSingleExpectedRow(
   freshIndex: ReadonlyMap<string, Readonly<Record<string, unknown>>>,
   baselineIndex: ReadonlyMap<string, Readonly<Record<string, unknown>>>,
   diffs: CompareRowDiff[],
-): 'matched' | 'unchanged-baseline' | 'drifted' | 'invalid-key' {
+): 'matched' | 'unchanged-baseline' | 'invalid-key' | undefined {
   const key = buildRowIdentityKey(row, keys)
   if (key === undefined) {
     diffs.push({
@@ -278,7 +278,7 @@ function compareSingleExpectedRow(
       kind: 'missing',
       message: `Row "${key}" was not found in live JD Edwards data.`,
     })
-    return 'drifted'
+    return undefined
   }
   const baselineRow = baselineIndex.get(key)
   let rowOk = true
@@ -299,7 +299,7 @@ function compareSingleExpectedRow(
   if (rowOk) {
     return 'matched'
   }
-  return isRowAtBaseline(freshRow, baselineRow, expectations) ? 'unchanged-baseline' : 'drifted'
+  return isRowAtBaseline(freshRow, baselineRow, expectations) ? 'unchanged-baseline' : undefined
 }
 
 function makeInconclusiveCompareResult(

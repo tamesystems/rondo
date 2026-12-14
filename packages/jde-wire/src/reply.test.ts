@@ -463,4 +463,69 @@ describe('classifyMutationOutcome', () => {
       }),
     )
   })
+
+  it('exercises every policy table entry across status, error, warning, message, pattern-isolation, and error-extraction lists', () => {
+    // FAILED_STATUSES entries: ERROR, FAIL, FAILED, FAILURE
+    for (const status of ['ERROR', 'FAIL', 'FAILED', 'FAILURE']) {
+      expect(classifyReply({ status }).status).toBe('error')
+    }
+
+    // ERROR_FIELDS entries: error, errors, jde__errors, sysErrors, exception
+    expect(classifyReply({ jde__errors: ['Locked'] }).status).toBe('error')
+    expect(classifyReply({ sysErrors: [{ DESC: 'JDE fault' }] }).status).toBe('error')
+    expect(classifyReply({ exception: 'NullPointerException' }).status).toBe('error')
+
+    // WARNING_FIELDS entries: warnings, jde__warnings, CONTINUED_ON_ERROR, CONTINUE_ON_ERROR
+    expect(classifyReply({ jde__warnings: ['Partial batch'] }).status).toBe('warning')
+    expect(classifyReply({ CONTINUED_ON_ERROR: true }).status).toBe('warning')
+    expect(classifyReply({ CONTINUE_ON_ERROR: true }).status).toBe('warning')
+
+    // MESSAGE_FIELDS descent for token-expiry / continue-on-error detection
+    expect(classifyReply({ errorText: 'Invalid token' }).status).toBe('expired')
+    expect(classifyReply({ jde__message: 'Session has expired' }).status).toBe('expired')
+    expect(classifyReply({ jde__simpleMessage: 'Invalid token' }).status).toBe('expired')
+
+    // IGNORED_PATTERN_KEYS isolation in isInvalidAisTokenReply and hasContinueOnErrorWarning
+    expect(isInvalidAisTokenReply({ rowset: [{ note: 'Session has expired' }] })).toBe(false)
+    expect(isInvalidAisTokenReply({ gridData: { rows: [{ note: 'Invalid token' }] } })).toBe(false)
+    expect(hasContinueOnErrorWarning({ rowset: [{ note: 'Continue on error' }] })).toBe(false)
+    expect(hasContinueOnErrorWarning({ gridData: { note: 'Continue on error' } })).toBe(false)
+
+    // CONTINUE_ON_ERROR_KEYS entries
+    expect(hasContinueOnErrorWarning({ CONTINUED_ON_ERROR: true })).toBe(true)
+    expect(hasContinueOnErrorWarning({ CONTINUE_ON_ERROR: true })).toBe(true)
+
+    // Error array object key priority: DESC, TITLE, message, errorText
+    expect(extractAisErrorMessage({ sysErrors: [{ TITLE: 'Batch lock' }] })).toBe('Batch lock')
+    expect(extractAisErrorMessage({ errors: [{ message: 'Invalid branch' }] })).toBe(
+      'Invalid branch',
+    )
+    expect(extractAisErrorMessage({ errors: [{ errorText: 'Qty exceeds on-hand' }] })).toBe(
+      'Qty exceeds on-hand',
+    )
+
+    // Direct record message keys: errorText, jde__message, error, exception
+    expect(extractAisErrorMessage({ errorText: 'Direct errorText' })).toBe('Direct errorText')
+    expect(extractAisErrorMessage({ jde__message: 'Direct jde__message' })).toBe(
+      'Direct jde__message',
+    )
+    expect(extractAisErrorMessage({ error: 'Direct error' })).toBe('Direct error')
+    expect(extractAisErrorMessage({ exception: 'Direct exception' })).toBe('Direct exception')
+
+    // Error array keys: jde__errors
+    expect(extractAisErrorMessage({ jde__errors: ['Orchestration failure'] })).toBe(
+      'Orchestration failure',
+    )
+
+    // summarizeReply catch path on throwing Proxy ownKeys returns exact sentinel
+    const unserializable = new Proxy(
+      {},
+      {
+        ownKeys() {
+          throw new Error('ownKeys failed')
+        },
+      },
+    )
+    expect(summarizeReply(unserializable)).toBe('[Unserializable reply]')
+  })
 })

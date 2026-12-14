@@ -223,4 +223,11 @@ describe('Wave 0 S0.3 — canonical values, aggregate, and field-rules', () => {
     expect(formatDisplayValue(true)).toBe('true')
     expect(formatDisplayValue({ a: 1 })).toBe('{"a":1}')
   })
+
+  it('returns 0 from numeric aggregates when no selector is provided', () => {
+    expect(aggregate([{ amount: 10 }], 'sum')).toBe(0)
+    expect(aggregate([{ amount: 10 }], 'avg')).toBe(0)
+    expect(aggregate([{ amount: 10 }], 'min')).toBe(0)
+    expect(aggregate([{ amount: 10 }], 'max')).toBe(0)
+  })
 })
