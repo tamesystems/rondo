@@ -55,7 +55,11 @@ import {
   type TagSnapshot,
 } from './ignition-tags.ts'
 import { clampLabelCopies, renderZplLabel } from './label-print.ts'
-import { recoverInterruptedRunsAsync, type JournalRunRecord } from './mutation-journal.ts'
+import {
+  inspectJournalRunsSync,
+  recoverInterruptedRunsAsync,
+  type JournalRunRecord,
+} from './mutation-journal.ts'
 import {
   readOfflineQueueAsync,
   type OfflineQueueEntry,
@@ -279,6 +283,9 @@ export class StackSession {
   #reconcileCheck: ReconcileCheckState = INITIAL_RECONCILE_CHECK
   #offlineQueue: readonly OfflineQueueEntry[] = []
   #journalRuns: readonly JournalRunRecord[] = []
+  #journalHydration: 'idle' | 'hydrating' | 'ready' | 'corrupt' = 'idle'
+  #journalCorruptMessage: string | undefined
+  #journalHydrationPromise: Promise<void> | undefined
   #txSeq = 0
   #activePdfPreview: ActivePdfPreview | undefined
   #notice: ExecutionNotice | undefined
@@ -698,6 +705,9 @@ export class StackSession {
     this.#reconcileCheck = INITIAL_RECONCILE_CHECK
     this.#offlineQueue = []
     this.#journalRuns = []
+    this.#journalHydration = 'idle'
+    this.#journalCorruptMessage = undefined
+    this.#journalHydrationPromise = undefined
     this.#activePdfPreview = undefined
     this.#notice = undefined
     this.#pendingConfirm = undefined
@@ -729,7 +739,7 @@ export class StackSession {
       }
       void this.#checkBulkRecovery(specId, expectedEpoch)
       void this.#hydrateOfflineQueue(specId, expectedEpoch)
-      void this.#hydrateJournalRuns(specId, expectedEpoch)
+      this.#startJournalHydration(specId, expectedEpoch)
       this.#triggerOnEnter(this.#spec, this.#currentCardId)
       this.#hydrateCardServices(this.#spec, this.#currentCardId)
       this.#evaluateReactiveResources()
@@ -1050,24 +1060,89 @@ export class StackSession {
     }
   }
 
-  async #hydrateJournalRuns(specId: string, expectedEpoch: number): Promise<void> {
-    const recovered = await recoverInterruptedRunsAsync(specId, this.#env)
-    if (this.#disposed || this.#activeSpecId !== specId || this.#sessionEpoch !== expectedEpoch) {
-      return
+  #markJournalCorrupt(message: string): void {
+    this.#journalHydration = 'corrupt'
+    this.#journalCorruptMessage = message
+    this.#notice = {
+      status: 'unknown',
+      headline: 'Corrupt transaction journal — writes blocked',
+      guidance: message,
     }
-    const owned = recovered.filter((run) =>
-      matchesOwnerIdentity(run.ownerIdentity, this.#activeHostIdentity),
-    )
-    this.#journalRuns = owned
-    if (owned.some((run) => run.status === 'paused_unconfirmed')) {
-      this.#notice = {
-        status: 'unknown',
-        headline: 'Unconfirmed transaction step requires review',
-        guidance:
-          'A multi-step transaction was interrupted while a step was in flight. Verify in JD Edwards before continuing or retrying.',
+    this.#transitionPhase({ type: 'REQUIRE_RECONCILE' })
+    this.#onChange()
+  }
+
+  #startJournalHydration(specId: string, expectedEpoch: number): void {
+    const syncCheck = inspectJournalRunsSync(specId, this.#env)
+    if (syncCheck !== undefined) {
+      if (syncCheck.status === 'corrupt') {
+        this.#markJournalCorrupt(syncCheck.message)
+        return
+      }
+      if (syncCheck.runs.every((run) => run.status !== 'running')) {
+        const owned = syncCheck.runs.filter((run) =>
+          matchesOwnerIdentity(run.ownerIdentity, this.#activeHostIdentity),
+        )
+        this.#journalRuns = owned
+        this.#journalHydration = 'ready'
+        this.#journalCorruptMessage = undefined
+        if (owned.some((run) => run.status === 'paused_unconfirmed')) {
+          this.#notice = {
+            status: 'unknown',
+            headline: 'Unconfirmed transaction step requires review',
+            guidance:
+              'A multi-step transaction was interrupted while a step was in flight. Verify in JD Edwards before continuing or retrying.',
+          }
+          this.#onChange()
+        }
+        return
       }
     }
-    this.#onChange()
+    this.#journalHydration = 'hydrating'
+    this.#journalCorruptMessage = undefined
+    this.#journalHydrationPromise = this.#hydrateJournalRuns(specId, expectedEpoch)
+  }
+
+  async #awaitJournalHydration(): Promise<void> {
+    if (this.#journalHydration === 'idle' && this.#activeSpecId !== '') {
+      this.#startJournalHydration(this.#activeSpecId, this.#sessionEpoch)
+    }
+    if (this.#journalHydration === 'hydrating' && this.#journalHydrationPromise !== undefined) {
+      await this.#journalHydrationPromise
+    }
+  }
+
+  async #hydrateJournalRuns(specId: string, expectedEpoch: number): Promise<void> {
+    try {
+      const recovered = await recoverInterruptedRunsAsync(specId, this.#env)
+      if (this.#disposed || this.#activeSpecId !== specId || this.#sessionEpoch !== expectedEpoch) {
+        return
+      }
+      const owned = recovered.filter((run) =>
+        matchesOwnerIdentity(run.ownerIdentity, this.#activeHostIdentity),
+      )
+      this.#journalRuns = owned
+      this.#journalHydration = 'ready'
+      this.#journalCorruptMessage = undefined
+      if (owned.some((run) => run.status === 'paused_unconfirmed')) {
+        this.#notice = {
+          status: 'unknown',
+          headline: 'Unconfirmed transaction step requires review',
+          guidance:
+            'A multi-step transaction was interrupted while a step was in flight. Verify in JD Edwards before continuing or retrying.',
+        }
+      }
+      this.#onChange()
+    } catch (caught: unknown) {
+      if (this.#disposed || this.#activeSpecId !== specId || this.#sessionEpoch !== expectedEpoch) {
+        return
+      }
+      this.#markJournalCorrupt(
+        caught instanceof Error
+          ? caught.message
+          : 'Durable transaction journal is unreadable. Writes are blocked until recovery.',
+      )
+    }
   }
 
   /** Runs (or queues offline) a declared durable multi-step `StackSpec.transactions` Saga. */
@@ -1075,6 +1150,7 @@ export class StackSession {
     transactionId: string,
     options?: { readonly forceOfflineQueue?: boolean | undefined },
   ): Promise<JournalRunRecord | undefined> {
+    await this.#awaitJournalHydration()
     return runSessionTransaction(this.#host, transactionId, options)
   }
 
@@ -2089,6 +2165,27 @@ export class StackSession {
   }
 
   #blockIfReconcilePending(label: string): boolean {
+    if (this.#journalHydration === 'corrupt') {
+      this.#notice = {
+        status: 'unknown',
+        headline: `Transaction journal corrupt — ${label} blocked`,
+        guidance:
+          this.#journalCorruptMessage ??
+          'Durable transaction journal could not be read. Inspect quarantined storage before sending another write.',
+      }
+      this.#onChange()
+      return true
+    }
+    if (this.#journalHydration === 'hydrating') {
+      this.#notice = {
+        status: 'unknown',
+        headline: `Checking saved transaction journal before running ${label}`,
+        guidance:
+          'Wait for saved transaction recovery state to finish loading before sending a write.',
+      }
+      this.#onChange()
+      return true
+    }
     if (this.#pendingReconcile !== undefined) {
       this.#notice = {
         status: 'unknown',
@@ -2292,6 +2389,9 @@ export class StackSession {
     binding: OrchestrationBinding,
     item?: Record<string, unknown>,
   ): Promise<boolean> {
+    if (binding.mode === 'mutation') {
+      await this.#awaitJournalHydration()
+    }
     const e1 = this.#e1
     if (!this.#canExecuteCall(action, binding) || e1 === undefined) {
       return false

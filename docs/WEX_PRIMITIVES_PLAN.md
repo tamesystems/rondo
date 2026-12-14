@@ -18,7 +18,7 @@ Living execution plan for adding the Tier-1 declarative primitives required so r
 
 Land these four targeted rewrites **in order** before Wave 1. Together they erase 7 live bugs currently on `main`, retire ~600–850 lines of duplicated glue (plus another ~1,200–1,600 lines in Wave 2-Pre), and give Waves 1–3 clean, single-authority seams.
 
-- [ ] **S0.1 — Immediate Safety Hotfixes & `StackScopeKey` (Land First, Own Commit)**
+- [x] **S0.1 — Immediate Safety Hotfixes & `StackScopeKey` (Land First, Own Commit)**
   - **Fail-closed `mutation-journal.ts` (`:146-271`):** Treat malformed/non-array JSON or invalid run entries as a blocking `corrupt` state, copy the raw text to a quarantine key, refuse to overwrite an unreadable blob, serialize writers, never evict unsettled (`unknown` / `paused_unconfirmed`) runs past `MAX_JOURNAL_RUNS`, and gate writes in `StackSession` (`stack-session.ts:1053`) while async journal hydration is pending or failed.
   - **Canonical `StackScopeKey`:** Define `(env, userId, branchPlant, stackId[, docScope])` once in Wave 0 so Wave 1 drafts (`meta.draft`) and Wave 2 snapshots never need a key migration (hosts enabling scoped drafts must supply verified `branchPlant` context in Wave 1).
   - **Player stale-open hotfix (`apps/player/app/player/App.tsx:792-835`):** Add an `openEpoch` guard on `openEntry` and `loadCatalog` so rapid clicks or deep-link loads cannot overwrite a newer selection.

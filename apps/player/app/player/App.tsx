@@ -763,6 +763,82 @@ function resolvePlayerHeaderSubtitle(
   return 'Published EnterpriseOne apps for your roles'
 }
 
+function createPlayerCatalogLoader(options: {
+  readonly st: PlayerAppState
+  readonly getProps: () => StackPlayerAppProps
+  readonly onSpecOpened: (userId: string, specId: string) => void
+  readonly onRender: () => void
+}) {
+  const { st, getProps, onSpecOpened, onRender } = options
+  let openEpoch = 0
+  let catalogEpoch = 0
+
+  async function openEntry(e1: EnterpriseOne, entry: CatalogStackEntry) {
+    const myOpen = ++openEpoch
+    st.openingKey = entry.mediaObjectKey
+    st.openError = undefined
+    onRender()
+    try {
+      const loadedSpec = await loadJdeStackSpec(
+        e1.client,
+        entry.mediaObjectKey,
+        undefined,
+        resolveHostTrustPolicy(e1.user.environment, getProps().verifyOptions),
+      )
+      if (myOpen !== openEpoch) {
+        return
+      }
+      st.activeSpec = loadedSpec
+      st.recentIds = recordRecentId(e1.user.userId, entry.id)
+      onSpecOpened(e1.user.userId, loadedSpec.meta.id)
+    } catch (caught: unknown) {
+      if (myOpen !== openEpoch) {
+        return
+      }
+      st.openError = caught instanceof Error ? caught.message : String(caught)
+    } finally {
+      if (myOpen === openEpoch) {
+        st.openingKey = undefined
+        onRender()
+      }
+    }
+  }
+
+  async function loadCatalog(e1: EnterpriseOne) {
+    const myCatalog = ++catalogEpoch
+    st.loadingCatalog = true
+    st.catalogError = undefined
+    st.pinnedIds = loadPinnedIds(e1.user.userId)
+    st.recentIds = loadRecentIds(e1.user.userId)
+    onRender()
+    try {
+      const result = await loadJdeStackCatalog(e1.client, e1.user.userId, undefined, e1.user.role)
+      if (myCatalog !== catalogEpoch) {
+        return
+      }
+      st.entries = result.stacks
+      st.catalogWarnings = result.warnings
+      const deepLink = getProps().initialStackId ?? readDeepLinkStackId()
+      const match = deepLink ? st.entries.find((item) => item.id === deepLink) : undefined
+      if (match !== undefined && openEpoch === 0) {
+        void openEntry(e1, match)
+      }
+    } catch (caught: unknown) {
+      if (myCatalog !== catalogEpoch) {
+        return
+      }
+      st.catalogError = caught instanceof Error ? caught.message : String(caught)
+    } finally {
+      if (myCatalog === catalogEpoch) {
+        st.loadingCatalog = false
+        onRender()
+      }
+    }
+  }
+
+  return { openEntry, loadCatalog }
+}
+
 /** Mode A Single-Deploy HyperCard Player: loads authorized Stacks from JDE Media Objects. */
 export function StackPlayerApp(handle: Handle<StackPlayerAppProps>) {
   const st = createInitialPlayerState()
@@ -789,50 +865,15 @@ export function StackPlayerApp(handle: Handle<StackPlayerAppProps>) {
     return st.fallback
   }
 
-  async function openEntry(e1: EnterpriseOne, entry: CatalogStackEntry) {
-    st.openingKey = entry.mediaObjectKey
-    st.openError = undefined
-    onRender()
-    try {
-      st.activeSpec = await loadJdeStackSpec(
-        e1.client,
-        entry.mediaObjectKey,
-        undefined,
-        resolveHostTrustPolicy(e1.user.environment, handle.props.verifyOptions),
-      )
-      st.recentIds = recordRecentId(e1.user.userId, entry.id)
+  const { openEntry, loadCatalog } = createPlayerCatalogLoader({
+    st,
+    getProps: () => handle.props,
+    onSpecOpened: (userId, specId) => {
       personalizeOpen = false
-      personalizeOverlay = loadPersonalizeOverlay(e1.user.userId, st.activeSpec.meta.id)
-    } catch (caught: unknown) {
-      st.openError = caught instanceof Error ? caught.message : String(caught)
-    } finally {
-      st.openingKey = undefined
-      onRender()
-    }
-  }
-
-  async function loadCatalog(e1: EnterpriseOne) {
-    st.loadingCatalog = true
-    st.catalogError = undefined
-    st.pinnedIds = loadPinnedIds(e1.user.userId)
-    st.recentIds = loadRecentIds(e1.user.userId)
-    onRender()
-    try {
-      const result = await loadJdeStackCatalog(e1.client, e1.user.userId, undefined, e1.user.role)
-      st.entries = result.stacks
-      st.catalogWarnings = result.warnings
-      const deepLink = handle.props.initialStackId ?? readDeepLinkStackId()
-      const match = deepLink ? st.entries.find((item) => item.id === deepLink) : undefined
-      if (match !== undefined) {
-        void openEntry(e1, match)
-      }
-    } catch (caught: unknown) {
-      st.catalogError = caught instanceof Error ? caught.message : String(caught)
-    } finally {
-      st.loadingCatalog = false
-      onRender()
-    }
-  }
+      personalizeOverlay = loadPersonalizeOverlay(userId, specId)
+    },
+    onRender,
+  })
 
   return () => {
     const conn = resolveConnection()

@@ -416,11 +416,16 @@ function collectBlockHotkeyButtons(block: StackBlock): readonly ActionButtonSpec
   return block.kind === 'form' ? block.actions : []
 }
 
+interface MatchedHotkeyTarget {
+  readonly button: ActionButtonSpec
+  readonly form?: Extract<StackBlock, { kind: 'form' }> | undefined
+}
+
 function findNestedHotkeyButton(
   block: StackBlock,
   normalizedKey: string,
   ctx: EvalContext,
-): ActionButtonSpec | undefined {
+): MatchedHotkeyTarget | undefined {
   for (const child of getBlockChildLists(block)) {
     const found = findHotkeyButton(child.blocks, normalizedKey, ctx)
     if (found !== undefined) {
@@ -434,14 +439,14 @@ function findHotkeyButton(
   blocks: readonly StackBlock[],
   normalizedKey: string,
   ctx: EvalContext,
-): ActionButtonSpec | undefined {
+): MatchedHotkeyTarget | undefined {
   for (const block of blocks) {
     if (block.visible !== undefined && !evaluatePredicate(block.visible, ctx)) {
       continue
     }
     const direct = matchHotkeyInButtons(collectBlockHotkeyButtons(block), normalizedKey, ctx)
     if (direct !== undefined) {
-      return direct
+      return block.kind === 'form' ? { button: direct, form: block } : { button: direct }
     }
     const nested = findNestedHotkeyButton(block, normalizedKey, ctx)
     if (nested !== undefined) {
@@ -449,6 +454,13 @@ function findHotkeyButton(
     }
   }
   return undefined
+}
+
+function isHotkeyButtonActionable(btn: ActionButtonSpec, ctx: EvalContext): boolean {
+  if (btn.visible !== undefined && !evaluatePredicate(btn.visible, ctx)) {
+    return false
+  }
+  return btn.disabled === undefined || !evaluatePredicate(btn.disabled, ctx)
 }
 
 function matchHotkeyInButtons(
@@ -460,10 +472,7 @@ function matchHotkeyInButtons(
     if (btn.hotkey?.trim().toUpperCase() !== normalizedKey) {
       return false
     }
-    if (btn.visible !== undefined && !evaluatePredicate(btn.visible, ctx)) {
-      return false
-    }
-    return btn.disabled === undefined || !evaluatePredicate(btn.disabled, ctx)
+    return isHotkeyButtonActionable(btn, ctx)
   })
 }
 
@@ -482,10 +491,20 @@ function useHardwareKeyBinding(
       if (cleanKey === '' || session.snapshot.busy) {
         return
       }
-      const btn = findHotkeyButton(activeCard.blocks, cleanKey, session.context())
-      if (btn !== undefined) {
-        void session.runActions(btn.actions)
+      const ctx = session.context()
+      const matched = findHotkeyButton(activeCard.blocks, cleanKey, ctx)
+      if (matched === undefined || !isHotkeyButtonActionable(matched.button, ctx)) {
+        return
       }
+      if (matched.form !== undefined) {
+        session.runFormActions(
+          matched.form.fields,
+          matched.button.actions,
+          matched.form.validations,
+        )
+        return
+      }
+      void session.runActions(matched.button.actions)
     })
   }, [activeCard, lintBlocked, scanner, session])
 }

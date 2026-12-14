@@ -9,7 +9,47 @@ import type { StackRuntimeEnv } from './bulk-recovery.ts'
 // reload, or uncertain reply halts in `paused_unconfirmed` — NEVER auto-replaying uncertain writes.
 
 const JOURNAL_PREFIX = 'e1-stacks.mutation-journal.'
+const JOURNAL_QUARANTINE_PREFIX = 'e1-stacks.mutation-journal.quarantine.'
 const MAX_JOURNAL_RUNS = 50
+
+export class JournalCorruptionError extends CheckpointWriteError {
+  readonly quarantineKey: string
+  constructor(
+    message: string,
+    options: {
+      readonly scopeKey: string
+      readonly quarantineKey: string
+      readonly cause?: unknown
+    },
+  ) {
+    super(message, { scopeKey: options.scopeKey, cause: options.cause })
+    this.name = 'JournalCorruptionError'
+    this.quarantineKey = options.quarantineKey
+  }
+}
+
+export type JournalReadResult =
+  | { readonly status: 'ok'; readonly runs: readonly JournalRunRecord[] }
+  | { readonly status: 'corrupt'; readonly quarantineKey: string; readonly message: string }
+
+const journalQueues = new Map<string, Promise<unknown>>()
+
+async function withJournalMutex<T>(specId: string, fn: () => Promise<T>): Promise<T> {
+  const prev = journalQueues.get(specId) ?? Promise.resolve()
+  const run = prev.then(fn, fn)
+  const tracked = run.then(
+    () => undefined,
+    () => undefined,
+  )
+  journalQueues.set(specId, tracked)
+  try {
+    return await run
+  } finally {
+    if (journalQueues.get(specId) === tracked) {
+      journalQueues.delete(specId)
+    }
+  }
+}
 
 export type JournalRunStatus =
   | 'queued'
@@ -142,31 +182,171 @@ function isJournalRun(raw: unknown): raw is JournalRunRecord {
   )
 }
 
-/** Reads all persisted journal runs for `specId`. */
+async function quarantineCorruptJournal(
+  specId: string,
+  raw: string,
+  env: StackRuntimeEnv,
+): Promise<string> {
+  const quarantineKey = `${JOURNAL_QUARANTINE_PREFIX}${specId}.${env.now()}`
+  const storage = env.storage()
+  if (storage !== undefined) {
+    try {
+      await storage.setItem(quarantineKey, raw)
+    } catch {
+      // Best-effort copy; the original corrupt key is preserved because writes fail closed.
+    }
+  }
+  return quarantineKey
+}
+
+function parseJournalRaw(
+  raw: string,
+):
+  | { readonly ok: true; readonly runs: readonly JournalRunRecord[] }
+  | { readonly ok: false; readonly message: string } {
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (!Array.isArray(parsed) || !parsed.every(isJournalRun)) {
+      return {
+        ok: false,
+        message:
+          'Durable transaction journal contains unrecognized or malformed entries. Preserved raw record for recovery and blocked new writes.',
+      }
+    }
+    return { ok: true, runs: parsed }
+  } catch {
+    return {
+      ok: false,
+      message:
+        'Durable transaction journal could not be parsed. Preserved raw record for recovery and blocked new writes.',
+    }
+  }
+}
+
+/**
+ * Inspects persisted journal runs for `specId` without swallowing corruption.
+ * Malformed JSON, non-array payloads, or invalid entries copy the raw blob to a quarantine key
+ * and return `{ status: 'corrupt' }` so unconfirmed writes can never be silently erased.
+ */
+export async function inspectJournalRunsAsync(
+  specId: string,
+  env: StackRuntimeEnv,
+): Promise<JournalReadResult> {
+  const storage = env.storage()
+  if (storage === undefined || specId.trim() === '') {
+    return { status: 'ok', runs: [] }
+  }
+  let raw: string | null
+  try {
+    raw = await storage.getItem(journalStorageKey(specId))
+  } catch (cause: unknown) {
+    const quarantineKey = `${JOURNAL_QUARANTINE_PREFIX}${specId}.${env.now()}`
+    return {
+      status: 'corrupt',
+      quarantineKey,
+      message:
+        cause instanceof Error
+          ? `Cannot read durable transaction journal: ${cause.message}`
+          : 'Cannot read durable transaction journal.',
+    }
+  }
+  if (raw === null || raw.trim() === '') {
+    return { status: 'ok', runs: [] }
+  }
+  const checked = parseJournalRaw(raw)
+  if (!checked.ok) {
+    const quarantineKey = await quarantineCorruptJournal(specId, raw, env)
+    return { status: 'corrupt', quarantineKey, message: checked.message }
+  }
+  return { status: 'ok', runs: checked.runs }
+}
+
+/**
+ * Fast synchronous check for synchronous storage adapters (`sessionStorage` / in-memory).
+ * Returns `undefined` when storage is asynchronous (`Promise`-returning) so callers await async hydration.
+ */
+export function inspectJournalRunsSync(
+  specId: string,
+  env: StackRuntimeEnv,
+): JournalReadResult | undefined {
+  const storage = env.storage()
+  if (storage === undefined || specId.trim() === '') {
+    return { status: 'ok', runs: [] }
+  }
+  let raw: string | null | Promise<string | null>
+  try {
+    raw = storage.getItem(journalStorageKey(specId))
+  } catch (cause: unknown) {
+    const quarantineKey = `${JOURNAL_QUARANTINE_PREFIX}${specId}.${env.now()}`
+    return {
+      status: 'corrupt',
+      quarantineKey,
+      message:
+        cause instanceof Error
+          ? `Cannot read durable transaction journal: ${cause.message}`
+          : 'Cannot read durable transaction journal.',
+    }
+  }
+  if (raw !== null && typeof raw === 'object' && 'then' in raw) {
+    return undefined
+  }
+  if (raw === null || raw.trim() === '') {
+    return { status: 'ok', runs: [] }
+  }
+  const checked = parseJournalRaw(raw)
+  if (!checked.ok) {
+    const quarantineKey = `${JOURNAL_QUARANTINE_PREFIX}${specId}.${env.now()}`
+    try {
+      void storage.setItem(quarantineKey, raw)
+    } catch {
+      // Best-effort copy; original key stays preserved because writes fail closed.
+    }
+    return { status: 'corrupt', quarantineKey, message: checked.message }
+  }
+  return { status: 'ok', runs: checked.runs }
+}
+
+/** Reads all persisted journal runs for `specId`, throwing `JournalCorruptionError` on corruption. */
 export async function readJournalRunsAsync(
   specId: string,
   env: StackRuntimeEnv,
 ): Promise<readonly JournalRunRecord[]> {
-  const storage = env.storage()
-  if (storage === undefined || specId.trim() === '') {
-    return []
+  const inspected = await inspectJournalRunsAsync(specId, env)
+  if (inspected.status === 'corrupt') {
+    throw new JournalCorruptionError(inspected.message, {
+      scopeKey: specId,
+      quarantineKey: inspected.quarantineKey,
+    })
   }
-  const raw = await storage.getItem(journalStorageKey(specId))
-  if (raw === null || raw.trim() === '') {
-    return []
-  }
-  try {
-    const parsed: unknown = JSON.parse(raw)
-    if (!Array.isArray(parsed)) {
-      return []
-    }
-    return parsed.filter(isJournalRun).slice(0, MAX_JOURNAL_RUNS)
-  } catch {
-    return []
-  }
+  return inspected.runs
 }
 
-/** Persists the active journal run list for `specId`, failing closed if storage is unavailable. */
+function isUnsettledRun(run: JournalRunRecord): boolean {
+  return (
+    run.status === 'running' ||
+    run.status === 'paused_unconfirmed' ||
+    hasUnconfirmedJournalStep(run)
+  )
+}
+
+function boundActiveRunsPreservingUnsettled(
+  runs: readonly JournalRunRecord[],
+): readonly JournalRunRecord[] {
+  const active = runs.filter((run) => run.status !== 'completed' && run.status !== 'discarded')
+  if (active.length <= MAX_JOURNAL_RUNS) {
+    return active
+  }
+  const unsettled = active.filter(isUnsettledRun)
+  const remainingSlots = Math.max(0, MAX_JOURNAL_RUNS - unsettled.length)
+  const other = active.filter((run) => !isUnsettledRun(run)).slice(-remainingSlots)
+  const keptIds = new Set([...unsettled.map((r) => r.runId), ...other.map((r) => r.runId)])
+  return active.filter((run) => keptIds.has(run.runId))
+}
+
+/**
+ * Persists the active journal run list for `specId`, failing closed if storage is unavailable
+ * or if the existing stored blob is corrupt. Never evicts unsettled runs.
+ */
 export async function writeJournalRunsAsync(
   specId: string,
   runs: readonly JournalRunRecord[],
@@ -175,9 +355,14 @@ export async function writeJournalRunsAsync(
   if (specId.trim() === '') {
     return
   }
-  const active = runs
-    .filter((run) => run.status !== 'completed' && run.status !== 'discarded')
-    .slice(0, MAX_JOURNAL_RUNS)
+  const existing = await inspectJournalRunsAsync(specId, env)
+  if (existing.status === 'corrupt') {
+    throw new JournalCorruptionError(existing.message, {
+      scopeKey: specId,
+      quarantineKey: existing.quarantineKey,
+    })
+  }
+  const active = boundActiveRunsPreservingUnsettled(runs)
   const storage = env.storage()
   if (storage === undefined) {
     if (active.length === 0) {
@@ -244,23 +429,25 @@ export async function recoverInterruptedRunsAsync(
   specId: string,
   env: StackRuntimeEnv,
 ): Promise<readonly JournalRunRecord[]> {
-  const existing = await readJournalRunsAsync(specId, env)
-  if (existing.length === 0) {
-    return []
-  }
-  const now = env.now()
-  let mutated = false
-  const recovered = existing.map((run) => {
-    const next = recoverSingleRun(run, now)
-    if (next !== run) {
-      mutated = true
+  return withJournalMutex(specId, async () => {
+    const existing = await readJournalRunsAsync(specId, env)
+    if (existing.length === 0) {
+      return []
     }
-    return next
+    const now = env.now()
+    let mutated = false
+    const recovered = existing.map((run) => {
+      const next = recoverSingleRun(run, now)
+      if (next !== run) {
+        mutated = true
+      }
+      return next
+    })
+    if (mutated) {
+      await writeJournalRunsAsync(specId, recovered, env)
+    }
+    return recovered
   })
-  if (mutated) {
-    await writeJournalRunsAsync(specId, recovered, env)
-  }
-  return recovered
 }
 
 /** Upserts a single `JournalRunRecord` durably and returns the updated list. */
@@ -268,13 +455,15 @@ export async function upsertJournalRunAsync(
   run: JournalRunRecord,
   env: StackRuntimeEnv,
 ): Promise<readonly JournalRunRecord[]> {
-  const existing = await readJournalRunsAsync(run.specId, env)
-  const found = existing.some((entry) => entry.runId === run.runId)
-  const next = found
-    ? existing.map((entry) => (entry.runId === run.runId ? run : entry))
-    : [...existing, run]
-  await writeJournalRunsAsync(run.specId, next, env)
-  return next.filter((entry) => entry.status !== 'completed' && entry.status !== 'discarded')
+  return withJournalMutex(run.specId, async () => {
+    const existing = await readJournalRunsAsync(run.specId, env)
+    const found = existing.some((entry) => entry.runId === run.runId)
+    const next = found
+      ? existing.map((entry) => (entry.runId === run.runId ? run : entry))
+      : [...existing, run]
+    await writeJournalRunsAsync(run.specId, next, env)
+    return boundActiveRunsPreservingUnsettled(next)
+  })
 }
 
 /** Updates one step inside `run` immutably. */

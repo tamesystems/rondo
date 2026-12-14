@@ -479,4 +479,80 @@ describe('NativeStackRenderer', () => {
       root.unmount()
     })
   })
+
+  it('enforces form validation when a hardware hotkey fires a form submit button', async () => {
+    const invoke = vi.fn(async () => ({ jde__status: 'SUCCESS' }))
+    let emitKey: ((key: string) => void) | undefined
+    const hotkeySpec = makeAndroidWarehouseSpec({
+      initialState: { toLoc: '' },
+      cards: [
+        {
+          id: 'main',
+          title: 'Hotkey Form',
+          blocks: [
+            {
+              kind: 'form',
+              id: 'f-hotkey',
+              fields: [
+                {
+                  id: 'fld-loc',
+                  kind: 'text',
+                  label: 'Location',
+                  stateKey: 'toLoc',
+                  required: true,
+                },
+              ],
+              actions: [
+                {
+                  id: 'btn-hk',
+                  label: 'Post',
+                  hotkey: 'F5',
+                  actions: [
+                    {
+                      type: 'callOrchestration',
+                      binding: 'postTransfer',
+                      inputs: { ToLoc: { $state: 'toLoc' } },
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    })
+    const root = makeRoot()
+    await act(async () => {
+      root.render(
+        <NativeThemeProvider>
+          <NativeStackRenderer
+            enterpriseOne={{ user: { userId: 'WHOP1' }, client: { invoke } }}
+            runtimeEnv={createMemoryStackRuntimeEnv()}
+            scanner={{
+              onHardwareKey: (listener) => {
+                emitKey = listener
+                return () => {
+                  emitKey = undefined
+                }
+              },
+            }}
+            spec={hotkeySpec}
+          />
+        </NativeThemeProvider>,
+      )
+      await Promise.resolve()
+    })
+
+    // Fire F5 with blank required field -> form validation must block dispatch!
+    await act(async () => {
+      emitKey?.('F5')
+      await new Promise((r) => setTimeout(r, 15))
+    })
+    expect(invoke).toHaveBeenCalledTimes(0)
+    expect(collectText(root)).toContain('Enter Location.')
+
+    act(() => {
+      root.unmount()
+    })
+  })
 })

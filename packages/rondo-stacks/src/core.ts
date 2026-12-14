@@ -18,7 +18,18 @@ export {
   type StoredBlobRecord,
 } from './blob-store.ts'
 export {
+  buildStackScopeKey,
+  hasVerifiedBranchPlant,
+  matchesStackScope,
+  resolveStackScope,
+  UNSPECIFIED_BRANCH_PLANT,
+  type ResolveStackScopeOptions,
+  type StackScopeDescriptor,
+} from './scope-key.ts'
+export {
   hasUnconfirmedJournalStep,
+  inspectJournalRunsAsync,
+  JournalCorruptionError,
   readJournalRunsAsync,
   recoverInterruptedRunsAsync,
   transactionJournalFSM,
@@ -26,6 +37,7 @@ export {
   upsertJournalRunAsync,
   writeJournalRunsAsync,
   type JournalBlobRef,
+  type JournalReadResult,
   type JournalRunRecord,
   type JournalRunStatus,
   type JournalStepRecord,
