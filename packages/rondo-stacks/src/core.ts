@@ -310,6 +310,25 @@ export {
   type JdeObjectCatalogEntry,
 } from './jde-metadata.ts'
 export {
+  buildMetadataScopeKey,
+  classifyMetadataReplyError,
+  classifyMetadataThrownError,
+  createMetadataCacheStore,
+  createStudioJdeMetadataFacade,
+  resolveMetadataScope,
+  type CatalogSearchOptions,
+  type JdeMetadataScope,
+  type MetadataCacheStore,
+  type MetadataCacheStoreOptions,
+  type MetadataDeniedCode,
+  type MetadataLookupOptions,
+  type MetadataLookupResult,
+  type MetadataLookupStatus,
+  type ResolvedJdeMetadataScope,
+  type StudioJdeMetadataFacade,
+  type StudioJdeMetadataFacadeOptions,
+} from './jde-metadata-facade.ts'
+export {
   SIGNED_STACK_FORMAT,
   SIGNED_STACK_FORMAT_V2,
   canonicalizeStackSpec,

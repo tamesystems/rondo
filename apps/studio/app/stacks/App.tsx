@@ -744,6 +744,7 @@ function renderActiveStackBody(options: ActiveViewOptions, activeStack: StackSpe
       <VisualStudio
         spec={activeStack}
         enterpriseOne={options.e1}
+        offline={options.isOfflineMock}
         initialSelection={options.pendingDesignSelection}
         initialCardId={options.initialDesignCardId}
         initialViewport={options.initialDesignViewport}

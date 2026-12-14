@@ -10,6 +10,7 @@ import {
   type StackPatch,
   type StackSelection,
   type StackSpec,
+  type StudioJdeMetadataFacade,
   type TableColumnSpec,
 } from '@tamesystems/rondo-stacks'
 import {
@@ -44,6 +45,7 @@ export interface StudioInspectorProps {
   readonly activeCardId: string
   readonly selection: StackSelection
   readonly enterpriseOne?: EnterpriseOne | undefined
+  readonly metadataFacade?: StudioJdeMetadataFacade | undefined
   readonly previewState?: Readonly<Record<string, unknown>> | undefined
   readonly onPatch: (patch: StackPatch) => void
   readonly onSelect: (next: StackSelection) => void
@@ -618,6 +620,7 @@ export function StudioInspector(handle: Handle<StudioInspectorProps>) {
       activeCardId,
       selection,
       enterpriseOne,
+      metadataFacade,
       previewState,
       onPatch,
       onSelect,
@@ -636,6 +639,7 @@ export function StudioInspector(handle: Handle<StudioInspectorProps>) {
       spec,
       tab,
       enterpriseOne,
+      metadataFacade,
       previewState,
       onPatch,
       onSelect,

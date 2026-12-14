@@ -3,12 +3,10 @@ import { css, on, type Handle, type RemixNode } from 'remix/component'
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
 import {
   analyzeStackDataFlow,
-  buildDirectF0005UdcBinding,
   createUniqueId,
   findBlockInTree,
   humanizeColumnKey,
   JDE_CAFEONE_PRESETS,
-  JDE_DATA_DICTIONARY,
   resolveStackTargets,
   STACK_TARGET_LIST,
   walkBlockTree,
@@ -31,6 +29,7 @@ import {
   type StackSelection,
   type StackSpec,
   type StackTarget,
+  type StudioJdeMetadataFacade,
   type TableColumnSpec,
   type TableRowRuleSpec,
 } from '@tamesystems/rondo-stacks'
@@ -100,6 +99,7 @@ import {
   createCustomUdcPreset,
   JDE_VISUAL_ASSIST_PRESETS,
 } from './jde-presets.ts'
+import { FieldMetadataLookupBox } from './JdeMetadataPanels.tsx'
 import { OrchestrationTestPanel } from './OrchestrationTestPanel.tsx'
 import {
   buildTransferBlockToCardPatches,
@@ -125,6 +125,7 @@ export interface InspectorEnv {
   readonly spec: StackSpec
   readonly tab: InspectorTab
   readonly enterpriseOne?: EnterpriseOne | undefined
+  readonly metadataFacade?: StudioJdeMetadataFacade | undefined
   readonly previewState?: Readonly<Record<string, unknown>> | undefined
   readonly onPatch: (patch: StackPatch) => void
   readonly onSelect: (next: StackSelection) => void
@@ -2437,72 +2438,19 @@ function renderFieldKindSpecificConfig(
   return null
 }
 
-function fieldProvenanceLabel(field: FormFieldSpec): string {
-  if (field.metadataSource === 'jde' && field.ddAlias) {
-    return `JDE DD · ${field.ddAlias}`
-  }
-  return field.ddAlias ? `DD · ${field.ddAlias} (inferred)` : 'Manual / inferred'
-}
-
 function renderFieldDataDictionaryBox(
   field: FormFieldSpec,
   env: InspectorEnv,
   update: (patch: Partial<Omit<FormFieldSpec, 'id'>>) => void,
 ): RemixNode {
-  const provenanceLabel = fieldProvenanceLabel(field)
   return (
-    <div mix={subSectionBox} data-dd-metadata-box="true">
-      <div mix={btnRow}>
-        <span mix={subSectionTitle}>JD Edwards Data Dictionary</span>
-        <span mix={metaLine}>{provenanceLabel}</span>
-      </div>
-      <SelectField
-        id="insp-field-dd-alias"
-        label="Populate from DD alias"
-        value={field.ddAlias ?? ''}
-        options={[
-          { value: '', label: 'Select a JDE Data Dictionary alias…' },
-          ...JDE_DATA_DICTIONARY.map((entry) => ({
-            value: entry.alias,
-            label: `${entry.alias} — ${entry.label}${entry.udc ? ` (UDC ${entry.udc.productCode}/${entry.udc.userDefinedCodes})` : ''}`,
-          })),
-        ]}
-        onChange={(alias) => {
-          const entry = JDE_DATA_DICTIONARY.find((d) => d.alias === alias)
-          if (!entry) {
-            return
-          }
-          update({
-            ddAlias: entry.alias,
-            label: entry.label,
-            kind: entry.fieldKind,
-            maxLength: entry.maxLength,
-            decimals: entry.decimals,
-            metadataSource: 'jde',
-            placeholder: `e.g. ${entry.sampleValue}`,
-            ...(entry.udc
-              ? { udc: { sy: entry.udc.productCode, rt: entry.udc.userDefinedCodes } }
-              : {}),
-          })
-        }}
-      />
-      {field.udc ? (
-        <Button
-          size="sm"
-          variant="secondary"
-          onPress={() => {
-            const udc = field.udc
-            if (!udc) {
-              return
-            }
-            const direct = buildDirectF0005UdcBinding(udc.sy, udc.rt)
-            env.onPatch({ op: 'setOrchestration', key: direct.key, binding: direct.binding })
-          }}
-        >
-          {`Wire direct F0005 lookup (${field.udc.sy}/${field.udc.rt})`}
-        </Button>
-      ) : null}
-    </div>
+    <FieldMetadataLookupBox
+      field={field}
+      enterpriseOne={env.enterpriseOne}
+      metadataFacade={env.metadataFacade}
+      onUpdateField={update}
+      onWireUdcBinding={(key, binding) => env.onPatch({ op: 'setOrchestration', key, binding })}
+    />
   )
 }
 

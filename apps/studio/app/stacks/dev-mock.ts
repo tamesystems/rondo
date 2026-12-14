@@ -666,6 +666,56 @@ const MOCK_DATASERVICE_TABLES: Readonly<Record<string, readonly Record<string, u
     { F0005_SY: '41', F0005_RT: 'L', F0005_KY: ' ', F0005_DL01: 'Released / Available' },
     { F0005_SY: '41', F0005_RT: 'L', F0005_KY: 'Q', F0005_DL01: 'QA Quarantine Hold' },
     { F0005_SY: '41', F0005_RT: 'L', F0005_KY: 'E', F0005_DL01: 'Expired — Do Not Ship' },
+    { F0005_SY: '42', F0005_RT: 'HC', F0005_KY: 'C1', F0005_DL01: 'Credit Limit Exceeded' },
+    { F0005_SY: '42', F0005_RT: 'HC', F0005_KY: 'M1', F0005_DL01: 'Margin Below Floor' },
+    { F0005_SY: '00', F0005_RT: 'DT', F0005_KY: 'SO', F0005_DL01: 'Sales Order' },
+    { F0005_SY: '00', F0005_RT: 'DT', F0005_KY: 'OP', F0005_DL01: 'Purchase Order' },
+  ],
+  F9210: [
+    {
+      F9210_DTAI: 'LOTS',
+      F9210_DTAT: '2',
+      F9210_DTAS: '1',
+      F9210_SY: '41',
+      F9210_RT: 'L',
+      F9210_OWDI: 'Lot Status Code',
+    },
+    {
+      F9210_DTAI: 'HOLD',
+      F9210_DTAT: '2',
+      F9210_DTAS: '2',
+      F9210_SY: '42',
+      F9210_RT: 'HC',
+      F9210_OWDI: 'Hold Orders Code',
+    },
+    {
+      F9210_DTAI: 'MCU',
+      F9210_DTAT: '2',
+      F9210_DTAS: '12',
+      F9210_OWDI: 'Business Unit',
+    },
+  ],
+  F9860: [
+    { F9860_OBNM: 'F4108', F9860_MD: 'Lot Master', F9860_FUNO: 'TBLE', F9860_SY: '41' },
+    {
+      F9860_OBNM: 'F4201',
+      F9860_MD: 'Sales Order Header File',
+      F9860_FUNO: 'TBLE',
+      F9860_SY: '42',
+    },
+    {
+      F9860_OBNM: 'F4211',
+      F9860_MD: 'Sales Order Detail File',
+      F9860_FUNO: 'TBLE',
+      F9860_SY: '42',
+    },
+    {
+      F9860_OBNM: 'V4211A',
+      F9860_MD: 'Sales Order Detail View',
+      F9860_FUNO: 'BSVW',
+      F9860_SY: '42',
+    },
+    { F9860_OBNM: 'F41021', F9860_MD: 'Item Location File', F9860_FUNO: 'TBLE', F9860_SY: '41' },
   ],
 }
 
@@ -714,7 +764,8 @@ function mockDataService(payload: unknown): unknown {
       : undefined
   const target =
     typeof rawTarget === 'string' && rawTarget.trim() !== '' ? rawTarget.toUpperCase() : 'F4201'
-  const tableRows = MOCK_DATASERVICE_TABLES[target] ?? SAMPLE_HELD_ORDERS
+  const tableRows =
+    MOCK_DATASERVICE_TABLES[target] ?? (target.startsWith('F9') ? [] : SAMPLE_HELD_ORDERS)
   const filtered = filterDataServiceMockRows(tableRows, payload)
   return {
     [`fs_DATABROWSE_${target}`]: {

@@ -18,7 +18,7 @@ export interface JdeDataDictionaryEntry {
 
 export interface JdeObjectCatalogEntry {
   readonly objectName: string
-  readonly kind: 'table' | 'form'
+  readonly kind: 'table' | 'view' | 'form'
   readonly title: string
   readonly systemCode: string
   readonly returnControlIDs?: string | undefined

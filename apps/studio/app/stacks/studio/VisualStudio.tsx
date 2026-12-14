@@ -13,6 +13,8 @@ import {
   applyStackPatch,
   buildDataServicePayload,
   buildStackCatalogPrompt,
+  createMetadataCacheStore,
+  createStudioJdeMetadataFacade,
   createUniqueId,
   detectReplyShape,
   dragTargetKey,
@@ -33,6 +35,7 @@ import {
   type StackPatch,
   type StackSelection,
   type StackSpec,
+  type StudioJdeMetadataFacade,
 } from '@tamesystems/rondo-stacks'
 import {
   Banner,
@@ -119,6 +122,7 @@ export type { StudioInitialPanel } from './studio-overlay.ts'
 export interface VisualStudioProps {
   readonly spec: StackSpec
   readonly enterpriseOne: EnterpriseOne
+  readonly offline?: boolean | undefined
   readonly initialSelection?: StackSelection | undefined
   readonly initialCardId?: string | undefined
   readonly initialViewport?: CanvasViewportMode | undefined
@@ -1153,6 +1157,7 @@ interface StudioWorkspaceProps {
   readonly spec: StackSpec
   readonly activeCard: StackCard | undefined
   readonly enterpriseOne: EnterpriseOne
+  readonly metadataFacade: StudioJdeMetadataFacade
   readonly selection: StackSelection
   readonly activeDragId?: string | undefined
   readonly previewState?: Readonly<Record<string, unknown>> | undefined
@@ -1379,6 +1384,7 @@ function renderStudioWorkspace(opts: StudioWorkspaceProps): RemixNode {
           activeCardId={activeCard?.id ?? ''}
           selection={selection}
           enterpriseOne={opts.enterpriseOne}
+          metadataFacade={opts.metadataFacade}
           previewState={opts.previewState}
           onPatch={(patch) => opts.onPatch(patch)}
           onSelect={opts.onSelect}
@@ -1837,6 +1843,7 @@ function renderStudioOverlays(options: {
   readonly st: StudioState
   readonly spec: StackSpec
   readonly enterpriseOne: EnterpriseOne
+  readonly metadataFacade: StudioJdeMetadataFacade
   readonly lastFailedTrace?: SimulatorCallTrace | undefined
   readonly onSelect: (next: StackSelection) => void
   readonly onPatch: (patch: StackPatch, nextSelection?: StackSelection) => void
@@ -1856,6 +1863,7 @@ function renderStudioOverlays(options: {
       {overlay.kind === 'addOrch' ? (
         <AddOrchestrationModal
           client={options.enterpriseOne.client}
+          metadataFacade={options.metadataFacade}
           existingKeys={Object.keys(spec.orchestrations)}
           initialSourceKind={overlay.sourceKind}
           onAdd={(key, binding, detected) => {
@@ -2525,6 +2533,7 @@ interface StudioWorkspaceBuilderArgs {
   readonly viewSpec: StackSpec
   readonly activeCard: StackCard | undefined
   readonly enterpriseOne: EnterpriseOne
+  readonly metadataFacade: StudioJdeMetadataFacade
   readonly onOpenInOrchestrator?: ((orchName: string) => void) | undefined
   readonly stackActions: VisualStudioProps['stackActions']
   readonly setSelection: (next: StackSelection) => void
@@ -2745,6 +2754,7 @@ function renderConnectedWorkspace(args: StudioWorkspaceBuilderArgs) {
     spec: viewSpec,
     activeCard,
     enterpriseOne,
+    metadataFacade: args.metadataFacade,
     selection: st.selection,
     activeDragId: st.activeDragId,
     previewState: st.previewState,
@@ -2945,8 +2955,24 @@ function resolveStudioViewSpec(st: StudioState, spec: StackSpec): StackSpec {
   return st.dragPreviewSpec ?? validGhost ?? spec
 }
 
+function createMetadataFacadeHolder() {
+  const cache = createMetadataCacheStore()
+  let lastE1: EnterpriseOne | undefined
+  let lastOffline: boolean | undefined
+  let facade: StudioJdeMetadataFacade | undefined
+  return (enterpriseOne: EnterpriseOne, offline: boolean | undefined): StudioJdeMetadataFacade => {
+    if (facade === undefined || lastE1 !== enterpriseOne || lastOffline !== offline) {
+      lastE1 = enterpriseOne
+      lastOffline = offline
+      facade = createStudioJdeMetadataFacade({ enterpriseOne, offline, cache })
+    }
+    return facade
+  }
+}
+
 export function VisualStudio(handle: Handle<VisualStudioProps>) {
   const st = createInitialStudioState(handle.props)
+  const getMetadataFacade = createMetadataFacadeHolder()
   let lastInitialSel: StackSelection | undefined
   let appliedInitialCard = false
   let appliedInitialPanel = false
@@ -2983,8 +3009,16 @@ export function VisualStudio(handle: Handle<VisualStudioProps>) {
   })
 
   return () => {
-    const { spec, enterpriseOne, initialSelection, initialCardId, initialPanel, stackActions } =
-      handle.props
+    const {
+      spec,
+      enterpriseOne,
+      offline,
+      initialSelection,
+      initialCardId,
+      initialPanel,
+      stackActions,
+    } = handle.props
+    const activeMetadataFacade = getMetadataFacade(enterpriseOne, offline)
     syncStudioState(st, spec)
     if (!appliedInitialCard && initialCardId && spec.cards.some((c) => c.id === initialCardId)) {
       appliedInitialCard = true
@@ -3047,6 +3081,7 @@ export function VisualStudio(handle: Handle<VisualStudioProps>) {
           st,
           spec,
           enterpriseOne,
+          metadataFacade: activeMetadataFacade,
           lastFailedTrace: handle.props.lastFailedTrace,
           onSelect: setSelection,
           onPatch: applyPatch,
@@ -3059,6 +3094,7 @@ export function VisualStudio(handle: Handle<VisualStudioProps>) {
           viewSpec,
           activeCard,
           enterpriseOne,
+          metadataFacade: activeMetadataFacade,
           onOpenInOrchestrator: handle.props.onOpenInOrchestrator,
           stackActions,
           setSelection,

@@ -7,6 +7,7 @@ import type {
 } from '@tamesystems/rondo-host'
 import {
   buildFactsBlockFromDetected,
+  createStudioJdeMetadataFacade,
   createUniqueId,
   detectReplyShape,
   toDetectedTableColumns,
@@ -14,13 +15,16 @@ import {
   type DeclaredOrchestrationInput,
   type DetectedReplyShape,
   type FormServiceBindingSpec,
+  type JdeObjectCatalogEntry,
   type OrchestrationBinding,
   type OrchestrationInputFormat,
   type OrchestrationMode,
   type StackAction,
   type StackBlock,
   type StackSpec,
+  type StudioJdeMetadataFacade,
 } from '@tamesystems/rondo-stacks'
+import { DataServiceCatalogSearch } from './JdeMetadataPanels.tsx'
 import {
   Banner,
   Button,
@@ -37,6 +41,7 @@ import {
 
 export interface AddOrchestrationModalProps {
   readonly client: OrchestrationClient
+  readonly metadataFacade?: StudioJdeMetadataFacade | undefined
   readonly existingKeys: readonly string[]
   readonly initialSourceKind?: 'orchestration' | 'dataService' | 'formService' | undefined
   readonly onAdd: (
@@ -361,7 +366,9 @@ function renderDataServiceForm(options: {
   readonly label: string
   readonly returnControlIDs: string
   readonly maxPageSize: string
+  readonly metadataFacade: StudioJdeMetadataFacade
   readonly onApplyPreset: (preset: (typeof DATA_SERVICE_PRESETS)[number]) => void
+  readonly onPickCatalogObject: (entry: JdeObjectCatalogEntry) => void
   readonly onTargetName: (v: string) => void
   readonly onTargetType: (v: 'table' | 'view') => void
   readonly onLabel: (v: string) => void
@@ -374,6 +381,10 @@ function renderDataServiceForm(options: {
         tone="info"
         headline="Direct AIS v2 Data Service (read-only prototyping)"
         guidance="Query JDE tables or business views directly without building an orchestration first. Strictly read-only."
+      />
+      <DataServiceCatalogSearch
+        metadataFacade={options.metadataFacade}
+        onPickObject={options.onPickCatalogObject}
       />
       <SelectField
         id="add-ds-preset"
@@ -875,6 +886,7 @@ function modalMetaForSourceKind(sourceKind: OrchModalFormState['sourceKind']): {
 function renderModalSourceFields(
   st: OrchModalFormState,
   canDiscover: boolean,
+  metadataFacade: StudioJdeMetadataFacade,
   onDiscover: () => void,
   onRender: () => void,
 ) {
@@ -885,11 +897,19 @@ function renderModalSourceFields(
       label: st.label,
       returnControlIDs: st.dsReturnCols,
       maxPageSize: st.dsMaxRows,
+      metadataFacade,
       onApplyPreset: (preset) => {
         st.dsTargetName = preset.targetName
         st.dsTargetType = preset.targetType
         st.label = preset.label
         st.dsReturnCols = preset.returnControlIDs
+        onRender()
+      },
+      onPickCatalogObject: (entry) => {
+        st.dsTargetName = entry.objectName
+        st.dsTargetType = entry.kind === 'view' ? 'view' : 'table'
+        st.label = `${entry.objectName} — ${entry.title}`
+        st.dsReturnCols = entry.returnControlIDs ?? ''
         onRender()
       },
       onTargetName: (v) => {
@@ -976,8 +996,16 @@ export function AddOrchestrationModal(handle: Handle<AddOrchestrationModalProps>
     handle.props.onGenerateCard(orch, st.mode, st.generateTarget)
   }
 
+  const fallbackFacade = createStudioJdeMetadataFacade({
+    enterpriseOne: {
+      user: { userId: 'STUDIO', environment: 'UNKNOWN', role: '*ALL' },
+      client: handle.props.client,
+    },
+  })
+
   return () => {
-    const { client, onClose, onGenerateCard } = handle.props
+    const { client, metadataFacade, onClose, onGenerateCard } = handle.props
+    const activeFacade = metadataFacade ?? fallbackFacade
     const canSubmit =
       (st.sourceKind === 'dataService' && st.dsTargetName.trim() !== '') ||
       (st.sourceKind === 'formService' && st.fsFormName.trim() !== '') ||
@@ -1032,6 +1060,7 @@ export function AddOrchestrationModal(handle: Handle<AddOrchestrationModalProps>
           {renderModalSourceFields(
             st,
             client.discover !== undefined,
+            activeFacade,
             () => void runDiscover(),
             onRender,
           )}
