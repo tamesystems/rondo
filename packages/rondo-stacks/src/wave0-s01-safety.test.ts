@@ -5,6 +5,7 @@ import { createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
 
 import {
   buildStackScopeKey,
+  commitJournalRunAsync,
   createMemoryStackRuntimeEnv,
   hasVerifiedBranchPlant,
   inspectJournalRunsAsync,
@@ -14,7 +15,6 @@ import {
   resolveStackScope,
   StackSession,
   UNSPECIFIED_BRANCH_PLANT,
-  upsertJournalRunAsync,
   writeJournalRunsAsync,
   type JournalRunRecord,
   type StackSpec,
@@ -37,7 +37,7 @@ function makeRun(
         stepId: 'step1',
         label: 'Step 1',
         kind: 'orchestration',
-        status: status === 'paused_unconfirmed' ? 'unconfirmed' : 'pending',
+        status: status === 'paused_unconfirmed' ? 'uncertain' : 'pending',
         attempts: 1,
         updatedAt: 1000,
       },
@@ -150,9 +150,9 @@ describe('Wave 0 S0.1 — fail-closed journal & canonical StackScopeKey', () => 
 
     const env2 = createMemoryStackRuntimeEnv('owner-4')
     await Promise.all([
-      upsertJournalRunAsync(makeRun('c1', 'queued', 'stack-c'), env2),
-      upsertJournalRunAsync(makeRun('c2', 'queued', 'stack-c'), env2),
-      upsertJournalRunAsync(makeRun('c3', 'queued', 'stack-c'), env2),
+      commitJournalRunAsync(makeRun('c1', 'queued', 'stack-c'), env2),
+      commitJournalRunAsync(makeRun('c2', 'queued', 'stack-c'), env2),
+      commitJournalRunAsync(makeRun('c3', 'queued', 'stack-c'), env2),
     ])
     const concurrentStored = await readJournalRunsAsync('stack-c', env2)
     expect(concurrentStored.map((r) => r.runId).sort()).toEqual(['c1', 'c2', 'c3'])

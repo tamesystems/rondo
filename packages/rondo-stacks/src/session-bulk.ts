@@ -1,16 +1,25 @@
+import {
+  runDurableEffect,
+  type DispatchResult,
+  type JournalStore,
+} from '@tamesystems/durable-effects'
 import { OutcomeUnknownError } from '@tamesystems/rondo-host'
 
 import {
-  clearBulkLedgerAsync,
   holdStackBulkLock,
   readBulkLedgerAsync,
-  writeBulkLedgerAsync,
   type BulkLedgerRecord,
   type BulkRowOutcome,
 } from './bulk-recovery.ts'
 import { classifyJdeMutationOutcome, type JdeOutcomeStatus } from './classify.ts'
 import { findBadQualityTagsForCall } from './ignition-tags.ts'
-import { createUniqueToken } from './mutation-checkpoint-journal.ts'
+import {
+  bulkLedgerScopeKey,
+  createStackMutationJournalStore,
+  createUniqueToken,
+  journalRecordToBulkLedger,
+  type BulkLedgerPayload,
+} from './mutation-checkpoint-journal.ts'
 import { buildOrchestrationPayload } from './payload.ts'
 import type { SessionControllerHost } from './session-controller-host.ts'
 import {
@@ -24,55 +33,303 @@ import {
 import type { OrchestrationBinding, TableBulkActionSpec } from './spec.ts'
 import type { ExecutionNotice } from './stack-session.ts'
 
-// Internal Web Lock guarded bulk batch execution, interrupted-ledger recovery, and retry controller.
+// Internal Web Lock + `@tamesystems/durable-effects` guarded bulk batch execution,
+// interrupted-ledger recovery, and retry controller.
 
-async function invokeBulkRow(
+async function bestEffortClearBulkSettled(
+  store: JournalStore,
+  scopeKey: string,
+  revision: string | undefined,
+): Promise<void> {
+  if (revision === undefined) {
+    return
+  }
+  try {
+    await store.clear(scopeKey, revision)
+  } catch {
+    // Settled `confirmed`/`rejected` records are non-blocking; cleanup errors never reopen a write.
+  }
+}
+
+type BulkRowDispatchOutcome =
+  | {
+      readonly kind: 'confirmed'
+      readonly revision: string | undefined
+      readonly message: string
+      readonly staleView: boolean
+    }
+  | {
+      readonly kind: 'rejected'
+      readonly revision: string | undefined
+      readonly message: string
+      readonly notSent: boolean
+      readonly staleView: boolean
+    }
+  | {
+      readonly kind: 'uncertain'
+      readonly message: string
+      readonly ledger: BulkLedgerRecord
+      readonly staleView: boolean
+    }
+  | {
+      readonly kind: 'blocked'
+      readonly message: string
+    }
+
+function classifyBulkRowReply(reply: unknown): {
+  readonly dispatch: DispatchResult<unknown>
+  readonly status: JdeOutcomeStatus
+  readonly message: string
+} {
+  const outcome = classifyJdeMutationOutcome(reply)
+  if (outcome.status === 'success') {
+    return {
+      dispatch: { outcome: 'confirmed', output: reply, message: outcome.message },
+      status: outcome.status,
+      message: outcome.message,
+    }
+  }
+  if (outcome.status === 'failure') {
+    return {
+      dispatch: { outcome: 'rejected', dispatch: 'sent', message: outcome.message },
+      status: outcome.status,
+      message: outcome.message,
+    }
+  }
+  return {
+    dispatch: { outcome: 'uncertain', message: outcome.message },
+    status: outcome.status,
+    message: outcome.message,
+  }
+}
+
+async function dispatchQueryBulkRow(
   host: SessionControllerHost,
   bulk: TableBulkActionSpec,
   binding: OrchestrationBinding,
   row: Readonly<Record<string, unknown>>,
   myRun: number,
-): Promise<{ readonly status: JdeOutcomeStatus | 'stale'; readonly message: string }> {
+): Promise<BulkRowDispatchOutcome> {
   const e1 = host.getEnterpriseOne()
-  if (host.isDisposed() || e1 === undefined) {
-    return { status: 'stale', message: '' }
+  if (host.isDisposed() || e1 === undefined || myRun !== host.getRunSeq()) {
+    return {
+      kind: 'rejected',
+      revision: undefined,
+      message: 'Session changed before sending.',
+      notSent: true,
+      staleView: true,
+    }
   }
   const resolvedInputs = resolveInputs(bulk.inputs, host.context(row))
   const payload = buildOrchestrationPayload(binding, resolvedInputs)
   const startedAt = host.env.now()
   try {
     const reply = await invokeBindingPayload(e1, binding, resolvedInputs, payload)
-    if (host.isDisposed() || myRun !== host.getRunSeq()) {
-      return { status: 'stale', message: '' }
-    }
-    host.setLastResponse(reply)
+    const staleView = host.isDisposed() || myRun !== host.getRunSeq()
     const outcome = classifyJdeMutationOutcome(reply)
-    host.recordActivity({
-      orchestration: binding.name,
-      label: bulk.label,
-      mode: binding.mode,
-      status: outcome.status,
-      durationMs: Math.max(0, host.env.now() - startedAt),
-      message: outcome.message,
-      inputsSummary: summarizeInputs(resolvedInputs),
-    })
-    return { status: outcome.status, message: outcome.message }
-  } catch (caught: unknown) {
-    if (host.isDisposed() || myRun !== host.getRunSeq()) {
-      return { status: 'stale', message: '' }
+    if (!staleView) {
+      host.setLastResponse(reply)
+      host.recordActivity({
+        orchestration: binding.name,
+        label: bulk.label,
+        mode: binding.mode,
+        status: outcome.status,
+        durationMs: Math.max(0, host.env.now() - startedAt),
+        message: outcome.message,
+        inputsSummary: summarizeInputs(resolvedInputs),
+      })
     }
+    if (outcome.status === 'success') {
+      return { kind: 'confirmed', revision: undefined, message: outcome.message, staleView }
+    }
+    return {
+      kind: 'rejected',
+      revision: undefined,
+      message: outcome.message,
+      notSent: false,
+      staleView,
+    }
+  } catch (caught: unknown) {
+    const staleView = host.isDisposed() || myRun !== host.getRunSeq()
     const message = caught instanceof Error ? caught.message : String(caught)
     const status: JdeOutcomeStatus = caught instanceof OutcomeUnknownError ? 'unknown' : 'failure'
-    host.recordActivity({
-      orchestration: binding.name,
-      label: bulk.label,
-      mode: binding.mode,
-      status,
-      durationMs: Math.max(0, host.env.now() - startedAt),
-      message,
-      inputsSummary: summarizeInputs(resolvedInputs),
+    if (!staleView) {
+      host.recordActivity({
+        orchestration: binding.name,
+        label: bulk.label,
+        mode: binding.mode,
+        status,
+        durationMs: Math.max(0, host.env.now() - startedAt),
+        message,
+        inputsSummary: summarizeInputs(resolvedInputs),
+      })
+    }
+    return { kind: 'rejected', revision: undefined, message, notSent: false, staleView }
+  }
+}
+
+function effectOutcomeToActivityStatus(
+  outcome: 'confirmed' | 'rejected' | 'uncertain',
+): JdeOutcomeStatus {
+  if (outcome === 'confirmed') {
+    return 'success'
+  }
+  if (outcome === 'rejected') {
+    return 'failure'
+  }
+  return 'unknown'
+}
+
+function projectDurableBulkEffectResult(options: {
+  readonly specId: string
+  readonly ledgerPayload: BulkLedgerPayload
+  readonly effectResult: Awaited<ReturnType<typeof runDurableEffect<BulkLedgerPayload, unknown>>>
+  readonly abortedBeforeSend: boolean
+  readonly staleView: boolean
+  readonly now: number
+}): BulkRowDispatchOutcome {
+  const { specId, ledgerPayload, effectResult, abortedBeforeSend, staleView, now } = options
+  if (effectResult.outcome === 'confirmed') {
+    return {
+      kind: 'confirmed',
+      revision: effectResult.record.revision,
+      message: effectResult.message ?? 'OK',
+      staleView,
+    }
+  }
+  if (effectResult.outcome === 'rejected') {
+    return {
+      kind: 'rejected',
+      revision: effectResult.record.revision,
+      message: effectResult.message ?? 'EnterpriseOne rejected this row.',
+      notSent: abortedBeforeSend,
+      staleView,
+    }
+  }
+  const message = effectResult.message ?? 'EnterpriseOne did not confirm this row.'
+  const ledger: BulkLedgerRecord = journalRecordToBulkLedger(specId, effectResult.record) ?? {
+    ...ledgerPayload,
+    scopeKey: effectResult.record.scopeKey,
+    attemptId: effectResult.record.attemptId,
+    revision: effectResult.record.revision,
+    status: 'uncertain',
+    message,
+    updatedAt: now,
+  }
+  return { kind: 'uncertain', message, ledger, staleView }
+}
+
+async function dispatchDurableBulkRow(options: {
+  readonly host: SessionControllerHost
+  readonly store: JournalStore
+  readonly specId: string
+  readonly scopeKey: string
+  readonly ownerIdentity: string
+  readonly bulk: TableBulkActionSpec
+  readonly binding: OrchestrationBinding
+  readonly row: Readonly<Record<string, unknown>>
+  readonly rowIndex: number
+  readonly total: number
+  readonly succeeded: number
+  readonly failed: number
+  readonly expectedRevision: string | undefined
+  readonly myRun: number
+}): Promise<BulkRowDispatchOutcome> {
+  const {
+    host,
+    store,
+    specId,
+    scopeKey,
+    ownerIdentity,
+    bulk,
+    binding,
+    row,
+    rowIndex,
+    total,
+    succeeded,
+    failed,
+    expectedRevision,
+    myRun,
+  } = options
+  const e1 = host.getEnterpriseOne()
+  if (host.isDisposed() || e1 === undefined || myRun !== host.getRunSeq()) {
+    return {
+      kind: 'rejected',
+      revision: expectedRevision,
+      message: 'Session changed before sending.',
+      notSent: true,
+      staleView: true,
+    }
+  }
+  const resolvedInputs = resolveInputs(bulk.inputs, host.context(row))
+  const inputsSummary = summarizeInputs(resolvedInputs)
+  const payload = buildOrchestrationPayload(binding, resolvedInputs)
+  const ledgerPayload: BulkLedgerPayload = {
+    ownerId: host.env.ownerId,
+    ...(ownerIdentity !== '' ? { ownerIdentity } : {}),
+    specId,
+    label: bulk.label,
+    total,
+    completed: rowIndex + 1,
+    succeeded,
+    failed,
+  }
+  const startedAt = host.env.now()
+  let abortedBeforeSend = false
+  let capturedReply: unknown
+  let hasReply = false
+  try {
+    const effectResult = await runDurableEffect<BulkLedgerPayload, unknown>({
+      store,
+      scopeKey,
+      attemptId: createUniqueToken('bulk-row'),
+      expectedRevision,
+      payload: ledgerPayload,
+      allowBestEffortMutations: host.env.mutationDurability === 'accept-best-effort',
+      clock: host.env.now,
+      createId: () => createUniqueToken('bl-rev'),
+      isRejectedError: (error) => !(error instanceof OutcomeUnknownError),
+      dispatch: async (): Promise<DispatchResult<unknown>> => {
+        if (host.isDisposed() || myRun !== host.getRunSeq()) {
+          abortedBeforeSend = true
+          return {
+            outcome: 'rejected',
+            dispatch: 'not-sent',
+            message: 'Session changed before sending.',
+          }
+        }
+        const reply = await invokeBindingPayload(e1, binding, resolvedInputs, payload)
+        capturedReply = reply
+        hasReply = true
+        return classifyBulkRowReply(reply).dispatch
+      },
     })
-    return { status, message }
+    const staleView = host.isDisposed() || myRun !== host.getRunSeq()
+    if (!abortedBeforeSend && !staleView) {
+      if (hasReply) {
+        host.setLastResponse(capturedReply)
+      }
+      host.recordActivity({
+        orchestration: binding.name,
+        label: bulk.label,
+        mode: binding.mode,
+        status: effectOutcomeToActivityStatus(effectResult.outcome),
+        durationMs: Math.max(0, host.env.now() - startedAt),
+        message: effectResult.message ?? '',
+        inputsSummary,
+      })
+    }
+    return projectDurableBulkEffectResult({
+      specId,
+      ledgerPayload,
+      effectResult,
+      abortedBeforeSend,
+      staleView,
+      now: host.env.now(),
+    })
+  } catch (caught: unknown) {
+    const message = caught instanceof Error ? caught.message : String(caught)
+    return { kind: 'blocked', message }
   }
 }
 
@@ -153,6 +410,111 @@ function finishBulkStopped(
   host.notify()
 }
 
+function finishBulkBlocked(
+  host: SessionControllerHost,
+  bulk: TableBulkActionSpec,
+  atRow: number,
+  total: number,
+  succeeded: number,
+  failed: number,
+  message: string,
+  outcomes: readonly BulkRowOutcome[],
+): void {
+  host.setBusy(false)
+  host.setBulkProgress(undefined)
+  host.setBulkSummary(
+    outcomes.length > 0 && failed > 0
+      ? {
+          bulk,
+          label: bulk.label,
+          total,
+          succeeded,
+          failed,
+          unconfirmed: 0,
+          outcomes,
+        }
+      : undefined,
+  )
+  host.setNotice({
+    status: 'failure',
+    headline: `${bulk.label} blocked before row ${atRow} of ${total}`,
+    guidance: `${message} Row ${atRow} was not sent to JD Edwards.`,
+  })
+  host.notify()
+}
+
+interface BulkRunLoopState {
+  succeeded: number
+  failed: number
+  lastSettledRevision: string | undefined
+  readonly outcomes: BulkRowOutcome[]
+}
+
+async function handleBulkRowOutcome(options: {
+  readonly host: SessionControllerHost
+  readonly store: JournalStore
+  readonly scopeKey: string
+  readonly bulk: TableBulkActionSpec
+  readonly row: Readonly<Record<string, unknown>>
+  readonly rowIndex: number
+  readonly total: number
+  readonly myRun: number
+  readonly res: BulkRowDispatchOutcome
+  readonly state: BulkRunLoopState
+}): Promise<'continue' | 'stop'> {
+  const { host, store, scopeKey, bulk, row, rowIndex, total, myRun, res, state } = options
+  if (res.kind === 'blocked') {
+    await bestEffortClearBulkSettled(store, scopeKey, state.lastSettledRevision)
+    if (!host.isDisposed() && myRun === host.getRunSeq()) {
+      finishBulkBlocked(
+        host,
+        bulk,
+        rowIndex + 1,
+        total,
+        state.succeeded,
+        state.failed,
+        res.message,
+        state.outcomes,
+      )
+    }
+    return 'stop'
+  }
+  if (res.kind === 'uncertain') {
+    state.outcomes.push({ rowIndex, row, status: 'unknown', message: res.message })
+    if (!res.staleView) {
+      finishBulkStopped(
+        host,
+        bulk,
+        rowIndex + 1,
+        total,
+        state.succeeded,
+        state.failed,
+        res.message,
+        state.outcomes,
+        res.ledger,
+      )
+    }
+    return 'stop'
+  }
+  state.lastSettledRevision = res.revision
+  if (res.kind === 'confirmed') {
+    state.succeeded += 1
+    state.outcomes.push({ rowIndex, row, status: 'success', message: res.message })
+    if (res.staleView) {
+      await bestEffortClearBulkSettled(store, scopeKey, state.lastSettledRevision)
+      return 'stop'
+    }
+    return 'continue'
+  }
+  if (res.notSent || res.staleView) {
+    await bestEffortClearBulkSettled(store, scopeKey, state.lastSettledRevision)
+    return 'stop'
+  }
+  state.failed += 1
+  state.outcomes.push({ rowIndex, row, status: 'failure', message: res.message })
+  return 'continue'
+}
+
 async function runLockedBulk(
   host: SessionControllerHost,
   specId: string,
@@ -162,9 +524,15 @@ async function runLockedBulk(
   onSuccessClear?: () => void,
 ): Promise<void> {
   const myRun = host.nextRunSeq()
-  let succeeded = 0
-  let failed = 0
-  const outcomes: BulkRowOutcome[] = []
+  const store = createStackMutationJournalStore(host.env)
+  const scopeKey = bulkLedgerScopeKey(specId)
+  const ownerIdentity = host.getActiveHostIdentity()
+  const state: BulkRunLoopState = {
+    succeeded: 0,
+    failed: 0,
+    lastSettledRevision: undefined,
+    outcomes: [],
+  }
   host.setBusy(true)
   host.setNotice(undefined)
   host.setBulkSummary(undefined)
@@ -176,23 +544,6 @@ async function runLockedBulk(
     succeeded: 0,
     failed: 0,
   })
-  const ownerIdentity = host.getActiveHostIdentity()
-  await writeBulkLedgerAsync(
-    {
-      ownerId: host.env.ownerId,
-      ...(ownerIdentity !== '' ? { ownerIdentity } : {}),
-      specId,
-      label: bulk.label,
-      total: rows.length,
-      completed: 0,
-      succeeded: 0,
-      failed: 0,
-      status: 'running',
-      message: 'Batch started.',
-      updatedAt: host.env.now(),
-    },
-    host.env,
-  )
   host.notify()
 
   for (let i = 0; i < rows.length; i += 1) {
@@ -200,75 +551,67 @@ async function runLockedBulk(
     if (row === undefined) {
       continue
     }
-    if (host.isDisposed()) {
+    if (host.isDisposed() || myRun !== host.getRunSeq()) {
+      await bestEffortClearBulkSettled(store, scopeKey, state.lastSettledRevision)
       return
     }
-    const res = await invokeBulkRow(host, bulk, binding, row, myRun)
-    if (host.isDisposed() || res.status === 'stale') {
+    const res =
+      binding.mode === 'mutation'
+        ? await dispatchDurableBulkRow({
+            host,
+            store,
+            specId,
+            scopeKey,
+            ownerIdentity,
+            bulk,
+            binding,
+            row,
+            rowIndex: i,
+            total: rows.length,
+            succeeded: state.succeeded,
+            failed: state.failed,
+            expectedRevision: state.lastSettledRevision,
+            myRun,
+          })
+        : await dispatchQueryBulkRow(host, bulk, binding, row, myRun)
+
+    const next = await handleBulkRowOutcome({
+      host,
+      store,
+      scopeKey,
+      bulk,
+      row,
+      rowIndex: i,
+      total: rows.length,
+      myRun,
+      res,
+      state,
+    })
+    if (next === 'stop') {
       return
-    }
-    outcomes.push({ rowIndex: i, row, status: res.status, message: res.message })
-    if (res.status === 'unknown') {
-      const stoppedLedger: BulkLedgerRecord = {
-        ownerId: host.env.ownerId,
-        revision: createUniqueToken('bl'),
-        ...(ownerIdentity !== '' ? { ownerIdentity } : {}),
-        specId,
-        label: bulk.label,
-        total: rows.length,
-        completed: i + 1,
-        succeeded,
-        failed,
-        status: 'stopped',
-        message: res.message,
-        updatedAt: host.env.now(),
-      }
-      await writeBulkLedgerAsync(stoppedLedger, host.env)
-      finishBulkStopped(
-        host,
-        bulk,
-        i + 1,
-        rows.length,
-        succeeded,
-        failed,
-        res.message,
-        outcomes,
-        stoppedLedger,
-      )
-      return
-    }
-    if (res.status === 'success') {
-      succeeded += 1
-    } else {
-      failed += 1
     }
     host.setBulkProgress({
       label: bulk.label,
       completed: i + 1,
       total: rows.length,
-      succeeded,
-      failed,
+      succeeded: state.succeeded,
+      failed: state.failed,
     })
-    await writeBulkLedgerAsync(
-      {
-        ownerId: host.env.ownerId,
-        specId,
-        label: bulk.label,
-        total: rows.length,
-        completed: i + 1,
-        succeeded,
-        failed,
-        status: 'running',
-        message: `${i + 1} of ${rows.length} rows processed.`,
-        updatedAt: host.env.now(),
-      },
-      host.env,
-    )
     host.notify()
   }
 
-  await clearBulkLedgerAsync(specId, host.env)
-  await finishBulkDone(host, bulk, rows.length, succeeded, failed, outcomes, onSuccessClear)
+  await bestEffortClearBulkSettled(store, scopeKey, state.lastSettledRevision)
+  if (!host.isDisposed() && myRun === host.getRunSeq()) {
+    await finishBulkDone(
+      host,
+      bulk,
+      rows.length,
+      state.succeeded,
+      state.failed,
+      state.outcomes,
+      onSuccessClear,
+    )
+  }
 }
 
 export async function executeSessionBulk(
@@ -309,7 +652,19 @@ export async function executeSessionBulk(
   const lockResult = await holdStackBulkLock(
     specId,
     async () => {
-      const unacknowledged = await readBulkLedgerAsync(specId, host.env)
+      let unacknowledged: BulkLedgerRecord | undefined
+      try {
+        unacknowledged = await readBulkLedgerAsync(specId, host.env)
+      } catch (caught: unknown) {
+        const detail = caught instanceof Error ? caught.message : String(caught)
+        host.setNotice({
+          status: 'failure',
+          headline: `Could not verify previous batch state for ${bulk.label}`,
+          guidance: `${detail} Nothing was sent to JD Edwards.`,
+        })
+        host.notify()
+        return
+      }
       if (unacknowledged !== undefined) {
         host.setRecoveredBulk(unacknowledged)
         host.setNotice({

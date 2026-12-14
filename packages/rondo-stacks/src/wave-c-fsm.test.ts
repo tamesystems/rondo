@@ -115,7 +115,7 @@ describe('Wave C.1: authoritative StackSession FSM & derived busy/confirm/reconc
     await session.runActions([{ type: 'callOrchestration', binding: 'mutate', inputs: {} }])
     expect(session.snapshot.sessionPhase).toBe('reconciling')
     expect(session.snapshot.busy).toBe(false)
-    expect(session.snapshot.pendingReconcile?.status).toBe('unknown')
+    expect(session.snapshot.pendingReconcile?.status).toBe('uncertain')
 
     // Acknowledge returns cleanly to idle
     expect(await session.acknowledgeReconcile()).toBe(true)

@@ -7,21 +7,26 @@ import {
   type EnterpriseOne,
 } from '@tamesystems/rondo-host'
 
+import type { StackRuntimeEnv } from './bulk-recovery.ts'
 import {
   classifyJdeMutationOutcome,
   classifyJdeOutcome,
   type JdeOutcomeStatus,
 } from './classify.ts'
 import { formatDisplayValue, readPath } from './eval.ts'
+import { createUniqueToken } from './mutation-checkpoint-journal.ts'
 import { buildOrchestrationPayload } from './payload.ts'
+import { createPreparedDispatchUnit, dispatchPreparedMutation } from './prepared-dispatch.ts'
 import type { OrchestrationBinding, StackScript, StackSpec } from './spec.ts'
 
 // Confined Level 4 scripting ("Modern HyperTalk") backed by `anomalyco/psychoscript`.
 // Programs run on a pure-JS bytecode VM with zero ambient access (no DOM, fetch, timers, eval,
-// or Function). Every external capability is explicitly injected and capability-checked.
+// or Function). Every external capability is explicitly injected and capability-checked, and
+// every mutation call routes through `@tamesystems/durable-effects` via `dispatchPreparedMutation`.
 
 const SCRIPT_ACTIVE_TIMEOUT_MS = 10_000
 const SCRIPT_MAX_OUTPUT_BYTES = 256_000
+const SCRIPT_CALL_SCOPE_PREFIX = 'e1-stacks.script-call.'
 
 export interface CompiledScriptCheck {
   readonly ok: boolean
@@ -46,6 +51,10 @@ export interface ScriptHostBridge {
   readonly spec: StackSpec
   readonly script: StackScript
   readonly enterpriseOne: EnterpriseOne
+  /** Durable runtime environment required for every mutation call inside a script. */
+  readonly env?: StackRuntimeEnv | undefined
+  readonly scopeId?: string | undefined
+  readonly ownerIdentity?: string | undefined
   readonly getState: (path?: string) => unknown
   readonly setState: (key: string, value: unknown) => void
   readonly navigate: (cardId: string) => void
@@ -103,8 +112,78 @@ function defaultScriptMessage(label: string, status: JdeOutcomeStatus): string {
   return `${label} completed.`
 }
 
+async function invokeDurableScriptMutation(options: {
+  readonly bridge: ScriptHostBridge
+  readonly bindingKey: string
+  readonly binding: OrchestrationBinding
+  readonly rawInputs: unknown
+  readonly payload: ReturnType<typeof buildPayload>
+  readonly scriptRunToken: string
+  readonly callIndex: number
+}): Promise<{
+  readonly status: JdeOutcomeStatus
+  readonly message: string
+  readonly data: unknown
+  readonly raw: unknown
+}> {
+  const { bridge, bindingKey, binding, rawInputs, payload, scriptRunToken, callIndex } = options
+  if (bridge.env === undefined) {
+    throw Host.fail(
+      'capability',
+      `Blocked mutation "${binding.name}" in "${bridge.script.label}": durable StackRuntimeEnv is required for script mutations.`,
+    )
+  }
+  const scopeId = bridge.scopeId?.trim() || bridge.spec.meta.id
+  const resolvedInputs = isPlainObject(rawInputs) ? rawInputs : {}
+  const unit = createPreparedDispatchUnit({
+    scopeKey: `${SCRIPT_CALL_SCOPE_PREFIX}${scopeId}.${scriptRunToken}.${callIndex}`,
+    specId: scopeId,
+    bindingKey,
+    orchestration: binding.name,
+    label: `${bridge.script.label}: ${binding.label}`,
+    inputsSummary: binding.name,
+    resolvedInputs,
+    mappedPayload: payload,
+    ownerIdentity: bridge.ownerIdentity,
+    now: bridge.env.now(),
+  })
+  const dispatched = await dispatchPreparedMutation<unknown>({
+    unit,
+    env: bridge.env,
+    send: () => bridge.enterpriseOne.client.invoke(binding.name, payload),
+    classify: (reply) => classifyJdeMutationOutcome(reply),
+  })
+  if (dispatched.outcome === 'blocked') {
+    throw Host.fail('capability', dispatched.message)
+  }
+  if (dispatched.outcome === 'confirmed') {
+    return {
+      status: 'success',
+      message: dispatched.message,
+      data: extractResult(binding, dispatched.value),
+      raw: dispatched.value,
+    }
+  }
+  if (dispatched.outcome === 'rejected') {
+    return {
+      status: 'failure',
+      message: dispatched.message,
+      data: dispatched.value !== undefined ? extractResult(binding, dispatched.value) : null,
+      raw: dispatched.value ?? null,
+    }
+  }
+  return {
+    status: 'unknown',
+    message: dispatched.message,
+    data: dispatched.value !== undefined ? extractResult(binding, dispatched.value) : null,
+    raw: dispatched.value ?? null,
+  }
+}
+
 function createOrchestrationInvoker(bridge: ScriptHostBridge) {
   let worstStatus: JdeOutcomeStatus = 'success'
+  const scriptRunToken = createUniqueToken('scr')
+  let callIndex = 0
 
   const invoke = Host.fn(
     async (args) => {
@@ -126,12 +205,23 @@ function createOrchestrationInvoker(bridge: ScriptHostBridge) {
         )
       }
       const payload = buildPayload(binding, args[1])
+      if (binding.mode === 'mutation') {
+        callIndex += 1
+        const result = await invokeDurableScriptMutation({
+          bridge,
+          bindingKey,
+          binding,
+          rawInputs: args[1],
+          payload,
+          scriptRunToken,
+          callIndex,
+        })
+        worstStatus = mergeOutcomeStatus(worstStatus, result.status)
+        return result
+      }
       try {
         const reply = await bridge.enterpriseOne.client.invoke(binding.name, payload)
-        const outcome =
-          binding.mode === 'mutation'
-            ? classifyJdeMutationOutcome(reply)
-            : classifyJdeOutcome(reply)
+        const outcome = classifyJdeOutcome(reply)
         worstStatus = mergeOutcomeStatus(worstStatus, outcome.status)
         return {
           status: outcome.status,

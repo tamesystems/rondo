@@ -37,7 +37,7 @@ describe('Verifiability Phase 1 — Boundary Safety Fixes', () => {
         label: 'Post',
         inputsSummary: '{}',
         resolvedInputs: { id: '   ' },
-        status: 'unknown',
+        status: 'uncertain',
         message: 'Timed out',
         updatedAt: 1_700_000_000_000,
       },
@@ -91,7 +91,7 @@ describe('Verifiability Phase 1 — Boundary Safety Fixes', () => {
       { type: 'callOrchestration', binding: 'updateOrder', inputs: { order: '100' } },
     ])
     expect(outcome).toBe('halted')
-    expect(session.snapshot.pendingReconcile?.status).toBe('unknown')
+    expect(session.snapshot.pendingReconcile?.status).toBe('uncertain')
     expect(session.snapshot.notice?.status).toBe('unknown')
   })
 
@@ -201,7 +201,7 @@ describe('Verifiability Phase 1 — Boundary Safety Fixes', () => {
       orchestration: 'ORCH_POST',
       label: 'Post',
       inputsSummary: 'id=1',
-      status: 'unknown' as const,
+      status: 'uncertain' as const,
       message: 'Timeout',
       updatedAt: 1000,
     }
@@ -481,7 +481,7 @@ describe('Verifiability Phase 1 — Boundary Safety Fixes', () => {
       orchestration: 'ORCH_POST',
       label: 'Post',
       inputsSummary: 'id=1',
-      status: 'unknown' as const,
+      status: 'uncertain' as const,
       message: 'Timeout',
       updatedAt: 1000,
     }
@@ -570,7 +570,7 @@ describe('Verifiability Phase 1 — Boundary Safety Fixes', () => {
         label: 'Post',
         inputsSummary: '{}',
         resolvedInputs: { id: '1', qty: 5 },
-        status: 'unknown',
+        status: 'uncertain',
         message: 'Timed out',
         updatedAt: 1_700_000_000_000,
       },
@@ -708,7 +708,7 @@ describe('Verifiability Phase 1 — Boundary Safety Fixes', () => {
       [{ id: '1' }],
     )
     await new Promise((resolve) => setTimeout(resolve, 25))
-    expect(session.snapshot.recoveredBulk?.status).toBe('stopped')
+    expect(session.snapshot.recoveredBulk?.status).toBe('uncertain')
     expect(session.snapshot.notice?.status).toBe('unknown')
 
     // Transaction runner must pause as `paused_unconfirmed` on `{ status: 200 }`

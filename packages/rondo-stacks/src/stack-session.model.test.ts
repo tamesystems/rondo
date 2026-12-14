@@ -6,7 +6,7 @@ import { createMachine, types } from 'xstate'
 import { createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
 
 import {
-  writeBulkLedger,
+  writeBulkLedgerAsync,
   type StackLockManager,
   type StackRuntimeEnv,
   type StackStorage,
@@ -320,7 +320,7 @@ function wireReply(kind: ReplyKind): unknown {
 }
 
 async function flushMicrotasks(): Promise<void> {
-  for (let i = 0; i < 12; i += 1) {
+  for (let i = 0; i < 32; i += 1) {
     await Promise.resolve()
   }
 }
@@ -343,18 +343,18 @@ function createStackSessionSut() {
     create: async () => {
       const storage = createMemoryStorage()
       let otherFrameLocked = false
-      let localLockHeld = false
+      const heldLocks = new Set<string>()
       let now = 1_000
       const locks: StackLockManager = {
-        async request(_name, _options, callback) {
-          if (otherFrameLocked || localLockHeld) {
+        async request(name, _options, callback) {
+          if ((otherFrameLocked && name.startsWith('e1-stacks.bulk.')) || heldLocks.has(name)) {
             return callback(null)
           }
-          localLockHeld = true
+          heldLocks.add(name)
           try {
             return await callback({})
           } finally {
-            localLockHeld = false
+            heldLocks.delete(name)
           }
         },
       }
@@ -366,6 +366,7 @@ function createStackSessionSut() {
         },
         locks: () => locks,
         storage: () => storage,
+        mutationDurability: 'accept-best-effort',
         setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
         clearTimeout: (h) => globalThis.clearTimeout(h),
       }
@@ -397,7 +398,7 @@ function createStackSessionSut() {
             otherFrameLocked = !otherFrameLocked
           },
           INJECT_FOREIGN_LEDGER: async () => {
-            writeBulkLedger(
+            await writeBulkLedgerAsync(
               {
                 ownerId: 'other-frame',
                 specId: MODEL_SPEC.meta.id,
@@ -406,7 +407,7 @@ function createStackSessionSut() {
                 completed: 1,
                 succeeded: 1,
                 failed: 0,
-                status: 'running',
+                status: 'pending',
                 message: 'Interrupted in another frame.',
                 updatedAt: env.now(),
               },
@@ -416,7 +417,7 @@ function createStackSessionSut() {
             await flushMicrotasks()
           },
           DISMISS_RECOVERY: async () => {
-            session.dismissRecoveredBulk()
+            await session.dismissRecoveredBulk()
             await flushMicrotasks()
           },
           START_BULK: async () => {

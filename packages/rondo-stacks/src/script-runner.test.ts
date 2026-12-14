@@ -3,7 +3,13 @@ import { describe, expect, it } from 'vite-plus/test'
 
 import { createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
 
-import { HELD_ORDERS_STACK, lintStackSpecDeep, type StackScript, type StackSpec } from './core.ts'
+import {
+  createMemoryStackRuntimeEnv,
+  HELD_ORDERS_STACK,
+  lintStackSpecDeep,
+  type StackScript,
+  type StackSpec,
+} from './core.ts'
 import { compileStackScript, runStackScript } from './script-runner.ts'
 
 describe('confined Psychoscript Level 4 runner', () => {
@@ -101,6 +107,7 @@ describe('confined Psychoscript Level 4 runner', () => {
         `,
       },
       enterpriseOne: { client, user: { userId: 'BAUSER', environment: 'JDV920' } },
+      env: createMemoryStackRuntimeEnv(),
       getState: (path) => (path === undefined ? state : state[path]),
       setState: (key, value) => {
         state[key] = value

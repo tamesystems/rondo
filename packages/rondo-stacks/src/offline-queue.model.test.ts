@@ -7,6 +7,7 @@ import {
   discardOfflineEntryAsync,
   enqueueOfflineMutationAsync,
   flushOfflineQueueAsync,
+  isOfflineConflictStatus,
   readOfflineQueueAsync,
   requeueOfflineEntryAsync,
   type StackRuntimeEnv,
@@ -136,6 +137,7 @@ function createMemoryEnv(): StackRuntimeEnv {
     ownerId: 'mbt-handheld-1',
     now: () => 1_700_000_000_000,
     locks: () => undefined,
+    mutationDurability: 'accept-best-effort',
     storage: () => ({
       getItem: (key: string) => store.get(key) ?? null,
       setItem: (key: string, value: string) => {
@@ -200,7 +202,7 @@ describe('OfflineQueue — XState v6 FIFO Durability & Conflict Barrier MBT', ()
                 executedIds.push(entry.id)
                 return { status: 'success', message: 'Posted' }
               })
-              if (before[0]?.status === 'conflict') {
+              if (before[0] !== undefined && isOfflineConflictStatus(before[0].status)) {
                 // FIFO barrier: zero items may run past an unresolved conflicted head
                 expect(executedIds).toEqual([])
               } else {
@@ -228,7 +230,7 @@ describe('OfflineQueue — XState v6 FIFO Durability & Conflict Barrier MBT', ()
               expect(res.synced).toBe(0)
               expect(res.conflicts).toBe(1)
               expect(res.remaining[0]?.id).toBe(before[0]!.id)
-              expect(res.remaining[0]?.status).toBe('conflict')
+              expect(res.remaining[0]?.status).toBe('uncertain')
             },
             REQUEUE_HEAD: async () => {
               const q = await readOfflineQueueAsync(specId, env)
@@ -246,7 +248,7 @@ describe('OfflineQueue — XState v6 FIFO Durability & Conflict Barrier MBT', ()
           read: async (): Promise<QueueSutView> => {
             const q = await readOfflineQueueAsync(specId, env)
             const queuedCount = q.filter((e) => e.status === 'queued').length
-            const conflictCount = q.filter((e) => e.status === 'conflict').length
+            const conflictCount = q.filter((e) => isOfflineConflictStatus(e.status)).length
             return {
               phase: queuePhaseOf(q.length, conflictCount),
               queuedCount,
@@ -339,6 +341,7 @@ describe('OfflineQueue — XState v6 FIFO Durability & Conflict Barrier MBT', ()
       setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
       clearTimeout: (id) => globalThis.clearTimeout(id as ReturnType<typeof setTimeout>),
       locks: () => undefined,
+      mutationDurability: 'accept-best-effort',
       storage: () => ({
         getItem: (key: string) => rawStore.get(key) ?? null,
         setItem: (key: string, value: string) => {
@@ -379,18 +382,18 @@ describe('OfflineQueue — XState v6 FIFO Durability & Conflict Barrier MBT', ()
       return { status: 'success', message: 'Confirmed in JDE' }
     })
 
-    // Pre-dispatch state MUST already be persisted as dispatching before execute runs.
-    expect(snapshotDuringExecute).toContain('"status":"dispatching"')
+    // Pre-dispatch state MUST already be persisted as pending before execute runs.
+    expect(snapshotDuringExecute).toContain('"status":"pending"')
     expect(attemptIdDuringExecute).toBeTruthy()
     expect(dispatchCount).toBe(1)
     expect(first.synced).toBe(0)
     expect(first.conflicts).toBe(1)
-    expect(first.remaining[0]?.status).toBe('conflict')
+    expect(first.remaining[0]?.status).toBe('uncertain')
 
-    // Reloading storage normalizes leftover `dispatching` to `conflict` — draining again MUST execute 0 times.
+    // Reloading storage normalizes leftover `pending` to `uncertain` — draining again MUST execute 0 times.
     failRemoval = false
     const reloaded = await readOfflineQueueAsync('spec-replay', env)
-    expect(reloaded[0]?.status).toBe('conflict')
+    expect(reloaded[0]?.status).toBe('uncertain')
 
     const second = await flushOfflineQueueAsync('spec-replay', env, async () => {
       dispatchCount += 1

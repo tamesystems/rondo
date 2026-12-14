@@ -2,8 +2,8 @@ import { classifyJdeOutcome } from './classify.ts'
 import { compareRows, extractRowsForCompare, isTruncatedJdeReply } from './compare.ts'
 import { evaluateExpr, evaluateText, readPath } from './eval.ts'
 import {
+  commitJournalRunAsync,
   updateJournalStep,
-  upsertJournalRunAsync,
   type JournalRunRecord,
 } from './mutation-journal.ts'
 import type { TransactionStepSpec } from './spec.ts'
@@ -89,10 +89,13 @@ export async function executeFreshnessStep(
   const succeeded = updateJournalStep(
     run,
     stepIndex,
-    { status: 'succeeded', message: compared.summary },
+    { status: 'confirmed', message: compared.summary },
     { currentStepIndex: stepIndex + 1, stepOutputs: nextOutputs },
     hooks.env.now(),
   )
-  hooks.onRunUpdated(succeeded, await upsertJournalRunAsync(succeeded, hooks.env))
-  return { run: succeeded, ok: true }
+  const committed = await commitJournalRunAsync(succeeded, hooks.env, {
+    expectedRevision: run.revision,
+  })
+  hooks.onRunUpdated(committed.run, committed.activeRuns)
+  return { run: committed.run, ok: true }
 }

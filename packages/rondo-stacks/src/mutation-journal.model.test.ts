@@ -5,12 +5,12 @@ import { createMachine, types } from 'xstate'
 
 import {
   buildNewJournalRun,
+  commitJournalRunAsync,
   createMemoryBlobStore,
   executeJournalRun,
   readJournalRunsAsync,
   recoverInterruptedRunsAsync,
   updateJournalStep,
-  upsertJournalRunAsync,
   type JournalRunRecord,
   type StackRuntimeEnv,
   type StackSpec,
@@ -113,6 +113,7 @@ function makeMemoryEnv(): StackRuntimeEnv {
     ownerId: 'mbt-owner',
     now: () => (clock += 100),
     locks: () => undefined,
+    mutationDurability: 'accept-best-effort',
     storage: () => ({
       getItem: (k) => store.get(k) ?? null,
       setItem: (k, v) => {
@@ -242,12 +243,12 @@ describe('MutationJournal Saga — XState v6 Model-Based & Property Tests', () =
               const dispatched = updateJournalStep(
                 initial,
                 0,
-                { status: 'dispatched', attempts: 1 },
+                { status: 'pending', attemptId: 'crash-att-1', attempts: 1 },
                 { status: 'running', currentStepIndex: 0 },
                 h.env.now(),
               )
               h.step1Calls += 1
-              await upsertJournalRunAsync(dispatched, h.env)
+              await commitJournalRunAsync(dispatched, h.env)
               const recovered = await recoverInterruptedRunsAsync(TWO_STEP_SPEC.meta.id, h.env)
               h.run = recovered[0]
             },
@@ -261,7 +262,7 @@ describe('MutationJournal Saga — XState v6 Model-Based & Property Tests', () =
               const confirmed = updateJournalStep(
                 h.run!,
                 0,
-                { status: 'succeeded' },
+                { status: 'confirmed' },
                 {
                   status: 'running',
                   currentStepIndex: 1,
@@ -275,7 +276,7 @@ describe('MutationJournal Saga — XState v6 Model-Based & Property Tests', () =
               const retryRun = updateJournalStep(
                 h.run!,
                 0,
-                { status: 'pending' },
+                { status: 'pending', attemptId: undefined, revision: undefined },
                 { status: 'running', currentStepIndex: 0 },
                 h.env.now(),
               )
@@ -287,8 +288,10 @@ describe('MutationJournal Saga — XState v6 Model-Based & Property Tests', () =
                 status: 'discarded',
                 updatedAt: h.env.now(),
               }
-              await upsertJournalRunAsync(discarded, h.env)
-              h.run = discarded
+              const committed = await commitJournalRunAsync(discarded, h.env, {
+                expectedRevision: h.run!.revision,
+              })
+              h.run = committed.run
             },
           },
           async read(): Promise<JournalSutView> {

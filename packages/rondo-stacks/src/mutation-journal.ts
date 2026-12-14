@@ -1,16 +1,54 @@
-import { CheckpointWriteError } from '@tamesystems/durable-effects'
+import {
+  AttemptConflictError,
+  CheckpointWriteError,
+  isBlockingStatus,
+  type JournalStepStatus,
+} from '@tamesystems/durable-effects'
 import { createFSM } from 'xstate/fsm'
 
 import type { StackRuntimeEnv } from './bulk-recovery.ts'
+import {
+  createStackMutationJournalStore,
+  createUniqueToken,
+} from './mutation-checkpoint-journal.ts'
 
-// Durable Step Journal & XState v6 Transaction FSM (Phase 20 — Wave 2).
-// Enforces JD Edwards' non-negotiable safety invariant across multi-step client Sagas and offline
-// binary queues: every step checkpoints `dispatched` BEFORE hitting AIS/F00165, and any crash,
-// reload, or uncertain reply halts in `paused_unconfirmed` — NEVER auto-replaying uncertain writes.
+// Durable Step Journal & XState v6 Transaction FSM (Phase 20 — Wave 2 / R5.3).
+// Converged onto `@tamesystems/durable-effects`: every mutating step and `forEach` sub-unit
+// claims a durable `JournalRecord` BEFORE hitting AIS/F00165, run updates use revision-checked
+// compare-and-swap under cross-tab Web Locks (eliminating last-writer-wins double-dispatch),
+// and step statuses align directly with `JournalStepStatus` (`pending|confirmed|rejected|uncertain`).
+
+export type { JournalStepStatus }
 
 const JOURNAL_PREFIX = 'e1-stacks.mutation-journal.'
+const JOURNAL_LOCK_PREFIX = 'e1-stacks.mutation-journal-lock.'
 const JOURNAL_QUARANTINE_PREFIX = 'e1-stacks.mutation-journal.quarantine.'
+const TX_STEP_SCOPE_PREFIX = 'e1-stacks.tx-step.'
+const TX_UNIT_SCOPE_PREFIX = 'e1-stacks.tx-unit.'
+const TX_BLOB_SCOPE_PREFIX = 'e1-stacks.tx-blob.'
 const MAX_JOURNAL_RUNS = 50
+
+export function transactionStepScopeKey(specId: string, runId: string, stepId: string): string {
+  return `${TX_STEP_SCOPE_PREFIX}${specId}.${runId}.${stepId}`
+}
+
+export function transactionSubUnitScopeKey(
+  specId: string,
+  runId: string,
+  stepId: string,
+  unitKey: string,
+): string {
+  return `${TX_UNIT_SCOPE_PREFIX}${specId}.${runId}.${stepId}.${unitKey}`
+}
+
+export function transactionBlobScopeKey(
+  specId: string,
+  runId: string,
+  stepId: string,
+  blobId: string,
+): string {
+  return `${TX_BLOB_SCOPE_PREFIX}${specId}.${runId}.${stepId}.${blobId}`
+}
 
 export class JournalCorruptionError extends CheckpointWriteError {
   readonly quarantineKey: string
@@ -34,9 +72,21 @@ export type JournalReadResult =
 
 const journalQueues = new Map<string, Promise<unknown>>()
 
-async function withJournalMutex<T>(specId: string, fn: () => Promise<T>): Promise<T> {
+async function withJournalLock<T>(
+  specId: string,
+  env: StackRuntimeEnv,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const lockKey = `${JOURNAL_LOCK_PREFIX}${specId}`
+  const runUnderWebLock = async (): Promise<T> => {
+    const locks = env.locks()
+    if (locks === undefined) {
+      return fn()
+    }
+    return locks.request(lockKey, { ifAvailable: false }, async () => fn())
+  }
   const prev = journalQueues.get(specId) ?? Promise.resolve()
-  const run = prev.then(fn, fn)
+  const run = prev.then(runUnderWebLock, runUnderWebLock)
   const tracked = run.then(
     () => undefined,
     () => undefined,
@@ -59,14 +109,6 @@ export type JournalRunStatus =
   | 'completed'
   | 'discarded'
 
-export type JournalStepStatus =
-  | 'pending'
-  | 'dispatched'
-  | 'succeeded'
-  | 'failed'
-  | 'unconfirmed'
-  | 'skipped'
-
 export interface JournalBlobRef {
   readonly stepId: string
   readonly blobId: string
@@ -87,6 +129,9 @@ export interface JournalSubUnitRecord {
   readonly unitKey: string
   readonly status: JournalStepStatus
   readonly attempts: number
+  readonly scopeKey?: string | undefined
+  readonly attemptId?: string | undefined
+  readonly revision?: string | undefined
   readonly resolvedInputs: Readonly<Record<string, unknown>>
   readonly mappedPayload: unknown
   readonly tempId?: string | undefined
@@ -101,6 +146,9 @@ export interface JournalStepRecord {
   readonly kind: JournalStepKind
   readonly status: JournalStepStatus
   readonly attempts: number
+  readonly scopeKey?: string | undefined
+  readonly attemptId?: string | undefined
+  readonly revision?: string | undefined
   readonly message?: string | undefined
   readonly inputsSummary?: string | undefined
   readonly preparedInputs?: Readonly<Record<string, unknown>> | undefined
@@ -111,6 +159,8 @@ export interface JournalStepRecord {
 
 export interface JournalRunRecord {
   readonly runId: string
+  /** Compare-and-swap revision token preventing stale/concurrent writers from overwriting run state. */
+  readonly revision?: string | undefined
   readonly specId: string
   readonly ownerIdentity?: string | undefined
   readonly transactionId: string
@@ -182,27 +232,138 @@ export const transactionJournalFSM = createFSM<Record<string, never>, Transactio
   },
 })
 
+/** True when a step or sub-unit has been durably claimed (`status === 'pending'` with an active `attemptId`). */
+export function isJournalStepInFlight(
+  step: Pick<JournalStepRecord, 'status' | 'attemptId'>,
+): boolean {
+  return step.status === 'pending' && typeof step.attemptId === 'string' && step.attemptId !== ''
+}
+
 function journalStorageKey(specId: string): string {
   return `${JOURNAL_PREFIX}${specId}`
+}
+
+function fnv1aHex(input: string): string {
+  let hash = 0x811c9dc5
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i)
+    hash = Math.imul(hash, 0x01000193)
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0')
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function isJournalRun(raw: unknown): raw is JournalRunRecord {
-  if (!isPlainRecord(raw)) {
-    return false
+const LEGACY_STEP_STATUS_MAP: Readonly<Record<string, JournalStepStatus>> = {
+  pending: 'pending',
+  dispatched: 'pending',
+  confirmed: 'confirmed',
+  succeeded: 'confirmed',
+  skipped: 'confirmed',
+  rejected: 'rejected',
+  failed: 'rejected',
+  uncertain: 'uncertain',
+  unconfirmed: 'uncertain',
+}
+
+function normalizeLegacyStepStatus(
+  rawStatus: unknown,
+  existingAttemptId: unknown,
+): { readonly status: JournalStepStatus; readonly attemptId?: string | undefined } | undefined {
+  if (typeof rawStatus !== 'string') {
+    return undefined
   }
+  const status = LEGACY_STEP_STATUS_MAP[rawStatus]
+  if (status === undefined) {
+    return undefined
+  }
+  const existing =
+    typeof existingAttemptId === 'string' && existingAttemptId !== ''
+      ? existingAttemptId
+      : undefined
+  const attemptId = rawStatus === 'dispatched' ? (existing ?? 'legacy-dispatched') : existing
+  return attemptId !== undefined ? { status, attemptId } : { status }
+}
+
+function upgradeSubUnit(raw: unknown): JournalSubUnitRecord | undefined {
+  if (!isPlainRecord(raw) || typeof raw['unitKey'] !== 'string') {
+    return undefined
+  }
+  const normalized = normalizeLegacyStepStatus(raw['status'], raw['attemptId'])
+  if (normalized === undefined) {
+    return undefined
+  }
+  const unit = raw as unknown as JournalSubUnitRecord
+  return {
+    ...unit,
+    status: normalized.status,
+    ...(normalized.attemptId !== undefined ? { attemptId: normalized.attemptId } : {}),
+  }
+}
+
+function upgradeStepRecord(raw: unknown): JournalStepRecord | undefined {
+  if (!isPlainRecord(raw) || typeof raw['stepId'] !== 'string') {
+    return undefined
+  }
+  const normalized = normalizeLegacyStepStatus(raw['status'], raw['attemptId'])
+  if (normalized === undefined) {
+    return undefined
+  }
+  let subUnits: readonly JournalSubUnitRecord[] | undefined
+  if (Array.isArray(raw['subUnits'])) {
+    const upgraded: JournalSubUnitRecord[] = []
+    for (const item of raw['subUnits']) {
+      const u = upgradeSubUnit(item)
+      if (u === undefined) {
+        return undefined
+      }
+      upgraded.push(u)
+    }
+    subUnits = upgraded
+  }
+  const step = raw as unknown as JournalStepRecord
+  return {
+    ...step,
+    status: normalized.status,
+    ...(normalized.attemptId !== undefined ? { attemptId: normalized.attemptId } : {}),
+    ...(subUnits !== undefined ? { subUnits } : {}),
+  }
+}
+
+const RUN_STRING_FIELDS: readonly string[] = ['runId', 'specId', 'transactionId', 'label', 'status']
+
+function isRunHeaderValid(raw: Record<string, unknown>): boolean {
   return (
-    typeof raw['runId'] === 'string' &&
-    typeof raw['specId'] === 'string' &&
-    typeof raw['transactionId'] === 'string' &&
-    typeof raw['label'] === 'string' &&
-    typeof raw['status'] === 'string' &&
+    RUN_STRING_FIELDS.every((key) => typeof raw[key] === 'string') &&
     typeof raw['currentStepIndex'] === 'number' &&
     Array.isArray(raw['steps'])
   )
+}
+
+function upgradeJournalRun(raw: unknown): JournalRunRecord | undefined {
+  if (!isPlainRecord(raw) || !isRunHeaderValid(raw)) {
+    return undefined
+  }
+  const steps: JournalStepRecord[] = []
+  for (const entry of raw['steps'] as unknown[]) {
+    const upgraded = upgradeStepRecord(entry)
+    if (upgraded === undefined) {
+      return undefined
+    }
+    steps.push(upgraded)
+  }
+  const run = raw as unknown as JournalRunRecord
+  const revision =
+    typeof raw['revision'] === 'string' && raw['revision'].trim() !== ''
+      ? raw['revision']
+      : `legacy-tx-v010-${fnv1aHex(JSON.stringify(raw))}`
+  return {
+    ...run,
+    revision,
+    steps,
+  }
 }
 
 async function quarantineCorruptJournal(
@@ -229,14 +390,26 @@ function parseJournalRaw(
   | { readonly ok: false; readonly message: string } {
   try {
     const parsed: unknown = JSON.parse(raw)
-    if (!Array.isArray(parsed) || !parsed.every(isJournalRun)) {
+    if (!Array.isArray(parsed)) {
       return {
         ok: false,
         message:
           'Durable transaction journal contains unrecognized or malformed entries. Preserved raw record for recovery and blocked new writes.',
       }
     }
-    return { ok: true, runs: parsed }
+    const runs: JournalRunRecord[] = []
+    for (const item of parsed) {
+      const upgraded = upgradeJournalRun(item)
+      if (upgraded === undefined) {
+        return {
+          ok: false,
+          message:
+            'Durable transaction journal contains unrecognized or malformed entries. Preserved raw record for recovery and blocked new writes.',
+        }
+      }
+      runs.push(upgraded)
+    }
+    return { ok: true, runs }
   } catch {
     return {
       ok: false,
@@ -248,6 +421,7 @@ function parseJournalRaw(
 
 /**
  * Inspects persisted journal runs for `specId` without swallowing corruption.
+ * Upgrades legacy `v0.1.0` step statuses (`dispatched`/`succeeded`/`failed`/`unconfirmed`) on read.
  * Malformed JSON, non-array payloads, or invalid entries copy the raw blob to a quarantine key
  * and return `{ status: 'corrupt' }` so unconfirmed writes can never be silently erased.
  */
@@ -411,36 +585,91 @@ export async function writeJournalRunsAsync(
   }
 }
 
-function recoverSingleStep(
-  step: JournalStepRecord,
+async function recoverSubUnitsWithJournalStore(
+  run: JournalRunRecord,
+  stepId: string,
+  subUnits: readonly JournalSubUnitRecord[],
+  store: ReturnType<typeof createStackMutationJournalStore>,
   now: number,
-): { readonly step: JournalStepRecord; readonly hadDispatched: boolean } {
-  let hadDispatched = step.status === 'dispatched'
-  let subUnits = step.subUnits
-  if (subUnits !== undefined) {
-    subUnits = subUnits.map((unit) => {
-      if (unit.status !== 'dispatched') {
-        return unit
-      }
-      hadDispatched = true
-      return {
-        ...unit,
-        status: 'unconfirmed' as const,
-        message:
-          'Session closed or interrupted while this unit was in flight. Verify in JD Edwards before retrying or continuing.',
-        updatedAt: now,
-      }
+): Promise<{ readonly subUnits: readonly JournalSubUnitRecord[]; readonly hadInFlight: boolean }> {
+  let hadInFlight = false
+  const recoveredUnits: JournalSubUnitRecord[] = []
+  for (const unit of subUnits) {
+    const scopeKey =
+      unit.scopeKey ?? transactionSubUnitScopeKey(run.specId, run.runId, stepId, unit.unitKey)
+    const blocking = await store.read(scopeKey)
+    const hasBlocking = blocking !== null && isBlockingStatus(blocking.status)
+    if (!hasBlocking && !isJournalStepInFlight(unit)) {
+      recoveredUnits.push(unit)
+      continue
+    }
+    hadInFlight = true
+    recoveredUnits.push({
+      ...unit,
+      ...(hasBlocking
+        ? {
+            scopeKey: blocking.scopeKey,
+            attemptId: blocking.attemptId,
+            revision: blocking.revision,
+          }
+        : {}),
+      status: 'uncertain',
+      message:
+        'Session closed or interrupted while this unit was in flight. Verify in JD Edwards before retrying or continuing.',
+      updatedAt: now,
     })
   }
-  if (!hadDispatched) {
-    return { step, hadDispatched: false }
+  return { subUnits: recoveredUnits, hadInFlight }
+}
+
+async function recoverStepWithJournalStore(
+  run: JournalRunRecord,
+  step: JournalStepRecord,
+  env: StackRuntimeEnv,
+  now: number,
+): Promise<{ readonly step: JournalStepRecord; readonly hadInFlight: boolean }> {
+  const store = createStackMutationJournalStore(env)
+  let hadInFlight = isJournalStepInFlight(step)
+  let tokenPatch: Partial<Pick<JournalStepRecord, 'scopeKey' | 'attemptId' | 'revision'>> = {}
+
+  if (step.kind === 'orchestration') {
+    const scopeKey = step.scopeKey ?? transactionStepScopeKey(run.specId, run.runId, step.stepId)
+    const blocking = await store.read(scopeKey)
+    if (blocking !== null && isBlockingStatus(blocking.status)) {
+      hadInFlight = true
+      tokenPatch = {
+        scopeKey: blocking.scopeKey,
+        attemptId: blocking.attemptId,
+        revision: blocking.revision,
+      }
+    }
+  }
+
+  let subUnits = step.subUnits
+  if (subUnits !== undefined) {
+    const recoveredUnits = await recoverSubUnitsWithJournalStore(
+      run,
+      step.stepId,
+      subUnits,
+      store,
+      now,
+    )
+    subUnits = recoveredUnits.subUnits
+    if (recoveredUnits.hadInFlight) {
+      hadInFlight = true
+    }
+  }
+
+  if (!hadInFlight) {
+    return { step, hadInFlight: false }
   }
   return {
-    hadDispatched: true,
+    hadInFlight: true,
     step: {
       ...step,
+      ...tokenPatch,
       ...(subUnits !== undefined ? { subUnits } : {}),
-      status: 'unconfirmed' as const,
+      status: 'uncertain',
       message:
         'Session closed or interrupted while this step was in flight. Verify in JD Edwards before retrying or continuing.',
       updatedAt: now,
@@ -448,29 +677,36 @@ function recoverSingleStep(
   }
 }
 
-function recoverSingleRun(run: JournalRunRecord, now: number): JournalRunRecord {
+async function recoverSingleRunAsync(
+  run: JournalRunRecord,
+  env: StackRuntimeEnv,
+  now: number,
+): Promise<JournalRunRecord> {
   if (run.status !== 'running') {
     return run
   }
-  let hadDispatched = false
-  const recoveredSteps = run.steps.map((step) => {
-    const recovered = recoverSingleStep(step, now)
-    if (recovered.hadDispatched) {
-      hadDispatched = true
+  let hadInFlight = false
+  const recoveredSteps: JournalStepRecord[] = []
+  for (const step of run.steps) {
+    const recovered = await recoverStepWithJournalStore(run, step, env, now)
+    if (recovered.hadInFlight) {
+      hadInFlight = true
     }
-    return recovered.step
-  })
-  if (hadDispatched) {
+    recoveredSteps.push(recovered.step)
+  }
+  if (hadInFlight) {
     return {
       ...run,
+      revision: createUniqueToken('txrev'),
       status: 'paused_unconfirmed',
       steps: recoveredSteps,
       updatedAt: now,
     }
   }
-  // Interrupted between steps before dispatching the next step: safe to pause for manual resume.
+  // Interrupted between steps before claiming the next step: safe to pause for manual resume.
   return {
     ...run,
+    revision: createUniqueToken('txrev'),
     status: 'paused_failed',
     updatedAt: now,
   }
@@ -478,26 +714,28 @@ function recoverSingleRun(run: JournalRunRecord, now: number): JournalRunRecord 
 
 /**
  * Recovers persisted journal runs after a reload or crash.
- * Any step that was `dispatched` transitions to `paused_unconfirmed` and NEVER auto-replays.
+ * Any step or sub-unit that was claimed (`pending` with `attemptId` or blocking in `JournalStore`)
+ * transitions to `uncertain` / `paused_unconfirmed` and NEVER auto-replays.
  */
 export async function recoverInterruptedRunsAsync(
   specId: string,
   env: StackRuntimeEnv,
 ): Promise<readonly JournalRunRecord[]> {
-  return withJournalMutex(specId, async () => {
+  return withJournalLock(specId, env, async () => {
     const existing = await readJournalRunsAsync(specId, env)
     if (existing.length === 0) {
       return []
     }
     const now = env.now()
     let mutated = false
-    const recovered = existing.map((run) => {
-      const next = recoverSingleRun(run, now)
+    const recovered: JournalRunRecord[] = []
+    for (const run of existing) {
+      const next = await recoverSingleRunAsync(run, env, now)
       if (next !== run) {
         mutated = true
       }
-      return next
-    })
+      recovered.push(next)
+    }
     if (mutated) {
       await writeJournalRunsAsync(specId, recovered, env)
     }
@@ -505,19 +743,65 @@ export async function recoverInterruptedRunsAsync(
   })
 }
 
-/** Upserts a single `JournalRunRecord` durably and returns the updated list. */
-export async function upsertJournalRunAsync(
+export interface CommitJournalRunOptions {
+  /**
+   * Required when updating an existing persisted run; must match the currently stored `revision`.
+   * Omit only when creating a brand-new run (`runId` not yet persisted).
+   */
+  readonly expectedRevision?: string | undefined
+}
+
+export interface CommitJournalRunResult {
+  readonly run: JournalRunRecord
+  readonly activeRuns: readonly JournalRunRecord[]
+}
+
+/**
+ * Atomically commits a `JournalRunRecord` under cross-tab Web Lock + compare-and-swap revision
+ * checking, eliminating last-writer-wins overwrites and concurrent double-dispatch.
+ */
+export async function commitJournalRunAsync(
   run: JournalRunRecord,
   env: StackRuntimeEnv,
-): Promise<readonly JournalRunRecord[]> {
-  return withJournalMutex(run.specId, async () => {
+  options?: CommitJournalRunOptions,
+): Promise<CommitJournalRunResult> {
+  return withJournalLock(run.specId, env, async () => {
     const existing = await readJournalRunsAsync(run.specId, env)
-    const found = existing.some((entry) => entry.runId === run.runId)
-    const next = found
-      ? existing.map((entry) => (entry.runId === run.runId ? run : entry))
-      : [...existing, run]
-    await writeJournalRunsAsync(run.specId, next, env)
-    return boundActiveRunsPreservingUnsettled(next)
+    const current = existing.find((entry) => entry.runId === run.runId)
+    const expectedRevision = options?.expectedRevision
+    if (current !== undefined) {
+      if (expectedRevision === undefined || current.revision !== expectedRevision) {
+        throw new AttemptConflictError(
+          `Revision mismatch while committing transaction run "${run.runId}".`,
+          {
+            scopeKey: run.runId,
+            expectedRevision,
+            actualRevision: current.revision,
+          },
+        )
+      }
+    } else if (expectedRevision !== undefined) {
+      throw new AttemptConflictError(
+        `Transaction run "${run.runId}" no longer exists for revision "${expectedRevision}".`,
+        {
+          scopeKey: run.runId,
+          expectedRevision,
+        },
+      )
+    }
+    const committed: JournalRunRecord = {
+      ...run,
+      revision: createUniqueToken('txrev'),
+    }
+    const next =
+      current !== undefined
+        ? existing.map((entry) => (entry.runId === committed.runId ? committed : entry))
+        : [...existing, committed]
+    await writeJournalRunsAsync(committed.specId, next, env)
+    return {
+      run: committed,
+      activeRuns: boundActiveRunsPreservingUnsettled(next),
+    }
   })
 }
 
@@ -542,15 +826,15 @@ export function updateJournalStep(
   }
 }
 
-/** Checks whether a run has any step or sub-unit in `unconfirmed` status requiring reconciliation. */
+/** Checks whether a run has any step or sub-unit in `uncertain` or in-flight `pending` status requiring reconciliation. */
 export function hasUnconfirmedJournalStep(run: JournalRunRecord): boolean {
   return (
     run.status === 'paused_unconfirmed' ||
     run.steps.some(
       (step) =>
-        step.status === 'unconfirmed' ||
-        step.subUnits?.some((u) => u.status === 'unconfirmed' || u.status === 'dispatched') ===
-          true,
+        step.status === 'uncertain' ||
+        isJournalStepInFlight(step) ||
+        step.subUnits?.some((u) => u.status === 'uncertain' || isJournalStepInFlight(u)) === true,
     )
   )
 }

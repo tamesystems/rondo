@@ -39,16 +39,14 @@ import {
 import { evaluateScanMatch } from './scan-match.ts'
 import { buildStackScopeKey, resolveStackScope } from './scope-key.ts'
 import {
-  clearBulkLedger,
-  clearBulkLedgerAsync,
   defaultStackRuntimeEnv,
   inspectMutationCheckpointSync,
   mutationCheckpointTokenKey,
   mutationCheckpointTokenOf,
-  readBulkLedger,
   readBulkLedgerAsync,
   readMutationCheckpointAsync,
   readWhileBulkIdle,
+  resolveBulkLedgerAsync,
   resolveMutationCheckpointAsync,
   type BulkLedgerRecord,
   type BulkRowOutcome,
@@ -2290,15 +2288,18 @@ export class StackSession {
   }
 
   async #checkBulkRecovery(specId: string, expectedEpoch: number): Promise<void> {
-    const recovered = await readWhileBulkIdle(
-      specId,
-      () => readBulkLedgerAsync(specId, this.#env),
-      this.#env,
-    )
+    let recovered: BulkLedgerRecord | undefined
+    try {
+      recovered = await readWhileBulkIdle(
+        specId,
+        () => readBulkLedgerAsync(specId, this.#env),
+        this.#env,
+      )
+    } catch {
+      return
+    }
     if (
       recovered !== undefined &&
-      (recovered.status === 'stopped' ||
-        matchesOwnerIdentity(recovered.ownerIdentity, this.#activeHostIdentity)) &&
       !this.#disposed &&
       this.#effectScopeId() === specId &&
       this.#sessionEpoch === expectedEpoch
@@ -2308,32 +2309,52 @@ export class StackSession {
     }
   }
 
-  dismissRecoveredBulk(): void {
-    const recovered = this.#recoveredBulk
-    const specId = this.#effectScopeId()
-    if (specId !== '' && recovered !== undefined) {
-      const current = readBulkLedger(specId, this.#env)
-      if (current !== undefined) {
-        if (current.revision !== undefined && current.revision === recovered.revision) {
-          clearBulkLedger(specId, this.#env)
-        }
-      } else {
-        void this.#clearMatchingBulkLedgerAsync(specId, recovered)
-      }
+  #maybeReleaseReconcilePhase(): void {
+    if (
+      sessionPhaseOf(this.#fsm) === 'reconciling' &&
+      this.#pendingReconcile === undefined &&
+      this.#recoveredBulk === undefined &&
+      !this.#journalRuns.some((run) => run.status === 'paused_unconfirmed')
+    ) {
+      this.#transitionPhase({ type: 'ACK_RECONCILE' })
     }
-    this.#recoveredBulk = undefined
-    this.#onChange()
   }
 
-  async #clearMatchingBulkLedgerAsync(specId: string, recovered: BulkLedgerRecord): Promise<void> {
-    const current = await readBulkLedgerAsync(specId, this.#env)
-    if (
-      current !== undefined &&
-      current.revision !== undefined &&
-      current.revision === recovered.revision
-    ) {
-      await clearBulkLedgerAsync(specId, this.#env)
+  async dismissRecoveredBulk(): Promise<boolean> {
+    const recovered = this.#recoveredBulk
+    const specId = this.#effectScopeId()
+    if (specId === '' || recovered === undefined) {
+      return false
     }
+    const expectedEpoch = this.#sessionEpoch
+    try {
+      await resolveBulkLedgerAsync({
+        ledger: recovered,
+        verdict: 'absent',
+        env: this.#env,
+      })
+    } catch (caught: unknown) {
+      if (this.#disposed || this.#sessionEpoch !== expectedEpoch) {
+        return false
+      }
+      const detail = caught instanceof Error ? caught.message : String(caught)
+      this.#notice = {
+        status: 'failure',
+        headline: 'Could not dismiss recovered batch notice',
+        guidance: `${detail} The batch lock stays active until resolved.`,
+      }
+      this.#onChange()
+      return false
+    }
+    if (this.#disposed || this.#sessionEpoch !== expectedEpoch) {
+      return false
+    }
+    if (this.#recoveredBulk === recovered) {
+      this.#recoveredBulk = undefined
+    }
+    this.#maybeReleaseReconcilePhase()
+    this.#onChange()
+    return true
   }
 
   dismissBulkSummary(): void {
@@ -3341,12 +3362,12 @@ export class StackSession {
       this.#onChange()
       return true
     }
-    if (this.#recoveredBulk?.status === 'stopped') {
+    if (this.#recoveredBulk !== undefined) {
       this.#notice = {
         status: 'unknown',
         headline: `Review stopped batch ${this.#recoveredBulk.label} before running ${label}`,
         guidance:
-          'An earlier batch stopped on an unconfirmed row. Review and dismiss the recovered batch notice before sending another write.',
+          'An earlier batch stopped or was interrupted with an unconfirmed row. Review and dismiss the recovered batch notice before sending another write.',
       }
       this.#onChange()
       return true
@@ -3829,6 +3850,8 @@ export class StackSession {
     specRef: StackSpec,
     e1Ref: EnterpriseOne,
     myRun: number,
+    scopeId: string,
+    ownerIdentity: string,
     item?: Record<string, unknown>,
   ): Promise<{ readonly status: JdeOutcomeStatus; readonly message: string }> {
     const { runStackScript } = await import('./script-runner.ts')
@@ -3837,6 +3860,9 @@ export class StackSession {
         spec: specRef,
         script,
         enterpriseOne: e1Ref,
+        env: this.#env,
+        scopeId,
+        ownerIdentity,
         item,
         getState: (path) => (path === undefined ? this.#state : readPath(this.#state, path)),
         setState: (key, value) => {
@@ -3884,7 +3910,16 @@ export class StackSession {
       unit,
       env: this.#env,
       beforeSend: () => !this.#disposed && myRun === this.#runSeq,
-      send: () => this.#invokeConfinedScript(script, specRef, e1Ref, myRun, item),
+      send: () =>
+        this.#invokeConfinedScript(
+          script,
+          specRef,
+          e1Ref,
+          myRun,
+          dispatchedScopeId,
+          dispatchedOwner,
+          item,
+        ),
       classify: (result) => result,
     })
     if (this.#disposed || myRun !== this.#runSeq) {
@@ -3960,7 +3995,15 @@ export class StackSession {
         item,
       )
     }
-    const result = await this.#invokeConfinedScript(script, specRef, e1Ref, myRun, item)
+    const result = await this.#invokeConfinedScript(
+      script,
+      specRef,
+      e1Ref,
+      myRun,
+      dispatchedScopeId,
+      dispatchedOwner,
+      item,
+    )
     if (this.#disposed || myRun !== this.#runSeq) {
       return false
     }

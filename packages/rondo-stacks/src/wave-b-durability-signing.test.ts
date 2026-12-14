@@ -53,6 +53,7 @@ function createTestRuntimeEnv(withJournalStore = false): {
     now: () => 1_770_000_000_000,
     locks: () => undefined,
     storage: () => storage,
+    mutationDurability: 'accept-best-effort',
     ...(withJournalStore ? { journalStore: createMemoryJournalStore() } : {}),
     setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
     clearTimeout: (handle) => globalThis.clearTimeout(handle),
@@ -167,12 +168,12 @@ describe('Wave B: unified fail-closed writes, host JournalStore fallback & Ed255
 
     const snap = session.snapshot
     expect(snap.pendingReconcile).toBeDefined()
-    expect(snap.pendingReconcile?.status).toBe('unknown')
+    expect(snap.pendingReconcile?.status).toBe('uncertain')
     expect(snap.notice?.status).toBe('unknown')
 
     // Checkpoint is durably stored in JournalStore
     const stored = await readMutationCheckpointAsync(spec.meta.id, env)
-    expect(stored?.status).toBe('unknown')
+    expect(stored?.status).toBe('uncertain')
 
     // Subsequent mutations are blocked until operator reconciles
     await session.runActions([{ type: 'callOrchestration', binding: 'mutateA', inputs: {} }])
@@ -193,7 +194,7 @@ describe('Wave B: unified fail-closed writes, host JournalStore fallback & Ed255
     const ok = await session.addNativeAttachmentNote('att-1', 'GT4211', ['1001'], 'Check pallet')
     expect(ok).toBe(false)
     expect(session.snapshot.pendingReconcile).toBeDefined()
-    expect(session.snapshot.pendingReconcile?.status).toBe('unknown')
+    expect(session.snapshot.pendingReconcile?.status).toBe('uncertain')
   })
 
   it('B.1: email summary timeout settles to unknown and creates pending reconcile gate', async () => {
@@ -212,7 +213,7 @@ describe('Wave B: unified fail-closed writes, host JournalStore fallback & Ed255
     })
     expect(ok).toBe(false)
     expect(session.snapshot.pendingReconcile).toBeDefined()
-    expect(session.snapshot.pendingReconcile?.status).toBe('unknown')
+    expect(session.snapshot.pendingReconcile?.status).toBe('uncertain')
   })
 
   it('B.1: unified reconcile gate blocks new mutations while a transaction run is paused_unconfirmed', async () => {
@@ -262,6 +263,7 @@ describe('Wave B: unified fail-closed writes, host JournalStore fallback & Ed255
       spec,
       script: script!,
       enterpriseOne: e1,
+      env: createTestRuntimeEnv(false).env,
       getState: () => ({}),
       setState: () => undefined,
       navigate: () => undefined,
@@ -290,7 +292,7 @@ describe('Wave B: unified fail-closed writes, host JournalStore fallback & Ed255
     )
 
     const recovered = await readMutationCheckpointAsync('legacy-app', env)
-    expect(recovered?.status).toBe('unknown')
+    expect(recovered?.status).toBe('uncertain')
     expect(recovered?.message).toBe('Legacy v0.1.0 uncertain checkpoint')
 
     const token = mutationCheckpointTokenOf(recovered!)

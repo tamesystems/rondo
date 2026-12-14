@@ -146,7 +146,7 @@ describe('Wave 3 single-mutation JournalStore durability & v0.1.0 disk upgrade',
       orchestration: 'ORCH_RELEASE_PO',
       label: 'Release Order',
       inputsSummary: 'OrderNumber=2041',
-      status: 'in-flight',
+      status: 'pending',
       message: 'Waiting for EnterpriseOne to confirm this update.',
       updatedAt: 1_749_999_000_000,
     })
@@ -222,7 +222,7 @@ describe('Wave 3 single-mutation JournalStore durability & v0.1.0 disk upgrade',
     await storage.setItem(key, '{corrupt-json')
     const quarantined = await readMutationCheckpointAsync('wave3-po-release', env)
     expect(quarantined).toBeDefined()
-    expect(quarantined?.status).toBe('unknown')
+    expect(quarantined?.status).toBe('quarantined')
 
     const store = createStackMutationJournalStore(env)
     const rawJournal = await store.read(key)
@@ -267,7 +267,7 @@ describe('Wave 3 single-mutation JournalStore durability & v0.1.0 disk upgrade',
     expect(strictRec?.schemaVersion).toBe(JOURNAL_RECORD_VERSION)
 
     const recovered = await readMutationCheckpointAsync('wave3-po-release', env)
-    expect(recovered?.status).toBe('unknown')
+    expect(recovered?.status).toBe('uncertain')
     expect(recovered?.orchestration).toBe('ORCH_RELEASE_PO')
   })
 })

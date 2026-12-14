@@ -116,7 +116,7 @@ describe('Wave 2-Pre (S2.1) & Wave 2.1: PreparedDispatchUnit and frozen checkpoi
       },
     ])
     expect(outcome).toBe('halted')
-    expect(session1.snapshot.pendingReconcile?.status).toBe('unknown')
+    expect(session1.snapshot.pendingReconcile?.status).toBe('uncertain')
     expect(session1.snapshot.pendingReconcile?.resolvedInputs).toEqual({
       orderNumber: '00045120',
       qty: '5',
@@ -131,7 +131,7 @@ describe('Wave 2-Pre (S2.1) & Wave 2.1: PreparedDispatchUnit and frozen checkpoi
     session1.setState('openLines', [])
 
     const persisted = await readMutationCheckpointAsync(spec.meta.id, env)
-    expect(persisted?.status).toBe('unknown')
+    expect(persisted?.status).toBe('uncertain')
     expect(persisted?.resolvedInputs).toEqual({ orderNumber: '00045120', qty: '5' })
     expect(persisted?.baselineRows?.[0]?.['item']).toBe('00240118')
 
@@ -198,7 +198,7 @@ describe('Wave 2-Pre (S2.1) & Wave 2.1: PreparedDispatchUnit and frozen checkpoi
       legacyRaw,
     )
     const cp = journalRecordToMutationCheckpoint('legacy-test', upgraded)
-    expect(cp?.status).toBe('unknown')
+    expect(cp?.status).toBe('uncertain')
     expect(cp?.inputsSummary).toBe('orderNumber=1')
     expect(cp?.resolvedInputs).toBeUndefined()
   })

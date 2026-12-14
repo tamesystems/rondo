@@ -370,6 +370,7 @@ function createFrame(options: {
     now: () => options.clock.now(),
     locks: () => options.locks.createForOwner(options.ownerId),
     storage: () => options.storage,
+    mutationDurability: 'accept-best-effort',
     setTimeout: (fn, ms) => options.clock.setTimeout(fn, ms),
     clearTimeout: (h) => options.clock.clearTimeout(h),
   }
@@ -401,7 +402,7 @@ function stepDismissAction(action: number, frame: SimFrame, onRecoverDismiss: ()
   const snap = frame.session.snapshot
   if (action === 4 && snap.recoveredBulk !== undefined) {
     onRecoverDismiss()
-    frame.session.dismissRecoveredBulk()
+    void frame.session.dismissRecoveredBulk()
   } else if (action === 5 && snap.bulkSummary !== undefined) {
     frame.session.dismissBulkSummary()
   }
@@ -503,7 +504,10 @@ export async function runStackSimulation(seed: number, ticks = 40): Promise<Simu
     // Invariant 3: Whenever a live bulk dispatches, storage must not hold a stopped or foreign ledger.
     const ledger = readBulkLedger(SIM_STACK.meta.id, frame.env)
     const blocked =
-      ledger !== undefined && (ledger.ownerId !== frame.ownerId || ledger.status === 'stopped')
+      ledger !== undefined &&
+      (ledger.ownerId !== frame.ownerId ||
+        ledger.status === 'uncertain' ||
+        ledger.status === 'quarantined')
     expect(
       blocked,
       `[SEED=${seed} tick=${clock.tick}] Frame ${frame.ownerId} dispatched bulk while unacknowledged ledger existed!`,

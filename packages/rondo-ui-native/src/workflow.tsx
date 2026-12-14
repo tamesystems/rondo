@@ -2,7 +2,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { BackHandler, Modal, ScrollView, StyleSheet, Text, View } from 'react-native'
 
-import type { OfflineQueueEntry } from '@tamesystems/rondo-stacks/core'
+import { isOfflineConflictStatus, type OfflineQueueEntry } from '@tamesystems/rondo-stacks/core'
 
 import {
   FullWidthActions,
@@ -681,17 +681,23 @@ export interface OfflineOutboxPanelProps {
 }
 
 function offlineEntryTone(status: OfflineQueueEntry['status']): NativeTone {
-  if (status === 'conflict') {
+  if (isOfflineConflictStatus(status)) {
     return 'danger'
   }
-  return status === 'syncing' ? 'info' : 'warning'
+  return status === 'pending' ? 'info' : 'warning'
 }
 
 function offlineEntryLabel(status: OfflineQueueEntry['status']): string {
-  if (status === 'conflict') {
-    return 'Conflict'
+  if (status === 'rejected') {
+    return 'Rejected'
   }
-  return status === 'syncing' ? 'Syncing' : 'Queued'
+  if (status === 'uncertain') {
+    return 'Unconfirmed'
+  }
+  if (status === 'quarantined') {
+    return 'Quarantined'
+  }
+  return status === 'pending' ? 'Syncing' : 'Queued'
 }
 
 function buildOfflineSummary(
@@ -814,7 +820,7 @@ export function OfflineOutboxPanel({
   if (isOnline && entries.length === 0) {
     return null
   }
-  const conflictCount = entries.filter((e) => e.status === 'conflict').length
+  const conflictCount = entries.filter((e) => isOfflineConflictStatus(e.status)).length
   const pendingCount = entries.length - conflictCount
   const summary = buildOfflineSummary(isOnline, pendingCount, conflictCount)
 

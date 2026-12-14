@@ -246,8 +246,8 @@ export const MUTANTS: Mutant[] = [
   {
     name: 'stacks: session does not stop bulk on unknown',
     file: 'packages/rondo-stacks/src/session-bulk.ts',
-    find: "if (res.status === 'unknown') {\n      const stoppedLedger",
-    replace: 'if (false) {\n      const stoppedLedger',
+    find: "  if (res.kind === 'uncertain') {",
+    replace: '  if (false) {',
   },
   {
     name: 'stacks: session overwrites unacknowledged ledger',
@@ -264,9 +264,8 @@ export const MUTANTS: Mutant[] = [
   {
     name: 'stacks: session ignores OutcomeUnknownError in bulk',
     file: 'packages/rondo-stacks/src/session-bulk.ts',
-    find: "const status: JdeOutcomeStatus = caught instanceof OutcomeUnknownError ? 'unknown' : 'failure'\n    host.recordActivity({\n      orchestration: binding.name,\n      label: bulk.label,",
-    replace:
-      "const status: JdeOutcomeStatus = 'failure'\n    host.recordActivity({\n      orchestration: binding.name,\n      label: bulk.label,",
+    find: '      isRejectedError: (error) => !(error instanceof OutcomeUnknownError),',
+    replace: '      isRejectedError: () => true,',
   },
   {
     name: 'stacks: session ignores busy Web Lock',
@@ -395,21 +394,21 @@ export const MUTANTS: Mutant[] = [
   {
     name: 'offline: flush skips unresolved conflict head-of-line barrier',
     file: 'packages/rondo-stacks/src/offline-queue.ts',
-    find: "    const head = live.find((item) => item.status === 'conflict' || item.status === 'queued')\n    if (head === undefined || head.status === 'conflict') {",
+    find: "    const head = live.find(\n      (item) => isOfflineConflictStatus(item.status) || item.status === 'queued',\n    )\n    if (head === undefined || isOfflineConflictStatus(head.status)) {",
     replace:
       "    const head = live.find((item) => item.status === 'queued')\n    if (head === undefined) {",
   },
   {
     name: 'offline: flush drops uncertain unknown JDE reply as success',
     file: 'packages/rondo-stacks/src/offline-queue.ts',
-    find: "if (result.status === 'success') {",
-    replace: "if (result.status !== 'failure') {",
+    find: "  if (result.status === 'success') {",
+    replace: "  if (result.status !== 'failure') {",
   },
   {
     name: 'offline: flush continues past new conflict instead of halting FIFO',
     file: 'packages/rondo-stacks/src/offline-queue.ts',
-    find: '    const updated = live.map((item) => (item.id === dispatching.id ? conflicted : item))',
-    replace: '    const updated = live.filter((item) => item.id !== dispatching.id)',
+    find: '    const updated = live.map((item) => (item.id === pending.id ? settled : item))',
+    replace: '    const updated = live.filter((item) => item.id !== pending.id)',
   },
   // --- Ignition Perspective SCADA OPC-UA tag quality safety invariants ---
   {
@@ -436,8 +435,9 @@ export const MUTANTS: Mutant[] = [
   {
     name: 'phase20: crash recovery treats dispatched Saga step as safe paused_failed',
     file: 'packages/rondo-stacks/src/mutation-journal.ts',
-    find: "  if (hadDispatched) {\n    return {\n      ...run,\n      status: 'paused_unconfirmed',",
-    replace: "  if (hadDispatched) {\n    return {\n      ...run,\n      status: 'paused_failed',",
+    find: "  if (hadInFlight) {\n    return {\n      ...run,\n      revision: createUniqueToken('txrev'),\n      status: 'paused_unconfirmed',",
+    replace:
+      "  if (hadInFlight) {\n    return {\n      ...run,\n      revision: createUniqueToken('txrev'),\n      status: 'paused_failed',",
   },
   {
     name: 'phase20: approval role authority bypassed',
@@ -479,14 +479,14 @@ export const MUTANTS: Mutant[] = [
   {
     name: 'wave0: offline queue skips pre-dispatch persistence before execute',
     file: 'packages/rondo-stacks/src/offline-queue.ts',
-    find: "    const updated = live.map((item) => (item.id === head.id ? dispatching : item))\n    await writeOfflineQueueAsync(specId, updated, env)\n    return { kind: 'claimed', entry: dispatching }",
+    find: '    const updated = live.map((item) => (item.id === entry.id ? pending : item))\n    await writeOfflineQueueAsync(specId, updated, env)\n    return pending',
     replace:
-      "    const updated = live.map((item) => (item.id === head.id ? dispatching : item))\n    void updated\n    return { kind: 'claimed', entry: dispatching }",
+      '    const updated = live.map((item) => (item.id === entry.id ? pending : item))\n    void updated\n    return pending',
   },
   {
     name: 'wave0: offline queue reload leaves interrupted dispatching entry active',
     file: 'packages/rondo-stacks/src/offline-queue.ts',
-    find: "  if (entry.status === 'dispatching' || entry.status === 'syncing') {",
+    find: "  if (entry.status === 'pending') {",
     replace: '  if (false) {',
   },
   {
@@ -531,9 +531,9 @@ export const MUTANTS: Mutant[] = [
   {
     name: 'wave3: mutation checkpoint discards quarantined corrupt record',
     file: 'packages/rondo-stacks/src/mutation-checkpoint-journal.ts',
-    find: '  if (record === null || !isBlockingStatus(record.status)) {',
+    find: '  record: JournalRecord<MutationCheckpointPayload, undefined> | null,\n): MutationCheckpoint | undefined {\n  if (record === null || !isBlockingStatus(record.status)) {',
     replace:
-      "  if (record === null || record.status === 'quarantined' || !isBlockingStatus(record.status)) {",
+      "  record: JournalRecord<MutationCheckpointPayload, undefined> | null,\n): MutationCheckpoint | undefined {\n  if (record === null || record.status === 'quarantined' || !isBlockingStatus(record.status)) {",
   },
   {
     name: 'waveA: session startup hydration uses runSeq instead of sessionEpoch',
@@ -551,27 +551,28 @@ export const MUTANTS: Mutant[] = [
   {
     name: 'waveA: transaction post-reply settlement error halts as paused_failed',
     file: 'packages/rondo-stacks/src/transaction-runner.ts',
-    find: '    return haltStepRun(\n      dispatched,\n      stepIndex,\n      true,\n      `EnterpriseOne confirmed this step, but saving the local journal failed (${detail}). Verify in JD Edwards before continuing.`,',
+    find: '    return haltStepRun(\n      dispatchedRun,\n      stepIndex,\n      true,\n      `EnterpriseOne confirmed this step, but saving the local journal failed (${detail}). Verify in JD Edwards before continuing.`,',
     replace:
-      '    return haltStepRun(\n      dispatched,\n      stepIndex,\n      false,\n      `EnterpriseOne confirmed this step, but saving the local journal failed (${detail}). Verify in JD Edwards before continuing.`,',
+      '    return haltStepRun(\n      dispatchedRun,\n      stepIndex,\n      false,\n      `EnterpriseOne confirmed this step, but saving the local journal failed (${detail}). Verify in JD Edwards before continuing.`,',
   },
   {
     name: 'waveA: executeJournalRun dispatches step already marked dispatched',
     file: 'packages/rondo-stacks/src/transaction-runner.ts',
-    find: "    if (stepRec?.status === 'dispatched' || hasDispatchedUnit) {",
-    replace: '    if (false) {',
+    find: "      (stepRec !== undefined &&\n        (stepRec.status === 'uncertain' || isJournalStepInFlight(stepRec))) ||\n      hasInFlightUnit",
+    replace: '      false',
   },
   {
     name: 'waveA: offline queue settle ignores newly enqueued items by reading stale snapshot',
     file: 'packages/rondo-stacks/src/offline-queue.ts',
-    find: '    const remainingAfterSuccess = live.filter((item) => item.id !== dispatching.id)',
+    find: '    const remainingAfterSuccess = live.filter((item) => item.id !== pending.id)',
     replace: '    const remainingAfterSuccess: readonly OfflineQueueEntry[] = []',
   },
   {
     name: 'waveA: writeMutationCheckpointAsync clears unresolved journal record before claim',
     file: 'packages/rondo-stacks/src/bulk-recovery.ts',
-    find: '    if (existing !== null && isBlockingStatus(existing.status)) {\n      throw new AttemptConflictError(',
-    replace: '    if (false && existing !== null) {\n      throw new AttemptConflictError(',
+    find: "    if (existing !== null && isBlockingStatus(existing.status)) {\n      throw new AttemptConflictError(\n        'Cannot claim a new mutation checkpoint while an unresolved checkpoint exists.',",
+    replace:
+      "    if (false && existing !== null) {\n      throw new AttemptConflictError(\n        'Cannot claim a new mutation checkpoint while an unresolved checkpoint exists.',",
   },
   {
     name: 'waveA: hydrateStoredDraft overwrites stale fingerprint with server baseline',

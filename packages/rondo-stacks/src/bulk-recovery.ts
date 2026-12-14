@@ -3,6 +3,7 @@ import {
   isBlockingStatus,
   reconcileAttempt,
   type JournalRecord,
+  type JournalRecordStatus,
   type JournalStore,
 } from '@tamesystems/durable-effects'
 import { describeError } from '@tamesystems/rondo-host'
@@ -12,13 +13,17 @@ import type { JdeOutcomeStatus } from './classify.ts'
 import type { StackTagBridge } from './ignition-tags.ts'
 import type { LabelPrinterDriver } from './label-print.ts'
 import {
+  bulkLedgerScopeKey,
   createBrowserJournalStore,
   createStackMutationJournalStore,
   createUniqueToken,
+  decodeBulkLedgerJournal,
   decodeMutationCheckpointJournal,
+  journalRecordToBulkLedger,
   journalRecordToMutationCheckpoint,
   MUTATION_CHECKPOINT_PREFIX,
   mutationCheckpointScopeKey,
+  type BulkLedgerPayload,
   type MutationCheckpointPayload,
 } from './mutation-checkpoint-journal.ts'
 import type { ScriptSupportResult } from './script-capabilities.ts'
@@ -26,12 +31,12 @@ import type { StackSignalBridge } from './signal-stream.ts'
 import type { TableColumnSpec } from './spec.ts'
 import { downloadTableCsv, type FileExportHandler } from './table-utils.ts'
 
-// Multi-tab mutual exclusion (Web Locks) and sessionStorage recovery ledger for Stack bulk actions.
-// All host effects (locks, storage, clock, timers) go through `StackRuntimeEnv` so both real
-// browsers and deterministic simulation tests share the exact same protocol code.
+// Multi-tab mutual exclusion (Web Locks) and durable recovery checkpoints for Stack mutations and
+// bulk actions backed by `@tamesystems/durable-effects`. All host effects (locks, storage, clock,
+// timers) go through `StackRuntimeEnv` so browsers, mobile, Ignition, and deterministic simulation
+// tests share the exact same protocol code.
 
 const LOCK_PREFIX = 'e1-stacks.bulk.'
-const LEDGER_PREFIX = 'e1-stacks.bulk-ledger.'
 const LOCK_TIMEOUT_MS = 2_000
 
 export type BulkLockResult<T> =
@@ -57,11 +62,11 @@ function isPromiseLike<T>(value: T | Promise<T>): value is Promise<T> {
   return typeof value === 'object' && value !== null && 'then' in value
 }
 
-function ignoreAsyncError(result: void | Promise<void>): void {
-  if (isPromiseLike(result)) {
-    result.catch(() => undefined)
-  }
-}
+/** Blocking subset of `@tamesystems/durable-effects` `JournalRecordStatus`. */
+export type BlockingJournalStatus = Extract<
+  JournalRecordStatus,
+  'pending' | 'uncertain' | 'quarantined'
+>
 
 /** Explicit host policy governing whether mutations may run on `'best-effort'` journal storage. */
 export type StackMutationDurabilityPolicy = 'strict' | 'accept-best-effort'
@@ -96,7 +101,14 @@ export interface StackRuntimeEnv {
 
 export interface BulkLedgerRecord {
   readonly ownerId: string
+  /** Canonical durable journal scope key owning this bulk ledger. */
+  readonly scopeKey?: string | undefined
+  /** Collision-resistant attempt ID bound to the claimed durable record. */
+  readonly attemptId?: string | undefined
+  /** Compare-and-swap revision token required to settle, reconcile, or clear this ledger. */
   readonly revision?: string | undefined
+  /** True when this blocking ledger originated from a quarantined corrupt journal record. */
+  readonly quarantined?: boolean | undefined
   readonly ownerIdentity?: string | undefined
   readonly specId: string
   readonly label: string
@@ -104,7 +116,7 @@ export interface BulkLedgerRecord {
   readonly completed: number
   readonly succeeded: number
   readonly failed: number
-  readonly status: 'running' | 'stopped'
+  readonly status: BlockingJournalStatus
   readonly message: string
   readonly updatedAt: number
 }
@@ -149,7 +161,7 @@ export interface MutationCheckpoint {
   readonly baselineRows?: readonly Readonly<Record<string, unknown>>[] | undefined
   /** Frozen read-only reconciliation query inputs captured BEFORE dispatch (used by Check JDE). */
   readonly reconcileInputs?: Readonly<Record<string, unknown>> | undefined
-  readonly status: 'in-flight' | 'unknown'
+  readonly status: BlockingJournalStatus
   readonly message: string
   readonly updatedAt: number
 }
@@ -288,147 +300,234 @@ export async function readWhileBulkIdle<T>(
   }
 }
 
-function ledgerKey(specId: string): string {
-  return `${LEDGER_PREFIX}${specId}`
+function bulkLedgerPayloadOf(record: BulkLedgerRecord): BulkLedgerPayload {
+  return {
+    ownerId: record.ownerId,
+    ...(record.ownerIdentity !== undefined && record.ownerIdentity !== ''
+      ? { ownerIdentity: record.ownerIdentity }
+      : {}),
+    specId: record.specId,
+    label: record.label,
+    total: record.total,
+    completed: record.completed,
+    succeeded: record.succeeded,
+    failed: record.failed,
+  }
 }
 
-function withBulkLedgerRevision(record: BulkLedgerRecord): BulkLedgerRecord {
-  return record.revision !== undefined && record.revision !== ''
-    ? record
-    : { ...record, revision: createUniqueToken('bl') }
+/** Extracts the immutable `(scopeKey, attemptId, revision)` claim token from a bulk ledger. */
+export function bulkLedgerTokenOf(ledger: BulkLedgerRecord): MutationCheckpointToken | undefined {
+  const { scopeKey, attemptId, revision } = ledger
+  if (
+    typeof scopeKey !== 'string' ||
+    scopeKey.trim() === '' ||
+    typeof attemptId !== 'string' ||
+    attemptId.trim() === '' ||
+    typeof revision !== 'string' ||
+    revision.trim() === ''
+  ) {
+    return undefined
+  }
+  return { scopeKey, attemptId, revision }
 }
 
-export function writeBulkLedger(
+async function claimBulkLedgerInJournalStore(
+  store: JournalStore,
+  scopeKey: string,
   record: BulkLedgerRecord,
-  env: StackRuntimeEnv = DEFAULT_ENV,
-): void {
-  const storage = env.storage()
-  if (storage === undefined) {
-    return
-  }
-  try {
-    ignoreAsyncError(
-      storage.setItem(ledgerKey(record.specId), JSON.stringify(withBulkLedgerRevision(record))),
-    )
-  } catch {
-    // Quota or private-browsing failures must never block an active JDE batch.
-  }
+): Promise<JournalRecord<BulkLedgerPayload, undefined>> {
+  const attemptId = record.attemptId?.trim() || createUniqueToken('bl-att')
+  return store.claim<BulkLedgerPayload, undefined>({
+    scopeKey,
+    attemptId,
+    nextRevision: createUniqueToken('bl-rev'),
+    payload: bulkLedgerPayloadOf(record),
+    stepIndex: 0,
+    steps: [],
+    message: record.message,
+    nowMs: record.updatedAt,
+  })
 }
 
+async function settleUncertainBulkLedgerInJournalStore(
+  store: JournalStore,
+  scopeKey: string,
+  existing: JournalRecord<BulkLedgerPayload, undefined> | null,
+  record: BulkLedgerRecord,
+): Promise<JournalRecord<BulkLedgerPayload, undefined>> {
+  if (existing !== null && existing.status === 'pending') {
+    return store.settle<BulkLedgerPayload, undefined>({
+      scopeKey,
+      attemptId: record.attemptId ?? existing.attemptId,
+      expectedRevision: record.revision ?? existing.revision,
+      nextRevision: createUniqueToken('bl-rev'),
+      status: 'uncertain',
+      message: record.message,
+      nowMs: record.updatedAt,
+    })
+  }
+  if (existing !== null && isBlockingStatus(existing.status)) {
+    return existing
+  }
+  if (existing !== null) {
+    await store.clear(scopeKey, existing.revision)
+  }
+  const claimed = await claimBulkLedgerInJournalStore(store, scopeKey, record)
+  return store.settle<BulkLedgerPayload, undefined>({
+    scopeKey,
+    attemptId: claimed.attemptId,
+    expectedRevision: claimed.revision,
+    nextRevision: createUniqueToken('bl-rev'),
+    status: 'uncertain',
+    message: record.message,
+    nowMs: record.updatedAt,
+  })
+}
+
+/**
+ * Persists a bulk recovery ledger record through the unified `JournalStore` authority and returns
+ * the committed `BulkLedgerRecord` carrying its `(scopeKey, attemptId, revision)` claim token.
+ * Fails closed on quota/storage errors or existing blocking claims instead of swallowing them.
+ */
 export async function writeBulkLedgerAsync(
   record: BulkLedgerRecord,
   env: StackRuntimeEnv = DEFAULT_ENV,
-): Promise<void> {
-  const storage = env.storage()
-  if (storage === undefined) {
-    return
+): Promise<BulkLedgerRecord> {
+  const store = createStackMutationJournalStore(env)
+  const scopeKey = record.scopeKey?.trim() || bulkLedgerScopeKey(record.specId)
+  const existing = await store.read<BulkLedgerPayload, undefined>(scopeKey)
+  let saved: JournalRecord<BulkLedgerPayload, undefined>
+  if (record.status === 'pending') {
+    if (existing !== null && isBlockingStatus(existing.status)) {
+      throw new AttemptConflictError(
+        'Cannot claim a new bulk ledger while an unresolved batch record exists.',
+        {
+          scopeKey,
+          existingAttemptId: existing.attemptId,
+          existingStatus: existing.status,
+          actualRevision: existing.revision,
+        },
+      )
+    }
+    if (existing !== null) {
+      await store.clear(scopeKey, existing.revision)
+    }
+    saved = await claimBulkLedgerInJournalStore(store, scopeKey, record)
+  } else {
+    saved = await settleUncertainBulkLedgerInJournalStore(store, scopeKey, existing, record)
   }
-  try {
-    await storage.setItem(ledgerKey(record.specId), JSON.stringify(withBulkLedgerRevision(record)))
-  } catch {
-    // Quota or storage errors must never block an active JDE batch.
-  }
+  return (
+    journalRecordToBulkLedger(record.specId, saved) ?? {
+      ...record,
+      scopeKey: saved.scopeKey,
+      attemptId: saved.attemptId,
+      revision: saved.revision,
+    }
+  )
 }
 
-export function clearBulkLedger(specId: string, env: StackRuntimeEnv = DEFAULT_ENV): void {
-  const storage = env.storage()
-  if (storage === undefined) {
-    return
-  }
-  try {
-    ignoreAsyncError(storage.removeItem(ledgerKey(specId)))
-  } catch {
-    // Ignore storage errors on cleanup.
-  }
-}
-
-export async function clearBulkLedgerAsync(
-  specId: string,
+/**
+ * Revision-checked bulk ledger clear. Requires the exact `(scopeKey, attemptId, revision)` token
+ * and fails closed with `AttemptConflictError` / `CheckpointWriteError` on mismatch or I/O error.
+ */
+export async function clearBulkLedgerByTokenAsync(
+  token: MutationCheckpointToken,
   env: StackRuntimeEnv = DEFAULT_ENV,
 ): Promise<void> {
-  const storage = env.storage()
-  if (storage === undefined) {
-    return
-  }
-  try {
-    await storage.removeItem(ledgerKey(specId))
-  } catch {
-    // Ignore storage errors on cleanup.
-  }
+  const store = createStackMutationJournalStore(env)
+  await store.clear(token.scopeKey, token.revision)
 }
 
-function hasLedgerNumbers(candidate: Partial<BulkLedgerRecord>): boolean {
-  return (
-    typeof candidate.total === 'number' &&
-    typeof candidate.completed === 'number' &&
-    typeof candidate.succeeded === 'number' &&
-    typeof candidate.failed === 'number' &&
-    typeof candidate.updatedAt === 'number'
-  )
+export interface ResolveBulkLedgerOptions {
+  readonly ledger: BulkLedgerRecord
+  readonly verdict?: 'confirmed' | 'absent' | undefined
+  readonly message?: string | undefined
+  readonly env?: StackRuntimeEnv | undefined
 }
 
-function hasLedgerStrings(candidate: Partial<BulkLedgerRecord>): boolean {
-  return (
-    typeof candidate.ownerId === 'string' &&
-    typeof candidate.specId === 'string' &&
-    typeof candidate.label === 'string' &&
-    typeof candidate.message === 'string'
-  )
-}
-
-function isLedgerRecord(raw: unknown): raw is BulkLedgerRecord {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
-    return false
+/**
+ * Resolves an unresolved or quarantined `BulkLedgerRecord` strictly bound to its immutable
+ * `(scopeKey, attemptId, revision)` claim token via `@tamesystems/durable-effects` `reconcileAttempt`.
+ */
+export async function resolveBulkLedgerAsync(options: ResolveBulkLedgerOptions): Promise<{
+  readonly resolved: true
+  readonly record: JournalRecord<BulkLedgerPayload, unknown> | null
+}> {
+  const env = options.env ?? DEFAULT_ENV
+  const token = bulkLedgerTokenOf(options.ledger)
+  if (token === undefined) {
+    throw new AttemptConflictError(
+      'Cannot resolve bulk ledger without an immutable (scopeKey, attemptId, revision) token.',
+      {
+        scopeKey: options.ledger.scopeKey ?? bulkLedgerScopeKey(options.ledger.specId),
+      },
+    )
   }
-  const candidate = raw as Partial<BulkLedgerRecord>
-  return (
-    hasLedgerStrings(candidate) &&
-    (candidate.status === 'running' || candidate.status === 'stopped') &&
-    hasLedgerNumbers(candidate)
-  )
+  const store = createStackMutationJournalStore(env)
+  if (options.ledger.status === 'quarantined' || options.ledger.quarantined === true) {
+    await store.clear(token.scopeKey, token.revision)
+    return { resolved: true, record: null }
+  }
+  const verdict = options.verdict ?? 'absent'
+  const reconciled = await reconcileAttempt<BulkLedgerPayload, unknown>({
+    store,
+    scopeKey: token.scopeKey,
+    attemptId: token.attemptId,
+    expectedRevision: token.revision,
+    allowBestEffortMutations: env.mutationDurability === 'accept-best-effort',
+    releaseMode: verdict === 'absent' ? 'clear' : 'reject',
+    clock: env.now,
+    createId: () => createUniqueToken('bl-rev'),
+    reconciler: async () => ({
+      verdict,
+      message: options.message ?? 'Operator acknowledged bulk recovery notice.',
+    }),
+  })
+  if (verdict === 'confirmed' && reconciled.record !== null) {
+    try {
+      await store.clear(token.scopeKey, reconciled.record.revision)
+    } catch {
+      // Settled `confirmed` records are non-blocking.
+    }
+  }
+  return { resolved: true, record: reconciled.record }
 }
 
-function parseLedgerJson(raw: string | null): BulkLedgerRecord | undefined {
-  if (raw === null) {
-    return undefined
-  }
-  try {
-    const parsed: unknown = JSON.parse(raw)
-    return isLedgerRecord(parsed) ? parsed : undefined
-  } catch {
-    return undefined
-  }
-}
-
+/**
+ * Reads a synchronously persisted bulk ledger from `env.storage()` when no async `JournalStore`
+ * is configured. Propagates storage read errors instead of failing open.
+ */
 export function readBulkLedger(
   specId: string,
   env: StackRuntimeEnv = DEFAULT_ENV,
 ): BulkLedgerRecord | undefined {
+  if (env.journalStore !== undefined) {
+    return undefined
+  }
   const storage = env.storage()
   if (storage === undefined) {
     return undefined
   }
-  try {
-    const raw = storage.getItem(ledgerKey(specId))
-    return isPromiseLike(raw) ? undefined : parseLedgerJson(raw)
-  } catch {
+  const raw = storage.getItem(bulkLedgerScopeKey(specId))
+  if (isPromiseLike(raw)) {
+    raw.catch(() => undefined)
     return undefined
   }
+  const journal = decodeBulkLedgerJournal(bulkLedgerScopeKey(specId), raw)
+  return journalRecordToBulkLedger(specId, journal)
 }
 
+/**
+ * Reads the persisted bulk ledger through the unified `JournalStore` authority.
+ * Propagates storage read errors rather than swallowing them as `undefined`.
+ */
 export async function readBulkLedgerAsync(
   specId: string,
   env: StackRuntimeEnv = DEFAULT_ENV,
 ): Promise<BulkLedgerRecord | undefined> {
-  const storage = env.storage()
-  if (storage === undefined) {
-    return undefined
-  }
-  try {
-    return parseLedgerJson(await storage.getItem(ledgerKey(specId)))
-  } catch {
-    return undefined
-  }
+  const store = createStackMutationJournalStore(env)
+  const record = await store.read<BulkLedgerPayload, undefined>(bulkLedgerScopeKey(specId))
+  return journalRecordToBulkLedger(specId, record)
 }
 
 function mutationKey(specId: string): string {
@@ -536,7 +635,7 @@ async function writeMutationCheckpointToJournalStore(
 ): Promise<JournalRecord<MutationCheckpointPayload, undefined>> {
   const scopeKey = record.scopeKey?.trim() || mutationCheckpointScopeKey(record.specId)
   const existing = await store.read<MutationCheckpointPayload, undefined>(scopeKey)
-  if (record.status === 'in-flight') {
+  if (record.status === 'pending') {
     if (existing !== null && isBlockingStatus(existing.status)) {
       throw new AttemptConflictError(
         'Cannot claim a new mutation checkpoint while an unresolved checkpoint exists.',
@@ -619,7 +718,7 @@ export async function resolveMutationCheckpointAsync(
     )
   }
   const store = createStackMutationJournalStore(env)
-  if (options.checkpoint.quarantined === true) {
+  if (options.checkpoint.status === 'quarantined' || options.checkpoint.quarantined === true) {
     await store.clear(token.scopeKey, token.revision)
     return { resolved: true, record: null }
   }

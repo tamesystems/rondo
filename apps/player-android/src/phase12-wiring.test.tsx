@@ -56,6 +56,7 @@ function createMemoryRuntimeEnv(storage: StackStorage, ownerId = 'device-1'): St
     now: () => Date.now(),
     locks: () => undefined,
     storage: () => storage,
+    mutationDurability: 'accept-best-effort',
     setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
     clearTimeout: (handle) => globalThis.clearTimeout(handle),
   }

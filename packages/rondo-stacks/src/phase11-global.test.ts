@@ -37,6 +37,7 @@ function createMemoryEnv(
     },
     locks: () => undefined,
     storage: () => storage,
+    mutationDurability: 'accept-best-effort',
     setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
     clearTimeout: (h) => globalThis.clearTimeout(h),
     labelPrinter: {
@@ -219,7 +220,7 @@ describe('Phase 11 global localization, ZPL label printing, opt-in offline queue
     expect(firstSync.conflicts).toBe(1)
     expect(deliveredItems).toEqual(['ITEM-OK'])
     const conflictEntry = session.snapshot.offlineQueue[0]
-    expect(conflictEntry?.status).toBe('conflict')
+    expect(conflictEntry?.status).toBe('rejected')
     expect(conflictEntry?.lastError).toContain('Lot on QA hold')
 
     // Operator resolves hold in JDE, explicitly retries conflicted entry, and sync succeeds!

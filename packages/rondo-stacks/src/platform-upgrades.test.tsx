@@ -14,6 +14,7 @@ import {
   buildOrchestrationPayload,
   checkScriptRuntimeSupport,
   computeChartSeries,
+  createMemoryStackRuntimeEnv,
   detectReplyShape,
   evaluatePredicate,
   lintStackSpec,
@@ -489,7 +490,7 @@ describe('Core platform upgrades: session lifecycle (onChange, validations, guar
       { type: 'callOrchestration', binding: 'approve', inputs: { ORDER: { $state: 'order' } } },
     ])
     expect(calls).toHaveLength(1)
-    expect(session1.snapshot.pendingReconcile?.status).toBe('unknown')
+    expect(session1.snapshot.pendingReconcile?.status).toBe('uncertain')
 
     // Follow-up write is blocked until operator acknowledges reconciliation
     failWithUnknown = false
@@ -552,6 +553,7 @@ describe('Core platform upgrades: session lifecycle (onChange, validations, guar
       spec,
       script: spec.scripts!.runAll!,
       enterpriseOne,
+      env: createMemoryStackRuntimeEnv(),
       getState: () => ({}),
       setState: () => {},
       navigate: () => {},

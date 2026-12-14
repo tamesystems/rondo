@@ -1,12 +1,22 @@
+import { isBlockingStatus, reconcileAttempt } from '@tamesystems/durable-effects'
 import { OutcomeUnknownError, type EnterpriseOne } from '@tamesystems/rondo-host'
 
-import { holdStackBulkLock } from './bulk-recovery.ts'
+import { holdStackBulkLock, type StackRuntimeEnv } from './bulk-recovery.ts'
 import { classifyJdeMutationOutcome, type JdeOutcomeStatus } from './classify.ts'
 import {
+  createStackMutationJournalStore,
+  createUniqueToken,
+} from './mutation-checkpoint-journal.ts'
+import {
+  commitJournalRunAsync,
+  isJournalStepInFlight,
+  transactionBlobScopeKey,
+  transactionStepScopeKey,
+  transactionSubUnitScopeKey,
   updateJournalStep,
-  upsertJournalRunAsync,
   type JournalBlobRef,
   type JournalRunRecord,
+  type JournalStepRecord,
 } from './mutation-journal.ts'
 import {
   discardOfflineEntryAsync,
@@ -32,6 +42,99 @@ import {
 } from './transaction-runner.ts'
 
 // Internal durable multi-step transactions (Sagas) & FIFO offline outbox controller.
+
+async function reconcileStepScopeInJournalStore(options: {
+  readonly scopeKey: string
+  readonly attemptId?: string | undefined
+  readonly revision?: string | undefined
+  readonly verdict: 'confirmed' | 'absent'
+  readonly message: string
+  readonly env: StackRuntimeEnv
+}): Promise<void> {
+  const store = createStackMutationJournalStore(options.env)
+  const existing = await store.read(options.scopeKey)
+  if (existing === null || !isBlockingStatus(existing.status)) {
+    return
+  }
+  if (existing.status === 'quarantined') {
+    await store.clear(existing.scopeKey, options.revision ?? existing.revision)
+    return
+  }
+  const attemptId = options.attemptId ?? existing.attemptId
+  const expectedRevision = options.revision ?? existing.revision
+  const reconciled = await reconcileAttempt({
+    store,
+    scopeKey: options.scopeKey,
+    attemptId,
+    expectedRevision,
+    allowBestEffortMutations: options.env.mutationDurability === 'accept-best-effort',
+    releaseMode: options.verdict === 'absent' ? 'clear' : 'reject',
+    clock: options.env.now,
+    createId: () => createUniqueToken('txr-rev'),
+    reconciler: async () => ({
+      verdict: options.verdict,
+      message: options.message,
+    }),
+  })
+  if (options.verdict === 'confirmed' && reconciled.record !== null) {
+    try {
+      await store.clear(options.scopeKey, reconciled.record.revision)
+    } catch {
+      // Settled `confirmed` records are non-blocking.
+    }
+  }
+}
+
+async function reconcileStepClaimsAsync(
+  run: JournalRunRecord,
+  step: JournalStepRecord,
+  verdict: 'confirmed' | 'absent',
+  message: string,
+  env: StackRuntimeEnv,
+): Promise<void> {
+  if (step.subUnits !== undefined) {
+    for (const unit of step.subUnits) {
+      if (unit.status !== 'uncertain' && !isJournalStepInFlight(unit)) {
+        continue
+      }
+      const scopeKey =
+        unit.scopeKey ??
+        transactionSubUnitScopeKey(run.specId, run.runId, step.stepId, unit.unitKey)
+      await reconcileStepScopeInJournalStore({
+        scopeKey,
+        attemptId: unit.attemptId,
+        revision: unit.revision,
+        verdict,
+        message,
+        env,
+      })
+    }
+    return
+  }
+  if (step.kind === 'mediaUpload') {
+    for (const ref of run.blobRefs) {
+      if (ref.stepId !== step.stepId || ref.uploaded) {
+        continue
+      }
+      await reconcileStepScopeInJournalStore({
+        scopeKey: transactionBlobScopeKey(run.specId, run.runId, step.stepId, ref.blobId),
+        verdict,
+        message,
+        env,
+      })
+    }
+    return
+  }
+  const scopeKey = step.scopeKey ?? transactionStepScopeKey(run.specId, run.runId, step.stepId)
+  await reconcileStepScopeInJournalStore({
+    scopeKey,
+    attemptId: step.attemptId,
+    revision: step.revision,
+    verdict,
+    message,
+    env,
+  })
+}
 
 function buildTransactionHooks(
   host: SessionControllerHost,
@@ -68,7 +171,7 @@ function buildTransactionHooks(
       host.setStateRecord({ ...host.getState(), [stateKey]: value })
     },
     onRunUpdated: (run: JournalRunRecord, activeRuns: readonly JournalRunRecord[]) => {
-      if (run.steps.some((step) => step.kind === 'freshness' && step.status === 'succeeded')) {
+      if (run.steps.some((step) => step.kind === 'freshness' && step.status === 'confirmed')) {
         host.clearOfflineSnapshotGuard()
       }
       host.setJournalRuns(activeRuns)
@@ -129,14 +232,15 @@ async function queueTransactionOffline(
     initialStatus: 'queued',
     now: host.env.now(),
   })
-  host.setJournalRuns(await upsertJournalRunAsync(queued, host.env))
+  const committed = await commitJournalRunAsync(queued, host.env)
+  host.setJournalRuns(committed.activeRuns)
   host.setNotice({
     status: 'success',
     headline: `Queued ${tx.label} offline`,
     guidance: `Saved ${tx.steps.length} step(s) and ${blobRefs.length} attachment(s) locally for sync when back online.`,
   })
   host.notify()
-  return queued
+  return committed.run
 }
 
 async function executeTransactionNow(
@@ -200,10 +304,20 @@ export async function runSessionTransaction(
   return executeTransactionNow(host, spec, transactionId, tx, e1, runId, blobRefs)
 }
 
-export async function resumeSessionJournalRun(
+function hasAnyBlockingStep(run: JournalRunRecord): boolean {
+  return run.steps.some(
+    (step) =>
+      isJournalStepInFlight(step) ||
+      step.status === 'uncertain' ||
+      step.subUnits?.some((u) => isJournalStepInFlight(u) || u.status === 'uncertain') === true,
+  )
+}
+
+function findResumableRun(
   host: SessionControllerHost,
   runId: string,
-): Promise<JournalRunRecord | undefined> {
+  requiredStatus: 'paused_failed' | 'paused_unconfirmed',
+) {
   const spec = host.getSpec()
   const e1 = host.getEnterpriseOne()
   const run = host.getJournalRuns().find((entry) => entry.runId === runId)
@@ -214,25 +328,45 @@ export async function resumeSessionJournalRun(
     e1 === undefined ||
     run === undefined ||
     tx === undefined ||
-    run.status !== 'paused_failed' ||
-    run.steps.some(
-      (step) =>
-        step.status === 'dispatched' ||
-        step.subUnits?.some((u) => u.status === 'dispatched' || u.status === 'unconfirmed') ===
-          true,
-    )
+    run.status !== requiredStatus
   ) {
     return undefined
   }
+  return { spec, e1, run, tx }
+}
+
+export async function resumeSessionJournalRun(
+  host: SessionControllerHost,
+  runId: string,
+): Promise<JournalRunRecord | undefined> {
+  const target = findResumableRun(host, runId, 'paused_failed')
+  if (target === undefined || hasAnyBlockingStep(target.run)) {
+    return undefined
+  }
+  const { spec, e1, run, tx } = target
   host.setBusy(true)
   host.notify()
   try {
-    const finalRun = await executeJournalRun(
+    const committed = await commitJournalRunAsync(
       { ...run, status: 'running', updatedAt: host.env.now() },
+      host.env,
+      { expectedRevision: run.revision },
+    )
+    host.setJournalRuns(committed.activeRuns)
+    const finalRun = await executeJournalRun(
+      committed.run,
       buildTransactionHooks(host, spec, tx, e1),
     )
     reportJournalRunResult(host, finalRun)
     return finalRun
+  } catch (caught: unknown) {
+    const detail = caught instanceof Error ? caught.message : String(caught)
+    host.setNotice({
+      status: 'failure',
+      headline: `Could not resume ${run.label}`,
+      guidance: detail,
+    })
+    return undefined
   } finally {
     host.setBusy(false)
     host.notify()
@@ -247,12 +381,15 @@ function buildResolvedUnconfirmedRun(
 ): JournalRunRecord {
   const step = run.steps[run.currentStepIndex]
   if (resolution === 'confirmed-succeeded' && step !== undefined) {
-    if (step.subUnits !== undefined && step.subUnits.some((u) => u.status === 'unconfirmed')) {
+    if (
+      step.subUnits !== undefined &&
+      step.subUnits.some((u) => u.status === 'uncertain' || isJournalStepInFlight(u))
+    ) {
       const nextSubUnits = step.subUnits.map((u) =>
-        u.status === 'unconfirmed'
+        u.status === 'uncertain' || isJournalStepInFlight(u)
           ? {
               ...u,
-              status: 'succeeded' as const,
+              status: 'confirmed' as const,
               message: 'Confirmed in JD Edwards by operator.',
               updatedAt: now,
             }
@@ -263,6 +400,8 @@ function buildResolvedUnconfirmedRun(
         run.currentStepIndex,
         {
           status: 'pending',
+          attemptId: undefined,
+          revision: undefined,
           subUnits: nextSubUnits,
           message: 'Operator confirmed unconfirmed unit.',
         },
@@ -277,7 +416,10 @@ function buildResolvedUnconfirmedRun(
     return updateJournalStep(
       run,
       run.currentStepIndex,
-      { status: 'succeeded', message: 'Confirmed in JD Edwards by operator.' },
+      {
+        status: 'confirmed',
+        message: 'Confirmed in JD Edwards by operator.',
+      },
       { status: 'running', currentStepIndex: run.currentStepIndex + 1, stepOutputs },
       now,
     )
@@ -285,10 +427,12 @@ function buildResolvedUnconfirmedRun(
   const retrySubUnits =
     step?.subUnits !== undefined
       ? step.subUnits.map((u) =>
-          u.status === 'unconfirmed'
+          u.status === 'uncertain' || isJournalStepInFlight(u)
             ? {
                 ...u,
                 status: 'pending' as const,
+                attemptId: undefined,
+                revision: undefined,
                 message: 'Operator confirmed absent in JDE; retrying unit.',
                 updatedAt: now,
               }
@@ -300,6 +444,8 @@ function buildResolvedUnconfirmedRun(
     run.currentStepIndex,
     {
       status: 'pending',
+      attemptId: undefined,
+      revision: undefined,
       ...(retrySubUnits !== undefined ? { subUnits: retrySubUnits } : {}),
       message: 'Operator confirmed absent in JDE; retrying step.',
     },
@@ -314,27 +460,42 @@ export async function resolveSessionUnconfirmedJournalStep(
   resolution: 'confirmed-succeeded' | 'explicit-retry',
   confirmedOutput?: unknown,
 ): Promise<JournalRunRecord | undefined> {
-  const spec = host.getSpec()
-  const e1 = host.getEnterpriseOne()
-  const run = host.getJournalRuns().find((entry) => entry.runId === runId)
-  const tx = run !== undefined ? spec?.transactions?.[run.transactionId] : undefined
-  if (
-    host.isDisposed() ||
-    spec === undefined ||
-    e1 === undefined ||
-    run === undefined ||
-    tx === undefined ||
-    run.status !== 'paused_unconfirmed'
-  ) {
+  const target = findResumableRun(host, runId, 'paused_unconfirmed')
+  if (target === undefined) {
     return undefined
   }
-  const nextRun = buildResolvedUnconfirmedRun(run, resolution, host.env.now(), confirmedOutput)
+  const { spec, e1, run, tx } = target
+  const verdict = resolution === 'confirmed-succeeded' ? 'confirmed' : 'absent'
+  const reason =
+    resolution === 'confirmed-succeeded'
+      ? 'Confirmed in JD Edwards by operator.'
+      : 'Operator confirmed absent in JDE; releasing lock for explicit retry.'
   host.setBusy(true)
   host.notify()
   try {
-    const finalRun = await executeJournalRun(nextRun, buildTransactionHooks(host, spec, tx, e1))
+    const activeStep = run.steps[run.currentStepIndex]
+    if (activeStep !== undefined) {
+      await reconcileStepClaimsAsync(run, activeStep, verdict, reason, host.env)
+    }
+    const nextRun = buildResolvedUnconfirmedRun(run, resolution, host.env.now(), confirmedOutput)
+    const committed = await commitJournalRunAsync(nextRun, host.env, {
+      expectedRevision: run.revision,
+    })
+    host.setJournalRuns(committed.activeRuns)
+    const finalRun = await executeJournalRun(
+      committed.run,
+      buildTransactionHooks(host, spec, tx, e1),
+    )
     reportJournalRunResult(host, finalRun)
     return finalRun
+  } catch (caught: unknown) {
+    const detail = caught instanceof Error ? caught.message : String(caught)
+    host.setNotice({
+      status: 'failure',
+      headline: `Could not resolve unconfirmed step for ${run.label}`,
+      guidance: detail,
+    })
+    return undefined
   } finally {
     host.setBusy(false)
     host.notify()
@@ -349,18 +510,27 @@ export async function discardSessionJournalRun(
   if (run === undefined) {
     return
   }
+  for (const step of run.steps) {
+    await reconcileStepClaimsAsync(
+      run,
+      step,
+      'absent',
+      'Operator discarded transaction run after verifying JD Edwards.',
+      host.env,
+    )
+  }
   const blobStore = resolveBlobStore(host.env)
   for (const ref of run.blobRefs) {
     if (!ref.uploaded) {
       await blobStore.remove(ref.blobId)
     }
   }
-  host.setJournalRuns(
-    await upsertJournalRunAsync(
-      { ...run, status: 'discarded', updatedAt: host.env.now() },
-      host.env,
-    ),
+  const committed = await commitJournalRunAsync(
+    { ...run, status: 'discarded', updatedAt: host.env.now() },
+    host.env,
+    { expectedRevision: run.revision },
   )
+  host.setJournalRuns(committed.activeRuns)
   host.notify()
 }
 
@@ -382,8 +552,14 @@ export async function syncSessionQueuedTransactions(
       if (tx === undefined) {
         continue
       }
-      const finalRun = await executeJournalRun(
+      const committed = await commitJournalRunAsync(
         { ...run, status: 'running', updatedAt: host.env.now() },
+        host.env,
+        { expectedRevision: run.revision },
+      )
+      host.setJournalRuns(committed.activeRuns)
+      const finalRun = await executeJournalRun(
+        committed.run,
         buildTransactionHooks(host, spec, tx, e1),
       )
       results.push(finalRun)
@@ -453,7 +629,7 @@ export async function enqueueSessionOfflineMutation(
   }
   const resolvedInputs = resolveInputs(inputs, host.context(item))
   const payload = buildOrchestrationPayload(binding, resolvedInputs)
-  const entryId = `oq-${host.env.now()}-${host.nextActivitySeq()}`
+  const entryId = createUniqueToken('oq')
   const ownerIdentity = host.getActiveHostIdentity()
   const nextQueue = await enqueueOfflineMutationAsync(
     {

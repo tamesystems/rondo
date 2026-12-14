@@ -117,7 +117,7 @@ function renderPendingReconcileOverlay(
   }
   const { reconcileCheck } = snap
   const title =
-    checkpoint.status === 'in-flight'
+    checkpoint.status === 'pending'
       ? `Previous "${checkpoint.label}" was interrupted`
       : `Confirm "${checkpoint.label}" in JD Edwards`
   const baseMsg = `${checkpoint.message} (${checkpoint.orchestration}: ${checkpoint.inputsSummary}).`

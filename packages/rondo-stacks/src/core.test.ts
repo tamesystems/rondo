@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from 'vite-plus/test'
 
 import {
   applyJargonLabelsToColumns,
-  clearBulkLedger,
+  bulkLedgerTokenOf,
+  clearBulkLedgerByTokenAsync,
   classifyJdeOutcome,
   createStarterStack,
   defaultStackRuntimeEnv,
@@ -627,7 +628,7 @@ describe('platform-neutral Phase 1 adapters (async storage, saved queries, file 
       client: {
         async invoke() {
           const persisted = await readMutationCheckpointAsync(spec.meta.id, env)
-          events.push(persisted?.status === 'in-flight' ? 'checkpoint-ready' : 'missing')
+          events.push(persisted?.status === 'pending' ? 'checkpoint-ready' : 'missing')
           throw new Error('dropped')
         },
       },
@@ -683,6 +684,7 @@ describe('platform-neutral Phase 1 adapters (async storage, saved queries, file 
       ...defaultStackRuntimeEnv('android-bulk'),
       storage: () => storage,
       locks: () => undefined,
+      mutationDurability: 'accept-best-effort',
     }
     const spec: StackSpec = {
       version: 1,
@@ -713,9 +715,11 @@ describe('platform-neutral Phase 1 adapters (async storage, saved queries, file 
     )
     await settled
     const ledger = await readBulkLedgerAsync(spec.meta.id, env)
-    expect(ledger?.status).toBe('stopped')
+    expect(ledger?.status).toBe('uncertain')
     session.dispose()
-    clearBulkLedger(spec.meta.id, env)
+    const token = ledger ? bulkLedgerTokenOf(ledger) : undefined
+    expect(token).toBeDefined()
+    await clearBulkLedgerByTokenAsync(token!, env)
   })
 
   it('supports injected storage for saved queries and table view prefs without window.localStorage', () => {

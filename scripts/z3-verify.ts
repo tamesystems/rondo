@@ -525,7 +525,7 @@ function buildCompareScenario(
     inputsSummary: 'DOCO=1001',
     ...(attemptedCount > 0 ? { resolvedInputs: { items: attemptedRows } } : {}),
     baselineRows,
-    status: 'unknown',
+    status: 'uncertain',
     message: 'Unconfirmed timeout',
     updatedAt: 1000,
   }

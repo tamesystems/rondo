@@ -9,7 +9,7 @@ import {
   type StackStorage,
 } from './bulk-recovery.ts'
 import { lintStackSpec } from './lint.ts'
-import { upsertJournalRunAsync } from './mutation-journal.ts'
+import { commitJournalRunAsync } from './mutation-journal.ts'
 import {
   enqueueOfflineMutationAsync,
   flushOfflineQueueAsync,
@@ -49,6 +49,7 @@ function createAsyncEnv(options?: {
     now: () => 1_700_000_000_000,
     locks: () => undefined,
     storage: () => storage,
+    mutationDurability: 'accept-best-effort',
     setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
     clearTimeout: (h) => globalThis.clearTimeout(h),
     ...(options?.journalStore !== undefined ? { journalStore: options.journalStore } : {}),
@@ -137,7 +138,7 @@ describe('Wave A P0 safety & integrity invariants', () => {
         orchestration: 'ORCH_POST',
         label: 'Post Update',
         inputsSummary: 'Order=1001',
-        status: 'unknown',
+        status: 'uncertain',
         message: 'Previous write unconfirmed.',
         updatedAt: 100,
       },
@@ -168,10 +169,15 @@ describe('Wave A P0 safety & integrity invariants', () => {
       initialStatus: 'running',
       now: 100,
     })
-    await upsertJournalRunAsync(
+    await commitJournalRunAsync(
       {
         ...txRun,
-        steps: txRun.steps.map((s) => ({ ...s, status: 'dispatched' as const, attempts: 1 })),
+        steps: txRun.steps.map((s) => ({
+          ...s,
+          status: 'pending' as const,
+          attemptId: 'att-1',
+          attempts: 1,
+        })),
       },
       env,
     )
@@ -210,7 +216,7 @@ describe('Wave A P0 safety & integrity invariants', () => {
         orchestration: 'ORCH_POST',
         label: 'Post Update',
         inputsSummary: 'Order=1001',
-        status: 'unknown',
+        status: 'uncertain',
         message: 'User A unconfirmed write.',
         updatedAt: 100,
       },
@@ -252,13 +258,9 @@ describe('Wave A P0 safety & integrity invariants', () => {
   })
 
   it('A.3: transaction post-reply settlement write failure halts as paused_unconfirmed and refuses double-dispatch', async () => {
-    let writeCount = 0
     const { env } = createAsyncEnv({
-      failOnSet: () => {
-        writeCount += 1
-        // Write 1 is `dispatched` pre-checkpoint (succeeds); write 2 is `succeeded` settlement (fails).
-        return writeCount === 2
-      },
+      failOnSet: (key, value) =>
+        key.startsWith('e1-stacks.mutation-journal.') && value.includes('"confirmed"'),
     })
     const spec = makeBaseSpec({
       cards: [{ id: 'main', title: 'Main', blocks: [] }],
@@ -303,7 +305,12 @@ describe('Wave A P0 safety & integrity invariants', () => {
     })
     const forcedDispatched = {
       ...dispatchedRun,
-      steps: dispatchedRun.steps.map((s) => ({ ...s, status: 'dispatched' as const, attempts: 1 })),
+      steps: dispatchedRun.steps.map((s) => ({
+        ...s,
+        status: 'pending' as const,
+        attemptId: 'att-forced',
+        attempts: 1,
+      })),
     }
     const { env: cleanEnv } = createAsyncEnv()
     const invoke2 = vi.fn(async () => ({ jde__status: 'SUCCESS' }))
@@ -385,7 +392,7 @@ describe('Wave A P0 safety & integrity invariants', () => {
           orchestration: 'ORCH_POST',
           label: 'Post Update',
           inputsSummary: 'Order=1001',
-          status: 'in-flight',
+          status: 'pending',
           message: 'Sending',
           updatedAt: 100,
         },
@@ -409,7 +416,7 @@ describe('Wave A P0 safety & integrity invariants', () => {
         orchestration: 'ORCH_POST',
         label: 'Post Update',
         inputsSummary: 'Order=1001',
-        status: 'unknown',
+        status: 'uncertain',
         message: 'Timed out',
         updatedAt: 100,
       },
@@ -423,7 +430,7 @@ describe('Wave A P0 safety & integrity invariants', () => {
           orchestration: 'ORCH_POST',
           label: 'Post Update',
           inputsSummary: 'Order=1002',
-          status: 'in-flight',
+          status: 'pending',
           message: 'Retry without reconcile',
           updatedAt: 200,
         },

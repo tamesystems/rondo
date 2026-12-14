@@ -132,7 +132,7 @@ describe('R5.2: immutable claim tokens, active-ownership reconcile guard, and li
         orchestration: 'ORCH_POST_RECEIPT',
         label: 'Post Receipt',
         inputsSummary: 'OrderNumber=ORD-100',
-        status: 'unknown',
+        status: 'uncertain',
         message: 'Timed out',
         updatedAt: 1_750_000_000_000,
       },
@@ -159,7 +159,7 @@ describe('R5.2: immutable claim tokens, active-ownership reconcile guard, and li
         orchestration: 'ORCH_POST_RECEIPT',
         label: 'Post Receipt',
         inputsSummary: 'OrderNumber=ORD-100',
-        status: 'unknown',
+        status: 'uncertain',
         message: 'Timed out again',
         updatedAt: 1_750_000_000_000,
       },
@@ -212,14 +212,14 @@ describe('R5.2: immutable claim tokens, active-ownership reconcile guard, and li
     await sent
 
     const livePending = await readMutationCheckpointAsync(spec.meta.id, env)
-    expect(livePending?.status).toBe('in-flight')
+    expect(livePending?.status).toBe('pending')
     expect(mutationCheckpointTokenOf(livePending!)).toBeDefined()
 
     // While the mutation is still actively dispatching, reconcileAttempt MUST reject with AttemptConflictError.
     await expect(
       resolveMutationCheckpointAsync({ checkpoint: livePending!, verdict: 'absent', env }),
     ).rejects.toBeInstanceOf(AttemptConflictError)
-    expect((await readMutationCheckpointAsync(spec.meta.id, env))?.status).toBe('in-flight')
+    expect((await readMutationCheckpointAsync(spec.meta.id, env))?.status).toBe('pending')
 
     releaseWrite({ jde__status: 'SUCCESS' })
     expect(await inFlight).toBe('completed')
@@ -435,7 +435,7 @@ describe('R5.2: immutable claim tokens, active-ownership reconcile guard, and li
         orchestration: 'ORCH_POST_RECEIPT',
         label: 'Post Receipt',
         inputsSummary: 'OrderNumber=ORD-100',
-        status: 'unknown',
+        status: 'uncertain',
         message: 'User A unconfirmed write',
         updatedAt: 1_750_000_000_000,
       },

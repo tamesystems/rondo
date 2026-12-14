@@ -491,7 +491,7 @@ function renderRecoveredBulkBanner(
     return null
   }
   const headline =
-    recovered.status === 'stopped'
+    recovered.status === 'uncertain'
       ? `Previous "${recovered.label}" stopped at row ${recovered.completed} of ${recovered.total}`
       : `Previous "${recovered.label}" was interrupted (${recovered.completed} of ${recovered.total} rows processed)`
   const guidance =
@@ -571,7 +571,7 @@ function formatReconcileCopy(
 ): { readonly headline: string; readonly guidance: string } {
   const bindingLabel = spec.orchestrations[checkpoint.bindingKey]?.label ?? checkpoint.label
   const headline =
-    checkpoint.status === 'in-flight'
+    checkpoint.status === 'pending'
       ? `Previous "${bindingLabel}" was interrupted before EnterpriseOne replied`
       : `Confirm "${bindingLabel}" in JD Edwards before continuing`
   const baseGuidance =
@@ -775,7 +775,9 @@ function renderRuntimeBanners(options: {
           })
         },
       })}
-      {renderRecoveredBulkBanner(snap.recoveredBulk, () => session.dismissRecoveredBulk())}
+      {renderRecoveredBulkBanner(snap.recoveredBulk, () => {
+        void session.dismissRecoveredBulk()
+      })}
       {renderJournalRunsBanner({
         runs: snap.journalRuns,
         session,

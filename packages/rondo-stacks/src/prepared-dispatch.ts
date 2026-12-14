@@ -221,7 +221,7 @@ function buildFallbackUnknownCheckpoint(
     mappedPayload: unit.mappedPayload,
     ...(unit.baselineRows !== undefined ? { baselineRows: unit.baselineRows } : {}),
     ...(unit.reconcileInputs !== undefined ? { reconcileInputs: unit.reconcileInputs } : {}),
-    status: 'unknown',
+    status: 'uncertain',
     message,
     updatedAt: nowMs,
   }

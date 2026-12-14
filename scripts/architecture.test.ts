@@ -994,10 +994,13 @@ function checkClaimTokenAuthority(mcjSource: string, bulkSource: string): string
     'export function clearMutationCheckpoint(',
     'export async function clearMutationCheckpointAsync(',
     'export function writeMutationCheckpoint(',
+    'export function writeBulkLedger(',
+    'export function clearBulkLedger(',
+    'export async function clearBulkLedgerAsync(',
   ]) {
     if (bulkSource.includes(forbidden)) {
       failures.push(
-        `packages/rondo-stacks/src/bulk-recovery.ts: blind scope-only mutation checkpoint API "${forbidden}" is forbidden (require immutable (scopeKey, attemptId, revision) tokens)`,
+        `packages/rondo-stacks/src/bulk-recovery.ts: blind scope-only or error-swallowing API "${forbidden}" is forbidden (require immutable (scopeKey, attemptId, revision) tokens via JournalStore)`,
       )
     }
   }
@@ -1019,10 +1022,39 @@ function checkClaimTokenAuthority(mcjSource: string, bulkSource: string): string
       `${sessionPath}: recovered bulk dismissal must compare revision tokens, never updatedAt timestamps`,
     )
   }
-  if (/matchesOwnerIdentity\(\s*(?:syncCheckpoint|checkpoint)\.ownerIdentity/.test(sessionSource)) {
-    failures.push(
-      `${sessionPath}: matchesOwnerIdentity must never hide a blocking MutationCheckpoint on the active JournalStore scopeKey`,
+  if (
+    /matchesOwnerIdentity\(\s*(?:syncCheckpoint|checkpoint|recovered)\.ownerIdentity/.test(
+      sessionSource,
     )
+  ) {
+    failures.push(
+      `${sessionPath}: matchesOwnerIdentity must never hide a blocking checkpoint or bulk ledger on the active JournalStore scopeKey`,
+    )
+  }
+  return failures
+}
+
+function checkDurableConvergenceAuthority(): string[] {
+  const failures: string[] = []
+  const journalSource = readFileSync('packages/rondo-stacks/src/mutation-journal.ts', 'utf8')
+  if (journalSource.includes('upsertJournalRunAsync')) {
+    failures.push(
+      'packages/rondo-stacks/src/mutation-journal.ts: last-writer-wins upsertJournalRunAsync is forbidden (use revision-checked commitJournalRunAsync)',
+    )
+  }
+  const convergedDispatchers: readonly { readonly file: string; readonly required: string }[] = [
+    { file: 'packages/rondo-stacks/src/session-bulk.ts', required: 'runDurableEffect' },
+    { file: 'packages/rondo-stacks/src/transaction-runner.ts', required: 'runDurableEffect' },
+    { file: 'packages/rondo-stacks/src/transaction-foreach.ts', required: 'runDurableEffect' },
+    { file: 'packages/rondo-stacks/src/offline-queue.ts', required: 'runDurableEffect' },
+    { file: 'packages/rondo-stacks/src/script-runner.ts', required: 'dispatchPreparedMutation' },
+  ]
+  for (const { file, required } of convergedDispatchers) {
+    if (!readFileSync(file, 'utf8').includes(required)) {
+      failures.push(
+        `${file}: mutation path must route through @tamesystems/durable-effects (${required})`,
+      )
+    }
   }
   return failures
 }
@@ -1068,6 +1100,7 @@ function checkJournalStoreAuthority(): string[] {
     )
   }
   failures.push(...checkClaimTokenAuthority(mcjSource, bulkSource))
+  failures.push(...checkDurableConvergenceAuthority())
   const dispatchPath = 'packages/rondo-stacks/src/prepared-dispatch.ts'
   const dispatchSource = readFileSync(dispatchPath, 'utf8')
   if (/allowBestEffortMutations\s*:\s*store\.durability\b/.test(dispatchSource)) {

@@ -11,8 +11,8 @@ import {
   parseStackSpec,
   StackRenderer,
   StackSession,
+  commitJournalRunAsync,
   updateJournalStep,
-  upsertJournalRunAsync,
   type StackRuntimeEnv,
   type StackSpec,
 } from './index.ts'
@@ -54,6 +54,7 @@ function createDurableTestEnv(): {
       },
     }),
     blobStore: () => blobStore,
+    mutationDurability: 'accept-best-effort',
     setTimeout: (fn, ms) => setTimeout(fn, ms),
     clearTimeout: (h) => clearTimeout(h),
   }
@@ -366,11 +367,11 @@ describe('Phase 20 Wave 2 — Durable client Sagas, $step.* chaining, and offlin
     const crashed = updateJournalStep(
       initial,
       0,
-      { status: 'dispatched', attempts: 1 },
+      { status: 'pending', attemptId: 'crash-att-1', attempts: 1 },
       { status: 'running', currentStepIndex: 0 },
       env.now(),
     )
-    await upsertJournalRunAsync(crashed, env)
+    await commitJournalRunAsync(crashed, env)
 
     const invoked: string[] = []
     const e1: EnterpriseOne = {
@@ -391,7 +392,7 @@ describe('Phase 20 Wave 2 — Durable client Sagas, $step.* chaining, and offlin
     // Zero automatic replay on reload; halted safely in paused_unconfirmed
     expect(invoked).toEqual([])
     expect(session.snapshot.journalRuns[0]?.status).toBe('paused_unconfirmed')
-    expect(session.snapshot.journalRuns[0]?.steps[0]?.status).toBe('unconfirmed')
+    expect(session.snapshot.journalRuns[0]?.steps[0]?.status).toBe('uncertain')
 
     // Operator checks JDE, confirms Step 1 posted, and advances cleanly to Step 2 only
     await session.resolveUnconfirmedJournalStep('run-crashed', 'confirmed-succeeded')

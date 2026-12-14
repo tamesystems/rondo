@@ -187,7 +187,7 @@ describe('Wave 2.2: Unified compare primitive (freshness guard + bounded read-ba
       },
     ])
     expect(writeCalls).toBe(1)
-    expect(session.snapshot.pendingReconcile?.status).toBe('unknown')
+    expect(session.snapshot.pendingReconcile?.status).toBe('uncertain')
 
     // Case A: Baseline 10 -> live 5 (decreasedBy 5) => confirmed evidence, still locked until operator unlocks!
     await session.checkPendingReconcile()
@@ -219,7 +219,7 @@ describe('Wave 2.2: Unified compare primitive (freshness guard + bounded read-ba
         orchestration: 'ORCH_POST_RECEIPT',
         label: 'Post',
         inputsSummary: 'qty=5',
-        status: 'unknown',
+        status: 'uncertain',
         message: 'Timeout',
         updatedAt: 1,
       },

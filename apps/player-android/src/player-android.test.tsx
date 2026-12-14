@@ -142,7 +142,7 @@ describe('Android Player durable SQLite StackRuntimeEnv', () => {
         orchestration: 'ORCH_INVENTORY_TRANSFER',
         label: 'Post Transfer',
         inputsSummary: 'Item=4012, Qty=5',
-        status: 'in-flight',
+        status: 'pending',
         message: 'Awaiting JD Edwards confirmation.',
         updatedAt: Date.now(),
       },

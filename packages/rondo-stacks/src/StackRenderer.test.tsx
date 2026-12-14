@@ -469,6 +469,7 @@ describe('StackRenderer', () => {
       <StackRenderer
         spec={spec}
         urlSearch="?branch=99"
+        runtimeEnv={createMemoryStackRuntimeEnv()}
         enterpriseOne={{ client, user: { userId: 'BAUSER', environment: 'JDV920' } }}
       />,
     )
@@ -613,19 +614,23 @@ describe('StackRenderer', () => {
   })
 
   it('recovers interrupted bulk ledger, retries failed rows only, and runs onSuccess table refresh', async () => {
-    const { writeBulkLedger } = await import('./bulk-recovery.ts')
-    writeBulkLedger({
-      ownerId: 'previous-tab',
-      specId: 'durable-bulk-spec',
-      label: 'Approve selected',
-      total: 4,
-      completed: 2,
-      succeeded: 2,
-      failed: 0,
-      status: 'running',
-      message: 'Interrupted mid-run.',
-      updatedAt: Date.now(),
-    })
+    const { writeBulkLedgerAsync } = await import('./bulk-recovery.ts')
+    const runtimeEnv = createMemoryStackRuntimeEnv('bulk-ui-test')
+    await writeBulkLedgerAsync(
+      {
+        ownerId: 'previous-tab',
+        specId: 'durable-bulk-spec',
+        label: 'Approve selected',
+        total: 4,
+        completed: 2,
+        succeeded: 2,
+        failed: 0,
+        status: 'pending',
+        message: 'Interrupted mid-run.',
+        updatedAt: Date.now(),
+      },
+      runtimeEnv,
+    )
 
     let failSecondRowOnce = true
     const { client, calls } = createFakeOrchestrationClient(async ({ orchestration, payload }) => {
@@ -708,6 +713,7 @@ describe('StackRenderer', () => {
     root.render(
       <StackRenderer
         spec={spec}
+        runtimeEnv={runtimeEnv}
         enterpriseOne={{ client, user: { userId: 'BAUSER', environment: 'JDV920' } }}
       />,
     )
@@ -719,6 +725,7 @@ describe('StackRenderer', () => {
     // Recovered ledger banner shown on mount & dismissible
     expect(container.textContent).toContain('was interrupted (2 of 4 rows processed)')
     clickButton(container, 'Dismiss recovery notice')
+    await flushMicrotasks()
     root.flush()
     expect(container.textContent).not.toContain('was interrupted')
 
@@ -838,6 +845,7 @@ describe('StackRenderer', () => {
 
     // Acknowledge recovery notice, then retry failed rows: ONLY R1 is sent, NEVER R2!
     clickButton(container, 'Dismiss recovery notice')
+    await flushMicrotasks()
     root.flush()
     clickButton(container, 'Retry failed rows (1)')
     await flushMicrotasks()
