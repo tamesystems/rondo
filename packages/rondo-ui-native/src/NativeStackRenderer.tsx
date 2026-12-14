@@ -422,9 +422,13 @@ function renderSessionOverlays(
   )
 }
 
-function useNoticeFeedback(notice: StackSessionSnapshot['notice']): void {
+function useNoticeFeedback(
+  notice: StackSessionSnapshot['notice'],
+  lastFeedback: StackSessionSnapshot['lastFeedback'],
+): void {
   const feedback = useOperatorFeedback()
   const lastNoticeRef = useRef<string | undefined>(undefined)
+  const lastEventIdRef = useRef<number | undefined>(undefined)
 
   useEffect(() => {
     const sig = notice ? `${notice.status}:${notice.headline}:${notice.guidance}` : undefined
@@ -437,6 +441,17 @@ function useNoticeFeedback(notice: StackSessionSnapshot['notice']): void {
     }
     lastNoticeRef.current = sig
   }, [feedback, notice])
+
+  useEffect(() => {
+    if (lastFeedback === undefined || lastFeedback.id === lastEventIdRef.current) {
+      return
+    }
+    lastEventIdRef.current = lastFeedback.id
+    feedback.notify(lastFeedback.tone === 'success' ? 'success' : 'error')
+    if (lastFeedback.speak && feedback.speak) {
+      feedback.speak(lastFeedback.speak)
+    }
+  }, [feedback, lastFeedback])
 }
 
 function useHardwareKeyBinding(
@@ -748,7 +763,7 @@ export function NativeStackRenderer({
   }, [enterpriseOne, lintBlocked, roles, session, spec])
 
   const snap = session.snapshot
-  useNoticeFeedback(snap.notice)
+  useNoticeFeedback(snap.notice, snap.lastFeedback)
   useOfflineReconnectSync(isOnline, snap.offlineQueue.length, session)
 
   const onStateChangeRef = useRef(onStateChange)

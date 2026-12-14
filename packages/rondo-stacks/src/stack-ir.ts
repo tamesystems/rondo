@@ -213,6 +213,7 @@ const ACTION_CHILD_WALKERS: {
       walkBindingExpr(keyExpr, ctx, visitor)
     }
     walkStackActions(action.onSuccess, trigger, ctx, visitor)
+    walkStackActions(action.onFailure, trigger, ctx, visitor)
   },
   openE1App: (action, _t, ctx, visitor) => walkExprRecord(action.params, ctx, visitor),
   printLabel: (action, _t, ctx, visitor) => {
@@ -239,12 +240,39 @@ const ACTION_CHILD_WALKERS: {
   runUbe: () => {},
   runTransaction: (action, trigger, ctx, visitor) => {
     walkStackActions(action.onSuccess, trigger, ctx, visitor)
+    walkStackActions(action.onFailure, trigger, ctx, visitor)
   },
   collection: (action, _t, ctx, visitor) => {
     walkExprRecord(action.values, ctx, visitor)
     walkPredicateExpr(action.where, ctx, visitor)
     walkBindingExpr(action.duplicateMessage, ctx, visitor)
   },
+  scanMatch: (action, trigger, ctx, visitor) => {
+    walkBindingExpr(action.value, ctx, visitor)
+    walkPredicateExpr(action.where, ctx, visitor)
+    walkStackActions(action.onMatch, trigger, ctx, visitor)
+    walkStackActions(action.onNoMatch, trigger, ctx, visitor)
+  },
+  if: (action, trigger, ctx, visitor) => {
+    walkPredicateExpr(action.when, ctx, visitor)
+    walkStackActions(action.onTrue, trigger, ctx, visitor)
+    walkStackActions(action.onFalse, trigger, ctx, visitor)
+  },
+  assert: (action, _t, ctx, visitor) => {
+    walkPredicateExpr(action.when, ctx, visitor)
+    walkBindingExpr(action.message, ctx, visitor)
+    walkBindingExpr(action.title, ctx, visitor)
+  },
+  confirm: (action, trigger, ctx, visitor) => {
+    walkBindingExpr(action.title, ctx, visitor)
+    walkBindingExpr(action.message, ctx, visitor)
+    walkStackActions(action.onConfirm, trigger, ctx, visitor)
+  },
+  feedback: (action, _t, ctx, visitor) => {
+    walkBindingExpr(action.message, ctx, visitor)
+    walkBindingExpr(action.speak, ctx, visitor)
+  },
+  focusField: () => {},
   resetState: () => {},
 }
 

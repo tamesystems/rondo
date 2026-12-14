@@ -69,7 +69,7 @@ Unlocks staged multi-line workflows (`pick-pack`, `purchase-order-receipts`, `in
   - Extend `BindingExpr` and `PredicateExpr` (`eval.ts` / `spec.ts`) with `$sum`, `$find`, `$count`, decimal-safe `$math` (preserving leading zeros on IDs and distinguishing `0` from blank), and `some`/`every` predicates evaluated with `$item`.
   - Add named pure `derived` definitions on `StackSpec` (reusable in facts, validations, counts, and `disabled`/`visible` predicates).
   - Support `$item`-bound dynamic `min`/`max`/`required` on editable rows/forms and distinguish `severity: 'block' | 'warn'` (`warn-and-confirm`) validation rules shared by row editor and commit path.
-- [ ] **1.3 Context-Aware Scan-to-Line Matching & Conditional Action Flow**
+- [x] **1.3 Context-Aware Scan-to-Line Matching & Conditional Action Flow**
   - Add declarative `scanMatch` matching scanned barcodes against loaded rows and optional pack-conversion tables (`rowsPath`, `keys`, `where`, `pick: 'first' | 'unique'`, `quantityFrom`, `onNoMatch`, `then`), with serialized scan execution while async lookups run.
   - Add conditional & flow actions to `StackAction`: `if` (`when` / `then` / `else`), blocking `assert`, cancellable revision-bound `confirm`, `onFailure` on calls (for known failures only — uncertain writes always enter reconciliation), `feedback` (`success` | `error` | `warning` audio/haptic cue), and `focusField`.
   - Route native hardware scanner input to the predicate-selected active scan target (respecting active tab/pane) rather than unconditionally targeting the first scan field on the card.

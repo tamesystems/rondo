@@ -508,6 +508,7 @@ export {
   type GeneratedSchemaCard,
   type SchemaCardGeneratorOptions,
 } from './schema-card-generator.ts'
+export { evaluateScanMatch, type ScanMatchAction, type ScanMatchResult } from './scan-match.ts'
 export {
   classifyScannedBarcode,
   evaluateScanSubmission,
@@ -683,6 +684,8 @@ export {
   type ExecutionNotice,
   type PendingConfirmation,
   type ReconcileCheckState,
+  type SessionFeedbackEvent,
+  type SessionFocusRequest,
   type StackSessionSnapshot,
 } from './stack-session.ts'
 export {

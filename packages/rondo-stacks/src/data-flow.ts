@@ -143,46 +143,96 @@ function visitActionInputs(
   }
 }
 
+function visitPredicateStateReads(
+  collector: Collector,
+  pred: import('./spec.ts').PredicateExpr | undefined,
+  label: string,
+  selection: StackSelection,
+): void {
+  for (const ref of extractPredicateExprRefs(pred)) {
+    if (ref.kind === 'state') {
+      recordStateRead(collector, ref.path, label, selection)
+    }
+  }
+}
+
+function visitFlowAction(
+  collector: Collector,
+  action: StackAction,
+  label: string,
+  selection: StackSelection,
+): void {
+  if (action.type === 'collection') {
+    recordStateWrite(collector, action.target, label, selection)
+    visitActionInputs(collector, action.values, label, selection)
+    visitBindingExpr(collector, action.duplicateMessage, label, selection)
+    visitPredicateStateReads(collector, action.where, label, selection)
+  } else if (action.type === 'scanMatch') {
+    recordStateRead(collector, action.rowsPath, label, selection)
+    if (action.packTablePath) {
+      recordStateRead(collector, action.packTablePath, label, selection)
+    }
+    if (action.targetStateKey) {
+      recordStateWrite(collector, action.targetStateKey, label, selection)
+    }
+    if (action.quantityStateKey) {
+      recordStateWrite(collector, action.quantityStateKey, label, selection)
+    }
+    visitBindingExpr(collector, action.value, label, selection)
+  } else if (action.type === 'if' || action.type === 'assert') {
+    visitPredicateStateReads(collector, action.when, label, selection)
+    if (action.type === 'assert') {
+      visitBindingExpr(collector, action.message, label, selection)
+    }
+  } else if (action.type === 'confirm') {
+    visitBindingExpr(collector, action.title, label, selection)
+    visitBindingExpr(collector, action.message, label, selection)
+  } else if (action.type === 'feedback') {
+    visitBindingExpr(collector, action.message, label, selection)
+    visitBindingExpr(collector, action.speak, label, selection)
+  }
+}
+
+function visitSingleAction(
+  collector: Collector,
+  action: StackAction,
+  label: string,
+  selection: StackSelection,
+): void {
+  if (action.type === 'setState') {
+    recordStateWrite(collector, action.key, label, selection)
+    visitBindingExpr(collector, action.value, label, selection)
+  } else if (action.type === 'callOrchestration') {
+    recordOrchUse(collector, action.binding, label, selection)
+    visitActionInputs(collector, action.inputs, label, selection)
+    visitActionInputs(collector, action.repeatingInputs, label, selection)
+    if (action.repeatingRowsPath) {
+      recordStateRead(collector, action.repeatingRowsPath, label, selection)
+    }
+    if (action.targetStateKey) {
+      recordStateWrite(collector, action.targetStateKey, label, selection)
+    }
+  } else if (action.type === 'openE1App') {
+    visitActionInputs(collector, action.params, label, selection)
+  } else if (action.type === 'writeTag') {
+    visitBindingExpr(collector, action.value, label, selection)
+  } else if (action.type === 'printLabel') {
+    if (action.binding) {
+      recordOrchUse(collector, action.binding, label, selection)
+    }
+    visitActionInputs(collector, action.inputs, label, selection)
+  } else {
+    visitFlowAction(collector, action, label, selection)
+  }
+}
+
 function visitActions(
   collector: Collector,
   actions: readonly StackAction[] | undefined,
   label: string,
   selection: StackSelection,
 ): void {
-  walkActionTree(actions, (action) => {
-    if (action.type === 'setState') {
-      recordStateWrite(collector, action.key, label, selection)
-      visitBindingExpr(collector, action.value, label, selection)
-    } else if (action.type === 'callOrchestration') {
-      recordOrchUse(collector, action.binding, label, selection)
-      visitActionInputs(collector, action.inputs, label, selection)
-      visitActionInputs(collector, action.repeatingInputs, label, selection)
-      if (action.repeatingRowsPath) {
-        recordStateRead(collector, action.repeatingRowsPath, label, selection)
-      }
-      if (action.targetStateKey) {
-        recordStateWrite(collector, action.targetStateKey, label, selection)
-      }
-    } else if (action.type === 'openE1App') {
-      visitActionInputs(collector, action.params, label, selection)
-    } else if (action.type === 'writeTag') {
-      visitBindingExpr(collector, action.value, label, selection)
-    } else if (action.type === 'printLabel') {
-      if (action.binding) {
-        recordOrchUse(collector, action.binding, label, selection)
-      }
-      visitActionInputs(collector, action.inputs, label, selection)
-    } else if (action.type === 'collection') {
-      recordStateWrite(collector, action.target, label, selection)
-      visitActionInputs(collector, action.values, label, selection)
-      visitBindingExpr(collector, action.duplicateMessage, label, selection)
-      for (const ref of extractPredicateExprRefs(action.where)) {
-        if (ref.kind === 'state') {
-          recordStateRead(collector, ref.path, label, selection)
-        }
-      }
-    }
-  })
+  walkActionTree(actions, (action) => visitSingleAction(collector, action, label, selection))
 }
 
 function visitFormBlock(

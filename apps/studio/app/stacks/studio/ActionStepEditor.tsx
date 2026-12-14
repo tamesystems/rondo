@@ -683,7 +683,7 @@ function renderShellStepEditor(
 }
 
 function renderSimpleStepBody(
-  step: Extract<StackAction, { type: 'closeDrawer' | 'printLabel' | 'resetState' | 'runUbe' }>,
+  step: SimpleStackAction,
   idPrefix: string,
   onReplace: (next: StackAction) => void,
 ): RemixNode {
@@ -697,9 +697,12 @@ function renderSimpleStepBody(
     const kindLabel = step.format === 'zpl' ? 'Zebra ZPL label' : 'JDE report label'
     return <p mix={[muted, tinyNote]}>{`Prints ${kindLabel} "${step.label}".`}</p>
   }
-  return (
-    <p mix={[muted, tinyNote]}>Clears entered form values and results back to their defaults.</p>
-  )
+  if (step.type === 'resetState') {
+    return (
+      <p mix={[muted, tinyNote]}>Clears entered form values and results back to their defaults.</p>
+    )
+  }
+  return <p mix={[muted, tinyNote]}>{stepTitle(step)}</p>
 }
 
 function renderRunUbeStepEditor(
@@ -835,7 +838,19 @@ function renderRunScriptStepEditor(
 
 type SimpleStackAction = Extract<
   StackAction,
-  { type: 'closeDrawer' | 'printLabel' | 'resetState' | 'runUbe' }
+  {
+    type:
+      | 'closeDrawer'
+      | 'printLabel'
+      | 'resetState'
+      | 'runUbe'
+      | 'scanMatch'
+      | 'if'
+      | 'assert'
+      | 'confirm'
+      | 'feedback'
+      | 'focusField'
+  }
 >
 
 const SIMPLE_STEP_TYPES = new Set<StackAction['type']>([
@@ -843,6 +858,12 @@ const SIMPLE_STEP_TYPES = new Set<StackAction['type']>([
   'printLabel',
   'resetState',
   'runUbe',
+  'scanMatch',
+  'if',
+  'assert',
+  'confirm',
+  'feedback',
+  'focusField',
 ])
 
 function isSimpleStep(step: StackAction): step is SimpleStackAction {
@@ -1162,6 +1183,12 @@ const STEP_TITLE_BUILDERS: {
   writeTag: (step) => `Write PLC tag (${step.tag})`,
   runTransaction: (step) => `Run transaction (${step.transactionId})`,
   collection: (step) => `Update list "${step.target}" (${step.op})`,
+  scanMatch: (step) => `Match scan against "${step.rowsPath}"`,
+  if: () => 'Conditional branch (if / then / else)',
+  assert: (step) => (step.severity === 'warn' ? 'Warn check' : 'Assert condition'),
+  confirm: () => 'Ask operator to confirm',
+  feedback: (step) => `Operator feedback (${step.tone})`,
+  focusField: (step) => `Focus field "${step.fieldId ?? step.stateKey ?? ''}"`,
 }
 
 function stepTitle(step: StackAction): string {

@@ -238,6 +238,8 @@ export type StackAction =
       readonly targetStateKey?: string | undefined
       readonly confirm?: boolean | undefined
       readonly onSuccess?: readonly StackAction[] | undefined
+      /** Actions executed on a known definitive failure (never runs on uncertain/unknown writes). */
+      readonly onFailure?: readonly StackAction[] | undefined
     }
   | {
       readonly type: 'runScript'
@@ -315,6 +317,8 @@ export type StackAction =
       readonly transactionId: string
       readonly confirm?: boolean | undefined
       readonly onSuccess?: readonly StackAction[] | undefined
+      /** Actions executed on a known definitive failure (never runs on uncertain/unknown writes). */
+      readonly onFailure?: readonly StackAction[] | undefined
     }
   | {
       readonly type: 'collection'
@@ -335,6 +339,54 @@ export type StackAction =
       readonly max?: number | undefined
       /** Optional message shown when rejected by `onDuplicate: 'reject'`. */
       readonly duplicateMessage?: BindingExpr | undefined
+    }
+  | {
+      readonly type: 'scanMatch'
+      readonly value?: BindingExpr | undefined
+      readonly rowsPath: string
+      readonly keys: readonly string[]
+      readonly packTablePath?: string | undefined
+      readonly packBarcodeKey?: string | undefined
+      readonly packItemKey?: string | undefined
+      readonly packQtyKey?: string | undefined
+      readonly where?: PredicateExpr | undefined
+      readonly pick?: 'first' | 'unique' | undefined
+      readonly targetStateKey?: string | undefined
+      readonly quantityStateKey?: string | undefined
+      readonly quantityFrom?: string | undefined
+      readonly onMatch?: readonly StackAction[] | undefined
+      readonly onNoMatch?: readonly StackAction[] | undefined
+    }
+  | {
+      readonly type: 'if'
+      readonly when: PredicateExpr
+      readonly onTrue: readonly StackAction[]
+      readonly onFalse?: readonly StackAction[] | undefined
+    }
+  | {
+      readonly type: 'assert'
+      readonly when: PredicateExpr
+      readonly message: BindingExpr
+      readonly title?: BindingExpr | undefined
+      readonly severity?: 'block' | 'warn' | undefined
+    }
+  | {
+      readonly type: 'confirm'
+      readonly title: BindingExpr
+      readonly message: BindingExpr
+      readonly actionLabel?: string | undefined
+      readonly onConfirm?: readonly StackAction[] | undefined
+    }
+  | {
+      readonly type: 'feedback'
+      readonly tone: 'success' | 'error' | 'warning'
+      readonly message?: BindingExpr | undefined
+      readonly speak?: BindingExpr | undefined
+    }
+  | {
+      readonly type: 'focusField'
+      readonly fieldId?: string | undefined
+      readonly stateKey?: string | undefined
     }
   | { readonly type: 'resetState' }
 
@@ -1067,6 +1119,9 @@ const ACTION_VALIDATORS: Readonly<
     if (a.onSuccess !== undefined) {
       checkActionList(a.onSuccess, `${path}.onSuccess`, errors, depth + 1)
     }
+    if (a.onFailure !== undefined) {
+      checkActionList(a.onFailure, `${path}.onFailure`, errors, depth + 1)
+    }
   },
   runScript: (a, path, errors) => {
     checkRequiredString(a, 'scriptId', path, errors)
@@ -1125,9 +1180,77 @@ const ACTION_VALIDATORS: Readonly<
     if (a.onSuccess !== undefined) {
       checkActionList(a.onSuccess, `${path}.onSuccess`, errors, depth + 1)
     }
+    if (a.onFailure !== undefined) {
+      checkActionList(a.onFailure, `${path}.onFailure`, errors, depth + 1)
+    }
   },
   collection: (a, path, errors) => checkCollectionAction(a, path, errors),
+  scanMatch: (a, path, errors, depth) => checkScanMatchAction(a, path, errors, depth),
+  if: (a, path, errors, depth) => {
+    if (!isRecord(a.when)) {
+      errors.push(`${path}.when must be a predicate object.`)
+    }
+    checkActionList(a.onTrue, `${path}.onTrue`, errors, depth + 1)
+    if (a.onFalse !== undefined) {
+      checkActionList(a.onFalse, `${path}.onFalse`, errors, depth + 1)
+    }
+  },
+  assert: (a, path, errors) => {
+    if (!isRecord(a.when)) {
+      errors.push(`${path}.when must be a predicate object.`)
+    }
+    if (a.message === undefined) {
+      errors.push(`${path}.message is required.`)
+    }
+    if (a.severity !== undefined && a.severity !== 'block' && a.severity !== 'warn') {
+      errors.push(`${path}.severity must be "block" or "warn".`)
+    }
+  },
+  confirm: (a, path, errors, depth) => {
+    if (a.title === undefined) {
+      errors.push(`${path}.title is required.`)
+    }
+    if (a.message === undefined) {
+      errors.push(`${path}.message is required.`)
+    }
+    if (a.onConfirm !== undefined) {
+      checkActionList(a.onConfirm, `${path}.onConfirm`, errors, depth + 1)
+    }
+  },
+  feedback: (a, path, errors) => {
+    if (a.tone !== 'success' && a.tone !== 'error' && a.tone !== 'warning') {
+      errors.push(`${path}.tone must be "success", "error", or "warning".`)
+    }
+  },
+  focusField: (a, path, errors) => {
+    const hasField = typeof a.fieldId === 'string' && a.fieldId.trim() !== ''
+    const hasState = typeof a.stateKey === 'string' && a.stateKey.trim() !== ''
+    if (!hasField && !hasState) {
+      errors.push(`${path} must specify fieldId or stateKey.`)
+    }
+  },
   resetState: () => {},
+}
+
+function checkScanMatchAction(
+  a: Record<string, unknown>,
+  path: string,
+  errors: string[],
+  depth: number,
+): void {
+  checkRequiredString(a, 'rowsPath', path, errors)
+  if (!isNonEmptyStringArray(a.keys)) {
+    errors.push(`${path}.keys must be a non-empty array of row field keys.`)
+  }
+  if (a.pick !== undefined && a.pick !== 'first' && a.pick !== 'unique') {
+    errors.push(`${path}.pick must be "first" or "unique".`)
+  }
+  if (a.onMatch !== undefined) {
+    checkActionList(a.onMatch, `${path}.onMatch`, errors, depth + 1)
+  }
+  if (a.onNoMatch !== undefined) {
+    checkActionList(a.onNoMatch, `${path}.onNoMatch`, errors, depth + 1)
+  }
 }
 
 const VALID_COLLECTION_OPS: ReadonlySet<string> = new Set([

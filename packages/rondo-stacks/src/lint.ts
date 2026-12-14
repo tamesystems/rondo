@@ -489,18 +489,61 @@ function lintNavigateAction(
   }
 }
 
-function isPureStateAction(
-  action: StackAction,
-): action is Extract<
+function isPureStateAction(action: StackAction): action is Extract<
   StackAction,
-  { type: 'setState' | 'collection' | 'resetState' | 'closeDrawer' }
+  {
+    type:
+      | 'setState'
+      | 'collection'
+      | 'assert'
+      | 'feedback'
+      | 'focusField'
+      | 'resetState'
+      | 'closeDrawer'
+  }
 > {
   return (
     action.type === 'setState' ||
     action.type === 'collection' ||
+    action.type === 'assert' ||
+    action.type === 'feedback' ||
+    action.type === 'focusField' ||
     action.type === 'resetState' ||
     action.type === 'closeDrawer'
   )
+}
+
+function isNestedFlowAction(
+  action: StackAction,
+): action is Extract<StackAction, { type: 'if' | 'confirm' | 'scanMatch' }> {
+  return action.type === 'if' || action.type === 'confirm' || action.type === 'scanMatch'
+}
+
+function lintNestedActionControlFlow(
+  action: Extract<StackAction, { type: 'if' | 'confirm' | 'scanMatch' }>,
+  location: string,
+  env: LintEnv,
+  trigger: ActionTrigger,
+): void {
+  if (action.type === 'if') {
+    lintActions(action.onTrue, `${location}.onTrue`, env, trigger)
+    if (action.onFalse !== undefined) {
+      lintActions(action.onFalse, `${location}.onFalse`, env, trigger)
+    }
+    return
+  }
+  if (action.type === 'confirm') {
+    if (action.onConfirm !== undefined) {
+      lintActions(action.onConfirm, `${location}.onConfirm`, env, trigger)
+    }
+    return
+  }
+  if (action.onMatch !== undefined) {
+    lintActions(action.onMatch, `${location}.onMatch`, env, trigger)
+  }
+  if (action.onNoMatch !== undefined) {
+    lintActions(action.onNoMatch, `${location}.onNoMatch`, env, trigger)
+  }
 }
 
 function lintSingleAction(
@@ -514,6 +557,10 @@ function lintSingleAction(
     return
   }
   if (isPureStateAction(action)) {
+    return
+  }
+  if (isNestedFlowAction(action)) {
+    lintNestedActionControlFlow(action, location, env, trigger)
     return
   }
   switch (action.type) {

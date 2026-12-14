@@ -27,6 +27,7 @@ import {
   toRowRecords,
   type ActiveInteractionScope,
 } from './block-viewmodels.ts'
+import { getBlockChildLists } from './block-descriptors.ts'
 import { applyCollectionAction } from './collections.ts'
 import {
   clearStackDraftAsync,
@@ -34,6 +35,7 @@ import {
   writeStackDraftAsync,
   type StackDraftRecord,
 } from './draft-store.ts'
+import { evaluateScanMatch } from './scan-match.ts'
 import { buildStackScopeKey, resolveStackScope } from './scope-key.ts'
 import {
   clearBulkLedger,
@@ -159,6 +161,7 @@ import type {
   LiteralValue,
   OrchestrationBinding,
   StackAction,
+  StackBlock,
   StackScript,
   StackSpec,
   TableBulkActionSpec,
@@ -175,6 +178,19 @@ export interface PendingConfirmation {
 }
 
 export type ActionRunOutcome = 'completed' | 'halted' | 'suspended'
+
+export interface SessionFeedbackEvent {
+  readonly id: number
+  readonly tone: 'success' | 'error' | 'warning'
+  readonly message?: string | undefined
+  readonly speak?: string | undefined
+}
+
+export interface SessionFocusRequest {
+  readonly id: number
+  readonly fieldId?: string | undefined
+  readonly stateKey?: string | undefined
+}
 
 export interface ExecutionNotice {
   readonly status: JdeOutcomeStatus
@@ -251,6 +267,8 @@ export interface StackSessionSnapshot {
   readonly pendingDraft: StackDraftRecord | undefined
   readonly draftRevision: number
   readonly draftError: string | undefined
+  readonly lastFeedback: SessionFeedbackEvent | undefined
+  readonly lastFocusRequest: SessionFocusRequest | undefined
   readonly lastRefreshedAt: number | undefined
   readonly editedTableRows: Readonly<Record<string, readonly number[]>>
   readonly dirtyTablePaths: readonly string[]
@@ -290,6 +308,11 @@ export class StackSession {
   #pendingDraft: StackDraftRecord | undefined
   #draftError: string | undefined
   #draftWriteQueue: Promise<void> = Promise.resolve()
+  #lastFeedback: SessionFeedbackEvent | undefined
+  #feedbackSeq = 0
+  #lastFocusRequest: SessionFocusRequest | undefined
+  #focusSeq = 0
+  #lastScannedValue: string | undefined
   #activeRoles: readonly string[] | undefined
   #currentCardId = ''
   #drawerCardId: string | undefined
@@ -692,6 +715,8 @@ export class StackSession {
       pendingDraft: this.#pendingDraft,
       draftRevision: this.#draftRevision,
       draftError: this.#draftError,
+      lastFeedback: this.#lastFeedback,
+      lastFocusRequest: this.#lastFocusRequest,
       lastRefreshedAt: this.#lastRefreshedAt,
       editedTableRows: Object.fromEntries(
         [...this.#editedTableRows.entries()].map(([path, indices]) => [
@@ -775,6 +800,9 @@ export class StackSession {
     this.#draftRevision = 0
     this.#pendingDraft = undefined
     this.#draftError = undefined
+    this.#lastFeedback = undefined
+    this.#lastFocusRequest = undefined
+    this.#lastScannedValue = undefined
     this.#lastRefreshedAt = undefined
     this.#tableBaselines.clear()
     this.#editedTableRows.clear()
@@ -2045,6 +2073,7 @@ export class StackSession {
     this.#state = nextState
     this.#stateRevision += 1
     this.#dirty = true
+    this.#lastScannedValue = classified.value
     clearedKeys.forEach((key) => this.#clearFieldError(key))
     this.#clearFieldError(field.stateKey)
     this.#onChange()
@@ -2477,12 +2506,21 @@ export class StackSession {
     actions: readonly StackAction[],
     item?: Record<string, unknown>,
   ): Promise<ActionRunOutcome> {
-    for (let index = 0; index < actions.length; index += 1) {
-      const action = actions[index]
+    const queue: StackAction[] = [...actions]
+    while (queue.length > 0) {
+      const action = queue.shift()
       if (action === undefined) {
         continue
       }
-      const keepGoing = await this.#runSingle(action, actions.slice(index + 1), item)
+      if (action.type === 'if') {
+        const matched = evaluatePredicate(action.when, this.context(item))
+        const branch = matched ? action.onTrue : (action.onFalse ?? [])
+        if (branch.length > 0) {
+          queue.unshift(...branch)
+        }
+        continue
+      }
+      const keepGoing = await this.#runSingle(action, [...queue], item)
       if (!keepGoing) {
         return this.#pendingConfirm !== undefined ? 'suspended' : 'halted'
       }
@@ -2823,6 +2861,38 @@ export class StackSession {
     return res
   }
 
+  async #afterCallFinished(
+    ok: boolean,
+    outcomeStatus: JdeOutcomeStatus,
+    binding: OrchestrationBinding,
+    action: CallAction,
+    item?: Record<string, unknown>,
+  ): Promise<void> {
+    if (ok) {
+      await this.#afterCallCompleted(ok, binding, action, item)
+      return
+    }
+    if (outcomeStatus === 'failure' && action.onFailure && action.onFailure.length > 0) {
+      await this.runActions(action.onFailure, item)
+    }
+  }
+
+  async #afterCallThrown(
+    isCurrentScope: boolean,
+    caught: unknown,
+    action: CallAction,
+    item?: Record<string, unknown>,
+  ): Promise<void> {
+    if (
+      isCurrentScope &&
+      !(caught instanceof OutcomeUnknownError) &&
+      action.onFailure &&
+      action.onFailure.length > 0
+    ) {
+      await this.runActions(action.onFailure, item)
+    }
+  }
+
   async #executeCall(
     action: CallAction,
     binding: OrchestrationBinding,
@@ -2884,19 +2954,22 @@ export class StackSession {
       const ok = this.#applyReply(action, binding, reply)
       this.#finishWorkPhase(outcome.status === 'unknown')
       this.#onChange()
-      await this.#afterCallCompleted(ok, binding, action, item)
+      await this.#afterCallFinished(ok, outcome.status, binding, action, item)
       return ok
     } catch (caught: unknown) {
-      return this.#settleCallError({
+      const isCurrentScope = !this.#disposed && myRun === this.#runSeq
+      const res = await this.#settleCallError({
         bindingKey: action.binding,
         binding,
         inputsSummary,
         startedAt,
         dispatchedSpecId,
         dispatchedOwner,
-        isCurrentScope: !this.#disposed && myRun === this.#runSeq,
+        isCurrentScope,
         caught,
       })
+      await this.#afterCallThrown(isCurrentScope, caught, action, item)
+      return res
     }
   }
 
@@ -3777,6 +3850,196 @@ export class StackSession {
     return true
   }
 
+  #emitFeedback(tone: 'success' | 'error' | 'warning', message?: string, speak?: string): void {
+    this.#lastFeedback = {
+      id: ++this.#feedbackSeq,
+      tone,
+      ...(message !== undefined && message !== '' ? { message } : {}),
+      ...(speak !== undefined && speak !== '' ? { speak } : {}),
+    }
+  }
+
+  #activateSlotContainingField(
+    blocks: readonly StackBlock[],
+    fieldId: string | undefined,
+    stateKey: string | undefined,
+  ): boolean {
+    for (const block of blocks) {
+      if (block.kind === 'form') {
+        const hit = block.fields.some(
+          (f) =>
+            (fieldId !== undefined && f.id === fieldId) ||
+            (stateKey !== undefined && f.stateKey === stateKey),
+        )
+        if (hit) {
+          return true
+        }
+        continue
+      }
+      for (const slot of getBlockChildLists(block)) {
+        if (this.#activateSlotContainingField(slot.blocks, fieldId, stateKey)) {
+          this.#activeTabs = { ...this.#activeTabs, [block.id]: slot.slot }
+          return true
+        }
+      }
+    }
+    return false
+  }
+
+  #runFocusFieldAction(action: Extract<StackAction, { type: 'focusField' }>): boolean {
+    const activeCardId = this.#drawerCardId ?? this.#currentCardId
+    const activeCard = this.#spec?.cards.find((c) => c.id === activeCardId)
+    if (activeCard !== undefined) {
+      this.#activateSlotContainingField(activeCard.blocks, action.fieldId, action.stateKey)
+    }
+    this.#lastFocusRequest = {
+      id: ++this.#focusSeq,
+      ...(action.fieldId ? { fieldId: action.fieldId } : {}),
+      ...(action.stateKey ? { stateKey: action.stateKey } : {}),
+    }
+    this.#onChange()
+    return true
+  }
+
+  #runAssertAction(
+    action: Extract<StackAction, { type: 'assert' }>,
+    remaining: readonly StackAction[],
+    item?: Record<string, unknown>,
+  ): boolean {
+    const ctx = this.context(item)
+    if (evaluatePredicate(action.when, ctx)) {
+      return true
+    }
+    const message = evaluateText(action.message, ctx).trim() || 'Check the entered values.'
+    const title = action.title !== undefined ? evaluateText(action.title, ctx).trim() : undefined
+    if (action.severity === 'warn') {
+      this.#promptConfirm({
+        title: title || 'Warning — review before continuing',
+        message,
+        actionLabel: 'Continue anyway',
+        run: async () => true,
+        remaining,
+        item,
+      })
+      return false
+    }
+    this.#notice = { status: 'failure', headline: title || 'Check failed', guidance: message }
+    this.#emitFeedback('error', message)
+    this.#onChange()
+    return false
+  }
+
+  #runConfirmAction(
+    action: Extract<StackAction, { type: 'confirm' }>,
+    remaining: readonly StackAction[],
+    item?: Record<string, unknown>,
+  ): boolean {
+    const ctx = this.context(item)
+    const title = evaluateText(action.title, ctx).trim() || 'Confirm action?'
+    const message = evaluateText(action.message, ctx).trim() || 'Continue with this action?'
+    const nextSteps = [...(action.onConfirm ?? []), ...remaining]
+    this.#promptConfirm({
+      title,
+      message,
+      actionLabel: action.actionLabel?.trim() || 'Confirm',
+      run: async () => true,
+      remaining: nextSteps,
+      item,
+    })
+    return false
+  }
+
+  async #runScanMatchAction(
+    action: Extract<StackAction, { type: 'scanMatch' }>,
+    item?: Record<string, unknown>,
+  ): Promise<boolean> {
+    const match = evaluateScanMatch(action, this.context(item), this.#lastScannedValue)
+    if (match.status !== 'matched') {
+      if (action.onNoMatch && action.onNoMatch.length > 0) {
+        const res = await this.runActions(action.onNoMatch, item)
+        return res === 'completed'
+      }
+      this.#notice = {
+        status: 'failure',
+        headline: match.status === 'ambiguous' ? 'Multiple matching lines' : 'No matching line',
+        guidance: match.reason,
+      }
+      this.#emitFeedback('error', match.reason)
+      this.#onChange()
+      return false
+    }
+    const matchedItem: Record<string, unknown> = {
+      ...match.row,
+      ...(match.quantity !== undefined ? { __matchedQty: match.quantity } : {}),
+    }
+    if (action.targetStateKey) {
+      this.setState(action.targetStateKey, matchedItem)
+    }
+    if (action.quantityStateKey && match.quantity !== undefined) {
+      this.setState(action.quantityStateKey, match.quantity)
+    }
+    if (action.onMatch && action.onMatch.length > 0) {
+      const outcome = await this.runActions(action.onMatch, matchedItem)
+      return outcome === 'completed'
+    }
+    return true
+  }
+
+  #runFeedbackAction(
+    action: Extract<StackAction, { type: 'feedback' }>,
+    item?: Record<string, unknown>,
+  ): boolean {
+    const ctx = this.context(item)
+    const message =
+      action.message !== undefined ? evaluateText(action.message, ctx).trim() : undefined
+    const speak = action.speak !== undefined ? evaluateText(action.speak, ctx).trim() : undefined
+    this.#emitFeedback(action.tone, message, speak)
+    this.#onChange()
+    return true
+  }
+
+  #isFlowControlAction(
+    action: StackAction,
+  ): action is Extract<
+    StackAction,
+    { type: 'scanMatch' | 'assert' | 'confirm' | 'feedback' | 'focusField' | 'if' }
+  > {
+    return (
+      action.type === 'scanMatch' ||
+      action.type === 'assert' ||
+      action.type === 'confirm' ||
+      action.type === 'feedback' ||
+      action.type === 'focusField' ||
+      action.type === 'if'
+    )
+  }
+
+  async #runFlowControlAction(
+    action: Extract<
+      StackAction,
+      { type: 'scanMatch' | 'assert' | 'confirm' | 'feedback' | 'focusField' | 'if' }
+    >,
+    remaining: readonly StackAction[],
+    item?: Record<string, unknown>,
+  ): Promise<boolean> {
+    switch (action.type) {
+      case 'scanMatch':
+        return this.#runScanMatchAction(action, item)
+      case 'assert':
+        return this.#runAssertAction(action, remaining, item)
+      case 'confirm':
+        return this.#runConfirmAction(action, remaining, item)
+      case 'feedback':
+        return this.#runFeedbackAction(action, item)
+      case 'focusField':
+        return this.#runFocusFieldAction(action)
+      case 'if':
+        return true
+      default:
+        return assertNever(action)
+    }
+  }
+
   async #runSingle(
     action: StackAction,
     remaining: readonly StackAction[],
@@ -3791,6 +4054,9 @@ export class StackSession {
     }
     if (this.#isUiStateAction(action)) {
       return this.#runUiStateAction(spec, action, item)
+    }
+    if (this.#isFlowControlAction(action)) {
+      return this.#runFlowControlAction(action, remaining, item)
     }
     switch (action.type) {
       case 'callOrchestration':

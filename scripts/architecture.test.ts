@@ -144,6 +144,7 @@ const PURE_STACK_FILES: ReadonlySet<string> = new Set([
   'packages/rondo-stacks/src/starter.ts',
   'packages/rondo-stacks/src/samples.ts',
   'packages/rondo-stacks/src/scan.ts',
+  'packages/rondo-stacks/src/scan-match.ts',
   'packages/rondo-stacks/src/scope-key.ts',
   'packages/rondo-stacks/src/script-runner.ts',
   'packages/rondo-stacks/src/mutation-checkpoint-journal.ts',
