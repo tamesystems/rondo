@@ -52,6 +52,8 @@ export type {
 } from './operation.ts'
 export {
   classifyMutationOutcome,
+  classifyOutcome,
+  classifyReadOutcome,
   classifyReply,
   extractAisErrorMessage,
   hasContinueOnErrorWarning,

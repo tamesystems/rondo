@@ -1,7 +1,7 @@
 import { OutcomeUnknownError, type EnterpriseOne } from '@tamesystems/rondo-host'
 
 import { holdStackBulkLock } from './bulk-recovery.ts'
-import { classifyJdeOutcome, type JdeOutcomeStatus } from './classify.ts'
+import { classifyJdeMutationOutcome, type JdeOutcomeStatus } from './classify.ts'
 import {
   updateJournalStep,
   upsertJournalRunAsync,
@@ -523,7 +523,7 @@ export async function syncSessionOfflineQueue(
                 entry.resolvedInputs,
                 entry.payload,
               )
-              const outcome = classifyJdeOutcome(reply)
+              const outcome = classifyJdeMutationOutcome(reply)
               host.recordActivity({
                 orchestration: binding.name,
                 label: `Offline sync: ${binding.label}`,

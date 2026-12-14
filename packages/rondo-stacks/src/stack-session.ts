@@ -3031,7 +3031,8 @@ export class StackSession {
 
   #applyReply(action: CallAction, binding: OrchestrationBinding, reply: unknown): boolean {
     this.#lastResponse = reply
-    const outcome = classifyJdeOutcome(reply)
+    const outcome =
+      binding.mode === 'mutation' ? classifyJdeMutationOutcome(reply) : classifyJdeOutcome(reply)
     if (action.targetStateKey !== undefined) {
       this.#state = { ...this.#state, [action.targetStateKey]: extractResult(binding, reply) }
       this.#tableBaselines.delete(action.targetStateKey)

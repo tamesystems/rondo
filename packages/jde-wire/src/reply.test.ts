@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vite-plus/test'
 
 import {
   classifyMutationOutcome,
+  classifyOutcome,
+  classifyReadOutcome,
   classifyReply,
   extractAisErrorMessage,
   hasContinueOnErrorWarning,
@@ -371,6 +373,63 @@ describe('classifyMutationOutcome', () => {
     expect(
       classifyMutationOutcome({ message: 'Invalid Token. JAS session is invalid.' }).outcome,
     ).toBe('uncertain')
+  })
+
+  it('distinguishes explicit read vs. mutation intent and closes status/message/errorCode drift', () => {
+    // Explicit numeric status boundaries
+    expect(classifyReply({ status: 199 }).status).toBe('warning')
+    expect(classifyReply({ status: 200 }).status).toBe('ok')
+    expect(classifyReply({ status: 299 }).status).toBe('ok')
+    expect(classifyReply({ status: 300 }).status).toBe('warning')
+    expect(classifyReply({ status: 399 }).status).toBe('warning')
+    expect(classifyReply({ status: 400 }).status).toBe('error')
+    expect(classifyReply({ status: 500 }).status).toBe('error')
+    expect(classifyReply({ jde__status: 200 }).status).toBe('warning')
+
+    // String status normalization, unrecognized non-SUCCESS statuses, and errorCode
+    expect(classifyReply({ status: '  SUCCESS  ' }).status).toBe('ok')
+    expect(classifyReply({ status: '  WARNING  ' }).status).toBe('warning')
+    expect(classifyReply({ status: 'Continued on error' }).status).toBe('warning')
+    expect(classifyReply({ status: '  Failed  ' }).status).toBe('error')
+    expect(classifyReply({ jde__status: 'PENDING' }).status).toBe('warning')
+    expect(classifyReply({ jde__status: 'UNKNOWN' }).status).toBe('warning')
+    expect(classifyReply({ errorCode: '500', ok: true }).status).toBe('error')
+    expect(classifyReply({ errorCode: 500 }).status).toBe('error')
+    expect(
+      classifyReply(
+        { errorCode: 'ITEM_LOCKED', status: 'ERROR' },
+        { domainExceptions: ['ITEM_LOCKED'] },
+      ).status,
+    ).toBe('ok')
+
+    // jde__simpleMessage prefix and type checks
+    expect(classifyReply({ jde__simpleMessage: undefined }).status).toBe('ok')
+    expect(classifyReply({ jde__simpleMessage: 123 }).status).toBe('warning')
+    expect(
+      classifyReply({ jde__status: 'SUCCESS', jde__simpleMessage: 'ERROR: Bad lot' }).status,
+    ).toBe('error')
+    expect(
+      classifyReply({ jde__status: 'SUCCESS', jde__simpleMessage: 'WARNING: Tolerance' }).status,
+    ).toBe('warning')
+    expect(classifyReply({ jde__simpleMessage: 'Order updated' }).status).toBe('ok')
+
+    // Explicit read vs. mutation settlement (classifyReadOutcome / classifyMutationOutcome / classifyOutcome)
+    expect(classifyReadOutcome({}).outcome).toBe('uncertain')
+    expect(classifyReadOutcome({ message: 'Bare error text' }).outcome).toBe('uncertain')
+    expect(classifyReadOutcome({ Count: '28' }).outcome).toBe('confirmed')
+    expect(classifyReadOutcome({ Count: '28', message: 'Info' }).outcome).toBe('confirmed')
+    expect(classifyReadOutcome({ message: 'Invalid Token' }).outcome).toBe('rejected')
+    expect(classifyOutcome({ Count: '28' }, 'read').outcome).toBe('confirmed')
+    expect(classifyOutcome({ Count: '28' }, 'mutation').outcome).toBe('uncertain')
+
+    // Live rondo-stacks drift cases MUST never confirm as mutations
+    expect(classifyMutationOutcome({ errorCode: '500', ok: true }).outcome).toBe('rejected')
+    expect(classifyMutationOutcome({ moreRecords: true, jde__status: 'SUCCESS' }).outcome).toBe(
+      'uncertain',
+    )
+    expect(classifyMutationOutcome({ status: 200 }).outcome).toBe('uncertain')
+    expect(classifyMutationOutcome({ ok: true }).outcome).toBe('uncertain')
+    expect(classifyMutationOutcome({ jde__simpleMessage: 'Saved' }).outcome).toBe('uncertain')
   })
 
   it('property: {} and arbitrary objects without explicit SUCCESS or forms are never confirmed', () => {

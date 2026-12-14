@@ -45,9 +45,15 @@ describe('Verifiability Phase 1 — Boundary Safety Fixes', () => {
     expect(evidence.truncated).toBe(false)
   })
 
-  it('requires positive confirmation evidence for mutation replies (rejects unrecognized { foo: 1 } as unknown)', async () => {
+  it('requires positive confirmation evidence for mutation replies (rejects unrecognized { foo: 1 }, { ok: true }, { status: 200 }, truncated SUCCESS, and errorCode drift)', async () => {
     expect(classifyJdeMutationOutcome({ foo: 1 }).status).toBe('unknown')
-    expect(classifyJdeMutationOutcome({ ok: true }).status).toBe('success')
+    expect(classifyJdeMutationOutcome({ ok: true }).status).toBe('unknown')
+    expect(classifyJdeMutationOutcome({ status: 200 }).status).toBe('unknown')
+    expect(classifyJdeMutationOutcome({ jde__simpleMessage: 'Saved' }).status).toBe('unknown')
+    expect(classifyJdeMutationOutcome({ moreRecords: true, jde__status: 'SUCCESS' }).status).toBe(
+      'unknown',
+    )
+    expect(classifyJdeMutationOutcome({ errorCode: '500', ok: true }).status).toBe('failure')
     expect(classifyJdeMutationOutcome({ jde__status: 'SUCCESS' }).status).toBe('success')
     expect(classifyJdeMutationOutcome({ jde__status: 'ERROR', message: 'Bad' }).status).toBe(
       'failure',
@@ -82,6 +88,7 @@ describe('Verifiability Phase 1 — Boundary Safety Fixes', () => {
     ])
     expect(outcome).toBe('halted')
     expect(session.snapshot.pendingReconcile?.status).toBe('unknown')
+    expect(session.snapshot.notice?.status).toBe('unknown')
   })
 
   it('serializes concurrent same-scope fallback claims so two simultaneous dispatches cannot both send', async () => {
@@ -646,5 +653,67 @@ describe('Verifiability Phase 1 — Boundary Safety Fixes', () => {
       'CASE-DUP',
     )
     expect(firstPack.status).toBe('matched')
+  })
+
+  it('R1: routes bulk and transaction mutation dispatchers through @tamesystems/jde-wire mutation settlement (rejecting { ok: true } / { status: 200 })', async () => {
+    const spec: StackSpec = {
+      version: 1,
+      meta: { id: 'r1-mut-dispatch', title: 'R1 Mutation Dispatchers' },
+      orchestrations: {
+        postRow: {
+          name: 'ORCH_POST_ROW',
+          label: 'Post Row',
+          mode: 'mutation',
+          inputFormat: 'inputs',
+        },
+      },
+      transactions: {
+        postTx: {
+          label: 'Post Transaction',
+          steps: [
+            {
+              id: 's1',
+              kind: 'orchestration',
+              label: 'Post Step',
+              binding: 'postRow',
+              inputs: { id: '1' },
+            },
+          ],
+        },
+      },
+      initialState: { rows: [{ id: '1' }] },
+      initialCard: 'main',
+      cards: [{ id: 'main', title: 'Main', blocks: [] }],
+    }
+    const e1: EnterpriseOne = {
+      user: { userId: 'OP1', environment: 'JDV920' },
+      client: {
+        invoke: vi.fn().mockResolvedValue({ ok: true }),
+      },
+    }
+    const session = new StackSession(() => {}, createMemoryStackRuntimeEnv('r1-mut'))
+    session.sync(spec, e1)
+
+    // Bulk dispatcher must stop with unconfirmed recovery notice on `{ ok: true }`
+    session.runBulkAction(
+      {
+        label: 'Post Selected',
+        binding: 'postRow',
+        inputs: { id: { $item: 'id' } },
+      },
+      [{ id: '1' }],
+    )
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    expect(session.snapshot.recoveredBulk?.status).toBe('stopped')
+    expect(session.snapshot.notice?.status).toBe('unknown')
+
+    // Transaction runner must pause as `paused_unconfirmed` on `{ status: 200 }`
+    const txSession = new StackSession(() => {}, createMemoryStackRuntimeEnv('r1-tx'))
+    txSession.sync(spec, {
+      user: { userId: 'OP1', environment: 'JDV920' },
+      client: { invoke: vi.fn().mockResolvedValue({ status: 200 }) },
+    })
+    const txRun = await txSession.runTransaction('postTx')
+    expect(txRun?.status).toBe('paused_unconfirmed')
   })
 })

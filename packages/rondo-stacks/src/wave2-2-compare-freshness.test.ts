@@ -72,7 +72,7 @@ describe('Wave 2.2: Unified compare primitive (freshness guard + bounded read-ba
             return liveReply
           }
           postCalls += 1
-          return { status: 'OK' }
+          return { jde__status: 'SUCCESS' }
         },
       },
     }

@@ -8,7 +8,7 @@ import {
   type BulkLedgerRecord,
   type BulkRowOutcome,
 } from './bulk-recovery.ts'
-import { classifyJdeOutcome, type JdeOutcomeStatus } from './classify.ts'
+import { classifyJdeMutationOutcome, type JdeOutcomeStatus } from './classify.ts'
 import { findBadQualityTagsForCall } from './ignition-tags.ts'
 import { buildOrchestrationPayload } from './payload.ts'
 import type { SessionControllerHost } from './session-controller-host.ts'
@@ -45,7 +45,7 @@ async function invokeBulkRow(
       return { status: 'stale', message: '' }
     }
     host.setLastResponse(reply)
-    const outcome = classifyJdeOutcome(reply)
+    const outcome = classifyJdeMutationOutcome(reply)
     host.recordActivity({
       orchestration: binding.name,
       label: bulk.label,

@@ -20,6 +20,12 @@ export function buildAisOrchestrationUrl(baseUrl: string, orchestration: string,
 export function classifyMutationOutcome(value: unknown, policy?: JdeReplyPolicy): JdeMutationOutcome;
 
 // @public
+export function classifyOutcome(value: unknown, effect: JdeOperationEffect, policy?: JdeReplyPolicy): JdeMutationOutcome;
+
+// @public
+export function classifyReadOutcome(value: unknown, policy?: JdeReplyPolicy): JdeMutationOutcome;
+
+// @public
 export function classifyReply(value: unknown, policy?: JdeReplyPolicy): JdeReplyClassification;
 
 // @public

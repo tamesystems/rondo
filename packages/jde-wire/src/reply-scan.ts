@@ -51,10 +51,13 @@ export interface JdeReplyClassification {
 const INVALID_TOKEN_RE =
   /\b(?:token(?:[ _-]+(?:is|has))?[ _-]+(?:invalid|expired)|(?:invalid|expired)[ _-]+(?:session[ _-]+)?token|jas session (?:is )?invalid|session (?:has |is )?expired)\b/i
 const CONTINUED_ON_ERROR_RE = /\bcontinu(?:e|ed|ing)[ _-]+on[ _-]+error\b/i
-const WARN_STATUS_RE = /^(?:WARN(?:ING|INGS)?|PARTIAL(?:[ _-]+(?:SUCCESS|FAILURE))?)$/i
+const FAILED_STATUSES: ReadonlySet<string> = new Set(['ERROR', 'FAIL', 'FAILED', 'FAILURE'])
+const FAILED_MESSAGE_RE = /^(?:ERRORS?|FAIL(?:ED|URES?)?)\b/i
+const WARNING_MESSAGE_RE = /^WARN(?:INGS?)?\b/i
 const SERVICE_REQUEST_RE = /^ServiceRequest(?:\d+|:\s.+)?$/
 const SENSITIVE_KEY_RE = /token|password|passwd|secret|authorization|cookie|credential/i
 
+const STATUS_FIELDS: ReadonlySet<string> = new Set(['status', 'jde__status', 'errorCode'])
 const ERROR_FIELDS: ReadonlySet<string> = new Set([
   'error',
   'errors',
@@ -235,22 +238,77 @@ interface WorkItem {
   readonly value: unknown
 }
 
-function inspectStatusField(part: unknown, isDomainException: boolean, state: ScanState): void {
+function inspectStringStatus(
+  key: string,
+  raw: string,
+  isDomainException: boolean,
+  state: ScanState,
+): void {
+  const trimmed = raw.trim()
+  if (INVALID_TOKEN_RE.test(trimmed)) {
+    state.expired = true
+    return
+  }
+  if (key === 'errorCode') {
+    if (!isDomainException) {
+      state.failure = true
+    }
+    return
+  }
+  const upper = trimmed.toUpperCase()
+  if (upper === 'SUCCESS') {
+    return
+  }
+  if (FAILED_STATUSES.has(upper)) {
+    if (!isDomainException) {
+      state.failure = true
+    }
+    return
+  }
+  state.warning = true
+}
+
+function inspectStatusField(
+  key: string,
+  part: unknown,
+  isDomainException: boolean,
+  state: ScanState,
+): void {
   if (!isPopulated(part)) {
     return
   }
   if (typeof part === 'string') {
-    if (INVALID_TOKEN_RE.test(part)) {
-      state.expired = true
-      return
-    }
-    if (WARN_STATUS_RE.test(part) || CONTINUED_ON_ERROR_RE.test(part)) {
-      state.warning = true
-      return
-    }
+    inspectStringStatus(key, part, isDomainException, state)
+    return
   }
-  if (part !== 'SUCCESS' && !isDomainException) {
+  if (key === 'status' && typeof part === 'number') {
+    if (part >= 400) {
+      state.failure = true
+    } else if (part < 200 || part >= 300) {
+      state.warning = true
+    }
+    return
+  }
+  if (key === 'errorCode') {
     state.failure = true
+    return
+  }
+  state.warning = true
+}
+
+function inspectSimpleMessage(part: unknown, state: ScanState): void {
+  if (part === undefined) {
+    return
+  }
+  if (typeof part !== 'string') {
+    state.warning = true
+    return
+  }
+  const trimmed = part.trim()
+  if (FAILED_MESSAGE_RE.test(trimmed)) {
+    state.failure = true
+  } else if (WARNING_MESSAGE_RE.test(trimmed)) {
+    state.warning = true
   }
 }
 
@@ -262,11 +320,14 @@ function inspectRecordEntry(
   work: WorkItem[],
   state: ScanState,
 ): void {
-  if (key === 'status' || key === 'jde__status' || key === 'errorCode') {
-    inspectStatusField(part, domainException, state)
+  if (STATUS_FIELDS.has(key)) {
+    inspectStatusField(key, part, domainException, state)
     if (state.expired) {
       return
     }
+  }
+  if (key === 'jde__simpleMessage') {
+    inspectSimpleMessage(part, state)
   }
   const isError = ERROR_FIELDS.has(key)
   const isWarn = WARNING_FIELDS.has(key)

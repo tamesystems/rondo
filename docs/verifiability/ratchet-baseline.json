@@ -28,8 +28,8 @@
     },
     {
       "file": "packages/jde-wire/src/reply-scan.ts",
-      "total": 122,
-      "killed": 122,
+      "total": 136,
+      "killed": 136,
       "equivalentWithProof": 0,
       "compileError": 0,
       "survived": 0,
@@ -40,8 +40,8 @@
     },
     {
       "file": "packages/jde-wire/src/reply.ts",
-      "total": 2,
-      "killed": 2,
+      "total": 9,
+      "killed": 9,
       "equivalentWithProof": 0,
       "compileError": 0,
       "survived": 0,

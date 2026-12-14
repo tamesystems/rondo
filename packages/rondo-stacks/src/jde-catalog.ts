@@ -1,6 +1,10 @@
 import { toInputs, type OrchestrationClient } from '@tamesystems/rondo-host'
 
-import { classifyJdeOutcome, type JdeOutcomeStatus } from './classify.ts'
+import {
+  classifyJdeMutationOutcome,
+  classifyJdeOutcome,
+  type JdeOutcomeStatus,
+} from './classify.ts'
 import { hasLintErrors, lintStackSpec } from './lint.ts'
 import { type StackSpec } from './spec.ts'
 import {
@@ -373,7 +377,7 @@ export async function publishJdeStackSpec(
     resolvePublishOrch(options, config),
     buildPublishInputs(spec, options, serialized),
   )
-  const outcome = classifyJdeOutcome(reply)
+  const outcome = classifyJdeMutationOutcome(reply)
   return { status: outcome.status, message: outcome.message }
 }
 
@@ -398,6 +402,6 @@ export async function rollbackJdeStackVersion(
       REASON: options.reason?.trim() ?? '',
     }),
   )
-  const outcome = classifyJdeOutcome(reply)
+  const outcome = classifyJdeMutationOutcome(reply)
   return { status: outcome.status, message: outcome.message }
 }

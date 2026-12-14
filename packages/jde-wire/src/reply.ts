@@ -25,14 +25,22 @@ export {
 export type { JdeReplyClassification, JdeReplyPolicy, JdeReplyStatus }
 
 /**
- * Three-way settlement outcome for a dispatched JD Edwards mutation.
+ * Side-effect classification of a JD Edwards operation.
+ *
+ * @public
+ */
+export type JdeOperationEffect = 'read' | 'mutation'
+
+/**
+ * Three-way settlement outcome for a dispatched JD Edwards reply.
  *
  * @public
  */
 export type JdeMutationOutcomeStatus = 'confirmed' | 'rejected' | 'uncertain'
 
 /**
- * Classified mutation outcome requiring positive evidence for both `confirmed` and `rejected`.
+ * Classified read or mutation outcome requiring positive evidence for `confirmed` and explicit
+ * failure evidence for `rejected`.
  *
  * @public
  */
@@ -42,6 +50,65 @@ export interface JdeMutationOutcome {
   readonly message?: string | undefined
   readonly domainCode?: string | undefined
   readonly rawSummary: string
+}
+
+function hasReadPayload(record: Readonly<Record<string, unknown>>): boolean {
+  const keys = Object.keys(record)
+  return keys.length > 0 && (keys.length !== 1 || keys[0] !== 'message')
+}
+
+/**
+ * Classifies a JD Edwards reply under explicit `'read'` or `'mutation'` intent.
+ * - `'mutation'` requires positive confirmation evidence (`isMutationAck`) for `'confirmed'` and
+ *   settles expired sessions to `'uncertain'`.
+ * - `'read'` requires a non-empty, non-bare-`{ message }` object for `'confirmed'` and settles
+ *   expired sessions to `'rejected'`.
+ *
+ * @public
+ */
+export function classifyOutcome(
+  value: unknown,
+  effect: JdeOperationEffect,
+  policy: JdeReplyPolicy = {},
+): JdeMutationOutcome {
+  const reply = classifyReply(value, policy)
+  const shared = {
+    replyStatus: reply.status,
+    ...(reply.message !== undefined ? { message: reply.message } : {}),
+    ...(reply.domainCode !== undefined ? { domainCode: reply.domainCode } : {}),
+    rawSummary: reply.rawSummary,
+  }
+  switch (reply.status) {
+    case 'ok': {
+      const confirmed =
+        effect === 'mutation'
+          ? isMutationAck(value)
+          : hasReadPayload(value as Readonly<Record<string, unknown>>)
+      return { outcome: confirmed ? 'confirmed' : 'uncertain', ...shared }
+    }
+    case 'error':
+      return { outcome: 'rejected', ...shared }
+    case 'expired':
+      return { outcome: effect === 'mutation' ? 'uncertain' : 'rejected', ...shared }
+    case 'warning':
+    case 'invalid':
+      return { outcome: 'uncertain', ...shared }
+    default:
+      return assertNever(reply.status)
+  }
+}
+
+/**
+ * Classifies a dispatched JD Edwards read reply into `confirmed`, `rejected`, or `uncertain`.
+ * Rejects empty `{}` and bare `{ message }` envelopes to `uncertain`.
+ *
+ * @public
+ */
+export function classifyReadOutcome(
+  value: unknown,
+  policy: JdeReplyPolicy = {},
+): JdeMutationOutcome {
+  return classifyOutcome(value, 'read', policy)
 }
 
 /**
@@ -56,26 +123,5 @@ export function classifyMutationOutcome(
   value: unknown,
   policy: JdeReplyPolicy = {},
 ): JdeMutationOutcome {
-  const reply = classifyReply(value, policy)
-  const shared = {
-    replyStatus: reply.status,
-    ...(reply.message !== undefined ? { message: reply.message } : {}),
-    ...(reply.domainCode !== undefined ? { domainCode: reply.domainCode } : {}),
-    rawSummary: reply.rawSummary,
-  }
-  switch (reply.status) {
-    case 'ok':
-      return {
-        outcome: isMutationAck(value) ? 'confirmed' : 'uncertain',
-        ...shared,
-      }
-    case 'error':
-      return { outcome: 'rejected', ...shared }
-    case 'warning':
-    case 'expired':
-    case 'invalid':
-      return { outcome: 'uncertain', ...shared }
-    default:
-      return assertNever(reply.status)
-  }
+  return classifyOutcome(value, 'mutation', policy)
 }

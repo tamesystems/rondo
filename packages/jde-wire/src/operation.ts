@@ -3,7 +3,7 @@ import { isJdeConfigurationError, JdeConfigurationError, JdeError } from './erro
 import { isCompleteEnvelope } from './grid.ts'
 import type { JdeBrowseGrid } from './grid.ts'
 import { classifyReply, RESPONSE_BYTES_MAX } from './reply.ts'
-import type { JdeReplyClassification, JdeReplyPolicy } from './reply.ts'
+import type { JdeOperationEffect, JdeReplyClassification, JdeReplyPolicy } from './reply.ts'
 import { isPlainRecord, ownField } from './reply-scan.ts'
 import { isStandardSchema, validateSync } from './standard-schema.ts'
 import type { StandardSchemaV1, StandardSchemaV1Issue } from './standard-schema.ts'
@@ -15,12 +15,7 @@ import type { StandardSchemaV1, StandardSchemaV1Issue } from './standard-schema.
  */
 export type JdeWireEncoding = 'tuples' | 'fields' | 'repeating' | 'inputs'
 
-/**
- * Side-effect classification of a JD Edwards operation.
- *
- * @public
- */
-export type JdeOperationEffect = 'read' | 'mutation'
+export type { JdeOperationEffect }
 
 /**
  * Declarative JD Edwards orchestration contract backed by synchronous Standard Schema v1 validators.

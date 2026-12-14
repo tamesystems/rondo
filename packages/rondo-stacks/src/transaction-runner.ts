@@ -12,7 +12,7 @@ import {
   type StackBlobStore,
 } from './blob-store.ts'
 import type { StackRuntimeEnv } from './bulk-recovery.ts'
-import { classifyJdeOutcome } from './classify.ts'
+import { classifyJdeMutationOutcome } from './classify.ts'
 import { evaluateExpr, evaluateText, readPath, type EvalContext } from './eval.ts'
 import {
   updateJournalStep,
@@ -29,11 +29,8 @@ import type {
   TransactionSpec,
   TransactionStepSpec,
 } from './spec.ts'
-import {
-  executeForEachStep,
-  executeFreshnessStep,
-  executePrintLabelStep,
-} from './transaction-foreach.ts'
+import { executeForEachStep, executePrintLabelStep } from './transaction-foreach.ts'
+import { executeFreshnessStep } from './transaction-freshness.ts'
 
 // Durable multi-step client Saga runner (Phase 20 — Wave 2).
 // Guarantees checkpoint-before-dispatch on every step, `$step.<id>.*` output chaining across
@@ -275,7 +272,7 @@ async function executeOrchestrationStep(
     return haltStepRun(dispatched, stepIndex, caught instanceof OutcomeUnknownError, message, hooks)
   }
 
-  const outcome = classifyJdeOutcome(reply)
+  const outcome = classifyJdeMutationOutcome(reply)
   if (outcome.status !== 'success') {
     return haltStepRun(dispatched, stepIndex, outcome.status === 'unknown', outcome.message, hooks)
   }

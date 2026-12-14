@@ -28,7 +28,7 @@ CSSStyleSheet.prototype.insertRule = function safeInsertRule(rule: string, index
 }
 
 function makeEnterpriseOne(
-  callMock: ReturnType<typeof vi.fn> = vi.fn().mockResolvedValue({ ok: true }),
+  callMock: ReturnType<typeof vi.fn> = vi.fn().mockResolvedValue({ jde__status: 'SUCCESS' }),
 ): EnterpriseOne {
   return {
     user: {
@@ -147,7 +147,7 @@ describe('Wave 3.3: $user.branchPlant, host operating context, entitlements, and
   })
 
   it('enforces meta.requiredEntitlements fail-closed at mutation dispatch', async () => {
-    const callMock = vi.fn().mockResolvedValue({ ok: true })
+    const callMock = vi.fn().mockResolvedValue({ jde__status: 'SUCCESS' })
     const e1 = makeEnterpriseOne(callMock)
     const env = createMemoryStackRuntimeEnv('entitlement-test')
     const session = new StackSession(() => {}, env)
@@ -198,7 +198,7 @@ describe('Wave 3.3: $user.branchPlant, host operating context, entitlements, and
       if (shouldTimeout) {
         throw new OutcomeUnknownError('Network timeout after send')
       }
-      return { ok: true }
+      return { jde__status: 'SUCCESS' }
     })
     const e1 = makeEnterpriseOne(callMock)
     const env = createMemoryStackRuntimeEnv('branch-isolation-test')

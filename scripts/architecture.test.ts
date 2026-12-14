@@ -636,6 +636,14 @@ const IDENTITY_KEY_ALLOWED_FILES: ReadonlySet<string> = new Set([
   'packages/rondo-stacks/src/identity-key.ts',
 ])
 
+const MUTATION_DISPATCHER_FILES: readonly string[] = [
+  'packages/rondo-stacks/src/session-bulk.ts',
+  'packages/rondo-stacks/src/transaction-runner.ts',
+  'packages/rondo-stacks/src/transaction-foreach.ts',
+  'packages/rondo-stacks/src/session-attachments.ts',
+  'packages/rondo-stacks/src/session-transactions.ts',
+]
+
 function checkBlockTreeAuthority(): string[] {
   const failures: string[] = []
   for (const root of ['packages/', 'apps/']) {
@@ -688,6 +696,41 @@ function checkIdentityKeyAuthority(): string[] {
     if (/\bfunction\s+build(?:Strict)?RowIdentityKey\b/.test(source)) {
       failures.push(
         `${file}: duplicate row identity-key builder; import strict buildRowIdentityKey from ./identity-key.ts`,
+      )
+    }
+  }
+  return failures
+}
+
+function checkClassificationAuthority(): string[] {
+  const failures: string[] = []
+  const classifyFile = 'packages/rondo-stacks/src/classify.ts'
+  const classifySource = readFileSync(classifyFile, 'utf8')
+  if (
+    !classifySource.includes('classifyMutationOutcome') ||
+    !classifySource.includes('classifyReadOutcome')
+  ) {
+    failures.push(
+      `${classifyFile}: must delegate read and mutation classification directly to @tamesystems/jde-wire`,
+    )
+  }
+  for (const forbidden of [
+    'function scopes',
+    'hasFailureSignal',
+    'hasWarningOrErrors',
+    'hasScopeMutationAck',
+  ]) {
+    if (classifySource.includes(forbidden)) {
+      failures.push(
+        `${classifyFile}: duplicated JDE envelope classifier helper "${forbidden}" belongs exclusively in @tamesystems/jde-wire`,
+      )
+    }
+  }
+  for (const file of MUTATION_DISPATCHER_FILES) {
+    const source = readFileSync(file, 'utf8')
+    if (/\b(?:classifyJdeOutcome|classifyReadOutcome|classifyReply)\b/.test(source)) {
+      failures.push(
+        `${file}: mutation dispatcher must not import or call read-reply classifiers (use classifyJdeMutationOutcome)`,
       )
     }
   }
@@ -777,10 +820,11 @@ describe('architectural boundaries', () => {
   it('derives all rondo-ui and rondo-ui-native token scales directly from Kento outputs', () => {
     expect(checkKentoTokenProvenance()).toEqual([])
   })
-  it('centralizes StackBlock container traversal in block-descriptors.ts, {{...}} tokenization in binding-refs.ts, and strict row identity keys in identity-key.ts', () => {
+  it('centralizes StackBlock container traversal in block-descriptors.ts, {{...}} tokenization in binding-refs.ts, strict row identity keys in identity-key.ts, and JDE classification in @tamesystems/jde-wire', () => {
     expect(checkBlockTreeAuthority()).toEqual([])
     expect(checkTemplateTokenizerAuthority()).toEqual([])
     expect(checkIdentityKeyAuthority()).toEqual([])
+    expect(checkClassificationAuthority()).toEqual([])
   })
   it('enforces the measured ratchet on ad-hoc aria-pressed and role="tab" controls outside @tamesystems/rondo-ui', () => {
     expect(checkAdhocToggleOrTabRatchet()).toEqual([])

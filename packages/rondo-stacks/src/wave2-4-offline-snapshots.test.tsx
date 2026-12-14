@@ -153,7 +153,7 @@ describe('Wave 2.4: Scoped offline read snapshots (cacheOffline) & live freshnes
             return { rows: [{ item: '00240118', onHand: 12 }] }
           }
           postCalls += 1
-          return { status: 'OK' }
+          return { jde__status: 'SUCCESS' }
         },
       },
     }

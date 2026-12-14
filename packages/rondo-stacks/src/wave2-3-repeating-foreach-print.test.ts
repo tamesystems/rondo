@@ -117,7 +117,7 @@ describe('Wave 2.3: Repeating byte caps, bounded forEach with parent container I
       client: {
         async invoke() {
           calls += 1
-          return { status: 'OK' }
+          return { jde__status: 'SUCCESS' }
         },
       },
     }
@@ -205,13 +205,13 @@ describe('Wave 2.3: Repeating byte caps, bounded forEach with parent container I
           dispatched.push({ name, payload })
           if (name === 'ORCH_CREATE_PALLET') {
             palletSeq += 1
-            return { status: 'OK', palletNumber: `PLT-${palletSeq}` }
+            return { jde__status: 'SUCCESS', palletNumber: `PLT-${palletSeq}` }
           }
           if (name === 'ORCH_PACK_LINES' && failSecondPack && dispatched.length === 4) {
             failSecondPack = false
             throw new OutcomeUnknownError('Wi-Fi dropped mid-pallet 2')
           }
-          return { status: 'OK' }
+          return { jde__status: 'SUCCESS' }
         },
       },
     }
@@ -310,7 +310,7 @@ describe('Wave 2.3: Repeating byte caps, bounded forEach with parent container I
             return { rows: [{ item: '00240118', openQty: 4 }] }
           }
           writeCalls += 1
-          return { status: 'OK' }
+          return { jde__status: 'SUCCESS' }
         },
       },
     }

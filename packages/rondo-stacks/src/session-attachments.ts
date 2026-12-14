@@ -7,7 +7,7 @@ import {
   type MediaObjectDownloadResult,
 } from '@tamesystems/rondo-host'
 
-import { classifyJdeOutcome } from './classify.ts'
+import { classifyJdeMutationOutcome } from './classify.ts'
 import { formatDisplayValue } from './eval.ts'
 import { dispatchGuardedJdeWrite } from './guarded-write.ts'
 import { buildOrchestrationPayload } from './payload.ts'
@@ -319,7 +319,7 @@ export async function sendSessionEmailSummary(
       host.setLastResponse(reply)
       return reply
     },
-    classifyResult: (reply) => classifyJdeOutcome(reply),
+    classifyResult: (reply) => classifyJdeMutationOutcome(reply),
     formatSuccessNotice: (_reply, message) => ({
       headline: 'Summary email sent',
       guidance: message,

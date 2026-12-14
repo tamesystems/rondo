@@ -7,7 +7,11 @@ import {
   type EnterpriseOne,
 } from '@tamesystems/rondo-host'
 
-import { classifyJdeOutcome, type JdeOutcomeStatus } from './classify.ts'
+import {
+  classifyJdeMutationOutcome,
+  classifyJdeOutcome,
+  type JdeOutcomeStatus,
+} from './classify.ts'
 import { formatDisplayValue, readPath } from './eval.ts'
 import { buildOrchestrationPayload } from './payload.ts'
 import type { OrchestrationBinding, StackScript, StackSpec } from './spec.ts'
@@ -124,7 +128,10 @@ function createOrchestrationInvoker(bridge: ScriptHostBridge) {
       const payload = buildPayload(binding, args[1])
       try {
         const reply = await bridge.enterpriseOne.client.invoke(binding.name, payload)
-        const outcome = classifyJdeOutcome(reply)
+        const outcome =
+          binding.mode === 'mutation'
+            ? classifyJdeMutationOutcome(reply)
+            : classifyJdeOutcome(reply)
         worstStatus = mergeOutcomeStatus(worstStatus, outcome.status)
         return {
           status: outcome.status,

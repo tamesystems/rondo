@@ -1,11 +1,20 @@
+import {
+  classifyMutationOutcome,
+  classifyReadOutcome,
+  type JdeMutationOutcomeStatus,
+} from '@tamesystems/jde-wire'
 import * as fc from 'fast-check'
 import { describe, expect, it } from 'vite-plus/test'
 
-import { classifyJdeOutcome } from './classify.ts'
+import {
+  classifyJdeMutationOutcome,
+  classifyJdeOutcome,
+  type JdeOutcomeStatus,
+} from './classify.ts'
 
-// Property-based fuzzing for Stacks' JDE outcome classifier safety boundary:
-// WARNINGs, non-SUCCESS jde__status, non-empty errors, bare { message }, non-objects, and
-// oversized replies must NEVER be classified as `success`.
+// Property-based fuzzing and differential parity tests proving `@tamesystems/rondo-stacks`
+// (`classifyJdeOutcome`, `classifyJdeMutationOutcome`) is a strict, zero-drift adapter over
+// `@tamesystems/jde-wire` (`classifyReadOutcome`, `classifyMutationOutcome`).
 
 const nonSuccessJdeStatus = fc.constantFrom(
   'WARNING',
@@ -17,15 +26,84 @@ const nonSuccessJdeStatus = fc.constantFrom(
 const errorStatus = fc.constantFrom('ERROR', 'FAIL', 'FAILED', 'FAILURE', 'error', '  Failed  ')
 const safeMessage = fc.constantFrom('Completed cleanly', 'Order updated', 'Row processed', '')
 
-describe('classifyJdeOutcome property-based safety invariants', () => {
-  it('never throws on arbitrary JSON-like replies and always returns a valid status', () => {
+function mapExpectedWireOutcome(outcome: JdeMutationOutcomeStatus): JdeOutcomeStatus {
+  if (outcome === 'confirmed') {
+    return 'success'
+  }
+  return outcome === 'rejected' ? 'failure' : 'unknown'
+}
+
+const jdeEnvelopeArb: fc.Arbitrary<unknown> = fc.oneof(
+  fc.jsonValue(),
+  fc.record(
+    {
+      jde__status: fc.oneof(
+        fc.constant('SUCCESS'),
+        errorStatus,
+        nonSuccessJdeStatus,
+        fc.constant('Invalid Token'),
+      ),
+      status: fc.oneof(
+        fc.constant('SUCCESS'),
+        errorStatus,
+        nonSuccessJdeStatus,
+        fc.integer({ min: 100, max: 599 }),
+      ),
+      errorCode: fc.oneof(fc.constant(''), fc.constant('500'), fc.constant('ITEM_LOCKED')),
+      ok: fc.boolean(),
+      moreRecords: fc.boolean(),
+      jde__simpleMessage: fc.oneof(
+        safeMessage,
+        fc.constant('ERROR: Rejected'),
+        fc.constant('WARNING: Over-tolerance'),
+        fc.constant('Continued on error'),
+        fc.integer(),
+      ),
+      message: fc.oneof(safeMessage, fc.constant('JAS session is invalid')),
+      errors: fc.array(fc.string({ minLength: 1, maxLength: 16 }), { maxLength: 2 }),
+      warnings: fc.array(fc.string({ minLength: 1, maxLength: 16 }), { maxLength: 2 }),
+      ServiceRequest1: fc.oneof(
+        fc.record({ status: fc.constantFrom('SUCCESS', 'ERROR', 'WARNING') }),
+        fc.record({
+          forms: fc.array(
+            fc.record({
+              fs_P4114_W4114A: fc.record({
+                errors: fc.array(fc.string({ minLength: 1, maxLength: 12 }), { maxLength: 2 }),
+              }),
+            }),
+            { minLength: 0, maxLength: 2 },
+          ),
+        }),
+      ),
+    },
+    { requiredKeys: [] },
+  ),
+)
+
+describe('classifyJdeOutcome and classifyJdeMutationOutcome safety & parity invariants', () => {
+  it('never throws on arbitrary JS values and always returns a valid status', () => {
     fc.assert(
       fc.property(fc.anything(), (payload) => {
-        const result = classifyJdeOutcome(payload)
-        expect(['success', 'failure', 'unknown']).toContain(result.status)
-        expect(typeof result.message).toBe('string')
+        const readRes = classifyJdeOutcome(payload)
+        const mutRes = classifyJdeMutationOutcome(payload)
+        expect(['success', 'failure', 'unknown']).toContain(readRes.status)
+        expect(['success', 'failure', 'unknown']).toContain(mutRes.status)
+        expect(typeof readRes.message).toBe('string')
+        expect(typeof mutRes.message).toBe('string')
       }),
       { numRuns: 200, seed: 42 },
+    )
+  })
+
+  it('differential parity: rondo-stacks read & mutation classifiers match @tamesystems/jde-wire 1:1', () => {
+    fc.assert(
+      fc.property(jdeEnvelopeArb, (reply) => {
+        const expectedRead = mapExpectedWireOutcome(classifyReadOutcome(reply).outcome)
+        const expectedMutation = mapExpectedWireOutcome(classifyMutationOutcome(reply).outcome)
+        expect(classifyJdeOutcome(reply).status).toBe(expectedRead)
+        expect(classifyJdeMutationOutcome(reply).status).toBe(expectedMutation)
+      }),
+      { numRuns: 400, seed: 2026 },
     )
   })
 
@@ -40,26 +118,42 @@ describe('classifyJdeOutcome property-based safety invariants', () => {
     )
     fc.assert(
       fc.property(nonObject, (payload) => {
-        expect(classifyJdeOutcome(payload).status).toBe('unknown')
+        expect(classifyJdeOutcome(payload).status).not.toBe('success')
+        expect(classifyJdeMutationOutcome(payload).status).toBe('unknown')
       }),
       { numRuns: 100, seed: 43 },
     )
   })
 
-  it('always classifies HTTP >= 400 or ERROR/FAIL status at top level or nested ServiceRequest as failure', () => {
-    const statusOrHttp = fc.oneof(errorStatus, fc.integer({ min: 400, max: 599 }))
-    fc.assert(
-      fc.property(statusOrHttp, fc.boolean(), (badStatus, nested) => {
-        const reply = nested
-          ? { ServiceRequest1: { fs_FORM: { status: badStatus } } }
-          : { status: badStatus }
-        expect(classifyJdeOutcome(reply).status).toBe('failure')
+  it('always classifies HTTP >= 400, ERROR/FAIL status, errorCode, or populated form errors as failure', () => {
+    const failedReply = fc.oneof(
+      fc
+        .tuple(fc.oneof(errorStatus, fc.integer({ min: 400, max: 599 })), fc.boolean())
+        .map(([badStatus, nested]) =>
+          nested ? { ServiceRequest1: { fs_FORM: { status: badStatus } } } : { status: badStatus },
+        ),
+      fc.record({
+        ServiceRequest1: fc.record({
+          fs_FORM: fc.record({
+            errors: fc.array(fc.string({ minLength: 1 }), { minLength: 1, maxLength: 3 }),
+          }),
+        }),
       }),
-      { numRuns: 100, seed: 44 },
+      fc.record({
+        errorCode: fc.constantFrom('500', '0147', 'ITEM_LOCKED'),
+        ok: fc.boolean(),
+      }),
+    )
+    fc.assert(
+      fc.property(failedReply, (reply) => {
+        expect(classifyJdeOutcome(reply).status).toBe('failure')
+        expect(classifyJdeMutationOutcome(reply).status).toBe('failure')
+      }),
+      { numRuns: 150, seed: 44 },
     )
   })
 
-  it('always treats WARNING (even with exception), non-SUCCESS jde__status, non-empty errors, or bare message as unknown', () => {
+  it('always treats WARNING (even with exception or errors), non-SUCCESS jde__status, or bare message as unknown', () => {
     const inconclusiveReply = fc.oneof(
       fc.record({
         status: fc.constant('WARNING'),
@@ -70,6 +164,7 @@ describe('classifyJdeOutcome property-based safety invariants', () => {
         jde__simpleMessage: safeMessage,
       }),
       fc.record({
+        status: fc.constant('WARNING'),
         ServiceRequest1: fc.record({
           fs_FORM: fc.record({
             errors: fc.array(fc.string({ minLength: 1 }), { minLength: 1, maxLength: 3 }),
@@ -77,19 +172,28 @@ describe('classifyJdeOutcome property-based safety invariants', () => {
         }),
       }),
       fc.record({
-        message: fc.string({ minLength: 1 }),
+        message: fc.string({ minLength: 1 }).filter((m) => !/token|session/i.test(m)),
       }),
     )
     fc.assert(
       fc.property(inconclusiveReply, (reply) => {
         expect(classifyJdeOutcome(reply).status).toBe('unknown')
+        expect(classifyJdeMutationOutcome(reply).status).toBe('unknown')
       }),
       { numRuns: 150, seed: 45 },
     )
   })
 
-  it('never classifies empty `{}` object replies as success', () => {
+  it('never classifies empty `{}` or unacknowledged mutation drift payloads as success', () => {
     expect(classifyJdeOutcome({}).status).toBe('unknown')
+    expect(classifyJdeMutationOutcome({}).status).toBe('unknown')
+    expect(classifyJdeMutationOutcome({ ok: true }).status).toBe('unknown')
+    expect(classifyJdeMutationOutcome({ status: 200 }).status).toBe('unknown')
+    expect(classifyJdeMutationOutcome({ jde__simpleMessage: 'Saved' }).status).toBe('unknown')
+    expect(classifyJdeMutationOutcome({ moreRecords: true, jde__status: 'SUCCESS' }).status).toBe(
+      'unknown',
+    )
+    expect(classifyJdeMutationOutcome({ errorCode: '500', ok: true }).status).toBe('failure')
   })
 
   it('treats nested and whitespace-padded WARNING status as unknown rather than success', () => {
@@ -103,10 +207,11 @@ describe('classifyJdeOutcome property-based safety invariants', () => {
       },
     }
     expect(classifyJdeOutcome(nestedReply).status).toBe('unknown')
+    expect(classifyJdeMutationOutcome(nestedReply).status).toBe('unknown')
     expect(classifyJdeOutcome({ status: '  WARNING  ' }).status).toBe('unknown')
   })
 
-  it('classifies clean SUCCESS replies without problem signals as success', () => {
+  it('classifies clean SUCCESS replies without problem signals as success for both read and mutation', () => {
     fc.assert(
       fc.property(safeMessage, (msg) => {
         const reply = {
@@ -115,6 +220,7 @@ describe('classifyJdeOutcome property-based safety invariants', () => {
           ServiceRequest1: { fs_FORM: { errors: [], data: { row: 1 } } },
         }
         expect(classifyJdeOutcome(reply).status).toBe('success')
+        expect(classifyJdeMutationOutcome(reply).status).toBe('success')
       }),
       { numRuns: 80, seed: 46 },
     )
