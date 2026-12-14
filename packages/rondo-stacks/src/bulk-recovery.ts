@@ -1,6 +1,7 @@
 import {
   AttemptConflictError,
   CheckpointWriteError,
+  isBlockingStatus,
   type JournalStore,
 } from '@tamesystems/durable-effects'
 import { describeError } from '@tamesystems/rondo-host'
@@ -60,6 +61,9 @@ function ignoreAsyncError(result: void | Promise<void>): void {
   }
 }
 
+/** Explicit host policy governing whether mutations may run on `'best-effort'` journal storage. */
+export type StackMutationDurabilityPolicy = 'strict' | 'accept-best-effort'
+
 export interface StackRuntimeEnv {
   readonly ownerId: string
   readonly now: () => number
@@ -80,6 +84,12 @@ export interface StackRuntimeEnv {
   readonly signalBridge?: StackSignalBridge | undefined
   /** Optional strict `@tamesystems/durable-effects` `JournalStore` for single-mutation checkpoints. */
   readonly journalStore?: JournalStore | undefined
+  /**
+   * Host mutation durability policy (defaults to `'strict'`). Mutations on `'best-effort'`
+   * storage fail closed with `DurabilityPolicyError` unless the host explicitly opts in with
+   * `'accept-best-effort'`.
+   */
+  readonly mutationDurability?: StackMutationDurabilityPolicy | undefined
 }
 
 export interface BulkLedgerRecord {
@@ -143,7 +153,10 @@ function browserSessionStorage(): StackStorage | undefined {
 }
 
 /** Creates an in-memory `StackRuntimeEnv` with durable-compatible key/value storage for tests or headless runs. */
-export function createMemoryStackRuntimeEnv(ownerId?: string): StackRuntimeEnv {
+export function createMemoryStackRuntimeEnv(
+  ownerId?: string,
+  options?: { readonly mutationDurability?: StackMutationDurabilityPolicy | undefined },
+): StackRuntimeEnv {
   nextOwnerSeq += 1
   const data = new Map<string, string>()
   const storage: StackStorage = {
@@ -160,6 +173,7 @@ export function createMemoryStackRuntimeEnv(ownerId?: string): StackRuntimeEnv {
     now: () => Date.now(),
     locks: () => undefined,
     storage: () => storage,
+    mutationDurability: options?.mutationDurability ?? 'accept-best-effort',
     setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
     clearTimeout: (handle) => globalThis.clearTimeout(handle),
   }
@@ -425,10 +439,6 @@ function checkpointPayloadOf(record: MutationCheckpoint) {
   }
 }
 
-function isUnresolvedJournalStatus(status: string): boolean {
-  return status === 'pending' || status === 'uncertain' || status === 'quarantined'
-}
-
 async function claimCheckpointInJournalStore(
   store: JournalStore,
   scopeKey: string,
@@ -454,7 +464,7 @@ async function writeMutationCheckpointToJournalStore(
   const scopeKey = mutationCheckpointScopeKey(record.specId)
   const existing = await store.read(scopeKey)
   if (record.status === 'in-flight') {
-    if (existing !== null && isUnresolvedJournalStatus(existing.status)) {
+    if (existing !== null && isBlockingStatus(existing.status)) {
       throw new AttemptConflictError(
         'Cannot claim a new mutation checkpoint while an unresolved checkpoint exists.',
         { scopeKey, existingAttemptId: existing.attemptId },
@@ -480,7 +490,7 @@ async function writeMutationCheckpointToJournalStore(
     })
     return
   }
-  if (existing !== null && isUnresolvedJournalStatus(existing.status)) {
+  if (existing !== null && isBlockingStatus(existing.status)) {
     return
   }
   if (existing !== null) {

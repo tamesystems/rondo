@@ -177,6 +177,7 @@ describe('Ignition Perspective Phase I-1: PLC tag contract, quality gate & linte
     })
     const session = new StackSession(() => {}, {
       ...defaultStackRuntimeEnv(),
+      mutationDurability: 'accept-best-effort',
       tagBridge: bridge,
     })
     session.sync(spec, e1)

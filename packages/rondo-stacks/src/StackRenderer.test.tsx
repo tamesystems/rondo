@@ -4,7 +4,12 @@ import { afterEach, describe, expect, it } from 'vite-plus/test'
 
 import { browseResponse, createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
 
-import { HELD_ORDERS_STACK, StackRenderer, type StackSpec } from './index.ts'
+import {
+  createMemoryStackRuntimeEnv,
+  HELD_ORDERS_STACK,
+  StackRenderer,
+  type StackSpec,
+} from './index.ts'
 
 // happy-dom can't parse `@layer` rules Remix inserts for `css()`; styles aren't under test here.
 // oxlint-disable-next-line typescript/unbound-method -- re-bound below with .call(this)
@@ -61,6 +66,7 @@ describe('StackRenderer', () => {
     root.render(
       <StackRenderer
         spec={HELD_ORDERS_STACK}
+        runtimeEnv={createMemoryStackRuntimeEnv()}
         enterpriseOne={{ client, user: { userId: 'BAUSER', environment: 'JDV920' } }}
       />,
     )
@@ -318,6 +324,7 @@ describe('StackRenderer', () => {
     root.render(
       <StackRenderer
         spec={spec}
+        runtimeEnv={createMemoryStackRuntimeEnv()}
         enterpriseOne={{ client, user: { userId: 'BAUSER', environment: 'JDV920' } }}
       />,
     )
@@ -565,6 +572,7 @@ describe('StackRenderer', () => {
     root.render(
       <StackRenderer
         spec={spec}
+        runtimeEnv={createMemoryStackRuntimeEnv()}
         enterpriseOne={{ client, user: { userId: 'BAUSER', environment: 'JDV920' } }}
       />,
     )
@@ -805,6 +813,7 @@ describe('StackRenderer', () => {
     root.render(
       <StackRenderer
         spec={spec}
+        runtimeEnv={createMemoryStackRuntimeEnv()}
         enterpriseOne={{ client, user: { userId: 'BAUSER', environment: 'JDV920' } }}
       />,
     )

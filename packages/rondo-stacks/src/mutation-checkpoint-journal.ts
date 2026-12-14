@@ -1,9 +1,10 @@
 import {
   AttemptConflictError,
-  CheckpointWriteError,
+  buildLegacyJournalRecord,
+  createKeyValueJournalStore,
   decodeJournalRecord,
   encodeJournalRecord,
-  JOURNAL_RECORD_VERSION,
+  isBlockingStatus,
   type ClaimRequest,
   type JournalRecord,
   type JournalStore,
@@ -11,13 +12,13 @@ import {
 } from '@tamesystems/durable-effects'
 import { createIndexedDbJournalStore } from '@tamesystems/durable-effects/indexeddb'
 
-import type { MutationCheckpoint, StackRuntimeEnv } from './bulk-recovery.ts'
+import type { MutationCheckpoint, StackRuntimeEnv, StackStorage } from './bulk-recovery.ts'
 
 // Selective `@tamesystems/durable-effects` `JournalStore` adapter for single-mutation
 // checkpoints (`e1-stacks.mutation-checkpoint.<specId>`).
 // Preserves full backward compatibility with `v0.1.0` flat `MutationCheckpoint` payloads
 // persisted to sessionStorage / SQLite while upgrading new writes to versioned v1
-// `JournalRecord` envelopes with fail-closed corruption quarantine and revision checks.
+// `JournalRecord` envelopes through `@tamesystems/durable-effects`'s single authority.
 
 export const MUTATION_CHECKPOINT_PREFIX = 'e1-stacks.mutation-checkpoint.'
 
@@ -33,12 +34,6 @@ export interface MutationCheckpointPayload {
   readonly baselineRows?: readonly Readonly<Record<string, unknown>>[] | undefined
   readonly ownerIdentity?: string | undefined
 }
-
-const BLOCKING_STATUSES: ReadonlySet<JournalRecord['status']> = new Set([
-  'pending',
-  'uncertain',
-  'quarantined',
-])
 
 let nextCheckpointSeq = 0
 
@@ -82,36 +77,52 @@ function isCheckpointPayload(raw: unknown): raw is MutationCheckpointPayload {
   )
 }
 
+function toCheckpointPayload(record: MutationCheckpoint): MutationCheckpointPayload {
+  return {
+    specId: record.specId,
+    bindingKey: record.bindingKey,
+    orchestration: record.orchestration,
+    label: record.label,
+    inputsSummary: record.inputsSummary,
+    ...(record.unitId !== undefined ? { unitId: record.unitId } : {}),
+    ...(record.resolvedInputs !== undefined ? { resolvedInputs: record.resolvedInputs } : {}),
+    ...(record.mappedPayload !== undefined ? { mappedPayload: record.mappedPayload } : {}),
+    ...(record.baselineRows !== undefined ? { baselineRows: record.baselineRows } : {}),
+    ...(record.ownerIdentity !== undefined ? { ownerIdentity: record.ownerIdentity } : {}),
+  }
+}
+
 /** Upgrades a persisted `v0.1.0` flat `MutationCheckpoint` into a v1 `JournalRecord`. */
 function upgradeLegacyCheckpoint(
   scopeKey: string,
   legacy: MutationCheckpoint,
 ): JournalRecord<MutationCheckpointPayload, undefined> {
   const rev = `legacy-v010-${legacy.updatedAt}`
-  return {
-    schemaVersion: JOURNAL_RECORD_VERSION,
+  return buildLegacyJournalRecord({
     scopeKey,
     attemptId: rev,
     revision: rev,
     status: legacy.status === 'in-flight' ? 'pending' : 'uncertain',
-    stepIndex: 0,
-    steps: [],
-    payload: {
-      specId: legacy.specId,
-      bindingKey: legacy.bindingKey,
-      orchestration: legacy.orchestration,
-      label: legacy.label,
-      inputsSummary: legacy.inputsSummary,
-      ...(legacy.unitId !== undefined ? { unitId: legacy.unitId } : {}),
-      ...(legacy.resolvedInputs !== undefined ? { resolvedInputs: legacy.resolvedInputs } : {}),
-      ...(legacy.mappedPayload !== undefined ? { mappedPayload: legacy.mappedPayload } : {}),
-      ...(legacy.baselineRows !== undefined ? { baselineRows: legacy.baselineRows } : {}),
-      ...(legacy.ownerIdentity !== undefined ? { ownerIdentity: legacy.ownerIdentity } : {}),
-    },
+    payload: toCheckpointPayload(legacy),
     message: legacy.message,
     createdAtMs: legacy.updatedAt,
     updatedAtMs: legacy.updatedAt,
+  })
+}
+
+function decodeLegacyMutationCheckpoint(
+  scopeKey: string,
+  rawJson: string,
+): JournalRecord<MutationCheckpointPayload, undefined> | null {
+  try {
+    const parsed: unknown = JSON.parse(rawJson)
+    if (isLegacyMutationCheckpoint(parsed)) {
+      return upgradeLegacyCheckpoint(scopeKey, parsed)
+    }
+  } catch {
+    return null
   }
+  return null
 }
 
 /**
@@ -126,13 +137,9 @@ export function decodeMutationCheckpointJournal(
   if (raw === null) {
     return null
   }
-  try {
-    const parsed: unknown = JSON.parse(raw)
-    if (isLegacyMutationCheckpoint(parsed)) {
-      return upgradeLegacyCheckpoint(scopeKey, parsed)
-    }
-  } catch {
-    // Fall through to `decodeJournalRecord`, which deterministically quarantines corrupt JSON.
+  const upgraded = decodeLegacyMutationCheckpoint(scopeKey, raw)
+  if (upgraded !== null) {
+    return upgraded
   }
   return decodeJournalRecord<MutationCheckpointPayload, undefined>(scopeKey, raw)
 }
@@ -154,7 +161,7 @@ export function journalRecordToMutationCheckpoint(
   specId: string,
   record: JournalRecord<MutationCheckpointPayload, undefined> | null,
 ): MutationCheckpoint | undefined {
-  if (record === null || !BLOCKING_STATUSES.has(record.status)) {
+  if (record === null || !isBlockingStatus(record.status)) {
     return undefined
   }
   if (record.status === 'quarantined' || !isCheckpointPayload(record.payload)) {
@@ -188,47 +195,17 @@ export function journalRecordToMutationCheckpoint(
 export function encodeMutationCheckpointAsJournal(record: MutationCheckpoint): string {
   const scopeKey = mutationCheckpointScopeKey(record.specId)
   const attemptId = createAttemptId(record.updatedAt)
-  const journalRecord: JournalRecord<MutationCheckpointPayload, undefined> = {
-    schemaVersion: JOURNAL_RECORD_VERSION,
+  const journalRecord = buildLegacyJournalRecord({
     scopeKey,
     attemptId,
     revision: attemptId,
     status: record.status === 'in-flight' ? 'pending' : 'uncertain',
-    stepIndex: 0,
-    steps: [],
-    payload: {
-      specId: record.specId,
-      bindingKey: record.bindingKey,
-      orchestration: record.orchestration,
-      label: record.label,
-      inputsSummary: record.inputsSummary,
-      ...(record.unitId !== undefined ? { unitId: record.unitId } : {}),
-      ...(record.resolvedInputs !== undefined ? { resolvedInputs: record.resolvedInputs } : {}),
-      ...(record.mappedPayload !== undefined ? { mappedPayload: record.mappedPayload } : {}),
-      ...(record.baselineRows !== undefined ? { baselineRows: record.baselineRows } : {}),
-      ...(record.ownerIdentity !== undefined ? { ownerIdentity: record.ownerIdentity } : {}),
-    },
+    payload: toCheckpointPayload(record),
     message: record.message,
     createdAtMs: record.updatedAt,
     updatedAtMs: record.updatedAt,
-  }
+  })
   return encodeJournalRecord(journalRecord)
-}
-
-async function persistRecord(
-  env: StackRuntimeEnv,
-  scopeKey: string,
-  record: JournalRecord<unknown, unknown>,
-): Promise<void> {
-  const storage = env.storage()
-  if (storage === undefined) {
-    throw new CheckpointWriteError('No checkpoint storage configured.', { scopeKey })
-  }
-  try {
-    await storage.setItem(scopeKey, encodeJournalRecord(record))
-  } catch (cause: unknown) {
-    throw new CheckpointWriteError('Failed to write mutation checkpoint.', { scopeKey, cause })
-  }
 }
 
 const browserJournalCache = new Map<string, JournalStore>()
@@ -276,163 +253,94 @@ export function createBrowserJournalStore(namespace?: string): JournalStore | un
   return store
 }
 
-const fallbackStoreMutexes = new WeakMap<object, Map<string, Promise<unknown>>>()
+// Tracks KV journal stores that are already backed by a specific `StackStorage` instance
+// so `createStackMutationJournalStore` does not double-read the exact same backend.
+const kvStoreBacking = new WeakMap<JournalStore, StackStorage>()
 
-function withFallbackScopeMutex<T>(
+function createEnvKeyValueJournalStore(
   env: StackRuntimeEnv,
-  scopeKey: string,
-  task: () => Promise<T>,
-): Promise<T> {
-  const storageKey = (env.storage() as object | undefined) ?? (env as object)
-  let byScope = fallbackStoreMutexes.get(storageKey)
-  if (byScope === undefined) {
-    byScope = new Map<string, Promise<unknown>>()
-    fallbackStoreMutexes.set(storageKey, byScope)
-  }
-  const previous = byScope.get(scopeKey) ?? Promise.resolve()
-  const runTask = async (): Promise<T> => {
-    const locks = env.locks()
-    if (locks !== undefined) {
-      return locks.request(`e1-stacks.claim.${scopeKey}`, { ifAvailable: false }, async () =>
-        task(),
-      )
-    }
-    return task()
-  }
-  const current = previous.then(runTask, runTask)
-  const settled = current.then(
-    () => undefined,
-    () => undefined,
-  )
-  byScope.set(scopeKey, settled)
-  void settled.finally(() => {
-    if (byScope.get(scopeKey) === settled) {
-      byScope.delete(scopeKey)
-    }
+  lockPrefix: string = 'e1-stacks.claim.',
+): JournalStore {
+  return createKeyValueJournalStore({
+    storage: () => env.storage(),
+    locks: () => env.locks(),
+    lockPrefix,
+    legacyDecode: decodeLegacyMutationCheckpoint,
   })
-  return current
 }
 
 /**
- * Returns the host's strict `JournalStore` if configured on `env.journalStore`, or adapts
- * `env.storage()` as a `'best-effort'` `JournalStore` with per-scope serialized atomic claims
- * and v0.1.0 legacy upgrade support.
+ * Wraps a primary `JournalStore` so unresolved or corrupt legacy `v0.1.0` records persisted in
+ * `env.storage()` continue to block new claims under the exact same admission authority.
  */
-export function createStackMutationJournalStore(env: StackRuntimeEnv): JournalStore {
-  if (env.journalStore !== undefined) {
-    return env.journalStore
-  }
-  const readRecord = async <Payload = unknown, Output = unknown>(
-    scopeKey: string,
-  ): Promise<JournalRecord<Payload, Output> | null> => {
-    const storage = env.storage()
-    if (storage === undefined) {
-      return null
-    }
-    const raw = await storage.getItem(scopeKey)
-    return decodeMutationCheckpointJournal(scopeKey, raw) as JournalRecord<Payload, Output> | null
-  }
+function withLegacyStorageAdmission(primary: JournalStore, env: StackRuntimeEnv): JournalStore {
+  const legacyStore = createEnvKeyValueJournalStore(env, 'e1-stacks.legacy-claim.')
   return {
-    durability: 'best-effort',
-    read: readRecord,
-    claim<Payload = unknown, Output = unknown>(
+    durability: primary.durability,
+    async read<Payload = unknown, Output = unknown>(
+      scopeKey: string,
+    ): Promise<JournalRecord<Payload, Output> | null> {
+      const found = await primary.read<Payload, Output>(scopeKey)
+      if (found !== null) {
+        return found
+      }
+      return legacyStore.read<Payload, Output>(scopeKey)
+    },
+    async claim<Payload = unknown, Output = unknown>(
       request: ClaimRequest<Payload>,
     ): Promise<JournalRecord<Payload, Output>> {
-      return withFallbackScopeMutex(env, request.scopeKey, async () => {
-        const existing = await readRecord<Payload, Output>(request.scopeKey)
-        if (existing !== null && BLOCKING_STATUSES.has(existing.status)) {
-          throw new AttemptConflictError(
-            `Scope "${request.scopeKey}" already has an unresolved checkpoint (${existing.status}).`,
-            {
-              scopeKey: request.scopeKey,
-              existingAttemptId: existing.attemptId,
-            },
-          )
-        }
-        if (
-          request.expectedRevision !== undefined &&
-          existing?.revision !== request.expectedRevision
-        ) {
-          throw new AttemptConflictError(
-            `Revision mismatch while claiming "${request.scopeKey}".`,
-            { scopeKey: request.scopeKey },
-          )
-        }
-        const record: JournalRecord<Payload, Output> = {
-          schemaVersion: JOURNAL_RECORD_VERSION,
-          scopeKey: request.scopeKey,
-          attemptId: request.attemptId,
-          revision: request.nextRevision,
-          status: 'pending',
-          stepIndex: request.stepIndex,
-          steps: request.steps,
-          payload: request.payload,
-          ...(request.output !== undefined ? { output: request.output as Output } : {}),
-          ...(request.message !== undefined ? { message: request.message } : {}),
-          createdAtMs: request.nowMs,
-          updatedAtMs: request.nowMs,
-        }
-        await persistRecord(env, request.scopeKey, record)
-        return record
-      })
+      const legacy = await legacyStore.read(request.scopeKey)
+      if (legacy !== null && isBlockingStatus(legacy.status)) {
+        throw new AttemptConflictError(
+          `Scope "${request.scopeKey}" is locked by unresolved legacy ${legacy.status} attempt "${legacy.attemptId}".`,
+          {
+            scopeKey: request.scopeKey,
+            existingAttemptId: legacy.attemptId,
+            existingStatus: legacy.status,
+            expectedRevision: request.expectedRevision,
+            actualRevision: legacy.revision,
+          },
+        )
+      }
+      return primary.claim<Payload, Output>(request)
     },
     settle<Payload = unknown, Output = unknown>(
       request: SettleRequest<Output>,
     ): Promise<JournalRecord<Payload, Output>> {
-      return withFallbackScopeMutex(env, request.scopeKey, async () => {
-        const existing = await readRecord<Payload, Output>(request.scopeKey)
-        if (
-          existing === null ||
-          existing.status === 'quarantined' ||
-          existing.attemptId !== request.attemptId ||
-          existing.revision !== request.expectedRevision
-        ) {
-          throw new AttemptConflictError(
-            `Cannot settle "${request.scopeKey}": attempt or revision mismatch.`,
-            {
-              scopeKey: request.scopeKey,
-              existingAttemptId: existing?.attemptId,
-            },
-          )
-        }
-        const next: JournalRecord<Payload, Output> = {
-          ...existing,
-          revision: request.nextRevision,
-          status: request.status,
-          stepIndex: request.stepIndex ?? existing.stepIndex,
-          steps: request.steps ?? existing.steps,
-          ...(request.output !== undefined ? { output: request.output } : {}),
-          ...(request.message !== undefined ? { message: request.message } : {}),
-          updatedAtMs: request.nowMs,
-        }
-        await persistRecord(env, request.scopeKey, next)
-        return next
-      })
+      return primary.settle<Payload, Output>(request)
     },
-    clear(scopeKey: string, expectedRevision: string): Promise<void> {
-      return withFallbackScopeMutex(env, scopeKey, async () => {
-        const storage = env.storage()
-        if (storage === undefined) {
-          return
-        }
-        const existing = await readRecord(scopeKey)
-        if (existing === null) {
-          return
-        }
-        if (existing.revision !== expectedRevision) {
-          throw new AttemptConflictError(`Revision mismatch while clearing "${scopeKey}".`, {
-            scopeKey,
-          })
-        }
-        try {
-          await storage.removeItem(scopeKey)
-        } catch (cause: unknown) {
-          throw new CheckpointWriteError('Failed to clear mutation checkpoint.', {
-            scopeKey,
-            cause,
-          })
-        }
-      })
+    async clear(scopeKey: string, expectedRevision: string): Promise<void> {
+      const found = await primary.read(scopeKey)
+      if (found !== null) {
+        await primary.clear(scopeKey, expectedRevision)
+        return
+      }
+      const legacy = await legacyStore.read(scopeKey)
+      if (legacy !== null) {
+        await legacyStore.clear(scopeKey, expectedRevision)
+        return
+      }
+      await primary.clear(scopeKey, expectedRevision)
     },
   }
+}
+
+/**
+ * Returns the host's configured `JournalStore` (guarded against unresolved legacy checkpoints in
+ * `env.storage()`), or adapts `env.storage()` via `@tamesystems/durable-effects`'s
+ * `createKeyValueJournalStore` with v0.1.0 legacy upgrade support.
+ */
+export function createStackMutationJournalStore(env: StackRuntimeEnv): JournalStore {
+  const currentStorage = env.storage()
+  if (env.journalStore !== undefined) {
+    if (currentStorage === undefined || kvStoreBacking.get(env.journalStore) === currentStorage) {
+      return env.journalStore
+    }
+    return withLegacyStorageAdmission(env.journalStore, env)
+  }
+  const store = createEnvKeyValueJournalStore(env)
+  if (currentStorage !== undefined) {
+    kvStoreBacking.set(store, currentStorage)
+  }
+  return store
 }

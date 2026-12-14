@@ -232,6 +232,47 @@ function fnv1aHex(input: string): string {
 }
 
 /**
+ * Options for `buildLegacyJournalRecord`, upgrading a recognized pre-v1 checkpoint record
+ * into a validated v1 `JournalRecord`.
+ *
+ * @public
+ */
+export interface LegacyJournalRecordOptions<Payload = unknown> {
+  readonly scopeKey: string
+  readonly attemptId: string
+  readonly revision: string
+  readonly status: 'pending' | 'uncertain'
+  readonly payload: Payload
+  readonly message?: string | undefined
+  readonly createdAtMs: number
+  readonly updatedAtMs: number
+}
+
+/**
+ * Builds a validated v1 `JournalRecord` representing a legacy pre-v1 persisted record upgraded
+ * on read by a `legacyDecode` hook.
+ *
+ * @public
+ */
+export function buildLegacyJournalRecord<Payload = unknown>(
+  options: LegacyJournalRecordOptions<Payload>,
+): JournalRecord<Payload, undefined> {
+  return {
+    schemaVersion: JOURNAL_RECORD_VERSION,
+    scopeKey: options.scopeKey,
+    attemptId: options.attemptId,
+    revision: options.revision,
+    status: options.status,
+    stepIndex: 0,
+    steps: [],
+    payload: options.payload,
+    ...(options.message !== undefined ? { message: options.message } : {}),
+    createdAtMs: options.createdAtMs,
+    updatedAtMs: options.updatedAtMs,
+  }
+}
+
+/**
  * Builds a deterministic quarantined `JournalRecord` representing an undecodable or
  * unsupported-version persisted entry so callers can inspect or explicitly clear it
  * while blocking any conflicting dispatch.

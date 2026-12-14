@@ -12,7 +12,11 @@ const KEY_UNITS_MAX = 16_384
 const ROW_BYTES_MAX = 33_554_432
 const SURROGATE_RE = /[\uD800-\uDFFF]/u
 
-/** Returns true when `status` blocks claiming any new attempt on the same scope. */
+/**
+ * Returns true when `status` blocks claiming any new attempt on the same scope.
+ *
+ * @public
+ */
 export function isBlockingStatus(status: JournalRecordStatus): boolean {
   return status === 'pending' || status === 'uncertain' || status === 'quarantined'
 }

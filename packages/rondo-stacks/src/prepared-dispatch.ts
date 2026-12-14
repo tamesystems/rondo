@@ -327,7 +327,7 @@ export async function dispatchPreparedMutation<T>(
       scopeKey: unit.scopeKey,
       attemptId: unit.unitId,
       payload: preparedUnitToCheckpointPayload(unit),
-      allowBestEffortMutations: store.durability === 'best-effort',
+      allowBestEffortMutations: env.mutationDurability === 'accept-best-effort',
       clock: env.now,
       createId: () => {
         seq += 1

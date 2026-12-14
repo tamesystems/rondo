@@ -603,6 +603,7 @@ describe('platform-neutral Phase 1 adapters (async storage, saved queries, file 
       ...defaultStackRuntimeEnv('android-handheld'),
       storage: () => storage,
       locks: () => undefined,
+      mutationDurability: 'accept-best-effort',
     }
     const events: string[] = []
     const spec: StackSpec = {

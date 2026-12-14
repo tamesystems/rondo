@@ -530,9 +530,9 @@ export const MUTANTS: Mutant[] = [
   {
     name: 'wave3: mutation checkpoint discards quarantined corrupt record',
     file: 'packages/rondo-stacks/src/mutation-checkpoint-journal.ts',
-    find: "const BLOCKING_STATUSES: ReadonlySet<JournalRecord['status']> = new Set([\n  'pending',\n  'uncertain',\n  'quarantined',\n])",
+    find: '  if (record === null || !isBlockingStatus(record.status)) {',
     replace:
-      "const BLOCKING_STATUSES: ReadonlySet<JournalRecord['status']> = new Set([\n  'pending',\n  'uncertain',\n])",
+      "  if (record === null || record.status === 'quarantined' || !isBlockingStatus(record.status)) {",
   },
   {
     name: 'waveA: session startup hydration uses runSeq instead of sessionEpoch',
@@ -569,7 +569,7 @@ export const MUTANTS: Mutant[] = [
   {
     name: 'waveA: writeMutationCheckpointAsync clears unresolved journal record before claim',
     file: 'packages/rondo-stacks/src/bulk-recovery.ts',
-    find: '    if (existing !== null && isUnresolvedJournalStatus(existing.status)) {\n      throw new AttemptConflictError(',
+    find: '    if (existing !== null && isBlockingStatus(existing.status)) {\n      throw new AttemptConflictError(',
     replace: '    if (false && existing !== null) {\n      throw new AttemptConflictError(',
   },
   {

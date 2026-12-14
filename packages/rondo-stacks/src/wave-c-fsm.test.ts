@@ -29,6 +29,7 @@ function createMemEnv(): StackRuntimeEnv {
         data.delete(key)
       },
     }),
+    mutationDurability: 'accept-best-effort',
     setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
     clearTimeout: (handle) => globalThis.clearTimeout(handle),
   }

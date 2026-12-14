@@ -458,6 +458,7 @@ describe('Phase 20 Wave 3 — ApprovalPolicy, DecisionBar, JDE Workflow export, 
       now: () => 1_700_000_000_000,
       locks: () => undefined,
       storage: () => memStorage,
+      mutationDurability: 'accept-best-effort',
       setTimeout: (fn, ms) => setTimeout(fn, ms),
       clearTimeout: (h) => clearTimeout(h),
     }

@@ -241,6 +241,8 @@ export function createAndroidStackRuntimeEnv(
     storage: () => storage,
     locks: () => locks,
     journalStore,
+    // Explicit best-effort opt-in for Expo SQLite (WAL+FULL) until physical device matrix sign-off.
+    mutationDurability: 'accept-best-effort',
     now: () => Date.now(),
     setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
     clearTimeout: (handle) => globalThis.clearTimeout(handle),

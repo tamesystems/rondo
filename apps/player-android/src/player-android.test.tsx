@@ -133,6 +133,7 @@ describe('Android Player durable SQLite StackRuntimeEnv', () => {
     const db = createFakeSqliteDb()
     const env = createAndroidStackRuntimeEnv(db, { ownerId: 'tx-100' })
     expect(env.journalStore?.durability).toBe('best-effort')
+    expect(env.mutationDurability).toBe('accept-best-effort')
 
     await writeMutationCheckpointAsync(
       {

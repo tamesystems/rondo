@@ -64,7 +64,9 @@ function makeEnv(
     storage: () => storage,
     setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
     clearTimeout: (handle) => globalThis.clearTimeout(handle),
-    ...(journalStore !== undefined ? { journalStore } : {}),
+    ...(journalStore !== undefined
+      ? { journalStore }
+      : { mutationDurability: 'accept-best-effort' as const }),
   }
 }
 

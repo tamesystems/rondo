@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vite-plus/test'
 
+import { AttemptConflictError, DurabilityPolicyError } from '@tamesystems/durable-effects'
+import { createMemoryJournalStore } from '@tamesystems/durable-effects/testing'
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
 
 import {
@@ -10,10 +12,12 @@ import {
   compareRows,
   createMemoryStackRuntimeEnv,
   createPreparedDispatchUnit,
+  createStackMutationJournalStore,
   dispatchPreparedMutation,
   evaluateReconcileEvidence,
   evaluateScanMatch,
   isTruncatedJdeReply,
+  mutationCheckpointScopeKey,
   resolveStackScope,
   StackSession,
   type StackSpec,
@@ -715,5 +719,169 @@ describe('Verifiability Phase 1 — Boundary Safety Fixes', () => {
     })
     const txRun = await txSession.runTransaction('postTx')
     expect(txRun?.status).toBe('paused_unconfirmed')
+  })
+
+  it('R5.1 fails closed on best-effort storage unless host explicitly sets mutationDurability: accept-best-effort', async () => {
+    const strictEnv = createMemoryStackRuntimeEnv('strict-best-effort-guard', {
+      mutationDurability: 'strict',
+    })
+    const unit = createPreparedDispatchUnit({
+      specId: 'guard-app',
+      bindingKey: 'post',
+      orchestration: 'ORCH_POST',
+      label: 'Post',
+      inputsSummary: 'id=1',
+      resolvedInputs: { id: '1' },
+      mappedPayload: { inputs: [{ name: 'id', value: '1' }] },
+      now: 1_750_000_000_000,
+    })
+
+    const send = vi.fn(async () => ({ jde__status: 'SUCCESS' }))
+    const blocked = await dispatchPreparedMutation({
+      unit,
+      env: strictEnv,
+      send,
+      classify: (v) => classifyJdeMutationOutcome(v),
+    })
+
+    expect(blocked.outcome).toBe('blocked')
+    if (blocked.outcome === 'blocked') {
+      expect(blocked.error).toBeInstanceOf(DurabilityPolicyError)
+    }
+    expect(send).not.toHaveBeenCalled()
+
+    const optedInEnv = createMemoryStackRuntimeEnv('opted-in-guard', {
+      mutationDurability: 'accept-best-effort',
+    })
+    const allowed = await dispatchPreparedMutation({
+      unit,
+      env: optedInEnv,
+      send,
+      classify: (v) => classifyJdeMutationOutcome(v),
+    })
+    expect(allowed.outcome).toBe('confirmed')
+    expect(send).toHaveBeenCalledTimes(1)
+  })
+
+  it('R5.1 blocks strict JournalStore claims when an unresolved or corrupt legacy v0.1.0 checkpoint exists in env.storage()', async () => {
+    const legacyData = new Map<string, string>()
+    const key = mutationCheckpointScopeKey('legacy-guard-app')
+    legacyData.set(
+      key,
+      JSON.stringify({
+        specId: 'legacy-guard-app',
+        bindingKey: 'post',
+        orchestration: 'ORCH_POST',
+        label: 'Post Order',
+        inputsSummary: 'id=42',
+        status: 'in-flight',
+        message: 'Waiting for confirmation.',
+        updatedAt: 1_750_000_000_000,
+      }),
+    )
+
+    const strictStore = createMemoryJournalStore({ durability: 'strict' })
+    const env = {
+      ...createMemoryStackRuntimeEnv('strict-with-legacy', { mutationDurability: 'strict' }),
+      storage: () => ({
+        getItem: (k: string) => legacyData.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          legacyData.set(k, v)
+        },
+        removeItem: (k: string) => {
+          legacyData.delete(k)
+        },
+      }),
+      journalStore: strictStore,
+    }
+
+    const unit = createPreparedDispatchUnit({
+      specId: 'legacy-guard-app',
+      bindingKey: 'post',
+      orchestration: 'ORCH_POST',
+      label: 'Post Order',
+      inputsSummary: 'id=42',
+      resolvedInputs: { id: '42' },
+      mappedPayload: { inputs: [{ name: 'id', value: '42' }] },
+      now: 1_750_000_000_100,
+    })
+
+    const send = vi.fn(async () => ({ jde__status: 'SUCCESS' }))
+    const blocked = await dispatchPreparedMutation({
+      unit,
+      env,
+      send,
+      classify: (v) => classifyJdeMutationOutcome(v),
+    })
+
+    expect(blocked.outcome).toBe('blocked')
+    if (blocked.outcome === 'blocked') {
+      expect(blocked.error).toBeInstanceOf(AttemptConflictError)
+      expect((blocked.error as AttemptConflictError).existingStatus).toBe('pending')
+    }
+    expect(send).not.toHaveBeenCalled()
+
+    // Clearing via the store's revision-checked API removes the legacy record and unblocks strict claims.
+    const store = createStackMutationJournalStore(env)
+    const legacyRec = await store.read(key)
+    expect(legacyRec?.status).toBe('pending')
+    await store.clear(key, legacyRec!.revision)
+    expect(legacyData.has(key)).toBe(false)
+
+    // Corrupt legacy JSON must also quarantine and block strict claims.
+    legacyData.set(key, '{corrupt-legacy-json')
+    const corruptBlocked = await dispatchPreparedMutation({
+      unit,
+      env,
+      send,
+      classify: (v) => classifyJdeMutationOutcome(v),
+    })
+    expect(corruptBlocked.outcome).toBe('blocked')
+    if (corruptBlocked.outcome === 'blocked') {
+      expect(corruptBlocked.error).toBeInstanceOf(AttemptConflictError)
+      expect((corruptBlocked.error as AttemptConflictError).existingStatus).toBe('quarantined')
+    }
+    expect(send).not.toHaveBeenCalled()
+
+    // Clear quarantined legacy record with its deterministic revision, then strict claim succeeds.
+    const quarantined = await store.read(key)
+    await store.clear(key, quarantined!.revision)
+    const allowed = await dispatchPreparedMutation({
+      unit,
+      env,
+      send,
+      classify: (v) => classifyJdeMutationOutcome(v),
+    })
+    expect(allowed.outcome).toBe('confirmed')
+    expect(send).toHaveBeenCalledTimes(1)
+  })
+
+  it('R5.1 enforces durable-effects kernel invariants on createStackMutationJournalStore (clear missing throws, settle overwrites message)', async () => {
+    const env = createMemoryStackRuntimeEnv('kv-kernel-invariants')
+    const store = createStackMutationJournalStore(env)
+    const key = mutationCheckpointScopeKey('inv-app')
+
+    await expect(store.clear(key, 'rev-missing')).rejects.toBeInstanceOf(AttemptConflictError)
+
+    const claimed = await store.claim({
+      scopeKey: key,
+      attemptId: 'att-1',
+      nextRevision: 'rev-1',
+      stepIndex: 0,
+      steps: [],
+      payload: { specId: 'inv-app' },
+      message: 'Initial pending message',
+      nowMs: 1000,
+    })
+    const settled = await store.settle({
+      scopeKey: key,
+      attemptId: claimed.attemptId,
+      expectedRevision: claimed.revision,
+      nextRevision: 'rev-2',
+      status: 'confirmed',
+      nowMs: 2000,
+    })
+    // Kernel overwrites message rather than spreading stale pending message.
+    expect(settled.message).toBeUndefined()
   })
 })

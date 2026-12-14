@@ -8,6 +8,7 @@ import { createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
 
 import {
   formatRowsAsCsv,
+  createMemoryStackRuntimeEnv,
   formatTemplateCsv,
   lintStackSpec,
   publishJdeStackSpec,
@@ -324,7 +325,9 @@ describe('StackRenderer UI for lookup, editable table, row disable, drawer, prin
     const host = document.createElement('div')
     document.body.append(host)
     const root = createRoot(host)
-    root.render(<StackRenderer spec={spec} enterpriseOne={e1} />)
+    root.render(
+      <StackRenderer spec={spec} runtimeEnv={createMemoryStackRuntimeEnv()} enterpriseOne={e1} />,
+    )
     root.flush()
 
     // 1. LookupField filters and picks an option
@@ -464,7 +467,9 @@ describe('StackRenderer UI for lookup, editable table, row disable, drawer, prin
     const host = document.createElement('div')
     document.body.append(host)
     const root = createRoot(host)
-    root.render(<StackRenderer spec={spec} enterpriseOne={e1} />)
+    root.render(
+      <StackRenderer spec={spec} runtimeEnv={createMemoryStackRuntimeEnv()} enterpriseOne={e1} />,
+    )
     root.flush()
 
     expect(host.textContent).toContain('Download template (.csv)')

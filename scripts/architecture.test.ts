@@ -988,6 +988,56 @@ function checkRatchetBaseline(
   return failures
 }
 
+function checkJournalStoreAuthority(): string[] {
+  const failures: string[] = []
+  for (const root of ['packages/', 'apps/']) {
+    for (const file of sourceFiles(root)) {
+      if (isTest(file) || file.startsWith('packages/durable-effects/')) {
+        continue
+      }
+      const source = readFileSync(file, 'utf8')
+      if (/\bJOURNAL_RECORD_VERSION\b/.test(source)) {
+        failures.push(
+          `${file}: ad-hoc JOURNAL_RECORD_VERSION record construction belongs exclusively in packages/durable-effects (use buildLegacyJournalRecord / createKeyValueJournalStore)`,
+        )
+      }
+    }
+  }
+  const mcjPath = 'packages/rondo-stacks/src/mutation-checkpoint-journal.ts'
+  const mcjSource = readFileSync(mcjPath, 'utf8')
+  if (!mcjSource.includes('createKeyValueJournalStore')) {
+    failures.push(
+      `${mcjPath}: must delegate KV JournalStore creation to createKeyValueJournalStore`,
+    )
+  }
+  for (const forbidden of [
+    'withFallbackScopeMutex',
+    'BLOCKING_STATUSES',
+    'isUnresolvedJournalStatus',
+  ]) {
+    if (mcjSource.includes(forbidden)) {
+      failures.push(
+        `${mcjPath}: duplicated durable-effects helper "${forbidden}" belongs exclusively in @tamesystems/durable-effects`,
+      )
+    }
+  }
+  const bulkPath = 'packages/rondo-stacks/src/bulk-recovery.ts'
+  const bulkSource = readFileSync(bulkPath, 'utf8')
+  if (bulkSource.includes('isUnresolvedJournalStatus')) {
+    failures.push(
+      `${bulkPath}: duplicated blocking-status check "isUnresolvedJournalStatus" must import isBlockingStatus from @tamesystems/durable-effects`,
+    )
+  }
+  const dispatchPath = 'packages/rondo-stacks/src/prepared-dispatch.ts'
+  const dispatchSource = readFileSync(dispatchPath, 'utf8')
+  if (/allowBestEffortMutations\s*:\s*store\.durability\b/.test(dispatchSource)) {
+    failures.push(
+      `${dispatchPath}: allowBestEffortMutations must come from explicit host policy (env.mutationDurability === 'accept-best-effort'), never store.durability`,
+    )
+  }
+  return failures
+}
+
 function checkVerifiabilityLedgers(): string[] {
   const failures: string[] = [...checkTier0Purity()]
   const manifest = loadTier0Manifest()
@@ -1009,6 +1059,7 @@ describe('architectural boundaries', () => {
     expect(checkIdentityKeyAuthority()).toEqual([])
     expect(checkClassificationAuthority()).toEqual([])
     expect(checkPureDecisionSplitAuthority()).toEqual([])
+    expect(checkJournalStoreAuthority()).toEqual([])
   })
   it('enforces the measured ratchet on ad-hoc aria-pressed and role="tab" controls outside @tamesystems/rondo-ui', () => {
     expect(checkAdhocToggleOrTabRatchet()).toEqual([])

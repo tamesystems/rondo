@@ -57,6 +57,7 @@ function createMemoryEnv(ownerId = 'frame-1'): {
     now: () => 1_700_000_000_000,
     locks: () => undefined,
     storage: () => storage,
+    mutationDurability: 'accept-best-effort',
     setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
     clearTimeout: (handle) => globalThis.clearTimeout(handle),
   }

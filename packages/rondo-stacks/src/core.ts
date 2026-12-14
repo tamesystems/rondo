@@ -178,6 +178,7 @@ export {
   type BulkRowOutcome,
   type MutationCheckpoint,
   type StackLockManager,
+  type StackMutationDurabilityPolicy,
   type StackRuntimeEnv,
   type StackStorage,
 } from './bulk-recovery.ts'

@@ -43,6 +43,7 @@ export {
 
 export {
   JOURNAL_RECORD_VERSION,
+  buildLegacyJournalRecord,
   buildQuarantinedRecord,
   decodeJournalRecord,
   encodeJournalRecord,
@@ -56,8 +57,19 @@ export {
   type JournalStepRecord,
   type JournalStepStatus,
   type JournalStore,
+  type LegacyJournalRecordOptions,
   type ReconcileResult,
   type ReconcileVerdict,
   type Reconciler,
   type SettleRequest,
 } from './types.ts'
+
+export { isBlockingStatus } from './internal-utils.ts'
+
+export {
+  createKeyValueJournalStore,
+  type KeyValueJournalStoreOptions,
+  type KeyValueLockManagerLike,
+  type KeyValueStorageLike,
+  type LegacyJournalRecordDecoder,
+} from './kv-store.ts'

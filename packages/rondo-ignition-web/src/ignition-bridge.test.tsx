@@ -608,6 +608,8 @@ describe('Ignition Perspective Phase I-2: bridge, runtime env & inline 444 re-au
     })
 
     expect(env.journalStore).toBeDefined()
+    expect(env.journalStore?.durability).toBe('best-effort')
+    expect(env.mutationDurability).toBe('accept-best-effort')
     await env.locks()?.request('long-bulk', { ifAvailable: true }, async (lock) => {
       expect(lock).not.toBeNull()
       await new Promise((resolve) => setTimeout(resolve, 45))

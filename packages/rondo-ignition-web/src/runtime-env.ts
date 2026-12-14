@@ -384,6 +384,8 @@ export function createIgnitionRuntimeEnv(options: IgnitionRuntimeEnvOptions): St
     storage: () => storage,
     locks: () => locks,
     journalStore: gatewayJournalStore,
+    // Ignition Perspective persists checkpoints via Gateway SQLite KV + Gateway station lock leases.
+    mutationDurability: 'accept-best-effort',
     tagBridge: options.tagBridge,
     isGatewayConnected: options.isGatewayConnected,
   }

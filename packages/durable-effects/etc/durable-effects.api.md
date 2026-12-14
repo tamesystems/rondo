@@ -38,6 +38,9 @@ export interface AttemptConflictErrorOptions {
 }
 
 // @public
+export function buildLegacyJournalRecord<Payload = unknown>(options: LegacyJournalRecordOptions<Payload>): JournalRecord<Payload, undefined>;
+
+// @public
 export function buildQuarantinedRecord(scopeKey: string, reason: string, rawSnapshot: string): JournalRecord<undefined, undefined>;
 
 // @public
@@ -80,6 +83,9 @@ export interface ClaimRequest<Payload = unknown> {
     // (undocumented)
     readonly steps: readonly JournalStepRecord[];
 }
+
+// @public
+export function createKeyValueJournalStore(options: KeyValueJournalStoreOptions): JournalStore;
 
 // @public
 export function decodeJournalRecord<Payload = unknown, Output = unknown>(scopeKey: string, rawJson: string): JournalRecord<Payload, Output>;
@@ -248,6 +254,9 @@ export function encodeJournalRecord(record: JournalRecord<unknown, unknown>): st
 export function isAttemptConflictError(value: unknown): value is AttemptConflictError;
 
 // @public
+export function isBlockingStatus(status: JournalRecordStatus): boolean;
+
+// @public
 export function isCheckpointWriteError(value: unknown): value is CheckpointWriteError;
 
 // @public
@@ -328,6 +337,55 @@ export interface JournalStore {
     readonly durability: DurabilityTier;
     read<Payload = unknown, Output = unknown>(scopeKey: string): Promise<JournalRecord<Payload, Output> | null>;
     settle<Payload = unknown, Output = unknown>(request: SettleRequest<Output>): Promise<JournalRecord<Payload, Output>>;
+}
+
+// @public
+export interface KeyValueJournalStoreOptions {
+    readonly legacyDecode?: LegacyJournalRecordDecoder | undefined;
+    readonly lockPrefix?: string | undefined;
+    readonly locks?: KeyValueLockManagerLike | (() => KeyValueLockManagerLike | undefined) | undefined;
+    readonly storage: KeyValueStorageLike | (() => KeyValueStorageLike | undefined);
+}
+
+// @public
+export interface KeyValueLockManagerLike {
+    // (undocumented)
+    request<T>(name: string, options: {
+        readonly ifAvailable?: boolean | undefined;
+    }, callback: (lock: unknown) => T | Promise<T>): Promise<T>;
+}
+
+// @public
+export interface KeyValueStorageLike {
+    // (undocumented)
+    getItem(key: string): string | null | Promise<string | null>;
+    // (undocumented)
+    removeItem(key: string): void | Promise<void>;
+    // (undocumented)
+    setItem(key: string, value: string): void | Promise<void>;
+}
+
+// @public
+export type LegacyJournalRecordDecoder = (scopeKey: string, rawJson: string) => JournalRecord<unknown, unknown> | null;
+
+// @public
+export interface LegacyJournalRecordOptions<Payload = unknown> {
+    // (undocumented)
+    readonly attemptId: string;
+    // (undocumented)
+    readonly createdAtMs: number;
+    // (undocumented)
+    readonly message?: string | undefined;
+    // (undocumented)
+    readonly payload: Payload;
+    // (undocumented)
+    readonly revision: string;
+    // (undocumented)
+    readonly scopeKey: string;
+    // (undocumented)
+    readonly status: "pending" | "uncertain";
+    // (undocumented)
+    readonly updatedAtMs: number;
 }
 
 // @public
