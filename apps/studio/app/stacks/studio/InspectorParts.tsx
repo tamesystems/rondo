@@ -490,6 +490,7 @@ const CARD_BLOCK_SUMMARY: {
 } = {
   section: (b) => b.title,
   split: (b) => `Two columns (${b.left.length}:${b.right.length})`,
+  tabs: (b) => `Tabs (${b.tabs.length})`,
   table: (b) => b.title,
   chart: (b) => b.title,
   attachments: (b) => b.title,
@@ -1966,6 +1967,15 @@ const BLOCK_FIELDS_RENDERER: {
 } = {
   section: (c, b, e, u) => renderSectionBlockFields(c, b, e, u),
   split: (c, b, e, u) => renderSplitBlockFields(c, b, e, u),
+  tabs: (_c, b, _e, u) => (
+    <TextField
+      id="insp-tabs-state-key"
+      label="Active tab state key (optional)"
+      value={b.stateKey ?? ''}
+      placeholder="activeTab"
+      onChange={(v) => u({ stateKey: v.trim() || undefined })}
+    />
+  ),
   form: (c, b, e, u) => renderFormBlockFields(c, b, e, u),
   table: (_c, b, e, u) => renderTableBlockFields(b, e, u),
   banner: (_c, b, e, u) => renderBannerBlockFields(b, e, u),

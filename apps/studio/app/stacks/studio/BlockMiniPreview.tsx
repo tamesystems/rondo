@@ -585,7 +585,7 @@ function rawResponsePreview(): RemixNode {
 
 type InputKind = Extract<BlockKind, 'form' | 'actions' | 'fileUpload' | 'decisionBar'>
 type DataKind = Extract<BlockKind, 'table' | 'metrics' | 'chart' | 'facts' | 'attachments'>
-type LayoutKind = Extract<BlockKind, 'section' | 'split' | 'banner' | 'rawResponse'>
+type LayoutKind = Extract<BlockKind, 'section' | 'split' | 'tabs' | 'banner' | 'rawResponse'>
 
 function decisionBarPreview(): RemixNode {
   return (
@@ -634,6 +634,7 @@ function renderLayoutMini(kind: LayoutKind): RemixNode {
     case 'section':
       return sectionPreview()
     case 'split':
+    case 'tabs':
       return splitPreview()
     case 'banner':
       return bannerPreview()
@@ -649,7 +650,13 @@ function isInputKind(kind: BlockKind): kind is InputKind {
 }
 
 function isLayoutKind(kind: Exclude<BlockKind, InputKind>): kind is LayoutKind {
-  return kind === 'section' || kind === 'split' || kind === 'banner' || kind === 'rawResponse'
+  return (
+    kind === 'section' ||
+    kind === 'split' ||
+    kind === 'tabs' ||
+    kind === 'banner' ||
+    kind === 'rawResponse'
+  )
 }
 
 /**

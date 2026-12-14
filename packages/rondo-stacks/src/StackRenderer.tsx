@@ -1122,6 +1122,8 @@ function createBlockCallbacks(
     bulkOutcomes: editor === undefined ? session.snapshot.bulkSummary?.outcomes : undefined,
     editedTableRows: editor === undefined ? session.snapshot.editedTableRows : undefined,
     dirtyTablePaths: editor === undefined ? session.snapshot.dirtyTablePaths : undefined,
+    activeTabs: session.activeScope.activeTabs,
+    onSelectTab: (blockId: string, tabKey: string) => session.setActiveTab(blockId, tabKey),
     onSetState: (key: string, value: unknown) => session.setState(key, value),
     onScan: (field: FormFieldSpec, rawText: string) => {
       void session.submitScan(field, rawText)

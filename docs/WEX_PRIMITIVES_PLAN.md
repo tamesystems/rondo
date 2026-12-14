@@ -73,7 +73,7 @@ Unlocks staged multi-line workflows (`pick-pack`, `purchase-order-receipts`, `in
   - Add declarative `scanMatch` matching scanned barcodes against loaded rows and optional pack-conversion tables (`rowsPath`, `keys`, `where`, `pick: 'first' | 'unique'`, `quantityFrom`, `onNoMatch`, `then`), with serialized scan execution while async lookups run.
   - Add conditional & flow actions to `StackAction`: `if` (`when` / `then` / `else`), blocking `assert`, cancellable revision-bound `confirm`, `onFailure` on calls (for known failures only — uncertain writes always enter reconciliation), `feedback` (`success` | `error` | `warning` audio/haptic cue), and `focusField`.
   - Route native hardware scanner input to the predicate-selected active scan target (respecting active tab/pane) rather than unconditionally targeting the first scan field on the card.
-- [ ] **1.4 In-Card `tabs` Container Block with `countExpr`**
+- [x] **1.4 In-Card `tabs` Container Block with `countExpr`**
   - Add `{ kind: 'tabs', id, stateKey?, tabs: [{ key, label, countExpr?, blocks }] }` registered in `BLOCK_CHILD_SLOTS` (`block-descriptors.ts`) so traversal, lint, patches, IR, and Studio inherit recursion automatically.
   - Implement accessible W3C Tabs web renderer (`StackRenderer`) and native segmented/scrollable tabs renderer (`NativeStackRenderer`) with live `countExpr` badges, zero `onEnter`/validation reset on tab switch, and active-pane scan/hotkey routing.
 

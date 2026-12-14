@@ -151,6 +151,7 @@ export function generateStackSpecJsonSchema(): Readonly<Record<string, unknown>>
           targets: { type: 'array', items: { enum: ['e1', 'android', 'ios', 'ignition'] } },
           translations: { type: 'object' },
           watchlistAlerts: { type: 'array', items: { type: 'object' } },
+          draft: { type: 'object' },
         },
       },
       OrchestrationBinding: {

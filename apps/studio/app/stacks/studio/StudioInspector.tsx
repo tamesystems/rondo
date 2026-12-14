@@ -89,6 +89,7 @@ function findCard(spec: StackSpec, cardId: string): StackCard | undefined {
 const BLOCK_TYPE_BADGES: Record<StackBlock['kind'], string> = {
   section: 'Section',
   split: 'Split pane',
+  tabs: 'Tabs',
   form: 'Form',
   table: 'Table',
   facts: 'Facts',
@@ -117,6 +118,7 @@ const BLOCK_HEADING_BY_KIND: {
 } = {
   section: (b) => b.title,
   split: () => 'Two columns',
+  tabs: (b) => `Tabs (${b.tabs.length})`,
   table: (b) => b.title,
   chart: (b) => b.title,
   attachments: (b) => b.title,

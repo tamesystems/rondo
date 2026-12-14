@@ -94,6 +94,8 @@ export interface BlockCallbacks {
   readonly bulkOutcomes?: readonly BulkRowOutcome[] | undefined
   readonly editedTableRows?: Readonly<Record<string, readonly number[]>> | undefined
   readonly dirtyTablePaths?: readonly string[] | undefined
+  readonly activeTabs?: Readonly<Record<string, string>> | undefined
+  readonly onSelectTab?: ((blockId: string, tabKey: string) => void) | undefined
   readonly onSetState: (key: string, value: unknown) => void
   readonly onScan?: ((field: FormFieldSpec, rawText: string) => void) | undefined
   readonly onRevertTableEdits?: ((rowsPath: string) => void) | undefined
@@ -211,6 +213,7 @@ const BLOCK_KIND_LABELS: Record<StackBlock['kind'], string> = {
   banner: 'Banner',
   section: 'Section',
   split: 'Split pane',
+  tabs: 'Tabs',
   form: 'Form',
   facts: 'Facts',
   metrics: 'Metrics',

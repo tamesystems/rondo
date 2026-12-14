@@ -102,6 +102,7 @@ export {
   resolveTableRowIdentityKey,
   resolveTableStatusViewModel,
   resolveTableView,
+  resolveTabsBlockViewModel,
   resolveUdcSelectOptions,
   selectAttachmentsViewModel,
   serializeTableFilterState,
@@ -122,6 +123,8 @@ export {
   type TableFilterSelection,
   type TableStatusViewModel,
   type TableViewStatus,
+  type TabsBlockViewModel,
+  type TabsOptionViewModel,
   type WatchlistStatus,
 } from './block-viewmodels.ts'
 export {
@@ -591,6 +594,7 @@ export {
   type TableColumnSpec,
   type TableMobileCardSpec,
   type TableRowRuleSpec,
+  type TabsPaneSpec,
   type ResourceSpec,
   type SignalBindingSpec,
   type SignalSourceKind,

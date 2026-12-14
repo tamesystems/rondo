@@ -280,6 +280,7 @@ const CHILD_SUMMARY_BY_KIND: {
   banner: () => ({ title: 'Notice Banner', kind: 'Banner' }),
   actions: (b) => ({ title: `Actions (${b.buttons.length})`, kind: 'Actions' }),
   split: () => ({ title: 'Two columns', kind: 'Layout' }),
+  tabs: (b) => ({ title: `Tabs (${b.tabs.length})`, kind: 'Layout' }),
   rawResponse: (b) => ({ title: b.label || 'Reply details', kind: 'Reply' }),
   decisionBar: (b) => ({ title: b.title || `Decision (${b.policyId})`, kind: 'Approval' }),
 }

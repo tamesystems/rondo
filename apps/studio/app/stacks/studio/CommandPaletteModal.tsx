@@ -87,6 +87,7 @@ function blockLabel(block: StackBlock): string {
 const BLOCK_KIND_FRIENDLY: Record<StackBlock['kind'], string> = {
   section: 'Section',
   split: 'Two Columns',
+  tabs: 'Tabs',
   form: 'Form',
   table: 'Data Table',
   facts: 'Facts',

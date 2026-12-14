@@ -42,6 +42,7 @@ export interface FlowCardNode {
 const BLOCK_CHIP_LABELS: Record<StackBlock['kind'], string> = {
   section: 'Section',
   split: 'Two columns',
+  tabs: 'Tabs',
   form: 'Form',
   table: 'Table',
   facts: 'Facts',

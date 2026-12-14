@@ -146,7 +146,8 @@
             "type": "object",
             "additionalProperties": { "type": "string" }
           }
-        }
+        },
+        "draft": { "type": "object" }
       }
     },
     "OrchestrationBinding": {
@@ -206,7 +207,8 @@
                   "split",
                   "attachments",
                   "fileUpload",
-                  "decisionBar"
+                  "decisionBar",
+                  "tabs"
                 ]
               }
             }

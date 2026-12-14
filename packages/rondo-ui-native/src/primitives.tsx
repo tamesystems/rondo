@@ -397,6 +397,7 @@ export function FilterBar({
             accessibilityRole="button"
             accessibilityState={{ selected }}
             onPress={() => onChange(opt.value)}
+            testID={testID ? `${testID}-${opt.value}` : undefined}
             style={[
               styles.filterChip,
               {

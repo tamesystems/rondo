@@ -905,6 +905,7 @@ const BLOCK_LINTERS: {
   },
   section: () => {},
   split: () => {},
+  tabs: () => {},
   form: (b, here, env) => {
     lintFormFields(b, here, env)
     lintButtonList(b.actions, here, env)

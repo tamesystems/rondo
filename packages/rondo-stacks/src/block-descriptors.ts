@@ -43,6 +43,31 @@ export const STACK_BLOCK_DESCRIPTORS: Readonly<Record<StackBlock['kind'], StackB
     promptSpec:
       'split: { kind, id, ratio?: "equal"|"wideLeft"|"wideRight", left: StackBlock[], right: StackBlock[], visible? }',
   },
+  tabs: {
+    kind: 'tabs',
+    childSlots: [],
+    promptSpec:
+      'tabs: { kind, id, stateKey?, tabs: [{ key, label, countExpr?, blocks: StackBlock[] }], visible? }',
+    getChildLists: (block) =>
+      block.kind === 'tabs'
+        ? block.tabs.map((pane) => ({ slot: pane.key, blocks: pane.blocks }))
+        : [],
+    mapChildLists: (block, mapper) => {
+      if (block.kind !== 'tabs') {
+        return block
+      }
+      let changed = false
+      const nextTabs = block.tabs.map((pane) => {
+        const nextBlocks = mapper(pane.blocks, pane.key)
+        if (nextBlocks !== pane.blocks) {
+          changed = true
+          return { ...pane, blocks: nextBlocks }
+        }
+        return pane
+      })
+      return changed ? { ...block, tabs: nextTabs } : block
+    },
+  },
   form: {
     kind: 'form',
     childSlots: [],

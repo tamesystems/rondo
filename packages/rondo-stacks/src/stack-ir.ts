@@ -436,6 +436,15 @@ const BLOCK_CHILD_WALKERS: {
   attachments: walkAttachmentsBlock,
   section: () => {},
   split: () => {},
+  tabs: (block, ctx, visitor) => {
+    for (const pane of block.tabs) {
+      walkBindingExpr(
+        pane.countExpr,
+        { ...ctx, location: `${ctx.location}.${pane.key}.countExpr` },
+        visitor,
+      )
+    }
+  },
   chart: () => {},
   fileUpload: () => {},
   rawResponse: () => {},

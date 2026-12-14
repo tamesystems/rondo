@@ -653,6 +653,14 @@ export interface MetricItemSpec {
   readonly onClick?: readonly StackAction[] | undefined
 }
 
+export interface TabsPaneSpec {
+  readonly key: string
+  readonly label: string
+  /** Optional live count badge expression (e.g. `{ $count: 'stagedLines' }`). */
+  readonly countExpr?: BindingExpr | undefined
+  readonly blocks: readonly StackBlock[]
+}
+
 export type StackBlock =
   | {
       readonly kind: 'banner'
@@ -671,6 +679,14 @@ export type StackBlock =
       readonly collapsible?: boolean | undefined
       readonly defaultCollapsed?: boolean | undefined
       readonly blocks: readonly StackBlock[]
+      readonly visible?: PredicateExpr | undefined
+    }
+  | {
+      readonly kind: 'tabs'
+      readonly id: string
+      /** Optional state key mirroring the active tab key (session owns active tab by default). */
+      readonly stateKey?: string | undefined
+      readonly tabs: readonly TabsPaneSpec[]
       readonly visible?: PredicateExpr | undefined
     }
   | {
@@ -1455,6 +1471,7 @@ const BLOCK_VALIDATORS: Readonly<
     checkContainerBlocks(b.left, `${path}.left`, errors, depth)
     checkContainerBlocks(b.right, `${path}.right`, errors, depth)
   },
+  tabs: (b, path, errors, depth) => checkTabsBlock(b, path, errors, depth),
   form: (b, path, errors) => checkFormBlock(b, path, errors),
   facts: (b, path, errors) => checkLabeledItems(b.items, `${path}.items`, errors),
   metrics: (b, path, errors) => checkLabeledItems(b.items, `${path}.items`, errors, true),
@@ -1483,6 +1500,35 @@ const BLOCK_VALIDATORS: Readonly<
   decisionBar: (b, path, errors) => {
     checkRequiredString(b, 'policyId', path, errors, true)
   },
+}
+
+function checkTabsBlock(
+  b: Record<string, unknown>,
+  path: string,
+  errors: string[],
+  depth: number,
+): void {
+  if (!Array.isArray(b.tabs) || b.tabs.length === 0) {
+    errors.push(`${path}.tabs must be a non-empty array of tab panes.`)
+    return
+  }
+  const seenKeys = new Set<string>()
+  b.tabs.forEach((pane, idx) => {
+    const pPath = `${path}.tabs[${idx}]`
+    if (!isRecord(pane)) {
+      errors.push(`${pPath} must be an object.`)
+      return
+    }
+    checkRequiredString(pane, 'key', pPath, errors)
+    checkRequiredString(pane, 'label', pPath, errors, true)
+    if (typeof pane.key === 'string' && pane.key.trim() !== '') {
+      if (seenKeys.has(pane.key)) {
+        errors.push(`${pPath}.key "${pane.key}" is duplicated inside ${path}.`)
+      }
+      seenKeys.add(pane.key)
+    }
+    checkContainerBlocks(pane.blocks, `${pPath}.blocks`, errors, depth)
+  })
 }
 
 function checkBlock(block: unknown, path: string, errors: string[], depth = 0): void {

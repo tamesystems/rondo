@@ -280,6 +280,14 @@ const STARTER_BLOCK_FACTORY: Record<StackBlock['kind'], (id: string) => StackBlo
       },
     ],
   }),
+  tabs: (id) => ({
+    kind: 'tabs',
+    id,
+    tabs: [
+      { key: 'open', label: 'Open Lines', blocks: [] },
+      { key: 'staged', label: 'Staged', blocks: [] },
+    ],
+  }),
   attachments: (id) => ({
     kind: 'attachments',
     id,
@@ -439,6 +447,7 @@ const BLOCK_LOCATION_LABEL: {
 } = {
   section: (b) => b.title || 'Section',
   split: () => 'Two columns',
+  tabs: (b) => `Tabs (${b.tabs.length})`,
   table: (b) => b.title || 'Data Table',
   chart: (b) => b.title || 'Summary Chart',
   attachments: (b) => b.title || 'Attachments',

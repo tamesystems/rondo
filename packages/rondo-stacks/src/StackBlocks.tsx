@@ -1,6 +1,16 @@
 import { css, on, type RemixNode } from 'remix/component'
 
-import { card, color, Icon, Section } from '@tamesystems/rondo-ui'
+import {
+  card,
+  color,
+  Icon,
+  Section,
+  SegmentedControl,
+  segmentedPanelId,
+  segmentedTabId,
+} from '@tamesystems/rondo-ui'
+
+import { resolveTabsBlockViewModel } from './block-viewmodels.ts'
 
 import {
   factsCard,
@@ -176,6 +186,55 @@ const collapsibleSectionBtn = css({
   },
 })
 
+function renderTabsBlock(
+  b: Extract<StackBlock, { kind: 'tabs' }>,
+  ctx: EvalContext,
+  callbacks: BlockCallbacks,
+): RemixNode {
+  const vm = resolveTabsBlockViewModel(b, ctx, callbacks.activeTabs?.[b.id])
+  const idPrefix = `stack-tabs-${b.id}`
+  return (
+    <div key={b.id} mix={stackGap} data-tabs-block={b.id}>
+      <SegmentedControl
+        ariaLabel="Section views"
+        idPrefix={idPrefix}
+        role="tablist"
+        value={vm.activeKey}
+        options={vm.options.map((opt) => ({
+          value: opt.key,
+          label: opt.label,
+          badge: opt.count,
+          panelId: segmentedPanelId(idPrefix, opt.key),
+        }))}
+        onChange={(nextKey) => {
+          callbacks.onSelectTab?.(b.id, nextKey)
+          if (b.stateKey !== undefined && b.stateKey.trim() !== '') {
+            callbacks.onSetState(b.stateKey, nextKey)
+          }
+        }}
+      />
+      {vm.activePane !== undefined ? (
+        <div
+          id={segmentedPanelId(idPrefix, vm.activePane.key)}
+          role="tabpanel"
+          aria-labelledby={segmentedTabId(idPrefix, vm.activePane.key)}
+          mix={stackGap}
+        >
+          {renderContainerBlocks({
+            blocks: vm.activePane.blocks,
+            ctx,
+            callbacks,
+            emptyPrompt: `Empty "${vm.activePane.label}" tab — add blocks to populate this pane.`,
+            emptyButtonLabel: `Add block to ${vm.activePane.label}`,
+            parentBlockId: b.id,
+            targetLabel: `Tab "${vm.activePane.label}"`,
+          })}
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
 const BLOCK_RENDERERS: {
   readonly [K in StackBlock['kind']]: (
     block: Extract<StackBlock, { kind: K }>,
@@ -186,6 +245,7 @@ const BLOCK_RENDERERS: {
   banner: (b, ctx) => renderBannerBlock(b, ctx),
   section: (b, ctx, cb) => renderSectionBlock(b, ctx, cb),
   split: (b, ctx, cb) => renderSplitBlock(b, ctx, cb),
+  tabs: (b, ctx, cb) => renderTabsBlock(b, ctx, cb),
   form: (b, ctx, cb) => renderFormBlock(b, ctx, cb),
   facts: (b, ctx, cb) => renderFactsBlock(b, ctx, cb.editor !== undefined),
   metrics: (b, ctx, cb) => renderMetricsBlock(b, ctx, cb),

@@ -49,6 +49,7 @@ const BLOCK_LABEL_BY_KIND: {
 } = {
   section: (b) => b.title,
   split: (b) => `Two columns (${b.left.length}:${b.right.length})`,
+  tabs: (b) => `Tabs (${b.tabs.length})`,
   table: (b) => b.title,
   chart: (b) => b.title,
   attachments: (b) => b.title,
@@ -65,6 +66,7 @@ const BLOCK_LABEL_BY_KIND: {
 const BLOCK_ICON_BY_KIND: Readonly<Record<StackBlock['kind'], IconName>> = {
   section: 'layout',
   split: 'layout',
+  tabs: 'layout',
   table: 'list',
   chart: 'activity',
   attachments: 'file',

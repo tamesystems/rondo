@@ -6,7 +6,13 @@ import {
   type EvaluatedApprovalDecision,
 } from './approvals.ts'
 import { getBlockChildLists } from './block-descriptors.ts'
-import { evaluatePredicate, formatDisplayValue, readPath, type EvalContext } from './eval.ts'
+import {
+  evaluateExpr,
+  evaluatePredicate,
+  formatDisplayValue,
+  readPath,
+  type EvalContext,
+} from './eval.ts'
 import type { JdeLocalePreferences } from './i18n.ts'
 import type { TableViewPrefs } from './saved-queries.ts'
 import type {
@@ -19,6 +25,7 @@ import type {
   StackBlock,
   TableColumnSpec,
   TableRowRuleSpec,
+  TabsPaneSpec,
 } from './spec.ts'
 import {
   computeMetricValue,
@@ -32,6 +39,7 @@ import {
   type TableRowGroup,
   type TableSortState,
 } from './table-utils.ts'
+import { parseDecimalNumber } from './values.ts'
 
 // Pure, framework-agnostic Block ViewModels & canonical UI-state key namespace (`@tamesystems/rondo-stacks/core`).
 // Shared verbatim across Remix 3 Web (`StackRenderer`), Ignition Perspective HMI, and React Native (`NativeStackRenderer`).
@@ -749,7 +757,58 @@ function activeChildListsForBlock(
       return [matched.blocks]
     }
   }
+  if (block.kind === 'tabs') {
+    const first = slots[0]
+    return first !== undefined ? [first.blocks] : []
+  }
   return slots.map((slot) => slot.blocks)
+}
+
+export interface TabsOptionViewModel {
+  readonly key: string
+  readonly label: string
+  readonly count?: number | undefined
+}
+
+export interface TabsBlockViewModel {
+  readonly activeKey: string
+  readonly activePane: TabsPaneSpec | undefined
+  readonly options: readonly TabsOptionViewModel[]
+}
+
+/**
+ * Pure ViewModel for in-card `tabs` container blocks shared by Web and Native renderers.
+ * Evaluates live `countExpr` badges and resolves active pane without triggering card lifecycle resets.
+ */
+export function resolveTabsBlockViewModel(
+  block: Extract<StackBlock, { kind: 'tabs' }>,
+  ctx: EvalContext,
+  sessionActiveKey?: string,
+): TabsBlockViewModel {
+  const stateKeyVal =
+    block.stateKey !== undefined && block.stateKey.trim() !== ''
+      ? formatDisplayValue(readPath(ctx.state, block.stateKey)).trim()
+      : ''
+  const candidate = sessionActiveKey ?? (stateKeyVal !== '' ? stateKeyVal : undefined)
+  const activePane =
+    (candidate !== undefined ? block.tabs.find((pane) => pane.key === candidate) : undefined) ??
+    block.tabs[0]
+  const options: TabsOptionViewModel[] = block.tabs.map((pane) => {
+    const count =
+      pane.countExpr !== undefined
+        ? parseDecimalNumber(evaluateExpr(pane.countExpr, ctx), { allowCurrencyAndCommas: true })
+        : undefined
+    return {
+      key: pane.key,
+      label: pane.label,
+      ...(count !== undefined ? { count } : {}),
+    }
+  })
+  return {
+    activeKey: activePane?.key ?? '',
+    activePane,
+    options,
+  }
 }
 
 function isFieldInteractive(field: FormFieldSpec, ctx: EvalContext): boolean {

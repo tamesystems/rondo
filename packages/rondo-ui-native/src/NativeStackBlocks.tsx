@@ -32,6 +32,7 @@ import {
   resolveTableRowIdentityKey,
   resolveTableStatusViewModel,
   resolveTableView,
+  resolveTabsBlockViewModel,
   serializeTableFilterState,
   toRowRecords,
   uiStateKey,
@@ -1388,10 +1389,43 @@ function renderNativeDecisionBarBlock(
   )
 }
 
+function renderTabsBlock(
+  block: Extract<StackBlock, { kind: 'tabs' }>,
+  ctx: EvalContext,
+  cb: NativeBlockCallbacks,
+): ReactNode {
+  const vm = resolveTabsBlockViewModel(block, ctx, cb.session.activeTabFor(block.id))
+  return (
+    <View key={block.id} style={styles.stackGap} testID={`block-${block.id}`}>
+      <FilterBar
+        onChange={(nextKey) => {
+          cb.session.setActiveTab(block.id, nextKey)
+          if (block.stateKey !== undefined && block.stateKey.trim() !== '') {
+            cb.session.setState(block.stateKey, nextKey)
+          }
+        }}
+        options={vm.options.map((opt) => ({
+          value: opt.key,
+          label: opt.label,
+          count: opt.count,
+        }))}
+        testID={`tabs-${block.id}`}
+        value={vm.activeKey}
+      />
+      {vm.activePane !== undefined ? (
+        <View style={styles.stackGap} testID={`tabs-${block.id}-panel-${vm.activePane.key}`}>
+          {vm.activePane.blocks.map((child) => renderNativeBlock(child, ctx, cb))}
+        </View>
+      ) : null}
+    </View>
+  )
+}
+
 const NATIVE_BLOCK_RENDERERS: BlockRendererMap = {
   banner: (block, ctx) => renderBannerBlock(block, ctx),
   section: (block, ctx, cb) => renderSectionBlock(block, ctx, cb),
   split: (block, ctx, cb) => renderSplitBlock(block, ctx, cb),
+  tabs: (block, ctx, cb) => renderTabsBlock(block, ctx, cb),
   form: (block, ctx, cb) => renderFormBlock(block, ctx, cb),
   facts: (block, ctx) => renderFactsBlock(block, ctx),
   metrics: (block, ctx) => renderMetricsBlock(block, ctx),

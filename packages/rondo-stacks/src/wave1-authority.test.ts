@@ -82,7 +82,7 @@ describe('Wave 1 single block-descriptor and tree authority', () => {
 
     expect(descriptorKinds).toEqual(slotKinds)
     expect(descriptorKinds).toEqual(schemaKinds)
-    expect(descriptorKinds).toHaveLength(13)
+    expect(descriptorKinds).toHaveLength(14)
 
     const prompt = buildStackCatalogPrompt()
     for (const kind of STACK_BLOCK_KINDS) {

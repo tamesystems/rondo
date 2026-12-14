@@ -638,4 +638,112 @@ describe('NativeStackRenderer', () => {
       root.unmount()
     })
   })
+
+  it('renders in-card tabs block with live countExpr badges and scopes hardware scans to active pane', async () => {
+    let emitScan: ((barcode: string) => void) | undefined
+    let latestState: Readonly<Record<string, unknown>> = {}
+    const tabsSpec = makeAndroidWarehouseSpec({
+      initialState: {
+        openLines: [{ item: 'A' }, { item: 'B' }],
+        stagedLines: [{ item: 'A' }],
+        openBarcode: '',
+        stagedBarcode: '',
+      },
+      cards: [
+        {
+          id: 'main',
+          title: 'Receipts',
+          blocks: [
+            {
+              kind: 'tabs',
+              id: 'receipt-tabs',
+              tabs: [
+                {
+                  key: 'open',
+                  label: 'Open',
+                  countExpr: { $count: 'openLines' },
+                  blocks: [
+                    {
+                      kind: 'form',
+                      id: 'f-open',
+                      fields: [
+                        { id: 's-open', kind: 'scan', label: 'Open Scan', stateKey: 'openBarcode' },
+                      ],
+                      actions: [],
+                    },
+                  ],
+                },
+                {
+                  key: 'staged',
+                  label: 'Staged',
+                  countExpr: { $count: 'stagedLines' },
+                  blocks: [
+                    {
+                      kind: 'form',
+                      id: 'f-staged',
+                      fields: [
+                        {
+                          id: 's-staged',
+                          kind: 'scan',
+                          label: 'Staged Scan',
+                          stateKey: 'stagedBarcode',
+                        },
+                      ],
+                      actions: [],
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    })
+    const root = makeRoot()
+    await act(async () => {
+      root.render(
+        <NativeThemeProvider>
+          <NativeStackRenderer
+            enterpriseOne={{ user: { userId: 'WHOP1' }, client: { invoke: async () => ({}) } }}
+            onStateChange={(s) => {
+              latestState = s.state
+            }}
+            runtimeEnv={createMemoryStackRuntimeEnv()}
+            scanner={{
+              onExternalScan: (listener) => {
+                emitScan = listener
+                return () => {
+                  emitScan = undefined
+                }
+              },
+            }}
+            spec={tabsSpec}
+          />
+        </NativeThemeProvider>,
+      )
+      await Promise.resolve()
+    })
+
+    expect(collectText(root)).toContain('Open')
+    expect(collectText(root)).toContain('Staged')
+    expect(findByTestId(root, 'tabs-receipt-tabs-panel-open')).toBeDefined()
+
+    // Switch to Staged tab and emit hardware scan -> routes ONLY to stagedBarcode
+    const stagedChip = findByTestId(root, 'tabs-receipt-tabs-staged')
+    await act(async () => {
+      stagedChip!.props.onPress()
+    })
+    expect(findByTestId(root, 'tabs-receipt-tabs-panel-staged')).toBeDefined()
+
+    await act(async () => {
+      emitScan?.('CARTON-99\n')
+      await new Promise((r) => setTimeout(r, 15))
+    })
+    expect(latestState.stagedBarcode).toBe('CARTON-99')
+    expect(latestState.openBarcode).toBe('')
+
+    act(() => {
+      root.unmount()
+    })
+  })
 })
