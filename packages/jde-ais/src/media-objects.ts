@@ -22,7 +22,7 @@ import {
   readFiniteNumber,
 } from './runtime.ts'
 import type { BinaryFileLike } from './transport-types.ts'
-import type { InputsPayload, NameValue } from '@tamesystems/jde-wire'
+import { classifyMutationOutcome, type InputsPayload, type NameValue } from '@tamesystems/jde-wire'
 
 /**
  * AIS v2 Media Object list servlet path (`/file/list.ais`).
@@ -87,11 +87,24 @@ export interface MediaObjectUploadRequest {
 }
 
 /**
+ * Positive-evidence write classification for Media Object upload and note mutations.
+ *
+ * @public
+ */
+export interface MediaObjectWriteOutcome {
+  readonly outcome: 'confirmed' | 'rejected' | 'uncertain'
+  readonly sequence?: number | undefined
+  readonly message?: string | undefined
+}
+
+/**
  * Normalized result returned by `uploadMediaObjectFile`.
  *
  * @public
  */
 export interface MediaObjectUploadResult {
+  readonly outcome: 'confirmed' | 'rejected' | 'uncertain'
+  readonly message?: string | undefined
   readonly sequence?: number | undefined
   readonly fileName: string
   readonly itemName: string
@@ -254,6 +267,116 @@ export async function addMediaObjectText(
   )
 }
 
+function extractPositiveSequence(reply: unknown): number | undefined {
+  if (!isPlainRecord(reply)) {
+    return undefined
+  }
+  const sequence = readFiniteNumber(reply['sequence'])
+  return sequence !== undefined && Number.isInteger(sequence) && sequence >= 1
+    ? sequence
+    : undefined
+}
+
+function checkMediaObjectWirePrecondition(
+  reply: unknown,
+  rejectFallback: string,
+  uncertainFallback: string,
+):
+  | { readonly settled: MediaObjectWriteOutcome }
+  | { readonly wireConfirmed: boolean; readonly wireMessage?: string | undefined } {
+  const wire = classifyMutationOutcome(reply)
+  if (wire.outcome === 'rejected') {
+    return { settled: { outcome: 'rejected', message: wire.message ?? rejectFallback } }
+  }
+  if (wire.replyStatus !== 'ok') {
+    return { settled: { outcome: 'uncertain', message: wire.message ?? uncertainFallback } }
+  }
+  return { wireConfirmed: wire.outcome === 'confirmed', wireMessage: wire.message }
+}
+
+function buildConfirmedMediaOutcome(
+  sequence: number | undefined,
+  message: string | undefined,
+): MediaObjectWriteOutcome {
+  return {
+    outcome: 'confirmed',
+    ...(sequence !== undefined ? { sequence } : {}),
+    ...(message !== undefined ? { message } : {}),
+  }
+}
+
+/**
+ * Classifies a `/file/upload.ais` reply fail-closed: requires positive confirmation evidence
+ * (a 1-based F00165 `sequence`, `fileUploaded: true`, or an explicit JDE mutation ack) with no
+ * error, warning, truncation, or expiry signals.
+ *
+ * @public
+ */
+export function classifyMediaObjectUploadReply(reply: unknown): MediaObjectWriteOutcome {
+  const pre = checkMediaObjectWirePrecondition(
+    reply,
+    'JD Edwards rejected the Media Object upload.',
+    'JD Edwards did not confirm the Media Object upload.',
+  )
+  if ('settled' in pre) {
+    return pre.settled
+  }
+  const rec = isPlainRecord(reply) ? reply : undefined
+  if (rec?.['fileUploaded'] === false) {
+    return {
+      outcome: 'rejected',
+      message:
+        readDisplayString(rec['message']) ||
+        'JD Edwards reported that the Media Object file was not uploaded.',
+    }
+  }
+  const sequence = extractPositiveSequence(reply)
+  if (pre.wireConfirmed || sequence !== undefined || rec?.['fileUploaded'] === true) {
+    return buildConfirmedMediaOutcome(sequence, pre.wireMessage)
+  }
+  return {
+    outcome: 'uncertain',
+    message:
+      pre.wireMessage ??
+      'JD Edwards returned a reply without Media Object upload confirmation evidence.',
+  }
+}
+
+/**
+ * Classifies a `/file/addtext.ais` reply fail-closed: requires positive confirmation evidence
+ * (`addTextStatus: "Success"`, a 1-based `sequence`, or an explicit JDE mutation ack) with no
+ * error, warning, truncation, or expiry signals.
+ *
+ * @public
+ */
+export function classifyMediaObjectTextReply(reply: unknown): MediaObjectWriteOutcome {
+  const pre = checkMediaObjectWirePrecondition(
+    reply,
+    'JD Edwards rejected the Media Object note.',
+    'JD Edwards did not confirm the Media Object note.',
+  )
+  if ('settled' in pre) {
+    return pre.settled
+  }
+  const sequence = extractPositiveSequence(reply)
+  const addTextRaw = isPlainRecord(reply) ? reply['addTextStatus'] : undefined
+  const addTextSuccess =
+    typeof addTextRaw === 'string' && addTextRaw.trim().toLowerCase() === 'success'
+  if (pre.wireConfirmed || sequence !== undefined || addTextSuccess) {
+    return {
+      outcome: 'confirmed',
+      ...(sequence !== undefined ? { sequence } : {}),
+      ...(pre.wireMessage !== undefined ? { message: pre.wireMessage } : {}),
+    }
+  }
+  return {
+    outcome: 'uncertain',
+    message:
+      pre.wireMessage ??
+      'JD Edwards returned a reply without Media Object note confirmation evidence.',
+  }
+}
+
 /**
  * Uploads a binary photo or document directly to JD Edwards Media Objects (`F00165`)
  * via `/file/upload.ais`.
@@ -284,10 +407,11 @@ export async function uploadMediaObjectFile(
       },
     ],
   })
-  const rec = isPlainRecord(reply) ? reply : undefined
-  const sequence = readFiniteNumber(rec?.['sequence'])
+  const classified = classifyMediaObjectUploadReply(reply)
   return {
-    ...(sequence !== undefined ? { sequence } : {}),
+    outcome: classified.outcome,
+    ...(classified.message !== undefined ? { message: classified.message } : {}),
+    ...(classified.sequence !== undefined ? { sequence: classified.sequence } : {}),
     fileName: cleanFileName,
     itemName,
     raw: reply,

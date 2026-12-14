@@ -3,6 +3,7 @@ import {
   attestAttempt,
   isBlockingStatus,
   runDurableEffect,
+  type ClaimedAttempt,
   type DispatchResult,
   type JournalRecordStatus,
   type JournalStore,
@@ -551,6 +552,7 @@ export async function flushOfflineQueueAsync(
   env: StackRuntimeEnv,
   execute: (
     entry: OfflineQueueEntry,
+    attempt: ClaimedAttempt<OfflineQueueEntry>,
   ) => Promise<{ readonly status: JdeOutcomeStatus; readonly message: string }>,
 ): Promise<OfflineSyncResult> {
   const store = createStackMutationJournalStore(env)
@@ -601,7 +603,7 @@ export async function flushOfflineQueueAsync(
             }
           }
           try {
-            const res = await execute(pendingEntry)
+            const res = await execute(pendingEntry, attempt)
             return classifyOfflineExecuteResult(res)
           } catch (caught: unknown) {
             const thrown = classifyThrown(caught)

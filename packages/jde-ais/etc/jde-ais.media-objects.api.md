@@ -73,6 +73,12 @@ export function buildBinaryDataUri(bytes: Uint8Array, mimeType: string): string;
 export function bytesToBase64(bytes: Uint8Array): string;
 
 // @public
+export function classifyMediaObjectTextReply(reply: unknown): MediaObjectWriteOutcome;
+
+// @public
+export function classifyMediaObjectUploadReply(reply: unknown): MediaObjectWriteOutcome;
+
+// @public
 export interface DiscoveredInput {
     // (undocumented)
     readonly name: string;
@@ -210,7 +216,21 @@ export interface MediaObjectUploadResult {
     // (undocumented)
     readonly itemName: string;
     // (undocumented)
+    readonly message?: string | undefined;
+    // (undocumented)
+    readonly outcome: "confirmed" | "rejected" | "uncertain";
+    // (undocumented)
     readonly raw: unknown;
+    // (undocumented)
+    readonly sequence?: number | undefined;
+}
+
+// @public
+export interface MediaObjectWriteOutcome {
+    // (undocumented)
+    readonly message?: string | undefined;
+    // (undocumented)
+    readonly outcome: "confirmed" | "rejected" | "uncertain";
     // (undocumented)
     readonly sequence?: number | undefined;
 }

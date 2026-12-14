@@ -6,11 +6,7 @@ import {
   type JdeMutationOutcome,
   type JdeOperationEffect,
 } from '@tamesystems/jde-wire'
-import {
-  isAisAuthError,
-  isAisSessionExpiredError,
-  RESPONSE_CHARS_MAX,
-} from '@tamesystems/rondo-host'
+import { isAisAuthError, RESPONSE_CHARS_MAX } from '@tamesystems/rondo-host'
 
 // Thin Rondo Stacks adapter over `@tamesystems/jde-wire` (the sole wire classification authority).
 // Wire policy always decides the outcome first; bounded raw-body serialization runs afterward
@@ -145,16 +141,13 @@ export function classifyBindingOutcome(mode: 'query' | 'mutation', response: unk
  * Returns true ONLY when `error` carries positive, typed pre-execution `not-sent` evidence from
  * the wire or auth boundary:
  * - `JdeError` / `JdeConfigurationError` with `dispatch: 'not-sent'`
- * - `AisAuthError` with `dispatch: 'not-sent'`
- * - `AisSessionExpiredError` rejected at the AIS HTTP auth filter (`status === 444 || status === 401`)
- *   before orchestration execution (HTTP 200 expired-token envelopes stay `uncertain`).
+ * - `AisAuthError` (including `AisSessionExpiredError` rejected at the AIS HTTP 444/401 auth
+ *   filter before orchestration execution; HTTP 200 or unknown-status expired-token envelopes
+ *   carry `dispatch: 'sent'` and stay `uncertain`) with `dispatch: 'not-sent'`
  */
 export function hasNotSentEvidence(error: unknown): boolean {
   if (isJdeError(error)) {
     return error.dispatch === 'not-sent'
-  }
-  if (isAisSessionExpiredError(error)) {
-    return error.status === 444 || error.status === 401
   }
   if (isAisAuthError(error)) {
     return error.dispatch === 'not-sent'

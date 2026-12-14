@@ -14,7 +14,6 @@ import {
   type DataServiceQuerySpec,
   type DeclaredOrchestrationInput,
   type DetectedReplyShape,
-  type FormServiceBindingSpec,
   type JdeObjectCatalogEntry,
   type OrchestrationBinding,
   type OrchestrationInputFormat,
@@ -496,15 +495,13 @@ function buildFormServiceBinding(options: {
   if (cleanForm === '') {
     return undefined
   }
-  const mode: OrchestrationMode = options.action === 'R' ? 'query' : 'mutation'
   const displayLabel = options.label.trim() || `Form ${cleanForm}`
   const key = createUniqueId('', displayLabel, new Set(options.existingKeys))
   const parsedMax = Number.parseInt(options.maxPageSize, 10)
-  const submitId = options.submitControlId.trim() || (mode === 'query' ? '15' : '12')
-  const formService: FormServiceBindingSpec = {
+  const submitId = options.submitControlId.trim() || (options.action === 'R' ? '15' : '12')
+  const formBase = {
     formName: cleanForm,
     ...(options.version.trim() !== '' ? { version: options.version.trim() } : {}),
-    formServiceAction: options.action,
     ...(options.returnControlIDs.trim() !== ''
       ? { returnControlIDs: options.returnControlIDs.trim() }
       : {}),
@@ -513,21 +510,24 @@ function buildFormServiceBinding(options: {
       : {}),
     submitControlId: submitId,
   }
-  return {
-    key,
-    binding: {
-      name: `FORMSERVICE_${cleanForm}`,
-      label: displayLabel,
-      mode,
-      inputFormat: 'inputs',
-      formService,
-      ...(mode === 'mutation'
-        ? {
-            confirmMessage: `EnterpriseOne will submit ${cleanForm} and update live records immediately.`,
-          }
-        : {}),
-    },
-  }
+  const binding: OrchestrationBinding =
+    options.action === 'R'
+      ? {
+          name: `FORMSERVICE_${cleanForm}`,
+          label: displayLabel,
+          mode: 'query',
+          inputFormat: 'inputs',
+          formService: { ...formBase, formServiceAction: 'R' },
+        }
+      : {
+          name: `FORMSERVICE_${cleanForm}`,
+          label: displayLabel,
+          mode: 'mutation',
+          inputFormat: 'inputs',
+          formService: { ...formBase, formServiceAction: options.action },
+          confirmMessage: `EnterpriseOne will submit ${cleanForm} and update live records immediately.`,
+        }
+  return { key, binding }
 }
 
 function renderFormServiceModalFields(st: OrchModalFormState, onRender: () => void) {

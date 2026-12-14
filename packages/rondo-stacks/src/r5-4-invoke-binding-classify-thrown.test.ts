@@ -1,3 +1,4 @@
+import { runDurableEffect } from '@tamesystems/durable-effects'
 import { createMemoryJournalStore } from '@tamesystems/durable-effects/testing'
 import { JdeConfigurationError, JdeError } from '@tamesystems/jde-wire'
 import {
@@ -21,11 +22,13 @@ import {
   enqueueOfflineMutationAsync,
   flushOfflineQueueAsync,
   hasNotSentEvidence,
-  invokeBinding,
+  invokeMutation,
+  invokeQuery,
   isThrownNotSentRejection,
   mutationCheckpointScopeKey,
   StackSession,
-  type OrchestrationBinding,
+  type MutationBinding,
+  type QueryBinding,
   type StackRuntimeEnv,
   type StackSpec,
   type TableBulkActionSpec,
@@ -53,13 +56,13 @@ function makeStrictEnv(): {
 
 describe('R5.4: intent-typed invokeBinding, fail-closed classifyThrown & post-policy diagnostics', () => {
   it('switches exhaustively on binding.mode so query bulk rows succeed on read payloads while mutations require positive ack', async () => {
-    const queryBinding: OrchestrationBinding = {
+    const queryBinding: QueryBinding = {
       name: 'ORCH_GET_COUNT',
       label: 'Get Count',
       mode: 'query',
       inputFormat: 'inputs',
     }
-    const mutationBinding: OrchestrationBinding = {
+    const mutationBinding: MutationBinding = {
       name: 'ORCH_UPDATE_ROW',
       label: 'Update Row',
       mode: 'mutation',
@@ -72,15 +75,25 @@ describe('R5.4: intent-typed invokeBinding, fail-closed classifyThrown & post-po
       },
     }
 
-    const qRes = await invokeBinding(e1, queryBinding, { ITEM: 'A1' })
+    const qRes = await invokeQuery(e1, queryBinding, { ITEM: 'A1' })
     expect(qRes.kind).toBe('replied')
     if (qRes.kind === 'replied') {
       expect(qRes.outcome.status).toBe('success')
     }
 
-    const mRes = await invokeBinding(e1, mutationBinding, { ITEM: 'A1' })
-    expect(mRes.kind).toBe('replied')
-    if (mRes.kind === 'replied') {
+    const { store: claimStore } = makeStrictEnv()
+    let mRes: Awaited<ReturnType<typeof invokeMutation>> | undefined
+    await runDurableEffect({
+      store: claimStore,
+      scopeKey: 'r5-4:test-mutation',
+      payload: { ITEM: 'A1' },
+      dispatch: async (attempt) => {
+        mRes = await invokeMutation(e1, mutationBinding, { ITEM: 'A1' }, attempt)
+        return bindingResultToDispatchResult(mRes)
+      },
+    })
+    expect(mRes?.kind).toBe('replied')
+    if (mRes?.kind === 'replied') {
       expect(mRes.outcome.status).toBe('unknown')
     }
 
@@ -203,8 +216,8 @@ describe('R5.4: intent-typed invokeBinding, fail-closed classifyThrown & post-po
     }
     expect(await store.read(mutationCheckpointScopeKey('r5-4-notsent'))).toBeNull()
 
-    // 3. invokeBinding + bindingResultToDispatchResult preserves not-sent for missing callAISService
-    const dataBinding: OrchestrationBinding = {
+    // 3. invokeQuery + bindingResultToDispatchResult preserves not-sent for missing callAISService
+    const dataBinding: QueryBinding = {
       name: 'DS_ITEMS',
       label: 'Items',
       mode: 'query',
@@ -215,7 +228,7 @@ describe('R5.4: intent-typed invokeBinding, fail-closed classifyThrown & post-po
       user: { userId: 'OP1' },
       client: { invoke: async () => ({}) },
     }
-    const invokedMissing = await invokeBinding(e1NoService, dataBinding, {})
+    const invokedMissing = await invokeQuery(e1NoService, dataBinding, {})
     expect(invokedMissing.kind).toBe('thrown')
     const dispatchRes = bindingResultToDispatchResult(invokedMissing)
     expect(dispatchRes.outcome).toBe('rejected')

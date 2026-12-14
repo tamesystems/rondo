@@ -113,6 +113,14 @@ export interface CheckpointWriteErrorOptions {
 }
 
 // @public
+export interface ClaimedAttempt<Payload = unknown> extends JournalRecord<Payload, unknown> {
+    // (undocumented)
+    readonly __claimedAttemptBrand: "ClaimedAttempt";
+    // (undocumented)
+    readonly status: "pending";
+}
+
+// @public
 export interface ClaimRequest<Payload = unknown> {
     // (undocumented)
     readonly attemptId: string;
@@ -246,6 +254,7 @@ export type DurableEffectResult<Payload = unknown, Output = unknown> = {
     readonly message?: string | undefined;
 } | {
     readonly outcome: "rejected";
+    readonly dispatch: "not-sent" | "sent";
     readonly record: JournalRecord<Payload, Output>;
     readonly error?: unknown;
     readonly message?: string | undefined;
@@ -261,7 +270,7 @@ export interface DurableStepContext<Payload = unknown> {
     // (undocumented)
     readonly payload: Payload;
     // (undocumented)
-    readonly record: JournalRecord<Payload, unknown>;
+    readonly record: ClaimedAttempt<Payload>;
     // (undocumented)
     readonly stepId: string;
     // (undocumented)
@@ -318,6 +327,9 @@ export function isBlockingStatus(status: JournalRecordStatus): boolean;
 
 // @public
 export function isCheckpointWriteError(value: unknown): value is CheckpointWriteError;
+
+// @public
+export function isClaimedAttempt(value: unknown): value is ClaimedAttempt;
 
 // @public
 export function isDurabilityPolicyError(value: unknown): value is DurabilityPolicyError;
@@ -569,7 +581,7 @@ export interface RunDurableEffectOptions<Payload = unknown, Output = unknown> {
     // (undocumented)
     readonly createId?: (() => string) | undefined;
     // (undocumented)
-    readonly dispatch: (attempt: JournalRecord<Payload, unknown>, signal?: EffectAbortSignal) => Promise<DispatchResult<Output>>;
+    readonly dispatch: (attempt: ClaimedAttempt<Payload>, signal?: EffectAbortSignal) => Promise<DispatchResult<Output>>;
     // (undocumented)
     readonly expectedRevision?: string | undefined;
     // (undocumented)

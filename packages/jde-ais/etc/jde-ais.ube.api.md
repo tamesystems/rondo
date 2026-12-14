@@ -64,6 +64,9 @@ export interface BinaryFileLike {
 }
 
 // @public
+export function classifyUbeSubmitReply(reply: unknown): UbeSubmitOutcome;
+
+// @public
 export interface DiscoveredInput {
     // (undocumented)
     readonly name: string;
@@ -205,6 +208,14 @@ export interface UbePdfDownloadResult extends AISBinaryDownloadResult {
 }
 
 // @public
+export interface UbeSubmitOutcome {
+    // (undocumented)
+    readonly message?: string | undefined;
+    // (undocumented)
+    readonly outcome: "confirmed" | "rejected" | "uncertain";
+}
+
+// @public
 export interface UbeSubmitRequest {
     // (undocumented)
     readonly dataSelection?: unknown;
@@ -222,6 +233,10 @@ export interface UbeSubmitResult {
     readonly executionServer: string;
     // (undocumented)
     readonly jobNumber: string;
+    // (undocumented)
+    readonly message?: string | undefined;
+    // (undocumented)
+    readonly outcome: "confirmed" | "rejected" | "uncertain";
     // (undocumented)
     readonly raw: unknown;
     // (undocumented)

@@ -8,14 +8,16 @@ import {
 import { createDefaultId } from './default-id.ts'
 import { isBlockingStatus } from './internal-utils.ts'
 import { dispatchOwnershipKey } from './ownership.ts'
-import type {
-  AttemptToken,
-  EffectAbortSignal,
-  JournalRecord,
-  JournalStepRecord,
-  JournalStore,
-  Reconciler,
-  ReconcileVerdict,
+import {
+  mintClaimedAttempt,
+  type AttemptToken,
+  type ClaimedAttempt,
+  type EffectAbortSignal,
+  type JournalRecord,
+  type JournalStepRecord,
+  type JournalStore,
+  type Reconciler,
+  type ReconcileVerdict,
 } from './types.ts'
 
 /**
@@ -52,7 +54,7 @@ export interface RunDurableEffectOptions<Payload = unknown, Output = unknown> {
   readonly scopeKey: string
   readonly payload: Payload
   readonly dispatch: (
-    attempt: JournalRecord<Payload, unknown>,
+    attempt: ClaimedAttempt<Payload>,
     signal?: EffectAbortSignal,
   ) => Promise<DispatchResult<Output>>
   readonly signal?: EffectAbortSignal | undefined
@@ -84,6 +86,7 @@ export type DurableEffectResult<Payload = unknown, Output = unknown> =
     }
   | {
       readonly outcome: 'rejected'
+      readonly dispatch: 'not-sent' | 'sent'
       readonly record: JournalRecord<Payload, Output>
       readonly error?: unknown
       readonly message?: string | undefined
@@ -177,7 +180,7 @@ export interface AttestAttemptResult<Payload = unknown, Evidence = unknown> {
  * @public
  */
 export interface DurableStepContext<Payload = unknown> {
-  readonly record: JournalRecord<Payload, unknown>
+  readonly record: ClaimedAttempt<Payload>
   readonly stepId: string
   readonly stepIndex: number
   readonly payload: Payload
@@ -314,17 +317,6 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
 }
 
-function isNotSentError(error: unknown): boolean {
-  if (!isPlainRecord(error)) {
-    return false
-  }
-  if (error['dispatch'] === 'not-sent') {
-    return true
-  }
-  const details = error['details']
-  return isPlainRecord(details) && details['dispatch'] === 'not-sent'
-}
-
 function formatErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
@@ -423,6 +415,7 @@ async function finalizeEffectResult<Payload, Output>(
   }
 
   if (result.outcome === 'rejected') {
+    const dispatch: 'not-sent' | 'sent' = result.dispatch === 'not-sent' ? 'not-sent' : 'sent'
     const settlement = await settleOrKeepUncertain<Payload, Output>(store, claimed, {
       status: 'rejected',
       nextRevision: createId(),
@@ -439,6 +432,7 @@ async function finalizeEffectResult<Payload, Output>(
     }
     return {
       outcome: 'rejected',
+      dispatch,
       record: settlement.settled,
       error: result.error,
       message: result.message,
@@ -467,7 +461,7 @@ async function handleThrownDispatch<Payload, Output>(
   clock: () => number,
   createId: () => string,
 ): Promise<DurableEffectResult<Payload, Output>> {
-  const rejected = isNotSentError(caught) || isRejectedError?.(caught) === true
+  const rejected = isRejectedError?.(caught) === true
   const message = formatErrorMessage(caught)
   if (rejected) {
     return finalizeEffectResult(
@@ -543,8 +537,9 @@ export async function runDurableEffect<Payload = unknown, Output = unknown>(
       }
 
       let dispatchResult: DispatchResult<Output>
+      const claimedAttempt = mintClaimedAttempt(claimed)
       try {
-        dispatchResult = await options.dispatch(claimed, options.signal)
+        dispatchResult = await options.dispatch(claimedAttempt, options.signal)
       } catch (caught: unknown) {
         return await handleThrownDispatch(
           options.store,
@@ -1031,10 +1026,11 @@ async function executeSingleStep<Payload>(
     claimed.attemptId,
     async () => {
       let result: DispatchResult<unknown>
+      const claimedAttempt = mintClaimedAttempt(claimed)
       try {
         result = await step.dispatch(
           {
-            record: claimed,
+            record: claimedAttempt,
             stepId: step.stepId,
             stepIndex,
             payload: options.payload,
@@ -1043,7 +1039,7 @@ async function executeSingleStep<Payload>(
           options.signal,
         )
       } catch (caught: unknown) {
-        const rejected = isNotSentError(caught) || options.isRejectedError?.(caught) === true
+        const rejected = options.isRejectedError?.(caught) === true
         result = rejected
           ? {
               outcome: 'rejected',

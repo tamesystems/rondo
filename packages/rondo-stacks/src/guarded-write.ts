@@ -1,4 +1,6 @@
+import type { ClaimedAttempt } from '@tamesystems/durable-effects'
 import type { JdeOutcomeStatus } from './classify.ts'
+import type { MutationCheckpointPayload } from './mutation-checkpoint-journal.ts'
 import { createPreparedDispatchUnit, dispatchPreparedMutation } from './prepared-dispatch.ts'
 import type { SessionControllerHost } from './session-controller-host.ts'
 
@@ -20,10 +22,11 @@ export interface GuardedWriteMetadata {
 }
 
 export interface GuardedWriteOptions<T> extends GuardedWriteMetadata {
-  readonly invoke: () => Promise<T>
-  readonly classifyResult?:
-    | ((value: T) => { readonly status: JdeOutcomeStatus; readonly message: string })
-    | undefined
+  readonly invoke: (attempt: ClaimedAttempt<MutationCheckpointPayload>) => Promise<T>
+  readonly classifyResult: (value: T) => {
+    readonly status: JdeOutcomeStatus
+    readonly message: string
+  }
   readonly formatSuccessNotice?:
     | ((value: T, message: string) => { readonly headline: string; readonly guidance: string })
     | undefined
@@ -112,9 +115,8 @@ export async function dispatchGuardedJdeWrite<T>(
   const result = await dispatchPreparedMutation<T>({
     unit,
     env: host.env,
-    send: () => host.withCloseGuard(true, options.invoke),
-    classify: (value) =>
-      options.classifyResult?.(value) ?? { status: 'success' as const, message: 'OK' },
+    send: (attempt) => host.withCloseGuard(true, () => options.invoke(attempt)),
+    classify: options.classifyResult,
   })
 
   if (result.outcome === 'blocked') {

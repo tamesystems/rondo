@@ -3533,8 +3533,28 @@ export function renderOrchestrationInspector(
   activeCardId: string,
   env: InspectorEnv,
 ) {
-  const update = (patch: Partial<OrchestrationBinding>) =>
-    env.onPatch({ op: 'setOrchestration', key, binding: { ...binding, ...patch } })
+  const update = (patch: Partial<OrchestrationBinding>) => {
+    const merged = { ...binding, ...patch }
+    const nextBinding: OrchestrationBinding =
+      merged.mode === 'query'
+        ? {
+            ...merged,
+            mode: 'query',
+            formService:
+              merged.formService !== undefined
+                ? { ...merged.formService, formServiceAction: 'R' }
+                : undefined,
+            reconcileBinding: undefined,
+            offlineQueueable: undefined,
+          }
+        : {
+            ...merged,
+            mode: 'mutation',
+            dataService: undefined,
+            cacheOffline: undefined,
+          }
+    env.onPatch({ op: 'setOrchestration', key, binding: nextBinding })
+  }
   const isDataService = binding.dataService !== undefined
   const isFormService = binding.formService !== undefined
 

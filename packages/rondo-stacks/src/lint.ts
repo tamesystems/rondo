@@ -1119,7 +1119,11 @@ function lintResources(spec: StackSpec, findings: LintFinding[]): void {
 
 function lintDataServiceBindings(spec: StackSpec, findings: LintFinding[]): void {
   for (const [key, binding] of Object.entries(spec.orchestrations)) {
-    if (binding.dataService !== undefined && binding.mode === 'mutation') {
+    const raw = binding as {
+      readonly dataService?: unknown
+      readonly cacheOffline?: unknown
+    }
+    if (raw.dataService !== undefined && binding.mode === 'mutation') {
       findings.push({
         severity: 'error',
         code: 'DATASERVICE_ON_MUTATION',
@@ -1127,7 +1131,7 @@ function lintDataServiceBindings(spec: StackSpec, findings: LintFinding[]): void
         location: `orchestrations.${key}`,
       })
     }
-    if (binding.cacheOffline !== undefined && binding.mode === 'mutation') {
+    if (raw.cacheOffline !== undefined && binding.mode === 'mutation') {
       findings.push({
         severity: 'error',
         code: 'CACHE_OFFLINE_ON_MUTATION',

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vite-plus/test'
 
 import {
   FORM_SERVICE,
+  MEDIA_OBJECT_ADDTEXT_SERVICE,
   MEDIA_OBJECT_DOWNLOAD_SERVICE,
   MEDIA_OBJECT_LIST_SERVICE,
   MEDIA_OBJECT_TEXT_SERVICE,
@@ -86,7 +87,7 @@ describe('Phase 13 — Form Service bindings, Binary Media Objects, UBE polling 
             formName: 'BAD_NAME',
             formServiceAction: 'C',
           },
-        },
+        } as unknown as StackSpec['orchestrations'][string],
       },
     }
     const findings = lintStackSpec(invalid)
@@ -175,6 +176,9 @@ describe('Phase 13 — Form Service bindings, Binary Media Objects, UBE polling 
     const callAISService = vi.fn(async (service: string) => {
       if (service === MEDIA_OBJECT_UPLOAD_SERVICE) {
         return { sequence: 3 }
+      }
+      if (service === MEDIA_OBJECT_ADDTEXT_SERVICE) {
+        return { addTextStatus: 'Success', sequence: 4 }
       }
       if (service === MEDIA_OBJECT_LIST_SERVICE) {
         return { mediaObjects: [{ sequence: 3, itemName: 'damage.png', moType: 'FILE' }] }

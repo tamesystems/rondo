@@ -1,4 +1,5 @@
 import {
+  assertNever,
   downloadUbeReportPdf,
   pollUbeJobStatus,
   submitUbeReport,
@@ -8,10 +9,38 @@ import {
   type UbeSubmitResult,
 } from '@tamesystems/rondo-host'
 
+import type { JdeOutcomeStatus } from './classify.ts'
 import { dispatchGuardedJdeWrite } from './guarded-write.ts'
 import type { SessionControllerHost } from './session-controller-host.ts'
 
 // Internal UBE (Batch Application) submission, status polling, and PDF download controller.
+
+function mapUbeSubmitOutcome(submitted: UbeSubmitResult): {
+  readonly status: JdeOutcomeStatus
+  readonly message: string
+} {
+  switch (submitted.outcome) {
+    case 'confirmed':
+      return {
+        status: 'success',
+        message:
+          submitted.message ??
+          (submitted.jobNumber ? `Job ${submitted.jobNumber} submitted.` : 'Report submitted.'),
+      }
+    case 'rejected':
+      return {
+        status: 'failure',
+        message: submitted.message ?? 'JD Edwards rejected the batch report submission.',
+      }
+    case 'uncertain':
+      return {
+        status: 'unknown',
+        message: submitted.message ?? 'JD Edwards did not confirm the batch report submission.',
+      }
+    default:
+      return assertNever(submitted.outcome)
+  }
+}
 
 export async function runSessionUbeReport(
   host: SessionControllerHost,
@@ -30,6 +59,7 @@ export async function runSessionUbeReport(
     inputsSummary: `${request.reportName}${versionLabel}`,
     failureHeadline: `Could not submit ${request.reportName}`,
     invoke: () => submitUbeReport(e1.client, request),
+    classifyResult: mapUbeSubmitOutcome,
     formatSuccessNotice: (submitted) => ({
       headline: `Submitted ${submitted.reportName}`,
       guidance: submitted.jobNumber

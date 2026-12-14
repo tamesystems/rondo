@@ -10,6 +10,7 @@ import {
   decodeJournalRecord,
   isAttemptConflictError,
   isCheckpointWriteError,
+  isClaimedAttempt,
   isDurabilityPolicyError,
   isQuarantinedRecordError,
   reconcileAttempt,
@@ -140,38 +141,51 @@ describe('decodeJournalRecord and quarantine', () => {
 })
 
 describe('runDurableEffect', () => {
-  it('settles rejected when dispatch throws a not-sent error or matches isRejectedError', async () => {
+  it('defaults thrown errors (including plain duck-typed dispatch objects) to uncertain unless caller-supplied isRejectedError matches, and propagates dispatch evidence', async () => {
     const store = createMemoryJournalStore()
 
-    const notSentErr = Object.assign(new Error('Validation failed before send'), {
+    // Plain object duck-typing (`{ dispatch: 'not-sent' }`) MUST NOT bypass caller policy.
+    const duckTyped = Object.assign(new Error('Untrusted duck-typed error'), {
       dispatch: 'not-sent' as const,
     })
     const first = await runDurableEffect({
       store,
-      scopeKey: 'eff:1',
+      scopeKey: 'eff:duck-1',
       payload: { sku: 'A' },
-      dispatch: async () => {
-        throw notSentErr
+      dispatch: async (attempt) => {
+        expect(isClaimedAttempt(attempt)).toBe(true)
+        throw duckTyped
       },
     })
-    expect(first.outcome).toBe('rejected')
-    expect((await store.read('eff:1'))?.status).toBe('rejected')
+    expect(first.outcome).toBe('uncertain')
+    expect((await store.read('eff:duck-1'))?.status).toBe('uncertain')
 
-    // Nested auth error shape (`details.dispatch === 'not-sent'`)
-    const nestedNotSent = Object.assign(new Error('Auth cancelled'), {
+    const nestedDuckTyped = Object.assign(new Error('Untrusted nested duck-typed error'), {
       details: { dispatch: 'not-sent' as const },
     })
     const second = await runDurableEffect({
       store,
-      scopeKey: 'eff:1',
+      scopeKey: 'eff:duck-2',
       payload: { sku: 'A' },
       dispatch: async () => {
-        throw nestedNotSent
+        throw nestedDuckTyped
       },
     })
-    expect(second.outcome).toBe('rejected')
+    expect(second.outcome).toBe('uncertain')
+    expect((await store.read('eff:duck-2'))?.status).toBe('uncertain')
 
-    // Custom rejection predicate
+    // Plain lookalike does NOT satisfy runtime isClaimedAttempt
+    const persisted = await store.read('eff:duck-1')
+    expect(isClaimedAttempt(persisted)).toBe(false)
+    expect(
+      isClaimedAttempt({
+        ...persisted,
+        status: 'pending',
+        __claimedAttemptBrand: 'ClaimedAttempt',
+      }),
+    ).toBe(false)
+
+    // Caller-supplied rejection predicate settles rejected with dispatch: 'not-sent'
     const third = await runDurableEffect({
       store,
       scopeKey: 'eff:1',
@@ -182,6 +196,27 @@ describe('runDurableEffect', () => {
       },
     })
     expect(third.outcome).toBe('rejected')
+    if (third.outcome === 'rejected') {
+      expect(third.dispatch).toBe('not-sent')
+    }
+    expect((await store.read('eff:1'))?.status).toBe('rejected')
+
+    // Explicit rejected dispatch with error preserves dispatch: 'sent'
+    const fourth = await runDurableEffect({
+      store,
+      scopeKey: 'eff:1',
+      payload: { sku: 'A' },
+      dispatch: async () => ({
+        outcome: 'rejected',
+        dispatch: 'sent',
+        error: new Error('Remote JDE validation failure'),
+        message: 'Rejected by JDE',
+      }),
+    })
+    expect(fourth.outcome).toBe('rejected')
+    if (fourth.outcome === 'rejected') {
+      expect(fourth.dispatch).toBe('sent')
+    }
   })
 
   it('settles uncertain on ambiguous thrown errors and never auto-replays', async () => {

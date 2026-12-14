@@ -418,6 +418,9 @@ describe('Phase 7 MDM AppConfig, OIDC PKCE rotation, inline 444 re-auth, and Gua
         ...RECONCILE_TRANSFER_SPEC.orchestrations,
         postTransfer: {
           ...RECONCILE_TRANSFER_SPEC.orchestrations.postTransfer!,
+          mode: 'mutation',
+          dataService: undefined,
+          cacheOffline: undefined,
           reconcileBinding: { bindingKey: 'postTransfer' },
         },
       },

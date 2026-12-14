@@ -226,7 +226,7 @@ describe('Wave 2.4: Scoped offline read snapshots (cacheOffline) & live freshnes
           mode: 'mutation',
           inputFormat: 'inputs',
           cacheOffline: { ttlSeconds: 60 },
-        },
+        } as unknown as StackSpec['orchestrations'][string],
       },
       initialState: {},
       initialCard: 'main',

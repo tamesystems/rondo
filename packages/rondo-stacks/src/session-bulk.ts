@@ -14,7 +14,8 @@ import { isThrownNotSentRejection, type JdeOutcomeStatus } from './classify.ts'
 import { findBadQualityTagsForCall } from './ignition-tags.ts'
 import {
   bindingResultToDispatchResult,
-  invokeBinding,
+  invokeMutation,
+  invokeQuery,
   type InvokeBindingReplied,
 } from './invoke-binding.ts'
 import {
@@ -33,7 +34,12 @@ import {
   summarizeInputs,
   type CallAction,
 } from './session-helpers.ts'
-import type { OrchestrationBinding, TableBulkActionSpec } from './spec.ts'
+import type {
+  MutationBinding,
+  OrchestrationBinding,
+  QueryBinding,
+  TableBulkActionSpec,
+} from './spec.ts'
 import type { ExecutionNotice } from './stack-session.ts'
 
 // Internal Web Lock + `@tamesystems/durable-effects` guarded bulk batch execution,
@@ -65,7 +71,7 @@ type BulkRowDispatchOutcome =
 async function dispatchQueryBulkRow(
   host: SessionControllerHost,
   bulk: TableBulkActionSpec,
-  binding: OrchestrationBinding,
+  binding: QueryBinding,
   row: Readonly<Record<string, unknown>>,
   myRun: number,
 ): Promise<BulkRowDispatchOutcome> {
@@ -81,7 +87,7 @@ async function dispatchQueryBulkRow(
   const resolvedInputs = resolveInputs(bulk.inputs, host.context(row))
   const payload = buildOrchestrationPayload(binding, resolvedInputs)
   const startedAt = host.env.now()
-  const invoked = await invokeBinding(e1, binding, resolvedInputs, { preparedPayload: payload })
+  const invoked = await invokeQuery(e1, binding, resolvedInputs, { preparedPayload: payload })
   const staleView = host.isDisposed() || myRun !== host.getRunSeq()
   if (invoked.kind === 'replied') {
     if (!staleView) {
@@ -145,11 +151,10 @@ function projectDurableBulkEffectResult(options: {
   readonly specId: string
   readonly ledgerPayload: BulkLedgerPayload
   readonly effectResult: Awaited<ReturnType<typeof runDurableEffect<BulkLedgerPayload, unknown>>>
-  readonly abortedBeforeSend: boolean
   readonly staleView: boolean
   readonly now: number
 }): BulkRowDispatchOutcome {
-  const { specId, ledgerPayload, effectResult, abortedBeforeSend, staleView, now } = options
+  const { specId, ledgerPayload, effectResult, staleView, now } = options
   if (effectResult.outcome === 'confirmed') {
     return {
       kind: 'confirmed',
@@ -161,7 +166,7 @@ function projectDurableBulkEffectResult(options: {
     return {
       kind: 'rejected',
       message: effectResult.message ?? 'EnterpriseOne rejected this row.',
-      notSent: abortedBeforeSend,
+      notSent: effectResult.dispatch === 'not-sent',
       staleView,
     }
   }
@@ -185,7 +190,7 @@ async function dispatchDurableBulkRow(options: {
   readonly scopeKey: string
   readonly ownerIdentity: string
   readonly bulk: TableBulkActionSpec
-  readonly binding: OrchestrationBinding
+  readonly binding: MutationBinding
   readonly row: Readonly<Record<string, unknown>>
   readonly rowIndex: number
   readonly total: number
@@ -245,7 +250,7 @@ async function dispatchDurableBulkRow(options: {
       clock: host.env.now,
       createId: () => createUniqueToken('bl-rev'),
       isRejectedError: isThrownNotSentRejection,
-      dispatch: async (): Promise<DispatchResult<InvokeBindingReplied>> => {
+      dispatch: async (attempt): Promise<DispatchResult<InvokeBindingReplied>> => {
         if (host.isDisposed() || myRun !== host.getRunSeq()) {
           abortedBeforeSend = true
           return {
@@ -254,7 +259,7 @@ async function dispatchDurableBulkRow(options: {
             message: 'Session changed before sending.',
           }
         }
-        const invoked = await invokeBinding(e1, binding, resolvedInputs, {
+        const invoked = await invokeMutation(e1, binding, resolvedInputs, attempt, {
           preparedPayload: payload,
         })
         if (invoked.kind === 'replied') {
@@ -283,7 +288,6 @@ async function dispatchDurableBulkRow(options: {
       specId,
       ledgerPayload,
       effectResult,
-      abortedBeforeSend,
       staleView,
       now: host.env.now(),
     })

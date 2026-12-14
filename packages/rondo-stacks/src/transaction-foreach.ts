@@ -620,7 +620,14 @@ async function dispatchSingleForEachUnit(options: {
           }
         }
         return bindingResultToDispatchResult(
-          await hooks.invokeStepBinding(binding, unit.resolvedInputs, unit.mappedPayload),
+          binding.mode === 'mutation'
+            ? await hooks.invokeMutationStep(
+                binding,
+                unit.resolvedInputs,
+                attempt,
+                unit.mappedPayload,
+              )
+            : await hooks.invokeQueryStep(binding, unit.resolvedInputs, unit.mappedPayload),
         )
       },
     })

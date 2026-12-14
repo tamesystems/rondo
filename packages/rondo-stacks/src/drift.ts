@@ -1,8 +1,8 @@
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
 
-import { invokeBinding } from './invoke-binding.ts'
+import { invokeQuery } from './invoke-binding.ts'
 import { detectReplyShape, type DetectedColumn } from './reply-inspect.ts'
-import type { OrchestrationBinding, StackSpec } from './spec.ts'
+import type { QueryBinding, StackSpec } from './spec.ts'
 import { compileStackIR } from './stack-ir.ts'
 
 // Live JD Edwards binding health & schema drift verifier.
@@ -59,10 +59,7 @@ function findAffectedTables(spec: StackSpec, bindingKey: string): BoundTableExpe
     }))
 }
 
-function defaultInputsForBinding(
-  spec: StackSpec,
-  binding: OrchestrationBinding,
-): Record<string, unknown> {
+function defaultInputsForBinding(spec: StackSpec, binding: QueryBinding): Record<string, unknown> {
   const inputs: Record<string, unknown> = {}
   for (const inp of binding.declaredInputs ?? []) {
     inputs[inp.name] = ''
@@ -76,16 +73,12 @@ function defaultInputsForBinding(
 async function checkSingleQueryBinding(
   spec: StackSpec,
   bindingKey: string,
-  binding: OrchestrationBinding,
+  binding: QueryBinding,
   enterpriseOne: EnterpriseOne,
 ): Promise<BindingDriftReport> {
   const affectedTables = findAffectedTables(spec, bindingKey)
   const started = Date.now()
-  const invoked = await invokeBinding(
-    enterpriseOne,
-    binding,
-    defaultInputsForBinding(spec, binding),
-  )
+  const invoked = await invokeQuery(enterpriseOne, binding, defaultInputsForBinding(spec, binding))
   const latencyMs = Date.now() - started
   if (invoked.kind === 'thrown') {
     return {
@@ -145,7 +138,7 @@ export async function checkStackBindingDrift(
   enterpriseOne: EnterpriseOne,
 ): Promise<BindingDriftReport[]> {
   const queryEntries = Object.entries(spec.orchestrations).filter(
-    ([, binding]) => binding.mode === 'query',
+    (entry): entry is [string, QueryBinding] => entry[1].mode === 'query',
   )
   const reports: BindingDriftReport[] = []
   for (const [key, binding] of queryEntries) {

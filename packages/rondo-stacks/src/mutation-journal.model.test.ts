@@ -188,7 +188,14 @@ function makeHooks(
       user: { userId: 'MBT', environment: 'JDV920' },
       steps: stepOutputs,
     }),
-    invokeStepBinding: async (binding: OrchestrationBinding) => {
+    invokeQueryStep: async (binding: OrchestrationBinding) => ({
+      kind: 'replied' as const,
+      mode: binding.mode,
+      reply: {},
+      extracted: {},
+      outcome: classifyBindingOutcome(binding.mode, {}),
+    }),
+    invokeMutationStep: async (binding: OrchestrationBinding) => {
       if (binding.name === 'ORCH_STEP1') {
         harness.step1Calls += 1
         const reply =

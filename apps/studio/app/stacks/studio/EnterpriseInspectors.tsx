@@ -572,10 +572,18 @@ export function renderFormServiceBindingEditor(
   const controlEntries = Object.entries(fs.controlMap ?? {})
   const patchFs = (patch: Partial<FormServiceBindingSpec>) => {
     const next: FormServiceBindingSpec = { ...fs, ...patch }
-    const nextMode = next.formServiceAction === 'R' ? 'query' : 'mutation'
+    const name = `FORMSERVICE_${next.formName.trim().toUpperCase() || 'FORM'}`
+    if (next.formServiceAction === 'R') {
+      update({
+        mode: 'query',
+        name,
+        formService: { ...next, formServiceAction: 'R' },
+      })
+      return
+    }
     update({
-      mode: nextMode,
-      name: `FORMSERVICE_${next.formName.trim().toUpperCase() || 'FORM'}`,
+      mode: 'mutation',
+      name,
       formService: next,
     })
   }

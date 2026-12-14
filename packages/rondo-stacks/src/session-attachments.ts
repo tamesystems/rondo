@@ -1,15 +1,19 @@
 import {
   addMediaObjectText,
+  assertNever,
+  classifyMediaObjectTextReply,
   downloadMediaObjectFile,
   getMediaObjectText,
   listMediaObjects,
   uploadMediaObjectFile,
   type MediaObjectDownloadResult,
+  type MediaObjectWriteOutcome,
 } from '@tamesystems/rondo-host'
 
+import type { JdeOutcomeStatus } from './classify.ts'
 import { formatDisplayValue } from './eval.ts'
 import { dispatchGuardedJdeWrite } from './guarded-write.ts'
-import { invokeBinding, type InvokeBindingReplied } from './invoke-binding.ts'
+import { invokeMutation, invokeQuery, type InvokeBindingReplied } from './invoke-binding.ts'
 import type { SessionControllerHost } from './session-controller-host.ts'
 import {
   isNotFoundAttachmentError,
@@ -87,6 +91,24 @@ export async function loadSessionNativeAttachments(
   }
 }
 
+function mapMediaObjectOutcome(
+  classified: MediaObjectWriteOutcome,
+  defaultSuccess: string,
+  defaultFailure: string,
+  defaultUnknown: string,
+): { readonly status: JdeOutcomeStatus; readonly message: string } {
+  switch (classified.outcome) {
+    case 'confirmed':
+      return { status: 'success', message: classified.message ?? defaultSuccess }
+    case 'rejected':
+      return { status: 'failure', message: classified.message ?? defaultFailure }
+    case 'uncertain':
+      return { status: 'unknown', message: classified.message ?? defaultUnknown }
+    default:
+      return assertNever(classified.outcome)
+  }
+}
+
 export async function addSessionNativeAttachmentNote(
   host: SessionControllerHost,
   stateKey: string,
@@ -108,6 +130,13 @@ export async function addSessionNativeAttachmentNote(
     inputsSummary: `${structure}(${keyValues.join('|')})`,
     failureHeadline: 'Could not save attachment note',
     invoke: () => addMediaObjectText(e1.client, structure, keyValues, trimmed),
+    classifyResult: (reply) =>
+      mapMediaObjectOutcome(
+        classifyMediaObjectTextReply(reply),
+        'Attachment note saved.',
+        'JD Edwards rejected the attachment note.',
+        'JD Edwards did not confirm saving the attachment note.',
+      ),
   })
   if (!result.ok) {
     return false
@@ -150,6 +179,13 @@ export async function uploadSessionNativeAttachmentFile(
         mimeType: file.mimeType,
         bytes: file.bytes,
       }),
+    classifyResult: (uploaded) =>
+      mapMediaObjectOutcome(
+        uploaded,
+        `Uploaded "${file.fileName}".`,
+        'JD Edwards rejected the attachment upload.',
+        'JD Edwards did not confirm the attachment upload.',
+      ),
   })
   if (!result.ok) {
     return false
@@ -313,8 +349,11 @@ export async function sendSessionEmailSummary(
     mode: binding.mode,
     inputsSummary: summarizeInputs(inputs),
     failureHeadline: 'Could not send summary email',
-    invoke: async () => {
-      const invoked = await invokeBinding(e1, binding, inputs)
+    invoke: async (attempt) => {
+      const invoked =
+        binding.mode === 'mutation'
+          ? await invokeMutation(e1, binding, inputs, attempt)
+          : await invokeQuery(e1, binding, inputs)
       if (invoked.kind === 'thrown') {
         throw invoked.error
       }

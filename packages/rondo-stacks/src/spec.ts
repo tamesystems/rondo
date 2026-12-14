@@ -106,6 +106,14 @@ export interface FormServiceBindingSpec {
   readonly maxPageSize?: number | undefined
 }
 
+/** Read-only AIS Form Service binding allowed on `QueryBinding` (`formServiceAction: 'R'` only). */
+export interface QueryFormServiceBindingSpec extends Omit<
+  FormServiceBindingSpec,
+  'formServiceAction'
+> {
+  readonly formServiceAction: 'R'
+}
+
 /** Opt-in scoped offline read snapshot policy on read-only query bindings and resources (Wave 2.4). */
 export interface OfflineCacheSpec {
   /** Freshness window in seconds; older snapshots still render offline but display a stale badge. */
@@ -114,21 +122,11 @@ export interface OfflineCacheSpec {
   readonly maxBytes?: number | undefined
 }
 
-export interface OrchestrationBinding {
+/** Shared fields across `QueryBinding` and `MutationBinding`. */
+export interface OrchestrationBindingBase {
   readonly name: string
   readonly label: string
-  readonly mode: OrchestrationMode
   readonly inputFormat: OrchestrationInputFormat
-  /** Optional direct AIS Data Service read-only table/view query (zero-CNC prototyping). */
-  readonly dataService?: DataServiceQuerySpec | undefined
-  /** Optional direct AIS Form Service binding (zero-orchestration JDE form execution). */
-  readonly formService?: FormServiceBindingSpec | undefined
-  /** Optional read-only verification query used to reconcile uncertain (`OutcomeUnknownError`) mutations. */
-  readonly reconcileBinding?: ReconcileBindingSpec | undefined
-  /** Explicit opt-in allowing offline FIFO store-and-forward queuing when connectivity drops. */
-  readonly offlineQueueable?: boolean | undefined
-  /** Optional scoped offline read snapshot caching (`mode: 'query'` bindings only). */
-  readonly cacheOffline?: OfflineCacheSpec | undefined
   /** Optional input schema captured from `/discover.ais` or declared for auto-mapping. */
   readonly declaredInputs?: readonly DeclaredOrchestrationInput[] | undefined
   /** Optional output schema captured from `/discover.ais`. */
@@ -151,6 +149,34 @@ export interface OrchestrationBinding {
   readonly confirmMessage?: string | undefined
   readonly confirmActionLabel?: string | undefined
 }
+
+/** Read-only orchestration, Data Service, or Form Service (`'R'` only) binding. */
+export interface QueryBinding extends OrchestrationBindingBase {
+  readonly mode: 'query'
+  /** Optional direct AIS Data Service read-only table/view query (zero-CNC prototyping). */
+  readonly dataService?: DataServiceQuerySpec | undefined
+  /** Optional direct AIS Form Service read-only binding (`formServiceAction: 'R'` only). */
+  readonly formService?: QueryFormServiceBindingSpec | undefined
+  /** Optional scoped offline read snapshot caching (`mode: 'query'` bindings only). */
+  readonly cacheOffline?: OfflineCacheSpec | undefined
+  readonly reconcileBinding?: undefined
+  readonly offlineQueueable?: undefined
+}
+
+/** State-changing orchestration or Form Service (`'R' | 'C' | 'U' | 'D'`) binding. */
+export interface MutationBinding extends OrchestrationBindingBase {
+  readonly mode: 'mutation'
+  /** Optional direct AIS Form Service binding (zero-orchestration JDE form execution). */
+  readonly formService?: FormServiceBindingSpec | undefined
+  /** Optional read-only verification query used to reconcile uncertain (`OutcomeUnknownError`) mutations. */
+  readonly reconcileBinding?: ReconcileBindingSpec | undefined
+  /** Explicit opt-in allowing offline FIFO store-and-forward queuing when connectivity drops. */
+  readonly offlineQueueable?: boolean | undefined
+  readonly dataService?: undefined
+  readonly cacheOffline?: undefined
+}
+
+export type OrchestrationBinding = QueryBinding | MutationBinding
 
 export type LiteralValue = string | number | boolean | null
 
@@ -1209,6 +1235,86 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+const VALID_FORM_SERVICE_ACTIONS: ReadonlySet<string> = new Set(['R', 'C', 'U', 'D'])
+
+function validateFormServiceIntent(
+  mode: 'query' | 'mutation',
+  fs: unknown,
+  path: string,
+): string | undefined {
+  if (fs === undefined) {
+    return undefined
+  }
+  if (!isRecord(fs)) {
+    return `${path}.formService must be an object.`
+  }
+  if (typeof fs['formName'] !== 'string' || fs['formName'].trim() === '') {
+    return `${path}.formService.formName must be a non-empty string.`
+  }
+  const action = fs['formServiceAction']
+  if (mode === 'query' && action !== 'R') {
+    return `${path} has mode "query" and cannot use mutating Form Service action "${String(action)}".`
+  }
+  if (typeof action !== 'string' || !VALID_FORM_SERVICE_ACTIONS.has(action)) {
+    return `${path}.formService.formServiceAction must be "R", "C", "U", or "D".`
+  }
+  return undefined
+}
+
+/**
+ * Validates that an orchestration binding's declared `mode` and optional `formService` action are
+ * mutually consistent (rejecting contradictory `mode: 'query'` + mutating `'C' | 'U' | 'A' | 'D'`
+ * or unknown Form Service actions at both parse and runtime ingress).
+ */
+export function validateBindingIntent(binding: unknown, path = 'binding'): string | undefined {
+  if (!isRecord(binding)) {
+    return `${path} must be an object.`
+  }
+  const mode = binding['mode']
+  if (mode !== 'query' && mode !== 'mutation') {
+    return `${path}.mode must be "query" or "mutation".`
+  }
+  return validateFormServiceIntent(mode, binding['formService'], path)
+}
+
+/** Runtime type guard narrowing a validated `OrchestrationBinding` to `QueryBinding`. */
+export function isQueryBinding(binding: OrchestrationBinding): binding is QueryBinding {
+  return binding.mode === 'query' && validateBindingIntent(binding) === undefined
+}
+
+/** Runtime type guard narrowing a validated `OrchestrationBinding` to `MutationBinding`. */
+export function isMutationBinding(binding: OrchestrationBinding): binding is MutationBinding {
+  return binding.mode === 'mutation' && validateBindingIntent(binding) === undefined
+}
+
+function checkBindingFormService(
+  key: string,
+  entry: Record<string, unknown>,
+  errors: string[],
+): void {
+  const fs = entry.formService
+  if (fs === undefined) {
+    return
+  }
+  const path = `orchestrations.${key}.formService`
+  if (!isRecord(fs)) {
+    errors.push(`${path} must be an object.`)
+    return
+  }
+  if (typeof fs.formName !== 'string' || fs.formName.trim() === '') {
+    errors.push(`${path}.formName must be a non-empty string.`)
+  }
+  const action = fs.formServiceAction
+  if (typeof action !== 'string' || !VALID_FORM_SERVICE_ACTIONS.has(action)) {
+    errors.push(`${path}.formServiceAction must be "R", "C", "U", or "D".`)
+  }
+  if (entry.mode === 'query' && action !== 'R') {
+    errors.push(
+      `orchestrations.${key} has mode "query" and cannot use mutating Form Service action "${String(action)}".`,
+    )
+  }
+}
+
 function checkBinding(key: string, entry: unknown, errors: string[]): void {
   if (!isRecord(entry)) {
     errors.push(`orchestrations.${key} must be an object.`)
@@ -1230,6 +1336,7 @@ function checkBinding(key: string, entry: unknown, errors: string[]): void {
   ) {
     errors.push(`orchestrations.${key}.inputFormat must be "inputs", "generic", or "repeating".`)
   }
+  checkBindingFormService(key, entry, errors)
 }
 
 const MAX_BLOCK_DEPTH = 20

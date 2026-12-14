@@ -16,7 +16,7 @@ import { parseStackSpec, type StackSpec } from './spec.ts'
 import { signStackSpecEnvelope, verifySignedStackEnvelope } from './spec-signing.ts'
 import { parseStackPatch } from './stack-patch.ts'
 import { StackSession } from './stack-session.ts'
-import { invokeBinding } from './invoke-binding.ts'
+import { invokeMutation, invokeQuery } from './invoke-binding.ts'
 import { buildNewJournalRun, executeJournalRun, resolveBlobStore } from './transaction-runner.ts'
 
 function createAsyncEnv(options?: {
@@ -325,8 +325,12 @@ describe('Wave A P0 safety & integrity invariants', () => {
       env: cleanEnv,
       blobStore: resolveBlobStore(cleanEnv),
       getEvalContext: () => session.context(),
-      invokeStepBinding: (binding, inputs, payload) =>
-        invokeBinding(makeE1('USER_A', 'JDV920', invoke2), binding, inputs, {
+      invokeQueryStep: (binding, inputs, payload) =>
+        invokeQuery(makeE1('USER_A', 'JDV920', invoke2), binding, inputs, {
+          preparedPayload: payload as never,
+        }),
+      invokeMutationStep: (binding, inputs, attempt, payload) =>
+        invokeMutation(makeE1('USER_A', 'JDV920', invoke2), binding, inputs, attempt, {
           preparedPayload: payload as never,
         }),
       onApplyTargetState: () => {},

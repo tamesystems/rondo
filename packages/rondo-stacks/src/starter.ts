@@ -12,6 +12,7 @@ import type {
   BindingExpr,
   FormFieldSpec,
   OrchestrationBinding,
+  OrchestrationBindingBase,
   OrchestrationMode,
   StackBlock,
   StackSpec,
@@ -157,13 +158,13 @@ function buildStarterBinding(
     extra.confirmMessage = `This calls ${orchestration.name} in JD Edwards EnterpriseOne as your signed-in user.`
     extra.confirmActionLabel = `Run ${title}`
   }
-  return {
+  const base: OrchestrationBindingBase = {
     name: orchestration.name,
     label: title,
-    mode,
     inputFormat: inferInputFormat(orchestration.inputFormat),
-    ...(extra as Partial<OrchestrationBinding>),
+    ...(extra as Partial<OrchestrationBindingBase>),
   }
+  return mode === 'query' ? { ...base, mode: 'query' } : { ...base, mode: 'mutation' }
 }
 
 /** Builds a 1-card interactive Stack for any JDE orchestration, ready to run or customize. */

@@ -10,11 +10,11 @@ import {
 import type { StackRuntimeEnv } from './bulk-recovery.ts'
 import type { JdeOutcomeStatus } from './classify.ts'
 import { formatDisplayValue } from './eval.ts'
-import { invokeBinding, type InvokeBindingReplied } from './invoke-binding.ts'
+import { invokeMutation, invokeQuery, type InvokeBindingReplied } from './invoke-binding.ts'
 import { createUniqueToken } from './mutation-checkpoint-journal.ts'
 import { buildOrchestrationPayload } from './payload.ts'
 import { createPreparedDispatchUnit, dispatchPreparedMutation } from './prepared-dispatch.ts'
-import type { OrchestrationBinding, StackScript, StackSpec } from './spec.ts'
+import type { MutationBinding, OrchestrationBinding, StackScript, StackSpec } from './spec.ts'
 
 // Confined Level 4 scripting ("Modern HyperTalk") backed by `anomalyco/psychoscript`.
 // Programs run on a pure-JS bytecode VM with zero ambient access (no DOM, fetch, timers, eval,
@@ -132,7 +132,7 @@ function projectScriptMutationOutcome(
 async function invokeDurableScriptMutation(options: {
   readonly bridge: ScriptHostBridge
   readonly bindingKey: string
-  readonly binding: OrchestrationBinding
+  readonly binding: MutationBinding
   readonly rawInputs: unknown
   readonly payload: ReturnType<typeof buildPayload>
   readonly scriptRunToken: string
@@ -173,8 +173,8 @@ async function invokeDurableScriptMutation(options: {
   const dispatched = await dispatchPreparedMutation<InvokeBindingReplied>({
     unit,
     env: bridge.env,
-    send: async () => {
-      const invoked = await invokeBinding(bridge.enterpriseOne, binding, resolvedInputs, {
+    send: async (attempt) => {
+      const invoked = await invokeMutation(bridge.enterpriseOne, binding, resolvedInputs, attempt, {
         preparedPayload: payload,
       })
       if (invoked.kind === 'thrown') {
@@ -229,7 +229,7 @@ function createOrchestrationInvoker(bridge: ScriptHostBridge) {
         }
         case 'query': {
           const resolvedInputs = isPlainObject(args[1]) ? args[1] : {}
-          const invoked = await invokeBinding(bridge.enterpriseOne, binding, resolvedInputs, {
+          const invoked = await invokeQuery(bridge.enterpriseOne, binding, resolvedInputs, {
             preparedPayload: payload,
           })
           if (invoked.kind === 'thrown') {
@@ -250,7 +250,7 @@ function createOrchestrationInvoker(bridge: ScriptHostBridge) {
           }
         }
         default:
-          return assertNever(binding.mode)
+          return assertNever(binding)
       }
     },
     {

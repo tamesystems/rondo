@@ -43,7 +43,7 @@ export async function executeFreshnessStep(
   for (const [key, expr] of Object.entries(step.inputs)) {
     resolvedInputs[key] = evaluateExpr(expr, ctx)
   }
-  const res = await hooks.invokeStepBinding(binding, resolvedInputs)
+  const res = await hooks.invokeQueryStep(binding, resolvedInputs)
   if (res.kind === 'thrown') {
     return haltStep(
       run,

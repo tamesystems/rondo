@@ -25,7 +25,7 @@ import {
   readDisplayString,
 } from './runtime.ts'
 import type { BinaryFileLike } from './transport-types.ts'
-import type { InputsPayload, NameValue } from '@tamesystems/jde-wire'
+import { classifyMutationOutcome, type InputsPayload, type NameValue } from '@tamesystems/jde-wire'
 
 /**
  * AIS v2 UBE report submission servlet path (`/report/execute.ais`).
@@ -61,11 +61,23 @@ export interface UbeSubmitRequest {
 }
 
 /**
+ * Positive-evidence classification for a `/report/execute.ais` UBE submission reply.
+ *
+ * @public
+ */
+export interface UbeSubmitOutcome {
+  readonly outcome: 'confirmed' | 'rejected' | 'uncertain'
+  readonly message?: string | undefined
+}
+
+/**
  * Normalized result returned by `submitUbeReport`.
  *
  * @public
  */
 export interface UbeSubmitResult {
+  readonly outcome: 'confirmed' | 'rejected' | 'uncertain'
+  readonly message?: string | undefined
   readonly jobNumber: string
   readonly executionServer: string
   readonly reportName: string
@@ -134,6 +146,43 @@ function classifyUbeStatusCode(code: string): UbeJobPhase {
 }
 
 /**
+ * Classifies a `/report/execute.ais` UBE submission reply fail-closed: requires a non-empty
+ * `jobNumber` (`jobNumber`/`jobNbr`/`JCJOBNBR`) or explicit JDE mutation ack with no error,
+ * warning, truncation, or expiry signals.
+ *
+ * @public
+ */
+export function classifyUbeSubmitReply(reply: unknown): UbeSubmitOutcome {
+  const wire = classifyMutationOutcome(reply)
+  if (wire.outcome === 'rejected') {
+    return {
+      outcome: 'rejected',
+      message: wire.message ?? 'JD Edwards rejected the batch report submission.',
+    }
+  }
+  if (wire.replyStatus !== 'ok') {
+    return {
+      outcome: 'uncertain',
+      message: wire.message ?? 'JD Edwards did not confirm the batch report submission.',
+    }
+  }
+  const rec = isPlainRecord(reply) ? reply : undefined
+  const jobNumber = firstDisplayString(rec, ['jobNumber', 'jobNbr', 'JCJOBNBR'])
+  if (wire.outcome === 'confirmed' || jobNumber !== '') {
+    return {
+      outcome: 'confirmed',
+      ...(wire.message !== undefined ? { message: wire.message } : {}),
+    }
+  }
+  return {
+    outcome: 'uncertain',
+    message:
+      wire.message ??
+      'JD Edwards returned a reply without a job number or batch submission confirmation.',
+  }
+}
+
+/**
  * Submits a JD Edwards Batch Application (UBE) via AIS `/jderest/v2/report/execute`.
  *
  * @public
@@ -156,7 +205,16 @@ export async function submitUbeReport(
   const rec = isPlainRecord(reply) ? reply : undefined
   const jobNumber = firstDisplayString(rec, ['jobNumber', 'jobNbr', 'JCJOBNBR'])
   const executionServer = firstDisplayString(rec, ['executionServer', 'server', 'JCEXEHOST'])
-  return { jobNumber, executionServer, reportName, reportVersion, raw: reply }
+  const classified = classifyUbeSubmitReply(reply)
+  return {
+    outcome: classified.outcome,
+    ...(classified.message !== undefined ? { message: classified.message } : {}),
+    jobNumber,
+    executionServer,
+    reportName,
+    reportVersion,
+    raw: reply,
+  }
 }
 
 /**

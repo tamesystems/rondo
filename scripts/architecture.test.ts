@@ -721,32 +721,164 @@ function checkIdentityKeyAuthority(): string[] {
   return failures
 }
 
+function parseAstProgram(file: string): Record<string, unknown> {
+  const source = readFileSync(file, 'utf8')
+  return parseSync(file, source).program as unknown as Record<string, unknown>
+}
+
+function walkAstNodes(node: unknown, visit: (entry: Record<string, unknown>) => void): void {
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      walkAstNodes(item, visit)
+    }
+    return
+  }
+  if (!isAstNode(node)) {
+    return
+  }
+  visit(node)
+  for (const value of Object.values(node)) {
+    if (typeof value === 'object' && value !== null) {
+      walkAstNodes(value, visit)
+    }
+  }
+}
+
+function programBody(program: Record<string, unknown>): readonly unknown[] {
+  return Array.isArray(program['body']) ? program['body'] : []
+}
+
+function collectImportSpecNames(stmt: Record<string, unknown>, bucket: Set<string>): void {
+  const specs = Array.isArray(stmt['specifiers']) ? stmt['specifiers'] : []
+  for (const spec of specs) {
+    if (!isAstNode(spec) || spec['importKind'] === 'type' || spec['type'] !== 'ImportSpecifier') {
+      continue
+    }
+    const imported = readIdentifierName(spec['imported'])
+    if (imported !== undefined) {
+      bucket.add(imported)
+    }
+  }
+}
+
+function collectProgramValueImports(program: Record<string, unknown>): Map<string, Set<string>> {
+  const out = new Map<string, Set<string>>()
+  for (const stmt of programBody(program)) {
+    if (!isAstNode(stmt) || stmt['type'] !== 'ImportDeclaration' || stmt['importKind'] === 'type') {
+      continue
+    }
+    const sourceNode = stmt['source']
+    const source =
+      isAstNode(sourceNode) && typeof sourceNode['value'] === 'string' ? sourceNode['value'] : ''
+    if (source === '') {
+      continue
+    }
+    const bucket = out.get(source) ?? new Set<string>()
+    collectImportSpecNames(stmt, bucket)
+    out.set(source, bucket)
+  }
+  return out
+}
+
+function collectDeclaredNamesInAst(node: unknown): Set<string> {
+  const out = new Set<string>()
+  walkAstNodes(node, (entry) => {
+    if (entry['type'] === 'FunctionDeclaration' || entry['type'] === 'VariableDeclarator') {
+      const id = readIdentifierName(entry['id'])
+      if (id !== undefined) {
+        out.add(id)
+      }
+    }
+  })
+  return out
+}
+
+function collectCallNamesInAst(node: unknown): Map<string, number[]> {
+  const out = new Map<string, number[]>()
+  walkAstNodes(node, (entry) => {
+    if (entry['type'] !== 'CallExpression' || typeof entry['start'] !== 'number') {
+      return
+    }
+    const calleeName = readIdentifierName(entry['callee'])
+    if (calleeName !== undefined) {
+      const positions = out.get(calleeName) ?? []
+      positions.push(entry['start'])
+      out.set(calleeName, positions)
+    }
+  })
+  return out
+}
+
+function unwrapExportedDeclaration(stmt: unknown): Record<string, unknown> | undefined {
+  if (!isAstNode(stmt)) {
+    return undefined
+  }
+  const candidate = stmt['type'] === 'ExportNamedDeclaration' ? stmt['declaration'] : stmt
+  return isAstNode(candidate) ? candidate : undefined
+}
+
+function findNamedFunctionDecl(
+  program: Record<string, unknown>,
+  name: string,
+): Record<string, unknown> | undefined {
+  for (const stmt of programBody(program)) {
+    const candidate = unwrapExportedDeclaration(stmt)
+    if (
+      candidate?.['type'] === 'FunctionDeclaration' &&
+      readIdentifierName(candidate['id']) === name
+    ) {
+      return candidate
+    }
+  }
+  return undefined
+}
+
+function checkClassifyDiagnosticsOrder(
+  classifyFile: string,
+  program: Record<string, unknown>,
+): string[] {
+  const effectFn = findNamedFunctionDecl(program, 'classifyWithEffect')
+  const calls =
+    effectFn !== undefined ? collectCallNamesInAst(effectFn) : new Map<string, number[]>()
+  const wireStart = calls.get('classifyMutationOutcome')?.[0] ?? -1
+  const diagStart = calls.get('serializeDiagnostics')?.[0] ?? -1
+  if (effectFn === undefined || wireStart < 0 || diagStart < 0 || wireStart > diagStart) {
+    return [
+      `${classifyFile}: diagnostics serialization must run strictly after @tamesystems/jde-wire classification`,
+    ]
+  }
+  return []
+}
+
 function checkClassifyModuleInvariants(classifyFile: string): string[] {
   const failures: string[] = []
-  const source = readFileSync(classifyFile, 'utf8')
-  if (!source.includes('classifyMutationOutcome') || !source.includes('classifyReadOutcome')) {
+  const program = parseAstProgram(classifyFile)
+  const wireImports =
+    collectProgramValueImports(program).get('@tamesystems/jde-wire') ?? new Set<string>()
+  if (!wireImports.has('classifyMutationOutcome') || !wireImports.has('classifyReadOutcome')) {
     failures.push(
-      `${classifyFile}: must delegate read and mutation classification directly to @tamesystems/jde-wire`,
+      `${classifyFile}: must import classifyMutationOutcome and classifyReadOutcome directly from @tamesystems/jde-wire`,
     )
   }
-  if (!source.includes('export function classifyThrown(')) {
-    failures.push(`${classifyFile}: must export centralized fail-closed classifyThrown(error)`)
+  const exportsMap = exportedSymbolSpans(classifyFile)
+  for (const requiredExport of [
+    'classifyThrown',
+    'hasNotSentEvidence',
+    'isThrownNotSentRejection',
+  ]) {
+    if (!exportsMap.has(requiredExport)) {
+      failures.push(`${classifyFile}: must export centralized fail-closed ${requiredExport}`)
+    }
   }
-  const effectIdx = source.indexOf('function classifyWithEffect(')
-  const wireIdx = source.indexOf('classifyMutationOutcome(response)', effectIdx)
-  const diagIdx = source.indexOf('serializeDiagnostics(', effectIdx)
-  if (effectIdx < 0 || wireIdx < 0 || diagIdx < 0 || wireIdx > diagIdx) {
-    failures.push(
-      `${classifyFile}: diagnostics serialization must run strictly after @tamesystems/jde-wire classification`,
-    )
-  }
+  failures.push(...checkClassifyDiagnosticsOrder(classifyFile, program))
+  const declaredNames = collectDeclaredNamesInAst(program)
   for (const forbidden of [
-    'function scopes',
+    'scopes',
     'hasFailureSignal',
     'hasWarningOrErrors',
     'hasScopeMutationAck',
   ]) {
-    if (source.includes(forbidden)) {
+    if (declaredNames.has(forbidden)) {
       failures.push(
         `${classifyFile}: duplicated JDE envelope classifier helper "${forbidden}" belongs exclusively in @tamesystems/jde-wire`,
       )
@@ -755,38 +887,166 @@ function checkClassifyModuleInvariants(classifyFile: string): string[] {
   return failures
 }
 
-function checkInvokeBindingInvariants(): string[] {
+function findInterfacePropOptional(
+  program: Record<string, unknown>,
+  interfaceName: string,
+  propName: string,
+): boolean | undefined {
+  for (const stmt of programBody(program)) {
+    const decl = unwrapExportedDeclaration(stmt)
+    if (
+      decl?.['type'] !== 'TSInterfaceDeclaration' ||
+      readIdentifierName(decl['id']) !== interfaceName
+    ) {
+      continue
+    }
+    const bodyNode = decl['body']
+    const members = isAstNode(bodyNode) && Array.isArray(bodyNode['body']) ? bodyNode['body'] : []
+    const matched = members.find((m) => isAstNode(m) && readIdentifierName(m['key']) === propName)
+    if (isAstNode(matched)) {
+      return matched['optional'] === true
+    }
+  }
+  return undefined
+}
+
+function checkInvokeBindingModule(): string[] {
   const failures: string[] = []
   const invokeFile = 'packages/rondo-stacks/src/invoke-binding.ts'
-  const invokeSource = readFileSync(invokeFile, 'utf8')
-  if (
-    !invokeSource.includes('export async function invokeBinding(') ||
-    !invokeSource.includes('switch (mode)') ||
-    !invokeSource.includes('assertNever(mode)') ||
-    !invokeSource.includes('classifyThrown(')
-  ) {
+  const invokeProgram = parseAstProgram(invokeFile)
+  const invokeExports = exportedSymbolSpans(invokeFile)
+  if (!invokeExports.has('invokeQuery') || !invokeExports.has('invokeMutation')) {
+    failures.push(`${invokeFile}: must export intent-typed invokeQuery and invokeMutation`)
+  }
+  if (invokeExports.has('invokeBinding')) {
     failures.push(
-      `${invokeFile}: invokeBinding must switch exhaustively on binding.mode and classify thrown errors via classifyThrown`,
+      `${invokeFile}: legacy untyped invokeBinding export is forbidden; use invokeQuery / invokeMutation`,
     )
   }
-  const sessionSource = readFileSync('packages/rondo-stacks/src/stack-session.ts', 'utf8')
-  if (
-    /binding\.mode\s*===\s*['"]mutation['"]\s*&&\s*dispatchedSpecId\s*!==\s*['"]['"]/.test(
-      sessionSource,
-    ) ||
-    /script\.mutates\s*===\s*true\s*&&\s*dispatchedScopeId\s*!==\s*['"]['"]/.test(sessionSource)
-  ) {
+  const durableImports = collectProgramValueImports(invokeProgram).get(
+    '@tamesystems/durable-effects',
+  )
+  if (!(durableImports?.has('isClaimedAttempt') ?? false)) {
     failures.push(
-      'packages/rondo-stacks/src/stack-session.ts: empty spec/scope ID on mutation must fail closed, never fall through to query/unscoped execution',
+      `${invokeFile}: invokeMutation must verify ClaimedAttempt at runtime via isClaimedAttempt`,
     )
   }
-  const guardedSource = readFileSync('packages/rondo-stacks/src/guarded-write.ts', 'utf8')
-  if (guardedSource.includes('runUnscopedGuardedWrite')) {
+  const queryCalls = collectCallNamesInAst(findNamedFunctionDecl(invokeProgram, 'invokeQuery'))
+  const mutationCalls = collectCallNamesInAst(
+    findNamedFunctionDecl(invokeProgram, 'invokeMutation'),
+  )
+  if (!queryCalls.has('validateBindingIntent') || !mutationCalls.has('validateBindingIntent')) {
     failures.push(
-      'packages/rondo-stacks/src/guarded-write.ts: unscoped write fail-open is forbidden; fail closed when active spec scope is empty',
+      `${invokeFile}: both invokeQuery and invokeMutation must enforce validateBindingIntent before transport`,
+    )
+  }
+  if (!mutationCalls.has('isClaimedAttempt')) {
+    failures.push(
+      `${invokeFile}: invokeMutation must guard transport with runtime isClaimedAttempt(attempt)`,
     )
   }
   return failures
+}
+
+function checkInvokeBindingInvariants(): string[] {
+  const failures = [...checkInvokeBindingModule()]
+  const guardedFile = 'packages/rondo-stacks/src/guarded-write.ts'
+  const guardedProgram = parseAstProgram(guardedFile)
+  if (collectDeclaredNamesInAst(guardedProgram).has('runUnscopedGuardedWrite')) {
+    failures.push(
+      `${guardedFile}: unscoped write fail-open is forbidden; fail closed when active spec scope is empty`,
+    )
+  }
+  if (
+    findInterfacePropOptional(guardedProgram, 'GuardedWriteOptions', 'classifyResult') !== false
+  ) {
+    failures.push(
+      `${guardedFile}: GuardedWriteOptions.classifyResult must be required (never optional with a silent success fallback)`,
+    )
+  }
+  const kernelFile = 'packages/durable-effects/src/kernel.ts'
+  if (collectDeclaredNamesInAst(parseAstProgram(kernelFile)).has('isNotSentError')) {
+    failures.push(
+      `${kernelFile}: plain-object error.dispatch duck-typing (isNotSentError) is forbidden; rely solely on caller-supplied isRejectedError`,
+    )
+  }
+  return failures
+}
+
+const FORBIDDEN_DIRECT_CLASSIFIERS: ReadonlySet<string> = new Set([
+  'classifyJdeOutcome',
+  'classifyJdeMutationOutcome',
+  'classifyReadOutcome',
+  'classifyMutationOutcome',
+  'classifyReply',
+])
+
+function isClientInvokeCall(node: Record<string, unknown>): boolean {
+  if (node['type'] !== 'CallExpression') {
+    return false
+  }
+  const callee = node['callee']
+  if (!isAstNode(callee) || callee['type'] !== 'MemberExpression') {
+    return false
+  }
+  if (readIdentifierName(callee['property']) !== 'invoke') {
+    return false
+  }
+  const obj = callee['object']
+  return (
+    isAstNode(obj) &&
+    obj['type'] === 'MemberExpression' &&
+    readIdentifierName(obj['property']) === 'client'
+  )
+}
+
+interface ClassificationFilePolicy {
+  readonly file: string
+  readonly allowClassifier: boolean
+  readonly allowClientInvoke: boolean
+  readonly allowFormService: boolean
+  readonly allowUnknownInstanceof: boolean
+}
+
+function isOutcomeUnknownInstanceof(node: Record<string, unknown>): boolean {
+  return (
+    node['type'] === 'BinaryExpression' &&
+    node['operator'] === 'instanceof' &&
+    readIdentifierName(node['right']) === 'OutcomeUnknownError'
+  )
+}
+
+function checkSingleAstNodeViolation(
+  node: Record<string, unknown>,
+  policy: ClassificationFilePolicy,
+  failures: string[],
+): void {
+  const calleeName =
+    node['type'] === 'CallExpression' ? readIdentifierName(node['callee']) : undefined
+  if (
+    !policy.allowClassifier &&
+    calleeName !== undefined &&
+    FORBIDDEN_DIRECT_CLASSIFIERS.has(calleeName)
+  ) {
+    failures.push(
+      `${policy.file}: direct reply classifier call "${calleeName}(...)" is forbidden; route execution through invokeQuery()/invokeMutation()`,
+    )
+  }
+  if (!policy.allowClientInvoke && isClientInvokeCall(node)) {
+    failures.push(
+      `${policy.file}: direct client.invoke(...) call is forbidden; route execution through invokeQuery()/invokeMutation()`,
+    )
+  }
+  if (!policy.allowFormService && calleeName === 'callAisFormService') {
+    failures.push(
+      `${policy.file}: direct callAisFormService(...) call is forbidden; route Form Service bindings through invokeQuery()/invokeMutation()`,
+    )
+  }
+  if (!policy.allowUnknownInstanceof && isOutcomeUnknownInstanceof(node)) {
+    failures.push(
+      `${policy.file}: ad-hoc instanceof OutcomeUnknownError check is forbidden; use centralized fail-closed classifyThrown() / isThrownNotSentRejection()`,
+    )
+  }
 }
 
 function checkClassificationAuthority(): string[] {
@@ -798,30 +1058,26 @@ function checkClassificationAuthority(): string[] {
     if (isTest(file)) {
       continue
     }
-    const source = readFileSync(file, 'utf8')
-    if (
-      !CLASSIFIER_ALLOWED_FILES.has(file) &&
-      /\b(?:classifyJdeOutcome|classifyJdeMutationOutcome|classifyReadOutcome|classifyMutationOutcome|classifyReply)\b/.test(
-        source,
-      )
-    ) {
-      failures.push(
-        `${file}: direct reply classifier call is forbidden; route OrchestrationBinding execution through invokeBinding()`,
-      )
+    const program = parseAstProgram(file)
+    const policy: ClassificationFilePolicy = {
+      file,
+      allowClassifier: CLASSIFIER_ALLOWED_FILES.has(file),
+      allowClientInvoke: DIRECT_CLIENT_INVOKE_ALLOWED_FILES.has(file),
+      allowFormService: file === 'packages/rondo-stacks/src/invoke-binding.ts',
+      allowUnknownInstanceof: THROWN_UNKNOWN_CHECK_ALLOWED_FILES.has(file),
     }
-    if (!DIRECT_CLIENT_INVOKE_ALLOWED_FILES.has(file) && /\.client\.invoke\(/.test(source)) {
-      failures.push(
-        `${file}: direct client.invoke(...) call is forbidden; route OrchestrationBinding execution through invokeBinding()`,
-      )
+    if (!policy.allowClassifier) {
+      for (const importedNames of collectProgramValueImports(program).values()) {
+        for (const name of importedNames) {
+          if (FORBIDDEN_DIRECT_CLASSIFIERS.has(name)) {
+            failures.push(
+              `${file}: direct reply classifier import "${name}" is forbidden; route execution through invokeQuery()/invokeMutation()`,
+            )
+          }
+        }
+      }
     }
-    if (
-      !THROWN_UNKNOWN_CHECK_ALLOWED_FILES.has(file) &&
-      /\binstanceof\s+OutcomeUnknownError\b/.test(source)
-    ) {
-      failures.push(
-        `${file}: ad-hoc instanceof OutcomeUnknownError check is forbidden; use centralized fail-closed classifyThrown() / isThrownNotSentRejection()`,
-      )
-    }
+    walkAstNodes(program, (entry) => checkSingleAstNodeViolation(entry, policy, failures))
   }
   return failures
 }

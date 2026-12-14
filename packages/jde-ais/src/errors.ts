@@ -171,8 +171,9 @@ export function isAisAuthError(value: unknown): value is AisAuthError {
 
 /**
  * Thrown when AIS explicitly rejects a session token (HTTP 444 / 401 or invalid-token envelope).
- * Never extends `OutcomeUnknownError`: AIS refused the request before executing the orchestration,
- * so callers should prompt for re-authentication without auto-replaying any mutation.
+ * Never extends `OutcomeUnknownError`. Sets `dispatch: 'not-sent'` when rejected at the AIS HTTP
+ * auth filter (`status === 444 || status === 401`) before orchestration execution, and `'sent'`
+ * when the expired-token envelope arrived on an HTTP 200 or unknown-status reply.
  *
  * @public
  */
@@ -181,7 +182,8 @@ export class AisSessionExpiredError extends AisAuthError {
     message = 'Your EnterpriseOne session expired. Sign in again to continue.',
     status?: number,
   ) {
-    super('expired', message, { dispatch: 'sent', status })
+    const dispatch: AisDispatchState = status === 444 || status === 401 ? 'not-sent' : 'sent'
+    super('expired', message, { dispatch, status })
     this.name = 'AisSessionExpiredError'
     defineBrand(this, AIS_SESSION_EXPIRED_BRAND)
   }

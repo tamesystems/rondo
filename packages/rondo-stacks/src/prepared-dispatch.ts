@@ -3,6 +3,7 @@ import {
   CheckpointWriteError,
   DurabilityPolicyError,
   runDurableEffect,
+  type ClaimedAttempt,
   type DispatchResult,
   type JournalRecord,
 } from '@tamesystems/durable-effects'
@@ -167,7 +168,7 @@ export interface DispatchPreparedMutationOptions<T> {
   readonly env: StackRuntimeEnv
   /** Optional check executed right after durable claim, before remote send. Returning false aborts as `not-sent`. */
   readonly beforeSend?: (() => boolean) | undefined
-  readonly send: () => Promise<T>
+  readonly send: (attempt: ClaimedAttempt<MutationCheckpointPayload>) => Promise<T>
   readonly classify: (value: T) => { readonly status: JdeOutcomeStatus; readonly message: string }
 }
 
@@ -259,9 +260,8 @@ function projectDurableEffectResult<T>(options: {
   readonly env: StackRuntimeEnv
   readonly effectResult: Awaited<ReturnType<typeof runDurableEffect<MutationCheckpointPayload, T>>>
   readonly capturedValue: T | undefined
-  readonly abortedBeforeSend: boolean
 }): DispatchPreparedMutationResult<T> {
-  const { unit, env, effectResult, capturedValue, abortedBeforeSend } = options
+  const { unit, env, effectResult, capturedValue } = options
   if (effectResult.outcome === 'confirmed') {
     return {
       outcome: 'confirmed',
@@ -272,7 +272,7 @@ function projectDurableEffectResult<T>(options: {
   if (effectResult.outcome === 'rejected') {
     return {
       outcome: 'rejected',
-      notSent: abortedBeforeSend || effectResult.error !== undefined,
+      notSent: effectResult.dispatch === 'not-sent',
       ...(capturedValue !== undefined ? { value: capturedValue } : {}),
       ...(effectResult.error !== undefined ? { error: effectResult.error } : {}),
       message: effectResult.message ?? 'Update rejected by EnterpriseOne.',
@@ -309,7 +309,6 @@ export async function dispatchPreparedMutation<T>(
   const { unit, env } = options
   const store = createStackMutationJournalStore(env)
   let capturedValue: T | undefined
-  let abortedBeforeSend = false
 
   try {
     const effectResult = await runDurableEffect<MutationCheckpointPayload, T>({
@@ -322,16 +321,15 @@ export async function dispatchPreparedMutation<T>(
       clock: env.now,
       createId: () => createUniqueToken('rev'),
       isRejectedError: isThrownNotSentRejection,
-      dispatch: async (): Promise<DispatchResult<T>> => {
+      dispatch: async (attempt): Promise<DispatchResult<T>> => {
         if (options.beforeSend !== undefined && !options.beforeSend()) {
-          abortedBeforeSend = true
           return {
             outcome: 'rejected',
             dispatch: 'not-sent',
             message: 'Session changed before sending.',
           }
         }
-        const value = await options.send()
+        const value = await options.send(attempt)
         capturedValue = value
         return classifyDispatchReply(value, options.classify)
       },
@@ -341,7 +339,6 @@ export async function dispatchPreparedMutation<T>(
       env,
       effectResult,
       capturedValue,
-      abortedBeforeSend,
     })
   } catch (caught: unknown) {
     return classifyPreClaimError(caught)

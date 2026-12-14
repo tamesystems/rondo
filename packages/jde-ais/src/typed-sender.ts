@@ -173,7 +173,7 @@ function decodeOrThrow<Input, Output>(
   if (decoded.error.code === 'expired') {
     throw new AisSessionExpiredError(
       decoded.error.businessMessage ?? decoded.error.message,
-      decoded.error.status ?? 444,
+      decoded.error.status,
     )
   }
   throw decoded.error

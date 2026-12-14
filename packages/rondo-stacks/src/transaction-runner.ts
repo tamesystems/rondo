@@ -2,6 +2,7 @@ import {
   AttemptConflictError,
   isBlockingStatus,
   runDurableEffect,
+  type ClaimedAttempt,
   type JournalStore,
 } from '@tamesystems/durable-effects'
 import { assertNever, uploadMediaObjectFile, type EnterpriseOne } from '@tamesystems/rondo-host'
@@ -37,7 +38,9 @@ import {
 import { buildOrchestrationPayload, validateRepeatingPayloadLimits } from './payload.ts'
 import { freezeJsonClone } from './prepared-dispatch.ts'
 import type {
+  MutationBinding,
   OrchestrationBinding,
+  QueryBinding,
   StackSpec,
   TransactionSpec,
   TransactionStepSpec,
@@ -57,9 +60,15 @@ export interface TransactionExecutionHooks {
   readonly env: StackRuntimeEnv
   readonly blobStore: StackBlobStore
   readonly getEvalContext: (stepOutputs: Readonly<Record<string, unknown>>) => EvalContext
-  readonly invokeStepBinding: (
-    binding: OrchestrationBinding,
+  readonly invokeQueryStep: (
+    binding: QueryBinding,
     resolvedInputs: Readonly<Record<string, unknown>>,
+    preparedPayload?: unknown,
+  ) => Promise<InvokeBindingResult>
+  readonly invokeMutationStep: (
+    binding: MutationBinding,
+    resolvedInputs: Readonly<Record<string, unknown>>,
+    attempt: ClaimedAttempt,
     preparedPayload?: unknown,
   ) => Promise<InvokeBindingResult>
   readonly onApplyTargetState: (stateKey: string, value: unknown) => void
@@ -412,7 +421,9 @@ async function executeOrchestrationStep(
           }
         }
         return bindingResultToDispatchResult(
-          await hooks.invokeStepBinding(binding, frozenInputs, frozenPayload),
+          binding.mode === 'mutation'
+            ? await hooks.invokeMutationStep(binding, frozenInputs, attempt, frozenPayload)
+            : await hooks.invokeQueryStep(binding, frozenInputs, frozenPayload),
         )
       },
     })
@@ -494,14 +505,34 @@ async function uploadSingleTransactionBlob(options: {
     isRejectedError: isThrownNotSentRejection,
     dispatch: async () => {
       options.markRemoteAttempted()
-      await uploadMediaObjectFile(hooks.e1.client, {
+      const uploaded = await uploadMediaObjectFile(hooks.e1.client, {
         moStructure: step.structure,
         moKey: keyValues,
         fileName: stored.fileName,
         mimeType: stored.mimeType,
         bytes: stored.bytes,
       })
-      return { outcome: 'confirmed', output: { uploaded: true } }
+      if (uploaded.outcome === 'confirmed') {
+        return {
+          outcome: 'confirmed',
+          output: {
+            uploaded: true,
+            ...(uploaded.sequence !== undefined ? { sequence: uploaded.sequence } : {}),
+          },
+          message: uploaded.message,
+        }
+      }
+      if (uploaded.outcome === 'rejected') {
+        return {
+          outcome: 'rejected',
+          dispatch: 'sent',
+          message: uploaded.message ?? 'JD Edwards rejected the Media Object upload.',
+        }
+      }
+      return {
+        outcome: 'uncertain',
+        message: uploaded.message ?? 'JD Edwards did not confirm the Media Object upload.',
+      }
     },
   })
   if (uploadEffect.outcome === 'uncertain') {

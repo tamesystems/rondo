@@ -174,6 +174,63 @@ export interface AttemptToken {
   readonly revision: string
 }
 
+const CLAIMED_ATTEMPT_RUNTIME_BRAND: symbol = Symbol.for(
+  '@tamesystems/durable-effects/ClaimedAttempt',
+)
+
+/**
+ * Active durable attempt minted by `runDurableEffect` or `runDurableSteps` strictly AFTER
+ * committing a `'pending'` checkpoint. Mutation dispatchers accept `ClaimedAttempt` so
+ * remote writes cannot bypass durable claiming at compile time or runtime.
+ *
+ * @public
+ */
+export interface ClaimedAttempt<Payload = unknown> extends JournalRecord<Payload, unknown> {
+  readonly status: 'pending'
+  readonly __claimedAttemptBrand: 'ClaimedAttempt'
+}
+
+/**
+ * Runtime guard verifying that `value` is a live `'pending'` `ClaimedAttempt` minted by
+ * `runDurableEffect` or `runDurableSteps` (rejecting plain-object lookalikes).
+ *
+ * @public
+ */
+export function isClaimedAttempt(value: unknown): value is ClaimedAttempt {
+  if (!isPlainObject(value)) {
+    return false
+  }
+  return (
+    Object.getOwnPropertyDescriptor(value, CLAIMED_ATTEMPT_RUNTIME_BRAND)?.value === true &&
+    value['status'] === 'pending' &&
+    isNonEmptyString(value['scopeKey']) &&
+    isNonEmptyString(value['attemptId']) &&
+    isNonEmptyString(value['revision'])
+  )
+}
+
+/**
+ * Internal helper minting a non-enumerably branded `ClaimedAttempt` from a persisted `'pending'`
+ * record immediately after `store.claim` commits. Not exported from the public package entrypoint.
+ */
+export function mintClaimedAttempt<Payload>(
+  record: JournalRecord<Payload, unknown>,
+): ClaimedAttempt<Payload> {
+  if (record.status !== 'pending') {
+    throw new TypeError(
+      `Cannot mint ClaimedAttempt from record with status "${record.status}" (expected "pending").`,
+    )
+  }
+  const cloned = { ...record }
+  Object.defineProperty(cloned, CLAIMED_ATTEMPT_RUNTIME_BRAND, {
+    value: true,
+    enumerable: false,
+    configurable: false,
+    writable: false,
+  })
+  return cloned as ClaimedAttempt<Payload>
+}
+
 /**
  * Optional modifiers for `JournalStore.clear`.
  *

@@ -25,12 +25,14 @@ import {
 } from './discover.ts'
 import { callAisFormService, FORM_SERVICE, parseAisFormServiceResponse } from './form-service.ts'
 import type { FetchResponseLike, OrchestrationClient } from './index.ts'
-import { isOutcomeUnknownError } from './index.ts'
+import { AisSessionExpiredError, isOutcomeUnknownError } from './index.ts'
 import { fetchJargonLabels, JARGON_SERVICE } from './jargon.ts'
 import {
   addMediaObjectText,
   buildBinaryDataUri,
   bytesToBase64,
+  classifyMediaObjectTextReply,
+  classifyMediaObjectUploadReply,
   downloadMediaObjectFile,
   getMediaObjectText,
   listMediaObjects,
@@ -42,6 +44,7 @@ import {
   uploadMediaObjectFile,
 } from './media-objects.ts'
 import {
+  classifyUbeSubmitReply,
   downloadUbeReportPdf,
   pollUbeJobStatus,
   REPORT_DOWNLOAD_SERVICE,
@@ -377,6 +380,29 @@ describe('AIS v2/v3 servlet subpaths', () => {
     expect(isOutcomeUnknownError(missingErr)).toBe(false)
     const boomErr = await client.invoke('BOOM', {}).catch((e: unknown) => e)
     expect(isOutcomeUnknownError(boomErr)).toBe(true)
+  })
+
+  it('sets AisSessionExpiredError.dispatch accurately and requires positive confirmation for media upload/note and UBE replies', () => {
+    expect(new AisSessionExpiredError('HTTP 444', 444).dispatch).toBe('not-sent')
+    expect(new AisSessionExpiredError('HTTP 401', 401).dispatch).toBe('not-sent')
+    expect(new AisSessionExpiredError('HTTP 200', 200).dispatch).toBe('sent')
+    expect(new AisSessionExpiredError('Unknown').dispatch).toBe('sent')
+
+    expect(classifyMediaObjectUploadReply({}).outcome).toBe('uncertain')
+    expect(classifyMediaObjectUploadReply({ fileUploaded: false }).outcome).toBe('rejected')
+    expect(classifyMediaObjectUploadReply({ fileUploaded: true }).outcome).toBe('confirmed')
+    expect(classifyMediaObjectUploadReply({ sequence: 3 }).outcome).toBe('confirmed')
+    expect(classifyMediaObjectUploadReply({ sequence: 3, jde__status: 'ERROR' }).outcome).toBe(
+      'rejected',
+    )
+
+    expect(classifyMediaObjectTextReply({}).outcome).toBe('uncertain')
+    expect(classifyMediaObjectTextReply({ addTextStatus: 'Success' }).outcome).toBe('confirmed')
+    expect(classifyMediaObjectTextReply({ jde__status: 'ERROR' }).outcome).toBe('rejected')
+
+    expect(classifyUbeSubmitReply({}).outcome).toBe('uncertain')
+    expect(classifyUbeSubmitReply({ jobNumber: '9001' }).outcome).toBe('confirmed')
+    expect(classifyUbeSubmitReply({ jde__status: 'ERROR' }).outcome).toBe('rejected')
   })
 })
 

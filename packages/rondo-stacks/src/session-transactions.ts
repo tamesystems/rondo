@@ -1,8 +1,13 @@
-import { AttemptConflictError, attestAttempt, isBlockingStatus } from '@tamesystems/durable-effects'
+import {
+  AttemptConflictError,
+  attestAttempt,
+  isBlockingStatus,
+  type ClaimedAttempt,
+} from '@tamesystems/durable-effects'
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
 
 import { holdStackBulkLock, type StackRuntimeEnv } from './bulk-recovery.ts'
-import { invokeBinding } from './invoke-binding.ts'
+import { invokeMutation, invokeQuery } from './invoke-binding.ts'
 import {
   createStackMutationJournalStore,
   createUniqueToken,
@@ -28,7 +33,7 @@ import {
 import { buildOrchestrationPayload } from './payload.ts'
 import type { SessionControllerHost } from './session-controller-host.ts'
 import { resolveInputs, summarizeInputs } from './session-helpers.ts'
-import type { BindingExpr, OrchestrationBinding, StackAction, StackSpec } from './spec.ts'
+import type { BindingExpr, MutationBinding, QueryBinding, StackAction, StackSpec } from './spec.ts'
 import {
   buildNewJournalRun,
   executeJournalRun,
@@ -157,13 +162,24 @@ function buildTransactionHooks(
       ...host.context(),
       steps: stepOutputs,
     }),
-    invokeStepBinding: (
-      binding: OrchestrationBinding,
+    invokeQueryStep: (
+      binding: QueryBinding,
       resolvedInputs: Readonly<Record<string, unknown>>,
       preparedPayload?: unknown,
     ) =>
-      host.withCloseGuard(binding.mode === 'mutation', () =>
-        invokeBinding(e1, binding, resolvedInputs, {
+      invokeQuery(e1, binding, resolvedInputs, {
+        preparedPayload: preparedPayload as
+          | ReturnType<typeof buildOrchestrationPayload>
+          | undefined,
+      }),
+    invokeMutationStep: (
+      binding: MutationBinding,
+      resolvedInputs: Readonly<Record<string, unknown>>,
+      attempt: ClaimedAttempt,
+      preparedPayload?: unknown,
+    ) =>
+      host.withCloseGuard(true, () =>
+        invokeMutation(e1, binding, resolvedInputs, attempt, {
           preparedPayload: preparedPayload as
             | ReturnType<typeof buildOrchestrationPayload>
             | undefined,
@@ -685,7 +701,7 @@ export async function syncSessionOfflineQueue(
       host.notify()
       try {
         syncResult = await host.withCloseGuard(true, () =>
-          flushOfflineQueueAsync(activeSpecId, host.env, async (entry) => {
+          flushOfflineQueueAsync(activeSpecId, host.env, async (entry, attempt) => {
             const binding = spec.orchestrations[entry.bindingKey]
             if (binding === undefined) {
               return {
@@ -694,9 +710,14 @@ export async function syncSessionOfflineQueue(
               }
             }
             const startedAt = host.env.now()
-            const invoked = await invokeBinding(e1, binding, entry.resolvedInputs, {
-              preparedPayload: entry.payload,
-            })
+            const invoked =
+              binding.mode === 'mutation'
+                ? await invokeMutation(e1, binding, entry.resolvedInputs, attempt, {
+                    preparedPayload: entry.payload,
+                  })
+                : await invokeQuery(e1, binding, entry.resolvedInputs, {
+                    preparedPayload: entry.payload,
+                  })
             const status =
               invoked.kind === 'replied' ? invoked.outcome.status : invoked.thrown.status
             const message =

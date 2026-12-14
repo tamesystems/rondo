@@ -193,7 +193,7 @@ describe('Phase 9 zero-orchestration JDE DataBrowse, UDC, and F00165 on Android'
           if (service === MEDIA_OBJECT_ADDTEXT_SERVICE) {
             const rec = payload as { inputText?: string }
             savedNote = `${savedNote}\n${rec.inputText ?? ''}`.trim()
-            return { status: 'ok' }
+            return { addTextStatus: 'Success', sequence: 1 }
           }
           return {}
         },

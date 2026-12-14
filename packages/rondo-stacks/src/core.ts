@@ -239,11 +239,14 @@ export {
 export {
   bindingResultToDispatchResult,
   extractBindingResult,
-  invokeBinding,
+  invokeMutation,
+  invokeQuery,
   type InvokeBindingOptions,
   type InvokeBindingReplied,
   type InvokeBindingResult,
   type InvokeBindingThrown,
+  type InvokeMutationResult,
+  type InvokeQueryResult,
 } from './invoke-binding.ts'
 export {
   analyzeStackDataFlow,
@@ -637,8 +640,11 @@ export {
   type StandardSchemaResult,
 } from './spec-schema.ts'
 export {
+  isMutationBinding,
+  isQueryBinding,
   parseStackSpec,
   resolveStackTargets,
+  validateBindingIntent,
   validateStackBlock,
   type ActionButtonSpec,
   type ApprovalPolicySpec,
@@ -666,11 +672,15 @@ export {
   type LiteralValue,
   type MetricAggregate,
   type MetricItemSpec,
+  type MutationBinding,
   type OrchestrationBinding,
+  type OrchestrationBindingBase,
   type OrchestrationInputFormat,
   type OrchestrationMode,
   type ParseStackResult,
   type PredicateExpr,
+  type QueryBinding,
+  type QueryFormServiceBindingSpec,
   type ReconcileBindingSpec,
   type ScanClassificationRule,
   type SearchModeSpec,

@@ -82,7 +82,7 @@ import {
   type TagQualityFault,
   type TagSnapshot,
 } from './ignition-tags.ts'
-import { invokeBinding, type InvokeBindingReplied } from './invoke-binding.ts'
+import { invokeMutation, invokeQuery, type InvokeBindingReplied } from './invoke-binding.ts'
 import { clampLabelCopies, renderZplLabel } from './label-print.ts'
 import {
   inspectJournalRunsSync,
@@ -181,7 +181,9 @@ import type {
   FormFieldSpec,
   FormValidationRule,
   LiteralValue,
+  MutationBinding,
   OrchestrationBinding,
+  QueryBinding,
   StackAction,
   StackBlock,
   StackScript,
@@ -1362,12 +1364,12 @@ export class StackSession {
 
   async #fetchClassifiedReactiveQuery(
     e1: EnterpriseOne,
-    binding: OrchestrationBinding,
+    binding: QueryBinding,
     inputs: Readonly<Record<string, unknown>>,
     resCacheKey: string,
   ): Promise<{ readonly reply: unknown; readonly extracted: unknown }> {
     return this.#resourceCache.load(resCacheKey, async () => {
-      const invoked = await invokeBinding(e1, binding, inputs)
+      const invoked = await invokeQuery(e1, binding, inputs)
       if (invoked.kind === 'thrown') {
         throw new ReactiveQueryFailureError(invoked.thrown.status, invoked.thrown.message)
       }
@@ -1539,7 +1541,7 @@ export class StackSession {
       if (binding === undefined || binding.mode !== 'query') {
         return
       }
-      const invoked = await invokeBinding(e1, binding, plan.resolvedInputs)
+      const invoked = await invokeQuery(e1, binding, plan.resolvedInputs)
       if (
         invoked.kind === 'thrown' ||
         this.#disposed ||
@@ -2050,7 +2052,7 @@ export class StackSession {
     e1: EnterpriseOne,
     checkpoint: MutationCheckpoint,
     recSpec: NonNullable<OrchestrationBinding['reconcileBinding']>,
-    queryBinding: OrchestrationBinding,
+    queryBinding: QueryBinding,
   ): Promise<boolean> {
     const myRun = this.#runSeq
     const expectedTokenKey = mutationCheckpointTokenKey(checkpoint)
@@ -2059,7 +2061,7 @@ export class StackSession {
     this.#onChange()
     const resolvedInputs =
       checkpoint.reconcileInputs ?? resolveInputs(recSpec.inputs ?? {}, this.context())
-    const invoked = await invokeBinding(e1, queryBinding, resolvedInputs)
+    const invoked = await invokeQuery(e1, queryBinding, resolvedInputs)
     if (
       this.#disposed ||
       myRun !== this.#runSeq ||
@@ -3119,7 +3121,7 @@ export class StackSession {
     }
     const inputName = queryInput.trim() || 'Query'
     const resolved = { [inputName]: query }
-    const invoked = await invokeBinding(this.#e1, binding, resolved)
+    const invoked = await invokeQuery(this.#e1, binding, resolved)
     if (invoked.kind === 'thrown') {
       throw invoked.error
     }
@@ -3406,7 +3408,7 @@ export class StackSession {
   async #executeMutationCall(
     e1: EnterpriseOne,
     action: CallAction,
-    binding: OrchestrationBinding,
+    binding: MutationBinding,
     prepared: {
       readonly resolvedInputs: Readonly<Record<string, unknown>>
       readonly payload: ReturnType<typeof buildOrchestrationPayload>
@@ -3439,9 +3441,9 @@ export class StackSession {
       unit,
       env: this.#env,
       beforeSend: () => !this.#disposed && myRun === this.#runSeq,
-      send: () =>
+      send: (attempt) =>
         this.#withCloseGuard(true, async () => {
-          const invoked = await invokeBinding(e1, binding, unit.resolvedInputs, {
+          const invoked = await invokeMutation(e1, binding, unit.resolvedInputs, attempt, {
             preparedPayload: unit.mappedPayload as ReturnType<typeof buildOrchestrationPayload>,
           })
           if (invoked.kind === 'thrown') {
@@ -3583,7 +3585,7 @@ export class StackSession {
   async #executeQueryCall(
     e1: EnterpriseOne,
     action: CallAction,
-    binding: OrchestrationBinding,
+    binding: QueryBinding,
     prepared: {
       readonly resolvedInputs: Readonly<Record<string, unknown>>
       readonly payload: ReturnType<typeof buildOrchestrationPayload>
@@ -3594,7 +3596,7 @@ export class StackSession {
     item?: Record<string, unknown>,
   ): Promise<boolean> {
     const invoked = await this.#withCloseGuard(false, () =>
-      invokeBinding(e1, binding, prepared.resolvedInputs, { preparedPayload: prepared.payload }),
+      invokeQuery(e1, binding, prepared.resolvedInputs, { preparedPayload: prepared.payload }),
     )
     if (this.#disposed || myRun !== this.#runSeq) {
       return false
@@ -3769,7 +3771,7 @@ export class StackSession {
       case 'query':
         return this.#executeQueryCall(e1, action, binding, prepared, myRun, startedAt, item)
       default:
-        return assertNever(binding.mode)
+        return assertNever(binding)
     }
   }
 
@@ -4935,14 +4937,14 @@ export class StackSession {
 
   async #fetchFreshnessReply(
     e1: EnterpriseOne,
-    binding: OrchestrationBinding,
+    binding: QueryBinding,
     resolvedInputs: Readonly<Record<string, unknown>>,
     inputsSummary: string,
     myEpoch: number,
     myRun: number,
   ): Promise<{ readonly ok: true; readonly reply: unknown } | { readonly ok: false }> {
     const startedAt = this.#env.now()
-    const invoked = await invokeBinding(e1, binding, resolvedInputs)
+    const invoked = await invokeQuery(e1, binding, resolvedInputs)
     if (this.#disposed || this.#sessionEpoch !== myEpoch || myRun !== this.#runSeq) {
       return { ok: false }
     }
