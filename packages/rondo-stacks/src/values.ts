@@ -19,7 +19,7 @@ export interface ParseDecimalOptions {
 }
 
 const STRICT_DECIMAL_RE = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/
-const FORMATTED_DECIMAL_RE = /^[+-]?\$?\s*\d{1,3}(?:,\d{3})*(?:\.\d+)?$|^[+-]?\$?\s*\d+(?:\.\d+)?$/
+const FORMATTED_DECIMAL_RE = /^[+-]?\$?\s*(?:\d{1,3}(?:,\d{3})*(?:\.\d+)?|\d+(?:\.\d+)?|\.\d+)$/
 const DECIMAL_SCALE_FACTOR = 1e10
 
 function parseDecimalString(trimmed: string, allowCurrencyAndCommas: boolean): ParsedDecimal {

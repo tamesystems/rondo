@@ -63,6 +63,8 @@ function summarizeLedgers(): {
   readonly tier0Resolved: number
   readonly tier0Survived: number
   readonly z3Theorems: number
+  readonly z3ObservedRows: number
+  readonly z3Witnesses: number
   readonly z3EquivalenceProofs: number
 } {
   const baseline = existsSync(BASELINE_PATH)
@@ -72,6 +74,7 @@ function summarizeLedgers(): {
     ? (JSON.parse(readFileSync(Z3_PROOFS_PATH, 'utf8')) as Z3ProofsManifest)
     : undefined
   const kernels = baseline?.kernels ?? []
+  const theorems = z3?.theorems ?? []
   const tier0TotalSites = kernels.reduce((sum, k) => sum + k.total, 0)
   const tier0Resolved = kernels.reduce(
     (sum, k) => sum + k.killed + k.equivalentWithProof + k.compileError,
@@ -83,7 +86,9 @@ function summarizeLedgers(): {
     tier0TotalSites,
     tier0Resolved,
     tier0Survived,
-    z3Theorems: z3?.theorems.length ?? 0,
+    z3Theorems: theorems.length,
+    z3ObservedRows: theorems.reduce((sum, t) => sum + t.observedRows, 0),
+    z3Witnesses: theorems.reduce((sum, t) => sum + t.synthesizedWitnesses, 0),
     z3EquivalenceProofs: z3?.equivalenceProofs.length ?? 0,
   }
 }
@@ -125,7 +130,7 @@ function main(): void {
     process.stdout.write(`  [${tag}] ${step.name} (${step.durationMs}ms) — ${step.detail}\n`)
   }
   process.stdout.write(
-    `  Ledger: ${ledgers.tier0Kernels} Tier-0 kernels (${ledgers.tier0Resolved}/${ledgers.tier0TotalSites} resolved = ${resolvedPct}%, ${ledgers.tier0Survived} ceiling), ${ledgers.z3Theorems} Z3 UNSAT theorems, ${ledgers.z3EquivalenceProofs} Z3 equivalence proofs.\n`,
+    `  Ledger: ${ledgers.tier0Kernels} Tier-0 kernels (${ledgers.tier0Resolved}/${ledgers.tier0TotalSites} resolved = ${resolvedPct}%, ${ledgers.tier0Survived} ceiling), ${ledgers.z3Theorems} implementation-bound Z3 theorems (${ledgers.z3ObservedRows} prod rows, ${ledgers.z3Witnesses} extracted witnesses), ${ledgers.z3EquivalenceProofs} Z3 equivalence proofs.\n`,
   )
 
   if (!allOk) {

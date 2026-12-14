@@ -41,6 +41,15 @@ describe('Wave 0 S0.3 — canonical values, aggregate, and field-rules', () => {
       kind: 'number',
       value: 1250.5,
     })
+    expect(parseDecimal('.25')).toEqual({ kind: 'number', value: 0.25 })
+    expect(parseDecimal('.25', { allowCurrencyAndCommas: true })).toEqual({
+      kind: 'number',
+      value: 0.25,
+    })
+    expect(parseDecimal('$.25', { allowCurrencyAndCommas: true })).toEqual({
+      kind: 'number',
+      value: 0.25,
+    })
     expect(parseDecimal(Number.NaN)).toEqual({ kind: 'invalid' })
     expect(parseDecimal(Number.POSITIVE_INFINITY)).toEqual({ kind: 'invalid' })
   })

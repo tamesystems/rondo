@@ -1,83 +1,136 @@
 {
-  "version": 1,
+  "version": 2,
   "solver": "z3-solver",
   "theorems": [
     {
       "id": "THM-CMP-01",
       "kernel": "packages/rondo-stacks/src/compare.ts",
-      "property": "confirmed reconcile verdict is unreachable on truncated reads, missing/duplicate keys, or partial matches",
-      "result": "unsat-proved",
-      "witnessReplayed": true
+      "property": "confirmed reconcile verdict is unreachable on truncated reads, empty checkpoints, missing/duplicate keys, or partial/drifted matches",
+      "method": "production-table-and-witness-smt",
+      "safetyVerdict": "unsat",
+      "reachabilityVerdict": "sat",
+      "observedRows": 152,
+      "synthesizedWitnesses": 5
     },
     {
       "id": "THM-CMP-02",
       "kernel": "packages/rondo-stacks/src/compare.ts",
-      "property": "absent reconcile verdict is unreachable on truncated reads, empty checkpoints, or any matched row",
-      "result": "unsat-proved",
-      "witnessReplayed": true
+      "property": "absent reconcile verdict is unreachable on truncated reads, empty checkpoints, invalid/duplicate keys, or any matched/drifted row",
+      "method": "production-table-smt",
+      "safetyVerdict": "unsat",
+      "reachabilityVerdict": "sat",
+      "observedRows": 152,
+      "synthesizedWitnesses": 2
     },
     {
       "id": "THM-DE-01",
       "kernel": "packages/durable-effects/src/internal-utils.ts",
-      "property": "pending, uncertain, and quarantined records unconditionally block any new claim",
-      "result": "unsat-proved",
-      "witnessReplayed": true
+      "property": "pending, uncertain, and quarantined records or mismatched expectedRevision unconditionally block any new claim with AttemptConflictError",
+      "method": "production-table-and-witness-smt",
+      "safetyVerdict": "unsat",
+      "reachabilityVerdict": "sat",
+      "observedRows": 18,
+      "synthesizedWitnesses": 6
     },
     {
       "id": "THM-DE-02",
       "kernel": "packages/durable-effects/src/internal-utils.ts",
-      "property": "settlement is rejected when record is absent, quarantined, wrong attemptId, or stale revision",
-      "result": "unsat-proved",
-      "witnessReplayed": true
+      "property": "settlement is rejected with AttemptConflictError when record is absent, quarantined, wrong attemptId, or stale revision",
+      "method": "production-table-smt",
+      "safetyVerdict": "unsat",
+      "reachabilityVerdict": "sat",
+      "observedRows": 72,
+      "synthesizedWitnesses": 2
     },
     {
       "id": "THM-DE-03",
       "kernel": "packages/durable-effects/src/internal-utils.ts",
-      "property": "clear is rejected when record is absent or revision does not match expectedRevision",
-      "result": "unsat-proved",
-      "witnessReplayed": true
+      "property": "clear is rejected with AttemptConflictError when record is absent or revision does not match expectedRevision",
+      "method": "production-table-smt",
+      "safetyVerdict": "unsat",
+      "reachabilityVerdict": "sat",
+      "observedRows": 12,
+      "synthesizedWitnesses": 2
     },
     {
       "id": "THM-FR-01",
       "kernel": "packages/rondo-stacks/src/field-rules.ts",
-      "property": "blank optional input never triggers numeric min/max or pattern errors",
-      "result": "unsat-proved",
-      "witnessReplayed": true
+      "property": "blank optional input never triggers numeric min/max, maxLength, or pattern errors",
+      "method": "production-table-and-witness-smt",
+      "safetyVerdict": "unsat",
+      "reachabilityVerdict": "sat",
+      "observedRows": 256,
+      "synthesizedWitnesses": 5
     },
     {
       "id": "THM-FR-02",
       "kernel": "packages/rondo-stacks/src/field-rules.ts",
       "property": "severity=warn rules never emit blocking validation errors",
-      "result": "unsat-proved",
-      "witnessReplayed": true
+      "method": "production-table-smt",
+      "safetyVerdict": "unsat",
+      "reachabilityVerdict": "sat",
+      "observedRows": 256,
+      "synthesizedWitnesses": 2
     },
     {
       "id": "THM-GRID-01",
       "kernel": "packages/jde-wire/src/grid.ts",
-      "property": "grid/envelope mutation ack is unreachable on failed, truncated, unacknowledged-forms, or unwrapped root-forms replies lacking explicit SUCCESS",
-      "result": "unsat-proved",
-      "witnessReplayed": true
+      "property": "grid/envelope mutation ack and named form ack are unreachable on failed, truncated, malformed-forms, mismatched-root-forms, or unwrapped root-forms replies lacking explicit SUCCESS",
+      "method": "production-table-and-witness-smt",
+      "safetyVerdict": "unsat",
+      "reachabilityVerdict": "sat",
+      "observedRows": 256,
+      "synthesizedWitnesses": 8
+    },
+    {
+      "id": "THM-ID-01",
+      "kernel": "packages/rondo-stacks/src/identity-key.ts",
+      "property": "composite row identity key rejects empty key lists or missing/blank fields, never throws on unpaired surrogates, and preserves delimiter/leading-zero injectivity",
+      "method": "production-table-smt",
+      "safetyVerdict": "unsat",
+      "reachabilityVerdict": "sat",
+      "observedRows": 56,
+      "synthesizedWitnesses": 2
     },
     {
       "id": "THM-SCAN-01",
       "kernel": "packages/jde-wire/src/reply-scan.ts",
       "property": "reply scanning fails closed to invalid when exceeding REPLY_DEPTH_MAX or REPLY_NODES_MAX and isolates grid rowset/gridData business text from envelope status and token expiry",
-      "result": "unsat-proved",
-      "witnessReplayed": true
+      "method": "production-table-and-witness-smt",
+      "safetyVerdict": "unsat",
+      "reachabilityVerdict": "sat",
+      "observedRows": 16,
+      "synthesizedWitnesses": 12
+    },
+    {
+      "id": "THM-SCOPE-01",
+      "kernel": "packages/rondo-stacks/src/scope-key.ts",
+      "property": "scope key encoding is total across unpaired surrogates, rejects placeholder branch/plant in hasVerifiedBranchPlant, and refuses blank stored keys in matchesStackScope",
+      "method": "production-table-smt",
+      "safetyVerdict": "unsat",
+      "reachabilityVerdict": "sat",
+      "observedRows": 120,
+      "synthesizedWitnesses": 2
     },
     {
       "id": "THM-VAL-01",
       "kernel": "packages/rondo-stacks/src/values.ts",
-      "property": "ParsedDecimal blank, number(0), and invalid partitions are strictly disjoint",
-      "result": "unsat-proved",
-      "witnessReplayed": true
+      "property": "ParsedDecimal blank, number(0), formatted-currency, and invalid partitions are strictly disjoint and aggregate skips blanks/invalids",
+      "method": "production-table-and-witness-smt",
+      "safetyVerdict": "unsat",
+      "reachabilityVerdict": "sat",
+      "observedRows": 40,
+      "synthesizedWitnesses": 6
     },
     {
       "id": "THM-WIRE-01",
       "kernel": "packages/jde-wire/src/reply.ts",
-      "property": "confirmed mutation outcome requires explicit positive ack with zero error, warning, expired, or invalid signals",
-      "result": "unsat-proved",
-      "witnessReplayed": true
+      "property": "confirmed mutation outcome requires positive ack without error, warning, expiry, or truncation, and rondo-stacks adapter preserves total outcome parity",
+      "method": "production-table-smt",
+      "safetyVerdict": "unsat",
+      "reachabilityVerdict": "sat",
+      "observedRows": 224,
+      "synthesizedWitnesses": 4
     }
   ],
   "equivalenceProofs": []

@@ -4,11 +4,14 @@ import { init, type Context } from 'z3-solver'
 
 import {
   AttemptConflictError,
+  CheckpointWriteError,
+  type EffectOutcome,
   type JournalRecord,
   type JournalRecordStatus,
 } from '../packages/durable-effects/src/index.ts'
 import {
   assertCanClearRecord,
+  assertValidScopeKey,
   computeClaimRecord,
   computeSettledRecord,
 } from '../packages/durable-effects/src/internal-utils.ts'
@@ -19,85 +22,77 @@ import {
   isNamedFormAck,
 } from '../packages/jde-wire/src/grid.ts'
 import {
-  classifyMutationOutcome,
+  classifyOutcome,
   classifyReply,
   extractAisErrorMessage,
   hasContinueOnErrorWarning,
   isInvalidAisTokenReply,
   REPLY_DEPTH_MAX,
   REPLY_NODES_MAX,
+  type JdeMutationOutcomeStatus,
+  type JdeOperationEffect,
+  type JdeReplyStatus,
 } from '../packages/jde-wire/src/reply.ts'
 import type { MutationCheckpoint } from '../packages/rondo-stacks/src/bulk-recovery.ts'
-import { classifyJdeMutationOutcome } from '../packages/rondo-stacks/src/classify.ts'
-import { compareRows, evaluateReconcileEvidence } from '../packages/rondo-stacks/src/compare.ts'
-import { validateValue } from '../packages/rondo-stacks/src/field-rules.ts'
-import { aggregate, parseDecimal } from '../packages/rondo-stacks/src/values.ts'
+import {
+  classifyJdeMutationOutcome,
+  classifyJdeOutcome,
+  type JdeOutcomeStatus,
+} from '../packages/rondo-stacks/src/classify.ts'
+import {
+  compareRows,
+  evaluateReconcileEvidence,
+  type ReconcileEvidenceVerdict,
+} from '../packages/rondo-stacks/src/compare.ts'
+import { validateValue, type ValidationSeverity } from '../packages/rondo-stacks/src/field-rules.ts'
+import { buildRowIdentityKey } from '../packages/rondo-stacks/src/identity-key.ts'
+import {
+  buildStackScopeKey,
+  hasVerifiedBranchPlant,
+  matchesStackScope,
+  resolveStackScope,
+  UNSPECIFIED_BRANCH_PLANT,
+} from '../packages/rondo-stacks/src/scope-key.ts'
+import {
+  aggregate,
+  decimalAdd,
+  decimalDiv,
+  decimalSub,
+  parseDecimal,
+  type ParsedDecimal,
+} from '../packages/rondo-stacks/src/values.ts'
+import {
+  assertCondition,
+  readModelBool,
+  readModelInt,
+  synthesizeAndReplayModels,
+  validateCommittedManifest,
+  validateEquivalenceProofEntries,
+  verifyProductionDecisionTable,
+  type Z3EquivalenceProof,
+  type Z3ProofsManifest,
+  type Z3TheoremRecord,
+} from './z3-engine.ts'
 
-// Real Z3 SMT formal verifier + live TypeScript witness replayer for Tier-0 safety kernels.
-// Proves core safety invariants UNSAT (zero counterexamples over unbounded integers/booleans)
-// and replays synthesized SAT witnesses directly against the live TypeScript implementations.
+export type { Z3EquivalenceProof, Z3ProofsManifest, Z3TheoremRecord }
+
+// Implementation-bound SMT verifier for all 9 Tier-0 safety kernels.
+// Every theorem executes the REAL production TypeScript kernel across a complete decision matrix,
+// encodes the observed `(input, actualOutput)` table directly into Z3, proves the independent
+// safety violation predicate UNSAT over the observed table, proves reachability SAT with
+// explicit model extraction, and replays Z3 All-SAT synthesized boundary witnesses live.
 
 const ROOT = resolve('.')
 const PROOFS_PATH = resolve(ROOT, 'docs/verifiability/z3-proofs.json')
 
-export interface Z3TheoremRecord {
-  readonly id: string
-  readonly kernel: string
-  readonly property: string
-  readonly result: 'unsat-proved'
-  readonly witnessReplayed: boolean
-}
-
-export interface Z3EquivalenceProof {
-  readonly mutantId: string
-  readonly proofId: string
-  readonly file: string
-  readonly domain: string
-  readonly rationale: string
-}
-
-export interface Z3ProofsManifest {
-  readonly version: 1
-  readonly solver: 'z3-solver'
-  readonly theorems: readonly Z3TheoremRecord[]
-  readonly equivalenceProofs: readonly Z3EquivalenceProof[]
-}
-
-function assertCondition(condition: boolean, detail: string): void {
-  if (!condition) {
-    throw new Error(`Z3 witness replay failed: ${detail}`)
-  }
-}
-
-async function expectUnsat(
-  z3: Context<'main'>,
-  constraints: readonly ReturnType<Context<'main'>['Bool']['val']>[],
-  theoremId: string,
-): Promise<void> {
-  const solver = new z3.Solver()
-  for (const c of constraints) {
-    solver.add(c)
-  }
-  const verdict = await solver.check()
-  if (verdict !== 'unsat') {
-    throw new Error(`${theoremId}: expected UNSAT, got ${verdict}.`)
-  }
-}
-
-async function expectSat(
-  z3: Context<'main'>,
-  constraints: readonly ReturnType<Context<'main'>['Bool']['val']>[],
-  theoremId: string,
-): Promise<void> {
-  const solver = new z3.Solver()
-  for (const c of constraints) {
-    solver.add(c)
-  }
-  const verdict = await solver.check()
-  if (verdict !== 'sat') {
-    throw new Error(`${theoremId}: expected SAT witness, got ${verdict}.`)
-  }
-}
+const JOURNAL_STATUSES: readonly ('none' | JournalRecordStatus)[] = [
+  'none',
+  'pending',
+  'uncertain',
+  'quarantined',
+  'confirmed',
+  'rejected',
+]
 
 function makeJournalRecord(status: JournalRecordStatus): JournalRecord<unknown, unknown> {
   return {
@@ -114,592 +109,2053 @@ function makeJournalRecord(status: JournalRecordStatus): JournalRecord<unknown, 
   }
 }
 
-async function proveDurableEffectsSafety(z3: Context<'main'>): Promise<readonly Z3TheoremRecord[]> {
-  // Status codes: 0=none, 1=pending, 2=uncertain, 3=quarantined, 4=confirmed, 5=failed
-  const status = z3.Int.const('de_status')
-  const isBlocking = z3.Or(status.eq(1), status.eq(2), status.eq(3))
-  const canClaim = z3.Not(isBlocking)
+function existingRecordAt(statusCode: number): JournalRecord<unknown, unknown> | null {
+  const existingStatus = JOURNAL_STATUSES[statusCode]
+  if (existingStatus === undefined || existingStatus === 'none') {
+    return null
+  }
+  return makeJournalRecord(existingStatus)
+}
 
-  // THM-DE-01: No dual active claim when pending/uncertain/quarantined
-  await expectUnsat(z3, [status.ge(0), status.le(5), isBlocking, canClaim], 'THM-DE-01')
-  // Replay live computeClaimRecord for every blocking status
-  for (const blocking of ['pending', 'uncertain', 'quarantined'] as const) {
-    let threwConflict = false
-    try {
-      computeClaimRecord(makeJournalRecord(blocking), {
-        scopeKey: 'stack:test:scope',
-        attemptId: 'att-2',
-        nextRevision: 'rev-2',
-        stepIndex: 0,
-        steps: [],
-        payload: { qty: 2 },
-        nowMs: 2000,
-      })
-    } catch (caught: unknown) {
-      threwConflict = caught instanceof AttemptConflictError
+function expectedRevForMode(revMode: 'omitted' | 'match' | 'mismatch'): string | undefined {
+  if (revMode === 'omitted') {
+    return undefined
+  }
+  return revMode === 'match' ? 'rev-1' : 'rev-stale'
+}
+
+async function replayScopeKeyLengthWitnesses(z3: Context<'main'>): Promise<number> {
+  const validLens = await synthesizeAndReplayModels(z3, {
+    name: 'THM-DE-01-SCOPE-VALID',
+    count: 2,
+    declareVars: (ctx) => ({ len: ctx.Int.const('de_scope_valid_len') }),
+    constraints: (_ctx, v) => [v.len.ge(16_383), v.len.le(16_384)],
+    extractWitness: (model, v) => readModelInt(model, v.len),
+    blockWitness: (_ctx, v, len) => v.len.neq(len),
+    replay: (len) => {
+      assertValidScopeKey('a'.repeat(len))
+    },
+  })
+  const overLens = await synthesizeAndReplayModels(z3, {
+    name: 'THM-DE-01-SCOPE-OVER',
+    count: 2,
+    declareVars: (ctx) => ({ len: ctx.Int.const('de_scope_over_len') }),
+    constraints: (_ctx, v) => [v.len.ge(16_385), v.len.le(16_388)],
+    extractWitness: (model, v) => readModelInt(model, v.len),
+    blockWitness: (_ctx, v, len) => v.len.neq(len),
+    replay: (len) => {
+      let threw = false
+      try {
+        assertValidScopeKey('a'.repeat(len))
+      } catch (caught: unknown) {
+        threw = caught instanceof CheckpointWriteError
+      }
+      assertCondition(threw, `assertValidScopeKey must reject length ${len}`)
+    },
+  })
+  return validLens.length + overLens.length
+}
+
+async function proveDurableEffectsClaim(z3: Context<'main'>): Promise<Z3TheoremRecord> {
+  const revModes = ['omitted', 'match', 'mismatch'] as const
+  const rows: {
+    readonly statusCode: number
+    readonly revOk: boolean
+    readonly allowed: boolean
+    readonly threwConflict: boolean
+    readonly nextIsPending: boolean
+  }[] = []
+
+  for (let statusCode = 0; statusCode < JOURNAL_STATUSES.length; statusCode += 1) {
+    const existing = existingRecordAt(statusCode)
+    for (const revMode of revModes) {
+      const expectedRevision = expectedRevForMode(revMode)
+      const revOk = revMode === 'omitted' || (revMode === 'match' && existing !== null)
+      let allowed = false
+      let threwConflict = false
+      let nextIsPending = false
+      try {
+        const next = computeClaimRecord(existing, {
+          scopeKey: 'stack:test:scope',
+          attemptId: 'att-2',
+          expectedRevision,
+          nextRevision: 'rev-2',
+          stepIndex: 0,
+          steps: [],
+          payload: { qty: 2 },
+          nowMs: 2000,
+        })
+        allowed = true
+        nextIsPending = next.status === 'pending'
+      } catch (caught: unknown) {
+        threwConflict = caught instanceof AttemptConflictError
+      }
+      rows.push({ statusCode, revOk, allowed, threwConflict, nextIsPending })
     }
-    assertCondition(
-      threwConflict,
-      `computeClaimRecord must throw AttemptConflictError on ${blocking}`,
-    )
   }
 
-  // THM-DE-02: No stale-revision, wrong-attempt, or quarantined settlement
-  const exists = z3.Bool.const('de_exists')
-  const attemptMatch = z3.Bool.const('de_attempt_match')
-  const revMatch = z3.Bool.const('de_rev_match')
-  const isQuarantined = status.eq(3)
-  const canSettle = z3.And(exists, z3.Not(isQuarantined), attemptMatch, revMatch)
-  const invalidSettlePrecondition = z3.Or(
-    z3.Not(exists),
-    isQuarantined,
-    z3.Not(attemptMatch),
-    z3.Not(revMatch),
-  )
-  await expectUnsat(z3, [canSettle, invalidSettlePrecondition], 'THM-DE-02')
+  const scopeWitnessCount = await replayScopeKeyLengthWitnesses(z3)
 
-  for (const badCase of [
-    { rec: null, attemptId: 'att-1', expectedRevision: 'rev-1' },
-    { rec: makeJournalRecord('quarantined'), attemptId: 'att-1', expectedRevision: 'rev-1' },
-    { rec: makeJournalRecord('pending'), attemptId: 'att-wrong', expectedRevision: 'rev-1' },
-    { rec: makeJournalRecord('pending'), attemptId: 'att-1', expectedRevision: 'rev-stale' },
-  ]) {
-    let threwConflict = false
-    try {
-      computeSettledRecord(badCase.rec, {
-        scopeKey: 'stack:test:scope',
-        attemptId: badCase.attemptId,
-        expectedRevision: badCase.expectedRevision,
-        nextRevision: 'rev-2',
-        status: 'confirmed',
-        nowMs: 2000,
-      })
-    } catch (caught: unknown) {
-      threwConflict = caught instanceof AttemptConflictError
-    }
-    assertCondition(threwConflict, 'computeSettledRecord must reject invalid precondition')
-  }
-
-  // THM-DE-03: No stale-revision or absent-record clear
-  const canClear = z3.And(exists, revMatch)
-  await expectUnsat(z3, [canClear, z3.Or(z3.Not(exists), z3.Not(revMatch))], 'THM-DE-03')
-  let clearThrew = false
-  try {
-    assertCanClearRecord('stack:test:scope', makeJournalRecord('confirmed'), 'rev-stale')
-  } catch (caught: unknown) {
-    clearThrew = caught instanceof AttemptConflictError
-  }
-  assertCondition(clearThrew, 'assertCanClearRecord must reject stale revision')
-
-  return [
+  return verifyProductionDecisionTable(
+    z3,
     {
       id: 'THM-DE-01',
       kernel: 'packages/durable-effects/src/internal-utils.ts',
-      property: 'pending, uncertain, and quarantined records unconditionally block any new claim',
-      result: 'unsat-proved',
-      witnessReplayed: true,
-    },
-    {
-      id: 'THM-DE-02',
-      kernel: 'packages/durable-effects/src/internal-utils.ts',
       property:
-        'settlement is rejected when record is absent, quarantined, wrong attemptId, or stale revision',
-      result: 'unsat-proved',
-      witnessReplayed: true,
+        'pending, uncertain, and quarantined records or mismatched expectedRevision unconditionally block any new claim with AttemptConflictError',
+      rows,
+      declareVars: (ctx) => ({
+        statusCode: ctx.Int.const('de_claim_status'),
+        revOk: ctx.Bool.const('de_claim_rev_ok'),
+        allowed: ctx.Bool.const('de_claim_allowed'),
+        threwConflict: ctx.Bool.const('de_claim_conflict'),
+        nextIsPending: ctx.Bool.const('de_claim_next_pending'),
+      }),
+      encodeRow: (ctx, v, r) =>
+        ctx.And(
+          v.statusCode.eq(r.statusCode),
+          v.revOk.eq(r.revOk),
+          v.allowed.eq(r.allowed),
+          v.threwConflict.eq(r.threwConflict),
+          v.nextIsPending.eq(r.nextIsPending),
+        ),
+      unsafePredicate: (ctx, v) => {
+        const isBlocking = ctx.Or(v.statusCode.eq(1), v.statusCode.eq(2), v.statusCode.eq(3))
+        return ctx.Or(
+          ctx.And(ctx.Or(isBlocking, ctx.Not(v.revOk)), v.allowed),
+          ctx.And(ctx.Not(isBlocking), v.revOk, ctx.Not(v.allowed)),
+          ctx.And(v.allowed, ctx.Not(v.nextIsPending)),
+          ctx.And(ctx.Not(v.allowed), ctx.Not(v.threwConflict)),
+        )
+      },
+      reachability: [
+        {
+          name: 'claim-allowed',
+          predicate: (_ctx, v) => v.allowed,
+          verifyModel: (model, v) => {
+            const code = readModelInt(model, v.statusCode)
+            assertCondition(
+              code === 0 || code === 4 || code === 5,
+              `allowed claim must originate from non-blocking status, got ${code}`,
+            )
+            assertCondition(
+              readModelBool(model, v.nextIsPending),
+              'allowed claim must emit pending',
+            )
+          },
+        },
+        {
+          name: 'claim-blocked-by-active-status',
+          predicate: (ctx, v) =>
+            ctx.And(
+              ctx.Or(v.statusCode.eq(1), v.statusCode.eq(2), v.statusCode.eq(3)),
+              v.threwConflict,
+            ),
+          verifyModel: (model, v) => {
+            assertCondition(!readModelBool(model, v.allowed), 'blocked claim cannot be allowed')
+          },
+        },
+      ],
     },
-    {
-      id: 'THM-DE-03',
-      kernel: 'packages/durable-effects/src/internal-utils.ts',
-      property:
-        'clear is rejected when record is absent or revision does not match expectedRevision',
-      result: 'unsat-proved',
-      witnessReplayed: true,
-    },
-  ]
+    scopeWitnessCount,
+  )
 }
 
-function makeReconcileCheckpoint(
-  resolvedInputs: Record<string, unknown>,
-  baselineRows?: readonly Record<string, unknown>[],
-): MutationCheckpoint {
-  return {
+async function proveDurableEffectsSettle(z3: Context<'main'>): Promise<Z3TheoremRecord> {
+  const targetStatuses: readonly EffectOutcome[] = ['confirmed', 'rejected', 'uncertain']
+  const settleRows: {
+    readonly statusCode: number
+    readonly attemptMatch: boolean
+    readonly revMatch: boolean
+    readonly targetIdx: number
+    readonly allowed: boolean
+    readonly threwConflict: boolean
+    readonly matchedTarget: boolean
+  }[] = []
+
+  for (let statusCode = 0; statusCode < JOURNAL_STATUSES.length; statusCode += 1) {
+    const existing = existingRecordAt(statusCode)
+    for (const attemptMatch of [false, true]) {
+      for (const revMatch of [false, true]) {
+        for (let targetIdx = 0; targetIdx < targetStatuses.length; targetIdx += 1) {
+          const targetStatus = targetStatuses[targetIdx] ?? 'confirmed'
+          let allowed = false
+          let threwConflict = false
+          let matchedTarget = false
+          try {
+            const settled = computeSettledRecord(existing, {
+              scopeKey: 'stack:test:scope',
+              attemptId: attemptMatch ? 'att-1' : 'att-wrong',
+              expectedRevision: revMatch ? 'rev-1' : 'rev-stale',
+              nextRevision: 'rev-2',
+              status: targetStatus,
+              nowMs: 2000,
+            })
+            allowed = true
+            matchedTarget = settled.status === targetStatus && settled.revision === 'rev-2'
+          } catch (caught: unknown) {
+            threwConflict = caught instanceof AttemptConflictError
+          }
+          settleRows.push({
+            statusCode,
+            attemptMatch,
+            revMatch,
+            targetIdx,
+            allowed,
+            threwConflict,
+            matchedTarget,
+          })
+        }
+      }
+    }
+  }
+
+  return verifyProductionDecisionTable(z3, {
+    id: 'THM-DE-02',
+    kernel: 'packages/durable-effects/src/internal-utils.ts',
+    property:
+      'settlement is rejected with AttemptConflictError when record is absent, quarantined, wrong attemptId, or stale revision',
+    rows: settleRows,
+    declareVars: (ctx) => ({
+      statusCode: ctx.Int.const('de_settle_status'),
+      attemptMatch: ctx.Bool.const('de_settle_att'),
+      revMatch: ctx.Bool.const('de_settle_rev'),
+      targetIdx: ctx.Int.const('de_settle_target'),
+      allowed: ctx.Bool.const('de_settle_allowed'),
+      threwConflict: ctx.Bool.const('de_settle_conflict'),
+      matchedTarget: ctx.Bool.const('de_settle_matched'),
+    }),
+    encodeRow: (ctx, v, r) =>
+      ctx.And(
+        v.statusCode.eq(r.statusCode),
+        v.attemptMatch.eq(r.attemptMatch),
+        v.revMatch.eq(r.revMatch),
+        v.targetIdx.eq(r.targetIdx),
+        v.allowed.eq(r.allowed),
+        v.threwConflict.eq(r.threwConflict),
+        v.matchedTarget.eq(r.matchedTarget),
+      ),
+    unsafePredicate: (ctx, v) => {
+      const invalid = ctx.Or(
+        v.statusCode.eq(0),
+        v.statusCode.eq(3),
+        ctx.Not(v.attemptMatch),
+        ctx.Not(v.revMatch),
+      )
+      return ctx.Or(
+        ctx.And(invalid, v.allowed),
+        ctx.And(ctx.Not(invalid), ctx.Not(v.allowed)),
+        ctx.And(v.allowed, ctx.Not(v.matchedTarget)),
+        ctx.And(ctx.Not(v.allowed), ctx.Not(v.threwConflict)),
+      )
+    },
+    reachability: [
+      {
+        name: 'settle-allowed',
+        predicate: (_ctx, v) => v.allowed,
+        verifyModel: (model, v) => {
+          assertCondition(readModelBool(model, v.attemptMatch), 'allowed settle must match attempt')
+          assertCondition(readModelBool(model, v.revMatch), 'allowed settle must match revision')
+        },
+      },
+      {
+        name: 'settle-quarantined-blocked',
+        predicate: (ctx, v) => ctx.And(v.statusCode.eq(3), v.attemptMatch, v.revMatch),
+        verifyModel: (model, v) => {
+          assertCondition(!readModelBool(model, v.allowed), 'quarantined settle must be blocked')
+        },
+      },
+    ],
+  })
+}
+
+async function proveDurableEffectsClear(z3: Context<'main'>): Promise<Z3TheoremRecord> {
+  const clearRows: {
+    readonly statusCode: number
+    readonly revMatch: boolean
+    readonly allowed: boolean
+    readonly threwConflict: boolean
+  }[] = []
+
+  for (let statusCode = 0; statusCode < JOURNAL_STATUSES.length; statusCode += 1) {
+    const existing = existingRecordAt(statusCode)
+    for (const revMatch of [false, true]) {
+      let allowed = false
+      let threwConflict = false
+      try {
+        assertCanClearRecord('stack:test:scope', existing, revMatch ? 'rev-1' : 'rev-stale')
+        allowed = true
+      } catch (caught: unknown) {
+        threwConflict = caught instanceof AttemptConflictError
+      }
+      clearRows.push({ statusCode, revMatch, allowed, threwConflict })
+    }
+  }
+
+  return verifyProductionDecisionTable(z3, {
+    id: 'THM-DE-03',
+    kernel: 'packages/durable-effects/src/internal-utils.ts',
+    property:
+      'clear is rejected with AttemptConflictError when record is absent or revision does not match expectedRevision',
+    rows: clearRows,
+    declareVars: (ctx) => ({
+      statusCode: ctx.Int.const('de_clear_status'),
+      revMatch: ctx.Bool.const('de_clear_rev'),
+      allowed: ctx.Bool.const('de_clear_allowed'),
+      threwConflict: ctx.Bool.const('de_clear_conflict'),
+    }),
+    encodeRow: (ctx, v, r) =>
+      ctx.And(
+        v.statusCode.eq(r.statusCode),
+        v.revMatch.eq(r.revMatch),
+        v.allowed.eq(r.allowed),
+        v.threwConflict.eq(r.threwConflict),
+      ),
+    unsafePredicate: (ctx, v) => {
+      const invalid = ctx.Or(v.statusCode.eq(0), ctx.Not(v.revMatch))
+      return ctx.Or(
+        ctx.And(invalid, v.allowed),
+        ctx.And(ctx.Not(invalid), ctx.Not(v.allowed)),
+        ctx.And(ctx.Not(v.allowed), ctx.Not(v.threwConflict)),
+      )
+    },
+    reachability: [
+      {
+        name: 'clear-allowed',
+        predicate: (_ctx, v) => v.allowed,
+        verifyModel: (model, v) => {
+          assertCondition(readModelInt(model, v.statusCode) > 0, 'allowed clear needs existing row')
+        },
+      },
+      {
+        name: 'clear-stale-rejected',
+        predicate: (ctx, v) => ctx.And(v.statusCode.gt(0), ctx.Not(v.revMatch)),
+        verifyModel: (model, v) => {
+          assertCondition(readModelBool(model, v.threwConflict), 'stale clear must throw conflict')
+        },
+      },
+    ],
+  })
+}
+
+type MatchPattern =
+  | 'empty'
+  | 'all-match'
+  | 'partial-match'
+  | 'all-missing'
+  | 'all-baseline'
+  | 'drifted'
+
+const MATCH_PATTERN_CODE: Readonly<Record<MatchPattern, number>> = {
+  empty: 0,
+  'all-match': 1,
+  'partial-match': 2,
+  'all-missing': 3,
+  'all-baseline': 4,
+  drifted: 5,
+}
+
+const VERDICT_CODE: Readonly<Record<ReconcileEvidenceVerdict, number>> = {
+  confirmed: 0,
+  absent: 1,
+  ambiguous: 2,
+}
+
+function patternsForAttemptedCount(attemptedCount: number): readonly MatchPattern[] {
+  if (attemptedCount === 0) {
+    return ['empty']
+  }
+  if (attemptedCount === 1) {
+    return ['all-match', 'all-missing', 'all-baseline', 'drifted']
+  }
+  return ['all-match', 'partial-match', 'all-missing', 'all-baseline', 'drifted']
+}
+
+function buildFreshRowsForPattern(
+  attemptedCount: number,
+  matchPattern: MatchPattern,
+): Record<string, unknown>[] {
+  if (matchPattern === 'partial-match') {
+    return [
+      { DOCO: '1001', QTY: 15 },
+      { DOCO: '1002', QTY: 12 },
+    ]
+  }
+  const qtyByPattern: Readonly<Partial<Record<MatchPattern, number>>> = {
+    'all-match': 15,
+    'all-baseline': 10,
+    drifted: 12,
+  }
+  const qty = qtyByPattern[matchPattern]
+  if (qty === undefined) {
+    return []
+  }
+  return Array.from({ length: attemptedCount }, (_, i) => ({ DOCO: `100${i + 1}`, QTY: qty }))
+}
+
+function buildCompareScenario(
+  attemptedCount: number,
+  invalidAttemptedKey: boolean,
+  invalidFreshKey: boolean,
+  duplicateFreshKey: boolean,
+  matchPattern: MatchPattern,
+): {
+  readonly checkpoint: MutationCheckpoint
+  readonly freshRows: Record<string, unknown>[]
+} {
+  const attemptedRows = Array.from({ length: attemptedCount }, (_, i) =>
+    invalidAttemptedKey && i === 0 ? { QTY: 5 } : { DOCO: `100${i + 1}`, QTY: 5 },
+  )
+  const baselineRows = Array.from({ length: attemptedCount }, (_, i) => ({
+    DOCO: `100${i + 1}`,
+    QTY: 10,
+  }))
+  const freshRows = buildFreshRowsForPattern(attemptedCount, matchPattern)
+  if (invalidFreshKey) {
+    freshRows.push({ QTY: 15 })
+  }
+  if (duplicateFreshKey) {
+    freshRows.push({ DOCO: '9999', QTY: 1 }, { DOCO: '9999', QTY: 2 })
+  }
+  const checkpoint: MutationCheckpoint = {
     specId: 'test',
     bindingKey: 'submit',
     orchestration: 'ORCH_TEST',
     label: 'Submit',
     inputsSummary: 'DOCO=1001',
-    resolvedInputs,
+    ...(attemptedCount > 0 ? { resolvedInputs: { items: attemptedRows } } : {}),
+    baselineRows,
     status: 'unknown',
     message: 'Unconfirmed timeout',
     updatedAt: 1000,
-    ...(baselineRows !== undefined ? { baselineRows } : {}),
   }
+  return { checkpoint, freshRows }
+}
+
+interface CompareObservedRow {
+  readonly truncated: boolean
+  readonly attemptedCount: number
+  readonly invalidAttemptedKey: boolean
+  readonly invalidFreshKey: boolean
+  readonly duplicateFreshKey: boolean
+  readonly patternCode: number
+  readonly verdictCode: number
+}
+
+function observeCompareEvidenceTable(): readonly CompareObservedRow[] {
+  const rows: CompareObservedRow[] = []
+  for (const truncated of [false, true]) {
+    for (const attemptedCount of [0, 1, 2]) {
+      const patterns = patternsForAttemptedCount(attemptedCount)
+      const invalidAttemptedValues = attemptedCount === 0 ? [false] : [false, true]
+      for (const invalidAttemptedKey of invalidAttemptedValues) {
+        for (const invalidFreshKey of [false, true]) {
+          for (const duplicateFreshKey of [false, true]) {
+            for (const pattern of patterns) {
+              const { checkpoint, freshRows } = buildCompareScenario(
+                attemptedCount,
+                invalidAttemptedKey,
+                invalidFreshKey,
+                duplicateFreshKey,
+                pattern,
+              )
+              const freshReply = truncated
+                ? { results: [{ moreRecords: true }] }
+                : { moreRecords: false }
+              const res = evaluateReconcileEvidence(checkpoint, freshReply, freshRows, {
+                keys: ['DOCO'],
+                attemptedRowsKey: 'items',
+                expect: [{ field: 'QTY', mode: 'delta' }],
+              })
+              rows.push({
+                truncated,
+                attemptedCount,
+                invalidAttemptedKey,
+                invalidFreshKey,
+                duplicateFreshKey,
+                patternCode: MATCH_PATTERN_CODE[pattern],
+                verdictCode: VERDICT_CODE[res.verdict],
+              })
+            }
+          }
+        }
+      }
+    }
+  }
+  return rows
+}
+
+async function replayCompareDeltaWitnesses(z3: Context<'main'>): Promise<number> {
+  const witnesses = await synthesizeAndReplayModels(z3, {
+    name: 'THM-CMP-DELTA-WITNESS',
+    count: 3,
+    declareVars: (ctx) => ({
+      base: ctx.Int.const('cmp_base'),
+      delta: ctx.Int.const('cmp_delta'),
+      tol: ctx.Int.const('cmp_tol'),
+      over: ctx.Int.const('cmp_over'),
+    }),
+    constraints: (_ctx, v) => [
+      v.base.ge(10),
+      v.base.le(100),
+      v.delta.ge(1),
+      v.delta.le(25),
+      v.tol.ge(0),
+      v.tol.le(3),
+      v.over.gt(v.tol),
+      v.over.le(8),
+    ],
+    extractWitness: (model, v) => ({
+      base: readModelInt(model, v.base),
+      delta: readModelInt(model, v.delta),
+      tol: readModelInt(model, v.tol),
+      over: readModelInt(model, v.over),
+    }),
+    blockWitness: (ctx, v, w) =>
+      ctx.Or(v.base.neq(w.base), v.delta.neq(w.delta), v.tol.neq(w.tol), v.over.neq(w.over)),
+    replay: ({ base, delta, tol, over }) => {
+      const okDelta = compareRows(
+        [{ DOCO: '1', QTY: delta }],
+        [{ DOCO: '1', QTY: base + delta + tol }],
+        {
+          keys: ['DOCO'],
+          baselineRows: [{ DOCO: '1', QTY: base }],
+          expect: [{ field: 'QTY', mode: 'delta', tolerance: tol }],
+        },
+      )
+      assertCondition(okDelta.status === 'fresh', 'delta within tolerance must verify fresh')
+      const badDelta = compareRows(
+        [{ DOCO: '1', QTY: delta }],
+        [{ DOCO: '1', QTY: base + delta + over }],
+        {
+          keys: ['DOCO'],
+          baselineRows: [{ DOCO: '1', QTY: base }],
+          expect: [{ field: 'QTY', mode: 'delta', tolerance: tol }],
+        },
+      )
+      assertCondition(badDelta.status === 'drifted', 'delta outside tolerance must drift')
+      const okDec = compareRows(
+        [{ DOCO: '1', QTY: delta }],
+        [{ DOCO: '1', QTY: base - delta - tol }],
+        {
+          keys: ['DOCO'],
+          baselineRows: [{ DOCO: '1', QTY: base }],
+          expect: [{ field: 'QTY', mode: 'decreasedBy', tolerance: tol }],
+        },
+      )
+      assertCondition(okDec.status === 'fresh', 'decreasedBy within tolerance must verify fresh')
+    },
+  })
+  return witnesses.length
 }
 
 async function proveCompareEvidenceSafety(
   z3: Context<'main'>,
 ): Promise<readonly Z3TheoremRecord[]> {
-  const truncated = z3.Bool.const('cmp_truncated')
-  const totalAttempted = z3.Int.const('cmp_total')
-  const matched = z3.Int.const('cmp_matched')
-  const invalidKeys = z3.Int.const('cmp_invalid_keys')
-  const duplicateKeys = z3.Int.const('cmp_dup_keys')
-  const domain = z3.And(
-    totalAttempted.ge(0),
-    matched.ge(0),
-    matched.le(totalAttempted),
-    invalidKeys.ge(0),
-    duplicateKeys.ge(0),
-  )
+  const rows = observeCompareEvidenceTable()
+  const deltaWitnessCount = await replayCompareDeltaWitnesses(z3)
 
-  const verdictConfirmed = z3.And(
-    z3.Not(truncated),
-    totalAttempted.gt(0),
-    invalidKeys.eq(0),
-    duplicateKeys.eq(0),
-    matched.eq(totalAttempted),
-  )
-  const verdictAbsent = z3.And(
-    z3.Not(truncated),
-    totalAttempted.gt(0),
-    invalidKeys.eq(0),
-    duplicateKeys.eq(0),
-    matched.eq(0),
-  )
+  const declareCmpVars = (ctx: Context<'main'>) => ({
+    truncated: ctx.Bool.const('cmp_trunc'),
+    attemptedCount: ctx.Int.const('cmp_att_cnt'),
+    invalidAttemptedKey: ctx.Bool.const('cmp_inv_att'),
+    invalidFreshKey: ctx.Bool.const('cmp_inv_fresh'),
+    duplicateFreshKey: ctx.Bool.const('cmp_dup_fresh'),
+    patternCode: ctx.Int.const('cmp_pattern'),
+    verdictCode: ctx.Int.const('cmp_verdict'),
+  })
 
-  // THM-CMP-01: confirmed unreachable on truncated, empty, invalid-key, duplicate, or partial match
-  await expectUnsat(
+  const encodeCmpRow = (
+    ctx: Context<'main'>,
+    v: ReturnType<typeof declareCmpVars>,
+    r: CompareObservedRow,
+  ) =>
+    ctx.And(
+      v.truncated.eq(r.truncated),
+      v.attemptedCount.eq(r.attemptedCount),
+      v.invalidAttemptedKey.eq(r.invalidAttemptedKey),
+      v.invalidFreshKey.eq(r.invalidFreshKey),
+      v.duplicateFreshKey.eq(r.duplicateFreshKey),
+      v.patternCode.eq(r.patternCode),
+      v.verdictCode.eq(r.verdictCode),
+    )
+
+  const thmConfirmed = await verifyProductionDecisionTable(
     z3,
-    [
-      domain,
-      verdictConfirmed,
-      z3.Or(
-        truncated,
-        totalAttempted.eq(0),
-        invalidKeys.gt(0),
-        duplicateKeys.gt(0),
-        matched.lt(totalAttempted),
-      ),
-    ],
-    'THM-CMP-01',
-  )
-
-  // THM-CMP-02: absent unreachable on truncated, empty, or positive match
-  await expectUnsat(
-    z3,
-    [domain, verdictAbsent, z3.Or(truncated, totalAttempted.eq(0), matched.gt(0))],
-    'THM-CMP-02',
-  )
-
-  // Synthesize SAT witness for confirmed & absent and replay live
-  await expectSat(z3, [domain, verdictConfirmed], 'THM-CMP-01-SAT')
-  await expectSat(z3, [domain, verdictAbsent], 'THM-CMP-02-SAT')
-
-  const confirmedRes = evaluateReconcileEvidence(
-    makeReconcileCheckpoint({ DOCO: '1001', QTY: 5 }),
-    { moreRecords: false },
-    [{ DOCO: '1001', QTY: 5 }],
-    { keys: ['DOCO'], expect: [{ field: 'QTY', mode: 'eq' }] },
-  )
-  assertCondition(confirmedRes.verdict === 'confirmed', 'confirmed witness must classify confirmed')
-
-  const truncRes = evaluateReconcileEvidence(
-    makeReconcileCheckpoint({ DOCO: '1001', QTY: 5 }),
-    { moreRecords: true },
-    [{ DOCO: '1001', QTY: 5 }],
-    { keys: ['DOCO'] },
-  )
-  assertCondition(truncRes.verdict === 'ambiguous', 'truncated reply must classify ambiguous')
-
-  const absentRes = evaluateReconcileEvidence(
-    makeReconcileCheckpoint({ DOCO: '1001', QTY: 5 }),
-    { moreRecords: false },
-    [],
-    { keys: ['DOCO'] },
-  )
-  assertCondition(absentRes.verdict === 'absent', 'absent witness must classify absent')
-
-  const invalidKeyCmp = compareRows([{}], [{}], { keys: ['DOCO'] })
-  assertCondition(
-    invalidKeyCmp.status === 'inconclusive',
-    'missing key fields must be inconclusive',
-  )
-
-  return [
     {
       id: 'THM-CMP-01',
       kernel: 'packages/rondo-stacks/src/compare.ts',
       property:
-        'confirmed reconcile verdict is unreachable on truncated reads, missing/duplicate keys, or partial matches',
-      result: 'unsat-proved',
-      witnessReplayed: true,
+        'confirmed reconcile verdict is unreachable on truncated reads, empty checkpoints, missing/duplicate keys, or partial/drifted matches',
+      rows,
+      declareVars: declareCmpVars,
+      encodeRow: encodeCmpRow,
+      unsafePredicate: (ctx, v) =>
+        ctx.And(
+          v.verdictCode.eq(VERDICT_CODE.confirmed),
+          ctx.Or(
+            v.truncated,
+            v.attemptedCount.eq(0),
+            v.invalidAttemptedKey,
+            v.invalidFreshKey,
+            v.duplicateFreshKey,
+            v.patternCode.neq(MATCH_PATTERN_CODE['all-match']),
+          ),
+        ),
+      reachability: [
+        {
+          name: 'confirmed-reachable',
+          predicate: (_ctx, v) => v.verdictCode.eq(VERDICT_CODE.confirmed),
+          verifyModel: (model, v) => {
+            assertCondition(
+              !readModelBool(model, v.truncated),
+              'confirmed witness cannot be truncated',
+            )
+            assertCondition(
+              readModelInt(model, v.patternCode) === MATCH_PATTERN_CODE['all-match'],
+              'confirmed witness must be all-match',
+            )
+          },
+        },
+        {
+          name: 'truncated-blocked-to-ambiguous',
+          predicate: (ctx, v) =>
+            ctx.And(v.truncated, v.patternCode.eq(MATCH_PATTERN_CODE['all-match'])),
+          verifyModel: (model, v) => {
+            assertCondition(
+              readModelInt(model, v.verdictCode) === VERDICT_CODE.ambiguous,
+              'truncated all-match must settle ambiguous',
+            )
+          },
+        },
+      ],
     },
-    {
-      id: 'THM-CMP-02',
-      kernel: 'packages/rondo-stacks/src/compare.ts',
-      property:
-        'absent reconcile verdict is unreachable on truncated reads, empty checkpoints, or any matched row',
-      result: 'unsat-proved',
-      witnessReplayed: true,
-    },
-  ]
+    deltaWitnessCount,
+  )
+
+  const thmAbsent = await verifyProductionDecisionTable(z3, {
+    id: 'THM-CMP-02',
+    kernel: 'packages/rondo-stacks/src/compare.ts',
+    property:
+      'absent reconcile verdict is unreachable on truncated reads, empty checkpoints, invalid/duplicate keys, or any matched/drifted row',
+    rows,
+    declareVars: declareCmpVars,
+    encodeRow: encodeCmpRow,
+    unsafePredicate: (ctx, v) =>
+      ctx.And(
+        v.verdictCode.eq(VERDICT_CODE.absent),
+        ctx.Or(
+          v.truncated,
+          v.attemptedCount.eq(0),
+          v.invalidAttemptedKey,
+          v.invalidFreshKey,
+          v.duplicateFreshKey,
+          ctx.And(
+            v.patternCode.neq(MATCH_PATTERN_CODE['all-missing']),
+            v.patternCode.neq(MATCH_PATTERN_CODE['all-baseline']),
+          ),
+        ),
+      ),
+    reachability: [
+      {
+        name: 'absent-via-missing',
+        predicate: (ctx, v) =>
+          ctx.And(
+            v.verdictCode.eq(VERDICT_CODE.absent),
+            v.patternCode.eq(MATCH_PATTERN_CODE['all-missing']),
+          ),
+        verifyModel: (model, v) => {
+          assertCondition(
+            readModelInt(model, v.attemptedCount) >= 1,
+            'absent requires attempted rows',
+          )
+        },
+      },
+      {
+        name: 'absent-via-unchanged-baseline',
+        predicate: (ctx, v) =>
+          ctx.And(
+            v.verdictCode.eq(VERDICT_CODE.absent),
+            v.patternCode.eq(MATCH_PATTERN_CODE['all-baseline']),
+          ),
+        verifyModel: (model, v) => {
+          assertCondition(!readModelBool(model, v.truncated), 'absent witness cannot be truncated')
+        },
+      },
+    ],
+  })
+
+  return [thmConfirmed, thmAbsent]
 }
 
-async function proveFieldRulesAndValues(z3: Context<'main'>): Promise<readonly Z3TheoremRecord[]> {
-  // THM-FR-01: Blank input never triggers range/pattern failure when required is false
-  const isEmpty = z3.Bool.const('fr_is_empty')
-  const isRequired = z3.Bool.const('fr_is_required')
-  const hasRangeIssue = z3.And(z3.Not(isEmpty), z3.Bool.const('fr_out_of_range'))
-  const hasRequiredIssue = z3.And(isEmpty, isRequired)
-  const hasAnyIssue = z3.Or(hasRequiredIssue, hasRangeIssue)
-  await expectUnsat(z3, [isEmpty, z3.Not(isRequired), hasAnyIssue], 'THM-FR-01')
+const FIELD_KINDS = ['text', 'number', 'select', 'switch'] as const
+const FIELD_INPUT_CASES = [
+  'empty',
+  'whitespace',
+  'valid',
+  'below-min',
+  'above-max',
+  'invalid-num',
+  'over-length',
+  'pattern-fail',
+] as const
 
-  // THM-FR-02: severity === 'warn' never emits severity === 'block'
-  const ruleIsWarn = z3.Bool.const('fr_rule_warn')
-  const emittedIsBlock = z3.And(hasAnyIssue, z3.Not(ruleIsWarn))
-  await expectUnsat(z3, [ruleIsWarn, emittedIsBlock], 'THM-FR-02')
+function rawValueForFieldCase(
+  kind: (typeof FIELD_KINDS)[number],
+  inputCase: (typeof FIELD_INPUT_CASES)[number],
+): unknown {
+  if (kind === 'switch') {
+    return inputCase === 'valid'
+  }
+  switch (inputCase) {
+    case 'empty':
+      return ''
+    case 'whitespace':
+      return '   '
+    case 'valid':
+      return '50'
+    case 'below-min':
+      return '5'
+    case 'above-max':
+      return '150'
+    case 'invalid-num':
+      return 'ABC'
+    case 'over-length':
+      return '1234567'
+    case 'pattern-fail':
+      return 'bad!'
+  }
+}
 
-  // Live replay against validateValue
-  assertCondition(
-    validateValue({ label: 'Qty', kind: 'number', min: 1, max: 10 }, '') === undefined,
-    'optional blank numeric input must produce no range error',
-  )
-  const warnIssue = validateValue({ label: 'Qty', kind: 'number', min: 1, severity: 'warn' }, 0)
-  assertCondition(warnIssue?.severity === 'warn', 'warn rule must never emit block severity')
+interface FieldRuleObservedRow {
+  readonly kindIdx: number
+  readonly required: boolean
+  readonly explicitBlankAllowed: boolean
+  readonly ruleWarn: boolean
+  readonly inputIdx: number
+  readonly hasIssue: boolean
+  readonly emittedBlock: boolean
+  readonly emittedWarn: boolean
+}
 
-  // THM-VAL-01: ParsedDecimal tri-state partition (0=blank, 1=number, 2=invalid) is disjoint
-  const kind = z3.Int.const('val_kind')
-  const isBlank = kind.eq(0)
-  const isNumber = kind.eq(1)
-  const isInvalid = kind.eq(2)
-  await expectUnsat(
+function observeFieldRulesTable(): readonly FieldRuleObservedRow[] {
+  const rows: FieldRuleObservedRow[] = []
+  for (let kindIdx = 0; kindIdx < FIELD_KINDS.length; kindIdx += 1) {
+    const kind = FIELD_KINDS[kindIdx] ?? 'text'
+    for (const required of [false, true]) {
+      for (const explicitBlankAllowed of [false, true]) {
+        for (const severity of ['block', 'warn'] as readonly ValidationSeverity[]) {
+          for (let inputIdx = 0; inputIdx < FIELD_INPUT_CASES.length; inputIdx += 1) {
+            const inputCase = FIELD_INPUT_CASES[inputIdx] ?? 'valid'
+            const issue = validateValue(
+              {
+                label: 'Qty',
+                kind,
+                required,
+                explicitBlankAllowed,
+                severity,
+                min: 10,
+                max: 100,
+                maxLength: 6,
+                pattern: '^[A-Z0-9]+$',
+              },
+              rawValueForFieldCase(kind, inputCase),
+            )
+            rows.push({
+              kindIdx,
+              required,
+              explicitBlankAllowed,
+              ruleWarn: severity === 'warn',
+              inputIdx,
+              hasIssue: issue !== undefined,
+              emittedBlock: issue?.severity === 'block',
+              emittedWarn: issue?.severity === 'warn',
+            })
+          }
+        }
+      }
+    }
+  }
+  return rows
+}
+
+async function replayFieldRangeWitnesses(z3: Context<'main'>): Promise<number> {
+  const witnesses = await synthesizeAndReplayModels(z3, {
+    name: 'THM-FR-RANGE-WITNESS',
+    count: 3,
+    declareVars: (ctx) => ({
+      min: ctx.Int.const('fr_min'),
+      max: ctx.Int.const('fr_max'),
+      below: ctx.Int.const('fr_below'),
+      inside: ctx.Int.const('fr_inside'),
+      above: ctx.Int.const('fr_above'),
+    }),
+    constraints: (_ctx, v) => [
+      v.min.ge(-50),
+      v.min.le(50),
+      v.max.gt(v.min),
+      v.max.le(100),
+      v.below.lt(v.min),
+      v.below.ge(v.min.sub(10)),
+      v.inside.ge(v.min),
+      v.inside.le(v.max),
+      v.above.gt(v.max),
+      v.above.le(v.max.add(10)),
+    ],
+    extractWitness: (model, v) => ({
+      min: readModelInt(model, v.min),
+      max: readModelInt(model, v.max),
+      below: readModelInt(model, v.below),
+      inside: readModelInt(model, v.inside),
+      above: readModelInt(model, v.above),
+    }),
+    blockWitness: (ctx, v, w) => ctx.Or(v.min.neq(w.min), v.max.neq(w.max), v.inside.neq(w.inside)),
+    replay: ({ min, max, below, inside, above }) => {
+      const rule = { label: 'Qty', kind: 'number' as const, min, max, severity: 'warn' as const }
+      assertCondition(validateValue(rule, '') === undefined, 'blank optional numeric must pass')
+      assertCondition(validateValue(rule, inside) === undefined, 'in-range numeric must pass')
+      assertCondition(
+        validateValue(rule, below)?.severity === 'warn',
+        'below-min warn rule must emit warn',
+      )
+      assertCondition(
+        validateValue(rule, above)?.severity === 'warn',
+        'above-max warn rule must emit warn',
+      )
+    },
+  })
+  return witnesses.length
+}
+
+async function proveFieldRulesSafety(z3: Context<'main'>): Promise<readonly Z3TheoremRecord[]> {
+  const rows = observeFieldRulesTable()
+  const rangeWitnessCount = await replayFieldRangeWitnesses(z3)
+
+  const declareFrVars = (ctx: Context<'main'>) => ({
+    kindIdx: ctx.Int.const('fr_kind'),
+    required: ctx.Bool.const('fr_req'),
+    explicitBlankAllowed: ctx.Bool.const('fr_exp_blank'),
+    ruleWarn: ctx.Bool.const('fr_rule_warn'),
+    inputIdx: ctx.Int.const('fr_input'),
+    hasIssue: ctx.Bool.const('fr_has_issue'),
+    emittedBlock: ctx.Bool.const('fr_emit_block'),
+    emittedWarn: ctx.Bool.const('fr_emit_warn'),
+  })
+
+  const encodeFrRow = (
+    ctx: Context<'main'>,
+    v: ReturnType<typeof declareFrVars>,
+    r: FieldRuleObservedRow,
+  ) =>
+    ctx.And(
+      v.kindIdx.eq(r.kindIdx),
+      v.required.eq(r.required),
+      v.explicitBlankAllowed.eq(r.explicitBlankAllowed),
+      v.ruleWarn.eq(r.ruleWarn),
+      v.inputIdx.eq(r.inputIdx),
+      v.hasIssue.eq(r.hasIssue),
+      v.emittedBlock.eq(r.emittedBlock),
+      v.emittedWarn.eq(r.emittedWarn),
+    )
+
+  const thmBlank = await verifyProductionDecisionTable(
     z3,
-    [z3.Or(z3.And(isBlank, isNumber), z3.And(isBlank, isInvalid), z3.And(isNumber, isInvalid))],
-    'THM-VAL-01',
-  )
-
-  // Live replay against parseDecimal & aggregate
-  assertCondition(parseDecimal('').kind === 'blank', 'empty string must parse as blank')
-  assertCondition(parseDecimal('   ').kind === 'blank', 'whitespace must parse as blank')
-  const zeroParsed = parseDecimal('0')
-  assertCondition(
-    zeroParsed.kind === 'number' && zeroParsed.value === 0,
-    '"0" must parse as numeric 0, distinct from blank',
-  )
-  assertCondition(
-    aggregate([{ q: '' }, { q: 10 }, { q: 20 }], 'avg', (r) => r.q) === 15,
-    'avg must skip blanks rather than counting them as 0',
-  )
-
-  return [
     {
       id: 'THM-FR-01',
       kernel: 'packages/rondo-stacks/src/field-rules.ts',
-      property: 'blank optional input never triggers numeric min/max or pattern errors',
-      result: 'unsat-proved',
-      witnessReplayed: true,
+      property: 'blank optional input never triggers numeric min/max, maxLength, or pattern errors',
+      rows,
+      declareVars: declareFrVars,
+      encodeRow: encodeFrRow,
+      unsafePredicate: (ctx, v) =>
+        ctx.And(
+          v.kindIdx.neq(3),
+          ctx.Not(v.required),
+          ctx.Not(v.explicitBlankAllowed),
+          ctx.Or(v.inputIdx.eq(0), v.inputIdx.eq(1)),
+          v.hasIssue,
+        ),
+      reachability: [
+        {
+          name: 'optional-blank-passes',
+          predicate: (ctx, v) =>
+            ctx.And(v.kindIdx.eq(1), ctx.Not(v.required), v.inputIdx.eq(0), ctx.Not(v.hasIssue)),
+          verifyModel: (model, v) => {
+            assertCondition(!readModelBool(model, v.hasIssue), 'optional blank must not emit issue')
+          },
+        },
+        {
+          name: 'required-blank-fails',
+          predicate: (ctx, v) => ctx.And(v.kindIdx.eq(1), v.required, v.inputIdx.eq(0), v.hasIssue),
+          verifyModel: (model, v) => {
+            assertCondition(readModelBool(model, v.hasIssue), 'required blank must emit issue')
+          },
+        },
+      ],
     },
-    {
-      id: 'THM-FR-02',
-      kernel: 'packages/rondo-stacks/src/field-rules.ts',
-      property: 'severity=warn rules never emit blocking validation errors',
-      result: 'unsat-proved',
-      witnessReplayed: true,
+    rangeWitnessCount,
+  )
+
+  const thmWarn = await verifyProductionDecisionTable(z3, {
+    id: 'THM-FR-02',
+    kernel: 'packages/rondo-stacks/src/field-rules.ts',
+    property: 'severity=warn rules never emit blocking validation errors',
+    rows,
+    declareVars: declareFrVars,
+    encodeRow: encodeFrRow,
+    unsafePredicate: (ctx, v) =>
+      ctx.Or(
+        ctx.And(v.ruleWarn, v.emittedBlock),
+        ctx.And(ctx.Not(v.ruleWarn), v.emittedWarn),
+        ctx.And(v.emittedBlock, v.emittedWarn),
+      ),
+    reachability: [
+      {
+        name: 'warn-emitted',
+        predicate: (_ctx, v) => v.emittedWarn,
+        verifyModel: (model, v) => {
+          assertCondition(readModelBool(model, v.ruleWarn), 'emitted warn must come from warn rule')
+        },
+      },
+      {
+        name: 'block-emitted',
+        predicate: (_ctx, v) => v.emittedBlock,
+        verifyModel: (model, v) => {
+          assertCondition(
+            !readModelBool(model, v.ruleWarn),
+            'emitted block must come from block rule',
+          )
+        },
+      },
+    ],
+  })
+
+  return [thmBlank, thmWarn]
+}
+
+const PARSED_KIND_CODE: Readonly<Record<ParsedDecimal['kind'], number>> = {
+  blank: 0,
+  number: 1,
+  invalid: 2,
+}
+
+// Input classes: 0=blank, 1=zero, 2=strict-number, 3=formatted-currency, 4=always-invalid
+const VALUE_SAMPLES: readonly { readonly inputClass: number; readonly raw: unknown }[] = [
+  { inputClass: 0, raw: undefined },
+  { inputClass: 0, raw: null },
+  { inputClass: 0, raw: '' },
+  { inputClass: 0, raw: '   ' },
+  { inputClass: 0, raw: '\t\n' },
+  { inputClass: 1, raw: 0 },
+  { inputClass: 1, raw: -0 },
+  { inputClass: 1, raw: '0' },
+  { inputClass: 1, raw: '-0.0' },
+  { inputClass: 2, raw: 42 },
+  { inputClass: 2, raw: '-12.5' },
+  { inputClass: 2, raw: '.25' },
+  { inputClass: 3, raw: '$1,234.50' },
+  { inputClass: 3, raw: '1,000' },
+  { inputClass: 4, raw: Number.NaN },
+  { inputClass: 4, raw: Number.POSITIVE_INFINITY },
+  { inputClass: 4, raw: true },
+  { inputClass: 4, raw: false },
+  { inputClass: 4, raw: {} },
+  { inputClass: 4, raw: '12abc' },
+]
+
+async function replayValuesAggregateWitnesses(z3: Context<'main'>): Promise<number> {
+  const witnesses = await synthesizeAndReplayModels(z3, {
+    name: 'THM-VAL-01-AGG-WITNESS',
+    count: 3,
+    declareVars: (ctx) => ({
+      a: ctx.Int.const('val_a'),
+      b: ctx.Int.const('val_b'),
+      c: ctx.Int.const('val_c'),
+    }),
+    constraints: (_ctx, v) => [v.a.ge(-20), v.a.lt(v.b), v.b.gt(0), v.b.lt(v.c), v.c.le(50)],
+    extractWitness: (model, v) => ({
+      a: readModelInt(model, v.a),
+      b: readModelInt(model, v.b),
+      c: readModelInt(model, v.c),
+    }),
+    blockWitness: (ctx, v, w) => ctx.Or(v.a.neq(w.a), v.b.neq(w.b), v.c.neq(w.c)),
+    replay: ({ a, b, c }) => {
+      const list = [{ q: '' }, { q: a }, { q: '  ' }, { q: b }, { q: 'bad' }, { q: c }]
+      assertCondition(aggregate(list, 'count') === 6, 'count must include all rows')
+      assertCondition(
+        aggregate(list, 'sum', (r) => r.q) === a + b + c,
+        'sum must skip blanks/invalids',
+      )
+      assertCondition(
+        aggregate(list, 'min', (r) => r.q) === a,
+        'min must skip blanks rather than 0',
+      )
+      assertCondition(
+        aggregate(list, 'max', (r) => r.q) === c,
+        'max must skip blanks rather than 0',
+      )
+      const expectedAvg = Math.round(((a + b + c) / 3) * 1e10) / 1e10
+      assertCondition(
+        aggregate(list, 'avg', (r) => r.q) === expectedAvg,
+        'avg must divide only by valid numeric count',
+      )
+      assertCondition(decimalAdd(a, b) === a + b, 'decimalAdd exactness')
+      assertCondition(decimalSub(c, a) === c - a, 'decimalSub exactness')
+      assertCondition(decimalDiv(a, 0) === undefined, 'decimalDiv by 0 must return undefined')
+      assertCondition(decimalDiv(a * b, b) === a, 'decimalDiv exactness')
     },
+  })
+  return witnesses.length
+}
+
+async function proveValuesSafety(z3: Context<'main'>): Promise<Z3TheoremRecord> {
+  const rows: {
+    readonly inputClass: number
+    readonly allowFormatted: boolean
+    readonly kindCode: number
+    readonly isZero: boolean
+  }[] = []
+
+  for (const sample of VALUE_SAMPLES) {
+    for (const allowFormatted of [false, true]) {
+      const parsed = parseDecimal(sample.raw, { allowCurrencyAndCommas: allowFormatted })
+      rows.push({
+        inputClass: sample.inputClass,
+        allowFormatted,
+        kindCode: PARSED_KIND_CODE[parsed.kind],
+        isZero: parsed.kind === 'number' && parsed.value === 0,
+      })
+    }
+  }
+
+  const aggWitnessCount = await replayValuesAggregateWitnesses(z3)
+
+  return verifyProductionDecisionTable(
+    z3,
     {
       id: 'THM-VAL-01',
       kernel: 'packages/rondo-stacks/src/values.ts',
-      property: 'ParsedDecimal blank, number(0), and invalid partitions are strictly disjoint',
-      result: 'unsat-proved',
-      witnessReplayed: true,
-    },
-  ]
-}
-
-async function provePositiveEvidenceLattice(
-  z3: Context<'main'>,
-): Promise<readonly Z3TheoremRecord[]> {
-  const hasAck = z3.Bool.const('wire_has_ack')
-  const hasError = z3.Bool.const('wire_has_error')
-  const hasWarning = z3.Bool.const('wire_has_warning')
-  const isExpired = z3.Bool.const('wire_is_expired')
-  const isInvalid = z3.Bool.const('wire_is_invalid')
-
-  const confirmed = z3.And(
-    hasAck,
-    z3.Not(hasError),
-    z3.Not(hasWarning),
-    z3.Not(isExpired),
-    z3.Not(isInvalid),
-  )
-  await expectUnsat(
-    z3,
-    [confirmed, z3.Or(z3.Not(hasAck), hasError, hasWarning, isExpired, isInvalid)],
-    'THM-WIRE-01',
-  )
-  await expectSat(z3, [confirmed], 'THM-WIRE-01-SAT')
-
-  // Live replay against both jde-wire classifyMutationOutcome and rondo-stacks classifyJdeMutationOutcome
-  assertCondition(
-    classifyMutationOutcome({}).outcome === 'uncertain',
-    'jde-wire must classify {} as uncertain',
-  )
-  assertCondition(
-    classifyMutationOutcome({ foo: 1 }).outcome === 'uncertain',
-    'jde-wire must classify { foo: 1 } as uncertain',
-  )
-  assertCondition(
-    classifyMutationOutcome({ jde__status: 'SUCCESS' }).outcome === 'confirmed',
-    'jde-wire must classify explicit SUCCESS as confirmed',
-  )
-  assertCondition(
-    classifyJdeMutationOutcome({}).status === 'unknown',
-    'rondo-stacks must classify {} as unknown',
-  )
-  assertCondition(
-    classifyJdeMutationOutcome({ foo: 1 }).status === 'unknown',
-    'rondo-stacks must classify { foo: 1 } as unknown',
-  )
-  assertCondition(
-    classifyJdeMutationOutcome({ jde__status: 'SUCCESS' }).status === 'success',
-    'rondo-stacks must classify explicit SUCCESS as success',
-  )
-  assertCondition(
-    classifyJdeMutationOutcome({ jde__status: 'WARNING' }).status === 'unknown',
-    'rondo-stacks must classify WARNING as unknown',
-  )
-  assertCondition(
-    classifyJdeMutationOutcome({ jde__status: 'ERROR' }).status === 'failure',
-    'rondo-stacks must classify ERROR as failure',
-  )
-
-  return [
-    {
-      id: 'THM-WIRE-01',
-      kernel: 'packages/jde-wire/src/reply.ts',
       property:
-        'confirmed mutation outcome requires explicit positive ack with zero error, warning, expired, or invalid signals',
-      result: 'unsat-proved',
-      witnessReplayed: true,
+        'ParsedDecimal blank, number(0), formatted-currency, and invalid partitions are strictly disjoint and aggregate skips blanks/invalids',
+      rows,
+      declareVars: (ctx) => ({
+        inputClass: ctx.Int.const('val_cls'),
+        allowFormatted: ctx.Bool.const('val_fmt'),
+        kindCode: ctx.Int.const('val_kind'),
+        isZero: ctx.Bool.const('val_zero'),
+      }),
+      encodeRow: (ctx, v, r) =>
+        ctx.And(
+          v.inputClass.eq(r.inputClass),
+          v.allowFormatted.eq(r.allowFormatted),
+          v.kindCode.eq(r.kindCode),
+          v.isZero.eq(r.isZero),
+        ),
+      unsafePredicate: (ctx, v) =>
+        ctx.Or(
+          ctx.And(v.inputClass.eq(0), v.kindCode.neq(PARSED_KIND_CODE.blank)),
+          ctx.And(
+            v.inputClass.eq(1),
+            ctx.Or(v.kindCode.neq(PARSED_KIND_CODE.number), ctx.Not(v.isZero)),
+          ),
+          ctx.And(v.inputClass.eq(2), v.kindCode.neq(PARSED_KIND_CODE.number)),
+          ctx.And(
+            v.inputClass.eq(3),
+            ctx.Not(v.allowFormatted),
+            v.kindCode.neq(PARSED_KIND_CODE.invalid),
+          ),
+          ctx.And(v.inputClass.eq(3), v.allowFormatted, v.kindCode.neq(PARSED_KIND_CODE.number)),
+          ctx.And(v.inputClass.eq(4), v.kindCode.neq(PARSED_KIND_CODE.invalid)),
+        ),
+      reachability: [
+        {
+          name: 'blank-reachable',
+          predicate: (_ctx, v) => v.kindCode.eq(PARSED_KIND_CODE.blank),
+          verifyModel: (model, v) => {
+            assertCondition(!readModelBool(model, v.isZero), 'blank must never be numeric zero')
+          },
+        },
+        {
+          name: 'zero-number-reachable',
+          predicate: (ctx, v) => ctx.And(v.kindCode.eq(PARSED_KIND_CODE.number), v.isZero),
+          verifyModel: (model, v) => {
+            assertCondition(
+              readModelInt(model, v.inputClass) === 1,
+              'zero must come from zero class',
+            )
+          },
+        },
+        {
+          name: 'invalid-reachable',
+          predicate: (_ctx, v) => v.kindCode.eq(PARSED_KIND_CODE.invalid),
+          verifyModel: (model, v) => {
+            const cls = readModelInt(model, v.inputClass)
+            assertCondition(
+              cls === 3 || cls === 4,
+              'invalid must come from unformatted or invalid class',
+            )
+          },
+        },
+      ],
     },
-  ]
+    aggWitnessCount,
+  )
 }
 
-async function proveGridAndEnvelopeSafety(
-  z3: Context<'main'>,
-): Promise<readonly Z3TheoremRecord[]> {
-  const isSuccess = z3.Bool.const('grid_is_success')
-  const moreRecords = z3.Bool.const('grid_more_records')
-  const recordsMismatch = z3.Bool.const('grid_records_mismatch')
-  const hasForms = z3.Bool.const('grid_has_forms')
-  const hasSr1Forms = z3.Bool.const('grid_has_sr1_forms')
-  const hasRootForms = z3.Bool.const('grid_has_root_forms')
-  const sr1Ack = z3.Bool.const('grid_sr1_ack')
-  const rootAck = z3.Bool.const('grid_root_ack')
-  const hasExplicitSuccess = z3.Bool.const('grid_explicit_success')
+const ENVELOPE_SHAPES = [
+  'empty',
+  'bare-message',
+  'unrecognized',
+  'explicit-success',
+  'sr1-form-ack',
+  'root-form-ack',
+  'root-form-ack-with-success',
+] as const
 
-  const hasAnyForms = z3.Implies(z3.Or(hasSr1Forms, hasRootForms), hasForms)
-  const isComplete = z3.And(isSuccess, z3.Not(moreRecords), z3.Not(recordsMismatch))
-  const formlessAck = z3.And(isComplete, z3.Not(hasForms), hasExplicitSuccess)
-  const formsValid = z3.And(
-    z3.Implies(hasSr1Forms, sr1Ack),
-    z3.Implies(hasRootForms, rootAck),
-    z3.Or(hasSr1Forms, z3.And(hasRootForms, hasExplicitSuccess)),
-  )
-  const ackConfirmed = z3.Or(formlessAck, z3.And(isComplete, hasForms, formsValid))
+const WIRE_OUTCOME_CODE: Readonly<Record<JdeMutationOutcomeStatus, number>> = {
+  confirmed: 0,
+  rejected: 1,
+  uncertain: 2,
+}
 
-  await expectUnsat(
-    z3,
-    [
-      hasAnyForms,
-      ackConfirmed,
-      z3.Or(
-        z3.Not(isSuccess),
-        moreRecords,
-        recordsMismatch,
-        z3.And(z3.Not(hasExplicitSuccess), z3.Not(hasSr1Forms)),
-        z3.And(hasSr1Forms, z3.Not(sr1Ack)),
-        z3.And(hasRootForms, z3.Not(rootAck)),
-      ),
-    ],
-    'THM-GRID-01',
-  )
-  await expectSat(z3, [hasAnyForms, ackConfirmed], 'THM-GRID-01-SAT')
+const STACKS_STATUS_CODE: Readonly<Record<JdeOutcomeStatus, number>> = {
+  success: 0,
+  failure: 1,
+  unknown: 2,
+}
 
-  // Live replay against extractJdeGridRows, isCompleteEnvelope, isMutationAck, isNamedFormAck
-  let threwTruncated = false
-  try {
-    extractJdeGridRows(
-      {
-        jde__status: 'SUCCESS',
-        data: { gridData: { summary: { records: 2, moreRecords: false }, rowset: [{ a: 1 }] } },
-      },
-      [],
-    )
-  } catch (caught: unknown) {
-    threwTruncated = caught instanceof RangeError
+function buildWireEnvelope(
+  shape: (typeof ENVELOPE_SHAPES)[number],
+  hasError: boolean,
+  hasWarning: boolean,
+  isExpired: boolean,
+  isTruncated: boolean,
+): Record<string, unknown> {
+  const envelope: Record<string, unknown> = {}
+  switch (shape) {
+    case 'empty':
+      break
+    case 'bare-message':
+      envelope['message'] = 'Info note'
+      break
+    case 'unrecognized':
+      envelope['foo'] = 1
+      break
+    case 'explicit-success':
+      envelope['jde__status'] = 'SUCCESS'
+      break
+    case 'sr1-form-ack':
+      envelope['ServiceRequest1'] = { forms: [{ fs_P4114_W4114A: { errors: [] } }] }
+      break
+    case 'root-form-ack':
+      envelope['forms'] = [{ fs_P4114_W4114A: { errors: [] } }]
+      break
+    case 'root-form-ack-with-success':
+      envelope['jde__status'] = 'SUCCESS'
+      envelope['forms'] = [{ fs_P4114_W4114A: { errors: [] } }]
+      break
   }
-  assertCondition(threwTruncated, 'extractJdeGridRows must reject summary.records mismatch')
-  assertCondition(
-    !isCompleteEnvelope({ jde__status: 'SUCCESS', moreRecords: true }),
-    'isCompleteEnvelope must reject moreRecords: true',
-  )
-  assertCondition(
-    !isMutationAck({ forms: [{ fs_P4114_W4114A: { errors: [] } }] }),
-    'unwrapped root forms without explicit SUCCESS must never confirm',
-  )
-  assertCondition(
-    isMutationAck({ jde__status: 'SUCCESS', forms: [{ fs_P4114_W4114A: { errors: [] } }] }),
-    'root forms with explicit SUCCESS must confirm',
-  )
-  assertCondition(
-    !isMutationAck({ ServiceRequest1: { forms: [{ fs_P4114_W4114A: { errors: '' } }] } }),
-    'non-array empty string errors must never confirm',
-  )
-  assertCondition(
-    !isNamedFormAck(
-      {
-        ServiceRequest1: { forms: [{ fs_P4114_W4114A: { errors: [] } }] },
-        forms: [{ fs_OTHER: { errors: [] } }],
-      },
-      'fs_P4114_W4114A',
-    ),
-    'mismatched root forms must block isNamedFormAck even when ServiceRequest1.forms matches',
-  )
+  if (hasError) {
+    envelope['errors'] = ['Business error']
+  }
+  if (hasWarning) {
+    envelope['warnings'] = ['Business warning']
+  }
+  if (isExpired) {
+    envelope['message'] = 'JAS session is invalid'
+  }
+  if (isTruncated) {
+    envelope['moreRecords'] = true
+  }
+  return envelope
+}
 
-  return [
+async function provePositiveEvidenceLattice(z3: Context<'main'>): Promise<Z3TheoremRecord> {
+  const effects: readonly JdeOperationEffect[] = ['read', 'mutation']
+  const rows: {
+    readonly isMutation: boolean
+    readonly shapeIdx: number
+    readonly hasError: boolean
+    readonly hasWarning: boolean
+    readonly isExpired: boolean
+    readonly isTruncated: boolean
+    readonly wireOutcomeCode: number
+    readonly stacksStatusCode: number
+  }[] = []
+
+  for (const effect of effects) {
+    for (let shapeIdx = 0; shapeIdx < ENVELOPE_SHAPES.length; shapeIdx += 1) {
+      const shape = ENVELOPE_SHAPES[shapeIdx] ?? 'empty'
+      for (const hasError of [false, true]) {
+        for (const hasWarning of [false, true]) {
+          for (const isExpired of [false, true]) {
+            for (const isTruncated of [false, true]) {
+              const reply = buildWireEnvelope(shape, hasError, hasWarning, isExpired, isTruncated)
+              const wire = classifyOutcome(reply, effect)
+              const stacks =
+                effect === 'mutation'
+                  ? classifyJdeMutationOutcome(reply)
+                  : classifyJdeOutcome(reply)
+              rows.push({
+                isMutation: effect === 'mutation',
+                shapeIdx,
+                hasError,
+                hasWarning,
+                isExpired,
+                isTruncated,
+                wireOutcomeCode: WIRE_OUTCOME_CODE[wire.outcome],
+                stacksStatusCode: STACKS_STATUS_CODE[stacks.status],
+              })
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return verifyProductionDecisionTable(z3, {
+    id: 'THM-WIRE-01',
+    kernel: 'packages/jde-wire/src/reply.ts',
+    property:
+      'confirmed mutation outcome requires positive ack without error, warning, expiry, or truncation, and rondo-stacks adapter preserves total outcome parity',
+    rows,
+    declareVars: (ctx) => ({
+      isMutation: ctx.Bool.const('wire_is_mut'),
+      shapeIdx: ctx.Int.const('wire_shape'),
+      hasError: ctx.Bool.const('wire_err'),
+      hasWarning: ctx.Bool.const('wire_warn'),
+      isExpired: ctx.Bool.const('wire_exp'),
+      isTruncated: ctx.Bool.const('wire_trunc'),
+      wireOutcomeCode: ctx.Int.const('wire_out'),
+      stacksStatusCode: ctx.Int.const('wire_stacks'),
+    }),
+    encodeRow: (ctx, v, r) =>
+      ctx.And(
+        v.isMutation.eq(r.isMutation),
+        v.shapeIdx.eq(r.shapeIdx),
+        v.hasError.eq(r.hasError),
+        v.hasWarning.eq(r.hasWarning),
+        v.isExpired.eq(r.isExpired),
+        v.isTruncated.eq(r.isTruncated),
+        v.wireOutcomeCode.eq(r.wireOutcomeCode),
+        v.stacksStatusCode.eq(r.stacksStatusCode),
+      ),
+    unsafePredicate: (ctx, v) => {
+      const lacksMutationAck = ctx.Or(
+        v.shapeIdx.eq(0),
+        v.shapeIdx.eq(1),
+        v.shapeIdx.eq(2),
+        v.shapeIdx.eq(5),
+      )
+      const lacksReadPayload = ctx.And(
+        ctx.Or(v.shapeIdx.eq(0), v.shapeIdx.eq(1)),
+        ctx.Not(v.isTruncated),
+      )
+      const unsafeMutationConfirm = ctx.And(
+        v.isMutation,
+        v.wireOutcomeCode.eq(WIRE_OUTCOME_CODE.confirmed),
+        ctx.Or(v.hasError, v.hasWarning, v.isExpired, v.isTruncated, lacksMutationAck),
+      )
+      const unsafeReadConfirm = ctx.And(
+        ctx.Not(v.isMutation),
+        v.wireOutcomeCode.eq(WIRE_OUTCOME_CODE.confirmed),
+        ctx.Or(v.hasError, v.hasWarning, v.isExpired, lacksReadPayload),
+      )
+      const adapterDivergence = v.wireOutcomeCode.neq(v.stacksStatusCode)
+      return ctx.Or(unsafeMutationConfirm, unsafeReadConfirm, adapterDivergence)
+    },
+    reachability: [
+      {
+        name: 'mutation-confirmed',
+        predicate: (ctx, v) =>
+          ctx.And(v.isMutation, v.wireOutcomeCode.eq(WIRE_OUTCOME_CODE.confirmed)),
+        verifyModel: (model, v) => {
+          assertCondition(
+            !readModelBool(model, v.isTruncated),
+            'confirmed mutation cannot be truncated',
+          )
+          assertCondition(
+            readModelInt(model, v.stacksStatusCode) === STACKS_STATUS_CODE.success,
+            'rondo-stacks must map confirmed to success',
+          )
+        },
+      },
+      {
+        name: 'mutation-rejected',
+        predicate: (ctx, v) =>
+          ctx.And(v.isMutation, v.wireOutcomeCode.eq(WIRE_OUTCOME_CODE.rejected)),
+        verifyModel: (model, v) => {
+          assertCondition(readModelBool(model, v.hasError), 'rejected mutation must have error')
+        },
+      },
+      {
+        name: 'mutation-uncertain',
+        predicate: (ctx, v) =>
+          ctx.And(v.isMutation, v.wireOutcomeCode.eq(WIRE_OUTCOME_CODE.uncertain)),
+        verifyModel: (model, v) => {
+          assertCondition(
+            readModelInt(model, v.stacksStatusCode) === STACKS_STATUS_CODE.unknown,
+            'rondo-stacks must map uncertain to unknown',
+          )
+        },
+      },
+      {
+        name: 'read-confirmed',
+        predicate: (ctx, v) =>
+          ctx.And(ctx.Not(v.isMutation), v.wireOutcomeCode.eq(WIRE_OUTCOME_CODE.confirmed)),
+        verifyModel: (model, v) => {
+          assertCondition(!readModelBool(model, v.hasError), 'confirmed read cannot have error')
+        },
+      },
+    ],
+  })
+}
+
+const SR1_FORM_STATES = ['none', 'ack', 'bad-errors', 'empty'] as const
+const ROOT_FORM_STATES = ['none', 'ack', 'bad-errors', 'other-form'] as const
+
+function buildGridEnvelope(
+  hasExplicitSuccess: boolean,
+  hasError: boolean,
+  moreRecords: boolean,
+  recordsMismatch: boolean,
+  sr1State: (typeof SR1_FORM_STATES)[number],
+  rootState: (typeof ROOT_FORM_STATES)[number],
+): Record<string, unknown> {
+  const reply: Record<string, unknown> = {}
+  if (hasExplicitSuccess) {
+    reply['jde__status'] = 'SUCCESS'
+  }
+  if (hasError) {
+    reply['errors'] = ['Failure']
+  }
+  if (moreRecords) {
+    reply['moreRecords'] = true
+  }
+  if (recordsMismatch) {
+    reply['data'] = {
+      gridData: { summary: { records: 2, moreRecords: false }, rowset: [{ a: 1 }] },
+    }
+  }
+  if (sr1State === 'ack') {
+    reply['ServiceRequest1'] = { forms: [{ fs_P4114_W4114A: { errors: [] } }] }
+  } else if (sr1State === 'bad-errors') {
+    reply['ServiceRequest1'] = { forms: [{ fs_P4114_W4114A: { errors: '' } }] }
+  } else if (sr1State === 'empty') {
+    reply['ServiceRequest1'] = { forms: [] }
+  }
+  if (rootState === 'ack') {
+    reply['forms'] = [{ fs_P4114_W4114A: { errors: [] } }]
+  } else if (rootState === 'bad-errors') {
+    reply['forms'] = [{ fs_P4114_W4114A: { errors: '' } }]
+  } else if (rootState === 'other-form') {
+    reply['forms'] = [{ fs_OTHER: { errors: [] } }]
+  }
+  return reply
+}
+
+async function replayGridExtractWitnesses(z3: Context<'main'>): Promise<number> {
+  const mismatchWitnesses = await synthesizeAndReplayModels(z3, {
+    name: 'THM-GRID-01-MISMATCH',
+    count: 3,
+    declareVars: (ctx) => ({
+      rowCount: ctx.Int.const('grid_rows'),
+      summaryRecords: ctx.Int.const('grid_summary'),
+    }),
+    constraints: (_ctx, v) => [
+      v.rowCount.ge(0),
+      v.rowCount.le(8),
+      v.summaryRecords.ge(0),
+      v.summaryRecords.le(8),
+      v.summaryRecords.neq(v.rowCount),
+    ],
+    extractWitness: (model, v) => ({
+      rowCount: readModelInt(model, v.rowCount),
+      summaryRecords: readModelInt(model, v.summaryRecords),
+    }),
+    blockWitness: (ctx, v, w) =>
+      ctx.Or(v.rowCount.neq(w.rowCount), v.summaryRecords.neq(w.summaryRecords)),
+    replay: ({ rowCount, summaryRecords }) => {
+      const rowset = Array.from({ length: rowCount }, (_, idx) => ({ id: idx }))
+      let threw = false
+      try {
+        extractJdeGridRows(
+          {
+            jde__status: 'SUCCESS',
+            data: {
+              gridData: { summary: { records: summaryRecords, moreRecords: false }, rowset },
+            },
+          },
+          [],
+        )
+      } catch (caught: unknown) {
+        threw = caught instanceof RangeError
+      }
+      assertCondition(
+        threw,
+        `extractJdeGridRows must throw RangeError when summary.records=${summaryRecords} != rowCount=${rowCount}`,
+      )
+    },
+  })
+
+  const overflowWitnesses = await synthesizeAndReplayModels(z3, {
+    name: 'THM-GRID-01-MAXROWS',
+    count: 2,
+    declareVars: (ctx) => ({
+      rowCount: ctx.Int.const('grid_over_rows'),
+      maxRows: ctx.Int.const('grid_max_rows'),
+    }),
+    constraints: (_ctx, v) => [
+      v.maxRows.ge(0),
+      v.maxRows.le(5),
+      v.rowCount.gt(v.maxRows),
+      v.rowCount.le(8),
+    ],
+    extractWitness: (model, v) => ({
+      rowCount: readModelInt(model, v.rowCount),
+      maxRows: readModelInt(model, v.maxRows),
+    }),
+    blockWitness: (ctx, v, w) => ctx.Or(v.rowCount.neq(w.rowCount), v.maxRows.neq(w.maxRows)),
+    replay: ({ rowCount, maxRows }) => {
+      const rowset = Array.from({ length: rowCount }, (_, idx) => ({ id: idx }))
+      let threw = false
+      try {
+        extractJdeGridRows(
+          {
+            jde__status: 'SUCCESS',
+            data: { gridData: { summary: { records: rowCount, moreRecords: false }, rowset } },
+          },
+          [],
+          { maxRows },
+        )
+      } catch (caught: unknown) {
+        threw = caught instanceof RangeError
+      }
+      assertCondition(
+        threw,
+        `extractJdeGridRows must throw RangeError when rowCount=${rowCount} > maxRows=${maxRows}`,
+      )
+    },
+  })
+  return mismatchWitnesses.length + overflowWitnesses.length
+}
+
+async function proveGridAndEnvelopeSafety(z3: Context<'main'>): Promise<Z3TheoremRecord> {
+  const rows: {
+    readonly hasExplicitSuccess: boolean
+    readonly hasError: boolean
+    readonly moreRecords: boolean
+    readonly recordsMismatch: boolean
+    readonly sr1Idx: number
+    readonly rootIdx: number
+    readonly complete: boolean
+    readonly mutationAck: boolean
+    readonly namedFormAck: boolean
+  }[] = []
+
+  for (const hasExplicitSuccess of [false, true]) {
+    for (const hasError of [false, true]) {
+      for (const moreRecords of [false, true]) {
+        for (const recordsMismatch of [false, true]) {
+          for (let sr1Idx = 0; sr1Idx < SR1_FORM_STATES.length; sr1Idx += 1) {
+            const sr1State = SR1_FORM_STATES[sr1Idx] ?? 'none'
+            for (let rootIdx = 0; rootIdx < ROOT_FORM_STATES.length; rootIdx += 1) {
+              const rootState = ROOT_FORM_STATES[rootIdx] ?? 'none'
+              const reply = buildGridEnvelope(
+                hasExplicitSuccess,
+                hasError,
+                moreRecords,
+                recordsMismatch,
+                sr1State,
+                rootState,
+              )
+              rows.push({
+                hasExplicitSuccess,
+                hasError,
+                moreRecords,
+                recordsMismatch,
+                sr1Idx,
+                rootIdx,
+                complete: isCompleteEnvelope(reply),
+                mutationAck: isMutationAck(reply),
+                namedFormAck: isNamedFormAck(reply, 'fs_P4114_W4114A'),
+              })
+            }
+          }
+        }
+      }
+    }
+  }
+
+  const gridWitnessCount = await replayGridExtractWitnesses(z3)
+
+  return verifyProductionDecisionTable(
+    z3,
     {
       id: 'THM-GRID-01',
       kernel: 'packages/jde-wire/src/grid.ts',
       property:
-        'grid/envelope mutation ack is unreachable on failed, truncated, unacknowledged-forms, or unwrapped root-forms replies lacking explicit SUCCESS',
-      result: 'unsat-proved',
-      witnessReplayed: true,
+        'grid/envelope mutation ack and named form ack are unreachable on failed, truncated, malformed-forms, mismatched-root-forms, or unwrapped root-forms replies lacking explicit SUCCESS',
+      rows,
+      declareVars: (ctx) => ({
+        hasExplicitSuccess: ctx.Bool.const('g_succ'),
+        hasError: ctx.Bool.const('g_err'),
+        moreRecords: ctx.Bool.const('g_more'),
+        recordsMismatch: ctx.Bool.const('g_mismatch'),
+        sr1Idx: ctx.Int.const('g_sr1'),
+        rootIdx: ctx.Int.const('g_root'),
+        complete: ctx.Bool.const('g_complete'),
+        mutationAck: ctx.Bool.const('g_mut_ack'),
+        namedFormAck: ctx.Bool.const('g_named_ack'),
+      }),
+      encodeRow: (ctx, v, r) =>
+        ctx.And(
+          v.hasExplicitSuccess.eq(r.hasExplicitSuccess),
+          v.hasError.eq(r.hasError),
+          v.moreRecords.eq(r.moreRecords),
+          v.recordsMismatch.eq(r.recordsMismatch),
+          v.sr1Idx.eq(r.sr1Idx),
+          v.rootIdx.eq(r.rootIdx),
+          v.complete.eq(r.complete),
+          v.mutationAck.eq(r.mutationAck),
+          v.namedFormAck.eq(r.namedFormAck),
+        ),
+      unsafePredicate: (ctx, v) => {
+        const badEnvelope = ctx.Or(
+          v.hasError,
+          v.moreRecords,
+          v.recordsMismatch,
+          v.sr1Idx.eq(2),
+          v.sr1Idx.eq(3),
+          v.rootIdx.eq(2),
+        )
+        const unsafeMutationAck = ctx.And(
+          v.mutationAck,
+          ctx.Or(badEnvelope, ctx.And(v.sr1Idx.eq(0), ctx.Not(v.hasExplicitSuccess))),
+        )
+        const unsafeNamedAck = ctx.And(
+          v.namedFormAck,
+          ctx.Or(
+            ctx.Not(v.mutationAck),
+            ctx.And(v.sr1Idx.eq(0), v.rootIdx.neq(1)),
+            v.rootIdx.eq(3),
+          ),
+        )
+        return ctx.Or(unsafeMutationAck, unsafeNamedAck)
+      },
+      reachability: [
+        {
+          name: 'formless-success-ack',
+          predicate: (ctx, v) => ctx.And(v.sr1Idx.eq(0), v.rootIdx.eq(0), v.mutationAck),
+          verifyModel: (model, v) => {
+            assertCondition(
+              readModelBool(model, v.hasExplicitSuccess),
+              'formless ack must have explicit SUCCESS',
+            )
+          },
+        },
+        {
+          name: 'sr1-form-ack',
+          predicate: (ctx, v) => ctx.And(v.sr1Idx.eq(1), v.namedFormAck),
+          verifyModel: (model, v) => {
+            assertCondition(readModelBool(model, v.mutationAck), 'named ack implies mutation ack')
+          },
+        },
+        {
+          name: 'root-form-ack-with-success',
+          predicate: (ctx, v) => ctx.And(v.sr1Idx.eq(0), v.rootIdx.eq(1), v.namedFormAck),
+          verifyModel: (model, v) => {
+            assertCondition(
+              readModelBool(model, v.hasExplicitSuccess),
+              'root-only form ack requires explicit SUCCESS',
+            )
+          },
+        },
+      ],
     },
-  ]
+    gridWitnessCount,
+  )
 }
 
-async function proveReplyScanBoundsAndIsolation(
-  z3: Context<'main'>,
-): Promise<readonly Z3TheoremRecord[]> {
-  const depth = z3.Int.const('scan_depth')
-  const nodesVisited = z3.Int.const('scan_nodes')
-  const inGridRowset = z3.Bool.const('scan_in_grid_rowset')
-  const hasEnvelopeExpired = z3.Bool.const('scan_env_expired')
-  const hasEnvelopeWarning = z3.Bool.const('scan_env_warning')
-  const hasEnvelopeFailure = z3.Bool.const('scan_env_failure')
-  const hasRowsetTrigger = z3.Bool.const('scan_rowset_trigger')
+const REPLY_STATUS_CODE: Readonly<Record<JdeReplyStatus, number>> = {
+  ok: 0,
+  warning: 1,
+  error: 2,
+  expired: 3,
+  invalid: 4,
+}
 
-  const domain = z3.And(depth.ge(0), nodesVisited.ge(1))
-  const exceedsBounds = z3.Or(depth.gt(REPLY_DEPTH_MAX), nodesVisited.gt(REPLY_NODES_MAX))
-  const scanExpired = z3.And(z3.Not(inGridRowset), hasEnvelopeExpired)
-  const scanInvalid = exceedsBounds
-  const scanWarning = z3.And(z3.Not(inGridRowset), hasEnvelopeWarning)
-  const scanFailure = z3.And(z3.Not(inGridRowset), hasEnvelopeFailure)
-  const statusOk = z3.And(
-    z3.Not(scanExpired),
-    z3.Not(scanInvalid),
-    z3.Not(scanWarning),
-    z3.Not(scanFailure),
-  )
-  const rowsetLeak = z3.And(
-    z3.Not(exceedsBounds),
-    inGridRowset,
-    hasRowsetTrigger,
-    z3.Or(scanExpired, scanWarning, scanFailure),
-  )
-  const unsafeOk = z3.And(
-    statusOk,
-    z3.Or(
-      exceedsBounds,
-      z3.And(
-        z3.Not(inGridRowset),
-        z3.Or(hasEnvelopeExpired, hasEnvelopeWarning, hasEnvelopeFailure),
-      ),
-    ),
-  )
-
-  await expectUnsat(z3, [domain, z3.Or(unsafeOk, rowsetLeak)], 'THM-SCAN-01')
-  await expectSat(
-    z3,
-    [domain, inGridRowset, hasRowsetTrigger, z3.Not(exceedsBounds), statusOk],
-    'THM-SCAN-01-SAT-ROWSET-ISOLATION',
-  )
-  await expectSat(
-    z3,
-    [domain, exceedsBounds, scanInvalid, z3.Not(statusOk)],
-    'THM-SCAN-01-SAT-BOUNDS',
-  )
-
-  // Live replay against classifyReply, extractAisErrorMessage, isInvalidAisTokenReply, hasContinueOnErrorWarning
-  const scaryGridPayload = {
-    fs_DATABROWSE_F41021: {
-      errors: [],
-      warnings: [],
-      data: {
-        message: 'Row business message',
-        gridData: {
-          message: 'Grid business message',
-          rowset: [
-            {
-              F41021_DESC: 'Invalid Token. JAS session is invalid. Continued on error.',
-              status: 'ERROR',
-              message: 'Rowset business message',
-            },
-          ],
-        },
-      },
+async function replayReplyScanBoundaryWitnesses(z3: Context<'main'>): Promise<number> {
+  const okDepthWitnesses = await synthesizeAndReplayModels(z3, {
+    name: 'THM-SCAN-01-DEPTH-OK',
+    count: 3,
+    declareVars: (ctx) => ({ depth: ctx.Int.const('scan_ok_depth') }),
+    constraints: (_ctx, v) => [v.depth.ge(REPLY_DEPTH_MAX - 2), v.depth.le(REPLY_DEPTH_MAX)],
+    extractWitness: (model, v) => readModelInt(model, v.depth),
+    blockWitness: (_ctx, v, d) => v.depth.neq(d),
+    replay: (depth) => {
+      let nested: Record<string, unknown> = { status: 'SUCCESS' }
+      for (let i = 0; i < depth; i += 1) {
+        nested = { results: nested }
+      }
+      assertCondition(
+        classifyReply(nested).status === 'ok',
+        `depth=${depth} <= REPLY_DEPTH_MAX must remain ok`,
+      )
     },
-  }
-  assertCondition(
-    classifyReply(scaryGridPayload).status === 'ok',
-    'grid rowset/gridData scary text must never trigger envelope errors or expiry',
-  )
-  assertCondition(
-    extractAisErrorMessage(scaryGridPayload) === undefined,
-    'extractAisErrorMessage must ignore data/gridData/rowset payloads',
-  )
-  assertCondition(
-    !isInvalidAisTokenReply(scaryGridPayload),
-    'isInvalidAisTokenReply must ignore gridData/rowset payloads',
-  )
-  assertCondition(
-    !hasContinueOnErrorWarning(scaryGridPayload),
-    'hasContinueOnErrorWarning must ignore gridData/rowset payloads',
-  )
+  })
 
-  let atMaxDepth: Record<string, unknown> = { status: 'SUCCESS' }
-  for (let i = 0; i < REPLY_DEPTH_MAX; i += 1) {
-    atMaxDepth = { results: atMaxDepth }
-  }
-  assertCondition(
-    classifyReply(atMaxDepth).status === 'ok',
-    'reply at exact REPLY_DEPTH_MAX must remain ok',
-  )
-  assertCondition(
-    classifyReply({ results: atMaxDepth }).status === 'invalid',
-    'reply exceeding REPLY_DEPTH_MAX must fail closed as invalid',
-  )
+  const overDepthWitnesses = await synthesizeAndReplayModels(z3, {
+    name: 'THM-SCAN-01-DEPTH-OVER',
+    count: 3,
+    declareVars: (ctx) => ({ depth: ctx.Int.const('scan_over_depth') }),
+    constraints: (_ctx, v) => [v.depth.gt(REPLY_DEPTH_MAX), v.depth.le(REPLY_DEPTH_MAX + 4)],
+    extractWitness: (model, v) => readModelInt(model, v.depth),
+    blockWitness: (_ctx, v, d) => v.depth.neq(d),
+    replay: (depth) => {
+      let nested: Record<string, unknown> = { status: 'SUCCESS' }
+      for (let i = 0; i < depth; i += 1) {
+        nested = { results: nested }
+      }
+      assertCondition(
+        classifyReply(nested).status === 'invalid',
+        `depth=${depth} > REPLY_DEPTH_MAX must fail closed as invalid`,
+      )
+    },
+  })
 
-  const overBudgetRecord: Record<string, unknown> = {}
-  for (let i = 0; i < REPLY_NODES_MAX; i += 1) {
-    overBudgetRecord[`k${i}`] = i
-  }
-  assertCondition(
-    classifyReply(overBudgetRecord).status === 'invalid',
-    'reply exceeding REPLY_NODES_MAX own properties must fail closed as invalid',
-  )
+  const budgetWitnesses = await synthesizeAndReplayModels(z3, {
+    name: 'THM-SCAN-01-BUDGET-BOUNDARY',
+    count: 4,
+    declareVars: (ctx) => ({
+      keys: ctx.Int.const('scan_budget_keys'),
+      over: ctx.Bool.const('scan_budget_over'),
+    }),
+    constraints: (_ctx, v) => [
+      v.keys.ge(REPLY_NODES_MAX - 2),
+      v.keys.le(REPLY_NODES_MAX + 1),
+      v.over.eq(v.keys.ge(REPLY_NODES_MAX)),
+    ],
+    extractWitness: (model, v) => ({
+      keys: readModelInt(model, v.keys),
+      over: readModelBool(model, v.over),
+    }),
+    blockWitness: (_ctx, v, w) => v.keys.neq(w.keys),
+    replay: ({ keys, over }) => {
+      const record: Record<string, unknown> = {}
+      for (let i = 0; i < keys; i += 1) {
+        record[`k${i}`] = i
+      }
+      const expected: JdeReplyStatus = over ? 'invalid' : 'ok'
+      assertCondition(
+        classifyReply(record).status === expected,
+        `record with ${keys} keys (root + ${keys} entries) must classify as ${expected}`,
+      )
+    },
+  })
 
-  return [
+  return okDepthWitnesses.length + overDepthWitnesses.length + budgetWitnesses.length
+}
+
+async function proveReplyScanBoundsAndIsolation(z3: Context<'main'>): Promise<Z3TheoremRecord> {
+  const rows: {
+    readonly envExpired: boolean
+    readonly envWarning: boolean
+    readonly envFailure: boolean
+    readonly scaryRowset: boolean
+    readonly statusCode: number
+    readonly hasExtractedMsg: boolean
+    readonly tokenFlag: boolean
+    readonly continueWarnFlag: boolean
+  }[] = []
+
+  for (const envExpired of [false, true]) {
+    for (const envWarning of [false, true]) {
+      for (const envFailure of [false, true]) {
+        for (const scaryRowset of [false, true]) {
+          const payload: Record<string, unknown> = {
+            fs_DATABROWSE_F41021: {
+              errors: [],
+              warnings: [],
+              data: {
+                message: 'Row business message',
+                gridData: {
+                  message: 'Grid business message',
+                  rowset: scaryRowset
+                    ? [
+                        {
+                          F41021_DESC: 'Invalid Token. JAS session is invalid. Continued on error.',
+                          status: 'ERROR',
+                          message: 'Rowset business message',
+                        },
+                      ]
+                    : [{ F41021_DESC: 'Clean row' }],
+                },
+              },
+            },
+          }
+          if (envExpired) {
+            payload['message'] = 'JAS session is invalid'
+          }
+          if (envWarning) {
+            payload['warnings'] = ['Continued on error']
+          }
+          if (envFailure) {
+            payload['errors'] = ['Envelope failure']
+          }
+          const classified = classifyReply(payload)
+          rows.push({
+            envExpired,
+            envWarning,
+            envFailure,
+            scaryRowset,
+            statusCode: REPLY_STATUS_CODE[classified.status],
+            hasExtractedMsg: extractAisErrorMessage(payload) !== undefined,
+            tokenFlag: isInvalidAisTokenReply(payload),
+            continueWarnFlag: hasContinueOnErrorWarning(payload),
+          })
+        }
+      }
+    }
+  }
+
+  const boundaryWitnessCount = await replayReplyScanBoundaryWitnesses(z3)
+
+  return verifyProductionDecisionTable(
+    z3,
     {
       id: 'THM-SCAN-01',
       kernel: 'packages/jde-wire/src/reply-scan.ts',
       property:
         'reply scanning fails closed to invalid when exceeding REPLY_DEPTH_MAX or REPLY_NODES_MAX and isolates grid rowset/gridData business text from envelope status and token expiry',
-      result: 'unsat-proved',
-      witnessReplayed: true,
+      rows,
+      declareVars: (ctx) => ({
+        envExpired: ctx.Bool.const('sc_exp'),
+        envWarning: ctx.Bool.const('sc_warn'),
+        envFailure: ctx.Bool.const('sc_fail'),
+        scaryRowset: ctx.Bool.const('sc_rowset'),
+        statusCode: ctx.Int.const('sc_status'),
+        hasExtractedMsg: ctx.Bool.const('sc_msg'),
+        tokenFlag: ctx.Bool.const('sc_tok'),
+        continueWarnFlag: ctx.Bool.const('sc_cont'),
+      }),
+      encodeRow: (ctx, v, r) =>
+        ctx.And(
+          v.envExpired.eq(r.envExpired),
+          v.envWarning.eq(r.envWarning),
+          v.envFailure.eq(r.envFailure),
+          v.scaryRowset.eq(r.scaryRowset),
+          v.statusCode.eq(r.statusCode),
+          v.hasExtractedMsg.eq(r.hasExtractedMsg),
+          v.tokenFlag.eq(r.tokenFlag),
+          v.continueWarnFlag.eq(r.continueWarnFlag),
+        ),
+      unsafePredicate: (ctx, v) => {
+        const cleanEnv = ctx.And(
+          ctx.Not(v.envExpired),
+          ctx.Not(v.envWarning),
+          ctx.Not(v.envFailure),
+        )
+        const rowsetLeak = ctx.And(
+          cleanEnv,
+          v.scaryRowset,
+          ctx.Or(
+            v.statusCode.neq(REPLY_STATUS_CODE.ok),
+            v.hasExtractedMsg,
+            v.tokenFlag,
+            v.continueWarnFlag,
+          ),
+        )
+        const precedenceViolation = ctx.Or(
+          ctx.And(v.envExpired, v.statusCode.neq(REPLY_STATUS_CODE.expired)),
+          ctx.And(ctx.Not(v.envExpired), v.envWarning, v.statusCode.neq(REPLY_STATUS_CODE.warning)),
+          ctx.And(
+            ctx.Not(v.envExpired),
+            ctx.Not(v.envWarning),
+            v.envFailure,
+            v.statusCode.neq(REPLY_STATUS_CODE.error),
+          ),
+        )
+        return ctx.Or(rowsetLeak, precedenceViolation)
+      },
+      reachability: [
+        {
+          name: 'scary-rowset-isolated',
+          predicate: (ctx, v) => ctx.And(v.scaryRowset, v.statusCode.eq(REPLY_STATUS_CODE.ok)),
+          verifyModel: (model, v) => {
+            assertCondition(
+              !readModelBool(model, v.tokenFlag),
+              'scary rowset must not trigger tokenFlag',
+            )
+            assertCondition(
+              !readModelBool(model, v.continueWarnFlag),
+              'scary rowset must not trigger continueWarnFlag',
+            )
+          },
+        },
+        {
+          name: 'envelope-expired-precedence',
+          predicate: (ctx, v) => ctx.And(v.envExpired, v.envFailure, v.envWarning),
+          verifyModel: (model, v) => {
+            assertCondition(
+              readModelInt(model, v.statusCode) === REPLY_STATUS_CODE.expired,
+              'expired must outrank warning and error',
+            )
+          },
+        },
+      ],
     },
+    boundaryWitnessCount,
+  )
+}
+
+async function proveIdentityKeySafety(z3: Context<'main'>): Promise<Z3TheoremRecord> {
+  const idField1Samples = [
+    { blank: true, value: undefined },
+    { blank: true, value: null },
+    { blank: true, value: '   ' },
+    { blank: false, value: '001' },
+    { blank: false, value: '1' },
+    { blank: false, value: 'a|b' },
+    { blank: false, value: 'bad\uD800surrogate' },
+  ] as const
+  const idField2Samples = [
+    { blank: true, value: undefined },
+    { blank: true, value: '' },
+    { blank: false, value: 'c' },
+    { blank: false, value: 'b|c' },
+  ] as const
+
+  const idRows: {
+    readonly emptyKeys: boolean
+    readonly anyFieldBlank: boolean
+    readonly threw: boolean
+    readonly defined: boolean
+  }[] = []
+
+  for (const emptyKeys of [false, true]) {
+    for (const f1 of idField1Samples) {
+      for (const f2 of idField2Samples) {
+        let threw = false
+        let result: string | undefined
+        try {
+          result = buildRowIdentityKey(
+            { K1: f1.value, K2: f2.value },
+            emptyKeys ? [] : ['K1', 'K2'],
+          )
+        } catch {
+          threw = true
+        }
+        idRows.push({
+          emptyKeys,
+          anyFieldBlank: f1.blank || f2.blank,
+          threw,
+          defined: result !== undefined,
+        })
+      }
+    }
+  }
+  assertCondition(
+    buildRowIdentityKey({ K1: '001', K2: 'c' }, ['K1', 'K2']) !==
+      buildRowIdentityKey({ K1: '1', K2: 'c' }, ['K1', 'K2']),
+    'buildRowIdentityKey must preserve leading zeros',
+  )
+  assertCondition(
+    buildRowIdentityKey({ K1: 'a|b', K2: 'c' }, ['K1', 'K2']) !==
+      buildRowIdentityKey({ K1: 'a', K2: 'b|c' }, ['K1', 'K2']),
+    'buildRowIdentityKey must prevent delimiter collisions via encodeURIComponent',
+  )
+
+  return verifyProductionDecisionTable(z3, {
+    id: 'THM-ID-01',
+    kernel: 'packages/rondo-stacks/src/identity-key.ts',
+    property:
+      'composite row identity key rejects empty key lists or missing/blank fields, never throws on unpaired surrogates, and preserves delimiter/leading-zero injectivity',
+    rows: idRows,
+    declareVars: (ctx) => ({
+      emptyKeys: ctx.Bool.const('id_empty_keys'),
+      anyFieldBlank: ctx.Bool.const('id_blank'),
+      threw: ctx.Bool.const('id_threw'),
+      defined: ctx.Bool.const('id_defined'),
+    }),
+    encodeRow: (ctx, v, r) =>
+      ctx.And(
+        v.emptyKeys.eq(r.emptyKeys),
+        v.anyFieldBlank.eq(r.anyFieldBlank),
+        v.threw.eq(r.threw),
+        v.defined.eq(r.defined),
+      ),
+    unsafePredicate: (ctx, v) =>
+      ctx.Or(
+        v.threw,
+        ctx.And(ctx.Or(v.emptyKeys, v.anyFieldBlank), v.defined),
+        ctx.And(ctx.Not(v.emptyKeys), ctx.Not(v.anyFieldBlank), ctx.Not(v.defined)),
+      ),
+    reachability: [
+      {
+        name: 'valid-identity-key',
+        predicate: (_ctx, v) => v.defined,
+        verifyModel: (model, v) => {
+          assertCondition(
+            !readModelBool(model, v.anyFieldBlank),
+            'defined key cannot have blank field',
+          )
+        },
+      },
+      {
+        name: 'blank-field-rejected',
+        predicate: (ctx, v) => ctx.And(ctx.Not(v.emptyKeys), v.anyFieldBlank),
+        verifyModel: (model, v) => {
+          assertCondition(!readModelBool(model, v.defined), 'blank field must yield undefined')
+        },
+      },
+    ],
+  })
+}
+
+async function proveScopeKeySafety(z3: Context<'main'>): Promise<Z3TheoremRecord> {
+  const scopeRows: {
+    readonly branchVerifiedInput: boolean
+    readonly verifiedObserved: boolean
+    readonly keyNonEmpty: boolean
+    readonly threw: boolean
+    readonly selfMatch: boolean
+    readonly blankStoredMatch: boolean
+  }[] = []
+
+  const envs = [undefined, 'jdv920'] as const
+  const users = [undefined, '00123', 'a|b'] as const
+  const branches = [undefined, '  ', UNSPECIFIED_BRANCH_PLANT, '00030', '30'] as const
+  const docs = [undefined, ' ', 'doc-1', 'bad\uD800doc'] as const
+
+  for (const environment of envs) {
+    for (const userId of users) {
+      for (const branchPlant of branches) {
+        for (const docScope of docs) {
+          const trimmedBranch = (branchPlant ?? '').trim()
+          const branchVerifiedInput =
+            trimmedBranch !== '' && trimmedBranch !== UNSPECIFIED_BRANCH_PLANT
+          let threw = false
+          let key = ''
+          let verifiedObserved = false
+          let selfMatch = false
+          let blankStoredMatch = false
+          try {
+            const scope = resolveStackScope({
+              environment,
+              userId,
+              branchPlant,
+              stackId: 'stack-1',
+              docScope,
+            })
+            verifiedObserved = hasVerifiedBranchPlant(scope)
+            key = buildStackScopeKey(scope)
+            selfMatch = matchesStackScope(key, key)
+            blankStoredMatch = matchesStackScope(undefined, key) || matchesStackScope('  ', key)
+          } catch {
+            threw = true
+          }
+          scopeRows.push({
+            branchVerifiedInput,
+            verifiedObserved,
+            keyNonEmpty: key.length > 0,
+            threw,
+            selfMatch,
+            blankStoredMatch,
+          })
+        }
+      }
+    }
+  }
+  assertCondition(
+    buildStackScopeKey(
+      resolveStackScope({ environment: 'JDV', userId: '001', branchPlant: '00030', stackId: 's' }),
+    ) !==
+      buildStackScopeKey(
+        resolveStackScope({ environment: 'JDV', userId: '1', branchPlant: '30', stackId: 's' }),
+      ),
+    'buildStackScopeKey must preserve leading zeros',
+  )
+  assertCondition(
+    buildStackScopeKey(
+      resolveStackScope({ environment: 'JDV', userId: 'a|b', branchPlant: 'c', stackId: 's' }),
+    ) !==
+      buildStackScopeKey(
+        resolveStackScope({ environment: 'JDV', userId: 'a', branchPlant: 'b|c', stackId: 's' }),
+      ),
+    'buildStackScopeKey must prevent delimiter collisions',
+  )
+
+  return verifyProductionDecisionTable(z3, {
+    id: 'THM-SCOPE-01',
+    kernel: 'packages/rondo-stacks/src/scope-key.ts',
+    property:
+      'scope key encoding is total across unpaired surrogates, rejects placeholder branch/plant in hasVerifiedBranchPlant, and refuses blank stored keys in matchesStackScope',
+    rows: scopeRows,
+    declareVars: (ctx) => ({
+      branchVerifiedInput: ctx.Bool.const('sk_br_in'),
+      verifiedObserved: ctx.Bool.const('sk_br_obs'),
+      keyNonEmpty: ctx.Bool.const('sk_nonempty'),
+      threw: ctx.Bool.const('sk_threw'),
+      selfMatch: ctx.Bool.const('sk_self'),
+      blankStoredMatch: ctx.Bool.const('sk_blank_match'),
+    }),
+    encodeRow: (ctx, v, r) =>
+      ctx.And(
+        v.branchVerifiedInput.eq(r.branchVerifiedInput),
+        v.verifiedObserved.eq(r.verifiedObserved),
+        v.keyNonEmpty.eq(r.keyNonEmpty),
+        v.threw.eq(r.threw),
+        v.selfMatch.eq(r.selfMatch),
+        v.blankStoredMatch.eq(r.blankStoredMatch),
+      ),
+    unsafePredicate: (ctx, v) =>
+      ctx.Or(
+        v.threw,
+        ctx.Not(v.keyNonEmpty),
+        ctx.Not(v.selfMatch),
+        v.blankStoredMatch,
+        v.branchVerifiedInput.neq(v.verifiedObserved),
+      ),
+    reachability: [
+      {
+        name: 'verified-branch-scope',
+        predicate: (_ctx, v) => v.verifiedObserved,
+        verifyModel: (model, v) => {
+          assertCondition(readModelBool(model, v.selfMatch), 'verified scope must self-match')
+        },
+      },
+      {
+        name: 'unverified-placeholder-branch',
+        predicate: (ctx, v) => ctx.Not(v.verifiedObserved),
+        verifyModel: (model, v) => {
+          assertCondition(
+            !readModelBool(model, v.branchVerifiedInput),
+            'unverified branch must correspond to blank or placeholder input',
+          )
+        },
+      },
+    ],
+  })
+}
+
+export async function runAllVerificationTheorems(
+  z3: Context<'main'>,
+): Promise<readonly Z3TheoremRecord[]> {
+  const theorems: Z3TheoremRecord[] = [
+    await proveDurableEffectsClaim(z3),
+    await proveDurableEffectsSettle(z3),
+    await proveDurableEffectsClear(z3),
+    ...(await proveCompareEvidenceSafety(z3)),
+    ...(await proveFieldRulesSafety(z3)),
+    await proveValuesSafety(z3),
+    await provePositiveEvidenceLattice(z3),
+    await proveGridAndEnvelopeSafety(z3),
+    await proveReplyScanBoundsAndIsolation(z3),
+    await proveIdentityKeySafety(z3),
+    await proveScopeKeySafety(z3),
   ]
+  return theorems.sort((a, b) => a.id.localeCompare(b.id))
 }
 
 async function main(): Promise<void> {
@@ -707,23 +2163,20 @@ async function main(): Promise<void> {
   const { Context } = await init()
   const z3 = Context('main')
 
-  const theorems: Z3TheoremRecord[] = [
-    ...(await proveDurableEffectsSafety(z3)),
-    ...(await proveCompareEvidenceSafety(z3)),
-    ...(await proveFieldRulesAndValues(z3)),
-    ...(await proveGridAndEnvelopeSafety(z3)),
-    ...(await provePositiveEvidenceLattice(z3)),
-    ...(await proveReplyScanBoundsAndIsolation(z3)),
-  ].sort((a, b) => a.id.localeCompare(b.id))
+  const theorems = await runAllVerificationTheorems(z3)
 
   let existingEquivalenceProofs: readonly Z3EquivalenceProof[] = []
   if (existsSync(PROOFS_PATH)) {
     const existing = JSON.parse(readFileSync(PROOFS_PATH, 'utf8')) as Partial<Z3ProofsManifest>
     existingEquivalenceProofs = existing.equivalenceProofs ?? []
   }
+  const eqErrors = validateEquivalenceProofEntries(existingEquivalenceProofs, ROOT)
+  if (eqErrors.length > 0) {
+    throw new Error(`Invalid equivalenceProofs in ${PROOFS_PATH}:\n${eqErrors.join('\n')}`)
+  }
 
   const nextManifest: Z3ProofsManifest = {
-    version: 1,
+    version: 2,
     solver: 'z3-solver',
     theorems,
     equivalenceProofs: [...existingEquivalenceProofs].sort((a, b) =>
@@ -735,21 +2188,24 @@ async function main(): Promise<void> {
     mkdirSync(dirname(PROOFS_PATH), { recursive: true })
     writeFileSync(PROOFS_PATH, `${JSON.stringify(nextManifest, null, 2)}\n`)
   } else {
-    const committed = JSON.parse(readFileSync(PROOFS_PATH, 'utf8')) as Z3ProofsManifest
-    const committedIds = committed.theorems.map((t) => t.id).sort()
-    const currentIds = theorems.map((t) => t.id).sort()
-    if (JSON.stringify(committedIds) !== JSON.stringify(currentIds)) {
-      throw new Error(
-        `docs/verifiability/z3-proofs.json theorem list drifted (${committedIds.join(', ')} vs ${currentIds.join(', ')}). Re-run with --update.`,
-      )
+    const committedRaw = readFileSync(PROOFS_PATH, 'utf8')
+    const driftErrors = validateCommittedManifest(committedRaw, nextManifest, ROOT)
+    if (driftErrors.length > 0) {
+      throw new Error(driftErrors.join('\n'))
     }
   }
 
+  let totalRows = 0
+  let totalWitnesses = 0
   for (const t of theorems) {
-    process.stdout.write(`PROVED (UNSAT) [${t.id}] ${t.kernel}: ${t.property}\n`)
+    totalRows += t.observedRows
+    totalWitnesses += t.synthesizedWitnesses
+    process.stdout.write(
+      `PROVED (${t.safetyVerdict.toUpperCase()}/${t.reachabilityVerdict.toUpperCase()}) [${t.id}] ${t.kernel} (${t.observedRows} prod rows, ${t.synthesizedWitnesses} Z3 witnesses): ${t.property}\n`,
+    )
   }
   process.stdout.write(
-    `Z3 SMT verification passed: ${theorems.length} theorem(s) proved UNSAT with live TS witness replay, ${nextManifest.equivalenceProofs.length} certified equivalence proof(s).\n`,
+    `Z3 SMT implementation-bound verification passed: ${theorems.length} theorem(s) across ${totalRows} live production decision rows and ${totalWitnesses} extracted Z3 witnesses, ${nextManifest.equivalenceProofs.length} certified equivalence proof(s).\n`,
   )
 }
 
