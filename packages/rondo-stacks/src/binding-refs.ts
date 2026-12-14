@@ -16,6 +16,7 @@ export type TemplateTokenRef =
   | { readonly kind: 'user'; readonly path: string }
   | { readonly kind: 'response'; readonly path: string }
   | { readonly kind: 'step'; readonly path: string }
+  | { readonly kind: 'derived'; readonly name: string }
   | { readonly kind: 'tag'; readonly key: string }
   | { readonly kind: 'tagQuality'; readonly key: string }
 
@@ -48,6 +49,9 @@ export function classifyTemplateToken(rawToken: string): TemplateTokenRef {
   if (rawToken.startsWith('step.')) {
     return { kind: 'step', path: rawToken.slice('step.'.length) }
   }
+  if (rawToken.startsWith('derived.')) {
+    return { kind: 'derived', name: rawToken.slice('derived.'.length) }
+  }
   if (rawToken.startsWith('tag.')) {
     return { kind: 'tag', key: rawToken.slice('tag.'.length) }
   }
@@ -75,8 +79,11 @@ function extractSimpleObjectExprRef(
   if ('$state' in expr) {
     return { kind: 'state', path: expr.$state, rootKey: rootStateKeyOf(expr.$state) }
   }
-  if ('$count' in expr) {
+  if ('$count' in expr && typeof expr.$count === 'string') {
     return { kind: 'state', path: expr.$count, rootKey: rootStateKeyOf(expr.$count) }
+  }
+  if ('$derived' in expr) {
+    return { kind: 'derived', name: expr.$derived }
   }
   if ('$item' in expr) {
     return { kind: 'item', path: expr.$item }
@@ -99,6 +106,33 @@ function extractSimpleObjectExprRef(
   return undefined
 }
 
+function extractCollectionExprRefs(
+  expr: Exclude<BindingExpr, string | number | boolean | null>,
+): readonly TemplateTokenRef[] {
+  if ('$count' in expr && typeof expr.$count === 'object') {
+    return [
+      { kind: 'state', path: expr.$count.from, rootKey: rootStateKeyOf(expr.$count.from) },
+      ...extractPredicateExprRefs(expr.$count.where),
+    ]
+  }
+  if ('$sum' in expr) {
+    return [
+      { kind: 'state', path: expr.$sum.from, rootKey: rootStateKeyOf(expr.$sum.from) },
+      ...extractPredicateExprRefs(expr.$sum.where),
+    ]
+  }
+  if ('$find' in expr) {
+    return [
+      { kind: 'state', path: expr.$find.from, rootKey: rootStateKeyOf(expr.$find.from) },
+      ...extractPredicateExprRefs(expr.$find.where),
+    ]
+  }
+  if ('$math' in expr) {
+    return [...extractBindingExprRefs(expr.$math.left), ...extractBindingExprRefs(expr.$math.right)]
+  }
+  return []
+}
+
 /** Extracts normalized references from any `PredicateExpr` (recursing into `and`/`or`/`not` and operands). */
 export function extractPredicateExprRefs(
   pred: PredicateExpr | undefined,
@@ -117,6 +151,12 @@ export function extractPredicateExprRefs(
   }
   if ('value' in pred) {
     return extractBindingExprRefs(pred.value)
+  }
+  if ('from' in pred) {
+    return [
+      { kind: 'state', path: pred.from, rootKey: rootStateKeyOf(pred.from) },
+      ...extractPredicateExprRefs(pred.where),
+    ]
   }
   switch (pred.op) {
     case 'tagGood':
@@ -153,5 +193,5 @@ export function extractBindingExprRefs(expr: BindingExpr | undefined): readonly 
       ...extractBindingExprRefs(expr.whenFalse),
     ]
   }
-  return []
+  return extractCollectionExprRefs(expr)
 }

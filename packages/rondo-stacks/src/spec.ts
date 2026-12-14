@@ -137,7 +137,33 @@ export type BindingExpr =
   | { readonly $user: UserBindingField }
   | { readonly $item: string }
   | { readonly $template: string }
-  | { readonly $count: string }
+  | {
+      readonly $count:
+        | string
+        | { readonly from: string; readonly where?: PredicateExpr | undefined }
+    }
+  | {
+      readonly $sum: {
+        readonly from: string
+        readonly field: string
+        readonly where?: PredicateExpr | undefined
+      }
+    }
+  | {
+      readonly $find: {
+        readonly from: string
+        readonly where: PredicateExpr
+        readonly field?: string | undefined
+      }
+    }
+  | {
+      readonly $math: {
+        readonly op: 'add' | 'sub' | 'mul' | 'div'
+        readonly left: BindingExpr
+        readonly right: BindingExpr
+      }
+    }
+  | { readonly $derived: string }
   | { readonly $today: TodayExprSpec }
   | { readonly $tag: string }
   | { readonly $tagQuality: string }
@@ -165,6 +191,7 @@ export type PredicateExpr =
     }
   | { readonly op: 'in'; readonly value: BindingExpr; readonly list: readonly LiteralValue[] }
   | { readonly op: 'empty' | 'nonEmpty'; readonly value: BindingExpr }
+  | { readonly op: 'some' | 'every'; readonly from: string; readonly where: PredicateExpr }
   | { readonly op: 'hasRole'; readonly role: string }
   | { readonly op: 'tagGood'; readonly tag: string }
   | { readonly op: 'and' | 'or'; readonly clauses: readonly PredicateExpr[] }
@@ -427,6 +454,8 @@ export interface FormFieldSpec {
   /** Optional state path holding a dynamic unit of measure for `quantity` fields. */
   readonly unitKey?: string | undefined
   readonly required?: boolean | undefined
+  /** Dynamic requiredness predicate evaluated against session/row context. */
+  readonly requiredWhen?: PredicateExpr | undefined
   /** Column span inside a 2-column form (`2` spans full width). */
   readonly colSpan?: 1 | 2 | undefined
   readonly maxLength?: number | undefined
@@ -438,6 +467,10 @@ export interface FormFieldSpec {
   readonly metadataSource?: 'jde' | 'inferred' | undefined
   readonly min?: number | undefined
   readonly max?: number | undefined
+  /** Dynamic numeric minimum bound evaluated against session/row context. */
+  readonly minExpr?: BindingExpr | undefined
+  /** Dynamic numeric maximum bound evaluated against session/row context. */
+  readonly maxExpr?: BindingExpr | undefined
   readonly step?: number | undefined
   readonly rows?: number | undefined
   readonly disabled?: PredicateExpr | undefined
@@ -450,6 +483,8 @@ export interface FormValidationRule {
   readonly id: string
   /** Optional state key to attach the inline error to; omit for a form-level validation banner. */
   readonly fieldKey?: string | undefined
+  /** `'block'` (default) prevents submission; `'warn'` requires explicit operator confirmation. */
+  readonly severity?: 'block' | 'warn' | undefined
   /** Rule triggers a validation error whenever this predicate evaluates to true. */
   readonly when: PredicateExpr
   readonly message: BindingExpr
@@ -492,8 +527,11 @@ export interface TableColumnSpec {
   readonly editOptions?: readonly SelectOptionSpec[] | undefined
   /** Declarative inline validation rules enforced on editable grid cells and before bulk/repeating posts. */
   readonly required?: boolean | undefined
+  readonly requiredWhen?: PredicateExpr | undefined
   readonly min?: number | undefined
   readonly max?: number | undefined
+  readonly minExpr?: BindingExpr | undefined
+  readonly maxExpr?: BindingExpr | undefined
   readonly maxLength?: number | undefined
   readonly pattern?: string | undefined
 }
@@ -938,6 +976,8 @@ export interface StackSpec {
   /** Optional Ignition Perspective OPC-UA / PLC tag declarations for `ignition` targets. */
   readonly tags?: Readonly<Record<string, TagBindingSpec>> | undefined
   readonly scripts?: Readonly<Record<string, StackScript>> | undefined
+  /** Optional named pure derived expressions addressable via `{ $derived: 'name' }` or `{{derived.name}}`. */
+  readonly derived?: Readonly<Record<string, BindingExpr>> | undefined
   readonly initialState: Readonly<Record<string, unknown>>
   /** Optional allowlist of `initialState` keys pre-filled from URL query parameters on load. */
   readonly urlParams?: readonly string[] | undefined
@@ -1573,6 +1613,24 @@ function checkTags(tags: unknown, errors: string[]): void {
   }
 }
 
+function checkDerived(derived: unknown, errors: string[]): void {
+  if (derived === undefined) {
+    return
+  }
+  if (!isRecord(derived)) {
+    errors.push('derived must be an object of named expressions.')
+    return
+  }
+  for (const [key, expr] of Object.entries(derived)) {
+    if (key.trim() === '') {
+      errors.push('derived keys must be non-empty strings.')
+    }
+    if (expr === undefined) {
+      errors.push(`derived.${key} must define an expression.`)
+    }
+  }
+}
+
 export type ParseStackResult =
   | { readonly ok: true; readonly spec: StackSpec }
   | { readonly ok: false; readonly errors: readonly string[] }
@@ -1594,6 +1652,7 @@ export function parseStackSpec(raw: unknown): ParseStackResult {
   checkSignals(raw.signals, errors)
   checkTags(raw.tags, errors)
   checkScripts(raw.scripts, errors)
+  checkDerived(raw.derived, errors)
   if (!isRecord(raw.initialState)) {
     errors.push('initialState must be an object.')
   }

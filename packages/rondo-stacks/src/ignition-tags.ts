@@ -1,6 +1,4 @@
-import { assertNever } from '@tamesystems/rondo-host'
-
-import { extractTemplateRefs } from './binding-refs.ts'
+import { extractBindingExprRefs, extractPredicateExprRefs } from './binding-refs.ts'
 import type { BindingExpr, PredicateExpr, StackAction, StackSpec, TagBindingSpec } from './spec.ts'
 
 // Platform-neutral OPC-UA / PLC tag bridge contract & quality gate helpers.
@@ -112,87 +110,17 @@ export function createMemoryTagBridge(initial: TagSnapshot = {}): MemoryTagBridg
   }
 }
 
-function collectTemplateTags(template: string, out: Set<string>): void {
-  for (const ref of extractTemplateRefs(template)) {
-    if ((ref.kind === 'tag' || ref.kind === 'tagQuality') && ref.key !== '') {
-      out.add(ref.key)
-    }
-  }
-}
-
-function collectObjectExprTags(
-  expr: Exclude<BindingExpr, string | number | boolean | null>,
-  out: Set<string>,
-): void {
-  if ('$tag' in expr) {
-    out.add(expr.$tag)
-    return
-  }
-  if ('$tagQuality' in expr) {
-    out.add(expr.$tagQuality)
-    return
-  }
-  if ('$template' in expr) {
-    collectTemplateTags(expr.$template, out)
-    return
-  }
-  if ('$cond' in expr) {
-    collectReferencedTagsInPredicate(expr.$cond, out)
-    collectReferencedTagsInExpr(expr.whenTrue, out)
-    collectReferencedTagsInExpr(expr.whenFalse, out)
-    return
-  }
-  if (
-    '$state' in expr ||
-    '$user' in expr ||
-    '$item' in expr ||
-    '$count' in expr ||
-    '$today' in expr ||
-    '$step' in expr
-  ) {
-    return
-  }
-  assertNever(expr)
-}
-
 /** Collects every declared tag key referenced by a `BindingExpr`. */
 export function collectReferencedTagsInExpr(
   expr: BindingExpr | undefined,
   out: Set<string> = new Set<string>(),
 ): Set<string> {
-  if (expr !== undefined && expr !== null && typeof expr === 'object') {
-    collectObjectExprTags(expr, out)
+  for (const ref of extractBindingExprRefs(expr)) {
+    if ((ref.kind === 'tag' || ref.kind === 'tagQuality') && ref.key !== '') {
+      out.add(ref.key)
+    }
   }
   return out
-}
-
-function collectNonBinaryPredicateTags(
-  predicate: Exclude<PredicateExpr, { readonly left: BindingExpr }>,
-  out: Set<string>,
-): void {
-  switch (predicate.op) {
-    case 'tagGood':
-      out.add(predicate.tag)
-      return
-    case 'in':
-    case 'empty':
-    case 'nonEmpty':
-      collectReferencedTagsInExpr(predicate.value, out)
-      return
-    case 'hasRole':
-      return
-    case 'and':
-    case 'or':
-      for (const clause of predicate.clauses) {
-        collectReferencedTagsInPredicate(clause, out)
-      }
-      return
-    case 'not':
-      collectReferencedTagsInPredicate(predicate.clause, out)
-      return
-    default:
-      assertNever(predicate)
-  }
 }
 
 /** Collects every declared tag key referenced by a `PredicateExpr`. */
@@ -200,15 +128,11 @@ export function collectReferencedTagsInPredicate(
   predicate: PredicateExpr | undefined,
   out: Set<string> = new Set<string>(),
 ): Set<string> {
-  if (predicate === undefined) {
-    return out
+  for (const ref of extractPredicateExprRefs(predicate)) {
+    if ((ref.kind === 'tag' || ref.kind === 'tagQuality') && ref.key !== '') {
+      out.add(ref.key)
+    }
   }
-  if ('left' in predicate) {
-    collectReferencedTagsInExpr(predicate.left, out)
-    collectReferencedTagsInExpr(predicate.right, out)
-    return out
-  }
-  collectNonBinaryPredicateTags(predicate, out)
   return out
 }
 

@@ -30,6 +30,8 @@ export interface LintFinding {
   readonly code:
     | 'MISSING_INITIAL_CARD'
     | 'DUPLICATE_CARD_ID'
+    | 'DERIVED_CYCLE'
+    | 'UNKNOWN_DERIVED_KEY'
     | 'NUMERIC_PREDICATE_ON_BLANKABLE_FIELD'
     | 'UNKNOWN_ORCHESTRATION'
     | 'UNKNOWN_SCRIPT'
@@ -1187,6 +1189,69 @@ function lintNumericPredicateOnBlankable(
   }
 }
 
+function hasDerivedCycle(start: string, deps: ReadonlyMap<string, readonly string[]>): boolean {
+  const stack: string[] = [...(deps.get(start) ?? [])]
+  const visited = new Set<string>()
+  while (stack.length > 0) {
+    const next = stack.pop()
+    if (next === undefined) {
+      continue
+    }
+    if (next === start) {
+      return true
+    }
+    if (visited.has(next)) {
+      continue
+    }
+    visited.add(next)
+    for (const child of deps.get(next) ?? []) {
+      stack.push(child)
+    }
+  }
+  return false
+}
+
+function lintDerivedDefinitions(spec: StackSpec, findings: LintFinding[]): void {
+  const defs = spec.derived ?? {}
+  const deps = new Map<string, string[]>()
+  for (const [name, expr] of Object.entries(defs)) {
+    const refs = extractBindingExprRefs(expr)
+      .filter((r): r is { readonly kind: 'derived'; readonly name: string } => r.kind === 'derived')
+      .map((r) => r.name)
+    deps.set(name, refs)
+  }
+  for (const name of Object.keys(defs)) {
+    if (hasDerivedCycle(name, deps)) {
+      findings.push({
+        severity: 'error',
+        code: 'DERIVED_CYCLE',
+        message: `Derived expression "${name}" references itself directly or indirectly.`,
+        location: `derived.${name}`,
+      })
+    }
+  }
+  const seenMissing = new Set<string>()
+  walkStackSpec(spec, {
+    onExpr: (expr, ctx) => {
+      for (const ref of extractBindingExprRefs(expr)) {
+        if (ref.kind !== 'derived' || Object.hasOwn(defs, ref.name)) {
+          continue
+        }
+        const dedupe = `${ctx.location}:${ref.name}`
+        if (!seenMissing.has(dedupe)) {
+          seenMissing.add(dedupe)
+          findings.push({
+            severity: 'error',
+            code: 'UNKNOWN_DERIVED_KEY',
+            message: `Derived expression "${ref.name}" is not declared in spec.derived.`,
+            location: ctx.location,
+          })
+        }
+      }
+    },
+  })
+}
+
 function lintNumericPredicatesOnBlankableFields(spec: StackSpec, findings: LintFinding[]): void {
   const blankableKeys = collectBlankableFieldKeys(spec)
   if (blankableKeys.size === 0) {
@@ -1260,6 +1325,7 @@ export function lintStackSpec(spec: StackSpec): LintFinding[] {
   for (const card of spec.cards) {
     lintCard(card, env)
   }
+  lintDerivedDefinitions(spec, findings)
   lintNumericPredicatesOnBlankableFields(spec, findings)
   for (const unwired of analyzeStackDataFlow(spec).unwiredReads) {
     findings.push({

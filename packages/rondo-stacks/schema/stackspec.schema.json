@@ -85,6 +85,10 @@
         }
       }
     },
+    "derived": {
+      "type": "object",
+      "description": "Optional named pure derived expressions addressable via { $derived } or {{derived.*}}."
+    },
     "initialState": {
       "type": "object",
       "description": "Initial key-value state map for the stack session."

@@ -65,7 +65,7 @@ Unlocks staged multi-line workflows (`pick-pack`, `purchase-order-receipts`, `in
   - Add declarative `collection` actions (`append`, `upsert`, `patch`, `remove`, `clear`) keyed by composite `identity` fields (e.g., `['item', 'location', 'lot']`), supporting `onDuplicate: 'reject' | 'merge'`, `max` row cap, and `where` predicates.
   - Add opt-in revisioned draft persistence (`meta.draft: { keys, scopeKey, revisioned: true, resume: 'prompt' | 'auto', maxBytes }`) stored via `StackRuntimeEnv.storage` and scoped by `(env, user, branchPlant, stackId, scopeKey)` — reserving `branchPlant` upfront to prevent later draft-key migrations.
   - Add native form-sheet row editor (`NativeStackBlocks.tsx` / `TaskSheet`) reusing form field specs and validations so handheld operators edit staged rows without losing scroll/tab context.
-- [ ] **1.2 Typed Collection Expressions, Pure `derived` Values & Dynamic Row Bounds**
+- [x] **1.2 Typed Collection Expressions, Pure `derived` Values & Dynamic Row Bounds**
   - Extend `BindingExpr` and `PredicateExpr` (`eval.ts` / `spec.ts`) with `$sum`, `$find`, `$count`, decimal-safe `$math` (preserving leading zeros on IDs and distinguishing `0` from blank), and `some`/`every` predicates evaluated with `$item`.
   - Add named pure `derived` definitions on `StackSpec` (reusable in facts, validations, counts, and `disabled`/`visible` predicates).
   - Support `$item`-bound dynamic `min`/`max`/`required` on editable rows/forms and distinguish `severity: 'block' | 'warn'` (`warn-and-confirm`) validation rules shared by row editor and commit path.

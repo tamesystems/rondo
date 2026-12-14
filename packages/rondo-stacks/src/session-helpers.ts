@@ -18,6 +18,7 @@ import {
 } from './eval.ts'
 import { validateValue } from './field-rules.ts'
 import { AIS_DATA_SERVICE, buildDataServicePayload, buildOrchestrationPayload } from './payload.ts'
+import { parseDecimalNumber } from './values.ts'
 import type {
   BindingExpr,
   FormFieldSpec,
@@ -292,6 +293,20 @@ function isExplicitBlankSelectOption(field: FormFieldSpec, raw: unknown): boolea
   )
 }
 
+function resolveDynamicBound(
+  staticBound: number | undefined,
+  expr: BindingExpr | undefined,
+  ctx: EvalContext,
+): number | undefined {
+  if (expr !== undefined) {
+    const evaluated = parseDecimalNumber(evaluateExpr(expr, ctx), { allowCurrencyAndCommas: true })
+    if (evaluated !== undefined) {
+      return evaluated
+    }
+  }
+  return staticBound
+}
+
 export function validateSingleField(field: FormFieldSpec, ctx: EvalContext): string | undefined {
   const raw = readPath(ctx.state, field.stateKey)
   const isTextLike = field.kind === 'text' || field.kind === 'textarea' || field.kind === 'scan'
@@ -302,18 +317,21 @@ export function validateSingleField(field: FormFieldSpec, ctx: EvalContext): str
   } else if (isNumberLike) {
     ruleKind = 'number'
   }
+  const required =
+    field.required === true ||
+    (field.requiredWhen !== undefined && evaluatePredicate(field.requiredWhen, ctx))
   const issue = validateValue(
     {
       label: field.label,
       kind: ruleKind,
-      required: field.required,
+      required,
       requiredMessage: missingFieldMessage(field),
       invalidNumberMessage: 'Enter a valid number.',
       minMessage: (min) => `Must be at least ${min}.`,
       maxMessage: (max) => `Must be at most ${max}.`,
       maxLengthMessage: (maxLength) => `Must be at most ${maxLength} characters.`,
-      min: isNumberLike ? field.min : undefined,
-      max: isNumberLike ? field.max : undefined,
+      min: isNumberLike ? resolveDynamicBound(field.min, field.minExpr, ctx) : undefined,
+      max: isNumberLike ? resolveDynamicBound(field.max, field.maxExpr, ctx) : undefined,
       maxLength: isTextLike ? field.maxLength : undefined,
       explicitBlankAllowed: isExplicitBlankSelectOption(field, raw),
       checkRawLength: true,
@@ -343,14 +361,15 @@ export function validateFormFields(
   return errors
 }
 
-export function validateFormRules(
+export function validateFormRulesBySeverity(
   validations: readonly FormValidationRule[] | undefined,
   ctx: EvalContext,
   fieldErrors: Record<string, string>,
-): string[] {
-  const formErrors: string[] = []
+): { readonly blockErrors: string[]; readonly warnMessages: string[] } {
+  const blockErrors: string[] = []
+  const warnMessages: string[] = []
   if (validations === undefined) {
-    return formErrors
+    return { blockErrors, warnMessages }
   }
   for (const rule of validations) {
     if (!evaluatePredicate(rule.when, ctx)) {
@@ -358,15 +377,27 @@ export function validateFormRules(
     }
     const text =
       evaluateText(rule.message, ctx).trim() || 'Check the form values before continuing.'
+    if (rule.severity === 'warn') {
+      warnMessages.push(text)
+      continue
+    }
     if (rule.fieldKey !== undefined && rule.fieldKey.trim() !== '') {
       if (!(rule.fieldKey in fieldErrors)) {
         fieldErrors[rule.fieldKey] = text
       }
     } else {
-      formErrors.push(text)
+      blockErrors.push(text)
     }
   }
-  return formErrors
+  return { blockErrors, warnMessages }
+}
+
+export function validateFormRules(
+  validations: readonly FormValidationRule[] | undefined,
+  ctx: EvalContext,
+  fieldErrors: Record<string, string>,
+): string[] {
+  return validateFormRulesBySeverity(validations, ctx, fieldErrors).blockErrors
 }
 
 function collectVisibleCardForms(

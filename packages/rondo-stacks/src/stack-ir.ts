@@ -69,6 +69,20 @@ export interface StackSpecVisitor {
   readonly onScript?: ((key: string, script: StackScript, location: string) => void) | undefined
 }
 
+function isLeafBindingExpr(expr: Exclude<BindingExpr, string | number | boolean | null>): boolean {
+  return (
+    '$state' in expr ||
+    '$user' in expr ||
+    '$item' in expr ||
+    '$template' in expr ||
+    '$derived' in expr ||
+    '$today' in expr ||
+    '$tag' in expr ||
+    '$tagQuality' in expr ||
+    '$step' in expr
+  )
+}
+
 function visitObjectBindingExpr(
   expr: Exclude<BindingExpr, string | number | boolean | null>,
   ctx: StackExprContext,
@@ -80,20 +94,28 @@ function visitObjectBindingExpr(
     walkBindingExpr(expr.whenFalse, ctx, visitor)
     return
   }
-  if (
-    '$state' in expr ||
-    '$user' in expr ||
-    '$item' in expr ||
-    '$template' in expr ||
-    '$count' in expr ||
-    '$today' in expr ||
-    '$tag' in expr ||
-    '$tagQuality' in expr ||
-    '$step' in expr
-  ) {
+  if ('$count' in expr) {
+    if (typeof expr.$count === 'object') {
+      walkPredicateExpr(expr.$count.where, ctx, visitor)
+    }
     return
   }
-  assertNever(expr)
+  if ('$sum' in expr) {
+    walkPredicateExpr(expr.$sum.where, ctx, visitor)
+    return
+  }
+  if ('$find' in expr) {
+    walkPredicateExpr(expr.$find.where, ctx, visitor)
+    return
+  }
+  if ('$math' in expr) {
+    walkBindingExpr(expr.$math.left, ctx, visitor)
+    walkBindingExpr(expr.$math.right, ctx, visitor)
+    return
+  }
+  if (isLeafBindingExpr(expr)) {
+    return
+  }
 }
 
 /** Exhaustively walks a `BindingExpr` tree, including nested `$cond` predicates and branches. */
@@ -121,6 +143,10 @@ function visitNonBinaryPredicate(
     case 'empty':
     case 'nonEmpty':
       walkBindingExpr(predicate.value, ctx, visitor)
+      return
+    case 'some':
+    case 'every':
+      walkPredicateExpr(predicate.where, ctx, visitor)
       return
     case 'hasRole':
     case 'tagGood':
@@ -472,6 +498,9 @@ function walkTopLevelSpecSections(spec: StackSpec, visitor: StackSpecVisitor): v
   walkApprovals(spec, visitor)
   for (const [scriptKey, script] of Object.entries(spec.scripts ?? {})) {
     visitor.onScript?.(scriptKey, script, `scripts.${scriptKey}`)
+  }
+  for (const [derivedKey, expr] of Object.entries(spec.derived ?? {})) {
+    walkBindingExpr(expr, { location: `derived.${derivedKey}` }, visitor)
   }
 }
 

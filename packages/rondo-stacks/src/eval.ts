@@ -2,8 +2,15 @@ import { assertNever, jdeEquals, type EnterpriseUser } from '@tamesystems/rondo-
 
 import { classifyTemplateToken, TEMPLATE_TOKEN_RE } from './binding-refs.ts'
 import type { TagQuality, TagSnapshot } from './ignition-tags.ts'
-import type { BindingExpr, PredicateExpr, TagBindingSpec } from './spec.ts'
-import { parseDecimal } from './values.ts'
+import type { BindingExpr, PredicateExpr, TagBindingSpec, TodayExprSpec } from './spec.ts'
+import {
+  aggregate,
+  decimalAdd,
+  decimalDiv,
+  decimalMul,
+  decimalSub,
+  parseDecimal,
+} from './values.ts'
 
 // Zero-dependency, strict-CSP-safe evaluator for Tier 1 declarative bindings and predicates.
 // Never uses `eval` or `new Function`, and blocks prototype-chain traversal on every path lookup.
@@ -20,6 +27,8 @@ export interface EvalContext {
   readonly tagSpecs?: Readonly<Record<string, TagBindingSpec>> | undefined
   /** Completed durable transaction step outputs addressable via `{ $step: 'stepId.field' }`. */
   readonly steps?: Readonly<Record<string, unknown>> | undefined
+  /** Named pure derived expressions declared in `StackSpec.derived`. */
+  readonly derivedDefs?: Readonly<Record<string, BindingExpr>> | undefined
   /** Optional clock override for deterministic `$today` / `{{today}}` evaluation in tests. */
   readonly now?: Date | undefined
 }
@@ -132,6 +141,8 @@ function resolveTemplateToken(token: string, ctx: EvalContext): string {
       return formatDisplayValue(readPath(ctx.lastResponse, ref.path))
     case 'step':
       return formatDisplayValue(readPath(ctx.steps, ref.path))
+    case 'derived':
+      return formatDisplayValue(evaluateDerived(ref.name, ctx))
     case 'tag':
       return formatDisplayValue(resolveTagValue(ref.key, ctx))
     case 'tagQuality':
@@ -161,24 +172,113 @@ function compareNumbers(op: 'gt' | 'gte' | 'lt' | 'lte', left: unknown, right: u
   }
 }
 
-function evaluateComputedObjectExpr(
-  expr: Exclude<
+const MAX_DERIVED_DEPTH = 16
+
+function toEvalRowRecords(raw: unknown): readonly Readonly<Record<string, unknown>>[] {
+  if (!Array.isArray(raw)) {
+    return []
+  }
+  return raw.filter(
+    (entry): entry is Readonly<Record<string, unknown>> =>
+      typeof entry === 'object' && entry !== null && !Array.isArray(entry),
+  )
+}
+
+function evaluateDerived(name: string, ctx: EvalContext, visiting?: ReadonlySet<string>): unknown {
+  const def = ctx.derivedDefs?.[name]
+  if (def === undefined) {
+    return undefined
+  }
+  if (visiting?.has(name) || (visiting?.size ?? 0) >= MAX_DERIVED_DEPTH) {
+    return undefined
+  }
+  const nextVisiting = new Set(visiting)
+  nextVisiting.add(name)
+  return evaluateExprInternal(def, ctx, nextVisiting)
+}
+
+function evaluateMathExpr(
+  math: {
+    readonly op: 'add' | 'sub' | 'mul' | 'div'
+    readonly left: BindingExpr
+    readonly right: BindingExpr
+  },
+  ctx: EvalContext,
+  visiting?: ReadonlySet<string>,
+): number | null {
+  const left = parseDecimal(evaluateExprInternal(math.left, ctx, visiting), {
+    allowCurrencyAndCommas: true,
+  })
+  const right = parseDecimal(evaluateExprInternal(math.right, ctx, visiting), {
+    allowCurrencyAndCommas: true,
+  })
+  if (left.kind !== 'number' || right.kind !== 'number') {
+    return null
+  }
+  switch (math.op) {
+    case 'add':
+      return decimalAdd(left.value, right.value)
+    case 'sub':
+      return decimalSub(left.value, right.value)
+    case 'mul':
+      return decimalMul(left.value, right.value)
+    case 'div':
+      return decimalDiv(left.value, right.value) ?? null
+    default:
+      return assertNever(math.op)
+  }
+}
+
+function evaluateCollectionExpr(
+  expr: Extract<
     BindingExpr,
-    | string
-    | number
-    | boolean
-    | null
-    | { readonly $state: string }
-    | { readonly $user: string }
-    | { readonly $item: string }
-    | { readonly $template: string }
+    { readonly $count: unknown } | { readonly $sum: unknown } | { readonly $find: unknown }
   >,
   ctx: EvalContext,
 ): unknown {
   if ('$count' in expr) {
-    const target = readPath(ctx.state, expr.$count)
-    return Array.isArray(target) ? target.length : 0
+    if (typeof expr.$count === 'string') {
+      const target = readPath(ctx.state, expr.$count)
+      return Array.isArray(target) ? target.length : 0
+    }
+    const rows = toEvalRowRecords(readPath(ctx.state, expr.$count.from))
+    const where = expr.$count.where
+    if (where === undefined) {
+      return rows.length
+    }
+    return rows.filter((row) => evaluatePredicate(where, { ...ctx, item: row })).length
   }
+  if ('$sum' in expr) {
+    const rows = toEvalRowRecords(readPath(ctx.state, expr.$sum.from))
+    const where = expr.$sum.where
+    const matched =
+      where !== undefined
+        ? rows.filter((row) => evaluatePredicate(where, { ...ctx, item: row }))
+        : rows
+    return aggregate(matched, 'sum', (row) => readPath(row, expr.$sum.field), {
+      allowCurrencyAndCommas: true,
+    })
+  }
+  const rows = toEvalRowRecords(readPath(ctx.state, expr.$find.from))
+  const found = rows.find((row) => evaluatePredicate(expr.$find.where, { ...ctx, item: row }))
+  if (found === undefined) {
+    return undefined
+  }
+  return expr.$find.field !== undefined ? readPath(found, expr.$find.field) : found
+}
+
+function evaluateHostComputedExpr(
+  expr: Extract<
+    BindingExpr,
+    | { readonly $today: TodayExprSpec }
+    | { readonly $tag: string }
+    | { readonly $tagQuality: string }
+    | { readonly $step: string }
+    | { readonly $cond: PredicateExpr }
+  >,
+  ctx: EvalContext,
+  visiting?: ReadonlySet<string>,
+): unknown {
   if ('$today' in expr) {
     return formatRelativeDate(expr.$today.offsetDays ?? 0, expr.$today.format ?? 'iso', ctx.now)
   }
@@ -193,15 +293,43 @@ function evaluateComputedObjectExpr(
   }
   if ('$cond' in expr) {
     return evaluatePredicate(expr.$cond, ctx)
-      ? evaluateExpr(expr.whenTrue, ctx)
-      : evaluateExpr(expr.whenFalse, ctx)
+      ? evaluateExprInternal(expr.whenTrue, ctx, visiting)
+      : evaluateExprInternal(expr.whenFalse, ctx, visiting)
   }
   return assertNever(expr)
+}
+
+function evaluateComputedObjectExpr(
+  expr: Exclude<
+    BindingExpr,
+    | string
+    | number
+    | boolean
+    | null
+    | { readonly $state: string }
+    | { readonly $user: string }
+    | { readonly $item: string }
+    | { readonly $template: string }
+  >,
+  ctx: EvalContext,
+  visiting?: ReadonlySet<string>,
+): unknown {
+  if ('$count' in expr || '$sum' in expr || '$find' in expr) {
+    return evaluateCollectionExpr(expr, ctx)
+  }
+  if ('$math' in expr) {
+    return evaluateMathExpr(expr.$math, ctx, visiting)
+  }
+  if ('$derived' in expr) {
+    return evaluateDerived(expr.$derived, ctx, visiting)
+  }
+  return evaluateHostComputedExpr(expr, ctx, visiting)
 }
 
 function evaluateObjectExpr(
   expr: Exclude<BindingExpr, string | number | boolean | null>,
   ctx: EvalContext,
+  visiting?: ReadonlySet<string>,
 ): unknown {
   if ('$state' in expr) {
     return readPath(ctx.state, expr.$state)
@@ -217,14 +345,22 @@ function evaluateObjectExpr(
       resolveTemplateToken(token, ctx),
     )
   }
-  return evaluateComputedObjectExpr(expr, ctx)
+  return evaluateComputedObjectExpr(expr, ctx, visiting)
 }
 
-export function evaluateExpr(expr: BindingExpr, ctx: EvalContext): unknown {
+function evaluateExprInternal(
+  expr: BindingExpr,
+  ctx: EvalContext,
+  visiting?: ReadonlySet<string>,
+): unknown {
   if (expr === null || typeof expr !== 'object') {
     return expr
   }
-  return evaluateObjectExpr(expr, ctx)
+  return evaluateObjectExpr(expr, ctx, visiting)
+}
+
+export function evaluateExpr(expr: BindingExpr, ctx: EvalContext): unknown {
+  return evaluateExprInternal(expr, ctx)
 }
 
 export function evaluateText(expr: BindingExpr, ctx: EvalContext): string {
@@ -290,6 +426,14 @@ export function evaluatePredicate(predicate: PredicateExpr, ctx: EvalContext): b
       return isEmptyValue(evaluateExpr(predicate.value, ctx))
     case 'nonEmpty':
       return !isEmptyValue(evaluateExpr(predicate.value, ctx))
+    case 'some': {
+      const rows = toEvalRowRecords(readPath(ctx.state, predicate.from))
+      return rows.some((row) => evaluatePredicate(predicate.where, { ...ctx, item: row }))
+    }
+    case 'every': {
+      const rows = toEvalRowRecords(readPath(ctx.state, predicate.from))
+      return rows.every((row) => evaluatePredicate(predicate.where, { ...ctx, item: row }))
+    }
     case 'hasRole':
       return matchesJdeRole(predicate.role, ctx.roles)
     case 'tagGood':

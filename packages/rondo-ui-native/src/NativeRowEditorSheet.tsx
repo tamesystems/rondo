@@ -5,6 +5,7 @@ import { StyleSheet, View } from 'react-native'
 import {
   formatDisplayValue,
   validateEditableCell,
+  type EvalContext,
   type StackBlock,
   type TableColumnSpec,
 } from '@tamesystems/rondo-stacks/core'
@@ -22,6 +23,7 @@ export interface NativeRowEditTarget {
 
 export interface NativeRowEditorSheetProps {
   readonly target: NativeRowEditTarget | undefined
+  readonly ctx: EvalContext
   readonly busy: boolean
   readonly onClose: () => void
   readonly onSave: (
@@ -111,6 +113,7 @@ function renderEditableColumnInput(options: {
  */
 export function NativeRowEditorSheet({
   target,
+  ctx,
   busy,
   onClose,
   onSave,
@@ -134,9 +137,10 @@ export function NativeRowEditorSheet({
     if (target === undefined) {
       return
     }
+    const rowCtx: EvalContext = { ...ctx, item: { ...target.row, ...draft } }
     const nextErrors: Record<string, string> = {}
     for (const col of columns) {
-      const msg = validateEditableCell(col, draft[col.key] ?? '')
+      const msg = validateEditableCell(col, draft[col.key] ?? '', rowCtx)
       if (msg !== undefined) {
         nextErrors[col.key] = msg
       }

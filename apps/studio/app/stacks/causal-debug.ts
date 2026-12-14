@@ -41,7 +41,15 @@ function formatObjectExprShort(
     ['$item', (v) => `item.${String(v)}`],
     ['$user', (v) => `user.${String(v)}`],
     ['$template', (v) => String(v)],
-    ['$count', (v) => `count(${String(v)})`],
+    ['$count', (v) => `count(${typeof v === 'string' ? v : (v as { from: string }).from})`],
+    [
+      '$sum',
+      (v) =>
+        `sum(${(v as { from: string; field: string }).from}.${(v as { from: string; field: string }).field})`,
+    ],
+    ['$find', (v) => `find(${(v as { from: string }).from})`],
+    ['$math', (v) => `math(${(v as { op: string }).op})`],
+    ['$derived', (v) => `derived.${String(v)}`],
     ['$tag', (v) => `tag(${String(v)})`],
     ['$tagQuality', (v) => `tagQuality(${String(v)})`],
     ['$step', (v) => `step.${String(v)}`],
@@ -83,6 +91,10 @@ export function describePredicate(pred: PredicateExpr): string {
       return `PLC tag "${pred.tag}" quality is Good`
     case 'in':
       return `${formatExprShort(pred.value)} in [${pred.list.map(String).join(', ')}]`
+    case 'some':
+      return `some(${pred.from}: ${describePredicate(pred.where)})`
+    case 'every':
+      return `every(${pred.from}: ${describePredicate(pred.where)})`
     case 'not':
       return `NOT (${describePredicate(pred.clause)})`
     case 'and':

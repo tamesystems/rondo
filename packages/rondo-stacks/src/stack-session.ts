@@ -134,7 +134,7 @@ import {
   summarizeReconcilePayload,
   validateCardFormsForGuard,
   validateFormFields,
-  validateFormRules,
+  validateFormRulesBySeverity,
   withClearedAttachmentPreview,
   type CallAction,
   type OpenAppAction,
@@ -2073,6 +2073,7 @@ export class StackSession {
       lastResponse: this.#lastResponse,
       tags: this.#tagSnapshot(),
       tagSpecs: this.#spec?.tags,
+      derivedDefs: this.#spec?.derived,
     }
   }
 
@@ -2405,12 +2406,26 @@ export class StackSession {
     if (actionsRequireFormValidation(actions)) {
       const ctx = this.context()
       const errors = validateFormFields(fields, ctx)
-      const formErrors = validateFormRules(validations, ctx, errors)
-      if (Object.keys(errors).length > 0 || formErrors.length > 0) {
+      const { blockErrors, warnMessages } = validateFormRulesBySeverity(validations, ctx, errors)
+      if (Object.keys(errors).length > 0 || blockErrors.length > 0) {
         this.#fieldErrors = errors
-        this.#formErrors = formErrors
+        this.#formErrors = blockErrors
         this.#notice = undefined
         this.#onChange()
+        return
+      }
+      if (warnMessages.length > 0) {
+        this.#fieldErrors = {}
+        this.#formErrors = []
+        this.#promptConfirm({
+          title: 'Warning — review before continuing',
+          message: warnMessages.join(' '),
+          actionLabel: 'Continue anyway',
+          run: async () => {
+            await this.runActions(actions)
+            return true
+          },
+        })
         return
       }
     }
@@ -2440,7 +2455,7 @@ export class StackSession {
     if (matchingTable === undefined) {
       return false
     }
-    const gridErrors = collectTableValidationErrors(matchingTable.columns, rows)
+    const gridErrors = collectTableValidationErrors(matchingTable.columns, rows, this.context())
     if (gridErrors.length === 0) {
       return false
     }
@@ -3085,7 +3100,11 @@ export class StackSession {
       const rawRows = readPath(this.#state, rowsPath)
       if (matchingTable !== undefined && Array.isArray(rawRows)) {
         const records = rawRows.filter(isPlainRecord)
-        const gridErrors = collectTableValidationErrors(matchingTable.columns, records)
+        const gridErrors = collectTableValidationErrors(
+          matchingTable.columns,
+          records,
+          this.context(),
+        )
         if (gridErrors.length > 0) {
           this.#notice = { status: 'failure', ...summarizeGridErrors(gridErrors) }
           this.#onChange()

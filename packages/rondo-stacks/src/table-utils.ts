@@ -1,7 +1,13 @@
 import { isJdeUnsetDate, parseJdeDateIso } from '@tamesystems/rondo-host'
 
 import { classifyTemplateToken, TEMPLATE_TOKEN_RE } from './binding-refs.ts'
-import { formatDisplayValue, readPath } from './eval.ts'
+import {
+  evaluateExpr,
+  evaluatePredicate,
+  formatDisplayValue,
+  readPath,
+  type EvalContext,
+} from './eval.ts'
 import { validateValue } from './field-rules.ts'
 import {
   formatLocalizedJdeDate,
@@ -601,21 +607,41 @@ export interface TableCellValidationError {
   readonly message: string
 }
 
-/** Validates a single editable table cell against declarative `TableColumnSpec` constraints. */
+function resolveColumnBound(
+  staticBound: number | undefined,
+  expr: import('./spec.ts').BindingExpr | undefined,
+  ctx: EvalContext | undefined,
+): number | undefined {
+  if (expr !== undefined && ctx !== undefined) {
+    const evaluated = parseDecimalNumber(evaluateExpr(expr, ctx), { allowCurrencyAndCommas: true })
+    if (evaluated !== undefined) {
+      return evaluated
+    }
+  }
+  return staticBound
+}
+
+/** Validates a single editable table cell against declarative `TableColumnSpec` constraints (including `$item`-bound bounds). */
 export function validateEditableCell(
   column: TableColumnSpec,
   rawValue: unknown,
+  ctx?: EvalContext,
 ): string | undefined {
   if (column.editable !== true) {
     return undefined
   }
+  const required =
+    column.required === true ||
+    (column.requiredWhen !== undefined &&
+      ctx !== undefined &&
+      evaluatePredicate(column.requiredWhen, ctx))
   const issue = validateValue(
     {
       label: column.label,
       kind: column.editType === 'number' ? 'number' : 'text',
-      required: column.required,
-      min: column.min,
-      max: column.max,
+      required,
+      min: resolveColumnBound(column.min, column.minExpr, ctx),
+      max: resolveColumnBound(column.max, column.maxExpr, ctx),
       maxLength: column.maxLength,
       pattern: column.pattern,
     },
@@ -628,6 +654,7 @@ export function validateEditableCell(
 export function collectTableValidationErrors(
   columns: readonly TableColumnSpec[],
   rows: readonly Readonly<Record<string, unknown>>[],
+  baseCtx?: EvalContext,
 ): TableCellValidationError[] {
   const editableCols = columns.filter(
     (col) => col.editable === true && col.formula === undefined && col.template === undefined,
@@ -641,8 +668,10 @@ export function collectTableValidationErrors(
     if (row === undefined) {
       continue
     }
+    const rowCtx: EvalContext | undefined =
+      baseCtx !== undefined ? { ...baseCtx, item: row } : undefined
     for (const col of editableCols) {
-      const message = validateEditableCell(col, readPath(row, col.key))
+      const message = validateEditableCell(col, readPath(row, col.key), rowCtx)
       if (message !== undefined) {
         errors.push({ rowIndex, columnKey: col.key, columnLabel: col.label, message })
       }

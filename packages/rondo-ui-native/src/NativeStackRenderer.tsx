@@ -684,6 +684,7 @@ function renderActiveStackFrame(options: {
       {renderPdfPreviewSheet(snap.activePdfPreview, session, onSharePdf)}
       <NativeRowEditorSheet
         busy={snap.busy}
+        ctx={ctx}
         onClose={onCloseRowEditor}
         onDelete={(block, rowIndex) => session.deleteTableRow(block.rowsPath, rowIndex)}
         onSave={(block, rowIndex, updates) => {
