@@ -9,6 +9,7 @@ import {
 import {
   loadJdeStackCatalog,
   loadJdeStackSpec,
+  resolveHostTrustPolicy,
   StackRenderer,
   walkBlockTree,
   type CatalogStackEntry,
@@ -797,7 +798,7 @@ export function StackPlayerApp(handle: Handle<StackPlayerAppProps>) {
         e1.client,
         entry.mediaObjectKey,
         undefined,
-        handle.props.verifyOptions,
+        resolveHostTrustPolicy(e1.user.environment, handle.props.verifyOptions),
       )
       st.recentIds = recordRecentId(e1.user.userId, entry.id)
       personalizeOpen = false

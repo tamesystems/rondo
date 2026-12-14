@@ -266,6 +266,18 @@ export {
   type OfflineSyncResult,
 } from './offline-queue.ts'
 export {
+  createStackHostController,
+  resolveHostTrustPolicy,
+  stackHostFSM,
+  stackHostPhaseOf,
+  type StackHostController,
+  type StackHostControllerOptions,
+  type StackHostEvent,
+  type StackHostFsmSnapshot,
+  type StackHostPhase,
+  type StackHostSnapshot,
+} from './host-controller.ts'
+export {
   DEFAULT_STACK_CATALOG_CONFIG,
   loadJdeStackCatalog,
   loadJdeStackSpec,

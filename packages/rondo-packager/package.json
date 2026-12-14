@@ -16,6 +16,7 @@
     ".": "./src/index.ts",
     "./android": "./src/android-project.ts",
     "./browser": "./src/browser-zip.ts",
+    "./compile": "./src/target-compiler.ts",
     "./ignition": "./src/ignition-project.ts",
     "./vite": "./src/vite.ts"
   },

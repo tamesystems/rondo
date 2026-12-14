@@ -640,4 +640,17 @@ export const MUTANTS: Mutant[] = [
     find: "    onSuccess: [{ type: 'setState', key: reasonKey, value: '' }],",
     replace: '    onSuccess: [],',
   },
+  {
+    name: 'waveF: resolveHostTrustPolicy permits legacy HMAC in Production PD',
+    file: 'packages/rondo-stacks/src/host-controller.ts',
+    find: '    allowLegacyHmac: isProd ? false : options?.allowLegacyHmac,',
+    replace: '    allowLegacyHmac: true,',
+  },
+  {
+    name: 'waveF: nativePerspectiveOnly skips unsupported feature fail-closed guard',
+    file: 'packages/rondo-packager/src/ignition-project.ts',
+    find: '  const unsupported = findNativePerspectiveUnsupportedReasons(spec)\n  if (unsupported.length > 0) {',
+    replace:
+      '  const unsupported = findNativePerspectiveUnsupportedReasons(spec)\n  if (false && unsupported.length > 0) {',
+  },
 ]

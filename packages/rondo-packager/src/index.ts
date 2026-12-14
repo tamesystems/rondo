@@ -29,6 +29,7 @@ export {
   bakeIgnitionProjectBrowserZip,
   buildIgnitionProjectFiles,
   defaultIgnitionProjectName,
+  findNativePerspectiveUnsupportedReasons,
   pushIgnitionProjectToGateway,
   type IgnitionBrowserZipResult,
   type IgnitionExportSpecLike,
@@ -37,6 +38,16 @@ export {
   type IgnitionGatewayPushResult,
   type IgnitionProjectOptions,
 } from './ignition-project.ts'
+export {
+  compileTarget,
+  compileTargetZip,
+  type CompiledTargetBundle,
+  type CompiledTargetFile,
+  type CompiledTargetZip,
+  type CompileTargetKind,
+  type CompileTargetOptions,
+  type CompileTargetSpecLike,
+} from './target-compiler.ts'
 export {
   captureInHeadlessE1Shell,
   renderReviewGallery,

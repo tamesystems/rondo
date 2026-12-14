@@ -19,7 +19,15 @@ export interface IgnitionExportSpecLike {
     readonly subtitle?: string | undefined
     readonly description?: string | undefined
   }
+  readonly orchestrations?:
+    | Readonly<
+        Record<string, { readonly name?: string | undefined; readonly mode?: string | undefined }>
+      >
+    | undefined
   readonly tags?: Readonly<Record<string, IgnitionExportTagSpec>> | undefined
+  readonly transactions?: Readonly<Record<string, unknown>> | undefined
+  readonly scripts?: Readonly<Record<string, unknown>> | undefined
+  readonly approvals?: Readonly<Record<string, unknown>> | undefined
   readonly cards?: readonly unknown[] | undefined
 }
 
@@ -296,9 +304,110 @@ function nativeBannerHeading(block: Record<string, unknown>, id: string): string
   return typeof block.message === 'string' ? block.message : `Block ${id}`
 }
 
+const NATIVE_PERSPECTIVE_SUPPORTED_KINDS: ReadonlySet<string> = new Set([
+  'banner',
+  'form',
+  'table',
+  'facts',
+  'metrics',
+  'actions',
+  'section',
+  'split',
+])
+
+function collectUnsupportedBlockKinds(blocks: readonly unknown[], found: Set<string>): void {
+  for (const raw of blocks) {
+    if (typeof raw !== 'object' || raw === null) {
+      continue
+    }
+    const blk = raw as Record<string, unknown>
+    const kind = typeof blk.kind === 'string' ? blk.kind : ''
+    if (kind !== '' && !NATIVE_PERSPECTIVE_SUPPORTED_KINDS.has(kind)) {
+      found.add(kind)
+    }
+    if (Array.isArray(blk.blocks)) {
+      collectUnsupportedBlockKinds(blk.blocks, found)
+    }
+    if (Array.isArray(blk.left)) {
+      collectUnsupportedBlockKinds(blk.left, found)
+    }
+    if (Array.isArray(blk.right)) {
+      collectUnsupportedBlockKinds(blk.right, found)
+    }
+  }
+}
+
+function hasNonEmptyMap(record: Readonly<Record<string, unknown>> | undefined): boolean {
+  return record !== undefined && Object.keys(record).length > 0
+}
+
+function collectCardUnsupportedBlockKinds(cards: readonly unknown[]): readonly string[] {
+  const found = new Set<string>()
+  for (const card of cards) {
+    if (typeof card === 'object' && card !== null) {
+      const blocks = (card as Record<string, unknown>).blocks
+      if (Array.isArray(blocks)) {
+        collectUnsupportedBlockKinds(blocks, found)
+      }
+    }
+  }
+  return [...found].toSorted()
+}
+
+/**
+ * Checks whether a StackSpec can be compiled safely with `--native-perspective-only` (zero `.modl`).
+ * Returns human-readable blocking reasons when the spec requires the full `e1.stacks.player` runtime.
+ */
+export function findNativePerspectiveUnsupportedReasons(
+  spec: IgnitionExportSpecLike,
+): readonly string[] {
+  const reasons: string[] = []
+  const cards = Array.isArray(spec.cards) ? spec.cards : []
+  if (cards.length > 1) {
+    reasons.push(`multi-card navigation (${cards.length} cards)`)
+  }
+  if (hasNonEmptyMap(spec.transactions)) {
+    reasons.push('durable multi-step transactions')
+  }
+  if (hasNonEmptyMap(spec.scripts)) {
+    reasons.push('confined Psychoscript scripts')
+  }
+  if (hasNonEmptyMap(spec.approvals)) {
+    reasons.push('multi-tier approval policies')
+  }
+  const unsupportedKinds = collectCardUnsupportedBlockKinds(cards)
+  if (unsupportedKinds.length > 0) {
+    reasons.push(`unsupported native Perspective blocks: ${unsupportedKinds.join(', ')}`)
+  }
+  return reasons
+}
+
+function buildNativeButtonJythonScript(
+  button: Record<string, unknown>,
+  spec: IgnitionExportSpecLike,
+): string {
+  const requiredTagPaths = Object.entries(spec.tags ?? {})
+    .filter(([, tag]) => tag.mode === 'read' && tag.requireGoodQuality !== false)
+    .map(([key, tag]) => tag.defaultPath?.trim() || `[default]E1Stacks/${spec.meta.id}/${key}`)
+  const rawActions = Array.isArray(button.actions) ? button.actions : []
+  const callAction = rawActions.find(
+    (entry): entry is Record<string, unknown> =>
+      typeof entry === 'object' &&
+      entry !== null &&
+      (entry as Record<string, unknown>).type === 'callOrchestration',
+  )
+  const bindingKey = typeof callAction?.binding === 'string' ? callAction.binding : ''
+  const orchName = spec.orchestrations?.[bindingKey]?.name ?? bindingKey
+  if (orchName !== '') {
+    return `\ta = self.view.custom.get("aisBaseUrl", "")\n\te1_stacks.safety.invoke_safe_mutation(a, ${JSON.stringify(orchName)}, {}, ${JSON.stringify(requiredTagPaths)})\n`
+  }
+  return `\te1_stacks.safety.check_required_tags_good(${JSON.stringify(requiredTagPaths)})\n`
+}
+
 function compileNativePerspectiveBlock(
   block: Record<string, unknown>,
   idx: number,
+  spec: IgnitionExportSpecLike,
 ): Record<string, unknown> {
   const kind = typeof block.kind === 'string' ? block.kind : 'banner'
   const id = typeof block.id === 'string' ? block.id : `blk_${idx}`
@@ -334,7 +443,7 @@ function compileNativePerspectiveBlock(
               component: {
                 onActionPerformed: {
                   config: {
-                    script: `\te1_stacks.safety.check_required_tags_good([])\n`,
+                    script: buildNativeButtonJythonScript(b, spec),
                   },
                   scope: 'G',
                   type: 'script',
@@ -371,6 +480,12 @@ function compileNativePerspectiveBlock(
 }
 
 function buildNativePerspectiveViewJson(spec: IgnitionExportSpecLike): string {
+  const unsupported = findNativePerspectiveUnsupportedReasons(spec)
+  if (unsupported.length > 0) {
+    throw new Error(
+      `Cannot compile "${spec.meta.title}" with --native-perspective-only because it uses features requiring the E1Stacks.modl Perspective runtime: ${unsupported.join('; ')}. Export without --native-perspective-only instead.`,
+    )
+  }
   const firstCard = Array.isArray(spec.cards)
     ? (spec.cards[0] as Record<string, unknown> | undefined)
     : undefined
@@ -385,7 +500,7 @@ function buildNativePerspectiveViewJson(spec: IgnitionExportSpecLike): string {
       },
     },
     ...rawBlocks.map((b, idx) =>
-      compileNativePerspectiveBlock((b ?? {}) as Record<string, unknown>, idx),
+      compileNativePerspectiveBlock((b ?? {}) as Record<string, unknown>, idx, spec),
     ),
   ]
   const view = {

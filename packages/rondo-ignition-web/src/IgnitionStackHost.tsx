@@ -10,6 +10,7 @@ import {
   loadJdeStackCatalog,
   loadJdeStackSpec,
   parseStackSpec,
+  resolveHostTrustPolicy,
   resolveStackTargets,
   StackRenderer,
   type ActivityLogEntry,
@@ -345,7 +346,12 @@ function fetchCatalogSpecEntry(
   liveCatalog.loading = true
   liveCatalog.error = undefined
   render()
-  void loadJdeStackSpec(e1.client, entry.mediaObjectKey, undefined, verifyOptions)
+  void loadJdeStackSpec(
+    e1.client,
+    entry.mediaObjectKey,
+    undefined,
+    resolveHostTrustPolicy(e1.user.environment, verifyOptions),
+  )
     .then((loadedSpec) => {
       const targets = resolveStackTargets(loadedSpec)
       if (loadedSpec.meta.targets !== undefined && !targets.includes('ignition')) {

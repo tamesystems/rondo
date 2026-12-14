@@ -6,6 +6,7 @@ import {
   lintStackSpec,
   loadJdeStackCatalog,
   loadJdeStackSpec,
+  resolveHostTrustPolicy,
   resolveStackTargets,
   type StackCatalogConfig,
   type StackSpec,
@@ -235,10 +236,16 @@ async function fetchCatalogSpecsFromJde(
       enterpriseOne.user.role,
     )
     warnings.push(...catalog.warnings)
+    const effectiveVerify = resolveHostTrustPolicy(enterpriseOne.user.environment, verifyOptions)
     for (const entry of catalog.stacks) {
       try {
         specs.push(
-          await loadJdeStackSpec(enterpriseOne.client, entry.mediaObjectKey, config, verifyOptions),
+          await loadJdeStackSpec(
+            enterpriseOne.client,
+            entry.mediaObjectKey,
+            config,
+            effectiveVerify,
+          ),
         )
       } catch (caught: unknown) {
         const msg = caught instanceof Error ? caught.message : String(caught)
