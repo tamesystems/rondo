@@ -186,6 +186,12 @@ catalogs:
     '@expo/metro-config':
       specifier: ~58.0.24
       version: 58.0.26
+    '@noble/ed25519':
+      specifier: 3.3.0
+      version: 3.3.0
+    '@noble/hashes':
+      specifier: 2.5.0
+      version: 2.5.0
     '@statelyai/graph':
       specifier: 2.7.1
       version: 2.7.1
@@ -358,6 +364,9 @@ importers:
 
   apps/player-android:
     dependencies:
+      '@tamesystems/durable-effects':
+        specifier: workspace:*
+        version: link:../../packages/durable-effects
       '@tamesystems/floor-io':
         specifier: workspace:*
         version: link:../../packages/floor-io
@@ -766,6 +775,12 @@ importers:
 
   packages/rondo-stacks:
     dependencies:
+      '@noble/ed25519':
+        specifier: 'catalog:'
+        version: 3.3.0
+      '@noble/hashes':
+        specifier: 'catalog:'
+        version: 2.5.0
       '@tamesystems/durable-effects':
         specifier: workspace:*
         version: link:../durable-effects
@@ -1768,6 +1783,13 @@ packages:
     peerDependencies:
       '@emnapi/core': ^1.7.1 || 2.0.0-beta.2 || 2.0.0-beta.3
       '@emnapi/runtime': ^1.7.1 || 2.0.0-beta.2 || 2.0.0-beta.3
+
+  '@noble/ed25519@3.3.0':
+    resolution: {integrity: sha512-cnL66ozGwxl0KJqFXpcJ4xqsdl0wlYhqRFqcBlq4rqc/OTJKA6iTW/X9zk1gw1k2OBS+n2ItflVn7+MoiKRYjA==}
+
+  '@noble/hashes@2.5.0':
+    resolution: {integrity: sha512-SJV8dKyHXdSX3YveupF9LGoP5fzCZVsB0uC9m30zc0b3/K6yElQq4VKAaCnw06yr2/sznoE7FrBBFRVtiUi7nA==}
+    engines: {node: '>= 20.19.0'}
 
   '@noxcturnal/noxcturnal-darwin-arm64@0.2.2':
     resolution: {integrity: sha512-GRR4jnJOYCr/H6GiLCmmAJl/fxmDoMcuQLY0YpWgXwHp9sxIekg1kEF7ilKVjrkuNUcdT1SSkZ0IMaoDIFaKKg==}
@@ -6910,6 +6932,10 @@ snapshots:
       '@emnapi/runtime': 1.11.2
       '@tybys/wasm-util': 0.10.4
     optional: true
+
+  '@noble/ed25519@3.3.0': {}
+
+  '@noble/hashes@2.5.0': {}
 
   '@noxcturnal/noxcturnal-darwin-arm64@0.2.2':
     optional: true

@@ -9,6 +9,7 @@ import {
   type JournalStore,
   type SettleRequest,
 } from '@tamesystems/durable-effects'
+import { createIndexedDbJournalStore } from '@tamesystems/durable-effects/indexeddb'
 
 import type { MutationCheckpoint, StackRuntimeEnv } from './bulk-recovery.ts'
 
@@ -206,6 +207,51 @@ async function persistRecord(
   } catch (cause: unknown) {
     throw new CheckpointWriteError('Failed to write mutation checkpoint.', { scopeKey, cause })
   }
+}
+
+const browserJournalCache = new Map<string, JournalStore>()
+
+function resolveDefaultBrowserNamespace(): string {
+  try {
+    const loc = globalThis.location
+    if (loc !== undefined && typeof loc.origin === 'string' && typeof loc.pathname === 'string') {
+      const raw = `${loc.origin}${loc.pathname}`.trim()
+      if (raw !== '' && raw !== 'null') {
+        return raw.slice(0, 240)
+      }
+    }
+  } catch {
+    // Fall back to static namespace when location is inaccessible.
+  }
+  return 'rondo-stacks'
+}
+
+/**
+ * Returns an origin-scoped IndexedDB `JournalStore` (with Web Locks mutual exclusion and
+ * `durability: 'strict'` transactions) when IndexedDB is available in the current runtime.
+ * Returns `undefined` in DOM-less Node/test runtimes so callers fall back cleanly.
+ */
+export function createBrowserJournalStore(namespace?: string): JournalStore | undefined {
+  const g = globalThis as Readonly<Record<string, unknown>>
+  const idb = g['indexedDB']
+  if (
+    typeof idb !== 'object' ||
+    idb === null ||
+    typeof (idb as { open?: unknown }).open !== 'function'
+  ) {
+    return undefined
+  }
+  const resolvedNamespace = (namespace ?? resolveDefaultBrowserNamespace()).trim() || 'rondo-stacks'
+  const cached = browserJournalCache.get(resolvedNamespace)
+  if (cached !== undefined) {
+    return cached
+  }
+  const store = createIndexedDbJournalStore({
+    namespace: resolvedNamespace,
+    databaseName: 'rondo-stacks-durable-journal',
+  })
+  browserJournalCache.set(resolvedNamespace, store)
+  return store
 }
 
 /**

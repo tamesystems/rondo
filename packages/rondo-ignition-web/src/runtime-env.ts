@@ -1,4 +1,5 @@
 import {
+  createStackMutationJournalStore,
   defaultStackRuntimeEnv,
   normalizeTagQuality,
   type StackLockManager,
@@ -118,6 +119,8 @@ export interface IgnitionRuntimeEnvOptions {
   readonly fetch?: typeof fetch | undefined
   /** Dev-only opt-in allowing station-local lock fallback when Gateway lock endpoint is unreachable. */
   readonly allowInsecureLocalLockFallback?: boolean | undefined
+  /** Periodic Gateway lock lease renewal interval in ms (default 45s, well under 120s TTL). */
+  readonly lockRenewIntervalMs?: number | undefined
 }
 
 function resolveCsrf(opt: string | (() => string | undefined) | undefined): string | undefined {
@@ -226,6 +229,54 @@ async function acquireRemoteGatewayLock(options: {
   }
 }
 
+const DEFAULT_LOCK_RENEW_INTERVAL_MS = 45_000
+
+function startLockLeaseRenewal(options: {
+  readonly lockUrl: string
+  readonly stationKey: string
+  readonly requestOwnerId: string
+  readonly csrfToken: string | (() => string | undefined) | undefined
+  readonly fetchFn: typeof fetch
+  readonly renewIntervalMs: number
+  readonly setTimeoutFn: StackRuntimeEnv['setTimeout']
+  readonly clearTimeoutFn: StackRuntimeEnv['clearTimeout']
+}): () => void {
+  if (options.renewIntervalMs <= 0) {
+    return () => undefined
+  }
+  let stopped = false
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const schedule = () => {
+    if (stopped) {
+      return
+    }
+    timer = options.setTimeoutFn(() => {
+      if (stopped) {
+        return
+      }
+      void options
+        .fetchFn(`${options.lockUrl}/renew`, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: gatewayHeaders(options.stationKey, options.csrfToken, true),
+          body: JSON.stringify({ ownerId: options.requestOwnerId }),
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          schedule()
+        })
+    }, options.renewIntervalMs)
+  }
+  schedule()
+  return () => {
+    stopped = true
+    if (timer !== undefined) {
+      options.clearTimeoutFn(timer)
+      timer = undefined
+    }
+  }
+}
+
 function createGatewayLockManager(options: {
   readonly basePath: string
   readonly stationKey: string
@@ -233,6 +284,9 @@ function createGatewayLockManager(options: {
   readonly csrfToken: string | (() => string | undefined) | undefined
   readonly fetchFn: typeof fetch
   readonly allowInsecureLocalLockFallback: boolean
+  readonly renewIntervalMs: number
+  readonly setTimeoutFn: StackRuntimeEnv['setTimeout']
+  readonly clearTimeoutFn: StackRuntimeEnv['clearTimeout']
 }): StackLockManager {
   const localLocks = new Set<string>()
   let lockSeq = 0
@@ -249,6 +303,7 @@ function createGatewayLockManager(options: {
       const lockUrl = `${options.basePath}/locks/${encodeURIComponent(options.stationKey)}/${encodeURIComponent(name)}`
       localLocks.add(name)
       let remoteAcquired = false
+      let stopRenewal: (() => void) | undefined
       try {
         const outcome = await acquireRemoteGatewayLock({
           lockUrl,
@@ -263,8 +318,21 @@ function createGatewayLockManager(options: {
           return await callback(null)
         }
         remoteAcquired = outcome === 'remote'
+        if (remoteAcquired) {
+          stopRenewal = startLockLeaseRenewal({
+            lockUrl,
+            stationKey: options.stationKey,
+            requestOwnerId,
+            csrfToken: options.csrfToken,
+            fetchFn: options.fetchFn,
+            renewIntervalMs: options.renewIntervalMs,
+            setTimeoutFn: options.setTimeoutFn,
+            clearTimeoutFn: options.clearTimeoutFn,
+          })
+        }
         return await callback({ name, ownerId: requestOwnerId })
       } finally {
+        stopRenewal?.()
         localLocks.delete(name)
         if (remoteAcquired) {
           void options
@@ -282,7 +350,7 @@ function createGatewayLockManager(options: {
 
 /**
  * Builds a `StackRuntimeEnv` backed by Ignition 8.3 Gateway SQLite durable checkpoints,
- * Gateway lock leases, and the Perspective OPC-UA `StackTagBridge`.
+ * Gateway lock leases (with automatic lease renewal), and the Perspective OPC-UA `StackTagBridge`.
  */
 export function createIgnitionRuntimeEnv(options: IgnitionRuntimeEnvOptions): StackRuntimeEnv {
   const base = defaultStackRuntimeEnv()
@@ -301,11 +369,21 @@ export function createIgnitionRuntimeEnv(options: IgnitionRuntimeEnvOptions): St
     csrfToken: options.csrfToken,
     fetchFn,
     allowInsecureLocalLockFallback: options.allowInsecureLocalLockFallback === true,
+    renewIntervalMs: options.lockRenewIntervalMs ?? DEFAULT_LOCK_RENEW_INTERVAL_MS,
+    setTimeoutFn: base.setTimeout,
+    clearTimeoutFn: base.clearTimeout,
+  })
+  const gatewayJournalStore = createStackMutationJournalStore({
+    ...base,
+    journalStore: undefined,
+    storage: () => storage,
+    locks: () => locks,
   })
   return {
     ...base,
     storage: () => storage,
     locks: () => locks,
+    journalStore: gatewayJournalStore,
     tagBridge: options.tagBridge,
     isGatewayConnected: options.isGatewayConnected,
   }

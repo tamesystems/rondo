@@ -4,6 +4,8 @@ packages:
 
 catalog:
   '@expo/metro-config': ~58.0.24
+  '@noble/ed25519': 3.3.0
+  '@noble/hashes': 2.5.0
   '@statelyai/graph': 2.7.1
   '@types/node': 26.6.6
   '@types/react': ^19.3.3

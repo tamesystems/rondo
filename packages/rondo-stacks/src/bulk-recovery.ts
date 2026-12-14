@@ -10,6 +10,7 @@ import type { JdeOutcomeStatus } from './classify.ts'
 import type { StackTagBridge } from './ignition-tags.ts'
 import type { LabelPrinterDriver } from './label-print.ts'
 import {
+  createBrowserJournalStore,
   createStackMutationJournalStore,
   decodeMutationCheckpointJournal,
   encodeMutationCheckpointAsJournal,
@@ -136,11 +137,13 @@ function browserSessionStorage(): StackStorage | undefined {
 /** Creates a browser-backed runtime environment with a distinct frame owner ID. */
 export function defaultStackRuntimeEnv(ownerId?: string): StackRuntimeEnv {
   nextOwnerSeq += 1
+  const journalStore = createBrowserJournalStore()
   return {
     ownerId: ownerId ?? `frame-${nextOwnerSeq}`,
     now: () => Date.now(),
     locks: browserLockManager,
     storage: browserSessionStorage,
+    ...(journalStore !== undefined ? { journalStore } : {}),
     setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
     clearTimeout: (handle) => globalThis.clearTimeout(handle),
   }
@@ -512,7 +515,6 @@ export async function clearMutationCheckpointAsync(
     } catch {
       // Ignore storage cleanup errors.
     }
-    return
   }
   const storage = env.storage()
   if (storage === undefined) {
@@ -556,13 +558,28 @@ export async function readMutationCheckpointAsync(
   const store = createStackMutationJournalStore(env)
   try {
     const record = await store.read(mutationCheckpointScopeKey(specId))
-    return journalRecordToMutationCheckpoint(
+    const found = journalRecordToMutationCheckpoint(
       specId,
       record as Parameters<typeof journalRecordToMutationCheckpoint>[1],
     )
+    if (found !== undefined) {
+      return found
+    }
   } catch {
-    return undefined
+    // Fall through to legacy v0.1.0 storage read fallback when journal store is empty/unavailable.
   }
+  if (env.journalStore !== undefined) {
+    const storage = env.storage()
+    if (storage !== undefined) {
+      try {
+        const raw = await storage.getItem(mutationKey(specId))
+        return parseMutationCheckpointJson(specId, raw)
+      } catch {
+        return undefined
+      }
+    }
+  }
+  return undefined
 }
 
 /** Downloads failed or unconfirmed batch rows with Status and Message columns for follow-up. */

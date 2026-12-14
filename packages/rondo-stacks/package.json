@@ -19,6 +19,8 @@
     "./scripts": "./src/script-runner.ts"
   },
   "dependencies": {
+    "@noble/ed25519": "catalog:",
+    "@noble/hashes": "catalog:",
     "@tamesystems/durable-effects": "workspace:*",
     "@tamesystems/floor-io": "workspace:*",
     "@tamesystems/jde-wire": "workspace:*",

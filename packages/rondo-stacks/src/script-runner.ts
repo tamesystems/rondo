@@ -115,6 +115,12 @@ function createOrchestrationInvoker(bridge: ScriptHostBridge) {
           `Read-only script "${bridge.script.label}" cannot invoke mutation "${binding.name}". Set mutates: true.`,
         )
       }
+      if (binding.mode === 'mutation' && worstStatus === 'unknown') {
+        throw Host.fail(
+          'capability',
+          `Blocked mutation "${binding.name}" because an earlier write in "${bridge.script.label}" was unconfirmed.`,
+        )
+      }
       const payload = buildPayload(binding, args[1])
       try {
         const reply = await bridge.enterpriseOne.client.invoke(binding.name, payload)

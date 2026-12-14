@@ -8,6 +8,7 @@ import {
   type UbeSubmitResult,
 } from '@tamesystems/rondo-host'
 
+import { dispatchGuardedJdeWrite } from './guarded-write.ts'
 import type { SessionControllerHost } from './session-controller-host.ts'
 
 // Internal UBE (Batch Application) submission, status polling, and PDF download controller.
@@ -20,30 +21,23 @@ export async function runSessionUbeReport(
   if (host.isDisposed() || e1 === undefined) {
     return undefined
   }
-  host.setBusy(true)
-  host.notify()
-  try {
-    const submitted = await submitUbeReport(e1.client, request)
-    host.setBusy(false)
-    host.setNotice({
-      status: 'success',
+  const versionLabel = request.reportVersion ? ` (${request.reportVersion})` : ''
+  const result = await dispatchGuardedJdeWrite(host, {
+    bindingKey: `ube:${request.reportName}`,
+    orchestration: `${request.reportName}${versionLabel}`,
+    label: `Submit ${request.reportName}`,
+    mode: 'mutation',
+    inputsSummary: `${request.reportName}${versionLabel}`,
+    failureHeadline: `Could not submit ${request.reportName}`,
+    invoke: () => submitUbeReport(e1.client, request),
+    formatSuccessNotice: (submitted) => ({
       headline: `Submitted ${submitted.reportName}`,
       guidance: submitted.jobNumber
         ? `Job ${submitted.jobNumber} queued on ${submitted.executionServer || 'EnterpriseOne'}.`
         : 'Report submitted to JD Edwards.',
-    })
-    host.notify()
-    return submitted
-  } catch (caught: unknown) {
-    host.setBusy(false)
-    host.setNotice({
-      status: 'failure',
-      headline: `Could not submit ${request.reportName}`,
-      guidance: caught instanceof Error ? caught.message : String(caught),
-    })
-    host.notify()
-    return undefined
-  }
+    }),
+  })
+  return result.ok ? result.value : undefined
 }
 
 export async function checkSessionUbeJobStatus(

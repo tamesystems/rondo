@@ -20,6 +20,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@tamesystems/durable-effects": "workspace:*",
     "@tamesystems/floor-io": "workspace:*",
     "@tamesystems/floor-native": "workspace:*",
     "@tamesystems/rondo-host": "workspace:*",

@@ -147,6 +147,7 @@ const PURE_STACK_FILES: ReadonlySet<string> = new Set([
   'packages/rondo-stacks/src/table-utils.ts',
   'packages/rondo-stacks/src/bulk-recovery.ts',
   'packages/rondo-stacks/src/file-import.ts',
+  'packages/rondo-stacks/src/guarded-write.ts',
 ])
 
 function pureSubpathViolation(file: string, specifier: string): string | undefined {

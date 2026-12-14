@@ -112,6 +112,7 @@ export {
   type StackStorage,
 } from './bulk-recovery.ts'
 export {
+  createBrowserJournalStore,
   createStackMutationJournalStore,
   decodeMutationCheckpointJournal,
   encodeMutationCheckpointAsJournal,
@@ -289,12 +290,22 @@ export {
 } from './jde-metadata.ts'
 export {
   SIGNED_STACK_FORMAT,
+  SIGNED_STACK_FORMAT_V2,
   canonicalizeStackSpec,
+  deriveEd25519PublicKeyHex,
+  generateEd25519SigningKeyPair,
+  isProductionJdeEnvironment,
   isSignedStackEnvelope,
+  isSignedStackEnvelopeV2,
+  signStackSpecEd25519,
   signStackSpecEnvelope,
   verifySignedStackEnvelope,
+  type AnySignedStackEnvelope,
+  type Ed25519SigningKeyPair,
+  type SignStackEd25519Options,
   type SignStackEnvelopeOptions,
   type SignedStackEnvelope,
+  type SignedStackEnvelopeV2,
   type StackSigningConfig,
   type VerifyStackEnvelopeOptions,
   type VerifyStackEnvelopeResult,

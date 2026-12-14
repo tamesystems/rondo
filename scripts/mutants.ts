@@ -591,4 +591,34 @@ export const MUTANTS: Mutant[] = [
     find: '    signed: verifiedSignature,',
     replace: '    signed: true,',
   },
+  {
+    name: 'waveB: dispatchGuardedJdeWrite swallows OutcomeUnknownError as failure',
+    file: 'packages/rondo-stacks/src/guarded-write.ts',
+    find: '  const isUnknown = caught instanceof OutcomeUnknownError',
+    replace: '  const isUnknown = false',
+  },
+  {
+    name: 'waveB: session reconcile gate ignores paused_unconfirmed transaction runs',
+    file: 'packages/rondo-stacks/src/stack-session.ts',
+    find: "    const unconfirmedTx = this.#journalRuns.find((run) => run.status === 'paused_unconfirmed')",
+    replace: '    const unconfirmedTx = undefined',
+  },
+  {
+    name: 'waveB: script runner sends further mutations after an unknown write',
+    file: 'packages/rondo-stacks/src/script-runner.ts',
+    find: "      if (binding.mode === 'mutation' && worstStatus === 'unknown') {",
+    replace: '      if (false) {',
+  },
+  {
+    name: 'waveB: Ed25519 verifier accepts invalid signature',
+    file: 'packages/rondo-stacks/src/spec-signing.ts',
+    find: '  if (!verified) {',
+    replace: '  if (false) {',
+  },
+  {
+    name: 'waveB: Production environment accepts legacy HMAC v1 envelope',
+    file: 'packages/rondo-stacks/src/spec-signing.ts',
+    find: '    !isProductionJdeEnvironment(options.environment) &&',
+    replace: '    true &&',
+  },
 ]

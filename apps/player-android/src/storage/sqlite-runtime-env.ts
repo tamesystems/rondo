@@ -1,3 +1,4 @@
+import { createExpoSqliteJournalStore } from '@tamesystems/durable-effects/expo-sqlite'
 import type {
   ExportFilePayload,
   StackLockManager,
@@ -233,10 +234,13 @@ export function createAndroidStackRuntimeEnv(
 ): StackRuntimeEnv {
   const storage = createSqliteStackStorage(db)
   const locks = createInProcessLockManager()
+  // Keep `'best-effort'` tier on Expo SQLite until physical Zebra/Honeywell device matrix passes.
+  const journalStore = createExpoSqliteJournalStore(db)
   return {
     ownerId: options?.ownerId ?? createFallbackOwnerId(),
     storage: () => storage,
     locks: () => locks,
+    journalStore,
     now: () => Date.now(),
     setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
     clearTimeout: (handle) => globalThis.clearTimeout(handle),

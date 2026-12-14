@@ -231,6 +231,73 @@ public final class CheckpointStore implements Closeable {
     }
   }
 
+  public boolean renewLock(String stationKey, String lockName, String ownerId) {
+    return renewLock(stationKey, lockName, ownerId, DEFAULT_LOCK_TTL_MS);
+  }
+
+  /**
+   * Renews an active lease for {@code (stationKey, lockName)} ONLY when the lease has not
+   * expired and is still held by {@code ownerId}. Returns {@code false} if lost or expired.
+   */
+  public boolean renewLock(String stationKey, String lockName, String ownerId, long ttlMs) {
+    String cleanStation = sanitizeKey(stationKey, "stationKey");
+    String cleanLock = sanitizeKey(lockName, "lockName");
+    String cleanOwner = sanitizeKey(ownerId, "ownerId");
+    ReentrantLock mutex =
+        stationMutexes.computeIfAbsent(cleanStation + "::" + cleanLock, k -> new ReentrantLock());
+    mutex.lock();
+    try {
+      long now = clock.millis();
+      long nextExpiry = now + Math.max(1_000L, ttlMs);
+      synchronized (dbMonitor) {
+        try (PreparedStatement ps =
+            connection.prepareStatement(
+                """
+                UPDATE e1_locks
+                SET expires_at_ms = ?
+                WHERE station_key = ? AND lock_name = ? AND owner_id = ? AND expires_at_ms > ?
+                """)) {
+          ps.setLong(1, nextExpiry);
+          ps.setString(2, cleanStation);
+          ps.setString(3, cleanLock);
+          ps.setString(4, cleanOwner);
+          ps.setLong(5, now);
+          return ps.executeUpdate() > 0;
+        }
+      }
+    } catch (SQLException ex) {
+      throw new IllegalStateException("Failed renewing lock " + cleanLock, ex);
+    } finally {
+      mutex.unlock();
+    }
+  }
+
+  /** Returns {@code true} iff {@code (stationKey, lockName)} is actively leased by {@code ownerId}. */
+  public boolean isLockHeldBy(String stationKey, String lockName, String ownerId) {
+    String cleanStation = sanitizeKey(stationKey, "stationKey");
+    String cleanLock = sanitizeKey(lockName, "lockName");
+    String cleanOwner = sanitizeKey(ownerId, "ownerId");
+    long now = clock.millis();
+    synchronized (dbMonitor) {
+      try (PreparedStatement ps =
+          connection.prepareStatement(
+              """
+              SELECT 1 FROM e1_locks
+              WHERE station_key = ? AND lock_name = ? AND owner_id = ? AND expires_at_ms > ?
+              """)) {
+        ps.setString(1, cleanStation);
+        ps.setString(2, cleanLock);
+        ps.setString(3, cleanOwner);
+        ps.setLong(4, now);
+        try (ResultSet rs = ps.executeQuery()) {
+          return rs.next();
+        }
+      } catch (SQLException ex) {
+        throw new IllegalStateException("Failed checking lock " + cleanLock, ex);
+      }
+    }
+  }
+
   public void releaseLock(String stationKey, String lockName, String ownerId) {
     String cleanStation = sanitizeKey(stationKey, "stationKey");
     String cleanLock = sanitizeKey(lockName, "lockName");

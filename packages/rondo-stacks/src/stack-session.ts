@@ -376,6 +376,10 @@ export class StackSession {
       setRecoveredBulk: (ledger) => {
         this.#recoveredBulk = ledger
       },
+      setPendingReconcile: (checkpoint) => {
+        this.#pendingReconcile = checkpoint
+        this.#reconcileCheck = INITIAL_RECONCILE_CHECK
+      },
       getTagSnapshot: () => this.#tagSnapshot(),
       context: (item) => this.context(item),
       notify: () => this.#onChange(),
@@ -2055,17 +2059,38 @@ export class StackSession {
   }
 
   #blockIfReconcilePending(label: string): boolean {
-    if (this.#pendingReconcile === undefined) {
-      return false
+    if (this.#pendingReconcile !== undefined) {
+      this.#notice = {
+        status: 'unknown',
+        headline: `Review unconfirmed ${this.#pendingReconcile.label} before running ${label}`,
+        guidance:
+          'An earlier update was not confirmed by JD Edwards. Check EnterpriseOne and acknowledge the reconciliation notice before sending another write.',
+      }
+      this.#onChange()
+      return true
     }
-    this.#notice = {
-      status: 'unknown',
-      headline: `Review unconfirmed ${this.#pendingReconcile.label} before running ${label}`,
-      guidance:
-        'An earlier update was not confirmed by JD Edwards. Check EnterpriseOne and acknowledge the reconciliation notice before sending another write.',
+    const unconfirmedTx = this.#journalRuns.find((run) => run.status === 'paused_unconfirmed')
+    if (unconfirmedTx !== undefined) {
+      this.#notice = {
+        status: 'unknown',
+        headline: `Review unconfirmed transaction ${unconfirmedTx.label} before running ${label}`,
+        guidance:
+          'A multi-step transaction has an unconfirmed step in JD Edwards. Resolve it before sending another write.',
+      }
+      this.#onChange()
+      return true
     }
-    this.#onChange()
-    return true
+    if (this.#recoveredBulk?.status === 'stopped') {
+      this.#notice = {
+        status: 'unknown',
+        headline: `Review stopped batch ${this.#recoveredBulk.label} before running ${label}`,
+        guidance:
+          'An earlier batch stopped on an unconfirmed row. Review and dismiss the recovered batch notice before sending another write.',
+      }
+      this.#onChange()
+      return true
+    }
+    return false
   }
 
   async #recordMutationCheckpoint(

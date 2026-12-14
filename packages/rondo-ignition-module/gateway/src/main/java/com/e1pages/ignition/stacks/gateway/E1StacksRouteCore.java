@@ -73,7 +73,19 @@ public final class E1StacksRouteCore {
     }
     ConnectionProfileConfig profile = profileOpt.get();
     String stationKey = pickFirstNonBlank(readString(body, "stationKey"), req.stationHeader());
-    String checkpointKey = readString(body, "checkpointKey");
+    String lockName = readString(body, "lockName");
+    String lockOwnerId = readString(body, "lockOwnerId");
+    if (!lockName.isEmpty() || !lockOwnerId.isEmpty()) {
+      if (stationKey.isEmpty()
+          || lockName.isEmpty()
+          || lockOwnerId.isEmpty()
+          || !checkpointStore.isLockHeldBy(stationKey, lockName, lockOwnerId)) {
+        return HttpRes.error(
+            409,
+            "LOCK_LOST",
+            "Station lock '" + lockName + "' is no longer held by this session; dispatch aborted.");
+      }
+    }
     String kind = readString(body, "kind");
     JsonObject payload =
         body.has("payload") && body.get("payload").isJsonObject()
@@ -86,12 +98,11 @@ public final class E1StacksRouteCore {
         String version = readString(body, "version");
         reply =
             aisProxyClient.invokeService(
-                profile, req.caller(), stationKey, service, payload, version, checkpointKey);
+                profile, req.caller(), stationKey, service, payload, version);
       } else {
         String name = readString(body, "name");
         reply =
-            aisProxyClient.invokeOrchestration(
-                profile, req.caller(), stationKey, name, payload, checkpointKey);
+            aisProxyClient.invokeOrchestration(profile, req.caller(), stationKey, name, payload);
       }
       return new HttpRes(reply.statusCode(), reply.bodyJson());
     } catch (AisProxyClient.AisSessionExpiredException ex) {
@@ -198,6 +209,24 @@ public final class E1StacksRouteCore {
     return HttpRes.json(200, out);
   }
 
+  public HttpRes handleRenewLock(HttpReq req, String stationKey, String lockName) {
+    HttpRes guard = enforceSessionAndCsrf(req, true);
+    if (guard != null) {
+      return guard;
+    }
+    JsonObject body = parseObject(req.bodyJson());
+    String ownerId = pickFirstNonBlank(readString(body, "ownerId"), req.caller().sessionId());
+    boolean renewed = checkpointStore.renewLock(stationKey, lockName, ownerId);
+    if (!renewed) {
+      return HttpRes.error(
+          409, "LOCK_LOST", "Station lock '" + lockName + "' expired or is held by another session.");
+    }
+    JsonObject out = new JsonObject();
+    out.addProperty("renewed", true);
+    out.addProperty("ownerId", ownerId);
+    return HttpRes.json(200, out);
+  }
+
   public HttpRes handleReleaseLock(HttpReq req, String stationKey, String lockName) {
     return handleReleaseLock(req, stationKey, lockName, "");
   }
@@ -270,8 +299,7 @@ public final class E1StacksRouteCore {
             : "E1STACKS_ORCH_STACKLIST";
     try {
       AisProxyClient.ProxyReply reply =
-          aisProxyClient.invokeOrchestration(
-              profile, req.caller(), "catalog", catalogOrch, payload, null);
+          aisProxyClient.invokeOrchestration(profile, req.caller(), "catalog", catalogOrch, payload);
       return new HttpRes(reply.statusCode(), reply.bodyJson());
     } catch (AisProxyClient.AisSessionExpiredException ex) {
       return HttpRes.error(444, "SESSION_EXPIRED", ex.getMessage());

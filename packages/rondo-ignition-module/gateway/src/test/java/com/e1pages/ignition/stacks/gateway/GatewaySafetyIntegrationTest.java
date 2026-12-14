@@ -117,10 +117,19 @@ final class GatewaySafetyIntegrationTest {
   }
 
   @Test
-  void checkpointWrittenBeforeDispatchAndSurvivesReopen() {
+  void checkpointEndpointPersistsAcrossReopenAndProxyDoesNotScribbleCheckpoints() {
     assertEquals("wal", checkpointStore.readJournalMode().toLowerCase());
     assertEquals(2, checkpointStore.readSynchronousMode());
 
+    String journalJson = "{\"schemaVersion\":1,\"status\":\"pending\",\"attemptId\":\"a-1\"}";
+    E1StacksRouteCore.HttpRes putRes =
+        routeCore.handlePutCheckpoint(
+            authedReq("PUT", "csrf-token-123", "{\"value\":" + new com.inductiveautomation.ignition.common.gson.Gson().toJson(journalJson) + "}"),
+            "line-1",
+            "e1-stacks.mutation-checkpoint.wo-complete");
+    assertEquals(200, putRes.statusCode());
+
+    // Invoking AIS with a legacy checkpointKey field must NOT overwrite or scribble into checkpoints.
     String invokeBody =
         """
         {
@@ -135,16 +144,80 @@ final class GatewaySafetyIntegrationTest {
     E1StacksRouteCore.HttpRes res =
         routeCore.handleInvoke(authedReq("POST", "csrf-token-123", invokeBody));
     assertEquals(200, res.statusCode());
-    assertTrue(observedCheckpointMidFlight.get().contains("\"status\":\"in-flight\""));
+    assertTrue(checkpointStore.getCheckpoint("line-1", "e1-stacks.pending.wo-complete").isEmpty());
 
     // Reopen SQLite from disk to prove durability across Gateway restarts.
     checkpointStore.close();
     checkpointStore = new CheckpointStore(tempDir.resolve("checkpoints.db"));
     Optional<String> persisted =
-        checkpointStore.getCheckpoint("line-1", "e1-stacks.pending.wo-complete");
+        checkpointStore.getCheckpoint("line-1", "e1-stacks.mutation-checkpoint.wo-complete");
     assertTrue(persisted.isPresent());
-    assertTrue(persisted.get().contains("\"status\":\"settled\""));
-    assertTrue(persisted.get().contains("240118"));
+    assertEquals(journalJson, persisted.get());
+  }
+
+  @Test
+  void leaseRenewalAndGatewayDispatchLeaseGuardFailClosed() {
+    assertEquals(
+        200,
+        routeCore
+            .handleAcquireLock(
+                authedReq("POST", "csrf-token-123", "{\"ownerId\":\"tab-A\"}"),
+                "line-1",
+                "bulk-wo")
+            .statusCode());
+
+    // Active owner can renew; foreign owner receives 409 LOCK_LOST.
+    assertEquals(
+        200,
+        routeCore
+            .handleRenewLock(
+                authedReq("POST", "csrf-token-123", "{\"ownerId\":\"tab-A\"}"),
+                "line-1",
+                "bulk-wo")
+            .statusCode());
+    assertEquals(
+        409,
+        routeCore
+            .handleRenewLock(
+                authedReq("POST", "csrf-token-123", "{\"ownerId\":\"tab-B\"}"),
+                "line-1",
+                "bulk-wo")
+            .statusCode());
+
+    // Gateway-side lease check at dispatch blocks stale/foreign owner before calling AIS.
+    String staleDispatch =
+        """
+        {
+          "kind": "orchestration",
+          "stationKey": "line-1",
+          "lockName": "bulk-wo",
+          "lockOwnerId": "tab-B",
+          "name": "ORCH_WO_COMPLETE",
+          "payload": {}
+        }
+        """;
+    E1StacksRouteCore.HttpRes denied =
+        routeCore.handleInvoke(authedReq("POST", "csrf-token-123", staleDispatch));
+    assertEquals(409, denied.statusCode());
+    assertTrue(denied.bodyJson().contains("LOCK_LOST"));
+    assertEquals(0, aisCalls.get(), "Dispatch must be aborted before contacting AIS when lease is lost.");
+
+    // Active lease owner proceeds normally.
+    String validDispatch =
+        """
+        {
+          "kind": "orchestration",
+          "stationKey": "line-1",
+          "lockName": "bulk-wo",
+          "lockOwnerId": "tab-A",
+          "name": "ORCH_WO_COMPLETE",
+          "payload": {}
+        }
+        """;
+    E1StacksRouteCore.HttpRes allowed =
+        routeCore.handleInvoke(authedReq("POST", "csrf-token-123", validDispatch));
+    assertEquals(200, allowed.statusCode());
+    assertEquals(1, aisCalls.get());
   }
 
   @Test

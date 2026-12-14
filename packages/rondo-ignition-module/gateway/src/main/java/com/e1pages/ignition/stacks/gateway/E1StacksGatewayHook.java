@@ -234,6 +234,21 @@ public final class E1StacksGatewayHook extends AbstractGatewayModuleHook {
         .mount();
 
     routes
+        .newRoute("/locks/:station/:name/renew")
+        .method(HttpMethod.POST)
+        .type(RouteGroup.TYPE_JSON)
+        .accessControl(authenticatedSession)
+        .handler(
+            (ctx, res) ->
+                dispatch(
+                    ctx,
+                    res,
+                    req ->
+                        routeCore.handleRenewLock(
+                            req, ctx.getParameter("station"), ctx.getParameter("name"))))
+        .mount();
+
+    routes
         .newRoute("/locks/:station/:name")
         .method(HttpMethod.DELETE)
         .type(RouteGroup.TYPE_JSON)

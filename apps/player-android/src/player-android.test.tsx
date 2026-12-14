@@ -57,6 +57,7 @@ function collectText(root: Root): string {
 
 function createFakeSqliteDb(): SqliteDatabaseAdapter & { readonly map: Map<string, string> } {
   const map = new Map<string, string>()
+  const journalMap = new Map<string, string>()
   let userVersion = 0
   let journalMode = 'delete'
   let synchronous = 1
@@ -84,10 +85,22 @@ function createFakeSqliteDb(): SqliteDatabaseAdapter & { readonly map: Map<strin
         return [{ synchronous }]
       }
       const key = String(params[0] ?? '')
+      if (sql.includes('record_json')) {
+        const record = journalMap.get(key)
+        return record === undefined ? [] : [{ record_json: record }]
+      }
       const val = map.get(key)
       return val === undefined ? [] : [{ value: val }]
     },
     async runAsync(sql, ...params) {
+      if (sql.includes('durable_effects_journal')) {
+        if (sql.startsWith('INSERT')) {
+          journalMap.set(String(params[0]), String(params[1]))
+        } else if (sql.startsWith('DELETE')) {
+          journalMap.delete(String(params[0]))
+        }
+        return
+      }
       if (sql.startsWith('INSERT INTO e1_stack_entries')) {
         map.set(String(params[0]), String(params[1]))
       } else if (sql.startsWith('DELETE FROM e1_stack_entries')) {
@@ -119,6 +132,7 @@ describe('Android Player durable SQLite StackRuntimeEnv', () => {
   it('enables WAL + FULL synchronous mode, persists mutation checkpoints across restarts, and rejects unpaired surrogates', async () => {
     const db = createFakeSqliteDb()
     const env = createAndroidStackRuntimeEnv(db, { ownerId: 'tx-100' })
+    expect(env.journalStore?.durability).toBe('best-effort')
 
     await writeMutationCheckpointAsync(
       {

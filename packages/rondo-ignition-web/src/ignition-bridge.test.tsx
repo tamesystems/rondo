@@ -564,4 +564,35 @@ describe('Ignition Perspective Phase I-2: bridge, runtime env & inline 444 re-au
     expect(seenOwners).toHaveLength(2)
     expect(seenOwners[0]).not.toBe(seenOwners[1])
   })
+
+  it('wires Gateway JournalStore and periodically renews long-running lock leases until release', async () => {
+    const renewCalls: string[] = []
+    const releasedUrls: string[] = []
+    const env = createIgnitionRuntimeEnv({
+      stationKey: 'line-renew',
+      csrfToken: 'csrf-renew',
+      lockRenewIntervalMs: 15,
+      fetch: async (input, init) => {
+        const url = urlOf(input)
+        if (url.endsWith('/renew') && init?.method === 'POST') {
+          renewCalls.push(bodyTextOf(init.body))
+          return new Response(JSON.stringify({ renewed: true }), { status: 200 })
+        }
+        if (url.includes('/locks/') && init?.method === 'DELETE') {
+          releasedUrls.push(url)
+        }
+        return new Response(JSON.stringify({ ok: true }), { status: 200 })
+      },
+    })
+
+    expect(env.journalStore).toBeDefined()
+    await env.locks()?.request('long-bulk', { ifAvailable: true }, async (lock) => {
+      expect(lock).not.toBeNull()
+      await new Promise((resolve) => setTimeout(resolve, 45))
+    })
+
+    expect(renewCalls.length).toBeGreaterThanOrEqual(1)
+    expect(releasedUrls).toHaveLength(1)
+    expect(releasedUrls[0]).toContain('ownerId=')
+  })
 })

@@ -22,7 +22,9 @@ import java.util.Optional;
 /**
  * Gateway-side Java 17 {@link HttpClient} proxy to JD Edwards EnterpriseOne AIS REST endpoints.
  * Enforces HTTPS, orchestration allowlists, strict byte ceilings, full I/O deadlines, HTTP 444
- * invalidation, OutcomeUnknown semantics on 5xx/timeouts, and durable checkpoint-before-dispatch.
+ * invalidation, and fail-closed {@link OutcomeUnknownException} semantics on 5xx/timeouts.
+ * Durable mutation checkpoints are owned exclusively by the Gateway JournalStore endpoints
+ * ({@code /checkpoints/:station/:key}), never scribbled as untyped side-writes from the proxy.
  */
 public final class AisProxyClient {
 
@@ -62,7 +64,6 @@ public final class AisProxyClient {
 
   private final HttpClient httpClient;
   private final AisSessionVault sessionVault;
-  private final CheckpointStore checkpointStore;
   private final SecretResolver secretResolver;
 
   public AisProxyClient(
@@ -86,24 +87,19 @@ public final class AisProxyClient {
       SecretResolver secretResolver) {
     this.httpClient = Objects.requireNonNull(httpClient, "httpClient is required");
     this.sessionVault = Objects.requireNonNull(sessionVault, "sessionVault is required");
-    this.checkpointStore = checkpointStore;
     this.secretResolver =
         secretResolver != null ? secretResolver : (provider, name) -> Optional.empty();
   }
 
   /**
-   * Invokes a JDE AIS orchestration ({@code /jderest/orchestrator/{name}} — auto v2/v3). When
-   * {@code checkpointKey} is provided, persists an {@code in-flight} SQLite checkpoint BEFORE
-   * dispatching the HTTP call and updates it to {@code settled} or {@code unknown} upon
-   * completion—even if the requesting browser disconnects mid-flight.
+   * Invokes a JDE AIS orchestration ({@code /jderest/orchestrator/{name}} — auto v2/v3).
    */
   public ProxyReply invokeOrchestration(
       ConnectionProfileConfig profile,
       CallerAuth caller,
       String stationKey,
       String orchestrationName,
-      JsonObject payload,
-      String checkpointKey) {
+      JsonObject payload) {
     if (!profile.isOrchestrationAllowed(orchestrationName)) {
       throw new IllegalArgumentException(
           "Orchestration '" + orchestrationName + "' is not permitted by profile '" + profile.profileId() + "'.");
@@ -112,8 +108,7 @@ public final class AisProxyClient {
     String url = profile.baseUrl() + "/jderest/orchestrator/" + encodedName;
     JsonObject outgoing = payload != null ? payload.deepCopy() : new JsonObject();
     attachAuthToPayloadIfToken(profile, caller, outgoing);
-    return executeWithCheckpoint(
-        profile, caller, stationKey, checkpointKey, orchestrationName, url, outgoing);
+    return executeProxyRequest(profile, caller, orchestrationName, url, outgoing);
   }
 
   /** Invokes a JDE AIS v2/v3 service path (matching Phase 18 live-JDE REST URL mappings). */
@@ -123,13 +118,11 @@ public final class AisProxyClient {
       String stationKey,
       String servicePath,
       JsonObject payload,
-      String version,
-      String checkpointKey) {
+      String version) {
     String url = resolveServiceUrl(profile.baseUrl(), servicePath, version);
     JsonObject outgoing = payload != null ? payload.deepCopy() : new JsonObject();
     attachAuthToPayloadIfToken(profile, caller, outgoing);
-    return executeWithCheckpoint(
-        profile, caller, stationKey, checkpointKey, normalizeServicePath(servicePath), url, outgoing);
+    return executeProxyRequest(profile, caller, normalizeServicePath(servicePath), url, outgoing);
   }
 
   /** Maps JAS `.ais` service paths to verified EnterpriseOne 9.2.26+ AIS REST URLs. */
@@ -228,57 +221,29 @@ public final class AisProxyClient {
     }
   }
 
-  private ProxyReply executeWithCheckpoint(
+  private ProxyReply executeProxyRequest(
       ConnectionProfileConfig profile,
       CallerAuth caller,
-      String stationKey,
-      String checkpointKey,
       String operationLabel,
       String url,
       JsonObject outgoing) {
-    boolean trackCheckpoint =
-        checkpointStore != null
-            && stationKey != null
-            && !stationKey.isBlank()
-            && checkpointKey != null
-            && !checkpointKey.isBlank();
-    if (trackCheckpoint) {
-      persistCheckpointStatus(stationKey, checkpointKey, operationLabel, "in-flight", null);
+    ProxyReply reply = sendRawJsonPost(profile, caller, url, GSON.toJson(outgoing), operationLabel);
+    if (reply.statusCode() == 444 || reply.statusCode() == 401) {
+      if (caller != null) {
+        sessionVault.invalidate(caller.sessionId(), profile.profileId());
+      }
+      throw new AisSessionExpiredException(
+          "JD Edwards AIS session expired (HTTP " + reply.statusCode() + ").", reply.statusCode());
     }
-    try {
-      ProxyReply reply = sendRawJsonPost(profile, caller, url, GSON.toJson(outgoing), operationLabel);
-      if (reply.statusCode() == 444 || reply.statusCode() == 401) {
-        if (caller != null) {
-          sessionVault.invalidate(caller.sessionId(), profile.profileId());
-        }
-        if (trackCheckpoint) {
-          persistCheckpointStatus(stationKey, checkpointKey, operationLabel, "session-expired", null);
-        }
-        throw new AisSessionExpiredException(
-            "JD Edwards AIS session expired (HTTP " + reply.statusCode() + ").", reply.statusCode());
-      }
-      if (reply.statusCode() >= 500) {
-        if (trackCheckpoint) {
-          persistCheckpointStatus(
-              stationKey, checkpointKey, operationLabel, "unknown", "HTTP " + reply.statusCode());
-        }
-        throw new OutcomeUnknownException(
-            "JD Edwards AIS returned HTTP "
-                + reply.statusCode()
-                + " for "
-                + operationLabel
-                + "; verify in JD Edwards before retrying.");
-      }
-      if (trackCheckpoint) {
-        persistCheckpointStatus(stationKey, checkpointKey, operationLabel, "settled", reply.bodyJson());
-      }
-      return reply;
-    } catch (OutcomeUnknownException ex) {
-      if (trackCheckpoint) {
-        persistCheckpointStatus(stationKey, checkpointKey, operationLabel, "unknown", ex.getMessage());
-      }
-      throw ex;
+    if (reply.statusCode() >= 500) {
+      throw new OutcomeUnknownException(
+          "JD Edwards AIS returned HTTP "
+              + reply.statusCode()
+              + " for "
+              + operationLabel
+              + "; verify in JD Edwards before retrying.");
     }
+    return reply;
   }
 
   private ProxyReply sendRawJsonPost(
@@ -348,22 +313,6 @@ public final class AisProxyClient {
                 builder.header("Authorization", "Basic " + encoded);
               });
     }
-  }
-
-  private void persistCheckpointStatus(
-      String stationKey,
-      String checkpointKey,
-      String operationLabel,
-      String status,
-      String detail) {
-    JsonObject record = new JsonObject();
-    record.addProperty("status", status);
-    record.addProperty("operation", operationLabel);
-    record.addProperty("updatedAt", Instant.now().toString());
-    if (detail != null) {
-      record.addProperty("detail", detail);
-    }
-    checkpointStore.putCheckpoint(stationKey, checkpointKey, GSON.toJson(record));
   }
 
   private static byte[] readBoundedBytes(InputStream in, int maxBytes) throws IOException {

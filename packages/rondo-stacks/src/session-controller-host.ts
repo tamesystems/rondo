@@ -1,6 +1,6 @@
 import type { EnterpriseOne, ResourceCache } from '@tamesystems/rondo-host'
 
-import type { BulkLedgerRecord, StackRuntimeEnv } from './bulk-recovery.ts'
+import type { BulkLedgerRecord, MutationCheckpoint, StackRuntimeEnv } from './bulk-recovery.ts'
 import type { EvalContext } from './eval.ts'
 import type { TagQualityFault, TagSnapshot } from './ignition-tags.ts'
 import type { JournalRunRecord } from './mutation-journal.ts'
@@ -62,6 +62,7 @@ export interface SessionControllerHost {
   readonly setBulkSummary: (summary: BulkRunSummary | undefined) => void
   readonly setBulkProgress: (progress: BulkRunProgress | undefined) => void
   readonly setRecoveredBulk: (ledger: BulkLedgerRecord | undefined) => void
+  readonly setPendingReconcile: (checkpoint: MutationCheckpoint | undefined) => void
   readonly getTagSnapshot: () => TagSnapshot
   readonly context: (item?: Record<string, unknown>) => EvalContext
   readonly notify: () => void
