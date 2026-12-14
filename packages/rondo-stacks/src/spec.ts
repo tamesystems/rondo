@@ -61,6 +61,8 @@ export interface ReconcileBindingSpec {
   readonly summaryTemplate?: string | undefined
   /** Optional state key where the fetched reconciliation reply/rows should be stored for display. */
   readonly targetStateKey?: string | undefined
+  /** Optional state path whose rows are frozen as pre-write baseline before dispatching the mutation. */
+  readonly baselineRowsPath?: string | undefined
 }
 
 /** Direct zero-orchestration AIS Form Service binding (`/jderest/v2/formservice`). */

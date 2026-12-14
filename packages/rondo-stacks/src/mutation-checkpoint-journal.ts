@@ -27,6 +27,10 @@ export interface MutationCheckpointPayload {
   readonly orchestration: string
   readonly label: string
   readonly inputsSummary: string
+  readonly unitId?: string | undefined
+  readonly resolvedInputs?: Readonly<Record<string, unknown>> | undefined
+  readonly mappedPayload?: unknown
+  readonly baselineRows?: readonly Readonly<Record<string, unknown>>[] | undefined
   readonly ownerIdentity?: string | undefined
 }
 
@@ -98,6 +102,10 @@ function upgradeLegacyCheckpoint(
       orchestration: legacy.orchestration,
       label: legacy.label,
       inputsSummary: legacy.inputsSummary,
+      ...(legacy.unitId !== undefined ? { unitId: legacy.unitId } : {}),
+      ...(legacy.resolvedInputs !== undefined ? { resolvedInputs: legacy.resolvedInputs } : {}),
+      ...(legacy.mappedPayload !== undefined ? { mappedPayload: legacy.mappedPayload } : {}),
+      ...(legacy.baselineRows !== undefined ? { baselineRows: legacy.baselineRows } : {}),
       ...(legacy.ownerIdentity !== undefined ? { ownerIdentity: legacy.ownerIdentity } : {}),
     },
     message: legacy.message,
@@ -129,6 +137,18 @@ export function decodeMutationCheckpointJournal(
   return decodeJournalRecord<MutationCheckpointPayload, undefined>(scopeKey, raw)
 }
 
+function extractOptionalCheckpointFields(
+  payload: MutationCheckpointPayload,
+): Partial<MutationCheckpoint> {
+  return {
+    ...(payload.unitId !== undefined ? { unitId: payload.unitId } : {}),
+    ...(payload.resolvedInputs !== undefined ? { resolvedInputs: payload.resolvedInputs } : {}),
+    ...(payload.mappedPayload !== undefined ? { mappedPayload: payload.mappedPayload } : {}),
+    ...(payload.baselineRows !== undefined ? { baselineRows: payload.baselineRows } : {}),
+    ...(payload.ownerIdentity !== undefined ? { ownerIdentity: payload.ownerIdentity } : {}),
+  }
+}
+
 /** Projects an unresolved `JournalRecord` back into the public `MutationCheckpoint` shape. */
 export function journalRecordToMutationCheckpoint(
   specId: string,
@@ -157,9 +177,7 @@ export function journalRecordToMutationCheckpoint(
     orchestration: record.payload.orchestration,
     label: record.payload.label,
     inputsSummary: record.payload.inputsSummary,
-    ...(record.payload.ownerIdentity !== undefined
-      ? { ownerIdentity: record.payload.ownerIdentity }
-      : {}),
+    ...extractOptionalCheckpointFields(record.payload),
     status: record.status === 'pending' ? 'in-flight' : 'unknown',
     message: record.message ?? 'Waiting for EnterpriseOne to confirm this update.',
     updatedAt: record.updatedAtMs,
@@ -184,6 +202,10 @@ export function encodeMutationCheckpointAsJournal(record: MutationCheckpoint): s
       orchestration: record.orchestration,
       label: record.label,
       inputsSummary: record.inputsSummary,
+      ...(record.unitId !== undefined ? { unitId: record.unitId } : {}),
+      ...(record.resolvedInputs !== undefined ? { resolvedInputs: record.resolvedInputs } : {}),
+      ...(record.mappedPayload !== undefined ? { mappedPayload: record.mappedPayload } : {}),
+      ...(record.baselineRows !== undefined ? { baselineRows: record.baselineRows } : {}),
       ...(record.ownerIdentity !== undefined ? { ownerIdentity: record.ownerIdentity } : {}),
     },
     message: record.message,

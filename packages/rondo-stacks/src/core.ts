@@ -444,6 +444,17 @@ export {
   type LintSeverity,
 } from './lint.ts'
 export {
+  createPreparedDispatchUnit,
+  dispatchPreparedMutation,
+  freezeJsonClone,
+  measureUtf8Bytes,
+  preparedUnitToCheckpointPayload,
+  type CreatePreparedDispatchUnitOptions,
+  type DispatchPreparedMutationOptions,
+  type DispatchPreparedMutationResult,
+  type PreparedDispatchUnit,
+} from './prepared-dispatch.ts'
+export {
   buildCncRunbookMarkdown,
   buildOmwTransferManifest,
   type OmwTransferManifest,

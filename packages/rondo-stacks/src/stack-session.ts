@@ -81,6 +81,7 @@ import {
   type OfflineSyncResult,
 } from './offline-queue.ts'
 import { buildOrchestrationPayload } from './payload.ts'
+import { createPreparedDispatchUnit, dispatchPreparedMutation } from './prepared-dispatch.ts'
 import {
   collectAutoLoadAttachments,
   computeCafeOneSignalPatch,
@@ -2662,94 +2663,204 @@ export class StackSession {
     return { resolvedInputs, payload, inputsSummary }
   }
 
-  async #settleMutationCheckpoint(
-    bindingKey: string,
+  #captureBaselineRows(
     binding: OrchestrationBinding,
-    inputsSummary: string,
-    status: JdeOutcomeStatus,
-    message: string,
-    specId = this.#activeSpecId,
-    ownerIdentity = this.#activeHostIdentity,
-    updateMemory = true,
-  ): Promise<void> {
-    if (binding.mode !== 'mutation' || specId === '') {
-      return
+  ): readonly Readonly<Record<string, unknown>>[] | undefined {
+    const baselinePath = binding.reconcileBinding?.baselineRowsPath?.trim()
+    if (!baselinePath) {
+      return undefined
     }
-    if (status === 'unknown') {
-      let recorded: MutationCheckpoint
-      try {
-        recorded = await this.#recordMutationCheckpoint(
-          bindingKey,
-          binding.name,
-          binding.label,
-          inputsSummary,
-          'unknown',
-          message,
-          specId,
-          ownerIdentity,
-        )
-      } catch {
-        recorded = {
-          specId,
-          ...(ownerIdentity !== '' ? { ownerIdentity } : {}),
-          bindingKey,
-          orchestration: binding.name,
-          label: binding.label,
-          inputsSummary,
+    const raw = readPath(this.#state, baselinePath)
+    if (!Array.isArray(raw)) {
+      return undefined
+    }
+    return raw.filter(isPlainRecord)
+  }
+
+  async #executeMutationCall(
+    e1: EnterpriseOne,
+    action: CallAction,
+    binding: OrchestrationBinding,
+    prepared: {
+      readonly resolvedInputs: Readonly<Record<string, unknown>>
+      readonly payload: ReturnType<typeof buildOrchestrationPayload>
+      readonly inputsSummary: string
+    },
+    myRun: number,
+    dispatchedSpecId: string,
+    dispatchedOwner: string,
+    startedAt: number,
+    item?: Record<string, unknown>,
+  ): Promise<boolean> {
+    const unit = createPreparedDispatchUnit({
+      specId: dispatchedSpecId,
+      bindingKey: action.binding,
+      orchestration: binding.name,
+      label: binding.label,
+      inputsSummary: prepared.inputsSummary,
+      resolvedInputs: prepared.resolvedInputs,
+      mappedPayload: prepared.payload,
+      baselineRows: this.#captureBaselineRows(binding),
+      ownerIdentity: dispatchedOwner,
+      now: startedAt,
+    })
+    const result = await dispatchPreparedMutation<unknown>({
+      unit,
+      env: this.#env,
+      beforeSend: () => !this.#disposed && myRun === this.#runSeq,
+      send: () =>
+        this.#withCloseGuard(true, () =>
+          invokeBindingPayload(
+            e1,
+            binding,
+            unit.resolvedInputs,
+            unit.mappedPayload as ReturnType<typeof buildOrchestrationPayload>,
+          ),
+        ),
+      classify: (reply) => classifyJdeOutcome(reply),
+    })
+
+    const isCurrentScope = !this.#disposed && myRun === this.#runSeq
+    if (!isCurrentScope) {
+      return false
+    }
+
+    if (result.outcome === 'blocked') {
+      this.#notice = {
+        status: 'failure',
+        headline: `${binding.label} blocked before sending`,
+        guidance: result.message,
+      }
+      this.#finishWorkPhase(false)
+      this.#onChange()
+      return false
+    }
+
+    if (result.outcome === 'uncertain') {
+      this.#pendingReconcile = result.checkpoint
+      this.#reconcileCheck = INITIAL_RECONCILE_CHECK
+      this.#recordActivity({
+        orchestration: binding.name,
+        label: binding.label,
+        mode: binding.mode,
+        status: 'unknown',
+        durationMs: Math.max(0, this.#env.now() - startedAt),
+        message: result.message,
+        inputsSummary: prepared.inputsSummary,
+      })
+      if (result.value !== undefined) {
+        this.#applyReply(action, binding, result.value)
+      } else {
+        this.#notice = {
           status: 'unknown',
-          message,
-          updatedAt: this.#env.now(),
+          headline: outcomeHeadline(binding, 'unknown'),
+          guidance: result.message,
         }
       }
-      if (updateMemory) {
-        this.#pendingReconcile = recorded
-        this.#reconcileCheck = INITIAL_RECONCILE_CHECK
+      this.#finishWorkPhase(true)
+      this.#onChange()
+      return false
+    }
+
+    if (result.outcome === 'rejected') {
+      this.#recordActivity({
+        orchestration: binding.name,
+        label: binding.label,
+        mode: binding.mode,
+        status: 'failure',
+        durationMs: Math.max(0, this.#env.now() - startedAt),
+        message: result.message,
+        inputsSummary: prepared.inputsSummary,
+      })
+      if (result.value !== undefined) {
+        this.#applyReply(action, binding, result.value)
+      } else {
+        this.#notice = {
+          status: 'failure',
+          headline: outcomeHeadline(binding, 'failure'),
+          guidance: result.message,
+        }
       }
-    } else {
-      await clearMutationCheckpointAsync(specId, this.#env)
+      this.#finishWorkPhase(false)
+      this.#onChange()
+      await this.#afterCallFinished(false, 'failure', binding, action, item)
+      return false
     }
-  }
 
-  async #startMutationCheckpoint(
-    bindingKey: string,
-    binding: OrchestrationBinding,
-    inputsSummary: string,
-  ): Promise<void> {
-    if (binding.mode === 'mutation' && this.#activeSpecId !== '') {
-      await this.#recordMutationCheckpoint(
-        bindingKey,
-        binding.name,
-        binding.label,
-        inputsSummary,
-        'in-flight',
-        'Waiting for EnterpriseOne to confirm this update.',
-      )
-    }
-  }
-
-  async #handleCallFailure(
-    bindingKey: string,
-    binding: OrchestrationBinding,
-    inputsSummary: string,
-    startedAt: number,
-    caught: unknown,
-  ): Promise<false> {
-    const status: JdeOutcomeStatus = caught instanceof OutcomeUnknownError ? 'unknown' : 'failure'
-    const guidance = caught instanceof Error ? caught.message : String(caught)
-    await this.#settleMutationCheckpoint(bindingKey, binding, inputsSummary, status, guidance)
     this.#recordActivity({
       orchestration: binding.name,
       label: binding.label,
       mode: binding.mode,
-      status,
+      status: 'success',
       durationMs: Math.max(0, this.#env.now() - startedAt),
-      message: guidance,
-      inputsSummary,
+      message: result.message,
+      inputsSummary: prepared.inputsSummary,
     })
-    this.#notice = { status, headline: outcomeHeadline(binding, status), guidance }
-    this.#finishWorkPhase(binding.mode === 'mutation' && status === 'unknown')
+    const ok = this.#applyReply(action, binding, result.value)
+    this.#finishWorkPhase(false)
     this.#onChange()
-    return false
+    await this.#afterCallFinished(ok, 'success', binding, action, item)
+    return ok
+  }
+
+  async #executeQueryCall(
+    e1: EnterpriseOne,
+    action: CallAction,
+    binding: OrchestrationBinding,
+    prepared: {
+      readonly resolvedInputs: Readonly<Record<string, unknown>>
+      readonly payload: ReturnType<typeof buildOrchestrationPayload>
+      readonly inputsSummary: string
+    },
+    myRun: number,
+    startedAt: number,
+    item?: Record<string, unknown>,
+  ): Promise<boolean> {
+    try {
+      const reply = await this.#withCloseGuard(false, () =>
+        invokeBindingPayload(e1, binding, prepared.resolvedInputs, prepared.payload),
+      )
+      const outcome = classifyJdeOutcome(reply)
+      const isCurrentScope = !this.#disposed && myRun === this.#runSeq
+      if (!isCurrentScope) {
+        return false
+      }
+      this.#recordActivity({
+        orchestration: binding.name,
+        label: binding.label,
+        mode: binding.mode,
+        status: outcome.status,
+        durationMs: Math.max(0, this.#env.now() - startedAt),
+        message: outcome.message,
+        inputsSummary: prepared.inputsSummary,
+      })
+      const ok = this.#applyReply(action, binding, reply)
+      this.#finishWorkPhase(false)
+      this.#onChange()
+      await this.#afterCallFinished(ok, outcome.status, binding, action, item)
+      return ok
+    } catch (caught: unknown) {
+      const isCurrentScope = !this.#disposed && myRun === this.#runSeq
+      if (!isCurrentScope) {
+        return false
+      }
+      const status: JdeOutcomeStatus = caught instanceof OutcomeUnknownError ? 'unknown' : 'failure'
+      const guidance = caught instanceof Error ? caught.message : String(caught)
+      this.#recordActivity({
+        orchestration: binding.name,
+        label: binding.label,
+        mode: binding.mode,
+        status,
+        durationMs: Math.max(0, this.#env.now() - startedAt),
+        message: guidance,
+        inputsSummary: prepared.inputsSummary,
+      })
+      this.#notice = { status, headline: outcomeHeadline(binding, status), guidance }
+      this.#finishWorkPhase(false)
+      this.#onChange()
+      await this.#afterCallThrown(true, caught, action, item)
+      return false
+    }
   }
 
   #canExecuteCall(action: CallAction, binding: OrchestrationBinding): boolean {
@@ -2792,73 +2903,6 @@ export class StackSession {
     if (action.onSuccess) {
       await this.runActions(action.onSuccess, item)
     }
-  }
-
-  async #prepareMutationDispatch(
-    action: CallAction,
-    binding: OrchestrationBinding,
-    inputsSummary: string,
-    myRun: number,
-    dispatchedSpecId: string,
-  ): Promise<boolean> {
-    try {
-      await this.#startMutationCheckpoint(action.binding, binding, inputsSummary)
-    } catch (caught: unknown) {
-      const guidance = caught instanceof Error ? caught.message : String(caught)
-      this.#notice = {
-        status: 'failure',
-        headline: `${binding.label} blocked before sending`,
-        guidance,
-      }
-      this.#finishWorkPhase(false)
-      this.#onChange()
-      return false
-    }
-    if (this.#disposed || myRun !== this.#runSeq) {
-      if (binding.mode === 'mutation' && dispatchedSpecId !== '') {
-        await clearMutationCheckpointAsync(dispatchedSpecId, this.#env)
-      }
-      return false
-    }
-    return true
-  }
-
-  async #settleCallError(options: {
-    readonly bindingKey: string
-    readonly binding: OrchestrationBinding
-    readonly inputsSummary: string
-    readonly startedAt: number
-    readonly dispatchedSpecId: string
-    readonly dispatchedOwner: string
-    readonly isCurrentScope: boolean
-    readonly caught: unknown
-  }): Promise<false> {
-    if (!options.isCurrentScope) {
-      const status: JdeOutcomeStatus =
-        options.caught instanceof OutcomeUnknownError ? 'unknown' : 'failure'
-      const guidance =
-        options.caught instanceof Error ? options.caught.message : String(options.caught)
-      await this.#settleMutationCheckpoint(
-        options.bindingKey,
-        options.binding,
-        options.inputsSummary,
-        status,
-        guidance,
-        options.dispatchedSpecId,
-        options.dispatchedOwner,
-        false,
-      )
-      return false
-    }
-    const res = await this.#handleCallFailure(
-      options.bindingKey,
-      options.binding,
-      options.inputsSummary,
-      options.startedAt,
-      options.caught,
-    )
-    this.#finishWorkPhase(this.#pendingReconcile !== undefined)
-    return res
   }
 
   async #afterCallFinished(
@@ -2912,65 +2956,21 @@ export class StackSession {
     this.#transitionPhase({ type: 'START_WORK' })
     this.#notice = undefined
     this.#onChange()
-    const { resolvedInputs, payload, inputsSummary } = this.#prepareCallInput(action, binding, item)
-    const ready = await this.#prepareMutationDispatch(
-      action,
-      binding,
-      inputsSummary,
-      myRun,
-      dispatchedSpecId,
-    )
-    if (!ready) {
-      return false
-    }
-    try {
-      const reply = await this.#withCloseGuard(binding.mode === 'mutation', () =>
-        invokeBindingPayload(e1, binding, resolvedInputs, payload),
-      )
-      const outcome = classifyJdeOutcome(reply)
-      const isCurrentScope = !this.#disposed && myRun === this.#runSeq
-      await this.#settleMutationCheckpoint(
-        action.binding,
+    const prepared = this.#prepareCallInput(action, binding, item)
+    if (binding.mode === 'mutation' && dispatchedSpecId !== '') {
+      return this.#executeMutationCall(
+        e1,
+        action,
         binding,
-        inputsSummary,
-        outcome.status,
-        outcome.message,
+        prepared,
+        myRun,
         dispatchedSpecId,
         dispatchedOwner,
-        isCurrentScope,
-      )
-      if (!isCurrentScope) {
-        return false
-      }
-      this.#recordActivity({
-        orchestration: binding.name,
-        label: binding.label,
-        mode: binding.mode,
-        status: outcome.status,
-        durationMs: Math.max(0, this.#env.now() - startedAt),
-        message: outcome.message,
-        inputsSummary,
-      })
-      const ok = this.#applyReply(action, binding, reply)
-      this.#finishWorkPhase(outcome.status === 'unknown')
-      this.#onChange()
-      await this.#afterCallFinished(ok, outcome.status, binding, action, item)
-      return ok
-    } catch (caught: unknown) {
-      const isCurrentScope = !this.#disposed && myRun === this.#runSeq
-      const res = await this.#settleCallError({
-        bindingKey: action.binding,
-        binding,
-        inputsSummary,
         startedAt,
-        dispatchedSpecId,
-        dispatchedOwner,
-        isCurrentScope,
-        caught,
-      })
-      await this.#afterCallThrown(isCurrentScope, caught, action, item)
-      return res
+        item,
+      )
     }
+    return this.#executeQueryCall(e1, action, binding, prepared, myRun, startedAt, item)
   }
 
   #requestConfirmation(

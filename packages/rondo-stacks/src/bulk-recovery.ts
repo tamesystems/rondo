@@ -111,6 +111,14 @@ export interface MutationCheckpoint {
   readonly orchestration: string
   readonly label: string
   readonly inputsSummary: string
+  /** Optional stable dispatch unit ID linking this checkpoint to its frozen attempted payload. */
+  readonly unitId?: string | undefined
+  /** Frozen resolved inputs captured BEFORE dispatch (used by Wave 2 read-back reconciliation). */
+  readonly resolvedInputs?: Readonly<Record<string, unknown>> | undefined
+  /** Frozen mapped AIS request payload captured BEFORE dispatch. */
+  readonly mappedPayload?: unknown
+  /** Optional pre-write baseline rows captured BEFORE dispatch for delta reconciliation. */
+  readonly baselineRows?: readonly Readonly<Record<string, unknown>>[] | undefined
   readonly status: 'in-flight' | 'unknown'
   readonly message: string
   readonly updatedAt: number
@@ -409,6 +417,10 @@ function checkpointPayloadOf(record: MutationCheckpoint) {
     orchestration: record.orchestration,
     label: record.label,
     inputsSummary: record.inputsSummary,
+    ...(record.unitId !== undefined ? { unitId: record.unitId } : {}),
+    ...(record.resolvedInputs !== undefined ? { resolvedInputs: record.resolvedInputs } : {}),
+    ...(record.mappedPayload !== undefined ? { mappedPayload: record.mappedPayload } : {}),
+    ...(record.baselineRows !== undefined ? { baselineRows: record.baselineRows } : {}),
     ...(record.ownerIdentity !== undefined ? { ownerIdentity: record.ownerIdentity } : {}),
   }
 }
