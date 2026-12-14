@@ -12,12 +12,15 @@
               "guard": "canClaim",
               "actions": [{ "type": "claimA" }]
             },
+            "CLAIM_FAIL_A": {
+              "guard": "canClaim"
+            },
             "RECONCILE_CONFIRM_A": {
               "guard": "canReconcile",
               "actions": [{ "type": "reconcileConfirmed" }]
             },
             "RECONCILE_ABSENT_A": {
-              "guard": "canReconcile",
+              "guard": "canReconcileAbsent",
               "actions": [{ "type": "reconcileAbsent" }]
             },
             "RECONCILE_UNKNOWN_A": {
@@ -55,6 +58,16 @@
               "guard": "ownsPendingA",
               "actions": [{ "type": "settleUncertainA" }]
             },
+            "SETTLE_UNCERTAIN_REMOTE_COMMIT_A": {
+              "target": "idle",
+              "guard": "ownsPendingA",
+              "actions": [{ "type": "settleUncertainRemoteCommitA" }]
+            },
+            "SETTLE_WRITE_FAIL_A": {
+              "target": "idle",
+              "guard": "ownsPendingA",
+              "actions": [{ "type": "settleWriteFailA" }]
+            },
             "CRASH_A": {
               "target": "crashed",
               "actions": [{ "type": "crashA" }]
@@ -80,12 +93,15 @@
               "guard": "canClaim",
               "actions": [{ "type": "claimB" }]
             },
+            "CLAIM_FAIL_B": {
+              "guard": "canClaim"
+            },
             "RECONCILE_CONFIRM_B": {
               "guard": "canReconcile",
               "actions": [{ "type": "reconcileConfirmed" }]
             },
             "RECONCILE_ABSENT_B": {
-              "guard": "canReconcile",
+              "guard": "canReconcileAbsent",
               "actions": [{ "type": "reconcileAbsent" }]
             },
             "RECONCILE_UNKNOWN_B": {
@@ -122,6 +138,16 @@
               "target": "idle",
               "guard": "ownsPendingB",
               "actions": [{ "type": "settleUncertainB" }]
+            },
+            "SETTLE_UNCERTAIN_REMOTE_COMMIT_B": {
+              "target": "idle",
+              "guard": "ownsPendingB",
+              "actions": [{ "type": "settleUncertainRemoteCommitB" }]
+            },
+            "SETTLE_WRITE_FAIL_B": {
+              "target": "idle",
+              "guard": "ownsPendingB",
+              "actions": [{ "type": "settleWriteFailB" }]
             },
             "CRASH_B": {
               "target": "crashed",

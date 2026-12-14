@@ -294,11 +294,26 @@ async function run() {
   }
 
   const trace = [snapshot(0, 'init', 0, doc, win, errors)]
+  let visitedDesign = false
   for (let step = 1; step <= STEPS; step += 1) {
     const prevMut = window.mutationCalls
-    const action = performRandomAction(doc, win)
+    let action = ''
+    if (START_MODE === 'default' && !visitedDesign && step === Math.max(2, Math.floor(STEPS / 3))) {
+      const designTab = [...doc.querySelectorAll('[role="tablist"][aria-label="Active Stack view"] [role="tab"]')].find((el) =>
+        (el.textContent || '').trim().toLowerCase().includes('design'),
+      )
+      if (designTab && isVisible(designTab, win)) {
+        designTab.click()
+        action = 'click:Design (coverage-guided)'
+      }
+    }
+    if (action === '') {
+      action = performRandomAction(doc, win)
+    }
     await wait(60)
-    trace.push(snapshot(step, action, prevMut, doc, win, errors))
+    const snap = snapshot(step, action, prevMut, doc, win, errors)
+    if (snap.mode === 'design') visitedDesign = true
+    trace.push(snap)
   }
   // Final settle wait so any in-flight simulated AIS lookup finishes cleanly
   await wait(120)
@@ -337,10 +352,23 @@ try {
       }
       const trace = (report.trace as BrowserTraceState[]) ?? []
       const modesSeen = [...new Set(trace.map((s) => s.mode))].sort()
+      const designSteps = trace.filter((s) => s.mode === 'design').length
+      const modalOpens = trace.filter((s) => s.modalOpen).length
+      const modalDismissTriggers = trace.filter(
+        (s) => s.modalOpen && (s.action.includes('Cancel') || s.action === 'key:Escape'),
+      ).length
+      const preflightErrorSteps = trace.filter((s) => s.preflightHasErrors).length
+      const callingBannerSteps = trace.filter((s) => s.callingBannerVisible).length
       const verdicts = evaluateLtlProperties(trace, PROPERTIES)
       process.stdout.write(
-        `LTL browser exploration: seed=${SEED}, steps=${STEPS}, states=${trace.length}, modes=[${modesSeen.join(', ')}]\n`,
+        `LTL browser exploration: seed=${SEED}, steps=${STEPS}, states=${trace.length}, modes=[${modesSeen.join(', ')}], triggers={designSteps:${designSteps}, modalOpens:${modalOpens}, modalDismiss:${modalDismissTriggers}, preflightErrors:${preflightErrorSteps}, callingBanner:${callingBannerSteps}}\n`,
       )
+      if (START_MODE === 'default' && (modesSeen.length < 2 || designSteps === 0)) {
+        failed = true
+        process.stderr.write(
+          `Vacuous LTL exploration: expected >=2 modes and >=1 design step to exercise write firewall (got modes=[${modesSeen.join(', ')}], designSteps=${designSteps}).\n`,
+        )
+      }
       for (const verdict of verdicts) {
         process.stdout.write(
           `${verdict.ok ? 'ok  ' : 'FAIL'} ${verdict.name}${verdict.ok ? '' : ` (step ${verdict.atStep}: ${verdict.reason})`}\n`,

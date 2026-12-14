@@ -2,87 +2,144 @@
   "context": {
     "recordStatus": ["none", "pending", "confirmed", "rejected", "uncertain"],
     "recordOwner": ["none", "A", "B"],
-    "activeHolder": ["none", "A", "B"]
+    "recordAttempt": ["none", "a1", "b1"],
+    "recordRevision": ["r0", "r1", "r2"],
+    "activeHolder": ["none", "A", "B"],
+    "remoteCommitted": ["no", "yes"]
   },
   "init": {
     "recordStatus": "none",
     "recordOwner": "none",
-    "activeHolder": "none"
+    "recordAttempt": "none",
+    "recordRevision": "r0",
+    "activeHolder": "none",
+    "remoteCommitted": "no"
   },
   "guards": {
     "canClaim": "activeHolder == 'none' && recordStatus != 'pending' && recordStatus != 'uncertain'",
-    "ownsPendingA": "activeHolder == 'A' && recordOwner == 'A' && recordStatus == 'pending'",
-    "ownsPendingB": "activeHolder == 'B' && recordOwner == 'B' && recordStatus == 'pending'",
-    "canReconcile": "activeHolder == 'none' && (recordStatus == 'pending' || recordStatus == 'uncertain')"
+    "ownsPendingA": "activeHolder == 'A' && recordOwner == 'A' && recordAttempt == 'a1' && recordRevision == 'r1' && recordStatus == 'pending'",
+    "ownsPendingB": "activeHolder == 'B' && recordOwner == 'B' && recordAttempt == 'b1' && recordRevision == 'r1' && recordStatus == 'pending'",
+    "canReconcile": "activeHolder == 'none' && (recordStatus == 'pending' || recordStatus == 'uncertain')",
+    "canReconcileAbsent": "activeHolder == 'none' && (recordStatus == 'pending' || recordStatus == 'uncertain') && remoteCommitted == 'no'"
   },
   "actions": {
     "claimA": {
       "recordStatus": "'pending'",
       "recordOwner": "'A'",
-      "activeHolder": "'A'"
+      "recordAttempt": "'a1'",
+      "recordRevision": "'r1'",
+      "activeHolder": "'A'",
+      "remoteCommitted": "'no'"
     },
     "claimB": {
       "recordStatus": "'pending'",
       "recordOwner": "'B'",
-      "activeHolder": "'B'"
+      "recordAttempt": "'b1'",
+      "recordRevision": "'r1'",
+      "activeHolder": "'B'",
+      "remoteCommitted": "'no'"
     },
     "settleConfirmedA": {
       "recordStatus": "'confirmed'",
-      "activeHolder": "'none'"
+      "recordRevision": "'r2'",
+      "activeHolder": "'none'",
+      "remoteCommitted": "'yes'"
     },
     "settleRejectedA": {
       "recordStatus": "'rejected'",
-      "activeHolder": "'none'"
+      "recordRevision": "'r2'",
+      "activeHolder": "'none'",
+      "remoteCommitted": "'no'"
     },
     "settleUncertainA": {
       "recordStatus": "'uncertain'",
+      "recordRevision": "'r2'",
       "activeHolder": "'none'"
+    },
+    "settleUncertainRemoteCommitA": {
+      "recordStatus": "'uncertain'",
+      "recordRevision": "'r2'",
+      "activeHolder": "'none'",
+      "remoteCommitted": "'yes'"
+    },
+    "settleWriteFailA": {
+      "activeHolder": "'none'",
+      "remoteCommitted": "'yes'"
     },
     "crashA": {
       "activeHolder": "'none'"
     },
     "settleConfirmedB": {
       "recordStatus": "'confirmed'",
-      "activeHolder": "'none'"
+      "recordRevision": "'r2'",
+      "activeHolder": "'none'",
+      "remoteCommitted": "'yes'"
     },
     "settleRejectedB": {
       "recordStatus": "'rejected'",
-      "activeHolder": "'none'"
+      "recordRevision": "'r2'",
+      "activeHolder": "'none'",
+      "remoteCommitted": "'no'"
     },
     "settleUncertainB": {
       "recordStatus": "'uncertain'",
+      "recordRevision": "'r2'",
       "activeHolder": "'none'"
+    },
+    "settleUncertainRemoteCommitB": {
+      "recordStatus": "'uncertain'",
+      "recordRevision": "'r2'",
+      "activeHolder": "'none'",
+      "remoteCommitted": "'yes'"
+    },
+    "settleWriteFailB": {
+      "activeHolder": "'none'",
+      "remoteCommitted": "'yes'"
     },
     "crashB": {
       "activeHolder": "'none'"
     },
     "reconcileConfirmed": {
-      "recordStatus": "'confirmed'"
+      "recordStatus": "'confirmed'",
+      "recordRevision": "'r2'"
     },
     "reconcileAbsent": {
-      "recordStatus": "'rejected'"
+      "recordStatus": "'rejected'",
+      "recordRevision": "'r2'"
     },
     "reconcileUnknown": {
-      "recordStatus": "'uncertain'"
+      "recordStatus": "'uncertain'",
+      "recordRevision": "'r2'"
     }
   },
   "citations": {
     "canClaim": [
       "packages/durable-effects/src/kernel.ts:219-244",
-      "packages/durable-effects/src/internal-utils.ts:38-40"
+      "packages/durable-effects/src/internal-utils.ts:16-18"
     ],
-    "ownsPendingA": "packages/durable-effects/src/kernel.ts:246-288",
-    "ownsPendingB": "packages/durable-effects/src/kernel.ts:246-288",
+    "ownsPendingA": [
+      "packages/durable-effects/src/kernel.ts:246-288",
+      "packages/durable-effects/src/internal-utils.ts:122-158"
+    ],
+    "ownsPendingB": [
+      "packages/durable-effects/src/kernel.ts:246-288",
+      "packages/durable-effects/src/internal-utils.ts:122-158"
+    ],
     "canReconcile": "packages/durable-effects/src/kernel.ts:390-480",
+    "canReconcileAbsent": "packages/durable-effects/src/kernel.ts:390-480",
     "claimA": "packages/durable-effects/src/kernel.ts:219-244",
     "claimB": "packages/durable-effects/src/kernel.ts:219-244",
     "settleConfirmedA": "packages/durable-effects/src/kernel.ts:337-360",
     "settleRejectedA": "packages/durable-effects/src/kernel.ts:337-360",
     "settleUncertainA": "packages/durable-effects/src/kernel.ts:337-360",
+    "settleUncertainRemoteCommitA": "packages/durable-effects/src/kernel.ts:337-360",
+    "settleWriteFailA": "packages/durable-effects/src/kernel.ts:337-360",
     "crashA": "packages/durable-effects/src/kernel.ts:219-244",
     "settleConfirmedB": "packages/durable-effects/src/kernel.ts:337-360",
     "settleRejectedB": "packages/durable-effects/src/kernel.ts:337-360",
     "settleUncertainB": "packages/durable-effects/src/kernel.ts:337-360",
+    "settleUncertainRemoteCommitB": "packages/durable-effects/src/kernel.ts:337-360",
+    "settleWriteFailB": "packages/durable-effects/src/kernel.ts:337-360",
     "crashB": "packages/durable-effects/src/kernel.ts:219-244",
     "reconcileConfirmed": "packages/durable-effects/src/kernel.ts:440-480",
     "reconcileAbsent": "packages/durable-effects/src/kernel.ts:440-480",
@@ -103,15 +160,15 @@
     },
     {
       "id": "DispatchRequiresPendingRecordA",
-      "description": "Worker A only dispatches while owning a persisted pending checkpoint.",
+      "description": "Worker A only dispatches while owning a persisted pending checkpoint with matching attemptId and revision.",
       "kind": "never",
-      "when": "in('workerA.dispatched') && (recordStatus != 'pending' || recordOwner != 'A')"
+      "when": "in('workerA.dispatched') && (recordStatus != 'pending' || recordOwner != 'A' || recordAttempt != 'a1' || recordRevision != 'r1')"
     },
     {
       "id": "DispatchRequiresPendingRecordB",
-      "description": "Worker B only dispatches while owning a persisted pending checkpoint.",
+      "description": "Worker B only dispatches while owning a persisted pending checkpoint with matching attemptId and revision.",
       "kind": "never",
-      "when": "in('workerB.dispatched') && (recordStatus != 'pending' || recordOwner != 'B')"
+      "when": "in('workerB.dispatched') && (recordStatus != 'pending' || recordOwner != 'B' || recordAttempt != 'b1' || recordRevision != 'r1')"
     },
     {
       "id": "NoSilentReplayOverUncertainA",
@@ -124,6 +181,12 @@
       "description": "Worker B never claims or dispatches while the scope holds an unresolved uncertain checkpoint.",
       "kind": "never",
       "when": "(in('workerB.claimed') || in('workerB.dispatched')) && recordStatus == 'uncertain'"
+    },
+    {
+      "id": "RemoteCommitNeverSilentlyRejected",
+      "description": "A remote mutation that committed on JDE after a lost reply or failed settlement write is never falsely classified as rejected.",
+      "kind": "never",
+      "when": "remoteCommitted == 'yes' && recordStatus == 'rejected'"
     }
   ]
 }

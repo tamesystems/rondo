@@ -56,26 +56,26 @@
   },
   "citations": {
     "canStartA": [
-      "packages/e1-stacks/src/bulk-recovery.ts:126-138",
-      "packages/e1-stacks/src/stack-session.ts:386-408"
+      "packages/rondo-stacks/src/bulk-recovery.ts:126-138",
+      "packages/rondo-stacks/src/stack-session.ts:386-408"
     ],
     "canStartB": [
-      "packages/e1-stacks/src/bulk-recovery.ts:126-138",
-      "packages/e1-stacks/src/stack-session.ts:386-408"
+      "packages/rondo-stacks/src/bulk-recovery.ts:126-138",
+      "packages/rondo-stacks/src/stack-session.ts:386-408"
     ],
     "canDismissLedger": [
-      "packages/e1-stacks/src/bulk-recovery.ts:141-158",
-      "packages/e1-stacks/src/stack-session.ts:289-302"
+      "packages/rondo-stacks/src/bulk-recovery.ts:141-158",
+      "packages/rondo-stacks/src/stack-session.ts:289-302"
     ],
-    "startA": "packages/e1-stacks/src/stack-session.ts:435-456",
-    "finishA": "packages/e1-stacks/src/stack-session.ts:510-514",
-    "stopUnknownA": "packages/e1-stacks/src/stack-session.ts:465-481",
-    "loseA": "packages/e1-stacks/src/bulk-recovery.ts:8-11",
-    "startB": "packages/e1-stacks/src/stack-session.ts:435-456",
-    "finishB": "packages/e1-stacks/src/stack-session.ts:510-514",
-    "stopUnknownB": "packages/e1-stacks/src/stack-session.ts:465-481",
-    "loseB": "packages/e1-stacks/src/bulk-recovery.ts:8-11",
-    "dismissLedger": "packages/e1-stacks/src/stack-session.ts:289-302"
+    "startA": "packages/rondo-stacks/src/stack-session.ts:435-456",
+    "finishA": "packages/rondo-stacks/src/stack-session.ts:510-514",
+    "stopUnknownA": "packages/rondo-stacks/src/stack-session.ts:465-481",
+    "loseA": "packages/rondo-stacks/src/bulk-recovery.ts:8-11",
+    "startB": "packages/rondo-stacks/src/stack-session.ts:435-456",
+    "finishB": "packages/rondo-stacks/src/stack-session.ts:510-514",
+    "stopUnknownB": "packages/rondo-stacks/src/stack-session.ts:465-481",
+    "loseB": "packages/rondo-stacks/src/bulk-recovery.ts:8-11",
+    "dismissLedger": "packages/rondo-stacks/src/stack-session.ts:289-302"
   },
   "rules": [
     {
