@@ -1,18 +1,16 @@
 import { spawnSync } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 import { gitAt } from '../packages/rondo-packager/src/index.ts'
-import type { RatchetBaselineFile } from './ast-mutate.ts'
-import { checkTier0Purity } from './tier0-purity.ts'
+import { computeRatePct, runAstMutation, type AstMutateRunReport } from './ast-mutate.ts'
+import { checkTier0Purity, createValueDependencyGraph } from './tier0-purity.ts'
 
 // SQLite-TH3-inspired Continuous Verifiability Qualification Driver (`pnpm run qualify`).
 // Separates the fast Public PR Ratchet (`verify` + changed Tier-0 AST mutants) from exhaustive
-// Release Qualification (`--full` runs full Tier-0 AST mutation + multi-seed DST + Chrome LTL).
-// Zero binary state committed to git — all ledgers under `docs/verifiability/` are sorted JSON.
+// Release Qualification (`--full` runs cold Tier-0 AST mutation + multi-seed DST + Chrome LTL).
+// Reports live structured runner verdicts directly (never re-reading committed baseline JSON).
 
 const ROOT = resolve('.')
-const BASELINE_PATH = resolve(ROOT, 'docs/verifiability/ratchet-baseline.json')
 
 interface StepResult {
   readonly name: string
@@ -42,7 +40,8 @@ function runCommandStep(name: string, command: string, args: readonly string[]):
 
 function runPurityStep(): StepResult {
   const start = Date.now()
-  const violations = checkTier0Purity(ROOT)
+  const graph = createValueDependencyGraph(ROOT)
+  const violations = checkTier0Purity(ROOT, graph)
   const durationMs = Date.now() - start
   if (violations.length > 0) {
     process.stderr.write(`\n[FAIL] Tier-0 AST Purity Gate:\n${violations.join('\n')}\n`)
@@ -55,37 +54,55 @@ function runPurityStep(): StepResult {
   }
 }
 
-function summarizeLedgers(): {
-  readonly tier0Kernels: number
-  readonly tier0TotalSites: number
-  readonly tier0Killed: number
-  readonly tier0Crashed: number
-  readonly tier0Resolved: number
-  readonly tier0Survived: number
-} {
-  const baseline = existsSync(BASELINE_PATH)
-    ? (JSON.parse(readFileSync(BASELINE_PATH, 'utf8')) as RatchetBaselineFile)
-    : undefined
-  const kernels = baseline?.kernels ?? []
-  const tier0TotalSites = kernels.reduce((sum, k) => sum + k.total, 0)
-  const tier0Killed = kernels.reduce((sum, k) => sum + k.killed, 0)
-  const tier0Crashed = kernels.reduce((sum, k) => sum + (k.crashed ?? 0), 0)
-  const tier0Resolved = kernels.reduce(
-    (sum, k) => sum + k.killed + (k.crashed ?? 0) + k.compileError,
-    0,
-  )
-  const tier0Survived = kernels.reduce((sum, k) => sum + k.survived, 0)
+/** Formats live structured verdicts directly from `runAstMutation` (never from static JSON). */
+export function formatLiveMutationVerdictSummary(report: AstMutateRunReport): string {
+  const scopeTag = report.coldSweep
+    ? `cold sweep${report.coldSweepReason !== undefined ? ` (${report.coldSweepReason})` : ''}`
+    : report.mode
+  if (report.summaries.length === 0) {
+    return `${report.selectedKernels.length}/${report.totalManifestKernels} Tier-0 kernels selected (${scopeTag}; 0 live mutation sites executed)`
+  }
+  const total = report.summaries.reduce((sum, k) => sum + k.total, 0)
+  const killed = report.summaries.reduce((sum, k) => sum + k.killed, 0)
+  const crashed = report.summaries.reduce((sum, k) => sum + k.crashed, 0)
+  const compileError = report.summaries.reduce((sum, k) => sum + k.compileError, 0)
+  const survived = report.summaries.reduce((sum, k) => sum + k.survived, 0)
+  const timeout = report.summaries.reduce((sum, k) => sum + k.timeout, 0)
+  const inconclusive = report.summaries.reduce((sum, k) => sum + k.inconclusive, 0)
+  const killedPct = computeRatePct(killed, total)
+  const caughtPct = computeRatePct(killed + crashed, total)
+  return `${report.summaries.length}/${report.totalManifestKernels} Tier-0 kernels (${scopeTag}): ${killed}/${total} killed (${killedPct}% behavioral), ${crashed} crashed (${caughtPct}% caught), ${compileError} compile-err, ${survived} survived, ${timeout} timeout, ${inconclusive} inconclusive`
+}
+
+async function runMutationStep(full: boolean): Promise<{
+  readonly step: StepResult
+  readonly report: AstMutateRunReport
+}> {
+  const start = Date.now()
+  const report = await runAstMutation({
+    rootDir: ROOT,
+    changed: !full,
+    noCache: full,
+    silent: false,
+  })
+  const durationMs = Date.now() - start
+  if (!report.ok) {
+    process.stderr.write(
+      `\n[FAIL] Tier-0 AST Mutation Ratchet:\n${report.regressions.join('\n')}\n`,
+    )
+  }
   return {
-    tier0Kernels: kernels.length,
-    tier0TotalSites,
-    tier0Killed,
-    tier0Crashed,
-    tier0Resolved,
-    tier0Survived,
+    step: {
+      name: full ? 'tier0-ast-mutation-cold' : 'tier0-ast-mutation-changed',
+      ok: report.ok,
+      durationMs,
+      detail: formatLiveMutationVerdictSummary(report),
+    },
+    report,
   }
 }
 
-function main(): void {
+async function main(): Promise<void> {
   const full = process.argv.includes('--full')
   const git = gitAt(ROOT)
   const sha = git(['rev-parse', '--short', 'HEAD']) ?? 'unknown'
@@ -94,24 +111,16 @@ function main(): void {
   const steps: StepResult[] = [
     runPurityStep(),
     runCommandStep('statechart-protocols', process.execPath, ['scripts/check-statecharts.ts']),
-    runCommandStep(
-      full ? 'tier0-ast-mutation-cold' : 'tier0-ast-mutation-changed',
-      process.execPath,
-      full ? ['scripts/ast-mutate.ts', '--no-cache'] : ['scripts/ast-mutate.ts', '--changed'],
-    ),
-    runCommandStep('deterministic-simulation', 'pnpm', ['run', 'sim']),
   ]
+  const mutation = await runMutationStep(full)
+  steps.push(mutation.step)
+  steps.push(runCommandStep('deterministic-simulation', 'pnpm', ['run', 'sim']))
 
   if (full) {
     steps.push(runCommandStep('browser-ltl-fuzzer', 'pnpm', ['run', 'fuzz:browser']))
   }
 
-  const ledgers = summarizeLedgers()
   const allOk = steps.every((s) => s.ok)
-  const resolvedPct =
-    ledgers.tier0TotalSites === 0
-      ? 100
-      : Number(((ledgers.tier0Resolved / ledgers.tier0TotalSites) * 100).toFixed(2))
 
   process.stdout.write(
     `\n=== Rondo Verifiability Qualification (${full ? 'TH3 FULL' : 'PR RATCHET'}) @ ${branch} (${sha}) ===\n`,
@@ -121,7 +130,7 @@ function main(): void {
     process.stdout.write(`  [${tag}] ${step.name} (${step.durationMs}ms) — ${step.detail}\n`)
   }
   process.stdout.write(
-    `  Ledger: ${ledgers.tier0Kernels} Tier-0 kernels (${ledgers.tier0Resolved}/${ledgers.tier0TotalSites} resolved = ${resolvedPct}%; ${ledgers.tier0Killed} killed, ${ledgers.tier0Crashed} crashed, ${ledgers.tier0Survived} ceiling).\n`,
+    `  Live Tier-0 Verdicts: ${formatLiveMutationVerdictSummary(mutation.report)}\n`,
   )
 
   if (!allOk) {
@@ -130,5 +139,9 @@ function main(): void {
 }
 
 if (import.meta.main) {
-  main()
+  main().catch((caught: unknown) => {
+    const detail = caught instanceof Error ? (caught.stack ?? caught.message) : String(caught)
+    process.stderr.write(`${detail}\n`)
+    process.exit(1)
+  })
 }

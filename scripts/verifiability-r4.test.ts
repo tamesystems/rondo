@@ -7,17 +7,24 @@ import { afterEach, describe, expect, it } from 'vite-plus/test'
 import {
   applyMutantSource,
   classifyVerdictStatus,
+  collectKernelRegressions,
   computeKernelCacheSalt,
   enumerateAstMutants,
+  GLOBAL_MUTATION_INPUT_FILES,
+  mergeBaselineSummaries,
   selectChangedKernels,
+  selectChangedKernelsWithReason,
   summarizeKernel,
   type AstMutantOutcome,
+  type KernelRatchetSummary,
 } from './ast-mutate.ts'
 import { resolveChangedBaseRef, verifyCleanBaselineAsync } from './mutation-runner.ts'
+import { formatLiveMutationVerdictSummary } from './th3-qualify.ts'
 import {
   checkKernelSourceAst,
   checkTier0Purity,
   computeTransitiveValueClosure,
+  createValueDependencyGraph,
   resolveKernelTestFiles,
   type Tier0KernelSpec,
   type Tier0Manifest,
@@ -115,7 +122,7 @@ describe('honest verdict separation and clean-suite preflight', () => {
     ).toBe('inconclusive')
   })
 
-  it('tracks crashed separately from killed in KernelRatchetSummary', () => {
+  it('tracks behavioral killed separately from crashed, fails on compileError, and enforces non-increasing crash ceilings', () => {
     const base = {
       operator: 'EqualityOperator' as const,
       line: 1,
@@ -126,16 +133,122 @@ describe('honest verdict separation and clean-suite preflight', () => {
     const outcomes: AstMutantOutcome[] = [
       { ...base, id: '1', status: 'killed', killedBy: 't1' },
       { ...base, id: '2', status: 'crashed', killedBy: 't2', crashDetail: 'TypeError' },
-      { ...base, id: '3', status: 'survived' },
+      { ...base, id: '3', status: 'compile-error' },
+      { ...base, id: '4', status: 'survived' },
     ]
-    const { summary, survivors, crashes } = summarizeKernel('pkg/a.ts', outcomes)
+    const { summary, survivors, crashes, compileErrors } = summarizeKernel('pkg/a.ts', outcomes)
     expect(summary.killed).toBe(1)
     expect(summary.crashed).toBe(1)
+    expect(summary.compileError).toBe(1)
     expect(summary.survived).toBe(1)
-    expect(summary.total).toBe(3)
+    expect(summary.total).toBe(4)
+    expect(summary.killedPct).toBe(25)
+    expect(summary.caughtPct).toBe(50)
+    expect(summary.maxCrashedCeiling).toBe(1)
     expect(survivors).toHaveLength(1)
     expect(crashes).toHaveLength(1)
+    expect(compileErrors).toHaveLength(1)
     expect('equivalentWithProof' in summary).toBe(false)
+    expect('resolvedPct' in summary).toBe(false)
+
+    // Any compileError must fail regression checks
+    const prev: KernelRatchetSummary = {
+      file: 'pkg/a.ts',
+      total: 4,
+      killed: 3,
+      crashed: 1,
+      compileError: 0,
+      survived: 0,
+      timeout: 0,
+      inconclusive: 0,
+      killedPct: 75,
+      caughtPct: 100,
+      maxSurvivedCeiling: 0,
+      maxCrashedCeiling: 1,
+    }
+    expect(collectKernelRegressions(summary, prev).some((r) => r.includes('compile-error'))).toBe(
+      true,
+    )
+
+    // Raising crashed above prev.maxCrashedCeiling must fail both normal checks AND --update-baseline
+    const moreCrashes: KernelRatchetSummary = {
+      ...prev,
+      killed: 2,
+      crashed: 2,
+      killedPct: 50,
+      caughtPct: 100,
+      maxCrashedCeiling: 2,
+    }
+    expect(
+      collectKernelRegressions(moreCrashes, prev).some((r) => r.includes('crash ceiling')),
+    ).toBe(true)
+    const rejectedMerge = mergeBaselineSummaries(
+      new Map([[prev.file, prev]]),
+      [moreCrashes],
+      'oxc-ast-v2',
+    )
+    expect(rejectedMerge.regressions.some((r) => r.includes('crash ceiling'))).toBe(true)
+
+    // Reducing crashed monotonically tightens maxCrashedCeiling
+    const fewerCrashes: KernelRatchetSummary = {
+      ...prev,
+      killed: 4,
+      crashed: 0,
+      killedPct: 100,
+      caughtPct: 100,
+      maxCrashedCeiling: 0,
+    }
+    const acceptedMerge = mergeBaselineSummaries(
+      new Map([[prev.file, prev]]),
+      [fewerCrashes],
+      'oxc-ast-v2',
+    )
+    expect(acceptedMerge.regressions).toEqual([])
+    expect(acceptedMerge.baseline.version).toBe(3)
+    expect(acceptedMerge.baseline.kernels[0]?.maxCrashedCeiling).toBe(0)
+  })
+
+  it('formats live structured verdicts in th3-qualify directly from runAstMutation output', () => {
+    const emptyText = formatLiveMutationVerdictSummary({
+      mode: 'changed',
+      coldSweep: false,
+      selectedKernels: [],
+      totalManifestKernels: 9,
+      summaries: [],
+      regressions: [],
+      ok: true,
+    })
+    expect(emptyText).toContain('0/9 Tier-0 kernels selected')
+    expect(emptyText).toContain('0 live mutation sites executed')
+
+    const liveText = formatLiveMutationVerdictSummary({
+      mode: 'changed',
+      coldSweep: true,
+      coldSweepReason: 'git diff range unavailable',
+      selectedKernels: ['pkg/a.ts'],
+      totalManifestKernels: 9,
+      summaries: [
+        {
+          file: 'pkg/a.ts',
+          total: 10,
+          killed: 8,
+          crashed: 2,
+          compileError: 0,
+          survived: 0,
+          timeout: 0,
+          inconclusive: 0,
+          killedPct: 80,
+          caughtPct: 100,
+          maxSurvivedCeiling: 0,
+          maxCrashedCeiling: 2,
+        },
+      ],
+      regressions: [],
+      ok: true,
+    })
+    expect(liveText).toContain('1/9 Tier-0 kernels (cold sweep (git diff range unavailable))')
+    expect(liveText).toContain('8/10 killed (80% behavioral)')
+    expect(liveText).toContain('2 crashed (100% caught)')
   })
 
   it('aborts clean-suite preflight when the unmutated suite fails or crashes', async () => {
@@ -162,18 +275,114 @@ describe('honest verdict separation and clean-suite preflight', () => {
 
 describe('transitive Tier-0 purity, per-package test ownership, and cache invalidation', () => {
   const rules: Tier0Manifest['purityRules'] = {
-    forbiddenImportPrefixes: ['node:fs'],
-    forbiddenGlobals: ['Date', 'globalThis', 'self', 'top'],
+    forbiddenImportPrefixes: ['node:', 'fs', 'child_process'],
+    forbiddenGlobals: ['Date', 'fetch', 'performance', 'require', 'globalThis', 'self', 'top'],
     forbiddenMemberCalls: ['Math.random'],
   }
 
-  it('forbids globalThis, self, top, and dynamic import() in Tier-0 kernels', () => {
+  it('closes all AST purity bypasses (TS wrappers, re-exports, bare built-ins, computed/destructured Math.random, performance, require)', () => {
     expect(checkKernelSourceAst('a.ts', 'export const x = globalThis.foo', rules)).toHaveLength(1)
     expect(checkKernelSourceAst('a.ts', 'export const x = self.location', rules)).toHaveLength(1)
     expect(checkKernelSourceAst('a.ts', 'export const x = top.AISProxy', rules)).toHaveLength(1)
     expect(
       checkKernelSourceAst('a.ts', "export const x = () => import('./other.ts')", rules),
     ).toHaveLength(1)
+
+    // TS type assertions & non-null wrappers must NOT hide ambient globals
+    expect(
+      checkKernelSourceAst('a.ts', 'export const x = (Date as any).now()', rules),
+    ).toHaveLength(1)
+    expect(checkKernelSourceAst('a.ts', 'export const x = fetch!()', rules)).toHaveLength(1)
+    expect(
+      checkKernelSourceAst('a.ts', 'export const x = (<any>performance).now()', rules),
+    ).toHaveLength(1)
+    expect(checkKernelSourceAst('a.ts', "export const x = require('fs')", rules)).toHaveLength(1)
+
+    // Re-exports & bare Node built-ins
+    expect(
+      checkKernelSourceAst('a.ts', "export { readFileSync } from 'node:fs'", rules),
+    ).toHaveLength(1)
+    expect(checkKernelSourceAst('a.ts', "export * from 'fs'", rules)).toHaveLength(1)
+    expect(checkKernelSourceAst('a.ts', "import fs from 'fs'", rules)).toHaveLength(1)
+    expect(checkKernelSourceAst('a.ts', "import path from 'path'", rules)).toHaveLength(1)
+    expect(checkKernelSourceAst('a.ts', "import fs = require('fs')", rules)).toHaveLength(1)
+
+    // Computed, template-literal, dynamic, destructured, and aliased Math.random escapes
+    expect(checkKernelSourceAst('a.ts', "export const x = Math['random']()", rules)).toHaveLength(1)
+    expect(checkKernelSourceAst('a.ts', 'export const x = Math[`random`]()', rules)).toHaveLength(1)
+    expect(
+      checkKernelSourceAst('a.ts', "export const x = (Math as any)['random']()", rules),
+    ).toHaveLength(1)
+    expect(
+      checkKernelSourceAst('a.ts', 'export const f = (k: string) => Math[k]', rules),
+    ).toHaveLength(1)
+    expect(
+      checkKernelSourceAst('a.ts', 'const { random } = Math; export const x = random()', rules),
+    ).toHaveLength(1)
+    expect(
+      checkKernelSourceAst(
+        'a.ts',
+        "const { ['random']: r } = (Math as any); export const x = r()",
+        rules,
+      ),
+    ).toHaveLength(1)
+    expect(
+      checkKernelSourceAst('a.ts', 'const { ...rest } = Math; export const x = rest', rules),
+    ).toHaveLength(1)
+    expect(
+      checkKernelSourceAst('a.ts', 'let r: unknown; ({ random: r } = Math); export { r }', rules),
+    ).toHaveLength(1)
+    expect(
+      checkKernelSourceAst('a.ts', 'const m = Math; export const x = m.min(1, 2)', rules),
+    ).toHaveLength(1)
+
+    // Pure type positions and deterministic Math helpers remain allowed
+    expect(
+      checkKernelSourceAst(
+        'a.ts',
+        'export type T = Date; export const n = (x: number): number => Math.min(x, 10)',
+        rules,
+      ),
+    ).toEqual([])
+  })
+
+  it('fails closed on unresolved import edges in Tier-0 closures and triggers cold sweep on unknown graph/global inputs', () => {
+    const root = makeTempWorkspace()
+    writeRel(
+      root,
+      'packages/alpha/src/kernel.ts',
+      `import { mystery } from 'nonexistent-external-pkg'\nexport const run = () => mystery()\n`,
+    )
+    writeRel(root, 'packages/alpha/src/kernel.test.ts', `export const ok = true\n`)
+    const manifest: Tier0Manifest = {
+      version: 1,
+      operatorVersion: 'oxc-ast-v2',
+      operators: ['EqualityOperator'],
+      purityRules: rules,
+      kernels: [
+        {
+          file: 'packages/alpha/src/kernel.ts',
+          owner: 'alpha',
+          tests: ['packages/alpha/src/kernel.test.ts'],
+          tier: 0,
+          guarantee: 'truthful-outcomes',
+        },
+      ],
+    }
+    writeRel(root, 'docs/verifiability/tier0-manifest.json', JSON.stringify(manifest))
+
+    const graph = createValueDependencyGraph(root)
+    const violations = checkTier0Purity(root, graph)
+    expect(
+      violations.some((v) =>
+        v.includes('unresolved external value import "nonexistent-external-pkg"'),
+      ),
+    ).toBe(true)
+
+    const selection = selectChangedKernelsWithReason(manifest.kernels, ['README.md'], root, graph)
+    expect(selection.coldSweep).toBe(true)
+    expect(selection.kernels).toEqual(manifest.kernels)
+    expect(selection.reason).toContain('unresolved')
   })
 
   it('enforces transitive value-import purity while ignoring type-only imports and rejecting cross-package tests', () => {
@@ -270,11 +479,35 @@ describe('transitive Tier-0 purity, per-package test ownership, and cache invali
     writeRel(root, 'packages/alpha/src/test-helper.ts', `export const fixture = 2\n`)
     const saltAfterTestHelper = computeKernelCacheSalt(kernel, kernel.tests, 'oxc-ast-v2', root)
     expect(saltAfterTestHelper).not.toBe(saltAfterDep)
+
+    // Global toolchain/config inputs must both trigger cold sweep AND invalidate cache salt
+    for (const globalInput of [
+      'vite.config.ts',
+      'pnpm-lock.yaml',
+      'package.json',
+      'scripts/test-locale.ts',
+      'scripts/mutation-runner.ts',
+    ] as const) {
+      expect(GLOBAL_MUTATION_INPUT_FILES).toContain(globalInput)
+      const before = computeKernelCacheSalt(kernel, kernel.tests, 'oxc-ast-v2', root)
+      writeRel(root, globalInput, `// v1 ${globalInput}\n`)
+      const after = computeKernelCacheSalt(kernel, kernel.tests, 'oxc-ast-v2', root)
+      expect(after).not.toBe(before)
+
+      const sel = selectChangedKernelsWithReason([kernel], [globalInput], root)
+      expect(sel.coldSweep).toBe(true)
+      expect(sel.kernels).toEqual([kernel])
+    }
+
+    // Missing/unknown git diff range fails closed to cold sweep
+    const unknownRange = selectChangedKernelsWithReason([kernel], undefined, root)
+    expect(unknownRange.coldSweep).toBe(true)
+    expect(unknownRange.kernels).toEqual([kernel])
   })
 })
 
 describe('resolveChangedBaseRef', () => {
-  it('prefers explicit ref, then GITHUB_BASE_REF merge-base, then CI HEAD~1, then local tag', () => {
+  it('prefers explicit ref, then GITHUB_BASE_REF merge-base, then GITHUB_EVENT_BEFORE push range (cold sweep on unknown CI range), then local tag', () => {
     const calls: string[][] = []
     const fakeGit = (responses: Record<string, string>) => (args: readonly string[]) => {
       calls.push([...args])
@@ -298,10 +531,28 @@ describe('resolveChangedBaseRef', () => {
 
     expect(
       resolveChangedBaseRef({
+        env: { CI: 'true', GITHUB_EVENT_BEFORE: '1111111111111111111111111111111111111111' },
+        git: fakeGit({
+          'rev-parse --verify --end-of-options 1111111111111111111111111111111111111111^{commit}':
+            '1111111111111111111111111111111111111111',
+        }),
+      }),
+    ).toBe('1111111111111111111111111111111111111111')
+
+    // All-zero GITHUB_EVENT_BEFORE (new branch) or missing CI range returns undefined (cold sweep)
+    expect(
+      resolveChangedBaseRef({
+        env: { CI: 'true', GITHUB_EVENT_BEFORE: '0000000000000000000000000000000000000000' },
+        git: fakeGit({ 'rev-parse --verify HEAD~1^{commit}': 'parent00' }),
+      }),
+    ).toBeUndefined()
+
+    expect(
+      resolveChangedBaseRef({
         env: { CI: 'true' },
         git: fakeGit({ 'rev-parse --verify HEAD~1^{commit}': 'parent00' }),
       }),
-    ).toBe('parent00')
+    ).toBeUndefined()
 
     expect(
       resolveChangedBaseRef({

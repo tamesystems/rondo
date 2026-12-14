@@ -34,8 +34,10 @@ jobs:
       # Packed-tarball ecosystem smokes (publint, attw, TS 7.0.2, Metro/Hermes, vanilla Classic Page).
       - if: runner.os == 'Linux'
         run: pnpm run ecosystem:verify-tarballs
-      # Diff-driven Tier-0 Oxc AST mutation ratchet (oxc-ast-v2, transitive value-import closure).
+      # Diff-driven Tier-0 Oxc AST mutation ratchet (oxc-ast-v2, shared value-dependency graph).
       - if: runner.os == 'Linux'
+        env:
+          GITHUB_EVENT_BEFORE: ${{ github.event.before }}
         run: pnpm run mutate:tier0 -- --changed
       # Multi-frame Deterministic Simulation Testing (DST) for E1 Stacks bulk recovery.
       - run: pnpm run sim

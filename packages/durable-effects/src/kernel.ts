@@ -6,6 +6,19 @@ import {
   isCheckpointWriteError,
 } from './errors.ts'
 import { createDefaultId } from './default-id.ts'
+import {
+  buildReconciledStepPatch,
+  canDiscardQuarantinedRecord,
+  canReleaseTerminalRecord,
+  decideThrownDispatchOutcome,
+  isReconcilableRecord,
+  isReconcileVerdictReleased,
+  reconcileFallbackMessage,
+  resolveRejectedDispatchMode,
+  resolveSettlementOutcome,
+  shouldReleaseTerminalRecord,
+  verdictToStepStatus,
+} from './internal-utils.ts'
 import { dispatchOwnershipKey } from './ownership.ts'
 import {
   mintClaimedAttempt,
@@ -18,17 +31,10 @@ import {
   type JournalStore,
   type Reconciler,
   type ReconcileVerdict,
+  type TerminalRecordPolicy,
 } from './types.ts'
 
-/**
- * Policy governing persisted terminal (`'confirmed'` / `'rejected'`) records after settlement.
- *
- * - `'retain'`: keeps the terminal receipt persisted until explicitly cleared via `releaseTerminalRecord`.
- * - `'release'`: best-effort clears the terminal record after settlement releases ownership.
- *
- * @public
- */
-export type TerminalRecordPolicy = 'retain' | 'release'
+export type { TerminalRecordPolicy }
 
 /**
  * Outcome returned by a caller-supplied `dispatch` callback in `runDurableEffect`.
@@ -284,10 +290,6 @@ function assertNotAborted(signal: EffectAbortSignal | undefined): void {
   }
 }
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null
-}
-
 function formatErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
@@ -369,7 +371,7 @@ async function finalizeEffectResult<Payload, Output>(
       message: result.message,
       nowMs: clock(),
     })
-    if (settlement.settled === null) {
+    if (resolveSettlementOutcome('confirmed', settlement.settled !== null) !== 'confirmed') {
       return {
         outcome: 'uncertain',
         record: claimed as JournalRecord<Payload, Output>,
@@ -379,21 +381,21 @@ async function finalizeEffectResult<Payload, Output>(
     }
     return {
       outcome: 'confirmed',
-      record: settlement.settled,
+      record: settlement.settled as JournalRecord<Payload, Output>,
       output: result.output,
       message: result.message,
     }
   }
 
   if (result.outcome === 'rejected') {
-    const dispatch: 'not-sent' | 'sent' = result.dispatch === 'not-sent' ? 'not-sent' : 'sent'
+    const dispatch = resolveRejectedDispatchMode(result.dispatch)
     const settlement = await settleOrKeepUncertain<Payload, Output>(store, claimed, {
       status: 'rejected',
       nextRevision: createId(),
       message: result.message,
       nowMs: clock(),
     })
-    if (settlement.settled === null) {
+    if (resolveSettlementOutcome('rejected', settlement.settled !== null) !== 'rejected') {
       return {
         outcome: 'uncertain',
         record: claimed as JournalRecord<Payload, Output>,
@@ -404,7 +406,7 @@ async function finalizeEffectResult<Payload, Output>(
     return {
       outcome: 'rejected',
       dispatch,
-      record: settlement.settled,
+      record: settlement.settled as JournalRecord<Payload, Output>,
       error: result.error,
       message: result.message,
     }
@@ -432,21 +434,12 @@ async function handleThrownDispatch<Payload, Output>(
   clock: () => number,
   createId: () => string,
 ): Promise<DurableEffectResult<Payload, Output>> {
-  const rejected = isRejectedError?.(caught) === true
+  const decision = decideThrownDispatchOutcome(isRejectedError?.(caught) === true)
   const message = formatErrorMessage(caught)
-  if (rejected) {
-    return finalizeEffectResult(
-      store,
-      claimed,
-      { outcome: 'rejected', dispatch: 'not-sent', error: caught, message },
-      clock,
-      createId,
-    )
-  }
   return finalizeEffectResult(
     store,
     claimed,
-    { outcome: 'uncertain', error: caught, message },
+    { ...decision, error: caught, message },
     clock,
     createId,
   )
@@ -533,7 +526,7 @@ export async function runDurableEffect<Payload = unknown, Output = unknown>(
     },
   )
 
-  if (options.terminal === 'release' && result.outcome !== 'uncertain') {
+  if (shouldReleaseTerminalRecord(options.terminal, result.outcome)) {
     await bestEffortClearTerminalRecord(
       options.store,
       result.record.scopeKey,
@@ -541,69 +534,6 @@ export async function runDurableEffect<Payload = unknown, Output = unknown>(
     )
   }
   return result
-}
-
-function patchStepAt(
-  steps: readonly JournalStepRecord[],
-  index: number,
-  patch: Partial<JournalStepRecord>,
-  nowMs: number,
-): readonly JournalStepRecord[] {
-  return steps.map((step, idx) =>
-    idx === index ? { ...step, ...patch, updatedAtMs: nowMs } : step,
-  )
-}
-
-function verdictToStepStatus(verdict: ReconcileVerdict): 'confirmed' | 'rejected' | 'uncertain' {
-  switch (verdict) {
-    case 'confirmed':
-      return 'confirmed'
-    case 'absent':
-      return 'rejected'
-    case 'unknown':
-      return 'uncertain'
-  }
-}
-
-function buildReconciledStepPatch(
-  current: JournalRecord<unknown, unknown>,
-  verdict: ReconcileVerdict,
-  evidence: unknown,
-  message: string | undefined,
-  nowMs: number,
-): {
-  readonly stepIndex: number
-  readonly steps: readonly JournalStepRecord[]
-  readonly output: unknown
-} {
-  const activeStep = current.steps[current.stepIndex]
-  if (activeStep === undefined) {
-    return {
-      stepIndex: current.stepIndex,
-      steps: current.steps,
-      output: verdict === 'confirmed' ? evidence : current.output,
-    }
-  }
-  const nextStatus = verdictToStepStatus(verdict)
-  const nextSteps = patchStepAt(
-    current.steps,
-    current.stepIndex,
-    {
-      status: nextStatus,
-      output: verdict === 'confirmed' ? evidence : activeStep.output,
-      message,
-    },
-    nowMs,
-  )
-  const priorOutputs =
-    isPlainRecord(current.output) && !Array.isArray(current.output) ? current.output : {}
-  const nextOutput =
-    verdict === 'confirmed' ? { ...priorOutputs, [activeStep.stepId]: evidence } : priorOutputs
-  return {
-    stepIndex: verdict === 'confirmed' ? current.stepIndex + 1 : current.stepIndex,
-    steps: nextSteps,
-    output: nextOutput,
-  }
 }
 
 async function loadUnresolvedForReconcile<Payload>(
@@ -616,12 +546,9 @@ async function loadUnresolvedForReconcile<Payload>(
     options.expectedRevision,
   )
   const current = await options.store.read<Payload, unknown>(options.scopeKey)
-  const isUnresolved = current?.status === 'pending' || current?.status === 'uncertain'
   if (
     current === null ||
-    !isUnresolved ||
-    current.attemptId !== options.attemptId ||
-    current.revision !== options.expectedRevision
+    !isReconcilableRecord(current, options.attemptId, options.expectedRevision)
   ) {
     throw new AttemptConflictError(
       `Cannot reconcile scope "${options.scopeKey}": attempt or revision is stale or not unresolved.`,
@@ -664,12 +591,7 @@ async function applyReconcileVerdict<Payload, Evidence>(
   )
 
   const nextStatus = verdictToStepStatus(check.verdict)
-  let fallbackMessage: string | undefined
-  if (check.verdict === 'unknown') {
-    fallbackMessage = 'Reconciliation inconclusive; attempt remains locked.'
-  } else if (check.verdict === 'absent') {
-    fallbackMessage = 'Reconciled as absent remotely; ready for a new explicit attempt.'
-  }
+  const fallbackMessage = reconcileFallbackMessage(check.verdict)
 
   const settled = await options.store.settle<Payload, unknown>({
     scopeKey: options.scopeKey,
@@ -698,7 +620,7 @@ async function applyReconcileVerdict<Payload, Evidence>(
     record: settled,
     evidence: check.evidence,
     message: check.message,
-    released: check.verdict !== 'unknown',
+    released: isReconcileVerdictReleased(check.verdict),
   }
 }
 
@@ -772,12 +694,7 @@ export async function attestAttempt<Payload = unknown, Evidence = unknown>(
 
   if (verdict === 'discard-quarantined') {
     const current = await store.read<Payload, unknown>(token.scopeKey)
-    if (
-      current === null ||
-      current.status !== 'quarantined' ||
-      current.attemptId !== token.attemptId ||
-      current.revision !== token.revision
-    ) {
+    if (!canDiscardQuarantinedRecord(current, token)) {
       throw new AttemptConflictError(
         `Cannot discard quarantined record on scope "${token.scopeKey}": record is missing, not quarantined, or token is stale.`,
         {
@@ -856,12 +773,7 @@ export async function releaseTerminalRecord(
   assertNotAborted(options.signal)
 
   const current = await store.read(token.scopeKey)
-  if (
-    current === null ||
-    (current.status !== 'confirmed' && current.status !== 'rejected') ||
-    current.attemptId !== token.attemptId ||
-    current.revision !== token.revision
-  ) {
+  if (!canReleaseTerminalRecord(current, token)) {
     throw new AttemptConflictError(
       `Cannot release terminal record on scope "${token.scopeKey}": record is missing, non-terminal, or token is stale.`,
       {

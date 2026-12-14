@@ -1,18 +1,20 @@
 {
-  "version": 2,
+  "version": 3,
   "operatorVersion": "oxc-ast-v2",
   "kernels": [
     {
       "file": "packages/durable-effects/src/internal-utils.ts",
-      "total": 50,
-      "killed": 42,
-      "crashed": 8,
+      "total": 88,
+      "killed": 88,
+      "crashed": 0,
       "compileError": 0,
       "survived": 0,
       "timeout": 0,
       "inconclusive": 0,
-      "resolvedPct": 100,
-      "maxSurvivedCeiling": 0
+      "killedPct": 100,
+      "caughtPct": 100,
+      "maxSurvivedCeiling": 0,
+      "maxCrashedCeiling": 0
     },
     {
       "file": "packages/jde-wire/src/grid.ts",
@@ -23,8 +25,10 @@
       "survived": 0,
       "timeout": 0,
       "inconclusive": 0,
-      "resolvedPct": 100,
-      "maxSurvivedCeiling": 0
+      "killedPct": 80.17,
+      "caughtPct": 100,
+      "maxSurvivedCeiling": 0,
+      "maxCrashedCeiling": 24
     },
     {
       "file": "packages/jde-wire/src/reply-scan.ts",
@@ -35,8 +39,10 @@
       "survived": 0,
       "timeout": 0,
       "inconclusive": 0,
-      "resolvedPct": 100,
-      "maxSurvivedCeiling": 0
+      "killedPct": 93.94,
+      "caughtPct": 100,
+      "maxSurvivedCeiling": 0,
+      "maxCrashedCeiling": 12
     },
     {
       "file": "packages/jde-wire/src/reply.ts",
@@ -47,8 +53,10 @@
       "survived": 0,
       "timeout": 0,
       "inconclusive": 0,
-      "resolvedPct": 100,
-      "maxSurvivedCeiling": 0
+      "killedPct": 100,
+      "caughtPct": 100,
+      "maxSurvivedCeiling": 0,
+      "maxCrashedCeiling": 0
     },
     {
       "file": "packages/rondo-stacks/src/compare.ts",
@@ -59,8 +67,10 @@
       "survived": 0,
       "timeout": 0,
       "inconclusive": 0,
-      "resolvedPct": 100,
-      "maxSurvivedCeiling": 0
+      "killedPct": 91.43,
+      "caughtPct": 100,
+      "maxSurvivedCeiling": 0,
+      "maxCrashedCeiling": 12
     },
     {
       "file": "packages/rondo-stacks/src/field-rules.ts",
@@ -71,8 +81,10 @@
       "survived": 0,
       "timeout": 0,
       "inconclusive": 0,
-      "resolvedPct": 100,
-      "maxSurvivedCeiling": 0
+      "killedPct": 93.75,
+      "caughtPct": 100,
+      "maxSurvivedCeiling": 0,
+      "maxCrashedCeiling": 2
     },
     {
       "file": "packages/rondo-stacks/src/identity-key.ts",
@@ -83,8 +95,10 @@
       "survived": 0,
       "timeout": 0,
       "inconclusive": 0,
-      "resolvedPct": 100,
-      "maxSurvivedCeiling": 0
+      "killedPct": 85.71,
+      "caughtPct": 100,
+      "maxSurvivedCeiling": 0,
+      "maxCrashedCeiling": 2
     },
     {
       "file": "packages/rondo-stacks/src/scope-key.ts",
@@ -95,8 +109,10 @@
       "survived": 0,
       "timeout": 0,
       "inconclusive": 0,
-      "resolvedPct": 100,
-      "maxSurvivedCeiling": 0
+      "killedPct": 85,
+      "caughtPct": 100,
+      "maxSurvivedCeiling": 0,
+      "maxCrashedCeiling": 9
     },
     {
       "file": "packages/rondo-stacks/src/values.ts",
@@ -107,8 +123,10 @@
       "survived": 0,
       "timeout": 0,
       "inconclusive": 0,
-      "resolvedPct": 100,
-      "maxSurvivedCeiling": 0
+      "killedPct": 100,
+      "caughtPct": 100,
+      "maxSurvivedCeiling": 0,
+      "maxCrashedCeiling": 0
     }
   ]
 }

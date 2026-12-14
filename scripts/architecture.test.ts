@@ -19,6 +19,7 @@ import {
 import { themes as nativeThemes } from '../packages/rondo-ui-native/src/kento-tokens.ts'
 import { buildNativePalette } from '../packages/rondo-ui-native/src/theme.tsx'
 import {
+  computeRatePct,
   enumerateAstMutants,
   type KernelRatchetSummary,
   type RatchetBaselineFile,
@@ -1226,6 +1227,43 @@ function checkAdhocToggleOrTabRatchet(): string[] {
   return failures
 }
 
+function checkRatchetBaselineRates(baselinePath: string, entry: KernelRatchetSummary): string[] {
+  const failures: string[] = []
+  if (entry.compileError !== 0) {
+    failures.push(
+      `${baselinePath}: "${entry.file}" has ${entry.compileError} compileError mutant(s); AST operators must emit valid syntax`,
+    )
+  }
+  if (entry.timeout !== 0 || entry.inconclusive !== 0) {
+    failures.push(
+      `${baselinePath}: "${entry.file}" has unresolved timeout (${entry.timeout}) or inconclusive (${entry.inconclusive}) verdicts`,
+    )
+  }
+  if (entry.survived > entry.maxSurvivedCeiling) {
+    failures.push(
+      `${baselinePath}: "${entry.file}" survived (${entry.survived}) exceeds maxSurvivedCeiling (${entry.maxSurvivedCeiling})`,
+    )
+  }
+  if (typeof entry.maxCrashedCeiling !== 'number' || entry.crashed > entry.maxCrashedCeiling) {
+    failures.push(
+      `${baselinePath}: "${entry.file}" crashed (${entry.crashed}) exceeds maxCrashedCeiling (${String(entry.maxCrashedCeiling)})`,
+    )
+  }
+  const expectedKilledPct = computeRatePct(entry.killed, entry.total)
+  const expectedCaughtPct = computeRatePct(entry.killed + entry.crashed, entry.total)
+  if (entry.killedPct !== expectedKilledPct) {
+    failures.push(
+      `${baselinePath}: "${entry.file}" killedPct (${String(entry.killedPct)}) does not match behavioral kill rate (${expectedKilledPct})`,
+    )
+  }
+  if (entry.caughtPct !== expectedCaughtPct) {
+    failures.push(
+      `${baselinePath}: "${entry.file}" caughtPct (${String(entry.caughtPct)}) does not match caught rate (${expectedCaughtPct})`,
+    )
+  }
+  return failures
+}
+
 function checkRatchetBaselineEntry(
   baselinePath: string,
   entry: KernelRatchetSummary,
@@ -1235,6 +1273,11 @@ function checkRatchetBaselineEntry(
   if (Object.prototype.hasOwnProperty.call(entry, 'equivalentWithProof')) {
     failures.push(
       `${baselinePath}: "${entry.file}" must not include retired string-only equivalentWithProof bypass`,
+    )
+  }
+  if (Object.prototype.hasOwnProperty.call(entry, 'resolvedPct')) {
+    failures.push(
+      `${baselinePath}: "${entry.file}" must use killedPct/caughtPct instead of retired resolvedPct`,
     )
   }
   if (entry.total !== liveCount) {
@@ -1254,16 +1297,7 @@ function checkRatchetBaselineEntry(
       `${baselinePath}: "${entry.file}" verdict counts sum to ${sum}, expected total ${entry.total}`,
     )
   }
-  if (entry.timeout !== 0 || entry.inconclusive !== 0) {
-    failures.push(
-      `${baselinePath}: "${entry.file}" has unresolved timeout (${entry.timeout}) or inconclusive (${entry.inconclusive}) verdicts`,
-    )
-  }
-  if (entry.survived > entry.maxSurvivedCeiling) {
-    failures.push(
-      `${baselinePath}: "${entry.file}" survived (${entry.survived}) exceeds maxSurvivedCeiling (${entry.maxSurvivedCeiling})`,
-    )
-  }
+  failures.push(...checkRatchetBaselineRates(baselinePath, entry))
   return failures
 }
 
@@ -1276,8 +1310,8 @@ function checkRatchetBaseline(
   }
   const failures: string[] = []
   const baseline = JSON.parse(readFileSync(baselinePath, 'utf8')) as Partial<RatchetBaselineFile>
-  if (baseline.version !== 2) {
-    failures.push(`${baselinePath}: expected version=2 (got ${String(baseline.version)})`)
+  if (baseline.version !== 3) {
+    failures.push(`${baselinePath}: expected version=3 (got ${String(baseline.version)})`)
   }
   if (baseline.operatorVersion !== manifest.operatorVersion) {
     failures.push(
@@ -1312,6 +1346,18 @@ function checkRatchetBaseline(
       enabledOps,
     )
     failures.push(...checkRatchetBaselineEntry(baselinePath, entry, liveSites.length))
+  }
+  const qualifySrc = readFileSync('scripts/th3-qualify.ts', 'utf8')
+  if (qualifySrc.includes('ratchet-baseline.json')) {
+    failures.push(
+      'scripts/th3-qualify.ts must report live structured verdicts from runAstMutation instead of reading ratchet-baseline.json',
+    )
+  }
+  const kernelSrc = readFileSync('packages/durable-effects/src/kernel.ts', 'utf8')
+  if (/function\s+(?:verdictToStepStatus|buildReconciledStepPatch)\b/.test(kernelSrc)) {
+    failures.push(
+      'packages/durable-effects/src/kernel.ts must delegate verdictToStepStatus/buildReconciledStepPatch to Tier-0 internal-utils.ts',
+    )
   }
   return failures
 }

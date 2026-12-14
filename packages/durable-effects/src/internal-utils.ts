@@ -2,11 +2,15 @@ import { AttemptConflictError, CheckpointWriteError } from './errors.ts'
 import {
   JOURNAL_RECORD_VERSION,
   encodeJournalRecord,
+  type AttemptToken,
   type ClaimRequest,
   type EffectOutcome,
   type JournalRecord,
   type JournalRecordStatus,
+  type JournalStepRecord,
+  type ReconcileVerdict,
   type SettleRequest,
+  type TerminalRecordPolicy,
 } from './types.ts'
 
 const KEY_UNITS_MAX = 16_384
@@ -14,13 +18,21 @@ const ROW_BYTES_MAX = 33_554_432
 const SURROGATE_RE = /[\uD800-\uDFFF]/u
 
 const ALLOWED_SETTLE_TRANSITIONS: Readonly<
-  Record<JournalRecordStatus, ReadonlySet<EffectOutcome>>
+  Partial<Record<JournalRecordStatus, ReadonlySet<EffectOutcome>>>
 > = {
   pending: new Set<EffectOutcome>(['confirmed', 'rejected', 'uncertain']),
   uncertain: new Set<EffectOutcome>(['confirmed', 'rejected', 'uncertain']),
-  confirmed: new Set<EffectOutcome>(),
-  rejected: new Set<EffectOutcome>(),
-  quarantined: new Set<EffectOutcome>(),
+}
+
+const VERDICT_TO_OUTCOME: Readonly<Record<ReconcileVerdict, EffectOutcome>> = {
+  confirmed: 'confirmed',
+  absent: 'rejected',
+  unknown: 'uncertain',
+}
+
+const RECONCILE_FALLBACK_MESSAGES: Readonly<Partial<Record<ReconcileVerdict, string>>> = {
+  unknown: 'Reconciliation inconclusive; attempt remains locked.',
+  absent: 'Reconciled as absent remotely; ready for a new explicit attempt.',
 }
 
 /**
@@ -39,7 +51,139 @@ export function isBlockingStatus(status: JournalRecordStatus): boolean {
  * @public
  */
 export function canSettleTransition(from: JournalRecordStatus, to: EffectOutcome): boolean {
-  return ALLOWED_SETTLE_TRANSITIONS[from].has(to)
+  return ALLOWED_SETTLE_TRANSITIONS[from]?.has(to) === true
+}
+
+/** Maps a reconciliation verdict to its durable settlement/step outcome. */
+export function verdictToStepStatus(verdict: ReconcileVerdict): EffectOutcome {
+  return VERDICT_TO_OUTCOME[verdict]
+}
+
+/** Returns the default operator message when a reconciler omits one. */
+export function reconcileFallbackMessage(verdict: ReconcileVerdict): string | undefined {
+  return RECONCILE_FALLBACK_MESSAGES[verdict]
+}
+
+/** Returns true when a reconciliation verdict unlocks the scope for subsequent work. */
+export function isReconcileVerdictReleased(verdict: ReconcileVerdict): boolean {
+  return verdict !== 'unknown'
+}
+
+/** Returns true when a settled terminal outcome should be best-effort released under `policy`. */
+export function shouldReleaseTerminalRecord(
+  policy: TerminalRecordPolicy | undefined,
+  outcome: EffectOutcome,
+): boolean {
+  return policy === 'release' && outcome !== 'uncertain'
+}
+
+/** Normalizes rejected dispatch evidence, failing closed to `'sent'` when omitted. */
+export function resolveRejectedDispatchMode(
+  dispatch: 'not-sent' | 'sent' | undefined,
+): 'not-sent' | 'sent' {
+  return dispatch === 'not-sent' ? 'not-sent' : 'sent'
+}
+
+/** Downgrades any settlement outcome to `'uncertain'` when the settlement checkpoint write fails. */
+export function resolveSettlementOutcome(
+  requested: EffectOutcome,
+  settledPersisted: boolean,
+): EffectOutcome {
+  return settledPersisted ? requested : 'uncertain'
+}
+
+/** Maps a thrown dispatch classification predicate to a fail-closed durable outcome. */
+export function decideThrownDispatchOutcome(
+  isRejected: boolean,
+):
+  | { readonly outcome: 'rejected'; readonly dispatch: 'not-sent' }
+  | { readonly outcome: 'uncertain' } {
+  return isRejected ? { outcome: 'rejected', dispatch: 'not-sent' } : { outcome: 'uncertain' }
+}
+
+/** Returns true iff `record` is unresolved (`pending`/`uncertain`) and matches the exact token. */
+export function isReconcilableRecord(
+  record: JournalRecord<unknown, unknown> | null,
+  attemptId: string,
+  expectedRevision: string,
+): boolean {
+  const status = record?.status
+  return (
+    (status === 'pending' || status === 'uncertain') &&
+    record?.attemptId === attemptId &&
+    record?.revision === expectedRevision
+  )
+}
+
+/** Returns true iff `record` is `'quarantined'` and matches the exact immutable token. */
+export function canDiscardQuarantinedRecord(
+  record: JournalRecord<unknown, unknown> | null,
+  token: AttemptToken,
+): boolean {
+  return (
+    record?.status === 'quarantined' &&
+    record?.attemptId === token.attemptId &&
+    record?.revision === token.revision
+  )
+}
+
+/** Returns true iff `record` is terminal (`confirmed`/`rejected`) and matches the exact token. */
+export function canReleaseTerminalRecord(
+  record: JournalRecord<unknown, unknown> | null,
+  token: AttemptToken,
+): boolean {
+  const status = record?.status
+  return (
+    (status === 'confirmed' || status === 'rejected') &&
+    record?.attemptId === token.attemptId &&
+    record?.revision === token.revision
+  )
+}
+
+function isPlainObjectRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** Computes the next step index, step ledger, and merged step output for a reconciled record. */
+export function buildReconciledStepPatch(
+  current: JournalRecord<unknown, unknown>,
+  verdict: ReconcileVerdict,
+  evidence: unknown,
+  message: string | undefined,
+  nowMs: number,
+): {
+  readonly stepIndex: number
+  readonly steps: readonly JournalStepRecord[]
+  readonly output: unknown
+} {
+  const activeStep = current.steps[current.stepIndex]
+  if (activeStep === undefined) {
+    return {
+      stepIndex: current.stepIndex,
+      steps: current.steps,
+      output: verdict === 'confirmed' ? evidence : current.output,
+    }
+  }
+  const nextStatus = verdictToStepStatus(verdict)
+  const nextSteps = current.steps.map((step, idx) =>
+    idx === current.stepIndex
+      ? {
+          ...step,
+          status: nextStatus,
+          output: verdict === 'confirmed' ? evidence : step.output,
+          message,
+          updatedAtMs: nowMs,
+        }
+      : step,
+  )
+  const priorOutputs = isPlainObjectRecord(current.output) ? current.output : {}
+  const nextOutput =
+    verdict === 'confirmed' ? { ...priorOutputs, [activeStep.stepId]: evidence } : priorOutputs
+  return {
+    stepIndex: verdict === 'confirmed' ? current.stepIndex + 1 : current.stepIndex,
+    steps: nextSteps,
+    output: nextOutput,
+  }
 }
 
 /** Validates a scope key against empty strings, length limits, and unpaired UTF-16 surrogates. */

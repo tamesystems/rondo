@@ -246,21 +246,33 @@ function resolveExplicitCommit(git: ChangedRefContext['git'], explicitRef: strin
   return commit
 }
 
+const ZERO_SHA_RE = /^0+$/
+
+function isCiEnvironment(env: Readonly<Record<string, string | undefined>>): boolean {
+  return (
+    env['CI'] === 'true' ||
+    env['CI'] === '1' ||
+    (env['GITHUB_BASE_REF']?.trim() ?? '') !== '' ||
+    (env['GITHUB_EVENT_BEFORE']?.trim() ?? '') !== ''
+  )
+}
+
 function resolveCiBaseCommit(
   git: ChangedRefContext['git'],
   env: Readonly<Record<string, string | undefined>>,
 ): string | undefined {
   const baseBranch = env['GITHUB_BASE_REF']?.trim()
   if (baseBranch !== undefined && baseBranch !== '') {
-    const mergeBase =
+    return (
       git(['merge-base', `origin/${baseBranch}`, 'HEAD']) ?? git(['merge-base', baseBranch, 'HEAD'])
-    if (mergeBase !== undefined) {
-      return mergeBase
-    }
+    )
   }
-  if (env['CI'] === 'true' || env['CI'] === '1') {
-    return git(['rev-parse', '--verify', 'HEAD~1^{commit}'])
+  const eventBefore = env['GITHUB_EVENT_BEFORE']?.trim()
+  if (eventBefore !== undefined && eventBefore !== '' && !ZERO_SHA_RE.test(eventBefore)) {
+    return git(['rev-parse', '--verify', '--end-of-options', `${eventBefore}^{commit}`])
   }
+  // Unknown CI push range (new branch, force-push, or missing GITHUB_EVENT_BEFORE): fail closed
+  // by returning undefined so callers execute a full cold sweep instead of guessing HEAD~1.
   return undefined
 }
 
@@ -268,7 +280,8 @@ function resolveCiBaseCommit(
  * Resolves the git diff base commit for `--changed` mutation runs:
  * 1. Explicit `--base=<ref>` or positional ref (must resolve to a commit).
  * 2. GitHub Actions pull request (`GITHUB_BASE_REF`): merge-base with `origin/<base>` (or `<base>`).
- * 3. GitHub Actions push (`CI=true`): `HEAD~1`.
+ * 3. GitHub Actions push (`GITHUB_EVENT_BEFORE`): exact pre-push commit SHA (returns `undefined`
+ *    for unknown/zero/unreachable CI ranges so callers fall back to a full cold sweep).
  * 4. Local checkout: latest `v*` release tag, falling back to `HEAD~1`.
  */
 export function resolveChangedBaseRef(context: ChangedRefContext): string | undefined {
@@ -276,9 +289,8 @@ export function resolveChangedBaseRef(context: ChangedRefContext): string | unde
   if (explicitRef !== undefined) {
     return resolveExplicitCommit(git, explicitRef)
   }
-  const ciCommit = resolveCiBaseCommit(git, env)
-  if (ciCommit !== undefined) {
-    return ciCommit
+  if (isCiEnvironment(env)) {
+    return resolveCiBaseCommit(git, env)
   }
   const tag = git(['describe', '--tags', '--abbrev=0', '--match', 'v[0-9]*'])
   if (tag !== undefined) {

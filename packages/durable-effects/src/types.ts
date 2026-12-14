@@ -18,6 +18,16 @@ export type DurabilityTier = 'strict' | 'best-effort'
 export type EffectOutcome = 'confirmed' | 'rejected' | 'uncertain'
 
 /**
+ * Policy governing persisted terminal (`'confirmed'` / `'rejected'`) records after settlement.
+ *
+ * - `'retain'`: keeps the terminal receipt persisted until explicitly cleared via `releaseTerminalRecord`.
+ * - `'release'`: best-effort clears the terminal record after settlement releases ownership.
+ *
+ * @public
+ */
+export type TerminalRecordPolicy = 'retain' | 'release'
+
+/**
  * Verdict returned by a caller-supplied `Reconciler` when checking an unresolved attempt.
  *
  * - `'confirmed'`: Remote state positively proves the effect committed.

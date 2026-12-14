@@ -5,14 +5,31 @@ import { AttemptConflictError, CheckpointWriteError } from './errors.ts'
 import {
   assertCanClearRecord,
   assertValidScopeKey,
+  buildReconciledStepPatch,
+  canDiscardQuarantinedRecord,
+  canReleaseTerminalRecord,
   canSettleTransition,
   computeClaimRecord,
   computeSettledRecord,
+  decideThrownDispatchOutcome,
+  isReconcilableRecord,
+  isReconcileVerdictReleased,
   KeyedMutex,
+  reconcileFallbackMessage,
+  resolveRejectedDispatchMode,
+  resolveSettlementOutcome,
   serializeCheckedRecord,
+  shouldReleaseTerminalRecord,
   utf8ByteLength,
+  verdictToStepStatus,
 } from './internal-utils.ts'
-import type { EffectOutcome, JournalRecord, JournalRecordStatus } from './types.ts'
+import type {
+  EffectOutcome,
+  JournalRecord,
+  JournalRecordStatus,
+  ReconcileVerdict,
+  TerminalRecordPolicy,
+} from './types.ts'
 
 function makeClearTestRecord(
   status: 'none' | JournalRecordStatus,
@@ -190,12 +207,12 @@ describe('durable-effects internal-utils exact boundaries', () => {
 
   it('exhaustive decision table: computeClaimRecord blocks pending/uncertain/quarantined and forbids silent overwrite of retained terminal receipts', () => {
     const statuses: readonly ('none' | JournalRecordStatus)[] = [
-      'none',
       'pending',
       'uncertain',
       'quarantined',
       'confirmed',
       'rejected',
+      'none',
     ]
     const revModes: readonly { readonly name: string; readonly rev: string | undefined }[] = [
       { name: 'omitted', rev: undefined },
@@ -225,6 +242,7 @@ describe('durable-effects internal-utils exact boundaries', () => {
             nowMs: 2000,
           })
         if (shouldAllow) {
+          expect(run).not.toThrow()
           const next = run()
           expect(next.status).toBe('pending')
           expect(next.revision).toBe('rev-2')
@@ -295,6 +313,7 @@ describe('durable-effects internal-utils exact boundaries', () => {
               nowMs: 2000,
             })
           if (isSettleable && tok.valid) {
+            expect(run).not.toThrow()
             const settled = run()
             expect(settled.status).toBe(targetStatus)
             expect(settled.revision).toBe('rev-2')
@@ -314,6 +333,152 @@ describe('durable-effects internal-utils exact boundaries', () => {
     expect(allowedCount).toBe(6)
     expect(terminalBlocked).toBe(6)
     expect(quarantinedBlocked).toBe(3)
+  })
+
+  it('exhaustive decision tables: verdict/outcome mappings, release policy, and token record guards', () => {
+    const verdicts: readonly {
+      readonly verdict: ReconcileVerdict
+      readonly outcome: EffectOutcome
+      readonly released: boolean
+      readonly fallbackMessage: string | undefined
+    }[] = [
+      { verdict: 'confirmed', outcome: 'confirmed', released: true, fallbackMessage: undefined },
+      {
+        verdict: 'absent',
+        outcome: 'rejected',
+        released: true,
+        fallbackMessage: 'Reconciled as absent remotely; ready for a new explicit attempt.',
+      },
+      {
+        verdict: 'unknown',
+        outcome: 'uncertain',
+        released: false,
+        fallbackMessage: 'Reconciliation inconclusive; attempt remains locked.',
+      },
+    ]
+    for (const row of verdicts) {
+      expect(verdictToStepStatus(row.verdict)).toBe(row.outcome)
+      expect(isReconcileVerdictReleased(row.verdict)).toBe(row.released)
+      expect(reconcileFallbackMessage(row.verdict)).toBe(row.fallbackMessage)
+    }
+
+    const policies: readonly (TerminalRecordPolicy | undefined)[] = [undefined, 'retain', 'release']
+    const outcomes: readonly EffectOutcome[] = ['confirmed', 'rejected', 'uncertain']
+    for (const policy of policies) {
+      for (const outcome of outcomes) {
+        expect(shouldReleaseTerminalRecord(policy, outcome)).toBe(
+          policy === 'release' && outcome !== 'uncertain',
+        )
+      }
+    }
+
+    expect(resolveRejectedDispatchMode('not-sent')).toBe('not-sent')
+    expect(resolveRejectedDispatchMode('sent')).toBe('sent')
+    expect(resolveRejectedDispatchMode(undefined)).toBe('sent')
+
+    for (const outcome of outcomes) {
+      expect(resolveSettlementOutcome(outcome, true)).toBe(outcome)
+      expect(resolveSettlementOutcome(outcome, false)).toBe('uncertain')
+    }
+
+    expect(decideThrownDispatchOutcome(true)).toEqual({ outcome: 'rejected', dispatch: 'not-sent' })
+    expect(decideThrownDispatchOutcome(false)).toEqual({ outcome: 'uncertain' })
+  })
+
+  it('exhaustive decision table: isReconcilableRecord, canDiscardQuarantinedRecord, and canReleaseTerminalRecord', () => {
+    const statuses: readonly ('none' | JournalRecordStatus)[] = [
+      'none',
+      'pending',
+      'uncertain',
+      'quarantined',
+      'confirmed',
+      'rejected',
+    ]
+    const tokens = [
+      { scopeKey: 'scope:clear', attemptId: 'att-1', revision: 'rev-1', match: true },
+      { scopeKey: 'scope:clear', attemptId: 'att-wrong', revision: 'rev-1', match: false },
+      { scopeKey: 'scope:clear', attemptId: 'att-1', revision: 'rev-wrong', match: false },
+    ]
+    for (const status of statuses) {
+      const rec = makeClearTestRecord(status)
+      for (const tok of tokens) {
+        expect(isReconcilableRecord(rec, tok.attemptId, tok.revision)).toBe(
+          (status === 'pending' || status === 'uncertain') && tok.match,
+        )
+        expect(canDiscardQuarantinedRecord(rec, tok)).toBe(status === 'quarantined' && tok.match)
+        expect(canReleaseTerminalRecord(rec, tok)).toBe(
+          (status === 'confirmed' || status === 'rejected') && tok.match,
+        )
+      }
+    }
+  })
+
+  it('buildReconciledStepPatch updates active step, merges plain outputs, and preserves prior outputs on non-confirm', () => {
+    const noStepsRecord: JournalRecord<unknown, unknown> = {
+      schemaVersion: 1,
+      scopeKey: 'scope:single',
+      attemptId: 'att-1',
+      revision: 'rev-1',
+      status: 'uncertain',
+      stepIndex: 0,
+      steps: [],
+      payload: {},
+      output: { existing: true },
+      createdAtMs: 1,
+      updatedAtMs: 1,
+    }
+
+    const multiStepRecord: JournalRecord<unknown, unknown> = {
+      ...noStepsRecord,
+      stepIndex: 1,
+      output: { s0: 'prev' },
+      steps: [
+        { stepId: 's0', status: 'confirmed', attempts: 1, output: 'prev', updatedAtMs: 10 },
+        { stepId: 's1', status: 'uncertain', attempts: 1, output: 'old-s1', updatedAtMs: 20 },
+      ],
+    }
+
+    const confirmed = buildReconciledStepPatch(multiStepRecord, 'confirmed', 'new-s1', 'done', 99)
+    expect(confirmed.stepIndex).toBe(2)
+    expect(confirmed.output).toEqual({ s0: 'prev', s1: 'new-s1' })
+    expect(confirmed.steps[0]).toEqual(multiStepRecord.steps[0])
+    expect(confirmed.steps[1]).toEqual({
+      stepId: 's1',
+      status: 'confirmed',
+      attempts: 1,
+      output: 'new-s1',
+      message: 'done',
+      updatedAtMs: 99,
+    })
+
+    const absent = buildReconciledStepPatch(multiStepRecord, 'absent', 'ignored', 'absent', 100)
+    expect(absent.stepIndex).toBe(1)
+    expect(absent.output).toEqual({ s0: 'prev' })
+    expect(absent.steps[1]?.status).toBe('rejected')
+    expect(absent.steps[1]?.output).toBe('old-s1')
+
+    // Non-object / array / null prior outputs reset to `{}` rather than spreading array indices or primitives
+    for (const badPrior of [null, 'str', ['arr-item']] as const) {
+      const patch = buildReconciledStepPatch(
+        { ...multiStepRecord, output: badPrior },
+        'confirmed',
+        'val',
+        undefined,
+        101,
+      )
+      expect(patch.output).toEqual({ s1: 'val' })
+    }
+
+    expect(buildReconciledStepPatch(noStepsRecord, 'confirmed', { id: 9 }, 'ok', 50)).toEqual({
+      stepIndex: 0,
+      steps: [],
+      output: { id: 9 },
+    })
+    expect(buildReconciledStepPatch(noStepsRecord, 'absent', { id: 9 }, 'no', 50)).toEqual({
+      stepIndex: 0,
+      steps: [],
+      output: { existing: true },
+    })
   })
 
   it('property: assertValidScopeKey accepts exact length bounds and rejects over-length or unpaired surrogates', () => {
