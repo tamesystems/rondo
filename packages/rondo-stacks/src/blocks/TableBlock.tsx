@@ -18,10 +18,15 @@ import {
 } from '@tamesystems/rondo-ui'
 
 import {
+  decodeTableFilterOption,
   matchTableRowRule,
   resolveTableStatusViewModel,
+  resolveTableView,
+  serializeTableFilterState,
   toRowRecords,
   uiStateKey,
+  type ResolvedTableView,
+  type TableFilterOption,
 } from '../block-viewmodels.ts'
 import type { BulkRowOutcome } from '../bulk-recovery.ts'
 import { dragTargetKey, type StackDragTarget } from '../drag-candidates.ts'
@@ -39,7 +44,6 @@ import {
   computeMetricValue,
   downloadTableCsv,
   downloadTableXlsx,
-  filterRowsByQbe,
   formatCellValue,
   groupTableRows,
   isNumericFormat,
@@ -47,8 +51,6 @@ import {
   paginateRows,
   parseClipboardGrid,
   resolveColumnValue,
-  searchTableRows,
-  sortTableRows,
   validateEditableCell,
   type PaginatedSlice,
   type TableCellValidationError,
@@ -312,37 +314,12 @@ function renderCell(
   return formatted === '' ? <span mix={muted}>—</span> : formatted
 }
 
-function buildFilterOptions(
-  rows: readonly Record<string, unknown>[],
-  field: string,
-): FilterOption[] {
-  const counts = new Map<string, number>()
-  for (const row of rows) {
-    const val = formatDisplayValue(readPath(row, field)).trim()
-    if (val !== '') {
-      counts.set(val, (counts.get(val) ?? 0) + 1)
-    }
-  }
-  const options: FilterOption[] = [{ value: '', label: 'All', count: rows.length }]
-  for (const [value, count] of [...counts.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
-    options.push({ value, label: value, count })
-  }
-  return options
-}
-
-function readTableSort(
-  state: Readonly<Record<string, unknown>>,
-  key: string,
-): TableSortState | undefined {
-  const raw = readPath(state, key)
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
-    return undefined
-  }
-  const candidate = raw as { readonly key?: unknown; readonly dir?: unknown }
-  if (typeof candidate.key === 'string' && (candidate.dir === 'asc' || candidate.dir === 'desc')) {
-    return { key: candidate.key, dir: candidate.dir }
-  }
-  return undefined
+function toUiFilterOptions(options: readonly TableFilterOption[]): FilterOption[] {
+  return options.map((opt) => ({
+    value: opt.value,
+    label: opt.label,
+    count: opt.count,
+  }))
 }
 
 function ariaSortValue(dir: 'asc' | 'desc' | undefined): 'ascending' | 'descending' | 'none' {
@@ -865,21 +842,24 @@ function renderTableRightTools(options: {
 
 function renderTableLeftContent(options: {
   readonly block: Extract<StackBlock, { kind: 'table' }>
-  readonly allRows: readonly Readonly<Record<string, unknown>>[]
-  readonly activeFilter: string
+  readonly filterOptions: readonly TableFilterOption[]
+  readonly activeFilterEncoded: string
   readonly filterKey: string
   readonly callbacks: BlockCallbacks
 }): RemixNode {
-  const { block, allRows, activeFilter, filterKey, callbacks } = options
+  const { block, filterOptions, activeFilterEncoded, filterKey, callbacks } = options
   if (block.filterField) {
     return (
       <FilterBar
         label={block.filterLabel ?? `Filter ${block.title}`}
-        value={activeFilter}
-        options={buildFilterOptions(allRows, block.filterField)}
+        value={activeFilterEncoded}
+        options={toUiFilterOptions(filterOptions)}
         onChange={(next) => {
           if (callbacks.editor === undefined) {
-            callbacks.onSetState(filterKey, next)
+            callbacks.onSetState(
+              filterKey,
+              serializeTableFilterState(decodeTableFilterOption(next)),
+            )
           }
         }}
       />
@@ -952,7 +932,8 @@ function renderTableControls(options: {
   readonly visibleColumns: readonly TableColumnSpec[]
   readonly allRows: readonly Readonly<Record<string, unknown>>[]
   readonly visibleRows: readonly Readonly<Record<string, unknown>>[]
-  readonly activeFilter: string
+  readonly filterOptions: readonly TableFilterOption[]
+  readonly activeFilterEncoded: string
   readonly filterKey: string
   readonly searchQuery: string
   readonly searchKey: string
@@ -1499,96 +1480,14 @@ function renderTableRow(options: {
   )
 }
 
-function filterTableRows(
-  allRows: readonly Readonly<Record<string, unknown>>[],
-  filterField: string | undefined,
-  activeFilter: string,
-): readonly Readonly<Record<string, unknown>>[] {
-  if (!filterField || activeFilter === '') {
-    return allRows
-  }
-  const target = activeFilter.trim()
-  if (target === '(Blank)') {
-    return allRows.filter((row) => formatDisplayValue(readPath(row, filterField)).trim() === '')
-  }
-  return allRows.filter((row) => formatDisplayValue(readPath(row, filterField)).trim() === target)
-}
-
-function readQbeFilters(
-  state: Readonly<Record<string, unknown>>,
-  qbeKey: string,
-): Readonly<Record<string, string>> {
-  const raw = readPath(state, qbeKey)
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
-    return {}
-  }
-  const out: Record<string, string> = {}
-  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-    if (typeof v === 'string') {
-      out[k] = v
-    }
-  }
-  return out
-}
-
-function resolveTableQbeState(
-  block: Extract<StackBlock, { kind: 'table' }>,
-  ctx: EvalContext,
-  isEditor: boolean,
-  savedQbeOpen: boolean | undefined,
-) {
-  const qbeKey = uiStateKey.tableQbe(block.id)
-  const qbeOpenKey = uiStateKey.tableQbeOpen(block.id)
-  if (isEditor || block.searchable === false) {
-    return { qbeKey, qbeOpenKey, qbeFilters: {}, activeQbeCount: 0, qbeOpen: false }
-  }
-  const qbeFilters = readQbeFilters(ctx.state, qbeKey)
-  const activeQbeCount = Object.values(qbeFilters).filter((v) => v.trim() !== '').length
-  const qbeOpenState = readPath(ctx.state, qbeOpenKey)
-  let qbeOpen: boolean
-  if (qbeOpenState !== undefined) {
-    qbeOpen = qbeOpenState === true
-  } else if (savedQbeOpen !== undefined) {
-    qbeOpen = savedQbeOpen || activeQbeCount > 0
-  } else {
-    qbeOpen = block.qbeRow === true || activeQbeCount > 0
-  }
-  return { qbeKey, qbeOpenKey, qbeFilters, activeQbeCount, qbeOpen }
-}
-
 function computeTableView(
   block: Extract<StackBlock, { kind: 'table' }>,
   allRows: readonly Readonly<Record<string, unknown>>[],
   ctx: EvalContext,
   isEditor: boolean,
   prefs: TableViewPrefs,
-) {
-  const filterKey = block.filterStateKey ?? uiStateKey.tableFilter(block.id)
-  const searchKey = uiStateKey.tableSearch(block.id)
-  const sortKey = uiStateKey.tableSort(block.id)
-  const activeFilter = block.filterField ? formatDisplayValue(readPath(ctx.state, filterKey)) : ''
-  const searchQuery =
-    !isEditor && block.searchable !== false
-      ? formatDisplayValue(readPath(ctx.state, searchKey))
-      : ''
-  const qbe = resolveTableQbeState(block, ctx, isEditor, prefs.qbeOpen)
-  const stateSort = readPath(ctx.state, sortKey)
-  const resolvedSort = stateSort === undefined ? prefs.sort : readTableSort(ctx.state, sortKey)
-  const activeSort = !isEditor && block.sortable !== false ? resolvedSort : undefined
-  const filtered = filterTableRows(allRows, block.filterField, activeFilter)
-  const qbeFiltered = filterRowsByQbe(filtered, block.columns, qbe.qbeFilters)
-  const searched = searchTableRows(qbeFiltered, block.columns, searchQuery)
-  const rows = sortTableRows(searched, activeSort, block.columns)
-  return {
-    filterKey,
-    searchKey,
-    ...qbe,
-    sortKey,
-    activeFilter,
-    searchQuery,
-    activeSort,
-    rows,
-  }
+): ResolvedTableView {
+  return resolveTableView({ block, state: ctx.state, allRows, prefs, isEditor })
 }
 
 function buildTableSelectionTools(
@@ -2625,7 +2524,8 @@ export function renderTableBlock(
         visibleColumns: vp.visibleColumns,
         allRows,
         visibleRows: view.rows,
-        activeFilter: view.activeFilter,
+        filterOptions: view.filterOptions,
+        activeFilterEncoded: view.activeFilterEncoded,
         filterKey: view.filterKey,
         searchQuery: view.searchQuery,
         searchKey: view.searchKey,

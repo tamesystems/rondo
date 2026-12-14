@@ -5,8 +5,10 @@ import {
   type ApprovalSlaStatus,
   type EvaluatedApprovalDecision,
 } from './approvals.ts'
+import { getBlockChildLists } from './block-descriptors.ts'
 import { evaluatePredicate, formatDisplayValue, readPath, type EvalContext } from './eval.ts'
 import type { JdeLocalePreferences } from './i18n.ts'
+import type { TableViewPrefs } from './saved-queries.ts'
 import type {
   ActionButtonSpec,
   ApprovalPolicySpec,
@@ -20,9 +22,15 @@ import type {
 } from './spec.ts'
 import {
   computeMetricValue,
+  filterRowsByQbe,
   formatCellValue,
+  groupTableRows,
   isNumericFormat,
   resolveColumnValue,
+  searchTableRows,
+  sortTableRows,
+  type TableRowGroup,
+  type TableSortState,
 } from './table-utils.ts'
 
 // Pure, framework-agnostic Block ViewModels & canonical UI-state key namespace (`@tamesystems/rondo-stacks/core`).
@@ -705,5 +713,433 @@ export function resolveDecisionBarViewModel(
       buildDecisionCallAction(policy.approveBinding, policy.approveInputs, reason.reasonKey),
     ],
     rejectActions: buildRejectActions(policy, reason.rejectBinding, reason.reasonKey),
+  }
+}
+
+export interface ActiveInteractionScope {
+  readonly cardId: string
+  readonly drawerCardId?: string | undefined
+  readonly activeTabs: Readonly<Record<string, string>>
+}
+
+export interface ActiveHotkeyMatch {
+  readonly button: ActionButtonSpec
+  readonly form?: Extract<StackBlock, { kind: 'form' }> | undefined
+}
+
+function isBlockVisibleInScope(block: StackBlock, ctx: EvalContext): boolean {
+  if ('visible' in block && block.visible !== undefined) {
+    return evaluatePredicate(block.visible, ctx)
+  }
+  return true
+}
+
+function activeChildListsForBlock(
+  block: StackBlock,
+  activeTabs?: Readonly<Record<string, string>>,
+): readonly (readonly StackBlock[])[] {
+  const slots = getBlockChildLists(block)
+  if (slots.length === 0) {
+    return []
+  }
+  const activeKey = activeTabs?.[block.id]
+  if (activeKey !== undefined) {
+    const matched = slots.find((slot) => slot.slot === activeKey)
+    if (matched !== undefined) {
+      return [matched.blocks]
+    }
+  }
+  return slots.map((slot) => slot.blocks)
+}
+
+function isFieldInteractive(field: FormFieldSpec, ctx: EvalContext): boolean {
+  if (field.visible !== undefined && !evaluatePredicate(field.visible, ctx)) {
+    return false
+  }
+  if (field.disabled !== undefined && evaluatePredicate(field.disabled, ctx)) {
+    return false
+  }
+  return true
+}
+
+/**
+ * Finds the first visible, enabled `scan` field in the currently active card/pane scope.
+ * Prunes hidden containers, inactive tab panes, and hidden/disabled fields.
+ */
+export function findActiveScanField(
+  blocks: readonly StackBlock[],
+  ctx: EvalContext,
+  activeTabs?: Readonly<Record<string, string>>,
+): FormFieldSpec | undefined {
+  for (const block of blocks) {
+    if (!isBlockVisibleInScope(block, ctx)) {
+      continue
+    }
+    if (block.kind === 'form') {
+      const scanField = block.fields.find(
+        (field) => field.kind === 'scan' && isFieldInteractive(field, ctx),
+      )
+      if (scanField !== undefined) {
+        return scanField
+      }
+      continue
+    }
+    for (const childBlocks of activeChildListsForBlock(block, activeTabs)) {
+      const nested = findActiveScanField(childBlocks, ctx, activeTabs)
+      if (nested !== undefined) {
+        return nested
+      }
+    }
+  }
+  return undefined
+}
+
+function isButtonInteractive(button: ActionButtonSpec, ctx: EvalContext): boolean {
+  if (button.visible !== undefined && !evaluatePredicate(button.visible, ctx)) {
+    return false
+  }
+  if (button.disabled !== undefined && evaluatePredicate(button.disabled, ctx)) {
+    return false
+  }
+  return true
+}
+
+function findMatchingButton(
+  buttons: readonly ActionButtonSpec[],
+  normalizedKey: string,
+  ctx: EvalContext,
+): ActionButtonSpec | undefined {
+  return buttons.find(
+    (btn) => btn.hotkey?.trim().toUpperCase() === normalizedKey && isButtonInteractive(btn, ctx),
+  )
+}
+
+/**
+ * Finds the first visible, enabled action button matching `normalizedKey` in the active card/pane scope.
+ */
+export function findActiveHotkeyButton(
+  blocks: readonly StackBlock[],
+  normalizedKey: string,
+  ctx: EvalContext,
+  activeTabs?: Readonly<Record<string, string>>,
+): ActiveHotkeyMatch | undefined {
+  for (const block of blocks) {
+    if (!isBlockVisibleInScope(block, ctx)) {
+      continue
+    }
+    if (block.kind === 'actions') {
+      const matched = findMatchingButton(block.buttons, normalizedKey, ctx)
+      if (matched !== undefined) {
+        return { button: matched }
+      }
+      continue
+    }
+    if (block.kind === 'form') {
+      const matched = findMatchingButton(block.actions, normalizedKey, ctx)
+      if (matched !== undefined) {
+        return { button: matched, form: block }
+      }
+      continue
+    }
+    for (const childBlocks of activeChildListsForBlock(block, activeTabs)) {
+      const nested = findActiveHotkeyButton(childBlocks, normalizedKey, ctx, activeTabs)
+      if (nested !== undefined) {
+        return nested
+      }
+    }
+  }
+  return undefined
+}
+
+export type TableFilterSelection =
+  | { readonly kind: 'none' }
+  | { readonly kind: 'blank' }
+  | { readonly kind: 'value'; readonly value: string }
+
+export interface TableFilterOption {
+  readonly selection: TableFilterSelection
+  readonly value: string
+  readonly label: string
+  readonly count: number
+}
+
+const FILTER_ALL_ENCODED = '__rondo_filter_all__'
+const FILTER_BLANK_ENCODED = '__rondo_filter_blank__'
+const FILTER_VALUE_PREFIX = 'v:'
+
+/** Encodes a tagged `TableFilterSelection` into a collision-free UI option string. */
+export function encodeTableFilterOption(selection: TableFilterSelection): string {
+  if (selection.kind === 'none') {
+    return FILTER_ALL_ENCODED
+  }
+  if (selection.kind === 'blank') {
+    return FILTER_BLANK_ENCODED
+  }
+  return `${FILTER_VALUE_PREFIX}${selection.value}`
+}
+
+/** Decodes a UI option string produced by `encodeTableFilterOption` back into a `TableFilterSelection`. */
+export function decodeTableFilterOption(encoded: string): TableFilterSelection {
+  if (encoded === '' || encoded === FILTER_ALL_ENCODED) {
+    return { kind: 'none' }
+  }
+  if (encoded === FILTER_BLANK_ENCODED) {
+    return { kind: 'blank' }
+  }
+  if (encoded.startsWith(FILTER_VALUE_PREFIX)) {
+    return { kind: 'value', value: encoded.slice(FILTER_VALUE_PREFIX.length) }
+  }
+  return { kind: 'value', value: encoded }
+}
+
+/** Parses persisted/session table filter state into a canonical tagged `TableFilterSelection`. */
+export function parseTableFilterSelection(raw: unknown): TableFilterSelection {
+  if (raw === undefined || raw === null || raw === '') {
+    return { kind: 'none' }
+  }
+  if (typeof raw === 'object' && !Array.isArray(raw)) {
+    const rec = raw as Record<string, unknown>
+    if (rec.kind === 'none') {
+      return { kind: 'none' }
+    }
+    if (rec.kind === 'blank') {
+      return { kind: 'blank' }
+    }
+    if (rec.kind === 'value' && typeof rec.value === 'string') {
+      return { kind: 'value', value: rec.value }
+    }
+  }
+  const text = formatDisplayValue(raw).trim()
+  if (text === '') {
+    return { kind: 'none' }
+  }
+  if (text === '(Blank)') {
+    return { kind: 'blank' }
+  }
+  return { kind: 'value', value: text }
+}
+
+/** Serializes a `TableFilterSelection` for session state without colliding on literal `'all'` or `'(Blank)'`. */
+export function serializeTableFilterState(selection: TableFilterSelection): unknown {
+  if (selection.kind === 'none') {
+    return ''
+  }
+  if (selection.kind === 'blank') {
+    return { kind: 'blank' }
+  }
+  return selection.value === '(Blank)' ? { kind: 'value', value: selection.value } : selection.value
+}
+
+function filterRowsBySelection(
+  allRows: readonly Readonly<Record<string, unknown>>[],
+  filterField: string | undefined,
+  selection: TableFilterSelection,
+): readonly Readonly<Record<string, unknown>>[] {
+  if (!filterField || selection.kind === 'none') {
+    return allRows
+  }
+  if (selection.kind === 'blank') {
+    return allRows.filter((row) => formatDisplayValue(readPath(row, filterField)).trim() === '')
+  }
+  const target = selection.value.trim()
+  return allRows.filter((row) => formatDisplayValue(readPath(row, filterField)).trim() === target)
+}
+
+function buildTaggedFilterOptions(
+  rows: readonly Readonly<Record<string, unknown>>[],
+  filterField: string | undefined,
+): readonly TableFilterOption[] {
+  if (!filterField) {
+    return []
+  }
+  const counts = new Map<string, number>()
+  let blankCount = 0
+  for (const row of rows) {
+    const val = formatDisplayValue(readPath(row, filterField)).trim()
+    if (val === '') {
+      blankCount += 1
+    } else {
+      counts.set(val, (counts.get(val) ?? 0) + 1)
+    }
+  }
+  const options: TableFilterOption[] = [
+    {
+      selection: { kind: 'none' },
+      value: encodeTableFilterOption({ kind: 'none' }),
+      label: 'All',
+      count: rows.length,
+    },
+  ]
+  for (const [val, count] of [...counts.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+    const selection: TableFilterSelection = { kind: 'value', value: val }
+    options.push({
+      selection,
+      value: encodeTableFilterOption(selection),
+      label: val,
+      count,
+    })
+  }
+  if (blankCount > 0) {
+    const selection: TableFilterSelection = { kind: 'blank' }
+    options.push({
+      selection,
+      value: encodeTableFilterOption(selection),
+      label: '(Blank)',
+      count: blankCount,
+    })
+  }
+  return options
+}
+
+function readTableSortFromState(
+  state: Readonly<Record<string, unknown>>,
+  key: string,
+): TableSortState | undefined {
+  const raw = readPath(state, key)
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return undefined
+  }
+  const candidate = raw as Record<string, unknown>
+  if (typeof candidate.key === 'string' && (candidate.dir === 'asc' || candidate.dir === 'desc')) {
+    return { key: candidate.key, dir: candidate.dir }
+  }
+  return undefined
+}
+
+function readQbeFiltersFromState(
+  state: Readonly<Record<string, unknown>>,
+  qbeKey: string,
+): Readonly<Record<string, string>> {
+  const raw = readPath(state, qbeKey)
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return {}
+  }
+  const out: Record<string, string> = {}
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof v === 'string') {
+      out[k] = v
+    }
+  }
+  return out
+}
+
+function resolveTableQbeView(
+  block: Extract<StackBlock, { kind: 'table' }>,
+  state: Readonly<Record<string, unknown>>,
+  searchable: boolean,
+  savedQbeOpen: boolean | undefined,
+) {
+  const qbeKey = uiStateKey.tableQbe(block.id)
+  const qbeOpenKey = uiStateKey.tableQbeOpen(block.id)
+  if (!searchable) {
+    return { qbeKey, qbeOpenKey, qbeFilters: {}, activeQbeCount: 0, qbeOpen: false }
+  }
+  const qbeFilters = readQbeFiltersFromState(state, qbeKey)
+  const activeQbeCount = Object.values(qbeFilters).filter((v) => v.trim() !== '').length
+  const qbeOpenState = readPath(state, qbeOpenKey)
+  let qbeOpen: boolean
+  if (qbeOpenState !== undefined) {
+    qbeOpen = qbeOpenState === true
+  } else if (savedQbeOpen !== undefined) {
+    qbeOpen = savedQbeOpen || activeQbeCount > 0
+  } else {
+    qbeOpen = block.qbeRow === true || activeQbeCount > 0
+  }
+  return { qbeKey, qbeOpenKey, qbeFilters, activeQbeCount, qbeOpen }
+}
+
+export interface ResolveTableViewOptions {
+  readonly block: Extract<StackBlock, { kind: 'table' }>
+  readonly state: Readonly<Record<string, unknown>>
+  readonly allRows?: readonly Readonly<Record<string, unknown>>[] | undefined
+  readonly prefs?: TableViewPrefs | undefined
+  readonly isEditor?: boolean | undefined
+}
+
+export interface ResolvedTableView {
+  readonly filterKey: string
+  readonly searchKey: string
+  readonly sortKey: string
+  readonly qbeKey: string
+  readonly qbeOpenKey: string
+  readonly allRows: readonly Readonly<Record<string, unknown>>[]
+  readonly filterSelection: TableFilterSelection
+  readonly activeFilterEncoded: string
+  readonly filterOptions: readonly TableFilterOption[]
+  readonly searchable: boolean
+  readonly searchQuery: string
+  readonly qbeFilters: Readonly<Record<string, string>>
+  readonly activeQbeCount: number
+  readonly qbeOpen: boolean
+  readonly activeSort: TableSortState | undefined
+  readonly rows: readonly Readonly<Record<string, unknown>>[]
+  readonly groups: readonly TableRowGroup[] | undefined
+}
+
+function resolveActiveSort(
+  block: Extract<StackBlock, { kind: 'table' }>,
+  state: Readonly<Record<string, unknown>>,
+  sortKey: string,
+  prefs: TableViewPrefs | undefined,
+  isEditor: boolean,
+): TableSortState | undefined {
+  if (isEditor || block.sortable === false) {
+    return undefined
+  }
+  const stateSort = readPath(state, sortKey)
+  return stateSort === undefined ? prefs?.sort : readTableSortFromState(state, sortKey)
+}
+
+function resolveTableGroups(
+  block: Extract<StackBlock, { kind: 'table' }>,
+  rows: readonly Readonly<Record<string, unknown>>[],
+  prefs: TableViewPrefs | undefined,
+): readonly TableRowGroup[] | undefined {
+  const groupByKey = prefs?.groupBy ?? block.groupBy
+  if (groupByKey === undefined || groupByKey.trim() === '') {
+    return undefined
+  }
+  return groupTableRows(rows, groupByKey, block.columns)
+}
+
+/**
+ * Shared headless Table ViewModel unifying Web (`TableBlock`) and Native (`NativeStackBlocks`)
+ * filtering, tagged filter selections, search defaults, QBE filters, sorting, and grouping.
+ */
+export function resolveTableView(options: ResolveTableViewOptions): ResolvedTableView {
+  const { block, state, prefs, isEditor = false } = options
+  const allRows = options.allRows ?? toRowRecords(readPath(state, block.rowsPath))
+  const filterKey = resolveTableFilterStateKey(block)
+  const searchKey = uiStateKey.tableSearch(block.id)
+  const sortKey = uiStateKey.tableSort(block.id)
+  const searchable = !isEditor && block.searchable !== false
+  const filterSelection: TableFilterSelection = block.filterField
+    ? parseTableFilterSelection(readPath(state, filterKey))
+    : { kind: 'none' }
+  const filterOptions = buildTaggedFilterOptions(allRows, block.filterField)
+  const searchQuery = searchable ? formatDisplayValue(readPath(state, searchKey)) : ''
+  const qbe = resolveTableQbeView(block, state, searchable, prefs?.qbeOpen)
+  const activeSort = resolveActiveSort(block, state, sortKey, prefs, isEditor)
+
+  const filtered = filterRowsBySelection(allRows, block.filterField, filterSelection)
+  const qbeFiltered = filterRowsByQbe(filtered, block.columns, qbe.qbeFilters)
+  const searched = searchTableRows(qbeFiltered, block.columns, searchQuery)
+  const rows = sortTableRows(searched, activeSort, block.columns)
+  const groups = resolveTableGroups(block, rows, prefs)
+
+  return {
+    filterKey,
+    searchKey,
+    sortKey,
+    ...qbe,
+    allRows,
+    filterSelection,
+    activeFilterEncoded: encodeTableFilterOption(filterSelection),
+    filterOptions,
+    searchable,
+    searchQuery,
+    activeSort,
+    rows,
+    groups,
   }
 }

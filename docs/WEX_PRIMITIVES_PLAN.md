@@ -35,7 +35,7 @@ Land these four targeted rewrites **in order** before Wave 1. Together they eras
   - **`aggregate(rows, op, selector)`:** Single aggregation engine shared by metrics, charts, table summaries, Wave 1 expressions, and Wave 3 group headers (preserving existing count, average denominator, and empty-group semantics).
   - **`field-rules.ts`:** Single `validateValue(rule, value, ctx)` with `severity: 'block' | 'warn'` shared by forms, editable grid cells (making grid's hidden `min 0` explicit), and the Wave 1 native row editor — keeping contextual visibility/disabled skipping above the value validator.
 
-- [ ] **S0.4 — Session-Owned Active Interaction Scope (`activeScope` + FIFO Scan Queue) & Shared Table ViewModel (`resolveTableView`)**
+- [x] **S0.4 — Session-Owned Active Interaction Scope (`activeScope` + FIFO Scan Queue) & Shared Table ViewModel (`resolveTableView`)**
   - **Active Interaction Scope (`block-viewmodels.ts` + `StackSession`):** Pure active-target projection respecting `visible` predicates and active tab pane (fixes `findFirstScanFieldInCard` targeting hidden fields), plus epoch-tied FIFO `session.routeScan(barcode)` queue with explicit drop/cancel policy when the active card or tab changes mid-queue.
   - **Shared `resolveTableView(block, state, prefs)`:** Unifies web (`TableBlock.tsx`) and native (`NativeStackBlocks.tsx`) filtering, search defaults, `(Blank)` handling, sorting, and grouping using a tagged filter selection (no filter vs. blank row vs. literal value, retiring native's colliding `'all'` sentinel with safe migration).
 

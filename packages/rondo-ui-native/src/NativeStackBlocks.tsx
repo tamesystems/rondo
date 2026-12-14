@@ -6,6 +6,7 @@ import { assertNever } from '@tamesystems/rondo-host'
 import {
   computeChartSeries,
   computeMetricDisplayValue,
+  decodeTableFilterOption,
   evaluateExpr,
   evaluatePredicate,
   evaluateText,
@@ -28,10 +29,10 @@ import {
   resolveJdeLocalePreferences,
   resolveQuantityUnit,
   resolveSelectOptions,
-  resolveTableFilterStateKey,
   resolveTableRowIdentityKey,
   resolveTableStatusViewModel,
-  searchTableRows,
+  resolveTableView,
+  serializeTableFilterState,
   toRowRecords,
   uiStateKey,
   type AttachmentLinkItem,
@@ -640,22 +641,6 @@ function renderTableCardItem(
   )
 }
 
-function filterAndSearchTableRows(
-  block: Extract<StackBlock, { kind: 'table' }>,
-  allRows: readonly Readonly<Record<string, unknown>>[],
-  activeFilter: string,
-  searchQuery: string,
-): readonly Readonly<Record<string, unknown>>[] {
-  const filterField = block.filterField
-  const afterFilter =
-    filterField && activeFilter !== 'all'
-      ? allRows.filter((r) => formatDisplayValue(readPath(r, filterField)) === activeFilter)
-      : allRows
-  return block.searchable === true && searchQuery.trim() !== ''
-    ? searchTableRows(afterFilter, block.columns, searchQuery)
-    : afterFilter
-}
-
 function renderNativeTableBody(options: {
   readonly block: Extract<StackBlock, { kind: 'table' }>
   readonly cols: HandheldCardFields
@@ -683,23 +668,13 @@ function renderTableBlock(
   ctx: EvalContext,
   cb: NativeBlockCallbacks,
 ): ReactNode {
-  const allRows = toRowRecords(readPath(ctx.state, block.rowsPath))
-  const searchKey = uiStateKey.tableSearch(block.id)
-  const filterKey = resolveTableFilterStateKey(block)
-  const searchQuery = formatDisplayValue(readPath(ctx.state, searchKey))
-  const activeFilter = formatDisplayValue(readPath(ctx.state, filterKey)) || 'all'
-  const rows = filterAndSearchTableRows(block, allRows, activeFilter, searchQuery)
+  const view = resolveTableView({ block, state: ctx.state })
   const cols = resolveHandheldCardFields(block, block.columns)
-  const filterField = block.filterField
-  const filterValues = filterField
-    ? [...new Set(allRows.map((r) => formatDisplayValue(readPath(r, filterField))).filter(Boolean))]
-    : []
-
   const tableStatus = resolveTableStatusViewModel({
     block,
-    totalRowCount: allRows.length,
-    visibleRowCount: rows.length,
-    searchQuery,
+    totalRowCount: view.allRows.length,
+    visibleRowCount: view.rows.length,
+    searchQuery: view.searchQuery,
     busy: cb.busy,
     hasLoadError: cb.hasLoadError,
   })
@@ -707,25 +682,31 @@ function renderTableBlock(
   return (
     <View key={block.id} style={styles.stackGap} testID={`block-${block.id}`}>
       {block.title ? <SectionHeader title={block.title} /> : null}
-      {block.searchable === true ? (
+      {view.searchable ? (
         <NativeTextField
           label={`Search ${block.title ?? 'records'}`}
-          onChangeText={(next) => cb.session.setState(searchKey, next)}
+          onChangeText={(next) => cb.session.setState(view.searchKey, next)}
           placeholder="Filter records"
-          value={searchQuery}
+          value={view.searchQuery}
         />
       ) : null}
-      {filterField && filterValues.length > 0 ? (
+      {block.filterField && view.filterOptions.length > 1 ? (
         <FilterBar
-          onChange={(next) => cb.session.setState(filterKey, next)}
-          options={[
-            { value: 'all', label: 'All', count: allRows.length },
-            ...filterValues.map((v) => ({ value: v, label: v })),
-          ]}
-          value={activeFilter}
+          onChange={(next) =>
+            cb.session.setState(
+              view.filterKey,
+              serializeTableFilterState(decodeTableFilterOption(next)),
+            )
+          }
+          options={view.filterOptions.map((opt) => ({
+            value: opt.value,
+            label: opt.label,
+            count: opt.count,
+          }))}
+          value={view.activeFilterEncoded}
         />
       ) : null}
-      {renderNativeTableBody({ block, cols, rows, statusVm: tableStatus, ctx, cb })}
+      {renderNativeTableBody({ block, cols, rows: view.rows, statusVm: tableStatus, ctx, cb })}
       {cb.session.hasMoreRows(block.rowsPath) ? (
         <NativeButton
           busy={cb.busy}

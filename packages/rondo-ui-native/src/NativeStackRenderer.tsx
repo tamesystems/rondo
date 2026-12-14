@@ -5,19 +5,15 @@ import { StyleSheet, useWindowDimensions, View } from 'react-native'
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
 import {
   createStackTranslator,
-  evaluatePredicate,
   evaluateText,
-  findFirstScanFieldInCard,
-  getBlockChildLists,
+  findActiveHotkeyButton,
   hasLintErrors,
   lintStackSpec,
   resolveJdeLocalePreferences,
   StackSession,
-  type ActionButtonSpec,
   type EvalContext,
   type GeoPoint,
   type JournalRunRecord,
-  type StackBlock,
   type StackRuntimeEnv,
   type StackSessionSnapshot,
   type StackSpec,
@@ -409,73 +405,6 @@ function useNoticeFeedback(notice: StackSessionSnapshot['notice']): void {
   }, [feedback, notice])
 }
 
-function collectBlockHotkeyButtons(block: StackBlock): readonly ActionButtonSpec[] {
-  if (block.kind === 'actions') {
-    return block.buttons
-  }
-  return block.kind === 'form' ? block.actions : []
-}
-
-interface MatchedHotkeyTarget {
-  readonly button: ActionButtonSpec
-  readonly form?: Extract<StackBlock, { kind: 'form' }> | undefined
-}
-
-function findNestedHotkeyButton(
-  block: StackBlock,
-  normalizedKey: string,
-  ctx: EvalContext,
-): MatchedHotkeyTarget | undefined {
-  for (const child of getBlockChildLists(block)) {
-    const found = findHotkeyButton(child.blocks, normalizedKey, ctx)
-    if (found !== undefined) {
-      return found
-    }
-  }
-  return undefined
-}
-
-function findHotkeyButton(
-  blocks: readonly StackBlock[],
-  normalizedKey: string,
-  ctx: EvalContext,
-): MatchedHotkeyTarget | undefined {
-  for (const block of blocks) {
-    if (block.visible !== undefined && !evaluatePredicate(block.visible, ctx)) {
-      continue
-    }
-    const direct = matchHotkeyInButtons(collectBlockHotkeyButtons(block), normalizedKey, ctx)
-    if (direct !== undefined) {
-      return block.kind === 'form' ? { button: direct, form: block } : { button: direct }
-    }
-    const nested = findNestedHotkeyButton(block, normalizedKey, ctx)
-    if (nested !== undefined) {
-      return nested
-    }
-  }
-  return undefined
-}
-
-function isHotkeyButtonActionable(btn: ActionButtonSpec, ctx: EvalContext): boolean {
-  if (btn.visible !== undefined && !evaluatePredicate(btn.visible, ctx)) {
-    return false
-  }
-  return btn.disabled === undefined || !evaluatePredicate(btn.disabled, ctx)
-}
-
-function matchHotkeyInButtons(
-  buttons: readonly ActionButtonSpec[],
-  normalizedKey: string,
-  ctx: EvalContext,
-): ActionButtonSpec | undefined {
-  return buttons.find((btn) => {
-    if (btn.hotkey?.trim().toUpperCase() !== normalizedKey) {
-      return false
-    }
-    return isHotkeyButtonActionable(btn, ctx)
-  })
-}
-
 function useHardwareKeyBinding(
   scanner: NativeScannerBridge | undefined,
   activeCard: StackSpec['cards'][number] | undefined,
@@ -492,8 +421,13 @@ function useHardwareKeyBinding(
         return
       }
       const ctx = session.context()
-      const matched = findHotkeyButton(activeCard.blocks, cleanKey, ctx)
-      if (matched === undefined || !isHotkeyButtonActionable(matched.button, ctx)) {
+      const matched = findActiveHotkeyButton(
+        activeCard.blocks,
+        cleanKey,
+        ctx,
+        session.activeScope.activeTabs,
+      )
+      if (matched === undefined) {
         return
       }
       if (matched.form !== undefined) {
@@ -540,10 +474,7 @@ function useExternalScannerBinding(
       return undefined
     }
     return scanner.onExternalScan((barcode) => {
-      const scanField = findFirstScanFieldInCard(activeCard)
-      if (scanField !== undefined) {
-        void session.submitScan(scanField, barcode)
-      }
+      void session.routeScan(barcode)
     })
   }, [activeCard, lintBlocked, scanner, session])
 }

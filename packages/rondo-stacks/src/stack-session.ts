@@ -22,6 +22,7 @@ import {
   type UbeSubmitResult,
 } from '@tamesystems/rondo-host'
 
+import { findActiveScanField, type ActiveInteractionScope } from './block-viewmodels.ts'
 import {
   clearBulkLedger,
   clearBulkLedgerAsync,
@@ -271,6 +272,14 @@ export class StackSession {
   #activeRoles: readonly string[] | undefined
   #currentCardId = ''
   #drawerCardId: string | undefined
+  #activeTabs: Record<string, string> = {}
+  #scanScopeVersion = 0
+  #scanQueue: {
+    readonly barcode: string
+    readonly scopeVersion: number
+    readonly resolve: (result: ClassifiedScan | undefined) => void
+  }[] = []
+  #scanDraining = false
   #state: Record<string, unknown> = {}
   #fieldErrors: Record<string, string> = {}
   #formErrors: string[] = []
@@ -624,6 +633,7 @@ export class StackSession {
     this.#sessionEpoch += 1
     this.#stateRevision += 1
     this.#runSeq += 1
+    this.#cancelPendingScans()
     this.#tagUnsub?.()
     this.#tagUnsub = undefined
     this.#signalUnsub?.()
@@ -710,6 +720,8 @@ export class StackSession {
     this.#activeHostIdentity = nextHostIdentity
     this.#currentCardId = spec.initialCard
     this.#drawerCardId = undefined
+    this.#activeTabs = {}
+    this.#cancelPendingScans()
     const cafeOneOverrides = this.#readInitialCafeOneOverrides(enterpriseOne, spec)
     const urlOverrides = readAllowedUrlParams(urlSearch, spec.urlParams)
     this.#state = { ...spec.initialState, ...cafeOneOverrides, ...urlOverrides }
@@ -1706,6 +1718,92 @@ export class StackSession {
     }
   }
 
+  /** Returns the currently active card, drawer, and in-card tab scope owned by this session. */
+  get activeScope(): ActiveInteractionScope {
+    return {
+      cardId: this.#currentCardId,
+      drawerCardId: this.#drawerCardId,
+      activeTabs: this.#activeTabs,
+    }
+  }
+
+  /** Returns the active tab key for container `blockId`, or `undefined` if using the default pane. */
+  activeTabFor(blockId: string): string | undefined {
+    return this.#activeTabs[blockId]
+  }
+
+  /** Switches an in-card tab container without resetting validation, notices, or `onEnter` lifecycle. */
+  setActiveTab(blockId: string, tabKey: string): void {
+    if (this.#activeTabs[blockId] === tabKey) {
+      return
+    }
+    this.#activeTabs = { ...this.#activeTabs, [blockId]: tabKey }
+    this.#cancelPendingScans()
+    this.#onChange()
+  }
+
+  #cancelPendingScans(): void {
+    this.#scanScopeVersion += 1
+    if (this.#scanQueue.length === 0) {
+      return
+    }
+    const pending = this.#scanQueue
+    this.#scanQueue = []
+    for (const entry of pending) {
+      entry.resolve(undefined)
+    }
+  }
+
+  /**
+   * Queues a hardware/external barcode scan in strict FIFO order tied to the current card/tab scope.
+   * Scans waiting in the queue are cancelled cleanly if the active card, drawer, tab, or session changes.
+   */
+  routeScan(barcode: string): Promise<ClassifiedScan | undefined> {
+    if (this.#disposed || this.#spec === undefined) {
+      return Promise.resolve(undefined)
+    }
+    const scopeVersion = this.#scanScopeVersion
+    return new Promise<ClassifiedScan | undefined>((resolve) => {
+      this.#scanQueue.push({ barcode, scopeVersion, resolve })
+      if (!this.#scanDraining) {
+        void this.#drainScanQueue()
+      }
+    })
+  }
+
+  async #drainScanQueue(): Promise<void> {
+    if (this.#scanDraining) {
+      return
+    }
+    this.#scanDraining = true
+    try {
+      while (this.#scanQueue.length > 0) {
+        const entry = this.#scanQueue.shift()
+        if (entry === undefined) {
+          continue
+        }
+        if (this.#disposed || entry.scopeVersion !== this.#scanScopeVersion) {
+          entry.resolve(undefined)
+          continue
+        }
+        const activeCardId = this.#drawerCardId ?? this.#currentCardId
+        const activeCard = this.#spec?.cards.find((card) => card.id === activeCardId)
+        const scanField =
+          activeCard !== undefined
+            ? findActiveScanField(activeCard.blocks, this.context(), this.#activeTabs)
+            : undefined
+        if (scanField === undefined) {
+          entry.resolve(undefined)
+          continue
+        }
+        const result = await this.submitScan(scanField, entry.barcode)
+        entry.resolve(result)
+      }
+    } finally {
+      this.#scanDraining = false
+    }
+  }
+
   /**
    * Handles a hardware keyboard-wedge or simulated barcode scan on a `scan` field.
    * Evaluates `accumulateSuffix`, applies Tier-1 `scanRules` classification/routing, GS1-128 AI extraction,
@@ -1907,6 +2005,7 @@ export class StackSession {
       return
     }
     this.#drawerCardId = undefined
+    this.#cancelPendingScans()
     this.#onChange()
     this.#evaluateReactiveResources()
   }
@@ -3200,6 +3299,7 @@ export class StackSession {
     }
     if (action.presentation === 'drawer') {
       this.#drawerCardId = action.cardId
+      this.#cancelPendingScans()
       this.#fieldErrors = {}
       this.#formErrors = []
       this.#onChange()
@@ -3210,6 +3310,7 @@ export class StackSession {
     this.#currentCardId = action.cardId
     this.#drawerCardId = undefined
     this.#stateRevision += 1
+    this.#cancelPendingScans()
     this.#fieldErrors = {}
     this.#formErrors = []
     this.#notice = undefined
