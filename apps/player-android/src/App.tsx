@@ -12,10 +12,14 @@ import {
 } from '@tamesystems/rondo-host'
 import {
   createFleetTelemetryCollector,
+  createStackHostController,
   createWatchlistAlertMonitor,
+  isStackEntitled,
   type GeoPoint,
+  type HostOperatingContext,
   type LabelPrinterDriver,
   type StackCatalogConfig,
+  type StackHostController,
   type StackRuntimeEnv,
   type StackSpec,
 } from '@tamesystems/rondo-stacks/core'
@@ -140,6 +144,8 @@ export interface AndroidPlayerAppProps {
   readonly onBiometricUnlock?: (() => Promise<BiometricAuthResult>) | undefined
   /** Optional handler invoked when IT exports a PII-redacted diagnostics JSON bundle. */
   readonly onExportDiagnosticsBundle?: ((bundleJson: string) => void | Promise<void>) | undefined
+  /** Optional host-owned operating context (branchPlant, authorizedBranches, entitlements). */
+  readonly operatingContext?: HostOperatingContext | undefined
 }
 
 interface TokenCreds {
@@ -957,6 +963,96 @@ function useCatalogState(
   }
 }
 
+function useAndroidHostLifecycle(options: {
+  readonly enterpriseOne: EnterpriseOne | undefined
+  readonly catalogConfig: StackCatalogConfig | undefined
+  readonly initialOperatingContext: HostOperatingContext | undefined
+  readonly onSessionRenewed: (
+    enterpriseOne: EnterpriseOne,
+    session: StoredAndroidSession | undefined,
+    identityChanged: boolean,
+  ) => void
+}) {
+  const hostControllerRef = useRef<StackHostController | undefined>(undefined)
+  const [operatingContext, setOperatingContext] = useState<HostOperatingContext>(
+    options.initialOperatingContext ?? {},
+  )
+  const [reauthReason, setReauthReason] = useState<string | undefined>(undefined)
+  const [reauthBusy, setReauthBusy] = useState(false)
+  const [reauthError, setReauthError] = useState<string | undefined>(undefined)
+
+  useEffect(() => {
+    if (options.enterpriseOne === undefined) {
+      hostControllerRef.current?.dispose()
+      hostControllerRef.current = undefined
+      return
+    }
+    if (hostControllerRef.current === undefined) {
+      hostControllerRef.current = createStackHostController({
+        mode: 'catalog',
+        enterpriseOne: options.enterpriseOne,
+        catalogConfig: options.catalogConfig,
+        operatingContext,
+      })
+    }
+  }, [operatingContext, options.catalogConfig, options.enterpriseOne])
+
+  const handleSessionExpired = (error: AisSessionExpiredError) => {
+    hostControllerRef.current?.notifySessionExpired(error.message)
+    setReauthError(undefined)
+    setReauthReason(error.message)
+  }
+
+  const runInlineReauth = async (
+    task: () => Promise<{
+      readonly enterpriseOne: EnterpriseOne
+      readonly session?: StoredAndroidSession | undefined
+    }>,
+  ) => {
+    setReauthBusy(true)
+    setReauthError(undefined)
+    try {
+      const renewed = await task()
+      const prevEpoch = hostControllerRef.current?.getSnapshot().scopeEpoch ?? 0
+      hostControllerRef.current?.completeReauth(renewed.enterpriseOne)
+      const nextEpoch = hostControllerRef.current?.getSnapshot().scopeEpoch ?? 0
+      options.onSessionRenewed(renewed.enterpriseOne, renewed.session, nextEpoch !== prevEpoch)
+      setReauthReason(undefined)
+    } catch (caught: unknown) {
+      setReauthError(caught instanceof Error ? caught.message : 'Unable to renew session.')
+    } finally {
+      setReauthBusy(false)
+    }
+  }
+
+  const switchBranchPlant = (branchPlant: string): boolean => {
+    const ok = hostControllerRef.current?.switchBranchPlant(branchPlant) ?? true
+    if (ok) {
+      setOperatingContext((prev) => ({ ...prev, branchPlant: branchPlant.trim() }))
+    }
+    return ok
+  }
+
+  const resetLifecycle = () => {
+    hostControllerRef.current?.dispose()
+    hostControllerRef.current = undefined
+    setReauthReason(undefined)
+    setReauthError(undefined)
+  }
+
+  return {
+    operatingContext,
+    reauthReason,
+    reauthBusy,
+    reauthError,
+    setReauthReason,
+    handleSessionExpired,
+    runInlineReauth,
+    switchBranchPlant,
+    resetLifecycle,
+  }
+}
+
 function useAndroidPlayerController(props: AndroidPlayerAppProps) {
   const config = useManagedAppConfig(
     props.defaultAisBaseUrl ?? '',
@@ -982,32 +1078,37 @@ function useAndroidPlayerController(props: AndroidPlayerAppProps) {
   const [rawEnterpriseOne, setRawEnterpriseOne] = useState<EnterpriseOne | undefined>(
     props.initialEnterpriseOne,
   )
-  const [reauthReason, setReauthReason] = useState<string | undefined>(undefined)
-  const [reauthBusy, setReauthBusy] = useState(false)
-  const [reauthError, setReauthError] = useState<string | undefined>(undefined)
   const [activeStack, setActiveStack] = useState<StackSpec | undefined>(undefined)
-
-  const handleSessionExpired = (error: AisSessionExpiredError) => {
-    setReauthError(undefined)
-    setReauthReason(error.message)
-  }
-
+  const lifecycle = useAndroidHostLifecycle({
+    enterpriseOne: rawEnterpriseOne,
+    catalogConfig: config.catalogConfig ?? props.catalogConfig,
+    initialOperatingContext: props.operatingContext,
+    onSessionRenewed: (nextE1, nextSession, identityChanged) => {
+      if (nextSession !== undefined) {
+        setStoredSession(nextSession)
+      }
+      if (identityChanged) {
+        setActiveStack(undefined)
+      }
+      setRawEnterpriseOne(nextE1)
+    },
+  })
   const enterpriseOne = useMemo(
     () =>
       rawEnterpriseOne
         ? instrumentEnterpriseOneTelemetry(
-            observeEnterpriseOneExpiry(rawEnterpriseOne, handleSessionExpired),
+            observeEnterpriseOneExpiry(rawEnterpriseOne, lifecycle.handleSessionExpired),
             telemetry,
           )
         : undefined,
-    [rawEnterpriseOne, telemetry],
+    [lifecycle.handleSessionExpired, rawEnterpriseOne, telemetry],
   )
 
   useAndroidPlayerBootstrap({
     initialEnterpriseOne: props.initialEnterpriseOne,
     initialStacks: props.initialStacks,
     secureStore: props.secureStore,
-    onSessionExpired: handleSessionExpired,
+    onSessionExpired: lifecycle.handleSessionExpired,
     onSessionLoaded: async (e1, stored) => {
       setStoredSession(stored)
       setRawEnterpriseOne(e1)
@@ -1029,7 +1130,7 @@ function useAndroidPlayerController(props: AndroidPlayerAppProps) {
       const signedIn = await task()
       setStoredSession(signedIn.session)
       setRawEnterpriseOne(signedIn.enterpriseOne)
-      setReauthReason(undefined)
+      lifecycle.setReauthReason(undefined)
       await catalog.refreshCatalog(signedIn.enterpriseOne)
     } catch (caught: unknown) {
       setAuthError(caught instanceof Error ? caught.message : fallbackMsg)
@@ -1038,34 +1139,21 @@ function useAndroidPlayerController(props: AndroidPlayerAppProps) {
     }
   }
 
-  const runInlineReauth = async (
-    task: () => Promise<{
-      readonly enterpriseOne: EnterpriseOne
-      readonly session?: StoredAndroidSession | undefined
-    }>,
-  ) => {
-    setReauthBusy(true)
-    setReauthError(undefined)
-    try {
-      const renewed = await task()
-      if (renewed.session !== undefined) {
-        setStoredSession(renewed.session)
-      }
-      setRawEnterpriseOne(renewed.enterpriseOne)
-      setReauthReason(undefined)
-    } catch (caught: unknown) {
-      setReauthError(caught instanceof Error ? caught.message : 'Unable to renew session.')
-    } finally {
-      setReauthBusy(false)
+  const openAuthorizedStack = (stack: StackSpec) => {
+    if (!isStackEntitled(stack.meta.requiredEntitlements, lifecycle.operatingContext)) {
+      catalog.setCatalogWarning(
+        `Access denied for "${stack.meta.title}": missing required workflow entitlement.`,
+      )
+      return
     }
+    setActiveStack(stack)
   }
 
   const handleSignOut = () => {
+    lifecycle.resetLifecycle()
     setActiveStack(undefined)
     setRawEnterpriseOne(undefined)
     setStoredSession(undefined)
-    setReauthReason(undefined)
-    setReauthError(undefined)
     catalog.setStacks([])
     void clearStoredAndroidSession(props.secureStore)
   }
@@ -1092,20 +1180,16 @@ function useAndroidPlayerController(props: AndroidPlayerAppProps) {
     authError,
     storedSession,
     enterpriseOne,
-    reauthReason,
-    reauthBusy,
-    reauthError,
+    ...lifecycle,
     stacks: catalog.stacks,
     skippedCount: catalog.skippedCount,
     catalogWarning: catalog.catalogWarning,
     catalogLoading: catalog.catalogLoading,
     activeStack,
     setActiveStack,
-    setReauthReason,
-    handleSessionExpired,
+    openAuthorizedStack,
     refreshCatalog: catalog.refreshCatalog,
     runAuthFlow,
-    runInlineReauth,
     handleSignOut,
     handleLaunchDemo,
   }

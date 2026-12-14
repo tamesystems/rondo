@@ -954,6 +954,8 @@ export interface StackMeta {
   readonly targets?: readonly StackTarget[] | undefined
   /** Optional revisioned durable draft configuration for multi-line staging workflows. */
   readonly draft?: StackDraftSpec | undefined
+  /** Optional employee-derived workflow entitlements required to launch or post (distinct from AIS role). */
+  readonly requiredEntitlements?: readonly string[] | undefined
   /** Optional localization dictionary keyed by JDE `LNGP` (`S`, `F`, `D`) or BCP-47 locale (`es-MX`). */
   readonly translations?: Readonly<Record<string, Readonly<Record<string, string>>>> | undefined
   /** Optional Watchlist alert rules monitored by the Player notification bell drawer. */

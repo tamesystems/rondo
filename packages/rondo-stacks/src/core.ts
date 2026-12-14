@@ -341,9 +341,12 @@ export {
 } from './offline-queue.ts'
 export {
   createStackHostController,
+  isStackEntitled,
   resolveHostTrustPolicy,
   stackHostFSM,
   stackHostPhaseOf,
+  type AuthorizedBranchOption,
+  type HostOperatingContext,
   type StackHostController,
   type StackHostControllerOptions,
   type StackHostEvent,

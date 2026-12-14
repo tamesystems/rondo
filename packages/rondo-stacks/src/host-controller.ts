@@ -16,8 +16,10 @@ import { isProductionJdeEnvironment, type VerifyStackEnvelopeOptions } from './s
 // Ignition 8.3 Perspective, and Studio baked shells:
 // - XState v6 compact FSM for catalog -> loading -> running -> HTTP 444 reauth -> error
 // - Centralized Production PD trust policy (`resolveHostTrustPolicy`)
-// - Monotonic request epoch preventing stale catalog/spec replies from overwriting newer state
-// - Preserves `activeSpec` across HTTP 444 re-auth so `StackSession` never unmounts mid-form.
+// - Monotonic request epoch invalidating stale replies across rapid opens & 444 expirations
+// - Preserves `catalogWarnings` and keeps mounted `StackSession` alive across same-scope reauth
+//   while fencing and clearing state when identity/scope changes.
+// - Manages host-owned `HostOperatingContext` (branchPlant, authorizedBranches, entitlements).
 
 export type StackHostPhase =
   | 'idle'
@@ -38,6 +40,24 @@ export type StackHostEvent =
   | { readonly type: 'REAUTH_COMPLETE' }
   | { readonly type: 'FAIL' }
 
+export interface AuthorizedBranchOption {
+  /** JDE Branch/Plant code preserving leading zeros (e.g. `'00030'`, `'M30'`). */
+  readonly code: string
+  readonly label?: string | undefined
+}
+
+/** Host-owned operating context distinct from AIS connection credentials. */
+export interface HostOperatingContext {
+  /** Active JDE Branch/Plant (`MCU`) preserving leading zeros. */
+  readonly branchPlant?: string | undefined
+  /** Host-authorized branches the operator is allowed to switch between. */
+  readonly authorizedBranches?: readonly AuthorizedBranchOption[] | undefined
+  /** Employee-derived workflow entitlements (e.g. `['RECEIVING', 'PICK_PACK']`). */
+  readonly entitlements?: readonly string[] | undefined
+  readonly employeeId?: string | undefined
+  readonly workCenter?: string | undefined
+}
+
 export const stackHostFSM = createFSM<Record<string, never>, StackHostEvent>({
   id: 'stackHostLifecycle',
   initial: 'idle',
@@ -48,11 +68,13 @@ export const stackHostFSM = createFSM<Record<string, never>, StackHostEvent>({
         LOAD_CATALOG: { target: 'loadingCatalog' },
         OPEN_STACK: { target: 'loadingSpec' },
         SPEC_LOADED: { target: 'runningSpec' },
+        SESSION_EXPIRED_444: { target: 'reauthRequired' },
         FAIL: { target: 'error' },
       },
     },
     loadingCatalog: {
       on: {
+        LOAD_CATALOG: { target: 'loadingCatalog' },
         CATALOG_LOADED: { target: 'catalogReady' },
         OPEN_STACK: { target: 'loadingSpec' },
         SESSION_EXPIRED_444: { target: 'reauthRequired' },
@@ -69,6 +91,8 @@ export const stackHostFSM = createFSM<Record<string, never>, StackHostEvent>({
     },
     loadingSpec: {
       on: {
+        LOAD_CATALOG: { target: 'loadingCatalog' },
+        OPEN_STACK: { target: 'loadingSpec' },
         SPEC_LOADED: { target: 'runningSpec' },
         BACK_TO_CATALOG: { target: 'catalogReady' },
         SESSION_EXPIRED_444: { target: 'reauthRequired' },
@@ -77,6 +101,7 @@ export const stackHostFSM = createFSM<Record<string, never>, StackHostEvent>({
     },
     runningSpec: {
       on: {
+        LOAD_CATALOG: { target: 'loadingCatalog' },
         OPEN_STACK: { target: 'loadingSpec' },
         BACK_TO_CATALOG: { target: 'catalogReady' },
         SESSION_EXPIRED_444: { target: 'reauthRequired' },
@@ -96,6 +121,7 @@ export const stackHostFSM = createFSM<Record<string, never>, StackHostEvent>({
         LOAD_CATALOG: { target: 'loadingCatalog' },
         OPEN_STACK: { target: 'loadingSpec' },
         BACK_TO_CATALOG: { target: 'catalogReady' },
+        SESSION_EXPIRED_444: { target: 'reauthRequired' },
       },
     },
   },
@@ -133,12 +159,43 @@ export function resolveHostTrustPolicy(
   }
 }
 
+/**
+ * Checks whether an operator's host-owned `entitlements` satisfy a Stack's `requiredEntitlements`.
+ * Fail-closed: if `requiredEntitlements` is non-empty and the operator lacks a matching entitlement,
+ * returns `false`.
+ */
+export function isStackEntitled(
+  requiredEntitlements: readonly string[] | undefined,
+  operatingContext: HostOperatingContext | undefined,
+): boolean {
+  const required = (requiredEntitlements ?? [])
+    .map((entry) => entry.trim().toUpperCase())
+    .filter((entry) => entry !== '')
+  if (required.length === 0) {
+    return true
+  }
+  const granted = new Set(
+    (operatingContext?.entitlements ?? [])
+      .map((entry) => entry.trim().toUpperCase())
+      .filter((entry) => entry !== ''),
+  )
+  return required.some((entry) => granted.has(entry))
+}
+
+function normalizeHostIdentity(e1: EnterpriseOne): string {
+  return `${e1.user.userId.trim().toLowerCase()}|${(e1.user.environment ?? '').trim().toLowerCase()}`
+}
+
 export interface StackHostSnapshot {
   readonly phase: StackHostPhase
   readonly mode: 'baked' | 'catalog'
   readonly catalog: readonly CatalogStackEntry[]
+  readonly catalogWarnings: readonly string[]
   readonly activeEntry: CatalogStackEntry | undefined
   readonly activeSpec: StackSpec | undefined
+  readonly operatingContext: HostOperatingContext
+  /** Monotonic counter incremented when identity or branchPlant scope changes. */
+  readonly scopeEpoch: number
   readonly error: string | undefined
   readonly reauthMessage: string | undefined
 }
@@ -149,6 +206,7 @@ export interface StackHostControllerOptions {
   readonly bakedSpec?: StackSpec | undefined
   readonly catalogConfig?: StackCatalogConfig | undefined
   readonly verifyOptions?: VerifyStackEnvelopeOptions | undefined
+  readonly operatingContext?: HostOperatingContext | undefined
   readonly onChange?: (() => void) | undefined
 }
 
@@ -158,162 +216,279 @@ export interface StackHostController {
   openStack(stackIdOrEntry: string | CatalogStackEntry): Promise<StackSpec | undefined>
   backToCatalog(): void
   notifySessionExpired(message?: string): void
-  completeReauth(nextEnterpriseOne?: EnterpriseOne): void
+  completeReauth(
+    nextEnterpriseOne?: EnterpriseOne,
+    nextOperatingContext?: HostOperatingContext,
+  ): void
+  setOperatingContext(next: HostOperatingContext): void
+  switchBranchPlant(branchPlant: string): boolean
   dispose(): void
+}
+
+interface HostControllerState {
+  e1: EnterpriseOne
+  fsm: StackHostFsmSnapshot
+  catalog: readonly CatalogStackEntry[]
+  catalogWarnings: readonly string[]
+  activeEntry: CatalogStackEntry | undefined
+  activeSpec: StackSpec | undefined
+  operatingContext: HostOperatingContext
+  scopeEpoch: number
+  error: string | undefined
+  reauthMessage: string | undefined
+  requestEpoch: number
+  disposed: boolean
+}
+
+function transitionHost(state: HostControllerState, event: StackHostEvent): void {
+  state.fsm = stackHostFSM.transition(state.fsm, event)[0]
+}
+
+function resolveOpenTarget(
+  catalog: readonly CatalogStackEntry[],
+  stackIdOrEntry: string | CatalogStackEntry,
+): { readonly entry: CatalogStackEntry | undefined; readonly moKey: string } {
+  const entry =
+    typeof stackIdOrEntry === 'string'
+      ? catalog.find((item) => item.id === stackIdOrEntry)
+      : stackIdOrEntry
+  const moKey = entry?.mediaObjectKey ?? (typeof stackIdOrEntry === 'string' ? stackIdOrEntry : '')
+  return { entry, moKey }
+}
+
+async function runHostOpenStack(
+  state: HostControllerState,
+  options: StackHostControllerOptions,
+  stackIdOrEntry: string | CatalogStackEntry,
+  notify: () => void,
+): Promise<StackSpec | undefined> {
+  const epoch = ++state.requestEpoch
+  const { entry, moKey } = resolveOpenTarget(state.catalog, stackIdOrEntry)
+  if (moKey.trim() === '') {
+    state.error = 'Stack identifier is required.'
+    transitionHost(state, { type: 'FAIL' })
+    notify()
+    return undefined
+  }
+  state.error = undefined
+  state.activeEntry = entry
+  transitionHost(state, { type: 'OPEN_STACK' })
+  notify()
+  try {
+    const spec = await loadJdeStackSpec(
+      state.e1.client,
+      moKey,
+      options.catalogConfig,
+      resolveHostTrustPolicy(state.e1.user.environment, options.verifyOptions),
+    )
+    if (state.disposed || epoch !== state.requestEpoch) {
+      return undefined
+    }
+    if (!isStackEntitled(spec.meta.requiredEntitlements, state.operatingContext)) {
+      state.error = `Access denied for "${spec.meta.title}": requires workflow entitlement (${spec.meta.requiredEntitlements?.join(', ') ?? ''}).`
+      state.activeSpec = undefined
+      transitionHost(state, { type: 'FAIL' })
+      notify()
+      return undefined
+    }
+    state.activeSpec = spec
+    transitionHost(state, { type: 'SPEC_LOADED' })
+    notify()
+    return spec
+  } catch (caught: unknown) {
+    if (state.disposed || epoch !== state.requestEpoch) {
+      return undefined
+    }
+    state.error = caught instanceof Error ? caught.message : String(caught)
+    transitionHost(state, { type: 'FAIL' })
+    notify()
+    return undefined
+  }
+}
+
+function applyCompleteReauth(
+  state: HostControllerState,
+  mode: 'baked' | 'catalog',
+  nextEnterpriseOne?: EnterpriseOne,
+  nextOperatingContext?: HostOperatingContext,
+): void {
+  const prevId = normalizeHostIdentity(state.e1)
+  const nextId = nextEnterpriseOne !== undefined ? normalizeHostIdentity(nextEnterpriseOne) : prevId
+  const identityChanged = nextId !== prevId
+  if (nextEnterpriseOne !== undefined) {
+    state.e1 = nextEnterpriseOne
+  }
+  if (nextOperatingContext !== undefined) {
+    state.operatingContext = nextOperatingContext
+  }
+  state.reauthMessage = undefined
+  state.error = undefined
+  if (identityChanged) {
+    state.requestEpoch += 1
+    state.scopeEpoch += 1
+    state.catalog = []
+    state.catalogWarnings = []
+    state.activeEntry = undefined
+    if (mode === 'catalog') {
+      state.activeSpec = undefined
+      transitionHost(state, { type: 'BACK_TO_CATALOG' })
+      return
+    }
+  }
+  transitionHost(
+    state,
+    state.activeSpec !== undefined ? { type: 'REAUTH_COMPLETE' } : { type: 'BACK_TO_CATALOG' },
+  )
 }
 
 /**
  * Creates a framework-agnostic Mode A / Baked Stack host lifecycle controller backed by
- * `xstate/fsm`, centralized Production trust policy, and HTTP 444 re-auth state preservation.
+ * `xstate/fsm`, centralized Production trust policy, HTTP 444 re-auth state preservation,
+ * and host-owned `HostOperatingContext` + employee workflow entitlements.
  */
 export function createStackHostController(
   options: StackHostControllerOptions,
 ): StackHostController {
-  let e1 = options.enterpriseOne
-  let fsm: StackHostFsmSnapshot = stackHostFSM.getInitialSnapshot()
-  let catalog: readonly CatalogStackEntry[] = []
-  let activeEntry: CatalogStackEntry | undefined
-  let activeSpec: StackSpec | undefined = options.mode === 'baked' ? options.bakedSpec : undefined
-  let error: string | undefined
-  let reauthMessage: string | undefined
-  let requestEpoch = 0
-  let disposed = false
+  const state: HostControllerState = {
+    e1: options.enterpriseOne,
+    fsm: stackHostFSM.getInitialSnapshot(),
+    catalog: [],
+    catalogWarnings: [],
+    activeEntry: undefined,
+    activeSpec: options.mode === 'baked' ? options.bakedSpec : undefined,
+    operatingContext: options.operatingContext ?? {},
+    scopeEpoch: 1,
+    error: undefined,
+    reauthMessage: undefined,
+    requestEpoch: 0,
+    disposed: false,
+  }
 
-  if (options.mode === 'baked' && activeSpec !== undefined) {
-    fsm = stackHostFSM.transition(fsm, { type: 'SPEC_LOADED' })[0]
+  if (options.mode === 'baked' && state.activeSpec !== undefined) {
+    if (!isStackEntitled(state.activeSpec.meta.requiredEntitlements, state.operatingContext)) {
+      state.error = `Access denied for "${state.activeSpec.meta.title}": requires workflow entitlement (${state.activeSpec.meta.requiredEntitlements?.join(', ') ?? ''}).`
+      state.activeSpec = undefined
+      transitionHost(state, { type: 'FAIL' })
+    } else {
+      transitionHost(state, { type: 'SPEC_LOADED' })
+    }
   }
 
   const notify = (): void => {
-    if (!disposed) {
+    if (!state.disposed) {
       options.onChange?.()
     }
   }
 
-  const transition = (event: StackHostEvent): void => {
-    fsm = stackHostFSM.transition(fsm, event)[0]
-  }
-
-  const effectiveVerifyOptions = (): VerifyStackEnvelopeOptions =>
-    resolveHostTrustPolicy(e1.user.environment, options.verifyOptions)
-
   return {
     getSnapshot(): StackHostSnapshot {
       return {
-        phase: stackHostPhaseOf(fsm),
+        phase: stackHostPhaseOf(state.fsm),
         mode: options.mode,
-        catalog,
-        activeEntry,
-        activeSpec,
-        error,
-        reauthMessage,
+        catalog: state.catalog,
+        catalogWarnings: state.catalogWarnings,
+        activeEntry: state.activeEntry,
+        activeSpec: state.activeSpec,
+        operatingContext: state.operatingContext,
+        scopeEpoch: state.scopeEpoch,
+        error: state.error,
+        reauthMessage: state.reauthMessage,
       }
     },
 
     async loadCatalog(): Promise<readonly CatalogStackEntry[]> {
-      const epoch = ++requestEpoch
-      error = undefined
-      transition({ type: 'LOAD_CATALOG' })
+      const epoch = ++state.requestEpoch
+      state.error = undefined
+      transitionHost(state, { type: 'LOAD_CATALOG' })
       notify()
       try {
         const loaded = await loadJdeStackCatalog(
-          e1.client,
-          e1.user.userId,
+          state.e1.client,
+          state.e1.user.userId,
           options.catalogConfig,
-          e1.user.role,
+          state.e1.user.role,
         )
-        if (disposed || epoch !== requestEpoch) {
-          return catalog
+        if (state.disposed || epoch !== state.requestEpoch) {
+          return state.catalog
         }
-        catalog = loaded.stacks
-        transition({ type: 'CATALOG_LOADED' })
+        state.catalog = loaded.stacks
+        state.catalogWarnings = loaded.warnings
+        transitionHost(state, { type: 'CATALOG_LOADED' })
         notify()
-        return catalog
+        return state.catalog
       } catch (caught: unknown) {
-        if (disposed || epoch !== requestEpoch) {
-          return catalog
+        if (state.disposed || epoch !== state.requestEpoch) {
+          return state.catalog
         }
-        error = caught instanceof Error ? caught.message : String(caught)
-        transition({ type: 'FAIL' })
+        state.error = caught instanceof Error ? caught.message : String(caught)
+        transitionHost(state, { type: 'FAIL' })
         notify()
-        return catalog
+        return state.catalog
       }
     },
 
-    async openStack(stackIdOrEntry: string | CatalogStackEntry): Promise<StackSpec | undefined> {
-      const epoch = ++requestEpoch
-      const entry =
-        typeof stackIdOrEntry === 'string'
-          ? catalog.find((item) => item.id === stackIdOrEntry)
-          : stackIdOrEntry
-      const moKey =
-        entry?.mediaObjectKey ?? (typeof stackIdOrEntry === 'string' ? stackIdOrEntry : '')
-      if (moKey.trim() === '') {
-        error = 'Stack identifier is required.'
-        transition({ type: 'FAIL' })
-        notify()
-        return undefined
-      }
-      error = undefined
-      activeEntry = entry
-      transition({ type: 'OPEN_STACK' })
-      notify()
-      try {
-        const spec = await loadJdeStackSpec(
-          e1.client,
-          moKey,
-          options.catalogConfig,
-          effectiveVerifyOptions(),
-        )
-        if (disposed || epoch !== requestEpoch) {
-          return undefined
-        }
-        activeSpec = spec
-        transition({ type: 'SPEC_LOADED' })
-        notify()
-        return spec
-      } catch (caught: unknown) {
-        if (disposed || epoch !== requestEpoch) {
-          return undefined
-        }
-        error = caught instanceof Error ? caught.message : String(caught)
-        transition({ type: 'FAIL' })
-        notify()
-        return undefined
-      }
+    openStack(stackIdOrEntry: string | CatalogStackEntry): Promise<StackSpec | undefined> {
+      return runHostOpenStack(state, options, stackIdOrEntry, notify)
     },
 
     backToCatalog(): void {
-      requestEpoch += 1
-      error = undefined
-      activeEntry = undefined
-      activeSpec = undefined
-      transition({ type: 'BACK_TO_CATALOG' })
+      state.requestEpoch += 1
+      state.error = undefined
+      state.activeEntry = undefined
+      state.activeSpec = undefined
+      transitionHost(state, { type: 'BACK_TO_CATALOG' })
       notify()
     },
 
     notifySessionExpired(message?: string): void {
-      reauthMessage = message ?? 'Your JD Edwards session expired. Sign in again to continue.'
-      transition({ type: 'SESSION_EXPIRED_444' })
+      state.requestEpoch += 1
+      state.reauthMessage = message ?? 'Your JD Edwards session expired. Sign in again to continue.'
+      transitionHost(state, { type: 'SESSION_EXPIRED_444' })
       notify()
     },
 
-    completeReauth(nextEnterpriseOne?: EnterpriseOne): void {
-      if (nextEnterpriseOne !== undefined) {
-        e1 = nextEnterpriseOne
-      }
-      reauthMessage = undefined
-      error = undefined
-      if (activeSpec !== undefined) {
-        transition({ type: 'REAUTH_COMPLETE' })
-      } else {
-        transition({ type: 'BACK_TO_CATALOG' })
+    completeReauth(
+      nextEnterpriseOne?: EnterpriseOne,
+      nextOperatingContext?: HostOperatingContext,
+    ): void {
+      applyCompleteReauth(state, options.mode, nextEnterpriseOne, nextOperatingContext)
+      notify()
+    },
+
+    setOperatingContext(next: HostOperatingContext): void {
+      const changed =
+        (next.branchPlant ?? '').trim() !== (state.operatingContext.branchPlant ?? '').trim()
+      state.operatingContext = next
+      if (changed) {
+        state.scopeEpoch += 1
       }
       notify()
+    },
+
+    switchBranchPlant(branchPlant: string): boolean {
+      const clean = branchPlant.trim()
+      if (clean === '') {
+        return false
+      }
+      const allowed = state.operatingContext.authorizedBranches
+      if (
+        allowed !== undefined &&
+        allowed.length > 0 &&
+        !allowed.some((b) => b.code.trim() === clean)
+      ) {
+        return false
+      }
+      if ((state.operatingContext.branchPlant ?? '').trim() !== clean) {
+        state.operatingContext = { ...state.operatingContext, branchPlant: clean }
+        state.scopeEpoch += 1
+        notify()
+      }
+      return true
     },
 
     dispose(): void {
-      disposed = true
-      requestEpoch += 1
+      state.disposed = true
+      state.requestEpoch += 1
     },
   }
 }

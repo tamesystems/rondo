@@ -6,15 +6,15 @@ import {
   type IgnitionGatewayEnterpriseOne,
 } from '@tamesystems/rondo-host'
 import {
+  createStackHostController,
   DEFAULT_STACK_CATALOG_CONFIG,
-  loadJdeStackCatalog,
-  loadJdeStackSpec,
   parseStackSpec,
-  resolveHostTrustPolicy,
   resolveStackTargets,
   StackRenderer,
   type ActivityLogEntry,
   type CatalogStackEntry,
+  type HostOperatingContext,
+  type StackHostController,
   type StackRuntimeEnv,
   type StackSpec,
   type VerifyStackEnvelopeOptions,
@@ -77,6 +77,8 @@ export interface E1StackPlayerProps {
   readonly enterpriseOne?: IgnitionGatewayEnterpriseOne | undefined
   /** Optional signature verification policy applied when loading Mode A catalog specs. */
   readonly verifyOptions?: VerifyStackEnvelopeOptions | undefined
+  /** Optional host-owned operating context (branchPlant, authorizedBranches, entitlements). */
+  readonly operatingContext?: HostOperatingContext | undefined
 }
 
 export interface IgnitionStackHostProps {
@@ -288,6 +290,7 @@ interface HostConnections {
   e1: IgnitionGatewayEnterpriseOne | undefined
   runtimeEnv: StackRuntimeEnv | undefined
   tagBridge: PerspectiveTagBridge
+  hostController: StackHostController | undefined
 }
 
 function connectionKeyFor(props: E1StackPlayerProps): string {
@@ -333,26 +336,22 @@ function ensureHostConnections(
 }
 
 function fetchCatalogSpecEntry(
+  conn: HostConnections,
   liveCatalog: LiveCatalogState,
-  e1: IgnitionGatewayEnterpriseOne,
   entry: CatalogStackEntry,
   onSelected: (id: string) => void,
   render: () => void,
-  verifyOptions?: VerifyStackEnvelopeOptions,
 ): void {
-  if (liveCatalog.loadedSpecs.has(entry.id)) {
+  if (liveCatalog.loadedSpecs.has(entry.id) || conn.hostController === undefined) {
     return
   }
+  const controller = conn.hostController
   liveCatalog.loading = true
   liveCatalog.error = undefined
   render()
-  void loadJdeStackSpec(
-    e1.client,
-    entry.mediaObjectKey,
-    undefined,
-    resolveHostTrustPolicy(e1.user.environment, verifyOptions),
-  )
-    .then((loadedSpec) => {
+  void controller.openStack(entry).then((loadedSpec) => {
+    const snap = controller.getSnapshot()
+    if (loadedSpec !== undefined) {
       const targets = resolveStackTargets(loadedSpec)
       if (loadedSpec.meta.targets !== undefined && !targets.includes('ignition')) {
         liveCatalog.error = `Stack "${loadedSpec.meta.title}" does not target Ignition HMI.`
@@ -360,50 +359,51 @@ function fetchCatalogSpecEntry(
         liveCatalog.loadedSpecs.set(entry.id, loadedSpec)
         onSelected(entry.id)
       }
-      liveCatalog.loading = false
-      render()
-    })
-    .catch((caught: unknown) => {
-      liveCatalog.loading = false
-      liveCatalog.error = caught instanceof Error ? caught.message : String(caught)
-      render()
-    })
+    } else if (snap.error !== undefined) {
+      liveCatalog.error = snap.error
+    }
+    liveCatalog.loading = false
+    render()
+  })
 }
 
 function loadLiveStationCatalog(options: {
+  readonly conn: HostConnections
   readonly liveCatalog: LiveCatalogState
-  readonly e1: IgnitionGatewayEnterpriseOne
   readonly props: E1StackPlayerProps
   readonly key: string
   readonly getSelectedId: () => string
   readonly onSelected: (id: string) => void
   readonly render: () => void
 }): void {
-  const { liveCatalog, e1, props, key, getSelectedId, onSelected, render } = options
+  const { conn, liveCatalog, props, key, getSelectedId, onSelected, render } = options
+  const controller = conn.hostController
+  if (controller === undefined) {
+    return
+  }
   liveCatalog.loadedKey = key
   liveCatalog.loading = true
   liveCatalog.error = undefined
   liveCatalog.loadedSpecs.clear()
   render()
-  const fallbackRole = props.roles?.[0] ?? e1.user.role ?? '*ALL'
-  void loadJdeStackCatalog(e1.client, e1.user.userId, DEFAULT_STACK_CATALOG_CONFIG, fallbackRole)
-    .then((loaded) => {
-      liveCatalog.entries = loaded.stacks
-      const preferred =
-        loaded.stacks.find((s) => s.id === (getSelectedId() || props.stackId)) ?? loaded.stacks[0]
-      if (preferred === undefined) {
-        liveCatalog.loading = false
-        render()
-        return
-      }
-      onSelected(preferred.id)
-      fetchCatalogSpecEntry(liveCatalog, e1, preferred, onSelected, render, props.verifyOptions)
-    })
-    .catch((caught: unknown) => {
+  void controller.loadCatalog().then((stacks) => {
+    const snap = controller.getSnapshot()
+    liveCatalog.entries = stacks
+    if (snap.error !== undefined) {
+      liveCatalog.error = snap.error
       liveCatalog.loading = false
-      liveCatalog.error = caught instanceof Error ? caught.message : String(caught)
       render()
-    })
+      return
+    }
+    const preferred = stacks.find((s) => s.id === (getSelectedId() || props.stackId)) ?? stacks[0]
+    if (preferred === undefined) {
+      liveCatalog.loading = false
+      render()
+      return
+    }
+    onSelected(preferred.id)
+    fetchCatalogSpecEntry(conn, liveCatalog, preferred, onSelected, render)
+  })
 }
 
 function renderCatalogSelectorBar(options: {
@@ -464,6 +464,7 @@ function submitInlineReauth(conn: HostConnections, reauth: ReauthState, render: 
       reauth.open = false
       reauth.password = ''
       reauth.busy = false
+      conn.hostController?.completeReauth(conn.e1)
       render()
     })
     .catch((caught: unknown) => {
@@ -509,6 +510,28 @@ function renderHostStageBody(options: {
   )
 }
 
+function ensureIgnitionHostController(
+  conn: HostConnections,
+  e1: IgnitionGatewayEnterpriseOne,
+  props: E1StackPlayerProps,
+): void {
+  if (conn.hostController === undefined) {
+    const effectiveE1: IgnitionGatewayEnterpriseOne = {
+      ...e1,
+      user: { ...e1.user, role: props.roles?.[0] ?? e1.user.role ?? '*ALL' },
+    }
+    conn.hostController = createStackHostController({
+      mode: props.mode === 'catalog' ? 'catalog' : 'baked',
+      enterpriseOne: effectiveE1,
+      catalogConfig: DEFAULT_STACK_CATALOG_CONFIG,
+      verifyOptions: props.verifyOptions,
+      operatingContext: props.operatingContext,
+    })
+  } else if (props.operatingContext !== undefined) {
+    conn.hostController.setOperatingContext(props.operatingContext)
+  }
+}
+
 function needsLiveCatalogLoad(
   props: E1StackPlayerProps,
   staticCount: number,
@@ -527,7 +550,13 @@ export function IgnitionStackHost(handle: Handle<IgnitionStackHostProps>) {
   let lastCardId = ''
   let writeTagHandler = handle.props.playerProps.onWriteTag
   const tagBridge = createPerspectiveTagBridge((tagKey, value) => writeTagHandler?.(tagKey, value))
-  const conn: HostConnections = { key: '', e1: undefined, runtimeEnv: undefined, tagBridge }
+  const conn: HostConnections = {
+    key: '',
+    e1: undefined,
+    runtimeEnv: undefined,
+    tagBridge,
+    hostController: undefined,
+  }
   const liveCatalog: LiveCatalogState = {
     loadedKey: '',
     loading: false,
@@ -548,6 +577,7 @@ export function IgnitionStackHost(handle: Handle<IgnitionStackHostProps>) {
     selectedCatalogId = id
   }
   const openReauth = () => {
+    conn.hostController?.notifySessionExpired()
     reauth.open = true
     reauth.username = reauth.username || (handle.props.playerProps.user?.userId ?? '')
     reauth.error = undefined
@@ -561,13 +591,14 @@ export function IgnitionStackHost(handle: Handle<IgnitionStackHostProps>) {
     const { e1, runtimeEnv } = ensureHostConnections(conn, props, openReauth)
     const staticSpecs = props.catalogSpecs ?? []
     const liveCatalogKey = `${conn.key}|${e1.user.userId}|${props.stackId ?? ''}`
+    ensureIgnitionHostController(conn, e1, props)
     if (needsLiveCatalogLoad(props, staticSpecs.length, liveCatalog, liveCatalogKey)) {
       liveCatalog.loadedKey = liveCatalogKey
       liveCatalog.loading = true
       handle.queueTask(() =>
         loadLiveStationCatalog({
+          conn,
           liveCatalog,
-          e1,
           props,
           key: liveCatalogKey,
           getSelectedId: () => selectedCatalogId,
@@ -595,22 +626,15 @@ export function IgnitionStackHost(handle: Handle<IgnitionStackHostProps>) {
             selectedCatalogId = nextId
             const liveEntry = liveCatalog.entries.find((item) => item.id === nextId)
             if (staticSpecs.length === 0 && liveEntry !== undefined) {
-              fetchCatalogSpecEntry(
-                liveCatalog,
-                e1,
-                liveEntry,
-                setSelectedId,
-                render,
-                props.verifyOptions,
-              )
+              fetchCatalogSpecEntry(conn, liveCatalog, liveEntry, setSelectedId, render)
             } else {
               render()
             }
           },
           onRefresh: () =>
             loadLiveStationCatalog({
+              conn,
               liveCatalog,
-              e1,
               props,
               key: liveCatalogKey,
               getSelectedId: () => selectedCatalogId,

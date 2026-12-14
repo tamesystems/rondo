@@ -7,12 +7,12 @@ import {
   type EnterpriseOne,
 } from '@tamesystems/rondo-host'
 import {
-  loadJdeStackCatalog,
-  loadJdeStackSpec,
-  resolveHostTrustPolicy,
+  createStackHostController,
   StackRenderer,
   walkBlockTree,
   type CatalogStackEntry,
+  type HostOperatingContext,
+  type StackHostController,
   type StackSpec,
   type VerifyStackEnvelopeOptions,
 } from '@tamesystems/rondo-stacks'
@@ -59,6 +59,7 @@ export interface StackPlayerAppProps {
   readonly initialStackId?: string | undefined
   readonly embedded?: boolean | undefined
   readonly verifyOptions?: VerifyStackEnvelopeOptions | undefined
+  readonly operatingContext?: HostOperatingContext | undefined
 }
 
 interface ResolvedConnection {
@@ -770,73 +771,80 @@ function createPlayerCatalogLoader(options: {
   readonly onRender: () => void
 }) {
   const { st, getProps, onSpecOpened, onRender } = options
-  let openEpoch = 0
-  let catalogEpoch = 0
+  let controller: StackHostController | undefined
+  let controllerUserKey = ''
+  let openedOnce = false
+
+  function ensureController(e1: EnterpriseOne): StackHostController {
+    const key = `${e1.user.userId}|${e1.user.environment ?? ''}`
+    if (controller === undefined || controllerUserKey !== key) {
+      controller?.dispose()
+      controllerUserKey = key
+      controller = createStackHostController({
+        mode: 'catalog',
+        enterpriseOne: e1,
+        verifyOptions: getProps().verifyOptions,
+        operatingContext: getProps().operatingContext,
+        onChange: () => {
+          const snap = controller?.getSnapshot()
+          if (snap === undefined) {
+            return
+          }
+          st.entries = snap.catalog
+          st.catalogWarnings = snap.catalogWarnings
+          st.loadingCatalog = snap.phase === 'loadingCatalog'
+          if (snap.phase === 'runningSpec' && snap.activeSpec !== undefined) {
+            st.activeSpec = snap.activeSpec
+          }
+          onRender()
+        },
+      })
+    }
+    return controller
+  }
 
   async function openEntry(e1: EnterpriseOne, entry: CatalogStackEntry) {
-    const myOpen = ++openEpoch
+    openedOnce = true
+    const ctrl = ensureController(e1)
     st.openingKey = entry.mediaObjectKey
     st.openError = undefined
     onRender()
-    try {
-      const loadedSpec = await loadJdeStackSpec(
-        e1.client,
-        entry.mediaObjectKey,
-        undefined,
-        resolveHostTrustPolicy(e1.user.environment, getProps().verifyOptions),
-      )
-      if (myOpen !== openEpoch) {
-        return
-      }
+    const loadedSpec = await ctrl.openStack(entry)
+    const snap = ctrl.getSnapshot()
+    st.openingKey = undefined
+    if (loadedSpec !== undefined) {
       st.activeSpec = loadedSpec
       st.recentIds = recordRecentId(e1.user.userId, entry.id)
       onSpecOpened(e1.user.userId, loadedSpec.meta.id)
-    } catch (caught: unknown) {
-      if (myOpen !== openEpoch) {
-        return
-      }
-      st.openError = caught instanceof Error ? caught.message : String(caught)
-    } finally {
-      if (myOpen === openEpoch) {
-        st.openingKey = undefined
-        onRender()
-      }
+    } else if (snap.error !== undefined) {
+      st.openError = snap.error
     }
+    onRender()
   }
 
   async function loadCatalog(e1: EnterpriseOne) {
-    const myCatalog = ++catalogEpoch
-    st.loadingCatalog = true
+    const ctrl = ensureController(e1)
     st.catalogError = undefined
     st.pinnedIds = loadPinnedIds(e1.user.userId)
     st.recentIds = loadRecentIds(e1.user.userId)
-    onRender()
-    try {
-      const result = await loadJdeStackCatalog(e1.client, e1.user.userId, undefined, e1.user.role)
-      if (myCatalog !== catalogEpoch) {
-        return
-      }
-      st.entries = result.stacks
-      st.catalogWarnings = result.warnings
-      const deepLink = getProps().initialStackId ?? readDeepLinkStackId()
-      const match = deepLink ? st.entries.find((item) => item.id === deepLink) : undefined
-      if (match !== undefined && openEpoch === 0) {
-        void openEntry(e1, match)
-      }
-    } catch (caught: unknown) {
-      if (myCatalog !== catalogEpoch) {
-        return
-      }
-      st.catalogError = caught instanceof Error ? caught.message : String(caught)
-    } finally {
-      if (myCatalog === catalogEpoch) {
-        st.loadingCatalog = false
-        onRender()
-      }
+    const stacks = await ctrl.loadCatalog()
+    const snap = ctrl.getSnapshot()
+    if (snap.error !== undefined) {
+      st.catalogError = snap.error
     }
+    const deepLink = getProps().initialStackId ?? readDeepLinkStackId()
+    const match = deepLink ? stacks.find((item) => item.id === deepLink) : undefined
+    if (match !== undefined && !openedOnce) {
+      void openEntry(e1, match)
+    }
+    onRender()
   }
 
-  return { openEntry, loadCatalog }
+  return {
+    openEntry,
+    loadCatalog,
+    getController: () => controller,
+  }
 }
 
 /** Mode A Single-Deploy HyperCard Player: loads authorized Stacks from JDE Media Objects. */
