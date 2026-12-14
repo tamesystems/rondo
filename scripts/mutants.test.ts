@@ -51,16 +51,58 @@ describe('what counts as a kill', () => {
     })
   })
 
-  it('a property-based counterexample from fast-check', () => {
+  it('a property-based assertion or false-return counterexample from fast-check', () => {
     expect(
       readRun(
         1,
-        ' FAIL  app/a.property.test.ts > props > holds\nError: Property failed after 3 tests',
+        ' FAIL  app/a.property.test.ts > props > holds\nError: Property failed after 3 tests\n\nCaused by: AssertionError: expected true to be false',
       ),
     ).toEqual({
       kind: 'killed',
       by: 'app/a.property.test.ts > props > holds',
     })
+    expect(
+      readRun(
+        1,
+        ' FAIL  app/a.property.test.ts > props > predicate\nError: Property failed after 1 tests\n\nCaused by: Error: Property failed by returning false',
+      ),
+    ).toEqual({
+      kind: 'killed',
+      by: 'app/a.property.test.ts > props > predicate',
+    })
+  })
+
+  it('classifies a TypeError crash wrapped in fast-check as crashed (not a behavioral kill)', () => {
+    expect(
+      readRun(
+        1,
+        ' FAIL  app/a.property.test.ts > props > holds\nError: Property failed after 1 tests\n\nCaused by: TypeError: Cannot read properties of undefined',
+      ),
+    ).toEqual({
+      kind: 'crashed',
+      by: 'app/a.property.test.ts > props > holds',
+      detail: 'TypeError: Cannot read properties of undefined',
+    })
+    // Fails closed if fast-check output lacks a root cause
+    expect(
+      readRun(
+        1,
+        ' FAIL  app/a.property.test.ts > props > holds\nError: Property failed after 3 tests',
+      ).kind,
+    ).toBe('crashed')
+  })
+
+  it('rejects runs containing unhandled errors as inconclusive', () => {
+    expect(
+      readRun(
+        1,
+        `${failedTest}\n\n⎯⎯⎯⎯⎯⎯ Unhandled Errors ⎯⎯⎯⎯⎯⎯\nUnhandled Rejection: Error: leaked`,
+      ),
+    ).toEqual({
+      kind: 'inconclusive',
+      reason: 'unhandled error(s) during test run',
+    })
+    expect(readRun(0, ' Errors  1 error\nUnhandled Error: boom').kind).toBe('inconclusive')
   })
 
   it.each([

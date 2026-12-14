@@ -247,24 +247,36 @@ describe('a release, against a real repository', () => {
     expect(readdirSync(repo.share)).toEqual([zip, `${zip}.sha256`])
   })
 
-  it.each(['Changed safety mutations', 'Browser smoke and production config'])(
-    'a failed %s gate prevents delivery',
-    (stepFails) => {
-      const repo = repository({ stepFails })
-      expect(() => repo.release(['patch'])).toThrow()
-      expect(repo.ran).toContain(stepFails)
-      expect(repo.tags()).toEqual([])
-      expect(existsSync(join(repo.root, 'release', 'stacks-classic-page-0.0.1.zip'))).toBe(false)
-    },
-  )
+  it.each([
+    'Theme tokens, WCAG contrast, and audit',
+    'JDE AIS fixture drift',
+    'Formal statechart protocols',
+    'Ecosystem SDK build',
+    'Ecosystem API reports',
+    'Changed safety mutations',
+    'Changed Tier-0 AST mutation ratchet',
+    'Browser smoke and production config',
+  ])('a failed %s gate prevents delivery', (stepFails) => {
+    const repo = repository({ stepFails })
+    expect(() => repo.release(['patch'])).toThrow()
+    expect(repo.ran).toContain(stepFails)
+    expect(repo.tags()).toEqual([])
+    expect(existsSync(join(repo.root, 'release', 'stacks-classic-page-0.0.1.zip'))).toBe(false)
+  })
 
-  it('runs mutation checks before tagging and smoke between build and package', () => {
+  it('runs the full unified check registry before tagging and smoke between build and package', () => {
     const repo = repository()
     expect(repo.release(['patch'])).toBe(0)
     expect(repo.ran).toEqual([
       'Format, lint, and types',
+      'Theme tokens, WCAG contrast, and audit',
+      'JDE AIS fixture drift',
+      'Formal statechart protocols',
+      'Ecosystem SDK build',
+      'Ecosystem API reports',
       'Tests',
       'Changed safety mutations',
+      'Changed Tier-0 AST mutation ratchet',
       'Build',
       'Browser smoke and production config',
       'Package',

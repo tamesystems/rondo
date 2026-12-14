@@ -562,10 +562,11 @@ export const MUTANTS: Mutant[] = [
     replace: '    if (false) {',
   },
   {
-    name: 'waveA: offline queue settle ignores newly enqueued items by reading stale snapshot',
+    name: 'waveA: offline queue settle stops flushing instead of re-reading newly enqueued items',
     file: 'packages/rondo-stacks/src/offline-queue.ts',
-    find: '      const remaining = await readOfflineQueueAsync(specId, env)\n      return { ok: true, remaining }',
-    replace: '      return { ok: true, remaining: [] }',
+    find: "      await bestEffortReleaseTerminalRecord({ store, token: receiptToken, env })\n      return {\n        action: 'continue',\n        syncedDelta: 1,\n        conflictDelta: 0,\n        remaining: settled.remaining,\n      }",
+    replace:
+      "      await bestEffortReleaseTerminalRecord({ store, token: receiptToken, env })\n      return {\n        action: 'break',\n        syncedDelta: 1,\n        conflictDelta: 0,\n        remaining: settled.remaining,\n      }",
   },
   {
     name: 'waveA: active-dispatch ownership guard skips live reconcile check',

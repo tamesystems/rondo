@@ -1,44 +1,59 @@
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { availableParallelism } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
-import { parseSync } from 'oxc-parser'
+import { join, resolve } from 'node:path'
 
+import { gitAt } from '../packages/rondo-packager/src/index.ts'
 import {
   copyWorkspaceForMutants,
   listChangedFiles,
   removeWorkspaceCopy,
+  resolveChangedBaseRef,
   runVitestTargetsAsync,
   verifyCleanBaselineAsync,
   type Verdict,
 } from './mutation-runner.ts'
+import {
+  hasMatchingAstNode,
+  isSpannedEstreeNode,
+  lineOfOffset,
+  parseModuleAst,
+  unwrapExpression,
+  type SpannedEstreeNode,
+} from './oxc-ast.ts'
 import {
   createValueDependencyGraph,
   loadTier0Manifest,
   packageDirOf,
   resolveKernelTestFiles,
   type Tier0KernelSpec,
+  type Tier0Manifest,
   type ValueDependencyGraph,
 } from './tier0-purity.ts'
 
-// Native Oxc AST Mutation Engine (`oxc-ast-v2`) + Plain-Text Ratchet
-// (`docs/verifiability/ratchet-baseline.json` v3).
-// Separates behavioral assertion kills (`killed` / `killedPct`) from runtime crashes (`crashed`),
-// fails on any `compileError`, enforces monotonically non-increasing `maxSurvivedCeiling` and
-// `maxCrashedCeiling` ceilings (including under `--update-baseline`), and shares one parsed
-// `ValueDependencyGraph` across purity checks, `--changed` scoping, and cache keys.
+// Native Oxc AST Mutation Engine (`oxc-ast-v3`) + Plain-Text Ratchet
+// (`docs/verifiability/ratchet-baseline.json` v4).
+// - Separates behavioral assertion kills (`killed` / `killedPct`) from runtime crashes (`crashed`).
+// - Fails closed on zero-mutant summaries (`total === 0`), any `compileError`, any `timeout`, and
+//   any `inconclusive` verdict.
+// - Never grants wider-suite fallback credit outside each kernel's declared per-package tests.
+// - Enforces merge-base ceiling monotonicity and forbids silent kernel removal keyed by stable
+//   kernel `id`.
+// - Reports executed vs. cached mutant counts separately.
 
 const ROOT = resolve('.')
-const CACHE_SCHEMA_VERSION = 'ast-mutants-v3'
+const CACHE_SCHEMA_VERSION = 'ast-mutants-v4'
 const MUTANT_TIMEOUT_MS = 60_000
 
 export const GLOBAL_MUTATION_INPUT_FILES = [
+  'docs/verifiability/ratchet-baseline.json',
   'docs/verifiability/tier0-manifest.json',
   'package.json',
   'pnpm-lock.yaml',
   'pnpm-workspace.yaml',
   'scripts/ast-mutate.ts',
   'scripts/mutation-runner.ts',
+  'scripts/oxc-ast.ts',
   'scripts/test-locale.ts',
   'scripts/tier0-purity.ts',
   'vite.config.ts',
@@ -54,6 +69,10 @@ export type AstMutantOperator =
   | 'EqualityOperator'
   | 'LogicalOperator'
   | 'UnaryNegation'
+  | 'ArithmeticOperator'
+  | 'NullishCoalescing'
+  | 'OptionalChaining'
+  | 'GuardDeletion'
   | 'SetEntryDeletion'
   | 'PolicyTableEntryDeletion'
   | 'ReturnValueMutation'
@@ -100,6 +119,7 @@ export interface AstMutantOutcome {
 }
 
 export interface KernelRatchetSummary {
+  readonly id: string
   readonly file: string
   readonly total: number
   readonly killed: number
@@ -108,16 +128,23 @@ export interface KernelRatchetSummary {
   readonly survived: number
   readonly timeout: number
   readonly inconclusive: number
-  /** Behavioral assertion kill rate: `killed / total * 100` (crashes & compile errors excluded). */
+  /** Behavioral assertion kill rate: `killed / total * 100` (0 when `total === 0`). */
   readonly killedPct: number
-  /** Combined runtime caught rate: `(killed + crashed) / total * 100` (compile errors excluded). */
+  /** Combined runtime caught rate: `(killed + crashed) / total * 100` (0 when `total === 0`). */
   readonly caughtPct: number
   readonly maxSurvivedCeiling: number
   readonly maxCrashedCeiling: number
 }
 
+export interface KernelExecutionStats {
+  readonly id: string
+  readonly file: string
+  readonly executed: number
+  readonly cached: number
+}
+
 export interface RatchetBaselineFile {
-  readonly version: 3
+  readonly version: 4
   readonly operatorVersion: string
   readonly kernels: readonly KernelRatchetSummary[]
 }
@@ -128,7 +155,6 @@ export interface AstMutateRunOptions {
   readonly changed?: boolean | undefined
   readonly baseRef?: string | undefined
   readonly noCache?: boolean | undefined
-  readonly fallbackDir?: boolean | undefined
   readonly showCrashes?: boolean | undefined
   readonly updateBaseline?: boolean | undefined
   readonly jobs?: number | undefined
@@ -141,41 +167,16 @@ export interface AstMutateRunReport {
   readonly coldSweepReason?: string | undefined
   readonly selectedKernels: readonly string[]
   readonly totalManifestKernels: number
+  readonly executedCount: number
+  readonly cachedCount: number
+  readonly executionByKernel: readonly KernelExecutionStats[]
   readonly summaries: readonly KernelRatchetSummary[]
   readonly regressions: readonly string[]
   readonly ok: boolean
 }
 
-interface EstreeNode {
-  readonly type: string
-  readonly start: number
-  readonly end: number
-  readonly [key: string]: unknown
-}
-
 function sha256Short(text: string): string {
   return createHash('sha256').update(text).digest('hex').slice(0, 12)
-}
-
-function lineOfOffset(sourceText: string, offset: number): number {
-  let line = 1
-  for (let i = 0; i < offset && i < sourceText.length; i += 1) {
-    if (sourceText.charCodeAt(i) === 10) {
-      line += 1
-    }
-  }
-  return line
-}
-
-function isEstreeNode(value: unknown): value is EstreeNode {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    !Array.isArray(value) &&
-    typeof (value as { type?: unknown }).type === 'string' &&
-    typeof (value as { start?: unknown }).start === 'number' &&
-    typeof (value as { end?: unknown }).end === 'number'
-  )
 }
 
 const BINARY_OPERATOR_REPLACEMENTS: Readonly<
@@ -189,6 +190,10 @@ const BINARY_OPERATOR_REPLACEMENTS: Readonly<
   '!==': { op: 'EqualityOperator', next: '===' },
   '&&': { op: 'LogicalOperator', next: '||' },
   '||': { op: 'LogicalOperator', next: '&&' },
+  '-': { op: 'ArithmeticOperator', next: '+' },
+  '*': { op: 'ArithmeticOperator', next: '/' },
+  '/': { op: 'ArithmeticOperator', next: '*' },
+  '%': { op: 'ArithmeticOperator', next: '*' },
 }
 
 function findOperatorSpan(
@@ -206,17 +211,17 @@ function findOperatorSpan(
   return { start, end: start + operator.length }
 }
 
-function symbolNameForNode(node: EstreeNode, fallback: string): string {
+function symbolNameForNode(node: SpannedEstreeNode, fallback: string): string {
   if (
     node.type === 'FunctionDeclaration' &&
-    isEstreeNode(node.id) &&
+    isSpannedEstreeNode(node.id) &&
     typeof node.id.name === 'string'
   ) {
     return node.id.name
   }
   if (
     node.type === 'VariableDeclarator' &&
-    isEstreeNode(node.id) &&
+    isSpannedEstreeNode(node.id) &&
     typeof node.id.name === 'string'
   ) {
     return node.id.name
@@ -224,7 +229,7 @@ function symbolNameForNode(node: EstreeNode, fallback: string): string {
   return fallback
 }
 
-function isSkippedTypeNode(node: EstreeNode): boolean {
+function isSkippedTypeNode(node: SpannedEstreeNode): boolean {
   return (
     node.type.startsWith('TS') &&
     node.type !== 'TSAsExpression' &&
@@ -232,7 +237,7 @@ function isSkippedTypeNode(node: EstreeNode): boolean {
   )
 }
 
-function functionReturnsBoolean(node: EstreeNode, fallback: boolean): boolean {
+function functionReturnsBoolean(node: SpannedEstreeNode, fallback: boolean): boolean {
   if (
     node.type !== 'FunctionDeclaration' &&
     node.type !== 'FunctionExpression' &&
@@ -240,8 +245,9 @@ function functionReturnsBoolean(node: EstreeNode, fallback: boolean): boolean {
   ) {
     return fallback
   }
-  const ret = isEstreeNode(node.returnType) ? node.returnType : undefined
-  const ann = ret !== undefined && isEstreeNode(ret.typeAnnotation) ? ret.typeAnnotation : undefined
+  const ret = isSpannedEstreeNode(node.returnType) ? node.returnType : undefined
+  const ann =
+    ret !== undefined && isSpannedEstreeNode(ret.typeAnnotation) ? ret.typeAnnotation : undefined
   return ann?.type === 'TSBooleanKeyword'
 }
 
@@ -255,33 +261,86 @@ type PushSiteFn = (
   lineOffset?: number,
 ) => void
 
-function collectBinaryMutant(
-  node: EstreeNode,
+function isStringLikeExpression(node: SpannedEstreeNode): boolean {
+  const unwrapped = unwrapExpression(node)
+  if (unwrapped.type === 'TemplateLiteral') {
+    return true
+  }
+  if (unwrapped.type === 'Literal' && typeof unwrapped.value === 'string') {
+    return true
+  }
+  if (
+    unwrapped.type === 'BinaryExpression' &&
+    unwrapped.operator === '+' &&
+    isSpannedEstreeNode(unwrapped.left) &&
+    isSpannedEstreeNode(unwrapped.right)
+  ) {
+    return isStringLikeExpression(unwrapped.left) || isStringLikeExpression(unwrapped.right)
+  }
+  return false
+}
+
+function collectPlusMutant(
+  node: SpannedEstreeNode,
+  left: SpannedEstreeNode,
+  right: SpannedEstreeNode,
   sym: string,
+  inForUpdate: boolean,
   sourceText: string,
   pushSite: PushSiteFn,
 ): void {
-  if (typeof node.operator !== 'string' || !isEstreeNode(node.left) || !isEstreeNode(node.right)) {
+  if (inForUpdate || isStringLikeExpression(left) || isStringLikeExpression(right)) {
+    return
+  }
+  const span = findOperatorSpan(sourceText, left.end, right.start, '+')
+  if (span !== undefined) {
+    pushSite(sym, 'ArithmeticOperator', span.start, span.end, '+', '-')
+  }
+}
+
+function collectBinaryMutant(
+  node: SpannedEstreeNode,
+  sym: string,
+  inForUpdate: boolean,
+  sourceText: string,
+  pushSite: PushSiteFn,
+): void {
+  if (
+    typeof node.operator !== 'string' ||
+    !isSpannedEstreeNode(node.left) ||
+    !isSpannedEstreeNode(node.right)
+  ) {
+    return
+  }
+  if (node.operator === '??') {
+    const orig = sourceText.slice(node.start, node.end)
+    const rightText = sourceText.slice(node.right.start, node.right.end)
+    pushSite(sym, 'NullishCoalescing', node.start, node.end, orig, `(${rightText})`)
+    return
+  }
+  if (node.operator === '+') {
+    collectPlusMutant(node, node.left, node.right, sym, inForUpdate, sourceText, pushSite)
     return
   }
   const spec = BINARY_OPERATOR_REPLACEMENTS[node.operator]
-  const span = spec
-    ? findOperatorSpan(sourceText, node.left.end, node.right.start, node.operator)
-    : undefined
-  if (spec !== undefined && span !== undefined) {
+  if (spec === undefined || (spec.op === 'ArithmeticOperator' && inForUpdate)) {
+    return
+  }
+  const span = findOperatorSpan(sourceText, node.left.end, node.right.start, node.operator)
+  if (span !== undefined) {
     pushSite(sym, spec.op, span.start, span.end, node.operator, spec.next)
   }
 }
 
 function collectArrayDeletionMutants(
-  arr: EstreeNode,
+  arr: SpannedEstreeNode,
   operator: 'SetEntryDeletion' | 'PolicyTableEntryDeletion',
   sym: string,
   sourceText: string,
   pushSite: PushSiteFn,
 ): void {
   const rawElements = Array.isArray(arr.elements) ? arr.elements : []
-  const elements = rawElements.filter(isEstreeNode)
+  const elements = rawElements.filter(isSpannedEstreeNode)
   if (elements.length !== rawElements.length) {
     return
   }
@@ -297,7 +356,7 @@ function collectArrayDeletionMutants(
   }
 }
 
-function isStringLiteralArray(node: EstreeNode): boolean {
+function isStringLiteralArray(node: SpannedEstreeNode): boolean {
   if (node.type !== 'ArrayExpression' || !Array.isArray(node.elements)) {
     return false
   }
@@ -305,35 +364,28 @@ function isStringLiteralArray(node: EstreeNode): boolean {
     return false
   }
   return node.elements.every(
-    (el) => isEstreeNode(el) && el.type === 'Literal' && typeof el.value === 'string',
+    (el) => isSpannedEstreeNode(el) && el.type === 'Literal' && typeof el.value === 'string',
   )
 }
 
-function unwrapTypeWrapper(node: EstreeNode): EstreeNode {
-  let current = node
-  while (
-    (current.type === 'TSAsExpression' || current.type === 'TSSatisfiesExpression') &&
-    isEstreeNode(current.expression)
-  ) {
-    current = current.expression
-  }
-  return current
-}
-
 function collectModuleObjectPolicyMutants(
-  node: EstreeNode,
+  node: SpannedEstreeNode,
   sym: string,
   sourceText: string,
   pushSite: PushSiteFn,
 ): void {
-  if (node.type !== 'VariableDeclarator' || !isEstreeNode(node.init)) {
+  if (node.type !== 'VariableDeclarator' || !isSpannedEstreeNode(node.init)) {
     return
   }
-  const obj = unwrapTypeWrapper(node.init)
-  if (obj.type !== 'ObjectExpression' || !Array.isArray(obj.properties)) {
+  const obj = unwrapExpression(node.init)
+  if (
+    !isSpannedEstreeNode(obj) ||
+    obj.type !== 'ObjectExpression' ||
+    !Array.isArray(obj.properties)
+  ) {
     return
   }
-  const props = obj.properties.filter(isEstreeNode)
+  const props = obj.properties.filter(isSpannedEstreeNode)
   if (props.length < 2 || props.some((p) => p.type !== 'Property')) {
     return
   }
@@ -356,8 +408,8 @@ function collectModuleObjectPolicyMutants(
   }
 }
 
-function propertyKeyName(prop: EstreeNode): string | undefined {
-  if (prop.computed === true || !isEstreeNode(prop.key)) {
+function propertyKeyName(prop: SpannedEstreeNode): string | undefined {
+  if (prop.computed === true || !isSpannedEstreeNode(prop.key)) {
     return undefined
   }
   if (prop.key.type === 'Identifier' && typeof prop.key.name === 'string') {
@@ -370,7 +422,7 @@ function propertyKeyName(prop: EstreeNode): string | undefined {
 }
 
 function collectObjectReturnDiscriminants(
-  arg: EstreeNode,
+  arg: SpannedEstreeNode,
   sym: string,
   sourceText: string,
   pushSite: PushSiteFn,
@@ -379,7 +431,11 @@ function collectObjectReturnDiscriminants(
     return
   }
   for (const prop of arg.properties) {
-    if (!isEstreeNode(prop) || prop.type !== 'Property' || !isEstreeNode(prop.value)) {
+    if (
+      !isSpannedEstreeNode(prop) ||
+      prop.type !== 'Property' ||
+      !isSpannedEstreeNode(prop.value)
+    ) {
       continue
     }
     const keyName = propertyKeyName(prop)
@@ -402,18 +458,20 @@ function collectObjectReturnDiscriminants(
   }
 }
 
-function collectReturnMutant(
-  node: EstreeNode,
+function collectLiteralReturnMutant(
+  arg: SpannedEstreeNode,
   sym: string,
-  fnReturnsBoolean: boolean,
   sourceText: string,
   pushSite: PushSiteFn,
-): void {
-  if (!isEstreeNode(node.argument)) {
-    return
+): boolean {
+  if (arg.type !== 'Literal') {
+    return false
   }
-  const arg = node.argument
-  if (arg.type === 'Literal' && typeof arg.value === 'string') {
+  if (arg.value === null) {
+    pushSite(sym, 'ReturnValueMutation', arg.start, arg.end, 'null', 'undefined')
+    return true
+  }
+  if (typeof arg.value === 'string') {
     const orig = sourceText.slice(arg.start, arg.end)
     pushSite(
       sym,
@@ -423,11 +481,32 @@ function collectReturnMutant(
       orig,
       arg.value === '' ? "'__mutated__'" : "''",
     )
-    return
+    return true
   }
-  if (arg.type === 'Literal' && typeof arg.value === 'number') {
+  if (typeof arg.value === 'number') {
     const orig = sourceText.slice(arg.start, arg.end)
     pushSite(sym, 'ReturnValueMutation', arg.start, arg.end, orig, arg.value === 0 ? '1' : '0')
+    return true
+  }
+  return false
+}
+
+function collectReturnMutant(
+  node: SpannedEstreeNode,
+  sym: string,
+  fnReturnsBoolean: boolean,
+  sourceText: string,
+  pushSite: PushSiteFn,
+): void {
+  if (!isSpannedEstreeNode(node.argument)) {
+    return
+  }
+  const arg = node.argument
+  if (arg.type === 'Identifier' && arg.name === 'undefined') {
+    pushSite(sym, 'ReturnValueMutation', arg.start, arg.end, 'undefined', 'null')
+    return
+  }
+  if (collectLiteralReturnMutant(arg, sym, sourceText, pushSite)) {
     return
   }
   if (fnReturnsBoolean && arg.type === 'CallExpression') {
@@ -440,19 +519,68 @@ function collectReturnMutant(
   }
 }
 
+const GUARD_EXIT_TYPES = new Set([
+  'ReturnStatement',
+  'ThrowStatement',
+  'ContinueStatement',
+  'BreakStatement',
+])
+
+function isEarlyExitConsequent(node: SpannedEstreeNode): boolean {
+  if (GUARD_EXIT_TYPES.has(node.type)) {
+    return true
+  }
+  if (node.type !== 'BlockStatement' || !Array.isArray(node.body)) {
+    return false
+  }
+  const stmts = node.body.filter(isSpannedEstreeNode)
+  if (stmts.length === 0 || stmts.length > 2) {
+    return false
+  }
+  const last = stmts.at(-1)
+  return last !== undefined && GUARD_EXIT_TYPES.has(last.type)
+}
+
+function isLoopBudgetTerminationGuard(testNode: unknown): boolean {
+  return hasMatchingAstNode(testNode, (entry) => entry.type === 'UpdateExpression')
+}
+
+function collectGuardDeletionMutant(
+  node: SpannedEstreeNode,
+  parentType: string,
+  sym: string,
+  sourceText: string,
+  pushSite: PushSiteFn,
+): void {
+  if (
+    node.type !== 'IfStatement' ||
+    parentType === 'IfStatement' ||
+    (node.alternate !== null && node.alternate !== undefined) ||
+    !isSpannedEstreeNode(node.consequent) ||
+    !isEarlyExitConsequent(node.consequent) ||
+    isLoopBudgetTerminationGuard(node.test)
+  ) {
+    return
+  }
+  const firstLine = sourceText.slice(node.start, node.end).split(/\r?\n/, 1)[0] ?? 'if (...)'
+  pushSite(sym, 'GuardDeletion', node.start, node.end, firstLine.trim(), '{}')
+}
+
 interface CollectContext {
   readonly sym: string
+  readonly parentType: string
   readonly fnReturnsBoolean: boolean
   readonly inModuleScope: boolean
-  readonly setArrayNodes: Set<EstreeNode>
+  readonly inForUpdate: boolean
+  readonly setArrayNodes: Set<SpannedEstreeNode>
   readonly sourceText: string
   readonly pushSite: PushSiteFn
 }
 
-function extractSetArrayArgument(node: EstreeNode): EstreeNode | undefined {
+function extractSetArrayArgument(node: SpannedEstreeNode): SpannedEstreeNode | undefined {
   if (
     node.type !== 'NewExpression' ||
-    !isEstreeNode(node.callee) ||
+    !isSpannedEstreeNode(node.callee) ||
     node.callee.type !== 'Identifier' ||
     node.callee.name !== 'Set' ||
     !Array.isArray(node.arguments)
@@ -460,10 +588,10 @@ function extractSetArrayArgument(node: EstreeNode): EstreeNode | undefined {
     return undefined
   }
   const first: unknown = node.arguments[0]
-  return isEstreeNode(first) && first.type === 'ArrayExpression' ? first : undefined
+  return isSpannedEstreeNode(first) && first.type === 'ArrayExpression' ? first : undefined
 }
 
-function collectPolicyOrReturnMutant(node: EstreeNode, ctx: CollectContext): void {
+function collectPolicyOrReturnMutant(node: SpannedEstreeNode, ctx: CollectContext): void {
   const setArr = extractSetArrayArgument(node)
   if (setArr !== undefined) {
     ctx.setArrayNodes.add(setArr)
@@ -490,10 +618,14 @@ function collectPolicyOrReturnMutant(node: EstreeNode, ctx: CollectContext): voi
   }
   if (node.type === 'ReturnStatement') {
     collectReturnMutant(node, ctx.sym, ctx.fnReturnsBoolean, ctx.sourceText, ctx.pushSite)
+    return
+  }
+  if (node.type === 'IfStatement') {
+    collectGuardDeletionMutant(node, ctx.parentType, ctx.sym, ctx.sourceText, ctx.pushSite)
   }
 }
 
-function collectNodeMutant(node: EstreeNode, ctx: CollectContext): void {
+function collectNodeMutant(node: SpannedEstreeNode, ctx: CollectContext): void {
   if (node.type === 'Literal' && typeof node.value === 'boolean') {
     const orig = node.value ? 'true' : 'false'
     ctx.pushSite(
@@ -507,18 +639,27 @@ function collectNodeMutant(node: EstreeNode, ctx: CollectContext): void {
     return
   }
   if (node.type === 'BinaryExpression' || node.type === 'LogicalExpression') {
-    collectBinaryMutant(node, ctx.sym, ctx.sourceText, ctx.pushSite)
+    collectBinaryMutant(node, ctx.sym, ctx.inForUpdate, ctx.sourceText, ctx.pushSite)
     return
   }
-  if (node.type === 'UnaryExpression' && node.operator === '!' && isEstreeNode(node.argument)) {
+  if (
+    node.type === 'UnaryExpression' &&
+    node.operator === '!' &&
+    isSpannedEstreeNode(node.argument)
+  ) {
     const argText = ctx.sourceText.slice(node.argument.start, node.argument.end)
     ctx.pushSite(ctx.sym, 'UnaryNegation', node.start, node.end, `!${argText}`, `(${argText})`)
+    return
+  }
+  if (node.type === 'ChainExpression' && ctx.parentType !== 'ExpressionStatement') {
+    const orig = ctx.sourceText.slice(node.start, node.end)
+    ctx.pushSite(ctx.sym, 'OptionalChaining', node.start, node.end, orig, '(undefined)')
     return
   }
   collectPolicyOrReturnMutant(node, ctx)
 }
 
-function isFunctionBoundary(node: EstreeNode): boolean {
+function isFunctionBoundary(node: SpannedEstreeNode): boolean {
   return (
     node.type === 'FunctionDeclaration' ||
     node.type === 'FunctionExpression' ||
@@ -527,26 +668,34 @@ function isFunctionBoundary(node: EstreeNode): boolean {
   )
 }
 
+const WALK_SKIP_KEYS = new Set(['type', 'start', 'end', 'typeAnnotation'])
+
 function walkChildEstree(
-  node: EstreeNode,
+  node: SpannedEstreeNode,
   sym: string,
   fnReturnsBoolean: boolean,
   inModuleScope: boolean,
-  visit: (child: EstreeNode, s: string, retBool: boolean, modScope: boolean) => void,
+  inForUpdate: boolean,
+  visit: (
+    child: SpannedEstreeNode,
+    parentType: string,
+    s: string,
+    retBool: boolean,
+    modScope: boolean,
+    forUpdate: boolean,
+  ) => void,
 ): void {
   const childModScope = inModuleScope && !isFunctionBoundary(node)
   for (const [key, value] of Object.entries(node)) {
-    if (key === 'type' || key === 'start' || key === 'end' || key === 'typeAnnotation') {
+    if (WALK_SKIP_KEYS.has(key)) {
       continue
     }
-    if (Array.isArray(value)) {
-      for (const item of value) {
-        if (isEstreeNode(item)) {
-          visit(item, sym, fnReturnsBoolean, childModScope)
-        }
+    const nextForUpdate = inForUpdate || (node.type === 'ForStatement' && key === 'update')
+    const items = Array.isArray(value) ? value : [value]
+    for (const item of items) {
+      if (isSpannedEstreeNode(item)) {
+        visit(item, node.type, sym, fnReturnsBoolean, childModScope, nextForUpdate)
       }
-    } else if (isEstreeNode(value)) {
-      visit(value, sym, fnReturnsBoolean, childModScope)
     }
   }
 }
@@ -557,13 +706,13 @@ export function enumerateAstMutants(
   sourceText: string,
   enabledOperators: ReadonlySet<string>,
 ): readonly AstMutantSite[] {
-  const parsed = parseSync(file, sourceText)
-  if (parsed.errors.length > 0) {
+  const parsed = parseModuleAst(file, sourceText)
+  if (parsed.program === undefined || !isSpannedEstreeNode(parsed.program)) {
     return []
   }
   const sites: AstMutantSite[] = []
   const seenCount = new Map<string, number>()
-  const setArrayNodes = new Set<EstreeNode>()
+  const setArrayNodes = new Set<SpannedEstreeNode>()
 
   const pushSite: PushSiteFn = (
     sym,
@@ -596,10 +745,12 @@ export function enumerateAstMutants(
   }
 
   const visit = (
-    node: EstreeNode,
+    node: SpannedEstreeNode,
+    parentType: string,
     currentSym: string,
     fnReturnsBoolean: boolean,
     inModuleScope: boolean,
+    inForUpdate: boolean,
   ): void => {
     if (isSkippedTypeNode(node)) {
       return
@@ -608,16 +759,18 @@ export function enumerateAstMutants(
     const retBool = functionReturnsBoolean(node, fnReturnsBoolean)
     collectNodeMutant(node, {
       sym,
+      parentType,
       fnReturnsBoolean: retBool,
       inModuleScope,
+      inForUpdate,
       setArrayNodes,
       sourceText,
       pushSite,
     })
-    walkChildEstree(node, sym, retBool, inModuleScope, visit)
+    walkChildEstree(node, sym, retBool, inModuleScope, inForUpdate, visit)
   }
 
-  visit(parsed.program as unknown as EstreeNode, '<module>', false, true)
+  visit(parsed.program, '', '<module>', false, true, false)
   return sites
 }
 
@@ -707,9 +860,9 @@ function collectGraphEdgeProblem(
 
 /**
  * Computes a deterministic cache salt across the operator version, global runner/toolchain files
- * (`vite.config.ts`, `pnpm-lock.yaml`, `package.json`, `scripts/test-locale.ts`,
- * `scripts/mutation-runner.ts`, etc.), the kernel's transitive value-import closure, and the
- * transitive value-import closure of every per-package test file using one shared dependency graph.
+ * (`vite.config.ts`, `pnpm-lock.yaml`, `package.json`, `docs/verifiability/ratchet-baseline.json`,
+ * `scripts/test-locale.ts`, `scripts/mutation-runner.ts`, etc.), the kernel's transitive
+ * value-import closure, and the transitive value-import closure of every per-package test file.
  */
 export function computeKernelCacheSalt(
   kernel: Tier0KernelSpec,
@@ -776,11 +929,9 @@ function makeStaticOutcome(site: AstMutantSite, status: 'compile-error'): AstMut
 }
 
 /**
- * Evaluates a mutated kernel against its declared `kernelTests` without file-scheduling flakiness:
- * `--bail 1` stops on the first failing test file, which can report `'crashed'` when Vitest runs
- * a throwing integration test file (e.g. `grid.test.ts`) ahead of a direct assertion test file
- * (e.g. `reply.test.ts`). When the first run crashes and other declared `kernelTests` did not run,
- * evaluate each remaining declared test file so behavioral assertion kills are order-independent.
+ * Evaluates a mutated kernel against its declared per-package `kernelTests` without file-scheduling
+ * flakiness: when `--bail 1` stops on a crash in one declared test file, checks remaining declared
+ * test files so behavioral assertion kills are order-independent. Never widens test scope.
  */
 export async function evaluateKernelTargets(
   kernelTests: readonly string[],
@@ -813,30 +964,19 @@ async function evaluateSingleSite(options: {
   readonly salt: string
   readonly cache: Record<string, AstMutantOutcome>
   readonly noCache: boolean
-  readonly fallbackDir: boolean
-}): Promise<AstMutantOutcome> {
-  const {
-    copy,
-    absCopyPath,
-    originalSource,
-    kernel,
-    kernelTests,
-    site,
-    salt,
-    cache,
-    noCache,
-    fallbackDir,
-  } = options
+}): Promise<{ readonly outcome: AstMutantOutcome; readonly fromCache: boolean }> {
+  const { copy, absCopyPath, originalSource, kernel, kernelTests, site, salt, cache, noCache } =
+    options
   const cacheKey = `${salt}:${site.id}`
   const cached = noCache ? undefined : cache[cacheKey]
   if (isUsableCachedOutcome(cached)) {
-    return cached
+    return { outcome: cached, fromCache: true }
   }
   const mutated = applyMutantSource(originalSource, site)
-  if (parseSync(kernel.file, mutated).errors.length > 0) {
+  if (parseModuleAst(kernel.file, mutated).errors.length > 0) {
     const outcome = makeStaticOutcome(site, 'compile-error')
     cache[cacheKey] = outcome
-    return outcome
+    return { outcome, fromCache: false }
   }
   writeFileSync(absCopyPath, mutated)
   const runTargets = (targets: readonly string[]) =>
@@ -844,18 +984,13 @@ async function evaluateSingleSite(options: {
       timeoutMs: MUTANT_TIMEOUT_MS,
       singleWorker: true,
     })
-  let verdict = await evaluateKernelTargets(kernelTests, runTargets)
-  if (fallbackDir && verdict.kind === 'survived') {
-    const pkgDir = packageDirOf(kernel.file)
-    const fallbackTarget = pkgDir !== undefined ? `${pkgDir}/src` : dirname(kernel.file)
-    verdict = await runTargets([fallbackTarget])
-  }
+  const verdict = await evaluateKernelTargets(kernelTests, runTargets)
   writeFileSync(absCopyPath, originalSource)
   const outcome = buildOutcomeFromVerdict(site, verdict)
   if (outcome.status !== 'inconclusive' && outcome.status !== 'timeout') {
     cache[cacheKey] = outcome
   }
-  return outcome
+  return { outcome, fromCache: false }
 }
 
 async function evaluateKernelSites(options: {
@@ -866,13 +1001,16 @@ async function evaluateKernelSites(options: {
   readonly salt: string
   readonly cache: Record<string, AstMutantOutcome>
   readonly noCache: boolean
-  readonly fallbackDir: boolean
-}): Promise<readonly AstMutantOutcome[]> {
-  const { copies, kernel, kernelTests, sites, salt, cache, noCache, fallbackDir } = options
-  const results: (AstMutantOutcome | undefined)[] = Array.from(
-    { length: sites.length },
-    () => undefined,
-  )
+}): Promise<{
+  readonly outcomes: readonly AstMutantOutcome[]
+  readonly executed: number
+  readonly cached: number
+}> {
+  const { copies, kernel, kernelTests, sites, salt, cache, noCache } = options
+  const results: (
+    | { readonly outcome: AstMutantOutcome; readonly fromCache: boolean }
+    | undefined
+  )[] = Array.from({ length: sites.length }, () => undefined)
   let cursor = 0
 
   const worker = async (copy: string): Promise<void> => {
@@ -898,22 +1036,32 @@ async function evaluateKernelSites(options: {
         salt,
         cache,
         noCache,
-        fallbackDir,
       })
     }
   }
 
   await Promise.all(copies.map((copy) => worker(copy)))
-  return results.filter((item): item is AstMutantOutcome => item !== undefined)
+  const defined = results.filter(
+    (item): item is { readonly outcome: AstMutantOutcome; readonly fromCache: boolean } =>
+      item !== undefined,
+  )
+  const cached = defined.filter((item) => item.fromCache).length
+  return {
+    outcomes: defined.map((item) => item.outcome),
+    executed: defined.length - cached,
+    cached,
+  }
 }
 
+/** Computes a rounded percentage, failing closed to `0` when `total === 0` (never `100%`). */
 export function computeRatePct(count: number, total: number): number {
-  return total === 0 ? 100 : Number(((count / total) * 100).toFixed(2))
+  return total === 0 ? 0 : Number(((count / total) * 100).toFixed(2))
 }
 
 export function summarizeKernel(
   file: string,
   outcomes: readonly AstMutantOutcome[],
+  id = file,
 ): {
   readonly summary: KernelRatchetSummary
   readonly survivors: readonly AstMutantOutcome[]
@@ -931,6 +1079,7 @@ export function summarizeKernel(
   const caughtPct = computeRatePct(killed + crashed, total)
   return {
     summary: {
+      id,
       file,
       total,
       killed,
@@ -1052,7 +1201,9 @@ function selectTargetKernels(
     const target = options.file
     return {
       mode: 'file',
-      kernels: allKernels.filter((k) => k.file === target || k.file.endsWith(target)),
+      kernels: allKernels.filter(
+        (k) => k.id === target || k.file === target || k.file.endsWith(target),
+      ),
       coldSweep: options.noCache === true,
       reason: options.noCache === true ? 'explicit --no-cache' : undefined,
     }
@@ -1111,6 +1262,9 @@ export function collectKernelRegressions(
   prev: KernelRatchetSummary | undefined,
 ): readonly string[] {
   const issues: string[] = []
+  if (summary.total === 0) {
+    issues.push(`${summary.file}: 0 AST mutant sites enumerated (fail-closed zero-mutant guard)`)
+  }
   if (summary.compileError > 0) {
     issues.push(
       `${summary.file}: ${summary.compileError} compile-error mutant(s) (broken AST operator output)`,
@@ -1134,35 +1288,160 @@ export function collectKernelRegressions(
   return issues
 }
 
+function resolveBaseKernelId(baseEntry: KernelRatchetSummary): string | undefined {
+  return typeof baseEntry.id === 'string' && baseEntry.id !== '' ? baseEntry.id : undefined
+}
+
+function checkSingleBaseKernelMonotonicity(
+  baseEntry: KernelRatchetSummary,
+  currentById: ReadonlyMap<string, KernelRatchetSummary>,
+  currentByFile: ReadonlyMap<string, KernelRatchetSummary>,
+  manifestIds: ReadonlySet<string>,
+  manifestFiles: ReadonlySet<string>,
+  sameOperatorVersion: boolean,
+): readonly string[] {
+  const baseId = resolveBaseKernelId(baseEntry)
+  const matched =
+    (baseId !== undefined ? currentById.get(baseId) : undefined) ??
+    currentByFile.get(baseEntry.file)
+  const presentInManifest =
+    (baseId !== undefined && manifestIds.has(baseId)) || manifestFiles.has(baseEntry.file)
+  const label = baseId ?? baseEntry.file
+  if (matched === undefined || !presentInManifest) {
+    return [
+      `Tier-0 kernel "${label}" (${baseEntry.file}) was removed relative to merge-base (silent kernel removal is forbidden)`,
+    ]
+  }
+  const issues: string[] = []
+  if (matched.maxSurvivedCeiling > baseEntry.maxSurvivedCeiling) {
+    issues.push(
+      `Tier-0 kernel "${label}" maxSurvivedCeiling increased relative to merge-base (${matched.maxSurvivedCeiling} > ${baseEntry.maxSurvivedCeiling})`,
+    )
+  }
+  if (sameOperatorVersion && matched.maxCrashedCeiling > baseEntry.maxCrashedCeiling) {
+    issues.push(
+      `Tier-0 kernel "${label}" maxCrashedCeiling increased relative to merge-base (${matched.maxCrashedCeiling} > ${baseEntry.maxCrashedCeiling})`,
+    )
+  }
+  return issues
+}
+
+/**
+ * Compares the current Tier-0 manifest & ratchet baseline against a git base commit (merge-base /
+ * pre-push SHA) keyed by stable kernel `id`, rejecting:
+ * - any silent removal of a previously pinned Tier-0 kernel,
+ * - any increase in `maxSurvivedCeiling`, and
+ * - any increase in `maxCrashedCeiling` under the same `operatorVersion`.
+ */
+export function checkBaselineMonotonicityAgainstBase(options: {
+  readonly baseBaseline: Partial<RatchetBaselineFile>
+  readonly currentBaseline: Partial<RatchetBaselineFile>
+  readonly currentManifest: Tier0Manifest
+}): readonly string[] {
+  const currentEntries = options.currentBaseline.kernels ?? []
+  const currentById = new Map(currentEntries.map((entry) => [entry.id, entry]))
+  const currentByFile = new Map(currentEntries.map((entry) => [entry.file, entry]))
+  const manifestIds = new Set(options.currentManifest.kernels.map((k) => k.id))
+  const manifestFiles = new Set(options.currentManifest.kernels.map((k) => k.file))
+  const sameOperatorVersion =
+    options.baseBaseline.operatorVersion === options.currentBaseline.operatorVersion
+
+  const issues: string[] = []
+  for (const baseEntry of options.baseBaseline.kernels ?? []) {
+    issues.push(
+      ...checkSingleBaseKernelMonotonicity(
+        baseEntry,
+        currentById,
+        currentByFile,
+        manifestIds,
+        manifestFiles,
+        sameOperatorVersion,
+      ),
+    )
+  }
+  return issues
+}
+
+function checkMergeBaseBaselineRegressions(
+  rootDir: string,
+  baseRef: string | undefined,
+  manifest: Tier0Manifest,
+): readonly string[] {
+  const git = gitAt(rootDir)
+  let baseCommit: string | undefined
+  try {
+    baseCommit = resolveChangedBaseRef({ explicitRef: baseRef, git })
+  } catch {
+    return []
+  }
+  if (baseCommit === undefined) {
+    return []
+  }
+  const rawBaseBaseline = git(['show', `${baseCommit}:docs/verifiability/ratchet-baseline.json`])
+  if (rawBaseBaseline === undefined) {
+    return []
+  }
+  const baselinePath = resolve(rootDir, 'docs/verifiability/ratchet-baseline.json')
+  if (!existsSync(baselinePath)) {
+    return ['docs/verifiability/ratchet-baseline.json is missing relative to merge-base']
+  }
+  try {
+    const baseBaseline = JSON.parse(rawBaseBaseline) as Partial<RatchetBaselineFile>
+    const currentBaseline = JSON.parse(
+      readFileSync(baselinePath, 'utf8'),
+    ) as Partial<RatchetBaselineFile>
+    return checkBaselineMonotonicityAgainstBase({
+      baseBaseline,
+      currentBaseline,
+      currentManifest: manifest,
+    })
+  } catch (caught: unknown) {
+    const detail = caught instanceof Error ? caught.message : String(caught)
+    return [`Failed to verify merge-base ratchet baseline monotonicity: ${detail}`]
+  }
+}
+
 /**
  * Merges newly measured kernel summaries into the committed ratchet baseline while strictly
  * enforcing monotonically non-increasing survived and crashed ceilings (refusing silent ceiling
  * increases even under `--update-baseline`).
  */
 export function mergeBaselineSummaries(
-  baselineByFile: ReadonlyMap<string, KernelRatchetSummary>,
+  baselineByKey: ReadonlyMap<string, KernelRatchetSummary>,
   summaries: readonly KernelRatchetSummary[],
   operatorVersion: string,
+  previousOperatorVersion?: string,
 ): {
   readonly baseline: RatchetBaselineFile
   readonly regressions: readonly string[]
 } {
   const regressions: string[] = []
-  const merged = new Map(baselineByFile)
+  const merged = new Map<string, KernelRatchetSummary>()
+  for (const entry of baselineByKey.values()) {
+    merged.set(entry.id, entry)
+  }
+  const sameOperatorVersion =
+    previousOperatorVersion === undefined || previousOperatorVersion === operatorVersion
   for (const summary of summaries) {
-    const prev = baselineByFile.get(summary.file)
-    regressions.push(...collectKernelRegressions(summary, prev))
-    merged.set(summary.file, {
+    const prev = baselineByKey.get(summary.id) ?? baselineByKey.get(summary.file)
+    const effectivePrev =
+      prev !== undefined && !sameOperatorVersion
+        ? { ...prev, maxCrashedCeiling: Math.max(prev.maxCrashedCeiling, summary.crashed) }
+        : prev
+    regressions.push(...collectKernelRegressions(summary, effectivePrev))
+    merged.set(summary.id, {
       ...summary,
       maxSurvivedCeiling:
         prev !== undefined ? Math.min(prev.maxSurvivedCeiling, summary.survived) : summary.survived,
       maxCrashedCeiling:
-        prev !== undefined ? Math.min(prev.maxCrashedCeiling, summary.crashed) : summary.crashed,
+        effectivePrev !== undefined
+          ? Math.min(effectivePrev.maxCrashedCeiling, summary.crashed)
+          : summary.crashed,
     })
   }
   return {
     baseline: {
-      version: 3,
+      version: 4,
       operatorVersion,
       kernels: [...merged.values()].sort((a, b) => a.file.localeCompare(b.file)),
     },
@@ -1190,13 +1469,14 @@ function formatSurvivorTag(status: AstMutantStatus): string {
 
 function printKernelReport(
   summary: KernelRatchetSummary,
+  stats: KernelExecutionStats,
   survivors: readonly AstMutantOutcome[],
   crashes: readonly AstMutantOutcome[],
   compileErrors: readonly AstMutantOutcome[],
   showCrashes: boolean,
 ): void {
   process.stdout.write(
-    `${summary.file}: ${summary.killedPct}% killed (${summary.killed} killed, ${summary.crashed} crashed [${summary.caughtPct}% caught], ${summary.compileError} compile-err, ${summary.survived} survived, ${summary.timeout} timeout, ${summary.inconclusive} inconclusive / ${summary.total} total)\n`,
+    `${summary.file} [${summary.id}]: ${summary.killedPct}% killed (${summary.killed} killed, ${summary.crashed} crashed [${summary.caughtPct}% caught], ${summary.compileError} compile-err, ${summary.survived} survived, ${summary.timeout} timeout, ${summary.inconclusive} inconclusive / ${summary.total} total; ${stats.executed} executed, ${stats.cached} cached)\n`,
   )
   for (const e of compileErrors) {
     process.stdout.write(
@@ -1228,30 +1508,37 @@ function listSelectedKernels(
     const src = readFileSync(resolve(rootDir, kernel.file), 'utf8')
     const sites = enumerateAstMutants(kernel.file, src, enabledOps)
     totalSites += sites.length
-    process.stdout.write(`${kernel.file}: ${sites.length} AST mutant site(s)\n`)
+    process.stdout.write(`${kernel.file} [${kernel.id}]: ${sites.length} AST mutant site(s)\n`)
   }
   process.stdout.write(`Total Tier-0 AST mutant sites: ${totalSites}\n`)
 }
 
+function nonNegInt(value: number | undefined): number {
+  return value ?? 0
+}
+
 function normalizeLegacyBaselineEntry(
   entry: Partial<KernelRatchetSummary> & { readonly file: string },
+  idByFile: ReadonlyMap<string, string>,
 ): KernelRatchetSummary {
-  const total = entry.total ?? 0
-  const killed = entry.killed ?? 0
-  const crashed = entry.crashed ?? 0
-  const compileError = entry.compileError ?? 0
-  const survived = entry.survived ?? 0
-  const timeout = entry.timeout ?? 0
-  const inconclusive = entry.inconclusive ?? 0
+  const total = nonNegInt(entry.total)
+  const killed = nonNegInt(entry.killed)
+  const crashed = nonNegInt(entry.crashed)
+  const survived = nonNegInt(entry.survived)
+  const id =
+    typeof entry.id === 'string' && entry.id !== ''
+      ? entry.id
+      : (idByFile.get(entry.file) ?? entry.file)
   return {
+    id,
     file: entry.file,
     total,
     killed,
     crashed,
-    compileError,
+    compileError: nonNegInt(entry.compileError),
     survived,
-    timeout,
-    inconclusive,
+    timeout: nonNegInt(entry.timeout),
+    inconclusive: nonNegInt(entry.inconclusive),
     killedPct: entry.killedPct ?? computeRatePct(killed, total),
     caughtPct: entry.caughtPct ?? computeRatePct(killed + crashed, total),
     maxSurvivedCeiling: entry.maxSurvivedCeiling ?? survived,
@@ -1259,17 +1546,29 @@ function normalizeLegacyBaselineEntry(
   }
 }
 
-function loadBaselineMap(rootDir: string): ReadonlyMap<string, KernelRatchetSummary> {
+function loadBaselineData(
+  rootDir: string,
+  manifest: Tier0Manifest,
+): {
+  readonly byKey: ReadonlyMap<string, KernelRatchetSummary>
+  readonly operatorVersion: string | undefined
+} {
   const baselinePath = resolve(rootDir, 'docs/verifiability/ratchet-baseline.json')
   if (!existsSync(baselinePath)) {
-    return new Map()
+    return { byKey: new Map(), operatorVersion: undefined }
   }
+  const idByFile = new Map(manifest.kernels.map((k) => [k.file, k.id]))
   const existing = JSON.parse(readFileSync(baselinePath, 'utf8')) as {
+    readonly operatorVersion?: string
     readonly kernels?: readonly (Partial<KernelRatchetSummary> & { readonly file: string })[]
   }
-  return new Map(
-    (existing.kernels ?? []).map((entry) => [entry.file, normalizeLegacyBaselineEntry(entry)]),
-  )
+  const byKey = new Map<string, KernelRatchetSummary>()
+  for (const raw of existing.kernels ?? []) {
+    const entry = normalizeLegacyBaselineEntry(raw, idByFile)
+    byKey.set(entry.id, entry)
+    byKey.set(entry.file, entry)
+  }
+  return { byKey, operatorVersion: existing.operatorVersion }
 }
 
 interface PreparedKernelRun {
@@ -1285,16 +1584,17 @@ async function runPreparedKernels(options: {
   readonly prepared: readonly PreparedKernelRun[]
   readonly copies: readonly string[]
   readonly cache: Record<string, AstMutantOutcome>
-  readonly baselineByFile: ReadonlyMap<string, KernelRatchetSummary>
+  readonly baselineByKey: ReadonlyMap<string, KernelRatchetSummary>
   readonly noCache: boolean
-  readonly fallbackDir: boolean
   readonly showCrashes: boolean
   readonly silent: boolean
 }): Promise<{
   readonly summaries: readonly KernelRatchetSummary[]
+  readonly executionByKernel: readonly KernelExecutionStats[]
   readonly regressions: readonly string[]
 }> {
   const summaries: KernelRatchetSummary[] = []
+  const executionByKernel: KernelExecutionStats[] = []
   const regressions: string[] = []
   const preflightChecked = new Set<string>()
   for (const item of options.prepared) {
@@ -1305,9 +1605,13 @@ async function runPreparedKernels(options: {
         preflightChecked.add(preflightKey)
       }
     }
-    const outcomes =
+    const evaluated =
       item.uncached === 0 || options.copies.length === 0
-        ? resolveCachedOutcomes(item.sites, item.salt, options.cache)
+        ? {
+            outcomes: resolveCachedOutcomes(item.sites, item.salt, options.cache),
+            executed: 0,
+            cached: item.sites.length,
+          }
         : await evaluateKernelSites({
             copies: options.copies,
             kernel: item.kernel,
@@ -1316,22 +1620,29 @@ async function runPreparedKernels(options: {
             salt: item.salt,
             cache: options.cache,
             noCache: options.noCache,
-            fallbackDir: options.fallbackDir,
           })
     saveCache(options.rootDir, options.cache)
     const { summary, survivors, crashes, compileErrors } = summarizeKernel(
       item.kernel.file,
-      outcomes,
+      evaluated.outcomes,
+      item.kernel.id,
     )
-    summaries.push(summary)
-    if (!options.silent) {
-      printKernelReport(summary, survivors, crashes, compileErrors, options.showCrashes)
+    const stats: KernelExecutionStats = {
+      id: item.kernel.id,
+      file: item.kernel.file,
+      executed: evaluated.executed,
+      cached: evaluated.cached,
     }
-    regressions.push(
-      ...collectKernelRegressions(summary, options.baselineByFile.get(item.kernel.file)),
-    )
+    summaries.push(summary)
+    executionByKernel.push(stats)
+    if (!options.silent) {
+      printKernelReport(summary, stats, survivors, crashes, compileErrors, options.showCrashes)
+    }
+    const prev =
+      options.baselineByKey.get(item.kernel.id) ?? options.baselineByKey.get(item.kernel.file)
+    regressions.push(...collectKernelRegressions(summary, prev))
   }
-  return { summaries, regressions }
+  return { summaries, executionByKernel, regressions }
 }
 
 /**
@@ -1348,6 +1659,10 @@ export async function runAstMutation(
   const graph = createValueDependencyGraph(rootDir)
   const selection = selectTargetKernels(manifest.kernels, options, rootDir, graph)
   const effectiveNoCache = options.noCache === true || selection.coldSweep
+  const mergeBaseRegressions =
+    options.updateBaseline === true
+      ? []
+      : checkMergeBaseBaselineRegressions(rootDir, options.baseRef, manifest)
 
   if (selection.kernels.length === 0) {
     if (!silent) {
@@ -1359,9 +1674,12 @@ export async function runAstMutation(
       coldSweepReason: selection.reason,
       selectedKernels: [],
       totalManifestKernels: manifest.kernels.length,
+      executedCount: 0,
+      cachedCount: 0,
+      executionByKernel: [],
       summaries: [],
-      regressions: [],
-      ok: true,
+      regressions: mergeBaseRegressions,
+      ok: mergeBaseRegressions.length === 0,
     }
   }
 
@@ -1387,10 +1705,11 @@ export async function runAstMutation(
   const copies = Array.from({ length: jobCount }, () =>
     copyWorkspaceForMutants(rootDir, 'e1-pages-ast-mut-'),
   )
-  const baselineByFile = loadBaselineMap(rootDir)
+  const baselineData = loadBaselineData(rootDir, manifest)
 
   let result: {
     readonly summaries: readonly KernelRatchetSummary[]
+    readonly executionByKernel: readonly KernelExecutionStats[]
     readonly regressions: readonly string[]
   }
   try {
@@ -1399,9 +1718,8 @@ export async function runAstMutation(
       prepared,
       copies,
       cache,
-      baselineByFile,
+      baselineByKey: baselineData.byKey,
       noCache: effectiveNoCache,
-      fallbackDir: options.fallbackDir === true,
       showCrashes: options.showCrashes === true,
       silent,
     })
@@ -1411,11 +1729,15 @@ export async function runAstMutation(
     }
   }
 
+  const executedCount = result.executionByKernel.reduce((sum, item) => sum + item.executed, 0)
+  const cachedCount = result.executionByKernel.reduce((sum, item) => sum + item.cached, 0)
+
   if (options.updateBaseline === true) {
     const merged = mergeBaselineSummaries(
-      baselineByFile,
+      baselineData.byKey,
       result.summaries,
       manifest.operatorVersion,
+      baselineData.operatorVersion,
     )
     if (merged.regressions.length === 0) {
       writeBaseline(rootDir, merged.baseline, silent)
@@ -1426,25 +1748,37 @@ export async function runAstMutation(
       coldSweepReason: selection.reason,
       selectedKernels: selection.kernels.map((k) => k.file),
       totalManifestKernels: manifest.kernels.length,
+      executedCount,
+      cachedCount,
+      executionByKernel: result.executionByKernel,
       summaries: result.summaries,
       regressions: merged.regressions,
       ok: merged.regressions.length === 0,
     }
   }
 
+  const regressions = [...mergeBaseRegressions, ...result.regressions]
   return {
     mode: selection.mode,
     coldSweep: effectiveNoCache,
     coldSweepReason: selection.reason,
     selectedKernels: selection.kernels.map((k) => k.file),
     totalManifestKernels: manifest.kernels.length,
+    executedCount,
+    cachedCount,
+    executionByKernel: result.executionByKernel,
     summaries: result.summaries,
-    regressions: result.regressions,
-    ok: result.regressions.length === 0,
+    regressions,
+    ok: regressions.length === 0,
   }
 }
 
 function parseCliArgs(args: readonly string[]): AstMutateRunOptions & { readonly list: boolean } {
+  if (args.includes('--fallback-dir') || args.includes('--fallback-package')) {
+    throw new Error(
+      '--fallback-dir / --fallback-package wider-suite credit has been retired; add tests to the kernel package instead.',
+    )
+  }
   const fileFlag = args.find((arg) => arg.startsWith('--file='))
   const baseFlag = args.find((arg) => arg.startsWith('--base='))
   const jobsFlag = args.find((arg) => arg.startsWith('--jobs='))
@@ -1456,7 +1790,6 @@ function parseCliArgs(args: readonly string[]): AstMutateRunOptions & { readonly
     changed: args.includes('--changed'),
     baseRef: baseFlag?.slice('--base='.length),
     updateBaseline: args.includes('--update-baseline'),
-    fallbackDir: args.includes('--fallback-dir') || args.includes('--fallback-package'),
     noCache: args.includes('--no-cache') || args.includes('--cold'),
     showCrashes: args.includes('--show-crashes'),
     jobs: jobs !== undefined && Number.isFinite(jobs) ? jobs : undefined,

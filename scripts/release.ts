@@ -24,6 +24,7 @@ import {
   versionIn,
   type Git,
 } from '../packages/rondo-packager/src/index.ts'
+import { getReleaseSteps, type CheckStep } from './check-registry.ts'
 
 // `pnpm release` shows where things stand. `pnpm release patch|minor|major [--rc] [--dry-run]`
 // checks, tags, packages, and copies one release, or changes nothing. `pnpm release finish`
@@ -230,11 +231,7 @@ export function mustGitAt(cwd: string): MustGit {
   }
 }
 
-export interface Step {
-  readonly label: string
-  readonly args: readonly string[]
-  readonly cwd?: string
-}
+export type Step = CheckStep
 
 /** What a release does to the outside world, so tests can run one without a real build. */
 export interface Tools {
@@ -250,22 +247,12 @@ export interface Tools {
   readonly env: Readonly<Record<string, string | undefined>>
 }
 
-/** Every check `pnpm run verify` runs, then the build and package, all through this Node: no shell. */
+/** Every check from the unified check registry, then build, smoke, and package (all through Node). */
 export function steps(root: string): { checks: Step[]; build: Step[] } {
-  const vp = join(root, 'node_modules', 'vite-plus', 'bin', 'vp')
+  const resolved = getReleaseSteps(root)
   return {
-    checks: [
-      { label: 'Format, lint, and types', args: [vp, 'check'] },
-      { label: 'Tests', args: [vp, 'test', 'run'] },
-      {
-        label: 'Changed safety mutations',
-        args: [join(root, 'scripts', 'mutation-check.ts'), '--changed'],
-      },
-    ],
-    build: [
-      { label: 'Build', args: [vp, 'build'], cwd: join(root, 'apps', 'studio') },
-      { label: 'Package', args: [join(root, 'scripts', 'package-classic-page.ts'), 'studio'] },
-    ],
+    checks: [...resolved.checks],
+    build: [...resolved.build],
   }
 }
 
@@ -434,9 +421,9 @@ function writeChecksum(zip: string): void {
  */
 function publish(tools: Tools, version: string, commit: string): string {
   const zip = join(tools.root, 'release', packageName(version))
-  const [build, pack] = steps(tools.root).build
-  if (build === undefined || pack === undefined) {
-    throw new Error('The build has no package step.')
+  const [build, smoke, pack] = steps(tools.root).build
+  if (build === undefined || smoke === undefined || pack === undefined) {
+    throw new Error('The build has no smoke or package step.')
   }
   if (!tools.run(build)) {
     throw new Error('The build failed.')
@@ -448,12 +435,7 @@ function publish(tools: Tools, version: string, commit: string): string {
   if (built !== version) {
     throw new Error(`The build came out as ${built ?? 'no version'}, not ${version}.`)
   }
-  if (
-    !tools.run({
-      label: 'Browser smoke and production config',
-      args: [join(tools.root, 'scripts', 'smoke-stacks.ts')],
-    })
-  ) {
+  if (!tools.run(smoke)) {
     throw new Error('The browser smoke check failed.')
   }
   unchanged(tools, commit, 'while it built')

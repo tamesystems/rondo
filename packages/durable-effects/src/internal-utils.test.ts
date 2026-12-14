@@ -1,6 +1,7 @@
 import fc from 'fast-check'
 import { describe, expect, it } from 'vite-plus/test'
 
+import { KeyedMutex } from './async-mutex.ts'
 import { AttemptConflictError, CheckpointWriteError } from './errors.ts'
 import {
   assertCanClearRecord,
@@ -14,7 +15,6 @@ import {
   decideThrownDispatchOutcome,
   isReconcilableRecord,
   isReconcileVerdictReleased,
-  KeyedMutex,
   reconcileFallbackMessage,
   resolveRejectedDispatchMode,
   resolveSettlementOutcome,
@@ -482,6 +482,8 @@ describe('durable-effects internal-utils exact boundaries', () => {
   })
 
   it('property: assertValidScopeKey accepts exact length bounds and rejects over-length or unpaired surrogates', () => {
+    expect(() => assertValidScopeKey('')).toThrow(CheckpointWriteError)
+    expect(() => assertValidScopeKey('   \t\n ')).toThrow(CheckpointWriteError)
     fc.assert(
       fc.property(fc.integer({ min: 16_380, max: 16_384 }), (len) => {
         expect(() => assertValidScopeKey('a'.repeat(len))).not.toThrow()
@@ -508,5 +510,48 @@ describe('durable-effects internal-utils exact boundaries', () => {
       ),
       { numRuns: 60, seed: 2026 },
     )
+  })
+
+  it('computeSettledRecord applies explicit stepIndex/steps overrides and assertCanClearRecord populates AttemptConflictError metadata', () => {
+    const existing: JournalRecord = {
+      schemaVersion: 1,
+      scopeKey: 'scope-step-test',
+      attemptId: 'att-1',
+      revision: 'rev-1',
+      status: 'pending',
+      stepIndex: 0,
+      steps: [{ stepId: 's1', status: 'pending', attempts: 1, updatedAtMs: 10 }],
+      payload: { ok: true },
+      createdAtMs: 10,
+      updatedAtMs: 10,
+    }
+    const updatedSteps = [
+      { stepId: 's1', status: 'confirmed' as const, attempts: 1, updatedAtMs: 25 },
+      { stepId: 's2', status: 'pending' as const, attempts: 1, updatedAtMs: 25 },
+    ]
+    const settled = computeSettledRecord(existing, {
+      scopeKey: 'scope-step-test',
+      attemptId: 'att-1',
+      expectedRevision: 'rev-1',
+      nextRevision: 'rev-2',
+      status: 'confirmed',
+      stepIndex: 2,
+      steps: updatedSteps,
+      nowMs: 25,
+    })
+    expect(settled.stepIndex).toBe(2)
+    expect(settled.steps).toEqual(updatedSteps)
+
+    let caught: unknown
+    try {
+      assertCanClearRecord('scope-step-test', existing, 'stale-rev')
+    } catch (err: unknown) {
+      caught = err
+    }
+    expect(caught).toBeInstanceOf(AttemptConflictError)
+    const conflict = caught as AttemptConflictError
+    expect(conflict.existingAttemptId).toBe('att-1')
+    expect(conflict.existingStatus).toBe('pending')
+    expect(conflict.actualRevision).toBe('rev-1')
   })
 })

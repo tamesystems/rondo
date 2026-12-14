@@ -46,10 +46,7 @@ export function canonicalKeyScalar(
     return allowBlank ? '' : undefined
   }
   const text = extractScalarText(value, allowBlank)
-  if (text === undefined) {
-    return undefined
-  }
-  return options?.uppercase === true ? text.toUpperCase() : text
+  return text !== undefined && options?.uppercase === true ? text.toUpperCase() : text
 }
 
 /**

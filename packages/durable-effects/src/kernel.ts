@@ -1,3 +1,4 @@
+import { createDefaultId } from './default-id.ts'
 import {
   AttemptConflictError,
   CheckpointWriteError,
@@ -6,7 +7,7 @@ import {
   isCheckpointWriteError,
 } from './errors.ts'
 import { freezeCanonicalJson } from './canonical-json.ts'
-import { createDefaultId } from './default-id.ts'
+import { mintClaimedAttempt, revokeClaimedAttempt } from './claimed-attempt.ts'
 import {
   buildReconciledStepPatch,
   canDiscardQuarantinedRecord,
@@ -22,8 +23,6 @@ import {
 } from './internal-utils.ts'
 import { dispatchOwnershipKey } from './ownership.ts'
 import {
-  mintClaimedAttempt,
-  revokeClaimedAttempt,
   type AttemptToken,
   type ClaimedAttempt,
   type EffectAbortSignal,

@@ -84,6 +84,20 @@ describe('Wave 0 S0.1 — fail-closed journal & canonical StackScopeKey', () => 
     const unverified = resolveStackScope({ stackId: 'po-receipts' })
     expect(unverified.branchPlant).toBe(UNSPECIFIED_BRANCH_PLANT)
     expect(hasVerifiedBranchPlant(unverified)).toBe(false)
+
+    // Explicit environment/userId options take precedence over enterpriseOne.user
+    const overridden = resolveStackScope({
+      enterpriseOne: {
+        client: createFakeOrchestrationClient(() => ({})).client,
+        user: { userId: 'FALLBACK_USER', environment: 'FALLBACK_ENV', role: '*ALL' },
+      },
+      environment: 'JPD920',
+      userId: 'EXPLICIT_USER',
+      branchPlant: '00030',
+      stackId: 'po-receipts',
+    })
+    expect(overridden.environment).toBe('JPD920')
+    expect(overridden.userId).toBe('EXPLICIT_USER')
   })
 
   it('quarantines corrupt journal JSON, refuses to overwrite it, and blocks StackSession writes', async () => {

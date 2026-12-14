@@ -6,9 +6,11 @@ import { afterEach, describe, expect, it } from 'vite-plus/test'
 
 import {
   applyMutantSource,
+  checkBaselineMonotonicityAgainstBase,
   classifyVerdictStatus,
   collectKernelRegressions,
   computeKernelCacheSalt,
+  computeRatePct,
   enumerateAstMutants,
   evaluateKernelTargets,
   GLOBAL_MUTATION_INPUT_FILES,
@@ -29,6 +31,7 @@ import {
   resolveKernelTestFiles,
   type Tier0KernelSpec,
   type Tier0Manifest,
+  type Tier0PurityRules,
 } from './tier0-purity.ts'
 
 const tempDirs: string[] = []
@@ -54,19 +57,23 @@ afterEach(() => {
   }
 })
 
-describe('oxc-ast-v2 AST mutation operators', () => {
-  const allV2Ops = new Set([
+describe('oxc-ast-v3 AST mutation operators', () => {
+  const allV3Ops = new Set([
     'BooleanLiteral',
     'ConditionalBoundary',
     'EqualityOperator',
     'LogicalOperator',
     'UnaryNegation',
+    'ArithmeticOperator',
+    'NullishCoalescing',
+    'OptionalChaining',
+    'GuardDeletion',
     'SetEntryDeletion',
     'PolicyTableEntryDeletion',
     'ReturnValueMutation',
   ])
 
-  it('enumerates syntactically valid SetEntryDeletion, PolicyTableEntryDeletion, and ReturnValueMutation sites', () => {
+  it('enumerates syntactically valid v3 operators (arithmetic, nullish, optional chaining, guard deletion, null/undefined returns, policy tables)', () => {
     const sample = `
 const ERRORS = new Set(['ERROR', 'FAIL'])
 const KEYS = ['DESC', 'TITLE'] as const
@@ -74,6 +81,17 @@ const POLICY = { a: 1, b: 2 } as const
 
 export function checkFlag(v: string): boolean {
   return isAllowed(v)
+}
+
+export function compute(a: number, b: number, cfg?: { fallback?: number }): number | null | undefined {
+  if (a < 0) {
+    return undefined
+  }
+  if (b === 0) {
+    return null
+  }
+  const base = cfg?.fallback ?? 1
+  return base + (a - b) * 2
 }
 
 export function classify(v: string): { status: string } | string | number {
@@ -89,21 +107,113 @@ export function classify(v: string): { status: string } | string | number {
   return 'ok'
 }
 `
-    const sites = enumerateAstMutants('sample.ts', sample, allV2Ops)
+    const sites = enumerateAstMutants('sample.ts', sample, allV3Ops)
     const byOp = (op: string) => sites.filter((s) => s.operator === op)
 
-    // SetEntryDeletion: 2 entries in ERRORS (and not duplicated as PolicyTableEntryDeletion)
     expect(byOp('SetEntryDeletion')).toHaveLength(2)
-    // PolicyTableEntryDeletion: 2 entries in KEYS + 2 entries in POLICY
     expect(byOp('PolicyTableEntryDeletion')).toHaveLength(4)
-    // ReturnValueMutation: call in boolean fn + '' + 0 + { status: 'rejected' } + 'ok'
-    expect(byOp('ReturnValueMutation')).toHaveLength(5)
+    expect(byOp('ArithmeticOperator').length).toBeGreaterThanOrEqual(3)
+    expect(byOp('NullishCoalescing')).toHaveLength(1)
+    expect(byOp('OptionalChaining')).toHaveLength(1)
+    expect(byOp('GuardDeletion').length).toBeGreaterThanOrEqual(5)
+    expect(
+      byOp('ReturnValueMutation').some(
+        (s) => s.original === 'undefined' && s.replacement === 'null',
+      ),
+    ).toBe(true)
+    expect(
+      byOp('ReturnValueMutation').some(
+        (s) => s.original === 'null' && s.replacement === 'undefined',
+      ),
+    ).toBe(true)
 
-    // Every single generated v2 mutant must parse cleanly with Oxc
+    // Every single generated v3 mutant must parse cleanly with Oxc
     for (const site of sites) {
       const mutated = applyMutantSource(sample, site)
       expect(parseSync('sample.ts', mutated).errors).toEqual([])
     }
+  })
+
+  it('fails closed on zero-mutant summaries and enforces merge-base monotonicity keyed by stable kernel id', () => {
+    expect(computeRatePct(0, 0)).toBe(0)
+    const empty = summarizeKernel('pkg/empty.ts', [], 'pkg:empty').summary
+    expect(empty.killedPct).toBe(0)
+    expect(empty.caughtPct).toBe(0)
+    expect(
+      collectKernelRegressions(empty, undefined).some((msg) => msg.includes('0 AST mutant sites')),
+    ).toBe(true)
+
+    const baseEntry: KernelRatchetSummary = {
+      id: 'pkg:a',
+      file: 'packages/pkg/src/a.ts',
+      total: 10,
+      killed: 9,
+      crashed: 1,
+      compileError: 0,
+      survived: 0,
+      timeout: 0,
+      inconclusive: 0,
+      killedPct: 90,
+      caughtPct: 100,
+      maxSurvivedCeiling: 0,
+      maxCrashedCeiling: 1,
+    }
+    const manifest: Tier0Manifest = {
+      version: 2,
+      operatorVersion: 'oxc-ast-v3',
+      operators: ['EqualityOperator'],
+      purityRules: {
+        forbiddenImportPrefixes: [],
+        allowedGlobals: ['Object'],
+        forbiddenMemberCalls: [],
+        forbiddenPropertyAccesses: [],
+      },
+      kernels: [
+        {
+          id: 'pkg:a',
+          file: 'packages/pkg/src/a.ts',
+          owner: 'pkg',
+          tests: ['packages/pkg/src/a.test.ts'],
+          tier: 0,
+          guarantee: 'truthful-outcomes',
+        },
+      ],
+    }
+
+    // Kernel removal relative to merge-base fails
+    expect(
+      checkBaselineMonotonicityAgainstBase({
+        baseBaseline: { version: 4, operatorVersion: 'oxc-ast-v3', kernels: [baseEntry] },
+        currentBaseline: { version: 4, operatorVersion: 'oxc-ast-v3', kernels: [] },
+        currentManifest: { ...manifest, kernels: [] },
+      }).some((m) => m.includes('was removed relative to merge-base')),
+    ).toBe(true)
+
+    // Raised survived or crashed ceiling relative to merge-base fails
+    expect(
+      checkBaselineMonotonicityAgainstBase({
+        baseBaseline: { version: 4, operatorVersion: 'oxc-ast-v3', kernels: [baseEntry] },
+        currentBaseline: {
+          version: 4,
+          operatorVersion: 'oxc-ast-v3',
+          kernels: [{ ...baseEntry, maxSurvivedCeiling: 1, maxCrashedCeiling: 2 }],
+        },
+        currentManifest: manifest,
+      }),
+    ).toHaveLength(2)
+
+    // Monotonic tightening (same id, lower crash ceiling) passes
+    expect(
+      checkBaselineMonotonicityAgainstBase({
+        baseBaseline: { version: 4, operatorVersion: 'oxc-ast-v3', kernels: [baseEntry] },
+        currentBaseline: {
+          version: 4,
+          operatorVersion: 'oxc-ast-v3',
+          kernels: [{ ...baseEntry, killed: 10, crashed: 0, killedPct: 100, maxCrashedCeiling: 0 }],
+        },
+        currentManifest: manifest,
+      }),
+    ).toEqual([])
   })
 })
 
@@ -154,6 +264,7 @@ describe('honest verdict separation and clean-suite preflight', () => {
 
     // Any compileError must fail regression checks
     const prev: KernelRatchetSummary = {
+      id: 'pkg:a',
       file: 'pkg/a.ts',
       total: 4,
       killed: 3,
@@ -184,9 +295,9 @@ describe('honest verdict separation and clean-suite preflight', () => {
       collectKernelRegressions(moreCrashes, prev).some((r) => r.includes('crash ceiling')),
     ).toBe(true)
     const rejectedMerge = mergeBaselineSummaries(
-      new Map([[prev.file, prev]]),
+      new Map([[prev.id, prev]]),
       [moreCrashes],
-      'oxc-ast-v2',
+      'oxc-ast-v3',
     )
     expect(rejectedMerge.regressions.some((r) => r.includes('crash ceiling'))).toBe(true)
 
@@ -200,27 +311,30 @@ describe('honest verdict separation and clean-suite preflight', () => {
       maxCrashedCeiling: 0,
     }
     const acceptedMerge = mergeBaselineSummaries(
-      new Map([[prev.file, prev]]),
+      new Map([[prev.id, prev]]),
       [fewerCrashes],
-      'oxc-ast-v2',
+      'oxc-ast-v3',
     )
     expect(acceptedMerge.regressions).toEqual([])
-    expect(acceptedMerge.baseline.version).toBe(3)
+    expect(acceptedMerge.baseline.version).toBe(4)
     expect(acceptedMerge.baseline.kernels[0]?.maxCrashedCeiling).toBe(0)
   })
 
-  it('formats live structured verdicts in th3-qualify directly from runAstMutation output', () => {
+  it('formats live structured verdicts in th3-qualify directly from runAstMutation output with executed vs cached counts', () => {
     const emptyText = formatLiveMutationVerdictSummary({
       mode: 'changed',
       coldSweep: false,
       selectedKernels: [],
       totalManifestKernels: 9,
+      executedCount: 0,
+      cachedCount: 0,
+      executionByKernel: [],
       summaries: [],
       regressions: [],
       ok: true,
     })
     expect(emptyText).toContain('0/9 Tier-0 kernels selected')
-    expect(emptyText).toContain('0 live mutation sites executed')
+    expect(emptyText).toContain('0 executed, 0 cached')
 
     const liveText = formatLiveMutationVerdictSummary({
       mode: 'changed',
@@ -228,8 +342,12 @@ describe('honest verdict separation and clean-suite preflight', () => {
       coldSweepReason: 'git diff range unavailable',
       selectedKernels: ['pkg/a.ts'],
       totalManifestKernels: 9,
+      executedCount: 7,
+      cachedCount: 3,
+      executionByKernel: [{ id: 'pkg:a', file: 'pkg/a.ts', executed: 7, cached: 3 }],
       summaries: [
         {
+          id: 'pkg:a',
           file: 'pkg/a.ts',
           total: 10,
           killed: 8,
@@ -247,7 +365,9 @@ describe('honest verdict separation and clean-suite preflight', () => {
       regressions: [],
       ok: true,
     })
-    expect(liveText).toContain('1/9 Tier-0 kernels (cold sweep (git diff range unavailable))')
+    expect(liveText).toContain(
+      '1/9 Tier-0 kernels (cold sweep (git diff range unavailable); 7 executed, 3 cached)',
+    )
     expect(liveText).toContain('8/10 killed (80% behavioral)')
     expect(liveText).toContain('2 crashed (100% caught)')
   })
@@ -315,19 +435,72 @@ describe('honest verdict separation and clean-suite preflight', () => {
   })
 })
 
-describe('transitive Tier-0 purity, per-package test ownership, and cache invalidation', () => {
-  const rules: Tier0Manifest['purityRules'] = {
+describe('transitive Tier-0 scope-aware allowlist purity, per-package test ownership, and cache invalidation', () => {
+  const rules: Tier0PurityRules = {
     forbiddenImportPrefixes: ['node:', 'fs', 'child_process'],
-    forbiddenGlobals: ['Date', 'fetch', 'performance', 'require', 'globalThis', 'self', 'top'],
+    allowedGlobals: ['Array', 'Error', 'Math', 'Number', 'Object', 'Set', 'String', 'undefined'],
     forbiddenMemberCalls: ['Math.random'],
+    forbiddenPropertyAccesses: [
+      'toLocaleString',
+      'toLocaleLowerCase',
+      'toLocaleUpperCase',
+      'localeCompare',
+      'constructor',
+      '__proto__',
+    ],
   }
 
-  it('closes all AST purity bypasses (TS wrappers, re-exports, bare built-ins, computed/destructured Math.random, performance, require)', () => {
+  it('enforces scope-aware global allowlist, immutable module bindings, and forbids locale/eval/this bypasses', () => {
     expect(checkKernelSourceAst('a.ts', 'export const x = globalThis.foo', rules)).toHaveLength(1)
     expect(checkKernelSourceAst('a.ts', 'export const x = self.location', rules)).toHaveLength(1)
     expect(checkKernelSourceAst('a.ts', 'export const x = top.AISProxy', rules)).toHaveLength(1)
     expect(
       checkKernelSourceAst('a.ts', "export const x = () => import('./other.ts')", rules),
+    ).toHaveLength(1)
+
+    // R6.5 allowlist closes previously permitted ambient globals
+    expect(
+      checkKernelSourceAst('a.ts', "export const x = Function('return 1')()", rules),
+    ).toHaveLength(1)
+    expect(checkKernelSourceAst('a.ts', "export const x = eval('1')", rules)).toHaveLength(1)
+    expect(
+      checkKernelSourceAst('a.ts', 'export const f = () => queueMicrotask(() => {})', rules),
+    ).toHaveLength(1)
+    expect(
+      checkKernelSourceAst(
+        'a.ts',
+        'export const f = () => new Intl.DateTimeFormat().format()',
+        rules,
+      ),
+    ).toHaveLength(1)
+    expect(
+      checkKernelSourceAst('a.ts', 'export const f = (v: unknown) => structuredClone(v)', rules),
+    ).toHaveLength(1)
+    expect(
+      checkKernelSourceAst('a.ts', 'export const f = (n: number) => n.toLocaleString()', rules),
+    ).toHaveLength(1)
+    expect(
+      checkKernelSourceAst(
+        'a.ts',
+        'export const f = (a: string, b: string) => a.localeCompare(b)',
+        rules,
+      ),
+    ).toHaveLength(1)
+    expect(
+      checkKernelSourceAst('a.ts', 'export const f = (fn: () => void) => fn.constructor', rules),
+    ).toHaveLength(1)
+    expect(checkKernelSourceAst('a.ts', 'export function f() { return this }', rules)).toHaveLength(
+      1,
+    )
+    expect(
+      checkKernelSourceAst('a.ts', 'let counter = 0; export const next = () => counter', rules),
+    ).toHaveLength(1)
+    expect(
+      checkKernelSourceAst(
+        'a.ts',
+        'const seen = new Set<string>(); export const f = (s: string) => seen.add(s)',
+        rules,
+      ),
     ).toHaveLength(1)
 
     // TS type assertions & non-null wrappers must NOT hide ambient globals
@@ -372,17 +545,34 @@ describe('transitive Tier-0 purity, per-package test ownership, and cache invali
       checkKernelSourceAst('a.ts', 'const { ...rest } = Math; export const x = rest', rules),
     ).toHaveLength(1)
     expect(
-      checkKernelSourceAst('a.ts', 'let r: unknown; ({ random: r } = Math); export { r }', rules),
+      checkKernelSourceAst(
+        'a.ts',
+        'export function f() { let r: unknown; ({ random: r } = Math); return r }',
+        rules,
+      ),
     ).toHaveLength(1)
     expect(
       checkKernelSourceAst('a.ts', 'const m = Math; export const x = m.min(1, 2)', rules),
     ).toHaveLength(1)
 
-    // Pure type positions and deterministic Math helpers remain allowed
+    // Pure type positions, local lexical bindings, Error subclass constructors, and deterministic Math helpers remain allowed
     expect(
       checkKernelSourceAst(
         'a.ts',
-        'export type T = Date; export const n = (x: number): number => Math.min(x, 10)',
+        `
+export type T = Date
+export class PureError extends Error {
+  constructor(msg: string) {
+    super(msg)
+    this.name = 'PureError'
+  }
+}
+export const n = (x: number): number => {
+  let acc = Math.min(x, 10)
+  acc += 1
+  return acc
+}
+`,
         rules,
       ),
     ).toEqual([])
@@ -397,12 +587,13 @@ describe('transitive Tier-0 purity, per-package test ownership, and cache invali
     )
     writeRel(root, 'packages/alpha/src/kernel.test.ts', `export const ok = true\n`)
     const manifest: Tier0Manifest = {
-      version: 1,
-      operatorVersion: 'oxc-ast-v2',
+      version: 2,
+      operatorVersion: 'oxc-ast-v3',
       operators: ['EqualityOperator'],
       purityRules: rules,
       kernels: [
         {
+          id: 'alpha:kernel',
           file: 'packages/alpha/src/kernel.ts',
           owner: 'alpha',
           tests: ['packages/alpha/src/kernel.test.ts'],
@@ -448,12 +639,13 @@ describe('transitive Tier-0 purity, per-package test ownership, and cache invali
     writeRel(root, 'packages/beta/src/other.test.ts', `export const ok = true\n`)
 
     const manifest: Tier0Manifest = {
-      version: 1,
-      operatorVersion: 'oxc-ast-v2',
+      version: 2,
+      operatorVersion: 'oxc-ast-v3',
       operators: ['EqualityOperator'],
       purityRules: rules,
       kernels: [
         {
+          id: 'alpha:kernel',
           file: 'packages/alpha/src/kernel.ts',
           owner: 'alpha',
           tests: ['packages/alpha/src/kernel.test.ts', 'packages/beta/src/other.test.ts'],
@@ -500,6 +692,7 @@ describe('transitive Tier-0 purity, per-package test ownership, and cache invali
       `import { fixture } from './test-helper.ts'\nimport { run } from './kernel.ts'\nvoid run(fixture)\n`,
     )
     const kernel: Tier0KernelSpec = {
+      id: 'alpha:kernel',
       file: 'packages/alpha/src/kernel.ts',
       owner: 'alpha',
       tests: ['packages/alpha/src/kernel.test.ts'],
@@ -522,8 +715,9 @@ describe('transitive Tier-0 purity, per-package test ownership, and cache invali
     const saltAfterTestHelper = computeKernelCacheSalt(kernel, kernel.tests, 'oxc-ast-v2', root)
     expect(saltAfterTestHelper).not.toBe(saltAfterDep)
 
-    // Global toolchain/config inputs must both trigger cold sweep AND invalidate cache salt
+    // Global toolchain/config inputs (including ratchet-baseline.json) must both trigger cold sweep AND invalidate cache salt
     for (const globalInput of [
+      'docs/verifiability/ratchet-baseline.json',
       'vite.config.ts',
       'pnpm-lock.yaml',
       'package.json',

@@ -29,22 +29,16 @@ jobs:
           node-version: 24.11.0
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      # Format, lint, types, tests, build, E1 Stacks Chrome smoke, and the upload rules.
-      - run: pnpm run package
-      # Packed-tarball ecosystem smokes (publint, attw, TS 7.0.2, Metro/Hermes, vanilla Classic Page).
-      - if: runner.os == 'Linux'
-        run: pnpm run ecosystem:verify-tarballs
-      # Diff-driven Tier-0 Oxc AST mutation ratchet (oxc-ast-v2, shared value-dependency graph).
+      # Unified executable check registry (`scripts/check-registry.ts`):
+      # verify + single Studio build with immutable dist/ digest + Chrome smoke + packaging +
+      # Linux ecosystem tarball smokes + handcrafted safety mutations + Tier-0 AST mutation ratchet +
+      # multi-frame DST + Mode A Player smoke + Chrome LTL fuzzer against the same verified dist/.
       - if: runner.os == 'Linux'
         env:
           GITHUB_EVENT_BEFORE: ${{ github.event.before }}
-        run: pnpm run mutate:tier0 -- --changed
-      # Multi-frame Deterministic Simulation Testing (DST) for E1 Stacks bulk recovery.
-      - run: pnpm run sim
-      # Real headless Chrome smoke test for Mode A E1 Stack Player.
-      - run: pnpm run smoke:player
-      # Autonomous LTL browser fuzzer (fixed CI seed at 1000x800 EnterpriseOne viewport).
-      - run: pnpm run fuzz:browser -- --seed=42 --steps=40
+        run: node scripts/check-registry.ts --profile=ci-linux
+      - if: runner.os == 'Windows'
+        run: node scripts/check-registry.ts --profile=ci-windows
 
   android-prebuild:
     name: Android Expo Prebuild & Native Plugin Check

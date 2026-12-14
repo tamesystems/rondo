@@ -207,6 +207,33 @@ describe('classifyReply and envelope helpers', () => {
         errors: Array.from({ length: REPLY_NODES_MAX + 1 }, () => 'e'),
       }).status,
     ).toBe('invalid')
+
+    // Inherited prototype properties are ignored (own-property isolation)
+    const protoCarrier = Object.create({
+      status: 'ERROR',
+      errors: ['Inherited prototype error'],
+    }) as Record<string, unknown>
+    protoCarrier.jde__status = 'SUCCESS'
+    expect(classifyReply(protoCarrier).status).toBe('ok')
+
+    // Array pre-check fails fast as 'invalid' before popping LIFO tail elements and accounts for queued work.length
+    const tailExpired = [...Array.from({ length: REPLY_NODES_MAX - 5 }, () => 0), 'Invalid Token']
+    // Root (1) + 2 keys (2) + forms array pop (1) = 4 consumed -> remaining budget = REPLY_NODES_MAX - 4,
+    // with 1 sibling ('results') queued -> allowed length = REPLY_NODES_MAX - 5.
+    // Adding one extra element (length REPLY_NODES_MAX - 4) exceeds budget - work.length and must fail as 'invalid', not 'expired'.
+    expect(
+      classifyReply({
+        results: 'ok',
+        forms: [0, ...tailExpired],
+      }).status,
+    ).toBe('invalid')
+
+    // Nested arrays inside envelope containers also enforce REPLY_DEPTH_MAX
+    let deepArray: unknown = { status: 'ERROR' }
+    for (let i = 0; i < REPLY_DEPTH_MAX; i += 1) {
+      deepArray = [deepArray]
+    }
+    expect(classifyReply({ forms: deepArray }).status).toBe('invalid')
   })
 
   it('bounds summarizeReply primitives, strings, arrays, record keys, depth, node budget, and char cap', () => {
@@ -237,13 +264,14 @@ describe('classifyReply and envelope helpers', () => {
     const rec13 = { ...rec12, k12: 12 }
     expect(summarizeReply(rec13)).toBe(JSON.stringify({ ...rec12, '...': 'truncated' }))
 
-    // Depth 4 untouched vs depth 5 truncated
+    // Depth 4 untouched vs depth 5 truncated (both objects and nested arrays)
     const depth4 = { a: { b: { c: { d: 1 } } } }
     expect(summarizeReply(depth4)).toBe(JSON.stringify(depth4))
     const depth5 = { a: { b: { c: { d: { e: 1 } } } } }
     expect(summarizeReply(depth5)).toBe(
       JSON.stringify({ a: { b: { c: { d: { e: '[Truncated]' } } } } }),
     )
+    expect(summarizeReply([[[[[1]]]]])).toBe(JSON.stringify([[[[['[Truncated]']]]]]))
 
     // Node budget 64 exact: root (1) + 7 groups * (1 array + 8 items) = 1 + 63 = 64 nodes -> untouched
     const makeBudgetTree = (extra: boolean): Record<string, unknown> => {
@@ -275,7 +303,10 @@ describe('classifyReply and envelope helpers', () => {
   })
 
   it('isolates grid containers and enforces exact bounds in extractAisErrorMessage and pattern scanners', () => {
-    // Grid/data containers never leak into extractAisErrorMessage
+    // Grid/data containers and non-record values never leak into extractAisErrorMessage
+    expect(extractAisErrorMessage(null)).toBeUndefined()
+    expect(extractAisErrorMessage('plain string')).toBeUndefined()
+    expect(extractAisErrorMessage([{ message: 'Array item' }])).toBeUndefined()
     expect(extractAisErrorMessage({ data: { message: 'Row text' } })).toBeUndefined()
     expect(extractAisErrorMessage({ gridData: { message: 'Row text' } })).toBeUndefined()
     expect(extractAisErrorMessage({ rowset: { message: 'Row text' } })).toBeUndefined()

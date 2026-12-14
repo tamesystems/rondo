@@ -1,0 +1,503 @@
+import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join, posix, relative, resolve } from 'node:path'
+
+import { gitAt } from '../packages/rondo-packager/src/index.ts'
+
+// Single executable check registry & immutable `dist/` digest provenance authority shared by
+// `pnpm run verify`, `pnpm run package`, `scripts/release.ts`, `scripts/th3-qualify.ts`, and
+// `.github/workflows/ci.yml`. All steps execute directly via `process.execPath` (no shell).
+
+export interface CheckStep {
+  readonly id: string
+  readonly label: string
+  readonly args: readonly string[]
+  readonly cwd?: string | undefined
+}
+
+export interface DistFileDigest {
+  readonly path: string
+  readonly sha256: string
+  readonly bytes: number
+}
+
+export interface DistDigestManifest {
+  readonly version: 1
+  readonly page: string
+  readonly distDir: string
+  readonly gitHead: string
+  readonly digest: string
+  readonly fileCount: number
+  readonly totalBytes: number
+  readonly files: readonly DistFileDigest[]
+}
+
+export const ECOSYSTEM_BUILD_PACKAGES = [
+  'packages/jde-wire',
+  'packages/durable-effects',
+  'packages/floor-io',
+  'packages/floor-native',
+  'packages/jde-classic-page',
+  'packages/jde-ais',
+  'packages/jde-jas',
+  'packages/jde-orchestrator',
+  'packages/jde-testing',
+  'packages/jde',
+] as const
+
+const KENTO_THEME_SUBCOMMANDS = [
+  ['check'],
+  ['lint'],
+  ['test'],
+  ['build', '--check'],
+  ['audit'],
+] as const
+
+function vpBin(root: string): string {
+  return join(root, 'node_modules', 'vite-plus', 'bin', 'vp')
+}
+
+function kentoBin(root: string): string {
+  return join(root, 'node_modules', '@tamesystems', 'kento', 'bin', 'kento.mjs')
+}
+
+function registryScript(root: string): string {
+  return join(root, 'scripts', 'check-registry.ts')
+}
+
+export function distDigestPath(root: string, page = 'studio'): string {
+  return join(root, '.verifiability-cache', `dist-digest-${page}.json`)
+}
+
+function collectDistFiles(distDir: string): readonly string[] {
+  const found: string[] = []
+  const walk = (dir: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const abs = join(dir, entry.name)
+      if (entry.isDirectory()) {
+        walk(abs)
+      } else if (entry.isFile()) {
+        found.push(relative(distDir, abs).replaceAll('\\', '/'))
+      }
+    }
+  }
+  walk(distDir)
+  return found.sort()
+}
+
+/** Computes a deterministic SHA-256 digest over every regular file inside `distDir`. */
+export function computeDistDigest(
+  distDir: string,
+  page = 'studio',
+  rootDir = resolve('.'),
+): DistDigestManifest {
+  if (!existsSync(distDir)) {
+    throw new Error(`Build directory "${distDir}" does not exist; build "${page}" first.`)
+  }
+  const relFiles = collectDistFiles(distDir)
+  if (relFiles.length === 0) {
+    throw new Error(`Build directory "${distDir}" is empty; refusing to certify empty dist/.`)
+  }
+  const overall = createHash('sha256')
+  const files: DistFileDigest[] = []
+  let totalBytes = 0
+  for (const relPath of relFiles) {
+    const normalized = posix.normalize(relPath)
+    const data = readFileSync(join(distDir, normalized))
+    const fileHash = createHash('sha256').update(data).digest('hex')
+    overall.update(normalized)
+    overall.update('\0')
+    overall.update(data)
+    overall.update('\0')
+    totalBytes += data.byteLength
+    files.push({ path: normalized, sha256: fileHash, bytes: data.byteLength })
+  }
+  const gitHead = gitAt(rootDir)(['rev-parse', 'HEAD']) ?? 'unknown'
+  return {
+    version: 1,
+    page,
+    distDir: relative(rootDir, distDir).replaceAll('\\', '/'),
+    gitHead,
+    digest: overall.digest('hex'),
+    fileCount: files.length,
+    totalBytes,
+    files,
+  }
+}
+
+/** Writes the immutable `dist/` digest manifest into `.verifiability-cache/` (outside `dist/`). */
+export function writeDistDigest(
+  rootDir: string,
+  distDir: string,
+  page = 'studio',
+): DistDigestManifest {
+  const manifest = computeDistDigest(distDir, page, rootDir)
+  const target = distDigestPath(rootDir, page)
+  mkdirSync(join(rootDir, '.verifiability-cache'), { recursive: true })
+  writeFileSync(target, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8')
+  return manifest
+}
+
+/** Reads the previously recorded `dist/` digest manifest, if present. */
+export function readDistDigest(rootDir: string, page = 'studio'): DistDigestManifest | undefined {
+  const target = distDigestPath(rootDir, page)
+  if (!existsSync(target)) {
+    return undefined
+  }
+  return JSON.parse(readFileSync(target, 'utf8')) as DistDigestManifest
+}
+
+/**
+ * Verifies that `distDir` matches the recorded (or explicitly supplied) immutable digest byte-for-byte.
+ * Throws if the manifest is missing, empty, or any file in `distDir` was added, removed, or mutated.
+ */
+export function verifyDistDigest(options: {
+  readonly rootDir?: string | undefined
+  readonly distDir: string
+  readonly page?: string | undefined
+  readonly expectedDigest?: string | undefined
+}): DistDigestManifest {
+  const rootDir = options.rootDir ?? resolve('.')
+  const page = options.page ?? 'studio'
+  const expected = options.expectedDigest ?? readDistDigest(rootDir, page)?.digest
+  if (expected === undefined || expected === '') {
+    throw new Error(
+      `Missing immutable dist/ digest manifest for "${page}" (${distDigestPath(rootDir, page)}). Run build-studio via scripts/check-registry.ts first.`,
+    )
+  }
+  const actual = computeDistDigest(options.distDir, page, rootDir)
+  if (actual.digest !== expected) {
+    throw new Error(
+      `Immutable dist/ digest mismatch for "${page}": expected ${expected.slice(0, 12)}, got ${actual.digest.slice(0, 12)}. Re-run a clean build before testing or packaging.`,
+    )
+  }
+  return actual
+}
+
+export function buildCheckCatalog(root: string): Readonly<Record<string, CheckStep>> {
+  const vp = vpBin(root)
+  const reg = registryScript(root)
+  return {
+    'vp-check': {
+      id: 'vp-check',
+      label: 'Format, lint, and types',
+      args: [vp, 'check'],
+    },
+    'theme-check': {
+      id: 'theme-check',
+      label: 'Theme tokens, WCAG contrast, and audit',
+      args: [reg, '--step=theme-check'],
+    },
+    'jde-drift': {
+      id: 'jde-drift',
+      label: 'JDE AIS fixture drift',
+      args: [join(root, 'scripts', 'check-jde-drift.ts')],
+    },
+    statecharts: {
+      id: 'statecharts',
+      label: 'Formal statechart protocols',
+      args: [join(root, 'scripts', 'check-statecharts.ts')],
+    },
+    'ecosystem-build': {
+      id: 'ecosystem-build',
+      label: 'Ecosystem SDK build',
+      args: [reg, '--step=ecosystem-build'],
+    },
+    'ecosystem-api': {
+      id: 'ecosystem-api',
+      label: 'Ecosystem API reports',
+      args: [join(root, 'scripts', 'api-report.ts')],
+    },
+    'unit-tests': {
+      id: 'unit-tests',
+      label: 'Tests',
+      args: [vp, 'test', 'run'],
+    },
+    'mutation-changed': {
+      id: 'mutation-changed',
+      label: 'Changed safety mutations',
+      args: [join(root, 'scripts', 'mutation-check.ts'), '--changed'],
+    },
+    'tier0-ast-mutation-changed': {
+      id: 'tier0-ast-mutation-changed',
+      label: 'Changed Tier-0 AST mutation ratchet',
+      args: [join(root, 'scripts', 'ast-mutate.ts'), '--changed'],
+    },
+    'tier0-ast-mutation-cold': {
+      id: 'tier0-ast-mutation-cold',
+      label: 'Cold Tier-0 AST mutation ratchet',
+      args: [join(root, 'scripts', 'ast-mutate.ts'), '--no-cache'],
+    },
+    sim: {
+      id: 'sim',
+      label: 'Deterministic simulation (DST)',
+      args: [vp, 'test', 'run', 'packages/rondo-stacks/src/simulation.test.ts'],
+    },
+    'build-studio': {
+      id: 'build-studio',
+      label: 'Build',
+      args: [reg, '--step=build-studio'],
+    },
+    'smoke-stacks': {
+      id: 'smoke-stacks',
+      label: 'Browser smoke and production config',
+      args: [join(root, 'scripts', 'smoke-stacks.ts'), '--verify-digest'],
+    },
+    'package-studio': {
+      id: 'package-studio',
+      label: 'Package',
+      args: [join(root, 'scripts', 'package-classic-page.ts'), 'studio', '--verify-digest'],
+    },
+    'build-player': {
+      id: 'build-player',
+      label: 'Build Mode A Player',
+      args: [vp, 'build'],
+      cwd: join(root, 'apps', 'player'),
+    },
+    'smoke-player': {
+      id: 'smoke-player',
+      label: 'Browser smoke for Mode A Player',
+      args: [join(root, 'scripts', 'smoke-player.ts')],
+    },
+    'browser-ltl': {
+      id: 'browser-ltl',
+      label: 'Browser LTL fuzzer',
+      args: [join(root, 'scripts', 'browser-ltl.ts'), '--verify-digest'],
+    },
+    'browser-ltl-ci': {
+      id: 'browser-ltl-ci',
+      label: 'Browser LTL CI fuzzer',
+      args: [join(root, 'scripts', 'browser-ltl.ts'), '--verify-digest', '--seed=42', '--steps=40'],
+    },
+    'ecosystem-verify-tarballs': {
+      id: 'ecosystem-verify-tarballs',
+      label: 'Ecosystem packed tarball smokes',
+      args: [join(root, 'scripts', 'verify-tarballs.ts')],
+    },
+  }
+}
+
+export type CheckProfileName = 'verify' | 'package' | 'release-checks' | 'ci-linux' | 'ci-windows'
+
+const PROFILE_STEP_IDS: Readonly<Record<CheckProfileName, readonly string[]>> = {
+  verify: [
+    'vp-check',
+    'theme-check',
+    'jde-drift',
+    'statecharts',
+    'ecosystem-build',
+    'ecosystem-api',
+    'unit-tests',
+  ],
+  package: [
+    'vp-check',
+    'theme-check',
+    'jde-drift',
+    'statecharts',
+    'ecosystem-build',
+    'ecosystem-api',
+    'unit-tests',
+    'build-studio',
+    'smoke-stacks',
+    'package-studio',
+  ],
+  'release-checks': [
+    'vp-check',
+    'theme-check',
+    'jde-drift',
+    'statecharts',
+    'ecosystem-build',
+    'ecosystem-api',
+    'unit-tests',
+    'mutation-changed',
+    'tier0-ast-mutation-changed',
+  ],
+  'ci-linux': [
+    'vp-check',
+    'theme-check',
+    'jde-drift',
+    'statecharts',
+    'ecosystem-build',
+    'ecosystem-api',
+    'unit-tests',
+    'build-studio',
+    'smoke-stacks',
+    'package-studio',
+    'ecosystem-verify-tarballs',
+    'mutation-changed',
+    'tier0-ast-mutation-changed',
+    'sim',
+    'build-player',
+    'smoke-player',
+    'browser-ltl-ci',
+  ],
+  'ci-windows': [
+    'vp-check',
+    'theme-check',
+    'jde-drift',
+    'statecharts',
+    'ecosystem-build',
+    'ecosystem-api',
+    'unit-tests',
+    'build-studio',
+    'smoke-stacks',
+    'package-studio',
+    'sim',
+    'build-player',
+    'smoke-player',
+    'browser-ltl-ci',
+  ],
+}
+
+function requireCatalogStep(catalog: Readonly<Record<string, CheckStep>>, id: string): CheckStep {
+  const step = catalog[id]
+  if (step === undefined) {
+    throw new Error(`Unknown check registry step "${id}"`)
+  }
+  return step
+}
+
+export function getProfileSteps(
+  profile: CheckProfileName,
+  root = resolve('.'),
+): readonly CheckStep[] {
+  const catalog = buildCheckCatalog(root)
+  return PROFILE_STEP_IDS[profile].map((id) => requireCatalogStep(catalog, id))
+}
+
+export function getReleaseSteps(root = resolve('.')): {
+  readonly checks: readonly CheckStep[]
+  readonly build: readonly CheckStep[]
+} {
+  const catalog = buildCheckCatalog(root)
+  return {
+    checks: getProfileSteps('release-checks', root),
+    build: [
+      requireCatalogStep(catalog, 'build-studio'),
+      requireCatalogStep(catalog, 'smoke-stacks'),
+      requireCatalogStep(catalog, 'package-studio'),
+    ],
+  }
+}
+
+function buildNodeEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const nodeOpts = [env.NODE_OPTIONS ?? '', '--no-experimental-webstorage'].join(' ').trim()
+  return { ...env, NO_COLOR: '1', NODE_OPTIONS: nodeOpts }
+}
+
+function runNodeChild(
+  args: readonly string[],
+  cwd: string,
+  stdio: 'inherit' | 'pipe' = 'inherit',
+): void {
+  const run = spawnSync(process.execPath, [...args], {
+    cwd,
+    env: buildNodeEnv(),
+    stdio,
+    encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
+  })
+  if (run.error !== undefined) {
+    throw run.error
+  }
+  if (run.status !== 0) {
+    const detail = stdio === 'pipe' ? `\n${run.stdout ?? ''}${run.stderr ?? ''}` : ''
+    throw new Error(`Command failed (${args.join(' ')}, exit ${run.status})${detail}`)
+  }
+}
+
+export function runThemeCheck(root = resolve('.')): void {
+  const kento = kentoBin(root)
+  for (const subArgs of KENTO_THEME_SUBCOMMANDS) {
+    runNodeChild([kento, ...subArgs], root)
+  }
+}
+
+export function runEcosystemBuild(root = resolve('.')): void {
+  const vp = vpBin(root)
+  for (const pkgRel of ECOSYSTEM_BUILD_PACKAGES) {
+    runNodeChild([vp, 'pack'], join(root, pkgRel))
+  }
+}
+
+/** Builds `apps/studio/dist/` once and writes its immutable SHA-256 digest manifest. */
+export function buildStudioWithDigest(root = resolve('.')): DistDigestManifest {
+  const vp = vpBin(root)
+  const studioDir = join(root, 'apps', 'studio')
+  runNodeChild([vp, 'build'], studioDir)
+  const manifest = writeDistDigest(root, join(studioDir, 'dist'), 'studio')
+  process.stdout.write(
+    `ok  built apps/studio/dist (${manifest.fileCount} files, sha256:${manifest.digest.slice(0, 12)})\n`,
+  )
+  return manifest
+}
+
+export function executeCheckStep(step: CheckStep, root = resolve('.')): void {
+  process.stdout.write(`\n==> [${step.id}] ${step.label}\n`)
+  runNodeChild(step.args, step.cwd ?? root)
+}
+
+export function executeProfile(profile: CheckProfileName, root = resolve('.')): void {
+  for (const step of getProfileSteps(profile, root)) {
+    executeCheckStep(step, root)
+  }
+}
+
+function runCompositeStep(stepName: string, root: string): void {
+  switch (stepName) {
+    case 'theme-check':
+      runThemeCheck(root)
+      return
+    case 'ecosystem-build':
+      runEcosystemBuild(root)
+      return
+    case 'build-studio':
+      buildStudioWithDigest(root)
+      return
+    default: {
+      const step = buildCheckCatalog(root)[stepName]
+      if (step === undefined) {
+        throw new Error(`Unknown check-registry step "${stepName}"`)
+      }
+      executeCheckStep(step, root)
+    }
+  }
+}
+
+function main(): void {
+  const root = resolve('.')
+  const profileFlag = process.argv.find((arg) => arg.startsWith('--profile='))
+  const stepFlag = process.argv.find((arg) => arg.startsWith('--step='))
+  if (stepFlag !== undefined) {
+    runCompositeStep(stepFlag.slice('--step='.length), root)
+    return
+  }
+  if (profileFlag !== undefined) {
+    const profile = profileFlag.slice('--profile='.length) as CheckProfileName
+    if (!(profile in PROFILE_STEP_IDS)) {
+      throw new Error(
+        `Unknown check-registry profile "${profile}". Expected one of: ${Object.keys(PROFILE_STEP_IDS).join(', ')}`,
+      )
+    }
+    executeProfile(profile, root)
+    return
+  }
+  if (process.argv.includes('--list')) {
+    for (const [profile, ids] of Object.entries(PROFILE_STEP_IDS)) {
+      process.stdout.write(`${profile}: ${ids.join(', ')}\n`)
+    }
+    return
+  }
+  throw new Error('Usage: node scripts/check-registry.ts --profile=<name> | --step=<name> | --list')
+}
+
+if (import.meta.main) {
+  try {
+    main()
+  } catch (caught: unknown) {
+    const detail = caught instanceof Error ? (caught.stack ?? caught.message) : String(caught)
+    process.stderr.write(`${detail}\n`)
+    process.exit(1)
+  }
+}

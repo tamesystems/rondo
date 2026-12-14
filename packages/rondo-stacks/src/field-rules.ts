@@ -138,8 +138,9 @@ export function validateValue(
       return numIssue
     }
   }
-  return (
-    validateMaxLengthRule(rule, rawText, trimmed, severity) ??
-    validatePatternRule(rule, trimmed, severity)
-  )
+  const maxLenIssue = validateMaxLengthRule(rule, rawText, trimmed, severity)
+  if (maxLenIssue !== undefined) {
+    return maxLenIssue
+  }
+  return validatePatternRule(rule, trimmed, severity)
 }

@@ -1181,5 +1181,7 @@ describe('Verifiability Phase 1 — Boundary Safety Fixes', () => {
       }),
       { numRuns: 100, seed: 2026 },
     )
+    expect(canonicalKeyScalar({ nested: 1 }, { uppercase: true })).toBeUndefined()
+    expect(canonicalKeyScalar(Number.NaN, { uppercase: true })).toBeUndefined()
   })
 })

@@ -64,9 +64,6 @@ export function parseDecimalNumber(
 
 /** Rounds IEEE-754 binary noise (e.g. `0.1 + 0.2`) to clean decimal precision up to 10 fractional digits. */
 export function normalizeDecimal(value: number): number {
-  if (!Number.isFinite(value)) {
-    return value
-  }
   const rounded = Math.round(value * DECIMAL_SCALE_FACTOR) / DECIMAL_SCALE_FACTOR
   return Object.is(rounded, -0) ? 0 : rounded
 }

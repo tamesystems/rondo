@@ -256,31 +256,39 @@ function isRowAtBaseline(
   return checkedDelta
 }
 
+interface RowBatchAccumulator {
+  matchedCount: number
+  unchangedBaselineCount: number
+  hadInvalidKey: boolean
+  readonly diffs: CompareRowDiff[]
+}
+
 function compareSingleExpectedRow(
   row: Readonly<Record<string, unknown>>,
   keys: readonly string[],
   expectations: readonly CompareFieldExpectation[],
   freshIndex: ReadonlyMap<string, Readonly<Record<string, unknown>>>,
   baselineIndex: ReadonlyMap<string, Readonly<Record<string, unknown>>>,
-  diffs: CompareRowDiff[],
-): 'matched' | 'unchanged-baseline' | 'invalid-key' | undefined {
+  acc: RowBatchAccumulator,
+): void {
   const key = buildRowIdentityKey(row, keys)
   if (key === undefined) {
-    diffs.push({
+    acc.diffs.push({
       key: '(missing)',
       kind: 'invalid-key',
       message: `Staged row is missing identity key field(s): ${keys.join(', ')}.`,
     })
-    return 'invalid-key'
+    acc.hadInvalidKey = true
+    return
   }
   const freshRow = freshIndex.get(key)
   if (freshRow === undefined) {
-    diffs.push({
+    acc.diffs.push({
       key,
       kind: 'missing',
       message: `Row "${key}" was not found in live JD Edwards data.`,
     })
-    return undefined
+    return
   }
   const baselineRow = baselineIndex.get(key)
   let rowOk = true
@@ -288,7 +296,7 @@ function compareSingleExpectedRow(
     const check = evaluateFieldExpectation(exp, row, freshRow, baselineRow)
     if (!check.ok) {
       rowOk = false
-      diffs.push({
+      acc.diffs.push({
         key,
         kind: 'mismatch',
         field: exp.field,
@@ -299,9 +307,12 @@ function compareSingleExpectedRow(
     }
   }
   if (rowOk) {
-    return 'matched'
+    acc.matchedCount += 1
+    return
   }
-  return isRowAtBaseline(freshRow, baselineRow, expectations) ? 'unchanged-baseline' : undefined
+  if (isRowAtBaseline(freshRow, baselineRow, expectations)) {
+    acc.unchangedBaselineCount += 1
+  }
 }
 
 function makeInconclusiveCompareResult(
@@ -328,49 +339,39 @@ function compareRowBatch(
   freshIndex: ReadonlyMap<string, Readonly<Record<string, unknown>>>,
   baselineIndex: ReadonlyMap<string, Readonly<Record<string, unknown>>>,
 ): CompareRowsResult {
-  const diffs: CompareRowDiff[] = []
-  let matchedCount = 0
-  let unchangedBaselineCount = 0
-  let hadInvalidKey = false
-
-  for (const row of stagedOrAttempted) {
-    const outcome = compareSingleExpectedRow(
-      row,
-      keys,
-      expectations,
-      freshIndex,
-      baselineIndex,
-      diffs,
-    )
-    if (outcome === 'matched') {
-      matchedCount += 1
-    } else if (outcome === 'unchanged-baseline') {
-      unchangedBaselineCount += 1
-    } else if (outcome === 'invalid-key') {
-      hadInvalidKey = true
-    }
+  const acc: RowBatchAccumulator = {
+    matchedCount: 0,
+    unchangedBaselineCount: 0,
+    hadInvalidKey: false,
+    diffs: [],
   }
 
-  if (diffs.length === 0) {
+  for (const row of stagedOrAttempted) {
+    compareSingleExpectedRow(row, keys, expectations, freshIndex, baselineIndex, acc)
+  }
+
+  if (acc.diffs.length === 0) {
     return {
       status: 'fresh',
-      matchedCount,
-      unchangedBaselineCount,
+      matchedCount: acc.matchedCount,
+      unchangedBaselineCount: acc.unchangedBaselineCount,
       totalExpected: stagedOrAttempted.length,
       truncated: false,
       diffs: [],
-      summary: `Verified ${matchedCount} of ${stagedOrAttempted.length} row(s) against live JD Edwards data.`,
+      summary: `Verified ${acc.matchedCount} of ${stagedOrAttempted.length} row(s) against live JD Edwards data.`,
     }
   }
 
   return {
-    status: hadInvalidKey ? 'inconclusive' : 'drifted',
-    matchedCount,
-    unchangedBaselineCount,
+    status: acc.hadInvalidKey ? 'inconclusive' : 'drifted',
+    matchedCount: acc.matchedCount,
+    unchangedBaselineCount: acc.unchangedBaselineCount,
     totalExpected: stagedOrAttempted.length,
     truncated: false,
-    diffs,
-    summary: diffs[0]?.message ?? `${diffs.length} difference(s) detected against live JD Edwards.`,
+    diffs: acc.diffs,
+    summary:
+      acc.diffs[0]?.message ??
+      `${acc.diffs.length} difference(s) detected against live JD Edwards.`,
   }
 }
 

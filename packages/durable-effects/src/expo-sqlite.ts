@@ -1,6 +1,6 @@
+import { SerialQueue } from './async-mutex.ts'
 import { CheckpointWriteError, isAttemptConflictError, isCheckpointWriteError } from './errors.ts'
 import {
-  SerialQueue,
   assertCanClearRecord,
   assertValidScopeKey,
   computeClaimRecord,

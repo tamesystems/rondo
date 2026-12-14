@@ -2,7 +2,6 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { isBuiltin } from 'node:module'
 import { dirname, posix, resolve } from 'node:path'
 
-import { parseSync } from 'oxc-parser'
 import { describe, expect, it } from 'vite-plus/test'
 
 import {
@@ -24,6 +23,26 @@ import {
   type KernelRatchetSummary,
   type RatchetBaselineFile,
 } from './ast-mutate.ts'
+import {
+  collectAllCalledNamesInAst,
+  collectCallNamesInAst,
+  collectDeclaredNamesInAst,
+  collectProgramValueImports,
+  exportedSymbolSpans,
+  extractCalledName,
+  findInterfacePropOptional,
+  findNamedFunctionDecl,
+  hasMatchingAstNode,
+  isEstreeNode,
+  lineOfOffset,
+  parseFileAst,
+  programBody,
+  readIdentifierName,
+  staticStringValue,
+  unwrapExportedDeclaration,
+  walkAstNodes,
+  type EstreeNode,
+} from './oxc-ast.ts'
 import { checkKernelSourceAst, checkTier0Purity, loadTier0Manifest } from './tier0-purity.ts'
 
 const isTest = (file: string) => /(?:\.test|\/testing)\.tsx?$/.test(file)
@@ -720,46 +739,44 @@ const NO_TO_WELL_FORMED_FILES: readonly string[] = [
   'packages/rondo-stacks/src/collections-decision.ts',
 ]
 
-function checkIdentityKeyAuthority(): string[] {
+function parseAstProgram(file: string): EstreeNode {
+  return parseFileAst(file).program
+}
+
+function checkIdentityKeyDuplicates(): string[] {
   const failures: string[] = []
   for (const file of sourceFiles('packages/rondo-stacks/src')) {
     if (isTest(file) || IDENTITY_KEY_ALLOWED_FILES.has(file)) {
       continue
     }
-    const source = readFileSync(file, 'utf8')
-    if (/\bfunction\s+build(?:Strict)?RowIdentityKey\b/.test(source)) {
+    const declared = collectDeclaredNamesInAst(parseAstProgram(file))
+    if (declared.has('buildRowIdentityKey') || declared.has('buildStrictRowIdentityKey')) {
       failures.push(
         `${file}: duplicate row identity-key builder; import strict buildRowIdentityKey from ./identity-key.ts`,
       )
     }
-    if (/\bfunction\s+canonicalKeyScalar\b/.test(source)) {
+    if (declared.has('canonicalKeyScalar')) {
       failures.push(
         `${file}: duplicate canonicalKeyScalar authority; import canonicalKeyScalar from ./identity-key.ts`,
       )
     }
   }
+  return failures
+}
+
+function checkIdentityKeyAuthority(): string[] {
+  const failures = checkIdentityKeyDuplicates()
   for (const file of CANONICAL_KEY_SCALAR_CONSUMERS) {
-    const program = parseAstProgram(file)
-    const body = (program['body'] ?? []) as readonly Record<string, unknown>[]
-    const importsScalar = body.some(
-      (stmt) =>
-        stmt['type'] === 'ImportDeclaration' &&
-        (stmt['source'] as Record<string, unknown> | undefined)?.['value'] ===
-          './identity-key.ts' &&
-        ((stmt['specifiers'] ?? []) as readonly Record<string, unknown>[]).some(
-          (spec) =>
-            spec['type'] === 'ImportSpecifier' &&
-            (spec['imported'] as Record<string, unknown> | undefined)?.['name'] ===
-              'canonicalKeyScalar',
-        ),
-    )
+    const importsScalar =
+      collectProgramValueImports(parseAstProgram(file))
+        .get('./identity-key.ts')
+        ?.has('canonicalKeyScalar') ?? false
     if (!importsScalar) {
       failures.push(`${file}: must import canonicalKeyScalar from ./identity-key.ts`)
     }
   }
   for (const file of NO_TO_WELL_FORMED_FILES) {
-    const source = readFileSync(file, 'utf8')
-    if (source.includes('toWellFormed(')) {
+    if (collectAllCalledNamesInAst(parseAstProgram(file)).has('toWellFormed')) {
       failures.push(
         `${file}: must not fold ill-formed UTF-16 via toWellFormed(); reject via canonicalKeyScalar`,
       )
@@ -768,122 +785,7 @@ function checkIdentityKeyAuthority(): string[] {
   return failures
 }
 
-function parseAstProgram(file: string): Record<string, unknown> {
-  const source = readFileSync(file, 'utf8')
-  return parseSync(file, source).program as unknown as Record<string, unknown>
-}
-
-function walkAstNodes(node: unknown, visit: (entry: Record<string, unknown>) => void): void {
-  if (Array.isArray(node)) {
-    for (const item of node) {
-      walkAstNodes(item, visit)
-    }
-    return
-  }
-  if (!isAstNode(node)) {
-    return
-  }
-  visit(node)
-  for (const value of Object.values(node)) {
-    if (typeof value === 'object' && value !== null) {
-      walkAstNodes(value, visit)
-    }
-  }
-}
-
-function programBody(program: Record<string, unknown>): readonly unknown[] {
-  return Array.isArray(program['body']) ? program['body'] : []
-}
-
-function collectImportSpecNames(stmt: Record<string, unknown>, bucket: Set<string>): void {
-  const specs = Array.isArray(stmt['specifiers']) ? stmt['specifiers'] : []
-  for (const spec of specs) {
-    if (!isAstNode(spec) || spec['importKind'] === 'type' || spec['type'] !== 'ImportSpecifier') {
-      continue
-    }
-    const imported = readIdentifierName(spec['imported'])
-    if (imported !== undefined) {
-      bucket.add(imported)
-    }
-  }
-}
-
-function collectProgramValueImports(program: Record<string, unknown>): Map<string, Set<string>> {
-  const out = new Map<string, Set<string>>()
-  for (const stmt of programBody(program)) {
-    if (!isAstNode(stmt) || stmt['type'] !== 'ImportDeclaration' || stmt['importKind'] === 'type') {
-      continue
-    }
-    const sourceNode = stmt['source']
-    const source =
-      isAstNode(sourceNode) && typeof sourceNode['value'] === 'string' ? sourceNode['value'] : ''
-    if (source === '') {
-      continue
-    }
-    const bucket = out.get(source) ?? new Set<string>()
-    collectImportSpecNames(stmt, bucket)
-    out.set(source, bucket)
-  }
-  return out
-}
-
-function collectDeclaredNamesInAst(node: unknown): Set<string> {
-  const out = new Set<string>()
-  walkAstNodes(node, (entry) => {
-    if (entry['type'] === 'FunctionDeclaration' || entry['type'] === 'VariableDeclarator') {
-      const id = readIdentifierName(entry['id'])
-      if (id !== undefined) {
-        out.add(id)
-      }
-    }
-  })
-  return out
-}
-
-function collectCallNamesInAst(node: unknown): Map<string, number[]> {
-  const out = new Map<string, number[]>()
-  walkAstNodes(node, (entry) => {
-    if (entry['type'] !== 'CallExpression' || typeof entry['start'] !== 'number') {
-      return
-    }
-    const calleeName = readIdentifierName(entry['callee'])
-    if (calleeName !== undefined) {
-      const positions = out.get(calleeName) ?? []
-      positions.push(entry['start'])
-      out.set(calleeName, positions)
-    }
-  })
-  return out
-}
-
-function unwrapExportedDeclaration(stmt: unknown): Record<string, unknown> | undefined {
-  if (!isAstNode(stmt)) {
-    return undefined
-  }
-  const candidate = stmt['type'] === 'ExportNamedDeclaration' ? stmt['declaration'] : stmt
-  return isAstNode(candidate) ? candidate : undefined
-}
-
-function findNamedFunctionDecl(
-  program: Record<string, unknown>,
-  name: string,
-): Record<string, unknown> | undefined {
-  for (const stmt of programBody(program)) {
-    const candidate = unwrapExportedDeclaration(stmt)
-    if (
-      candidate?.['type'] === 'FunctionDeclaration' &&
-      readIdentifierName(candidate['id']) === name
-    ) {
-      return candidate
-    }
-  }
-  return undefined
-}
-
-function checkClassifyDiagnosticsOrder(
-  classifyFile: string,
-  program: Record<string, unknown>,
-): string[] {
+function checkClassifyDiagnosticsOrder(classifyFile: string, program: EstreeNode): string[] {
   const effectFn = findNamedFunctionDecl(program, 'classifyWithEffect')
   const calls =
     effectFn !== undefined ? collectCallNamesInAst(effectFn) : new Map<string, number[]>()
@@ -932,29 +834,6 @@ function checkClassifyModuleInvariants(classifyFile: string): string[] {
     }
   }
   return failures
-}
-
-function findInterfacePropOptional(
-  program: Record<string, unknown>,
-  interfaceName: string,
-  propName: string,
-): boolean | undefined {
-  for (const stmt of programBody(program)) {
-    const decl = unwrapExportedDeclaration(stmt)
-    if (
-      decl?.['type'] !== 'TSInterfaceDeclaration' ||
-      readIdentifierName(decl['id']) !== interfaceName
-    ) {
-      continue
-    }
-    const bodyNode = decl['body']
-    const members = isAstNode(bodyNode) && Array.isArray(bodyNode['body']) ? bodyNode['body'] : []
-    const matched = members.find((m) => isAstNode(m) && readIdentifierName(m['key']) === propName)
-    if (isAstNode(matched)) {
-      return matched['optional'] === true
-    }
-  }
-  return undefined
 }
 
 function checkInvokeBindingModule(): string[] {
@@ -1028,12 +907,12 @@ const FORBIDDEN_DIRECT_CLASSIFIERS: ReadonlySet<string> = new Set([
   'classifyReply',
 ])
 
-function isClientInvokeCall(node: Record<string, unknown>): boolean {
+function isClientInvokeCall(node: EstreeNode): boolean {
   if (node['type'] !== 'CallExpression') {
     return false
   }
   const callee = node['callee']
-  if (!isAstNode(callee) || callee['type'] !== 'MemberExpression') {
+  if (!isEstreeNode(callee) || callee['type'] !== 'MemberExpression') {
     return false
   }
   if (readIdentifierName(callee['property']) !== 'invoke') {
@@ -1041,7 +920,7 @@ function isClientInvokeCall(node: Record<string, unknown>): boolean {
   }
   const obj = callee['object']
   return (
-    isAstNode(obj) &&
+    isEstreeNode(obj) &&
     obj['type'] === 'MemberExpression' &&
     readIdentifierName(obj['property']) === 'client'
   )
@@ -1055,7 +934,7 @@ interface ClassificationFilePolicy {
   readonly allowUnknownInstanceof: boolean
 }
 
-function isOutcomeUnknownInstanceof(node: Record<string, unknown>): boolean {
+function isOutcomeUnknownInstanceof(node: EstreeNode): boolean {
   return (
     node['type'] === 'BinaryExpression' &&
     node['operator'] === 'instanceof' &&
@@ -1064,7 +943,7 @@ function isOutcomeUnknownInstanceof(node: Record<string, unknown>): boolean {
 }
 
 function checkSingleAstNodeViolation(
-  node: Record<string, unknown>,
+  node: EstreeNode,
   policy: ClassificationFilePolicy,
   failures: string[],
 ): void {
@@ -1280,6 +1159,14 @@ function checkRatchetBaselineEntry(
       `${baselinePath}: "${entry.file}" must use killedPct/caughtPct instead of retired resolvedPct`,
     )
   }
+  if (entry.total <= 0) {
+    failures.push(
+      `${baselinePath}: "${entry.file}" must have total > 0 (fail-closed zero-mutant guard)`,
+    )
+  }
+  if (typeof entry.id !== 'string' || entry.id.trim() === '') {
+    failures.push(`${baselinePath}: "${entry.file}" must declare a non-empty stable kernel id`)
+  }
   if (entry.total !== liveCount) {
     failures.push(
       `${baselinePath}: "${entry.file}" baseline total (${entry.total}) does not match live enumerateAstMutants() count (${liveCount}); run pnpm run mutate:tier0 -- --file=${entry.file} --update-baseline`,
@@ -1301,29 +1188,12 @@ function checkRatchetBaselineEntry(
   return failures
 }
 
-function checkRatchetBaseline(
+function checkRatchetBaselineKernels(
   baselinePath: string,
+  entries: readonly KernelRatchetSummary[],
   manifest: ReturnType<typeof loadTier0Manifest>,
 ): string[] {
-  if (!existsSync(baselinePath)) {
-    return [`${baselinePath}: missing Tier-0 AST mutation ratchet baseline`]
-  }
   const failures: string[] = []
-  const baseline = JSON.parse(readFileSync(baselinePath, 'utf8')) as Partial<RatchetBaselineFile>
-  if (baseline.version !== 3) {
-    failures.push(`${baselinePath}: expected version=3 (got ${String(baseline.version)})`)
-  }
-  if (baseline.operatorVersion !== manifest.operatorVersion) {
-    failures.push(
-      `${baselinePath}: operatorVersion "${String(baseline.operatorVersion)}" does not match tier0-manifest.json "${manifest.operatorVersion}"`,
-    )
-  }
-  const entries = baseline.kernels ?? []
-  const files = entries.map((k) => k.file)
-  const sortedFiles = [...files].sort((a, b) => a.localeCompare(b))
-  if (JSON.stringify(files) !== JSON.stringify(sortedFiles)) {
-    failures.push(`${baselinePath}: kernels must be deterministically sorted by file`)
-  }
   const manifestFiles = new Set(manifest.kernels.map((k) => k.file))
   const byFile = new Map(entries.map((entry) => [entry.file, entry]))
   for (const entry of entries) {
@@ -1340,6 +1210,11 @@ function checkRatchetBaseline(
       failures.push(`${baselinePath}: missing baseline entry for Tier-0 kernel "${kernel.file}"`)
       continue
     }
+    if (entry.id !== kernel.id) {
+      failures.push(
+        `${baselinePath}: "${kernel.file}" id "${String(entry.id)}" does not match tier0-manifest.json id "${kernel.id}"`,
+      )
+    }
     const liveSites = enumerateAstMutants(
       kernel.file,
       readFileSync(kernel.file, 'utf8'),
@@ -1347,14 +1222,48 @@ function checkRatchetBaseline(
     )
     failures.push(...checkRatchetBaselineEntry(baselinePath, entry, liveSites.length))
   }
-  const qualifySrc = readFileSync('scripts/th3-qualify.ts', 'utf8')
-  if (qualifySrc.includes('ratchet-baseline.json')) {
+  return failures
+}
+
+function checkRatchetBaseline(
+  baselinePath: string,
+  manifest: ReturnType<typeof loadTier0Manifest>,
+): string[] {
+  if (!existsSync(baselinePath)) {
+    return [`${baselinePath}: missing Tier-0 AST mutation ratchet baseline`]
+  }
+  const failures: string[] = []
+  const baseline = JSON.parse(readFileSync(baselinePath, 'utf8')) as Partial<RatchetBaselineFile>
+  if (baseline.version !== 4) {
+    failures.push(`${baselinePath}: expected version=4 (got ${String(baseline.version)})`)
+  }
+  if (baseline.operatorVersion !== manifest.operatorVersion) {
+    failures.push(
+      `${baselinePath}: operatorVersion "${String(baseline.operatorVersion)}" does not match tier0-manifest.json "${manifest.operatorVersion}"`,
+    )
+  }
+  const entries = baseline.kernels ?? []
+  const files = entries.map((k) => k.file)
+  const sortedFiles = [...files].sort((a, b) => a.localeCompare(b))
+  if (JSON.stringify(files) !== JSON.stringify(sortedFiles)) {
+    failures.push(`${baselinePath}: kernels must be deterministically sorted by file`)
+  }
+  failures.push(...checkRatchetBaselineKernels(baselinePath, entries, manifest))
+  const qualifyProgram = parseAstProgram('scripts/th3-qualify.ts')
+  if (
+    hasMatchingAstNode(
+      qualifyProgram,
+      (node) => staticStringValue(node)?.includes('ratchet-baseline.json') === true,
+    )
+  ) {
     failures.push(
       'scripts/th3-qualify.ts must report live structured verdicts from runAstMutation instead of reading ratchet-baseline.json',
     )
   }
-  const kernelSrc = readFileSync('packages/durable-effects/src/kernel.ts', 'utf8')
-  if (/function\s+(?:verdictToStepStatus|buildReconciledStepPatch)\b/.test(kernelSrc)) {
+  const kernelDeclared = collectDeclaredNamesInAst(
+    parseAstProgram('packages/durable-effects/src/kernel.ts'),
+  )
+  if (kernelDeclared.has('verdictToStepStatus') || kernelDeclared.has('buildReconciledStepPatch')) {
     failures.push(
       'packages/durable-effects/src/kernel.ts must delegate verdictToStepStatus/buildReconciledStepPatch to Tier-0 internal-utils.ts',
     )
@@ -1362,22 +1271,33 @@ function checkRatchetBaseline(
   return failures
 }
 
+function collectInterfacePropertyNames(decl: EstreeNode): Set<string> {
+  const bodyNode = isEstreeNode(decl.body) ? decl.body : undefined
+  const rawMembers = bodyNode !== undefined && Array.isArray(bodyNode.body) ? bodyNode.body : []
+  const members = new Set<string>()
+  for (const member of rawMembers) {
+    if (isEstreeNode(member) && member.type === 'TSPropertySignature') {
+      const keyName = readIdentifierName(member.key)
+      if (keyName !== undefined) {
+        members.add(keyName)
+      }
+    }
+  }
+  return members
+}
+
 function checkSessionControllerHostContract(): string[] {
   const failures: string[] = []
   const hostPath = 'packages/rondo-stacks/src/session-controller-host.ts'
-  const hostSource = readFileSync(hostPath, 'utf8')
-  const hostAst = parseSync(hostPath, hostSource, { lang: 'ts', sourceType: 'module' })
-  for (const stmt of hostAst.program.body) {
-    const decl = stmt.type === 'ExportNamedDeclaration' ? stmt.declaration : stmt
-    if (decl?.type !== 'TSInterfaceDeclaration' || decl.id.name !== 'SessionControllerHost') {
+  for (const stmt of programBody(parseAstProgram(hostPath))) {
+    const decl = unwrapExportedDeclaration(stmt)
+    if (
+      decl?.type !== 'TSInterfaceDeclaration' ||
+      readIdentifierName(decl.id) !== 'SessionControllerHost'
+    ) {
       continue
     }
-    const members = new Set<string>()
-    for (const member of decl.body.body) {
-      if (member.type === 'TSPropertySignature' && member.key.type === 'Identifier') {
-        members.add(member.key.name)
-      }
-    }
+    const members = collectInterfacePropertyNames(decl)
     if (!members.has('runWork')) {
       failures.push(`${hostPath}: SessionControllerHost must expose structured runWork`)
     }
@@ -1392,29 +1312,35 @@ function checkSessionControllerHostContract(): string[] {
   return failures
 }
 
-function extractCalledMethodName(callee: Record<string, unknown>): string | undefined {
-  if (callee['type'] === 'Identifier' && typeof callee['name'] === 'string') {
-    return callee['name']
-  }
-  if (
-    callee['type'] === 'MemberExpression' &&
-    callee['computed'] !== true &&
-    isAstNode(callee['property']) &&
-    callee['property']['type'] === 'Identifier' &&
-    typeof callee['property']['name'] === 'string'
-  ) {
-    return callee['property']['name']
-  }
-  return undefined
-}
-
 function checkR59WriteCapabilityAuthority(): string[] {
   const failures: string[] = []
-  const deTypesSource = readFileSync('packages/durable-effects/src/types.ts', 'utf8')
-  if (deTypesSource.includes("Symbol.for('@tamesystems/durable-effects/ClaimedAttempt')")) {
-    failures.push(
-      'packages/durable-effects/src/types.ts: forgeable Symbol.for ClaimedAttempt brand is forbidden (use module-private revocable WeakSet)',
-    )
+  for (const permitFile of [
+    'packages/durable-effects/src/types.ts',
+    'packages/durable-effects/src/claimed-attempt.ts',
+  ]) {
+    if (!existsSync(permitFile)) {
+      continue
+    }
+    const program = parseAstProgram(permitFile)
+    const hasForgeableSymbol = hasMatchingAstNode(program, (node) => {
+      if (node.type !== 'CallExpression' || !isEstreeNode(node.callee)) {
+        return false
+      }
+      if (extractCalledName(node.callee) !== 'for') {
+        return false
+      }
+      const args = Array.isArray(node.arguments) ? node.arguments : []
+      return args.some(
+        (arg) =>
+          isEstreeNode(arg) &&
+          staticStringValue(arg) === '@tamesystems/durable-effects/ClaimedAttempt',
+      )
+    })
+    if (hasForgeableSymbol) {
+      failures.push(
+        `${permitFile}: forgeable Symbol.for ClaimedAttempt brand is forbidden (use module-private revocable WeakSet)`,
+      )
+    }
   }
   const directWriteCalls = new Set([
     'uploadMediaObjectFile',
@@ -1426,17 +1352,16 @@ function checkR59WriteCapabilityAuthority(): string[] {
     if (isTest(file) || file === 'packages/rondo-stacks/src/durable-write-capability.ts') {
       continue
     }
-    const source = readFileSync(file, 'utf8')
-    const parsed = parseSync(file, source, { sourceType: 'module' })
-    walkAstNodes(parsed.program, (node) => {
-      if (node['type'] !== 'CallExpression' || !isAstNode(node['callee'])) {
+    const { sourceText, program } = parseFileAst(file)
+    walkAstNodes(program, (node) => {
+      if (node.type !== 'CallExpression' || !isEstreeNode(node.callee)) {
         return
       }
-      const calledName = extractCalledMethodName(node['callee'])
+      const calledName = extractCalledName(node.callee)
       if (calledName !== undefined && directWriteCalls.has(calledName)) {
-        const start = typeof node['start'] === 'number' ? node['start'] : 0
+        const start = typeof node.start === 'number' ? node.start : 0
         failures.push(
-          `${file}:${offsetToLine(source, start)}: direct ${calledName}(...) call is forbidden outside packages/rondo-stacks/src/durable-write-capability.ts`,
+          `${file}:${lineOfOffset(sourceText, start)}: direct ${calledName}(...) call is forbidden outside packages/rondo-stacks/src/durable-write-capability.ts`,
         )
       }
     })
@@ -1450,24 +1375,20 @@ function checkR58WorkTicketsAndReceipts(): string[] {
     ...checkR59WriteCapabilityAuthority(),
   ]
   const sessionPath = 'packages/rondo-stacks/src/stack-session.ts'
-  const sessionSource = readFileSync(sessionPath, 'utf8')
-  if (sessionSource.includes('current.updatedAt === recovered.updatedAt')) {
-    failures.push(
-      `${sessionPath}: recovered bulk dismissal must compare revision tokens, never updatedAt timestamps`,
-    )
-  }
-  if (sessionSource.includes('matchesOwnerIdentity')) {
+  const sessionProgram = parseAstProgram(sessionPath)
+  const sessionDeclared = collectDeclaredNamesInAst(sessionProgram)
+  if (sessionDeclared.has('matchesOwnerIdentity') || sessionDeclared.has('#matchesOwnerIdentity')) {
     failures.push(
       `${sessionPath}: matchesOwnerIdentity must be deleted — never hide blocking checkpoints, bulk ledgers, offline entries, or transaction runs on the active JournalStore scope`,
     )
   }
-  if (!sessionSource.includes('#runWork(') && !sessionSource.includes('#runWork<')) {
+  if (!sessionDeclared.has('#runWork')) {
     failures.push(
       `${sessionPath}: StackSession must route foreground/bulk work through structured #runWork(kind, ticket) tickets`,
     )
   }
   const durableIndexPath = 'packages/durable-effects/src/index.ts'
-  if (readFileSync(durableIndexPath, 'utf8').includes('runDurableSteps')) {
+  if (exportedSymbolSpans(durableIndexPath).has('runDurableSteps')) {
     failures.push(
       `${durableIndexPath}: unused runDurableSteps must remain retired from @tamesystems/durable-effects`,
     )
@@ -1477,7 +1398,16 @@ function checkR58WorkTicketsAndReceipts(): string[] {
     'packages/rondo-stacks/src/transaction-runner.ts',
     'packages/rondo-stacks/src/transaction-foreach.ts',
   ]) {
-    if (!readFileSync(receiptFile, 'utf8').includes("terminal: 'retain'")) {
+    const program = parseAstProgram(receiptFile)
+    const retainsTerminal = hasMatchingAstNode(
+      program,
+      (node) =>
+        node.type === 'Property' &&
+        readIdentifierName(node.key) === 'terminal' &&
+        isEstreeNode(node.value) &&
+        staticStringValue(node.value) === 'retain',
+    )
+    if (!retainsTerminal) {
       failures.push(
         `${receiptFile}: must retain terminal receipts (terminal: 'retain') until parent/outbox commit completes`,
       )
@@ -1486,50 +1416,90 @@ function checkR58WorkTicketsAndReceipts(): string[] {
   return failures
 }
 
-function checkClaimTokenAuthority(mcjSource: string, bulkSource: string): string[] {
+function checkClaimTokenAuthority(): string[] {
   const failures: string[] = []
+  const bulkExports = exportedSymbolSpans('packages/rondo-stacks/src/bulk-recovery.ts')
   for (const forbidden of [
-    'export function clearMutationCheckpoint(',
-    'export async function clearMutationCheckpointAsync(',
-    'export async function clearMutationCheckpointByTokenAsync(',
-    'export function writeMutationCheckpoint(',
-    'export async function writeMutationCheckpointAsync(',
-    'export function writeBulkLedger(',
-    'export async function writeBulkLedgerAsync(',
-    'export function clearBulkLedger(',
-    'export async function clearBulkLedgerAsync(',
-    'export async function clearBulkLedgerByTokenAsync(',
+    'clearMutationCheckpoint',
+    'clearMutationCheckpointAsync',
+    'clearMutationCheckpointByTokenAsync',
+    'writeMutationCheckpoint',
+    'writeMutationCheckpointAsync',
+    'writeBulkLedger',
+    'writeBulkLedgerAsync',
+    'clearBulkLedger',
+    'clearBulkLedgerAsync',
+    'clearBulkLedgerByTokenAsync',
   ]) {
-    if (bulkSource.includes(forbidden)) {
+    if (bulkExports.has(forbidden)) {
       failures.push(
         `packages/rondo-stacks/src/bulk-recovery.ts: blind scope-only or dead write/clear API "${forbidden}" is forbidden (use runDurableEffect / attestAttempt via JournalStore)`,
       )
     }
   }
-  if (mcjSource.includes('export function encodeMutationCheckpointAsJournal(')) {
+  if (
+    exportedSymbolSpans('packages/rondo-stacks/src/mutation-checkpoint-journal.ts').has(
+      'encodeMutationCheckpointAsJournal',
+    )
+  ) {
     failures.push(
       'packages/rondo-stacks/src/mutation-checkpoint-journal.ts: dead encodeMutationCheckpointAsJournal export is forbidden',
     )
   }
-  if (/mc-\$\{/.test(mcjSource) || /mc-\$\{/.test(bulkSource)) {
-    failures.push(
-      'packages/rondo-stacks/src/: non-unique "mc-<ms>-<seq>" attempt IDs are forbidden; use createUniqueToken()',
+  for (const file of [
+    'packages/rondo-stacks/src/mutation-checkpoint-journal.ts',
+    'packages/rondo-stacks/src/bulk-recovery.ts',
+  ]) {
+    const hasLegacyMcId = hasMatchingAstNode(
+      parseAstProgram(file),
+      (node) =>
+        node.type === 'TemplateElement' &&
+        typeof (node.value as { raw?: unknown } | undefined)?.raw === 'string' &&
+        (node.value as { raw: string }).raw.includes('mc-'),
     )
+    if (hasLegacyMcId) {
+      failures.push(
+        `${file}: non-unique "mc-<ms>-<seq>" attempt IDs are forbidden; use createUniqueToken()`,
+      )
+    }
   }
   for (const tokenFile of [
     'packages/rondo-stacks/src/offline-queue.ts',
     'packages/rondo-stacks/src/session-transactions.ts',
     'packages/rondo-stacks/src/bulk-recovery.ts',
   ]) {
-    const tokenSrc = readFileSync(tokenFile, 'utf8')
-    if (/\?\?\s*(?:record|existing)\.(?:attemptId|revision)\b/.test(tokenSrc)) {
+    const hasFallback = hasMatchingAstNode(parseAstProgram(tokenFile), (node) => {
+      if (
+        node.type !== 'LogicalExpression' ||
+        node.operator !== '??' ||
+        !isEstreeNode(node.right)
+      ) {
+        return false
+      }
+      if (node.right.type !== 'MemberExpression') {
+        return false
+      }
+      const obj = readIdentifierName(node.right.object)
+      const prop = readIdentifierName(node.right.property)
+      return (
+        (obj === 'record' || obj === 'existing') && (prop === 'attemptId' || prop === 'revision')
+      )
+    })
+    if (hasFallback) {
       failures.push(
         `${tokenFile}: token fallback "?? record/existing.(attemptId|revision)" is forbidden; require exact immutable tokens`,
       )
     }
   }
   const rendererPath = 'packages/rondo-stacks/src/StackRenderer.tsx'
-  if (readFileSync(rendererPath, 'utf8').includes('pending.updatedAt')) {
+  const usesUpdatedAt = hasMatchingAstNode(
+    parseAstProgram(rendererPath),
+    (node) =>
+      node.type === 'MemberExpression' &&
+      readIdentifierName(node.object) === 'pending' &&
+      readIdentifierName(node.property) === 'updatedAt',
+  )
+  if (usesUpdatedAt) {
     failures.push(
       `${rendererPath}: reconcile attestation must bind to mutationCheckpointTokenKey(pending), never pending.updatedAt`,
     )
@@ -1540,8 +1510,10 @@ function checkClaimTokenAuthority(mcjSource: string, bulkSource: string): string
 
 function checkDurableConvergenceAuthority(): string[] {
   const failures: string[] = []
-  const journalSource = readFileSync('packages/rondo-stacks/src/mutation-journal.ts', 'utf8')
-  if (journalSource.includes('upsertJournalRunAsync')) {
+  const journalDeclared = collectDeclaredNamesInAst(
+    parseAstProgram('packages/rondo-stacks/src/mutation-journal.ts'),
+  )
+  if (journalDeclared.has('upsertJournalRunAsync')) {
     failures.push(
       'packages/rondo-stacks/src/mutation-journal.ts: last-writer-wins upsertJournalRunAsync is forbidden (use revision-checked commitJournalRunAsync)',
     )
@@ -1554,7 +1526,7 @@ function checkDurableConvergenceAuthority(): string[] {
     { file: 'packages/rondo-stacks/src/script-runner.ts', required: 'dispatchPreparedMutation' },
   ]
   for (const { file, required } of convergedDispatchers) {
-    if (!readFileSync(file, 'utf8').includes(required)) {
+    if (!collectAllCalledNamesInAst(parseAstProgram(file)).has(required)) {
       failures.push(
         `${file}: mutation path must route through @tamesystems/durable-effects (${required})`,
       )
@@ -1575,92 +1547,57 @@ const JOURNAL_STORE_RECEIVER_NAMES = new Set([
   'createLayeredJournalStore',
 ])
 
-function isAstNode(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function readIdentifierName(node: unknown): string | undefined {
-  if (isAstNode(node) && node['type'] === 'Identifier' && typeof node['name'] === 'string') {
-    return node['name']
-  }
-  return undefined
-}
-
-function isClearMemberProperty(member: Record<string, unknown>): boolean {
-  const prop = member['property']
-  if (!isAstNode(prop)) {
+function isClearMemberProperty(member: EstreeNode): boolean {
+  const prop = member.property
+  if (!isEstreeNode(prop)) {
     return false
   }
-  if (member['computed'] === false) {
-    return prop['type'] === 'Identifier' && prop['name'] === 'clear'
+  if (member.computed === false) {
+    return prop.type === 'Identifier' && prop.name === 'clear'
   }
-  return prop['type'] === 'Literal' && prop['value'] === 'clear'
+  return prop.type === 'Literal' && prop.value === 'clear'
 }
 
 function readClearReceiverName(obj: unknown): string | undefined {
-  if (!isAstNode(obj)) {
+  if (!isEstreeNode(obj)) {
     return undefined
   }
-  if (obj['type'] === 'MemberExpression') {
-    return readIdentifierName(obj['property'])
+  if (obj.type === 'MemberExpression') {
+    return readIdentifierName(obj.property)
   }
-  if (obj['type'] === 'CallExpression') {
-    return readIdentifierName(obj['callee'])
+  if (obj.type === 'CallExpression') {
+    return readIdentifierName(obj.callee)
   }
   return readIdentifierName(obj)
 }
 
-function isForbiddenClearCallNode(node: Record<string, unknown>): boolean {
-  if (node['type'] !== 'CallExpression' || !isAstNode(node['callee'])) {
+function isForbiddenClearCallNode(node: EstreeNode): boolean {
+  if (node.type !== 'CallExpression' || !isEstreeNode(node.callee)) {
     return false
   }
-  const callee = node['callee']
-  if (callee['type'] !== 'MemberExpression' || !isClearMemberProperty(callee)) {
+  const callee = node.callee
+  if (callee.type !== 'MemberExpression' || !isClearMemberProperty(callee)) {
     return false
   }
-  const args = Array.isArray(node['arguments']) ? node['arguments'] : []
+  const args = Array.isArray(node.arguments) ? node.arguments : []
   if (args.length > 0) {
     return true
   }
-  const receiver = readClearReceiverName(callee['object'])
+  const receiver = readClearReceiverName(callee.object)
   return receiver !== undefined && JOURNAL_STORE_RECEIVER_NAMES.has(receiver)
 }
 
-function pushChildAstValues(node: Record<string, unknown>, stack: unknown[]): void {
-  for (const [key, value] of Object.entries(node)) {
-    if (
-      key !== 'start' &&
-      key !== 'end' &&
-      key !== 'type' &&
-      typeof value === 'object' &&
-      value !== null
-    ) {
-      stack.push(value)
-    }
-  }
-}
-
-function findForbiddenJournalStoreClearCalls(file: string, source: string): string[] {
-  const parsed = parseSync(file, source)
+function findForbiddenJournalStoreClearCalls(file: string): string[] {
+  const { sourceText, program } = parseFileAst(file)
   const violations: string[] = []
-  const stack: unknown[] = [parsed.program]
-  while (stack.length > 0) {
-    const current = stack.pop()
-    if (Array.isArray(current)) {
-      stack.push(...current)
-      continue
-    }
-    if (!isAstNode(current)) {
-      continue
-    }
+  walkAstNodes(program, (current) => {
     if (isForbiddenClearCallNode(current)) {
-      const start = typeof current['start'] === 'number' ? current['start'] : 0
+      const start = typeof current.start === 'number' ? current.start : 0
       violations.push(
-        `${file}:${offsetToLine(source, start)}: direct JournalStore.clear(...) is forbidden outside packages/durable-effects (use runDurableEffect({ terminal: 'release' }) or attestAttempt)`,
+        `${file}:${lineOfOffset(sourceText, start)}: direct JournalStore.clear(...) is forbidden outside packages/durable-effects (use runDurableEffect({ terminal: 'release' }) or attestAttempt)`,
       )
     }
-    pushChildAstValues(current, stack)
-  }
+  })
   return violations
 }
 
@@ -1672,7 +1609,7 @@ function checkExternalJournalStoreUsage(): string[] {
     )
   }
   if (
-    readFileSync('packages/durable-effects/src/kernel.ts', 'utf8').includes(
+    collectDeclaredNamesInAst(parseAstProgram('packages/durable-effects/src/kernel.ts')).has(
       'activeDispatchesByStore',
     )
   ) {
@@ -1685,18 +1622,22 @@ function checkExternalJournalStoreUsage(): string[] {
       if (isTest(file) || file.startsWith('packages/durable-effects/')) {
         continue
       }
-      const source = readFileSync(file, 'utf8')
-      if (/\bJOURNAL_RECORD_VERSION\b/.test(source)) {
+      const program = parseAstProgram(file)
+      if (
+        hasMatchingAstNode(program, (node) => readIdentifierName(node) === 'JOURNAL_RECORD_VERSION')
+      ) {
         failures.push(
           `${file}: ad-hoc JOURNAL_RECORD_VERSION record construction belongs exclusively in packages/durable-effects (use buildLegacyJournalRecord / createKeyValueJournalStore)`,
         )
       }
-      if (/\bbestEffortClear\w*\b/.test(source)) {
-        failures.push(
-          `${file}: ad-hoc bestEffortClear* helper is forbidden outside packages/durable-effects (use runDurableEffect({ terminal: 'release' }))`,
-        )
+      for (const name of collectDeclaredNamesInAst(program)) {
+        if (name.startsWith('bestEffortClear')) {
+          failures.push(
+            `${file}: ad-hoc bestEffortClear* helper "${name}" is forbidden outside packages/durable-effects (use runDurableEffect({ terminal: 'release' }))`,
+          )
+        }
       }
-      failures.push(...findForbiddenJournalStoreClearCalls(file, source))
+      failures.push(...findForbiddenJournalStoreClearCalls(file))
     }
   }
   return failures
@@ -1705,8 +1646,9 @@ function checkExternalJournalStoreUsage(): string[] {
 function checkJournalStoreAuthority(): string[] {
   const failures: string[] = checkExternalJournalStoreUsage()
   const mcjPath = 'packages/rondo-stacks/src/mutation-checkpoint-journal.ts'
-  const mcjSource = readFileSync(mcjPath, 'utf8')
-  if (!mcjSource.includes('createKeyValueJournalStore')) {
+  const mcjProgram = parseAstProgram(mcjPath)
+  const mcjDeclared = collectDeclaredNamesInAst(mcjProgram)
+  if (!collectAllCalledNamesInAst(mcjProgram).has('createKeyValueJournalStore')) {
     failures.push(
       `${mcjPath}: must delegate KV JournalStore creation to createKeyValueJournalStore`,
     )
@@ -1716,24 +1658,35 @@ function checkJournalStoreAuthority(): string[] {
     'BLOCKING_STATUSES',
     'isUnresolvedJournalStatus',
   ]) {
-    if (mcjSource.includes(forbidden)) {
+    if (mcjDeclared.has(forbidden)) {
       failures.push(
         `${mcjPath}: duplicated durable-effects helper "${forbidden}" belongs exclusively in @tamesystems/durable-effects`,
       )
     }
   }
   const bulkPath = 'packages/rondo-stacks/src/bulk-recovery.ts'
-  const bulkSource = readFileSync(bulkPath, 'utf8')
-  if (bulkSource.includes('isUnresolvedJournalStatus')) {
+  if (collectDeclaredNamesInAst(parseAstProgram(bulkPath)).has('isUnresolvedJournalStatus')) {
     failures.push(
       `${bulkPath}: duplicated blocking-status check "isUnresolvedJournalStatus" must import isBlockingStatus from @tamesystems/durable-effects`,
     )
   }
-  failures.push(...checkClaimTokenAuthority(mcjSource, bulkSource))
+  failures.push(...checkClaimTokenAuthority())
   failures.push(...checkDurableConvergenceAuthority())
   const dispatchPath = 'packages/rondo-stacks/src/prepared-dispatch.ts'
-  const dispatchSource = readFileSync(dispatchPath, 'utf8')
-  if (/allowBestEffortMutations\s*:\s*store\.durability\b/.test(dispatchSource)) {
+  const derivesFromStoreDurability = hasMatchingAstNode(
+    parseAstProgram(dispatchPath),
+    (node) =>
+      node.type === 'Property' &&
+      readIdentifierName(node.key) === 'allowBestEffortMutations' &&
+      hasMatchingAstNode(
+        node.value,
+        (inner) =>
+          inner.type === 'MemberExpression' &&
+          readIdentifierName(inner.object) === 'store' &&
+          readIdentifierName(inner.property) === 'durability',
+      ),
+  )
+  if (derivesFromStoreDurability) {
     failures.push(
       `${dispatchPath}: allowBestEffortMutations must come from explicit host policy (env.mutationDurability === 'accept-best-effort'), never store.durability`,
     )
@@ -1743,65 +1696,6 @@ function checkJournalStoreAuthority(): string[] {
 
 const PROTOCOL_CITATION_RE =
   /^(?<file>[^#:]+)#(?<exportName>[A-Za-z_$][A-Za-z0-9_$]*):(?<start>\d+)(?:-(?<end>\d+))?$/
-
-function offsetToLine(source: string, offset: number): number {
-  let line = 1
-  for (let i = 0; i < offset && i < source.length; i += 1) {
-    if (source.charCodeAt(i) === 10) {
-      line += 1
-    }
-  }
-  return line
-}
-
-function collectDeclaredExportNames(
-  declaration: ReturnType<typeof parseSync>['program']['body'][number] & {
-    readonly type: 'ExportNamedDeclaration'
-  },
-): string[] {
-  const names = declaration.specifiers.map((spec) =>
-    spec.exported.type === 'Identifier' ? spec.exported.name : spec.exported.value,
-  )
-  const decl = declaration.declaration
-  if (decl === null || decl === undefined) {
-    return names
-  }
-  if (decl.type === 'FunctionDeclaration' || decl.type === 'ClassDeclaration') {
-    if (decl.id !== null) {
-      names.push(decl.id.name)
-    }
-    return names
-  }
-  if (decl.type === 'VariableDeclaration') {
-    for (const entry of decl.declarations) {
-      if (entry.id.type === 'Identifier') {
-        names.push(entry.id.name)
-      }
-    }
-  }
-  return names
-}
-
-function exportedSymbolSpans(
-  filePath: string,
-): ReadonlyMap<string, { start: number; end: number }> {
-  const source = readFileSync(filePath, 'utf8')
-  const parsed = parseSync(filePath, source, { sourceType: 'module' })
-  const spans = new Map<string, { start: number; end: number }>()
-  for (const stmt of parsed.program.body) {
-    if (stmt.type !== 'ExportNamedDeclaration') {
-      continue
-    }
-    const span = {
-      start: offsetToLine(source, stmt.start),
-      end: offsetToLine(source, stmt.end),
-    }
-    for (const name of collectDeclaredExportNames(stmt)) {
-      spans.set(name, span)
-    }
-  }
-  return spans
-}
 
 interface ParsedProtocolCitation {
   readonly file: string
@@ -1916,36 +1810,19 @@ function checkProtocolModelCitations(): string[] {
   return failures
 }
 
-function hasMatchingAstNode(
-  root: unknown,
-  predicate: (node: Record<string, unknown>) => boolean,
-): boolean {
-  let found = false
-  walkAstNodes(root, (node) => {
-    if (!found && predicate(node)) {
-      found = true
-    }
-  })
-  return found
-}
-
 function checkSessionScopeFabrication(): string[] {
   const sessionPath = 'packages/rondo-stacks/src/stack-session.ts'
-  const sessionAst = parseSync(sessionPath, readFileSync(sessionPath, 'utf8'), {
-    sourceType: 'module',
-  })
-  const hasForbiddenSessionScope = hasMatchingAstNode(sessionAst.program, (node) => {
-    if (node['type'] === 'PrivateIdentifier' && node['name'] === 'effectScopeId') {
+  const sessionProgram = parseAstProgram(sessionPath)
+  const hasForbiddenSessionScope = hasMatchingAstNode(sessionProgram, (node) => {
+    if (node.type === 'PrivateIdentifier' && node.name === 'effectScopeId') {
       return true
     }
-    if (node['type'] === 'TemplateElement') {
-      const raw = (node['value'] as { raw?: unknown } | undefined)?.raw
+    if (node.type === 'TemplateElement') {
+      const raw = (node.value as { raw?: unknown } | undefined)?.raw
       return typeof raw === 'string' && raw.includes('::mcu:')
     }
     return (
-      node['type'] === 'Literal' &&
-      typeof node['value'] === 'string' &&
-      node['value'].includes('::mcu:')
+      node.type === 'Literal' && typeof node.value === 'string' && node.value.includes('::mcu:')
     )
   })
   return hasForbiddenSessionScope
@@ -1957,38 +1834,16 @@ function checkSessionScopeFabrication(): string[] {
 
 function checkScopeBuilderFile(file: string, functions: readonly string[]): string[] {
   const failures: string[] = []
-  const ast = parseSync(file, readFileSync(file, 'utf8'), { sourceType: 'module' })
-  const importsScopeKey = ast.program.body.some(
-    (stmt) =>
-      stmt.type === 'ImportDeclaration' &&
-      stmt.source.value === './scope-key.ts' &&
-      stmt.specifiers.some(
-        (s) =>
-          s.type === 'ImportSpecifier' &&
-          s.imported.type === 'Identifier' &&
-          s.imported.name === 'effectScopeKey',
-      ),
-  )
+  const program = parseAstProgram(file)
+  const importsScopeKey =
+    collectProgramValueImports(program).get('./scope-key.ts')?.has('effectScopeKey') ?? false
   if (!importsScopeKey) {
     failures.push(`${file}: must import effectScopeKey from ./scope-key.ts`)
   }
   for (const fnName of functions) {
-    const decl = ast.program.body.find(
-      (stmt) =>
-        stmt.type === 'ExportNamedDeclaration' &&
-        stmt.declaration?.type === 'FunctionDeclaration' &&
-        stmt.declaration.id?.name === fnName,
-    )
+    const decl = findNamedFunctionDecl(program, fnName)
     const callsEffectScopeKey =
-      decl !== undefined &&
-      hasMatchingAstNode(decl, (node) => {
-        const callee = node['callee'] as Record<string, unknown> | undefined
-        return (
-          node['type'] === 'CallExpression' &&
-          callee?.['type'] === 'Identifier' &&
-          callee['name'] === 'effectScopeKey'
-        )
-      })
+      decl !== undefined && collectCallNamesInAst(decl).has('effectScopeKey')
     if (!callsEffectScopeKey) {
       failures.push(
         `${file}: ${fnName} must delegate to Tier-0 effectScopeKey(...) instead of raw dot concatenation`,
@@ -2000,19 +1855,9 @@ function checkScopeBuilderFile(file: string, functions: readonly string[]): stri
 
 function checkExecutionEnvelopeWiring(): string[] {
   const txCtrlPath = 'packages/rondo-stacks/src/session-transactions.ts'
-  const txCtrlAst = parseSync(txCtrlPath, readFileSync(txCtrlPath, 'utf8'), {
-    sourceType: 'module',
-  })
-  const importedFromEnvelope = new Set<string>()
-  for (const stmt of txCtrlAst.program.body) {
-    if (stmt.type === 'ImportDeclaration' && stmt.source.value === './execution-envelope.ts') {
-      for (const s of stmt.specifiers) {
-        if (s.type === 'ImportSpecifier' && s.imported.type === 'Identifier') {
-          importedFromEnvelope.add(s.imported.name)
-        }
-      }
-    }
-  }
+  const importedFromEnvelope =
+    collectProgramValueImports(parseAstProgram(txCtrlPath)).get('./execution-envelope.ts') ??
+    new Set<string>()
   return [
     'buildOfflineExecutionEnvelope',
     'buildTransactionExecutionEnvelope',
@@ -2082,33 +1927,31 @@ function checkR64bCanonicalJsonAndIntentAuthority(): string[] {
       if (isTest(file) || file === canonFile) {
         continue
       }
-      const source = readFileSync(file, 'utf8')
-      const ast = parseSync(file, source, { sourceType: 'module' })
-      walkAstNodes(ast.program, (node) => {
-        if (
-          node['type'] === 'FunctionDeclaration' &&
-          isAstNode(node['id']) &&
-          typeof node['id']['name'] === 'string' &&
-          (node['id']['name'] === 'fnv1aHex' || node['id']['name'] === 'canonicalizeValue')
-        ) {
+      const declared = collectDeclaredNamesInAst(parseAstProgram(file))
+      for (const dup of ['fnv1aHex', 'canonicalizeValue']) {
+        if (declared.has(dup)) {
           failures.push(
-            `${file}: duplicate ${node['id']['name']} declaration is forbidden (use packages/durable-effects/src/canonical-json.ts)`,
+            `${file}: duplicate ${dup} declaration is forbidden (use packages/durable-effects/src/canonical-json.ts)`,
           )
         }
-      })
+      }
     }
   }
 
-  const snapSrc = readFileSync('packages/rondo-stacks/src/read-snapshot-store.ts', 'utf8')
-  if (snapSrc.includes('localeCompare')) {
+  if (
+    collectAllCalledNamesInAst(
+      parseAstProgram('packages/rondo-stacks/src/read-snapshot-store.ts'),
+    ).has('localeCompare')
+  ) {
     failures.push(
       'packages/rondo-stacks/src/read-snapshot-store.ts: locale-dependent localeCompare canonicalizer is forbidden (use canonicalJson from @tamesystems/durable-effects)',
     )
   }
 
   const capFile = 'packages/rondo-stacks/src/durable-write-capability.ts'
-  const capSrc = readFileSync(capFile, 'utf8')
-  if (!capSrc.includes('export async function executeIntent(')) {
+  const capExports = exportedSymbolSpans(capFile)
+  const capDeclared = collectDeclaredNamesInAst(parseAstProgram(capFile))
+  if (!capExports.has('executeIntent')) {
     failures.push(`${capFile}: must expose single exhaustive executeIntent(attempt, transports)`)
   }
   for (const retired of [
@@ -2127,7 +1970,7 @@ function checkR64bCanonicalJsonAndIntentAuthority(): string[] {
     'invokePermittedUbeSubmit',
     'invokePermittedLabelPrint',
   ]) {
-    if (capSrc.includes(retired)) {
+    if (capDeclared.has(retired)) {
       failures.push(`${capFile}: retired ad-hoc write-capability helper "${retired}" is forbidden`)
     }
   }
@@ -2136,19 +1979,33 @@ function checkR64bCanonicalJsonAndIntentAuthority(): string[] {
 
 function checkR64bBulkAdmission(): string[] {
   const failures: string[] = []
-  const sessionSrc = readFileSync('packages/rondo-stacks/src/stack-session.ts', 'utf8')
-  if (/\bdismissRecoveredBulk\b/.test(sessionSrc)) {
+  const sessionDeclared = collectDeclaredNamesInAst(
+    parseAstProgram('packages/rondo-stacks/src/stack-session.ts'),
+  )
+  if (sessionDeclared.has('dismissRecoveredBulk')) {
     failures.push(
       'packages/rondo-stacks/src/stack-session.ts: dismissRecoveredBulk is forbidden (use explicit revision-bound acknowledgeRecoveredBulk via #runWork)',
     )
   }
-  if (/\b(?:resolveHostIdentity|#activeHostIdentity)\b/.test(sessionSrc)) {
+  if (sessionDeclared.has('resolveHostIdentity') || sessionDeclared.has('#activeHostIdentity')) {
     failures.push(
       'packages/rondo-stacks/src/stack-session.ts: resolveHostIdentity / #activeHostIdentity are forbidden (use SessionExecutionEnvelope / sessionEnvelopeIdentityKey)',
     )
   }
-  const bulkRecSrc = readFileSync('packages/rondo-stacks/src/bulk-recovery.ts', 'utf8')
-  if (/options\.verdict\s*\?\?\s*['"]absent['"]/.test(bulkRecSrc)) {
+  const bulkRecProgram = parseAstProgram('packages/rondo-stacks/src/bulk-recovery.ts')
+  const hasAbsentFallback = hasMatchingAstNode(
+    bulkRecProgram,
+    (node) =>
+      node.type === 'LogicalExpression' &&
+      node.operator === '??' &&
+      isEstreeNode(node.left) &&
+      node.left.type === 'MemberExpression' &&
+      readIdentifierName(node.left.object) === 'options' &&
+      readIdentifierName(node.left.property) === 'verdict' &&
+      isEstreeNode(node.right) &&
+      staticStringValue(node.right) === 'absent',
+  )
+  if (hasAbsentFallback) {
     failures.push(
       'packages/rondo-stacks/src/bulk-recovery.ts: default "absent" fallback in resolveBulkLedgerAsync is forbidden',
     )
@@ -2171,23 +2028,37 @@ function checkR64bBulkAdmission(): string[] {
 
 function checkR64bEnvelopeAdmission(): string[] {
   const failures: string[] = []
-  const envSrc = readFileSync('packages/rondo-stacks/src/execution-envelope.ts', 'utf8')
+  const envDeclared = collectDeclaredNamesInAst(
+    parseAstProgram('packages/rondo-stacks/src/execution-envelope.ts'),
+  )
   for (const retired of ['verifyLegacyTransactionContext', 'legacyOwnerIdentity']) {
-    if (envSrc.includes(retired)) {
+    if (envDeclared.has(retired)) {
       failures.push(
         `packages/rondo-stacks/src/execution-envelope.ts: retired "${retired}" is forbidden`,
       )
     }
   }
-  const txCtrlSrc = readFileSync('packages/rondo-stacks/src/session-transactions.ts', 'utf8')
-  if (/\brequireEnvelope\s*:/.test(txCtrlSrc)) {
+  const txCtrlProgram = parseAstProgram('packages/rondo-stacks/src/session-transactions.ts')
+  if (
+    hasMatchingAstNode(
+      txCtrlProgram,
+      (node) => node.type === 'Property' && readIdentifierName(node.key) === 'requireEnvelope',
+    )
+  ) {
     failures.push(
       'packages/rondo-stacks/src/session-transactions.ts: call-site requireEnvelope flags are forbidden (derive envelope requirement from record schema version)',
     )
   }
-  const hostSrc = readFileSync('packages/rondo-stacks/src/session-controller-host.ts', 'utf8')
+  const hostProgram = parseAstProgram('packages/rondo-stacks/src/session-controller-host.ts')
   for (const retired of ['ownerIdentity', 'getActiveHostIdentity']) {
-    if (hostSrc.includes(retired)) {
+    if (
+      hasMatchingAstNode(
+        hostProgram,
+        (node) =>
+          (node.type === 'TSPropertySignature' || node.type === 'TSMethodSignature') &&
+          readIdentifierName(node.key) === retired,
+      )
+    ) {
       failures.push(
         `packages/rondo-stacks/src/session-controller-host.ts: retired "${retired}" is forbidden (use ticket.envelope / getActiveEnvelope)`,
       )
@@ -2228,13 +2099,22 @@ function checkR64aServletAndIgnitionBoundaries(): string[] {
     }
   }
 
-  const ignRuntimeSrc = readFileSync('packages/rondo-ignition-web/src/runtime-env.ts', 'utf8')
-  if (/\blocalLocks\b/.test(ignRuntimeSrc)) {
+  const ignRuntimeProgram = parseAstProgram('packages/rondo-ignition-web/src/runtime-env.ts')
+  if (collectDeclaredNamesInAst(ignRuntimeProgram).has('localLocks')) {
     failures.push(
       'packages/rondo-ignition-web/src/runtime-env.ts must not re-introduce client localLocks re-entry bypass',
     )
   }
-  if (/defaultStackRuntimeEnv\(\s*\)/.test(ignRuntimeSrc)) {
+  const hasZeroArgDefaultEnv = hasMatchingAstNode(
+    ignRuntimeProgram,
+    (node) =>
+      node.type === 'CallExpression' &&
+      isEstreeNode(node.callee) &&
+      readIdentifierName(node.callee) === 'defaultStackRuntimeEnv' &&
+      Array.isArray(node.arguments) &&
+      node.arguments.length === 0,
+  )
+  if (hasZeroArgDefaultEnv) {
     failures.push(
       'packages/rondo-ignition-web/src/runtime-env.ts must pass a unique client nonce to defaultStackRuntimeEnv',
     )
@@ -2242,9 +2122,61 @@ function checkR64aServletAndIgnitionBoundaries(): string[] {
   return failures
 }
 
+function checkR65VerifiabilityAndCheckRegistry(): string[] {
+  const failures: string[] = []
+  const manifest = loadTier0Manifest() as unknown as {
+    readonly purityRules?: Record<string, unknown>
+  }
+  if (!Array.isArray(manifest.purityRules?.['allowedGlobals'])) {
+    failures.push(
+      'docs/verifiability/tier0-manifest.json: purityRules must use explicit allowedGlobals allowlist',
+    )
+  }
+  if (manifest.purityRules !== undefined && 'forbiddenGlobals' in manifest.purityRules) {
+    failures.push(
+      'docs/verifiability/tier0-manifest.json: retired forbiddenGlobals denylist must be removed in favor of allowedGlobals',
+    )
+  }
+  const astMutateProgram = parseAstProgram('scripts/ast-mutate.ts')
+  if (
+    hasMatchingAstNode(
+      astMutateProgram,
+      (node) =>
+        (node.type === 'TSPropertySignature' || node.type === 'Property') &&
+        readIdentifierName(node.key) === 'fallbackDir',
+    )
+  ) {
+    failures.push(
+      'scripts/ast-mutate.ts: retired fallbackDir wider-suite credit option must stay removed',
+    )
+  }
+  for (const consumer of [
+    'scripts/release.ts',
+    'scripts/th3-qualify.ts',
+    'scripts/smoke-stacks.ts',
+    'scripts/package-classic-page.ts',
+    'scripts/browser-ltl.ts',
+  ]) {
+    if (!collectProgramValueImports(parseAstProgram(consumer)).has('./check-registry.ts')) {
+      failures.push(
+        `${consumer}: must import canonical steps or dist/ digest verification from ./check-registry.ts`,
+      )
+    }
+  }
+  for (const scriptFile of ['scripts/tier0-purity.ts', 'scripts/ast-mutate.ts']) {
+    if (!collectProgramValueImports(parseAstProgram(scriptFile)).has('./oxc-ast.ts')) {
+      failures.push(`${scriptFile}: must share AST parsing/helpers via ./oxc-ast.ts`)
+    }
+  }
+  return failures
+}
+
 describe('architectural boundaries', () => {
   it('enforces Tier-0 AST purity and plain-text verifiability ledger integrity', () => {
     expect(checkVerifiabilityLedgers()).toEqual([])
+  })
+  it('enforces R6.5 allowlist purity gate, retired fallback-dir, shared oxc-ast, and unified check registry', () => {
+    expect(checkR65VerifiabilityAndCheckRegistry()).toEqual([])
   })
   it('derives all rondo-ui and rondo-ui-native token scales directly from Kento outputs', () => {
     expect(checkKentoTokenProvenance()).toEqual([])

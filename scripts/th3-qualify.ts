@@ -3,11 +3,13 @@ import { resolve } from 'node:path'
 
 import { gitAt } from '../packages/rondo-packager/src/index.ts'
 import { computeRatePct, runAstMutation, type AstMutateRunReport } from './ast-mutate.ts'
+import { buildCheckCatalog, buildStudioWithDigest, type CheckStep } from './check-registry.ts'
 import { checkTier0Purity, createValueDependencyGraph } from './tier0-purity.ts'
 
 // SQLite-TH3-inspired Continuous Verifiability Qualification Driver (`pnpm run qualify`).
 // Separates the fast Public PR Ratchet (`verify` + changed Tier-0 AST mutants) from exhaustive
-// Release Qualification (`--full` runs cold Tier-0 AST mutation + multi-seed DST + Chrome LTL).
+// Release Qualification (`--full` runs cold Tier-0 AST mutation + multi-seed DST + single Studio
+// build with immutable `dist/` digest verification + Chrome LTL).
 // Reports live structured runner verdicts directly (never re-reading committed baseline JSON).
 
 const ROOT = resolve('.')
@@ -19,11 +21,11 @@ interface StepResult {
   readonly detail: string
 }
 
-function runCommandStep(name: string, command: string, args: readonly string[]): StepResult {
+function runRegistryStep(step: CheckStep): StepResult {
   const start = Date.now()
   const nodeOpts = [process.env.NODE_OPTIONS ?? '', '--no-experimental-webstorage'].join(' ').trim()
-  const run = spawnSync(command, args, {
-    cwd: ROOT,
+  const run = spawnSync(process.execPath, [...step.args], {
+    cwd: step.cwd ?? ROOT,
     encoding: 'utf8',
     env: { ...process.env, NO_COLOR: '1', NODE_OPTIONS: nodeOpts },
     maxBuffer: 32 * 1024 * 1024,
@@ -33,9 +35,9 @@ function runCommandStep(name: string, command: string, args: readonly string[]):
   const output = `${run.stdout ?? ''}\n${run.stderr ?? ''}`.trim()
   const tailLine = output.split('\n').filter(Boolean).at(-1) ?? (ok ? 'ok' : `exit ${run.status}`)
   if (!ok) {
-    process.stderr.write(`\n[FAIL] ${name}:\n${output}\n`)
+    process.stderr.write(`\n[FAIL] ${step.id}:\n${output}\n`)
   }
-  return { name, ok, durationMs, detail: tailLine }
+  return { name: step.id, ok, durationMs, detail: tailLine }
 }
 
 function runPurityStep(): StepResult {
@@ -60,7 +62,7 @@ export function formatLiveMutationVerdictSummary(report: AstMutateRunReport): st
     ? `cold sweep${report.coldSweepReason !== undefined ? ` (${report.coldSweepReason})` : ''}`
     : report.mode
   if (report.summaries.length === 0) {
-    return `${report.selectedKernels.length}/${report.totalManifestKernels} Tier-0 kernels selected (${scopeTag}; 0 live mutation sites executed)`
+    return `${report.selectedKernels.length}/${report.totalManifestKernels} Tier-0 kernels selected (${scopeTag}; 0 executed, 0 cached)`
   }
   const total = report.summaries.reduce((sum, k) => sum + k.total, 0)
   const killed = report.summaries.reduce((sum, k) => sum + k.killed, 0)
@@ -71,7 +73,7 @@ export function formatLiveMutationVerdictSummary(report: AstMutateRunReport): st
   const inconclusive = report.summaries.reduce((sum, k) => sum + k.inconclusive, 0)
   const killedPct = computeRatePct(killed, total)
   const caughtPct = computeRatePct(killed + crashed, total)
-  return `${report.summaries.length}/${report.totalManifestKernels} Tier-0 kernels (${scopeTag}): ${killed}/${total} killed (${killedPct}% behavioral), ${crashed} crashed (${caughtPct}% caught), ${compileError} compile-err, ${survived} survived, ${timeout} timeout, ${inconclusive} inconclusive`
+  return `${report.summaries.length}/${report.totalManifestKernels} Tier-0 kernels (${scopeTag}; ${report.executedCount} executed, ${report.cachedCount} cached): ${killed}/${total} killed (${killedPct}% behavioral), ${crashed} crashed (${caughtPct}% caught), ${compileError} compile-err, ${survived} survived, ${timeout} timeout, ${inconclusive} inconclusive`
 }
 
 async function runMutationStep(full: boolean): Promise<{
@@ -102,22 +104,58 @@ async function runMutationStep(full: boolean): Promise<{
   }
 }
 
+function runBuildStudioStep(): StepResult {
+  const start = Date.now()
+  try {
+    const manifest = buildStudioWithDigest(ROOT)
+    return {
+      name: 'build-studio',
+      ok: true,
+      durationMs: Date.now() - start,
+      detail: `${manifest.fileCount} files (sha256:${manifest.digest.slice(0, 12)})`,
+    }
+  } catch (caught: unknown) {
+    const detail = caught instanceof Error ? caught.message : String(caught)
+    process.stderr.write(`\n[FAIL] build-studio:\n${detail}\n`)
+    return {
+      name: 'build-studio',
+      ok: false,
+      durationMs: Date.now() - start,
+      detail,
+    }
+  }
+}
+
+function requireStep(catalog: Readonly<Record<string, CheckStep>>, id: string): CheckStep {
+  const step = catalog[id]
+  if (step === undefined) {
+    throw new Error(`Missing required check-registry step "${id}"`)
+  }
+  return step
+}
+
 async function main(): Promise<void> {
   const full = process.argv.includes('--full')
   const git = gitAt(ROOT)
   const sha = git(['rev-parse', '--short', 'HEAD']) ?? 'unknown'
   const branch = git(['rev-parse', '--abbrev-ref', 'HEAD']) ?? 'unknown'
+  const catalog = buildCheckCatalog(ROOT)
 
   const steps: StepResult[] = [
     runPurityStep(),
-    runCommandStep('statechart-protocols', process.execPath, ['scripts/check-statecharts.ts']),
+    runRegistryStep(requireStep(catalog, 'statecharts')),
   ]
   const mutation = await runMutationStep(full)
   steps.push(mutation.step)
-  steps.push(runCommandStep('deterministic-simulation', 'pnpm', ['run', 'sim']))
+  steps.push(runRegistryStep(requireStep(catalog, 'sim')))
 
   if (full) {
-    steps.push(runCommandStep('browser-ltl-fuzzer', 'pnpm', ['run', 'fuzz:browser']))
+    const buildStep = runBuildStudioStep()
+    steps.push(buildStep)
+    if (buildStep.ok) {
+      steps.push(runRegistryStep(requireStep(catalog, 'smoke-stacks')))
+      steps.push(runRegistryStep(requireStep(catalog, 'browser-ltl')))
+    }
   }
 
   const allOk = steps.every((s) => s.ok)

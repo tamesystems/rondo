@@ -3,7 +3,12 @@ import fc from 'fast-check'
 import { describe, expect, it } from 'vite-plus/test'
 
 import { createMemoryStackRuntimeEnv, type MutationCheckpoint } from './bulk-recovery.ts'
-import { compareRows, evaluateReconcileEvidence, isTruncatedJdeReply } from './compare.ts'
+import {
+  compareRows,
+  evaluateReconcileEvidence,
+  extractRowsForCompare,
+  isTruncatedJdeReply,
+} from './compare.ts'
 import { lintStackSpec } from './lint.ts'
 import type { StackSpec } from './spec.ts'
 import { StackSession } from './stack-session.ts'
@@ -270,6 +275,117 @@ describe('Wave 2.2: Unified compare primitive (freshness guard + bounded read-ba
     }
     const findings = lintStackSpec(badSpec)
     expect(findings.some((f) => f.code === 'MUTATION_IN_FRESHNESS_CHECK')).toBe(true)
+  })
+
+  it('enforces depth caps, tolerance bounds, key validation, payload merging, and inconclusive summaries', () => {
+    // Array nesting depth cap in isTruncatedJdeReply (max depth 6).
+    const atDepth6 = [[[[[[{ moreRecords: true }]]]]]]
+    const beyondDepth6 = [[[[[[[{ moreRecords: true }]]]]]]]
+    expect(isTruncatedJdeReply(atDepth6)).toBe(true)
+    expect(isTruncatedJdeReply(beyondDepth6)).toBe(false)
+
+    // Non-numeric pre-write baseline fails delta expectation with explicit diagnostic.
+    const missingBaseline = compareRows([{ DOCO: '1', QTY: 5 }], [{ DOCO: '1', QTY: 15 }], {
+      keys: ['DOCO'],
+      baselineRows: [{ DOCO: '1', QTY: 'N/A' }],
+      expect: [{ field: 'QTY', mode: 'delta' }],
+    })
+    expect(missingBaseline.status).toBe('drifted')
+    expect(missingBaseline.diffs[0]?.message).toContain('has no numeric pre-write baseline')
+    expect(missingBaseline.summary).toBe(missingBaseline.diffs[0]?.message)
+
+    // lte / gte respect non-zero tolerance bounds in both directions.
+    expect(
+      compareRows([{ DOCO: '1', QTY: 10 }], [{ DOCO: '1', QTY: 10.4 }], {
+        keys: ['DOCO'],
+        expect: [{ field: 'QTY', mode: 'lte', tolerance: 0.5 }],
+      }).status,
+    ).toBe('fresh')
+    expect(
+      compareRows([{ DOCO: '1', QTY: 10 }], [{ DOCO: '1', QTY: 10.6 }], {
+        keys: ['DOCO'],
+        expect: [{ field: 'QTY', mode: 'lte', tolerance: 0.5 }],
+      }).status,
+    ).toBe('drifted')
+    expect(
+      compareRows([{ DOCO: '1', QTY: 10 }], [{ DOCO: '1', QTY: 9.6 }], {
+        keys: ['DOCO'],
+        expect: [{ field: 'QTY', mode: 'gte', tolerance: 0.5 }],
+      }).status,
+    ).toBe('fresh')
+    expect(
+      compareRows([{ DOCO: '1', QTY: 10 }], [{ DOCO: '1', QTY: 9.4 }], {
+        keys: ['DOCO'],
+        expect: [{ field: 'QTY', mode: 'gte', tolerance: 0.5 }],
+      }).status,
+    ).toBe('drifted')
+
+    // Empty identity key list is inconclusive rather than silently matching.
+    const emptyKeys = compareRows([], [], { keys: [] })
+    expect(emptyKeys.status).toBe('inconclusive')
+    expect(emptyKeys.diffs[0]?.kind).toBe('invalid-key')
+    expect(emptyKeys.summary).toContain('missing identity key')
+
+    // Duplicate fresh identity keys surface the exact colliding key in diffs and summary.
+    const dupKeys = compareRows([{ DOCO: '1' }], [{ DOCO: '9999' }, { DOCO: '9999' }], {
+      keys: ['DOCO'],
+    })
+    expect(dupKeys.status).toBe('inconclusive')
+    expect(dupKeys.diffs[0]?.kind).toBe('duplicate')
+    expect(dupKeys.diffs[0]?.key).toBe('9999')
+    expect(dupKeys.summary).toContain('"9999"')
+
+    // extractRowsForCompare normalizes `{ rows }`, single plain record, and non-record inputs.
+    expect(extractRowsForCompare({ rows: [{ id: '1' }, 'skip'] })).toEqual([{ id: '1' }])
+    expect(extractRowsForCompare({ id: '1' })).toEqual([{ id: '1' }])
+    expect(extractRowsForCompare(42)).toEqual([])
+
+    // Repeating mappedPayload rows inherit header fields from resolvedInputs.
+    const mergedRepeating = evaluateReconcileEvidence(
+      {
+        specId: 'repeat',
+        bindingKey: 'post',
+        orchestration: 'ORCH_POST',
+        label: 'Post',
+        inputsSummary: 'MCU=30',
+        resolvedInputs: { MCU: '30' },
+        mappedPayload: {
+          detailInputs: [
+            {
+              repeatingInputs: [{ inputs: [{ name: 'DOCO', value: '1001' }] }],
+            },
+          ],
+        },
+        status: 'uncertain',
+        message: 'Timeout',
+        updatedAt: 1,
+      },
+      { moreRecords: false },
+      [{ MCU: '30', DOCO: '1001' }],
+      { keys: ['MCU', 'DOCO'] },
+    )
+    expect(mergedRepeating.verdict).toBe('confirmed')
+    expect(mergedRepeating.matchedCount).toBe(1)
+
+    // Inconclusive compareRows result keeps the concise 'Ambiguous: ' prefix without match counts.
+    const inconclusiveEvidence = evaluateReconcileEvidence(
+      {
+        specId: 'inc',
+        bindingKey: 'post',
+        orchestration: 'ORCH_POST',
+        label: 'Post',
+        inputsSummary: 'DOCO=1001',
+        resolvedInputs: { DOCO: '1001' },
+        status: 'uncertain',
+        message: 'Timeout',
+        updatedAt: 1,
+      },
+      { moreRecords: false },
+      [{}],
+      { keys: ['DOCO'] },
+    )
+    expect(inconclusiveEvidence.verdict).toBe('ambiguous')
+    expect(inconclusiveEvidence.summary.startsWith('Ambiguous: ')).toBe(true)
   })
 })
 

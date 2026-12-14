@@ -211,9 +211,6 @@ export function summarizeReply(value: unknown): string {
       0,
     )
     const encoded = JSON.stringify(safe)
-    if (encoded === undefined) {
-      return `[${typeof value}]`
-    }
     if (encoded.length <= SUMMARY_MAX_CHARS) {
       return encoded
     }
@@ -322,9 +319,6 @@ function inspectRecordEntry(
 ): void {
   if (STATUS_FIELDS.has(key)) {
     inspectStatusField(key, part, domainException, state)
-    if (state.expired) {
-      return
-    }
   }
   if (key === 'jde__simpleMessage') {
     inspectSimpleMessage(part, state)
@@ -359,18 +353,12 @@ function inspectRecordNode(
   if (typeof rootErrorCode === 'string' && rootErrorCode.trim() !== '') {
     state.domainCode = rootErrorCode.trim()
   }
-  for (const key in record) {
-    if (!Object.hasOwn(record, key)) {
-      continue
-    }
+  for (const key of Object.keys(record)) {
     if (--state.budget < 0) {
       state.invalid = true
       return
     }
     inspectRecordEntry(key, ownField(record, key), node, domainException, work, state)
-    if (state.expired) {
-      return
-    }
   }
 }
 

@@ -53,14 +53,14 @@ export {
   type TerminalRecordPolicy,
 } from './kernel.ts'
 
+export { consumeClaimedAttempt, isClaimedAttempt } from './claimed-attempt.ts'
+
 export {
   JOURNAL_RECORD_VERSION,
   buildLegacyJournalRecord,
   buildQuarantinedRecord,
-  consumeClaimedAttempt,
   decodeJournalRecord,
   encodeJournalRecord,
-  isClaimedAttempt,
   type AttemptToken,
   type ClaimRequest,
   type ClaimedAttempt,

@@ -1,3 +1,4 @@
+import { KeyedMutex } from './async-mutex.ts'
 import {
   CheckpointWriteError,
   isAttemptConflictError,
@@ -5,7 +6,6 @@ import {
   isDurabilityPolicyError,
 } from './errors.ts'
 import {
-  KeyedMutex,
   assertCanClearRecord,
   assertValidScopeKey,
   computeClaimRecord,

@@ -219,7 +219,7 @@
       "packages/durable-effects/src/kernel.ts#reconcileAttempt:659-677",
       "packages/durable-effects/src/kernel.ts#attestAttempt:706-777"
     ],
-    "canQuarantine": "packages/durable-effects/src/types.ts#decodeJournalRecord:527-556",
+    "canQuarantine": "packages/durable-effects/src/types.ts#decodeJournalRecord:462-491",
     "canClearQuarantined": [
       "packages/durable-effects/src/kernel.ts#attestAttempt:706-777",
       "packages/durable-effects/src/internal-utils.ts#assertCanClearRecord:364-393"
@@ -248,7 +248,7 @@
     "reconcileConfirmed": "packages/durable-effects/src/kernel.ts#reconcileAttempt:659-677",
     "reconcileAbsent": "packages/durable-effects/src/kernel.ts#reconcileAttempt:659-677",
     "reconcileUnknown": "packages/durable-effects/src/kernel.ts#reconcileAttempt:659-677",
-    "quarantineRecord": "packages/durable-effects/src/types.ts#buildQuarantinedRecord:424-443",
+    "quarantineRecord": "packages/durable-effects/src/types.ts#buildQuarantinedRecord:359-378",
     "clearRecord": "packages/durable-effects/src/internal-utils.ts#assertCanClearRecord:364-393"
   },
   "rules": [

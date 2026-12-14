@@ -1,6 +1,7 @@
 import { resolve } from 'node:path'
 
 import { runInHeadlessE1Shell } from '../packages/rondo-packager/src/index.ts'
+import { verifyDistDigest } from './check-registry.ts'
 import {
   always,
   alwaysImpliesEventually,
@@ -44,6 +45,7 @@ function readStringArg(flagPrefix: string, envKey: string, fallback: string): st
 }
 
 const DIST = resolve('apps', 'studio', 'dist')
+const VERIFY_DIGEST = process.argv.includes('--verify-digest')
 const PAGE_PATH = '/jde/e1pages/stacks/'
 const SEED = readNumericArg('--seed=', 'SEED', 42)
 const STEPS = readNumericArg('--steps=', 'STEPS', 60)
@@ -339,6 +341,12 @@ function buildShellHtml(seed: number, steps: number, startMode: string): string 
 let failed = false
 
 try {
+  if (VERIFY_DIGEST) {
+    const verified = verifyDistDigest({ rootDir: resolve('.'), distDir: DIST, page: 'studio' })
+    process.stdout.write(
+      `ok  verified immutable dist/ digest for studio (sha256:${verified.digest.slice(0, 12)})\n`,
+    )
+  }
   await runInHeadlessE1Shell({
     shellHtml: buildShellHtml(SEED, STEPS, START_MODE),
     distDir: DIST,

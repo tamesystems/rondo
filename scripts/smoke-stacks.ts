@@ -9,6 +9,7 @@ import {
   findPackageProblems,
   runInHeadlessE1Shell,
 } from '../packages/rondo-packager/src/index.ts'
+import { computeDistDigest, verifyDistDigest } from './check-registry.ts'
 
 // Real headless Chrome smoke test for `apps/studio` behind a stand-in EnterpriseOne Classic Page
 // shell. Verifies what happy-dom cannot: lazy SheetJS .xlsx loading, real cross-frame Web Locks,
@@ -295,6 +296,11 @@ function verify(report: Record<string, unknown>, zipEntries: readonly string[]):
   return failures
 }
 
+const verifyDigestFlag = process.argv.includes('--verify-digest')
+const beforeDigest = verifyDigestFlag
+  ? verifyDistDigest({ rootDir: resolve('.'), distDir: DIST, page: 'studio' }).digest
+  : computeDistDigest(DIST, 'studio', resolve('.')).digest
+
 const sentinels = ['STACKS_SENTINEL_USER_91a4', '/stacks-sentinel-proxy-91a4']
 checkProductionConfig({
   appDir: APP_DIR,
@@ -306,7 +312,15 @@ checkProductionConfig({
     AIS_URL: 'https://stacks-sentinel.invalid',
   },
 })
-process.stdout.write('ok  development settings are absent from apps/studio production assets\n')
+verifyDistDigest({
+  rootDir: resolve('.'),
+  distDir: DIST,
+  page: 'studio',
+  expectedDigest: beforeDigest,
+})
+process.stdout.write(
+  `ok  development settings are absent from apps/studio production assets (dist sha256:${beforeDigest.slice(0, 12)} unchanged)\n`,
+)
 
 const workbook = deflatedWorkbook()
 let failures = ['the smoke run did not finish']

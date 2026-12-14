@@ -1,12 +1,16 @@
 {
-  "version": 1,
-  "operatorVersion": "oxc-ast-v2",
+  "version": 2,
+  "operatorVersion": "oxc-ast-v3",
   "operators": [
     "BooleanLiteral",
     "ConditionalBoundary",
     "EqualityOperator",
     "LogicalOperator",
     "UnaryNegation",
+    "ArithmeticOperator",
+    "NullishCoalescing",
+    "OptionalChaining",
+    "GuardDeletion",
     "SetEntryDeletion",
     "PolicyTableEntryDeletion",
     "ReturnValueMutation"
@@ -23,29 +27,49 @@
       "http",
       "https"
     ],
-    "forbiddenGlobals": [
-      "window",
-      "document",
-      "fetch",
-      "localStorage",
-      "sessionStorage",
-      "indexedDB",
-      "navigator",
-      "setTimeout",
-      "setInterval",
-      "Date",
-      "crypto",
-      "performance",
-      "process",
-      "require",
-      "globalThis",
-      "self",
-      "top"
+    "allowedGlobals": [
+      "Array",
+      "ArrayBuffer",
+      "BigInt",
+      "Boolean",
+      "Error",
+      "Infinity",
+      "JSON",
+      "Map",
+      "Math",
+      "NaN",
+      "Number",
+      "Object",
+      "RangeError",
+      "RegExp",
+      "Set",
+      "String",
+      "Symbol",
+      "TypeError",
+      "URIError",
+      "Uint8Array",
+      "WeakSet",
+      "decodeURIComponent",
+      "encodeURIComponent",
+      "isFinite",
+      "isNaN",
+      "parseFloat",
+      "parseInt",
+      "undefined"
     ],
-    "forbiddenMemberCalls": ["Math.random"]
+    "forbiddenMemberCalls": ["Math.random"],
+    "forbiddenPropertyAccesses": [
+      "toLocaleString",
+      "toLocaleLowerCase",
+      "toLocaleUpperCase",
+      "localeCompare",
+      "constructor",
+      "__proto__"
+    ]
   },
   "kernels": [
     {
+      "id": "jde-wire:reply",
       "file": "packages/jde-wire/src/reply.ts",
       "owner": "jde-wire",
       "tests": ["packages/jde-wire/src/reply.test.ts"],
@@ -53,6 +77,7 @@
       "guarantee": "truthful-outcomes"
     },
     {
+      "id": "jde-wire:reply-scan",
       "file": "packages/jde-wire/src/reply-scan.ts",
       "owner": "jde-wire",
       "tests": ["packages/jde-wire/src/reply.test.ts", "packages/jde-wire/src/grid.test.ts"],
@@ -60,6 +85,7 @@
       "guarantee": "truthful-outcomes"
     },
     {
+      "id": "jde-wire:grid",
       "file": "packages/jde-wire/src/grid.ts",
       "owner": "jde-wire",
       "tests": ["packages/jde-wire/src/grid.test.ts", "packages/jde-wire/src/reply.test.ts"],
@@ -67,6 +93,7 @@
       "guarantee": "truthful-outcomes"
     },
     {
+      "id": "durable-effects:internal-utils",
       "file": "packages/durable-effects/src/internal-utils.ts",
       "owner": "durable-effects",
       "tests": [
@@ -78,6 +105,7 @@
       "guarantee": "safe-effects"
     },
     {
+      "id": "rondo-stacks:values",
       "file": "packages/rondo-stacks/src/values.ts",
       "owner": "rondo-stacks",
       "tests": ["packages/rondo-stacks/src/wave0-s03-values.test.ts"],
@@ -85,6 +113,7 @@
       "guarantee": "truthful-outcomes"
     },
     {
+      "id": "rondo-stacks:field-rules",
       "file": "packages/rondo-stacks/src/field-rules.ts",
       "owner": "rondo-stacks",
       "tests": ["packages/rondo-stacks/src/wave0-s03-values.test.ts"],
@@ -92,6 +121,7 @@
       "guarantee": "truthful-outcomes"
     },
     {
+      "id": "rondo-stacks:identity-key",
       "file": "packages/rondo-stacks/src/identity-key.ts",
       "owner": "rondo-stacks",
       "tests": [
@@ -102,6 +132,7 @@
       "guarantee": "truthful-outcomes"
     },
     {
+      "id": "rondo-stacks:scope-key",
       "file": "packages/rondo-stacks/src/scope-key.ts",
       "owner": "rondo-stacks",
       "tests": [
@@ -112,6 +143,7 @@
       "guarantee": "safe-effects"
     },
     {
+      "id": "rondo-stacks:compare",
       "file": "packages/rondo-stacks/src/compare.ts",
       "owner": "rondo-stacks",
       "tests": [

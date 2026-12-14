@@ -459,4 +459,33 @@ describe('exhaustive decision tables & properties for field-rules and values', (
       { numRuns: 80, seed: 2026 },
     )
   })
+
+  it('rejects non-decimal numeric literals (scientific/hex) and enforces custom field-rule messages and strict undefined returns', () => {
+    expect(parseDecimal('1e5')).toEqual({ kind: 'invalid' })
+    expect(parseDecimal('0x10')).toEqual({ kind: 'invalid' })
+    expect(parseDecimal('Infinity')).toEqual({ kind: 'invalid' })
+
+    expect(
+      validateValue(
+        { label: 'Qty', kind: 'number', min: 1, max: 10, invalidNumberMessage: 'Custom bad num' },
+        'not-a-number',
+      ),
+    ).toEqual({ severity: 'block', message: 'Custom bad num' })
+    expect(
+      validateValue(
+        { label: 'Code', kind: 'text', pattern: '^[A-Z]+$', patternMessage: 'Custom bad pattern' },
+        '123',
+      ),
+    ).toEqual({ severity: 'block', message: 'Custom bad pattern' })
+    expect(
+      validateValue(
+        { label: 'Code', kind: 'text', required: true, requiredMessage: 'Custom required' },
+        '',
+      ),
+    ).toEqual({ severity: 'block', message: 'Custom required' })
+    // Strict undefined returns (never null) for invalid regex and passing/disabled maxLength
+    expect(validateValue({ label: 'Code', kind: 'text', pattern: '[' }, 'abc')).toBeUndefined()
+    expect(validateValue({ label: 'Code', kind: 'text', maxLength: 0 }, 'abcdef')).toBeUndefined()
+    expect(validateValue({ label: 'Code', kind: 'text', maxLength: 5 }, 'abc')).toBeUndefined()
+  })
 })

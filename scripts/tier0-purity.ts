@@ -1,17 +1,36 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { builtinModules, isBuiltin } from 'node:module'
 import { dirname, posix, relative, resolve } from 'node:path'
-import { parseSync } from 'oxc-parser'
 
-// Native Oxc AST purity & verifiability gate for Tier-0 decision kernels.
+import {
+  isEstreeNode,
+  lineOfOffset,
+  parseModuleAst,
+  programBody,
+  readIdentifierName,
+  staticStringValue,
+  TS_EXPRESSION_WRAPPERS,
+  unwrapExpression,
+  type EstreeNode,
+} from './oxc-ast.ts'
+
+// Native Oxc AST scope-aware allowlist purity gate for Tier-0 decision kernels.
 // Builds a single parsed value-dependency graph shared across AST purity checks, diff-driven
 // `--changed` kernel selection, and mutation cache invalidation. Verifies every kernel pinned in
 // `docs/verifiability/tier0-manifest.json` AND its entire transitive value-import closure stay
-// strictly pure (zero IO, DOM, network, storage, UI, clock, randomness, dynamic import, unresolved
-// import edges, bare/prefixed Node built-ins, or ambient global host access) and enforces strict
-// per-package test ownership (no cross-package kill credit for public `@tamesystems/*` kernels).
+// strictly pure:
+// - Scope-aware resolution: every free/unbound value identifier MUST appear in the explicit
+//   `purityRules.allowedGlobals` allowlist (blocking Function, eval, queueMicrotask, Intl,
+//   structuredClone, Date, fetch, process, globalThis, Promise, WeakSet, etc. by default).
+// - Immutable module bindings: forbids module-scope `let`/`var`, reassignment of module bindings,
+//   and in-place mutation of module-scope collections.
+// - Forbids `this` outside `extends Error` constructors, locale-dependent/constructor property
+//   accesses, dynamic `import()`, `import.meta`, `with`, Node built-ins, forbidden import prefixes,
+//   and unresolved import edges.
+// - Enforces strict per-package test ownership (no cross-package kill credit for public packages).
 
 export interface Tier0KernelSpec {
+  readonly id: string
   readonly file: string
   readonly owner: string
   readonly tests: readonly string[]
@@ -19,15 +38,18 @@ export interface Tier0KernelSpec {
   readonly guarantee: string
 }
 
+export interface Tier0PurityRules {
+  readonly forbiddenImportPrefixes: readonly string[]
+  readonly allowedGlobals: readonly string[]
+  readonly forbiddenMemberCalls: readonly string[]
+  readonly forbiddenPropertyAccesses: readonly string[]
+}
+
 export interface Tier0Manifest {
   readonly version: number
   readonly operatorVersion: string
   readonly operators: readonly string[]
-  readonly purityRules: {
-    readonly forbiddenImportPrefixes: readonly string[]
-    readonly forbiddenGlobals: readonly string[]
-    readonly forbiddenMemberCalls: readonly string[]
-  }
+  readonly purityRules: Tier0PurityRules
   readonly kernels: readonly Tier0KernelSpec[]
 }
 
@@ -65,26 +87,9 @@ export interface ValueDependencyGraph {
   getValueClosure(entryFile: string): ValueClosureResult
 }
 
-interface EstreeNode {
-  readonly type: string
-  readonly start?: number
-  readonly end?: number
-  readonly [key: string]: unknown
-}
-
 const NODE_BUILTIN_ROOTS = new Set(
   builtinModules.map((mod) => (mod.startsWith('node:') ? mod.slice('node:'.length) : mod)),
 )
-
-const TS_EXPRESSION_WRAPPERS = new Set([
-  'ParenthesizedExpression',
-  'TSAsExpression',
-  'TSSatisfiesExpression',
-  'TSNonNullExpression',
-  'TSTypeAssertion',
-  'TSInstantiationExpression',
-  'ChainExpression',
-])
 
 const TYPE_ONLY_CHILD_KEYS = new Set([
   'typeAnnotation',
@@ -114,8 +119,23 @@ const TYPE_ONLY_NODE_TYPES = new Set([
   'TSConstructorType',
 ])
 
-const DECL_PARENT_TYPES = new Set(['FunctionDeclaration', 'ImportSpecifier', 'ExportSpecifier'])
-const DECL_KEYS = new Set(['id', 'local', 'imported'])
+const SKIPPED_WALK_KEYS = new Set(['type', 'start', 'end', ...TYPE_ONLY_CHILD_KEYS])
+
+const MUTATING_COLLECTION_METHODS = new Set([
+  'add',
+  'set',
+  'delete',
+  'clear',
+  'push',
+  'pop',
+  'shift',
+  'unshift',
+  'splice',
+  'sort',
+  'reverse',
+  'fill',
+  'copyWithin',
+])
 
 export function loadTier0Manifest(rootDir = resolve('.')): Tier0Manifest {
   const manifestPath = resolve(rootDir, 'docs/verifiability/tier0-manifest.json')
@@ -133,136 +153,12 @@ export function packageDirOf(repoRelativeFile: string): string | undefined {
   return match?.[1]
 }
 
-function lineOfOffset(sourceText: string, offset: number): number {
-  let line = 1
-  for (let i = 0; i < offset && i < sourceText.length; i += 1) {
-    if (sourceText.charCodeAt(i) === 10) {
-      line += 1
-    }
-  }
-  return line
-}
-
-function isEstreeNode(value: unknown): value is EstreeNode {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    !Array.isArray(value) &&
-    typeof (value as { type?: unknown }).type === 'string'
-  )
-}
-
-function unwrapExpression(node: EstreeNode): EstreeNode {
-  let current = node
-  while (TS_EXPRESSION_WRAPPERS.has(current.type) && isEstreeNode(current.expression)) {
-    current = current.expression
-  }
-  return current
-}
-
 function isNodeBuiltinSpecifier(specifier: string): boolean {
   if (specifier.startsWith('node:') || isBuiltin(specifier)) {
     return true
   }
   const root = specifier.split('/')[0] ?? ''
   return NODE_BUILTIN_ROOTS.has(root)
-}
-
-function isNonValueIdentifierPosition(parent: EstreeNode | undefined, key: string): boolean {
-  if (parent === undefined) {
-    return false
-  }
-  if (TS_EXPRESSION_WRAPPERS.has(parent.type)) {
-    return key !== 'expression'
-  }
-  if (parent.type.startsWith('TS')) {
-    return true
-  }
-  if (parent.type === 'MemberExpression' && key === 'property') {
-    return parent.computed !== true
-  }
-  if ((parent.type === 'Property' || parent.type === 'MethodDefinition') && key === 'key') {
-    return parent.computed !== true
-  }
-  if (parent.type === 'VariableDeclarator') {
-    return key === 'id'
-  }
-  return DECL_PARENT_TYPES.has(parent.type) && DECL_KEYS.has(key)
-}
-
-function shouldSkipChildTraversal(parent: EstreeNode, key: string, child: EstreeNode): boolean {
-  if (TYPE_ONLY_CHILD_KEYS.has(key) || TYPE_ONLY_NODE_TYPES.has(child.type)) {
-    return true
-  }
-  if (TS_EXPRESSION_WRAPPERS.has(parent.type) && key !== 'expression') {
-    return true
-  }
-  return false
-}
-
-const SKIPPED_WALK_KEYS = new Set(['type', 'start', 'end', ...TYPE_ONLY_CHILD_KEYS])
-
-function isTypeOnlyModuleStatement(node: EstreeNode): boolean {
-  if (node.type === 'ImportDeclaration') {
-    return isTypeOnlyImportDeclaration(node)
-  }
-  if (node.type === 'ExportNamedDeclaration' || node.type === 'ExportAllDeclaration') {
-    return isTypeOnlyExportDeclaration(node)
-  }
-  return false
-}
-
-type EstreeVisitor = (
-  node: EstreeNode,
-  parent: EstreeNode | undefined,
-  parentKey: string,
-  effectiveParent: EstreeNode | undefined,
-  effectiveKey: string,
-) => void
-
-function visitChildValue(
-  node: EstreeNode,
-  key: string,
-  value: unknown,
-  nextEffParent: EstreeNode | undefined,
-  nextEffKey: string,
-  visitor: EstreeVisitor,
-): void {
-  const items = Array.isArray(value) ? value : [value]
-  for (const item of items) {
-    if (isEstreeNode(item) && !shouldSkipChildTraversal(node, key, item)) {
-      walkValueEstree(item, node, key, nextEffParent, nextEffKey, visitor)
-    }
-  }
-}
-
-function walkValueEstree(
-  node: EstreeNode,
-  parent: EstreeNode | undefined,
-  parentKey: string,
-  effectiveParent: EstreeNode | undefined,
-  effectiveKey: string,
-  visitor: EstreeVisitor,
-): void {
-  visitor(node, parent, parentKey, effectiveParent, effectiveKey)
-  if (isTypeOnlyModuleStatement(node)) {
-    return
-  }
-  const isWrapper = TS_EXPRESSION_WRAPPERS.has(node.type)
-  for (const [key, value] of Object.entries(node)) {
-    if (SKIPPED_WALK_KEYS.has(key)) {
-      continue
-    }
-    const passThrough = isWrapper && key === 'expression'
-    visitChildValue(
-      node,
-      key,
-      value,
-      passThrough ? effectiveParent : node,
-      passThrough ? effectiveKey : key,
-      visitor,
-    )
-  }
 }
 
 function isTypeOnlyImportDeclaration(node: EstreeNode): boolean {
@@ -325,12 +221,8 @@ function extractValueImportEdgesFromProgram(
   program: EstreeNode,
   sourceText: string,
 ): readonly ValueImportEdge[] {
-  const body = Array.isArray(program.body) ? program.body : []
   const edges: ValueImportEdge[] = []
-  for (const stmt of body) {
-    if (!isEstreeNode(stmt)) {
-      continue
-    }
+  for (const stmt of programBody(program)) {
     const specifier = extractRuntimeModuleSpecifier(stmt)
     if (specifier !== undefined) {
       edges.push({ specifier, line: lineOfOffset(sourceText, stmt.start ?? 0) })
@@ -341,14 +233,13 @@ function extractValueImportEdgesFromProgram(
 
 /** Extracts direct runtime (non-`type`-only) import/re-export specifiers via Oxc AST. */
 export function extractValueImportSpecifiers(file: string, sourceText: string): readonly string[] {
-  const parsed = parseSync(file, sourceText)
-  if (parsed.errors.length > 0) {
+  const parsed = parseModuleAst(file, sourceText)
+  if (parsed.program === undefined) {
     return []
   }
-  return extractValueImportEdgesFromProgram(
-    parsed.program as unknown as EstreeNode,
-    sourceText,
-  ).map((edge) => edge.specifier)
+  return extractValueImportEdgesFromProgram(parsed.program, sourceText).map(
+    (edge) => edge.specifier,
+  )
 }
 
 function extractExportTarget(entry: unknown): string | undefined {
@@ -488,16 +379,16 @@ export function createValueDependencyGraph(rootDir = resolve('.')): ValueDepende
       return undefined
     }
     const sourceText = readFileSync(absPath, 'utf8')
-    const parsed = parseSync(normalized, sourceText)
-    const parseErrors = parsed.errors.map((err) => err.message)
-    const program = parseErrors.length === 0 ? (parsed.program as unknown as EstreeNode) : undefined
+    const parsed = parseModuleAst(normalized, sourceText)
     const valueImports =
-      program !== undefined ? extractValueImportEdgesFromProgram(program, sourceText) : []
+      parsed.program !== undefined
+        ? extractValueImportEdgesFromProgram(parsed.program, sourceText)
+        : []
     const entry: ParsedWorkspaceModule = {
       file: normalized,
       sourceText,
-      program,
-      parseErrors,
+      program: parsed.program,
+      parseErrors: parsed.errors,
       valueImports,
     }
     moduleCache.set(normalized, entry)
@@ -654,32 +545,6 @@ function checkImportSpecifierViolation(
   }
 }
 
-function staticTemplateStringValue(node: EstreeNode): string | undefined {
-  if (node.type !== 'TemplateLiteral' || !Array.isArray(node.expressions)) {
-    return undefined
-  }
-  if (node.expressions.length !== 0 || !Array.isArray(node.quasis) || node.quasis.length !== 1) {
-    return undefined
-  }
-  const quasi: unknown = node.quasis[0]
-  if (!isEstreeNode(quasi) || typeof quasi.value !== 'object' || quasi.value === null) {
-    return undefined
-  }
-  const val = quasi.value as { readonly cooked?: unknown; readonly raw?: unknown }
-  if (typeof val.cooked === 'string') {
-    return val.cooked
-  }
-  return typeof val.raw === 'string' ? val.raw : undefined
-}
-
-function staticStringValue(node: EstreeNode): string | undefined {
-  const unwrapped = unwrapExpression(node)
-  if (unwrapped.type === 'Literal' && typeof unwrapped.value === 'string') {
-    return unwrapped.value
-  }
-  return staticTemplateStringValue(unwrapped)
-}
-
 function indexForbiddenMembers(
   forbiddenMemberCalls: readonly string[],
 ): ReadonlyMap<string, ReadonlySet<string>> {
@@ -701,55 +566,173 @@ function indexForbiddenMembers(
   return byObject
 }
 
-function resolveForbiddenObject(
-  expr: EstreeNode,
-  forbiddenByObject: ReadonlyMap<string, ReadonlySet<string>>,
-): { readonly name: string; readonly forbiddenProps: ReadonlySet<string> } | undefined {
-  const unwrapped = unwrapExpression(expr)
-  if (unwrapped.type !== 'Identifier' || typeof unwrapped.name !== 'string') {
-    return undefined
-  }
-  const forbiddenProps = forbiddenByObject.get(unwrapped.name)
-  return forbiddenProps === undefined ? undefined : { name: unwrapped.name, forbiddenProps }
+interface ScopeFrame {
+  readonly kind: 'module' | 'function' | 'block'
+  readonly bindings: Set<string>
+  readonly allowThis: boolean
 }
 
-function checkMemberViolation(
-  file: string,
-  sourceText: string,
-  node: EstreeNode,
-  forbiddenByObject: ReadonlyMap<string, ReadonlySet<string>>,
-  violations: string[],
-): void {
-  if (!isEstreeNode(node.object) || !isEstreeNode(node.property)) {
+function collectObjectPatternBindings(pattern: EstreeNode, bucket: Set<string>): void {
+  const props = Array.isArray(pattern.properties) ? pattern.properties : []
+  for (const prop of props) {
+    if (!isEstreeNode(prop)) {
+      continue
+    }
+    if (prop.type === 'RestElement') {
+      collectPatternBindingNames(prop.argument, bucket)
+    } else if (prop.type === 'Property') {
+      collectPatternBindingNames(prop.value, bucket)
+    }
+  }
+}
+
+function collectPatternBindingNames(pattern: unknown, bucket: Set<string>): void {
+  if (!isEstreeNode(pattern)) {
     return
   }
-  const target = resolveForbiddenObject(node.object, forbiddenByObject)
-  if (target === undefined) {
+  switch (pattern.type) {
+    case 'Identifier':
+      if (typeof pattern.name === 'string') {
+        bucket.add(pattern.name)
+      }
+      return
+    case 'RestElement':
+      collectPatternBindingNames(pattern.argument, bucket)
+      return
+    case 'AssignmentPattern':
+      collectPatternBindingNames(pattern.left, bucket)
+      return
+    case 'TSParameterProperty':
+      collectPatternBindingNames(pattern.parameter, bucket)
+      return
+    case 'ArrayPattern':
+      if (Array.isArray(pattern.elements)) {
+        for (const el of pattern.elements) {
+          collectPatternBindingNames(el, bucket)
+        }
+      }
+      return
+    case 'ObjectPattern':
+      collectObjectPatternBindings(pattern, bucket)
+      return
+    default:
+      return
+  }
+}
+
+const NAMED_DECL_STATEMENT_TYPES = new Set([
+  'FunctionDeclaration',
+  'ClassDeclaration',
+  'TSEnumDeclaration',
+])
+
+function collectImportLocalBindings(stmt: EstreeNode, bucket: Set<string>): void {
+  if (isTypeOnlyImportDeclaration(stmt)) {
     return
   }
-  const line = lineOfOffset(sourceText, node.start ?? 0)
-  if (node.computed !== true) {
-    if (
-      node.property.type === 'Identifier' &&
-      typeof node.property.name === 'string' &&
-      target.forbiddenProps.has(node.property.name)
-    ) {
-      violations.push(
-        `${file}:${line}: forbidden non-deterministic call "${target.name}.${node.property.name}"`,
-      )
+  const specs = Array.isArray(stmt.specifiers) ? stmt.specifiers : []
+  for (const spec of specs) {
+    if (isEstreeNode(spec) && spec.importKind !== 'type') {
+      const local = readIdentifierName(spec.local)
+      if (local !== undefined) {
+        bucket.add(local)
+      }
+    }
+  }
+}
+
+function collectStatementBindings(stmt: EstreeNode, bucket: Set<string>): void {
+  if (stmt.type === 'ExportNamedDeclaration' || stmt.type === 'ExportDefaultDeclaration') {
+    if (isEstreeNode(stmt.declaration)) {
+      collectStatementBindings(stmt.declaration, bucket)
     }
     return
   }
-  const staticProp = staticStringValue(node.property)
-  if (staticProp === undefined) {
-    violations.push(
-      `${file}:${line}: forbidden dynamic computed member access on "${target.name}" in Tier-0 kernel`,
-    )
-  } else if (target.forbiddenProps.has(staticProp)) {
-    violations.push(
-      `${file}:${line}: forbidden non-deterministic computed access "${target.name}['${staticProp}']"`,
-    )
+  if (stmt.type === 'ImportDeclaration') {
+    collectImportLocalBindings(stmt, bucket)
+    return
   }
+  if (NAMED_DECL_STATEMENT_TYPES.has(stmt.type)) {
+    const id = readIdentifierName(stmt.id)
+    if (id !== undefined) {
+      bucket.add(id)
+    }
+    return
+  }
+  if (stmt.type === 'VariableDeclaration' && Array.isArray(stmt.declarations)) {
+    for (const decl of stmt.declarations) {
+      if (isEstreeNode(decl)) {
+        collectPatternBindingNames(decl.id, bucket)
+      }
+    }
+  }
+}
+
+function collectListBindings(statements: unknown, bucket: Set<string>): void {
+  if (!Array.isArray(statements)) {
+    return
+  }
+  for (const stmt of statements) {
+    if (isEstreeNode(stmt)) {
+      collectStatementBindings(stmt, bucket)
+    }
+  }
+}
+
+function isErrorSubclass(node: EstreeNode): boolean {
+  if (node.type !== 'ClassDeclaration' && node.type !== 'ClassExpression') {
+    return false
+  }
+  const superClass = isEstreeNode(node.superClass) ? unwrapExpression(node.superClass) : undefined
+  return readIdentifierName(superClass) === 'Error'
+}
+
+interface PurityWalkerContext {
+  readonly file: string
+  readonly sourceText: string
+  readonly rules: Tier0PurityRules
+  readonly allowedGlobals: ReadonlySet<string>
+  readonly forbiddenByObject: ReadonlyMap<string, ReadonlySet<string>>
+  readonly forbiddenProperties: ReadonlySet<string>
+  readonly scopes: ScopeFrame[]
+  readonly moduleBindings: ReadonlySet<string>
+  readonly violations: string[]
+}
+
+function resolveBindingScope(
+  scopes: readonly ScopeFrame[],
+  name: string,
+): ScopeFrame['kind'] | 'global' {
+  for (let idx = scopes.length - 1; idx >= 0; idx -= 1) {
+    const frame = scopes[idx]
+    if (frame?.bindings.has(name) === true) {
+      return frame.kind
+    }
+  }
+  return 'global'
+}
+
+function isThisAllowedHere(scopes: readonly ScopeFrame[]): boolean {
+  for (let idx = scopes.length - 1; idx >= 0; idx -= 1) {
+    const frame = scopes[idx]
+    if (frame !== undefined && (frame.kind === 'function' || frame.kind === 'module')) {
+      return frame.allowThis
+    }
+  }
+  return false
+}
+
+function extractAnyModuleSourceSpecifier(node: EstreeNode): string | undefined {
+  if (
+    (node.type === 'ImportDeclaration' ||
+      node.type === 'ExportNamedDeclaration' ||
+      node.type === 'ExportAllDeclaration') &&
+    isEstreeNode(node.source) &&
+    typeof node.source.value === 'string'
+  ) {
+    return node.source.value
+  }
+  return extractTsImportEqualsSpecifier(node)
 }
 
 function extractPatternPropertyKeyName(prop: EstreeNode): string | undefined {
@@ -765,55 +748,163 @@ function extractPatternPropertyKeyName(prop: EstreeNode): string | undefined {
   return staticStringValue(prop.key)
 }
 
-function checkObjectPatternProperty(
-  file: string,
-  line: number,
-  objName: string,
-  prop: EstreeNode,
+function checkForbiddenGlobalObjectMember(
+  ctx: PurityWalkerContext,
+  node: EstreeNode,
+  objectName: string,
   forbiddenProps: ReadonlySet<string>,
-  violations: string[],
 ): void {
-  if (prop.type === 'RestElement') {
-    violations.push(
-      `${file}:${line}: forbidden rest destructuring of "${objName}" in Tier-0 kernel`,
+  if (!isEstreeNode(node.property)) {
+    return
+  }
+  const line = lineOfOffset(ctx.sourceText, node.start ?? 0)
+  if (node.computed !== true) {
+    const propName = readIdentifierName(node.property)
+    if (propName !== undefined && forbiddenProps.has(propName)) {
+      ctx.violations.push(
+        `${ctx.file}:${line}: forbidden non-deterministic call "${objectName}.${propName}"`,
+      )
+    }
+    return
+  }
+  const staticProp = staticStringValue(node.property)
+  if (staticProp === undefined) {
+    ctx.violations.push(
+      `${ctx.file}:${line}: forbidden dynamic computed member access on "${objectName}" in Tier-0 kernel`,
     )
+  } else if (forbiddenProps.has(staticProp)) {
+    ctx.violations.push(
+      `${ctx.file}:${line}: forbidden non-deterministic computed access "${objectName}['${staticProp}']"`,
+    )
+  }
+}
+
+function checkMemberExpressionPurity(ctx: PurityWalkerContext, node: EstreeNode): void {
+  if (!isEstreeNode(node.object) || !isEstreeNode(node.property)) {
+    return
+  }
+  const line = lineOfOffset(ctx.sourceText, node.start ?? 0)
+  const propName =
+    node.computed === true ? staticStringValue(node.property) : readIdentifierName(node.property)
+  if (propName !== undefined && ctx.forbiddenProperties.has(propName)) {
+    ctx.violations.push(
+      `${ctx.file}:${line}: forbidden property access ".${propName}" in Tier-0 kernel`,
+    )
+  }
+  const unwrappedObj = unwrapExpression(node.object)
+  const objName = readIdentifierName(unwrappedObj)
+  if (objName !== undefined && resolveBindingScope(ctx.scopes, objName) === 'global') {
+    const forbiddenProps = ctx.forbiddenByObject.get(objName)
+    if (forbiddenProps !== undefined) {
+      checkForbiddenGlobalObjectMember(ctx, node, objName, forbiddenProps)
+    }
+  }
+}
+
+function checkSinglePatternPropertyPurity(options: {
+  readonly ctx: PurityWalkerContext
+  readonly prop: EstreeNode
+  readonly line: number
+  readonly srcName: string | undefined
+  readonly forbiddenProps: ReadonlySet<string> | undefined
+}): void {
+  const { ctx, prop, line, srcName, forbiddenProps } = options
+  if (prop.type === 'RestElement') {
+    if (forbiddenProps !== undefined && srcName !== undefined) {
+      ctx.violations.push(
+        `${ctx.file}:${line}: forbidden rest destructuring of "${srcName}" in Tier-0 kernel`,
+      )
+    }
     return
   }
   if (prop.type !== 'Property') {
     return
   }
   const keyName = extractPatternPropertyKeyName(prop)
+  if (keyName !== undefined && ctx.forbiddenProperties.has(keyName)) {
+    ctx.violations.push(
+      `${ctx.file}:${line}: forbidden destructuring of ".${keyName}" in Tier-0 kernel`,
+    )
+  }
+  if (forbiddenProps === undefined || srcName === undefined) {
+    return
+  }
   if (keyName === undefined) {
-    violations.push(
-      `${file}:${line}: forbidden dynamic destructuring of "${objName}" in Tier-0 kernel`,
+    ctx.violations.push(
+      `${ctx.file}:${line}: forbidden dynamic destructuring of "${srcName}" in Tier-0 kernel`,
     )
   } else if (forbiddenProps.has(keyName)) {
-    violations.push(
-      `${file}:${line}: forbidden destructuring of "${objName}.${keyName}" in Tier-0 kernel`,
+    ctx.violations.push(
+      `${ctx.file}:${line}: forbidden destructuring of "${srcName}.${keyName}" in Tier-0 kernel`,
     )
   }
 }
 
-function checkObjectPatternDestructuring(
-  file: string,
-  sourceText: string,
+function checkObjectPatternPurity(
+  ctx: PurityWalkerContext,
   pattern: EstreeNode,
-  sourceExpr: EstreeNode,
-  forbiddenByObject: ReadonlyMap<string, ReadonlySet<string>>,
-  violations: string[],
+  sourceExpr: EstreeNode | undefined,
 ): void {
   if (pattern.type !== 'ObjectPattern' || !Array.isArray(pattern.properties)) {
     return
   }
-  const target = resolveForbiddenObject(sourceExpr, forbiddenByObject)
-  if (target === undefined) {
-    return
-  }
-  const line = lineOfOffset(sourceText, pattern.start ?? 0)
+  const line = lineOfOffset(ctx.sourceText, pattern.start ?? 0)
+  const unwrappedSource = sourceExpr !== undefined ? unwrapExpression(sourceExpr) : undefined
+  const srcName = readIdentifierName(unwrappedSource)
+  const forbiddenProps =
+    srcName !== undefined && resolveBindingScope(ctx.scopes, srcName) === 'global'
+      ? ctx.forbiddenByObject.get(srcName)
+      : undefined
   for (const prop of pattern.properties) {
     if (isEstreeNode(prop)) {
-      checkObjectPatternProperty(file, line, target.name, prop, target.forbiddenProps, violations)
+      checkSinglePatternPropertyPurity({ ctx, prop, line, srcName, forbiddenProps })
     }
+  }
+}
+
+function checkModuleMutationTarget(
+  ctx: PurityWalkerContext,
+  target: EstreeNode,
+  line: number,
+): void {
+  const unwrapped = unwrapExpression(target)
+  const name = readIdentifierName(unwrapped)
+  if (name !== undefined && resolveBindingScope(ctx.scopes, name) === 'module') {
+    ctx.violations.push(
+      `${ctx.file}:${line}: forbidden mutation of module-level binding "${name}" in Tier-0 kernel`,
+    )
+    return
+  }
+  if (unwrapped.type === 'MemberExpression' && isEstreeNode(unwrapped.object)) {
+    checkModuleMutationTarget(ctx, unwrapped.object, line)
+  }
+}
+
+function checkModuleCollectionMutationCall(ctx: PurityWalkerContext, node: EstreeNode): void {
+  if (node.type !== 'CallExpression' || !isEstreeNode(node.callee)) {
+    return
+  }
+  const callee = unwrapExpression(node.callee)
+  if (
+    callee.type !== 'MemberExpression' ||
+    !isEstreeNode(callee.object) ||
+    !isEstreeNode(callee.property)
+  ) {
+    return
+  }
+  const method =
+    callee.computed === true
+      ? staticStringValue(callee.property)
+      : readIdentifierName(callee.property)
+  if (method === undefined || !MUTATING_COLLECTION_METHODS.has(method)) {
+    return
+  }
+  const objName = readIdentifierName(unwrapExpression(callee.object))
+  if (objName !== undefined && resolveBindingScope(ctx.scopes, objName) === 'module') {
+    const line = lineOfOffset(ctx.sourceText, node.start ?? 0)
+    ctx.violations.push(
+      `${ctx.file}:${line}: forbidden in-place mutation "${objName}.${method}(...)" of module-level binding in Tier-0 kernel`,
+    )
   }
 }
 
@@ -841,151 +932,512 @@ function isDirectObjectPatternSource(
   )
 }
 
-function extractAnyModuleSourceSpecifier(node: EstreeNode): string | undefined {
-  if (
-    (node.type === 'ImportDeclaration' ||
-      node.type === 'ExportNamedDeclaration' ||
-      node.type === 'ExportAllDeclaration') &&
-    isEstreeNode(node.source) &&
-    typeof node.source.value === 'string'
-  ) {
-    return node.source.value
-  }
-  return extractTsImportEqualsSpecifier(node)
-}
-
-function extractDestructuringPair(
+function checkUnboundIdentifier(
+  ctx: PurityWalkerContext,
   node: EstreeNode,
-): { readonly pattern: EstreeNode; readonly source: EstreeNode } | undefined {
-  if (node.type === 'VariableDeclarator' && isEstreeNode(node.id) && isEstreeNode(node.init)) {
-    return { pattern: node.id, source: node.init }
+  effectiveParent: EstreeNode | undefined,
+  effectiveKey: string,
+): void {
+  const name = readIdentifierName(node)
+  if (name === undefined) {
+    return
+  }
+  if (resolveBindingScope(ctx.scopes, name) !== 'global') {
+    return
+  }
+  const line = lineOfOffset(ctx.sourceText, node.start ?? 0)
+  if (!ctx.allowedGlobals.has(name)) {
+    ctx.violations.push(
+      `${ctx.file}:${line}: forbidden ambient global "${name}" in Tier-0 kernel (not in purityRules.allowedGlobals)`,
+    )
+    return
   }
   if (
-    (node.type === 'AssignmentExpression' || node.type === 'AssignmentPattern') &&
-    isEstreeNode(node.left) &&
-    isEstreeNode(node.right)
+    ctx.forbiddenByObject.has(name) &&
+    !(effectiveParent?.type === 'MemberExpression' && effectiveKey === 'object') &&
+    !isDirectObjectPatternSource(effectiveParent, effectiveKey)
   ) {
-    return { pattern: node.left, source: node.right }
+    ctx.violations.push(
+      `${ctx.file}:${line}: forbidden aliasing or value reference to "${name}" in Tier-0 kernel`,
+    )
   }
-  return undefined
 }
 
-function checkIdentifierViolation(options: {
-  readonly file: string
-  readonly sourceText: string
+const NON_VALUE_KEY_PROP_PARENTS = new Set(['Property', 'MethodDefinition', 'PropertyDefinition'])
+const NON_VALUE_FIXED_KEYS: Readonly<Record<string, string>> = {
+  LabeledStatement: 'label',
+  BreakStatement: 'label',
+  ContinueStatement: 'label',
+  FunctionDeclaration: 'id',
+  FunctionExpression: 'id',
+  ClassDeclaration: 'id',
+  ClassExpression: 'id',
+  TSEnumDeclaration: 'id',
+  TSEnumMember: 'id',
+  VariableDeclarator: 'id',
+  ExportSpecifier: 'exported',
+}
+const NON_VALUE_IMPORT_SPEC_PARENTS = new Set([
+  'ImportSpecifier',
+  'ImportDefaultSpecifier',
+  'ImportNamespaceSpecifier',
+])
+
+function isNonValuePosition(parent: EstreeNode | undefined, parentKey: string): boolean {
+  if (parent === undefined) {
+    return false
+  }
+  if (TS_EXPRESSION_WRAPPERS.has(parent.type)) {
+    return parentKey !== 'expression'
+  }
+  if (parent.type.startsWith('TS')) {
+    return true
+  }
+  if (parent.type === 'MemberExpression' && parentKey === 'property') {
+    return parent.computed !== true
+  }
+  if (NON_VALUE_KEY_PROP_PARENTS.has(parent.type) && parentKey === 'key') {
+    return parent.computed !== true
+  }
+  if (NON_VALUE_IMPORT_SPEC_PARENTS.has(parent.type)) {
+    return parentKey === 'local' || parentKey === 'imported'
+  }
+  return NON_VALUE_FIXED_KEYS[parent.type] === parentKey
+}
+
+type PurityNodeVisitor = (
+  node: EstreeNode,
+  parent: EstreeNode | undefined,
+  parentKey: string,
+  effectiveParent: EstreeNode | undefined,
+  effectiveKey: string,
+) => void
+
+function visitObjectPatternDefaults(pattern: EstreeNode, visitNode: PurityNodeVisitor): void {
+  const props = Array.isArray(pattern.properties) ? pattern.properties : []
+  for (const prop of props) {
+    if (!isEstreeNode(prop)) {
+      continue
+    }
+    if (prop.type === 'RestElement' && isEstreeNode(prop.argument)) {
+      visitPatternDefaultsAndComputedKeys(prop.argument, visitNode)
+    } else if (prop.type === 'Property') {
+      if (prop.computed === true && isEstreeNode(prop.key)) {
+        visitNode(prop.key, prop, 'key', prop, 'key')
+      }
+      if (isEstreeNode(prop.value)) {
+        visitPatternDefaultsAndComputedKeys(prop.value, visitNode)
+      }
+    }
+  }
+}
+
+function visitArrayPatternDefaults(pattern: EstreeNode, visitNode: PurityNodeVisitor): void {
+  const elements = Array.isArray(pattern.elements) ? pattern.elements : []
+  for (const el of elements) {
+    if (isEstreeNode(el)) {
+      visitPatternDefaultsAndComputedKeys(el, visitNode)
+    }
+  }
+}
+
+function visitPatternDefaultsAndComputedKeys(
+  pattern: EstreeNode,
+  visitNode: PurityNodeVisitor,
+): void {
+  switch (pattern.type) {
+    case 'AssignmentPattern':
+      if (isEstreeNode(pattern.left)) {
+        visitPatternDefaultsAndComputedKeys(pattern.left, visitNode)
+      }
+      if (isEstreeNode(pattern.right)) {
+        visitNode(pattern.right, pattern, 'right', pattern, 'right')
+      }
+      return
+    case 'RestElement':
+      if (isEstreeNode(pattern.argument)) {
+        visitPatternDefaultsAndComputedKeys(pattern.argument, visitNode)
+      }
+      return
+    case 'TSParameterProperty':
+      if (isEstreeNode(pattern.parameter)) {
+        visitPatternDefaultsAndComputedKeys(pattern.parameter, visitNode)
+      }
+      return
+    case 'ArrayPattern':
+      visitArrayPatternDefaults(pattern, visitNode)
+      return
+    case 'ObjectPattern':
+      visitObjectPatternDefaults(pattern, visitNode)
+      return
+    default:
+      return
+  }
+}
+
+function checkModuleTopLevelImmutability(ctx: PurityWalkerContext, program: EstreeNode): void {
+  for (const stmt of programBody(program)) {
+    const decl =
+      stmt.type === 'ExportNamedDeclaration' && isEstreeNode(stmt.declaration)
+        ? stmt.declaration
+        : stmt
+    if (decl.type === 'VariableDeclaration' && decl.kind !== 'const') {
+      const line = lineOfOffset(ctx.sourceText, decl.start ?? 0)
+      ctx.violations.push(
+        `${ctx.file}:${line}: forbidden mutable module-level "${String(decl.kind)}" binding in Tier-0 kernel (use immutable const)`,
+      )
+    }
+  }
+}
+
+function shouldSkipChildNode(parent: EstreeNode, key: string, child: EstreeNode): boolean {
+  if (TYPE_ONLY_CHILD_KEYS.has(key) || TYPE_ONLY_NODE_TYPES.has(child.type)) {
+    return true
+  }
+  return TS_EXPRESSION_WRAPPERS.has(parent.type) && key !== 'expression'
+}
+
+function pushScope(ctx: PurityWalkerContext, frame: ScopeFrame, fn: () => void): void {
+  ctx.scopes.push(frame)
+  try {
+    fn()
+  } finally {
+    ctx.scopes.pop()
+  }
+}
+
+function visitFunctionLike(
+  ctx: PurityWalkerContext,
+  node: EstreeNode,
+  allowThis: boolean,
+  visitNode: (
+    child: EstreeNode,
+    parent: EstreeNode | undefined,
+    parentKey: string,
+    effectiveParent: EstreeNode | undefined,
+    effectiveKey: string,
+  ) => void,
+): void {
+  const bindings = new Set<string>()
+  const fnName = readIdentifierName(node.id)
+  if (fnName !== undefined) {
+    bindings.add(fnName)
+  }
+  const params = Array.isArray(node.params) ? node.params : []
+  for (const param of params) {
+    collectPatternBindingNames(param, bindings)
+  }
+  if (isEstreeNode(node.body) && node.body.type === 'BlockStatement') {
+    collectListBindings(node.body.body, bindings)
+  }
+  pushScope(ctx, { kind: 'function', bindings, allowThis }, () => {
+    for (const param of params) {
+      if (isEstreeNode(param)) {
+        checkObjectPatternPurity(ctx, param, undefined)
+        visitPatternDefaultsAndComputedKeys(param, visitNode)
+      }
+    }
+    if (isEstreeNode(node.body)) {
+      visitNode(node.body, node, 'body', node, 'body')
+    }
+  })
+}
+
+function visitClassLike(
+  ctx: PurityWalkerContext,
+  node: EstreeNode,
+  visitNode: (
+    child: EstreeNode,
+    parent: EstreeNode | undefined,
+    parentKey: string,
+    effectiveParent: EstreeNode | undefined,
+    effectiveKey: string,
+  ) => void,
+): void {
+  const errorSubclass = isErrorSubclass(node)
+  if (isEstreeNode(node.superClass)) {
+    visitNode(node.superClass, node, 'superClass', node, 'superClass')
+  }
+  const bindings = new Set<string>()
+  const className = readIdentifierName(node.id)
+  if (className !== undefined) {
+    bindings.add(className)
+  }
+  const bodyNode = isEstreeNode(node.body) ? node.body : undefined
+  const members = bodyNode !== undefined && Array.isArray(bodyNode.body) ? bodyNode.body : []
+  pushScope(ctx, { kind: 'block', bindings, allowThis: false }, () => {
+    for (const member of members) {
+      if (!isEstreeNode(member)) {
+        continue
+      }
+      if (member.computed === true && isEstreeNode(member.key)) {
+        visitNode(member.key, member, 'key', member, 'key')
+      }
+      if (member.type === 'MethodDefinition' && isEstreeNode(member.value)) {
+        const allowThis = errorSubclass && member.kind === 'constructor'
+        visitFunctionLike(ctx, member.value, allowThis, visitNode)
+      } else if (member.type === 'PropertyDefinition' && isEstreeNode(member.value)) {
+        visitNode(member.value, member, 'value', member, 'value')
+      }
+    }
+  })
+}
+
+function isTypeOnlyModuleStatement(node: EstreeNode): boolean {
+  if (node.type === 'ImportDeclaration') {
+    return isTypeOnlyImportDeclaration(node)
+  }
+  if (node.type === 'ExportNamedDeclaration' || node.type === 'ExportAllDeclaration') {
+    return isTypeOnlyExportDeclaration(node)
+  }
+  return false
+}
+
+const MODULE_SOURCE_STATEMENT_TYPES = new Set([
+  'ImportDeclaration',
+  'ExportNamedDeclaration',
+  'ExportAllDeclaration',
+  'TSImportEqualsDeclaration',
+])
+
+const FORBIDDEN_SYNTAX_MESSAGES: Readonly<Record<string, string>> = {
+  ImportExpression: 'forbidden dynamic import() in Tier-0 kernel',
+  WithStatement: 'forbidden with statement in Tier-0 kernel',
+  MetaProperty: 'forbidden meta property in Tier-0 kernel',
+}
+
+function checkSpecialSyntaxViolation(ctx: PurityWalkerContext, node: EstreeNode): boolean {
+  const moduleSpec = extractAnyModuleSourceSpecifier(node)
+  if (moduleSpec !== undefined) {
+    checkImportSpecifierViolation(
+      ctx.file,
+      ctx.sourceText,
+      moduleSpec,
+      node.start ?? 0,
+      ctx.rules.forbiddenImportPrefixes,
+      ctx.violations,
+    )
+    if (MODULE_SOURCE_STATEMENT_TYPES.has(node.type)) {
+      return true
+    }
+  }
+  if (isTypeOnlyModuleStatement(node)) {
+    return true
+  }
+  const line = lineOfOffset(ctx.sourceText, node.start ?? 0)
+  const syntaxMsg = FORBIDDEN_SYNTAX_MESSAGES[node.type]
+  if (syntaxMsg !== undefined) {
+    ctx.violations.push(`${ctx.file}:${line}: ${syntaxMsg}`)
+  } else if (node.type === 'ThisExpression' && !isThisAllowedHere(ctx.scopes)) {
+    ctx.violations.push(
+      `${ctx.file}:${line}: forbidden ambient "this" in Tier-0 kernel (only allowed in Error subclass constructors)`,
+    )
+  }
+  return false
+}
+
+const FUNCTION_NODE_TYPES = new Set([
+  'FunctionDeclaration',
+  'FunctionExpression',
+  'ArrowFunctionExpression',
+])
+const LOOP_SCOPE_NODE_TYPES = new Set(['ForStatement', 'ForInStatement', 'ForOfStatement'])
+
+function checkAssignmentOrUpdatePurity(ctx: PurityWalkerContext, node: EstreeNode): void {
+  const line = lineOfOffset(ctx.sourceText, node.start ?? 0)
+  if (node.type === 'AssignmentExpression' && isEstreeNode(node.left)) {
+    checkModuleMutationTarget(ctx, node.left, line)
+    if (isEstreeNode(node.right)) {
+      checkObjectPatternPurity(ctx, node.left, node.right)
+    }
+    return
+  }
+  if (node.type === 'UpdateExpression' && isEstreeNode(node.argument)) {
+    checkModuleMutationTarget(ctx, node.argument, line)
+  }
+}
+
+function checkNodeExpressionsPurity(options: {
+  readonly ctx: PurityWalkerContext
   readonly node: EstreeNode
   readonly parent: EstreeNode | undefined
   readonly parentKey: string
   readonly effectiveParent: EstreeNode | undefined
   readonly effectiveKey: string
-  readonly forbiddenGlobals: ReadonlySet<string>
-  readonly forbiddenByObject: ReadonlyMap<string, ReadonlySet<string>>
-  readonly violations: string[]
+  readonly visitNode: PurityNodeVisitor
 }): void {
-  const { node, parent, parentKey, effectiveParent, effectiveKey } = options
-  if (
-    node.type !== 'Identifier' ||
-    typeof node.name !== 'string' ||
-    isNonValueIdentifierPosition(parent, parentKey)
-  ) {
-    return
+  const { ctx, node, parent, parentKey, effectiveParent, effectiveKey, visitNode } = options
+  if (node.type === 'MemberExpression') {
+    checkMemberExpressionPurity(ctx, node)
+  } else if (node.type === 'CallExpression') {
+    checkModuleCollectionMutationCall(ctx, node)
+  } else if (node.type === 'AssignmentExpression' || node.type === 'UpdateExpression') {
+    checkAssignmentOrUpdatePurity(ctx, node)
+  } else if (node.type === 'VariableDeclarator' && isEstreeNode(node.id)) {
+    checkObjectPatternPurity(ctx, node.id, isEstreeNode(node.init) ? node.init : undefined)
+    visitPatternDefaultsAndComputedKeys(node.id, visitNode)
+  } else if (node.type === 'Identifier' && !isNonValuePosition(parent, parentKey)) {
+    checkUnboundIdentifier(ctx, node, effectiveParent, effectiveKey)
   }
-  const line = lineOfOffset(options.sourceText, node.start ?? 0)
-  if (options.forbiddenGlobals.has(node.name)) {
-    options.violations.push(
-      `${options.file}:${line}: forbidden ambient global "${node.name}" in Tier-0 kernel`,
+}
+
+function collectScopedBlockBindings(
+  node: EstreeNode,
+  parent: EstreeNode | undefined,
+): Set<string> | undefined {
+  if (node.type === 'BlockStatement' && !FUNCTION_NODE_TYPES.has(parent?.type ?? '')) {
+    const bindings = new Set<string>()
+    collectListBindings(node.body, bindings)
+    return bindings
+  }
+  if (LOOP_SCOPE_NODE_TYPES.has(node.type)) {
+    const bindings = new Set<string>()
+    const initNode = node.type === 'ForStatement' ? node.init : node.left
+    if (isEstreeNode(initNode)) {
+      collectStatementBindings(initNode, bindings)
+    }
+    return bindings
+  }
+  if (node.type === 'SwitchStatement') {
+    const bindings = new Set<string>()
+    const cases = Array.isArray(node.cases) ? node.cases : []
+    for (const switchCase of cases) {
+      if (isEstreeNode(switchCase)) {
+        collectListBindings(switchCase.consequent, bindings)
+      }
+    }
+    return bindings
+  }
+  return undefined
+}
+
+function visitScopedStatement(options: {
+  readonly ctx: PurityWalkerContext
+  readonly node: EstreeNode
+  readonly parent: EstreeNode | undefined
+  readonly effectiveParent: EstreeNode | undefined
+  readonly effectiveKey: string
+  readonly visitNode: PurityNodeVisitor
+  readonly visitChildren: (n: EstreeNode, effParent: EstreeNode | undefined, effKey: string) => void
+}): boolean {
+  const { ctx, node, parent, effectiveParent, effectiveKey, visitNode, visitChildren } = options
+  if (FUNCTION_NODE_TYPES.has(node.type)) {
+    visitFunctionLike(ctx, node, false, visitNode)
+    return true
+  }
+  if (node.type === 'ClassDeclaration' || node.type === 'ClassExpression') {
+    visitClassLike(ctx, node, visitNode)
+    return true
+  }
+  if (node.type === 'CatchClause') {
+    const bindings = new Set<string>()
+    collectPatternBindingNames(node.param, bindings)
+    pushScope(ctx, { kind: 'block', bindings, allowThis: false }, () => {
+      if (isEstreeNode(node.param)) {
+        visitPatternDefaultsAndComputedKeys(node.param, visitNode)
+      }
+      if (isEstreeNode(node.body)) {
+        visitNode(node.body, node, 'body', node, 'body')
+      }
+    })
+    return true
+  }
+  const blockBindings = collectScopedBlockBindings(node, parent)
+  if (blockBindings !== undefined) {
+    pushScope(ctx, { kind: 'block', bindings: blockBindings, allowThis: false }, () =>
+      visitChildren(node, effectiveParent, effectiveKey),
     )
-    return
+    return true
   }
-  if (
-    options.forbiddenByObject.has(node.name) &&
-    !(effectiveParent?.type === 'MemberExpression' && effectiveKey === 'object') &&
-    !isDirectObjectPatternSource(effectiveParent, effectiveKey)
-  ) {
-    options.violations.push(
-      `${options.file}:${line}: forbidden aliasing or value reference to "${node.name}" in Tier-0 kernel`,
-    )
-  }
+  return false
 }
 
 function checkProgramPurityAst(
   file: string,
   sourceText: string,
   program: EstreeNode,
-  rules: Tier0Manifest['purityRules'],
+  rules: Tier0PurityRules,
 ): readonly string[] {
-  const violations: string[] = []
-  const forbiddenGlobals = new Set(rules.forbiddenGlobals)
-  const forbiddenByObject = indexForbiddenMembers(rules.forbiddenMemberCalls)
+  const moduleBindings = new Set<string>()
+  collectListBindings(program.body, moduleBindings)
+  const ctx: PurityWalkerContext = {
+    file,
+    sourceText,
+    rules,
+    allowedGlobals: new Set(rules.allowedGlobals),
+    forbiddenByObject: indexForbiddenMembers(rules.forbiddenMemberCalls),
+    forbiddenProperties: new Set(rules.forbiddenPropertyAccesses),
+    scopes: [{ kind: 'module', bindings: moduleBindings, allowThis: false }],
+    moduleBindings,
+    violations: [],
+  }
+  checkModuleTopLevelImmutability(ctx, program)
 
-  walkValueEstree(
-    program,
-    undefined,
-    '',
-    undefined,
-    '',
-    (node, parent, parentKey, effectiveParent, effectiveKey) => {
-      const moduleSpec = extractAnyModuleSourceSpecifier(node)
-      if (moduleSpec !== undefined) {
-        checkImportSpecifierViolation(
-          file,
-          sourceText,
-          moduleSpec,
-          node.start ?? 0,
-          rules.forbiddenImportPrefixes,
-          violations,
-        )
-        return
+  const visitChildren = (
+    node: EstreeNode,
+    effectiveParent: EstreeNode | undefined,
+    effectiveKey: string,
+  ): void => {
+    const isWrapper = TS_EXPRESSION_WRAPPERS.has(node.type)
+    for (const [key, value] of Object.entries(node)) {
+      if (SKIPPED_WALK_KEYS.has(key) || (node.type === 'VariableDeclarator' && key === 'id')) {
+        continue
       }
-      if (node.type === 'ImportExpression') {
-        const line = lineOfOffset(sourceText, node.start ?? 0)
-        violations.push(`${file}:${line}: forbidden dynamic import() in Tier-0 kernel`)
-        return
+      const passThrough = isWrapper && key === 'expression'
+      const nextEffParent = passThrough ? effectiveParent : node
+      const nextEffKey = passThrough ? effectiveKey : key
+      const items = Array.isArray(value) ? value : [value]
+      for (const item of items) {
+        if (isEstreeNode(item) && !shouldSkipChildNode(node, key, item)) {
+          visitNode(item, node, key, nextEffParent, nextEffKey)
+        }
       }
-      if (node.type === 'MemberExpression') {
-        checkMemberViolation(file, sourceText, node, forbiddenByObject, violations)
-        return
-      }
-      const pair = extractDestructuringPair(node)
-      if (pair !== undefined) {
-        checkObjectPatternDestructuring(
-          file,
-          sourceText,
-          pair.pattern,
-          pair.source,
-          forbiddenByObject,
-          violations,
-        )
-        return
-      }
-      checkIdentifierViolation({
-        file,
-        sourceText,
+    }
+  }
+
+  const visitNode: PurityNodeVisitor = (node, parent, parentKey, effectiveParent, effectiveKey) => {
+    if (checkSpecialSyntaxViolation(ctx, node)) {
+      return
+    }
+    checkNodeExpressionsPurity({
+      ctx,
+      node,
+      parent,
+      parentKey,
+      effectiveParent,
+      effectiveKey,
+      visitNode,
+    })
+    if (
+      visitScopedStatement({
+        ctx,
         node,
         parent,
-        parentKey,
         effectiveParent,
         effectiveKey,
-        forbiddenGlobals,
-        forbiddenByObject,
-        violations,
+        visitNode,
+        visitChildren,
       })
-    },
-  )
+    ) {
+      return
+    }
+    visitChildren(node, effectiveParent, effectiveKey)
+  }
 
-  return violations
+  visitChildren(program, undefined, '')
+  return ctx.violations
 }
 
 export function checkKernelSourceAst(
   file: string,
   sourceText: string,
-  rules: Tier0Manifest['purityRules'],
+  rules: Tier0PurityRules,
 ): readonly string[] {
-  const parsed = parseSync(file, sourceText)
-  if (parsed.errors.length > 0) {
-    return [`${file}: Oxc parse failed (${parsed.errors[0]?.message ?? 'syntax error'})`]
+  const parsed = parseModuleAst(file, sourceText)
+  if (parsed.program === undefined) {
+    return [`${file}: Oxc parse failed (${parsed.errors[0] ?? 'syntax error'})`]
   }
-  return checkProgramPurityAst(file, sourceText, parsed.program as unknown as EstreeNode, rules)
+  return checkProgramPurityAst(file, sourceText, parsed.program, rules)
 }
 
 function checkKernelTestsOwnership(kernel: Tier0KernelSpec, rootDir: string): readonly string[] {
@@ -1014,7 +1466,7 @@ function checkKernelClosurePurity(
   kernelFile: string,
   closure: ValueClosureResult,
   graph: ValueDependencyGraph,
-  rules: Tier0Manifest['purityRules'],
+  rules: Tier0PurityRules,
 ): readonly string[] {
   const violations: string[] = []
   for (const missing of closure.missingFiles) {
@@ -1045,8 +1497,8 @@ function checkKernelClosurePurity(
 }
 
 /**
- * Verifies transitive AST purity, closed value-dependency resolution (zero unresolved import
- * edges), and per-package test-mapping integrity for every Tier-0 kernel in
+ * Verifies transitive scope-aware allowlist AST purity, closed value-dependency resolution (zero
+ * unresolved import edges), and per-package test-mapping integrity for every Tier-0 kernel in
  * `docs/verifiability/tier0-manifest.json`.
  */
 export function checkTier0Purity(
@@ -1055,7 +1507,15 @@ export function checkTier0Purity(
 ): readonly string[] {
   const manifest = loadTier0Manifest(rootDir)
   const violations: string[] = []
+  const seenIds = new Set<string>()
   for (const kernel of manifest.kernels) {
+    if (typeof kernel.id !== 'string' || kernel.id.trim() === '') {
+      violations.push(`${kernel.file}: Tier-0 kernel must declare a non-empty stable id`)
+    } else if (seenIds.has(kernel.id)) {
+      violations.push(`${kernel.file}: duplicate Tier-0 kernel id "${kernel.id}"`)
+    } else {
+      seenIds.add(kernel.id)
+    }
     if (!existsSync(resolve(rootDir, kernel.file))) {
       violations.push(`${kernel.file}: Tier-0 kernel file is missing`)
       continue

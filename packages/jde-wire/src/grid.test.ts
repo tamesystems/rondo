@@ -214,8 +214,10 @@ describe('positive-evidence envelope predicates', () => {
     }
     expect(isNamedFormAck(siblingError, 'fs_P4114_W4114A')).toBe(false)
 
-    // Malformed form entries and invalid root/ServiceRequest1 envelopes must never confirm
+    // Malformed form entries and invalid root/ServiceRequest1 envelopes must never confirm or throw
     expect(isFormlessEnvelope(null)).toBe(false)
+    expect(() => isMutationAck({ ServiceRequest1: { forms: [null] } })).not.toThrow()
+    expect(isMutationAck({ ServiceRequest1: { forms: [null] } })).toBe(false)
     expect(isMutationAck({ ServiceRequest1: { forms: ['not-a-record'] } })).toBe(false)
     expect(isMutationAck({ ServiceRequest1: { forms: [{}] } })).toBe(false)
     expect(isMutationAck({ ServiceRequest1: { forms: [{ badKey: { errors: [] } }] } })).toBe(false)
@@ -530,5 +532,16 @@ describe('exhaustive grid envelope matrix & boundary properties', () => {
       ),
       { numRuns: 50, seed: 2026 },
     )
+  })
+
+  it('rejects non-plain-record form entries and deeply nested arrays in complete-envelope validation', () => {
+    const arrayWithFormProp = Object.assign([], { fs_P4312_W4312A: { errors: [] } })
+    expect(isMutationAck({ forms: [arrayWithFormProp] })).toBe(false)
+
+    let deepArray: unknown = ['leaf']
+    for (let i = 0; i < REPLY_DEPTH_MAX + 2; i += 1) {
+      deepArray = [deepArray]
+    }
+    expect(isCompleteEnvelope({ jde__status: 'SUCCESS', gridData: deepArray })).toBe(false)
   })
 })

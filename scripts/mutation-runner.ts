@@ -36,18 +36,69 @@ export type Verdict =
   | { readonly kind: 'survived' }
   | { readonly kind: 'inconclusive'; readonly reason: string }
 
-function isAssertionKill(cause: string | undefined, detail: string): boolean {
-  if (cause === 'AssertionError' || cause === 'ModelTestFailureError') {
-    return true
-  }
-  return cause === 'Error' && detail.startsWith(': Property failed after')
+const UNHANDLED_ERROR_RE =
+  /(?:^|\r?\n)\s*(?:⎯+\s*Unhandled Errors?\s*⎯+|Unhandled\s+(?:Error|Rejection)\b|Errors\s+[1-9]\d*\s+error)/m
+
+interface ErrorCauseSummary {
+  readonly name: string
+  readonly detail: string
 }
 
-/**
- * A kill needs a named test whose assertion failed. A timeout, a crash, or a file that wouldn't
- * load also exit non-zero, but none of them says a test assertion noticed the break.
- */
-export function readRun(status: number | null, output: string): Verdict {
+function extractFailureBlock(output: string, matchIndex: number): string {
+  const tail = output.slice(matchIndex)
+  const divider = tail.search(/\r?\n\s*⎯{4,}|\r?\n\s*FAIL\s+\S/)
+  return divider > 0 ? tail.slice(0, divider) : tail
+}
+
+function extractRootCause(block: string): ErrorCauseSummary | undefined {
+  let root: ErrorCauseSummary | undefined
+  for (const match of block.matchAll(/^\s*Caused by:\s*(\w+)(.*)$/gm)) {
+    const [, name, detail = ''] = match
+    if (name !== undefined) {
+      root = { name, detail }
+    }
+  }
+  return root
+}
+
+function isBehavioralRootCause(cause: ErrorCauseSummary): boolean {
+  if (cause.name === 'AssertionError' || cause.name === 'ModelTestFailureError') {
+    return true
+  }
+  return cause.name === 'Error' && cause.detail.trim() === ': Property failed by returning false'
+}
+
+function classifyFailureCause(
+  outer: ErrorCauseSummary,
+  block: string,
+): { readonly kind: 'killed' } | { readonly kind: 'crashed'; readonly detail: string } {
+  const root = extractRootCause(block)
+  if (outer.name === 'AssertionError') {
+    return { kind: 'killed' }
+  }
+  if (outer.name === 'ModelTestFailureError') {
+    if (root === undefined || isBehavioralRootCause(root)) {
+      return { kind: 'killed' }
+    }
+    return { kind: 'crashed', detail: `${root.name}${root.detail}` }
+  }
+  if (outer.name === 'Error' && outer.detail.startsWith(': Property failed after')) {
+    if (root !== undefined) {
+      return isBehavioralRootCause(root)
+        ? { kind: 'killed' }
+        : { kind: 'crashed', detail: `${root.name}${root.detail}` }
+    }
+    // Fail closed when a fast-check failure lacks an explicit assertion/false-return root cause.
+    return { kind: 'crashed', detail: `${outer.name}${outer.detail}` }
+  }
+  const effective = root ?? outer
+  return { kind: 'crashed', detail: `${effective.name}${effective.detail}` }
+}
+
+function readEarlyRunVerdict(status: number | null, output: string): Verdict | undefined {
+  if (UNHANDLED_ERROR_RE.test(output)) {
+    return { kind: 'inconclusive', reason: 'unhandled error(s) during test run' }
+  }
   if (status === 0) {
     return { kind: 'survived' }
   }
@@ -57,14 +108,30 @@ export function readRun(status: number | null, output: string): Verdict {
   if (output.includes('Test timed out')) {
     return { kind: 'inconclusive', reason: 'a test timed out' }
   }
+  return undefined
+}
+
+/**
+ * A kill needs a named test whose root error cause is an assertion failure (or a `fast-check`
+ * false-returning property / assertion counterexample). Unhandled errors, timeouts, runtime
+ * crashes (even when wrapped inside `fast-check`'s `Error: Property failed after...`), or files
+ * that fail to load are never credited as behavioral kills.
+ */
+export function readRun(status: number | null, output: string): Verdict {
+  const early = readEarlyRunVerdict(status, output)
+  if (early !== undefined) {
+    return early
+  }
   const failed = /^\s*FAIL\s+(\S.* > .+?)\r?\n\s*(\w+)(.*)/m.exec(output)
   const [, by, cause, detail = ''] = failed ?? []
-  if (status !== 1 || by === undefined) {
+  if (status !== 1 || by === undefined || cause === undefined) {
     return { kind: 'inconclusive', reason: `exit ${status} with no failing test named` }
   }
-  return isAssertionKill(cause, detail)
+  const block = extractFailureBlock(output, failed?.index ?? 0)
+  const classified = classifyFailureCause({ name: cause, detail }, block)
+  return classified.kind === 'killed'
     ? { kind: 'killed', by }
-    : { kind: 'crashed', by, detail: `${cause}${detail}` }
+    : { kind: 'crashed', by, detail: classified.detail }
 }
 
 function workspaceNodeModules(rootDir: string): string[] {

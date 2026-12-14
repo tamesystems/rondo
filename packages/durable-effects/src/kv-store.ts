@@ -1,6 +1,6 @@
+import { KeyedMutex } from './async-mutex.ts'
 import { AttemptConflictError, CheckpointWriteError } from './errors.ts'
 import {
-  KeyedMutex,
   assertCanClearRecord,
   assertValidScopeKey,
   computeClaimRecord,
