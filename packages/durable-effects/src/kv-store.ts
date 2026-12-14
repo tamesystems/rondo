@@ -307,9 +307,15 @@ export function createKeyValueJournalStore(options: KeyValueJournalStoreOptions)
       const locks = resolveLocks(options.locks)
       const execute = (): Promise<T> => work(resolveStorage(options.storage))
       if (locks !== undefined) {
-        return locks.request(`${lockPrefix}${scopeKey}`, { ifAvailable: false }, async () =>
-          execute(),
-        )
+        return locks.request(`${lockPrefix}${scopeKey}`, { ifAvailable: false }, async (lock) => {
+          if (lock === null || lock === undefined) {
+            throw new CheckpointWriteError(
+              `Exclusive lock acquisition denied for scope "${scopeKey}".`,
+              { scopeKey },
+            )
+          }
+          return execute()
+        })
       }
       return execute()
     })

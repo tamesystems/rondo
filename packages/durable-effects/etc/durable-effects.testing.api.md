@@ -163,7 +163,7 @@ export interface JournalStore {
     clear(scopeKey: string, expectedRevision: string, options?: ClearRecordOptions): Promise<void>;
     readonly durability: DurabilityTier;
     list<Payload = unknown, Output = unknown>(prefix?: string): Promise<readonly JournalRecord<Payload, Output>[]>;
-    readonly ownership?: JournalDispatchOwnership | undefined;
+    readonly ownership: JournalDispatchOwnership;
     read<Payload = unknown, Output = unknown>(scopeKey: string): Promise<JournalRecord<Payload, Output> | null>;
     settle<Payload = unknown, Output = unknown>(request: SettleRequest<Output>): Promise<JournalRecord<Payload, Output>>;
 }
@@ -211,7 +211,7 @@ export interface JournalTraceEntry {
 }
 
 // @public
-export type JournalTraceOperation = "read" | "claim" | "settle" | "clear";
+export type JournalTraceOperation = "read" | "claim" | "settle" | "clear" | "ownership-acquire" | "ownership-release";
 
 // @public
 export type JournalTraceOutcome = "ok" | "conflict" | "write-error" | "error";

@@ -7,13 +7,10 @@
       "states": {
         "idle": {
           "on": {
-            "CLAIM_A": {
-              "target": "claimed",
-              "guard": "canClaim",
-              "actions": [{ "type": "claimA" }]
-            },
-            "CLAIM_FAIL_A": {
-              "guard": "canClaim"
+            "OWNERSHIP_ACQUIRED_A": {
+              "target": "holding",
+              "guard": "canAcquireOwnershipA",
+              "actions": [{ "type": "acquireOwnershipA" }]
             },
             "RECONCILE_CONFIRM_A": {
               "guard": "canReconcile",
@@ -45,6 +42,27 @@
             }
           }
         },
+        "holding": {
+          "on": {
+            "CLAIM_A": {
+              "target": "claimed",
+              "guard": "canClaimA",
+              "actions": [{ "type": "claimA" }]
+            },
+            "CLAIM_FAIL_A": {
+              "guard": "canClaimA"
+            },
+            "OWNERSHIP_RELEASED_A": {
+              "target": "idle",
+              "guard": "holdsOwnershipA",
+              "actions": [{ "type": "releaseOwnershipA" }]
+            },
+            "CRASH_A": {
+              "target": "crashed",
+              "actions": [{ "type": "crashA" }]
+            }
+          }
+        },
         "claimed": {
           "on": {
             "DISPATCH_A": {
@@ -52,7 +70,7 @@
               "guard": "ownsPendingA"
             },
             "ABORT_BEFORE_DISPATCH_A": {
-              "target": "idle",
+              "target": "holding",
               "guard": "ownsPendingA",
               "actions": [{ "type": "settleRejectedA" }]
             },
@@ -65,27 +83,27 @@
         "dispatched": {
           "on": {
             "SETTLE_CONFIRM_A": {
-              "target": "idle",
+              "target": "holding",
               "guard": "canSettleA",
               "actions": [{ "type": "settleConfirmedA" }]
             },
             "SETTLE_REJECT_A": {
-              "target": "idle",
+              "target": "holding",
               "guard": "canSettleA",
               "actions": [{ "type": "settleRejectedA" }]
             },
             "SETTLE_UNCERTAIN_A": {
-              "target": "idle",
+              "target": "holding",
               "guard": "canSettleA",
               "actions": [{ "type": "settleUncertainA" }]
             },
             "SETTLE_UNCERTAIN_REMOTE_COMMIT_A": {
-              "target": "idle",
+              "target": "holding",
               "guard": "canSettleA",
               "actions": [{ "type": "settleUncertainRemoteCommitA" }]
             },
             "SETTLE_WRITE_FAIL_A": {
-              "target": "idle",
+              "target": "holding",
               "guard": "canSettleA",
               "actions": [{ "type": "settleWriteFailA" }]
             },
@@ -113,13 +131,10 @@
       "states": {
         "idle": {
           "on": {
-            "CLAIM_B": {
-              "target": "claimed",
-              "guard": "canClaim",
-              "actions": [{ "type": "claimB" }]
-            },
-            "CLAIM_FAIL_B": {
-              "guard": "canClaim"
+            "OWNERSHIP_ACQUIRED_B": {
+              "target": "holding",
+              "guard": "canAcquireOwnershipB",
+              "actions": [{ "type": "acquireOwnershipB" }]
             },
             "RECONCILE_CONFIRM_B": {
               "guard": "canReconcile",
@@ -151,6 +166,27 @@
             }
           }
         },
+        "holding": {
+          "on": {
+            "CLAIM_B": {
+              "target": "claimed",
+              "guard": "canClaimB",
+              "actions": [{ "type": "claimB" }]
+            },
+            "CLAIM_FAIL_B": {
+              "guard": "canClaimB"
+            },
+            "OWNERSHIP_RELEASED_B": {
+              "target": "idle",
+              "guard": "holdsOwnershipB",
+              "actions": [{ "type": "releaseOwnershipB" }]
+            },
+            "CRASH_B": {
+              "target": "crashed",
+              "actions": [{ "type": "crashB" }]
+            }
+          }
+        },
         "claimed": {
           "on": {
             "DISPATCH_B": {
@@ -158,7 +194,7 @@
               "guard": "ownsPendingB"
             },
             "ABORT_BEFORE_DISPATCH_B": {
-              "target": "idle",
+              "target": "holding",
               "guard": "ownsPendingB",
               "actions": [{ "type": "settleRejectedB" }]
             },
@@ -171,27 +207,27 @@
         "dispatched": {
           "on": {
             "SETTLE_CONFIRM_B": {
-              "target": "idle",
+              "target": "holding",
               "guard": "canSettleB",
               "actions": [{ "type": "settleConfirmedB" }]
             },
             "SETTLE_REJECT_B": {
-              "target": "idle",
+              "target": "holding",
               "guard": "canSettleB",
               "actions": [{ "type": "settleRejectedB" }]
             },
             "SETTLE_UNCERTAIN_B": {
-              "target": "idle",
+              "target": "holding",
               "guard": "canSettleB",
               "actions": [{ "type": "settleUncertainB" }]
             },
             "SETTLE_UNCERTAIN_REMOTE_COMMIT_B": {
-              "target": "idle",
+              "target": "holding",
               "guard": "canSettleB",
               "actions": [{ "type": "settleUncertainRemoteCommitB" }]
             },
             "SETTLE_WRITE_FAIL_B": {
-              "target": "idle",
+              "target": "holding",
               "guard": "canSettleB",
               "actions": [{ "type": "settleWriteFailB" }]
             },

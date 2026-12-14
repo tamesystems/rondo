@@ -783,6 +783,162 @@ interface ReceiptToken {
   readonly revision: string
 }
 
+/** Builds the canonical `stepOutputs[stepId]` payload (`units` + `idMap`) for a `forEach` step. */
+export function buildForEachStepOutput(subUnits: readonly JournalSubUnitRecord[]): {
+  readonly units: readonly {
+    readonly unitKey: string
+    readonly tempId?: string | undefined
+    readonly serverId?: string | undefined
+    readonly status: string
+  }[]
+  readonly idMap: Readonly<Record<string, string>>
+} {
+  const idMap: Record<string, string> = {}
+  const units = subUnits.map((u) => {
+    if (u.tempId !== undefined && u.serverId !== undefined && u.serverId !== '') {
+      idMap[u.tempId] = u.serverId
+    }
+    return {
+      unitKey: u.unitKey,
+      ...(u.tempId !== undefined ? { tempId: u.tempId } : {}),
+      ...(u.serverId !== undefined ? { serverId: u.serverId } : {}),
+      status: u.status,
+    }
+  })
+  return { units, idMap }
+}
+
+/** Captures the canonical `stepOutputs[stepId]` object from an orchestration step reply. */
+export function captureTransactionStepOutput(reply: unknown, extracted: unknown): unknown {
+  if (isPlainRecord(reply) && extracted !== undefined && extracted !== reply) {
+    return { ...reply, value: extracted }
+  }
+  return extracted !== undefined ? extracted : reply
+}
+
+function extractRecoveredDirectStepOutput(
+  step: JournalStepRecord,
+  claimOutput: unknown,
+): { readonly found: true; readonly value: unknown } | { readonly found: false } {
+  if (claimOutput === undefined) {
+    return { found: false }
+  }
+  if (step.kind === 'printLabel') {
+    return { found: true, value: claimOutput }
+  }
+  if (isPlainRecord(claimOutput)) {
+    if ('stepOutput' in claimOutput && claimOutput['stepOutput'] !== undefined) {
+      return { found: true, value: claimOutput['stepOutput'] }
+    }
+    if ('reply' in claimOutput || 'extracted' in claimOutput) {
+      return {
+        found: true,
+        value: captureTransactionStepOutput(claimOutput['reply'], claimOutput['extracted']),
+      }
+    }
+  }
+  return { found: true, value: claimOutput }
+}
+
+function extractRecoveredSubUnitServerId(claimOutput: unknown): {
+  readonly serverId?: string | undefined
+  readonly missingRequired: boolean
+} {
+  if (!isPlainRecord(claimOutput)) {
+    return { missingRequired: false }
+  }
+  const rawServerId = claimOutput['serverId']
+  const serverId =
+    typeof rawServerId === 'string' && rawServerId.trim() !== '' ? rawServerId.trim() : undefined
+  const requiresServerId = claimOutput['requiresServerId'] === true
+  return {
+    ...(serverId !== undefined ? { serverId } : {}),
+    missingRequired: requiresServerId && serverId === undefined,
+  }
+}
+
+function recoverConfirmedSubUnitFromReceipt(
+  unit: JournalSubUnitRecord,
+  claim: JournalRecord<unknown, unknown>,
+  now: number,
+  receiptsToRelease: ReceiptToken[],
+): {
+  readonly unit: JournalSubUnitRecord
+  readonly hadInFlight: boolean
+  readonly recoveredConfirmed: boolean
+} {
+  const extracted = extractRecoveredSubUnitServerId(claim.output)
+  const restoredServerId = extracted.serverId ?? unit.serverId
+  if (extracted.missingRequired && restoredServerId === undefined) {
+    return {
+      hadInFlight: true,
+      recoveredConfirmed: false,
+      unit: {
+        ...unit,
+        scopeKey: claim.scopeKey,
+        attemptId: claim.attemptId,
+        revision: claim.revision,
+        status: 'uncertain',
+        message:
+          'Confirmed unit receipt is missing required JD Edwards server ID. Verify in JD Edwards before continuing dependent steps.',
+        updatedAt: now,
+      },
+    }
+  }
+  receiptsToRelease.push({
+    scopeKey: claim.scopeKey,
+    attemptId: claim.attemptId,
+    revision: claim.revision,
+  })
+  return {
+    hadInFlight: false,
+    recoveredConfirmed: true,
+    unit: {
+      ...unit,
+      status: 'confirmed',
+      attemptId: undefined,
+      revision: undefined,
+      ...(restoredServerId !== undefined ? { serverId: restoredServerId } : {}),
+      message: claim.message ?? 'Recovered confirmed unit from durable receipt.',
+      updatedAt: now,
+    },
+  }
+}
+
+function recoverSingleSubUnitFromClaim(
+  unit: JournalSubUnitRecord,
+  claim: JournalRecord<unknown, unknown> | null,
+  now: number,
+  receiptsToRelease: ReceiptToken[],
+): {
+  readonly unit: JournalSubUnitRecord
+  readonly hadInFlight: boolean
+  readonly recoveredConfirmed: boolean
+} {
+  if (claim !== null && claim.status === 'confirmed' && unit.status !== 'confirmed') {
+    return recoverConfirmedSubUnitFromReceipt(unit, claim, now, receiptsToRelease)
+  }
+  const hasBlocking = claim !== null && isBlockingStatus(claim.status)
+  if (!hasBlocking && !isJournalStepInFlight(unit)) {
+    return { unit, hadInFlight: false, recoveredConfirmed: false }
+  }
+  const claimPatch = hasBlocking
+    ? { scopeKey: claim.scopeKey, attemptId: claim.attemptId, revision: claim.revision }
+    : {}
+  return {
+    hadInFlight: true,
+    recoveredConfirmed: false,
+    unit: {
+      ...unit,
+      ...claimPatch,
+      status: 'uncertain',
+      message:
+        'Session closed or interrupted while this unit was in flight. Verify in JD Edwards before retrying or continuing.',
+      updatedAt: now,
+    },
+  }
+}
+
 async function recoverSubUnitsWithJournalStore(
   run: JournalRunRecord,
   stepId: string,
@@ -802,41 +958,10 @@ async function recoverSubUnitsWithJournalStore(
     const scopeKey =
       unit.scopeKey ?? transactionSubUnitScopeKey(run.specId, run.runId, stepId, unit.unitKey)
     const claim = await store.read(scopeKey)
-    if (claim !== null && claim.status === 'confirmed' && unit.status !== 'confirmed') {
-      recoveredConfirmed = true
-      receiptsToRelease.push({
-        scopeKey: claim.scopeKey,
-        attemptId: claim.attemptId,
-        revision: claim.revision,
-      })
-      recoveredUnits.push({
-        ...unit,
-        status: 'confirmed',
-        message: claim.message ?? 'Recovered confirmed unit from durable receipt.',
-        updatedAt: now,
-      })
-      continue
-    }
-    const hasBlocking = claim !== null && isBlockingStatus(claim.status)
-    if (!hasBlocking && !isJournalStepInFlight(unit)) {
-      recoveredUnits.push(unit)
-      continue
-    }
-    hadInFlight = true
-    recoveredUnits.push({
-      ...unit,
-      ...(hasBlocking
-        ? {
-            scopeKey: claim.scopeKey,
-            attemptId: claim.attemptId,
-            revision: claim.revision,
-          }
-        : {}),
-      status: 'uncertain',
-      message:
-        'Session closed or interrupted while this unit was in flight. Verify in JD Edwards before retrying or continuing.',
-      updatedAt: now,
-    })
+    const next = recoverSingleSubUnitFromClaim(unit, claim, now, receiptsToRelease)
+    hadInFlight = hadInFlight || next.hadInFlight
+    recoveredConfirmed = recoveredConfirmed || next.recoveredConfirmed
+    recoveredUnits.push(next.unit)
   }
   return { subUnits: recoveredUnits, hadInFlight, recoveredConfirmed }
 }
@@ -927,6 +1052,8 @@ interface StepRecoveryOutcome {
   readonly blobRefs: readonly JournalBlobRef[]
   readonly hadInFlight: boolean
   readonly recoveredConfirmed: boolean
+  readonly hasRecoveredOutput?: boolean | undefined
+  readonly recoveredOutput?: unknown
 }
 
 async function recoverDirectStepClaim(
@@ -937,7 +1064,10 @@ async function recoverDirectStepClaim(
   receiptsToRelease: ReceiptToken[],
 ): Promise<{
   readonly confirmedStep?: JournalStepRecord | undefined
+  readonly hasRecoveredOutput?: boolean | undefined
+  readonly recoveredOutput?: unknown
   readonly hadInFlight: boolean
+  readonly missingOutputMessage?: string | undefined
   readonly tokenPatch: Partial<Pick<JournalStepRecord, 'scopeKey' | 'attemptId' | 'revision'>>
 }> {
   const directScopeKey = stepClaimScopeKey(run, step)
@@ -946,6 +1076,21 @@ async function recoverDirectStepClaim(
   }
   const claim = await store.read(directScopeKey)
   if (claim !== null && claim.status === 'confirmed' && step.status !== 'confirmed') {
+    const existingOutput = run.stepOutputs[step.stepId]
+    const extracted = extractRecoveredDirectStepOutput(step, claim.output)
+    if (!extracted.found && existingOutput === undefined) {
+      // Do NOT release the confirmed receipt or advance dependent steps when required step output is absent.
+      return {
+        hadInFlight: true,
+        missingOutputMessage:
+          'Confirmed step receipt is missing its captured output. Verify in JD Edwards and supply the confirmed output before continuing dependent steps.',
+        tokenPatch: {
+          scopeKey: claim.scopeKey,
+          attemptId: claim.attemptId,
+          revision: claim.revision,
+        },
+      }
+    }
     receiptsToRelease.push({
       scopeKey: claim.scopeKey,
       attemptId: claim.attemptId,
@@ -954,6 +1099,7 @@ async function recoverDirectStepClaim(
     return {
       hadInFlight: false,
       tokenPatch: {},
+      ...(extracted.found ? { hasRecoveredOutput: true, recoveredOutput: extracted.value } : {}),
       confirmedStep: {
         ...step,
         status: 'confirmed',
@@ -996,6 +1142,9 @@ async function recoverStepWithJournalStore(
       recoveredConfirmed: true,
       blobRefs,
       step: direct.confirmedStep,
+      ...(direct.hasRecoveredOutput === true
+        ? { hasRecoveredOutput: true, recoveredOutput: direct.recoveredOutput }
+        : {}),
     }
   }
   if (direct.hadInFlight) {
@@ -1020,10 +1169,15 @@ async function recoverStepWithJournalStore(
       media.recoveredConfirmed &&
       blobRefs.every((ref) => ref.stepId !== step.stepId || ref.uploaded)
     ) {
+      const uploadedCount = blobRefs.filter(
+        (ref) => ref.stepId === step.stepId && ref.uploaded,
+      ).length
       return {
         hadInFlight: false,
         recoveredConfirmed: true,
         blobRefs,
+        hasRecoveredOutput: true,
+        recoveredOutput: { uploadedCount },
         step: {
           ...step,
           status: 'confirmed',
@@ -1047,7 +1201,62 @@ async function recoverStepWithJournalStore(
     hadInFlight,
     recoveredConfirmed,
     tokenPatch,
+    missingOutputMessage: direct.missingOutputMessage,
   })
+}
+
+function buildFinalStepRecoveryOutcome(options: {
+  readonly step: JournalStepRecord
+  readonly subUnits: readonly JournalSubUnitRecord[] | undefined
+  readonly blobRefs: readonly JournalBlobRef[]
+  readonly hadInFlight: boolean
+  readonly recoveredConfirmed: boolean
+  readonly hasForEachOutput: boolean
+  readonly forEachOutput: unknown
+  readonly tokenPatch: Partial<Pick<JournalStepRecord, 'scopeKey' | 'attemptId' | 'revision'>>
+  readonly missingOutputMessage?: string | undefined
+  readonly now: number
+}): StepRecoveryOutcome {
+  const {
+    step,
+    subUnits,
+    blobRefs,
+    hadInFlight,
+    recoveredConfirmed,
+    hasForEachOutput,
+    forEachOutput,
+    tokenPatch,
+    missingOutputMessage,
+    now,
+  } = options
+  const outputPatch = hasForEachOutput
+    ? { hasRecoveredOutput: true as const, recoveredOutput: forEachOutput }
+    : {}
+  if (!hadInFlight) {
+    return {
+      step: subUnits !== step.subUnits ? { ...step, subUnits, updatedAt: now } : step,
+      blobRefs,
+      hadInFlight: false,
+      recoveredConfirmed,
+      ...outputPatch,
+    }
+  }
+  return {
+    hadInFlight: true,
+    recoveredConfirmed,
+    blobRefs,
+    ...outputPatch,
+    step: {
+      ...step,
+      ...tokenPatch,
+      ...(subUnits !== undefined ? { subUnits } : {}),
+      status: 'uncertain',
+      message:
+        missingOutputMessage ??
+        'Session closed or interrupted while this step was in flight. Verify in JD Edwards before retrying or continuing.',
+      updatedAt: now,
+    },
+  }
 }
 
 async function finalizeStepRecoveryWithSubUnits(options: {
@@ -1060,11 +1269,15 @@ async function finalizeStepRecoveryWithSubUnits(options: {
   readonly hadInFlight: boolean
   readonly recoveredConfirmed: boolean
   readonly tokenPatch: Partial<Pick<JournalStepRecord, 'scopeKey' | 'attemptId' | 'revision'>>
+  readonly missingOutputMessage?: string | undefined
 }): Promise<StepRecoveryOutcome> {
-  const { run, step, store, now, receiptsToRelease, blobRefs, tokenPatch } = options
+  const { run, step, store, now, receiptsToRelease, blobRefs, tokenPatch, missingOutputMessage } =
+    options
   let hadInFlight = options.hadInFlight
   let recoveredConfirmed = options.recoveredConfirmed
   let subUnits = step.subUnits
+  let forEachOutput: unknown
+  let hasForEachOutput = false
 
   if (subUnits !== undefined) {
     const units = await recoverSubUnitsWithJournalStore(
@@ -1077,6 +1290,10 @@ async function finalizeStepRecoveryWithSubUnits(options: {
     )
     subUnits = units.subUnits
     recoveredConfirmed = recoveredConfirmed || units.recoveredConfirmed
+    if (units.recoveredConfirmed) {
+      forEachOutput = buildForEachStepOutput(subUnits)
+      hasForEachOutput = true
+    }
     if (units.hadInFlight) {
       hadInFlight = true
     } else if (units.recoveredConfirmed && subUnits.every((unit) => unit.status === 'confirmed')) {
@@ -1084,6 +1301,8 @@ async function finalizeStepRecoveryWithSubUnits(options: {
         hadInFlight: false,
         recoveredConfirmed: true,
         blobRefs,
+        hasRecoveredOutput: true,
+        recoveredOutput: forEachOutput,
         step: {
           ...step,
           status: 'confirmed',
@@ -1097,28 +1316,18 @@ async function finalizeStepRecoveryWithSubUnits(options: {
     }
   }
 
-  if (!hadInFlight) {
-    return {
-      step: subUnits !== step.subUnits ? { ...step, subUnits, updatedAt: now } : step,
-      blobRefs,
-      hadInFlight: false,
-      recoveredConfirmed,
-    }
-  }
-  return {
-    hadInFlight: true,
-    recoveredConfirmed,
+  return buildFinalStepRecoveryOutcome({
+    step,
+    subUnits,
     blobRefs,
-    step: {
-      ...step,
-      ...tokenPatch,
-      ...(subUnits !== undefined ? { subUnits } : {}),
-      status: 'uncertain',
-      message:
-        'Session closed or interrupted while this step was in flight. Verify in JD Edwards before retrying or continuing.',
-      updatedAt: now,
-    },
-  }
+    hadInFlight,
+    recoveredConfirmed,
+    hasForEachOutput,
+    forEachOutput,
+    tokenPatch,
+    missingOutputMessage,
+    now,
+  })
 }
 
 function advanceConfirmedStepIndex(
@@ -1159,10 +1368,11 @@ async function recoverSingleRunAsync(
   let hadInFlight = false
   let recoveredConfirmed = false
   let currentBlobRefs = run.blobRefs
+  let nextStepOutputs: Record<string, unknown> = { ...run.stepOutputs }
   const recoveredSteps: JournalStepRecord[] = []
   for (const step of run.steps) {
     const recovered = await recoverStepWithJournalStore(
-      { ...run, blobRefs: currentBlobRefs },
+      { ...run, blobRefs: currentBlobRefs, stepOutputs: nextStepOutputs },
       step,
       store,
       now,
@@ -1171,6 +1381,9 @@ async function recoverSingleRunAsync(
     currentBlobRefs = recovered.blobRefs
     hadInFlight = hadInFlight || recovered.hadInFlight
     recoveredConfirmed = recoveredConfirmed || recovered.recoveredConfirmed
+    if (recovered.hasRecoveredOutput === true) {
+      nextStepOutputs = { ...nextStepOutputs, [step.stepId]: recovered.recoveredOutput }
+    }
     recoveredSteps.push(recovered.step)
   }
 
@@ -1190,6 +1403,7 @@ async function recoverSingleRunAsync(
     status: nextStatus,
     currentStepIndex: nextStatus === 'completed' ? recoveredSteps.length : nextStepIndex,
     steps: recoveredSteps,
+    stepOutputs: nextStepOutputs,
     blobRefs: currentBlobRefs,
     updatedAt: now,
   }

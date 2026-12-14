@@ -1,6 +1,11 @@
+import { CheckpointWriteError } from './errors.ts'
 import type { JournalDispatchOwnership } from './types.ts'
 
-/** Minimal lock manager interface accepted by backend-scoped dispatch ownership adapters. */
+/**
+ * Minimal lock manager interface accepted by backend-scoped dispatch ownership adapters.
+ *
+ * @public
+ */
 export interface DispatchLockManagerLike {
   request<T>(
     name: string,
@@ -15,6 +20,8 @@ export interface DispatchLockManagerLike {
 /**
  * Computes a collision-free, URL- and Web-Locks-safe ownership key for a single
  * `(scopeKey, attemptId)` dispatch attempt.
+ *
+ * @public
  */
 export function dispatchOwnershipKey(scopeKey: string, attemptId: string): string {
   return `${encodeURIComponent(scopeKey)}:${encodeURIComponent(attemptId)}`
@@ -24,6 +31,8 @@ export function dispatchOwnershipKey(scopeKey: string, attemptId: string): strin
  * Creates a reference-counted in-process `JournalDispatchOwnership` port scoped to one
  * storage backend (used by single-process memory and SQLite stores, or as the fallback when
  * no cross-frame `LockManager` is available).
+ *
+ * @public
  */
 export function createInProcessDispatchOwnership(
   backingCounts?: Map<string, number>,
@@ -49,6 +58,11 @@ export function createInProcessDispatchOwnership(
   }
 }
 
+/**
+ * Options for `createLockManagerDispatchOwnership`.
+ *
+ * @public
+ */
 export interface LockManagerDispatchOwnershipOptions {
   readonly locks: () => DispatchLockManagerLike | undefined
   readonly lockPrefix: string
@@ -64,6 +78,8 @@ export interface LockManagerDispatchOwnershipOptions {
  *   probes `{ mode: 'exclusive', ifAvailable: true }` so separate handles, wrappers, frames, and
  *   tabs observe active ownership without any global in-process `WeakMap`.
  * - When no `LockManager` is available, falls back to the backend-scoped in-process map.
+ *
+ * @public
  */
 export function createLockManagerDispatchOwnership(
   options: LockManagerDispatchOwnershipOptions,
@@ -75,12 +91,17 @@ export function createLockManagerDispatchOwnership(
     hold<T>(key: string, work: () => Promise<T>): Promise<T> {
       const locks = options.locks()
       if (locks !== undefined) {
-        return handleLocal.hold(key, () =>
-          locks.request(
-            `${options.lockPrefix}${key}`,
-            { mode: 'exclusive', ifAvailable: false },
-            async () => work(),
-          ),
+        return locks.request(
+          `${options.lockPrefix}${key}`,
+          { mode: 'exclusive', ifAvailable: false },
+          async (lock) => {
+            if (lock === null || lock === undefined) {
+              throw new CheckpointWriteError(
+                `Exclusive dispatch ownership lock "${options.lockPrefix}${key}" was denied.`,
+              )
+            }
+            return handleLocal.hold(key, work)
+          },
         )
       }
       const fallbackMap = options.fallbackCounts?.()

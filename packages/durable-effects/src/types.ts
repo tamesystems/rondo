@@ -174,14 +174,12 @@ export interface AttemptToken {
   readonly revision: string
 }
 
-const CLAIMED_ATTEMPT_RUNTIME_BRAND: symbol = Symbol.for(
-  '@tamesystems/durable-effects/ClaimedAttempt',
-)
+const LIVE_CLAIMED_ATTEMPTS: WeakSet<object> = new WeakSet()
 
 /**
- * Active durable attempt minted by `runDurableEffect` strictly AFTER committing a `'pending'`
- * checkpoint. Mutation dispatchers accept `ClaimedAttempt` so remote writes cannot bypass
- * durable claiming at compile time or runtime.
+ * Active durable attempt minted by `runDurableEffect` strictly AFTER acquiring dispatch ownership
+ * and committing a `'pending'` checkpoint. Revoked automatically when dispatch ownership exits
+ * or when consumed once by a permitted remote write capability.
  *
  * @public
  */
@@ -191,8 +189,9 @@ export interface ClaimedAttempt<Payload = unknown> extends JournalRecord<Payload
 }
 
 /**
- * Runtime guard verifying that `value` is a live `'pending'` `ClaimedAttempt` minted by
- * `runDurableEffect` (rejecting plain-object lookalikes).
+ * Runtime guard verifying that `value` is a live, unrevoked `'pending'` `ClaimedAttempt` minted
+ * by `runDurableEffect` (rejecting plain-object lookalikes, forged symbols, and post-settlement
+ * or already-consumed permits).
  *
  * @public
  */
@@ -201,7 +200,7 @@ export function isClaimedAttempt(value: unknown): value is ClaimedAttempt {
     return false
   }
   return (
-    Object.getOwnPropertyDescriptor(value, CLAIMED_ATTEMPT_RUNTIME_BRAND)?.value === true &&
+    LIVE_CLAIMED_ATTEMPTS.has(value) &&
     value['status'] === 'pending' &&
     isNonEmptyString(value['scopeKey']) &&
     isNonEmptyString(value['attemptId']) &&
@@ -210,7 +209,22 @@ export function isClaimedAttempt(value: unknown): value is ClaimedAttempt {
 }
 
 /**
- * Internal helper minting a non-enumerably branded `ClaimedAttempt` from a persisted `'pending'`
+ * Atomically verifies and consumes a single-use live `ClaimedAttempt` permit.
+ * Returns `true` at most once per live attempt (immediately revoking the permit so it cannot
+ * authorize a second remote write or be replayed after settlement).
+ *
+ * @public
+ */
+export function consumeClaimedAttempt(value: unknown): value is ClaimedAttempt {
+  if (!isClaimedAttempt(value)) {
+    return false
+  }
+  LIVE_CLAIMED_ATTEMPTS.delete(value)
+  return true
+}
+
+/**
+ * Internal helper minting a revocable live `ClaimedAttempt` from a persisted `'pending'`
  * record immediately after `store.claim` commits. Not exported from the public package entrypoint.
  */
 export function mintClaimedAttempt<Payload>(
@@ -222,13 +236,16 @@ export function mintClaimedAttempt<Payload>(
     )
   }
   const cloned = { ...record }
-  Object.defineProperty(cloned, CLAIMED_ATTEMPT_RUNTIME_BRAND, {
-    value: true,
-    enumerable: false,
-    configurable: false,
-    writable: false,
-  })
+  LIVE_CLAIMED_ATTEMPTS.add(cloned)
   return cloned as ClaimedAttempt<Payload>
+}
+
+/**
+ * Internal helper revoking a minted `ClaimedAttempt` permit when dispatch ownership exits.
+ * Not exported from the public package entrypoint.
+ */
+export function revokeClaimedAttempt(attempt: ClaimedAttempt<unknown>): void {
+  LIVE_CLAIMED_ATTEMPTS.delete(attempt)
 }
 
 /**
@@ -271,10 +288,11 @@ export interface JournalStore {
   /** Declared durability tier verified by `@tamesystems/durable-effects/testing`. */
   readonly durability: DurabilityTier
   /**
-   * Optional backend-scoped active-dispatch ownership port used by `runDurableEffect`,
-   * `reconcileAttempt`, and `attestAttempt`.
+   * Required backend-scoped active-dispatch ownership port used by `runDurableEffect`,
+   * `reconcileAttempt`, and `attestAttempt` to coordinate ownership before claim and block
+   * concurrent reconciliation of live in-flight dispatches.
    */
-  readonly ownership?: JournalDispatchOwnership | undefined
+  readonly ownership: JournalDispatchOwnership
   /**
    * Reads the persisted record for `scopeKey`, returning `null` if absent.
    * Undecodable or unknown-version records MUST be returned with `status: 'quarantined'`

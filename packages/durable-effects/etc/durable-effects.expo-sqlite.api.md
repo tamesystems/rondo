@@ -43,15 +43,9 @@ export type DurabilityTier = "strict" | "best-effort";
 export type EffectOutcome = "confirmed" | "rejected" | "uncertain";
 
 // @public
-export interface ExpoSqliteDatabaseLike {
+export interface ExpoSqliteDatabaseLike extends ExpoSqliteTransactionLike {
     // (undocumented)
-    execAsync(sql: string): Promise<void>;
-    // (undocumented)
-    getAllAsync(sql: string, ...params: readonly ExpoSqlParam[]): Promise<readonly unknown[]>;
-    // (undocumented)
-    runAsync(sql: string, ...params: readonly ExpoSqlParam[]): Promise<unknown>;
-    // (undocumented)
-    readonly withExclusiveTransactionAsync?: ((run: () => Promise<void>) => Promise<void>) | undefined;
+    readonly withExclusiveTransactionAsync?: ((run: (txn: ExpoSqliteTransactionLike) => Promise<void>) => Promise<void>) | undefined;
     // (undocumented)
     withTransactionAsync(run: () => Promise<void>): Promise<void>;
 }
@@ -68,6 +62,16 @@ export interface ExpoSqliteJournalStoreOptions {
     readonly busyTimeoutMs?: number | undefined;
     // (undocumented)
     readonly tableName?: string | undefined;
+}
+
+// @public
+export interface ExpoSqliteTransactionLike {
+    // (undocumented)
+    execAsync(sql: string): Promise<void>;
+    // (undocumented)
+    getAllAsync(sql: string, ...params: readonly ExpoSqlParam[]): Promise<readonly unknown[]>;
+    // (undocumented)
+    runAsync(sql: string, ...params: readonly ExpoSqlParam[]): Promise<unknown>;
 }
 
 // @public
@@ -144,7 +148,7 @@ export interface JournalStore {
     clear(scopeKey: string, expectedRevision: string, options?: ClearRecordOptions): Promise<void>;
     readonly durability: DurabilityTier;
     list<Payload = unknown, Output = unknown>(prefix?: string): Promise<readonly JournalRecord<Payload, Output>[]>;
-    readonly ownership?: JournalDispatchOwnership | undefined;
+    readonly ownership: JournalDispatchOwnership;
     read<Payload = unknown, Output = unknown>(scopeKey: string): Promise<JournalRecord<Payload, Output> | null>;
     settle<Payload = unknown, Output = unknown>(request: SettleRequest<Output>): Promise<JournalRecord<Payload, Output>>;
 }

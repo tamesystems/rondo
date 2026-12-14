@@ -52,17 +52,28 @@ const EXPO_SQLITE_SPECIFIER = 'expo-sqlite'
 export type ExpoSqlParam = string | number
 
 /**
+ * Minimal structural subset of `expo-sqlite`'s exclusive transaction connection handle passed to
+ * `withExclusiveTransactionAsync(txn)`. All SQL inside an exclusive transaction MUST run on `txn`.
+ *
+ * @public
+ */
+export interface ExpoSqliteTransactionLike {
+  execAsync(sql: string): Promise<void>
+  getAllAsync(sql: string, ...params: readonly ExpoSqlParam[]): Promise<readonly unknown[]>
+  runAsync(sql: string, ...params: readonly ExpoSqlParam[]): Promise<unknown>
+}
+
+/**
  * Minimal structural subset of `expo-sqlite`'s `SQLiteDatabase` so consumers compile cleanly
  * even when `expo-sqlite` is not installed.
  *
  * @public
  */
-export interface ExpoSqliteDatabaseLike {
-  execAsync(sql: string): Promise<void>
-  getAllAsync(sql: string, ...params: readonly ExpoSqlParam[]): Promise<readonly unknown[]>
-  runAsync(sql: string, ...params: readonly ExpoSqlParam[]): Promise<unknown>
+export interface ExpoSqliteDatabaseLike extends ExpoSqliteTransactionLike {
   withTransactionAsync(run: () => Promise<void>): Promise<void>
-  readonly withExclusiveTransactionAsync?: ((run: () => Promise<void>) => Promise<void>) | undefined
+  readonly withExclusiveTransactionAsync?:
+    | ((run: (txn: ExpoSqliteTransactionLike) => Promise<void>) => Promise<void>)
+    | undefined
 }
 
 /**
@@ -133,12 +144,12 @@ function validateBusyTimeout(busyTimeoutMs: number): number {
 
 function runExclusiveTransaction(
   db: ExpoSqliteDatabaseLike,
-  work: () => Promise<void>,
+  work: (txn: ExpoSqliteTransactionLike) => Promise<void>,
 ): Promise<void> {
   if (typeof db.withExclusiveTransactionAsync === 'function') {
-    return db.withExclusiveTransactionAsync(work)
+    return db.withExclusiveTransactionAsync((txn) => work(txn ?? db))
   }
-  return db.withTransactionAsync(work)
+  return db.withTransactionAsync(() => work(db))
 }
 
 async function initializeExpoDatabase(
@@ -160,15 +171,15 @@ async function initializeExpoDatabase(
   if (readNumberColumn(syncRows[0], 'synchronous') !== 2) {
     throw new CheckpointWriteError('Expo SQLite FULL synchronous durability could not be enabled.')
   }
-  await runExclusiveTransaction(db, async () => {
-    await db.execAsync(
+  await runExclusiveTransaction(db, async (txn) => {
+    await txn.execAsync(
       `CREATE TABLE IF NOT EXISTS "${tableName}" (scope_key TEXT PRIMARY KEY COLLATE BINARY NOT NULL, record_json TEXT NOT NULL, updated_at_ms INTEGER NOT NULL);`,
     )
   })
 }
 
 async function readRawRowAsync(
-  db: ExpoSqliteDatabaseLike,
+  db: ExpoSqliteTransactionLike,
   tableName: string,
   scopeKey: string,
 ): Promise<string | null> {
@@ -306,12 +317,12 @@ export function createExpoSqliteJournalStore(
           assertValidScopeKey(request.scopeKey)
           await ensureReady()
           let claimed: JournalRecord<Payload, Output> | undefined
-          await runExclusiveTransaction(database, async () => {
-            const raw = await readRawRowAsync(database, tableName, request.scopeKey)
+          await runExclusiveTransaction(database, async (txn) => {
+            const raw = await readRawRowAsync(txn, tableName, request.scopeKey)
             const existing = raw === null ? null : decodeJournalRecord(request.scopeKey, raw)
             const next = computeClaimRecord<Payload, Output>(existing, request)
             const encoded = serializeCheckedRecord(request.scopeKey, next)
-            await database.runAsync(
+            await txn.runAsync(
               `INSERT INTO "${tableName}" (scope_key, record_json, updated_at_ms) VALUES (?, ?, ?) ON CONFLICT(scope_key) DO UPDATE SET record_json = excluded.record_json, updated_at_ms = excluded.updated_at_ms`,
               request.scopeKey,
               encoded,
@@ -338,12 +349,12 @@ export function createExpoSqliteJournalStore(
           assertValidScopeKey(request.scopeKey)
           await ensureReady()
           let settled: JournalRecord<Payload, Output> | undefined
-          await runExclusiveTransaction(database, async () => {
-            const raw = await readRawRowAsync(database, tableName, request.scopeKey)
+          await runExclusiveTransaction(database, async (txn) => {
+            const raw = await readRawRowAsync(txn, tableName, request.scopeKey)
             const existing = raw === null ? null : decodeJournalRecord(request.scopeKey, raw)
             const next = computeSettledRecord<Payload, Output>(existing, request)
             const encoded = serializeCheckedRecord(request.scopeKey, next)
-            await database.runAsync(
+            await txn.runAsync(
               `UPDATE "${tableName}" SET record_json = ?, updated_at_ms = ? WHERE scope_key = ?`,
               encoded,
               next.updatedAtMs,
@@ -371,8 +382,8 @@ export function createExpoSqliteJournalStore(
         try {
           assertValidScopeKey(scopeKey)
           await ensureReady()
-          await runExclusiveTransaction(database, async () => {
-            const raw = await readRawRowAsync(database, tableName, scopeKey)
+          await runExclusiveTransaction(database, async (txn) => {
+            const raw = await readRawRowAsync(txn, tableName, scopeKey)
             const existing = raw === null ? null : decodeJournalRecord(scopeKey, raw)
             assertCanClearRecord(
               scopeKey,
@@ -380,7 +391,7 @@ export function createExpoSqliteJournalStore(
               expectedRevision,
               clearOptions?.allowQuarantined === true,
             )
-            await database.runAsync(`DELETE FROM "${tableName}" WHERE scope_key = ?`, scopeKey)
+            await txn.runAsync(`DELETE FROM "${tableName}" WHERE scope_key = ?`, scopeKey)
           })
         } catch (caught: unknown) {
           wrapExpoError(caught, scopeKey)

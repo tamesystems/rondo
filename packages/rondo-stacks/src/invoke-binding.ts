@@ -7,6 +7,8 @@ import { assertNever, JdeConfigurationError } from '@tamesystems/jde-wire'
 import {
   callAisFormService,
   SERVICE_VERSION_2,
+  type AisFormServiceRequest,
+  type AisFormServiceResult,
   type EnterpriseOne,
   type FormServiceCommand,
 } from '@tamesystems/rondo-host'
@@ -17,6 +19,10 @@ import {
   type ClassifiedThrownError,
   type JdeOutcome,
 } from './classify.ts'
+import {
+  invokePermittedFormServiceMutation,
+  invokePermittedOrchestrationMutation,
+} from './durable-write-capability.ts'
 import { formatDisplayValue, readPath } from './eval.ts'
 import { AIS_DATA_SERVICE, buildDataServicePayload, buildOrchestrationPayload } from './payload.ts'
 import {
@@ -86,14 +92,17 @@ function rejectedNotSent<Mode extends OrchestrationBinding['mode']>(
   }
 }
 
-async function invokeFormServiceBinding(
-  e1: EnterpriseOne,
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function buildFormServiceRequest(
   binding: OrchestrationBinding,
   resolvedInputs: Readonly<Record<string, unknown>>,
-): Promise<unknown> {
+): AisFormServiceRequest {
   const fs = binding.formService
   if (fs === undefined) {
-    return {}
+    throw new JdeConfigurationError(`Binding "${binding.name}" is missing formService config.`)
   }
   const formActions: FormServiceCommand[] = []
   for (const [inputKey, controlId] of Object.entries(fs.controlMap ?? {})) {
@@ -106,46 +115,167 @@ async function invokeFormServiceBinding(
       })
     }
   }
-  if (fs.submitControlId?.trim()) {
+  if (binding.mode === 'mutation' && fs.submitControlId?.trim()) {
     formActions.push({ command: 'DoAction', controlID: fs.submitControlId.trim() })
   }
-  const result = await callAisFormService(e1.client, {
+  return {
     formName: fs.formName,
     version: fs.version,
     formServiceAction: fs.formServiceAction,
     formActions: formActions.length > 0 ? formActions : undefined,
     returnControlIDs: fs.returnControlIDs,
     maxPageSize: fs.maxPageSize !== undefined ? String(fs.maxPageSize) : undefined,
-  })
-  const allErrors = [...result.errors, ...result.sysErrors]
-  if (allErrors.length > 0) {
-    return {
-      jde__status: 'ERROR',
-      message: allErrors.map((e) => e.description || e.title).join('; '),
-      formErrors: allErrors,
-      fields: result.fields,
-      rows: result.rows,
-    }
-  }
-  return {
-    jde__status: 'SUCCESS',
-    title: result.title,
-    fields: result.fields,
-    rows: result.rows,
-    warnings: result.warnings,
   }
 }
 
-function sendBindingRequest(
+function collectRawFormNodes(raw: unknown): readonly Record<string, unknown>[] {
+  if (!isPlainObject(raw)) {
+    return []
+  }
+  const nodes: Record<string, unknown>[] = []
+  for (const [key, val] of Object.entries(raw)) {
+    if (key.startsWith('fs_') && isPlainObject(val)) {
+      nodes.push(val)
+    }
+  }
+  return nodes
+}
+
+function hasPositiveFormServiceAck(
+  mode: OrchestrationBinding['mode'],
+  raw: unknown,
+  wireOutcome: JdeOutcome,
+): boolean {
+  const formNodes = collectRawFormNodes(raw)
+  if (formNodes.length === 0) {
+    return false
+  }
+  if (mode === 'query') {
+    return wireOutcome.status === 'success'
+  }
+  if (wireOutcome.status === 'success') {
+    return true
+  }
+  // Direct /jderest/v2/formservice mutation replies carry `fs_<formName>: { errors: [], ... }`.
+  // Require every `fs_*` node to explicitly report an empty `errors: []` array and zero warnings.
+  return formNodes.every((node) => {
+    const errs = node['errors']
+    const warns = node['warnings']
+    return (
+      Array.isArray(errs) &&
+      errs.length === 0 &&
+      (warns === undefined || (Array.isArray(warns) && warns.length === 0))
+    )
+  })
+}
+
+function classifyFormServiceRawReply(
+  mode: OrchestrationBinding['mode'],
+  parsed: AisFormServiceResult,
+): JdeOutcome {
+  const wireOutcome = classifyBindingOutcome(mode, parsed.raw)
+  const allErrors = [...parsed.errors, ...parsed.sysErrors]
+  if (allErrors.length > 0) {
+    return {
+      status: 'failure',
+      message: allErrors.map((e) => e.description || e.title).join('; '),
+      rawBody: wireOutcome.rawBody,
+    }
+  }
+  if (wireOutcome.status === 'failure') {
+    return wireOutcome
+  }
+  if (parsed.warnings.length > 0) {
+    return {
+      status: 'unknown',
+      message: parsed.warnings.map((w) => w.description || w.title).join('; '),
+      rawBody: wireOutcome.rawBody,
+    }
+  }
+  const rawReadCheck = classifyBindingOutcome('query', parsed.raw)
+  if (rawReadCheck.status !== 'success') {
+    return {
+      status: 'unknown',
+      message: wireOutcome.message,
+      rawBody: wireOutcome.rawBody,
+    }
+  }
+  if (hasPositiveFormServiceAck(mode, parsed.raw, wireOutcome)) {
+    return {
+      status: 'success',
+      message: wireOutcome.status === 'success' ? wireOutcome.message : 'Completed.',
+      rawBody: wireOutcome.rawBody,
+    }
+  }
+  return {
+    status: 'unknown',
+    message:
+      'JD Edwards Form Service returned a reply without positive form confirmation evidence. Check EnterpriseOne before trying again.',
+    rawBody: wireOutcome.rawBody,
+  }
+}
+
+function projectFormServiceReply(parsed: AisFormServiceResult): Record<string, unknown> {
+  const allErrors = [...parsed.errors, ...parsed.sysErrors]
+  return {
+    title: parsed.title,
+    fields: parsed.fields,
+    rows: parsed.rows,
+    warnings: parsed.warnings,
+    ...(allErrors.length > 0 ? { formErrors: allErrors } : {}),
+    raw: parsed.raw,
+  }
+}
+
+async function executeFormServiceBinding<Mode extends OrchestrationBinding['mode']>(
+  mode: Mode,
+  e1: EnterpriseOne,
+  binding: OrchestrationBinding,
+  resolvedInputs: Readonly<Record<string, unknown>>,
+  attempt?: ClaimedAttempt,
+): Promise<InvokeBindingResult<Mode>> {
+  try {
+    const request = buildFormServiceRequest(binding, resolvedInputs)
+    let parsed: AisFormServiceResult
+    if (mode === 'mutation') {
+      if (attempt === undefined) {
+        return rejectedNotSent(
+          mode,
+          `Refusing to invoke mutating Form Service "${binding.name}" without a live ClaimedAttempt.`,
+        )
+      }
+      parsed = await invokePermittedFormServiceMutation(e1, binding.name, request, attempt)
+    } else {
+      parsed = await callAisFormService(e1.client, request)
+    }
+    const outcome = classifyFormServiceRawReply(mode, parsed)
+    const projected = projectFormServiceReply(parsed)
+    return {
+      kind: 'replied',
+      mode,
+      reply: projected,
+      extracted: extractBindingResult(binding, projected),
+      outcome,
+    }
+  } catch (error: unknown) {
+    return {
+      kind: 'thrown',
+      mode,
+      error,
+      thrown: classifyThrown(error),
+    }
+  }
+}
+
+function sendNonFormBindingRequest(
+  mode: OrchestrationBinding['mode'],
   e1: EnterpriseOne,
   binding: OrchestrationBinding,
   resolvedInputs: Readonly<Record<string, unknown>>,
   options?: InvokeBindingOptions,
+  attempt?: ClaimedAttempt,
 ): Promise<unknown> {
-  if (binding.formService !== undefined) {
-    return invokeFormServiceBinding(e1, binding, resolvedInputs)
-  }
-  if (binding.mode === 'query' && binding.dataService !== undefined) {
+  if (mode === 'query' && binding.mode === 'query' && binding.dataService !== undefined) {
     if (e1.client.callAISService === undefined) {
       return Promise.reject(
         new JdeConfigurationError(
@@ -162,6 +292,16 @@ function sendBindingRequest(
   const payload =
     options?.preparedPayload ??
     buildOrchestrationPayload(binding, resolvedInputs, options?.repeatingRows)
+  if (mode === 'mutation') {
+    if (attempt === undefined) {
+      return Promise.reject(
+        new JdeConfigurationError(
+          `Refusing to invoke mutation "${binding.name}" without a live ClaimedAttempt.`,
+        ),
+      )
+    }
+    return invokePermittedOrchestrationMutation(e1, binding.name, payload, attempt)
+  }
   return e1.client.invoke(binding.name, payload)
 }
 
@@ -171,9 +311,20 @@ async function executeValidatedBinding<Mode extends OrchestrationBinding['mode']
   binding: OrchestrationBinding,
   resolvedInputs: Readonly<Record<string, unknown>>,
   options?: InvokeBindingOptions,
+  attempt?: ClaimedAttempt,
 ): Promise<InvokeBindingResult<Mode>> {
+  if (binding.formService !== undefined) {
+    return executeFormServiceBinding(mode, e1, binding, resolvedInputs, attempt)
+  }
   try {
-    const reply = await sendBindingRequest(e1, binding, resolvedInputs, options)
+    const reply = await sendNonFormBindingRequest(
+      mode,
+      e1,
+      binding,
+      resolvedInputs,
+      options,
+      attempt,
+    )
     let outcome: JdeOutcome
     switch (mode) {
       case 'query':
@@ -262,7 +413,7 @@ export async function invokeMutation(
       `Refusing to invoke mutation "${binding.name}" without a verified ClaimedAttempt from runDurableEffect.`,
     )
   }
-  return executeValidatedBinding('mutation', e1, binding, resolvedInputs, options)
+  return executeValidatedBinding('mutation', e1, binding, resolvedInputs, options, attempt)
 }
 
 /** Converts an `InvokeBindingResult` into a `@tamesystems/durable-effects` `DispatchResult`. */

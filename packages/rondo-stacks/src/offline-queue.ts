@@ -813,7 +813,7 @@ async function dispatchQueuedHeadEntry(options: {
     attemptId: createUniqueToken('oq-att'),
     payload: head,
     allowBestEffortMutations: env.mutationDurability === 'accept-best-effort',
-    retainTerminal: true,
+    terminal: 'retain',
     clock: env.now,
     createId: () => createUniqueToken('oq-rev'),
     isRejectedError: isThrownNotSentRejection,
@@ -878,7 +878,7 @@ async function dispatchQueuedHeadEntry(options: {
  *
  * Atomically claims each entry in `JournalStore` BEFORE invoking JD Edwards, re-verifies the
  * live queued item under lock immediately before dispatch (preventing send-after-discard), and
- * retains terminal receipts (`retainTerminal: true`) until outbox removal completes so a
+ * retains terminal receipts (`terminal: 'retain'`) until outbox removal completes so a
  * post-confirm storage write failure never demotes a confirmed write to `'uncertain'`.
  */
 export async function flushOfflineQueueAsync(

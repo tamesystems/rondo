@@ -2,7 +2,6 @@ import {
   assertNever,
   downloadUbeReportPdf,
   pollUbeJobStatus,
-  submitUbeReport,
   type UbeJobStatusResult,
   type UbePdfDownloadResult,
   type UbeSubmitRequest,
@@ -10,6 +9,7 @@ import {
 } from '@tamesystems/rondo-host'
 
 import type { JdeOutcomeStatus } from './classify.ts'
+import { invokePermittedUbeSubmit } from './durable-write-capability.ts'
 import { dispatchGuardedJdeWrite } from './guarded-write.ts'
 import type { SessionControllerHost } from './session-controller-host.ts'
 
@@ -58,7 +58,7 @@ export async function runSessionUbeReport(
     mode: 'mutation',
     inputsSummary: `${request.reportName}${versionLabel}`,
     failureHeadline: `Could not submit ${request.reportName}`,
-    invoke: () => submitUbeReport(e1.client, request),
+    invoke: (attempt) => invokePermittedUbeSubmit(e1.client, request, attempt),
     classifyResult: mapUbeSubmitOutcome,
     formatSuccessNotice: (submitted) => ({
       headline: `Submitted ${submitted.reportName}`,

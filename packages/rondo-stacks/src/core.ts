@@ -640,6 +640,15 @@ export {
   type StandardSchemaResult,
 } from './spec-schema.ts'
 export {
+  executePermittedDurableWrite,
+  invokePermittedFormServiceMutation,
+  invokePermittedLabelPrint,
+  invokePermittedMediaAddText,
+  invokePermittedMediaUpload,
+  invokePermittedOrchestrationMutation,
+  invokePermittedUbeSubmit,
+} from './durable-write-capability.ts'
+export {
   isMutationBinding,
   isQueryBinding,
   parseStackSpec,

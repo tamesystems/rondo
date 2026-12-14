@@ -4,7 +4,8 @@
     "recordOwner": ["none", "A", "B"],
     "recordAttempt": ["none", "a1", "b1"],
     "recordRevision": ["r0", "r1", "r2"],
-    "activeHolder": ["none", "A", "B"],
+    "holdsA": ["no", "yes"],
+    "holdsB": ["no", "yes"],
     "remoteCommitted": ["no", "yes"]
   },
   "init": {
@@ -12,7 +13,8 @@
     "recordOwner": "none",
     "recordAttempt": "none",
     "recordRevision": "r0",
-    "activeHolder": "none",
+    "holdsA": "no",
+    "holdsB": "no",
     "remoteCommitted": "no"
   },
   "events": {
@@ -40,24 +42,40 @@
     "SETTLE_WRITE_FAIL_B": { "payloads": [{ "token": "match" }, { "token": "stale" }] }
   },
   "guards": {
-    "canClaim": "activeHolder == 'none' && recordStatus != 'pending' && recordStatus != 'uncertain' && recordStatus != 'quarantined'",
-    "ownsPendingA": "activeHolder == 'A' && recordOwner == 'A' && recordAttempt == 'a1' && recordRevision == 'r1' && recordStatus == 'pending'",
-    "ownsPendingB": "activeHolder == 'B' && recordOwner == 'B' && recordAttempt == 'b1' && recordRevision == 'r1' && recordStatus == 'pending'",
-    "canSettleA": "activeHolder == 'A' && recordOwner == 'A' && recordAttempt == 'a1' && recordRevision == 'r1' && recordStatus == 'pending' && event.token == 'match'",
-    "canSettleB": "activeHolder == 'B' && recordOwner == 'B' && recordAttempt == 'b1' && recordRevision == 'r1' && recordStatus == 'pending' && event.token == 'match'",
-    "canReconcile": "activeHolder == 'none' && (recordStatus == 'pending' || recordStatus == 'uncertain') && event.token == 'match'",
-    "canReconcileAbsent": "activeHolder == 'none' && (recordStatus == 'pending' || recordStatus == 'uncertain') && remoteCommitted == 'no' && event.token == 'match'",
-    "canQuarantine": "activeHolder == 'none'",
-    "canClearQuarantined": "activeHolder == 'none' && recordStatus == 'quarantined' && event.token == 'match'",
-    "canClearSettled": "activeHolder == 'none' && (recordStatus == 'confirmed' || recordStatus == 'rejected') && event.token == 'match'"
+    "canAcquireOwnershipA": "holdsA == 'no'",
+    "canAcquireOwnershipB": "holdsB == 'no'",
+    "holdsOwnershipA": "holdsA == 'yes'",
+    "holdsOwnershipB": "holdsB == 'yes'",
+    "canClaimA": "holdsA == 'yes' && recordStatus != 'pending' && recordStatus != 'uncertain' && recordStatus != 'quarantined'",
+    "canClaimB": "holdsB == 'yes' && recordStatus != 'pending' && recordStatus != 'uncertain' && recordStatus != 'quarantined'",
+    "ownsPendingA": "holdsA == 'yes' && recordOwner == 'A' && recordAttempt == 'a1' && recordRevision == 'r1' && recordStatus == 'pending'",
+    "ownsPendingB": "holdsB == 'yes' && recordOwner == 'B' && recordAttempt == 'b1' && recordRevision == 'r1' && recordStatus == 'pending'",
+    "canSettleA": "holdsA == 'yes' && recordOwner == 'A' && recordAttempt == 'a1' && recordRevision == 'r1' && recordStatus == 'pending' && event.token == 'match'",
+    "canSettleB": "holdsB == 'yes' && recordOwner == 'B' && recordAttempt == 'b1' && recordRevision == 'r1' && recordStatus == 'pending' && event.token == 'match'",
+    "canReconcile": "(recordOwner != 'A' || holdsA == 'no') && (recordOwner != 'B' || holdsB == 'no') && (recordStatus == 'pending' || recordStatus == 'uncertain') && event.token == 'match'",
+    "canReconcileAbsent": "(recordOwner != 'A' || holdsA == 'no') && (recordOwner != 'B' || holdsB == 'no') && (recordStatus == 'pending' || recordStatus == 'uncertain') && remoteCommitted == 'no' && event.token == 'match'",
+    "canQuarantine": "holdsA == 'no' && holdsB == 'no'",
+    "canClearQuarantined": "holdsA == 'no' && holdsB == 'no' && recordStatus == 'quarantined' && event.token == 'match'",
+    "canClearSettled": "(recordOwner != 'A' || holdsA == 'no') && (recordOwner != 'B' || holdsB == 'no') && (recordStatus == 'confirmed' || recordStatus == 'rejected') && event.token == 'match'"
   },
   "actions": {
+    "acquireOwnershipA": {
+      "holdsA": "'yes'"
+    },
+    "acquireOwnershipB": {
+      "holdsB": "'yes'"
+    },
+    "releaseOwnershipA": {
+      "holdsA": "'no'"
+    },
+    "releaseOwnershipB": {
+      "holdsB": "'no'"
+    },
     "claimA": {
       "recordStatus": "'pending'",
       "recordOwner": "'A'",
       "recordAttempt": "'a1'",
       "recordRevision": "'r1'",
-      "activeHolder": "'A'",
       "remoteCommitted": "'no'"
     },
     "claimB": {
@@ -65,75 +83,64 @@
       "recordOwner": "'B'",
       "recordAttempt": "'b1'",
       "recordRevision": "'r1'",
-      "activeHolder": "'B'",
       "remoteCommitted": "'no'"
     },
     "settleConfirmedA": {
       "recordStatus": "'confirmed'",
       "recordRevision": "'r2'",
-      "activeHolder": "'none'",
       "remoteCommitted": "'yes'"
     },
     "settleRejectedA": {
       "recordStatus": "'rejected'",
       "recordRevision": "'r2'",
-      "activeHolder": "'none'",
       "remoteCommitted": "'no'"
     },
     "settleUncertainA": {
       "recordStatus": "'uncertain'",
-      "recordRevision": "'r2'",
-      "activeHolder": "'none'"
+      "recordRevision": "'r2'"
     },
     "settleUncertainRemoteCommitA": {
       "recordStatus": "'uncertain'",
       "recordRevision": "'r2'",
-      "activeHolder": "'none'",
       "remoteCommitted": "'yes'"
     },
     "settleWriteFailA": {
-      "activeHolder": "'none'",
       "remoteCommitted": "'yes'"
     },
     "crashA": {
-      "activeHolder": "'none'"
+      "holdsA": "'no'"
     },
     "crashRemoteCommitA": {
-      "activeHolder": "'none'",
+      "holdsA": "'no'",
       "remoteCommitted": "'yes'"
     },
     "settleConfirmedB": {
       "recordStatus": "'confirmed'",
       "recordRevision": "'r2'",
-      "activeHolder": "'none'",
       "remoteCommitted": "'yes'"
     },
     "settleRejectedB": {
       "recordStatus": "'rejected'",
       "recordRevision": "'r2'",
-      "activeHolder": "'none'",
       "remoteCommitted": "'no'"
     },
     "settleUncertainB": {
       "recordStatus": "'uncertain'",
-      "recordRevision": "'r2'",
-      "activeHolder": "'none'"
+      "recordRevision": "'r2'"
     },
     "settleUncertainRemoteCommitB": {
       "recordStatus": "'uncertain'",
       "recordRevision": "'r2'",
-      "activeHolder": "'none'",
       "remoteCommitted": "'yes'"
     },
     "settleWriteFailB": {
-      "activeHolder": "'none'",
       "remoteCommitted": "'yes'"
     },
     "crashB": {
-      "activeHolder": "'none'"
+      "holdsB": "'no'"
     },
     "crashRemoteCommitB": {
-      "activeHolder": "'none'",
+      "holdsB": "'no'",
       "remoteCommitted": "'yes'"
     },
     "reconcileConfirmed": {
@@ -164,62 +171,85 @@
     }
   },
   "citations": {
-    "canClaim": [
-      "packages/durable-effects/src/kernel.ts#runDurableEffect:449-517",
-      "packages/durable-effects/src/internal-utils.ts#isBlockingStatus:20-22",
-      "packages/durable-effects/src/internal-utils.ts#computeClaimRecord:78-123"
+    "canAcquireOwnershipA": [
+      "packages/durable-effects/src/kernel.ts#runDurableEffect:469-544",
+      "packages/durable-effects/src/ownership.ts#createInProcessDispatchOwnership:29-51",
+      "packages/durable-effects/src/ownership.ts#createLockManagerDispatchOwnership:69-114"
+    ],
+    "canAcquireOwnershipB": [
+      "packages/durable-effects/src/kernel.ts#runDurableEffect:469-544",
+      "packages/durable-effects/src/ownership.ts#createInProcessDispatchOwnership:29-51",
+      "packages/durable-effects/src/ownership.ts#createLockManagerDispatchOwnership:69-114"
+    ],
+    "holdsOwnershipA": "packages/durable-effects/src/kernel.ts#runDurableEffect:469-544",
+    "holdsOwnershipB": "packages/durable-effects/src/kernel.ts#runDurableEffect:469-544",
+    "canClaimA": [
+      "packages/durable-effects/src/kernel.ts#runDurableEffect:469-544",
+      "packages/durable-effects/src/internal-utils.ts#isBlockingStatus:31-33",
+      "packages/durable-effects/src/internal-utils.ts#computeClaimRecord:104-156"
+    ],
+    "canClaimB": [
+      "packages/durable-effects/src/kernel.ts#runDurableEffect:469-544",
+      "packages/durable-effects/src/internal-utils.ts#isBlockingStatus:31-33",
+      "packages/durable-effects/src/internal-utils.ts#computeClaimRecord:104-156"
     ],
     "ownsPendingA": [
-      "packages/durable-effects/src/kernel.ts#runDurableEffect:449-517",
-      "packages/durable-effects/src/internal-utils.ts#computeSettledRecord:126-177"
+      "packages/durable-effects/src/kernel.ts#runDurableEffect:469-544",
+      "packages/durable-effects/src/internal-utils.ts#computeSettledRecord:162-213"
     ],
     "ownsPendingB": [
-      "packages/durable-effects/src/kernel.ts#runDurableEffect:449-517",
-      "packages/durable-effects/src/internal-utils.ts#computeSettledRecord:126-177"
+      "packages/durable-effects/src/kernel.ts#runDurableEffect:469-544",
+      "packages/durable-effects/src/internal-utils.ts#computeSettledRecord:162-213"
     ],
     "canSettleA": [
-      "packages/durable-effects/src/kernel.ts#runDurableEffect:449-517",
-      "packages/durable-effects/src/internal-utils.ts#computeSettledRecord:126-177"
+      "packages/durable-effects/src/kernel.ts#runDurableEffect:469-544",
+      "packages/durable-effects/src/internal-utils.ts#canSettleTransition:41-43",
+      "packages/durable-effects/src/internal-utils.ts#computeSettledRecord:162-213"
     ],
     "canSettleB": [
-      "packages/durable-effects/src/kernel.ts#runDurableEffect:449-517",
-      "packages/durable-effects/src/internal-utils.ts#computeSettledRecord:126-177"
+      "packages/durable-effects/src/kernel.ts#runDurableEffect:469-544",
+      "packages/durable-effects/src/internal-utils.ts#canSettleTransition:41-43",
+      "packages/durable-effects/src/internal-utils.ts#computeSettledRecord:162-213"
     ],
     "canReconcile": [
-      "packages/durable-effects/src/kernel.ts#reconcileAttempt:689-707",
-      "packages/durable-effects/src/kernel.ts#attestAttempt:736-812"
+      "packages/durable-effects/src/kernel.ts#reconcileAttempt:716-734",
+      "packages/durable-effects/src/kernel.ts#attestAttempt:763-839"
     ],
     "canReconcileAbsent": [
-      "packages/durable-effects/src/kernel.ts#reconcileAttempt:689-707",
-      "packages/durable-effects/src/kernel.ts#attestAttempt:736-812"
+      "packages/durable-effects/src/kernel.ts#reconcileAttempt:716-734",
+      "packages/durable-effects/src/kernel.ts#attestAttempt:763-839"
     ],
-    "canQuarantine": "packages/durable-effects/src/types.ts#decodeJournalRecord:499-528",
+    "canQuarantine": "packages/durable-effects/src/types.ts#decodeJournalRecord:517-546",
     "canClearQuarantined": [
-      "packages/durable-effects/src/kernel.ts#attestAttempt:736-812",
-      "packages/durable-effects/src/internal-utils.ts#assertCanClearRecord:184-213"
+      "packages/durable-effects/src/kernel.ts#attestAttempt:763-839",
+      "packages/durable-effects/src/internal-utils.ts#assertCanClearRecord:220-249"
     ],
-    "canClearSettled": "packages/durable-effects/src/internal-utils.ts#assertCanClearRecord:184-213",
-    "claimA": "packages/durable-effects/src/internal-utils.ts#computeClaimRecord:78-123",
-    "claimB": "packages/durable-effects/src/internal-utils.ts#computeClaimRecord:78-123",
-    "settleConfirmedA": "packages/durable-effects/src/internal-utils.ts#computeSettledRecord:126-177",
-    "settleRejectedA": "packages/durable-effects/src/internal-utils.ts#computeSettledRecord:126-177",
-    "settleUncertainA": "packages/durable-effects/src/internal-utils.ts#computeSettledRecord:126-177",
-    "settleUncertainRemoteCommitA": "packages/durable-effects/src/internal-utils.ts#computeSettledRecord:126-177",
-    "settleWriteFailA": "packages/durable-effects/src/kernel.ts#runDurableEffect:449-517",
-    "crashA": "packages/durable-effects/src/kernel.ts#runDurableEffect:449-517",
-    "crashRemoteCommitA": "packages/durable-effects/src/kernel.ts#runDurableEffect:449-517",
-    "settleConfirmedB": "packages/durable-effects/src/internal-utils.ts#computeSettledRecord:126-177",
-    "settleRejectedB": "packages/durable-effects/src/internal-utils.ts#computeSettledRecord:126-177",
-    "settleUncertainB": "packages/durable-effects/src/internal-utils.ts#computeSettledRecord:126-177",
-    "settleUncertainRemoteCommitB": "packages/durable-effects/src/internal-utils.ts#computeSettledRecord:126-177",
-    "settleWriteFailB": "packages/durable-effects/src/kernel.ts#runDurableEffect:449-517",
-    "crashB": "packages/durable-effects/src/kernel.ts#runDurableEffect:449-517",
-    "crashRemoteCommitB": "packages/durable-effects/src/kernel.ts#runDurableEffect:449-517",
-    "reconcileConfirmed": "packages/durable-effects/src/kernel.ts#reconcileAttempt:689-707",
-    "reconcileAbsent": "packages/durable-effects/src/kernel.ts#reconcileAttempt:689-707",
-    "reconcileUnknown": "packages/durable-effects/src/kernel.ts#reconcileAttempt:689-707",
-    "quarantineRecord": "packages/durable-effects/src/types.ts#buildQuarantinedRecord:396-415",
-    "clearRecord": "packages/durable-effects/src/internal-utils.ts#assertCanClearRecord:184-213"
+    "canClearSettled": "packages/durable-effects/src/internal-utils.ts#assertCanClearRecord:220-249",
+    "acquireOwnershipA": "packages/durable-effects/src/kernel.ts#runDurableEffect:469-544",
+    "acquireOwnershipB": "packages/durable-effects/src/kernel.ts#runDurableEffect:469-544",
+    "releaseOwnershipA": "packages/durable-effects/src/kernel.ts#runDurableEffect:469-544",
+    "releaseOwnershipB": "packages/durable-effects/src/kernel.ts#runDurableEffect:469-544",
+    "claimA": "packages/durable-effects/src/internal-utils.ts#computeClaimRecord:104-156",
+    "claimB": "packages/durable-effects/src/internal-utils.ts#computeClaimRecord:104-156",
+    "settleConfirmedA": "packages/durable-effects/src/internal-utils.ts#computeSettledRecord:162-213",
+    "settleRejectedA": "packages/durable-effects/src/internal-utils.ts#computeSettledRecord:162-213",
+    "settleUncertainA": "packages/durable-effects/src/internal-utils.ts#computeSettledRecord:162-213",
+    "settleUncertainRemoteCommitA": "packages/durable-effects/src/internal-utils.ts#computeSettledRecord:162-213",
+    "settleWriteFailA": "packages/durable-effects/src/kernel.ts#runDurableEffect:469-544",
+    "crashA": "packages/durable-effects/src/kernel.ts#runDurableEffect:469-544",
+    "crashRemoteCommitA": "packages/durable-effects/src/kernel.ts#runDurableEffect:469-544",
+    "settleConfirmedB": "packages/durable-effects/src/internal-utils.ts#computeSettledRecord:162-213",
+    "settleRejectedB": "packages/durable-effects/src/internal-utils.ts#computeSettledRecord:162-213",
+    "settleUncertainB": "packages/durable-effects/src/internal-utils.ts#computeSettledRecord:162-213",
+    "settleUncertainRemoteCommitB": "packages/durable-effects/src/internal-utils.ts#computeSettledRecord:162-213",
+    "settleWriteFailB": "packages/durable-effects/src/kernel.ts#runDurableEffect:469-544",
+    "crashB": "packages/durable-effects/src/kernel.ts#runDurableEffect:469-544",
+    "crashRemoteCommitB": "packages/durable-effects/src/kernel.ts#runDurableEffect:469-544",
+    "reconcileConfirmed": "packages/durable-effects/src/kernel.ts#reconcileAttempt:716-734",
+    "reconcileAbsent": "packages/durable-effects/src/kernel.ts#reconcileAttempt:716-734",
+    "reconcileUnknown": "packages/durable-effects/src/kernel.ts#reconcileAttempt:716-734",
+    "quarantineRecord": "packages/durable-effects/src/types.ts#buildQuarantinedRecord:414-433",
+    "clearRecord": "packages/durable-effects/src/internal-utils.ts#assertCanClearRecord:220-249"
   },
   "rules": [
     {
@@ -235,16 +265,28 @@
       "when": "(in('workerA.claimed') || in('workerA.dispatched')) && (in('workerB.claimed') || in('workerB.dispatched'))"
     },
     {
+      "id": "ClaimRequiresOwnershipA",
+      "description": "Worker A acquires backend-scoped dispatch ownership BEFORE committing a pending claim.",
+      "kind": "never",
+      "when": "(in('workerA.claimed') || in('workerA.dispatched')) && holdsA != 'yes'"
+    },
+    {
+      "id": "ClaimRequiresOwnershipB",
+      "description": "Worker B acquires backend-scoped dispatch ownership BEFORE committing a pending claim.",
+      "kind": "never",
+      "when": "(in('workerB.claimed') || in('workerB.dispatched')) && holdsB != 'yes'"
+    },
+    {
       "id": "DispatchRequiresPendingRecordA",
       "description": "Worker A only dispatches while owning a persisted pending checkpoint with matching attemptId, revision, and active ownership.",
       "kind": "never",
-      "when": "in('workerA.dispatched') && (recordStatus != 'pending' || recordOwner != 'A' || recordAttempt != 'a1' || recordRevision != 'r1' || activeHolder != 'A')"
+      "when": "in('workerA.dispatched') && (recordStatus != 'pending' || recordOwner != 'A' || recordAttempt != 'a1' || recordRevision != 'r1' || holdsA != 'yes')"
     },
     {
       "id": "DispatchRequiresPendingRecordB",
       "description": "Worker B only dispatches while owning a persisted pending checkpoint with matching attemptId, revision, and active ownership.",
       "kind": "never",
-      "when": "in('workerB.dispatched') && (recordStatus != 'pending' || recordOwner != 'B' || recordAttempt != 'b1' || recordRevision != 'r1' || activeHolder != 'B')"
+      "when": "in('workerB.dispatched') && (recordStatus != 'pending' || recordOwner != 'B' || recordAttempt != 'b1' || recordRevision != 'r1' || holdsB != 'yes')"
     },
     {
       "id": "NoSilentReplayOverUncertainA",
@@ -271,10 +313,16 @@
       "when": "(in('workerB.claimed') || in('workerB.dispatched')) && recordStatus == 'quarantined'"
     },
     {
-      "id": "ActiveOwnerNeverReconciledOrCleared",
-      "description": "While a worker actively owns an in-flight dispatch, no concurrent reconcile, clear, or quarantine may alter the pending record.",
+      "id": "ActiveOwnerNeverReconciledOrClearedA",
+      "description": "While Worker A actively owns an in-flight claim/dispatch, no concurrent reconcile, clear, or quarantine may alter the pending record.",
       "kind": "never",
-      "when": "activeHolder != 'none' && recordStatus != 'pending'"
+      "when": "(in('workerA.claimed') || in('workerA.dispatched')) && recordStatus != 'pending'"
+    },
+    {
+      "id": "ActiveOwnerNeverReconciledOrClearedB",
+      "description": "While Worker B actively owns an in-flight claim/dispatch, no concurrent reconcile, clear, or quarantine may alter the pending record.",
+      "kind": "never",
+      "when": "(in('workerB.claimed') || in('workerB.dispatched')) && recordStatus != 'pending'"
     },
     {
       "id": "RemoteCommitNeverSilentlyRejected",

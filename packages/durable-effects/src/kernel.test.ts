@@ -7,6 +7,7 @@ import {
   JOURNAL_RECORD_VERSION,
   QuarantinedRecordError,
   attestAttempt,
+  consumeClaimedAttempt,
   decodeJournalRecord,
   isAttemptConflictError,
   isCheckpointWriteError,
@@ -16,6 +17,7 @@ import {
   reconcileAttempt,
   releaseTerminalRecord,
   runDurableEffect,
+  type ClaimedAttempt,
 } from './index.ts'
 import { createMemoryJournalStore } from './testing.ts'
 
@@ -205,6 +207,7 @@ describe('runDurableEffect', () => {
     const fourth = await runDurableEffect({
       store,
       scopeKey: 'eff:1',
+      expectedRevision: third.record.revision,
       payload: { sku: 'A' },
       dispatch: async () => ({
         outcome: 'rejected',
@@ -291,13 +294,13 @@ describe('runDurableEffect', () => {
     expect(await store.read('eff:policy')).toBeNull()
   })
 
-  it('clears terminal records automatically when retainTerminal is false while keeping uncertain records intact', async () => {
+  it('clears terminal records automatically when terminal is "release" while keeping uncertain records intact', async () => {
     const store = createMemoryJournalStore()
     const confirmed = await runDurableEffect({
       store,
       scopeKey: 'eff:retain-false-ok',
       payload: { n: 1 },
-      retainTerminal: false,
+      terminal: 'release',
       dispatch: async () => ({ outcome: 'confirmed', output: 'ok' }),
     })
     expect(confirmed.outcome).toBe('confirmed')
@@ -307,7 +310,7 @@ describe('runDurableEffect', () => {
       store,
       scopeKey: 'eff:retain-false-rej',
       payload: { n: 2 },
-      retainTerminal: false,
+      terminal: 'release',
       dispatch: async () => ({ outcome: 'rejected', dispatch: 'sent', message: 'Denied' }),
     })
     expect(rejected.outcome).toBe('rejected')
@@ -317,11 +320,81 @@ describe('runDurableEffect', () => {
       store,
       scopeKey: 'eff:retain-false-unc',
       payload: { n: 3 },
-      retainTerminal: false,
+      terminal: 'release',
       dispatch: async () => ({ outcome: 'uncertain', message: 'Timeout' }),
     })
     expect(uncertain.outcome).toBe('uncertain')
     expect((await store.read('eff:retain-false-unc'))?.status).toBe('uncertain')
+  })
+
+  it('acquires dispatch ownership BEFORE committing pending claim and revokes single-use ClaimedAttempt permits', async () => {
+    const base = createMemoryJournalStore()
+    let heldDuringClaim = false
+    const instrumented = {
+      ...base,
+      async claim<P, O>(req: Parameters<typeof base.claim<P, O>>[0]) {
+        heldDuringClaim = Boolean(
+          await base.ownership.isHeld(
+            `${encodeURIComponent(req.scopeKey)}:${encodeURIComponent(req.attemptId)}`,
+          ),
+        )
+        return await base.claim<P, O>(req)
+      },
+    }
+
+    let leakedAttempt: ClaimedAttempt | undefined
+    let firstConsume = false
+    let secondConsume = true
+
+    const res = await runDurableEffect({
+      store: instrumented,
+      scopeKey: 'eff:own-before-claim',
+      payload: { order: 42 },
+      dispatch: async (attempt) => {
+        leakedAttempt = attempt
+        expect(isClaimedAttempt(attempt)).toBe(true)
+        firstConsume = consumeClaimedAttempt(attempt)
+        secondConsume = consumeClaimedAttempt(attempt)
+        return { outcome: 'confirmed', output: 'done' }
+      },
+    })
+    expect(res.outcome).toBe('confirmed')
+    expect(heldDuringClaim).toBe(true)
+    expect(firstConsume).toBe(true)
+    expect(secondConsume).toBe(false)
+    expect(isClaimedAttempt(leakedAttempt)).toBe(false)
+
+    // Unconsumed attempt is ALSO revoked automatically when dispatch/hold exits.
+    let unconsumedAttempt: ClaimedAttempt | undefined
+    await runDurableEffect({
+      store: base,
+      scopeKey: 'eff:auto-revoke',
+      payload: { order: 43 },
+      dispatch: async (attempt) => {
+        unconsumedAttempt = attempt
+        expect(isClaimedAttempt(attempt)).toBe(true)
+        return { outcome: 'confirmed', output: 'ok' }
+      },
+    })
+    expect(isClaimedAttempt(unconsumedAttempt)).toBe(false)
+    expect(consumeClaimedAttempt(unconsumedAttempt)).toBe(false)
+
+    // Symbol.for forgery can NEVER pass isClaimedAttempt / consumeClaimedAttempt.
+    const forged: Record<string | symbol, unknown> = {
+      schemaVersion: 1,
+      scopeKey: 'eff:forged',
+      attemptId: 'att-forged',
+      revision: 'rev-forged',
+      status: 'pending',
+      stepIndex: 0,
+      steps: [],
+      payload: {},
+      createdAtMs: 1,
+      updatedAtMs: 1,
+      [Symbol.for('@tamesystems/durable-effects/ClaimedAttempt')]: true,
+    }
+    expect(isClaimedAttempt(forged)).toBe(false)
+    expect(consumeClaimedAttempt(forged)).toBe(false)
   })
 })
 
@@ -525,7 +598,7 @@ describe('releaseTerminalRecord', () => {
       store,
       scopeKey: 'term:confirmed',
       payload: { doc: 1 },
-      retainTerminal: true,
+      terminal: 'retain',
       dispatch: async () => ({ outcome: 'confirmed', output: { ok: true } }),
     })
     expect((await store.read('term:confirmed'))?.status).toBe('confirmed')

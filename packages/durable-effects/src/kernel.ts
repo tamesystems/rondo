@@ -9,6 +9,7 @@ import { createDefaultId } from './default-id.ts'
 import { dispatchOwnershipKey } from './ownership.ts'
 import {
   mintClaimedAttempt,
+  revokeClaimedAttempt,
   type AttemptToken,
   type ClaimedAttempt,
   type EffectAbortSignal,
@@ -18,6 +19,16 @@ import {
   type Reconciler,
   type ReconcileVerdict,
 } from './types.ts'
+
+/**
+ * Policy governing persisted terminal (`'confirmed'` / `'rejected'`) records after settlement.
+ *
+ * - `'retain'`: keeps the terminal receipt persisted until explicitly cleared via `releaseTerminalRecord`.
+ * - `'release'`: best-effort clears the terminal record after settlement releases ownership.
+ *
+ * @public
+ */
+export type TerminalRecordPolicy = 'retain' | 'release'
 
 /**
  * Outcome returned by a caller-supplied `dispatch` callback in `runDurableEffect`.
@@ -59,11 +70,11 @@ export interface RunDurableEffectOptions<Payload = unknown, Output = unknown> {
   readonly expectedRevision?: string | undefined
   readonly allowBestEffortMutations?: boolean | undefined
   /**
-   * When `false`, best-effort clears the settled terminal (`'confirmed'` / `'rejected'`) record
-   * after releasing dispatch ownership. Unresolved (`'pending'` / `'uncertain'`) records are
-   * never cleared. Defaults to `true`.
+   * Controls whether settled terminal (`'confirmed'` / `'rejected'`) records are retained as
+   * receipts (`'retain'`, default) or best-effort cleared (`'release'`) after releasing dispatch
+   * ownership. Unresolved (`'pending'` / `'uncertain'`) records are never cleared.
    */
-  readonly retainTerminal?: boolean | undefined
+  readonly terminal?: TerminalRecordPolicy | undefined
   readonly attemptId?: string | undefined
   readonly clock?: (() => number) | undefined
   readonly createId?: (() => string) | undefined
@@ -150,11 +161,11 @@ export interface AttestAttemptOptions<Evidence = unknown> {
   readonly signal?: EffectAbortSignal | undefined
   readonly allowBestEffortMutations?: boolean | undefined
   /**
-   * When `true`, retains the settled terminal (`'confirmed'` / `'rejected'`) record instead of
-   * clearing it after settlement (ignored for `'discard-quarantined'`, which always deletes the
-   * quarantined record). Defaults to `false`.
+   * Controls whether settled terminal (`'confirmed'` / `'rejected'`) records are retained
+   * (`'retain'`) or cleared (`'release'`, default) after attestation (ignored for
+   * `'discard-quarantined'`, which always deletes the quarantined record).
    */
-  readonly retainTerminal?: boolean | undefined
+  readonly terminal?: TerminalRecordPolicy | undefined
   readonly clock?: (() => number) | undefined
   readonly createId?: (() => string) | undefined
 }
@@ -185,16 +196,28 @@ export interface ReleaseTerminalRecordOptions {
   readonly signal?: EffectAbortSignal | undefined
 }
 
+function requireOwnership(store: JournalStore, scopeKey: string) {
+  const ownership = store.ownership
+  if (
+    ownership === undefined ||
+    typeof ownership.hold !== 'function' ||
+    typeof ownership.isHeld !== 'function'
+  ) {
+    throw new CheckpointWriteError(
+      `JournalStore for scope "${scopeKey}" is missing required backend-scoped ownership.`,
+      { scopeKey },
+    )
+  }
+  return ownership
+}
+
 async function holdDispatchOwnership<T>(
   store: JournalStore,
   scopeKey: string,
   attemptId: string,
   work: () => Promise<T>,
 ): Promise<T> {
-  const ownership = store.ownership
-  if (ownership === undefined) {
-    return work()
-  }
+  const ownership = requireOwnership(store, scopeKey)
   return ownership.hold(dispatchOwnershipKey(scopeKey, attemptId), work)
 }
 
@@ -203,10 +226,7 @@ async function isActiveDispatch(
   scopeKey: string,
   attemptId: string,
 ): Promise<boolean> {
-  const ownership = store.ownership
-  if (ownership === undefined) {
-    return false
-  }
+  const ownership = requireOwnership(store, scopeKey)
   return await ownership.isHeld(dispatchOwnershipKey(scopeKey, attemptId))
 }
 
@@ -456,22 +476,25 @@ export async function runDurableEffect<Payload = unknown, Output = unknown>(
   const createId = options.createId ?? createDefaultId
   const attemptId = options.attemptId ?? createId()
 
-  const claimed = await claimCheckpoint<Payload>(options.store, {
-    scopeKey: options.scopeKey,
-    attemptId,
-    nextRevision: createId(),
-    expectedRevision: options.expectedRevision,
-    payload: options.payload,
-    stepIndex: 0,
-    steps: [],
-    nowMs: clock(),
-  })
-
+  // Acquire backend-scoped dispatch ownership BEFORE committing the `'pending'` checkpoint so
+  // no concurrent reconciler can ever observe an unowned live pending record.
   const result = await holdDispatchOwnership(
     options.store,
-    claimed.scopeKey,
-    claimed.attemptId,
+    options.scopeKey,
+    attemptId,
     async (): Promise<DurableEffectResult<Payload, Output>> => {
+      assertNotAborted(options.signal)
+      const claimed = await claimCheckpoint<Payload>(options.store, {
+        scopeKey: options.scopeKey,
+        attemptId,
+        nextRevision: createId(),
+        expectedRevision: options.expectedRevision,
+        payload: options.payload,
+        stepIndex: 0,
+        steps: [],
+        nowMs: clock(),
+      })
+
       if (options.signal?.aborted === true) {
         return await finalizeEffectResult(
           options.store,
@@ -490,23 +513,27 @@ export async function runDurableEffect<Payload = unknown, Output = unknown>(
       let dispatchResult: DispatchResult<Output>
       const claimedAttempt = mintClaimedAttempt(claimed)
       try {
-        dispatchResult = await options.dispatch(claimedAttempt, options.signal)
-      } catch (caught: unknown) {
-        return await handleThrownDispatch(
-          options.store,
-          claimed,
-          caught,
-          options.isRejectedError,
-          clock,
-          createId,
-        )
+        try {
+          dispatchResult = await options.dispatch(claimedAttempt, options.signal)
+        } catch (caught: unknown) {
+          return await handleThrownDispatch(
+            options.store,
+            claimed,
+            caught,
+            options.isRejectedError,
+            clock,
+            createId,
+          )
+        }
+      } finally {
+        revokeClaimedAttempt(claimedAttempt)
       }
 
       return await finalizeEffectResult(options.store, claimed, dispatchResult, clock, createId)
     },
   )
 
-  if (options.retainTerminal === false && result.outcome !== 'uncertain') {
+  if (options.terminal === 'release' && result.outcome !== 'uncertain') {
     await bestEffortClearTerminalRecord(
       options.store,
       result.record.scopeKey,
@@ -788,7 +815,7 @@ export async function attestAttempt<Payload = unknown, Evidence = unknown>(
       message: options.message,
     }),
   })
-  if (options.retainTerminal !== true && reconciled.record !== null) {
+  if (options.terminal !== 'retain' && reconciled.record !== null) {
     const cleared = await bestEffortClearTerminalRecord(
       store,
       token.scopeKey,

@@ -40,12 +40,14 @@ export {
   type ReconcileAttemptResult,
   type ReleaseTerminalRecordOptions,
   type RunDurableEffectOptions,
+  type TerminalRecordPolicy,
 } from './kernel.ts'
 
 export {
   JOURNAL_RECORD_VERSION,
   buildLegacyJournalRecord,
   buildQuarantinedRecord,
+  consumeClaimedAttempt,
   decodeJournalRecord,
   encodeJournalRecord,
   isClaimedAttempt,
@@ -70,7 +72,7 @@ export {
   type SettleRequest,
 } from './types.ts'
 
-export { isBlockingStatus } from './internal-utils.ts'
+export { canSettleTransition, isBlockingStatus } from './internal-utils.ts'
 
 export {
   createKeyValueJournalStore,
@@ -80,3 +82,11 @@ export {
   type KeyValueStorageLike,
   type LegacyJournalRecordDecoder,
 } from './kv-store.ts'
+
+export {
+  createInProcessDispatchOwnership,
+  createLockManagerDispatchOwnership,
+  dispatchOwnershipKey,
+  type DispatchLockManagerLike,
+  type LockManagerDispatchOwnershipOptions,
+} from './ownership.ts'

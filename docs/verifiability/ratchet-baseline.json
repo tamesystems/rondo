@@ -4,9 +4,9 @@
   "kernels": [
     {
       "file": "packages/durable-effects/src/internal-utils.ts",
-      "total": 39,
-      "killed": 37,
-      "crashed": 2,
+      "total": 50,
+      "killed": 42,
+      "crashed": 8,
       "compileError": 0,
       "survived": 0,
       "timeout": 0,

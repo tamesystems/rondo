@@ -305,10 +305,45 @@ function buildConfirmedMediaOutcome(
   }
 }
 
+const EXPLICIT_MEDIA_FAILURE_STATUSES: ReadonlySet<string> = new Set([
+  'fail',
+  'failed',
+  'failure',
+  'error',
+  'false',
+  'rejected',
+])
+
+function classifyExplicitMediaStatusFlag(
+  raw: unknown,
+  fallbackReject: string,
+  fallbackUncertain: string,
+): 'positive' | 'absent' | MediaObjectWriteOutcome {
+  if (raw === undefined) {
+    return 'absent'
+  }
+  if (raw === true) {
+    return 'positive'
+  }
+  if (raw === false) {
+    return { outcome: 'rejected', message: fallbackReject }
+  }
+  if (typeof raw === 'string') {
+    const normalized = raw.trim().toLowerCase()
+    if (normalized === 'success' || normalized === 'ok' || normalized === 'true') {
+      return 'positive'
+    }
+    if (EXPLICIT_MEDIA_FAILURE_STATUSES.has(normalized)) {
+      return { outcome: 'rejected', message: fallbackReject }
+    }
+  }
+  return { outcome: 'uncertain', message: fallbackUncertain }
+}
+
 /**
  * Classifies a `/file/upload.ais` reply fail-closed: requires positive confirmation evidence
  * (a 1-based F00165 `sequence`, `fileUploaded: true`, or an explicit JDE mutation ack) with no
- * error, warning, truncation, or expiry signals.
+ * error, warning, truncation, expiry, or contradictory `fileUploaded` signals.
  *
  * @public
  */
@@ -322,16 +357,17 @@ export function classifyMediaObjectUploadReply(reply: unknown): MediaObjectWrite
     return pre.settled
   }
   const rec = isPlainRecord(reply) ? reply : undefined
-  if (rec?.['fileUploaded'] === false) {
-    return {
-      outcome: 'rejected',
-      message:
-        readDisplayString(rec['message']) ||
-        'JD Edwards reported that the Media Object file was not uploaded.',
-    }
+  const uploadStatus = classifyExplicitMediaStatusFlag(
+    rec?.['fileUploaded'],
+    readDisplayString(rec?.['message']) ||
+      'JD Edwards reported that the Media Object file was not uploaded.',
+    'JD Edwards returned an ambiguous Media Object upload status.',
+  )
+  if (typeof uploadStatus === 'object') {
+    return uploadStatus
   }
   const sequence = extractPositiveSequence(reply)
-  if (pre.wireConfirmed || sequence !== undefined || rec?.['fileUploaded'] === true) {
+  if (pre.wireConfirmed || sequence !== undefined || uploadStatus === 'positive') {
     return buildConfirmedMediaOutcome(sequence, pre.wireMessage)
   }
   return {
@@ -345,7 +381,7 @@ export function classifyMediaObjectUploadReply(reply: unknown): MediaObjectWrite
 /**
  * Classifies a `/file/addtext.ais` reply fail-closed: requires positive confirmation evidence
  * (`addTextStatus: "Success"`, a 1-based `sequence`, or an explicit JDE mutation ack) with no
- * error, warning, truncation, or expiry signals.
+ * error, warning, truncation, expiry, or contradictory `addTextStatus` signals.
  *
  * @public
  */
@@ -358,16 +394,19 @@ export function classifyMediaObjectTextReply(reply: unknown): MediaObjectWriteOu
   if ('settled' in pre) {
     return pre.settled
   }
+  const rec = isPlainRecord(reply) ? reply : undefined
+  const addTextStatus = classifyExplicitMediaStatusFlag(
+    rec?.['addTextStatus'],
+    readDisplayString(rec?.['message']) ||
+      'JD Edwards reported that the Media Object note was not saved.',
+    'JD Edwards returned an ambiguous Media Object note status.',
+  )
+  if (typeof addTextStatus === 'object') {
+    return addTextStatus
+  }
   const sequence = extractPositiveSequence(reply)
-  const addTextRaw = isPlainRecord(reply) ? reply['addTextStatus'] : undefined
-  const addTextSuccess =
-    typeof addTextRaw === 'string' && addTextRaw.trim().toLowerCase() === 'success'
-  if (pre.wireConfirmed || sequence !== undefined || addTextSuccess) {
-    return {
-      outcome: 'confirmed',
-      ...(sequence !== undefined ? { sequence } : {}),
-      ...(pre.wireMessage !== undefined ? { message: pre.wireMessage } : {}),
-    }
+  if (pre.wireConfirmed || sequence !== undefined || addTextStatus === 'positive') {
+    return buildConfirmedMediaOutcome(sequence, pre.wireMessage)
   }
   return {
     outcome: 'uncertain',

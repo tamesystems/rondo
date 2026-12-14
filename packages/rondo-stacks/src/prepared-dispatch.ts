@@ -317,7 +317,7 @@ export async function dispatchPreparedMutation<T>(
       attemptId: unit.unitId,
       payload: preparedUnitToCheckpointPayload(unit),
       allowBestEffortMutations: env.mutationDurability === 'accept-best-effort',
-      retainTerminal: false,
+      terminal: 'release',
       clock: env.now,
       createId: () => createUniqueToken('rev'),
       isRejectedError: isThrownNotSentRejection,

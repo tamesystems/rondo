@@ -106,12 +106,13 @@ export interface FormServiceBindingSpec {
   readonly maxPageSize?: number | undefined
 }
 
-/** Read-only AIS Form Service binding allowed on `QueryBinding` (`formServiceAction: 'R'` only). */
+/** Read-only AIS Form Service binding allowed on `QueryBinding` (`formServiceAction: 'R'` only; `submitControlId` / `DoAction` forbidden). */
 export interface QueryFormServiceBindingSpec extends Omit<
   FormServiceBindingSpec,
-  'formServiceAction'
+  'formServiceAction' | 'submitControlId'
 > {
   readonly formServiceAction: 'R'
+  readonly submitControlId?: never
 }
 
 /** Opt-in scoped offline read snapshot policy on read-only query bindings and resources (Wave 2.4). */
@@ -1237,6 +1238,17 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 const VALID_FORM_SERVICE_ACTIONS: ReadonlySet<string> = new Set(['R', 'C', 'U', 'D'])
 
+function hasDisallowedQuerySubmitControl(fs: Record<string, unknown>): boolean {
+  const raw = fs['submitControlId']
+  if (raw === undefined || raw === null) {
+    return false
+  }
+  if (typeof raw === 'string') {
+    return raw.trim() !== ''
+  }
+  return true
+}
+
 function validateFormServiceIntent(
   mode: 'query' | 'mutation',
   fs: unknown,
@@ -1257,6 +1269,9 @@ function validateFormServiceIntent(
   }
   if (typeof action !== 'string' || !VALID_FORM_SERVICE_ACTIONS.has(action)) {
     return `${path}.formService.formServiceAction must be "R", "C", "U", or "D".`
+  }
+  if (mode === 'query' && hasDisallowedQuerySubmitControl(fs)) {
+    return `${path} has mode "query" and cannot declare formService.submitControlId (DoAction).`
   }
   return undefined
 }
@@ -1311,6 +1326,11 @@ function checkBindingFormService(
   if (entry.mode === 'query' && action !== 'R') {
     errors.push(
       `orchestrations.${key} has mode "query" and cannot use mutating Form Service action "${String(action)}".`,
+    )
+  }
+  if (entry.mode === 'query' && hasDisallowedQuerySubmitControl(fs)) {
+    errors.push(
+      `orchestrations.${key} has mode "query" and cannot declare formService.submitControlId (DoAction).`,
     )
   }
 }

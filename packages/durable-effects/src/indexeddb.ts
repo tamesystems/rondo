@@ -538,6 +538,28 @@ function resolveIndexedDbConfig(options: IndexedDbJournalStoreOptions): Resolved
   }
 }
 
+function acquireIndexedDbScopeLock<T>(
+  locks: WebLockManagerLike | undefined,
+  databaseName: string,
+  storageKey: string,
+  scopeKey: string,
+  work: () => Promise<T>,
+): Promise<T> {
+  if (locks === undefined) {
+    return work()
+  }
+  const lockName = `durable-effects:${databaseName}:${storageKey}`
+  return locks.request(lockName, { mode: 'exclusive' }, (lock) => {
+    if (lock === null || lock === undefined) {
+      throw new CheckpointWriteError(
+        `Exclusive IndexedDB lock acquisition denied for scope "${scopeKey}".`,
+        { scopeKey },
+      )
+    }
+    return work()
+  })
+}
+
 /**
  * Creates a browser IndexedDB `JournalStore` using origin-scoped key namespacing,
  * `durability: 'strict'` transactions, and Web Locks mutual exclusion.
@@ -589,13 +611,9 @@ export function createIndexedDbJournalStore(
 
   function withScopeLock<T>(scopeKey: string, work: () => Promise<T>): Promise<T> {
     const storageKey = scopedStorageKey(scopeKey)
-    return mutex.run(storageKey, async () => {
-      if (locks !== undefined) {
-        const lockName = `durable-effects:${databaseName}:${storageKey}`
-        return await locks.request(lockName, { mode: 'exclusive' }, () => work())
-      }
-      return await work()
-    })
+    return mutex.run(storageKey, () =>
+      acquireIndexedDbScopeLock(locks, databaseName, storageKey, scopeKey, work),
+    )
   }
 
   function runScopedMutation<T>(

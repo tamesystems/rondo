@@ -1,16 +1,18 @@
 import {
-  addMediaObjectText,
   assertNever,
   classifyMediaObjectTextReply,
   downloadMediaObjectFile,
   getMediaObjectText,
   listMediaObjects,
-  uploadMediaObjectFile,
   type MediaObjectDownloadResult,
   type MediaObjectWriteOutcome,
 } from '@tamesystems/rondo-host'
 
 import type { JdeOutcomeStatus } from './classify.ts'
+import {
+  invokePermittedMediaAddText,
+  invokePermittedMediaUpload,
+} from './durable-write-capability.ts'
 import { formatDisplayValue } from './eval.ts'
 import { dispatchGuardedJdeWrite } from './guarded-write.ts'
 import { invokeMutation, invokeQuery, type InvokeBindingReplied } from './invoke-binding.ts'
@@ -133,7 +135,8 @@ export async function addSessionNativeAttachmentNote(
     mode: 'mutation',
     inputsSummary: `${structure}(${keyValues.join('|')})`,
     failureHeadline: 'Could not save attachment note',
-    invoke: () => addMediaObjectText(e1.client, structure, keyValues, trimmed),
+    invoke: (attempt) =>
+      invokePermittedMediaAddText(e1.client, structure, keyValues, trimmed, attempt),
     classifyResult: (reply) =>
       mapMediaObjectOutcome(
         classifyMediaObjectTextReply(reply),
@@ -175,14 +178,18 @@ export async function uploadSessionNativeAttachmentFile(
     mode: 'mutation',
     inputsSummary: `${structure}(${keyValues.join('|')}) · ${file.fileName}`,
     failureHeadline: 'Could not upload attachment',
-    invoke: () =>
-      uploadMediaObjectFile(e1.client, {
-        moStructure: structure,
-        moKey: keyValues,
-        fileName: file.fileName,
-        mimeType: file.mimeType,
-        bytes: file.bytes,
-      }),
+    invoke: (attempt) =>
+      invokePermittedMediaUpload(
+        e1.client,
+        {
+          moStructure: structure,
+          moKey: keyValues,
+          fileName: file.fileName,
+          mimeType: file.mimeType,
+          bytes: file.bytes,
+        },
+        attempt,
+      ),
     classifyResult: (uploaded) =>
       mapMediaObjectOutcome(
         uploaded,

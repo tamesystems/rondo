@@ -3535,15 +3535,19 @@ export function renderOrchestrationInspector(
 ) {
   const update = (patch: Partial<OrchestrationBinding>) => {
     const merged = { ...binding, ...patch }
+    const queryFormService = (() => {
+      if (merged.formService === undefined) {
+        return undefined
+      }
+      const { submitControlId: _omit, ...rest } = merged.formService
+      return { ...rest, formServiceAction: 'R' as const }
+    })()
     const nextBinding: OrchestrationBinding =
       merged.mode === 'query'
         ? {
             ...merged,
             mode: 'query',
-            formService:
-              merged.formService !== undefined
-                ? { ...merged.formService, formServiceAction: 'R' }
-                : undefined,
+            formService: queryFormService,
             reconcileBinding: undefined,
             offlineQueueable: undefined,
           }

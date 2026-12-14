@@ -3,6 +3,7 @@ import {
   JOURNAL_RECORD_VERSION,
   encodeJournalRecord,
   type ClaimRequest,
+  type EffectOutcome,
   type JournalRecord,
   type JournalRecordStatus,
   type SettleRequest,
@@ -12,6 +13,16 @@ const KEY_UNITS_MAX = 16_384
 const ROW_BYTES_MAX = 33_554_432
 const SURROGATE_RE = /[\uD800-\uDFFF]/u
 
+const ALLOWED_SETTLE_TRANSITIONS: Readonly<
+  Record<JournalRecordStatus, ReadonlySet<EffectOutcome>>
+> = {
+  pending: new Set<EffectOutcome>(['confirmed', 'rejected', 'uncertain']),
+  uncertain: new Set<EffectOutcome>(['confirmed', 'rejected', 'uncertain']),
+  confirmed: new Set<EffectOutcome>(),
+  rejected: new Set<EffectOutcome>(),
+  quarantined: new Set<EffectOutcome>(),
+}
+
 /**
  * Returns true when `status` blocks claiming any new attempt on the same scope.
  *
@@ -19,6 +30,16 @@ const SURROGATE_RE = /[\uD800-\uDFFF]/u
  */
 export function isBlockingStatus(status: JournalRecordStatus): boolean {
   return status === 'pending' || status === 'uncertain' || status === 'quarantined'
+}
+
+/**
+ * Returns true iff the protocol transition table permits settling a record from `from` to `to`.
+ * Terminal (`'confirmed'`, `'rejected'`) and `'quarantined'` records can never be re-settled.
+ *
+ * @public
+ */
+export function canSettleTransition(from: JournalRecordStatus, to: EffectOutcome): boolean {
+  return ALLOWED_SETTLE_TRANSITIONS[from].has(to)
 }
 
 /** Validates a scope key against empty strings, length limits, and unpaired UTF-16 surrogates. */
@@ -74,37 +95,49 @@ export function serializeCheckedRecord(
   return encoded
 }
 
-/** Validates claim preconditions against `existing` and produces the next `'pending'` record. */
+/**
+ * Validates claim preconditions against `existing` and produces the next `'pending'` record.
+ * - Blocks claiming over `'pending'`, `'uncertain'`, or `'quarantined'` records.
+ * - Forbids silently overwriting an unconsumed retained terminal (`'confirmed'` / `'rejected'`)
+ *   receipt unless the caller explicitly supplies the matching `expectedRevision`.
+ */
 export function computeClaimRecord<Payload, Output>(
   existing: JournalRecord<unknown, unknown> | null,
   request: ClaimRequest<Payload>,
 ): JournalRecord<Payload, Output> {
-  if (existing !== null && isBlockingStatus(existing.status)) {
-    throw new AttemptConflictError(
-      `Scope "${request.scopeKey}" is locked by ${existing.status} attempt "${existing.attemptId}".`,
-      {
-        scopeKey: request.scopeKey,
-        existingAttemptId: existing.attemptId,
-        existingStatus: existing.status,
-        expectedRevision: request.expectedRevision,
-        actualRevision: existing.revision,
-      },
-    )
-  }
-  if (request.expectedRevision !== undefined) {
-    const actualRevision = existing?.revision
-    if (actualRevision !== request.expectedRevision) {
+  if (existing !== null) {
+    if (isBlockingStatus(existing.status)) {
       throw new AttemptConflictError(
-        `Revision mismatch while claiming scope "${request.scopeKey}".`,
+        `Scope "${request.scopeKey}" is locked by ${existing.status} attempt "${existing.attemptId}".`,
         {
           scopeKey: request.scopeKey,
-          existingAttemptId: existing?.attemptId,
-          existingStatus: existing?.status,
+          existingAttemptId: existing.attemptId,
+          existingStatus: existing.status,
           expectedRevision: request.expectedRevision,
-          actualRevision,
+          actualRevision: existing.revision,
         },
       )
     }
+    if (request.expectedRevision !== existing.revision) {
+      throw new AttemptConflictError(
+        `Cannot overwrite retained ${existing.status} receipt on scope "${request.scopeKey}" without matching expectedRevision.`,
+        {
+          scopeKey: request.scopeKey,
+          existingAttemptId: existing.attemptId,
+          existingStatus: existing.status,
+          expectedRevision: request.expectedRevision,
+          actualRevision: existing.revision,
+        },
+      )
+    }
+  } else if (request.expectedRevision !== undefined) {
+    throw new AttemptConflictError(
+      `Revision mismatch while claiming scope "${request.scopeKey}".`,
+      {
+        scopeKey: request.scopeKey,
+        expectedRevision: request.expectedRevision,
+      },
+    )
   }
   return {
     schemaVersion: JOURNAL_RECORD_VERSION,
@@ -122,7 +155,10 @@ export function computeClaimRecord<Payload, Output>(
   }
 }
 
-/** Validates settlement preconditions against `existing` and produces the settled record. */
+/**
+ * Validates settlement preconditions against `existing` using `canSettleTransition` and produces
+ * the settled record. Forbids settling missing, quarantined, or already-terminal records.
+ */
 export function computeSettledRecord<Payload, Output>(
   existing: JournalRecord<unknown, unknown> | null,
   request: SettleRequest<Output>,
@@ -136,9 +172,9 @@ export function computeSettledRecord<Payload, Output>(
       },
     )
   }
-  if (existing.status === 'quarantined') {
+  if (!canSettleTransition(existing.status, request.status)) {
     throw new AttemptConflictError(
-      `Cannot settle quarantined record on scope "${request.scopeKey}".`,
+      `Cannot settle ${existing.status} record to "${request.status}" on scope "${request.scopeKey}".`,
       {
         scopeKey: request.scopeKey,
         existingAttemptId: existing.attemptId,

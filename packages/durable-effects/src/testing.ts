@@ -217,7 +217,7 @@ export function createFaultyJournalStore(
     get durability(): DurabilityTier {
       return faults.durabilityOverride ?? inner.durability
     },
-    get ownership(): JournalDispatchOwnership | undefined {
+    get ownership(): JournalDispatchOwnership {
       return inner.ownership
     },
     async read<Payload = unknown, Output = unknown>(
@@ -279,7 +279,13 @@ export function createFaultyJournalStore(
  *
  * @public
  */
-export type JournalTraceOperation = 'read' | 'claim' | 'settle' | 'clear'
+export type JournalTraceOperation =
+  | 'read'
+  | 'claim'
+  | 'settle'
+  | 'clear'
+  | 'ownership-acquire'
+  | 'ownership-release'
 
 /**
  * Outcome classification for one traced `JournalStore` operation.
@@ -350,6 +356,24 @@ function classifyTraceError(caught: unknown): {
   return { outcome, errorName, errorMessage }
 }
 
+function parseDispatchOwnershipKey(key: string): {
+  readonly scopeKey: string
+  readonly attemptId: string
+} {
+  const sep = key.indexOf(':')
+  if (sep < 0) {
+    return { scopeKey: key, attemptId: '' }
+  }
+  try {
+    return {
+      scopeKey: decodeURIComponent(key.slice(0, sep)),
+      attemptId: decodeURIComponent(key.slice(sep + 1)),
+    }
+  } catch {
+    return { scopeKey: key.slice(0, sep), attemptId: key.slice(sep + 1) }
+  }
+}
+
 /**
  * Wraps any `JournalStore` to trace every durable operation for protocol conformance replay
  * and multi-worker fault auditing.
@@ -374,12 +398,39 @@ export function createTracingJournalStore(
     options?.onEvent?.(full)
   }
 
+  const tracedOwnership: JournalDispatchOwnership = {
+    async hold<T>(key: string, work: () => Promise<T>): Promise<T> {
+      const { scopeKey, attemptId } = parseDispatchOwnershipKey(key)
+      return await inner.ownership.hold(key, async () => {
+        record({
+          op: 'ownership-acquire',
+          scopeKey,
+          attemptId,
+          outcome: 'ok',
+        })
+        try {
+          return await work()
+        } finally {
+          record({
+            op: 'ownership-release',
+            scopeKey,
+            attemptId,
+            outcome: 'ok',
+          })
+        }
+      })
+    },
+    isHeld(key: string): boolean | Promise<boolean> {
+      return inner.ownership.isHeld(key)
+    },
+  }
+
   const wrapper: TracingJournalStore = {
     get durability(): DurabilityTier {
       return inner.durability
     },
-    get ownership(): JournalDispatchOwnership | undefined {
-      return inner.ownership
+    get ownership(): JournalDispatchOwnership {
+      return tracedOwnership
     },
     get events(): readonly JournalTraceEntry[] {
       return entries
@@ -941,7 +992,7 @@ async function testPrefixListAndQuarantineInclusion(
     scopeKey: 'conformance:list:b',
     payload: { order: 2 },
     allowBestEffortMutations: allowBestEffort,
-    retainTerminal: true,
+    terminal: 'retain',
     dispatch: async () => ({ outcome: 'confirmed', output: 'ok-b' }),
   })
   await runDurableEffect({
@@ -956,7 +1007,7 @@ async function testPrefixListAndQuarantineInclusion(
     scopeKey: 'conformance:other:z',
     payload: { order: 3 },
     allowBestEffortMutations: allowBestEffort,
-    retainTerminal: true,
+    terminal: 'retain',
     dispatch: async () => ({ outcome: 'confirmed', output: 'ok-z' }),
   })
   if (fixture.seedCorruptRaw !== undefined) {
@@ -989,6 +1040,68 @@ async function testPrefixListAndQuarantineInclusion(
   assertCondition(
     afterClear.every((rec) => rec.scopeKey !== 'conformance:list:b'),
     'list(prefix) must omit cleared records',
+  )
+}
+
+async function testTerminalTransitionAndRetainedReceiptGuard(
+  fixture: ConformanceStoreFixture,
+): Promise<void> {
+  const { store } = fixture
+  const allowBestEffort = store.durability !== 'strict'
+
+  const confirmed = await runDurableEffect({
+    store,
+    scopeKey: 'conformance:terminal-guard',
+    payload: { doc: 'SO-900' },
+    allowBestEffortMutations: allowBestEffort,
+    terminal: 'retain',
+    dispatch: async () => ({ outcome: 'confirmed', output: { doc: 'SO-900' } }),
+  })
+  assertCondition(confirmed.outcome === 'confirmed', 'initial effect must settle confirmed')
+
+  // Terminal re-settlement (`confirmed -> rejected`) must throw AttemptConflictError.
+  let resettleErr: unknown
+  try {
+    await store.settle({
+      scopeKey: 'conformance:terminal-guard',
+      attemptId: confirmed.record.attemptId,
+      expectedRevision: confirmed.record.revision,
+      nextRevision: 'rev-illegal',
+      status: 'rejected',
+      nowMs: Date.now(),
+    })
+  } catch (caught: unknown) {
+    resettleErr = caught
+  }
+  assertCondition(
+    isAttemptConflictError(resettleErr),
+    're-settling a terminal confirmed record must throw AttemptConflictError',
+  )
+
+  // Silent overwrite of an unconsumed retained receipt without matching expectedRevision must fail.
+  let overwriteDispatched = false
+  let overwriteErr: unknown
+  try {
+    await runDurableEffect({
+      store,
+      scopeKey: 'conformance:terminal-guard',
+      payload: { doc: 'SO-901' },
+      allowBestEffortMutations: allowBestEffort,
+      dispatch: async () => {
+        overwriteDispatched = true
+        return { outcome: 'confirmed', output: true }
+      },
+    })
+  } catch (caught: unknown) {
+    overwriteErr = caught
+  }
+  assertCondition(
+    isAttemptConflictError(overwriteErr),
+    'claiming over an unconsumed retained receipt without expectedRevision must throw AttemptConflictError',
+  )
+  assertCondition(
+    !overwriteDispatched,
+    'dispatch must not run when retained receipt guard blocks overwrite',
   )
 }
 
@@ -1036,6 +1149,10 @@ export function getJournalStoreConformanceCases(
     {
       name: 'list(prefix) returns sorted matching records including quarantined entries and omits cleared records',
       run: () => withFixture(createStore, testPrefixListAndQuarantineInclusion),
+    },
+    {
+      name: 'forbids terminal re-settlement and silent overwrite of unconsumed retained receipts',
+      run: () => withFixture(createStore, testTerminalTransitionAndRetainedReceiptGuard),
     },
   ]
 }

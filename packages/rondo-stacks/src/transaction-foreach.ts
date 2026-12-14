@@ -8,6 +8,7 @@ import {
 
 import { classifyThrown, isThrownNotSentRejection } from './classify.ts'
 import { extractRowsForCompare } from './compare.ts'
+import { invokePermittedLabelPrint } from './durable-write-capability.ts'
 import { evaluateExpr, evaluateText, formatDisplayValue, readPath } from './eval.ts'
 import { buildRowIdentityKey } from './identity-key.ts'
 import { bindingResultToDispatchResult, type InvokeBindingReplied } from './invoke-binding.ts'
@@ -18,6 +19,7 @@ import {
   createUniqueToken,
 } from './mutation-checkpoint-journal.ts'
 import {
+  buildForEachStepOutput,
   commitJournalRunAsync,
   isJournalStepInFlight,
   transactionPrintScopeKey,
@@ -248,30 +250,6 @@ export function prepareForEachSubUnits(
   return { ok: true, subUnits }
 }
 
-function buildForEachStepOutput(subUnits: readonly JournalSubUnitRecord[]): {
-  readonly units: readonly {
-    readonly unitKey: string
-    readonly tempId?: string | undefined
-    readonly serverId?: string | undefined
-    readonly status: string
-  }[]
-  readonly idMap: Readonly<Record<string, string>>
-} {
-  const idMap: Record<string, string> = {}
-  const units = subUnits.map((u) => {
-    if (u.tempId !== undefined && u.serverId !== undefined && u.serverId !== '') {
-      idMap[u.tempId] = u.serverId
-    }
-    return {
-      unitKey: u.unitKey,
-      ...(u.tempId !== undefined ? { tempId: u.tempId } : {}),
-      ...(u.serverId !== undefined ? { serverId: u.serverId } : {}),
-      status: u.status,
-    }
-  })
-  return { units, idMap }
-}
-
 function patchSubUnit(
   subUnits: readonly JournalSubUnitRecord[],
   unitIndex: number,
@@ -493,7 +471,17 @@ async function handleForEachUnitClaimConflict(options: {
 }
 
 async function applyForEachUnitEffectResult(options: {
-  readonly effectResult: Awaited<ReturnType<typeof runDurableEffect<unknown, InvokeBindingReplied>>>
+  readonly effectResult: Awaited<
+    ReturnType<
+      typeof runDurableEffect<
+        unknown,
+        InvokeBindingReplied & {
+          readonly serverId?: string | undefined
+          readonly requiresServerId?: boolean | undefined
+        }
+      >
+    >
+  >
   readonly dispatchedRun: JournalRunRecord
   readonly dispatchedUnits: readonly JournalSubUnitRecord[]
   readonly stepIndex: number
@@ -561,6 +549,73 @@ async function applyForEachUnitEffectResult(options: {
   })
 }
 
+function attachForEachServerIdReceipt<T extends { readonly reply: unknown }>(
+  dispatched: DispatchResult<T>,
+  serverIdPath: string | undefined,
+): DispatchResult<
+  T & { readonly serverId?: string | undefined; readonly requiresServerId?: boolean | undefined }
+> {
+  if (dispatched.outcome !== 'confirmed') {
+    return dispatched
+  }
+  const trimmedPath = serverIdPath?.trim() ?? ''
+  if (trimmedPath === '') {
+    return dispatched
+  }
+  const serverId =
+    formatDisplayValue(readPath(dispatched.output.reply, trimmedPath)).trim() || undefined
+  return {
+    ...dispatched,
+    output: {
+      ...dispatched.output,
+      ...(serverId !== undefined ? { serverId } : {}),
+      requiresServerId: true,
+    },
+  }
+}
+
+async function commitClaimedForEachUnitInRun(options: {
+  readonly run: JournalRunRecord
+  readonly stepIndex: number
+  readonly subUnits: readonly JournalSubUnitRecord[]
+  readonly unit: JournalSubUnitRecord
+  readonly unitIndex: number
+  readonly attempt: {
+    readonly scopeKey: string
+    readonly attemptId: string
+    readonly revision: string
+  }
+  readonly hooks: TransactionExecutionHooks
+}): Promise<{ readonly run: JournalRunRecord; readonly units: readonly JournalSubUnitRecord[] }> {
+  const { run, stepIndex, subUnits, unit, unitIndex, attempt, hooks } = options
+  const now = hooks.env.now()
+  const claimedUnits = patchSubUnit(
+    subUnits,
+    unitIndex,
+    {
+      status: 'pending',
+      attempts: unit.attempts + 1,
+      scopeKey: attempt.scopeKey,
+      attemptId: attempt.attemptId,
+      revision: attempt.revision,
+      message: undefined,
+    },
+    now,
+  )
+  const claimedRun = updateJournalStep(
+    run,
+    stepIndex,
+    { status: 'pending', attemptId: attempt.attemptId, subUnits: claimedUnits },
+    { status: 'running', currentStepIndex: stepIndex },
+    now,
+  )
+  const committed = await commitJournalRunAsync(claimedRun, hooks.env, {
+    expectedRevision: run.revision,
+  })
+  hooks.onRunUpdated(committed.run, committed.activeRuns)
+  return { run: committed.run, units: claimedUnits }
+}
+
 async function dispatchSingleForEachUnit(options: {
   readonly run: JournalRunRecord
   readonly stepIndex: number
@@ -594,51 +649,65 @@ async function dispatchSingleForEachUnit(options: {
   let dispatchedUnits = subUnits
 
   try {
-    const effectResult = await runDurableEffect({
+    const effectResult = await runDurableEffect<
+      {
+        readonly runId: string
+        readonly stepId: string
+        readonly orchestration: string
+        readonly unitKey: string
+        readonly resolvedInputs: Readonly<Record<string, unknown>>
+        readonly mappedPayload: unknown
+      },
+      InvokeBindingReplied & {
+        readonly serverId?: string | undefined
+        readonly requiresServerId?: boolean | undefined
+      }
+    >({
       store,
       scopeKey,
       attemptId: createUniqueToken('txu'),
       payload: {
         runId: run.runId,
         stepId: step.id,
+        orchestration: binding.name,
         unitKey: unit.unitKey,
         resolvedInputs: unit.resolvedInputs,
         mappedPayload: unit.mappedPayload,
       },
       allowBestEffortMutations: hooks.env.mutationDurability === 'accept-best-effort',
-      retainTerminal: true,
+      terminal: 'retain',
       clock: hooks.env.now,
       createId: () => createUniqueToken('txu-rev'),
       isRejectedError: isThrownNotSentRejection,
-      dispatch: async (attempt): Promise<DispatchResult<InvokeBindingReplied>> => {
-        const now = hooks.env.now()
-        const claimedUnits = patchSubUnit(
-          subUnits,
-          unitIndex,
-          {
-            status: 'pending',
-            attempts: unit.attempts + 1,
-            scopeKey: attempt.scopeKey,
-            attemptId: attempt.attemptId,
-            revision: attempt.revision,
-            message: undefined,
-          },
-          now,
-        )
-        const claimedRun = updateJournalStep(
-          run,
-          stepIndex,
-          { status: 'pending', attemptId: attempt.attemptId, subUnits: claimedUnits },
-          { status: 'running', currentStepIndex: stepIndex },
-          now,
-        )
+      dispatch: async (
+        attempt,
+      ): Promise<
+        DispatchResult<
+          InvokeBindingReplied & {
+            readonly serverId?: string | undefined
+            readonly requiresServerId?: boolean | undefined
+          }
+        >
+      > => {
+        if (hooks.beforeStepSend !== undefined && !hooks.beforeStepSend()) {
+          return {
+            outcome: 'rejected',
+            dispatch: 'not-sent',
+            message: 'Session changed before sending.',
+          }
+        }
         try {
-          const committed = await commitJournalRunAsync(claimedRun, hooks.env, {
-            expectedRevision: run.revision,
+          const committed = await commitClaimedForEachUnitInRun({
+            run,
+            stepIndex,
+            subUnits,
+            unit,
+            unitIndex,
+            attempt,
+            hooks,
           })
           dispatchedRun = committed.run
-          dispatchedUnits = claimedUnits
-          hooks.onRunUpdated(committed.run, committed.activeRuns)
+          dispatchedUnits = committed.units
         } catch (commitError: unknown) {
           return {
             outcome: 'rejected',
@@ -647,7 +716,7 @@ async function dispatchSingleForEachUnit(options: {
             message: commitError instanceof Error ? commitError.message : String(commitError),
           }
         }
-        return bindingResultToDispatchResult(
+        const invoked =
           binding.mode === 'mutation'
             ? await hooks.invokeMutationStep(
                 binding,
@@ -655,7 +724,10 @@ async function dispatchSingleForEachUnit(options: {
                 attempt,
                 unit.mappedPayload,
               )
-            : await hooks.invokeQueryStep(binding, unit.resolvedInputs, unit.mappedPayload),
+            : await hooks.invokeQueryStep(binding, unit.resolvedInputs, unit.mappedPayload)
+        return attachForEachServerIdReceipt(
+          bindingResultToDispatchResult(invoked),
+          step.serverIdPath,
         )
       },
     })
@@ -946,11 +1018,18 @@ async function dispatchPhysicalPrintEffect(options: {
       ...(endpoint !== undefined ? { endpoint } : {}),
     },
     allowBestEffortMutations: hooks.env.mutationDurability === 'accept-best-effort',
-    retainTerminal: true,
+    terminal: 'retain',
     clock: hooks.env.now,
     createId: () => createUniqueToken('txp-rev'),
     isRejectedError: isThrownNotSentRejection,
     dispatch: async (attempt) => {
+      if (hooks.beforeStepSend !== undefined && !hooks.beforeStepSend()) {
+        return {
+          outcome: 'rejected',
+          dispatch: 'not-sent',
+          message: 'Session changed before sending.',
+        }
+      }
       const claimed = updateJournalStep(
         run,
         stepIndex,
@@ -980,7 +1059,11 @@ async function dispatchPhysicalPrintEffect(options: {
         }
       }
       try {
-        await printer.printZpl({ label: step.label, zpl, copies, endpoint })
+        await invokePermittedLabelPrint(
+          printer,
+          { label: step.label, zpl, copies, endpoint },
+          attempt,
+        )
         return {
           outcome: 'confirmed',
           output: { printed: true, copies, zpl },
@@ -1009,7 +1092,7 @@ async function dispatchPhysicalPrintEffect(options: {
 
 /**
  * Executes a `printLabel` step. When a physical `labelPrinter` is connected, applies strict
- * claim-before-send via `@tamesystems/durable-effects` `runDurableEffect` (`retainTerminal: true`)
+ * claim-before-send via `@tamesystems/durable-effects` `runDurableEffect` (`terminal: 'retain'`)
  * so uncertain socket/Bluetooth disconnects halt as `paused_unconfirmed` instead of silently
  * reprinting duplicate physical labels.
  */

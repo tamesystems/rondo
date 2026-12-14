@@ -48,6 +48,14 @@ export interface SessionWorkTicket {
   readonly kind: SessionWorkKind
   readonly epoch: number
   readonly runSeq: number
+  /** Active branch/spec effect scope captured synchronously BEFORE the first `await`. */
+  readonly scopeId: string
+  /** Active host/user/branch identity captured synchronously BEFORE the first `await`. */
+  readonly ownerIdentity: string
+  /** Active StackSpec captured synchronously BEFORE the first `await`. */
+  readonly spec: StackSpec | undefined
+  /** Active EnterpriseOne client captured synchronously BEFORE the first `await`. */
+  readonly e1: EnterpriseOne | undefined
   /** True iff the session is still undisposed and at the same `#sessionEpoch` and `#runSeq`. */
   isCurrent(): boolean
   /** Applies `fn()` strictly when `isCurrent()` holds, returning `undefined` if stale/disposed. */

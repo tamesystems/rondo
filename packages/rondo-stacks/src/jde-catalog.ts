@@ -14,11 +14,17 @@ import {
   type VerifyStackEnvelopeOptions,
 } from './spec-signing.ts'
 
-// Mode A zero-server JDE Stack catalog loader.
+// Mode A zero-server JDE Stack catalog loader & Studio admin publisher.
 // EnterpriseOne discovery pattern:
 //   1. User roles browse (F95921)
 //   2. Role-scoped Stack list browse (F55 table)
 //   3. Media Object GetText returning a validated StackSpec JSON
+//
+// Explicit Guarantee 2 scope note: `publishJdeStackSpec` and `rollbackJdeStackVersion` are
+// Studio administrative catalog-authoring operations (idempotent versioned spec publishes taking
+// a raw `OrchestrationClient`, NOT operator shop-floor ERP transactions). They still enforce
+// preflight lint + positive-evidence `classifyJdeMutationOutcome` classification, and are
+// explicitly excluded from operator durable-journal claims.
 
 const ROWSET_MAX = 500
 const SPEC_TEXT_CHARS_MAX = 500_000

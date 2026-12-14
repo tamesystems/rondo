@@ -5,7 +5,12 @@ import { DatabaseSync } from 'node:sqlite'
 
 import { describe, expect, it } from 'vite-plus/test'
 
-import { isCheckpointWriteError, runDurableEffect } from './index.ts'
+import {
+  isAttemptConflictError,
+  isCheckpointWriteError,
+  reconcileAttempt,
+  runDurableEffect,
+} from './index.ts'
 import { createNodeSqliteJournalStore } from './node-sqlite.ts'
 import { runJournalStoreConformance } from './testing.ts'
 
@@ -103,5 +108,63 @@ describe('node-sqlite specific durability & configuration checks', () => {
     const store = createNodeSqliteJournalStore({ path: ':memory:' })
     await store.close()
     await expect(store.read('after-close')).rejects.toSatisfy(isCheckpointWriteError)
+  })
+
+  it('shares backend-scoped dispatch ownership across separate handles targeting the same SQLite DB path', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'durable-effects-shared-own-'))
+    const dbPath = join(dir, 'shared.db')
+    const handleA = createNodeSqliteJournalStore({ path: dbPath })
+    const handleB = createNodeSqliteJournalStore({ path: dbPath })
+    try {
+      let releaseDispatch!: (outcome: {
+        readonly outcome: 'confirmed'
+        readonly output: string
+      }) => void
+      let markInFlight!: () => void
+      const inFlightReady = new Promise<void>((resolve) => {
+        markInFlight = resolve
+      })
+
+      const running = runDurableEffect<{ readonly order: number }, string>({
+        store: handleA,
+        scopeKey: 'shared-db:order-1',
+        payload: { order: 1 },
+        dispatch: async () => {
+          markInFlight()
+          return await new Promise<{ readonly outcome: 'confirmed'; readonly output: string }>(
+            (resolve) => {
+              releaseDispatch = resolve
+            },
+          )
+        },
+      })
+
+      await inFlightReady
+      const pending = await handleB.read('shared-db:order-1')
+      expect(pending?.status).toBe('pending')
+
+      let reconcilerCalls = 0
+      await expect(
+        reconcileAttempt({
+          store: handleB,
+          scopeKey: 'shared-db:order-1',
+          attemptId: pending!.attemptId,
+          expectedRevision: pending!.revision,
+          reconciler: async () => {
+            reconcilerCalls += 1
+            return { verdict: 'absent' }
+          },
+        }),
+      ).rejects.toSatisfy(isAttemptConflictError)
+      expect(reconcilerCalls).toBe(0)
+
+      releaseDispatch({ outcome: 'confirmed', output: 'ok' })
+      const done = await running
+      expect(done.outcome).toBe('confirmed')
+    } finally {
+      await handleA.close()
+      await handleB.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })

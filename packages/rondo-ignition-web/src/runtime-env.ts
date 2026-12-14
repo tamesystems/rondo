@@ -121,6 +121,8 @@ export interface IgnitionRuntimeEnvOptions {
   readonly allowInsecureLocalLockFallback?: boolean | undefined
   /** Periodic Gateway lock lease renewal interval in ms (default 45s, well under 120s TTL). */
   readonly lockRenewIntervalMs?: number | undefined
+  /** Optional notification invoked if an active Gateway lock lease renewal fails. */
+  readonly onLeaseLost?: ((lockName: string, reason: Error) => void) | undefined
 }
 
 function resolveCsrf(opt: string | (() => string | undefined) | undefined): string | undefined {
@@ -165,20 +167,19 @@ function createGatewayCheckpointStorage(options: {
 
   return {
     async getItem(key: string): Promise<string | null> {
-      try {
-        const res = await options.fetchFn(endpointFor(key), {
-          method: 'GET',
-          credentials: 'same-origin',
-          headers: gatewayHeaders(options.stationKey, options.csrfToken, false),
-        })
-        if (res.status === 404 || !res.ok) {
-          return null
-        }
-        const parsed = (await res.json()) as { readonly value?: unknown }
-        return typeof parsed.value === 'string' ? parsed.value : null
-      } catch {
+      const res = await options.fetchFn(endpointFor(key), {
+        method: 'GET',
+        credentials: 'same-origin',
+        headers: gatewayHeaders(options.stationKey, options.csrfToken, false),
+      })
+      if (res.status === 404) {
         return null
       }
+      if (!res.ok) {
+        throw new Error(`Gateway checkpoint read failed (HTTP ${res.status}) for "${key}".`)
+      }
+      const parsed = (await res.json()) as { readonly value?: unknown }
+      return typeof parsed.value === 'string' ? parsed.value : null
     },
     async setItem(key: string, value: string): Promise<void> {
       const res = await options.fetchFn(endpointFor(key), {
@@ -204,6 +205,11 @@ function createGatewayCheckpointStorage(options: {
   }
 }
 
+type RemoteLockOutcome =
+  | { readonly kind: 'remote' }
+  | { readonly kind: 'local-fallback' }
+  | { readonly kind: 'denied'; readonly status?: number | undefined; readonly reason: string }
+
 async function acquireRemoteGatewayLock(options: {
   readonly lockUrl: string
   readonly stationKey: string
@@ -212,7 +218,7 @@ async function acquireRemoteGatewayLock(options: {
   readonly csrfToken: string | (() => string | undefined) | undefined
   readonly fetchFn: typeof fetch
   readonly allowInsecureLocalLockFallback: boolean
-}): Promise<'remote' | 'local-fallback' | 'denied'> {
+}): Promise<RemoteLockOutcome> {
   try {
     const res = await options.fetchFn(options.lockUrl, {
       method: 'POST',
@@ -223,15 +229,30 @@ async function acquireRemoteGatewayLock(options: {
         ifAvailable: options.ifAvailable,
       }),
     })
-    return res.ok ? 'remote' : 'denied'
-  } catch {
-    return options.allowInsecureLocalLockFallback ? 'local-fallback' : 'denied'
+    if (res.ok) {
+      return { kind: 'remote' }
+    }
+    return {
+      kind: 'denied',
+      status: res.status,
+      reason: `Ignition Gateway denied lock acquisition (HTTP ${res.status}).`,
+    }
+  } catch (caught: unknown) {
+    if (options.allowInsecureLocalLockFallback) {
+      return { kind: 'local-fallback' }
+    }
+    const detail = caught instanceof Error ? caught.message : String(caught)
+    return {
+      kind: 'denied',
+      reason: `Ignition Gateway lock acquisition failed (${detail}).`,
+    }
   }
 }
 
 const DEFAULT_LOCK_RENEW_INTERVAL_MS = 45_000
 
 function startLockLeaseRenewal(options: {
+  readonly lockName: string
   readonly lockUrl: string
   readonly stationKey: string
   readonly requestOwnerId: string
@@ -240,12 +261,24 @@ function startLockLeaseRenewal(options: {
   readonly renewIntervalMs: number
   readonly setTimeoutFn: StackRuntimeEnv['setTimeout']
   readonly clearTimeoutFn: StackRuntimeEnv['clearTimeout']
+  readonly onLeaseLost: (reason: Error) => void
 }): () => void {
   if (options.renewIntervalMs <= 0) {
     return () => undefined
   }
   let stopped = false
   let timer: ReturnType<typeof setTimeout> | undefined
+  const failLease = (reason: Error) => {
+    if (stopped) {
+      return
+    }
+    stopped = true
+    if (timer !== undefined) {
+      options.clearTimeoutFn(timer)
+      timer = undefined
+    }
+    options.onLeaseLost(reason)
+  }
   const schedule = () => {
     if (stopped) {
       return
@@ -261,10 +294,30 @@ function startLockLeaseRenewal(options: {
           headers: gatewayHeaders(options.stationKey, options.csrfToken, true),
           body: JSON.stringify({ ownerId: options.requestOwnerId }),
         })
-        .catch(() => undefined)
-        .finally(() => {
-          schedule()
-        })
+        .then(
+          (res) => {
+            if (stopped) {
+              return
+            }
+            if (!res.ok) {
+              failLease(
+                new Error(
+                  `Ignition Gateway lock lease renewal failed for "${options.lockName}" (HTTP ${res.status}).`,
+                ),
+              )
+              return
+            }
+            schedule()
+          },
+          (caught: unknown) => {
+            const detail = caught instanceof Error ? caught.message : String(caught)
+            failLease(
+              new Error(
+                `Ignition Gateway lock lease renewal failed for "${options.lockName}" (${detail}).`,
+              ),
+            )
+          },
+        )
     }, options.renewIntervalMs)
   }
   schedule()
@@ -287,6 +340,7 @@ function createGatewayLockManager(options: {
   readonly renewIntervalMs: number
   readonly setTimeoutFn: StackRuntimeEnv['setTimeout']
   readonly clearTimeoutFn: StackRuntimeEnv['clearTimeout']
+  readonly onLeaseLost?: ((lockName: string, reason: Error) => void) | undefined
 }): StackLockManager {
   const localLocks = new Set<string>()
   let lockSeq = 0
@@ -296,8 +350,14 @@ function createGatewayLockManager(options: {
       lockOpts: { readonly ifAvailable?: boolean | undefined },
       callback: (lock: object | null) => Promise<T> | T,
     ): Promise<T> {
+      const isProbe = lockOpts.ifAvailable === true
       if (localLocks.has(name)) {
-        return callback(null)
+        if (isProbe) {
+          return callback(null)
+        }
+        throw new Error(
+          `Ignition Gateway lock "${name}" is already held locally; blocking acquisition denied.`,
+        )
       }
       const requestOwnerId = `${options.ownerId}:${++lockSeq}`
       const lockUrl = `${options.basePath}/locks/${encodeURIComponent(options.stationKey)}/${encodeURIComponent(name)}`
@@ -314,12 +374,18 @@ function createGatewayLockManager(options: {
           fetchFn: options.fetchFn,
           allowInsecureLocalLockFallback: options.allowInsecureLocalLockFallback,
         })
-        if (outcome === 'denied') {
-          return await callback(null)
+        if (outcome.kind === 'denied') {
+          if (isProbe) {
+            return await callback(null)
+          }
+          throw new Error(outcome.reason)
         }
-        remoteAcquired = outcome === 'remote'
+        remoteAcquired = outcome.kind === 'remote'
+        const leaseController =
+          typeof AbortController !== 'undefined' ? new AbortController() : undefined
         if (remoteAcquired) {
           stopRenewal = startLockLeaseRenewal({
+            lockName: name,
             lockUrl,
             stationKey: options.stationKey,
             requestOwnerId,
@@ -328,9 +394,17 @@ function createGatewayLockManager(options: {
             renewIntervalMs: options.renewIntervalMs,
             setTimeoutFn: options.setTimeoutFn,
             clearTimeoutFn: options.clearTimeoutFn,
+            onLeaseLost: (reason) => {
+              leaseController?.abort(reason)
+              options.onLeaseLost?.(name, reason)
+            },
           })
         }
-        return await callback({ name, ownerId: requestOwnerId })
+        return await callback({
+          name,
+          ownerId: requestOwnerId,
+          ...(leaseController !== undefined ? { signal: leaseController.signal } : {}),
+        })
       } finally {
         stopRenewal?.()
         localLocks.delete(name)
@@ -372,6 +446,7 @@ export function createIgnitionRuntimeEnv(options: IgnitionRuntimeEnvOptions): St
     renewIntervalMs: options.lockRenewIntervalMs ?? DEFAULT_LOCK_RENEW_INTERVAL_MS,
     setTimeoutFn: base.setTimeout,
     clearTimeoutFn: base.clearTimeout,
+    onLeaseLost: options.onLeaseLost,
   })
   const gatewayJournalStore = createStackMutationJournalStore({
     ...base,

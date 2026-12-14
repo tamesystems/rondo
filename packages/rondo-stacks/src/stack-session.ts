@@ -62,6 +62,7 @@ import {
   type CompareRowDiff,
   type ReconcileEvidenceVerdict,
 } from './compare.ts'
+import { invokePermittedLabelPrint } from './durable-write-capability.ts'
 import {
   evaluateExpr,
   evaluatePredicate,
@@ -459,6 +460,8 @@ export class StackSession {
   #sessionEpoch = 0
   #stateRevision = 0
   #runSeq = 0
+  #workTicketSeq = 0
+  #activeWorkTicketId: number | undefined
   #disposed = false
   readonly #host: SessionControllerHost
 
@@ -592,6 +595,9 @@ export class StackSession {
     if (prevPhase === 'confirming' && nextPhase !== 'confirming') {
       this.#pendingConfirm = undefined
     }
+    if (isSessionBusyPhase(prevPhase) && !isSessionBusyPhase(nextPhase)) {
+      this.#activeWorkTicketId = undefined
+    }
     return result.accepted
   }
 
@@ -600,8 +606,10 @@ export class StackSession {
    *
    * - Refuses to start when `tryTransitionSessionFsm` rejects `START_WORK` / `START_BULK`
    *   (for example while reconciling or while another foreground/bulk task is already running).
-   * - Guarantees `FINISH_WORK` / `FINISH_BULK` (or `REQUIRE_RECONCILE` if `ticket.requireReconcile()`
-   *   was called) in `finally` whenever the ticket is still current.
+   * - Captures active scope, host identity, spec, and EnterpriseOne client synchronously BEFORE
+   *   the first `await`.
+   * - Binds FSM busy-phase release strictly to the acquiring ticket so `finally` always releases
+   *   what it acquired and never leaves `#fsm` wedged in `running` / `bulkRunning`.
    * - Gates all post-await state/notice/activity writes through `ticket.commit(fn)`.
    */
   #workTransitionEvents(kind: SessionWorkKind): {
@@ -626,6 +634,12 @@ export class StackSession {
 
     const epoch = this.#sessionEpoch
     const runSeq = options?.advanceRunSeq === false ? this.#runSeq : ++this.#runSeq
+    const ticketId = ++this.#workTicketSeq
+    this.#activeWorkTicketId = ticketId
+    const capturedScopeId = this.#effectScopeId()
+    const capturedOwnerIdentity = this.#activeHostIdentity
+    const capturedSpec = this.#spec
+    const capturedE1 = this.#e1
     let needsReconcile = false
 
     const isCurrent = (): boolean =>
@@ -635,6 +649,10 @@ export class StackSession {
       kind,
       epoch,
       runSeq,
+      scopeId: capturedScopeId,
+      ownerIdentity: capturedOwnerIdentity,
+      spec: capturedSpec,
+      e1: capturedE1,
       isCurrent,
       commit: <R>(apply: () => R): R | undefined => (isCurrent() ? apply() : undefined),
       requireReconcile: () => {
@@ -646,9 +664,15 @@ export class StackSession {
     try {
       return await fn(ticket)
     } finally {
-      if (isCurrent()) {
-        this.#transitionPhase(needsReconcile ? { type: 'REQUIRE_RECONCILE' } : events.finish)
-        this.#onChange()
+      if (this.#activeWorkTicketId === ticketId) {
+        this.#activeWorkTicketId = undefined
+        if (isCurrent()) {
+          this.#transitionPhase(needsReconcile ? { type: 'REQUIRE_RECONCILE' } : events.finish)
+          this.#onChange()
+        } else if (!this.#disposed && isSessionBusyPhase(sessionPhaseOf(this.#fsm))) {
+          this.#transitionPhase(events.finish)
+          this.#onChange()
+        }
       }
     }
   }
@@ -1020,6 +1044,7 @@ export class StackSession {
     this.#editedTableRows.clear()
     this.#nextPageLinks.clear()
     this.#fsm = stackSessionFSM.getInitialSnapshot()
+    this.#activeWorkTicketId = undefined
     this.#sessionEpoch += 1
     this.#stateRevision += 1
     this.#runSeq += 1
@@ -2489,6 +2514,7 @@ export class StackSession {
       this.#activeHostIdentity = resolveHostIdentity(this.#e1, clean)
     }
     this.#sessionEpoch += 1
+    this.#runSeq += 1
     this.#activeDraftScopeKey = ''
     this.#draftRevision = 0
     this.#pendingDraft = undefined
@@ -2512,9 +2538,7 @@ export class StackSession {
     this.#journalHydrationPromise = undefined
     this.#resourceSignatures.clear()
     this.#resourceCache.clear()
-    if (sessionPhaseOf(this.#fsm) === 'reconciling') {
-      this.#fsm = stackSessionFSM.getInitialSnapshot()
-    }
+    this.#transitionPhase({ type: 'CHANGE_CONTEXT' })
     if (!notify) {
       return
     }
@@ -3848,16 +3872,19 @@ export class StackSession {
       await this.#awaitJournalHydration()
       await this.#awaitOfflineHydration()
     }
-    const e1 = this.#e1
-    if (!this.#canExecuteCall(action, binding) || e1 === undefined) {
+    if (!this.#canExecuteCall(action, binding) || this.#e1 === undefined) {
       return false
     }
-    const dispatchedSpecId = this.#effectScopeId()
-    const dispatchedOwner = this.#activeHostIdentity
     const startedAt = this.#env.now()
     const outcome = await this.#runWork(
       'work',
       async (ticket) => {
+        const e1 = ticket.e1
+        if (e1 === undefined) {
+          return { ok: false, outcomeStatus: 'unknown' as JdeOutcomeStatus, stale: true }
+        }
+        const dispatchedSpecId = ticket.scopeId
+        const dispatchedOwner = ticket.ownerIdentity
         ticket.commit(() => {
           this.#notice = undefined
           this.#onChange()
@@ -4387,12 +4414,12 @@ export class StackSession {
     ) {
       return false
     }
-    const dispatchedScopeId = this.#effectScopeId()
-    const dispatchedOwner = this.#activeHostIdentity
     const startedAt = this.#env.now()
     const ok = await this.#runWork<boolean>(
       'work',
       async (ticket) => {
+        const dispatchedScopeId = ticket.scopeId
+        const dispatchedOwner = ticket.ownerIdentity
         if (dispatchedScopeId === '') {
           ticket.commit(() => {
             this.#notice = {
@@ -4419,8 +4446,12 @@ export class StackSession {
           unit,
           env: this.#env,
           beforeSend: () => ticket.isCurrent(),
-          send: async () => {
-            await printer.printZpl({ label: action.label, zpl, copies, endpoint })
+          send: async (attempt) => {
+            await invokePermittedLabelPrint(
+              printer,
+              { label: action.label, zpl, copies, endpoint },
+              attempt,
+            )
             return { printed: true }
           },
           classify: () => ({

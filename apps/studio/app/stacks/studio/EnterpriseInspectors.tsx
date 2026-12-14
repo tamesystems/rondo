@@ -559,6 +559,27 @@ function saveControlMapPairs(
   patchFs({ controlMap: Object.keys(next).length > 0 ? next : undefined })
 }
 
+function buildFormServiceBindingPatch(
+  fs: FormServiceBindingSpec,
+  patch: Partial<FormServiceBindingSpec>,
+): Partial<OrchestrationBinding> {
+  const next: FormServiceBindingSpec = { ...fs, ...patch }
+  const name = `FORMSERVICE_${next.formName.trim().toUpperCase() || 'FORM'}`
+  if (next.formServiceAction === 'R') {
+    const { submitControlId: _omit, ...queryFs } = next
+    return {
+      mode: 'query',
+      name,
+      formService: { ...queryFs, formServiceAction: 'R' },
+    }
+  }
+  return {
+    mode: 'mutation',
+    name,
+    formService: next,
+  }
+}
+
 /** Visual inspector for direct AIS `/jderest/v2/formservice` zero-orchestration bindings. */
 export function renderFormServiceBindingEditor(
   binding: OrchestrationBinding,
@@ -571,21 +592,7 @@ export function renderFormServiceBindingEditor(
   }
   const controlEntries = Object.entries(fs.controlMap ?? {})
   const patchFs = (patch: Partial<FormServiceBindingSpec>) => {
-    const next: FormServiceBindingSpec = { ...fs, ...patch }
-    const name = `FORMSERVICE_${next.formName.trim().toUpperCase() || 'FORM'}`
-    if (next.formServiceAction === 'R') {
-      update({
-        mode: 'query',
-        name,
-        formService: { ...next, formServiceAction: 'R' },
-      })
-      return
-    }
-    update({
-      mode: 'mutation',
-      name,
-      formService: next,
-    })
+    update(buildFormServiceBindingPatch(fs, patch))
   }
 
   return (
@@ -615,17 +622,23 @@ export function renderFormServiceBindingEditor(
           options={FORM_SERVICE_ACTION_OPTIONS}
           onChange={(v) => {
             if (isFormActionCode(v)) {
-              patchFs({ formServiceAction: v })
+              patchFs(
+                v === 'R'
+                  ? { formServiceAction: v, submitControlId: undefined }
+                  : { formServiceAction: v },
+              )
             }
           }}
         />
-        <TextField
-          id={`${idPrefix}-submitctrl`}
-          label="Find / OK Control ID"
-          value={fs.submitControlId ?? ''}
-          placeholder={fs.formServiceAction === 'R' ? '15 (Find)' : '12 (OK)'}
-          onChange={(v) => patchFs({ submitControlId: v.trim() || undefined })}
-        />
+        {fs.formServiceAction !== 'R' ? (
+          <TextField
+            id={`${idPrefix}-submitctrl`}
+            label="OK Control ID"
+            value={fs.submitControlId ?? ''}
+            placeholder="12 (OK)"
+            onChange={(v) => patchFs({ submitControlId: v.trim() || undefined })}
+          />
+        ) : null}
       </div>
       <div mix={twoUp}>
         <TextField

@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vite-plus/test'
 
 import {
   AttemptConflictError,
+  createKeyValueJournalStore,
+  createLockManagerDispatchOwnership,
   decodeJournalRecord,
   type JournalRecord,
   type JournalStore,
@@ -124,7 +126,7 @@ class SimDurableJournalCluster {
   }
 
   /** Creates an isolated per-frame `JournalStore` handle sharing the same persistent raw entries. */
-  createFrameBaseStore(): JournalStore {
+  createFrameBaseStore(locks: StackLockManager): JournalStore {
     const runOp = <T>(
       scopeKey: string,
       fn: (store: ReturnType<typeof createMemoryJournalStore>) => Promise<T>,
@@ -146,6 +148,10 @@ class SimDurableJournalCluster {
       })
     return {
       durability: 'strict',
+      ownership: createLockManagerDispatchOwnership({
+        locks: () => locks,
+        lockPrefix: 'sim-own:',
+      }),
       read: (scopeKey) => runOp(scopeKey, (s) => s.read(scopeKey)),
       list: async (prefix = '') => {
         const snapshot = createMemoryJournalStore({ durability: 'strict' })
@@ -171,31 +177,73 @@ interface HeldLock {
 
 class SimLockHub {
   readonly #held = new Map<string, HeldLock>()
+  readonly #waiters = new Map<
+    string,
+    Array<{ readonly ownerId: string; readonly wake: () => void }>
+  >()
+  readonly #deadOwners = new Set<string>()
 
   get heldCount(): number {
     return this.#held.size
+  }
+
+  #notifyNext(name: string): void {
+    const queue = this.#waiters.get(name)
+    if (!queue) {
+      return
+    }
+    while (queue.length > 0) {
+      const next = queue.shift()!
+      if (!this.#deadOwners.has(next.ownerId)) {
+        if (queue.length === 0) {
+          this.#waiters.delete(name)
+        }
+        next.wake()
+        return
+      }
+    }
+    this.#waiters.delete(name)
   }
 
   createForOwner(ownerId: string): StackLockManager {
     return {
       request: async <T>(
         name: string,
-        _options: { readonly ifAvailable?: boolean | undefined },
-        callback: (lock: object | null) => Promise<T> | T,
+        optionsOrCallback:
+          | { readonly ifAvailable?: boolean | undefined; readonly mode?: 'exclusive' }
+          | ((lock: object | null) => Promise<T> | T),
+        maybeCallback?: (lock: object | null) => Promise<T> | T,
       ): Promise<T> => {
-        if (this.#held.has(name)) {
-          return callback(null)
+        const options = typeof optionsOrCallback === 'function' ? {} : optionsOrCallback
+        const callback =
+          typeof optionsOrCallback === 'function' ? optionsOrCallback : maybeCallback!
+        while (this.#held.has(name)) {
+          if (this.#deadOwners.has(ownerId)) {
+            throw new Error(`Owner ${ownerId} unmounted while waiting for lock ${name}`)
+          }
+          if (options.ifAvailable === true) {
+            return callback(null)
+          }
+          await new Promise<void>((resolve) => {
+            const queue = this.#waiters.get(name) ?? []
+            queue.push({ ownerId, wake: resolve })
+            this.#waiters.set(name, queue)
+          })
+        }
+        if (this.#deadOwners.has(ownerId)) {
+          throw new Error(`Owner ${ownerId} unmounted before acquiring lock ${name}`)
         }
         let released = false
         const release = () => {
           if (!released && this.#held.get(name)?.ownerId === ownerId) {
             released = true
             this.#held.delete(name)
+            this.#notifyNext(name)
           }
         }
         this.#held.set(name, { ownerId, release })
         try {
-          return await callback({})
+          return await callback({ name })
         } finally {
           release()
         }
@@ -205,6 +253,15 @@ class SimLockHub {
 
   /** Simulates abrupt EnterpriseOne iframe unmount: Web Locks auto-release immediately. */
   releaseAllForOwner(ownerId: string): void {
+    this.#deadOwners.add(ownerId)
+    for (const [name, queue] of this.#waiters.entries()) {
+      const remaining = queue.filter((w) => w.ownerId !== ownerId)
+      if (remaining.length === 0) {
+        this.#waiters.delete(name)
+      } else {
+        this.#waiters.set(name, remaining)
+      }
+    }
     for (const [, lock] of this.#held.entries()) {
       if (lock.ownerId === ownerId) {
         lock.release()
@@ -537,7 +594,8 @@ function createFrame(options: {
   readonly onBulkDispatch: (frame: SimFrame, rowId: string) => void
   readonly onSingleDispatch: (frame: SimFrame, targetStatus: string) => void
 }): SimFrame {
-  const baseStore = options.cluster.createFrameBaseStore()
+  const ownerLocks = options.locks.createForOwner(options.ownerId)
+  const baseStore = options.cluster.createFrameBaseStore(ownerLocks)
   const journalStore = createFaultyJournalStore(baseStore, {
     failClaim: () => {
       if (options.faults.enabled && options.rng.chance(0.05)) {
@@ -1010,5 +1068,157 @@ describe('StackSession unified multi-frame DST (createFaultyJournalStore + indep
       expect(totalStaleReconcileRejects).toBeGreaterThan(0)
       expect(totalLiveReconcileRejects).toBeGreaterThan(0)
     }
+  })
+
+  it('fails closed on Gateway HTTP 409 lock denials across seeded multi-station contention with zero double dispatches', async () => {
+    const seeds = Array.from({ length: 30 }, (_, i) => 40_900 + i)
+    let totalLockDenials = 0
+    let totalDispatches = 0
+    let totalCleanCompletions = 0
+
+    for (const seed of seeds) {
+      const rng = createPrng(seed)
+      const sharedKv = new Map<string, string>()
+      const sharedStorage = {
+        getItem: (k: string) => sharedKv.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          sharedKv.set(k, v)
+        },
+        removeItem: (k: string) => {
+          sharedKv.delete(k)
+        },
+        keys: () => Array.from(sharedKv.keys()),
+      }
+      const activeGatewayLocks = new Set<string>()
+      let inject409Faults = false
+      let inFlightRemote = 0
+      let maxConcurrentRemote = 0
+      let seedDispatches = 0
+      const dispatchedIds = new Set<string>()
+
+      const makeGatewayEnv = (stationId: string): StackRuntimeEnv => {
+        const locks: StackLockManager = {
+          request: async <T>(
+            name: string,
+            optionsOrCb:
+              | {
+                  readonly ifAvailable?: boolean | undefined
+                  readonly mode?: 'exclusive' | undefined
+                }
+              | ((lock: { name: string } | null) => Promise<T> | T),
+            maybeCb?: (lock: { name: string } | null) => Promise<T> | T,
+          ): Promise<T> => {
+            const opts = typeof optionsOrCb === 'function' ? {} : optionsOrCb
+            const cb = typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb!
+            // Simulate Ignition Gateway /data/e1-stacks/locks returning HTTP 409 when held or transiently contended.
+            const contended = activeGatewayLocks.has(name) || (inject409Faults && rng.chance(0.25))
+            if (contended) {
+              if (opts.ifAvailable === true) {
+                return await cb(null)
+              }
+              totalLockDenials += 1
+              throw new Error(`Gateway lock acquisition failed (409) for ${name}`)
+            }
+            activeGatewayLocks.add(name)
+            try {
+              return await cb({ name })
+            } finally {
+              activeGatewayLocks.delete(name)
+            }
+          },
+        }
+        const kvStore = createKeyValueJournalStore({
+          storage: sharedStorage,
+          locks,
+          lockPrefix: 'gw-dst:',
+        })
+        const journalStore: JournalStore = {
+          ...kvStore,
+          durability: 'strict',
+        }
+        return {
+          ownerId: stationId,
+          now: () => 1_700_000_000_000 + seed * 1000,
+          locks: () => locks,
+          storage: () => undefined,
+          journalStore,
+          mutationDurability: 'strict',
+          setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
+          clearTimeout: (h) => globalThis.clearTimeout(h),
+        }
+      }
+
+      const makeClient = (): OrchestrationClient => ({
+        invoke: async (_name, payload) => {
+          inFlightRemote += 1
+          maxConcurrentRemote = Math.max(maxConcurrentRemote, inFlightRemote)
+          expect(
+            maxConcurrentRemote,
+            `Seed ${seed}: Gateway 409 lock contention must never allow concurrent remote dispatches`,
+          ).toBe(1)
+          const inputs = (payload as { inputs?: { name: string; value: string }[] }).inputs ?? []
+          const id = inputs.find((i) => i.name === 'ID')?.value ?? ''
+          const status = inputs.find((i) => i.name === 'STATUS')?.value ?? ''
+          const orderKey = `${id}:${status}`
+          expect(
+            dispatchedIds.has(orderKey),
+            `Seed ${seed}: duplicate dispatch for ${orderKey}`,
+          ).toBe(false)
+          dispatchedIds.add(orderKey)
+          seedDispatches += 1
+          totalDispatches += 1
+          await Promise.resolve()
+          inFlightRemote -= 1
+          return { jde__status: 'SUCCESS' }
+        },
+      })
+
+      const stationA = new StackSession(() => undefined, makeGatewayEnv('station-a'))
+      const stationB = new StackSession(() => undefined, makeGatewayEnv('station-b'))
+      const client = makeClient()
+      stationA.sync(SIM_STACK, { client, user: { userId: 'OP1' } })
+      stationB.sync(SIM_STACK, { client, user: { userId: 'OP1' } })
+      stationA.startCurrentCard()
+      stationB.startCurrentCard()
+      // Let initial hydration complete before enabling transient Gateway 409 contention.
+      await new Promise((r) => globalThis.setTimeout(r, 0))
+      inject409Faults = true
+
+      for (let step = 0; step < 6; step += 1) {
+        const statusA = `S_${seed}_${step}_A`
+        const statusB = `S_${seed}_${step}_B`
+        const [outA, outB] = await Promise.all([
+          stationA.runActions([
+            {
+              type: 'callOrchestration',
+              binding: 'updateOrder',
+              inputs: { ID: 'O1', STATUS: statusA },
+            },
+          ]),
+          stationB.runActions([
+            {
+              type: 'callOrchestration',
+              binding: 'updateOrder',
+              inputs: { ID: 'O1', STATUS: statusB },
+            },
+          ]),
+        ])
+        if (outA === 'completed') {
+          totalCleanCompletions += 1
+        }
+        if (outB === 'completed') {
+          totalCleanCompletions += 1
+        }
+      }
+
+      expect(maxConcurrentRemote).toBeLessThanOrEqual(1)
+      expect(seedDispatches).toBeLessThanOrEqual(12)
+      stationA.dispose()
+      stationB.dispose()
+    }
+
+    expect(totalLockDenials).toBeGreaterThan(20)
+    expect(totalDispatches).toBeGreaterThan(20)
+    expect(totalCleanCompletions).toBeGreaterThan(20)
   })
 })

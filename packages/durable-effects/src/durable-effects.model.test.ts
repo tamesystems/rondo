@@ -163,6 +163,7 @@ function wrapFaultInjectableStore(inner: JournalStore): {
     failNextClaim: false,
     store: {
       durability: inner.durability,
+      ownership: inner.ownership,
       read: inner.read.bind(inner),
       list: inner.list.bind(inner),
       async claim<Payload = unknown, Output = unknown>(req: Parameters<JournalStore['claim']>[0]) {
@@ -205,9 +206,11 @@ function createKernelSut(makeStore: () => ClosableJournalStore) {
       return {
         events: {
           async RUN_CONFIRM() {
+            const current = await inner.read(scopeKey)
             const res = await runDurableEffect({
               store: wrapped.store,
               scopeKey,
+              expectedRevision: current?.revision,
               payload: { op: 'confirm' },
               createId: nextId,
               dispatch: async () => {
@@ -218,9 +221,11 @@ function createKernelSut(makeStore: () => ClosableJournalStore) {
             expect(res.outcome).toBe('confirmed')
           },
           async RUN_REJECT_NOT_SENT() {
+            const current = await inner.read(scopeKey)
             const res = await runDurableEffect({
               store: wrapped.store,
               scopeKey,
+              expectedRevision: current?.revision,
               payload: { op: 'reject' },
               createId: nextId,
               dispatch: async () => {
@@ -231,9 +236,11 @@ function createKernelSut(makeStore: () => ClosableJournalStore) {
             expect(res.outcome).toBe('rejected')
           },
           async RUN_UNCERTAIN() {
+            const current = await inner.read(scopeKey)
             const res = await runDurableEffect({
               store: wrapped.store,
               scopeKey,
+              expectedRevision: current?.revision,
               payload: { op: 'uncertain' },
               createId: nextId,
               dispatch: async () => {
@@ -502,9 +509,11 @@ async function runDstEffect(
     ).rejects.toBeInstanceOf(AttemptConflictError)
     return
   }
+  const current = await st.wrapped.store.read(st.scopeKey)
   const result = await runDurableEffect({
     store: st.wrapped.store,
     scopeKey: st.scopeKey,
+    expectedRevision: current?.revision,
     payload: { action },
     createId: st.nextId,
     dispatch: async () => {

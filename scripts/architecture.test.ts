@@ -653,6 +653,7 @@ const CLASSIFIER_ALLOWED_FILES: ReadonlySet<string> = new Set([
 
 const DIRECT_CLIENT_INVOKE_ALLOWED_FILES: ReadonlySet<string> = new Set([
   'packages/rondo-stacks/src/invoke-binding.ts',
+  'packages/rondo-stacks/src/durable-write-capability.ts',
   'packages/rondo-stacks/src/jde-catalog.ts',
   'packages/rondo-stacks/src/jde-roles.ts',
 ])
@@ -1062,7 +1063,9 @@ function checkClassificationAuthority(): string[] {
       file,
       allowClassifier: CLASSIFIER_ALLOWED_FILES.has(file),
       allowClientInvoke: DIRECT_CLIENT_INVOKE_ALLOWED_FILES.has(file),
-      allowFormService: file === 'packages/rondo-stacks/src/invoke-binding.ts',
+      allowFormService:
+        file === 'packages/rondo-stacks/src/invoke-binding.ts' ||
+        file === 'packages/rondo-stacks/src/durable-write-capability.ts',
       allowUnknownInstanceof: THROWN_UNKNOWN_CHECK_ALLOWED_FILES.has(file),
     }
     if (!policy.allowClassifier) {
@@ -1292,8 +1295,63 @@ function checkSessionControllerHostContract(): string[] {
   return failures
 }
 
+function extractCalledMethodName(callee: Record<string, unknown>): string | undefined {
+  if (callee['type'] === 'Identifier' && typeof callee['name'] === 'string') {
+    return callee['name']
+  }
+  if (
+    callee['type'] === 'MemberExpression' &&
+    callee['computed'] !== true &&
+    isAstNode(callee['property']) &&
+    callee['property']['type'] === 'Identifier' &&
+    typeof callee['property']['name'] === 'string'
+  ) {
+    return callee['property']['name']
+  }
+  return undefined
+}
+
+function checkR59WriteCapabilityAuthority(): string[] {
+  const failures: string[] = []
+  const deTypesSource = readFileSync('packages/durable-effects/src/types.ts', 'utf8')
+  if (deTypesSource.includes("Symbol.for('@tamesystems/durable-effects/ClaimedAttempt')")) {
+    failures.push(
+      'packages/durable-effects/src/types.ts: forgeable Symbol.for ClaimedAttempt brand is forbidden (use module-private revocable WeakSet)',
+    )
+  }
+  const directWriteCalls = new Set([
+    'uploadMediaObjectFile',
+    'addMediaObjectText',
+    'submitUbeReport',
+    'printZpl',
+  ])
+  for (const file of sourceFiles('packages/rondo-stacks/src')) {
+    if (isTest(file) || file === 'packages/rondo-stacks/src/durable-write-capability.ts') {
+      continue
+    }
+    const source = readFileSync(file, 'utf8')
+    const parsed = parseSync(file, source, { sourceType: 'module' })
+    walkAstNodes(parsed.program, (node) => {
+      if (node['type'] !== 'CallExpression' || !isAstNode(node['callee'])) {
+        return
+      }
+      const calledName = extractCalledMethodName(node['callee'])
+      if (calledName !== undefined && directWriteCalls.has(calledName)) {
+        const start = typeof node['start'] === 'number' ? node['start'] : 0
+        failures.push(
+          `${file}:${offsetToLine(source, start)}: direct ${calledName}(...) call is forbidden outside packages/rondo-stacks/src/durable-write-capability.ts`,
+        )
+      }
+    })
+  }
+  return failures
+}
+
 function checkR58WorkTicketsAndReceipts(): string[] {
-  const failures: string[] = [...checkSessionControllerHostContract()]
+  const failures: string[] = [
+    ...checkSessionControllerHostContract(),
+    ...checkR59WriteCapabilityAuthority(),
+  ]
   const sessionPath = 'packages/rondo-stacks/src/stack-session.ts'
   const sessionSource = readFileSync(sessionPath, 'utf8')
   if (sessionSource.includes('current.updatedAt === recovered.updatedAt')) {
@@ -1322,9 +1380,9 @@ function checkR58WorkTicketsAndReceipts(): string[] {
     'packages/rondo-stacks/src/transaction-runner.ts',
     'packages/rondo-stacks/src/transaction-foreach.ts',
   ]) {
-    if (!readFileSync(receiptFile, 'utf8').includes('retainTerminal: true')) {
+    if (!readFileSync(receiptFile, 'utf8').includes("terminal: 'retain'")) {
       failures.push(
-        `${receiptFile}: must retain terminal receipts (retainTerminal: true) until parent/outbox commit completes`,
+        `${receiptFile}: must retain terminal receipts (terminal: 'retain') until parent/outbox commit completes`,
       )
     }
   }
@@ -1501,7 +1559,7 @@ function findForbiddenJournalStoreClearCalls(file: string, source: string): stri
     if (isForbiddenClearCallNode(current)) {
       const start = typeof current['start'] === 'number' ? current['start'] : 0
       violations.push(
-        `${file}:${offsetToLine(source, start)}: direct JournalStore.clear(...) is forbidden outside packages/durable-effects (use runDurableEffect({ retainTerminal: false }) or attestAttempt)`,
+        `${file}:${offsetToLine(source, start)}: direct JournalStore.clear(...) is forbidden outside packages/durable-effects (use runDurableEffect({ terminal: 'release' }) or attestAttempt)`,
       )
     }
     pushChildAstValues(current, stack)
@@ -1538,7 +1596,7 @@ function checkExternalJournalStoreUsage(): string[] {
       }
       if (/\bbestEffortClear\w*\b/.test(source)) {
         failures.push(
-          `${file}: ad-hoc bestEffortClear* helper is forbidden outside packages/durable-effects (use runDurableEffect({ retainTerminal: false }))`,
+          `${file}: ad-hoc bestEffortClear* helper is forbidden outside packages/durable-effects (use runDurableEffect({ terminal: 'release' }))`,
         )
       }
       failures.push(...findForbiddenJournalStoreClearCalls(file, source))

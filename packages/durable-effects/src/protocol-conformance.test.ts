@@ -23,6 +23,7 @@ import {
   type KeyValueStorageLike,
 } from './index.ts'
 import { createNodeSqliteJournalStore } from './node-sqlite.ts'
+import { createInProcessDispatchOwnership, dispatchOwnershipKey } from './ownership.ts'
 import { createFaultyJournalStore, createMemoryJournalStore } from './testing.ts'
 
 // Model-driven protocol trace-replay conformance tests for `@tamesystems/durable-effects`.
@@ -134,17 +135,25 @@ function createSqliteBackend(): BackendFixture {
     stores.push(s)
     return s
   }
-  let sharedHandle: ReturnType<typeof createNodeSqliteJournalStore> | undefined
-  const getShared = () => {
-    sharedHandle ??= open()
-    return sharedHandle
-  }
   return {
     name: 'node-sqlite',
-    createHandleA: getShared,
-    createHandleB: getShared,
+    createHandleA: open,
+    createHandleB: open,
     simulateCrashA: () => undefined,
-    reopenHandleB: open,
+    reopenHandleB: () => {
+      // Simulate a restarted OS process opening the same SQLite DB file with fresh process ownership.
+      const reopened = open()
+      const restartedOwnership = createInProcessDispatchOwnership()
+      return {
+        durability: reopened.durability,
+        ownership: restartedOwnership,
+        read: (k) => reopened.read(k),
+        list: (p) => reopened.list(p),
+        claim: (r) => reopened.claim(r),
+        settle: (r) => reopened.settle(r),
+        clear: (k, rev, o) => reopened.clear(k, rev, o),
+      }
+    },
     seedCorrupt: async (scopeKey, rawJson) => {
       const s = open()
       await s.read(scopeKey)
@@ -429,6 +438,7 @@ async function runSettleWriteFailAndLostReplyScenario(
   const lostReplyRes = await runDurableEffect({
     store: storeA,
     scopeKey,
+    expectedRevision: reconciled1.record!.revision,
     payload: { doc: '101' },
     allowBestEffortMutations: backend.allowBestEffort,
     dispatch: async (attempt) => {
@@ -746,10 +756,10 @@ describe('durable-effects model-driven protocol trace conformance (native-confor
         isRemoteCommitted: fakeRemote.isCommitted,
       })
       const base = createMemoryJournalStore()
-      // Broken handle B omits `ownership`, simulating broken cross-handle ownership sharing.
+      // Broken handle B uses an isolated ownership map instead of sharing backend ownership.
       const brokenHandleB: JournalStore = {
         durability: base.durability,
-        ownership: undefined,
+        ownership: createInProcessDispatchOwnership(),
         read: (k) => base.read(k),
         list: (p) => base.list(p),
         claim: (req) => base.claim(req),
@@ -796,6 +806,46 @@ describe('durable-effects model-driven protocol trace conformance (native-confor
       expect(res.ok).toBe(false)
       expect(res.failures.some((msg) => msg.includes('diverges'))).toBe(true)
     })
+
+    it('detects claim-vs-hold race when a buggy worker claims pending BEFORE acquiring ownership', async () => {
+      const scopeKey = 'neg:claim-before-ownership'
+      const fakeRemote = createFakeRemote()
+      const recorder = new DurableProtocolTraceRecorder({
+        name: 'neg-claim-before-ownership',
+        source: SOURCE,
+        scopeKey,
+        isRemoteCommitted: fakeRemote.isCommitted,
+      })
+      const base = createMemoryJournalStore()
+      const storeA = recorder.wrapStore('A', base)
+
+      // Buggy worker commits `claim` BEFORE calling `ownership.hold(...)`!
+      const claimed = await storeA.claim({
+        scopeKey,
+        attemptId: 'att-race',
+        nextRevision: 'rev-1',
+        payload: { id: 9 },
+        stepIndex: 0,
+        steps: [],
+        nowMs: 1000,
+      })
+      await storeA.ownership.hold(dispatchOwnershipKey(scopeKey, claimed.attemptId), async () => {
+        recorder.recordDispatch('A')
+        fakeRemote.markCommitted(claimed.attemptId)
+        await storeA.settle({
+          scopeKey,
+          attemptId: claimed.attemptId,
+          expectedRevision: claimed.revision,
+          nextRevision: 'rev-2',
+          status: 'confirmed',
+          nowMs: 1001,
+        })
+      })
+
+      const res = await verifyProtocolTraces({ traces: [recorder.finalize()] })
+      expect(res.ok).toBe(false)
+      expect(res.failures.some((msg) => msg.includes('diverges'))).toBe(true)
+    })
   })
 
   describe('strict conformance harness negative self-tests', () => {
@@ -808,7 +858,10 @@ describe('durable-effects model-driven protocol trace conformance (native-confor
           {
             seq: 1,
             event: { type: 'BOGUS_UNMODELED_EVENT' },
-            expect: { ignored: true, context: { recordStatus: 'none', activeHolder: 'none' } },
+            expect: {
+              ignored: true,
+              context: { recordStatus: 'none', holdsA: 'no', holdsB: 'no' },
+            },
           },
         ],
         jsonl: [
@@ -816,7 +869,10 @@ describe('durable-effects model-driven protocol trace conformance (native-confor
           JSON.stringify({
             seq: 1,
             event: { type: 'BOGUS_UNMODELED_EVENT' },
-            expect: { ignored: true, context: { recordStatus: 'none', activeHolder: 'none' } },
+            expect: {
+              ignored: true,
+              context: { recordStatus: 'none', holdsA: 'no', holdsB: 'no' },
+            },
           }),
         ].join('\n'),
       }
@@ -844,10 +900,10 @@ describe('durable-effects model-driven protocol trace conformance (native-confor
         steps: [
           {
             seq: 1,
-            event: { type: 'CLAIM_A' },
+            event: { type: 'OWNERSHIP_ACQUIRED_A' },
             expect: {
-              in: ['workerA.claimed'],
-              context: { recordStatus: 'pending', activeHolder: 'A' },
+              in: ['workerA.holding'],
+              context: { recordStatus: 'none', holdsA: 'yes', holdsB: 'no' },
               ignored: false,
             },
           },
@@ -860,10 +916,10 @@ describe('durable-effects model-driven protocol trace conformance (native-confor
           }),
           JSON.stringify({
             seq: 1,
-            event: { type: 'CLAIM_A' },
+            event: { type: 'OWNERSHIP_ACQUIRED_A' },
             expect: {
-              in: ['workerA.claimed'],
-              context: { recordStatus: 'pending', activeHolder: 'A' },
+              in: ['workerA.holding'],
+              context: { recordStatus: 'none', holdsA: 'yes', holdsB: 'no' },
               ignored: false,
             },
           }),
@@ -891,18 +947,39 @@ describe('durable-effects model-driven protocol trace conformance (native-confor
       const steps = [
         {
           seq: 1,
-          event: { type: 'CLAIM_A' },
+          event: { type: 'OWNERSHIP_ACQUIRED_A' },
           expect: {
-            in: ['workerA.claimed'],
-            context: { recordStatus: 'pending' as const, activeHolder: 'A' as const },
+            in: ['workerA.holding'],
+            context: {
+              recordStatus: 'none' as const,
+              holdsA: 'yes' as const,
+              holdsB: 'no' as const,
+            },
             ignored: false,
           },
         },
         {
           seq: 2,
+          event: { type: 'CLAIM_A' },
+          expect: {
+            in: ['workerA.claimed'],
+            context: {
+              recordStatus: 'pending' as const,
+              holdsA: 'yes' as const,
+              holdsB: 'no' as const,
+            },
+            ignored: false,
+          },
+        },
+        {
+          seq: 3,
           event: { type: 'RECONCILE_CONFIRM_B', token: 'match' as const },
           expect: {
-            context: { recordStatus: 'confirmed' as const, activeHolder: 'A' as const },
+            context: {
+              recordStatus: 'confirmed' as const,
+              holdsA: 'yes' as const,
+              holdsB: 'no' as const,
+            },
             ignored: false,
           },
         },

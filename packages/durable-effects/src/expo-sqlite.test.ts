@@ -4,6 +4,7 @@ import {
   createExpoSqliteJournalStore,
   type ExpoSqlParam,
   type ExpoSqliteDatabaseLike,
+  type ExpoSqliteTransactionLike,
 } from './expo-sqlite.ts'
 import { isCheckpointWriteError, isDurabilityPolicyError, runDurableEffect } from './index.ts'
 import { runJournalStoreConformance } from './testing.ts'
@@ -49,14 +50,27 @@ function createFakeExpoDatabase(options?: {
 
   const currentMap = (): Map<string, string> => activeSnapshot ?? rows
 
-  const db: ExpoSqliteDatabaseLike = {
+  let inExclusiveTxn = false
+  const assertNotOuterInTxn = (method: string): void => {
+    if (inExclusiveTxn) {
+      throw new Error(`Outer database.${method} called inside withExclusiveTransactionAsync!`)
+    }
+  }
+
+  const makeExecutor = (isTxnHandle: boolean): ExpoSqliteTransactionLike => ({
     async execAsync(sql: string): Promise<void> {
+      if (!isTxnHandle) {
+        assertNotOuterInTxn('execAsync')
+      }
       pragmasExecuted.push(sql)
     },
     async getAllAsync(
       sql: string,
       ...params: readonly ExpoSqlParam[]
     ): Promise<readonly unknown[]> {
+      if (!isTxnHandle) {
+        assertNotOuterInTxn('getAllAsync')
+      }
       if (sql === 'PRAGMA journal_mode') {
         return [{ journal_mode: options?.journalMode ?? 'wal' }]
       }
@@ -66,6 +80,9 @@ function createFakeExpoDatabase(options?: {
       return queryFakeExpoRows(currentMap(), sql, params)
     },
     async runAsync(sql: string, ...params: readonly ExpoSqlParam[]): Promise<unknown> {
+      if (!isTxnHandle) {
+        assertNotOuterInTxn('runAsync')
+      }
       const target = currentMap()
       if (sql.startsWith('INSERT INTO')) {
         target.set(String(params[0] ?? ''), String(params[1] ?? ''))
@@ -76,6 +93,15 @@ function createFakeExpoDatabase(options?: {
       }
       return {}
     },
+  })
+
+  const outerExec = makeExecutor(false)
+  const txnExec = makeExecutor(true)
+
+  const db: ExpoSqliteDatabaseLike = {
+    execAsync: (sql) => outerExec.execAsync(sql),
+    getAllAsync: (sql, params) => outerExec.getAllAsync(sql, params),
+    runAsync: (sql, params) => outerExec.runAsync(sql, params),
     async withTransactionAsync(run: () => Promise<void>): Promise<void> {
       activeSnapshot = new Map(rows)
       try {
@@ -88,8 +114,21 @@ function createFakeExpoDatabase(options?: {
         activeSnapshot = undefined
       }
     },
-    async withExclusiveTransactionAsync(run: () => Promise<void>): Promise<void> {
-      return await db.withTransactionAsync(run)
+    async withExclusiveTransactionAsync(
+      run: (txn: ExpoSqliteTransactionLike) => Promise<void>,
+    ): Promise<void> {
+      activeSnapshot = new Map(rows)
+      inExclusiveTxn = true
+      try {
+        await run(txnExec)
+        rows.clear()
+        for (const [k, v] of activeSnapshot.entries()) {
+          rows.set(k, v)
+        }
+      } finally {
+        inExclusiveTxn = false
+        activeSnapshot = undefined
+      }
     },
   }
 

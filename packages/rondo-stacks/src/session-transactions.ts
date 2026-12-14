@@ -32,7 +32,7 @@ import {
   type OfflineSyncResult,
 } from './offline-queue.ts'
 import { buildOrchestrationPayload } from './payload.ts'
-import type { SessionControllerHost } from './session-controller-host.ts'
+import type { SessionControllerHost, SessionWorkTicket } from './session-controller-host.ts'
 import { resolveInputs, summarizeInputs } from './session-helpers.ts'
 import type { BindingExpr, MutationBinding, QueryBinding, StackAction, StackSpec } from './spec.ts'
 import {
@@ -203,6 +203,7 @@ async function reconcileStepClaimsAsync(
 
 function buildTransactionHooks(
   host: SessionControllerHost,
+  ticket: SessionWorkTicket,
   spec: StackSpec,
   transaction: NonNullable<StackSpec['transactions']>[string],
   e1: EnterpriseOne,
@@ -214,6 +215,7 @@ function buildTransactionHooks(
     e1,
     env: host.env,
     blobStore,
+    beforeStepSend: () => ticket.isCurrent(),
     getEvalContext: (stepOutputs: Readonly<Record<string, unknown>>) => ({
       ...host.context(),
       steps: stepOutputs,
@@ -242,14 +244,18 @@ function buildTransactionHooks(
         }),
       ),
     onApplyTargetState: (stateKey: string, value: unknown) => {
-      host.setStateRecord({ ...host.getState(), [stateKey]: value })
+      ticket.commit(() => {
+        host.setStateRecord({ ...host.getState(), [stateKey]: value })
+      })
     },
     onRunUpdated: (run: JournalRunRecord, activeRuns: readonly JournalRunRecord[]) => {
-      if (run.steps.some((step) => step.kind === 'freshness' && step.status === 'confirmed')) {
-        host.clearOfflineSnapshotGuard()
-      }
-      host.setJournalRuns(activeRuns)
-      host.notify()
+      ticket.commit(() => {
+        if (run.steps.some((step) => step.kind === 'freshness' && step.status === 'confirmed')) {
+          host.clearOfflineSnapshotGuard()
+        }
+        host.setJournalRuns(activeRuns)
+        host.notify()
+      })
     },
   }
 }
@@ -319,25 +325,31 @@ async function queueTransactionOffline(
 
 async function executeTransactionNow(
   host: SessionControllerHost,
-  spec: StackSpec,
   transactionId: string,
-  tx: NonNullable<StackSpec['transactions']>[string],
-  e1: EnterpriseOne,
   runId: string,
   blobRefs: readonly JournalBlobRef[],
 ): Promise<JournalRunRecord | undefined> {
   return host.runWork('work', async (ticket) => {
+    const spec = ticket.spec
+    const e1 = ticket.e1
+    const tx = spec?.transactions?.[transactionId]
+    if (spec === undefined || e1 === undefined || tx === undefined) {
+      return undefined
+    }
     const initial = buildNewJournalRun({
       runId,
-      specId: host.getActiveSpecId() || spec.meta.id,
-      ownerIdentity: host.getActiveHostIdentity(),
+      specId: ticket.scopeId || spec.meta.id,
+      ownerIdentity: ticket.ownerIdentity,
       transactionId,
       transaction: tx,
       blobRefs,
       initialStatus: 'running',
       now: host.env.now(),
     })
-    const finalRun = await executeJournalRun(initial, buildTransactionHooks(host, spec, tx, e1))
+    const finalRun = await executeJournalRun(
+      initial,
+      buildTransactionHooks(host, ticket, spec, tx, e1),
+    )
     ticket.commit(() => {
       reportJournalRunResult(host, finalRun)
       host.notify()
@@ -384,7 +396,7 @@ export async function runSessionTransaction(
   ) {
     return undefined
   }
-  return executeTransactionNow(host, spec, transactionId, tx, e1, runId, blobRefs)
+  return executeTransactionNow(host, transactionId, runId, blobRefs)
 }
 
 function hasAnyBlockingStep(run: JournalRunRecord): boolean {
@@ -426,8 +438,31 @@ export async function resumeSessionJournalRun(
   if (target === undefined || hasAnyBlockingStep(target.run)) {
     return undefined
   }
-  const { spec, e1, run, tx } = target
+  const nextStep = target.tx.steps[target.run.currentStepIndex]
+  if (
+    !(await awaitHydrationAndPreflightGate(host, {
+      label: target.tx.label,
+      orchestration: target.run.transactionId,
+      mode: 'mutation',
+      allowSnapshotFreshnessStep: nextStep?.kind === 'freshness',
+    }))
+  ) {
+    return undefined
+  }
   return host.runWork('work', async (ticket) => {
+    const spec = ticket.spec
+    const e1 = ticket.e1
+    const run = host.getJournalRuns().find((entry) => entry.runId === runId)
+    const tx = run !== undefined ? spec?.transactions?.[run.transactionId] : undefined
+    if (
+      spec === undefined ||
+      e1 === undefined ||
+      run === undefined ||
+      tx === undefined ||
+      run.status !== 'paused_failed'
+    ) {
+      return undefined
+    }
     try {
       const committed = await commitJournalRunAsync(
         { ...run, status: 'running', updatedAt: host.env.now() },
@@ -439,7 +474,7 @@ export async function resumeSessionJournalRun(
       })
       const finalRun = await executeJournalRun(
         committed.run,
-        buildTransactionHooks(host, spec, tx, e1),
+        buildTransactionHooks(host, ticket, spec, tx, e1),
       )
       ticket.commit(() => {
         reportJournalRunResult(host, finalRun)
@@ -616,6 +651,46 @@ function buildResolvedUnconfirmedRun(
   )
 }
 
+async function continueResolvedJournalRun(
+  host: SessionControllerHost,
+  ticket: SessionWorkTicket,
+  committedRun: JournalRunRecord,
+  spec: StackSpec,
+  tx: NonNullable<StackSpec['transactions']>[string],
+  e1: EnterpriseOne,
+): Promise<JournalRunRecord> {
+  const nextStep = tx.steps[committedRun.currentStepIndex]
+  if (
+    committedRun.currentStepIndex < tx.steps.length &&
+    !host.preflightMutationGate({
+      label: tx.label,
+      orchestration: committedRun.transactionId,
+      mode: 'mutation',
+      allowSnapshotFreshnessStep: nextStep?.kind === 'freshness',
+    })
+  ) {
+    const paused = await commitJournalRunAsync(
+      { ...committedRun, status: 'paused_failed', updatedAt: host.env.now() },
+      host.env,
+      { expectedRevision: committedRun.revision },
+    )
+    ticket.commit(() => {
+      host.setJournalRuns(paused.activeRuns)
+      host.notify()
+    })
+    return paused.run
+  }
+  const finalRun = await executeJournalRun(
+    committedRun,
+    buildTransactionHooks(host, ticket, spec, tx, e1),
+  )
+  ticket.commit(() => {
+    reportJournalRunResult(host, finalRun)
+    host.notify()
+  })
+  return finalRun
+}
+
 export async function resolveSessionUnconfirmedJournalStep(
   host: SessionControllerHost,
   runId: string,
@@ -626,13 +701,19 @@ export async function resolveSessionUnconfirmedJournalStep(
   if (target === undefined) {
     return undefined
   }
-  const { spec, e1, run, tx } = target
+  const { run } = target
   const verdict = resolution === 'confirmed-succeeded' ? 'confirmed' : 'absent'
   const reason =
     resolution === 'confirmed-succeeded'
       ? 'Confirmed in JD Edwards by operator.'
       : 'Operator confirmed absent in JDE; releasing lock for explicit retry.'
   return host.runWork('work', async (ticket) => {
+    const spec = ticket.spec
+    const e1 = ticket.e1
+    const tx = spec?.transactions?.[run.transactionId]
+    if (spec === undefined || e1 === undefined || tx === undefined) {
+      return undefined
+    }
     try {
       const activeStep = run.steps[run.currentStepIndex]
       const reconciledMediaBlob =
@@ -656,15 +737,7 @@ export async function resolveSessionUnconfirmedJournalStep(
       ticket.commit(() => {
         host.setJournalRuns(committed.activeRuns)
       })
-      const finalRun = await executeJournalRun(
-        committed.run,
-        buildTransactionHooks(host, spec, tx, e1),
-      )
-      ticket.commit(() => {
-        reportJournalRunResult(host, finalRun)
-        host.notify()
-      })
-      return finalRun
+      return await continueResolvedJournalRun(host, ticket, committed.run, spec, tx, e1)
     } catch (caught: unknown) {
       const detail = caught instanceof Error ? caught.message : String(caught)
       ticket.commit(() => {
@@ -715,13 +788,34 @@ export async function discardSessionJournalRun(
 export async function syncSessionQueuedTransactions(
   host: SessionControllerHost,
 ): Promise<readonly JournalRunRecord[]> {
-  const spec = host.getSpec()
-  const e1 = host.getEnterpriseOne()
-  if (host.isDisposed() || spec === undefined || e1 === undefined) {
+  if (host.isDisposed() || host.getSpec() === undefined || host.getEnterpriseOne() === undefined) {
     return []
   }
-  const queued = host.getJournalRuns().filter((entry) => entry.status === 'queued')
+  const queuedPreview = host.getJournalRuns().filter((entry) => entry.status === 'queued')
+  if (queuedPreview.length === 0) {
+    return []
+  }
+  const specPreview = host.getSpec()
+  const allStartWithFreshness = queuedPreview.every(
+    (entry) => specPreview?.transactions?.[entry.transactionId]?.steps[0]?.kind === 'freshness',
+  )
+  if (
+    !(await awaitHydrationAndPreflightGate(host, {
+      label: 'Queued transaction sync',
+      orchestration: 'transaction:sync',
+      mode: 'mutation',
+      allowSnapshotFreshnessStep: allStartWithFreshness,
+    }))
+  ) {
+    return []
+  }
   const synced = await host.runWork('work', async (ticket) => {
+    const spec = ticket.spec
+    const e1 = ticket.e1
+    if (spec === undefined || e1 === undefined) {
+      return []
+    }
+    const queued = host.getJournalRuns().filter((entry) => entry.status === 'queued')
     const results: JournalRunRecord[] = []
     for (const run of queued) {
       if (!ticket.isCurrent()) {
@@ -741,7 +835,7 @@ export async function syncSessionQueuedTransactions(
       })
       const finalRun = await executeJournalRun(
         committed.run,
-        buildTransactionHooks(host, spec, tx, e1),
+        buildTransactionHooks(host, ticket, spec, tx, e1),
       )
       results.push(finalRun)
       ticket.commit(() => {

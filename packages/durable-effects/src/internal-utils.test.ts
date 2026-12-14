@@ -5,6 +5,7 @@ import { AttemptConflictError, CheckpointWriteError } from './errors.ts'
 import {
   assertCanClearRecord,
   assertValidScopeKey,
+  canSettleTransition,
   computeClaimRecord,
   computeSettledRecord,
   KeyedMutex,
@@ -187,7 +188,7 @@ describe('durable-effects internal-utils exact boundaries', () => {
     ).toBeGreaterThan(0)
   })
 
-  it('exhaustive decision table: computeClaimRecord blocks pending/uncertain/quarantined or mismatched expectedRevision', () => {
+  it('exhaustive decision table: computeClaimRecord blocks pending/uncertain/quarantined and forbids silent overwrite of retained terminal receipts', () => {
     const statuses: readonly ('none' | JournalRecordStatus)[] = [
       'none',
       'pending',
@@ -196,27 +197,27 @@ describe('durable-effects internal-utils exact boundaries', () => {
       'confirmed',
       'rejected',
     ]
-    const revModes = ['omitted', 'match', 'mismatch'] as const
+    const revModes: readonly { readonly name: string; readonly rev: string | undefined }[] = [
+      { name: 'omitted', rev: undefined },
+      { name: 'match', rev: 'rev-1' },
+      { name: 'mismatch', rev: 'rev-stale' },
+    ]
+    const blockingStatuses = new Set<string>(['pending', 'uncertain', 'quarantined'])
     let allowedCount = 0
     let blockedByActiveStatus = 0
+    let blockedSilentRetainedOverwrite = 0
 
     for (const status of statuses) {
       const existing = makeClearTestRecord(status)
-      const isBlocking = status === 'pending' || status === 'uncertain' || status === 'quarantined'
-      for (const revMode of revModes) {
-        let expectedRevision: string | undefined
-        if (revMode === 'match') {
-          expectedRevision = 'rev-1'
-        } else if (revMode === 'mismatch') {
-          expectedRevision = 'rev-stale'
-        }
-        const revOk = revMode === 'omitted' || (revMode === 'match' && existing !== null)
-        const shouldAllow = !isBlocking && revOk
+      const isBlocking = blockingStatuses.has(status)
+      for (const mode of revModes) {
+        const shouldAllow =
+          status === 'none' ? mode.name === 'omitted' : !isBlocking && mode.name === 'match'
         const run = () =>
           computeClaimRecord(existing, {
             scopeKey: 'scope:clear',
             attemptId: 'att-2',
-            expectedRevision,
+            expectedRevision: mode.rev,
             nextRevision: 'rev-2',
             stepIndex: 0,
             steps: [],
@@ -232,24 +233,25 @@ describe('durable-effects internal-utils exact boundaries', () => {
           expect(run).toThrow(AttemptConflictError)
           if (isBlocking) {
             blockedByActiveStatus += 1
+          } else if (existing !== null && mode.name === 'omitted') {
+            blockedSilentRetainedOverwrite += 1
           }
         }
       }
     }
-    expect(allowedCount).toBeGreaterThan(0)
-    expect(blockedByActiveStatus).toBeGreaterThan(0)
+    expect(allowedCount).toBe(3)
+    expect(blockedByActiveStatus).toBe(9)
+    expect(blockedSilentRetainedOverwrite).toBe(2)
 
     // Negative control: a broken claim guard that lets 'quarantined' slip through must violate the invariant.
     const brokenClaimAllows = (status: 'none' | JournalRecordStatus) => status !== 'pending'
     const violations = statuses.filter(
-      (status) =>
-        (status === 'pending' || status === 'uncertain' || status === 'quarantined') &&
-        brokenClaimAllows(status),
+      (status) => blockingStatuses.has(status) && brokenClaimAllows(status),
     )
     expect(violations).toEqual(['uncertain', 'quarantined'])
   })
 
-  it('exhaustive decision table: computeSettledRecord rejects absent, quarantined, wrong attemptId, or stale revision', () => {
+  it('exhaustive decision table: canSettleTransition and computeSettledRecord enforce the strict state transition table', () => {
     const statuses: readonly ('none' | JournalRecordStatus)[] = [
       'none',
       'pending',
@@ -259,42 +261,59 @@ describe('durable-effects internal-utils exact boundaries', () => {
       'rejected',
     ]
     const targets: readonly EffectOutcome[] = ['confirmed', 'rejected', 'uncertain']
+    const settleable = new Set<string>(['pending', 'uncertain'])
+    const terminal = new Set<string>(['confirmed', 'rejected'])
+    const tokenPairs: readonly {
+      readonly attemptId: string
+      readonly rev: string
+      readonly valid: boolean
+    }[] = [
+      { attemptId: 'att-wrong', rev: 'rev-stale', valid: false },
+      { attemptId: 'att-wrong', rev: 'rev-1', valid: false },
+      { attemptId: 'att-1', rev: 'rev-stale', valid: false },
+      { attemptId: 'att-1', rev: 'rev-1', valid: true },
+    ]
     let allowedCount = 0
+    let terminalBlocked = 0
     let quarantinedBlocked = 0
 
     for (const status of statuses) {
       const existing = makeClearTestRecord(status)
-      for (const attemptMatch of [false, true]) {
-        for (const revMatch of [false, true]) {
-          for (const targetStatus of targets) {
-            const invalid =
-              status === 'none' || status === 'quarantined' || !attemptMatch || !revMatch
-            const run = () =>
-              computeSettledRecord(existing, {
-                scopeKey: 'scope:clear',
-                attemptId: attemptMatch ? 'att-1' : 'att-wrong',
-                expectedRevision: revMatch ? 'rev-1' : 'rev-stale',
-                nextRevision: 'rev-2',
-                status: targetStatus,
-                nowMs: 2000,
-              })
-            if (invalid) {
-              expect(run).toThrow(AttemptConflictError)
-              if (status === 'quarantined' && attemptMatch && revMatch) {
-                quarantinedBlocked += 1
-              }
-            } else {
-              const settled = run()
-              expect(settled.status).toBe(targetStatus)
-              expect(settled.revision).toBe('rev-2')
-              allowedCount += 1
+      const isSettleable = settleable.has(status)
+      for (const targetStatus of targets) {
+        if (status !== 'none') {
+          expect(canSettleTransition(status, targetStatus)).toBe(isSettleable)
+        }
+        for (const tok of tokenPairs) {
+          const run = () =>
+            computeSettledRecord(existing, {
+              scopeKey: 'scope:clear',
+              attemptId: tok.attemptId,
+              expectedRevision: tok.rev,
+              nextRevision: 'rev-2',
+              status: targetStatus,
+              nowMs: 2000,
+            })
+          if (isSettleable && tok.valid) {
+            const settled = run()
+            expect(settled.status).toBe(targetStatus)
+            expect(settled.revision).toBe('rev-2')
+            allowedCount += 1
+          } else {
+            expect(run).toThrow(AttemptConflictError)
+            if (tok.valid && status === 'quarantined') {
+              quarantinedBlocked += 1
+            }
+            if (tok.valid && terminal.has(status)) {
+              terminalBlocked += 1
             }
           }
         }
       }
     }
-    expect(allowedCount).toBeGreaterThan(0)
-    expect(quarantinedBlocked).toBeGreaterThan(0)
+    expect(allowedCount).toBe(6)
+    expect(terminalBlocked).toBe(6)
+    expect(quarantinedBlocked).toBe(3)
   })
 
   it('property: assertValidScopeKey accepts exact length bounds and rejects over-length or unpaired surrogates', () => {

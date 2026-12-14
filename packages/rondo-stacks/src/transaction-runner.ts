@@ -5,7 +5,7 @@ import {
   type ClaimedAttempt,
   type JournalStore,
 } from '@tamesystems/durable-effects'
-import { assertNever, uploadMediaObjectFile, type EnterpriseOne } from '@tamesystems/rondo-host'
+import { assertNever, type EnterpriseOne } from '@tamesystems/rondo-host'
 
 import {
   createMemoryBlobStore,
@@ -15,6 +15,7 @@ import {
 } from './blob-store.ts'
 import type { StackRuntimeEnv } from './bulk-recovery.ts'
 import { classifyThrown, isThrownNotSentRejection } from './classify.ts'
+import { invokePermittedMediaUpload } from './durable-write-capability.ts'
 import { evaluateExpr, evaluateText, readPath, type EvalContext } from './eval.ts'
 import {
   bindingResultToDispatchResult,
@@ -27,6 +28,7 @@ import {
   createUniqueToken,
 } from './mutation-checkpoint-journal.ts'
 import {
+  captureTransactionStepOutput,
   commitJournalRunAsync,
   isJournalStepInFlight,
   transactionBlobScopeKey,
@@ -74,6 +76,8 @@ export interface TransactionExecutionHooks {
   ) => Promise<InvokeBindingResult>
   readonly onApplyTargetState: (stateKey: string, value: unknown) => void
   readonly onRunUpdated: (run: JournalRunRecord, activeRuns: readonly JournalRunRecord[]) => void
+  /** Optional ticket-liveness guard checked before every step dispatch and after durable claim. */
+  readonly beforeStepSend?: (() => boolean) | undefined
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -174,10 +178,7 @@ export function buildNewJournalRun(options: {
 }
 
 function captureStepOutput(reply: unknown, extracted: unknown): unknown {
-  if (isPlainRecord(reply) && extracted !== undefined && extracted !== reply) {
-    return { ...reply, value: extracted }
-  }
-  return extracted !== undefined ? extracted : reply
+  return captureTransactionStepOutput(reply, extracted)
 }
 
 async function haltStepRun(
@@ -343,6 +344,62 @@ async function settleConfirmedOrchestrationStep(options: {
   }
 }
 
+interface OrchestrationStepDispatchOutput {
+  readonly reply: unknown
+  readonly extracted: unknown
+  readonly stepOutput?: unknown
+}
+
+async function settleOrchestrationStepOutcome(options: {
+  readonly effectResult: Awaited<
+    ReturnType<typeof runDurableEffect<unknown, OrchestrationStepDispatchOutput>>
+  >
+  readonly dispatchedRun: JournalRunRecord
+  readonly stepIndex: number
+  readonly step: Extract<TransactionStepSpec, { kind: 'orchestration' }>
+  readonly store: ReturnType<typeof createStackMutationJournalStore>
+  readonly hooks: TransactionExecutionHooks
+}): Promise<{ readonly run: JournalRunRecord; readonly ok: boolean }> {
+  const { effectResult, dispatchedRun, stepIndex, step, store, hooks } = options
+  const receiptToken = {
+    scopeKey: effectResult.record.scopeKey,
+    attemptId: effectResult.record.attemptId,
+    revision: effectResult.record.revision,
+  }
+  if (effectResult.outcome === 'rejected') {
+    const halted = await haltStepRun(
+      dispatchedRun,
+      stepIndex,
+      false,
+      effectResult.message ?? 'EnterpriseOne rejected this step.',
+      hooks,
+    )
+    await bestEffortReleaseTerminalRecord({ store, token: receiptToken, env: hooks.env })
+    return halted
+  }
+  if (effectResult.outcome === 'uncertain') {
+    return haltStepRun(
+      dispatchedRun,
+      stepIndex,
+      true,
+      effectResult.message ?? 'EnterpriseOne did not confirm this step.',
+      hooks,
+      receiptToken,
+    )
+  }
+  return settleConfirmedOrchestrationStep({
+    dispatchedRun,
+    stepIndex,
+    step,
+    reply: effectResult.output.reply,
+    extracted: effectResult.output.extracted,
+    message: effectResult.message ?? 'OK',
+    store,
+    receiptToken,
+    hooks,
+  })
+}
+
 async function executeOrchestrationStep(
   run: JournalRunRecord,
   stepIndex: number,
@@ -380,10 +437,11 @@ async function executeOrchestrationStep(
         {
           readonly runId: string
           readonly stepId: string
+          readonly orchestration: string
           readonly inputs: Readonly<Record<string, unknown>>
           readonly payload: unknown
         },
-        InvokeBindingReplied
+        InvokeBindingReplied & { readonly stepOutput: unknown }
       >
     >
   >
@@ -395,15 +453,23 @@ async function executeOrchestrationStep(
       payload: {
         runId: run.runId,
         stepId: step.id,
+        orchestration: binding.name,
         inputs: frozenInputs,
         payload: frozenPayload,
       },
       allowBestEffortMutations: hooks.env.mutationDurability === 'accept-best-effort',
-      retainTerminal: true,
+      terminal: 'retain',
       clock: hooks.env.now,
       createId: () => createUniqueToken('txs-rev'),
       isRejectedError: isThrownNotSentRejection,
       dispatch: async (attempt) => {
+        if (hooks.beforeStepSend !== undefined && !hooks.beforeStepSend()) {
+          return {
+            outcome: 'rejected',
+            dispatch: 'not-sent',
+            message: 'Session changed before sending.',
+          }
+        }
         const nextDispatched = updateJournalStep(
           run,
           stepIndex,
@@ -434,53 +500,33 @@ async function executeOrchestrationStep(
             message: commitError instanceof Error ? commitError.message : String(commitError),
           }
         }
-        return bindingResultToDispatchResult(
+        const invoked =
           binding.mode === 'mutation'
             ? await hooks.invokeMutationStep(binding, frozenInputs, attempt, frozenPayload)
-            : await hooks.invokeQueryStep(binding, frozenInputs, frozenPayload),
-        )
+            : await hooks.invokeQueryStep(binding, frozenInputs, frozenPayload)
+        const dispatched = bindingResultToDispatchResult(invoked)
+        if (dispatched.outcome === 'confirmed') {
+          return {
+            ...dispatched,
+            output: {
+              ...dispatched.output,
+              stepOutput: captureStepOutput(dispatched.output.reply, dispatched.output.extracted),
+            },
+          }
+        }
+        return dispatched
       },
     })
   } catch (caught: unknown) {
     return handleStepClaimConflict(run, stepIndex, scopeKey, store, caught, hooks)
   }
 
-  const receiptToken = {
-    scopeKey: effectResult.record.scopeKey,
-    attemptId: effectResult.record.attemptId,
-    revision: effectResult.record.revision,
-  }
-
-  if (effectResult.outcome === 'rejected') {
-    const halted = await haltStepRun(
-      dispatchedRun,
-      stepIndex,
-      false,
-      effectResult.message ?? 'EnterpriseOne rejected this step.',
-      hooks,
-    )
-    await bestEffortReleaseTerminalRecord({ store, token: receiptToken, env: hooks.env })
-    return halted
-  }
-  if (effectResult.outcome === 'uncertain') {
-    return haltStepRun(
-      dispatchedRun,
-      stepIndex,
-      true,
-      effectResult.message ?? 'EnterpriseOne did not confirm this step.',
-      hooks,
-      receiptToken,
-    )
-  }
-  return settleConfirmedOrchestrationStep({
+  return settleOrchestrationStepOutcome({
+    effectResult,
     dispatchedRun,
     stepIndex,
     step,
-    reply: effectResult.output.reply,
-    extracted: effectResult.output.extracted,
-    message: effectResult.message ?? 'OK',
     store,
-    receiptToken,
     hooks,
   })
 }
@@ -619,11 +665,18 @@ async function uploadSingleTransactionBlob(options: {
       moKey: keyValues,
     },
     allowBestEffortMutations: hooks.env.mutationDurability === 'accept-best-effort',
-    retainTerminal: true,
+    terminal: 'retain',
     clock: hooks.env.now,
     createId: () => createUniqueToken('txb-rev'),
     isRejectedError: isThrownNotSentRejection,
     dispatch: async (attempt) => {
+      if (hooks.beforeStepSend !== undefined && !hooks.beforeStepSend()) {
+        return {
+          outcome: 'rejected',
+          dispatch: 'not-sent',
+          message: 'Session changed before sending.',
+        }
+      }
       const nextRefs = patchRunBlobRef(currentRun, ref, {
         status: 'pending',
         scopeKey: attempt.scopeKey,
@@ -659,13 +712,17 @@ async function uploadSingleTransactionBlob(options: {
         }
       }
       options.markRemoteAttempted()
-      const uploaded = await uploadMediaObjectFile(hooks.e1.client, {
-        moStructure: step.structure,
-        moKey: keyValues,
-        fileName: stored.fileName,
-        mimeType: stored.mimeType,
-        bytes: stored.bytes,
-      })
+      const uploaded = await invokePermittedMediaUpload(
+        hooks.e1.client,
+        {
+          moStructure: step.structure,
+          moKey: keyValues,
+          fileName: stored.fileName,
+          mimeType: stored.mimeType,
+          bytes: stored.bytes,
+        },
+        attempt,
+      )
       if (uploaded.outcome === 'confirmed') {
         return {
           outcome: 'confirmed',
@@ -856,40 +913,78 @@ async function dispatchTransactionStep(
  * Never re-runs previously confirmed steps (`0..currentStepIndex - 1`) and refuses
  * to auto-dispatch any step or sub-unit whose journal status is still in-flight or uncertain.
  */
+function findMissingDependentStepOutput(
+  step: TransactionStepSpec,
+  run: JournalRunRecord,
+): string | undefined {
+  if (step.kind === 'forEach' && step.parentStepId?.trim()) {
+    const parentId = step.parentStepId.trim()
+    if (run.stepOutputs[parentId] === undefined) {
+      return `Dependent step "${step.label}" requires confirmed output from parent step "${parentId}", which is missing.`
+    }
+  }
+  const serialized = JSON.stringify(step)
+  for (let idx = 0; idx < run.currentStepIndex; idx += 1) {
+    const prior = run.steps[idx]
+    if (prior === undefined || prior.status !== 'confirmed') {
+      continue
+    }
+    const referencesPrior =
+      serialized.includes(`steps.${prior.stepId}`) || serialized.includes(`"steps.${prior.stepId}`)
+    if (referencesPrior && run.stepOutputs[prior.stepId] === undefined) {
+      return `Dependent step "${step.label}" references output from confirmed step "${prior.stepId}", which is missing.`
+    }
+  }
+  return undefined
+}
+
+function hasStepInFlightPriorWork(
+  run: JournalRunRecord,
+  step: TransactionStepSpec,
+  stepRec: JournalRunRecord['steps'][number] | undefined,
+): boolean {
+  if (stepRec !== undefined && (stepRec.status === 'uncertain' || isJournalStepInFlight(stepRec))) {
+    return true
+  }
+  if (stepRec?.subUnits?.some((u) => u.status === 'uncertain' || isJournalStepInFlight(u))) {
+    return true
+  }
+  return run.blobRefs.some(
+    (ref) =>
+      ref.stepId === step.id &&
+      !ref.uploaded &&
+      (ref.status === 'uncertain' ||
+        (ref.status === 'pending' && typeof ref.attemptId === 'string' && ref.attemptId !== '')),
+  )
+}
+
 export async function executeJournalRun(
   initialRun: JournalRunRecord,
   hooks: TransactionExecutionHooks,
 ): Promise<JournalRunRecord> {
   let run = initialRun
   for (let i = run.currentStepIndex; i < hooks.transaction.steps.length; i += 1) {
+    if (hooks.beforeStepSend !== undefined && !hooks.beforeStepSend()) {
+      return run
+    }
     const step = hooks.transaction.steps[i]
     if (step === undefined) {
       continue
     }
-    const stepRec = run.steps[i]
-    const hasInFlightUnit =
-      stepRec?.subUnits?.some((u) => u.status === 'uncertain' || isJournalStepInFlight(u)) === true
-    const hasInFlightBlob = run.blobRefs.some(
-      (ref) =>
-        ref.stepId === step.id &&
-        !ref.uploaded &&
-        (ref.status === 'uncertain' ||
-          (ref.status === 'pending' && typeof ref.attemptId === 'string' && ref.attemptId !== '')),
-    )
-    if (
-      (stepRec !== undefined &&
-        (stepRec.status === 'uncertain' || isJournalStepInFlight(stepRec))) ||
-      hasInFlightUnit ||
-      hasInFlightBlob
-    ) {
-      const halted = await haltStepRun(
-        run,
-        i,
-        true,
-        'Step is still marked in flight from a prior attempt. Verify in JD Edwards before confirming or retrying.',
-        hooks,
-      )
-      return halted.run
+    const missingOutputReason = findMissingDependentStepOutput(step, run)
+    if (missingOutputReason !== undefined) {
+      return (await haltStepRun(run, i, true, missingOutputReason, hooks)).run
+    }
+    if (hasStepInFlightPriorWork(run, step, run.steps[i])) {
+      return (
+        await haltStepRun(
+          run,
+          i,
+          true,
+          'Step is still marked in flight from a prior attempt. Verify in JD Edwards before confirming or retrying.',
+          hooks,
+        )
+      ).run
     }
     const result = await dispatchTransactionStep(run, i, step, hooks)
     run = result.run

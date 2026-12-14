@@ -624,6 +624,12 @@ export async function putJournalIndexRecord<Payload>(options: {
       nowMs: options.nowMs,
     })
     expectedRevision = settledPending.revision
+  } else if (
+    expectedRevision === undefined &&
+    existing !== null &&
+    (existing.status === 'confirmed' || existing.status === 'rejected')
+  ) {
+    expectedRevision = existing.revision
   }
   const attemptId = createUniqueToken(`${prefix}-att`)
   const claimed = await options.store.claim<Payload, undefined>({

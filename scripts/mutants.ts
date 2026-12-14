@@ -498,8 +498,8 @@ export const MUTANTS: Mutant[] = [
   {
     name: 'wave0: Ignition Gateway lock fails open on non-OK HTTP status',
     file: 'packages/rondo-ignition-web/src/runtime-env.ts',
-    find: "    return res.ok ? 'remote' : 'denied'",
-    replace: "    return res.status === 409 ? 'denied' : 'remote'",
+    find: "    if (res.ok) {\n      return { kind: 'remote' }\n    }",
+    replace: "    if (res.status !== 409) {\n      return { kind: 'remote' }\n    }",
   },
   {
     name: 'wave0: moveBlockToContainer ignores split descendant guard',
@@ -557,8 +557,8 @@ export const MUTANTS: Mutant[] = [
   {
     name: 'waveA: executeJournalRun dispatches step already marked dispatched',
     file: 'packages/rondo-stacks/src/transaction-runner.ts',
-    find: "      (stepRec !== undefined &&\n        (stepRec.status === 'uncertain' || isJournalStepInFlight(stepRec))) ||\n      hasInFlightUnit",
-    replace: '      false',
+    find: '    if (hasStepInFlightPriorWork(run, step, run.steps[i])) {',
+    replace: '    if (false) {',
   },
   {
     name: 'waveA: offline queue settle ignores newly enqueued items by reading stale snapshot',
@@ -624,8 +624,8 @@ export const MUTANTS: Mutant[] = [
   {
     name: 'waveC: session FSM accepts START_WORK while reconciling',
     file: 'packages/rondo-stacks/src/session-fsm.ts',
-    find: "  reconciling: new Set(['ACK_RECONCILE', 'RESET']),",
-    replace: "  reconciling: new Set(['ACK_RECONCILE', 'RESET', 'START_WORK']),",
+    find: "  reconciling: new Set(['ACK_RECONCILE', 'CHANGE_CONTEXT', 'RESET']),",
+    replace: "  reconciling: new Set(['ACK_RECONCILE', 'CHANGE_CONTEXT', 'RESET', 'START_WORK']),",
   },
   {
     name: 'waveD: walkStackSpec skips top-level resources/signals/transactions/approvals',

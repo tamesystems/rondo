@@ -35,7 +35,8 @@ export interface ProtocolTraceContext {
   readonly recordOwner?: 'none' | ProtocolActor | undefined
   readonly recordAttempt?: 'none' | 'a1' | 'b1' | undefined
   readonly recordRevision?: 'r0' | 'r1' | 'r2' | undefined
-  readonly activeHolder?: 'none' | ProtocolActor | undefined
+  readonly holdsA?: 'no' | 'yes' | undefined
+  readonly holdsB?: 'no' | 'yes' | undefined
   readonly remoteCommitted?: 'no' | 'yes' | undefined
 }
 
@@ -168,7 +169,7 @@ async function loadNativeConform(): Promise<NativeConformModule> {
 
 function workerStateName(
   actor: ProtocolActor,
-  substate: 'idle' | 'claimed' | 'dispatched' | 'crashed',
+  substate: 'idle' | 'holding' | 'claimed' | 'dispatched' | 'crashed',
 ): string {
   return `worker${actor}.${substate}`
 }
@@ -235,8 +236,11 @@ export class DurableProtocolTraceRecorder {
   #claimRevision: string | undefined = undefined
   #claimOwner: 'none' | ProtocolActor = 'none'
   #revisionAdvanced = true
-  #activeHolder: 'none' | ProtocolActor = 'none'
-  #workerState: Record<ProtocolActor, 'idle' | 'claimed' | 'dispatched' | 'crashed'> = {
+  #holds: Record<ProtocolActor, boolean> = {
+    A: false,
+    B: false,
+  }
+  #workerState: Record<ProtocolActor, 'idle' | 'holding' | 'claimed' | 'dispatched' | 'crashed'> = {
     A: 'idle',
     B: 'idle',
   }
@@ -299,9 +303,7 @@ export class DurableProtocolTraceRecorder {
     }
     const committed = this.#observeRemoteCommitted()
     this.#workerState[actor] = 'crashed'
-    if (this.#activeHolder === actor) {
-      this.#activeHolder = 'none'
-    }
+    this.#holds[actor] = false
     const eventType = wasDispatched && committed ? `CRASH_REMOTE_COMMIT_${actor}` : `CRASH_${actor}`
     this.#pushStep(eventType, undefined, {
       in: [workerStateName(actor, 'crashed')],
@@ -331,9 +333,9 @@ export class DurableProtocolTraceRecorder {
   ): Promise<void> {
     const token = this.#computeAttemptTokenMatch(options.attemptId, options.expectedRevision)
     const store = options.store ?? this.#storesByActor.get(actor)
-    const observedActiveHolder = await this.#observeActiveHolderFromStore(store, options.attemptId)
+    const observedOwnerHeld = await this.#observeOwnerHeldFromStore(store, options.attemptId)
     this.#pushStep(reconcileEventForVerdict(actor, options.verdict, options.releaseMode), token, {
-      context: this.#contextSnapshot(observedActiveHolder),
+      context: this.#contextSnapshot(observedOwnerHeld),
       ignored: true,
     })
   }
@@ -346,12 +348,18 @@ export class DurableProtocolTraceRecorder {
       source: this.#source,
     })
     const lines = [header, ...this.#steps.map((step) => JSON.stringify(step))]
+    let activeHolderAtEnd: 'none' | ProtocolActor = 'none'
+    if (this.#holds.A) {
+      activeHolderAtEnd = 'A'
+    } else if (this.#holds.B) {
+      activeHolderAtEnd = 'B'
+    }
     return {
       name: this.#name,
       source: this.#source,
       jsonl: `${lines.join('\n')}\n`,
       steps: [...this.#steps],
-      activeHolderAtEnd: this.#activeHolder,
+      activeHolderAtEnd,
     }
   }
 
@@ -369,18 +377,24 @@ export class DurableProtocolTraceRecorder {
     return this.#fallbackCommittedAttempts.has(this.#actualAttemptId)
   }
 
-  async #observeActiveHolderFromStore(
+  async #observeOwnerHeldFromStore(
     store: JournalStore | undefined,
     attemptId: string,
-  ): Promise<'none' | ProtocolActor> {
-    if (store?.ownership === undefined) {
-      return 'none'
+  ): Promise<Partial<Pick<ProtocolTraceContext, 'holdsA' | 'holdsB'>>> {
+    if (store === undefined) {
+      return { holdsA: 'no', holdsB: 'no' }
     }
     const held = await store.ownership.isHeld(dispatchOwnershipKey(this.#scopeKey, attemptId))
     if (!held) {
-      return 'none'
+      return {
+        ...(this.#claimOwner === 'A' ? { holdsA: 'no' } : {}),
+        ...(this.#claimOwner === 'B' ? { holdsB: 'no' } : {}),
+      }
     }
-    return this.#activeHolder !== 'none' ? this.#activeHolder : this.#claimOwner
+    return {
+      ...(this.#claimOwner === 'A' ? { holdsA: 'yes' } : {}),
+      ...(this.#claimOwner === 'B' ? { holdsB: 'yes' } : {}),
+    }
   }
 
   #projectRecordOwner(): 'none' | ProtocolActor {
@@ -452,13 +466,16 @@ export class DurableProtocolTraceRecorder {
     return 'stale'
   }
 
-  #contextSnapshot(activeHolderOverride?: 'none' | ProtocolActor): ProtocolTraceContext {
+  #contextSnapshot(
+    holdsOverride?: Partial<Pick<ProtocolTraceContext, 'holdsA' | 'holdsB'>>,
+  ): ProtocolTraceContext {
     return {
       recordStatus: this.#actualStatus,
       recordOwner: this.#projectRecordOwner(),
       recordAttempt: this.#projectRecordAttempt(),
       recordRevision: this.#projectRecordRevision(),
-      activeHolder: activeHolderOverride ?? this.#activeHolder,
+      holdsA: holdsOverride?.holdsA ?? (this.#holds.A ? 'yes' : 'no'),
+      holdsB: holdsOverride?.holdsB ?? (this.#holds.B ? 'yes' : 'no'),
       remoteCommitted: this.#observeRemoteCommitted() ? 'yes' : 'no',
     }
   }
@@ -478,6 +495,12 @@ export class DurableProtocolTraceRecorder {
 
   #handleStoreEntry(actor: ProtocolActor, entry: JournalTraceEntry): void {
     switch (entry.op) {
+      case 'ownership-acquire':
+        this.#handleOwnershipAcquire(actor)
+        return
+      case 'ownership-release':
+        this.#handleOwnershipRelease(actor)
+        return
       case 'read':
         this.#handleRead(actor, entry)
         return
@@ -491,6 +514,29 @@ export class DurableProtocolTraceRecorder {
         this.#handleClear(actor, entry)
         return
     }
+  }
+
+  #handleOwnershipAcquire(actor: ProtocolActor): void {
+    this.#holds[actor] = true
+    this.#workerState[actor] = 'holding'
+    this.#pushStep(`OWNERSHIP_ACQUIRED_${actor}`, undefined, {
+      in: [workerStateName(actor, 'holding')],
+      context: this.#contextSnapshot(),
+      ignored: false,
+    })
+  }
+
+  #handleOwnershipRelease(actor: ProtocolActor): void {
+    if (this.#workerState[actor] === 'crashed') {
+      return
+    }
+    this.#holds[actor] = false
+    this.#workerState[actor] = 'idle'
+    this.#pushStep(`OWNERSHIP_RELEASED_${actor}`, undefined, {
+      in: [workerStateName(actor, 'idle')],
+      context: this.#contextSnapshot(),
+      ignored: false,
+    })
   }
 
   #handleRead(actor: ProtocolActor, entry: JournalTraceEntry): void {
@@ -522,7 +568,6 @@ export class DurableProtocolTraceRecorder {
       this.#claimRevision = entry.recordRevision
       this.#claimOwner = actor
       this.#revisionAdvanced = true
-      this.#activeHolder = actor
       this.#workerState[actor] = 'claimed'
       this.#pushStep(`CLAIM_${actor}`, undefined, {
         in: [workerStateName(actor, 'claimed')],
@@ -533,7 +578,7 @@ export class DurableProtocolTraceRecorder {
     }
     if (entry.outcome === 'write-error') {
       this.#pushStep(`CLAIM_FAIL_${actor}`, undefined, {
-        in: [workerStateName(actor, 'idle')],
+        in: [workerStateName(actor, 'holding')],
         context: this.#contextSnapshot(),
         ignored: false,
       })
@@ -549,7 +594,9 @@ export class DurableProtocolTraceRecorder {
 
   #handleSettle(actor: ProtocolActor, entry: JournalTraceEntry): void {
     const token = this.#computeAttemptTokenMatch(entry.attemptId, entry.expectedRevision)
-    const isActiveDispatchSettle = this.#activeHolder === actor
+    const isActiveDispatchSettle =
+      this.#holds[actor] &&
+      (this.#workerState[actor] === 'claimed' || this.#workerState[actor] === 'dispatched')
     if (entry.outcome === 'conflict') {
       const eventType = isActiveDispatchSettle
         ? settleEventForStatus(actor, entry.requestedStatus, this.#observeRemoteCommitted())
@@ -586,11 +633,10 @@ export class DurableProtocolTraceRecorder {
     token: ProtocolTokenMatch,
   ): void {
     const prevWorkerState = this.#workerState[actor]
-    this.#activeHolder = 'none'
-    this.#workerState[actor] = 'idle'
+    this.#workerState[actor] = 'holding'
     if (entry.outcome === 'write-error') {
       this.#pushStep(`SETTLE_WRITE_FAIL_${actor}`, token, {
-        in: [workerStateName(actor, 'idle')],
+        in: [workerStateName(actor, 'holding')],
         context: this.#contextSnapshot(),
         ignored: false,
       })
@@ -610,7 +656,7 @@ export class DurableProtocolTraceRecorder {
 
     if (prevWorkerState === 'claimed' && entry.requestedStatus === 'rejected') {
       this.#pushStep(`ABORT_BEFORE_DISPATCH_${actor}`, undefined, {
-        in: [workerStateName(actor, 'idle')],
+        in: [workerStateName(actor, 'holding')],
         context: this.#contextSnapshot(),
         ignored: false,
       })
@@ -622,7 +668,7 @@ export class DurableProtocolTraceRecorder {
       this.#observeRemoteCommitted(),
     )
     this.#pushStep(eventType, token, {
-      in: [workerStateName(actor, 'idle')],
+      in: [workerStateName(actor, 'holding')],
       context: this.#contextSnapshot(),
       ignored: false,
     })
@@ -720,6 +766,16 @@ const DIRECT_FAULT_PATH_RULES: readonly {
   },
 ]
 
+function isRecordedOwnerHeld(ctx: ProtocolTraceStep['expect']['context']): boolean {
+  if (ctx?.recordOwner === 'A') {
+    return ctx.holdsA === 'yes'
+  }
+  if (ctx?.recordOwner === 'B') {
+    return ctx.holdsB === 'yes'
+  }
+  return false
+}
+
 function detectStepFaultPaths(step: ProtocolTraceStep, covered: Set<RequiredFaultPath>): void {
   const type = step.event.type
   const ignored = step.expect.ignored === true
@@ -728,13 +784,7 @@ function detectStepFaultPaths(step: ProtocolTraceStep, covered: Set<RequiredFaul
       covered.add(rule.path)
     }
   }
-  const activeHolder = step.expect.context?.activeHolder
-  const isLiveReconcileRejected =
-    ignored &&
-    type.startsWith('RECONCILE_') &&
-    activeHolder !== undefined &&
-    activeHolder !== 'none'
-  if (isLiveReconcileRejected) {
+  if (ignored && type.startsWith('RECONCILE_') && isRecordedOwnerHeld(step.expect.context)) {
     covered.add('live-reconcile-rejected')
   }
   if (ignored && step.event.token === 'stale') {

@@ -459,7 +459,7 @@ const FORM_SERVICE_PRESETS: readonly {
     version: 'ZJDE0001',
     action: 'R',
     returnControlIDs: '19|20|50',
-    submitControlId: '15',
+    submitControlId: '',
   },
   {
     id: 'P4101_W4101E',
@@ -468,7 +468,7 @@ const FORM_SERVICE_PRESETS: readonly {
     version: 'ZJDE0001',
     action: 'R',
     returnControlIDs: '123|9|114',
-    submitControlId: '15',
+    submitControlId: '',
   },
   {
     id: 'P4113_W4113A',
@@ -498,7 +498,6 @@ function buildFormServiceBinding(options: {
   const displayLabel = options.label.trim() || `Form ${cleanForm}`
   const key = createUniqueId('', displayLabel, new Set(options.existingKeys))
   const parsedMax = Number.parseInt(options.maxPageSize, 10)
-  const submitId = options.submitControlId.trim() || (options.action === 'R' ? '15' : '12')
   const formBase = {
     formName: cleanForm,
     ...(options.version.trim() !== '' ? { version: options.version.trim() } : {}),
@@ -508,7 +507,6 @@ function buildFormServiceBinding(options: {
     ...(Number.isInteger(parsedMax) && parsedMax > 0
       ? { maxPageSize: Math.min(parsedMax, 500) }
       : {}),
-    submitControlId: submitId,
   }
   const binding: OrchestrationBinding =
     options.action === 'R'
@@ -524,7 +522,11 @@ function buildFormServiceBinding(options: {
           label: displayLabel,
           mode: 'mutation',
           inputFormat: 'inputs',
-          formService: { ...formBase, formServiceAction: options.action },
+          formService: {
+            ...formBase,
+            formServiceAction: options.action,
+            submitControlId: options.submitControlId.trim() || '12',
+          },
           confirmMessage: `EnterpriseOne will submit ${cleanForm} and update live records immediately.`,
         }
   return { key, binding }

@@ -75,7 +75,7 @@ async function dispatchQueryBulkRow(
   row: Readonly<Record<string, unknown>>,
   ticket: SessionWorkTicket,
 ): Promise<BulkRowDispatchOutcome> {
-  const e1 = host.getEnterpriseOne()
+  const e1 = ticket.e1
   if (!ticket.isCurrent() || e1 === undefined) {
     return {
       kind: 'rejected',
@@ -213,7 +213,7 @@ async function dispatchDurableBulkRow(options: {
     failed,
     ticket,
   } = options
-  const e1 = host.getEnterpriseOne()
+  const e1 = ticket.e1
   if (!ticket.isCurrent() || e1 === undefined) {
     return {
       kind: 'rejected',
@@ -246,7 +246,7 @@ async function dispatchDurableBulkRow(options: {
       attemptId: createUniqueToken('bulk-row'),
       payload: ledgerPayload,
       allowBestEffortMutations: host.env.mutationDurability === 'accept-best-effort',
-      retainTerminal: false,
+      terminal: 'release',
       clock: host.env.now,
       createId: () => createUniqueToken('bl-rev'),
       isRejectedError: isThrownNotSentRejection,

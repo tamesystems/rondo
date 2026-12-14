@@ -62,11 +62,11 @@ export interface AttestAttemptOptions<Evidence = unknown> {
     readonly evidence?: Evidence | undefined;
     // (undocumented)
     readonly message?: string | undefined;
-    readonly retainTerminal?: boolean | undefined;
     // (undocumented)
     readonly signal?: EffectAbortSignal | undefined;
     // (undocumented)
     readonly store: JournalStore;
+    readonly terminal?: TerminalRecordPolicy | undefined;
     readonly token: AttemptToken;
     // (undocumented)
     readonly verdict: AttestVerdict;
@@ -94,6 +94,9 @@ export function buildLegacyJournalRecord<Payload = unknown>(options: LegacyJourn
 
 // @public
 export function buildQuarantinedRecord(scopeKey: string, reason: string, rawSnapshot: string): JournalRecord<undefined, undefined>;
+
+// @public
+export function canSettleTransition(from: JournalRecordStatus, to: EffectOutcome): boolean;
 
 // @public
 export class CheckpointWriteError extends Error {
@@ -150,13 +153,34 @@ export interface ClearRecordOptions {
 }
 
 // @public
+export function consumeClaimedAttempt(value: unknown): value is ClaimedAttempt;
+
+// @public
+export function createInProcessDispatchOwnership(backingCounts?: Map<string, number>): JournalDispatchOwnership;
+
+// @public
 export function createKeyValueJournalStore(options: KeyValueJournalStoreOptions): JournalStore;
 
 // @public
 export function createLayeredJournalStore(primary: JournalStore, legacy: JournalStore): JournalStore;
 
 // @public
+export function createLockManagerDispatchOwnership(options: LockManagerDispatchOwnershipOptions): JournalDispatchOwnership;
+
+// @public
 export function decodeJournalRecord<Payload = unknown, Output = unknown>(scopeKey: string, rawJson: string): JournalRecord<Payload, Output>;
+
+// @public
+export interface DispatchLockManagerLike {
+    // (undocumented)
+    request<T>(name: string, options: {
+        readonly mode?: "exclusive" | "shared" | undefined;
+        readonly ifAvailable?: boolean | undefined;
+    }, callback: (lock: unknown) => T | Promise<T>): Promise<T>;
+}
+
+// @public
+export function dispatchOwnershipKey(scopeKey: string, attemptId: string): string;
 
 // @public
 export type DispatchResult<Output = unknown> = {
@@ -374,7 +398,7 @@ export interface JournalStore {
     clear(scopeKey: string, expectedRevision: string, options?: ClearRecordOptions): Promise<void>;
     readonly durability: DurabilityTier;
     list<Payload = unknown, Output = unknown>(prefix?: string): Promise<readonly JournalRecord<Payload, Output>[]>;
-    readonly ownership?: JournalDispatchOwnership | undefined;
+    readonly ownership: JournalDispatchOwnership;
     read<Payload = unknown, Output = unknown>(scopeKey: string): Promise<JournalRecord<Payload, Output> | null>;
     settle<Payload = unknown, Output = unknown>(request: SettleRequest<Output>): Promise<JournalRecord<Payload, Output>>;
 }
@@ -429,6 +453,15 @@ export interface LegacyJournalRecordOptions<Payload = unknown> {
     readonly status: "pending" | "uncertain";
     // (undocumented)
     readonly updatedAtMs: number;
+}
+
+// @public
+export interface LockManagerDispatchOwnershipOptions {
+    readonly fallbackCounts?: (() => Map<string, number>) | undefined;
+    // (undocumented)
+    readonly lockPrefix: string;
+    // (undocumented)
+    readonly locks: () => DispatchLockManagerLike | undefined;
 }
 
 // @public
@@ -567,13 +600,13 @@ export interface RunDurableEffectOptions<Payload = unknown, Output = unknown> {
     readonly isRejectedError?: ((error: unknown) => boolean) | undefined;
     // (undocumented)
     readonly payload: Payload;
-    readonly retainTerminal?: boolean | undefined;
     // (undocumented)
     readonly scopeKey: string;
     // (undocumented)
     readonly signal?: EffectAbortSignal | undefined;
     // (undocumented)
     readonly store: JournalStore;
+    readonly terminal?: TerminalRecordPolicy | undefined;
 }
 
 // @public
@@ -616,6 +649,9 @@ export interface SubmitDurablyOptions<T, Signal extends EffectAbortSignal = Effe
     // (undocumented)
     readonly submit: (pending: T, signal: Signal) => Promise<DraftSubmissionStatus>;
 }
+
+// @public
+export type TerminalRecordPolicy = "retain" | "release";
 
 // (No @packageDocumentation comment for this package)
 

@@ -77,7 +77,6 @@ const BASE_SPEC: StackSpec = {
         formName: 'P4101_W4101E',
         version: 'ZJDE0001',
         formServiceAction: 'R',
-        submitControlId: '15',
       },
     },
   },

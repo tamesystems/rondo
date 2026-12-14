@@ -493,23 +493,39 @@ describe('Ignition Perspective Phase I-2: bridge, runtime env & inline 444 re-au
     container.remove()
   })
 
-  it('fails closed on Gateway checkpoint write errors, non-OK/network lock errors, and overlapping local acquisitions', async () => {
+  it('propagates Gateway checkpoint GET/PUT/DELETE errors while returning null only on 404', async () => {
+    const respondForCheckpoint = (url: string, method: string): Response => {
+      if (method === 'PUT') {
+        return new Response('disk error', { status: 500 })
+      }
+      if (method === 'DELETE') {
+        return new Response('service unavailable', { status: 503 })
+      }
+      if (url.includes('server-err')) {
+        return new Response('sqlite busy', { status: 500 })
+      }
+      if (url.includes('net-err')) {
+        throw new Error('Gateway socket closed')
+      }
+      return new Response('', { status: 404 })
+    }
     const failingCheckpointEnv = createIgnitionRuntimeEnv({
       stationKey: 'line-fail',
-      fetch: async (_input, init) => {
-        if (init?.method === 'PUT') {
-          return new Response('disk error', { status: 500 })
-        }
-        if (init?.method === 'DELETE') {
-          return new Response('service unavailable', { status: 503 })
-        }
-        return new Response('', { status: 404 })
-      },
+      fetch: async (input, init) => respondForCheckpoint(urlOf(input), init?.method ?? 'GET'),
     })
+    expect(await failingCheckpointEnv.storage()?.getItem('missing')).toBeNull()
+    await expect(failingCheckpointEnv.storage()?.getItem('server-err')).rejects.toThrow(/HTTP 500/)
+    await expect(failingCheckpointEnv.storage()?.getItem('net-err')).rejects.toThrow(
+      /Gateway socket closed/,
+    )
     await expect(failingCheckpointEnv.storage()?.setItem('k1', 'v1')).rejects.toThrow(/HTTP 500/)
     await expect(failingCheckpointEnv.storage()?.removeItem('k1')).rejects.toThrow(/HTTP 503/)
+  })
 
-    // Non-OK HTTP statuses (401, 500, 409) and network errors fail closed by default.
+  it('fails closed on blocking 409/network/local re-entry locks and aborts on lease renewal loss', async () => {
+    // Non-OK HTTP statuses (401, 409, 423, 500, 503):
+    // - ifAvailable: true probes receive null (fail-closed busy/held)
+    // - ifAvailable: false blocking locks THROW and NEVER invoke callback(null)
     for (const status of [401, 409, 423, 500, 503]) {
       const env = createIgnitionRuntimeEnv({
         stationKey: 'line-lock',
@@ -519,6 +535,15 @@ describe('Ignition Perspective Phase I-2: bridge, runtime env & inline 444 re-au
         .locks()
         ?.request('bulk-1', { ifAvailable: true }, (lock) => lock !== null)
       expect(granted).toBe(false)
+
+      let blockingCbCalls = 0
+      await expect(
+        env.locks()?.request('bulk-1', { ifAvailable: false }, () => {
+          blockingCbCalls += 1
+          return true
+        }),
+      ).rejects.toThrow(new RegExp(`HTTP ${status}`))
+      expect(blockingCbCalls).toBe(0)
     }
 
     const networkErrorEnv = createIgnitionRuntimeEnv({
@@ -527,11 +552,14 @@ describe('Ignition Perspective Phase I-2: bridge, runtime env & inline 444 re-au
         throw new Error('Gateway unreachable')
       },
     })
-    expect(
-      await networkErrorEnv
-        .locks()
-        ?.request('bulk-1', { ifAvailable: false }, (lock) => lock !== null),
-    ).toBe(false)
+    let netCbCalls = 0
+    await expect(
+      networkErrorEnv.locks()?.request('bulk-1', { ifAvailable: false }, () => {
+        netCbCalls += 1
+        return true
+      }),
+    ).rejects.toThrow(/Gateway unreachable/)
+    expect(netCbCalls).toBe(0)
 
     // Explicit dev-only opt-in allows local fallback on network error.
     const devFallbackEnv = createIgnitionRuntimeEnv({
@@ -547,8 +575,9 @@ describe('Ignition Perspective Phase I-2: bridge, runtime env & inline 444 re-au
         ?.request('bulk-1', { ifAvailable: true }, (lock) => lock !== null),
     ).toBe(true)
 
-    // Overlapping acquisitions in the same station frame (even ifAvailable: false) are blocked
-    // locally before touching the Gateway, and sequential acquisitions use distinct owner IDs.
+    // Overlapping acquisitions in the same station frame:
+    // - ifAvailable: true probe receives null
+    // - ifAvailable: false blocking re-entry THROWS and NEVER invokes callback(null)
     const seenOwners: string[] = []
     let releaseFirst!: () => void
     const firstHold = new Promise<void>((res) => {
@@ -570,11 +599,20 @@ describe('Ignition Perspective Phase I-2: bridge, runtime env & inline 444 re-au
       .locks()
       ?.request('station-write', { ifAvailable: false }, async (lock) => {
         expect(lock).not.toBeNull()
-        // Overlapping caller with ifAvailable: false MUST be denied locally.
-        const secondGranted = await overlapEnv
+        const probeGranted = await overlapEnv
           .locks()
-          ?.request('station-write', { ifAvailable: false }, (inner) => inner !== null)
-        expect(secondGranted).toBe(false)
+          ?.request('station-write', { ifAvailable: true }, (inner) => inner !== null)
+        expect(probeGranted).toBe(false)
+
+        let innerCbCalls = 0
+        await expect(
+          overlapEnv.locks()?.request('station-write', { ifAvailable: false }, () => {
+            innerCbCalls += 1
+            return true
+          }),
+        ).rejects.toThrow(/already held locally/i)
+        expect(innerCbCalls).toBe(0)
+
         await firstHold
         return true
       })
@@ -585,6 +623,33 @@ describe('Ignition Perspective Phase I-2: bridge, runtime env & inline 444 re-au
     })
     expect(seenOwners).toHaveLength(2)
     expect(seenOwners[0]).not.toBe(seenOwners[1])
+
+    // Lease-renewal HTTP 409/500 failure aborts the lock signal and notifies onLeaseLost.
+    const lostEvents: string[] = []
+    const renewFailEnv = createIgnitionRuntimeEnv({
+      stationKey: 'line-lease-lost',
+      lockRenewIntervalMs: 10,
+      onLeaseLost: (lockName, reason) => {
+        lostEvents.push(`${lockName}:${reason.message}`)
+      },
+      fetch: async (input, init) => {
+        const url = urlOf(input)
+        if (url.endsWith('/renew') && init?.method === 'POST') {
+          return new Response('lease expired', { status: 409 })
+        }
+        return new Response(JSON.stringify({ ok: true }), { status: 200 })
+      },
+    })
+    let observedSignal: AbortSignal | undefined
+    await renewFailEnv.locks()?.request('long-write', { ifAvailable: false }, async (lock) => {
+      observedSignal = (lock as { readonly signal?: AbortSignal } | null)?.signal
+      expect(observedSignal?.aborted).toBe(false)
+      await new Promise((resolve) => setTimeout(resolve, 35))
+      expect(observedSignal?.aborted).toBe(true)
+    })
+    expect(lostEvents).toHaveLength(1)
+    expect(lostEvents[0]).toContain('long-write')
+    expect(lostEvents[0]).toContain('HTTP 409')
   })
 
   it('wires Gateway JournalStore and periodically renews long-running lock leases until release', async () => {

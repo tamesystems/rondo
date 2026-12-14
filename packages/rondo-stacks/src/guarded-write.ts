@@ -92,7 +92,7 @@ export async function dispatchGuardedJdeWrite<T>(
         host.notify()
       })
 
-      const specId = host.getActiveSpecId()
+      const specId = ticket.scopeId
       if (specId === '') {
         const message = 'Active Stack scope is required before sending a JD Edwards write.'
         ticket.commit(() => {
@@ -115,7 +115,7 @@ export async function dispatchGuardedJdeWrite<T>(
         resolvedInputs: options.resolvedInputs ?? {},
         mappedPayload: options.mappedPayload ?? null,
         baselineRows: options.baselineRows,
-        ownerIdentity: host.getActiveHostIdentity(),
+        ownerIdentity: ticket.ownerIdentity,
         now: startedAt,
       })
 
@@ -126,10 +126,6 @@ export async function dispatchGuardedJdeWrite<T>(
         send: (attempt) => host.withCloseGuard(true, () => options.invoke(attempt)),
         classify: options.classifyResult,
       })
-
-      if (!ticket.isCurrent()) {
-        return { ok: false, status: 'blocked', message: 'Session changed while sending.' }
-      }
 
       if (result.outcome === 'blocked') {
         ticket.commit(() => {
@@ -144,7 +140,9 @@ export async function dispatchGuardedJdeWrite<T>(
       }
 
       if (result.outcome === 'uncertain') {
-        ticket.requireReconcile()
+        if (ticket.isCurrent()) {
+          ticket.requireReconcile()
+        }
         ticket.commit(() => {
           host.setPendingReconcile(result.checkpoint)
           recordWriteActivity(host, options, 'unknown', startedAt, result.message)

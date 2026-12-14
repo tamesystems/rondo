@@ -44,6 +44,40 @@ const DEFAULT_BUSY_TIMEOUT_MS = 5000
 const TABLE_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
 const NODE_SQLITE_SPECIFIER = 'node:sqlite'
 
+// Share dispatch ownership across handles targeting the same SQLite database path or
+// injected `DatabaseSync` instance so concurrent handles observe active dispatches.
+const nodeSqlitePathOwnership = new Map<string, Map<string, number>>()
+const nodeSqliteDatabaseOwnership = new WeakMap<NodeSqliteDatabaseLike, Map<string, number>>()
+
+function normalizeSqlitePathKey(rawPath: string): string {
+  const normalized = rawPath.trim().replaceAll('\\', '/').replace(/\/+/g, '/')
+  return normalized.length > 1 && normalized.endsWith('/') ? normalized.slice(0, -1) : normalized
+}
+
+function resolveNodeSqliteOwnershipCounts(
+  options: NodeSqliteJournalStoreOptions,
+): Map<string, number> | undefined {
+  if (options.database !== undefined) {
+    let counts = nodeSqliteDatabaseOwnership.get(options.database)
+    if (counts === undefined) {
+      counts = new Map<string, number>()
+      nodeSqliteDatabaseOwnership.set(options.database, counts)
+    }
+    return counts
+  }
+  const rawPath = options.path?.trim() ?? ''
+  if (rawPath === '' || rawPath === ':memory:') {
+    return undefined
+  }
+  const key = normalizeSqlitePathKey(rawPath)
+  let counts = nodeSqlitePathOwnership.get(key)
+  if (counts === undefined) {
+    counts = new Map<string, number>()
+    nodeSqlitePathOwnership.set(key, counts)
+  }
+  return counts
+}
+
 /**
  * Minimal structural subset of `node:sqlite`'s `StatementSync` kept free of `@types/node`.
  *
@@ -262,7 +296,7 @@ export function createNodeSqliteJournalStore(
   const durability: DurabilityTier = options.durability ?? 'strict'
 
   const queue = new SerialQueue()
-  const ownership = createInProcessDispatchOwnership()
+  const ownership = createInProcessDispatchOwnership(resolveNodeSqliteOwnershipCounts(options))
   let db: NodeSqliteDatabaseLike | undefined = options.database
   let initialized = false
   let closed = false

@@ -352,7 +352,7 @@ describe('createKeyValueJournalStore', () => {
       scopeKey: 'idx:b',
       payload: { n: 2 },
       allowBestEffortMutations: true,
-      retainTerminal: true,
+      terminal: 'retain',
       dispatch: async () => ({ outcome: 'confirmed', output: 'b' }),
     })
     await runDurableEffect({
@@ -367,7 +367,7 @@ describe('createKeyValueJournalStore', () => {
       scopeKey: 'other:c',
       payload: { n: 3 },
       allowBestEffortMutations: true,
-      retainTerminal: true,
+      terminal: 'retain',
       dispatch: async () => ({ outcome: 'confirmed', output: 'c' }),
     })
 
@@ -380,14 +380,14 @@ describe('createKeyValueJournalStore', () => {
       store: primary,
       scopeKey: 'idx:b',
       payload: { n: 20 },
-      retainTerminal: true,
+      terminal: 'retain',
       dispatch: async () => ({ outcome: 'confirmed', output: 'primary-b' }),
     })
     await runDurableEffect({
       store: primary,
       scopeKey: 'idx:c',
       payload: { n: 30 },
-      retainTerminal: true,
+      terminal: 'retain',
       dispatch: async () => ({ outcome: 'confirmed', output: 'primary-c' }),
     })
     const layered = createLayeredJournalStore(primary, kv)
@@ -397,5 +397,46 @@ describe('createKeyValueJournalStore', () => {
 
     await kv.clear('idx:b', res1.record.revision)
     expect((await kv.list('idx:')).map((r) => r.scopeKey)).toEqual(['idx:a'])
+  })
+
+  it('fails closed on blocking lock denial (locks.request passing null) for both kv-store and ownership.hold', async () => {
+    const data = new Map<string, string>()
+    const denyingLocks = {
+      async request<T>(
+        _name: string,
+        _opts: { readonly ifAvailable?: boolean | undefined },
+        callback: (lock: unknown) => T | Promise<T>,
+      ): Promise<T> {
+        return await callback(null)
+      },
+    }
+    const kv = createKeyValueJournalStore({
+      storage: {
+        getItem: (k) => data.get(k) ?? null,
+        setItem: (k, v) => {
+          data.set(k, v)
+        },
+        removeItem: (k) => {
+          data.delete(k)
+        },
+        keys: () => Array.from(data.keys()),
+      },
+      locks: denyingLocks,
+    })
+    let dispatched = false
+    await expect(
+      runDurableEffect({
+        store: kv,
+        scopeKey: 'deny:1',
+        payload: { x: 1 },
+        allowBestEffortMutations: true,
+        dispatch: async () => {
+          dispatched = true
+          return { outcome: 'confirmed', output: 'ok' }
+        },
+      }),
+    ).rejects.toThrow(/denied/i)
+    expect(dispatched).toBe(false)
+    expect(data.size).toBe(0)
   })
 })
