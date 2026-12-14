@@ -1,8 +1,7 @@
 import type { MutationCheckpoint } from './bulk-recovery.ts'
-import { buildRowIdentityKey } from './collections.ts'
-import { formatDisplayValue } from './eval.ts'
+import { buildRowIdentityKey } from './identity-key.ts'
 import type { CompareFieldExpectation, ReconcileMatchSpec } from './spec.ts'
-import { parseDecimal } from './values.ts'
+import { formatDisplayValue, parseDecimal } from './values.ts'
 
 // Unified pure `compare` engine (Wave 2.2):
 // 1. Pre-submit freshness verification (`evaluateFreshnessCheck`): compares staged rows against
@@ -53,7 +52,13 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function scanTruncatedFlag(value: unknown, depth: number): boolean {
-  if (depth > 6 || !isPlainRecord(value)) {
+  if (depth > 6) {
+    return false
+  }
+  if (Array.isArray(value)) {
+    return value.some((entry) => scanTruncatedFlag(entry, depth + 1))
+  }
+  if (!isPlainRecord(value)) {
     return false
   }
   if (
@@ -197,30 +202,21 @@ function evaluateFieldExpectation(
   return evaluateDeltaExpectation(exp, mode, freshNum.value, stagedNum.value, baselineRow, tol)
 }
 
-function buildStrictRowIdentityKey(
-  row: Readonly<Record<string, unknown>>,
-  keys: readonly string[],
-): string | undefined {
-  for (const keyField of keys) {
-    if (formatDisplayValue(row[keyField]).trim() === '') {
-      return undefined
-    }
-  }
-  return buildRowIdentityKey(row, keys)
-}
-
 function indexRowsByIdentity(
   rows: readonly Readonly<Record<string, unknown>>[],
   keys: readonly string[],
 ): {
   readonly byKey: Map<string, Readonly<Record<string, unknown>>>
   readonly duplicates: string[]
+  readonly invalidKeyCount: number
 } {
   const byKey = new Map<string, Readonly<Record<string, unknown>>>()
   const duplicates: string[] = []
+  let invalidKeyCount = 0
   for (const row of rows) {
-    const key = buildStrictRowIdentityKey(row, keys)
+    const key = buildRowIdentityKey(row, keys)
     if (key === undefined) {
+      invalidKeyCount += 1
       continue
     }
     if (byKey.has(key)) {
@@ -229,7 +225,7 @@ function indexRowsByIdentity(
       byKey.set(key, row)
     }
   }
-  return { byKey, duplicates }
+  return { byKey, duplicates, invalidKeyCount }
 }
 
 function isRowAtBaseline(
@@ -266,7 +262,7 @@ function compareSingleExpectedRow(
   baselineIndex: ReadonlyMap<string, Readonly<Record<string, unknown>>>,
   diffs: CompareRowDiff[],
 ): 'matched' | 'unchanged-baseline' | 'drifted' | 'invalid-key' {
-  const key = buildStrictRowIdentityKey(row, keys)
+  const key = buildRowIdentityKey(row, keys)
   if (key === undefined) {
     diffs.push({
       key: '(missing)',
@@ -413,6 +409,18 @@ export function compareRows(
   }
 
   const freshIndexed = indexRowsByIdentity(freshRows, keys)
+  if (freshIndexed.invalidKeyCount > 0) {
+    return makeInconclusiveCompareResult(
+      stagedOrAttempted.length,
+      false,
+      {
+        key: '*',
+        kind: 'invalid-key',
+        message: `Live JD Edwards rows contain ${freshIndexed.invalidKeyCount} row(s) missing identity key field(s): ${keys.join(', ')}.`,
+      },
+      `Live JD Edwards rows contain ${freshIndexed.invalidKeyCount} row(s) with missing identity key(s); verify manually.`,
+    )
+  }
   if (freshIndexed.duplicates.length > 0) {
     const dupKey = freshIndexed.duplicates[0] ?? '*'
     return makeInconclusiveCompareResult(

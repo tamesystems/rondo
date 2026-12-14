@@ -9,6 +9,7 @@ import {
   decimalMul,
   decimalSub,
   evaluatePredicate,
+  formatDisplayValue,
   lintStackSpec,
   parseDecimal,
   validateEditableCell,
@@ -201,5 +202,16 @@ describe('Wave 0 S0.3 — canonical values, aggregate, and field-rules', () => {
     }
     const findings = lintStackSpec(spec)
     expect(findings.some((f) => f.code === 'NUMERIC_PREDICATE_ON_BLANKABLE_FIELD')).toBe(true)
+  })
+
+  it('formats display values consistently across primitives, nullish values, and objects', () => {
+    expect(formatDisplayValue(undefined)).toBe('')
+    expect(formatDisplayValue(null)).toBe('')
+    expect(formatDisplayValue('0042')).toBe('0042')
+    expect(formatDisplayValue(0)).toBe('0')
+    expect(formatDisplayValue(Number.NaN)).toBe('NaN')
+    expect(formatDisplayValue(false)).toBe('false')
+    expect(formatDisplayValue(true)).toBe('true')
+    expect(formatDisplayValue({ a: 1 })).toBe('{"a":1}')
   })
 })

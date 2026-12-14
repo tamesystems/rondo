@@ -10,8 +10,11 @@ import {
   decimalDiv,
   decimalMul,
   decimalSub,
+  formatDisplayValue,
   parseDecimal,
 } from './values.ts'
+
+export { formatDisplayValue }
 
 // Zero-dependency, strict-CSP-safe evaluator for Tier 1 declarative bindings and predicates.
 // Never uses `eval` or `new Function`, and blocks prototype-chain traversal on every path lookup.
@@ -78,19 +81,6 @@ function isEmptyValue(value: unknown): boolean {
     return value.length === 0
   }
   return false
-}
-
-export function formatDisplayValue(value: unknown): string {
-  if (value === undefined || value === null) {
-    return ''
-  }
-  if (typeof value === 'string') {
-    return value
-  }
-  if (typeof value === 'number' || typeof value === 'boolean') {
-    return String(value)
-  }
-  return JSON.stringify(value)
 }
 
 /** Formats today (plus optional day offset) as ISO `YYYY-MM-DD` or JD Edwards 6-digit `CYYDDD` Julian. */

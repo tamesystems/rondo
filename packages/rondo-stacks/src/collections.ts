@@ -1,12 +1,9 @@
-import {
-  evaluateExpr,
-  evaluatePredicate,
-  evaluateText,
-  formatDisplayValue,
-  type EvalContext,
-} from './eval.ts'
+import { evaluateExpr, evaluatePredicate, evaluateText, type EvalContext } from './eval.ts'
+import { buildRowIdentityKey } from './identity-key.ts'
 import type { StackAction } from './spec.ts'
 import { decimalAdd, parseDecimalNumber } from './values.ts'
+
+export { buildRowIdentityKey }
 
 // Pure keyed collection reducer (`append`, `upsert`, `patch`, `remove`, `clear`) for declarative
 // shop-floor staging carts, pick lists, receipts, and cycle counts. Preserves leading zeros on
@@ -23,14 +20,6 @@ export interface CollectionMutationResult {
 }
 
 const FORBIDDEN_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype'])
-
-/** Builds a collision-free, leading-zero-preserving composite identity key for a row. */
-export function buildRowIdentityKey(
-  row: Readonly<Record<string, unknown>>,
-  identity: readonly string[],
-): string {
-  return identity.map((key) => encodeURIComponent(formatDisplayValue(row[key]).trim())).join('|')
-}
 
 function evaluateRowValues(
   values: Readonly<Record<string, import('./spec.ts').BindingExpr>> | undefined,
@@ -58,6 +47,9 @@ function findMatchingRowIndex(
     return -1
   }
   const targetKey = buildRowIdentityKey(candidate, identity)
+  if (targetKey === undefined) {
+    return -1
+  }
   return rows.findIndex((row) => buildRowIdentityKey(row, identity) === targetKey)
 }
 
@@ -93,11 +85,22 @@ function matchesSelection(
     return evaluatePredicate(action.where, { ...ctx, item: row })
   }
   if (action.identity !== undefined && action.identity.length > 0) {
-    return (
-      buildRowIdentityKey(row, action.identity) === buildRowIdentityKey(candidate, action.identity)
-    )
+    const targetKey = buildRowIdentityKey(candidate, action.identity)
+    return targetKey !== undefined && buildRowIdentityKey(row, action.identity) === targetKey
   }
   return false
+}
+
+function validateRequiredIdentity(
+  incoming: Readonly<Record<string, unknown>>,
+  identity: readonly string[] | undefined,
+): string | undefined {
+  if (identity === undefined || identity.length === 0) {
+    return undefined
+  }
+  return buildRowIdentityKey(incoming, identity) === undefined
+    ? `Item is missing required identity field(s): ${identity.join(', ')}.`
+    : undefined
 }
 
 function applyAppendOrUpsert(
@@ -106,6 +109,15 @@ function applyAppendOrUpsert(
   ctx: EvalContext,
 ): CollectionMutationResult {
   const incoming = evaluateRowValues(action.values, ctx)
+  const missingIdentityError = validateRequiredIdentity(incoming, action.identity)
+  if (missingIdentityError !== undefined) {
+    return {
+      ok: false,
+      rows: currentRows,
+      changed: false,
+      error: missingIdentityError,
+    }
+  }
   const matchedIndex = findMatchingRowIndex(currentRows, action.identity, incoming)
   if (matchedIndex >= 0) {
     const duplicateMode = action.onDuplicate ?? (action.op === 'upsert' ? 'merge' : 'reject')

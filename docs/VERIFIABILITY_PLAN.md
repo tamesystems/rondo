@@ -58,14 +58,46 @@ Living engineering plan for raising Rondo (`e1-pages`) beyond conventional test 
 
 ---
 
-## Phase 4 — Expand Tier-0 Coverage, Z3 Proofs & Qualification Depth
+## Phase 3.5 — Architectural Step-Back Rewrites (Opus 5.5 + Codex GPT-6.2 Sol Audit at `4b9a373`)
 
-- [ ] **4.1 Promote Additional Pure Safety Kernels to Tier-0**
-  - [ ] Pin `packages/rondo-stacks/src/classify.ts`, `packages/rondo-stacks/src/scan-match.ts`, and `packages/rondo-stacks/src/collections.ts` in `docs/verifiability/tier0-manifest.json` under the Oxc AST purity gate and drive each to 100% resolved AST mutation obligations.
-- [ ] **4.2 Expand Z3 SMT Theorems & Formal Protocol Conformance**
+Consensus structural rewrites prioritized ahead of Phase 4 expansion after completing Phases 1–3, eliminating duplicated safety policies, live write-path / reconciliation bugs, and false-confidence checks:
+
+- [ ] **R1 (P0) — Give `@tamesystems/jde-wire` Sole Authority Over Reply & Mutation Classification**
+  - [ ] Consolidate envelope evidence and read vs. mutation settlement in `packages/jde-wire/src/{reply,reply-scan,grid}.ts` (explicit read/mutation intent; fix live `rondo-stacks` false-success drift on `{ errorCode: "500", ok: true }`, `{ moreRecords: true, jde__status: "SUCCESS" }`, `{ status: 200 }`, `{ ok: true }`, and `{ jde__simpleMessage: "..." }`).
+  - [ ] Shrink `packages/rondo-stacks/src/classify.ts` to a thin total mapping + operator copy + raw-body diagnostics; delete duplicated `scopes()`, `hasFailureSignal`, `hasWarningOrErrors`, and `hasScopeMutationAck` tables.
+  - [ ] Route all mutation dispatch paths (`session-bulk.ts`, `transaction-runner.ts`, `transaction-foreach.ts`, `session-attachments.ts`, `session-transactions.ts`) through mutation settlement and add an `architecture.test.ts` guard forbidding read-classifier imports in mutation dispatchers.
+  - [ ] Verify captured AIS fixtures (`fixtures/jde/`, `pnpm run check:jde-drift`) and add fast-check differential parity tests (replaces the Phase 4.2 `classify.ts` Z3 parity theorem by construction).
+- [ ] **R2 (P0) — Replace Tautological Z3 Formulas With Implementation-Bound Decision Verification**
+  - [ ] Replace hand-written `P ∧ ¬P` Z3 specs and discarded `expectSat` models in `scripts/z3-verify.ts` with executable total decision tables / solver-driven concretized witness replay invoking the real production kernels (`jde-wire`, `durable-effects`, `rondo-stacks`).
+  - [ ] Validate full `docs/verifiability/z3-proofs.json` ledger contents (not only theorem IDs, no hardcoded constant results) and reserve `z3-solver` for real mutant equivalence proofs or production-table SAT/UNSAT checks.
+- [ ] **R3 (P0) — Single Strict Identity-Key Authority, Live `compare`/`scanMatch`/`forEach` Bug Fixes & Pure `decide*` Split**
+  - [x] **R3.1 Live Safety Fixes + Single Strict `identity-key.ts` Authority:**
+    - [x] Extract strict `buildRowIdentityKey` (`string | undefined`, `toWellFormed()` + `encodeURIComponent`) into pure Tier-0 `packages/rondo-stacks/src/identity-key.ts` and move `formatDisplayValue` into `packages/rondo-stacks/src/values.ts` (breaking `compare.ts -> collections.ts -> eval.ts -> rondo-host`).
+    - [x] Enforce single identity-key authority in `scripts/architecture.test.ts` and pin `identity-key.ts` in `tier0-manifest.json` + `ratchet-baseline.json` at 100% AST mutation kill rate.
+    - [x] Activate the previously dead blank-key guard in `packages/rondo-stacks/src/transaction-foreach.ts` so blank-key items fail before journaling/dispatch.
+    - [x] Reject missing identity fields in keyed `collections.ts` `append`/`upsert` and prevent blank-key collisions in `patch`/`remove`.
+    - [x] Fix `packages/rondo-stacks/src/compare.ts`: traverse arrays in `scanTruncatedFlag` (`{ results: [{ moreRecords: true }] }`) and fail closed (`inconclusive` / `ambiguous`) when fresh rows contain invalid-key rows (e.g., `[{}]`).
+    - [x] Fix `packages/rondo-stacks/src/scan-match.ts`: respect `pick: 'unique'` on ambiguous pack-table barcode conversions instead of silently picking the first pack entry.
+  - [ ] **R3.2 Pure `resolve*` / `decide*` Split (Pre-4.1):** Split `scan-match.ts` and `collections.ts` into expression-evaluating `resolve*` adapters and pure `decide*` kernels (zero `eval.ts` / wall-clock imports) before promoting them to Tier-0.
+- [ ] **R4 (P0/P1) — Honest Mutation Ratchet, Transitive Purity Gate & CI Enforcement**
+  - [ ] Enforce clean-suite preflight in `scripts/ast-mutate.ts`, separate crash / compileError / timeout / survivor verdicts, and compute transitive value-import closures for `scripts/tier0-purity.ts` (also forbidding `globalThis`, `self`, `top`), `--changed`, and cache invalidation.
+  - [ ] Derive per-package Tier-0 test sets (no cross-package kill credit for public `@tamesystems/*` kernels), assert live `enumerateAstMutants().length === baseline.total` in `scripts/architecture.test.ts`, run cold sweeps in `pnpm run qualify --full`, and wire `ast-mutate --changed` into `.github/workflows/ci.yml`.
+  - [ ] Upgrade operators to `oxc-ast-v2` (adding `SetEntryDeletion` / policy-table / return-value mutations) and unify `scripts/mutants.ts` onto the shared runner.
+- [ ] **R5 (P1) — Model-Driven Protocol Conformance Harness & Durable Write Convergence**
+  - [ ] Build a generic model-replay harness executing `docs/models/*.json` + `.rules.json` against observed production lock/storage/dispatch/settlement events (reusing `.agents/skills/stately/scripts/native-conform.mjs`), plus a `JournalRecordStatus` completeness check catching model drift (`quarantined`).
+  - [ ] Close live bulk/reconcile protocol gaps: require a durable claim before dispatch (never dispatch after initial ledger quota failure), bind reconcile reads and checkpoint clears to `(scope, attempt, revision)`, and converge bulk/transaction writes onto `durable-effects` with read-legacy migration.
+- [ ] **R6 (P2) — Per-Property Non-Vacuous Browser-LTL Coverage**
+  - [ ] Declare per-scenario applicable properties (`studio`, `preview`, `orchestrator`) in `scripts/browser-ltl.ts`, record `before`/`action`/`after` triggers per property, fail with property name + replayable action sequence on missing trigger or regression, and run all scenarios against one build in `pnpm run qualify --full`.
+
+---
+
+## Phase 4 — Expand Tier-0 Coverage, Conformance & Qualification Depth
+
+- [ ] **4.1 Promote Additional Pure Safety Kernels to Tier-0 (after R1, R3.2, R4)**
+  - [ ] Pin slimmed `packages/rondo-stacks/src/classify.ts` and pure `decide*` kernels from `scan-match.ts` and `collections.ts` in `docs/verifiability/tier0-manifest.json` under the transitive Oxc AST purity gate and drive each to 100% resolved AST mutation obligations.
+- [ ] **4.2 Expand Implementation-Bound Decision Proofs & Protocol Conformance (after R2, R5)**
   - [x] Added Z3 SMT UNSAT theorem + live TS witness replay (`THM-SCAN-01`) for `jde-wire/src/reply-scan.ts` (grid rowset/gridData isolation & `REPLY_DEPTH_MAX`/`REPLY_NODES_MAX` fail-closed bounds).
-  - [ ] Add Z3 SMT UNSAT theorem + live TS witness replay for `rondo-stacks/src/classify.ts` (positive-evidence parity with `jde-wire`).
-  - [ ] Add production trace-replay conformance tests for `docs/models/stacks-bulk-protocol.json` against `StackSession` / `bulk-recovery.ts` (mirroring `durable-effects/src/protocol-conformance.test.ts`).
-- [ ] **4.3 Expand Multi-Frame DST & Non-Vacuous Browser-LTL Coverage**
+  - [ ] Add production model-driven trace-replay conformance tests for `docs/models/stacks-bulk-protocol.json` against `StackSession` / `bulk-recovery.ts` via the shared R5 harness.
+- [ ] **4.3 Expand Multi-Frame DST & Non-Vacuous Browser-LTL Coverage (after R5, R6)**
   - [ ] Add multi-frame DST fault scenarios covering `compare.ts` freshness-check drift + post-unknown reconcile-check races under virtual-clock latency and storage quota faults.
-  - [ ] Expand `scripts/browser-ltl.ts` (`--mode=orchestrator` and Studio preview flows) with non-vacuous trigger assertions and wire `--mode=orchestrator` into `pnpm run qualify --full`.
+  - [ ] Wire `--mode=orchestrator` and Studio preview scenarios into `pnpm run qualify --full` under the R6 per-property trigger gate.

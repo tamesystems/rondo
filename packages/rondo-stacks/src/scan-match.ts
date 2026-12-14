@@ -41,26 +41,39 @@ function normalizeScanToken(raw: unknown): string {
   return formatDisplayValue(raw).trim().toUpperCase()
 }
 
+type PackConversionResult =
+  | {
+      readonly status: 'resolved'
+      readonly lookupValue: string
+      readonly packQty?: number | undefined
+    }
+  | { readonly status: 'ambiguous'; readonly matchCount: number }
+
 function resolvePackConversion(
   barcode: string,
   action: ScanMatchAction,
   ctx: EvalContext,
-): { readonly lookupValue: string; readonly packQty?: number | undefined } {
+): PackConversionResult {
   const { packTablePath, packBarcodeKey, packItemKey, packQtyKey } = action
   if (!packTablePath || !packBarcodeKey || !packItemKey) {
-    return { lookupValue: barcode }
+    return { status: 'resolved', lookupValue: barcode }
   }
   const needle = normalizeScanToken(barcode)
   const packs = toRecordRows(readPath(ctx.state, packTablePath))
-  const hit = packs.find((pack) => normalizeScanToken(readPath(pack, packBarcodeKey)) === needle)
+  const hits = packs.filter((pack) => normalizeScanToken(readPath(pack, packBarcodeKey)) === needle)
+  const hit = hits[0]
   if (hit === undefined) {
-    return { lookupValue: barcode }
+    return { status: 'resolved', lookupValue: barcode }
+  }
+  if (action.pick === 'unique' && hits.length > 1) {
+    return { status: 'ambiguous', matchCount: hits.length }
   }
   const mappedItem = formatDisplayValue(readPath(hit, packItemKey)).trim()
   const packQty = packQtyKey
     ? parseDecimalNumber(readPath(hit, packQtyKey), { allowCurrencyAndCommas: true })
     : undefined
   return {
+    status: 'resolved',
     lookupValue: mappedItem !== '' ? mappedItem : barcode,
     packQty,
   }
@@ -112,7 +125,15 @@ export function evaluateScanMatch(
   if (rawBarcode === '') {
     return { status: 'noMatch', reason: 'Scanned barcode is empty.', matchCount: 0 }
   }
-  const { lookupValue, packQty } = resolvePackConversion(rawBarcode, action, ctx)
+  const packConversion = resolvePackConversion(rawBarcode, action, ctx)
+  if (packConversion.status === 'ambiguous') {
+    return {
+      status: 'ambiguous',
+      reason: `Scanned value "${rawBarcode}" matched ${packConversion.matchCount} pack conversions; select the exact line.`,
+      matchCount: packConversion.matchCount,
+    }
+  }
+  const { lookupValue, packQty } = packConversion
   const matches = collectScanMatches(
     toRecordRows(readPath(ctx.state, action.rowsPath)),
     action,

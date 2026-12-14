@@ -1,7 +1,7 @@
 import { OutcomeUnknownError } from '@tamesystems/rondo-host'
 
 import { classifyJdeOutcome } from './classify.ts'
-import { buildRowIdentityKey } from './collections.ts'
+import { buildRowIdentityKey } from './identity-key.ts'
 import { compareRows, extractRowsForCompare, isTruncatedJdeReply } from './compare.ts'
 import { evaluateExpr, evaluateText, formatDisplayValue, readPath } from './eval.ts'
 import { clampLabelCopies, renderZplLabel } from './label-print.ts'

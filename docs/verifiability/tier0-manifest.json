@@ -86,6 +86,16 @@
       "guarantee": "truthful-outcomes"
     },
     {
+      "file": "packages/rondo-stacks/src/identity-key.ts",
+      "owner": "rondo-stacks",
+      "tests": [
+        "packages/rondo-stacks/src/verifiability-phase1-safety.test.ts",
+        "packages/rondo-stacks/src/wave1-1-collections-drafts.test.ts"
+      ],
+      "tier": 0,
+      "guarantee": "truthful-outcomes"
+    },
+    {
       "file": "packages/rondo-stacks/src/scope-key.ts",
       "owner": "rondo-stacks",
       "tests": [

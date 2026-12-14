@@ -140,3 +140,17 @@ export function aggregate<T>(
   }
   return op === 'min' ? min : max
 }
+
+/** Formats an arbitrary value as a canonical display string (preserving leading zeros on strings). */
+export function formatDisplayValue(value: unknown): string {
+  if (value === undefined || value === null) {
+    return ''
+  }
+  if (typeof value === 'string') {
+    return value
+  }
+  if (typeof value === 'number') {
+    return String(value)
+  }
+  return JSON.stringify(value)
+}

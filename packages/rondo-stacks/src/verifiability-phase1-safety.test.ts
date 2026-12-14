@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from 'vite-plus/test'
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
 
 import {
+  applyCollectionAction,
+  buildRowIdentityKey,
   buildStackScopeKey,
   classifyJdeMutationOutcome,
   compareRows,
@@ -10,6 +12,7 @@ import {
   createPreparedDispatchUnit,
   dispatchPreparedMutation,
   evaluateReconcileEvidence,
+  evaluateScanMatch,
   isTruncatedJdeReply,
   resolveStackScope,
   StackSession,
@@ -526,5 +529,122 @@ describe('Verifiability Phase 1 — Boundary Safety Fixes', () => {
         { keys: ['id'], expect: [{ field: 'onHand', stagedField: 'qty', mode: 'decreasedBy' }] },
       ).verdict,
     ).toBe('ambiguous')
+  })
+
+  it('R3.1: enforces strict Tier-0 identity keys, array truncation scanning, invalid-key fresh rows, keyed collection rejection, and unique pack matching', () => {
+    // 1. Strict Tier-0 buildRowIdentityKey (identity-key.ts)
+    expect(buildRowIdentityKey({ id: '0012', loc: 'A1' }, [])).toBeUndefined()
+    expect(buildRowIdentityKey({}, ['id'])).toBeUndefined()
+    expect(buildRowIdentityKey({ id: '   ' }, ['id'])).toBeUndefined()
+    expect(buildRowIdentityKey({ id: '0012', loc: '' }, ['id', 'loc'])).toBeUndefined()
+    expect(buildRowIdentityKey({ id: '0012', loc: 'A/1' }, ['id', 'loc'])).toBe('0012|A%2F1')
+    expect(() => buildRowIdentityKey({ id: '\uD800' }, ['id'])).not.toThrow()
+    expect(buildRowIdentityKey({ id: '\uD800' }, ['id'])).toBe(encodeURIComponent('\uFFFD'))
+
+    // 2. compare.ts traverses arrays in scanTruncatedFlag and fails closed on invalid-key fresh rows ([{}])
+    expect(isTruncatedJdeReply({ results: [{ moreRecords: true }] })).toBe(true)
+    expect(isTruncatedJdeReply([{ moreRecords: false }, { nextPageLink: 'next' }])).toBe(true)
+    expect(isTruncatedJdeReply({ results: [{ moreRecords: false }] })).toBe(false)
+
+    const invalidFresh = compareRows([{ id: '1', qty: 5 }], [{}], { keys: ['id'] })
+    expect(invalidFresh.status).toBe('inconclusive')
+    expect(invalidFresh.truncated).toBe(false)
+    expect(invalidFresh.diffs[0]?.kind).toBe('invalid-key')
+
+    const reconcileInvalidFresh = evaluateReconcileEvidence(
+      {
+        specId: 'rec-invalid-fresh',
+        bindingKey: 'post',
+        orchestration: 'ORCH_POST',
+        label: 'Post',
+        inputsSummary: '{}',
+        resolvedInputs: { id: '1', qty: 5 },
+        status: 'unknown',
+        message: 'Timed out',
+        updatedAt: 1_700_000_000_000,
+      },
+      {},
+      [{}],
+      { keys: ['id'] },
+    )
+    expect(reconcileInvalidFresh.verdict).toBe('ambiguous')
+
+    // 3. collections.ts rejects blank identity on keyed append/upsert and never collides {} vs {}
+    const ctx = { state: {}, user: { userId: 'OP1' } }
+    const blankUpsert = applyCollectionAction(
+      [{ item: '' }],
+      {
+        type: 'collection',
+        op: 'upsert',
+        target: 'cart',
+        identity: ['item'],
+        values: { item: '' },
+      },
+      ctx,
+    )
+    expect(blankUpsert.ok).toBe(false)
+    expect(blankUpsert.changed).toBe(false)
+    expect(blankUpsert.rows).toHaveLength(1)
+
+    const blankRemove = applyCollectionAction(
+      [{ item: '' }, { item: '0012' }],
+      {
+        type: 'collection',
+        op: 'remove',
+        target: 'cart',
+        identity: ['item'],
+        values: { item: '' },
+      },
+      ctx,
+    )
+    expect(blankRemove.changed).toBe(false)
+    expect(blankRemove.rows).toHaveLength(2)
+
+    // 4. scan-match.ts respects pick:'unique' when pack conversion table has duplicate barcode entries
+    const scanCtx = {
+      state: {
+        packs: [
+          { barcode: 'CASE-DUP', item: 'ITEM-A', packQty: 6 },
+          { barcode: 'CASE-DUP', item: 'ITEM-B', packQty: 12 },
+        ],
+        lines: [
+          { item: 'ITEM-A', openQty: 10 },
+          { item: 'ITEM-B', openQty: 20 },
+        ],
+      },
+      user: { userId: 'OP1' },
+    }
+    const ambiguousPack = evaluateScanMatch(
+      {
+        type: 'scanMatch',
+        rowsPath: 'lines',
+        keys: ['item'],
+        packTablePath: 'packs',
+        packBarcodeKey: 'barcode',
+        packItemKey: 'item',
+        packQtyKey: 'packQty',
+        pick: 'unique',
+      },
+      scanCtx,
+      'CASE-DUP',
+    )
+    expect(ambiguousPack.status).toBe('ambiguous')
+    expect(ambiguousPack.status === 'ambiguous' && ambiguousPack.matchCount).toBe(2)
+
+    const firstPack = evaluateScanMatch(
+      {
+        type: 'scanMatch',
+        rowsPath: 'lines',
+        keys: ['item'],
+        packTablePath: 'packs',
+        packBarcodeKey: 'barcode',
+        packItemKey: 'item',
+        packQtyKey: 'packQty',
+        pick: 'first',
+      },
+      scanCtx,
+      'CASE-DUP',
+    )
+    expect(firstPack.status).toBe('matched')
   })
 })

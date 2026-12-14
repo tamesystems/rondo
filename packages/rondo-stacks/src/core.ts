@@ -31,10 +31,10 @@ export {
 } from './blob-store.ts'
 export {
   applyCollectionAction,
-  buildRowIdentityKey,
   type CollectionAction,
   type CollectionMutationResult,
 } from './collections.ts'
+export { buildRowIdentityKey } from './identity-key.ts'
 export {
   clearStackDraftAsync,
   DEFAULT_DRAFT_MAX_BYTES,

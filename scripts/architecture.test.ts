@@ -135,6 +135,7 @@ const PURE_STACK_FILES: ReadonlySet<string> = new Set([
   'packages/rondo-stacks/src/session-fsm.ts',
   'packages/rondo-stacks/src/eval.ts',
   'packages/rondo-stacks/src/field-rules.ts',
+  'packages/rondo-stacks/src/identity-key.ts',
   'packages/rondo-stacks/src/values.ts',
   'packages/rondo-stacks/src/ignition-tags.ts',
   'packages/rondo-stacks/src/jde-catalog.ts',
@@ -631,6 +632,10 @@ const TEMPLATE_REGEX_ALLOWED_FILES: ReadonlySet<string> = new Set([
   'packages/rondo-stacks/src/binding-refs.ts',
 ])
 
+const IDENTITY_KEY_ALLOWED_FILES: ReadonlySet<string> = new Set([
+  'packages/rondo-stacks/src/identity-key.ts',
+])
+
 function checkBlockTreeAuthority(): string[] {
   const failures: string[] = []
   for (const root of ['packages/', 'apps/']) {
@@ -667,6 +672,22 @@ function checkTemplateTokenizerAuthority(): string[] {
     if (/\/\\\{\\\{/.test(source)) {
       failures.push(
         `${file}: duplicate {{...}} template regex; import TEMPLATE_TOKEN_RE / extractTemplateRefs from ./binding-refs.ts`,
+      )
+    }
+  }
+  return failures
+}
+
+function checkIdentityKeyAuthority(): string[] {
+  const failures: string[] = []
+  for (const file of sourceFiles('packages/rondo-stacks/src')) {
+    if (isTest(file) || IDENTITY_KEY_ALLOWED_FILES.has(file)) {
+      continue
+    }
+    const source = readFileSync(file, 'utf8')
+    if (/\bfunction\s+build(?:Strict)?RowIdentityKey\b/.test(source)) {
+      failures.push(
+        `${file}: duplicate row identity-key builder; import strict buildRowIdentityKey from ./identity-key.ts`,
       )
     }
   }
@@ -756,9 +777,10 @@ describe('architectural boundaries', () => {
   it('derives all rondo-ui and rondo-ui-native token scales directly from Kento outputs', () => {
     expect(checkKentoTokenProvenance()).toEqual([])
   })
-  it('centralizes StackBlock container traversal in block-descriptors.ts and {{...}} tokenization in binding-refs.ts', () => {
+  it('centralizes StackBlock container traversal in block-descriptors.ts, {{...}} tokenization in binding-refs.ts, and strict row identity keys in identity-key.ts', () => {
     expect(checkBlockTreeAuthority()).toEqual([])
     expect(checkTemplateTokenizerAuthority()).toEqual([])
+    expect(checkIdentityKeyAuthority()).toEqual([])
   })
   it('enforces the measured ratchet on ad-hoc aria-pressed and role="tab" controls outside @tamesystems/rondo-ui', () => {
     expect(checkAdhocToggleOrTabRatchet()).toEqual([])

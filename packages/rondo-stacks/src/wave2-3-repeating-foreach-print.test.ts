@@ -324,4 +324,34 @@ describe('Wave 2.3: Repeating byte caps, bounded forEach with parent container I
     expect(run?.currentStepIndex).toBe(0)
     expect(writeCalls).toBe(0)
   })
+
+  it('rejects forEach items missing required itemKeyFields before journaling or dispatching', async () => {
+    let calls = 0
+    const spec = createPickPackSpec()
+    const badSpec: StackSpec = {
+      ...spec,
+      initialState: {
+        ...spec.initialState,
+        pallets: [{ tempPalletId: '   ' }],
+      },
+    }
+    const e1: EnterpriseOne = {
+      user: { userId: 'OP1', environment: 'JDV920' },
+      client: {
+        async invoke() {
+          calls += 1
+          return { jde__status: 'SUCCESS', palletNumber: 'PLT-999' }
+        },
+      },
+    }
+    const session = new StackSession(() => {}, createMemoryStackRuntimeEnv('tx-blank-key'))
+    session.sync(badSpec, e1)
+    session.startCurrentCard()
+
+    const run = await session.runTransaction('commitPickPack')
+    expect(calls).toBe(0)
+    expect(run?.status).toBe('paused_failed')
+    expect(run?.steps[0]?.subUnits ?? []).toEqual([])
+    expect(run?.steps[0]?.message).toContain('missing required key field(s)')
+  })
 })
