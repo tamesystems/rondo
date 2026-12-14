@@ -5,6 +5,7 @@ import {
   type FormServiceCommand,
 } from '@tamesystems/rondo-host'
 
+import { actionTreeRequiresFormValidation, projectReadOnlyActions } from './action-descriptors.ts'
 import { collectBlocksInTree, walkBlockTree } from './block-descriptors.ts'
 import type { JdeOutcomeStatus } from './classify.ts'
 import {
@@ -458,28 +459,14 @@ export function validateCardFormsForGuard(
 }
 
 export function actionsRequireFormValidation(actions: readonly StackAction[]): boolean {
-  return actions.some(
-    (step) =>
-      step.type === 'callOrchestration' || step.type === 'runScript' || step.type === 'openE1App',
-  )
+  return actionTreeRequiresFormValidation(actions)
 }
 
 export function filterReadOnlyActions(
   spec: StackSpec,
   actions: readonly StackAction[],
 ): StackAction[] {
-  return actions.filter((action) => {
-    if (action.type === 'callOrchestration') {
-      return spec.orchestrations[action.binding]?.mode === 'query'
-    }
-    if (action.type === 'runScript') {
-      return spec.scripts?.[action.scriptId]?.mutates !== true
-    }
-    if (action.type === 'writeTag' || action.type === 'runTransaction') {
-      return false
-    }
-    return true
-  })
+  return projectReadOnlyActions(spec, actions)
 }
 
 export function readCafeOneOverrides(

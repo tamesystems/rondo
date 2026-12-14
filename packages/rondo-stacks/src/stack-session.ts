@@ -161,6 +161,8 @@ export interface PendingConfirmation {
   readonly onConfirm: () => void
 }
 
+export type ActionRunOutcome = 'completed' | 'halted' | 'suspended'
+
 export interface ExecutionNotice {
   readonly status: JdeOutcomeStatus
   readonly headline: string
@@ -315,6 +317,7 @@ export class StackSession {
   #gatewayConnectedOverride: boolean | undefined
   #fsm: SessionFsmSnapshot = stackSessionFSM.getInitialSnapshot()
   #sessionEpoch = 0
+  #stateRevision = 0
   #runSeq = 0
   #disposed = false
   readonly #host: SessionControllerHost
@@ -469,12 +472,32 @@ export class StackSession {
     readonly remaining?: readonly StackAction[] | undefined
     readonly item?: Record<string, unknown> | undefined
   }): void {
+    const expectedEpoch = this.#sessionEpoch
+    const expectedStateRevision = this.#stateRevision
+    const expectedSpec = this.#spec
     this.#transitionPhase({ type: 'PROMPT_CONFIRM' })
     this.#pendingConfirm = {
       title: options.title,
       message: options.message,
       actionLabel: options.actionLabel,
       onConfirm: () => {
+        if (
+          this.#disposed ||
+          this.#sessionEpoch !== expectedEpoch ||
+          this.#stateRevision !== expectedStateRevision ||
+          this.#spec !== expectedSpec
+        ) {
+          this.#pendingConfirm = undefined
+          this.#transitionPhase({ type: 'CANCEL_CONFIRM' })
+          this.#notice = {
+            status: 'unknown',
+            headline: 'Confirmation expired',
+            guidance:
+              'State or page settings changed before you confirmed — review the inputs and try again.',
+          }
+          this.#onChange()
+          return
+        }
         this.#pendingConfirm = undefined
         this.#transitionPhase({ type: 'CANCEL_CONFIRM' })
         this.#onChange()
@@ -599,6 +622,7 @@ export class StackSession {
   dispose(): void {
     this.#disposed = true
     this.#sessionEpoch += 1
+    this.#stateRevision += 1
     this.#runSeq += 1
     this.#tagUnsub?.()
     this.#tagUnsub = undefined
@@ -717,6 +741,7 @@ export class StackSession {
     this.#nextPageLinks.clear()
     this.#fsm = stackSessionFSM.getInitialSnapshot()
     this.#sessionEpoch += 1
+    this.#stateRevision += 1
     this.#runSeq += 1
     return true
   }
@@ -789,6 +814,7 @@ export class StackSession {
         return
       }
       this.#state = patch.nextState
+      this.#stateRevision += 1
       this.#onChange()
       this.#evaluateReactiveResources()
     })
@@ -1711,6 +1737,7 @@ export class StackSession {
       nextState[field.stateKey] = classified.value
     }
     this.#state = nextState
+    this.#stateRevision += 1
     this.#dirty = true
     clearedKeys.forEach((key) => this.#clearFieldError(key))
     this.#clearFieldError(field.stateKey)
@@ -1720,11 +1747,9 @@ export class StackSession {
   }
 
   async #runPostScanActions(classified: ClassifiedScan, field: FormFieldSpec): Promise<void> {
-    if (classified.onMatch && classified.onMatch.length > 0) {
-      await this.runActions(classified.onMatch)
-    }
-    if (field.onScan && field.onScan.length > 0) {
-      await this.runActions(field.onScan)
+    const combined: StackAction[] = [...(classified.onMatch ?? []), ...(field.onScan ?? [])]
+    if (combined.length > 0) {
+      await this.runActions(combined)
     }
   }
 
@@ -1750,6 +1775,7 @@ export class StackSession {
     this.#tableBaselines.delete(key)
     this.#editedTableRows.delete(key)
     if (!key.startsWith('__')) {
+      this.#stateRevision += 1
       this.#dirty = true
     }
     if (key in this.#fieldErrors) {
@@ -1802,6 +1828,7 @@ export class StackSession {
       return
     }
     this.#state = { ...this.#state, [rowsPath]: [...baseline] }
+    this.#stateRevision += 1
     this.#tableBaselines.delete(rowsPath)
     this.#editedTableRows.delete(rowsPath)
     this.#onChange()
@@ -1817,6 +1844,7 @@ export class StackSession {
     this.#ensureTableBaseline(rowsPath, rows)
     const newRow: Record<string, unknown> = template ? { ...template } : {}
     this.#state = { ...this.#state, [rowsPath]: [...rows, newRow] }
+    this.#stateRevision += 1
     this.#markEditedRows(rowsPath, [rows.length])
     this.#dirty = true
     this.#onChange()
@@ -1851,6 +1879,7 @@ export class StackSession {
       this.#editedTableRows.set(rowsPath, shifted)
     }
     this.#state = { ...this.#state, [rowsPath]: nextRows }
+    this.#stateRevision += 1
     this.#dirty = true
     this.#onChange()
   }
@@ -1906,6 +1935,7 @@ export class StackSession {
       idx === rowIndex ? { ...(row as Record<string, unknown>), [columnKey]: value } : row,
     )
     this.#state = { ...this.#state, [rowsPath]: nextRows }
+    this.#stateRevision += 1
     this.#markEditedRows(rowsPath, [rowIndex])
     this.#dirty = true
     this.#onChange()
@@ -1940,6 +1970,7 @@ export class StackSession {
       return { ...(row as Record<string, unknown>), [columnKey]: value }
     })
     this.#state = { ...this.#state, [rowsPath]: nextRows }
+    this.#stateRevision += 1
     this.#markEditedRows(rowsPath, rowIndices)
     this.#dirty = true
     this.#onChange()
@@ -1999,6 +2030,7 @@ export class StackSession {
       return 0
     }
     this.#state = { ...this.#state, [rowsPath]: baseRows }
+    this.#stateRevision += 1
     this.#markEditedRows(rowsPath, touched)
     this.#dirty = true
     this.#onChange()
@@ -2116,7 +2148,10 @@ export class StackSession {
     runSessionBulkAction(this.#host, bulk, rows, onSuccessClear)
   }
 
-  async runActions(actions: readonly StackAction[], item?: Record<string, unknown>): Promise<void> {
+  async runActions(
+    actions: readonly StackAction[],
+    item?: Record<string, unknown>,
+  ): Promise<ActionRunOutcome> {
     for (let index = 0; index < actions.length; index += 1) {
       const action = actions[index]
       if (action === undefined) {
@@ -2124,9 +2159,10 @@ export class StackSession {
       }
       const keepGoing = await this.#runSingle(action, actions.slice(index + 1), item)
       if (!keepGoing) {
-        return
+        return this.#pendingConfirm !== undefined ? 'suspended' : 'halted'
       }
     }
+    return 'completed'
   }
 
   #triggerOnEnter(spec: StackSpec, cardId: string): void {
@@ -2227,10 +2263,12 @@ export class StackSession {
     inputsSummary: string,
     status: 'in-flight' | 'unknown',
     message: string,
+    specId = this.#activeSpecId,
+    ownerIdentity = this.#activeHostIdentity,
   ): Promise<MutationCheckpoint> {
     const checkpoint: MutationCheckpoint = {
-      specId: this.#activeSpecId,
-      ...(this.#activeHostIdentity !== '' ? { ownerIdentity: this.#activeHostIdentity } : {}),
+      specId,
+      ...(ownerIdentity !== '' ? { ownerIdentity } : {}),
       bindingKey,
       orchestration,
       label,
@@ -2267,24 +2305,30 @@ export class StackSession {
     inputsSummary: string,
     status: JdeOutcomeStatus,
     message: string,
+    specId = this.#activeSpecId,
+    ownerIdentity = this.#activeHostIdentity,
+    updateMemory = true,
   ): Promise<void> {
-    if (binding.mode !== 'mutation' || this.#activeSpecId === '') {
+    if (binding.mode !== 'mutation' || specId === '') {
       return
     }
     if (status === 'unknown') {
+      let recorded: MutationCheckpoint
       try {
-        this.#pendingReconcile = await this.#recordMutationCheckpoint(
+        recorded = await this.#recordMutationCheckpoint(
           bindingKey,
           binding.name,
           binding.label,
           inputsSummary,
           'unknown',
           message,
+          specId,
+          ownerIdentity,
         )
       } catch {
-        this.#pendingReconcile = {
-          specId: this.#activeSpecId,
-          ...(this.#activeHostIdentity !== '' ? { ownerIdentity: this.#activeHostIdentity } : {}),
+        recorded = {
+          specId,
+          ...(ownerIdentity !== '' ? { ownerIdentity } : {}),
           bindingKey,
           orchestration: binding.name,
           label: binding.label,
@@ -2294,9 +2338,12 @@ export class StackSession {
           updatedAt: this.#env.now(),
         }
       }
-      this.#reconcileCheck = INITIAL_RECONCILE_CHECK
+      if (updateMemory) {
+        this.#pendingReconcile = recorded
+        this.#reconcileCheck = INITIAL_RECONCILE_CHECK
+      }
     } else {
-      await clearMutationCheckpointAsync(this.#activeSpecId, this.#env)
+      await clearMutationCheckpointAsync(specId, this.#env)
     }
   }
 
@@ -2384,24 +2431,13 @@ export class StackSession {
     }
   }
 
-  async #executeCall(
+  async #prepareMutationDispatch(
     action: CallAction,
     binding: OrchestrationBinding,
-    item?: Record<string, unknown>,
+    inputsSummary: string,
+    myRun: number,
+    dispatchedSpecId: string,
   ): Promise<boolean> {
-    if (binding.mode === 'mutation') {
-      await this.#awaitJournalHydration()
-    }
-    const e1 = this.#e1
-    if (!this.#canExecuteCall(action, binding) || e1 === undefined) {
-      return false
-    }
-    const myRun = ++this.#runSeq
-    const startedAt = this.#env.now()
-    this.#transitionPhase({ type: 'START_WORK' })
-    this.#notice = undefined
-    this.#onChange()
-    const { resolvedInputs, payload, inputsSummary } = this.#prepareCallInput(action, binding, item)
     try {
       await this.#startMutationCheckpoint(action.binding, binding, inputsSummary)
     } catch (caught: unknown) {
@@ -2416,23 +2452,101 @@ export class StackSession {
       return false
     }
     if (this.#disposed || myRun !== this.#runSeq) {
+      if (binding.mode === 'mutation' && dispatchedSpecId !== '') {
+        await clearMutationCheckpointAsync(dispatchedSpecId, this.#env)
+      }
+      return false
+    }
+    return true
+  }
+
+  async #settleCallError(options: {
+    readonly bindingKey: string
+    readonly binding: OrchestrationBinding
+    readonly inputsSummary: string
+    readonly startedAt: number
+    readonly dispatchedSpecId: string
+    readonly dispatchedOwner: string
+    readonly isCurrentScope: boolean
+    readonly caught: unknown
+  }): Promise<false> {
+    if (!options.isCurrentScope) {
+      const status: JdeOutcomeStatus =
+        options.caught instanceof OutcomeUnknownError ? 'unknown' : 'failure'
+      const guidance =
+        options.caught instanceof Error ? options.caught.message : String(options.caught)
+      await this.#settleMutationCheckpoint(
+        options.bindingKey,
+        options.binding,
+        options.inputsSummary,
+        status,
+        guidance,
+        options.dispatchedSpecId,
+        options.dispatchedOwner,
+        false,
+      )
+      return false
+    }
+    const res = await this.#handleCallFailure(
+      options.bindingKey,
+      options.binding,
+      options.inputsSummary,
+      options.startedAt,
+      options.caught,
+    )
+    this.#finishWorkPhase(this.#pendingReconcile !== undefined)
+    return res
+  }
+
+  async #executeCall(
+    action: CallAction,
+    binding: OrchestrationBinding,
+    item?: Record<string, unknown>,
+  ): Promise<boolean> {
+    if (binding.mode === 'mutation') {
+      await this.#awaitJournalHydration()
+    }
+    const e1 = this.#e1
+    if (!this.#canExecuteCall(action, binding) || e1 === undefined) {
+      return false
+    }
+    const myRun = ++this.#runSeq
+    const dispatchedSpecId = this.#activeSpecId
+    const dispatchedOwner = this.#activeHostIdentity
+    const startedAt = this.#env.now()
+    this.#transitionPhase({ type: 'START_WORK' })
+    this.#notice = undefined
+    this.#onChange()
+    const { resolvedInputs, payload, inputsSummary } = this.#prepareCallInput(action, binding, item)
+    const ready = await this.#prepareMutationDispatch(
+      action,
+      binding,
+      inputsSummary,
+      myRun,
+      dispatchedSpecId,
+    )
+    if (!ready) {
       return false
     }
     try {
       const reply = await this.#withCloseGuard(binding.mode === 'mutation', () =>
         invokeBindingPayload(e1, binding, resolvedInputs, payload),
       )
-      if (this.#disposed || myRun !== this.#runSeq) {
-        return false
-      }
       const outcome = classifyJdeOutcome(reply)
+      const isCurrentScope = !this.#disposed && myRun === this.#runSeq
       await this.#settleMutationCheckpoint(
         action.binding,
         binding,
         inputsSummary,
         outcome.status,
         outcome.message,
+        dispatchedSpecId,
+        dispatchedOwner,
+        isCurrentScope,
       )
+      if (!isCurrentScope) {
+        return false
+      }
       this.#recordActivity({
         orchestration: binding.name,
         label: binding.label,
@@ -2448,18 +2562,16 @@ export class StackSession {
       await this.#afterCallCompleted(ok, binding, action, item)
       return ok
     } catch (caught: unknown) {
-      if (myRun !== this.#runSeq) {
-        return false
-      }
-      const res = await this.#handleCallFailure(
-        action.binding,
+      return this.#settleCallError({
+        bindingKey: action.binding,
         binding,
         inputsSummary,
         startedAt,
+        dispatchedSpecId,
+        dispatchedOwner,
+        isCurrentScope: !this.#disposed && myRun === this.#runSeq,
         caught,
-      )
-      this.#finishWorkPhase(this.#pendingReconcile !== undefined)
-      return res
+      })
     }
   }
 
@@ -3097,6 +3209,7 @@ export class StackSession {
     }
     this.#currentCardId = action.cardId
     this.#drawerCardId = undefined
+    this.#stateRevision += 1
     this.#fieldErrors = {}
     this.#formErrors = []
     this.#notice = undefined
@@ -3253,6 +3366,7 @@ export class StackSession {
 
   #resetSessionState(spec: StackSpec): void {
     this.#state = { ...spec.initialState }
+    this.#stateRevision += 1
     this.#tableBaselines.clear()
     this.#editedTableRows.clear()
     this.#fieldErrors = {}

@@ -2,6 +2,18 @@
 // Safe to import in Node tools, preflight checks, MCP servers, or tests without a DOM.
 
 export {
+  actionTreeRequiresFormValidation,
+  classifyActionEffect,
+  getActionChildLists,
+  mapActionChildLists,
+  projectReadOnlyActions,
+  STACK_ACTION_DESCRIPTORS,
+  walkActionTree,
+  type ActionChildSlot,
+  type ActionEffectKind,
+  type StackActionDescriptor,
+} from './action-descriptors.ts'
+export {
   evaluateApprovalDecision,
   exportJdeApprovalWorkflowBlueprint,
   resolveApprovalTier,
@@ -572,6 +584,7 @@ export {
 export {
   classifyTemplateToken,
   extractBindingExprRefs,
+  extractPredicateExprRefs,
   extractTemplateRefs,
   TEMPLATE_TOKEN_RE,
   type TemplateTokenRef,
@@ -584,8 +597,12 @@ export {
   findBlockInTree,
   findBlockPathInTree,
   getBlockChildLists,
+  hasBlockChildSlot,
+  insertBlockIntoContainerSlot,
+  insertBlockIntoSlot,
   mapBlockChildLists,
   mapBlockTree,
+  removeBlockFromSlot,
   STACK_BLOCK_DESCRIPTORS,
   STACK_BLOCK_KINDS,
   walkBlockTree,
@@ -611,6 +628,7 @@ export {
 } from './stack-ir.ts'
 export {
   StackSession,
+  type ActionRunOutcome,
   type ActivePdfPreview,
   type ActivityLogEntry,
   type BulkRunProgress,

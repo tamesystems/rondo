@@ -1,5 +1,6 @@
 import { css, on, type RemixNode } from 'remix/component'
 
+import { assertNever } from '@tamesystems/rondo-host'
 import {
   walkBlockTree,
   type ActionButtonSpec,
@@ -920,6 +921,8 @@ function renderStepBody(options: {
       return renderWriteTagStepEditor(idPrefix, step, env, itemColumns, onReplace)
     case 'runTransaction':
       return renderRunTransactionStepEditor(idPrefix, step, env, onReplace)
+    default:
+      return assertNever(step)
   }
 }
 

@@ -8,6 +8,7 @@ import type { OfflineQueueEntry } from './offline-queue.ts'
 import type { SessionControlEvent } from './session-fsm.ts'
 import type { StackAction, StackSpec, TableBulkActionSpec } from './spec.ts'
 import type {
+  ActionRunOutcome,
   ActivityLogEntry,
   BulkRunProgress,
   BulkRunSummary,
@@ -81,5 +82,5 @@ export interface SessionControllerHost {
   readonly runActions: (
     actions: readonly StackAction[],
     item?: Record<string, unknown>,
-  ) => Promise<void>
+  ) => Promise<ActionRunOutcome>
 }

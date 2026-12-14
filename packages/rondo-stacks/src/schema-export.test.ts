@@ -3,7 +3,7 @@ import { resolve } from 'node:path'
 
 import { describe, expect, it } from 'vite-plus/test'
 
-import { parseStackSpec, SAMPLE_STACKS } from './core.ts'
+import { generateStackSpecJsonSchema, parseStackSpec, SAMPLE_STACKS } from './core.ts'
 import { createStarterStack } from './starter.ts'
 
 interface JsonSchemaDoc {
@@ -60,6 +60,39 @@ describe('stackspec.schema.json published asset', () => {
         expect(Object.hasOwn(stack, req)).toBe(true)
       }
       expect(stack.cards.some((card) => card.id === stack.initialCard)).toBe(true)
+    }
+  })
+
+  it('resolves every $ref target in both generated and published JSON Schema against $defs', () => {
+    const collectRefs = (node: unknown, out: string[]): void => {
+      if (node === null || typeof node !== 'object') {
+        return
+      }
+      if (Array.isArray(node)) {
+        for (const item of node) {
+          collectRefs(item, out)
+        }
+        return
+      }
+      for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
+        if (key === '$ref' && typeof value === 'string') {
+          out.push(value)
+        } else {
+          collectRefs(value, out)
+        }
+      }
+    }
+    const published = JSON.parse(readFileSync(SCHEMA_PATH, 'utf8')) as JsonSchemaDoc
+    const generated = generateStackSpecJsonSchema() as unknown as JsonSchemaDoc
+    for (const schema of [published, generated]) {
+      const refs: string[] = []
+      collectRefs(schema, refs)
+      expect(refs.length).toBeGreaterThanOrEqual(3)
+      for (const ref of refs) {
+        expect(ref.startsWith('#/$defs/')).toBe(true)
+        const defName = ref.slice('#/$defs/'.length)
+        expect(Object.hasOwn(schema.$defs, defName)).toBe(true)
+      }
     }
   })
 })

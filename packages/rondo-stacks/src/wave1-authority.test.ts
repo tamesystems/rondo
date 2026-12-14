@@ -207,6 +207,7 @@ describe('Wave 1 shared binding-reference tokenizer parity', () => {
     expect(evaluateExpr(condExpr, { ...ctx, state: { flag: true } })).toBe('9001')
     expect(evaluateExpr(condExpr, { ...ctx, state: { flag: false } })).toBe(42)
     expect(extractBindingExprRefs(condExpr)).toEqual([
+      { kind: 'state', path: 'flag', rootKey: 'flag' },
       { kind: 'step', path: 'create.doco' },
       { kind: 'tag', key: 'line1Speed' },
     ])

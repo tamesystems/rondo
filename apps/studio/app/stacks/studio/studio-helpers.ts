@@ -3,7 +3,10 @@ import {
   createUniqueId,
   findBlockInTree,
   getBlockChildLists,
+  mapActionChildLists,
   mapBlockChildLists,
+  projectReadOnlyActions,
+  walkActionTree,
   walkBlockTree,
   type ActionButtonSpec,
   type FormFieldSpec,
@@ -906,39 +909,26 @@ function addConfirmToMutationSteps(
   spec: StackSpec,
 ): StackAction[] {
   return actions.map((step) => {
-    if (step.type === 'callOrchestration') {
-      const binding = spec.orchestrations[step.binding]
-      const onSuccess = step.onSuccess ? addConfirmToMutationSteps(step.onSuccess, spec) : undefined
-      return binding?.mode === 'mutation'
-        ? { ...step, confirm: true, onSuccess }
-        : { ...step, onSuccess }
+    const mapped = mapActionChildLists(step, (nested) => addConfirmToMutationSteps(nested, spec))
+    if (mapped.type === 'callOrchestration') {
+      return spec.orchestrations[mapped.binding]?.mode === 'mutation'
+        ? { ...mapped, confirm: true }
+        : mapped
     }
-    if (step.type === 'runScript') {
-      const script = spec.scripts?.[step.scriptId]
-      return script?.mutates === true ? { ...step, confirm: true } : step
+    if (mapped.type === 'runScript') {
+      return spec.scripts?.[mapped.scriptId]?.mutates === true
+        ? { ...mapped, confirm: true }
+        : mapped
     }
-    return step
+    if (mapped.type === 'runTransaction' || mapped.type === 'writeTag') {
+      return { ...mapped, confirm: true }
+    }
+    return mapped
   })
 }
 
 function stripMutatingSteps(actions: readonly StackAction[], spec: StackSpec): StackAction[] {
-  const safe: StackAction[] = []
-  for (const step of actions) {
-    if (step.type === 'callOrchestration') {
-      if (spec.orchestrations[step.binding]?.mode === 'mutation') {
-        continue
-      }
-      safe.push(
-        step.onSuccess ? { ...step, onSuccess: stripMutatingSteps(step.onSuccess, spec) } : step,
-      )
-      continue
-    }
-    if (step.type === 'runScript' && spec.scripts?.[step.scriptId]?.mutates === true) {
-      continue
-    }
-    safe.push(step)
-  }
-  return safe
+  return projectReadOnlyActions(spec, actions)
 }
 
 function findQuickFixForMissingConfirm(
@@ -1109,29 +1099,33 @@ export type ResourceUsageTarget =
   | { readonly kind: 'stateKey'; readonly stateKey: string }
 
 function actionListUsesBinding(actions: readonly StackAction[] | undefined, key: string): boolean {
-  for (const step of actions ?? []) {
-    if (step.type === 'callOrchestration') {
-      if (step.binding === key || actionListUsesBinding(step.onSuccess, key)) {
-        return true
-      }
+  let found = false
+  walkActionTree(actions, (step) => {
+    if (
+      (step.type === 'callOrchestration' && step.binding === key) ||
+      (step.type === 'printLabel' && step.binding === key)
+    ) {
+      found = true
+      return false
     }
-  }
-  return false
+    return undefined
+  })
+  return found
 }
 
 function actionListUsesScript(
   actions: readonly StackAction[] | undefined,
   scriptId: string,
 ): boolean {
-  for (const step of actions ?? []) {
+  let found = false
+  walkActionTree(actions, (step) => {
     if (step.type === 'runScript' && step.scriptId === scriptId) {
-      return true
+      found = true
+      return false
     }
-    if (step.type === 'callOrchestration' && actionListUsesScript(step.onSuccess, scriptId)) {
-      return true
-    }
-  }
-  return false
+    return undefined
+  })
+  return found
 }
 
 function stringReferencesStateKey(text: string, stateKey: string): boolean {

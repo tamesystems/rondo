@@ -1,4 +1,5 @@
-import { extractTemplateRefs } from './binding-refs.ts'
+import { walkActionTree } from './action-descriptors.ts'
+import { extractBindingExprRefs } from './binding-refs.ts'
 import { getBlockChildLists } from './block-descriptors.ts'
 import type { BindingExpr, StackAction, StackBlock, StackCard, StackSpec } from './spec.ts'
 import type { StackSelection } from './stack-patch.ts'
@@ -115,37 +116,30 @@ function recordOrchUse(
   addUniqueRef(list, { label, selection, role: 'reader' })
 }
 
-function visitTemplateTokens(
-  collector: Collector,
-  template: string,
-  label: string,
-  selection: StackSelection,
-): void {
-  for (const ref of extractTemplateRefs(template)) {
-    if (ref.kind === 'state') {
-      recordStateRead(collector, ref.path, label, selection)
-    }
-  }
-}
-
 function visitBindingExpr(
   collector: Collector,
   expr: BindingExpr | undefined,
   label: string,
   selection: StackSelection,
 ): void {
-  if (expr === undefined || expr === null || typeof expr !== 'object') {
+  for (const ref of extractBindingExprRefs(expr)) {
+    if (ref.kind === 'state') {
+      recordStateRead(collector, ref.path, label, selection)
+    }
+  }
+}
+
+function visitActionInputs(
+  collector: Collector,
+  inputs: Readonly<Record<string, BindingExpr>> | undefined,
+  label: string,
+  selection: StackSelection,
+): void {
+  if (inputs === undefined) {
     return
   }
-  if ('$state' in expr) {
-    recordStateRead(collector, expr.$state, label, selection)
-  } else if ('$count' in expr) {
-    recordStateRead(collector, expr.$count, label, selection)
-  } else if ('$template' in expr) {
-    visitTemplateTokens(collector, expr.$template, label, selection)
-  } else if ('$cond' in expr) {
-    visitBindingExpr(collector, expr.whenTrue, label, selection)
-    visitBindingExpr(collector, expr.whenFalse, label, selection)
+  for (const expr of Object.values(inputs)) {
+    visitBindingExpr(collector, expr, label, selection)
   }
 }
 
@@ -155,33 +149,31 @@ function visitActions(
   label: string,
   selection: StackSelection,
 ): void {
-  if (actions === undefined) {
-    return
-  }
-  for (const action of actions) {
+  walkActionTree(actions, (action) => {
     if (action.type === 'setState') {
       recordStateWrite(collector, action.key, label, selection)
       visitBindingExpr(collector, action.value, label, selection)
     } else if (action.type === 'callOrchestration') {
       recordOrchUse(collector, action.binding, label, selection)
-      for (const expr of Object.values(action.inputs)) {
-        visitBindingExpr(collector, expr, label, selection)
-      }
+      visitActionInputs(collector, action.inputs, label, selection)
+      visitActionInputs(collector, action.repeatingInputs, label, selection)
       if (action.repeatingRowsPath) {
         recordStateRead(collector, action.repeatingRowsPath, label, selection)
       }
       if (action.targetStateKey) {
         recordStateWrite(collector, action.targetStateKey, label, selection)
       }
-      visitActions(collector, action.onSuccess, label, selection)
-    } else if (action.type === 'openE1App' && action.params) {
-      for (const expr of Object.values(action.params)) {
-        visitBindingExpr(collector, expr, label, selection)
-      }
+    } else if (action.type === 'openE1App') {
+      visitActionInputs(collector, action.params, label, selection)
     } else if (action.type === 'writeTag') {
       visitBindingExpr(collector, action.value, label, selection)
+    } else if (action.type === 'printLabel') {
+      if (action.binding) {
+        recordOrchUse(collector, action.binding, label, selection)
+      }
+      visitActionInputs(collector, action.inputs, label, selection)
     }
-  }
+  })
 }
 
 function visitFormBlock(

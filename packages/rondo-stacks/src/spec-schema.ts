@@ -134,6 +134,65 @@ export function generateStackSpecJsonSchema(): Readonly<Record<string, unknown>>
     },
     $defs: {
       StackBlockKind: { enum: [...STACK_BLOCK_KINDS] },
+      StackMeta: {
+        type: 'object',
+        required: ['id', 'title'],
+        properties: {
+          id: { type: 'string', minLength: 1 },
+          title: { type: 'string', minLength: 1 },
+          subtitle: { type: 'string' },
+          description: { type: 'string' },
+          docUrl: { type: 'string' },
+          navigation: { enum: ['tabs', 'stepper'] },
+          printable: { type: 'boolean' },
+          emailBinding: { type: 'string' },
+          targets: { type: 'array', items: { enum: ['e1', 'android', 'ios', 'ignition'] } },
+          translations: { type: 'object' },
+          watchlistAlerts: { type: 'array', items: { type: 'object' } },
+        },
+      },
+      OrchestrationBinding: {
+        type: 'object',
+        required: ['name', 'label', 'mode', 'inputFormat'],
+        properties: {
+          name: { type: 'string', minLength: 1 },
+          label: { type: 'string', minLength: 1 },
+          mode: { enum: ['query', 'mutation'] },
+          inputFormat: { enum: ['inputs', 'generic', 'repeating'] },
+          resultPath: { type: 'string' },
+          confirmMessage: { type: 'string' },
+          offlineQueueable: { type: 'boolean' },
+          dataService: { type: 'object' },
+          formService: { type: 'object' },
+          reconcile: { type: 'object' },
+          declaredInputs: { type: 'array', items: { type: 'object' } },
+          declaredOutputs: { type: 'array', items: { type: 'object' } },
+        },
+      },
+      StackCard: {
+        type: 'object',
+        required: ['id', 'title', 'blocks'],
+        properties: {
+          id: { type: 'string', minLength: 1 },
+          title: { type: 'string', minLength: 1 },
+          description: { type: 'string' },
+          guard: { type: 'object' },
+          onEnter: { type: 'array', items: { type: 'object' } },
+          refreshSeconds: { type: 'number' },
+          speakOnEnter: { type: 'string' },
+          blocks: {
+            type: 'array',
+            items: {
+              type: 'object',
+              required: ['kind', 'id'],
+              properties: {
+                kind: { $ref: '#/$defs/StackBlockKind' },
+                id: { type: 'string', minLength: 1 },
+              },
+            },
+          },
+        },
+      },
     },
   }
 }

@@ -1,4 +1,6 @@
-import type { BindingExpr } from './spec.ts'
+import { assertNever } from '@tamesystems/rondo-host'
+
+import type { BindingExpr, PredicateExpr } from './spec.ts'
 
 // Single shared tokenizer and classifier for `{{...}}` template tokens and declarative
 // `BindingExpr` references. Used across runtime evaluation (`eval.ts`), static data-flow
@@ -97,7 +99,36 @@ function extractSimpleObjectExprRef(
   return undefined
 }
 
-/** Extracts normalized references from any `BindingExpr` (including nested `$cond` branches). */
+/** Extracts normalized references from any `PredicateExpr` (recursing into `and`/`or`/`not` and operands). */
+export function extractPredicateExprRefs(
+  pred: PredicateExpr | undefined,
+): readonly TemplateTokenRef[] {
+  if (pred === undefined) {
+    return []
+  }
+  if ('clauses' in pred) {
+    return pred.clauses.flatMap((child) => extractPredicateExprRefs(child))
+  }
+  if ('clause' in pred) {
+    return extractPredicateExprRefs(pred.clause)
+  }
+  if ('left' in pred) {
+    return [...extractBindingExprRefs(pred.left), ...extractBindingExprRefs(pred.right)]
+  }
+  if ('value' in pred) {
+    return extractBindingExprRefs(pred.value)
+  }
+  switch (pred.op) {
+    case 'tagGood':
+      return [{ kind: 'tag', key: pred.tag }]
+    case 'hasRole':
+      return []
+    default:
+      return assertNever(pred)
+  }
+}
+
+/** Extracts normalized references from any `BindingExpr` (including `$cond` predicates and branches). */
 export function extractBindingExprRefs(expr: BindingExpr | undefined): readonly TemplateTokenRef[] {
   if (expr === undefined || expr === null) {
     return []
@@ -116,7 +147,11 @@ export function extractBindingExprRefs(expr: BindingExpr | undefined): readonly 
     return extractTemplateRefs(expr.$template)
   }
   if ('$cond' in expr) {
-    return [...extractBindingExprRefs(expr.whenTrue), ...extractBindingExprRefs(expr.whenFalse)]
+    return [
+      ...extractPredicateExprRefs(expr.$cond),
+      ...extractBindingExprRefs(expr.whenTrue),
+      ...extractBindingExprRefs(expr.whenFalse),
+    ]
   }
   return []
 }

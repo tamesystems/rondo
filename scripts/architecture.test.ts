@@ -117,6 +117,7 @@ const PURE_ORCHESTRATOR_FILES: ReadonlySet<string> = new Set([
 
 const PURE_STACK_FILES: ReadonlySet<string> = new Set([
   'packages/rondo-stacks/src/core.ts',
+  'packages/rondo-stacks/src/action-descriptors.ts',
   'packages/rondo-stacks/src/binding-refs.ts',
   'packages/rondo-stacks/src/block-descriptors.ts',
   'packages/rondo-stacks/src/catalog-prompt.ts',
@@ -618,7 +619,6 @@ const BLOCK_TREE_ALLOWED_FILES: ReadonlySet<string> = new Set([
   'packages/rondo-stacks/src/spec.ts',
   'packages/rondo-stacks/src/StackBlocks.tsx',
   'packages/rondo-ui-native/src/NativeStackBlocks.tsx',
-  'packages/rondo-stacks/src/stack-patch.ts',
 ])
 
 const TEMPLATE_REGEX_ALLOWED_FILES: ReadonlySet<string> = new Set([

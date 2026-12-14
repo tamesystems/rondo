@@ -3,6 +3,8 @@ import { assertNever } from '@tamesystems/rondo-host'
 import {
   blockContainsDescendantId,
   findBlockInTree,
+  hasBlockChildSlot,
+  insertBlockIntoContainerSlot,
   mapBlockChildLists,
 } from './block-descriptors.ts'
 import { hasLintErrors, lintStackSpec, type LintFinding } from './lint.ts'
@@ -379,19 +381,7 @@ function appendBlockToParent(
   pane: 'left' | 'right' | undefined,
   inserted: StackBlock,
 ): StackBlock[] {
-  return blocks.map((block) => {
-    if (block.id === parentBlockId) {
-      if (block.kind === 'section') {
-        return { ...block, blocks: [...block.blocks, inserted] }
-      }
-      if (block.kind === 'split') {
-        return pane === 'right'
-          ? { ...block, right: [...block.right, inserted] }
-          : { ...block, left: [...block.left, inserted] }
-      }
-    }
-    return mapChildLists(block, (list) => appendBlockToParent(list, parentBlockId, pane, inserted))
-  })
+  return insertBlockIntoContainerSlot(blocks, parentBlockId, inserted, pane)
 }
 
 function insertBlockIntoSection(
@@ -400,14 +390,7 @@ function insertBlockIntoSection(
   inserted: StackBlock,
   toIndex: number,
 ): StackBlock[] {
-  return blocks.map((block) => {
-    if (block.kind === 'section' && block.id === sectionId) {
-      return { ...block, blocks: insertAtIndex(block.blocks, inserted, toIndex) }
-    }
-    return mapChildLists(block, (list) =>
-      insertBlockIntoSection(list, sectionId, inserted, toIndex),
-    )
-  })
+  return insertBlockIntoContainerSlot(blocks, sectionId, inserted, 'blocks', toIndex)
 }
 
 function blockContainsDescendant(block: StackBlock, descendantId: string): boolean {
@@ -433,7 +416,7 @@ function validateMoveBlockToContainer(
     return [`Cannot move block "${patch.blockId}" into itself or one of its nested blocks.`]
   }
   const dest = findBlockInTree(card.blocks, patch.toSectionId)
-  if (dest === undefined || dest.kind !== 'section') {
+  if (dest === undefined || !hasBlockChildSlot(dest, 'blocks')) {
     return [`Destination section "${patch.toSectionId}" was not found on card "${patch.cardId}".`]
   }
   return []
@@ -454,7 +437,7 @@ function moveBlockAcrossTree(
       return [...blocks]
     }
     const dest = findBlockInTree(blocks, toSectionId)
-    if (dest === undefined || dest.kind !== 'section') {
+    if (dest === undefined || !hasBlockChildSlot(dest, 'blocks')) {
       return [...blocks]
     }
   }

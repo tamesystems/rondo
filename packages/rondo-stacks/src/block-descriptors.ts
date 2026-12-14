@@ -14,6 +14,15 @@ export interface StackBlockDescriptor {
   readonly kind: StackBlock['kind']
   readonly childSlots: readonly string[]
   readonly promptSpec: string
+  /**
+   * Optional custom child-slot accessor for containers whose child arrays are not direct
+   * top-level array properties (for example nested `tabs[].blocks` panes).
+   */
+  readonly getChildLists?: (block: StackBlock) => readonly BlockChildSlot[]
+  readonly mapChildLists?: (
+    block: StackBlock,
+    mapper: (blocks: readonly StackBlock[], slot: string) => readonly StackBlock[],
+  ) => StackBlock
 }
 
 export const STACK_BLOCK_DESCRIPTORS: Readonly<Record<StackBlock['kind'], StackBlockDescriptor>> = {
@@ -108,7 +117,11 @@ export const BLOCK_CHILD_SLOTS: Readonly<Record<StackBlock['kind'], readonly str
 
 /** Returns all nested child block lists owned by a container block, preserving deterministic slot order. */
 export function getBlockChildLists(block: StackBlock): readonly BlockChildSlot[] {
-  const slots = BLOCK_CHILD_SLOTS[block.kind]
+  const desc = STACK_BLOCK_DESCRIPTORS[block.kind]
+  if (desc.getChildLists !== undefined) {
+    return desc.getChildLists(block)
+  }
+  const slots = desc.childSlots
   if (slots.length === 0) {
     return []
   }
@@ -128,7 +141,11 @@ export function mapBlockChildLists(
   block: StackBlock,
   mapper: (blocks: readonly StackBlock[], slot: string) => readonly StackBlock[],
 ): StackBlock {
-  const slots = BLOCK_CHILD_SLOTS[block.kind]
+  const desc = STACK_BLOCK_DESCRIPTORS[block.kind]
+  if (desc.mapChildLists !== undefined) {
+    return desc.mapChildLists(block, mapper)
+  }
+  const slots = desc.childSlots
   if (slots.length === 0) {
     return block
   }
@@ -147,6 +164,85 @@ export function mapBlockChildLists(
     }
   }
   return changed ? ({ ...block, ...updates } as StackBlock) : block
+}
+
+/** Returns true if `block` owns at least one child block slot, or specifically owns `slotKey`. */
+export function hasBlockChildSlot(block: StackBlock, slotKey?: string): boolean {
+  const lists = getBlockChildLists(block)
+  if (slotKey === undefined) {
+    return lists.length > 0
+  }
+  return lists.some((entry) => entry.slot === slotKey)
+}
+
+function insertAtSlotIndex(
+  items: readonly StackBlock[],
+  inserted: StackBlock,
+  toIndex?: number,
+): StackBlock[] {
+  if (toIndex === undefined) {
+    return [...items, inserted]
+  }
+  const clamped = Math.max(0, Math.min(items.length, toIndex))
+  const copy = [...items]
+  copy.splice(clamped, 0, inserted)
+  return copy
+}
+
+/** Inserts `inserted` into a specific child slot of `block` (defaulting to the first slot when omitted). */
+export function insertBlockIntoSlot(
+  block: StackBlock,
+  inserted: StackBlock,
+  slotKey?: string,
+  toIndex?: number,
+): StackBlock {
+  const lists = getBlockChildLists(block)
+  if (lists.length === 0) {
+    return block
+  }
+  const resolvedSlot =
+    slotKey !== undefined && lists.some((entry) => entry.slot === slotKey)
+      ? slotKey
+      : lists[0]?.slot
+  if (resolvedSlot === undefined) {
+    return block
+  }
+  return mapBlockChildLists(block, (list, slot) =>
+    slot === resolvedSlot ? insertAtSlotIndex(list, inserted, toIndex) : list,
+  )
+}
+
+/** Removes any direct child block with `blockId` from a specific slot (or all slots when omitted). */
+export function removeBlockFromSlot(
+  block: StackBlock,
+  blockId: string,
+  slotKey?: string,
+): StackBlock {
+  return mapBlockChildLists(block, (list, slot) => {
+    if (slotKey !== undefined && slot !== slotKey) {
+      return list
+    }
+    const filtered = list.filter((child) => child.id !== blockId)
+    return filtered.length === list.length ? list : filtered
+  })
+}
+
+/** Recursively finds container `parentBlockId` in `blocks` and inserts `inserted` into `slotKey`. */
+export function insertBlockIntoContainerSlot(
+  blocks: readonly StackBlock[],
+  parentBlockId: string,
+  inserted: StackBlock,
+  slotKey?: string,
+  toIndex?: number,
+): StackBlock[] {
+  return blocks.map((block) => {
+    if (block.id === parentBlockId && hasBlockChildSlot(block)) {
+      return insertBlockIntoSlot(block, inserted, slotKey, toIndex)
+    }
+    return mapBlockChildLists(block, (list) =>
+      insertBlockIntoContainerSlot(list, parentBlockId, inserted, slotKey, toIndex),
+    )
+  })
 }
 
 /**
