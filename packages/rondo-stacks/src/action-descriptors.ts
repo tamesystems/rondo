@@ -23,6 +23,7 @@ export const STACK_ACTION_DESCRIPTORS: Readonly<
   Record<StackAction['type'], StackActionDescriptor>
 > = {
   setState: { type: 'setState', childSlots: [], baseEffect: 'pure', validatesForm: false },
+  collection: { type: 'collection', childSlots: [], baseEffect: 'pure', validatesForm: false },
   resetState: { type: 'resetState', childSlots: [], baseEffect: 'pure', validatesForm: false },
   navigate: { type: 'navigate', childSlots: [], baseEffect: 'ui', validatesForm: false },
   closeDrawer: { type: 'closeDrawer', childSlots: [], baseEffect: 'ui', validatesForm: false },

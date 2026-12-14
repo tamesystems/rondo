@@ -744,6 +744,42 @@ function renderRunUbeStepEditor(
   )
 }
 
+function renderCollectionStepEditor(
+  idPrefix: string,
+  step: Extract<StackAction, { type: 'collection' }>,
+  onReplace: (next: StackAction) => void,
+): RemixNode {
+  return (
+    <div mix={stepBody}>
+      <SelectField
+        id={`insp-step-${idPrefix}-coll-op`}
+        label="Collection operation"
+        value={step.op}
+        options={[
+          { value: 'append', label: 'Append row' },
+          { value: 'upsert', label: 'Upsert / merge row' },
+          { value: 'patch', label: 'Patch matching rows' },
+          { value: 'remove', label: 'Remove matching rows' },
+          { value: 'clear', label: 'Clear all rows' },
+        ]}
+        onChange={(op) =>
+          onReplace({
+            ...step,
+            op: op as Extract<StackAction, { type: 'collection' }>['op'],
+          })
+        }
+      />
+      <TextField
+        id={`insp-step-${idPrefix}-coll-target`}
+        label="Target list state key"
+        value={step.target}
+        placeholder="stagedLines"
+        onChange={(target) => onReplace({ ...step, target: target.trim() })}
+      />
+    </div>
+  )
+}
+
 function renderRunTransactionStepEditor(
   idPrefix: string,
   step: Extract<StackAction, { type: 'runTransaction' }>,
@@ -921,6 +957,8 @@ function renderStepBody(options: {
       return renderWriteTagStepEditor(idPrefix, step, env, itemColumns, onReplace)
     case 'runTransaction':
       return renderRunTransactionStepEditor(idPrefix, step, env, onReplace)
+    case 'collection':
+      return renderCollectionStepEditor(idPrefix, step, onReplace)
     default:
       return assertNever(step)
   }
@@ -1123,6 +1161,7 @@ const STEP_TITLE_BUILDERS: {
   runUbe: (step) => `Run UBE ${step.reportName} (${step.reportVersion})`,
   writeTag: (step) => `Write PLC tag (${step.tag})`,
   runTransaction: (step) => `Run transaction (${step.transactionId})`,
+  collection: (step) => `Update list "${step.target}" (${step.op})`,
 }
 
 function stepTitle(step: StackAction): string {

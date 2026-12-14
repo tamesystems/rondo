@@ -22,7 +22,19 @@ import {
   type UbeSubmitResult,
 } from '@tamesystems/rondo-host'
 
-import { findActiveScanField, type ActiveInteractionScope } from './block-viewmodels.ts'
+import {
+  findActiveScanField,
+  toRowRecords,
+  type ActiveInteractionScope,
+} from './block-viewmodels.ts'
+import { applyCollectionAction } from './collections.ts'
+import {
+  clearStackDraftAsync,
+  readStackDraftAsync,
+  writeStackDraftAsync,
+  type StackDraftRecord,
+} from './draft-store.ts'
+import { buildStackScopeKey, resolveStackScope } from './scope-key.ts'
 import {
   clearBulkLedger,
   clearBulkLedgerAsync,
@@ -236,6 +248,9 @@ export interface StackSessionSnapshot {
   readonly activePdfPreview: ActivePdfPreview | undefined
   readonly notice: ExecutionNotice | undefined
   readonly pendingConfirm: PendingConfirmation | undefined
+  readonly pendingDraft: StackDraftRecord | undefined
+  readonly draftRevision: number
+  readonly draftError: string | undefined
   readonly lastRefreshedAt: number | undefined
   readonly editedTableRows: Readonly<Record<string, readonly number[]>>
   readonly dirtyTablePaths: readonly string[]
@@ -269,6 +284,12 @@ export class StackSession {
   #activeSpecId = ''
   #activeUrlSearch: string | undefined
   #activeHostIdentity = ''
+  #branchPlant: string | undefined
+  #activeDraftScopeKey = ''
+  #draftRevision = 0
+  #pendingDraft: StackDraftRecord | undefined
+  #draftError: string | undefined
+  #draftWriteQueue: Promise<void> = Promise.resolve()
   #activeRoles: readonly string[] | undefined
   #currentCardId = ''
   #drawerCardId: string | undefined
@@ -668,6 +689,9 @@ export class StackSession {
       activePdfPreview: this.#activePdfPreview,
       notice: this.#notice,
       pendingConfirm: this.#pendingConfirm,
+      pendingDraft: this.#pendingDraft,
+      draftRevision: this.#draftRevision,
+      draftError: this.#draftError,
       lastRefreshedAt: this.#lastRefreshedAt,
       editedTableRows: Object.fromEntries(
         [...this.#editedTableRows.entries()].map(([path, indices]) => [
@@ -747,6 +771,10 @@ export class StackSession {
     this.#activePdfPreview = undefined
     this.#notice = undefined
     this.#pendingConfirm = undefined
+    this.#activeDraftScopeKey = ''
+    this.#draftRevision = 0
+    this.#pendingDraft = undefined
+    this.#draftError = undefined
     this.#lastRefreshedAt = undefined
     this.#tableBaselines.clear()
     this.#editedTableRows.clear()
@@ -777,6 +805,7 @@ export class StackSession {
       void this.#checkBulkRecovery(specId, expectedEpoch)
       void this.#hydrateOfflineQueue(specId, expectedEpoch)
       this.#startJournalHydration(specId, expectedEpoch)
+      void this.#hydrateDraftForCurrentScope(expectedEpoch)
       this.#triggerOnEnter(this.#spec, this.#currentCardId)
       this.#hydrateCardServices(this.#spec, this.#currentCardId)
       this.#evaluateReactiveResources()
@@ -1718,6 +1747,185 @@ export class StackSession {
     }
   }
 
+  /** Sets the verified EnterpriseOne Branch/Plant (`MCU`) used to scope drafts and offline caches. */
+  setBranchPlant(branchPlant: string | undefined): void {
+    const clean = branchPlant?.trim() || undefined
+    if (this.#branchPlant === clean) {
+      return
+    }
+    this.#branchPlant = clean
+    this.#activeDraftScopeKey = ''
+    this.#draftRevision = 0
+    this.#pendingDraft = undefined
+    this.#draftError = undefined
+    if (this.#spec?.meta.draft !== undefined) {
+      void this.#hydrateDraftForCurrentScope(this.#sessionEpoch)
+    }
+  }
+
+  #resolveActiveDraftScopeKey(): string | undefined {
+    const spec = this.#spec
+    const draft = spec?.meta.draft
+    const e1 = this.#e1
+    if (spec === undefined || draft === undefined || e1 === undefined) {
+      return undefined
+    }
+    const docScope =
+      draft.scopeKey !== undefined ? evaluateText(draft.scopeKey, this.context()).trim() : undefined
+    return buildStackScopeKey(
+      resolveStackScope({
+        environment: e1.user.environment,
+        userId: e1.user.userId,
+        branchPlant: this.#branchPlant,
+        stackId: spec.meta.id,
+        docScope: docScope || undefined,
+      }),
+    )
+  }
+
+  async #hydrateDraftForCurrentScope(expectedEpoch: number): Promise<void> {
+    const draft = this.#spec?.meta.draft
+    const scopeKey = this.#resolveActiveDraftScopeKey()
+    if (draft === undefined || scopeKey === undefined) {
+      return
+    }
+    this.#activeDraftScopeKey = scopeKey
+    const result = await readStackDraftAsync(scopeKey, this.#env)
+    if (
+      this.#disposed ||
+      this.#sessionEpoch !== expectedEpoch ||
+      this.#resolveActiveDraftScopeKey() !== scopeKey
+    ) {
+      return
+    }
+    if (result.status === 'corrupt') {
+      this.#draftError = result.message
+      this.#onChange()
+      return
+    }
+    if (result.status !== 'ready') {
+      return
+    }
+    this.#draftError = undefined
+    if (draft.resume === 'auto') {
+      this.#state = { ...this.#state, ...result.record.values }
+      this.#stateRevision += 1
+      this.#draftRevision = result.record.revision
+      this.#pendingDraft = undefined
+      this.#onChange()
+      this.#evaluateReactiveResources()
+      return
+    }
+    this.#pendingDraft = result.record
+    this.#onChange()
+  }
+
+  /** Applies the pending recovered draft snapshot to session state and adopts its revision. */
+  resumePendingDraft(): void {
+    const draft = this.#pendingDraft
+    if (draft === undefined) {
+      return
+    }
+    this.#state = { ...this.#state, ...draft.values }
+    this.#stateRevision += 1
+    this.#draftRevision = draft.revision
+    this.#pendingDraft = undefined
+    this.#draftError = undefined
+    this.#dirty = true
+    this.#onChange()
+    this.#evaluateReactiveResources()
+  }
+
+  /** Discards a pending recovered draft snapshot and removes it from durable storage. */
+  async discardPendingDraft(): Promise<void> {
+    const scopeKey = this.#pendingDraft?.scopeKey ?? this.#resolveActiveDraftScopeKey()
+    this.#pendingDraft = undefined
+    this.#draftRevision = 0
+    this.#draftError = undefined
+    if (scopeKey !== undefined) {
+      await clearStackDraftAsync(scopeKey, this.#env)
+    }
+    this.#onChange()
+  }
+
+  /** Clears the current scope's persisted draft without resetting unrelated state. */
+  async clearDraft(): Promise<void> {
+    const scopeKey = this.#resolveActiveDraftScopeKey()
+    this.#pendingDraft = undefined
+    this.#draftRevision = 0
+    this.#draftError = undefined
+    if (scopeKey !== undefined) {
+      await clearStackDraftAsync(scopeKey, this.#env)
+    }
+    this.#onChange()
+  }
+
+  #scheduleDraftPersist(changedKey?: string): void {
+    const spec = this.#spec
+    const draft = spec?.meta.draft
+    if (spec === undefined || draft === undefined) {
+      return
+    }
+    const scopeKey = this.#resolveActiveDraftScopeKey()
+    if (scopeKey === undefined) {
+      return
+    }
+    if (scopeKey !== this.#activeDraftScopeKey) {
+      this.#activeDraftScopeKey = scopeKey
+      this.#draftRevision = 0
+      this.#pendingDraft = undefined
+      this.#draftError = undefined
+      void this.#hydrateDraftForCurrentScope(this.#sessionEpoch)
+      return
+    }
+    if (changedKey !== undefined && !draft.keys.includes(changedKey)) {
+      return
+    }
+    if (this.#pendingDraft !== undefined) {
+      return
+    }
+    const values: Record<string, unknown> = {}
+    for (const key of draft.keys) {
+      if (key in this.#state) {
+        values[key] = this.#state[key]
+      }
+    }
+    const expectedEpoch = this.#sessionEpoch
+    this.#draftWriteQueue = this.#draftWriteQueue.then(async () => {
+      if (
+        this.#disposed ||
+        this.#sessionEpoch !== expectedEpoch ||
+        this.#activeDraftScopeKey !== scopeKey
+      ) {
+        return
+      }
+      const res = await writeStackDraftAsync({
+        scopeKey,
+        stackId: spec.meta.id,
+        values,
+        expectedRevision: this.#draftRevision,
+        revisioned: draft.revisioned,
+        maxBytes: draft.maxBytes,
+        env: this.#env,
+      })
+      if (this.#disposed || this.#sessionEpoch !== expectedEpoch) {
+        return
+      }
+      if (res.ok) {
+        this.#draftRevision = res.record.revision
+        this.#draftError = undefined
+      } else {
+        this.#draftError = res.message
+        this.#onChange()
+      }
+    })
+  }
+
+  /** Resolves when all queued draft persistence writes have completed. */
+  async flushDraftWrites(): Promise<void> {
+    await this.#draftWriteQueue
+  }
+
   /** Returns the currently active card, drawer, and in-card tab scope owned by this session. */
   get activeScope(): ActiveInteractionScope {
     return {
@@ -1875,6 +2083,7 @@ export class StackSession {
     if (!key.startsWith('__')) {
       this.#stateRevision += 1
       this.#dirty = true
+      this.#scheduleDraftPersist(key)
     }
     if (key in this.#fieldErrors) {
       const nextErrors = { ...this.#fieldErrors }
@@ -1979,6 +2188,7 @@ export class StackSession {
     this.#state = { ...this.#state, [rowsPath]: nextRows }
     this.#stateRevision += 1
     this.#dirty = true
+    this.#scheduleDraftPersist(rowsPath)
     this.#onChange()
   }
 
@@ -2037,6 +2247,7 @@ export class StackSession {
     this.#stateRevision += 1
     this.#markEditedRows(rowsPath, [rowIndex])
     this.#dirty = true
+    this.#scheduleDraftPersist(rowsPath)
     this.#onChange()
   }
 
@@ -3474,17 +3685,47 @@ export class StackSession {
     this.#formErrors = []
     this.#notice = undefined
     this.#dirty = false
+    void this.clearDraft()
     this.#onChange()
+  }
+
+  #runCollectionAction(
+    action: Extract<StackAction, { type: 'collection' }>,
+    item?: Record<string, unknown>,
+  ): boolean {
+    const currentRows = toRowRecords(this.#state[action.target])
+    const result = applyCollectionAction(currentRows, action, this.context(item))
+    if (!result.ok) {
+      this.#notice = {
+        status: 'failure',
+        headline: 'Could not update list',
+        guidance: result.error ?? 'Collection update was rejected.',
+      }
+      this.#onChange()
+      return false
+    }
+    if (result.changed) {
+      this.#state = { ...this.#state, [action.target]: [...result.rows] }
+      this.#stateRevision += 1
+      this.#tableBaselines.delete(action.target)
+      this.#editedTableRows.delete(action.target)
+      this.#dirty = true
+      this.#scheduleDraftPersist(action.target)
+      this.#onChange()
+      this.#evaluateReactiveResources()
+    }
+    return true
   }
 
   #isUiStateAction(
     action: StackAction,
   ): action is Extract<
     StackAction,
-    { type: 'setState' | 'resetState' | 'navigate' | 'closeDrawer' }
+    { type: 'setState' | 'collection' | 'resetState' | 'navigate' | 'closeDrawer' }
   > {
     return (
       action.type === 'setState' ||
+      action.type === 'collection' ||
       action.type === 'resetState' ||
       action.type === 'navigate' ||
       action.type === 'closeDrawer'
@@ -3493,12 +3734,18 @@ export class StackSession {
 
   #runUiStateAction(
     spec: StackSpec,
-    action: Extract<StackAction, { type: 'setState' | 'resetState' | 'navigate' | 'closeDrawer' }>,
+    action: Extract<
+      StackAction,
+      { type: 'setState' | 'collection' | 'resetState' | 'navigate' | 'closeDrawer' }
+    >,
     item?: Record<string, unknown>,
   ): boolean {
     if (action.type === 'setState') {
       this.setState(action.key, evaluateExpr(action.value, this.context(item)))
       return true
+    }
+    if (action.type === 'collection') {
+      return this.#runCollectionAction(action, item)
     }
     if (action.type === 'resetState') {
       this.#resetSessionState(spec)

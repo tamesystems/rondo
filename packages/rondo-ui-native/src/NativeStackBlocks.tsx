@@ -100,6 +100,13 @@ export interface NativeBlockCallbacks {
       >)
     | undefined
   readonly onSharePdf?: ((fileName: string, dataUri: string) => void | Promise<void>) | undefined
+  readonly onEditTableRow?:
+    | ((
+        block: Extract<StackBlock, { kind: 'table' }>,
+        rowIndex: number,
+        row: Readonly<Record<string, unknown>>,
+      ) => void)
+    | undefined
 }
 
 function tr(cb: NativeBlockCallbacks, key: string, fallback: string): string {
@@ -570,10 +577,23 @@ function formatTableCol(
 function buildRowActions(
   block: Extract<StackBlock, { kind: 'table' }>,
   row: Readonly<Record<string, unknown>>,
+  originalRowIndex: number,
   rowCtx: EvalContext,
   cb: NativeBlockCallbacks,
 ): readonly RecordRowAction[] {
   const actions: RecordRowAction[] = []
+  const hasEditableCols = block.columns.some(
+    (col) => col.editable === true && col.formula === undefined && col.template === undefined,
+  )
+  if (hasEditableCols && cb.onEditTableRow !== undefined && originalRowIndex >= 0) {
+    actions.push({
+      id: `${block.id}-edit`,
+      label: 'Edit',
+      disabled: cb.busy,
+      variant: 'tonal',
+      onPress: () => cb.onEditTableRow?.(block, originalRowIndex, row),
+    })
+  }
   if (block.rowActions && block.rowActions.length > 0) {
     const disabled =
       cb.busy ||
@@ -611,6 +631,7 @@ function renderTableCardItem(
   cols: HandheldCardFields,
   row: Readonly<Record<string, unknown>>,
   idx: number,
+  originalRowIndex: number,
   ctx: EvalContext,
   cb: NativeBlockCallbacks,
 ): ReactNode {
@@ -627,7 +648,7 @@ function renderTableCardItem(
   return (
     <RecordRow
       key={resolveTableRowIdentityKey(block, row, idx)}
-      actions={buildRowActions(block, row, rowCtx, cb)}
+      actions={buildRowActions(block, row, originalRowIndex, rowCtx, cb)}
       badge={badgeRaw ? { label: badgeRaw, tone: badgeTone } : undefined}
       details={cols.detailCols.slice(0, 4).map((col) => ({
         label: tr(cb, `column.${col.key}.label`, col.label),
@@ -644,14 +665,17 @@ function renderTableCardItem(
 function renderNativeTableBody(options: {
   readonly block: Extract<StackBlock, { kind: 'table' }>
   readonly cols: HandheldCardFields
+  readonly allRows: readonly Readonly<Record<string, unknown>>[]
   readonly rows: readonly Readonly<Record<string, unknown>>[]
   readonly statusVm: ReturnType<typeof resolveTableStatusViewModel>
   readonly ctx: EvalContext
   readonly cb: NativeBlockCallbacks
 }): ReactNode {
-  const { block, cols, rows, statusVm, ctx, cb } = options
+  const { block, cols, allRows, rows, statusVm, ctx, cb } = options
   if (statusVm.status === 'ready') {
-    return rows.map((row, idx) => renderTableCardItem(block, cols, row, idx, ctx, cb))
+    return rows.map((row, idx) =>
+      renderTableCardItem(block, cols, row, idx, allRows.indexOf(row), ctx, cb),
+    )
   }
   if (statusVm.status === 'error') {
     return <Notice message={statusVm.emptyMessage} tone="danger" />
@@ -706,7 +730,15 @@ function renderTableBlock(
           value={view.activeFilterEncoded}
         />
       ) : null}
-      {renderNativeTableBody({ block, cols, rows: view.rows, statusVm: tableStatus, ctx, cb })}
+      {renderNativeTableBody({
+        block,
+        cols,
+        allRows: view.allRows,
+        rows: view.rows,
+        statusVm: tableStatus,
+        ctx,
+        cb,
+      })}
       {cb.session.hasMoreRows(block.rowsPath) ? (
         <NativeButton
           busy={cb.busy}

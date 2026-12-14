@@ -214,6 +214,11 @@ const ACTION_CHILD_WALKERS: {
   runTransaction: (action, trigger, ctx, visitor) => {
     walkStackActions(action.onSuccess, trigger, ctx, visitor)
   },
+  collection: (action, _t, ctx, visitor) => {
+    walkExprRecord(action.values, ctx, visitor)
+    walkPredicateExpr(action.where, ctx, visitor)
+    walkBindingExpr(action.duplicateMessage, ctx, visitor)
+  },
   resetState: () => {},
 }
 

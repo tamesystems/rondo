@@ -30,6 +30,21 @@ export {
   type StoredBlobRecord,
 } from './blob-store.ts'
 export {
+  applyCollectionAction,
+  buildRowIdentityKey,
+  type CollectionAction,
+  type CollectionMutationResult,
+} from './collections.ts'
+export {
+  clearStackDraftAsync,
+  DEFAULT_DRAFT_MAX_BYTES,
+  readStackDraftAsync,
+  writeStackDraftAsync,
+  type DraftReadResult,
+  type DraftWriteResult,
+  type StackDraftRecord,
+} from './draft-store.ts'
+export {
   buildStackScopeKey,
   hasVerifiedBranchPlant,
   matchesStackScope,
@@ -566,6 +581,7 @@ export {
   type StackBlock,
   type StackCard,
   type StackCardGuard,
+  type StackDraftSpec,
   type StackMeta,
   type StackScript,
   type StackSpec,

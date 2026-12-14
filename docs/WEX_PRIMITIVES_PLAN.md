@@ -61,7 +61,7 @@ Land these four targeted rewrites **in order** before Wave 1. Together they eras
 
 Unlocks staged multi-line workflows (`pick-pack`, `purchase-order-receipts`, `inventory-transfer`, `physical-inventory`, `fulfill-iq`, `work-order-completions`, `digital-traveler`).
 
-- [ ] **1.1 Keyed Collection Actions & Revisioned Durable Drafts (`meta.draft`)**
+- [x] **1.1 Keyed Collection Actions & Revisioned Durable Drafts (`meta.draft`)**
   - Add declarative `collection` actions (`append`, `upsert`, `patch`, `remove`, `clear`) keyed by composite `identity` fields (e.g., `['item', 'location', 'lot']`), supporting `onDuplicate: 'reject' | 'merge'`, `max` row cap, and `where` predicates.
   - Add opt-in revisioned draft persistence (`meta.draft: { keys, scopeKey, revisioned: true, resume: 'prompt' | 'auto', maxBytes }`) stored via `StackRuntimeEnv.storage` and scoped by `(env, user, branchPlant, stackId, scopeKey)` — reserving `branchPlant` upfront to prevent later draft-key migrations.
   - Add native form-sheet row editor (`NativeStackBlocks.tsx` / `TaskSheet`) reusing form field specs and validations so handheld operators edit staged rows without losing scroll/tab context.

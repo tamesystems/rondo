@@ -517,6 +517,7 @@ export function RecordRow({
               disabled={act.disabled}
               label={act.label}
               onPress={act.onPress}
+              testID={testID ? `${testID}-action-${act.id}` : undefined}
               variant={act.variant ?? 'tonal'}
             />
           ))}

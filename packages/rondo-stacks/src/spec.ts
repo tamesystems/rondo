@@ -289,6 +289,26 @@ export type StackAction =
       readonly confirm?: boolean | undefined
       readonly onSuccess?: readonly StackAction[] | undefined
     }
+  | {
+      readonly type: 'collection'
+      readonly op: 'append' | 'upsert' | 'patch' | 'remove' | 'clear'
+      /** Target array state key (e.g. `'stagedLines'`). */
+      readonly target: string
+      /** Composite identity fields matching existing rows (e.g. `['item', 'location', 'lot']`). */
+      readonly identity?: readonly string[] | undefined
+      /** Row field values evaluated against the current `EvalContext`. */
+      readonly values?: Readonly<Record<string, BindingExpr>> | undefined
+      /** Optional numeric fields summed with decimal-safe math when merging duplicates. */
+      readonly mergeSumKeys?: readonly string[] | undefined
+      /** Behavior when an `append`/`upsert` matches an existing row by `identity`. */
+      readonly onDuplicate?: 'reject' | 'merge' | undefined
+      /** Optional predicate selecting rows for `patch` or `remove` (`$item` = candidate row). */
+      readonly where?: PredicateExpr | undefined
+      /** Optional maximum row count enforced on `append` / `upsert`. */
+      readonly max?: number | undefined
+      /** Optional message shown when rejected by `onDuplicate: 'reject'`. */
+      readonly duplicateMessage?: BindingExpr | undefined
+    }
   | { readonly type: 'resetState' }
 
 export interface ActionButtonSpec {
@@ -741,6 +761,20 @@ export interface StackCard {
   readonly blocks: readonly StackBlock[]
 }
 
+/** Opt-in revisioned durable draft persistence scoped by `(env, userId, branchPlant, stackId, scopeKey)`. */
+export interface StackDraftSpec {
+  /** State keys saved in the revisioned draft snapshot. */
+  readonly keys: readonly string[]
+  /** Optional expression resolving the active document scope (e.g. `{{state.orderNumber}}`). */
+  readonly scopeKey?: BindingExpr | undefined
+  /** Enforce monotonic draft revisions (defaults to `true`). */
+  readonly revisioned?: boolean | undefined
+  /** How an existing draft is restored on open (`'prompt'` asks operator; `'auto'` restores silently). */
+  readonly resume?: 'prompt' | 'auto' | undefined
+  /** Maximum UTF-8 byte size for a saved draft blob (defaults to 262_144). */
+  readonly maxBytes?: number | undefined
+}
+
 export interface StackMeta {
   readonly id: string
   readonly title: string
@@ -752,6 +786,8 @@ export interface StackMeta {
   readonly emailBinding?: string | undefined
   /** Declared runtime targets for this Stack (defaults to `['e1']` when omitted). */
   readonly targets?: readonly StackTarget[] | undefined
+  /** Optional revisioned durable draft configuration for multi-line staging workflows. */
+  readonly draft?: StackDraftSpec | undefined
   /** Optional localization dictionary keyed by JDE `LNGP` (`S`, `F`, `D`) or BCP-47 locale (`es-MX`). */
   readonly translations?: Readonly<Record<string, Readonly<Record<string, string>>>> | undefined
   /** Optional Watchlist alert rules monitored by the Player notification bell drawer. */
@@ -1050,7 +1086,39 @@ const ACTION_VALIDATORS: Readonly<
       checkActionList(a.onSuccess, `${path}.onSuccess`, errors, depth + 1)
     }
   },
+  collection: (a, path, errors) => checkCollectionAction(a, path, errors),
   resetState: () => {},
+}
+
+const VALID_COLLECTION_OPS: ReadonlySet<string> = new Set([
+  'append',
+  'upsert',
+  'patch',
+  'remove',
+  'clear',
+])
+
+function isNonNegativeInt(val: unknown): boolean {
+  return typeof val === 'number' && Number.isInteger(val) && val >= 0
+}
+
+function checkCollectionAction(a: Record<string, unknown>, path: string, errors: string[]): void {
+  if (typeof a.op !== 'string' || !VALID_COLLECTION_OPS.has(a.op)) {
+    errors.push(`${path}.op must be "append", "upsert", "patch", "remove", or "clear".`)
+  }
+  checkRequiredString(a, 'target', path, errors)
+  if (a.identity !== undefined && !Array.isArray(a.identity)) {
+    errors.push(`${path}.identity must be an array of field keys.`)
+  }
+  if (a.values !== undefined && !isRecord(a.values)) {
+    errors.push(`${path}.values must be an object.`)
+  }
+  if (a.onDuplicate !== undefined && a.onDuplicate !== 'reject' && a.onDuplicate !== 'merge') {
+    errors.push(`${path}.onDuplicate must be "reject" or "merge".`)
+  }
+  if (a.max !== undefined && !isNonNegativeInt(a.max)) {
+    errors.push(`${path}.max must be a non-negative integer.`)
+  }
 }
 
 function checkAction(action: unknown, path: string, errors: string[], depth: number): void {
@@ -1303,6 +1371,33 @@ function checkCard(card: unknown, index: number, errors: string[]): void {
   )
 }
 
+function isNonEmptyStringArray(raw: unknown): boolean {
+  return (
+    Array.isArray(raw) &&
+    raw.length > 0 &&
+    raw.every((k) => typeof k === 'string' && k.trim() !== '')
+  )
+}
+
+function checkDraftSpec(draft: unknown, errors: string[]): void {
+  if (draft === undefined) {
+    return
+  }
+  if (!isRecord(draft)) {
+    errors.push('meta.draft must be an object.')
+    return
+  }
+  if (!isNonEmptyStringArray(draft.keys)) {
+    errors.push('meta.draft.keys must be a non-empty array of state keys.')
+  }
+  if (draft.resume !== undefined && draft.resume !== 'prompt' && draft.resume !== 'auto') {
+    errors.push('meta.draft.resume must be "prompt" or "auto".')
+  }
+  if (draft.maxBytes !== undefined && (!isNonNegativeInt(draft.maxBytes) || draft.maxBytes === 0)) {
+    errors.push('meta.draft.maxBytes must be a positive integer.')
+  }
+}
+
 function checkMeta(meta: unknown, errors: string[]): void {
   if (!isRecord(meta)) {
     errors.push('meta must be an object with id and title.')
@@ -1314,6 +1409,7 @@ function checkMeta(meta: unknown, errors: string[]): void {
   if (typeof meta.title !== 'string' || meta.title.trim() === '') {
     errors.push('meta.title must be a non-empty string.')
   }
+  checkDraftSpec(meta.draft, errors)
 }
 
 function checkOrchestrations(orchestrations: unknown, errors: string[]): void {

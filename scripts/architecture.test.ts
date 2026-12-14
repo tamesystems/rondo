@@ -121,6 +121,8 @@ const PURE_STACK_FILES: ReadonlySet<string> = new Set([
   'packages/rondo-stacks/src/binding-refs.ts',
   'packages/rondo-stacks/src/block-descriptors.ts',
   'packages/rondo-stacks/src/catalog-prompt.ts',
+  'packages/rondo-stacks/src/collections.ts',
+  'packages/rondo-stacks/src/draft-store.ts',
   'packages/rondo-stacks/src/drag-candidates.ts',
   'packages/rondo-stacks/src/stack-patch.ts',
   'packages/rondo-stacks/src/spec.ts',

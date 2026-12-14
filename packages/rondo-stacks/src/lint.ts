@@ -487,6 +487,20 @@ function lintNavigateAction(
   }
 }
 
+function isPureStateAction(
+  action: StackAction,
+): action is Extract<
+  StackAction,
+  { type: 'setState' | 'collection' | 'resetState' | 'closeDrawer' }
+> {
+  return (
+    action.type === 'setState' ||
+    action.type === 'collection' ||
+    action.type === 'resetState' ||
+    action.type === 'closeDrawer'
+  )
+}
+
 function lintSingleAction(
   action: StackAction,
   location: string,
@@ -497,11 +511,10 @@ function lintSingleAction(
     lintDesktopShellAction(action, location, env)
     return
   }
+  if (isPureStateAction(action)) {
+    return
+  }
   switch (action.type) {
-    case 'setState':
-    case 'resetState':
-    case 'closeDrawer':
-      break
     case 'navigate':
       lintNavigateAction(action, location, env)
       break

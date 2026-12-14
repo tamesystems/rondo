@@ -1,5 +1,5 @@
 import { walkActionTree } from './action-descriptors.ts'
-import { extractBindingExprRefs } from './binding-refs.ts'
+import { extractBindingExprRefs, extractPredicateExprRefs } from './binding-refs.ts'
 import { getBlockChildLists } from './block-descriptors.ts'
 import type { BindingExpr, StackAction, StackBlock, StackCard, StackSpec } from './spec.ts'
 import type { StackSelection } from './stack-patch.ts'
@@ -172,6 +172,15 @@ function visitActions(
         recordOrchUse(collector, action.binding, label, selection)
       }
       visitActionInputs(collector, action.inputs, label, selection)
+    } else if (action.type === 'collection') {
+      recordStateWrite(collector, action.target, label, selection)
+      visitActionInputs(collector, action.values, label, selection)
+      visitBindingExpr(collector, action.duplicateMessage, label, selection)
+      for (const ref of extractPredicateExprRefs(action.where)) {
+        if (ref.kind === 'state') {
+          recordStateRead(collector, ref.path, label, selection)
+        }
+      }
     }
   })
 }

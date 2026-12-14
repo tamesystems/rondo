@@ -555,4 +555,87 @@ describe('NativeStackRenderer', () => {
       root.unmount()
     })
   })
+
+  it('opens in-place TaskSheet row editor for editable staged table rows and validates before saving', async () => {
+    let latestState: Readonly<Record<string, unknown>> = {}
+    const tableSpec = makeAndroidWarehouseSpec({
+      initialState: {
+        staged: [{ item: '00500', qty: '2', loc: 'A1' }],
+      },
+      cards: [
+        {
+          id: 'main',
+          title: 'Staged Lines',
+          blocks: [
+            {
+              kind: 'table',
+              id: 't-staged',
+              title: 'Staged Cart',
+              rowsPath: 'staged',
+              allowDeleteRow: true,
+              columns: [
+                { key: 'item', label: 'Item' },
+                {
+                  key: 'qty',
+                  label: 'Quantity',
+                  editable: true,
+                  editType: 'number',
+                  min: 1,
+                  required: true,
+                },
+                { key: 'loc', label: 'Location', editable: true, editType: 'text', required: true },
+              ],
+            },
+          ],
+        },
+      ],
+    })
+    const root = makeRoot()
+    await act(async () => {
+      root.render(
+        <NativeThemeProvider>
+          <NativeStackRenderer
+            enterpriseOne={{ user: { userId: 'WHOP1' }, client: { invoke: async () => ({}) } }}
+            onStateChange={(s) => {
+              latestState = s.state
+            }}
+            runtimeEnv={createMemoryStackRuntimeEnv()}
+            spec={tableSpec}
+          />
+        </NativeThemeProvider>,
+      )
+      await Promise.resolve()
+    })
+
+    // Tap Edit on staged row 0 -> opens TaskSheet in place
+    const editBtn = findByTestId(root, 'table-t-staged-row-0-action-t-staged-edit')
+    expect(editBtn).toBeDefined()
+    await act(async () => {
+      editBtn!.props.onPress()
+    })
+    expect(findByTestId(root, 'native-row-editor-sheet')).toBeDefined()
+
+    // Enter invalid qty 0 (min: 1) -> blocked by validateEditableCell
+    const qtyInput = findByTestId(root, 'row-editor-field-qty')
+    await act(async () => {
+      qtyInput!.props.onChangeText('0')
+    })
+    await act(async () => {
+      findByTestId(root, 'row-editor-save')!.props.onPress()
+    })
+    expect(collectText(root)).toContain('Quantity must be at least 1.')
+
+    // Fix qty to 7 and save -> updates staged row without changing card
+    await act(async () => {
+      findByTestId(root, 'row-editor-field-qty')!.props.onChangeText('7')
+    })
+    await act(async () => {
+      findByTestId(root, 'row-editor-save')!.props.onPress()
+    })
+    expect((latestState.staged as { qty: string }[])[0]?.qty).toBe('7')
+
+    act(() => {
+      root.unmount()
+    })
+  })
 })

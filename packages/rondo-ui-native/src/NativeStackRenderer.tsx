@@ -20,6 +20,7 @@ import {
   type StackTranslator,
 } from '@tamesystems/rondo-stacks/core'
 
+import { NativeRowEditorSheet, type NativeRowEditTarget } from './NativeRowEditorSheet.tsx'
 import { renderNativeBlock, type NativeBlockCallbacks } from './NativeStackBlocks.tsx'
 import {
   FilterBar,
@@ -351,6 +352,39 @@ function renderSessionOverlays(
           tone="warning"
         />
       ) : null}
+      {snap.pendingDraft !== undefined ? (
+        <Notice
+          actions={
+            <FullWidthActions>
+              <NativeButton
+                disabled={snap.busy}
+                fullWidth
+                label="Resume Saved Draft"
+                onPress={() => session.resumePendingDraft()}
+                testID="draft-resume-button"
+                variant="filled"
+              />
+              <NativeButton
+                disabled={snap.busy}
+                fullWidth
+                label="Discard Draft"
+                onPress={() => {
+                  void session.discardPendingDraft()
+                }}
+                testID="draft-discard-button"
+                variant="tonal"
+              />
+            </FullWidthActions>
+          }
+          message={`Saved draft (rev ${snap.pendingDraft.revision}) found for this scope.`}
+          testID="native-pending-draft"
+          title="Saved draft available"
+          tone="info"
+        />
+      ) : null}
+      {snap.draftError !== undefined ? (
+        <Notice message={snap.draftError} testID="native-draft-error" tone="warning" />
+      ) : null}
       {notice ? (
         <Notice
           message={notice.guidance}
@@ -577,6 +611,8 @@ function renderActiveStackFrame(options: {
   readonly onBack: (() => void) | undefined
   readonly confirmDiscardRunId: string | undefined
   readonly onRequestDiscardRun: (runId: string | undefined) => void
+  readonly editRowTarget: NativeRowEditTarget | undefined
+  readonly onCloseRowEditor: () => void
 }): ReactNode {
   const {
     spec,
@@ -593,6 +629,8 @@ function renderActiveStackFrame(options: {
     onBack,
     confirmDiscardRunId,
     onRequestDiscardRun,
+    editRowTarget,
+    onCloseRowEditor,
   } = options
   const activeDesc = activeCard.description
     ? t(`card.${activeCard.id}.description`, activeCard.description)
@@ -644,6 +682,17 @@ function renderActiveStackFrame(options: {
         {drawerCard?.blocks.map((block) => renderNativeBlock(block, ctx, cb))}
       </TaskSheet>
       {renderPdfPreviewSheet(snap.activePdfPreview, session, onSharePdf)}
+      <NativeRowEditorSheet
+        busy={snap.busy}
+        onClose={onCloseRowEditor}
+        onDelete={(block, rowIndex) => session.deleteTableRow(block.rowsPath, rowIndex)}
+        onSave={(block, rowIndex, updates) => {
+          for (const [colKey, value] of Object.entries(updates)) {
+            session.updateTableCell(block.rowsPath, rowIndex, colKey, value)
+          }
+        }}
+        target={editRowTarget}
+      />
     </WorkflowFrame>
   )
 }
@@ -672,6 +721,7 @@ export function NativeStackRenderer({
   const isTablet = controlledTablet ?? width >= 768
   const [, setTick] = useState(0)
   const [confirmDiscardRunId, setConfirmDiscardRunId] = useState<string | undefined>(undefined)
+  const [editRowTarget, setEditRowTarget] = useState<NativeRowEditTarget | undefined>(undefined)
   const session = useMemo(
     () =>
       new StackSession(() => {
@@ -753,6 +803,7 @@ export function NativeStackRenderer({
       onImportSpreadsheet,
       onCapturePhoto,
       onSharePdf,
+      onEditTableRow: (block, rowIndex, row) => setEditRowTarget({ block, rowIndex, row }),
     },
     session,
     t,
@@ -761,6 +812,8 @@ export function NativeStackRenderer({
     onBack,
     confirmDiscardRunId,
     onRequestDiscardRun: setConfirmDiscardRunId,
+    editRowTarget,
+    onCloseRowEditor: () => setEditRowTarget(undefined),
   })
 }
 
