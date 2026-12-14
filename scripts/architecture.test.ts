@@ -17,7 +17,7 @@ import {
 } from '../packages/rondo-ui/src/index.ts'
 import { themes as nativeThemes } from '../packages/rondo-ui-native/src/kento-tokens.ts'
 import { buildNativePalette } from '../packages/rondo-ui-native/src/theme.tsx'
-import { checkTier0Purity, loadTier0Manifest } from './tier0-purity.ts'
+import { checkKernelSourceAst, checkTier0Purity, loadTier0Manifest } from './tier0-purity.ts'
 import { validateEquivalenceProofEntries, type Z3ProofsManifest } from './z3-engine.ts'
 
 const isTest = (file: string) => /(?:\.test|\/testing)\.tsx?$/.test(file)
@@ -124,6 +124,7 @@ const PURE_STACK_FILES: ReadonlySet<string> = new Set([
   'packages/rondo-stacks/src/block-descriptors.ts',
   'packages/rondo-stacks/src/catalog-prompt.ts',
   'packages/rondo-stacks/src/collections.ts',
+  'packages/rondo-stacks/src/collections-decision.ts',
   'packages/rondo-stacks/src/draft-store.ts',
   'packages/rondo-stacks/src/drag-candidates.ts',
   'packages/rondo-stacks/src/stack-patch.ts',
@@ -148,6 +149,7 @@ const PURE_STACK_FILES: ReadonlySet<string> = new Set([
   'packages/rondo-stacks/src/samples.ts',
   'packages/rondo-stacks/src/scan.ts',
   'packages/rondo-stacks/src/scan-match.ts',
+  'packages/rondo-stacks/src/scan-match-decision.ts',
   'packages/rondo-stacks/src/scope-key.ts',
   'packages/rondo-stacks/src/script-runner.ts',
   'packages/rondo-stacks/src/mutation-checkpoint-journal.ts',
@@ -738,6 +740,58 @@ function checkClassificationAuthority(): string[] {
   return failures
 }
 
+function checkPureDecisionSplitAuthority(): string[] {
+  const failures: string[] = []
+  const manifest = loadTier0Manifest()
+  const pureDecisionKernels: readonly {
+    readonly kernel: string
+    readonly allowedImports: ReadonlySet<string>
+    readonly adapter: string
+    readonly requiredCall: string
+    readonly forbiddenInAdapter: readonly string[]
+  }[] = [
+    {
+      kernel: 'packages/rondo-stacks/src/scan-match-decision.ts',
+      allowedImports: new Set(['./values.ts']),
+      adapter: 'packages/rondo-stacks/src/scan-match.ts',
+      requiredCall: 'decideScanMatch(',
+      forbiddenInAdapter: ['normalizeScanToken', 'parseDecimalNumber', 'formatDisplayValue'],
+    },
+    {
+      kernel: 'packages/rondo-stacks/src/collections-decision.ts',
+      allowedImports: new Set(['./identity-key.ts', './values.ts']),
+      adapter: 'packages/rondo-stacks/src/collections.ts',
+      requiredCall: 'decideCollectionAction(',
+      forbiddenInAdapter: ['FORBIDDEN_KEYS', 'decimalAdd', 'parseDecimalNumber', 'mergeRowValues'],
+    },
+  ]
+  for (const spec of pureDecisionKernels) {
+    const kernelSource = readFileSync(spec.kernel, 'utf8')
+    failures.push(...checkKernelSourceAst(spec.kernel, kernelSource, manifest.purityRules))
+    for (const specifier of imports(kernelSource)) {
+      if (!spec.allowedImports.has(specifier)) {
+        failures.push(
+          `${spec.kernel}: pure decide* kernel may only import pure Tier-0 dependencies (got "${specifier}")`,
+        )
+      }
+    }
+    const adapterSource = readFileSync(spec.adapter, 'utf8')
+    if (!adapterSource.includes(spec.requiredCall)) {
+      failures.push(
+        `${spec.adapter}: resolve* adapter must delegate decisions to ${spec.requiredCall}`,
+      )
+    }
+    for (const forbidden of spec.forbiddenInAdapter) {
+      if (adapterSource.includes(forbidden)) {
+        failures.push(
+          `${spec.adapter}: decision helper "${forbidden}" belongs exclusively in ${spec.kernel}`,
+        )
+      }
+    }
+  }
+  return failures
+}
+
 const ADHOC_TOGGLE_OR_TAB_RATCHET: Readonly<Record<string, number>> = {
   'apps/player/app/player/App.tsx': 1,
   'apps/studio/app/stacks/App.tsx': 3,
@@ -877,11 +931,12 @@ describe('architectural boundaries', () => {
   it('derives all rondo-ui and rondo-ui-native token scales directly from Kento outputs', () => {
     expect(checkKentoTokenProvenance()).toEqual([])
   })
-  it('centralizes StackBlock container traversal in block-descriptors.ts, {{...}} tokenization in binding-refs.ts, strict row identity keys in identity-key.ts, and JDE classification in @tamesystems/jde-wire', () => {
+  it('centralizes StackBlock container traversal in block-descriptors.ts, {{...}} tokenization in binding-refs.ts, strict row identity keys in identity-key.ts, JDE classification in @tamesystems/jde-wire, and pure decide* kernels in scan-match-decision.ts / collections-decision.ts', () => {
     expect(checkBlockTreeAuthority()).toEqual([])
     expect(checkTemplateTokenizerAuthority()).toEqual([])
     expect(checkIdentityKeyAuthority()).toEqual([])
     expect(checkClassificationAuthority()).toEqual([])
+    expect(checkPureDecisionSplitAuthority()).toEqual([])
   })
   it('enforces the measured ratchet on ad-hoc aria-pressed and role="tab" controls outside @tamesystems/rondo-ui', () => {
     expect(checkAdhocToggleOrTabRatchet()).toEqual([])

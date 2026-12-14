@@ -1,31 +1,29 @@
+import { evaluatePredicate, evaluateText, readPath, type EvalContext } from './eval.ts'
 import {
-  evaluatePredicate,
-  evaluateText,
-  formatDisplayValue,
-  readPath,
-  type EvalContext,
-} from './eval.ts'
+  decideScanMatch,
+  type ResolvedPackConversionEntry,
+  type ResolvedScanCandidateRow,
+  type ResolvedScanKeyValue,
+  type ResolvedScanMatchInput,
+  type ScanMatchResult,
+} from './scan-match-decision.ts'
 import type { StackAction } from './spec.ts'
-import { parseDecimalNumber } from './values.ts'
 
-// Pure context-aware scan-to-line matcher (`scanMatch`) supporting multi-key barcode lookup,
-// optional pack/UPC conversion tables, row filter predicates, and `first` vs `unique` pick rules.
+export {
+  decideScanMatch,
+  type ResolvedPackConversionEntry,
+  type ResolvedScanCandidateRow,
+  type ResolvedScanKeyValue,
+  type ResolvedScanMatchInput,
+  type ScanMatchResult,
+}
+
+// Expression-evaluating `resolve*` adapter for `scanMatch` actions.
+// Resolves state paths, text bindings, and `where` predicates via `./eval.ts`, then delegates
+// all barcode normalization, pack conversion, pick-uniqueness, and quantity decisions to
+// the pure Tier-0 kernel `decideScanMatch` (`./scan-match-decision.ts`).
 
 export type ScanMatchAction = Extract<StackAction, { type: 'scanMatch' }>
-
-export type ScanMatchResult =
-  | {
-      readonly status: 'matched'
-      readonly row: Readonly<Record<string, unknown>>
-      readonly matchedKey: string
-      readonly resolvedBarcode: string
-      readonly quantity?: number | undefined
-    }
-  | {
-      readonly status: 'noMatch' | 'ambiguous'
-      readonly reason: string
-      readonly matchCount: number
-    }
 
 function toRecordRows(raw: unknown): readonly Readonly<Record<string, unknown>>[] {
   if (!Array.isArray(raw)) {
@@ -37,79 +35,47 @@ function toRecordRows(raw: unknown): readonly Readonly<Record<string, unknown>>[
   )
 }
 
-function normalizeScanToken(raw: unknown): string {
-  return formatDisplayValue(raw).trim().toUpperCase()
-}
-
-type PackConversionResult =
-  | {
-      readonly status: 'resolved'
-      readonly lookupValue: string
-      readonly packQty?: number | undefined
-    }
-  | { readonly status: 'ambiguous'; readonly matchCount: number }
-
-function resolvePackConversion(
-  barcode: string,
+function resolvePackEntries(
   action: ScanMatchAction,
   ctx: EvalContext,
-): PackConversionResult {
+): readonly ResolvedPackConversionEntry[] {
   const { packTablePath, packBarcodeKey, packItemKey, packQtyKey } = action
   if (!packTablePath || !packBarcodeKey || !packItemKey) {
-    return { status: 'resolved', lookupValue: barcode }
+    return []
   }
-  const needle = normalizeScanToken(barcode)
-  const packs = toRecordRows(readPath(ctx.state, packTablePath))
-  const hits = packs.filter((pack) => normalizeScanToken(readPath(pack, packBarcodeKey)) === needle)
-  const hit = hits[0]
-  if (hit === undefined) {
-    return { status: 'resolved', lookupValue: barcode }
-  }
-  if (action.pick === 'unique' && hits.length > 1) {
-    return { status: 'ambiguous', matchCount: hits.length }
-  }
-  const mappedItem = formatDisplayValue(readPath(hit, packItemKey)).trim()
-  const packQty = packQtyKey
-    ? parseDecimalNumber(readPath(hit, packQtyKey), { allowCurrencyAndCommas: true })
-    : undefined
-  return {
-    status: 'resolved',
-    lookupValue: mappedItem !== '' ? mappedItem : barcode,
-    packQty,
-  }
+  return toRecordRows(readPath(ctx.state, packTablePath)).map((pack) => ({
+    barcode: readPath(pack, packBarcodeKey),
+    item: readPath(pack, packItemKey),
+    quantity: packQtyKey ? readPath(pack, packQtyKey) : undefined,
+  }))
 }
 
-function findMatchingKey(
-  row: Readonly<Record<string, unknown>>,
-  keys: readonly string[],
-  normalizedNeedle: string,
-): string | undefined {
-  for (const key of keys) {
-    if (normalizeScanToken(readPath(row, key)) === normalizedNeedle) {
-      return key
-    }
-  }
-  return undefined
-}
-
-function collectScanMatches(
-  rows: readonly Readonly<Record<string, unknown>>[],
+/** Evaluates `scanMatch` expressions and paths into a pure `ResolvedScanMatchInput`. */
+export function resolveScanMatchInput(
   action: ScanMatchAction,
-  normalizedNeedle: string,
   ctx: EvalContext,
-): readonly { readonly row: Readonly<Record<string, unknown>>; readonly key: string }[] {
-  const matches: { readonly row: Readonly<Record<string, unknown>>; readonly key: string }[] = []
-  for (const row of rows) {
-    const matchedKey = findMatchingKey(row, action.keys, normalizedNeedle)
-    if (matchedKey === undefined) {
-      continue
-    }
-    if (action.where !== undefined && !evaluatePredicate(action.where, { ...ctx, item: row })) {
-      continue
-    }
-    matches.push({ row, key: matchedKey })
+  fallbackBarcode?: string,
+): ResolvedScanMatchInput {
+  const rawBarcode =
+    action.value !== undefined
+      ? evaluateText(action.value, ctx).trim()
+      : (fallbackBarcode?.trim() ?? '')
+  const packEntries = resolvePackEntries(action, ctx)
+  const rows: ResolvedScanCandidateRow[] = toRecordRows(readPath(ctx.state, action.rowsPath)).map(
+    (row) => ({
+      row,
+      keyValues: action.keys.map((key) => ({ key, value: readPath(row, key) })),
+      eligible:
+        action.where === undefined ? true : evaluatePredicate(action.where, { ...ctx, item: row }),
+      quantity: action.quantityFrom !== undefined ? readPath(row, action.quantityFrom) : undefined,
+    }),
+  )
+  return {
+    rawBarcode,
+    pick: action.pick ?? 'first',
+    packEntries,
+    rows,
   }
-  return matches
 }
 
 /** Matches a scanned barcode against loaded rows (and optional pack conversion table) purely. */
@@ -118,54 +84,5 @@ export function evaluateScanMatch(
   ctx: EvalContext,
   fallbackBarcode?: string,
 ): ScanMatchResult {
-  const rawBarcode =
-    action.value !== undefined
-      ? evaluateText(action.value, ctx).trim()
-      : (fallbackBarcode?.trim() ?? '')
-  if (rawBarcode === '') {
-    return { status: 'noMatch', reason: 'Scanned barcode is empty.', matchCount: 0 }
-  }
-  const packConversion = resolvePackConversion(rawBarcode, action, ctx)
-  if (packConversion.status === 'ambiguous') {
-    return {
-      status: 'ambiguous',
-      reason: `Scanned value "${rawBarcode}" matched ${packConversion.matchCount} pack conversions; select the exact line.`,
-      matchCount: packConversion.matchCount,
-    }
-  }
-  const { lookupValue, packQty } = packConversion
-  const matches = collectScanMatches(
-    toRecordRows(readPath(ctx.state, action.rowsPath)),
-    action,
-    normalizeScanToken(lookupValue),
-    ctx,
-  )
-  const winner = matches[0]
-  if (winner === undefined) {
-    return {
-      status: 'noMatch',
-      reason: `No line matched scanned value "${rawBarcode}".`,
-      matchCount: 0,
-    }
-  }
-  if (action.pick === 'unique' && matches.length > 1) {
-    return {
-      status: 'ambiguous',
-      reason: `Scanned value "${rawBarcode}" matched ${matches.length} lines; select the exact line.`,
-      matchCount: matches.length,
-    }
-  }
-  const fromRowQty =
-    packQty === undefined && action.quantityFrom !== undefined
-      ? parseDecimalNumber(readPath(winner.row, action.quantityFrom), {
-          allowCurrencyAndCommas: true,
-        })
-      : undefined
-  return {
-    status: 'matched',
-    row: winner.row,
-    matchedKey: winner.key,
-    resolvedBarcode: lookupValue,
-    quantity: packQty ?? fromRowQty,
-  }
+  return decideScanMatch(resolveScanMatchInput(action, ctx, fallbackBarcode))
 }

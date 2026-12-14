@@ -1,183 +1,91 @@
+import {
+  decideCollectionAction,
+  type CollectionMutationResult,
+  type ResolvedCollectionInput,
+} from './collections-decision.ts'
 import { evaluateExpr, evaluatePredicate, evaluateText, type EvalContext } from './eval.ts'
 import { buildRowIdentityKey } from './identity-key.ts'
-import type { StackAction } from './spec.ts'
-import { decimalAdd, parseDecimalNumber } from './values.ts'
+import type { BindingExpr, StackAction } from './spec.ts'
 
-export { buildRowIdentityKey }
+export {
+  buildRowIdentityKey,
+  decideCollectionAction,
+  type CollectionMutationResult,
+  type ResolvedCollectionInput,
+}
 
-// Pure keyed collection reducer (`append`, `upsert`, `patch`, `remove`, `clear`) for declarative
-// shop-floor staging carts, pick lists, receipts, and cycle counts. Preserves leading zeros on
-// composite identity keys and performs decimal-safe merges without mutating caller arrays.
+// Expression-evaluating `resolve*` adapter for declarative `collection` actions.
+// Evaluates value expressions, duplicate messages, and `where` predicates via `./eval.ts`, then
+// delegates all identity validation, duplicate handling, decimal-safe merges, and row caps to the
+// pure Tier-0 kernel `decideCollectionAction` (`./collections-decision.ts`).
 
 export type CollectionAction = Extract<StackAction, { type: 'collection' }>
 
-export interface CollectionMutationResult {
-  readonly ok: boolean
-  readonly rows: readonly Record<string, unknown>[]
-  readonly changed: boolean
-  readonly matchedIndex?: number | undefined
-  readonly error?: string | undefined
-}
-
-const FORBIDDEN_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype'])
-
 function evaluateRowValues(
-  values: Readonly<Record<string, import('./spec.ts').BindingExpr>> | undefined,
+  values: Readonly<Record<string, BindingExpr>> | undefined,
   ctx: EvalContext,
 ): Record<string, unknown> {
-  const out: Record<string, unknown> = {}
   if (values === undefined) {
-    return out
+    return {}
   }
-  for (const [key, expr] of Object.entries(values)) {
-    if (FORBIDDEN_KEYS.has(key)) {
-      continue
-    }
-    out[key] = evaluateExpr(expr, ctx)
-  }
-  return out
+  return Object.fromEntries(
+    Object.entries(values).map(([key, expr]) => [key, evaluateExpr(expr, ctx)] as const),
+  )
 }
 
-function findMatchingRowIndex(
-  rows: readonly Record<string, unknown>[],
-  identity: readonly string[] | undefined,
-  candidate: Readonly<Record<string, unknown>>,
-): number {
-  if (identity === undefined || identity.length === 0) {
-    return -1
-  }
-  const targetKey = buildRowIdentityKey(candidate, identity)
-  if (targetKey === undefined) {
-    return -1
-  }
-  return rows.findIndex((row) => buildRowIdentityKey(row, identity) === targetKey)
-}
-
-function mergeRowValues(
-  existing: Readonly<Record<string, unknown>>,
-  incoming: Readonly<Record<string, unknown>>,
-  mergeSumKeys: readonly string[] | undefined,
-): Record<string, unknown> {
-  const sumSet = new Set(mergeSumKeys ?? [])
-  const merged: Record<string, unknown> = { ...existing }
-  for (const [key, value] of Object.entries(incoming)) {
-    if (FORBIDDEN_KEYS.has(key)) {
-      continue
-    }
-    if (sumSet.has(key)) {
-      const prevNum = parseDecimalNumber(existing[key]) ?? 0
-      const addNum = parseDecimalNumber(value) ?? 0
-      merged[key] = decimalAdd(prevNum, addNum)
-    } else {
-      merged[key] = value
-    }
-  }
-  return merged
-}
-
-function matchesSelection(
-  row: Readonly<Record<string, unknown>>,
+function resolveCandidate(
   action: CollectionAction,
-  candidate: Readonly<Record<string, unknown>>,
   ctx: EvalContext,
-): boolean {
-  if (action.where !== undefined) {
-    return evaluatePredicate(action.where, { ...ctx, item: row })
-  }
-  if (action.identity !== undefined && action.identity.length > 0) {
-    const targetKey = buildRowIdentityKey(candidate, action.identity)
-    return targetKey !== undefined && buildRowIdentityKey(row, action.identity) === targetKey
-  }
-  return false
+): Readonly<Record<string, unknown>> {
+  return action.values !== undefined && Object.keys(action.values).length > 0
+    ? evaluateRowValues(action.values, ctx)
+    : (ctx.item ?? {})
 }
 
-function validateRequiredIdentity(
-  incoming: Readonly<Record<string, unknown>>,
-  identity: readonly string[] | undefined,
-): string | undefined {
-  if (identity === undefined || identity.length === 0) {
-    return undefined
-  }
-  return buildRowIdentityKey(incoming, identity) === undefined
-    ? `Item is missing required identity field(s): ${identity.join(', ')}.`
-    : undefined
-}
-
-function applyAppendOrUpsert(
+/** Evaluates `collection` action expressions and predicates into a pure `ResolvedCollectionInput`. */
+export function resolveCollectionInput(
   currentRows: readonly Record<string, unknown>[],
   action: CollectionAction,
   ctx: EvalContext,
-): CollectionMutationResult {
-  const incoming = evaluateRowValues(action.values, ctx)
-  const missingIdentityError = validateRequiredIdentity(incoming, action.identity)
-  if (missingIdentityError !== undefined) {
-    return {
-      ok: false,
-      rows: currentRows,
-      changed: false,
-      error: missingIdentityError,
-    }
+): ResolvedCollectionInput {
+  if (action.op === 'clear') {
+    return { op: 'clear' }
   }
-  const matchedIndex = findMatchingRowIndex(currentRows, action.identity, incoming)
-  if (matchedIndex >= 0) {
-    const duplicateMode = action.onDuplicate ?? (action.op === 'upsert' ? 'merge' : 'reject')
-    if (duplicateMode === 'reject') {
-      const customMsg = action.duplicateMessage
+  if (action.op === 'append' || action.op === 'upsert') {
+    return {
+      op: action.op,
+      incoming: evaluateRowValues(action.values, ctx),
+      identity: action.identity,
+      onDuplicate: action.onDuplicate,
+      duplicateMessage: action.duplicateMessage
         ? evaluateText(action.duplicateMessage, ctx).trim()
-        : ''
-      return {
-        ok: false,
-        rows: currentRows,
-        changed: false,
-        matchedIndex,
-        error: customMsg || 'That item is already in the list.',
-      }
+        : undefined,
+      mergeSumKeys: action.mergeSumKeys,
+      max: action.max,
     }
-    const existing = currentRows[matchedIndex] ?? {}
-    const merged = mergeRowValues(existing, incoming, action.mergeSumKeys)
-    const nextRows = currentRows.map((row, idx) => (idx === matchedIndex ? merged : row))
-    return { ok: true, rows: nextRows, changed: true, matchedIndex }
   }
-  if (action.max !== undefined && action.max >= 0 && currentRows.length >= action.max) {
+  const where = action.where
+  const predicateMatches =
+    where !== undefined
+      ? currentRows.map((row) => evaluatePredicate(where, { ...ctx, item: row }))
+      : undefined
+  const candidate = resolveCandidate(action, ctx)
+  if (action.op === 'remove') {
     return {
-      ok: false,
-      rows: currentRows,
-      changed: false,
-      error: `Cannot add more than ${action.max} rows.`,
+      op: 'remove',
+      identity: action.identity,
+      candidate,
+      predicateMatches,
     }
   }
   return {
-    ok: true,
-    rows: [...currentRows, incoming],
-    changed: true,
-    matchedIndex: currentRows.length,
+    op: 'patch',
+    identity: action.identity,
+    candidate,
+    predicateMatches,
+    rowPatches: currentRows.map((row) => evaluateRowValues(action.values, { ...ctx, item: row })),
+    mergeSumKeys: action.mergeSumKeys,
   }
-}
-
-function applyPatchOrRemove(
-  currentRows: readonly Record<string, unknown>[],
-  action: CollectionAction,
-  ctx: EvalContext,
-): CollectionMutationResult {
-  const evaluatedValues = evaluateRowValues(action.values, ctx)
-  const candidate =
-    action.values !== undefined && Object.keys(action.values).length > 0
-      ? evaluatedValues
-      : (ctx.item ?? {})
-  if (action.op === 'remove') {
-    const nextRows = currentRows.filter((row) => !matchesSelection(row, action, candidate, ctx))
-    return { ok: true, rows: nextRows, changed: nextRows.length !== currentRows.length }
-  }
-  let changed = false
-  const nextRows = currentRows.map((row) => {
-    if (!matchesSelection(row, action, candidate, ctx)) {
-      return row
-    }
-    changed = true
-    const patchVals = evaluateRowValues(action.values, { ...ctx, item: row })
-    return mergeRowValues(row, patchVals, action.mergeSumKeys)
-  })
-  return { ok: true, rows: nextRows, changed }
 }
 
 /** Applies a declarative `collection` action (`append`, `upsert`, `patch`, `remove`, `clear`) purely. */
@@ -186,11 +94,5 @@ export function applyCollectionAction(
   action: CollectionAction,
   ctx: EvalContext,
 ): CollectionMutationResult {
-  if (action.op === 'clear') {
-    return { ok: true, rows: [], changed: currentRows.length > 0 }
-  }
-  if (action.op === 'append' || action.op === 'upsert') {
-    return applyAppendOrUpsert(currentRows, action, ctx)
-  }
-  return applyPatchOrRemove(currentRows, action, ctx)
+  return decideCollectionAction(currentRows, resolveCollectionInput(currentRows, action, ctx))
 }

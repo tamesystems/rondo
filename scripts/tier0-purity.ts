@@ -143,7 +143,7 @@ function checkMemberViolation(
   }
 }
 
-function checkKernelSourceAst(
+export function checkKernelSourceAst(
   file: string,
   sourceText: string,
   rules: Tier0Manifest['purityRules'],

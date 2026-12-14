@@ -31,8 +31,11 @@ export {
 } from './blob-store.ts'
 export {
   applyCollectionAction,
+  decideCollectionAction,
+  resolveCollectionInput,
   type CollectionAction,
   type CollectionMutationResult,
+  type ResolvedCollectionInput,
 } from './collections.ts'
 export { buildRowIdentityKey } from './identity-key.ts'
 export {
@@ -561,7 +564,17 @@ export {
   type GeneratedSchemaCard,
   type SchemaCardGeneratorOptions,
 } from './schema-card-generator.ts'
-export { evaluateScanMatch, type ScanMatchAction, type ScanMatchResult } from './scan-match.ts'
+export {
+  decideScanMatch,
+  evaluateScanMatch,
+  resolveScanMatchInput,
+  type ResolvedPackConversionEntry,
+  type ResolvedScanCandidateRow,
+  type ResolvedScanKeyValue,
+  type ResolvedScanMatchInput,
+  type ScanMatchAction,
+  type ScanMatchResult,
+} from './scan-match.ts'
 export {
   classifyScannedBarcode,
   evaluateScanSubmission,
