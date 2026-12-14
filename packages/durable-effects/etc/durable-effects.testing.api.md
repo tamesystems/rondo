@@ -73,6 +73,9 @@ export function createFaultyJournalStore(inner: JournalStore, faults: JournalSto
 export function createMemoryJournalStore(options?: MemoryJournalStoreOptions): MemoryJournalStore;
 
 // @public
+export function createTracingJournalStore(inner: JournalStore, options?: TracingJournalStoreOptions): TracingJournalStore;
+
+// @public
 export type DurabilityTier = "strict" | "best-effort";
 
 // @public
@@ -163,6 +166,44 @@ export interface JournalStoreFaults {
 }
 
 // @public
+export interface JournalTraceEntry {
+    // (undocumented)
+    readonly actor?: string | undefined;
+    // (undocumented)
+    readonly attemptId?: string | undefined;
+    // (undocumented)
+    readonly errorMessage?: string | undefined;
+    // (undocumented)
+    readonly errorName?: string | undefined;
+    // (undocumented)
+    readonly expectedRevision?: string | undefined;
+    // (undocumented)
+    readonly nextRevision?: string | undefined;
+    // (undocumented)
+    readonly op: JournalTraceOperation;
+    // (undocumented)
+    readonly outcome: JournalTraceOutcome;
+    // (undocumented)
+    readonly recordAttemptId?: string | undefined;
+    // (undocumented)
+    readonly recordRevision?: string | undefined;
+    // (undocumented)
+    readonly recordStatus?: JournalRecordStatus | "none" | undefined;
+    // (undocumented)
+    readonly requestedStatus?: EffectOutcome | undefined;
+    // (undocumented)
+    readonly scopeKey: string;
+    // (undocumented)
+    readonly seq: number;
+}
+
+// @public
+export type JournalTraceOperation = "read" | "claim" | "settle" | "clear";
+
+// @public
+export type JournalTraceOutcome = "ok" | "conflict" | "write-error" | "error";
+
+// @public
 export interface MemoryJournalStore extends JournalStore {
     seedRawRecord(scopeKey: string, rawJson: string): void;
     snapshotRaw(scopeKey: string): string | undefined;
@@ -202,6 +243,20 @@ export interface SettleRequest<Output = unknown> {
     readonly stepIndex?: number | undefined;
     // (undocumented)
     readonly steps?: readonly JournalStepRecord[] | undefined;
+}
+
+// @public
+export interface TracingJournalStore extends JournalStore {
+    // (undocumented)
+    clearEvents(): void;
+    // (undocumented)
+    readonly events: readonly JournalTraceEntry[];
+}
+
+// @public
+export interface TracingJournalStoreOptions {
+    readonly actor?: string | undefined;
+    readonly onEvent?: ((entry: JournalTraceEntry) => void) | undefined;
 }
 
 // (No @packageDocumentation comment for this package)

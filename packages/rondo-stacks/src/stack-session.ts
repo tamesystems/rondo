@@ -4938,9 +4938,14 @@ export class StackSession {
     binding: OrchestrationBinding,
     resolvedInputs: Readonly<Record<string, unknown>>,
     inputsSummary: string,
+    myEpoch: number,
+    myRun: number,
   ): Promise<{ readonly ok: true; readonly reply: unknown } | { readonly ok: false }> {
     const startedAt = this.#env.now()
     const invoked = await invokeBinding(e1, binding, resolvedInputs)
+    if (this.#disposed || this.#sessionEpoch !== myEpoch || myRun !== this.#runSeq) {
+      return { ok: false }
+    }
     if (invoked.kind === 'thrown') {
       this.#recordActivity({
         orchestration: binding.name,
@@ -4976,42 +4981,19 @@ export class StackSession {
     return { ok: true, reply: invoked.reply }
   }
 
-  async #runFreshnessCheck(
-    spec: StackSpec,
+  #applyFreshnessResult(
     action: Extract<StackAction, { type: 'freshnessCheck' }>,
-    item?: Record<string, unknown>,
-  ): Promise<boolean> {
-    const binding = spec.orchestrations[action.binding]
-    const e1 = this.#e1
-    if (binding === undefined || binding.mode !== 'query' || e1 === undefined) {
-      return this.#failFreshnessNotice(
-        'Freshness check unavailable — update not sent',
-        'Live JD Edwards verification query is unavailable. Nothing was posted.',
-      )
-    }
-    const ctx = this.context(item)
-    const resolvedInputs = resolveInputs(action.inputs, ctx)
-    const fetched = await this.#fetchFreshnessReply(
-      e1,
-      binding,
-      resolvedInputs,
-      summarizeInputs(resolvedInputs),
-    )
-    if (!fetched.ok) {
-      return false
-    }
-    const extracted = binding.resultPath
-      ? readPath(fetched.reply, binding.resultPath)
-      : fetched.reply
-    const compared = compareRows(
-      extractRowsForCompare(readPath(this.#state, action.stagedRowsPath)),
-      extractRowsForCompare(extracted),
-      {
-        keys: action.keys,
-        expect: action.expect,
-        truncated: isTruncatedJdeReply(fetched.reply),
-      },
-    )
+    binding: OrchestrationBinding,
+    ctx: EvalContext,
+    stagedRows: readonly Readonly<Record<string, unknown>>[],
+    reply: unknown,
+  ): boolean {
+    const extracted = binding.resultPath ? readPath(reply, binding.resultPath) : reply
+    const compared = compareRows(stagedRows, extractRowsForCompare(extracted), {
+      keys: action.keys,
+      expect: action.expect,
+      truncated: isTruncatedJdeReply(reply),
+    })
     if (compared.status !== 'fresh') {
       const custom = action.message !== undefined ? evaluateText(action.message, ctx).trim() : ''
       return this.#failFreshnessNotice(
@@ -5027,6 +5009,49 @@ export class StackSession {
     this.#clearOfflineSnapshotGuard()
     this.#onChange()
     return true
+  }
+
+  async #runFreshnessCheck(
+    spec: StackSpec,
+    action: Extract<StackAction, { type: 'freshnessCheck' }>,
+    item?: Record<string, unknown>,
+  ): Promise<boolean> {
+    const binding = spec.orchestrations[action.binding]
+    const e1 = this.#e1
+    if (this.#disposed || binding === undefined || binding.mode !== 'query' || e1 === undefined) {
+      return this.#failFreshnessNotice(
+        'Freshness check unavailable — update not sent',
+        'Live JD Edwards verification query is unavailable. Nothing was posted.',
+      )
+    }
+    const myEpoch = this.#sessionEpoch
+    const myRun = ++this.#runSeq
+    const ctx = this.context(item)
+    const resolvedInputs = resolveInputs(action.inputs, ctx)
+    const stagedRows = extractRowsForCompare(readPath(this.#state, action.stagedRowsPath))
+    const isCurrent = () =>
+      !this.#disposed && this.#sessionEpoch === myEpoch && myRun === this.#runSeq
+    this.#transitionPhase({ type: 'START_WORK' })
+    this.#onChange()
+    let fetched: { readonly ok: true; readonly reply: unknown } | { readonly ok: false }
+    try {
+      fetched = await this.#fetchFreshnessReply(
+        e1,
+        binding,
+        resolvedInputs,
+        summarizeInputs(resolvedInputs),
+        myEpoch,
+        myRun,
+      )
+    } finally {
+      if (isCurrent()) {
+        this.#finishWorkPhase(false)
+      }
+    }
+    if (!isCurrent() || !fetched.ok) {
+      return false
+    }
+    return this.#applyFreshnessResult(action, binding, ctx, stagedRows, fetched.reply)
   }
 
   async #runSingle(

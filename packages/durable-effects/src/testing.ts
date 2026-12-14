@@ -13,6 +13,7 @@ import {
   serializeCheckedRecord,
 } from './internal-utils.ts'
 import { reconcileAttempt, runDurableEffect } from './kernel.ts'
+import { registerWrappedJournalStore } from './store-identity.ts'
 import {
   decodeJournalRecord,
   type ClaimRequest,
@@ -182,7 +183,7 @@ export function createFaultyJournalStore(
   inner: JournalStore,
   faults: JournalStoreFaults,
 ): JournalStore {
-  return {
+  const wrapper: JournalStore = {
     get durability(): DurabilityTier {
       return faults.durabilityOverride ?? inner.durability
     },
@@ -222,6 +223,223 @@ export function createFaultyJournalStore(
       return await inner.clear(scopeKey, expectedRevision)
     },
   }
+  registerWrappedJournalStore(wrapper, inner)
+  return wrapper
+}
+
+/**
+ * Storage operation kind captured by `createTracingJournalStore`.
+ *
+ * @public
+ */
+export type JournalTraceOperation = 'read' | 'claim' | 'settle' | 'clear'
+
+/**
+ * Outcome classification for one traced `JournalStore` operation.
+ *
+ * @public
+ */
+export type JournalTraceOutcome = 'ok' | 'conflict' | 'write-error' | 'error'
+
+/**
+ * One ordered `JournalStore` operation recorded by `createTracingJournalStore`.
+ *
+ * @public
+ */
+export interface JournalTraceEntry {
+  readonly seq: number
+  readonly op: JournalTraceOperation
+  readonly actor?: string | undefined
+  readonly scopeKey: string
+  readonly attemptId?: string | undefined
+  readonly expectedRevision?: string | undefined
+  readonly nextRevision?: string | undefined
+  readonly requestedStatus?: EffectOutcome | undefined
+  readonly outcome: JournalTraceOutcome
+  readonly recordStatus?: JournalRecordStatus | 'none' | undefined
+  readonly recordAttemptId?: string | undefined
+  readonly recordRevision?: string | undefined
+  readonly errorName?: string | undefined
+  readonly errorMessage?: string | undefined
+}
+
+/**
+ * Options for `createTracingJournalStore`.
+ *
+ * @public
+ */
+export interface TracingJournalStoreOptions {
+  /** Optional actor label (e.g. `'A'`, `'B'`, or a frame `ownerId`) attached to each trace entry. */
+  readonly actor?: string | undefined
+  /** Optional sink invoked synchronously whenever a store operation settles or rejects. */
+  readonly onEvent?: ((entry: JournalTraceEntry) => void) | undefined
+}
+
+/**
+ * `JournalStore` wrapper that records every `read`, `claim`, `settle`, and `clear` call
+ * (including conflicts and injected storage failures) while preserving root store identity
+ * for active-dispatch tracking in `runDurableEffect` and `reconcileAttempt`.
+ *
+ * @public
+ */
+export interface TracingJournalStore extends JournalStore {
+  readonly events: readonly JournalTraceEntry[]
+  clearEvents(): void
+}
+
+function classifyTraceError(caught: unknown): {
+  readonly outcome: Exclude<JournalTraceOutcome, 'ok'>
+  readonly errorName: string
+  readonly errorMessage: string
+} {
+  let outcome: Exclude<JournalTraceOutcome, 'ok'> = 'error'
+  if (isAttemptConflictError(caught)) {
+    outcome = 'conflict'
+  } else if (isCheckpointWriteError(caught)) {
+    outcome = 'write-error'
+  }
+  const errorName = caught instanceof Error ? caught.name : typeof caught
+  const errorMessage = caught instanceof Error ? caught.message : String(caught)
+  return { outcome, errorName, errorMessage }
+}
+
+/**
+ * Wraps any `JournalStore` to trace every durable operation for protocol conformance replay
+ * and multi-worker fault auditing.
+ *
+ * @public
+ */
+export function createTracingJournalStore(
+  inner: JournalStore,
+  options?: TracingJournalStoreOptions,
+): TracingJournalStore {
+  const entries: JournalTraceEntry[] = []
+  let seq = 0
+  const actor = options?.actor
+  const record = (entry: Omit<JournalTraceEntry, 'seq' | 'actor'>): void => {
+    seq += 1
+    const full: JournalTraceEntry = {
+      seq,
+      ...(actor !== undefined ? { actor } : {}),
+      ...entry,
+    }
+    entries.push(full)
+    options?.onEvent?.(full)
+  }
+
+  const wrapper: TracingJournalStore = {
+    get durability(): DurabilityTier {
+      return inner.durability
+    },
+    get events(): readonly JournalTraceEntry[] {
+      return entries
+    },
+    clearEvents(): void {
+      entries.length = 0
+    },
+    async read<Payload = unknown, Output = unknown>(
+      scopeKey: string,
+    ): Promise<JournalRecord<Payload, Output> | null> {
+      try {
+        const found = await inner.read<Payload, Output>(scopeKey)
+        record({
+          op: 'read',
+          scopeKey,
+          outcome: 'ok',
+          recordStatus: found === null ? 'none' : found.status,
+          ...(found !== null
+            ? { recordAttemptId: found.attemptId, recordRevision: found.revision }
+            : {}),
+        })
+        return found
+      } catch (caught: unknown) {
+        record({ op: 'read', scopeKey, ...classifyTraceError(caught) })
+        throw caught
+      }
+    },
+    async claim<Payload = unknown, Output = unknown>(
+      request: ClaimRequest<Payload>,
+    ): Promise<JournalRecord<Payload, Output>> {
+      try {
+        const claimed = await inner.claim<Payload, Output>(request)
+        record({
+          op: 'claim',
+          scopeKey: request.scopeKey,
+          attemptId: request.attemptId,
+          expectedRevision: request.expectedRevision,
+          nextRevision: request.nextRevision,
+          outcome: 'ok',
+          recordStatus: claimed.status,
+          recordAttemptId: claimed.attemptId,
+          recordRevision: claimed.revision,
+        })
+        return claimed
+      } catch (caught: unknown) {
+        record({
+          op: 'claim',
+          scopeKey: request.scopeKey,
+          attemptId: request.attemptId,
+          expectedRevision: request.expectedRevision,
+          nextRevision: request.nextRevision,
+          ...classifyTraceError(caught),
+        })
+        throw caught
+      }
+    },
+    async settle<Payload = unknown, Output = unknown>(
+      request: SettleRequest<Output>,
+    ): Promise<JournalRecord<Payload, Output>> {
+      try {
+        const settled = await inner.settle<Payload, Output>(request)
+        record({
+          op: 'settle',
+          scopeKey: request.scopeKey,
+          attemptId: request.attemptId,
+          expectedRevision: request.expectedRevision,
+          nextRevision: request.nextRevision,
+          requestedStatus: request.status,
+          outcome: 'ok',
+          recordStatus: settled.status,
+          recordAttemptId: settled.attemptId,
+          recordRevision: settled.revision,
+        })
+        return settled
+      } catch (caught: unknown) {
+        record({
+          op: 'settle',
+          scopeKey: request.scopeKey,
+          attemptId: request.attemptId,
+          expectedRevision: request.expectedRevision,
+          nextRevision: request.nextRevision,
+          requestedStatus: request.status,
+          ...classifyTraceError(caught),
+        })
+        throw caught
+      }
+    },
+    async clear(scopeKey: string, expectedRevision: string): Promise<void> {
+      try {
+        await inner.clear(scopeKey, expectedRevision)
+        record({
+          op: 'clear',
+          scopeKey,
+          expectedRevision,
+          outcome: 'ok',
+          recordStatus: 'none',
+        })
+      } catch (caught: unknown) {
+        record({
+          op: 'clear',
+          scopeKey,
+          expectedRevision,
+          ...classifyTraceError(caught),
+        })
+        throw caught
+      }
+    },
+  }
+  registerWrappedJournalStore(wrapper, inner)
+  return wrapper
 }
 
 /**

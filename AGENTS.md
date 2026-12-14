@@ -153,9 +153,10 @@ endings, and tests format numbers in English whatever the machine's locale (`scr
   for full `xstate` v6 (`createMachine`, `createActor`) only when a workflow genuinely needs
   hierarchical/parallel states, timers, or invoked actors.
 - Model-based and property-based tests use `@xstate/test` + `fast-check` (see
-  `packages/rondo-stacks/src/stack-session.model.test.ts`). Formal multi-frame lock/ledger protocol
-  rules live in `docs/models/stacks-bulk-protocol.json` + `stacks-bulk-protocol.rules.json` and run via
-  `pnpm run check:statecharts` (part of `pnpm run verify`).
+  `packages/rondo-stacks/src/stack-session.model.test.ts`). Formal durable claim/settle/reconcile/quarantine
+  protocol rules live in `docs/models/durable-effects-protocol.json` + `durable-effects-protocol.rules.json`
+  (checked via `pnpm run check:statecharts` and replayed against live `durable-effects` + `rondo-stacks`
+  traces via `scripts/protocol-conform.ts` + `.agents/skills/stately/scripts/native-conform.mjs`).
 - Optional dev-only live visualization: set `MBT_VIEWER_URL=http://127.0.0.1:5173` while running
   `.agents/skills/model-based-testing/scripts/coverage-viewer.mjs`, or set `VITE_STATELY_INSPECT_URL`
   during `vp dev` (`stately-inspect.ts` is stripped from production builds via `import.meta.env.DEV`).

@@ -23,9 +23,25 @@
               "guard": "canReconcileAbsent",
               "actions": [{ "type": "reconcileAbsent" }]
             },
+            "RECONCILE_CLEAR_ABSENT_A": {
+              "guard": "canReconcileAbsent",
+              "actions": [{ "type": "clearRecord" }]
+            },
             "RECONCILE_UNKNOWN_A": {
               "guard": "canReconcile",
               "actions": [{ "type": "reconcileUnknown" }]
+            },
+            "QUARANTINE_A": {
+              "guard": "canQuarantine",
+              "actions": [{ "type": "quarantineRecord" }]
+            },
+            "CLEAR_QUARANTINED_A": {
+              "guard": "canClearQuarantined",
+              "actions": [{ "type": "clearRecord" }]
+            },
+            "CLEAR_SETTLED_A": {
+              "guard": "canClearSettled",
+              "actions": [{ "type": "clearRecord" }]
             }
           }
         },
@@ -34,6 +50,11 @@
             "DISPATCH_A": {
               "target": "dispatched",
               "guard": "ownsPendingA"
+            },
+            "ABORT_BEFORE_DISPATCH_A": {
+              "target": "idle",
+              "guard": "ownsPendingA",
+              "actions": [{ "type": "settleRejectedA" }]
             },
             "CRASH_A": {
               "target": "crashed",
@@ -45,32 +66,36 @@
           "on": {
             "SETTLE_CONFIRM_A": {
               "target": "idle",
-              "guard": "ownsPendingA",
+              "guard": "canSettleA",
               "actions": [{ "type": "settleConfirmedA" }]
             },
             "SETTLE_REJECT_A": {
               "target": "idle",
-              "guard": "ownsPendingA",
+              "guard": "canSettleA",
               "actions": [{ "type": "settleRejectedA" }]
             },
             "SETTLE_UNCERTAIN_A": {
               "target": "idle",
-              "guard": "ownsPendingA",
+              "guard": "canSettleA",
               "actions": [{ "type": "settleUncertainA" }]
             },
             "SETTLE_UNCERTAIN_REMOTE_COMMIT_A": {
               "target": "idle",
-              "guard": "ownsPendingA",
+              "guard": "canSettleA",
               "actions": [{ "type": "settleUncertainRemoteCommitA" }]
             },
             "SETTLE_WRITE_FAIL_A": {
               "target": "idle",
-              "guard": "ownsPendingA",
+              "guard": "canSettleA",
               "actions": [{ "type": "settleWriteFailA" }]
             },
             "CRASH_A": {
               "target": "crashed",
               "actions": [{ "type": "crashA" }]
+            },
+            "CRASH_REMOTE_COMMIT_A": {
+              "target": "crashed",
+              "actions": [{ "type": "crashRemoteCommitA" }]
             }
           }
         },
@@ -104,9 +129,25 @@
               "guard": "canReconcileAbsent",
               "actions": [{ "type": "reconcileAbsent" }]
             },
+            "RECONCILE_CLEAR_ABSENT_B": {
+              "guard": "canReconcileAbsent",
+              "actions": [{ "type": "clearRecord" }]
+            },
             "RECONCILE_UNKNOWN_B": {
               "guard": "canReconcile",
               "actions": [{ "type": "reconcileUnknown" }]
+            },
+            "QUARANTINE_B": {
+              "guard": "canQuarantine",
+              "actions": [{ "type": "quarantineRecord" }]
+            },
+            "CLEAR_QUARANTINED_B": {
+              "guard": "canClearQuarantined",
+              "actions": [{ "type": "clearRecord" }]
+            },
+            "CLEAR_SETTLED_B": {
+              "guard": "canClearSettled",
+              "actions": [{ "type": "clearRecord" }]
             }
           }
         },
@@ -115,6 +156,11 @@
             "DISPATCH_B": {
               "target": "dispatched",
               "guard": "ownsPendingB"
+            },
+            "ABORT_BEFORE_DISPATCH_B": {
+              "target": "idle",
+              "guard": "ownsPendingB",
+              "actions": [{ "type": "settleRejectedB" }]
             },
             "CRASH_B": {
               "target": "crashed",
@@ -126,32 +172,36 @@
           "on": {
             "SETTLE_CONFIRM_B": {
               "target": "idle",
-              "guard": "ownsPendingB",
+              "guard": "canSettleB",
               "actions": [{ "type": "settleConfirmedB" }]
             },
             "SETTLE_REJECT_B": {
               "target": "idle",
-              "guard": "ownsPendingB",
+              "guard": "canSettleB",
               "actions": [{ "type": "settleRejectedB" }]
             },
             "SETTLE_UNCERTAIN_B": {
               "target": "idle",
-              "guard": "ownsPendingB",
+              "guard": "canSettleB",
               "actions": [{ "type": "settleUncertainB" }]
             },
             "SETTLE_UNCERTAIN_REMOTE_COMMIT_B": {
               "target": "idle",
-              "guard": "ownsPendingB",
+              "guard": "canSettleB",
               "actions": [{ "type": "settleUncertainRemoteCommitB" }]
             },
             "SETTLE_WRITE_FAIL_B": {
               "target": "idle",
-              "guard": "ownsPendingB",
+              "guard": "canSettleB",
               "actions": [{ "type": "settleWriteFailB" }]
             },
             "CRASH_B": {
               "target": "crashed",
               "actions": [{ "type": "crashB" }]
+            },
+            "CRASH_REMOTE_COMMIT_B": {
+              "target": "crashed",
+              "actions": [{ "type": "crashRemoteCommitB" }]
             }
           }
         },

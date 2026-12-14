@@ -1,26 +1,42 @@
 import { describe, expect, it } from 'vite-plus/test'
 
+import {
+  AttemptConflictError,
+  decodeJournalRecord,
+  type JournalRecord,
+  type JournalStore,
+} from '@tamesystems/durable-effects'
+import {
+  createFaultyJournalStore,
+  createMemoryJournalStore,
+} from '@tamesystems/durable-effects/testing'
 import { OutcomeUnknownError, type OrchestrationClient } from '@tamesystems/rondo-host'
 
 import {
-  readBulkLedger,
+  readMutationCheckpointAsync,
+  resolveMutationCheckpointAsync,
   type StackLockManager,
   type StackRuntimeEnv,
-  type StackStorage,
 } from './bulk-recovery.ts'
-import type { StackSpec, TableBulkActionSpec } from './spec.ts'
+import {
+  bulkLedgerScopeKey,
+  mutationCheckpointScopeKey,
+  type BulkLedgerPayload,
+} from './mutation-checkpoint-journal.ts'
+import type { StackAction, StackSpec, TableBulkActionSpec } from './spec.ts'
 import { StackSession } from './stack-session.ts'
 
-// Deterministic Simulation Testing (DST) harness for E1 Stacks.
-// Single-threaded virtual clock + seeded PRNG + simulated shared Web Locks, sessionStorage (with
-// fault injection), out-of-order AIS network, and abrupt EnterpriseOne iframe unmount/remount.
+// Unified Multi-Frame Deterministic Simulation Testing (DST) harness for Rondo Stacks.
+// Single-threaded virtual clock + seeded PRNG + shared Web Locks + `createFaultyJournalStore`
+// fault injection (claim failures, kill-before-settle, clear failures) + independent remote JDE
+// commit lifetime (mutations may commit remotely even after iframe unmount or lost reply) +
+// freshness-drift and post-unknown reconcile races.
 // Reproduce any failure deterministically with: `SEED=<n> pnpm run sim`
 
 interface Rng {
   next(): number
   int(min: number, maxInclusive: number): number
   chance(probability: number): boolean
-  pick<T>(items: readonly T[]): T
 }
 
 function createPrng(seed: number): Rng {
@@ -35,10 +51,6 @@ function createPrng(seed: number): Rng {
     next,
     int: (min, max) => min + Math.floor(next() * (max - min + 1)),
     chance: (p) => next() < p,
-    pick: <T>(items: readonly T[]) => {
-      const idx = Math.floor(next() * items.length)
-      return items[idx] as T
-    },
   }
 }
 
@@ -83,34 +95,63 @@ class SimClock {
   }
 }
 
-class SimStorage implements StackStorage {
-  readonly #map = new Map<string, string>()
-  readonly #rng: Rng
-  quotaFaultRate = 0.04
-  quotaFaults = 0
+/**
+ * Shared durable backing store modeling persistent browser storage (IndexedDB / SQLite)
+ * accessed by multiple independent iframe JS realms, each wrapped with `createFaultyJournalStore`.
+ */
+class SimDurableJournalCluster {
+  readonly #rawEntries = new Map<string, string>()
+  readonly #chains = new Map<string, Promise<unknown>>()
 
-  constructor(rng: Rng) {
-    this.#rng = rng
+  #serialize<T>(scopeKey: string, work: () => Promise<T>): Promise<T> {
+    const prev = this.#chains.get(scopeKey) ?? Promise.resolve()
+    const next = prev.then(work)
+    const settled = next.then(
+      () => undefined,
+      () => undefined,
+    )
+    this.#chains.set(scopeKey, settled)
+    return next.finally(() => {
+      if (this.#chains.get(scopeKey) === settled) {
+        this.#chains.delete(scopeKey)
+      }
+    })
   }
 
-  getItem(key: string): string | null {
-    return this.#map.get(key) ?? null
+  snapshotRecord<Payload = unknown>(scopeKey: string): JournalRecord<Payload, unknown> | null {
+    const raw = this.#rawEntries.get(scopeKey)
+    return raw === undefined ? null : decodeJournalRecord<Payload, unknown>(scopeKey, raw)
   }
 
-  setItem(key: string, value: string): void {
-    if (this.#rng.chance(this.quotaFaultRate)) {
-      this.quotaFaults += 1
-      throw new Error('QuotaExceededError: simulated storage full')
+  /** Creates an isolated per-frame `JournalStore` handle sharing the same persistent raw entries. */
+  createFrameBaseStore(): JournalStore {
+    const runOp = <T>(
+      scopeKey: string,
+      fn: (store: ReturnType<typeof createMemoryJournalStore>) => Promise<T>,
+    ): Promise<T> =>
+      this.#serialize(scopeKey, async () => {
+        const scratch = createMemoryJournalStore()
+        const before = this.#rawEntries.get(scopeKey)
+        if (before !== undefined) {
+          scratch.seedRawRecord(scopeKey, before)
+        }
+        const result = await fn(scratch)
+        const after = scratch.snapshotRaw(scopeKey)
+        if (after === undefined) {
+          this.#rawEntries.delete(scopeKey)
+        } else {
+          this.#rawEntries.set(scopeKey, after)
+        }
+        return result
+      })
+    return {
+      durability: 'strict',
+      read: (scopeKey) => runOp(scopeKey, (s) => s.read(scopeKey)),
+      claim: (request) => runOp(request.scopeKey, (s) => s.claim(request)),
+      settle: (request) => runOp(request.scopeKey, (s) => s.settle(request)),
+      clear: (scopeKey, expectedRevision) =>
+        runOp(scopeKey, (s) => s.clear(scopeKey, expectedRevision)),
     }
-    this.#map.set(key, value)
-  }
-
-  removeItem(key: string): void {
-    this.#map.delete(key)
-  }
-
-  peek(key: string): string | null {
-    return this.#map.get(key) ?? null
   }
 }
 
@@ -163,15 +204,40 @@ class SimLockHub {
   }
 }
 
+/** Authoritative simulated remote JD Edwards state with independent commit lifetime. */
+class SimRemoteJde {
+  orderStatus = 'OPEN'
+  orderVersion = 1
+  committedBulkCalls = 0
+  committedSingleUpdates = 0
+  remoteCommitsAfterUnmount = 0
+  remoteDriftEvents = 0
+
+  readOrderRows(): readonly Readonly<Record<string, unknown>>[] {
+    return [{ ID: 'O1', STATUS: this.orderStatus, VERSION: String(this.orderVersion) }]
+  }
+
+  commitSingleUpdate(nextStatus: string): void {
+    this.orderStatus = nextStatus
+    this.orderVersion += 1
+    this.committedSingleUpdates += 1
+  }
+
+  driftOrder(): void {
+    this.orderVersion += 1
+    this.remoteDriftEvents += 1
+  }
+}
+
 interface InFlightCall {
   readonly id: number
   readonly ownerId: string
   readonly orchestration: string
   readonly rowId: string
+  readonly targetStatus: string
   readonly dueTick: number
   readonly resolve: (value: unknown) => void
   readonly reject: (err: Error) => void
-  readonly retryActive: boolean
 }
 
 const BULK_SPEC_ACTION: TableBulkActionSpec = {
@@ -191,6 +257,29 @@ const SIM_STACK: StackSpec = {
       mode: 'query',
       inputFormat: 'inputs',
     },
+    readOrder: {
+      name: 'ORCH_READ_ORDER',
+      label: 'Read order',
+      mode: 'query',
+      inputFormat: 'inputs',
+      resultPath: 'rows',
+    },
+    updateOrder: {
+      name: 'ORCH_UPDATE_ORDER',
+      label: 'Update order',
+      mode: 'mutation',
+      inputFormat: 'inputs',
+      reconcileBinding: {
+        bindingKey: 'readOrder',
+        inputs: {},
+        targetStateKey: 'orders',
+        baselineRowsPath: 'orders',
+        match: {
+          keys: ['ID'],
+          expect: [{ field: 'STATUS', mode: 'eq' }],
+        },
+      },
+    },
     approve: {
       name: 'ORCH_APPROVE',
       label: 'Approve row',
@@ -201,6 +290,8 @@ const SIM_STACK: StackSpec = {
   },
   initialState: {
     rows: [{ ID: 'R1' }, { ID: 'R2' }, { ID: 'R3' }],
+    orders: [{ ID: 'O1', STATUS: 'OPEN', VERSION: '1' }],
+    targetStatus: 'APPROVED',
     queryMarker: 'initial',
   },
   initialCard: 'main',
@@ -232,7 +323,7 @@ const OTHER_STACK: StackSpec = {
 }
 
 async function flushMicrotasks(): Promise<void> {
-  for (let i = 0; i < 16; i += 1) {
+  for (let i = 0; i < 24; i += 1) {
     await Promise.resolve()
   }
 }
@@ -246,16 +337,32 @@ interface SimFrame {
   client: OrchestrationClient
   env: StackRuntimeEnv
   readonly unknownRows: Set<string>
+  lastReadOrderStatus: string | undefined
+  freshnessPendingDispatches: number
 }
 
 export interface SimulationReport {
   readonly seed: number
   readonly ticks: number
   readonly bulkDispatched: number
+  readonly singleDispatched: number
   readonly retriesTriggered: number
   readonly recoveriesDismissed: number
   readonly unmounts: number
-  readonly quotaFaults: number
+  readonly claimFaults: number
+  readonly settleFaults: number
+  readonly remoteCommitsAfterUnmount: number
+  readonly freshnessBlocks: number
+  readonly reconcileChecks: number
+  readonly reconcileAcks: number
+  readonly staleReconcileRejects: number
+  readonly liveReconcileRejects: number
+}
+
+interface FaultBudget {
+  enabled: boolean
+  claimFaults: number
+  settleFaults: number
 }
 
 function makeClientForFrame(options: {
@@ -265,28 +372,76 @@ function makeClientForFrame(options: {
   readonly queue: InFlightCall[]
   readonly nextCallId: () => number
   readonly onBulkDispatch: (frame: SimFrame, rowId: string) => void
+  readonly onSingleDispatch: (frame: SimFrame, targetStatus: string) => void
 }): OrchestrationClient {
   return {
     invoke: (orchestration, payload) => {
       const inputs = (payload as { inputs?: { name: string; value: string }[] }).inputs ?? []
       const rowId = inputs.find((i) => i.name === 'ID')?.value ?? ''
+      const targetStatus = inputs.find((i) => i.name === 'STATUS')?.value ?? 'APPROVED'
       if (orchestration === 'ORCH_APPROVE') {
         options.onBulkDispatch(options.frame, rowId)
+      } else if (orchestration === 'ORCH_UPDATE_ORDER') {
+        options.onSingleDispatch(options.frame, targetStatus)
       }
-      const latency = options.rng.int(1, 5)
+      const latency = options.rng.int(1, 4)
       return new Promise((resolve, reject) => {
         options.queue.push({
           id: options.nextCallId(),
           ownerId: options.frame.ownerId,
           orchestration,
           rowId,
+          targetStatus,
           dueTick: options.clock.tick + latency,
           resolve,
           reject,
-          retryActive: options.frame.retryActive,
         })
       })
     },
+  }
+}
+
+function deliverMutationCall(options: {
+  readonly call: InFlightCall
+  readonly frame: SimFrame | undefined
+  readonly rng: Rng
+  readonly remoteJde: SimRemoteJde
+}): void {
+  const { call, frame, rng, remoteJde } = options
+  // Step 1: Remote JDE executes independently of iframe survival.
+  const remoteCommitted = rng.chance(0.7)
+  if (remoteCommitted) {
+    if (call.orchestration === 'ORCH_UPDATE_ORDER') {
+      remoteJde.commitSingleUpdate(call.targetStatus)
+    } else {
+      remoteJde.committedBulkCalls += 1
+    }
+  }
+  // Step 2: Reply delivery fails if iframe unmounted (remote commit already happened!).
+  if (frame === undefined || !frame.alive) {
+    if (remoteCommitted) {
+      remoteJde.remoteCommitsAfterUnmount += 1
+    }
+    return
+  }
+  const replyRoll = rng.next()
+  if (remoteCommitted) {
+    if (replyRoll < 0.65) {
+      call.resolve({ jde__status: 'SUCCESS' })
+    } else if (replyRoll < 0.82) {
+      frame.unknownRows.add(call.rowId)
+      call.resolve({ status: 'WARNING', message: 'Unconfirmed JDE warning after remote commit' })
+    } else {
+      frame.unknownRows.add(call.rowId)
+      call.reject(new OutcomeUnknownError('Simulated AIS timeout after remote commit'))
+    }
+    return
+  }
+  if (replyRoll < 0.78) {
+    call.resolve({ jde__status: 'ERROR', message: 'JDE validation error' })
+  } else {
+    frame.unknownRows.add(call.rowId)
+    call.reject(new OutcomeUnknownError('Simulated AIS timeout before commit'))
   }
 }
 
@@ -295,6 +450,7 @@ function deliverDueCalls(options: {
   readonly rng: Rng
   readonly queue: InFlightCall[]
   readonly frames: readonly SimFrame[]
+  readonly remoteJde: SimRemoteJde
 }): void {
   const ready = options.queue.filter((c) => c.dueTick <= options.tick)
   for (const call of ready) {
@@ -303,25 +459,20 @@ function deliverDueCalls(options: {
       options.queue.splice(idx, 1)
     }
     const frame = options.frames.find((f) => f.ownerId === call.ownerId)
+    if (call.orchestration === 'ORCH_APPROVE' || call.orchestration === 'ORCH_UPDATE_ORDER') {
+      deliverMutationCall({ call, frame, rng: options.rng, remoteJde: options.remoteJde })
+      continue
+    }
     if (frame === undefined || !frame.alive) {
-      // Unmounted iframe realm is gone: its JS continuation never executes.
       continue
     }
     if (call.orchestration === 'ORCH_LOOKUP') {
       call.resolve({ jde__status: 'SUCCESS', marker: 'from-sim-stack' })
-      continue
-    }
-    const roll = options.rng.next()
-    if (roll < 0.55) {
-      call.resolve({ jde__status: 'SUCCESS' })
-    } else if (roll < 0.8) {
-      call.resolve({ jde__status: 'ERROR', message: 'JDE validation error' })
-    } else if (roll < 0.92) {
-      frame?.unknownRows.add(call.rowId)
-      call.resolve({ status: 'WARNING', message: 'Unconfirmed JDE warning' })
-    } else {
-      frame?.unknownRows.add(call.rowId)
-      call.reject(new OutcomeUnknownError('Simulated AIS timeout'))
+    } else if (call.orchestration === 'ORCH_READ_ORDER') {
+      const rows = options.remoteJde.readOrderRows()
+      const status = rows[0]?.STATUS
+      frame.lastReadOrderStatus = typeof status === 'string' ? status : ''
+      call.resolve({ jde__status: 'SUCCESS', rows })
     }
   }
 }
@@ -333,18 +484,28 @@ function assertTickInvariants(options: {
   readonly queue: readonly InFlightCall[]
 }): void {
   const { seed, tick, frames, queue } = options
-  // Invariant 1: Never more than 1 frame with an active in-flight bulk mutation.
+  const aliveOwners = new Set(frames.filter((f) => f.alive).map((f) => f.ownerId))
+  // Invariant 1: Never more than 1 alive frame with an active in-flight bulk mutation.
   const bulkOwners = new Set(
     queue
-      .filter((c) => c.orchestration === 'ORCH_APPROVE')
-      .map((c) => c.ownerId)
-      .filter((owner) => frames.some((f) => f.ownerId === owner && f.alive)),
+      .filter((c) => c.orchestration === 'ORCH_APPROVE' && aliveOwners.has(c.ownerId))
+      .map((c) => c.ownerId),
   )
   expect(
     bulkOwners.size,
     `[SEED=${seed} tick=${tick}] Concurrent bulk mutations across frames: ${[...bulkOwners].join(', ')}`,
   ).toBeLessThanOrEqual(1)
-  // Invariant 4: Stale reply from sim-stack must never pollute other-stack state.
+  // Invariant 4: Never more than 1 alive frame with an active in-flight single mutation on sim-stack.
+  const singleOwners = new Set(
+    queue
+      .filter((c) => c.orchestration === 'ORCH_UPDATE_ORDER' && aliveOwners.has(c.ownerId))
+      .map((c) => c.ownerId),
+  )
+  expect(
+    singleOwners.size,
+    `[SEED=${seed} tick=${tick}] Concurrent single mutations across frames: ${[...singleOwners].join(', ')}`,
+  ).toBeLessThanOrEqual(1)
+  // Invariant 5: Stale reply from sim-stack must never pollute other-stack state.
   for (const frame of frames) {
     if (frame.activeSpec.meta.id === OTHER_STACK.meta.id) {
       expect(
@@ -358,19 +519,39 @@ function assertTickInvariants(options: {
 function createFrame(options: {
   readonly ownerId: string
   readonly clock: SimClock
-  readonly storage: SimStorage
+  readonly cluster: SimDurableJournalCluster
+  readonly faults: FaultBudget
   readonly locks: SimLockHub
   readonly rng: Rng
   readonly queue: InFlightCall[]
   readonly nextCallId: () => number
   readonly onBulkDispatch: (frame: SimFrame, rowId: string) => void
+  readonly onSingleDispatch: (frame: SimFrame, targetStatus: string) => void
 }): SimFrame {
+  const baseStore = options.cluster.createFrameBaseStore()
+  const journalStore = createFaultyJournalStore(baseStore, {
+    failClaim: () => {
+      if (options.faults.enabled && options.rng.chance(0.05)) {
+        options.faults.claimFaults += 1
+        return true
+      }
+      return false
+    },
+    killBeforeSettle: () => {
+      if (options.faults.enabled && options.rng.chance(0.05)) {
+        options.faults.settleFaults += 1
+        return true
+      }
+      return false
+    },
+  })
   const env: StackRuntimeEnv = {
     ownerId: options.ownerId,
     now: () => options.clock.now(),
     locks: () => options.locks.createForOwner(options.ownerId),
-    storage: () => options.storage,
-    mutationDurability: 'accept-best-effort',
+    storage: () => undefined,
+    journalStore,
+    mutationDurability: 'strict',
     setTimeout: (fn, ms) => options.clock.setTimeout(fn, ms),
     clearTimeout: (h) => options.clock.clearTimeout(h),
   }
@@ -383,6 +564,8 @@ function createFrame(options: {
     session: new StackSession(() => undefined, env),
     client: undefined as unknown as OrchestrationClient,
     unknownRows: new Set(),
+    lastReadOrderStatus: undefined,
+    freshnessPendingDispatches: 0,
   }
   const client = makeClientForFrame({
     frame,
@@ -391,6 +574,7 @@ function createFrame(options: {
     queue: options.queue,
     nextCallId: options.nextCallId,
     onBulkDispatch: options.onBulkDispatch,
+    onSingleDispatch: options.onSingleDispatch,
   })
   frame.client = client
   frame.session.sync(SIM_STACK, { client, user: { userId: 'SIM_USER' } })
@@ -398,57 +582,220 @@ function createFrame(options: {
   return frame
 }
 
-function stepDismissAction(action: number, frame: SimFrame, onRecoverDismiss: () => void): void {
-  const snap = frame.session.snapshot
-  if (action === 4 && snap.recoveredBulk !== undefined) {
-    onRecoverDismiss()
-    void frame.session.dismissRecoveredBulk()
-  } else if (action === 5 && snap.bulkSummary !== undefined) {
-    frame.session.dismissBulkSummary()
+interface StepCounters {
+  retriesTriggered: number
+  recoveriesDismissed: number
+  freshnessBlocks: number
+  reconcileChecks: number
+  reconcileAcks: number
+  staleReconcileRejects: number
+  liveReconcileRejects: number
+}
+
+function triggerFreshnessGuardedSingleUpdate(
+  frame: SimFrame,
+  remoteJde: SimRemoteJde,
+  rng: Rng,
+  counters: StepCounters,
+): void {
+  const nextStatus = remoteJde.orderStatus === 'OPEN' ? 'APPROVED' : 'OPEN'
+  frame.session.setState('targetStatus', nextStatus)
+  // Randomly introduce background remote drift before freshness check runs!
+  if (rng.chance(0.4)) {
+    remoteJde.driftOrder()
+  }
+  const actions: readonly StackAction[] = [
+    {
+      type: 'freshnessCheck',
+      binding: 'readOrder',
+      inputs: {},
+      stagedRowsPath: 'orders',
+      keys: ['ID'],
+      expect: [{ field: 'VERSION', mode: 'eq' }],
+      targetStateKey: 'orders',
+    },
+    {
+      type: 'callOrchestration',
+      binding: 'updateOrder',
+      inputs: { ID: 'O1', STATUS: '{{state.targetStatus}}' },
+    },
+  ]
+  const dispatchesBefore = frame.freshnessPendingDispatches
+  void frame.session.runActions(actions).then((outcome) => {
+    if (
+      outcome === 'halted' &&
+      frame.session.snapshot.notice?.headline.includes('Live data changed')
+    ) {
+      expect(
+        frame.freshnessPendingDispatches,
+        'Freshness-drift halt must prevent the subsequent updateOrder mutation from dispatching!',
+      ).toBe(dispatchesBefore)
+      counters.freshnessBlocks += 1
+      // Sync local staged snapshot to latest remote version for future ticks.
+      frame.session.setState('orders', remoteJde.readOrderRows())
+    }
+  })
+}
+
+function triggerPostUnknownReconcileRace(frame: SimFrame, rng: Rng, counters: StepCounters): void {
+  const pending = frame.session.snapshot.pendingReconcile
+  if (pending === undefined) {
+    return
+  }
+  const roll = rng.next()
+  if (roll < 0.3) {
+    // Stale token reconcile race: must be rejected and keep checkpoint intact!
+    void frame.session
+      .acknowledgeReconcile({
+        expectedToken: {
+          scopeKey: pending.scopeKey ?? mutationCheckpointScopeKey(SIM_STACK.meta.id),
+          attemptId: 'stale-attempt-id',
+          revision: 'stale-revision',
+        },
+      })
+      .then((ok) => {
+        expect(ok).toBe(false)
+        counters.staleReconcileRejects += 1
+      })
+    return
+  }
+  if (frame.session.snapshot.reconcileCheck.phase === 'unchecked') {
+    counters.reconcileChecks += 1
+    void frame.session.checkPendingReconcile()
+    return
+  }
+  if (frame.session.snapshot.reconcileCheck.phase === 'checked') {
+    const verdict = frame.session.snapshot.reconcileCheck.verdict
+    const rawAttempted = pending.resolvedInputs?.STATUS
+    const attemptedStatus = typeof rawAttempted === 'string' ? rawAttempted : ''
+    if (frame.lastReadOrderStatus !== undefined && attemptedStatus !== '') {
+      if (verdict === 'confirmed') {
+        expect(
+          frame.lastReadOrderStatus,
+          'Reconcile verdict confirmed must match observed live JDE order status!',
+        ).toBe(attemptedStatus)
+      } else if (verdict === 'absent') {
+        expect(
+          frame.lastReadOrderStatus,
+          'Reconcile verdict absent must never occur when live JDE already reflects attempted status!',
+        ).not.toBe(attemptedStatus)
+      }
+    }
+    void frame.session.acknowledgeReconcile().then((ok) => {
+      if (ok) {
+        counters.reconcileAcks += 1
+      }
+    })
   }
 }
 
-function stepIdleOperatorAction(options: {
+function triggerLiveInFlightReconcileProbe(
+  frame: SimFrame,
+  queue: readonly InFlightCall[],
+  counters: StepCounters,
+): void {
+  const hasLiveSingle = queue.some(
+    (c) => c.orchestration === 'ORCH_UPDATE_ORDER' && c.ownerId === frame.ownerId,
+  )
+  if (!hasLiveSingle) {
+    return
+  }
+  void readMutationCheckpointAsync(SIM_STACK.meta.id, frame.env).then((cp) => {
+    if (cp === undefined || cp.status !== 'pending') {
+      return
+    }
+    return resolveMutationCheckpointAsync({
+      checkpoint: cp,
+      verdict: 'confirmed',
+      env: frame.env,
+    }).then(
+      () => {
+        // Only possible if dispatch finished between read and resolve.
+      },
+      (err: unknown) => {
+        if (err instanceof AttemptConflictError) {
+          counters.liveReconcileRejects += 1
+        }
+      },
+    )
+  })
+}
+
+function stepIdleSimAction(options: {
   readonly action: number
   readonly frame: SimFrame
   readonly rng: Rng
-  readonly onRetry: () => void
-  readonly onRecoverDismiss: () => void
+  readonly remoteJde: SimRemoteJde
+  readonly counters: StepCounters
 }): void {
-  const { action, frame, rng, onRetry, onRecoverDismiss } = options
-  if (action === 4 || action === 5) {
-    stepDismissAction(action, frame, onRecoverDismiss)
-    return
-  }
+  const { action, frame, rng, remoteJde, counters } = options
   const snap = frame.session.snapshot
-  if (snap.busy) {
+  if (snap.busy || frame.activeSpec.meta.id !== SIM_STACK.meta.id) {
     return
   }
-  const onSimStack = frame.activeSpec.meta.id === SIM_STACK.meta.id
-  if (action <= 2 && onSimStack) {
+  if (action <= 2) {
     frame.retryActive = false
     const allRows = SIM_STACK.initialState.rows as readonly Readonly<Record<string, unknown>>[]
     frame.session.runBulkAction(BULK_SPEC_ACTION, allRows.slice(0, rng.int(1, 3)))
   } else if (action === 3 && (snap.bulkSummary?.failed ?? 0) > 0) {
     frame.retryActive = true
-    onRetry()
+    counters.retriesTriggered += 1
     frame.session.retryFailedBulkRows()
-  } else if (action === 6 && onSimStack) {
+  } else if (action === 6) {
     void frame.session.runActions([
       { type: 'callOrchestration', binding: 'lookup', inputs: {}, targetStateKey: 'queryMarker' },
     ])
+  } else if (action === 7 || action === 8 || action === 11) {
+    triggerFreshnessGuardedSingleUpdate(frame, remoteJde, rng, counters)
   }
+}
+
+function handleLifecycleOrDismissAction(options: {
+  readonly action: number
+  readonly frame: SimFrame
+  readonly locks: SimLockHub
+  readonly counters: StepCounters
+  readonly remount: () => void
+}): boolean {
+  const { action, frame, locks, counters, remount } = options
+  const snap = frame.session.snapshot
+  if (action === 4 && snap.recoveredBulk !== undefined) {
+    counters.recoveriesDismissed += 1
+    void frame.session.dismissRecoveredBulk()
+    return true
+  }
+  if (action === 5 && snap.bulkSummary !== undefined) {
+    frame.session.dismissBulkSummary()
+    return true
+  }
+  if (action === 9) {
+    const nextSpec = frame.activeSpec.meta.id === SIM_STACK.meta.id ? OTHER_STACK : SIM_STACK
+    frame.activeSpec = nextSpec
+    frame.retryActive = false
+    if (frame.session.sync(nextSpec, { client: frame.client, user: { userId: 'SIM_USER' } })) {
+      frame.session.startCurrentCard()
+    }
+    return true
+  }
+  if (action === 10) {
+    frame.alive = false
+    locks.releaseAllForOwner(frame.ownerId)
+    remount()
+    return true
+  }
+  return false
 }
 
 function stepRandomOperatorAction(options: {
   readonly frame: SimFrame
   readonly rng: Rng
   readonly locks: SimLockHub
-  readonly onRetry: () => void
-  readonly onRecoverDismiss: () => void
+  readonly queue: readonly InFlightCall[]
+  readonly remoteJde: SimRemoteJde
+  readonly counters: StepCounters
   readonly remount: () => void
 }): void {
-  const { frame, rng, locks, onRetry, onRecoverDismiss, remount } = options
+  const { frame, rng, locks, queue, remoteJde, counters, remount } = options
   const snap = frame.session.snapshot
   if (snap.pendingConfirm !== undefined) {
     if (rng.chance(0.8)) {
@@ -458,41 +805,44 @@ function stepRandomOperatorAction(options: {
     }
     return
   }
-  const action = rng.int(0, 9)
-  if (action <= 6) {
-    stepIdleOperatorAction({ action, frame, rng, onRetry, onRecoverDismiss })
+  if (rng.chance(0.25)) {
+    triggerLiveInFlightReconcileProbe(frame, queue, counters)
+  }
+  const onSimStack = frame.activeSpec.meta.id === SIM_STACK.meta.id
+  if (onSimStack && snap.pendingReconcile !== undefined && rng.chance(0.65)) {
+    triggerPostUnknownReconcileRace(frame, rng, counters)
     return
   }
-  if (action === 7) {
-    const nextSpec = frame.activeSpec.meta.id === SIM_STACK.meta.id ? OTHER_STACK : SIM_STACK
-    frame.activeSpec = nextSpec
-    frame.retryActive = false
-    if (frame.session.sync(nextSpec, { client: frame.client, user: { userId: 'SIM_USER' } })) {
-      frame.session.startCurrentCard()
-    }
+  const action = rng.int(0, 11)
+  if (handleLifecycleOrDismissAction({ action, frame, locks, counters, remount })) {
     return
   }
-  if (action === 8) {
-    // Simulate EnterpriseOne tab switch: abrupt iframe unmount (Web Lock released, ledger stays).
-    frame.alive = false
-    locks.releaseAllForOwner(frame.ownerId)
-    remount()
-  }
+  stepIdleSimAction({ action, frame, rng, remoteJde, counters })
 }
 
 /** Runs one complete deterministic multi-frame simulation under a reproducible PRNG seed. */
-export async function runStackSimulation(seed: number, ticks = 40): Promise<SimulationReport> {
+export async function runStackSimulation(seed: number, ticks = 45): Promise<SimulationReport> {
   const rng = createPrng(seed)
   const clock = new SimClock()
-  const storage = new SimStorage(rng)
+  const cluster = new SimDurableJournalCluster()
+  const faults: FaultBudget = { enabled: true, claimFaults: 0, settleFaults: 0 }
   const locks = new SimLockHub()
+  const remoteJde = new SimRemoteJde()
   const queue: InFlightCall[] = []
   let callSeq = 1
   let bulkDispatched = 0
-  let retriesTriggered = 0
-  let recoveriesDismissed = 0
+  let singleDispatched = 0
   let unmounts = 0
   let frameRev = 0
+  const counters: StepCounters = {
+    retriesTriggered: 0,
+    recoveriesDismissed: 0,
+    freshnessBlocks: 0,
+    reconcileChecks: 0,
+    reconcileAcks: 0,
+    staleReconcileRejects: 0,
+    liveReconcileRejects: 0,
+  }
 
   const onBulkDispatch = (frame: SimFrame, rowId: string) => {
     bulkDispatched += 1
@@ -501,29 +851,37 @@ export async function runStackSimulation(seed: number, ticks = 40): Promise<Simu
       frame.retryActive && frame.unknownRows.has(rowId),
       `[SEED=${seed} tick=${clock.tick}] Unconfirmed row "${rowId}" was auto-retried by ${frame.ownerId}!`,
     ).toBe(false)
-    // Invariant 3: Whenever a live bulk dispatches, storage must not hold a stopped or foreign ledger.
-    const ledger = readBulkLedger(SIM_STACK.meta.id, frame.env)
-    const blocked =
-      ledger !== undefined &&
-      (ledger.ownerId !== frame.ownerId ||
-        ledger.status === 'uncertain' ||
-        ledger.status === 'quarantined')
+    // Invariant 3: Authoritative durable journal must hold a pending claim for THIS frame.
+    const record = cluster.snapshotRecord<BulkLedgerPayload>(bulkLedgerScopeKey(SIM_STACK.meta.id))
     expect(
-      blocked,
-      `[SEED=${seed} tick=${clock.tick}] Frame ${frame.ownerId} dispatched bulk while unacknowledged ledger existed!`,
-    ).toBe(false)
+      record !== null && record.status === 'pending' && record.payload.ownerId === frame.ownerId,
+      `[SEED=${seed} tick=${clock.tick}] Bulk row dispatched without active pending durable claim for ${frame.ownerId} (saw ${record?.status ?? 'none'})!`,
+    ).toBe(true)
+  }
+
+  const onSingleDispatch = (frame: SimFrame, _targetStatus: string) => {
+    singleDispatched += 1
+    frame.freshnessPendingDispatches += 1
+    // Invariant 4b: Single mutation must always hold a committed pending durable checkpoint.
+    const record = cluster.snapshotRecord(mutationCheckpointScopeKey(SIM_STACK.meta.id))
+    expect(
+      record !== null && record.status === 'pending',
+      `[SEED=${seed} tick=${clock.tick}] Single mutation dispatched by ${frame.ownerId} without committed pending checkpoint (saw ${record?.status ?? 'none'})!`,
+    ).toBe(true)
   }
 
   const spawn = (slot: 'A' | 'B') =>
     createFrame({
       ownerId: `frame-${slot}-${++frameRev}`,
       clock,
-      storage,
+      cluster,
+      faults,
       locks,
       rng,
       queue,
       nextCallId: () => callSeq++,
       onBulkDispatch,
+      onSingleDispatch,
     })
 
   const frames: [SimFrame, SimFrame] = [spawn('A'), spawn('B')]
@@ -536,12 +894,9 @@ export async function runStackSimulation(seed: number, ticks = 40): Promise<Simu
       frame: frames[slotIdx],
       rng,
       locks,
-      onRetry: () => {
-        retriesTriggered += 1
-      },
-      onRecoverDismiss: () => {
-        recoveriesDismissed += 1
-      },
+      queue,
+      remoteJde,
+      counters,
       remount: () => {
         unmounts += 1
         frames[slotIdx] = spawn(slotName)
@@ -550,17 +905,17 @@ export async function runStackSimulation(seed: number, ticks = 40): Promise<Simu
     await flushMicrotasks()
 
     clock.advanceOneTick()
-    deliverDueCalls({ tick: clock.tick, rng, queue, frames })
+    deliverDueCalls({ tick: clock.tick, rng, queue, frames, remoteJde })
     await flushMicrotasks()
 
     assertTickInvariants({ seed, tick: clock.tick, frames, queue })
   }
 
-  // Drain all remaining virtual ticks & network replies cleanly -> Invariant 5 (Eventual quiescence).
-  storage.quotaFaultRate = 0
+  // Drain all remaining virtual ticks & network replies cleanly -> Invariant 8 (Eventual quiescence).
+  faults.enabled = false
   for (let drain = 0; drain < 30; drain += 1) {
     clock.advanceOneTick()
-    deliverDueCalls({ tick: clock.tick, rng, queue, frames })
+    deliverDueCalls({ tick: clock.tick, rng, queue, frames, remoteJde })
     await flushMicrotasks()
   }
   for (const frame of frames) {
@@ -575,15 +930,23 @@ export async function runStackSimulation(seed: number, ticks = 40): Promise<Simu
     seed,
     ticks,
     bulkDispatched,
-    retriesTriggered,
-    recoveriesDismissed,
+    singleDispatched,
+    retriesTriggered: counters.retriesTriggered,
+    recoveriesDismissed: counters.recoveriesDismissed,
     unmounts,
-    quotaFaults: storage.quotaFaults,
+    claimFaults: faults.claimFaults,
+    settleFaults: faults.settleFaults,
+    remoteCommitsAfterUnmount: remoteJde.remoteCommitsAfterUnmount,
+    freshnessBlocks: counters.freshnessBlocks,
+    reconcileChecks: counters.reconcileChecks,
+    reconcileAcks: counters.reconcileAcks,
+    staleReconcileRejects: counters.staleReconcileRejects,
+    liveReconcileRejects: counters.liveReconcileRejects,
   }
 }
 
-describe('StackSession deterministic simulation testing (multi-frame DST)', () => {
-  it('upholds concurrency, unconfirmed-row, foreign-ledger, stale-reply, and quiescence invariants across seeded runs', async () => {
+describe('StackSession unified multi-frame DST (createFaultyJournalStore + independent remote lifetime)', () => {
+  it('upholds durable claim, concurrency, freshness-drift, reconcile-race, and quiescence invariants across seeded runs', async () => {
     const singleSeed = process.env.SEED ? Number.parseInt(process.env.SEED, 10) : undefined
     const runs = process.env.RUNS ? Number.parseInt(process.env.RUNS, 10) : 150
     const seeds =
@@ -592,25 +955,51 @@ describe('StackSession deterministic simulation testing (multi-frame DST)', () =
         : Array.from({ length: runs }, (_, i) => 10_000 + i)
 
     let totalBulk = 0
+    let totalSingle = 0
     let totalRetries = 0
     let totalRecoveries = 0
     let totalUnmounts = 0
-    let totalQuotaFaults = 0
+    let totalClaimFaults = 0
+    let totalSettleFaults = 0
+    let totalRemoteCommitsAfterUnmount = 0
+    let totalFreshnessBlocks = 0
+    let totalReconcileChecks = 0
+    let totalReconcileAcks = 0
+    let totalStaleReconcileRejects = 0
+    let totalLiveReconcileRejects = 0
+
     for (const seed of seeds) {
-      const report = await runStackSimulation(seed, 40)
+      const report = await runStackSimulation(seed, 45)
       totalBulk += report.bulkDispatched
+      totalSingle += report.singleDispatched
       totalRetries += report.retriesTriggered
       totalRecoveries += report.recoveriesDismissed
       totalUnmounts += report.unmounts
-      totalQuotaFaults += report.quotaFaults
+      totalClaimFaults += report.claimFaults
+      totalSettleFaults += report.settleFaults
+      totalRemoteCommitsAfterUnmount += report.remoteCommitsAfterUnmount
+      totalFreshnessBlocks += report.freshnessBlocks
+      totalReconcileChecks += report.reconcileChecks
+      totalReconcileAcks += report.reconcileAcks
+      totalStaleReconcileRejects += report.staleReconcileRejects
+      totalLiveReconcileRejects += report.liveReconcileRejects
     }
-    // Positive controls: prove the simulation actually exercised every fault class.
+
+    // Positive controls: prove the simulation actually exercised every fault and race class.
     if (seeds.length >= 20) {
       expect(totalBulk).toBeGreaterThan(50)
+      expect(totalSingle).toBeGreaterThan(30)
       expect(totalUnmounts).toBeGreaterThan(50)
       expect(totalRetries).toBeGreaterThan(0)
       expect(totalRecoveries).toBeGreaterThan(0)
-      expect(totalQuotaFaults).toBeGreaterThan(0)
+      expect(totalClaimFaults).toBeGreaterThan(0)
+      expect(totalSettleFaults).toBeGreaterThan(0)
+      expect(totalRemoteCommitsAfterUnmount).toBeGreaterThan(0)
+      expect(totalFreshnessBlocks).toBeGreaterThan(0)
+      expect(totalReconcileChecks).toBeGreaterThan(0)
+      expect(totalReconcileAcks).toBeGreaterThan(0)
+      expect(totalStaleReconcileRejects).toBeGreaterThan(0)
+      expect(totalLiveReconcileRejects).toBeGreaterThan(0)
     }
   })
 })

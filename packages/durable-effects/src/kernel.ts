@@ -7,6 +7,7 @@ import {
 } from './errors.ts'
 import { createDefaultId } from './default-id.ts'
 import { isBlockingStatus } from './internal-utils.ts'
+import { resolveRootJournalStore } from './store-identity.ts'
 import type {
   EffectAbortSignal,
   JournalRecord,
@@ -186,17 +187,18 @@ function activeDispatchKey(scopeKey: string, attemptId: string): string {
 }
 
 function acquireActiveDispatch(store: JournalStore, scopeKey: string, attemptId: string): void {
-  let active = activeDispatchesByStore.get(store)
+  const root = resolveRootJournalStore(store)
+  let active = activeDispatchesByStore.get(root)
   if (active === undefined) {
     active = new Map<string, number>()
-    activeDispatchesByStore.set(store, active)
+    activeDispatchesByStore.set(root, active)
   }
   const key = activeDispatchKey(scopeKey, attemptId)
   active.set(key, (active.get(key) ?? 0) + 1)
 }
 
 function releaseActiveDispatch(store: JournalStore, scopeKey: string, attemptId: string): void {
-  const active = activeDispatchesByStore.get(store)
+  const active = activeDispatchesByStore.get(resolveRootJournalStore(store))
   if (active === undefined) {
     return
   }
@@ -210,7 +212,7 @@ function releaseActiveDispatch(store: JournalStore, scopeKey: string, attemptId:
 }
 
 function isActiveDispatch(store: JournalStore, scopeKey: string, attemptId: string): boolean {
-  const active = activeDispatchesByStore.get(store)
+  const active = activeDispatchesByStore.get(resolveRootJournalStore(store))
   return active !== undefined && (active.get(activeDispatchKey(scopeKey, attemptId)) ?? 0) > 0
 }
 

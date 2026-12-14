@@ -2,6 +2,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { isBuiltin } from 'node:module'
 import { dirname, posix, resolve } from 'node:path'
 
+import { parseSync } from 'oxc-parser'
 import { describe, expect, it } from 'vite-plus/test'
 
 import {
@@ -1191,8 +1192,183 @@ function checkJournalStoreAuthority(): string[] {
   return failures
 }
 
+const PROTOCOL_CITATION_RE =
+  /^(?<file>[^#:]+)#(?<exportName>[A-Za-z_$][A-Za-z0-9_$]*):(?<start>\d+)(?:-(?<end>\d+))?$/
+
+function offsetToLine(source: string, offset: number): number {
+  let line = 1
+  for (let i = 0; i < offset && i < source.length; i += 1) {
+    if (source.charCodeAt(i) === 10) {
+      line += 1
+    }
+  }
+  return line
+}
+
+function collectDeclaredExportNames(
+  declaration: ReturnType<typeof parseSync>['program']['body'][number] & {
+    readonly type: 'ExportNamedDeclaration'
+  },
+): string[] {
+  const names = declaration.specifiers.map((spec) =>
+    spec.exported.type === 'Identifier' ? spec.exported.name : spec.exported.value,
+  )
+  const decl = declaration.declaration
+  if (decl === null || decl === undefined) {
+    return names
+  }
+  if (decl.type === 'FunctionDeclaration' || decl.type === 'ClassDeclaration') {
+    if (decl.id !== null) {
+      names.push(decl.id.name)
+    }
+    return names
+  }
+  if (decl.type === 'VariableDeclaration') {
+    for (const entry of decl.declarations) {
+      if (entry.id.type === 'Identifier') {
+        names.push(entry.id.name)
+      }
+    }
+  }
+  return names
+}
+
+function exportedSymbolSpans(
+  filePath: string,
+): ReadonlyMap<string, { start: number; end: number }> {
+  const source = readFileSync(filePath, 'utf8')
+  const parsed = parseSync(filePath, source, { sourceType: 'module' })
+  const spans = new Map<string, { start: number; end: number }>()
+  for (const stmt of parsed.program.body) {
+    if (stmt.type !== 'ExportNamedDeclaration') {
+      continue
+    }
+    const span = {
+      start: offsetToLine(source, stmt.start),
+      end: offsetToLine(source, stmt.end),
+    }
+    for (const name of collectDeclaredExportNames(stmt)) {
+      spans.set(name, span)
+    }
+  }
+  return spans
+}
+
+interface ParsedProtocolCitation {
+  readonly file: string
+  readonly exportName: string
+  readonly start: number
+  readonly end: number
+}
+
+function parseProtocolCitation(citation: string): ParsedProtocolCitation | undefined {
+  const match = PROTOCOL_CITATION_RE.exec(citation)
+  if (match?.groups === undefined) {
+    return undefined
+  }
+  const file = match.groups['file'] ?? ''
+  const exportName = match.groups['exportName'] ?? ''
+  const startText = match.groups['start'] ?? '0'
+  const endText = match.groups['end'] ?? startText
+  return {
+    file,
+    exportName,
+    start: Number.parseInt(startText, 10),
+    end: Number.parseInt(endText, 10),
+  }
+}
+
+function checkSingleProtocolCitation(
+  rulesFile: string,
+  key: string,
+  citation: string,
+  exportCache: Map<string, ReadonlyMap<string, { start: number; end: number }>>,
+  lineCountCache: Map<string, number>,
+): string | undefined {
+  const parsed = parseProtocolCitation(citation)
+  if (parsed === undefined) {
+    return `${rulesFile}: citation "${key}" -> "${citation}" must use "path#exportName:start[-end]" format`
+  }
+  if (!existsSync(parsed.file)) {
+    return `${rulesFile}: citation "${key}" references missing file "${parsed.file}"`
+  }
+  let exportsMap = exportCache.get(parsed.file)
+  if (exportsMap === undefined) {
+    exportsMap = exportedSymbolSpans(parsed.file)
+    exportCache.set(parsed.file, exportsMap)
+    lineCountCache.set(parsed.file, readFileSync(parsed.file, 'utf8').split(/\r?\n/).length)
+  }
+  const lineCount = lineCountCache.get(parsed.file) ?? 0
+  if (parsed.start < 1 || parsed.end < parsed.start || parsed.end > lineCount) {
+    return `${rulesFile}: citation "${key}" -> "${citation}" has out-of-range lines (file has ${lineCount} lines)`
+  }
+  const span = exportsMap.get(parsed.exportName)
+  if (span === undefined) {
+    return `${rulesFile}: citation "${key}" references unknown export "${parsed.exportName}" in "${parsed.file}"`
+  }
+  if (parsed.end < span.start || parsed.start > span.end) {
+    return `${rulesFile}: citation "${key}" -> "${citation}" does not overlap export "${parsed.exportName}" (lines ${span.start}-${span.end})`
+  }
+  return undefined
+}
+
+function checkProtocolModelCitations(): string[] {
+  const failures: string[] = []
+  for (const retired of [
+    'docs/models/stacks-bulk-protocol.json',
+    'docs/models/stacks-bulk-protocol.rules.json',
+  ]) {
+    if (existsSync(retired)) {
+      failures.push(
+        `${retired}: retired parallel stacks-bulk-protocol model must be removed (single authority is docs/models/durable-effects-protocol.json)`,
+      )
+    }
+  }
+  const rulesFiles = existsSync('docs/models')
+    ? readdirSync('docs/models')
+        .filter((name) => name.endsWith('.rules.json'))
+        .sort()
+        .map((name) => `docs/models/${name}`)
+    : []
+  if (!rulesFiles.includes('docs/models/durable-effects-protocol.rules.json')) {
+    failures.push(
+      'docs/models/durable-effects-protocol.rules.json: missing canonical protocol rules file',
+    )
+  }
+  const exportCache = new Map<string, ReadonlyMap<string, { start: number; end: number }>>()
+  const lineCountCache = new Map<string, number>()
+  for (const rulesFile of rulesFiles) {
+    const parsed = JSON.parse(readFileSync(rulesFile, 'utf8')) as {
+      readonly citations?: Readonly<Record<string, string | readonly string[]>>
+    }
+    const citations = parsed.citations ?? {}
+    if (Object.keys(citations).length === 0) {
+      failures.push(
+        `${rulesFile}: protocol rules file must include non-empty file#exportName citations`,
+      )
+      continue
+    }
+    for (const [key, raw] of Object.entries(citations)) {
+      const list = Array.isArray(raw) ? raw : [raw]
+      for (const item of list) {
+        const problem = checkSingleProtocolCitation(
+          rulesFile,
+          key,
+          String(item),
+          exportCache,
+          lineCountCache,
+        )
+        if (problem !== undefined) {
+          failures.push(problem)
+        }
+      }
+    }
+  }
+  return failures
+}
+
 function checkVerifiabilityLedgers(): string[] {
-  const failures: string[] = [...checkTier0Purity()]
+  const failures: string[] = [...checkTier0Purity(), ...checkProtocolModelCitations()]
   const manifest = loadTier0Manifest()
   failures.push(...checkRatchetBaseline('docs/verifiability/ratchet-baseline.json', manifest))
   failures.push(...checkZ3ProofsLedger('docs/verifiability/z3-proofs.json', manifest))
