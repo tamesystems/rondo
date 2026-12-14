@@ -1,0 +1,70 @@
+{
+  "version": 1,
+  "solver": "z3-solver",
+  "theorems": [
+    {
+      "id": "THM-CMP-01",
+      "kernel": "packages/rondo-stacks/src/compare.ts",
+      "property": "confirmed reconcile verdict is unreachable on truncated reads, missing/duplicate keys, or partial matches",
+      "result": "unsat-proved",
+      "witnessReplayed": true
+    },
+    {
+      "id": "THM-CMP-02",
+      "kernel": "packages/rondo-stacks/src/compare.ts",
+      "property": "absent reconcile verdict is unreachable on truncated reads, empty checkpoints, or any matched row",
+      "result": "unsat-proved",
+      "witnessReplayed": true
+    },
+    {
+      "id": "THM-DE-01",
+      "kernel": "packages/durable-effects/src/internal-utils.ts",
+      "property": "pending, uncertain, and quarantined records unconditionally block any new claim",
+      "result": "unsat-proved",
+      "witnessReplayed": true
+    },
+    {
+      "id": "THM-DE-02",
+      "kernel": "packages/durable-effects/src/internal-utils.ts",
+      "property": "settlement is rejected when record is absent, quarantined, wrong attemptId, or stale revision",
+      "result": "unsat-proved",
+      "witnessReplayed": true
+    },
+    {
+      "id": "THM-DE-03",
+      "kernel": "packages/durable-effects/src/internal-utils.ts",
+      "property": "clear is rejected when record is absent or revision does not match expectedRevision",
+      "result": "unsat-proved",
+      "witnessReplayed": true
+    },
+    {
+      "id": "THM-FR-01",
+      "kernel": "packages/rondo-stacks/src/field-rules.ts",
+      "property": "blank optional input never triggers numeric min/max or pattern errors",
+      "result": "unsat-proved",
+      "witnessReplayed": true
+    },
+    {
+      "id": "THM-FR-02",
+      "kernel": "packages/rondo-stacks/src/field-rules.ts",
+      "property": "severity=warn rules never emit blocking validation errors",
+      "result": "unsat-proved",
+      "witnessReplayed": true
+    },
+    {
+      "id": "THM-VAL-01",
+      "kernel": "packages/rondo-stacks/src/values.ts",
+      "property": "ParsedDecimal blank, number(0), and invalid partitions are strictly disjoint",
+      "result": "unsat-proved",
+      "witnessReplayed": true
+    },
+    {
+      "id": "THM-WIRE-01",
+      "kernel": "packages/jde-wire/src/reply.ts",
+      "property": "confirmed mutation outcome requires explicit positive ack with zero error, warning, expired, or invalid signals",
+      "result": "unsat-proved",
+      "witnessReplayed": true
+    }
+  ],
+  "equivalenceProofs": []
+}

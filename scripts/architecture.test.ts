@@ -17,6 +17,7 @@ import {
 } from '../packages/rondo-ui/src/index.ts'
 import { themes as nativeThemes } from '../packages/rondo-ui-native/src/kento-tokens.ts'
 import { buildNativePalette } from '../packages/rondo-ui-native/src/theme.tsx'
+import { checkTier0Purity, loadTier0Manifest } from './tier0-purity.ts'
 
 const isTest = (file: string) => /(?:\.test|\/testing)\.tsx?$/.test(file)
 
@@ -711,7 +712,47 @@ function checkAdhocToggleOrTabRatchet(): string[] {
   return failures
 }
 
+function checkVerifiabilityLedgers(): string[] {
+  const failures: string[] = [...checkTier0Purity()]
+  const manifest = loadTier0Manifest()
+  const baselinePath = 'docs/verifiability/ratchet-baseline.json'
+  const proofsPath = 'docs/verifiability/z3-proofs.json'
+  if (!existsSync(baselinePath)) {
+    failures.push(`${baselinePath}: missing Tier-0 AST mutation ratchet baseline`)
+  } else {
+    const baseline = JSON.parse(readFileSync(baselinePath, 'utf8')) as {
+      readonly operatorVersion?: string
+      readonly kernels?: readonly { readonly file: string; readonly maxSurvivedCeiling: number }[]
+    }
+    if (baseline.operatorVersion !== manifest.operatorVersion) {
+      failures.push(
+        `${baselinePath}: operatorVersion "${String(baseline.operatorVersion)}" does not match tier0-manifest.json "${manifest.operatorVersion}"`,
+      )
+    }
+    const baselineFiles = new Set((baseline.kernels ?? []).map((k) => k.file))
+    for (const kernel of manifest.kernels) {
+      if (!baselineFiles.has(kernel.file)) {
+        failures.push(`${baselinePath}: missing baseline entry for Tier-0 kernel "${kernel.file}"`)
+      }
+    }
+  }
+  if (!existsSync(proofsPath)) {
+    failures.push(`${proofsPath}: missing Z3 SMT formal proof ledger`)
+  } else {
+    const proofs = JSON.parse(readFileSync(proofsPath, 'utf8')) as {
+      readonly theorems?: readonly { readonly id: string; readonly result: string }[]
+    }
+    if (!proofs.theorems || proofs.theorems.length === 0) {
+      failures.push(`${proofsPath}: must contain at least one proved Z3 theorem`)
+    }
+  }
+  return failures
+}
+
 describe('architectural boundaries', () => {
+  it('enforces Tier-0 AST purity and plain-text verifiability ledger integrity', () => {
+    expect(checkVerifiabilityLedgers()).toEqual([])
+  })
   it('derives all rondo-ui and rondo-ui-native token scales directly from Kento outputs', () => {
     expect(checkKentoTokenProvenance()).toEqual([])
   })

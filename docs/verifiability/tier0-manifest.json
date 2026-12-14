@@ -1,0 +1,109 @@
+{
+  "version": 1,
+  "operatorVersion": "oxc-ast-v1",
+  "operators": [
+    "BooleanLiteral",
+    "ConditionalBoundary",
+    "EqualityOperator",
+    "LogicalOperator",
+    "UnaryNegation"
+  ],
+  "purityRules": {
+    "forbiddenImportPrefixes": [
+      "@tamesystems/rondo-ui",
+      "remix/",
+      "react",
+      "node:fs",
+      "node:child_process",
+      "node:net",
+      "node:http",
+      "node:https"
+    ],
+    "forbiddenGlobals": [
+      "window",
+      "document",
+      "fetch",
+      "localStorage",
+      "sessionStorage",
+      "indexedDB",
+      "navigator",
+      "setTimeout",
+      "setInterval",
+      "Date",
+      "crypto",
+      "process"
+    ],
+    "forbiddenMemberCalls": ["Math.random"]
+  },
+  "kernels": [
+    {
+      "file": "packages/jde-wire/src/reply.ts",
+      "owner": "jde-wire",
+      "tests": ["packages/jde-wire/src/reply.test.ts"],
+      "tier": 0,
+      "guarantee": "truthful-outcomes"
+    },
+    {
+      "file": "packages/jde-wire/src/reply-scan.ts",
+      "owner": "jde-wire",
+      "tests": [
+        "packages/jde-wire/src/reply.test.ts",
+        "packages/rondo-stacks/src/classify.property.test.ts"
+      ],
+      "tier": 0,
+      "guarantee": "truthful-outcomes"
+    },
+    {
+      "file": "packages/jde-wire/src/grid.ts",
+      "owner": "jde-wire",
+      "tests": ["packages/jde-wire/src/grid.test.ts", "packages/jde-wire/src/reply.test.ts"],
+      "tier": 0,
+      "guarantee": "truthful-outcomes"
+    },
+    {
+      "file": "packages/durable-effects/src/internal-utils.ts",
+      "owner": "durable-effects",
+      "tests": [
+        "packages/durable-effects/src/internal-utils.test.ts",
+        "packages/durable-effects/src/kernel.test.ts",
+        "packages/durable-effects/src/durable-effects.model.test.ts"
+      ],
+      "tier": 0,
+      "guarantee": "safe-effects"
+    },
+    {
+      "file": "packages/rondo-stacks/src/values.ts",
+      "owner": "rondo-stacks",
+      "tests": ["packages/rondo-stacks/src/wave0-s03-values.test.ts"],
+      "tier": 0,
+      "guarantee": "truthful-outcomes"
+    },
+    {
+      "file": "packages/rondo-stacks/src/field-rules.ts",
+      "owner": "rondo-stacks",
+      "tests": ["packages/rondo-stacks/src/wave0-s03-values.test.ts"],
+      "tier": 0,
+      "guarantee": "truthful-outcomes"
+    },
+    {
+      "file": "packages/rondo-stacks/src/scope-key.ts",
+      "owner": "rondo-stacks",
+      "tests": [
+        "packages/rondo-stacks/src/wave0-s01-safety.test.ts",
+        "packages/rondo-stacks/src/verifiability-phase1-safety.test.ts"
+      ],
+      "tier": 0,
+      "guarantee": "safe-effects"
+    },
+    {
+      "file": "packages/rondo-stacks/src/compare.ts",
+      "owner": "rondo-stacks",
+      "tests": [
+        "packages/rondo-stacks/src/wave2-2-compare-freshness.test.ts",
+        "packages/rondo-stacks/src/verifiability-phase1-safety.test.ts"
+      ],
+      "tier": 0,
+      "guarantee": "truthful-outcomes"
+    }
+  ]
+}

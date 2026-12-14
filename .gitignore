@@ -17,3 +17,4 @@ packages/rondo-ignition-module/build/
 packages/rondo-ignition-module/*/build/
 .shots/
 *.modl
+.verifiability-cache/

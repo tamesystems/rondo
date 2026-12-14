@@ -1,0 +1,102 @@
+{
+  "version": 1,
+  "operatorVersion": "oxc-ast-v1",
+  "kernels": [
+    {
+      "file": "packages/durable-effects/src/internal-utils.ts",
+      "total": 29,
+      "killed": 29,
+      "equivalentWithProof": 0,
+      "compileError": 0,
+      "survived": 0,
+      "timeout": 0,
+      "inconclusive": 0,
+      "resolvedPct": 100,
+      "maxSurvivedCeiling": 0
+    },
+    {
+      "file": "packages/jde-wire/src/grid.ts",
+      "total": 137,
+      "killed": 112,
+      "equivalentWithProof": 0,
+      "compileError": 0,
+      "survived": 21,
+      "timeout": 0,
+      "inconclusive": 4,
+      "resolvedPct": 81.75,
+      "maxSurvivedCeiling": 21
+    },
+    {
+      "file": "packages/jde-wire/src/reply-scan.ts",
+      "total": 150,
+      "killed": 100,
+      "equivalentWithProof": 0,
+      "compileError": 0,
+      "survived": 50,
+      "timeout": 0,
+      "inconclusive": 0,
+      "resolvedPct": 66.67,
+      "maxSurvivedCeiling": 50
+    },
+    {
+      "file": "packages/jde-wire/src/reply.ts",
+      "total": 2,
+      "killed": 2,
+      "equivalentWithProof": 0,
+      "compileError": 0,
+      "survived": 0,
+      "timeout": 0,
+      "inconclusive": 0,
+      "resolvedPct": 100,
+      "maxSurvivedCeiling": 0
+    },
+    {
+      "file": "packages/rondo-stacks/src/compare.ts",
+      "total": 134,
+      "killed": 89,
+      "equivalentWithProof": 0,
+      "compileError": 0,
+      "survived": 43,
+      "timeout": 0,
+      "inconclusive": 2,
+      "resolvedPct": 66.42,
+      "maxSurvivedCeiling": 43
+    },
+    {
+      "file": "packages/rondo-stacks/src/field-rules.ts",
+      "total": 31,
+      "killed": 31,
+      "equivalentWithProof": 0,
+      "compileError": 0,
+      "survived": 0,
+      "timeout": 0,
+      "inconclusive": 0,
+      "resolvedPct": 100,
+      "maxSurvivedCeiling": 0
+    },
+    {
+      "file": "packages/rondo-stacks/src/scope-key.ts",
+      "total": 14,
+      "killed": 14,
+      "equivalentWithProof": 0,
+      "compileError": 0,
+      "survived": 0,
+      "timeout": 0,
+      "inconclusive": 0,
+      "resolvedPct": 100,
+      "maxSurvivedCeiling": 0
+    },
+    {
+      "file": "packages/rondo-stacks/src/values.ts",
+      "total": 19,
+      "killed": 19,
+      "equivalentWithProof": 0,
+      "compileError": 0,
+      "survived": 0,
+      "timeout": 0,
+      "inconclusive": 0,
+      "resolvedPct": 100,
+      "maxSurvivedCeiling": 0
+    }
+  ]
+}
