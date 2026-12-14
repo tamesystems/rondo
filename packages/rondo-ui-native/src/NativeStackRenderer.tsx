@@ -10,6 +10,7 @@ import {
   formatSnapshotAsOf,
   hasLintErrors,
   lintStackSpec,
+  mutationCheckpointTokenOf,
   resolveJdeLocalePreferences,
   StackSession,
   type EvalContext,
@@ -136,7 +137,11 @@ function renderPendingReconcileOverlay(
       primaryResolution={{
         label: 'Verified in JDE — Unlock',
         confirmation: `Confirm only after verifying whether "${checkpoint.label}" posted in JD Edwards.`,
-        onPress: () => session.acknowledgeReconcile(),
+        onPress: () => {
+          void session.acknowledgeReconcile({
+            expectedToken: mutationCheckpointTokenOf(checkpoint),
+          })
+        },
         testID: 'native-reconcile-unlock',
       }}
       testID="native-guarded-reconcile"

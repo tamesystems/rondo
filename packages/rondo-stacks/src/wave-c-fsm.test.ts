@@ -118,7 +118,7 @@ describe('Wave C.1: authoritative StackSession FSM & derived busy/confirm/reconc
     expect(session.snapshot.pendingReconcile?.status).toBe('unknown')
 
     // Acknowledge returns cleanly to idle
-    session.acknowledgeReconcile()
+    expect(await session.acknowledgeReconcile()).toBe(true)
     expect(session.snapshot.sessionPhase).toBe('idle')
     expect(session.snapshot.pendingReconcile).toBeUndefined()
   })

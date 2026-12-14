@@ -3,7 +3,6 @@ import { describe, expect, it, vi } from 'vite-plus/test'
 import {
   applyJargonLabelsToColumns,
   clearBulkLedger,
-  clearMutationCheckpoint,
   classifyJdeOutcome,
   createStarterStack,
   defaultStackRuntimeEnv,
@@ -673,8 +672,7 @@ describe('platform-neutral Phase 1 adapters (async storage, saved queries, file 
     // Subsequent mutations stay blocked until operator acknowledges.
     await recovered.runActions([{ type: 'callOrchestration', binding: 'postReceipt', inputs: {} }])
     expect(recoveredInvoke).not.toHaveBeenCalled()
-    recovered.acknowledgeReconcile()
-    await new Promise((r) => setTimeout(r, 10))
+    expect(await recovered.acknowledgeReconcile()).toBe(true)
     expect(map.size).toBe(0)
     recovered.dispose()
   })
@@ -718,7 +716,6 @@ describe('platform-neutral Phase 1 adapters (async storage, saved queries, file 
     expect(ledger?.status).toBe('stopped')
     session.dispose()
     clearBulkLedger(spec.meta.id, env)
-    clearMutationCheckpoint(spec.meta.id, env)
   })
 
   it('supports injected storage for saved queries and table view prefs without window.localStorage', () => {

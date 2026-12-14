@@ -179,6 +179,62 @@ export interface DurableStepsResult<Payload = unknown> {
   readonly message?: string | undefined
 }
 
+const activeDispatchesByStore = new WeakMap<JournalStore, Map<string, number>>()
+
+function activeDispatchKey(scopeKey: string, attemptId: string): string {
+  return `${scopeKey}\0${attemptId}`
+}
+
+function acquireActiveDispatch(store: JournalStore, scopeKey: string, attemptId: string): void {
+  let active = activeDispatchesByStore.get(store)
+  if (active === undefined) {
+    active = new Map<string, number>()
+    activeDispatchesByStore.set(store, active)
+  }
+  const key = activeDispatchKey(scopeKey, attemptId)
+  active.set(key, (active.get(key) ?? 0) + 1)
+}
+
+function releaseActiveDispatch(store: JournalStore, scopeKey: string, attemptId: string): void {
+  const active = activeDispatchesByStore.get(store)
+  if (active === undefined) {
+    return
+  }
+  const key = activeDispatchKey(scopeKey, attemptId)
+  const count = active.get(key) ?? 0
+  if (count <= 1) {
+    active.delete(key)
+  } else {
+    active.set(key, count - 1)
+  }
+}
+
+function isActiveDispatch(store: JournalStore, scopeKey: string, attemptId: string): boolean {
+  const active = activeDispatchesByStore.get(store)
+  return active !== undefined && (active.get(activeDispatchKey(scopeKey, attemptId)) ?? 0) > 0
+}
+
+function assertNotActivelyDispatching(
+  store: JournalStore,
+  scopeKey: string,
+  attemptId: string,
+  expectedRevision: string,
+  actualRevision?: string,
+): void {
+  if (isActiveDispatch(store, scopeKey, attemptId)) {
+    throw new AttemptConflictError(
+      `Cannot reconcile scope "${scopeKey}": attempt "${attemptId}" is still actively dispatching.`,
+      {
+        scopeKey,
+        existingAttemptId: attemptId,
+        existingStatus: 'pending',
+        expectedRevision,
+        actualRevision,
+      },
+    )
+  }
+}
+
 function assertDurabilityPolicy(
   store: JournalStore,
   scopeKey: string,
@@ -410,36 +466,41 @@ export async function runDurableEffect<Payload = unknown, Output = unknown>(
     nowMs: clock(),
   })
 
-  if (options.signal?.aborted === true) {
-    return finalizeEffectResult(
-      options.store,
-      claimed,
-      {
-        outcome: 'rejected',
-        dispatch: 'not-sent',
-        error: options.signal.reason,
-        message: 'Effect aborted before dispatch.',
-      },
-      clock,
-      createId,
-    )
-  }
-
-  let dispatchResult: DispatchResult<Output>
+  acquireActiveDispatch(options.store, claimed.scopeKey, claimed.attemptId)
   try {
-    dispatchResult = await options.dispatch(claimed, options.signal)
-  } catch (caught: unknown) {
-    return handleThrownDispatch(
-      options.store,
-      claimed,
-      caught,
-      options.isRejectedError,
-      clock,
-      createId,
-    )
-  }
+    if (options.signal?.aborted === true) {
+      return await finalizeEffectResult(
+        options.store,
+        claimed,
+        {
+          outcome: 'rejected',
+          dispatch: 'not-sent',
+          error: options.signal.reason,
+          message: 'Effect aborted before dispatch.',
+        },
+        clock,
+        createId,
+      )
+    }
 
-  return finalizeEffectResult(options.store, claimed, dispatchResult, clock, createId)
+    let dispatchResult: DispatchResult<Output>
+    try {
+      dispatchResult = await options.dispatch(claimed, options.signal)
+    } catch (caught: unknown) {
+      return await handleThrownDispatch(
+        options.store,
+        claimed,
+        caught,
+        options.isRejectedError,
+        clock,
+        createId,
+      )
+    }
+
+    return await finalizeEffectResult(options.store, claimed, dispatchResult, clock, createId)
+  } finally {
+    releaseActiveDispatch(options.store, claimed.scopeKey, claimed.attemptId)
+  }
 }
 
 function patchStepAt(
@@ -508,6 +569,12 @@ function buildReconciledStepPatch(
 async function loadUnresolvedForReconcile<Payload>(
   options: ReconcileAttemptOptions<Payload, unknown>,
 ): Promise<JournalRecord<Payload, unknown>> {
+  assertNotActivelyDispatching(
+    options.store,
+    options.scopeKey,
+    options.attemptId,
+    options.expectedRevision,
+  )
   const current = await options.store.read<Payload, unknown>(options.scopeKey)
   const isUnresolved = current?.status === 'pending' || current?.status === 'uncertain'
   if (
@@ -527,6 +594,13 @@ async function loadUnresolvedForReconcile<Payload>(
       },
     )
   }
+  assertNotActivelyDispatching(
+    options.store,
+    options.scopeKey,
+    options.attemptId,
+    options.expectedRevision,
+    current.revision,
+  )
   return current
 }
 
@@ -610,6 +684,13 @@ export async function reconcileAttempt<Payload = unknown, Evidence = unknown>(
   const createId = options.createId ?? createDefaultId
   const current = await loadUnresolvedForReconcile(options)
   const check = await options.reconciler(current, options.signal)
+  assertNotActivelyDispatching(
+    options.store,
+    options.scopeKey,
+    options.attemptId,
+    options.expectedRevision,
+    current.revision,
+  )
   return applyReconcileVerdict(options, current, check, clock(), createId)
 }
 
@@ -773,47 +854,86 @@ async function executeSingleStep<Payload>(
     nowMs: claimNow,
   })
 
-  let result: DispatchResult<unknown>
+  acquireActiveDispatch(options.store, claimed.scopeKey, claimed.attemptId)
   try {
-    result = await step.dispatch(
-      {
-        record: claimed,
-        stepId: step.stepId,
-        stepIndex,
-        payload: options.payload,
-        stepOutputs: { ...stepOutputs },
-      },
-      options.signal,
-    )
-  } catch (caught: unknown) {
-    const rejected = isNotSentError(caught) || options.isRejectedError?.(caught) === true
-    result = rejected
-      ? {
-          outcome: 'rejected',
-          dispatch: 'not-sent',
-          error: caught,
-          message: formatErrorMessage(caught),
-        }
-      : { outcome: 'uncertain', error: caught, message: formatErrorMessage(caught) }
-  }
+    let result: DispatchResult<unknown>
+    try {
+      result = await step.dispatch(
+        {
+          record: claimed,
+          stepId: step.stepId,
+          stepIndex,
+          payload: options.payload,
+          stepOutputs: { ...stepOutputs },
+        },
+        options.signal,
+      )
+    } catch (caught: unknown) {
+      const rejected = isNotSentError(caught) || options.isRejectedError?.(caught) === true
+      result = rejected
+        ? {
+            outcome: 'rejected',
+            dispatch: 'not-sent',
+            error: caught,
+            message: formatErrorMessage(caught),
+          }
+        : { outcome: 'uncertain', error: caught, message: formatErrorMessage(caught) }
+    }
 
-  const settleNow = clock()
-  if (result.outcome === 'confirmed') {
-    stepOutputs[step.stepId] = result.output
-    const confirmedSteps = patchStepAt(
+    const settleNow = clock()
+    if (result.outcome === 'confirmed') {
+      stepOutputs[step.stepId] = result.output
+      const confirmedSteps = patchStepAt(
+        claimedSteps,
+        stepIndex,
+        { status: 'confirmed', output: result.output, message: result.message },
+        settleNow,
+      )
+      const settlement = await settleOrKeepUncertain<Payload, Readonly<Record<string, unknown>>>(
+        options.store,
+        claimed,
+        {
+          status: 'confirmed',
+          nextRevision: createId(),
+          stepIndex: stepIndex + 1,
+          steps: confirmedSteps,
+          output: { ...stepOutputs },
+          message: result.message,
+          nowMs: settleNow,
+        },
+      )
+      if (settlement.settled === null) {
+        return {
+          outcome: 'uncertain',
+          record: claimed as JournalRecord<Payload, Readonly<Record<string, unknown>>>,
+          stepRecords: claimedSteps,
+          error: settlement.error,
+          message: 'Step confirmed remotely, but settlement checkpoint could not be persisted.',
+        }
+      }
+      return {
+        outcome: 'confirmed',
+        record: settlement.settled,
+        stepRecords: confirmedSteps,
+        message: result.message,
+      }
+    }
+
+    const haltStatus = result.outcome === 'rejected' ? 'rejected' : 'uncertain'
+    const haltedSteps = patchStepAt(
       claimedSteps,
       stepIndex,
-      { status: 'confirmed', output: result.output, message: result.message },
+      { status: haltStatus, message: result.message },
       settleNow,
     )
     const settlement = await settleOrKeepUncertain<Payload, Readonly<Record<string, unknown>>>(
       options.store,
       claimed,
       {
-        status: 'confirmed',
+        status: haltStatus,
         nextRevision: createId(),
-        stepIndex: stepIndex + 1,
-        steps: confirmedSteps,
+        stepIndex,
+        steps: haltedSteps,
         output: { ...stepOutputs },
         message: result.message,
         nowMs: settleNow,
@@ -824,53 +944,19 @@ async function executeSingleStep<Payload>(
         outcome: 'uncertain',
         record: claimed as JournalRecord<Payload, Readonly<Record<string, unknown>>>,
         stepRecords: claimedSteps,
-        error: settlement.error,
-        message: 'Step confirmed remotely, but settlement checkpoint could not be persisted.',
+        error: settlement.error ?? result.error,
+        message: result.message,
       }
     }
     return {
-      outcome: 'confirmed',
+      outcome: haltStatus,
       record: settlement.settled,
-      stepRecords: confirmedSteps,
+      stepRecords: haltedSteps,
+      error: result.error,
       message: result.message,
     }
-  }
-
-  const haltStatus = result.outcome === 'rejected' ? 'rejected' : 'uncertain'
-  const haltedSteps = patchStepAt(
-    claimedSteps,
-    stepIndex,
-    { status: haltStatus, message: result.message },
-    settleNow,
-  )
-  const settlement = await settleOrKeepUncertain<Payload, Readonly<Record<string, unknown>>>(
-    options.store,
-    claimed,
-    {
-      status: haltStatus,
-      nextRevision: createId(),
-      stepIndex,
-      steps: haltedSteps,
-      output: { ...stepOutputs },
-      message: result.message,
-      nowMs: settleNow,
-    },
-  )
-  if (settlement.settled === null) {
-    return {
-      outcome: 'uncertain',
-      record: claimed as JournalRecord<Payload, Readonly<Record<string, unknown>>>,
-      stepRecords: claimedSteps,
-      error: settlement.error ?? result.error,
-      message: result.message,
-    }
-  }
-  return {
-    outcome: haltStatus,
-    record: settlement.settled,
-    stepRecords: haltedSteps,
-    error: result.error,
-    message: result.message,
+  } finally {
+    releaseActiveDispatch(options.store, claimed.scopeKey, claimed.attemptId)
   }
 }
 

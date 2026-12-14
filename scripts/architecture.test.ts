@@ -988,6 +988,45 @@ function checkRatchetBaseline(
   return failures
 }
 
+function checkClaimTokenAuthority(mcjSource: string, bulkSource: string): string[] {
+  const failures: string[] = []
+  for (const forbidden of [
+    'export function clearMutationCheckpoint(',
+    'export async function clearMutationCheckpointAsync(',
+    'export function writeMutationCheckpoint(',
+  ]) {
+    if (bulkSource.includes(forbidden)) {
+      failures.push(
+        `packages/rondo-stacks/src/bulk-recovery.ts: blind scope-only mutation checkpoint API "${forbidden}" is forbidden (require immutable (scopeKey, attemptId, revision) tokens)`,
+      )
+    }
+  }
+  if (/mc-\$\{/.test(mcjSource) || /mc-\$\{/.test(bulkSource)) {
+    failures.push(
+      'packages/rondo-stacks/src/: non-unique "mc-<ms>-<seq>" attempt IDs are forbidden; use createUniqueToken()',
+    )
+  }
+  const rendererPath = 'packages/rondo-stacks/src/StackRenderer.tsx'
+  if (readFileSync(rendererPath, 'utf8').includes('pending.updatedAt')) {
+    failures.push(
+      `${rendererPath}: reconcile attestation must bind to mutationCheckpointTokenKey(pending), never pending.updatedAt`,
+    )
+  }
+  const sessionPath = 'packages/rondo-stacks/src/stack-session.ts'
+  const sessionSource = readFileSync(sessionPath, 'utf8')
+  if (sessionSource.includes('current.updatedAt === recovered.updatedAt')) {
+    failures.push(
+      `${sessionPath}: recovered bulk dismissal must compare revision tokens, never updatedAt timestamps`,
+    )
+  }
+  if (/matchesOwnerIdentity\(\s*(?:syncCheckpoint|checkpoint)\.ownerIdentity/.test(sessionSource)) {
+    failures.push(
+      `${sessionPath}: matchesOwnerIdentity must never hide a blocking MutationCheckpoint on the active JournalStore scopeKey`,
+    )
+  }
+  return failures
+}
+
 function checkJournalStoreAuthority(): string[] {
   const failures: string[] = []
   for (const root of ['packages/', 'apps/']) {
@@ -1028,6 +1067,7 @@ function checkJournalStoreAuthority(): string[] {
       `${bulkPath}: duplicated blocking-status check "isUnresolvedJournalStatus" must import isBlockingStatus from @tamesystems/durable-effects`,
     )
   }
+  failures.push(...checkClaimTokenAuthority(mcjSource, bulkSource))
   const dispatchPath = 'packages/rondo-stacks/src/prepared-dispatch.ts'
   const dispatchSource = readFileSync(dispatchPath, 'utf8')
   if (/allowBestEffortMutations\s*:\s*store\.durability\b/.test(dispatchSource)) {

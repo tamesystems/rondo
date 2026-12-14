@@ -241,12 +241,14 @@ describe('Wave A P0 safety & integrity invariants', () => {
 
     expect(session.snapshot.state.orders).toBeUndefined()
 
-    // Starting User B must NOT surface User A's persisted checkpoint.
+    // Starting User B on the same durable scope MUST surface (never silently hide) a blocking checkpoint
+    // that locks the underlying JournalStore scopeKey.
     session.startCurrentCard()
     await vi.waitFor(() => {
       expect(session.snapshot.state.orders).toEqual([{ owner: 'B' }])
+      expect(session.snapshot.pendingReconcile?.ownerIdentity).toBe('user_a|jpd920')
     })
-    expect(session.snapshot.pendingReconcile).toBeUndefined()
+    expect(session.snapshot.sessionPhase).toBe('reconciling')
   })
 
   it('A.3: transaction post-reply settlement write failure halts as paused_unconfirmed and refuses double-dispatch', async () => {

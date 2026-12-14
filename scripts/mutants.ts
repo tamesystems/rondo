@@ -524,8 +524,9 @@ export const MUTANTS: Mutant[] = [
   {
     name: 'wave3: mutation checkpoint skips v0.1.0 legacy upgrade',
     file: 'packages/rondo-stacks/src/mutation-checkpoint-journal.ts',
-    find: '    if (isLegacyMutationCheckpoint(parsed)) {\n      return upgradeLegacyCheckpoint(scopeKey, parsed)\n    }',
-    replace: '    if (false) {\n      return upgradeLegacyCheckpoint(scopeKey, parsed)\n    }',
+    find: '    if (isLegacyMutationCheckpoint(parsed)) {\n      return upgradeLegacyCheckpoint(scopeKey, parsed, rawJson)\n    }',
+    replace:
+      '    if (false) {\n      return upgradeLegacyCheckpoint(scopeKey, parsed, rawJson)\n    }',
   },
   {
     name: 'wave3: mutation checkpoint discards quarantined corrupt record',

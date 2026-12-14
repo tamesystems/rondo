@@ -10,6 +10,7 @@ import {
 } from './bulk-recovery.ts'
 import { classifyJdeMutationOutcome, type JdeOutcomeStatus } from './classify.ts'
 import { findBadQualityTagsForCall } from './ignition-tags.ts'
+import { createUniqueToken } from './mutation-checkpoint-journal.ts'
 import { buildOrchestrationPayload } from './payload.ts'
 import type { SessionControllerHost } from './session-controller-host.ts'
 import {
@@ -210,6 +211,7 @@ async function runLockedBulk(
     if (res.status === 'unknown') {
       const stoppedLedger: BulkLedgerRecord = {
         ownerId: host.env.ownerId,
+        revision: createUniqueToken('bl'),
         ...(ownerIdentity !== '' ? { ownerIdentity } : {}),
         specId,
         label: bulk.label,

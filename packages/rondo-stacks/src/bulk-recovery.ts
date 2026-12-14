@@ -1,7 +1,8 @@
 import {
   AttemptConflictError,
-  CheckpointWriteError,
   isBlockingStatus,
+  reconcileAttempt,
+  type JournalRecord,
   type JournalStore,
 } from '@tamesystems/durable-effects'
 import { describeError } from '@tamesystems/rondo-host'
@@ -13,11 +14,12 @@ import type { LabelPrinterDriver } from './label-print.ts'
 import {
   createBrowserJournalStore,
   createStackMutationJournalStore,
+  createUniqueToken,
   decodeMutationCheckpointJournal,
-  encodeMutationCheckpointAsJournal,
   journalRecordToMutationCheckpoint,
   MUTATION_CHECKPOINT_PREFIX,
   mutationCheckpointScopeKey,
+  type MutationCheckpointPayload,
 } from './mutation-checkpoint-journal.ts'
 import type { ScriptSupportResult } from './script-capabilities.ts'
 import type { StackSignalBridge } from './signal-stream.ts'
@@ -94,6 +96,7 @@ export interface StackRuntimeEnv {
 
 export interface BulkLedgerRecord {
   readonly ownerId: string
+  readonly revision?: string | undefined
   readonly ownerIdentity?: string | undefined
   readonly specId: string
   readonly label: string
@@ -113,9 +116,24 @@ export interface BulkRowOutcome {
   readonly message: string
 }
 
+/** Immutable claim token binding a persisted checkpoint to its exact `(scopeKey, attemptId, revision)`. */
+export interface MutationCheckpointToken {
+  readonly scopeKey: string
+  readonly attemptId: string
+  readonly revision: string
+}
+
 /** Persisted single-mutation checkpoint so uncertain writes or tab unmounts require explicit review. */
 export interface MutationCheckpoint {
   readonly specId: string
+  /** Canonical durable journal scope key owning this checkpoint. */
+  readonly scopeKey?: string | undefined
+  /** Collision-resistant attempt ID bound to the claimed durable record. */
+  readonly attemptId?: string | undefined
+  /** Compare-and-swap revision token required to settle, reconcile, or clear this checkpoint. */
+  readonly revision?: string | undefined
+  /** True when this blocking checkpoint originated from a quarantined corrupt journal record. */
+  readonly quarantined?: boolean | undefined
   readonly ownerIdentity?: string | undefined
   readonly bindingKey: string
   readonly orchestration: string
@@ -129,6 +147,8 @@ export interface MutationCheckpoint {
   readonly mappedPayload?: unknown
   /** Optional pre-write baseline rows captured BEFORE dispatch for delta reconciliation. */
   readonly baselineRows?: readonly Readonly<Record<string, unknown>>[] | undefined
+  /** Frozen read-only reconciliation query inputs captured BEFORE dispatch (used by Check JDE). */
+  readonly reconcileInputs?: Readonly<Record<string, unknown>> | undefined
   readonly status: 'in-flight' | 'unknown'
   readonly message: string
   readonly updatedAt: number
@@ -272,6 +292,12 @@ function ledgerKey(specId: string): string {
   return `${LEDGER_PREFIX}${specId}`
 }
 
+function withBulkLedgerRevision(record: BulkLedgerRecord): BulkLedgerRecord {
+  return record.revision !== undefined && record.revision !== ''
+    ? record
+    : { ...record, revision: createUniqueToken('bl') }
+}
+
 export function writeBulkLedger(
   record: BulkLedgerRecord,
   env: StackRuntimeEnv = DEFAULT_ENV,
@@ -281,7 +307,9 @@ export function writeBulkLedger(
     return
   }
   try {
-    ignoreAsyncError(storage.setItem(ledgerKey(record.specId), JSON.stringify(record)))
+    ignoreAsyncError(
+      storage.setItem(ledgerKey(record.specId), JSON.stringify(withBulkLedgerRevision(record))),
+    )
   } catch {
     // Quota or private-browsing failures must never block an active JDE batch.
   }
@@ -296,7 +324,7 @@ export async function writeBulkLedgerAsync(
     return
   }
   try {
-    await storage.setItem(ledgerKey(record.specId), JSON.stringify(record))
+    await storage.setItem(ledgerKey(record.specId), JSON.stringify(withBulkLedgerRevision(record)))
   } catch {
     // Quota or storage errors must never block an active JDE batch.
   }
@@ -407,24 +435,33 @@ function mutationKey(specId: string): string {
   return `${MUTATION_CHECKPOINT_PREFIX}${specId}`
 }
 
-export function writeMutationCheckpoint(
-  record: MutationCheckpoint,
-  env: StackRuntimeEnv = DEFAULT_ENV,
-): void {
-  const storage = env.storage()
-  if (storage === undefined) {
-    return
+/** Extracts the immutable `(scopeKey, attemptId, revision)` claim token from a checkpoint. */
+export function mutationCheckpointTokenOf(
+  checkpoint: MutationCheckpoint,
+): MutationCheckpointToken | undefined {
+  const { scopeKey, attemptId, revision } = checkpoint
+  if (
+    typeof scopeKey !== 'string' ||
+    scopeKey.trim() === '' ||
+    typeof attemptId !== 'string' ||
+    attemptId.trim() === '' ||
+    typeof revision !== 'string' ||
+    revision.trim() === ''
+  ) {
+    return undefined
   }
-  try {
-    ignoreAsyncError(
-      storage.setItem(mutationKey(record.specId), encodeMutationCheckpointAsJournal(record)),
-    )
-  } catch {
-    // Storage quota failures must never block an active JDE request.
-  }
+  return { scopeKey, attemptId, revision }
 }
 
-function checkpointPayloadOf(record: MutationCheckpoint) {
+/** Returns a stable token key binding UI attestation strictly to `(scopeKey, attemptId, revision)`. */
+export function mutationCheckpointTokenKey(checkpoint: MutationCheckpoint): string | undefined {
+  const token = mutationCheckpointTokenOf(checkpoint)
+  return token !== undefined
+    ? `${token.scopeKey}\0${token.attemptId}\0${token.revision}`
+    : undefined
+}
+
+function checkpointPayloadOf(record: MutationCheckpoint): MutationCheckpointPayload {
   return {
     specId: record.specId,
     bindingKey: record.bindingKey,
@@ -435,6 +472,7 @@ function checkpointPayloadOf(record: MutationCheckpoint) {
     ...(record.resolvedInputs !== undefined ? { resolvedInputs: record.resolvedInputs } : {}),
     ...(record.mappedPayload !== undefined ? { mappedPayload: record.mappedPayload } : {}),
     ...(record.baselineRows !== undefined ? { baselineRows: record.baselineRows } : {}),
+    ...(record.reconcileInputs !== undefined ? { reconcileInputs: record.reconcileInputs } : {}),
     ...(record.ownerIdentity !== undefined ? { ownerIdentity: record.ownerIdentity } : {}),
   }
 }
@@ -443,12 +481,12 @@ async function claimCheckpointInJournalStore(
   store: JournalStore,
   scopeKey: string,
   record: MutationCheckpoint,
-) {
-  const rev = `mc-${record.updatedAt}`
-  return store.claim({
+): Promise<JournalRecord<MutationCheckpointPayload, undefined>> {
+  const attemptId = record.attemptId?.trim() || record.unitId?.trim() || createUniqueToken('att')
+  return store.claim<MutationCheckpointPayload, undefined>({
     scopeKey,
-    attemptId: rev,
-    nextRevision: `${rev}-1`,
+    attemptId,
+    nextRevision: createUniqueToken('rev'),
     payload: checkpointPayloadOf(record),
     stepIndex: 0,
     steps: [],
@@ -457,119 +495,157 @@ async function claimCheckpointInJournalStore(
   })
 }
 
-async function writeMutationCheckpointToJournalStore(
+async function settleUnknownCheckpointInJournalStore(
   store: JournalStore,
+  scopeKey: string,
+  existing: JournalRecord<MutationCheckpointPayload, undefined> | null,
   record: MutationCheckpoint,
-): Promise<void> {
-  const scopeKey = mutationCheckpointScopeKey(record.specId)
-  const existing = await store.read(scopeKey)
-  if (record.status === 'in-flight') {
-    if (existing !== null && isBlockingStatus(existing.status)) {
-      throw new AttemptConflictError(
-        'Cannot claim a new mutation checkpoint while an unresolved checkpoint exists.',
-        { scopeKey, existingAttemptId: existing.attemptId },
-      )
-    }
-    if (existing !== null) {
-      await store.clear(scopeKey, existing.revision)
-    }
-    await claimCheckpointInJournalStore(store, scopeKey, record)
-    return
-  }
-
-  // Settling a dispatched mutation to `unknown`: preserve existing attempt & revision check.
+): Promise<JournalRecord<MutationCheckpointPayload, undefined>> {
   if (existing !== null && existing.status === 'pending') {
-    await store.settle({
+    return store.settle<MutationCheckpointPayload, undefined>({
       scopeKey,
-      attemptId: existing.attemptId,
-      expectedRevision: existing.revision,
-      nextRevision: `${existing.attemptId}-uncertain-${record.updatedAt}`,
+      attemptId: record.attemptId ?? existing.attemptId,
+      expectedRevision: record.revision ?? existing.revision,
+      nextRevision: createUniqueToken('rev'),
       status: 'uncertain',
       message: record.message,
       nowMs: record.updatedAt,
     })
-    return
   }
   if (existing !== null && isBlockingStatus(existing.status)) {
-    return
+    return existing
   }
   if (existing !== null) {
     await store.clear(scopeKey, existing.revision)
   }
   const claimed = await claimCheckpointInJournalStore(store, scopeKey, record)
-  await store.settle({
+  return store.settle<MutationCheckpointPayload, undefined>({
     scopeKey,
     attemptId: claimed.attemptId,
     expectedRevision: claimed.revision,
-    nextRevision: `${claimed.attemptId}-2`,
+    nextRevision: createUniqueToken('rev'),
     status: 'uncertain',
     message: record.message,
     nowMs: record.updatedAt,
   })
 }
 
+async function writeMutationCheckpointToJournalStore(
+  store: JournalStore,
+  record: MutationCheckpoint,
+): Promise<JournalRecord<MutationCheckpointPayload, undefined>> {
+  const scopeKey = record.scopeKey?.trim() || mutationCheckpointScopeKey(record.specId)
+  const existing = await store.read<MutationCheckpointPayload, undefined>(scopeKey)
+  if (record.status === 'in-flight') {
+    if (existing !== null && isBlockingStatus(existing.status)) {
+      throw new AttemptConflictError(
+        'Cannot claim a new mutation checkpoint while an unresolved checkpoint exists.',
+        {
+          scopeKey,
+          existingAttemptId: existing.attemptId,
+          existingStatus: existing.status,
+          actualRevision: existing.revision,
+        },
+      )
+    }
+    if (existing !== null) {
+      await store.clear(scopeKey, existing.revision)
+    }
+    return claimCheckpointInJournalStore(store, scopeKey, record)
+  }
+  return settleUnknownCheckpointInJournalStore(store, scopeKey, existing, record)
+}
+
+/**
+ * Persists a single-mutation checkpoint through the unified `JournalStore` authority and returns
+ * the committed `MutationCheckpoint` carrying its `(scopeKey, attemptId, revision)` claim token.
+ */
 export async function writeMutationCheckpointAsync(
   record: MutationCheckpoint,
   env: StackRuntimeEnv = DEFAULT_ENV,
-): Promise<void> {
-  if (env.journalStore !== undefined) {
-    await writeMutationCheckpointToJournalStore(env.journalStore, record)
-    return
-  }
-  const storage = env.storage()
-  const scopeKey = mutationKey(record.specId)
-  if (storage === undefined) {
-    throw new CheckpointWriteError(
-      'Durable checkpoint storage is unavailable; update blocked before sending.',
-      { scopeKey },
-    )
-  }
-  try {
-    await storage.setItem(scopeKey, encodeMutationCheckpointAsJournal(record))
-  } catch (cause: unknown) {
-    throw new CheckpointWriteError(
-      'Failed to persist mutation checkpoint before sending update to JD Edwards.',
-      { scopeKey, cause },
-    )
-  }
+): Promise<MutationCheckpoint> {
+  const store = createStackMutationJournalStore(env)
+  const saved = await writeMutationCheckpointToJournalStore(store, record)
+  return (
+    journalRecordToMutationCheckpoint(record.specId, saved) ?? {
+      ...record,
+      scopeKey: saved.scopeKey,
+      attemptId: saved.attemptId,
+      revision: saved.revision,
+    }
+  )
 }
 
-export function clearMutationCheckpoint(specId: string, env: StackRuntimeEnv = DEFAULT_ENV): void {
-  const storage = env.storage()
-  if (storage === undefined) {
-    return
-  }
-  try {
-    ignoreAsyncError(storage.removeItem(mutationKey(specId)))
-  } catch {
-    // Ignore storage cleanup errors.
-  }
-}
-
-export async function clearMutationCheckpointAsync(
-  specId: string,
+/**
+ * Revision-checked checkpoint clear. Requires the exact `(scopeKey, attemptId, revision)` token
+ * and fails closed with `AttemptConflictError` / `CheckpointWriteError` on mismatch or I/O error.
+ */
+export async function clearMutationCheckpointByTokenAsync(
+  token: MutationCheckpointToken,
   env: StackRuntimeEnv = DEFAULT_ENV,
 ): Promise<void> {
-  if (env.journalStore !== undefined) {
+  const store = createStackMutationJournalStore(env)
+  await store.clear(token.scopeKey, token.revision)
+}
+
+export interface ResolveMutationCheckpointOptions {
+  readonly checkpoint: MutationCheckpoint
+  readonly verdict: 'confirmed' | 'absent'
+  readonly evidence?: unknown
+  readonly message?: string | undefined
+  readonly env?: StackRuntimeEnv | undefined
+}
+
+/**
+ * Resolves an unresolved or quarantined `MutationCheckpoint` strictly bound to its immutable
+ * `(scopeKey, attemptId, revision)` claim token via `@tamesystems/durable-effects` `reconcileAttempt`.
+ * Throws `AttemptConflictError` if the token is missing, stale, or still actively dispatching.
+ */
+export async function resolveMutationCheckpointAsync(
+  options: ResolveMutationCheckpointOptions,
+): Promise<{
+  readonly resolved: true
+  readonly record: JournalRecord<MutationCheckpointPayload, unknown> | null
+}> {
+  const env = options.env ?? DEFAULT_ENV
+  const token = mutationCheckpointTokenOf(options.checkpoint)
+  if (token === undefined) {
+    throw new AttemptConflictError(
+      'Cannot resolve mutation checkpoint without an immutable (scopeKey, attemptId, revision) token.',
+      {
+        scopeKey:
+          options.checkpoint.scopeKey ?? mutationCheckpointScopeKey(options.checkpoint.specId),
+      },
+    )
+  }
+  const store = createStackMutationJournalStore(env)
+  if (options.checkpoint.quarantined === true) {
+    await store.clear(token.scopeKey, token.revision)
+    return { resolved: true, record: null }
+  }
+  const reconciled = await reconcileAttempt<MutationCheckpointPayload, unknown>({
+    store,
+    scopeKey: token.scopeKey,
+    attemptId: token.attemptId,
+    expectedRevision: token.revision,
+    allowBestEffortMutations: env.mutationDurability === 'accept-best-effort',
+    releaseMode: options.verdict === 'absent' ? 'clear' : 'reject',
+    clock: env.now,
+    createId: () => createUniqueToken('rev'),
+    reconciler: async () => ({
+      verdict: options.verdict,
+      evidence: options.evidence,
+      message: options.message,
+    }),
+  })
+  if (options.verdict === 'confirmed' && reconciled.record !== null) {
     try {
-      const scopeKey = mutationCheckpointScopeKey(specId)
-      const existing = await env.journalStore.read(scopeKey)
-      if (existing !== null) {
-        await env.journalStore.clear(scopeKey, existing.revision)
-      }
+      await store.clear(token.scopeKey, reconciled.record.revision)
     } catch {
-      // Ignore storage cleanup errors.
+      // Settled `confirmed` records are already non-blocking; cleanup failure never reopens a write.
     }
   }
-  const storage = env.storage()
-  if (storage === undefined) {
-    return
-  }
-  try {
-    await storage.removeItem(mutationKey(specId))
-  } catch {
-    // Ignore storage cleanup errors.
-  }
+  return { resolved: true, record: reconciled.record }
 }
 
 function parseMutationCheckpointJson(
@@ -580,51 +656,58 @@ function parseMutationCheckpointJson(
   return journalRecordToMutationCheckpoint(specId, journal)
 }
 
+export type SyncMutationCheckpointInspection =
+  | { readonly kind: 'ready'; readonly checkpoint: MutationCheckpoint | undefined }
+  | { readonly kind: 'async' }
+
+/**
+ * Synchronously inspects `env.storage()` when no async `JournalStore` is configured.
+ * Propagates storage read exceptions instead of swallowing them as `undefined`.
+ */
+export function inspectMutationCheckpointSync(
+  specId: string,
+  env: StackRuntimeEnv = DEFAULT_ENV,
+): SyncMutationCheckpointInspection {
+  if (env.journalStore !== undefined) {
+    return { kind: 'async' }
+  }
+  const storage = env.storage()
+  if (storage === undefined) {
+    return { kind: 'ready', checkpoint: undefined }
+  }
+  const raw = storage.getItem(mutationKey(specId))
+  if (isPromiseLike(raw)) {
+    raw.catch(() => undefined)
+    return { kind: 'async' }
+  }
+  return { kind: 'ready', checkpoint: parseMutationCheckpointJson(specId, raw) }
+}
+
+/**
+ * Reads a synchronously persisted mutation checkpoint. Returns `undefined` only when storage is
+ * empty, absent, or asynchronous; storage read errors propagate instead of failing open.
+ */
 export function readMutationCheckpoint(
   specId: string,
   env: StackRuntimeEnv = DEFAULT_ENV,
 ): MutationCheckpoint | undefined {
-  const storage = env.storage()
-  if (storage === undefined) {
-    return undefined
-  }
-  try {
-    const raw = storage.getItem(mutationKey(specId))
-    return isPromiseLike(raw) ? undefined : parseMutationCheckpointJson(specId, raw)
-  } catch {
-    return undefined
-  }
+  const inspected = inspectMutationCheckpointSync(specId, env)
+  return inspected.kind === 'ready' ? inspected.checkpoint : undefined
 }
 
+/**
+ * Reads the persisted mutation checkpoint through the unified `JournalStore` authority.
+ * Propagates storage read errors rather than swallowing them as `undefined`.
+ */
 export async function readMutationCheckpointAsync(
   specId: string,
   env: StackRuntimeEnv = DEFAULT_ENV,
 ): Promise<MutationCheckpoint | undefined> {
   const store = createStackMutationJournalStore(env)
-  try {
-    const record = await store.read(mutationCheckpointScopeKey(specId))
-    const found = journalRecordToMutationCheckpoint(
-      specId,
-      record as Parameters<typeof journalRecordToMutationCheckpoint>[1],
-    )
-    if (found !== undefined) {
-      return found
-    }
-  } catch {
-    // Fall through to legacy v0.1.0 storage read fallback when journal store is empty/unavailable.
-  }
-  if (env.journalStore !== undefined) {
-    const storage = env.storage()
-    if (storage !== undefined) {
-      try {
-        const raw = await storage.getItem(mutationKey(specId))
-        return parseMutationCheckpointJson(specId, raw)
-      } catch {
-        return undefined
-      }
-    }
-  }
-  return undefined
+  const record = await store.read<MutationCheckpointPayload, undefined>(
+    mutationCheckpointScopeKey(specId),
+  )
+  return journalRecordToMutationCheckpoint(specId, record)
 }
 
 /** Downloads failed or unconfirmed batch rows with Status and Message columns for follow-up. */

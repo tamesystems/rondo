@@ -274,6 +274,124 @@ describe('reconcileAttempt', () => {
     expect(r2.record).toBeNull()
     expect(await store.read('rec:clear')).toBeNull()
   })
+
+  it('rejects concurrent reconcileAttempt while a pending runDurableEffect or runDurableSteps attempt is actively dispatching, while still allowing orphaned pending recovery', async () => {
+    const store = createMemoryJournalStore()
+    let releaseDispatch!: (result: {
+      readonly outcome: 'uncertain'
+      readonly message: string
+    }) => void
+    let markDispatched!: () => void
+    const dispatched = new Promise<void>((resolve) => {
+      markDispatched = resolve
+    })
+
+    const inFlight = runDurableEffect({
+      store,
+      scopeKey: 'rec:live-pending',
+      payload: { doc: 99 },
+      dispatch: async () => {
+        markDispatched()
+        return new Promise((resolve) => {
+          releaseDispatch = resolve
+        })
+      },
+    })
+
+    await dispatched
+    const pendingRec = await store.read('rec:live-pending')
+    expect(pendingRec?.status).toBe('pending')
+
+    let reconcilerCalls = 0
+    await expect(
+      reconcileAttempt({
+        store,
+        scopeKey: 'rec:live-pending',
+        attemptId: pendingRec!.attemptId,
+        expectedRevision: pendingRec!.revision,
+        releaseMode: 'clear',
+        reconciler: async () => {
+          reconcilerCalls += 1
+          return { verdict: 'absent' }
+        },
+      }),
+    ).rejects.toSatisfy(isAttemptConflictError)
+    expect(reconcilerCalls).toBe(0)
+    expect((await store.read('rec:live-pending'))?.status).toBe('pending')
+
+    // Once the live dispatch finishes as uncertain, reconciliation succeeds on the settled revision.
+    releaseDispatch({ outcome: 'uncertain', message: 'Timeout after send' })
+    const settled = await inFlight
+    expect(settled.outcome).toBe('uncertain')
+    const afterDone = await reconcileAttempt({
+      store,
+      scopeKey: 'rec:live-pending',
+      attemptId: settled.record.attemptId,
+      expectedRevision: settled.record.revision,
+      releaseMode: 'clear',
+      reconciler: async () => ({ verdict: 'absent', message: 'Verified absent' }),
+    })
+    expect(afterDone.verdict).toBe('absent')
+    expect(afterDone.released).toBe(true)
+    expect(await store.read('rec:live-pending')).toBeNull()
+
+    // Live runDurableSteps step is also protected while actively dispatching.
+    let releaseStep!: (result: { readonly outcome: 'confirmed'; readonly output: string }) => void
+    let markStepDispatched!: () => void
+    const stepDispatched = new Promise<void>((resolve) => {
+      markStepDispatched = resolve
+    })
+    const stepRun = runDurableSteps({
+      store,
+      scopeKey: 'rec:live-step',
+      payload: { doc: 100 },
+      steps: [
+        {
+          stepId: 's1',
+          dispatch: async () => {
+            markStepDispatched()
+            return new Promise((resolve) => {
+              releaseStep = resolve
+            })
+          },
+        },
+      ],
+    })
+    await stepDispatched
+    const liveStepRec = await store.read('rec:live-step')
+    expect(liveStepRec?.status).toBe('pending')
+    await expect(
+      reconcileAttempt({
+        store,
+        scopeKey: 'rec:live-step',
+        attemptId: liveStepRec!.attemptId,
+        expectedRevision: liveStepRec!.revision,
+        reconciler: async () => ({ verdict: 'confirmed' }),
+      }),
+    ).rejects.toSatisfy(isAttemptConflictError)
+    releaseStep({ outcome: 'confirmed', output: 'ok' })
+    expect((await stepRun).outcome).toBe('confirmed')
+
+    // An orphaned pending record (e.g. from a crashed process with no active dispatch) CAN be reconciled.
+    const orphaned = await store.claim({
+      scopeKey: 'rec:orphaned-pending',
+      attemptId: 'orphan-attempt',
+      nextRevision: 'orphan-rev-1',
+      payload: { doc: 101 },
+      stepIndex: 0,
+      steps: [],
+      nowMs: 1_700_000_000_000,
+    })
+    const recovered = await reconcileAttempt({
+      store,
+      scopeKey: 'rec:orphaned-pending',
+      attemptId: orphaned.attemptId,
+      expectedRevision: orphaned.revision,
+      reconciler: async () => ({ verdict: 'confirmed', evidence: { doc: 101 } }),
+    })
+    expect(recovered.verdict).toBe('confirmed')
+    expect(recovered.released).toBe(true)
+  })
 })
 
 describe('runDurableSteps', () => {

@@ -13,6 +13,7 @@ import type { MutationCheckpoint, StackRuntimeEnv } from './bulk-recovery.ts'
 import type { JdeOutcomeStatus } from './classify.ts'
 import {
   createStackMutationJournalStore,
+  createUniqueToken,
   journalRecordToMutationCheckpoint,
   mutationCheckpointScopeKey,
   type MutationCheckpointPayload,
@@ -22,8 +23,6 @@ import {
 // Every JDE mutation freezes its resolved inputs, mapped AIS payload, and optional pre-write
 // baseline rows BEFORE claiming a durable checkpoint. Subsequent session state changes can never
 // mutate an in-flight, resumed, or reconciled unit.
-
-let nextDispatchUnitSeq = 0
 
 export interface PreparedDispatchUnit {
   readonly unitId: string
@@ -36,6 +35,7 @@ export interface PreparedDispatchUnit {
   readonly resolvedInputs: Readonly<Record<string, unknown>>
   readonly mappedPayload: unknown
   readonly baselineRows?: readonly Readonly<Record<string, unknown>>[] | undefined
+  readonly reconcileInputs?: Readonly<Record<string, unknown>> | undefined
   readonly ownerIdentity?: string | undefined
   readonly createdAt: number
   readonly payloadBytes: number
@@ -52,6 +52,7 @@ export interface CreatePreparedDispatchUnitOptions {
   readonly resolvedInputs: Readonly<Record<string, unknown>>
   readonly mappedPayload: unknown
   readonly baselineRows?: readonly Readonly<Record<string, unknown>>[] | undefined
+  readonly reconcileInputs?: Readonly<Record<string, unknown>> | undefined
   readonly ownerIdentity?: string | undefined
   readonly now: number
 }
@@ -116,13 +117,14 @@ export function measureUtf8Bytes(value: unknown): number {
 export function createPreparedDispatchUnit(
   options: CreatePreparedDispatchUnitOptions,
 ): PreparedDispatchUnit {
-  nextDispatchUnitSeq += 1
-  const unitId = options.unitId?.trim() || `du-${options.now}-${nextDispatchUnitSeq}`
+  const unitId = options.unitId?.trim() || createUniqueToken('du')
   const scopeKey = options.scopeKey?.trim() || mutationCheckpointScopeKey(options.specId)
   const resolvedInputs = freezeJsonClone(options.resolvedInputs)
   const mappedPayload = freezeJsonClone(options.mappedPayload)
   const baselineRows =
     options.baselineRows !== undefined ? freezeJsonClone(options.baselineRows) : undefined
+  const reconcileInputs =
+    options.reconcileInputs !== undefined ? freezeJsonClone(options.reconcileInputs) : undefined
   const payloadBytes = measureUtf8Bytes(mappedPayload)
   return Object.freeze({
     unitId,
@@ -135,6 +137,7 @@ export function createPreparedDispatchUnit(
     resolvedInputs,
     mappedPayload,
     ...(baselineRows !== undefined ? { baselineRows } : {}),
+    ...(reconcileInputs !== undefined ? { reconcileInputs } : {}),
     ...(options.ownerIdentity !== undefined && options.ownerIdentity !== ''
       ? { ownerIdentity: options.ownerIdentity }
       : {}),
@@ -157,6 +160,7 @@ export function preparedUnitToCheckpointPayload(
     resolvedInputs: unit.resolvedInputs,
     mappedPayload: unit.mappedPayload,
     ...(unit.baselineRows !== undefined ? { baselineRows: unit.baselineRows } : {}),
+    ...(unit.reconcileInputs !== undefined ? { reconcileInputs: unit.reconcileInputs } : {}),
     ...(unit.ownerIdentity !== undefined ? { ownerIdentity: unit.ownerIdentity } : {}),
   }
 }
@@ -198,11 +202,15 @@ export type DispatchPreparedMutationResult<T> =
 
 function buildFallbackUnknownCheckpoint(
   unit: PreparedDispatchUnit,
+  record: JournalRecord<MutationCheckpointPayload, unknown>,
   message: string,
   nowMs: number,
 ): MutationCheckpoint {
   return {
     specId: unit.specId,
+    scopeKey: record.scopeKey,
+    attemptId: record.attemptId,
+    revision: record.revision,
     ...(unit.ownerIdentity !== undefined ? { ownerIdentity: unit.ownerIdentity } : {}),
     bindingKey: unit.bindingKey,
     orchestration: unit.orchestration,
@@ -212,6 +220,7 @@ function buildFallbackUnknownCheckpoint(
     resolvedInputs: unit.resolvedInputs,
     mappedPayload: unit.mappedPayload,
     ...(unit.baselineRows !== undefined ? { baselineRows: unit.baselineRows } : {}),
+    ...(unit.reconcileInputs !== undefined ? { reconcileInputs: unit.reconcileInputs } : {}),
     status: 'unknown',
     message,
     updatedAt: nowMs,
@@ -292,7 +301,7 @@ async function projectDurableEffectResult<T>(options: {
     journalRecordToMutationCheckpoint(
       unit.specId,
       effectResult.record as JournalRecord<MutationCheckpointPayload, undefined>,
-    ) ?? buildFallbackUnknownCheckpoint(unit, message, env.now())
+    ) ?? buildFallbackUnknownCheckpoint(unit, effectResult.record, message, env.now())
   return {
     outcome: 'uncertain',
     ...(capturedValue !== undefined ? { value: capturedValue } : {}),
@@ -317,7 +326,6 @@ export async function dispatchPreparedMutation<T>(
 ): Promise<DispatchPreparedMutationResult<T>> {
   const { unit, env } = options
   const store = createStackMutationJournalStore(env)
-  let seq = 0
   let capturedValue: T | undefined
   let abortedBeforeSend = false
 
@@ -329,10 +337,7 @@ export async function dispatchPreparedMutation<T>(
       payload: preparedUnitToCheckpointPayload(unit),
       allowBestEffortMutations: env.mutationDurability === 'accept-best-effort',
       clock: env.now,
-      createId: () => {
-        seq += 1
-        return `${unit.unitId}-r${seq}`
-      },
+      createId: () => createUniqueToken('rev'),
       isRejectedError: (error) => !(error instanceof OutcomeUnknownError),
       dispatch: async (): Promise<DispatchResult<T>> => {
         if (options.beforeSend !== undefined && !options.beforeSend()) {

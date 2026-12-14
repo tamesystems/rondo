@@ -311,6 +311,7 @@ export function inspectJournalRunsSync(
     }
   }
   if (raw !== null && typeof raw === 'object' && 'then' in raw) {
+    raw.catch(() => undefined)
     return undefined
   }
   if (raw === null || raw.trim() === '') {

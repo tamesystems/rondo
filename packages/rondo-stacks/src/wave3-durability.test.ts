@@ -138,9 +138,10 @@ describe('Wave 3 single-mutation JournalStore durability & v0.1.0 disk upgrade',
     session.sync(MUTATION_SPEC, e1)
     session.startCurrentCard()
 
-    // Hydrates immediately as a blocking pending-reconcile checkpoint without auto-replaying.
-    expect(session.snapshot.pendingReconcile).toEqual({
+    // Hydrates immediately as a blocking pending-reconcile checkpoint carrying its immutable claim token without auto-replaying.
+    expect(session.snapshot.pendingReconcile).toMatchObject({
       specId: 'wave3-po-release',
+      scopeKey: key,
       bindingKey: 'releaseOrder',
       orchestration: 'ORCH_RELEASE_PO',
       label: 'Release Order',
@@ -149,6 +150,10 @@ describe('Wave 3 single-mutation JournalStore durability & v0.1.0 disk upgrade',
       message: 'Waiting for EnterpriseOne to confirm this update.',
       updatedAt: 1_749_999_000_000,
     })
+    expect(session.snapshot.pendingReconcile?.attemptId).toMatch(/^legacy-v010-[0-9a-f]{8}$/)
+    expect(session.snapshot.pendingReconcile?.revision).toBe(
+      session.snapshot.pendingReconcile?.attemptId,
+    )
     expect(session.snapshot.sessionPhase).toBe('reconciling')
     expect(invoke).not.toHaveBeenCalled()
 
@@ -162,8 +167,8 @@ describe('Wave 3 single-mutation JournalStore durability & v0.1.0 disk upgrade',
     ])
     expect(invoke).not.toHaveBeenCalled()
 
-    // Explicit operator acknowledgement clears disk storage and unlocks mutations.
-    session.acknowledgeReconcile()
+    // Explicit operator acknowledgement clears disk storage via revision-checked resolution and unlocks mutations.
+    expect(await session.acknowledgeReconcile()).toBe(true)
     expect(session.snapshot.pendingReconcile).toBeUndefined()
     expect(storage.getItem(key)).toBeNull()
 

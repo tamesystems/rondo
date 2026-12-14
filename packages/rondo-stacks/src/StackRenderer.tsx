@@ -35,6 +35,8 @@ import { collectBlocksInTree } from './block-descriptors.ts'
 import { toRowRecords } from './block-viewmodels.ts'
 import {
   downloadBulkIssuesCsv,
+  mutationCheckpointTokenKey,
+  mutationCheckpointTokenOf,
   type BulkLedgerRecord,
   type MutationCheckpoint,
   type StackRuntimeEnv,
@@ -742,7 +744,7 @@ function renderRuntimeBanners(options: {
   const snap = session.snapshot
   const progress = snap.bulkProgress
   const pending = snap.pendingReconcile
-  const pendingId = pending !== undefined ? `${pending.bindingKey}:${pending.updatedAt}` : undefined
+  const pendingId = pending !== undefined ? mutationCheckpointTokenKey(pending) : undefined
   const attested = pendingId !== undefined && safety.reconcileAttestedId === pendingId
   return (
     <>
@@ -763,8 +765,14 @@ function renderRuntimeBanners(options: {
           void session.checkPendingReconcile()
         },
         onAcknowledge: () => {
-          safety.reconcileAttestedId = undefined
-          session.acknowledgeReconcile()
+          const expectedToken =
+            pending !== undefined ? mutationCheckpointTokenOf(pending) : undefined
+          void session.acknowledgeReconcile({ expectedToken }).then((unlocked) => {
+            if (unlocked) {
+              safety.reconcileAttestedId = undefined
+              render()
+            }
+          })
         },
       })}
       {renderRecoveredBulkBanner(snap.recoveredBulk, () => session.dismissRecoveredBulk())}

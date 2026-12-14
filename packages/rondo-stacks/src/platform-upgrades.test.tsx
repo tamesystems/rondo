@@ -509,7 +509,7 @@ describe('Core platform upgrades: session lifecycle (onChange, validations, guar
     expect(calls).toHaveLength(1)
 
     // After explicit acknowledgement, the write is allowed again
-    session2.acknowledgeReconcile()
+    expect(await session2.acknowledgeReconcile()).toBe(true)
     expect(session2.snapshot.pendingReconcile).toBeUndefined()
     await session2.runActions([
       { type: 'callOrchestration', binding: 'approve', inputs: { ORDER: { $state: 'order' } } },
