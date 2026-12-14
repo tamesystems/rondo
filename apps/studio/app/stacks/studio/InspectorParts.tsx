@@ -70,6 +70,13 @@ import {
 } from './AdvancedRulesEditors.tsx'
 import { renderPhase20PrimitivesEditor } from './Phase20Inspectors.tsx'
 import {
+  renderMetaEntitlementsAndDraftEditor,
+  renderOrchestrationCacheOfflineEditor,
+  renderSearchModesEditor,
+  renderTableGroupHeaderEditor,
+  renderTabsBlockInspector,
+} from './Wave3InspectorEditors.tsx'
+import {
   Gs1MapConfigPanel,
   renderActionHotkeyPicker,
   renderFormServiceBindingEditor,
@@ -438,6 +445,7 @@ export function renderStackMetaInspector(env: InspectorEnv) {
           hint="Adds an Email summary button that sends the current summary via this JD Edwards orchestration."
           onChange={(emailBinding) => env.onPatch({ op: 'setMeta', emailBinding })}
         />
+        {renderMetaEntitlementsAndDraftEditor(env.spec, env.onPatch)}
         {renderPhase20PrimitivesEditor(env.spec, env.onPatch)}
         <p mix={[muted, metaLine]}>
           Stack ID: <code mix={monoInline}>{meta.id}</code> · {env.spec.cards.length} card(s)
@@ -1273,6 +1281,7 @@ function renderTableBlockFields(
         hint="Groups rows into collapsible buckets with counts and per-group summary subtotals."
         onChange={(value) => update({ groupBy: value.trim() || undefined })}
       />
+      {renderTableGroupHeaderEditor(block, env, update)}
       <TextField
         id="insp-tbl-empty"
         label="Empty state message"
@@ -1967,15 +1976,7 @@ const BLOCK_FIELDS_RENDERER: {
 } = {
   section: (c, b, e, u) => renderSectionBlockFields(c, b, e, u),
   split: (c, b, e, u) => renderSplitBlockFields(c, b, e, u),
-  tabs: (_c, b, _e, u) => (
-    <TextField
-      id="insp-tabs-state-key"
-      label="Active tab state key (optional)"
-      value={b.stateKey ?? ''}
-      placeholder="activeTab"
-      onChange={(v) => u({ stateKey: v.trim() || undefined })}
-    />
-  ),
+  tabs: (_c, b, e, u) => renderTabsBlockInspector(b, e, u),
   form: (c, b, e, u) => renderFormBlockFields(c, b, e, u),
   table: (_c, b, e, u) => renderTableBlockFields(b, e, u),
   banner: (_c, b, e, u) => renderBannerBlockFields(b, e, u),
@@ -2326,6 +2327,7 @@ function renderLookupFieldConfig(
       ) : (
         renderDropdownChoicesEditor({ field, spec: env.spec, onUpdate: update })
       )}
+      {renderSearchModesEditor(field, env.spec, update)}
     </div>
   )
 }
@@ -3579,6 +3581,7 @@ export function renderOrchestrationInspector(
         onPreviewData={env.onPreviewData}
       />
       {renderOrchestrationConfirmFields(binding, env.spec, update)}
+      {renderOrchestrationCacheOfflineEditor(binding, update)}
       {env.tab === 'advanced' ? renderOrchestrationAdvancedFields(binding, update) : null}
       <div mix={btnRow}>
         {renderOpenInOrchButton(binding, env)}

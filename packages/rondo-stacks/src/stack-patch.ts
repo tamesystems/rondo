@@ -23,6 +23,7 @@ import {
   type StackBlock,
   type StackCard,
   type StackCardGuard,
+  type StackDraftSpec,
   type StackScript,
   type StackSpec,
   type StackTarget,
@@ -69,6 +70,8 @@ export type StackPatch =
       readonly printable?: boolean | undefined
       readonly emailBinding?: string | undefined
       readonly targets?: readonly StackTarget[] | undefined
+      readonly requiredEntitlements?: readonly string[] | undefined
+      readonly draft?: StackDraftSpec | null | undefined
     }
   | { readonly op: 'addCard'; readonly card: StackCard }
   | {
@@ -502,26 +505,43 @@ function updateCardBlocks(
   }))
 }
 
+function normalizeEntitlementList(raw: readonly string[]): readonly string[] | undefined {
+  const cleaned = [...new Set(raw.map((entry) => entry.trim()).filter((entry) => entry !== ''))]
+  return cleaned.length > 0 ? cleaned : undefined
+}
+
+function applyMetaRuntimeFields(
+  meta: StackSpec['meta'],
+  patch: Extract<StackPatch, { op: 'setMeta' }>,
+): StackSpec['meta'] {
+  return {
+    ...meta,
+    ...(patch.printable === undefined ? {} : { printable: patch.printable || undefined }),
+    ...(patch.emailBinding === undefined ? {} : { emailBinding: optionalText(patch.emailBinding) }),
+    ...(patch.targets === undefined
+      ? {}
+      : { targets: patch.targets.length > 0 ? [...new Set(patch.targets)] : ['e1'] }),
+    ...(patch.requiredEntitlements === undefined
+      ? {}
+      : { requiredEntitlements: normalizeEntitlementList(patch.requiredEntitlements) }),
+    ...(patch.draft === undefined ? {} : { draft: patch.draft ?? undefined }),
+  }
+}
+
 function applyMetaPatch(spec: StackSpec, patch: Extract<StackPatch, { op: 'setMeta' }>): StackSpec {
+  const baseMeta: StackSpec['meta'] = {
+    ...spec.meta,
+    ...(patch.title === undefined ? {} : { title: patch.title }),
+    ...(patch.subtitle === undefined ? {} : { subtitle: optionalText(patch.subtitle) }),
+    ...(patch.description === undefined ? {} : { description: optionalText(patch.description) }),
+    ...(patch.docUrl === undefined ? {} : { docUrl: optionalText(patch.docUrl) }),
+    ...(patch.navigation === undefined
+      ? {}
+      : { navigation: patch.navigation === 'stepper' ? 'stepper' : undefined }),
+  }
   return {
     ...spec,
-    meta: {
-      ...spec.meta,
-      ...(patch.title === undefined ? {} : { title: patch.title }),
-      ...(patch.subtitle === undefined ? {} : { subtitle: optionalText(patch.subtitle) }),
-      ...(patch.description === undefined ? {} : { description: optionalText(patch.description) }),
-      ...(patch.docUrl === undefined ? {} : { docUrl: optionalText(patch.docUrl) }),
-      ...(patch.navigation === undefined
-        ? {}
-        : { navigation: patch.navigation === 'stepper' ? 'stepper' : undefined }),
-      ...(patch.printable === undefined ? {} : { printable: patch.printable || undefined }),
-      ...(patch.emailBinding === undefined
-        ? {}
-        : { emailBinding: optionalText(patch.emailBinding) }),
-      ...(patch.targets === undefined
-        ? {}
-        : { targets: patch.targets.length > 0 ? [...new Set(patch.targets)] : ['e1'] }),
-    },
+    meta: applyMetaRuntimeFields(baseMeta, patch),
   }
 }
 

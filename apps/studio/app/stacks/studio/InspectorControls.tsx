@@ -400,6 +400,15 @@ export function collectBindableValues(
     valuePreview: 'JDE_USER',
     ruleRef: 'user:userId',
   })
+  seen.set('user.branchPlant', {
+    key: 'user.branchPlant',
+    token: '{{user.branchPlant}}',
+    label: 'Active Branch/Plant (MCU)',
+    category: 'User & E1',
+    valueType: 'text',
+    valuePreview: '00030',
+    ruleRef: 'user:branchPlant',
+  })
   seen.set('today', {
     key: 'today',
     token: '{{today}}',
@@ -694,6 +703,7 @@ type ClauseOp =
   | 'nonEmpty'
   | 'empty'
   | 'hasRole'
+  | 'hasEntitlement'
   | 'tagGood'
   | 'eq'
   | 'ne'
@@ -720,6 +730,7 @@ const CLAUSE_OPS: readonly { readonly value: ClauseOp; readonly label: string }[
   { value: 'nonEmpty', label: 'is filled in' },
   { value: 'empty', label: 'is empty' },
   { value: 'hasRole', label: 'operator has JDE role (F95921)' },
+  { value: 'hasEntitlement', label: 'operator has workflow entitlement' },
   { value: 'tagGood', label: 'Ignition PLC tag quality is Good' },
   { value: 'eq', label: 'equals' },
   { value: 'ne', label: 'does not equal' },
@@ -755,7 +766,12 @@ function readExprRef(expr: unknown): string | undefined {
 function buildExprFromRef(ref: string): BindingExpr {
   if (ref.startsWith('user:')) {
     const field = ref.slice('user:'.length)
-    if (field === 'userId' || field === 'environment' || field === 'userName') {
+    if (
+      field === 'userId' ||
+      field === 'environment' ||
+      field === 'userName' ||
+      field === 'branchPlant'
+    ) {
       return { $user: field }
     }
   }
@@ -775,6 +791,9 @@ function readLiteralText(value: unknown): string | undefined {
 function parseSingleClause(predicate: PredicateExpr): ParsedClause | undefined {
   if (predicate.op === 'hasRole') {
     return { op: 'hasRole', ref: 'user:userId', compareValue: predicate.role }
+  }
+  if (predicate.op === 'hasEntitlement') {
+    return { op: 'hasEntitlement', ref: 'user:userId', compareValue: predicate.entitlement }
   }
   if (predicate.op === 'tagGood') {
     return { op: 'tagGood', ref: 'user:userId', compareValue: predicate.tag }
@@ -822,6 +841,9 @@ function buildClausePredicate(clause: ParsedClause): PredicateExpr {
   if (clause.op === 'hasRole') {
     return { op: 'hasRole', role: clause.compareValue.trim() || '*ALL' }
   }
+  if (clause.op === 'hasEntitlement') {
+    return { op: 'hasEntitlement', entitlement: clause.compareValue.trim() || 'RECEIVING' }
+  }
   if (clause.op === 'tagGood') {
     return { op: 'tagGood', tag: clause.compareValue.trim() || 'plcTag1' }
   }
@@ -853,6 +875,7 @@ const CLAUSE_SUMMARY_OP: Record<ClauseOp, string> = {
   nonEmpty: 'is filled in',
   empty: 'is empty',
   hasRole: 'has JDE role',
+  hasEntitlement: 'has entitlement',
   tagGood: 'PLC tag is Good',
   eq: 'equals',
   ne: 'does not equal',
@@ -906,6 +929,10 @@ function formatRuleSummary(
         const roleName = clause.compareValue.trim() || '*ALL'
         return `Operator has JDE role "${roleName}"`
       }
+      if (clause.op === 'hasEntitlement') {
+        const entitlement = clause.compareValue.trim() || 'RECEIVING'
+        return `Operator has entitlement "${entitlement}"`
+      }
       if (clause.op === 'tagGood') {
         const tagKey = clause.compareValue.trim() || 'plcTag1'
         return `PLC tag "${tagKey}" quality is Good`
@@ -928,12 +955,18 @@ function matchValueLabel(op: ClauseOp): string {
   if (op === 'hasRole') {
     return 'JD Edwards role name (F95921)'
   }
+  if (op === 'hasEntitlement') {
+    return 'Workflow entitlement code'
+  }
   return op === 'tagGood' ? 'Declared PLC tag key (spec.tags)' : 'Match value'
 }
 
 function matchValuePlaceholder(op: ClauseOp): string {
   if (op === 'hasRole') {
     return 'e.g. AR_MGR, BUYER, CNC_ADMIN'
+  }
+  if (op === 'hasEntitlement') {
+    return 'e.g. RECEIVING, PICK_PACK, CYCLE_COUNT'
   }
   return op === 'tagGood' ? 'e.g. scaleWeight, lineRunning' : 'e.g. C1, JPD920, 10000'
 }
@@ -1008,7 +1041,9 @@ function renderClauseEditor(options: {
           </button>
         ) : null}
       </div>
-      {clause.op === 'hasRole' || clause.op === 'tagGood' ? null : (
+      {clause.op === 'hasRole' ||
+      clause.op === 'hasEntitlement' ||
+      clause.op === 'tagGood' ? null : (
         <SelectField
           id={`${idPrefix}-c${index}-field`}
           label="Value to check"

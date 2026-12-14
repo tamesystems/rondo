@@ -231,4 +231,58 @@ describe('Wave 1.3 — scanMatch and conditional action flow (if, assert, confir
     expect(session.snapshot.pendingReconcile).toBeDefined()
     expect(session.snapshot.state.failureCount).toBe(1)
   })
+
+  it('resets quantityStateKey to 1 when a single-unit barcode follows a pack-conversion barcode', async () => {
+    const { client } = createFakeOrchestrationClient(() => ({}))
+    const e1: EnterpriseOne = { user: { userId: 'OP1', environment: 'JDV920' }, client }
+    const spec: StackSpec = {
+      version: 1,
+      meta: { id: 'w13-qty-reset', title: 'W1.3 Qty Reset' },
+      orchestrations: {},
+      initialState: {
+        openLines: [
+          { lineNo: '1', item: 'ITEM-A', upc: '111111' },
+          { lineNo: '2', item: 'ITEM-B', upc: '222222' },
+        ],
+        packs: [{ barcode: 'CASE-A-6', item: 'ITEM-A', packQty: 6 }],
+        matchedQty: 0,
+        staged: [],
+      },
+      initialCard: 'main',
+      cards: [{ id: 'main', title: 'Main', blocks: [] }],
+    }
+    const session = new StackSession(() => {}, createMemoryStackRuntimeEnv())
+    session.sync(spec, e1)
+
+    const scanAction = (barcode: string) =>
+      ({
+        type: 'scanMatch' as const,
+        value: barcode,
+        rowsPath: 'openLines',
+        keys: ['item', 'upc'],
+        packTablePath: 'packs',
+        packBarcodeKey: 'barcode',
+        packItemKey: 'item',
+        packQtyKey: 'packQty',
+        quantityStateKey: 'matchedQty',
+        onMatch: [
+          {
+            type: 'collection' as const,
+            op: 'append' as const,
+            target: 'staged',
+            values: { item: { $item: 'item' }, qty: { $state: 'matchedQty' } },
+          },
+        ],
+      }) as const
+
+    await session.runActions([scanAction('CASE-A-6')])
+    expect(session.snapshot.state.matchedQty).toBe(6)
+
+    await session.runActions([scanAction('222222')])
+    expect(session.snapshot.state.matchedQty).toBe(1)
+    expect(session.snapshot.state.staged).toEqual([
+      { item: 'ITEM-A', qty: 6 },
+      { item: 'ITEM-B', qty: 1 },
+    ])
+  })
 })

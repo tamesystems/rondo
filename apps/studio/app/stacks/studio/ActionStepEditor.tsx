@@ -23,6 +23,7 @@ import {
 } from '@tamesystems/rondo-ui'
 
 import { TemplateField } from './TemplateField.tsx'
+import { renderWaveFlowStepEditor, type WaveFlowAction } from './WaveFlowStepEditors.tsx'
 import type { InspectorEnv } from './InspectorParts.tsx'
 
 export interface ActionStepEditorProps {
@@ -429,6 +430,40 @@ function renderRepeatingGridInputs(options: {
             repeatingInputs: Object.keys(repeatingInputs).length > 0 ? repeatingInputs : undefined,
           }),
       })}
+      <div mix={repeatingLimitsRow}>
+        <TextField
+          id={`insp-step-${idPrefix}-maxrows`}
+          label="Max rows cap (optional)"
+          value={step.maxRows !== undefined ? String(step.maxRows) : ''}
+          placeholder="16"
+          onChange={(raw) => {
+            const parsed = Number(raw.trim())
+            onReplace({
+              ...step,
+              maxRows:
+                raw.trim() !== '' && Number.isFinite(parsed) && parsed > 0
+                  ? Math.round(parsed)
+                  : undefined,
+            })
+          }}
+        />
+        <TextField
+          id={`insp-step-${idPrefix}-maxbytes`}
+          label="Max UTF-8 payload bytes"
+          value={step.maxBytes !== undefined ? String(step.maxBytes) : ''}
+          placeholder="16384"
+          onChange={(raw) => {
+            const parsed = Number(raw.trim())
+            onReplace({
+              ...step,
+              maxBytes:
+                raw.trim() !== '' && Number.isFinite(parsed) && parsed > 0
+                  ? Math.round(parsed)
+                  : undefined,
+            })
+          }}
+        />
+      </div>
     </>
   )
 }
@@ -747,42 +782,6 @@ function renderRunUbeStepEditor(
   )
 }
 
-function renderCollectionStepEditor(
-  idPrefix: string,
-  step: Extract<StackAction, { type: 'collection' }>,
-  onReplace: (next: StackAction) => void,
-): RemixNode {
-  return (
-    <div mix={stepBody}>
-      <SelectField
-        id={`insp-step-${idPrefix}-coll-op`}
-        label="Collection operation"
-        value={step.op}
-        options={[
-          { value: 'append', label: 'Append row' },
-          { value: 'upsert', label: 'Upsert / merge row' },
-          { value: 'patch', label: 'Patch matching rows' },
-          { value: 'remove', label: 'Remove matching rows' },
-          { value: 'clear', label: 'Clear all rows' },
-        ]}
-        onChange={(op) =>
-          onReplace({
-            ...step,
-            op: op as Extract<StackAction, { type: 'collection' }>['op'],
-          })
-        }
-      />
-      <TextField
-        id={`insp-step-${idPrefix}-coll-target`}
-        label="Target list state key"
-        value={step.target}
-        placeholder="stagedLines"
-        onChange={(target) => onReplace({ ...step, target: target.trim() })}
-      />
-    </div>
-  )
-}
-
 function renderRunTransactionStepEditor(
   idPrefix: string,
   step: Extract<StackAction, { type: 'runTransaction' }>,
@@ -839,18 +838,7 @@ function renderRunScriptStepEditor(
 type SimpleStackAction = Extract<
   StackAction,
   {
-    type:
-      | 'closeDrawer'
-      | 'printLabel'
-      | 'resetState'
-      | 'runUbe'
-      | 'scanMatch'
-      | 'if'
-      | 'assert'
-      | 'confirm'
-      | 'feedback'
-      | 'focusField'
-      | 'freshnessCheck'
+    type: 'closeDrawer' | 'printLabel' | 'resetState' | 'runUbe'
   }
 >
 
@@ -859,6 +847,14 @@ const SIMPLE_STEP_TYPES = new Set<StackAction['type']>([
   'printLabel',
   'resetState',
   'runUbe',
+])
+
+function isSimpleStep(step: StackAction): step is SimpleStackAction {
+  return SIMPLE_STEP_TYPES.has(step.type)
+}
+
+const WAVE_FLOW_STEP_TYPES = new Set<StackAction['type']>([
+  'collection',
   'scanMatch',
   'if',
   'assert',
@@ -868,8 +864,8 @@ const SIMPLE_STEP_TYPES = new Set<StackAction['type']>([
   'freshnessCheck',
 ])
 
-function isSimpleStep(step: StackAction): step is SimpleStackAction {
-  return SIMPLE_STEP_TYPES.has(step.type)
+function isWaveFlowStep(step: StackAction): step is WaveFlowAction {
+  return WAVE_FLOW_STEP_TYPES.has(step.type)
 }
 
 function renderWriteTagStepEditor(
@@ -954,6 +950,9 @@ function renderStepBody(options: {
   if (isSimpleStep(step)) {
     return renderSimpleStepBody(step, idPrefix, onReplace)
   }
+  if (isWaveFlowStep(step)) {
+    return renderWaveFlowStepEditor({ idPrefix, step, env, itemColumns, onReplace })
+  }
   if (isShellStep(step)) {
     return renderShellStepEditor(idPrefix, step, onReplace)
   }
@@ -980,8 +979,6 @@ function renderStepBody(options: {
       return renderWriteTagStepEditor(idPrefix, step, env, itemColumns, onReplace)
     case 'runTransaction':
       return renderRunTransactionStepEditor(idPrefix, step, env, onReplace)
-    case 'collection':
-      return renderCollectionStepEditor(idPrefix, step, onReplace)
     default:
       return assertNever(step)
   }
@@ -1210,6 +1207,88 @@ function swapSteps(steps: readonly StackAction[], from: number, to: number): Sta
   return next
 }
 
+function renderWaveFlowAddButtons(
+  firstOrch: string | undefined,
+  appendStep: (step: StackAction) => void,
+): RemixNode {
+  return (
+    <>
+      <Button
+        size="sm"
+        variant="ghost"
+        onPress={() =>
+          appendStep({
+            type: 'collection',
+            op: 'upsert',
+            target: 'stagedLines',
+            identity: ['line'],
+            onDuplicate: 'merge',
+          })
+        }
+      >
+        + Update list
+      </Button>
+      <Button
+        size="sm"
+        variant="ghost"
+        onPress={() =>
+          appendStep({
+            type: 'scanMatch',
+            rowsPath: 'openLines',
+            keys: ['item'],
+            pick: 'first',
+          })
+        }
+      >
+        + Match scan
+      </Button>
+      <Button
+        size="sm"
+        variant="ghost"
+        onPress={() =>
+          appendStep({
+            type: 'assert',
+            when: { op: 'nonEmpty', value: { $state: 'stagedLines' } },
+            message: 'Stage at least one row before submitting.',
+          })
+        }
+      >
+        + Assert
+      </Button>
+      <Button
+        size="sm"
+        variant="ghost"
+        onPress={() =>
+          appendStep({
+            type: 'feedback',
+            tone: 'success',
+            message: 'Done',
+          })
+        }
+      >
+        + Feedback
+      </Button>
+      {firstOrch !== undefined ? (
+        <Button
+          size="sm"
+          variant="ghost"
+          onPress={() =>
+            appendStep({
+              type: 'freshnessCheck',
+              binding: firstOrch,
+              inputs: {},
+              stagedRowsPath: 'stagedLines',
+              keys: ['line'],
+            })
+          }
+        >
+          + Freshness check
+        </Button>
+      ) : null}
+    </>
+  )
+}
+
 function renderAddStepToolbar(options: {
   readonly env: InspectorEnv
   readonly knownKeys: readonly KnownStateOption[]
@@ -1330,6 +1409,7 @@ function renderAddStepToolbar(options: {
       >
         + Save value
       </Button>
+      {renderWaveFlowAddButtons(firstOrch, appendStep)}
       <Button size="sm" variant="ghost" onPress={() => appendStep({ type: 'closeDrawer' })}>
         + Close drawer
       </Button>
@@ -1531,4 +1611,9 @@ const iconRemoveBtn = css({
   transition: 'background-color 120ms ease, color 120ms ease',
   '&:hover': { background: color.dangerTint, color: color.dangerText },
   '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+})
+const repeatingLimitsRow = css({
+  display: 'grid',
+  gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+  gap: '8px',
 })

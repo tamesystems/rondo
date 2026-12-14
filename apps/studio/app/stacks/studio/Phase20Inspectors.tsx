@@ -514,6 +514,195 @@ function describeNonOrchTxStep(
   return `Freshness check · ${step.binding}`
 }
 
+function renderForEachTxStepFields(options: {
+  readonly txKey: string
+  readonly stepIndex: number
+  readonly step: Extract<TransactionSpec['steps'][number], { kind: 'forEach' }>
+  readonly bindings: readonly { readonly value: string; readonly label: string }[]
+  readonly onUpdate: (next: TransactionSpec['steps'][number]) => void
+}): RemixNode {
+  const { txKey, stepIndex, step, bindings, onUpdate } = options
+  const bindingOpts = bindings.some((b) => b.value === step.binding)
+    ? bindings
+    : [{ value: step.binding, label: step.binding }, ...bindings]
+  return (
+    <>
+      <div mix={twoUp}>
+        <SelectField
+          id={`p20-tx-${txKey}-step-${stepIndex}-fe-bind`}
+          label="Binding per item"
+          value={step.binding}
+          options={bindingOpts}
+          onChange={(binding) => onUpdate({ ...step, binding })}
+        />
+        <TextField
+          id={`p20-tx-${txKey}-step-${stepIndex}-fe-rows`}
+          label="Items state path"
+          value={step.rowsPath}
+          placeholder="stagedLines"
+          onChange={(rowsPath) => onUpdate({ ...step, rowsPath: rowsPath.trim() })}
+        />
+      </div>
+      <div mix={twoUp}>
+        <TextField
+          id={`p20-tx-${txKey}-step-${stepIndex}-fe-keys`}
+          label="Item identity keys"
+          value={step.itemKeyFields.join(', ')}
+          placeholder="line, lot"
+          onChange={(raw) => {
+            const keys = raw
+              .split(',')
+              .map((s) => s.trim())
+              .filter((s) => s !== '')
+            if (keys.length > 0) {
+              onUpdate({ ...step, itemKeyFields: keys })
+            }
+          }}
+        />
+        <TextField
+          id={`p20-tx-${txKey}-step-${stepIndex}-fe-max`}
+          label="Max items cap"
+          value={step.maxItems !== undefined ? String(step.maxItems) : ''}
+          placeholder="200"
+          onChange={(raw) => {
+            const n = Number(raw.trim())
+            onUpdate({
+              ...step,
+              maxItems:
+                raw.trim() !== '' && Number.isFinite(n) && n > 0 ? Math.round(n) : undefined,
+            })
+          }}
+        />
+      </div>
+    </>
+  )
+}
+
+function renderFreshnessTxStepFields(options: {
+  readonly txKey: string
+  readonly stepIndex: number
+  readonly step: Extract<TransactionSpec['steps'][number], { kind: 'freshness' }>
+  readonly bindings: readonly { readonly value: string; readonly label: string }[]
+  readonly onUpdate: (next: TransactionSpec['steps'][number]) => void
+}): RemixNode {
+  const { txKey, stepIndex, step, bindings, onUpdate } = options
+  const bindingOpts = bindings.some((b) => b.value === step.binding)
+    ? bindings
+    : [{ value: step.binding, label: step.binding }, ...bindings]
+  return (
+    <>
+      <div mix={twoUp}>
+        <SelectField
+          id={`p20-tx-${txKey}-step-${stepIndex}-fr-bind`}
+          label="Live JDE query binding"
+          value={step.binding}
+          options={bindingOpts}
+          onChange={(binding) => onUpdate({ ...step, binding })}
+        />
+        <TextField
+          id={`p20-tx-${txKey}-step-${stepIndex}-fr-staged`}
+          label="Staged rows path"
+          value={step.stagedRowsPath}
+          placeholder="stagedLines"
+          onChange={(stagedRowsPath) =>
+            onUpdate({ ...step, stagedRowsPath: stagedRowsPath.trim() })
+          }
+        />
+      </div>
+      <TextField
+        id={`p20-tx-${txKey}-step-${stepIndex}-fr-keys`}
+        label="Row match keys"
+        value={step.keys.join(', ')}
+        placeholder="line"
+        onChange={(raw) => {
+          const keys = raw
+            .split(',')
+            .map((s) => s.trim())
+            .filter((s) => s !== '')
+          if (keys.length > 0) {
+            onUpdate({ ...step, keys })
+          }
+        }}
+      />
+    </>
+  )
+}
+
+function renderNonOrchTxStepEditor(options: {
+  readonly txKey: string
+  readonly stepIndex: number
+  readonly step: Exclude<TransactionSpec['steps'][number], { kind: 'orchestration' }>
+  readonly bindings: readonly { readonly value: string; readonly label: string }[]
+  readonly onUpdate: (next: TransactionSpec['steps'][number]) => void
+}): RemixNode {
+  const { txKey, stepIndex, step, bindings, onUpdate } = options
+  if (step.kind === 'forEach') {
+    return renderForEachTxStepFields({ txKey, stepIndex, step, bindings, onUpdate })
+  }
+  if (step.kind === 'freshness') {
+    return renderFreshnessTxStepFields({ txKey, stepIndex, step, bindings, onUpdate })
+  }
+  if (step.kind === 'printLabel') {
+    return (
+      <TextField
+        id={`p20-tx-${txKey}-step-${stepIndex}-zpl`}
+        label="ZPL label template"
+        value={step.zplTemplate}
+        placeholder="^XA^FO30,30^FD{{state.orderNumber}}^FS^XZ"
+        onChange={(zplTemplate) => onUpdate({ ...step, zplTemplate })}
+      />
+    )
+  }
+  return <StatusBadge tone="info" icon="info" label={describeNonOrchTxStep(step)} />
+}
+
+function buildNewTxStep(
+  kind: 'orchestration' | 'freshness' | 'forEach' | 'printLabel',
+  index: number,
+  firstBinding: string | undefined,
+): TransactionSpec['steps'][number] | undefined {
+  if (kind === 'printLabel') {
+    return {
+      id: `print${index}`,
+      label: `Print label ${index}`,
+      kind: 'printLabel',
+      zplTemplate: '^XA^FO30,30^FD{{state.orderNumber}}^FS^XZ',
+    }
+  }
+  if (firstBinding === undefined) {
+    return undefined
+  }
+  if (kind === 'freshness') {
+    return {
+      id: `freshness${index}`,
+      label: 'Verify live freshness',
+      kind: 'freshness',
+      binding: firstBinding,
+      inputs: {},
+      stagedRowsPath: 'stagedLines',
+      keys: ['line'],
+    }
+  }
+  if (kind === 'forEach') {
+    return {
+      id: `forEach${index}`,
+      label: `For each row (${index})`,
+      kind: 'forEach',
+      rowsPath: 'stagedLines',
+      itemKeyFields: ['line'],
+      binding: firstBinding,
+      inputs: {},
+    }
+  }
+  return {
+    id: `step${index}`,
+    label: `Step ${index}`,
+    kind: 'orchestration',
+    binding: firstBinding,
+    inputs: {},
+  }
+}
+
 function renderTransactionStepEditors(options: {
   readonly spec: StackSpec
   readonly txKey: string
@@ -522,23 +711,15 @@ function renderTransactionStepEditors(options: {
   readonly onPatch: (patch: StackPatch) => void
 }): RemixNode {
   const { spec, txKey, tx, bindings, onPatch } = options
-  const addStep = () => {
-    const firstBinding = bindings[0]?.value
-    if (firstBinding === undefined) {
-      return
+  const addStep = (kind: 'orchestration' | 'freshness' | 'forEach' | 'printLabel') => {
+    const nextStep = buildNewTxStep(kind, tx.steps.length + 1, bindings[0]?.value)
+    if (nextStep !== undefined) {
+      onPatch({
+        op: 'setTransaction',
+        key: txKey,
+        transaction: { ...tx, steps: [...tx.steps, nextStep] },
+      })
     }
-    const nextStep: TransactionSpec['steps'][number] = {
-      id: `step${tx.steps.length + 1}`,
-      label: `Step ${tx.steps.length + 1}`,
-      kind: 'orchestration',
-      binding: firstBinding,
-      inputs: {},
-    }
-    onPatch({
-      op: 'setTransaction',
-      key: txKey,
-      transaction: { ...tx, steps: [...tx.steps, nextStep] },
-    })
   }
   return (
     <div mix={inlineList}>
@@ -607,15 +788,48 @@ function renderTransactionStepEditors(options: {
                 })}
               </>
             ) : (
-              <StatusBadge tone="info" icon="info" label={describeNonOrchTxStep(step)} />
+              renderNonOrchTxStepEditor({
+                txKey,
+                stepIndex: i,
+                step,
+                bindings,
+                onUpdate: updateStep,
+              })
             )}
           </div>
         )
       })}
-      <div>
-        <Button size="sm" variant="ghost" disabled={bindings.length === 0} onPress={addStep}>
+      <div mix={txAddStepRow}>
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={bindings.length === 0}
+          onPress={() => addStep('orchestration')}
+        >
           <Icon name="plus" size={12} />
-          Add step
+          Add orchestration
+        </Button>
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={bindings.length === 0}
+          onPress={() => addStep('freshness')}
+        >
+          <Icon name="plus" size={12} />
+          Add freshness check
+        </Button>
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={bindings.length === 0}
+          onPress={() => addStep('forEach')}
+        >
+          <Icon name="plus" size={12} />
+          Add for-each step
+        </Button>
+        <Button size="sm" variant="ghost" onPress={() => addStep('printLabel')}>
+          <Icon name="plus" size={12} />
+          Add label print
         </Button>
       </div>
     </div>
@@ -1006,4 +1220,10 @@ const scopeChipActive = css({
   borderColor: color.brand,
   background: color.brandTint,
   color: color.brandHover,
+})
+const txAddStepRow = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  gap: '6px',
+  alignItems: 'center',
 })

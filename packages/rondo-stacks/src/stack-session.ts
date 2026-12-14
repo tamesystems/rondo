@@ -4530,15 +4530,16 @@ export class StackSession {
       this.#onChange()
       return false
     }
+    const resolvedQty = match.quantity ?? 1
     const matchedItem: Record<string, unknown> = {
       ...match.row,
-      ...(match.quantity !== undefined ? { __matchedQty: match.quantity } : {}),
+      __matchedQty: resolvedQty,
     }
     if (action.targetStateKey) {
       this.setState(action.targetStateKey, matchedItem)
     }
-    if (action.quantityStateKey && match.quantity !== undefined) {
-      this.setState(action.quantityStateKey, match.quantity)
+    if (action.quantityStateKey) {
+      this.setState(action.quantityStateKey, resolvedQty)
     }
     if (action.onMatch && action.onMatch.length > 0) {
       const outcome = await this.runActions(action.onMatch, matchedItem)
