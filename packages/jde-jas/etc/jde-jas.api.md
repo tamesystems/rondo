@@ -257,6 +257,7 @@ export interface EnterpriseOne {
     subscribeCafeOneInterconnect?: ((listener: (params: Readonly<Record<string, string>>) => void) => () => void) | undefined;
     // (undocumented)
     syncRecentReports?: ((forceGoToDb?: boolean) => boolean) | undefined;
+    readonly targetIdentity?: string | undefined;
     // (undocumented)
     user: EnterpriseUser;
 }

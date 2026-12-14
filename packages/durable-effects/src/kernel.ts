@@ -5,6 +5,7 @@ import {
   isAttemptConflictError,
   isCheckpointWriteError,
 } from './errors.ts'
+import { freezeCanonicalJson } from './canonical-json.ts'
 import { createDefaultId } from './default-id.ts'
 import {
   buildReconciledStepPatch,
@@ -498,12 +499,13 @@ export async function runDurableEffect<Payload = unknown, Output = unknown>(
     async (ownershipSignal): Promise<DurableEffectResult<Payload, Output>> => {
       const effectiveSignal = combineAbortSignals(options.signal, ownershipSignal)
       assertNotAborted(effectiveSignal)
+      const frozenPayload = freezeCanonicalJson(options.payload)
       const claimed = await claimCheckpoint<Payload>(options.store, {
         scopeKey: options.scopeKey,
         attemptId,
         nextRevision: createId(),
         expectedRevision: options.expectedRevision,
-        payload: options.payload,
+        payload: frozenPayload,
         stepIndex: 0,
         steps: [],
         nowMs: clock(),

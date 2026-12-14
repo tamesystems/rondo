@@ -8,10 +8,18 @@ import {
 
 import { classifyThrown, isThrownNotSentRejection } from './classify.ts'
 import { extractRowsForCompare } from './compare.ts'
-import { invokePermittedLabelPrint } from './durable-write-capability.ts'
+import {
+  compileLabelPrintIntent,
+  executeIntent,
+  type DurableWriteIntent,
+} from './durable-write-capability.ts'
 import { evaluateExpr, evaluateText, formatDisplayValue, readPath } from './eval.ts'
 import { buildRowIdentityKey } from './identity-key.ts'
-import { bindingResultToDispatchResult, type InvokeBindingReplied } from './invoke-binding.ts'
+import {
+  bindingResultToDispatchResult,
+  compileBindingWriteIntent,
+  type InvokeBindingReplied,
+} from './invoke-binding.ts'
 import { clampLabelCopies, renderZplLabel } from './label-print.ts'
 import {
   bestEffortReleaseTerminalRecord,
@@ -617,6 +625,18 @@ async function commitClaimedForEachUnitInRun(options: {
   return { run: committed.run, units: claimedUnits }
 }
 
+function compileForEachUnitIntent(
+  binding: OrchestrationBinding,
+  unit: JournalSubUnitRecord,
+): DurableWriteIntent | undefined {
+  if (binding.mode !== 'mutation') {
+    return undefined
+  }
+  return compileBindingWriteIntent(binding, unit.resolvedInputs, {
+    preparedPayload: unit.mappedPayload as ReturnType<typeof buildOrchestrationPayload>,
+  })
+}
+
 async function dispatchSingleForEachUnit(options: {
   readonly run: JournalRunRecord
   readonly stepIndex: number
@@ -653,6 +673,7 @@ async function dispatchSingleForEachUnit(options: {
   )
   let dispatchedRun = run
   let dispatchedUnits = subUnits
+  const intent = compileForEachUnitIntent(binding, unit)
 
   try {
     const effectResult = await runDurableEffect<
@@ -663,6 +684,7 @@ async function dispatchSingleForEachUnit(options: {
         readonly unitKey: string
         readonly resolvedInputs: Readonly<Record<string, unknown>>
         readonly mappedPayload: unknown
+        readonly intent?: DurableWriteIntent | undefined
       },
       InvokeBindingReplied & {
         readonly serverId?: string | undefined
@@ -679,6 +701,7 @@ async function dispatchSingleForEachUnit(options: {
         unitKey: unit.unitKey,
         resolvedInputs: unit.resolvedInputs,
         mappedPayload: unit.mappedPayload,
+        ...(intent !== undefined ? { intent } : {}),
       },
       allowBestEffortMutations: hooks.env.mutationDurability === 'accept-best-effort',
       terminal: 'retain',
@@ -1007,6 +1030,7 @@ async function dispatchPhysicalPrintEffect(options: {
     scopeKey,
     hooks,
   } = options
+  const printIntent = compileLabelPrintIntent({ label: step.label, zpl, copies, endpoint })
   let dispatchedRun = run
   const effectResult = await runDurableEffect<
     {
@@ -1015,6 +1039,7 @@ async function dispatchPhysicalPrintEffect(options: {
       readonly label: string
       readonly copies: number
       readonly endpoint?: string | undefined
+      readonly intent: DurableWriteIntent
     },
     { readonly printed: true; readonly copies: number; readonly zpl: string }
   >({
@@ -1027,6 +1052,7 @@ async function dispatchPhysicalPrintEffect(options: {
       label: step.label,
       copies,
       ...(endpoint !== undefined ? { endpoint } : {}),
+      intent: printIntent,
     },
     allowBestEffortMutations: hooks.env.mutationDurability === 'accept-best-effort',
     terminal: 'retain',
@@ -1071,11 +1097,7 @@ async function dispatchPhysicalPrintEffect(options: {
         return postCommitAbort
       }
       try {
-        await invokePermittedLabelPrint(
-          printer,
-          { label: step.label, zpl, copies, endpoint },
-          attempt,
-        )
+        await executeIntent(attempt, { printer, expectedKind: 'print' })
         return {
           outcome: 'confirmed',
           output: { printed: true, copies, zpl },

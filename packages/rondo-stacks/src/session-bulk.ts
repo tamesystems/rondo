@@ -1,4 +1,5 @@
 import {
+  freezeCanonicalJson,
   runDurableEffect,
   type DispatchResult,
   type JournalStore,
@@ -11,9 +12,15 @@ import {
   type BulkRowOutcome,
 } from './bulk-recovery.ts'
 import { isThrownNotSentRejection, type JdeOutcomeStatus } from './classify.ts'
+import {
+  EXECUTION_ENVELOPE_SCHEMA_VERSION,
+  type SessionExecutionEnvelope,
+} from './execution-envelope.ts'
+import { buildRowIdentityKey, canonicalKeyScalar } from './identity-key.ts'
 import { findBadQualityTagsForCall } from './ignition-tags.ts'
 import {
   bindingResultToDispatchResult,
+  compileBindingWriteIntent,
   invokeMutation,
   invokeQuery,
   type InvokeBindingReplied,
@@ -184,13 +191,52 @@ function projectDurableBulkEffectResult(options: {
   return { kind: 'uncertain', message, ledger, staleView }
 }
 
+function deriveBulkRowIdentity(
+  bulk: TableBulkActionSpec,
+  row: Readonly<Record<string, unknown>>,
+  resolvedInputs: Readonly<Record<string, unknown>>,
+  rowIndex: number,
+):
+  | { readonly ok: true; readonly rowKey: string }
+  | { readonly ok: false; readonly message: string } {
+  if (bulk.rowKeyFields !== undefined && bulk.rowKeyFields.length > 0) {
+    const strictKey = buildRowIdentityKey(row, bulk.rowKeyFields)
+    if (strictKey === undefined) {
+      return {
+        ok: false,
+        message: `Row ${rowIndex + 1} is missing required business key field(s) (${bulk.rowKeyFields.join(', ')}).`,
+      }
+    }
+    return { ok: true, rowKey: strictKey }
+  }
+  const inputKeys = Object.keys(resolvedInputs)
+    .filter((k) => canonicalKeyScalar(resolvedInputs[k]) !== undefined)
+    .sort()
+  if (inputKeys.length > 0) {
+    const key = buildRowIdentityKey(resolvedInputs, inputKeys)
+    if (key !== undefined) {
+      return { ok: true, rowKey: key }
+    }
+  }
+  const rowKeys = Object.keys(row)
+    .filter((k) => canonicalKeyScalar(row[k]) !== undefined)
+    .sort()
+  if (rowKeys.length > 0) {
+    const key = buildRowIdentityKey(row, rowKeys)
+    if (key !== undefined) {
+      return { ok: true, rowKey: key }
+    }
+  }
+  return { ok: true, rowKey: `row#${rowIndex + 1}` }
+}
+
 async function dispatchDurableBulkRow(options: {
   readonly host: SessionControllerHost
   readonly store: JournalStore
   readonly specId: string
   readonly branchPlant?: string | undefined
   readonly scopeKey: string
-  readonly ownerIdentity: string
+  readonly executionEnvelope: SessionExecutionEnvelope
   readonly bulk: TableBulkActionSpec
   readonly binding: MutationBinding
   readonly row: Readonly<Record<string, unknown>>
@@ -206,7 +252,7 @@ async function dispatchDurableBulkRow(options: {
     specId,
     branchPlant,
     scopeKey,
-    ownerIdentity,
+    executionEnvelope,
     bulk,
     binding,
     row,
@@ -225,17 +271,30 @@ async function dispatchDurableBulkRow(options: {
       staleView: true,
     }
   }
-  const resolvedInputs = resolveInputs(bulk.inputs, host.context(row))
+  const resolvedInputs = freezeCanonicalJson(resolveInputs(bulk.inputs, host.context(row)))
+  const rowIdentity = deriveBulkRowIdentity(bulk, row, resolvedInputs, rowIndex)
+  if (!rowIdentity.ok) {
+    return { kind: 'blocked', message: rowIdentity.message }
+  }
   const inputsSummary = summarizeInputs(resolvedInputs)
-  const payload = buildOrchestrationPayload(binding, resolvedInputs)
+  const payload = freezeCanonicalJson(buildOrchestrationPayload(binding, resolvedInputs))
+  const intent = compileBindingWriteIntent(binding, resolvedInputs, { preparedPayload: payload })
   const ledgerPayload: BulkLedgerPayload = {
+    schemaVersion: EXECUTION_ENVELOPE_SCHEMA_VERSION,
     ownerId: host.env.ownerId,
-    ...(ownerIdentity !== '' ? { ownerIdentity } : {}),
+    executionEnvelope,
     specId,
     ...(branchPlant !== undefined && branchPlant.trim() !== ''
       ? { branchPlant: branchPlant.trim() }
       : {}),
     label: bulk.label,
+    bindingKey: bulk.binding,
+    orchestration: binding.name,
+    rowIndex,
+    rowKey: rowIdentity.rowKey,
+    inputsSummary,
+    resolvedInputs,
+    intent,
     total,
     completed: rowIndex + 1,
     succeeded,
@@ -495,7 +554,22 @@ async function runLockedBulk(
 ): Promise<{ readonly notice: ExecutionNotice; readonly runOnSuccess: boolean } | undefined> {
   const store = createStackMutationJournalStore(host.env)
   const scopeKey = bulkLedgerScopeKey(effectScope)
-  const ownerIdentity = ticket.ownerIdentity
+  const executionEnvelope = ticket.envelope
+  if (binding.mode === 'mutation' && executionEnvelope === undefined) {
+    ticket.commit(() => {
+      finishBulkBlocked(
+        host,
+        bulk,
+        1,
+        rows.length,
+        0,
+        0,
+        'Active execution envelope is required before starting a bulk mutation.',
+        [],
+      )
+    })
+    return undefined
+  }
   const state: BulkRunLoopState = {
     succeeded: 0,
     failed: 0,
@@ -524,14 +598,14 @@ async function runLockedBulk(
       return undefined
     }
     const res =
-      binding.mode === 'mutation'
+      binding.mode === 'mutation' && executionEnvelope !== undefined
         ? await dispatchDurableBulkRow({
             host,
             store,
             specId: effectScope.stackId,
             branchPlant: effectScope.branchPlant,
             scopeKey,
-            ownerIdentity,
+            executionEnvelope,
             bulk,
             binding,
             row,
@@ -541,7 +615,7 @@ async function runLockedBulk(
             failed: state.failed,
             ticket,
           })
-        : await dispatchQueryBulkRow(host, bulk, binding, row, ticket)
+        : await dispatchQueryBulkRow(host, bulk, binding as QueryBinding, row, ticket)
 
     const next = handleBulkRowOutcome({
       host,

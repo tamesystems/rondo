@@ -727,9 +727,9 @@ describe('StackRenderer', () => {
     await flushMicrotasks()
     root.flush()
 
-    // Recovered ledger banner shown on mount & dismissible
+    // Recovered legacy count-only ledger banner shown on mount & requires explicit manual legacy check
     expect(container.textContent).toContain('was interrupted (2 of 4 rows processed)')
-    clickButton(container, 'Dismiss recovery notice')
+    clickButton(container, 'Confirm manual legacy check')
     await flushMicrotasks()
     root.flush()
     expect(container.textContent).not.toContain('was interrupted')
@@ -846,10 +846,11 @@ describe('StackRenderer', () => {
     // Stopped at Row 2 (OutcomeUnknownError), never touched Row 3!
     expect(sentIds).toEqual(['R1', 'R2'])
     expect(container.textContent).toContain('Approve batch stopped at row 2 of 3')
+    expect(container.textContent).toContain('Key: R2')
     expect(container.textContent).toContain('Retry failed rows (1)')
 
-    // Acknowledge recovery notice, then retry failed rows: ONLY R1 is sent, NEVER R2!
-    clickButton(container, 'Dismiss recovery notice')
+    // Explicitly attest the frozen unconfirmed row (never silent dismiss), then retry failed rows: ONLY R1 is sent, NEVER R2!
+    clickButton(container, 'Verified absent in JDE')
     await flushMicrotasks()
     root.flush()
     clickButton(container, 'Retry failed rows (1)')

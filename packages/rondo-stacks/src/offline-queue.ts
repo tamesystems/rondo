@@ -13,7 +13,9 @@ import type { OrchestrationPayload } from '@tamesystems/rondo-host'
 
 import type { StackRuntimeEnv } from './bulk-recovery.ts'
 import { classifyThrown, isThrownNotSentRejection, type JdeOutcomeStatus } from './classify.ts'
+import { isDurableWriteIntent, type DurableWriteIntent } from './durable-write-capability.ts'
 import {
+  EXECUTION_ENVELOPE_SCHEMA_VERSION,
   isOfflineExecutionEnvelope,
   type ExecutionEnvelopeVerification,
   type OfflineExecutionEnvelope,
@@ -122,16 +124,17 @@ export function isOfflineConflictStatus(status: OfflineQueueStatus): boolean {
 }
 
 export interface OfflineQueueEntry {
+  readonly schemaVersion?: number | undefined
   readonly id: string
   readonly specId: string
   readonly branchPlant?: string | undefined
-  readonly ownerIdentity?: string | undefined
   readonly executionEnvelope?: OfflineExecutionEnvelope | undefined
   readonly bindingKey: string
   readonly orchestration: string
   readonly label: string
   readonly resolvedInputs: Readonly<Record<string, unknown>>
   readonly payload: OrchestrationPayload
+  readonly intent?: DurableWriteIntent | undefined
   readonly inputsSummary: string
   readonly createdAt: number
   readonly status: OfflineQueueStatus
@@ -197,18 +200,27 @@ function normalizeLegacyOfflineStatus(
   return undefined
 }
 
-function upgradeOfflineEntry(raw: unknown): OfflineQueueEntry | undefined {
-  if (!isPlainRecord(raw)) {
-    return undefined
+function hasRequiredOfflineFields(raw: Record<string, unknown>): boolean {
+  return (
+    typeof raw['id'] === 'string' &&
+    typeof raw['specId'] === 'string' &&
+    typeof raw['bindingKey'] === 'string' &&
+    typeof raw['orchestration'] === 'string' &&
+    typeof raw['label'] === 'string' &&
+    typeof raw['createdAt'] === 'number'
+  )
+}
+
+function resolveOfflineSchemaVersion(raw: Record<string, unknown>): number {
+  const rawSchema = raw['schemaVersion']
+  if (typeof rawSchema === 'number' && Number.isInteger(rawSchema)) {
+    return rawSchema
   }
-  if (
-    typeof raw['id'] !== 'string' ||
-    typeof raw['specId'] !== 'string' ||
-    typeof raw['bindingKey'] !== 'string' ||
-    typeof raw['orchestration'] !== 'string' ||
-    typeof raw['label'] !== 'string' ||
-    typeof raw['createdAt'] !== 'number'
-  ) {
+  return raw['executionEnvelope'] !== undefined ? EXECUTION_ENVELOPE_SCHEMA_VERSION : 1
+}
+
+function upgradeOfflineEntry(raw: unknown): OfflineQueueEntry | undefined {
+  if (!isPlainRecord(raw) || !hasRequiredOfflineFields(raw)) {
     return undefined
   }
   const normalized = normalizeLegacyOfflineStatus(raw['status'])
@@ -221,9 +233,13 @@ function upgradeOfflineEntry(raw: unknown): OfflineQueueEntry | undefined {
   ) {
     return undefined
   }
+  if (raw['intent'] !== undefined && !isDurableWriteIntent(raw['intent'])) {
+    return undefined
+  }
   const base = raw as unknown as OfflineQueueEntry
   return {
     ...base,
+    schemaVersion: resolveOfflineSchemaVersion(raw),
     status: normalized.status,
   }
 }
@@ -813,7 +829,12 @@ export async function enqueueOfflineMutationAsync(
       )
     }
     const store = createStackMutationJournalStore(env)
-    const queued: OfflineQueueEntry = { ...entry, status: 'queued', attempts: 0 }
+    const queued: OfflineQueueEntry = {
+      schemaVersion: entry.schemaVersion ?? EXECUTION_ENVELOPE_SCHEMA_VERSION,
+      ...entry,
+      status: 'queued',
+      attempts: 0,
+    }
     await persistOfflineItemAsync(queued, store, env)
     return sortOfflineEntries([...existing, queued])
   })
@@ -1108,6 +1129,10 @@ export interface FlushOfflineQueueOptions {
     | undefined
   /** Optional session/work-ticket liveness guard checked before and after lock/journal awaits. */
   readonly beforeSend?: (() => boolean) | undefined
+  /** Optional intent compiler used before durable claim when a persisted entry lacks a frozen `intent`. */
+  readonly prepareIntent?:
+    | ((entry: OfflineQueueEntry) => DurableWriteIntent | undefined)
+    | undefined
 }
 
 function checkOfflineSendBarrier(
@@ -1145,6 +1170,9 @@ async function dispatchQueuedHeadEntry(options: {
     | ((entry: OfflineQueueEntry) => ExecutionEnvelopeVerification)
     | undefined
   readonly beforeSend?: (() => boolean) | undefined
+  readonly prepareIntent?:
+    | ((entry: OfflineQueueEntry) => DurableWriteIntent | undefined)
+    | undefined
   readonly execute: (
     entry: OfflineQueueEntry,
     attempt: ClaimedAttempt<OfflineQueueEntry>,
@@ -1154,15 +1182,19 @@ async function dispatchQueuedHeadEntry(options: {
   readonly pendingEntry: OfflineQueueEntry
   readonly discardedBeforeSend: boolean
 }> {
-  const { specId, head, scopeKey, store, env, verifyEnvelope, beforeSend, execute } = options
+  const { specId, head, scopeKey, store, env, verifyEnvelope, beforeSend, prepareIntent, execute } =
+    options
   let pendingEntry: OfflineQueueEntry = head
   let discardedBeforeSend = false
+  const resolvedIntent = head.intent ?? prepareIntent?.(head)
+  const claimPayload: OfflineQueueEntry =
+    resolvedIntent !== undefined ? { ...head, intent: resolvedIntent } : head
 
   const effectResult = await runDurableEffect<OfflineQueueEntry, unknown>({
     store,
     scopeKey,
     attemptId: createUniqueToken('oq-att'),
-    payload: head,
+    payload: claimPayload,
     allowBestEffortMutations: env.mutationDurability === 'accept-best-effort',
     terminal: 'retain',
     clock: env.now,
@@ -1302,6 +1334,32 @@ async function settleFlushedEntryResult(options: {
   return { action: 'break', syncedDelta: 0, conflictDelta: 1, remaining }
 }
 
+async function settleCaughtFlushConflict(options: {
+  readonly specId: EffectScopeInput
+  readonly head: OfflineQueueEntry
+  readonly scopeKey: string
+  readonly store: JournalStore
+  readonly env: StackRuntimeEnv
+  readonly caught: unknown
+}): Promise<readonly OfflineQueueEntry[]> {
+  const detail = options.caught instanceof Error ? options.caught.message : String(options.caught)
+  const status = options.caught instanceof AttemptConflictError ? 'uncertain' : 'rejected'
+  const blockingToken = await readBlockingTokenForConflict(
+    options.store,
+    options.scopeKey,
+    options.caught,
+  )
+  return settleEntryOutcomeById(
+    options.specId,
+    options.head,
+    status,
+    detail,
+    options.store,
+    options.env,
+    blockingToken,
+  )
+}
+
 /**
  * Drains queued offline entries in deterministic FIFO order through `@tamesystems/durable-effects`
  * `runDurableEffect`.
@@ -1334,20 +1392,18 @@ export async function flushOfflineQueueAsync(
       break
     }
     const head = next.entry
-    if (options?.verifyEnvelope !== undefined) {
-      const verified = options.verifyEnvelope(head)
-      if (!verified.ok) {
-        remaining = await settleEntryOutcomeById(
-          specId,
-          head,
-          'rejected',
-          verified.message,
-          store,
-          env,
-        )
-        conflicts += 1
-        break
-      }
+    const verified = options?.verifyEnvelope?.(head)
+    if (verified !== undefined && !verified.ok) {
+      remaining = await settleEntryOutcomeById(
+        specId,
+        head,
+        'rejected',
+        verified.message,
+        store,
+        env,
+      )
+      conflicts += 1
+      break
     }
     const scopeKey = offlineEntryScopeKey(specId, head.id)
 
@@ -1361,21 +1417,11 @@ export async function flushOfflineQueueAsync(
         env,
         verifyEnvelope: options?.verifyEnvelope,
         beforeSend: options?.beforeSend,
+        prepareIntent: options?.prepareIntent,
         execute,
       })
     } catch (caught: unknown) {
-      const detail = caught instanceof Error ? caught.message : String(caught)
-      const status = caught instanceof AttemptConflictError ? 'uncertain' : 'rejected'
-      const blockingToken = await readBlockingTokenForConflict(store, scopeKey, caught)
-      remaining = await settleEntryOutcomeById(
-        specId,
-        head,
-        status,
-        detail,
-        store,
-        env,
-        blockingToken,
-      )
+      remaining = await settleCaughtFlushConflict({ specId, head, scopeKey, store, env, caught })
       conflicts += 1
       break
     }

@@ -718,6 +718,8 @@ export interface TableBulkActionSpec {
   readonly label: string
   readonly binding: string
   readonly inputs: Readonly<Record<string, BindingExpr>>
+  /** Optional business key fields on each table row used to derive stable bulk row identity via `identity-key.ts`. */
+  readonly rowKeyFields?: readonly string[] | undefined
   readonly confirm?: boolean | undefined
   readonly onSuccess?: readonly StackAction[] | undefined
 }

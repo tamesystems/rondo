@@ -34,10 +34,12 @@ import {
 import { collectBlocksInTree } from './block-descriptors.ts'
 import { toRowRecords } from './block-viewmodels.ts'
 import {
+  bulkLedgerTokenOf,
   downloadBulkIssuesCsv,
   mutationCheckpointTokenKey,
   mutationCheckpointTokenOf,
   type BulkLedgerRecord,
+  type BulkRecoveryVerdict,
   type MutationCheckpoint,
   type StackRuntimeEnv,
 } from './bulk-recovery.ts'
@@ -485,9 +487,70 @@ const journalBannerStack = css({ display: 'grid', gap: '8px' })
 const journalRunCard = css({ display: 'grid', gap: '8px', padding: '10px' })
 const journalActionRow = css({ display: 'flex', gap: '8px', flexWrap: 'wrap' })
 
+function isLegacyBulkLedger(recovered: BulkLedgerRecord): boolean {
+  return (
+    recovered.legacyCountOnly === true ||
+    (recovered.intent === undefined &&
+      recovered.resolvedInputs === undefined &&
+      recovered.rowKey === undefined)
+  )
+}
+
+function formatRecoveredBulkRowDetail(recovered: BulkLedgerRecord): string {
+  const parts: string[] = []
+  if (recovered.rowIndex !== undefined) {
+    parts.push(`Row ${recovered.rowIndex + 1} of ${recovered.total}`)
+  }
+  if (recovered.rowKey !== undefined && recovered.rowKey !== '') {
+    parts.push(`Key: ${recovered.rowKey}`)
+  }
+  if (recovered.orchestration !== undefined && recovered.orchestration !== '') {
+    parts.push(`Service: ${recovered.orchestration}`)
+  }
+  if (recovered.inputsSummary !== undefined && recovered.inputsSummary !== '') {
+    parts.push(`Inputs: ${recovered.inputsSummary}`)
+  }
+  return parts.join(' · ')
+}
+
+function renderRecoveredBulkActions(
+  recovered: BulkLedgerRecord,
+  onAttest: (verdict: BulkRecoveryVerdict) => void,
+): RemixNode {
+  const isQuarantined = recovered.status === 'quarantined' || recovered.quarantined === true
+  if (isQuarantined) {
+    return (
+      <div mix={summaryActions}>
+        <Button size="sm" variant="secondary" onPress={() => onAttest('absent')}>
+          Discard corrupt record
+        </Button>
+      </div>
+    )
+  }
+  if (isLegacyBulkLedger(recovered)) {
+    return (
+      <div mix={summaryActions}>
+        <Button size="sm" variant="secondary" onPress={() => onAttest('manual-legacy-ack')}>
+          Confirm manual legacy check
+        </Button>
+      </div>
+    )
+  }
+  return (
+    <div mix={summaryActions}>
+      <Button size="sm" variant="primary" onPress={() => onAttest('confirmed')}>
+        Confirmed in JDE
+      </Button>
+      <Button size="sm" variant="secondary" onPress={() => onAttest('absent')}>
+        Verified absent in JDE
+      </Button>
+    </div>
+  )
+}
+
 function renderRecoveredBulkBanner(
   recovered: BulkLedgerRecord | undefined,
-  onDismiss: () => void,
+  onAttest: (verdict: BulkRecoveryVerdict) => void,
 ): RemixNode {
   if (recovered === undefined) {
     return null
@@ -496,17 +559,15 @@ function renderRecoveredBulkBanner(
     recovered.status === 'uncertain'
       ? `Previous "${recovered.label}" stopped at row ${recovered.completed} of ${recovered.total}`
       : `Previous "${recovered.label}" was interrupted (${recovered.completed} of ${recovered.total} rows processed)`
+  const rowDetail = formatRecoveredBulkRowDetail(recovered)
   const guidance =
-    `${recovered.succeeded} succeeded, ${recovered.failed} failed before this tab closed or stopped. ` +
-    'Check JD Edwards before re-running any unconfirmed rows.'
+    rowDetail !== ''
+      ? `${rowDetail}. ${recovered.succeeded} succeeded, ${recovered.failed} failed. Check JD Edwards and attest whether this row posted.`
+      : `${recovered.succeeded} succeeded, ${recovered.failed} failed before this tab closed or stopped. Check JD Edwards before re-running any unconfirmed rows.`
   return (
     <div mix={recoveryBox}>
       <Banner tone="warning" headline={headline} guidance={guidance} />
-      <div mix={summaryActions}>
-        <Button size="sm" variant="secondary" onPress={onDismiss}>
-          Dismiss recovery notice
-        </Button>
-      </div>
+      {renderRecoveredBulkActions(recovered, onAttest)}
     </div>
   )
 }
@@ -778,8 +839,12 @@ function renderRuntimeBanners(options: {
           })
         },
       })}
-      {renderRecoveredBulkBanner(snap.recoveredBulk, () => {
-        void session.dismissRecoveredBulk()
+      {renderRecoveredBulkBanner(snap.recoveredBulk, (verdict) => {
+        const expectedToken =
+          snap.recoveredBulk !== undefined ? bulkLedgerTokenOf(snap.recoveredBulk) : undefined
+        if (expectedToken !== undefined) {
+          void session.acknowledgeRecoveredBulk({ verdict, expectedToken })
+        }
       })}
       {renderJournalRunsBanner({
         runs: snap.journalRuns,

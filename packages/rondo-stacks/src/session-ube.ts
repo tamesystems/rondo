@@ -9,7 +9,7 @@ import {
 } from '@tamesystems/rondo-host'
 
 import type { JdeOutcomeStatus } from './classify.ts'
-import { invokePermittedUbeSubmit } from './durable-write-capability.ts'
+import { compileUbeSubmitIntent, executeIntent } from './durable-write-capability.ts'
 import { dispatchGuardedJdeWrite } from './guarded-write.ts'
 import type { SessionControllerHost } from './session-controller-host.ts'
 
@@ -51,6 +51,7 @@ export async function runSessionUbeReport(
     return undefined
   }
   const versionLabel = request.reportVersion ? ` (${request.reportVersion})` : ''
+  const intent = compileUbeSubmitIntent(request)
   const result = await dispatchGuardedJdeWrite(host, {
     bindingKey: `ube:${request.reportName}`,
     orchestration: `${request.reportName}${versionLabel}`,
@@ -58,9 +59,17 @@ export async function runSessionUbeReport(
     mode: 'mutation',
     inputsSummary: `${request.reportName}${versionLabel}`,
     failureHeadline: `Could not submit ${request.reportName}`,
-    invoke: (attempt, ticket) => {
+    intent,
+    invoke: async (attempt, ticket) => {
       const activeE1 = ticket.e1 ?? e1
-      return invokePermittedUbeSubmit(activeE1.client, request, attempt)
+      const executed = await executeIntent(attempt, {
+        client: activeE1.client,
+        expectedKind: 'ube',
+      })
+      if (executed.kind !== 'ube') {
+        throw new Error(`Unexpected write intent kind "${executed.kind}" for UBE submission.`)
+      }
+      return executed.result
     },
     classifyResult: mapUbeSubmitOutcome,
     formatSuccessNotice: (submitted) => ({

@@ -10,7 +10,13 @@ import {
 import type { StackRuntimeEnv } from './bulk-recovery.ts'
 import type { JdeOutcomeStatus } from './classify.ts'
 import { formatDisplayValue } from './eval.ts'
-import { invokeMutation, invokeQuery, type InvokeBindingReplied } from './invoke-binding.ts'
+import type { SessionExecutionEnvelope } from './execution-envelope.ts'
+import {
+  compileBindingWriteIntent,
+  invokeMutation,
+  invokeQuery,
+  type InvokeBindingReplied,
+} from './invoke-binding.ts'
 import { createUniqueToken } from './mutation-checkpoint-journal.ts'
 import { buildOrchestrationPayload } from './payload.ts'
 import { createPreparedDispatchUnit, dispatchPreparedMutation } from './prepared-dispatch.ts'
@@ -52,7 +58,7 @@ export interface ScriptHostBridge {
   readonly env?: StackRuntimeEnv | undefined
   readonly scopeId?: string | undefined
   readonly branchPlant?: string | undefined
-  readonly ownerIdentity?: string | undefined
+  readonly executionEnvelope?: SessionExecutionEnvelope | undefined
   readonly getState: (path?: string) => unknown
   readonly setState: (key: string, value: unknown) => void
   readonly navigate: (cardId: string) => void
@@ -161,6 +167,7 @@ async function invokeDurableScriptMutation(options: {
     )
   }
   const resolvedInputs = isPlainObject(rawInputs) ? rawInputs : {}
+  const intent = compileBindingWriteIntent(binding, resolvedInputs, { preparedPayload: payload })
   const unit = createPreparedDispatchUnit({
     scopeKey: effectScopeKey(
       'script-call',
@@ -176,7 +183,8 @@ async function invokeDurableScriptMutation(options: {
     inputsSummary: binding.name,
     resolvedInputs,
     mappedPayload: payload,
-    ownerIdentity: bridge.ownerIdentity,
+    intent,
+    executionEnvelope: bridge.executionEnvelope,
     now: bridge.env.now(),
   })
   const dispatched = await dispatchPreparedMutation<InvokeBindingReplied>({

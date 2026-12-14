@@ -139,6 +139,7 @@ export function createPerspectiveTagBridge(
 
 export interface IgnitionRuntimeEnvOptions {
   readonly basePath?: string | undefined
+  readonly connectionProfile?: string | undefined
   readonly stationKey: string
   readonly csrfToken?: string | (() => string | undefined) | undefined
   readonly tagBridge?: StackTagBridge | undefined
@@ -552,6 +553,8 @@ function createGatewayLockManager(options: {
 export function createIgnitionRuntimeEnv(options: IgnitionRuntimeEnvOptions): IgnitionRuntimeEnv {
   const base = defaultStackRuntimeEnv(`ign-${createClientNonce()}`)
   const basePath = normalizePath(options.basePath)
+  const connectionProfile = options.connectionProfile?.trim() || 'default'
+  const targetIdentity = `ignition:${basePath}|${connectionProfile}|${options.stationKey}`
   const fetchFn = options.fetch ?? globalThis.fetch.bind(globalThis)
   const activeLeases: IgnitionLockLease[] = []
   const getActiveLockLease = (): IgnitionLockLease | undefined =>
@@ -585,6 +588,7 @@ export function createIgnitionRuntimeEnv(options: IgnitionRuntimeEnvOptions): Ig
   })
   return {
     ...base,
+    targetIdentity,
     storage: () => storage,
     locks: () => locks,
     journalStore: gatewayJournalStore,

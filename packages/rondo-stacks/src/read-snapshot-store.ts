@@ -1,3 +1,5 @@
+import { canonicalJson, fnv1aHex } from '@tamesystems/durable-effects'
+
 import type { StackRuntimeEnv } from './bulk-recovery.ts'
 import { measureUtf8Bytes } from './prepared-dispatch.ts'
 import { buildStackScopeKey, type StackScopeDescriptor } from './scope-key.ts'
@@ -30,31 +32,6 @@ export interface ActiveReadSnapshot {
   readonly fromOfflineCache: boolean
 }
 
-function canonicalizeValue(value: unknown): unknown {
-  if (Array.isArray(value)) {
-    return value.map(canonicalizeValue)
-  }
-  if (typeof value === 'object' && value !== null) {
-    const out: Record<string, unknown> = {}
-    for (const key of Object.keys(value as Record<string, unknown>).toSorted((a, b) =>
-      a.localeCompare(b),
-    )) {
-      out[key] = canonicalizeValue((value as Record<string, unknown>)[key])
-    }
-    return out
-  }
-  return value
-}
-
-function fnv1aHex(text: string): string {
-  let hash = 0x811c9dc5
-  for (let i = 0; i < text.length; i += 1) {
-    hash ^= text.charCodeAt(i)
-    hash = Math.imul(hash, 0x01000193)
-  }
-  return (hash >>> 0).toString(16).padStart(8, '0')
-}
-
 /** Builds a deterministic, scope-isolated storage key for a cached read-only query snapshot. */
 export function buildReadSnapshotStorageKey(
   scope: StackScopeDescriptor,
@@ -62,7 +39,7 @@ export function buildReadSnapshotStorageKey(
   resolvedInputs: Readonly<Record<string, unknown>>,
 ): string {
   const scopeSegment = buildStackScopeKey(scope)
-  const canonicalInputs = JSON.stringify(canonicalizeValue(resolvedInputs)) ?? '{}'
+  const canonicalInputs = canonicalJson(resolvedInputs)
   const inputSegment =
     canonicalInputs.length <= 160
       ? encodeURIComponent(canonicalInputs)

@@ -16,6 +16,7 @@ import {
   type StackRuntimeEnv,
   type StackSpec,
 } from './index.ts'
+import { buildTransactionExecutionEnvelope } from './execution-envelope.ts'
 import { buildNewJournalRun } from './transaction-runner.ts'
 
 // happy-dom can't parse `@layer` rules Remix inserts for `css()`; styles aren't under test here.
@@ -354,10 +355,27 @@ describe('Phase 20 Wave 2 — Durable client Sagas, $step.* chaining, and offlin
       cards: [{ id: 'home', title: 'Home', blocks: [] }],
     }
 
+    const invoked: string[] = []
+    const e1: EnterpriseOne = {
+      user: { userId: 'OPS', environment: 'JDV920' },
+      client: {
+        async invoke(orch) {
+          invoked.push(orch)
+          return { jde__status: 'SUCCESS' }
+        },
+      },
+    }
+
     // Seed a run whose Step 1 was `dispatched` right before browser crash
     const initial = buildNewJournalRun({
       runId: 'run-crashed',
       specId: spec.meta.id,
+      executionEnvelope: buildTransactionExecutionEnvelope({
+        spec,
+        enterpriseOne: e1,
+        transactionId: 'tx1',
+        transaction: spec.transactions!['tx1']!,
+      }),
       transactionId: 'tx1',
       transaction: spec.transactions!['tx1']!,
       blobRefs: [],
@@ -372,17 +390,6 @@ describe('Phase 20 Wave 2 — Durable client Sagas, $step.* chaining, and offlin
       env.now(),
     )
     await commitJournalRunAsync(crashed, env)
-
-    const invoked: string[] = []
-    const e1: EnterpriseOne = {
-      user: { userId: 'OPS', environment: 'JDV920' },
-      client: {
-        async invoke(orch) {
-          invoked.push(orch)
-          return { jde__status: 'SUCCESS' }
-        },
-      },
-    }
 
     const session = new StackSession(() => {}, env)
     session.sync(spec, e1)

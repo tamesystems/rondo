@@ -96,6 +96,12 @@ export function buildLegacyJournalRecord<Payload = unknown>(options: LegacyJourn
 export function buildQuarantinedRecord(scopeKey: string, reason: string, rawSnapshot: string): JournalRecord<undefined, undefined>;
 
 // @public
+export function canonicalizeJsonValue(value: unknown): unknown;
+
+// @public
+export function canonicalJson(value: unknown): string;
+
+// @public
 export function canSettleTransition(from: JournalRecordStatus, to: EffectOutcome): boolean;
 
 // @public
@@ -169,6 +175,9 @@ export function createLockManagerDispatchOwnership(options: LockManagerDispatchO
 
 // @public
 export function decodeJournalRecord<Payload = unknown, Output = unknown>(scopeKey: string, rawJson: string): JournalRecord<Payload, Output>;
+
+// @public
+export function deepFreezeValue<T>(value: T): T;
 
 // @public
 export interface DispatchLockManagerLike {
@@ -302,6 +311,12 @@ export type EffectOutcome = "confirmed" | "rejected" | "uncertain";
 
 // @public
 export function encodeJournalRecord(record: JournalRecord<unknown, unknown>): string;
+
+// @public
+export function fnv1aHex(input: string, seed?: number): string;
+
+// @public
+export function freezeCanonicalJson<T>(value: T): T;
 
 // @public
 export function isAttemptConflictError(value: unknown): value is AttemptConflictError;
@@ -632,6 +647,12 @@ export interface SettleRequest<Output = unknown> {
     // (undocumented)
     readonly steps?: readonly JournalStepRecord[] | undefined;
 }
+
+// @public
+export function stableBytesDigest(bytes: Uint8Array): string;
+
+// @public
+export function stableHash64(input: string, domain?: string): string;
 
 // @public
 export function submitDurably<T, Signal extends EffectAbortSignal = EffectAbortSignal>(options: SubmitDurablyOptions<T, Signal>): Promise<DraftSubmissionResult<T>>;

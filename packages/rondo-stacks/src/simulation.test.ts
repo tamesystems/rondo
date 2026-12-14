@@ -15,6 +15,7 @@ import {
 import { OutcomeUnknownError, type OrchestrationClient } from '@tamesystems/rondo-host'
 
 import {
+  bulkLedgerTokenOf,
   readMutationCheckpointAsync,
   resolveMutationCheckpointAsync,
   type StackLockManager,
@@ -827,9 +828,12 @@ function handleLifecycleOrDismissAction(options: {
   const { action, frame, locks, counters, remount } = options
   const snap = frame.session.snapshot
   if (action === 4 && snap.recoveredBulk !== undefined) {
-    counters.recoveriesDismissed += 1
-    void frame.session.dismissRecoveredBulk()
-    return true
+    const expectedToken = bulkLedgerTokenOf(snap.recoveredBulk)
+    if (expectedToken !== undefined) {
+      counters.recoveriesDismissed += 1
+      void frame.session.acknowledgeRecoveredBulk({ verdict: 'absent', expectedToken })
+      return true
+    }
   }
   if (action === 5 && snap.bulkSummary !== undefined) {
     frame.session.dismissBulkSummary()

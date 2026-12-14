@@ -70,6 +70,7 @@ export interface IgnitionReauthCredentials {
 export interface IgnitionGatewayEnterpriseOne extends EnterpriseOne {
   readonly connectionProfile: string
   readonly stationKey: string
+  readonly targetIdentity: string
   /** Re-authenticates a kiosk / per-session AIS token on the Gateway without unmounting StackSession. */
   authenticateSession(credentials: IgnitionReauthCredentials): Promise<EnterpriseUser>
   /** Reads Gateway AIS + Secrets + SQLite diagnostics from `GET /data/e1-stacks/health`. */
@@ -508,6 +509,7 @@ export function createIgnitionGatewayClient(
   return {
     connectionProfile,
     stationKey,
+    targetIdentity: `ignition:${basePath}|${connectionProfile}|${stationKey}`,
     client,
     get user(): EnterpriseUser {
       return currentUser

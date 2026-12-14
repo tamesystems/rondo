@@ -6,6 +6,10 @@ import { describe, expect, it, vi } from 'vite-plus/test'
 import { type StackRuntimeEnv, type StackStorage } from './bulk-recovery.ts'
 import { createPreparedDispatchUnit, dispatchPreparedMutation } from './prepared-dispatch.ts'
 import { lintStackSpec } from './lint.ts'
+import {
+  buildSessionExecutionEnvelope,
+  buildTransactionExecutionEnvelope,
+} from './execution-envelope.ts'
 import { commitJournalRunAsync } from './mutation-journal.ts'
 import {
   enqueueOfflineMutationAsync,
@@ -127,11 +131,15 @@ describe('Wave A P0 safety & integrity invariants', () => {
       },
     })
 
+    const userAEnvJdv = buildSessionExecutionEnvelope({
+      spec,
+      enterpriseOne: makeE1('USER_A', 'JDV920', async () => ({})),
+    })
     // Seed persisted unknown checkpoint, interrupted transaction run, and offline queue entry.
     const seeded = await dispatchPreparedMutation({
       unit: createPreparedDispatchUnit({
         specId: spec.meta.id,
-        ownerIdentity: 'user_a|jdv920',
+        executionEnvelope: userAEnvJdv,
         bindingKey: 'postUpdate',
         orchestration: 'ORCH_POST',
         label: 'Post Update',
@@ -149,7 +157,6 @@ describe('Wave A P0 safety & integrity invariants', () => {
       {
         id: 'oq-1',
         specId: spec.meta.id,
-        ownerIdentity: 'user_a|jdv920',
         bindingKey: 'postUpdate',
         orchestration: 'ORCH_POST',
         label: 'Post Update',
@@ -163,7 +170,12 @@ describe('Wave A P0 safety & integrity invariants', () => {
     const txRun = buildNewJournalRun({
       runId: 'tx-1',
       specId: spec.meta.id,
-      ownerIdentity: 'user_a|jdv920',
+      executionEnvelope: buildTransactionExecutionEnvelope({
+        envelope: userAEnvJdv,
+        spec,
+        transactionId: 'twoStep',
+        transaction: spec.transactions!.twoStep!,
+      }),
       transactionId: 'twoStep',
       transaction: spec.transactions!.twoStep!,
       blobRefs: [],
@@ -209,10 +221,14 @@ describe('Wave A P0 safety & integrity invariants', () => {
       },
     })
 
+    const userAEnvJpd = buildSessionExecutionEnvelope({
+      spec,
+      enterpriseOne: makeE1('USER_A', 'JPD920', async () => ({})),
+    })
     const seededUserA = await dispatchPreparedMutation({
       unit: createPreparedDispatchUnit({
         specId: spec.meta.id,
-        ownerIdentity: 'user_a|jpd920',
+        executionEnvelope: userAEnvJpd,
         bindingKey: 'postUpdate',
         orchestration: 'ORCH_POST',
         label: 'Post Update',
@@ -256,7 +272,8 @@ describe('Wave A P0 safety & integrity invariants', () => {
     session.startCurrentCard()
     await vi.waitFor(() => {
       expect(session.snapshot.state.orders).toEqual([{ owner: 'B' }])
-      expect(session.snapshot.pendingReconcile?.ownerIdentity).toBe('user_a|jpd920')
+      expect(session.snapshot.pendingReconcile?.executionEnvelope?.userId).toBe('USER_A')
+      expect(session.snapshot.pendingReconcile?.executionEnvelope?.environment).toBe('JPD920')
     })
     expect(session.snapshot.sessionPhase).toBe('reconciling')
   })

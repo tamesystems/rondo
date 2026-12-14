@@ -1,6 +1,7 @@
 import type { ClaimedAttempt, EffectAbortSignal } from '@tamesystems/durable-effects'
 import { JdeConfigurationError } from '@tamesystems/jde-wire'
 import type { JdeOutcomeStatus } from './classify.ts'
+import type { DurableWriteIntent } from './durable-write-capability.ts'
 import type { MutationCheckpointPayload } from './mutation-checkpoint-journal.ts'
 import { createPreparedDispatchUnit, dispatchPreparedMutation } from './prepared-dispatch.ts'
 import type { SessionControllerHost, SessionWorkTicket } from './session-controller-host.ts'
@@ -19,6 +20,7 @@ export interface GuardedWriteMetadata {
   readonly failureHeadline: string
   readonly resolvedInputs?: Readonly<Record<string, unknown>> | undefined
   readonly mappedPayload?: unknown
+  readonly intent?: DurableWriteIntent | undefined
   readonly baselineRows?: readonly Readonly<Record<string, unknown>>[] | undefined
 }
 
@@ -98,8 +100,10 @@ export async function dispatchGuardedJdeWrite<T>(
       })
 
       const specId = ticket.scopeId
-      if (specId === '') {
-        const message = 'Active Stack scope is required before sending a JD Edwards write.'
+      const envelope = ticket.envelope
+      if (specId === '' || envelope === undefined) {
+        const message =
+          'Active Stack scope and execution envelope are required before sending a JD Edwards write.'
         ticket.commit(() => {
           host.setNotice({
             status: 'failure',
@@ -120,8 +124,9 @@ export async function dispatchGuardedJdeWrite<T>(
         inputsSummary: options.inputsSummary,
         resolvedInputs: options.resolvedInputs ?? {},
         mappedPayload: options.mappedPayload ?? null,
+        intent: options.intent,
         baselineRows: options.baselineRows,
-        ownerIdentity: ticket.ownerIdentity,
+        executionEnvelope: envelope,
         now: startedAt,
       })
 

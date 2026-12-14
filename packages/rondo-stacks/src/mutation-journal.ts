@@ -1,6 +1,7 @@
 import {
   AttemptConflictError,
   CheckpointWriteError,
+  fnv1aHex,
   isBlockingStatus,
   type JournalRecord,
   type JournalStepStatus,
@@ -10,6 +11,7 @@ import { createFSM } from 'xstate/fsm'
 
 import type { StackRuntimeEnv } from './bulk-recovery.ts'
 import {
+  EXECUTION_ENVELOPE_SCHEMA_VERSION,
   isTransactionExecutionEnvelope,
   type TransactionExecutionEnvelope,
 } from './execution-envelope.ts'
@@ -232,12 +234,12 @@ export interface JournalStepRecord {
 }
 
 export interface JournalRunRecord {
+  readonly schemaVersion?: number | undefined
   readonly runId: string
   /** Compare-and-swap revision token preventing stale/concurrent writers from overwriting run state. */
   readonly revision?: string | undefined
   readonly specId: string
   readonly branchPlant?: string | undefined
-  readonly ownerIdentity?: string | undefined
   readonly executionEnvelope?: TransactionExecutionEnvelope | undefined
   readonly transactionId: string
   readonly label: string
@@ -317,15 +319,6 @@ export function isJournalStepInFlight(
 
 function journalStorageKey(scope: EffectScopeInput): string {
   return `${JOURNAL_PREFIX}${legacyEffectScopeSegment(scope)}`
-}
-
-function fnv1aHex(input: string): string {
-  let hash = 0x811c9dc5
-  for (let i = 0; i < input.length; i += 1) {
-    hash ^= input.charCodeAt(i)
-    hash = Math.imul(hash, 0x01000193)
-  }
-  return (hash >>> 0).toString(16).padStart(8, '0')
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -437,12 +430,20 @@ function upgradeJournalRun(raw: unknown): JournalRunRecord | undefined {
     return undefined
   }
   const run = raw as unknown as JournalRunRecord
+  const rawSchema = raw['schemaVersion']
+  let schemaVersion = 1
+  if (typeof rawSchema === 'number' && Number.isInteger(rawSchema)) {
+    schemaVersion = rawSchema
+  } else if (raw['executionEnvelope'] !== undefined) {
+    schemaVersion = EXECUTION_ENVELOPE_SCHEMA_VERSION
+  }
   const revision =
     typeof raw['revision'] === 'string' && raw['revision'].trim() !== ''
       ? raw['revision']
       : `legacy-tx-v010-${fnv1aHex(JSON.stringify(raw))}`
   return {
     ...run,
+    schemaVersion,
     revision,
     steps,
   }

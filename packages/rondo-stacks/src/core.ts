@@ -76,15 +76,24 @@ export {
 } from './scope-key.ts'
 export {
   buildOfflineExecutionEnvelope,
+  buildSessionExecutionEnvelope,
   buildTransactionExecutionEnvelope,
   computeBindingContractHash,
   computeTransactionPlanHash,
+  DEFAULT_TARGET_IDENTITY,
+  EXECUTION_ENVELOPE_SCHEMA_VERSION,
   isOfflineExecutionEnvelope,
+  isSessionExecutionEnvelope,
   isTransactionExecutionEnvelope,
+  recordRequiresExecutionEnvelope,
+  resolveTargetIdentity,
+  sessionEnvelopeIdentityKey,
   verifyOfflineExecutionEnvelope,
+  verifySessionExecutionEnvelope,
   verifyTransactionExecutionEnvelope,
   type ExecutionEnvelopeVerification,
   type OfflineExecutionEnvelope,
+  type SessionExecutionEnvelope,
   type TransactionExecutionEnvelope,
 } from './execution-envelope.ts'
 export {
@@ -193,6 +202,7 @@ export {
   type WatchlistPollSnapshot,
 } from './alerts.ts'
 export {
+  bulkLedgerTokenKey,
   bulkLedgerTokenOf,
   createMemoryStackRuntimeEnv,
   defaultStackRuntimeEnv,
@@ -211,6 +221,7 @@ export {
   type BlockingJournalStatus,
   type BulkLedgerRecord,
   type BulkLockResult,
+  type BulkRecoveryVerdict,
   type BulkRowOutcome,
   type MutationCheckpoint,
   type MutationCheckpointToken,
@@ -269,6 +280,7 @@ export {
 } from './classify.ts'
 export {
   bindingResultToDispatchResult,
+  compileBindingWriteIntent,
   extractBindingResult,
   invokeMutation,
   invokeQuery,
@@ -671,13 +683,24 @@ export {
   type StandardSchemaResult,
 } from './spec-schema.ts'
 export {
-  executePermittedDurableWrite,
-  invokePermittedFormServiceMutation,
-  invokePermittedLabelPrint,
-  invokePermittedMediaAddText,
-  invokePermittedMediaUpload,
-  invokePermittedOrchestrationMutation,
-  invokePermittedUbeSubmit,
+  compileFormServiceWriteIntent,
+  compileLabelPrintIntent,
+  compileMediaObjectTextIntent,
+  compileMediaObjectUploadIntent,
+  compileOrchestrationWriteIntent,
+  compileUbeSubmitIntent,
+  executeIntent,
+  extractClaimedWriteIntent,
+  isDurableWriteIntent,
+  type DurableWriteExecutionResult,
+  type DurableWriteIntent,
+  type DurableWriteTransports,
+  type FormServiceWriteIntent,
+  type LabelPrintWriteIntent,
+  type MediaObjectTextWriteIntent,
+  type MediaObjectUploadWriteIntent,
+  type OrchestrationWriteIntent,
+  type UbeSubmitWriteIntent,
 } from './durable-write-capability.ts'
 export {
   isMutationBinding,

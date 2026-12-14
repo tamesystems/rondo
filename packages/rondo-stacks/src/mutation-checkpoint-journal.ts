@@ -5,6 +5,7 @@ import {
   createKeyValueJournalStore,
   createLayeredJournalStore,
   decodeJournalRecord,
+  fnv1aHex,
   isBlockingStatus,
   releaseTerminalRecord,
   type AttemptToken,
@@ -19,6 +20,8 @@ import type {
   StackRuntimeEnv,
   StackStorage,
 } from './bulk-recovery.ts'
+import type { DurableWriteIntent } from './durable-write-capability.ts'
+import type { SessionExecutionEnvelope } from './execution-envelope.ts'
 import {
   effectScopeKey,
   legacyEffectScopeSegment,
@@ -37,6 +40,7 @@ export const MUTATION_CHECKPOINT_PREFIX = 'e1-stacks.mutation-checkpoint.'
 export const BULK_LEDGER_PREFIX = 'e1-stacks.bulk-ledger.'
 
 export interface MutationCheckpointPayload {
+  readonly schemaVersion?: number | undefined
   readonly specId: string
   readonly branchPlant?: string | undefined
   readonly bindingKey: string
@@ -46,17 +50,27 @@ export interface MutationCheckpointPayload {
   readonly unitId?: string | undefined
   readonly resolvedInputs?: Readonly<Record<string, unknown>> | undefined
   readonly mappedPayload?: unknown
+  readonly intent?: DurableWriteIntent | undefined
   readonly baselineRows?: readonly Readonly<Record<string, unknown>>[] | undefined
   readonly reconcileInputs?: Readonly<Record<string, unknown>> | undefined
-  readonly ownerIdentity?: string | undefined
+  readonly executionEnvelope?: SessionExecutionEnvelope | undefined
 }
 
 export interface BulkLedgerPayload {
+  readonly schemaVersion?: number | undefined
   readonly ownerId: string
-  readonly ownerIdentity?: string | undefined
+  readonly executionEnvelope?: SessionExecutionEnvelope | undefined
   readonly specId: string
   readonly branchPlant?: string | undefined
   readonly label: string
+  readonly bindingKey?: string | undefined
+  readonly orchestration?: string | undefined
+  readonly rowIndex?: number | undefined
+  readonly rowKey?: string | undefined
+  readonly inputsSummary?: string | undefined
+  readonly resolvedInputs?: Readonly<Record<string, unknown>> | undefined
+  readonly intent?: DurableWriteIntent | undefined
+  readonly legacyCountOnly?: boolean | undefined
   readonly total: number
   readonly completed: number
   readonly succeeded: number
@@ -75,15 +89,6 @@ export function createUniqueToken(prefix: string): string {
   fallbackTokenCounter += 1
   const rand = Math.random().toString(36).slice(2, 10)
   return `${prefix}-${Date.now().toString(36)}-${fallbackTokenCounter.toString(36)}-${rand}`
-}
-
-function fnv1aHex(input: string): string {
-  let hash = 0x811c9dc5
-  for (let i = 0; i < input.length; i += 1) {
-    hash ^= input.charCodeAt(i)
-    hash = Math.imul(hash, 0x01000193)
-  }
-  return (hash >>> 0).toString(16).padStart(8, '0')
 }
 
 export function mutationCheckpointScopeKey(scope: EffectScopeInput): string {
@@ -163,13 +168,11 @@ interface LegacyMutationCheckpointRaw {
   readonly mappedPayload?: unknown
   readonly baselineRows?: readonly Readonly<Record<string, unknown>>[] | undefined
   readonly reconcileInputs?: Readonly<Record<string, unknown>> | undefined
-  readonly ownerIdentity?: string | undefined
 }
 
 interface LegacyBulkLedgerRaw {
   readonly ownerId: string
   readonly revision?: string | undefined
-  readonly ownerIdentity?: string | undefined
   readonly specId: string
   readonly label: string
   readonly total: number
@@ -279,10 +282,10 @@ function toCheckpointPayload(
     | 'mappedPayload'
     | 'baselineRows'
     | 'reconcileInputs'
-    | 'ownerIdentity'
   >,
 ): MutationCheckpointPayload {
   return {
+    schemaVersion: 1,
     specId: record.specId,
     bindingKey: record.bindingKey,
     orchestration: record.orchestration,
@@ -293,7 +296,6 @@ function toCheckpointPayload(
     ...(record.mappedPayload !== undefined ? { mappedPayload: record.mappedPayload } : {}),
     ...(record.baselineRows !== undefined ? { baselineRows: record.baselineRows } : {}),
     ...(record.reconcileInputs !== undefined ? { reconcileInputs: record.reconcileInputs } : {}),
-    ...(record.ownerIdentity !== undefined ? { ownerIdentity: record.ownerIdentity } : {}),
   }
 }
 
@@ -332,10 +334,9 @@ function upgradeLegacyBulkLedger(
     revision: rev,
     status: legacy.status === 'running' || legacy.status === 'pending' ? 'pending' : 'uncertain',
     payload: {
+      schemaVersion: 1,
+      legacyCountOnly: true,
       ownerId: legacy.ownerId,
-      ...(legacy.ownerIdentity !== undefined && legacy.ownerIdentity !== ''
-        ? { ownerIdentity: legacy.ownerIdentity }
-        : {}),
       specId: legacy.specId,
       label: legacy.label,
       total: legacy.total,
@@ -435,13 +436,17 @@ function extractOptionalCheckpointFields(
   payload: MutationCheckpointPayload,
 ): Partial<MutationCheckpoint> {
   return {
+    ...(payload.schemaVersion !== undefined ? { schemaVersion: payload.schemaVersion } : {}),
     ...(payload.branchPlant !== undefined ? { branchPlant: payload.branchPlant } : {}),
     ...(payload.unitId !== undefined ? { unitId: payload.unitId } : {}),
     ...(payload.resolvedInputs !== undefined ? { resolvedInputs: payload.resolvedInputs } : {}),
     ...(payload.mappedPayload !== undefined ? { mappedPayload: payload.mappedPayload } : {}),
+    ...(payload.intent !== undefined ? { intent: payload.intent } : {}),
     ...(payload.baselineRows !== undefined ? { baselineRows: payload.baselineRows } : {}),
     ...(payload.reconcileInputs !== undefined ? { reconcileInputs: payload.reconcileInputs } : {}),
-    ...(payload.ownerIdentity !== undefined ? { ownerIdentity: payload.ownerIdentity } : {}),
+    ...(payload.executionEnvelope !== undefined
+      ? { executionEnvelope: payload.executionEnvelope }
+      : {}),
   }
 }
 
@@ -488,6 +493,24 @@ export function journalRecordToMutationCheckpoint(
   }
 }
 
+function extractOptionalBulkLedgerFields(payload: BulkLedgerPayload): Partial<BulkLedgerRecord> {
+  return {
+    ...(payload.schemaVersion !== undefined ? { schemaVersion: payload.schemaVersion } : {}),
+    ...(payload.executionEnvelope !== undefined
+      ? { executionEnvelope: payload.executionEnvelope }
+      : {}),
+    ...(payload.branchPlant !== undefined ? { branchPlant: payload.branchPlant } : {}),
+    ...(payload.bindingKey !== undefined ? { bindingKey: payload.bindingKey } : {}),
+    ...(payload.orchestration !== undefined ? { orchestration: payload.orchestration } : {}),
+    ...(payload.rowIndex !== undefined ? { rowIndex: payload.rowIndex } : {}),
+    ...(payload.rowKey !== undefined ? { rowKey: payload.rowKey } : {}),
+    ...(payload.inputsSummary !== undefined ? { inputsSummary: payload.inputsSummary } : {}),
+    ...(payload.resolvedInputs !== undefined ? { resolvedInputs: payload.resolvedInputs } : {}),
+    ...(payload.intent !== undefined ? { intent: payload.intent } : {}),
+    ...(payload.legacyCountOnly === true ? { legacyCountOnly: true } : {}),
+  }
+}
+
 /** Projects an unresolved `JournalRecord` back into the public `BulkLedgerRecord` shape. */
 export function journalRecordToBulkLedger(
   specId: string,
@@ -522,12 +545,7 @@ export function journalRecordToBulkLedger(
   return {
     ownerId: record.payload.ownerId,
     ...token,
-    ...(record.payload.ownerIdentity !== undefined
-      ? { ownerIdentity: record.payload.ownerIdentity }
-      : {}),
-    ...(record.payload.branchPlant !== undefined
-      ? { branchPlant: record.payload.branchPlant }
-      : {}),
+    ...extractOptionalBulkLedgerFields(record.payload),
     specId: record.payload.specId,
     label: record.payload.label,
     total: record.payload.total,

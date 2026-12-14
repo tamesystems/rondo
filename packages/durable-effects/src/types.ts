@@ -1,3 +1,5 @@
+import { deepFreezeValue, fnv1aHex, freezeCanonicalJson } from './canonical-json.ts'
+
 /**
  * Durability tier advertised by a `JournalStore` adapter.
  *
@@ -245,7 +247,8 @@ export function mintClaimedAttempt<Payload>(
       `Cannot mint ClaimedAttempt from record with status "${record.status}" (expected "pending").`,
     )
   }
-  const cloned = { ...record }
+  const frozenPayload = freezeCanonicalJson(record.payload)
+  const cloned = deepFreezeValue({ ...record, payload: frozenPayload })
   LIVE_CLAIMED_ATTEMPTS.add(cloned)
   return cloned as ClaimedAttempt<Payload>
 }
@@ -366,15 +369,6 @@ const QUARANTINE_SNAPSHOT_MAX = 4096
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function fnv1aHex(input: string): string {
-  let hash = 0x811c9dc5
-  for (let i = 0; i < input.length; i += 1) {
-    hash ^= input.charCodeAt(i)
-    hash = Math.imul(hash, 0x01000193)
-  }
-  return (hash >>> 0).toString(16).padStart(8, '0')
 }
 
 /**

@@ -10,6 +10,8 @@ import { describeError } from '@tamesystems/rondo-host'
 
 import type { StackBlobStore } from './blob-store.ts'
 import type { JdeOutcomeStatus } from './classify.ts'
+import type { DurableWriteIntent } from './durable-write-capability.ts'
+import type { SessionExecutionEnvelope } from './execution-envelope.ts'
 import type { StackTagBridge } from './ignition-tags.ts'
 import type { LabelPrinterDriver } from './label-print.ts'
 import {
@@ -102,9 +104,15 @@ export interface StackRuntimeEnv {
    * `'accept-best-effort'`.
    */
   readonly mutationDurability?: StackMutationDurabilityPolicy | undefined
+  /**
+   * Optional host-provided target identity (e.g., Ignition connection profile or AIS endpoint)
+   * bound into `SessionExecutionEnvelope` so profile switches with matching user/env never collide.
+   */
+  readonly targetIdentity?: string | undefined
 }
 
 export interface BulkLedgerRecord {
+  readonly schemaVersion?: number | undefined
   readonly ownerId: string
   /** Canonical durable journal scope key owning this bulk ledger. */
   readonly scopeKey?: string | undefined
@@ -114,10 +122,21 @@ export interface BulkLedgerRecord {
   readonly revision?: string | undefined
   /** True when this blocking ledger originated from a quarantined corrupt journal record. */
   readonly quarantined?: boolean | undefined
-  readonly ownerIdentity?: string | undefined
+  /** True when this blocking ledger originated from a legacy v0.1.0 count-only record lacking frozen row inputs. */
+  readonly legacyCountOnly?: boolean | undefined
+  readonly executionEnvelope?: SessionExecutionEnvelope | undefined
   readonly specId: string
   readonly branchPlant?: string | undefined
   readonly label: string
+  readonly bindingKey?: string | undefined
+  readonly orchestration?: string | undefined
+  /** Zero-based index of the frozen row currently claimed or unconfirmed. */
+  readonly rowIndex?: number | undefined
+  /** Stable business row identity key computed via `identity-key.ts`. */
+  readonly rowKey?: string | undefined
+  readonly inputsSummary?: string | undefined
+  readonly resolvedInputs?: Readonly<Record<string, unknown>> | undefined
+  readonly intent?: DurableWriteIntent | undefined
   readonly total: number
   readonly completed: number
   readonly succeeded: number
@@ -143,6 +162,7 @@ export interface MutationCheckpointToken {
 
 /** Persisted single-mutation checkpoint so uncertain writes or tab unmounts require explicit review. */
 export interface MutationCheckpoint {
+  readonly schemaVersion?: number | undefined
   readonly specId: string
   readonly branchPlant?: string | undefined
   /** Canonical durable journal scope key owning this checkpoint. */
@@ -153,7 +173,7 @@ export interface MutationCheckpoint {
   readonly revision?: string | undefined
   /** True when this blocking checkpoint originated from a quarantined corrupt journal record. */
   readonly quarantined?: boolean | undefined
-  readonly ownerIdentity?: string | undefined
+  readonly executionEnvelope?: SessionExecutionEnvelope | undefined
   readonly bindingKey: string
   readonly orchestration: string
   readonly label: string
@@ -164,6 +184,8 @@ export interface MutationCheckpoint {
   readonly resolvedInputs?: Readonly<Record<string, unknown>> | undefined
   /** Frozen mapped AIS request payload captured BEFORE dispatch. */
   readonly mappedPayload?: unknown
+  /** Frozen canonical `DurableWriteIntent` captured BEFORE dispatch. */
+  readonly intent?: DurableWriteIntent | undefined
   /** Optional pre-write baseline rows captured BEFORE dispatch for delta reconciliation. */
   readonly baselineRows?: readonly Readonly<Record<string, unknown>>[] | undefined
   /** Frozen read-only reconciliation query inputs captured BEFORE dispatch (used by Check JDE). */
@@ -329,16 +351,67 @@ export function bulkLedgerTokenOf(ledger: BulkLedgerRecord): MutationCheckpointT
   return { scopeKey, attemptId, revision }
 }
 
+/** Returns a stable token key binding UI bulk attestation strictly to `(scopeKey, attemptId, revision)`. */
+export function bulkLedgerTokenKey(ledger: BulkLedgerRecord): string | undefined {
+  const token = bulkLedgerTokenOf(ledger)
+  return token !== undefined
+    ? `${token.scopeKey}\0${token.attemptId}\0${token.revision}`
+    : undefined
+}
+
+/**
+ * Explicit operator attestation verdict required to resolve an unresolved bulk ledger:
+ * - `'confirmed'`: Operator verified the frozen bulk row committed in JD Edwards.
+ * - `'absent'`: Operator verified the frozen bulk row did NOT commit in JD Edwards.
+ * - `'manual-legacy-ack'`: Explicit manual recovery path allowed ONLY for legacy v0.1.0 count-only
+ *   bulk ledgers that predate frozen row inputs / `DurableWriteIntent`.
+ */
+export type BulkRecoveryVerdict = 'confirmed' | 'absent' | 'manual-legacy-ack'
+
 export interface ResolveBulkLedgerOptions {
   readonly ledger: BulkLedgerRecord
-  readonly verdict?: 'confirmed' | 'absent' | undefined
+  readonly verdict: BulkRecoveryVerdict
   readonly message?: string | undefined
   readonly env?: StackRuntimeEnv | undefined
+}
+
+function isLegacyCountOnlyBulkLedger(ledger: BulkLedgerRecord): boolean {
+  return (
+    ledger.legacyCountOnly === true ||
+    (ledger.intent === undefined &&
+      ledger.resolvedInputs === undefined &&
+      ledger.rowKey === undefined)
+  )
+}
+
+function resolveBulkAttestVerdict(
+  isQuarantined: boolean,
+  verdict: BulkRecoveryVerdict,
+): 'confirmed' | 'absent' | 'discard-quarantined' {
+  if (isQuarantined) {
+    return 'discard-quarantined'
+  }
+  if (verdict === 'manual-legacy-ack') {
+    return 'absent'
+  }
+  return verdict
+}
+
+function defaultBulkAttestMessage(verdict: BulkRecoveryVerdict): string {
+  if (verdict === 'confirmed') {
+    return 'Operator confirmed bulk row in JD Edwards.'
+  }
+  if (verdict === 'manual-legacy-ack') {
+    return 'Operator completed manual recovery for legacy count-only bulk record.'
+  }
+  return 'Operator verified bulk row absent in JD Edwards.'
 }
 
 /**
  * Resolves an unresolved or quarantined `BulkLedgerRecord` strictly bound to its immutable
  * `(scopeKey, attemptId, revision)` claim token via `@tamesystems/durable-effects` `attestAttempt`.
+ * Requires an explicit operator verdict (`'confirmed' | 'absent'`, or `'manual-legacy-ack'` strictly
+ * for legacy count-only bulk ledgers) — never defaults to `'absent'`.
  */
 export async function resolveBulkLedgerAsync(options: ResolveBulkLedgerOptions): Promise<{
   readonly resolved: true
@@ -359,14 +432,39 @@ export async function resolveBulkLedgerAsync(options: ResolveBulkLedgerOptions):
       },
     )
   }
-  const store = createStackMutationJournalStore(env)
+  const rawVerdict = options.verdict
+  if (rawVerdict !== 'confirmed' && rawVerdict !== 'absent' && rawVerdict !== 'manual-legacy-ack') {
+    throw new AttemptConflictError(
+      'Cannot resolve bulk ledger without an explicit operator verdict ("confirmed", "absent", or "manual-legacy-ack").',
+      {
+        scopeKey: token.scopeKey,
+        existingAttemptId: token.attemptId,
+        actualRevision: token.revision,
+      },
+    )
+  }
   const isQuarantined =
     options.ledger.status === 'quarantined' || options.ledger.quarantined === true
+  if (
+    !isQuarantined &&
+    rawVerdict === 'manual-legacy-ack' &&
+    !isLegacyCountOnlyBulkLedger(options.ledger)
+  ) {
+    throw new AttemptConflictError(
+      'Manual legacy recovery is only permitted for legacy count-only bulk records; attest "confirmed" or "absent" against the frozen row inputs.',
+      {
+        scopeKey: token.scopeKey,
+        existingAttemptId: token.attemptId,
+        actualRevision: token.revision,
+      },
+    )
+  }
+  const store = createStackMutationJournalStore(env)
   const attested = await attestAttempt<BulkLedgerPayload, unknown>({
     store,
     token,
-    verdict: isQuarantined ? 'discard-quarantined' : (options.verdict ?? 'absent'),
-    message: options.message ?? 'Operator acknowledged bulk recovery notice.',
+    verdict: resolveBulkAttestVerdict(isQuarantined, rawVerdict),
+    message: options.message ?? defaultBulkAttestMessage(rawVerdict),
     allowBestEffortMutations: env.mutationDurability === 'accept-best-effort',
     clock: env.now,
     createId: () => createUniqueToken('bl-rev'),

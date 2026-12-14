@@ -1,3 +1,4 @@
+import { canonicalJson } from '@tamesystems/durable-effects'
 import * as ed from '@noble/ed25519'
 import { sha512 } from '@noble/hashes/sha2.js'
 
@@ -108,26 +109,9 @@ export function isProductionJdeEnvironment(environment: string | undefined): boo
   return trimmed !== '' && PRODUCTION_ENV_RE.test(trimmed)
 }
 
-function canonicalizeValue(value: unknown): unknown {
-  if (Array.isArray(value)) {
-    return value.map((item) => canonicalizeValue(item))
-  }
-  if (!isRecord(value)) {
-    return value
-  }
-  const sorted: Record<string, unknown> = {}
-  for (const key of Object.keys(value).toSorted()) {
-    const val = value[key]
-    if (val !== undefined) {
-      sorted[key] = canonicalizeValue(val)
-    }
-  }
-  return sorted
-}
-
 /** Produces a deterministic sorted-key JSON representation suitable for signing. */
 export function canonicalizeStackSpec(spec: StackSpec): string {
-  return JSON.stringify(canonicalizeValue(spec))
+  return canonicalJson(spec)
 }
 
 function bytesToHex(bytes: Uint8Array): string {

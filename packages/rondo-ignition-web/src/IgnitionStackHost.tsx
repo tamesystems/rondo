@@ -312,6 +312,7 @@ function ensureHostConnections(
     conn.key = key
     conn.runtimeEnv = createIgnitionRuntimeEnv({
       basePath: props.basePath,
+      connectionProfile: props.connectionProfile,
       stationKey: props.stationKey ?? 'hmi-station',
       csrfToken: props.csrfToken,
       tagBridge: conn.tagBridge,

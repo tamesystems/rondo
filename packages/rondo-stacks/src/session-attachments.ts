@@ -10,12 +10,18 @@ import {
 
 import type { JdeOutcomeStatus } from './classify.ts'
 import {
-  invokePermittedMediaAddText,
-  invokePermittedMediaUpload,
+  compileMediaObjectTextIntent,
+  compileMediaObjectUploadIntent,
+  executeIntent,
 } from './durable-write-capability.ts'
 import { formatDisplayValue } from './eval.ts'
 import { dispatchGuardedJdeWrite } from './guarded-write.ts'
-import { invokeMutation, invokeQuery, type InvokeBindingReplied } from './invoke-binding.ts'
+import {
+  compileBindingWriteIntent,
+  invokeMutation,
+  invokeQuery,
+  type InvokeBindingReplied,
+} from './invoke-binding.ts'
 import type { SessionControllerHost } from './session-controller-host.ts'
 import {
   isNotFoundAttachmentError,
@@ -128,6 +134,11 @@ export async function addSessionNativeAttachmentNote(
   if (host.isDisposed() || e1 === undefined || trimmed === '') {
     return false
   }
+  const intent = compileMediaObjectTextIntent({
+    moStructure: structure,
+    moKey: keyValues,
+    inputText: trimmed,
+  })
   const result = await dispatchGuardedJdeWrite(host, {
     bindingKey: `mo-note:${structure}`,
     orchestration: `F00165:${structure}`,
@@ -135,9 +146,17 @@ export async function addSessionNativeAttachmentNote(
     mode: 'mutation',
     inputsSummary: `${structure}(${keyValues.join('|')})`,
     failureHeadline: 'Could not save attachment note',
-    invoke: (attempt, ticket) => {
+    intent,
+    invoke: async (attempt, ticket) => {
       const activeE1 = ticket.e1 ?? e1
-      return invokePermittedMediaAddText(activeE1.client, structure, keyValues, trimmed, attempt)
+      const executed = await executeIntent(attempt, {
+        client: activeE1.client,
+        expectedKind: 'moText',
+      })
+      if (executed.kind !== 'moText') {
+        throw new Error(`Unexpected write intent kind "${executed.kind}" for Media Object text.`)
+      }
+      return executed.reply
     },
     classifyResult: (reply) =>
       mapMediaObjectOutcome(
@@ -173,6 +192,13 @@ export async function uploadSessionNativeAttachmentFile(
   if (host.isDisposed() || e1 === undefined) {
     return false
   }
+  const intent = compileMediaObjectUploadIntent({
+    moStructure: structure,
+    moKey: keyValues,
+    fileName: file.fileName,
+    mimeType: file.mimeType,
+    bytes: file.bytes,
+  })
   const result = await dispatchGuardedJdeWrite(host, {
     bindingKey: `mo-upload:${structure}`,
     orchestration: `F00165:${structure}`,
@@ -180,19 +206,18 @@ export async function uploadSessionNativeAttachmentFile(
     mode: 'mutation',
     inputsSummary: `${structure}(${keyValues.join('|')}) · ${file.fileName}`,
     failureHeadline: 'Could not upload attachment',
-    invoke: (attempt, ticket) => {
+    intent,
+    invoke: async (attempt, ticket) => {
       const activeE1 = ticket.e1 ?? e1
-      return invokePermittedMediaUpload(
-        activeE1.client,
-        {
-          moStructure: structure,
-          moKey: keyValues,
-          fileName: file.fileName,
-          mimeType: file.mimeType,
-          bytes: file.bytes,
-        },
-        attempt,
-      )
+      const executed = await executeIntent(attempt, {
+        client: activeE1.client,
+        mediaUploadBytes: file.bytes,
+        expectedKind: 'moUpload',
+      })
+      if (executed.kind !== 'moUpload') {
+        throw new Error(`Unexpected write intent kind "${executed.kind}" for Media Object upload.`)
+      }
+      return executed.result
     },
     classifyResult: (uploaded) =>
       mapMediaObjectOutcome(
@@ -371,12 +396,16 @@ export async function sendSessionEmailSummary(
   if (binding === undefined) {
     return false
   }
+  const intent =
+    binding.mode === 'mutation' ? compileBindingWriteIntent(binding, inputs) : undefined
   const result = await dispatchGuardedJdeWrite<InvokeBindingReplied>(host, {
     bindingKey,
     orchestration: binding.name,
     label: binding.label ?? binding.name,
     mode: binding.mode,
     inputsSummary: summarizeInputs(inputs),
+    resolvedInputs: inputs,
+    ...(intent !== undefined ? { intent } : {}),
     failureHeadline: 'Could not send summary email',
     invoke: async (attempt, ticket) => {
       const activeE1 = ticket.e1 ?? e1

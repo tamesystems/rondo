@@ -4,6 +4,7 @@ import { StyleSheet, useWindowDimensions, View } from 'react-native'
 
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
 import {
+  bulkLedgerTokenOf,
   createStackTranslator,
   evaluateText,
   findActiveHotkeyButton,
@@ -13,6 +14,8 @@ import {
   mutationCheckpointTokenOf,
   resolveJdeLocalePreferences,
   StackSession,
+  type BulkLedgerRecord,
+  type BulkRecoveryVerdict,
   type EvalContext,
   type GeoPoint,
   type HostOperatingContext,
@@ -371,6 +374,100 @@ function renderOfflineSnapshotsOverlay(
   )
 }
 
+function isLegacyNativeBulkLedger(recovered: BulkLedgerRecord): boolean {
+  return (
+    recovered.legacyCountOnly === true ||
+    (recovered.intent === undefined &&
+      recovered.resolvedInputs === undefined &&
+      recovered.rowKey === undefined)
+  )
+}
+
+function renderNativeRecoveredBulkActions(
+  recoveredBulk: BulkLedgerRecord,
+  busy: boolean,
+  onAttest: (verdict: BulkRecoveryVerdict) => void,
+): ReactNode {
+  const isQuarantined = recoveredBulk.status === 'quarantined' || recoveredBulk.quarantined === true
+  if (isQuarantined) {
+    return (
+      <FullWidthActions>
+        <NativeButton
+          disabled={busy}
+          fullWidth
+          label="Discard corrupt record"
+          onPress={() => onAttest('absent')}
+          testID="native-recovered-bulk-discard"
+          variant="tonal"
+        />
+      </FullWidthActions>
+    )
+  }
+  if (isLegacyNativeBulkLedger(recoveredBulk)) {
+    return (
+      <FullWidthActions>
+        <NativeButton
+          disabled={busy}
+          fullWidth
+          label="Confirm manual legacy check"
+          onPress={() => onAttest('manual-legacy-ack')}
+          testID="native-recovered-bulk-legacy-ack"
+          variant="tonal"
+        />
+      </FullWidthActions>
+    )
+  }
+  return (
+    <FullWidthActions>
+      <NativeButton
+        disabled={busy}
+        fullWidth
+        label="Confirmed in JDE"
+        onPress={() => onAttest('confirmed')}
+        testID="native-recovered-bulk-confirmed"
+        variant="filled"
+      />
+      <NativeButton
+        disabled={busy}
+        fullWidth
+        label="Verified absent in JDE"
+        onPress={() => onAttest('absent')}
+        testID="native-recovered-bulk-absent"
+        variant="tonal"
+      />
+    </FullWidthActions>
+  )
+}
+
+function renderRecoveredBulkOverlay(
+  recoveredBulk: BulkLedgerRecord | undefined,
+  busy: boolean,
+  session: StackSession,
+): ReactNode {
+  if (recoveredBulk === undefined) {
+    return null
+  }
+  const onAttest = (verdict: BulkRecoveryVerdict): void => {
+    const expectedToken = bulkLedgerTokenOf(recoveredBulk)
+    if (expectedToken !== undefined) {
+      void session.acknowledgeRecoveredBulk({ verdict, expectedToken })
+    }
+  }
+  return (
+    <Notice
+      actions={renderNativeRecoveredBulkActions(recoveredBulk, busy, onAttest)}
+      message={
+        recoveredBulk.inputsSummary !== undefined && recoveredBulk.inputsSummary !== ''
+          ? `Previous run "${recoveredBulk.label}" stopped at row ${recoveredBulk.completed}/${recoveredBulk.total} (${recoveredBulk.rowKey ?? 'row'} · ${recoveredBulk.inputsSummary}). Verify in JD Edwards before attesting.`
+          : `Previous run "${recoveredBulk.label}" was interrupted (${recoveredBulk.completed}/${recoveredBulk.total} rows recorded). Verify in JDE before retrying.`
+      }
+      testID="native-recovered-bulk"
+      title="Interrupted transaction found"
+      tone="warning"
+    />
+  )
+}
+
 function renderSessionOverlays(
   snap: StackSessionSnapshot,
   ctx: EvalContext,
@@ -413,14 +510,7 @@ function renderSessionOverlays(
       })}
       {renderOfflineSnapshotsOverlay(snap, session)}
       {renderPendingReconcileOverlay(snap, session)}
-      {recoveredBulk ? (
-        <Notice
-          message={`Previous run "${recoveredBulk.label}" was interrupted (${recoveredBulk.completed}/${recoveredBulk.total} rows recorded). Verify in JDE before retrying.`}
-          testID="native-recovered-bulk"
-          title="Interrupted transaction found"
-          tone="warning"
-        />
-      ) : null}
+      {renderRecoveredBulkOverlay(recoveredBulk, snap.busy, session)}
       {snap.pendingDraft !== undefined ? (
         <Notice
           actions={

@@ -3,7 +3,12 @@ import { act } from 'react'
 import { createRoot, type Root, type TestInstance } from 'test-renderer'
 import { describe, expect, it, vi } from 'vite-plus/test'
 
-import { createMemoryStackRuntimeEnv, type StackSpec } from '@tamesystems/rondo-stacks/core'
+import {
+  createMemoryStackRuntimeEnv,
+  readBulkLedgerAsync,
+  StackSession,
+  type StackSpec,
+} from '@tamesystems/rondo-stacks/core'
 
 import {
   buildNativePalette,
@@ -742,6 +747,64 @@ describe('NativeStackRenderer', () => {
     expect(latestState.stagedBarcode).toBe('CARTON-99')
     expect(latestState.openBarcode).toBe('')
 
+    act(() => {
+      root.unmount()
+    })
+  })
+
+  it('surfaces frozen recovered bulk inputs and requires explicit revision-bound attestation to clear', async () => {
+    const spec = makeAndroidWarehouseSpec()
+    const env = createMemoryStackRuntimeEnv('native-bulk-reconcile', {
+      mutationDurability: 'accept-best-effort',
+    })
+    const priorSession = new StackSession(() => {}, env)
+    priorSession.sync(spec, {
+      user: { userId: 'WHOP1' },
+      client: {
+        invoke: async () => {
+          throw new Error('Network dropped mid-batch')
+        },
+      },
+    })
+    priorSession.runBulkAction(
+      {
+        label: 'Batch Transfer',
+        binding: 'postTransfer',
+        inputs: { Item: { $item: 'LITM' } },
+        rowKeyFields: ['LITM'],
+      },
+      [{ LITM: 'ITEM-42' }],
+    )
+    priorSession.snapshot.pendingConfirm?.onConfirm()
+    await vi.waitFor(async () => expect(await readBulkLedgerAsync(spec.meta.id, env)).toBeDefined())
+
+    const root = makeRoot()
+    await act(async () => {
+      root.render(
+        <NativeThemeProvider>
+          <NativeStackRenderer
+            enterpriseOne={{ user: { userId: 'WHOP1' }, client: { invoke: async () => ({}) } }}
+            runtimeEnv={env}
+            spec={spec}
+          />
+        </NativeThemeProvider>,
+      )
+      await new Promise((r) => setTimeout(r, 30))
+    })
+
+    expect(collectText(root)).toContain('ITEM-42')
+    const confirmBtn = findByTestId(root, 'native-recovered-bulk-confirmed')
+    expect(findByTestId(root, 'native-recovered-bulk-absent')).toBeDefined()
+
+    await act(async () => {
+      confirmBtn.props.onPress()
+      await new Promise((r) => setTimeout(r, 30))
+    })
+
+    expect(await readBulkLedgerAsync(spec.meta.id, env)).toBeUndefined()
+    expect(root.container.queryAll((n) => n.props.testID === 'native-recovered-bulk')).toHaveLength(
+      0,
+    )
     act(() => {
       root.unmount()
     })

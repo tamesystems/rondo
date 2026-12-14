@@ -15,12 +15,16 @@ import {
 import { describe, expect, it, vi } from 'vite-plus/test'
 
 import {
+  buildSessionExecutionEnvelope,
+  compileBindingWriteIntent,
+  compileLabelPrintIntent,
+  compileMediaObjectTextIntent,
+  compileMediaObjectUploadIntent,
+  compileOrchestrationWriteIntent,
+  compileUbeSubmitIntent,
   createMemoryStackRuntimeEnv,
+  executeIntent,
   invokeMutation,
-  invokePermittedLabelPrint,
-  invokePermittedMediaAddText,
-  invokePermittedMediaUpload,
-  invokePermittedUbeSubmit,
   invokeQuery,
   parseStackSpec,
   StackSession,
@@ -110,7 +114,7 @@ describe('R5.9: Revocable Write Capability, Raw Servlet Classification, Ticket-G
     await runDurableEffect({
       store,
       scopeKey: 'r59:single-use',
-      payload: { orchestration: 'ORCH_POST_RECEIPT' },
+      payload: compileBindingWriteIntent(binding, { Qty: 1 }),
       dispatch: async (attempt) => {
         savedAttempt = attempt
         const first = await invokeMutation(e1, binding, { Qty: 1 }, attempt)
@@ -123,48 +127,34 @@ describe('R5.9: Revocable Write Capability, Raw Servlet Classification, Ticket-G
     expect(secondCallInDispatch.kind).toBe('thrown')
     expect(isClaimedAttempt(savedAttempt)).toBe(false)
 
-    // Post-settlement replay on all write capability entrypoints -> 0 transport calls!
+    // Post-settlement replay on executeIntent & invokeMutation -> 0 transport calls!
     const postRes = await invokeMutation(e1, binding, { Qty: 3 }, savedAttempt)
     expect(postRes.kind).toBe('thrown')
     await expect(
-      invokePermittedMediaUpload(
-        e1.client,
-        {
-          moStructure: 'GT4311',
-          moKey: ['100'],
-          fileName: 'a.jpg',
-          mimeType: 'image/jpeg',
-          bytes: new Uint8Array([1, 2]),
-        },
-        savedAttempt,
-      ),
+      executeIntent(savedAttempt, {
+        client: e1.client,
+        mediaUploadBytes: new Uint8Array([1, 2]),
+        expectedKind: 'moUpload',
+      }),
     ).rejects.toBeInstanceOf(JdeConfigurationError)
     await expect(
-      invokePermittedMediaAddText(e1.client, 'GT4311', ['100'], 'note', savedAttempt),
+      executeIntent(savedAttempt, { client: e1.client, expectedKind: 'moText' }),
     ).rejects.toBeInstanceOf(JdeConfigurationError)
     await expect(
-      invokePermittedUbeSubmit(
-        e1.client,
-        { reportName: 'R014021', reportVersion: 'XJDE0001' },
-        savedAttempt,
-      ),
+      executeIntent(savedAttempt, { client: e1.client, expectedKind: 'ube' }),
     ).rejects.toBeInstanceOf(JdeConfigurationError)
     await expect(
-      invokePermittedLabelPrint(
-        { printZpl: printSpy },
-        { label: 'Pallet', zpl: '^XA^XZ', copies: 1 },
-        savedAttempt,
-      ),
+      executeIntent(savedAttempt, { printer: { printZpl: printSpy }, expectedKind: 'print' }),
     ).rejects.toBeInstanceOf(JdeConfigurationError)
     expect(invokeSpy).toHaveBeenCalledTimes(1)
     expect(serviceSpy).toHaveBeenCalledTimes(0)
     expect(printSpy).toHaveBeenCalledTimes(0)
 
-    // 3. Payload-binding mismatch: permit claimed for ORCH_A cannot dispatch ORCH_B (0 calls).
+    // 3. Payload-binding mismatch: permit claimed for ORCH_OTHER cannot dispatch ORCH_POST_RECEIPT (0 calls).
     await runDurableEffect({
       store,
       scopeKey: 'r59:mismatch',
-      payload: { orchestration: 'ORCH_OTHER' },
+      payload: compileOrchestrationWriteIntent('ORCH_OTHER', { Qty: 1 }),
       dispatch: async (attempt) => {
         const mismatched = await invokeMutation(e1, binding, { Qty: 1 }, attempt)
         expect(mismatched.kind).toBe('thrown')
@@ -177,7 +167,7 @@ describe('R5.9: Revocable Write Capability, Raw Servlet Classification, Ticket-G
     })
     expect(invokeSpy).toHaveBeenCalledTimes(1)
 
-    // 4. Positive controls for media upload, media addText, UBE submit, and ZPL print permits.
+    // 4. Positive controls for media upload, media addText, UBE submit, and ZPL print intents.
     const positiveServiceSpy = vi.fn(async (svc: string) => {
       if (svc === MEDIA_OBJECT_UPLOAD_SERVICE) {
         return { sequence: 7 }
@@ -191,40 +181,68 @@ describe('R5.9: Revocable Write Capability, Raw Servlet Classification, Ticket-G
       return {}
     })
     const posClient = { invoke: vi.fn(), callAISService: positiveServiceSpy }
+    const uploadBytes = new Uint8Array([9])
     await runDurableEffect({
       store,
       scopeKey: 'r59:pos-media',
-      payload: { structure: 'GT4311' },
+      payload: compileMediaObjectUploadIntent({
+        moStructure: 'GT4311',
+        moKey: ['100'],
+        fileName: 'p.jpg',
+        mimeType: 'image/jpeg',
+        bytes: uploadBytes,
+      }),
       dispatch: async (attempt) => {
-        const up = await invokePermittedMediaUpload(
-          posClient,
-          {
-            moStructure: 'GT4311',
-            moKey: ['100'],
-            fileName: 'p.jpg',
-            mimeType: 'image/jpeg',
-            bytes: new Uint8Array([9]),
-          },
-          attempt,
-        )
-        expect(up.outcome).toBe('confirmed')
-        return { outcome: 'confirmed', output: up }
+        const res = await executeIntent(attempt, {
+          client: posClient,
+          mediaUploadBytes: uploadBytes,
+          expectedKind: 'moUpload',
+        })
+        expect(res.kind).toBe('moUpload')
+        if (res.kind === 'moUpload') {
+          expect(res.result.outcome).toBe('confirmed')
+        }
+        return { outcome: 'confirmed', output: res }
+      },
+    })
+    await runDurableEffect({
+      store,
+      scopeKey: 'r59:pos-motext',
+      payload: compileMediaObjectTextIntent({
+        moStructure: 'GT4311',
+        moKey: ['100'],
+        inputText: 'note',
+      }),
+      dispatch: async (attempt) => {
+        const res = await executeIntent(attempt, { client: posClient, expectedKind: 'moText' })
+        expect(res.kind).toBe('moText')
+        return { outcome: 'confirmed', output: res }
+      },
+    })
+    await runDurableEffect({
+      store,
+      scopeKey: 'r59:pos-ube',
+      payload: compileUbeSubmitIntent({ reportName: 'R014021', reportVersion: 'XJDE0001' }),
+      dispatch: async (attempt) => {
+        const res = await executeIntent(attempt, { client: posClient, expectedKind: 'ube' })
+        expect(res.kind).toBe('ube')
+        return { outcome: 'confirmed', output: res }
       },
     })
     await runDurableEffect({
       store,
       scopeKey: 'r59:pos-print',
-      payload: { label: 'Pallet', copies: 2 },
+      payload: compileLabelPrintIntent({ label: 'Pallet', zpl: '^XA^XZ', copies: 2 }),
       dispatch: async (attempt) => {
-        await invokePermittedLabelPrint(
-          { printZpl: printSpy },
-          { label: 'Pallet', zpl: '^XA^XZ', copies: 2 },
-          attempt,
-        )
+        const res = await executeIntent(attempt, {
+          printer: { printZpl: printSpy },
+          expectedKind: 'print',
+        })
+        expect(res.kind).toBe('print')
         return { outcome: 'confirmed', output: true }
       },
     })
-    expect(positiveServiceSpy).toHaveBeenCalledTimes(1)
+    expect(positiveServiceSpy).toHaveBeenCalledTimes(3)
     expect(printSpy).toHaveBeenCalledTimes(1)
   })
 
@@ -468,6 +486,12 @@ describe('R5.9: Revocable Write Capability, Raw Servlet Classification, Ticket-G
     const guardedSession = new StackSession(() => undefined, env)
     guardedSession.sync(spec, e1)
     guardedSession.setOperatingContext({ branchPlant: 'M30', entitlements: ['WH_POST'] })
+    const hostEnvelope = buildSessionExecutionEnvelope({
+      spec,
+      enterpriseOne: e1,
+      branchPlant: 'M30',
+      targetIdentity: env.targetIdentity,
+    })
     const host: SessionControllerHost = {
       env,
       resourceCache: {
@@ -479,7 +503,7 @@ describe('R5.9: Revocable Write Capability, Raw Servlet Classification, Ticket-G
       isDisposed: () => false,
       getSpec: () => spec,
       getActiveSpecId: () => 'r59-guarded::M30',
-      getActiveHostIdentity: () => 'op1|jdv920|M30',
+      getActiveEnvelope: () => hostEnvelope,
       getEnterpriseOne: () => e1,
       getState: () => ({}),
       setStateRecord: () => undefined,
@@ -491,7 +515,7 @@ describe('R5.9: Revocable Write Capability, Raw Servlet Classification, Ticket-G
           epoch: 1,
           runSeq: 1,
           scopeId: 'r59-guarded::M30',
-          ownerIdentity: 'op1|jdv920|M30',
+          envelope: hostEnvelope,
           spec,
           e1,
           isCurrent: () => guardedCurrent,

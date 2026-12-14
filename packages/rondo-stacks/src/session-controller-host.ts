@@ -2,6 +2,7 @@ import type { EnterpriseOne, ResourceCache } from '@tamesystems/rondo-host'
 
 import type { BulkLedgerRecord, MutationCheckpoint, StackRuntimeEnv } from './bulk-recovery.ts'
 import type { EvalContext } from './eval.ts'
+import type { SessionExecutionEnvelope } from './execution-envelope.ts'
 import type { TagQualityFault, TagSnapshot } from './ignition-tags.ts'
 import type { JournalRunRecord } from './mutation-journal.ts'
 import type { OfflineQueueEntry } from './offline-queue.ts'
@@ -38,12 +39,13 @@ export interface ConfirmPromptRequest {
   readonly item?: Record<string, unknown> | undefined
 }
 
-export type SessionWorkKind = 'work' | 'bulk'
+export type SessionWorkKind = 'work' | 'bulk' | 'reconcile'
 
 /**
  * Structured work ticket minted by `StackSession.#runWork` after `tryTransitionSessionFsm`
- * accepts `START_WORK` / `START_BULK`. Guarantees `FINISH_*` (or `REQUIRE_RECONCILE`) in `finally`
- * and gates all post-await state commits against disposal, spec switches, and superseded runs.
+ * accepts `START_WORK` / `START_BULK` (or serialized `'reconcile'` work). Guarantees `FINISH_*`
+ * (or `REQUIRE_RECONCILE` / `ACK_RECONCILE`) in `finally` and gates all post-await state commits
+ * against disposal, spec switches, and superseded runs.
  */
 export interface SessionWorkTicket {
   readonly kind: SessionWorkKind
@@ -55,8 +57,8 @@ export interface SessionWorkTicket {
   readonly branchPlant?: string | undefined
   /** Canonical `{ stackId, branchPlant }` effect scope captured synchronously BEFORE the first `await`. */
   readonly effectScope?: EffectScope | undefined
-  /** Active host/user/branch identity captured synchronously BEFORE the first `await`. */
-  readonly ownerIdentity: string
+  /** Canonical execution envelope (user, env, branch, host targetIdentity, stack, specVersion) captured synchronously BEFORE the first `await`. */
+  readonly envelope: SessionExecutionEnvelope | undefined
   /** Active StackSpec captured synchronously BEFORE the first `await`. */
   readonly spec: StackSpec | undefined
   /** Active EnterpriseOne client captured synchronously BEFORE the first `await`. */
@@ -85,7 +87,7 @@ export interface SessionControllerHost {
   readonly getActiveSpecId: () => string
   readonly getActiveBranchPlant?: (() => string | undefined) | undefined
   readonly getActiveEffectScope?: (() => EffectScope | undefined) | undefined
-  readonly getActiveHostIdentity: () => string
+  readonly getActiveEnvelope: () => SessionExecutionEnvelope | undefined
   readonly getEnterpriseOne: () => EnterpriseOne | undefined
   readonly getState: () => Readonly<Record<string, unknown>>
   readonly setStateRecord: (next: Record<string, unknown>) => void

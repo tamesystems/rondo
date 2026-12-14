@@ -12,6 +12,10 @@ import {
   type StackRuntimeEnv,
   type StackStorage,
 } from './bulk-recovery.ts'
+import {
+  buildSessionExecutionEnvelope,
+  type SessionExecutionEnvelope,
+} from './execution-envelope.ts'
 import { createPreparedDispatchUnit, dispatchPreparedMutation } from './prepared-dispatch.ts'
 import type { StackSpec } from './spec.ts'
 import { StackSession } from './stack-session.ts'
@@ -20,7 +24,7 @@ async function dispatchUncertainCheckpoint(
   env: StackRuntimeEnv,
   overrides: {
     readonly specId: string
-    readonly ownerIdentity?: string | undefined
+    readonly executionEnvelope?: SessionExecutionEnvelope | undefined
     readonly inputsSummary?: string | undefined
     readonly message: string
     readonly now: number
@@ -34,7 +38,9 @@ async function dispatchUncertainCheckpoint(
     inputsSummary: overrides.inputsSummary ?? 'OrderNumber=ORD-100',
     resolvedInputs: { OrderNumber: 'ORD-100' },
     mappedPayload: {},
-    ...(overrides.ownerIdentity !== undefined ? { ownerIdentity: overrides.ownerIdentity } : {}),
+    ...(overrides.executionEnvelope !== undefined
+      ? { executionEnvelope: overrides.executionEnvelope }
+      : {}),
     now: overrides.now,
   })
   const res = await dispatchPreparedMutation({
@@ -454,13 +460,20 @@ describe('R5.2: immutable claim tokens, active-ownership reconcile guard, and li
     expect(session.snapshot.notice?.headline).toContain('checkpoint unreadable')
   })
 
-  it('never hides a blocking checkpoint on the active durable scope when ownerIdentity differs', async () => {
+  it('never hides a blocking checkpoint on the active durable scope when executionEnvelope user differs', async () => {
     const { env } = createFrozenEnv()
     const spec = makeReconcileSpec()
+    const userAEnvelope = buildSessionExecutionEnvelope({
+      spec,
+      enterpriseOne: {
+        user: { userId: 'USER_A', environment: 'JPD920' },
+        client: { invoke: async () => ({}) },
+      },
+    })
 
     await dispatchUncertainCheckpoint(env, {
       specId: spec.meta.id,
-      ownerIdentity: 'user_a|jpd920',
+      executionEnvelope: userAEnvelope,
       message: 'User A unconfirmed write',
       now: 1_750_000_000_000,
     })
@@ -474,7 +487,8 @@ describe('R5.2: immutable claim tokens, active-ownership reconcile guard, and li
     session.startCurrentCard()
 
     await vi.waitFor(() => {
-      expect(session.snapshot.pendingReconcile?.ownerIdentity).toBe('user_a|jpd920')
+      expect(session.snapshot.pendingReconcile?.executionEnvelope?.userId).toBe('USER_A')
+      expect(session.snapshot.pendingReconcile?.executionEnvelope?.environment).toBe('JPD920')
     })
     expect(session.snapshot.sessionPhase).toBe('reconciling')
 

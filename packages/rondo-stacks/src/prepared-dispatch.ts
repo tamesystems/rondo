@@ -2,6 +2,7 @@ import {
   AttemptConflictError,
   CheckpointWriteError,
   DurabilityPolicyError,
+  freezeCanonicalJson,
   isBlockingStatus,
   runDurableEffect,
   type ClaimedAttempt,
@@ -11,6 +12,11 @@ import {
 } from '@tamesystems/durable-effects'
 import type { MutationCheckpoint, StackRuntimeEnv } from './bulk-recovery.ts'
 import { isThrownNotSentRejection, type JdeOutcomeStatus } from './classify.ts'
+import type { DurableWriteIntent } from './durable-write-capability.ts'
+import {
+  EXECUTION_ENVELOPE_SCHEMA_VERSION,
+  type SessionExecutionEnvelope,
+} from './execution-envelope.ts'
 import {
   createStackMutationJournalStore,
   createUniqueToken,
@@ -26,6 +32,7 @@ import {
 // mutate an in-flight, resumed, or reconciled unit.
 
 export interface PreparedDispatchUnit {
+  readonly schemaVersion: typeof EXECUTION_ENVELOPE_SCHEMA_VERSION
   readonly unitId: string
   readonly scopeKey: string
   readonly specId: string
@@ -36,9 +43,10 @@ export interface PreparedDispatchUnit {
   readonly inputsSummary: string
   readonly resolvedInputs: Readonly<Record<string, unknown>>
   readonly mappedPayload: unknown
+  readonly intent?: DurableWriteIntent | undefined
   readonly baselineRows?: readonly Readonly<Record<string, unknown>>[] | undefined
   readonly reconcileInputs?: Readonly<Record<string, unknown>> | undefined
-  readonly ownerIdentity?: string | undefined
+  readonly executionEnvelope?: SessionExecutionEnvelope | undefined
   readonly createdAt: number
   readonly payloadBytes: number
 }
@@ -54,43 +62,16 @@ export interface CreatePreparedDispatchUnitOptions {
   readonly inputsSummary: string
   readonly resolvedInputs: Readonly<Record<string, unknown>>
   readonly mappedPayload: unknown
+  readonly intent?: DurableWriteIntent | undefined
   readonly baselineRows?: readonly Readonly<Record<string, unknown>>[] | undefined
   readonly reconcileInputs?: Readonly<Record<string, unknown>> | undefined
-  readonly ownerIdentity?: string | undefined
+  readonly executionEnvelope?: SessionExecutionEnvelope | undefined
   readonly now: number
 }
 
-function deepFreeze<T>(value: T): T {
-  if (value === null || typeof value !== 'object') {
-    return value
-  }
-  if (Object.isFrozen(value)) {
-    return value
-  }
-  Object.freeze(value)
-  if (Array.isArray(value)) {
-    for (const entry of value) {
-      deepFreeze(entry)
-    }
-    return value
-  }
-  for (const val of Object.values(value as Record<string, unknown>)) {
-    deepFreeze(val)
-  }
-  return value
-}
-
-/** Deeply clones JSON-serializable data and recursively freezes it to guarantee immutability. */
+/** Deeply clones canonical JSON-serializable data and recursively freezes it to guarantee immutability. */
 export function freezeJsonClone<T>(value: T): T {
-  if (value === undefined || value === null || typeof value !== 'object') {
-    return value
-  }
-  try {
-    const cloned = JSON.parse(JSON.stringify(value)) as T
-    return deepFreeze(cloned)
-  } catch {
-    return deepFreeze(value)
-  }
+  return freezeCanonicalJson(value)
 }
 
 /** Measures the exact UTF-8 byte length of a string or JSON-serialized payload. */
@@ -119,24 +100,28 @@ export function measureUtf8Bytes(value: unknown): number {
 function optionalPreparedUnitFields(
   options: CreatePreparedDispatchUnitOptions,
 ): Partial<
-  Pick<PreparedDispatchUnit, 'branchPlant' | 'baselineRows' | 'reconcileInputs' | 'ownerIdentity'>
+  Pick<
+    PreparedDispatchUnit,
+    'branchPlant' | 'intent' | 'baselineRows' | 'reconcileInputs' | 'executionEnvelope'
+  >
 > {
   const cleanBranch = options.branchPlant?.trim() ?? ''
   return {
     ...(cleanBranch !== '' ? { branchPlant: cleanBranch } : {}),
+    ...(options.intent !== undefined ? { intent: freezeJsonClone(options.intent) } : {}),
     ...(options.baselineRows !== undefined
       ? { baselineRows: freezeJsonClone(options.baselineRows) }
       : {}),
     ...(options.reconcileInputs !== undefined
       ? { reconcileInputs: freezeJsonClone(options.reconcileInputs) }
       : {}),
-    ...(options.ownerIdentity !== undefined && options.ownerIdentity !== ''
-      ? { ownerIdentity: options.ownerIdentity }
+    ...(options.executionEnvelope !== undefined
+      ? { executionEnvelope: freezeJsonClone(options.executionEnvelope) }
       : {}),
   }
 }
 
-/** Builds a frozen, immutable dispatch unit carrying exact attempted inputs, payload, and baseline. */
+/** Builds a frozen, immutable dispatch unit carrying exact attempted inputs, payload, intent, and envelope. */
 export function createPreparedDispatchUnit(
   options: CreatePreparedDispatchUnitOptions,
 ): PreparedDispatchUnit {
@@ -151,6 +136,7 @@ export function createPreparedDispatchUnit(
   const mappedPayload = freezeJsonClone(options.mappedPayload)
   const payloadBytes = measureUtf8Bytes(mappedPayload)
   return Object.freeze({
+    schemaVersion: EXECUTION_ENVELOPE_SCHEMA_VERSION,
     unitId,
     scopeKey,
     specId: options.specId,
@@ -171,6 +157,7 @@ export function preparedUnitToCheckpointPayload(
   unit: PreparedDispatchUnit,
 ): MutationCheckpointPayload {
   return {
+    schemaVersion: unit.schemaVersion,
     specId: unit.specId,
     ...(unit.branchPlant !== undefined ? { branchPlant: unit.branchPlant } : {}),
     bindingKey: unit.bindingKey,
@@ -180,9 +167,10 @@ export function preparedUnitToCheckpointPayload(
     unitId: unit.unitId,
     resolvedInputs: unit.resolvedInputs,
     mappedPayload: unit.mappedPayload,
+    ...(unit.intent !== undefined ? { intent: unit.intent } : {}),
     ...(unit.baselineRows !== undefined ? { baselineRows: unit.baselineRows } : {}),
     ...(unit.reconcileInputs !== undefined ? { reconcileInputs: unit.reconcileInputs } : {}),
-    ...(unit.ownerIdentity !== undefined ? { ownerIdentity: unit.ownerIdentity } : {}),
+    ...(unit.executionEnvelope !== undefined ? { executionEnvelope: unit.executionEnvelope } : {}),
   }
 }
 
@@ -231,12 +219,13 @@ function buildFallbackUnknownCheckpoint(
   nowMs: number,
 ): MutationCheckpoint {
   return {
+    schemaVersion: unit.schemaVersion,
     specId: unit.specId,
     ...(unit.branchPlant !== undefined ? { branchPlant: unit.branchPlant } : {}),
     scopeKey: record.scopeKey,
     attemptId: record.attemptId,
     revision: record.revision,
-    ...(unit.ownerIdentity !== undefined ? { ownerIdentity: unit.ownerIdentity } : {}),
+    ...(unit.executionEnvelope !== undefined ? { executionEnvelope: unit.executionEnvelope } : {}),
     bindingKey: unit.bindingKey,
     orchestration: unit.orchestration,
     label: unit.label,
@@ -244,6 +233,7 @@ function buildFallbackUnknownCheckpoint(
     unitId: unit.unitId,
     resolvedInputs: unit.resolvedInputs,
     mappedPayload: unit.mappedPayload,
+    ...(unit.intent !== undefined ? { intent: unit.intent } : {}),
     ...(unit.baselineRows !== undefined ? { baselineRows: unit.baselineRows } : {}),
     ...(unit.reconcileInputs !== undefined ? { reconcileInputs: unit.reconcileInputs } : {}),
     status: 'uncertain',

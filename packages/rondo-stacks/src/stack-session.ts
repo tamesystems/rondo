@@ -44,6 +44,7 @@ import {
   type EffectScope,
 } from './scope-key.ts'
 import {
+  bulkLedgerTokenKey,
   defaultStackRuntimeEnv,
   inspectMutationCheckpointSync,
   mutationCheckpointTokenKey,
@@ -54,6 +55,7 @@ import {
   resolveBulkLedgerAsync,
   resolveMutationCheckpointAsync,
   type BulkLedgerRecord,
+  type BulkRecoveryVerdict,
   type BulkRowOutcome,
   type MutationCheckpoint,
   type MutationCheckpointToken,
@@ -68,7 +70,7 @@ import {
   type CompareRowDiff,
   type ReconcileEvidenceVerdict,
 } from './compare.ts'
-import { invokePermittedLabelPrint } from './durable-write-capability.ts'
+import { compileLabelPrintIntent, executeIntent } from './durable-write-capability.ts'
 import {
   evaluateExpr,
   evaluatePredicate,
@@ -77,6 +79,11 @@ import {
   readPath,
   type EvalContext,
 } from './eval.ts'
+import {
+  buildSessionExecutionEnvelope,
+  sessionEnvelopeIdentityKey,
+  type SessionExecutionEnvelope,
+} from './execution-envelope.ts'
 import {
   isStackEntitled,
   type AuthorizedBranchOption,
@@ -89,7 +96,12 @@ import {
   type TagQualityFault,
   type TagSnapshot,
 } from './ignition-tags.ts'
-import { invokeMutation, invokeQuery, type InvokeBindingReplied } from './invoke-binding.ts'
+import {
+  compileBindingWriteIntent,
+  invokeMutation,
+  invokeQuery,
+  type InvokeBindingReplied,
+} from './invoke-binding.ts'
 import { clampLabelCopies, renderZplLabel } from './label-print.ts'
 import {
   inspectJournalRunsSync,
@@ -370,13 +382,6 @@ export interface StackSessionSnapshot {
 
 const INITIAL_RECONCILE_CHECK: ReconcileCheckState = { phase: 'unchecked' }
 
-function resolveHostIdentity(e1: EnterpriseOne, branchPlant?: string): string {
-  const user = e1.user.userId.trim().toLowerCase()
-  const env = (e1.user.environment ?? '').trim().toLowerCase()
-  const cleanBranch = branchPlant?.trim() ?? ''
-  return cleanBranch !== '' ? `${user}|${env}|${cleanBranch}` : `${user}|${env}`
-}
-
 function sameStringList(
   a: readonly string[] | undefined,
   b: readonly string[] | undefined,
@@ -415,7 +420,7 @@ export class StackSession {
   #env: StackRuntimeEnv
   #activeSpecId = ''
   #activeUrlSearch: string | undefined
-  #activeHostIdentity = ''
+  #activeEnvelopeKey = ''
   #branchPlant: string | undefined
   #operatingContext: HostOperatingContext = {}
   #activeDraftScopeKey = ''
@@ -523,7 +528,7 @@ export class StackSession {
       getActiveSpecId: () => this.#activeSpecId,
       getActiveBranchPlant: () => this.#branchPlant,
       getActiveEffectScope: () => this.#effectScope(),
-      getActiveHostIdentity: () => this.#activeHostIdentity,
+      getActiveEnvelope: () => this.#buildActiveEnvelope(),
       getEnterpriseOne: () => this.#e1,
       getState: () => this.#state,
       setStateRecord: (next) => {
@@ -650,7 +655,23 @@ export class StackSession {
    *   what it acquired and never leaves `#fsm` wedged in `running` / `bulkRunning`.
    * - Gates all post-await state/notice/activity writes through `ticket.commit(fn)`.
    */
-  #workTransitionEvents(kind: SessionWorkKind): {
+  #buildActiveEnvelope(
+    spec: StackSpec | undefined = this.#spec,
+    e1: EnterpriseOne | undefined = this.#e1,
+    branchPlant: string | undefined = this.#branchPlant,
+  ): SessionExecutionEnvelope | undefined {
+    if (spec === undefined || e1 === undefined) {
+      return undefined
+    }
+    return buildSessionExecutionEnvelope({
+      spec,
+      enterpriseOne: e1,
+      branchPlant,
+      targetIdentity: this.#env.targetIdentity,
+    })
+  }
+
+  #workTransitionEvents(kind: 'work' | 'bulk'): {
     readonly start: SessionControlEvent
     readonly finish: SessionControlEvent
   } {
@@ -660,13 +681,64 @@ export class StackSession {
     return { start: { type: 'START_WORK' }, finish: { type: 'FINISH_WORK' } }
   }
 
+  #tryAcquireWorkSlot(kind: SessionWorkKind): {
+    readonly ok: boolean
+    readonly finishEvent?: SessionControlEvent | undefined
+  } {
+    if (this.#disposed) {
+      return { ok: false }
+    }
+    if (kind === 'reconcile') {
+      const phase = sessionPhaseOf(this.#fsm)
+      if (this.#activeWorkTicketId !== undefined || (phase !== 'reconciling' && phase !== 'idle')) {
+        return { ok: false }
+      }
+      return { ok: true }
+    }
+    const events = this.#workTransitionEvents(kind)
+    if (!this.#transitionPhase(events.start)) {
+      return { ok: false }
+    }
+    return { ok: true, finishEvent: events.finish }
+  }
+
+  #finalizeWorkSlot(
+    ticketId: number,
+    kind: SessionWorkKind,
+    current: boolean,
+    needsReconcile: boolean,
+    finishEvent: SessionControlEvent | undefined,
+  ): void {
+    if (this.#activeWorkTicketId !== ticketId) {
+      return
+    }
+    this.#activeWorkTicketId = undefined
+    if (kind === 'reconcile') {
+      if (current) {
+        this.#maybeReleaseReconcilePhase()
+        this.#onChange()
+      }
+      return
+    }
+    if (finishEvent === undefined) {
+      return
+    }
+    if (current) {
+      this.#transitionPhase(needsReconcile ? { type: 'REQUIRE_RECONCILE' } : finishEvent)
+      this.#onChange()
+    } else if (!this.#disposed && isSessionBusyPhase(sessionPhaseOf(this.#fsm))) {
+      this.#transitionPhase(finishEvent)
+      this.#onChange()
+    }
+  }
+
   async #runWork<T>(
     kind: SessionWorkKind,
     fn: (ticket: SessionWorkTicket) => Promise<T>,
     options?: RunWorkOptions<T>,
   ): Promise<T | undefined> {
-    const events = this.#workTransitionEvents(kind)
-    if (this.#disposed || !this.#transitionPhase(events.start)) {
+    const acquired = this.#tryAcquireWorkSlot(kind)
+    if (!acquired.ok) {
       return options?.onRejected?.()
     }
 
@@ -677,9 +749,13 @@ export class StackSession {
     const capturedScopeId = this.#activeSpecId
     const capturedBranchPlant = this.#branchPlant
     const capturedEffectScope = this.#effectScope()
-    const capturedOwnerIdentity = this.#activeHostIdentity
     const capturedSpec = this.#spec
     const capturedE1 = this.#e1
+    const capturedEnvelope = this.#buildActiveEnvelope(
+      capturedSpec,
+      capturedE1,
+      capturedBranchPlant,
+    )
     let needsReconcile = false
 
     const isCurrent = (): boolean =>
@@ -692,7 +768,7 @@ export class StackSession {
       scopeId: capturedScopeId,
       branchPlant: capturedBranchPlant,
       effectScope: capturedEffectScope,
-      ownerIdentity: capturedOwnerIdentity,
+      envelope: capturedEnvelope,
       spec: capturedSpec,
       e1: capturedE1,
       isCurrent,
@@ -706,16 +782,7 @@ export class StackSession {
     try {
       return await fn(ticket)
     } finally {
-      if (this.#activeWorkTicketId === ticketId) {
-        this.#activeWorkTicketId = undefined
-        if (isCurrent()) {
-          this.#transitionPhase(needsReconcile ? { type: 'REQUIRE_RECONCILE' } : events.finish)
-          this.#onChange()
-        } else if (!this.#disposed && isSessionBusyPhase(sessionPhaseOf(this.#fsm))) {
-          this.#transitionPhase(events.finish)
-          this.#onChange()
-        }
-      }
+      this.#finalizeWorkSlot(ticketId, kind, isCurrent(), needsReconcile, acquired.finishEvent)
     }
   }
 
@@ -1010,11 +1077,17 @@ export class StackSession {
     this.#e1 = enterpriseOne
     this.#spec = spec
     this.#activeRoles = roles
-    const nextHostIdentity = resolveHostIdentity(enterpriseOne, this.#branchPlant)
+    const nextEnvelope = buildSessionExecutionEnvelope({
+      spec,
+      enterpriseOne,
+      branchPlant: this.#branchPlant,
+      targetIdentity: this.#env.targetIdentity,
+    })
+    const nextEnvelopeKey = sessionEnvelopeIdentityKey(nextEnvelope)
     if (
       this.#activeSpecId === spec.meta.id &&
       this.#activeUrlSearch === urlSearch &&
-      this.#activeHostIdentity === nextHostIdentity
+      this.#activeEnvelopeKey === nextEnvelopeKey
     ) {
       if (!spec.cards.some((card) => card.id === this.#currentCardId)) {
         this.#currentCardId = spec.initialCard
@@ -1034,7 +1107,7 @@ export class StackSession {
     }
     this.#activeSpecId = spec.meta.id
     this.#activeUrlSearch = urlSearch
-    this.#activeHostIdentity = nextHostIdentity
+    this.#activeEnvelopeKey = nextEnvelopeKey
     this.#currentCardId = spec.initialCard
     this.#drawerCardId = undefined
     this.#activeTabs = {}
@@ -2481,41 +2554,62 @@ export class StackSession {
     }
   }
 
-  async dismissRecoveredBulk(): Promise<boolean> {
-    const recovered = this.#recoveredBulk
-    const scope = this.#effectScope()
-    if (scope === undefined || recovered === undefined) {
-      return false
-    }
-    const expectedEpoch = this.#sessionEpoch
-    try {
-      await resolveBulkLedgerAsync({
-        ledger: recovered,
-        verdict: 'absent',
-        env: this.#env,
-      })
-    } catch (caught: unknown) {
-      if (this.#disposed || this.#sessionEpoch !== expectedEpoch) {
+  /**
+   * Resolves a blocking recovered bulk ledger strictly bound to its immutable
+   * `(scopeKey, attemptId, revision)` claim token and explicit operator verdict
+   * (`'confirmed' | 'absent'`, or `'manual-legacy-ack'` strictly for legacy count-only records),
+   * routed through structured `#runWork('reconcile', ...)`.
+   */
+  async acknowledgeRecoveredBulk(options: {
+    readonly verdict: BulkRecoveryVerdict
+    readonly expectedToken: MutationCheckpointToken
+    readonly message?: string | undefined
+  }): Promise<boolean> {
+    const expectedKey = `${options.expectedToken.scopeKey}\0${options.expectedToken.attemptId}\0${options.expectedToken.revision}`
+    const result = await this.#runWork<boolean>('reconcile', async (ticket) => {
+      const recovered = this.#recoveredBulk
+      if (
+        ticket.effectScope === undefined ||
+        recovered === undefined ||
+        bulkLedgerTokenKey(recovered) !== expectedKey
+      ) {
         return false
       }
-      const detail = caught instanceof Error ? caught.message : String(caught)
-      this.#notice = {
-        status: 'failure',
-        headline: 'Could not dismiss recovered batch notice',
-        guidance: `${detail} The batch lock stays active until resolved.`,
+      try {
+        await resolveBulkLedgerAsync({
+          ledger: recovered,
+          verdict: options.verdict,
+          message: options.message,
+          env: this.#env,
+        })
+      } catch (caught: unknown) {
+        const detail = caught instanceof Error ? caught.message : String(caught)
+        ticket.commit(() => {
+          this.#notice = {
+            status: 'failure',
+            headline: 'Could not resolve recovered batch notice',
+            guidance: `${detail} The batch lock stays active until resolved.`,
+          }
+          this.#onChange()
+        })
+        return false
       }
-      this.#onChange()
-      return false
-    }
-    if (this.#disposed || this.#sessionEpoch !== expectedEpoch) {
-      return false
-    }
-    if (this.#recoveredBulk === recovered) {
-      this.#recoveredBulk = undefined
-    }
-    this.#maybeReleaseReconcilePhase()
-    this.#onChange()
-    return true
+      return (
+        ticket.commit(() => {
+          if (
+            this.#recoveredBulk !== undefined &&
+            bulkLedgerTokenKey(this.#recoveredBulk) === expectedKey
+          ) {
+            this.#recoveredBulk = undefined
+            if (this.#notice?.status === 'unknown') {
+              this.#notice = undefined
+            }
+          }
+          return true
+        }) === true
+      )
+    })
+    return result === true
   }
 
   dismissBulkSummary(): void {
@@ -2560,8 +2654,9 @@ export class StackSession {
 
   #applyBranchPlantChange(clean: string | undefined, notify: boolean): void {
     this.#branchPlant = clean
-    if (this.#e1 !== undefined) {
-      this.#activeHostIdentity = resolveHostIdentity(this.#e1, clean)
+    const nextEnvelope = this.#buildActiveEnvelope(this.#spec, this.#e1, clean)
+    if (nextEnvelope !== undefined) {
+      this.#activeEnvelopeKey = sessionEnvelopeIdentityKey(nextEnvelope)
     }
     this.#sessionEpoch += 1
     this.#runSeq += 1
@@ -3605,7 +3700,6 @@ export class StackSession {
     },
     ticket: SessionWorkTicket,
     dispatchedSpecId: string,
-    dispatchedOwner: string,
     startedAt: number,
     item?: Record<string, unknown>,
   ): Promise<{
@@ -3613,10 +3707,25 @@ export class StackSession {
     readonly outcomeStatus: JdeOutcomeStatus
     readonly stale: boolean
   }> {
+    const envelope = ticket.envelope
+    if (envelope === undefined) {
+      ticket.commit(() => {
+        this.#notice = {
+          status: 'failure',
+          headline: `${binding.label} blocked before sending`,
+          guidance: 'Active execution envelope is required before sending a JD Edwards mutation.',
+        }
+        this.#onChange()
+      })
+      return { ok: false, outcomeStatus: 'unknown', stale: false }
+    }
     const reconcileInputs =
       binding.reconcileBinding?.inputs !== undefined
         ? resolveInputs(binding.reconcileBinding.inputs, this.context(item))
         : undefined
+    const intent = compileBindingWriteIntent(binding, prepared.resolvedInputs, {
+      preparedPayload: prepared.payload,
+    })
     const unit = createPreparedDispatchUnit({
       specId: dispatchedSpecId,
       branchPlant: ticket.branchPlant,
@@ -3626,9 +3735,10 @@ export class StackSession {
       inputsSummary: prepared.inputsSummary,
       resolvedInputs: prepared.resolvedInputs,
       mappedPayload: prepared.payload,
+      intent,
       baselineRows: this.#captureBaselineRows(binding),
       reconcileInputs,
-      ownerIdentity: dispatchedOwner,
+      executionEnvelope: envelope,
       now: startedAt,
     })
     const result = await dispatchPreparedMutation<InvokeBindingReplied>({
@@ -3942,7 +4052,6 @@ export class StackSession {
           return { ok: false, outcomeStatus: 'unknown' as JdeOutcomeStatus, stale: true }
         }
         const dispatchedSpecId = ticket.scopeId
-        const dispatchedOwner = ticket.ownerIdentity
         ticket.commit(() => {
           this.#notice = undefined
           this.#onChange()
@@ -3986,7 +4095,6 @@ export class StackSession {
               prepared,
               ticket,
               dispatchedSpecId,
-              dispatchedOwner,
               startedAt,
               item,
             )
@@ -4080,7 +4188,6 @@ export class StackSession {
     e1Ref: EnterpriseOne,
     ticket: SessionWorkTicket,
     scope: EffectScope | undefined,
-    ownerIdentity: string,
     item?: Record<string, unknown>,
     signal?: { readonly aborted: boolean; readonly reason?: unknown },
   ): Promise<{ readonly status: JdeOutcomeStatus; readonly message: string }> {
@@ -4103,7 +4210,7 @@ export class StackSession {
         env: this.#env,
         scopeId: scope?.stackId,
         branchPlant: scope?.branchPlant,
-        ownerIdentity,
+        executionEnvelope: ticket.envelope,
         item,
         beforeSend: () => ticket.isCurrent() && signal?.aborted !== true,
         getState: (path) => (path === undefined ? this.#state : readPath(this.#state, path)),
@@ -4131,7 +4238,6 @@ export class StackSession {
     e1Ref: EnterpriseOne,
     inputsSummary: string,
     dispatchedScope: EffectScope,
-    dispatchedOwner: string,
     ticket: SessionWorkTicket,
     startedAt: number,
     item?: Record<string, unknown>,
@@ -4145,7 +4251,7 @@ export class StackSession {
       inputsSummary,
       resolvedInputs: {},
       mappedPayload: null,
-      ownerIdentity: dispatchedOwner,
+      executionEnvelope: ticket.envelope,
       now: startedAt,
     })
     const dispatched = await dispatchPreparedMutation<{
@@ -4156,16 +4262,7 @@ export class StackSession {
       env: this.#env,
       beforeSend: () => ticket.isCurrent(),
       send: (_attempt, signal) =>
-        this.#invokeConfinedScript(
-          script,
-          specRef,
-          e1Ref,
-          ticket,
-          dispatchedScope,
-          dispatchedOwner,
-          item,
-          signal,
-        ),
+        this.#invokeConfinedScript(script, specRef, e1Ref, ticket, dispatchedScope, item, signal),
       classify: (result) => result,
     })
     if (!ticket.isCurrent()) {
@@ -4229,7 +4326,6 @@ export class StackSession {
     const specRef = this.#spec
     const e1Ref = this.#e1
     const dispatchedScope = this.#effectScope()
-    const dispatchedOwner = this.#activeHostIdentity
     const ok = await this.#runWork<boolean>(
       'work',
       async (ticket) => {
@@ -4255,7 +4351,6 @@ export class StackSession {
             e1Ref,
             inputsSummary,
             dispatchedScope,
-            dispatchedOwner,
             ticket,
             startedAt,
             item,
@@ -4267,7 +4362,6 @@ export class StackSession {
           e1Ref,
           ticket,
           dispatchedScope,
-          dispatchedOwner,
           item,
         )
         if (!ticket.isCurrent()) {
@@ -4492,18 +4586,25 @@ export class StackSession {
       'work',
       async (ticket) => {
         const dispatchedScopeId = ticket.scopeId
-        const dispatchedOwner = ticket.ownerIdentity
-        if (dispatchedScopeId === '') {
+        const envelope = ticket.envelope
+        if (dispatchedScopeId === '' || envelope === undefined) {
           ticket.commit(() => {
             this.#notice = {
               status: 'failure',
               headline: `Could not print "${action.label}"`,
-              guidance: 'Active Stack scope is required before sending a physical label print.',
+              guidance:
+                'Active Stack scope and execution envelope are required before sending a physical label print.',
             }
             this.#onChange()
           })
           return false
         }
+        const printIntent = compileLabelPrintIntent({
+          label: action.label,
+          zpl,
+          copies,
+          endpoint,
+        })
         const unit = createPreparedDispatchUnit({
           specId: dispatchedScopeId,
           branchPlant: ticket.branchPlant,
@@ -4513,7 +4614,8 @@ export class StackSession {
           inputsSummary: `${copies} ${copyWord}${endpoint ? ` (${endpoint})` : ''}`,
           resolvedInputs: { copies, ...(endpoint ? { endpoint } : {}) },
           mappedPayload: { label: action.label, zpl, copies, endpoint },
-          ownerIdentity: dispatchedOwner,
+          intent: printIntent,
+          executionEnvelope: envelope,
           now: startedAt,
         })
         const dispatched = await dispatchPreparedMutation<{ readonly printed: true }>({
@@ -4521,11 +4623,7 @@ export class StackSession {
           env: this.#env,
           beforeSend: () => ticket.isCurrent(),
           send: async (attempt) => {
-            await invokePermittedLabelPrint(
-              printer,
-              { label: action.label, zpl, copies, endpoint },
-              attempt,
-            )
+            await executeIntent(attempt, { printer, expectedKind: 'print' })
             return { printed: true }
           },
           classify: () => ({

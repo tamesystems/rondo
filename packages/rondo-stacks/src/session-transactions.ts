@@ -9,11 +9,14 @@ import type { EnterpriseOne } from '@tamesystems/rondo-host'
 import { holdStackBulkLock, type StackRuntimeEnv } from './bulk-recovery.ts'
 import {
   buildOfflineExecutionEnvelope,
+  buildSessionExecutionEnvelope,
   buildTransactionExecutionEnvelope,
+  EXECUTION_ENVELOPE_SCHEMA_VERSION,
   verifyOfflineExecutionEnvelope,
   verifyTransactionExecutionEnvelope,
+  type SessionExecutionEnvelope,
 } from './execution-envelope.ts'
-import { invokeMutation, invokeQuery } from './invoke-binding.ts'
+import { compileBindingWriteIntent, invokeMutation, invokeQuery } from './invoke-binding.ts'
 import {
   createStackMutationJournalStore,
   createUniqueToken,
@@ -303,6 +306,23 @@ function isOfflineForTransaction(forceOfflineQueue: boolean | undefined): boolea
   return typeof navigator !== 'undefined' && navigator.onLine === false
 }
 
+function resolveTicketEnvelope(
+  host: SessionControllerHost,
+  ticket: SessionWorkTicket,
+  spec: StackSpec,
+  e1: EnterpriseOne,
+): SessionExecutionEnvelope {
+  return (
+    ticket.envelope ??
+    buildSessionExecutionEnvelope({
+      spec,
+      enterpriseOne: e1,
+      branchPlant: ticket.branchPlant,
+      targetIdentity: host.env.targetIdentity,
+    })
+  )
+}
+
 async function queueTransactionOffline(
   host: SessionControllerHost,
   spec: StackSpec,
@@ -313,10 +333,17 @@ async function queueTransactionOffline(
   blobRefs: readonly JournalBlobRef[],
 ): Promise<JournalRunRecord> {
   const branchPlant = host.getActiveBranchPlant?.()
+  const activeEnvelope =
+    host.getActiveEnvelope() ??
+    buildSessionExecutionEnvelope({
+      spec,
+      enterpriseOne: e1,
+      branchPlant,
+      targetIdentity: host.env.targetIdentity,
+    })
   const executionEnvelope = buildTransactionExecutionEnvelope({
+    envelope: activeEnvelope,
     spec,
-    enterpriseOne: e1,
-    branchPlant,
     transactionId,
     transaction: tx,
   })
@@ -324,7 +351,6 @@ async function queueTransactionOffline(
     runId,
     specId: host.getActiveSpecId() || spec.meta.id,
     branchPlant,
-    ownerIdentity: host.getActiveHostIdentity(),
     executionEnvelope,
     transactionId,
     transaction: tx,
@@ -356,10 +382,10 @@ async function executeTransactionNow(
     if (spec === undefined || e1 === undefined || tx === undefined) {
       return undefined
     }
+    const activeEnvelope = resolveTicketEnvelope(host, ticket, spec, e1)
     const executionEnvelope = buildTransactionExecutionEnvelope({
+      envelope: activeEnvelope,
       spec,
-      enterpriseOne: e1,
-      branchPlant: ticket.branchPlant,
       transactionId,
       transaction: tx,
     })
@@ -367,7 +393,6 @@ async function executeTransactionNow(
       runId,
       specId: ticket.scopeId || spec.meta.id,
       branchPlant: ticket.branchPlant,
-      ownerIdentity: ticket.ownerIdentity,
       executionEnvelope,
       transactionId,
       transaction: tx,
@@ -492,17 +517,13 @@ export async function resumeSessionJournalRun(
     ) {
       return undefined
     }
+    const currentEnvelope = resolveTicketEnvelope(host, ticket, spec, e1)
     const envelopeCheck = verifyTransactionExecutionEnvelope({
       persisted: run.executionEnvelope,
-      requireEnvelope: false,
-      legacyOwnerIdentity: run.ownerIdentity,
-      currentOwnerIdentity: ticket.ownerIdentity,
-      runSpecId: run.specId,
-      runBranchPlant: run.branchPlant,
+      recordSchemaVersion: run.schemaVersion,
       transactionId: run.transactionId,
       spec,
-      enterpriseOne: e1,
-      branchPlant: ticket.branchPlant,
+      currentEnvelope,
     })
     if (!envelopeCheck.ok) {
       ticket.commit(() => {
@@ -722,17 +743,13 @@ async function continueResolvedJournalRun(
 ): Promise<JournalRunRecord> {
   const nextStep = tx.steps[committedRun.currentStepIndex]
   if (committedRun.currentStepIndex < tx.steps.length) {
+    const currentEnvelope = resolveTicketEnvelope(host, ticket, spec, e1)
     const envelopeCheck = verifyTransactionExecutionEnvelope({
       persisted: committedRun.executionEnvelope,
-      requireEnvelope: false,
-      legacyOwnerIdentity: committedRun.ownerIdentity,
-      currentOwnerIdentity: ticket.ownerIdentity,
-      runSpecId: committedRun.specId,
-      runBranchPlant: committedRun.branchPlant,
+      recordSchemaVersion: committedRun.schemaVersion,
       transactionId: committedRun.transactionId,
       spec,
-      enterpriseOne: e1,
-      branchPlant: ticket.branchPlant,
+      currentEnvelope,
     })
     if (!envelopeCheck.ok) {
       const paused = await commitJournalRunAsync(
@@ -796,17 +813,13 @@ function canRetryUnconfirmedWithEnvelope(
   spec: StackSpec,
   e1: EnterpriseOne,
 ): boolean {
+  const currentEnvelope = resolveTicketEnvelope(host, ticket, spec, e1)
   const envelopeCheck = verifyTransactionExecutionEnvelope({
     persisted: run.executionEnvelope,
-    requireEnvelope: false,
-    legacyOwnerIdentity: run.ownerIdentity,
-    currentOwnerIdentity: ticket.ownerIdentity,
-    runSpecId: run.specId,
-    runBranchPlant: run.branchPlant,
+    recordSchemaVersion: run.schemaVersion,
     transactionId: run.transactionId,
     spec,
-    enterpriseOne: e1,
-    branchPlant: ticket.branchPlant,
+    currentEnvelope,
   })
   if (!envelopeCheck.ok) {
     ticket.commit(() => {
@@ -965,21 +978,17 @@ export async function syncSessionQueuedTransactions(
     }
     const queued = host.getJournalRuns().filter((entry) => entry.status === 'queued')
     const results: JournalRunRecord[] = []
+    const currentEnvelope = resolveTicketEnvelope(host, ticket, spec, e1)
     for (const run of queued) {
       if (!ticket.isCurrent()) {
         break
       }
       const envelopeCheck = verifyTransactionExecutionEnvelope({
         persisted: run.executionEnvelope,
-        requireEnvelope: true,
-        legacyOwnerIdentity: run.ownerIdentity,
-        currentOwnerIdentity: ticket.ownerIdentity,
-        runSpecId: run.specId,
-        runBranchPlant: run.branchPlant,
+        recordSchemaVersion: run.schemaVersion,
         transactionId: run.transactionId,
         spec,
-        enterpriseOne: e1,
-        branchPlant: ticket.branchPlant,
+        currentEnvelope,
       })
       const tx = spec.transactions?.[run.transactionId]
       if (!envelopeCheck.ok || tx === undefined) {
@@ -1117,27 +1126,37 @@ export async function enqueueSessionOfflineMutation(
   }
   const resolvedInputs = resolveInputs(inputs, host.context(item))
   const payload = buildOrchestrationPayload(binding, resolvedInputs)
+  const intent =
+    binding.mode === 'mutation'
+      ? compileBindingWriteIntent(binding, resolvedInputs, { preparedPayload: payload })
+      : undefined
   const entryId = createUniqueToken('oq')
-  const ownerIdentity = host.getActiveHostIdentity()
+  const activeEnvelope =
+    host.getActiveEnvelope() ??
+    buildSessionExecutionEnvelope({
+      spec,
+      enterpriseOne: e1,
+      branchPlant: activeScope.branchPlant,
+      targetIdentity: host.env.targetIdentity,
+    })
   const executionEnvelope = buildOfflineExecutionEnvelope({
-    spec,
-    enterpriseOne: e1,
-    branchPlant: activeScope.branchPlant,
+    envelope: activeEnvelope,
     bindingKey,
     binding,
   })
   const nextQueue = await enqueueOfflineMutationAsync(
     {
+      schemaVersion: EXECUTION_ENVELOPE_SCHEMA_VERSION,
       id: entryId,
       specId: activeScope.stackId,
       ...(activeScope.branchPlant !== undefined ? { branchPlant: activeScope.branchPlant } : {}),
-      ...(ownerIdentity !== '' ? { ownerIdentity } : {}),
       executionEnvelope,
       bindingKey,
       orchestration: binding.name,
       label: binding.label,
       resolvedInputs,
       payload,
+      ...(intent !== undefined ? { intent } : {}),
       inputsSummary: summarizeInputs(resolvedInputs),
       createdAt: host.env.now(),
     },
@@ -1183,6 +1202,7 @@ export async function syncSessionOfflineQueue(
         const ticketSpec = ticket.spec ?? spec
         const ticketE1 = ticket.e1 ?? e1
         const ticketScope = ticket.effectScope ?? activeScope
+        const ticketEnvelope = resolveTicketEnvelope(host, ticket, ticketSpec, ticketE1)
         syncResult = await host.withCloseGuard(true, () =>
           flushOfflineQueueAsync(
             ticketScope,
@@ -1223,13 +1243,22 @@ export async function syncSessionOfflineQueue(
             },
             {
               beforeSend: () => ticket.isCurrent(),
+              prepareIntent: (entry) => {
+                const binding = ticketSpec.orchestrations[entry.bindingKey]
+                if (binding === undefined || binding.mode !== 'mutation') {
+                  return undefined
+                }
+                return compileBindingWriteIntent(binding, entry.resolvedInputs, {
+                  preparedPayload: entry.payload,
+                })
+              },
               verifyEnvelope: (entry) =>
                 verifyOfflineExecutionEnvelope({
                   persisted: entry.executionEnvelope,
+                  recordSchemaVersion: entry.schemaVersion,
                   bindingKey: entry.bindingKey,
                   spec: ticketSpec,
-                  enterpriseOne: ticketE1,
-                  branchPlant: ticketScope.branchPlant,
+                  currentEnvelope: ticketEnvelope,
                 }),
             },
           ),

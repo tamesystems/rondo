@@ -540,9 +540,13 @@ export function createAisRestClient(options: AisRestClientOptions): Orchestratio
 export function connectAisRest(options: AisRestClientOptions): EnterpriseOne {
   const user: EnterpriseUser =
     options.auth.mode === 'token' ? options.auth.session.user : options.auth.user
+  const rawEndpoint =
+    options.baseUrl?.trim() || (options.auth.mode === 'token' ? options.auth.session.endpoint : '')
+  const normalizedTarget = rawEndpoint.trim().replace(/\/+$/, '')
   return {
     user,
     client: createAisRestClient(options),
+    ...(normalizedTarget !== '' ? { targetIdentity: `ais:${normalizedTarget}` } : {}),
   }
 }
 

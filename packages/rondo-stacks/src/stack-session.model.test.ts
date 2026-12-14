@@ -5,7 +5,12 @@ import { createMachine, types } from 'xstate'
 
 import { createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
 
-import { type StackLockManager, type StackRuntimeEnv, type StackStorage } from './bulk-recovery.ts'
+import {
+  bulkLedgerTokenOf,
+  type StackLockManager,
+  type StackRuntimeEnv,
+  type StackStorage,
+} from './bulk-recovery.ts'
 import {
   bulkLedgerScopeKey,
   createStackMutationJournalStore,
@@ -421,7 +426,11 @@ function createStackSessionSut() {
             await flushMicrotasks()
           },
           DISMISS_RECOVERY: async () => {
-            await session.dismissRecoveredBulk()
+            const recovered = session.snapshot.recoveredBulk
+            const expectedToken = recovered !== undefined ? bulkLedgerTokenOf(recovered) : undefined
+            if (expectedToken !== undefined) {
+              await session.acknowledgeRecoveredBulk({ verdict: 'absent', expectedToken })
+            }
             await flushMicrotasks()
           },
           START_BULK: async () => {

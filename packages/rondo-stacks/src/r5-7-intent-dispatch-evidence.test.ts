@@ -21,6 +21,7 @@ import { describe, expect, it, vi } from 'vite-plus/test'
 import {
   bindingResultToDispatchResult,
   classifyThrown,
+  compileBindingWriteIntent,
   createMemoryStackRuntimeEnv,
   createPreparedDispatchUnit,
   dispatchPreparedMutation,
@@ -230,7 +231,7 @@ describe('R5.7: Parse/Type-Enforced Invocation Intent & Unified Fail-Closed Disp
     const okEffect = await runDurableEffect({
       store,
       scopeKey: 'r5-7:real-mutation',
-      payload: { Qty: 2 },
+      payload: compileBindingWriteIntent(mutationBinding, { Qty: 2 }),
       dispatch: async (attempt) => {
         const res = await invokeMutation(e1, mutationBinding, { Qty: 2 }, attempt)
         return bindingResultToDispatchResult(res)

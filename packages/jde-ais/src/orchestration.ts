@@ -280,6 +280,8 @@ export interface E1MeetingInviteRequest {
 export interface EnterpriseOne {
   client: OrchestrationClient
   user: EnterpriseUser
+  /** Optional host-provided target identity (e.g., AIS endpoint URL or Ignition connection profile). */
+  readonly targetIdentity?: string | undefined
   openApp?: ((request: E1AppLaunchRequest) => boolean) | undefined
   runUbe?: ((request: E1UbeLaunchRequest) => boolean) | undefined
   openPage?: ((pageKey: string, pageNav?: string) => boolean) | undefined

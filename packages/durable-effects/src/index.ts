@@ -1,4 +1,14 @@
 export {
+  canonicalJson,
+  canonicalizeJsonValue,
+  deepFreezeValue,
+  fnv1aHex,
+  freezeCanonicalJson,
+  stableBytesDigest,
+  stableHash64,
+} from './canonical-json.ts'
+
+export {
   isNotSentError,
   runDurableDraftEffect,
   submitDurably,

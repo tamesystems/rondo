@@ -16,11 +16,19 @@ import {
 } from './blob-store.ts'
 import type { StackRuntimeEnv } from './bulk-recovery.ts'
 import { classifyThrown, isThrownNotSentRejection } from './classify.ts'
-import { invokePermittedMediaUpload } from './durable-write-capability.ts'
+import {
+  compileMediaObjectUploadIntent,
+  executeIntent,
+  type DurableWriteIntent,
+} from './durable-write-capability.ts'
 import { evaluateExpr, evaluateText, readPath, type EvalContext } from './eval.ts'
-import type { TransactionExecutionEnvelope } from './execution-envelope.ts'
+import {
+  EXECUTION_ENVELOPE_SCHEMA_VERSION,
+  type TransactionExecutionEnvelope,
+} from './execution-envelope.ts'
 import {
   bindingResultToDispatchResult,
+  compileBindingWriteIntent,
   type InvokeBindingReplied,
   type InvokeBindingResult,
 } from './invoke-binding.ts'
@@ -185,7 +193,6 @@ export function buildNewJournalRun(options: {
   readonly runId: string
   readonly specId: string
   readonly branchPlant?: string | undefined
-  readonly ownerIdentity?: string | undefined
   readonly executionEnvelope?: TransactionExecutionEnvelope | undefined
   readonly transactionId: string
   readonly transaction: TransactionSpec
@@ -202,13 +209,11 @@ export function buildNewJournalRun(options: {
     updatedAt: options.now,
   }))
   return {
+    schemaVersion: EXECUTION_ENVELOPE_SCHEMA_VERSION,
     runId: options.runId,
     specId: options.specId,
     ...(options.branchPlant !== undefined && options.branchPlant.trim() !== ''
       ? { branchPlant: options.branchPlant.trim() }
-      : {}),
-    ...(options.ownerIdentity !== undefined && options.ownerIdentity !== ''
-      ? { ownerIdentity: options.ownerIdentity }
       : {}),
     ...(options.executionEnvelope !== undefined
       ? { executionEnvelope: options.executionEnvelope }
@@ -479,6 +484,12 @@ async function executeOrchestrationStep(
   const prevAttempts = run.steps[stepIndex]?.attempts ?? 0
   let dispatchedRun = run
 
+  const intent: DurableWriteIntent | undefined =
+    binding.mode === 'mutation'
+      ? compileBindingWriteIntent(binding, frozenInputs, {
+          preparedPayload: frozenPayload as ReturnType<typeof buildOrchestrationPayload>,
+        })
+      : undefined
   let effectResult: Awaited<
     ReturnType<
       typeof runDurableEffect<
@@ -488,6 +499,7 @@ async function executeOrchestrationStep(
           readonly orchestration: string
           readonly inputs: Readonly<Record<string, unknown>>
           readonly payload: unknown
+          readonly intent?: DurableWriteIntent | undefined
         },
         InvokeBindingReplied & { readonly stepOutput: unknown }
       >
@@ -504,6 +516,7 @@ async function executeOrchestrationStep(
         orchestration: binding.name,
         inputs: frozenInputs,
         payload: frozenPayload,
+        ...(intent !== undefined ? { intent } : {}),
       },
       allowBestEffortMutations: hooks.env.mutationDurability === 'accept-best-effort',
       terminal: 'retain',
@@ -701,6 +714,13 @@ async function uploadSingleTransactionBlob(options: {
     step.id,
     ref.blobId,
   )
+  const uploadIntent = compileMediaObjectUploadIntent({
+    moStructure: step.structure,
+    moKey: keyValues,
+    fileName: stored.fileName,
+    mimeType: stored.mimeType,
+    bytes: stored.bytes,
+  })
   let dispatchedRun = currentRun
   const uploadEffect = await runDurableEffect({
     store,
@@ -712,6 +732,7 @@ async function uploadSingleTransactionBlob(options: {
       blobId: ref.blobId,
       structure: step.structure,
       moKey: keyValues,
+      intent: uploadIntent,
     },
     allowBestEffortMutations: hooks.env.mutationDurability === 'accept-best-effort',
     terminal: 'retain',
@@ -762,17 +783,15 @@ async function uploadSingleTransactionBlob(options: {
         return postCommitAbort
       }
       options.markRemoteAttempted()
-      const uploaded = await invokePermittedMediaUpload(
-        hooks.e1.client,
-        {
-          moStructure: step.structure,
-          moKey: keyValues,
-          fileName: stored.fileName,
-          mimeType: stored.mimeType,
-          bytes: stored.bytes,
-        },
-        attempt,
-      )
+      const executed = await executeIntent(attempt, {
+        client: hooks.e1.client,
+        mediaUploadBytes: stored.bytes,
+        expectedKind: 'moUpload',
+      })
+      if (executed.kind !== 'moUpload') {
+        throw new Error(`Unexpected write intent kind "${executed.kind}" for Media Object upload.`)
+      }
+      const uploaded = executed.result
       if (uploaded.outcome === 'confirmed') {
         return {
           outcome: 'confirmed',

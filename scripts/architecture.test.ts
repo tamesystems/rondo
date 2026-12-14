@@ -2065,6 +2065,137 @@ function checkVerifiabilityLedgers(): string[] {
   return failures
 }
 
+function checkR64bCanonicalJsonAndIntentAuthority(): string[] {
+  const failures: string[] = []
+  const manifest = loadTier0Manifest()
+  const canonFile = 'packages/durable-effects/src/canonical-json.ts'
+  for (const v of checkKernelSourceAst(
+    canonFile,
+    readFileSync(canonFile, 'utf8'),
+    manifest.purityRules,
+  )) {
+    failures.push(`canonical-json.ts purity violation: ${v}`)
+  }
+
+  for (const root of ['packages/durable-effects/src', 'packages/rondo-stacks/src']) {
+    for (const file of sourceFiles(root)) {
+      if (isTest(file) || file === canonFile) {
+        continue
+      }
+      const source = readFileSync(file, 'utf8')
+      const ast = parseSync(file, source, { sourceType: 'module' })
+      walkAstNodes(ast.program, (node) => {
+        if (
+          node['type'] === 'FunctionDeclaration' &&
+          isAstNode(node['id']) &&
+          typeof node['id']['name'] === 'string' &&
+          (node['id']['name'] === 'fnv1aHex' || node['id']['name'] === 'canonicalizeValue')
+        ) {
+          failures.push(
+            `${file}: duplicate ${node['id']['name']} declaration is forbidden (use packages/durable-effects/src/canonical-json.ts)`,
+          )
+        }
+      })
+    }
+  }
+
+  const snapSrc = readFileSync('packages/rondo-stacks/src/read-snapshot-store.ts', 'utf8')
+  if (snapSrc.includes('localeCompare')) {
+    failures.push(
+      'packages/rondo-stacks/src/read-snapshot-store.ts: locale-dependent localeCompare canonicalizer is forbidden (use canonicalJson from @tamesystems/durable-effects)',
+    )
+  }
+
+  const capFile = 'packages/rondo-stacks/src/durable-write-capability.ts'
+  const capSrc = readFileSync(capFile, 'utf8')
+  if (!capSrc.includes('export async function executeIntent(')) {
+    failures.push(`${capFile}: must expose single exhaustive executeIntent(attempt, transports)`)
+  }
+  for (const retired of [
+    'assertClaimedOrchestrationMatches',
+    'assertClaimedMediaUploadMatches',
+    'assertClaimedMediaTextMatches',
+    'assertClaimedUbeMatches',
+    'assertClaimedPrintMatches',
+    'stableJsonEqual',
+    'readClaimedDispatchedPayload',
+    'executePermittedDurableWrite',
+    'invokePermittedOrchestrationMutation',
+    'invokePermittedFormServiceMutation',
+    'invokePermittedMediaUpload',
+    'invokePermittedMediaAddText',
+    'invokePermittedUbeSubmit',
+    'invokePermittedLabelPrint',
+  ]) {
+    if (capSrc.includes(retired)) {
+      failures.push(`${capFile}: retired ad-hoc write-capability helper "${retired}" is forbidden`)
+    }
+  }
+  return failures
+}
+
+function checkR64bBulkAdmission(): string[] {
+  const failures: string[] = []
+  const sessionSrc = readFileSync('packages/rondo-stacks/src/stack-session.ts', 'utf8')
+  if (/\bdismissRecoveredBulk\b/.test(sessionSrc)) {
+    failures.push(
+      'packages/rondo-stacks/src/stack-session.ts: dismissRecoveredBulk is forbidden (use explicit revision-bound acknowledgeRecoveredBulk via #runWork)',
+    )
+  }
+  if (/\b(?:resolveHostIdentity|#activeHostIdentity)\b/.test(sessionSrc)) {
+    failures.push(
+      'packages/rondo-stacks/src/stack-session.ts: resolveHostIdentity / #activeHostIdentity are forbidden (use SessionExecutionEnvelope / sessionEnvelopeIdentityKey)',
+    )
+  }
+  const bulkRecSrc = readFileSync('packages/rondo-stacks/src/bulk-recovery.ts', 'utf8')
+  if (/options\.verdict\s*\?\?\s*['"]absent['"]/.test(bulkRecSrc)) {
+    failures.push(
+      'packages/rondo-stacks/src/bulk-recovery.ts: default "absent" fallback in resolveBulkLedgerAsync is forbidden',
+    )
+  }
+  const bulkImports = collectProgramValueImports(
+    parseAstProgram('packages/rondo-stacks/src/session-bulk.ts'),
+  )
+  if (!(bulkImports.get('./identity-key.ts')?.has('buildRowIdentityKey') ?? false)) {
+    failures.push(
+      'packages/rondo-stacks/src/session-bulk.ts: must bind bulk row identity via identity-key.ts buildRowIdentityKey',
+    )
+  }
+  if (!(bulkImports.get('./invoke-binding.ts')?.has('compileBindingWriteIntent') ?? false)) {
+    failures.push(
+      'packages/rondo-stacks/src/session-bulk.ts: must compile frozen DurableWriteIntent via compileBindingWriteIntent before claim',
+    )
+  }
+  return failures
+}
+
+function checkR64bEnvelopeAdmission(): string[] {
+  const failures: string[] = []
+  const envSrc = readFileSync('packages/rondo-stacks/src/execution-envelope.ts', 'utf8')
+  for (const retired of ['verifyLegacyTransactionContext', 'legacyOwnerIdentity']) {
+    if (envSrc.includes(retired)) {
+      failures.push(
+        `packages/rondo-stacks/src/execution-envelope.ts: retired "${retired}" is forbidden`,
+      )
+    }
+  }
+  const txCtrlSrc = readFileSync('packages/rondo-stacks/src/session-transactions.ts', 'utf8')
+  if (/\brequireEnvelope\s*:/.test(txCtrlSrc)) {
+    failures.push(
+      'packages/rondo-stacks/src/session-transactions.ts: call-site requireEnvelope flags are forbidden (derive envelope requirement from record schema version)',
+    )
+  }
+  const hostSrc = readFileSync('packages/rondo-stacks/src/session-controller-host.ts', 'utf8')
+  for (const retired of ['ownerIdentity', 'getActiveHostIdentity']) {
+    if (hostSrc.includes(retired)) {
+      failures.push(
+        `packages/rondo-stacks/src/session-controller-host.ts: retired "${retired}" is forbidden (use ticket.envelope / getActiveEnvelope)`,
+      )
+    }
+  }
+  return failures
+}
+
 function checkR64aServletAndIgnitionBoundaries(): string[] {
   const failures: string[] = []
   const manifest = loadTier0Manifest()
@@ -2155,6 +2286,14 @@ describe('architectural boundaries', () => {
 
   it('enforces R6.4a single servlet positive-evidence authority in @tamesystems/jde-wire and Ignition lease fencing', () => {
     expect(checkR64aServletAndIgnitionBoundaries()).toEqual([])
+  })
+
+  it('enforces R6.4b Tier-0 canonical-json, single executeIntent switch, bulk row freeze, and unified ticket.envelope admission', () => {
+    expect([
+      ...checkR64bCanonicalJsonAndIntentAuthority(),
+      ...checkR64bBulkAdmission(),
+      ...checkR64bEnvelopeAdmission(),
+    ]).toEqual([])
   })
 
   it('keeps relative Markdown links pointing to existing files', () => {

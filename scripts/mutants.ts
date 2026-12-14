@@ -544,7 +544,7 @@ export const MUTANTS: Mutant[] = [
   {
     name: 'waveA: session sync ignores host user/env identity switch',
     file: 'packages/rondo-stacks/src/stack-session.ts',
-    find: '      this.#activeSpecId === spec.meta.id &&\n      this.#activeUrlSearch === urlSearch &&\n      this.#activeHostIdentity === nextHostIdentity',
+    find: '      this.#activeSpecId === spec.meta.id &&\n      this.#activeUrlSearch === urlSearch &&\n      this.#activeEnvelopeKey === nextEnvelopeKey',
     replace:
       '      this.#activeSpecId === spec.meta.id &&\n      this.#activeUrlSearch === urlSearch',
   },
