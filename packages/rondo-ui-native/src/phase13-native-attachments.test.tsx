@@ -10,7 +10,7 @@ import {
   MEDIA_OBJECT_UPLOAD_SERVICE,
   type EnterpriseOne,
 } from '@tamesystems/rondo-host'
-import type { StackSpec } from '@tamesystems/rondo-stacks/core'
+import { createMemoryStackRuntimeEnv, type StackSpec } from '@tamesystems/rondo-stacks/core'
 
 import { NativeStackRenderer } from './NativeStackRenderer.tsx'
 import { NativeThemeProvider } from './theme.tsx'
@@ -119,6 +119,7 @@ describe('Phase 13 — Native zero-orchestration binary Media Object photo uploa
         <NativeThemeProvider>
           <NativeStackRenderer
             enterpriseOne={e1}
+            runtimeEnv={createMemoryStackRuntimeEnv()}
             onCapturePhoto={async () => ({
               fileName: 'damage.jpg',
               mimeType: 'image/jpeg',

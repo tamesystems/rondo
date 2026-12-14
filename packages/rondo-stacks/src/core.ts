@@ -99,6 +99,7 @@ export {
   clearBulkLedgerAsync,
   clearMutationCheckpoint,
   clearMutationCheckpointAsync,
+  createMemoryStackRuntimeEnv,
   defaultStackRuntimeEnv,
   downloadBulkIssuesCsv,
   holdStackBulkLock,

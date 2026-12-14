@@ -134,6 +134,29 @@ function browserSessionStorage(): StackStorage | undefined {
   }
 }
 
+/** Creates an in-memory `StackRuntimeEnv` with durable-compatible key/value storage for tests or headless runs. */
+export function createMemoryStackRuntimeEnv(ownerId?: string): StackRuntimeEnv {
+  nextOwnerSeq += 1
+  const data = new Map<string, string>()
+  const storage: StackStorage = {
+    getItem: (key) => data.get(key) ?? null,
+    setItem: (key, value) => {
+      data.set(key, value)
+    },
+    removeItem: (key) => {
+      data.delete(key)
+    },
+  }
+  return {
+    ownerId: ownerId ?? `mem-${nextOwnerSeq}`,
+    now: () => Date.now(),
+    locks: () => undefined,
+    storage: () => storage,
+    setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
+    clearTimeout: (handle) => globalThis.clearTimeout(handle),
+  }
+}
+
 /** Creates a browser-backed runtime environment with a distinct frame owner ID. */
 export function defaultStackRuntimeEnv(ownerId?: string): StackRuntimeEnv {
   nextOwnerSeq += 1

@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
 import {
   computeRolloutBucket,
+  createMemoryStackRuntimeEnv,
   encodeSignatureRasterPng,
   lintStackSpec,
   type StackSpec,
@@ -289,7 +290,12 @@ describe('Phase 17 — Native Device Bridges, Canvas Signature, UBE PDF, Alerts 
 
     const tree = mount(
       <NativeThemeProvider>
-        <NativeStackRenderer enterpriseOne={e1} onSharePdf={onSharePdf} spec={UBE_STACK} />
+        <NativeStackRenderer
+          enterpriseOne={e1}
+          onSharePdf={onSharePdf}
+          runtimeEnv={createMemoryStackRuntimeEnv()}
+          spec={UBE_STACK}
+        />
       </NativeThemeProvider>,
     )
 

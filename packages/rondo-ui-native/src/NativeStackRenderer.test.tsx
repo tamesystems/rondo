@@ -3,7 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root, type TestInstance } from 'test-renderer'
 import { describe, expect, it, vi } from 'vite-plus/test'
 
-import type { StackSpec } from '@tamesystems/rondo-stacks/core'
+import { createMemoryStackRuntimeEnv, type StackSpec } from '@tamesystems/rondo-stacks/core'
 
 import {
   buildNativePalette,
@@ -302,6 +302,7 @@ describe('NativeStackRenderer', () => {
         <NativeThemeProvider feedback={{ notify: (kind) => feedbackEvents.push(kind) }}>
           <NativeStackRenderer
             enterpriseOne={{ user: { userId: 'WHOP1', environment: 'JPD920' }, client: { invoke } }}
+            runtimeEnv={createMemoryStackRuntimeEnv()}
             scanner={{
               scannerMode: true,
               onExternalScan: (listener) => {

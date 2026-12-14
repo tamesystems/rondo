@@ -7,8 +7,8 @@ import type { EnterpriseOne } from '@tamesystems/rondo-host'
 import { createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
 
 import {
+  createMemoryStackRuntimeEnv,
   createMemoryTagBridge,
-  defaultStackRuntimeEnv,
   findBadQualityTagsForCall,
   normalizeTagQuality,
   StackSession,
@@ -200,7 +200,7 @@ describe('Ignition SCADA OPC-UA Tag Quality & Gateway Disconnect — XState v6 M
           user: { userId: 'OP01', environment: 'JDV920', role: '*ALL' },
         }
         const session = new StackSession(() => undefined, {
-          ...defaultStackRuntimeEnv(),
+          ...createMemoryStackRuntimeEnv(),
           tagBridge,
           isGatewayConnected: () => gatewayOnline,
         })

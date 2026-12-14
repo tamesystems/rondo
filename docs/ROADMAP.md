@@ -20,7 +20,7 @@ Forward-looking plan for **Rondo (`e1-pages`)** — the standalone, HyperCard-st
 - [ ] **Lighthouse BA Field Validation:** Run the 8 Gherkin workflows in [`docs/BA_WORKFLOWS.md`](./BA_WORKFLOWS.md) (`apps/studio/app/stacks/lighthouse-templates.ts`) with customer BAs against their target orchestrations and capture real-world ergonomics/usability feedback (informs Tier-2 layout containers such as in-card Tabs and adjustable split ratios).
 - [ ] **Least-Privilege BA Fixtures & Studio Live JDE Metadata Façade:** Capture non-`SYSADMIN` BA role fixtures under `check:jde-drift` (`F0005` UDC, DD alias, and UDO View Security behavior), then build an on-demand Studio metadata façade (cached by tenant/env/user/role/locale, distinguishing denied/empty/offline) while keeping `@tamesystems/jde-ais` and `@tamesystems/jde-orchestrator` pure.
 - [ ] **Physical Handheld Hardware Sign-Off:** Run `expo prebuild` and release APK/IPA smoke checks on physical Zebra TC52 / Honeywell CT45 scanners and iPad hardware (DataWedge/Honeywell intent wedge, camera reticle + torch, ZPL TCP/BT printing, audio chimes, and high-contrast sunlight legibility).
-- [ ] **Next Tagged Release (`v0.2.0`):** `v0.1.0` is tagged on `main` (`7b5a773`); finalize rollout target defaults below, set `E1_PAGES_RELEASE_COPY_DIR` (or pass `--no-copy`), and cut the next release via `pnpm release minor`.
+- [ ] **Live EnterpriseOne `v0.3.0` JAS Smoke & Next Release:** `v0.3.0` is tagged and released (`0f55d77`, all 6 Structural Rewrites v2 waves shipped); upload `release/studio-classic-page-0_3_0.zip` to Tools `9.2.26.2` JAS to verify origin-scoped IndexedDB checkpoints and Ed25519 signing in-frame before cutting `v0.4.0`.
 
 ## Open Product & Rollout Decisions
 
