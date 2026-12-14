@@ -1,3 +1,4 @@
+import fc from 'fast-check'
 import { describe, expect, it } from 'vite-plus/test'
 
 import {
@@ -347,5 +348,187 @@ describe('positive-evidence envelope predicates', () => {
         'fs_P4114_W4114A',
       ),
     ).toBe(true)
+  })
+})
+
+const SR1_FORM_STATES = ['none', 'ack', 'bad-errors', 'empty'] as const
+const ROOT_FORM_STATES = ['none', 'ack', 'bad-errors', 'other-form'] as const
+
+function buildGridMatrixEnvelope(
+  hasExplicitSuccess: boolean,
+  hasError: boolean,
+  moreRecords: boolean,
+  recordsMismatch: boolean,
+  sr1State: (typeof SR1_FORM_STATES)[number],
+  rootState: (typeof ROOT_FORM_STATES)[number],
+): Record<string, unknown> {
+  const reply: Record<string, unknown> = {}
+  if (hasExplicitSuccess) {
+    reply['jde__status'] = 'SUCCESS'
+  }
+  if (hasError) {
+    reply['errors'] = ['Failure']
+  }
+  if (moreRecords) {
+    reply['moreRecords'] = true
+  }
+  if (recordsMismatch) {
+    reply['data'] = {
+      gridData: { summary: { records: 2, moreRecords: false }, rowset: [{ a: 1 }] },
+    }
+  }
+  if (sr1State === 'ack') {
+    reply['ServiceRequest1'] = { forms: [{ fs_P4114_W4114A: { errors: [] } }] }
+  } else if (sr1State === 'bad-errors') {
+    reply['ServiceRequest1'] = { forms: [{ fs_P4114_W4114A: { errors: '' } }] }
+  } else if (sr1State === 'empty') {
+    reply['ServiceRequest1'] = { forms: [] }
+  }
+  if (rootState === 'ack') {
+    reply['forms'] = [{ fs_P4114_W4114A: { errors: [] } }]
+  } else if (rootState === 'bad-errors') {
+    reply['forms'] = [{ fs_P4114_W4114A: { errors: '' } }]
+  } else if (rootState === 'other-form') {
+    reply['forms'] = [{ fs_OTHER: { errors: [] } }]
+  }
+  return reply
+}
+
+const BAD_SR1_STATES = new Set<string>(['bad-errors', 'empty'])
+
+function classifyGridMatrixHit(
+  sr1State: (typeof SR1_FORM_STATES)[number],
+  rootState: (typeof ROOT_FORM_STATES)[number],
+  mutationAck: boolean,
+  namedFormAck: boolean,
+  hasExplicitSuccess: boolean,
+): 'formless-success' | 'sr1-ack' | 'root-ack-success' | 'other' {
+  if (sr1State === 'none' && rootState === 'none' && mutationAck) {
+    expect(hasExplicitSuccess).toBe(true)
+    return 'formless-success'
+  }
+  if (sr1State === 'ack' && namedFormAck) {
+    return 'sr1-ack'
+  }
+  if (sr1State === 'none' && rootState === 'ack' && namedFormAck) {
+    expect(hasExplicitSuccess).toBe(true)
+    return 'root-ack-success'
+  }
+  return 'other'
+}
+
+function assertGridMatrixRow(params: {
+  readonly hasExplicitSuccess: boolean
+  readonly hasError: boolean
+  readonly moreRecords: boolean
+  readonly recordsMismatch: boolean
+  readonly sr1State: (typeof SR1_FORM_STATES)[number]
+  readonly rootState: (typeof ROOT_FORM_STATES)[number]
+}): 'formless-success' | 'sr1-ack' | 'root-ack-success' | 'other' {
+  const { hasExplicitSuccess, hasError, moreRecords, recordsMismatch, sr1State, rootState } = params
+  const reply = buildGridMatrixEnvelope(
+    hasExplicitSuccess,
+    hasError,
+    moreRecords,
+    recordsMismatch,
+    sr1State,
+    rootState,
+  )
+  const mutationAck = isMutationAck(reply)
+  const namedFormAck = isNamedFormAck(reply, 'fs_P4114_W4114A')
+  const badEnvelope =
+    hasError ||
+    moreRecords ||
+    recordsMismatch ||
+    BAD_SR1_STATES.has(sr1State) ||
+    rootState === 'bad-errors'
+  if (mutationAck) {
+    expect(badEnvelope).toBe(false)
+    expect(sr1State === 'none' && !hasExplicitSuccess).toBe(false)
+  }
+  if (namedFormAck) {
+    expect(mutationAck).toBe(true)
+    expect(sr1State === 'none' && rootState !== 'ack').toBe(false)
+    expect(rootState).not.toBe('other-form')
+  }
+  return classifyGridMatrixHit(sr1State, rootState, mutationAck, namedFormAck, hasExplicitSuccess)
+}
+
+describe('exhaustive grid envelope matrix & boundary properties', () => {
+  it('verifies mutationAck and namedFormAck safety across all 256 envelope combinations', () => {
+    const counts = new Map<string, number>()
+
+    for (const hasExplicitSuccess of [false, true]) {
+      for (const hasError of [false, true]) {
+        for (const moreRecords of [false, true]) {
+          for (const recordsMismatch of [false, true]) {
+            for (const sr1State of SR1_FORM_STATES) {
+              for (const rootState of ROOT_FORM_STATES) {
+                const tag = assertGridMatrixRow({
+                  hasExplicitSuccess,
+                  hasError,
+                  moreRecords,
+                  recordsMismatch,
+                  sr1State,
+                  rootState,
+                })
+                counts.set(tag, (counts.get(tag) ?? 0) + 1)
+              }
+            }
+          }
+        }
+      }
+    }
+
+    expect(counts.get('formless-success')).toBeGreaterThan(0)
+    expect(counts.get('sr1-ack')).toBeGreaterThan(0)
+    expect(counts.get('root-ack-success')).toBeGreaterThan(0)
+  })
+
+  it('property: extractJdeGridRows throws RangeError on summary.records mismatch or maxRows overflow', () => {
+    fc.assert(
+      fc.property(
+        fc.integer({ min: 0, max: 10 }),
+        fc.integer({ min: 0, max: 10 }),
+        (rowCount, summaryRecords) => {
+          fc.pre(rowCount !== summaryRecords)
+          const rowset = Array.from({ length: rowCount }, (_, idx) => ({ id: idx }))
+          expect(() =>
+            extractJdeGridRows(
+              {
+                jde__status: 'SUCCESS',
+                data: {
+                  gridData: { summary: { records: summaryRecords, moreRecords: false }, rowset },
+                },
+              },
+              [],
+            ),
+          ).toThrow(RangeError)
+        },
+      ),
+      { numRuns: 60, seed: 2026 },
+    )
+
+    fc.assert(
+      fc.property(
+        fc.integer({ min: 0, max: 8 }),
+        fc.integer({ min: 1, max: 12 }),
+        (maxRows, extra) => {
+          const rowCount = maxRows + extra
+          const rowset = Array.from({ length: rowCount }, (_, idx) => ({ id: idx }))
+          expect(() =>
+            extractJdeGridRows(
+              {
+                jde__status: 'SUCCESS',
+                data: { gridData: { summary: { records: rowCount, moreRecords: false }, rowset } },
+              },
+              [],
+              { maxRows },
+            ),
+          ).toThrow(RangeError)
+        },
+      ),
+      { numRuns: 50, seed: 2026 },
+    )
   })
 })

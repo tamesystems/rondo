@@ -1,7 +1,8 @@
 import { OutcomeUnknownError, type EnterpriseOne } from '@tamesystems/rondo-host'
+import fc from 'fast-check'
 import { describe, expect, it } from 'vite-plus/test'
 
-import { createMemoryStackRuntimeEnv } from './bulk-recovery.ts'
+import { createMemoryStackRuntimeEnv, type MutationCheckpoint } from './bulk-recovery.ts'
 import { compareRows, evaluateReconcileEvidence, isTruncatedJdeReply } from './compare.ts'
 import { lintStackSpec } from './lint.ts'
 import type { StackSpec } from './spec.ts'
@@ -269,5 +270,221 @@ describe('Wave 2.2: Unified compare primitive (freshness guard + bounded read-ba
     }
     const findings = lintStackSpec(badSpec)
     expect(findings.some((f) => f.code === 'MUTATION_IN_FRESHNESS_CHECK')).toBe(true)
+  })
+})
+
+type CompareMatchPattern =
+  | 'empty'
+  | 'all-match'
+  | 'partial-match'
+  | 'all-missing'
+  | 'all-baseline'
+  | 'drifted'
+
+function patternsForCompareCount(attemptedCount: number): readonly CompareMatchPattern[] {
+  if (attemptedCount === 0) {
+    return ['empty']
+  }
+  if (attemptedCount === 1) {
+    return ['all-match', 'all-missing', 'all-baseline', 'drifted']
+  }
+  return ['all-match', 'partial-match', 'all-missing', 'all-baseline', 'drifted']
+}
+
+function buildCompareMatrixFreshRows(
+  attemptedCount: number,
+  matchPattern: CompareMatchPattern,
+): Record<string, unknown>[] {
+  if (matchPattern === 'partial-match') {
+    return [
+      { DOCO: '1001', QTY: 15 },
+      { DOCO: '1002', QTY: 12 },
+    ]
+  }
+  const qtyByPattern: Readonly<Partial<Record<CompareMatchPattern, number>>> = {
+    'all-match': 15,
+    'all-baseline': 10,
+    drifted: 12,
+  }
+  const qty = qtyByPattern[matchPattern]
+  if (qty === undefined) {
+    return []
+  }
+  return Array.from({ length: attemptedCount }, (_, i) => ({ DOCO: `100${i + 1}`, QTY: qty }))
+}
+
+function buildCompareMatrixScenario(
+  attemptedCount: number,
+  invalidAttemptedKey: boolean,
+  invalidFreshKey: boolean,
+  duplicateFreshKey: boolean,
+  matchPattern: CompareMatchPattern,
+): { readonly checkpoint: MutationCheckpoint; readonly freshRows: Record<string, unknown>[] } {
+  const attemptedRows = Array.from({ length: attemptedCount }, (_, i) =>
+    invalidAttemptedKey && i === 0 ? { QTY: 5 } : { DOCO: `100${i + 1}`, QTY: 5 },
+  )
+  const baselineRows = Array.from({ length: attemptedCount }, (_, i) => ({
+    DOCO: `100${i + 1}`,
+    QTY: 10,
+  }))
+  const freshRows = buildCompareMatrixFreshRows(attemptedCount, matchPattern)
+  if (invalidFreshKey) {
+    freshRows.push({ QTY: 15 })
+  }
+  if (duplicateFreshKey) {
+    freshRows.push({ DOCO: '9999', QTY: 1 }, { DOCO: '9999', QTY: 2 })
+  }
+  const checkpoint: MutationCheckpoint = {
+    specId: 'test',
+    bindingKey: 'submit',
+    orchestration: 'ORCH_TEST',
+    label: 'Submit',
+    inputsSummary: 'DOCO=1001',
+    ...(attemptedCount > 0 ? { resolvedInputs: { items: attemptedRows } } : {}),
+    baselineRows,
+    status: 'uncertain',
+    message: 'Unconfirmed timeout',
+    updatedAt: 1000,
+  }
+  return { checkpoint, freshRows }
+}
+
+function assertCompareMatrixRow(params: {
+  readonly truncated: boolean
+  readonly attemptedCount: number
+  readonly invalidAttemptedKey: boolean
+  readonly invalidFreshKey: boolean
+  readonly duplicateFreshKey: boolean
+  readonly pattern: CompareMatchPattern
+}): 'confirmed' | 'trunc-ambiguous' | 'absent-missing' | 'absent-baseline' | 'other' {
+  const {
+    truncated,
+    attemptedCount,
+    invalidAttemptedKey,
+    invalidFreshKey,
+    duplicateFreshKey,
+    pattern,
+  } = params
+  const { checkpoint, freshRows } = buildCompareMatrixScenario(
+    attemptedCount,
+    invalidAttemptedKey,
+    invalidFreshKey,
+    duplicateFreshKey,
+    pattern,
+  )
+  const freshReply = truncated ? { results: [{ moreRecords: true }] } : { moreRecords: false }
+  const res = evaluateReconcileEvidence(checkpoint, freshReply, freshRows, {
+    keys: ['DOCO'],
+    attemptedRowsKey: 'items',
+    expect: [{ field: 'QTY', mode: 'delta' }],
+  })
+  const badInputs =
+    truncated || attemptedCount === 0 || invalidAttemptedKey || invalidFreshKey || duplicateFreshKey
+  if (res.verdict === 'confirmed') {
+    expect(badInputs).toBe(false)
+    expect(pattern).toBe('all-match')
+    return 'confirmed'
+  }
+  if (res.verdict === 'absent') {
+    expect(badInputs).toBe(false)
+    expect(pattern === 'all-missing' || pattern === 'all-baseline').toBe(true)
+    return pattern === 'all-missing' ? 'absent-missing' : 'absent-baseline'
+  }
+  if (truncated && pattern === 'all-match') {
+    expect(res.verdict).toBe('ambiguous')
+    return 'trunc-ambiguous'
+  }
+  return 'other'
+}
+
+describe('exhaustive decision table & properties for compare/reconcile evidence', () => {
+  it('enforces confirmed and absent safety across all 216 reconcile evidence combinations', () => {
+    const counts = new Map<string, number>()
+
+    for (const truncated of [false, true]) {
+      for (const attemptedCount of [0, 1, 2]) {
+        const invalidAttemptedValues = attemptedCount === 0 ? [false] : [false, true]
+        for (const invalidAttemptedKey of invalidAttemptedValues) {
+          for (const invalidFreshKey of [false, true]) {
+            for (const duplicateFreshKey of [false, true]) {
+              for (const pattern of patternsForCompareCount(attemptedCount)) {
+                const tag = assertCompareMatrixRow({
+                  truncated,
+                  attemptedCount,
+                  invalidAttemptedKey,
+                  invalidFreshKey,
+                  duplicateFreshKey,
+                  pattern,
+                })
+                counts.set(tag, (counts.get(tag) ?? 0) + 1)
+              }
+            }
+          }
+        }
+      }
+    }
+
+    expect(counts.get('confirmed')).toBeGreaterThan(0)
+    expect(counts.get('trunc-ambiguous')).toBeGreaterThan(0)
+    expect(counts.get('absent-missing')).toBeGreaterThan(0)
+    expect(counts.get('absent-baseline')).toBeGreaterThan(0)
+  })
+
+  it('property: compareRows delta and decreasedBy verify fresh within tolerance and drift strictly beyond tolerance', () => {
+    fc.assert(
+      fc.property(
+        fc.integer({ min: 10, max: 100 }),
+        fc.integer({ min: 1, max: 25 }),
+        fc.integer({ min: 0, max: 3 }),
+        fc.integer({ min: 1, max: 5 }),
+        (base, delta, tol, excess) => {
+          const over = tol + excess
+          const okDelta = compareRows(
+            [{ DOCO: '1', QTY: delta }],
+            [{ DOCO: '1', QTY: base + delta + tol }],
+            {
+              keys: ['DOCO'],
+              baselineRows: [{ DOCO: '1', QTY: base }],
+              expect: [{ field: 'QTY', mode: 'delta', tolerance: tol }],
+            },
+          )
+          expect(okDelta.status).toBe('fresh')
+
+          const badDelta = compareRows(
+            [{ DOCO: '1', QTY: delta }],
+            [{ DOCO: '1', QTY: base + delta + over }],
+            {
+              keys: ['DOCO'],
+              baselineRows: [{ DOCO: '1', QTY: base }],
+              expect: [{ field: 'QTY', mode: 'delta', tolerance: tol }],
+            },
+          )
+          expect(badDelta.status).toBe('drifted')
+
+          const okDec = compareRows(
+            [{ DOCO: '1', QTY: delta }],
+            [{ DOCO: '1', QTY: base - delta - tol }],
+            {
+              keys: ['DOCO'],
+              baselineRows: [{ DOCO: '1', QTY: base }],
+              expect: [{ field: 'QTY', mode: 'decreasedBy', tolerance: tol }],
+            },
+          )
+          expect(okDec.status).toBe('fresh')
+
+          const badDec = compareRows(
+            [{ DOCO: '1', QTY: delta }],
+            [{ DOCO: '1', QTY: base - delta - over }],
+            {
+              keys: ['DOCO'],
+              baselineRows: [{ DOCO: '1', QTY: base }],
+              expect: [{ field: 'QTY', mode: 'decreasedBy', tolerance: tol }],
+            },
+          )
+          expect(badDec.status).toBe('drifted')
+        },
+      ),
+      { numRuns: 80, seed: 2026 },
+    )
   })
 })

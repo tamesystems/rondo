@@ -24,7 +24,6 @@ import {
   type RatchetBaselineFile,
 } from './ast-mutate.ts'
 import { checkKernelSourceAst, checkTier0Purity, loadTier0Manifest } from './tier0-purity.ts'
-import { validateEquivalenceProofEntries, type Z3ProofsManifest } from './z3-engine.ts'
 
 const isTest = (file: string) => /(?:\.test|\/testing)\.tsx?$/.test(file)
 
@@ -1173,78 +1172,17 @@ function checkAdhocToggleOrTabRatchet(): string[] {
   return failures
 }
 
-function checkZ3TheoremEntry(
-  proofsPath: string,
-  t: NonNullable<Z3ProofsManifest['theorems']>[number],
-  seenIds: Set<string>,
-): string[] {
-  const failures: string[] = []
-  if (seenIds.has(t.id)) {
-    failures.push(`${proofsPath}: duplicate theorem id "${t.id}"`)
-  }
-  seenIds.add(t.id)
-  if (!existsSync(t.kernel)) {
-    failures.push(`${proofsPath}: theorem "${t.id}" references missing kernel "${t.kernel}"`)
-  }
-  if (t.safetyVerdict !== 'unsat' || t.reachabilityVerdict !== 'sat') {
-    failures.push(
-      `${proofsPath}: theorem "${t.id}" must have safetyVerdict="unsat" and reachabilityVerdict="sat" (got ${String(t.safetyVerdict)}/${String(t.reachabilityVerdict)})`,
-    )
-  }
-  if (t.observedRows <= 0 || t.synthesizedWitnesses <= 0) {
-    failures.push(
-      `${proofsPath}: theorem "${t.id}" must record observedRows > 0 and synthesizedWitnesses > 0`,
-    )
-  }
-  return failures
-}
-
-function checkZ3ProofsLedger(
-  proofsPath: string,
-  manifest: ReturnType<typeof loadTier0Manifest>,
-): string[] {
-  if (!existsSync(proofsPath)) {
-    return [`${proofsPath}: missing Z3 SMT formal proof ledger`]
-  }
-  const failures: string[] = []
-  const proofs = JSON.parse(readFileSync(proofsPath, 'utf8')) as Partial<Z3ProofsManifest>
-  if (proofs.version !== 2 || proofs.solver !== 'z3-solver') {
-    failures.push(
-      `${proofsPath}: expected version=2 and solver="z3-solver" (got version=${String(proofs.version)}, solver=${String(proofs.solver)})`,
-    )
-  }
-  const theorems = proofs.theorems ?? []
-  if (theorems.length === 0) {
-    failures.push(`${proofsPath}: must contain at least one proved Z3 theorem`)
-  }
-  const coveredKernels = new Set<string>()
-  const seenIds = new Set<string>()
-  for (const t of theorems) {
-    coveredKernels.add(t.kernel)
-    failures.push(...checkZ3TheoremEntry(proofsPath, t, seenIds))
-  }
-  const ids = theorems.map((t) => t.id)
-  const sortedIds = [...ids].sort((a, b) => a.localeCompare(b))
-  if (JSON.stringify(ids) !== JSON.stringify(sortedIds)) {
-    failures.push(`${proofsPath}: theorems must be deterministically sorted by id`)
-  }
-  for (const kernel of manifest.kernels) {
-    if (!coveredKernels.has(kernel.file)) {
-      failures.push(
-        `${proofsPath}: missing implementation-bound theorem for Tier-0 kernel "${kernel.file}"`,
-      )
-    }
-  }
-  failures.push(...validateEquivalenceProofEntries(proofs.equivalenceProofs ?? [], resolve('.')))
-  return failures
-}
-
 function checkRatchetBaselineEntry(
   baselinePath: string,
   entry: KernelRatchetSummary,
   liveCount: number,
 ): string[] {
   const failures: string[] = []
+  if (Object.prototype.hasOwnProperty.call(entry, 'equivalentWithProof')) {
+    failures.push(
+      `${baselinePath}: "${entry.file}" must not include retired string-only equivalentWithProof bypass`,
+    )
+  }
   if (entry.total !== liveCount) {
     failures.push(
       `${baselinePath}: "${entry.file}" baseline total (${entry.total}) does not match live enumerateAstMutants() count (${liveCount}); run pnpm run mutate:tier0 -- --file=${entry.file} --update-baseline`,
@@ -1253,7 +1191,6 @@ function checkRatchetBaselineEntry(
   const sum =
     entry.killed +
     entry.crashed +
-    entry.equivalentWithProof +
     entry.compileError +
     entry.survived +
     entry.timeout +
@@ -1828,7 +1765,6 @@ function checkVerifiabilityLedgers(): string[] {
   const failures: string[] = [...checkTier0Purity(), ...checkProtocolModelCitations()]
   const manifest = loadTier0Manifest()
   failures.push(...checkRatchetBaseline('docs/verifiability/ratchet-baseline.json', manifest))
-  failures.push(...checkZ3ProofsLedger('docs/verifiability/z3-proofs.json', manifest))
   return failures
 }
 

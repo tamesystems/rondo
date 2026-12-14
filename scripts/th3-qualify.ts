@@ -5,7 +5,6 @@ import { resolve } from 'node:path'
 import { gitAt } from '../packages/rondo-packager/src/index.ts'
 import type { RatchetBaselineFile } from './ast-mutate.ts'
 import { checkTier0Purity } from './tier0-purity.ts'
-import type { Z3ProofsManifest } from './z3-verify.ts'
 
 // SQLite-TH3-inspired Continuous Verifiability Qualification Driver (`pnpm run qualify`).
 // Separates the fast Public PR Ratchet (`verify` + changed Tier-0 AST mutants) from exhaustive
@@ -14,7 +13,6 @@ import type { Z3ProofsManifest } from './z3-verify.ts'
 
 const ROOT = resolve('.')
 const BASELINE_PATH = resolve(ROOT, 'docs/verifiability/ratchet-baseline.json')
-const Z3_PROOFS_PATH = resolve(ROOT, 'docs/verifiability/z3-proofs.json')
 
 interface StepResult {
   readonly name: string
@@ -64,24 +62,16 @@ function summarizeLedgers(): {
   readonly tier0Crashed: number
   readonly tier0Resolved: number
   readonly tier0Survived: number
-  readonly z3Theorems: number
-  readonly z3ObservedRows: number
-  readonly z3Witnesses: number
-  readonly z3EquivalenceProofs: number
 } {
   const baseline = existsSync(BASELINE_PATH)
     ? (JSON.parse(readFileSync(BASELINE_PATH, 'utf8')) as RatchetBaselineFile)
     : undefined
-  const z3 = existsSync(Z3_PROOFS_PATH)
-    ? (JSON.parse(readFileSync(Z3_PROOFS_PATH, 'utf8')) as Z3ProofsManifest)
-    : undefined
   const kernels = baseline?.kernels ?? []
-  const theorems = z3?.theorems ?? []
   const tier0TotalSites = kernels.reduce((sum, k) => sum + k.total, 0)
   const tier0Killed = kernels.reduce((sum, k) => sum + k.killed, 0)
   const tier0Crashed = kernels.reduce((sum, k) => sum + (k.crashed ?? 0), 0)
   const tier0Resolved = kernels.reduce(
-    (sum, k) => sum + k.killed + (k.crashed ?? 0) + k.equivalentWithProof + k.compileError,
+    (sum, k) => sum + k.killed + (k.crashed ?? 0) + k.compileError,
     0,
   )
   const tier0Survived = kernels.reduce((sum, k) => sum + k.survived, 0)
@@ -92,10 +82,6 @@ function summarizeLedgers(): {
     tier0Crashed,
     tier0Resolved,
     tier0Survived,
-    z3Theorems: theorems.length,
-    z3ObservedRows: theorems.reduce((sum, t) => sum + t.observedRows, 0),
-    z3Witnesses: theorems.reduce((sum, t) => sum + t.synthesizedWitnesses, 0),
-    z3EquivalenceProofs: z3?.equivalenceProofs.length ?? 0,
   }
 }
 
@@ -107,7 +93,6 @@ function main(): void {
 
   const steps: StepResult[] = [
     runPurityStep(),
-    runCommandStep('z3-smt-proofs', process.execPath, ['scripts/z3-verify.ts']),
     runCommandStep('statechart-protocols', process.execPath, ['scripts/check-statecharts.ts']),
     runCommandStep(
       full ? 'tier0-ast-mutation-cold' : 'tier0-ast-mutation-changed',
@@ -136,7 +121,7 @@ function main(): void {
     process.stdout.write(`  [${tag}] ${step.name} (${step.durationMs}ms) — ${step.detail}\n`)
   }
   process.stdout.write(
-    `  Ledger: ${ledgers.tier0Kernels} Tier-0 kernels (${ledgers.tier0Resolved}/${ledgers.tier0TotalSites} resolved = ${resolvedPct}%; ${ledgers.tier0Killed} killed, ${ledgers.tier0Crashed} crashed, ${ledgers.tier0Survived} ceiling), ${ledgers.z3Theorems} implementation-bound Z3 theorems (${ledgers.z3ObservedRows} prod rows, ${ledgers.z3Witnesses} extracted witnesses), ${ledgers.z3EquivalenceProofs} Z3 equivalence proofs.\n`,
+    `  Ledger: ${ledgers.tier0Kernels} Tier-0 kernels (${ledgers.tier0Resolved}/${ledgers.tier0TotalSites} resolved = ${resolvedPct}%; ${ledgers.tier0Killed} killed, ${ledgers.tier0Crashed} crashed, ${ledgers.tier0Survived} ceiling).\n`,
   )
 
   if (!allOk) {

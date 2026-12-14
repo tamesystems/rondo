@@ -27,7 +27,6 @@ import {
 
 const ROOT = resolve('.')
 const BASELINE_PATH = resolve(ROOT, 'docs/verifiability/ratchet-baseline.json')
-const Z3_PROOFS_PATH = resolve(ROOT, 'docs/verifiability/z3-proofs.json')
 const CACHE_DIR = resolve(ROOT, '.verifiability-cache')
 const CACHE_SCHEMA_VERSION = 'ast-mutants-v2'
 const CACHE_FILE = resolve(CACHE_DIR, `${CACHE_SCHEMA_VERSION}.json`)
@@ -35,7 +34,6 @@ const MUTANT_TIMEOUT_MS = 60_000
 
 const TOOLING_TRIGGER_FILES = new Set([
   'docs/verifiability/tier0-manifest.json',
-  'docs/verifiability/z3-proofs.json',
   'scripts/ast-mutate.ts',
   'scripts/mutation-runner.ts',
   'scripts/tier0-purity.ts',
@@ -69,10 +67,18 @@ export type AstMutantStatus =
   | 'killed'
   | 'crashed'
   | 'survived'
-  | 'equivalent-with-proof'
   | 'compile-error'
   | 'timeout'
   | 'inconclusive'
+
+const VALID_MUTANT_STATUSES = new Set<string>([
+  'killed',
+  'crashed',
+  'survived',
+  'compile-error',
+  'timeout',
+  'inconclusive',
+])
 
 export interface AstMutantOutcome {
   readonly id: string
@@ -84,7 +90,6 @@ export interface AstMutantOutcome {
   readonly status: AstMutantStatus
   readonly killedBy?: string | undefined
   readonly crashDetail?: string | undefined
-  readonly proofId?: string | undefined
 }
 
 export interface KernelRatchetSummary {
@@ -92,7 +97,6 @@ export interface KernelRatchetSummary {
   readonly total: number
   readonly killed: number
   readonly crashed: number
-  readonly equivalentWithProof: number
   readonly compileError: number
   readonly survived: number
   readonly timeout: number
@@ -105,17 +109,6 @@ export interface RatchetBaselineFile {
   readonly version: 2
   readonly operatorVersion: string
   readonly kernels: readonly KernelRatchetSummary[]
-}
-
-interface Z3EquivalenceProofEntry {
-  readonly mutantId: string
-  readonly proofId: string
-  readonly domain: string
-  readonly rationale: string
-}
-
-interface Z3ProofsFile {
-  readonly equivalenceProofs?: readonly Z3EquivalenceProofEntry[] | undefined
 }
 
 interface EstreeNode {
@@ -632,16 +625,8 @@ function saveCache(cache: Record<string, AstMutantOutcome>): void {
   writeFileSync(CACHE_FILE, `${JSON.stringify(cache, null, 2)}\n`)
 }
 
-function loadEquivalenceProofs(): ReadonlyMap<string, Z3EquivalenceProofEntry> {
-  const map = new Map<string, Z3EquivalenceProofEntry>()
-  if (!existsSync(Z3_PROOFS_PATH)) {
-    return map
-  }
-  const parsed = JSON.parse(readFileSync(Z3_PROOFS_PATH, 'utf8')) as Z3ProofsFile
-  for (const entry of parsed.equivalenceProofs ?? []) {
-    map.set(entry.mutantId, entry)
-  }
-  return map
+function isUsableCachedOutcome(entry: AstMutantOutcome | undefined): entry is AstMutantOutcome {
+  return entry !== undefined && VALID_MUTANT_STATUSES.has(entry.status)
 }
 
 /**
@@ -691,11 +676,7 @@ function buildOutcomeFromVerdict(site: AstMutantSite, verdict: Verdict): AstMuta
   }
 }
 
-function makeStaticOutcome(
-  site: AstMutantSite,
-  status: 'equivalent-with-proof' | 'compile-error',
-  proofId?: string,
-): AstMutantOutcome {
+function makeStaticOutcome(site: AstMutantSite, status: 'compile-error'): AstMutantOutcome {
   return {
     id: site.id,
     operator: site.operator,
@@ -704,7 +685,6 @@ function makeStaticOutcome(
     original: site.original,
     replacement: site.replacement,
     status,
-    ...(proofId !== undefined ? { proofId } : {}),
   }
 }
 
@@ -718,7 +698,6 @@ async function evaluateSingleSite(options: {
   readonly salt: string
   readonly cache: Record<string, AstMutantOutcome>
   readonly noCache: boolean
-  readonly proofs: ReadonlyMap<string, Z3EquivalenceProofEntry>
   readonly fallbackDir: boolean
 }): Promise<AstMutantOutcome> {
   const {
@@ -731,16 +710,11 @@ async function evaluateSingleSite(options: {
     salt,
     cache,
     noCache,
-    proofs,
     fallbackDir,
   } = options
-  const proof = proofs.get(site.id)
-  if (proof !== undefined) {
-    return makeStaticOutcome(site, 'equivalent-with-proof', proof.proofId)
-  }
   const cacheKey = `${salt}:${site.id}`
   const cached = noCache ? undefined : cache[cacheKey]
-  if (cached !== undefined) {
+  if (isUsableCachedOutcome(cached)) {
     return cached
   }
   const mutated = applyMutantSource(originalSource, site)
@@ -778,10 +752,9 @@ async function evaluateKernelSites(options: {
   readonly salt: string
   readonly cache: Record<string, AstMutantOutcome>
   readonly noCache: boolean
-  readonly proofs: ReadonlyMap<string, Z3EquivalenceProofEntry>
   readonly fallbackDir: boolean
 }): Promise<readonly AstMutantOutcome[]> {
-  const { copies, kernel, kernelTests, sites, salt, cache, noCache, proofs, fallbackDir } = options
+  const { copies, kernel, kernelTests, sites, salt, cache, noCache, fallbackDir } = options
   const results: (AstMutantOutcome | undefined)[] = Array.from(
     { length: sites.length },
     () => undefined,
@@ -811,7 +784,6 @@ async function evaluateKernelSites(options: {
         salt,
         cache,
         noCache,
-        proofs,
         fallbackDir,
       })
     }
@@ -831,13 +803,12 @@ export function summarizeKernel(
 } {
   const killed = outcomes.filter((o) => o.status === 'killed').length
   const crashed = outcomes.filter((o) => o.status === 'crashed').length
-  const equivalentWithProof = outcomes.filter((o) => o.status === 'equivalent-with-proof').length
   const compileError = outcomes.filter((o) => o.status === 'compile-error').length
   const survived = outcomes.filter((o) => o.status === 'survived').length
   const timeout = outcomes.filter((o) => o.status === 'timeout').length
   const inconclusive = outcomes.filter((o) => o.status === 'inconclusive').length
   const total = outcomes.length
-  const resolved = killed + crashed + equivalentWithProof + compileError
+  const resolved = killed + crashed + compileError
   const resolvedPct = total === 0 ? 100 : Number(((resolved / total) * 100).toFixed(2))
   return {
     summary: {
@@ -845,7 +816,6 @@ export function summarizeKernel(
       total,
       killed,
       crashed,
-      equivalentWithProof,
       compileError,
       survived,
       timeout,
@@ -932,26 +902,11 @@ function resolveCachedOutcomes(
   sites: readonly AstMutantSite[],
   salt: string,
   cache: Record<string, AstMutantOutcome>,
-  proofs: ReadonlyMap<string, Z3EquivalenceProofEntry>,
 ): readonly AstMutantOutcome[] {
   const outcomes: AstMutantOutcome[] = []
   for (const site of sites) {
-    const proof = proofs.get(site.id)
-    if (proof !== undefined) {
-      outcomes.push({
-        id: site.id,
-        operator: site.operator,
-        line: site.line,
-        enclosingSymbol: site.enclosingSymbol,
-        original: site.original,
-        replacement: site.replacement,
-        status: 'equivalent-with-proof',
-        proofId: proof.proofId,
-      })
-      continue
-    }
     const cached = cache[`${salt}:${site.id}`]
-    if (cached !== undefined) {
+    if (isUsableCachedOutcome(cached)) {
       outcomes.push(cached)
     }
   }
@@ -993,7 +948,7 @@ function printKernelReport(
   showCrashes: boolean,
 ): void {
   process.stdout.write(
-    `${summary.file}: ${summary.resolvedPct}% resolved (${summary.killed} killed, ${summary.crashed} crashed, ${summary.equivalentWithProof} Z3-equiv, ${summary.compileError} compile-err, ${summary.survived} survived, ${summary.timeout} timeout, ${summary.inconclusive} inconclusive / ${summary.total} total)\n`,
+    `${summary.file}: ${summary.resolvedPct}% resolved (${summary.killed} killed, ${summary.crashed} crashed, ${summary.compileError} compile-err, ${summary.survived} survived, ${summary.timeout} timeout, ${summary.inconclusive} inconclusive / ${summary.total} total)\n`,
   )
   for (const s of survivors) {
     const tag = formatSurvivorTag(s.status)
@@ -1062,7 +1017,6 @@ async function runPreparedKernels(options: {
   readonly prepared: readonly PreparedKernelRun[]
   readonly copies: readonly string[]
   readonly cache: Record<string, AstMutantOutcome>
-  readonly proofs: ReadonlyMap<string, Z3EquivalenceProofEntry>
   readonly baselineByFile: ReadonlyMap<string, KernelRatchetSummary>
   readonly noCache: boolean
   readonly fallbackDir: boolean
@@ -1085,7 +1039,7 @@ async function runPreparedKernels(options: {
     }
     const outcomes =
       item.uncached === 0 || options.copies.length === 0
-        ? resolveCachedOutcomes(item.sites, item.salt, options.cache, options.proofs)
+        ? resolveCachedOutcomes(item.sites, item.salt, options.cache)
         : await evaluateKernelSites({
             copies: options.copies,
             kernel: item.kernel,
@@ -1094,7 +1048,6 @@ async function runPreparedKernels(options: {
             salt: item.salt,
             cache: options.cache,
             noCache: options.noCache,
-            proofs: options.proofs,
             fallbackDir: options.fallbackDir,
           })
     saveCache(options.cache)
@@ -1130,14 +1083,13 @@ async function main(): Promise<void> {
   }
 
   const cache = loadCache()
-  const proofs = loadEquivalenceProofs()
   const prepared: PreparedKernelRun[] = selected.map((kernel) => {
     const src = readFileSync(resolve(ROOT, kernel.file), 'utf8')
     const kernelTests = resolveKernelTestFiles(kernel, ROOT)
     const sites = enumerateAstMutants(kernel.file, src, enabledOps)
     const salt = computeKernelCacheSalt(kernel, kernelTests, manifest.operatorVersion, ROOT)
     const uncached = sites.filter(
-      (site) => !proofs.has(site.id) && (noCache || cache[`${salt}:${site.id}`] === undefined),
+      (site) => noCache || !isUsableCachedOutcome(cache[`${salt}:${site.id}`]),
     ).length
     return { kernel, kernelTests, sites, salt, uncached }
   })
@@ -1157,7 +1109,6 @@ async function main(): Promise<void> {
       prepared,
       copies,
       cache,
-      proofs,
       baselineByFile,
       noCache,
       fallbackDir,

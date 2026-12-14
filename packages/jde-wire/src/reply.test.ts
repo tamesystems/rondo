@@ -529,3 +529,254 @@ describe('classifyMutationOutcome', () => {
     expect(summarizeReply(unserializable)).toBe('[Unserializable reply]')
   })
 })
+
+const WIRE_MATRIX_SHAPES = [
+  'empty',
+  'bare-message',
+  'unrecognized',
+  'explicit-success',
+  'sr1-form-ack',
+  'root-form-ack',
+  'root-form-ack-with-success',
+] as const
+
+type WireMatrixShape = (typeof WIRE_MATRIX_SHAPES)[number]
+
+function buildWireMatrixEnvelope(
+  shape: WireMatrixShape,
+  hasError: boolean,
+  hasWarning: boolean,
+  isExpired: boolean,
+  isTruncated: boolean,
+): Record<string, unknown> {
+  const envelope: Record<string, unknown> = {}
+  if (shape === 'bare-message') {
+    envelope['message'] = 'Info note'
+  } else if (shape === 'unrecognized') {
+    envelope['foo'] = 1
+  } else if (shape === 'explicit-success') {
+    envelope['jde__status'] = 'SUCCESS'
+  } else if (shape === 'sr1-form-ack') {
+    envelope['ServiceRequest1'] = { forms: [{ fs_P4114_W4114A: { errors: [] } }] }
+  } else if (shape === 'root-form-ack') {
+    envelope['forms'] = [{ fs_P4114_W4114A: { errors: [] } }]
+  } else if (shape === 'root-form-ack-with-success') {
+    envelope['jde__status'] = 'SUCCESS'
+    envelope['forms'] = [{ fs_P4114_W4114A: { errors: [] } }]
+  }
+  if (hasError) {
+    envelope['errors'] = ['Business error']
+  }
+  if (hasWarning) {
+    envelope['warnings'] = ['Business warning']
+  }
+  if (isExpired) {
+    envelope['message'] = 'JAS session is invalid'
+  }
+  if (isTruncated) {
+    envelope['moreRecords'] = true
+  }
+  return envelope
+}
+
+const NO_MUTATION_ACK_SHAPES = new Set<WireMatrixShape>([
+  'empty',
+  'bare-message',
+  'unrecognized',
+  'root-form-ack',
+])
+
+function assertWireMatrixRow(params: {
+  readonly effect: 'read' | 'mutation'
+  readonly shape: WireMatrixShape
+  readonly hasError: boolean
+  readonly hasWarning: boolean
+  readonly isExpired: boolean
+  readonly isTruncated: boolean
+}): 'mut-confirmed' | 'mut-rejected' | 'mut-uncertain' | 'read-confirmed' | 'read-other' {
+  const { effect, shape, hasError, hasWarning, isExpired, isTruncated } = params
+  const reply = buildWireMatrixEnvelope(shape, hasError, hasWarning, isExpired, isTruncated)
+  const { outcome } = classifyOutcome(reply, effect)
+  const hasProblem = hasError || hasWarning || isExpired
+  if (effect === 'mutation') {
+    if (outcome === 'confirmed') {
+      expect(hasProblem || isTruncated).toBe(false)
+      expect(NO_MUTATION_ACK_SHAPES.has(shape)).toBe(false)
+      return 'mut-confirmed'
+    }
+    if (outcome === 'rejected') {
+      expect(hasError).toBe(true)
+      return 'mut-rejected'
+    }
+    return 'mut-uncertain'
+  }
+  if (outcome === 'confirmed') {
+    const lacksReadPayload = (shape === 'empty' || shape === 'bare-message') && !isTruncated
+    expect(hasProblem || lacksReadPayload).toBe(false)
+    return 'read-confirmed'
+  }
+  return 'read-other'
+}
+
+function buildRowsetIsolationPayload(
+  envExpired: boolean,
+  envWarning: boolean,
+  envFailure: boolean,
+  scaryRowset: boolean,
+): Record<string, unknown> {
+  const payload: Record<string, unknown> = {
+    fs_DATABROWSE_F41021: {
+      errors: [],
+      warnings: [],
+      data: {
+        message: 'Row business message',
+        gridData: {
+          message: 'Grid business message',
+          rowset: scaryRowset
+            ? [
+                {
+                  F41021_DESC: 'Invalid Token. JAS session is invalid. Continued on error.',
+                  status: 'ERROR',
+                  message: 'Rowset business message',
+                },
+              ]
+            : [{ F41021_DESC: 'Clean row' }],
+        },
+      },
+    },
+  }
+  if (envExpired) {
+    payload['message'] = 'JAS session is invalid'
+  }
+  if (envWarning) {
+    payload['warnings'] = ['Continued on error']
+  }
+  if (envFailure) {
+    payload['errors'] = ['Envelope failure']
+  }
+  return payload
+}
+
+function assertRowsetIsolationCase(
+  envExpired: boolean,
+  envWarning: boolean,
+  envFailure: boolean,
+  scaryRowset: boolean,
+): 'isolated' | 'expired-precedence' | 'other' {
+  const payload = buildRowsetIsolationPayload(envExpired, envWarning, envFailure, scaryRowset)
+  const status = classifyReply(payload).status
+  if (envExpired) {
+    expect(status).toBe('expired')
+    return envFailure && envWarning ? 'expired-precedence' : 'other'
+  }
+  if (envWarning) {
+    expect(status).toBe('warning')
+    return 'other'
+  }
+  if (envFailure) {
+    expect(status).toBe('error')
+    return 'other'
+  }
+  expect(status).toBe('ok')
+  if (scaryRowset) {
+    expect(extractAisErrorMessage(payload)).toBeUndefined()
+    expect(isInvalidAisTokenReply(payload)).toBe(false)
+    expect(hasContinueOnErrorWarning(payload)).toBe(false)
+    return 'isolated'
+  }
+  return 'other'
+}
+
+describe('exhaustive decision tables & bounds for reply and reply-scan', () => {
+  it('enforces positive-evidence confirmation lattice across all 224 effect x envelope combinations', () => {
+    const counts = new Map<string, number>()
+    for (const effect of ['read', 'mutation'] as const) {
+      for (const shape of WIRE_MATRIX_SHAPES) {
+        for (const hasError of [false, true]) {
+          for (const hasWarning of [false, true]) {
+            for (const isExpired of [false, true]) {
+              for (const isTruncated of [false, true]) {
+                const tag = assertWireMatrixRow({
+                  effect,
+                  shape,
+                  hasError,
+                  hasWarning,
+                  isExpired,
+                  isTruncated,
+                })
+                counts.set(tag, (counts.get(tag) ?? 0) + 1)
+              }
+            }
+          }
+        }
+      }
+    }
+    expect(counts.get('mut-confirmed')).toBeGreaterThan(0)
+    expect(counts.get('mut-rejected')).toBeGreaterThan(0)
+    expect(counts.get('mut-uncertain')).toBeGreaterThan(0)
+    expect(counts.get('read-confirmed')).toBeGreaterThan(0)
+  })
+
+  it('isolates rowset/gridData text and enforces expired > warning > error precedence across all 16 combinations', () => {
+    const tags: string[] = []
+    for (const envExpired of [false, true]) {
+      for (const envWarning of [false, true]) {
+        for (const envFailure of [false, true]) {
+          for (const scaryRowset of [false, true]) {
+            tags.push(assertRowsetIsolationCase(envExpired, envWarning, envFailure, scaryRowset))
+          }
+        }
+      }
+    }
+    expect(tags.filter((t) => t === 'isolated').length).toBeGreaterThan(0)
+    expect(tags.filter((t) => t === 'expired-precedence').length).toBeGreaterThan(0)
+  })
+
+  it('verifies exact REPLY_DEPTH_MAX, REPLY_NODES_MAX boundaries and arbitrary scary rowset isolation', () => {
+    for (let depth = REPLY_DEPTH_MAX - 2; depth <= REPLY_DEPTH_MAX + 4; depth += 1) {
+      let nested: Record<string, unknown> = { status: 'SUCCESS' }
+      for (let i = 0; i < depth; i += 1) {
+        nested = { results: nested }
+      }
+      expect(classifyReply(nested).status).toBe(depth <= REPLY_DEPTH_MAX ? 'ok' : 'invalid')
+    }
+
+    for (let keys = REPLY_NODES_MAX - 2; keys <= REPLY_NODES_MAX + 1; keys += 1) {
+      const record: Record<string, unknown> = {}
+      for (let i = 0; i < keys; i += 1) {
+        record[`k${i}`] = i
+      }
+      expect(classifyReply(record).status).toBe(keys >= REPLY_NODES_MAX ? 'invalid' : 'ok')
+    }
+
+    fc.assert(
+      fc.property(
+        fc.constantFrom(
+          'Invalid Token',
+          'JAS session is invalid',
+          'Continued on error',
+          'FAILED: simulated row note',
+          'ERROR: business text',
+        ),
+        fc.string({ maxLength: 32 }),
+        (scaryToken, extra) => {
+          const payload = {
+            fs_DATABROWSE_F41021: {
+              errors: [],
+              warnings: [],
+              data: {
+                gridData: {
+                  rowset: [{ DESC: `${scaryToken} ${extra}`, status: 'ERROR' }],
+                },
+              },
+            },
+          }
+          expect(classifyReply(payload).status).toBe('ok')
+          expect(isInvalidAisTokenReply(payload)).toBe(false)
+          expect(hasContinueOnErrorWarning(payload)).toBe(false)
+        },
+      ),
+      { numRuns: 60, seed: 2026 },
+    )
+  })
+})

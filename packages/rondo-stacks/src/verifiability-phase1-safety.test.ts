@@ -1,3 +1,4 @@
+import fc from 'fast-check'
 import { describe, expect, it, vi } from 'vite-plus/test'
 
 import {
@@ -20,10 +21,13 @@ import {
   dispatchPreparedMutation,
   evaluateReconcileEvidence,
   evaluateScanMatch,
+  hasVerifiedBranchPlant,
   isTruncatedJdeReply,
+  matchesStackScope,
   mutationCheckpointScopeKey,
   resolveStackScope,
   StackSession,
+  UNSPECIFIED_BRANCH_PLANT,
   type StackSpec,
 } from './core.ts'
 
@@ -907,5 +911,176 @@ describe('Verifiability Phase 1 — Boundary Safety Fixes', () => {
     })
     // Kernel overwrites message rather than spreading stale pending message.
     expect(settled.message).toBeUndefined()
+  })
+
+  it('exhaustive 56-row decision table & property: buildRowIdentityKey is total across unpaired surrogates, rejects blanks/empty keys, and preserves injectivity', () => {
+    const idField1Samples = [
+      { blank: true, value: undefined },
+      { blank: true, value: null },
+      { blank: true, value: '   ' },
+      { blank: false, value: '001' },
+      { blank: false, value: '1' },
+      { blank: false, value: 'a|b' },
+      { blank: false, value: 'bad\uD800surrogate' },
+    ] as const
+    const idField2Samples = [
+      { blank: true, value: undefined },
+      { blank: true, value: '' },
+      { blank: false, value: 'c' },
+      { blank: false, value: 'b|c' },
+    ] as const
+
+    let validHits = 0
+    let blankRejectedHits = 0
+
+    for (const emptyKeys of [false, true]) {
+      for (const f1 of idField1Samples) {
+        for (const f2 of idField2Samples) {
+          const anyFieldBlank = f1.blank || f2.blank
+          const result = buildRowIdentityKey(
+            { K1: f1.value, K2: f2.value },
+            emptyKeys ? [] : ['K1', 'K2'],
+          )
+          if (emptyKeys || anyFieldBlank) {
+            expect(result).toBeUndefined()
+            if (!emptyKeys && anyFieldBlank) {
+              blankRejectedHits += 1
+            }
+          } else {
+            expect(result).toBeDefined()
+            validHits += 1
+          }
+        }
+      }
+    }
+
+    expect(validHits).toBeGreaterThan(0)
+    expect(blankRejectedHits).toBeGreaterThan(0)
+    expect(buildRowIdentityKey({ K1: '001', K2: 'c' }, ['K1', 'K2'])).not.toBe(
+      buildRowIdentityKey({ K1: '1', K2: 'c' }, ['K1', 'K2']),
+    )
+    expect(buildRowIdentityKey({ K1: 'a|b', K2: 'c' }, ['K1', 'K2'])).not.toBe(
+      buildRowIdentityKey({ K1: 'a', K2: 'b|c' }, ['K1', 'K2']),
+    )
+
+    const nonBlankWellFormed = fc
+      .string({ minLength: 1, maxLength: 16 })
+      .filter((s) => s.trim().length > 0 && s.isWellFormed())
+    fc.assert(
+      fc.property(
+        nonBlankWellFormed,
+        nonBlankWellFormed,
+        nonBlankWellFormed,
+        nonBlankWellFormed,
+        (a1, a2, b1, b2) => {
+          const keyA = buildRowIdentityKey({ K1: a1, K2: a2 }, ['K1', 'K2'])
+          const keyB = buildRowIdentityKey({ K1: b1, K2: b2 }, ['K1', 'K2'])
+          expect(keyA).toBeDefined()
+          expect(keyB).toBeDefined()
+          if (a1.trim() !== b1.trim() || a2.trim() !== b2.trim()) {
+            expect(keyA).not.toBe(keyB)
+          } else {
+            expect(keyA).toBe(keyB)
+          }
+        },
+      ),
+      { numRuns: 100, seed: 2026 },
+    )
+  })
+
+  it('exhaustive 120-row decision table & property: scope-key encoding is total across unpaired surrogates, validates branch/plant, and refuses blank stored keys', () => {
+    const envs = [undefined, 'jdv920'] as const
+    const users = [undefined, '00123', 'a|b'] as const
+    const branches = [undefined, '  ', UNSPECIFIED_BRANCH_PLANT, '00030', '30'] as const
+    const docs = [undefined, ' ', 'doc-1', 'bad\uD800doc'] as const
+
+    let verifiedHits = 0
+    let unverifiedHits = 0
+
+    for (const environment of envs) {
+      for (const userId of users) {
+        for (const branchPlant of branches) {
+          for (const docScope of docs) {
+            const trimmedBranch = (branchPlant ?? '').trim()
+            const branchVerifiedExpected =
+              trimmedBranch !== '' && trimmedBranch !== UNSPECIFIED_BRANCH_PLANT
+            const scope = resolveStackScope({
+              environment,
+              userId,
+              branchPlant,
+              stackId: 'stack-1',
+              docScope,
+            })
+            const verified = hasVerifiedBranchPlant(scope)
+            expect(verified).toBe(branchVerifiedExpected)
+            const key = buildStackScopeKey(scope)
+            expect(key.length).toBeGreaterThan(0)
+            expect(matchesStackScope(key, key)).toBe(true)
+            expect(matchesStackScope(undefined, key)).toBe(false)
+            expect(matchesStackScope('  ', key)).toBe(false)
+            if (verified) {
+              verifiedHits += 1
+            } else {
+              unverifiedHits += 1
+            }
+          }
+        }
+      }
+    }
+
+    expect(verifiedHits).toBeGreaterThan(0)
+    expect(unverifiedHits).toBeGreaterThan(0)
+    expect(
+      buildStackScopeKey(
+        resolveStackScope({
+          environment: 'JDV',
+          userId: '001',
+          branchPlant: '00030',
+          stackId: 's',
+        }),
+      ),
+    ).not.toBe(
+      buildStackScopeKey(
+        resolveStackScope({ environment: 'JDV', userId: '1', branchPlant: '30', stackId: 's' }),
+      ),
+    )
+    expect(
+      buildStackScopeKey(
+        resolveStackScope({
+          environment: 'JDV',
+          userId: 'a|b',
+          branchPlant: 'c',
+          stackId: 's',
+        }),
+      ),
+    ).not.toBe(
+      buildStackScopeKey(
+        resolveStackScope({
+          environment: 'JDV',
+          userId: 'a',
+          branchPlant: 'b|c',
+          stackId: 's',
+        }),
+      ),
+    )
+
+    const tokenArb = fc
+      .string({ minLength: 1, maxLength: 12 })
+      .filter((s) => s.trim().length > 0 && s.isWellFormed())
+    fc.assert(
+      fc.property(tokenArb, tokenArb, tokenArb, tokenArb, (u1, b1, u2, b2) => {
+        const k1 = buildStackScopeKey(
+          resolveStackScope({ environment: 'JDV', userId: u1, branchPlant: b1, stackId: 's' }),
+        )
+        const k2 = buildStackScopeKey(
+          resolveStackScope({ environment: 'JDV', userId: u2, branchPlant: b2, stackId: 's' }),
+        )
+        expect(matchesStackScope(k1, k1)).toBe(true)
+        if (u1.trim() !== u2.trim() || b1.trim() !== b2.trim()) {
+          expect(k1).not.toBe(k2)
+        }
+      }),
+      { numRuns: 100, seed: 2026 },
+    )
   })
 })

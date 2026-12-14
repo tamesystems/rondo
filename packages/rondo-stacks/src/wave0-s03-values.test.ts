@@ -1,3 +1,4 @@
+import fc from 'fast-check'
 import { describe, expect, it } from 'vite-plus/test'
 
 import {
@@ -17,6 +18,7 @@ import {
   type EvalContext,
   type StackSpec,
   type TableColumnSpec,
+  type ValidationSeverity,
 } from './core.ts'
 
 const BASE_CTX: EvalContext = {
@@ -229,5 +231,232 @@ describe('Wave 0 S0.3 — canonical values, aggregate, and field-rules', () => {
     expect(aggregate([{ amount: 10 }], 'avg')).toBe(0)
     expect(aggregate([{ amount: 10 }], 'min')).toBe(0)
     expect(aggregate([{ amount: 10 }], 'max')).toBe(0)
+  })
+})
+
+const FIELD_KINDS = ['text', 'number', 'select', 'switch'] as const
+const FIELD_INPUT_CASES = [
+  'empty',
+  'whitespace',
+  'valid',
+  'below-min',
+  'above-max',
+  'invalid-num',
+  'over-length',
+  'pattern-fail',
+] as const
+
+function rawValueForFieldCase(
+  kind: (typeof FIELD_KINDS)[number],
+  inputCase: (typeof FIELD_INPUT_CASES)[number],
+): unknown {
+  if (kind === 'switch') {
+    return inputCase === 'valid'
+  }
+  switch (inputCase) {
+    case 'empty':
+      return ''
+    case 'whitespace':
+      return '   '
+    case 'valid':
+      return '50'
+    case 'below-min':
+      return '5'
+    case 'above-max':
+      return '150'
+    case 'invalid-num':
+      return 'ABC'
+    case 'over-length':
+      return '1234567'
+    case 'pattern-fail':
+      return 'bad!'
+  }
+}
+
+const VALUE_PARTITION_SAMPLES: readonly {
+  readonly inputClass: 'blank' | 'zero' | 'strict-number' | 'formatted-currency' | 'invalid'
+  readonly raw: unknown
+}[] = [
+  { inputClass: 'blank', raw: undefined },
+  { inputClass: 'blank', raw: null },
+  { inputClass: 'blank', raw: '' },
+  { inputClass: 'blank', raw: '   ' },
+  { inputClass: 'blank', raw: '\t\n' },
+  { inputClass: 'zero', raw: 0 },
+  { inputClass: 'zero', raw: -0 },
+  { inputClass: 'zero', raw: '0' },
+  { inputClass: 'zero', raw: '-0.0' },
+  { inputClass: 'strict-number', raw: 42 },
+  { inputClass: 'strict-number', raw: '-12.5' },
+  { inputClass: 'strict-number', raw: '.25' },
+  { inputClass: 'formatted-currency', raw: '$1,234.50' },
+  { inputClass: 'formatted-currency', raw: '1,000' },
+  { inputClass: 'invalid', raw: Number.NaN },
+  { inputClass: 'invalid', raw: Number.POSITIVE_INFINITY },
+  { inputClass: 'invalid', raw: true },
+  { inputClass: 'invalid', raw: false },
+  { inputClass: 'invalid', raw: {} },
+  { inputClass: 'invalid', raw: '12abc' },
+]
+
+const BLANK_FIELD_CASES = new Set<string>(['empty', 'whitespace'])
+
+function assertFieldRuleMatrixRow(params: {
+  readonly kind: (typeof FIELD_KINDS)[number]
+  readonly required: boolean
+  readonly explicitBlankAllowed: boolean
+  readonly severity: ValidationSeverity
+  readonly inputCase: (typeof FIELD_INPUT_CASES)[number]
+}): {
+  readonly blankPass: boolean
+  readonly requiredFail: boolean
+  readonly emitted?: ValidationSeverity
+} {
+  const { kind, required, explicitBlankAllowed, severity, inputCase } = params
+  const issue = validateValue(
+    {
+      label: 'Qty',
+      kind,
+      required,
+      explicitBlankAllowed,
+      severity,
+      min: 10,
+      max: 100,
+      maxLength: 6,
+      pattern: '^[A-Z0-9]+$',
+    },
+    rawValueForFieldCase(kind, inputCase),
+  )
+  const isOptionalBlank =
+    kind !== 'switch' && !required && !explicitBlankAllowed && BLANK_FIELD_CASES.has(inputCase)
+  if (isOptionalBlank) {
+    expect(issue).toBeUndefined()
+  }
+  if (issue !== undefined) {
+    expect(issue.severity).toBe(severity)
+  }
+  const isEmptyNumber = kind === 'number' && inputCase === 'empty'
+  return {
+    blankPass: isEmptyNumber && isOptionalBlank,
+    requiredFail: isEmptyNumber && required && issue !== undefined,
+    ...(issue !== undefined ? { emitted: issue.severity } : {}),
+  }
+}
+
+describe('exhaustive decision tables & properties for field-rules and values', () => {
+  it('verifies optional-blank safety and warn/block severity lattice across all 256 field-rule combinations', () => {
+    const observations: ReturnType<typeof assertFieldRuleMatrixRow>[] = []
+
+    for (const kind of FIELD_KINDS) {
+      for (const required of [false, true]) {
+        for (const explicitBlankAllowed of [false, true]) {
+          for (const severity of ['block', 'warn'] as readonly ValidationSeverity[]) {
+            for (const inputCase of FIELD_INPUT_CASES) {
+              observations.push(
+                assertFieldRuleMatrixRow({
+                  kind,
+                  required,
+                  explicitBlankAllowed,
+                  severity,
+                  inputCase,
+                }),
+              )
+            }
+          }
+        }
+      }
+    }
+
+    expect(observations.filter((o) => o.blankPass).length).toBeGreaterThan(0)
+    expect(observations.filter((o) => o.requiredFail).length).toBeGreaterThan(0)
+    expect(observations.filter((o) => o.emitted === 'warn').length).toBeGreaterThan(0)
+    expect(observations.filter((o) => o.emitted === 'block').length).toBeGreaterThan(0)
+  })
+
+  it('property: numeric range warn rules pass optional blank and in-range values and warn outside bounds', () => {
+    fc.assert(
+      fc.property(
+        fc.integer({ min: -50, max: 50 }),
+        fc.integer({ min: 1, max: 50 }),
+        fc.integer({ min: 1, max: 10 }),
+        fc.integer({ min: 1, max: 10 }),
+        fc.double({ min: 0, max: 1, noNaN: true }),
+        (min, span, underOffset, overOffset, ratio) => {
+          const max = min + span
+          const inside = Math.min(max, Math.max(min, Math.round(min + span * ratio)))
+          const rule = {
+            label: 'Qty',
+            kind: 'number' as const,
+            min,
+            max,
+            severity: 'warn' as const,
+          }
+          expect(validateValue(rule, '')).toBeUndefined()
+          expect(validateValue(rule, inside)).toBeUndefined()
+          expect(validateValue(rule, min - underOffset)?.severity).toBe('warn')
+          expect(validateValue(rule, max + overOffset)?.severity).toBe('warn')
+        },
+      ),
+      { numRuns: 80, seed: 2026 },
+    )
+  })
+
+  it('verifies strict disjointness of blank, number(0), strict, formatted, and invalid partitions across all 40 cases', () => {
+    let blankHits = 0
+    let zeroHits = 0
+    let invalidHits = 0
+
+    for (const sample of VALUE_PARTITION_SAMPLES) {
+      for (const allowCurrencyAndCommas of [false, true]) {
+        const parsed = parseDecimal(sample.raw, { allowCurrencyAndCommas })
+        if (sample.inputClass === 'blank') {
+          expect(parsed).toEqual({ kind: 'blank' })
+          blankHits += 1
+        } else if (sample.inputClass === 'zero') {
+          expect(parsed.kind).toBe('number')
+          expect(parsed.kind === 'number' && parsed.value === 0).toBe(true)
+          zeroHits += 1
+        } else if (sample.inputClass === 'strict-number') {
+          expect(parsed.kind).toBe('number')
+        } else if (sample.inputClass === 'formatted-currency') {
+          expect(parsed.kind).toBe(allowCurrencyAndCommas ? 'number' : 'invalid')
+          if (!allowCurrencyAndCommas) {
+            invalidHits += 1
+          }
+        } else {
+          expect(parsed).toEqual({ kind: 'invalid' })
+          invalidHits += 1
+        }
+      }
+    }
+
+    expect(blankHits).toBeGreaterThan(0)
+    expect(zeroHits).toBeGreaterThan(0)
+    expect(invalidHits).toBeGreaterThan(0)
+  })
+
+  it('property: aggregate skips blanks/invalids and decimal helpers remain exact with div-by-zero returning undefined', () => {
+    fc.assert(
+      fc.property(
+        fc.integer({ min: -20, max: 0 }),
+        fc.integer({ min: 1, max: 25 }),
+        fc.integer({ min: 1, max: 25 }),
+        (a, b, cStep) => {
+          const c = b + cStep
+          const list = [{ q: '' }, { q: a }, { q: '  ' }, { q: b }, { q: 'bad' }, { q: c }]
+          expect(aggregate(list, 'count')).toBe(6)
+          expect(aggregate(list, 'sum', (r) => r.q)).toBe(a + b + c)
+          expect(aggregate(list, 'min', (r) => r.q)).toBe(a)
+          expect(aggregate(list, 'max', (r) => r.q)).toBe(c)
+          const expectedAvg = Math.round(((a + b + c) / 3) * 1e10) / 1e10
+          expect(aggregate(list, 'avg', (r) => r.q)).toBe(expectedAvg)
+          expect(decimalAdd(a, b)).toBe(a + b)
+          expect(decimalSub(c, a)).toBe(c - a)
+          expect(decimalDiv(a, 0)).toBeUndefined()
+          expect(decimalDiv(a * b, b)).toBe(a)
+        },
+      ),
+      { numRuns: 80, seed: 2026 },
+    )
   })
 })

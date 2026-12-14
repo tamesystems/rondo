@@ -1,7 +1,9 @@
 import {
   classifyMutationOutcome,
+  classifyOutcome,
   classifyReadOutcome,
   type JdeMutationOutcomeStatus,
+  type JdeOperationEffect,
 } from '@tamesystems/jde-wire'
 import * as fc from 'fast-check'
 import { describe, expect, it } from 'vite-plus/test'
@@ -224,5 +226,91 @@ describe('classifyJdeOutcome and classifyJdeMutationOutcome safety & parity inva
       }),
       { numRuns: 80, seed: 46 },
     )
+  })
+})
+
+const PARITY_ENVELOPE_SHAPES = [
+  'empty',
+  'bare-message',
+  'unrecognized',
+  'explicit-success',
+  'sr1-form-ack',
+  'root-form-ack',
+  'root-form-ack-with-success',
+] as const
+
+function buildParityMatrixReply(
+  shape: (typeof PARITY_ENVELOPE_SHAPES)[number],
+  hasError: boolean,
+  hasWarning: boolean,
+  isExpired: boolean,
+  isTruncated: boolean,
+): Record<string, unknown> {
+  const baseByShape: Readonly<
+    Record<(typeof PARITY_ENVELOPE_SHAPES)[number], Record<string, unknown>>
+  > = {
+    empty: {},
+    'bare-message': { message: 'Info note' },
+    unrecognized: { foo: 1 },
+    'explicit-success': { jde__status: 'SUCCESS' },
+    'sr1-form-ack': { ServiceRequest1: { forms: [{ fs_P4114_W4114A: { errors: [] } }] } },
+    'root-form-ack': { forms: [{ fs_P4114_W4114A: { errors: [] } }] },
+    'root-form-ack-with-success': {
+      jde__status: 'SUCCESS',
+      forms: [{ fs_P4114_W4114A: { errors: [] } }],
+    },
+  }
+  const reply: Record<string, unknown> = { ...baseByShape[shape] }
+  if (hasError) {
+    reply['errors'] = ['Business error']
+  }
+  if (hasWarning) {
+    reply['warnings'] = ['Business warning']
+  }
+  if (isExpired) {
+    reply['message'] = 'JAS session is invalid'
+  }
+  if (isTruncated) {
+    reply['moreRecords'] = true
+  }
+  return reply
+}
+
+describe('exhaustive 224-row parity decision table', () => {
+  it('rondo-stacks preserves 1:1 outcome parity with @tamesystems/jde-wire', () => {
+    const effects: readonly JdeOperationEffect[] = ['read', 'mutation']
+    const counts = new Map<JdeOutcomeStatus, number>()
+
+    for (const effect of effects) {
+      for (const shape of PARITY_ENVELOPE_SHAPES) {
+        for (const hasError of [false, true]) {
+          for (const hasWarning of [false, true]) {
+            for (const isExpired of [false, true]) {
+              for (const isTruncated of [false, true]) {
+                const reply = buildParityMatrixReply(
+                  shape,
+                  hasError,
+                  hasWarning,
+                  isExpired,
+                  isTruncated,
+                )
+                const expected = mapExpectedWireOutcome(classifyOutcome(reply, effect).outcome)
+                const actual = (
+                  effect === 'mutation'
+                    ? classifyJdeMutationOutcome(reply)
+                    : classifyJdeOutcome(reply)
+                ).status
+                expect(actual).toBe(expected)
+                counts.set(actual, (counts.get(actual) ?? 0) + 1)
+              }
+            }
+          }
+        }
+      }
+    }
+
+    expect(counts.get('success')).toBeGreaterThan(0)
+    expect(counts.get('failure')).toBeGreaterThan(0)
+    expect(counts.get('unknown')).toBeGreaterThan(0)
   })
 })

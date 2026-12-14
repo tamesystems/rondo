@@ -1,14 +1,17 @@
+import fc from 'fast-check'
 import { describe, expect, it } from 'vite-plus/test'
 
 import { AttemptConflictError, CheckpointWriteError } from './errors.ts'
 import {
   assertCanClearRecord,
   assertValidScopeKey,
+  computeClaimRecord,
+  computeSettledRecord,
   KeyedMutex,
   serializeCheckedRecord,
   utf8ByteLength,
 } from './internal-utils.ts'
-import type { JournalRecord, JournalRecordStatus } from './types.ts'
+import type { EffectOutcome, JournalRecord, JournalRecordStatus } from './types.ts'
 
 function makeClearTestRecord(
   status: 'none' | JournalRecordStatus,
@@ -138,6 +141,12 @@ describe('durable-effects internal-utils exact boundaries', () => {
     expect(() => assertCanClearRecord('scope:clear', quarantined, 'rev-1')).toThrow(
       AttemptConflictError,
     )
+    const cases: {
+      readonly status: 'none' | JournalRecordStatus
+      readonly revMatch: boolean
+      readonly allowQuarantined: boolean
+      readonly allowed: boolean
+    }[] = []
     for (const status of statuses) {
       const existing = makeClearTestRecord(status)
       for (const revMatch of [false, true]) {
@@ -145,13 +154,175 @@ describe('durable-effects internal-utils exact boundaries', () => {
         for (const allowQuarantined of [false, true]) {
           const run = () =>
             assertCanClearRecord('scope:clear', existing, expectedRevision, allowQuarantined)
-          if (shouldAllowClear(status, revMatch, allowQuarantined)) {
+          const allowed = shouldAllowClear(status, revMatch, allowQuarantined)
+          if (allowed) {
             expect(run).not.toThrow()
           } else {
             expect(run).toThrow(AttemptConflictError)
           }
+          cases.push({ status, revMatch, allowQuarantined, allowed })
         }
       }
     }
+    expect(
+      cases.filter((c) => c.allowed && (c.status === 'confirmed' || c.status === 'rejected'))
+        .length,
+    ).toBeGreaterThan(0)
+    expect(
+      cases.filter(
+        (c) =>
+          !c.allowed &&
+          (c.status === 'pending' || c.status === 'uncertain') &&
+          c.revMatch &&
+          c.allowQuarantined,
+      ).length,
+    ).toBeGreaterThan(0)
+    expect(
+      cases.filter(
+        (c) => !c.allowed && c.status === 'quarantined' && c.revMatch && !c.allowQuarantined,
+      ).length,
+    ).toBeGreaterThan(0)
+    expect(
+      cases.filter((c) => c.allowed && c.status === 'quarantined' && c.allowQuarantined).length,
+    ).toBeGreaterThan(0)
+  })
+
+  it('exhaustive decision table: computeClaimRecord blocks pending/uncertain/quarantined or mismatched expectedRevision', () => {
+    const statuses: readonly ('none' | JournalRecordStatus)[] = [
+      'none',
+      'pending',
+      'uncertain',
+      'quarantined',
+      'confirmed',
+      'rejected',
+    ]
+    const revModes = ['omitted', 'match', 'mismatch'] as const
+    let allowedCount = 0
+    let blockedByActiveStatus = 0
+
+    for (const status of statuses) {
+      const existing = makeClearTestRecord(status)
+      const isBlocking = status === 'pending' || status === 'uncertain' || status === 'quarantined'
+      for (const revMode of revModes) {
+        let expectedRevision: string | undefined
+        if (revMode === 'match') {
+          expectedRevision = 'rev-1'
+        } else if (revMode === 'mismatch') {
+          expectedRevision = 'rev-stale'
+        }
+        const revOk = revMode === 'omitted' || (revMode === 'match' && existing !== null)
+        const shouldAllow = !isBlocking && revOk
+        const run = () =>
+          computeClaimRecord(existing, {
+            scopeKey: 'scope:clear',
+            attemptId: 'att-2',
+            expectedRevision,
+            nextRevision: 'rev-2',
+            stepIndex: 0,
+            steps: [],
+            payload: { qty: 2 },
+            nowMs: 2000,
+          })
+        if (shouldAllow) {
+          const next = run()
+          expect(next.status).toBe('pending')
+          expect(next.revision).toBe('rev-2')
+          allowedCount += 1
+        } else {
+          expect(run).toThrow(AttemptConflictError)
+          if (isBlocking) {
+            blockedByActiveStatus += 1
+          }
+        }
+      }
+    }
+    expect(allowedCount).toBeGreaterThan(0)
+    expect(blockedByActiveStatus).toBeGreaterThan(0)
+
+    // Negative control: a broken claim guard that lets 'quarantined' slip through must violate the invariant.
+    const brokenClaimAllows = (status: 'none' | JournalRecordStatus) => status !== 'pending'
+    const violations = statuses.filter(
+      (status) =>
+        (status === 'pending' || status === 'uncertain' || status === 'quarantined') &&
+        brokenClaimAllows(status),
+    )
+    expect(violations).toEqual(['uncertain', 'quarantined'])
+  })
+
+  it('exhaustive decision table: computeSettledRecord rejects absent, quarantined, wrong attemptId, or stale revision', () => {
+    const statuses: readonly ('none' | JournalRecordStatus)[] = [
+      'none',
+      'pending',
+      'uncertain',
+      'quarantined',
+      'confirmed',
+      'rejected',
+    ]
+    const targets: readonly EffectOutcome[] = ['confirmed', 'rejected', 'uncertain']
+    let allowedCount = 0
+    let quarantinedBlocked = 0
+
+    for (const status of statuses) {
+      const existing = makeClearTestRecord(status)
+      for (const attemptMatch of [false, true]) {
+        for (const revMatch of [false, true]) {
+          for (const targetStatus of targets) {
+            const invalid =
+              status === 'none' || status === 'quarantined' || !attemptMatch || !revMatch
+            const run = () =>
+              computeSettledRecord(existing, {
+                scopeKey: 'scope:clear',
+                attemptId: attemptMatch ? 'att-1' : 'att-wrong',
+                expectedRevision: revMatch ? 'rev-1' : 'rev-stale',
+                nextRevision: 'rev-2',
+                status: targetStatus,
+                nowMs: 2000,
+              })
+            if (invalid) {
+              expect(run).toThrow(AttemptConflictError)
+              if (status === 'quarantined' && attemptMatch && revMatch) {
+                quarantinedBlocked += 1
+              }
+            } else {
+              const settled = run()
+              expect(settled.status).toBe(targetStatus)
+              expect(settled.revision).toBe('rev-2')
+              allowedCount += 1
+            }
+          }
+        }
+      }
+    }
+    expect(allowedCount).toBeGreaterThan(0)
+    expect(quarantinedBlocked).toBeGreaterThan(0)
+  })
+
+  it('property: assertValidScopeKey accepts exact length bounds and rejects over-length or unpaired surrogates', () => {
+    fc.assert(
+      fc.property(fc.integer({ min: 16_380, max: 16_384 }), (len) => {
+        expect(() => assertValidScopeKey('a'.repeat(len))).not.toThrow()
+      }),
+      { numRuns: 10, seed: 2026 },
+    )
+    fc.assert(
+      fc.property(fc.integer({ min: 16_385, max: 16_420 }), (len) => {
+        expect(() => assertValidScopeKey('a'.repeat(len))).toThrow(CheckpointWriteError)
+      }),
+      { numRuns: 20, seed: 2026 },
+    )
+    fc.assert(
+      fc.property(
+        fc.string({ maxLength: 16 }),
+        fc.string({ maxLength: 16 }),
+        fc.constantFrom('\uD800', '\uDBFF', '\uDC00', '\uDFFF'),
+        (prefix, suffix, loneSurrogate) => {
+          const candidate = `${prefix}${loneSurrogate}${suffix}`
+          if (!candidate.isWellFormed()) {
+            expect(() => assertValidScopeKey(candidate)).toThrow(CheckpointWriteError)
+          }
+        },
+      ),
+      { numRuns: 60, seed: 2026 },
+    )
   })
 })

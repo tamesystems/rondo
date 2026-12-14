@@ -135,6 +135,7 @@ describe('honest verdict separation and clean-suite preflight', () => {
     expect(summary.total).toBe(3)
     expect(survivors).toHaveLength(1)
     expect(crashes).toHaveLength(1)
+    expect('equivalentWithProof' in summary).toBe(false)
   })
 
   it('aborts clean-suite preflight when the unmutated suite fails or crashes', async () => {

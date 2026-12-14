@@ -65,8 +65,7 @@
     "theme:audit": "kento audit",
     "theme:check": "kento check && kento lint && kento test && kento build --check && kento audit",
     "theme:generate": "kento build",
-    "verify": "vp check && pnpm run theme:check && pnpm run check:jde-drift && pnpm run check:statecharts && pnpm run verify:z3 && pnpm run ecosystem:build && pnpm run ecosystem:api && vp test run",
-    "verify:z3": "node scripts/z3-verify.ts",
+    "verify": "vp check && pnpm run theme:check && pnpm run check:jde-drift && pnpm run check:statecharts && pnpm run ecosystem:build && pnpm run ecosystem:api && vp test run",
     "web:build": "pnpm --filter @tamesystems/rondo-web build",
     "web:deploy": "pnpm --filter @tamesystems/rondo-web run deploy",
     "web:dev": "pnpm --filter @tamesystems/rondo-web dev",
@@ -88,7 +87,6 @@
     "vite-plus": "catalog:",
     "xlsx": "catalog:",
     "xstate": "catalog:",
-    "z3-solver": "^5.5.0",
     "zod": "^4.6.7"
   },
   "engines": {
