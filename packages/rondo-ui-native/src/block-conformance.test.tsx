@@ -51,6 +51,24 @@ function loadBlockCases(): readonly BlockCase[] {
     })
 }
 
+function blockKindFilter(): string | undefined {
+  const env = (
+    globalThis as {
+      readonly process?: { readonly env?: Readonly<Record<string, string | undefined>> }
+    }
+  ).process?.env
+  return env?.['RONDO_BLOCK_KIND']?.trim()
+}
+
+function loadBlockCasesForKind(): readonly BlockCase[] {
+  const cases = loadBlockCases()
+  const kind = blockKindFilter()
+  if (kind === undefined || kind === '') {
+    return cases
+  }
+  return cases.filter((entry) => entry.kind === kind)
+}
+
 function checkOutput(kase: BlockCase, output: string): readonly string[] {
   const failures: string[] = []
   for (const text of kase.expected.mustAppear) {
@@ -155,14 +173,14 @@ async function renderNativeCaseText(
 
 describe('R11.8 block conformance on native', () => {
   it('renders every case with the handwritten expected visible output', async () => {
-    for (const kase of loadBlockCases()) {
+    for (const kase of loadBlockCasesForKind()) {
       const output = await renderNativeCaseText(kase)
       expect(checkOutput(kase, output), `${kase.id} rendered: ${output}`).toEqual([])
     }
   })
 
   it('blank renderer control fails the kind case when its renderer returns null', async () => {
-    for (const kase of loadBlockCases()) {
+    for (const kase of loadBlockCasesForKind()) {
       const output = await renderNativeCaseText(kase, kase.kind)
       expect(output).toBe('')
       expect(checkOutput(kase, output).length, kase.id).toBeGreaterThan(0)

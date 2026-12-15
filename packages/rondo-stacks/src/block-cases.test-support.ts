@@ -201,6 +201,15 @@ export function loadBlockCases(directory = BLOCK_CASE_DIR): readonly BlockCase[]
   return result.cases
 }
 
+/** Loads all cases, or only one kind's cases when `pnpm block <kind>` sets its env filter. */
+export function loadBlockCasesForKind(kind?: string): readonly BlockCase[] {
+  const cases = loadBlockCases()
+  if (kind === undefined || kind === '') {
+    return cases
+  }
+  return cases.filter((entry) => entry.kind === kind)
+}
+
 /** Returns human-readable failures for one case's expected visible output. */
 export function checkBlockCaseOutput(kase: BlockCase, output: string): readonly string[] {
   const failures: string[] = []

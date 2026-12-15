@@ -11,6 +11,7 @@ import {
   CONFORMANCE_ROLES,
   CONFORMANCE_USER,
   loadBlockCases,
+  loadBlockCasesForKind,
   readRawBlockCaseFiles,
   type BlockCase,
   type RawBlockCaseFile,
@@ -69,6 +70,10 @@ function errorsFor(raw: unknown, fileName = 'banner-warning.json'): readonly str
     { fileName, raw: typeof raw === 'string' ? raw : JSON.stringify(raw) },
   ]
   return blockCaseErrors(files)
+}
+
+function selectedCases(): readonly BlockCase[] {
+  return loadBlockCasesForKind(process.env['RONDO_BLOCK_KIND']?.trim())
 }
 
 function bannerCase(): BlockCase {
@@ -153,14 +158,14 @@ describe('R11.8 block conformance inventory', () => {
 
 describe('R11.8 block conformance on web', () => {
   it('renders every case with the handwritten expected visible output', () => {
-    for (const kase of loadBlockCases()) {
+    for (const kase of selectedCases()) {
       const output = renderWebCaseText(kase)
       expect(checkBlockCaseOutput(kase, output), `${kase.id} rendered: ${output}`).toEqual([])
     }
   })
 
   it('blank renderer control fails the kind case when its renderer returns null', () => {
-    for (const kase of loadBlockCases()) {
+    for (const kase of selectedCases()) {
       const output = renderWebCaseText(kase, kase.kind)
       expect(output).toBe('')
       expect(checkBlockCaseOutput(kase, output).length, kase.id).toBeGreaterThan(0)
