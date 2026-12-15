@@ -4,6 +4,7 @@ import {
   type JournalRecord,
   type JournalRecordStatus,
   type JournalStore,
+  type KeyValueMutationOptions,
 } from '@tamesystems/durable-effects'
 import { describeError } from '@tamesystems/rondo-host'
 
@@ -59,11 +60,14 @@ export interface StackLockManager {
   ): Promise<T>
 }
 
+/** Optional write/delete modifiers (including explicit server lock fence) passed to `StackStorage`. */
+export type StackStorageMutationOptions = KeyValueMutationOptions
+
 /** Sync or async key-value storage (`sessionStorage` on web; SQLite/MMKV on Android). */
 export interface StackStorage {
   getItem(key: string): string | null | Promise<string | null>
-  setItem(key: string, value: string): void | Promise<void>
-  removeItem(key: string): void | Promise<void>
+  setItem(key: string, value: string, options?: StackStorageMutationOptions): void | Promise<void>
+  removeItem(key: string, options?: StackStorageMutationOptions): void | Promise<void>
   keys?(): readonly string[] | Promise<readonly string[]>
 }
 

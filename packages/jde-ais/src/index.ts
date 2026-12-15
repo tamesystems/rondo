@@ -61,8 +61,10 @@ export type {
   InputsPayload,
   NameValue,
   OrchestrationClient,
+  OrchestrationDispatchOptions,
   OrchestrationFileOptions,
   OrchestrationPayload,
+  TransportLockFence,
   UdoAuthority,
 } from './orchestration.ts'
 export { createLatestTracker, createResourceCache } from './resource-cache.ts'

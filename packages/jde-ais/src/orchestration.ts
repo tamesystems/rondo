@@ -36,11 +36,38 @@ export interface AISBinaryDownloadResult {
 }
 
 /**
+ * Explicit backend lock/lease fencing handle forwarded on fenced transport writes
+ * (such as Ignition Gateway AIS proxy invokes).
+ *
+ * @public
+ */
+export interface TransportLockFence {
+  readonly lockName: string
+  readonly ownerId: string
+  readonly fenceToken: string
+  readonly signal?: { readonly aborted: boolean; readonly reason?: unknown } | undefined
+}
+
+/**
+ * Transport-handoff dispatch options passed on durable write calls so the transport prepares
+ * credentials, multipart uploads, and request payloads FIRST, then synchronously invokes
+ * `beforeSend` immediately before handing the request to `fetch` or the host bridge.
+ *
+ * @public
+ */
+export interface OrchestrationDispatchOptions {
+  /** Synchronous final authority check & single-use permit consumption run immediately before transport handoff. */
+  readonly beforeSend?: (() => void) | undefined
+  /** Explicit server-side lock lease fencing token bound to this specific attempt. */
+  readonly fence?: TransportLockFence | undefined
+}
+
+/**
  * Options for `OrchestrationClient.callAISService`.
  *
  * @public
  */
-export interface AISServiceOptions {
+export interface AISServiceOptions extends OrchestrationDispatchOptions {
   readonly version?: string | undefined
   readonly method?: 'GET' | 'POST' | undefined
   readonly path?: readonly string[] | undefined
@@ -57,7 +84,7 @@ export interface AISServiceOptions {
  *
  * @public
  */
-export interface OrchestrationFileOptions {
+export interface OrchestrationFileOptions extends OrchestrationDispatchOptions {
   readonly isDownload?: boolean | undefined
 }
 
@@ -68,7 +95,16 @@ export interface OrchestrationFileOptions {
  * @public
  */
 export interface OrchestrationClient {
-  invoke(orchestration: string, payload: OrchestrationPayload): Promise<unknown>
+  /**
+   * Set to `true` by transports that prepare credentials and request payloads before synchronously
+   * running `options.beforeSend()` immediately prior to the actual network or host handoff.
+   */
+  readonly supportsDispatchBarrier?: true | undefined
+  invoke(
+    orchestration: string,
+    payload: OrchestrationPayload,
+    options?: OrchestrationDispatchOptions,
+  ): Promise<unknown>
   /** Optional AIS service call (for example `/discover.ais`, `/dataservice.ais`). */
   callAISService?(service: string, payload: unknown, options?: AISServiceOptions): Promise<unknown>
   /** Optional orchestration discovery via `/discover.ais`. */

@@ -331,6 +331,7 @@ async function executeHttpRequest(
   const targetUrl = method === 'GET' ? appendQueryParams(url, collectQueryParams(payload)) : url
   const init = buildRequestInit(method, payload, controller.signal, options)
   const request = (async () => {
+    options?.beforeSend?.()
     let response: FetchResponseLike
     try {
       response = await fetcher(targetUrl, init)
@@ -376,9 +377,18 @@ export function createHttpOrchestrationClient(
   }
 
   return {
-    async invoke(orchestration, payload) {
+    supportsDispatchBarrier: true,
+    async invoke(orchestration, payload, dispatchOptions) {
       const url = buildOrchestrationUrl(base, orchestration, options.baseOrigin)
-      return executeHttpRequest(fetcher, url, 'POST', payload, orchestration, timeoutMs)
+      return executeHttpRequest(
+        fetcher,
+        url,
+        'POST',
+        payload,
+        orchestration,
+        timeoutMs,
+        dispatchOptions,
+      )
     },
     callAISService,
     async discover() {

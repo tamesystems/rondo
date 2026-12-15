@@ -105,6 +105,9 @@ export function canonicalJson(value: unknown): string;
 export function canSettleTransition(from: JournalRecordStatus, to: EffectOutcome): boolean;
 
 // @public
+export function checkClaimedAttemptAuthority(value: unknown): ClaimedAttemptAuthorityCheck;
+
+// @public
 export class CheckpointWriteError extends Error {
     constructor(message?: string, options?: CheckpointWriteErrorOptions);
     // (undocumented)
@@ -125,9 +128,20 @@ export interface CheckpointWriteErrorOptions {
 export interface ClaimedAttempt<Payload = unknown> extends JournalRecord<Payload, unknown> {
     // (undocumented)
     readonly __claimedAttemptBrand: "ClaimedAttempt";
+    readonly fence?: DispatchLockFence | undefined;
     // (undocumented)
     readonly status: "pending";
 }
+
+// @public
+export type ClaimedAttemptAuthorityCheck = {
+    readonly ok: true;
+} | {
+    readonly ok: false;
+    readonly reason: "invalid" | "lease-lost" | "aborted" | "not-admitted";
+    readonly detail: string;
+    readonly cause?: unknown;
+};
 
 // @public
 export interface ClaimRequest<Payload = unknown> {
@@ -178,6 +192,18 @@ export function decodeJournalRecord<Payload = unknown, Output = unknown>(scopeKe
 
 // @public
 export function deepFreezeValue<T>(value: T): T;
+
+// @public
+export interface DispatchLockFence {
+    // (undocumented)
+    readonly fenceToken: string;
+    // (undocumented)
+    readonly lockName: string;
+    // (undocumented)
+    readonly ownerId: string;
+    // (undocumented)
+    readonly signal?: EffectAbortSignal | undefined;
+}
 
 // @public
 export interface DispatchLockManagerLike {
@@ -313,6 +339,9 @@ export type EffectOutcome = "confirmed" | "rejected" | "uncertain";
 export function encodeJournalRecord(record: JournalRecord<unknown, unknown>): string;
 
 // @public
+export function extractDispatchLockFence(lock: unknown, fallbackLockName: string): DispatchLockFence | undefined;
+
+// @public
 export function fnv1aHex(input: string, seed?: number): string;
 
 // @public
@@ -344,7 +373,7 @@ export const JOURNAL_RECORD_VERSION: JournalRecordVersion;
 
 // @public
 export interface JournalDispatchOwnership {
-    hold<T>(key: string, work: (signal?: EffectAbortSignal) => Promise<T>): Promise<T>;
+    hold<T>(key: string, work: (signal?: EffectAbortSignal, fence?: DispatchLockFence) => Promise<T>): Promise<T>;
     isHeld(key: string): boolean | Promise<boolean>;
 }
 
@@ -435,6 +464,12 @@ export interface KeyValueLockManagerLike {
 }
 
 // @public
+export interface KeyValueMutationOptions {
+    // (undocumented)
+    readonly fence?: DispatchLockFence | undefined;
+}
+
+// @public
 export interface KeyValueStorageLike {
     // (undocumented)
     getItem(key: string): string | null | Promise<string | null>;
@@ -442,9 +477,9 @@ export interface KeyValueStorageLike {
     keys?(): readonly string[] | Promise<readonly string[]>;
     readonly length?: number | undefined;
     // (undocumented)
-    removeItem(key: string): void | Promise<void>;
+    removeItem(key: string, options?: KeyValueMutationOptions): void | Promise<void>;
     // (undocumented)
-    setItem(key: string, value: string): void | Promise<void>;
+    setItem(key: string, value: string, options?: KeyValueMutationOptions): void | Promise<void>;
 }
 
 // @public
@@ -478,6 +513,17 @@ export interface LockManagerDispatchOwnershipOptions {
     // (undocumented)
     readonly locks: () => DispatchLockManagerLike | undefined;
 }
+
+// @public
+export interface ParseWireJsonOptions {
+    // (undocumented)
+    readonly maxDepth?: number | undefined;
+    // (undocumented)
+    readonly maxNodes?: number | undefined;
+}
+
+// @public
+export function parseWireJsonValue(value: unknown, options?: ParseWireJsonOptions): WireJsonValue;
 
 // @public
 export class QuarantinedRecordError extends Error {
@@ -599,6 +645,7 @@ export function runDurableEffect<Payload = unknown, Output = unknown>(options: R
 
 // @public
 export interface RunDurableEffectOptions<Payload = unknown, Output = unknown> {
+    readonly admit?: (() => boolean) | undefined;
     // (undocumented)
     readonly allowBestEffortMutations?: boolean | undefined;
     // (undocumented)
@@ -673,6 +720,21 @@ export interface SubmitDurablyOptions<T, Signal extends EffectAbortSignal = Effe
 
 // @public
 export type TerminalRecordPolicy = "retain" | "release";
+
+// @public
+export type WireJsonArray = readonly WireJsonValue[];
+
+// @public
+export interface WireJsonObject {
+    // (undocumented)
+    readonly [key: string]: WireJsonValue;
+}
+
+// @public
+export type WireJsonPrimitive = string | number | boolean | null;
+
+// @public
+export type WireJsonValue = WireJsonPrimitive | WireJsonArray | WireJsonObject;
 
 // (No @packageDocumentation comment for this package)
 

@@ -4,8 +4,14 @@ export {
   deepFreezeValue,
   fnv1aHex,
   freezeCanonicalJson,
+  parseWireJsonValue,
   stableBytesDigest,
   stableHash64,
+  type ParseWireJsonOptions,
+  type WireJsonArray,
+  type WireJsonObject,
+  type WireJsonPrimitive,
+  type WireJsonValue,
 } from './canonical-json.ts'
 
 export {
@@ -53,7 +59,12 @@ export {
   type TerminalRecordPolicy,
 } from './kernel.ts'
 
-export { consumeClaimedAttempt, isClaimedAttempt } from './claimed-attempt.ts'
+export {
+  checkClaimedAttemptAuthority,
+  consumeClaimedAttempt,
+  isClaimedAttempt,
+  type ClaimedAttemptAuthorityCheck,
+} from './claimed-attempt.ts'
 
 export {
   JOURNAL_RECORD_VERSION,
@@ -65,6 +76,7 @@ export {
   type ClaimRequest,
   type ClaimedAttempt,
   type ClearRecordOptions,
+  type DispatchLockFence,
   type DurabilityTier,
   type EffectAbortSignal,
   type EffectOutcome,
@@ -89,6 +101,7 @@ export {
   createLayeredJournalStore,
   type KeyValueJournalStoreOptions,
   type KeyValueLockManagerLike,
+  type KeyValueMutationOptions,
   type KeyValueStorageLike,
   type LegacyJournalRecordDecoder,
 } from './kv-store.ts'
@@ -97,6 +110,7 @@ export {
   createInProcessDispatchOwnership,
   createLockManagerDispatchOwnership,
   dispatchOwnershipKey,
+  extractDispatchLockFence,
   type DispatchLockManagerLike,
   type LockManagerDispatchOwnershipOptions,
 } from './ownership.ts'

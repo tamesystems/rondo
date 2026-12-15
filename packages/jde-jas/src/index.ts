@@ -36,7 +36,9 @@ export type {
   InputsPayload,
   NameValue,
   OrchestrationClient,
+  OrchestrationDispatchOptions,
   OrchestrationFileOptions,
   OrchestrationPayload,
+  TransportLockFence,
   UdoAuthority,
 } from '@tamesystems/jde-ais'

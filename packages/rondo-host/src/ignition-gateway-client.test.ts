@@ -150,10 +150,9 @@ describe('createIgnitionGatewayClient', () => {
       stationKey: 'line-01',
       user: { userId: 'OP01' },
       fetch: mockFetch,
-      getActiveLockLease: () => activeLease,
     })
 
-    await e1.client.invoke('ORCH_WO', { wo: '100' })
+    await e1.client.invoke('ORCH_WO', { wo: '100' }, { fence: activeLease })
     expect(calls).toHaveLength(1)
     expect(calls[0]?.headers.get('X-E1-Lock-Name')).toBe('e1-stacks.dispatch.wo:att-1')
     expect(calls[0]?.headers.get('X-E1-Lock-Owner')).toBe('sess-1::nonce-1')
@@ -161,13 +160,17 @@ describe('createIgnitionGatewayClient', () => {
     expect(calls[0]?.body['lockFenceToken']).toBe('ft-abc-999')
 
     nextStatus = 409
-    const serverDenied = await e1.client.invoke('ORCH_WO', { wo: '100' }).catch((e: unknown) => e)
+    const serverDenied = await e1.client
+      .invoke('ORCH_WO', { wo: '100' }, { fence: activeLease })
+      .catch((e: unknown) => e)
     expect(isJdeError(serverDenied)).toBe(true)
     expect(isJdeError(serverDenied) && serverDenied.dispatch).toBe('not-sent')
     expect(isJdeError(serverDenied) && serverDenied.domainCode).toBe('LOCK_LOST')
 
     controller.abort(new Error('Renewal failed'))
-    const preSendDenied = await e1.client.invoke('ORCH_WO', { wo: '100' }).catch((e: unknown) => e)
+    const preSendDenied = await e1.client
+      .invoke('ORCH_WO', { wo: '100' }, { fence: activeLease })
+      .catch((e: unknown) => e)
     expect(isJdeError(preSendDenied)).toBe(true)
     expect(isJdeError(preSendDenied) && preSendDenied.dispatch).toBe('not-sent')
     expect(calls).toHaveLength(2)

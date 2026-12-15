@@ -184,7 +184,7 @@ describe('R6.4b: Intent-Bound Write Permit, Bulk Row Freeze & Unified ticket.env
     await runDurableEffect({
       store,
       scopeKey: 'r64b:mo-tampered',
-      payload: uploadIntent,
+      payload: { intent: uploadIntent },
       dispatch: async (attempt) => {
         const tampered = new Uint8Array([1, 2, 99, 4])
         await expect(
@@ -217,19 +217,25 @@ describe('R6.4b: Intent-Bound Write Permit, Bulk Row Freeze & Unified ticket.env
     })
     expect(serviceSpy).toHaveBeenCalledTimes(1)
 
-    // 3. invokeMutation rejects payload drift between claimed DurableWriteIntent and dispatched inputs!
+    // 3. invokeMutation rejects orchestration mismatch between claimed DurableWriteIntent and binding!
     const binding: MutationBinding = {
       name: 'ORCH_RELEASE',
       label: 'Release',
       mode: 'mutation',
       inputFormat: 'inputs',
     }
+    const otherBinding: MutationBinding = {
+      name: 'ORCH_OTHER',
+      label: 'Other',
+      mode: 'mutation',
+      inputFormat: 'inputs',
+    }
     await runDurableEffect({
       store,
       scopeKey: 'r64b:payload-drift',
-      payload: compileBindingWriteIntent(binding, { OrderNo: '1001' }),
+      payload: { intent: compileBindingWriteIntent(otherBinding, { OrderNo: '1001' }) },
       dispatch: async (attempt) => {
-        const drifted = await invokeMutation(e1, binding, { OrderNo: '9999' }, attempt)
+        const drifted = await invokeMutation(e1, binding, attempt)
         expect(drifted.kind).toBe('thrown')
         if (drifted.kind === 'thrown') {
           expect(drifted.error).toBeInstanceOf(JdeConfigurationError)
@@ -263,7 +269,7 @@ describe('R6.4b: Intent-Bound Write Permit, Bulk Row Freeze & Unified ticket.env
       await runDurableEffect({
         store,
         scopeKey: `r64b:pos-${i}`,
-        payload: intent,
+        payload: { intent },
         dispatch: async (attempt: ClaimedAttempt) => {
           const res = await executeIntent(attempt, {
             e1,

@@ -672,10 +672,8 @@ const CLASSIFIER_ALLOWED_FILES: ReadonlySet<string> = new Set([
 ])
 
 const DIRECT_CLIENT_INVOKE_ALLOWED_FILES: ReadonlySet<string> = new Set([
-  'packages/rondo-stacks/src/invoke-binding.ts',
   'packages/rondo-stacks/src/durable-write-capability.ts',
-  'packages/rondo-stacks/src/jde-catalog.ts',
-  'packages/rondo-stacks/src/jde-roles.ts',
+  'packages/rondo-stacks/src/transport-ports.ts',
 ])
 
 const THROWN_UNKNOWN_CHECK_ALLOWED_FILES: ReadonlySet<string> = new Set([
@@ -990,7 +988,7 @@ function checkClassificationAuthority(): string[] {
       allowClassifier: CLASSIFIER_ALLOWED_FILES.has(file),
       allowClientInvoke: DIRECT_CLIENT_INVOKE_ALLOWED_FILES.has(file),
       allowFormService:
-        file === 'packages/rondo-stacks/src/invoke-binding.ts' ||
+        file === 'packages/rondo-stacks/src/transport-ports.ts' ||
         file === 'packages/rondo-stacks/src/durable-write-capability.ts',
       allowUnknownInstanceof: THROWN_UNKNOWN_CHECK_ALLOWED_FILES.has(file),
     }
@@ -2269,6 +2267,48 @@ function checkR64cLegacyMigrationAndProtocolTrace(): string[] {
   return failures
 }
 
+function checkR64d0DispatchAuthorityAndPorts(): string[] {
+  const failures: string[] = []
+  const retiredLeaseSymbols = new Set(['getActiveLockLease', 'activeLeases'])
+  for (const file of [
+    'packages/rondo-ignition-web/src/runtime-env.ts',
+    'packages/rondo-host/src/ignition-gateway-client.ts',
+  ]) {
+    const declared = collectDeclaredNamesInAst(parseAstProgram(file))
+    for (const symbol of retiredLeaseSymbols) {
+      if (declared.has(symbol)) {
+        failures.push(
+          `${file}: ambient LIFO lease helper "${symbol}" is forbidden (thread explicit DispatchLockFence via ClaimedAttempt.fence / KeyValueMutationOptions.fence)`,
+        )
+      }
+    }
+  }
+  const invokeImports = collectProgramValueImports(
+    parseAstProgram('packages/rondo-stacks/src/invoke-binding.ts'),
+  )
+  if (invokeImports.get('@tamesystems/durable-effects')?.has('canonicalJson') === true) {
+    failures.push(
+      'packages/rondo-stacks/src/invoke-binding.ts: post-claim canonicalJson intent recompilation is forbidden (execute claimed intent directly via executeIntent)',
+    )
+  }
+  if (
+    invokeImports.get('./durable-write-capability.ts')?.has('extractClaimedWriteIntent') === true
+  ) {
+    failures.push(
+      'packages/rondo-stacks/src/invoke-binding.ts: post-claim extractClaimedWriteIntent comparison is forbidden (execute claimed intent directly via executeIntent)',
+    )
+  }
+  const catalogImports = collectProgramValueImports(
+    parseAstProgram('packages/rondo-stacks/src/jde-catalog.ts'),
+  )
+  if (catalogImports.get('./durable-write-capability.ts')?.has('executeIntent') !== true) {
+    failures.push(
+      'packages/rondo-stacks/src/jde-catalog.ts: publishJdeStackSpec/rollbackJdeStackVersion must route through executeIntent',
+    )
+  }
+  return failures
+}
+
 describe('architectural boundaries', () => {
   it('enforces Tier-0 AST purity and plain-text verifiability ledger integrity', () => {
     expect(checkVerifiabilityLedgers()).toEqual([])
@@ -2328,6 +2368,10 @@ describe('architectural boundaries', () => {
 
   it('enforces R6.4c single legacy-migration authority and single observed JSONL protocol trace stream', () => {
     expect(checkR64cLegacyMigrationAndProtocolTrace()).toEqual([])
+  })
+
+  it('enforces R6.4d-0 explicit lease threading, single executeIntent send authority, and durable catalog writes', () => {
+    expect(checkR64d0DispatchAuthorityAndPorts()).toEqual([])
   })
 
   it('keeps relative Markdown links pointing to existing files', () => {

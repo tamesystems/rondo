@@ -33,6 +33,7 @@ import {
   type EnterpriseOne,
   type EnterpriseUser,
   type OrchestrationClient,
+  type OrchestrationDispatchOptions,
   type OrchestrationFileOptions,
   type OrchestrationPayload,
 } from './orchestration.ts'
@@ -288,12 +289,19 @@ async function normalizeFileEntries(
 }
 
 interface RequestExecutor {
-  sendJson(url: string, method: 'GET' | 'POST', payload: unknown, label: string): Promise<unknown>
+  sendJson(
+    url: string,
+    method: 'GET' | 'POST',
+    payload: unknown,
+    label: string,
+    dispatchOptions?: OrchestrationDispatchOptions,
+  ): Promise<unknown>
   sendBinary(
     url: string,
     method: 'GET' | 'POST',
     payload: unknown,
     label: string,
+    dispatchOptions?: OrchestrationDispatchOptions,
   ): Promise<AISBinaryDownloadResult>
   sendMultipartParts(
     url: string,
@@ -301,12 +309,14 @@ interface RequestExecutor {
     payloadField: string,
     parts: readonly AISBinaryUploadPart[],
     label: string,
+    dispatchOptions?: OrchestrationDispatchOptions,
   ): Promise<unknown>
   sendFiles(
     url: string,
     payload: OrchestrationPayload,
     files: readonly (BinaryFileLike | AISBinaryUploadPart)[] | null,
     label: string,
+    dispatchOptions?: OrchestrationDispatchOptions,
   ): Promise<unknown>
 }
 
@@ -357,6 +367,7 @@ function createRequestExecutor(
           readonly init: FetchInitLike
         },
     parse: (response: FetchResponseLike) => Promise<T>,
+    dispatchOptions?: OrchestrationDispatchOptions,
   ): Promise<T> {
     const headers: Record<string, string> = { Accept: accept }
     if (auth.mode === 'bearer') {
@@ -365,6 +376,9 @@ function createRequestExecutor(
     const controller = createAbortController()
     const request = (async () => {
       const { url, init } = await buildInit(headers, controller.signal)
+      // Prepare credentials & multipart/JSON payload FIRST, then run final synchronous authority
+      // check and permit consumption immediately before handing off to `fetcher`.
+      dispatchOptions?.beforeSend?.()
       let response: FetchResponseLike
       try {
         response = await fetcher(url, init)
@@ -391,81 +405,97 @@ function createRequestExecutor(
           readonly url: string
           readonly init: FetchInitLike
         },
+    dispatchOptions?: OrchestrationDispatchOptions,
   ): Promise<unknown> {
-    return executeRawFetch(label, 'application/json', buildInit, (response) =>
-      handleHttpResponse(response, label, auth.mode, onSessionExpired),
+    return executeRawFetch(
+      label,
+      'application/json',
+      buildInit,
+      (response) => handleHttpResponse(response, label, auth.mode, onSessionExpired),
+      dispatchOptions,
     )
   }
 
   return {
-    sendJson(url, method, payload, label) {
-      return executeFetch(label, (headers, signal) =>
-        buildJsonOrGetInit(auth, url, method, payload, headers, signal),
+    sendJson(url, method, payload, label, dispatchOptions) {
+      return executeFetch(
+        label,
+        (headers, signal) => buildJsonOrGetInit(auth, url, method, payload, headers, signal),
+        dispatchOptions,
       )
     },
 
-    sendBinary(url, method, payload, label) {
+    sendBinary(url, method, payload, label, dispatchOptions) {
       return executeRawFetch(
         label,
         '*/*',
         (headers, signal) => buildJsonOrGetInit(auth, url, method, payload, headers, signal),
         (response) => handleBinaryHttpResponse(response, label, auth.mode, onSessionExpired),
+        dispatchOptions,
       )
     },
 
-    sendMultipartParts(url, payload, payloadField, parts, label) {
-      return executeFetch(label, (headers, signal) => {
-        const mapped: MultipartPartInput[] = parts.map((part) => ({
-          fieldName: part.fieldName ?? 'file',
-          fileName: part.fileName,
-          mimeType: part.mimeType,
-          bytes: part.bytes,
-        }))
-        const built = buildMultipartPayload(
-          payloadField,
-          JSON.stringify(attachAuthFields(payload, auth)),
-          mapped,
-        )
-        if (built.contentType !== undefined) {
-          headers['Content-Type'] = built.contentType
-        }
-        return {
-          url,
-          init: {
-            method: 'POST',
-            headers,
-            body: built.body,
-            cache: 'no-store',
-            credentials: 'omit',
-            signal,
-          },
-        }
-      })
+    sendMultipartParts(url, payload, payloadField, parts, label, dispatchOptions) {
+      return executeFetch(
+        label,
+        (headers, signal) => {
+          const mapped: MultipartPartInput[] = parts.map((part) => ({
+            fieldName: part.fieldName ?? 'file',
+            fileName: part.fileName,
+            mimeType: part.mimeType,
+            bytes: part.bytes,
+          }))
+          const built = buildMultipartPayload(
+            payloadField,
+            JSON.stringify(attachAuthFields(payload, auth)),
+            mapped,
+          )
+          if (built.contentType !== undefined) {
+            headers['Content-Type'] = built.contentType
+          }
+          return {
+            url,
+            init: {
+              method: 'POST',
+              headers,
+              body: built.body,
+              cache: 'no-store',
+              credentials: 'omit',
+              signal,
+            },
+          }
+        },
+        dispatchOptions,
+      )
     },
 
-    sendFiles(url, payload, files, label) {
-      return executeFetch(label, async (headers, signal) => {
-        const parts = await normalizeFileEntries(files)
-        const built = buildMultipartPayload(
-          'input',
-          JSON.stringify(attachAuthFields(payload, auth)),
-          parts,
-        )
-        if (built.contentType !== undefined) {
-          headers['Content-Type'] = built.contentType
-        }
-        return {
-          url,
-          init: {
-            method: 'POST',
-            headers,
-            body: built.body,
-            cache: 'no-store',
-            credentials: 'omit',
-            signal,
-          },
-        }
-      })
+    sendFiles(url, payload, files, label, dispatchOptions) {
+      return executeFetch(
+        label,
+        async (headers, signal) => {
+          const parts = await normalizeFileEntries(files)
+          const built = buildMultipartPayload(
+            'input',
+            JSON.stringify(attachAuthFields(payload, auth)),
+            parts,
+          )
+          if (built.contentType !== undefined) {
+            headers['Content-Type'] = built.contentType
+          }
+          return {
+            url,
+            init: {
+              method: 'POST',
+              headers,
+              body: built.body,
+              cache: 'no-store',
+              credentials: 'omit',
+              signal,
+            },
+          }
+        },
+        dispatchOptions,
+      )
     },
   }
 }
@@ -498,18 +528,20 @@ export function createAisRestClient(options: AisRestClientOptions): Orchestratio
         serviceOptions.payloadField ?? 'input',
         serviceOptions.files,
         service,
+        serviceOptions,
       )
     }
     if (serviceOptions?.responseType === 'binary') {
-      return exec.sendBinary(url, method, payload, service)
+      return exec.sendBinary(url, method, payload, service, serviceOptions)
     }
-    return exec.sendJson(url, method, payload, service)
+    return exec.sendJson(url, method, payload, service, serviceOptions)
   }
 
   return {
-    invoke(orchestration, payload) {
+    supportsDispatchBarrier: true,
+    invoke(orchestration, payload, dispatchOptions) {
       const url = buildAisOrchestrationUrl(endpoint, orchestration, orchVersion)
-      return exec.sendJson(url, 'POST', payload, orchestration)
+      return exec.sendJson(url, 'POST', payload, orchestration, dispatchOptions)
     },
     callAISService,
     async discover() {
@@ -524,9 +556,9 @@ export function createAisRestClient(options: AisRestClientOptions): Orchestratio
       )
       return parseCapabilitiesResponse(response)
     },
-    invokeWithFiles(orchestration, payload, files, _fileOptions?: OrchestrationFileOptions) {
+    invokeWithFiles(orchestration, payload, files, fileOptions?: OrchestrationFileOptions) {
       const url = buildAisOrchestrationUrl(endpoint, orchestration, orchVersion)
-      return exec.sendFiles(url, payload, files, orchestration)
+      return exec.sendFiles(url, payload, files, orchestration, fileOptions)
     },
   }
 }
@@ -580,8 +612,9 @@ export function observeEnterpriseOneExpiry(
   const capabilities = inner.capabilities?.bind(inner)
   const invokeWithFiles = inner.invokeWithFiles?.bind(inner)
   const client: OrchestrationClient = {
-    invoke: (orchestration, payload) =>
-      watchExpiry(() => inner.invoke(orchestration, payload), onExpired),
+    ...(inner.supportsDispatchBarrier === true ? { supportsDispatchBarrier: true as const } : {}),
+    invoke: (orchestration, payload, dispatchOptions) =>
+      watchExpiry(() => inner.invoke(orchestration, payload, dispatchOptions), onExpired),
     ...(callService !== undefined
       ? {
           callAISService: (service, payload, opts) =>

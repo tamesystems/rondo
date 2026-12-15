@@ -2,6 +2,7 @@ import { toInputs, type EnterpriseOne } from '@tamesystems/rondo-host'
 
 import { detectReplyShape } from './reply-inspect.ts'
 import type { StackSpec } from './spec.ts'
+import { toReadOnlyClient } from './transport-ports.ts'
 import { compileStackIR } from './stack-ir.ts'
 
 // Hydrates a signed-in user's effective JD Edwards roles from F95921 (Role Relationships)
@@ -107,7 +108,8 @@ export async function loadJdeUserRoles(
   }
   const orchName = options?.orchestrationName?.trim() || DEFAULT_USER_ROLES_ORCHESTRATION
   try {
-    const reply = await enterpriseOne.client.invoke(
+    const readClient = toReadOnlyClient(enterpriseOne.client)
+    const reply = await readClient.invokeReadOrchestration(
       orchName,
       toInputs({ USER: enterpriseOne.user.userId }),
     )

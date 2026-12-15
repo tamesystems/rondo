@@ -231,6 +231,8 @@ function invokeService(
   timeoutMs: number,
   options?: AISServiceOptions,
 ): Promise<unknown> {
+  // Run synchronous final dispatch authority check right before Classic Page host handoff.
+  options?.beforeSend?.()
   const call = new Promise<unknown>((resolve, reject) => {
     try {
       caller(
@@ -267,11 +269,14 @@ function buildFilesInvoker(
     files: readonly (BinaryFileLike | AISBinaryUploadPart)[] | null,
     options?: OrchestrationFileOptions,
   ) => {
+    const cloned = clonePayload(payload)
+    // Run synchronous final dispatch authority check right before Classic Page host handoff.
+    options?.beforeSend?.()
     const call = new Promise<unknown>((resolve, reject) => {
       try {
         fn.call(
           host.AISProxy,
-          clonePayload(payload),
+          cloned,
           files,
           options?.isDownload ?? false,
           orchestration,
@@ -349,12 +354,16 @@ export function connectHost(
   const invokeWithFiles = buildFilesInvoker(host, timeoutMs)
 
   const client: OrchestrationClient = {
-    invoke(orchestration, payload) {
+    supportsDispatchBarrier: true,
+    invoke(orchestration, payload, dispatchOptions) {
+      const cloned = clonePayload(payload)
+      // Run synchronous final dispatch authority check right before Classic Page host handoff.
+      dispatchOptions?.beforeSend?.()
       // The proxy's one known channel is this callback; E1AJAX has error paths that never fire it,
       // so silent failures settle through `withTimeout` as `OrchestrationTimeoutError`.
       const call = new Promise<unknown>((resolve, reject) => {
         try {
-          host.AISProxy.callOrchestration(orchestration, clonePayload(payload), (response) => {
+          host.AISProxy.callOrchestration(orchestration, cloned, (response) => {
             try {
               resolve(decodeHostResponse(host, orchestration, response))
             } catch (error: unknown) {

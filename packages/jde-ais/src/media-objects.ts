@@ -12,8 +12,10 @@ import {
   type AISBinaryUploadPart,
   type AISServiceOptions,
   type OrchestrationClient,
+  type OrchestrationDispatchOptions,
   type OrchestrationFileOptions,
   type OrchestrationPayload,
+  type TransportLockFence,
 } from './orchestration.ts'
 import {
   isPlainRecord,
@@ -256,12 +258,13 @@ export async function addMediaObjectText(
   moStructure: string,
   moKey: readonly string[],
   inputText: string,
+  dispatchOptions?: OrchestrationDispatchOptions,
 ): Promise<unknown> {
   const callService = requireAisService(client, 'Media Object Add Text')
   return callService(
     MEDIA_OBJECT_ADDTEXT_SERVICE,
     { ...buildMediaObjectPayload(moStructure, moKey), inputText },
-    { version: SERVICE_VERSION_2 },
+    { version: SERVICE_VERSION_2, ...(dispatchOptions !== undefined ? dispatchOptions : {}) },
   )
 }
 
@@ -274,6 +277,7 @@ export async function addMediaObjectText(
 export async function uploadMediaObjectFile(
   client: OrchestrationClient,
   request: MediaObjectUploadRequest,
+  dispatchOptions?: OrchestrationDispatchOptions,
 ): Promise<MediaObjectUploadResult> {
   const callService = requireAisService(client, 'Media Object Upload (/file/upload.ais)')
   const cleanFileName = request.fileName.trim() || 'attachment.jpg'
@@ -294,6 +298,7 @@ export async function uploadMediaObjectFile(
         bytes: request.bytes,
       },
     ],
+    ...(dispatchOptions !== undefined ? dispatchOptions : {}),
   })
   const classified = classifyMediaObjectUploadReply(reply)
   return {
@@ -379,6 +384,8 @@ export type {
   InputsPayload,
   NameValue,
   OrchestrationClient,
+  OrchestrationDispatchOptions,
   OrchestrationFileOptions,
   OrchestrationPayload,
+  TransportLockFence,
 }

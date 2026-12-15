@@ -187,6 +187,19 @@ export interface AttemptToken {
 }
 
 /**
+ * Explicit backend lock/lease fencing handle acquired by `JournalDispatchOwnership.hold`
+ * and threaded through `ClaimedAttempt.fence` to transport handoff.
+ *
+ * @public
+ */
+export interface DispatchLockFence {
+  readonly lockName: string
+  readonly ownerId: string
+  readonly fenceToken: string
+  readonly signal?: EffectAbortSignal | undefined
+}
+
+/**
  * Active durable attempt minted by `runDurableEffect` strictly AFTER acquiring dispatch ownership
  * and committing a `'pending'` checkpoint. Revoked automatically when dispatch ownership exits
  * or when consumed once by a permitted remote write capability.
@@ -195,6 +208,8 @@ export interface AttemptToken {
  */
 export interface ClaimedAttempt<Payload = unknown> extends JournalRecord<Payload, unknown> {
   readonly status: 'pending'
+  /** Explicit server/backend lock lease fencing handle bound to this attempt, if provided by ownership. */
+  readonly fence?: DispatchLockFence | undefined
   readonly __claimedAttemptBrand: 'ClaimedAttempt'
 }
 
@@ -224,10 +239,13 @@ export interface ClearRecordOptions {
 export interface JournalDispatchOwnership {
   /**
    * Holds exclusive active-dispatch ownership for `key` across `work`.
-   * Backends with renewable leases (such as Ignition Gateway locks) pass a live
-   * `EffectAbortSignal` that aborts immediately if lease renewal fails.
+   * Backends with renewable server leases (such as Ignition Gateway locks) pass a live
+   * `EffectAbortSignal` and explicit `DispatchLockFence` bound strictly to this held lock.
    */
-  hold<T>(key: string, work: (signal?: EffectAbortSignal) => Promise<T>): Promise<T>
+  hold<T>(
+    key: string,
+    work: (signal?: EffectAbortSignal, fence?: DispatchLockFence) => Promise<T>,
+  ): Promise<T>
   /** Returns true when `key` is actively held by any handle on the same backend. */
   isHeld(key: string): boolean | Promise<boolean>
 }

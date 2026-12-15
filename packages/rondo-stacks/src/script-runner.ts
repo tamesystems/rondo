@@ -192,9 +192,7 @@ async function invokeDurableScriptMutation(options: {
     env: bridge.env,
     beforeSend: bridge.beforeSend,
     send: async (attempt) => {
-      const invoked = await invokeMutation(bridge.enterpriseOne, binding, resolvedInputs, attempt, {
-        preparedPayload: payload,
-      })
+      const invoked = await invokeMutation(bridge.enterpriseOne, binding, attempt)
       if (invoked.kind === 'thrown') {
         throw invoked.error
       }

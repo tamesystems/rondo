@@ -3747,9 +3747,7 @@ export class StackSession {
       beforeSend: () => ticket.isCurrent(),
       send: (attempt) =>
         this.#withCloseGuard(true, async () => {
-          const invoked = await invokeMutation(e1, binding, unit.resolvedInputs, attempt, {
-            preparedPayload: unit.mappedPayload as ReturnType<typeof buildOrchestrationPayload>,
-          })
+          const invoked = await invokeMutation(e1, binding, attempt)
           if (invoked.kind === 'thrown') {
             throw invoked.error
           }

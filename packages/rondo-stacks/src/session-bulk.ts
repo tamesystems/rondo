@@ -302,7 +302,6 @@ async function dispatchDurableBulkRow(options: {
     failed,
   }
   const startedAt = host.env.now()
-  let abortedBeforeSend = false
   let capturedReply: unknown
   let hasReply = false
   try {
@@ -311,35 +310,14 @@ async function dispatchDurableBulkRow(options: {
       scopeKey,
       attemptId: createUniqueToken('bulk-row'),
       payload: ledgerPayload,
+      admit: () => ticket.isCurrent(),
       allowBestEffortMutations: host.env.mutationDurability === 'accept-best-effort',
       terminal: 'release',
       clock: host.env.now,
       createId: () => createUniqueToken('bl-rev'),
       isRejectedError: isThrownNotSentRejection,
-      dispatch: async (attempt, signal): Promise<DispatchResult<InvokeBindingReplied>> => {
-        if (signal?.aborted === true) {
-          abortedBeforeSend = true
-          return {
-            outcome: 'rejected',
-            dispatch: 'not-sent',
-            error: signal.reason,
-            message:
-              signal.reason instanceof Error
-                ? signal.reason.message
-                : 'Active lock lease aborted before sending.',
-          }
-        }
-        if (!ticket.isCurrent()) {
-          abortedBeforeSend = true
-          return {
-            outcome: 'rejected',
-            dispatch: 'not-sent',
-            message: 'Session changed before sending.',
-          }
-        }
-        const invoked = await invokeMutation(e1, binding, resolvedInputs, attempt, {
-          preparedPayload: payload,
-        })
+      dispatch: async (attempt): Promise<DispatchResult<InvokeBindingReplied>> => {
+        const invoked = await invokeMutation(e1, binding, attempt)
         if (invoked.kind === 'replied') {
           capturedReply = invoked.reply
           hasReply = true
@@ -348,6 +326,8 @@ async function dispatchDurableBulkRow(options: {
       },
     })
     const staleView = !ticket.isCurrent()
+    const abortedBeforeSend =
+      effectResult.outcome === 'rejected' && effectResult.dispatch === 'not-sent' && staleView
     if (!abortedBeforeSend) {
       ticket.commit(() => {
         if (hasReply) {

@@ -95,7 +95,8 @@ export function getJournalStoreConformanceCases(createStore: ConformanceStoreFac
 // @public
 export interface JournalDispatchOwnership {
     // Warning: (ae-forgotten-export) The symbol "EffectAbortSignal" needs to be exported by the entry point testing.d.mts
-    hold<T>(key: string, work: (signal?: EffectAbortSignal) => Promise<T>): Promise<T>;
+    // Warning: (ae-forgotten-export) The symbol "DispatchLockFence" needs to be exported by the entry point testing.d.mts
+    hold<T>(key: string, work: (signal?: EffectAbortSignal, fence?: DispatchLockFence) => Promise<T>): Promise<T>;
     isHeld(key: string): boolean | Promise<boolean>;
 }
 

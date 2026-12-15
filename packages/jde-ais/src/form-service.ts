@@ -4,8 +4,10 @@ import {
   type AISBinaryUploadPart,
   type AISServiceOptions,
   type OrchestrationClient,
+  type OrchestrationDispatchOptions,
   type OrchestrationFileOptions,
   type OrchestrationPayload,
+  type TransportLockFence,
 } from './orchestration.ts'
 import { firstDisplayString, isPlainRecord, readDisplayString } from './runtime.ts'
 import type {
@@ -231,6 +233,7 @@ export function parseAisFormServiceResponse(
 export async function callAisFormService(
   client: OrchestrationClient,
   request: AisFormServiceRequest,
+  dispatchOptions?: OrchestrationDispatchOptions,
 ): Promise<AisFormServiceResult> {
   const callService = requireAisService(client, 'Form Service (/formservice.ais)')
   const formName = request.formName.trim().toUpperCase()
@@ -244,7 +247,10 @@ export async function callAisFormService(
     ...(request.maxPageSize ? { maxPageSize: request.maxPageSize } : {}),
     ...(request.findOnEntry ? { findOnEntry: request.findOnEntry } : {}),
   }
-  const reply = await callService(FORM_SERVICE, payload, { version: SERVICE_VERSION_2 })
+  const reply = await callService(FORM_SERVICE, payload, {
+    version: SERVICE_VERSION_2,
+    ...(dispatchOptions !== undefined ? dispatchOptions : {}),
+  })
   return parseAisFormServiceResponse(reply, formName)
 }
 
@@ -260,6 +266,8 @@ export type {
   InputsPayload,
   NameValue,
   OrchestrationClient,
+  OrchestrationDispatchOptions,
   OrchestrationFileOptions,
   OrchestrationPayload,
+  TransportLockFence,
 }

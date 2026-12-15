@@ -15,8 +15,10 @@ import {
   type AISBinaryUploadPart,
   type AISServiceOptions,
   type OrchestrationClient,
+  type OrchestrationDispatchOptions,
   type OrchestrationFileOptions,
   type OrchestrationPayload,
+  type TransportLockFence,
 } from './orchestration.ts'
 import {
   firstDisplayString,
@@ -166,6 +168,7 @@ function classifyUbeStatusCode(code: string): UbeJobPhase {
 export async function submitUbeReport(
   client: OrchestrationClient,
   request: UbeSubmitRequest,
+  dispatchOptions?: OrchestrationDispatchOptions,
 ): Promise<UbeSubmitResult> {
   const callService = requireAisService(client, 'Report Execute (/report/execute.ais)')
   const reportName = request.reportName.trim().toUpperCase()
@@ -177,7 +180,10 @@ export async function submitUbeReport(
   if (request.processingOptions !== undefined) {
     payload['processingOptions'] = request.processingOptions
   }
-  const reply = await callService(REPORT_EXECUTE_SERVICE, payload, { version: SERVICE_VERSION_2 })
+  const reply = await callService(REPORT_EXECUTE_SERVICE, payload, {
+    version: SERVICE_VERSION_2,
+    ...(dispatchOptions !== undefined ? dispatchOptions : {}),
+  })
   const rec = isPlainRecord(reply) ? reply : undefined
   const jobNumber = firstDisplayString(rec, ['jobNumber', 'jobNbr', 'JCJOBNBR'])
   const executionServer = firstDisplayString(rec, ['executionServer', 'server', 'JCEXEHOST'])
@@ -287,6 +293,8 @@ export type {
   InputsPayload,
   NameValue,
   OrchestrationClient,
+  OrchestrationDispatchOptions,
   OrchestrationFileOptions,
   OrchestrationPayload,
+  TransportLockFence,
 }

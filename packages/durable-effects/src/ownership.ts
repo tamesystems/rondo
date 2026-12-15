@@ -1,5 +1,5 @@
 import { CheckpointWriteError } from './errors.ts'
-import type { EffectAbortSignal, JournalDispatchOwnership } from './types.ts'
+import type { DispatchLockFence, EffectAbortSignal, JournalDispatchOwnership } from './types.ts'
 
 function extractLockSignal(lock: unknown): EffectAbortSignal | undefined {
   if (typeof lock !== 'object' || lock === null || !('signal' in lock)) {
@@ -14,6 +14,43 @@ function extractLockSignal(lock: unknown): EffectAbortSignal | undefined {
     return candidate as EffectAbortSignal
   }
   return undefined
+}
+
+function readNonEmptyStringProp(obj: Record<string, unknown>, key: string): string | undefined {
+  const val = obj[key]
+  return typeof val === 'string' && val.trim() !== '' ? val.trim() : undefined
+}
+
+/**
+ * Extracts an explicit `DispatchLockFence` from a lock object returned by `LockManager.request`
+ * when the backend supplies server-fenced lease credentials (`ownerId` + `fenceToken`).
+ *
+ * @public
+ */
+export function extractDispatchLockFence(
+  lock: unknown,
+  fallbackLockName: string,
+): DispatchLockFence | undefined {
+  if (typeof lock !== 'object' || lock === null) {
+    return undefined
+  }
+  const rec = lock as Record<string, unknown>
+  const ownerId = readNonEmptyStringProp(rec, 'ownerId')
+  const fenceToken = readNonEmptyStringProp(rec, 'fenceToken')
+  if (ownerId === undefined || fenceToken === undefined) {
+    return undefined
+  }
+  const lockName =
+    readNonEmptyStringProp(rec, 'lockName') ??
+    readNonEmptyStringProp(rec, 'name') ??
+    fallbackLockName
+  const signal = extractLockSignal(lock)
+  return {
+    lockName,
+    ownerId,
+    fenceToken,
+    ...(signal !== undefined ? { signal } : {}),
+  }
 }
 
 /**
@@ -54,10 +91,13 @@ export function createInProcessDispatchOwnership(
 ): JournalDispatchOwnership {
   const active = backingCounts ?? new Map<string, number>()
   return {
-    async hold<T>(key: string, work: (signal?: EffectAbortSignal) => Promise<T>): Promise<T> {
+    async hold<T>(
+      key: string,
+      work: (signal?: EffectAbortSignal, fence?: DispatchLockFence) => Promise<T>,
+    ): Promise<T> {
       active.set(key, (active.get(key) ?? 0) + 1)
       try {
-        return await work(undefined)
+        return await work(undefined, undefined)
       } finally {
         const count = active.get(key) ?? 0
         if (count <= 1) {
@@ -103,22 +143,23 @@ export function createLockManagerDispatchOwnership(
   const handleLocal = createInProcessDispatchOwnership(handleCounts)
 
   return {
-    hold<T>(key: string, work: (signal?: EffectAbortSignal) => Promise<T>): Promise<T> {
+    hold<T>(
+      key: string,
+      work: (signal?: EffectAbortSignal, fence?: DispatchLockFence) => Promise<T>,
+    ): Promise<T> {
       const locks = options.locks()
       if (locks !== undefined) {
-        return locks.request(
-          `${options.lockPrefix}${key}`,
-          { mode: 'exclusive', ifAvailable: false },
-          async (lock) => {
-            if (lock === null || lock === undefined) {
-              throw new CheckpointWriteError(
-                `Exclusive dispatch ownership lock "${options.lockPrefix}${key}" was denied.`,
-              )
-            }
-            const lockSignal = extractLockSignal(lock)
-            return handleLocal.hold(key, () => work(lockSignal))
-          },
-        )
+        const lockName = `${options.lockPrefix}${key}`
+        return locks.request(lockName, { mode: 'exclusive', ifAvailable: false }, async (lock) => {
+          if (lock === null || lock === undefined) {
+            throw new CheckpointWriteError(
+              `Exclusive dispatch ownership lock "${lockName}" was denied.`,
+            )
+          }
+          const lockSignal = extractLockSignal(lock)
+          const lockFence = extractDispatchLockFence(lock, lockName)
+          return handleLocal.hold(key, () => work(lockSignal, lockFence))
+        })
       }
       const fallbackMap = options.fallbackCounts?.()
       if (fallbackMap !== undefined) {

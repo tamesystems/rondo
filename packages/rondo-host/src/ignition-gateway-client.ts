@@ -9,8 +9,10 @@ import {
   type EnterpriseOne,
   type EnterpriseUser,
   type OrchestrationClient,
+  type OrchestrationDispatchOptions,
   type OrchestrationFileOptions,
   type OrchestrationPayload,
+  type TransportLockFence,
 } from '@tamesystems/jde-ais'
 import { AisSessionExpiredError } from '@tamesystems/jde-ais/auth'
 import { JdeError } from '@tamesystems/jde-wire'
@@ -46,8 +48,6 @@ export interface IgnitionGatewayClientOptions {
   readonly fetch?: typeof fetch | undefined
   /** Called immediately when the Gateway returns HTTP 444 / 401 (`SESSION_EXPIRED`). */
   readonly onSessionExpired?: (() => void) | undefined
-  /** Optional provider returning the active Gateway lock lease to fence AIS dispatch server-side. */
-  readonly getActiveLockLease?: (() => IgnitionLockLease | undefined) | undefined
 }
 
 export interface IgnitionGatewayHealth {
@@ -150,7 +150,6 @@ interface GatewayPostConfig {
   readonly maxResponseChars: number
   readonly fetchFn: typeof fetch
   readonly onSessionExpired: (() => void) | undefined
-  readonly getActiveLockLease: (() => IgnitionLockLease | undefined) | undefined
 }
 
 async function fetchWithTimeout(
@@ -199,16 +198,9 @@ function buildGatewayHeaders(
   return headers
 }
 
-function readCheckedLease(
-  cfg: GatewayPostConfig,
-  includeLease: boolean,
-): IgnitionLockLease | undefined {
-  if (!includeLease) {
-    return undefined
-  }
-  const lease = cfg.getActiveLockLease?.()
+function assertExplicitLeaseAlive(lease: TransportLockFence | undefined): void {
   if (lease === undefined) {
-    return undefined
+    return
   }
   if (lease.signal?.aborted === true) {
     const detail =
@@ -222,12 +214,11 @@ function readCheckedLease(
       dispatch: 'not-sent',
     })
   }
-  return lease
 }
 
 function withLeaseFields(
   body: Readonly<Record<string, unknown>>,
-  lease: IgnitionLockLease | undefined,
+  lease: TransportLockFence | undefined,
 ): Record<string, unknown> {
   if (lease === undefined) {
     return { ...body }
@@ -245,9 +236,10 @@ async function postGatewayJson(
   subpath: string,
   body: Readonly<Record<string, unknown>>,
   label: string,
-  includeLease = false,
+  dispatchOptions?: OrchestrationDispatchOptions,
 ): Promise<unknown> {
-  const lease = readCheckedLease(cfg, includeLease)
+  const lease = dispatchOptions?.fence
+  assertExplicitLeaseAlive(lease)
   const payloadBody = withLeaseFields(body, lease)
   let lockLostMessage: string | undefined
   const interceptingFetch: typeof fetch = async (input, init) => {
@@ -281,6 +273,10 @@ async function postGatewayJson(
       maxResponseChars: cfg.maxResponseChars,
       fetch: interceptingFetch,
       onSessionExpired: cfg.onSessionExpired,
+      beforeSend: () => {
+        assertExplicitLeaseAlive(lease)
+        dispatchOptions?.beforeSend?.()
+      },
     })
   } catch (caught: unknown) {
     if (lockLostMessage !== undefined) {
@@ -361,7 +357,8 @@ async function postGatewayFiles(
   files: readonly (BinaryFileLike | AISBinaryUploadPart)[] | null,
   fileOptions?: OrchestrationFileOptions,
 ): Promise<unknown> {
-  const lease = readCheckedLease(cfg, true)
+  const lease = fileOptions?.fence
+  assertExplicitLeaseAlive(lease)
   const form = new FormData()
   form.append(
     'request',
@@ -381,6 +378,10 @@ async function postGatewayFiles(
   for (const file of files ?? []) {
     await appendUploadPart(form, file)
   }
+  // Prepare multipart body FIRST, then enforce explicit lease liveness & dispatch permit
+  // consumption synchronously immediately before handing off to `fetchWithTimeout`.
+  assertExplicitLeaseAlive(lease)
+  fileOptions?.beforeSend?.()
   const response = await fetchWithTimeout(
     cfg.fetchFn,
     `${cfg.basePath}/ais/invoke-files`,
@@ -462,18 +463,22 @@ export function createIgnitionGatewayClient(
     maxResponseChars: options.maxResponseChars ?? RESPONSE_CHARS_MAX,
     fetchFn,
     onSessionExpired: options.onSessionExpired,
-    getActiveLockLease: options.getActiveLockLease,
   }
   let currentUser: EnterpriseUser = { ...options.user }
 
   const client: OrchestrationClient = {
-    invoke(name: string, payload: OrchestrationPayload): Promise<unknown> {
+    supportsDispatchBarrier: true,
+    invoke(
+      name: string,
+      payload: OrchestrationPayload,
+      dispatchOptions?: OrchestrationDispatchOptions,
+    ): Promise<unknown> {
       return postGatewayJson(
         cfg,
         '/ais/invoke',
         { kind: 'orchestration', connectionProfile, stationKey, name, payload },
         name,
-        true,
+        dispatchOptions,
       )
     },
     callAISService(
@@ -493,7 +498,7 @@ export function createIgnitionGatewayClient(
           version: serviceOptions?.version,
         },
         service,
-        true,
+        serviceOptions,
       )
     },
     invokeWithFiles(

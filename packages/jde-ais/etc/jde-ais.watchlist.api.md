@@ -26,8 +26,10 @@ export interface AisCapabilities {
     readonly keepJasSessionOpen?: boolean | undefined;
 }
 
+// Warning: (ae-forgotten-export) The symbol "OrchestrationDispatchOptions" needs to be exported by the entry point watchlist.d.mts
+//
 // @public
-export interface AISServiceOptions {
+export interface AISServiceOptions extends OrchestrationDispatchOptions {
     readonly files?: readonly AISBinaryUploadPart[] | undefined;
     // (undocumented)
     readonly method?: "GET" | "POST" | undefined;
@@ -177,12 +179,13 @@ export interface OrchestrationClient {
     capabilities?(): Promise<AisCapabilities>;
     discover?(): Promise<DiscoveredOrchestration[]>;
     // (undocumented)
-    invoke(orchestration: string, payload: OrchestrationPayload): Promise<unknown>;
+    invoke(orchestration: string, payload: OrchestrationPayload, options?: OrchestrationDispatchOptions): Promise<unknown>;
     invokeWithFiles?(orchestration: string, payload: OrchestrationPayload, files: readonly (BinaryFileLike | AISBinaryUploadPart)[] | null, options?: OrchestrationFileOptions): Promise<unknown>;
+    readonly supportsDispatchBarrier?: true | undefined;
 }
 
 // @public
-export interface OrchestrationFileOptions {
+export interface OrchestrationFileOptions extends OrchestrationDispatchOptions {
     // (undocumented)
     readonly isDownload?: boolean | undefined;
 }

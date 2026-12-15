@@ -1,5 +1,4 @@
 import type { ClaimedAttempt, EffectAbortSignal } from '@tamesystems/durable-effects'
-import { JdeConfigurationError } from '@tamesystems/jde-wire'
 import type { JdeOutcomeStatus } from './classify.ts'
 import type { DurableWriteIntent } from './durable-write-capability.ts'
 import type { MutationCheckpointPayload } from './mutation-checkpoint-journal.ts'
@@ -134,19 +133,8 @@ export async function dispatchGuardedJdeWrite<T>(
         unit,
         env: host.env,
         beforeSend: () => ticket.isCurrent(),
-        send: (attempt, signal) => {
-          if (signal?.aborted === true) {
-            throw new JdeConfigurationError(
-              signal.reason instanceof Error
-                ? signal.reason.message
-                : 'Active lock lease aborted before sending.',
-            )
-          }
-          if (!ticket.isCurrent()) {
-            throw new JdeConfigurationError('Session changed before sending.')
-          }
-          return host.withCloseGuard(true, () => options.invoke(attempt, ticket, signal))
-        },
+        send: (attempt, signal) =>
+          host.withCloseGuard(true, () => options.invoke(attempt, ticket, signal)),
         classify: options.classifyResult,
       })
 

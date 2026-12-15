@@ -8,11 +8,12 @@ import {
   isBlockingStatus,
   serializeCheckedRecord,
 } from './internal-utils.ts'
-import { createLockManagerDispatchOwnership } from './ownership.ts'
+import { createLockManagerDispatchOwnership, extractDispatchLockFence } from './ownership.ts'
 import {
   decodeJournalRecord,
   type ClaimRequest,
   type ClearRecordOptions,
+  type DispatchLockFence,
   type JournalRecord,
   type JournalStore,
   type SettleRequest,
@@ -22,6 +23,16 @@ const DEFAULT_LOCK_PREFIX = 'durable-effects.kv.'
 const KV_KEY_INDEX_SUFFIX = '__durable_effects_kv_keys__'
 
 /**
+ * Optional write/delete modifiers passed by `createKeyValueJournalStore` when the backing lock
+ * manager supplies an explicit server-fenced lock lease.
+ *
+ * @public
+ */
+export interface KeyValueMutationOptions {
+  readonly fence?: DispatchLockFence | undefined
+}
+
+/**
  * Minimal synchronous or asynchronous key-value storage port accepted by
  * `createKeyValueJournalStore`.
  *
@@ -29,8 +40,8 @@ const KV_KEY_INDEX_SUFFIX = '__durable_effects_kv_keys__'
  */
 export interface KeyValueStorageLike {
   getItem(key: string): string | null | Promise<string | null>
-  setItem(key: string, value: string): void | Promise<void>
-  removeItem(key: string): void | Promise<void>
+  setItem(key: string, value: string, options?: KeyValueMutationOptions): void | Promise<void>
+  removeItem(key: string, options?: KeyValueMutationOptions): void | Promise<void>
   /** Optional native key enumeration (used by `list(prefix)` when provided). */
   keys?(): readonly string[] | Promise<readonly string[]>
   /** Optional Web Storage (`sessionStorage`/`localStorage`) length property. */
@@ -146,9 +157,12 @@ async function writeRawToStorage(
   storage: KeyValueStorageLike,
   scopeKey: string,
   encoded: string,
+  fence?: DispatchLockFence,
 ): Promise<void> {
   try {
-    await storage.setItem(scopeKey, encoded)
+    await (fence !== undefined
+      ? storage.setItem(scopeKey, encoded, { fence })
+      : storage.setItem(scopeKey, encoded))
   } catch (cause: unknown) {
     throw new CheckpointWriteError(`Failed to write journal record for scope "${scopeKey}".`, {
       scopeKey,
@@ -157,9 +171,15 @@ async function writeRawToStorage(
   }
 }
 
-async function removeRawFromStorage(storage: KeyValueStorageLike, scopeKey: string): Promise<void> {
+async function removeRawFromStorage(
+  storage: KeyValueStorageLike,
+  scopeKey: string,
+  fence?: DispatchLockFence,
+): Promise<void> {
   try {
-    await storage.removeItem(scopeKey)
+    await (fence !== undefined
+      ? storage.removeItem(scopeKey, { fence })
+      : storage.removeItem(scopeKey))
   } catch (cause: unknown) {
     throw new CheckpointWriteError(`Failed to clear journal record for scope "${scopeKey}".`, {
       scopeKey,
@@ -248,6 +268,7 @@ async function updateFallbackKeyIndex(
   indexKey: string,
   scopeKey: string,
   action: 'add' | 'remove',
+  fence?: DispatchLockFence,
 ): Promise<void> {
   if (hasNativeKeyEnumeration(storage)) {
     return
@@ -268,9 +289,9 @@ async function updateFallbackKeyIndex(
     }
     const next = Array.from(set).sort()
     if (next.length === 0) {
-      await removeRawFromStorage(storage, indexKey)
+      await removeRawFromStorage(storage, indexKey, fence)
     } else {
-      await writeRawToStorage(storage, indexKey, JSON.stringify(next))
+      await writeRawToStorage(storage, indexKey, JSON.stringify(next), fence)
     }
   })
 }
@@ -299,25 +320,31 @@ export function createKeyValueJournalStore(options: KeyValueJournalStoreOptions)
 
   const runSerialized = <T>(
     scopeKey: string,
-    work: (storage: KeyValueStorageLike | undefined) => Promise<T>,
+    work: (
+      storage: KeyValueStorageLike | undefined,
+      fence: DispatchLockFence | undefined,
+    ) => Promise<T>,
   ): Promise<T> => {
     const initialStorage = resolveStorage(options.storage)
     const mutex = getMutexFor(initialStorage, fallbackMutex)
     return mutex.run(scopeKey, async () => {
       const locks = resolveLocks(options.locks)
-      const execute = (): Promise<T> => work(resolveStorage(options.storage))
+      const execute = (fence: DispatchLockFence | undefined): Promise<T> =>
+        work(resolveStorage(options.storage), fence)
       if (locks !== undefined) {
-        return locks.request(`${lockPrefix}${scopeKey}`, { ifAvailable: false }, async (lock) => {
+        const lockName = `${lockPrefix}${scopeKey}`
+        return locks.request(lockName, { ifAvailable: false }, async (lock) => {
           if (lock === null || lock === undefined) {
             throw new CheckpointWriteError(
               `Exclusive lock acquisition denied for scope "${scopeKey}".`,
               { scopeKey },
             )
           }
-          return execute()
+          const fence = extractDispatchLockFence(lock, lockName)
+          return execute(fence)
         })
       }
-      return execute()
+      return execute(undefined)
     })
   }
 
@@ -359,7 +386,7 @@ export function createKeyValueJournalStore(options: KeyValueJournalStoreOptions)
     claim<Payload = unknown, Output = unknown>(
       request: ClaimRequest<Payload>,
     ): Promise<JournalRecord<Payload, Output>> {
-      return runSerialized(request.scopeKey, async (storage) => {
+      return runSerialized(request.scopeKey, async (storage, fence) => {
         assertValidScopeKey(request.scopeKey)
         if (storage === undefined) {
           throw new CheckpointWriteError('No checkpoint storage configured.', {
@@ -370,13 +397,14 @@ export function createKeyValueJournalStore(options: KeyValueJournalStoreOptions)
         const existing = decodeStoredRecord(request.scopeKey, raw, legacyDecode)
         const next = computeClaimRecord<Payload, Output>(existing, request)
         const encoded = serializeCheckedRecord(request.scopeKey, next)
-        await writeRawToStorage(storage, request.scopeKey, encoded)
+        await writeRawToStorage(storage, request.scopeKey, encoded, fence)
         await updateFallbackKeyIndex(
           storage,
           getMutexFor(storage, fallbackMutex),
           indexKey,
           request.scopeKey,
           'add',
+          fence,
         )
         return next
       })
@@ -384,7 +412,7 @@ export function createKeyValueJournalStore(options: KeyValueJournalStoreOptions)
     settle<Payload = unknown, Output = unknown>(
       request: SettleRequest<Output>,
     ): Promise<JournalRecord<Payload, Output>> {
-      return runSerialized(request.scopeKey, async (storage) => {
+      return runSerialized(request.scopeKey, async (storage, fence) => {
         assertValidScopeKey(request.scopeKey)
         if (storage === undefined) {
           throw new CheckpointWriteError('No checkpoint storage configured.', {
@@ -395,7 +423,7 @@ export function createKeyValueJournalStore(options: KeyValueJournalStoreOptions)
         const existing = decodeStoredRecord(request.scopeKey, raw, legacyDecode)
         const next = computeSettledRecord<Payload, Output>(existing, request)
         const encoded = serializeCheckedRecord(request.scopeKey, next)
-        await writeRawToStorage(storage, request.scopeKey, encoded)
+        await writeRawToStorage(storage, request.scopeKey, encoded, fence)
         return next
       })
     },
@@ -404,7 +432,7 @@ export function createKeyValueJournalStore(options: KeyValueJournalStoreOptions)
       expectedRevision: string,
       clearOptions?: ClearRecordOptions,
     ): Promise<void> {
-      return runSerialized(scopeKey, async (storage) => {
+      return runSerialized(scopeKey, async (storage, fence) => {
         assertValidScopeKey(scopeKey)
         if (storage === undefined) {
           throw new CheckpointWriteError('No checkpoint storage configured.', { scopeKey })
@@ -417,13 +445,14 @@ export function createKeyValueJournalStore(options: KeyValueJournalStoreOptions)
           expectedRevision,
           clearOptions?.allowQuarantined === true,
         )
-        await removeRawFromStorage(storage, scopeKey)
+        await removeRawFromStorage(storage, scopeKey, fence)
         await updateFallbackKeyIndex(
           storage,
           getMutexFor(storage, fallbackMutex),
           indexKey,
           scopeKey,
           'remove',
+          fence,
         )
       })
     },

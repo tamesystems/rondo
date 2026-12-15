@@ -1,12 +1,10 @@
 import {
-  canonicalJson,
   isClaimedAttempt,
   type ClaimedAttempt,
   type DispatchResult,
 } from '@tamesystems/durable-effects'
 import { assertNever, classifyFormServiceReply, JdeConfigurationError } from '@tamesystems/jde-wire'
 import {
-  callAisFormService,
   SERVICE_VERSION_2,
   type AisFormServiceRequest,
   type AisFormServiceResult,
@@ -24,18 +22,18 @@ import {
   compileFormServiceWriteIntent,
   compileOrchestrationWriteIntent,
   executeIntent,
-  extractClaimedWriteIntent,
   type FormServiceWriteIntent,
   type OrchestrationWriteIntent,
 } from './durable-write-capability.ts'
 import { formatDisplayValue, readPath } from './eval.ts'
-import { AIS_DATA_SERVICE, buildDataServicePayload, buildOrchestrationPayload } from './payload.ts'
+import { buildDataServicePayload, buildOrchestrationPayload } from './payload.ts'
 import {
   validateBindingIntent,
   type MutationBinding,
   type OrchestrationBinding,
   type QueryBinding,
 } from './spec.ts'
+import { toReadOnlyClient, type ReadOnlyFormServiceRequest } from './transport-ports.ts'
 
 // Intent-typed invocation boundary for all `OrchestrationBinding` executions:
 // - `invokeQuery` requires a `QueryBinding` and rejects contradictory mutating Form Service
@@ -210,8 +208,9 @@ async function executeQueryFormServiceBinding(
   resolvedInputs: Readonly<Record<string, unknown>>,
 ): Promise<InvokeQueryResult> {
   try {
-    const request = buildFormServiceRequest(binding, resolvedInputs)
-    const parsed = await callAisFormService(e1.client, request)
+    const readClient = toReadOnlyClient(e1.client)
+    const request = buildFormServiceRequest(binding, resolvedInputs) as ReadOnlyFormServiceRequest
+    const parsed = await readClient.callReadFormService(request)
     const outcome = classifyFormServiceRawReply('query', parsed)
     const projected = projectFormServiceReply(parsed)
     return {
@@ -237,20 +236,9 @@ function sendQueryNonFormRequest(
   resolvedInputs: Readonly<Record<string, unknown>>,
   options?: InvokeBindingOptions,
 ): Promise<unknown> {
+  const readClient = toReadOnlyClient(e1.client)
   if (binding.dataService !== undefined) {
-    if (e1.client.callAISService === undefined) {
-      return Promise.reject(
-        new JdeConfigurationError(
-          "This EnterpriseOne session can't read tables directly. Connect AIS to load live rows.",
-          {
-            domainCode: 'ais_data_service_unavailable',
-            cause: 'AIS Data Service (/dataservice.ais) is not exposed in this environment.',
-          },
-        ),
-      )
-    }
-    return e1.client.callAISService(
-      AIS_DATA_SERVICE,
+    return readClient.callDataService(
       buildDataServicePayload(binding.dataService, resolvedInputs),
       { version: SERVICE_VERSION_2 },
     )
@@ -258,7 +246,7 @@ function sendQueryNonFormRequest(
   const payload =
     options?.preparedPayload ??
     buildOrchestrationPayload(binding, resolvedInputs, options?.repeatingRows)
-  return e1.client.invoke(binding.name, payload)
+  return readClient.invokeReadOrchestration(binding.name, payload)
 }
 
 async function executeValidatedQuery(
@@ -293,38 +281,15 @@ async function executeValidatedQuery(
 async function executeValidatedMutation(
   e1: EnterpriseOne,
   binding: MutationBinding,
-  resolvedInputs: Readonly<Record<string, unknown>>,
   attempt: ClaimedAttempt,
-  options?: InvokeBindingOptions,
 ): Promise<InvokeMutationResult> {
   try {
-    const expectedIntent = compileBindingWriteIntent(binding, resolvedInputs, options)
-    const claimedIntent = extractClaimedWriteIntent(attempt.payload)
-    if (claimedIntent === undefined) {
-      return rejectedNotSent(
-        'mutation',
-        `Refusing to invoke mutation "${binding.name}": ClaimedAttempt payload is missing a frozen DurableWriteIntent.`,
-      )
-    }
-    if (claimedIntent.kind !== expectedIntent.kind) {
-      return rejectedNotSent(
-        'mutation',
-        `Refusing to invoke mutation "${binding.name}": ClaimedAttempt is bound to "${claimedIntent.kind}", not "${expectedIntent.kind}".`,
-      )
-    }
-    if (claimedIntent.orchestration !== expectedIntent.orchestration) {
-      return rejectedNotSent(
-        'mutation',
-        `Refusing to invoke mutation "${binding.name}": ClaimedAttempt is bound to orchestration "${claimedIntent.orchestration}".`,
-      )
-    }
-    if (canonicalJson(claimedIntent) !== canonicalJson(expectedIntent)) {
-      return rejectedNotSent(
-        'mutation',
-        `Refusing to invoke mutation "${binding.name}": dispatched payload does not match claimed DurableWriteIntent.`,
-      )
-    }
-    const executed = await executeIntent(attempt, { e1, expectedKind: expectedIntent.kind })
+    const expectedKind = binding.formService !== undefined ? 'formService' : 'orchestration'
+    const executed = await executeIntent(attempt, {
+      e1,
+      expectedKind,
+      expectedOrchestration: binding.name,
+    })
     if (executed.kind === 'formService') {
       const outcome = classifyFormServiceRawReply('mutation', executed.result)
       const projected = projectFormServiceReply(executed.result)
@@ -394,17 +359,16 @@ export async function invokeQuery(
 }
 
 /**
- * Invokes a state-changing `MutationBinding` strictly under a live `ClaimedAttempt` whose frozen
- * `DurableWriteIntent` matches the binding and inputs, executing through `executeIntent` and
- * classifying the reply with positive-evidence mutation semantics.
- * Rejects unclaimed, forged, or mismatched attempts BEFORE touching any transport (`dispatch: 'not-sent'`).
+ * Invokes a state-changing `MutationBinding` strictly from the frozen `DurableWriteIntent`
+ * persisted on a live `ClaimedAttempt`, executing through `executeIntent` and classifying
+ * the reply with positive-evidence mutation semantics.
+ * Rejects unclaimed, forged, stale, or mismatched attempts BEFORE touching any transport
+ * (`dispatch: 'not-sent'`).
  */
 export async function invokeMutation(
   e1: EnterpriseOne,
   binding: MutationBinding,
-  resolvedInputs: Readonly<Record<string, unknown>>,
   attempt: ClaimedAttempt,
-  options?: InvokeBindingOptions,
 ): Promise<InvokeMutationResult> {
   const intentError = validateBindingIntent(binding)
   if (intentError !== undefined) {
@@ -422,7 +386,7 @@ export async function invokeMutation(
       `Refusing to invoke mutation "${binding.name}" without a verified ClaimedAttempt from runDurableEffect.`,
     )
   }
-  return executeValidatedMutation(e1, binding, resolvedInputs, attempt, options)
+  return executeValidatedMutation(e1, binding, attempt)
 }
 
 /** Converts an `InvokeBindingResult` into a `@tamesystems/durable-effects` `DispatchResult`. */

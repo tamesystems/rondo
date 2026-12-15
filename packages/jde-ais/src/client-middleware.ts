@@ -1,6 +1,7 @@
 import type {
   AISServiceOptions,
   OrchestrationClient,
+  OrchestrationDispatchOptions,
   OrchestrationPayload,
 } from './orchestration.ts'
 
@@ -38,9 +39,13 @@ export function wrapOrchestrationClient(
   const baseCallService = base.callAISService?.bind(base)
   return {
     ...base,
-    invoke(orchestration: string, payload: OrchestrationPayload): Promise<unknown> {
+    invoke(
+      orchestration: string,
+      payload: OrchestrationPayload,
+      options?: OrchestrationDispatchOptions,
+    ): Promise<unknown> {
       return interceptor({ kind: 'orchestration', target: orchestration, payload }, () =>
-        base.invoke(orchestration, payload),
+        base.invoke(orchestration, payload, options),
       )
     },
     ...(baseCallService !== undefined

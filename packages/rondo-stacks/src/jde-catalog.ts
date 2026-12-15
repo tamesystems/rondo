@@ -1,11 +1,26 @@
+import {
+  AttemptConflictError,
+  CheckpointWriteError,
+  DurabilityPolicyError,
+  runDurableEffect,
+  type JournalStore,
+} from '@tamesystems/durable-effects'
 import { toInputs, type OrchestrationClient } from '@tamesystems/rondo-host'
 
+import { createMemoryStackRuntimeEnv, type StackRuntimeEnv } from './bulk-recovery.ts'
 import {
   classifyJdeMutationOutcome,
   classifyJdeOutcome,
+  isThrownNotSentRejection,
   type JdeOutcomeStatus,
 } from './classify.ts'
+import { compileOrchestrationWriteIntent, executeIntent } from './durable-write-capability.ts'
 import { hasLintErrors, lintStackSpec } from './lint.ts'
+import {
+  createStackMutationJournalStore,
+  createUniqueToken,
+} from './mutation-checkpoint-journal.ts'
+import { effectScopeKey } from './scope-key.ts'
 import { type StackSpec } from './spec.ts'
 import {
   signStackSpecEnvelope,
@@ -13,18 +28,15 @@ import {
   type StackSigningConfig,
   type VerifyStackEnvelopeOptions,
 } from './spec-signing.ts'
+import { toReadOnlyClient, type ReadOnlyOrchestrationClient } from './transport-ports.ts'
 
-// Mode A zero-server JDE Stack catalog loader & Studio admin publisher.
+// Mode A zero-server JDE Stack catalog loader & durable Studio publisher.
 // EnterpriseOne discovery pattern:
-//   1. User roles browse (F95921)
-//   2. Role-scoped Stack list browse (F55 table)
-//   3. Media Object GetText returning a validated StackSpec JSON
-//
-// Explicit Guarantee 2 scope note: `publishJdeStackSpec` and `rollbackJdeStackVersion` are
-// Studio administrative catalog-authoring operations (idempotent versioned spec publishes taking
-// a raw `OrchestrationClient`, NOT operator shop-floor ERP transactions). They still enforce
-// preflight lint + positive-evidence `classifyJdeMutationOutcome` classification, and are
-// explicitly excluded from operator durable-journal claims.
+//   1. User roles browse (F95921) — read-only port
+//   2. Role-scoped Stack list browse (F55 table) — read-only port
+//   3. Media Object GetText returning a validated StackSpec JSON — read-only port
+//   4. `publishJdeStackSpec` and `rollbackJdeStackVersion` — durable claim-before-send writes
+//      dispatched strictly via `runDurableEffect` + `compileOrchestrationWriteIntent` + `executeIntent`.
 
 const ROWSET_MAX = 500
 const SPEC_TEXT_CHARS_MAX = 500_000
@@ -64,6 +76,12 @@ export interface PublishStackOptions {
   readonly notes?: string | undefined
   readonly signing?: StackSigningConfig | undefined
   readonly orchestrationName?: string | undefined
+  /** Optional runtime environment whose durable journal store records the publish claim. */
+  readonly env?: StackRuntimeEnv | undefined
+  /** Optional explicit durable `JournalStore` override for publish claim/single-flight control. */
+  readonly journalStore?: JournalStore | undefined
+  /** Optional synchronous admission predicate checked right before transport handoff. */
+  readonly admit?: (() => boolean) | undefined
 }
 
 export interface RollbackStackOptions {
@@ -71,6 +89,12 @@ export interface RollbackStackOptions {
   readonly targetVersion: string
   readonly reason?: string | undefined
   readonly orchestrationName?: string | undefined
+  /** Optional runtime environment whose durable journal store records the rollback claim. */
+  readonly env?: StackRuntimeEnv | undefined
+  /** Optional explicit durable `JournalStore` override for rollback claim/single-flight control. */
+  readonly journalStore?: JournalStore | undefined
+  /** Optional synchronous admission predicate checked right before transport handoff. */
+  readonly admit?: (() => boolean) | undefined
 }
 
 export interface PublishStackResult {
@@ -166,12 +190,12 @@ function parseCatalogRow(row: Record<string, unknown>): CatalogStackEntry | unde
 }
 
 async function resolveCatalogRoles(
-  client: OrchestrationClient,
+  client: ReadOnlyOrchestrationClient,
   userId: string,
   config: StackCatalogConfig,
   fallbackRole?: string,
 ): Promise<string[]> {
-  const roleReply = await client.invoke(
+  const roleReply = await client.invokeReadOrchestration(
     config.userRolesOrchestration,
     toInputs({ [config.userRolesInput]: userId }),
   )
@@ -196,7 +220,7 @@ async function resolveCatalogRoles(
 }
 
 async function loadStacksForRole(
-  client: OrchestrationClient,
+  client: ReadOnlyOrchestrationClient,
   role: string,
   config: StackCatalogConfig,
 ): Promise<
@@ -204,7 +228,7 @@ async function loadStacksForRole(
   | { readonly ok: false; readonly warning: string }
 > {
   try {
-    const reply = await client.invoke(
+    const reply = await client.invokeReadOrchestration(
       config.stackListOrchestration,
       toInputs({ [config.stackListInput]: role }),
     )
@@ -231,12 +255,13 @@ async function loadStacksForRole(
 
 /** Loads the deduplicated, sorted list of Stack catalog entries authorized for `userId`. */
 export async function loadJdeStackCatalog(
-  client: OrchestrationClient,
+  client: OrchestrationClient | ReadOnlyOrchestrationClient,
   userId: string,
   config: StackCatalogConfig = DEFAULT_STACK_CATALOG_CONFIG,
   fallbackRole?: string,
 ): Promise<LoadedStackCatalog> {
-  const roles = await resolveCatalogRoles(client, userId, config, fallbackRole)
+  const readClient = '__readOnlyClientBrand' in client ? client : toReadOnlyClient(client)
+  const roles = await resolveCatalogRoles(readClient, userId, config, fallbackRole)
   if (roles.length === 0) {
     return { stacks: [], warnings: [] }
   }
@@ -246,7 +271,7 @@ export async function loadJdeStackCatalog(
   let succeededRoles = 0
 
   for (const role of roles) {
-    const result = await loadStacksForRole(client, role, config)
+    const result = await loadStacksForRole(readClient, role, config)
     if (!result.ok) {
       warnings.push(result.warning)
       continue
@@ -284,12 +309,13 @@ function extractSpecText(reply: unknown): string | undefined {
 
 /** Fetches a StackSpec JSON from a JDE Media Object orchestration, verifying signature & lint at the edge. */
 export async function loadJdeStackSpec(
-  client: OrchestrationClient,
+  client: OrchestrationClient | ReadOnlyOrchestrationClient,
   mediaObjectKey: string,
   config: StackCatalogConfig = DEFAULT_STACK_CATALOG_CONFIG,
   verifyOptions?: VerifyStackEnvelopeOptions,
 ): Promise<StackSpec> {
-  const reply = await client.invoke(
+  const readClient = '__readOnlyClientBrand' in client ? client : toReadOnlyClient(client)
+  const reply = await readClient.invokeReadOrchestration(
     config.stackSpecOrchestration,
     toInputs({ [config.stackSpecInput]: mediaObjectKey }),
   )
@@ -353,7 +379,139 @@ function resolvePublishOrch(options: PublishStackOptions, config: StackCatalogCo
   return config.publishOrchestration ?? 'E1STACKS_ORCH_PUBLISH'
 }
 
-/** Publishes a safety-checked (and optionally signed) StackSpec to EnterpriseOne Mode A catalog. */
+// Per-client default durable journal store used when callers do not supply `env` / `journalStore`
+// so repeated/concurrent Studio publishes or rollbacks on the same Stack still enforce single-flight
+// claims and route strictly through `executeIntent`.
+const defaultCatalogStores = new WeakMap<
+  OrchestrationClient,
+  { readonly env: StackRuntimeEnv; readonly store: JournalStore }
+>()
+
+function resolveCatalogJournal(
+  client: OrchestrationClient,
+  env?: StackRuntimeEnv,
+  journalStore?: JournalStore,
+): {
+  readonly store: JournalStore
+  readonly allowBestEffort: boolean
+  readonly clock: () => number
+} {
+  if (journalStore !== undefined) {
+    return {
+      store: journalStore,
+      allowBestEffort: env?.mutationDurability === 'accept-best-effort',
+      clock: env?.now ?? Date.now,
+    }
+  }
+  if (env !== undefined) {
+    return {
+      store: createStackMutationJournalStore(env),
+      allowBestEffort: env.mutationDurability === 'accept-best-effort',
+      clock: env.now,
+    }
+  }
+  let cached = defaultCatalogStores.get(client)
+  if (cached === undefined) {
+    const memEnv = createMemoryStackRuntimeEnv('studio-catalog')
+    cached = { env: memEnv, store: createStackMutationJournalStore(memEnv) }
+    defaultCatalogStores.set(client, cached)
+  }
+  return {
+    store: cached.store,
+    allowBestEffort: cached.env.mutationDurability === 'accept-best-effort',
+    clock: cached.env.now,
+  }
+}
+
+async function runDurableCatalogOrchestration(options: {
+  readonly client: OrchestrationClient
+  readonly stackId: string
+  readonly scopeTag: 'publish' | 'rollback'
+  readonly version: string
+  readonly orchestration: string
+  readonly payload: ReturnType<typeof toInputs>
+  readonly env?: StackRuntimeEnv | undefined
+  readonly journalStore?: JournalStore | undefined
+  readonly admit?: (() => boolean) | undefined
+}): Promise<PublishStackResult> {
+  const { store, allowBestEffort, clock } = resolveCatalogJournal(
+    options.client,
+    options.env,
+    options.journalStore,
+  )
+  const intent = compileOrchestrationWriteIntent(options.orchestration, options.payload)
+  const scopeKey = effectScopeKey(
+    'mutation-checkpoint',
+    { stackId: options.stackId },
+    'catalog',
+    options.scopeTag,
+    options.version,
+  )
+  try {
+    const effect = await runDurableEffect<{ readonly intent: typeof intent }, PublishStackResult>({
+      store,
+      scopeKey,
+      attemptId: createUniqueToken(`cat-${options.scopeTag}`),
+      payload: { intent },
+      admit: options.admit,
+      allowBestEffortMutations: allowBestEffort,
+      terminal: 'release',
+      clock,
+      createId: () => createUniqueToken('cat-rev'),
+      isRejectedError: isThrownNotSentRejection,
+      dispatch: async (attempt) => {
+        const executed = await executeIntent(attempt, {
+          client: options.client,
+          expectedKind: 'orchestration',
+          expectedOrchestration: options.orchestration,
+        })
+        if (executed.kind !== 'orchestration') {
+          return {
+            outcome: 'rejected',
+            dispatch: 'not-sent',
+            message: `Unexpected catalog write result kind "${executed.kind}".`,
+          }
+        }
+        const outcome = classifyJdeMutationOutcome(executed.reply)
+        if (outcome.status === 'success') {
+          return {
+            outcome: 'confirmed',
+            output: { status: 'success', message: outcome.message },
+            message: outcome.message,
+          }
+        }
+        if (outcome.status === 'failure') {
+          return { outcome: 'rejected', dispatch: 'sent', message: outcome.message }
+        }
+        return { outcome: 'uncertain', message: outcome.message }
+      },
+    })
+    if (effect.outcome === 'confirmed') {
+      return effect.output
+    }
+    if (effect.outcome === 'rejected') {
+      return {
+        status: 'failure',
+        message: effect.message ?? 'EnterpriseOne rejected the catalog update.',
+      }
+    }
+    return {
+      status: 'unknown',
+      message: effect.message ?? 'EnterpriseOne did not confirm the catalog update.',
+    }
+  } catch (caught: unknown) {
+    if (
+      caught instanceof AttemptConflictError ||
+      caught instanceof CheckpointWriteError ||
+      caught instanceof DurabilityPolicyError
+    ) {
+      return { status: 'failure', message: caught.message }
+    }
+    throw caught
+  }
+}
+
+/** Publishes a safety-checked (and optionally signed) StackSpec to EnterpriseOne Mode A catalog durably. */
 export async function publishJdeStackSpec(
   client: OrchestrationClient,
   spec: StackSpec,
@@ -367,10 +525,11 @@ export async function publishJdeStackSpec(
       `Fix preflight errors before publishing: ${first?.message ?? 'invalid StackSpec.'}`,
     )
   }
+  const version = options.version?.trim() || '1.0.0'
   const payloadObj = options.signing
     ? await signStackSpecEnvelope(spec, {
         ...options.signing,
-        version: options.version?.trim() || '1.0.0',
+        version,
         releaseNotes: options.notes,
         environment: options.environment,
       })
@@ -379,15 +538,20 @@ export async function publishJdeStackSpec(
   if (serialized.length > SPEC_TEXT_CHARS_MAX) {
     throw new Error('Stack definition exceeds the EnterpriseOne Media Object size limit.')
   }
-  const reply = await client.invoke(
-    resolvePublishOrch(options, config),
-    buildPublishInputs(spec, options, serialized),
-  )
-  const outcome = classifyJdeMutationOutcome(reply)
-  return { status: outcome.status, message: outcome.message }
+  return runDurableCatalogOrchestration({
+    client,
+    stackId: spec.meta.id,
+    scopeTag: 'publish',
+    version,
+    orchestration: resolvePublishOrch(options, config),
+    payload: buildPublishInputs(spec, options, serialized),
+    env: options.env,
+    journalStore: options.journalStore,
+    admit: options.admit,
+  })
 }
 
-/** Rolls back a published Mode A Stack in EnterpriseOne to a previously archived version. */
+/** Rolls back a published Mode A Stack in EnterpriseOne to a previously archived version durably. */
 export async function rollbackJdeStackVersion(
   client: OrchestrationClient,
   options: RollbackStackOptions,
@@ -400,14 +564,19 @@ export async function rollbackJdeStackVersion(
   }
   const orch =
     options.orchestrationName?.trim() || config.rollbackOrchestration || 'E1STACKS_ORCH_ROLLBACK'
-  const reply = await client.invoke(
-    orch,
-    toInputs({
+  return runDurableCatalogOrchestration({
+    client,
+    stackId,
+    scopeTag: 'rollback',
+    version: targetVersion,
+    orchestration: orch,
+    payload: toInputs({
       STACK_ID: stackId,
       TARGET_VERSION: targetVersion,
       REASON: options.reason?.trim() ?? '',
     }),
-  )
-  const outcome = classifyJdeMutationOutcome(reply)
-  return { status: outcome.status, message: outcome.message }
+    env: options.env,
+    journalStore: options.journalStore,
+    admit: options.admit,
+  })
 }

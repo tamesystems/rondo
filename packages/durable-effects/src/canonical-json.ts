@@ -5,6 +5,49 @@ const FNV1A_OFFSET_BASIS = 0x811c9dc5
 const FNV1A_SECONDARY_SEED = 0x9e3779b1
 const FNV1A_PRIME = 0x01000193
 
+const DEFAULT_WIRE_MAX_DEPTH = 32
+const DEFAULT_WIRE_MAX_NODES = 10_000
+
+/**
+ * Validated primitive value accepted by `parseWireJsonValue`.
+ *
+ * @public
+ */
+export type WireJsonPrimitive = string | number | boolean | null
+
+/**
+ * Validated, deeply frozen, canonical wire JSON object preserving own keys including `"__proto__"`.
+ *
+ * @public
+ */
+export interface WireJsonObject {
+  readonly [key: string]: WireJsonValue
+}
+
+/**
+ * Validated, deeply frozen, canonical wire JSON array.
+ *
+ * @public
+ */
+export type WireJsonArray = readonly WireJsonValue[]
+
+/**
+ * Validated, deeply frozen, bounded wire JSON value accepted at durable write boundaries.
+ *
+ * @public
+ */
+export type WireJsonValue = WireJsonPrimitive | WireJsonArray | WireJsonObject
+
+/**
+ * Bounds configuration for `parseWireJsonValue`.
+ *
+ * @public
+ */
+export interface ParseWireJsonOptions {
+  readonly maxDepth?: number | undefined
+  readonly maxNodes?: number | undefined
+}
+
 function compareCodeUnits(a: string, b: string): number {
   if (a < b) {
     return -1
@@ -20,9 +63,19 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return proto === Object.prototype || proto === null
 }
 
+function defineOwnDataProperty(target: Record<string, unknown>, key: string, value: unknown): void {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  })
+}
+
 /**
  * Recursively clones arrays and plain objects into a deterministic, locale-independent
- * UTF-16 code-unit key order, omitting `undefined` object properties (matching `JSON.stringify`).
+ * UTF-16 code-unit key order, preserving own data keys (including `"__proto__"`) and
+ * omitting `undefined` object properties (matching `JSON.stringify`).
  *
  * @public
  */
@@ -41,10 +94,106 @@ export function canonicalizeJsonValue(value: unknown): unknown {
   for (const key of keys) {
     const entry = value[key]
     if (entry !== undefined) {
-      sorted[key] = canonicalizeJsonValue(entry)
+      defineOwnDataProperty(sorted, key, canonicalizeJsonValue(entry))
     }
   }
   return sorted
+}
+
+interface WireParseState {
+  readonly maxDepth: number
+  readonly maxNodes: number
+  nodes: number
+  readonly ancestors: Set<object>
+}
+
+function parseWirePrimitive(value: unknown): WireJsonPrimitive {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') {
+    return value
+  }
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) {
+      throw new TypeError(`Wire JSON value cannot contain non-finite number (${String(value)}).`)
+    }
+    return value
+  }
+  throw new TypeError(`Unsupported wire JSON value of type "${typeof value}".`)
+}
+
+function parseWireNode(value: unknown, depth: number, state: WireParseState): WireJsonValue {
+  if (depth > state.maxDepth) {
+    throw new RangeError(`Wire JSON value exceeds maximum nesting depth (${state.maxDepth}).`)
+  }
+  state.nodes += 1
+  if (state.nodes > state.maxNodes) {
+    throw new RangeError(`Wire JSON value exceeds maximum node count (${state.maxNodes}).`)
+  }
+  if (value === null || typeof value !== 'object') {
+    return parseWirePrimitive(value)
+  }
+  if (state.ancestors.has(value)) {
+    throw new TypeError('Wire JSON value contains a circular reference.')
+  }
+  if (Array.isArray(value)) {
+    state.ancestors.add(value)
+    try {
+      const items: WireJsonValue[] = []
+      for (const item of value) {
+        if (item === undefined) {
+          throw new TypeError('Wire JSON array cannot contain undefined entries.')
+        }
+        items.push(parseWireNode(item, depth + 1, state))
+      }
+      return Object.freeze(items)
+    } finally {
+      state.ancestors.delete(value)
+    }
+  }
+  if (!isPlainRecord(value)) {
+    throw new TypeError(
+      'Wire JSON value contains an unsupported non-plain object (such as Uint8Array, Date, Map, or Set).',
+    )
+  }
+  state.ancestors.add(value)
+  try {
+    const keys = Object.keys(value).sort(compareCodeUnits)
+    const out: Record<string, WireJsonValue> = {}
+    for (const key of keys) {
+      const entry = value[key]
+      if (entry !== undefined) {
+        defineOwnDataProperty(out, key, parseWireNode(entry, depth + 1, state))
+      }
+    }
+    return Object.freeze(out)
+  } finally {
+    state.ancestors.delete(value)
+  }
+}
+
+/**
+ * Parses `value` into a bounded, canonical, deeply frozen JSON wire value at the durable write
+ * boundary. Preserves all own enumerable data keys (including `"__proto__"`), omits `undefined`
+ * object properties, and fails closed (`TypeError` / `RangeError`) on non-finite numbers,
+ * `undefined` top-level/array values, functions, symbols, bigints, typed arrays (`Uint8Array`),
+ * `Date`/`Map`/`Set`/class instances, cycles, and depth/size overflows.
+ *
+ * @public
+ */
+export function parseWireJsonValue(value: unknown, options?: ParseWireJsonOptions): WireJsonValue {
+  const maxDepth = options?.maxDepth ?? DEFAULT_WIRE_MAX_DEPTH
+  const maxNodes = options?.maxNodes ?? DEFAULT_WIRE_MAX_NODES
+  if (!Number.isInteger(maxDepth) || maxDepth < 1) {
+    throw new RangeError('Wire JSON maxDepth must be a positive integer.')
+  }
+  if (!Number.isInteger(maxNodes) || maxNodes < 1) {
+    throw new RangeError('Wire JSON maxNodes must be a positive integer.')
+  }
+  return parseWireNode(value, 0, {
+    maxDepth,
+    maxNodes,
+    nodes: 0,
+    ancestors: new Set<object>(),
+  })
 }
 
 /**
@@ -87,13 +236,15 @@ export function deepFreezeValue<T>(value: T): T {
 }
 
 /**
- * Returns a fresh, canonicalized, deeply frozen clone of `value` with zero shared mutable
- * array/object references back to the caller.
+ * Returns a fresh, validated, canonicalized, deeply frozen wire JSON clone of `value` with zero
+ * shared mutable references back to the caller. Rejects unsupported non-JSON values (such as
+ * `Uint8Array`, `Date`, `Map`, `Set`, `NaN`/`Infinity`, functions, symbols, or cycles) before
+ * durable persistence or dispatch.
  *
  * @public
  */
 export function freezeCanonicalJson<T>(value: T): T {
-  return deepFreezeValue(canonicalizeJsonValue(value)) as T
+  return parseWireJsonValue(value) as T
 }
 
 /**

@@ -34,6 +34,8 @@ export interface AisJsonRequestOptions {
   readonly credentials?: FetchCredentialsLike | undefined
   readonly fetch?: FetchLike | undefined
   readonly onSessionExpired?: (() => void) | undefined
+  /** Synchronous final authority check run after building request headers/body, right before `fetch`. */
+  readonly beforeSend?: (() => void) | undefined
 }
 
 function isExpiredBody(parsed: unknown): boolean {
@@ -150,10 +152,13 @@ async function handleAisJsonResponse(
 export async function sendAisJsonRequest(options: AisJsonRequestOptions): Promise<unknown> {
   const fetchFn = resolveFetch(options.fetch)
   const controller = createAbortController()
+  const init = buildJsonRequestInit(options, controller.signal)
+  // Run synchronous final dispatch authority check after building request init, right before fetch.
+  options.beforeSend?.()
   const timer = scheduleTimer(() => controller.abort(), options.timeoutMs ?? DEFAULT_TIMEOUT_MS)
   let response: FetchResponseLike
   try {
-    response = await fetchFn(options.url, buildJsonRequestInit(options, controller.signal))
+    response = await fetchFn(options.url, init)
   } catch (caught: unknown) {
     throw new OutcomeUnknownError(
       `Could not confirm ${options.label} (${caught instanceof Error ? caught.message : String(caught)}). Check JD Edwards before retrying.`,

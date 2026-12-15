@@ -106,10 +106,12 @@ export {
   type OrchestrationCallContext,
   type OrchestrationClient,
   type OrchestrationClientInterceptor,
+  type OrchestrationDispatchOptions,
   type OrchestrationFileOptions,
   type OrchestrationPayload,
   type ResourceCache,
   type ResourceCacheOptions,
+  type TransportLockFence,
   type UdoAuthority,
 } from '@tamesystems/jde-ais'
 

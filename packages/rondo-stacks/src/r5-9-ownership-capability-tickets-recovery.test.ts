@@ -95,12 +95,7 @@ describe('R5.9: Revocable Write Capability, Raw Servlet Classification, Ticket-G
       updatedAtMs: 1,
       [Symbol.for('@tamesystems/durable-effects/ClaimedAttempt')]: true,
     }
-    const forgedRes = await invokeMutation(
-      e1,
-      binding,
-      { Qty: 1 },
-      forged as unknown as ClaimedAttempt,
-    )
+    const forgedRes = await invokeMutation(e1, binding, forged as unknown as ClaimedAttempt)
     expect(forgedRes.kind).toBe('thrown')
     if (forgedRes.kind === 'thrown') {
       expect(forgedRes.error).toBeInstanceOf(JdeConfigurationError)
@@ -114,12 +109,12 @@ describe('R5.9: Revocable Write Capability, Raw Servlet Classification, Ticket-G
     await runDurableEffect({
       store,
       scopeKey: 'r59:single-use',
-      payload: compileBindingWriteIntent(binding, { Qty: 1 }),
+      payload: { intent: compileBindingWriteIntent(binding, { Qty: 1 }) },
       dispatch: async (attempt) => {
         savedAttempt = attempt
-        const first = await invokeMutation(e1, binding, { Qty: 1 }, attempt)
+        const first = await invokeMutation(e1, binding, attempt)
         expect(first.kind).toBe('replied')
-        secondCallInDispatch = await invokeMutation(e1, binding, { Qty: 2 }, attempt)
+        secondCallInDispatch = await invokeMutation(e1, binding, attempt)
         return { outcome: 'confirmed', output: 'ok' }
       },
     })
@@ -128,7 +123,7 @@ describe('R5.9: Revocable Write Capability, Raw Servlet Classification, Ticket-G
     expect(isClaimedAttempt(savedAttempt)).toBe(false)
 
     // Post-settlement replay on executeIntent & invokeMutation -> 0 transport calls!
-    const postRes = await invokeMutation(e1, binding, { Qty: 3 }, savedAttempt)
+    const postRes = await invokeMutation(e1, binding, savedAttempt)
     expect(postRes.kind).toBe('thrown')
     await expect(
       executeIntent(savedAttempt, {
@@ -154,9 +149,9 @@ describe('R5.9: Revocable Write Capability, Raw Servlet Classification, Ticket-G
     await runDurableEffect({
       store,
       scopeKey: 'r59:mismatch',
-      payload: compileOrchestrationWriteIntent('ORCH_OTHER', { Qty: 1 }),
+      payload: { intent: compileOrchestrationWriteIntent('ORCH_OTHER', { Qty: 1 }) },
       dispatch: async (attempt) => {
-        const mismatched = await invokeMutation(e1, binding, { Qty: 1 }, attempt)
+        const mismatched = await invokeMutation(e1, binding, attempt)
         expect(mismatched.kind).toBe('thrown')
         if (mismatched.kind === 'thrown') {
           expect(mismatched.error).toBeInstanceOf(JdeConfigurationError)
@@ -185,13 +180,15 @@ describe('R5.9: Revocable Write Capability, Raw Servlet Classification, Ticket-G
     await runDurableEffect({
       store,
       scopeKey: 'r59:pos-media',
-      payload: compileMediaObjectUploadIntent({
-        moStructure: 'GT4311',
-        moKey: ['100'],
-        fileName: 'p.jpg',
-        mimeType: 'image/jpeg',
-        bytes: uploadBytes,
-      }),
+      payload: {
+        intent: compileMediaObjectUploadIntent({
+          moStructure: 'GT4311',
+          moKey: ['100'],
+          fileName: 'p.jpg',
+          mimeType: 'image/jpeg',
+          bytes: uploadBytes,
+        }),
+      },
       dispatch: async (attempt) => {
         const res = await executeIntent(attempt, {
           client: posClient,
@@ -208,11 +205,13 @@ describe('R5.9: Revocable Write Capability, Raw Servlet Classification, Ticket-G
     await runDurableEffect({
       store,
       scopeKey: 'r59:pos-motext',
-      payload: compileMediaObjectTextIntent({
-        moStructure: 'GT4311',
-        moKey: ['100'],
-        inputText: 'note',
-      }),
+      payload: {
+        intent: compileMediaObjectTextIntent({
+          moStructure: 'GT4311',
+          moKey: ['100'],
+          inputText: 'note',
+        }),
+      },
       dispatch: async (attempt) => {
         const res = await executeIntent(attempt, { client: posClient, expectedKind: 'moText' })
         expect(res.kind).toBe('moText')
@@ -222,7 +221,9 @@ describe('R5.9: Revocable Write Capability, Raw Servlet Classification, Ticket-G
     await runDurableEffect({
       store,
       scopeKey: 'r59:pos-ube',
-      payload: compileUbeSubmitIntent({ reportName: 'R014021', reportVersion: 'XJDE0001' }),
+      payload: {
+        intent: compileUbeSubmitIntent({ reportName: 'R014021', reportVersion: 'XJDE0001' }),
+      },
       dispatch: async (attempt) => {
         const res = await executeIntent(attempt, { client: posClient, expectedKind: 'ube' })
         expect(res.kind).toBe('ube')
@@ -232,7 +233,9 @@ describe('R5.9: Revocable Write Capability, Raw Servlet Classification, Ticket-G
     await runDurableEffect({
       store,
       scopeKey: 'r59:pos-print',
-      payload: compileLabelPrintIntent({ label: 'Pallet', zpl: '^XA^XZ', copies: 2 }),
+      payload: {
+        intent: compileLabelPrintIntent({ label: 'Pallet', zpl: '^XA^XZ', copies: 2 }),
+      },
       dispatch: async (attempt) => {
         const res = await executeIntent(attempt, {
           printer: { printZpl: printSpy },
@@ -321,9 +324,9 @@ describe('R5.9: Revocable Write Capability, Raw Servlet Classification, Ticket-G
     await runDurableEffect({
       store,
       scopeKey: 'r59:fs-empty',
-      payload: { orchestration: validMutation.name },
+      payload: { intent: compileBindingWriteIntent(validMutation, {}) },
       dispatch: async (attempt) => {
-        const res = await invokeMutation(fsE1, validMutation, {}, attempt)
+        const res = await invokeMutation(fsE1, validMutation, attempt)
         expect(res.kind).toBe('replied')
         if (res.kind === 'replied') {
           expect(res.outcome.status).toBe('unknown')
@@ -337,9 +340,9 @@ describe('R5.9: Revocable Write Capability, Raw Servlet Classification, Ticket-G
     await runDurableEffect({
       store,
       scopeKey: 'r59:fs-no-errors-arr',
-      payload: { orchestration: validMutation.name },
+      payload: { intent: compileBindingWriteIntent(validMutation, {}) },
       dispatch: async (attempt) => {
-        const res = await invokeMutation(fsE1, validMutation, {}, attempt)
+        const res = await invokeMutation(fsE1, validMutation, attempt)
         expect(res.kind).toBe('replied')
         if (res.kind === 'replied') {
           expect(res.outcome.status).toBe('unknown')
@@ -360,9 +363,9 @@ describe('R5.9: Revocable Write Capability, Raw Servlet Classification, Ticket-G
     await runDurableEffect({
       store,
       scopeKey: 'r59:fs-warn',
-      payload: { orchestration: validMutation.name },
+      payload: { intent: compileBindingWriteIntent(validMutation, {}) },
       dispatch: async (attempt) => {
-        const res = await invokeMutation(fsE1, validMutation, {}, attempt)
+        const res = await invokeMutation(fsE1, validMutation, attempt)
         expect(res.kind).toBe('replied')
         if (res.kind === 'replied') {
           expect(res.outcome.status).toBe('unknown')
@@ -382,9 +385,9 @@ describe('R5.9: Revocable Write Capability, Raw Servlet Classification, Ticket-G
     await runDurableEffect({
       store,
       scopeKey: 'r59:fs-ok',
-      payload: { orchestration: validMutation.name },
+      payload: { intent: compileBindingWriteIntent(validMutation, {}) },
       dispatch: async (attempt) => {
-        const res = await invokeMutation(fsE1, validMutation, {}, attempt)
+        const res = await invokeMutation(fsE1, validMutation, attempt)
         expect(res.kind).toBe('replied')
         if (res.kind === 'replied') {
           expect(res.outcome.status).toBe('success')
@@ -690,8 +693,7 @@ describe('R5.9: Revocable Write Capability, Raw Servlet Classification, Ticket-G
       invokeQueryStep: async () => {
         throw new Error('unused')
       },
-      invokeMutationStep: async (b, inputs, attempt, payload) =>
-        invokeMutation(e1, b, inputs, attempt, { preparedPayload: payload as never }),
+      invokeMutationStep: async (b, attempt) => invokeMutation(e1, b, attempt),
       onApplyTargetState: () => undefined,
       onRunUpdated: () => undefined,
     })

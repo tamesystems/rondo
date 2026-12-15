@@ -1,5 +1,6 @@
 import {
   AttemptConflictError,
+  checkClaimedAttemptAuthority,
   isBlockingStatus,
   runDurableEffect,
   type DispatchResult,
@@ -40,7 +41,7 @@ import {
 import { buildOrchestrationPayload, validateRepeatingPayloadLimits } from './payload.ts'
 import { freezeJsonClone } from './prepared-dispatch.ts'
 import type { OrchestrationBinding, TransactionStepSpec } from './spec.ts'
-import { checkStepSendBarrier, type TransactionExecutionHooks } from './transaction-runner.ts'
+import type { TransactionExecutionHooks } from './transaction-runner.ts'
 
 // Bounded `forEach` (with parent container keys & temp->server ID mapping) and independently
 // recoverable `printLabel` steps for durable transactions (Wave 2.3 / R5.3).
@@ -703,6 +704,7 @@ async function dispatchSingleForEachUnit(options: {
         mappedPayload: unit.mappedPayload,
         ...(intent !== undefined ? { intent } : {}),
       },
+      admit: hooks.beforeStepSend,
       allowBestEffortMutations: hooks.env.mutationDurability === 'accept-best-effort',
       terminal: 'retain',
       clock: hooks.env.now,
@@ -710,7 +712,6 @@ async function dispatchSingleForEachUnit(options: {
       isRejectedError: isThrownNotSentRejection,
       dispatch: async (
         attempt,
-        signal,
       ): Promise<
         DispatchResult<
           InvokeBindingReplied & {
@@ -719,10 +720,6 @@ async function dispatchSingleForEachUnit(options: {
           }
         >
       > => {
-        const preCommitAbort = checkStepSendBarrier(hooks, signal)
-        if (preCommitAbort !== undefined) {
-          return preCommitAbort
-        }
         try {
           const committed = await commitClaimedForEachUnitInRun({
             run,
@@ -743,18 +740,20 @@ async function dispatchSingleForEachUnit(options: {
             message: commitError instanceof Error ? commitError.message : String(commitError),
           }
         }
-        const postCommitAbort = checkStepSendBarrier(hooks, signal)
-        if (postCommitAbort !== undefined) {
-          return postCommitAbort
+        if (binding.mode !== 'mutation') {
+          const authority = checkClaimedAttemptAuthority(attempt)
+          if (!authority.ok) {
+            return {
+              outcome: 'rejected',
+              dispatch: 'not-sent',
+              error: authority.cause,
+              message: authority.detail,
+            }
+          }
         }
         const invoked =
           binding.mode === 'mutation'
-            ? await hooks.invokeMutationStep(
-                binding,
-                unit.resolvedInputs,
-                attempt,
-                unit.mappedPayload,
-              )
+            ? await hooks.invokeMutationStep(binding, attempt)
             : await hooks.invokeQueryStep(binding, unit.resolvedInputs, unit.mappedPayload)
         return attachForEachServerIdReceipt(
           bindingResultToDispatchResult(invoked),
@@ -1054,16 +1053,13 @@ async function dispatchPhysicalPrintEffect(options: {
       ...(endpoint !== undefined ? { endpoint } : {}),
       intent: printIntent,
     },
+    admit: hooks.beforeStepSend,
     allowBestEffortMutations: hooks.env.mutationDurability === 'accept-best-effort',
     terminal: 'retain',
     clock: hooks.env.now,
     createId: () => createUniqueToken('txp-rev'),
     isRejectedError: isThrownNotSentRejection,
-    dispatch: async (attempt, signal) => {
-      const preCommitAbort = checkStepSendBarrier(hooks, signal)
-      if (preCommitAbort !== undefined) {
-        return preCommitAbort
-      }
+    dispatch: async (attempt) => {
       const claimed = updateJournalStep(
         run,
         stepIndex,
@@ -1091,10 +1087,6 @@ async function dispatchPhysicalPrintEffect(options: {
           error: commitError,
           message: commitError instanceof Error ? commitError.message : String(commitError),
         }
-      }
-      const postCommitAbort = checkStepSendBarrier(hooks, signal)
-      if (postCommitAbort !== undefined) {
-        return postCommitAbort
       }
       try {
         await executeIntent(attempt, { printer, expectedKind: 'print' })

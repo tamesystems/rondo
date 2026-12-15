@@ -70,7 +70,7 @@ export interface AisFormServiceResult {
 }
 
 // @public
-export interface AISServiceOptions {
+export interface AISServiceOptions extends OrchestrationDispatchOptions {
     readonly files?: readonly AISBinaryUploadPart[] | undefined;
     // (undocumented)
     readonly method?: "GET" | "POST" | undefined;
@@ -97,7 +97,7 @@ export interface BinaryFileLike {
 }
 
 // @public
-export function callAisFormService(client: OrchestrationClient, request: AisFormServiceRequest): Promise<AisFormServiceResult>;
+export function callAisFormService(client: OrchestrationClient, request: AisFormServiceRequest, dispatchOptions?: OrchestrationDispatchOptions): Promise<AisFormServiceResult>;
 
 // @public
 export interface DiscoveredInput {
@@ -201,12 +201,19 @@ export interface OrchestrationClient {
     capabilities?(): Promise<AisCapabilities>;
     discover?(): Promise<DiscoveredOrchestration[]>;
     // (undocumented)
-    invoke(orchestration: string, payload: OrchestrationPayload): Promise<unknown>;
+    invoke(orchestration: string, payload: OrchestrationPayload, options?: OrchestrationDispatchOptions): Promise<unknown>;
     invokeWithFiles?(orchestration: string, payload: OrchestrationPayload, files: readonly (BinaryFileLike | AISBinaryUploadPart)[] | null, options?: OrchestrationFileOptions): Promise<unknown>;
+    readonly supportsDispatchBarrier?: true | undefined;
 }
 
 // @public
-export interface OrchestrationFileOptions {
+export interface OrchestrationDispatchOptions {
+    readonly beforeSend?: (() => void) | undefined;
+    readonly fence?: TransportLockFence | undefined;
+}
+
+// @public
+export interface OrchestrationFileOptions extends OrchestrationDispatchOptions {
     // (undocumented)
     readonly isDownload?: boolean | undefined;
 }
@@ -216,6 +223,21 @@ export type OrchestrationPayload = InputsPayload | Readonly<Record<string, unkno
 
 // @public
 export function parseAisFormServiceResponse(reply: unknown, requestedFormName: string): AisFormServiceResult;
+
+// @public
+export interface TransportLockFence {
+    // (undocumented)
+    readonly fenceToken: string;
+    // (undocumented)
+    readonly lockName: string;
+    // (undocumented)
+    readonly ownerId: string;
+    // (undocumented)
+    readonly signal?: {
+        readonly aborted: boolean;
+        readonly reason?: unknown;
+    } | undefined;
+}
 
 // (No @packageDocumentation comment for this package)
 

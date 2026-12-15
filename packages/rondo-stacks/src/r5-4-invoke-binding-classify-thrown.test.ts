@@ -88,9 +88,9 @@ describe('R5.4: intent-typed invokeBinding, fail-closed classifyThrown & post-po
     await runDurableEffect({
       store: claimStore,
       scopeKey: 'r5-4:test-mutation',
-      payload: compileBindingWriteIntent(mutationBinding, { ITEM: 'A1' }),
+      payload: { intent: compileBindingWriteIntent(mutationBinding, { ITEM: 'A1' }) },
       dispatch: async (attempt) => {
-        mRes = await invokeMutation(e1, mutationBinding, { ITEM: 'A1' }, attempt)
+        mRes = await invokeMutation(e1, mutationBinding, attempt)
         return bindingResultToDispatchResult(mRes)
       },
     })

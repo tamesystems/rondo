@@ -432,10 +432,7 @@ describe('R5.3: durable-effects convergence across bulk, transactions/forEach, o
         invokeQuery(e1, binding, inputs, {
           preparedPayload: payload as never,
         }),
-      invokeMutationStep: (binding, inputs, attempt, payload) =>
-        invokeMutation(e1, binding, inputs, attempt, {
-          preparedPayload: payload as never,
-        }),
+      invokeMutationStep: (binding, attempt) => invokeMutation(e1, binding, attempt),
       onApplyTargetState: () => undefined,
       onRunUpdated: () => undefined,
     })

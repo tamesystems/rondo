@@ -715,16 +715,17 @@ describe('Ignition Perspective Phase I-2: bridge, runtime env & inline 444 re-au
       },
     })
     let observedSignal: { readonly aborted: boolean } | undefined
-    await renewFailEnv.journalStore?.ownership.hold('scope:att-1', async (signal) => {
+    await renewFailEnv.journalStore?.ownership.hold('scope:att-1', async (signal, fence) => {
       observedSignal = signal
       expect(signal?.aborted).toBe(false)
-      await renewFailEnv.storage()?.setItem('fenced-key', '{"v":1}')
+      expect(fence?.fenceToken).toBe('ft-renew-1')
+      await renewFailEnv.storage()?.setItem('fenced-key', '{"v":1}', { fence })
       expect(checkpointHeaders[0]?.get('X-E1-Lock-Fence')).toBe('ft-renew-1')
       await new Promise((resolve) => setTimeout(resolve, 35))
       expect(signal?.aborted).toBe(true)
-      await expect(renewFailEnv.storage()?.setItem('fenced-key', '{"v":2}')).rejects.toThrow(
-        /lease.*lost/i,
-      )
+      await expect(
+        renewFailEnv.storage()?.setItem('fenced-key', '{"v":2}', { fence }),
+      ).rejects.toThrow(/lease.*lost/i)
     })
     expect(observedSignal?.aborted).toBe(true)
     expect(lostEvents).toHaveLength(1)

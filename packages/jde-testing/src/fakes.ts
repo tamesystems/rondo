@@ -91,7 +91,9 @@ export function createFakeOrchestrationClient(
   const serviceCalls: RecordedServiceCall[] = []
 
   const client: OrchestrationClient = {
-    async invoke(orchestration, payload) {
+    supportsDispatchBarrier: true,
+    async invoke(orchestration, payload, dispatchOptions) {
+      dispatchOptions?.beforeSend?.()
       const call: RecordedCall = { orchestration, payload }
       calls.push(call)
       return handler(call)
@@ -100,6 +102,7 @@ export function createFakeOrchestrationClient(
       ? {}
       : {
           async callAISService(service, payload, serviceOptions) {
+            serviceOptions?.beforeSend?.()
             serviceCalls.push({
               service,
               payload,
@@ -128,6 +131,7 @@ export function createFakeOrchestrationClient(
       ? {}
       : {
           async invokeWithFiles(orchestration, payload, files, fileOptions) {
+            fileOptions?.beforeSend?.()
             return options.fileHandler?.(orchestration, payload, files, fileOptions)
           },
         }),
@@ -467,7 +471,9 @@ function toBinaryFileLike(part: BinaryFileLike | AISBinaryUploadPart): BinaryFil
 
 function createHostBackedClient(proxy: FakeAisProxy): OrchestrationClient {
   return {
-    invoke(orchestration, payload) {
+    supportsDispatchBarrier: true,
+    invoke(orchestration, payload, dispatchOptions) {
+      dispatchOptions?.beforeSend?.()
       return new Promise<unknown>((resolve) => {
         proxy.callOrchestration(orchestration, payload, resolve)
       })
@@ -476,6 +482,7 @@ function createHostBackedClient(proxy: FakeAisProxy): OrchestrationClient {
       ? {}
       : {
           callAISService(service, payload, serviceOptions) {
+            serviceOptions?.beforeSend?.()
             const callService = proxy.callService
             return new Promise<unknown>((resolve) => {
               callService?.(
@@ -495,6 +502,7 @@ function createHostBackedClient(proxy: FakeAisProxy): OrchestrationClient {
           invokeWithFiles(orchestration, payload, files, fileOptions) {
             const handleFiles = proxy.callOrchestrationHandleFiles
             const mappedFiles = files === null ? null : files.map(toBinaryFileLike)
+            fileOptions?.beforeSend?.()
             return new Promise<unknown>((resolve) => {
               handleFiles?.(
                 payload,

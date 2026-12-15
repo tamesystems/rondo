@@ -346,10 +346,8 @@ describe('Wave A P0 safety & integrity invariants', () => {
         invokeQuery(makeE1('USER_A', 'JDV920', invoke2), binding, inputs, {
           preparedPayload: payload as never,
         }),
-      invokeMutationStep: (binding, inputs, attempt, payload) =>
-        invokeMutation(makeE1('USER_A', 'JDV920', invoke2), binding, inputs, attempt, {
-          preparedPayload: payload as never,
-        }),
+      invokeMutationStep: (binding, attempt) =>
+        invokeMutation(makeE1('USER_A', 'JDV920', invoke2), binding, attempt),
       onApplyTargetState: () => {},
       onRunUpdated: () => {},
     })

@@ -7,6 +7,7 @@ import {
   deepFreezeValue,
   fnv1aHex,
   freezeCanonicalJson,
+  parseWireJsonValue,
   runDurableEffect,
   stableBytesDigest,
   stableHash64,
@@ -97,5 +98,36 @@ describe('Tier-0 canonical-json & frozen claim payload authority (R6.4b)', () =>
       },
     })
     expect(observedInDispatch).toEqual({ nested: { qty: 5 }, order: 'SO-1' })
+  })
+
+  it('preserves own "__proto__" keys without prototype pollution and fails closed on non-JSON wire values (R6.4d-0)', () => {
+    const parsedProto = JSON.parse('{"__proto__":{"x":1},"a":2}') as Record<string, unknown>
+    expect(canonicalJson(parsedProto)).toBe('{"__proto__":{"x":1},"a":2}')
+
+    const wire = parseWireJsonValue(parsedProto) as Record<string, unknown>
+    expect(Object.hasOwn(wire, '__proto__')).toBe(true)
+    expect(Object.getPrototypeOf(wire)).toBe(Object.prototype)
+    expect(Object.isFrozen(wire)).toBe(true)
+    expect(JSON.stringify(wire)).toBe('{"__proto__":{"x":1},"a":2}')
+    expect(({} as Record<string, unknown>)['x']).toBeUndefined()
+
+    // Rejects mutable Uint8Array, Date, Map, Set, non-finite numbers, undefined in arrays, cycles, and depth overflow.
+    expect(() => parseWireJsonValue(new Uint8Array([1, 2]))).toThrow(TypeError)
+    expect(() => freezeCanonicalJson({ bytes: new Uint8Array([1, 2]) })).toThrow(TypeError)
+    expect(() => parseWireJsonValue(new Date())).toThrow(TypeError)
+    expect(() => parseWireJsonValue(new Map())).toThrow(TypeError)
+    expect(() => parseWireJsonValue(new Set())).toThrow(TypeError)
+    expect(() => parseWireJsonValue(Number.NaN)).toThrow(TypeError)
+    expect(() => parseWireJsonValue(Number.POSITIVE_INFINITY)).toThrow(TypeError)
+    expect(() => parseWireJsonValue([1, undefined, 2])).toThrow(TypeError)
+    expect(() => parseWireJsonValue(() => 1)).toThrow(TypeError)
+    expect(() => parseWireJsonValue(Symbol('s'))).toThrow(TypeError)
+
+    const cyclic: Record<string, unknown> = {}
+    cyclic['self'] = cyclic
+    expect(() => parseWireJsonValue(cyclic)).toThrow(/circular/i)
+
+    expect(() => parseWireJsonValue({ a: { b: { c: 1 } } }, { maxDepth: 2 })).toThrow(RangeError)
+    expect(() => parseWireJsonValue([1, 2, 3, 4], { maxNodes: 3 })).toThrow(RangeError)
   })
 })

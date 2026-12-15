@@ -5,7 +5,7 @@
 ```ts
 
 // @public
-export function addMediaObjectText(client: OrchestrationClient, moStructure: string, moKey: readonly string[], inputText: string): Promise<unknown>;
+export function addMediaObjectText(client: OrchestrationClient, moStructure: string, moKey: readonly string[], inputText: string, dispatchOptions?: OrchestrationDispatchOptions): Promise<unknown>;
 
 // @public
 export interface AISBinaryDownloadResult {
@@ -40,7 +40,7 @@ export interface AisCapabilities {
 }
 
 // @public
-export interface AISServiceOptions {
+export interface AISServiceOptions extends OrchestrationDispatchOptions {
     readonly files?: readonly AISBinaryUploadPart[] | undefined;
     // (undocumented)
     readonly method?: "GET" | "POST" | undefined;
@@ -249,12 +249,19 @@ export interface OrchestrationClient {
     capabilities?(): Promise<AisCapabilities>;
     discover?(): Promise<DiscoveredOrchestration[]>;
     // (undocumented)
-    invoke(orchestration: string, payload: OrchestrationPayload): Promise<unknown>;
+    invoke(orchestration: string, payload: OrchestrationPayload, options?: OrchestrationDispatchOptions): Promise<unknown>;
     invokeWithFiles?(orchestration: string, payload: OrchestrationPayload, files: readonly (BinaryFileLike | AISBinaryUploadPart)[] | null, options?: OrchestrationFileOptions): Promise<unknown>;
+    readonly supportsDispatchBarrier?: true | undefined;
 }
 
 // @public
-export interface OrchestrationFileOptions {
+export interface OrchestrationDispatchOptions {
+    readonly beforeSend?: (() => void) | undefined;
+    readonly fence?: TransportLockFence | undefined;
+}
+
+// @public
+export interface OrchestrationFileOptions extends OrchestrationDispatchOptions {
     // (undocumented)
     readonly isDownload?: boolean | undefined;
 }
@@ -263,7 +270,22 @@ export interface OrchestrationFileOptions {
 export type OrchestrationPayload = InputsPayload | Readonly<Record<string, unknown>>;
 
 // @public
-export function uploadMediaObjectFile(client: OrchestrationClient, request: MediaObjectUploadRequest): Promise<MediaObjectUploadResult>;
+export interface TransportLockFence {
+    // (undocumented)
+    readonly fenceToken: string;
+    // (undocumented)
+    readonly lockName: string;
+    // (undocumented)
+    readonly ownerId: string;
+    // (undocumented)
+    readonly signal?: {
+        readonly aborted: boolean;
+        readonly reason?: unknown;
+    } | undefined;
+}
+
+// @public
+export function uploadMediaObjectFile(client: OrchestrationClient, request: MediaObjectUploadRequest, dispatchOptions?: OrchestrationDispatchOptions): Promise<MediaObjectUploadResult>;
 
 // (No @packageDocumentation comment for this package)
 

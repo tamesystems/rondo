@@ -223,6 +223,9 @@ function executePromotion(
   enterpriseOne: EnterpriseOne,
   onRender: () => void,
 ): void {
+  if (st.publishing) {
+    return
+  }
   st.publishing = true
   st.banner = undefined
   onRender()

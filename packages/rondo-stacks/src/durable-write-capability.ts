@@ -1,11 +1,12 @@
 import {
+  checkClaimedAttemptAuthority,
   consumeClaimedAttempt,
-  freezeCanonicalJson,
-  isClaimedAttempt,
+  parseWireJsonValue,
   stableBytesDigest,
   type ClaimedAttempt,
+  type ClaimedAttemptAuthorityCheck,
 } from '@tamesystems/durable-effects'
-import { assertNever, JdeConfigurationError } from '@tamesystems/jde-wire'
+import { assertNever, JdeConfigurationError, JdeError } from '@tamesystems/jde-wire'
 import {
   addMediaObjectText,
   callAisFormService,
@@ -16,6 +17,7 @@ import {
   type EnterpriseOne,
   type MediaObjectUploadResult,
   type OrchestrationClient,
+  type OrchestrationDispatchOptions,
   type OrchestrationPayload,
   type UbeSubmitRequest,
   type UbeSubmitResult,
@@ -24,20 +26,29 @@ import {
 import type { LabelPrinterDriver, LabelPrintRequest } from './label-print.ts'
 
 // Single intent-bound, single-use live-permit write capability for all durable remote writes
-// (Guarantee 2 / R6.4b). Every mutating orchestration, mutating Form Service, Media Object
-// text note or binary upload, UBE batch submission, and physical ZPL label print MUST compile
-// a canonical, deep-frozen `DurableWriteIntent` BEFORE claiming a durable checkpoint, persist
-// that intent as the claim payload, and dispatch strictly via `executeIntent(attempt, transports)`.
+// (Guarantee 2 / R6.4b / R6.4d-0). Every mutating orchestration, mutating Form Service, Media
+// Object text note or binary upload, UBE batch submission, catalog publish/rollback, and physical
+// ZPL label print MUST compile a bounded, validated, deep-frozen `DurableWriteIntent` BEFORE
+// claiming a durable checkpoint, persist `{ intent }` on the claim payload, and dispatch strictly
+// via `executeIntent(attempt, transports)`.
 //
-// Invariants enforced before touching any transport:
-// 1. `isClaimedAttempt(attempt)` must hold (rejects forged objects, post-settlement, or revoked permits).
-// 2. `attempt.payload` MUST carry a valid `DurableWriteIntent` (either directly or on `.intent`).
+// Invariants enforced at transport handoff:
+// 1. `checkClaimedAttemptAuthority(attempt)` must hold before preparation AND again synchronously
+//    at the actual transport handoff (`beforeSend`), checking live permit membership, active lock
+//    lease `signal`, and claim-bound `admit()` predicate (`ticket.isCurrent()`).
+// 2. `attempt.payload` MUST carry a valid `{ intent: DurableWriteIntent }` record (single shape).
 // 3. `moUpload` intents verify `transports.mediaUploadBytes` against `intent.byteLength` and
-//    `intent.bytesDigest` before consuming the permit or sending.
-// 4. `consumeClaimedAttempt(attempt)` atomically consumes the single-use permit so one durable
-//    claim can authorize at most ONE remote write.
+//    `intent.bytesDigest` before handoff.
+// 4. `consumeClaimedAttempt(attempt)` atomically consumes the single-use permit immediately before
+//    handing the request to `fetch` / `AISProxy` / `printer.printZpl`, threading explicit
+//    `attempt.fence` so concurrent leases never cross-fence writes.
 // 5. Execution switches exhaustively on `intent.kind` ending in `assertNever(intent)` using ONLY
 //    the frozen claimed intent fields (never caller-supplied unfrozen request arguments).
+
+/** Canonical claim payload envelope carrying a frozen `DurableWriteIntent`. */
+export interface DurableWriteIntentEnvelope {
+  readonly intent: DurableWriteIntent
+}
 
 export interface OrchestrationWriteIntent {
   readonly kind: 'orchestration'
@@ -94,6 +105,10 @@ export interface DurableWriteTransports {
   readonly mediaUploadBytes?: Uint8Array | undefined
   /** Optional expected intent kind guard (fails closed before consuming permit on mismatch). */
   readonly expectedKind?: DurableWriteIntent['kind'] | undefined
+  /** Optional expected orchestration name guard for `orchestration` / `formService` intents. */
+  readonly expectedOrchestration?: string | undefined
+  /** Optional callback invoked synchronously at the exact moment transport handoff is authorized. */
+  readonly onHandoffCommitted?: (() => void) | undefined
 }
 
 export type DurableWriteExecutionResult =
@@ -116,7 +131,20 @@ function isStringArray(value: unknown): value is readonly string[] {
   return Array.isArray(value) && value.every((entry) => typeof entry === 'string')
 }
 
-/** Compiles a canonical, deep-frozen `orchestration` write intent before durable claim. */
+function freezeValidatedIntent<T extends DurableWriteIntent>(intent: T): T {
+  try {
+    return parseWireJsonValue(intent) as unknown as T
+  } catch (caught: unknown) {
+    throw new JdeConfigurationError(
+      caught instanceof Error
+        ? caught.message
+        : 'DurableWriteIntent is not a valid JSON wire value.',
+      { cause: caught },
+    )
+  }
+}
+
+/** Compiles a canonical, bounded, deep-frozen `orchestration` write intent before durable claim. */
 export function compileOrchestrationWriteIntent(
   orchestration: string,
   payload: OrchestrationPayload,
@@ -125,14 +153,14 @@ export function compileOrchestrationWriteIntent(
   if (cleanName === '') {
     throw new JdeConfigurationError('Orchestration write intent requires a non-empty name.')
   }
-  return freezeCanonicalJson<OrchestrationWriteIntent>({
+  return freezeValidatedIntent<OrchestrationWriteIntent>({
     kind: 'orchestration',
     orchestration: cleanName,
     payload,
   })
 }
 
-/** Compiles a canonical, deep-frozen `formService` write intent before durable claim. */
+/** Compiles a canonical, bounded, deep-frozen `formService` write intent before durable claim. */
 export function compileFormServiceWriteIntent(
   orchestration: string,
   request: AisFormServiceRequest,
@@ -143,14 +171,14 @@ export function compileFormServiceWriteIntent(
       'Form Service write intent requires non-empty orchestration and formName.',
     )
   }
-  return freezeCanonicalJson<FormServiceWriteIntent>({
+  return freezeValidatedIntent<FormServiceWriteIntent>({
     kind: 'formService',
     orchestration: cleanName,
     request,
   })
 }
 
-/** Compiles a canonical, deep-frozen Media Object text note write intent before durable claim. */
+/** Compiles a canonical, bounded, deep-frozen Media Object text note write intent before durable claim. */
 export function compileMediaObjectTextIntent(options: {
   readonly moStructure: string
   readonly moKey: readonly string[]
@@ -160,7 +188,7 @@ export function compileMediaObjectTextIntent(options: {
   if (moStructure === '') {
     throw new JdeConfigurationError('Media Object text intent requires a non-empty moStructure.')
   }
-  return freezeCanonicalJson<MediaObjectTextWriteIntent>({
+  return freezeValidatedIntent<MediaObjectTextWriteIntent>({
     kind: 'moText',
     moStructure,
     moKey: [...options.moKey],
@@ -169,7 +197,7 @@ export function compileMediaObjectTextIntent(options: {
 }
 
 /**
- * Compiles a canonical, deep-frozen Media Object binary upload write intent before durable claim,
+ * Compiles a canonical, bounded, deep-frozen Media Object binary upload write intent before durable claim,
  * binding the exact attachment byte length and content digest (`bytesDigest`).
  */
 export function compileMediaObjectUploadIntent(options: {
@@ -186,7 +214,7 @@ export function compileMediaObjectUploadIntent(options: {
       'Media Object upload intent requires non-empty moStructure and fileName.',
     )
   }
-  return freezeCanonicalJson<MediaObjectUploadWriteIntent>({
+  return freezeValidatedIntent<MediaObjectUploadWriteIntent>({
     kind: 'moUpload',
     moStructure,
     moKey: [...options.moKey],
@@ -197,18 +225,18 @@ export function compileMediaObjectUploadIntent(options: {
   })
 }
 
-/** Compiles a canonical, deep-frozen UBE batch submission write intent before durable claim. */
+/** Compiles a canonical, bounded, deep-frozen UBE batch submission write intent before durable claim. */
 export function compileUbeSubmitIntent(request: UbeSubmitRequest): UbeSubmitWriteIntent {
   if (!isNonEmptyString(request.reportName)) {
     throw new JdeConfigurationError('UBE write intent requires a non-empty reportName.')
   }
-  return freezeCanonicalJson<UbeSubmitWriteIntent>({
+  return freezeValidatedIntent<UbeSubmitWriteIntent>({
     kind: 'ube',
     request,
   })
 }
 
-/** Compiles a canonical, deep-frozen ZPL label print write intent before durable claim. */
+/** Compiles a canonical, bounded, deep-frozen ZPL label print write intent before durable claim. */
 export function compileLabelPrintIntent(request: LabelPrintRequest): LabelPrintWriteIntent {
   if (
     !isNonEmptyString(request.label) ||
@@ -221,7 +249,7 @@ export function compileLabelPrintIntent(request: LabelPrintRequest): LabelPrintW
       'Label print write intent requires a non-empty label, ZPL string, and positive copies count.',
     )
   }
-  return freezeCanonicalJson<LabelPrintWriteIntent>({
+  return freezeValidatedIntent<LabelPrintWriteIntent>({
     kind: 'print',
     request,
   })
@@ -302,11 +330,8 @@ export function isDurableWriteIntent(value: unknown): value is DurableWriteInten
   }
 }
 
-/** Extracts the frozen `DurableWriteIntent` bound to a claimed attempt payload. */
+/** Extracts the frozen `DurableWriteIntent` stored on a claimed attempt payload envelope (`{ intent }`). */
 export function extractClaimedWriteIntent(payload: unknown): DurableWriteIntent | undefined {
-  if (isDurableWriteIntent(payload)) {
-    return payload
-  }
   if (isPlainRecord(payload) && isDurableWriteIntent(payload['intent'])) {
     return payload['intent']
   }
@@ -413,25 +438,201 @@ function prepareIntentExecution(
   }
 }
 
+function throwAuthorityDenied(
+  check: Exclude<ClaimedAttemptAuthorityCheck, { readonly ok: true }>,
+): never {
+  if (check.reason === 'lease-lost') {
+    throw new JdeError('rejected', {
+      message: check.detail,
+      status: 409,
+      domainCode: 'LOCK_LOST',
+      dispatch: 'not-sent',
+      cause: check.cause,
+    })
+  }
+  if (check.reason === 'aborted' || check.reason === 'not-admitted') {
+    throw new JdeError('rejected', {
+      message: check.detail,
+      domainCode: check.reason === 'aborted' ? 'ABORTED' : 'SESSION_CHANGED',
+      dispatch: 'not-sent',
+      cause: check.cause,
+    })
+  }
+  throw new JdeConfigurationError(check.detail, { cause: check.cause })
+}
+
+function assertExpectedOrchestration(
+  intent: DurableWriteIntent,
+  expectedOrchestration: string | undefined,
+): void {
+  if (expectedOrchestration === undefined) {
+    return
+  }
+  if (
+    (intent.kind === 'orchestration' || intent.kind === 'formService') &&
+    intent.orchestration !== expectedOrchestration
+  ) {
+    throw new JdeConfigurationError(
+      `Refusing to execute durable "${intent.kind}" intent: ClaimedAttempt is bound to orchestration "${intent.orchestration}", not "${expectedOrchestration}".`,
+    )
+  }
+}
+
+function buildHandoffDispatchOptions(
+  attempt: ClaimedAttempt,
+  client: OrchestrationClient,
+  onHandoffCommitted: (() => void) | undefined,
+): OrchestrationDispatchOptions | undefined {
+  const commitHandoff = () => {
+    const authority = checkClaimedAttemptAuthority(attempt)
+    if (!authority.ok) {
+      throwAuthorityDenied(authority)
+    }
+    if (!consumeClaimedAttempt(attempt)) {
+      throw new JdeConfigurationError(
+        'Refusing to execute durable write: ClaimedAttempt permit was already consumed or revoked.',
+      )
+    }
+    onHandoffCommitted?.()
+  }
+  if (client.supportsDispatchBarrier === true) {
+    return {
+      beforeSend: commitHandoff,
+      ...(attempt.fence !== undefined ? { fence: attempt.fence } : {}),
+    }
+  }
+  // Custom minimal test doubles without async preparation execute synchronously right after consume.
+  commitHandoff()
+  return attempt.fence !== undefined ? { fence: attempt.fence } : undefined
+}
+
+function consumeAttemptForPrint(
+  attempt: ClaimedAttempt,
+  onHandoffCommitted: (() => void) | undefined,
+): void {
+  const authority = checkClaimedAttemptAuthority(attempt)
+  if (!authority.ok) {
+    throwAuthorityDenied(authority)
+  }
+  if (!consumeClaimedAttempt(attempt)) {
+    throw new JdeConfigurationError(
+      'Refusing to execute durable "print" intent: ClaimedAttempt permit was already consumed or revoked.',
+    )
+  }
+  onHandoffCommitted?.()
+}
+
+async function dispatchPreparedIntent(
+  attempt: ClaimedAttempt,
+  prepared: PreparedIntentExecution,
+  onHandoffCommitted: (() => void) | undefined,
+): Promise<DurableWriteExecutionResult> {
+  switch (prepared.kind) {
+    case 'orchestration': {
+      const dispatchOptions = buildHandoffDispatchOptions(
+        attempt,
+        prepared.client,
+        onHandoffCommitted,
+      )
+      const reply = await (dispatchOptions !== undefined
+        ? prepared.client.invoke(
+            prepared.intent.orchestration,
+            prepared.intent.payload,
+            dispatchOptions,
+          )
+        : prepared.client.invoke(prepared.intent.orchestration, prepared.intent.payload))
+      return { kind: 'orchestration', reply }
+    }
+    case 'formService': {
+      const dispatchOptions = buildHandoffDispatchOptions(
+        attempt,
+        prepared.client,
+        onHandoffCommitted,
+      )
+      const result = await callAisFormService(
+        prepared.client,
+        prepared.intent.request,
+        dispatchOptions,
+      )
+      return { kind: 'formService', result }
+    }
+    case 'moText': {
+      const dispatchOptions = buildHandoffDispatchOptions(
+        attempt,
+        prepared.client,
+        onHandoffCommitted,
+      )
+      const reply = await addMediaObjectText(
+        prepared.client,
+        prepared.intent.moStructure,
+        prepared.intent.moKey,
+        prepared.intent.inputText,
+        dispatchOptions,
+      )
+      return { kind: 'moText', reply }
+    }
+    case 'moUpload': {
+      const dispatchOptions = buildHandoffDispatchOptions(
+        attempt,
+        prepared.client,
+        onHandoffCommitted,
+      )
+      const result = await uploadMediaObjectFile(
+        prepared.client,
+        {
+          moStructure: prepared.intent.moStructure,
+          moKey: prepared.intent.moKey,
+          fileName: prepared.intent.fileName,
+          mimeType: prepared.intent.mimeType,
+          bytes: prepared.uploadBytes,
+        },
+        dispatchOptions,
+      )
+      return { kind: 'moUpload', result }
+    }
+    case 'ube': {
+      const dispatchOptions = buildHandoffDispatchOptions(
+        attempt,
+        prepared.client,
+        onHandoffCommitted,
+      )
+      const result = await submitUbeReport(
+        prepared.client,
+        prepared.intent.request,
+        dispatchOptions,
+      )
+      return { kind: 'ube', result }
+    }
+    case 'print': {
+      consumeAttemptForPrint(attempt, onHandoffCommitted)
+      await prepared.printer.printZpl(prepared.intent.request)
+      return { kind: 'print' }
+    }
+    default:
+      return assertNever(prepared)
+  }
+}
+
 /**
  * Executes the frozen `DurableWriteIntent` bound inside a live `ClaimedAttempt` permit through
- * the single exhaustive transport switch. Rejects forged, revoked, consumed, missing-intent,
- * wrong-kind, or digest-mismatched calls with `JdeConfigurationError` (`dispatch: 'not-sent'`)
+ * the single exhaustive transport switch. Checks live dispatch authority (`!signal.aborted && admit()`)
+ * before preparation and atomically consumes the single-use permit synchronously at the transport
+ * handoff boundary, threading `attempt.fence` explicitly. Rejects forged, revoked, consumed,
+ * stale, lease-lost, missing-intent, wrong-kind, or digest-mismatched calls with `dispatch: 'not-sent'`
  * and zero transport calls.
  */
 export async function executeIntent(
   attempt: ClaimedAttempt,
   transports: DurableWriteTransports,
 ): Promise<DurableWriteExecutionResult> {
-  if (!isClaimedAttempt(attempt)) {
-    throw new JdeConfigurationError(
-      'Refusing to execute durable write without a live, unconsumed ClaimedAttempt from runDurableEffect.',
-    )
+  const initialAuthority = checkClaimedAttemptAuthority(attempt)
+  if (!initialAuthority.ok) {
+    throwAuthorityDenied(initialAuthority)
   }
   const intent = extractClaimedWriteIntent(attempt.payload)
   if (intent === undefined) {
     throw new JdeConfigurationError(
-      'Refusing to execute durable write: ClaimedAttempt payload is missing a valid frozen DurableWriteIntent.',
+      'Refusing to execute durable write: ClaimedAttempt payload is missing a valid frozen { intent } DurableWriteIntent.',
     )
   }
   if (transports.expectedKind !== undefined && intent.kind !== transports.expectedKind) {
@@ -439,53 +640,7 @@ export async function executeIntent(
       `Refusing to execute durable write: ClaimedAttempt is bound to "${intent.kind}", not "${transports.expectedKind}".`,
     )
   }
+  assertExpectedOrchestration(intent, transports.expectedOrchestration)
   const prepared = prepareIntentExecution(intent, transports)
-  if (!consumeClaimedAttempt(attempt)) {
-    throw new JdeConfigurationError(
-      `Refusing to execute durable "${intent.kind}" intent: ClaimedAttempt permit was already consumed or revoked.`,
-    )
-  }
-
-  switch (prepared.kind) {
-    case 'orchestration': {
-      const reply = await prepared.client.invoke(
-        prepared.intent.orchestration,
-        prepared.intent.payload,
-      )
-      return { kind: 'orchestration', reply }
-    }
-    case 'formService': {
-      const result = await callAisFormService(prepared.client, prepared.intent.request)
-      return { kind: 'formService', result }
-    }
-    case 'moText': {
-      const reply = await addMediaObjectText(
-        prepared.client,
-        prepared.intent.moStructure,
-        prepared.intent.moKey,
-        prepared.intent.inputText,
-      )
-      return { kind: 'moText', reply }
-    }
-    case 'moUpload': {
-      const result = await uploadMediaObjectFile(prepared.client, {
-        moStructure: prepared.intent.moStructure,
-        moKey: prepared.intent.moKey,
-        fileName: prepared.intent.fileName,
-        mimeType: prepared.intent.mimeType,
-        bytes: prepared.uploadBytes,
-      })
-      return { kind: 'moUpload', result }
-    }
-    case 'ube': {
-      const result = await submitUbeReport(prepared.client, prepared.intent.request)
-      return { kind: 'ube', result }
-    }
-    case 'print': {
-      await prepared.printer.printZpl(prepared.intent.request)
-      return { kind: 'print' }
-    }
-    default:
-      return assertNever(prepared)
-  }
+  return dispatchPreparedIntent(attempt, prepared, transports.onHandoffCommitted)
 }

@@ -82,10 +82,12 @@ export type {
   InputsPayload,
   NameValue,
   OrchestrationClient,
+  OrchestrationDispatchOptions,
   OrchestrationFileOptions,
   OrchestrationPayload,
   ReadableStreamLike,
   ReadableStreamReaderLike,
+  TransportLockFence,
 } from '@tamesystems/jde-ais'
 export type {
   JdeMutationOutcomeStatus,

@@ -37,7 +37,7 @@ export interface AisCapabilities {
 }
 
 // @public
-export interface AISServiceOptions {
+export interface AISServiceOptions extends OrchestrationDispatchOptions {
     readonly files?: readonly AISBinaryUploadPart[] | undefined;
     // (undocumented)
     readonly method?: "GET" | "POST" | undefined;
@@ -140,12 +140,19 @@ export interface OrchestrationClient {
     capabilities?(): Promise<AisCapabilities>;
     discover?(): Promise<DiscoveredOrchestration[]>;
     // (undocumented)
-    invoke(orchestration: string, payload: OrchestrationPayload): Promise<unknown>;
+    invoke(orchestration: string, payload: OrchestrationPayload, options?: OrchestrationDispatchOptions): Promise<unknown>;
     invokeWithFiles?(orchestration: string, payload: OrchestrationPayload, files: readonly (BinaryFileLike | AISBinaryUploadPart)[] | null, options?: OrchestrationFileOptions): Promise<unknown>;
+    readonly supportsDispatchBarrier?: true | undefined;
 }
 
 // @public
-export interface OrchestrationFileOptions {
+export interface OrchestrationDispatchOptions {
+    readonly beforeSend?: (() => void) | undefined;
+    readonly fence?: TransportLockFence | undefined;
+}
+
+// @public
+export interface OrchestrationFileOptions extends OrchestrationDispatchOptions {
     // (undocumented)
     readonly isDownload?: boolean | undefined;
 }
@@ -166,7 +173,22 @@ export const REPORT_EXECUTE_SERVICE: string;
 export const REPORT_STATUS_SERVICE: string;
 
 // @public
-export function submitUbeReport(client: OrchestrationClient, request: UbeSubmitRequest): Promise<UbeSubmitResult>;
+export function submitUbeReport(client: OrchestrationClient, request: UbeSubmitRequest, dispatchOptions?: OrchestrationDispatchOptions): Promise<UbeSubmitResult>;
+
+// @public
+export interface TransportLockFence {
+    // (undocumented)
+    readonly fenceToken: string;
+    // (undocumented)
+    readonly lockName: string;
+    // (undocumented)
+    readonly ownerId: string;
+    // (undocumented)
+    readonly signal?: {
+        readonly aborted: boolean;
+        readonly reason?: unknown;
+    } | undefined;
+}
 
 // @public
 export type UbeJobPhase = "waiting" | "processing" | "done" | "error" | "unknown";

@@ -6,7 +6,7 @@ import {
   isAttemptConflictError,
   isCheckpointWriteError,
 } from './errors.ts'
-import { freezeCanonicalJson } from './canonical-json.ts'
+import { parseWireJsonValue } from './canonical-json.ts'
 import { mintClaimedAttempt, revokeClaimedAttempt } from './claimed-attempt.ts'
 import {
   buildReconciledStepPatch,
@@ -25,6 +25,7 @@ import { dispatchOwnershipKey } from './ownership.ts'
 import {
   type AttemptToken,
   type ClaimedAttempt,
+  type DispatchLockFence,
   type EffectAbortSignal,
   type JournalRecord,
   type JournalStepRecord,
@@ -73,6 +74,12 @@ export interface RunDurableEffectOptions<Payload = unknown, Output = unknown> {
     signal?: EffectAbortSignal,
   ) => Promise<DispatchResult<Output>>
   readonly signal?: EffectAbortSignal | undefined
+  /**
+   * Optional synchronous admission predicate bound to the `ClaimedAttempt` permit (e.g.
+   * `() => ticket.isCurrent()`). Checked after claim and again inside `consumeClaimedAttempt` /
+   * `checkClaimedAttemptAuthority` right at transport handoff.
+   */
+  readonly admit?: (() => boolean) | undefined
   readonly expectedRevision?: string | undefined
   readonly allowBestEffortMutations?: boolean | undefined
   /**
@@ -241,7 +248,7 @@ async function holdDispatchOwnership<T>(
   store: JournalStore,
   scopeKey: string,
   attemptId: string,
-  work: (ownershipSignal?: EffectAbortSignal) => Promise<T>,
+  work: (ownershipSignal?: EffectAbortSignal, ownershipFence?: DispatchLockFence) => Promise<T>,
 ): Promise<T> {
   const ownership = requireOwnership(store, scopeKey)
   return ownership.hold(dispatchOwnershipKey(scopeKey, attemptId), work)
@@ -495,10 +502,13 @@ export async function runDurableEffect<Payload = unknown, Output = unknown>(
     options.store,
     options.scopeKey,
     attemptId,
-    async (ownershipSignal): Promise<DurableEffectResult<Payload, Output>> => {
+    async (ownershipSignal, ownershipFence): Promise<DurableEffectResult<Payload, Output>> => {
       const effectiveSignal = combineAbortSignals(options.signal, ownershipSignal)
       assertNotAborted(effectiveSignal)
-      const frozenPayload = freezeCanonicalJson(options.payload)
+      const frozenPayload =
+        options.payload === undefined
+          ? (undefined as Payload)
+          : (parseWireJsonValue(options.payload) as Payload)
       const claimed = await claimCheckpoint<Payload>(options.store, {
         scopeKey: options.scopeKey,
         attemptId,
@@ -525,8 +535,26 @@ export async function runDurableEffect<Payload = unknown, Output = unknown>(
         )
       }
 
+      if (options.admit !== undefined && options.admit() !== true) {
+        return await finalizeEffectResult(
+          options.store,
+          claimed,
+          {
+            outcome: 'rejected',
+            dispatch: 'not-sent',
+            message: 'Session changed before sending.',
+          },
+          clock,
+          createId,
+        )
+      }
+
       let dispatchResult: DispatchResult<Output>
-      const claimedAttempt = mintClaimedAttempt(claimed)
+      const claimedAttempt = mintClaimedAttempt(claimed, {
+        signal: effectiveSignal,
+        admit: options.admit,
+        fence: ownershipFence,
+      })
       try {
         try {
           dispatchResult = await options.dispatch(claimedAttempt, effectiveSignal)

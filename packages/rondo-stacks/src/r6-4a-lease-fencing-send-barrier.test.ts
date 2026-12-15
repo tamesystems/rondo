@@ -204,8 +204,7 @@ describe('R6.4a post-await stale-send barrier and live lease signal propagation'
       }),
       invokeQueryStep: (b, inputs, preparedPayload) =>
         invokeQuery(e1, b, inputs, { preparedPayload: preparedPayload as never }),
-      invokeMutationStep: (b, inputs, attempt, preparedPayload) =>
-        invokeMutation(e1, b, inputs, attempt, { preparedPayload: preparedPayload as never }),
+      invokeMutationStep: (b, attempt) => invokeMutation(e1, b, attempt),
       onApplyTargetState: () => undefined,
       onRunUpdated: () => undefined,
     })
@@ -351,8 +350,7 @@ describe('R6.4a post-await stale-send barrier and live lease signal propagation'
         }),
         invokeQueryStep: (b, inputs, preparedPayload) =>
           invokeQuery(e1, b, inputs, { preparedPayload: preparedPayload as never }),
-        invokeMutationStep: (b, inputs, attempt, preparedPayload) =>
-          invokeMutation(e1, b, inputs, attempt, { preparedPayload: preparedPayload as never }),
+        invokeMutationStep: (b, attempt) => invokeMutation(e1, b, attempt),
         onApplyTargetState: () => undefined,
         onRunUpdated: () => undefined,
       })

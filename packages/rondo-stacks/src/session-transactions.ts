@@ -242,19 +242,8 @@ function buildTransactionHooks(
           | ReturnType<typeof buildOrchestrationPayload>
           | undefined,
       }),
-    invokeMutationStep: (
-      binding: MutationBinding,
-      resolvedInputs: Readonly<Record<string, unknown>>,
-      attempt: ClaimedAttempt,
-      preparedPayload?: unknown,
-    ) =>
-      host.withCloseGuard(true, () =>
-        invokeMutation(e1, binding, resolvedInputs, attempt, {
-          preparedPayload: preparedPayload as
-            | ReturnType<typeof buildOrchestrationPayload>
-            | undefined,
-        }),
-      ),
+    invokeMutationStep: (binding: MutationBinding, attempt: ClaimedAttempt) =>
+      host.withCloseGuard(true, () => invokeMutation(e1, binding, attempt)),
     onApplyTargetState: (stateKey: string, value: unknown) => {
       ticket.commit(() => {
         host.setStateRecord({ ...host.getState(), [stateKey]: value })
@@ -1218,9 +1207,7 @@ export async function syncSessionOfflineQueue(
               const startedAt = host.env.now()
               const invoked =
                 binding.mode === 'mutation'
-                  ? await invokeMutation(ticketE1, binding, entry.resolvedInputs, attempt, {
-                      preparedPayload: entry.payload,
-                    })
+                  ? await invokeMutation(ticketE1, binding, attempt)
                   : await invokeQuery(ticketE1, binding, entry.resolvedInputs, {
                       preparedPayload: entry.payload,
                     })

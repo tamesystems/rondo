@@ -193,7 +193,7 @@ describe('R5.7: Parse/Type-Enforced Invocation Intent & Unified Fail-Closed Disp
     } as unknown as ClaimedAttempt
     expect(isClaimedAttempt(forgedAttempt)).toBe(false)
 
-    const forgedRes = await invokeMutation(e1, mutationBinding, { Qty: 1 }, forgedAttempt)
+    const forgedRes = await invokeMutation(e1, mutationBinding, forgedAttempt)
     expect(invokeSpy).toHaveBeenCalledTimes(0)
     expect(serviceSpy).toHaveBeenCalledTimes(0)
     expect(forgedRes.kind).toBe('thrown')
@@ -219,7 +219,6 @@ describe('R5.7: Parse/Type-Enforced Invocation Intent & Unified Fail-Closed Disp
         const wrongMode = await invokeMutation(
           e1,
           queryBinding as unknown as MutationBinding,
-          {},
           attempt,
         )
         expect(wrongMode.kind).toBe('thrown')
@@ -231,9 +230,9 @@ describe('R5.7: Parse/Type-Enforced Invocation Intent & Unified Fail-Closed Disp
     const okEffect = await runDurableEffect({
       store,
       scopeKey: 'r5-7:real-mutation',
-      payload: compileBindingWriteIntent(mutationBinding, { Qty: 2 }),
+      payload: { intent: compileBindingWriteIntent(mutationBinding, { Qty: 2 }) },
       dispatch: async (attempt) => {
-        const res = await invokeMutation(e1, mutationBinding, { Qty: 2 }, attempt)
+        const res = await invokeMutation(e1, mutationBinding, attempt)
         return bindingResultToDispatchResult(res)
       },
     })
@@ -403,7 +402,7 @@ describe('R5.7: Parse/Type-Enforced Invocation Intent & Unified Fail-Closed Disp
       blobStore,
       getEvalContext: () => ({ state: {}, user: e1EmptyUpload.user, steps: {} }),
       invokeQueryStep: (b, i) => invokeQuery(e1EmptyUpload, b, i),
-      invokeMutationStep: (b, i, a) => invokeMutation(e1EmptyUpload, b, i, a),
+      invokeMutationStep: (b, a) => invokeMutation(e1EmptyUpload, b, a),
       onApplyTargetState: () => undefined,
       onRunUpdated: () => undefined,
     })

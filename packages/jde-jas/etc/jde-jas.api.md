@@ -62,7 +62,7 @@ export type AISServiceCallback = (response: unknown) => void;
 export type AISServiceCaller = (input: unknown, service: string, callback: AISServiceCallback) => void;
 
 // @public
-export interface AISServiceOptions {
+export interface AISServiceOptions extends OrchestrationDispatchOptions {
     readonly files?: readonly AISBinaryUploadPart[] | undefined;
     // (undocumented)
     readonly method?: "GET" | "POST" | undefined;
@@ -399,12 +399,19 @@ export interface OrchestrationClient {
     capabilities?(): Promise<AisCapabilities>;
     discover?(): Promise<DiscoveredOrchestration[]>;
     // (undocumented)
-    invoke(orchestration: string, payload: OrchestrationPayload): Promise<unknown>;
+    invoke(orchestration: string, payload: OrchestrationPayload, options?: OrchestrationDispatchOptions): Promise<unknown>;
     invokeWithFiles?(orchestration: string, payload: OrchestrationPayload, files: readonly (BinaryFileLike | AISBinaryUploadPart)[] | null, options?: OrchestrationFileOptions): Promise<unknown>;
+    readonly supportsDispatchBarrier?: true | undefined;
 }
 
 // @public
-export interface OrchestrationFileOptions {
+export interface OrchestrationDispatchOptions {
+    readonly beforeSend?: (() => void) | undefined;
+    readonly fence?: TransportLockFence | undefined;
+}
+
+// @public
+export interface OrchestrationFileOptions extends OrchestrationDispatchOptions {
     // (undocumented)
     readonly isDownload?: boolean | undefined;
 }
@@ -452,6 +459,21 @@ export function parseCafeOneMessagePayload(data: unknown): Readonly<Record<strin
 
 // @public
 export function subscribeCafeOneInterconnect(listener: (params: Readonly<Record<string, string>>) => void, pageWindow?: PageHelperWindow): () => void;
+
+// @public
+export interface TransportLockFence {
+    // (undocumented)
+    readonly fenceToken: string;
+    // (undocumented)
+    readonly lockName: string;
+    // (undocumented)
+    readonly ownerId: string;
+    // (undocumented)
+    readonly signal?: {
+        readonly aborted: boolean;
+        readonly reason?: unknown;
+    } | undefined;
+}
 
 // @public
 export interface UdoAuthority {

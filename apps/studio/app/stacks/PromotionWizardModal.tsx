@@ -290,6 +290,9 @@ async function runPromotePublish(
   enterpriseOne: EnterpriseOne,
   render: () => void,
 ): Promise<void> {
+  if (st.busy) {
+    return
+  }
   await runEvaluatePlan(st, spec, enterpriseOne, render)
   if (!st.plan?.ready) {
     return
@@ -339,6 +342,9 @@ async function runPromoteRollback(
   enterpriseOne: EnterpriseOne,
   render: () => void,
 ): Promise<void> {
+  if (st.busy) {
+    return
+  }
   const targetVersion = st.version.trim() || '1.0.0'
   const activeE1 = resolveTargetEnterpriseOne(st, enterpriseOne)
   st.busy = true

@@ -330,7 +330,6 @@ function ensureHostConnections(
       csrfToken: props.csrfToken,
       fetch: props.fetch,
       onSessionExpired,
-      getActiveLockLease: conn.runtimeEnv.getActiveLockLease,
     })
   } else if (props.user !== undefined) {
     conn.e1.setUser(props.user)

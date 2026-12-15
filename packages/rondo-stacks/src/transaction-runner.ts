@@ -1,9 +1,9 @@
 import {
   AttemptConflictError,
+  checkClaimedAttemptAuthority,
   isBlockingStatus,
   runDurableEffect,
   type ClaimedAttempt,
-  type EffectAbortSignal,
   type JournalStore,
 } from '@tamesystems/durable-effects'
 import { assertNever, type EnterpriseOne } from '@tamesystems/rondo-host'
@@ -81,51 +81,12 @@ export interface TransactionExecutionHooks {
   ) => Promise<InvokeBindingResult>
   readonly invokeMutationStep: (
     binding: MutationBinding,
-    resolvedInputs: Readonly<Record<string, unknown>>,
     attempt: ClaimedAttempt,
-    preparedPayload?: unknown,
   ) => Promise<InvokeBindingResult>
   readonly onApplyTargetState: (stateKey: string, value: unknown) => void
   readonly onRunUpdated: (run: JournalRunRecord, activeRuns: readonly JournalRunRecord[]) => void
-  /** Optional ticket-liveness guard checked before every step dispatch and after durable claim. */
+  /** Optional ticket-liveness guard bound into each durable attempt permit. */
   readonly beforeStepSend?: (() => boolean) | undefined
-}
-
-/**
- * Shared live-ownership and work-ticket barrier evaluated immediately before calling remote
- * transport (both before and AFTER any parent journal commit `await`) so stale sessions or
- * lapsed Ignition leases fail closed with `dispatch: 'not-sent'` and zero remote calls.
- */
-export function checkStepSendBarrier(
-  hooks: Pick<TransactionExecutionHooks, 'beforeStepSend'>,
-  signal: EffectAbortSignal | undefined,
-):
-  | {
-      readonly outcome: 'rejected'
-      readonly dispatch: 'not-sent'
-      readonly error?: unknown
-      readonly message: string
-    }
-  | undefined {
-  if (signal?.aborted === true) {
-    return {
-      outcome: 'rejected',
-      dispatch: 'not-sent',
-      error: signal.reason,
-      message:
-        signal.reason instanceof Error
-          ? signal.reason.message
-          : 'Active lock lease aborted before sending.',
-    }
-  }
-  if (hooks.beforeStepSend !== undefined && !hooks.beforeStepSend()) {
-    return {
-      outcome: 'rejected',
-      dispatch: 'not-sent',
-      message: 'Session changed before sending.',
-    }
-  }
-  return undefined
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -518,16 +479,13 @@ async function executeOrchestrationStep(
         payload: frozenPayload,
         ...(intent !== undefined ? { intent } : {}),
       },
+      admit: hooks.beforeStepSend,
       allowBestEffortMutations: hooks.env.mutationDurability === 'accept-best-effort',
       terminal: 'retain',
       clock: hooks.env.now,
       createId: () => createUniqueToken('txs-rev'),
       isRejectedError: isThrownNotSentRejection,
-      dispatch: async (attempt, signal) => {
-        const preCommitAbort = checkStepSendBarrier(hooks, signal)
-        if (preCommitAbort !== undefined) {
-          return preCommitAbort
-        }
+      dispatch: async (attempt) => {
         const nextDispatched = updateJournalStep(
           run,
           stepIndex,
@@ -558,13 +516,20 @@ async function executeOrchestrationStep(
             message: commitError instanceof Error ? commitError.message : String(commitError),
           }
         }
-        const postCommitAbort = checkStepSendBarrier(hooks, signal)
-        if (postCommitAbort !== undefined) {
-          return postCommitAbort
+        if (binding.mode !== 'mutation') {
+          const authority = checkClaimedAttemptAuthority(attempt)
+          if (!authority.ok) {
+            return {
+              outcome: 'rejected',
+              dispatch: 'not-sent',
+              error: authority.cause,
+              message: authority.detail,
+            }
+          }
         }
         const invoked =
           binding.mode === 'mutation'
-            ? await hooks.invokeMutationStep(binding, frozenInputs, attempt, frozenPayload)
+            ? await hooks.invokeMutationStep(binding, attempt)
             : await hooks.invokeQueryStep(binding, frozenInputs, frozenPayload)
         const dispatched = bindingResultToDispatchResult(invoked)
         if (dispatched.outcome === 'confirmed') {
@@ -734,16 +699,13 @@ async function uploadSingleTransactionBlob(options: {
       moKey: keyValues,
       intent: uploadIntent,
     },
+    admit: hooks.beforeStepSend,
     allowBestEffortMutations: hooks.env.mutationDurability === 'accept-best-effort',
     terminal: 'retain',
     clock: hooks.env.now,
     createId: () => createUniqueToken('txb-rev'),
     isRejectedError: isThrownNotSentRejection,
-    dispatch: async (attempt, signal) => {
-      const preCommitAbort = checkStepSendBarrier(hooks, signal)
-      if (preCommitAbort !== undefined) {
-        return preCommitAbort
-      }
+    dispatch: async (attempt) => {
       const nextRefs = patchRunBlobRef(currentRun, ref, {
         status: 'pending',
         scopeKey: attempt.scopeKey,
@@ -778,15 +740,11 @@ async function uploadSingleTransactionBlob(options: {
           message: commitError instanceof Error ? commitError.message : String(commitError),
         }
       }
-      const postCommitAbort = checkStepSendBarrier(hooks, signal)
-      if (postCommitAbort !== undefined) {
-        return postCommitAbort
-      }
-      options.markRemoteAttempted()
       const executed = await executeIntent(attempt, {
         client: hooks.e1.client,
         mediaUploadBytes: stored.bytes,
         expectedKind: 'moUpload',
+        onHandoffCommitted: options.markRemoteAttempted,
       })
       if (executed.kind !== 'moUpload') {
         throw new Error(`Unexpected write intent kind "${executed.kind}" for Media Object upload.`)

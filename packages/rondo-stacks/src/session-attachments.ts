@@ -411,7 +411,7 @@ export async function sendSessionEmailSummary(
       const activeE1 = ticket.e1 ?? e1
       const invoked =
         binding.mode === 'mutation'
-          ? await invokeMutation(activeE1, binding, inputs, attempt)
+          ? await invokeMutation(activeE1, binding, attempt)
           : await invokeQuery(activeE1, binding, inputs)
       if (invoked.kind === 'thrown') {
         throw invoked.error

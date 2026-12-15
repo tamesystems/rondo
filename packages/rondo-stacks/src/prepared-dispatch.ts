@@ -338,30 +338,13 @@ export async function dispatchPreparedMutation<T>(
       scopeKey: unit.scopeKey,
       attemptId: unit.unitId,
       payload: preparedUnitToCheckpointPayload(unit),
+      admit: options.beforeSend,
       allowBestEffortMutations: env.mutationDurability === 'accept-best-effort',
       terminal: 'release',
       clock: env.now,
       createId: () => createUniqueToken('rev'),
       isRejectedError: isThrownNotSentRejection,
       dispatch: async (attempt, signal): Promise<DispatchResult<T>> => {
-        if (signal?.aborted === true) {
-          return {
-            outcome: 'rejected',
-            dispatch: 'not-sent',
-            error: signal.reason,
-            message:
-              signal.reason instanceof Error
-                ? signal.reason.message
-                : 'Active lock lease aborted before sending.',
-          }
-        }
-        if (options.beforeSend !== undefined && !options.beforeSend()) {
-          return {
-            outcome: 'rejected',
-            dispatch: 'not-sent',
-            message: 'Session changed before sending.',
-          }
-        }
         const value = await options.send(attempt, signal)
         capturedValue = value
         return classifyDispatchReply(value, options.classify)

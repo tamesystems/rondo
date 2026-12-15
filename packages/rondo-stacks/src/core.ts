@@ -231,6 +231,7 @@ export {
   type StackMutationDurabilityPolicy,
   type StackRuntimeEnv,
   type StackStorage,
+  type StackStorageMutationOptions,
   type SyncMutationCheckpointInspection,
 } from './bulk-recovery.ts'
 export {
@@ -703,6 +704,7 @@ export {
   isDurableWriteIntent,
   type DurableWriteExecutionResult,
   type DurableWriteIntent,
+  type DurableWriteIntentEnvelope,
   type DurableWriteTransports,
   type FormServiceWriteIntent,
   type LabelPrintWriteIntent,
@@ -711,6 +713,11 @@ export {
   type OrchestrationWriteIntent,
   type UbeSubmitWriteIntent,
 } from './durable-write-capability.ts'
+export {
+  toReadOnlyClient,
+  type ReadOnlyFormServiceRequest,
+  type ReadOnlyOrchestrationClient,
+} from './transport-ports.ts'
 export {
   isMutationBinding,
   isQueryBinding,
