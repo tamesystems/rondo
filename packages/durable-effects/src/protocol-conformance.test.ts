@@ -1164,7 +1164,10 @@ describe('durable-effects model-driven protocol trace conformance (native-confor
       ]
 
       const failures = verifyProtocolFacts('second-send-after-unrelated-settle', facts)
-      expect(failures).toEqual([expect.stringContaining('had no matching prior claim')])
+      expect(failures).toEqual([
+        `trace "second-send-after-unrelated-settle" fact #4: successful terminal settle (attempt "att-2", expectedRevision "rev-other-1", ownershipKey "${otherOwnershipKey}", requestId "<omitted>") did not match active claim (attempt "att-1", revision "rev-1", ownershipKey "${ownershipKey}", requestId "req-1")`,
+        `trace "second-send-after-unrelated-settle" fact #5: remote-accept for attempt "att-2" (revision "rev-other-2", ownershipKey "${otherOwnershipKey}", requestId "req-2") had no matching prior claim`,
+      ])
     })
 
     it('rejects a remote send while ownership is not live', async () => {
@@ -1270,7 +1273,658 @@ describe('durable-effects model-driven protocol trace conformance (native-confor
       ]
 
       const failures = verifyProtocolFacts('unrelated-release', facts)
-      expect(failures).toEqual([expect.stringContaining('still unresolved')])
+      expect(failures).toEqual([
+        `trace "unrelated-release" fact #4: successful terminal settle (attempt "att-2", expectedRevision "rev-other-1", ownershipKey "${dispatchOwnershipKey(scopeKey, 'att-2')}", requestId "<omitted>") did not match active claim (attempt "att-1", revision "rev-1", ownershipKey "${ownershipKey}", requestId "req-1")`,
+        'trace "unrelated-release" fact #5: successful claim for attempt "att-3" while prior claim for attempt "att-1" is still unresolved',
+      ])
+    })
+
+    it('rejects a stale terminal settle after an uncertain settle advanced the revision', () => {
+      const scopeKey = 'proto:control-stale-terminal-release'
+      const ownershipKey = dispatchOwnershipKey(scopeKey, 'att-1')
+      const facts: readonly ProtocolBoundaryFact[] = [
+        {
+          seq: 1,
+          kind: 'ownership',
+          scopeKey,
+          actor: 'A',
+          action: 'acquire',
+          attemptId: 'att-1',
+          ownershipKey,
+          held: true,
+        },
+        {
+          seq: 2,
+          kind: 'store-op',
+          scopeKey,
+          actor: 'A',
+          op: 'claim',
+          outcome: 'ok',
+          attemptId: 'att-1',
+          persistedRevision: 'rev-1',
+          persistedStatus: 'pending',
+          ownershipKey,
+        },
+        {
+          seq: 3,
+          kind: 'remote-accept',
+          scopeKey,
+          actor: 'A',
+          attemptId: 'att-1',
+          revision: 'rev-1',
+          ownershipKey,
+          requestId: 'req-1',
+        },
+        {
+          seq: 4,
+          kind: 'store-op',
+          scopeKey,
+          actor: 'A',
+          op: 'settle',
+          outcome: 'ok',
+          attemptId: 'att-1',
+          expectedRevision: 'rev-1',
+          persistedRevision: 'rev-2',
+          persistedStatus: 'uncertain',
+          ownershipKey,
+          requestId: 'req-1',
+        },
+        {
+          seq: 5,
+          kind: 'store-op',
+          scopeKey,
+          actor: 'A',
+          op: 'settle',
+          outcome: 'ok',
+          attemptId: 'att-1',
+          expectedRevision: 'rev-1',
+          persistedRevision: 'rev-3',
+          persistedStatus: 'confirmed',
+          ownershipKey,
+          requestId: 'req-1',
+        },
+        {
+          seq: 6,
+          kind: 'ownership',
+          scopeKey,
+          actor: 'A',
+          action: 'release',
+          attemptId: 'att-1',
+          ownershipKey,
+          held: false,
+        },
+      ]
+
+      const failures = verifyProtocolFacts('control-stale-terminal-release', facts)
+      expect(failures).toEqual([
+        `trace "control-stale-terminal-release" fact #5: successful terminal settle (attempt "att-1", expectedRevision "rev-1", ownershipKey "${ownershipKey}", requestId "req-1") did not match active claim (attempt "att-1", revision "rev-2", ownershipKey "${ownershipKey}", requestId "req-1")`,
+      ])
+    })
+
+    it('rejects a remote send after crash by clearing ownership liveness', () => {
+      const scopeKey = 'proto:control-post-crash-send'
+      const ownershipKey = dispatchOwnershipKey(scopeKey, 'att-1')
+      const facts: readonly ProtocolBoundaryFact[] = [
+        {
+          seq: 1,
+          kind: 'ownership',
+          scopeKey,
+          actor: 'A',
+          action: 'acquire',
+          attemptId: 'att-1',
+          ownershipKey,
+          held: true,
+        },
+        {
+          seq: 2,
+          kind: 'store-op',
+          scopeKey,
+          actor: 'A',
+          op: 'claim',
+          outcome: 'ok',
+          attemptId: 'att-1',
+          persistedRevision: 'rev-1',
+          persistedStatus: 'pending',
+          ownershipKey,
+        },
+        {
+          seq: 3,
+          kind: 'crash',
+          scopeKey,
+          actor: 'A',
+          attemptId: 'att-1',
+          ownershipStillHeld: true,
+          remoteCommittedBeforeCrash: false,
+        },
+        {
+          seq: 4,
+          kind: 'remote-accept',
+          scopeKey,
+          actor: 'A',
+          attemptId: 'att-1',
+          revision: 'rev-1',
+          ownershipKey,
+          requestId: 'req-1',
+        },
+        {
+          seq: 5,
+          kind: 'ownership',
+          scopeKey,
+          actor: 'A',
+          action: 'release',
+          attemptId: 'att-1',
+          ownershipKey,
+          held: false,
+        },
+      ]
+
+      const failures = verifyProtocolFacts('control-post-crash-send', facts)
+      expect(failures).toEqual([
+        `trace "control-post-crash-send" fact #4: remote-accept for attempt "att-1" requires live ownership "${ownershipKey}"`,
+      ])
+    })
+
+    it('accepts a legitimate two-scope interleaving with no failures', () => {
+      const scopeOne = 'proto:control-two-scope-1'
+      const scopeTwo = 'proto:control-two-scope-2'
+      const ownershipOne = dispatchOwnershipKey(scopeOne, 'att-1')
+      const ownershipTwo = dispatchOwnershipKey(scopeTwo, 'att-2')
+      const facts: readonly ProtocolBoundaryFact[] = [
+        {
+          seq: 1,
+          kind: 'ownership',
+          scopeKey: scopeOne,
+          actor: 'A',
+          action: 'acquire',
+          attemptId: 'att-1',
+          ownershipKey: ownershipOne,
+          held: true,
+        },
+        {
+          seq: 2,
+          kind: 'ownership',
+          scopeKey: scopeTwo,
+          actor: 'B',
+          action: 'acquire',
+          attemptId: 'att-2',
+          ownershipKey: ownershipTwo,
+          held: true,
+        },
+        {
+          seq: 3,
+          kind: 'store-op',
+          scopeKey: scopeOne,
+          actor: 'A',
+          op: 'claim',
+          outcome: 'ok',
+          attemptId: 'att-1',
+          persistedRevision: 'rev-1',
+          persistedStatus: 'pending',
+          ownershipKey: ownershipOne,
+        },
+        {
+          seq: 4,
+          kind: 'store-op',
+          scopeKey: scopeTwo,
+          actor: 'B',
+          op: 'claim',
+          outcome: 'ok',
+          attemptId: 'att-2',
+          persistedRevision: 'rev-2',
+          persistedStatus: 'pending',
+          ownershipKey: ownershipTwo,
+        },
+        {
+          seq: 5,
+          kind: 'remote-accept',
+          scopeKey: scopeOne,
+          actor: 'A',
+          attemptId: 'att-1',
+          revision: 'rev-1',
+          ownershipKey: ownershipOne,
+          requestId: 'req-1',
+        },
+        {
+          seq: 6,
+          kind: 'remote-accept',
+          scopeKey: scopeTwo,
+          actor: 'B',
+          attemptId: 'att-2',
+          revision: 'rev-2',
+          ownershipKey: ownershipTwo,
+          requestId: 'req-2',
+        },
+        {
+          seq: 7,
+          kind: 'store-op',
+          scopeKey: scopeOne,
+          actor: 'A',
+          op: 'settle',
+          outcome: 'ok',
+          attemptId: 'att-1',
+          expectedRevision: 'rev-1',
+          persistedRevision: 'rev-3',
+          persistedStatus: 'confirmed',
+          ownershipKey: ownershipOne,
+          requestId: 'req-1',
+        },
+        {
+          seq: 8,
+          kind: 'store-op',
+          scopeKey: scopeTwo,
+          actor: 'B',
+          op: 'settle',
+          outcome: 'ok',
+          attemptId: 'att-2',
+          expectedRevision: 'rev-2',
+          persistedRevision: 'rev-4',
+          persistedStatus: 'rejected',
+          ownershipKey: ownershipTwo,
+          requestId: 'req-2',
+        },
+        {
+          seq: 9,
+          kind: 'ownership',
+          scopeKey: scopeOne,
+          actor: 'A',
+          action: 'release',
+          attemptId: 'att-1',
+          ownershipKey: ownershipOne,
+          held: false,
+        },
+        {
+          seq: 10,
+          kind: 'ownership',
+          scopeKey: scopeTwo,
+          actor: 'B',
+          action: 'release',
+          attemptId: 'att-2',
+          ownershipKey: ownershipTwo,
+          held: false,
+        },
+      ]
+
+      expect(verifyProtocolFacts('control-two-scope-interleaving', facts)).toEqual([])
+    })
+
+    it('does not treat cross-scope ownership as live ownership for a remote send', () => {
+      const scopeOne = 'proto:control-cross-scope-1'
+      const scopeTwo = 'proto:control-cross-scope-2'
+      const ownershipKey = 'shared-ownership-key'
+      const facts: readonly ProtocolBoundaryFact[] = [
+        {
+          seq: 1,
+          kind: 'ownership',
+          scopeKey: scopeOne,
+          actor: 'A',
+          action: 'acquire',
+          attemptId: 'att-1',
+          ownershipKey,
+          held: true,
+        },
+        {
+          seq: 2,
+          kind: 'store-op',
+          scopeKey: scopeOne,
+          actor: 'A',
+          op: 'claim',
+          outcome: 'ok',
+          attemptId: 'att-1',
+          persistedRevision: 'rev-1',
+          persistedStatus: 'pending',
+          ownershipKey,
+        },
+        {
+          seq: 3,
+          kind: 'ownership',
+          scopeKey: scopeOne,
+          actor: 'A',
+          action: 'release',
+          attemptId: 'att-1',
+          ownershipKey,
+          held: false,
+        },
+        {
+          seq: 4,
+          kind: 'ownership',
+          scopeKey: scopeTwo,
+          actor: 'A',
+          action: 'acquire',
+          attemptId: 'att-2',
+          ownershipKey,
+          held: true,
+        },
+        {
+          seq: 5,
+          kind: 'remote-accept',
+          scopeKey: scopeOne,
+          actor: 'A',
+          attemptId: 'att-1',
+          revision: 'rev-1',
+          ownershipKey,
+          requestId: 'req-1',
+        },
+        {
+          seq: 6,
+          kind: 'ownership',
+          scopeKey: scopeTwo,
+          actor: 'A',
+          action: 'release',
+          attemptId: 'att-2',
+          ownershipKey,
+          held: false,
+        },
+      ]
+
+      const failures = verifyProtocolFacts('control-cross-scope-ownership', facts)
+      expect(failures).toEqual([
+        'trace "control-cross-scope-ownership" fact #5: remote-accept for attempt "att-1" requires live ownership "shared-ownership-key"',
+      ])
+    })
+
+    it('rejects a terminal settle with omitted requestId instead of treating it as a wildcard', () => {
+      const scopeKey = 'proto:control-omitted-request-id'
+      const ownershipKey = dispatchOwnershipKey(scopeKey, 'att-1')
+      const facts: readonly ProtocolBoundaryFact[] = [
+        {
+          seq: 1,
+          kind: 'ownership',
+          scopeKey,
+          actor: 'A',
+          action: 'acquire',
+          attemptId: 'att-1',
+          ownershipKey,
+          held: true,
+        },
+        {
+          seq: 2,
+          kind: 'store-op',
+          scopeKey,
+          actor: 'A',
+          op: 'claim',
+          outcome: 'ok',
+          attemptId: 'att-1',
+          persistedRevision: 'rev-1',
+          persistedStatus: 'pending',
+          ownershipKey,
+        },
+        {
+          seq: 3,
+          kind: 'remote-accept',
+          scopeKey,
+          actor: 'A',
+          attemptId: 'att-1',
+          revision: 'rev-1',
+          ownershipKey,
+          requestId: 'req-1',
+        },
+        {
+          seq: 4,
+          kind: 'store-op',
+          scopeKey,
+          actor: 'A',
+          op: 'settle',
+          outcome: 'ok',
+          attemptId: 'att-1',
+          expectedRevision: 'rev-1',
+          persistedRevision: 'rev-2',
+          persistedStatus: 'confirmed',
+          ownershipKey,
+        },
+        {
+          seq: 5,
+          kind: 'ownership',
+          scopeKey,
+          actor: 'A',
+          action: 'release',
+          attemptId: 'att-1',
+          ownershipKey,
+          held: false,
+        },
+      ]
+
+      const failures = verifyProtocolFacts('control-omitted-request-id', facts)
+      expect(failures).toEqual([
+        `trace "control-omitted-request-id" fact #4: successful terminal settle (attempt "att-1", expectedRevision "rev-1", ownershipKey "${ownershipKey}", requestId "<omitted>") did not match active claim (attempt "att-1", revision "rev-1", ownershipKey "${ownershipKey}", requestId "req-1")`,
+      ])
+    })
+
+    it('rejects an unmatched terminal settle for a different attemptId', () => {
+      const scopeKey = 'proto:control-unmatched-terminal-attempt'
+      const ownershipKey = dispatchOwnershipKey(scopeKey, 'att-1')
+      const facts: readonly ProtocolBoundaryFact[] = [
+        {
+          seq: 1,
+          kind: 'ownership',
+          scopeKey,
+          actor: 'A',
+          action: 'acquire',
+          attemptId: 'att-1',
+          ownershipKey,
+          held: true,
+        },
+        {
+          seq: 2,
+          kind: 'store-op',
+          scopeKey,
+          actor: 'A',
+          op: 'claim',
+          outcome: 'ok',
+          attemptId: 'att-1',
+          persistedRevision: 'rev-1',
+          persistedStatus: 'pending',
+          ownershipKey,
+        },
+        {
+          seq: 3,
+          kind: 'store-op',
+          scopeKey,
+          actor: 'A',
+          op: 'settle',
+          outcome: 'ok',
+          attemptId: 'att-2',
+          expectedRevision: 'rev-1',
+          persistedRevision: 'rev-2',
+          persistedStatus: 'confirmed',
+          ownershipKey,
+        },
+        {
+          seq: 4,
+          kind: 'ownership',
+          scopeKey,
+          actor: 'A',
+          action: 'release',
+          attemptId: 'att-1',
+          ownershipKey,
+          held: false,
+        },
+      ]
+
+      const failures = verifyProtocolFacts('control-unmatched-terminal-attempt', facts)
+      expect(failures).toEqual([
+        `trace "control-unmatched-terminal-attempt" fact #3: successful terminal settle (attempt "att-2", expectedRevision "rev-1", ownershipKey "${ownershipKey}", requestId "<omitted>") did not match active claim (attempt "att-1", revision "rev-1", ownershipKey "${ownershipKey}", requestId "<omitted>")`,
+      ])
+    })
+
+    it('rejects an unmatched terminal settle with stale expectedRevision', () => {
+      const scopeKey = 'proto:control-stale-terminal-revision'
+      const ownershipKey = dispatchOwnershipKey(scopeKey, 'att-1')
+      const facts: readonly ProtocolBoundaryFact[] = [
+        {
+          seq: 1,
+          kind: 'ownership',
+          scopeKey,
+          actor: 'A',
+          action: 'acquire',
+          attemptId: 'att-1',
+          ownershipKey,
+          held: true,
+        },
+        {
+          seq: 2,
+          kind: 'store-op',
+          scopeKey,
+          actor: 'A',
+          op: 'claim',
+          outcome: 'ok',
+          attemptId: 'att-1',
+          persistedRevision: 'rev-1',
+          persistedStatus: 'pending',
+          ownershipKey,
+        },
+        {
+          seq: 3,
+          kind: 'store-op',
+          scopeKey,
+          actor: 'A',
+          op: 'settle',
+          outcome: 'ok',
+          attemptId: 'att-1',
+          expectedRevision: 'rev-stale',
+          persistedRevision: 'rev-2',
+          persistedStatus: 'confirmed',
+          ownershipKey,
+        },
+        {
+          seq: 4,
+          kind: 'ownership',
+          scopeKey,
+          actor: 'A',
+          action: 'release',
+          attemptId: 'att-1',
+          ownershipKey,
+          held: false,
+        },
+      ]
+
+      const failures = verifyProtocolFacts('control-stale-terminal-revision', facts)
+      expect(failures).toEqual([
+        `trace "control-stale-terminal-revision" fact #3: successful terminal settle (attempt "att-1", expectedRevision "rev-stale", ownershipKey "${ownershipKey}", requestId "<omitted>") did not match active claim (attempt "att-1", revision "rev-1", ownershipKey "${ownershipKey}", requestId "<omitted>")`,
+      ])
+    })
+
+    it('rejects an unmatched terminal clear while a claim is active', () => {
+      const scopeKey = 'proto:control-unmatched-terminal-clear'
+      const ownershipKey = dispatchOwnershipKey(scopeKey, 'att-1')
+      const facts: readonly ProtocolBoundaryFact[] = [
+        {
+          seq: 1,
+          kind: 'ownership',
+          scopeKey,
+          actor: 'A',
+          action: 'acquire',
+          attemptId: 'att-1',
+          ownershipKey,
+          held: true,
+        },
+        {
+          seq: 2,
+          kind: 'store-op',
+          scopeKey,
+          actor: 'A',
+          op: 'claim',
+          outcome: 'ok',
+          attemptId: 'att-1',
+          persistedRevision: 'rev-1',
+          persistedStatus: 'pending',
+          ownershipKey,
+        },
+        {
+          seq: 3,
+          kind: 'store-op',
+          scopeKey,
+          actor: 'A',
+          op: 'clear',
+          outcome: 'ok',
+          attemptId: 'att-1',
+          expectedRevision: 'rev-stale',
+          persistedStatus: 'none',
+          ownershipKey,
+        },
+        {
+          seq: 4,
+          kind: 'ownership',
+          scopeKey,
+          actor: 'A',
+          action: 'release',
+          attemptId: 'att-1',
+          ownershipKey,
+          held: false,
+        },
+      ]
+
+      const failures = verifyProtocolFacts('control-unmatched-terminal-clear', facts)
+      expect(failures).toEqual([
+        `trace "control-unmatched-terminal-clear" fact #3: successful terminal clear (attempt "att-1", expectedRevision "rev-stale", ownershipKey "${ownershipKey}", requestId "<omitted>") did not match active claim (attempt "att-1", revision "rev-1", ownershipKey "${ownershipKey}", requestId "<omitted>")`,
+      ])
+    })
+
+    it('rejects nonterminal settle persisting pending and keeps the claim revision unchanged', () => {
+      const scopeKey = 'proto:control-nonterminal-invalid-status'
+      const ownershipKey = dispatchOwnershipKey(scopeKey, 'att-1')
+      const facts: readonly ProtocolBoundaryFact[] = [
+        {
+          seq: 1,
+          kind: 'ownership',
+          scopeKey,
+          actor: 'A',
+          action: 'acquire',
+          attemptId: 'att-1',
+          ownershipKey,
+          held: true,
+        },
+        {
+          seq: 2,
+          kind: 'store-op',
+          scopeKey,
+          actor: 'A',
+          op: 'claim',
+          outcome: 'ok',
+          attemptId: 'att-1',
+          persistedRevision: 'rev-1',
+          persistedStatus: 'pending',
+          ownershipKey,
+        },
+        {
+          seq: 3,
+          kind: 'store-op',
+          scopeKey,
+          actor: 'A',
+          op: 'settle',
+          outcome: 'ok',
+          attemptId: 'att-1',
+          expectedRevision: 'rev-1',
+          persistedRevision: 'rev-2',
+          persistedStatus: 'pending',
+          ownershipKey,
+        },
+        {
+          seq: 4,
+          kind: 'remote-accept',
+          scopeKey,
+          actor: 'A',
+          attemptId: 'att-1',
+          revision: 'rev-2',
+          ownershipKey,
+          requestId: 'req-1',
+        },
+        {
+          seq: 5,
+          kind: 'ownership',
+          scopeKey,
+          actor: 'A',
+          action: 'release',
+          attemptId: 'att-1',
+          ownershipKey,
+          held: false,
+        },
+      ]
+
+      const failures = verifyProtocolFacts('control-nonterminal-invalid-status', facts)
+      expect(failures).toEqual([
+        'trace "control-nonterminal-invalid-status" fact #3: successful settle persisted invalid status "pending" (expected confirmed, rejected, or uncertain)',
+        `trace "control-nonterminal-invalid-status" fact #4: remote-accept for attempt "att-1" (revision "rev-2", ownershipKey "${ownershipKey}", requestId "req-1") had no matching prior claim`,
+      ])
     })
   })
 

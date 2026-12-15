@@ -1479,7 +1479,12 @@ function liveOwnershipFor(
     return undefined
   }
   const ownership = state.ownershipByKey.get(ownershipKeyFor(scopeKey, ownershipKey))
-  if (ownership === undefined || !ownership.held || ownership.actor !== actor) {
+  if (
+    ownership === undefined ||
+    !ownership.held ||
+    ownership.actor !== actor ||
+    state.crashedActors.has(actor)
+  ) {
     return undefined
   }
   return ownership
@@ -1570,6 +1575,51 @@ function matchesActiveClaimKey(claim: ActiveClaim, fact: StoreOpFact): boolean {
   )
 }
 
+function formatOptionalToken(value: string | undefined): string {
+  return value === undefined ? '<omitted>' : value
+}
+
+function describeClaim(claim: ActiveClaim): string {
+  return `attempt "${claim.attemptId}", revision "${claim.revision}", ownershipKey "${claim.ownershipKey}", requestId "${formatOptionalToken(claim.requestId)}"`
+}
+
+function describeStoreOpKey(fact: StoreOpFact): string {
+  return `attempt "${fact.attemptId ?? ''}", expectedRevision "${fact.expectedRevision ?? ''}", ownershipKey "${fact.ownershipKey ?? ''}", requestId "${formatOptionalToken(fact.requestId)}"`
+}
+
+function pushUnmatchedClaimFailure(
+  traceName: string,
+  fact: StoreOpFact,
+  claim: ActiveClaim,
+  label: string,
+  failures: string[],
+): void {
+  failures.push(
+    `trace "${traceName}" fact #${fact.seq}: successful ${label} (${describeStoreOpKey(fact)}) did not match active claim (${describeClaim(claim)})`,
+  )
+}
+
+function requireMatchingActiveClaim(
+  traceName: string,
+  fact: StoreOpFact,
+  state: FactValidationState,
+  failures: string[],
+  label: string,
+): ActiveClaim | undefined {
+  const claim = state.activeClaimByScope.get(fact.scopeKey)
+  if (claim === undefined) {
+    failures.push(
+      `trace "${traceName}" fact #${fact.seq}: successful ${label} for ${describeStoreOpKey(fact)} requires an active claim on scope "${fact.scopeKey}"`,
+    )
+    return undefined
+  }
+  if (!matchesActiveClaimKey(claim, fact)) {
+    pushUnmatchedClaimFailure(traceName, fact, claim, label, failures)
+    return undefined
+  }
+  return claim
+}
+
 function validateClaimStoreOp(
   traceName: string,
   fact: StoreOpFact,
@@ -1613,10 +1663,9 @@ function validateClaimStoreOp(
   }
 }
 
-function validateSettleStoreOp(
+function validateSettleRevisionAdvance(
   traceName: string,
   fact: StoreOpFact,
-  state: FactValidationState,
   failures: string[],
 ): void {
   if (fact.expectedRevision !== undefined && fact.persistedRevision === fact.expectedRevision) {
@@ -1629,14 +1678,51 @@ function validateSettleStoreOp(
       `trace "${traceName}" fact #${fact.seq}: successful settle did not persist a revision`,
     )
   }
-  const claim = state.activeClaimByScope.get(fact.scopeKey)
-  if (claim === undefined || !matchesActiveClaimKey(claim, fact)) {
+}
+
+function isAllowedSettleStatus(status: ProtocolRecordStatus): boolean {
+  return status === 'confirmed' || status === 'rejected' || status === 'uncertain'
+}
+
+function isTerminalSettleStatus(status: ProtocolRecordStatus): boolean {
+  return status === 'confirmed' || status === 'rejected'
+}
+
+function settleOpLabel(status: ProtocolRecordStatus): string {
+  return isTerminalSettleStatus(status) ? 'terminal settle' : 'uncertain settle'
+}
+
+function validateSettleStoreOp(
+  traceName: string,
+  fact: StoreOpFact,
+  state: FactValidationState,
+  failures: string[],
+): void {
+  validateSettleRevisionAdvance(traceName, fact, failures)
+  if (!isAllowedSettleStatus(fact.persistedStatus)) {
+    failures.push(
+      `trace "${traceName}" fact #${fact.seq}: successful settle persisted invalid status "${fact.persistedStatus}" (expected confirmed, rejected, or uncertain)`,
+    )
     return
   }
-  if (fact.persistedStatus === 'confirmed' || fact.persistedStatus === 'rejected') {
+  const terminal = isTerminalSettleStatus(fact.persistedStatus)
+  const claim = requireMatchingActiveClaim(
+    traceName,
+    fact,
+    state,
+    failures,
+    settleOpLabel(fact.persistedStatus),
+  )
+  if (claim === undefined) {
+    return
+  }
+  if (terminal) {
     state.activeClaimByScope.delete(fact.scopeKey)
-  } else if (fact.persistedRevision !== undefined && fact.persistedRevision !== '') {
-    claim.revision = fact.persistedRevision
+    return
+  }
+  const nextRevision = fact.persistedRevision
+  if (nextRevision !== undefined && nextRevision !== '') {
+    claim.revision = nextRevision
   }
 }
 
@@ -1653,9 +1739,14 @@ function validateClearStoreOp(
     return
   }
   const claim = state.activeClaimByScope.get(fact.scopeKey)
-  if (claim !== undefined && matchesActiveClaimKey(claim, fact)) {
-    state.activeClaimByScope.delete(fact.scopeKey)
+  if (claim === undefined) {
+    return
   }
+  if (!matchesActiveClaimKey(claim, fact)) {
+    pushUnmatchedClaimFailure(traceName, fact, claim, 'terminal clear', failures)
+    return
+  }
+  state.activeClaimByScope.delete(fact.scopeKey)
 }
 
 function validateStoreOpFact(
@@ -1721,7 +1812,7 @@ function applyBoundaryFact(
       state.activeHeldByActor.set(fact.actor, fact.ownershipStillHeld)
       for (const ownership of state.ownershipByKey.values()) {
         if (ownership.actor === fact.actor) {
-          ownership.held = fact.ownershipStillHeld
+          ownership.held = false
         }
       }
       return
