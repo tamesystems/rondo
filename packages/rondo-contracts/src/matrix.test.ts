@@ -38,15 +38,18 @@ function positiveObservation(): ContractObservation {
   const cellObservations: CellObservation[] = cells.map((cell) => ({
     cell,
     blockedProducers: [],
-    emissions: PRODUCER_IDS.map((producer) => ({
-      producer,
-      format: 'ed25519-v2',
-      algorithm: 'Ed25519',
-      keyId: `${cell.environment.stage.toLowerCase()}-key`,
-      bytesLength: 512,
-      accepted: true,
-      consumerSigned: true,
-    })),
+    emissions: PRODUCER_IDS.map((producer) => {
+      const productionWithoutPins = cell.environment.requireSignature && cell.trustConfig === 'none'
+      return {
+        producer,
+        format: 'ed25519-v2',
+        algorithm: 'Ed25519',
+        keyId: 'pd-key-2026',
+        bytesLength: 512,
+        accepted: !productionWithoutPins,
+        consumerSigned: !productionWithoutPins,
+      }
+    }),
   }))
   const bootWiring: BootWiringObservation[] = HOSTS.map((hostTarget) => ({
     hostTarget,
@@ -218,6 +221,33 @@ describe('contract matrix static evaluator', () => {
     expect(
       failOpen.some((problem) => problem.message.includes('accepted unverified envelope')),
     ).toBe(true)
+  })
+
+  it('fails a negative fixture when production trust-none accepts a producer emission', () => {
+    const observation = positiveObservation()
+    const cell = findCell(
+      observation,
+      (entry) =>
+        entry.environment.stage === 'PD' &&
+        entry.hostTarget === 'classic-page' &&
+        entry.trustConfig === 'none' &&
+        entry.jdeProfile === 'default' &&
+        entry.locale === 'en-US',
+    )
+    cell.emissions = cell.emissions.map((emission) =>
+      emission.producer === 'studio-promotion'
+        ? { ...emission, accepted: true, consumerSigned: true }
+        : emission,
+    )
+    const result = evaluateContractMatrix(observation)
+    expect(result.ok).toBe(false)
+    expect(result.problems).toEqual([
+      expect.objectContaining({
+        code: 'pd-none-fail-open',
+        producer: 'studio-promotion',
+      }),
+    ])
+    expect(result.problems[0]?.message).toContain('accepted producer studio-promotion emission')
   })
 
   it('refuses to pass an empty matrix and classifies envelope formats', () => {

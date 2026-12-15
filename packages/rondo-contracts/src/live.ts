@@ -2,14 +2,26 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 import {
+  buildStackTrustManifest,
+  parseStackTrustManifestScript,
+  readStackTrustManifestGlobal,
+  renderStackTrustManifestScript,
+  stringifyStackTrustManifest,
+  TRUST_MANIFEST_GLOBAL,
+  trustManifestToVerifyOptions,
+  type StackTrustManifest,
+} from '@tamesystems/rondo-host'
+import {
   buildPromotionPlan,
   createMemoryStackRuntimeEnv,
   DEFAULT_ENVIRONMENT_PROFILES,
+  generateEd25519SigningKeyPair,
   HELD_ORDERS_STACK,
   publishJdeStackSpec,
   resolveHostTrustPolicy,
   verifySignedStackEnvelope,
   type EnvironmentProfile,
+  type StackSigningConfig,
   type StackSpec,
 } from '@tamesystems/rondo-stacks/core'
 
@@ -35,18 +47,18 @@ import {
 
 const CONTRACT_SPEC: StackSpec = HELD_ORDERS_STACK
 const CONTRACT_VERSION = '1.0.0'
-const CONTRACT_SIGNING_SECRET = 'contracts-check-signing-secret'
-const CONTRACT_PUBLIC_KEY_HEX = 'd75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a'
-const CONTRACT_PUBLIC_KEYS: Readonly<Record<string, string>> = {
-  'dv-key': CONTRACT_PUBLIC_KEY_HEX,
-  'py-key': CONTRACT_PUBLIC_KEY_HEX,
-  'pd-key': CONTRACT_PUBLIC_KEY_HEX,
-}
+// Mirrors the Studio signing-pins flow: a generated Ed25519 key pair whose public key is pinned
+// under the operator-entered key ID and packaged with allowed JDE environments.
+const CONTRACT_SIGNING_KEYS = generateEd25519SigningKeyPair()
+const CONTRACT_KEY_ID = 'pd-key-2026'
 const CLASSIC_PAGE_BOOT = 'apps/player/app/main.tsx'
+const CLASSIC_PAGE_TRUST = 'apps/player/app/player/trust.ts'
 const IGNITION_HOST = 'packages/rondo-ignition-web/src/IgnitionStackHost.tsx'
+const IGNITION_RUNTIME_ENV = 'packages/rondo-ignition-web/src/runtime-env.ts'
 const ANDROID_CATALOG = 'apps/player-android/src/catalog.ts'
 
 let publishSequence = 0
+const manifestCache = new Map<string, StackTrustManifest>()
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -75,6 +87,7 @@ function readSource(rootDir: string, relativePath: string): string | undefined {
 
 function observeClassicPageWiring(rootDir: string): BootWiringObservation {
   const source = readSource(rootDir, CLASSIC_PAGE_BOOT)
+  const trustSource = readSource(rootDir, CLASSIC_PAGE_TRUST)
   if (source === undefined) {
     return {
       hostTarget: 'classic-page',
@@ -82,6 +95,15 @@ function observeClassicPageWiring(rootDir: string): BootWiringObservation {
       line: 0,
       hasPinnedTrustWiring: false,
       detail: 'source file is missing',
+    }
+  }
+  if (trustSource === undefined) {
+    return {
+      hostTarget: 'classic-page',
+      sourcePath: CLASSIC_PAGE_TRUST,
+      line: 0,
+      hasPinnedTrustWiring: false,
+      detail: 'trust boot module is missing',
     }
   }
   const tagStart = source.indexOf('<StackPlayerApp')
@@ -96,68 +118,98 @@ function observeClassicPageWiring(rootDir: string): BootWiringObservation {
   }
   const tagEnd = source.indexOf('>', tagStart)
   const tagText = source.slice(tagStart, tagEnd < 0 ? tagStart + 200 : tagEnd + 1)
-  const hasPinnedTrustWiring = /\bverifyOptions\s*=/.test(tagText) || /\bpublicKeys\b/.test(tagText)
+  const readsTrustConfig = /readPlayerTrustConfiguration\s*\(/.test(source)
+  const passesVerifyOptions = /\bverifyOptions\s*=/.test(tagText)
+  const readsTrustManifest = /readStackTrustManifestGlobal\s*\(/.test(trustSource)
+  const mapsTrustManifest = /trustManifestToVerifyOptions\s*\(/.test(trustSource)
+  const hasPinnedTrustWiring =
+    readsTrustConfig && passesVerifyOptions && readsTrustManifest && mapsTrustManifest
   return {
     hostTarget: 'classic-page',
     sourcePath: CLASSIC_PAGE_BOOT,
     line: lineAtOffset(source, tagStart),
     hasPinnedTrustWiring,
     detail: hasPinnedTrustWiring
-      ? 'passes verifyOptions/publicKeys to <StackPlayerApp>'
-      : 'renders <StackPlayerApp /> without verifyOptions/publicKeys',
+      ? 'readPlayerTrustConfiguration reads readStackTrustManifestGlobal/trustManifestToVerifyOptions and passes verifyOptions to <StackPlayerApp>'
+      : 'main.tsx/trust.ts do not read the embedded trust manifest and pass verifyOptions to <StackPlayerApp>',
   }
 }
 
-function observePropWiring(options: {
-  readonly rootDir: string
-  readonly hostTarget: HostTarget
-  readonly relativePath: string
-  readonly pattern: RegExp
-  readonly requireHostController: boolean
-  readonly describeMissing: string
-}): BootWiringObservation {
-  const source = readSource(options.rootDir, options.relativePath)
+function observeIgnitionWiring(rootDir: string): BootWiringObservation {
+  const source = readSource(rootDir, IGNITION_HOST)
+  const runtimeSource = readSource(rootDir, IGNITION_RUNTIME_ENV)
   if (source === undefined) {
     return {
-      hostTarget: options.hostTarget,
-      sourcePath: options.relativePath,
+      hostTarget: 'ignition-web',
+      sourcePath: IGNITION_HOST,
       line: 0,
       hasPinnedTrustWiring: false,
       detail: 'source file is missing',
     }
   }
-  const match = options.pattern.exec(source)
-  const hasController =
-    !options.requireHostController || source.includes('createStackHostController')
-  const hasPinnedTrustWiring = match !== null && hasController
+  if (runtimeSource === undefined) {
+    return {
+      hostTarget: 'ignition-web',
+      sourcePath: IGNITION_RUNTIME_ENV,
+      line: 0,
+      hasPinnedTrustWiring: false,
+      detail: 'runtime-env trust loader is missing',
+    }
+  }
+  const loadMatch = /loadIgnitionTrustConfig\s*\(/.exec(source)
+  const controllerStart = source.indexOf('createStackHostController(')
+  const controllerArgs =
+    controllerStart < 0 ? '' : source.slice(controllerStart, controllerStart + 800)
+  const passesVerifyOptions =
+    controllerStart >= 0 &&
+    /createStackHostController\s*\(\s*\{[\s\S]*?\bverifyOptions\b/.test(controllerArgs)
+  const parsesGatewayManifest = /parseStackTrustManifest\s*\(/.test(runtimeSource)
+  const mapsGatewayManifest = /trustManifestToVerifyOptions\s*\(/.test(runtimeSource)
+  const hasPinnedTrustWiring =
+    loadMatch !== null && passesVerifyOptions && parsesGatewayManifest && mapsGatewayManifest
   return {
-    hostTarget: options.hostTarget,
-    sourcePath: options.relativePath,
-    line: match === null ? 0 : lineAtOffset(source, match.index),
+    hostTarget: 'ignition-web',
+    sourcePath: IGNITION_HOST,
+    line: loadMatch === null ? 0 : lineAtOffset(source, loadMatch.index),
     hasPinnedTrustWiring,
-    detail: hasPinnedTrustWiring ? options.describeMissing : 'verifyOptions is not threaded',
+    detail: hasPinnedTrustWiring
+      ? 'loads Gateway trust.json via loadIgnitionTrustConfig and passes verifyOptions into createStackHostController'
+      : 'Ignition host does not load Gateway trust manifest and thread verifyOptions into createStackHostController',
+  }
+}
+
+function observeAndroidCatalogWiring(rootDir: string): BootWiringObservation {
+  const source = readSource(rootDir, ANDROID_CATALOG)
+  if (source === undefined) {
+    return {
+      hostTarget: 'android',
+      sourcePath: ANDROID_CATALOG,
+      line: 0,
+      hasPinnedTrustWiring: false,
+      detail: 'source file is missing',
+    }
+  }
+  const resolveMatch =
+    /resolveHostTrustPolicy\(\s*enterpriseOne\.user\.environment,\s*verifyOptions\s*\)/.exec(source)
+  const threadsEffective =
+    resolveMatch !== null && /loadJdeStackSpec\([\s\S]{0,300}?\beffectiveVerify\b/.test(source)
+  const hasPinnedTrustWiring = resolveMatch !== null && threadsEffective
+  return {
+    hostTarget: 'android',
+    sourcePath: ANDROID_CATALOG,
+    line: resolveMatch === null ? 0 : lineAtOffset(source, resolveMatch.index),
+    hasPinnedTrustWiring,
+    detail: hasPinnedTrustWiring
+      ? 'threads verifyOptions through resolveHostTrustPolicy and passes effectiveVerify into loadJdeStackSpec'
+      : 'Android catalog does not thread verifyOptions through resolveHostTrustPolicy/loadJdeStackSpec',
   }
 }
 
 export function observeBootWiring(rootDir = process.cwd()): readonly BootWiringObservation[] {
   return [
     observeClassicPageWiring(rootDir),
-    observePropWiring({
-      rootDir,
-      hostTarget: 'ignition-web',
-      relativePath: IGNITION_HOST,
-      pattern: /verifyOptions\s*:\s*props\.verifyOptions/,
-      requireHostController: true,
-      describeMissing: 'passes props.verifyOptions into createStackHostController',
-    }),
-    observePropWiring({
-      rootDir,
-      hostTarget: 'android',
-      relativePath: ANDROID_CATALOG,
-      pattern: /resolveHostTrustPolicy\(\s*enterpriseOne\.user\.environment,\s*verifyOptions\s*\)/,
-      requireHostController: false,
-      describeMissing: 'threads verifyOptions through resolveHostTrustPolicy/loadJdeStackSpec',
-    }),
+    observeIgnitionWiring(rootDir),
+    observeAndroidCatalogWiring(rootDir),
   ]
 }
 
@@ -183,9 +235,60 @@ function extractSpecJsonFromPayload(payload: unknown): string {
   throw new Error('Publish orchestration payload did not contain a SPEC_JSON input.')
 }
 
+function trustManifestForCell(cell: ContractCell): StackTrustManifest {
+  const environment = cell.environment.jdeEnvironment
+  const cached = manifestCache.get(environment)
+  if (cached !== undefined) {
+    return cached
+  }
+  const parsed = buildStackTrustManifest({
+    publicKeys: { [CONTRACT_KEY_ID]: CONTRACT_SIGNING_KEYS.publicKeyHex },
+    allowedEnvironments: [environment],
+  })
+  if (!parsed.ok) {
+    throw new Error(`Contract trust manifest failed validation: ${parsed.error}`)
+  }
+  manifestCache.set(environment, parsed.manifest)
+  return parsed.manifest
+}
+
+/** Reads the pins back through the packaged trust-manifest.js script and the Player boot global. */
+function pinnedVerifyOptionsForCell(
+  cell: ContractCell,
+): ReturnType<typeof trustManifestToVerifyOptions> {
+  const manifest = trustManifestForCell(cell)
+  const script = renderStackTrustManifestScript(manifest)
+  const parsedScript = parseStackTrustManifestScript(script)
+  if (!parsedScript.ok) {
+    throw new Error(`Rendered trust-manifest.js did not parse: ${parsedScript.error}`)
+  }
+  const rawJson = stringifyStackTrustManifest(parsedScript.manifest)
+  const bootRead = readStackTrustManifestGlobal({ [TRUST_MANIFEST_GLOBAL]: rawJson })
+  if (bootRead.status !== 'ok') {
+    throw new Error(
+      bootRead.status === 'invalid'
+        ? `Trust manifest boot read failed: ${bootRead.error}`
+        : 'Trust manifest boot global was absent after rendering trust-manifest.js.',
+    )
+  }
+  return trustManifestToVerifyOptions(bootRead.manifest)
+}
+
 interface CapturedProducer {
   readonly serialized?: string | undefined
   readonly emission?: ClassifiedEmission | undefined
+}
+
+function signingForProducer(
+  cell: ContractCell,
+  profile: EnvironmentProfile,
+): StackSigningConfig | undefined {
+  // Studio requires Ed25519 signing in production and signs pinned-trust promotions through the
+  // generated key pair whose public key is pinned via signing-pins (keyId + public key hex).
+  if (!profile.requireSignature && cell.trustConfig !== 'pinned-ed25519') {
+    return undefined
+  }
+  return { privateKeyHex: CONTRACT_SIGNING_KEYS.privateKeyHex, keyId: CONTRACT_KEY_ID }
 }
 
 async function capturePublish(options: {
@@ -193,10 +296,7 @@ async function capturePublish(options: {
   readonly producer: ProducerId
 }): Promise<CapturedProducer> {
   const profile = environmentProfileFor(options.cell)
-  const signingSecret =
-    options.producer === 'studio-promotion' && options.cell.trustConfig === 'pinned-ed25519'
-      ? CONTRACT_SIGNING_SECRET
-      : undefined
+  const signing = signingForProducer(options.cell, profile)
   if (options.producer === 'studio-promotion') {
     const plan = await buildPromotionPlan({
       spec: CONTRACT_SPEC,
@@ -204,7 +304,7 @@ async function capturePublish(options: {
       version: CONTRACT_VERSION,
       releaseNotes: 'contracts-check',
       signedBy: 'CONTRACTS_CHECK',
-      ...(signingSecret === undefined ? {} : { signingSecret }),
+      ...(signing === undefined ? {} : { signing }),
     })
     if (!plan.ready) {
       return {}
@@ -222,10 +322,6 @@ async function capturePublish(options: {
   }
   publishSequence += 1
   const env = createMemoryStackRuntimeEnv(`contracts-check-${publishSequence}`)
-  const signing =
-    signingSecret === undefined
-      ? undefined
-      : { secret: signingSecret, keyId: `${options.cell.environment.stage.toLowerCase()}-key` }
   const result =
     options.producer === 'studio-promotion'
       ? await publishJdeStackSpec(client, CONTRACT_SPEC, {
@@ -241,8 +337,11 @@ async function capturePublish(options: {
       : await publishJdeStackSpec(client, CONTRACT_SPEC, {
           category: 'Operations',
           role: '*ALL',
+          version: CONTRACT_VERSION,
+          environment: profile.jdeEnvironment,
           status: 'published',
           notes: `[${profile.jdeEnvironment}:PUBLISHED] contracts-check`,
+          ...(signing === undefined ? {} : { signing }),
           env,
         })
   if (result.status !== 'success' || capturedSpec === undefined) {
@@ -261,7 +360,18 @@ async function observeConsumerAcceptance(options: {
   const wiring = options.wiringByHost.get(options.cell.hostTarget)
   const providesPinnedKeys =
     options.cell.trustConfig === 'pinned-ed25519' && wiring?.hasPinnedTrustWiring === true
-  const verifyOptions = providesPinnedKeys ? { publicKeys: CONTRACT_PUBLIC_KEYS } : undefined
+  let verifyOptions: ReturnType<typeof trustManifestToVerifyOptions> | undefined
+  if (providesPinnedKeys) {
+    try {
+      verifyOptions = pinnedVerifyOptionsForCell(options.cell)
+    } catch (caught: unknown) {
+      return {
+        accepted: false,
+        consumerSigned: false,
+        consumerError: caught instanceof Error ? caught.message : String(caught),
+      }
+    }
+  }
   const effective = resolveHostTrustPolicy(options.cell.environment.jdeEnvironment, verifyOptions)
   let raw: unknown
   try {

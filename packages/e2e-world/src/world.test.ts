@@ -2,6 +2,7 @@ import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import { parseStackTrustManifestScript } from '@tamesystems/rondo-host'
 import { afterEach, describe, expect, it } from 'vite-plus/test'
 
 import { createWorld, listWorldBehaviors, type World } from './testing.ts'
@@ -215,14 +216,42 @@ describe('strict in-process E2E World', () => {
     world.assertNoViolations()
   })
 
-  it('serves the built Classic Page shell and static artifacts unchanged with trust config', async () => {
+  it('serves recorded AIS Data Service F0005/F4108 fixtures and rejects unexpected targets', async () => {
+    const world = await startWorld()
+    const f0005 = await postJson(world, '/jderest/v2/dataservice', { targetName: 'F0005' })
+    expect(f0005.status).toBe(200)
+    const f0005Body = (await f0005.json()) as {
+      fs_DATABROWSE_F0005?: { data?: { gridData?: { rowset?: unknown[] } } }
+    }
+    expect(f0005Body.fs_DATABROWSE_F0005?.data?.gridData?.rowset?.length).toBeGreaterThan(0)
+
+    const f4108 = await postJson(world, '/jderest/v2/dataservice', { targetName: 'F4108' })
+    expect(f4108.status).toBe(200)
+    const f4108Body = (await f4108.json()) as {
+      fs_DATABROWSE_F4108?: { data?: { gridData?: { rowset?: unknown[] } } }
+    }
+    expect(f4108Body.fs_DATABROWSE_F4108?.data?.gridData?.rowset?.length).toBeGreaterThan(0)
+    expect(world.wireLog.some((event) => event.provenanceId === 'ais.dataservice.f0005')).toBe(true)
+    expect(world.wireLog.some((event) => event.provenanceId === 'ais.dataservice.f4108')).toBe(true)
+
+    const unknown = await postJson(world, '/jderest/v2/dataservice', { targetName: 'F99999' })
+    expect(unknown.status).toBe(500)
+    expect(await unknown.text()).toContain('Unexpected AIS Data Service target')
+    expect(() => world.assertNoViolations()).toThrow(/F99999/)
+  })
+
+  it('serves the built Classic Page shell and deploys trust-manifest.js into home.html before boot', async () => {
     const dist = makeDist()
     const world = await startWorld({
       dist,
       environment: 'JPD920',
       userId: 'J1_USER',
       role: '*ALL',
-      trust: { publicKeys: { 'pd-key': 'aa'.repeat(32) } },
+      trust: {
+        version: 1,
+        publicKeys: { 'pd-key': 'aa'.repeat(32) },
+        allowedEnvironments: ['JPD920'],
+      },
     })
     const shellUrl = world.jasUrl('player', {
       environment: 'JPD920',
@@ -238,12 +267,24 @@ describe('strict in-process E2E World', () => {
     expect(html).toContain('window.callAISService')
     expect(html).toContain('window.getUserId')
     expect(html).toContain('JPD920')
-    expect(html).toContain('__E1PAGES_STACK_TRUST__')
-    expect(html).toContain('aa'.repeat(32))
+    expect(html).not.toContain('__E1PAGES_STACK_TRUST__')
+    expect(html).not.toContain('__RONDO_TRUST_MANIFEST_JSON__')
 
-    const asset = await fetch(world.url('/jde/e1pages/player/home.html'))
-    expect(asset.status).toBe(200)
-    expect(await asset.text()).toBe('<!doctype html><title>Player</title>')
+    const deployedHome = await fetch(world.url('/jde/e1pages/player/home.html'))
+    expect(deployedHome.status).toBe(200)
+    const deployedHtml = await deployedHome.text()
+    expect(deployedHtml).toContain('<!doctype html><title>Player</title>')
+    expect(deployedHtml).toContain('<script src="./trust-manifest.js"></script>')
+    expect(deployedHtml).not.toContain('__E1PAGES_STACK_TRUST__')
+
+    const trustScript = await fetch(world.url('/jde/e1pages/player/trust-manifest.js'))
+    expect(trustScript.status).toBe(200)
+    const parsedScript = parseStackTrustManifestScript(await trustScript.text())
+    expect(parsedScript.ok, parsedScript.ok ? '' : parsedScript.error).toBe(true)
+    if (parsedScript.ok) {
+      expect(parsedScript.manifest.publicKeys).toEqual({ 'pd-key': 'aa'.repeat(32) })
+      expect(parsedScript.manifest.allowedEnvironments).toEqual(['JPD920'])
+    }
 
     const missing = await fetch(world.url('/jde/e1pages/player/missing.js'))
     expect(missing.status).toBe(500)

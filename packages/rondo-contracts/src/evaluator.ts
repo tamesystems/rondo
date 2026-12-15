@@ -125,6 +125,22 @@ function refusalProblem(probe: RefusalProbeObservation): ContractProblem {
   }
 }
 
+function productionWithoutPins(cell: ContractCell): boolean {
+  return cell.environment.requireSignature && cell.trustConfig === 'none'
+}
+
+function emissionRefusalProblem(
+  cell: ContractCell,
+  emission: CellEmissionObservation,
+): ContractProblem {
+  return {
+    code: 'pd-none-fail-open',
+    producer: emission.producer,
+    cell,
+    message: `Broken pair [environment=PD with trust=none -> ${cell.hostTarget}] ${describeCell(cell)}: PD with pins absent accepted producer ${emission.producer} emission ${emissionDescription(emission)} (${emission.bytesLength} bytes); PD must refuse everything`,
+  }
+}
+
 function evaluateCellObservation(
   observation: CellObservation,
   wiringByHost: ReadonlyMap<HostTarget, BootWiringObservation>,
@@ -145,6 +161,12 @@ function evaluateCellObservation(
   }
   for (const emission of observation.emissions) {
     checkedEmissions += 1
+    if (productionWithoutPins(cell)) {
+      if (emission.accepted) {
+        problems.push(emissionRefusalProblem(cell, emission))
+      }
+      continue
+    }
     const requiresVerifiedSignature = cell.trustConfig === 'pinned-ed25519'
     const accepted =
       emission.accepted &&

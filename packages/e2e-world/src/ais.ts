@@ -16,6 +16,22 @@ const FIXTURE_STOCK_LOOKUP = new URL(
   '../../../fixtures/jde/stacks-f41021-databrowse-success.json',
   import.meta.url,
 )
+const DATASERVICE_FIXTURES = {
+  F0005: {
+    fixture: new URL(
+      '../../../fixtures/jde/stacks--ais-databrowse-f0005-live--ordinary--success.json',
+      import.meta.url,
+    ),
+    provenanceId: 'ais.dataservice.f0005' as const,
+  },
+  F4108: {
+    fixture: new URL(
+      '../../../fixtures/jde/stacks--ais-databrowse-f4108-live--ordinary--success.json',
+      import.meta.url,
+    ),
+    provenanceId: 'ais.dataservice.f4108' as const,
+  },
+} as const
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -236,6 +252,30 @@ function handleStockLookup(): RouteReply {
   return jsonReply(200, readRecordedStockLookupResponse(), 'demo.query.stock-lookup')
 }
 
+function readRecordedFixtureResponse(fixture: URL): unknown {
+  const raw = JSON.parse(readFileSync(fixture, 'utf8')) as unknown
+  if (!isRecord(raw) || !isRecord(raw['response'])) {
+    throw new WorldRequestError(
+      `Recorded fixture ${fixture.pathname} is missing its response object.`,
+    )
+  }
+  return raw['response']
+}
+
+function handleDataService(context: AisRequestContext): RouteReply {
+  const body = asObjectBody(context.parsedBody)
+  const target = readTextValue(body, 'targetName').trim().toUpperCase()
+  if (target === 'F0005') {
+    const entry = DATASERVICE_FIXTURES['F0005']
+    return jsonReply(200, readRecordedFixtureResponse(entry.fixture), entry.provenanceId)
+  }
+  if (target === 'F4108') {
+    const entry = DATASERVICE_FIXTURES['F4108']
+    return jsonReply(200, readRecordedFixtureResponse(entry.fixture), entry.provenanceId)
+  }
+  throw new WorldRequestError(`Unexpected AIS Data Service target "${target || '<empty>'}".`)
+}
+
 function handleOrchestration(context: AisRequestContext): RouteReply {
   const match = /^\/jderest\/(?:v3\/)?orchestrator\/([^/]+)$/.exec(context.pathname)
   if (match === null) {
@@ -351,6 +391,9 @@ export function routeAis(context: AisRequestContext): RouteReply | undefined {
   const mediaHandler = MEDIA_ROUTES[context.pathname]
   if (context.method === 'POST' && mediaHandler !== undefined) {
     return mediaHandler(context)
+  }
+  if (context.method === 'POST' && context.pathname === '/jderest/v2/dataservice') {
+    return handleDataService(context)
   }
   if (
     context.method === 'POST' &&

@@ -30,9 +30,9 @@ export const WORLD_BEHAVIORS = {
   },
   'jas.trust-config': {
     id: 'jas.trust-config',
-    provenance: 'assumed',
+    provenance: 'documented',
     description:
-      'World test harness exposes the configured pinned public keys on the JAS host window for future deployable trust wiring; no production code reads it yet.',
+      'Deployment-time trust-manifest.js is served beside the Classic Page and its script tag is injected into home.html before module boot, matching docs/jde-setup-kit/README.md; the Player reads globalThis.__RONDO_TRUST_MANIFEST_JSON__ via readStackTrustManifestGlobal.',
   },
   'jas.static-dist': {
     id: 'jas.static-dist',
@@ -93,6 +93,18 @@ export const WORLD_BEHAVIORS = {
     provenance: 'documented',
     description:
       'E1STACKS_ORCH_PUBLISH stores SPEC_JSON under versioned and active GT55STACKS keys, upserts the F55STACKS row, and commits accept/commit/reply events.',
+  },
+  'ais.dataservice.f0005': {
+    id: 'ais.dataservice.f0005',
+    provenance: 'recorded:fixtures/jde/stacks--ais-databrowse-f0005-live--ordinary--success.json',
+    description:
+      'AIS v2 Data Service BROWSE for F0005 returns the recorded JDE UDC response fixture.',
+  },
+  'ais.dataservice.f4108': {
+    id: 'ais.dataservice.f4108',
+    provenance: 'recorded:fixtures/jde/stacks--ais-databrowse-f4108-live--ordinary--success.json',
+    description:
+      'AIS v2 Data Service BROWSE for F4108 returns the recorded JDE lot master response fixture.',
   },
   'demo.query.stock-lookup': {
     id: 'demo.query.stock-lookup',

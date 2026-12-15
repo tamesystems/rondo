@@ -6,5 +6,8 @@
   "type": "module",
   "exports": {
     "./testing": "./src/testing.ts"
+  },
+  "dependencies": {
+    "@tamesystems/rondo-host": "workspace:*"
   }
 }

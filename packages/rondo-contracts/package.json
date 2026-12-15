@@ -8,6 +8,7 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
+    "@tamesystems/rondo-host": "workspace:*",
     "@tamesystems/rondo-stacks": "workspace:*"
   }
 }

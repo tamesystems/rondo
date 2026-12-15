@@ -1,9 +1,14 @@
 import { existsSync, readFileSync, statSync } from 'node:fs'
+import { TRUST_MANIFEST_FILE } from '@tamesystems/rondo-host'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { extname, isAbsolute, relative, resolve } from 'node:path'
 
 import { routeAis } from './ais.ts'
-import { renderJasShellHtml } from './jas-shell.ts'
+import {
+  injectClassicPageTrustManifestTag,
+  renderClassicPageTrustManifestScript,
+  renderJasShellHtml,
+} from './jas-shell.ts'
 import { listWorldBehaviors } from './provenance.ts'
 import type { WorldBehaviorProvenance } from './provenance.ts'
 import { WorldState } from './state.ts'
@@ -65,6 +70,7 @@ export interface World {
   readonly provenance: readonly WorldBehaviorProvenance[]
   url(path?: string): string
   jasUrl(page: 'studio' | 'player', options?: Omit<JasHostOptions, 'page'>): string
+  setTrust(trust: WorldTrustConfig | undefined): void
   waitForEvent(
     kind: WorldEventKind,
     predicate?: (event: WorldWireEvent) => boolean,
@@ -81,6 +87,7 @@ interface WorldRuntime {
   readonly violations: WorldViolation[]
   readonly waiters: Set<Waiter>
   readonly dist: { readonly studio: string; readonly player: string }
+  trust: WorldTrustConfig | undefined
   seq: number
   requestSeq: number
   closed: boolean
@@ -224,9 +231,34 @@ function staticRoute(
   }
   const page = match[1] === 'studio' ? 'studio' : 'player'
   const relativePath = match[2] ?? ''
+  if (relativePath === TRUST_MANIFEST_FILE) {
+    if (runtime.trust === undefined) {
+      return undefined
+    }
+    return {
+      reply: {
+        status: 200,
+        contentType: 'text/javascript; charset=utf-8',
+        body: renderClassicPageTrustManifestScript(runtime.trust),
+        provenanceId: 'jas.trust-config',
+      },
+    }
+  }
   const file = resolveStaticFile(runtime.dist[page], relativePath)
   if (file === undefined) {
     return undefined
+  }
+  if (relativePath === 'home.html' && runtime.trust !== undefined) {
+    const html = new TextDecoder().decode(file.bytes)
+    const deployed = injectClassicPageTrustManifestTag(html)
+    return {
+      reply: {
+        status: 200,
+        contentType: file.contentType,
+        body: new TextEncoder().encode(deployed),
+        provenanceId: 'jas.trust-config',
+      },
+    }
   }
   return {
     reply: {
@@ -246,7 +278,6 @@ function shellRoute(url: URL, runtime: WorldRuntime): { readonly reply: RouteRep
   const html = renderJasShellHtml({
     ...options,
     pagePath: `/jde/e1pages/${options.page}/`,
-    trust: runtime.options.trust,
   })
   return {
     reply: {
@@ -474,6 +505,7 @@ export async function createWorld(options: CreateWorldOptions = {}): Promise<Wor
       studio: options.dist?.studio ?? defaultDist('studio'),
       player: options.dist?.player ?? defaultDist('player'),
     },
+    trust: options.trust,
     seq: 0,
     requestSeq: 0,
     closed: false,
@@ -527,6 +559,9 @@ export async function createWorld(options: CreateWorldOptions = {}): Promise<Wor
       }
       const query = params.toString()
       return `${origin}/jas/${page}${query === '' ? '' : `?${query}`}`
+    },
+    setTrust(trust: WorldTrustConfig | undefined): void {
+      runtime.trust = trust
     },
     waitForEvent,
     assertNoViolations(): void {

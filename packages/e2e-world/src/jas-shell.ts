@@ -1,3 +1,5 @@
+import { TRUST_MANIFEST_FILE, renderStackTrustManifestScript } from '@tamesystems/rondo-host'
+
 import type { WorldTrustConfig } from './types.ts'
 
 // Renders the stand-in EnterpriseOne JAS shell: a same-origin iframe around the built Classic
@@ -22,12 +24,10 @@ export interface RenderJasShellOptions {
   readonly userId: string
   readonly role: string
   readonly stackId?: string | undefined
-  readonly trust?: WorldTrustConfig | undefined
 }
 
 const SHELL_SCRIPT = String.raw`
 const SHELL_CONFIG = __SHELL_CONFIG__;
-const TRUST_CONFIG = __TRUST_CONFIG__;
 
 function readCookieRole() {
   return SHELL_CONFIG.role;
@@ -61,10 +61,6 @@ window.CHP_SP = {
 };
 window.CheckForOracleSSOLoginPage = (text) =>
   typeof text === 'string' && text.includes('Oracle Access Manager');
-if (TRUST_CONFIG) {
-  window.__E1PAGES_STACK_TRUST__ = TRUST_CONFIG;
-}
-
 function serviceUrl(service, version, path) {
   const clean = String(service).replace(/^\/+/, '').replace(/\.ais$/i, '');
   const lower = clean.toLowerCase();
@@ -143,6 +139,29 @@ window.callAISServiceV3 = (input, service, reply) =>
   realProxy.callService(input, service, reply, 'v3');
 `
 
+const TRUST_SCRIPT_TAG = `<script src="./${TRUST_MANIFEST_FILE}"></script>`
+
+/** Renders the deployment-time trust-manifest.js script exactly as Classic Page packaging does. */
+export function renderClassicPageTrustManifestScript(trust: WorldTrustConfig): string {
+  return renderStackTrustManifestScript(trust)
+}
+
+/** Injects the trust-manifest.js script before the module entry, matching Classic Page packaging. */
+export function injectClassicPageTrustManifestTag(html: string): string {
+  if (html.includes(TRUST_MANIFEST_FILE)) {
+    return html
+  }
+  const moduleScript = /<script\b[^>]*\btype=["']module["'][^>]*>/i.exec(html)
+  if (moduleScript?.index !== undefined) {
+    return `${html.slice(0, moduleScript.index)}    ${TRUST_SCRIPT_TAG}\n    ${html.slice(moduleScript.index)}`
+  }
+  const headEnd = /<\/head>/i.exec(html)
+  if (headEnd?.index !== undefined) {
+    return `${html.slice(0, headEnd.index)}    ${TRUST_SCRIPT_TAG}\n  ${html.slice(headEnd.index)}`
+  }
+  return `${TRUST_SCRIPT_TAG}\n${html}`
+}
+
 export function renderJasShellHtml(options: RenderJasShellOptions): string {
   const query = options.stackId === undefined ? '' : `?stack=${encodeURIComponent(options.stackId)}`
   const pageUrl = `${options.pagePath}home.html${query}`
@@ -152,10 +171,7 @@ export function renderJasShellHtml(options: RenderJasShellOptions): string {
     userId: options.userId,
     role: options.role,
   }
-  const script = SHELL_SCRIPT.replace('__SHELL_CONFIG__', safeJson(config)).replace(
-    '__TRUST_CONFIG__',
-    safeJson(options.trust ?? null),
-  )
+  const script = SHELL_SCRIPT.replace('__SHELL_CONFIG__', safeJson(config))
   const title = escapeHtml(`E1 World JAS Shell · ${options.page}`)
   const frameTitle = escapeHtml(`${options.page} Classic Page`)
   return `<!doctype html>

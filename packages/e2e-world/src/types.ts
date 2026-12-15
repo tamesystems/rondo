@@ -1,3 +1,5 @@
+import type { StackTrustManifest } from '@tamesystems/rondo-host'
+
 import type { WorldBehaviorId } from './provenance.ts'
 
 export type WorldEventKind = 'accept' | 'commit' | 'reply'
@@ -43,9 +45,7 @@ export interface JasHostOptions {
   readonly stackId?: string | undefined
 }
 
-export interface WorldTrustConfig {
-  readonly publicKeys: Readonly<Record<string, string>>
-}
+export type WorldTrustConfig = StackTrustManifest
 
 export interface RouteReply {
   readonly status: number
