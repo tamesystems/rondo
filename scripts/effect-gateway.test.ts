@@ -1,6 +1,7 @@
+import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vite-plus/test'
 
@@ -134,5 +135,57 @@ describe('R10.1 effect gateway ratchet', () => {
     ])
 
     expect(checkEffectGateway({ rootDir: root })).toEqual([])
+  })
+
+  it('exits nonzero from the verify CLI on a new bypass and on a stale allowlist entry', () => {
+    const script = resolve(import.meta.dirname, 'effect-gateway.ts')
+
+    const newBypassRoot = makeTempWorkspace()
+    writeRel(newBypassRoot, 'apps/studio/app/stacks/NewBypass.tsx', TAG_BYPASS)
+    writeAllowlist(newBypassRoot, [])
+    const newBypassRun = spawnSync(process.execPath, [script], {
+      cwd: newBypassRoot,
+      encoding: 'utf8',
+    })
+    expect(newBypassRun.status).toBe(1)
+    expect(newBypassRun.stderr).toContain('unallowlisted effect transport writeTag in newBypass')
+
+    const staleRoot = makeTempWorkspace()
+    writeRel(
+      staleRoot,
+      'apps/studio/app/stacks/Clean.tsx',
+      'export function clean(): number { return 1 }\n',
+    )
+    writeAllowlist(staleRoot, [
+      {
+        file: 'apps/studio/app/stacks/Clean.tsx',
+        symbol: 'writeTag',
+        locator: 'removedWrite',
+        r9: 'new',
+        reason: 'stale CLI negative control',
+      },
+    ])
+    const staleRun = spawnSync(process.execPath, [script], {
+      cwd: staleRoot,
+      encoding: 'utf8',
+    })
+    expect(staleRun.status).toBe(1)
+    expect(staleRun.stderr).toContain(
+      'stale allowlist entry apps/studio/app/stacks/Clean.tsx writeTag@removedWrite',
+    )
+
+    const cleanRoot = makeTempWorkspace()
+    writeRel(
+      cleanRoot,
+      'apps/studio/app/stacks/Clean.tsx',
+      'export function clean(): number { return 1 }\n',
+    )
+    writeAllowlist(cleanRoot, [])
+    const cleanRun = spawnSync(process.execPath, [script], {
+      cwd: cleanRoot,
+      encoding: 'utf8',
+    })
+    expect(cleanRun.status).toBe(0)
+    expect(cleanRun.stdout).toContain('ok  ')
   })
 })

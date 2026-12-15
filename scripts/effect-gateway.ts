@@ -799,3 +799,22 @@ export function checkEffectGateway(options: EffectGatewayCheckOptions = {}): str
   }
   return failures
 }
+
+if (import.meta.main) {
+  try {
+    const failures = checkEffectGateway()
+    if (failures.length > 0) {
+      for (const failure of failures) {
+        process.stderr.write(`${failure}\n`)
+      }
+      process.exit(1)
+    }
+    process.stdout.write(
+      'ok  every effect transport is inside the gateway or the shrinking allowlist\n',
+    )
+  } catch (caught: unknown) {
+    const detail = caught instanceof Error ? (caught.stack ?? caught.message) : String(caught)
+    process.stderr.write(`${detail}\n`)
+    process.exit(1)
+  }
+}

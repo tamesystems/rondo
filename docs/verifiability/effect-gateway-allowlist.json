@@ -51,6 +51,13 @@
       "reason": "Typed sender dispatches arbitrary JdeOperation effects through raw client.invoke with no durable claim or acknowledgement settlement."
     },
     {
+      "file": "packages/rondo-ignition-web/src/E1StackPlayerBridge.ts",
+      "symbol": "writeTag",
+      "locator": "onWriteTag",
+      "r9": 9,
+      "reason": "Perspective bridge adapter wires its Gateway-acknowledged writeTag method into the player callback; writes now claim and settle only through durable-write-capability executeIntent (R9 #9/#10), so this is transport plumbing rather than an effect dispatch bypass."
+    },
+    {
       "file": "packages/rondo-orchestrator/src/LifecycleModal.tsx",
       "symbol": "deleteNote",
       "locator": "onDeleteNote",
@@ -126,13 +133,6 @@
       "locator": "#runSendE1MeetingInvite",
       "r9": "new",
       "reason": "sendE1MeetingInvite triggers a JAS shell meeting invite effect directly without the durable effect gateway."
-    },
-    {
-      "file": "packages/rondo-stacks/src/stack-session.ts",
-      "symbol": "writeTag",
-      "locator": "#executeWriteTag",
-      "r9": 9,
-      "reason": "R9 #9 and #10: PLC tag writes make no durable claim and record success before the Ignition Gateway acknowledges."
     }
   ]
 }
