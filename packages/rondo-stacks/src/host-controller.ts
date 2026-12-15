@@ -5,6 +5,7 @@ import type { EnterpriseOne } from '@tamesystems/rondo-host'
 import {
   loadJdeStackCatalog,
   loadJdeStackSpec,
+  loadJdeStackSpecForCatalogEntry,
   type CatalogStackEntry,
   type StackCatalogConfig,
 } from './jde-catalog.ts'
@@ -271,12 +272,16 @@ async function runHostOpenStack(
   transitionHost(state, { type: 'OPEN_STACK' })
   notify()
   try {
-    const spec = await loadJdeStackSpec(
-      state.e1.client,
-      moKey,
-      options.catalogConfig,
-      resolveHostTrustPolicy(state.e1.user.environment, options.verifyOptions),
-    )
+    const trustPolicy = resolveHostTrustPolicy(state.e1.user.environment, options.verifyOptions)
+    const spec =
+      entry !== undefined
+        ? await loadJdeStackSpecForCatalogEntry(
+            state.e1.client,
+            entry,
+            options.catalogConfig,
+            trustPolicy,
+          )
+        : await loadJdeStackSpec(state.e1.client, moKey, options.catalogConfig, trustPolicy)
     if (state.disposed || epoch !== state.requestEpoch) {
       return undefined
     }

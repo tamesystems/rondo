@@ -361,11 +361,16 @@ function parseCatalogRevision(rawText: string, mediaObjectKey: string): unknown 
   }
 }
 
+interface LoadedJdeStackSpec {
+  readonly spec: StackSpec
+  readonly version?: string | undefined
+}
+
 async function verifyCatalogRevision(
   raw: unknown,
   mediaObjectKey: string,
   verifyOptions?: VerifyStackEnvelopeOptions,
-): Promise<StackSpec> {
+): Promise<LoadedJdeStackSpec> {
   const verified = await verifySignedStackEnvelope(raw, verifyOptions)
   if (!verified.ok) {
     throw new Error(`Stack definition "${mediaObjectKey}" failed verification: ${verified.error}`)
@@ -379,7 +384,10 @@ async function verifyCatalogRevision(
       `Stack "${verified.spec.meta.title}" failed safety preflight: ${errors.join(' ')}`,
     )
   }
-  return verified.spec
+  return {
+    spec: verified.spec,
+    ...(verified.version !== undefined ? { version: verified.version } : {}),
+  }
 }
 
 /** Loads the exact raw live Stack revision and its verified StackSpec, if present. */
@@ -394,8 +402,22 @@ export async function loadJdeStackRevision(
     return { present: false, rawText: null }
   }
   const raw = parseCatalogRevision(rawText, mediaObjectKey)
-  const spec = await verifyCatalogRevision(raw, mediaObjectKey, verifyOptions)
-  return { present: true, rawText, spec }
+  const loaded = await verifyCatalogRevision(raw, mediaObjectKey, verifyOptions)
+  return { present: true, rawText, spec: loaded.spec }
+}
+
+async function loadVerifiedJdeStackSpec(
+  client: OrchestrationClient | ReadOnlyOrchestrationClient,
+  mediaObjectKey: string,
+  config: StackCatalogConfig,
+  verifyOptions?: VerifyStackEnvelopeOptions,
+): Promise<LoadedJdeStackSpec> {
+  const rawText = await readCatalogText(client, mediaObjectKey, config)
+  if (rawText === null) {
+    throw new Error(`EnterpriseOne returned no Stack definition for "${mediaObjectKey}".`)
+  }
+  const raw = parseCatalogRevision(rawText, mediaObjectKey)
+  return verifyCatalogRevision(raw, mediaObjectKey, verifyOptions)
 }
 
 /** Fetches a StackSpec JSON from a JDE Media Object orchestration, verifying signature & lint at the edge. */
@@ -405,11 +427,34 @@ export async function loadJdeStackSpec(
   config: StackCatalogConfig = DEFAULT_STACK_CATALOG_CONFIG,
   verifyOptions?: VerifyStackEnvelopeOptions,
 ): Promise<StackSpec> {
-  const revision = await loadJdeStackRevision(client, mediaObjectKey, config, verifyOptions)
-  if (!revision.present || revision.spec === undefined) {
-    throw new Error(`EnterpriseOne returned no Stack definition for "${mediaObjectKey}".`)
+  const loaded = await loadVerifiedJdeStackSpec(client, mediaObjectKey, config, verifyOptions)
+  return loaded.spec
+}
+
+/**
+ * Loads a StackSpec for a catalog entry and refuses it when its verified identity does not match
+ * the entry the operator opened (ID, and signed envelope version when both sides name one).
+ */
+export async function loadJdeStackSpecForCatalogEntry(
+  client: OrchestrationClient | ReadOnlyOrchestrationClient,
+  entry: CatalogStackEntry,
+  config: StackCatalogConfig = DEFAULT_STACK_CATALOG_CONFIG,
+  verifyOptions?: VerifyStackEnvelopeOptions,
+): Promise<StackSpec> {
+  const loaded = await loadVerifiedJdeStackSpec(client, entry.mediaObjectKey, config, verifyOptions)
+  if (loaded.spec.meta.id !== entry.id) {
+    throw new Error(
+      `Catalog entry "${entry.id}" does not match loaded Stack "${loaded.spec.meta.id}"; the Stack was refused.`,
+    )
   }
-  return revision.spec
+  const entryVersion = entry.version?.trim() ?? ''
+  const loadedVersion = loaded.version?.trim() ?? ''
+  if (entryVersion !== '' && loadedVersion !== '' && entryVersion !== loadedVersion) {
+    throw new Error(
+      `Catalog entry "${entry.id}" version "${entryVersion}" does not match loaded Stack version "${loadedVersion}"; the Stack was refused.`,
+    )
+  }
+  return loaded.spec
 }
 
 function stackHasMutations(spec: StackSpec): boolean {

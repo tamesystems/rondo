@@ -5,7 +5,7 @@ import {
   isDeviceEligibleForRollout,
   lintStackSpec,
   loadJdeStackCatalog,
-  loadJdeStackSpec,
+  loadJdeStackSpecForCatalogEntry,
   resolveHostTrustPolicy,
   resolveStackTargets,
   type StackCatalogConfig,
@@ -240,9 +240,9 @@ async function fetchCatalogSpecsFromJde(
     for (const entry of catalog.stacks) {
       try {
         specs.push(
-          await loadJdeStackSpec(
+          await loadJdeStackSpecForCatalogEntry(
             enterpriseOne.client,
-            entry.mediaObjectKey,
+            entry,
             config,
             effectiveVerify,
           ),

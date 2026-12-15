@@ -462,6 +462,7 @@ export {
   loadJdeStackCatalog,
   loadJdeStackRevision,
   loadJdeStackSpec,
+  loadJdeStackSpecForCatalogEntry,
   publishJdeStackSpec,
   rollbackJdeStackVersion,
   type CatalogStackEntry,
