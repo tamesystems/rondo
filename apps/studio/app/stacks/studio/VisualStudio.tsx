@@ -1,11 +1,26 @@
 import { css, on, ref, type Handle, type RemixNode } from 'remix/component'
 
 import {
+  CAPABILITIES_SERVICE,
+  DATA_SERVICE,
+  DATA_SERVICE_NEXT,
+  DISCOVER_SERVICE,
   fetchJargonLabels,
+  FORM_SERVICE,
+  JARGON_SERVICE,
+  MEDIA_OBJECT_DOWNLOAD_SERVICE,
+  MEDIA_OBJECT_LIST_SERVICE,
+  MEDIA_OBJECT_TEXT_SERVICE,
+  NOTIFICATIONS_SERVICE,
+  REPORT_DOWNLOAD_SERVICE,
+  REPORT_STATUS_SERVICE,
   SERVICE_VERSION_2,
   toInputs,
-  wrapOrchestrationClient,
+  WATCHLIST_SERVICE,
+  WIDGET_DISCOVERY_SERVICE,
+  WIDGET_EXECUTE_SERVICE,
   type EnterpriseOne,
+  type OrchestrationClient,
 } from '@tamesystems/rondo-host'
 import {
   AIS_DATA_SERVICE,
@@ -561,24 +576,118 @@ const SCENARIO_OPTIONS: readonly { readonly value: CanvasDataScenario; readonly 
     { value: 'unknown', label: 'Unconfirmed' },
   ]
 
-function createReadOnlyPreviewHost(base: EnterpriseOne, spec: StackSpec): EnterpriseOne {
+const READ_ONLY_PREVIEW_SERVICES: ReadonlySet<string> = new Set([
+  DISCOVER_SERVICE,
+  CAPABILITIES_SERVICE,
+  JARGON_SERVICE,
+  MEDIA_OBJECT_LIST_SERVICE,
+  MEDIA_OBJECT_TEXT_SERVICE,
+  MEDIA_OBJECT_DOWNLOAD_SERVICE,
+  REPORT_STATUS_SERVICE,
+  REPORT_DOWNLOAD_SERVICE,
+  WATCHLIST_SERVICE,
+  NOTIFICATIONS_SERVICE,
+  WIDGET_DISCOVERY_SERVICE,
+  WIDGET_EXECUTE_SERVICE,
+  DATA_SERVICE_NEXT,
+  '/udc.ais',
+])
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isReadOnlyPreviewServiceCall(service: string, payload: unknown): boolean {
+  if (service === FORM_SERVICE) {
+    return isPlainRecord(payload) && payload['formServiceAction'] === 'R'
+  }
+  if (service === DATA_SERVICE) {
+    return isPlainRecord(payload) && payload['dataServiceType'] === 'BROWSE'
+  }
+  return READ_ONLY_PREVIEW_SERVICES.has(service)
+}
+
+function previewBlockedReply(target: string): Record<string, unknown> {
+  return {
+    jde__status: 'ERROR',
+    simulated: true,
+    message: `Blocked (simulated): docked preview blocked live call to ${target} (read-only safety guard).`,
+  }
+}
+
+function previewQueryOrchestrationNames(spec: StackSpec): ReadonlySet<string> {
+  const bindings = Object.values(spec.orchestrations)
   const mutationNames = new Set(
-    Object.values(spec.orchestrations)
-      .filter((binding) => binding.mode === 'mutation')
+    bindings.filter((binding) => binding.mode === 'mutation').map((binding) => binding.name),
+  )
+  return new Set(
+    bindings
+      .filter((binding) => binding.mode === 'query' && !mutationNames.has(binding.name))
       .map((binding) => binding.name),
   )
+}
+
+function createReadOnlyPreviewClient(
+  base: OrchestrationClient,
+  queryNames: ReadonlySet<string>,
+): OrchestrationClient {
+  const baseCallService = base.callAISService?.bind(base)
+  const baseDiscover = base.discover?.bind(base)
+  const baseCapabilities = base.capabilities?.bind(base)
   return {
-    ...base,
-    client: wrapOrchestrationClient(base.client, async (call, next) => {
-      if (call.kind === 'orchestration' && mutationNames.has(call.target)) {
-        return {
-          jde__status: 'SUCCESS',
-          dryRun: true,
-          message: `Docked preview blocked live write to ${call.target} (read-only safety guard).`,
-        }
+    ...(base.supportsDispatchBarrier !== undefined
+      ? { supportsDispatchBarrier: base.supportsDispatchBarrier }
+      : {}),
+    invoke(orchestration, payload, options) {
+      if (options?.mode === 'mutation' || !queryNames.has(orchestration)) {
+        return Promise.resolve(previewBlockedReply(orchestration))
       }
-      return next()
-    }),
+      return base.invoke(orchestration, payload, options)
+    },
+    ...(baseCallService !== undefined
+      ? {
+          callAISService(service, payload, options) {
+            const sendsFiles = options?.files !== undefined && options.files.length > 0
+            if (
+              options?.mode === 'mutation' ||
+              sendsFiles ||
+              !isReadOnlyPreviewServiceCall(service, payload)
+            ) {
+              return Promise.resolve(previewBlockedReply(service))
+            }
+            return baseCallService(service, payload, options)
+          },
+        }
+      : {}),
+    ...(baseDiscover !== undefined ? { discover: () => baseDiscover() } : {}),
+    ...(baseCapabilities !== undefined ? { capabilities: () => baseCapabilities() } : {}),
+  }
+}
+
+export function createReadOnlyPreviewHost(base: EnterpriseOne, spec: StackSpec): EnterpriseOne {
+  const readOnlyClient = createReadOnlyPreviewClient(
+    base.client,
+    previewQueryOrchestrationNames(spec),
+  )
+  const readCafeOne = base.readCafeOneInterconnect?.bind(base)
+  const subscribeCafeOne = base.subscribeCafeOneInterconnect?.bind(base)
+  return {
+    client: readOnlyClient,
+    user: base.user,
+    ...(base.targetIdentity !== undefined ? { targetIdentity: base.targetIdentity } : {}),
+    ...(readCafeOne !== undefined
+      ? {
+          readCafeOneInterconnect: (keyOrId: string, byDescription?: boolean) =>
+            readCafeOne(keyOrId, byDescription),
+        }
+      : {}),
+    ...(subscribeCafeOne !== undefined
+      ? {
+          subscribeCafeOneInterconnect: (
+            listener: (params: Readonly<Record<string, string>>) => void,
+          ) => subscribeCafeOne(listener),
+        }
+      : {}),
   }
 }
 

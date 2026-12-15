@@ -123,7 +123,7 @@ Status at acceptance (source review of `5e7367f`). Each item is fixed test-first
 
 **Critical: wrong, repeated or unapproved effects**
 
-- [ ] **1.** Preview forwards some writes to live JDE; reproduce first (M5). [VisualStudio.tsx:573](../apps/studio/app/stacks/studio/VisualStudio.tsx#L573)
+- [x] **1.** Preview forwards some writes to live JDE; fixed: default-deny read-allowlist preview host and exhaustive DurableWriteIntent test (M5). [VisualStudio.tsx:573](../apps/studio/app/stacks/studio/VisualStudio.tsx#L573) — `docked-preview-safety.test.tsx`
 - [ ] **2.** Quick Publish writes to the connected environment but names the selected one (M3). [PublishPlayerModal.tsx:237](../apps/studio/app/stacks/PublishPlayerModal.tsx#L237)
 - [ ] **3.** Wizard publish and rollback use the current session when no target is connected (M3). [PromotionWizardModal.tsx:152](../apps/studio/app/stacks/PromotionWizardModal.tsx#L152)
 - [ ] **4.** Classic and Android ship without pins, which turns enforcement off (M6). [host-controller.ts:155](../packages/rondo-stacks/src/host-controller.ts#L155)
@@ -151,7 +151,7 @@ Status at acceptance (source review of `5e7367f`). Each item is fixed test-first
 
 **Medium: wording and release evidence**
 
-- [ ] **23.** Preview reports blocked writes as `SUCCESS` (M5). [VisualStudio.tsx:575](../apps/studio/app/stacks/studio/VisualStudio.tsx#L575)
+- [x] **23.** Preview reports blocked writes as `SUCCESS`; fixed: blocked replies settle as simulated errors with a "Blocked (simulated)" label (M5). [VisualStudio.tsx:575](../apps/studio/app/stacks/studio/VisualStudio.tsx#L575) — `docked-preview-safety.test.tsx`
 - [ ] **24.** Android labels show "Printed" without printer acknowledgement (M1). [withE1HardwareAndMdm.ts:341](../apps/player-android/plugins/withE1HardwareAndMdm.ts#L341)
 - [ ] **25.** The signed Android build is neither tested nor blocked by the emulator test (M9). [native-release.yml:81](../.github/workflows/native-release.yml#L81)
 - [ ] **26.** The drift check passes with zero captures (M9). [check-jde-drift.ts:126](../scripts/check-jde-drift.ts#L126)
