@@ -13,6 +13,7 @@ import {
 import {
   buildGitStackBundle,
   buildPromotionPlan,
+  buildSessionExecutionEnvelope,
   DEFAULT_ENVIRONMENT_PROFILES,
   loadEnvironmentProfiles,
   loadJdeStackSpec,
@@ -90,6 +91,7 @@ interface WizardState {
   previousSpec: StackSpec | undefined
   previousSpecNote: string | undefined
   busy: boolean
+  opGen: number
   plan: PromotionPlan | undefined
   status: WizardStatus | undefined
   advancedOpen: boolean
@@ -284,6 +286,27 @@ function statusFromJdeWrite(
   }
 }
 
+function buildPromotionSuccessStatus(
+  spec: StackSpec,
+  st: WizardState,
+  plan: PromotionPlan,
+): WizardStatus {
+  const targetNote =
+    st.targetConnection !== undefined
+      ? `direct ${st.targetConnection.aisBaseUrl}`
+      : plan.targetProfile.jdeEnvironment
+  return {
+    tone: 'success',
+    headline: `Promoted ${spec.meta.title} v${plan.version}`,
+    guidance: `Published to Mode A catalog (${targetNote}, rollout: ${plan.rolloutPolicy.ring}).`,
+  }
+}
+
+function buildPublishSignOption(st: WizardState) {
+  const secret = st.signingSecret.trim()
+  return secret ? { signing: { secret, keyId: `${st.targetStage.toLowerCase()}-key` } } : {}
+}
+
 async function runPromotePublish(
   st: WizardState,
   spec: StackSpec,
@@ -294,45 +317,49 @@ async function runPromotePublish(
     return
   }
   await runEvaluatePlan(st, spec, enterpriseOne, render)
-  if (!st.plan?.ready) {
+  const plan = st.plan
+  if (!plan?.ready) {
     return
   }
   const activeE1 = resolveTargetEnterpriseOne(st, enterpriseOne)
+  const opGen = ++st.opGen
+  const expectedEnvelope = buildSessionExecutionEnvelope({ spec, enterpriseOne: activeE1 })
   st.busy = true
   render()
   try {
-    const secret = st.signingSecret.trim()
     const publishResult = await publishJdeStackSpec(activeE1.client, spec, {
       category: 'Operations',
       role: activeE1.user.role || '*ALL',
-      environment: st.plan.targetProfile.jdeEnvironment,
+      environment: plan.targetProfile.jdeEnvironment,
       status: 'published',
-      version: st.plan.version,
-      notes: st.plan.releaseNotes || undefined,
-      ...(secret ? { signing: { secret, keyId: `${st.targetStage.toLowerCase()}-key` } } : {}),
+      version: plan.version,
+      notes: plan.releaseNotes || undefined,
+      expectedEnvelope,
+      currentEnvelope: expectedEnvelope,
+      admit: () => st.opGen === opGen,
+      ...buildPublishSignOption(st),
     })
-    if (publishResult.status !== 'success') {
-      st.status = statusFromJdeWrite('Promotion', publishResult)
+    if (st.opGen !== opGen) {
       return
     }
-    const targetNote =
-      st.targetConnection !== undefined
-        ? `direct ${st.targetConnection.aisBaseUrl}`
-        : st.plan.targetProfile.jdeEnvironment
-    st.status = {
-      tone: 'success',
-      headline: `Promoted ${spec.meta.title} v${st.plan.version}`,
-      guidance: `Published to Mode A catalog (${targetNote}, rollout: ${st.plan.rolloutPolicy.ring}).`,
-    }
+    st.status =
+      publishResult.status === 'success'
+        ? buildPromotionSuccessStatus(spec, st, plan)
+        : statusFromJdeWrite('Promotion', publishResult)
   } catch (caught: unknown) {
+    if (st.opGen !== opGen) {
+      return
+    }
     st.status = {
       tone: 'danger',
       headline: 'Promotion failed',
       guidance: caught instanceof Error ? caught.message : String(caught),
     }
   } finally {
-    st.busy = false
-    render()
+    if (st.opGen === opGen) {
+      st.busy = false
+      render()
+    }
   }
 }
 
@@ -347,6 +374,8 @@ async function runPromoteRollback(
   }
   const targetVersion = st.version.trim() || '1.0.0'
   const activeE1 = resolveTargetEnterpriseOne(st, enterpriseOne)
+  const opGen = ++st.opGen
+  const expectedEnvelope = buildSessionExecutionEnvelope({ spec, enterpriseOne: activeE1 })
   st.busy = true
   st.status = undefined
   render()
@@ -355,7 +384,13 @@ async function runPromoteRollback(
       stackId: spec.meta.id,
       targetVersion,
       reason: st.releaseNotes.trim() || 'Studio rollback',
+      expectedEnvelope,
+      currentEnvelope: expectedEnvelope,
+      admit: () => st.opGen === opGen,
     })
+    if (st.opGen !== opGen) {
+      return
+    }
     if (rollbackResult.status !== 'success') {
       st.status = statusFromJdeWrite('Rollback', rollbackResult)
       return
@@ -366,14 +401,19 @@ async function runPromoteRollback(
       guidance: `Requested Mode A rollback to version ${targetVersion}.`,
     }
   } catch (caught: unknown) {
+    if (st.opGen !== opGen) {
+      return
+    }
     st.status = {
       tone: 'danger',
       headline: 'Rollback failed',
       guidance: caught instanceof Error ? caught.message : String(caught),
     }
   } finally {
-    st.busy = false
-    render()
+    if (st.opGen === opGen) {
+      st.busy = false
+      render()
+    }
   }
 }
 
@@ -956,6 +996,7 @@ export function PromotionWizardModal(handle: Handle<PromotionWizardModalProps>) 
     previousSpec: undefined,
     previousSpecNote: undefined,
     busy: false,
+    opGen: 0,
     plan: undefined,
     status: undefined,
     advancedOpen: false,

@@ -17,8 +17,10 @@ import { classifyThrown, isThrownNotSentRejection, type JdeOutcomeStatus } from 
 import type { DurableWriteIntent } from './durable-write-capability.ts'
 import {
   EXECUTION_ENVELOPE_SCHEMA_VERSION,
+  verifySessionExecutionEnvelope,
   type ExecutionEnvelopeVerification,
   type OfflineExecutionEnvelope,
+  type SessionExecutionEnvelope,
 } from './execution-envelope.ts'
 import {
   discardQuarantinedLegacyOfflineBlobAsync,
@@ -484,15 +486,100 @@ export async function enqueueOfflineMutationAsync(
   })
 }
 
-/** Discards a single entry after releasing any blocking durable claim via `attestAttempt`. */
+export interface OfflineEntryCommandOptions {
+  readonly expectedToken?:
+    | {
+        readonly scopeKey: string
+        readonly attemptId: string
+        readonly revision: string
+      }
+    | undefined
+  readonly expectedEnvelope?: SessionExecutionEnvelope | undefined
+  readonly currentEnvelope?: SessionExecutionEnvelope | undefined
+}
+
+function assertOfflineEntryTokenMatches(
+  scopeKey: string,
+  target: OfflineQueueEntry,
+  token: OfflineEntryCommandOptions['expectedToken'],
+  noun: string,
+): void {
+  if (token === undefined) {
+    return
+  }
+  if (
+    target.scopeKey !== token.scopeKey ||
+    target.attemptId !== token.attemptId ||
+    target.revision !== token.revision
+  ) {
+    throw new AttemptConflictError(
+      `Cannot ${noun} offline entry "${target.id}": displayed claim token does not match the live entry.`,
+      {
+        scopeKey,
+        existingAttemptId: target.attemptId,
+        expectedRevision: token.revision,
+        actualRevision: target.revision,
+      },
+    )
+  }
+}
+
+function assertOfflineEntryCommandAllowed(
+  specId: EffectScopeInput,
+  target: OfflineQueueEntry,
+  options: OfflineEntryCommandOptions | undefined,
+  noun: string,
+): void {
+  const scopeKey = target.scopeKey ?? offlineEntryScopeKey(specId, target.id)
+  assertOfflineEntryTokenMatches(scopeKey, target, options?.expectedToken, noun)
+  if (options?.currentEnvelope === undefined) {
+    return
+  }
+  if (options.expectedEnvelope !== undefined) {
+    const expectedCheck = verifySessionExecutionEnvelope({
+      persisted: options.expectedEnvelope,
+      currentEnvelope: options.currentEnvelope,
+      noun: `offline ${noun}`,
+    })
+    if (!expectedCheck.ok) {
+      throw new AttemptConflictError(expectedCheck.message, {
+        scopeKey,
+        existingAttemptId: target.attemptId,
+        actualRevision: target.revision,
+      })
+    }
+  }
+  if (target.status === 'quarantined') {
+    return
+  }
+  const persistedCheck = verifySessionExecutionEnvelope({
+    persisted: target.executionEnvelope,
+    recordSchemaVersion: target.schemaVersion,
+    currentEnvelope: options.currentEnvelope,
+    noun: `offline ${noun}`,
+  })
+  if (!persistedCheck.ok) {
+    throw new AttemptConflictError(persistedCheck.message, {
+      scopeKey,
+      existingAttemptId: target.attemptId,
+      actualRevision: target.revision,
+    })
+  }
+}
+
+/** Discards a single entry after verifying its execution envelope and releasing any blocking durable claim via `attestAttempt`. */
 export async function discardOfflineEntryAsync(
   specId: EffectScopeInput,
   entryId: string,
   env: StackRuntimeEnv,
+  options?: OfflineEntryCommandOptions,
 ): Promise<readonly OfflineQueueEntry[]> {
   return withOfflineQueueRmwLock(specId, env, async () => {
     const existing = await readOfflineQueueAsync(specId, env)
     const target = existing.find((entry) => entry.id === entryId)
+    if (target !== undefined) {
+      assertOfflineEntryCommandAllowed(specId, target, options, 'discard')
+    }
     await releaseEntryJournalClaimAsync(
       specId,
       target,
@@ -519,11 +606,12 @@ export async function discardOfflineEntryAsync(
   })
 }
 
-/** Marks a conflicted entry back to `queued` after releasing its durable claim via `attestAttempt`. */
+/** Marks a conflicted entry back to `queued` after verifying its execution envelope and releasing its durable claim via `attestAttempt`. */
 export async function requeueOfflineEntryAsync(
   specId: EffectScopeInput,
   entryId: string,
   env: StackRuntimeEnv,
+  options?: OfflineEntryCommandOptions,
 ): Promise<readonly OfflineQueueEntry[]> {
   return withOfflineQueueRmwLock(specId, env, async () => {
     const existing = await readOfflineQueueAsync(specId, env)
@@ -534,6 +622,7 @@ export async function requeueOfflineEntryAsync(
     if (target.status === 'quarantined') {
       throw new Error('Quarantined offline entries cannot be requeued; discard after inspection.')
     }
+    assertOfflineEntryCommandAllowed(specId, target, options, 'reconciliation')
     await releaseEntryJournalClaimAsync(
       specId,
       target,

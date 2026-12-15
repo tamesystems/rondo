@@ -18,6 +18,7 @@ import {
   lintStackSpec,
   loadSavedQueries,
   loadTableViewPrefs,
+  mutationCheckpointTokenOf,
   parseStackSpec,
   readBulkLedgerAsync,
   readMutationCheckpointAsync,
@@ -681,10 +682,16 @@ describe('platform-neutral Phase 1 adapters (async storage, saved queries, file 
     expect(recovered.snapshot.pendingReconcile?.orchestration).toBe('ORCH_POST_RECEIPT')
     expect(crashMap.has(legacyCheckpointKey)).toBe(false)
 
-    // Subsequent mutations stay blocked until operator acknowledges.
+    // Subsequent mutations stay blocked until operator acknowledges with explicit legacy verdict & token.
     await recovered.runActions([{ type: 'callOrchestration', binding: 'postReceipt', inputs: {} }])
     expect(recoveredInvoke).not.toHaveBeenCalled()
-    expect(await recovered.acknowledgeReconcile()).toBe(true)
+    const recoveredToken = mutationCheckpointTokenOf(recovered.snapshot.pendingReconcile!)!
+    expect(
+      await recovered.acknowledgeReconcile({
+        verdict: 'manual-legacy-ack',
+        expectedToken: recoveredToken,
+      }),
+    ).toBe(true)
     expect(await readMutationCheckpointAsync(spec.meta.id, crashEnv)).toBeUndefined()
     expect(crashMap.has(legacyCheckpointKey)).toBe(false)
     expect(Array.from(crashMap.keys()).some((k) => k.startsWith('v2|mutation-checkpoint|'))).toBe(

@@ -14,12 +14,14 @@ import {
   mutationCheckpointTokenOf,
   resolveJdeLocalePreferences,
   StackSession,
+  stepRequiresOutputRepair,
   type BulkLedgerRecord,
   type BulkRecoveryVerdict,
   type EvalContext,
   type GeoPoint,
   type HostOperatingContext,
   type JournalRunRecord,
+  type MutationReconcileVerdict,
   type StackRuntimeEnv,
   type StackSessionSnapshot,
   type StackSpec,
@@ -110,6 +112,37 @@ function formatReconcileVerdictTag(
   return ''
 }
 
+function buildNativeReconcilePrimaryResolution(options: {
+  readonly label: string
+  readonly isQuarantined: boolean
+  readonly isLegacyV1: boolean
+  readonly attest: (verdict: MutationReconcileVerdict) => void
+}) {
+  if (options.isQuarantined) {
+    return {
+      label: 'Discard corrupt checkpoint',
+      confirmation:
+        'Confirm only after checking JD Edwards for any pending update on this station.',
+      onPress: () => options.attest('discard-quarantined'),
+      testID: 'native-reconcile-unlock',
+    }
+  }
+  if (options.isLegacyV1) {
+    return {
+      label: 'Confirm manual legacy check',
+      confirmation: `Confirm only after verifying whether "${options.label}" posted in JD Edwards.`,
+      onPress: () => options.attest('manual-legacy-ack'),
+      testID: 'native-reconcile-unlock',
+    }
+  }
+  return {
+    label: 'Confirmed in JDE',
+    confirmation: `Confirm only after verifying that "${options.label}" already posted in JD Edwards.`,
+    onPress: () => options.attest('confirmed'),
+    testID: 'native-reconcile-unlock',
+  }
+}
+
 function renderPendingReconcileOverlay(
   snap: StackSessionSnapshot,
   session: StackSession,
@@ -128,25 +161,41 @@ function renderPendingReconcileOverlay(
     ? `${baseMsg} Last check failed: ${reconcileCheck.error}`
     : `${baseMsg} Tap Check JDE to verify whether this transaction posted before sending another write.`
   const verdictTag = formatReconcileVerdictTag(reconcileCheck.verdict)
+  const expectedToken = mutationCheckpointTokenOf(checkpoint)
+  const expectedEnvelope = snap.executionEnvelope
+  const isQuarantined = checkpoint.status === 'quarantined' || checkpoint.quarantined === true
+  const isLegacyV1 = checkpoint.schemaVersion === 1 && checkpoint.executionEnvelope === undefined
+  const attest = (verdict: MutationReconcileVerdict): void => {
+    if (expectedToken !== undefined) {
+      void session.acknowledgeReconcile({ verdict, expectedToken, expectedEnvelope })
+    }
+  }
+  const primaryResolution = buildNativeReconcilePrimaryResolution({
+    label: checkpoint.label,
+    isQuarantined,
+    isLegacyV1,
+    attest,
+  })
+  const secondaryResolution =
+    !isQuarantined && !isLegacyV1
+      ? {
+          label: 'Verified absent in JDE',
+          confirmation: `Confirm only after verifying that "${checkpoint.label}" did NOT post in JD Edwards.`,
+          onPress: () => attest('absent'),
+          testID: 'native-reconcile-absent',
+        }
+      : undefined
   return (
     <GuardedReconcileNotice
       checkLabel={reconcileCheck.phase === 'checked' ? 'Check JDE Again' : 'Check JDE'}
       checkTestID="native-reconcile-check"
       checkedMessage={`${verdictTag}${reconcileCheck.summary ?? 'JD Edwards check complete. Confirm status before unlocking.'}`}
       onCheck={() => {
-        void session.checkPendingReconcile()
+        void session.checkPendingReconcile({ expectedToken, expectedEnvelope })
       }}
       phase={reconcileCheck.phase}
-      primaryResolution={{
-        label: 'Verified in JDE — Unlock',
-        confirmation: `Confirm only after verifying whether "${checkpoint.label}" posted in JD Edwards.`,
-        onPress: () => {
-          void session.acknowledgeReconcile({
-            expectedToken: mutationCheckpointTokenOf(checkpoint),
-          })
-        },
-        testID: 'native-reconcile-unlock',
-      }}
+      primaryResolution={primaryResolution}
+      secondaryResolution={secondaryResolution}
       testID="native-guarded-reconcile"
       title={title}
       uncheckedMessage={uncheckedMessage}
@@ -221,7 +270,9 @@ function renderNativeJournalActions(options: {
   readonly onRequestDiscard: (runId: string | undefined) => void
 }): ReactNode {
   const { run, busy, session, confirmingDiscard, onRequestDiscard } = options
+  const expectedEnvelope = session.snapshot.executionEnvelope
   const stepNum = run.currentStepIndex + 1
+  const needsOutputRepair = stepRequiresOutputRepair(run.steps[run.currentStepIndex])
   const discard = renderNativeJournalDiscardControl({
     runId: run.runId,
     busy,
@@ -229,7 +280,7 @@ function renderNativeJournalActions(options: {
     onRequestDiscard,
     onConfirmDiscard: () => {
       onRequestDiscard(undefined)
-      void session.discardJournalRun(run.runId)
+      void session.discardJournalRun(run.runId, { expectedEnvelope })
     },
   })
   if (run.status === 'paused_failed') {
@@ -250,6 +301,9 @@ function renderNativeJournalActions(options: {
     )
   }
   if (run.status === 'paused_unconfirmed') {
+    if (needsOutputRepair) {
+      return <View style={styles.journalActionsGap}>{discard}</View>
+    }
     return (
       <View style={styles.journalActionsGap}>
         <NativeButton
@@ -257,7 +311,12 @@ function renderNativeJournalActions(options: {
           fullWidth
           label="Confirmed in JDE — Continue"
           onPress={() => {
-            void session.resolveUnconfirmedJournalStep(run.runId, 'confirmed-succeeded')
+            void session.resolveUnconfirmedJournalStep(
+              run.runId,
+              'confirmed-succeeded',
+              undefined,
+              { expectedEnvelope },
+            )
           }}
           testID={`native-journal-confirm-${run.runId}`}
           variant="filled"
@@ -267,7 +326,9 @@ function renderNativeJournalActions(options: {
           fullWidth
           label={`Verified Absent — Retry Step ${stepNum}`}
           onPress={() => {
-            void session.resolveUnconfirmedJournalStep(run.runId, 'explicit-retry')
+            void session.resolveUnconfirmedJournalStep(run.runId, 'explicit-retry', undefined, {
+              expectedEnvelope,
+            })
           }}
           testID={`native-journal-retry-${run.runId}`}
           variant="tonal"
@@ -450,7 +511,11 @@ function renderRecoveredBulkOverlay(
   const onAttest = (verdict: BulkRecoveryVerdict): void => {
     const expectedToken = bulkLedgerTokenOf(recoveredBulk)
     if (expectedToken !== undefined) {
-      void session.acknowledgeRecoveredBulk({ verdict, expectedToken })
+      void session.acknowledgeRecoveredBulk({
+        verdict,
+        expectedToken,
+        expectedEnvelope: session.snapshot.executionEnvelope,
+      })
     }
   }
   return (
@@ -492,10 +557,10 @@ function renderSessionOverlays(
         entries={snap.offlineQueue}
         isOnline={isOnline}
         onDiscardEntry={(entryId) => {
-          void session.discardOfflineEntry(entryId)
+          void session.discardOfflineEntry(entryId, { expectedEnvelope: snap.executionEnvelope })
         }}
         onRetryEntry={(entryId) => {
-          void session.retryOfflineEntry(entryId)
+          void session.retryOfflineEntry(entryId, { expectedEnvelope: snap.executionEnvelope })
         }}
         onSyncNow={() => {
           void session.syncOfflineQueue()

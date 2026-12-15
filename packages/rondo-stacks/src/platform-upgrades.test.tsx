@@ -18,6 +18,7 @@ import {
   detectReplyShape,
   evaluatePredicate,
   lintStackSpec,
+  mutationCheckpointTokenOf,
   parseStackSpec,
   StackRenderer,
   StackSession,
@@ -509,8 +510,11 @@ describe('Core platform upgrades: session lifecycle (onChange, validations, guar
     ])
     expect(calls).toHaveLength(1)
 
-    // After explicit acknowledgement, the write is allowed again
-    expect(await session2.acknowledgeReconcile()).toBe(true)
+    // After explicit acknowledgement with token + verdict, the write is allowed again
+    const pendingToken = mutationCheckpointTokenOf(session2.snapshot.pendingReconcile!)!
+    expect(
+      await session2.acknowledgeReconcile({ verdict: 'absent', expectedToken: pendingToken }),
+    ).toBe(true)
     expect(session2.snapshot.pendingReconcile).toBeUndefined()
     await session2.runActions([
       { type: 'callOrchestration', binding: 'approve', inputs: { ORDER: { $state: 'order' } } },

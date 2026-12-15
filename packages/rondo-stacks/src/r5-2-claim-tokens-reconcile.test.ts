@@ -287,6 +287,7 @@ describe('R5.2: immutable claim tokens, active-ownership reconcile guard, and li
     // Stale expectedToken refuses to unlock.
     expect(
       await session.acknowledgeReconcile({
+        verdict: 'absent',
         expectedToken: { ...token!, revision: 'wrong-revision' },
       }),
     ).toBe(false)
@@ -295,14 +296,18 @@ describe('R5.2: immutable claim tokens, active-ownership reconcile guard, and li
 
     // Storage failure during settlement keeps UI locked in reconciling with an error message.
     blockSettleWrite = true
-    expect(await session.acknowledgeReconcile({ expectedToken: token })).toBe(false)
+    expect(await session.acknowledgeReconcile({ verdict: 'absent', expectedToken: token! })).toBe(
+      false,
+    )
     expect(session.snapshot.pendingReconcile).toBeDefined()
     expect(session.snapshot.sessionPhase).toBe('reconciling')
     expect(session.snapshot.reconcileCheck.error).toContain('Failed to write journal record')
 
     // Once storage recovers, revision-checked resolution unlocks cleanly with the original token.
     blockSettleWrite = false
-    expect(await session.acknowledgeReconcile({ expectedToken: token })).toBe(true)
+    expect(await session.acknowledgeReconcile({ verdict: 'absent', expectedToken: token! })).toBe(
+      true,
+    )
     expect(session.snapshot.pendingReconcile).toBeUndefined()
     expect(session.snapshot.sessionPhase).toBe('idle')
   })
@@ -428,7 +433,10 @@ describe('R5.2: immutable claim tokens, active-ownership reconcile guard, and li
       'v2|mutation-checkpoint|r5-2-spec|00030',
     )
     expect(session.snapshot.sessionPhase).toBe('reconciling')
-    expect(await session.acknowledgeReconcile()).toBe(true)
+    const scriptToken = mutationCheckpointTokenOf(session.snapshot.pendingReconcile!)!
+    expect(
+      await session.acknowledgeReconcile({ verdict: 'absent', expectedToken: scriptToken }),
+    ).toBe(true)
     expect(
       await readMutationCheckpointAsync({ stackId: 'r5-2-spec', branchPlant: '00030' }, env),
     ).toBeUndefined()
@@ -492,7 +500,8 @@ describe('R5.2: immutable claim tokens, active-ownership reconcile guard, and li
     })
     expect(session.snapshot.sessionPhase).toBe('reconciling')
 
-    // User B cannot silently bypass the lock; explicit revision-checked reconcile unlocks it cleanly.
+    // User B cannot silently bypass the lock OR attest User A's mismatched envelope!
+    const userAToken = mutationCheckpointTokenOf(session.snapshot.pendingReconcile!)!
     await session.runActions([
       {
         type: 'callOrchestration',
@@ -501,9 +510,30 @@ describe('R5.2: immutable claim tokens, active-ownership reconcile guard, and li
       },
     ])
     expect(invoke).not.toHaveBeenCalled()
+    expect(
+      await session.acknowledgeReconcile({ verdict: 'absent', expectedToken: userAToken }),
+    ).toBe(false)
+    expect(session.snapshot.pendingReconcile).toBeDefined()
+    expect(session.snapshot.sessionPhase).toBe('reconciling')
 
-    expect(await session.acknowledgeReconcile()).toBe(true)
-    expect(session.snapshot.pendingReconcile).toBeUndefined()
-    expect(session.snapshot.sessionPhase).toBe('idle')
+    // When User A resumes with matching executionEnvelope, explicit revision-checked reconcile unlocks cleanly.
+    const sessionA = new StackSession(() => {}, env)
+    sessionA.sync(spec, {
+      user: { userId: 'USER_A', environment: 'JPD920' },
+      client: { invoke },
+    })
+    sessionA.startCurrentCard()
+    await vi.waitFor(() => {
+      expect(sessionA.snapshot.pendingReconcile).toBeDefined()
+    })
+    expect(
+      await sessionA.acknowledgeReconcile({
+        verdict: 'absent',
+        expectedToken: userAToken,
+        expectedEnvelope: userAEnvelope,
+      }),
+    ).toBe(true)
+    expect(sessionA.snapshot.pendingReconcile).toBeUndefined()
+    expect(sessionA.snapshot.sessionPhase).toBe('idle')
   })
 })

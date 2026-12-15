@@ -58,11 +58,11 @@ export interface SessionWorkTicket {
   /** Canonical `{ stackId, branchPlant }` effect scope captured synchronously BEFORE the first `await`. */
   readonly effectScope?: EffectScope | undefined
   /** Canonical execution envelope (user, env, branch, host targetIdentity, stack, specVersion) captured synchronously BEFORE the first `await`. */
-  readonly envelope: SessionExecutionEnvelope | undefined
+  readonly envelope: SessionExecutionEnvelope
   /** Active StackSpec captured synchronously BEFORE the first `await`. */
-  readonly spec: StackSpec | undefined
+  readonly spec: StackSpec
   /** Active EnterpriseOne client captured synchronously BEFORE the first `await`. */
-  readonly e1: EnterpriseOne | undefined
+  readonly e1: EnterpriseOne
   /** True iff the session is still undisposed and at the same `#sessionEpoch` and `#runSeq`. */
   isCurrent(): boolean
   /** Applies `fn()` strictly when `isCurrent()` holds, returning `undefined` if stale/disposed. */

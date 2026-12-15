@@ -174,6 +174,8 @@ export type JournalStepKind =
   | 'printLabel'
   | 'freshness'
 
+export type JournalOutputRepairKind = 'missing-server-id' | 'missing-step-output'
+
 /** Frozen per-item dispatch unit persisted inside a bounded `forEach` transaction step. */
 export interface JournalSubUnitRecord {
   readonly unitKey: string
@@ -182,6 +184,11 @@ export interface JournalSubUnitRecord {
   readonly scopeKey?: string | undefined
   readonly attemptId?: string | undefined
   readonly revision?: string | undefined
+  /**
+   * Set when EnterpriseOne confirmed this unit (durable `'confirmed'` receipt retained) but a
+   * required output (`serverId`) was missing. Strictly no-resend until repaired against the receipt.
+   */
+  readonly outputRepairKind?: JournalOutputRepairKind | undefined
   readonly resolvedInputs: Readonly<Record<string, unknown>>
   readonly mappedPayload: unknown
   readonly tempId?: string | undefined
@@ -199,6 +206,11 @@ export interface JournalStepRecord {
   readonly scopeKey?: string | undefined
   readonly attemptId?: string | undefined
   readonly revision?: string | undefined
+  /**
+   * Set when EnterpriseOne confirmed this step/unit (durable `'confirmed'` receipt retained) but
+   * a required output (`serverId` or step output) was missing. Strictly no-resend until repaired.
+   */
+  readonly outputRepairKind?: JournalOutputRepairKind | undefined
   readonly message?: string | undefined
   readonly inputsSummary?: string | undefined
   readonly preparedInputs?: Readonly<Record<string, unknown>> | undefined
@@ -289,6 +301,24 @@ export function isJournalStepInFlight(
   step: Pick<JournalStepRecord, 'status' | 'attemptId'>,
 ): boolean {
   return step.status === 'pending' && typeof step.attemptId === 'string' && step.attemptId !== ''
+}
+
+/** True when a step or any of its `forEach` sub-units is in an explicit no-resend output-repair state. */
+export function stepRequiresOutputRepair(step: JournalStepRecord | undefined): boolean {
+  if (step === undefined) {
+    return false
+  }
+  return (
+    step.outputRepairKind !== undefined ||
+    step.subUnits?.some((unit) => unit.outputRepairKind !== undefined) === true
+  )
+}
+
+/** Returns the first `forEach` sub-unit currently waiting on explicit no-resend output repair. */
+export function findOutputRepairSubUnit(
+  step: JournalStepRecord | undefined,
+): JournalSubUnitRecord | undefined {
+  return step?.subUnits?.find((unit) => unit.outputRepairKind !== undefined)
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -683,21 +713,33 @@ function recoverConfirmedSubUnitFromReceipt(
   readonly unit: JournalSubUnitRecord
   readonly hadInFlight: boolean
   readonly recoveredConfirmed: boolean
+  readonly outputRepairKind?: JournalOutputRepairKind | undefined
+  readonly repairMessage?: string | undefined
+  readonly repairToken?: Partial<Pick<JournalStepRecord, 'scopeKey' | 'attemptId' | 'revision'>>
 } {
   const extracted = extractRecoveredSubUnitServerId(claim.output)
   const restoredServerId = extracted.serverId ?? unit.serverId
   if (extracted.missingRequired && restoredServerId === undefined) {
+    const repairMessage =
+      'Confirmed unit receipt is missing required JD Edwards server ID. Supply the confirmed ID to repair this receipt without resending.'
     return {
       hadInFlight: true,
       recoveredConfirmed: false,
+      outputRepairKind: 'missing-server-id',
+      repairMessage,
+      repairToken: {
+        scopeKey: claim.scopeKey,
+        attemptId: claim.attemptId,
+        revision: claim.revision,
+      },
       unit: {
         ...unit,
         scopeKey: claim.scopeKey,
         attemptId: claim.attemptId,
         revision: claim.revision,
+        outputRepairKind: 'missing-server-id',
         status: 'uncertain',
-        message:
-          'Confirmed unit receipt is missing required JD Edwards server ID. Verify in JD Edwards before continuing dependent steps.',
+        message: repairMessage,
         updatedAt: now,
       },
     }
@@ -715,6 +757,7 @@ function recoverConfirmedSubUnitFromReceipt(
       status: 'confirmed',
       attemptId: undefined,
       revision: undefined,
+      outputRepairKind: undefined,
       ...(restoredServerId !== undefined ? { serverId: restoredServerId } : {}),
       message: claim.message ?? 'Recovered confirmed unit from durable receipt.',
       updatedAt: now,
@@ -731,6 +774,9 @@ function recoverSingleSubUnitFromClaim(
   readonly unit: JournalSubUnitRecord
   readonly hadInFlight: boolean
   readonly recoveredConfirmed: boolean
+  readonly outputRepairKind?: JournalOutputRepairKind | undefined
+  readonly repairMessage?: string | undefined
+  readonly repairToken?: Partial<Pick<JournalStepRecord, 'scopeKey' | 'attemptId' | 'revision'>>
 } {
   if (claim !== null && claim.status === 'confirmed' && unit.status !== 'confirmed') {
     return recoverConfirmedSubUnitFromReceipt(unit, claim, now, receiptsToRelease)
@@ -788,9 +834,17 @@ async function recoverSubUnitsWithJournalStore(
   readonly subUnits: readonly JournalSubUnitRecord[]
   readonly hadInFlight: boolean
   readonly recoveredConfirmed: boolean
+  readonly outputRepairKind?: JournalOutputRepairKind | undefined
+  readonly repairMessage?: string | undefined
+  readonly repairToken?: Partial<Pick<JournalStepRecord, 'scopeKey' | 'attemptId' | 'revision'>>
 }> {
   let hadInFlight = false
   let recoveredConfirmed = false
+  let outputRepairKind: JournalOutputRepairKind | undefined
+  let repairMessage: string | undefined
+  let repairToken:
+    | Partial<Pick<JournalStepRecord, 'scopeKey' | 'attemptId' | 'revision'>>
+    | undefined
   const recoveredUnits: JournalSubUnitRecord[] = []
   const runScope = journalRunEffectScope(run)
   for (const unit of subUnits) {
@@ -802,9 +856,21 @@ async function recoverSubUnitsWithJournalStore(
     const next = recoverSingleSubUnitFromClaim(unit, claim, now, receiptsToRelease)
     hadInFlight = hadInFlight || next.hadInFlight
     recoveredConfirmed = recoveredConfirmed || next.recoveredConfirmed
+    if (next.outputRepairKind !== undefined && outputRepairKind === undefined) {
+      outputRepairKind = next.outputRepairKind
+      repairMessage = next.repairMessage
+      repairToken = next.repairToken
+    }
     recoveredUnits.push(next.unit)
   }
-  return { subUnits: recoveredUnits, hadInFlight, recoveredConfirmed }
+  return {
+    subUnits: recoveredUnits,
+    hadInFlight,
+    recoveredConfirmed,
+    ...(outputRepairKind !== undefined ? { outputRepairKind } : {}),
+    ...(repairMessage !== undefined ? { repairMessage } : {}),
+    ...(repairToken !== undefined ? { repairToken } : {}),
+  }
 }
 
 async function recoverMediaStepBlobsWithJournalStore(options: {
@@ -912,6 +978,7 @@ async function recoverDirectStepClaim(
   readonly hasRecoveredOutput?: boolean | undefined
   readonly recoveredOutput?: unknown
   readonly hadInFlight: boolean
+  readonly outputRepairKind?: JournalOutputRepairKind | undefined
   readonly missingOutputMessage?: string | undefined
   readonly tokenPatch: Partial<Pick<JournalStepRecord, 'scopeKey' | 'attemptId' | 'revision'>>
 }> {
@@ -927,8 +994,9 @@ async function recoverDirectStepClaim(
       // Do NOT release the confirmed receipt or advance dependent steps when required step output is absent.
       return {
         hadInFlight: true,
+        outputRepairKind: 'missing-step-output',
         missingOutputMessage:
-          'Confirmed step receipt is missing its captured output. Verify in JD Edwards and supply the confirmed output before continuing dependent steps.',
+          'Confirmed step receipt is missing its captured output. Supply the confirmed output to repair this receipt without resending.',
         tokenPatch: {
           scopeKey: claim.scopeKey,
           attemptId: claim.attemptId,
@@ -1046,6 +1114,7 @@ async function recoverStepWithJournalStore(
     hadInFlight,
     recoveredConfirmed,
     tokenPatch,
+    outputRepairKind: direct.outputRepairKind,
     missingOutputMessage: direct.missingOutputMessage,
   })
 }
@@ -1059,6 +1128,7 @@ function buildFinalStepRecoveryOutcome(options: {
   readonly hasForEachOutput: boolean
   readonly forEachOutput: unknown
   readonly tokenPatch: Partial<Pick<JournalStepRecord, 'scopeKey' | 'attemptId' | 'revision'>>
+  readonly outputRepairKind?: JournalOutputRepairKind | undefined
   readonly missingOutputMessage?: string | undefined
   readonly now: number
 }): StepRecoveryOutcome {
@@ -1071,6 +1141,7 @@ function buildFinalStepRecoveryOutcome(options: {
     hasForEachOutput,
     forEachOutput,
     tokenPatch,
+    outputRepairKind,
     missingOutputMessage,
     now,
   } = options
@@ -1094,6 +1165,7 @@ function buildFinalStepRecoveryOutcome(options: {
     step: {
       ...step,
       ...tokenPatch,
+      ...(outputRepairKind !== undefined ? { outputRepairKind } : {}),
       ...(subUnits !== undefined ? { subUnits } : {}),
       status: 'uncertain',
       message:
@@ -1114,12 +1186,15 @@ async function finalizeStepRecoveryWithSubUnits(options: {
   readonly hadInFlight: boolean
   readonly recoveredConfirmed: boolean
   readonly tokenPatch: Partial<Pick<JournalStepRecord, 'scopeKey' | 'attemptId' | 'revision'>>
+  readonly outputRepairKind?: JournalOutputRepairKind | undefined
   readonly missingOutputMessage?: string | undefined
 }): Promise<StepRecoveryOutcome> {
-  const { run, step, store, now, receiptsToRelease, blobRefs, tokenPatch, missingOutputMessage } =
-    options
+  const { run, step, store, now, receiptsToRelease, blobRefs } = options
   let hadInFlight = options.hadInFlight
   let recoveredConfirmed = options.recoveredConfirmed
+  let tokenPatch = options.tokenPatch
+  let outputRepairKind = options.outputRepairKind
+  let missingOutputMessage = options.missingOutputMessage
   let subUnits = step.subUnits
   let forEachOutput: unknown
   let hasForEachOutput = false
@@ -1139,6 +1214,13 @@ async function finalizeStepRecoveryWithSubUnits(options: {
       forEachOutput = buildForEachStepOutput(subUnits)
       hasForEachOutput = true
     }
+    if (units.outputRepairKind !== undefined) {
+      outputRepairKind = units.outputRepairKind
+      missingOutputMessage = units.repairMessage ?? missingOutputMessage
+      if (units.repairToken !== undefined) {
+        tokenPatch = units.repairToken
+      }
+    }
     if (units.hadInFlight) {
       hadInFlight = true
     } else if (units.recoveredConfirmed && subUnits.every((unit) => unit.status === 'confirmed')) {
@@ -1153,6 +1235,7 @@ async function finalizeStepRecoveryWithSubUnits(options: {
           status: 'confirmed',
           attemptId: undefined,
           revision: undefined,
+          outputRepairKind: undefined,
           subUnits,
           message: `Recovered ${subUnits.length} confirmed unit(s) from durable receipt.`,
           updatedAt: now,
@@ -1170,6 +1253,7 @@ async function finalizeStepRecoveryWithSubUnits(options: {
     hasForEachOutput,
     forEachOutput,
     tokenPatch,
+    outputRepairKind,
     missingOutputMessage,
     now,
   })
@@ -1384,8 +1468,14 @@ export function hasUnconfirmedJournalStep(run: JournalRunRecord): boolean {
     run.steps.some(
       (step) =>
         step.status === 'uncertain' ||
+        step.outputRepairKind !== undefined ||
         isJournalStepInFlight(step) ||
-        step.subUnits?.some((u) => u.status === 'uncertain' || isJournalStepInFlight(u)) === true,
+        step.subUnits?.some(
+          (u) =>
+            u.status === 'uncertain' ||
+            u.outputRepairKind !== undefined ||
+            isJournalStepInFlight(u),
+        ) === true,
     ) ||
     run.blobRefs.some(
       (ref) =>

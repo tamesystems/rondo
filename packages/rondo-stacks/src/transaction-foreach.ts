@@ -290,6 +290,39 @@ function buildSubUnitTokenFields(
   }
 }
 
+function buildHaltedForEachStepPatch(options: {
+  readonly run: JournalRunRecord
+  readonly stepIndex: number
+  readonly updatedUnits: readonly JournalSubUnitRecord[]
+  readonly isUnknown: boolean
+  readonly message: string
+  readonly tokenPatch?:
+    | {
+        readonly scopeKey?: string | undefined
+        readonly attemptId?: string | undefined
+        readonly revision?: string | undefined
+      }
+    | undefined
+  readonly outputRepairKind?: 'missing-server-id' | undefined
+}) {
+  const { run, stepIndex, updatedUnits, isUnknown, message, tokenPatch, outputRepairKind } = options
+  const unitStatus = isUnknown ? ('uncertain' as const) : ('rejected' as const)
+  const stepToken = isUnknown
+    ? buildSubUnitTokenFields({
+        scopeKey: tokenPatch?.scopeKey,
+        attemptId: tokenPatch?.attemptId ?? run.steps[stepIndex]?.attemptId,
+        revision: tokenPatch?.revision,
+      })
+    : {}
+  return {
+    status: unitStatus,
+    subUnits: updatedUnits,
+    message,
+    ...stepToken,
+    ...(outputRepairKind !== undefined ? { outputRepairKind } : {}),
+  }
+}
+
 async function haltSubUnitRun(options: {
   readonly run: JournalRunRecord
   readonly stepIndex: number
@@ -306,30 +339,46 @@ async function haltSubUnitRun(options: {
         readonly revision?: string | undefined
       }
     | undefined
+  readonly outputRepairKind?: 'missing-server-id' | undefined
 }): Promise<StepExecResult> {
-  const { run, stepIndex, step, subUnits, unitIndex, isUnknown, message, hooks, tokenPatch } =
-    options
+  const {
+    run,
+    stepIndex,
+    step,
+    subUnits,
+    unitIndex,
+    isUnknown,
+    message,
+    hooks,
+    tokenPatch,
+    outputRepairKind,
+  } = options
   const now = hooks.env.now()
   const unitStatus = isUnknown ? 'uncertain' : 'rejected'
   const updatedUnits = patchSubUnit(
     subUnits,
     unitIndex,
-    { status: unitStatus, message, ...buildSubUnitTokenFields(tokenPatch) },
+    {
+      status: unitStatus,
+      message,
+      ...buildSubUnitTokenFields(tokenPatch),
+      ...(outputRepairKind !== undefined ? { outputRepairKind } : {}),
+    },
     now,
   )
   const nextOutputs = { ...run.stepOutputs, [step.id]: buildForEachStepOutput(updatedUnits) }
-  const stepAttempt = isUnknown
-    ? (tokenPatch?.attemptId ?? run.steps[stepIndex]?.attemptId)
-    : undefined
   const halted = updateJournalStep(
     run,
     stepIndex,
-    {
-      status: unitStatus,
-      subUnits: updatedUnits,
+    buildHaltedForEachStepPatch({
+      run,
+      stepIndex,
+      updatedUnits,
+      isUnknown,
       message,
-      ...(stepAttempt ? { attemptId: stepAttempt } : {}),
-    },
+      tokenPatch,
+      outputRepairKind,
+    }),
     {
       status: isUnknown ? 'paused_unconfirmed' : 'paused_failed',
       currentStepIndex: stepIndex,
@@ -380,9 +429,28 @@ async function settleConfirmedForEachUnit(options: {
     hooks,
   } = options
   try {
-    const serverId = step.serverIdPath?.trim()
-      ? formatDisplayValue(readPath(reply, step.serverIdPath.trim())).trim() || undefined
+    const trimmedServerIdPath = step.serverIdPath?.trim() ?? ''
+    const requiresServerId = trimmedServerIdPath !== ''
+    const serverId = requiresServerId
+      ? formatDisplayValue(readPath(reply, trimmedServerIdPath)).trim() || undefined
       : undefined
+    if (requiresServerId && serverId === undefined) {
+      // EnterpriseOne confirmed this unit, but the required serverId was absent.
+      // Retain the durable 'confirmed' receipt (NEVER release it) and enter an explicit
+      // no-resend output-repair state bound to this exact receipt token.
+      return haltSubUnitRun({
+        run: dispatchedRun,
+        stepIndex,
+        step,
+        subUnits: dispatchedUnits,
+        unitIndex,
+        isUnknown: true,
+        outputRepairKind: 'missing-server-id',
+        tokenPatch: receiptToken,
+        message: `EnterpriseOne confirmed unit "${unit.unitKey}", but required JD Edwards server ID at "${trimmedServerIdPath}" was missing. Supply the confirmed ID to repair this receipt without resending.`,
+        hooks,
+      })
+    }
     const settledUnits = patchSubUnit(
       dispatchedUnits,
       unitIndex,
@@ -390,6 +458,7 @@ async function settleConfirmedForEachUnit(options: {
         status: 'confirmed',
         attemptId: undefined,
         revision: undefined,
+        outputRepairKind: undefined,
         message,
         ...(serverId !== undefined ? { serverId } : {}),
       },
@@ -638,19 +707,38 @@ function compileForEachUnitIntent(
   })
 }
 
-async function dispatchSingleForEachUnit(options: {
+function preCheckForEachUnit(options: {
   readonly run: JournalRunRecord
   readonly stepIndex: number
   readonly step: ForEachStep
-  readonly binding: OrchestrationBinding
+  readonly subUnits: readonly JournalSubUnitRecord[]
+  readonly unit: JournalSubUnitRecord | undefined
   readonly unitIndex: number
   readonly hooks: TransactionExecutionHooks
-}): Promise<StepExecResult> {
-  const { run, stepIndex, step, binding, unitIndex, hooks } = options
-  const subUnits = run.steps[stepIndex]?.subUnits ?? []
-  const unit = subUnits[unitIndex]
+}): Promise<StepExecResult> | undefined {
+  const { run, stepIndex, step, subUnits, unit, unitIndex, hooks } = options
   if (unit === undefined || unit.status === 'confirmed') {
-    return { run, ok: true }
+    return Promise.resolve({ run, ok: true })
+  }
+  if (unit.outputRepairKind !== undefined) {
+    const tokenPatch =
+      unit.scopeKey && unit.attemptId && unit.revision
+        ? { scopeKey: unit.scopeKey, attemptId: unit.attemptId, revision: unit.revision }
+        : undefined
+    return haltSubUnitRun({
+      run,
+      stepIndex,
+      step,
+      subUnits,
+      unitIndex,
+      isUnknown: true,
+      outputRepairKind: 'missing-server-id',
+      tokenPatch,
+      message:
+        unit.message ??
+        `EnterpriseOne already confirmed unit "${unit.unitKey}", but its required server ID is missing. Supply the confirmed ID to repair this receipt without resending.`,
+      hooks,
+    })
   }
   if (unit.status === 'uncertain' || isJournalStepInFlight(unit)) {
     return haltSubUnitRun({
@@ -663,6 +751,24 @@ async function dispatchSingleForEachUnit(options: {
       message: `Unit "${unit.unitKey}" is still unconfirmed. Verify in JD Edwards before continuing.`,
       hooks,
     })
+  }
+  return undefined
+}
+
+async function dispatchSingleForEachUnit(options: {
+  readonly run: JournalRunRecord
+  readonly stepIndex: number
+  readonly step: ForEachStep
+  readonly binding: OrchestrationBinding
+  readonly unitIndex: number
+  readonly hooks: TransactionExecutionHooks
+}): Promise<StepExecResult> {
+  const { run, stepIndex, step, binding, unitIndex, hooks } = options
+  const subUnits = run.steps[stepIndex]?.subUnits ?? []
+  const unit = subUnits[unitIndex]
+  const preCheck = preCheckForEachUnit({ run, stepIndex, step, subUnits, unit, unitIndex, hooks })
+  if (preCheck !== undefined || unit === undefined) {
+    return preCheck ?? { run, ok: true }
   }
 
   const store = createStackMutationJournalStore(hooks.env)

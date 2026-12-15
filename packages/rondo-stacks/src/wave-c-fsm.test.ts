@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vite-plus/test'
 import { OutcomeUnknownError, type EnterpriseOne } from '@tamesystems/rondo-host'
 import { createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
 
-import type { StackRuntimeEnv } from './bulk-recovery.ts'
+import { mutationCheckpointTokenOf, type StackRuntimeEnv } from './bulk-recovery.ts'
 import {
   canTransitionSessionFsm,
   isSessionBusyPhase,
@@ -118,7 +118,10 @@ describe('Wave C.1: authoritative StackSession FSM & derived busy/confirm/reconc
     expect(session.snapshot.pendingReconcile?.status).toBe('uncertain')
 
     // Acknowledge returns cleanly to idle
-    expect(await session.acknowledgeReconcile()).toBe(true)
+    const token = mutationCheckpointTokenOf(session.snapshot.pendingReconcile!)!
+    expect(await session.acknowledgeReconcile({ verdict: 'absent', expectedToken: token })).toBe(
+      true,
+    )
     expect(session.snapshot.sessionPhase).toBe('idle')
     expect(session.snapshot.pendingReconcile).toBeUndefined()
   })

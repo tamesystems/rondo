@@ -538,8 +538,8 @@ export const MUTANTS: Mutant[] = [
   {
     name: 'waveA: session startup hydration uses runSeq instead of sessionEpoch',
     file: 'packages/rondo-stacks/src/stack-session.ts',
-    find: '      const expectedEpoch = this.#sessionEpoch',
-    replace: '      const expectedEpoch = this.#runSeq',
+    find: '    const isCurrent = (): boolean => !this.#disposed && this.#sessionEpoch === epoch',
+    replace: '    const isCurrent = (): boolean => !this.#disposed && this.#runSeq === epoch',
   },
   {
     name: 'waveA: session sync ignores host user/env identity switch',

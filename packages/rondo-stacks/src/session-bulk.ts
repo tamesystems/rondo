@@ -555,21 +555,6 @@ async function runLockedBulk(
   }
   const scopeKey = bulkLedgerScopeKey(effectScope)
   const executionEnvelope = ticket.envelope
-  if (binding.mode === 'mutation' && executionEnvelope === undefined) {
-    ticket.commit(() => {
-      finishBulkBlocked(
-        host,
-        bulk,
-        1,
-        rows.length,
-        0,
-        0,
-        'Active execution envelope is required before starting a bulk mutation.',
-        [],
-      )
-    })
-    return undefined
-  }
   const state: BulkRunLoopState = {
     succeeded: 0,
     failed: 0,
@@ -598,7 +583,7 @@ async function runLockedBulk(
       return undefined
     }
     const res =
-      binding.mode === 'mutation' && executionEnvelope !== undefined
+      binding.mode === 'mutation'
         ? await dispatchDurableBulkRow({
             host,
             store,
@@ -615,7 +600,7 @@ async function runLockedBulk(
             failed: state.failed,
             ticket,
           })
-        : await dispatchQueryBulkRow(host, bulk, binding as QueryBinding, row, ticket)
+        : await dispatchQueryBulkRow(host, bulk, binding, row, ticket)
 
     const next = handleBulkRowOutcome({
       host,
@@ -727,7 +712,7 @@ export async function executeSessionBulk(
           status: 'unknown',
           headline: 'Review previous batch before starting a new one',
           guidance:
-            'An earlier batch stopped or was interrupted. Dismiss the recovery notice once you have checked JD Edwards.',
+            'An earlier batch stopped or was interrupted. Attest whether the interrupted row posted in JD Edwards before starting a new batch.',
         })
         host.notify()
         return

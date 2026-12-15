@@ -46,6 +46,7 @@ import {
   transactionStepScopeKey,
   updateJournalStep,
   type JournalBlobRef,
+  type JournalOutputRepairKind,
   type JournalRunRecord,
   type JournalStepRecord,
 } from './mutation-journal.ts'
@@ -206,6 +207,7 @@ async function haltStepRun(
     readonly attemptId?: string | undefined
     readonly revision?: string | undefined
   },
+  outputRepairKind?: JournalOutputRepairKind,
 ): Promise<{ readonly run: JournalRunRecord; readonly ok: false }> {
   const halted = updateJournalStep(
     run,
@@ -218,8 +220,9 @@ async function haltStepRun(
             ...(tokenPatch?.scopeKey !== undefined ? { scopeKey: tokenPatch.scopeKey } : {}),
             ...(tokenPatch?.attemptId !== undefined ? { attemptId: tokenPatch.attemptId } : {}),
             ...(tokenPatch?.revision !== undefined ? { revision: tokenPatch.revision } : {}),
+            ...(outputRepairKind !== undefined ? { outputRepairKind } : {}),
           }
-        : { attemptId: undefined, revision: undefined }),
+        : { attemptId: undefined, revision: undefined, outputRepairKind: undefined }),
     },
     { status: isUnknown ? 'paused_unconfirmed' : 'paused_failed', currentStepIndex: stepIndex },
     hooks.env.now(),
@@ -326,17 +329,37 @@ async function settleConfirmedOrchestrationStep(options: {
   // Any post-reply commit error leaves the 'confirmed' receipt intact for recovery instead of
   // demoting a confirmed write into an unrecoverable uncertain state.
   try {
+    const capturedOutput = captureStepOutput(reply, extracted)
+    if (capturedOutput === undefined && dispatchedRun.stepOutputs[step.id] === undefined) {
+      // EnterpriseOne confirmed this step, but captured step output is absent.
+      // Retain the durable 'confirmed' receipt and enter explicit no-resend output-repair state.
+      return haltStepRun(
+        dispatchedRun,
+        stepIndex,
+        true,
+        `EnterpriseOne confirmed step "${step.label}", but its captured output was missing. Supply the confirmed output to repair this receipt without resending.`,
+        hooks,
+        receiptToken,
+        'missing-step-output',
+      )
+    }
     if (step.targetStateKey !== undefined && step.targetStateKey.trim() !== '') {
       hooks.onApplyTargetState(step.targetStateKey, extracted)
     }
     const nextOutputs = {
       ...dispatchedRun.stepOutputs,
-      [step.id]: captureStepOutput(reply, extracted),
+      [step.id]: capturedOutput,
     }
     const succeeded = updateJournalStep(
       dispatchedRun,
       stepIndex,
-      { status: 'confirmed', attemptId: undefined, revision: undefined, message },
+      {
+        status: 'confirmed',
+        attemptId: undefined,
+        revision: undefined,
+        outputRepairKind: undefined,
+        message,
+      },
       { currentStepIndex: stepIndex + 1, stepOutputs: nextOutputs },
       hooks.env.now(),
     )
@@ -973,10 +996,20 @@ function hasStepInFlightPriorWork(
   step: TransactionStepSpec,
   stepRec: JournalRunRecord['steps'][number] | undefined,
 ): boolean {
-  if (stepRec !== undefined && (stepRec.status === 'uncertain' || isJournalStepInFlight(stepRec))) {
+  if (
+    stepRec !== undefined &&
+    (stepRec.status === 'uncertain' ||
+      stepRec.outputRepairKind !== undefined ||
+      isJournalStepInFlight(stepRec))
+  ) {
     return true
   }
-  if (stepRec?.subUnits?.some((u) => u.status === 'uncertain' || isJournalStepInFlight(u))) {
+  if (
+    stepRec?.subUnits?.some(
+      (u) =>
+        u.status === 'uncertain' || u.outputRepairKind !== undefined || isJournalStepInFlight(u),
+    )
+  ) {
     return true
   }
   return run.blobRefs.some(

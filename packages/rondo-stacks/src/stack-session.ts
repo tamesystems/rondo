@@ -48,7 +48,6 @@ import {
   defaultStackRuntimeEnv,
   inspectMutationCheckpointSync,
   mutationCheckpointTokenKey,
-  mutationCheckpointTokenOf,
   readBulkLedgerAsync,
   readMutationCheckpointAsync,
   readWhileBulkIdle,
@@ -59,6 +58,7 @@ import {
   type BulkRowOutcome,
   type MutationCheckpoint,
   type MutationCheckpointToken,
+  type MutationReconcileVerdict,
   type StackRuntimeEnv,
 } from './bulk-recovery.ts'
 import { classifyThrown, type JdeOutcome, type JdeOutcomeStatus } from './classify.ts'
@@ -82,8 +82,17 @@ import {
 import {
   buildSessionExecutionEnvelope,
   sessionEnvelopeIdentityKey,
+  verifySessionExecutionEnvelope,
   type SessionExecutionEnvelope,
 } from './execution-envelope.ts'
+import {
+  publishJdeStackSpec,
+  rollbackJdeStackVersion,
+  type PublishStackOptions,
+  type PublishStackResult,
+  type RollbackStackOptions,
+  type StackCatalogConfig,
+} from './jde-catalog.ts'
 import {
   isStackEntitled,
   type AuthorizedBranchOption,
@@ -110,6 +119,7 @@ import {
 } from './mutation-journal.ts'
 import {
   readOfflineQueueAsync,
+  type OfflineEntryCommandOptions,
   type OfflineQueueEntry,
   type OfflineSyncResult,
 } from './offline-queue.ts'
@@ -198,6 +208,7 @@ import {
   runSessionTransactionAction,
   syncSessionOfflineQueue,
   syncSessionQueuedTransactions,
+  type JournalCommandOptions,
 } from './session-transactions.ts'
 import { checkSessionUbeJobStatus, fetchSessionUbePdf, runSessionUbeReport } from './session-ube.ts'
 import type {
@@ -378,6 +389,121 @@ export interface StackSessionSnapshot {
   readonly entitlementDenied: string | undefined
   /** Explicit XState v6 FSM phase for the session lifecycle. */
   readonly sessionPhase: SessionControlPhase
+  /** Active session execution envelope (user, env, branch, targetIdentity, stack, specVersion). */
+  readonly executionEnvelope: SessionExecutionEnvelope | undefined
+}
+
+export interface CheckPendingReconcileOptions {
+  readonly expectedToken?: MutationCheckpointToken | undefined
+  readonly expectedEnvelope?: SessionExecutionEnvelope | undefined
+}
+
+export interface AcknowledgeReconcileOptions {
+  readonly verdict: MutationReconcileVerdict
+  readonly expectedToken: MutationCheckpointToken
+  readonly expectedEnvelope?: SessionExecutionEnvelope | undefined
+  readonly evidence?: unknown
+  readonly message?: string | undefined
+}
+
+export interface AcknowledgeRecoveredBulkOptions {
+  readonly verdict: BulkRecoveryVerdict
+  readonly expectedToken: MutationCheckpointToken
+  readonly expectedEnvelope?: SessionExecutionEnvelope | undefined
+  readonly message?: string | undefined
+}
+
+export type SessionOperatorCommand =
+  | {
+      readonly kind: 'reconcile-check'
+      readonly displayedToken?: MutationCheckpointToken | undefined
+      readonly expectedEnvelope?: SessionExecutionEnvelope | undefined
+    }
+  | {
+      readonly kind: 'reconcile-checkpoint'
+      readonly displayedToken: MutationCheckpointToken
+      readonly expectedEnvelope?: SessionExecutionEnvelope | undefined
+      readonly verdict: MutationReconcileVerdict
+      readonly evidence?: unknown
+      readonly message?: string | undefined
+    }
+  | {
+      readonly kind: 'reconcile-bulk'
+      readonly displayedToken: MutationCheckpointToken
+      readonly expectedEnvelope?: SessionExecutionEnvelope | undefined
+      readonly verdict: BulkRecoveryVerdict
+      readonly message?: string | undefined
+    }
+  | {
+      readonly kind: 'reconcile-transaction'
+      readonly runId: string
+      readonly resolution: 'confirmed-succeeded' | 'explicit-retry'
+      readonly displayedToken?: MutationCheckpointToken | undefined
+      readonly expectedEnvelope?: SessionExecutionEnvelope | undefined
+      readonly confirmedOutput?: unknown
+    }
+  | {
+      readonly kind: 'discard-transaction'
+      readonly runId: string
+      readonly displayedToken?: MutationCheckpointToken | undefined
+      readonly expectedEnvelope?: SessionExecutionEnvelope | undefined
+    }
+  | {
+      readonly kind: 'reconcile-offline-retry'
+      readonly entryId: string
+      readonly displayedToken?: MutationCheckpointToken | undefined
+      readonly expectedEnvelope?: SessionExecutionEnvelope | undefined
+    }
+  | {
+      readonly kind: 'discard-offline-entry'
+      readonly entryId: string
+      readonly displayedToken?: MutationCheckpointToken | undefined
+      readonly expectedEnvelope?: SessionExecutionEnvelope | undefined
+    }
+  | {
+      readonly kind: 'enqueue-offline'
+      readonly bindingKey: string
+      readonly inputs: Readonly<Record<string, BindingExpr>>
+      readonly item?: Record<string, unknown> | undefined
+      readonly expectedEnvelope?: SessionExecutionEnvelope | undefined
+    }
+  | {
+      readonly kind: 'publish'
+      readonly options: PublishStackOptions
+      readonly config?: StackCatalogConfig | undefined
+      readonly expectedEnvelope?: SessionExecutionEnvelope | undefined
+    }
+  | {
+      readonly kind: 'rollback'
+      readonly options: RollbackStackOptions
+      readonly config?: StackCatalogConfig | undefined
+      readonly expectedEnvelope?: SessionExecutionEnvelope | undefined
+    }
+  | {
+      readonly kind: 'dismiss'
+      readonly target: 'notice' | 'bulk-summary'
+    }
+
+const VALID_RECONCILE_VERDICTS: ReadonlySet<string> = new Set([
+  'confirmed',
+  'absent',
+  'manual-legacy-ack',
+  'discard-quarantined',
+])
+
+function isValidReconcileVerdict(value: unknown): value is MutationReconcileVerdict {
+  return typeof value === 'string' && VALID_RECONCILE_VERDICTS.has(value)
+}
+
+interface SessionEpochTicket {
+  readonly epoch: number
+  readonly scope: EffectScope | undefined
+  readonly stateRevision: number
+  readonly spec: StackSpec | undefined
+  isCurrent(): boolean
+  isCurrentScope(): boolean
+  commit<T>(fn: () => T): T | undefined
+  commitInScope<T>(fn: () => T): T | undefined
 }
 
 const INITIAL_RECONCILE_CHECK: ReconcileCheckState = { phase: 'unchecked' }
@@ -459,7 +585,6 @@ export class StackSession {
   #checkpointHydration: 'idle' | 'hydrating' | 'ready' | 'error' = 'idle'
   #checkpointReadError: string | undefined
   #checkpointHydrationPromise: Promise<void> | undefined
-  #acknowledgingReconcileToken: string | undefined
   #offlineQueue: readonly OfflineQueueEntry[] = []
   #offlineHydration: 'idle' | 'hydrating' | 'ready' | 'error' = 'idle'
   #offlineReadError: string | undefined
@@ -655,6 +780,33 @@ export class StackSession {
    *   what it acquired and never leaves `#fsm` wedged in `running` / `bulkRunning`.
    * - Gates all post-await state/notice/activity writes through `ticket.commit(fn)`.
    */
+  #advanceEpoch(): void {
+    this.#sessionEpoch += 1
+  }
+
+  /**
+   * Single epoch-liveness ticket authority for background hydrations, reactive resources,
+   * draft writes, confirmations, and structured `#runWork` tickets. Retires scattered
+   * hand-written `#sessionEpoch` comparisons across `StackSession`.
+   */
+  #captureEpochTicket(scope: EffectScope | undefined = this.#effectScope()): SessionEpochTicket {
+    const epoch = this.#sessionEpoch
+    const stateRevision = this.#stateRevision
+    const spec = this.#spec
+    const isCurrent = (): boolean => !this.#disposed && this.#sessionEpoch === epoch
+    const isCurrentScope = (): boolean => isCurrent() && sameEffectScope(this.#effectScope(), scope)
+    return {
+      epoch,
+      scope,
+      stateRevision,
+      spec,
+      isCurrent,
+      isCurrentScope,
+      commit: <T>(fn: () => T): T | undefined => (isCurrent() ? fn() : undefined),
+      commitInScope: <T>(fn: () => T): T | undefined => (isCurrentScope() ? fn() : undefined),
+    }
+  }
+
   #buildActiveEnvelope(
     spec: StackSpec | undefined = this.#spec,
     e1: EnterpriseOne | undefined = this.#e1,
@@ -732,45 +884,61 @@ export class StackSession {
     }
   }
 
+  #captureWorkContext():
+    | {
+        readonly spec: StackSpec
+        readonly e1: EnterpriseOne
+        readonly effectScope: EffectScope | undefined
+      }
+    | undefined {
+    const spec = this.#spec
+    const e1 = this.#e1
+    if (this.#disposed || spec === undefined || e1 === undefined) {
+      return undefined
+    }
+    return { spec, e1, effectScope: this.#effectScope() }
+  }
+
   async #runWork<T>(
     kind: SessionWorkKind,
     fn: (ticket: SessionWorkTicket) => Promise<T>,
     options?: RunWorkOptions<T>,
   ): Promise<T | undefined> {
+    const captured = this.#captureWorkContext()
+    if (captured === undefined) {
+      return options?.onRejected?.()
+    }
     const acquired = this.#tryAcquireWorkSlot(kind)
     if (!acquired.ok) {
       return options?.onRejected?.()
     }
 
-    const epoch = this.#sessionEpoch
+    const epochTicket = this.#captureEpochTicket(captured.effectScope)
     const runSeq = options?.advanceRunSeq === false ? this.#runSeq : ++this.#runSeq
     const ticketId = ++this.#workTicketSeq
     this.#activeWorkTicketId = ticketId
-    const capturedScopeId = this.#activeSpecId
+    const capturedScopeId = this.#activeSpecId || captured.spec.meta.id
     const capturedBranchPlant = this.#branchPlant
-    const capturedEffectScope = this.#effectScope()
-    const capturedSpec = this.#spec
-    const capturedE1 = this.#e1
-    const capturedEnvelope = this.#buildActiveEnvelope(
-      capturedSpec,
-      capturedE1,
-      capturedBranchPlant,
-    )
+    const capturedEnvelope = buildSessionExecutionEnvelope({
+      spec: captured.spec,
+      enterpriseOne: captured.e1,
+      branchPlant: capturedBranchPlant,
+      targetIdentity: this.#env.targetIdentity,
+    })
     let needsReconcile = false
 
-    const isCurrent = (): boolean =>
-      !this.#disposed && this.#sessionEpoch === epoch && this.#runSeq === runSeq
+    const isCurrent = (): boolean => epochTicket.isCurrent() && this.#runSeq === runSeq
 
     const ticket: SessionWorkTicket = {
       kind,
-      epoch,
+      epoch: epochTicket.epoch,
       runSeq,
       scopeId: capturedScopeId,
       branchPlant: capturedBranchPlant,
-      effectScope: capturedEffectScope,
+      effectScope: captured.effectScope,
       envelope: capturedEnvelope,
-      spec: capturedSpec,
-      e1: capturedE1,
+      spec: captured.spec,
+      e1: captured.e1,
       isCurrent,
       commit: <R>(apply: () => R): R | undefined => (isCurrent() ? apply() : undefined),
       requireReconcile: () => {
@@ -794,9 +962,7 @@ export class StackSession {
     readonly remaining?: readonly StackAction[] | undefined
     readonly item?: Record<string, unknown> | undefined
   }): void {
-    const expectedEpoch = this.#sessionEpoch
-    const expectedStateRevision = this.#stateRevision
-    const expectedSpec = this.#spec
+    const epochTicket = this.#captureEpochTicket()
     if (!this.#transitionPhase({ type: 'PROMPT_CONFIRM' })) {
       return
     }
@@ -806,10 +972,9 @@ export class StackSession {
       actionLabel: options.actionLabel,
       onConfirm: () => {
         if (
-          this.#disposed ||
-          this.#sessionEpoch !== expectedEpoch ||
-          this.#stateRevision !== expectedStateRevision ||
-          this.#spec !== expectedSpec
+          !epochTicket.isCurrent() ||
+          this.#stateRevision !== epochTicket.stateRevision ||
+          this.#spec !== epochTicket.spec
         ) {
           this.#pendingConfirm = undefined
           this.#transitionPhase({ type: 'CANCEL_CONFIRM' })
@@ -1005,7 +1170,7 @@ export class StackSession {
   /** Invalidates all in-flight calls and stops further state updates when the frame unmounts. */
   dispose(): void {
     this.#disposed = true
-    this.#sessionEpoch += 1
+    this.#advanceEpoch()
     this.#stateRevision += 1
     this.#runSeq += 1
     this.#cancelPendingScans()
@@ -1064,6 +1229,7 @@ export class StackSession {
       operatingContext: this.#operatingContext,
       entitlementDenied: this.#entitlementDeniedReason(),
       sessionPhase: sessionPhaseOf(this.#fsm),
+      executionEnvelope: this.#buildActiveEnvelope(),
     }
   }
 
@@ -1132,7 +1298,6 @@ export class StackSession {
     this.#checkpointHydration = 'idle'
     this.#checkpointReadError = undefined
     this.#checkpointHydrationPromise = undefined
-    this.#acknowledgingReconcileToken = undefined
     this.#offlineQueue = []
     this.#offlineHydration = 'idle'
     this.#offlineReadError = undefined
@@ -1159,7 +1324,7 @@ export class StackSession {
     this.#nextPageLinks.clear()
     this.#fsm = stackSessionFSM.getInitialSnapshot()
     this.#activeWorkTicketId = undefined
-    this.#sessionEpoch += 1
+    this.#advanceEpoch()
     this.#stateRevision += 1
     this.#runSeq += 1
     return true
@@ -1176,7 +1341,7 @@ export class StackSession {
     this.#onChange()
   }
 
-  #startCheckpointHydration(scope: EffectScope, expectedEpoch: number): void {
+  #startCheckpointHydration(scope: EffectScope, epochTicket: SessionEpochTicket): void {
     try {
       const inspected = inspectMutationCheckpointSync(scope, this.#env)
       if (inspected.kind === 'ready') {
@@ -1200,13 +1365,13 @@ export class StackSession {
     }
     this.#checkpointHydration = 'hydrating'
     this.#checkpointReadError = undefined
-    this.#checkpointHydrationPromise = this.#checkAsyncMutationCheckpoint(scope, expectedEpoch)
+    this.#checkpointHydrationPromise = this.#checkAsyncMutationCheckpoint(scope, epochTicket)
   }
 
   async #awaitCheckpointHydration(): Promise<void> {
     const scope = this.#effectScope()
     if (this.#checkpointHydration === 'idle' && scope !== undefined) {
-      this.#startCheckpointHydration(scope, this.#sessionEpoch)
+      this.#startCheckpointHydration(scope, this.#captureEpochTicket(scope))
     }
     if (
       this.#checkpointHydration === 'hydrating' &&
@@ -1216,22 +1381,22 @@ export class StackSession {
     }
   }
 
-  #hydrateEffectsForCurrentScope(expectedEpoch: number): void {
-    const scope = this.#effectScope()
+  #hydrateEffectsForCurrentScope(epochTicket: SessionEpochTicket): void {
+    const scope = epochTicket.scope
     if (scope === undefined) {
       return
     }
-    this.#startCheckpointHydration(scope, expectedEpoch)
-    void this.#checkBulkRecovery(scope, expectedEpoch)
-    this.#startOfflineHydration(scope, expectedEpoch)
-    this.#startJournalHydration(scope, expectedEpoch)
+    this.#startCheckpointHydration(scope, epochTicket)
+    void this.#checkBulkRecovery(scope, epochTicket)
+    this.#startOfflineHydration(scope, epochTicket)
+    this.#startJournalHydration(scope, epochTicket)
   }
 
   startCurrentCard(): void {
     if (this.#spec !== undefined) {
-      const expectedEpoch = this.#sessionEpoch
-      this.#hydrateEffectsForCurrentScope(expectedEpoch)
-      void this.#hydrateDraftForCurrentScope(expectedEpoch)
+      const epochTicket = this.#captureEpochTicket()
+      this.#hydrateEffectsForCurrentScope(epochTicket)
+      void this.#hydrateDraftForCurrentScope(epochTicket)
       this.#triggerOnEnter(this.#spec, this.#currentCardId)
       this.#hydrateCardServices(this.#spec, this.#currentCardId)
       this.#evaluateReactiveResources()
@@ -1321,6 +1486,7 @@ export class StackSession {
     }
     const activeCards = this.#activeCardIds()
     const ctx = this.context()
+    const epochTicket = this.#captureEpochTicket()
     for (const plan of evaluateReactiveResources(spec, ctx, activeCards)) {
       if (this.#resourceSignatures.get(plan.id) === plan.signature) {
         continue
@@ -1329,7 +1495,7 @@ export class StackSession {
       const gen = (this.#resourceGen.get(plan.id) ?? 0) + 1
       this.#resourceGen.set(plan.id, gen)
       if (plan.enabled) {
-        void this.#runReactiveResource(spec, e1, plan, gen, this.#sessionEpoch)
+        void this.#runReactiveResource(spec, e1, plan, gen, epochTicket)
       }
     }
     for (const plan of collectAutoLoadAttachments(spec, ctx, activeCards)) {
@@ -1340,7 +1506,7 @@ export class StackSession {
       this.#resourceSignatures.set(sigKey, plan.signature)
       const gen = (this.#resourceGen.get(sigKey) ?? 0) + 1
       this.#resourceGen.set(sigKey, gen)
-      void this.#runAutoLoadAttachment(spec, e1, plan, sigKey, gen, this.#sessionEpoch)
+      void this.#runAutoLoadAttachment(spec, e1, plan, sigKey, gen, epochTicket)
     }
   }
 
@@ -1414,15 +1580,11 @@ export class StackSession {
     e1: EnterpriseOne,
     plan: Extract<ReactiveResourcePlan, { kind: 'mediaObject' }>,
     gen: number,
-    myEpoch: number,
+    epochTicket: SessionEpochTicket,
   ): Promise<void> {
     try {
       const moValue = await this.#loadCachedMediaObjectBundle(e1, plan.structure, plan.keyValues)
-      if (
-        this.#disposed ||
-        myEpoch !== this.#sessionEpoch ||
-        this.#resourceGen.get(plan.id) !== gen
-      ) {
+      if (!epochTicket.isCurrent() || this.#resourceGen.get(plan.id) !== gen) {
         return
       }
       this.#state = withClearedAttachmentPreview(this.#state, plan.targetStateKey, moValue)
@@ -1585,10 +1747,8 @@ export class StackSession {
     })
   }
 
-  #isResourceRunCurrent(planId: string, gen: number, myEpoch: number): boolean {
-    return (
-      !this.#disposed && myEpoch === this.#sessionEpoch && this.#resourceGen.get(planId) === gen
-    )
+  #isResourceRunCurrent(planId: string, gen: number, epochTicket: SessionEpochTicket): boolean {
+    return epochTicket.isCurrent() && this.#resourceGen.get(planId) === gen
   }
 
   #applyReactiveResourceSuccess(options: {
@@ -1661,10 +1821,10 @@ export class StackSession {
     e1: EnterpriseOne,
     plan: ReactiveResourcePlan,
     gen: number,
-    myEpoch: number,
+    epochTicket: SessionEpochTicket,
   ): Promise<void> {
     if (plan.kind === 'mediaObject') {
-      await this.#runReactiveMediaObject(e1, plan, gen, myEpoch)
+      await this.#runReactiveMediaObject(e1, plan, gen, epochTicket)
       return
     }
     const binding = spec.orchestrations[plan.binding]
@@ -1691,7 +1851,7 @@ export class StackSession {
         plan.resolvedInputs,
         resCacheKey,
       )
-      if (!this.#isResourceRunCurrent(plan.id, gen, myEpoch)) {
+      if (!this.#isResourceRunCurrent(plan.id, gen, epochTicket)) {
         return
       }
       this.#applyReactiveResourceSuccess({
@@ -1705,7 +1865,7 @@ export class StackSession {
         startedAt,
       })
     } catch (caught: unknown) {
-      if (!this.#isResourceRunCurrent(plan.id, gen, myEpoch)) {
+      if (!this.#isResourceRunCurrent(plan.id, gen, epochTicket)) {
         return
       }
       await this.#handleReactiveResourceError({
@@ -1726,16 +1886,12 @@ export class StackSession {
     plan: AutoLoadAttachmentPlan,
     sigKey: string,
     gen: number,
-    myEpoch: number,
+    epochTicket: SessionEpochTicket,
   ): Promise<void> {
     try {
       if (plan.kind === 'native') {
         const moValue = await this.#loadCachedMediaObjectBundle(e1, plan.structure, plan.keyValues)
-        if (
-          this.#disposed ||
-          myEpoch !== this.#sessionEpoch ||
-          this.#resourceGen.get(sigKey) !== gen
-        ) {
+        if (!epochTicket.isCurrent() || this.#resourceGen.get(sigKey) !== gen) {
           return
         }
         this.#state = withClearedAttachmentPreview(this.#state, plan.stateKey, moValue)
@@ -1749,8 +1905,7 @@ export class StackSession {
       const invoked = await invokeQuery(e1, binding, plan.resolvedInputs)
       if (
         invoked.kind === 'thrown' ||
-        this.#disposed ||
-        myEpoch !== this.#sessionEpoch ||
+        !epochTicket.isCurrent() ||
         this.#resourceGen.get(sigKey) !== gen
       ) {
         return
@@ -1774,7 +1929,7 @@ export class StackSession {
     this.#onChange()
   }
 
-  #startJournalHydration(scope: EffectScope, expectedEpoch: number): void {
+  #startJournalHydration(scope: EffectScope, epochTicket: SessionEpochTicket): void {
     const syncCheck = inspectJournalRunsSync(scope, this.#env)
     if (syncCheck !== undefined) {
       if (syncCheck.status === 'corrupt') {
@@ -1800,47 +1955,45 @@ export class StackSession {
     }
     this.#journalHydration = 'hydrating'
     this.#journalCorruptMessage = undefined
-    this.#journalHydrationPromise = this.#hydrateJournalRuns(scope, expectedEpoch)
+    this.#journalHydrationPromise = this.#hydrateJournalRuns(scope, epochTicket)
   }
 
   async #awaitJournalHydration(): Promise<void> {
     const scope = this.#effectScope()
     if (this.#journalHydration === 'idle' && scope !== undefined) {
-      this.#startJournalHydration(scope, this.#sessionEpoch)
+      this.#startJournalHydration(scope, this.#captureEpochTicket(scope))
     }
     if (this.#journalHydration === 'hydrating' && this.#journalHydrationPromise !== undefined) {
       await this.#journalHydrationPromise
     }
   }
 
-  async #hydrateJournalRuns(scope: EffectScope, expectedEpoch: number): Promise<void> {
+  async #hydrateJournalRuns(scope: EffectScope, epochTicket: SessionEpochTicket): Promise<void> {
     try {
       const recovered = await recoverInterruptedRunsAsync(scope, this.#env)
-      if (!this.#isCurrentScopeEpoch(scope, expectedEpoch)) {
-        return
-      }
-      const visible = recovered
-      this.#journalRuns = visible
-      this.#journalHydration = 'ready'
-      this.#journalCorruptMessage = undefined
-      if (visible.some((run) => run.status === 'paused_unconfirmed')) {
-        this.#notice = {
-          status: 'unknown',
-          headline: 'Unconfirmed transaction step requires review',
-          guidance:
-            'A multi-step transaction was interrupted while a step was in flight. Verify in JD Edwards before continuing or retrying.',
+      epochTicket.commitInScope(() => {
+        const visible = recovered
+        this.#journalRuns = visible
+        this.#journalHydration = 'ready'
+        this.#journalCorruptMessage = undefined
+        if (visible.some((run) => run.status === 'paused_unconfirmed')) {
+          this.#notice = {
+            status: 'unknown',
+            headline: 'Unconfirmed transaction step requires review',
+            guidance:
+              'A multi-step transaction was interrupted while a step was in flight. Verify in JD Edwards before continuing or retrying.',
+          }
         }
-      }
-      this.#onChange()
+        this.#onChange()
+      })
     } catch (caught: unknown) {
-      if (!this.#isCurrentScopeEpoch(scope, expectedEpoch)) {
-        return
-      }
-      this.#markJournalCorrupt(
-        caught instanceof Error
-          ? caught.message
-          : 'Durable transaction journal is unreadable. Writes are blocked until recovery.',
-      )
+      epochTicket.commitInScope(() => {
+        this.#markJournalCorrupt(
+          caught instanceof Error
+            ? caught.message
+            : 'Durable transaction journal is unreadable. Writes are blocked until recovery.',
+        )
+      })
     }
   }
 
@@ -1865,13 +2018,28 @@ export class StackSession {
     runId: string,
     resolution: 'confirmed-succeeded' | 'explicit-retry',
     confirmedOutput?: unknown,
+    options?: JournalCommandOptions,
   ): Promise<JournalRunRecord | undefined> {
-    return resolveSessionUnconfirmedJournalStep(this.#host, runId, resolution, confirmedOutput)
+    return (await this.executeOperatorCommand({
+      kind: 'reconcile-transaction',
+      runId,
+      resolution,
+      displayedToken: options?.expectedToken,
+      expectedEnvelope: options?.expectedEnvelope,
+      confirmedOutput,
+    })) as JournalRunRecord | undefined
   }
 
   /** Discards a paused or queued transaction and deletes any un-uploaded staged blobs. */
-  async discardJournalRun(runId: string): Promise<void> {
-    return discardSessionJournalRun(this.#host, runId)
+  async discardJournalRun(runId: string, options?: JournalCommandOptions): Promise<boolean> {
+    return (
+      (await this.executeOperatorCommand({
+        kind: 'discard-transaction',
+        runId,
+        displayedToken: options?.expectedToken,
+        expectedEnvelope: options?.expectedEnvelope,
+      })) === true
+    )
   }
 
   /** Synchronizes all offline-queued multi-step transactions in strict FIFO order. */
@@ -1901,14 +2069,6 @@ export class StackSession {
     this.#onChange()
   }
 
-  #isCurrentScopeEpoch(scope: EffectScope | undefined, expectedEpoch: number): boolean {
-    return (
-      !this.#disposed &&
-      sameEffectScope(this.#effectScope(), scope) &&
-      this.#sessionEpoch === expectedEpoch
-    )
-  }
-
   #applyHydratedCheckpoint(checkpoint: MutationCheckpoint): void {
     const existingKey =
       this.#pendingReconcile !== undefined
@@ -1925,26 +2085,27 @@ export class StackSession {
     }
   }
 
-  async #checkAsyncMutationCheckpoint(scope: EffectScope, expectedEpoch: number): Promise<void> {
+  async #checkAsyncMutationCheckpoint(
+    scope: EffectScope,
+    epochTicket: SessionEpochTicket,
+  ): Promise<void> {
     try {
       const checkpoint = await readMutationCheckpointAsync(scope, this.#env)
-      if (!this.#isCurrentScopeEpoch(scope, expectedEpoch)) {
-        return
-      }
-      this.#checkpointHydration = 'ready'
-      this.#checkpointReadError = undefined
-      if (checkpoint !== undefined) {
-        this.#applyHydratedCheckpoint(checkpoint)
-      }
+      epochTicket.commitInScope(() => {
+        this.#checkpointHydration = 'ready'
+        this.#checkpointReadError = undefined
+        if (checkpoint !== undefined) {
+          this.#applyHydratedCheckpoint(checkpoint)
+        }
+      })
     } catch (caught: unknown) {
-      if (!this.#isCurrentScopeEpoch(scope, expectedEpoch)) {
-        return
-      }
-      this.#markCheckpointReadError(
-        caught instanceof Error
-          ? caught.message
-          : 'Durable checkpoint storage could not be read. Writes are blocked until storage recovers.',
-      )
+      epochTicket.commitInScope(() => {
+        this.#markCheckpointReadError(
+          caught instanceof Error
+            ? caught.message
+            : 'Durable checkpoint storage could not be read. Writes are blocked until storage recovers.',
+        )
+      })
     }
   }
 
@@ -2148,12 +2309,12 @@ export class StackSession {
     }
   }
 
-  /** Dismisses the active runtime notice banner. */
+  /**
+   * Dismisses the active ephemeral runtime notice banner strictly in view state.
+   * Never disposes or alters durable journals, reconciliation locks, or outbox entries.
+   */
   dismissNotice(): void {
-    if (this.#notice !== undefined) {
-      this.#notice = undefined
-      this.#onChange()
-    }
+    void this.executeOperatorCommand({ kind: 'dismiss', target: 'notice' })
   }
 
   /** Re-runs strictly read-only `onEnter` lookups and reactive resources for the active card. */
@@ -2245,65 +2406,144 @@ export class StackSession {
   }
 
   async #executeReconcileQuery(
-    e1: EnterpriseOne,
+    ticket: SessionWorkTicket,
     checkpoint: MutationCheckpoint,
     recSpec: NonNullable<OrchestrationBinding['reconcileBinding']>,
     queryBinding: QueryBinding,
   ): Promise<boolean> {
-    const myRun = this.#runSeq
     const expectedTokenKey = mutationCheckpointTokenKey(checkpoint)
     const startedAt = this.#env.now()
-    this.#reconcileCheck = { phase: 'checking' }
-    this.#onChange()
+    ticket.commit(() => {
+      this.#reconcileCheck = { phase: 'checking' }
+      this.#onChange()
+    })
     const resolvedInputs =
       checkpoint.reconcileInputs ?? resolveInputs(recSpec.inputs ?? {}, this.context())
-    const invoked = await invokeQuery(e1, queryBinding, resolvedInputs)
-    if (
-      this.#disposed ||
-      myRun !== this.#runSeq ||
-      !this.#matchesActiveReconcileToken(expectedTokenKey)
-    ) {
-      return false
-    }
-    if (invoked.kind === 'thrown') {
-      this.#reconcileCheck = { phase: 'unchecked', error: invoked.thrown.message }
-      this.#onChange()
-      return false
-    }
-    return this.#applyReconcileQueryReply(
-      checkpoint,
-      recSpec,
-      queryBinding,
-      resolvedInputs,
-      invoked,
-      startedAt,
+    const invoked = await invokeQuery(ticket.e1, queryBinding, resolvedInputs)
+    return (
+      ticket.commit(() => {
+        if (!this.#matchesActiveReconcileToken(expectedTokenKey)) {
+          return false
+        }
+        if (invoked.kind === 'thrown') {
+          this.#reconcileCheck = { phase: 'unchecked', error: invoked.thrown.message }
+          this.#onChange()
+          return false
+        }
+        return this.#applyReconcileQueryReply(
+          checkpoint,
+          recSpec,
+          queryBinding,
+          resolvedInputs,
+          invoked,
+          startedAt,
+        )
+      }) === true
     )
+  }
+
+  #validateReconcileCheckPreconditions(
+    ticket: SessionWorkTicket,
+    options: CheckPendingReconcileOptions | undefined,
+  ):
+    | { readonly ok: true; readonly checkpoint: MutationCheckpoint }
+    | {
+        readonly ok: false
+        readonly error?: string | undefined
+        readonly contextMismatch?: boolean
+      } {
+    const checkpoint = this.#pendingReconcile
+    if (checkpoint === undefined) {
+      return { ok: false }
+    }
+    if (options?.expectedToken !== undefined) {
+      const expectedKey = `${options.expectedToken.scopeKey}\0${options.expectedToken.attemptId}\0${options.expectedToken.revision}`
+      if (expectedKey !== mutationCheckpointTokenKey(checkpoint)) {
+        return { ok: false }
+      }
+    }
+    if (options?.expectedEnvelope !== undefined) {
+      const expectedCheck = verifySessionExecutionEnvelope({
+        persisted: options.expectedEnvelope,
+        currentEnvelope: ticket.envelope,
+        noun: 'reconciliation check',
+      })
+      if (!expectedCheck.ok) {
+        return { ok: false, error: expectedCheck.message, contextMismatch: true }
+      }
+    }
+    if (checkpoint.status === 'quarantined' || checkpoint.quarantined === true) {
+      return {
+        ok: false,
+        error:
+          'Corrupt/quarantined checkpoint cannot be queried automatically. Verify in JD Edwards and discard the corrupt record.',
+      }
+    }
+    const envelopeCheck = verifySessionExecutionEnvelope({
+      persisted: checkpoint.executionEnvelope,
+      recordSchemaVersion: checkpoint.schemaVersion,
+      currentEnvelope: ticket.envelope,
+      noun: 'reconciliation check',
+    })
+    if (!envelopeCheck.ok) {
+      return { ok: false, error: envelopeCheck.message, contextMismatch: true }
+    }
+    return { ok: true, checkpoint }
+  }
+
+  async #runReconcileCheckCommand(options?: CheckPendingReconcileOptions): Promise<boolean> {
+    const result = await this.#runWork<boolean>('reconcile', async (ticket) => {
+      const checked = this.#validateReconcileCheckPreconditions(ticket, options)
+      if (!checked.ok) {
+        if (checked.error !== undefined) {
+          const error = checked.error
+          ticket.commit(() => {
+            this.#reconcileCheck = { phase: 'unchecked', error }
+            if (checked.contextMismatch === true) {
+              this.#notice = {
+                status: 'failure',
+                headline: 'Reconciliation check blocked — context mismatch',
+                guidance: error,
+              }
+            }
+            this.#onChange()
+          })
+        }
+        return false
+      }
+      const { checkpoint } = checked
+      const recSpec = ticket.spec.orchestrations[checkpoint.bindingKey]?.reconcileBinding
+      const queryBinding = recSpec ? ticket.spec.orchestrations[recSpec.bindingKey] : undefined
+      if (recSpec === undefined || queryBinding?.mode !== 'query') {
+        ticket.commit(() => {
+          this.#reconcileCheck = {
+            phase: 'checked',
+            summary:
+              'No automatic JDE check is configured for this service. Verify in JD Edwards before unlocking.',
+            checkedAt: this.#env.now(),
+          }
+          this.#onChange()
+        })
+        return true
+      }
+      return this.#executeReconcileQuery(ticket, checkpoint, recSpec, queryBinding)
+    })
+    return result === true
   }
 
   /**
    * Runs the mutation's read-only `reconcileBinding` query against live JD Edwards so the
-   * operator can inspect evidence before attesting and unlocking. Never auto-replays the write.
+   * operator can inspect evidence before attesting and unlocking. Verifies `SessionExecutionEnvelope`
+   * BEFORE issuing the query and never auto-replays the write.
    */
-  async checkPendingReconcile(): Promise<boolean> {
-    const checkpoint = this.#pendingReconcile
-    const spec = this.#spec
-    const e1 = this.#e1
-    if (this.#disposed || checkpoint === undefined || spec === undefined || e1 === undefined) {
-      return false
-    }
-    const recSpec = spec.orchestrations[checkpoint.bindingKey]?.reconcileBinding
-    const queryBinding = recSpec ? spec.orchestrations[recSpec.bindingKey] : undefined
-    if (recSpec === undefined || queryBinding?.mode !== 'query') {
-      this.#reconcileCheck = {
-        phase: 'checked',
-        summary:
-          'No automatic JDE check is configured for this service. Verify in JD Edwards before unlocking.',
-        checkedAt: this.#env.now(),
-      }
-      this.#onChange()
-      return true
-    }
-    return await this.#executeReconcileQuery(e1, checkpoint, recSpec, queryBinding)
+  async checkPendingReconcile(options?: CheckPendingReconcileOptions): Promise<boolean> {
+    return (
+      (await this.executeOperatorCommand({
+        kind: 'reconcile-check',
+        displayedToken: options?.expectedToken,
+        expectedEnvelope: options?.expectedEnvelope,
+      })) === true
+    )
   }
 
   #markOfflineReadError(message: string): void {
@@ -2318,41 +2558,39 @@ export class StackSession {
     this.#onChange()
   }
 
-  #startOfflineHydration(scope: EffectScope, expectedEpoch: number): void {
+  #startOfflineHydration(scope: EffectScope, epochTicket: SessionEpochTicket): void {
     this.#offlineHydration = 'hydrating'
     this.#offlineReadError = undefined
-    this.#offlineHydrationPromise = this.#hydrateOfflineQueue(scope, expectedEpoch)
+    this.#offlineHydrationPromise = this.#hydrateOfflineQueue(scope, epochTicket)
   }
 
   async #awaitOfflineHydration(): Promise<void> {
     const scope = this.#effectScope()
     if (this.#offlineHydration === 'idle' && scope !== undefined) {
-      this.#startOfflineHydration(scope, this.#sessionEpoch)
+      this.#startOfflineHydration(scope, this.#captureEpochTicket(scope))
     }
     if (this.#offlineHydration === 'hydrating' && this.#offlineHydrationPromise !== undefined) {
       await this.#offlineHydrationPromise
     }
   }
 
-  async #hydrateOfflineQueue(scope: EffectScope, expectedEpoch: number): Promise<void> {
+  async #hydrateOfflineQueue(scope: EffectScope, epochTicket: SessionEpochTicket): Promise<void> {
     try {
       const entries = await readOfflineQueueAsync(scope, this.#env)
-      if (!this.#isCurrentScopeEpoch(scope, expectedEpoch)) {
-        return
-      }
-      this.#offlineQueue = entries
-      this.#offlineHydration = 'ready'
-      this.#offlineReadError = undefined
-      this.#onChange()
+      epochTicket.commitInScope(() => {
+        this.#offlineQueue = entries
+        this.#offlineHydration = 'ready'
+        this.#offlineReadError = undefined
+        this.#onChange()
+      })
     } catch (caught: unknown) {
-      if (!this.#isCurrentScopeEpoch(scope, expectedEpoch)) {
-        return
-      }
-      this.#markOfflineReadError(
-        caught instanceof Error
-          ? caught.message
-          : 'Durable offline outbox storage could not be read. Writes are blocked until storage recovers.',
-      )
+      epochTicket.commitInScope(() => {
+        this.#markOfflineReadError(
+          caught instanceof Error
+            ? caught.message
+            : 'Durable offline outbox storage could not be read. Writes are blocked until storage recovers.',
+        )
+      })
     }
   }
 
@@ -2364,9 +2602,17 @@ export class StackSession {
     bindingKey: string,
     inputs: Readonly<Record<string, BindingExpr>>,
     item?: Record<string, unknown>,
+    options?: { readonly expectedEnvelope?: SessionExecutionEnvelope | undefined },
   ): Promise<boolean> {
-    await this.#awaitOfflineHydration()
-    return enqueueSessionOfflineMutation(this.#host, bindingKey, inputs, item)
+    return (
+      (await this.executeOperatorCommand({
+        kind: 'enqueue-offline',
+        bindingKey,
+        inputs,
+        item,
+        expectedEnvelope: options?.expectedEnvelope,
+      })) === true
+    )
   }
 
   /** Drains queued offline mutations in FIFO order under the unified safety gate & station lock. */
@@ -2378,124 +2624,392 @@ export class StackSession {
   }
 
   /** Re-queues a conflicted offline entry for an explicit retry on the next sync. */
-  async retryOfflineEntry(entryId: string): Promise<void> {
-    return retrySessionOfflineEntry(this.#host, entryId)
+  async retryOfflineEntry(
+    entryId: string,
+    options?: Omit<OfflineEntryCommandOptions, 'currentEnvelope'>,
+  ): Promise<boolean> {
+    return (
+      (await this.executeOperatorCommand({
+        kind: 'reconcile-offline-retry',
+        entryId,
+        displayedToken: options?.expectedToken,
+        expectedEnvelope: options?.expectedEnvelope,
+      })) === true
+    )
   }
 
   /** Permanently discards a conflicted or unneeded offline outbox entry. */
-  async discardOfflineEntry(entryId: string): Promise<void> {
-    return discardSessionOfflineEntry(this.#host, entryId)
+  async discardOfflineEntry(
+    entryId: string,
+    options?: Omit<OfflineEntryCommandOptions, 'currentEnvelope'>,
+  ): Promise<boolean> {
+    return (
+      (await this.executeOperatorCommand({
+        kind: 'discard-offline-entry',
+        entryId,
+        displayedToken: options?.expectedToken,
+        expectedEnvelope: options?.expectedEnvelope,
+      })) === true
+    )
   }
 
-  #prepareReconcileAckTarget(
-    expectedToken: MutationCheckpointToken | undefined,
-  ): { readonly checkpoint: MutationCheckpoint; readonly tokenKey: string } | undefined {
-    const checkpoint = this.#pendingReconcile
-    if (this.#disposed || checkpoint === undefined) {
-      return undefined
-    }
-    const token = mutationCheckpointTokenOf(checkpoint)
-    const tokenKey = mutationCheckpointTokenKey(checkpoint)
-    if (token === undefined || tokenKey === undefined) {
-      const guidance =
-        'Unconfirmed checkpoint is missing a valid claim token; reload before continuing.'
-      this.#reconcileCheck = { ...this.#reconcileCheck, error: guidance }
-      this.#notice = {
-        status: 'unknown',
-        headline: 'Could not unlock unconfirmed update',
-        guidance,
+  /** Publishes the active StackSpec to EnterpriseOne Mode A catalog via a ticket-bound operator command. */
+  async publishSpec(
+    options: PublishStackOptions,
+    config?: StackCatalogConfig,
+  ): Promise<PublishStackResult | undefined> {
+    return (await this.executeOperatorCommand({
+      kind: 'publish',
+      options,
+      config,
+      expectedEnvelope: options.expectedEnvelope,
+    })) as PublishStackResult | undefined
+  }
+
+  /** Rolls back a Mode A published StackSpec version via a ticket-bound operator command. */
+  async rollbackSpec(
+    options: RollbackStackOptions,
+    config?: StackCatalogConfig,
+  ): Promise<PublishStackResult | undefined> {
+    return (await this.executeOperatorCommand({
+      kind: 'rollback',
+      options,
+      config,
+      expectedEnvelope: options.expectedEnvelope,
+    })) as PublishStackResult | undefined
+  }
+
+  #runDismissCommand(target: 'notice' | 'bulk-summary'): true {
+    if (target === 'notice') {
+      if (this.#notice !== undefined) {
+        this.#notice = undefined
+        this.#onChange()
       }
+      return true
+    }
+    if (this.#bulkSummary !== undefined) {
+      this.#bulkSummary = undefined
       this.#onChange()
+    }
+    return true
+  }
+
+  /**
+   * Single ticket-bound entry point for durable operator commands (`reconcile`, `discard`,
+   * `enqueue-offline`, `publish`, `rollback`) and strictly view-only `dismiss` actions.
+   * Every durable command verifies displayed token, expected/persisted execution envelope,
+   * and explicit verdict, applying view updates strictly through `ticket.commit(...)`.
+   */
+  async executeOperatorCommand(command: SessionOperatorCommand): Promise<unknown> {
+    switch (command.kind) {
+      case 'dismiss':
+        return this.#runDismissCommand(command.target)
+      case 'reconcile-check':
+        return this.#runReconcileCheckCommand({
+          expectedToken: command.displayedToken,
+          expectedEnvelope: command.expectedEnvelope,
+        })
+      case 'reconcile-checkpoint':
+        return this.#runAcknowledgeReconcileCommand({
+          verdict: command.verdict,
+          expectedToken: command.displayedToken,
+          expectedEnvelope: command.expectedEnvelope,
+          evidence: command.evidence,
+          message: command.message,
+        })
+      case 'reconcile-bulk':
+        return this.#runAcknowledgeRecoveredBulkCommand({
+          verdict: command.verdict,
+          expectedToken: command.displayedToken,
+          expectedEnvelope: command.expectedEnvelope,
+          message: command.message,
+        })
+      case 'reconcile-transaction':
+        return resolveSessionUnconfirmedJournalStep(
+          this.#host,
+          command.runId,
+          command.resolution,
+          command.confirmedOutput,
+          {
+            expectedToken: command.displayedToken,
+            expectedEnvelope: command.expectedEnvelope,
+          },
+        )
+      case 'discard-transaction':
+        return discardSessionJournalRun(this.#host, command.runId, {
+          expectedToken: command.displayedToken,
+          expectedEnvelope: command.expectedEnvelope,
+        })
+      case 'reconcile-offline-retry':
+        return retrySessionOfflineEntry(this.#host, command.entryId, {
+          expectedToken: command.displayedToken,
+          expectedEnvelope: command.expectedEnvelope,
+        })
+      case 'discard-offline-entry':
+        return discardSessionOfflineEntry(this.#host, command.entryId, {
+          expectedToken: command.displayedToken,
+          expectedEnvelope: command.expectedEnvelope,
+        })
+      case 'enqueue-offline':
+        await this.#awaitOfflineHydration()
+        return enqueueSessionOfflineMutation(
+          this.#host,
+          command.bindingKey,
+          command.inputs,
+          command.item,
+          { expectedEnvelope: command.expectedEnvelope },
+        )
+      case 'publish':
+        return this.#runPublishCatalogCommand(
+          command.options,
+          command.config,
+          command.expectedEnvelope,
+        )
+      case 'rollback':
+        return this.#runRollbackCatalogCommand(
+          command.options,
+          command.config,
+          command.expectedEnvelope,
+        )
+      default:
+        return assertNever(command)
+    }
+  }
+
+  async #runPublishCatalogCommand(
+    options: PublishStackOptions,
+    config: StackCatalogConfig | undefined,
+    expectedEnvelope: SessionExecutionEnvelope | undefined,
+  ): Promise<PublishStackResult | undefined> {
+    return this.#runWork('work', async (ticket) => {
+      const res = await publishJdeStackSpec(
+        ticket.e1.client,
+        ticket.spec,
+        {
+          ...options,
+          env: options.env ?? this.#env,
+          admit: () => ticket.isCurrent() && (options.admit?.() ?? true),
+          expectedEnvelope: expectedEnvelope ?? options.expectedEnvelope,
+          currentEnvelope: ticket.envelope,
+        },
+        config,
+      )
+      ticket.commit(() => {
+        this.#notice = {
+          status: res.status,
+          headline:
+            res.status === 'success'
+              ? `Published "${ticket.spec.meta.title}"`
+              : 'EnterpriseOne publish needs attention',
+          guidance: res.message,
+        }
+        this.#onChange()
+      })
+      return res
+    })
+  }
+
+  async #runRollbackCatalogCommand(
+    options: RollbackStackOptions,
+    config: StackCatalogConfig | undefined,
+    expectedEnvelope: SessionExecutionEnvelope | undefined,
+  ): Promise<PublishStackResult | undefined> {
+    return this.#runWork('work', async (ticket) => {
+      const res = await rollbackJdeStackVersion(
+        ticket.e1.client,
+        {
+          ...options,
+          env: options.env ?? this.#env,
+          admit: () => ticket.isCurrent() && (options.admit?.() ?? true),
+          expectedEnvelope: expectedEnvelope ?? options.expectedEnvelope,
+          currentEnvelope: ticket.envelope,
+        },
+        config,
+      )
+      ticket.commit(() => {
+        this.#notice = {
+          status: res.status,
+          headline:
+            res.status === 'success'
+              ? `Rolled back "${options.stackId}"`
+              : 'EnterpriseOne rollback needs attention',
+          guidance: res.message,
+        }
+        this.#onChange()
+      })
+      return res
+    })
+  }
+
+  #validateReconcileAckEnvelopes(
+    ticket: SessionWorkTicket,
+    checkpoint: MutationCheckpoint,
+    verdict: MutationReconcileVerdict,
+    expectedEnvelope: SessionExecutionEnvelope | undefined,
+  ): string | undefined {
+    if (expectedEnvelope !== undefined) {
+      const expectedCheck = verifySessionExecutionEnvelope({
+        persisted: expectedEnvelope,
+        currentEnvelope: ticket.envelope,
+        noun: 'mutation reconciliation',
+      })
+      if (!expectedCheck.ok) {
+        return expectedCheck.message
+      }
+    }
+    const isQuarantined = checkpoint.status === 'quarantined' || checkpoint.quarantined === true
+    const allowMissingLegacy =
+      verdict === 'manual-legacy-ack' &&
+      checkpoint.schemaVersion === 1 &&
+      checkpoint.executionEnvelope === undefined
+    if (isQuarantined || allowMissingLegacy) {
       return undefined
     }
-    const expectedKey =
-      expectedToken !== undefined
-        ? `${expectedToken.scopeKey}\0${expectedToken.attemptId}\0${expectedToken.revision}`
-        : undefined
+    const persistedCheck = verifySessionExecutionEnvelope({
+      persisted: checkpoint.executionEnvelope,
+      recordSchemaVersion: checkpoint.schemaVersion,
+      currentEnvelope: ticket.envelope,
+      noun: 'mutation reconciliation',
+    })
+    return persistedCheck.ok ? undefined : persistedCheck.message
+  }
+
+  #validateReconcileAckRequest(
+    ticket: SessionWorkTicket,
+    options: AcknowledgeReconcileOptions | undefined,
+  ):
+    | {
+        readonly ok: true
+        readonly checkpoint: MutationCheckpoint
+        readonly tokenKey: string
+        readonly verdict: MutationReconcileVerdict
+      }
+    | { readonly ok: false; readonly guidance?: string | undefined } {
+    const checkpoint = this.#pendingReconcile
+    if (checkpoint === undefined) {
+      return { ok: false }
+    }
+    const tokenKey = mutationCheckpointTokenKey(checkpoint)
+    if (tokenKey === undefined) {
+      return {
+        ok: false,
+        guidance:
+          'Unconfirmed checkpoint is missing a valid claim token; reload before continuing.',
+      }
+    }
+    const expectedToken = options?.expectedToken
+    if (expectedToken === undefined) {
+      return {
+        ok: false,
+        guidance: 'Reconciliation requires the displayed (scopeKey, attemptId, revision) token.',
+      }
+    }
     if (
-      (expectedKey !== undefined && expectedKey !== tokenKey) ||
-      this.#acknowledgingReconcileToken === tokenKey
+      `${expectedToken.scopeKey}\0${expectedToken.attemptId}\0${expectedToken.revision}` !==
+      tokenKey
     ) {
-      return undefined
+      return { ok: false }
     }
-    return { checkpoint, tokenKey }
+    const verdict = options?.verdict
+    if (!isValidReconcileVerdict(verdict)) {
+      return {
+        ok: false,
+        guidance:
+          'Select an explicit reconciliation verdict ("confirmed", "absent", "manual-legacy-ack", or "discard-quarantined") before unlocking.',
+      }
+    }
+    const envelopeError = this.#validateReconcileAckEnvelopes(
+      ticket,
+      checkpoint,
+      verdict,
+      options?.expectedEnvelope,
+    )
+    if (envelopeError !== undefined) {
+      return { ok: false, guidance: envelopeError }
+    }
+    return { ok: true, checkpoint, tokenKey, verdict }
   }
 
-  #releaseAckToken(tokenKey: string): void {
-    if (this.#acknowledgingReconcileToken === tokenKey) {
-      this.#acknowledgingReconcileToken = undefined
-    }
-  }
-
-  #handleAcknowledgeReconcileFailure(
-    caught: unknown,
-    myScope: EffectScope | undefined,
-    myEpoch: number,
-  ): void {
-    if (!this.#isCurrentScopeEpoch(myScope, myEpoch)) {
-      return
-    }
-    const guidance = caught instanceof Error ? caught.message : String(caught)
-    this.#reconcileCheck = { ...this.#reconcileCheck, error: guidance }
-    this.#notice = { status: 'unknown', headline: 'Could not unlock unconfirmed update', guidance }
-    this.#onChange()
-    if (caught instanceof AttemptConflictError && myScope !== undefined) {
-      void this.#checkAsyncMutationCheckpoint(myScope, myEpoch)
-    }
-  }
-
-  #resolveAckVerdict(override: 'confirmed' | 'absent' | undefined): 'confirmed' | 'absent' {
-    if (override !== undefined) {
-      return override
-    }
-    return this.#reconcileCheck.phase === 'checked' && this.#reconcileCheck.verdict === 'confirmed'
-      ? 'confirmed'
-      : 'absent'
+  async #runAcknowledgeReconcileCommand(
+    options: AcknowledgeReconcileOptions | undefined,
+  ): Promise<boolean> {
+    const result = await this.#runWork<boolean>('reconcile', async (ticket) => {
+      const validated = this.#validateReconcileAckRequest(ticket, options)
+      if (!validated.ok) {
+        if (validated.guidance !== undefined) {
+          const guidance = validated.guidance
+          ticket.commit(() => {
+            this.#reconcileCheck = { ...this.#reconcileCheck, error: guidance }
+            this.#notice = {
+              status: 'unknown',
+              headline: 'Could not unlock unconfirmed update',
+              guidance,
+            }
+            this.#onChange()
+          })
+        }
+        return false
+      }
+      try {
+        await resolveMutationCheckpointAsync({
+          checkpoint: validated.checkpoint,
+          verdict: validated.verdict,
+          currentEnvelope: ticket.envelope,
+          expectedEnvelope: options?.expectedEnvelope,
+          evidence: options?.evidence,
+          message: options?.message ?? this.#reconcileCheck.summary,
+          env: this.#env,
+        })
+      } catch (caught: unknown) {
+        const guidance = caught instanceof Error ? caught.message : String(caught)
+        ticket.commit(() => {
+          this.#reconcileCheck = { ...this.#reconcileCheck, error: guidance }
+          this.#notice = {
+            status: 'unknown',
+            headline: 'Could not unlock unconfirmed update',
+            guidance,
+          }
+          this.#onChange()
+          if (caught instanceof AttemptConflictError && ticket.effectScope !== undefined) {
+            void this.#checkAsyncMutationCheckpoint(
+              ticket.effectScope,
+              this.#captureEpochTicket(ticket.effectScope),
+            )
+          }
+        })
+        return false
+      }
+      return (
+        ticket.commit(() => {
+          if (!this.#matchesActiveReconcileToken(validated.tokenKey)) {
+            return false
+          }
+          this.#pendingReconcile = undefined
+          this.#reconcileCheck = INITIAL_RECONCILE_CHECK
+          return true
+        }) === true
+      )
+    })
+    return result === true
   }
 
   /**
    * Resolves the pending unconfirmed mutation checkpoint strictly bound to its immutable
-   * `(scopeKey, attemptId, revision)` claim token, unlocking the UI ONLY after revision-checked
-   * durable resolution succeeds.
+   * `(scopeKey, attemptId, revision)` claim token, active `SessionExecutionEnvelope`, and
+   * explicit operator verdict (`'confirmed' | 'absent' | 'manual-legacy-ack' | 'discard-quarantined'`),
+   * unlocking the UI ONLY after revision-checked durable resolution succeeds.
    */
-  async acknowledgeReconcile(options?: {
-    readonly verdict?: 'confirmed' | 'absent' | undefined
-    readonly expectedToken?: MutationCheckpointToken | undefined
-  }): Promise<boolean> {
-    const target = this.#prepareReconcileAckTarget(options?.expectedToken)
-    if (target === undefined) {
-      return false
-    }
-    const myEpoch = this.#sessionEpoch
-    const myScope = this.#effectScope()
-    this.#acknowledgingReconcileToken = target.tokenKey
-    try {
-      await resolveMutationCheckpointAsync({
-        checkpoint: target.checkpoint,
-        verdict: this.#resolveAckVerdict(options?.verdict),
-        message: this.#reconcileCheck.summary,
-        env: this.#env,
-      })
-    } catch (caught: unknown) {
-      this.#releaseAckToken(target.tokenKey)
-      this.#handleAcknowledgeReconcileFailure(caught, myScope, myEpoch)
-      return false
-    }
-    this.#releaseAckToken(target.tokenKey)
-    if (
-      !this.#isCurrentScopeEpoch(myScope, myEpoch) ||
-      !this.#matchesActiveReconcileToken(target.tokenKey)
-    ) {
-      return false
-    }
-    this.#pendingReconcile = undefined
-    this.#reconcileCheck = INITIAL_RECONCILE_CHECK
-    this.#transitionPhase({ type: 'ACK_RECONCILE' })
-    if (this.#notice?.status === 'unknown') {
-      this.#notice = undefined
-    }
-    this.#onChange()
-    return true
+  async acknowledgeReconcile(options: AcknowledgeReconcileOptions): Promise<boolean> {
+    return (
+      (await this.executeOperatorCommand({
+        kind: 'reconcile-checkpoint',
+        displayedToken: options?.expectedToken,
+        expectedEnvelope: options?.expectedEnvelope,
+        verdict: options?.verdict,
+        evidence: options?.evidence,
+        message: options?.message,
+      })) === true
+    )
   }
 
   /** Checks whether navigation to `cardId` is allowed by the card's declarative `guard`. */
@@ -2517,7 +3031,7 @@ export class StackSession {
     return { allowed: false, reason }
   }
 
-  async #checkBulkRecovery(scope: EffectScope, expectedEpoch: number): Promise<void> {
+  async #checkBulkRecovery(scope: EffectScope, epochTicket: SessionEpochTicket): Promise<void> {
     let recovered: BulkLedgerRecord | undefined
     try {
       recovered = await readWhileBulkIdle(
@@ -2526,20 +3040,21 @@ export class StackSession {
         this.#env,
       )
     } catch (caught: unknown) {
-      if (!this.#isCurrentScopeEpoch(scope, expectedEpoch)) {
-        return
-      }
-      this.#markCheckpointReadError(
-        caught instanceof Error
-          ? caught.message
-          : 'Durable bulk recovery storage could not be read. Writes are blocked until storage recovers.',
-      )
+      epochTicket.commitInScope(() => {
+        this.#markCheckpointReadError(
+          caught instanceof Error
+            ? caught.message
+            : 'Durable bulk recovery storage could not be read. Writes are blocked until storage recovers.',
+        )
+      })
       return
     }
-    if (recovered !== undefined && this.#isCurrentScopeEpoch(scope, expectedEpoch)) {
-      this.#recoveredBulk = recovered
-      this.#transitionPhase({ type: 'REQUIRE_RECONCILE' })
-      this.#onChange()
+    if (recovered !== undefined) {
+      epochTicket.commitInScope(() => {
+        this.#recoveredBulk = recovered
+        this.#transitionPhase({ type: 'REQUIRE_RECONCILE' })
+        this.#onChange()
+      })
     }
   }
 
@@ -2554,31 +3069,21 @@ export class StackSession {
     }
   }
 
-  /**
-   * Resolves a blocking recovered bulk ledger strictly bound to its immutable
-   * `(scopeKey, attemptId, revision)` claim token and explicit operator verdict
-   * (`'confirmed' | 'absent'`, or `'manual-legacy-ack'` strictly for legacy count-only records),
-   * routed through structured `#runWork('reconcile', ...)`.
-   */
-  async acknowledgeRecoveredBulk(options: {
-    readonly verdict: BulkRecoveryVerdict
-    readonly expectedToken: MutationCheckpointToken
-    readonly message?: string | undefined
-  }): Promise<boolean> {
+  async #runAcknowledgeRecoveredBulkCommand(
+    options: AcknowledgeRecoveredBulkOptions,
+  ): Promise<boolean> {
     const expectedKey = `${options.expectedToken.scopeKey}\0${options.expectedToken.attemptId}\0${options.expectedToken.revision}`
     const result = await this.#runWork<boolean>('reconcile', async (ticket) => {
       const recovered = this.#recoveredBulk
-      if (
-        ticket.effectScope === undefined ||
-        recovered === undefined ||
-        bulkLedgerTokenKey(recovered) !== expectedKey
-      ) {
+      if (recovered === undefined || bulkLedgerTokenKey(recovered) !== expectedKey) {
         return false
       }
       try {
         await resolveBulkLedgerAsync({
           ledger: recovered,
           verdict: options.verdict,
+          currentEnvelope: ticket.envelope,
+          expectedEnvelope: options.expectedEnvelope,
           message: options.message,
           env: this.#env,
         })
@@ -2601,9 +3106,6 @@ export class StackSession {
             bulkLedgerTokenKey(this.#recoveredBulk) === expectedKey
           ) {
             this.#recoveredBulk = undefined
-            if (this.#notice?.status === 'unknown') {
-              this.#notice = undefined
-            }
           }
           return true
         }) === true
@@ -2612,9 +3114,29 @@ export class StackSession {
     return result === true
   }
 
+  /**
+   * Resolves a blocking recovered bulk ledger strictly bound to its immutable
+   * `(scopeKey, attemptId, revision)` claim token, active `SessionExecutionEnvelope`, and
+   * explicit operator verdict, routed through `executeOperatorCommand`.
+   */
+  async acknowledgeRecoveredBulk(options: AcknowledgeRecoveredBulkOptions): Promise<boolean> {
+    return (
+      (await this.executeOperatorCommand({
+        kind: 'reconcile-bulk',
+        displayedToken: options.expectedToken,
+        expectedEnvelope: options.expectedEnvelope,
+        verdict: options.verdict,
+        message: options.message,
+      })) === true
+    )
+  }
+
+  /**
+   * Dismisses the ephemeral batch summary panel strictly in view state.
+   * Never disposes or alters durable bulk ledgers or journal records.
+   */
   dismissBulkSummary(): void {
-    this.#bulkSummary = undefined
-    this.#onChange()
+    void this.executeOperatorCommand({ kind: 'dismiss', target: 'bulk-summary' })
   }
 
   #clearFieldError(key: string): void {
@@ -2658,7 +3180,7 @@ export class StackSession {
     if (nextEnvelope !== undefined) {
       this.#activeEnvelopeKey = sessionEnvelopeIdentityKey(nextEnvelope)
     }
-    this.#sessionEpoch += 1
+    this.#advanceEpoch()
     this.#runSeq += 1
     this.#activeDraftScopeKey = ''
     this.#draftRevision = 0
@@ -2671,7 +3193,6 @@ export class StackSession {
     this.#checkpointHydration = 'idle'
     this.#checkpointReadError = undefined
     this.#checkpointHydrationPromise = undefined
-    this.#acknowledgingReconcileToken = undefined
     this.#recoveredBulk = undefined
     this.#offlineQueue = []
     this.#offlineHydration = 'idle'
@@ -2687,11 +3208,11 @@ export class StackSession {
     if (!notify) {
       return
     }
-    const expectedEpoch = this.#sessionEpoch
+    const epochTicket = this.#captureEpochTicket()
     if (this.#spec !== undefined) {
-      this.#hydrateEffectsForCurrentScope(expectedEpoch)
+      this.#hydrateEffectsForCurrentScope(epochTicket)
       if (this.#spec.meta.draft !== undefined) {
-        void this.#hydrateDraftForCurrentScope(expectedEpoch)
+        void this.#hydrateDraftForCurrentScope(epochTicket)
       }
       this.#evaluateReactiveResources()
     }
@@ -2733,10 +3254,10 @@ export class StackSession {
     if (this.#spec === undefined) {
       return
     }
-    const expectedEpoch = this.#sessionEpoch
-    this.#hydrateEffectsForCurrentScope(expectedEpoch)
+    const epochTicket = this.#captureEpochTicket()
+    this.#hydrateEffectsForCurrentScope(epochTicket)
     if (this.#spec.meta.draft !== undefined) {
-      void this.#hydrateDraftForCurrentScope(expectedEpoch)
+      void this.#hydrateDraftForCurrentScope(epochTicket)
     }
     this.#evaluateReactiveResources()
   }
@@ -2802,7 +3323,7 @@ export class StackSession {
     )
   }
 
-  async #hydrateDraftForCurrentScope(expectedEpoch: number): Promise<void> {
+  async #hydrateDraftForCurrentScope(epochTicket: SessionEpochTicket): Promise<void> {
     const draft = this.#spec?.meta.draft
     const scopeKey = this.#resolveActiveDraftScopeKey()
     if (draft === undefined || scopeKey === undefined) {
@@ -2810,11 +3331,7 @@ export class StackSession {
     }
     this.#activeDraftScopeKey = scopeKey
     const result = await readStackDraftAsync(scopeKey, this.#env)
-    if (
-      this.#disposed ||
-      this.#sessionEpoch !== expectedEpoch ||
-      this.#resolveActiveDraftScopeKey() !== scopeKey
-    ) {
+    if (!epochTicket.isCurrent() || this.#resolveActiveDraftScopeKey() !== scopeKey) {
       return
     }
     if (result.status === 'corrupt') {
@@ -2894,7 +3411,7 @@ export class StackSession {
       this.#draftRevision = 0
       this.#pendingDraft = undefined
       this.#draftError = undefined
-      void this.#hydrateDraftForCurrentScope(this.#sessionEpoch)
+      void this.#hydrateDraftForCurrentScope(this.#captureEpochTicket())
       return
     }
     if (changedKey !== undefined && !draft.keys.includes(changedKey)) {
@@ -2909,13 +3426,9 @@ export class StackSession {
         values[key] = this.#state[key]
       }
     }
-    const expectedEpoch = this.#sessionEpoch
+    const epochTicket = this.#captureEpochTicket()
     this.#draftWriteQueue = this.#draftWriteQueue.then(async () => {
-      if (
-        this.#disposed ||
-        this.#sessionEpoch !== expectedEpoch ||
-        this.#activeDraftScopeKey !== scopeKey
-      ) {
+      if (!epochTicket.isCurrent() || this.#activeDraftScopeKey !== scopeKey) {
         return
       }
       const res = await writeStackDraftAsync({
@@ -2927,16 +3440,15 @@ export class StackSession {
         maxBytes: draft.maxBytes,
         env: this.#env,
       })
-      if (this.#disposed || this.#sessionEpoch !== expectedEpoch) {
-        return
-      }
-      if (res.ok) {
-        this.#draftRevision = res.record.revision
-        this.#draftError = undefined
-      } else {
-        this.#draftError = res.message
-        this.#onChange()
-      }
+      epochTicket.commit(() => {
+        if (res.ok) {
+          this.#draftRevision = res.record.revision
+          this.#draftError = undefined
+        } else {
+          this.#draftError = res.message
+          this.#onChange()
+        }
+      })
     })
   }
 
@@ -3708,17 +4220,6 @@ export class StackSession {
     readonly stale: boolean
   }> {
     const envelope = ticket.envelope
-    if (envelope === undefined) {
-      ticket.commit(() => {
-        this.#notice = {
-          status: 'failure',
-          headline: `${binding.label} blocked before sending`,
-          guidance: 'Active execution envelope is required before sending a JD Edwards mutation.',
-        }
-        this.#onChange()
-      })
-      return { ok: false, outcomeStatus: 'unknown', stale: false }
-    }
     const reconcileInputs =
       binding.reconcileBinding?.inputs !== undefined
         ? resolveInputs(binding.reconcileBinding.inputs, this.context(item))
@@ -4585,13 +5086,12 @@ export class StackSession {
       async (ticket) => {
         const dispatchedScopeId = ticket.scopeId
         const envelope = ticket.envelope
-        if (dispatchedScopeId === '' || envelope === undefined) {
+        if (dispatchedScopeId === '') {
           ticket.commit(() => {
             this.#notice = {
               status: 'failure',
               headline: `Could not print "${action.label}"`,
-              guidance:
-                'Active Stack scope and execution envelope are required before sending a physical label print.',
+              guidance: 'Active Stack scope is required before sending a physical label print.',
             }
             this.#onChange()
           })

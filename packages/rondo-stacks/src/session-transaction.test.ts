@@ -6,6 +6,7 @@ import { createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
 import {
   createMemoryTagBridge,
   defaultStackRuntimeEnv,
+  mutationCheckpointTokenOf,
   StackSession,
   stackSessionFSM,
   transitionSessionFsm,
@@ -127,7 +128,10 @@ describe('Rewrite #2: Unified Guarded Mutation Transaction Engine & XState v6 FS
     expect(formServiceCalls).toBe(0)
 
     // 3. Acknowledge reconcile → back to 'idle'
-    expect(await session.acknowledgeReconcile()).toBe(true)
+    const token = mutationCheckpointTokenOf(session.snapshot.pendingReconcile!)!
+    expect(await session.acknowledgeReconcile({ verdict: 'absent', expectedToken: token })).toBe(
+      true,
+    )
     expect(session.snapshot.sessionPhase).toBe('idle')
 
     // 4. Bulk action with Bad PLC tag quality is blocked even after reconcile

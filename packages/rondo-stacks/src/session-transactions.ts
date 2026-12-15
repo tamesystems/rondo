@@ -6,25 +6,33 @@ import {
 } from '@tamesystems/durable-effects'
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
 
-import { holdStackBulkLock, type StackRuntimeEnv } from './bulk-recovery.ts'
+import {
+  holdStackBulkLock,
+  type MutationCheckpointToken,
+  type StackRuntimeEnv,
+} from './bulk-recovery.ts'
 import {
   buildOfflineExecutionEnvelope,
-  buildSessionExecutionEnvelope,
   buildTransactionExecutionEnvelope,
   EXECUTION_ENVELOPE_SCHEMA_VERSION,
   verifyOfflineExecutionEnvelope,
+  verifySessionExecutionEnvelope,
   verifyTransactionExecutionEnvelope,
   type SessionExecutionEnvelope,
 } from './execution-envelope.ts'
 import { compileBindingWriteIntent, invokeMutation, invokeQuery } from './invoke-binding.ts'
 import {
+  bestEffortReleaseTerminalRecord,
   createStackMutationJournalStore,
   createUniqueToken,
 } from './mutation-checkpoint-journal.ts'
 import {
+  buildForEachStepOutput,
   commitJournalRunAsync,
+  findOutputRepairSubUnit,
   isJournalStepInFlight,
   journalRunEffectScope,
+  stepRequiresOutputRepair,
   transactionBlobScopeKey,
   transactionPrintScopeKey,
   transactionStepScopeKey,
@@ -39,6 +47,7 @@ import {
   enqueueOfflineMutationAsync,
   flushOfflineQueueAsync,
   requeueOfflineEntryAsync,
+  type OfflineEntryCommandOptions,
   type OfflineSyncResult,
 } from './offline-queue.ts'
 import { buildOrchestrationPayload } from './payload.ts'
@@ -295,67 +304,52 @@ function isOfflineForTransaction(forceOfflineQueue: boolean | undefined): boolea
   return typeof navigator !== 'undefined' && navigator.onLine === false
 }
 
-function resolveTicketEnvelope(
-  host: SessionControllerHost,
-  ticket: SessionWorkTicket,
-  spec: StackSpec,
-  e1: EnterpriseOne,
-): SessionExecutionEnvelope {
-  return (
-    ticket.envelope ??
-    buildSessionExecutionEnvelope({
-      spec,
-      enterpriseOne: e1,
-      branchPlant: ticket.branchPlant,
-      targetIdentity: host.env.targetIdentity,
-    })
-  )
+export interface JournalCommandOptions {
+  readonly expectedToken?: MutationCheckpointToken | undefined
+  readonly expectedEnvelope?: SessionExecutionEnvelope | undefined
 }
 
 async function queueTransactionOffline(
   host: SessionControllerHost,
-  spec: StackSpec,
-  e1: EnterpriseOne,
   transactionId: string,
-  tx: NonNullable<StackSpec['transactions']>[string],
   runId: string,
   blobRefs: readonly JournalBlobRef[],
-): Promise<JournalRunRecord> {
-  const branchPlant = host.getActiveBranchPlant?.()
-  const activeEnvelope =
-    host.getActiveEnvelope() ??
-    buildSessionExecutionEnvelope({
+): Promise<JournalRunRecord | undefined> {
+  return host.runWork('reconcile', async (ticket) => {
+    const { spec, envelope } = ticket
+    const tx = spec.transactions?.[transactionId]
+    if (tx === undefined) {
+      return undefined
+    }
+    const executionEnvelope = buildTransactionExecutionEnvelope({
+      envelope,
       spec,
-      enterpriseOne: e1,
-      branchPlant,
-      targetIdentity: host.env.targetIdentity,
+      transactionId,
+      transaction: tx,
     })
-  const executionEnvelope = buildTransactionExecutionEnvelope({
-    envelope: activeEnvelope,
-    spec,
-    transactionId,
-    transaction: tx,
+    const queued = buildNewJournalRun({
+      runId,
+      specId: ticket.effectScope?.stackId ?? (ticket.scopeId || spec.meta.id),
+      branchPlant: ticket.branchPlant,
+      executionEnvelope,
+      transactionId,
+      transaction: tx,
+      blobRefs,
+      initialStatus: 'queued',
+      now: host.env.now(),
+    })
+    const committed = await commitJournalRunAsync(queued, host.env)
+    ticket.commit(() => {
+      host.setJournalRuns(committed.activeRuns)
+      host.setNotice({
+        status: 'success',
+        headline: `Queued ${tx.label} offline`,
+        guidance: `Saved ${tx.steps.length} step(s) and ${blobRefs.length} attachment(s) locally for sync when back online.`,
+      })
+      host.notify()
+    })
+    return committed.run
   })
-  const queued = buildNewJournalRun({
-    runId,
-    specId: host.getActiveSpecId() || spec.meta.id,
-    branchPlant,
-    executionEnvelope,
-    transactionId,
-    transaction: tx,
-    blobRefs,
-    initialStatus: 'queued',
-    now: host.env.now(),
-  })
-  const committed = await commitJournalRunAsync(queued, host.env)
-  host.setJournalRuns(committed.activeRuns)
-  host.setNotice({
-    status: 'success',
-    headline: `Queued ${tx.label} offline`,
-    guidance: `Saved ${tx.steps.length} step(s) and ${blobRefs.length} attachment(s) locally for sync when back online.`,
-  })
-  host.notify()
-  return committed.run
 }
 
 async function executeTransactionNow(
@@ -365,22 +359,20 @@ async function executeTransactionNow(
   blobRefs: readonly JournalBlobRef[],
 ): Promise<JournalRunRecord | undefined> {
   return host.runWork('work', async (ticket) => {
-    const spec = ticket.spec
-    const e1 = ticket.e1
-    const tx = spec?.transactions?.[transactionId]
-    if (spec === undefined || e1 === undefined || tx === undefined) {
+    const { spec, e1, envelope } = ticket
+    const tx = spec.transactions?.[transactionId]
+    if (tx === undefined) {
       return undefined
     }
-    const activeEnvelope = resolveTicketEnvelope(host, ticket, spec, e1)
     const executionEnvelope = buildTransactionExecutionEnvelope({
-      envelope: activeEnvelope,
+      envelope,
       spec,
       transactionId,
       transaction: tx,
     })
     const initial = buildNewJournalRun({
       runId,
-      specId: ticket.scopeId || spec.meta.id,
+      specId: ticket.effectScope?.stackId ?? (ticket.scopeId || spec.meta.id),
       branchPlant: ticket.branchPlant,
       executionEnvelope,
       transactionId,
@@ -426,7 +418,7 @@ export async function runSessionTransaction(
   const blobRefs = await stageTransactionBlobs(tx, host.getState(), resolveBlobStore(host.env))
   const runId = `tx_${host.env.now()}_${host.nextTxSeq()}`
   if (isOfflineForTransaction(options?.forceOfflineQueue) && tx.offlineQueueable === true) {
-    return queueTransactionOffline(host, spec, e1, transactionId, tx, runId, blobRefs)
+    return queueTransactionOffline(host, transactionId, runId, blobRefs)
   }
   const startsWithFreshness = tx.steps[0]?.kind === 'freshness'
   if (
@@ -493,20 +485,12 @@ export async function resumeSessionJournalRun(
     return undefined
   }
   return host.runWork('work', async (ticket) => {
-    const spec = ticket.spec
-    const e1 = ticket.e1
+    const { spec, e1, envelope: currentEnvelope } = ticket
     const run = host.getJournalRuns().find((entry) => entry.runId === runId)
-    const tx = run !== undefined ? spec?.transactions?.[run.transactionId] : undefined
-    if (
-      spec === undefined ||
-      e1 === undefined ||
-      run === undefined ||
-      tx === undefined ||
-      run.status !== 'paused_failed'
-    ) {
+    const tx = run !== undefined ? spec.transactions?.[run.transactionId] : undefined
+    if (run === undefined || tx === undefined || run.status !== 'paused_failed') {
       return undefined
     }
-    const currentEnvelope = resolveTicketEnvelope(host, ticket, spec, e1)
     const envelopeCheck = verifyTransactionExecutionEnvelope({
       persisted: run.executionEnvelope,
       recordSchemaVersion: run.schemaVersion,
@@ -732,13 +716,12 @@ async function continueResolvedJournalRun(
 ): Promise<JournalRunRecord> {
   const nextStep = tx.steps[committedRun.currentStepIndex]
   if (committedRun.currentStepIndex < tx.steps.length) {
-    const currentEnvelope = resolveTicketEnvelope(host, ticket, spec, e1)
     const envelopeCheck = verifyTransactionExecutionEnvelope({
       persisted: committedRun.executionEnvelope,
       recordSchemaVersion: committedRun.schemaVersion,
       transactionId: committedRun.transactionId,
       spec,
-      currentEnvelope,
+      currentEnvelope: ticket.envelope,
     })
     if (!envelopeCheck.ok) {
       const paused = await commitJournalRunAsync(
@@ -795,47 +778,422 @@ async function continueResolvedJournalRun(
   return finalRun
 }
 
-function canRetryUnconfirmedWithEnvelope(
-  host: SessionControllerHost,
-  ticket: SessionWorkTicket,
-  run: JournalRunRecord,
-  spec: StackSpec,
-  e1: EnterpriseOne,
-): boolean {
-  const currentEnvelope = resolveTicketEnvelope(host, ticket, spec, e1)
-  const envelopeCheck = verifyTransactionExecutionEnvelope({
+function verifyJournalReconcileEnvelopes(options: {
+  readonly run: JournalRunRecord
+  readonly resolution: 'confirmed-succeeded' | 'explicit-retry'
+  readonly spec: StackSpec
+  readonly currentEnvelope: SessionExecutionEnvelope
+  readonly expectedEnvelope?: SessionExecutionEnvelope | undefined
+}): { readonly ok: true } | { readonly ok: false; readonly message: string } {
+  const { run, resolution, spec, currentEnvelope, expectedEnvelope } = options
+  if (expectedEnvelope !== undefined) {
+    const expectedCheck = verifySessionExecutionEnvelope({
+      persisted: expectedEnvelope,
+      currentEnvelope,
+      noun: 'transaction reconciliation',
+    })
+    if (!expectedCheck.ok) {
+      return expectedCheck
+    }
+  }
+  const sessionCheck = verifySessionExecutionEnvelope({
     persisted: run.executionEnvelope,
     recordSchemaVersion: run.schemaVersion,
-    transactionId: run.transactionId,
-    spec,
     currentEnvelope,
+    noun: 'transaction reconciliation',
   })
-  if (!envelopeCheck.ok) {
+  if (!sessionCheck.ok) {
+    return sessionCheck
+  }
+  if (resolution === 'explicit-retry') {
+    return verifyTransactionExecutionEnvelope({
+      persisted: run.executionEnvelope,
+      recordSchemaVersion: run.schemaVersion,
+      transactionId: run.transactionId,
+      spec,
+      currentEnvelope,
+    })
+  }
+  return { ok: true }
+}
+
+function toCheckpointToken(
+  scopeKey: string | undefined,
+  attemptId: string | undefined,
+  revision: string | undefined,
+): MutationCheckpointToken | undefined {
+  if (scopeKey && attemptId && revision) {
+    return { scopeKey, attemptId, revision }
+  }
+  return undefined
+}
+
+function readSubUnitToken(step: JournalStepRecord): MutationCheckpointToken | undefined {
+  const repairUnit = findOutputRepairSubUnit(step)
+  if (repairUnit !== undefined) {
+    return toCheckpointToken(repairUnit.scopeKey, repairUnit.attemptId, repairUnit.revision)
+  }
+  const blocking = step.subUnits?.find(
+    (unit) => unit.status === 'uncertain' || isJournalStepInFlight(unit),
+  )
+  return toCheckpointToken(blocking?.scopeKey, blocking?.attemptId, blocking?.revision)
+}
+
+function readTokenFromStepTarget(
+  run: JournalRunRecord,
+  step: JournalStepRecord | undefined,
+): MutationCheckpointToken | undefined {
+  if (step === undefined) {
+    return undefined
+  }
+  const unitToken = readSubUnitToken(step)
+  if (unitToken !== undefined) {
+    return unitToken
+  }
+  if (step.kind === 'mediaUpload') {
+    const blob = findBlockingMediaBlobRef(run, step)
+    return toCheckpointToken(
+      blob?.scopeKey ?? step.scopeKey,
+      blob?.attemptId ?? step.attemptId,
+      blob?.revision ?? step.revision,
+    )
+  }
+  return toCheckpointToken(step.scopeKey, step.attemptId, step.revision)
+}
+
+function assertExpectedStepTokenMatches(
+  run: JournalRunRecord,
+  step: JournalStepRecord | undefined,
+  expectedToken: MutationCheckpointToken | undefined,
+): void {
+  if (expectedToken === undefined) {
+    return
+  }
+  const actual = readTokenFromStepTarget(run, step)
+  if (
+    actual === undefined ||
+    actual.scopeKey !== expectedToken.scopeKey ||
+    actual.attemptId !== expectedToken.attemptId ||
+    actual.revision !== expectedToken.revision
+  ) {
+    throw new AttemptConflictError(
+      `Cannot reconcile transaction "${run.runId}": displayed claim token does not match the active step receipt.`,
+      {
+        scopeKey: actual?.scopeKey ?? expectedToken.scopeKey,
+        existingAttemptId: actual?.attemptId,
+        expectedRevision: expectedToken.revision,
+        actualRevision: actual?.revision,
+      },
+    )
+  }
+}
+
+function extractRepairedServerId(confirmedOutput: unknown): string | undefined {
+  if (typeof confirmedOutput === 'string') {
+    return confirmedOutput.trim() || undefined
+  }
+  if (
+    typeof confirmedOutput === 'object' &&
+    confirmedOutput !== null &&
+    !Array.isArray(confirmedOutput) &&
+    typeof (confirmedOutput as Record<string, unknown>)['serverId'] === 'string'
+  ) {
+    return ((confirmedOutput as Record<string, unknown>)['serverId'] as string).trim() || undefined
+  }
+  return undefined
+}
+
+async function verifyRetainedConfirmedReceipt(
+  store: ReturnType<typeof createStackMutationJournalStore>,
+  token: MutationCheckpointToken,
+): Promise<void> {
+  const existing = await store.read(token.scopeKey)
+  if (
+    existing === null ||
+    existing.status !== 'confirmed' ||
+    existing.attemptId !== token.attemptId ||
+    existing.revision !== token.revision
+  ) {
+    throw new AttemptConflictError(
+      'Cannot repair missing output: retained confirmed receipt is missing or revision changed.',
+      {
+        scopeKey: token.scopeKey,
+        existingAttemptId: existing?.attemptId,
+        existingStatus: existing?.status,
+        expectedRevision: token.revision,
+        actualRevision: existing?.revision,
+      },
+    )
+  }
+}
+
+async function repairForEachUnitMissingServerIdAsync(options: {
+  readonly run: JournalRunRecord
+  readonly step: JournalStepRecord
+  readonly repairUnit: NonNullable<ReturnType<typeof findOutputRepairSubUnit>>
+  readonly subUnits: NonNullable<JournalStepRecord['subUnits']>
+  readonly confirmedOutput: unknown
+  readonly store: ReturnType<typeof createStackMutationJournalStore>
+  readonly env: StackRuntimeEnv
+}): Promise<{ readonly run: JournalRunRecord; readonly activeRuns: readonly JournalRunRecord[] }> {
+  const { run, step, repairUnit, subUnits, confirmedOutput, store, env } = options
+  const serverId = extractRepairedServerId(confirmedOutput)
+  if (serverId === undefined) {
+    throw new AttemptConflictError(
+      `Cannot repair confirmed unit "${repairUnit.unitKey}": provide a non-empty JD Edwards serverId.`,
+      { scopeKey: repairUnit.scopeKey ?? run.runId },
+    )
+  }
+  const token = readTokenFromStepTarget(run, step)
+  if (token === undefined) {
+    throw new AttemptConflictError(
+      `Cannot repair confirmed unit "${repairUnit.unitKey}" without an immutable receipt token.`,
+      { scopeKey: repairUnit.scopeKey ?? run.runId },
+    )
+  }
+  await verifyRetainedConfirmedReceipt(store, token)
+  const now = env.now()
+  const nextUnits = subUnits.map((unit) =>
+    unit.unitKey === repairUnit.unitKey
+      ? {
+          ...unit,
+          status: 'confirmed' as const,
+          serverId,
+          outputRepairKind: undefined,
+          attemptId: undefined,
+          revision: undefined,
+          message: 'Repaired missing JD Edwards server ID on confirmed unit.',
+          updatedAt: now,
+        }
+      : unit,
+  )
+  const nextOutputs = { ...run.stepOutputs, [step.stepId]: buildForEachStepOutput(nextUnits) }
+  const allUnitsConfirmed = nextUnits.every((unit) => unit.status === 'confirmed')
+  const nextRun = updateJournalStep(
+    run,
+    run.currentStepIndex,
+    {
+      status: allUnitsConfirmed ? 'confirmed' : 'pending',
+      scopeKey: undefined,
+      attemptId: undefined,
+      revision: undefined,
+      outputRepairKind: undefined,
+      subUnits: nextUnits,
+      message: 'Repaired missing JD Edwards server ID on confirmed unit.',
+    },
+    {
+      status: 'running',
+      ...(allUnitsConfirmed ? { currentStepIndex: run.currentStepIndex + 1 } : {}),
+      stepOutputs: nextOutputs,
+    },
+    now,
+  )
+  const committed = await commitJournalRunAsync(nextRun, env, {
+    expectedRevision: run.revision,
+  })
+  await bestEffortReleaseTerminalRecord({ store, token, env })
+  return committed
+}
+
+async function repairConfirmedMissingOutputAsync(options: {
+  readonly run: JournalRunRecord
+  readonly step: JournalStepRecord
+  readonly confirmedOutput: unknown
+  readonly expectedToken?: MutationCheckpointToken | undefined
+  readonly env: StackRuntimeEnv
+}): Promise<{ readonly run: JournalRunRecord; readonly activeRuns: readonly JournalRunRecord[] }> {
+  const { run, step, confirmedOutput, expectedToken, env } = options
+  assertExpectedStepTokenMatches(run, step, expectedToken)
+  const store = createStackMutationJournalStore(env)
+  const repairUnit = findOutputRepairSubUnit(step)
+  if (repairUnit !== undefined && step.subUnits !== undefined) {
+    return repairForEachUnitMissingServerIdAsync({
+      run,
+      step,
+      repairUnit,
+      subUnits: step.subUnits,
+      confirmedOutput,
+      store,
+      env,
+    })
+  }
+  if (confirmedOutput === undefined) {
+    throw new AttemptConflictError(
+      `Cannot repair confirmed step "${step.label}": provide the confirmed step output.`,
+      { scopeKey: step.scopeKey ?? run.runId },
+    )
+  }
+  const token = readTokenFromStepTarget(run, step)
+  if (token === undefined) {
+    throw new AttemptConflictError(
+      `Cannot repair confirmed step "${step.label}" without an immutable receipt token.`,
+      { scopeKey: step.scopeKey ?? run.runId },
+    )
+  }
+  await verifyRetainedConfirmedReceipt(store, token)
+  const nextRun = updateJournalStep(
+    run,
+    run.currentStepIndex,
+    {
+      status: 'confirmed',
+      scopeKey: undefined,
+      attemptId: undefined,
+      revision: undefined,
+      outputRepairKind: undefined,
+      message: 'Repaired missing output on confirmed step.',
+    },
+    {
+      status: 'running',
+      currentStepIndex: run.currentStepIndex + 1,
+      stepOutputs: { ...run.stepOutputs, [step.stepId]: confirmedOutput },
+    },
+    env.now(),
+  )
+  const committed = await commitJournalRunAsync(nextRun, env, {
+    expectedRevision: run.revision,
+  })
+  await bestEffortReleaseTerminalRecord({ store, token, env })
+  return committed
+}
+
+async function releaseRetainedConfirmedReceiptsForStepAsync(
+  run: JournalRunRecord,
+  step: JournalStepRecord,
+  env: StackRuntimeEnv,
+): Promise<void> {
+  const store = createStackMutationJournalStore(env)
+  if (step.subUnits !== undefined) {
+    for (const unit of step.subUnits) {
+      if (
+        unit.outputRepairKind !== undefined &&
+        unit.scopeKey !== undefined &&
+        unit.attemptId !== undefined &&
+        unit.revision !== undefined
+      ) {
+        await bestEffortReleaseTerminalRecord({
+          store,
+          token: { scopeKey: unit.scopeKey, attemptId: unit.attemptId, revision: unit.revision },
+          env,
+        })
+      }
+    }
+    return
+  }
+  if (
+    step.outputRepairKind !== undefined &&
+    step.scopeKey !== undefined &&
+    step.attemptId !== undefined &&
+    step.revision !== undefined
+  ) {
+    await bestEffortReleaseTerminalRecord({
+      store,
+      token: { scopeKey: step.scopeKey, attemptId: step.attemptId, revision: step.revision },
+      env,
+    })
+  }
+}
+
+async function runOutputRepairResolutionWork(options: {
+  readonly host: SessionControllerHost
+  readonly ticket: SessionWorkTicket
+  readonly run: JournalRunRecord
+  readonly activeStep: JournalStepRecord
+  readonly tx: NonNullable<StackSpec['transactions']>[string]
+  readonly resolution: 'confirmed-succeeded' | 'explicit-retry'
+  readonly confirmedOutput: unknown
+  readonly commandOptions?: JournalCommandOptions | undefined
+}): Promise<JournalRunRecord | undefined> {
+  const { host, ticket, run, activeStep, tx, resolution, confirmedOutput, commandOptions } = options
+  if (resolution === 'explicit-retry') {
     ticket.commit(() => {
       host.setNotice({
         status: 'failure',
-        headline: `Could not retry ${run.label}`,
-        guidance: envelopeCheck.message,
+        headline: `Resending is blocked for ${run.label}`,
+        guidance:
+          'EnterpriseOne already confirmed this step/unit and its durable receipt is retained. Supply the confirmed output or server ID to repair the receipt without resending.',
       })
       host.notify()
     })
-    return false
+    return undefined
   }
-  return true
+  try {
+    const repaired = await repairConfirmedMissingOutputAsync({
+      run,
+      step: activeStep,
+      confirmedOutput,
+      expectedToken: commandOptions?.expectedToken,
+      env: host.env,
+    })
+    ticket.commit(() => {
+      host.setJournalRuns(repaired.activeRuns)
+    })
+    return await continueResolvedJournalRun(host, ticket, repaired.run, ticket.spec, tx, ticket.e1)
+  } catch (caught: unknown) {
+    const detail = caught instanceof Error ? caught.message : String(caught)
+    ticket.commit(() => {
+      host.setNotice({
+        status: 'failure',
+        headline: `Could not repair missing output for ${run.label}`,
+        guidance: detail,
+      })
+      host.notify()
+    })
+    return undefined
+  }
 }
 
-function canProceedWithUnconfirmedResolution(
-  host: SessionControllerHost,
-  ticket: SessionWorkTicket,
-  run: JournalRunRecord,
-  resolution: 'confirmed-succeeded' | 'explicit-retry',
-  spec: StackSpec,
-  e1: EnterpriseOne,
-): boolean {
-  if (resolution !== 'explicit-retry') {
-    return true
+async function runStandardUnconfirmedResolutionWork(options: {
+  readonly host: SessionControllerHost
+  readonly ticket: SessionWorkTicket
+  readonly run: JournalRunRecord
+  readonly activeStep: JournalStepRecord | undefined
+  readonly tx: NonNullable<StackSpec['transactions']>[string]
+  readonly resolution: 'confirmed-succeeded' | 'explicit-retry'
+  readonly confirmedOutput: unknown
+  readonly commandOptions?: JournalCommandOptions | undefined
+}): Promise<JournalRunRecord | undefined> {
+  const { host, ticket, run, activeStep, tx, resolution, confirmedOutput, commandOptions } = options
+  const verdict = resolution === 'confirmed-succeeded' ? 'confirmed' : 'absent'
+  const reason =
+    resolution === 'confirmed-succeeded'
+      ? 'Confirmed in JD Edwards by operator.'
+      : 'Operator confirmed absent in JDE; releasing lock for explicit retry.'
+  try {
+    assertExpectedStepTokenMatches(run, activeStep, commandOptions?.expectedToken)
+    const reconciledMediaBlob =
+      activeStep !== undefined
+        ? await reconcileStepClaimsAsync(run, activeStep, verdict, reason, host.env, true)
+        : undefined
+    const nextRun = buildResolvedUnconfirmedRun(
+      run,
+      resolution,
+      host.env.now(),
+      confirmedOutput,
+      reconciledMediaBlob,
+    )
+    const committed = await commitJournalRunAsync(nextRun, host.env, {
+      expectedRevision: run.revision,
+    })
+    // Delete staged bytes ONLY AFTER upload confirmation has been durably committed.
+    if (resolution === 'confirmed-succeeded' && reconciledMediaBlob !== undefined) {
+      await resolveBlobStore(host.env).remove(reconciledMediaBlob.blobId)
+    }
+    ticket.commit(() => {
+      host.setJournalRuns(committed.activeRuns)
+    })
+    return await continueResolvedJournalRun(host, ticket, committed.run, ticket.spec, tx, ticket.e1)
+  } catch (caught: unknown) {
+    const detail = caught instanceof Error ? caught.message : String(caught)
+    ticket.commit(() => {
+      host.setNotice({
+        status: 'failure',
+        headline: `Could not resolve unconfirmed step for ${run.label}`,
+        guidance: detail,
+      })
+      host.notify()
+    })
+    return undefined
   }
-  return canRetryUnconfirmedWithEnvelope(host, ticket, run, spec, e1)
 }
 
 export async function resolveSessionUnconfirmedJournalStep(
@@ -843,96 +1201,150 @@ export async function resolveSessionUnconfirmedJournalStep(
   runId: string,
   resolution: 'confirmed-succeeded' | 'explicit-retry',
   confirmedOutput?: unknown,
+  options?: JournalCommandOptions,
 ): Promise<JournalRunRecord | undefined> {
   const target = findResumableRun(host, runId, 'paused_unconfirmed')
   if (target === undefined) {
     return undefined
   }
-  const { run } = target
-  const verdict = resolution === 'confirmed-succeeded' ? 'confirmed' : 'absent'
-  const reason =
-    resolution === 'confirmed-succeeded'
-      ? 'Confirmed in JD Edwards by operator.'
-      : 'Operator confirmed absent in JDE; releasing lock for explicit retry.'
   return host.runWork('work', async (ticket) => {
-    const spec = ticket.spec
-    const e1 = ticket.e1
-    const tx = spec?.transactions?.[run.transactionId]
-    if (spec === undefined || e1 === undefined || tx === undefined) {
+    const run = host.getJournalRuns().find((entry) => entry.runId === runId)
+    const tx = run !== undefined ? ticket.spec.transactions?.[run.transactionId] : undefined
+    if (run === undefined || tx === undefined || run.status !== 'paused_unconfirmed') {
       return undefined
     }
-    if (!canProceedWithUnconfirmedResolution(host, ticket, run, resolution, spec, e1)) {
-      return undefined
-    }
-    try {
-      const activeStep = run.steps[run.currentStepIndex]
-      const reconciledMediaBlob =
-        activeStep !== undefined
-          ? await reconcileStepClaimsAsync(run, activeStep, verdict, reason, host.env, true)
-          : undefined
-      const nextRun = buildResolvedUnconfirmedRun(
-        run,
-        resolution,
-        host.env.now(),
-        confirmedOutput,
-        reconciledMediaBlob,
-      )
-      const committed = await commitJournalRunAsync(nextRun, host.env, {
-        expectedRevision: run.revision,
-      })
-      // Delete staged bytes ONLY AFTER upload confirmation has been durably committed.
-      if (resolution === 'confirmed-succeeded' && reconciledMediaBlob !== undefined) {
-        await resolveBlobStore(host.env).remove(reconciledMediaBlob.blobId)
-      }
-      ticket.commit(() => {
-        host.setJournalRuns(committed.activeRuns)
-      })
-      return await continueResolvedJournalRun(host, ticket, committed.run, spec, tx, e1)
-    } catch (caught: unknown) {
-      const detail = caught instanceof Error ? caught.message : String(caught)
+    const envelopeCheck = verifyJournalReconcileEnvelopes({
+      run,
+      resolution,
+      spec: ticket.spec,
+      currentEnvelope: ticket.envelope,
+      expectedEnvelope: options?.expectedEnvelope,
+    })
+    if (!envelopeCheck.ok) {
       ticket.commit(() => {
         host.setNotice({
           status: 'failure',
           headline: `Could not resolve unconfirmed step for ${run.label}`,
-          guidance: detail,
+          guidance: envelopeCheck.message,
         })
         host.notify()
       })
       return undefined
     }
+    const activeStep = run.steps[run.currentStepIndex]
+    if (activeStep !== undefined && stepRequiresOutputRepair(activeStep)) {
+      return runOutputRepairResolutionWork({
+        host,
+        ticket,
+        run,
+        activeStep,
+        tx,
+        resolution,
+        confirmedOutput,
+        commandOptions: options,
+      })
+    }
+    return runStandardUnconfirmedResolutionWork({
+      host,
+      ticket,
+      run,
+      activeStep,
+      tx,
+      resolution,
+      confirmedOutput,
+      commandOptions: options,
+    })
   })
 }
 
 export async function discardSessionJournalRun(
   host: SessionControllerHost,
   runId: string,
-): Promise<void> {
-  const run = host.getJournalRuns().find((entry) => entry.runId === runId)
-  if (run === undefined) {
-    return
-  }
-  for (const step of run.steps) {
-    await reconcileStepClaimsAsync(
-      run,
-      step,
-      'absent',
-      'Operator discarded transaction run after verifying JD Edwards.',
-      host.env,
-    )
-  }
-  const blobStore = resolveBlobStore(host.env)
-  for (const ref of run.blobRefs) {
-    if (!ref.uploaded) {
-      await blobStore.remove(ref.blobId)
+  options?: JournalCommandOptions,
+): Promise<boolean> {
+  const result = await host.runWork('reconcile', async (ticket) => {
+    const run = host.getJournalRuns().find((entry) => entry.runId === runId)
+    if (run === undefined) {
+      return false
     }
-  }
-  const committed = await commitJournalRunAsync(
-    { ...run, status: 'discarded', updatedAt: host.env.now() },
-    host.env,
-    { expectedRevision: run.revision },
-  )
-  host.setJournalRuns(committed.activeRuns)
-  host.notify()
+    if (options?.expectedEnvelope !== undefined) {
+      const expectedCheck = verifySessionExecutionEnvelope({
+        persisted: options.expectedEnvelope,
+        currentEnvelope: ticket.envelope,
+        noun: 'transaction discard',
+      })
+      if (!expectedCheck.ok) {
+        ticket.commit(() => {
+          host.setNotice({
+            status: 'failure',
+            headline: `Could not discard ${run.label}`,
+            guidance: expectedCheck.message,
+          })
+          host.notify()
+        })
+        return false
+      }
+    }
+    const persistedCheck = verifySessionExecutionEnvelope({
+      persisted: run.executionEnvelope,
+      recordSchemaVersion: run.schemaVersion,
+      currentEnvelope: ticket.envelope,
+      noun: 'transaction discard',
+    })
+    if (!persistedCheck.ok) {
+      ticket.commit(() => {
+        host.setNotice({
+          status: 'failure',
+          headline: `Could not discard ${run.label}`,
+          guidance: persistedCheck.message,
+        })
+        host.notify()
+      })
+      return false
+    }
+    try {
+      const activeStep = run.steps[run.currentStepIndex]
+      assertExpectedStepTokenMatches(run, activeStep, options?.expectedToken)
+      for (const step of run.steps) {
+        await reconcileStepClaimsAsync(
+          run,
+          step,
+          'absent',
+          'Operator discarded transaction run after verifying JD Edwards.',
+          host.env,
+        )
+        await releaseRetainedConfirmedReceiptsForStepAsync(run, step, host.env)
+      }
+      const blobStore = resolveBlobStore(host.env)
+      for (const ref of run.blobRefs) {
+        if (!ref.uploaded) {
+          await blobStore.remove(ref.blobId)
+        }
+      }
+      const committed = await commitJournalRunAsync(
+        { ...run, status: 'discarded', updatedAt: host.env.now() },
+        host.env,
+        { expectedRevision: run.revision },
+      )
+      ticket.commit(() => {
+        host.setJournalRuns(committed.activeRuns)
+        host.notify()
+      })
+      return true
+    } catch (caught: unknown) {
+      const detail = caught instanceof Error ? caught.message : String(caught)
+      ticket.commit(() => {
+        host.setNotice({
+          status: 'failure',
+          headline: `Could not discard ${run.label}`,
+          guidance: detail,
+        })
+        host.notify()
+      })
+      return false
+    }
+  })
+  return result === true
 }
 
 export async function syncSessionQueuedTransactions(
@@ -960,14 +1372,9 @@ export async function syncSessionQueuedTransactions(
     return []
   }
   const synced = await host.runWork('work', async (ticket) => {
-    const spec = ticket.spec
-    const e1 = ticket.e1
-    if (spec === undefined || e1 === undefined) {
-      return []
-    }
+    const { spec, e1, envelope: currentEnvelope } = ticket
     const queued = host.getJournalRuns().filter((entry) => entry.status === 'queued')
     const results: JournalRunRecord[] = []
-    const currentEnvelope = resolveTicketEnvelope(host, ticket, spec, e1)
     for (const run of queued) {
       if (!ticket.isCurrent()) {
         break
@@ -1096,69 +1503,86 @@ export async function enqueueSessionOfflineMutation(
   bindingKey: string,
   inputs: Readonly<Record<string, BindingExpr>>,
   item?: Record<string, unknown>,
+  options?: { readonly expectedEnvelope?: SessionExecutionEnvelope | undefined },
 ): Promise<boolean> {
-  const spec = host.getSpec()
-  const e1 = host.getEnterpriseOne()
-  const activeScope = resolveActiveHostScope(host)
-  if (host.isDisposed() || spec === undefined || e1 === undefined || activeScope === undefined) {
-    return false
-  }
-  const binding = spec.orchestrations[bindingKey]
-  if (binding === undefined || binding.offlineQueueable !== true) {
-    host.setNotice({
-      status: 'failure',
-      headline: 'Offline queuing is not enabled for this action',
-      guidance: 'Only orchestrations marked offlineQueueable: true can be queued while offline.',
-    })
-    host.notify()
-    return false
-  }
-  const resolvedInputs = resolveInputs(inputs, host.context(item))
-  const payload = buildOrchestrationPayload(binding, resolvedInputs)
-  const intent =
-    binding.mode === 'mutation'
-      ? compileBindingWriteIntent(binding, resolvedInputs, { preparedPayload: payload })
-      : undefined
-  const entryId = createUniqueToken('oq')
-  const activeEnvelope =
-    host.getActiveEnvelope() ??
-    buildSessionExecutionEnvelope({
-      spec,
-      enterpriseOne: e1,
-      branchPlant: activeScope.branchPlant,
-      targetIdentity: host.env.targetIdentity,
-    })
-  const executionEnvelope = buildOfflineExecutionEnvelope({
-    envelope: activeEnvelope,
-    bindingKey,
-    binding,
-  })
-  const nextQueue = await enqueueOfflineMutationAsync(
-    {
-      schemaVersion: EXECUTION_ENVELOPE_SCHEMA_VERSION,
-      id: entryId,
-      specId: activeScope.stackId,
-      ...(activeScope.branchPlant !== undefined ? { branchPlant: activeScope.branchPlant } : {}),
-      executionEnvelope,
+  const result = await host.runWork('reconcile', async (ticket) => {
+    const { spec, effectScope: activeScope, envelope: activeEnvelope } = ticket
+    if (activeScope === undefined) {
+      return false
+    }
+    if (options?.expectedEnvelope !== undefined) {
+      const check = verifySessionExecutionEnvelope({
+        persisted: options.expectedEnvelope,
+        currentEnvelope: activeEnvelope,
+        noun: 'offline queue enqueue',
+      })
+      if (!check.ok) {
+        ticket.commit(() => {
+          host.setNotice({
+            status: 'failure',
+            headline: 'Could not queue offline action',
+            guidance: check.message,
+          })
+          host.notify()
+        })
+        return false
+      }
+    }
+    const binding = spec.orchestrations[bindingKey]
+    if (binding === undefined || binding.offlineQueueable !== true) {
+      ticket.commit(() => {
+        host.setNotice({
+          status: 'failure',
+          headline: 'Offline queuing is not enabled for this action',
+          guidance:
+            'Only orchestrations marked offlineQueueable: true can be queued while offline.',
+        })
+        host.notify()
+      })
+      return false
+    }
+    const resolvedInputs = resolveInputs(inputs, host.context(item))
+    const payload = buildOrchestrationPayload(binding, resolvedInputs)
+    const intent =
+      binding.mode === 'mutation'
+        ? compileBindingWriteIntent(binding, resolvedInputs, { preparedPayload: payload })
+        : undefined
+    const entryId = createUniqueToken('oq')
+    const executionEnvelope = buildOfflineExecutionEnvelope({
+      envelope: activeEnvelope,
       bindingKey,
-      orchestration: binding.name,
-      label: binding.label,
-      resolvedInputs,
-      payload,
-      ...(intent !== undefined ? { intent } : {}),
-      inputsSummary: summarizeInputs(resolvedInputs),
-      createdAt: host.env.now(),
-    },
-    host.env,
-  )
-  host.setOfflineQueue(nextQueue)
-  host.setNotice({
-    status: 'success',
-    headline: `Queued "${binding.label}" offline`,
-    guidance: `${nextQueue.length} transaction${nextQueue.length === 1 ? '' : 's'} waiting to sync with JD Edwards.`,
+      binding,
+    })
+    const nextQueue = await enqueueOfflineMutationAsync(
+      {
+        schemaVersion: EXECUTION_ENVELOPE_SCHEMA_VERSION,
+        id: entryId,
+        specId: activeScope.stackId,
+        ...(activeScope.branchPlant !== undefined ? { branchPlant: activeScope.branchPlant } : {}),
+        executionEnvelope,
+        bindingKey,
+        orchestration: binding.name,
+        label: binding.label,
+        resolvedInputs,
+        payload,
+        ...(intent !== undefined ? { intent } : {}),
+        inputsSummary: summarizeInputs(resolvedInputs),
+        createdAt: host.env.now(),
+      },
+      host.env,
+    )
+    ticket.commit(() => {
+      host.setOfflineQueue(nextQueue)
+      host.setNotice({
+        status: 'success',
+        headline: `Queued "${binding.label}" offline`,
+        guidance: `${nextQueue.length} transaction${nextQueue.length === 1 ? '' : 's'} waiting to sync with JD Edwards.`,
+      })
+      host.notify()
+    })
+    return true
   })
-  host.notify()
-  return true
+  return result === true
 }
 
 export async function syncSessionOfflineQueue(
@@ -1188,10 +1612,8 @@ export async function syncSessionOfflineQueue(
     activeScope,
     async () => {
       await host.runWork('work', async (ticket) => {
-        const ticketSpec = ticket.spec ?? spec
-        const ticketE1 = ticket.e1 ?? e1
+        const { spec: ticketSpec, e1: ticketE1, envelope: ticketEnvelope } = ticket
         const ticketScope = ticket.effectScope ?? activeScope
-        const ticketEnvelope = resolveTicketEnvelope(host, ticket, ticketSpec, ticketE1)
         syncResult = await host.withCloseGuard(true, () =>
           flushOfflineQueueAsync(
             ticketScope,
@@ -1286,23 +1708,71 @@ export async function syncSessionOfflineQueue(
 export async function retrySessionOfflineEntry(
   host: SessionControllerHost,
   entryId: string,
-): Promise<void> {
-  const activeScope = resolveActiveHostScope(host)
-  if (activeScope === undefined) {
-    return
-  }
-  host.setOfflineQueue(await requeueOfflineEntryAsync(activeScope, entryId, host.env))
-  host.notify()
+  options?: Omit<OfflineEntryCommandOptions, 'currentEnvelope'>,
+): Promise<boolean> {
+  const result = await host.runWork('reconcile', async (ticket) => {
+    if (ticket.effectScope === undefined) {
+      return false
+    }
+    try {
+      const nextQueue = await requeueOfflineEntryAsync(ticket.effectScope, entryId, host.env, {
+        expectedToken: options?.expectedToken,
+        expectedEnvelope: options?.expectedEnvelope,
+        currentEnvelope: ticket.envelope,
+      })
+      ticket.commit(() => {
+        host.setOfflineQueue(nextQueue)
+        host.notify()
+      })
+      return true
+    } catch (caught: unknown) {
+      const detail = caught instanceof Error ? caught.message : String(caught)
+      ticket.commit(() => {
+        host.setNotice({
+          status: 'failure',
+          headline: 'Could not requeue offline entry',
+          guidance: detail,
+        })
+        host.notify()
+      })
+      return false
+    }
+  })
+  return result === true
 }
 
 export async function discardSessionOfflineEntry(
   host: SessionControllerHost,
   entryId: string,
-): Promise<void> {
-  const activeScope = resolveActiveHostScope(host)
-  if (activeScope === undefined) {
-    return
-  }
-  host.setOfflineQueue(await discardOfflineEntryAsync(activeScope, entryId, host.env))
-  host.notify()
+  options?: Omit<OfflineEntryCommandOptions, 'currentEnvelope'>,
+): Promise<boolean> {
+  const result = await host.runWork('reconcile', async (ticket) => {
+    if (ticket.effectScope === undefined) {
+      return false
+    }
+    try {
+      const nextQueue = await discardOfflineEntryAsync(ticket.effectScope, entryId, host.env, {
+        expectedToken: options?.expectedToken,
+        expectedEnvelope: options?.expectedEnvelope,
+        currentEnvelope: ticket.envelope,
+      })
+      ticket.commit(() => {
+        host.setOfflineQueue(nextQueue)
+        host.notify()
+      })
+      return true
+    } catch (caught: unknown) {
+      const detail = caught instanceof Error ? caught.message : String(caught)
+      ticket.commit(() => {
+        host.setNotice({
+          status: 'failure',
+          headline: 'Could not discard offline entry',
+          guidance: detail,
+        })
+        host.notify()
+      })
+      return false
+    }
+  })
+  return result === true
 }

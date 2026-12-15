@@ -518,6 +518,7 @@ describe('R5.9: Revocable Write Capability, Raw Servlet Classification, Ticket-G
           epoch: 1,
           runSeq: 1,
           scopeId: 'r59-guarded::M30',
+          effectScope: { stackId: 'r59-guarded', branchPlant: 'M30' },
           envelope: hostEnvelope,
           spec,
           e1,

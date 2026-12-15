@@ -16,6 +16,7 @@ import { OutcomeUnknownError, type OrchestrationClient } from '@tamesystems/rond
 
 import {
   bulkLedgerTokenOf,
+  mutationCheckpointTokenOf,
   readMutationCheckpointAsync,
   resolveMutationCheckpointAsync,
   type StackLockManager,
@@ -705,6 +706,38 @@ function triggerFreshnessGuardedSingleUpdate(
   })
 }
 
+function resolveSimReconcileVerdict(
+  verdict: 'confirmed' | 'absent' | 'ambiguous' | undefined,
+  lastReadOrderStatus: string | undefined,
+  attemptedStatus: string,
+): 'confirmed' | 'absent' {
+  if (verdict === 'confirmed' || verdict === 'absent') {
+    return verdict
+  }
+  return lastReadOrderStatus === attemptedStatus ? 'confirmed' : 'absent'
+}
+
+function assertSimReconcileVerdictConsistency(
+  frame: SimFrame,
+  verdict: 'confirmed' | 'absent' | 'ambiguous' | undefined,
+  attemptedStatus: string,
+): void {
+  if (frame.lastReadOrderStatus === undefined || attemptedStatus === '') {
+    return
+  }
+  if (verdict === 'confirmed') {
+    expect(
+      frame.lastReadOrderStatus,
+      'Reconcile verdict confirmed must match observed live JDE order status!',
+    ).toBe(attemptedStatus)
+  } else if (verdict === 'absent') {
+    expect(
+      frame.lastReadOrderStatus,
+      'Reconcile verdict absent must never occur when live JDE already reflects attempted status!',
+    ).not.toBe(attemptedStatus)
+  }
+}
+
 function triggerPostUnknownReconcileRace(frame: SimFrame, rng: Rng, counters: StepCounters): void {
   const pending = frame.session.snapshot.pendingReconcile
   if (pending === undefined) {
@@ -715,6 +748,7 @@ function triggerPostUnknownReconcileRace(frame: SimFrame, rng: Rng, counters: St
     // Stale token reconcile race: must be rejected and keep checkpoint intact!
     void frame.session
       .acknowledgeReconcile({
+        verdict: 'absent',
         expectedToken: {
           scopeKey: pending.scopeKey ?? mutationCheckpointScopeKey(SIM_STACK.meta.id),
           attemptId: 'stale-attempt-id',
@@ -732,29 +766,28 @@ function triggerPostUnknownReconcileRace(frame: SimFrame, rng: Rng, counters: St
     void frame.session.checkPendingReconcile()
     return
   }
-  if (frame.session.snapshot.reconcileCheck.phase === 'checked') {
-    const verdict = frame.session.snapshot.reconcileCheck.verdict
-    const rawAttempted = pending.resolvedInputs?.STATUS
-    const attemptedStatus = typeof rawAttempted === 'string' ? rawAttempted : ''
-    if (frame.lastReadOrderStatus !== undefined && attemptedStatus !== '') {
-      if (verdict === 'confirmed') {
-        expect(
-          frame.lastReadOrderStatus,
-          'Reconcile verdict confirmed must match observed live JDE order status!',
-        ).toBe(attemptedStatus)
-      } else if (verdict === 'absent') {
-        expect(
-          frame.lastReadOrderStatus,
-          'Reconcile verdict absent must never occur when live JDE already reflects attempted status!',
-        ).not.toBe(attemptedStatus)
-      }
-    }
-    void frame.session.acknowledgeReconcile().then((ok) => {
+  if (frame.session.snapshot.reconcileCheck.phase !== 'checked') {
+    return
+  }
+  const verdict = frame.session.snapshot.reconcileCheck.verdict
+  const rawAttempted = pending.resolvedInputs?.STATUS
+  const attemptedStatus = typeof rawAttempted === 'string' ? rawAttempted : ''
+  assertSimReconcileVerdictConsistency(frame, verdict, attemptedStatus)
+  const token = mutationCheckpointTokenOf(pending)
+  if (token === undefined) {
+    return
+  }
+  void frame.session
+    .acknowledgeReconcile({
+      verdict: resolveSimReconcileVerdict(verdict, frame.lastReadOrderStatus, attemptedStatus),
+      expectedToken: token,
+      expectedEnvelope: frame.session.snapshot.executionEnvelope,
+    })
+    .then((ok) => {
       if (ok) {
         counters.reconcileAcks += 1
       }
     })
-  }
 }
 
 function triggerLiveInFlightReconcileProbe(

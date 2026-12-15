@@ -11,7 +11,10 @@ import { describeError } from '@tamesystems/rondo-host'
 import type { StackBlobStore } from './blob-store.ts'
 import type { JdeOutcomeStatus } from './classify.ts'
 import type { DurableWriteIntent } from './durable-write-capability.ts'
-import type { SessionExecutionEnvelope } from './execution-envelope.ts'
+import {
+  verifySessionExecutionEnvelope,
+  type SessionExecutionEnvelope,
+} from './execution-envelope.ts'
 import type { StackTagBridge } from './ignition-tags.ts'
 import type { LabelPrinterDriver } from './label-print.ts'
 import {
@@ -368,13 +371,65 @@ export function bulkLedgerTokenKey(ledger: BulkLedgerRecord): string | undefined
  * - `'manual-legacy-ack'`: Explicit manual recovery path allowed ONLY for legacy v0.1.0 count-only
  *   bulk ledgers that predate frozen row inputs / `DurableWriteIntent`.
  */
-export type BulkRecoveryVerdict = 'confirmed' | 'absent' | 'manual-legacy-ack'
+export type BulkRecoveryVerdict =
+  | 'confirmed'
+  | 'absent'
+  | 'manual-legacy-ack'
+  | 'discard-quarantined'
 
 export interface ResolveBulkLedgerOptions {
   readonly ledger: BulkLedgerRecord
   readonly verdict: BulkRecoveryVerdict
+  readonly currentEnvelope?: SessionExecutionEnvelope | undefined
+  readonly expectedEnvelope?: SessionExecutionEnvelope | undefined
   readonly message?: string | undefined
   readonly env?: StackRuntimeEnv | undefined
+}
+
+function assertReconcileEnvelopesMatch(options: {
+  readonly scopeKey: string
+  readonly attemptId: string
+  readonly revision: string
+  readonly persistedEnvelope: SessionExecutionEnvelope | undefined
+  readonly recordSchemaVersion?: number | undefined
+  readonly currentEnvelope: SessionExecutionEnvelope | undefined
+  readonly expectedEnvelope: SessionExecutionEnvelope | undefined
+  readonly skipPersistedCheck: boolean
+  readonly noun: string
+}): void {
+  if (options.currentEnvelope === undefined) {
+    return
+  }
+  if (options.expectedEnvelope !== undefined) {
+    const expectedCheck = verifySessionExecutionEnvelope({
+      persisted: options.expectedEnvelope,
+      currentEnvelope: options.currentEnvelope,
+      noun: options.noun,
+    })
+    if (!expectedCheck.ok) {
+      throw new AttemptConflictError(expectedCheck.message, {
+        scopeKey: options.scopeKey,
+        existingAttemptId: options.attemptId,
+        actualRevision: options.revision,
+      })
+    }
+  }
+  if (options.skipPersistedCheck) {
+    return
+  }
+  const persistedCheck = verifySessionExecutionEnvelope({
+    persisted: options.persistedEnvelope,
+    recordSchemaVersion: options.recordSchemaVersion,
+    currentEnvelope: options.currentEnvelope,
+    noun: options.noun,
+  })
+  if (!persistedCheck.ok) {
+    throw new AttemptConflictError(persistedCheck.message, {
+      scopeKey: options.scopeKey,
+      existingAttemptId: options.attemptId,
+      actualRevision: options.revision,
+    })
+  }
 }
 
 function isLegacyCountOnlyBulkLedger(ledger: BulkLedgerRecord): boolean {
@@ -390,7 +445,7 @@ function resolveBulkAttestVerdict(
   isQuarantined: boolean,
   verdict: BulkRecoveryVerdict,
 ): 'confirmed' | 'absent' | 'discard-quarantined' {
-  if (isQuarantined) {
+  if (isQuarantined || verdict === 'discard-quarantined') {
     return 'discard-quarantined'
   }
   if (verdict === 'manual-legacy-ack') {
@@ -406,6 +461,9 @@ function defaultBulkAttestMessage(verdict: BulkRecoveryVerdict): string {
   if (verdict === 'manual-legacy-ack') {
     return 'Operator completed manual recovery for legacy count-only bulk record.'
   }
+  if (verdict === 'discard-quarantined') {
+    return 'Operator discarded corrupt bulk ledger record after verifying JD Edwards.'
+  }
   return 'Operator verified bulk row absent in JD Edwards.'
 }
 
@@ -415,6 +473,57 @@ function defaultBulkAttestMessage(verdict: BulkRecoveryVerdict): string {
  * Requires an explicit operator verdict (`'confirmed' | 'absent'`, or `'manual-legacy-ack'` strictly
  * for legacy count-only bulk ledgers) — never defaults to `'absent'`.
  */
+const VALID_BULK_VERDICTS: ReadonlySet<string> = new Set([
+  'confirmed',
+  'absent',
+  'manual-legacy-ack',
+  'discard-quarantined',
+])
+
+function assertValidBulkVerdict(
+  ledger: BulkLedgerRecord,
+  token: MutationCheckpointToken,
+  verdict: BulkRecoveryVerdict,
+): { readonly isQuarantined: boolean; readonly allowMissingLegacyEnvelope: boolean } {
+  if (!VALID_BULK_VERDICTS.has(verdict)) {
+    throw new AttemptConflictError(
+      'Cannot resolve bulk ledger without an explicit operator verdict ("confirmed", "absent", "manual-legacy-ack", or "discard-quarantined").',
+      {
+        scopeKey: token.scopeKey,
+        existingAttemptId: token.attemptId,
+        actualRevision: token.revision,
+      },
+    )
+  }
+  const isQuarantined = ledger.status === 'quarantined' || ledger.quarantined === true
+  if (!isQuarantined && verdict === 'discard-quarantined') {
+    throw new AttemptConflictError(
+      'Discard-quarantined verdict is only permitted for corrupt/quarantined bulk ledgers.',
+      {
+        scopeKey: token.scopeKey,
+        existingAttemptId: token.attemptId,
+        actualRevision: token.revision,
+      },
+    )
+  }
+  const isLegacy = isLegacyCountOnlyBulkLedger(ledger)
+  if (!isQuarantined && verdict === 'manual-legacy-ack' && !isLegacy) {
+    throw new AttemptConflictError(
+      'Manual legacy recovery is only permitted for legacy count-only bulk records; attest "confirmed" or "absent" against the frozen row inputs.',
+      {
+        scopeKey: token.scopeKey,
+        existingAttemptId: token.attemptId,
+        actualRevision: token.revision,
+      },
+    )
+  }
+  return {
+    isQuarantined,
+    allowMissingLegacyEnvelope:
+      verdict === 'manual-legacy-ack' && isLegacy && ledger.executionEnvelope === undefined,
+  }
+}
+
 export async function resolveBulkLedgerAsync(options: ResolveBulkLedgerOptions): Promise<{
   readonly resolved: true
   readonly record: JournalRecord<BulkLedgerPayload, unknown> | null
@@ -434,39 +543,28 @@ export async function resolveBulkLedgerAsync(options: ResolveBulkLedgerOptions):
       },
     )
   }
-  const rawVerdict = options.verdict
-  if (rawVerdict !== 'confirmed' && rawVerdict !== 'absent' && rawVerdict !== 'manual-legacy-ack') {
-    throw new AttemptConflictError(
-      'Cannot resolve bulk ledger without an explicit operator verdict ("confirmed", "absent", or "manual-legacy-ack").',
-      {
-        scopeKey: token.scopeKey,
-        existingAttemptId: token.attemptId,
-        actualRevision: token.revision,
-      },
-    )
-  }
-  const isQuarantined =
-    options.ledger.status === 'quarantined' || options.ledger.quarantined === true
-  if (
-    !isQuarantined &&
-    rawVerdict === 'manual-legacy-ack' &&
-    !isLegacyCountOnlyBulkLedger(options.ledger)
-  ) {
-    throw new AttemptConflictError(
-      'Manual legacy recovery is only permitted for legacy count-only bulk records; attest "confirmed" or "absent" against the frozen row inputs.',
-      {
-        scopeKey: token.scopeKey,
-        existingAttemptId: token.attemptId,
-        actualRevision: token.revision,
-      },
-    )
-  }
+  const { isQuarantined, allowMissingLegacyEnvelope } = assertValidBulkVerdict(
+    options.ledger,
+    token,
+    options.verdict,
+  )
+  assertReconcileEnvelopesMatch({
+    scopeKey: token.scopeKey,
+    attemptId: token.attemptId,
+    revision: token.revision,
+    persistedEnvelope: options.ledger.executionEnvelope,
+    recordSchemaVersion: options.ledger.schemaVersion,
+    currentEnvelope: options.currentEnvelope,
+    expectedEnvelope: options.expectedEnvelope,
+    skipPersistedCheck: isQuarantined || allowMissingLegacyEnvelope,
+    noun: 'bulk reconciliation',
+  })
   const store = createStackMutationJournalStore(env)
   const attested = await attestAttempt<BulkLedgerPayload, unknown>({
     store,
     token,
-    verdict: resolveBulkAttestVerdict(isQuarantined, rawVerdict),
-    message: options.message ?? defaultBulkAttestMessage(rawVerdict),
+    verdict: resolveBulkAttestVerdict(isQuarantined, options.verdict),
+    message: options.message ?? defaultBulkAttestMessage(options.verdict),
     allowBestEffortMutations: env.mutationDurability === 'accept-best-effort',
     clock: env.now,
     createId: () => createUniqueToken('bl-rev'),
@@ -549,19 +647,93 @@ export function mutationCheckpointTokenKey(checkpoint: MutationCheckpoint): stri
     : undefined
 }
 
+export type MutationReconcileVerdict =
+  | 'confirmed'
+  | 'absent'
+  | 'manual-legacy-ack'
+  | 'discard-quarantined'
+
 export interface ResolveMutationCheckpointOptions {
   readonly checkpoint: MutationCheckpoint
-  readonly verdict: 'confirmed' | 'absent'
+  readonly verdict: MutationReconcileVerdict
+  readonly currentEnvelope?: SessionExecutionEnvelope | undefined
+  readonly expectedEnvelope?: SessionExecutionEnvelope | undefined
   readonly evidence?: unknown
   readonly message?: string | undefined
   readonly env?: StackRuntimeEnv | undefined
 }
 
+function isLegacyV1MutationCheckpoint(checkpoint: MutationCheckpoint): boolean {
+  return checkpoint.schemaVersion === 1 && checkpoint.executionEnvelope === undefined
+}
+
+function resolveCheckpointAttestVerdict(
+  isQuarantined: boolean,
+  verdict: MutationReconcileVerdict,
+): 'confirmed' | 'absent' | 'discard-quarantined' {
+  if (isQuarantined || verdict === 'discard-quarantined') {
+    return 'discard-quarantined'
+  }
+  if (verdict === 'manual-legacy-ack') {
+    return 'absent'
+  }
+  return verdict
+}
+
 /**
  * Resolves an unresolved or quarantined `MutationCheckpoint` strictly bound to its immutable
  * `(scopeKey, attemptId, revision)` claim token via `@tamesystems/durable-effects` `attestAttempt`.
- * Throws `AttemptConflictError` if the token is missing, stale, or still actively dispatching.
+ * Requires an explicit operator verdict and verifies `SessionExecutionEnvelope` at durable commit.
+ * Throws `AttemptConflictError` if the token/verdict/envelope is missing, stale, or still actively dispatching.
  */
+function assertValidCheckpointVerdict(
+  checkpoint: MutationCheckpoint,
+  token: MutationCheckpointToken,
+  verdict: MutationReconcileVerdict,
+): { readonly isQuarantined: boolean; readonly allowMissingLegacyEnvelope: boolean } {
+  if (
+    verdict !== 'confirmed' &&
+    verdict !== 'absent' &&
+    verdict !== 'manual-legacy-ack' &&
+    verdict !== 'discard-quarantined'
+  ) {
+    throw new AttemptConflictError(
+      'Cannot resolve mutation checkpoint without an explicit operator verdict ("confirmed", "absent", "manual-legacy-ack", or "discard-quarantined").',
+      {
+        scopeKey: token.scopeKey,
+        existingAttemptId: token.attemptId,
+        actualRevision: token.revision,
+      },
+    )
+  }
+  const isQuarantined = checkpoint.status === 'quarantined' || checkpoint.quarantined === true
+  if (!isQuarantined && verdict === 'discard-quarantined') {
+    throw new AttemptConflictError(
+      'Discard-quarantined verdict is only permitted for corrupt/quarantined mutation checkpoints.',
+      {
+        scopeKey: token.scopeKey,
+        existingAttemptId: token.attemptId,
+        actualRevision: token.revision,
+      },
+    )
+  }
+  const isLegacyV1 = isLegacyV1MutationCheckpoint(checkpoint)
+  if (!isQuarantined && verdict === 'manual-legacy-ack' && !isLegacyV1) {
+    throw new AttemptConflictError(
+      'Manual legacy recovery is only permitted for legacy v1 checkpoints lacking an execution envelope; attest "confirmed" or "absent" against the active session envelope.',
+      {
+        scopeKey: token.scopeKey,
+        existingAttemptId: token.attemptId,
+        actualRevision: token.revision,
+      },
+    )
+  }
+  return {
+    isQuarantined,
+    allowMissingLegacyEnvelope: verdict === 'manual-legacy-ack' && isLegacyV1,
+  }
+}
+
 export async function resolveMutationCheckpointAsync(
   options: ResolveMutationCheckpointOptions,
 ): Promise<{
@@ -583,15 +755,34 @@ export async function resolveMutationCheckpointAsync(
       },
     )
   }
+  const { isQuarantined, allowMissingLegacyEnvelope } = assertValidCheckpointVerdict(
+    options.checkpoint,
+    token,
+    options.verdict,
+  )
+  assertReconcileEnvelopesMatch({
+    scopeKey: token.scopeKey,
+    attemptId: token.attemptId,
+    revision: token.revision,
+    persistedEnvelope: options.checkpoint.executionEnvelope,
+    recordSchemaVersion: options.checkpoint.schemaVersion,
+    currentEnvelope: options.currentEnvelope,
+    expectedEnvelope: options.expectedEnvelope,
+    skipPersistedCheck: isQuarantined || allowMissingLegacyEnvelope,
+    noun: 'mutation reconciliation',
+  })
   const store = createStackMutationJournalStore(env)
-  const isQuarantined =
-    options.checkpoint.status === 'quarantined' || options.checkpoint.quarantined === true
+  const attestVerdict = resolveCheckpointAttestVerdict(isQuarantined, options.verdict)
   const attested = await attestAttempt<MutationCheckpointPayload, unknown>({
     store,
     token,
-    verdict: isQuarantined ? 'discard-quarantined' : options.verdict,
+    verdict: attestVerdict,
     evidence: options.evidence,
-    message: options.message,
+    message:
+      options.message ??
+      (options.verdict === 'manual-legacy-ack'
+        ? 'Operator completed manual recovery for legacy v1 checkpoint.'
+        : undefined),
     allowBestEffortMutations: env.mutationDurability === 'accept-best-effort',
     clock: env.now,
     createId: () => createUniqueToken('rev'),

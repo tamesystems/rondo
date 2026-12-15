@@ -7,7 +7,11 @@ import {
 } from '@tamesystems/durable-effects'
 import { toInputs, type OrchestrationClient } from '@tamesystems/rondo-host'
 
-import { createMemoryStackRuntimeEnv, type StackRuntimeEnv } from './bulk-recovery.ts'
+import {
+  createMemoryStackRuntimeEnv,
+  type MutationCheckpointToken,
+  type StackRuntimeEnv,
+} from './bulk-recovery.ts'
 import {
   classifyJdeMutationOutcome,
   classifyJdeOutcome,
@@ -15,6 +19,10 @@ import {
   type JdeOutcomeStatus,
 } from './classify.ts'
 import { compileOrchestrationWriteIntent, executeIntent } from './durable-write-capability.ts'
+import {
+  verifySessionExecutionEnvelope,
+  type SessionExecutionEnvelope,
+} from './execution-envelope.ts'
 import { hasLintErrors, lintStackSpec } from './lint.ts'
 import {
   createStackMutationJournalStore,
@@ -82,6 +90,10 @@ export interface PublishStackOptions {
   readonly journalStore?: JournalStore | undefined
   /** Optional synchronous admission predicate checked right before transport handoff. */
   readonly admit?: (() => boolean) | undefined
+  /** Optional displayed execution envelope expected by the operator command. */
+  readonly expectedEnvelope?: SessionExecutionEnvelope | undefined
+  /** Optional live session execution envelope verified against `expectedEnvelope` before claim. */
+  readonly currentEnvelope?: SessionExecutionEnvelope | undefined
 }
 
 export interface RollbackStackOptions {
@@ -95,11 +107,17 @@ export interface RollbackStackOptions {
   readonly journalStore?: JournalStore | undefined
   /** Optional synchronous admission predicate checked right before transport handoff. */
   readonly admit?: (() => boolean) | undefined
+  /** Optional displayed execution envelope expected by the operator command. */
+  readonly expectedEnvelope?: SessionExecutionEnvelope | undefined
+  /** Optional live session execution envelope verified against `expectedEnvelope` before claim. */
+  readonly currentEnvelope?: SessionExecutionEnvelope | undefined
 }
 
 export interface PublishStackResult {
   readonly status: JdeOutcomeStatus
   readonly message: string
+  /** Immutable durable claim token returned when the publish/rollback settled as `unknown`. */
+  readonly token?: MutationCheckpointToken | undefined
 }
 
 export interface CatalogStackEntry {
@@ -423,6 +441,45 @@ function resolveCatalogJournal(
   }
 }
 
+function verifyCatalogEnvelopeOrFail(
+  scopeTag: 'publish' | 'rollback',
+  expectedEnvelope: SessionExecutionEnvelope | undefined,
+  currentEnvelope: SessionExecutionEnvelope | undefined,
+): PublishStackResult | undefined {
+  if (currentEnvelope === undefined || expectedEnvelope === undefined) {
+    return undefined
+  }
+  const check = verifySessionExecutionEnvelope({
+    persisted: expectedEnvelope,
+    currentEnvelope,
+    noun: `catalog ${scopeTag}`,
+  })
+  return check.ok ? undefined : { status: 'failure', message: check.message }
+}
+
+function mapCatalogEffectResult(
+  effect: Awaited<ReturnType<typeof runDurableEffect<unknown, PublishStackResult>>>,
+): PublishStackResult {
+  if (effect.outcome === 'confirmed') {
+    return effect.output
+  }
+  if (effect.outcome === 'rejected') {
+    return {
+      status: 'failure',
+      message: effect.message ?? 'EnterpriseOne rejected the catalog update.',
+    }
+  }
+  return {
+    status: 'unknown',
+    message: effect.message ?? 'EnterpriseOne did not confirm the catalog update.',
+    token: {
+      scopeKey: effect.record.scopeKey,
+      attemptId: effect.record.attemptId,
+      revision: effect.record.revision,
+    },
+  }
+}
+
 async function runDurableCatalogOrchestration(options: {
   readonly client: OrchestrationClient
   readonly stackId: string
@@ -433,7 +490,17 @@ async function runDurableCatalogOrchestration(options: {
   readonly env?: StackRuntimeEnv | undefined
   readonly journalStore?: JournalStore | undefined
   readonly admit?: (() => boolean) | undefined
+  readonly expectedEnvelope?: SessionExecutionEnvelope | undefined
+  readonly currentEnvelope?: SessionExecutionEnvelope | undefined
 }): Promise<PublishStackResult> {
+  const envelopeFailure = verifyCatalogEnvelopeOrFail(
+    options.scopeTag,
+    options.expectedEnvelope,
+    options.currentEnvelope,
+  )
+  if (envelopeFailure !== undefined) {
+    return envelopeFailure
+  }
   const { store, allowBestEffort, clock } = resolveCatalogJournal(
     options.client,
     options.env,
@@ -447,12 +514,22 @@ async function runDurableCatalogOrchestration(options: {
     options.scopeTag,
     options.version,
   )
+  const executionEnvelope = options.currentEnvelope ?? options.expectedEnvelope
   try {
-    const effect = await runDurableEffect<{ readonly intent: typeof intent }, PublishStackResult>({
+    const effect = await runDurableEffect<
+      {
+        readonly intent: typeof intent
+        readonly executionEnvelope?: SessionExecutionEnvelope | undefined
+      },
+      PublishStackResult
+    >({
       store,
       scopeKey,
       attemptId: createUniqueToken(`cat-${options.scopeTag}`),
-      payload: { intent },
+      payload: {
+        intent,
+        ...(executionEnvelope !== undefined ? { executionEnvelope } : {}),
+      },
       admit: options.admit,
       allowBestEffortMutations: allowBestEffort,
       terminal: 'release',
@@ -486,19 +563,7 @@ async function runDurableCatalogOrchestration(options: {
         return { outcome: 'uncertain', message: outcome.message }
       },
     })
-    if (effect.outcome === 'confirmed') {
-      return effect.output
-    }
-    if (effect.outcome === 'rejected') {
-      return {
-        status: 'failure',
-        message: effect.message ?? 'EnterpriseOne rejected the catalog update.',
-      }
-    }
-    return {
-      status: 'unknown',
-      message: effect.message ?? 'EnterpriseOne did not confirm the catalog update.',
-    }
+    return mapCatalogEffectResult(effect)
   } catch (caught: unknown) {
     if (
       caught instanceof AttemptConflictError ||
@@ -548,6 +613,8 @@ export async function publishJdeStackSpec(
     env: options.env,
     journalStore: options.journalStore,
     admit: options.admit,
+    expectedEnvelope: options.expectedEnvelope,
+    currentEnvelope: options.currentEnvelope,
   })
 }
 
@@ -578,5 +645,7 @@ export async function rollbackJdeStackVersion(
     env: options.env,
     journalStore: options.journalStore,
     admit: options.admit,
+    expectedEnvelope: options.expectedEnvelope,
+    currentEnvelope: options.currentEnvelope,
   })
 }

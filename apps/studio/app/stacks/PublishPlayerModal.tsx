@@ -3,6 +3,7 @@ import { css, type Handle } from 'remix/component'
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
 import {
   buildCncRunbookMarkdown,
+  buildSessionExecutionEnvelope,
   DEFAULT_STACK_CATALOG_CONFIG,
   diffStackSpecs,
   hasLintErrors,
@@ -109,6 +110,7 @@ interface PromotionFormState {
   reviewerApproved: boolean
   orchName: string
   publishing: boolean
+  opGen: number
   banner: PublishBanner | undefined
 }
 
@@ -226,6 +228,8 @@ function executePromotion(
   if (st.publishing) {
     return
   }
+  const opGen = ++st.opGen
+  const expectedEnvelope = buildSessionExecutionEnvelope({ spec, enterpriseOne })
   st.publishing = true
   st.banner = undefined
   onRender()
@@ -236,8 +240,14 @@ function executePromotion(
     status: st.publishStatus,
     notes: releaseSummary,
     orchestrationName: st.orchName,
+    expectedEnvelope,
+    currentEnvelope: expectedEnvelope,
+    admit: () => st.opGen === opGen,
   })
     .then((res) => {
+      if (st.opGen !== opGen) {
+        return
+      }
       st.publishing = false
       if (res.status === 'success') {
         const snapPrefix = st.publishStatus === 'draft' ? 'Shared draft' : 'Promoted'
@@ -254,6 +264,9 @@ function executePromotion(
       onRender()
     })
     .catch((caught: unknown) => {
+      if (st.opGen !== opGen) {
+        return
+      }
       st.publishing = false
       st.banner = {
         tone: 'danger',
@@ -336,6 +349,7 @@ export function PublishPlayerModal(handle: Handle<PublishPlayerModalProps>) {
     reviewerApproved: false,
     orchName: DEFAULT_STACK_CATALOG_CONFIG.publishOrchestration ?? 'E1STACKS_ORCH_PUBLISH',
     publishing: false,
+    opGen: 0,
     banner: undefined,
   }
   const onRender = () => requestRender(handle)

@@ -491,14 +491,17 @@ describe('Phase 20 Wave 3 — ApprovalPolicy, DecisionBar, JDE Workflow export, 
     releaseBtn?.click()
     await flushUi(30)
 
-    // Continue button must start DISABLED until checkbox checked or Check JDE completes
-    const findContinue = () =>
-      [...host.querySelectorAll('button')].find((b) =>
-        b.textContent?.includes('I checked JD Edwards'),
+    // Explicit verdict buttons must start DISABLED until checkbox checked or conclusive Check JDE completes
+    const findConfirmedBtn = () =>
+      [...host.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Confirmed in JDE')
+    const findAbsentBtn = () =>
+      [...host.querySelectorAll('button')].find(
+        (b) => b.textContent?.trim() === 'Verified absent in JDE',
       )
-    expect(findContinue()?.disabled).toBe(true)
+    expect(findConfirmedBtn()?.disabled).toBe(true)
+    expect(findAbsentBtn()?.disabled).toBe(true)
 
-    // Checking explicit attestation unlocks continue
+    // Checking explicit attestation unlocks explicit verdict buttons (no continue-without-verdict)
     const checkbox = host.querySelector<HTMLInputElement>(
       'section[aria-label="Reconcile unconfirmed update"] input[type="checkbox"]',
     )
@@ -506,7 +509,8 @@ describe('Phase 20 Wave 3 — ApprovalPolicy, DecisionBar, JDE Workflow export, 
     checkbox!.checked = true
     checkbox!.dispatchEvent(new Event('change', { bubbles: true }))
     await flushUi()
-    expect(findContinue()?.disabled).toBe(false)
+    expect(findConfirmedBtn()?.disabled).toBe(false)
+    expect(findAbsentBtn()?.disabled).toBe(false)
 
     root.dispose()
     host.remove()

@@ -14,6 +14,7 @@ import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 import {
   createStackMutationJournalStore,
   mutationCheckpointScopeKey,
+  mutationCheckpointTokenOf,
   readMutationCheckpointAsync,
   StackSession,
   type StackRuntimeEnv,
@@ -168,7 +169,10 @@ describe('Wave 3 single-mutation JournalStore durability & v0.1.0 disk upgrade',
     expect(invoke).not.toHaveBeenCalled()
 
     // Explicit operator acknowledgement clears disk storage via revision-checked resolution and unlocks mutations.
-    expect(await session.acknowledgeReconcile()).toBe(true)
+    const token = mutationCheckpointTokenOf(session.snapshot.pendingReconcile!)!
+    expect(
+      await session.acknowledgeReconcile({ verdict: 'manual-legacy-ack', expectedToken: token }),
+    ).toBe(true)
     expect(session.snapshot.pendingReconcile).toBeUndefined()
     expect(storage.getItem(key)).toBeNull()
 

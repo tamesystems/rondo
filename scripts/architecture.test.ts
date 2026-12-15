@@ -2432,6 +2432,91 @@ function checkR64d1IgnitionGatewayFencingAndStrictCas(): string[] {
   return failures
 }
 
+function checkR64d2EnvelopeVerifierAuthority(): string[] {
+  const failures: string[] = []
+  const envelopePath = 'packages/rondo-stacks/src/execution-envelope.ts'
+  const envelopeAst = parseAstProgram(envelopePath)
+  const verifierHasFallback = hasMatchingAstNode(envelopeAst, (node) => {
+    if (node.type !== 'FunctionDeclaration') {
+      return false
+    }
+    const name = readIdentifierName(node['id'])
+    if (
+      name !== 'verifyOfflineExecutionEnvelope' &&
+      name !== 'verifyTransactionExecutionEnvelope'
+    ) {
+      return false
+    }
+    return hasMatchingAstNode(
+      node,
+      (inner) =>
+        inner.type === 'CallExpression' &&
+        readIdentifierName(inner['callee']) === 'buildSessionExecutionEnvelope',
+    )
+  })
+  if (verifierHasFallback) {
+    failures.push(
+      `${envelopePath}: verifyOfflineExecutionEnvelope/verifyTransactionExecutionEnvelope must require currentEnvelope directly (dual-union buildSessionExecutionEnvelope fallback is forbidden)`,
+    )
+  }
+  const txCtrlPath = 'packages/rondo-stacks/src/session-transactions.ts'
+  const txCtrlImports =
+    collectProgramValueImports(parseAstProgram(txCtrlPath)).get('./execution-envelope.ts') ??
+    new Set<string>()
+  if (!txCtrlImports.has('verifySessionExecutionEnvelope')) {
+    failures.push(`${txCtrlPath}: must import verifySessionExecutionEnvelope`)
+  }
+  if (txCtrlImports.has('buildSessionExecutionEnvelope')) {
+    failures.push(
+      `${txCtrlPath}: buildSessionExecutionEnvelope fallback is forbidden (use non-optional ticket.envelope)`,
+    )
+  }
+  const hostPath = 'packages/rondo-stacks/src/session-controller-host.ts'
+  if (
+    /readonly\s+envelope:\s*SessionExecutionEnvelope\s*\|\s*undefined/.test(
+      readFileSync(hostPath, 'utf8'),
+    )
+  ) {
+    failures.push(
+      `${hostPath}: SessionWorkTicket.envelope must be non-optional SessionExecutionEnvelope`,
+    )
+  }
+  return failures
+}
+
+function checkR64d2OperatorCommandsAndEnvelopeAuthority(): string[] {
+  const failures = checkR64d2EnvelopeVerifierAuthority()
+  const sessionPath = 'packages/rondo-stacks/src/stack-session.ts'
+  const sessionDeclared = collectDeclaredNamesInAst(parseAstProgram(sessionPath))
+  for (const required of ['executeOperatorCommand', '#captureEpochTicket', '#advanceEpoch']) {
+    if (!sessionDeclared.has(required)) {
+      failures.push(`${sessionPath}: StackSession must declare ${required}`)
+    }
+  }
+  for (const retired of [
+    '#resolveAckVerdict',
+    '#acknowledgingReconcileToken',
+    '#isCurrentScopeEpoch',
+  ]) {
+    if (sessionDeclared.has(retired)) {
+      failures.push(`${sessionPath}: retired ${retired} is forbidden`)
+    }
+  }
+  const epochRefs = readFileSync(sessionPath, 'utf8').match(/this\.#sessionEpoch/g) ?? []
+  if (epochRefs.length > 3) {
+    failures.push(
+      `${sessionPath}: scattered hand-written #sessionEpoch comparisons are forbidden (found ${epochRefs.length}, expected <= 3 encapsulated inside #advanceEpoch and #captureEpochTicket)`,
+    )
+  }
+  const rendererPath = 'packages/rondo-stacks/src/StackRenderer.tsx'
+  if (readFileSync(rendererPath, 'utf8').includes('I checked JD Edwards — continue')) {
+    failures.push(
+      `${rendererPath}: Continue-without-verdict reconcile button is forbidden (require explicit confirmed/absent/discard verdict)`,
+    )
+  }
+  return failures
+}
+
 describe('architectural boundaries', () => {
   it('enforces Tier-0 AST purity and plain-text verifiability ledger integrity', () => {
     expect(checkVerifiabilityLedgers()).toEqual([])
@@ -2499,6 +2584,10 @@ describe('architectural boundaries', () => {
 
   it('enforces R6.4d-1 Ignition strict CAS durability, operation-bound Gateway fencing, in-transaction clock sampling, and CI coverage', () => {
     expect(checkR64d1IgnitionGatewayFencingAndStrictCas()).toEqual([])
+  })
+
+  it('enforces R6.4d-2 non-optional ticket.envelope, target envelope verification, single executeOperatorCommand, retired #resolveAckVerdict & scattered epochs', () => {
+    expect(checkR64d2OperatorCommandsAndEnvelopeAuthority()).toEqual([])
   })
 
   it('keeps relative Markdown links pointing to existing files', () => {

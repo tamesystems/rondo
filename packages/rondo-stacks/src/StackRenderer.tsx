@@ -41,13 +41,14 @@ import {
   type BulkLedgerRecord,
   type BulkRecoveryVerdict,
   type MutationCheckpoint,
+  type MutationReconcileVerdict,
   type StackRuntimeEnv,
 } from './bulk-recovery.ts'
 import type { JdeOutcomeStatus } from './classify.ts'
 import { evaluateText, formatDisplayValue, type EvalContext } from './eval.ts'
 import type { HostOperatingContext } from './host-controller.ts'
 import type { StackTagBridge } from './ignition-tags.ts'
-import type { JournalRunRecord } from './mutation-journal.ts'
+import { stepRequiresOutputRepair, type JournalRunRecord } from './mutation-journal.ts'
 import {
   createStackTranslator,
   resolveJdeLocalePreferences,
@@ -347,14 +348,17 @@ function renderJournalRunActions(options: {
   readonly onRequestDiscard: (runId: string | undefined) => void
 }): RemixNode {
   const { run, session, confirmingDiscard, onRequestDiscard } = options
+  const expectedEnvelope = session.snapshot.executionEnvelope
   const stepNum = run.currentStepIndex + 1
+  const activeStep = run.steps[run.currentStepIndex]
+  const needsOutputRepair = stepRequiresOutputRepair(activeStep)
   const discardControl = renderDiscardControl({
     runId: run.runId,
     confirming: confirmingDiscard,
     onRequestDiscard,
     onConfirmDiscard: () => {
       onRequestDiscard(undefined)
-      void session.discardJournalRun(run.runId)
+      void session.discardJournalRun(run.runId, { expectedEnvelope })
     },
   })
   if (run.status === 'paused_failed') {
@@ -374,13 +378,21 @@ function renderJournalRunActions(options: {
     )
   }
   if (run.status === 'paused_unconfirmed') {
+    if (needsOutputRepair) {
+      return <div mix={journalActionRow}>{discardControl}</div>
+    }
     return (
       <div mix={journalActionRow}>
         <Button
           size="sm"
           variant="primary"
           onPress={() => {
-            void session.resolveUnconfirmedJournalStep(run.runId, 'confirmed-succeeded')
+            void session.resolveUnconfirmedJournalStep(
+              run.runId,
+              'confirmed-succeeded',
+              undefined,
+              { expectedEnvelope },
+            )
           }}
         >
           Confirmed in JDE — Continue
@@ -389,7 +401,9 @@ function renderJournalRunActions(options: {
           size="sm"
           variant="secondary"
           onPress={() => {
-            void session.resolveUnconfirmedJournalStep(run.runId, 'explicit-retry')
+            void session.resolveUnconfirmedJournalStep(run.runId, 'explicit-retry', undefined, {
+              expectedEnvelope,
+            })
           }}
         >
           {`Verified Absent — Retry Step ${stepNum}`}
@@ -521,7 +535,7 @@ function renderRecoveredBulkActions(
   if (isQuarantined) {
     return (
       <div mix={summaryActions}>
-        <Button size="sm" variant="secondary" onPress={() => onAttest('absent')}>
+        <Button size="sm" variant="secondary" onPress={() => onAttest('discard-quarantined')}>
           Discard corrupt record
         </Button>
       </div>
@@ -651,6 +665,91 @@ function formatReconcileCopy(
   return { headline, guidance: `${baseGuidance} ${detailGuidance}` }
 }
 
+function renderPendingReconcileVerdictButtons(options: {
+  readonly checkpoint: MutationCheckpoint
+  readonly reconcileCheck: ReconcileCheckState
+  readonly canContinue: boolean
+  readonly onAcknowledge: (verdict: MutationReconcileVerdict) => void
+}): RemixNode {
+  const { checkpoint, reconcileCheck, canContinue, onAcknowledge } = options
+  const isQuarantined = checkpoint.status === 'quarantined' || checkpoint.quarantined === true
+  if (isQuarantined) {
+    return (
+      <Button
+        size="sm"
+        variant="secondary"
+        disabled={!canContinue}
+        onPress={() => onAcknowledge('discard-quarantined')}
+      >
+        Discard corrupt checkpoint
+      </Button>
+    )
+  }
+  const isLegacyV1 = checkpoint.schemaVersion === 1 && checkpoint.executionEnvelope === undefined
+  if (isLegacyV1) {
+    return (
+      <Button
+        size="sm"
+        variant="secondary"
+        disabled={!canContinue}
+        onPress={() => onAcknowledge('manual-legacy-ack')}
+      >
+        Confirm manual legacy check
+      </Button>
+    )
+  }
+  return (
+    <>
+      <Button
+        size="sm"
+        variant={reconcileCheck.verdict === 'confirmed' ? 'primary' : 'secondary'}
+        disabled={!canContinue}
+        onPress={() => onAcknowledge('confirmed')}
+      >
+        Confirmed in JDE
+      </Button>
+      <Button
+        size="sm"
+        variant={reconcileCheck.verdict === 'absent' ? 'primary' : 'secondary'}
+        disabled={!canContinue}
+        onPress={() => onAcknowledge('absent')}
+      >
+        Verified absent in JDE
+      </Button>
+    </>
+  )
+}
+
+function computeReconcileBannerFlags(
+  checkpoint: MutationCheckpoint,
+  reconcileCheck: ReconcileCheckState,
+  attested: boolean,
+): {
+  readonly checking: boolean
+  readonly isQuarantined: boolean
+  readonly isLegacyV1: boolean
+  readonly hasConclusiveCheck: boolean
+  readonly requiresAttestation: boolean
+  readonly canContinue: boolean
+} {
+  const checking = reconcileCheck.phase === 'checking'
+  const checkedLive = reconcileCheck.phase === 'checked'
+  const isQuarantined = checkpoint.status === 'quarantined' || checkpoint.quarantined === true
+  const isLegacyV1 = checkpoint.schemaVersion === 1 && checkpoint.executionEnvelope === undefined
+  const hasConclusiveCheck =
+    checkedLive && (reconcileCheck.verdict === 'confirmed' || reconcileCheck.verdict === 'absent')
+  const requiresAttestation = isQuarantined || isLegacyV1 || !hasConclusiveCheck
+  const canContinue = !checking && (!requiresAttestation || attested)
+  return {
+    checking,
+    isQuarantined,
+    isLegacyV1,
+    hasConclusiveCheck,
+    requiresAttestation,
+    canContinue,
+  }
+}
+
 function renderPendingReconcileBanner(options: {
   readonly spec: StackSpec
   readonly checkpoint: MutationCheckpoint | undefined
@@ -658,7 +757,7 @@ function renderPendingReconcileBanner(options: {
   readonly attested: boolean
   readonly onToggleAttested: (next: boolean) => void
   readonly onCheck: () => void
-  readonly onAcknowledge: () => void
+  readonly onAcknowledge: (verdict: MutationReconcileVerdict) => void
 }): RemixNode {
   const { spec, checkpoint, reconcileCheck, attested, onToggleAttested, onCheck, onAcknowledge } =
     options
@@ -666,40 +765,37 @@ function renderPendingReconcileBanner(options: {
     return null
   }
   const { headline, guidance } = formatReconcileCopy(spec, checkpoint, reconcileCheck)
-  const checking = reconcileCheck.phase === 'checking'
-  const checkedLive = reconcileCheck.phase === 'checked'
-  const requiresAttestation = !checkedLive || reconcileCheck.verdict === 'ambiguous'
-  const canContinue = !checking && (!requiresAttestation || attested)
+  const flags = computeReconcileBannerFlags(checkpoint, reconcileCheck, attested)
   return (
     <section aria-label="Reconcile unconfirmed update" mix={recoveryBox}>
       <Banner tone="warning" headline={headline} guidance={guidance} />
-      {requiresAttestation ? (
+      {flags.requiresAttestation ? (
         <div mix={reconcileAttestRow}>
           <Checkbox
             checked={attested}
-            disabled={checking}
+            disabled={flags.checking}
             label="I verified in JD Edwards whether this update already posted"
             onChange={(checked) => onToggleAttested(checked)}
           />
         </div>
       ) : null}
       <div mix={summaryActions}>
-        <Button
-          size="sm"
-          variant={checkedLive ? 'secondary' : 'primary'}
-          disabled={checking}
-          onPress={onCheck}
-        >
-          {checking ? 'Checking JD Edwards…' : 'Check JDE'}
-        </Button>
-        <Button
-          size="sm"
-          variant={checkedLive ? 'primary' : 'secondary'}
-          disabled={!canContinue}
-          onPress={onAcknowledge}
-        >
-          I checked JD Edwards — continue
-        </Button>
+        {!flags.isQuarantined && !flags.isLegacyV1 ? (
+          <Button
+            size="sm"
+            variant={flags.hasConclusiveCheck ? 'secondary' : 'primary'}
+            disabled={flags.checking}
+            onPress={onCheck}
+          >
+            {flags.checking ? 'Checking JD Edwards…' : 'Check JDE'}
+          </Button>
+        ) : null}
+        {renderPendingReconcileVerdictButtons({
+          checkpoint,
+          reconcileCheck,
+          canContinue: flags.canContinue,
+          onAcknowledge,
+        })}
       </div>
     </section>
   )
@@ -826,24 +922,42 @@ function renderRuntimeBanners(options: {
           render()
         },
         onCheck: () => {
-          void session.checkPendingReconcile()
-        },
-        onAcknowledge: () => {
           const expectedToken =
             pending !== undefined ? mutationCheckpointTokenOf(pending) : undefined
-          void session.acknowledgeReconcile({ expectedToken }).then((unlocked) => {
-            if (unlocked) {
-              safety.reconcileAttestedId = undefined
-              render()
-            }
+          void session.checkPendingReconcile({
+            expectedToken,
+            expectedEnvelope: snap.executionEnvelope,
           })
+        },
+        onAcknowledge: (verdict) => {
+          const expectedToken =
+            pending !== undefined ? mutationCheckpointTokenOf(pending) : undefined
+          if (expectedToken === undefined) {
+            return
+          }
+          void session
+            .acknowledgeReconcile({
+              verdict,
+              expectedToken,
+              expectedEnvelope: snap.executionEnvelope,
+            })
+            .then((unlocked) => {
+              if (unlocked) {
+                safety.reconcileAttestedId = undefined
+                render()
+              }
+            })
         },
       })}
       {renderRecoveredBulkBanner(snap.recoveredBulk, (verdict) => {
         const expectedToken =
           snap.recoveredBulk !== undefined ? bulkLedgerTokenOf(snap.recoveredBulk) : undefined
         if (expectedToken !== undefined) {
-          void session.acknowledgeRecoveredBulk({ verdict, expectedToken })
+          void session.acknowledgeRecoveredBulk({
+            verdict,
+            expectedToken,
+            expectedEnvelope: snap.executionEnvelope,
+          })
         }
       })}
       {renderJournalRunsBanner({

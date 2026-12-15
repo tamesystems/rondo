@@ -12,6 +12,10 @@ import {
   type StackStorage,
 } from './bulk-recovery.ts'
 import {
+  buildSessionExecutionEnvelope,
+  EXECUTION_ENVELOPE_SCHEMA_VERSION,
+} from './execution-envelope.ts'
+import {
   bulkLedgerScopeKey,
   createStackMutationJournalStore,
   createUniqueToken,
@@ -427,9 +431,16 @@ function createStackSessionSut() {
               attemptId: createUniqueToken('bl-att'),
               nextRevision: createUniqueToken('bl-rev'),
               payload: {
+                schemaVersion: EXECUTION_ENVELOPE_SCHEMA_VERSION,
                 ownerId: 'other-frame',
+                executionEnvelope: buildSessionExecutionEnvelope({
+                  spec: MODEL_SPEC,
+                  enterpriseOne: { client, user: { userId: 'MODEL_USER' } },
+                }),
                 specId: MODEL_SPEC.meta.id,
                 label: 'Approve selected',
+                rowKey: 'ORD-FOREIGN',
+                resolvedInputs: { ORDER: 'ORD-FOREIGN' },
                 total: 2,
                 completed: 1,
                 succeeded: 1,
