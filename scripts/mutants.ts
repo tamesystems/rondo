@@ -460,13 +460,13 @@ export const MUTANTS: Mutant[] = [
   {
     name: 'phase20: portal gateway accepts expired signed tokens',
     file: 'packages/rondo-packager/src/portal-gateway.ts',
-    find: "    if (parsed['exp'] <= nowMs) {",
-    replace: '    if (false) {',
+    find: "  if ((parsed['exp'] as number) + clockSkewMs <= nowMs) {",
+    replace: '  if (false) {',
   },
   {
     name: 'phase20: portal gateway allows external invite replay',
     file: 'packages/rondo-packager/src/portal-gateway.ts',
-    find: "  if (rt.consumedNonces.has(claims.nonce)) {\n    rt.audit(\n      requestId,\n      'invite',",
+    find: "  if (!consumed) {\n    rt.audit(\n      requestId,\n      'invite',",
     replace: "  if (false) {\n    rt.audit(\n      requestId,\n      'invite',",
   },
   {

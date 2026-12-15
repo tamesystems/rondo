@@ -6,7 +6,53 @@ import {
   signApprovalCallbackToken,
   signPortalInviteToken,
   type PortalAuditRecord,
+  type PortalNonceStore,
 } from './portal-gateway.ts'
+
+function createMapNonceStore(): PortalNonceStore & { readonly entries: Map<string, number> } {
+  const entries = new Map<string, number>()
+  return {
+    entries,
+    consume(nonce, expiresAtMs, nowMs) {
+      for (const [key, expires] of entries) {
+        if (expires <= nowMs) {
+          entries.delete(key)
+        }
+      }
+      const existing = entries.get(nonce)
+      if (existing !== undefined && existing > nowMs) {
+        return false
+      }
+      entries.set(nonce, expiresAtMs)
+      return true
+    },
+    size: () => entries.size,
+  }
+}
+
+const TEST_SECRET = 'SUPER_SECRET_HMAC_KEY_NEVER_LOG'
+
+function createGatewayOptions(
+  overrides: Partial<Parameters<typeof createPortalGatewayHandler>[0]> = {},
+): Parameters<typeof createPortalGatewayHandler>[0] {
+  const dispatched: {
+    readonly orchestration: string
+    readonly inputs: Record<string, unknown>
+  }[] = []
+  return {
+    signingSecret: TEST_SECRET,
+    allowedInviteOrchestrations: ['ORCH_STAGE_SUPPLIER_ONBOARD'],
+    allowedApprovalOrchestrations: ['ORCH_AP_VOUCHER_DECISION'],
+    nonceStore: createMapNonceStore(),
+    adapter: {
+      async dispatchOrchestration(orchestration, inputs) {
+        dispatched.push({ orchestration, inputs: { ...inputs } })
+        return { status: 200, body: { jde__status: 'SUCCESS', orchestration } }
+      },
+    },
+    ...overrides,
+  }
+}
 
 describe('Mountable Rondo Portal Gateway (Kiosk, External Invite & Teams Approval Callbacks)', () => {
   it('enforces kiosk station key, operator badge audit, per-Stack allowlist, invite single-use expiry, and signed Teams callbacks', async () => {
@@ -18,11 +64,12 @@ describe('Mountable Rondo Portal Gateway (Kiosk, External Invite & Teams Approva
     let clockMs = 1_700_000_000_000
 
     const gateway = createPortalGatewayHandler({
-      signingSecret: 'SUPER_SECRET_HMAC_KEY_NEVER_LOG',
+      signingSecret: TEST_SECRET,
       kioskStationKey: 'STATION_KEY_DOCK_4',
       allowedKioskOrchestrations: ['ORCH_SUBMIT_CYCLE_COUNT'],
       allowedInviteOrchestrations: ['ORCH_STAGE_SUPPLIER_ONBOARD'],
       allowedApprovalOrchestrations: ['ORCH_AP_VOUCHER_DECISION'],
+      nonceStore: createMapNonceStore(),
       now: () => clockMs,
       onAudit: (rec) => audits.push(rec),
       adapter: {
@@ -204,9 +251,262 @@ describe('Mountable Rondo Portal Gateway (Kiosk, External Invite & Teams Approva
 
     // Body-free audit log never leaks signing secrets, station keys, tokens, or wire bodies
     const serializedAudits = JSON.stringify(audits)
-    expect(serializedAudits).not.toContain('SUPER_SECRET_HMAC_KEY_NEVER_LOG')
+    expect(serializedAudits).not.toContain(TEST_SECRET)
     expect(serializedAudits).not.toContain('STATION_KEY_DOCK_4')
     expect(serializedAudits).not.toContain('DO_NOT_LOG_BODY')
     expect(serializedAudits).not.toContain(approveTok)
+  })
+
+  it('refuses replayed invite and approval nonces with 409', async () => {
+    const clockMs = 1_700_000_000_000
+    const gateway = createPortalGatewayHandler(createGatewayOptions({ now: () => clockMs }))
+    const inviteToken = signPortalInviteToken(
+      {
+        specId: 'spec-1',
+        allowedOrchestration: 'ORCH_STAGE_SUPPLIER_ONBOARD',
+        recipientRef: 'vendor@example.com',
+        ttlMs: 60_000,
+        nowMs: clockMs,
+      },
+      TEST_SECRET,
+    )
+    const inviteRequest = {
+      method: 'POST',
+      url: '/api/portal/invite/submit',
+      headers: {},
+      body: JSON.stringify({ token: inviteToken }),
+    }
+    expect((await gateway.handle(inviteRequest)).status).toBe(200)
+    expect((await gateway.handle(inviteRequest)).status).toBe(409)
+
+    const approvalToken = signApprovalCallbackToken(
+      {
+        approvalId: 'APR-1',
+        decision: 'APPROVE',
+        actorId: 'ACTOR-1',
+        orchestration: 'ORCH_AP_VOUCHER_DECISION',
+        inputs: { VoucherNumber: '1' },
+        ttlMs: 60_000,
+        nowMs: clockMs,
+      },
+      TEST_SECRET,
+    )
+    const approvalRequest = {
+      method: 'POST',
+      url: '/api/portal/approvals/callback',
+      headers: {},
+      body: JSON.stringify({ token: approvalToken }),
+    }
+    expect((await gateway.handle(approvalRequest)).status).toBe(200)
+    expect((await gateway.handle(approvalRequest)).status).toBe(409)
+  })
+
+  it('refuses expired tokens and tampered HMAC signatures with 401', async () => {
+    let clockMs = 1_700_000_000_000
+    const gateway = createPortalGatewayHandler(createGatewayOptions({ now: () => clockMs }))
+    const token = signPortalInviteToken(
+      {
+        specId: 'spec-1',
+        allowedOrchestration: 'ORCH_STAGE_SUPPLIER_ONBOARD',
+        recipientRef: 'vendor@example.com',
+        ttlMs: 1_000,
+        nowMs: clockMs,
+      },
+      TEST_SECRET,
+    )
+    const [encoded, signature] = token.split('.')
+    const tampered = `${encoded}.${signature?.slice(0, -1)}A`
+    expect(
+      (
+        await gateway.handle({
+          method: 'POST',
+          url: '/api/portal/invite/submit',
+          headers: {},
+          body: JSON.stringify({ token: tampered }),
+        })
+      ).status,
+    ).toBe(401)
+    expect(
+      (
+        await gateway.handle({
+          method: 'POST',
+          url: '/api/portal/invite/submit',
+          headers: {},
+          body: JSON.stringify({ token }),
+        })
+      ).status,
+    ).toBe(200)
+    clockMs += 1_001
+    const expiredToken = signPortalInviteToken(
+      {
+        specId: 'spec-2',
+        allowedOrchestration: 'ORCH_STAGE_SUPPLIER_ONBOARD',
+        recipientRef: 'late@example.com',
+        ttlMs: 1_000,
+        nowMs: clockMs - 2_000,
+      },
+      TEST_SECRET,
+    )
+    expect(
+      (
+        await gateway.handle({
+          method: 'POST',
+          url: '/api/portal/invite/submit',
+          headers: {},
+          body: JSON.stringify({ token: expiredToken }),
+        })
+      ).status,
+    ).toBe(401)
+  })
+
+  it('refuses replay after a simulated restart using a new gateway over the same store', async () => {
+    const clockMs = 1_700_000_000_000
+    const sharedStore = createMapNonceStore()
+    const token = signApprovalCallbackToken(
+      {
+        approvalId: 'APR-RESTART',
+        decision: 'APPROVE',
+        actorId: 'ACTOR-1',
+        orchestration: 'ORCH_AP_VOUCHER_DECISION',
+        inputs: { VoucherNumber: '7' },
+        ttlMs: 60_000,
+        nowMs: clockMs,
+      },
+      TEST_SECRET,
+    )
+    const request = {
+      method: 'POST',
+      url: '/api/portal/approvals/callback',
+      headers: {},
+      body: JSON.stringify({ token }),
+    }
+    const firstProcess = createPortalGatewayHandler(
+      createGatewayOptions({ now: () => clockMs, nonceStore: sharedStore }),
+    )
+    expect((await firstProcess.handle(request)).status).toBe(200)
+
+    const restartedProcess = createPortalGatewayHandler(
+      createGatewayOptions({ now: () => clockMs, nonceStore: sharedStore }),
+    )
+    expect((await restartedProcess.handle(request)).status).toBe(409)
+  })
+
+  it('accepts expiry within the configured clock skew bound and refuses beyond it', async () => {
+    let clockMs = 1_700_000_000_000
+    const gateway = createPortalGatewayHandler(
+      createGatewayOptions({ now: () => clockMs, clockSkewMs: 5_000 }),
+    )
+    const withinSkew = signPortalInviteToken(
+      {
+        specId: 'spec-skew-1',
+        allowedOrchestration: 'ORCH_STAGE_SUPPLIER_ONBOARD',
+        recipientRef: 'skew1@example.com',
+        ttlMs: 1_000,
+        nowMs: 1_700_000_000_000,
+      },
+      TEST_SECRET,
+    )
+    clockMs = 1_700_000_005_500
+    expect(
+      (
+        await gateway.handle({
+          method: 'POST',
+          url: '/api/portal/invite/submit',
+          headers: {},
+          body: JSON.stringify({ token: withinSkew }),
+        })
+      ).status,
+    ).toBe(200)
+
+    const beyondSkew = signPortalInviteToken(
+      {
+        specId: 'spec-skew-2',
+        allowedOrchestration: 'ORCH_STAGE_SUPPLIER_ONBOARD',
+        recipientRef: 'skew2@example.com',
+        ttlMs: 1_000,
+        nowMs: 1_700_000_000_000,
+      },
+      TEST_SECRET,
+    )
+    clockMs = 1_700_000_006_001
+    expect(
+      (
+        await gateway.handle({
+          method: 'POST',
+          url: '/api/portal/invite/submit',
+          headers: {},
+          body: JSON.stringify({ token: beyondSkew }),
+        })
+      ).status,
+    ).toBe(401)
+
+    const futureIssued = signPortalInviteToken(
+      {
+        specId: 'spec-skew-3',
+        allowedOrchestration: 'ORCH_STAGE_SUPPLIER_ONBOARD',
+        recipientRef: 'skew3@example.com',
+        ttlMs: 1_000,
+        nowMs: 1_700_000_030_000,
+      },
+      TEST_SECRET,
+    )
+    expect(
+      (
+        await gateway.handle({
+          method: 'POST',
+          url: '/api/portal/invite/submit',
+          headers: {},
+          body: JSON.stringify({ token: futureIssued }),
+        })
+      ).status,
+    ).toBe(401)
+    expect(() => createPortalGatewayHandler(createGatewayOptions({ clockSkewMs: -1 }))).toThrow()
+    expect(() =>
+      createPortalGatewayHandler(createGatewayOptions({ clockSkewMs: 300_001 })),
+    ).toThrow()
+  })
+
+  it('accepts exactly one of two concurrent duplicate submissions', async () => {
+    const clockMs = 1_700_000_000_000
+    const dispatched: string[] = []
+    const gateway = createPortalGatewayHandler(
+      createGatewayOptions({
+        now: () => clockMs,
+        adapter: {
+          async dispatchOrchestration(orchestration) {
+            dispatched.push(orchestration)
+            return { status: 200, body: { ok: true } }
+          },
+        },
+      }),
+    )
+    const token = signApprovalCallbackToken(
+      {
+        approvalId: 'APR-CONCURRENT',
+        decision: 'APPROVE',
+        actorId: 'ACTOR-1',
+        orchestration: 'ORCH_AP_VOUCHER_DECISION',
+        inputs: { VoucherNumber: '9' },
+        ttlMs: 60_000,
+        nowMs: clockMs,
+      },
+      TEST_SECRET,
+    )
+    const request = {
+      method: 'POST',
+      url: '/api/portal/approvals/callback',
+      headers: {},
+      body: JSON.stringify({ token }),
+    }
+    const responses = await Promise.all([
+      gateway.handle(request),
+      gateway.handle(request),
+      gateway.handle(request),
+      gateway.handle(request),
+    ])
+    expect(responses.map((response) => response.status).sort((a, b) => a - b)).toEqual([
+      200, 409, 409, 409,
+    ])
+    expect(dispatched).toHaveLength(1)
   })
 })

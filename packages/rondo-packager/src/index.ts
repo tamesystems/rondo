@@ -106,6 +106,7 @@ export {
 export {
   buildTeamsApprovalCard,
   createPortalGatewayHandler,
+  createSqlitePortalNonceStore,
   signApprovalCallbackToken,
   signPortalInviteToken,
   verifyPortalInviteToken,
@@ -118,5 +119,8 @@ export {
   type PortalGatewayRequest,
   type PortalGatewayResponse,
   type PortalInviteClaims,
+  type PortalNonceStore,
+  type SqlitePortalNonceStore,
+  type SqlitePortalNonceStoreOptions,
 } from './portal-gateway.ts'
 export { createZip, type ZipEntry } from './zip.ts'

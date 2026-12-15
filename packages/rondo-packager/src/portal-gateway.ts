@@ -1,4 +1,5 @@
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto'
+import { DatabaseSync } from 'node:sqlite'
 
 // Pure, zero-dependency, mountable Rondo Portal Gateway handlers (Phase 20 — Wave 3).
 // Completely optional: zero-middleware Classic Page / Mobile / Ignition deployments never need this.
@@ -50,6 +51,7 @@ export interface PortalInviteClaims {
   readonly allowedOrchestration: string
   readonly recipientRef: string
   readonly nonce: string
+  readonly iat: number
   readonly exp: number
 }
 
@@ -61,12 +63,43 @@ export interface ApprovalCallbackClaims {
   readonly orchestration: string
   readonly inputs: Readonly<Record<string, unknown>>
   readonly nonce: string
+  readonly iat: number
   readonly exp: number
+}
+
+/**
+ * Durable, single-use nonce port used to refuse replays of signed invite and approval tokens.
+ * `consume` must atomically record `nonce` until `expiresAtMs` and return false if it was already
+ * consumed and has not expired at `nowMs`.
+ */
+export interface PortalNonceStore {
+  consume(nonce: string, expiresAtMs: number, nowMs: number): Promise<boolean> | boolean
+  size?(): Promise<number> | number
+  close?(): Promise<void> | void
+}
+
+export interface SqlitePortalNonceStoreOptions {
+  /** SQLite database path, or ':memory:' for an ephemeral store. */
+  readonly path: string
+  readonly tableName?: string | undefined
+  readonly busyTimeoutMs?: number | undefined
+  /** Maximum expired rows pruned per consume call (bounded per-insert work). */
+  readonly pruneBatchSize?: number | undefined
+}
+
+export interface SqlitePortalNonceStore extends PortalNonceStore {
+  consume(nonce: string, expiresAtMs: number, nowMs: number): Promise<boolean>
+  size(): Promise<number>
+  close(): Promise<void>
 }
 
 export interface PortalGatewayOptions {
   /** Secret key used for HMAC-SHA256 signing/verification of invite & approval callback tokens. */
   readonly signingSecret: string
+  /** Durable, TTL-bounded single-use nonce store required for replay protection. */
+  readonly nonceStore: PortalNonceStore
+  /** Bounded clock skew tolerance in milliseconds for token `iat` and `exp` checks (0–300000, default 0). */
+  readonly clockSkewMs?: number | undefined
   /** Optional shared station key authenticating Scoped Kiosk stations (`x-e1-kiosk-key`). */
   readonly kioskStationKey?: string | undefined
   /** Strict per-Stack orchestration allowlist for Scoped Kiosk mode. */
@@ -85,6 +118,12 @@ export interface PortalGatewayHandler {
   handle(req: PortalGatewayRequest): Promise<PortalGatewayResponse>
 }
 
+const PORTAL_GATEWAY_MAX_CLOCK_SKEW_MS = 300_000
+const DEFAULT_NONCE_TABLE_NAME = 'portal_gateway_nonces'
+const DEFAULT_PRUNE_BATCH_SIZE = 128
+const DEFAULT_BUSY_TIMEOUT_MS = 5_000
+const SQLITE_IDENTIFIER_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
+
 function constantTimeEquals(a: string, b: string): boolean {
   const bufA = Buffer.from(a, 'utf8')
   const bufB = Buffer.from(b, 'utf8')
@@ -94,10 +133,187 @@ function constantTimeEquals(a: string, b: string): boolean {
   return timingSafeEqual(bufA, bufB)
 }
 
+function resolveClockSkewMs(value: number | undefined): number {
+  const skewMs = value ?? 0
+  if (!Number.isInteger(skewMs) || skewMs < 0 || skewMs > PORTAL_GATEWAY_MAX_CLOCK_SKEW_MS) {
+    throw new Error(
+      `clockSkewMs must be an integer between 0 and ${PORTAL_GATEWAY_MAX_CLOCK_SKEW_MS}.`,
+    )
+  }
+  return skewMs
+}
+
+function validateSqliteIdentifier(name: string, label: string): string {
+  if (!SQLITE_IDENTIFIER_RE.test(name)) {
+    throw new Error(`Invalid SQLite ${label} "${name}".`)
+  }
+  return name
+}
+
+function validateBoundInteger(value: number, min: number, max: number, label: string): number {
+  if (!Number.isInteger(value) || value < min || value > max) {
+    throw new Error(`${label} must be an integer between ${min} and ${max}.`)
+  }
+  return value
+}
+
+function withImmediateTransaction<T>(db: DatabaseSync, work: () => T): T {
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    const result = work()
+    db.exec('COMMIT')
+    return result
+  } catch (caught: unknown) {
+    try {
+      db.exec('ROLLBACK')
+    } catch {
+      // Ignore rollback errors after a failed statement.
+    }
+    throw caught
+  }
+}
+
+function readSqliteNumber(row: unknown, column: string): number | undefined {
+  if (typeof row !== 'object' || row === null) {
+    return undefined
+  }
+  const value = (row as Readonly<Record<string, unknown>>)[column]
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+}
+
+function createSqliteNonceStatements(db: DatabaseSync, tableName: string) {
+  const table = `"${tableName}"`
+  db.exec(
+    `CREATE TABLE IF NOT EXISTS ${table} (nonce TEXT PRIMARY KEY NOT NULL, expires_at_ms INTEGER NOT NULL);`,
+  )
+  db.exec(`CREATE INDEX IF NOT EXISTS "${tableName}_expires_idx" ON ${table} (expires_at_ms);`)
+  return {
+    prune: db.prepare(
+      `DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE expires_at_ms <= ? ORDER BY expires_at_ms ASC LIMIT ?)`,
+    ),
+    get: db.prepare(`SELECT expires_at_ms FROM ${table} WHERE nonce = ? LIMIT 1`),
+    upsert: db.prepare(
+      `INSERT INTO ${table} (nonce, expires_at_ms) VALUES (?, ?) ON CONFLICT(nonce) DO UPDATE SET expires_at_ms = excluded.expires_at_ms`,
+    ),
+    count: db.prepare(`SELECT COUNT(*) AS count FROM ${table}`),
+  }
+}
+
+/** Creates a durable SQLite-backed {@link PortalNonceStore} with bounded per-insert TTL pruning. */
+export function createSqlitePortalNonceStore(
+  options: SqlitePortalNonceStoreOptions,
+): SqlitePortalNonceStore {
+  const path = options.path.trim()
+  if (path === '') {
+    throw new Error('createSqlitePortalNonceStore requires a non-empty path.')
+  }
+  const tableName = validateSqliteIdentifier(
+    options.tableName ?? DEFAULT_NONCE_TABLE_NAME,
+    'nonce table name',
+  )
+  const busyTimeoutMs = validateBoundInteger(
+    options.busyTimeoutMs ?? DEFAULT_BUSY_TIMEOUT_MS,
+    0,
+    300_000,
+    'busyTimeoutMs',
+  )
+  const pruneBatchSize = validateBoundInteger(
+    options.pruneBatchSize ?? DEFAULT_PRUNE_BATCH_SIZE,
+    1,
+    10_000,
+    'pruneBatchSize',
+  )
+  const db = new DatabaseSync(path)
+  db.exec(
+    `PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA busy_timeout = ${busyTimeoutMs};`,
+  )
+  const statements = createSqliteNonceStatements(db, tableName)
+  let closed = false
+
+  function ensureOpen(): void {
+    if (closed) {
+      throw new Error('SQLite portal nonce store has been closed.')
+    }
+  }
+
+  return {
+    async consume(nonce: string, expiresAtMs: number, nowMs: number): Promise<boolean> {
+      ensureOpen()
+      if (nonce.trim() === '') {
+        throw new Error('Portal nonce must be a non-empty string.')
+      }
+      if (!Number.isFinite(expiresAtMs) || !Number.isFinite(nowMs)) {
+        throw new Error('Portal nonce timestamps must be finite numbers.')
+      }
+      if (expiresAtMs <= nowMs) {
+        return false
+      }
+      return withImmediateTransaction(db, () => {
+        statements.prune.run(nowMs, pruneBatchSize)
+        const row = statements.get.get(nonce)
+        const existingExpiresAt = readSqliteNumber(row, 'expires_at_ms')
+        if (existingExpiresAt !== undefined && existingExpiresAt > nowMs) {
+          return false
+        }
+        statements.upsert.run(nonce, expiresAtMs)
+        return true
+      })
+    },
+    async size(): Promise<number> {
+      ensureOpen()
+      const row = statements.count.get()
+      return readSqliteNumber(row, 'count') ?? 0
+    },
+    async close(): Promise<void> {
+      if (closed) {
+        return
+      }
+      closed = true
+      db.close()
+    },
+  }
+}
+
 function signClaims(claims: PortalInviteClaims | ApprovalCallbackClaims, secret: string): string {
   const encoded = Buffer.from(JSON.stringify(claims), 'utf8').toString('base64url')
   const sig = createHmac('sha256', secret).update(encoded).digest('base64url')
   return `${encoded}.${sig}`
+}
+
+function hasValidSignedClaimsShape(
+  parsed: Record<string, unknown>,
+  expectedKind: PortalInviteClaims['kind'] | ApprovalCallbackClaims['kind'],
+): boolean {
+  const exp = parsed['exp']
+  const iat = parsed['iat']
+  const nonce = parsed['nonce']
+  return (
+    parsed['kind'] === expectedKind &&
+    typeof exp === 'number' &&
+    Number.isFinite(exp) &&
+    typeof iat === 'number' &&
+    Number.isFinite(iat) &&
+    typeof nonce === 'string' &&
+    nonce.trim() !== ''
+  )
+}
+
+function validateSignedClaims<T extends PortalInviteClaims | ApprovalCallbackClaims>(
+  parsed: Record<string, unknown>,
+  expectedKind: T['kind'],
+  nowMs: number,
+  clockSkewMs: number,
+): { readonly ok: true; readonly claims: T } | { readonly ok: false; readonly reason: string } {
+  if (!hasValidSignedClaimsShape(parsed, expectedKind)) {
+    return { ok: false, reason: 'Malformed token payload.' }
+  }
+  if ((parsed['iat'] as number) > nowMs + clockSkewMs) {
+    return { ok: false, reason: 'Token is not valid yet.' }
+  }
+  if ((parsed['exp'] as number) + clockSkewMs <= nowMs) {
+    return { ok: false, reason: 'Token has expired.' }
+  }
+  return { ok: true, claims: parsed as unknown as T }
 }
 
 function verifySignedClaims<T extends PortalInviteClaims | ApprovalCallbackClaims>(
@@ -105,6 +321,7 @@ function verifySignedClaims<T extends PortalInviteClaims | ApprovalCallbackClaim
   expectedKind: T['kind'],
   secret: string,
   nowMs: number,
+  clockSkewMs = 0,
 ): { readonly ok: true; readonly claims: T } | { readonly ok: false; readonly reason: string } {
   const parts = token.trim().split('.')
   if (parts.length !== 2) {
@@ -123,13 +340,7 @@ function verifySignedClaims<T extends PortalInviteClaims | ApprovalCallbackClaim
       string,
       unknown
     >
-    if (parsed['kind'] !== expectedKind || typeof parsed['exp'] !== 'number') {
-      return { ok: false, reason: 'Unexpected token kind.' }
-    }
-    if (parsed['exp'] <= nowMs) {
-      return { ok: false, reason: 'Token has expired.' }
-    }
-    return { ok: true, claims: parsed as unknown as T }
+    return validateSignedClaims<T>(parsed, expectedKind, nowMs, clockSkewMs)
   } catch {
     return { ok: false, reason: 'Unreadable token payload.' }
   }
@@ -154,20 +365,22 @@ export function signPortalInviteToken(
     allowedOrchestration: options.allowedOrchestration,
     recipientRef: options.recipientRef,
     nonce: options.nonce ?? randomUUID(),
+    iat: nowMs,
     exp: nowMs + (options.ttlMs ?? 72 * 3_600_000),
   }
   return signClaims(claims, signingSecret)
 }
 
-/** Verifies an External Invite token's HMAC signature and expiry timestamp. */
+/** Verifies an External Invite token's HMAC signature, issued-at bound, and expiry timestamp. */
 export function verifyPortalInviteToken(
   token: string,
   signingSecret: string,
   nowMs = Date.now(),
+  clockSkewMs = 0,
 ):
   | { readonly ok: true; readonly claims: PortalInviteClaims }
   | { readonly ok: false; readonly reason: string } {
-  return verifySignedClaims<PortalInviteClaims>(token, 'invite', signingSecret, nowMs)
+  return verifySignedClaims<PortalInviteClaims>(token, 'invite', signingSecret, nowMs, clockSkewMs)
 }
 
 /** Issues an HMAC-SHA256 signed actionable approval callback token for Teams/Slack/Push. */
@@ -193,6 +406,7 @@ export function signApprovalCallbackToken(
     orchestration: options.orchestration,
     inputs: options.inputs,
     nonce: options.nonce ?? randomUUID(),
+    iat: nowMs,
     exp: nowMs + (options.ttlMs ?? 24 * 3_600_000),
   }
   return signClaims(claims, signingSecret)
@@ -279,7 +493,8 @@ interface PortalRuntime {
   readonly kioskAllow: ReadonlySet<string>
   readonly inviteAllow: ReadonlySet<string>
   readonly approvalAllow: ReadonlySet<string>
-  readonly consumedNonces: Set<string>
+  readonly nonceStore: PortalNonceStore
+  readonly clockSkewMs: number
   readonly now: () => number
   readonly audit: (
     requestId: string,
@@ -342,23 +557,13 @@ async function handleInviteSubmitRoute(
     typeof body?.['token'] === 'string'
       ? body['token']
       : headerValue(req.headers, 'x-e1-invite-token')
-  const verified = verifyPortalInviteToken(token, rt.options.signingSecret, rt.now())
+  const nowMs = rt.now()
+  const verified = verifyPortalInviteToken(token, rt.options.signingSecret, nowMs, rt.clockSkewMs)
   if (!verified.ok) {
     rt.audit(requestId, 'invite', 'invalid-token', '', 401, verified.reason)
     return jsonRes(401, { error: verified.reason }, requestId)
   }
   const { claims } = verified
-  if (rt.consumedNonces.has(claims.nonce)) {
-    rt.audit(
-      requestId,
-      'invite',
-      claims.recipientRef,
-      claims.allowedOrchestration,
-      409,
-      'Invite already used',
-    )
-    return jsonRes(409, { error: 'Invite link has already been submitted.' }, requestId)
-  }
   if (!rt.inviteAllow.has(claims.allowedOrchestration)) {
     rt.audit(
       requestId,
@@ -374,7 +579,18 @@ async function handleInviteSubmitRoute(
       requestId,
     )
   }
-  rt.consumedNonces.add(claims.nonce)
+  const consumed = await rt.nonceStore.consume(claims.nonce, claims.exp + rt.clockSkewMs, nowMs)
+  if (!consumed) {
+    rt.audit(
+      requestId,
+      'invite',
+      claims.recipientRef,
+      claims.allowedOrchestration,
+      409,
+      'Invite already used',
+    )
+    return jsonRes(409, { error: 'Invite link has already been submitted.' }, requestId)
+  }
   const inputs = isPlainMap(body?.['inputs']) ? body['inputs'] : {}
   const result = await rt.options.adapter.dispatchOrchestration(
     claims.allowedOrchestration,
@@ -392,28 +608,19 @@ async function handleApprovalCallbackRoute(
 ): Promise<PortalGatewayResponse> {
   const body = parseJsonBody(req.body)
   const token = typeof body?.['token'] === 'string' ? body['token'] : ''
+  const nowMs = rt.now()
   const verified = verifySignedClaims<ApprovalCallbackClaims>(
     token,
     'approval-callback',
     rt.options.signingSecret,
-    rt.now(),
+    nowMs,
+    rt.clockSkewMs,
   )
   if (!verified.ok) {
     rt.audit(requestId, 'approval-callback', 'invalid-token', '', 401, verified.reason)
     return jsonRes(401, { error: verified.reason }, requestId)
   }
   const { claims } = verified
-  if (rt.consumedNonces.has(claims.nonce)) {
-    rt.audit(
-      requestId,
-      'approval-callback',
-      claims.actorId,
-      claims.orchestration,
-      409,
-      'Callback replay',
-    )
-    return jsonRes(409, { error: 'Approval callback has already been processed.' }, requestId)
-  }
   if (!rt.approvalAllow.has(claims.orchestration)) {
     rt.audit(
       requestId,
@@ -429,7 +636,18 @@ async function handleApprovalCallbackRoute(
       requestId,
     )
   }
-  rt.consumedNonces.add(claims.nonce)
+  const consumed = await rt.nonceStore.consume(claims.nonce, claims.exp + rt.clockSkewMs, nowMs)
+  if (!consumed) {
+    rt.audit(
+      requestId,
+      'approval-callback',
+      claims.actorId,
+      claims.orchestration,
+      409,
+      'Callback replay',
+    )
+    return jsonRes(409, { error: 'Approval callback has already been processed.' }, requestId)
+  }
   const result = await rt.options.adapter.dispatchOrchestration(
     claims.orchestration,
     { ...claims.inputs, Decision: claims.decision, ApproverId: claims.actorId },
@@ -439,16 +657,31 @@ async function handleApprovalCallbackRoute(
   return jsonRes(result.status, result.body, requestId)
 }
 
+function resolvePortalNonceStore(options: PortalGatewayOptions): PortalNonceStore {
+  const store: unknown = options.nonceStore
+  if (
+    typeof store !== 'object' ||
+    store === null ||
+    typeof (store as { readonly consume?: unknown }).consume !== 'function'
+  ) {
+    throw new Error('Portal gateway requires a durable nonceStore implementing consume().')
+  }
+  return store as PortalNonceStore
+}
+
 /** Creates a pure, mountable Rondo Portal Gateway handler for optional Kiosk, Invite, and Approval callbacks. */
 export function createPortalGatewayHandler(options: PortalGatewayOptions): PortalGatewayHandler {
   const mount = (options.mountPath ?? '/api/portal').replace(/\/+$/, '')
   const now = options.now ?? (() => Date.now())
+  const nonceStore = resolvePortalNonceStore(options)
+  const clockSkewMs = resolveClockSkewMs(options.clockSkewMs)
   const rt: PortalRuntime = {
     options,
     kioskAllow: new Set(options.allowedKioskOrchestrations ?? []),
     inviteAllow: new Set(options.allowedInviteOrchestrations ?? []),
     approvalAllow: new Set(options.allowedApprovalOrchestrations ?? []),
-    consumedNonces: new Set<string>(),
+    nonceStore,
+    clockSkewMs,
     now,
     audit: (requestId, mode, actorRef, orchestration, status, blockedReason) => {
       options.onAudit?.({
