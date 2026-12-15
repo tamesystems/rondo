@@ -78,15 +78,18 @@ export {
   diffOrchestrationDocuments,
   extractEffectiveOrchestrationOutputs,
   fromNativeStepDiscriminator,
+  getStepKindSpec,
   isValidNativeWireStepType,
   lintOrchestrationDocument,
   parseOrchestrationMetadata,
   serializeOrchestrationMetadata,
+  STEP_KIND_TABLE,
   toNativeStepDiscriminator,
   walkOrchestrationSteps,
 } from './graph-ir.ts'
 export type {
   NativeStepDiscriminator,
+  NativeWireStepType,
   OrchestrationDataType,
   OrchestrationDiffEntry,
   OrchestrationDiffKind,
@@ -98,6 +101,8 @@ export type {
   OrchestrationStepNode,
   OrchestrationStepType,
   ParseOrchestrationOptions,
+  ServiceRequestWireSubType,
+  StepKindSpec,
   StepTransformation,
 } from './graph-ir.ts'
 export {

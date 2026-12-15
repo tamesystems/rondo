@@ -1,4 +1,9 @@
-import type { UdoDependencyRef, UdoLifecycleState } from './udo-catalog.ts'
+import type {
+  StudioComponentId,
+  StudioUdoSubtype,
+  UdoDependencyRef,
+  UdoLifecycleState,
+} from './udo-catalog.ts'
 
 // Lossless EnterpriseOne Orchestration Graph IR, round-trip serializer, schema-aware structural
 // diff engine, and static preflight linter.
@@ -193,83 +198,193 @@ export interface ParseOrchestrationOptions {
   readonly lifecycle?: UdoLifecycleState | undefined
 }
 
-// Canonical bidirectional native JDE 9.2.26.2 step discriminator table.
-const NATIVE_STEP_DISCRIMINATOR_TABLE: Readonly<
-  Record<OrchestrationStepType, NativeStepDiscriminator>
-> = {
-  FormRequest: { type: 'ServiceRequest', subType: 'FORM_REQUEST' },
-  DataRequest: { type: 'ServiceRequest', subType: 'DATA_REQUEST' },
-  Connector: { type: 'ServiceRequest', subType: 'CONNECTOR' },
-  Custom: { type: 'ServiceRequest', subType: 'CUSTOM' },
-  Report: { type: 'ServiceRequest', subType: 'REPORT' },
-  Message: { type: 'ServiceRequest', subType: 'MESSAGE' },
-  Watchlist: { type: 'ServiceRequest', subType: 'WATCHLISTS' },
-  Attachment: { type: 'ServiceRequest', subType: 'ATTACHMENTS' },
-  ServiceRequest: { type: 'ServiceRequest' },
-  Rule: { type: 'Rule' },
-  CrossReference: { type: 'CrossReference' },
-  WhiteList: { type: 'WhiteList' },
-  Orchestration: { type: 'Orchestration' },
-  Notification: { type: 'Notification' },
-  LogicExtension: { type: 'LogicExtension' },
-  Pause: { type: 'Pause' },
-  Unknown: { type: 'Unknown' },
+/** Native EnterpriseOne 9.2 orchestration step types. @public */
+export type NativeWireStepType =
+  | 'ServiceRequest'
+  | 'Rule'
+  | 'CrossReference'
+  | 'WhiteList'
+  | 'Orchestration'
+  | 'Notification'
+  | 'LogicExtension'
+  | 'Pause'
+
+/** Studio subtypes that identify concrete ServiceRequest steps. @public */
+export type ServiceRequestWireSubType = Exclude<
+  StudioUdoSubtype,
+  'CONNECTION' | 'RULE' | 'WORKFLOW'
+>
+
+/** Wire identity, catalog binding and authoring policy for one normalized step kind. @public */
+export interface StepKindSpec {
+  readonly irType: Exclude<OrchestrationStepType, 'Unknown'>
+  readonly wireType: NativeWireStepType
+  readonly subType?: ServiceRequestWireSubType | undefined
+  readonly aliases: readonly string[]
+  readonly componentId: StudioComponentId | undefined
+  readonly insertable: boolean
+  readonly requiresResolution: boolean
 }
 
-const VALID_NATIVE_WIRE_TYPES: ReadonlySet<string> = new Set([
-  'ServiceRequest',
-  'Rule',
-  'CrossReference',
-  'WhiteList',
-  'Orchestration',
-  'Notification',
-  'LogicExtension',
-  'Pause',
-])
+/**
+ * Canonical EnterpriseOne 9.2.26.2 step kinds in insertion order. The generic ServiceRequest
+ * is an IR placeholder only. A concrete subtype is required on the wire.
+ *
+ * @public
+ */
+export const STEP_KIND_TABLE: readonly StepKindSpec[] = [
+  {
+    irType: 'DataRequest',
+    wireType: 'ServiceRequest',
+    subType: 'DATA_REQUEST',
+    aliases: [],
+    componentId: 'data_request',
+    insertable: true,
+    requiresResolution: false,
+  },
+  {
+    irType: 'FormRequest',
+    wireType: 'ServiceRequest',
+    subType: 'FORM_REQUEST',
+    aliases: [],
+    componentId: 'form_request',
+    insertable: true,
+    requiresResolution: false,
+  },
+  {
+    irType: 'Rule',
+    wireType: 'Rule',
+    aliases: [],
+    componentId: 'rule',
+    insertable: true,
+    requiresResolution: false,
+  },
+  {
+    irType: 'LogicExtension',
+    wireType: 'LogicExtension',
+    aliases: ['LEX'],
+    componentId: 'logic_extension',
+    insertable: true,
+    requiresResolution: true,
+  },
+  {
+    irType: 'Custom',
+    wireType: 'ServiceRequest',
+    subType: 'CUSTOM',
+    aliases: ['CustomRequest', 'CUSTOM_REQUEST'],
+    componentId: 'custom_request',
+    insertable: true,
+    requiresResolution: false,
+  },
+  {
+    irType: 'Connector',
+    wireType: 'ServiceRequest',
+    subType: 'CONNECTOR',
+    aliases: [],
+    componentId: 'connector',
+    insertable: true,
+    requiresResolution: false,
+  },
+  {
+    irType: 'Notification',
+    wireType: 'Notification',
+    aliases: [],
+    componentId: 'notification',
+    insertable: true,
+    requiresResolution: false,
+  },
+  {
+    irType: 'Report',
+    wireType: 'ServiceRequest',
+    subType: 'REPORT',
+    aliases: [],
+    componentId: 'report',
+    insertable: true,
+    requiresResolution: false,
+  },
+  {
+    irType: 'Message',
+    wireType: 'ServiceRequest',
+    subType: 'MESSAGE',
+    aliases: [],
+    componentId: 'message',
+    insertable: true,
+    requiresResolution: false,
+  },
+  {
+    irType: 'Attachment',
+    wireType: 'ServiceRequest',
+    subType: 'ATTACHMENTS',
+    aliases: [],
+    componentId: 'attachment_request',
+    insertable: true,
+    requiresResolution: true,
+  },
+  {
+    irType: 'Watchlist',
+    wireType: 'ServiceRequest',
+    subType: 'WATCHLISTS',
+    aliases: [],
+    componentId: 'watchlist_request',
+    insertable: true,
+    requiresResolution: false,
+  },
+  {
+    irType: 'CrossReference',
+    wireType: 'CrossReference',
+    aliases: ['XREF'],
+    componentId: 'cross_reference',
+    insertable: true,
+    requiresResolution: false,
+  },
+  {
+    irType: 'WhiteList',
+    wireType: 'WhiteList',
+    aliases: ['WLST'],
+    componentId: 'whitelist',
+    insertable: true,
+    requiresResolution: false,
+  },
+  {
+    irType: 'Orchestration',
+    wireType: 'Orchestration',
+    aliases: [],
+    componentId: 'orchestration',
+    insertable: true,
+    requiresResolution: true,
+  },
+  {
+    irType: 'Pause',
+    wireType: 'Pause',
+    aliases: [],
+    componentId: undefined,
+    insertable: true,
+    requiresResolution: false,
+  },
+  {
+    irType: 'ServiceRequest',
+    wireType: 'ServiceRequest',
+    aliases: [],
+    componentId: undefined,
+    insertable: false,
+    requiresResolution: true,
+  },
+]
 
-const VALID_SREQ_SUBTYPE_KEYS: ReadonlySet<string> = new Set([
-  'formrequest',
-  'form_request',
-  'datarequest',
-  'data_request',
-  'connector',
-  'custom',
-  'customrequest',
-  'custom_request',
-  'report',
-  'message',
-  'watchlist',
-  'watchlists',
-  'attachment',
-  'attachments',
-])
+/** Returns the policy and wire identity for a known IR kind, or undefined for Unknown. @public */
+export function getStepKindSpec(stepType: OrchestrationStepType): StepKindSpec | undefined {
+  return STEP_KIND_TABLE.find((row) => row.irType === stepType)
+}
 
-const STEP_TYPE_MAP: Readonly<Record<string, OrchestrationStepType>> = {
-  servicerequest: 'ServiceRequest',
-  formrequest: 'FormRequest',
-  form_request: 'FormRequest',
-  datarequest: 'DataRequest',
-  data_request: 'DataRequest',
-  connector: 'Connector',
-  custom: 'Custom',
-  customrequest: 'Custom',
-  custom_request: 'Custom',
-  report: 'Report',
-  message: 'Message',
-  rule: 'Rule',
-  orchestration: 'Orchestration',
-  notification: 'Notification',
-  logicextension: 'LogicExtension',
-  lex: 'LogicExtension',
-  watchlist: 'Watchlist',
-  watchlists: 'Watchlist',
-  attachment: 'Attachment',
-  attachments: 'Attachment',
-  crossreference: 'CrossReference',
-  xref: 'CrossReference',
-  whitelist: 'WhiteList',
-  wlst: 'WhiteList',
-  pause: 'Pause',
+function stepKey(value: string): string {
+  return value.toLowerCase().replaceAll(/[\s-]/g, '')
+}
+
+const stepByKey = new Map<string, StepKindSpec>()
+for (const row of STEP_KIND_TABLE) {
+  for (const key of [row.irType, row.subType ?? row.wireType, ...row.aliases]) {
+    stepByKey.set(stepKey(key), row)
+  }
 }
 
 /**
@@ -281,7 +396,11 @@ const STEP_TYPE_MAP: Readonly<Record<string, OrchestrationStepType>> = {
 export function toNativeStepDiscriminator(
   stepType: OrchestrationStepType,
 ): NativeStepDiscriminator {
-  return NATIVE_STEP_DISCRIMINATOR_TABLE[stepType]
+  const row = getStepKindSpec(stepType)
+  if (!row) {
+    return { type: 'Unknown' }
+  }
+  return row.subType ? { type: row.wireType, subType: row.subType } : { type: row.wireType }
 }
 
 /**
@@ -293,12 +412,12 @@ export function fromNativeStepDiscriminator(
   rawType: string,
   rawSubType?: string,
 ): OrchestrationStepType {
-  const subKey = (rawSubType ?? '').trim().toLowerCase().replaceAll(/[\s-]/g, '')
-  if (subKey !== '' && STEP_TYPE_MAP[subKey] !== undefined) {
-    return STEP_TYPE_MAP[subKey]
+  const row = stepByKey.get(stepKey(rawType))
+  if (row?.irType !== 'ServiceRequest') {
+    return row?.irType ?? 'Unknown'
   }
-  const typeKey = rawType.trim().toLowerCase().replaceAll(/[\s-]/g, '')
-  return STEP_TYPE_MAP[typeKey] ?? 'Unknown'
+  const service = stepByKey.get(stepKey(rawSubType ?? ''))
+  return service?.subType ? service.irType : 'Unknown'
 }
 
 /**
@@ -308,14 +427,10 @@ export function fromNativeStepDiscriminator(
  * @public
  */
 export function isValidNativeWireStepType(rawType: string, rawSubType?: string): boolean {
-  if (!VALID_NATIVE_WIRE_TYPES.has(rawType)) {
-    return false
+  if (rawType === 'ServiceRequest') {
+    return STEP_KIND_TABLE.some((row) => row.subType !== undefined && row.subType === rawSubType)
   }
-  if (rawType === 'ServiceRequest' && rawSubType !== undefined && rawSubType.trim() !== '') {
-    const subKey = rawSubType.trim().toLowerCase().replaceAll(/[\s-]/g, '')
-    return VALID_SREQ_SUBTYPE_KEYS.has(subKey)
-  }
-  return true
+  return (rawSubType ?? '').trim() === '' && STEP_KIND_TABLE.some((row) => row.wireType === rawType)
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {

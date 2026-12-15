@@ -360,7 +360,7 @@ export interface ReadableStreamReaderLike {
 }
 
 // @public
-export function reconcileAmbiguousStudioWrite(readClient: Pick<StudioReadClient, "getSingleUdo">, udoType: StudioUdoType, omwObjectName: string, expectedDoc: OrchestrationDocument): Promise<AmbiguousWriteReconciliation>;
+export function reconcileAmbiguousStudioWrite(readClient: Pick<StudioReadClient, "getSingleUdo">, udoType: StudioUdoType, omwObjectName: string, expectedDoc: OrchestrationDocument, intendedMetaData?: Readonly<Record<string, unknown>>): Promise<AmbiguousWriteReconciliation>;
 
 // @public
 export interface StepTransformation {

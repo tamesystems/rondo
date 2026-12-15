@@ -10,7 +10,89 @@ import {
   type StudioReadClient,
 } from './studio.ts'
 
+function readMetadata(metaData: Record<string, unknown>): Pick<StudioReadClient, 'getSingleUdo'> {
+  return {
+    async getSingleUdo(udoType, omwObjectName) {
+      return {
+        udoType,
+        omwObjectName,
+        name: 'Example',
+        description: '',
+        productCode: '55',
+        lifecycle: 'personal',
+        metaData,
+        rawEnvelope: {},
+      }
+    },
+  }
+}
+
 describe('Gate 3 Orchestrator Studio write adapter & Oracle 9.2.26.2 wire contracts', () => {
+  it.each([
+    [15, 'not_committed'],
+    [30, 'committed'],
+    [45, 'diverged'],
+  ] as const)(
+    'reconciles the intended schedule against a server interval of %i',
+    async (interval, status) => {
+      const baseline = { name: 'Example', interval: 15, intervalType: 'Minutes' }
+      const intended = { ...baseline, interval: 30 }
+      const doc = parseOrchestrationMetadata(baseline, { omwObjectName: 'SCH_1' })
+      const read = readMetadata({ ...baseline, interval })
+      const result = await reconcileAmbiguousStudioWrite(read, 'SCHEDULE', 'SCH_1', doc, intended)
+      expect(result.status).toBe(status)
+      const editedDoc = { ...doc, rawSnapshot: intended }
+      const implicit = await reconcileAmbiguousStudioWrite(read, 'SCHEDULE', 'SCH_1', editedDoc)
+      expect(implicit.status).toBe(status)
+    },
+  )
+
+  it('requires exact evidence for a transformation edit outside the orchestration summary', async () => {
+    const baseline = {
+      name: 'Example',
+      orchestrationSteps: [
+        {
+          name: 'Lookup',
+          type: 'ServiceRequest',
+          subType: 'DATA_REQUEST',
+          transformations: [{ input: 'Before', output: 'Item' }],
+        },
+      ],
+    }
+    const doc = parseOrchestrationMetadata(baseline, { omwObjectName: 'ORC_1' })
+    const edited = {
+      ...doc,
+      steps: doc.steps.map((step) => ({
+        ...step,
+        transformations: step.transformations.map((t) => ({ ...t, mapFrom: 'After' })),
+      })),
+    }
+    const intended = serializeOrchestrationMetadata(edited)
+    expect(intended).not.toEqual(baseline)
+    const reconcile = (server: Record<string, unknown>) =>
+      reconcileAmbiguousStudioWrite(readMetadata(server), 'ORCH', 'ORC_1', edited)
+    expect((await reconcile(baseline)).status).toBe('not_committed')
+    expect((await reconcile(intended)).status).toBe('committed')
+    expect((await reconcile({ ...baseline, updateTime: 42 })).status).toBe('diverged')
+  })
+
+  it('does not accept the intended payload from a different server object', async () => {
+    const doc = parseOrchestrationMetadata(
+      { name: 'Example', interval: 15 },
+      { omwObjectName: 'SCH_1' },
+    )
+    const intended = { name: 'Example', interval: 30 }
+    const read = readMetadata(intended)
+    const result = await reconcileAmbiguousStudioWrite(
+      { getSingleUdo: (type) => read.getSingleUdo(type, 'SCH_2') },
+      'SCHEDULE',
+      'SCH_1',
+      doc,
+      intended,
+    )
+    expect(result.status).toBe('diverged')
+  })
+
   it('preserves Jackson polymorphic ServiceRequest wire type and shortDesc on round-trip', () => {
     const rawMeta: Readonly<Record<string, unknown>> = {
       omwObjectName: 'ORC_2104140001JDE',

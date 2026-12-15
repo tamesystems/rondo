@@ -1,10 +1,11 @@
 import { OutcomeUnknownError } from '@tamesystems/jde-ais'
-import { describe, expect, it } from 'vite-plus/test'
+import { describe, expect, expectTypeOf, it } from 'vite-plus/test'
 
 import {
   diffOrchestrationDocuments,
   extractEffectiveOrchestrationOutputs,
   fromNativeStepDiscriminator,
+  getStepKindSpec,
   isValidNativeWireStepType,
   lintOrchestrationDocument,
   parseComponentDocument,
@@ -13,6 +14,7 @@ import {
   serializeComponentDocument,
   serializeOrchestrationMetadata,
   serializeStudioComponentMetadata,
+  STEP_KIND_TABLE,
   toNativeStepDiscriminator,
   type AttachmentRequestDoc,
   type DataRequestDoc,
@@ -30,7 +32,7 @@ import {
 } from './studio.ts'
 
 describe('Wave 1 (P0) — Native JDE 9.2.26.2 Wire Discriminators & New Step Serialization', () => {
-  const NATIVE_CASES: readonly (readonly [OrchestrationStepType, string, string | undefined])[] = [
+  const NATIVE_CASES = [
     ['FormRequest', 'ServiceRequest', 'FORM_REQUEST'],
     ['DataRequest', 'ServiceRequest', 'DATA_REQUEST'],
     ['Connector', 'ServiceRequest', 'CONNECTOR'],
@@ -39,7 +41,6 @@ describe('Wave 1 (P0) — Native JDE 9.2.26.2 Wire Discriminators & New Step Ser
     ['Message', 'ServiceRequest', 'MESSAGE'],
     ['Watchlist', 'ServiceRequest', 'WATCHLISTS'],
     ['Attachment', 'ServiceRequest', 'ATTACHMENTS'],
-    ['ServiceRequest', 'ServiceRequest', undefined],
     ['Rule', 'Rule', undefined],
     ['CrossReference', 'CrossReference', undefined],
     ['WhiteList', 'WhiteList', undefined],
@@ -47,7 +48,24 @@ describe('Wave 1 (P0) — Native JDE 9.2.26.2 Wire Discriminators & New Step Ser
     ['Notification', 'Notification', undefined],
     ['LogicExtension', 'LogicExtension', undefined],
     ['Pause', 'Pause', undefined],
-  ]
+  ] as const
+
+  it('covers every known IR kind once, including the non-insertable ServiceRequest placeholder', () => {
+    type Covered = (typeof NATIVE_CASES)[number][0] | 'ServiceRequest'
+    expectTypeOf<Covered>().toEqualTypeOf<Exclude<OrchestrationStepType, 'Unknown'>>()
+    expect(STEP_KIND_TABLE.map((row) => row.irType).sort()).toEqual(
+      [...NATIVE_CASES.map(([kind]) => kind), 'ServiceRequest'].sort(),
+    )
+    for (const row of STEP_KIND_TABLE) {
+      expect(getStepKindSpec(row.irType)).toBe(row)
+      expect(row.insertable).toBe(row.irType !== 'ServiceRequest')
+      for (const alias of row.aliases) {
+        expect(fromNativeStepDiscriminator(alias)).toBe(row.irType)
+      }
+    }
+    expect(getStepKindSpec('Unknown')).toBeUndefined()
+    expect(toNativeStepDiscriminator('ServiceRequest')).toEqual({ type: 'ServiceRequest' })
+  })
 
   it.each(NATIVE_CASES)(
     'bidirectionally maps %s <-> (%s, %s) and validates native wire discriminators',
@@ -59,6 +77,42 @@ describe('Wave 1 (P0) — Native JDE 9.2.26.2 Wire Discriminators & New Step Ser
       expect(fromNativeStepDiscriminator(disc.type, disc.subType)).toBe(stepType)
     },
   )
+
+  it.each([
+    'Rule',
+    'Pause',
+    'Notification',
+    'LogicExtension',
+    'Orchestration',
+    'CrossReference',
+    'WhiteList',
+  ])('rejects a stray subtype on %s without changing its identity or wire data', (type) => {
+    const subType = 'FORM_REQUEST'
+    expect(isValidNativeWireStepType(type, subType)).toBe(false)
+    expect(fromNativeStepDiscriminator(type, subType)).toBe(type)
+    const wire = { orchestrationSteps: [{ name: 'Check', type, subType }] }
+    const doc = parseOrchestrationMetadata(wire, { omwObjectName: 'ORC_CHECK' })
+    expect(doc.steps[0]?.type).toBe(type)
+    expect(lintOrchestrationDocument(doc)).toContainEqual(
+      expect.objectContaining({ code: 'INVALID_WIRE_STEP_TYPE', severity: 'error' }),
+    )
+    expect(serializeOrchestrationMetadata(doc)).toEqual(wire)
+  })
+
+  it.each([undefined, '', '  ', 'UNRECOGNIZED', 'Rule', 'Pause', 'ServiceRequest'])(
+    'cannot resolve a ServiceRequest with subtype %s',
+    (subType) => {
+      expect(isValidNativeWireStepType('ServiceRequest', subType)).toBe(false)
+      expect(fromNativeStepDiscriminator('ServiceRequest', subType)).toBe('Unknown')
+    },
+  )
+
+  it('only selects a service subtype for the ServiceRequest wire type', () => {
+    expect(fromNativeStepDiscriminator('Service Request', 'custom_request')).toBe('Custom')
+    expect(fromNativeStepDiscriminator('LEX', 'FORM_REQUEST')).toBe('LogicExtension')
+    expect(fromNativeStepDiscriminator('DataRequest', 'FORM_REQUEST')).toBe('DataRequest')
+    expect(fromNativeStepDiscriminator('unrecognized', 'FORM_REQUEST')).toBe('Unknown')
+  })
 
   it('rejects all 8 UI-only service request kinds as raw wire step types', () => {
     const uiOnlyTypes = [
@@ -942,6 +996,61 @@ describe('Wave 1 (P0) — StudioWriteClient Project/Note Preservation, Phantom I
       },
     } as unknown as StudioReadClient
   }
+
+  function saveWithReply(reply: unknown, omwObjectName = 'ORC_CHECK') {
+    const metaData = { name: 'Check', orchestrationSteps: [] }
+    const client = createStudioWriteClient({
+      allowInsecureHttp: true,
+      readClient: makeReadClient(metaData),
+      session: {
+        endpoint: 'http://localhost:7077',
+        token: 'TOK',
+        username: 'JDE',
+        environment: 'JDV920',
+        role: '*ALL',
+      },
+      fetch: async () => new Response(JSON.stringify(reply), { status: 200 }),
+    })
+    return client.saveUdo('ORCH', parseOrchestrationMetadata(metaData, { omwObjectName }))
+  }
+
+  it.each([
+    {},
+    { activeObject: {} },
+    { activeObject: { omwObjectName: '   ' } },
+    { message: 'Processing' },
+    { omwObjectName: 'ORC_OTHER' },
+    { omwObjectName: 'ORC_CHECK', activeObject: { omwObjectName: 'ORC_OTHER' } },
+    { omwObjectName: 'ORC_CHECK', success: false },
+    { omwObjectName: 'ORC_CHECK', status: 'FAILED' },
+    { success: true, errors: ['Invalid field'] },
+    { success: true, error: 'Duplicate name' },
+    { success: true, errorMessage: 'Invalid field' },
+    { success: true, message: 'Save failed' },
+    { activeObject: { omwObjectName: 'ORC_CHECK', success: false } },
+  ])(
+    'leaves the outcome unknown for an unconfirmed or contradictory save reply %j',
+    async (reply) => {
+      await expect(saveWithReply(reply)).rejects.toBeInstanceOf(OutcomeUnknownError)
+    },
+  )
+
+  it.each([
+    { activeObject: { omwObjectName: 'ORC_CHECK' } },
+    { activeObject: { name: 'Check' } },
+    { omwObjectName: 'ORC_CHECK' },
+    { success: true, errors: [] },
+    { status: 'Saved' },
+    { status: 'OK' },
+    { status: 'SUCCESS' },
+    { metaData: { name: 'Check' } },
+  ])('accepts a positive acknowledgement for an existing object %j', async (reply) => {
+    await expect(saveWithReply(reply)).resolves.toMatchObject({ omwObjectName: 'ORC_CHECK' })
+  })
+
+  it('requires a returned object ID for a new object even on an affirmative save', async () => {
+    await expect(saveWithReply({ success: true }, '')).rejects.toBeInstanceOf(OutcomeUnknownError)
+  })
 
   it('preserves tokenProjectName and noteSequence across save, saveAs, publish, and notes, and rejects missing OMW copy IDs', async () => {
     const sent: { url: string; body: Record<string, unknown> }[] = []

@@ -7,6 +7,7 @@ import {
   type FetchResponseLike,
 } from '@tamesystems/jde-ais'
 import {
+  classifyReply,
   extractAisErrorMessage,
   isInvalidAisTokenReply,
   JdeConfigurationError,
@@ -287,10 +288,55 @@ function computeSemanticDocFingerprint(doc: OrchestrationDocument): string {
   })
 }
 
+// Only an orchestration with a visible change in its summary can tolerate server stamps.
+// Compare all three metadata records using the same header defaults, without envelope overrides.
+function compareOrchestrationSummaries(
+  expectedDoc: OrchestrationDocument,
+  intended: Readonly<Record<string, unknown>>,
+  server: Readonly<Record<string, unknown>>,
+): 'committed' | 'not_committed' | 'diverged' {
+  const summarize = (metaData: Readonly<Record<string, unknown>>) =>
+    computeSemanticDocFingerprint(
+      parseOrchestrationMetadata(metaData, { omwObjectName: expectedDoc.omwObjectName }),
+    )
+  const baselineSemantic = summarize(expectedDoc.rawSnapshot)
+  const intendedSemantic = summarize(intended)
+  if (intendedSemantic === baselineSemantic) {
+    return 'diverged'
+  }
+  const serverSemantic = summarize(server)
+  if (serverSemantic === intendedSemantic) {
+    return 'committed'
+  }
+  return serverSemantic === baselineSemantic ? 'not_committed' : 'diverged'
+}
+
+function compareStudioWrite(
+  udoType: StudioUdoType,
+  expectedDoc: OrchestrationDocument,
+  intended: Readonly<Record<string, unknown>>,
+  server: Readonly<Record<string, unknown>>,
+  serverFingerprint: string,
+): 'committed' | 'not_committed' | 'diverged' {
+  const intendedFingerprint = computeSourceFingerprint(intended)
+  if (
+    intendedFingerprint !== expectedDoc.sourceFingerprint &&
+    serverFingerprint === expectedDoc.sourceFingerprint
+  ) {
+    return 'not_committed'
+  }
+  if (serverFingerprint === intendedFingerprint) {
+    return 'committed'
+  }
+  return udoType === 'ORCH'
+    ? compareOrchestrationSummaries(expectedDoc, intended, server)
+    : 'diverged'
+}
+
 /**
- * Reconciles an ambiguous Studio write (`OutcomeUnknownError`) by re-reading the UDO from the
- * server and comparing both exact canonical metadata fingerprint and semantic content fingerprint
- * (ignoring server-stamped `updateTime` / XML-normalization volatility) against intended vs baseline.
+ * Re-reads a UDO after an ambiguous save. Pass the same pre-serialized metadata supplied to
+ * saveUdo when editing a component through its family codec. Only ORCH supports semantic
+ * comparison, and only when the summary distinguishes the edit from its baseline.
  *
  * @public
  */
@@ -299,31 +345,32 @@ export async function reconcileAmbiguousStudioWrite(
   udoType: StudioUdoType,
   omwObjectName: string,
   expectedDoc: OrchestrationDocument,
+  intendedMetaData?: Readonly<Record<string, unknown>>,
 ): Promise<AmbiguousWriteReconciliation> {
   try {
     const single = await readClient.getSingleUdo(udoType, omwObjectName)
     const serverFingerprint = computeSourceFingerprint(single.metaData)
-    const intendedFingerprint = computeSourceFingerprint(
-      serializeOrchestrationMetadata(expectedDoc),
+    if (
+      single.omwObjectName !== omwObjectName ||
+      single.udoType !== udoType ||
+      (expectedDoc.omwObjectName !== '' && expectedDoc.omwObjectName !== omwObjectName)
+    ) {
+      return {
+        status: 'diverged',
+        serverFingerprint,
+        serverLifecycle: single.lifecycle,
+        detail: `Studio returned a different object. Reload ${omwObjectName} before retrying.`,
+      }
+    }
+    const intended = prepareStudioWritePayload(udoType, expectedDoc, intendedMetaData, false)
+    const status = compareStudioWrite(
+      udoType,
+      expectedDoc,
+      intended,
+      single.metaData,
+      serverFingerprint,
     )
-    const serverDoc = parseOrchestrationMetadata(single.metaData, {
-      omwObjectName: single.omwObjectName,
-      name: single.name,
-      description: single.description,
-      productCode: single.productCode,
-      category: single.category,
-      lifecycle: single.lifecycle,
-    })
-    const baselineDoc = parseOrchestrationMetadata(expectedDoc.rawSnapshot, {
-      omwObjectName: expectedDoc.omwObjectName,
-      productCode: expectedDoc.productCode,
-      lifecycle: expectedDoc.lifecycle,
-    })
-    const serverSemantic = computeSemanticDocFingerprint(serverDoc)
-    const intendedSemantic = computeSemanticDocFingerprint(expectedDoc)
-    const baselineSemantic = computeSemanticDocFingerprint(baselineDoc)
-
-    if (serverFingerprint === intendedFingerprint || serverSemantic === intendedSemantic) {
+    if (status === 'committed') {
       return {
         status: 'committed',
         serverFingerprint,
@@ -331,15 +378,12 @@ export async function reconcileAmbiguousStudioWrite(
         detail: `Server already reflects the intended changes (fp:${serverFingerprint}). Do not re-submit.`,
       }
     }
-    if (
-      serverFingerprint === expectedDoc.sourceFingerprint ||
-      serverSemantic === baselineSemantic
-    ) {
+    if (status === 'not_committed') {
       return {
         status: 'not_committed',
         serverFingerprint,
         serverLifecycle: single.lifecycle,
-        detail: `Server still matches the pre-edit snapshot (fp:${serverFingerprint}). It is safe to retry saving.`,
+        detail: `Server still matches the pre-edit snapshot (fp:${serverFingerprint}). Review the changes before retrying.`,
       }
     }
     return {
@@ -545,7 +589,11 @@ function handleStudioWriteResponse(
     typeof parsed['error'] === 'string' &&
     parsed['error'].trim() !== ''
   ) {
-    throw new Error(`Studio write ${path} rejected: ${parsed['error'].trim()}`)
+    const message = `Studio write ${path} rejected: ${parsed['error'].trim()}`
+    if (path.startsWith('/jderest/studio/udo/save/')) {
+      throw new OutcomeUnknownError(message)
+    }
+    throw new Error(message)
   }
   return parsed
 }
@@ -660,6 +708,66 @@ function prepareStudioWritePayload(
     assertValidOrchWireSteps(serialized['steps'], 'steps')
   }
   return serialized
+}
+
+function hasSaveFailure(record: Record<string, unknown>): boolean {
+  const { status } = classifyReply(record)
+  const failure =
+    /\b(?:errors?|fail(?:ed|ure)?|rejected|denied|invalid|unsuccessful|not saved|unable to save|cannot save|could not save)\b/i
+  return (
+    status === 'error' ||
+    status === 'expired' ||
+    status === 'invalid' ||
+    record['success'] === false ||
+    readStr(record, 'errorMessage') !== '' ||
+    failure.test(readStr(record, 'status')) ||
+    failure.test(readStr(record, 'message'))
+  )
+}
+
+function hasSaveAcknowledgement(
+  rec: Record<string, unknown>,
+  active: Record<string, unknown>,
+): boolean {
+  if (hasSaveFailure(rec) || hasSaveFailure(active)) {
+    return false
+  }
+  return (
+    readStr(rec, 'omwObjectName') !== '' ||
+    rec['success'] === true ||
+    /^(?:saved|ok|success)$/i.test(readStr(rec, 'status')) ||
+    Object.values(active).some((value) =>
+      typeof value === 'string' ? value.trim() !== '' : value != null,
+    ) ||
+    isPlainRecord(rec['metaData']) ||
+    readStr(rec, 'metaData') !== ''
+  )
+}
+
+function confirmedSaveId(raw: unknown, udoType: StudioUdoType, doc: OrchestrationDocument): string {
+  const rec = isPlainRecord(raw) ? raw : {}
+  const active = isPlainRecord(rec['activeObject']) ? rec['activeObject'] : {}
+  if (!hasSaveAcknowledgement(rec, active)) {
+    throw new OutcomeUnknownError(
+      `Studio did not confirm the save for "${doc.name}". Check the server before retrying.`,
+    )
+  }
+  const existingId = doc.omwObjectName.trim()
+  const returnedIds = [readStr(rec, 'omwObjectName'), readStr(active, 'omwObjectName')].filter(
+    Boolean,
+  )
+  const savedId = existingId || returnedIds[0]
+  if (returnedIds.some((id) => id !== savedId)) {
+    throw new OutcomeUnknownError(
+      `Studio returned a different object ID while saving "${doc.name}". Check the server catalog before retrying.`,
+    )
+  }
+  if (!savedId) {
+    throw new OutcomeUnknownError(
+      `Studio save for new ${udoType} "${doc.name}" returned no omwObjectName. Inspect the server catalog before retrying to avoid duplicate objects.`,
+    )
+  }
+  return savedId
 }
 
 function parseSingleNoteItem(item: Record<string, unknown>, index: number): StudioUdoNote {
@@ -928,15 +1036,7 @@ export function createStudioWriteClient(options: StudioWriteClientOptions): Stud
         tokenProjectName: saveOptions?.tokenProjectName ?? '',
         metaData: JSON.stringify(serialized),
       })
-      const rec = isPlainRecord(raw) ? raw : {}
-      const active = isPlainRecord(rec['activeObject']) ? rec['activeObject'] : rec
-      const returnedId = readStr(active, 'omwObjectName')
-      const savedId = returnedId || doc.omwObjectName.trim()
-      if (savedId === '') {
-        throw new OutcomeUnknownError(
-          `Studio save for new ${udoType} "${doc.name}" returned no omwObjectName. Inspect the server catalog before retrying to avoid duplicate objects.`,
-        )
-      }
+      const savedId = confirmedSaveId(raw, udoType, doc)
       return {
         omwObjectName: savedId,
         lifecycle: doc.lifecycle === 'unknown' ? 'personal' : doc.lifecycle,

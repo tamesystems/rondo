@@ -478,6 +478,9 @@ export interface FormRequestStepModel {
 export function fromNativeStepDiscriminator(rawType: string, rawSubType?: string): OrchestrationStepType;
 
 // @public
+export function getStepKindSpec(stepType: OrchestrationStepType): StepKindSpec | undefined;
+
+// @public
 export interface GoldenExecutionTrace {
     // (undocumented)
     readonly capturedAt: string;
@@ -665,6 +668,9 @@ export interface NativeStepDiscriminator {
     // (undocumented)
     readonly type: string;
 }
+
+// @public
+export type NativeWireStepType = "ServiceRequest" | "Rule" | "CrossReference" | "WhiteList" | "Orchestration" | "Notification" | "LogicExtension" | "Pause";
 
 // @public
 export function normalizeLifecycleState(groupOrStatus: string | number | undefined): UdoLifecycleState;
@@ -1034,6 +1040,30 @@ export function serializeOrchestrationMetadata(doc: OrchestrationDocument): Reco
 
 // @public
 export function serializeStudioComponentMetadata(doc: ComponentCodecDocument): Record<string, unknown>;
+
+// @public
+export type ServiceRequestWireSubType = Exclude<StudioUdoSubtype, "CONNECTION" | "RULE" | "WORKFLOW">;
+
+// @public
+export const STEP_KIND_TABLE: readonly StepKindSpec[];
+
+// @public
+export interface StepKindSpec {
+    // (undocumented)
+    readonly aliases: readonly string[];
+    // (undocumented)
+    readonly componentId: StudioComponentId | undefined;
+    // (undocumented)
+    readonly insertable: boolean;
+    // (undocumented)
+    readonly irType: Exclude<OrchestrationStepType, "Unknown">;
+    // (undocumented)
+    readonly requiresResolution: boolean;
+    // (undocumented)
+    readonly subType?: ServiceRequestWireSubType | undefined;
+    // (undocumented)
+    readonly wireType: NativeWireStepType;
+}
 
 // @public
 export interface StepTransformation {
