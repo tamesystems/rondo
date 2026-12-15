@@ -208,7 +208,7 @@ Consensus structural rewrites prioritized ahead of Phase 4 expansion after compl
   - [x] **R11.3** R9 #29: `rawResponse` shows "unavailable" for a missing value on web and native. Fixed via shared `resolveRawResponseViewModel`; regression tests in `packages/rondo-stacks/src/r11-3-raw-response.test.tsx` and `packages/rondo-ui-native/src/r11-3-raw-response.test.tsx`.
   - [ ] **R11.4–R11.5** Step timing records; slow-gate alert that opens an issue and never fails a PR.
   - [ ] **R11.6** One reference walk (`walkStackBlocks`) feeds lineage; nested reads/writes all found.
-  - [ ] **R11.7** One exhaustive Studio block catalog (adds Tabs to the picker).
+  - [x] **R11.7** One exhaustive Studio block catalog (adds Tabs to the picker). Evidence: `studio/block-catalog.test.tsx` covers every kind offered or hidden with a reason, real picker insertion of Tabs, and catalog-label parity across outline, inspector, palette, flow map, split child summaries, mini-preview choices, and location labels; plain labels live in `packages/rondo-stacks/src/block-labels.ts` via `core.ts`.
   - [ ] **R11.8** Conformance cases for every block kind on web and native.
   - [ ] **R11.9–R11.11** Shared validators, leaf-definition path piloted with `banner`, `pnpm block <kind>`.
   - [ ] **R11.12** Experiment: add `progress` both ways; stop rule in the plan.

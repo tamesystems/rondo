@@ -20,6 +20,8 @@ import {
   density,
 } from '@tamesystems/rondo-ui'
 
+import { blockCatalogLabel } from './block-catalog.ts'
+
 export interface FlowEdge {
   readonly kind: 'card' | 'drawer' | 'query' | 'mutation' | 'e1App'
   readonly triggerLabel: string
@@ -37,23 +39,6 @@ export interface FlowCardNode {
   readonly autoLoadLabels: readonly string[]
   readonly blockSummary: readonly string[]
   readonly edges: readonly FlowEdge[]
-}
-
-const BLOCK_CHIP_LABELS: Record<StackBlock['kind'], string> = {
-  section: 'Section',
-  split: 'Two columns',
-  tabs: 'Tabs',
-  form: 'Form',
-  table: 'Table',
-  facts: 'Facts',
-  metrics: 'Summary Metrics',
-  banner: 'Banner',
-  actions: 'Actions',
-  rawResponse: 'Reply',
-  fileUpload: 'Upload',
-  chart: 'Chart',
-  attachments: 'Attachments',
-  decisionBar: 'Approval',
 }
 
 function pushSingleStepEdge(
@@ -175,7 +160,7 @@ function collectCardBlockEdges(
 ): void {
   for (const block of blocks) {
     if (block.kind !== 'section') {
-      summary.push(BLOCK_CHIP_LABELS[block.kind])
+      summary.push(blockCatalogLabel(block.kind, 'short'))
     }
     if (block.kind === 'form') {
       collectButtonListEdges(spec, cardId, block.id, block.actions, out)

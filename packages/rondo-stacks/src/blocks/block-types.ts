@@ -209,26 +209,7 @@ export function isVisible(
   return block.visible === undefined ? true : evaluatePredicate(block.visible, ctx)
 }
 
-const BLOCK_KIND_LABELS: Record<StackBlock['kind'], string> = {
-  banner: 'Banner',
-  section: 'Section',
-  split: 'Split pane',
-  tabs: 'Tabs',
-  form: 'Form',
-  facts: 'Facts',
-  metrics: 'Metrics',
-  table: 'Table',
-  actions: 'Actions',
-  rawResponse: 'Reply details',
-  fileUpload: 'File upload',
-  chart: 'Chart',
-  attachments: 'Attachments',
-  decisionBar: 'Approval decision',
-}
-
-export function blockKindLabel(kind: StackBlock['kind']): string {
-  return BLOCK_KIND_LABELS[kind]
-}
+export { blockKindLabel } from '../block-labels.ts'
 
 export const SAMPLE_COLUMN_MATCHERS: readonly (readonly [RegExp, readonly [string, string]])[] = [
   [/otot|total|amount|price|cost/, ['14,850.00', '8,420.50']],

@@ -17,6 +17,8 @@ import {
   typeScale,
 } from '@tamesystems/rondo-ui'
 
+import { BLOCK_CATALOG, blockLabel } from './block-catalog.ts'
+
 export interface StudioOutlineRailProps {
   readonly spec: StackSpec
   readonly activeCard: StackCard
@@ -36,53 +38,6 @@ export interface StudioOutlineRailProps {
 
 function isSameSelection(a: StackSelection, b: StackSelection): boolean {
   return JSON.stringify(a) === JSON.stringify(b)
-}
-
-function bannerLabel(block: Extract<StackBlock, { kind: 'banner' }>): string {
-  return typeof block.title === 'string' && block.title.trim() !== ''
-    ? block.title
-    : 'Notice Banner'
-}
-
-const BLOCK_LABEL_BY_KIND: {
-  readonly [K in StackBlock['kind']]: (block: Extract<StackBlock, { kind: K }>) => string
-} = {
-  section: (b) => b.title,
-  split: (b) => `Two columns (${b.left.length}:${b.right.length})`,
-  tabs: (b) => `Tabs (${b.tabs.length})`,
-  table: (b) => b.title,
-  chart: (b) => b.title,
-  attachments: (b) => b.title,
-  fileUpload: (b) => b.title,
-  form: (b) => `Form (${b.fields.length})`,
-  facts: (b) => b.title ?? 'Facts',
-  metrics: (b) => b.title ?? 'Summary Metrics',
-  banner: (b) => bannerLabel(b),
-  actions: (b) => `Actions (${b.buttons.length})`,
-  rawResponse: (b) => b.label,
-  decisionBar: (b) => b.title ?? `Approval (${b.policyId})`,
-}
-
-const BLOCK_ICON_BY_KIND: Readonly<Record<StackBlock['kind'], IconName>> = {
-  section: 'layout',
-  split: 'layout',
-  tabs: 'layout',
-  table: 'list',
-  chart: 'activity',
-  attachments: 'file',
-  fileUpload: 'upload',
-  form: 'sliders',
-  facts: 'info',
-  metrics: 'activity',
-  banner: 'alert',
-  actions: 'play',
-  rawResponse: 'code',
-  decisionBar: 'checkCircle',
-}
-
-function blockLabel(block: StackBlock): string {
-  const resolver = BLOCK_LABEL_BY_KIND[block.kind] as (b: StackBlock) => string
-  return resolver(block)
 }
 
 function OutlineItem(options: {
@@ -135,8 +90,8 @@ function renderBlockTree(
     nodes.push(
       OutlineItem({
         key: `b-${block.id}`,
-        label: blockLabel(block),
-        icon: BLOCK_ICON_BY_KIND[block.kind],
+        label: blockLabel(block, { counts: true }),
+        icon: BLOCK_CATALOG[block.kind].icon,
         indent: depth,
         selected: isSameSelection(selection, blockSel),
         onPress: () => onSelect(blockSel),

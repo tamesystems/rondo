@@ -40,6 +40,8 @@ import {
   type StackLifecycleActions,
 } from './InspectorParts.tsx'
 
+import { blockCatalogLabel, blockLabel } from './block-catalog.ts'
+
 export interface StudioInspectorProps {
   readonly spec: StackSpec
   readonly activeCardId: string
@@ -86,57 +88,6 @@ function findCard(spec: StackSpec, cardId: string): StackCard | undefined {
   return spec.cards.find((card) => card.id === cardId)
 }
 
-const BLOCK_TYPE_BADGES: Record<StackBlock['kind'], string> = {
-  section: 'Section',
-  split: 'Split pane',
-  tabs: 'Tabs',
-  form: 'Form',
-  table: 'Table',
-  facts: 'Facts',
-  metrics: 'Metrics',
-  banner: 'Banner',
-  actions: 'Actions',
-  rawResponse: 'Reply details',
-  chart: 'Chart',
-  attachments: 'Attachments',
-  fileUpload: 'File upload',
-  decisionBar: 'Approval decision',
-}
-
-function blockTypeBadge(block: StackBlock): string {
-  return BLOCK_TYPE_BADGES[block.kind]
-}
-
-function bannerHeading(block: Extract<StackBlock, { kind: 'banner' }>): string {
-  return typeof block.title === 'string' && block.title.trim() !== ''
-    ? block.title
-    : 'Notice banner'
-}
-
-const BLOCK_HEADING_BY_KIND: {
-  readonly [K in StackBlock['kind']]: (block: Extract<StackBlock, { kind: K }>) => string
-} = {
-  section: (b) => b.title,
-  split: () => 'Two columns',
-  tabs: (b) => `Tabs (${b.tabs.length})`,
-  table: (b) => b.title,
-  chart: (b) => b.title,
-  attachments: (b) => b.title,
-  fileUpload: (b) => b.title,
-  facts: (b) => b.title ?? 'Facts',
-  metrics: (b) => b.title ?? 'Summary Metrics',
-  form: () => 'Form',
-  banner: (b) => bannerHeading(b),
-  actions: () => 'Action bar',
-  rawResponse: (b) => b.label,
-  decisionBar: (b) => b.title ?? `Approval (${b.policyId})`,
-}
-
-function blockHeading(block: StackBlock): string {
-  const resolver = BLOCK_HEADING_BY_KIND[block.kind] as (b: StackBlock) => string
-  return resolver(block)
-}
-
 function resolveField(
   card: StackCard,
   formId: string,
@@ -171,11 +122,11 @@ function resolveAction(
   const block = findBlockRecursive(card.blocks, blockId)
   if (block?.kind === 'form') {
     const button = block.actions.find((item) => item.id === buttonId)
-    return button ? { parentLabel: 'Form', button } : undefined
+    return button ? { parentLabel: blockCatalogLabel('form'), button } : undefined
   }
   if (block?.kind === 'actions') {
     const button = block.buttons.find((item) => item.id === buttonId)
-    return button ? { parentLabel: 'Action bar', button } : undefined
+    return button ? { parentLabel: blockCatalogLabel('actions'), button } : undefined
   }
   return undefined
 }
@@ -386,8 +337,8 @@ function resolveNestedSelection(
       return undefined
     }
     return {
-      title: blockHeading(block),
-      badge: blockTypeBadge(block),
+      title: blockLabel(block),
+      badge: blockCatalogLabel(block.kind),
       hasAdvanced: true,
       ruleCount: countRules(block),
       parent: { label: card.title, selection: { kind: 'card', cardId: card.id } },
@@ -406,7 +357,7 @@ function resolveNestedSelection(
       hasAdvanced: true,
       ruleCount: countRules(found.field),
       parent: {
-        label: 'Form',
+        label: blockCatalogLabel('form'),
         selection: { kind: 'block', cardId: card.id, blockId: selection.formId },
       },
       actions: buildFieldActions(card.id, selection.formId, found.field, env),

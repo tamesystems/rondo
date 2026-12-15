@@ -1,8 +1,9 @@
 import { css, type Handle, type RemixNode } from 'remix/component'
 
-import { assertNever } from '@tamesystems/rondo-host'
 import type { StackBlock } from '@tamesystems/rondo-stacks'
 import { color, elevation, typeScale } from '@tamesystems/rondo-ui'
+
+import { BLOCK_CATALOG, type BlockPreviewKind } from './block-catalog.ts'
 
 type BlockKind = StackBlock['kind']
 type Styles = Parameters<typeof css>[0]
@@ -583,10 +584,6 @@ function rawResponsePreview(): RemixNode {
   ])
 }
 
-type InputKind = Extract<BlockKind, 'form' | 'actions' | 'fileUpload' | 'decisionBar'>
-type DataKind = Extract<BlockKind, 'table' | 'metrics' | 'chart' | 'facts' | 'attachments'>
-type LayoutKind = Extract<BlockKind, 'section' | 'split' | 'tabs' | 'banner' | 'rawResponse'>
-
 function decisionBarPreview(): RemixNode {
   return (
     <span mix={decisionRow}>
@@ -597,80 +594,20 @@ function decisionBarPreview(): RemixNode {
   )
 }
 
-function renderInputMini(kind: InputKind): RemixNode {
-  switch (kind) {
-    case 'form':
-      return formPreview()
-    case 'actions':
-      return actionsPreview()
-    case 'fileUpload':
-      return fileUploadPreview()
-    case 'decisionBar':
-      return decisionBarPreview()
-    default:
-      return assertNever(kind)
-  }
-}
-
-function renderDataMini(kind: DataKind): RemixNode {
-  switch (kind) {
-    case 'table':
-      return tablePreview()
-    case 'metrics':
-      return metricsPreview()
-    case 'chart':
-      return chartPreview()
-    case 'facts':
-      return factsPreview()
-    case 'attachments':
-      return attachmentsPreview()
-    default:
-      return assertNever(kind)
-  }
-}
-
-function renderLayoutMini(kind: LayoutKind): RemixNode {
-  switch (kind) {
-    case 'section':
-      return sectionPreview()
-    case 'split':
-    case 'tabs':
-      return splitPreview()
-    case 'banner':
-      return bannerPreview()
-    case 'rawResponse':
-      return rawResponsePreview()
-    default:
-      return assertNever(kind)
-  }
-}
-
-function isInputKind(kind: BlockKind): kind is InputKind {
-  return kind === 'form' || kind === 'actions' || kind === 'fileUpload' || kind === 'decisionBar'
-}
-
-function isLayoutKind(kind: Exclude<BlockKind, InputKind>): kind is LayoutKind {
-  return (
-    kind === 'section' ||
-    kind === 'split' ||
-    kind === 'tabs' ||
-    kind === 'banner' ||
-    kind === 'rawResponse'
-  )
-}
-
-/**
- * One exhaustive switch per picker category keeps each within the complexity limit. A new block
- * kind fails to compile here until one of the three switches handles it.
- */
-function renderMini(kind: BlockKind): RemixNode {
-  if (isInputKind(kind)) {
-    return renderInputMini(kind)
-  }
-  if (isLayoutKind(kind)) {
-    return renderLayoutMini(kind)
-  }
-  return renderDataMini(kind)
+const BLOCK_PREVIEW_RENDERERS: Readonly<Record<BlockPreviewKind, () => RemixNode>> = {
+  form: formPreview,
+  actions: actionsPreview,
+  fileUpload: fileUploadPreview,
+  decisionBar: decisionBarPreview,
+  table: tablePreview,
+  metrics: metricsPreview,
+  chart: chartPreview,
+  facts: factsPreview,
+  attachments: attachmentsPreview,
+  section: sectionPreview,
+  split: splitPreview,
+  banner: bannerPreview,
+  rawResponse: rawResponsePreview,
 }
 
 /**
@@ -678,11 +615,14 @@ function renderMini(kind: BlockKind): RemixNode {
  * the pointer. It animates when an ancestor carrying `blockMiniTrigger` is hovered or focused.
  */
 export function BlockMiniPreview(handle: Handle<BlockMiniPreviewProps>) {
-  return () => (
-    <span aria-hidden="true" data-mini-stage={handle.props.kind} mix={stage}>
-      {renderMini(handle.props.kind)}
-    </span>
-  )
+  return () => {
+    const preview = BLOCK_CATALOG[handle.props.kind].preview
+    return (
+      <span aria-hidden="true" data-mini-stage={handle.props.kind} mix={stage}>
+        {BLOCK_PREVIEW_RENDERERS[preview]()}
+      </span>
+    )
+  }
 }
 
 const stage = css({

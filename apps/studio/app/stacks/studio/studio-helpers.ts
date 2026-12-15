@@ -18,117 +18,8 @@ import {
   type StackSelection,
   type StackSpec,
 } from '@tamesystems/rondo-stacks'
-import type { IconName } from '@tamesystems/rondo-ui'
 
-export type BlockCategory = 'Inputs & Actions' | 'Data & Visuals' | 'Layout & Helpers'
-
-export interface BlockTemplateOption {
-  readonly kind: StackBlock['kind']
-  readonly label: string
-  readonly category: BlockCategory
-  readonly icon: IconName
-  readonly description: string
-}
-
-export const BLOCK_CATEGORIES: readonly BlockCategory[] = [
-  'Inputs & Actions',
-  'Data & Visuals',
-  'Layout & Helpers',
-]
-
-export const BLOCK_TEMPLATES: readonly BlockTemplateOption[] = [
-  {
-    kind: 'form',
-    label: 'Form',
-    category: 'Inputs & Actions',
-    icon: 'pencil',
-    description: 'Inputs, dropdowns, dates, and action buttons',
-  },
-  {
-    kind: 'actions',
-    label: 'Action Bar',
-    category: 'Inputs & Actions',
-    icon: 'play',
-    description: 'Row of buttons for JD Edwards calls or navigation',
-  },
-  {
-    kind: 'fileUpload',
-    label: 'CSV / Excel Upload',
-    category: 'Inputs & Actions',
-    icon: 'upload',
-    description: 'Load spreadsheet rows into a table for review or batch run',
-  },
-  {
-    kind: 'decisionBar',
-    label: 'Approval Decision Bar',
-    category: 'Inputs & Actions',
-    icon: 'check',
-    description: 'Tiered role-gated Approve / Reject bar with SLA countdown and audit notes',
-  },
-  {
-    kind: 'table',
-    label: 'Data Table',
-    category: 'Data & Visuals',
-    icon: 'rows',
-    description: 'Sortable rows, filter pills, status badges, and row actions',
-  },
-  {
-    kind: 'metrics',
-    label: 'Summary Metrics',
-    category: 'Data & Visuals',
-    icon: 'hash',
-    description: 'KPI totals, counts, and averages computed from a table',
-  },
-  {
-    kind: 'chart',
-    label: 'Summary Chart',
-    category: 'Data & Visuals',
-    icon: 'activity',
-    description: 'Bar chart summarizing counts or totals from a table',
-  },
-  {
-    kind: 'facts',
-    label: 'Facts',
-    category: 'Data & Visuals',
-    icon: 'list',
-    description: 'Key-value detail grid for one selected record',
-  },
-  {
-    kind: 'attachments',
-    label: 'Notes & Attachments',
-    category: 'Data & Visuals',
-    icon: 'link',
-    description: 'View and add JD Edwards Media Object notes and links',
-  },
-  {
-    kind: 'section',
-    label: 'Section',
-    category: 'Layout & Helpers',
-    icon: 'layout',
-    description: 'Group related blocks under a numbered step or heading',
-  },
-  {
-    kind: 'split',
-    label: 'Two Columns',
-    category: 'Layout & Helpers',
-    icon: 'columns',
-    description: 'Main list on the left with a sticky detail pane on the right',
-  },
-  {
-    kind: 'banner',
-    label: 'Notice Banner',
-    category: 'Layout & Helpers',
-    icon: 'info',
-    description: 'Info, warning, or confirmation callout for operators',
-  },
-  {
-    kind: 'rawResponse',
-    label: 'Reply Details',
-    category: 'Layout & Helpers',
-    icon: 'code',
-    description: 'Expandable JD Edwards reply for troubleshooting',
-  },
-]
+import { blockCatalogLabel, blockLabel } from './block-catalog.ts'
 
 export function collectBlockIds(blocks: readonly StackBlock[]): string[] {
   const ids: string[] = []
@@ -442,30 +333,6 @@ function resolveDotLocation(spec: StackSpec, location: string): ResolvedDotTarge
   return { card, block: walked.block, ...findLeafOnBlock(walked.block, walked.rest) }
 }
 
-const BLOCK_LOCATION_LABEL: {
-  readonly [K in StackBlock['kind']]: (block: Extract<StackBlock, { kind: K }>) => string
-} = {
-  section: (b) => b.title || 'Section',
-  split: () => 'Two columns',
-  tabs: (b) => `Tabs (${b.tabs.length})`,
-  table: (b) => b.title || 'Data Table',
-  chart: (b) => b.title || 'Summary Chart',
-  attachments: (b) => b.title || 'Attachments',
-  fileUpload: (b) => b.title || 'File Upload',
-  facts: (b) => b.title ?? 'Facts',
-  metrics: (b) => b.title ?? 'Summary Metrics',
-  form: () => 'Form',
-  banner: () => 'Notice Banner',
-  actions: () => 'Action Bar',
-  rawResponse: (b) => b.label || 'Reply Details',
-  decisionBar: (b) => b.title || 'Approval Decision',
-}
-
-function blockLocationLabel(block: StackBlock): string {
-  const resolver = BLOCK_LOCATION_LABEL[block.kind] as (b: StackBlock) => string
-  return resolver(block)
-}
-
 const STATIC_LOCATION_LABELS: Readonly<Record<string, string>> = {
   'meta.docUrl': 'Stack settings · Help documentation URL',
   'meta.emailBinding': 'Stack settings · Email summary',
@@ -475,7 +342,7 @@ const STATIC_LOCATION_LABELS: Readonly<Record<string, string>> = {
 function formatResolvedTarget(resolved: ResolvedDotTarget): string {
   const parts = [resolved.card.title]
   if (resolved.block) {
-    parts.push(blockLocationLabel(resolved.block))
+    parts.push(blockLabel(resolved.block))
   }
   const leaf = resolved.buttonLabel ?? resolved.fieldLabel ?? resolved.detail
   if (leaf) {
@@ -1301,9 +1168,9 @@ function buttonReferencesStateKey(btn: ActionButtonSpec, stateKey: string): bool
 }
 
 function blockUsageTitle(block: StackBlock): string {
-  const raw =
-    'title' in block && typeof block.title === 'string' && block.title ? block.title : block.kind
-  return `${block.kind[0]?.toUpperCase() ?? ''}${block.kind.slice(1)} · ${raw}`
+  const label = blockCatalogLabel(block.kind)
+  const name = blockLabel(block)
+  return name === label ? label : `${label} · ${name}`
 }
 
 function collectStateKeyBlockUsages(

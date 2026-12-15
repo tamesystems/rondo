@@ -50,6 +50,8 @@ import {
   typeScale,
 } from '@tamesystems/rondo-ui'
 
+import { blockLabel } from './block-catalog.ts'
+
 import {
   collectKnownStateKeys,
   renderActionStepsEditor,
@@ -493,28 +495,8 @@ export function renderStackMetaInspector(env: InspectorEnv) {
   )
 }
 
-const CARD_BLOCK_SUMMARY: {
-  readonly [K in StackBlock['kind']]: (block: Extract<StackBlock, { kind: K }>) => string
-} = {
-  section: (b) => b.title,
-  split: (b) => `Two columns (${b.left.length}:${b.right.length})`,
-  tabs: (b) => `Tabs (${b.tabs.length})`,
-  table: (b) => b.title,
-  chart: (b) => b.title,
-  attachments: (b) => b.title,
-  fileUpload: (b) => b.title,
-  facts: (b) => b.title ?? 'Facts',
-  metrics: (b) => b.title ?? 'Summary Metrics',
-  form: (b) => `Form (${b.fields.length} fields)`,
-  banner: () => 'Notice banner',
-  actions: (b) => `Actions (${b.buttons.length})`,
-  rawResponse: (b) => b.label,
-  decisionBar: (b) => b.title ?? `Approval (${b.policyId})`,
-}
-
 function cardBlockSummary(block: StackBlock): string {
-  const resolver = CARD_BLOCK_SUMMARY[block.kind] as (b: StackBlock) => string
-  return resolver(block)
+  return blockLabel(block, { counts: true })
 }
 
 type CallStep = Extract<StackAction, { type: 'callOrchestration' }>

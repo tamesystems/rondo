@@ -1,12 +1,18 @@
 // @vitest-environment happy-dom
-import { createRoot } from 'remix/component'
+import { createRoot, type RemixNode } from 'remix/component'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import { createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
 import { STACK_BLOCK_KINDS, type StackBlock, type StackSpec } from '@tamesystems/rondo-stacks'
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
 
-import { BLOCK_CATALOG, BLOCK_PICKER_OPTIONS } from './block-catalog.ts'
+import { BLOCK_CATALOG, BLOCK_PICKER_OPTIONS, blockCatalogLabel } from './block-catalog.ts'
+import { BlockMiniPreview } from './BlockMiniPreview.tsx'
+import { collectCommandPaletteItems } from './CommandPaletteModal.tsx'
+import { extractCardFlowGraph } from './FlowMapView.tsx'
+import { createStarterBlock, humanizeFindingLocation } from './studio-helpers.ts'
+import { StudioInspector } from './StudioInspector.tsx'
+import { StudioOutlineRail } from './StudioOutlineRail.tsx'
 import { VisualStudio } from './VisualStudio.tsx'
 
 // happy-dom can't parse `@layer` rules Remix inserts for `css()`; styles aren't under test here.
@@ -52,6 +58,42 @@ function clickTextButton(container: HTMLElement, text: string): void {
     throw new Error(`Button containing "${text}" not found`)
   }
   button.click()
+}
+
+function blankLabelBlock(kind: StackBlock['kind']): StackBlock {
+  const starter = structuredClone(createStarterBlock(kind, []))
+  const record = starter as unknown as Record<string, unknown>
+  if ('title' in record) {
+    record.title = ''
+  }
+  if (kind === 'rawResponse') {
+    record.label = ''
+  }
+  record['id'] = `blk-${kind}`
+  return starter
+}
+
+function specWithBlocks(blocks: readonly StackBlock[]): StackSpec {
+  return {
+    version: 1,
+    meta: { id: 'catalog-parity', title: 'Catalog Parity' },
+    initialCard: 'main',
+    initialState: {},
+    orchestrations: {},
+    cards: [{ id: 'main', title: 'Main', blocks: [...blocks] }],
+  }
+}
+
+function renderInIsolation(node: RemixNode): {
+  readonly container: HTMLDivElement
+  readonly root: ReturnType<typeof createRoot>
+} {
+  const container = document.createElement('div')
+  document.body.append(container)
+  const localRoot = createRoot(container)
+  localRoot.render(node)
+  localRoot.flush()
+  return { container, root: localRoot }
 }
 
 let host: HTMLDivElement | undefined
@@ -100,6 +142,126 @@ describe('R11.7 Studio block catalog', () => {
     }
     const tabKinds: readonly StackBlock['kind'][] = ['tabs']
     expect(tabKinds.every((kind) => offeredKinds.has(kind))).toBe(true)
+  })
+
+  it('has one catalog label and icon per kind used by outline, inspector, palette, flow map, and location labels', () => {
+    const blocks = STACK_BLOCK_KINDS.map(blankLabelBlock)
+    const spec = specWithBlocks(blocks)
+    const card = spec.cards[0]!
+
+    const outline = renderInIsolation(
+      <StudioOutlineRail
+        spec={spec}
+        activeCard={card}
+        selection={{ kind: 'card', cardId: 'main' }}
+        onSelect={() => {}}
+        onSelectCard={() => {}}
+        onAddOrchestration={() => {}}
+        onAddScript={() => {}}
+        onOpenAiPrompt={() => {}}
+        onOpenPatchPreview={() => {}}
+        onOpenSnapshots={() => {}}
+        onOpenPublish={() => {}}
+      />,
+    )
+    const paletteItems = collectCommandPaletteItems(spec)
+    const flow = extractCardFlowGraph(spec)[0]!
+
+    for (const block of blocks) {
+      const entry = BLOCK_CATALOG[block.kind]
+      expect(outline.container.textContent).toContain(entry.label)
+
+      const paletteItem = paletteItems.find((item) => item.id === `block:main:${block.id}`)
+      expect(paletteItem).toBeDefined()
+      expect(paletteItem?.label).toContain(entry.label)
+      expect(paletteItem?.detail).toContain(entry.label)
+      expect(paletteItem?.icon).toBe(entry.icon)
+
+      if (block.kind !== 'section') {
+        expect(flow.blockSummary).toContain(blockCatalogLabel(block.kind, 'short'))
+      }
+
+      expect(humanizeFindingLocation(spec, `cards.main.${block.id}`)).toContain(entry.label)
+    }
+    outline.root.dispose()
+    outline.container.remove()
+
+    for (const block of blocks) {
+      const entry = BLOCK_CATALOG[block.kind]
+      const singleSpec = specWithBlocks([block])
+      const inspector = renderInIsolation(
+        <StudioInspector
+          spec={singleSpec}
+          activeCardId="main"
+          selection={{ kind: 'block', cardId: 'main', blockId: block.id }}
+          onPatch={() => {}}
+          onSelect={() => {}}
+        />,
+      )
+      expect(inspector.container.textContent).toContain(entry.label)
+      inspector.root.dispose()
+      inspector.container.remove()
+
+      const cardInspector = renderInIsolation(
+        <StudioInspector
+          spec={singleSpec}
+          activeCardId="main"
+          selection={{ kind: 'card', cardId: 'main' }}
+          onPatch={() => {}}
+          onSelect={() => {}}
+        />,
+      )
+      expect(cardInspector.container.textContent).toContain(entry.label)
+      cardInspector.root.dispose()
+      cardInspector.container.remove()
+    }
+  })
+
+  it('renders the catalog mini-preview choice for every kind, with Tabs sharing the split preview', () => {
+    for (const kind of STACK_BLOCK_KINDS) {
+      const rendered = renderInIsolation(<BlockMiniPreview kind={kind} />)
+      const stage = rendered.container.querySelector(`[data-mini-stage="${kind}"]`)
+      expect(stage).not.toBeNull()
+      expect(stage?.innerHTML.length ?? 0).toBeGreaterThan(0)
+      rendered.root.dispose()
+      rendered.container.remove()
+    }
+    const split = renderInIsolation(<BlockMiniPreview kind="split" />)
+    const tabs = renderInIsolation(<BlockMiniPreview kind="tabs" />)
+    expect(BLOCK_CATALOG.tabs.preview).toBe(BLOCK_CATALOG.split.preview)
+    expect(tabs.container.querySelector('[data-mini-stage]')?.innerHTML).toBe(
+      split.container.querySelector('[data-mini-stage]')?.innerHTML,
+    )
+    split.root.dispose()
+    split.container.remove()
+    tabs.root.dispose()
+    tabs.container.remove()
+  })
+
+  it('shows catalog labels for split pane child summaries in advanced editors', () => {
+    const blocks = STACK_BLOCK_KINDS.map(blankLabelBlock)
+    const splitBlock: StackBlock = {
+      kind: 'split',
+      id: 'blk-split-host',
+      ratio: 'equal',
+      left: blocks,
+      right: [],
+    }
+    const spec = specWithBlocks([splitBlock])
+    const inspector = renderInIsolation(
+      <StudioInspector
+        spec={spec}
+        activeCardId="main"
+        selection={{ kind: 'block', cardId: 'main', blockId: splitBlock.id }}
+        onPatch={() => {}}
+        onSelect={() => {}}
+      />,
+    )
+    for (const block of blocks) {
+      expect(inspector.container.textContent).toContain(BLOCK_CATALOG[block.kind].label)
+    }
+    inspector.root.dispose()
+    inspector.container.remove()
   })
 
   it('inserts Tabs through the real Add a block picker UI', () => {

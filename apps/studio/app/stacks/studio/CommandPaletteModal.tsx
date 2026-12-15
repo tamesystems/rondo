@@ -22,6 +22,8 @@ import {
 } from '@tamesystems/rondo-ui'
 import { plural } from '@tamesystems/rondo-ui/format'
 
+import { BLOCK_CATALOG, blockCatalogLabel, blockLabel } from './block-catalog.ts'
+
 // Fuzzy quick-jump command palette (`⌘K` / `Ctrl+K`) across cards, blocks, fields,
 // orchestrations, scripts, and Studio tools.
 
@@ -55,52 +57,6 @@ export interface CommandPaletteModalProps {
   readonly onClose: () => void
 }
 
-function fallbackBlockLabel(block: StackBlock): string {
-  if (block.kind === 'form') {
-    return `Form (${block.fields.length})`
-  }
-  if (block.kind === 'actions') {
-    return `Buttons (${block.buttons.length})`
-  }
-  if (block.kind === 'rawResponse') {
-    return block.label || 'Reply Details'
-  }
-  if (block.kind === 'metrics') {
-    return `Summary Metrics (${block.items.length})`
-  }
-  if (block.kind === 'facts') {
-    return `Facts (${block.items.length})`
-  }
-  if (block.kind === 'split') {
-    return `Two Columns (${block.left.length}:${block.right.length})`
-  }
-  return block.kind === 'banner' ? 'Notice Banner' : block.id
-}
-
-function blockLabel(block: StackBlock): string {
-  if ('title' in block && typeof block.title === 'string' && block.title.trim() !== '') {
-    return block.title
-  }
-  return fallbackBlockLabel(block)
-}
-
-const BLOCK_KIND_FRIENDLY: Record<StackBlock['kind'], string> = {
-  section: 'Section',
-  split: 'Two Columns',
-  tabs: 'Tabs',
-  form: 'Form',
-  table: 'Data Table',
-  facts: 'Facts',
-  metrics: 'Summary Metrics',
-  banner: 'Notice Banner',
-  actions: 'Action Bar',
-  rawResponse: 'Reply Details',
-  fileUpload: 'Spreadsheet Upload',
-  chart: 'Summary Chart',
-  attachments: 'Notes & Attachments',
-  decisionBar: 'Approval Bar',
-}
-
 function collectBlocksForPalette(
   cardId: string,
   cardTitle: string,
@@ -111,9 +67,9 @@ function collectBlocksForPalette(
     out.push({
       id: `block:${cardId}:${block.id}`,
       category: 'Block',
-      label: blockLabel(block),
-      detail: `${cardTitle} · ${BLOCK_KIND_FRIENDLY[block.kind]}`,
-      icon: block.kind === 'table' ? 'rows' : 'layout',
+      label: blockLabel(block, { counts: true }),
+      detail: `${cardTitle} · ${blockCatalogLabel(block.kind)}`,
+      icon: BLOCK_CATALOG[block.kind].icon,
       selection: { kind: 'block', cardId, blockId: block.id },
     })
     if (block.kind === 'form') {

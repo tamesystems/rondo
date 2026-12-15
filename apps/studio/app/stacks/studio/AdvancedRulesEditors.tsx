@@ -23,6 +23,8 @@ import {
   typeScale,
 } from '@tamesystems/rondo-ui'
 
+import { blockCatalogLabel, blockLabel } from './block-catalog.ts'
+
 import {
   collectKnownStateKeys,
   formatInputBinding,
@@ -263,34 +265,11 @@ export function renderTableRowButtonsEditor(options: {
   )
 }
 
-const CHILD_SUMMARY_BY_KIND: {
-  readonly [K in StackBlock['kind']]: (block: Extract<StackBlock, { kind: K }>) => {
-    readonly title: string
-    readonly kind: string
-  }
-} = {
-  table: (b) => ({ title: b.title || 'Data Table', kind: 'Table' }),
-  facts: (b) => ({ title: b.title ?? 'Facts', kind: 'Facts' }),
-  chart: (b) => ({ title: b.title || 'Summary Chart', kind: 'Chart' }),
-  attachments: (b) => ({ title: b.title || 'Notes & Attachments', kind: 'Attachments' }),
-  section: (b) => ({ title: b.title || 'Section', kind: 'Section' }),
-  form: (b) => ({ title: `Form (${b.fields.length})`, kind: 'Form' }),
-  metrics: (b) => ({ title: b.title ?? 'Summary Metrics', kind: 'Metrics' }),
-  fileUpload: (b) => ({ title: b.title || 'File Upload', kind: 'Upload' }),
-  banner: () => ({ title: 'Notice Banner', kind: 'Banner' }),
-  actions: (b) => ({ title: `Actions (${b.buttons.length})`, kind: 'Actions' }),
-  split: () => ({ title: 'Two columns', kind: 'Layout' }),
-  tabs: (b) => ({ title: `Tabs (${b.tabs.length})`, kind: 'Layout' }),
-  rawResponse: (b) => ({ title: b.label || 'Reply details', kind: 'Reply' }),
-  decisionBar: (b) => ({ title: b.title || `Decision (${b.policyId})`, kind: 'Approval' }),
-}
-
 function childBlockSummary(block: StackBlock): { readonly title: string; readonly kind: string } {
-  const resolver = CHILD_SUMMARY_BY_KIND[block.kind] as (b: StackBlock) => {
-    readonly title: string
-    readonly kind: string
+  return {
+    title: blockLabel(block, { counts: true }),
+    kind: blockCatalogLabel(block.kind),
   }
-  return resolver(block)
 }
 
 function renderSplitPaneList(options: {
