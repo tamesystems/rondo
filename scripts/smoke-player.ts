@@ -29,7 +29,7 @@ window.AISProxy = {
     }
     if (name === 'E1STACKS_ORCH_STACKLIST') {
       return reply(JSON.stringify(browse('fs_DATABROWSE_F55STACKS', [{
-        F55STACKS_KY: 'held-orders',
+        F55STACKS_KY: 'held-orders-workbench',
         F55STACKS_DL01: 'Sales Order Hold Release',
         F55STACKS_DESC: 'Filter and release held sales orders',
         F55STACKS_CAT: 'Order Management',
@@ -79,9 +79,9 @@ async function scenario() {
   await until(() => textOf(launcher).includes('240118'), 'loaded JDE order row')
   report.stackExecuted = true
 
-  // 2. Deep-link directly via ?stack=held-orders
+  // 2. Deep-link directly via ?stack=held-orders-workbench
   const deep = document.createElement('iframe')
-  deep.src = '${PAGE_PATH}home.html?stack=held-orders'
+  deep.src = '${PAGE_PATH}home.html?stack=held-orders-workbench'
   document.body.append(deep)
   await until(() => buttonIn(deep, 'Load held orders'), 'deep-linked Stack')
   report.deepLinkOpened = true
@@ -150,7 +150,7 @@ try {
       check(
         failures,
         report.deepLinkOpened === true,
-        '?stack=held-orders deep-link opens Stack directly',
+        '?stack=held-orders-workbench deep-link opens Stack directly',
       )
       check(
         failures,
