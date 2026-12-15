@@ -190,6 +190,10 @@ function createChromeSut() {
         }),
       }
     },
+    equivalent: (model, observed) => {
+      expect(observed).toEqual(model)
+      return true
+    },
     projectModel: (snapshot): ChromeSutView => ({
       modal: snapshot.value as StudioModalPhase,
       activeTab: snapshot.context.activeTab,

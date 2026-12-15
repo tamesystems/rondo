@@ -259,6 +259,10 @@ describe('OfflineQueue — XState v6 FIFO Durability & Conflict Barrier MBT', ()
           },
         }
       },
+      equivalent: (model, observed) => {
+        expect(observed).toEqual(model)
+        return true
+      },
       projectModel: (snapshot): QueueSutView => ({
         phase: snapshot.value as QueueSutView['phase'],
         queuedCount: snapshot.context.queuedCount,

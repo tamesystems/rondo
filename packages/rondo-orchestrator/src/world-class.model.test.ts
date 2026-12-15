@@ -287,6 +287,10 @@ describe('MBT (@xstate/test): Form Recorder & Parameterized Compiler', () => {
           }),
         }
       },
+      equivalent: (model, observed) => {
+        expect(observed).toEqual(model)
+        return true
+      },
       projectModel: (snapshot) => ({
         status: snapshot.context.status,
         actionCount: snapshot.context.actionCount,

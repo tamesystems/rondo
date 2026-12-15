@@ -182,6 +182,10 @@ describe('MBT (@xstate/test): OrchestrationDebugController Lifecycle', () => {
           },
         }
       },
+      equivalent: (model, observed) => {
+        expect(observed).toEqual(model)
+        return true
+      },
       projectModel: (snapshot) => ({
         status: snapshot.value,
         stepIndex: snapshot.context.stepIndex,

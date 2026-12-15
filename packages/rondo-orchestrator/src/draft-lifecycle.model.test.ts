@@ -159,6 +159,10 @@ describe('MBT (@xstate/test): DraftHistory Undo/Redo & Branch Truncation', () =>
           }),
         }
       },
+      equivalent: (model, observed) => {
+        expect(observed).toEqual(model)
+        return true
+      },
       projectModel: (snapshot) => ({
         state: snapshot.value,
         pastCount: snapshot.context.pastCount,

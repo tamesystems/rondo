@@ -165,6 +165,10 @@ describe('StudioWriteClient — XState v6 Lifecycle MBT & Environment/Path Safet
           read: (): WriteSutView => ({ lifecycle, savedCount, conflictCount }),
         }
       },
+      equivalent: (model, observed) => {
+        expect(observed).toEqual(model)
+        return true
+      },
       projectModel: (snapshot): WriteSutView => ({
         lifecycle: snapshot.value as UdoLifecycleState,
         savedCount: snapshot.context.savedCount,

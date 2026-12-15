@@ -386,6 +386,10 @@ function createKernelSut(makeStore: () => ClosableJournalStore) {
         },
       }
     },
+    equivalent: (model, observed) => {
+      expect(observed).toEqual(model)
+      return true
+    },
     projectModel: (snapshot): KernelObservation => ({
       phase: snapshot.value === 'blocked' ? 'blocked' : 'ready',
       recordStatus: snapshot.context.recordStatus,

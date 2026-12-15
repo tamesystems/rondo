@@ -513,6 +513,10 @@ function createStackSessionSut() {
         },
       }
     },
+    equivalent: (model, observed) => {
+      expect(observed).toEqual(model)
+      return true
+    },
     projectModel: (snapshot) => ({
       busy: snapshot.context.busy,
       hasPendingConfirm: snapshot.context.hasPendingConfirm,

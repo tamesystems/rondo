@@ -333,6 +333,10 @@ describe('MutationJournal Saga — XState v6 Model-Based & Property Tests', () =
           },
         }
       },
+      equivalent: (model, observed) => {
+        expect(observed).toEqual(model)
+        return true
+      },
       projectModel: (snapshot): JournalSutView => {
         const phase = snapshot.value as JournalPhase
         return {

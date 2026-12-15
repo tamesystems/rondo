@@ -262,6 +262,10 @@ describe('Ignition SCADA OPC-UA Tag Quality & Gateway Disconnect — XState v6 M
           }),
         }
       },
+      equivalent: (model, observed) => {
+        expect(observed).toEqual(model)
+        return true
+      },
       projectModel: (snapshot): ScadaSutView => ({
         phase: snapshot.value as ScadaSutView['phase'],
         dispatchedCount: snapshot.context.dispatchedCount,
