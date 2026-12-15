@@ -37,6 +37,16 @@ import {
   type StepLaneSegment,
   type StoredPatchDraft,
 } from './draft-workspace.ts'
+import {
+  allocateStepAllocationStamp,
+  createStepBaseline,
+  foldStepIdentity,
+  promoteStepIdentity,
+  type StepAllocationStamp,
+  type StepHistoryEntry,
+  type StepIdentityBaseline,
+  type StepIndex,
+} from './step-index.ts'
 import type { StudioSingleUdoResponse } from './studio-client.ts'
 import {
   findComponentDescriptor,
@@ -168,6 +178,11 @@ export interface OrchestrationWorkbenchDoc {
   readonly conflict: WorkbenchConflict | undefined
   readonly baseFingerprint: string
   readonly revision: number
+  readonly stepIdentity: StepIdentityBaseline
+  readonly stepAllocationStamps: readonly StepAllocationStamp[]
+  readonly stepAllocationHighWater: number
+  readonly stepIndex: StepIndex
+  readonly nativeStepIdHighWater: number
 }
 
 export interface ComponentWorkbenchDoc<
@@ -233,9 +248,103 @@ export interface WorkbenchDocumentIdentity {
 }
 
 const MAX_UNDO_STOPS = 50
+const STEP_ROOT_FIELDS = ['orchestrationSteps', 'steps'] as const
+const STEP_BRANCH_FIELDS = ['trueActions', 'falseActions'] as const
+
+let nextStepNamespaceSequence = 0
+
+function createStepNamespace(): string {
+  nextStepNamespaceSequence += 1
+  return `${Date.now().toString(36)}-${nextStepNamespaceSequence.toString(36)}`
+}
 
 function cloneRecord(record: Readonly<Record<string, unknown>>): Record<string, unknown> {
   return JSON.parse(JSON.stringify(record)) as Record<string, unknown>
+}
+
+function isPlainRow(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function numericNativeStepId(row: Record<string, unknown>): number | undefined {
+  for (const candidate of [row['stepId'], row['id']]) {
+    if (typeof candidate === 'number' || (typeof candidate === 'string' && candidate !== '')) {
+      const numeric = Number(candidate)
+      return Number.isSafeInteger(numeric) ? numeric : undefined
+    }
+  }
+  return undefined
+}
+
+function highestNativeStepIdInRows(rows: readonly unknown[], current: number): number {
+  let highest = current
+  for (const row of rows) {
+    if (!isPlainRow(row)) {
+      continue
+    }
+    const numeric = numericNativeStepId(row)
+    if (numeric !== undefined) {
+      highest = Math.max(highest, numeric)
+    }
+    for (const field of STEP_BRANCH_FIELDS) {
+      const children = row[field]
+      if (Array.isArray(children)) {
+        highest = highestNativeStepIdInRows(children, highest)
+      }
+    }
+  }
+  return highest
+}
+
+function highestNativeStepIdInSnapshot(snapshot: Readonly<Record<string, unknown>>): number {
+  let highest = 0
+  for (const field of STEP_ROOT_FIELDS) {
+    const rows = snapshot[field]
+    if (Array.isArray(rows)) {
+      highest = highestNativeStepIdInRows(rows, highest)
+    }
+  }
+  return highest
+}
+
+function buildStepHistoryEntries(
+  patches: readonly WirePatch[],
+  stamps: readonly StepAllocationStamp[],
+  count: number,
+): readonly StepHistoryEntry[] {
+  const entries: StepHistoryEntry[] = []
+  const limit = Math.min(count, patches.length, stamps.length)
+  for (let index = 0; index < limit; index += 1) {
+    const patch = patches[index]
+    const allocationStamp = stamps[index]
+    if (patch !== undefined && allocationStamp !== undefined) {
+      entries.push({ patch, allocationStamp })
+    }
+  }
+  return entries
+}
+
+function initialStepAllocation(patches: readonly WirePatch[]): {
+  readonly stamps: readonly StepAllocationStamp[]
+  readonly highWater: number
+} {
+  const stamps: StepAllocationStamp[] = []
+  let highWater = 0
+  for (let index = 0; index < patches.length; index += 1) {
+    const stamp = allocateStepAllocationStamp(highWater)
+    stamps.push(stamp)
+    highWater = stamp
+  }
+  return { stamps, highWater }
+}
+
+function foldStepIndexForActive(
+  baseline: StepIdentityBaseline,
+  patches: readonly WirePatch[],
+  stamps: readonly StepAllocationStamp[],
+  cursor: number,
+): StepIndex {
+  return foldStepIdentity(baseline, buildStepHistoryEntries(patches, stamps, cursor)).index
 }
 
 function readOptionalNonEmptyString(
@@ -369,6 +478,25 @@ export function openWorkbenchDoc(options: {
 
   if (family === 'orchestration') {
     const initial = hydrateInitialPatches(server, savedDraft)
+    const stepIdentity = createStepBaseline({
+      namespace: createStepNamespace(),
+      snapshot: server.snapshot,
+    })
+    const allocation = initialStepAllocation(initial.patches)
+    const stepIndex = foldStepIndexForActive(
+      stepIdentity,
+      initial.patches,
+      allocation.stamps,
+      initial.cursor,
+    )
+    const activeWire =
+      initial.patches.length === 0
+        ? server.snapshot
+        : applyWirePatches(server.snapshot, initial.patches.slice(0, initial.cursor))
+    const nativeStepIdHighWater = Math.max(
+      highestNativeStepIdInSnapshot(server.snapshot),
+      highestNativeStepIdInSnapshot(activeWire),
+    )
     const provisional: OrchestrationWorkbenchDoc = {
       family: 'orchestration',
       editable: true,
@@ -380,6 +508,11 @@ export function openWorkbenchDoc(options: {
       conflict: initial.conflict,
       baseFingerprint: initial.baseFingerprint,
       revision: 0,
+      stepIdentity,
+      stepAllocationStamps: allocation.stamps,
+      stepAllocationHighWater: allocation.highWater,
+      stepIndex,
+      nativeStepIdHighWater,
     }
     const parsed = viewOrchestrationDraft(provisional)
     return { ...provisional, selection: firstOrchestrationStepSelection(parsed) }
@@ -417,6 +550,11 @@ export function openWorkbenchDoc(options: {
 
 export function activeWorkbenchPatches(doc: WorkbenchDoc): readonly WirePatch[] {
   return doc.cursor === 0 ? [] : doc.patches.slice(0, doc.cursor)
+}
+
+/** Returns the revision-cached step key index for an open orchestration document. */
+export function workbenchStepIndex(doc: OrchestrationWorkbenchDoc): StepIndex {
+  return doc.stepIndex
 }
 
 export function currentWireSnapshot(doc: WorkbenchDoc): Record<string, unknown> {
@@ -638,6 +776,15 @@ export function pushWorkbenchPatches<T extends WorkbenchDoc>(
   const nextCursor = nextPatches.length
   const nextStops = appendUndoStops(doc.undoStops, doc.cursor, nextCursor)
   if (doc.family === 'orchestration') {
+    const stamp = allocateStepAllocationStamp(doc.stepAllocationHighWater)
+    const activeStamps = doc.stepAllocationStamps.slice(0, doc.cursor)
+    const nextStamps = [...activeStamps, ...delta.map(() => stamp)]
+    const stepIndex = foldStepIndexForActive(doc.stepIdentity, nextPatches, nextStamps, nextCursor)
+    const nextSnapshot = applyWirePatches(currentWireSnapshot(doc), delta)
+    const nativeStepIdHighWater = Math.max(
+      doc.nativeStepIdHighWater,
+      highestNativeStepIdInSnapshot(nextSnapshot),
+    )
     const updated: OrchestrationWorkbenchDoc = {
       ...doc,
       patches: nextPatches,
@@ -645,6 +792,10 @@ export function pushWorkbenchPatches<T extends WorkbenchDoc>(
       undoStops: nextStops,
       selection: nextSelection ?? doc.selection,
       revision: doc.revision + 1,
+      stepAllocationStamps: nextStamps,
+      stepAllocationHighWater: stamp,
+      stepIndex,
+      nativeStepIdHighWater,
     }
     return reconcileOrchestrationSelection(updated) as T
   }
@@ -715,11 +866,14 @@ export function editOrchestrationDoc(
 ): OrchestrationWorkbenchDoc {
   const current = viewOrchestrationDraft(doc)
   const next = updater(current)
-  const delta = diffOrchestrationToPatches({
-    ...next,
-    rawSnapshot: current.rawSnapshot,
-    ...(current.viewContext !== undefined ? { viewContext: current.viewContext } : {}),
-  })
+  const delta = diffOrchestrationToPatches(
+    {
+      ...next,
+      rawSnapshot: current.rawSnapshot,
+      ...(current.viewContext !== undefined ? { viewContext: current.viewContext } : {}),
+    },
+    { stepIdHighWater: doc.nativeStepIdHighWater },
+  )
   const updated = pushWorkbenchPatches(doc, delta, nextSelection)
   return resolveWireStableSelection(current, next, updated, nextSelection)
 }
@@ -946,6 +1100,12 @@ export function undoWorkbenchDoc<T extends WorkbenchDoc>(doc: T): T {
       ...doc,
       cursor: prevStop,
       revision: doc.revision + 1,
+      stepIndex: foldStepIndexForActive(
+        doc.stepIdentity,
+        doc.patches,
+        doc.stepAllocationStamps,
+        prevStop,
+      ),
     }) as T
   }
   return { ...doc, cursor: prevStop, revision: doc.revision + 1 } as T
@@ -964,6 +1124,12 @@ export function redoWorkbenchDoc<T extends WorkbenchDoc>(doc: T): T {
       ...doc,
       cursor: nextStop,
       revision: doc.revision + 1,
+      stepIndex: foldStepIndexForActive(
+        doc.stepIdentity,
+        doc.patches,
+        doc.stepAllocationStamps,
+        nextStop,
+      ),
     }) as T
   }
   return { ...doc, cursor: nextStop, revision: doc.revision + 1 } as T
@@ -1006,6 +1172,10 @@ export function resetWorkbenchDraft<T extends WorkbenchDoc>(doc: T): T {
   }
   const server = serverStateAfterConflictReset(doc)
   if (doc.family === 'orchestration') {
+    const stepIdentity = createStepBaseline({
+      namespace: createStepNamespace(),
+      snapshot: server.snapshot,
+    })
     const reset: OrchestrationWorkbenchDoc = {
       ...doc,
       server,
@@ -1015,6 +1185,11 @@ export function resetWorkbenchDraft<T extends WorkbenchDoc>(doc: T): T {
       conflict: undefined,
       baseFingerprint: server.fingerprint,
       revision: doc.revision + 1,
+      stepIdentity,
+      stepAllocationStamps: [],
+      stepAllocationHighWater: 0,
+      stepIndex: foldStepIndexForActive(stepIdentity, [], [], 0),
+      nativeStepIdHighWater: highestNativeStepIdInSnapshot(server.snapshot),
     }
     return reconcileOrchestrationSelection(reset) as T
   }
@@ -1088,6 +1263,30 @@ export function applyWorkbenchLifecycleUpdate<T extends WorkbenchDoc>(
           reason: 'lifecycle-server-changed',
         }
       : doc.conflict
+  if (doc.family === 'orchestration' && update.serverSnapshot !== undefined) {
+    const stepIdentity = createStepBaseline({
+      namespace: createStepNamespace(),
+      snapshot: nextServer.snapshot,
+    })
+    return {
+      ...doc,
+      server: nextServer,
+      baseFingerprint: hasUnsaved ? doc.baseFingerprint : update.serverFingerprint,
+      conflict,
+      revision: doc.revision + 1,
+      stepIdentity,
+      stepIndex: foldStepIndexForActive(
+        stepIdentity,
+        doc.patches,
+        doc.stepAllocationStamps,
+        doc.cursor,
+      ),
+      nativeStepIdHighWater: Math.max(
+        doc.nativeStepIdHighWater,
+        highestNativeStepIdInSnapshot(nextServer.snapshot),
+      ),
+    } as T
+  }
   return {
     ...doc,
     server: nextServer,
@@ -1177,7 +1376,35 @@ export function applyWorkbenchSaveReply<T extends WorkbenchDoc>(
   }
   const patches = doc.patches.slice(prefix.length)
   const cursor = doc.cursor - prefix.length
-  const next = {
+  if (doc.family === 'orchestration') {
+    const prefixEntries = buildStepHistoryEntries(
+      doc.patches,
+      doc.stepAllocationStamps,
+      prefix.length,
+    )
+    const stepIdentity = promoteStepIdentity(foldStepIdentity(doc.stepIdentity, prefixEntries))
+    const stepAllocationStamps = doc.stepAllocationStamps.slice(prefix.length)
+    const stepIndex = foldStepIndexForActive(stepIdentity, patches, stepAllocationStamps, cursor)
+    const next: OrchestrationWorkbenchDoc = {
+      ...doc,
+      server: nextServer,
+      patches,
+      cursor,
+      undoStops: shiftUndoStopsAfterPrefix(doc.undoStops, prefix.length, cursor),
+      conflict: undefined,
+      baseFingerprint: reply.fingerprint,
+      revision: doc.revision + 1,
+      stepIdentity,
+      stepAllocationStamps,
+      stepIndex,
+      nativeStepIdHighWater: Math.max(
+        doc.nativeStepIdHighWater,
+        highestNativeStepIdInSnapshot(reply.snapshot),
+      ),
+    }
+    return reconcileOrchestrationSelection(next) as T
+  }
+  return {
     ...doc,
     server: nextServer,
     patches,
@@ -1187,9 +1414,6 @@ export function applyWorkbenchSaveReply<T extends WorkbenchDoc>(
     baseFingerprint: reply.fingerprint,
     revision: doc.revision + 1,
   } as T
-  return doc.family === 'orchestration'
-    ? (reconcileOrchestrationSelection(next as OrchestrationWorkbenchDoc) as T)
-    : next
 }
 
 /** Commits a confirmed Save to Studio, adopting the saved snapshot as the new clean baseline. */
@@ -1204,6 +1428,27 @@ export function commitWorkbenchSave<T extends WorkbenchDoc>(
       server: nextServer,
       baseFingerprint: committed.fingerprint,
       revision: doc.revision + 1,
+    } as T
+  }
+  if (doc.family === 'orchestration') {
+    const activeEntries = buildStepHistoryEntries(doc.patches, doc.stepAllocationStamps, doc.cursor)
+    const stepIdentity = promoteStepIdentity(foldStepIdentity(doc.stepIdentity, activeEntries))
+    return {
+      ...doc,
+      server: nextServer,
+      patches: [],
+      cursor: 0,
+      undoStops: [0],
+      conflict: undefined,
+      baseFingerprint: committed.fingerprint,
+      revision: doc.revision + 1,
+      stepIdentity,
+      stepAllocationStamps: [],
+      stepIndex: foldStepIndexForActive(stepIdentity, [], [], 0),
+      nativeStepIdHighWater: Math.max(
+        doc.nativeStepIdHighWater,
+        highestNativeStepIdInSnapshot(committed.snapshot),
+      ),
     } as T
   }
   return {

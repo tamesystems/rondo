@@ -78,6 +78,21 @@
       "maxCrashedCeiling": 0
     },
     {
+      "id": "rondo-orchestrator:step-index",
+      "file": "packages/rondo-orchestrator/src/step-index.ts",
+      "total": 154,
+      "killed": 110,
+      "crashed": 44,
+      "compileError": 0,
+      "survived": 0,
+      "timeout": 0,
+      "inconclusive": 0,
+      "killedPct": 71.43,
+      "caughtPct": 100,
+      "maxSurvivedCeiling": 0,
+      "maxCrashedCeiling": 44
+    },
+    {
       "id": "rondo-stacks:compare",
       "file": "packages/rondo-stacks/src/compare.ts",
       "total": 195,

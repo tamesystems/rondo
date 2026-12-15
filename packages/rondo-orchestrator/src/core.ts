@@ -1,6 +1,22 @@
 // Pure domain & wire entrypoint for @tamesystems/rondo-orchestrator/core (zero UI/Remix imports).
 
 export {
+  allocateStepAllocationStamp,
+  createStepBaseline,
+  foldStepIdentity,
+  promoteStepIdentity,
+  type StepAllocationStamp,
+  type StepHistoryEntry,
+  type StepIdentityBaseline,
+  type StepIdentityProjection,
+  type StepIndex,
+  type StepIndexEntry,
+  type StepKey,
+  type StepKeyedBranch,
+  type StepKeyedRoot,
+  type StepKeyedRow,
+} from './step-index.ts'
+export {
   createStudioChromeState,
   studioChromeFSM,
   studioModalOf,
@@ -155,6 +171,7 @@ export {
   viewOrchestrationBaseline,
   viewOrchestrationDraft,
   workbenchDocumentIdentity,
+  workbenchStepIndex,
   type CanvasSelection,
   type ComponentWorkbenchDoc,
   type EditableComponentCodecDocument,

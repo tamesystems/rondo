@@ -504,11 +504,83 @@ const ORCHESTRATOR_SCENARIO_SAMPLES: Readonly<Record<string, SamplePair>> = {
   ],
 }
 
+const RONDO_ORCHESTRATOR_SAMPLES: Readonly<Record<string, Readonly<Record<string, SamplePair>>>> = {
+  'rondo-orchestrator:step-index': {
+    allocateStepAllocationStamp: [[0], [41]],
+    createStepBaseline: [
+      [
+        {
+          namespace: 'a',
+          snapshot: {
+            orchestrationSteps: [{ id: 'a', trueActions: [{ id: 'a1' }] }],
+          },
+        },
+      ],
+      [
+        {
+          namespace: 'b',
+          snapshot: {
+            steps: [{ id: 'b' }],
+          },
+        },
+      ],
+    ],
+    foldStepIdentity: [
+      [
+        {
+          namespace: 'a',
+          forest: [{ field: 'orchestrationSteps', rows: [{ key: 'k1:a:b:0', branches: [] }] }],
+        },
+        [
+          {
+            patch: {
+              op: 'insert',
+              path: ['orchestrationSteps'],
+              index: 1,
+              value: { id: 'n' },
+            },
+            allocationStamp: 1,
+          },
+        ],
+      ],
+      [
+        {
+          namespace: 'b',
+          forest: [{ field: 'steps', rows: [{ key: 'k1:b:b:0', branches: [] }] }],
+        },
+        [
+          {
+            patch: { op: 'set', path: ['steps', 0, 'name'], value: 'Renamed' },
+            allocationStamp: 2,
+          },
+        ],
+      ],
+    ],
+    promoteStepIdentity: [
+      [
+        {
+          namespace: 'a',
+          forest: [{ field: 'steps', rows: [{ key: 'k1:a:b:0', branches: [] }] }],
+          index: { entries: [], keys: [], byKey: new Map() },
+        },
+      ],
+      [
+        {
+          namespace: 'b',
+          forest: [],
+          index: { entries: [], keys: [], byKey: new Map() },
+        },
+      ],
+    ],
+  },
+}
+
 const TIER0_PURITY_SAMPLES: Readonly<Record<string, Readonly<Record<string, SamplePair>>>> = {
   ...JDE_WIRE_SAMPLES,
   'durable-effects:internal-utils': DURABLE_EFFECTS_SAMPLES,
   ...RONDO_STACKS_SAMPLES,
   'jde-orchestrator:scenario-count': ORCHESTRATOR_SCENARIO_SAMPLES,
+  ...RONDO_ORCHESTRATOR_SAMPLES,
 }
 
 describe('Tier-0 executable purity verification (frozen inputs + interleaved determinism)', () => {

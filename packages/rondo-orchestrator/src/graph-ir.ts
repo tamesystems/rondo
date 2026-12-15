@@ -44,6 +44,7 @@ export {
   type OrchestrationLintIssue,
   type OrchestrationLintSeverity,
   type OrchestrationOutputSpec,
+  type OrchestrationPatchOptions,
   type OrchestrationStepNode,
   type OrchestrationStepType,
   type ParseOrchestrationOptions,

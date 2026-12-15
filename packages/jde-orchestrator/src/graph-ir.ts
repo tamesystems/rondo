@@ -203,6 +203,16 @@ export interface OrchestrationLintIssue {
 }
 
 /**
+ * Session allocation context for native numeric `stepId` values on newly inserted steps.
+ *
+ * @public
+ */
+export interface OrchestrationPatchOptions {
+  /** Highest numeric step ID already issued in this editing session (never rewound by undo). */
+  readonly stepIdHighWater?: number | undefined
+}
+
+/**
  * Contextual UDO identity overrides supplied when parsing Orchestration Studio `metaData`.
  *
  * @public
@@ -845,7 +855,7 @@ interface StepIds {
   highest: number
 }
 
-function stepIds(doc: OrchestrationDocument): StepIds {
+function stepIds(doc: OrchestrationDocument, options?: OrchestrationPatchOptions): StepIds {
   const ids = { required: doc.rawSnapshot.requireStepId === true, highest: 0 }
   if (ids.required) {
     walkOrchestrationSteps(doc.steps, (step) => {
@@ -855,7 +865,22 @@ function stepIds(doc: OrchestrationDocument): StepIds {
       }
     })
   }
+  const highWater = options?.stepIdHighWater
+  if (highWater !== undefined) {
+    if (!Number.isSafeInteger(highWater) || highWater < 0) {
+      throw new RangeError('Step ID high-water must be a non-negative safe integer')
+    }
+    ids.highest = Math.max(ids.highest, highWater)
+  }
   return ids
+}
+
+function allocateStepId(ids: StepIds): number {
+  if (ids.highest >= Number.MAX_SAFE_INTEGER) {
+    throw new RangeError('Step ID allocation overflow')
+  }
+  ids.highest += 1
+  return ids.highest
 }
 
 function editIdentity(
@@ -869,7 +894,7 @@ function editIdentity(
       leaf(patches, 'id', raw.id, undefined)
     }
     if (ids.required) {
-      leaf(patches, 'stepId', raw.stepId, ++ids.highest)
+      leaf(patches, 'stepId', raw.stepId, allocateStepId(ids))
     } else {
       leaf(patches, 'stepId', raw.stepId, undefined)
     }
@@ -960,7 +985,10 @@ function headerEdits(doc: OrchestrationDocument): WirePatch[] {
 }
 
 /** Computes native edits without rebuilding sibling records or materializing absent lists. @public */
-export function diffOrchestrationToPatches(doc: OrchestrationDocument): readonly WirePatch[] {
+export function diffOrchestrationToPatches(
+  doc: OrchestrationDocument,
+  options?: OrchestrationPatchOptions,
+): readonly WirePatch[] {
   const raw = doc.rawSnapshot
   const inputs = arrayPath(raw, 'inputs')
   const outputs = arrayPath(raw, 'outputs')
@@ -977,15 +1005,16 @@ export function diffOrchestrationToPatches(doc: OrchestrationDocument): readonly
       originalKey: (item) => outputName(item) || undefined,
       edit: outputEdits,
     }),
-    ...stepList(steps, readWirePath(raw, steps).value, doc.steps, 'step', stepIds(doc)),
+    ...stepList(steps, readWirePath(raw, steps).value, doc.steps, 'step', stepIds(doc, options)),
   ]
 }
 
 /** Applies the outgoing edits directly to the original Studio wire document. @public */
 export function serializeOrchestrationMetadata(
   doc: OrchestrationDocument,
+  options?: OrchestrationPatchOptions,
 ): Record<string, unknown> {
-  return applyWirePatches(doc.rawSnapshot, diffOrchestrationToPatches(doc))
+  return applyWirePatches(doc.rawSnapshot, diffOrchestrationToPatches(doc, options))
 }
 
 function collectMappingEntries(

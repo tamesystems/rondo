@@ -170,6 +170,16 @@
       "tests": ["packages/jde-orchestrator/src/scenario-count.test.ts"],
       "tier": 0,
       "guarantee": "truthful-outcomes"
+    },
+    {
+      "id": "rondo-orchestrator:step-index",
+      "file": "packages/rondo-orchestrator/src/step-index.ts",
+      "owner": "rondo-orchestrator",
+      "tests": [
+        "packages/rondo-orchestrator/src/step-index.test.ts"
+      ],
+      "tier": 0,
+      "guarantee": "truthful-outcomes"
     }
   ]
 }

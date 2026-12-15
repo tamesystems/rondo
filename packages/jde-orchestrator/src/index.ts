@@ -113,6 +113,7 @@ export type {
   OrchestrationLintIssue,
   OrchestrationLintSeverity,
   OrchestrationOutputSpec,
+  OrchestrationPatchOptions,
   OrchestrationStepNode,
   OrchestrationStepType,
   ParseOrchestrationOptions,

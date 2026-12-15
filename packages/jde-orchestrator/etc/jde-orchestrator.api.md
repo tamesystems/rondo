@@ -332,7 +332,7 @@ export function diffComponentToPatches(doc: ComponentCodecDocument): readonly Wi
 export function diffOrchestrationDocuments(before: OrchestrationDocument, after: OrchestrationDocument): readonly OrchestrationDiffEntry[];
 
 // @public
-export function diffOrchestrationToPatches(doc: OrchestrationDocument): readonly WirePatch[];
+export function diffOrchestrationToPatches(doc: OrchestrationDocument, options?: OrchestrationPatchOptions): readonly WirePatch[];
 
 // @public
 export function diffWireTrees(before: unknown, after: unknown): readonly WireTreeDiffEntry[];
@@ -1008,6 +1008,11 @@ export interface OrchestrationOutputSpec {
 }
 
 // @public
+export interface OrchestrationPatchOptions {
+    readonly stepIdHighWater?: number | undefined;
+}
+
+// @public
 export interface OrchestrationStepNode {
     // (undocumented)
     readonly continueOnError?: boolean | undefined;
@@ -1197,7 +1202,7 @@ export function serializeComponentDocument(doc: ComponentCodecDocument): Record<
 export function serializeGoldenTraceJson(trace: GoldenExecutionTrace): string;
 
 // @public
-export function serializeOrchestrationMetadata(doc: OrchestrationDocument): Record<string, unknown>;
+export function serializeOrchestrationMetadata(doc: OrchestrationDocument, options?: OrchestrationPatchOptions): Record<string, unknown>;
 
 // @public
 export const serializeStudioComponentMetadata: typeof serializeComponentDocument;
