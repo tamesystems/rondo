@@ -845,7 +845,12 @@
         "tier0Kernels": [
           "rondo-stacks:approval-decision"
         ]
-      }
+      },
+      "gaps": [
+        {
+          "reason": "R13.B3 (mutations without a declared failure and reconciliation path, unreachable cards as lint errors) and R13.B4 (typed expressions: field paths and types checked before publish) are open; B1 total parsing and B2 fail-closed approvals are done."
+        }
+      ]
     },
     {
       "id": "E1",
