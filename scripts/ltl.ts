@@ -1,6 +1,7 @@
-// Linear Temporal Logic (LTL) property evaluator over recorded browser exploration traces.
+// Linear Temporal Logic (LTL) property evaluator over recorded browser traces.
 // Inspired by Antithesis Bombadil: checks safety (`always`, `alwaysNext`) and liveness
-// (`alwaysImpliesEventually`) across autonomous UI interaction sequences.
+// (`alwaysImpliesEventually`) across deterministic browser scenario traces. Every property
+// records how often its antecedent triggered and fails closed when it never did (non-vacuous).
 
 export interface LtlVerdict<S> {
   readonly name: string
@@ -8,6 +9,7 @@ export interface LtlVerdict<S> {
   readonly atStep?: number | undefined
   readonly reason?: string | undefined
   readonly state?: S | undefined
+  readonly triggers?: number | undefined
 }
 
 export interface LtlProperty<S> {
@@ -15,22 +17,52 @@ export interface LtlProperty<S> {
   readonly check: (trace: readonly S[]) => Omit<LtlVerdict<S>, 'name'>
 }
 
-/** Safety property: `predicate(state)` must hold at every step of the trace. */
+export interface AlwaysOptions<S> {
+  /** Optional antecedent guard; the property is only checked when this holds and must trigger. */
+  readonly trigger?: ((state: S) => boolean) | undefined
+}
+
+const EMPTY_TRACE_VACUOUS = 'Vacuous property: no states were observed.'
+const UNTRIGGERED_VACUOUS = 'Vacuous property: antecedent never triggered.'
+
+/**
+ * Safety property: `predicate(state)` must hold at every triggering step of the trace.
+ * Without an explicit trigger every observed state is a trigger (so an empty trace is vacuous);
+ * with a trigger the antecedent must occur at least once or the property fails as vacuous.
+ */
 export function always<S>(
   name: string,
   predicate: (state: S) => boolean,
   describeFailure: (state: S) => string,
+  options?: AlwaysOptions<S>,
 ): LtlProperty<S> {
+  const trigger = options?.trigger
   return {
     name,
     check: (trace) => {
+      let triggers = 0
       for (let i = 0; i < trace.length; i += 1) {
         const state = trace[i]
-        if (state !== undefined && !predicate(state)) {
-          return { ok: false, atStep: i, reason: describeFailure(state), state }
+        if (state === undefined) {
+          continue
+        }
+        if (trigger !== undefined && !trigger(state)) {
+          continue
+        }
+        triggers += 1
+        if (!predicate(state)) {
+          return { ok: false, atStep: i, reason: describeFailure(state), state, triggers }
         }
       }
-      return { ok: true }
+      if (triggers === 0) {
+        return {
+          ok: false,
+          atStep: 0,
+          reason: trace.length === 0 ? EMPTY_TRACE_VACUOUS : UNTRIGGERED_VACUOUS,
+          triggers,
+        }
+      }
+      return { ok: true, triggers }
     },
   }
 }
@@ -45,14 +77,28 @@ export function alwaysNext<S>(
   return {
     name,
     check: (trace) => {
+      let triggers = 0
       for (let i = 0; i < trace.length - 1; i += 1) {
         const current = trace[i]
         const next = trace[i + 1]
-        if (current !== undefined && next !== undefined && trigger(current) && !nextGoal(next)) {
-          return { ok: false, atStep: i + 1, reason: describeFailure(current, next), state: next }
+        if (current === undefined || next === undefined || !trigger(current)) {
+          continue
+        }
+        triggers += 1
+        if (!nextGoal(next)) {
+          return {
+            ok: false,
+            atStep: i + 1,
+            reason: describeFailure(current, next),
+            state: next,
+            triggers,
+          }
         }
       }
-      return { ok: true }
+      if (triggers === 0) {
+        return { ok: false, atStep: 0, reason: UNTRIGGERED_VACUOUS, triggers }
+      }
+      return { ok: true, triggers }
     },
   }
 }
@@ -68,11 +114,13 @@ export function alwaysImpliesEventually<S>(
   return {
     name,
     check: (trace) => {
+      let triggers = 0
       for (let i = 0; i < trace.length; i += 1) {
         const state = trace[i]
         if (state === undefined || !trigger(state)) {
           continue
         }
+        triggers += 1
         const limit =
           withinSteps === undefined ? trace.length - 1 : Math.min(trace.length - 1, i + withinSteps)
         let satisfied = false
@@ -84,10 +132,13 @@ export function alwaysImpliesEventually<S>(
           }
         }
         if (!satisfied) {
-          return { ok: false, atStep: i, reason: describeFailure(state), state }
+          return { ok: false, atStep: i, reason: describeFailure(state), state, triggers }
         }
       }
-      return { ok: true }
+      if (triggers === 0) {
+        return { ok: false, atStep: 0, reason: UNTRIGGERED_VACUOUS, triggers }
+      }
+      return { ok: true, triggers }
     },
   }
 }

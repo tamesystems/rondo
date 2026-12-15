@@ -6,6 +6,8 @@ import { afterEach, describe, expect, it } from 'vite-plus/test'
 
 import {
   BUILD_RECEIPT_ENV_VAR,
+  assertDistFreeOfTestSentinels,
+  buildCheckCatalog,
   computeDistDigest,
   createInvocationReceiptPath,
   getProfileSteps,
@@ -76,6 +78,13 @@ describe('unified executable check registry', () => {
       const step = ciLinux.find((s) => s.id === id)
       expect(step?.args).toContain('--verify-digest')
     }
+    const catalog = buildCheckCatalog(root)
+    for (const id of ['browser-ltl', 'browser-ltl-ci']) {
+      const step = catalog[id]
+      expect(
+        step?.args.some((arg) => arg.startsWith('--seed=') || arg.startsWith('--steps=')),
+      ).toBe(false)
+    }
 
     // Wire-up guard: package.json and ci.yml actually invoke scripts/check-registry.ts
     const pkgJson = JSON.parse(readFileSync('package.json', 'utf8')) as {
@@ -83,6 +92,8 @@ describe('unified executable check registry', () => {
     }
     expect(pkgJson.scripts['verify']).toContain('scripts/check-registry.ts --profile=verify')
     expect(pkgJson.scripts['package']).toContain('scripts/check-registry.ts --profile=package')
+    expect(pkgJson.scripts['fuzz:browser']).toContain('--explore')
+    expect(pkgJson.scripts['fuzz:orchestrator']).toContain('--explore')
     const ciYml = readFileSync('.github/workflows/ci.yml', 'utf8')
     expect(ciYml).toContain('scripts/check-registry.ts --profile=ci-linux')
     expect(ciYml).toContain('scripts/check-registry.ts --profile=ci-windows')
@@ -93,6 +104,19 @@ describe('unified executable check registry', () => {
     expect(pkgJson.scripts['ignition:test']).toContain(
       'scripts/check-registry.ts --step=ignition-gateway-tests',
     )
+  })
+})
+
+describe('studio dist test-sentinel scan', () => {
+  it('rejects built production assets containing qualification hooks or seam events', () => {
+    const root = makeTempDir()
+    mkdirSync(join(root, 'assets'), { recursive: true })
+    writeFileSync(join(root, 'assets', 'clean.js'), 'console.log("ok")')
+    expect(() => assertDistFreeOfTestSentinels(root)).not.toThrow()
+    writeFileSync(join(root, 'assets', 'leaked.js'), 'window.__RONDO_QUALIFY_ERRORS__ = 1')
+    expect(() => assertDistFreeOfTestSentinels(root)).toThrow(/__RONDO_QUALIFY/)
+    writeFileSync(join(root, 'assets', 'leaked.js'), 'window.dispatchEvent("e1:operating-context")')
+    expect(() => assertDistFreeOfTestSentinels(root)).toThrow(/e1:operating-context/)
   })
 })
 

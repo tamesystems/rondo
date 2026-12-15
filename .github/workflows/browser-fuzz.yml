@@ -1,0 +1,62 @@
+name: Browser fuzz
+
+# Seeded browser exploration runs daily with a fresh random seed (non-release-gate diagnostic).
+# The seed is printed and written to the job summary with an exact local reproduce command.
+# Any property violation fails this workflow and uploads the trace artifact; findings must be
+# promoted to a new named deterministic scenario in scripts/browser-qualify-client.ts.
+on:
+  schedule:
+    - cron: '0 7 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  browser-fuzz:
+    name: Seeded LTL browser exploration
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda # v4.1.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24.11.0
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Choose fresh random seed and record reproduce command
+        id: seed
+        run: |
+          run_id="${GITHUB_RUN_ID:-0}"
+          seed=$(( ((run_id % 2147483000) + RANDOM) % 2147483646 + 1 ))
+          echo "seed=$seed" >> "$GITHUB_OUTPUT"
+          echo "Browser fuzz seed: $seed"
+          echo "::notice title=Browser fuzz seed::$seed (reproduce: SEED=$seed STEPS=60 pnpm run fuzz:browser)"
+          {
+            echo "### Browser fuzz seed: \`$seed\`"
+            echo ""
+            echo "Reproduce locally after installing dependencies:"
+            echo ""
+            echo "\`\`\`"
+            echo "SEED=$seed STEPS=60 pnpm run fuzz:browser"
+            echo "\`\`\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - run: pnpm run stacks:build
+      - name: Run seeded LTL browser exploration
+        env:
+          SEED: ${{ steps.seed.outputs.seed }}
+          STEPS: '60'
+          NO_COLOR: '1'
+          NODE_OPTIONS: --no-experimental-webstorage
+        run: node scripts/browser-ltl.ts --explore --verify-digest --trace=browser-fuzz-trace.json
+      - name: Upload browser fuzz trace on failure
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: browser-fuzz-trace-${{ github.run_id }}-${{ github.run_attempt }}
+          path: browser-fuzz-trace.json
+          retention-days: 14
+          if-no-files-found: ignore

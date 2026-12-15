@@ -1,408 +1,457 @@
+import { existsSync, readFileSync } from 'node:fs'
+import { stripTypeScriptTypes } from 'node:module'
 import { resolve } from 'node:path'
 
 import { runInHeadlessE1Shell } from '../packages/rondo-packager/src/index.ts'
-import { resolveBuildReceiptPath, verifyDistDigest } from './check-registry.ts'
+import { ADDRESS_BOOK_STACK, HELD_ORDERS_STACK } from '../packages/rondo-stacks/src/core.ts'
+import { injectPageInstrumentation } from './browser-page-instrumentation.ts'
 import {
-  always,
-  alwaysImpliesEventually,
-  alwaysNext,
-  evaluateLtlProperties,
-  type LtlProperty,
-} from './ltl.ts'
+  QUALIFICATION_READ_ALLOWLIST,
+  QUALIFICATION_SCENARIO_NAMES,
+  type PlayerCatalogFixture,
+  type ScenarioName,
+  type ScenarioResult,
+} from './browser-qualify-client.ts'
+import { resolveBuildReceiptPath, verifyDistDigest } from './check-registry.ts'
 
-// Bombadil-inspired autonomous property-based browser fuzzer for `apps/studio` inside real
-// headless Chrome at EnterpriseOne's 1000x800 Classic Page viewport.
-// Drives chaotic seeded interactions and evaluates Linear Temporal Logic (LTL) properties across
-// the entire trace. Reproduce any seed with: `SEED=<n> STEPS=<k> pnpm run fuzz:browser`
+export { injectPageInstrumentation } from './browser-page-instrumentation.ts'
 
-export interface BrowserTraceState {
-  readonly step: number
-  readonly action: string
-  readonly mode: 'run' | 'design' | 'orchestrator' | 'json' | 'create'
-  readonly mutationCalls: number
-  readonly prevMutationCalls: number
-  readonly consoleErrorCount: number
-  readonly pageErrorCount: number
-  readonly scrollWidth: number
-  readonly clientWidth: number
-  readonly modalOpen: boolean
-  readonly preflightHasErrors: boolean
-  readonly exportButtonDisabled: boolean
-  readonly callingBannerVisible: boolean
-}
+// Deterministic browser qualification against the invocation-scoped Studio build receipt plus
+// the built Classic Player for host-owned branch-context scenarios.
+// Runs a fixed named list of scenarios (no randomness) over built `apps/studio/dist` and
+// `apps/player/dist`, with pre-mount console/page error listeners, cumulative outbound intent
+// counting via exact read allowlists, and explicit request/reply/preparation barriers.
+// Seeded exploration remains only as the explicitly opt-in `--explore` diagnostic command.
 
-function readNumericArg(flagPrefix: string, envKey: string, fallback: number): number {
-  const cli = process.argv.find((arg) => arg.startsWith(flagPrefix))
-  const raw = cli ? cli.slice(flagPrefix.length) : process.env[envKey]
-  const parsed = raw ? Number.parseInt(raw, 10) : Number.NaN
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback
-}
-
-function readStringArg(flagPrefix: string, envKey: string, fallback: string): string {
-  const cli = process.argv.find((arg) => arg.startsWith(flagPrefix))
-  const raw = cli ? cli.slice(flagPrefix.length) : process.env[envKey]
-  return raw && raw.trim() !== '' ? raw.trim() : fallback
-}
-
-const DIST = resolve('apps', 'studio', 'dist')
-const VERIFY_DIGEST = process.argv.includes('--verify-digest')
-const PAGE_PATH = '/jde/e1pages/stacks/'
-const SEED = readNumericArg('--seed=', 'SEED', 42)
-const STEPS = readNumericArg('--steps=', 'STEPS', 60)
-const START_MODE = readStringArg('--mode=', 'MODE', 'default')
+export const DIST = resolve('apps', 'studio', 'dist')
+export const PAGE_PATH = '/jde/e1pages/stacks/'
+export const PLAYER_DIST = resolve('apps', 'player', 'dist')
+export const PLAYER_PAGE_PATH = '/jde/e1pages/player/'
+export const CLIENT_MODULE_PATH = '/__rondo_qualify_client__.js'
 const RUN_TIMEOUT_MS = 45_000
-
-const PROPERTIES: readonly LtlProperty<BrowserTraceState>[] = [
-  always(
-    'always_no_page_or_console_errors',
-    (s) => s.pageErrorCount === 0 && s.consoleErrorCount === 0,
-    (s) =>
-      `Browser reported ${s.pageErrorCount} page errors and ${s.consoleErrorCount} console errors after "${s.action}".`,
-  ),
-  always(
-    'always_within_1000px_classic_page_budget',
-    (s) => s.scrollWidth <= s.clientWidth + 2,
-    (s) =>
-      `Horizontal overflow (${s.scrollWidth}px > ${s.clientWidth}px) in ${s.mode} mode after "${s.action}".`,
-  ),
-  always(
-    'always_design_mode_write_firewall',
-    (s) => !(s.mode === 'design' && s.mutationCalls > s.prevMutationCalls),
-    (s) => `Design mode fired a JDE write orchestration after "${s.action}"!`,
-  ),
-  always(
-    'always_preflight_blocks_export_on_errors',
-    (s) => !(s.preflightHasErrors && !s.exportButtonDisabled),
-    (s) =>
-      `Export Classic Page (.zip) remained enabled despite preflight errors after "${s.action}".`,
-  ),
-  alwaysNext(
-    'always_cancel_or_escape_closes_modal',
-    (s) => s.modalOpen && (s.action.includes('Cancel') || s.action === 'key:Escape'),
-    (next) => !next.modalOpen,
-    (s) => `Modal remained open after "${s.action}".`,
-  ),
-  alwaysImpliesEventually(
-    'eventually_calling_banner_settles',
-    (s) => s.callingBannerVisible,
-    (s) => !s.callingBannerVisible,
-    (s) => `Calling EnterpriseOne banner never settled after step ${s.step} ("${s.action}").`,
-  ),
+const PLAYER_SCENARIO_NAMES: readonly ScenarioName[] = [
+  'held-preparation',
+  'post-accept-mid-write-branch-change',
+]
+const PLAYER_OPERATING_CONTEXT = {
+  branchPlant: 'M30',
+  authorizedBranches: [
+    { code: 'M30', label: 'Plant 30' },
+    { code: 'M40', label: 'Plant 40' },
+  ],
+} as const
+const PLAYER_CATALOG: readonly PlayerCatalogFixture[] = [
+  {
+    id: HELD_ORDERS_STACK.meta.id,
+    mediaObjectKey: 'STACK|HELD_ORDERS',
+    title: HELD_ORDERS_STACK.meta.title,
+    subtitle: HELD_ORDERS_STACK.meta.subtitle,
+    category: 'Order Management',
+    mutating: true,
+    spec: HELD_ORDERS_STACK,
+  },
+  {
+    id: ADDRESS_BOOK_STACK.meta.id,
+    mediaObjectKey: 'STACK|ADDRESS_BOOK',
+    title: ADDRESS_BOOK_STACK.meta.title,
+    subtitle: ADDRESS_BOOK_STACK.meta.subtitle,
+    category: 'Master Data',
+    mutating: true,
+    spec: ADDRESS_BOOK_STACK,
+  },
 ]
 
-const SHELL_TEMPLATE = String.raw`<!doctype html>
+interface ScenarioTarget {
+  readonly distDir: string
+  readonly pagePath: string
+  readonly operatingContext?: typeof PLAYER_OPERATING_CONTEXT | undefined
+  readonly playerCatalog?: readonly PlayerCatalogFixture[] | undefined
+}
+
+function scenarioTarget(name: ScenarioName): ScenarioTarget {
+  if (PLAYER_SCENARIO_NAMES.includes(name)) {
+    return {
+      distDir: PLAYER_DIST,
+      pagePath: PLAYER_PAGE_PATH,
+      operatingContext: PLAYER_OPERATING_CONTEXT,
+      playerCatalog: PLAYER_CATALOG,
+    }
+  }
+  return { distDir: DIST, pagePath: PAGE_PATH }
+}
+
+export interface BrowserCliOptions {
+  readonly explore: boolean
+  readonly verifyDigest: boolean
+  readonly seed: number | undefined
+  readonly steps: number | undefined
+  readonly startMode: string
+  readonly tracePath: string | undefined
+}
+
+function parsePositiveInteger(raw: string, label: string): number {
+  const trimmed = raw.trim()
+  if (!/^[1-9][0-9]*$/.test(trimmed)) {
+    throw new Error(`Invalid ${label} "${raw}": expected a positive integer.`)
+  }
+  const value = Number.parseInt(trimmed, 10)
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    throw new Error(`Invalid ${label} "${raw}": expected a positive integer.`)
+  }
+  return value
+}
+
+export function parseSeed(raw: string): number {
+  return parsePositiveInteger(raw, '--seed')
+}
+
+export function parseSteps(raw: string): number {
+  return parsePositiveInteger(raw, '--steps')
+}
+
+function readFlagRaw(
+  args: readonly string[],
+  flagName: string,
+  envKey: string,
+  env: Readonly<Record<string, string | undefined>>,
+): string | undefined {
+  const prefix = `${flagName}=`
+  const matches = args.filter((arg) => arg === flagName || arg.startsWith(prefix))
+  if (matches.length > 1) {
+    throw new Error(`Specify ${flagName} at most once.`)
+  }
+  const flag = matches[0]
+  if (flag === flagName) {
+    throw new Error(`Missing value for ${flagName} (use ${flagName}=<positive integer>).`)
+  }
+  if (flag !== undefined) {
+    return flag.slice(prefix.length)
+  }
+  const fromEnv = env[envKey]
+  return fromEnv !== undefined && fromEnv !== '' ? fromEnv : undefined
+}
+
+function parseSeedFlags(
+  args: readonly string[],
+  env: Readonly<Record<string, string | undefined>>,
+): {
+  readonly seed: number | undefined
+  readonly steps: number | undefined
+  readonly provided: boolean
+} {
+  const seedRaw = readFlagRaw(args, '--seed', 'SEED', env)
+  const stepsRaw = readFlagRaw(args, '--steps', 'STEPS', env)
+  return {
+    seed: seedRaw !== undefined ? parseSeed(seedRaw) : undefined,
+    steps: stepsRaw !== undefined ? parseSteps(stepsRaw) : undefined,
+    provided: seedRaw !== undefined || stepsRaw !== undefined,
+  }
+}
+
+function parseStartMode(
+  args: readonly string[],
+  env: Readonly<Record<string, string | undefined>>,
+): { readonly startMode: string; readonly provided: boolean } {
+  const modeFlag = args.find((arg) => arg.startsWith('--mode='))
+  if (modeFlag !== undefined) {
+    const value = modeFlag.slice('--mode='.length).trim()
+    if (value === '') {
+      throw new Error('Invalid --mode "": expected a non-empty exploration mode.')
+    }
+    return { startMode: value, provided: true }
+  }
+  const fromEnv = env['MODE']
+  const startMode = fromEnv !== undefined && fromEnv !== '' ? fromEnv : 'default'
+  return { startMode, provided: fromEnv !== undefined && fromEnv !== '' }
+}
+
+function parseTracePath(args: readonly string[], explore: boolean): string | undefined {
+  const traceFlags = args.filter((arg) => arg === '--trace' || arg.startsWith('--trace='))
+  if (traceFlags.length > 1) {
+    throw new Error('Specify --trace at most once.')
+  }
+  const traceFlag = traceFlags[0]
+  if (traceFlag === '--trace') {
+    throw new Error('Missing value for --trace (use --trace=<path>).')
+  }
+  const tracePath = traceFlag?.slice('--trace='.length).trim()
+  if (traceFlag !== undefined && (tracePath === undefined || tracePath === '')) {
+    throw new Error('Invalid --trace "": expected a non-empty trace artifact path.')
+  }
+  if (!explore && tracePath !== undefined) {
+    throw new Error('Trace artifacts are only supported with --explore.')
+  }
+  return tracePath
+}
+
+export function parseBrowserCliOptions(
+  args: readonly string[] = process.argv.slice(2),
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): BrowserCliOptions {
+  const explore = args.includes('--explore')
+  const verifyDigest = args.includes('--verify-digest')
+  const seedFlags = parseSeedFlags(args, env)
+  if (!explore && seedFlags.provided) {
+    throw new Error(
+      'Seeded exploration is an opt-in diagnostic: pass --explore together with --seed/--steps; release qualification is deterministic.',
+    )
+  }
+  const mode = parseStartMode(args, env)
+  if (!explore && mode.provided) {
+    throw new Error('Seeded exploration modes are opt-in diagnostics: pass --explore with --mode=.')
+  }
+  return {
+    explore,
+    verifyDigest,
+    seed: seedFlags.seed,
+    steps: seedFlags.steps,
+    startMode: mode.startMode,
+    tracePath: parseTracePath(args, explore),
+  }
+}
+
+function stripClientModule(source: string): string {
+  const originalEmitWarning = process.emitWarning.bind(process)
+  process.emitWarning = (() => undefined) as unknown as typeof process.emitWarning
+  try {
+    return stripTypeScriptTypes(source, { mode: 'strip' })
+  } finally {
+    process.emitWarning = originalEmitWarning as unknown as typeof process.emitWarning
+  }
+}
+
+const clientModuleSource = (): string =>
+  stripClientModule(readFileSync(resolve('scripts', 'browser-qualify-client.ts'), 'utf8'))
+
+function scenarioShellHtml(scenario: ScenarioName): string {
+  const target = scenarioTarget(scenario)
+  const config = JSON.stringify({
+    scenario,
+    readAllowlist: QUALIFICATION_READ_ALLOWLIST,
+    pagePath: target.pagePath,
+    ...(target.operatingContext === undefined ? {} : { operatingContext: target.operatingContext }),
+    ...(target.playerCatalog === undefined ? {} : { playerCatalog: target.playerCatalog }),
+  }).replaceAll('<', '\\u003c')
+  return String.raw`<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<title>E1 Stacks LTL Fuzzer</title>
-<style>
-  html, body { margin: 0; padding: 0; width: 1000px; height: 800px; overflow: hidden; }
-  iframe { display: block; width: 1000px; height: 800px; border: 0; }
-</style>
+<title>Rondo Browser Qualification</title>
+<style>html, body { margin: 0; padding: 0; width: 1000px; height: 800px; overflow: hidden; }</style>
 </head>
 <body>
-<script>
-const SEED = __SEED__
-const STEPS = __STEPS__
-const START_MODE = __START_MODE__
-const browse = (form, rowset) => ({ ServiceRequest1: { [form]: { data: { gridData: { rowset } } } } })
-const orders = [
-  { F4201_DOCO: '240118', F4201_DCTO: 'SO', F4201_AN8: '424200', F4201_MCU: '30', F4201_HOLD: 'C1', F4201_OTOT: 14850 },
-  { F4201_DOCO: '240145', F4201_DCTO: 'SO', F4201_AN8: '518000', F4201_MCU: '40', F4201_HOLD: 'M1', F4201_OTOT: 8420.5 },
-]
-
-let rngState = SEED >>> 0
-function nextRand() {
-  rngState = (rngState + 0x6d2b79f5) >>> 0
-  let t = Math.imul(rngState ^ (rngState >>> 15), 1 | rngState)
-  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
-  return ((t ^ (t >>> 14)) >>> 0) / 4294967296
-}
-function pick(list) {
-  return list[Math.floor(nextRand() * list.length)]
-}
-
-window.mutationCalls = 0
-window.getUserId = () => 'FUZZUSER'
-window.getEnvironment = () => 'JDV920'
-window.AISProxy = {
-  callOrchestration(name, _input, reply) {
-    if (name === 'DEMO_ORCH_HELD_ORDERS_GET') {
-      return setTimeout(() => reply(JSON.stringify(browse('fs_DATABROWSE_F4201', orders))), 10)
-    }
-    if (name.includes('RELEASE') || name.includes('UPDATE')) {
-      window.mutationCalls += 1
-      return setTimeout(() => reply(JSON.stringify({ jde__status: 'SUCCESS' })), 10)
-    }
-    return setTimeout(() => reply(JSON.stringify({ jde__status: 'SUCCESS' })), 10)
-  },
-}
-
-const wait = (ms) => new Promise((r) => setTimeout(r, ms))
-async function until(check, label) {
-  for (let i = 0; i < 120; i += 1) {
-    const val = check()
-    if (val) return val
-    await wait(50)
-  }
-  throw new Error('Timed out waiting for ' + label)
-}
-
-function isVisible(el, win) {
-  if (!el || el.disabled) return false
-  const rect = el.getBoundingClientRect()
-  if (rect.width === 0 || rect.height === 0) return false
-  const style = win.getComputedStyle(el)
-  return style.visibility !== 'hidden' && style.display !== 'none'
-}
-
-function detectMode(doc) {
-  if (doc.body.innerText.includes('Create a new Stack')) return 'create'
-  const activeTab = [...doc.querySelectorAll('[role="tablist"][aria-label="Active Stack view"] [role="tab"][aria-selected="true"]')][0]
-  const text = activeTab?.textContent?.trim().toLowerCase() ?? 'run'
-  if (text.includes('orchestration')) return 'orchestrator'
-  if (text.includes('design')) return 'design'
-  if (text.includes('json')) return 'json'
-  return 'run'
-}
-
-function snapshot(step, action, prevMutationCalls, doc, win, errors) {
-  const exportBtn = [...doc.querySelectorAll('button')].find((b) =>
-    b.textContent.includes('Export Classic Page'),
-  )
-  const preflightBtn = doc.querySelector('[aria-label^="Safety preflight"]')
-  const preflightLabel = preflightBtn?.getAttribute('aria-label') ?? ''
-  return {
-    step,
-    action,
-    mode: detectMode(doc),
-    mutationCalls: window.mutationCalls,
-    prevMutationCalls,
-    consoleErrorCount: errors.console,
-    pageErrorCount: errors.page,
-    scrollWidth: doc.documentElement.scrollWidth,
-    clientWidth: win.innerWidth,
-    modalOpen: doc.querySelector('[role="dialog"][aria-modal="true"]') !== null,
-    preflightHasErrors: preflightLabel.includes('error'),
-    exportButtonDisabled: Boolean(exportBtn?.disabled),
-    callingBannerVisible: doc.body.innerText.includes('Calling EnterpriseOne'),
-  }
-}
-
-const SKIP_LABELS = [
-  'Export Classic Page',
-  'Download .stack.json',
-  'Export CSV',
-  'Copy AI catalog prompt',
-  'Reset built-in samples',
-  'Export Git Bundle',
-  'Download Promotion Manifest',
-  'Download .zip',
-  'Download Golden',
-  'Open in E1',
-]
-
-function performRandomAction(doc, win) {
-  const modal = doc.querySelector('[role="dialog"][aria-modal="true"]')
-  if (modal) {
-    if (nextRand() < 0.5) {
-      const cancel = [...modal.querySelectorAll('button')].find((b) => b.textContent.includes('Cancel'))
-      if (cancel) {
-        cancel.click()
-        return 'click:Cancel'
-      }
-    }
-    doc.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
-    return 'key:Escape'
-  }
-
-  const buttons = [...doc.querySelectorAll('button, [role="button"]')].filter((el) => {
-    if (!isVisible(el, win)) return false
-    const txt = (el.textContent || el.getAttribute('aria-label') || '').trim()
-    if (txt === '' || SKIP_LABELS.some((skip) => txt.includes(skip))) return false
-    if (START_MODE === 'orchestrator') {
-      if (el.getAttribute('role') === 'tab' && /^(Run|Design|JSON)$/i.test(txt)) return false
-      if (txt.includes('Create Stack App') || txt.includes('Connect AIS')) return false
-    }
-    return true
-  })
-  const selects = [...doc.querySelectorAll('select')].filter((el) => isVisible(el, win))
-  const inputs = [...doc.querySelectorAll('input[type="text"], input[type="search"], textarea')].filter((el) =>
-    isVisible(el, win),
-  )
-
-  if (selects.length > 0 && nextRand() < 0.14) {
-    const sel = pick(selects)
-    const opts = [...sel.options].filter((o) => !o.disabled)
-    if (opts.length > 0) {
-      const chosen = pick(opts)
-      sel.value = chosen.value
-      sel.dispatchEvent(new win.Event('change', { bubbles: true }))
-      return 'select:' + (sel.id || sel.getAttribute('aria-label') || 'select') + '=' + chosen.value
-    }
-  }
-
-  if (inputs.length > 0 && nextRand() < 0.22) {
-    const field = pick(inputs)
-    const sample = pick(['30', 'C1', '240118', '', 'Test note'])
-    field.value = sample
-    field.dispatchEvent(new win.Event('input', { bubbles: true }))
-    return 'type:' + (field.id || field.getAttribute('aria-label') || 'input')
-  }
-  if (buttons.length > 0) {
-    const btn = pick(buttons)
-    const label = (btn.getAttribute('aria-label') || btn.textContent || 'button').trim().slice(0, 40)
-    btn.click()
-    return 'click:' + label
-  }
-  return 'noop'
-}
-
-async function run() {
-  const frame = document.createElement('iframe')
-  frame.src = START_MODE === 'orchestrator'
-    ? '${PAGE_PATH}home.html?mode=orchestrator'
-    : '${PAGE_PATH}home.html'
-  document.body.appendChild(frame)
-  await until(
-    () =>
-      START_MODE === 'orchestrator'
-        ? frame.contentDocument?.body?.innerText?.includes('JDE Orchestrator Studio')
-        : frame.contentDocument?.querySelector('#stack-picker'),
-    'workbench mount',
-  )
-  if (START_MODE === 'orchestrator') {
-    const sandboxBtn = [...frame.contentDocument.querySelectorAll('button')].find((b) =>
-      b.textContent.includes('Open Offline Sandbox'),
-    )
-    if (sandboxBtn) {
-      sandboxBtn.click()
-      await until(
-        () => frame.contentDocument?.body?.innerText?.includes('Export Git Bundle'),
-        'orchestrator sandbox mount',
-      )
-    }
-  }
-
-  const doc = frame.contentDocument
-  const win = frame.contentWindow
-  const errors = { console: 0, page: 0 }
-  win.addEventListener('error', () => { errors.page += 1 })
-  win.addEventListener('unhandledrejection', () => { errors.page += 1 })
-  const origErr = win.console.error.bind(win.console)
-  win.console.error = (...args) => {
-    errors.console += 1
-    origErr(...args)
-  }
-
-  const trace = [snapshot(0, 'init', 0, doc, win, errors)]
-  let visitedDesign = false
-  for (let step = 1; step <= STEPS; step += 1) {
-    const prevMut = window.mutationCalls
-    let action = ''
-    if (START_MODE === 'default' && !visitedDesign && step === Math.max(2, Math.floor(STEPS / 3))) {
-      const designTab = [...doc.querySelectorAll('[role="tablist"][aria-label="Active Stack view"] [role="tab"]')].find((el) =>
-        (el.textContent || '').trim().toLowerCase().includes('design'),
-      )
-      if (designTab && isVisible(designTab, win)) {
-        designTab.click()
-        action = 'click:Design (coverage-guided)'
-      }
-    }
-    if (action === '') {
-      action = performRandomAction(doc, win)
-    }
-    await wait(60)
-    const snap = snapshot(step, action, prevMut, doc, win, errors)
-    if (snap.mode === 'design') visitedDesign = true
-    trace.push(snap)
-  }
-  // Final settle wait so any in-flight simulated AIS lookup finishes cleanly
-  await wait(120)
-  trace.push(snapshot(STEPS + 1, 'settle', window.mutationCalls, doc, win, errors))
-  return { seed: SEED, steps: STEPS, trace }
-}
-
-run().then(
+<script>window.__RONDO_QUALIFY_CONFIG__ = ${config};</script>
+<script type="module">
+import { runBrowserQualification } from '${CLIENT_MODULE_PATH}'
+runBrowserQualification(window.__RONDO_QUALIFY_CONFIG__).then(
   (report) => fetch('/report', { method: 'POST', body: JSON.stringify(report) }),
   (error) => fetch('/report', { method: 'POST', body: JSON.stringify({ error: String(error?.stack ?? error) }) }),
 )
 </script>
 </body>
 </html>`
-
-function buildShellHtml(seed: number, steps: number, startMode: string): string {
-  return SHELL_TEMPLATE.replaceAll('__SEED__', String(seed))
-    .replaceAll('__STEPS__', String(steps))
-    .replaceAll('__START_MODE__', JSON.stringify(startMode))
-    .replaceAll('${PAGE_PATH}', PAGE_PATH)
 }
 
-let failed = false
+interface ReceiptSummary {
+  readonly digest: string
+  readonly sourceFingerprint: string
+}
 
-try {
-  if (VERIFY_DIGEST) {
-    const receiptPath = resolveBuildReceiptPath(resolve('.'), 'studio')
-    const verified = verifyDistDigest({
-      rootDir: resolve('.'),
-      distDir: DIST,
-      page: 'studio',
-      receiptPath,
-    })
-    process.stdout.write(
-      `ok  verified immutable dist/ digest for studio (sha256:${verified.digest.slice(0, 12)}, src:${verified.sourceFingerprint.slice(0, 12)})\n`,
+function verifyStudioReceipt(): ReceiptSummary {
+  const receiptPath = resolveBuildReceiptPath(resolve('.'), 'studio')
+  const manifest = verifyDistDigest({
+    rootDir: resolve('.'),
+    distDir: DIST,
+    page: 'studio',
+    receiptPath,
+  })
+  return { digest: manifest.digest, sourceFingerprint: manifest.sourceFingerprint }
+}
+
+function verifyPlayerDist(): void {
+  if (!existsSync(resolve(PLAYER_DIST, 'home.html'))) {
+    throw new Error(
+      'Missing built Classic Player at apps/player/dist/home.html. Run the build-player step first.',
     )
   }
-  await runInHeadlessE1Shell({
-    shellHtml: buildShellHtml(SEED, STEPS, START_MODE),
-    distDir: DIST,
-    pagePath: PAGE_PATH,
-    timeoutMs: RUN_TIMEOUT_MS,
-    onReport: async (report) => {
-      if (typeof report.error === 'string') {
-        failed = true
-        process.stderr.write(`${report.error}\n`)
-        return
-      }
-      const trace = (report.trace as BrowserTraceState[]) ?? []
-      const modesSeen = [...new Set(trace.map((s) => s.mode))].sort()
-      const designSteps = trace.filter((s) => s.mode === 'design').length
-      const modalOpens = trace.filter((s) => s.modalOpen).length
-      const modalDismissTriggers = trace.filter(
-        (s) => s.modalOpen && (s.action.includes('Cancel') || s.action === 'key:Escape'),
-      ).length
-      const preflightErrorSteps = trace.filter((s) => s.preflightHasErrors).length
-      const callingBannerSteps = trace.filter((s) => s.callingBannerVisible).length
-      const verdicts = evaluateLtlProperties(trace, PROPERTIES)
-      process.stdout.write(
-        `LTL browser exploration: seed=${SEED}, steps=${STEPS}, states=${trace.length}, modes=[${modesSeen.join(', ')}], triggers={designSteps:${designSteps}, modalOpens:${modalOpens}, modalDismiss:${modalDismissTriggers}, preflightErrors:${preflightErrorSteps}, callingBanner:${callingBannerSteps}}\n`,
-      )
-      if (START_MODE === 'default' && (modesSeen.length < 2 || designSteps === 0)) {
-        failed = true
-        process.stderr.write(
-          `Vacuous LTL exploration: expected >=2 modes and >=1 design step to exercise write firewall (got modes=[${modesSeen.join(', ')}], designSteps=${designSteps}).\n`,
-        )
-      }
-      for (const verdict of verdicts) {
-        process.stdout.write(
-          `${verdict.ok ? 'ok  ' : 'FAIL'} ${verdict.name}${verdict.ok ? '' : ` (step ${verdict.atStep}: ${verdict.reason})`}\n`,
-        )
-        if (!verdict.ok) {
-          failed = true
-          const history = trace
-            .slice(Math.max(0, (verdict.atStep ?? 0) - 5), (verdict.atStep ?? 0) + 1)
-            .map((s) => `  #${s.step} [${s.mode}] ${s.action}`)
-            .join('\n')
-          process.stderr.write(
-            `Recent actions:\n${history}\nReproduce: SEED=${SEED} STEPS=${STEPS} pnpm run fuzz:browser\n`,
-          )
-        }
-      }
-    },
-  })
-} catch (error: unknown) {
-  failed = true
-  process.stderr.write(`${String(error)}\n`)
 }
 
-process.exit(failed ? 1 : 0)
+function makeQualificationRoute(target: ScenarioTarget): (
+  path: string,
+  request: { readonly method: string; readonly url: string },
+  response: {
+    writeHead(statusCode: number, headers?: Readonly<Record<string, string>>): unknown
+    end(body?: string | Uint8Array): void
+  },
+) => boolean {
+  const moduleSource = clientModuleSource()
+  return (path, _request, response) => {
+    if (path === CLIENT_MODULE_PATH) {
+      response.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' })
+      response.end(moduleSource)
+      return true
+    }
+    if (path === `${target.pagePath}home.html`) {
+      const html = readFileSync(resolve(target.distDir, 'home.html'), 'utf8')
+      response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+      response.end(injectPageInstrumentation(html))
+      return true
+    }
+    return false
+  }
+}
+
+function parseScenarioResult(
+  report: Record<string, unknown>,
+  expectedName: ScenarioName,
+): ScenarioResult {
+  const candidate = report as unknown as ScenarioResult
+  if (
+    typeof candidate !== 'object' ||
+    candidate === null ||
+    candidate.name !== expectedName ||
+    typeof candidate.ok !== 'boolean' ||
+    typeof candidate.reason !== 'string' ||
+    !Array.isArray(candidate.checks)
+  ) {
+    throw new Error(`Malformed browser qualification report for "${expectedName}".`)
+  }
+  return candidate
+}
+
+function failedScenario(name: ScenarioName, detail: string): ScenarioResult {
+  const emptySnapshot = {
+    mode: 'unmounted',
+    branchPlant: null,
+    listenersBeforeMount: false,
+    consoleErrors: 0,
+    pageErrors: 0,
+    mutationCalls: 0,
+    readCalls: 0,
+    replyCalls: 0,
+    modalOpen: false,
+    busy: false,
+    scrollWidth: 0,
+    clientWidth: 1000,
+  }
+  return {
+    name,
+    ok: false,
+    reason: detail,
+    preAction: emptySnapshot,
+    postAction: emptySnapshot,
+    intents: [],
+    checks: [{ label: 'scenario completed', ok: false, detail }],
+  }
+}
+
+async function runScenarioInBrowser(name: ScenarioName): Promise<ScenarioResult> {
+  const target = scenarioTarget(name)
+  let result: ScenarioResult | undefined
+  await runInHeadlessE1Shell({
+    shellHtml: scenarioShellHtml(name),
+    distDir: target.distDir,
+    pagePath: target.pagePath,
+    timeoutMs: RUN_TIMEOUT_MS,
+    extraRoute: makeQualificationRoute(target),
+    onReport: async (report) => {
+      if (typeof report['error'] === 'string') {
+        throw new Error(report['error'])
+      }
+      result = parseScenarioResult(report, name)
+    },
+  })
+  if (result === undefined) {
+    throw new Error(`Browser qualification scenario "${name}" produced no report.`)
+  }
+  return result
+}
+
+function printResult(result: ScenarioResult): void {
+  const errors = result.postAction.consoleErrors + result.postAction.pageErrors
+  process.stdout.write(
+    `${result.ok ? 'ok  ' : 'FAIL'} ${result.name} (mutations:${result.postAction.mutationCalls}, reads:${result.postAction.readCalls}, replies:${result.postAction.replyCalls}, errors:${errors})\n`,
+  )
+  if (!result.ok) {
+    process.stderr.write(`  ${result.reason}\n`)
+    for (const check of result.checks) {
+      if (!check.ok) {
+        process.stderr.write(
+          `  - ${check.label}${check.detail === '' ? '' : `: ${check.detail}`}\n`,
+        )
+      }
+    }
+  }
+}
+
+async function runDeterministicQualification(receipt: ReceiptSummary): Promise<boolean> {
+  const results: ScenarioResult[] = []
+  for (const name of QUALIFICATION_SCENARIO_NAMES) {
+    try {
+      results.push(await runScenarioInBrowser(name))
+    } catch (error: unknown) {
+      results.push(failedScenario(name, error instanceof Error ? error.message : String(error)))
+    }
+  }
+  for (const result of results) {
+    printResult(result)
+  }
+  const failed = results.filter((result) => !result.ok)
+  process.stdout.write(
+    `Browser qualification: ${results.length - failed.length}/${results.length} deterministic scenarios passed against studio receipt sha256:${receipt.digest.slice(0, 12)} src:${receipt.sourceFingerprint.slice(0, 12)}\n`,
+  )
+  return failed.length === 0
+}
+
+async function runDeterministicEntry(): Promise<boolean> {
+  let receipt: ReceiptSummary
+  try {
+    receipt = verifyStudioReceipt()
+  } catch (error: unknown) {
+    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`)
+    return false
+  }
+  process.stdout.write(
+    `ok  verified immutable dist/ digest for studio (sha256:${receipt.digest.slice(0, 12)}, src:${receipt.sourceFingerprint.slice(0, 12)})\n`,
+  )
+  try {
+    verifyPlayerDist()
+  } catch (error: unknown) {
+    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`)
+    return false
+  }
+  const passed = await runDeterministicQualification(receipt)
+  try {
+    verifyStudioReceipt()
+  } catch (error: unknown) {
+    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`)
+    return false
+  }
+  return passed
+}
+
+async function main(): Promise<void> {
+  let options: BrowserCliOptions
+  try {
+    options = parseBrowserCliOptions()
+  } catch (error: unknown) {
+    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`)
+    process.exitCode = 1
+    return
+  }
+  const passed = options.explore
+    ? await (await import('./browser-explore.ts')).runSeededExploration(options)
+    : await runDeterministicEntry()
+  if (!passed) {
+    process.exitCode = 1
+  }
+}
+
+if (import.meta.main) {
+  await main().catch((error: unknown) => {
+    process.stderr.write(
+      `${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`,
+    )
+    process.exitCode = 1
+  })
+}

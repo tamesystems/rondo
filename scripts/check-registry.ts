@@ -481,13 +481,13 @@ export function buildCheckCatalog(root: string): Readonly<Record<string, CheckSt
     },
     'browser-ltl': {
       id: 'browser-ltl',
-      label: 'Browser LTL fuzzer',
+      label: 'Deterministic browser qualification scenarios',
       args: [join(root, 'scripts', 'browser-ltl.ts'), '--verify-digest'],
     },
     'browser-ltl-ci': {
       id: 'browser-ltl-ci',
-      label: 'Browser LTL CI fuzzer',
-      args: [join(root, 'scripts', 'browser-ltl.ts'), '--verify-digest', '--seed=42', '--steps=40'],
+      label: 'Deterministic browser qualification scenarios (CI)',
+      args: [join(root, 'scripts', 'browser-ltl.ts'), '--verify-digest'],
     },
     'ecosystem-verify-tarballs': {
       id: 'ecosystem-verify-tarballs',
@@ -665,6 +665,32 @@ export function runIgnitionGatewayTests(root = resolve('.')): void {
   }
 }
 
+const FORBIDDEN_STUDIO_DIST_TEST_SENTINELS = [
+  'e1:operating-context',
+  '__RONDO_QUALIFY',
+  '__RONDO_INTENT_PROBE',
+] as const
+
+/** Rejects shipped builds that contain qualification-only events/globals or intent probes. */
+export function assertDistFreeOfTestSentinels(
+  distDir: string,
+  sentinels: readonly string[] = FORBIDDEN_STUDIO_DIST_TEST_SENTINELS,
+): void {
+  if (!existsSync(distDir)) {
+    return
+  }
+  for (const relFile of collectDistFiles(distDir)) {
+    const text = readFileSync(join(distDir, relFile)).toString('utf8')
+    for (const sentinel of sentinels) {
+      if (text.includes(sentinel)) {
+        throw new Error(
+          `Production build "${distDir}" contains forbidden test sentinel "${sentinel}" in ${relFile}.`,
+        )
+      }
+    }
+  }
+}
+
 /** Builds `apps/studio/dist/` once and writes its immutable SHA-256 build receipt. */
 export function buildStudioWithDigest(
   root = resolve('.'),
@@ -673,6 +699,7 @@ export function buildStudioWithDigest(
   const vp = vpBin(root)
   const studioDir = join(root, 'apps', 'studio')
   runNodeChild([vp, 'build'], studioDir)
+  assertDistFreeOfTestSentinels(join(studioDir, 'dist'))
   const manifest = writeDistDigest(root, join(studioDir, 'dist'), 'studio', receiptPath)
   process.stdout.write(
     `ok  built apps/studio/dist (${manifest.fileCount} files, sha256:${manifest.digest.slice(0, 12)}, src:${manifest.sourceFingerprint.slice(0, 12)})\n`,

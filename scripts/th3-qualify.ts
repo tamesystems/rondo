@@ -166,6 +166,7 @@ async function main(): Promise<void> {
       const buildStep = runBuildStudioStep(receiptPath)
       steps.push(buildStep)
       if (buildStep.ok) {
+        steps.push(runRegistryStep(requireStep(catalog, 'build-player')))
         steps.push(runRegistryStep(requireStep(catalog, 'smoke-stacks'), receiptEnv))
         steps.push(runRegistryStep(requireStep(catalog, 'browser-ltl'), receiptEnv))
       }

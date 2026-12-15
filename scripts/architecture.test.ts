@@ -1970,6 +1970,52 @@ function checkVerifiabilityLedgers(): string[] {
   return failures
 }
 
+function checkStudioDistHasNoTestSentinels(): string[] {
+  const distDir = 'apps/studio/dist'
+  if (!existsSync(distDir)) {
+    return []
+  }
+  const sentinels = ['e1:operating-context', '__RONDO_QUALIFY', '__RONDO_INTENT_PROBE']
+  const failures: string[] = []
+  const walk = (dir: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = `${dir}/${entry.name}`
+      if (entry.isDirectory()) {
+        walk(path)
+      } else if (entry.isFile()) {
+        const text = readFileSync(path, 'utf8')
+        for (const sentinel of sentinels) {
+          if (text.includes(sentinel)) {
+            failures.push(`${path}: built studio dist contains forbidden sentinel "${sentinel}"`)
+          }
+        }
+      }
+    }
+  }
+  walk(distDir)
+  return failures
+}
+
+function checkWriteCapabilityQualificationHooks(capFile: string): string[] {
+  const failures: string[] = []
+  const capSource = readFileSync(capFile, 'utf8')
+  for (const forbidden of [
+    '__RONDO_QUALIFY_OBSERVE__',
+    '__RONDO_QUALIFY_HOLD_BEFORE_HANDOFF__',
+    '__RONDO_INTENT_PROBE__',
+    '__RONDO_OUTBOUND_INTENT_PROBE__',
+    'describeQualifyIntent',
+    'readQualifyHook',
+  ]) {
+    if (capSource.includes(forbidden)) {
+      failures.push(
+        `${capFile}: qualification hook "${forbidden}" is forbidden in production write capability`,
+      )
+    }
+  }
+  return failures
+}
+
 function checkR64bCanonicalJsonAndIntentAuthority(): string[] {
   const failures: string[] = []
   const canonFile = 'packages/durable-effects/src/canonical-json.ts'
@@ -2024,6 +2070,7 @@ function checkR64bCanonicalJsonAndIntentAuthority(): string[] {
       )
     }
   }
+  failures.push(...checkWriteCapabilityQualificationHooks(capFile))
   return failures
 }
 
@@ -2586,6 +2633,10 @@ describe('architectural boundaries', () => {
       ),
     ).toBeUndefined()
     expect(testOnlyImportViolation('apps/studio/app/stacks/App.tsx', './App.tsx')).toBeUndefined()
+  })
+
+  it('contains no qualification or intent-probe test sentinels in built Studio dist', () => {
+    expect(checkStudioDistHasNoTestSentinels()).toEqual([])
   })
 
   it('keeps relative Markdown links pointing to existing files', () => {
