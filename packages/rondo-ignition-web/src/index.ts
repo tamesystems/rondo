@@ -3,6 +3,7 @@ export {
   E1StackPlayerBridge,
   E1StackPlayerPerspectiveMeta,
   registerE1StackPlayerComponent,
+  type E1StackPlayerStoreDelegate,
   type PerspectiveClientComponentMeta,
   type PerspectiveComponentEvents,
   type PerspectiveComponentMeta,

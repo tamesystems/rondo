@@ -16,61 +16,18 @@ import type { PerspectiveTagInputMap } from './runtime-env.ts'
 
 export interface PerspectiveComponentEvents {
   fireEvent(eventName: string, eventObject: Readonly<Record<string, unknown>>): void
-  /**
-   * Optional inbound Gateway event channel. When Perspective exposes one, the bridge subscribes
-   * to `ComponentModelDelegate.fireEvent(...)` payloads (`onTagWriteResult` / `onTagWriteRejected`).
-   */
-  subscribe?(
-    listener: (eventName: string, eventObject: Readonly<Record<string, unknown>>) => void,
-  ): () => void
-  /** Optional DOM-style alternative to `subscribe` for inbound Gateway component events. */
-  addEventListener?(
-    eventName: string,
-    listener: (eventObject: Readonly<Record<string, unknown>>) => void,
-  ): (() => void) | void
-  removeEventListener?(
-    eventName: string,
-    listener: (eventObject: Readonly<Record<string, unknown>>) => void,
-  ): void
 }
 
-function subscribeComponentEvents(
-  events: PerspectiveComponentEvents,
-  listener: (eventName: string, eventObject: Readonly<Record<string, unknown>>) => void,
-): (() => void) | undefined {
-  if (typeof events.subscribe === 'function') {
-    return events.subscribe(listener)
-  }
-  if (typeof events.addEventListener !== 'function') {
-    return undefined
-  }
-  const onResult = (eventObject: Readonly<Record<string, unknown>>): void => {
-    listener('onTagWriteResult', eventObject)
-  }
-  const onRejected = (eventObject: Readonly<Record<string, unknown>>): void => {
-    listener('onTagWriteRejected', eventObject)
-  }
-  const offResult = events.addEventListener('onTagWriteResult', onResult)
-  const offRejected = events.addEventListener('onTagWriteRejected', onRejected)
-  return () => {
-    if (typeof offResult === 'function') {
-      offResult()
-    } else {
-      events.removeEventListener?.('onTagWriteResult', onResult)
-    }
-    if (typeof offRejected === 'function') {
-      offRejected()
-    } else {
-      events.removeEventListener?.('onTagWriteRejected', onRejected)
-    }
-  }
-}
+type TagWriteEventObject = Readonly<Record<string, unknown>>
 
 function parseTagWriteEvent(
   eventName: string,
-  payload: Readonly<Record<string, unknown>>,
+  payload: TagWriteEventObject,
 ): TagWriteResult | undefined {
   if (eventName !== 'onTagWriteResult' && eventName !== 'onTagWriteRejected') {
+    return undefined
+  }
+  if (typeof payload !== 'object' || payload === null) {
     return undefined
   }
   const reason = typeof payload['reason'] === 'string' ? payload['reason'].trim() : ''
@@ -98,11 +55,80 @@ interface PendingTagWrite {
 }
 
 export interface PerspectiveComponentStoreDelegate {
-  fireEvent(eventName: string, eventObject: Readonly<Record<string, unknown>>): void
+  fireEvent(eventName: string, eventObject: TagWriteEventObject): void
+  handleEvent(eventName: string, eventObject: TagWriteEventObject): void
+}
+
+type TagWriteResultHandler = (eventName: string, eventObject: TagWriteEventObject) => void
+
+export interface E1StackPlayerStoreDelegate extends PerspectiveComponentStoreDelegate {
+  setTagWriteResultHandler(handler: TagWriteResultHandler | undefined): void
 }
 
 export interface PerspectiveComponentStore {
   readonly delegate?: PerspectiveComponentStoreDelegate | undefined
+}
+
+type PerspectiveComponentStoreDelegateConstructor = new (
+  component: PerspectiveComponentStore,
+) => PerspectiveComponentStoreDelegate
+
+// Minimal perspective-client shim for the browser SDK names used here (the
+// `@inductiveautomation/perspective-client` package is externalized to the `PerspectiveClient`
+// global in vite.config.ts and has no vendored typings). `ComponentMeta.createDelegate(component)`
+// returns a `ComponentStoreDelegate`; Gateway `ComponentModelDelegate.fireEvent(name, payload)`
+// arrives on its `handleEvent(name, payload)`, and outbound events go through its `fireEvent`.
+interface PerspectiveClientGlobal {
+  readonly ComponentRegistry?: {
+    register(meta: PerspectiveClientComponentMeta<E1StackPlayerProps>): void
+  }
+  readonly ComponentStoreDelegate?: PerspectiveComponentStoreDelegateConstructor
+}
+
+class LocalPerspectiveComponentStoreDelegate implements PerspectiveComponentStoreDelegate {
+  constructor(_component: PerspectiveComponentStore) {}
+
+  fireEvent(_eventName: string, _eventObject: TagWriteEventObject): void {}
+
+  handleEvent(_eventName: string, _eventObject: TagWriteEventObject): void {}
+}
+
+function perspectiveClientGlobal(): PerspectiveClientGlobal | undefined {
+  return (globalThis as unknown as { readonly PerspectiveClient?: PerspectiveClientGlobal })
+    .PerspectiveClient
+}
+
+function createE1StackPlayerStoreDelegate(
+  component: PerspectiveComponentStore,
+): E1StackPlayerStoreDelegate {
+  const Base =
+    perspectiveClientGlobal()?.ComponentStoreDelegate ?? LocalPerspectiveComponentStoreDelegate
+  const baseHandleEvent = (Base.prototype as Partial<PerspectiveComponentStoreDelegate>).handleEvent
+  class E1StackPlayerStoreDelegateImpl extends Base implements E1StackPlayerStoreDelegate {
+    #resultHandler: TagWriteResultHandler | undefined
+
+    setTagWriteResultHandler(handler: TagWriteResultHandler | undefined): void {
+      this.#resultHandler = handler
+    }
+
+    override handleEvent(eventName: string, eventObject: TagWriteEventObject): void {
+      if (eventName === 'onTagWriteResult' || eventName === 'onTagWriteRejected') {
+        this.#resultHandler?.(eventName, eventObject)
+        return
+      }
+      if (typeof baseHandleEvent === 'function') {
+        baseHandleEvent.call(this, eventName, eventObject)
+      }
+    }
+  }
+  return new E1StackPlayerStoreDelegateImpl(component)
+}
+
+function isE1StackPlayerStoreDelegate(
+  delegate: PerspectiveComponentStoreDelegate,
+): delegate is E1StackPlayerStoreDelegate {
+  const candidate = delegate as Partial<E1StackPlayerStoreDelegate>
+  return typeof candidate.setTagWriteResultHandler === 'function'
 }
 
 export interface PerspectivePropertyTree {
@@ -131,6 +157,7 @@ export interface PerspectiveClientComponentMeta<P> {
   getViewComponent(): React.ComponentType<PerspectiveComponentProps<P>>
   getDefaultSize(): { readonly width: number; readonly height: number }
   getPropsReducer(tree: PerspectivePropertyTree): P
+  createDelegate(component: PerspectiveComponentStore): PerspectiveComponentStoreDelegate
 }
 
 export const E1_STACK_PLAYER_META: PerspectiveComponentMeta = {
@@ -208,6 +235,10 @@ export class E1StackPlayerPerspectiveMeta implements PerspectiveClientComponentM
       tagInputs: readTagInputMap(tree),
     }
   }
+
+  createDelegate(component: PerspectiveComponentStore): E1StackPlayerStoreDelegate {
+    return createE1StackPlayerStoreDelegate(component)
+  }
 }
 
 export class E1StackPlayerBridge extends React.Component<
@@ -215,8 +246,7 @@ export class E1StackPlayerBridge extends React.Component<
 > {
   readonly #hostRef = React.createRef<HTMLDivElement>()
   #remixRoot: RemixRoot | null = null
-  #inboundEvents: PerspectiveComponentEvents | undefined
-  #unsubscribeInbound: (() => void) | undefined
+  #handlerDelegate: E1StackPlayerStoreDelegate | undefined
   #pendingTagWrites = new Map<string, PendingTagWrite>()
   #tagWriteSeq = 0
 
@@ -234,9 +264,7 @@ export class E1StackPlayerBridge extends React.Component<
   }
 
   override componentWillUnmount(): void {
-    this.#unsubscribeInbound?.()
-    this.#unsubscribeInbound = undefined
-    this.#inboundEvents = undefined
+    this.#detachDelegateHandler()
     for (const [requestId, pending] of this.#pendingTagWrites) {
       this.#settlePendingTagWrite(requestId, {
         status: 'uncertain',
@@ -248,37 +276,35 @@ export class E1StackPlayerBridge extends React.Component<
     this.#remixRoot = null
   }
 
-  #syncInboundSubscription(): void {
-    const events = this.props.componentEvents
-    if (events === this.#inboundEvents) {
+  #syncDelegateHandler(): void {
+    const delegate = this.props.store?.delegate
+    if (delegate === this.#handlerDelegate) {
       return
     }
-    this.#unsubscribeInbound?.()
-    this.#unsubscribeInbound = undefined
-    this.#inboundEvents = events
-    if (events === undefined) {
-      return
+    this.#detachDelegateHandler()
+    if (delegate !== undefined && isE1StackPlayerStoreDelegate(delegate)) {
+      this.#handlerDelegate = delegate
+      delegate.setTagWriteResultHandler((eventName, eventObject) => {
+        this.#handleInboundEvent(eventName, eventObject)
+      })
     }
-    this.#unsubscribeInbound = subscribeComponentEvents(events, (eventName, payload) => {
-      this.#handleInboundEvent(eventName, payload)
-    })
   }
 
-  #handleInboundEvent(eventName: string, payload: Readonly<Record<string, unknown>>): void {
+  #detachDelegateHandler(): void {
+    this.#handlerDelegate?.setTagWriteResultHandler(undefined)
+    this.#handlerDelegate = undefined
+  }
+
+  #handleInboundEvent(eventName: string, payload: TagWriteEventObject): void {
     const result = parseTagWriteEvent(eventName, payload)
     if (result === undefined) {
       return
     }
     const requestId = typeof payload['requestId'] === 'string' ? payload['requestId'] : ''
-    const tagKey = typeof payload['tagKey'] === 'string' ? payload['tagKey'] : ''
-    const matchedKey =
-      requestId !== '' && this.#pendingTagWrites.has(requestId)
-        ? requestId
-        : this.#findPendingByTagKey(tagKey)
-    if (matchedKey === undefined) {
+    if (requestId === '' || !this.#pendingTagWrites.has(requestId)) {
       return
     }
-    this.#settlePendingTagWrite(matchedKey, result)
+    this.#settlePendingTagWrite(requestId, result)
   }
 
   #settlePendingTagWrite(requestId: string, result: TagWriteResult): void {
@@ -291,16 +317,8 @@ export class E1StackPlayerBridge extends React.Component<
     pending.resolve(result)
   }
 
-  #findPendingByTagKey(tagKey: string): string | undefined {
-    if (tagKey === '') {
-      return undefined
-    }
-    for (const [requestId, pending] of this.#pendingTagWrites) {
-      if (pending.tagKey === tagKey) {
-        return requestId
-      }
-    }
-    return undefined
+  writeTag(tagKey: string, value: unknown): Promise<TagWriteResult> {
+    return this.#requestGatewayTagWrite(tagKey, value)
   }
 
   #requestGatewayTagWrite(tagKey: string, value: unknown): Promise<TagWriteResult> {
@@ -337,7 +355,7 @@ export class E1StackPlayerBridge extends React.Component<
     if (root === null) {
       return
     }
-    this.#syncInboundSubscription()
+    this.#syncDelegateHandler()
     const emitEvent: IgnitionEventEmitter | undefined = this.props.componentEvents
       ? (eventName, payload) => {
           this.props.componentEvents?.fireEvent(eventName, payload)
@@ -348,7 +366,7 @@ export class E1StackPlayerBridge extends React.Component<
       this.props.props.onWriteTag === undefined && delegate !== undefined
         ? {
             ...this.props.props,
-            onWriteTag: (tagKey, value) => this.#requestGatewayTagWrite(tagKey, value),
+            onWriteTag: (tagKey, value) => this.writeTag(tagKey, value),
           }
         : this.props.props
     root.render(
@@ -369,20 +387,11 @@ export class E1StackPlayerBridge extends React.Component<
   }
 }
 
-interface PerspectiveClientGlobal {
-  readonly ComponentRegistry?: {
-    register(meta: PerspectiveClientComponentMeta<E1StackPlayerProps>): void
-  }
-}
-
 /** Registers `e1.stacks.player` with Ignition Perspective's browser `ComponentRegistry` when present. */
 export function registerE1StackPlayerComponent(
   perspectiveClient?: PerspectiveClientGlobal,
 ): boolean {
-  const target =
-    perspectiveClient ??
-    (globalThis as unknown as { readonly PerspectiveClient?: PerspectiveClientGlobal })
-      .PerspectiveClient
+  const target = perspectiveClient ?? perspectiveClientGlobal()
   if (target?.ComponentRegistry === undefined) {
     return false
   }

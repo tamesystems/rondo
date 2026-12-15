@@ -297,12 +297,22 @@ const PERSPECTIVE_GLOBAL_SHIM = `window.React = {
 };
 window.ReactDOM = {};
 window.__registeredMeta = null;
+class SmokeComponentStoreDelegate {
+  constructor(component) {
+    this.component = component;
+  }
+  fireEvent(name, payload) {
+    if (this.onFireEvent) this.onFireEvent(name, payload);
+  }
+  handleEvent() {}
+}
 window.PerspectiveClient = {
   ComponentRegistry: {
     register(meta) {
       window.__registeredMeta = meta;
     },
   },
+  ComponentStoreDelegate: SmokeComponentStoreDelegate,
 };`
 
 const SMOKE_HELPERS_JS = `const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -321,16 +331,24 @@ function mountBridge(meta, props, eventsLog, writeTagLog) {
   const container = document.getElementById('mount');
   container.innerHTML = '';
   const ViewComp = meta.getViewComponent();
+  const store = {};
+  const delegate = meta.createDelegate(store);
+  store.delegate = delegate;
+  delegate.onFireEvent = (name, payload) => {
+    if (name !== 'writeTag') return;
+    writeTagLog.push(payload);
+    setTimeout(() => {
+      delegate.handleEvent('onTagWriteResult', {
+        requestId: payload.requestId,
+        tagKey: payload.tagKey,
+        ok: true,
+      });
+    }, 0);
+  };
   const instance = new ViewComp({
     props,
     emit: () => ({ id: 'e1-player-root' }),
-    store: {
-      delegate: {
-        fireEvent(name, payload) {
-          if (name === 'writeTag') writeTagLog.push(payload);
-        },
-      },
-    },
+    store,
     componentEvents: {
       fireEvent(name, payload) {
         eventsLog.push({ name, payload });
