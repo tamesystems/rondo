@@ -1,0 +1,54 @@
+{
+  "schemaVersion": 1,
+  "cancelledDrags": 10,
+  "fixtures": {
+    "rules-16": {
+      "steps": 48,
+      "dragCandidates": 80,
+      "speculativeCandidateRenders": 80,
+      "speculativeCandidateCardRenders": 3840,
+      "measurementRenders": 80,
+      "layoutVisits": 84,
+      "cardRendersPerDragFrame": 48,
+      "dragFrameCardRendersTotal": 144,
+      "analysesPerSelectionChange": 0,
+      "survivingWindowListenersAfterCancelledDrags": 0
+    },
+    "steps-15": {
+      "steps": 15,
+      "dragCandidates": 21,
+      "speculativeCandidateRenders": 21,
+      "speculativeCandidateCardRenders": 315,
+      "measurementRenders": 21,
+      "layoutVisits": 25,
+      "cardRendersPerDragFrame": 15,
+      "dragFrameCardRendersTotal": 45,
+      "analysesPerSelectionChange": 0,
+      "survivingWindowListenersAfterCancelledDrags": 0
+    },
+    "steps-200": {
+      "steps": 200,
+      "dragCandidates": 210,
+      "speculativeCandidateRenders": 210,
+      "speculativeCandidateCardRenders": 42000,
+      "measurementRenders": 210,
+      "layoutVisits": 214,
+      "cardRendersPerDragFrame": 200,
+      "dragFrameCardRendersTotal": 600,
+      "analysesPerSelectionChange": 0,
+      "survivingWindowListenersAfterCancelledDrags": 0
+    },
+    "steps-50": {
+      "steps": 50,
+      "dragCandidates": 70,
+      "speculativeCandidateRenders": 70,
+      "speculativeCandidateCardRenders": 3500,
+      "measurementRenders": 70,
+      "layoutVisits": 74,
+      "cardRendersPerDragFrame": 50,
+      "dragFrameCardRendersTotal": 150,
+      "analysesPerSelectionChange": 0,
+      "survivingWindowListenersAfterCancelledDrags": 0
+    }
+  }
+}

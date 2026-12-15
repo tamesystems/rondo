@@ -13,6 +13,7 @@
   },
   "type": "module",
   "scripts": {
+    "bench:canvas": "node scripts/canvas-bench.ts",
     "block": "node scripts/block.ts",
     "build": "node scripts/check-registry.ts --step=build-studio",
     "capture:jde": "node scripts/capture-jde-fixture.ts",

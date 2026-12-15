@@ -18,11 +18,17 @@ function readZoom(zoom: number | (() => number) | undefined): number {
   return zoom ?? 1
 }
 
+export interface DragWorkObserver {
+  /** One off-screen candidate probe render. */
+  measurementRender?(): void
+}
+
 export interface DomSamplerOptions<S> {
   readonly hostEl: HTMLElement
   readonly dragKey: string
   readonly renderCandidate: (state: S) => RemixNode
   readonly zoom?: number | (() => number) | undefined
+  readonly observer?: DragWorkObserver | undefined
 }
 
 const synchronousResults = new WeakMap<object, ReadonlyMap<string, Point>>()
@@ -81,6 +87,7 @@ export function createDomSampler<M, S>(options: DomSamplerOptions<S>): Sampler<M
             landings.clear()
             break
           }
+          options.observer?.measurementRender?.()
           probeRoot.render(options.renderCandidate(candidate.state()))
           probeRoot.flush()
           const el = findDragElement(probe, options.dragKey)

@@ -1,0 +1,197 @@
+{
+  "schemaVersion": 1,
+  "fixture": "steps-15",
+  "synthetic": true,
+  "provenance": "synthetic",
+  "label": "Synthetic canvas fixture steps-15: 15 steps with mixed sequences and nested rules. Not a captured JD Edwards orchestration.",
+  "expectedSteps": 15,
+  "dragStepId": "s15-lead",
+  "counts": {
+    "steps": 15,
+    "rules": 3,
+    "nestedRules": 2,
+    "emptyArms": 1,
+    "sideBySideLanes": 2,
+    "branchDepth": 3,
+    "lanes": 7
+  },
+  "metaData": {
+    "name": "ORCH_CANVAS_SYNTHETIC_STEPS_15",
+    "shortDesc": "Synthetic 15 steps with mixed sequences and nested rules",
+    "description": "Synthetic benchmark fixture for the Orchestrator flow canvas (15 steps with mixed sequences and nested rules). Not captured from EnterpriseOne.",
+    "productCode": "55",
+    "inputTypes": [
+      {
+        "name": "BranchPlant",
+        "type": "String",
+        "required": true,
+        "defaultValue": "M30"
+      },
+      {
+        "name": "Quantity",
+        "type": "Numeric",
+        "defaultValue": "1"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "SyntheticResult",
+        "source": "Synthetic.Output",
+        "type": "String"
+      }
+    ],
+    "orchestrationSteps": [
+      {
+        "id": "s15-lead",
+        "name": "Synthetic Lead 1",
+        "type": "Notification",
+        "omwObjectName": "NTF_SyntheticStep_s15-lead",
+        "description": "Synthetic Notification step Synthetic Lead 1.",
+        "transformations": [
+          {
+            "input": "Input1",
+            "output": "Target_1"
+          }
+        ]
+      },
+      {
+        "id": "s15-rule-0",
+        "name": "Side By Side Rule",
+        "type": "Rule",
+        "omwObjectName": "RULE_s15-rule-0",
+        "description": "Synthetic rule Side By Side.",
+        "transformations": [],
+        "trueActions": [
+          {
+            "id": "s15-rule-1",
+            "name": "Nested Lane Rule",
+            "type": "Rule",
+            "omwObjectName": "RULE_s15-rule-1",
+            "description": "Synthetic rule Nested Lane.",
+            "transformations": [],
+            "trueActions": [
+              {
+                "id": "s15-r1-t",
+                "name": "Synthetic Nested Lane True 2",
+                "type": "DataRequest",
+                "omwObjectName": "SREQ_SyntheticRead_s15-r1-t",
+                "description": "Synthetic DataRequest step Synthetic Nested Lane True 2.",
+                "transformations": []
+              }
+            ],
+            "falseActions": [
+              {
+                "id": "s15-rule-2",
+                "name": "Nested Empty Arm Rule",
+                "type": "Rule",
+                "omwObjectName": "RULE_s15-rule-2",
+                "description": "Synthetic rule Nested Empty Arm.",
+                "transformations": [],
+                "trueActions": [
+                  {
+                    "id": "s15-r2-t",
+                    "name": "Synthetic Nested True 3",
+                    "type": "FormRequest",
+                    "omwObjectName": "SREQ_SyntheticForm_s15-r2-t",
+                    "description": "Synthetic FormRequest step Synthetic Nested True 3.",
+                    "transformations": []
+                  }
+                ],
+                "falseActions": []
+              }
+            ]
+          }
+        ],
+        "falseActions": [
+          {
+            "id": "s15-r0-f",
+            "name": "Synthetic Lane False 4",
+            "type": "Connector",
+            "omwObjectName": "CONN_SyntheticHook_s15-r0-f",
+            "description": "Synthetic Connector step Synthetic Lane False 4.",
+            "transformations": [
+              {
+                "input": "Input1",
+                "output": "Target_4"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "s15-s-1",
+        "name": "Synthetic Step 8",
+        "type": "FormRequest",
+        "omwObjectName": "CONN_SyntheticHook_s15-s-1",
+        "description": "Synthetic FormRequest step Synthetic Step 8.",
+        "transformations": []
+      },
+      {
+        "id": "s15-s-2",
+        "name": "Synthetic Step 9",
+        "type": "Connector",
+        "omwObjectName": "NTF_SyntheticStep_s15-s-2",
+        "description": "Synthetic Connector step Synthetic Step 9.",
+        "transformations": []
+      },
+      {
+        "id": "s15-s-3",
+        "name": "Synthetic Step 10",
+        "type": "Pause",
+        "omwObjectName": "SREQ_SyntheticRead_s15-s-3",
+        "description": "Synthetic Pause step Synthetic Step 10.",
+        "transformations": [
+          {
+            "input": "Input1",
+            "output": "Target_10"
+          }
+        ]
+      },
+      {
+        "id": "s15-s-4",
+        "name": "Synthetic Step 11",
+        "type": "Notification",
+        "omwObjectName": "SREQ_SyntheticForm_s15-s-4",
+        "description": "Synthetic Notification step Synthetic Step 11.",
+        "transformations": []
+      },
+      {
+        "id": "s15-s-5",
+        "name": "Synthetic Step 12",
+        "type": "DataRequest",
+        "omwObjectName": "CONN_SyntheticHook_s15-s-5",
+        "description": "Synthetic DataRequest step Synthetic Step 12.",
+        "transformations": []
+      },
+      {
+        "id": "s15-s-6",
+        "name": "Synthetic Step 13",
+        "type": "FormRequest",
+        "omwObjectName": "NTF_SyntheticStep_s15-s-6",
+        "description": "Synthetic FormRequest step Synthetic Step 13.",
+        "transformations": [
+          {
+            "input": "Input1",
+            "output": "Target_13"
+          }
+        ]
+      },
+      {
+        "id": "s15-s-7",
+        "name": "Synthetic Step 14",
+        "type": "Connector",
+        "omwObjectName": "SREQ_SyntheticRead_s15-s-7",
+        "description": "Synthetic Connector step Synthetic Step 14.",
+        "transformations": []
+      },
+      {
+        "id": "s15-s-8",
+        "name": "Synthetic Step 15",
+        "type": "Pause",
+        "omwObjectName": "SREQ_SyntheticForm_s15-s-8",
+        "description": "Synthetic Pause step Synthetic Step 15.",
+        "transformations": []
+      }
+    ]
+  }
+}

@@ -1,0 +1,553 @@
+{
+  "schemaVersion": 1,
+  "fixture": "steps-50",
+  "synthetic": true,
+  "provenance": "synthetic",
+  "label": "Synthetic canvas fixture steps-50: 50 steps with mixed sequences and ten rules. Not a captured JD Edwards orchestration.",
+  "expectedSteps": 50,
+  "dragStepId": "s50-lead",
+  "counts": {
+    "steps": 50,
+    "rules": 10,
+    "nestedRules": 2,
+    "emptyArms": 8,
+    "sideBySideLanes": 2,
+    "branchDepth": 3,
+    "lanes": 21
+  },
+  "metaData": {
+    "name": "ORCH_CANVAS_SYNTHETIC_STEPS_50",
+    "shortDesc": "Synthetic 50 steps with mixed sequences and ten rules",
+    "description": "Synthetic benchmark fixture for the Orchestrator flow canvas (50 steps with mixed sequences and ten rules). Not captured from EnterpriseOne.",
+    "productCode": "55",
+    "inputTypes": [
+      {
+        "name": "BranchPlant",
+        "type": "String",
+        "required": true,
+        "defaultValue": "M30"
+      },
+      {
+        "name": "Quantity",
+        "type": "Numeric",
+        "defaultValue": "1"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "SyntheticResult",
+        "source": "Synthetic.Output",
+        "type": "String"
+      }
+    ],
+    "orchestrationSteps": [
+      {
+        "id": "s50-lead",
+        "name": "Synthetic Lead 1",
+        "type": "Notification",
+        "omwObjectName": "NTF_SyntheticStep_s50-lead",
+        "description": "Synthetic Notification step Synthetic Lead 1.",
+        "transformations": [
+          {
+            "input": "Input1",
+            "output": "Target_1"
+          }
+        ]
+      },
+      {
+        "id": "s50-rule-0",
+        "name": "Side By Side Rule",
+        "type": "Rule",
+        "omwObjectName": "RULE_s50-rule-0",
+        "description": "Synthetic rule Side By Side.",
+        "transformations": [],
+        "trueActions": [
+          {
+            "id": "s50-rule-1",
+            "name": "Nested Lane Rule",
+            "type": "Rule",
+            "omwObjectName": "RULE_s50-rule-1",
+            "description": "Synthetic rule Nested Lane.",
+            "transformations": [],
+            "trueActions": [
+              {
+                "id": "s50-r1-t",
+                "name": "Synthetic Nested Lane True 2",
+                "type": "DataRequest",
+                "omwObjectName": "SREQ_SyntheticRead_s50-r1-t",
+                "description": "Synthetic DataRequest step Synthetic Nested Lane True 2.",
+                "transformations": []
+              }
+            ],
+            "falseActions": [
+              {
+                "id": "s50-rule-2",
+                "name": "Nested Empty Arm Rule",
+                "type": "Rule",
+                "omwObjectName": "RULE_s50-rule-2",
+                "description": "Synthetic rule Nested Empty Arm.",
+                "transformations": [],
+                "trueActions": [
+                  {
+                    "id": "s50-r2-t",
+                    "name": "Synthetic Nested True 3",
+                    "type": "FormRequest",
+                    "omwObjectName": "SREQ_SyntheticForm_s50-r2-t",
+                    "description": "Synthetic FormRequest step Synthetic Nested True 3.",
+                    "transformations": []
+                  }
+                ],
+                "falseActions": []
+              }
+            ]
+          }
+        ],
+        "falseActions": [
+          {
+            "id": "s50-r0-f",
+            "name": "Synthetic Lane False 4",
+            "type": "Connector",
+            "omwObjectName": "CONN_SyntheticHook_s50-r0-f",
+            "description": "Synthetic Connector step Synthetic Lane False 4.",
+            "transformations": [
+              {
+                "input": "Input1",
+                "output": "Target_4"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "s50-rule-3",
+        "name": "Sequential Empty 4 Rule",
+        "type": "Rule",
+        "omwObjectName": "RULE_s50-rule-3",
+        "description": "Synthetic rule Sequential Empty 4.",
+        "transformations": [],
+        "trueActions": [
+          {
+            "id": "s50-r3-t",
+            "name": "Synthetic Rule Arm 7",
+            "type": "DataRequest",
+            "omwObjectName": "SREQ_SyntheticForm_s50-r3-t",
+            "description": "Synthetic DataRequest step Synthetic Rule Arm 7.",
+            "transformations": [
+              {
+                "input": "Input1",
+                "output": "Target_7"
+              }
+            ]
+          }
+        ],
+        "falseActions": []
+      },
+      {
+        "id": "s50-rule-4",
+        "name": "Sequential Empty 5 Rule",
+        "type": "Rule",
+        "omwObjectName": "RULE_s50-rule-4",
+        "description": "Synthetic rule Sequential Empty 5.",
+        "transformations": [],
+        "trueActions": [
+          {
+            "id": "s50-r4-t",
+            "name": "Synthetic Rule Arm 8",
+            "type": "FormRequest",
+            "omwObjectName": "CONN_SyntheticHook_s50-r4-t",
+            "description": "Synthetic FormRequest step Synthetic Rule Arm 8.",
+            "transformations": []
+          }
+        ],
+        "falseActions": []
+      },
+      {
+        "id": "s50-rule-5",
+        "name": "Sequential Empty 6 Rule",
+        "type": "Rule",
+        "omwObjectName": "RULE_s50-rule-5",
+        "description": "Synthetic rule Sequential Empty 6.",
+        "transformations": [],
+        "trueActions": [
+          {
+            "id": "s50-r5-t",
+            "name": "Synthetic Rule Arm 9",
+            "type": "Connector",
+            "omwObjectName": "NTF_SyntheticStep_s50-r5-t",
+            "description": "Synthetic Connector step Synthetic Rule Arm 9.",
+            "transformations": []
+          }
+        ],
+        "falseActions": []
+      },
+      {
+        "id": "s50-rule-6",
+        "name": "Sequential Empty 7 Rule",
+        "type": "Rule",
+        "omwObjectName": "RULE_s50-rule-6",
+        "description": "Synthetic rule Sequential Empty 7.",
+        "transformations": [],
+        "trueActions": [
+          {
+            "id": "s50-r6-t",
+            "name": "Synthetic Rule Arm 10",
+            "type": "Pause",
+            "omwObjectName": "SREQ_SyntheticRead_s50-r6-t",
+            "description": "Synthetic Pause step Synthetic Rule Arm 10.",
+            "transformations": [
+              {
+                "input": "Input1",
+                "output": "Target_10"
+              }
+            ]
+          }
+        ],
+        "falseActions": []
+      },
+      {
+        "id": "s50-rule-7",
+        "name": "Sequential Empty 8 Rule",
+        "type": "Rule",
+        "omwObjectName": "RULE_s50-rule-7",
+        "description": "Synthetic rule Sequential Empty 8.",
+        "transformations": [],
+        "trueActions": [
+          {
+            "id": "s50-r7-t",
+            "name": "Synthetic Rule Arm 11",
+            "type": "Notification",
+            "omwObjectName": "SREQ_SyntheticForm_s50-r7-t",
+            "description": "Synthetic Notification step Synthetic Rule Arm 11.",
+            "transformations": []
+          }
+        ],
+        "falseActions": []
+      },
+      {
+        "id": "s50-rule-8",
+        "name": "Sequential Empty 9 Rule",
+        "type": "Rule",
+        "omwObjectName": "RULE_s50-rule-8",
+        "description": "Synthetic rule Sequential Empty 9.",
+        "transformations": [],
+        "trueActions": [
+          {
+            "id": "s50-r8-t",
+            "name": "Synthetic Rule Arm 12",
+            "type": "DataRequest",
+            "omwObjectName": "CONN_SyntheticHook_s50-r8-t",
+            "description": "Synthetic DataRequest step Synthetic Rule Arm 12.",
+            "transformations": []
+          }
+        ],
+        "falseActions": []
+      },
+      {
+        "id": "s50-rule-9",
+        "name": "Sequential Empty 10 Rule",
+        "type": "Rule",
+        "omwObjectName": "RULE_s50-rule-9",
+        "description": "Synthetic rule Sequential Empty 10.",
+        "transformations": [],
+        "trueActions": [
+          {
+            "id": "s50-r9-t",
+            "name": "Synthetic Rule Arm 13",
+            "type": "FormRequest",
+            "omwObjectName": "NTF_SyntheticStep_s50-r9-t",
+            "description": "Synthetic FormRequest step Synthetic Rule Arm 13.",
+            "transformations": [
+              {
+                "input": "Input1",
+                "output": "Target_13"
+              }
+            ]
+          }
+        ],
+        "falseActions": []
+      },
+      {
+        "id": "s50-s-1",
+        "name": "Synthetic Step 22",
+        "type": "DataRequest",
+        "omwObjectName": "SREQ_SyntheticRead_s50-s-1",
+        "description": "Synthetic DataRequest step Synthetic Step 22.",
+        "transformations": [
+          {
+            "input": "Input1",
+            "output": "Target_22"
+          }
+        ]
+      },
+      {
+        "id": "s50-s-2",
+        "name": "Synthetic Step 23",
+        "type": "FormRequest",
+        "omwObjectName": "SREQ_SyntheticForm_s50-s-2",
+        "description": "Synthetic FormRequest step Synthetic Step 23.",
+        "transformations": []
+      },
+      {
+        "id": "s50-s-3",
+        "name": "Synthetic Step 24",
+        "type": "Connector",
+        "omwObjectName": "CONN_SyntheticHook_s50-s-3",
+        "description": "Synthetic Connector step Synthetic Step 24.",
+        "transformations": []
+      },
+      {
+        "id": "s50-s-4",
+        "name": "Synthetic Step 25",
+        "type": "Pause",
+        "omwObjectName": "NTF_SyntheticStep_s50-s-4",
+        "description": "Synthetic Pause step Synthetic Step 25.",
+        "transformations": [
+          {
+            "input": "Input1",
+            "output": "Target_25"
+          }
+        ]
+      },
+      {
+        "id": "s50-s-5",
+        "name": "Synthetic Step 26",
+        "type": "Notification",
+        "omwObjectName": "SREQ_SyntheticRead_s50-s-5",
+        "description": "Synthetic Notification step Synthetic Step 26.",
+        "transformations": []
+      },
+      {
+        "id": "s50-s-6",
+        "name": "Synthetic Step 27",
+        "type": "DataRequest",
+        "omwObjectName": "SREQ_SyntheticForm_s50-s-6",
+        "description": "Synthetic DataRequest step Synthetic Step 27.",
+        "transformations": []
+      },
+      {
+        "id": "s50-s-7",
+        "name": "Synthetic Step 28",
+        "type": "FormRequest",
+        "omwObjectName": "CONN_SyntheticHook_s50-s-7",
+        "description": "Synthetic FormRequest step Synthetic Step 28.",
+        "transformations": [
+          {
+            "input": "Input1",
+            "output": "Target_28"
+          }
+        ]
+      },
+      {
+        "id": "s50-s-8",
+        "name": "Synthetic Step 29",
+        "type": "Connector",
+        "omwObjectName": "NTF_SyntheticStep_s50-s-8",
+        "description": "Synthetic Connector step Synthetic Step 29.",
+        "transformations": []
+      },
+      {
+        "id": "s50-s-9",
+        "name": "Synthetic Step 30",
+        "type": "Pause",
+        "omwObjectName": "SREQ_SyntheticRead_s50-s-9",
+        "description": "Synthetic Pause step Synthetic Step 30.",
+        "transformations": []
+      },
+      {
+        "id": "s50-s-10",
+        "name": "Synthetic Step 31",
+        "type": "Notification",
+        "omwObjectName": "SREQ_SyntheticForm_s50-s-10",
+        "description": "Synthetic Notification step Synthetic Step 31.",
+        "transformations": [
+          {
+            "input": "Input1",
+            "output": "Target_31"
+          }
+        ]
+      },
+      {
+        "id": "s50-s-11",
+        "name": "Synthetic Step 32",
+        "type": "DataRequest",
+        "omwObjectName": "CONN_SyntheticHook_s50-s-11",
+        "description": "Synthetic DataRequest step Synthetic Step 32.",
+        "transformations": []
+      },
+      {
+        "id": "s50-s-12",
+        "name": "Synthetic Step 33",
+        "type": "FormRequest",
+        "omwObjectName": "NTF_SyntheticStep_s50-s-12",
+        "description": "Synthetic FormRequest step Synthetic Step 33.",
+        "transformations": []
+      },
+      {
+        "id": "s50-s-13",
+        "name": "Synthetic Step 34",
+        "type": "Connector",
+        "omwObjectName": "SREQ_SyntheticRead_s50-s-13",
+        "description": "Synthetic Connector step Synthetic Step 34.",
+        "transformations": [
+          {
+            "input": "Input1",
+            "output": "Target_34"
+          }
+        ]
+      },
+      {
+        "id": "s50-s-14",
+        "name": "Synthetic Step 35",
+        "type": "Pause",
+        "omwObjectName": "SREQ_SyntheticForm_s50-s-14",
+        "description": "Synthetic Pause step Synthetic Step 35.",
+        "transformations": []
+      },
+      {
+        "id": "s50-s-15",
+        "name": "Synthetic Step 36",
+        "type": "Notification",
+        "omwObjectName": "CONN_SyntheticHook_s50-s-15",
+        "description": "Synthetic Notification step Synthetic Step 36.",
+        "transformations": []
+      },
+      {
+        "id": "s50-s-16",
+        "name": "Synthetic Step 37",
+        "type": "DataRequest",
+        "omwObjectName": "NTF_SyntheticStep_s50-s-16",
+        "description": "Synthetic DataRequest step Synthetic Step 37.",
+        "transformations": [
+          {
+            "input": "Input1",
+            "output": "Target_37"
+          }
+        ]
+      },
+      {
+        "id": "s50-s-17",
+        "name": "Synthetic Step 38",
+        "type": "FormRequest",
+        "omwObjectName": "SREQ_SyntheticRead_s50-s-17",
+        "description": "Synthetic FormRequest step Synthetic Step 38.",
+        "transformations": []
+      },
+      {
+        "id": "s50-s-18",
+        "name": "Synthetic Step 39",
+        "type": "Connector",
+        "omwObjectName": "SREQ_SyntheticForm_s50-s-18",
+        "description": "Synthetic Connector step Synthetic Step 39.",
+        "transformations": []
+      },
+      {
+        "id": "s50-s-19",
+        "name": "Synthetic Step 40",
+        "type": "Pause",
+        "omwObjectName": "CONN_SyntheticHook_s50-s-19",
+        "description": "Synthetic Pause step Synthetic Step 40.",
+        "transformations": [
+          {
+            "input": "Input1",
+            "output": "Target_40"
+          }
+        ]
+      },
+      {
+        "id": "s50-s-20",
+        "name": "Synthetic Step 41",
+        "type": "Notification",
+        "omwObjectName": "NTF_SyntheticStep_s50-s-20",
+        "description": "Synthetic Notification step Synthetic Step 41.",
+        "transformations": []
+      },
+      {
+        "id": "s50-s-21",
+        "name": "Synthetic Step 42",
+        "type": "DataRequest",
+        "omwObjectName": "SREQ_SyntheticRead_s50-s-21",
+        "description": "Synthetic DataRequest step Synthetic Step 42.",
+        "transformations": []
+      },
+      {
+        "id": "s50-s-22",
+        "name": "Synthetic Step 43",
+        "type": "FormRequest",
+        "omwObjectName": "SREQ_SyntheticForm_s50-s-22",
+        "description": "Synthetic FormRequest step Synthetic Step 43.",
+        "transformations": [
+          {
+            "input": "Input1",
+            "output": "Target_43"
+          }
+        ]
+      },
+      {
+        "id": "s50-s-23",
+        "name": "Synthetic Step 44",
+        "type": "Connector",
+        "omwObjectName": "CONN_SyntheticHook_s50-s-23",
+        "description": "Synthetic Connector step Synthetic Step 44.",
+        "transformations": []
+      },
+      {
+        "id": "s50-s-24",
+        "name": "Synthetic Step 45",
+        "type": "Pause",
+        "omwObjectName": "NTF_SyntheticStep_s50-s-24",
+        "description": "Synthetic Pause step Synthetic Step 45.",
+        "transformations": []
+      },
+      {
+        "id": "s50-s-25",
+        "name": "Synthetic Step 46",
+        "type": "Notification",
+        "omwObjectName": "SREQ_SyntheticRead_s50-s-25",
+        "description": "Synthetic Notification step Synthetic Step 46.",
+        "transformations": [
+          {
+            "input": "Input1",
+            "output": "Target_46"
+          }
+        ]
+      },
+      {
+        "id": "s50-s-26",
+        "name": "Synthetic Step 47",
+        "type": "DataRequest",
+        "omwObjectName": "SREQ_SyntheticForm_s50-s-26",
+        "description": "Synthetic DataRequest step Synthetic Step 47.",
+        "transformations": []
+      },
+      {
+        "id": "s50-s-27",
+        "name": "Synthetic Step 48",
+        "type": "FormRequest",
+        "omwObjectName": "CONN_SyntheticHook_s50-s-27",
+        "description": "Synthetic FormRequest step Synthetic Step 48.",
+        "transformations": []
+      },
+      {
+        "id": "s50-s-28",
+        "name": "Synthetic Step 49",
+        "type": "Connector",
+        "omwObjectName": "NTF_SyntheticStep_s50-s-28",
+        "description": "Synthetic Connector step Synthetic Step 49.",
+        "transformations": [
+          {
+            "input": "Input1",
+            "output": "Target_49"
+          }
+        ]
+      },
+      {
+        "id": "s50-s-29",
+        "name": "Synthetic Step 50",
+        "type": "Pause",
+        "omwObjectName": "SREQ_SyntheticRead_s50-s-29",
+        "description": "Synthetic Pause step Synthetic Step 50.",
+        "transformations": []
+      }
+    ]
+  }
+}

@@ -36,7 +36,12 @@ export {
   type ScoredPoint,
   type ViewportFrame,
 } from './drag-choice.ts'
-export { createDomSampler, findDragElement, type DomSamplerOptions } from './drag-sampler.ts'
+export {
+  createDomSampler,
+  findDragElement,
+  type DomSamplerOptions,
+  type DragWorkObserver,
+} from './drag-sampler.ts'
 export { DetailDrawer, type DetailDrawerProps } from './DetailDrawer.tsx'
 export {
   Field,

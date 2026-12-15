@@ -19,6 +19,7 @@ import {
   typeScale,
 } from '@tamesystems/rondo-ui'
 
+import type { CanvasWorkObserver } from './canvas-work.ts'
 import {
   buildStepDragCandidates,
   type StepBranchTarget,
@@ -76,6 +77,7 @@ export interface FlowCanvasProps {
   readonly onAddBranchStep?:
     | ((ruleStepId: string, branch: 'true' | 'false', stepType: OrchestrationStepType) => void)
     | undefined
+  readonly workObserver?: CanvasWorkObserver | undefined
 }
 
 export function stepKindBadge(step: OrchestrationStepNode): {
@@ -145,6 +147,7 @@ interface StepRenderContext {
   readonly showEditControls: boolean
   readonly showDebugControls: boolean
   readonly ui: CanvasInteractionState
+  readonly renderStats: { cards: number }
   readonly onRender: () => void
   readonly onSelect?: ((selection: CanvasSelection) => void) | undefined
   readonly onSelectStep: (stepId: string) => void
@@ -592,6 +595,7 @@ function renderStepCard(
   total: number,
   ctx: StepRenderContext,
 ): RemixNode {
+  ctx.renderStats.cards += 1
   const isSelected = ctx.selectedStepId === step.id
   const isTraced = ctx.activeTraceStepIds?.has(step.id) === true
   const isPaused = ctx.pausedStepId === step.id
@@ -918,9 +922,11 @@ function createCanvasStepContext(options: {
   readonly interactive: boolean
   readonly hasDryRunTrace: boolean
   readonly ui: CanvasInteractionState
+  readonly renderStats: { cards: number }
   readonly onRender: () => void
 }): StepRenderContext {
-  const { props, selection, targetDoc, interactive, hasDryRunTrace, ui, onRender } = options
+  const { props, selection, targetDoc, interactive, hasDryRunTrace, ui, renderStats, onRender } =
+    options
   const onBeginStepDrag: StepRenderContext['onBeginStepDrag'] =
     interactive && props.onCommitReorderedDoc
       ? (stepId, event, sourceEl) => {
@@ -951,23 +957,33 @@ function createCanvasStepContext(options: {
               hostEl,
               dragKey: stepId,
               zoom: () => ui.zoom / 100,
-              renderCandidate: (candDoc: OrchestrationDocument) => (
-                <div mix={stageContent}>
-                  {renderStageTree(
-                    candDoc,
+              observer:
+                props.workObserver === undefined
+                  ? undefined
+                  : {
+                      measurementRender: () => {
+                        props.workObserver?.measurementRender?.()
+                      },
+                    },
+              renderCandidate: (candDoc: OrchestrationDocument) => {
+                const candidateStats = { cards: 0 }
+                const candidateTree = renderStageTree(
+                  candDoc,
+                  hasDryRunTrace,
+                  createCanvasStepContext({
+                    props,
+                    selection,
+                    targetDoc: candDoc,
+                    interactive: false,
                     hasDryRunTrace,
-                    createCanvasStepContext({
-                      props,
-                      selection,
-                      targetDoc: candDoc,
-                      interactive: false,
-                      hasDryRunTrace,
-                      ui,
-                      onRender,
-                    }),
-                  )}
-                </div>
-              ),
+                    ui,
+                    renderStats: candidateStats,
+                    onRender,
+                  }),
+                )
+                props.workObserver?.stageRendered?.('speculative', candidateStats.cards)
+                return <div mix={stageContent}>{candidateTree}</div>
+              },
             }),
             dragSpec: d.closest(candidates, { stickiness: 6 }).withFloating().whenOutside('origin'),
             zoom: () => ui.zoom / 100,
@@ -1013,6 +1029,7 @@ function createCanvasStepContext(options: {
     showEditControls: props.showEditControls === true,
     showDebugControls: props.showDebugControls === true,
     ui,
+    renderStats,
     onRender,
     onSelect: (next) => {
       if (sameSelection(next)) {
@@ -1072,6 +1089,7 @@ export function FlowCanvas(handle: Handle<FlowCanvasProps>) {
         : CANVAS_SELECTION_NONE)
     const doc = ui.previewDoc ?? propDoc
     const hasDryRunTrace = (activeTraceStepIds?.size ?? 0) > 0
+    const renderStats = { cards: 0 }
     const ctx = createCanvasStepContext({
       props,
       selection,
@@ -1079,10 +1097,14 @@ export function FlowCanvas(handle: Handle<FlowCanvasProps>) {
       interactive: true,
       hasDryRunTrace,
       ui,
+      renderStats,
       onRender,
     })
 
     const stageZoomStyle = zoomStyleFor(ui.zoom)
+    const stageTree = renderStageTree(doc, hasDryRunTrace, ctx)
+    const stagePhase = ui.previewDoc === undefined ? 'stage' : 'drag-preview'
+    props.workObserver?.stageRendered?.(stagePhase, renderStats.cards)
     return (
       <div mix={canvasRoot}>
         <div mix={canvasHeaderBox}>
@@ -1131,7 +1153,7 @@ export function FlowCanvas(handle: Handle<FlowCanvasProps>) {
               }),
             ]}
           >
-            {renderStageTree(doc, hasDryRunTrace, ctx)}
+            {stageTree}
           </div>
         </div>
       </div>

@@ -81,6 +81,7 @@ import {
   type ExecutionRiskLevel,
   type JdeObjectTouchpoint,
 } from './explorer.ts'
+import type { CanvasWorkObserver } from './canvas-work.ts'
 import { FlowCanvas } from './FlowCanvas.tsx'
 import { analyzeFullStackGraph } from './fullstack-graph.ts'
 import {
@@ -218,6 +219,7 @@ export interface OrchestratorStudioProps {
   readonly onCaptureGoldenFixture?:
     | ((fixture: SanitizedGoldenFixture, file: GoldenFixtureFile) => boolean | GoldenFixtureResult)
     | undefined
+  readonly workObserver?: CanvasWorkObserver | undefined
 }
 
 interface GoldenFixtureFile {
@@ -307,6 +309,7 @@ interface StudioWorkbenchState {
   loadedClient?: StudioReadClient | undefined
   appliedFocusOrchestration?: string | undefined
   draftUserId: string
+  workObserver?: CanvasWorkObserver | undefined
 }
 
 function outcomeTone(status: JdeOutcomeStatus): Tone {
@@ -357,7 +360,12 @@ function getCachedOrchestrationAnalysis(
     },
     options,
   )
-  return st.analysisCache.getOrAnalyze(key, draft, options)
+  const beforeSize = st.analysisCache.size
+  const analysis = st.analysisCache.getOrAnalyze(key, draft, options)
+  if (st.analysisCache.size > beforeSize) {
+    st.workObserver?.analysisRequested?.()
+  }
+  return analysis
 }
 
 function captureDocumentTicket(st: StudioWorkbenchState): WorkbenchAsyncTicket {
@@ -2023,6 +2031,7 @@ function renderFlowOrComponentTab(options: {
       <FlowCanvas
         doc={draft}
         analysis={analysis}
+        workObserver={props.workObserver}
         selection={doc.selection}
         selectedStepId={selectedStepIdOf(doc.selection)}
         activeTraceStepIds={tracedIds}
@@ -3978,6 +3987,7 @@ export function OrchestratorStudio(handle: Handle<OrchestratorStudioProps>) {
   return () => {
     const props = handle.props
     st.draftUserId = props.enterpriseOne?.user.userId || 'local'
+    st.workObserver = props.workObserver
     const client = props.studioClient ?? defaultClient
     const writeClient = props.studioWriteClient ?? defaultWriteClient
     syncClientCatalog(st, client, (fn) => handle.queueTask(fn), onRender)

@@ -1,0 +1,462 @@
+{
+  "schemaVersion": 1,
+  "fixture": "rules-16",
+  "synthetic": true,
+  "provenance": "synthetic",
+  "label": "Synthetic canvas fixture rules-16: 16 sequential rules each with one Pause per arm. Not a captured JD Edwards orchestration.",
+  "expectedSteps": 48,
+  "dragStepId": "rules16-r01-true-pause",
+  "counts": {
+    "steps": 48,
+    "rules": 16,
+    "nestedRules": 0,
+    "emptyArms": 0,
+    "sideBySideLanes": 16,
+    "branchDepth": 1,
+    "lanes": 33
+  },
+  "metaData": {
+    "name": "ORCH_CANVAS_SYNTHETIC_RULES_16",
+    "shortDesc": "Synthetic 16 sequential rules each with one Pause per arm",
+    "description": "Synthetic benchmark fixture for the Orchestrator flow canvas (16 sequential rules each with one Pause per arm). Not captured from EnterpriseOne.",
+    "productCode": "55",
+    "inputTypes": [
+      {
+        "name": "BranchPlant",
+        "type": "String",
+        "required": true,
+        "defaultValue": "M30"
+      },
+      {
+        "name": "Quantity",
+        "type": "Numeric",
+        "defaultValue": "1"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "SyntheticResult",
+        "source": "Synthetic.Output",
+        "type": "String"
+      }
+    ],
+    "orchestrationSteps": [
+      {
+        "id": "rules16-r01",
+        "name": "Rule 1 Rule",
+        "type": "Rule",
+        "omwObjectName": "RULE_rules16-r01",
+        "description": "Synthetic rule Rule 1.",
+        "transformations": [],
+        "trueActions": [
+          {
+            "id": "rules16-r01-true-pause",
+            "name": "Rule 1 True Pause",
+            "type": "Pause",
+            "description": "Synthetic true-arm pause for rule 1.",
+            "transformations": []
+          }
+        ],
+        "falseActions": [
+          {
+            "id": "rules16-r01-false-pause",
+            "name": "Rule 1 False Pause",
+            "type": "Pause",
+            "description": "Synthetic false-arm pause for rule 1.",
+            "transformations": []
+          }
+        ]
+      },
+      {
+        "id": "rules16-r02",
+        "name": "Rule 2 Rule",
+        "type": "Rule",
+        "omwObjectName": "RULE_rules16-r02",
+        "description": "Synthetic rule Rule 2.",
+        "transformations": [],
+        "trueActions": [
+          {
+            "id": "rules16-r02-true-pause",
+            "name": "Rule 2 True Pause",
+            "type": "Pause",
+            "description": "Synthetic true-arm pause for rule 2.",
+            "transformations": []
+          }
+        ],
+        "falseActions": [
+          {
+            "id": "rules16-r02-false-pause",
+            "name": "Rule 2 False Pause",
+            "type": "Pause",
+            "description": "Synthetic false-arm pause for rule 2.",
+            "transformations": []
+          }
+        ]
+      },
+      {
+        "id": "rules16-r03",
+        "name": "Rule 3 Rule",
+        "type": "Rule",
+        "omwObjectName": "RULE_rules16-r03",
+        "description": "Synthetic rule Rule 3.",
+        "transformations": [],
+        "trueActions": [
+          {
+            "id": "rules16-r03-true-pause",
+            "name": "Rule 3 True Pause",
+            "type": "Pause",
+            "description": "Synthetic true-arm pause for rule 3.",
+            "transformations": []
+          }
+        ],
+        "falseActions": [
+          {
+            "id": "rules16-r03-false-pause",
+            "name": "Rule 3 False Pause",
+            "type": "Pause",
+            "description": "Synthetic false-arm pause for rule 3.",
+            "transformations": []
+          }
+        ]
+      },
+      {
+        "id": "rules16-r04",
+        "name": "Rule 4 Rule",
+        "type": "Rule",
+        "omwObjectName": "RULE_rules16-r04",
+        "description": "Synthetic rule Rule 4.",
+        "transformations": [],
+        "trueActions": [
+          {
+            "id": "rules16-r04-true-pause",
+            "name": "Rule 4 True Pause",
+            "type": "Pause",
+            "description": "Synthetic true-arm pause for rule 4.",
+            "transformations": []
+          }
+        ],
+        "falseActions": [
+          {
+            "id": "rules16-r04-false-pause",
+            "name": "Rule 4 False Pause",
+            "type": "Pause",
+            "description": "Synthetic false-arm pause for rule 4.",
+            "transformations": []
+          }
+        ]
+      },
+      {
+        "id": "rules16-r05",
+        "name": "Rule 5 Rule",
+        "type": "Rule",
+        "omwObjectName": "RULE_rules16-r05",
+        "description": "Synthetic rule Rule 5.",
+        "transformations": [],
+        "trueActions": [
+          {
+            "id": "rules16-r05-true-pause",
+            "name": "Rule 5 True Pause",
+            "type": "Pause",
+            "description": "Synthetic true-arm pause for rule 5.",
+            "transformations": []
+          }
+        ],
+        "falseActions": [
+          {
+            "id": "rules16-r05-false-pause",
+            "name": "Rule 5 False Pause",
+            "type": "Pause",
+            "description": "Synthetic false-arm pause for rule 5.",
+            "transformations": []
+          }
+        ]
+      },
+      {
+        "id": "rules16-r06",
+        "name": "Rule 6 Rule",
+        "type": "Rule",
+        "omwObjectName": "RULE_rules16-r06",
+        "description": "Synthetic rule Rule 6.",
+        "transformations": [],
+        "trueActions": [
+          {
+            "id": "rules16-r06-true-pause",
+            "name": "Rule 6 True Pause",
+            "type": "Pause",
+            "description": "Synthetic true-arm pause for rule 6.",
+            "transformations": []
+          }
+        ],
+        "falseActions": [
+          {
+            "id": "rules16-r06-false-pause",
+            "name": "Rule 6 False Pause",
+            "type": "Pause",
+            "description": "Synthetic false-arm pause for rule 6.",
+            "transformations": []
+          }
+        ]
+      },
+      {
+        "id": "rules16-r07",
+        "name": "Rule 7 Rule",
+        "type": "Rule",
+        "omwObjectName": "RULE_rules16-r07",
+        "description": "Synthetic rule Rule 7.",
+        "transformations": [],
+        "trueActions": [
+          {
+            "id": "rules16-r07-true-pause",
+            "name": "Rule 7 True Pause",
+            "type": "Pause",
+            "description": "Synthetic true-arm pause for rule 7.",
+            "transformations": []
+          }
+        ],
+        "falseActions": [
+          {
+            "id": "rules16-r07-false-pause",
+            "name": "Rule 7 False Pause",
+            "type": "Pause",
+            "description": "Synthetic false-arm pause for rule 7.",
+            "transformations": []
+          }
+        ]
+      },
+      {
+        "id": "rules16-r08",
+        "name": "Rule 8 Rule",
+        "type": "Rule",
+        "omwObjectName": "RULE_rules16-r08",
+        "description": "Synthetic rule Rule 8.",
+        "transformations": [],
+        "trueActions": [
+          {
+            "id": "rules16-r08-true-pause",
+            "name": "Rule 8 True Pause",
+            "type": "Pause",
+            "description": "Synthetic true-arm pause for rule 8.",
+            "transformations": []
+          }
+        ],
+        "falseActions": [
+          {
+            "id": "rules16-r08-false-pause",
+            "name": "Rule 8 False Pause",
+            "type": "Pause",
+            "description": "Synthetic false-arm pause for rule 8.",
+            "transformations": []
+          }
+        ]
+      },
+      {
+        "id": "rules16-r09",
+        "name": "Rule 9 Rule",
+        "type": "Rule",
+        "omwObjectName": "RULE_rules16-r09",
+        "description": "Synthetic rule Rule 9.",
+        "transformations": [],
+        "trueActions": [
+          {
+            "id": "rules16-r09-true-pause",
+            "name": "Rule 9 True Pause",
+            "type": "Pause",
+            "description": "Synthetic true-arm pause for rule 9.",
+            "transformations": []
+          }
+        ],
+        "falseActions": [
+          {
+            "id": "rules16-r09-false-pause",
+            "name": "Rule 9 False Pause",
+            "type": "Pause",
+            "description": "Synthetic false-arm pause for rule 9.",
+            "transformations": []
+          }
+        ]
+      },
+      {
+        "id": "rules16-r10",
+        "name": "Rule 10 Rule",
+        "type": "Rule",
+        "omwObjectName": "RULE_rules16-r10",
+        "description": "Synthetic rule Rule 10.",
+        "transformations": [],
+        "trueActions": [
+          {
+            "id": "rules16-r10-true-pause",
+            "name": "Rule 10 True Pause",
+            "type": "Pause",
+            "description": "Synthetic true-arm pause for rule 10.",
+            "transformations": []
+          }
+        ],
+        "falseActions": [
+          {
+            "id": "rules16-r10-false-pause",
+            "name": "Rule 10 False Pause",
+            "type": "Pause",
+            "description": "Synthetic false-arm pause for rule 10.",
+            "transformations": []
+          }
+        ]
+      },
+      {
+        "id": "rules16-r11",
+        "name": "Rule 11 Rule",
+        "type": "Rule",
+        "omwObjectName": "RULE_rules16-r11",
+        "description": "Synthetic rule Rule 11.",
+        "transformations": [],
+        "trueActions": [
+          {
+            "id": "rules16-r11-true-pause",
+            "name": "Rule 11 True Pause",
+            "type": "Pause",
+            "description": "Synthetic true-arm pause for rule 11.",
+            "transformations": []
+          }
+        ],
+        "falseActions": [
+          {
+            "id": "rules16-r11-false-pause",
+            "name": "Rule 11 False Pause",
+            "type": "Pause",
+            "description": "Synthetic false-arm pause for rule 11.",
+            "transformations": []
+          }
+        ]
+      },
+      {
+        "id": "rules16-r12",
+        "name": "Rule 12 Rule",
+        "type": "Rule",
+        "omwObjectName": "RULE_rules16-r12",
+        "description": "Synthetic rule Rule 12.",
+        "transformations": [],
+        "trueActions": [
+          {
+            "id": "rules16-r12-true-pause",
+            "name": "Rule 12 True Pause",
+            "type": "Pause",
+            "description": "Synthetic true-arm pause for rule 12.",
+            "transformations": []
+          }
+        ],
+        "falseActions": [
+          {
+            "id": "rules16-r12-false-pause",
+            "name": "Rule 12 False Pause",
+            "type": "Pause",
+            "description": "Synthetic false-arm pause for rule 12.",
+            "transformations": []
+          }
+        ]
+      },
+      {
+        "id": "rules16-r13",
+        "name": "Rule 13 Rule",
+        "type": "Rule",
+        "omwObjectName": "RULE_rules16-r13",
+        "description": "Synthetic rule Rule 13.",
+        "transformations": [],
+        "trueActions": [
+          {
+            "id": "rules16-r13-true-pause",
+            "name": "Rule 13 True Pause",
+            "type": "Pause",
+            "description": "Synthetic true-arm pause for rule 13.",
+            "transformations": []
+          }
+        ],
+        "falseActions": [
+          {
+            "id": "rules16-r13-false-pause",
+            "name": "Rule 13 False Pause",
+            "type": "Pause",
+            "description": "Synthetic false-arm pause for rule 13.",
+            "transformations": []
+          }
+        ]
+      },
+      {
+        "id": "rules16-r14",
+        "name": "Rule 14 Rule",
+        "type": "Rule",
+        "omwObjectName": "RULE_rules16-r14",
+        "description": "Synthetic rule Rule 14.",
+        "transformations": [],
+        "trueActions": [
+          {
+            "id": "rules16-r14-true-pause",
+            "name": "Rule 14 True Pause",
+            "type": "Pause",
+            "description": "Synthetic true-arm pause for rule 14.",
+            "transformations": []
+          }
+        ],
+        "falseActions": [
+          {
+            "id": "rules16-r14-false-pause",
+            "name": "Rule 14 False Pause",
+            "type": "Pause",
+            "description": "Synthetic false-arm pause for rule 14.",
+            "transformations": []
+          }
+        ]
+      },
+      {
+        "id": "rules16-r15",
+        "name": "Rule 15 Rule",
+        "type": "Rule",
+        "omwObjectName": "RULE_rules16-r15",
+        "description": "Synthetic rule Rule 15.",
+        "transformations": [],
+        "trueActions": [
+          {
+            "id": "rules16-r15-true-pause",
+            "name": "Rule 15 True Pause",
+            "type": "Pause",
+            "description": "Synthetic true-arm pause for rule 15.",
+            "transformations": []
+          }
+        ],
+        "falseActions": [
+          {
+            "id": "rules16-r15-false-pause",
+            "name": "Rule 15 False Pause",
+            "type": "Pause",
+            "description": "Synthetic false-arm pause for rule 15.",
+            "transformations": []
+          }
+        ]
+      },
+      {
+        "id": "rules16-r16",
+        "name": "Rule 16 Rule",
+        "type": "Rule",
+        "omwObjectName": "RULE_rules16-r16",
+        "description": "Synthetic rule Rule 16.",
+        "transformations": [],
+        "trueActions": [
+          {
+            "id": "rules16-r16-true-pause",
+            "name": "Rule 16 True Pause",
+            "type": "Pause",
+            "description": "Synthetic true-arm pause for rule 16.",
+            "transformations": []
+          }
+        ],
+        "falseActions": [
+          {
+            "id": "rules16-r16-false-pause",
+            "name": "Rule 16 False Pause",
+            "type": "Pause",
+            "description": "Synthetic false-arm pause for rule 16.",
+            "transformations": []
+          }
+        ]
+      }
+    ]
+  }
+}
