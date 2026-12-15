@@ -1,0 +1,1441 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "id": "M1",
+      "title": "Outcomes are truthful",
+      "evidence": {
+        "tests": [
+          {
+            "file": "packages/rondo-stacks/src/r9-c-tag-writes.test.ts",
+            "name": "reports a Gateway tag write refusal as failed, never success"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r9-c-tag-writes.test.ts",
+            "name": "reports a tag write with no Gateway answer as uncertain, never success or failure"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r9-c-tag-writes.test.ts",
+            "name": "treats an untyped bridge throw as uncertain rather than a confirmed failure"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r9-c-tag-writes.ui.test.tsx",
+            "name": "shows tag-specific recovery instructions and never reports the unconfirmed write as success"
+          },
+          {
+            "file": "packages/rondo-ignition-web/src/r9-c-tag-write-result.test.ts",
+            "name": "returns a Gateway refusal as rejected instead of reporting success"
+          },
+          {
+            "file": "packages/rondo-ignition-web/src/r9-c-tag-write-result.test.ts",
+            "name": "returns uncertain when the Gateway result channel times out without an answer"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r9-print-ack.test.ts",
+            "name": "reports transport-only handoff as Sent to printer (not confirmed), never Printed"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r9-print-ack.test.ts",
+            "name": "reports Printed only when the printer acknowledged the job"
+          },
+          {
+            "file": "apps/player-android/src/r9-android.test.tsx",
+            "name": "treats a socket flush handoff as unconfirmed and marks the native bridge accordingly"
+          },
+          {
+            "file": "apps/player-android/src/r9-android.test.tsx",
+            "name": "does not display Printed in the Android UI for a transport-only print"
+          },
+          {
+            "file": "packages/rondo-stacks/src/verifiability-phase1-safety.test.ts",
+            "name": "requires positive confirmation evidence for mutation replies (rejects unrecognized { foo: 1 }, { ok: true }, { status: 200 }, truncated SUCCESS, and errorCode drift)"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r5-7-intent-dispatch-evidence.test.ts",
+            "name": "requires positive confirmation evidence for Media Object uploads/notes and UBE submissions across session and transaction-runner"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r5-4-invoke-binding-classify-thrown.test.ts",
+            "name": "classifies thrown errors fail-closed: rejected ONLY on positive not-sent evidence, uncertain otherwise"
+          },
+          {
+            "file": "packages/rondo-stacks/src/blob-lifetime.model.test.ts",
+            "name": "pinned B2: discard deletes the photo only after its discard journal commit succeeds"
+          }
+        ],
+        "steps": [
+          "effect-gateway",
+          "statecharts"
+        ],
+        "tier0Kernels": [
+          "jde-wire:reply",
+          "jde-wire:reply-scan"
+        ]
+      },
+      "gaps": [
+        {
+          "reason": "Effect gateway allowlist still has 19 direct effect transports (UBE, email, invite, printer setup, Studio and Orchestrator writes) that bypass claim and acknowledgement settlement (R10.1 open, docs/verifiability/effect-gateway-allowlist.json)."
+        }
+      ]
+    },
+    {
+      "id": "M2",
+      "title": "No blind repeats, no lost work",
+      "evidence": {
+        "tests": [
+          {
+            "file": "packages/rondo-stacks/src/jde-catalog-guarantees.test.ts",
+            "name": "refuses publish when no durable journal port is provided and sends nothing"
+          },
+          {
+            "file": "packages/rondo-stacks/src/jde-catalog-guarantees.test.ts",
+            "name": "uses one claim key per environment, target identity and stack shared by publish and rollback"
+          },
+          {
+            "file": "packages/rondo-stacks/src/jde-catalog-guarantees.test.ts",
+            "name": "isolates catalog claims by target identity within the same environment"
+          },
+          {
+            "file": "apps/studio/app/stacks/publish-dialog-guarantees.test.tsx",
+            "name": "blocks uncertain publish work across a reopened dialog with a new client using durable storage"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r9-c-tag-writes.test.ts",
+            "name": "claims tag writes durably and blocks repeats and conflicting writes to the same tag until reconciled"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r9-c-tag-writes.test.ts",
+            "name": "does not resend a tag write whose bridge outcome is unknown when the operator retries"
+          },
+          {
+            "file": "apps/player-android/src/r9-android.test.tsx",
+            "name": "defaults the Android journal to read-only and refuses writes with an operator explanation"
+          },
+          {
+            "file": "apps/player-android/src/r9-android.test.tsx",
+            "name": "reads the administrator opt-in from MDM config and shows an unqualified-writes notice"
+          },
+          {
+            "file": "packages/rondo-stacks/src/blob-store.contract.test.ts",
+            "name": "refuses forced id collisions with a typed error and preserves the earlier bytes, name and MIME"
+          },
+          {
+            "file": "packages/rondo-stacks/src/blob-store.contract.test.ts",
+            "name": "does not delete a shared blob when an unrelated owner releases"
+          },
+          {
+            "file": "packages/rondo-stacks/src/blob-lifetime.model.test.ts",
+            "name": "seeded fc.asyncProperty action-sequence model upholds attachment lifetime, upload fidelity and terminal cleanup"
+          },
+          {
+            "file": "packages/durable-effects/src/kernel.test.ts",
+            "name": "defaults thrown errors (including plain duck-typed dispatch objects) to uncertain unless caller-supplied isRejectedError matches, and propagates dispatch evidence"
+          },
+          {
+            "file": "packages/durable-effects/src/kernel.test.ts",
+            "name": "settles uncertain on ambiguous thrown errors and never auto-replays"
+          },
+          {
+            "file": "packages/durable-effects/src/kernel.test.ts",
+            "name": "acquires dispatch ownership BEFORE committing pending claim and revokes single-use ClaimedAttempt permits"
+          },
+          {
+            "file": "packages/durable-effects/src/kernel.test.ts",
+            "name": "advances to confirmed, keeps unknown locked, and unlocks absent without auto-replay"
+          },
+          {
+            "file": "packages/durable-effects/src/internal-utils.test.ts",
+            "name": "exhaustive decision table: computeClaimRecord blocks pending/uncertain/quarantined and forbids silent overwrite of retained terminal receipts"
+          },
+          {
+            "file": "packages/durable-effects/src/protocol-conformance.test.ts",
+            "name": "durable-effects model-driven protocol trace conformance (native-conform.mjs)"
+          },
+          {
+            "file": "packages/rondo-stacks/src/protocol-conformance.test.ts",
+            "name": "replays live StackSession single-mutation, bulk, reconcile, and quarantine traces against durable-effects-protocol.json"
+          },
+          {
+            "file": "packages/rondo-stacks/src/simulation.test.ts",
+            "name": "upholds durable claim, concurrency, freshness-drift, reconcile-race, and quiescence invariants across seeded runs"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r5-3-durable-convergence.test.ts",
+            "name": "blocks bulk row dispatch when durable claim fails (quota error or unconfigured best-effort policy)"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r5-8-durable-lifecycle-work-tickets.test.ts",
+            "name": "stores offline outbox and transaction runs in JournalStore so tab close (sessionStorage wipe) never orphans claims"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r5-9-ownership-capability-tickets-recovery.test.ts",
+            "name": "blocks forged Symbol.for, post-settlement, reused, and payload-mismatched ClaimedAttempt permits with zero transport calls"
+          }
+        ],
+        "steps": [
+          "effect-gateway",
+          "statecharts",
+          "sim"
+        ],
+        "tier0Kernels": [
+          "durable-effects:internal-utils",
+          "rondo-stacks:scope-key"
+        ]
+      },
+      "gaps": [
+        {
+          "reason": "Failure journeys J4 (dropped reply), J6 (crash recovery), J8 (444 mid-bulk), and J9 (quota and clock assumptions) are not implemented yet (R8 P3); R8 P1 production-hygiene ports and reachability gate remain open."
+        }
+      ]
+    },
+    {
+      "id": "M3",
+      "title": "Effects land where the screen says",
+      "evidence": {
+        "tests": [
+          {
+            "file": "apps/studio/app/stacks/publish-dialog-guarantees.test.tsx",
+            "name": "Quick Publish refuses to name a selected environment that differs from the connected destination"
+          },
+          {
+            "file": "apps/studio/app/stacks/publish-dialog-guarantees.test.tsx",
+            "name": "Promotion Wizard refuses to publish or roll back through the current session when that session is not the target"
+          },
+          {
+            "file": "packages/rondo-stacks/src/jde-catalog-guarantees.test.ts",
+            "name": "refuses a publish whose declared target environment differs from the actual session envelope"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r6-2a-scope-keys-execution-envelope.test.ts",
+            "name": "persists immutable OfflineExecutionEnvelope and refuses cross-user, cross-environment, remapped-binding, and missing-envelope replay with zero transport calls"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r6-2a-scope-keys-execution-envelope.test.ts",
+            "name": "persists immutable TransactionExecutionEnvelope and refuses cross-user, cross-environment, and altered-plan transaction sync/resume with zero transport calls"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r6-4d2-operator-commands-envelope-output-repair.test.ts",
+            "name": "blocks single-mutation checkPendingReconcile BEFORE issuing evidence query and blocks durable commit on targetIdentity/user mismatch"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r6-4d2-operator-commands-envelope-output-repair.test.ts",
+            "name": "verifies target execution envelope on bulk, transaction (including confirmed-succeeded & discard), and offline reconciliation"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r5-9-ownership-capability-tickets-recovery.test.ts",
+            "name": "retires FSM cleanly on mid-work branch change (no running wedge), gates stale tx sends, enforces unified preflight, and returns truthful stale guarded-write outcomes"
+          }
+        ],
+        "steps": [
+          "contracts-check",
+          "e2e"
+        ],
+        "matrixCells": [
+          "PD/JPD920/classic-page/default/pinned-ed25519/en-US",
+          "PD/JPD920/classic-page/direct-ais-target/pinned-ed25519/en-US"
+        ],
+        "journeys": [
+          "J1"
+        ]
+      }
+    },
+    {
+      "id": "M4",
+      "title": "Displayed data is honest",
+      "evidence": {
+        "tests": [
+          {
+            "file": "packages/rondo-stacks/src/r9-m4-honest-data.test.tsx",
+            "name": "halts and stages nothing for a missing, malformed, zero or negative configured row quantity"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r9-m4-honest-data.test.tsx",
+            "name": "shows a failure notice and does not apply a failed reply as empty attachments"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r9-m4-honest-data.test.tsx",
+            "name": "shows an incomplete notice naming the shown count when moreRecords has no next link"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r11-3-raw-response.test.tsx",
+            "name": "shows the shared unavailable message for a missing value instead of an empty object"
+          },
+          {
+            "file": "packages/rondo-ui-native/src/r11-3-raw-response.test.tsx",
+            "name": "shows the shared unavailable message for a missing value instead of nothing"
+          },
+          {
+            "file": "packages/jde-wire/src/grid.test.ts",
+            "name": "refuses silent truncation via moreRecords or summary.records mismatch"
+          },
+          {
+            "file": "packages/jde-wire/src/codecs.test.ts",
+            "name": "round-trips every 1900-2899 date through CYYDDD Julian format"
+          },
+          {
+            "file": "packages/rondo-stacks/src/wave0-s03-values.test.ts",
+            "name": "verifies strict disjointness of blank, number(0), strict, formatted, and invalid partitions across all 40 cases"
+          },
+          {
+            "file": "packages/rondo-stacks/src/wave0-s03-values.test.ts",
+            "name": "verifies optional-blank safety and warn/block severity lattice across all 256 field-rule combinations"
+          },
+          {
+            "file": "packages/rondo-stacks/src/scan-match-decision.test.ts",
+            "name": "fails closed when a configured row quantity is missing, malformed, or non-positive"
+          },
+          {
+            "file": "packages/rondo-stacks/src/wave2-2-compare-freshness.test.ts",
+            "name": "detects truncated AIS replies (moreRecords / nextPageLink) as inconclusive and preserves leading zeros"
+          },
+          {
+            "file": "packages/rondo-stacks/src/wave2-2-compare-freshness.test.ts",
+            "name": "enforces confirmed and absent safety across all 216 reconcile evidence combinations"
+          }
+        ],
+        "steps": [
+          "unit-tests"
+        ],
+        "tier0Kernels": [
+          "jde-wire:grid",
+          "rondo-stacks:values",
+          "rondo-stacks:field-rules",
+          "rondo-stacks:scan-match-decision",
+          "rondo-stacks:compare"
+        ]
+      }
+    },
+    {
+      "id": "M5",
+      "title": "Only Run and explicit live commands cause effects",
+      "evidence": {
+        "tests": [
+          {
+            "file": "apps/studio/app/stacks/studio/docked-preview-safety.test.tsx",
+            "name": "blocks Form Service writes, Media Object note writes and UBE submits before reaching live JDE"
+          },
+          {
+            "file": "apps/studio/app/stacks/studio/docked-preview-safety.test.tsx",
+            "name": "labels blocked preview writes as blocked (simulated) instead of success"
+          },
+          {
+            "file": "apps/studio/app/stacks/studio/docked-preview-safety.test.tsx",
+            "name": "blocks every DurableWriteIntent transport kind and keeps read-only calls working"
+          },
+          {
+            "file": "scripts/browser-ltl.test.ts",
+            "name": "passes only after the docked preview write action is clicked and explicitly blocked"
+          },
+          {
+            "file": "scripts/browser-ltl.test.ts",
+            "name": "passes when only allowlisted reads occur and the next card renders"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r11-13a-session-print.test.ts",
+            "name": "refuses restricted modes with zero claims and zero printer effects"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r11-13-preflight.test.ts",
+            "name": "declares intent metadata for every StackAction type"
+          }
+        ],
+        "steps": [
+          "inventory-gate",
+          "effect-gateway"
+        ],
+        "inventoryWitnesses": [
+          "templates",
+          "studio-previews"
+        ]
+      },
+      "gaps": [
+        {
+          "reason": "J5 (Design sends 0 writes and Run sends at least 1) is not implemented, and the R10.2 exhaustive deny-by-default test across every non-writing mode is still open."
+        }
+      ]
+    },
+    {
+      "id": "M6",
+      "title": "Production runs only approved stacks",
+      "evidence": {
+        "tests": [
+          {
+            "file": "packages/rondo-contracts/src/matrix.test.ts",
+            "name": "derives the environment axis from DEFAULT_ENVIRONMENT_PROFILES plus production unknown/missing entries"
+          },
+          {
+            "file": "packages/rondo-contracts/src/matrix.test.ts",
+            "name": "passes a complete positive fixture covering every axis cell"
+          },
+          {
+            "file": "packages/rondo-contracts/src/matrix.test.ts",
+            "name": "fails a negative fixture where the Classic Player boot has no trust configuration"
+          },
+          {
+            "file": "packages/rondo-contracts/src/matrix.test.ts",
+            "name": "fails a negative fixture where PD with trust none accepts unsigned and unverified v2 payloads"
+          },
+          {
+            "file": "packages/rondo-contracts/src/matrix.test.ts",
+            "name": "fails a negative fixture when a consumer ignores the signed environment (item 16)"
+          },
+          {
+            "file": "packages/rondo-contracts/src/matrix.test.ts",
+            "name": "fails a negative fixture when a consumer treats unknown or empty environments as non-production (item 5)"
+          },
+          {
+            "file": "packages/rondo-contracts/src/matrix.test.ts",
+            "name": "exercises the real Studio Quick Publish helper and Android catalog boot and passes the real matrix"
+          },
+          {
+            "file": "packages/rondo-contracts/src/matrix.test.ts",
+            "name": "refuses a PD Android configuration without a trust manifest before any catalog call"
+          },
+          {
+            "file": "packages/rondo-contracts/src/matrix.test.ts",
+            "name": "turns Android trust pairs red when the real Android boot path ignores the embedded manifest"
+          },
+          {
+            "file": "packages/rondo-contracts/src/matrix.test.ts",
+            "name": "turns the matrix red with item 16 when the real Android catalog ignores the signed environment"
+          },
+          {
+            "file": "packages/rondo-contracts/src/matrix.test.ts",
+            "name": "turns the matrix red with item 5 when the real Android catalog treats unknown/missing environments as non-production"
+          },
+          {
+            "file": "apps/player/app/player/App.test.tsx",
+            "name": "reads a valid pinned trust manifest and renders operator-facing errors for malformed ones"
+          },
+          {
+            "file": "apps/player-android/src/r9-android-trust.test.tsx",
+            "name": "opens a PD stack signed by the embedded pinned key and refuses one signed by another key"
+          },
+          {
+            "file": "apps/player-android/src/r9-android-trust.test.tsx",
+            "name": "refuses catalog stacks in PD with an explanation when no manifest is embedded"
+          },
+          {
+            "file": "apps/player-android/src/r9-android-trust.test.tsx",
+            "name": "reads the manifest embedded in Expo app extra and MDM managed configuration"
+          },
+          {
+            "file": "apps/player-android/src/r9-android-trust.test.tsx",
+            "name": "refuses catalog stacks with an explanation when the embedded manifest is malformed"
+          },
+          {
+            "file": "apps/player-android/src/r9-android.test.tsx",
+            "name": "never offers or runs demo stacks on a live connection when the JDE catalog is empty or fails"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r9-catalog-entry-identity.test.ts",
+            "name": "refuses a catalog entry for stack-a that serves a validly signed stack-b with zero JDE dispatch"
+          },
+          {
+            "file": "packages/rondo-stacks/src/r9-catalog-entry-identity.test.ts",
+            "name": "refuses a catalog entry whose version differs from the verified signed envelope version"
+          },
+          {
+            "file": "packages/rondo-ignition-web/src/r9-catalog-entry-identity.test.tsx",
+            "name": "refuses a catalog entry for stack-a that serves a validly signed stack-b"
+          },
+          {
+            "file": "apps/player-android/src/r9-catalog-entry-identity.test.tsx",
+            "name": "shows the mismatch explanation in the Android launcher and never launches stack-b"
+          },
+          {
+            "file": "packages/rondo-stacks/src/ed25519-signing-e2e.test.ts",
+            "name": "refuses unsigned, unknown-key, tampered, and wrong-environment payloads on PD"
+          },
+          {
+            "file": "packages/rondo-stacks/src/ed25519-signing-e2e.test.ts",
+            "name": "refuses every PD payload when the trust manifest is absent"
+          },
+          {
+            "file": "packages/rondo-stacks/src/ed25519-signing-e2e.test.ts",
+            "name": "refuses unsigned specs and unverified v2 envelopes in empty or unknown environments"
+          }
+        ],
+        "steps": [
+          "contracts-check",
+          "e2e"
+        ],
+        "matrixCells": [
+          "PD/JPD920/classic-page/default/pinned-ed25519/en-US",
+          "PD/JPD920/ignition-web/default/pinned-ed25519/en-US",
+          "PD/JPD920/android/default/pinned-ed25519/en-US",
+          "PD/JPD920/classic-page/default/none/en-US",
+          "UNKNOWN/PRODJDE/android/default/pinned-ed25519/en-US",
+          "EMPTY//ignition-web/default/pinned-ed25519/en-US",
+          "DV/JDV920/android/direct-ais-target/pinned-ed25519/es-MX",
+          "PY/JPY920/classic-page/default/pinned-ed25519/en-US"
+        ],
+        "journeys": [
+          "J1"
+        ]
+      },
+      "gaps": [
+        {
+          "reason": "J2 (refusal of tampered, unknown-key, unsigned and HMAC payloads with zero dispatch) is not implemented, and pin provisioning plus live host lanes remain open (R8 P3/P4, R13.C3)."
+        }
+      ]
+    },
+    {
+      "id": "M7",
+      "title": "A published stack opens, unchanged, and can be restored",
+      "evidence": {
+        "tests": [
+          {
+            "file": "packages/rondo-stacks/src/jde-catalog-guarantees.test.ts",
+            "name": "requires an explicit release version instead of silently reusing 1.0.0"
+          },
+          {
+            "file": "packages/rondo-stacks/src/jde-catalog-guarantees.test.ts",
+            "name": "requires and applies Ed25519 signing for production catalog publishes"
+          },
+          {
+            "file": "packages/rondo-stacks/src/jde-catalog-guarantees.test.ts",
+            "name": "reports publish success only after reading back exactly the bytes written"
+          },
+          {
+            "file": "packages/rondo-stacks/src/jde-catalog-guarantees.test.ts",
+            "name": "reports rollback success only after reading back exactly the restored bytes"
+          },
+          {
+            "file": "packages/rondo-stacks/src/jde-catalog-guarantees.test.ts",
+            "name": "refuses publish and rollback when the live revision changed since review"
+          },
+          {
+            "file": "packages/rondo-stacks/src/jde-catalog-guarantees.test.ts",
+            "name": "refuses publish when nothing was live at review but a live revision exists before dispatch"
+          },
+          {
+            "file": "packages/rondo-stacks/src/jde-catalog-guarantees.test.ts",
+            "name": "refuses publish when the reviewed live text is omitted instead of skipping the live check"
+          },
+          {
+            "file": "apps/studio/app/stacks/publish-dialog-guarantees.test.tsx",
+            "name": "Quick Publish requires signing for production and sends the operator release version"
+          },
+          {
+            "file": "apps/studio/app/stacks/publish-dialog-guarantees.test.tsx",
+            "name": "Quick Publish refuses a publish when the live revision changed after review"
+          },
+          {
+            "file": "apps/studio/app/stacks/publish-dialog-guarantees.test.tsx",
+            "name": "Promotion Wizard refuses a publish when the live revision changed after review"
+          },
+          {
+            "file": "packages/rondo-stacks/src/ed25519-signing-e2e.test.ts",
+            "name": "builds a PD promotion plan, publishes to the F00165 store, and loads through a PD player"
+          }
+        ],
+        "steps": [
+          "contracts-check",
+          "e2e"
+        ],
+        "journeys": [
+          "J1"
+        ]
+      },
+      "gaps": [
+        {
+          "reason": "J3 (two revisions, rollback, then reopen) is not implemented (R8 P3)."
+        }
+      ]
+    },
+    {
+      "id": "M8",
+      "title": "Secrets stay where they belong",
+      "evidence": {
+        "tests": [
+          {
+            "file": "packages/jde-testing/src/fixtures.test.ts",
+            "name": "deterministically strips tokens, passwords, PS_TOKEN, JWTs, cookies, emails, auth headers, and private origins"
+          },
+          {
+            "file": "packages/jde-testing/src/fixtures.test.ts",
+            "name": "handles circular references safely without throwing"
+          },
+          {
+            "file": "packages/jde-orchestrator/src/golden-trace.test.ts",
+            "name": "recursively redacts sensitive credential, token, and PII keys"
+          },
+          {
+            "file": "packages/jde-orchestrator/src/golden-trace.test.ts",
+            "name": "captures spans, flags bottlenecks, redacts step resolvedInputs, and round-trips JSON"
+          },
+          {
+            "file": "scripts/jde-drift.test.ts",
+            "name": "redacts sensitive fields, AIS name/value tuples, and inline tokens/emails"
+          },
+          {
+            "file": "scripts/jde-drift.test.ts",
+            "name": "audits all checked-in fixtures with zero drift and zero leaked hostnames or tokens"
+          },
+          {
+            "file": "packages/jde-wire/src/reply.test.ts",
+            "name": "redacts sensitive fields and handles circular structures in rawSummary"
+          }
+        ],
+        "steps": [
+          "jde-drift"
+        ]
+      },
+      "gaps": [
+        {
+          "reason": "Redaction across logs, exports and support-bundle.ts is unproven (GUARANTEES section 6 evidence gap); Android PKCE state/nonce, portal gateway nonce durability, and OSV/SBOM/CodeQL lanes remain open under R13.A1."
+        }
+      ]
+    },
+    {
+      "id": "M9",
+      "title": "What you install is what was tested",
+      "evidence": {
+        "tests": [
+          {
+            "file": "scripts/native-release-workflow.test.ts",
+            "name": "runs emulator Maestro tests against the exact signed release artifact"
+          },
+          {
+            "file": "scripts/native-release-workflow.test.ts",
+            "name": "records the tested signed artifact SHA-256 in the job summary"
+          },
+          {
+            "file": "scripts/native-release-workflow.test.ts",
+            "name": "gates publishing the signed release on the passing emulator job"
+          },
+          {
+            "file": "scripts/jde-drift.test.ts",
+            "name": "fails closed with 0 captures (no evidence) unless --allow-empty is explicit"
+          },
+          {
+            "file": "scripts/check-registry.test.ts",
+            "name": "writes, reads, and verifies byte-for-byte dist digests and rejects any post-build tampering"
+          },
+          {
+            "file": "scripts/check-registry.test.ts",
+            "name": "binds gitHead and source freshness at consume time and supports invocation-scoped receipts"
+          },
+          {
+            "file": "scripts/release.test.ts",
+            "name": "runs the full unified check registry before tagging and smoke between build and package"
+          },
+          {
+            "file": "scripts/release.test.ts",
+            "name": "a commit made while the checks run is not what gets released"
+          }
+        ],
+        "steps": [
+          "jde-drift",
+          "ecosystem-api",
+          "ecosystem-verify-tarballs"
+        ]
+      },
+      "gaps": [
+        {
+          "reason": "R9 item 27 (live evidence on Tools 9.2.7.2) is open, and the per-release artifact-to-evidence matrix is not built yet (R13.C1, M9); the live rondo-qa lane remains open (R8 P4)."
+        }
+      ]
+    },
+    {
+      "id": "M10",
+      "title": "Editing does exactly what the screen showed",
+      "evidence": {
+        "tests": [
+          {
+            "file": "packages/jde-orchestrator/src/wire-transfer.test.ts",
+            "name": "moves a raw row verbatim and resolves the destination after removal"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/step-transfer.test.ts",
+            "name": "posts a valid moved row whose wire value equals the original"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/OrchestratorStudio.test.tsx",
+            "name": "refuses a stale drop after Ctrl+Z during a drag and keeps Redo available"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/form-recorder-drag.test.tsx",
+            "name": "refuses a drop after an action was removed mid-drag"
+          },
+          {
+            "file": "packages/rondo-ui/src/declarative-drag.test.tsx",
+            "name": "leaves the ledger clean after a drop and click-suppression expiry, and a later Escape invokes nothing"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-canvas-selection.test.tsx",
+            "name": "emits exactly one command for one click when both props are wired"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/late-save.test.tsx",
+            "name": "drops the submitted patch prefix once so edits made during Save are applied once"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/logic-extension-moves.test.ts",
+            "name": "moves a root statement into Then keeping every stored field and spelling"
+          }
+        ],
+        "steps": [
+          "unit-tests"
+        ]
+      }
+    },
+    {
+      "id": "M11",
+      "title": "A published stack can't fail on its own structure",
+      "gaps": [
+        {
+          "reason": "R13.B in progress"
+        }
+      ]
+    },
+    {
+      "id": "E1",
+      "title": "Preview is the commit",
+      "evidence": {
+        "tests": [
+          {
+            "file": "apps/studio/app/stacks/studio/declarative-drag.test.tsx",
+            "name": "runs speculative Remix 3 sampling, floats under pointer, commits on drop, and cancels on Escape"
+          }
+        ]
+      },
+      "gaps": [
+        {
+          "reason": "No per-editor gate asserts that committed content deep-equals the candidate last shown at release (R12 slices 7-16 and R13.A7 open); the generic engine test only checks a candidate is committed."
+        }
+      ]
+    },
+    {
+      "id": "E2",
+      "title": "Declared candidates, one set",
+      "evidence": {
+        "tests": [
+          {
+            "file": "apps/studio/app/stacks/studio/declarative-drag.test.tsx",
+            "name": "enumerates valid candidate StackSpecs for fields, columns, blocks, and cards"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/world-class.model.test.ts",
+            "name": "D2 Declarative Dragging candidates never lose, duplicate, or cycle steps across root & Rule branches"
+          }
+        ]
+      },
+      "gaps": [
+        {
+          "reason": "Pointer drag and Move to.../keyboard candidate sets are not compared by command in every editor (R12 slices 5, 12, 15, 16 and R13.A7 open)."
+        }
+      ]
+    },
+    {
+      "id": "E3",
+      "title": "Moves are verbatim",
+      "evidence": {
+        "tests": [
+          {
+            "file": "packages/jde-orchestrator/src/wire-transfer.test.ts",
+            "name": "M10 E3 WirePatch transfer"
+          },
+          {
+            "file": "packages/jde-orchestrator/src/wire-transfer.test.ts",
+            "name": "moves a raw row verbatim and resolves the destination after removal"
+          },
+          {
+            "file": "packages/jde-orchestrator/src/wire-transfer.test.ts",
+            "name": "moves from a Rule true list to its false list without re-encoding the row"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/step-transfer.test.ts",
+            "name": "M10 E3 cross-lane step transfer"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/step-transfer.test.ts",
+            "name": "posts a valid moved row whose wire value equals the original"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/step-transfer.test.ts",
+            "name": "keeps a server change to the moved row when replaying the transfer on a changed baseline"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/logic-extension-moves.test.ts",
+            "name": "moves a root statement into Then keeping every stored field and spelling"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/logic-extension-moves.test.ts",
+            "name": "moves a root statement into Else keeping every stored field and spelling"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/logic-extension-moves.test.ts",
+            "name": "moves a Then statement into Else keeping siblings unchanged"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/logic-extension-moves.test.ts",
+            "name": "moves an Else statement into Then keeping siblings unchanged"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/logic-extension-moves.test.ts",
+            "name": "moves a root statement into a nested If branch inside While"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/logic-extension-moves.test.ts",
+            "name": "moves a nested statement back out to root"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/logic-extension-moves.test.ts",
+            "name": "creates an absent branch list only at index 0 and keeps the moved statement verbatim"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/logic-extension-moves.test.ts",
+            "name": "undoes and redoes exact snapshots including an absent branch list"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/logic-extension-moves.test.ts",
+            "name": "refuses malformed destination branch lists with a reason and publishes nothing"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/logic-extension-moves.test.ts",
+            "name": "preserves the multiset of statements field-for-field across any sequence of legal moves"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/logic-extension-moves.test.ts",
+            "name": "encodes only newly created statements while moving existing ones verbatim"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/logic-extension-move-notice.test.tsx",
+            "name": "shows the reason for a refused move and publishes nothing"
+          },
+          {
+            "file": "apps/studio/app/stacks/studio/visual-studio-move-content.test.ts",
+            "name": "keeps full card content when cards are reordered"
+          },
+          {
+            "file": "apps/studio/app/stacks/studio/visual-studio-move-content.test.ts",
+            "name": "keeps full block content when blocks are moved"
+          },
+          {
+            "file": "apps/studio/app/stacks/studio/visual-studio-move-content.test.ts",
+            "name": "keeps full form field content when fields are reordered"
+          },
+          {
+            "file": "apps/studio/app/stacks/studio/visual-studio-move-content.test.ts",
+            "name": "keeps full table column content when columns are reordered"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/form-recorder-moves.test.ts",
+            "name": "preserves full compiled action content across every drag candidate"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/orchestrator-dst-pbt.test.ts",
+            "name": "conserves exact action multiset and supports reversible reordering across all drag candidates"
+          }
+        ],
+        "steps": [
+          "unit-tests"
+        ]
+      }
+    },
+    {
+      "id": "E4",
+      "title": "Stale commands are refused",
+      "evidence": {
+        "tests": [
+          {
+            "file": "packages/rondo-orchestrator/src/OrchestratorStudio.test.tsx",
+            "name": "refuses a stale drop after Ctrl+Z during a drag and keeps Redo available"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/OrchestratorStudio.test.tsx",
+            "name": "shows a plain-language notice when a malformed destination refuses a drop"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/OrchestratorStudio.test.tsx",
+            "name": "commits a fresh drop and keeps the new Rule through one Undo"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/form-recorder-drag.test.tsx",
+            "name": "refuses a drop after an action was removed mid-drag"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/form-recorder-drag.test.tsx",
+            "name": "refuses a drop from a previous recording session after Stop and restart"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/orchestrator-dst-pbt.test.ts",
+            "name": "refuses stale drops and commits current-ticket moves across edits, undo/redo and document switches"
+          },
+          {
+            "file": "scripts/architecture.test.ts",
+            "name": "requires every orchestrator edit commit to pass one checked commit API with a revision ticket and current-document updater"
+          }
+        ],
+        "steps": [
+          "unit-tests"
+        ]
+      }
+    },
+    {
+      "id": "E5",
+      "title": "Every ending is clean",
+      "evidence": {
+        "tests": [
+          {
+            "file": "packages/rondo-ui/src/declarative-drag.test.tsx",
+            "name": "leaves the ledger clean after a click below the drag threshold"
+          },
+          {
+            "file": "packages/rondo-ui/src/declarative-drag.test.tsx",
+            "name": "leaves the ledger clean after candidate sampling fails"
+          },
+          {
+            "file": "packages/rondo-ui/src/declarative-drag.test.tsx",
+            "name": "leaves the ledger clean after a drop and click-suppression expiry, and a later Escape invokes nothing"
+          },
+          {
+            "file": "packages/rondo-ui/src/declarative-drag.test.tsx",
+            "name": "leaves the ledger clean after Escape and later Escape does nothing"
+          },
+          {
+            "file": "packages/rondo-ui/src/declarative-drag.test.tsx",
+            "name": "leaves the ledger clean after pointercancel"
+          },
+          {
+            "file": "packages/rondo-ui/src/declarative-drag.test.tsx",
+            "name": "keeps the ledger clean across repeated drag sessions"
+          },
+          {
+            "file": "packages/rondo-ui/src/declarative-drag.test.tsx",
+            "name": "cleans up mid-drag through an idempotent disposer without committing or cancelling"
+          },
+          {
+            "file": "packages/rondo-ui/src/declarative-drag.test.tsx",
+            "name": "cleans up mid-drag through an owner AbortSignal without committing"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/declarative-drag-consumers.test.tsx",
+            "name": "M10 E5 drag consumers clean up their listeners"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/declarative-drag-consumers.test.tsx",
+            "name": "FlowCanvas ends a drag with zero window listeners, timers or frames"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/declarative-drag-consumers.test.tsx",
+            "name": "FormRecorderPanel ends a drag with zero window listeners, timers or frames"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/declarative-drag-consumers.test.tsx",
+            "name": "LogicExtensionEditor ends a drag with zero window listeners, timers or frames"
+          },
+          {
+            "file": "apps/studio/app/stacks/studio/visual-studio-drag-lifecycle.test.tsx",
+            "name": "M10 E5 Stacks VisualStudio drag lifecycle"
+          },
+          {
+            "file": "apps/studio/app/stacks/studio/visual-studio-drag-lifecycle.test.tsx",
+            "name": "ends a card drag with zero window listeners, timers or frames"
+          },
+          {
+            "file": "apps/studio/app/stacks/studio/visual-studio-drag-lifecycle.test.tsx",
+            "name": "unmounts mid-drag without leaving listeners or committing"
+          }
+        ],
+        "steps": [
+          "unit-tests"
+        ]
+      }
+    },
+    {
+      "id": "E6",
+      "title": "One gesture, at most one command",
+      "evidence": {
+        "tests": [
+          {
+            "file": "packages/rondo-orchestrator/src/flow-canvas-selection.test.tsx",
+            "name": "emits exactly one command for one click when both props are wired"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/flow-canvas-selection.test.tsx",
+            "name": "emits zero commands when clicking the already-selected step"
+          }
+        ],
+        "steps": [
+          "unit-tests"
+        ]
+      }
+    },
+    {
+      "id": "E7",
+      "title": "Saves keep later work",
+      "evidence": {
+        "tests": [
+          {
+            "file": "packages/rondo-orchestrator/src/late-save.test.tsx",
+            "name": "M10 E7 Orchestrator Studio late Save replies"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/late-save.test.tsx",
+            "name": "drops the submitted patch prefix once so edits made during Save are applied once"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/late-save.test.tsx",
+            "name": "keeps the newer insert on top of the saved snapshot instead of reverting the save"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/late-save.test.tsx",
+            "name": "freezes the replay base and shows a conflict when the user undid past the submitted prefix"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/late-save.test.tsx",
+            "name": "ignores a save reply after the user switched to another document"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/workbench-doc.test.ts",
+            "name": "M10 E7 late Save prefix identity"
+          },
+          {
+            "file": "packages/rondo-orchestrator/src/workbench-doc.test.ts",
+            "name": "drops only the identical active save prefix, preserves the redo tail, and freezes divergent history"
+          }
+        ],
+        "steps": [
+          "unit-tests"
+        ]
+      }
+    },
+    {
+      "id": "E8",
+      "title": "Editing causes no effect",
+      "evidence": {
+        "tests": [
+          {
+            "file": "apps/studio/app/stacks/studio/docked-preview-safety.test.tsx",
+            "name": "blocks every DurableWriteIntent transport kind and keeps read-only calls working"
+          },
+          {
+            "file": "scripts/browser-ltl.test.ts",
+            "name": "passes when the local export renders with zero mutations"
+          }
+        ],
+        "steps": [
+          "unit-tests"
+        ]
+      },
+      "gaps": [
+        {
+          "reason": "No per-editor gate asserts that design, drag, candidate sampling and local draft save cause zero external effects (R12 slice 16 and R13.A7 open); the docked-preview safety tests cover preview only."
+        }
+      ]
+    },
+    {
+      "id": "E9",
+      "title": "The nearest state is shown",
+      "evidence": {
+        "tests": [
+          {
+            "file": "apps/studio/app/stacks/studio/declarative-drag.test.tsx",
+            "name": "picks the closest 2D target with hysteresis favoring the current slot"
+          }
+        ],
+        "steps": [
+          "unit-tests"
+        ]
+      },
+      "gaps": [
+        {
+          "reason": "R9 item 33 (unscaled probe at 85% and 115% zoom) is open, and no per-editor landing oracle covers zoom, scroll and stickiness (R12 slices 8, 9, 13, 15, 16 and R13.A7 open)."
+        }
+      ]
+    },
+    {
+      "id": "package:jde-wire",
+      "title": "Never reports confirmed without positive evidence; decodes values unchanged",
+      "evidence": {
+        "tests": [
+          {
+            "file": "packages/jde-wire/src/reply.test.ts",
+            "name": "requires positive confirmation evidence and never treats {} as confirmed"
+          },
+          {
+            "file": "packages/jde-wire/src/reply.test.ts",
+            "name": "enforces positive-evidence confirmation lattice across all 224 effect x envelope combinations"
+          },
+          {
+            "file": "packages/jde-wire/src/reply.test.ts",
+            "name": "property: {} and arbitrary objects without explicit SUCCESS or forms are never confirmed"
+          },
+          {
+            "file": "packages/jde-wire/src/grid.test.ts",
+            "name": "requires positive evidence for isMutationAck and rejects empty or ambiguous objects"
+          },
+          {
+            "file": "packages/jde-wire/src/grid.test.ts",
+            "name": "verifies mutationAck and namedFormAck safety across all 256 envelope combinations"
+          },
+          {
+            "file": "packages/jde-wire/src/servlet-evidence.test.ts",
+            "name": "decides servlet outcomes from the full effect/write/error/well-formed table"
+          },
+          {
+            "file": "packages/jde-wire/src/codecs.test.ts",
+            "name": "treats leading and trailing space padding as equal in jdeEquals"
+          },
+          {
+            "file": "packages/jde-wire/src/operation.test.ts",
+            "name": "settles {} and any mutation response-side schema or async error as uncertain, never rejected"
+          }
+        ],
+        "steps": [
+          "unit-tests",
+          "ecosystem-api",
+          "ecosystem-verify-tarballs"
+        ],
+        "tier0Kernels": [
+          "jde-wire:reply",
+          "jde-wire:reply-scan",
+          "jde-wire:grid"
+        ]
+      }
+    },
+    {
+      "id": "package:durable-effects",
+      "title": "One live claim per key; unknown results block; weak storage needs opt-in",
+      "evidence": {
+        "tests": [
+          {
+            "file": "packages/durable-effects/src/kernel.test.ts",
+            "name": "requires exact non-empty (scopeKey, attemptId, revision) token, enforces terminal-only clear, and checks active dispatch ownership"
+          },
+          {
+            "file": "packages/durable-effects/src/kernel.test.ts",
+            "name": "rejects concurrent reconcileAttempt while a pending runDurableEffect attempt is actively dispatching, while still allowing orphaned pending recovery"
+          },
+          {
+            "file": "packages/durable-effects/src/internal-utils.test.ts",
+            "name": "exhaustive decision table: canSettleTransition and computeSettledRecord enforce the strict state transition table"
+          },
+          {
+            "file": "packages/durable-effects/src/kv-store.test.ts",
+            "name": "reports best-effort durability, refuses mutations without opt-in, and rejects clear on missing records"
+          },
+          {
+            "file": "packages/durable-effects/src/kv-store.test.ts",
+            "name": "enforces cross-handle active-dispatch ownership via shared LockManager across distinct storage wrappers"
+          },
+          {
+            "file": "packages/durable-effects/src/node-sqlite.test.ts",
+            "name": "enables WAL + FULL synchronous mode on file-backed DB and persists across close/reopen"
+          },
+          {
+            "file": "packages/durable-effects/src/memory-conformance.test.ts",
+            "name": "runs all conformance cases directly and returns a summary"
+          },
+          {
+            "file": "packages/durable-effects/src/protocol-conformance.test.ts",
+            "name": "durable-effects model-driven protocol trace conformance (native-conform.mjs)"
+          }
+        ],
+        "steps": [
+          "statecharts",
+          "ecosystem-api",
+          "ecosystem-verify-tarballs"
+        ],
+        "tier0Kernels": [
+          "durable-effects:internal-utils"
+        ]
+      },
+      "gaps": [
+        {
+          "reason": "Real Chromium IndexedDB (including a tab kill mid-write) and expo-sqlite emulator conformance are not run; the adapters are exercised through hand-written fakes (R13.A3 open)."
+        }
+      ]
+    },
+    {
+      "id": "package:jde-ais+jde-jas",
+      "title": "Distinguish definitely unsent from possibly dispatched; missing capabilities fail before dispatch",
+      "evidence": {
+        "tests": [
+          {
+            "file": "packages/jde-ais/src/ais-rest-client.test.ts",
+            "name": "throws AisSessionExpiredError (not OutcomeUnknownError) on HTTP 444 and invalid-token body"
+          },
+          {
+            "file": "packages/jde-ais/src/ais-rest-client.test.ts",
+            "name": "throws OutcomeUnknownError on HTTP 5xx, network drop, invalid JSON, and timeout"
+          },
+          {
+            "file": "packages/jde-ais/src/servlets.test.ts",
+            "name": "fails closed pre-dispatch when callAISService capability is absent"
+          },
+          {
+            "file": "packages/jde-ais/src/servlets.test.ts",
+            "name": "sets AisSessionExpiredError.dispatch accurately and requires positive confirmation for media upload/note and UBE replies"
+          },
+          {
+            "file": "packages/jde-ais/src/typed-sender.test.ts",
+            "name": "enforces requiredCapabilities and checkCapability BEFORE dispatch"
+          },
+          {
+            "file": "packages/jde-ais/src/typed-sender.test.ts",
+            "name": "decodes confirmed reads and mutations, and settles ambiguous mutation replies as uncertain"
+          },
+          {
+            "file": "packages/jde-ais/src/reconcile-and-conformance.test.ts",
+            "name": "returns absent ONLY when all recovery grids are complete and no row matches"
+          },
+          {
+            "file": "packages/jde-ais/src/reconcile-and-conformance.test.ts",
+            "name": "returns unknown (never absent) on moreRecords: true, summary.records mismatch, or query error"
+          },
+          {
+            "file": "packages/jde-jas/src/host-client.test.ts",
+            "name": "preserves raw JSON replies verbatim without manufacturing HTTP 200 or business acks"
+          },
+          {
+            "file": "packages/jde-jas/src/host-client.test.ts",
+            "name": "settles dropped/silent callbacks to OrchestrationTimeoutError (extending OutcomeUnknownError)"
+          }
+        ],
+        "steps": [
+          "unit-tests",
+          "ecosystem-api",
+          "ecosystem-verify-tarballs"
+        ]
+      },
+      "gaps": [
+        {
+          "reason": "The live JDE AIS/JAS contract lane against real JDV920/JPS is not in this repository (R8 P4 and R13.C3 open); package API tarball inventory remains open."
+        }
+      ]
+    },
+    {
+      "id": "package:jde-orchestrator",
+      "title": "Unedited objects round-trip unchanged; save conflicts are reported",
+      "evidence": {
+        "tests": [
+          {
+            "file": "packages/jde-orchestrator/src/orchestrator-roundtrip.test.ts",
+            "name": "registers exactly 19 distinct JD Edwards Orchestrator Studio component families"
+          },
+          {
+            "file": "packages/jde-orchestrator/src/parity-p0.test.ts",
+            "name": "round-trips ORCH v2 and v3 with zero added, removed, or changed keys"
+          },
+          {
+            "file": "packages/jde-orchestrator/src/studio-write.test.ts",
+            "name": "requires exact evidence for a transformation edit outside the orchestration summary"
+          },
+          {
+            "file": "packages/jde-orchestrator/src/studio-write.test.ts",
+            "name": "does not accept the intended payload from a different server object"
+          },
+          {
+            "file": "packages/jde-orchestrator/src/studio-write.test.ts",
+            "name": "reconciles committed vs diverged even when Oracle stamps a new updateTime on save"
+          },
+          {
+            "file": "packages/jde-orchestrator/src/studio-write.test.ts",
+            "name": "enforces environment guard, path allowlist, and optimistic fingerprint conflict"
+          },
+          {
+            "file": "packages/jde-orchestrator/src/wire-transfer.test.ts",
+            "name": "exposes transfer as an additive public WirePatch union member"
+          }
+        ],
+        "steps": [
+          "unit-tests",
+          "ecosystem-api",
+          "ecosystem-verify-tarballs"
+        ]
+      }
+    },
+    {
+      "id": "package:floor-io",
+      "title": "Values are preserved or rejected",
+      "evidence": {
+        "tests": [
+          {
+            "file": "packages/floor-io/src/index.test.ts",
+            "name": "distinguishes empty, accumulate-suffix, and scan submissions"
+          },
+          {
+            "file": "packages/floor-io/src/index.test.ts",
+            "name": "parses parenthesized human-readable GS1 barcodes with normalized dates"
+          },
+          {
+            "file": "packages/floor-io/src/index.test.ts",
+            "name": "distinguishes empty from zero and rejects ambiguous partial edits without coercion"
+          },
+          {
+            "file": "packages/floor-io/src/rfid.test.ts",
+            "name": "preserves leading zeros during normalization and burst parsing"
+          },
+          {
+            "file": "packages/floor-io/src/scale.test.ts",
+            "name": "treats net weight 0 as valid and rejects unstable, mismatched, negative, or out-of-bounds readings"
+          },
+          {
+            "file": "packages/floor-io/src/zpl.test.ts",
+            "name": "strips ZPL control prefixes and whitespace control chars from dynamic values"
+          },
+          {
+            "file": "packages/floor-io/src/zpl.test.ts",
+            "name": "requires printZpl drivers to resolve a LabelPrintReceipt"
+          }
+        ],
+        "steps": [
+          "unit-tests",
+          "ecosystem-api",
+          "ecosystem-verify-tarballs"
+        ]
+      },
+      "gaps": [
+        {
+          "reason": "Property/fuzz coverage for scan patterns and GS1 parsing, catastrophic-backtracking regex rejection, and control-character/escape hardening remain open (R13.A6 and R13.A1)."
+        }
+      ]
+    },
+    {
+      "id": "package:jde-classic-page",
+      "title": "Accepted archives meet the documented upload rules",
+      "evidence": {
+        "tests": [
+          {
+            "file": "packages/jde-classic-page/src/classic-page.test.ts",
+            "name": "accepts a build with home.html at the root and listed file types"
+          },
+          {
+            "file": "packages/jde-classic-page/src/package-classic-page.test.ts",
+            "name": "packages a vanilla HTML/CSS/JS build into a verified Classic Page zip"
+          },
+          {
+            "file": "packages/jde-classic-page/src/package-classic-page.test.ts",
+            "name": "refuses builds that fail Oracle Classic Page rules"
+          },
+          {
+            "file": "packages/jde-classic-page/src/package-classic-page.test.ts",
+            "name": "throws when a dev sentinel leaks into production output"
+          },
+          {
+            "file": "packages/jde-classic-page/src/zip.test.ts",
+            "name": "refuses invalid entry paths"
+          },
+          {
+            "file": "packages/jde-classic-page/src/zip.test.ts",
+            "name": "detects CRC32 corruption when reading an archive"
+          }
+        ],
+        "steps": [
+          "unit-tests",
+          "ecosystem-api",
+          "ecosystem-verify-tarballs",
+          "package-studio"
+        ]
+      }
+    },
+    {
+      "id": "package:jde-testing",
+      "title": "Fixtures are redacted and marked recorded or assumed",
+      "evidence": {
+        "tests": [
+          {
+            "file": "packages/jde-testing/src/fixtures.test.ts",
+            "name": "matches classifyFixtureReply, classifyReply, and classifyMutationOutcome across all 9 scenarios"
+          },
+          {
+            "file": "packages/jde-testing/src/fixtures.test.ts",
+            "name": "deterministically strips tokens, passwords, PS_TOKEN, JWTs, cookies, emails, auth headers, and private origins"
+          },
+          {
+            "file": "packages/jde-testing/src/fixtures.test.ts",
+            "name": "builds, validates, and names a captured fixture envelope"
+          },
+          {
+            "file": "packages/jde-testing/src/fixtures.test.ts",
+            "name": "rejects malformed envelopes with actionable error messages"
+          },
+          {
+            "file": "packages/jde-testing/src/node.test.ts",
+            "name": "reports invalid JSON, invalid envelopes, contract drift, duplicates, and minCaptures failures"
+          }
+        ],
+        "steps": [
+          "jde-drift",
+          "ecosystem-api",
+          "ecosystem-verify-tarballs"
+        ]
+      },
+      "gaps": [
+        {
+          "reason": "fast-check redaction properties for the sanitizer (R13.A6) and the provenance registry tying every fake to recorded/assumed status (R8 P3) are open."
+        }
+      ]
+    },
+    {
+      "id": "package:jde",
+      "title": "Re-exports match the underlying packages",
+      "evidence": {
+        "tests": [
+          {
+            "file": "packages/jde/src/first-release-proof.test.ts",
+            "name": "refuses to auto-replay when recoveryGrid proves absence (releases only for new explicit attempt)"
+          },
+          {
+            "file": "scripts/api-report.test.ts",
+            "name": "discovers typed subpaths from publishConfig.exports and skips bin & package.json entries"
+          },
+          {
+            "file": "scripts/api-report.test.ts",
+            "name": "mechanically verifies cross-subpath ae-forgotten-export warnings against root exports"
+          },
+          {
+            "file": "scripts/check-changeset-bumps.test.ts",
+            "name": "requires a Changeset entry for the affected package and uses the highest bump across files"
+          }
+        ],
+        "steps": [
+          "ecosystem-api",
+          "ecosystem-verify-tarballs"
+        ]
+      },
+      "gaps": [
+        {
+          "reason": "There is no mechanical export-by-export parity test between @tamesystems/jde subpaths and the underlying packages; API reports and the first-release proof only smoke the public subpaths."
+        }
+      ]
+    },
+    {
+      "id": "package:public-api",
+      "title": "All public package APIs work from packed tarballs, reject invalid inputs, and follow the compatibility policy",
+      "evidence": {
+        "tests": [
+          {
+            "file": "scripts/verify-tarballs.test.ts",
+            "name": "passes a clean packed fixture that imports transitive and shared chunks"
+          },
+          {
+            "file": "scripts/verify-tarballs.test.ts",
+            "name": "fails an oversized chunk and names every file with its gzip size"
+          },
+          {
+            "file": "scripts/check-changeset-bumps.test.ts",
+            "name": "requires at least a minor bump when exports are added"
+          },
+          {
+            "file": "scripts/check-changeset-bumps.test.ts",
+            "name": "requires minor for removed or changed exports below 1.0 and major at 1.0+"
+          }
+        ],
+        "steps": [
+          "ecosystem-api",
+          "ecosystem-verify-tarballs"
+        ]
+      },
+      "gaps": [
+        {
+          "reason": "The package API inventory with a per-export tarball consumer witness and negative control is not gated yet (R8 P2 open); the live lane of those witnesses is also open (R8 P4)."
+        }
+      ]
+    }
+  ]
+}

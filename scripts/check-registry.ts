@@ -554,6 +554,26 @@ export function verifyDistDigest(options: {
   return actual
 }
 
+function verifiabilityGateSteps(root: string): Readonly<Record<string, CheckStep>> {
+  return {
+    'effect-gateway': {
+      id: 'effect-gateway',
+      label: 'One effect gateway ratchet',
+      args: [join(root, 'scripts', 'effect-gateway.ts')],
+    },
+    'inventory-gate': {
+      id: 'inventory-gate',
+      label: 'Feature inventory coverage gate and pending ratchet',
+      args: [join(root, 'scripts', 'inventory-gate.ts')],
+    },
+    'guarantee-evidence': {
+      id: 'guarantee-evidence',
+      label: 'Guarantee evidence map',
+      args: [join(root, 'scripts', 'guarantee-evidence.ts')],
+    },
+  }
+}
+
 function ignitionBrowserCheckSteps(root: string, vp: string): Readonly<Record<string, CheckStep>> {
   return {
     'build-ignition-web': {
@@ -608,11 +628,7 @@ export function buildCheckCatalog(
       label: 'Formal statechart protocols',
       args: [join(root, 'scripts', 'check-statecharts.ts')],
     },
-    'effect-gateway': {
-      id: 'effect-gateway',
-      label: 'One effect gateway ratchet',
-      args: [join(root, 'scripts', 'effect-gateway.ts')],
-    },
+    ...verifiabilityGateSteps(root),
     'ecosystem-build': {
       id: 'ecosystem-build',
       label: 'Ecosystem SDK build',
@@ -633,11 +649,6 @@ export function buildCheckCatalog(
       id: 'e2e',
       label: 'Black-box E2E journeys against immutable dist build receipts',
       args: [join(root, 'scripts', 'e2e.ts')],
-    },
-    'inventory-gate': {
-      id: 'inventory-gate',
-      label: 'Feature inventory coverage gate and pending ratchet',
-      args: [join(root, 'scripts', 'inventory-gate.ts')],
     },
     'mutation-changed': {
       id: 'mutation-changed',
@@ -736,6 +747,7 @@ const PROFILE_STEP_IDS: Readonly<Record<CheckProfileName, readonly string[]>> = 
     'contracts-check',
     'e2e',
     'inventory-gate',
+    'guarantee-evidence',
   ],
   package: [
     'vp-check',
@@ -762,6 +774,7 @@ const PROFILE_STEP_IDS: Readonly<Record<CheckProfileName, readonly string[]>> = 
     'contracts-check',
     'e2e',
     'inventory-gate',
+    'guarantee-evidence',
     'ignition-cas-conformance',
     'mutation-changed',
     'tier0-ast-mutation-changed',
@@ -778,6 +791,7 @@ const PROFILE_STEP_IDS: Readonly<Record<CheckProfileName, readonly string[]>> = 
     'contracts-check',
     'e2e',
     'inventory-gate',
+    'guarantee-evidence',
     'ignition-cas-conformance',
     'build-studio',
     'smoke-stacks',
@@ -804,6 +818,7 @@ const PROFILE_STEP_IDS: Readonly<Record<CheckProfileName, readonly string[]>> = 
     'contracts-check',
     'e2e',
     'inventory-gate',
+    'guarantee-evidence',
     'ignition-cas-conformance',
     'build-studio',
     'smoke-stacks',
