@@ -64,6 +64,8 @@ export const DATA_SERVICE_NEXT: string;
 // @public
 export interface DiscoveredInput {
     // (undocumented)
+    readonly array?: readonly DiscoveredInput[] | undefined;
+    // (undocumented)
     readonly name: string;
     // (undocumented)
     readonly required?: boolean | undefined;
@@ -80,6 +82,10 @@ export interface DiscoveredOrchestration {
     readonly containsContinueOnError?: boolean | undefined;
     // (undocumented)
     readonly description: string;
+    // (undocumented)
+    readonly exposeInputsInDiscovery?: boolean | undefined;
+    // (undocumented)
+    readonly exposeOrchInDiscovery?: boolean | undefined;
     // (undocumented)
     readonly fileInputs?: boolean | undefined;
     // (undocumented)
@@ -107,7 +113,15 @@ export interface DiscoveredOrchestration {
 // @public
 export interface DiscoveredOutput {
     // (undocumented)
+    readonly iterateOver?: string | undefined;
+    // (undocumented)
     readonly name: string;
+    // (undocumented)
+    readonly required?: boolean | undefined;
+    // (undocumented)
+    readonly stepName?: string | undefined;
+    // (undocumented)
+    readonly title?: string | undefined;
     // (undocumented)
     readonly type?: string | undefined;
 }

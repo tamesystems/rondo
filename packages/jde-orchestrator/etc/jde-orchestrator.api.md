@@ -9,7 +9,17 @@ export interface AttachmentRequestDoc {
     // (undocumented)
     readonly action: string;
     // (undocumented)
+    readonly blobColumnAlias?: string | undefined;
+    // (undocumented)
+    readonly blobCrudOp?: string | undefined;
+    // (undocumented)
+    readonly blobFileName?: string | undefined;
+    // (undocumented)
+    readonly blobTableName?: string | undefined;
+    // (undocumented)
     readonly description: string;
+    // (undocumented)
+    readonly isBlobTable?: boolean | undefined;
     // (undocumented)
     readonly kind: "attachment_request";
     // (undocumented)
@@ -43,6 +53,10 @@ export interface CaptureGoldenTraceOptions {
     readonly failedStepId?: string | undefined;
     // (undocumented)
     readonly measuredStepMs?: Readonly<Record<string, number>> | undefined;
+    // (undocumented)
+    readonly observedResponse?: Readonly<Record<string, unknown>> | undefined;
+    // (undocumented)
+    readonly provenance?: GoldenTraceProvenance | undefined;
     // (undocumented)
     readonly ruleOverrides?: Readonly<Record<string, boolean>> | undefined;
 }
@@ -111,7 +125,15 @@ export interface ConnectorDoc {
     // (undocumented)
     readonly description: string;
     // (undocumented)
+    readonly endpointOMWObjectName?: string | undefined;
+    // (undocumented)
     readonly endpointPath: string;
+    // (undocumented)
+    readonly endpointType?: string | undefined;
+    // (undocumented)
+    readonly fireAndForget?: boolean | undefined;
+    // (undocumented)
+    readonly groovyScript?: string | undefined;
     // (undocumented)
     readonly httpMethod: string;
     // (undocumented)
@@ -156,6 +178,8 @@ export interface CrossReferenceDoc {
     // (undocumented)
     readonly description: string;
     // (undocumented)
+    readonly inputKeys?: readonly string[] | undefined;
+    // (undocumented)
     readonly kind: "cross_reference";
     // (undocumented)
     readonly mappings: readonly CrossReferenceMapping[];
@@ -164,9 +188,15 @@ export interface CrossReferenceDoc {
     // (undocumented)
     readonly objectType?: string | undefined;
     // (undocumented)
+    readonly outbound?: boolean | undefined;
+    // (undocumented)
+    readonly outputKeys?: readonly string[] | undefined;
+    // (undocumented)
     readonly rawSnapshot: Readonly<Record<string, unknown>>;
     // (undocumented)
     readonly sourceFingerprint: string;
+    // (undocumented)
+    readonly thirdPartyAppId?: string | undefined;
 }
 
 // @public
@@ -184,15 +214,23 @@ export interface CustomRequestDoc {
     // (undocumented)
     readonly className?: string | undefined;
     // (undocumented)
+    readonly dataStructureName?: string | undefined;
+    // (undocumented)
     readonly description: string;
+    // (undocumented)
+    readonly functionName?: string | undefined;
     // (undocumented)
     readonly kind: "custom_request";
     // (undocumented)
     readonly name: string;
     // (undocumented)
+    readonly objectName?: string | undefined;
+    // (undocumented)
     readonly rawSnapshot: Readonly<Record<string, unknown>>;
     // (undocumented)
     readonly scriptBody: string;
+    // (undocumented)
+    readonly scriptLanguage?: string | undefined;
     // (undocumented)
     readonly scriptType: "groovy" | "java";
     // (undocumented)
@@ -203,6 +241,12 @@ export interface CustomRequestDoc {
 export interface DataRequestDoc {
     // (undocumented)
     readonly actionType: "select" | "aggregation";
+    // (undocumented)
+    readonly countVariableName?: string | undefined;
+    // (undocumented)
+    readonly dataServiceType?: string | undefined;
+    // (undocumented)
+    readonly dataSetVariableName?: string | undefined;
     // (undocumented)
     readonly description: string;
     // (undocumented)
@@ -215,6 +259,8 @@ export interface DataRequestDoc {
     readonly name: string;
     // (undocumented)
     readonly rawSnapshot: Readonly<Record<string, unknown>>;
+    // (undocumented)
+    readonly returnControlIDs?: string | undefined;
     // (undocumented)
     readonly returnFields: readonly DataRequestReturnField[];
     // (undocumented)
@@ -336,6 +382,9 @@ export interface EnvDriftHazard {
 export type EnvUdoDiffStatus = "identical" | "modified" | "missing_in_target" | "missing_in_source";
 
 // @public
+export function extractEffectiveOrchestrationOutputs(doc: OrchestrationDocument): readonly OrchestrationOutputSpec[];
+
+// @public
 export function findComponentDescriptor(id: StudioComponentId): StudioComponentDescriptor;
 
 // @public
@@ -354,11 +403,19 @@ export function formatLifecycleLabel(state: UdoLifecycleState): string;
 // @public
 export interface FormRequestAction {
     // (undocumented)
+    readonly actionType?: string | undefined;
+    // (undocumented)
     readonly command: string;
     // (undocumented)
     readonly controlId: string;
     // (undocumented)
     readonly extra: Readonly<Record<string, unknown>>;
+    // (undocumented)
+    readonly input?: string | undefined;
+    // (undocumented)
+    readonly mappedTo?: string | undefined;
+    // (undocumented)
+    readonly title?: string | undefined;
     // (undocumented)
     readonly value?: string | undefined;
 }
@@ -378,6 +435,8 @@ export interface FormRequestDoc {
     // (undocumented)
     readonly formName: string;
     // (undocumented)
+    readonly forms?: readonly FormRequestStepModel[] | undefined;
+    // (undocumented)
     readonly kind: "form_request";
     // (undocumented)
     readonly name: string;
@@ -392,17 +451,48 @@ export interface FormRequestDoc {
 }
 
 // @public
+export interface FormRequestStepModel {
+    // (undocumented)
+    readonly actions: readonly FormRequestAction[];
+    // (undocumented)
+    readonly application: string;
+    // (undocumented)
+    readonly appOID: string;
+    // (undocumented)
+    readonly bypassER?: boolean | undefined;
+    // (undocumented)
+    readonly extra: Readonly<Record<string, unknown>>;
+    // (undocumented)
+    readonly formMode?: string | undefined;
+    // (undocumented)
+    readonly formName: string;
+    // (undocumented)
+    readonly formTitle?: string | undefined;
+    // (undocumented)
+    readonly returnControlIDs?: string | undefined;
+    // (undocumented)
+    readonly version: string;
+}
+
+// @public
+export function fromNativeStepDiscriminator(rawType: string, rawSubType?: string): OrchestrationStepType;
+
+// @public
 export interface GoldenExecutionTrace {
     // (undocumented)
     readonly capturedAt: string;
     // (undocumented)
     readonly environment: string;
     // (undocumented)
+    readonly observedResponse?: Readonly<Record<string, unknown>> | undefined;
+    // (undocumented)
     readonly omwObjectName: string;
     // (undocumented)
     readonly orchestrationName: string;
     // (undocumented)
     readonly payload: Readonly<Record<string, unknown>>;
+    // (undocumented)
+    readonly provenance: GoldenTraceProvenance;
     // (undocumented)
     readonly schemaVersion: 1;
     // (undocumented)
@@ -412,6 +502,9 @@ export interface GoldenExecutionTrace {
     // (undocumented)
     readonly totalDurationMs: number;
 }
+
+// @public
+export type GoldenTraceProvenance = "recorded" | "synthetic";
 
 // @public
 export interface GoldenTraceStepSpan {
@@ -430,6 +523,12 @@ export interface GoldenTraceStepSpan {
     // (undocumented)
     readonly stepType: string;
 }
+
+// @public
+export function isRecordedGoldenTrace(trace: GoldenExecutionTrace): boolean;
+
+// @public
+export function isValidNativeWireStepType(rawType: string, rawSubType?: string): boolean;
 
 // @public
 export interface JetDevelopmentDoc {
@@ -560,6 +659,14 @@ export type LogicExtensionTableOp = "fetchSingle" | "select" | "fetchNext" | "in
 export function matchComponentByUdo(udoType: string, udoSubtype?: string): StudioComponentDescriptor | undefined;
 
 // @public
+export interface NativeStepDiscriminator {
+    // (undocumented)
+    readonly subType?: string | undefined;
+    // (undocumented)
+    readonly type: string;
+}
+
+// @public
 export function normalizeLifecycleState(groupOrStatus: string | number | undefined): UdoLifecycleState;
 
 // @public
@@ -575,7 +682,11 @@ export interface NotificationDoc {
     // (undocumented)
     readonly name: string;
     // (undocumented)
+    readonly oncePerSubscriber?: boolean | undefined;
+    // (undocumented)
     readonly rawSnapshot: Readonly<Record<string, unknown>>;
+    // (undocumented)
+    readonly scheduleUDOName?: string | undefined;
     // (undocumented)
     readonly shortcutApp?: string | undefined;
     // (undocumented)
@@ -586,6 +697,8 @@ export interface NotificationDoc {
     readonly sourceFingerprint: string;
     // (undocumented)
     readonly subject: string;
+    // (undocumented)
+    readonly watchlistUDOName?: string | undefined;
 }
 
 // @public
@@ -776,7 +889,7 @@ export interface OrchestrationStepNode {
 }
 
 // @public
-export type OrchestrationStepType = "ServiceRequest" | "FormRequest" | "DataRequest" | "Connector" | "Custom" | "Report" | "Message" | "Rule" | "Orchestration" | "Notification" | "LogicExtension" | "Watchlist" | "Attachment" | "CrossReference" | "WhiteList" | "Unknown";
+export type OrchestrationStepType = "ServiceRequest" | "FormRequest" | "DataRequest" | "Connector" | "Custom" | "Report" | "Message" | "Rule" | "Orchestration" | "Notification" | "LogicExtension" | "Watchlist" | "Attachment" | "CrossReference" | "WhiteList" | "Pause" | "Unknown";
 
 // @public
 export function parseComponentDocument(componentId: StudioComponentId, metaData: Readonly<Record<string, unknown>>, fallbackName: string): ComponentCodecDocument;
@@ -813,6 +926,9 @@ export interface ParseOrchestrationOptions {
 }
 
 // @public
+export function parseStudioComponentMetadata(componentId: StudioComponentId, metaData: Readonly<Record<string, unknown>>, fallbackName: string): ComponentCodecDocument;
+
+// @public
 export interface ReportRequestDoc {
     // (undocumented)
     readonly description: string;
@@ -839,6 +955,8 @@ export interface ReportRequestDoc {
 // @public
 export interface RuleConditionSpec {
     // (undocumented)
+    readonly conditionType?: string | undefined;
+    // (undocumented)
     readonly extra: Readonly<Record<string, unknown>>;
     // (undocumented)
     readonly left: string;
@@ -848,6 +966,8 @@ export interface RuleConditionSpec {
     readonly operator: string;
     // (undocumented)
     readonly right: string;
+    // (undocumented)
+    readonly value2Type?: string | undefined;
 }
 
 // @public
@@ -869,6 +989,8 @@ export interface RuleDoc {
     // (undocumented)
     readonly rawSnapshot: Readonly<Record<string, unknown>>;
     // (undocumented)
+    readonly scriptLanguage?: string | undefined;
+    // (undocumented)
     readonly sourceFingerprint: string;
 }
 
@@ -878,11 +1000,17 @@ export function sanitizeTracePayload(payload: Readonly<Record<string, unknown>>)
 // @public
 export interface ScheduleDoc {
     // (undocumented)
+    readonly cronEnabled?: boolean | undefined;
+    // (undocumented)
     readonly cronString?: string | undefined;
     // (undocumented)
     readonly description: string;
     // (undocumented)
+    readonly interval?: number | undefined;
+    // (undocumented)
     readonly intervalMinutes?: number | undefined;
+    // (undocumented)
+    readonly intervalType?: string | undefined;
     // (undocumented)
     readonly kind: "schedule";
     // (undocumented)
@@ -903,6 +1031,9 @@ export function serializeGoldenTraceJson(trace: GoldenExecutionTrace): string;
 
 // @public
 export function serializeOrchestrationMetadata(doc: OrchestrationDocument): Record<string, unknown>;
+
+// @public
+export function serializeStudioComponentMetadata(doc: ComponentCodecDocument): Record<string, unknown>;
 
 // @public
 export interface StepTransformation {
@@ -955,6 +1086,9 @@ export interface StudioVersionInfo {
     // (undocumented)
     readonly version: string;
 }
+
+// @public
+export function toNativeStepDiscriminator(stepType: OrchestrationStepType): NativeStepDiscriminator;
 
 // @public
 export interface UdoActionSecurity {
@@ -1048,6 +1182,8 @@ export interface WatchlistRequestDoc {
     // (undocumented)
     readonly description: string;
     // (undocumented)
+    readonly forceUpdate?: boolean | undefined;
+    // (undocumented)
     readonly formName?: string | undefined;
     // (undocumented)
     readonly kind: "watchlist_request";
@@ -1070,9 +1206,13 @@ export interface WhiteListDoc {
     // (undocumented)
     readonly entries: readonly string[];
     // (undocumented)
+    readonly inputKeys?: readonly string[] | undefined;
+    // (undocumented)
     readonly kind: "whitelist";
     // (undocumented)
     readonly name: string;
+    // (undocumented)
+    readonly objectType?: string | undefined;
     // (undocumented)
     readonly rawSnapshot: Readonly<Record<string, unknown>>;
     // (undocumented)
@@ -1115,6 +1255,8 @@ export interface WorkflowDoc {
     readonly rawSnapshot: Readonly<Record<string, unknown>>;
     // (undocumented)
     readonly sourceFingerprint: string;
+    // (undocumented)
+    readonly status?: string | undefined;
     // (undocumented)
     readonly version?: string | undefined;
 }

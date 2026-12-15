@@ -20,24 +20,27 @@ import type {
   SchedulerJobStatus,
 } from './debugger-scheduler.ts'
 import type {
+  ExecutionRiskAssessment,
+  ExecutionRiskLevel,
   JdeObjectTouchpoint,
   OrchestrationNarrativeSummary,
-  OrchestrationRiskProfile,
 } from './explorer.ts'
 import type { OrchestrationTestCase, TestCaseRunResult } from './test-suites.ts'
 
-function riskBadge(profile: OrchestrationRiskProfile): {
+function riskBadge(level: ExecutionRiskLevel): {
   readonly tone: Tone
   readonly icon: IconName
   readonly label: string
 } {
-  switch (profile) {
+  switch (level) {
     case 'read-only':
       return { tone: 'success', icon: 'checkCircle', label: 'Read-Only Safe' }
     case 'mutates-jde':
       return { tone: 'warning', icon: 'alert', label: 'Mutates JDE Records' }
     case 'external-io':
       return { tone: 'danger', icon: 'external', label: 'External I/O / Script' }
+    case 'unknown-unverified':
+      return { tone: 'warning', icon: 'alert', label: 'Unverified Risk' }
   }
 }
 
@@ -147,7 +150,7 @@ export function renderExecutiveNarrativeCard(
   summary: OrchestrationNarrativeSummary,
   options?: ExecutiveSummaryOptions,
 ): RemixNode {
-  const badge = riskBadge(summary.riskProfile)
+  const badge = riskBadge(summary.riskLevel)
   const expanded = options?.expanded ?? false
   return (
     <div mix={narrativeCard}>
@@ -270,15 +273,51 @@ export interface TestSuitePanelProps {
   readonly results: readonly TestCaseRunResult[]
   readonly canRunLive: boolean
   readonly liveBusy: boolean
+  readonly riskAssessment?: ExecutionRiskAssessment | undefined
+  readonly hasRecordedLiveRun?: boolean | undefined
   readonly onRunDrySuite: () => void
   readonly onRunLiveSuite: () => void
   readonly onCaptureGolden: () => void
+}
+
+function testCaseResultBadge(res: TestCaseRunResult): {
+  readonly tone: Tone
+  readonly icon: IconName
+  readonly label: string
+} {
+  if (res.blocked) {
+    return { tone: 'warning', icon: 'lock', label: 'Blocked' }
+  }
+  if (res.skipped) {
+    return { tone: 'neutral', icon: 'minusCircle', label: 'Skipped' }
+  }
+  return res.passed
+    ? { tone: 'success', icon: 'check', label: 'Pass' }
+    : { tone: 'danger', icon: 'xCircle', label: 'Fail' }
+}
+
+function renderTestSuiteRiskBanner(risk: ExecutionRiskAssessment | undefined): RemixNode {
+  if (!risk || !risk.requiresConfirmation) {
+    return null
+  }
+  const badge = riskBadge(risk.riskLevel)
+  const unresolvedDetail =
+    risk.unresolvedRefs.length > 0 ? ` Unresolved refs: ${risk.unresolvedRefs.join(', ')}.` : ''
+  return (
+    <div mix={sampleNoticeBar}>
+      <div mix={rowLeft}>
+        <StatusBadge tone={badge.tone} icon={badge.icon} label={`${badge.label} · Confirm Live`} />
+        <span mix={mutedText}>{`${risk.riskReason}${unresolvedDetail}`}</span>
+      </div>
+    </div>
+  )
 }
 
 /** Saved Contract Test Suite runner with pass/fail assertions and sanitized golden fixture capture. */
 export function renderTestSuitesCard(props: TestSuitePanelProps): RemixNode {
   const resultMap = new Map(props.results.map((r) => [r.caseId, r]))
   const passCount = props.results.filter((r) => r.passed).length
+  const suiteSummaryTone: Tone = passCount === props.results.length ? 'success' : 'danger'
   return (
     <div mix={cardBox}>
       <div mix={rowBetween}>
@@ -286,10 +325,13 @@ export function renderTestSuitesCard(props: TestSuitePanelProps): RemixNode {
           <div mix={cardTitle}>Contract Test Suite ({props.cases.length} cases)</div>
           {props.results.length > 0 ? (
             <StatusBadge
-              tone={passCount === props.results.length ? 'success' : 'danger'}
-              icon={passCount === props.results.length ? 'checkCircle' : 'xCircle'}
+              tone={suiteSummaryTone}
+              icon={suiteSummaryTone === 'success' ? 'checkCircle' : 'xCircle'}
               label={`${passCount}/${props.results.length} Passed`}
             />
+          ) : null}
+          {props.hasRecordedLiveRun ? (
+            <StatusBadge tone="success" icon="checkCircle" label="Live Response Recorded" />
           ) : null}
         </div>
         <div mix={btnRow}>
@@ -311,26 +353,25 @@ export function renderTestSuitesCard(props: TestSuitePanelProps): RemixNode {
           </Button>
         </div>
       </div>
+      {renderTestSuiteRiskBanner(props.riskAssessment)}
       <div mix={listCol}>
         {props.cases.map((tc) => {
           const res = resultMap.get(tc.id)
+          const badge = res ? testCaseResultBadge(res) : undefined
           return (
             <div key={tc.id} mix={caseRow}>
               <div mix={rowMain}>
                 <div mix={caseName}>{tc.name}</div>
                 {tc.description ? <div mix={mutedText}>{tc.description}</div> : null}
-                {res ? (
+                {res?.skipReason ? <div mix={mutedText}>{res.skipReason}</div> : null}
+                {res && !res.skipReason ? (
                   <div mix={mutedText}>
                     {res.assertions.map((a) => `${a.passed ? '✓' : '✗'} ${a.message}`).join(' · ')}
                   </div>
                 ) : null}
               </div>
-              {res ? (
-                <StatusBadge
-                  tone={res.passed ? 'success' : 'danger'}
-                  icon={res.passed ? 'check' : 'xCircle'}
-                  label={res.passed ? 'Pass' : 'Fail'}
-                />
+              {badge ? (
+                <StatusBadge tone={badge.tone} icon={badge.icon} label={badge.label} />
               ) : (
                 <StatusBadge tone="neutral" icon="clock" label="Ready" />
               )}

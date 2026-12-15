@@ -5,7 +5,7 @@ import type { UdoDependencyRef, UdoLifecycleState } from './udo-catalog.ts'
 //
 // Core invariant: every parsed OrchestrationDocument retains its immutable `rawSnapshot` and
 // unknown fields (`extra`) on every step/input/output so serializing back to Studio `metaData`
-// never silently strips undocumented Oracle Tools fields.
+// produces exact zero-delta no-op round-trips and never silently strips Oracle Tools fields.
 
 /**
  * Normalized execution step kind inside an EnterpriseOne Orchestration.
@@ -28,7 +28,18 @@ export type OrchestrationStepType =
   | 'Attachment'
   | 'CrossReference'
   | 'WhiteList'
+  | 'Pause'
   | 'Unknown'
+
+/**
+ * Native JD Edwards EnterpriseOne 9.2 wire step discriminator (`type` + optional `subType`).
+ *
+ * @public
+ */
+export interface NativeStepDiscriminator {
+  readonly type: string
+  readonly subType?: string | undefined
+}
 
 /**
  * Normalized parameter data type declared on an Orchestration input or output.
@@ -182,6 +193,131 @@ export interface ParseOrchestrationOptions {
   readonly lifecycle?: UdoLifecycleState | undefined
 }
 
+// Canonical bidirectional native JDE 9.2.26.2 step discriminator table.
+const NATIVE_STEP_DISCRIMINATOR_TABLE: Readonly<
+  Record<OrchestrationStepType, NativeStepDiscriminator>
+> = {
+  FormRequest: { type: 'ServiceRequest', subType: 'FORM_REQUEST' },
+  DataRequest: { type: 'ServiceRequest', subType: 'DATA_REQUEST' },
+  Connector: { type: 'ServiceRequest', subType: 'CONNECTOR' },
+  Custom: { type: 'ServiceRequest', subType: 'CUSTOM' },
+  Report: { type: 'ServiceRequest', subType: 'REPORT' },
+  Message: { type: 'ServiceRequest', subType: 'MESSAGE' },
+  Watchlist: { type: 'ServiceRequest', subType: 'WATCHLISTS' },
+  Attachment: { type: 'ServiceRequest', subType: 'ATTACHMENTS' },
+  ServiceRequest: { type: 'ServiceRequest' },
+  Rule: { type: 'Rule' },
+  CrossReference: { type: 'CrossReference' },
+  WhiteList: { type: 'WhiteList' },
+  Orchestration: { type: 'Orchestration' },
+  Notification: { type: 'Notification' },
+  LogicExtension: { type: 'LogicExtension' },
+  Pause: { type: 'Pause' },
+  Unknown: { type: 'Unknown' },
+}
+
+const VALID_NATIVE_WIRE_TYPES: ReadonlySet<string> = new Set([
+  'ServiceRequest',
+  'Rule',
+  'CrossReference',
+  'WhiteList',
+  'Orchestration',
+  'Notification',
+  'LogicExtension',
+  'Pause',
+])
+
+const VALID_SREQ_SUBTYPE_KEYS: ReadonlySet<string> = new Set([
+  'formrequest',
+  'form_request',
+  'datarequest',
+  'data_request',
+  'connector',
+  'custom',
+  'customrequest',
+  'custom_request',
+  'report',
+  'message',
+  'watchlist',
+  'watchlists',
+  'attachment',
+  'attachments',
+])
+
+const STEP_TYPE_MAP: Readonly<Record<string, OrchestrationStepType>> = {
+  servicerequest: 'ServiceRequest',
+  formrequest: 'FormRequest',
+  form_request: 'FormRequest',
+  datarequest: 'DataRequest',
+  data_request: 'DataRequest',
+  connector: 'Connector',
+  custom: 'Custom',
+  customrequest: 'Custom',
+  custom_request: 'Custom',
+  report: 'Report',
+  message: 'Message',
+  rule: 'Rule',
+  orchestration: 'Orchestration',
+  notification: 'Notification',
+  logicextension: 'LogicExtension',
+  lex: 'LogicExtension',
+  watchlist: 'Watchlist',
+  watchlists: 'Watchlist',
+  attachment: 'Attachment',
+  attachments: 'Attachment',
+  crossreference: 'CrossReference',
+  xref: 'CrossReference',
+  whitelist: 'WhiteList',
+  wlst: 'WhiteList',
+  pause: 'Pause',
+}
+
+/**
+ * Maps a normalized `OrchestrationStepType` to its canonical EnterpriseOne 9.2 wire discriminator.
+ * UI-only service request kinds map to `{ type: 'ServiceRequest', subType }`.
+ *
+ * @public
+ */
+export function toNativeStepDiscriminator(
+  stepType: OrchestrationStepType,
+): NativeStepDiscriminator {
+  return NATIVE_STEP_DISCRIMINATOR_TABLE[stepType]
+}
+
+/**
+ * Maps a raw EnterpriseOne wire step `type` and optional `subType` to a normalized `OrchestrationStepType`.
+ *
+ * @public
+ */
+export function fromNativeStepDiscriminator(
+  rawType: string,
+  rawSubType?: string,
+): OrchestrationStepType {
+  const subKey = (rawSubType ?? '').trim().toLowerCase().replaceAll(/[\s-]/g, '')
+  if (subKey !== '' && STEP_TYPE_MAP[subKey] !== undefined) {
+    return STEP_TYPE_MAP[subKey]
+  }
+  const typeKey = rawType.trim().toLowerCase().replaceAll(/[\s-]/g, '')
+  return STEP_TYPE_MAP[typeKey] ?? 'Unknown'
+}
+
+/**
+ * Returns `true` if and only if `(rawType, rawSubType)` is one of the 8 native EnterpriseOne 9.2
+ * wire step discriminators (rejecting UI-only kinds such as `FormRequest` or `DataRequest`).
+ *
+ * @public
+ */
+export function isValidNativeWireStepType(rawType: string, rawSubType?: string): boolean {
+  if (!VALID_NATIVE_WIRE_TYPES.has(rawType)) {
+    return false
+  }
+  if (rawType === 'ServiceRequest' && rawSubType !== undefined && rawSubType.trim() !== '') {
+    const subKey = rawSubType.trim().toLowerCase().replaceAll(/[\s-]/g, '')
+    return VALID_SREQ_SUBTYPE_KEYS.has(subKey)
+  }
+  return true
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
@@ -196,6 +332,16 @@ function readOptionalString(record: Record<string, unknown>, key: string): strin
   return val === '' ? undefined : val
 }
 
+function readExactOptionalString(record: Record<string, unknown>, key: string): string | undefined {
+  const val = record[key]
+  return typeof val === 'string' ? val : undefined
+}
+
+function readOptionalBoolean(record: Record<string, unknown>, key: string): boolean | undefined {
+  const val = record[key]
+  return typeof val === 'boolean' ? val : undefined
+}
+
 function pickExtra(
   record: Record<string, unknown>,
   knownKeys: ReadonlySet<string>,
@@ -207,6 +353,16 @@ function pickExtra(
     }
   }
   return extra
+}
+
+function stripInternalJdeMeta(extra: Readonly<Record<string, unknown>>): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  for (const [key, val] of Object.entries(extra)) {
+    if (!key.startsWith('_jde')) {
+      out[key] = val
+    }
+  }
+  return out
 }
 
 function canonicalStringify(value: unknown): string {
@@ -258,41 +414,6 @@ function normalizeDataType(raw: unknown): OrchestrationDataType {
   return 'Unknown'
 }
 
-const STEP_TYPE_MAP: Readonly<Record<string, OrchestrationStepType>> = {
-  servicerequest: 'ServiceRequest',
-  formrequest: 'FormRequest',
-  form_request: 'FormRequest',
-  datarequest: 'DataRequest',
-  data_request: 'DataRequest',
-  connector: 'Connector',
-  custom: 'Custom',
-  customrequest: 'Custom',
-  report: 'Report',
-  message: 'Message',
-  rule: 'Rule',
-  orchestration: 'Orchestration',
-  notification: 'Notification',
-  logicextension: 'LogicExtension',
-  lex: 'LogicExtension',
-  watchlist: 'Watchlist',
-  watchlists: 'Watchlist',
-  attachment: 'Attachment',
-  attachments: 'Attachment',
-  crossreference: 'CrossReference',
-  xref: 'CrossReference',
-  whitelist: 'WhiteList',
-  wlst: 'WhiteList',
-}
-
-function normalizeStepType(rawType: string, rawSubType?: string): OrchestrationStepType {
-  const subKey = (rawSubType ?? '').trim().toLowerCase().replaceAll(/[\s-]/g, '')
-  if (subKey !== '' && STEP_TYPE_MAP[subKey] !== undefined) {
-    return STEP_TYPE_MAP[subKey]
-  }
-  const typeKey = rawType.trim().toLowerCase().replaceAll(/[\s-]/g, '')
-  return STEP_TYPE_MAP[typeKey] ?? 'Unknown'
-}
-
 const INPUT_KNOWN_KEYS = new Set(['name', 'type', 'defaultValue', 'required', 'format'])
 
 function firstArrayField(
@@ -308,6 +429,17 @@ function firstArrayField(
   return []
 }
 
+function attachRawTypeMeta(
+  extra: Readonly<Record<string, unknown>>,
+  rawTypeValue: unknown,
+  normalized: OrchestrationDataType,
+): Readonly<Record<string, unknown>> {
+  if (typeof rawTypeValue === 'string' && rawTypeValue !== normalized) {
+    return { ...extra, _jdeRawType: rawTypeValue, _jdeNormalizedType: normalized }
+  }
+  return extra
+}
+
 function parseInputs(rawMeta: Record<string, unknown>): readonly OrchestrationInputSpec[] {
   const candidates = firstArrayField(rawMeta, ['inputTypes', 'inputs'])
   const out: OrchestrationInputSpec[] = []
@@ -319,13 +451,14 @@ function parseInputs(rawMeta: Record<string, unknown>): readonly OrchestrationIn
     if (name === '') {
       continue
     }
+    const normalized = normalizeDataType(item['type'])
     out.push({
       name,
-      type: normalizeDataType(item['type']),
-      defaultValue: readOptionalString(item, 'defaultValue'),
-      required: item['required'] === true ? true : undefined,
-      format: readOptionalString(item, 'format'),
-      extra: pickExtra(item, INPUT_KNOWN_KEYS),
+      type: normalized,
+      defaultValue: readExactOptionalString(item, 'defaultValue'),
+      required: readOptionalBoolean(item, 'required'),
+      format: readExactOptionalString(item, 'format'),
+      extra: attachRawTypeMeta(pickExtra(item, INPUT_KNOWN_KEYS), item['type'], normalized),
     })
   }
   return out
@@ -344,18 +477,70 @@ function parseOutputs(rawMeta: Record<string, unknown>): readonly OrchestrationO
     if (name === '') {
       continue
     }
+    const hasSource = typeof item['source'] === 'string'
+    const hasReturnControlId = !hasSource && typeof item['returnControlID'] === 'string'
+    const normalizedType = item['type'] !== undefined ? normalizeDataType(item['type']) : undefined
+    let extra = pickExtra(item, OUTPUT_KNOWN_KEYS)
+    if (normalizedType !== undefined) {
+      extra = attachRawTypeMeta(extra, item['type'], normalizedType)
+    }
+    if (hasReturnControlId) {
+      extra = { ...extra, _jdeSourceKey: 'returnControlID' }
+    }
     out.push({
       name,
-      source: readOptionalString(item, 'source') ?? readOptionalString(item, 'returnControlID'),
-      alias: readOptionalString(item, 'alias'),
-      type: item['type'] !== undefined ? normalizeDataType(item['type']) : undefined,
-      extra: pickExtra(item, OUTPUT_KNOWN_KEYS),
+      source: hasSource
+        ? readExactOptionalString(item, 'source')
+        : readExactOptionalString(item, 'returnControlID'),
+      alias: readExactOptionalString(item, 'alias'),
+      type: normalizedType,
+      extra,
     })
   }
   return out
 }
 
 const TRANSFORMATION_KNOWN_KEYS = new Set(['input', 'output', 'mapFrom', 'value', 'defaultValue'])
+
+function buildTransformationExtra(
+  item: Record<string, unknown>,
+  isJdeNativeShape: boolean,
+  hasMapFrom: boolean,
+  hasValue: boolean,
+): Readonly<Record<string, unknown>> {
+  const extra: Record<string, unknown> = { ...pickExtra(item, TRANSFORMATION_KNOWN_KEYS) }
+  if (isJdeNativeShape) {
+    if (!('input' in item)) {
+      extra['_jdeHadInputKey'] = false
+    }
+    return extra
+  }
+  extra['_jdeLegacyMapFrom'] = true
+  if (!hasMapFrom && hasValue) {
+    extra['_jdeLegacyValueKey'] = true
+  }
+  return extra
+}
+
+function parseSingleTransformation(item: Record<string, unknown>): StepTransformation | undefined {
+  const hasMapFrom = typeof item['mapFrom'] === 'string'
+  const hasValue = typeof item['value'] === 'string'
+  const rawOutput = readString(item, 'output')
+  const isJdeNativeShape = !hasMapFrom && !hasValue && rawOutput !== ''
+  const rawInput = typeof item['input'] === 'string' ? item['input'] : ''
+  const input = isJdeNativeShape ? rawOutput : rawInput.trim()
+  if (input === '') {
+    return undefined
+  }
+  const legacyMapFrom =
+    readExactOptionalString(item, 'mapFrom') ?? readExactOptionalString(item, 'value') ?? ''
+  return {
+    input,
+    mapFrom: isJdeNativeShape ? rawInput : legacyMapFrom,
+    defaultValue: readExactOptionalString(item, 'defaultValue'),
+    extra: buildTransformationExtra(item, isJdeNativeShape, hasMapFrom, hasValue),
+  }
+}
 
 function parseTransformations(raw: unknown): readonly StepTransformation[] {
   if (!Array.isArray(raw)) {
@@ -366,23 +551,10 @@ function parseTransformations(raw: unknown): readonly StepTransformation[] {
     if (!isPlainRecord(item)) {
       continue
     }
-    const rawInput = readString(item, 'input')
-    const rawOutput = readString(item, 'output')
-    const explicitMapFrom = readString(item, 'mapFrom') || readString(item, 'value')
-    // Live JD Edwards Tools 9.2 Orchestrator Studio stores `{ input: <source>, output: <stepTarget> }`.
-    const isJdeNativeShape = explicitMapFrom === '' && rawOutput !== ''
-    const input = isJdeNativeShape ? rawOutput : rawInput
-    if (input === '') {
-      continue
+    const parsed = parseSingleTransformation(item)
+    if (parsed !== undefined) {
+      out.push(parsed)
     }
-    const mapFrom = isJdeNativeShape ? rawInput : explicitMapFrom
-    const extra = pickExtra(item, TRANSFORMATION_KNOWN_KEYS)
-    out.push({
-      input,
-      mapFrom,
-      defaultValue: readOptionalString(item, 'defaultValue'),
-      extra: isJdeNativeShape ? { ...extra, _jdeOutputMapping: true } : extra,
-    })
   }
   return out
 }
@@ -405,19 +577,116 @@ const STEP_KNOWN_KEYS = new Set([
   'falseActions',
 ])
 
-function attachWireTypeMetadata(
-  stepExtra: Readonly<Record<string, unknown>>,
+interface ParsedStepIdInfo {
+  readonly localId: string
+  readonly mode: 'stepId' | 'id' | 'none'
+  readonly rawValue: unknown
+}
+
+function extractIdField(
+  item: Record<string, unknown>,
+  key: 'stepId' | 'id',
+): ParsedStepIdInfo | undefined {
+  const raw = item[key]
+  if (typeof raw !== 'string' && typeof raw !== 'number') {
+    return undefined
+  }
+  const localId = String(raw)
+  return localId === '' ? undefined : { localId, mode: key, rawValue: raw }
+}
+
+function parseStepIdInfo(
+  item: Record<string, unknown>,
+  prefix: string,
+  index: number,
+): ParsedStepIdInfo {
+  return (
+    extractIdField(item, 'stepId') ??
+    extractIdField(item, 'id') ?? {
+      localId: `${prefix}_${index + 1}`,
+      mode: 'none',
+      rawValue: undefined,
+    }
+  )
+}
+
+function buildStepInternalMeta(
+  item: Record<string, unknown>,
+  baseExtra: Readonly<Record<string, unknown>>,
+  idInfo: ParsedStepIdInfo,
   rawType: string,
   normalizedType: OrchestrationStepType,
   rawSubType: string | undefined,
+  objectKey: 'omwObjectName' | 'udoName' | undefined,
 ): Readonly<Record<string, unknown>> {
-  if ((rawType === '' || rawType === normalizedType) && rawSubType === undefined) {
-    return stepExtra
-  }
-  return {
-    ...stepExtra,
-    ...(rawType !== '' && rawType !== normalizedType ? { _jdeWireType: rawType } : {}),
+  const extra: Record<string, unknown> = {
+    ...baseExtra,
+    _jdeStepIdMode: idInfo.mode,
+    _jdeParsedStepId: idInfo.localId,
+    ...(idInfo.rawValue !== undefined ? { _jdeStepIdRaw: idInfo.rawValue } : {}),
+    ...(rawType !== '' ? { _jdeWireType: rawType, _jdeNormalizedType: normalizedType } : {}),
     ...(rawSubType !== undefined ? { _jdeWireSubType: rawSubType } : {}),
+    ...(objectKey !== undefined ? { _jdeObjectKey: objectKey } : {}),
+    ...('transformations' in item ? { _jdeHadTransformations: true } : {}),
+    ...('trueActions' in item ? { _jdeHadTrueActions: true } : {}),
+    ...('falseActions' in item ? { _jdeHadFalseActions: true } : {}),
+  }
+  return extra
+}
+
+function resolveStepObjectKey(
+  item: Record<string, unknown>,
+): 'omwObjectName' | 'udoName' | undefined {
+  if (typeof item['omwObjectName'] === 'string') {
+    return 'omwObjectName'
+  }
+  if (typeof item['udoName'] === 'string') {
+    return 'udoName'
+  }
+  return undefined
+}
+
+function parseSingleStep(
+  item: Record<string, unknown>,
+  prefix: string,
+  index: number,
+): OrchestrationStepNode {
+  const idInfo = parseStepIdInfo(item, prefix, index)
+  const objectKey = resolveStepObjectKey(item)
+  const udoName = objectKey !== undefined ? readExactOptionalString(item, objectKey) : undefined
+  const name =
+    readString(item, 'name') ||
+    readString(item, 'udoName') ||
+    readString(item, 'omwObjectName') ||
+    `Step ${index + 1}`
+  const rawType = readString(item, 'type')
+  const rawSubType = readExactOptionalString(item, 'subType')
+  const normalizedType = fromNativeStepDiscriminator(rawType, rawSubType)
+  return {
+    id: idInfo.localId,
+    name,
+    type: normalizedType,
+    udoName,
+    description: readExactOptionalString(item, 'description'),
+    iterateOver: readExactOptionalString(item, 'iterateOver'),
+    continueOnError: readOptionalBoolean(item, 'continueOnError'),
+    retryCount:
+      typeof item['retryCount'] === 'number' && Number.isFinite(item['retryCount'])
+        ? Math.max(0, Math.floor(item['retryCount']))
+        : undefined,
+    errorHandler: readExactOptionalString(item, 'errorHandler'),
+    transformations: parseTransformations(item['transformations']),
+    trueActions: parseSteps(item['trueActions'], `${idInfo.localId}_T`),
+    falseActions: parseSteps(item['falseActions'], `${idInfo.localId}_F`),
+    extra: buildStepInternalMeta(
+      item,
+      pickExtra(item, STEP_KNOWN_KEYS),
+      idInfo,
+      rawType,
+      normalizedType,
+      rawSubType,
+      objectKey,
+    ),
   }
 }
 
@@ -431,34 +700,7 @@ function parseSteps(rawSteps: unknown, prefix: string): readonly OrchestrationSt
     if (!isPlainRecord(item)) {
       continue
     }
-    const id = readString(item, 'id') || readString(item, 'stepId') || `${prefix}_${i + 1}`
-    const name = readString(item, 'name') || readString(item, 'udoName') || `Step ${i + 1}`
-    const rawType = readString(item, 'type')
-    const rawSubType = readOptionalString(item, 'subType')
-    const normalizedType = normalizeStepType(rawType, rawSubType)
-    out.push({
-      id,
-      name,
-      type: normalizedType,
-      udoName: readOptionalString(item, 'udoName') ?? readOptionalString(item, 'omwObjectName'),
-      description: readOptionalString(item, 'description'),
-      iterateOver: readOptionalString(item, 'iterateOver'),
-      continueOnError: item['continueOnError'] === true ? true : undefined,
-      retryCount:
-        typeof item['retryCount'] === 'number' && Number.isFinite(item['retryCount'])
-          ? Math.max(0, Math.floor(item['retryCount']))
-          : undefined,
-      errorHandler: readOptionalString(item, 'errorHandler'),
-      transformations: parseTransformations(item['transformations']),
-      trueActions: parseSteps(item['trueActions'], `${id}_T`),
-      falseActions: parseSteps(item['falseActions'], `${id}_F`),
-      extra: attachWireTypeMetadata(
-        pickExtra(item, STEP_KNOWN_KEYS),
-        rawType,
-        normalizedType,
-        rawSubType,
-      ),
-    })
+    out.push(parseSingleStep(item, prefix, i))
   }
   return out
 }
@@ -487,7 +729,7 @@ export function parseOrchestrationMetadata(
     category: options.category ?? readOptionalString(rawSnapshot, 'category'),
     lifecycle: options.lifecycle ?? 'unknown',
     version: readOptionalString(rawSnapshot, 'version'),
-    stateful: rawSnapshot['stateful'] === true ? true : undefined,
+    stateful: readOptionalBoolean(rawSnapshot, 'stateful'),
     inputs: parseInputs(rawSnapshot),
     outputs: parseOutputs(rawSnapshot),
     steps: parseSteps(rawSnapshot['orchestrationSteps'] ?? rawSnapshot['steps'], 'step'),
@@ -497,91 +739,142 @@ export function parseOrchestrationMetadata(
 }
 
 function serializeTransformation(t: StepTransformation): Record<string, unknown> {
-  if (t.extra['_jdeOutputMapping'] === true) {
-    const rest: Record<string, unknown> = {}
-    for (const [k, v] of Object.entries(t.extra)) {
-      if (k !== '_jdeOutputMapping') {
-        rest[k] = v
-      }
-    }
+  const rest = stripInternalJdeMeta(t.extra)
+  if (t.extra['_jdeLegacyMapFrom'] === true) {
+    const mapKey = t.extra['_jdeLegacyValueKey'] === true ? 'value' : 'mapFrom'
     return {
       ...rest,
-      input: t.mapFrom,
-      output: t.input,
+      input: t.input,
+      [mapKey]: t.mapFrom,
       ...(t.defaultValue !== undefined ? { defaultValue: t.defaultValue } : {}),
     }
   }
+  const omitInput = t.extra['_jdeHadInputKey'] === false && t.mapFrom === ''
   return {
-    ...t.extra,
-    input: t.input,
-    mapFrom: t.mapFrom,
+    ...rest,
+    ...(omitInput ? {} : { input: t.mapFrom }),
+    output: t.input,
     ...(t.defaultValue !== undefined ? { defaultValue: t.defaultValue } : {}),
   }
 }
 
-function stripWireMetaExtra(extra: Readonly<Record<string, unknown>>): {
-  readonly restExtra: Record<string, unknown>
-  readonly wireType: string | undefined
-  readonly wireSubType: string | undefined
-} {
-  const restExtra: Record<string, unknown> = {}
-  for (const [k, v] of Object.entries(extra)) {
-    if (k !== '_jdeWireType' && k !== '_jdeWireSubType') {
-      restExtra[k] = v
+function resolveWireStepDiscriminator(step: OrchestrationStepNode): NativeStepDiscriminator {
+  const rawWireType = step.extra['_jdeWireType']
+  const parsedNormType = step.extra['_jdeNormalizedType']
+  if (typeof rawWireType === 'string' && rawWireType !== '' && parsedNormType === step.type) {
+    const rawSubType = step.extra['_jdeWireSubType']
+    return {
+      type: rawWireType,
+      ...(typeof rawSubType === 'string' ? { subType: rawSubType } : {}),
     }
   }
-  const wireType =
-    typeof extra['_jdeWireType'] === 'string' && extra['_jdeWireType'] !== ''
-      ? extra['_jdeWireType']
-      : undefined
-  const wireSubType =
-    typeof extra['_jdeWireSubType'] === 'string' && extra['_jdeWireSubType'] !== ''
-      ? extra['_jdeWireSubType']
-      : undefined
-  return { restExtra, wireType, wireSubType }
+  return toNativeStepDiscriminator(step.type)
 }
 
-function optionalStepFields(step: OrchestrationStepNode): Record<string, unknown> {
-  const fields: Record<string, unknown> = {}
+function coerceNumericStepId(id: string): number | string {
+  return /^\d+$/.test(id) ? Number(id) : id
+}
+
+function applyWireStepId(out: Record<string, unknown>, step: OrchestrationStepNode): void {
+  const mode = step.extra['_jdeStepIdMode']
+  const unchanged = step.id === step.extra['_jdeParsedStepId']
+  const rawId = step.extra['_jdeStepIdRaw']
+  if (mode === 'none') {
+    if (!unchanged && step.id !== '') {
+      out['stepId'] = coerceNumericStepId(step.id)
+    }
+    return
+  }
+  if (mode === 'stepId') {
+    out['stepId'] = unchanged && rawId !== undefined ? rawId : coerceNumericStepId(step.id)
+    return
+  }
+  if (mode === 'id') {
+    out['id'] = unchanged && rawId !== undefined ? rawId : step.id
+    return
+  }
+  if (step.id !== '') {
+    out[/^\d+$/.test(step.id) ? 'stepId' : 'id'] = coerceNumericStepId(step.id)
+  }
+}
+
+function applyOptionalStepFields(out: Record<string, unknown>, step: OrchestrationStepNode): void {
   if (step.udoName !== undefined) {
-    fields['udoName'] = step.udoName
+    const objKey = step.extra['_jdeObjectKey'] === 'udoName' ? 'udoName' : 'omwObjectName'
+    out[objKey] = step.udoName
   }
   if (step.description !== undefined) {
-    fields['description'] = step.description
+    out['description'] = step.description
   }
   if (step.iterateOver !== undefined) {
-    fields['iterateOver'] = step.iterateOver
+    out['iterateOver'] = step.iterateOver
   }
   if (step.continueOnError !== undefined) {
-    fields['continueOnError'] = step.continueOnError
+    out['continueOnError'] = step.continueOnError
   }
-  if (step.retryCount !== undefined && step.retryCount > 0) {
-    fields['retryCount'] = step.retryCount
+  if (step.retryCount !== undefined) {
+    out['retryCount'] = step.retryCount
   }
   if (step.errorHandler !== undefined) {
-    fields['errorHandler'] = step.errorHandler
+    out['errorHandler'] = step.errorHandler
   }
-  return fields
 }
 
 function serializeStep(step: OrchestrationStepNode): Record<string, unknown> {
-  const { restExtra, wireType, wireSubType } = stripWireMetaExtra(step.extra)
+  const restExtra = stripInternalJdeMeta(step.extra)
+  const disc = resolveWireStepDiscriminator(step)
   const out: Record<string, unknown> = {
     ...restExtra,
-    ...optionalStepFields(step),
-    id: step.id,
     name: step.name,
-    type: wireType ?? step.type,
-    ...(wireSubType !== undefined ? { subType: wireSubType } : {}),
+    type: disc.type,
+    ...(disc.subType !== undefined ? { subType: disc.subType } : {}),
   }
-  if (step.transformations.length > 0) {
+  applyWireStepId(out, step)
+  applyOptionalStepFields(out, step)
+  if (step.transformations.length > 0 || step.extra['_jdeHadTransformations'] === true) {
     out['transformations'] = step.transformations.map(serializeTransformation)
   }
-  if (step.type === 'Rule' || step.trueActions.length > 0 || step.falseActions.length > 0) {
+  if (step.trueActions.length > 0 || step.extra['_jdeHadTrueActions'] === true) {
     out['trueActions'] = step.trueActions.map(serializeStep)
+  }
+  if (step.falseActions.length > 0 || step.extra['_jdeHadFalseActions'] === true) {
     out['falseActions'] = step.falseActions.map(serializeStep)
   }
   return out
+}
+
+function serializeInputSpec(inp: OrchestrationInputSpec): Record<string, unknown> {
+  const rest = stripInternalJdeMeta(inp.extra)
+  const rawType =
+    typeof inp.extra['_jdeRawType'] === 'string' && inp.extra['_jdeNormalizedType'] === inp.type
+      ? inp.extra['_jdeRawType']
+      : inp.type
+  return {
+    ...rest,
+    name: inp.name,
+    type: rawType,
+    ...(inp.defaultValue !== undefined ? { defaultValue: inp.defaultValue } : {}),
+    ...(inp.required !== undefined ? { required: inp.required } : {}),
+    ...(inp.format !== undefined ? { format: inp.format } : {}),
+  }
+}
+
+function serializeOutputSpec(out: OrchestrationOutputSpec): Record<string, unknown> {
+  const rest = stripInternalJdeMeta(out.extra)
+  const sourceKey = out.extra['_jdeSourceKey'] === 'returnControlID' ? 'returnControlID' : 'source'
+  const rawType =
+    out.type !== undefined &&
+    typeof out.extra['_jdeRawType'] === 'string' &&
+    out.extra['_jdeNormalizedType'] === out.type
+      ? out.extra['_jdeRawType']
+      : out.type
+  return {
+    ...rest,
+    name: out.name,
+    ...(out.source !== undefined ? { [sourceKey]: out.source } : {}),
+    ...(out.alias !== undefined ? { alias: out.alias } : {}),
+    ...(rawType !== undefined ? { type: rawType } : {}),
+  }
 }
 
 function applyDocDescription(
@@ -589,12 +882,54 @@ function applyDocDescription(
   rawSnapshot: Readonly<Record<string, unknown>>,
   description: string,
 ): void {
+  const initialDesc = readString(rawSnapshot, 'shortDesc') || readString(rawSnapshot, 'description')
+  if (Object.keys(rawSnapshot).length === 0) {
+    if (description !== '') {
+      base['shortDesc'] = description
+    }
+    return
+  }
+  if (description === initialDesc) {
+    return
+  }
   if ('shortDesc' in rawSnapshot) {
     base['shortDesc'] = description
-  }
-  if ('description' in rawSnapshot || !('shortDesc' in rawSnapshot)) {
+  } else {
     base['description'] = description
   }
+}
+
+function applyDocHeaderFields(
+  base: Record<string, unknown>,
+  doc: OrchestrationDocument,
+  isNew: boolean,
+): void {
+  if (isNew || 'name' in doc.rawSnapshot || doc.name !== doc.omwObjectName) {
+    base['name'] = doc.name
+  }
+  applyDocDescription(base, doc.rawSnapshot, doc.description)
+  if (isNew || 'productCode' in doc.rawSnapshot || doc.productCode !== '55') {
+    base['productCode'] = doc.productCode
+  }
+  if (doc.category !== undefined) {
+    base['category'] = doc.category
+  }
+  if (doc.version !== undefined) {
+    base['version'] = doc.version
+  }
+  if (doc.stateful !== undefined) {
+    base['stateful'] = doc.stateful
+  }
+}
+
+function pickArrayKey(
+  rawSnapshot: Readonly<Record<string, unknown>>,
+  primaryKey: string,
+  legacyKey: string,
+): string {
+  return Array.isArray(rawSnapshot[legacyKey]) && !Array.isArray(rawSnapshot[primaryKey])
+    ? legacyKey
+    : primaryKey
 }
 
 /**
@@ -607,47 +942,127 @@ export function serializeOrchestrationMetadata(
   doc: OrchestrationDocument,
 ): Record<string, unknown> {
   const base: Record<string, unknown> = clonePlainRecord(doc.rawSnapshot)
-  base['name'] = doc.name
-  applyDocDescription(base, doc.rawSnapshot, doc.description)
-  base['productCode'] = doc.productCode
-  if (doc.category !== undefined) {
-    base['category'] = doc.category
+  const isNew = Object.keys(doc.rawSnapshot).length === 0
+  applyDocHeaderFields(base, doc, isNew)
+  if (doc.inputs.length > 0 || 'inputTypes' in doc.rawSnapshot || 'inputs' in doc.rawSnapshot) {
+    const inputKey = pickArrayKey(doc.rawSnapshot, 'inputTypes', 'inputs')
+    base[inputKey] = doc.inputs.map(serializeInputSpec)
   }
-  if (doc.version !== undefined) {
-    base['version'] = doc.version
+  if (
+    doc.outputs.length > 0 ||
+    'outputs' in doc.rawSnapshot ||
+    'outputMappings' in doc.rawSnapshot
+  ) {
+    const outputKey = pickArrayKey(doc.rawSnapshot, 'outputs', 'outputMappings')
+    base[outputKey] = doc.outputs.map(serializeOutputSpec)
   }
-  if (doc.stateful !== undefined) {
-    base['stateful'] = doc.stateful
+  if (
+    isNew ||
+    doc.steps.length > 0 ||
+    'orchestrationSteps' in doc.rawSnapshot ||
+    'steps' in doc.rawSnapshot
+  ) {
+    const stepsKey = pickArrayKey(doc.rawSnapshot, 'orchestrationSteps', 'steps')
+    base[stepsKey] = doc.steps.map(serializeStep)
   }
-  const inputKey =
-    Array.isArray(doc.rawSnapshot['inputs']) && !Array.isArray(doc.rawSnapshot['inputTypes'])
-      ? 'inputs'
-      : 'inputTypes'
-  base[inputKey] = doc.inputs.map((inp) => ({
-    ...inp.extra,
-    name: inp.name,
-    type: inp.type,
-    ...(inp.defaultValue !== undefined ? { defaultValue: inp.defaultValue } : {}),
-    ...(inp.required !== undefined ? { required: inp.required } : {}),
-    ...(inp.format !== undefined ? { format: inp.format } : {}),
-  }))
-  const outputKey =
-    Array.isArray(doc.rawSnapshot['outputMappings']) && !Array.isArray(doc.rawSnapshot['outputs'])
-      ? 'outputMappings'
-      : 'outputs'
-  base[outputKey] = doc.outputs.map((out) => ({
-    ...out.extra,
-    name: out.name,
-    ...(out.source !== undefined ? { source: out.source } : {}),
-    ...(out.alias !== undefined ? { alias: out.alias } : {}),
-    ...(out.type !== undefined ? { type: out.type } : {}),
-  }))
-  const stepsKey =
-    Array.isArray(doc.rawSnapshot['steps']) && !Array.isArray(doc.rawSnapshot['orchestrationSteps'])
-      ? 'steps'
-      : 'orchestrationSteps'
-  base[stepsKey] = doc.steps.map(serializeStep)
   return base
+}
+
+function collectMappingEntries(
+  rawList: unknown,
+  sourcePrefix: string,
+  out: OrchestrationOutputSpec[],
+  seenNames: Set<string>,
+): void {
+  if (!Array.isArray(rawList)) {
+    return
+  }
+  for (const item of rawList) {
+    if (!isPlainRecord(item)) {
+      continue
+    }
+    const name =
+      readString(item, 'name') ||
+      readString(item, 'outputName') ||
+      readString(item, 'variableName') ||
+      readString(item, 'id')
+    if (name === '' || seenNames.has(name)) {
+      continue
+    }
+    seenNames.add(name)
+    const id = readOptionalString(item, 'id')
+    const rawType = item['type']
+    out.push({
+      name,
+      source: id ? `${sourcePrefix}.${id}` : sourcePrefix,
+      type: rawType !== undefined ? normalizeDataType(rawType) : undefined,
+      extra: pickExtra(item, OUTPUT_KNOWN_KEYS),
+    })
+  }
+}
+
+function collectStepOutputMappings(
+  step: OrchestrationStepNode,
+  out: OrchestrationOutputSpec[],
+  seenNames: Set<string>,
+): void {
+  const om = step.extra['outputMappings']
+  if (!isPlainRecord(om)) {
+    return
+  }
+  const stepSource = step.name || step.id
+  if (Array.isArray(om['formOutputMappings'])) {
+    for (const formMap of om['formOutputMappings']) {
+      if (!isPlainRecord(formMap)) {
+        continue
+      }
+      collectMappingEntries(formMap['outputMappings'], stepSource, out, seenNames)
+      if (Array.isArray(formMap['gridOutputMappings'])) {
+        for (const gridMap of formMap['gridOutputMappings']) {
+          if (isPlainRecord(gridMap)) {
+            collectMappingEntries(gridMap['outputMappings'], `${stepSource}.grid`, out, seenNames)
+          }
+        }
+      }
+    }
+  }
+  if (isPlainRecord(om['ruleOutputMapping'])) {
+    collectMappingEntries([om['ruleOutputMapping']], `${stepSource}.rule`, out, seenNames)
+  }
+  collectMappingEntries(om['outputMappings'], stepSource, out, seenNames)
+}
+
+/**
+ * Extracts effective orchestration outputs across root `outputs[]`, native root mapping arrays
+ * (`inputsToOutputMappings`, `variablesToOutputMappings`, `systemValuesToOutputMappings`), and
+ * native step-level `outputMappings` (`formOutputMappings`, `gridOutputMappings`, `ruleOutputMapping`)
+ * without mutating or injecting synthetic root `outputs[]` during serialization.
+ *
+ * @public
+ */
+export function extractEffectiveOrchestrationOutputs(
+  doc: OrchestrationDocument,
+): readonly OrchestrationOutputSpec[] {
+  const out: OrchestrationOutputSpec[] = []
+  const seenNames = new Set<string>()
+  for (const item of doc.outputs) {
+    if (!seenNames.has(item.name)) {
+      seenNames.add(item.name)
+      out.push(item)
+    }
+  }
+  collectMappingEntries(doc.rawSnapshot['inputsToOutputMappings'], 'inputs', out, seenNames)
+  collectMappingEntries(doc.rawSnapshot['variablesToOutputMappings'], 'variables', out, seenNames)
+  collectMappingEntries(
+    doc.rawSnapshot['systemValuesToOutputMappings'],
+    'systemValues',
+    out,
+    seenNames,
+  )
+  walkOrchestrationSteps(doc.steps, (step) => {
+    collectStepOutputMappings(step, out, seenNames)
+  })
+  return out
 }
 
 /**
@@ -683,11 +1098,19 @@ function isStepModified(a: OrchestrationStepNode, b: OrchestrationStepNode): boo
     a.udoName !== b.udoName ||
     a.description !== b.description ||
     a.iterateOver !== b.iterateOver ||
-    a.continueOnError !== b.continueOnError
+    a.continueOnError !== b.continueOnError ||
+    a.retryCount !== b.retryCount ||
+    a.errorHandler !== b.errorHandler
   ) {
     return true
   }
-  return canonicalStringify(a.transformations) !== canonicalStringify(b.transformations)
+  if (canonicalStringify(a.transformations) !== canonicalStringify(b.transformations)) {
+    return true
+  }
+  return (
+    canonicalStringify(stripInternalJdeMeta(a.extra)) !==
+    canonicalStringify(stripInternalJdeMeta(b.extra))
+  )
 }
 
 function diffStepsList(
@@ -742,8 +1165,159 @@ function diffStepsList(
   }
 }
 
+function diffInputsList(
+  before: readonly OrchestrationInputSpec[],
+  after: readonly OrchestrationInputSpec[],
+  entries: OrchestrationDiffEntry[],
+): void {
+  const beforeInputs = new Map(before.map((i) => [i.name, i]))
+  const afterInputs = new Map(after.map((i) => [i.name, i]))
+  for (const [name, inp] of beforeInputs) {
+    if (!afterInputs.has(name)) {
+      entries.push({
+        kind: 'removed',
+        path: `inputs.${name}`,
+        summary: `Removed input "${name}" (${inp.type})`,
+        before: inp.type,
+      })
+    }
+  }
+  for (const [name, inp] of afterInputs) {
+    const prev = beforeInputs.get(name)
+    if (prev === undefined) {
+      entries.push({
+        kind: 'added',
+        path: `inputs.${name}`,
+        summary: `Added input "${name}" (${inp.type})`,
+        after: inp.type,
+      })
+    } else if (
+      prev.type !== inp.type ||
+      prev.defaultValue !== inp.defaultValue ||
+      prev.required !== inp.required ||
+      prev.format !== inp.format
+    ) {
+      entries.push({
+        kind: 'changed',
+        path: `inputs.${name}`,
+        summary: `Changed input "${name}" (${prev.type} → ${inp.type})`,
+        before: `${prev.type}=${prev.defaultValue ?? ''}`,
+        after: `${inp.type}=${inp.defaultValue ?? ''}`,
+      })
+    }
+  }
+}
+
+function diffOutputsList(
+  before: readonly OrchestrationOutputSpec[],
+  after: readonly OrchestrationOutputSpec[],
+  entries: OrchestrationDiffEntry[],
+): void {
+  const beforeOutputs = new Map(before.map((o) => [o.name, o]))
+  const afterOutputs = new Map(after.map((o) => [o.name, o]))
+  for (const [name, out] of beforeOutputs) {
+    if (!afterOutputs.has(name)) {
+      entries.push({
+        kind: 'removed',
+        path: `outputs.${name}`,
+        summary: `Removed output "${name}"`,
+        before: out.source ?? out.name,
+      })
+    }
+  }
+  for (const [name, out] of afterOutputs) {
+    const prev = beforeOutputs.get(name)
+    if (prev === undefined) {
+      entries.push({
+        kind: 'added',
+        path: `outputs.${name}`,
+        summary: `Added output "${name}"`,
+        after: out.source ?? out.name,
+      })
+    } else if (prev.source !== out.source || prev.alias !== out.alias || prev.type !== out.type) {
+      entries.push({
+        kind: 'changed',
+        path: `outputs.${name}`,
+        summary: `Changed output "${name}"`,
+        before: `${prev.source ?? ''}`,
+        after: `${out.source ?? ''}`,
+      })
+    }
+  }
+}
+
+const SEMANTIC_ROOT_WIRE_KEYS = new Set([
+  'name',
+  'description',
+  'shortDesc',
+  'inputTypes',
+  'inputs',
+  'outputs',
+  'outputMappings',
+  'orchestrationSteps',
+  'steps',
+])
+
+function formatWireSnippet(value: unknown): string {
+  const text = canonicalStringify(value)
+  return text.length > 80 ? `${text.slice(0, 77)}...` : text
+}
+
+function diffWireRecords(
+  beforeRec: Readonly<Record<string, unknown>>,
+  afterRec: Readonly<Record<string, unknown>>,
+  prefix: string,
+  skipKeys: ReadonlySet<string>,
+  entries: OrchestrationDiffEntry[],
+): void {
+  const keys = new Set([...Object.keys(beforeRec), ...Object.keys(afterRec)])
+  for (const key of Array.from(keys).sort()) {
+    if (skipKeys.has(key)) {
+      continue
+    }
+    const path = `${prefix}.${key}`
+    const inBefore = key in beforeRec
+    const inAfter = key in afterRec
+    if (inBefore && !inAfter) {
+      entries.push({
+        kind: 'removed',
+        path,
+        summary: `Removed wire field "${key}"`,
+        before: formatWireSnippet(beforeRec[key]),
+      })
+      continue
+    }
+    if (!inBefore && inAfter) {
+      entries.push({
+        kind: 'added',
+        path,
+        summary: `Added wire field "${key}"`,
+        after: formatWireSnippet(afterRec[key]),
+      })
+      continue
+    }
+    const bVal = beforeRec[key]
+    const aVal = afterRec[key]
+    if (canonicalStringify(bVal) === canonicalStringify(aVal)) {
+      continue
+    }
+    if (isPlainRecord(bVal) && isPlainRecord(aVal)) {
+      diffWireRecords(bVal, aVal, path, new Set(), entries)
+    } else {
+      entries.push({
+        kind: 'changed',
+        path,
+        summary: `Changed wire field "${path.replace(/^wire\./, '')}"`,
+        before: formatWireSnippet(bVal),
+        after: formatWireSnippet(aVal),
+      })
+    }
+  }
+}
+
 /**
- * Computes a schema-aware structural diff between two `OrchestrationDocument` instances.
+ * Computes a schema-aware structural diff between two `OrchestrationDocument` instances,
+ * including a canonical wire-tree diff for deep Oracle fields outside the core IR.
  *
  * @public
  */
@@ -770,58 +1344,23 @@ export function diffOrchestrationDocuments(
       after: after.description,
     })
   }
-  const beforeInputs = new Map(before.inputs.map((i) => [i.name, i]))
-  const afterInputs = new Map(after.inputs.map((i) => [i.name, i]))
-  for (const [name, inp] of beforeInputs) {
-    if (!afterInputs.has(name)) {
-      entries.push({
-        kind: 'removed',
-        path: `inputs.${name}`,
-        summary: `Removed input "${name}" (${inp.type})`,
-        before: inp.type,
-      })
-    }
-  }
-  for (const [name, inp] of afterInputs) {
-    const prev = beforeInputs.get(name)
-    if (prev === undefined) {
-      entries.push({
-        kind: 'added',
-        path: `inputs.${name}`,
-        summary: `Added input "${name}" (${inp.type})`,
-        after: inp.type,
-      })
-    } else if (prev.type !== inp.type || prev.defaultValue !== inp.defaultValue) {
-      entries.push({
-        kind: 'changed',
-        path: `inputs.${name}`,
-        summary: `Changed input "${name}" (${prev.type} → ${inp.type})`,
-        before: `${prev.type}=${prev.defaultValue ?? ''}`,
-        after: `${inp.type}=${inp.defaultValue ?? ''}`,
-      })
-    }
-  }
+  diffInputsList(before.inputs, after.inputs, entries)
+  diffOutputsList(before.outputs, after.outputs, entries)
   diffStepsList(before.steps, after.steps, 'steps', entries)
+
+  const beforeWire = serializeOrchestrationMetadata(before)
+  const afterWire = serializeOrchestrationMetadata(after)
+  diffWireRecords(beforeWire, afterWire, 'wire', SEMANTIC_ROOT_WIRE_KEYS, entries)
   return entries
 }
 
-function lintSingleStep(
+function lintStepBehavior(
   step: OrchestrationStepNode,
   path: string,
   doc: OrchestrationDocument,
-  seenStepIds: Set<string>,
   knownInputs: ReadonlySet<string>,
   issues: OrchestrationLintIssue[],
 ): void {
-  if (seenStepIds.has(step.id)) {
-    issues.push({
-      code: 'DUPLICATE_STEP_ID',
-      severity: 'error',
-      path,
-      message: `Duplicate step ID "${step.id}" makes diffs and branch mapping ambiguous.`,
-    })
-  }
-  seenStepIds.add(step.id)
   if (step.type === 'Rule' && step.trueActions.length === 0 && step.falseActions.length === 0) {
     issues.push({
       code: 'EMPTY_RULE_BRANCHES',
@@ -858,7 +1397,11 @@ function lintSingleStep(
       message: `Step "${step.name}" enables Continue-on-Error; downstream callers must inspect partial failure warnings rather than assuming success.`,
     })
   }
-  if (step.iterateOver !== undefined && !knownInputs.has(step.iterateOver)) {
+  if (
+    step.iterateOver !== undefined &&
+    step.iterateOver.trim() !== '' &&
+    !knownInputs.has(step.iterateOver)
+  ) {
     issues.push({
       code: 'UNKNOWN_ITERATION_SOURCE',
       severity: 'warning',
@@ -866,6 +1409,35 @@ function lintSingleStep(
       message: `Step "${step.name}" iterates over "${step.iterateOver}", which is not declared as an orchestration input.`,
     })
   }
+}
+
+function lintSingleStep(
+  step: OrchestrationStepNode,
+  path: string,
+  doc: OrchestrationDocument,
+  seenStepIds: Set<string>,
+  knownInputs: ReadonlySet<string>,
+  issues: OrchestrationLintIssue[],
+): void {
+  if (seenStepIds.has(step.id)) {
+    issues.push({
+      code: 'DUPLICATE_STEP_ID',
+      severity: 'error',
+      path,
+      message: `Duplicate step ID "${step.id}" makes diffs and branch mapping ambiguous.`,
+    })
+  }
+  seenStepIds.add(step.id)
+  const disc = resolveWireStepDiscriminator(step)
+  if (!isValidNativeWireStepType(disc.type, disc.subType)) {
+    issues.push({
+      code: 'INVALID_WIRE_STEP_TYPE',
+      severity: 'error',
+      path,
+      message: `Step "${step.name}" serializes non-native wire discriminator "${disc.type}"${disc.subType ? `/${disc.subType}` : ''}; EnterpriseOne 9.2 requires ServiceRequest + subType or one of the 8 native step types.`,
+    })
+  }
+  lintStepBehavior(step, path, doc, knownInputs, issues)
 }
 
 /**

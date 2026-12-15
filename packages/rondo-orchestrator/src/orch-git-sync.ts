@@ -1,6 +1,6 @@
 import type { StackSpec } from '@tamesystems/rondo-stacks/core'
 
-import { parseComponentDocument } from './component-codecs.ts'
+import { parseComponentDocument, serializeComponentDocument } from './component-codecs.ts'
 import {
   computeSourceFingerprint,
   lintOrchestrationDocument,
@@ -118,6 +118,29 @@ function strField(rec: Record<string, unknown>, key: string, fallback = ''): str
   return typeof val === 'string' ? val : fallback
 }
 
+function mergeGroovyCompanion(
+  componentId: StudioComponentId,
+  rawMeta: Record<string, unknown>,
+  name: string,
+  groovyCompanionContent: string,
+): Record<string, unknown> {
+  const normalized = groovyCompanionContent.replace(/\r\n/g, '\n').trimEnd()
+  const compDoc = parseComponentDocument(componentId, rawMeta, name)
+  if (compDoc?.kind === 'custom_request') {
+    const serialized = serializeComponentDocument({ ...compDoc, scriptBody: normalized })
+    return sortKeysDeep(serialized) as Record<string, unknown>
+  }
+  if (compDoc?.kind === 'rule') {
+    const serialized = serializeComponentDocument({
+      ...compDoc,
+      customGroovy: true,
+      groovyScript: normalized,
+    })
+    return sortKeysDeep(serialized) as Record<string, unknown>
+  }
+  return sortKeysDeep(rawMeta) as Record<string, unknown>
+}
+
 /** Rehydrates a `.udo.json` file (optionally merging edits from its companion `.groovy` file). */
 export function rehydrateUdoFromGitFiles(
   udoJsonContent: string,
@@ -125,16 +148,18 @@ export function rehydrateUdoFromGitFiles(
 ): GitUdoRecord {
   const parsed = JSON.parse(udoJsonContent) as Record<string, unknown>
   const componentId = strField(parsed, 'componentId', 'orchestration') as StudioComponentId
-  const rawMeta =
+  const name = strField(parsed, 'name')
+  const baseMeta =
     parsed['metaData'] && typeof parsed['metaData'] === 'object'
       ? { ...(parsed['metaData'] as Record<string, unknown>) }
       : {}
-  if (groovyCompanionContent !== undefined) {
-    rawMeta['scriptBody'] = groovyCompanionContent.replace(/\r\n/g, '\n').trimEnd()
-  }
+  const rawMeta =
+    groovyCompanionContent !== undefined
+      ? mergeGroovyCompanion(componentId, baseMeta, name, groovyCompanionContent)
+      : (sortKeysDeep(baseMeta) as Record<string, unknown>)
   const udo: StudioSingleUdoResponse = {
     omwObjectName: strField(parsed, 'omwObjectName'),
-    name: strField(parsed, 'name'),
+    name,
     description: strField(parsed, 'description'),
     udoType: strField(parsed, 'udoType', 'ORCH'),
     udoSubtype: typeof parsed['udoSubtype'] === 'string' ? parsed['udoSubtype'] : undefined,

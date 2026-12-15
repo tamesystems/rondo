@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vite-plus/test'
 import {
   buildFlowStepTimingsMap,
   captureGoldenTrace,
+  isRecordedGoldenTrace,
   parseGoldenTraceJson,
   parseOrchestrationMetadata,
   sanitizeTracePayload,
@@ -112,5 +113,65 @@ describe('golden-trace capture, serialization, and secret redaction', () => {
 
     expect(parseGoldenTraceJson('not-json').ok).toBe(false)
     expect(parseGoldenTraceJson(JSON.stringify({ schemaVersion: 2, spans: [] })).ok).toBe(false)
+  })
+
+  it('enforces recorded vs synthetic provenance and rejects fabricated empty recorded traces', () => {
+    const doc = parseOrchestrationMetadata(
+      {
+        name: 'ORCH_Evidence',
+        orchestrationSteps: [
+          { id: 's1', name: 'Pause Wait', type: 'Pause' },
+          { id: 's2', name: 'Run Form', type: 'ServiceRequest', subType: 'FORM_REQUEST' },
+        ],
+      },
+      { omwObjectName: 'ORCH_EV_1' },
+    )
+
+    const synthetic = captureGoldenTrace(doc, { Item: '210' })
+    expect(synthetic.provenance).toBe('synthetic')
+    expect(isRecordedGoldenTrace(synthetic)).toBe(false)
+
+    expect(() => captureGoldenTrace(doc, { Item: '210' }, { provenance: 'recorded' })).toThrow(
+      /observedResponse/i,
+    )
+    expect(() =>
+      captureGoldenTrace(doc, { Item: '210' }, { provenance: 'recorded', observedResponse: {} }),
+    ).toThrow(/observedResponse/i)
+
+    const recorded = captureGoldenTrace(
+      doc,
+      { Item: '210' },
+      {
+        provenance: 'recorded',
+        observedResponse: { jde__status: 'SUCCESS', docNumber: '9001', apiToken: 'secret-tok' },
+      },
+    )
+    expect(recorded.provenance).toBe('recorded')
+    expect(isRecordedGoldenTrace(recorded)).toBe(true)
+    expect(recorded.observedResponse).toEqual({
+      jde__status: 'SUCCESS',
+      docNumber: '9001',
+      apiToken: '[REDACTED]',
+    })
+
+    const json = serializeGoldenTraceJson(recorded)
+    expect(json).not.toContain('secret-tok')
+    expect(parseGoldenTraceJson(json)).toEqual({ ok: true, trace: recorded })
+
+    // Reject a recorded fixture whose observedResponse is empty or omitted
+    expect(
+      parseGoldenTraceJson(
+        JSON.stringify({
+          schemaVersion: 1,
+          provenance: 'recorded',
+          observedResponse: {},
+          spans: [],
+        }),
+      ).ok,
+    ).toBe(false)
+    expect(
+      parseGoldenTraceJson(JSON.stringify({ schemaVersion: 1, provenance: 'recorded', spans: [] }))
+        .ok,
+    ).toBe(false)
   })
 })

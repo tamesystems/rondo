@@ -225,6 +225,8 @@ export function describeError(error: unknown): string;
 // @public
 export interface DiscoveredInput {
     // (undocumented)
+    readonly array?: readonly DiscoveredInput[] | undefined;
+    // (undocumented)
     readonly name: string;
     // (undocumented)
     readonly required?: boolean | undefined;
@@ -241,6 +243,10 @@ export interface DiscoveredOrchestration {
     readonly containsContinueOnError?: boolean | undefined;
     // (undocumented)
     readonly description: string;
+    // (undocumented)
+    readonly exposeInputsInDiscovery?: boolean | undefined;
+    // (undocumented)
+    readonly exposeOrchInDiscovery?: boolean | undefined;
     // (undocumented)
     readonly fileInputs?: boolean | undefined;
     // (undocumented)
@@ -266,9 +272,28 @@ export interface DiscoveredOrchestration {
 }
 
 // @public
+export type DiscoveredOrchestrationLookupResult = {
+    readonly status: "found";
+    readonly orchestration: DiscoveredOrchestration;
+} | {
+    readonly status: "not_found";
+} | {
+    readonly status: "ambiguous";
+    readonly matches: readonly DiscoveredOrchestration[];
+};
+
+// @public
 export interface DiscoveredOutput {
     // (undocumented)
+    readonly iterateOver?: string | undefined;
+    // (undocumented)
     readonly name: string;
+    // (undocumented)
+    readonly required?: boolean | undefined;
+    // (undocumented)
+    readonly stepName?: string | undefined;
+    // (undocumented)
+    readonly title?: string | undefined;
     // (undocumented)
     readonly type?: string | undefined;
 }
@@ -662,6 +687,12 @@ export interface ReadableStreamReaderLike {
     // (undocumented)
     releaseLock?(): void;
 }
+
+// @public
+export function resolveDiscoveredOrchestration(orchestrations: readonly DiscoveredOrchestration[], query: {
+    readonly omwObjectName?: string | undefined;
+    readonly name?: string | undefined;
+}): DiscoveredOrchestrationLookupResult;
 
 // @public
 export interface ResourceCache {

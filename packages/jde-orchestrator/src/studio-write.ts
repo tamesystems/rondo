@@ -16,6 +16,7 @@ import {
 
 import {
   computeSourceFingerprint,
+  isValidNativeWireStepType,
   parseOrchestrationMetadata,
   serializeOrchestrationMetadata,
   type OrchestrationDocument,
@@ -147,9 +148,33 @@ export interface StudioWriteResult {
  */
 export interface StudioUdoNote {
   readonly noteId: string
+  readonly noteSequence?: number | undefined
   readonly author: string
   readonly updatedAt: string
   readonly text: string
+}
+
+/**
+ * Contextual OMW project, product code, and note sequence supplied to note mutations.
+ *
+ * @public
+ */
+export interface StudioNoteContext {
+  readonly noteSequence?: number | undefined
+  readonly tokenProjectName?: string | undefined
+  readonly productCode?: string | undefined
+  readonly description?: string | undefined
+  readonly name?: string | undefined
+}
+
+/**
+ * Optional OMW project and pre-serialized family metadata supplied to `StudioWriteClient.saveUdo`.
+ *
+ * @public
+ */
+export interface StudioSaveUdoOptions {
+  readonly tokenProjectName?: string | undefined
+  readonly metaData?: Readonly<Record<string, unknown>> | undefined
 }
 
 /**
@@ -165,6 +190,8 @@ export interface StudioSaveAsRequest {
   readonly category?: string | undefined
   readonly udoType: StudioUdoType
   readonly subType?: string | undefined
+  readonly tokenProjectName?: string | undefined
+  readonly metaData?: Readonly<Record<string, unknown>> | undefined
   readonly doc: OrchestrationDocument
 }
 
@@ -201,16 +228,27 @@ export interface StudioWriteClient {
     udoType: StudioUdoType,
     doc: OrchestrationDocument,
     subType?: string,
+    options?: StudioSaveUdoOptions,
   ): Promise<StudioWriteResult>
   saveAsUdo(request: StudioSaveAsRequest): Promise<StudioWriteResult>
   requestPublish(
     udoType: StudioUdoType,
     doc: OrchestrationDocument,
     noteToApprover: string,
+    project?: string,
   ): Promise<StudioWriteResult>
   getNotes(udoType: StudioUdoType, omwObjectName: string): Promise<readonly StudioUdoNote[]>
-  updateNote(udoType: StudioUdoType, omwObjectName: string, text: string): Promise<StudioUdoNote>
-  deleteNote(udoType: StudioUdoType, omwObjectName: string): Promise<void>
+  updateNote(
+    udoType: StudioUdoType,
+    omwObjectName: string,
+    text: string,
+    context?: StudioNoteContext,
+  ): Promise<StudioUdoNote>
+  deleteNote(
+    udoType: StudioUdoType,
+    omwObjectName: string,
+    context?: StudioNoteContext,
+  ): Promise<void>
   exportUdoZip(omwObjectNames: readonly string[], primaryOnly: boolean): Promise<Uint8Array>
   stageImportFile(
     fileName: string,
@@ -563,25 +601,96 @@ async function dispatchStudioWriteJson(
   }
 }
 
-function parseNotesPayload(raw: unknown): readonly StudioUdoNote[] {
-  let list: readonly unknown[] = []
-  if (Array.isArray(raw)) {
-    list = raw
-  } else if (isPlainRecord(raw) && Array.isArray(raw['notes'])) {
-    list = raw['notes']
+function readOptFiniteNum(rec: Record<string, unknown>, key: string): number | undefined {
+  const val = rec[key]
+  if (typeof val === 'number' && Number.isFinite(val)) {
+    return val
   }
-  const out: StudioUdoNote[] = []
-  for (let i = 0; i < list.length; i += 1) {
-    const item: unknown = list[i]
+  if (typeof val === 'string' && /^\d+$/.test(val.trim())) {
+    return Number(val.trim())
+  }
+  return undefined
+}
+
+function assertValidOrchWireSteps(rawSteps: unknown, path: string): void {
+  if (!Array.isArray(rawSteps)) {
+    return
+  }
+  for (let i = 0; i < rawSteps.length; i += 1) {
+    const item: unknown = rawSteps[i]
     if (!isPlainRecord(item)) {
       continue
     }
-    out.push({
-      noteId: readStr(item, 'noteId') || `note_${i + 1}`,
-      author: readStr(item, 'user') || readStr(item, 'author') || 'JDE',
-      updatedAt: readStr(item, 'dateTime') || readStr(item, 'updatedAt') || '',
-      text: readStr(item, 'note') || readStr(item, 'text'),
-    })
+    const stepType = readStr(item, 'type')
+    const rawSubType = typeof item['subType'] === 'string' ? item['subType'] : undefined
+    if (!isValidNativeWireStepType(stepType, rawSubType)) {
+      const label = readStr(item, 'name') || `${path}[${i}]`
+      throw new Error(
+        `Refused to save ORCH payload: step "${label}" uses non-native wire discriminator "${stepType || '(empty)'}"${rawSubType ? `/${rawSubType}` : ''}. EnterpriseOne 9.2 requires ServiceRequest + subType or one of the 8 native step types.`,
+      )
+    }
+    assertValidOrchWireSteps(item['trueActions'], `${path}[${i}].trueActions`)
+    assertValidOrchWireSteps(item['falseActions'], `${path}[${i}].falseActions`)
+  }
+}
+
+function prepareStudioWritePayload(
+  udoType: StudioUdoType,
+  doc: OrchestrationDocument,
+  explicitMetaData: Readonly<Record<string, unknown>> | undefined,
+  enforceNativeWireSteps: boolean,
+): Record<string, unknown> {
+  if (udoType !== 'ORCH') {
+    const payload: Record<string, unknown> =
+      explicitMetaData !== undefined ? { ...explicitMetaData } : { ...doc.rawSnapshot }
+    if (
+      'orchestrationSteps' in payload ||
+      (explicitMetaData === undefined && doc.steps.length > 0)
+    ) {
+      throw new Error(
+        `Refused to save ${udoType} payload contaminated with ORCH-only field "orchestrationSteps". Serialize non-orchestration families with their dedicated component codec.`,
+      )
+    }
+    return payload
+  }
+  const serialized: Record<string, unknown> =
+    explicitMetaData !== undefined ? { ...explicitMetaData } : serializeOrchestrationMetadata(doc)
+  if (enforceNativeWireSteps) {
+    assertValidOrchWireSteps(serialized['orchestrationSteps'], 'orchestrationSteps')
+    assertValidOrchWireSteps(serialized['steps'], 'steps')
+  }
+  return serialized
+}
+
+function parseSingleNoteItem(item: Record<string, unknown>, index: number): StudioUdoNote {
+  const seq = readOptFiniteNum(item, 'noteSequence')
+  return {
+    noteId: readStr(item, 'noteId') || `note_${index + 1}`,
+    ...(seq !== undefined ? { noteSequence: seq } : {}),
+    author: readStr(item, 'user') || readStr(item, 'author') || 'JDE',
+    updatedAt: readStr(item, 'dateTime') || readStr(item, 'updatedAt') || '',
+    text: readStr(item, 'note') || readStr(item, 'text'),
+  }
+}
+
+function extractNotesArray(raw: unknown): readonly unknown[] {
+  if (Array.isArray(raw)) {
+    return raw
+  }
+  if (isPlainRecord(raw) && Array.isArray(raw['notes'])) {
+    return raw['notes']
+  }
+  return []
+}
+
+function parseNotesPayload(raw: unknown): readonly StudioUdoNote[] {
+  const list = extractNotesArray(raw)
+  const out: StudioUdoNote[] = []
+  for (let i = 0; i < list.length; i += 1) {
+    const item: unknown = list[i]
+    if (isPlainRecord(item)) {
+      out.push(parseSingleNoteItem(item, i))
+    }
   }
   return out
 }
@@ -609,40 +718,42 @@ function createStudioNotesAndImportOps(
       return parseNotesPayload(raw)
     },
 
-    async updateNote(udoType, omwObjectName, text) {
+    async updateNote(udoType, omwObjectName, text, context) {
       assertWriteEnvironmentAllowed(env, options.policy)
+      const noteSequence = context?.noteSequence ?? 0
       await postWrite(
         `/jderest/studio/udo/updatenote/${encodeSeg(udoType)}/${encodeSeg(omwObjectName)}`,
         {
-          name: omwObjectName,
-          description: '',
-          productCode: '55',
+          name: context?.name ?? omwObjectName,
+          description: context?.description ?? '',
+          productCode: context?.productCode ?? '55',
           newNote: text,
           note: text,
-          noteSequence: 0,
+          noteSequence,
           user: options.session.username,
-          tokenProjectName: '',
+          tokenProjectName: context?.tokenProjectName ?? '',
         },
       )
       return {
         noteId: `note_${Date.now().toString(36)}`,
+        noteSequence,
         author: options.session.username,
         updatedAt: new Date().toISOString(),
         text,
       }
     },
 
-    async deleteNote(udoType, omwObjectName) {
+    async deleteNote(udoType, omwObjectName, context) {
       assertWriteEnvironmentAllowed(env, options.policy)
       await postWrite(
         `/jderest/studio/udo/deletenote/${encodeSeg(udoType)}/${encodeSeg(omwObjectName)}`,
         {
-          name: omwObjectName,
-          description: '',
-          productCode: '55',
-          noteSequence: 0,
+          name: context?.name ?? omwObjectName,
+          description: context?.description ?? '',
+          productCode: context?.productCode ?? '55',
+          noteSequence: context?.noteSequence ?? 0,
           user: options.session.username,
-          tokenProjectName: '',
+          tokenProjectName: context?.tokenProjectName ?? '',
         },
       )
     },
@@ -706,25 +817,12 @@ function createStudioNotesAndImportOps(
   }
 }
 
-/**
- * Creates a guarded online EnterpriseOne Orchestrator Studio write adapter (Gate 3).
- *
- * @public
- */
-export function createStudioWriteClient(options: StudioWriteClientOptions): StudioWriteClient {
-  const origin = parseAisEndpoint(options.session.endpoint, {
-    ...options,
-    allowRelative: true,
-  }).replace(/\/jderest$/i, '')
-  const env = options.session.environment
-  const canWrite = isWriteAllowedEnvironment(env, options.policy)
-  const postWrite = (path: string, body: unknown) =>
-    dispatchStudioWriteJson(origin, options, path, body)
-
+function createStudioReserveOps(
+  env: string,
+  options: StudioWriteClientOptions,
+  postWrite: (path: string, body: unknown) => Promise<unknown>,
+): Pick<StudioWriteClient, 'reserveUdo' | 'unreserveUdo' | 'requestPublish'> {
   return {
-    environment: env,
-    canWriteInEnvironment: canWrite,
-
     async reserveUdo(udoType, doc, project) {
       assertWriteEnvironmentAllowed(env, options.policy)
       await assertActionAuthority(options.readClient, udoType, 'reserve')
@@ -767,70 +865,7 @@ export function createStudioWriteClient(options: StudioWriteClientOptions): Stud
       }
     },
 
-    async saveUdo(udoType, doc, subType) {
-      assertWriteEnvironmentAllowed(env, options.policy)
-      await assertActionAuthority(options.readClient, udoType, 'create')
-      if (doc.omwObjectName.trim() !== '') {
-        await assertPreSaveFingerprint(options.readClient, udoType, doc)
-      }
-      const serialized = serializeOrchestrationMetadata(doc)
-      const raw = await postWrite(`/jderest/studio/udo/save/${encodeSeg(udoType)}`, {
-        omwObjectName: doc.omwObjectName,
-        name: doc.name,
-        description: doc.description,
-        productCode: doc.productCode,
-        category: doc.category ?? '',
-        subType: subType ?? '',
-        user: options.session.username,
-        tokenProjectName: '',
-        metaData: JSON.stringify(serialized),
-      })
-      const rec = isPlainRecord(raw) ? raw : {}
-      const active = isPlainRecord(rec['activeObject']) ? rec['activeObject'] : rec
-      const savedId = readStr(active, 'omwObjectName') || doc.omwObjectName
-      return {
-        omwObjectName: savedId,
-        lifecycle: doc.lifecycle === 'unknown' ? 'personal' : doc.lifecycle,
-        newFingerprint: computeSourceFingerprint(serialized),
-        message: `Saved ${savedId} to ${env} cleanly.`,
-      }
-    },
-
-    async saveAsUdo(request) {
-      assertWriteEnvironmentAllowed(env, options.policy)
-      await assertActionAuthority(options.readClient, request.udoType, 'create')
-      const serialized = serializeOrchestrationMetadata({
-        ...request.doc,
-        name: request.newName,
-        description: request.description,
-        productCode: request.productCode,
-        category: request.category,
-      })
-      const raw = await postWrite(
-        `/jderest/studio/udo/saveas/${encodeSeg(request.udoType)}/${encodeSeg(request.sourceOmwObjectName)}`,
-        {
-          omwObjectName: request.sourceOmwObjectName,
-          name: request.newName,
-          description: request.description,
-          productCode: request.productCode,
-          category: request.category ?? '',
-          subType: request.subType ?? '',
-          user: options.session.username,
-          metaData: JSON.stringify(serialized),
-        },
-      )
-      const rec = isPlainRecord(raw) ? raw : {}
-      const active = isPlainRecord(rec['activeObject']) ? rec['activeObject'] : rec
-      const newId = readStr(active, 'omwObjectName') || `${request.sourceOmwObjectName}_COPY`
-      return {
-        omwObjectName: newId,
-        lifecycle: 'personal',
-        newFingerprint: computeSourceFingerprint(serialized),
-        message: `Created copy ${newId} from ${request.sourceOmwObjectName}.`,
-      }
-    },
-
-    async requestPublish(udoType, doc, noteToApprover) {
+    async requestPublish(udoType, doc, noteToApprover, project) {
       assertWriteEnvironmentAllowed(env, options.policy)
       await assertActionAuthority(options.readClient, udoType, 'publish')
       await assertPreSaveFingerprint(options.readClient, udoType, doc)
@@ -842,6 +877,7 @@ export function createStudioWriteClient(options: StudioWriteClientOptions): Stud
           productCode: doc.productCode,
           user: options.session.username,
           noteToApprover,
+          ...(project ? { tokenProjectName: project } : {}),
         },
       )
       return {
@@ -849,6 +885,109 @@ export function createStudioWriteClient(options: StudioWriteClientOptions): Stud
         lifecycle: 'pendingApproval',
         newFingerprint: doc.sourceFingerprint,
         message: `Requested OMW publication for ${doc.omwObjectName}.`,
+      }
+    },
+  }
+}
+
+/**
+ * Creates a guarded online EnterpriseOne Orchestrator Studio write adapter (Gate 3).
+ *
+ * @public
+ */
+export function createStudioWriteClient(options: StudioWriteClientOptions): StudioWriteClient {
+  const origin = parseAisEndpoint(options.session.endpoint, {
+    ...options,
+    allowRelative: true,
+  }).replace(/\/jderest$/i, '')
+  const env = options.session.environment
+  const canWrite = isWriteAllowedEnvironment(env, options.policy)
+  const postWrite = (path: string, body: unknown) =>
+    dispatchStudioWriteJson(origin, options, path, body)
+
+  return {
+    environment: env,
+    canWriteInEnvironment: canWrite,
+    ...createStudioReserveOps(env, options, postWrite),
+
+    async saveUdo(udoType, doc, subType, saveOptions) {
+      assertWriteEnvironmentAllowed(env, options.policy)
+      await assertActionAuthority(options.readClient, udoType, 'create')
+      if (doc.omwObjectName.trim() !== '') {
+        await assertPreSaveFingerprint(options.readClient, udoType, doc)
+      }
+      const serialized = prepareStudioWritePayload(udoType, doc, saveOptions?.metaData, true)
+      const raw = await postWrite(`/jderest/studio/udo/save/${encodeSeg(udoType)}`, {
+        omwObjectName: doc.omwObjectName,
+        name: doc.name,
+        description: doc.description,
+        productCode: doc.productCode,
+        category: doc.category ?? '',
+        subType: subType ?? '',
+        user: options.session.username,
+        tokenProjectName: saveOptions?.tokenProjectName ?? '',
+        metaData: JSON.stringify(serialized),
+      })
+      const rec = isPlainRecord(raw) ? raw : {}
+      const active = isPlainRecord(rec['activeObject']) ? rec['activeObject'] : rec
+      const returnedId = readStr(active, 'omwObjectName')
+      const savedId = returnedId || doc.omwObjectName.trim()
+      if (savedId === '') {
+        throw new OutcomeUnknownError(
+          `Studio save for new ${udoType} "${doc.name}" returned no omwObjectName. Inspect the server catalog before retrying to avoid duplicate objects.`,
+        )
+      }
+      return {
+        omwObjectName: savedId,
+        lifecycle: doc.lifecycle === 'unknown' ? 'personal' : doc.lifecycle,
+        newFingerprint: computeSourceFingerprint(serialized),
+        message: `Saved ${savedId} to ${env} cleanly.`,
+      }
+    },
+
+    async saveAsUdo(request) {
+      assertWriteEnvironmentAllowed(env, options.policy)
+      await assertActionAuthority(options.readClient, request.udoType, 'create')
+      const updatedDoc: OrchestrationDocument = {
+        ...request.doc,
+        name: request.newName,
+        description: request.description,
+        productCode: request.productCode,
+        category: request.category,
+      }
+      const serialized = prepareStudioWritePayload(
+        request.udoType,
+        updatedDoc,
+        request.metaData,
+        true,
+      )
+      const raw = await postWrite(
+        `/jderest/studio/udo/saveas/${encodeSeg(request.udoType)}/${encodeSeg(request.sourceOmwObjectName)}`,
+        {
+          omwObjectName: request.sourceOmwObjectName,
+          name: request.newName,
+          description: request.description,
+          productCode: request.productCode,
+          category: request.category ?? '',
+          subType: request.subType ?? '',
+          user: options.session.username,
+          tokenProjectName: request.tokenProjectName ?? '',
+          metaData: JSON.stringify(serialized),
+        },
+      )
+      const rec = isPlainRecord(raw) ? raw : {}
+      const active = isPlainRecord(rec['activeObject']) ? rec['activeObject'] : rec
+      const newId = readStr(active, 'omwObjectName')
+      if (newId === '') {
+        throw new OutcomeUnknownError(
+          `Studio Save As for "${request.sourceOmwObjectName}" returned no new omwObjectName. Inspect the server catalog before retrying to avoid duplicate copies.`,
+        )
+      }
+      return {
+        omwObjectName: newId,
+        lifecycle: 'personal',
+        newFingerprint: computeSourceFingerprint(serialized),
+        message: `Created copy ${newId} from ${request.sourceOmwObjectName}.`,
       }
     },
 
@@ -894,7 +1033,7 @@ export function createOfflineStudioWriteClient(
       }
     },
 
-    async saveUdo(_udoType, doc) {
+    async saveUdo(udoType, doc, _subType, saveOptions) {
       assertWriteEnvironmentAllowed(environment, policy)
       const currentFp = fingerprints.get(doc.omwObjectName)
       if (currentFp !== undefined && currentFp !== doc.sourceFingerprint) {
@@ -905,7 +1044,8 @@ export function createOfflineStudioWriteClient(
           serverDoc: doc,
         })
       }
-      const nextFp = computeSourceFingerprint(serializeOrchestrationMetadata(doc))
+      const serialized = prepareStudioWritePayload(udoType, doc, saveOptions?.metaData, false)
+      const nextFp = computeSourceFingerprint(serialized)
       fingerprints.set(doc.omwObjectName, nextFp)
       return {
         omwObjectName: doc.omwObjectName,
@@ -917,8 +1057,14 @@ export function createOfflineStudioWriteClient(
 
     async saveAsUdo(request) {
       assertWriteEnvironmentAllowed(environment, policy)
+      const serialized = prepareStudioWritePayload(
+        request.udoType,
+        request.doc,
+        request.metaData,
+        false,
+      )
       const newId = `${request.sourceOmwObjectName}_COPY`
-      const nextFp = computeSourceFingerprint(serializeOrchestrationMetadata(request.doc))
+      const nextFp = computeSourceFingerprint(serialized)
       fingerprints.set(newId, nextFp)
       return {
         omwObjectName: newId,
@@ -954,11 +1100,13 @@ export function createOfflineStudioWriteClient(
       return notesMap.get(omwObjectName) ?? []
     },
 
-    async updateNote(_udoType, omwObjectName, text) {
+    async updateNote(_udoType, omwObjectName, text, context) {
       assertWriteEnvironmentAllowed(environment, policy)
       const existing = notesMap.get(omwObjectName) ?? []
+      const noteSequence = context?.noteSequence ?? existing.length + 1
       const note: StudioUdoNote = {
         noteId: `note_${existing.length + 1}`,
+        noteSequence,
         author: 'STUDIO_SANDBOX',
         updatedAt: new Date().toISOString(),
         text,
@@ -967,8 +1115,16 @@ export function createOfflineStudioWriteClient(
       return note
     },
 
-    async deleteNote(_udoType, omwObjectName) {
+    async deleteNote(_udoType, omwObjectName, context) {
       assertWriteEnvironmentAllowed(environment, policy)
+      if (context?.noteSequence !== undefined) {
+        const existing = notesMap.get(omwObjectName) ?? []
+        notesMap.set(
+          omwObjectName,
+          existing.filter((n) => n.noteSequence !== context.noteSequence),
+        )
+        return
+      }
       notesMap.delete(omwObjectName)
     },
 

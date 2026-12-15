@@ -20,9 +20,10 @@ import {
 } from '@tamesystems/rondo-ui'
 
 import { collectMappableSources } from './draft-workspace.ts'
-import type { JdeObjectTouchpoint } from './explorer.ts'
+import type { ExecutionRiskAssessment, JdeObjectTouchpoint } from './explorer.ts'
 import type { FullStackGraphReport } from './fullstack-graph.ts'
 import {
+  extractEffectiveOrchestrationOutputs,
   serializeOrchestrationMetadata,
   type OrchestrationDataType,
   type OrchestrationDiffEntry,
@@ -404,6 +405,8 @@ export interface ContractTesterPanelProps {
   readonly liveBusy: boolean
   readonly canRunLive: boolean
   readonly isMutating?: boolean | undefined
+  readonly riskAssessment?: ExecutionRiskAssessment | undefined
+  readonly riskLoading?: boolean | undefined
   readonly environmentName?: string | undefined
   readonly showAllInputs?: boolean | undefined
   readonly onToggleShowAllInputs?: (() => void) | undefined
@@ -652,10 +655,40 @@ function collectRuleSteps(
   return rules
 }
 
+function renderRiskPreflightBanner(
+  riskAssessment: ExecutionRiskAssessment | undefined,
+  riskLoading: boolean | undefined,
+): RemixNode {
+  if (riskLoading) {
+    return (
+      <Banner
+        tone="warning"
+        headline="Verifying linked UDO execution risk…"
+        guidance="Live execution requires confirmation until all referenced UDOs are resolved."
+      />
+    )
+  }
+  if (!riskAssessment || !riskAssessment.requiresConfirmation) {
+    return null
+  }
+  const unresolvedSuffix =
+    riskAssessment.unresolvedRefs.length > 0
+      ? ` Unresolved dependencies: ${riskAssessment.unresolvedRefs.join(', ')}.`
+      : ''
+  return (
+    <Banner
+      tone={riskAssessment.riskLevel === 'external-io' ? 'danger' : 'warning'}
+      headline={`Live execution requires confirmation (${riskAssessment.riskLevel})`}
+      guidance={`${riskAssessment.riskReason}${unresolvedSuffix}`}
+    />
+  )
+}
+
 export function renderContractTesterTab(props: ContractTesterPanelProps): RemixNode {
   const rules = collectRuleSteps(props.doc.steps)
   return (
     <div mix={panelStack}>
+      {renderRiskPreflightBanner(props.riskAssessment, props.riskLoading)}
       {renderContractInputCard(props, rules)}
 
       {props.liveResult ? (
@@ -730,6 +763,7 @@ export interface DiffAndSourcePanelProps {
   readonly graphDiff: GraphStructuralDiffSummary
   readonly lintIssues: readonly OrchestrationLintIssue[]
   readonly sourceFormat: SourceViewFormat
+  readonly metadataOverride?: Readonly<Record<string, unknown>> | undefined
   readonly onChangeSourceFormat: (format: SourceViewFormat) => void
   readonly onJumpToStepPath?: ((path: string) => void) | undefined
 }
@@ -738,10 +772,11 @@ function sourceContentForFormat(
   doc: OrchestrationDocument,
   analysis: OrchestrationGraphAnalysis,
   format: SourceViewFormat,
+  metadataOverride?: Readonly<Record<string, unknown>>,
 ): string {
   switch (format) {
     case 'metadata':
-      return JSON.stringify(serializeOrchestrationMetadata(doc), null, 2)
+      return JSON.stringify(metadataOverride ?? serializeOrchestrationMetadata(doc), null, 2)
     case 'mermaid':
       return analysis.mermaidFlowchart
     case 'xstate':
@@ -751,7 +786,7 @@ function sourceContentForFormat(
 
 export function renderDiffAndSourceTab(props: DiffAndSourcePanelProps): RemixNode {
   const { doc, analysis, diffs, graphDiff, lintIssues, sourceFormat, onChangeSourceFormat } = props
-  const sourceText = sourceContentForFormat(doc, analysis, sourceFormat)
+  const sourceText = sourceContentForFormat(doc, analysis, sourceFormat, props.metadataOverride)
   return (
     <div mix={panelStack}>
       <div mix={splitGrid}>
@@ -855,6 +890,7 @@ export type InspectorTab = 'step' | 'udo'
 export interface StepInspectorProps {
   readonly doc: OrchestrationDocument
   readonly step?: OrchestrationStepNode | undefined
+  readonly readOnly?: boolean | undefined
   readonly security?: UdoActionSecurity | undefined
   readonly monitorUrl?: string | undefined
   readonly activeTab?: InspectorTab | undefined
@@ -1114,25 +1150,28 @@ function renderOrchestrationInputsCard(
   doc: OrchestrationDocument,
   onAddInput: (input: OrchestrationInputSpec) => void,
   onRemoveInput: (name: string) => void,
+  readOnly = false,
 ): RemixNode {
   return (
     <div mix={compactCardBox}>
       <div mix={rowBetween}>
         <div mix={cardTitle}>Inputs ({doc.inputs.length})</div>
-        <Button
-          size="sm"
-          variant="secondary"
-          onPress={() =>
-            onAddInput({
-              name: `Input_${doc.inputs.length + 1}`,
-              type: 'String' satisfies OrchestrationDataType,
-              required: false,
-              extra: {},
-            })
-          }
-        >
-          + Input
-        </Button>
+        {!readOnly ? (
+          <Button
+            size="sm"
+            variant="secondary"
+            onPress={() =>
+              onAddInput({
+                name: `Input_${doc.inputs.length + 1}`,
+                type: 'String' satisfies OrchestrationDataType,
+                required: false,
+                extra: {},
+              })
+            }
+          >
+            + Input
+          </Button>
+        ) : null}
       </div>
       {doc.inputs.length === 0 ? (
         <div mix={mutedText}>No inputs declared.</div>
@@ -1144,9 +1183,11 @@ function renderOrchestrationInputsCard(
                 <code mix={monoChip}>{inp.name}</code>
                 <span mix={mutedTiny}>{inp.type}</span>
               </div>
-              <Button size="sm" variant="ghost" onPress={() => onRemoveInput(inp.name)}>
-                Remove
-              </Button>
+              {!readOnly ? (
+                <Button size="sm" variant="ghost" onPress={() => onRemoveInput(inp.name)}>
+                  Remove
+                </Button>
+              ) : null}
             </div>
           ))}
         </div>
@@ -1271,14 +1312,15 @@ function renderSelectedStepBody(props: StepInspectorProps, step: OrchestrationSt
 }
 
 function renderOrchestrationOutputsSection(doc: OrchestrationDocument): RemixNode {
-  if (doc.outputs.length === 0) {
+  const effectiveOutputs = extractEffectiveOrchestrationOutputs(doc)
+  if (effectiveOutputs.length === 0) {
     return null
   }
   return (
     <div mix={inspectorDividerSection}>
-      <div mix={cardTitle}>Orchestration Outputs ({doc.outputs.length})</div>
+      <div mix={cardTitle}>Orchestration Outputs ({effectiveOutputs.length})</div>
       <div mix={denseListCol}>
-        {doc.outputs.map((out) => (
+        {effectiveOutputs.map((out) => (
           <div key={out.name} mix={compactInputRow}>
             <code mix={monoChip}>{out.name}</code>
             {out.source ? <span mix={mutedTiny}>{out.source}</span> : null}
@@ -1312,7 +1354,7 @@ export function renderStepInspector(props: StepInspectorProps): RemixNode {
       ) : (
         <div mix={inspectorBody}>
           {renderUdoIdentityCard(doc, security, monitorUrl)}
-          {renderOrchestrationInputsCard(doc, onAddInput, onRemoveInput)}
+          {renderOrchestrationInputsCard(doc, onAddInput, onRemoveInput, props.readOnly === true)}
           {renderOrchestrationOutputsSection(doc)}
         </div>
       )}

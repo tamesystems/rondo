@@ -190,7 +190,7 @@ export interface OrchestrationStepNode {
 }
 
 // @public
-export type OrchestrationStepType = "ServiceRequest" | "FormRequest" | "DataRequest" | "Connector" | "Custom" | "Report" | "Message" | "Rule" | "Orchestration" | "Notification" | "LogicExtension" | "Watchlist" | "Attachment" | "CrossReference" | "WhiteList" | "Unknown";
+export type OrchestrationStepType = "ServiceRequest" | "FormRequest" | "DataRequest" | "Connector" | "Custom" | "Report" | "Message" | "Rule" | "Orchestration" | "Notification" | "LogicExtension" | "Watchlist" | "Attachment" | "CrossReference" | "WhiteList" | "Pause" | "Unknown";
 
 // @public
 export function orchestrationToStatelyGraph(doc: OrchestrationDocument): Graph;

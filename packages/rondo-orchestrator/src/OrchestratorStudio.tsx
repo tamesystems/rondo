@@ -44,23 +44,27 @@ import {
 import {
   buildOrchestratorGitBundle,
   createDraftHistory,
-  deleteLocalOrchestrationDraft,
-  hydrateStoredDraft,
+  deleteScopedDraft,
+  hydrateScopedComponentDraft,
+  hydrateScopedOrchestrationDraft,
   insertStepAtIndex,
-  loadLocalOrchestrationDrafts,
+  loadScopedDraft,
   moveStepInDoc,
+  preserveDraftAcrossLifecycle,
   pushDraftRevision,
   redoDraft,
   removeOrchestrationInput,
   removeStepFromDoc,
   removeStepTransformation,
-  saveLocalOrchestrationDraft,
+  saveScopedComponentDraft,
+  saveScopedOrchestrationDraft,
   selectAdjacentStepId,
   undoDraft,
   updateStepInDoc,
   upsertOrchestrationInput,
   upsertStepTransformation,
   type DraftHistory,
+  type DraftScope,
   type OrchestratorGitBundle,
   type StepBranchTarget,
 } from './draft-workspace.ts'
@@ -80,11 +84,15 @@ import {
   type GoldenExecutionTrace,
 } from './golden-trace.ts'
 import {
+  classifyExecutionRisk,
   extractJdeFootprint,
   filterCatalogFaceted,
+  resolveExecutionRiskAsync,
   searchAcrossStudioCatalog,
   summarizeOrchestrationNarrative,
   type CatalogLifecycleFilter,
+  type ExecutionRiskAssessment,
+  type ExecutionRiskLevel,
   type JdeObjectTouchpoint,
 } from './explorer.ts'
 import { FlowCanvas } from './FlowCanvas.tsx'
@@ -93,6 +101,7 @@ import {
   diffOrchestrationDocuments,
   lintOrchestrationDocument,
   parseOrchestrationMetadata,
+  serializeOrchestrationMetadata,
   walkOrchestrationSteps,
   type OrchestrationDocument,
   type OrchestrationStepNode,
@@ -104,7 +113,7 @@ import {
   validateAndSimulateContract,
   type ContractDryRunResult,
 } from './impact.ts'
-import { LifecycleModal } from './LifecycleModal.tsx'
+import { LifecycleModal, type LifecycleWriteAction } from './LifecycleModal.tsx'
 import {
   renderDebuggerControlsBar,
   renderExecutiveNarrativeCard,
@@ -139,9 +148,12 @@ import type { StudioReadClient, StudioSingleUdoResponse } from './studio-client.
 import { createOfflineStudioWriteClient, type StudioWriteClient } from './studio-write-client.ts'
 import {
   buildSanitizedGoldenFixture,
+  evaluateExecutionPreflight,
   generateDefaultTestSuite,
   runTestSuiteDryRun,
   runTestSuiteLive,
+  type ExecutionPreflightDecision,
+  type ExecutionTargetBinding,
   type OrchestrationTestCase,
   type SanitizedGoldenFixture,
   type TestCaseRunResult,
@@ -174,6 +186,15 @@ export interface OrchestratorStudioProps {
   readonly onCaptureGoldenFixture?: ((fixture: SanitizedGoldenFixture) => void) | undefined
 }
 
+interface RecordedLiveRun {
+  readonly omwObjectName: string
+  readonly name: string
+  readonly environment: string
+  readonly payload: Readonly<Record<string, unknown>>
+  readonly rawResponse: unknown
+  readonly capturedAt: string
+}
+
 interface StudioWorkbenchState {
   componentId: StudioComponentId
   globalSearchMode: boolean
@@ -199,6 +220,7 @@ interface StudioWorkbenchState {
   loadingDeps: boolean
   udoLoad: LatestTracker
   catalogLoad: LatestTracker
+  riskLoad: LatestTracker
   cache: ResourceCache
   error?: string | undefined
   notice?: { readonly tone: Tone; readonly headline: string; readonly detail: string } | undefined
@@ -212,6 +234,13 @@ interface StudioWorkbenchState {
   originalDoc?: OrchestrationDocument | undefined
   draftHistory?: DraftHistory<OrchestrationDocument> | undefined
   componentDoc?: EditableComponentCodecDocument | undefined
+  componentMetaData?: Record<string, unknown> | undefined
+  resolvedDependencyMeta: Map<string, Readonly<Record<string, unknown>>>
+  riskAssessment?: ExecutionRiskAssessment | undefined
+  riskLoading: boolean
+  pendingLiveAction?: 'single' | 'suite' | undefined
+  pendingPreflight?: ExecutionPreflightDecision | undefined
+  lastLiveRun?: RecordedLiveRun | undefined
   dependencies: readonly UdoDependencyRef[]
   selectedStepId?: string | undefined
   payloadText: string
@@ -233,6 +262,7 @@ interface StudioWorkbenchState {
   showAllTestInputs: boolean
   loadedClient?: StudioReadClient | undefined
   appliedFocusOrchestration?: string | undefined
+  draftUserId: string
 }
 
 function outcomeTone(status: JdeOutcomeStatus): Tone {
@@ -366,8 +396,110 @@ function parseEditableComponentDoc(
   return isEditableComponentCodecDocument(parsed) ? parsed : undefined
 }
 
+function buildDraftScopeForUdo(
+  st: StudioWorkbenchState,
+  client: StudioReadClient,
+  componentId: StudioComponentId,
+  omwObjectName: string,
+): DraftScope {
+  return {
+    serverOrigin: client.endpoint || client.mode,
+    environment: client.environment,
+    user: st.draftUserId || 'local',
+    componentId,
+    omwObjectName,
+  }
+}
+
+function isReadOnlyNonOrchFamily(st: StudioWorkbenchState): boolean {
+  return st.componentId !== 'orchestration' && st.componentDoc === undefined
+}
+
+function getOutgoingComponentMetaData(
+  st: StudioWorkbenchState,
+  draft: OrchestrationDocument,
+): Record<string, unknown> | undefined {
+  if (st.componentId === 'orchestration') {
+    return undefined
+  }
+  if (st.componentDoc !== undefined) {
+    return serializeComponentDocument(st.componentDoc)
+  }
+  return st.componentMetaData ?? { ...draft.rawSnapshot }
+}
+
+function resolveEffectiveRiskAssessment(
+  st: StudioWorkbenchState,
+  doc: OrchestrationDocument,
+): ExecutionRiskAssessment {
+  const assessment = classifyExecutionRisk(doc, {
+    componentId: st.componentId,
+    resolvedComponents: st.resolvedDependencyMeta,
+  })
+  if (st.riskLoading && !assessment.requiresConfirmation) {
+    return {
+      ...assessment,
+      riskProfile: 'mutates-jde',
+      riskLevel: 'unknown-unverified',
+      requiresConfirmation: true,
+      hasUnresolvedDependencies: true,
+      riskReason: 'Resolving linked UDO dependencies before execution safety can be verified.',
+    }
+  }
+  return assessment
+}
+
+function hydrateExecutionRiskInBackground(
+  st: StudioWorkbenchState,
+  client: StudioReadClient,
+  doc: OrchestrationDocument,
+  componentId: StudioComponentId,
+  onRender: () => void,
+): void {
+  const initial = classifyExecutionRisk(doc, {
+    componentId,
+    resolvedComponents: st.resolvedDependencyMeta,
+  })
+  st.riskAssessment = initial
+  if (componentId !== 'orchestration' || initial.unresolvedRefs.length === 0) {
+    st.riskLoad.cancel()
+    st.riskLoading = false
+    return
+  }
+  const riskSeq = st.riskLoad.begin()
+  st.riskLoading = true
+  const cachingClient: StudioReadClient = {
+    ...client,
+    async getSingleUdo(udoType, omwObjectName) {
+      const single = await fetchSingleUdoCached(st, client, udoType, omwObjectName)
+      st.resolvedDependencyMeta.set(omwObjectName, single.metaData)
+      return single
+    },
+  }
+  void resolveExecutionRiskAsync(doc, {
+    client: cachingClient,
+    componentId,
+    initialResolved: st.resolvedDependencyMeta,
+  })
+    .then((assessment) => {
+      if (!st.riskLoad.isCurrent(riskSeq)) {
+        return
+      }
+      st.riskAssessment = assessment
+      st.riskLoading = false
+      onRender()
+    })
+    .catch(() => {
+      if (st.riskLoad.isCurrent(riskSeq)) {
+        st.riskLoading = false
+        onRender()
+      }
+    })
+}
+
 function applyLoadedSingleUdo(
   st: StudioWorkbenchState,
+  client: StudioReadClient,
   item: UdoCatalogItem,
   single: StudioSingleUdoResponse,
   deps: readonly UdoDependencyRef[],
@@ -380,16 +512,48 @@ function applyLoadedSingleUdo(
     category: single.category,
     lifecycle: single.lifecycle,
   })
-  const savedDraft = loadLocalOrchestrationDrafts()[baseline.omwObjectName]
-  const active = savedDraft ? hydrateStoredDraft(savedDraft, baseline) : baseline
+  const scope = buildDraftScopeForUdo(st, client, item.componentId, single.omwObjectName)
+  const savedDraft = loadScopedDraft(scope)
+  let active = baseline
+  if (item.componentId === 'orchestration') {
+    st.componentDoc = undefined
+    st.componentMetaData = undefined
+    if (savedDraft?.kind === 'orchestration') {
+      const hydrated = hydrateScopedOrchestrationDraft(savedDraft, baseline)
+      active = hydrated
+    }
+  } else if (savedDraft?.kind === 'component') {
+    const hydrated = hydrateScopedComponentDraft(savedDraft, {
+      sourceFingerprint: baseline.sourceFingerprint,
+      lifecycle: baseline.lifecycle,
+      rawSnapshot: baseline.rawSnapshot,
+    })
+    st.componentMetaData = hydrated.editedMetaData
+    st.componentDoc = parseEditableComponentDoc(
+      item.componentId,
+      hydrated.editedMetaData,
+      hydrated.name,
+    )
+    active = {
+      ...baseline,
+      name: hydrated.name,
+      lifecycle: hydrated.lifecycle,
+      rawSnapshot: hydrated.editedMetaData,
+    }
+  } else {
+    st.componentMetaData = { ...baseline.rawSnapshot }
+    st.componentDoc = parseEditableComponentDoc(item.componentId, single.metaData, single.name)
+  }
   st.originalDoc = baseline
   st.draftHistory = createDraftHistory(active)
-  st.componentDoc = parseEditableComponentDoc(item.componentId, single.metaData, single.name)
   st.dependencies = deps
-  st.selectedStepId = active.steps[0]?.id
+  st.selectedStepId = item.componentId === 'orchestration' ? active.steps[0]?.id : undefined
   st.payloadText = JSON.stringify(buildSampleContractPayload(active), null, 2)
   st.payloadParseError = undefined
   st.ruleOverrides = {}
+  st.lastLiveRun = undefined
+  st.pendingLiveAction = undefined
+  st.pendingPreflight = undefined
   st.debugController = createLocalDebugController(active)
   st.debugSnapshot = st.debugController.getSnapshot()
   st.testCases = generateDefaultTestSuite(active)
@@ -428,6 +592,30 @@ function hydrateDependenciesInBackground(
     })
 }
 
+function finishLoadedSingleUdo(
+  st: StudioWorkbenchState,
+  client: StudioReadClient,
+  item: UdoCatalogItem,
+  single: StudioSingleUdoResponse,
+  seq: number,
+  onRender: () => void,
+): void {
+  const cachedDeps =
+    st.cache.get<readonly UdoDependencyRef[]>(depsKey(item.udoType, item.omwObjectName)) ?? []
+  applyLoadedSingleUdo(st, client, item, single, cachedDeps)
+  st.loadingItem = false
+  if (st.draftHistory?.present) {
+    hydrateExecutionRiskInBackground(
+      st,
+      client,
+      st.draftHistory.present,
+      item.componentId,
+      onRender,
+    )
+  }
+  hydrateDependenciesInBackground(st, client, item, seq, onRender)
+}
+
 async function loadSelectedUdo(
   st: StudioWorkbenchState,
   client: StudioReadClient,
@@ -447,11 +635,7 @@ async function loadSelectedUdo(
     udoKey(item.udoType, item.omwObjectName),
   )
   if (cachedSingle !== undefined) {
-    const cachedDeps =
-      st.cache.get<readonly UdoDependencyRef[]>(depsKey(item.udoType, item.omwObjectName)) ?? []
-    applyLoadedSingleUdo(st, item, cachedSingle, cachedDeps)
-    st.loadingItem = false
-    hydrateDependenciesInBackground(st, client, item, seq, onRender)
+    finishLoadedSingleUdo(st, client, item, cachedSingle, seq, onRender)
     onRender()
     return
   }
@@ -462,11 +646,7 @@ async function loadSelectedUdo(
     if (!st.udoLoad.isCurrent(seq)) {
       return
     }
-    const cachedDeps =
-      st.cache.get<readonly UdoDependencyRef[]>(depsKey(item.udoType, item.omwObjectName)) ?? []
-    applyLoadedSingleUdo(st, item, single, cachedDeps)
-    st.loadingItem = false
-    hydrateDependenciesInBackground(st, client, item, seq, onRender)
+    finishLoadedSingleUdo(st, client, item, single, seq, onRender)
   } catch (caught: unknown) {
     if (!st.udoLoad.isCurrent(seq)) {
       return
@@ -567,6 +747,10 @@ async function loadComponentCatalog(
       st.originalDoc = undefined
       st.draftHistory = undefined
       st.componentDoc = undefined
+      st.componentMetaData = undefined
+      st.riskAssessment = undefined
+      st.riskLoading = false
+      st.lastLiveRun = undefined
       st.dependencies = []
     }
   } catch (caught: unknown) {
@@ -614,15 +798,105 @@ function runLocalContractDryRun(st: StudioWorkbenchState): void {
   })
 }
 
+function evaluateStudioLivePreflight(options: {
+  readonly st: StudioWorkbenchState
+  readonly client: StudioReadClient
+  readonly original: OrchestrationDocument
+  readonly draft: OrchestrationDocument
+  readonly enterpriseOne: EnterpriseOne
+  readonly confirmedByOperator?: boolean | undefined
+}): {
+  readonly targetBinding: ExecutionTargetBinding
+  readonly decision: ExecutionPreflightDecision
+} {
+  const { st, client, original, draft, enterpriseOne, confirmedByOperator } = options
+  const riskAssessment = resolveEffectiveRiskAssessment(st, original)
+  const hasUnsavedDraftEdits = diffOrchestrationDocuments(original, draft).length > 0
+  const normName = original.name.trim().toLowerCase()
+  const sameNameCount = st.items.filter(
+    (item) => item.componentId === 'orchestration' && item.name.trim().toLowerCase() === normName,
+  ).length
+  const ambiguousName = sameNameCount > 1
+  const verifiedOmwIdentity =
+    !ambiguousName &&
+    original.omwObjectName.trim() !== '' &&
+    st.currentCatalogItem?.omwObjectName === original.omwObjectName
+  const targetBinding: ExecutionTargetBinding = {
+    omwObjectName: original.omwObjectName,
+    orchestrationName: original.name,
+    environment: (enterpriseOne.user.environment ?? '').trim(),
+    catalogEnvironment: client.environment.trim() || undefined,
+    ambiguousName,
+    verifiedOmwIdentity,
+    hasUnsavedDraftEdits,
+    confirmedDeployedVersionDespiteDraft: confirmedByOperator === true && hasUnsavedDraftEdits,
+    riskAssessment,
+    confirmedByOperator: confirmedByOperator === true,
+  }
+  const baseDecision = evaluateExecutionPreflight(original, targetBinding)
+  if (st.componentId !== 'orchestration') {
+    const nonOrchMsg =
+      'Live AIS execution is only supported for Orchestration (ORCH) UDOs; non-orchestration components cannot be invoked directly.'
+    return {
+      targetBinding,
+      decision: {
+        ...baseDecision,
+        status: 'blocked',
+        allowed: false,
+        reasons: [nonOrchMsg, ...baseDecision.reasons],
+      },
+    }
+  }
+  return { targetBinding, decision: baseDecision }
+}
+
+function hasNonEmptyRawResponse(raw: unknown): boolean {
+  if (raw === undefined || raw === null) {
+    return false
+  }
+  if (typeof raw === 'string') {
+    return raw.trim() !== ''
+  }
+  if (Array.isArray(raw)) {
+    return raw.length > 0
+  }
+  if (typeof raw === 'object') {
+    return Object.keys(raw).length > 0
+  }
+  return true
+}
+
+function downloadGoldenFixtureJson(fixture: SanitizedGoldenFixture): boolean {
+  try {
+    if (
+      typeof document === 'undefined' ||
+      typeof URL === 'undefined' ||
+      typeof URL.createObjectURL !== 'function'
+    ) {
+      return false
+    }
+    const bytes = new TextEncoder().encode(`${JSON.stringify(fixture, null, 2)}\n`)
+    const url = URL.createObjectURL(new Blob([bytes], { type: 'application/json' }))
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `${fixture.omwObjectName.toLowerCase()}.golden-fixture.json`
+    document.body.append(link)
+    link.click()
+    link.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 1_000)
+    return true
+  } catch {
+    return false
+  }
+}
+
 async function runLiveOrchestrationCall(
   st: StudioWorkbenchState,
+  original: OrchestrationDocument,
   e1: EnterpriseOne,
+  envName: string,
   onRender: () => void,
 ): Promise<void> {
-  const draft = st.draftHistory?.present
-  if (!draft) {
-    return
-  }
   const parsed = parseJsonPayloadObject(st.payloadText)
   if (!parsed.ok) {
     st.payloadParseError = parsed.error
@@ -634,23 +908,182 @@ async function runLiveOrchestrationCall(
   st.liveResult = undefined
   onRender()
   try {
-    const response = await e1.client.invoke(draft.name, parsed.value)
+    const response = await e1.client.invoke(original.name, parsed.value)
     const outcome = classifyJdeOutcome(response)
+    st.lastLiveRun = {
+      omwObjectName: original.omwObjectName,
+      name: original.name,
+      environment: envName,
+      payload: parsed.value,
+      rawResponse: response,
+      capturedAt: new Date().toISOString(),
+    }
     st.liveResult = {
       tone: outcomeTone(outcome.status),
-      summary: `AIS returned ${outcome.status.toUpperCase()} for ${draft.name}`,
+      summary: `AIS returned ${outcome.status.toUpperCase()} for ${original.name}`,
       detail: outcome.message || outcome.rawBody.slice(0, 280),
     }
   } catch (caught: unknown) {
     st.liveResult = {
       tone: 'danger',
-      summary: `AIS call failed for ${draft.name}`,
+      summary: `AIS call failed for ${original.name}`,
       detail: caught instanceof Error ? caught.message : String(caught),
     }
   } finally {
     st.liveBusy = false
     onRender()
   }
+}
+
+async function runConfirmedLiveSuite(options: {
+  readonly st: StudioWorkbenchState
+  readonly original: OrchestrationDocument
+  readonly enterpriseOne: EnterpriseOne
+  readonly targetBinding: ExecutionTargetBinding
+  readonly envName: string
+  readonly onRender: () => void
+}): Promise<void> {
+  const { st, original, enterpriseOne, targetBinding, envName, onRender } = options
+  st.liveBusy = true
+  onRender()
+  try {
+    const results = await runTestSuiteLive(original, st.testCases, enterpriseOne, {
+      liveGuard: { ...targetBinding, confirmedByOperator: true },
+      resolvedComponents: st.resolvedDependencyMeta,
+    })
+    st.testResults = results
+    const lastRecorded = [...results]
+      .reverse()
+      .find((r) => !r.skipped && !r.blocked && hasNonEmptyRawResponse(r.rawResponse))
+    if (lastRecorded !== undefined) {
+      const matchedCase = st.testCases.find((tc) => tc.id === lastRecorded.caseId)
+      st.lastLiveRun = {
+        omwObjectName: original.omwObjectName,
+        name: original.name,
+        environment: envName,
+        payload: matchedCase?.payload ?? {},
+        rawResponse: lastRecorded.rawResponse,
+        capturedAt: new Date().toISOString(),
+      }
+    }
+    const halted = results.find(
+      (r) => r.haltedAfterPreviousUncertain || r.liveOutcomeStatus === 'unknown',
+    )
+    if (halted !== undefined) {
+      st.notice = {
+        tone: 'warning',
+        headline: `Live suite halted after uncertain outcome on ${original.name}`,
+        detail:
+          halted.skipReason ??
+          'Verify EnterpriseOne state before re-running remaining suite test cases.',
+      }
+    }
+  } finally {
+    st.liveBusy = false
+    onRender()
+  }
+}
+
+function requestLiveExecution(options: {
+  readonly action: 'single' | 'suite'
+  readonly st: StudioWorkbenchState
+  readonly client: StudioReadClient
+  readonly original: OrchestrationDocument
+  readonly draft: OrchestrationDocument
+  readonly enterpriseOne: EnterpriseOne
+  readonly envName: string
+  readonly onRender: () => void
+}): void {
+  const { action, st, client, original, draft, enterpriseOne, envName, onRender } = options
+  if (action === 'single') {
+    const parsed = parseJsonPayloadObject(st.payloadText)
+    if (!parsed.ok) {
+      st.payloadParseError = parsed.error
+      onRender()
+      return
+    }
+    st.payloadParseError = undefined
+  }
+  const { targetBinding, decision } = evaluateStudioLivePreflight({
+    st,
+    client,
+    original,
+    draft,
+    enterpriseOne,
+    confirmedByOperator: false,
+  })
+  if (decision.status === 'blocked') {
+    st.notice = {
+      tone: 'danger',
+      headline: 'Live execution blocked by safety preflight',
+      detail: decision.reasons.join(' '),
+    }
+    onRender()
+    return
+  }
+  if (decision.status === 'needs-confirmation') {
+    st.pendingLiveAction = action
+    st.pendingPreflight = decision
+    dispatchChrome(st, { type: 'OPEN_LIVE_RUN_CONFIRM' })
+    onRender()
+    return
+  }
+  if (action === 'suite') {
+    void runConfirmedLiveSuite({ st, original, enterpriseOne, targetBinding, envName, onRender })
+  } else {
+    void runLiveOrchestrationCall(st, original, enterpriseOne, envName, onRender)
+  }
+}
+
+function handleExportGoldenFixture(
+  st: StudioWorkbenchState,
+  original: OrchestrationDocument,
+  props: OrchestratorStudioProps,
+  onRender: () => void,
+): void {
+  const liveRun = st.lastLiveRun
+  if (
+    liveRun === undefined ||
+    liveRun.omwObjectName !== original.omwObjectName ||
+    !hasNonEmptyRawResponse(liveRun.rawResponse)
+  ) {
+    st.notice = {
+      tone: 'warning',
+      headline: 'No recorded live response to export',
+      detail:
+        'Run a live test first to record real response evidence before exporting a golden fixture.',
+    }
+    onRender()
+    return
+  }
+  const fixture = buildSanitizedGoldenFixture({
+    doc: original,
+    environment: liveRun.environment,
+    payload: liveRun.payload,
+    rawResponse: liveRun.rawResponse,
+  })
+  let exported = false
+  if (props.onCaptureGoldenFixture) {
+    props.onCaptureGoldenFixture(fixture)
+    exported = true
+  } else {
+    exported = downloadGoldenFixtureJson(fixture)
+  }
+  if (exported) {
+    st.notice = {
+      tone: 'success',
+      headline: `Exported sanitized golden fixture for ${original.name}`,
+      detail: `Recorded from live ${liveRun.environment} response (${liveRun.capturedAt}); tokens, cookies, and server hostnames were stripped.`,
+    }
+  } else {
+    st.notice = {
+      tone: 'warning',
+      headline: `Could not export golden fixture for ${original.name}`,
+      detail:
+        'Browser file download is unavailable and no fixture handler is configured in this host.',
+    }
+  }
+  onRender()
 }
 
 function downloadBundleJson(bundle: OrchestratorGitBundle): void {
@@ -717,12 +1150,18 @@ function renderCatalogItemsList(
   if (filteredItems.length === 0) {
     return <div mix={mutedSmall}>No matching UDO definitions found.</div>
   }
-  const savedDrafts = loadLocalOrchestrationDrafts()
+  const draftFlags = new Set<string>()
+  for (const item of filteredItems) {
+    const scope = buildDraftScopeForUdo(st, client, item.componentId, item.omwObjectName)
+    if (loadScopedDraft(scope) !== undefined) {
+      draftFlags.add(item.omwObjectName)
+    }
+  }
   const allUniformShared = filteredItems.every(
-    (item) => item.lifecycle === 'shared' && !savedDrafts[item.omwObjectName],
+    (item) => item.lifecycle === 'shared' && !draftFlags.has(item.omwObjectName),
   )
   return filteredItems.map((item) => {
-    const hasDraft = Boolean(savedDrafts[item.omwObjectName])
+    const hasDraft = draftFlags.has(item.omwObjectName)
     const showBadge = hasDraft || !allUniformShared || item.lifecycle !== 'shared'
     return (
       <button
@@ -1130,6 +1569,24 @@ function renderCatalogSidebar(options: {
   )
 }
 
+const INSERTABLE_STEP_TYPES: readonly OrchestrationStepType[] = [
+  'DataRequest',
+  'FormRequest',
+  'Rule',
+  'LogicExtension',
+  'Custom',
+  'Connector',
+  'Notification',
+  'Report',
+  'Message',
+  'Attachment',
+  'Watchlist',
+  'CrossReference',
+  'WhiteList',
+  'Orchestration',
+  'Pause',
+]
+
 function renderAddStepTray(st: StudioWorkbenchState, onRender: () => void): RemixNode {
   if (!st.chrome.context.addStepOpen) {
     return null
@@ -1137,17 +1594,7 @@ function renderAddStepTray(st: StudioWorkbenchState, onRender: () => void): Remi
   return (
     <div mix={inlineDrawerStrip}>
       <span mix={mutedSmall}>Insert step:</span>
-      {(
-        [
-          'DataRequest',
-          'FormRequest',
-          'Rule',
-          'LogicExtension',
-          'Custom',
-          'Connector',
-          'Notification',
-        ] as const
-      ).map((stepType) => (
+      {INSERTABLE_STEP_TYPES.map((stepType) => (
         <Button
           key={stepType}
           size="sm"
@@ -1205,6 +1652,24 @@ function renderFlowDebuggerPanel(
   })
 }
 
+function renderReadOnlyNonOrchInspection(
+  st: StudioWorkbenchState,
+  draft: OrchestrationDocument,
+): RemixNode {
+  const desc = findComponentDescriptor(st.componentId)
+  const rawMeta = getOutgoingComponentMetaData(st, draft) ?? draft.rawSnapshot
+  return (
+    <div mix={centerStack}>
+      <Banner
+        tone="info"
+        headline={`${desc.label} is open in read-only inspection mode`}
+        guidance="Visual editing, local draft saves, and Studio writes are disabled for this UDO family to preserve its native EnterpriseOne metadata."
+      />
+      <pre mix={readOnlyJsonPre}>{JSON.stringify(rawMeta, null, 2)}</pre>
+    </div>
+  )
+}
+
 function renderFlowOrComponentTab(options: {
   readonly st: StudioWorkbenchState
   readonly client: StudioReadClient
@@ -1218,7 +1683,8 @@ function renderFlowOrComponentTab(options: {
     draft,
     effectiveDeps,
     traceOrchestrationImpact(draft, props.stacks ?? []),
-    st.componentDoc?.kind,
+    st.componentId,
+    st.resolvedDependencyMeta,
   )
   const footprint = extractJdeFootprint(draft, effectiveDeps)
   const summaryDrawer = st.narrativeExpanded
@@ -1247,18 +1713,24 @@ function renderFlowOrComponentTab(options: {
           onChange={(nextComponent) => {
             st.componentDoc = nextComponent
             const mergedMeta = serializeComponentDocument(nextComponent)
+            st.componentMetaData = mergedMeta
             commitDraftEdit(st, {
               ...draft,
               name: nextComponent.name,
               description: nextComponent.description,
               rawSnapshot: mergedMeta,
-              inputs: parseOrchestrationMetadata(mergedMeta, {
-                omwObjectName: draft.omwObjectName,
-              }).inputs,
             })
             onRender()
           }}
         />
+      </div>
+    )
+  }
+  if (isReadOnlyNonOrchFamily(st)) {
+    return (
+      <div mix={centerStack}>
+        {summaryDrawer}
+        {renderReadOnlyNonOrchInspection(st, draft)}
       </div>
     )
   }
@@ -1467,21 +1939,21 @@ function renderTestStudioTab(options: {
   readonly st: StudioWorkbenchState
   readonly client: StudioReadClient
   readonly draft: OrchestrationDocument
+  readonly original: OrchestrationDocument
   readonly analysis: ReturnType<typeof analyzeOrchestrationGraph>
   readonly props: OrchestratorStudioProps
   readonly onRender: () => void
 }): RemixNode {
-  const { st, client, draft, analysis, props, onRender } = options
-  const narrative = summarizeOrchestrationNarrative(
-    draft,
-    deriveGraphUsesDependencies(draft, st.dependencies),
-    traceOrchestrationImpact(draft, props.stacks ?? []),
-    st.componentDoc?.kind,
-  )
-  const isMutating = narrative.riskProfile !== 'read-only'
-  const envName = (client.environment || props.enterpriseOne?.user.environment || 'AIS')
+  const { st, client, draft, original, analysis, props, onRender } = options
+  const riskAssessment = resolveEffectiveRiskAssessment(st, original)
+  const isMutating = riskAssessment.requiresConfirmation
+  const envName = (props.enterpriseOne?.user.environment || client.environment || 'AIS')
     .trim()
     .toUpperCase()
+  const hasRecordedLiveRun =
+    st.lastLiveRun !== undefined &&
+    st.lastLiveRun.omwObjectName === original.omwObjectName &&
+    hasNonEmptyRawResponse(st.lastLiveRun.rawResponse)
   return (
     <div mix={centerStack}>
       {renderContractTesterTab({
@@ -1496,6 +1968,8 @@ function renderTestStudioTab(options: {
         liveBusy: st.liveBusy,
         canRunLive: props.enterpriseOne !== undefined,
         isMutating,
+        riskAssessment,
+        riskLoading: st.riskLoading,
         environmentName: envName,
         showAllInputs: st.showAllTestInputs,
         onToggleShowAllInputs: () => {
@@ -1528,12 +2002,16 @@ function renderTestStudioTab(options: {
           if (!props.enterpriseOne) {
             return
           }
-          if (isMutating) {
-            dispatchChrome(st, { type: 'OPEN_LIVE_RUN_CONFIRM' })
-            onRender()
-            return
-          }
-          void runLiveOrchestrationCall(st, props.enterpriseOne, onRender)
+          requestLiveExecution({
+            action: 'single',
+            st,
+            client,
+            original,
+            draft,
+            enterpriseOne: props.enterpriseOne,
+            envName,
+            onRender,
+          })
         },
       })}
       {renderTestSuitesCard({
@@ -1541,6 +2019,8 @@ function renderTestStudioTab(options: {
         results: st.testResults,
         canRunLive: props.enterpriseOne !== undefined,
         liveBusy: st.liveBusy,
+        riskAssessment,
+        hasRecordedLiveRun,
         onRunDrySuite: () => {
           st.testResults = runTestSuiteDryRun(draft, st.testCases)
           onRender()
@@ -1549,32 +2029,19 @@ function renderTestStudioTab(options: {
           if (!props.enterpriseOne) {
             return
           }
-          st.liveBusy = true
-          onRender()
-          void runTestSuiteLive(draft, st.testCases, props.enterpriseOne)
-            .then((res) => {
-              st.testResults = res
-            })
-            .finally(() => {
-              st.liveBusy = false
-              onRender()
-            })
+          requestLiveExecution({
+            action: 'suite',
+            st,
+            client,
+            original,
+            draft,
+            enterpriseOne: props.enterpriseOne,
+            envName,
+            onRender,
+          })
         },
         onCaptureGolden: () => {
-          const parsed = parseJsonPayloadObject(st.payloadText)
-          const fixture = buildSanitizedGoldenFixture({
-            doc: draft,
-            environment: client.environment,
-            payload: parsed.ok ? parsed.value : {},
-            rawResponse: { jde__status: 'SUCCESS', captured: true },
-          })
-          props.onCaptureGoldenFixture?.(fixture)
-          st.notice = {
-            tone: 'success',
-            headline: `Captured sanitized golden fixture for ${draft.name}`,
-            detail: 'Tokens, cookies, and server hostnames were automatically stripped.',
-          }
-          onRender()
+          handleExportGoldenFixture(st, original, props, onRender)
         },
       })}
     </div>
@@ -1602,7 +2069,7 @@ function renderActiveStudioTab(options: {
     return renderImpactStudioTab({ st, client, draft, props, onRender })
   }
   if (activeTab === 'test') {
-    return renderTestStudioTab({ st, client, draft, analysis, props, onRender })
+    return renderTestStudioTab({ st, client, draft, original, analysis, props, onRender })
   }
   return renderDiffAndSourceTab({
     doc: draft,
@@ -1614,6 +2081,7 @@ function renderActiveStudioTab(options: {
       deriveGraphUsesDependencies(draft, st.dependencies),
     ),
     sourceFormat: st.sourceFormat,
+    metadataOverride: getOutgoingComponentMetaData(st, draft),
     onChangeSourceFormat: (fmt) => {
       st.sourceFormat = fmt
       onRender()
@@ -1718,8 +2186,10 @@ function resyncDerivedComponentDoc(st: StudioWorkbenchState): void {
   const present = st.draftHistory?.present
   if (st.componentId === 'orchestration' || present === undefined) {
     st.componentDoc = undefined
+    st.componentMetaData = undefined
     return
   }
+  st.componentMetaData = { ...present.rawSnapshot }
   st.componentDoc = parseEditableComponentDoc(st.componentId, present.rawSnapshot, present.name)
 }
 
@@ -1768,28 +2238,43 @@ function renderUndoRedoButtons(
 
 function renderDocumentActions(options: {
   readonly st: StudioWorkbenchState
+  readonly client: StudioReadClient
   readonly history: DraftHistory<OrchestrationDocument>
   readonly original: OrchestrationDocument
   readonly props: OrchestratorStudioProps
   readonly onRender: () => void
 }): RemixNode {
-  const { st, history, original, props, onRender } = options
+  const { st, client, history, original, props, onRender } = options
   const draft = history.present
   const diffs = diffOrchestrationDocuments(original, draft)
+  const readOnlyFamily = isReadOnlyNonOrchFamily(st)
+  const scope = buildDraftScopeForUdo(st, client, st.componentId, original.omwObjectName)
   return (
     <div mix={headerActions}>
-      {diffs.length > 0 ? (
+      {diffs.length > 0 && !readOnlyFamily ? (
         <>
           <StatusBadge tone="warning" icon="alert" label={`${diffs.length} Local Change(s)`} />
           <Button
             size="sm"
             variant="secondary"
             onPress={() => {
-              saveLocalOrchestrationDraft(draft)
+              if (st.componentId === 'orchestration') {
+                saveScopedOrchestrationDraft(scope, draft)
+              } else {
+                const editedMetaData = getOutgoingComponentMetaData(st, draft) ?? draft.rawSnapshot
+                saveScopedComponentDraft({
+                  scope,
+                  name: draft.name,
+                  rawSnapshot: original.rawSnapshot,
+                  editedMetaData,
+                  sourceFingerprint: original.sourceFingerprint,
+                  lifecycle: draft.lifecycle,
+                })
+              }
               st.notice = {
                 tone: 'success',
                 headline: `Saved local draft for ${draft.name}`,
-                detail: 'Stored in browser workspace storage without modifying JD Edwards.',
+                detail: 'Stored in scoped browser workspace storage without modifying JD Edwards.',
               }
               onRender()
             }}
@@ -1800,7 +2285,7 @@ function renderDocumentActions(options: {
             size="sm"
             variant="ghost"
             onPress={() => {
-              deleteLocalOrchestrationDraft(original.omwObjectName)
+              deleteScopedDraft(scope)
               st.draftHistory = createDraftHistory(original)
               resyncDerivedComponentDoc(st)
               st.notice = undefined
@@ -1869,18 +2354,21 @@ function touchpointVerbShort(access: JdeObjectTouchpoint['access']): string {
   return access === 'external' ? 'Calls' : 'Reads'
 }
 
-function riskChipSpec(profile: ReturnType<typeof summarizeOrchestrationNarrative>['riskProfile']) {
-  if (profile === 'mutates-jde') {
+function riskChipSpec(level: ExecutionRiskLevel) {
+  if (level === 'mutates-jde') {
     return { tone: 'warning' as const, icon: 'alert' as const, label: 'Mutates JDE' }
   }
-  if (profile === 'external-io') {
+  if (level === 'external-io') {
     return { tone: 'danger' as const, icon: 'external' as const, label: 'External I/O' }
+  }
+  if (level === 'unknown-unverified') {
+    return { tone: 'warning' as const, icon: 'alert' as const, label: 'Unverified Risk' }
   }
   return { tone: 'success' as const, icon: 'checkCircle' as const, label: 'Read-Only' }
 }
 
 function renderFlowAuthoringTools(st: StudioWorkbenchState, onRender: () => void): RemixNode {
-  if (st.componentDoc !== undefined) {
+  if (st.componentId !== 'orchestration') {
     return null
   }
   const { debuggerOpen, editStepsOpen, addStepOpen } = st.chrome.context
@@ -2001,19 +2489,12 @@ function renderFlowContextTools(options: {
 function renderStudioTitleMeta(
   st: StudioWorkbenchState,
   draft: OrchestrationDocument | undefined,
-  stacks: readonly StackSpec[],
 ): RemixNode {
   if (!draft) {
     return <span mix={mutedSmall}>Select a UDO from the catalog</span>
   }
-  const risk = riskChipSpec(
-    summarizeOrchestrationNarrative(
-      draft,
-      st.dependencies,
-      traceOrchestrationImpact(draft, stacks),
-      st.componentDoc?.kind,
-    ).riskProfile,
-  )
+  const assessment = resolveEffectiveRiskAssessment(st, draft)
+  const risk = riskChipSpec(assessment.riskLevel)
   return (
     <div mix={docTitleGroup}>
       <h2 mix={docTitle} title={draft.description || draft.name}>
@@ -2151,11 +2632,13 @@ function renderUnifiedStudioChrome(options: {
             },
           })}
           {st.navTrail.length > 0 && draft ? renderBreadcrumbTrail(st, client, onRender) : null}
-          {renderStudioTitleMeta(st, draft, stacks)}
+          {renderStudioTitleMeta(st, draft)}
           {renderEnvironmentModePill(client, writeClient, props.enterpriseOne?.user.environment)}
         </div>
         <div mix={studioTopRight}>
-          {hasDoc ? renderDocumentActions({ st, history, original, props, onRender }) : null}
+          {hasDoc
+            ? renderDocumentActions({ st, client, history, original, props, onRender })
+            : null}
           {st.chrome.context.activeTab === 'flow'
             ? renderPaneToggleButton({
                 collapsed: st.inspectorCollapsed,
@@ -2211,6 +2694,90 @@ function renderAiArchitectOverlay(
   )
 }
 
+function applyLifecycleMetadataToHistory(
+  history: DraftHistory<OrchestrationDocument> | undefined,
+  lifecycle: OrchestrationDocument['lifecycle'],
+  sourceFingerprint: string,
+): DraftHistory<OrchestrationDocument> | undefined {
+  if (!history) {
+    return undefined
+  }
+  const patchDoc = (doc: OrchestrationDocument): OrchestrationDocument => ({
+    ...doc,
+    lifecycle,
+    sourceFingerprint,
+  })
+  return {
+    past: history.past.map(patchDoc),
+    present: patchDoc(history.present),
+    future: history.future.map(patchDoc),
+  }
+}
+
+function handleLifecycleWriteApplied(options: {
+  readonly st: StudioWorkbenchState
+  readonly client: StudioReadClient
+  readonly draft: OrchestrationDocument
+  readonly original: OrchestrationDocument
+  readonly desc: ReturnType<typeof findComponentDescriptor>
+  readonly result: {
+    readonly omwObjectName: string
+    readonly lifecycle: OrchestrationDocument['lifecycle']
+    readonly newFingerprint: string
+  }
+  readonly action: LifecycleWriteAction
+  readonly onRender: () => void
+}): void {
+  const { st, client, draft, original, desc, result, action, onRender } = options
+  const scope = buildDraftScopeForUdo(st, client, st.componentId, original.omwObjectName)
+  st.cache.invalidate(treeKey(st.componentId))
+  if (
+    action === 'saveAs' ||
+    (result.omwObjectName && result.omwObjectName !== original.omwObjectName)
+  ) {
+    syncCatalogFamilyAfterNavigation(st, client, st.componentId, onRender)
+    onRender()
+    return
+  }
+  st.cache.invalidate(udoKey(desc.udoType, original.omwObjectName))
+  st.cache.invalidate(depsKey(desc.udoType, original.omwObjectName))
+  if (action === 'reserve' || action === 'unreserve' || action === 'publish') {
+    preserveDraftAcrossLifecycle(scope, {
+      lifecycle: result.lifecycle,
+      serverSourceFingerprint: result.newFingerprint,
+    })
+    st.originalDoc = {
+      ...original,
+      lifecycle: result.lifecycle,
+      sourceFingerprint: result.newFingerprint,
+    }
+    st.draftHistory = applyLifecycleMetadataToHistory(
+      st.draftHistory,
+      result.lifecycle,
+      result.newFingerprint,
+    )
+    syncCatalogFamilyAfterNavigation(st, client, st.componentId, onRender)
+    onRender()
+    return
+  }
+  deleteScopedDraft(scope)
+  const savedMeta =
+    st.componentId === 'orchestration'
+      ? serializeOrchestrationMetadata(draft)
+      : (getOutgoingComponentMetaData(st, draft) ?? draft.rawSnapshot)
+  const updated: OrchestrationDocument = {
+    ...draft,
+    lifecycle: result.lifecycle,
+    sourceFingerprint: result.newFingerprint,
+    rawSnapshot: savedMeta,
+  }
+  st.originalDoc = updated
+  st.draftHistory = createDraftHistory(updated)
+  resyncDerivedComponentDoc(st)
+  syncCatalogFamilyAfterNavigation(st, client, st.componentId, onRender)
+  onRender()
+}
+
 function renderLifecycleOverlay(options: {
   readonly st: StudioWorkbenchState
   readonly draft: OrchestrationDocument | undefined
@@ -2229,35 +2796,18 @@ function renderLifecycleOverlay(options: {
     <LifecycleModal
       udoType={desc.udoType}
       udoSubtype={desc.udoSubtype}
+      componentId={st.componentId}
+      outgoingMetaData={getOutgoingComponentMetaData(st, draft)}
+      isReadOnlyFamily={isReadOnlyNonOrchFamily(st)}
       draft={draft}
       original={original}
       dependencies={st.dependencies}
       usages={traceOrchestrationImpact(draft, props.stacks ?? [])}
       readClient={client}
       writeClient={props.studioWriteClient ?? defaultWriteClient}
-      onAppliedWrite={(result) => {
-        if (result.omwObjectName && result.omwObjectName !== draft.omwObjectName) {
-          // Save As Copy created a distinct UDO; leave the currently open UDO's fingerprint intact.
-          st.cache.invalidate(treeKey(st.componentId))
-          void loadComponentCatalog(st, client, st.componentId, onRender)
-          onRender()
-          return
-        }
-        deleteLocalOrchestrationDraft(draft.omwObjectName)
-        st.cache.invalidate(udoKey(desc.udoType, draft.omwObjectName))
-        st.cache.invalidate(depsKey(desc.udoType, draft.omwObjectName))
-        st.cache.invalidate(treeKey(st.componentId))
-        const updated: OrchestrationDocument = {
-          ...draft,
-          lifecycle: result.lifecycle,
-          sourceFingerprint: result.newFingerprint,
-        }
-        st.originalDoc = updated
-        st.draftHistory = createDraftHistory(updated)
-        resyncDerivedComponentDoc(st)
-        void loadComponentCatalog(st, client, st.componentId, onRender)
-        onRender()
-      }}
+      onAppliedWrite={(result, action) =>
+        handleLifecycleWriteApplied({ st, client, draft, original, desc, result, action, onRender })
+      }
       onClose={() => {
         dispatchChrome(st, { type: 'CLOSE_MODAL' })
         onRender()
@@ -2286,6 +2836,7 @@ function renderInspectorAside(
         ? renderStepInspector({
             doc: draft,
             step: selectedStep,
+            readOnly: isReadOnlyNonOrchFamily(st),
             security: st.security,
             monitorUrl: st.monitorUrl,
             activeTab: st.inspectorTab,
@@ -2380,7 +2931,7 @@ function isEditableTarget(target: EventTarget | null): boolean {
 function canNavigateFlowSteps(st: StudioWorkbenchState): boolean {
   return (
     st.draftHistory?.present !== undefined &&
-    st.componentDoc === undefined &&
+    st.componentId === 'orchestration' &&
     st.chrome.context.activeTab === 'flow' &&
     studioModalOf(st.chrome) === 'idle'
   )
@@ -2488,13 +3039,21 @@ function resetStateForClientSwitch(st: StudioWorkbenchState, client: StudioReadC
   st.loadedClient = client
   st.udoLoad.cancel()
   st.catalogLoad.cancel()
+  st.riskLoad.cancel()
   st.loadingDeps = false
+  st.riskLoading = false
   st.cache.clear()
+  st.resolvedDependencyMeta.clear()
   st.items = []
   st.navTrail = []
   st.originalDoc = undefined
   st.draftHistory = undefined
   st.componentDoc = undefined
+  st.componentMetaData = undefined
+  st.riskAssessment = undefined
+  st.pendingLiveAction = undefined
+  st.pendingPreflight = undefined
+  st.lastLiveRun = undefined
   st.error = undefined
 }
 
@@ -2618,56 +3177,148 @@ function renderCenterMainPane(options: {
   )
 }
 
+function executeConfirmedLiveAction(options: {
+  readonly st: StudioWorkbenchState
+  readonly draft: OrchestrationDocument
+  readonly original: OrchestrationDocument
+  readonly client: StudioReadClient
+  readonly enterpriseOne: EnterpriseOne
+  readonly envLabel: string
+  readonly onRender: () => void
+}): void {
+  const { st, draft, original, client, enterpriseOne, envLabel, onRender } = options
+  const confirmedAction = st.pendingLiveAction ?? 'single'
+  st.pendingLiveAction = undefined
+  st.pendingPreflight = undefined
+  dispatchChrome(st, { type: 'CLOSE_MODAL' })
+  const { targetBinding } = evaluateStudioLivePreflight({
+    st,
+    client,
+    original,
+    draft,
+    enterpriseOne,
+    confirmedByOperator: true,
+  })
+  if (confirmedAction === 'suite') {
+    void runConfirmedLiveSuite({
+      st,
+      original,
+      enterpriseOne,
+      targetBinding,
+      envName: envLabel,
+      onRender,
+    })
+  } else {
+    void runLiveOrchestrationCall(st, original, enterpriseOne, envLabel, onRender)
+  }
+  onRender()
+}
+
+function renderLiveRunConfirmBody(
+  preflight: ExecutionPreflightDecision,
+  isSuite: boolean,
+  envLabel: string,
+): RemixNode {
+  const risk = preflight.riskAssessment
+  return (
+    <div mix={centerStack}>
+      <p mix={mutedTiny}>{risk.riskReason}</p>
+      {risk.unresolvedRefs.length > 0 ? (
+        <Banner
+          tone="warning"
+          headline="Unresolved linked UDO dependencies"
+          guidance={`Could not verify read-only status for: ${risk.unresolvedRefs.join(', ')}.`}
+        />
+      ) : null}
+      {preflight.warnings.map((warning, idx) => (
+        <Banner
+          key={`warn-${idx}`}
+          tone="warning"
+          headline="Deployed EnterpriseOne definition will run"
+          guidance={warning}
+        />
+      ))}
+      {isSuite ? (
+        <p mix={mutedTiny}>
+          Cases with local rule overrides are skipped in live mode, and execution halts immediately
+          if EnterpriseOne returns an uncertain outcome.
+        </p>
+      ) : (
+        <p mix={mutedTiny}>
+          Verify your input values before executing against <strong>{envLabel}</strong>. Use{' '}
+          <strong>Run Local Dry-Run</strong> to validate inputs without modifying EnterpriseOne.
+        </p>
+      )}
+    </div>
+  )
+}
+
 function renderLiveRunConfirmModal(options: {
   readonly st: StudioWorkbenchState
   readonly draft: OrchestrationDocument | undefined
+  readonly original: OrchestrationDocument | undefined
   readonly client: StudioReadClient
   readonly enterpriseOne: EnterpriseOne | undefined
   readonly onRender: () => void
 }): RemixNode {
-  const { st, draft, client, enterpriseOne, onRender } = options
-  if (studioModalOf(st.chrome) !== 'liveRunConfirmModal' || !draft || !enterpriseOne) {
+  const { st, draft, original, client, enterpriseOne, onRender } = options
+  if (studioModalOf(st.chrome) !== 'liveRunConfirmModal' || !draft || !original || !enterpriseOne) {
     return null
   }
-  const envLabel = (client.environment || enterpriseOne.user.environment || 'AIS').toUpperCase()
+  const isSuite = (st.pendingLiveAction ?? 'single') === 'suite'
+  const envLabel = (enterpriseOne.user.environment || client.environment || 'AIS')
+    .trim()
+    .toUpperCase()
+  const preflight =
+    st.pendingPreflight ??
+    evaluateStudioLivePreflight({
+      st,
+      client,
+      original,
+      draft,
+      enterpriseOne,
+      confirmedByOperator: false,
+    }).decision
+  const title = isSuite
+    ? `Run Live Suite (${st.testCases.length} cases) for "${original.name}" on ${envLabel}?`
+    : `Run "${original.name}" live on ${envLabel}?`
+  const closeModal = () => {
+    st.pendingLiveAction = undefined
+    st.pendingPreflight = undefined
+    dispatchChrome(st, { type: 'CLOSE_MODAL' })
+    onRender()
+  }
   return (
     <ModalDialog
-      title={`Run "${draft.name}" live on ${envLabel}?`}
-      subtitle="This orchestration mutates JD Edwards records."
-      onCancel={() => {
-        dispatchChrome(st, { type: 'CLOSE_MODAL' })
-        onRender()
-      }}
+      title={title}
+      subtitle={`Deployed OMW ID: ${original.omwObjectName} · Risk: ${preflight.riskAssessment.riskLevel}`}
+      onCancel={closeModal}
       footer={
         <>
-          <Button
-            size="sm"
-            variant="secondary"
-            onPress={() => {
-              dispatchChrome(st, { type: 'CLOSE_MODAL' })
-              onRender()
-            }}
-          >
+          <Button size="sm" variant="secondary" onPress={closeModal}>
             Cancel
           </Button>
           <Button
             size="sm"
             variant="danger"
-            onPress={() => {
-              dispatchChrome(st, { type: 'CLOSE_MODAL' })
-              void runLiveOrchestrationCall(st, enterpriseOne, onRender)
-              onRender()
-            }}
+            onPress={() =>
+              executeConfirmedLiveAction({
+                st,
+                draft,
+                original,
+                client,
+                enterpriseOne,
+                envLabel,
+                onRender,
+              })
+            }
           >
-            Run Live Now
+            {isSuite ? 'Run Live Suite Now' : 'Run Live Now'}
           </Button>
         </>
       }
     >
-      <p mix={mutedTiny}>
-        Verify your input values before executing against <strong>{envLabel}</strong>. Use{' '}
-        <strong>Run Local Dry-Run</strong> to validate inputs without modifying EnterpriseOne.
-      </p>
+      {renderLiveRunConfirmBody(preflight, isSuite, envLabel)}
     </ModalDialog>
   )
 }
@@ -2698,7 +3349,10 @@ export function OrchestratorStudio(handle: Handle<OrchestratorStudioProps>) {
     loadingDeps: false,
     udoLoad: createLatestTracker(),
     catalogLoad: createLatestTracker(),
+    riskLoad: createLatestTracker(),
     cache: createResourceCache({ maxEntries: 120, maxPrefetchInFlight: 2 }),
+    resolvedDependencyMeta: new Map(),
+    riskLoading: false,
     items: [],
     dependencies: [],
     payloadText: '{}',
@@ -2710,6 +3364,7 @@ export function OrchestratorStudio(handle: Handle<OrchestratorStudioProps>) {
     failedRuns: createOfflineFailedRuns(),
     opsSamplePreview: false,
     showAllTestInputs: false,
+    draftUserId: handle.props.enterpriseOne?.user.userId || 'local',
   }
   const onRender = () => requestRender(handle)
   handle.queueTask(() => {
@@ -2719,6 +3374,7 @@ export function OrchestratorStudio(handle: Handle<OrchestratorStudioProps>) {
 
   return () => {
     const props = handle.props
+    st.draftUserId = props.enterpriseOne?.user.userId || 'local'
     const client = props.studioClient ?? defaultClient
     const writeClient = props.studioWriteClient ?? defaultWriteClient
     syncClientCatalog(st, client, (fn) => handle.queueTask(fn), onRender)
@@ -2764,6 +3420,7 @@ export function OrchestratorStudio(handle: Handle<OrchestratorStudioProps>) {
         {renderLiveRunConfirmModal({
           st,
           draft,
+          original,
           client,
           enterpriseOne: props.enterpriseOne,
           onRender,
@@ -3203,4 +3860,17 @@ const emptyCenter = css({
   textAlign: 'center',
   color: color.textSecondary,
   fontSize: typeScale.sm,
+})
+const readOnlyJsonPre = css({
+  margin: 0,
+  padding: '12px',
+  borderRadius: '8px',
+  background: color.surface,
+  border: `1px solid ${color.border}`,
+  fontFamily: font.mono,
+  fontSize: typeScale.xxs,
+  lineHeight: 1.5,
+  overflowX: 'auto',
+  maxHeight: '420px',
+  color: color.text,
 })

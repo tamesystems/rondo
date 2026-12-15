@@ -4,7 +4,9 @@
 export {
   countLogicExtensionStatements,
   parseComponentDocument,
+  parseStudioComponentMetadata,
   serializeComponentDocument,
+  serializeStudioComponentMetadata,
 } from './component-codecs.ts'
 export type {
   AttachmentRequestDoc,
@@ -19,6 +21,7 @@ export type {
   DataRequestReturnField,
   FormRequestAction,
   FormRequestDoc,
+  FormRequestStepModel,
   JetDevelopmentDoc,
   LogicExtensionDoc,
   LogicExtensionFieldMap,
@@ -57,6 +60,7 @@ export type {
 export {
   buildFlowStepTimingsMap,
   captureGoldenTrace,
+  isRecordedGoldenTrace,
   parseGoldenTraceJson,
   sanitizeTracePayload,
   serializeGoldenTraceJson,
@@ -65,18 +69,24 @@ export type {
   CaptureGoldenTraceOptions,
   FlowStepTiming,
   GoldenExecutionTrace,
+  GoldenTraceProvenance,
   GoldenTraceStepSpan,
   ParseGoldenTraceResult,
 } from './golden-trace.ts'
 export {
   computeSourceFingerprint,
   diffOrchestrationDocuments,
+  extractEffectiveOrchestrationOutputs,
+  fromNativeStepDiscriminator,
+  isValidNativeWireStepType,
   lintOrchestrationDocument,
   parseOrchestrationMetadata,
   serializeOrchestrationMetadata,
+  toNativeStepDiscriminator,
   walkOrchestrationSteps,
 } from './graph-ir.ts'
 export type {
+  NativeStepDiscriminator,
   OrchestrationDataType,
   OrchestrationDiffEntry,
   OrchestrationDiffKind,

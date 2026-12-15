@@ -97,21 +97,40 @@ describe('Orchestrator Studio Phase O-4: narrative explorer, test suites, step d
       token: 'SHOULD_BE_REDACTED',
       link: 'https://internal.jde.corp:7077/jderest/file?token=SECRET123&deviceName=DEV1',
     }))
+    const liveCase = {
+      id: 'live_1',
+      name: 'Live Doc Check',
+      payload: buildSampleContractPayload(doc),
+      ruleOverrides: {},
+      assertions: [
+        { kind: 'outcomeStatus' as const, expected: 'success' as const },
+        { kind: 'outputFieldPresent' as const, field: 'DocumentNumber' },
+      ],
+    }
+
+    // Calling runTestSuiteLive on a mutating orchestration without liveGuard MUST block safely
+    const blockedResults = await runTestSuiteLive(doc, [liveCase], {
+      client: fakeClient.client,
+      user: { userId: 'JDE', environment: 'JDV920' },
+    })
+    expect(blockedResults[0]?.blocked).toBe(true)
+    expect(blockedResults[0]?.passed).toBe(false)
+    expect(fakeClient.calls).toHaveLength(0)
+
     const liveResults = await runTestSuiteLive(
       doc,
-      [
-        {
-          id: 'live_1',
-          name: 'Live Doc Check',
-          payload: buildSampleContractPayload(doc),
-          ruleOverrides: {},
-          assertions: [
-            { kind: 'outcomeStatus', expected: 'success' },
-            { kind: 'outputFieldPresent', field: 'DocumentNumber' },
-          ],
-        },
-      ],
+      [liveCase],
       { client: fakeClient.client, user: { userId: 'JDE', environment: 'JDV920' } },
+      {
+        liveGuard: {
+          omwObjectName: doc.omwObjectName,
+          orchestrationName: doc.name,
+          environment: 'JDV920',
+          catalogEnvironment: 'JDV920',
+          verifiedOmwIdentity: true,
+          confirmedByOperator: true,
+        },
+      },
     )
     expect(liveResults[0]?.passed).toBe(true)
 

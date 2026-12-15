@@ -578,8 +578,9 @@ export const MUTANTS: Mutant[] = [
   {
     name: 'waveA: hydrateStoredDraft overwrites stale fingerprint with server baseline',
     file: 'packages/rondo-orchestrator/src/draft-workspace.ts',
-    find: '    sourceFingerprint: stored.sourceFingerprint,',
-    replace: '    sourceFingerprint: baseline.sourceFingerprint,',
+    find: '  return {\n    ...parsed,\n    sourceFingerprint: stored.sourceFingerprint,\n    rawSnapshot: baseline.rawSnapshot,\n  }',
+    replace:
+      '  return {\n    ...parsed,\n    sourceFingerprint: baseline.sourceFingerprint,\n    rawSnapshot: baseline.rawSnapshot,\n  }',
   },
   {
     name: 'waveA: parseStackSpec skips card onEnter action validation',

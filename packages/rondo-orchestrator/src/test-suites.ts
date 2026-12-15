@@ -1,12 +1,16 @@
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
 import { classifyJdeOutcome, type JdeOutcomeStatus } from '@tamesystems/rondo-stacks/core'
 
+import {
+  classifyExecutionRisk,
+  type ExecutionRiskAssessment,
+  type ResolvedComponentLookup,
+} from './explorer.ts'
 import { walkOrchestrationSteps, type OrchestrationDocument } from './graph-ir.ts'
 import { buildSampleContractPayload, validateAndSimulateContract } from './impact.ts'
 
-// Declarative Orchestration Contract Test Suites, Assertion Runner & Sanitized Golden Fixture
-// Capture (Phase O-4). Lets BAs and engineers verify every branch locally or against AIS and
-// export sanitized golden fixtures with zero credentials or hostnames.
+// Declarative Orchestration Contract Test Suites, Unified Execution Safety Preflight,
+// Assertion Runner & Sanitized Golden Fixture Capture.
 
 export type OrchestrationAssertion =
   | { readonly kind: 'contractValid'; readonly expected: boolean }
@@ -35,10 +39,197 @@ export interface TestCaseRunResult {
   readonly caseName: string
   readonly mode: 'dry-run' | 'live'
   readonly passed: boolean
+  readonly skipped?: boolean | undefined
+  readonly blocked?: boolean | undefined
+  readonly haltedAfterPreviousUncertain?: boolean | undefined
+  readonly skipReason?: string | undefined
   readonly durationMs: number
   readonly assertions: readonly AssertionOutcome[]
   readonly liveOutcomeStatus?: JdeOutcomeStatus | undefined
   readonly rawResponse?: unknown
+}
+
+export interface ExecutionTargetBinding {
+  /** Verified deployed OMW object ID (must match the reviewed orchestration). */
+  readonly omwObjectName: string
+  /** Display name of the orchestration being targeted. */
+  readonly orchestrationName: string
+  /** Execution AIS client environment (e.g. `JDV920`). */
+  readonly environment: string
+  /** Studio catalog environment where metadata was read (must match `environment` when set). */
+  readonly catalogEnvironment?: string | undefined
+  /** Execution client origin (e.g. `https://ais.corp:7077`). */
+  readonly hostOrigin?: string | undefined
+  /** Studio catalog origin (must match `hostOrigin` when set). */
+  readonly catalogHostOrigin?: string | undefined
+  /** True when multiple deployed orchestrations share `orchestrationName`. */
+  readonly ambiguousName?: boolean | undefined
+  /** True when `omwObjectName` was verified against live catalog/discovery metadata. */
+  readonly verifiedOmwIdentity?: boolean | undefined
+  /** True when the editor holds unsaved local edits relative to the deployed UDO. */
+  readonly hasUnsavedDraftEdits?: boolean | undefined
+  /** Explicit operator confirmation to invoke the deployed version despite unsaved local edits. */
+  readonly confirmedDeployedVersionDespiteDraft?: boolean | undefined
+  /** Precomputed fail-closed execution risk assessment. */
+  readonly riskAssessment?: ExecutionRiskAssessment | undefined
+  /** Explicit operator confirmation for risky, mutating, or unverified live execution. */
+  readonly confirmedByOperator?: boolean | undefined
+  /** True when metadata is known stale and must be refreshed before execution. */
+  readonly metadataStale?: boolean | undefined
+}
+
+export type ExecutionPreflightStatus = 'allowed' | 'needs-confirmation' | 'blocked'
+
+export interface ExecutionPreflightDecision {
+  readonly status: ExecutionPreflightStatus
+  readonly allowed: boolean
+  readonly requiresConfirmation: boolean
+  readonly reasons: readonly string[]
+  readonly warnings: readonly string[]
+  readonly riskAssessment: ExecutionRiskAssessment
+}
+
+export interface RunTestSuiteLiveOptions {
+  readonly liveGuard?: ExecutionTargetBinding | undefined
+  readonly resolvedComponents?: ResolvedComponentLookup | undefined
+}
+
+export interface TestSuiteRunReport {
+  readonly mode: 'dry-run' | 'live'
+  readonly blocked: boolean
+  readonly blockReason?: string | undefined
+  readonly preflight?: ExecutionPreflightDecision | undefined
+  readonly haltedOnUncertainOutcome: boolean
+  readonly executedCount: number
+  readonly skippedCount: number
+  readonly passed: boolean
+  readonly results: readonly TestCaseRunResult[]
+}
+
+export type RunOrchestrationTestSuiteOptions =
+  | {
+      readonly mode: 'dry-run'
+      readonly doc: OrchestrationDocument
+      readonly cases: readonly OrchestrationTestCase[]
+    }
+  | {
+      readonly mode: 'live'
+      readonly doc: OrchestrationDocument
+      readonly cases: readonly OrchestrationTestCase[]
+      readonly enterpriseOne: EnterpriseOne
+      readonly liveGuard?: ExecutionTargetBinding | undefined
+      readonly resolvedComponents?: ResolvedComponentLookup | undefined
+    }
+
+function normalizeEnv(value: string): string {
+  return value.trim().toUpperCase()
+}
+
+function normalizeOrigin(value: string): string {
+  return value.trim().toLowerCase().replace(/\/+$/, '')
+}
+
+function collectEnvAndHostMismatchBlocks(target: ExecutionTargetBinding, blocks: string[]): void {
+  const execEnv = normalizeEnv(target.environment)
+  if (execEnv === '') {
+    blocks.push('Target EnterpriseOne environment is required before live execution.')
+  }
+  const catEnv = target.catalogEnvironment ? normalizeEnv(target.catalogEnvironment) : ''
+  if (execEnv !== '' && catEnv !== '' && catEnv !== execEnv) {
+    blocks.push(
+      `Catalog environment (${catEnv}) does not match execution environment (${execEnv}).`,
+    )
+  }
+  const hostOrigin = target.hostOrigin ? normalizeOrigin(target.hostOrigin) : ''
+  const catOrigin = target.catalogHostOrigin ? normalizeOrigin(target.catalogHostOrigin) : ''
+  if (hostOrigin !== '' && catOrigin !== '' && hostOrigin !== catOrigin) {
+    blocks.push(`Catalog host (${catOrigin}) does not match execution host (${hostOrigin}).`)
+  }
+}
+
+function collectIdentityBlockReasons(
+  doc: OrchestrationDocument,
+  target: ExecutionTargetBinding,
+): string[] {
+  const blocks: string[] = []
+  const targetOmw = target.omwObjectName.trim()
+  const docOmw = doc.omwObjectName.trim()
+  if (targetOmw === '' || (docOmw !== '' && targetOmw !== docOmw)) {
+    blocks.push(
+      `Verified deployed omwObjectName is required and must match "${docOmw || 'selected orchestration'}".`,
+    )
+  }
+  collectEnvAndHostMismatchBlocks(target, blocks)
+  if (target.ambiguousName === true && target.verifiedOmwIdentity !== true) {
+    blocks.push(
+      `Multiple orchestrations share the name "${target.orchestrationName}"; verify an exact deployed OMW object ID before live execution.`,
+    )
+  }
+  if (target.metadataStale === true) {
+    blocks.push(
+      'Orchestration metadata is stale; refresh from EnterpriseOne before live execution.',
+    )
+  }
+  return blocks
+}
+
+/**
+ * Unified preflight safety policy for single-run and test-suite live EnterpriseOne execution.
+ * Enforces verified deployed identity, host/environment parity, draft-vs-deployed clarity,
+ * and fail-closed risk confirmation.
+ */
+export function evaluateExecutionPreflight(
+  doc: OrchestrationDocument,
+  target: ExecutionTargetBinding,
+): ExecutionPreflightDecision {
+  const riskAssessment = target.riskAssessment ?? classifyExecutionRisk(doc)
+  const blockReasons = collectIdentityBlockReasons(doc, target)
+  const confirmReasons: string[] = []
+  const warnings: string[] = []
+
+  if (target.hasUnsavedDraftEdits === true) {
+    const draftMsg =
+      'Editor has unsaved local edits; live execution invokes the deployed EnterpriseOne definition, not local draft edits.'
+    warnings.push(draftMsg)
+    if (target.confirmedDeployedVersionDespiteDraft !== true) {
+      confirmReasons.push(draftMsg)
+    }
+  }
+
+  if (riskAssessment.requiresConfirmation && target.confirmedByOperator !== true) {
+    confirmReasons.push(
+      `Explicit operator confirmation is required before live execution: ${riskAssessment.riskReason}`,
+    )
+  }
+
+  if (blockReasons.length > 0) {
+    return {
+      status: 'blocked',
+      allowed: false,
+      requiresConfirmation: riskAssessment.requiresConfirmation || confirmReasons.length > 0,
+      reasons: [...blockReasons, ...confirmReasons],
+      warnings,
+      riskAssessment,
+    }
+  }
+  if (confirmReasons.length > 0) {
+    return {
+      status: 'needs-confirmation',
+      allowed: false,
+      requiresConfirmation: true,
+      reasons: confirmReasons,
+      warnings,
+      riskAssessment,
+    }
+  }
+  return {
+    status: 'allowed',
+    allowed: true,
+    requiresConfirmation: riskAssessment.requiresConfirmation,
+    reasons: [],
+    warnings,
+    riskAssessment,
+  }
 }
 
 /** Auto-generates starter contract test cases from an OrchestrationDocument's schema & Rules. */
@@ -220,49 +411,186 @@ function evaluateLiveAssertion(
   }
 }
 
-/** Runs test cases against a live EnterpriseOne AIS client, classifying outcomes strictly. */
-export async function runTestSuiteLive(
-  doc: OrchestrationDocument,
+const RULE_OVERRIDE_LIVE_SKIP_MSG =
+  'Local rule overrides cannot be applied to live EnterpriseOne execution; run in dry-run simulation instead.'
+const DUPLICATE_PAYLOAD_LIVE_SKIP_MSG =
+  'Duplicate live payload skipped to avoid repeating the same EnterpriseOne operation.'
+
+function canonicalPayloadKey(value: unknown): string {
+  if (value === null || typeof value !== 'object') {
+    return JSON.stringify(value)
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => canonicalPayloadKey(item)).join(',')}]`
+  }
+  const entries = Object.entries(value as Record<string, unknown>).sort(([a], [b]) =>
+    a.localeCompare(b),
+  )
+  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalPayloadKey(v)}`).join(',')}}`
+}
+
+function buildBlockedLiveResults(
   cases: readonly OrchestrationTestCase[],
-  enterpriseOne: EnterpriseOne,
-): Promise<readonly TestCaseRunResult[]> {
-  const results: TestCaseRunResult[] = []
-  for (const testCase of cases) {
-    const start = Date.now()
-    try {
-      const response = await enterpriseOne.client.invoke(doc.name, testCase.payload)
-      const outcome = classifyJdeOutcome(response)
-      const explicitLive = testCase.assertions.filter(
-        (a) => a.kind === 'outcomeStatus' || a.kind === 'outputFieldPresent',
-      )
-      const assertions = testCase.assertions.map((a) =>
-        evaluateLiveAssertion(a, outcome.status, response),
-      )
-      if (explicitLive.length === 0) {
-        const expectedStatus: JdeOutcomeStatus = testCase.id.includes('missing')
-          ? 'failure'
-          : 'success'
-        assertions.push({
-          assertion: { kind: 'outcomeStatus', expected: expectedStatus },
-          passed: outcome.status === expectedStatus,
-          message:
-            outcome.status === expectedStatus
-              ? `Live AIS outcome "${outcome.status}" matched expected.`
-              : `Live AIS returned "${outcome.status}" (expected "${expectedStatus}"): ${outcome.message}`,
-        })
-      }
-      results.push({
-        caseId: testCase.id,
-        caseName: testCase.name,
+  reason: string,
+): readonly TestCaseRunResult[] {
+  if (cases.length === 0) {
+    return [
+      {
+        caseId: '__preflight__',
+        caseName: 'Live Execution Preflight',
         mode: 'live',
-        passed: assertions.every((a) => a.passed),
-        durationMs: Date.now() - start,
-        assertions,
-        liveOutcomeStatus: outcome.status,
-        rawResponse: response,
+        passed: false,
+        blocked: true,
+        skipReason: reason,
+        durationMs: 0,
+        assertions: [
+          {
+            assertion: { kind: 'outcomeStatus', expected: 'success' },
+            passed: false,
+            message: reason,
+          },
+        ],
+      },
+    ]
+  }
+  return cases.map((testCase) => ({
+    caseId: testCase.id,
+    caseName: testCase.name,
+    mode: 'live',
+    passed: false,
+    blocked: true,
+    skipReason: reason,
+    durationMs: 0,
+    assertions: [
+      {
+        assertion: { kind: 'outcomeStatus', expected: 'success' },
+        passed: false,
+        message: reason,
+      },
+    ],
+  }))
+}
+
+function buildSkippedLiveCase(
+  testCase: OrchestrationTestCase,
+  reason: string,
+  haltedAfterPreviousUncertain = false,
+): TestCaseRunResult {
+  return {
+    caseId: testCase.id,
+    caseName: testCase.name,
+    mode: 'live',
+    passed: false,
+    skipped: true,
+    haltedAfterPreviousUncertain,
+    skipReason: reason,
+    durationMs: 0,
+    assertions: [
+      {
+        assertion: { kind: 'outcomeStatus', expected: 'success' },
+        passed: false,
+        message: reason,
+      },
+    ],
+  }
+}
+
+function buildEffectiveLiveGuard(
+  doc: OrchestrationDocument,
+  clientEnv: string,
+  options?: RunTestSuiteLiveOptions,
+): ExecutionTargetBinding {
+  const riskAssessment =
+    options?.liveGuard?.riskAssessment ??
+    classifyExecutionRisk(doc, { resolvedComponents: options?.resolvedComponents })
+  if (options?.liveGuard !== undefined) {
+    return {
+      ...options.liveGuard,
+      riskAssessment,
+      catalogEnvironment:
+        options.liveGuard.catalogEnvironment ?? (clientEnv.trim() !== '' ? clientEnv : undefined),
+    }
+  }
+  return {
+    omwObjectName: doc.omwObjectName,
+    orchestrationName: doc.name,
+    environment: clientEnv,
+    riskAssessment,
+    confirmedByOperator: false,
+  }
+}
+
+function evaluateEffectiveLivePreflight(
+  doc: OrchestrationDocument,
+  enterpriseOne: EnterpriseOne,
+  options?: RunTestSuiteLiveOptions,
+): ExecutionPreflightDecision {
+  const clientEnv = enterpriseOne.user.environment ?? ''
+  const guard = buildEffectiveLiveGuard(doc, clientEnv, options)
+  const decision = evaluateExecutionPreflight(doc, guard)
+  const guardEnv = options?.liveGuard ? normalizeEnv(options.liveGuard.environment) : ''
+  const normClientEnv = normalizeEnv(clientEnv)
+  if (guardEnv !== '' && normClientEnv !== '' && guardEnv !== normClientEnv) {
+    const mismatchMsg = `Guard environment (${guardEnv}) does not match EnterpriseOne client environment (${normClientEnv}).`
+    return {
+      ...decision,
+      status: 'blocked',
+      allowed: false,
+      reasons: [mismatchMsg, ...decision.reasons],
+    }
+  }
+  return decision
+}
+
+async function executeSingleLiveCase(
+  doc: OrchestrationDocument,
+  testCase: OrchestrationTestCase,
+  enterpriseOne: EnterpriseOne,
+): Promise<{ readonly result: TestCaseRunResult; readonly uncertainReason?: string | undefined }> {
+  const start = Date.now()
+  try {
+    const response = await enterpriseOne.client.invoke(doc.name, testCase.payload)
+    const outcome = classifyJdeOutcome(response)
+    const explicitLive = testCase.assertions.filter(
+      (a) => a.kind === 'outcomeStatus' || a.kind === 'outputFieldPresent',
+    )
+    const assertions = testCase.assertions.map((a) =>
+      evaluateLiveAssertion(a, outcome.status, response),
+    )
+    if (explicitLive.length === 0) {
+      const expectedStatus: JdeOutcomeStatus = testCase.id.includes('missing')
+        ? 'failure'
+        : 'success'
+      assertions.push({
+        assertion: { kind: 'outcomeStatus', expected: expectedStatus },
+        passed: outcome.status === expectedStatus,
+        message:
+          outcome.status === expectedStatus
+            ? `Live AIS outcome "${outcome.status}" matched expected.`
+            : `Live AIS returned "${outcome.status}" (expected "${expectedStatus}"): ${outcome.message}`,
       })
-    } catch (caught: unknown) {
-      results.push({
+    }
+    const result: TestCaseRunResult = {
+      caseId: testCase.id,
+      caseName: testCase.name,
+      mode: 'live',
+      passed: outcome.status !== 'unknown' && assertions.every((a) => a.passed),
+      durationMs: Date.now() - start,
+      assertions,
+      liveOutcomeStatus: outcome.status,
+      rawResponse: response,
+    }
+    if (outcome.status === 'unknown') {
+      return {
+        result,
+        uncertainReason: `Live suite halted after uncertain EnterpriseOne outcome on "${testCase.name}": ${outcome.message}`,
+      }
+    }
+    return { result }
+  } catch (caught: unknown) {
+    const errMsg = caught instanceof Error ? caught.message : String(caught)
+    return {
+      result: {
         caseId: testCase.id,
         caseName: testCase.name,
         mode: 'live',
@@ -273,13 +601,119 @@ export async function runTestSuiteLive(
           {
             assertion: { kind: 'outcomeStatus', expected: 'success' },
             passed: false,
-            message: caught instanceof Error ? caught.message : String(caught),
+            message: errMsg,
           },
         ],
-      })
+      },
+      uncertainReason: `Live suite halted after uncertain network/execution error on "${testCase.name}": ${errMsg}`,
     }
   }
-  return results
+}
+
+async function runLiveSuiteGuarded(
+  doc: OrchestrationDocument,
+  cases: readonly OrchestrationTestCase[],
+  enterpriseOne: EnterpriseOne,
+  options?: RunTestSuiteLiveOptions,
+): Promise<TestSuiteRunReport> {
+  const preflight = evaluateEffectiveLivePreflight(doc, enterpriseOne, options)
+  if (!preflight.allowed) {
+    const blockReason = preflight.reasons.join(' ')
+    return {
+      mode: 'live',
+      blocked: true,
+      blockReason,
+      preflight,
+      haltedOnUncertainOutcome: false,
+      executedCount: 0,
+      skippedCount: cases.length,
+      passed: false,
+      results: buildBlockedLiveResults(cases, blockReason),
+    }
+  }
+
+  const results: TestCaseRunResult[] = []
+  const seenPayloads = new Set<string>()
+  let haltReason: string | undefined
+  let executedCount = 0
+  let skippedCount = 0
+
+  for (const testCase of cases) {
+    if (haltReason !== undefined) {
+      skippedCount += 1
+      results.push(buildSkippedLiveCase(testCase, haltReason, true))
+      continue
+    }
+    if (Object.keys(testCase.ruleOverrides).length > 0) {
+      skippedCount += 1
+      results.push(buildSkippedLiveCase(testCase, RULE_OVERRIDE_LIVE_SKIP_MSG))
+      continue
+    }
+    const payloadKey = canonicalPayloadKey(testCase.payload)
+    if (seenPayloads.has(payloadKey)) {
+      skippedCount += 1
+      results.push(buildSkippedLiveCase(testCase, DUPLICATE_PAYLOAD_LIVE_SKIP_MSG))
+      continue
+    }
+    seenPayloads.add(payloadKey)
+    executedCount += 1
+    const step = await executeSingleLiveCase(doc, testCase, enterpriseOne)
+    results.push(step.result)
+    if (step.uncertainReason !== undefined) {
+      haltReason = step.uncertainReason
+    }
+  }
+
+  return {
+    mode: 'live',
+    blocked: false,
+    preflight,
+    haltedOnUncertainOutcome: haltReason !== undefined,
+    executedCount,
+    skippedCount,
+    passed: haltReason === undefined && results.length > 0 && results.every((r) => r.passed),
+    results,
+  }
+}
+
+/**
+ * Unified orchestration test suite runner supporting both local `'dry-run'` simulation and
+ * guarded `'live'` EnterpriseOne execution.
+ */
+export async function runOrchestrationTestSuite(
+  options: RunOrchestrationTestSuiteOptions,
+): Promise<TestSuiteRunReport> {
+  if (options.mode === 'dry-run') {
+    const results = runTestSuiteDryRun(options.doc, options.cases)
+    return {
+      mode: 'dry-run',
+      blocked: false,
+      haltedOnUncertainOutcome: false,
+      executedCount: results.length,
+      skippedCount: 0,
+      passed: results.every((r) => r.passed),
+      results,
+    }
+  }
+  return runLiveSuiteGuarded(options.doc, options.cases, options.enterpriseOne, {
+    liveGuard: options.liveGuard,
+    resolvedComponents: options.resolvedComponents,
+  })
+}
+
+/**
+ * Runs test cases against a live EnterpriseOne AIS client under the unified execution preflight
+ * policy: blocks unconfirmed risky/unverified targets, rejects local-only `ruleOverrides`,
+ * deduplicates identical payloads, and halts immediately after any uncertain outcome.
+ */
+export async function runTestSuiteLive(
+  doc: OrchestrationDocument,
+  cases: readonly OrchestrationTestCase[],
+  enterpriseOne: EnterpriseOne,
+  options?: RunTestSuiteLiveOptions,
+): Promise<readonly TestCaseRunResult[]> {
+  const report = await runLiveSuiteGuarded(doc, cases, enterpriseOne, options)
+  return report.results
 }
 
 const SECRET_KEY_RE = /(?:token|password|secret|cookie|authorization|jasserver|hostname|host)/i

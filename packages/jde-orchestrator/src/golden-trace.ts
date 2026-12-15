@@ -1,8 +1,16 @@
 import { validateAndSimulateContract } from './contract-sim.ts'
 import type { OrchestrationDocument } from './graph-ir.ts'
 
-// Capture & replay Golden Traces with per-step latency profiling and recursive secret redaction
-// so captured execution fixtures can be committed safely to version control and CI.
+// Capture & replay Golden Traces with per-step latency profiling, explicit provenance
+// (`recorded` vs `synthetic`), and recursive secret redaction so captured execution fixtures
+// can be committed safely to version control and CI.
+
+/**
+ * Provenance classification distinguishing observed live recordings from local synthetic simulations.
+ *
+ * @public
+ */
+export type GoldenTraceProvenance = 'recorded' | 'synthetic'
 
 /**
  * Compact per-step timing projection keyed by `stepId`.
@@ -37,6 +45,7 @@ export interface GoldenTraceStepSpan {
  */
 export interface GoldenExecutionTrace {
   readonly schemaVersion: 1
+  readonly provenance: GoldenTraceProvenance
   readonly orchestrationName: string
   readonly omwObjectName: string
   readonly capturedAt: string
@@ -44,6 +53,7 @@ export interface GoldenExecutionTrace {
   readonly totalDurationMs: number
   readonly status: 'ok' | 'error'
   readonly payload: Readonly<Record<string, unknown>>
+  readonly observedResponse?: Readonly<Record<string, unknown>> | undefined
   readonly spans: readonly GoldenTraceStepSpan[]
 }
 
@@ -53,6 +63,8 @@ export interface GoldenExecutionTrace {
  * @public
  */
 export interface CaptureGoldenTraceOptions {
+  readonly provenance?: GoldenTraceProvenance | undefined
+  readonly observedResponse?: Readonly<Record<string, unknown>> | undefined
   readonly environment?: string | undefined
   readonly capturedAt?: string | undefined
   readonly ruleOverrides?: Readonly<Record<string, boolean>> | undefined
@@ -71,6 +83,14 @@ export type ParseGoldenTraceResult =
 
 const SENSITIVE_KEY_RE =
   /(password|passwd|secret|token|authorization|apikey|api_key|bearer|ssn|privatekey|private_key|credential)/i
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function hasNonEmptyRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  return isPlainRecord(value) && Object.keys(value).length > 0
+}
 
 function redactValue(value: unknown): unknown {
   if (Array.isArray(value)) {
@@ -97,6 +117,16 @@ export function sanitizeTracePayload(
   return redactValue(payload) as Readonly<Record<string, unknown>>
 }
 
+/**
+ * Returns `true` when `trace` is explicitly marked `'recorded'` and carries non-empty redacted
+ * observed response evidence.
+ *
+ * @public
+ */
+export function isRecordedGoldenTrace(trace: GoldenExecutionTrace): boolean {
+  return trace.provenance === 'recorded' && hasNonEmptyRecord(trace.observedResponse)
+}
+
 const DEFAULT_LATENCY_BY_TYPE: Readonly<Record<string, number>> = {
   DataRequest: 24,
   Rule: 6,
@@ -113,11 +143,61 @@ const DEFAULT_LATENCY_BY_TYPE: Readonly<Record<string, number>> = {
   Attachment: 110,
   CrossReference: 14,
   WhiteList: 9,
+  Pause: 5,
   Unknown: 30,
 }
 
+function resolveGoldenTraceProvenance(
+  options: CaptureGoldenTraceOptions | undefined,
+  hasEvidence: boolean,
+): GoldenTraceProvenance {
+  if (options?.provenance === 'recorded' && !hasEvidence) {
+    throw new Error(
+      'Cannot capture a recorded Golden Trace without non-empty observedResponse evidence. Supply an observed run response or explicitly set provenance: "synthetic".',
+    )
+  }
+  return options?.provenance ?? (hasEvidence ? 'recorded' : 'synthetic')
+}
+
+function buildGoldenTraceSpans(
+  traceSteps: ReturnType<typeof validateAndSimulateContract>['trace'],
+  options: CaptureGoldenTraceOptions | undefined,
+): { readonly spans: readonly GoldenTraceStepSpan[]; readonly totalDurationMs: number } {
+  const rawSpans = traceSteps.map((step) => {
+    const measured = options?.measuredStepMs?.[step.stepId]
+    const durationMs =
+      measured !== undefined && Number.isFinite(measured)
+        ? Math.max(1, Math.round(measured))
+        : (DEFAULT_LATENCY_BY_TYPE[step.stepType] ?? 30)
+    return {
+      stepId: step.stepId,
+      stepName: step.stepName,
+      stepType: step.stepType,
+      durationMs,
+      status: options?.failedStepId === step.stepId ? ('error' as const) : ('ok' as const),
+      resolvedInputs: sanitizeTracePayload(step.resolvedInputs),
+    }
+  })
+  const totalDurationMs = rawSpans.reduce((sum, s) => sum + s.durationMs, 0)
+  const spans: GoldenTraceStepSpan[] = rawSpans.map((s) => ({
+    ...s,
+    bottleneck:
+      totalDurationMs > 0 &&
+      (s.durationMs >= 400 || (rawSpans.length > 1 && s.durationMs / totalDurationMs >= 0.48)),
+  }))
+  return { spans, totalDurationMs }
+}
+
+function extractObservedEvidence(
+  options: CaptureGoldenTraceOptions | undefined,
+): Readonly<Record<string, unknown>> | undefined {
+  return hasNonEmptyRecord(options?.observedResponse) ? options?.observedResponse : undefined
+}
+
 /**
- * Captures a sanitized `GoldenExecutionTrace` with step-level latency spans and bottleneck flags.
+ * Captures a sanitized `GoldenExecutionTrace` with explicit `provenance` (`recorded` vs `synthetic`),
+ * step-level latency spans, and bottleneck flags. Rejects `'recorded'` captures that omit non-empty
+ * `observedResponse` evidence.
  *
  * @public
  */
@@ -126,43 +206,26 @@ export function captureGoldenTrace(
   payload: Readonly<Record<string, unknown>>,
   options?: CaptureGoldenTraceOptions,
 ): GoldenExecutionTrace {
+  const observed = extractObservedEvidence(options)
+  const provenance = resolveGoldenTraceProvenance(options, observed !== undefined)
   const sim = validateAndSimulateContract(doc, payload, options?.ruleOverrides ?? {})
-  const rawSpans = sim.trace.map((step) => {
-    const measured = options?.measuredStepMs?.[step.stepId]
-    const durationMs =
-      measured !== undefined && Number.isFinite(measured)
-        ? Math.max(1, Math.round(measured))
-        : (DEFAULT_LATENCY_BY_TYPE[step.stepType] ?? 30)
-    const isErr = options?.failedStepId === step.stepId
-    return {
-      stepId: step.stepId,
-      stepName: step.stepName,
-      stepType: step.stepType,
-      durationMs,
-      status: isErr ? ('error' as const) : ('ok' as const),
-      resolvedInputs: sanitizeTracePayload(step.resolvedInputs),
-    }
-  })
-
-  const totalDurationMs = rawSpans.reduce((sum, s) => sum + s.durationMs, 0)
-  const spans: GoldenTraceStepSpan[] = rawSpans.map((s) => ({
-    ...s,
-    bottleneck:
-      totalDurationMs > 0 &&
-      (s.durationMs >= 400 || (rawSpans.length > 1 && s.durationMs / totalDurationMs >= 0.48)),
-  }))
-
-  return {
+  const { spans, totalDurationMs } = buildGoldenTraceSpans(sim.trace, options)
+  const hasError = !sim.valid || spans.some((s) => s.status === 'error')
+  const base: GoldenExecutionTrace = {
     schemaVersion: 1,
+    provenance,
     orchestrationName: doc.name,
     omwObjectName: doc.omwObjectName,
     capturedAt: options?.capturedAt ?? new Date().toISOString(),
     environment: options?.environment ?? 'JDV920',
     totalDurationMs,
-    status: spans.some((s) => s.status === 'error') || !sim.valid ? 'error' : 'ok',
+    status: hasError ? 'error' : 'ok',
     payload: sanitizeTracePayload(sim.normalizedPayload),
     spans,
   }
+  return observed !== undefined
+    ? { ...base, observedResponse: sanitizeTracePayload(observed) }
+    : base
 }
 
 /**
@@ -198,6 +261,7 @@ export function serializeGoldenTraceJson(trace: GoldenExecutionTrace): string {
 
 /**
  * Parses and validates a JSON-serialized `GoldenExecutionTrace` (`schemaVersion: 1`).
+ * Rejects `'recorded'` fixtures that lack non-empty `observedResponse` evidence.
  *
  * @public
  */
@@ -205,17 +269,35 @@ export function parseGoldenTraceJson(rawJson: string): ParseGoldenTraceResult {
   try {
     const parsed: unknown = JSON.parse(rawJson)
     if (
-      parsed === null ||
-      typeof parsed !== 'object' ||
-      (parsed as Record<string, unknown>)['schemaVersion'] !== 1 ||
-      !Array.isArray((parsed as Record<string, unknown>)['spans'])
+      !isPlainRecord(parsed) ||
+      parsed['schemaVersion'] !== 1 ||
+      !Array.isArray(parsed['spans'])
     ) {
       return {
         ok: false,
         error: 'Invalid Golden Trace JSON (expected schemaVersion: 1 and spans[]).',
       }
     }
-    return { ok: true, trace: parsed as GoldenExecutionTrace }
+    const rawProv = parsed['provenance']
+    if (rawProv !== undefined && rawProv !== 'recorded' && rawProv !== 'synthetic') {
+      return {
+        ok: false,
+        error: 'Invalid Golden Trace provenance (expected "recorded" or "synthetic").',
+      }
+    }
+    const provenance: GoldenTraceProvenance = rawProv ?? 'synthetic'
+    if (provenance === 'recorded' && !hasNonEmptyRecord(parsed['observedResponse'])) {
+      return {
+        ok: false,
+        error:
+          'Invalid recorded Golden Trace: provenance "recorded" requires a non-empty observedResponse object.',
+      }
+    }
+    const trace: GoldenExecutionTrace = {
+      ...(parsed as unknown as GoldenExecutionTrace),
+      provenance,
+    }
+    return { ok: true, trace }
   } catch (caught: unknown) {
     return { ok: false, error: caught instanceof Error ? caught.message : String(caught) }
   }

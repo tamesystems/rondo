@@ -2,9 +2,16 @@
 import { createRoot } from 'remix/component'
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
+import type { EnterpriseOne } from '@tamesystems/rondo-host'
 import type { StackSpec } from '@tamesystems/rondo-stacks/core'
 
-import { createOfflineStudioClient, OrchestratorStudio } from './index.ts'
+import {
+  createOfflineStudioClient,
+  createOfflineStudioWriteClient,
+  OrchestratorStudio,
+  type SanitizedGoldenFixture,
+  type StudioWriteClient,
+} from './index.ts'
 
 // happy-dom can't parse `@layer` rules Remix inserts for `css()`; styles aren't under test here.
 // oxlint-disable-next-line typescript/unbound-method -- re-bound below with .call(this)
@@ -38,6 +45,7 @@ describe('<OrchestratorStudio />', () => {
       r.dispose()
     }
     document.body.innerHTML = ''
+    globalThis.localStorage?.clear()
   })
 
   it('loads the offline Studio catalog, renders FlowCanvas + XState analysis, edits drafts, and traces Stack impact', async () => {
@@ -357,5 +365,257 @@ describe('<OrchestratorStudio />', () => {
       pendingDeps.shift()?.()
     }
     await flushMicrotasks()
+  })
+
+  it('guards Run Live Suite behind confirmation, blocks env mismatches, and exports real recorded golden fixtures only after a live run', async () => {
+    const invoke = vi.fn(async () => ({
+      jde__status: 'SUCCESS',
+      DocumentNumber: 'DOC-99812',
+      token: 'secret-live-token',
+    }))
+    const e1Matching: EnterpriseOne = {
+      user: { userId: 'DEV_TEST', environment: 'SANDBOX' },
+      client: { invoke },
+    }
+    const capturedFixtures: SanitizedGoldenFixture[] = []
+
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    roots.push(root)
+    root.render(
+      <OrchestratorStudio
+        studioClient={createOfflineStudioClient()}
+        enterpriseOne={e1Matching}
+        onCaptureGoldenFixture={(fixture) => capturedFixtures.push(fixture)}
+      />,
+    )
+    root.flush()
+    await flushMicrotasks()
+    root.flush()
+
+    // Switch to Test tab
+    clickButton(container, 'Test', 'tab')
+    await flushMicrotasks()
+    root.flush()
+
+    // 1. Export Golden Fixture BEFORE any live run refuses to report success
+    clickButton(container, 'Export Golden Fixture')
+    await flushMicrotasks()
+    root.flush()
+    expect(capturedFixtures.length).toBe(0)
+    expect(container.textContent).toContain(
+      'Run a live test first to record real response evidence',
+    )
+
+    // 2. Run Live Suite opens confirmation modal instead of firing AIS directly!
+    clickButton(container, 'Run Live Suite')
+    await flushMicrotasks()
+    root.flush()
+    expect(invoke).not.toHaveBeenCalled()
+    expect(container.querySelector('dialog')).not.toBeNull()
+    expect(container.textContent).toContain('Run Live Suite Now')
+    expect(container.textContent).toContain('ORCH_260101001')
+
+    // Cancel modal and verify AIS still wasn't invoked
+    clickButton(container, 'Cancel')
+    await flushMicrotasks()
+    root.flush()
+    expect(invoke).not.toHaveBeenCalled()
+
+    // 3. Single Run Live opens confirmation modal, confirms, invokes AIS with deployed name, and records real response
+    clickButton(container, 'Run Live on SANDBOX')
+    await flushMicrotasks()
+    root.flush()
+    expect(invoke).not.toHaveBeenCalled()
+    expect(container.textContent).toContain('Run Live Now')
+
+    clickButton(container, 'Run Live Now')
+    await flushMicrotasks()
+    await flushMicrotasks()
+    root.flush()
+    expect(invoke).toHaveBeenCalledTimes(1)
+    expect(invoke).toHaveBeenCalledWith('ORCH_InventoryTransfer', expect.any(Object))
+
+    // 4. Now Export Golden Fixture succeeds with the REAL recorded response (and redacts secrets!)
+    clickButton(container, 'Export Golden Fixture')
+    await flushMicrotasks()
+    root.flush()
+    expect(capturedFixtures.length).toBe(1)
+    expect(capturedFixtures[0]?.response).toEqual({
+      jde__status: 'SUCCESS',
+      DocumentNumber: 'DOC-99812',
+      token: '[REDACTED]',
+    })
+    expect(container.textContent).toContain('Exported sanitized golden fixture')
+  })
+
+  it('blocks live execution when catalog environment does not match EnterpriseOne execution environment', async () => {
+    const invoke = vi.fn(async () => ({ jde__status: 'SUCCESS' }))
+    const e1Prod: EnterpriseOne = {
+      user: { userId: 'PROD_USER', environment: 'JPD920' },
+      client: { invoke },
+    }
+
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    roots.push(root)
+    root.render(
+      <OrchestratorStudio studioClient={createOfflineStudioClient()} enterpriseOne={e1Prod} />,
+    )
+    root.flush()
+    await flushMicrotasks()
+    root.flush()
+
+    clickButton(container, 'Test', 'tab')
+    await flushMicrotasks()
+    root.flush()
+
+    clickButton(container, 'Run Live Suite')
+    await flushMicrotasks()
+    root.flush()
+    expect(invoke).not.toHaveBeenCalled()
+    expect(container.textContent).toContain('Live execution blocked by safety preflight')
+    expect(container.textContent).toContain('does not match execution environment')
+  })
+
+  it('preserves unsaved draft edits across Reserve UDO and sends native component metaData (without orchestrationSteps) on non-ORCH Save', async () => {
+    const baseRead = createOfflineStudioClient()
+    const cleanReadClient = {
+      ...baseRead,
+      async getSingleUdo(
+        udoType: Parameters<typeof baseRead.getSingleUdo>[0],
+        omwObjectName: string,
+      ) {
+        const res = await baseRead.getSingleUdo(udoType, omwObjectName)
+        if (udoType === 'SREQ') {
+          const cleanMeta = { ...res.metaData }
+          delete cleanMeta['orchestrationSteps']
+          delete cleanMeta['inputTypes']
+          delete cleanMeta['outputs']
+          return { ...res, metaData: cleanMeta }
+        }
+        return res
+      },
+    }
+    const baseWrite = createOfflineStudioWriteClient()
+    const saveCalls: Array<{
+      udoType: string
+      metaData: Readonly<Record<string, unknown>> | undefined
+      tokenProjectName: string | undefined
+    }> = []
+    const spyWriteClient: StudioWriteClient = {
+      ...baseWrite,
+      async saveUdo(udoType, doc, subType, options) {
+        saveCalls.push({
+          udoType,
+          metaData: options?.metaData,
+          tokenProjectName: options?.tokenProjectName,
+        })
+        return baseWrite.saveUdo(udoType, doc, subType, options)
+      },
+    }
+
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    roots.push(root)
+    root.render(
+      <OrchestratorStudio studioClient={cleanReadClient} studioWriteClient={spyWriteClient} />,
+    )
+    root.flush()
+    await flushMicrotasks()
+    root.flush()
+
+    // 1. Add an unsaved local step to the orchestration, then Reserve UDO -> draft edit MUST survive!
+    clickButton(container, 'Add Step')
+    await flushMicrotasks()
+    clickButton(container, '+ Report')
+    await flushMicrotasks()
+    root.flush()
+    expect(container.textContent).toContain('1 Local Change(s)')
+    expect(container.textContent).toContain('New Report Step')
+
+    clickButton(container, 'Lifecycle & OMW')
+    await flushMicrotasks()
+    root.flush()
+    clickButton(container, 'Reserve UDO')
+    await flushMicrotasks()
+    await flushMicrotasks()
+    root.flush()
+    expect(container.textContent).toContain('Reserved')
+
+    clickButton(container, 'Close')
+    await flushMicrotasks()
+    root.flush()
+    // Unsaved draft step and local-change badge MUST still be present after Reserve!
+    expect(container.textContent).toContain('1 Local Change(s)')
+    expect(container.textContent).toContain('New Report Step')
+
+    // 2. Switch to Data Requests (non-ORCH), open Lifecycle & OMW, and Save to Studio
+    const select = container.querySelector<HTMLSelectElement>('#orch-component-type')
+    expect(select).not.toBeNull()
+    if (select) {
+      select.value = 'data_request'
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+    }
+    await flushMicrotasks()
+    await flushMicrotasks()
+    root.flush()
+    expect(container.textContent).toContain('Data Request Configuration')
+
+    clickButton(container, 'Lifecycle & OMW')
+    await flushMicrotasks()
+    root.flush()
+    clickButton(container, 'Save to Studio')
+    await flushMicrotasks()
+    await flushMicrotasks()
+    root.flush()
+
+    expect(saveCalls.length).toBe(1)
+    expect(saveCalls[0]?.udoType).toBe('SREQ')
+    expect(saveCalls[0]?.metaData).toBeDefined()
+    expect(saveCalls[0]?.metaData).toHaveProperty('targetName', 'F41021')
+    expect(saveCalls[0]?.metaData).not.toHaveProperty('orchestrationSteps')
+    expect(saveCalls[0]?.metaData).not.toHaveProperty('inputTypes')
+    expect(saveCalls[0]?.metaData).not.toHaveProperty('outputs')
+    expect(saveCalls[0]?.tokenProjectName).toContain('PRJ_')
+  })
+
+  it('gates unsupported non-ORCH families in read-only inspection mode with write controls disabled', async () => {
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    roots.push(root)
+    root.render(<OrchestratorStudio studioClient={createOfflineStudioClient()} />)
+    root.flush()
+    await flushMicrotasks()
+    root.flush()
+
+    const select = container.querySelector<HTMLSelectElement>('#orch-component-type')
+    expect(select).not.toBeNull()
+    if (select) {
+      select.value = 'schedule'
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+    }
+    await flushMicrotasks()
+    await flushMicrotasks()
+    root.flush()
+
+    expect(container.textContent).toContain('read-only inspection mode')
+    clickButton(container, 'Lifecycle & OMW')
+    await flushMicrotasks()
+    root.flush()
+    expect(container.textContent).toContain('Read-only UDO family')
+
+    const saveBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
+      b.textContent?.includes('Save to Studio'),
+    )
+    const reserveBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(
+      (b) => b.textContent?.includes('Reserve UDO'),
+    )
+    expect(saveBtn?.disabled).toBe(true)
+    expect(reserveBtn?.disabled).toBe(true)
   })
 })

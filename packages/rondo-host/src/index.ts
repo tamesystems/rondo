@@ -175,10 +175,12 @@ export {
   SERVICE_VERSION_3,
   parseCapabilitiesResponse,
   parseDiscoverResponse,
+  resolveDiscoveredOrchestration,
   type AISCapabilities,
   type DiscoveredInput,
   type DiscoveredInputFormat,
   type DiscoveredOrchestration,
+  type DiscoveredOrchestrationLookupResult,
   type DiscoveredOutput,
 } from '@tamesystems/jde-ais/discover'
 export {

@@ -14,6 +14,8 @@ import {
   parseOrchestrationMetadata,
   previewUdoImportDiff,
   reconcileAmbiguousStudioWrite,
+  rehydrateUdoFromGitFiles,
+  serializeUdoToGitFiles,
   StudioConflictError,
   traceOrchestrationImpact,
 } from './core.ts'
@@ -229,5 +231,45 @@ describe('Orchestrator Studio Phase O-3: guarded writes, conflict/reconciliation
     expect(published.lifecycle).toBe('pendingApproval')
     const notes = await writeClient.getNotes('ORCH', existingShared.omwObjectName)
     expect(notes[0]?.text).toContain('Ready for PY')
+  })
+
+  it('rehydrates companion .groovy edits into native serviceRequestSteps[0].groovyMethod without root scriptBody contamination', () => {
+    const nativeGroovyMeta: Record<string, unknown> = {
+      name: 'SREQ_NativeGroovy',
+      shortDesc: 'Native 9.2.26.2 Groovy Custom Request',
+      serviceRequestSteps: [
+        {
+          type: 'customServiceRequest',
+          scriptLanguage: 'groovy',
+          groovyMethod: 'return [status: "OLD"]',
+        },
+      ],
+    }
+    const files = serializeUdoToGitFiles('custom_request', {
+      omwObjectName: 'SREQ_2612150099',
+      name: 'SREQ_NativeGroovy',
+      description: 'Native 9.2.26.2 Groovy Custom Request',
+      udoType: 'SREQ',
+      udoSubtype: 'CUSTOM',
+      productCode: '55',
+      lifecycle: 'personal',
+      metaData: nativeGroovyMeta,
+      rawEnvelope: {},
+    })
+    const udoJson = files.find((f) => f.path.endsWith('.udo.json'))
+    const groovyFile = files.find((f) => f.path.endsWith('.groovy'))
+    expect(udoJson).toBeDefined()
+    expect(groovyFile?.content).toContain('return [status: "OLD"]')
+
+    const rehydrated = rehydrateUdoFromGitFiles(
+      udoJson?.content ?? '{}',
+      'return [status: "UPDATED"]\r\n',
+    )
+    expect('scriptBody' in rehydrated.udo.metaData).toBe(false)
+    const steps = rehydrated.udo.metaData['serviceRequestSteps'] as readonly Record<
+      string,
+      unknown
+    >[]
+    expect(steps[0]?.['groovyMethod']).toBe('return [status: "UPDATED"]')
   })
 })

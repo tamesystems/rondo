@@ -1,4 +1,5 @@
 import {
+  parseOrchestrationMetadata,
   walkOrchestrationSteps,
   type OrchestrationDocument,
   type OrchestrationStepNode,
@@ -7,6 +8,7 @@ import type { StackOrchestrationUsage } from './impact.ts'
 import type { StudioReadClient } from './studio-client.ts'
 import type {
   StudioComponentId,
+  StudioUdoType,
   UdoCatalogItem,
   UdoDependencyRef,
   UdoLifecycleState,
@@ -17,10 +19,46 @@ import type {
 
 export type OrchestrationRiskProfile = 'read-only' | 'mutates-jde' | 'external-io'
 
+/**
+ * Full execution risk level including fail-closed `'unknown-unverified'` for unresolved, missing,
+ * malformed, or cyclic dependency graphs. Legacy `OrchestrationRiskProfile` consumers map
+ * `'unknown-unverified'` conservatively to `'mutates-jde'` so confirmation is never bypassed.
+ */
+export type ExecutionRiskLevel = OrchestrationRiskProfile | 'unknown-unverified'
+
+export interface ExecutionRiskAssessment {
+  readonly riskProfile: OrchestrationRiskProfile
+  readonly riskLevel: ExecutionRiskLevel
+  readonly requiresConfirmation: boolean
+  readonly hasUnresolvedDependencies: boolean
+  readonly riskReason: string
+  readonly findings: readonly string[]
+  readonly unresolvedRefs: readonly string[]
+  readonly hasCycle: boolean
+}
+
+export type ResolvedComponentLookup = ReadonlyMap<string, Readonly<Record<string, unknown>>>
+
+export interface ClassifyExecutionRiskOptions {
+  readonly resolvedComponents?: ResolvedComponentLookup | undefined
+  readonly componentId?: StudioComponentId | undefined
+}
+
+export interface ResolveExecutionRiskAsyncOptions {
+  readonly client: StudioReadClient
+  readonly componentId?: StudioComponentId | undefined
+  readonly initialResolved?: ResolvedComponentLookup | undefined
+  readonly maxDepth?: number | undefined
+}
+
 export interface OrchestrationNarrativeSummary {
   readonly headline: string
   readonly riskProfile: OrchestrationRiskProfile
+  readonly riskLevel: ExecutionRiskLevel
+  readonly requiresConfirmation: boolean
   readonly riskReason: string
+  readonly unresolvedRefs: readonly string[]
+  readonly hasCycle: boolean
   readonly plainSteps: readonly string[]
   readonly blastRadius: string
 }
@@ -63,92 +101,841 @@ export interface FacetedCatalogResult {
   readonly lifecycleCounts: Readonly<Record<CatalogLifecycleFilter, number>>
 }
 
-function lexNodeMutatesJde(rec: Record<string, unknown>): boolean {
-  const stmtKind = rec['kind'] ?? rec['type']
-  if (stmtKind === 'bsfn') {
-    return true
+const EXTERNAL_RAW_KEYS = [
+  'connection',
+  'endpoint',
+  'script',
+  'groovy',
+  'groovyScript',
+  'scriptBody',
+  'groovyMethod',
+  'connectionName',
+  'endpointPath',
+] as const
+const MUTATION_STRING_KEYS = ['formName', 'reportName', 'appOID'] as const
+const MUTATION_ARRAY_KEYS = ['formActions', 'formRequests', 'applicationStack'] as const
+
+const READ_ONLY_BLOB_OPS = new Set(['SELECT', 'READ', 'GET', 'LIST', 'FETCH', 'DOWNLOAD'])
+const READ_ONLY_ATTACHMENT_ACTIONS = new Set([
+  'LIST',
+  'GET',
+  'DOWNLOAD',
+  'TEXT_GET',
+  'GET_TEXT',
+  'LIST_ATTACHMENTS',
+  'GET_ATTACHMENT',
+  'VIEW',
+])
+const READ_ONLY_DATA_SERVICE_TYPES = new Set([
+  'BROWSE',
+  'AGGREGATION',
+  'COUNT',
+  'SELECT',
+  'QUERY',
+  'DATABROWSE',
+])
+const LEX_WRITE_OPS_UPPER = new Set([
+  'INSERT',
+  'UPDATE',
+  'DELETE',
+  'UPSERT',
+  'UPDATEALL',
+  'DELETEALL',
+])
+const LEX_MUTATION_STMT_TYPES = new Set([
+  'bsfn',
+  'businessfunction',
+  'business_function',
+  'formrequest',
+  'form_request',
+  'report',
+  'ube',
+  'workflow',
+])
+const LEX_EXTERNAL_STMT_TYPES = new Set(['connector', 'custom', 'rest'])
+const LEX_NOTIFICATION_STMT_TYPES = new Set(['notification', 'message'])
+const LEX_UNVERIFIED_CALL_TYPES = new Set(['orchestration', 'logicextension', 'lex'])
+const STEP_REQUIRES_RESOLUTION = new Set<OrchestrationStepNode['type']>([
+  'ServiceRequest',
+  'Attachment',
+  'Orchestration',
+  'LogicExtension',
+  'Unknown',
+])
+
+interface MutableRiskAccumulator {
+  external: boolean
+  mutation: boolean
+  notification: boolean
+  unverified: boolean
+  hasCycle: boolean
+  readonly findings: Set<string>
+  readonly unresolvedRefs: Set<string>
+}
+
+function createRiskAccumulator(): MutableRiskAccumulator {
+  return {
+    external: false,
+    mutation: false,
+    notification: false,
+    unverified: false,
+    hasCycle: false,
+    findings: new Set(),
+    unresolvedRefs: new Set(),
   }
-  const op = typeof rec['operation'] === 'string' ? rec['operation'] : ''
-  if (stmtKind === 'table_io' && LEX_WRITE_OPS.has(op)) {
-    return true
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function readNonEmptyString(
+  rec: Readonly<Record<string, unknown>>,
+  key: string,
+): string | undefined {
+  const val = rec[key]
+  if (typeof val !== 'string') {
+    return undefined
   }
-  const branches = [
+  const trimmed = val.trim()
+  return trimmed.length > 0 ? trimmed : undefined
+}
+
+function normalizeToken(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replaceAll(/[\s/-]+/g, '')
+}
+
+function classifyBlobTableDetails(
+  details: Readonly<Record<string, unknown>>,
+  label: string,
+  acc: MutableRiskAccumulator,
+): void {
+  const rawOp = readNonEmptyString(details, 'crudOp')
+  if (rawOp === undefined) {
+    acc.mutation = true
+    acc.unverified = true
+    acc.findings.add(`BLOB table step in ${label} omits crudOp and cannot be verified read-only.`)
+    return
+  }
+  const normalized = rawOp.toUpperCase()
+  if (!READ_ONLY_BLOB_OPS.has(normalized)) {
+    acc.mutation = true
+    acc.findings.add(`BLOB table CRUD operation "${normalized}" in ${label} mutates JDE data.`)
+  }
+}
+
+function classifyAttachmentAction(
+  rec: Readonly<Record<string, unknown>>,
+  label: string,
+  acc: MutableRiskAccumulator,
+): void {
+  const rawAction =
+    readNonEmptyString(rec, 'action') ??
+    readNonEmptyString(rec, 'attachmentAction') ??
+    readNonEmptyString(rec, 'mediaObjectAction') ??
+    readNonEmptyString(rec, 'moAction')
+  if (rawAction === undefined) {
+    acc.unverified = true
+    acc.findings.add(`Attachment step in ${label} has no explicit read-only action.`)
+    return
+  }
+  const normalized = rawAction.toUpperCase()
+  if (!READ_ONLY_ATTACHMENT_ACTIONS.has(normalized)) {
+    acc.mutation = true
+    acc.findings.add(`Attachment action "${normalized}" in ${label} modifies JDE media objects.`)
+  }
+}
+
+function classifyDataRequestStep(
+  dataReq: Readonly<Record<string, unknown>>,
+  label: string,
+  acc: MutableRiskAccumulator,
+): void {
+  const svcType = readNonEmptyString(dataReq, 'dataServiceType')
+  if (svcType !== undefined && !READ_ONLY_DATA_SERVICE_TYPES.has(svcType.toUpperCase())) {
+    acc.mutation = true
+    acc.findings.add(`Data Request in ${label} uses non-query dataServiceType "${svcType}".`)
+  }
+  if (Array.isArray(dataReq['formActions']) && dataReq['formActions'].length > 0) {
+    acc.mutation = true
+    acc.findings.add(`Data Request in ${label} contains formActions that can mutate JDE state.`)
+  }
+}
+
+function isAttachmentServiceStep(
+  step: Readonly<Record<string, unknown>>,
+  normalizedType: string,
+): boolean {
+  return (
+    normalizedType === 'attachments' ||
+    normalizedType === 'attachment' ||
+    normalizedType === 'mediaobject' ||
+    readNonEmptyString(step, 'moStructure') !== undefined ||
+    readNonEmptyString(step, 'attachmentAction') !== undefined ||
+    readNonEmptyString(step, 'mediaObjectAction') !== undefined
+  )
+}
+
+function isExternalServiceStep(
+  step: Readonly<Record<string, unknown>>,
+  normalizedType: string,
+): string | undefined {
+  if (isPlainRecord(step['connectorRequest']) || normalizedType === 'connector') {
+    return 'Connector service step invokes an external system.'
+  }
+  if (isPlainRecord(step['messageRequest']) || normalizedType === 'message') {
+    return 'Message service step sends external email or Work Center messages.'
+  }
+  if (
+    readNonEmptyString(step, 'groovyMethod') !== undefined ||
+    isPlainRecord(step['customServiceRequest']) ||
+    normalizedType === 'custom'
+  ) {
+    return 'Custom service step executes Groovy/Java code.'
+  }
+  return undefined
+}
+
+function isReportServiceStep(
+  step: Readonly<Record<string, unknown>>,
+  normalizedType: string,
+): boolean {
+  const batch = isPlainRecord(step['batch']) ? step['batch'] : undefined
+  return (
+    isPlainRecord(step['launchUBERequest']) ||
+    (batch !== undefined && isPlainRecord(batch['launchUBERequest'])) ||
+    normalizedType === 'report'
+  )
+}
+
+function isFormServiceStep(
+  step: Readonly<Record<string, unknown>>,
+  normalizedType: string,
+): boolean {
+  return (
+    Array.isArray(step['formActions']) ||
+    readNonEmptyString(step, 'appOID') !== undefined ||
+    normalizedType === 'formrequest' ||
+    normalizedType === 'form_request'
+  )
+}
+
+function isBsfnServiceStep(step: Readonly<Record<string, unknown>>): boolean {
+  return (
+    (readNonEmptyString(step, 'objectName') !== undefined &&
+      readNonEmptyString(step, 'functionName') !== undefined) ||
+    Array.isArray(step['bsfnInputs'])
+  )
+}
+
+function isMutatingServiceStep(
+  step: Readonly<Record<string, unknown>>,
+  normalizedType: string,
+): string | undefined {
+  if (isReportServiceStep(step, normalizedType)) {
+    return 'Report service step submits an EnterpriseOne UBE batch job.'
+  }
+  if (isFormServiceStep(step, normalizedType)) {
+    return 'Form Request service step can execute EnterpriseOne form actions and mutations.'
+  }
+  if (isBsfnServiceStep(step)) {
+    return 'Business Function (BSFN) service step can mutate EnterpriseOne records.'
+  }
+  return undefined
+}
+
+function classifyServiceRequestStep(
+  step: Readonly<Record<string, unknown>>,
+  label: string,
+  acc: MutableRiskAccumulator,
+): void {
+  const normalizedType = normalizeToken(readNonEmptyString(step, 'type') ?? '')
+  if (isPlainRecord(step['blobTableDetails'])) {
+    classifyBlobTableDetails(step['blobTableDetails'], label, acc)
+    return
+  }
+  if (step['blobTable'] === true) {
+    acc.unverified = true
+    acc.findings.add(`BLOB table step in ${label} is missing blobTableDetails.`)
+    return
+  }
+  const externalFinding = isExternalServiceStep(step, normalizedType)
+  if (externalFinding !== undefined) {
+    acc.external = true
+    acc.findings.add(`${label}: ${externalFinding}`)
+    return
+  }
+  const mutationFinding = isMutatingServiceStep(step, normalizedType)
+  if (mutationFinding !== undefined) {
+    acc.mutation = true
+    acc.findings.add(`${label}: ${mutationFinding}`)
+    return
+  }
+  if (isAttachmentServiceStep(step, normalizedType)) {
+    classifyAttachmentAction(step, label, acc)
+    return
+  }
+  if (isPlainRecord(step['dataRequest'])) {
+    classifyDataRequestStep(step['dataRequest'], label, acc)
+    return
+  }
+  if (
+    isPlainRecord(step['watchlistRequest']) ||
+    normalizedType === 'watchlist' ||
+    normalizedType === 'watchlists'
+  ) {
+    return
+  }
+  acc.unverified = true
+  acc.findings.add(`Unrecognized serviceRequestStep in ${label} cannot be verified read-only.`)
+}
+
+function collectNestedLexBranches(rec: Readonly<Record<string, unknown>>): readonly unknown[] {
+  const out: unknown[] = [
     rec['thenStatements'],
     rec['elseStatements'],
     rec['bodyStatements'],
     rec['body'],
+    rec['statements'],
   ]
-  return branches.some((branch) => lexStatementsMutateJde(branch))
+  const params = isPlainRecord(rec['parameters']) ? rec['parameters'] : undefined
+  if (params === undefined) {
+    return out
+  }
+  out.push(params['statements'])
+  if (isPlainRecord(params['if'])) {
+    out.push(params['if']['statements'])
+  }
+  if (isPlainRecord(params['else'])) {
+    out.push(params['else']['statements'])
+  }
+  for (const key of ['elseif', 'cases'] as const) {
+    const list = params[key]
+    if (!Array.isArray(list)) {
+      continue
+    }
+    for (const entry of list) {
+      if (!isPlainRecord(entry)) {
+        continue
+      }
+      out.push(entry['statements'])
+      if (isPlainRecord(entry['parameters'])) {
+        out.push(entry['parameters']['statements'])
+      }
+    }
+  }
+  return out
 }
 
-function lexStatementsMutateJde(rawStatements: unknown): boolean {
-  if (!Array.isArray(rawStatements)) {
-    return false
+function classifyLexTableIo(
+  rec: Readonly<Record<string, unknown>>,
+  label: string,
+  acc: MutableRiskAccumulator,
+): void {
+  const params = isPlainRecord(rec['parameters']) ? rec['parameters'] : undefined
+  const rawOp =
+    readNonEmptyString(rec, 'operation') ??
+    (params !== undefined ? readNonEmptyString(params, 'operation') : undefined)
+  if (rawOp === undefined) {
+    acc.unverified = true
+    acc.findings.add(`Logic Extension ${label} has Table I/O statement with missing operation.`)
+  } else if (LEX_WRITE_OPS_UPPER.has(rawOp.toUpperCase())) {
+    acc.mutation = true
+    acc.findings.add(`Logic Extension ${label} performs Table I/O "${rawOp}".`)
   }
-  return rawStatements.some(
-    (raw) =>
-      typeof raw === 'object' && raw !== null && lexNodeMutatesJde(raw as Record<string, unknown>),
+}
+
+function classifyLexStatementKind(
+  rec: Readonly<Record<string, unknown>>,
+  label: string,
+  acc: MutableRiskAccumulator,
+): void {
+  const rawKind = readNonEmptyString(rec, 'kind') ?? readNonEmptyString(rec, 'type') ?? ''
+  const kind = normalizeToken(rawKind)
+  if (LEX_EXTERNAL_STMT_TYPES.has(kind)) {
+    acc.external = true
+    acc.findings.add(`Logic Extension ${label} invokes "${rawKind}" external operation.`)
+  } else if (LEX_NOTIFICATION_STMT_TYPES.has(kind)) {
+    acc.notification = true
+    acc.findings.add(`Logic Extension ${label} sends a "${rawKind}" notification/message.`)
+  } else if (LEX_MUTATION_STMT_TYPES.has(kind)) {
+    acc.mutation = true
+    acc.findings.add(`Logic Extension ${label} invokes mutating statement "${rawKind}".`)
+  } else if (LEX_UNVERIFIED_CALL_TYPES.has(kind)) {
+    acc.unverified = true
+    acc.findings.add(`Logic Extension ${label} calls nested "${rawKind}" with unverified effects.`)
+  } else if (kind === 'tableio' || kind === 'table_io') {
+    classifyLexTableIo(rec, label, acc)
+  }
+}
+
+function classifyLexStatements(
+  rawStatements: unknown,
+  label: string,
+  acc: MutableRiskAccumulator,
+): void {
+  if (!Array.isArray(rawStatements)) {
+    return
+  }
+  for (const raw of rawStatements) {
+    if (!isPlainRecord(raw)) {
+      continue
+    }
+    classifyLexStatementKind(raw, label, acc)
+    for (const branch of collectNestedLexBranches(raw)) {
+      classifyLexStatements(branch, label, acc)
+    }
+  }
+}
+
+function classifyLexDefinition(
+  raw: Readonly<Record<string, unknown>>,
+  componentId: StudioComponentId | undefined,
+  label: string,
+  acc: MutableRiskAccumulator,
+): void {
+  const lexDefRaw = raw['lexDefinition']
+  let inspected = false
+  if (typeof lexDefRaw === 'string') {
+    inspected = true
+    try {
+      const parsed: unknown = JSON.parse(lexDefRaw)
+      if (!isPlainRecord(parsed)) {
+        acc.unverified = true
+        acc.findings.add(`Logic Extension ${label} lexDefinition is not a JSON object.`)
+      } else {
+        classifyLexStatements(parsed['statements'], label, acc)
+      }
+    } catch {
+      acc.unverified = true
+      acc.findings.add(`Logic Extension ${label} has malformed lexDefinition JSON.`)
+    }
+  } else if (isPlainRecord(lexDefRaw)) {
+    inspected = true
+    classifyLexStatements(lexDefRaw['statements'], label, acc)
+  }
+  if (Array.isArray(raw['statements'])) {
+    inspected = true
+    classifyLexStatements(raw['statements'], label, acc)
+  }
+  if (componentId === 'logic_extension' && !inspected) {
+    acc.unverified = true
+    acc.findings.add(`Logic Extension ${label} contains neither lexDefinition nor statements.`)
+  }
+}
+
+function isNotificationPayload(
+  raw: Readonly<Record<string, unknown>>,
+  componentId: StudioComponentId | undefined,
+): boolean {
+  return (
+    componentId === 'notification' ||
+    readNonEmptyString(raw, 'messageSubject') !== undefined ||
+    readNonEmptyString(raw, 'messageBody') !== undefined ||
+    (readNonEmptyString(raw, 'subject') !== undefined &&
+      readNonEmptyString(raw, 'body') !== undefined)
   )
 }
 
-const EXTERNAL_RAW_KEYS = ['connection', 'endpoint', 'script', 'groovy'] as const
-const MUTATION_STRING_KEYS = ['formName', 'reportName'] as const
-const MUTATION_ARRAY_KEYS = ['formActions', 'formRequests', 'applicationStack'] as const
+function classifyComponentByIdAndFlatKeys(
+  raw: Readonly<Record<string, unknown>>,
+  componentId: StudioComponentId | undefined,
+  label: string,
+  acc: MutableRiskAccumulator,
+): void {
+  if (
+    componentId === 'connector' ||
+    componentId === 'custom_request' ||
+    componentId === 'message'
+  ) {
+    acc.external = true
+    acc.findings.add(`${label} (${componentId}) performs external I/O or custom script execution.`)
+  }
+  if (componentId === 'form_request' || componentId === 'report' || componentId === 'workflow') {
+    acc.mutation = true
+    acc.findings.add(`${label} (${componentId}) can mutate EnterpriseOne state.`)
+  }
+  if (isNotificationPayload(raw, componentId)) {
+    acc.notification = true
+    acc.findings.add(`${label} dispatches EnterpriseOne notifications.`)
+  }
+  if (EXTERNAL_RAW_KEYS.some((key) => readNonEmptyString(raw, key) !== undefined)) {
+    acc.external = true
+    acc.findings.add(`${label} declares external connection or script metadata.`)
+  }
+  const hasMutationFlatKey =
+    MUTATION_STRING_KEYS.some((key) => readNonEmptyString(raw, key) !== undefined) ||
+    MUTATION_ARRAY_KEYS.some((key) => Array.isArray(raw[key]) && raw[key].length > 0)
+  if (hasMutationFlatKey) {
+    acc.mutation = true
+    acc.findings.add(`${label} declares EnterpriseOne form or report execution metadata.`)
+  }
+}
 
 function classifyComponentRisk(
   raw: Readonly<Record<string, unknown>>,
-  componentId?: StudioComponentId,
-): { readonly external: boolean; readonly mutation: boolean } {
-  const external =
-    componentId === 'connector' ||
-    componentId === 'custom_request' ||
-    EXTERNAL_RAW_KEYS.some((key) => typeof raw[key] === 'string')
-  const mutation =
-    componentId === 'form_request' ||
-    componentId === 'report' ||
-    MUTATION_STRING_KEYS.some((key) => typeof raw[key] === 'string') ||
-    MUTATION_ARRAY_KEYS.some((key) => Array.isArray(raw[key])) ||
-    lexStatementsMutateJde(raw['statements'])
-  return { external, mutation }
-}
-
-function classifyDocumentRisk(
-  doc: OrchestrationDocument,
-  componentId?: StudioComponentId,
-): {
-  readonly riskProfile: OrchestrationRiskProfile
-  readonly riskReason: string
-} {
-  let hasExternal = false
-  let hasMutation = false
-  walkOrchestrationSteps(doc.steps, (step) => {
-    if (step.type === 'Connector' || step.type === 'Custom') {
-      hasExternal = true
-    } else if (step.type === 'FormRequest' || step.type === 'Report') {
-      hasMutation = true
+  componentId: StudioComponentId | undefined,
+  label: string,
+  acc: MutableRiskAccumulator,
+): void {
+  classifyComponentByIdAndFlatKeys(raw, componentId, label, acc)
+  if (Array.isArray(raw['serviceRequestSteps'])) {
+    const steps = raw['serviceRequestSteps']
+    if (steps.length === 0 && componentId === 'attachment_request') {
+      acc.unverified = true
+      acc.findings.add(`Attachment component ${label} has no serviceRequestSteps to verify.`)
     }
-  })
-  const comp = classifyComponentRisk(doc.rawSnapshot, componentId)
-  hasExternal = hasExternal || comp.external
-  hasMutation = hasMutation || comp.mutation
-
-  if (hasExternal) {
-    return {
-      riskProfile: 'external-io',
-      riskReason: 'Invokes external Connector or Groovy/Java custom code.',
+    for (const rawStep of steps) {
+      if (isPlainRecord(rawStep)) {
+        classifyServiceRequestStep(rawStep, label, acc)
+      }
+    }
+  } else if (componentId === 'attachment_request') {
+    if (isPlainRecord(raw['blobTableDetails'])) {
+      classifyBlobTableDetails(raw['blobTableDetails'], label, acc)
+    } else {
+      classifyAttachmentAction(raw, label, acc)
     }
   }
-  if (hasMutation) {
+  if (
+    componentId === 'logic_extension' ||
+    raw['lexDefinition'] !== undefined ||
+    Array.isArray(raw['statements'])
+  ) {
+    classifyLexDefinition(raw, componentId, label, acc)
+  }
+}
+
+function resolveStepRefId(step: OrchestrationStepNode): string | undefined {
+  const fromUdo = step.udoName?.trim()
+  if (fromUdo) {
+    return fromUdo
+  }
+  return readNonEmptyString(step.extra, 'omwObjectName')
+}
+
+const STEP_TO_COMPONENT_ID: Readonly<
+  Partial<Record<OrchestrationStepNode['type'], StudioComponentId>>
+> = {
+  FormRequest: 'form_request',
+  DataRequest: 'data_request',
+  Connector: 'connector',
+  Custom: 'custom_request',
+  Report: 'report',
+  Message: 'message',
+  Rule: 'rule',
+  Orchestration: 'orchestration',
+  Notification: 'notification',
+  LogicExtension: 'logic_extension',
+  Watchlist: 'watchlist_request',
+  Attachment: 'attachment_request',
+  CrossReference: 'cross_reference',
+  WhiteList: 'whitelist',
+}
+
+const STEP_TO_UDO_TYPE: Readonly<Partial<Record<OrchestrationStepNode['type'], StudioUdoType>>> = {
+  ServiceRequest: 'SREQ',
+  FormRequest: 'SREQ',
+  DataRequest: 'SREQ',
+  Connector: 'SREQ',
+  Custom: 'SREQ',
+  Report: 'SREQ',
+  Message: 'SREQ',
+  Watchlist: 'SREQ',
+  Attachment: 'SREQ',
+  Rule: 'RULE',
+  Orchestration: 'ORCH',
+  Notification: 'NTF',
+  LogicExtension: 'LEX',
+  CrossReference: 'XREF',
+  WhiteList: 'WLST',
+}
+
+interface RiskWalkContext {
+  readonly resolvedComponents?: ResolvedComponentLookup | undefined
+  readonly activeStack: Set<string>
+  readonly acc: MutableRiskAccumulator
+}
+
+function applyDirectStepRisk(step: OrchestrationStepNode, acc: MutableRiskAccumulator): void {
+  if (step.type === 'Connector' || step.type === 'Custom' || step.type === 'Message') {
+    acc.external = true
+    acc.findings.add(`Step "${step.name}" (${step.type}) performs external I/O or custom code.`)
+  } else if (step.type === 'FormRequest' || step.type === 'Report') {
+    acc.mutation = true
+    acc.findings.add(`Step "${step.name}" (${step.type}) mutates EnterpriseOne records.`)
+  } else if (step.type === 'Notification') {
+    acc.notification = true
+    acc.findings.add(`Step "${step.name}" sends an EnterpriseOne Notification.`)
+  }
+}
+
+function inspectReferencedComponent(
+  step: OrchestrationStepNode,
+  refId: string,
+  ctx: RiskWalkContext,
+): void {
+  if (ctx.activeStack.has(refId)) {
+    ctx.acc.hasCycle = true
+    ctx.acc.unverified = true
+    ctx.acc.findings.add(`Cyclic orchestration dependency detected at "${refId}".`)
+    return
+  }
+  const childMeta = ctx.resolvedComponents?.get(refId)
+  if (childMeta === undefined) {
+    if (STEP_REQUIRES_RESOLUTION.has(step.type)) {
+      ctx.acc.unresolvedRefs.add(refId)
+      ctx.acc.unverified = true
+      ctx.acc.findings.add(
+        `Unresolved ${step.type} dependency "${refId}" in step "${step.name}" requires confirmation.`,
+      )
+    }
+    return
+  }
+  ctx.activeStack.add(refId)
+  classifyComponentRisk(childMeta, STEP_TO_COMPONENT_ID[step.type], refId, ctx.acc)
+  if (Array.isArray(childMeta['orchestrationSteps'])) {
+    const childDoc = parseOrchestrationMetadata(childMeta, {
+      omwObjectName: refId,
+      name: readNonEmptyString(childMeta, 'name') ?? step.name,
+    })
+    walkRiskSteps(childDoc.steps, ctx)
+  }
+  ctx.activeStack.delete(refId)
+}
+
+function walkRiskSteps(steps: readonly OrchestrationStepNode[], ctx: RiskWalkContext): void {
+  for (const step of steps) {
+    applyDirectStepRisk(step, ctx.acc)
+    const refId = resolveStepRefId(step)
+    if (refId !== undefined) {
+      inspectReferencedComponent(step, refId, ctx)
+    } else if (STEP_REQUIRES_RESOLUTION.has(step.type)) {
+      const missingLabel = step.name || step.id
+      ctx.acc.unresolvedRefs.add(missingLabel)
+      ctx.acc.unverified = true
+      ctx.acc.findings.add(
+        `Step "${missingLabel}" (${step.type}) has no resolvable UDO reference and requires confirmation.`,
+      )
+    }
+    if (step.trueActions.length > 0) {
+      walkRiskSteps(step.trueActions, ctx)
+    }
+    if (step.falseActions.length > 0) {
+      walkRiskSteps(step.falseActions, ctx)
+    }
+  }
+}
+
+function buildRiskAssessment(acc: MutableRiskAccumulator): ExecutionRiskAssessment {
+  const unresolvedRefs = Array.from(acc.unresolvedRefs).sort()
+  const findings = Array.from(acc.findings)
+  const hasUnresolvedDependencies = unresolvedRefs.length > 0 || acc.unverified || acc.hasCycle
+
+  if (acc.external) {
+    return {
+      riskProfile: 'external-io',
+      riskLevel: 'external-io',
+      requiresConfirmation: true,
+      hasUnresolvedDependencies,
+      riskReason:
+        'Invokes external Connector, Message, or Groovy/Java custom code with side effects outside read-only queries.',
+      findings,
+      unresolvedRefs,
+      hasCycle: acc.hasCycle,
+    }
+  }
+  if (acc.mutation) {
     return {
       riskProfile: 'mutates-jde',
+      riskLevel: 'mutates-jde',
+      requiresConfirmation: true,
+      hasUnresolvedDependencies,
       riskReason:
-        'Submits EnterpriseOne Form Requests, UBE reports, or mutating Logic Extensions that can change JDE records.',
+        'Submits EnterpriseOne Form Requests, UBE reports, mutating attachments/BLOB writes, BSFNs, or mutating Logic Extensions.',
+      findings,
+      unresolvedRefs,
+      hasCycle: acc.hasCycle,
+    }
+  }
+  if (acc.notification) {
+    return {
+      riskProfile: 'external-io',
+      riskLevel: 'external-io',
+      requiresConfirmation: true,
+      hasUnresolvedDependencies,
+      riskReason: 'Dispatches EnterpriseOne notifications or alerts to subscribers.',
+      findings,
+      unresolvedRefs,
+      hasCycle: acc.hasCycle,
+    }
+  }
+  if (hasUnresolvedDependencies) {
+    const detail = acc.hasCycle
+      ? 'Cyclic orchestration dependency prevented full safety verification.'
+      : `Unresolved or unverified dependencies (${unresolvedRefs.join(', ') || 'unknown'}) require explicit confirmation before live execution.`
+    return {
+      riskProfile: 'mutates-jde',
+      riskLevel: 'unknown-unverified',
+      requiresConfirmation: true,
+      hasUnresolvedDependencies: true,
+      riskReason: detail,
+      findings,
+      unresolvedRefs,
+      hasCycle: acc.hasCycle,
     }
   }
   return {
     riskProfile: 'read-only',
-    riskReason: 'Contains only queries, rules, read-only logic extensions, or notifications.',
+    riskLevel: 'read-only',
+    requiresConfirmation: false,
+    hasUnresolvedDependencies: false,
+    riskReason:
+      'Verified read-only: contains only read-only queries, rules, or read-only logic extensions.',
+    findings,
+    unresolvedRefs: [],
+    hasCycle: false,
   }
+}
+
+function isOrchestrationDoc(
+  value: OrchestrationDocument | Readonly<Record<string, unknown>>,
+): value is OrchestrationDocument {
+  return (
+    Array.isArray((value as OrchestrationDocument).steps) &&
+    isPlainRecord((value as OrchestrationDocument).rawSnapshot) &&
+    typeof (value as OrchestrationDocument).omwObjectName === 'string'
+  )
+}
+
+/**
+ * Fail-closed recursive dependency-graph risk classifier for orchestrations and Studio components.
+ * Unresolved, missing, malformed, or cyclic references ALWAYS require confirmation.
+ */
+export function classifyExecutionRisk(
+  target: OrchestrationDocument | Readonly<Record<string, unknown>>,
+  options: ClassifyExecutionRiskOptions = {},
+): ExecutionRiskAssessment {
+  const acc = createRiskAccumulator()
+  const doc = isOrchestrationDoc(target)
+    ? target
+    : parseOrchestrationMetadata(target, {
+        omwObjectName: readNonEmptyString(target, 'omwObjectName') ?? 'UNKNOWN_UDO',
+        name: readNonEmptyString(target, 'name') ?? 'Unknown',
+      })
+  const activeStack = new Set<string>()
+  if (doc.omwObjectName.trim() !== '') {
+    activeStack.add(doc.omwObjectName.trim())
+  }
+  classifyComponentRisk(doc.rawSnapshot, options.componentId, doc.name || doc.omwObjectName, acc)
+  walkRiskSteps(doc.steps, {
+    resolvedComponents: options.resolvedComponents,
+    activeStack,
+    acc,
+  })
+  return buildRiskAssessment(acc)
+}
+
+function collectPendingStepRefs(
+  steps: readonly OrchestrationStepNode[],
+  out: { readonly udoType: StudioUdoType; readonly omwObjectName: string }[],
+): void {
+  for (const step of steps) {
+    const refId = resolveStepRefId(step)
+    const udoType = STEP_TO_UDO_TYPE[step.type]
+    if (refId !== undefined && udoType !== undefined) {
+      out.push({ udoType, omwObjectName: refId })
+    }
+    if (step.trueActions.length > 0) {
+      collectPendingStepRefs(step.trueActions, out)
+    }
+    if (step.falseActions.length > 0) {
+      collectPendingStepRefs(step.falseActions, out)
+    }
+  }
+}
+
+interface RiskFetchQueueEntry {
+  readonly udoType: StudioUdoType
+  readonly omwObjectName: string
+  readonly depth: number
+}
+
+function enqueueNestedOrchestrationRefs(
+  childMeta: Readonly<Record<string, unknown>>,
+  omwObjectName: string,
+  nextDepth: number,
+  queue: RiskFetchQueueEntry[],
+): void {
+  if (!Array.isArray(childMeta['orchestrationSteps'])) {
+    return
+  }
+  const childDoc = parseOrchestrationMetadata(childMeta, {
+    omwObjectName,
+    name: readNonEmptyString(childMeta, 'name') ?? omwObjectName,
+  })
+  const nestedRefs: { readonly udoType: StudioUdoType; readonly omwObjectName: string }[] = []
+  collectPendingStepRefs(childDoc.steps, nestedRefs)
+  for (const nested of nestedRefs) {
+    queue.push({ ...nested, depth: nextDepth })
+  }
+}
+
+async function fetchOrReuseComponentMeta(
+  client: StudioReadClient,
+  entry: RiskFetchQueueEntry,
+  resolved: Map<string, Readonly<Record<string, unknown>>>,
+): Promise<Readonly<Record<string, unknown>> | undefined> {
+  const existing = resolved.get(entry.omwObjectName)
+  if (existing !== undefined) {
+    return existing
+  }
+  try {
+    const single = await client.getSingleUdo(entry.udoType, entry.omwObjectName)
+    resolved.set(entry.omwObjectName, single.metaData)
+    return single.metaData
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Resolves linked UDOs recursively via `StudioReadClient` and runs fail-closed risk classification.
+ * Any failed fetch, missing UDO, depth limit overflow, or cycle fails closed with `requiresConfirmation: true`.
+ */
+export async function resolveExecutionRiskAsync(
+  doc: OrchestrationDocument,
+  options: ResolveExecutionRiskAsyncOptions,
+): Promise<ExecutionRiskAssessment> {
+  const maxDepth = Math.max(1, options.maxDepth ?? 10)
+  const resolved = new Map<string, Readonly<Record<string, unknown>>>(options.initialResolved ?? [])
+  const attempted = new Set<string>()
+  if (doc.omwObjectName.trim() !== '') {
+    attempted.add(doc.omwObjectName.trim())
+  }
+  const initialRefs: { readonly udoType: StudioUdoType; readonly omwObjectName: string }[] = []
+  collectPendingStepRefs(doc.steps, initialRefs)
+  const queue: RiskFetchQueueEntry[] = initialRefs.map((ref) => ({ ...ref, depth: 1 }))
+
+  while (queue.length > 0) {
+    const next = queue.shift()
+    if (next === undefined || attempted.has(next.omwObjectName)) {
+      continue
+    }
+    attempted.add(next.omwObjectName)
+    const childMeta = await fetchOrReuseComponentMeta(options.client, next, resolved)
+    if (childMeta !== undefined && next.depth < maxDepth) {
+      enqueueNestedOrchestrationRefs(childMeta, next.omwObjectName, next.depth + 1, queue)
+    }
+  }
+
+  return classifyExecutionRisk(doc, {
+    resolvedComponents: resolved,
+    componentId: options.componentId,
+  })
 }
 
 const STEP_PLAIN_LABELS: Readonly<Partial<Record<OrchestrationStepNode['type'], string>>> = {
@@ -201,8 +988,9 @@ export function summarizeOrchestrationNarrative(
   dependencies: readonly UdoDependencyRef[] = [],
   usages: readonly StackOrchestrationUsage[] = [],
   componentId?: StudioComponentId,
+  resolvedComponents?: ResolvedComponentLookup,
 ): OrchestrationNarrativeSummary {
-  const { riskProfile, riskReason } = classifyDocumentRisk(doc, componentId)
+  const assessment = classifyExecutionRisk(doc, { componentId, resolvedComponents })
   const plainSteps: string[] = []
   appendNarrativeSteps(doc.steps, '', plainSteps)
   let totalStepCount = 0
@@ -229,8 +1017,12 @@ export function summarizeOrchestrationNarrative(
 
   return {
     headline,
-    riskProfile,
-    riskReason,
+    riskProfile: assessment.riskProfile,
+    riskLevel: assessment.riskLevel,
+    requiresConfirmation: assessment.requiresConfirmation,
+    riskReason: assessment.riskReason,
+    unresolvedRefs: assessment.unresolvedRefs,
+    hasCycle: assessment.hasCycle,
     plainSteps,
     blastRadius,
   }

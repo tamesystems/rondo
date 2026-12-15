@@ -58,7 +58,8 @@ const SAMPLE_RAW_META: Readonly<Record<string, unknown>> = {
   orchestrationSteps: [
     {
       name: 'Step1_Lookup',
-      type: 'DataRequest',
+      type: 'ServiceRequest',
+      subType: 'DATA_REQUEST',
       description: 'Read F4101',
     },
   ],

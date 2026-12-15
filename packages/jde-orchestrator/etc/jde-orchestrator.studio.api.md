@@ -85,6 +85,8 @@ export function createStudioWriteClient(options: StudioWriteClientOptions): Stud
 // @public
 export interface DiscoveredInput {
     // (undocumented)
+    readonly array?: readonly DiscoveredInput[] | undefined;
+    // (undocumented)
     readonly name: string;
     // (undocumented)
     readonly required?: boolean | undefined;
@@ -101,6 +103,10 @@ export interface DiscoveredOrchestration {
     readonly containsContinueOnError?: boolean | undefined;
     // (undocumented)
     readonly description: string;
+    // (undocumented)
+    readonly exposeInputsInDiscovery?: boolean | undefined;
+    // (undocumented)
+    readonly exposeOrchInDiscovery?: boolean | undefined;
     // (undocumented)
     readonly fileInputs?: boolean | undefined;
     // (undocumented)
@@ -128,7 +134,15 @@ export interface DiscoveredOrchestration {
 // @public
 export interface DiscoveredOutput {
     // (undocumented)
+    readonly iterateOver?: string | undefined;
+    // (undocumented)
     readonly name: string;
+    // (undocumented)
+    readonly required?: boolean | undefined;
+    // (undocumented)
+    readonly stepName?: string | undefined;
+    // (undocumented)
+    readonly title?: string | undefined;
     // (undocumented)
     readonly type?: string | undefined;
 }
@@ -304,7 +318,7 @@ export interface OrchestrationStepNode {
 }
 
 // @public
-export type OrchestrationStepType = "ServiceRequest" | "FormRequest" | "DataRequest" | "Connector" | "Custom" | "Report" | "Message" | "Rule" | "Orchestration" | "Notification" | "LogicExtension" | "Watchlist" | "Attachment" | "CrossReference" | "WhiteList" | "Unknown";
+export type OrchestrationStepType = "ServiceRequest" | "FormRequest" | "DataRequest" | "Connector" | "Custom" | "Report" | "Message" | "Rule" | "Orchestration" | "Notification" | "LogicExtension" | "Watchlist" | "Attachment" | "CrossReference" | "WhiteList" | "Pause" | "Unknown";
 
 // @public
 export interface ParseAisEndpointOptions {
@@ -435,6 +449,20 @@ export interface StudioImportStageResult {
 }
 
 // @public
+export interface StudioNoteContext {
+    // (undocumented)
+    readonly description?: string | undefined;
+    // (undocumented)
+    readonly name?: string | undefined;
+    // (undocumented)
+    readonly noteSequence?: number | undefined;
+    // (undocumented)
+    readonly productCode?: string | undefined;
+    // (undocumented)
+    readonly tokenProjectName?: string | undefined;
+}
+
+// @public
 export interface StudioReadClient {
     // (undocumented)
     discoverOrchestrations(): Promise<readonly DiscoveredOrchestration[]>;
@@ -511,6 +539,8 @@ export interface StudioSaveAsRequest {
     // (undocumented)
     readonly doc: OrchestrationDocument;
     // (undocumented)
+    readonly metaData?: Readonly<Record<string, unknown>> | undefined;
+    // (undocumented)
     readonly newName: string;
     // (undocumented)
     readonly productCode: string;
@@ -519,7 +549,17 @@ export interface StudioSaveAsRequest {
     // (undocumented)
     readonly subType?: string | undefined;
     // (undocumented)
+    readonly tokenProjectName?: string | undefined;
+    // (undocumented)
     readonly udoType: StudioUdoType;
+}
+
+// @public
+export interface StudioSaveUdoOptions {
+    // (undocumented)
+    readonly metaData?: Readonly<Record<string, unknown>> | undefined;
+    // (undocumented)
+    readonly tokenProjectName?: string | undefined;
 }
 
 // @public
@@ -565,6 +605,8 @@ export interface StudioUdoNote {
     // (undocumented)
     readonly noteId: string;
     // (undocumented)
+    readonly noteSequence?: number | undefined;
+    // (undocumented)
     readonly text: string;
     // (undocumented)
     readonly updatedAt: string;
@@ -601,7 +643,7 @@ export interface StudioWriteClient {
     // (undocumented)
     commitStagedImport(uniqueId: string, selectedFiles: readonly string[]): Promise<readonly string[]>;
     // (undocumented)
-    deleteNote(udoType: StudioUdoType, omwObjectName: string): Promise<void>;
+    deleteNote(udoType: StudioUdoType, omwObjectName: string, context?: StudioNoteContext): Promise<void>;
     // (undocumented)
     readonly environment: string;
     // (undocumented)
@@ -609,19 +651,19 @@ export interface StudioWriteClient {
     // (undocumented)
     getNotes(udoType: StudioUdoType, omwObjectName: string): Promise<readonly StudioUdoNote[]>;
     // (undocumented)
-    requestPublish(udoType: StudioUdoType, doc: OrchestrationDocument, noteToApprover: string): Promise<StudioWriteResult>;
+    requestPublish(udoType: StudioUdoType, doc: OrchestrationDocument, noteToApprover: string, project?: string): Promise<StudioWriteResult>;
     // (undocumented)
     reserveUdo(udoType: StudioUdoType, doc: OrchestrationDocument, project?: string): Promise<StudioWriteResult>;
     // (undocumented)
     saveAsUdo(request: StudioSaveAsRequest): Promise<StudioWriteResult>;
     // (undocumented)
-    saveUdo(udoType: StudioUdoType, doc: OrchestrationDocument, subType?: string): Promise<StudioWriteResult>;
+    saveUdo(udoType: StudioUdoType, doc: OrchestrationDocument, subType?: string, options?: StudioSaveUdoOptions): Promise<StudioWriteResult>;
     // (undocumented)
     stageImportFile(fileName: string, uniqueId: string, base64Content: string): Promise<StudioImportStageResult>;
     // (undocumented)
     unreserveUdo(udoType: StudioUdoType, doc: OrchestrationDocument, project?: string): Promise<StudioWriteResult>;
     // (undocumented)
-    updateNote(udoType: StudioUdoType, omwObjectName: string, text: string): Promise<StudioUdoNote>;
+    updateNote(udoType: StudioUdoType, omwObjectName: string, text: string, context?: StudioNoteContext): Promise<StudioUdoNote>;
 }
 
 // @public

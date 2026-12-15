@@ -1264,7 +1264,9 @@ export {
 export type {
   AmbiguousWriteReconciliation,
   StudioImportStageResult,
+  StudioNoteContext,
   StudioSaveAsRequest,
+  StudioSaveUdoOptions,
   StudioUdoNote,
   StudioWriteClient,
   StudioWriteClientOptions,

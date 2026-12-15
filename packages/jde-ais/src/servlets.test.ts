@@ -20,12 +20,22 @@ import {
   DISCOVER_SERVICE,
   parseCapabilitiesResponse,
   parseDiscoverResponse,
+  resolveDiscoveredOrchestration,
   SERVICE_VERSION_2,
   SERVICE_VERSION_3,
 } from './discover.ts'
 import { callAisFormService, FORM_SERVICE, parseAisFormServiceResponse } from './form-service.ts'
-import type { FetchResponseLike, OrchestrationClient } from './index.ts'
-import { AisSessionExpiredError, isOutcomeUnknownError } from './index.ts'
+import type {
+  DiscoveredOrchestration,
+  DiscoveredOrchestrationLookupResult,
+  FetchResponseLike,
+  OrchestrationClient,
+} from './index.ts'
+import {
+  AisSessionExpiredError,
+  isOutcomeUnknownError,
+  resolveDiscoveredOrchestration as resolveDiscoveredOrchestrationFromIndex,
+} from './index.ts'
 import { fetchJargonLabels, JARGON_SERVICE } from './jargon.ts'
 import {
   addMediaObjectText,
@@ -446,3 +456,223 @@ describe('AIS v2/v3 servlet subpaths', () => {
 function jsonResponseProxy(body: unknown): FetchResponseLike {
   return jsonReply(body, 200)
 }
+
+describe('discover deduplication, sorting, metadata, and lookup', () => {
+  it('preserves all distinct omwObjectName entries when display names collide (175 OMW IDs / 167 names)', () => {
+    const rawOrchestrations: Array<Record<string, unknown>> = []
+    for (let index = 1; index <= 159; index += 1) {
+      rawOrchestrations.push({
+        name: `Unique Orchestration ${index}`,
+        omwObjectName: `ORC_260101${String(index).padStart(4, '0')}JDE`,
+        inputs: [],
+      })
+    }
+    for (let pair = 1; pair <= 8; pair += 1) {
+      rawOrchestrations.push(
+        {
+          name: `Colliding Orchestration ${pair}`,
+          omwObjectName: `ORC_260201${String(pair * 2).padStart(4, '0')}JDE`,
+          description: 'Second OMW ID listed first',
+          inputs: [],
+        },
+        {
+          name: `Colliding Orchestration ${pair}`,
+          omwObjectName: `ORC_260201${String(pair * 2 - 1).padStart(4, '0')}JDE`,
+          description: 'First OMW ID listed second',
+          inputs: [],
+        },
+      )
+    }
+
+    const forward = parseDiscoverResponse({ orchestrations: rawOrchestrations })
+    const reversed = parseDiscoverResponse({ orchestrations: [...rawOrchestrations].reverse() })
+
+    expect(forward).toHaveLength(175)
+    expect(new Set(forward.map((item) => item.name)).size).toBe(167)
+    expect(new Set(forward.map((item) => item.omwObjectName)).size).toBe(175)
+    expect(reversed).toEqual(forward)
+
+    const pairOne = forward.filter((item) => item.name === 'Colliding Orchestration 1')
+    expect(pairOne.map((item) => item.omwObjectName)).toEqual([
+      'ORC_2602010001JDE',
+      'ORC_2602010002JDE',
+    ])
+  })
+
+  it('deduplicates identical omwObjectName entries and falls back to name when omwObjectName is absent', () => {
+    const parsed = parseDiscoverResponse({
+      orchestrations: [
+        { name: 'Shared Name', omwObjectName: 'ORC_10', description: 'First ORC_10' },
+        { name: 'Renamed Alias', omwObjectName: 'ORC_10', description: 'Duplicate ORC_10' },
+        { name: 'Shared Name', omwObjectName: 'ORC_2', description: 'Distinct ORC_2' },
+        { name: 'Shared Name', description: 'Legacy without OMW first' },
+        { name: 'Shared Name', description: 'Legacy without OMW duplicate' },
+      ],
+    })
+
+    expect(parsed).toEqual([
+      {
+        name: 'Shared Name',
+        description: 'Legacy without OMW first',
+        inputFormat: undefined,
+        inputs: [],
+      },
+      {
+        name: 'Shared Name',
+        omwObjectName: 'ORC_2',
+        description: 'Distinct ORC_2',
+        inputFormat: undefined,
+        inputs: [],
+      },
+      {
+        name: 'Shared Name',
+        omwObjectName: 'ORC_10',
+        description: 'First ORC_10',
+        inputFormat: undefined,
+        inputs: [],
+      },
+    ])
+  })
+
+  it('preserves live 9.2.26.2 discovery flags, nested array inputs, and rich output fields', () => {
+    const parsed = parseDiscoverResponse({
+      orchestrations: [
+        {
+          name: 'Automated Package Build',
+          omwObjectName: 'ORC_2104140001JDE',
+          udoGroup: 'Shared',
+          description: 'Automate the Package Build Process',
+          inputFormat: 'Generic',
+          version: 'v3',
+          containsContinueOnError: true,
+          exposeOrchInDiscovery: true,
+          exposeInputsInDiscovery: true,
+          inputs: [
+            {
+              name: 'Object_List',
+              type: 'Array',
+              required: false,
+              array: [{ name: 'Object_Name', type: 'String', required: false }],
+            },
+          ],
+          outputs: [
+            {
+              name: 'SM Instance Health Check',
+              type: 'localOrchestration',
+              title: 'ORC_2104140002JDE',
+              iterateOver: 'Instance_list',
+              stepName: 'SM Instance Health Check',
+              required: false,
+            },
+          ],
+          fileInputs: false,
+          fileInputsRequired: false,
+          fileOutputs: false,
+        },
+      ],
+    })
+
+    expect(parsed).toEqual([
+      {
+        name: 'Automated Package Build',
+        omwObjectName: 'ORC_2104140001JDE',
+        udoGroup: 'Shared',
+        description: 'Automate the Package Build Process',
+        inputFormat: 'Generic',
+        version: 'v3',
+        containsContinueOnError: true,
+        exposeOrchInDiscovery: true,
+        exposeInputsInDiscovery: true,
+        inputs: [
+          {
+            name: 'Object_List',
+            type: 'Array',
+            required: false,
+            array: [{ name: 'Object_Name', type: 'String', required: false }],
+          },
+        ],
+        outputs: [
+          {
+            name: 'SM Instance Health Check',
+            type: 'localOrchestration',
+            title: 'ORC_2104140002JDE',
+            iterateOver: 'Instance_list',
+            stepName: 'SM Instance Health Check',
+            required: false,
+          },
+        ],
+        fileInputs: false,
+        fileInputsRequired: false,
+        fileOutputs: false,
+      },
+    ])
+  })
+
+  it('resolves orchestrations strictly by omwObjectName without silent fallback and surfaces name ambiguity', () => {
+    const catalog = parseDiscoverResponse({
+      orchestrations: [
+        { name: 'Transfer Order', omwObjectName: 'ORC_TRANSFER_A', description: 'Plant A' },
+        { name: 'Transfer Order', omwObjectName: 'ORC_TRANSFER_B', description: 'Plant B' },
+        { name: 'Unique Receipt', omwObjectName: 'ORC_RECEIPT_1', description: 'Receipt' },
+      ],
+    })
+
+    expect(resolveDiscoveredOrchestrationFromIndex).toBe(resolveDiscoveredOrchestration)
+
+    const byOmw: DiscoveredOrchestrationLookupResult = resolveDiscoveredOrchestration(catalog, {
+      omwObjectName: 'ORC_TRANSFER_B',
+      name: 'Transfer Order',
+    })
+    expect(byOmw).toEqual({
+      status: 'found',
+      orchestration: expect.objectContaining({
+        name: 'Transfer Order',
+        omwObjectName: 'ORC_TRANSFER_B',
+      }),
+    })
+
+    const missingOmw = resolveDiscoveredOrchestration(catalog, {
+      omwObjectName: 'ORC_DOES_NOT_EXIST',
+      name: 'Unique Receipt',
+    })
+    expect(missingOmw).toEqual({ status: 'not_found' })
+
+    const byUniqueName = resolveDiscoveredOrchestration(catalog, {
+      omwObjectName: '   ',
+      name: 'Unique Receipt',
+    })
+    expect(byUniqueName).toEqual({
+      status: 'found',
+      orchestration: expect.objectContaining({
+        name: 'Unique Receipt',
+        omwObjectName: 'ORC_RECEIPT_1',
+      }),
+    })
+
+    const collidingName = resolveDiscoveredOrchestration(catalog, { name: 'Transfer Order' })
+    expect(collidingName.status).toBe('ambiguous')
+    if (collidingName.status === 'ambiguous') {
+      expect(collidingName.matches.map((item) => item.omwObjectName)).toEqual([
+        'ORC_TRANSFER_A',
+        'ORC_TRANSFER_B',
+      ])
+    }
+
+    const duplicateOmwList: readonly DiscoveredOrchestration[] = [
+      { name: 'A', omwObjectName: 'ORC_DUP', description: '', inputFormat: undefined, inputs: [] },
+      { name: 'B', omwObjectName: 'ORC_DUP', description: '', inputFormat: undefined, inputs: [] },
+    ]
+    const duplicateOmw = resolveDiscoveredOrchestration(duplicateOmwList, {
+      omwObjectName: 'ORC_DUP',
+    })
+    expect(duplicateOmw.status).toBe('ambiguous')
+    if (duplicateOmw.status === 'ambiguous') {
+      expect(duplicateOmw.matches).toHaveLength(2)
+    }
+
+    expect(resolveDiscoveredOrchestration(catalog, { name: 'Missing' })).toEqual({
+      status: 'not_found',
+    })
+    expect(resolveDiscoveredOrchestration(catalog, {})).toEqual({ status: 'not_found' })
+  })
+})

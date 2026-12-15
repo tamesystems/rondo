@@ -14,6 +14,7 @@ import {
   OrchestratorStudio,
   probeStudioGatewayStatus,
   type OrchestrationDocument,
+  type SanitizedGoldenFixture,
   type StudioGatewayStatusInfo,
   type StudioReadClient,
   type StudioWriteClient,
@@ -438,6 +439,7 @@ interface ActiveViewOptions {
   readonly returnStackTitle?: string | undefined
   readonly onReturnToStack?: (() => void) | undefined
   readonly onCreateStackFromOrchestration: (doc: OrchestrationDocument) => void
+  readonly onCaptureGoldenFixture: (fixture: SanitizedGoldenFixture) => void
   readonly onSetPreviewMode: (mode: StagePreviewMode) => void
   readonly onToggleIgnitionGateway: () => void
   readonly onToggleIgnitionDark: () => void
@@ -781,6 +783,7 @@ function renderActiveView(options: ActiveViewOptions): RemixNode {
         onReturnToStack={options.onReturnToStack}
         onOpenStack={options.onOpenStackInDesign}
         onCreateStackFromOrchestration={options.onCreateStackFromOrchestration}
+        onCaptureGoldenFixture={options.onCaptureGoldenFixture}
       />
     </div>
   ) : null
@@ -2149,6 +2152,22 @@ function buildOrchestratorHopOptions(
   }
 }
 
+function downloadGoldenFixtureWithNotice(
+  st: WorkbenchState,
+  fixture: SanitizedGoldenFixture,
+  onRender: () => void,
+): void {
+  const filename = `${fixture.omwObjectName.toLowerCase()}.golden-fixture.json`
+  const bytes = new TextEncoder().encode(`${JSON.stringify(fixture, null, 2)}\n`)
+  triggerDownload(filename, bytes, 'application/json')
+  st.exportNotice = {
+    tone: 'success',
+    headline: `Downloaded golden fixture for ${fixture.orchestration}`,
+    guidance: `Recorded ${fixture.environment} response (${fixture.expectedStatus}) exported to ${filename} with credentials redacted.`,
+  }
+  onRender()
+}
+
 function buildActiveViewOptions(
   st: WorkbenchState,
   activeStack: StackSpec | undefined,
@@ -2197,6 +2216,7 @@ function buildActiveViewOptions(
       }
       onRender()
     },
+    onCaptureGoldenFixture: (fixture) => downloadGoldenFixtureWithNotice(st, fixture, onRender),
     onSetPreviewMode: (mode) => {
       st.previewMode = mode
       if (mode === 'ignition' && activeStack !== undefined) {

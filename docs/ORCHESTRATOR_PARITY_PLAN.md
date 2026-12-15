@@ -1,0 +1,187 @@
+# JDE Orchestrator Studio 9.2.26.2 Parity Plan
+
+Wave-ordered execution plan to close every parity, wire-fidelity, execution-safety, and authoring gap uncovered by the read-only live audit against **EnterpriseOne Tools & Orchestrator Studio 9.2.26.2 (`JPS920`)**.
+
+> **North Star:** Achieve **100% JDE Orchestrator Studio 9.2.26.2 capability & option parity** with **zero silent wire drift** and **fail-closed execution safety**, while **outperforming native Studio's UX** (first-class selectable Start/End nodes, persistent searchable inspectors, WireMapper paired with typed scope tables, unmistakable risk & outgoing wire-diff panels, cross-Stack impact).
+
+## Status Legend
+
+- `[ ]` Pending
+- `[~]` In Progress
+- `[x]` Done (annotated with commit SHA)
+
+---
+
+## Audit #7 — Consensus Architectural Rewrites (Opus 5.5 + Codex GPT-6.2 Sol)
+
+Prioritized structural rewrites uncovered by the parallel multi-model step-back audit (after Wave OP0-A + initial OP0-B foundation) ahead of closing `OP0-B` and scaling into 14+ component editors in `OP1-A..OP2-B`. All UI/control designs follow Claude Fable 5.2's [Orchestrator Studio UX Spec](ORCHESTRATOR_UX_SPEC.md).
+
+- [ ] **Wave A7-1 (P0 — Blocks Closing OP0-B) — Ticket-Bound Live Execution Controller, Honest Save/Reconcile Evidence & Single Step-Kind Table**
+  - [ ] **Single Step-Kind Row Table (`packages/jde-orchestrator/src/graph-ir.ts`, `packages/rondo-orchestrator/src/{explorer,OrchestratorStudio}.*`):** Replace the 7 parallel step-type tables with one canonical row table `{ irType, wireType, subType?, aliases, componentId, insertable, requiresResolution }` — fixing the reproduced `Rule` / `Pause` + stray `FORM_REQUEST` `subType` parser/validator mismatch (`graph-ir.ts:292-319`).
+  - [ ] **Ticket-Bound Live Execution Controller (`packages/rondo-orchestrator/src/{test-suites,OrchestratorStudio}.*`, `packages/jde-ais/src/discover.ts`, `apps/studio/app/stacks/App.tsx`):**
+    - Replace optional permissive booleans in `ExecutionTargetBinding` (`test-suites.ts:52-233`), unused `hostOrigin`/`catalogHostOrigin`/`metadataStale`, and disconnected `resolveDiscoveredOrchestration` with one `admitLiveExecution(ports, request) → Blocked | LiveTicket` controller bound to `{ omwObjectName, invokeName, environment, hostOrigin, catalogOrigin, definitionFingerprint, riskHash, payloadHash, nonce }`.
+    - Close the TOCTOU bypass in `executeConfirmedLiveAction` (`OrchestratorStudio.tsx:3180-3215`, which currently discards `decision` and invokes unconditionally) and re-check ticket authority at `beforeSend` handoff and between suite cases.
+    - For name-only transports (`client.invoke(doc.name, ...)`), require positive evidence from the executing connection that `invokeName` uniquely routes to the reviewed `omwObjectName` (block live dispatch on duplicate-name ambiguity; preserve local simulation). Enforce exactly one `client.invoke` call site in `rondo-orchestrator` via `scripts/architecture.test.ts`.
+    - Deduplicate golden-fixture export (`OrchestratorStudio.tsx:1038`, `App.tsx:2155`) and return an explicit export result instead of claiming success after a `void` callback.
+  - [ ] **Honest Studio Save & Ambiguous-Write Reconciliation (`packages/jde-orchestrator/src/studio-write.ts:297, 913`):** Reject empty HTTP 200 save replies without positive server acknowledgement and verify actual target mutation/payload match during ambiguous-write reconciliation (fixing reproduced false `"Saved … cleanly"` and unchanged-Schedule `committed` verdicts).
+
+- [ ] **Wave A7-2 (P0/P1 — Before OP1-A WireMapper & Before Any OP1-B Editor) — Native-Tree Patch-Stack Wire Edit Model & Declarative `FamilySchema`**
+  - [ ] **Declarative `FamilySchema` + Dirty-Leaf Patch Serialization (`packages/jde-orchestrator/src/{component-codecs,graph-ir,studio-write}.ts`):**
+    - Replace the 4×-duplicated parse/baseline-reparse/ifChanged/shadow-flag pattern (18 `baseline = parse…` sites, 119 `*IfChanged` guards, `*_KEYS` sets, 15 `_jde*` flags) with a single declarative `FamilySchema` (native JSON paths, value codecs incl. `json-string` for `lexDefinition`, aliases, open-domain enums `{ known } | { raw }` that never fabricate defaults, editor hints, and effect annotations).
+    - Make `view(raw)` pure read-only and represent edits as explicit typed path patches (`set | clear | insert | move | delete`) applied directly to the validated native snapshot — eliminating reproduced OP0 edit-drift bugs by construction: `LogicExtension` `normalizeLexTableOp('Insert') → 'fetchSingle'`, `LEX_STMT_COMMON_KEYS` dropping native `type: 'tableIO'` + writing 7 shadow keys on delete, fabricated `'F0101'`/`'ZJDE0001'`, `FormRequest` cross-step alias collapse (`controlId → controlID`, `command → action`) & flat-vs-`forms[0]` drops, `Schedule` `cron`/`cronString` conflict & failed clear, and `ORCH` `required: null`/`continueOnError: null`/`outputs: []`/`draft_step_...` wire leaks.
+    - Rename IR transformation fields to `{ source, target }` consistently across `graph-ir.ts`, `OrchestratorPanels.tsx`, `WireMapper.tsx`, and `ai-architect.ts`; compute outgoing diffs from the exact serialized JSON tree (including arrays) and derive semantic summaries from it.
+    - Gate unmodeled wire keys and the 26 unverified wire spellings from [ORCHESTRATOR_UX_SPEC.md §8](ORCHESTRATOR_UX_SPEC.md#L1202-L1234) under a read-only **Kept as saved** view until fixture-confirmed.
+    - Add fast-check single-leaf edit property tests across the 68-sample corpus + `roundtrip.json`: original-to-first-serialization `diff === []` and `jsonDiff(x, serialize(edit_P(view(x))))` touches ONLY leaf `P`.
+
+- [ ] **Wave A7-3 (P1 — With/Right After A7-2, Before OP1-A Inspectors) — Family-Discriminated `WorkbenchDoc<F>` Session & Per-Scope Conflict-Aware Drafts**
+  - [ ] **Single Discriminated Open-Document Session (`packages/rondo-orchestrator/src/{OrchestratorStudio,LifecycleModal,orch-git-sync}.*`):** Replace the 4 synchronized copies of truth (`originalDoc`, `draftHistory.present.rawSnapshot`, `componentMetaData`, `componentDoc`) and non-ORCH `parseOrchestrationMetadata` load path (`OrchestratorStudio.tsx:507`) with `WorkbenchDoc<F> = { family, server: { snapshot, fingerprint, lifecycle }, patches, cursor, selection: CanvasSelection, conflict }` (read-only families hold no patches; server identity & lifecycle stay outside undo history; undo/redo + outgoing wire diff work uniformly for every family; adopt Fable's `CanvasSelection` union `none | start | end | step`).
+  - [ ] **Per-Scope Patch Drafts & Ticket-Gated Async Replies (`packages/rondo-orchestrator/src/{draft-workspace,core}.ts`):** Persist `{ scope, baseFingerprint, patches }` one key per scope with strict boundary parsing (targeting `CasKv` once `R6.4d-3` lands), surface `hasBaselineConflict` explicitly in UI instead of silently advancing `sourceFingerprint` across Reserve/Publish, retire legacy unscoped `e1.orchestrator.localDrafts.v1` from `core.ts`, and gate async load/save/lifecycle replies with session+revision tickets.
+
+- [ ] **Wave A7-4 (P1 — After A7-2 Schema, Before OP1-D Live Debugger/Connector & Phase 4.1 Batch 1) — Single Typed Deployment Graph & Schema-Derived `effectsOf` (Tier-0 Pinned)**
+  - [ ] **Single Schema-Derived Effect & Dependency Graph (`packages/rondo-orchestrator/src/{explorer,OrchestratorStudio}.*`):** Replace the 3 disagreeing classifiers in `explorer.ts` (`LEX_WRITE_OPS_UPPER` vs `LEX_WRITE_OPS` vs `accessForStep` labeling Attachment BLOB `INSERT`/Message/Notification/ORCH/LEX as `'read'`) and bare-OMW-ID shared cache mutations (`OrchestratorStudio.tsx:452`) with schema-emitted typed edges (including `exceptionProcess`, Rule branches, While, nested ORCH, SREQ, LEX) and `effectsOf(family, view) → Effect[]` resolved into one immutable generation-checked snapshot keyed by `(connectionOrigin, environment, udoType, omwObjectName)`.
+  - [ ] **Fail-Closed Fold & Tier-0 Promotion:** Return `read-only` ONLY when every reachable execution path has recognized read-only evidence (fixing reproduced false `read-only` verdicts on malformed LEX `statements: {}`, Data Request `serviceRequestSteps: [null]`, and uninspected `exceptionProcess`); derive risk, footprint, touchpoints, dependency rail, and editor badges from this single graph and pin `effectsOf` + step-kind table in `docs/verifiability/tier0-manifest.json` (Phase 4.1 Batch 1).
+
+---
+
+## Wave OP0-A — Discovery Identity, Lossless Wire Codecs, Step Discriminator & Safety Core (P0)
+
+Goal: Stop unsafe live execution and silent authoring drift at the SDK and core domain layer (`@tamesystems/jde-ais`, `@tamesystems/jde-orchestrator`, `@tamesystems/rondo-orchestrator/core`).
+
+- [x] **AIS Discovery Identity Preservation** (`packages/jde-ais/src/discover.ts`)
+  - Preserve all 175 distinct `omwObjectName` identities instead of deduplicating/collapsing 8 colliding names into 167 entries.
+  - Export `resolveDiscoveredOrchestration` returning explicit `found | not_found | ambiguous` when resolving by OMW ID or name (never silently choosing a target on duplicate name).
+- [x] **Single Bidirectional Native Step Discriminator Table** (`packages/jde-orchestrator/src/graph-ir.ts`)
+  - Map all 8 native 9.2.26.2 step `type` values (`ServiceRequest` + 8 `subType`s: `FORM_REQUEST`, `DATA_REQUEST`, `CONNECTOR`, `CUSTOM`, `REPORT`, `MESSAGE`, `WATCHLISTS`, `ATTACHMENTS`; `Rule` incl. `whileLoop`; `CrossReference`; `WhiteList`; `Orchestration`; `Notification`; `LogicExtension`; `Pause`).
+  - Export `toNativeStepDiscriminator`, `fromNativeStepDiscriminator`, `isValidNativeWireStepType`; enforce in `serializeStep` and `lintOrchestrationDocument` so UI-only step kinds never leak onto wire.
+- [x] **100% Lossless No-Op Round-Trip for ORCH** (`packages/jde-orchestrator/src/graph-ir.ts`)
+  - Eliminate all 23 ORCH sample drift classes: preserve `omwObjectName` (no rewrite to `udoName`), numeric `stepId` (keep UI `id` off wire), explicit `false`/`0`/`""`, raw date type strings (`Date - MM/dd/yyyy`), separate `shortDesc` vs `description`, absent `outputs[]`, and absent Rule `trueActions`/`falseActions`.
+  - Fix `serializeTransformation` to emit native `{ input: source, output: target, defaultValue? }` for both imported and newly added rows, preserving empty-string vs absent defaults and default-only rows without injecting `+input`.
+  - Add `extractEffectiveOrchestrationOutputs` recovering native step `outputMappings.formOutputMappings[]`, `gridOutputMappings[]`, `ruleOutputMapping`, and root `inputsToOutputMappings`/`variablesToOutputMappings`/`systemValuesToOutputMappings`.
+  - Upgrade `diffOrchestrationDocuments` to include canonical serialized JSON tree diffs.
+- [x] **100% Lossless Native Family Component Codecs** (`packages/jde-orchestrator/src/component-codecs.ts`)
+  - Eliminate all `codecDelta` and `emptyModelFields` across all 14 non-ORCH families (Form, Data, Rule, Connector, Custom, Message vs Notification, LogicExtension `lexDefinition`, Report, Attachment MO + BLOB CRUD, Watchlist, Schedule, CrossReference, WhiteList, Workflow/Widget/Connection).
+  - Never splatter flat shadow keys onto native `rawSnapshot` on no-op; patch only real native nested paths on edit.
+  - Export family-aware `parseStudioComponentMetadata` / `serializeStudioComponentMetadata` dispatcher.
+- [x] **Write Client & Golden Trace Honesty** (`packages/jde-orchestrator/src/studio-write.ts`, `golden-trace.ts`)
+  - Preserve `tokenProjectName` (OMW project) and selected `noteSequence` instead of hardcoding `0`/`55`/`''`.
+  - Reject missing server copy/save IDs instead of fabricating phantom IDs.
+  - Reject non-ORCH payloads contaminated with ORCH wrapper keys and ORCH payloads containing UI-only step kinds before POST.
+  - Add explicit `provenance: 'recorded' | 'synthetic'` validation in `golden-trace.ts`.
+- [x] **Fail-Closed Recursive Dependency-Graph Risk Classifier** (`packages/rondo-orchestrator/src/explorer.ts`)
+  - Resolve full dependency graph (nested SREQs, Rule `trueActions`/`falseActions`, `While`, nested `ORCH`, `LEX` `lexDefinition` statements, BLOB `crudOp` INSERT/UPDATE/DELETE, MO write actions, Form, Report, Connector, Custom/BSFN, Message/Notification).
+  - Fail closed (`requiresConfirmation: true`) on unknown, missing, stale, or cyclic references.
+  - Acceptance proofs: synthetic sample 50 -> 51 (BLOB `INSERT`) classifies `mutates-jde` + confirmation required; synthetic sample 38 -> 8 (Connector in Rule `trueActions[]`) classifies `external-io` + confirmation required.
+- [x] **Unified Live Execution Policy & Scoped Multi-Family Drafts** (`packages/rondo-orchestrator/src/test-suites.ts`, `draft-workspace.ts`)
+  - Unify single-run & `Run Live Suite` guard: require verified deployed `omwObjectName` + environment + matching host/catalog identity + operator confirmation when `requiresConfirmation: true`.
+  - Reject local-only `ruleOverrides` cases in live suite mode (never send duplicate live calls); halt immediately on uncertain/network-error outcome.
+  - Scope drafts by `(serverOrigin, environment, user, componentId, omwObjectName)`; persist/restore non-ORCH component snapshots intact; preserve unsaved drafts across `Reserve`/`Unreserve`/`Publish`.
+
+---
+
+## Wave OP0-B — Wire P0 Studio UI, Family Document Union, Honest Capture & API Reports (P0)
+
+Goal: Wire every OP0-A fix through the Studio workbench UI, host bindings, Git sync, and API Extractor contracts, and prove all P0 acceptance tests green. *(Remains `[~]` until **Wave A7-1** closes the live execution TOCTOU, name-only ambiguity, save/reconcile evidence, and step-discriminator gaps reproduced by Audit #7; full family-document union completes cleanly in **Wave A7-3**.)*
+
+- [~] **Split Workbench Document Union by Family** (`packages/rondo-orchestrator/src/OrchestratorStudio.tsx`, `LifecycleModal.tsx`, `orch-git-sync.ts`)
+  - Initial non-ORCH save/diff routing & `orch-git-sync.ts` nested `groovyMethod` codec landed; full elimination of non-ORCH `parseOrchestrationMetadata` load & 4-copy state completes in **Wave A7-3**.
+- [~] **Wire Native Step Creation, Branch Insertion, AI Blueprints & Transformation Editing** (`packages/rondo-orchestrator/src/OrchestratorStudio.tsx`, `FlowCanvas.tsx`, `WireMapper.tsx`, `OrchestratorPanels.tsx`, `ai-architect.ts`)
+  - Native `toNativeStepDiscriminator` wired across step creation, branch insertion, and AI blueprints; remaining `Rule`/`Pause`+`subType` fix completes in **Wave A7-1** and IR `{ source, target }` unification completes in **Wave A7-2**.
+- [~] **Unify Live Execution Guard & Deployed Target Binding in UI** (`packages/rondo-orchestrator/src/OrchestratorStudio.tsx`, `OperationsAndDebugPanels.tsx`, `apps/studio/app/stacks/App.tsx`)
+  - Initial guard & confirmation UI landed; TOCTOU bypass, permissive optional bindings, `resolveDiscoveredOrchestration` consumption, and single ticket-bound `executeLive` controller complete in **Wave A7-1**.
+- [~] **Fix False-Success Golden Fixture Capture & Lifecycle Draft Safety** (`packages/rondo-orchestrator/src/OrchestratorStudio.tsx`, `apps/studio/app/stacks/App.tsx`)
+  - Scoped drafts & golden export handler wired; explicit export result (non-`void`), conflict surfacing, and unscoped legacy draft removal complete in **Wave A7-1** / **Wave A7-3**.
+- [x] **API Extractor & Full Verification Gate (OP0-A Baseline)**
+  - Refreshed `pnpm run ecosystem:api:update` for `@tamesystems/jde-ais` and `@tamesystems/jde-orchestrator`, passing `pnpm run verify && pnpm run qualify` on the OP0-A foundation (re-verified upon closing **Wave A7-1**).
+
+---
+
+## Wave OP1-A — Complete Start, Step & End Inspectors + Native WireMapper (P1)
+
+Goal: Full 9.2.26.2 orchestration contract parity with superior UX (first-class selectable Start/End nodes, persistent searchable inspectors, WireMapper paired with typed scope tables).
+
+- [ ] **Start Node Inspector (100% Native Options)** (`packages/rondo-orchestrator/src/OrchestratorPanels.tsx`, `FlowCanvas.tsx`, `OrchestratorStudio.tsx` — per [ORCHESTRATOR_UX_SPEC.md](ORCHESTRATOR_UX_SPEC.md))
+  - Adopt 400px/640px collapsible-section inspector dock, `CanvasSelection` union (`none | start | end | step`), and **Kept as saved** read-only section (gating all 26 unverified wire spellings in §8 until fixture-confirmed).
+  - Typed inputs with inline rename, `displayName`, `required`, `useBlankDefault`, `defaultValue`, key/order, nested `array[]` + default arrays, raw date format selector (`Date - MM/dd/yyyy`, etc.). *(Note: `nullDateAsString` belongs in End → Outputs per native Studio and UX spec.)*
+  - Input Format mode toggle (`Generic` vs `JDE Standard`).
+  - File Inputs (`fileInput`: `acceptingFiles`, `fileProcessing`, `arrayProcessing`, `arrayName`, `arrayContentType`, `fileInputsRequired`, `keepTempFiles`, `overwriteFile`, `fileList[]` with `fileNamePattern`, `contentType`, `variableName`, `required`).
+  - Variables (`variableTypes[]` with name, type, default), System Values reference table, Step Values output variable list.
+  - Run Options (`jobQueue`, `stateful`, `statefulVersion`, `publicStatefulVersion`, `requireStepId`, monitoring switches `monitorOnStart`, `monitorAllEnvironments`, `monitorAllUsers`, `monitorEnvironments[]`, `monitorUsers[]`, `monitoringLevel[]`).
+  - Schedule link (`scheduleUDOName`, `scheduleName`, `scheduleInput`).
+- [ ] **End Node Inspector (100% Native Options)** (`packages/rondo-orchestrator/src/OrchestratorPanels.tsx`)
+  - Full End Outputs tree (`outputMappings.formOutputMappings[]`, `gridOutputMappings[]`, `ruleOutputMapping`, `inputsToOutputMappings`, `variablesToOutputMappings`, `systemValuesToOutputMappings`, `nullDateAsString`, rows-only / output-to-file controls) — recovering all 37 discovery outputs across the 13 nonempty sampled ORCHs without inventing mappings on the other 4.
+  - Assertions editor (`assertions[]`: field, operator, test value, selection).
+  - Manipulate Outputs editor (server runtime script template + availability notice).
+  - Response Messages & telemetry switches (`includeStatus`, `includeTimestamp`, `includeExecutionTime`, `includeMessage`, `includeWarningMessage`, `includeErrorMessage`, `message`, `warningMessage`, `errorMessage`).
+  - File Outputs (`fileOutput`: JSON / single-file / ZIP response modes, `isZipOutput`, `includeJSONOutputFile`, `useResponseBytes`, `orchOutputFiles[]`).
+- [ ] **Step Inspector, Full Insert Palette & Native WireMapper** (`packages/rondo-orchestrator/src/OrchestratorPanels.tsx`, `FlowCanvas.tsx`, `WireMapper.tsx`, `packages/jde-orchestrator/src/studio.ts`)
+  - Full insert palette covering all 8 native types + 8 ServiceRequest subtypes + `While` loop (`whileLoop` + `MaxWhileLoopIterations` awareness) + `Pause` step + role-filtered OMW ID picker preserving all 175 IDs.
+  - Native 9.2.26.2 Error Handling (`continueOnError`, `additionalErrorText`, `errorResponseVariable`, `exceptionProcess`, `exceptionProcessName`, `exceptionProcessType`, `exProcFireAndForget`, `excInputs[]`) — remove unverified `retryCount` control from native ORCH step UI.
+  - Step execution options (`iterateOver`, `fireAndForget`, `includeRawOutput`, `asynchronous`, object input mapping).
+  - Wire native `orchestrator/getInputs`, `orchestrator/getStepInputs`, and `orchestrator/getAvailableOutputs` into `WireMapper.tsx` (with stale-response guards and typed source/scope/type/destination/default/branch-eligibility table alongside visual wires).
+
+---
+
+## Wave OP1-B — Core Component Editors Parity (P1, Dependency Order Part 1)
+
+Goal: Full native schema editing for the 8 core authoring families in `ComponentEditorPanel.tsx`, `LogicExtensionEditor.tsx`, and `GroovyCodeEditor.tsx`.
+
+- [ ] **Form Request Editor** — Multi-form `serviceRequestSteps[]` sequence (recovering 10 actions across 3 forms in sample 12), `appOID`/`version`/`formTitle`, `formActions[]` (`action`, `controlID`, `defaultValue` string & `{literalValue, value}`, `input`, `mappedTo`, `title`, `type`, `value`), `formInterconnects[]`, execution flags (`appStack`, `bypassER`, `returnFromAllForms`, `allowCache`, `cacheTime`, `bypassFormServiceEREvent`, `enableAsyncEvents`, `excludeSummaryRow`, `forceUpdate`, `maxPageSize`, `pageSize`, `outputType`, `queryObjectName`, `repeatingForm`, `stopOnWarning`, `turboMode`).
+- [ ] **Data Request Editor** — `serviceRequestSteps[].dataRequest` (`targetName`, `targetType`, `dataServiceType`, `returnControlIDs`, `query.complexQuery[].query.{condition[], matchType}`, `aggregation.aggregations[]`, `dataSetVariableName`, `countVariableName`, `findOnEntry`, `maxPageSize`).
+- [ ] **Rule Editor** — Native `conditions[].{operator, type, value1: {value}, value2: {literalValue, type, value}}`, `matchType`, and custom script mode.
+- [ ] **Connector Editor** — Multi-mode `connectorRequest`: Local/Remote ORCH & NTFN (OMW ID, soft-coding, env/connection policy, input/output mapping, fire-and-forget, threads), REST / OpenAPI / Local AIS (definition, operation, path/params/headers, typed/file/multipart body, output extraction, status/headers, scripting), FTP/SFTP transfer, and Database (read preview vs execution separation).
+- [ ] **Custom Request Editor** — Groovy/JRuby/Jython script (`groovyMethod`, `scriptLanguage`, `attributesToSet[]`, `outputs[]`) AND Business Function (`objectName`, `functionName`, `dataStructureName`, `bsfnInputs[]`, `bsfnReturnControls[]`), with `/jderest/v2/defaultconfig` server scripting-runtime availability banner.
+- [ ] **Message vs Notification Editors (Separated)** — Dedicated `Message` (`messageRequest.messageDetails.send_message_ext`: recipients `to`/`cc`/`bcc`, content modes, links, attachments) and dedicated `Notification` (root `messageSubject`, `messageBody`, `oncePerSubscriber`, `watchlistUDOName`, `scheduleUDOName`, `shortcut`, `ddTemplate`, `attachments`, monitoring).
+- [ ] **Logic Extension Editor** — Full decode/re-encode of `lexDefinition` JSON (`structure[]`, `variables[]`, `statements[]` recovering all 6 top-level statements in sample 23, `testSuite[]`, `isValid`, `specVersion`, ID counters).
+
+---
+
+## Wave OP1-C — Remaining Component Editors (P1, Dependency Order Part 2)
+
+Goal: Dedicated editors for the remaining 6 P1 families.
+
+- [ ] **Report (UBE) Editor** — `launchUBERequest` (report name, version, fire-and-forget, override job queue, run async, report-as-input, existing report download & overrides).
+- [ ] **Attachments Editor** — Both Media Object (`moStructure`, `action`, `moKey`, `appendOnNewLine`, `htmlText`, `richText`) and BLOB Table CRUD (`blobTable`, `blobTableDetails.{tableName, targetType, blobColumnAlias, crudOp, fileName, removeFile, statusVariable, numRowsChangedVariable, blobTableFields[]}`, faithfully recovering `crudOp: 'INSERT'` in sample 51).
+- [ ] **Watchlist Request Editor** — `watchlistRequest` UDO selection, threshold/output variables.
+- [ ] **Schedule Editor** — Interval (`interval`, `intervalType`, `intervalMinutes`) and cron (`cronString`, `cronEnabled`) modes.
+- [ ] **Cross Reference Editor** — `objectType`, `outbound` direction, `thirdPartyAppId`, `inputKeys[]`, `outputKeys[]`.
+- [ ] **White List Editor** — `objectType`, `inputKeys[]`.
+
+---
+
+## Wave OP1-D — Lifecycle, Permissions, ZIP Import/Export, Live Scheduler & Debugger (P1)
+
+Goal: Operational parity with native Studio Tools menu and safe lifecycle management.
+
+- [ ] **Lifecycle & Permissions Matrix** — Handle empty, denied, inactive, shared, personal, reserved, pending, and conflict states; preserve all 175 IDs in authoring pickers; support OMW project (`tokenProjectName`) & full notes list/sequence; verify per-user action security (`udo/getActionSecurity`).
+- [ ] **Native ZIP Import / Export** — Distinguish native Studio ZIP import/export (`import.js` protocol, Export by Category + Include Dependencies) from Git review bundles.
+- [ ] **Live Scheduler & Service/Job Views** — Wire `scheduler/getSchedulerData` showing live status, service list, and autostart columns; distinguish live server state from offline sample state.
+- [ ] **Live Environment Compare & Capability-Aware Tools Launcher** — Two explicit connection endpoints for Environment Compare; native Tools menu launcher destinations with SSO-safe origin/OID handling.
+- [ ] **Debugger Protocol Alignment** — Align interactive debugger stepping, breakpoints, and variable inspection with native Studio endpoints and execution guard.
+
+---
+
+## Wave OP2-A — Remaining Families: Workflow, Widget & Connections (P2)
+
+- [ ] **Workflow Editor** — Active/inactive workflow tree, dedicated `/workflow/create` / `/workflow/activate` / `/workflow/deactivate` routes, task property variants, graph alignment.
+- [ ] **Widget Editor** — Widget definition, data source binding, preview, and JET capability check before advertising JET support.
+- [ ] **Connections Manager** — Role, environment, endpoint, ownership, policy/OAuth/proxy/provider tabs while preserving masked server secrets as opaque references (never exposing or overwriting secrets).
+
+---
+
+## Wave OP2-B — Large-Graph UX, Keyboard Access & Visual Hill-Climb (P2)
+
+- [ ] **Large-Graph Performance & Navigation** — Smooth rendering & search on 15+ step branched graphs (like sample 50-complex), nested arrays, and long mapping tables; keyboard-only navigation, zoom, focus restoration, and truncation recovery.
+- [ ] **Outgoing Wire-Diff & Operator Copy Polish** — Persistent outgoing wire-diff drawer before save/publish, plain operator copy (`WRITING_STYLE.md`), and Claude Fable 5.2 screenshot hill-climb across Orchestrator Studio views.
+
+---
+
+## Audit Reference Artifacts
+
+- UX & Control Specification (OP1-A..OP1-C): [`docs/ORCHESTRATOR_UX_SPEC.md`](ORCHESTRATOR_UX_SPEC.md)
+- Engineering & Agent Craft Guardrails: [`docs/COMMANDMENTS.md`](COMMANDMENTS.md)
+- Full Audit Report & Acceptance Tests: `REPORT.md` (in audit scratch bundle)
+- Live Wire-Schema Inventory (15 families, 68 samples): `SHAPES.md`
+- Native Studio Client & Endpoint Index: `CLIENT-INDEX.md`
+- 54-Object No-Op Round-Trip Diffs: `roundtrip.json`
+- Live Replay Observations & Linkages: `observations.json`
+- 53 Masked Comparison Screenshots (`01-home.png` – `53-nested.png`)

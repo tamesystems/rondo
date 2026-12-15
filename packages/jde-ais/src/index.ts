@@ -12,12 +12,14 @@ export type {
   OrchestrationCallContext,
   OrchestrationClientInterceptor,
 } from './client-middleware.ts'
+export { resolveDiscoveredOrchestration } from './discover.ts'
 export type {
   AisCapabilities,
   AISCapabilities,
   DiscoveredInput,
   DiscoveredInputFormat,
   DiscoveredOrchestration,
+  DiscoveredOrchestrationLookupResult,
   DiscoveredOutput,
 } from './discover.ts'
 export {

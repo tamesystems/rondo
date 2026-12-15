@@ -34,21 +34,33 @@ import {
   reconcileAmbiguousStudioWrite,
   StudioConflictError,
   type AmbiguousWriteReconciliation,
+  type StudioNoteContext,
+  type StudioUdoNote,
   type StudioWriteClient,
   type StudioWriteResult,
 } from './studio-write-client.ts'
-import { formatLifecycleLabel, type StudioUdoType, type UdoDependencyRef } from './udo-catalog.ts'
+import {
+  formatLifecycleLabel,
+  type StudioComponentId,
+  type StudioUdoType,
+  type UdoDependencyRef,
+} from './udo-catalog.ts'
+
+export type LifecycleWriteAction = 'reserve' | 'unreserve' | 'save' | 'saveAs' | 'publish'
 
 export interface LifecycleModalProps {
   readonly udoType: StudioUdoType
   readonly udoSubtype?: string | undefined
+  readonly componentId?: StudioComponentId | undefined
+  readonly outgoingMetaData?: Readonly<Record<string, unknown>> | undefined
+  readonly isReadOnlyFamily?: boolean | undefined
   readonly draft: OrchestrationDocument
   readonly original: OrchestrationDocument
   readonly dependencies: readonly UdoDependencyRef[]
   readonly usages: readonly StackOrchestrationUsage[]
   readonly readClient: StudioReadClient
   readonly writeClient: StudioWriteClient
-  readonly onAppliedWrite: (result: StudioWriteResult) => void
+  readonly onAppliedWrite: (result: StudioWriteResult, action: LifecycleWriteAction) => void
   readonly onClose: () => void
 }
 
@@ -63,6 +75,10 @@ interface ModalState {
   envCompareReport?: EnvComparisonReport | undefined
   approverNote: string
   saveAsName: string
+  notes: readonly StudioUdoNote[]
+  notesLoaded: boolean
+  noteDraft: string
+  activeNoteSequence?: number | undefined
   importJson: string
   importPreview?: UdoImportPreviewReport | undefined
   statusBanner?:
@@ -72,14 +88,99 @@ interface ModalState {
   reconciliation?: AmbiguousWriteReconciliation | undefined
 }
 
+function resolveNonOrchMetaData(
+  props: LifecycleModalProps,
+): Readonly<Record<string, unknown>> | undefined {
+  if (props.componentId !== undefined && props.componentId !== 'orchestration') {
+    return props.outgoingMetaData
+  }
+  return undefined
+}
+
+function buildNoteContext(
+  st: ModalState,
+  props: LifecycleModalProps,
+  noteSequence?: number,
+): StudioNoteContext {
+  const project = st.omwProject.trim() || undefined
+  return {
+    ...(noteSequence !== undefined ? { noteSequence } : {}),
+    ...(project !== undefined ? { tokenProjectName: project } : {}),
+    productCode: props.draft.productCode,
+    description: props.draft.description,
+    name: props.draft.name,
+  }
+}
+
+function renderNotesCard(options: {
+  readonly st: ModalState
+  readonly props: LifecycleModalProps
+  readonly canWrite: boolean
+  readonly onLoadNotes: () => void
+  readonly onSaveNote: () => void
+  readonly onDeleteNote: (note: StudioUdoNote) => void
+  readonly onRender: () => void
+}): RemixNode {
+  const { st, canWrite, onLoadNotes, onSaveNote, onDeleteNote, onRender } = options
+  return (
+    <div mix={cardBox}>
+      <div mix={rowBetween}>
+        <div mix={subTitle}>UDO Notes ({st.notes.length})</div>
+        <Button size="sm" variant="ghost" disabled={st.busy} onPress={onLoadNotes}>
+          {st.notesLoaded ? 'Refresh Notes' : 'Load Notes'}
+        </Button>
+      </div>
+      {st.notes.map((note) => (
+        <div key={note.noteId} mix={rowBetween}>
+          <div mix={mutedText}>
+            <strong>{note.author}</strong>
+            {note.noteSequence !== undefined ? ` (#${note.noteSequence})` : ''}: {note.text}
+          </div>
+          {canWrite ? (
+            <Button size="sm" variant="ghost" disabled={st.busy} onPress={() => onDeleteNote(note)}>
+              Delete
+            </Button>
+          ) : null}
+        </div>
+      ))}
+      {canWrite ? (
+        <div mix={inlineActionRow}>
+          <div mix={growField}>
+            <TextField
+              id="lc-udo-note"
+              label="Add or Update UDO Note"
+              placeholder="Document authoring rationale for EnterpriseOne OMW reviewers…"
+              value={st.noteDraft}
+              onChange={(v) => {
+                st.noteDraft = v
+                onRender()
+              }}
+            />
+          </div>
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={st.busy || st.noteDraft.trim() === ''}
+            onPress={onSaveNote}
+          >
+            Save Note
+          </Button>
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
 function renderPublishAndSaveAsCards(options: {
   readonly st: ModalState
   readonly props: LifecycleModalProps
   readonly canWrite: boolean
-  readonly runAction: (task: () => Promise<StudioWriteResult>) => void
+  readonly runAction: (action: LifecycleWriteAction, task: () => Promise<StudioWriteResult>) => void
   readonly onRender: () => void
 }): RemixNode {
   const { st, props, canWrite, runAction, onRender } = options
+  const project = st.omwProject.trim() || undefined
+  const outgoingMetaData = resolveNonOrchMetaData(props)
   return (
     <>
       <div mix={cardBox}>
@@ -102,8 +203,13 @@ function renderPublishAndSaveAsCards(options: {
             variant="secondary"
             disabled={!canWrite || st.busy || st.approverNote.trim() === ''}
             onPress={() =>
-              runAction(() =>
-                props.writeClient.requestPublish(props.udoType, props.draft, st.approverNote),
+              runAction('publish', () =>
+                props.writeClient.requestPublish(
+                  props.udoType,
+                  props.draft,
+                  st.approverNote,
+                  project,
+                ),
               )
             }
           >
@@ -131,7 +237,7 @@ function renderPublishAndSaveAsCards(options: {
             variant="secondary"
             disabled={!canWrite || st.busy || st.saveAsName.trim() === ''}
             onPress={() =>
-              runAction(() =>
+              runAction('saveAs', () =>
                 props.writeClient.saveAsUdo({
                   sourceOmwObjectName: props.draft.omwObjectName,
                   newName: st.saveAsName.trim(),
@@ -140,6 +246,8 @@ function renderPublishAndSaveAsCards(options: {
                   category: props.draft.category,
                   udoType: props.udoType,
                   subType: props.udoSubtype,
+                  ...(project !== undefined ? { tokenProjectName: project } : {}),
+                  ...(outgoingMetaData !== undefined ? { metaData: outgoingMetaData } : {}),
                   doc: props.draft,
                 }),
               )
@@ -153,17 +261,70 @@ function renderPublishAndSaveAsCards(options: {
   )
 }
 
+function renderAmbiguousReconcileCards(st: ModalState, onReconcile: () => void): RemixNode {
+  return (
+    <>
+      {st.ambiguousWritePending ? (
+        <div mix={cardBox}>
+          <Banner
+            tone="warning"
+            headline="Ambiguous write outcome — do not auto-retry"
+            guidance="The Studio server timed out or returned HTTP 5xx. Reconcile against the server snapshot before retrying."
+          />
+          <Button size="sm" variant="primary" disabled={st.busy} onPress={onReconcile}>
+            Reconcile with Server
+          </Button>
+        </div>
+      ) : null}
+      {st.reconciliation ? (
+        <Banner
+          tone={st.reconciliation.status === 'committed' ? 'success' : 'warning'}
+          headline={`Reconciliation: ${st.reconciliation.status.toUpperCase()}`}
+          guidance={st.reconciliation.detail}
+        />
+      ) : null}
+    </>
+  )
+}
+
+function buildSaveUdoOptions(
+  st: ModalState,
+  props: LifecycleModalProps,
+): { readonly metaData?: Readonly<Record<string, unknown>>; readonly tokenProjectName?: string } {
+  const project = st.omwProject.trim() || undefined
+  const outgoingMetaData = resolveNonOrchMetaData(props)
+  return {
+    ...(outgoingMetaData !== undefined ? { metaData: outgoingMetaData } : {}),
+    ...(project !== undefined ? { tokenProjectName: project } : {}),
+  }
+}
+
 function renderLifecycleActionsTab(options: {
   readonly st: ModalState
   readonly props: LifecycleModalProps
-  readonly runAction: (task: () => Promise<StudioWriteResult>) => void
+  readonly runAction: (action: LifecycleWriteAction, task: () => Promise<StudioWriteResult>) => void
   readonly onReconcile: () => void
+  readonly onLoadNotes: () => void
+  readonly onSaveNote: () => void
+  readonly onDeleteNote: (note: StudioUdoNote) => void
   readonly onRender: () => void
 }): RemixNode {
-  const { st, props, runAction, onReconcile, onRender } = options
-  const canWrite = props.writeClient.canWriteInEnvironment
+  const { st, props, runAction, onReconcile, onLoadNotes, onSaveNote, onDeleteNote, onRender } =
+    options
+  const isReadOnlyFamily = props.isReadOnlyFamily === true
+  const envAllowsWrite = props.writeClient.canWriteInEnvironment
+  const canWrite = envAllowsWrite && !isReadOnlyFamily
+  const project = st.omwProject.trim() || undefined
+  const saveOpts = buildSaveUdoOptions(st, props)
   return (
     <div mix={stackCol}>
+      {isReadOnlyFamily ? (
+        <Banner
+          tone="warning"
+          headline="Read-only UDO family — Studio writes disabled"
+          guidance="This component family is currently open for read-only inspection. Reserve, Save, Save As, and Publish are disabled until a dedicated family editor is active."
+        />
+      ) : null}
       <div mix={cardBox}>
         <div mix={rowBetween}>
           <strong>Environment Write Gate</strong>
@@ -177,7 +338,7 @@ function renderLifecycleActionsTab(options: {
             }
           />
         </div>
-        {!canWrite ? (
+        {!envAllowsWrite ? (
           <div mix={readOnlyNote}>
             {props.writeClient.environment} is read-only. Switch to Sandbox or a DV environment to
             reserve, save, copy, or publish UDOs — use the <strong>OMW Checklist</strong>,{' '}
@@ -195,8 +356,8 @@ function renderLifecycleActionsTab(options: {
             variant="secondary"
             disabled={!canWrite || st.busy}
             onPress={() =>
-              runAction(() =>
-                props.writeClient.reserveUdo(props.udoType, props.draft, st.omwProject),
+              runAction('reserve', () =>
+                props.writeClient.reserveUdo(props.udoType, props.draft, project),
               )
             }
           >
@@ -207,8 +368,8 @@ function renderLifecycleActionsTab(options: {
             variant="primary"
             disabled={!canWrite || st.busy}
             onPress={() =>
-              runAction(() =>
-                props.writeClient.saveUdo(props.udoType, props.draft, props.udoSubtype),
+              runAction('save', () =>
+                props.writeClient.saveUdo(props.udoType, props.draft, props.udoSubtype, saveOpts),
               )
             }
           >
@@ -219,8 +380,8 @@ function renderLifecycleActionsTab(options: {
             variant="secondary"
             disabled={!canWrite || st.busy}
             onPress={() =>
-              runAction(() =>
-                props.writeClient.unreserveUdo(props.udoType, props.draft, st.omwProject),
+              runAction('unreserve', () =>
+                props.writeClient.unreserveUdo(props.udoType, props.draft, project),
               )
             }
           >
@@ -229,28 +390,9 @@ function renderLifecycleActionsTab(options: {
         </div>
       </div>
 
-      {st.ambiguousWritePending ? (
-        <div mix={cardBox}>
-          <Banner
-            tone="warning"
-            headline="Ambiguous write outcome — do not auto-retry"
-            guidance="The Studio server timed out or returned HTTP 5xx. Reconcile against the server snapshot before retrying."
-          />
-          <Button size="sm" variant="primary" disabled={st.busy} onPress={onReconcile}>
-            Reconcile with Server
-          </Button>
-        </div>
-      ) : null}
-
-      {st.reconciliation ? (
-        <Banner
-          tone={st.reconciliation.status === 'committed' ? 'success' : 'warning'}
-          headline={`Reconciliation: ${st.reconciliation.status.toUpperCase()}`}
-          guidance={st.reconciliation.detail}
-        />
-      ) : null}
-
-      {canWrite ? renderPublishAndSaveAsCards({ st, props, canWrite, runAction, onRender }) : null}
+      {renderAmbiguousReconcileCards(st, onReconcile)}
+      {renderPublishAndSaveAsCards({ st, props, canWrite, runAction, onRender })}
+      {renderNotesCard({ st, props, canWrite, onLoadNotes, onSaveNote, onDeleteNote, onRender })}
     </div>
   )
 }
@@ -495,8 +637,11 @@ function renderEnvCompareTab(
 function renderModalTabContent(options: {
   readonly st: ModalState
   readonly props: LifecycleModalProps
-  readonly runAction: (task: () => Promise<StudioWriteResult>) => void
+  readonly runAction: (action: LifecycleWriteAction, task: () => Promise<StudioWriteResult>) => void
   readonly onReconcile: () => void
+  readonly onLoadNotes: () => void
+  readonly onSaveNote: () => void
+  readonly onDeleteNote: (note: StudioUdoNote) => void
   readonly onRunCompare: () => void
   readonly onRender: () => void
 }): RemixNode {
@@ -521,8 +666,94 @@ function createInitialModalState(draft: OrchestrationDocument): ModalState {
     compareTargetEnv: 'JPY920',
     approverNote: '',
     saveAsName: `${draft.name}_V2`,
+    notes: [],
+    notesLoaded: false,
+    noteDraft: '',
     importJson: '{}',
     ambiguousWritePending: false,
+  }
+}
+
+function createLifecycleNoteHandlers(
+  st: ModalState,
+  getProps: () => LifecycleModalProps,
+  onRender: () => void,
+) {
+  return {
+    onLoadNotes: () => {
+      const props = getProps()
+      st.busy = true
+      onRender()
+      void props.writeClient
+        .getNotes(props.udoType, props.draft.omwObjectName)
+        .then((notes) => {
+          st.notes = notes
+          st.notesLoaded = true
+          st.activeNoteSequence = notes[0]?.noteSequence
+        })
+        .catch((caught: unknown) => {
+          st.statusBanner = {
+            tone: 'danger',
+            headline: 'Could not load UDO notes',
+            detail: caught instanceof Error ? caught.message : String(caught),
+          }
+        })
+        .finally(() => {
+          st.busy = false
+          onRender()
+        })
+    },
+    onSaveNote: () => {
+      const text = st.noteDraft.trim()
+      if (text === '') {
+        return
+      }
+      const props = getProps()
+      st.busy = true
+      onRender()
+      const ctx = buildNoteContext(st, props, st.activeNoteSequence)
+      void props.writeClient
+        .updateNote(props.udoType, props.draft.omwObjectName, text, ctx)
+        .then((saved) => {
+          st.notes = [saved, ...st.notes.filter((n) => n.noteId !== saved.noteId)]
+          st.notesLoaded = true
+          st.noteDraft = ''
+          st.activeNoteSequence = saved.noteSequence
+        })
+        .catch((caught: unknown) => {
+          st.statusBanner = {
+            tone: 'danger',
+            headline: 'Could not save UDO note',
+            detail: caught instanceof Error ? caught.message : String(caught),
+          }
+        })
+        .finally(() => {
+          st.busy = false
+          onRender()
+        })
+    },
+    onDeleteNote: (note: StudioUdoNote) => {
+      const props = getProps()
+      st.busy = true
+      onRender()
+      const ctx = buildNoteContext(st, props, note.noteSequence)
+      void props.writeClient
+        .deleteNote(props.udoType, props.draft.omwObjectName, ctx)
+        .then(() => {
+          st.notes = st.notes.filter((n) => n.noteId !== note.noteId)
+        })
+        .catch((caught: unknown) => {
+          st.statusBanner = {
+            tone: 'danger',
+            headline: 'Could not delete UDO note',
+            detail: caught instanceof Error ? caught.message : String(caught),
+          }
+        })
+        .finally(() => {
+          st.busy = false
+          onRender()
+        })
+    },
   }
 }
 
@@ -530,8 +761,13 @@ function createInitialModalState(draft: OrchestrationDocument): ModalState {
 export function LifecycleModal(handle: Handle<LifecycleModalProps>) {
   const st: ModalState = createInitialModalState(handle.props.draft)
   const onRender = () => requestRender(handle)
+  const { onLoadNotes, onSaveNote, onDeleteNote } = createLifecycleNoteHandlers(
+    st,
+    () => handle.props,
+    onRender,
+  )
 
-  const runAction = (task: () => Promise<StudioWriteResult>) => {
+  const runAction = (action: LifecycleWriteAction, task: () => Promise<StudioWriteResult>) => {
     st.busy = true
     st.statusBanner = undefined
     st.reconciliation = undefined
@@ -544,7 +780,7 @@ export function LifecycleModal(handle: Handle<LifecycleModalProps>) {
           headline: res.message,
           detail: `Lifecycle: ${formatLifecycleLabel(res.lifecycle)} · Fingerprint: ${res.newFingerprint}`,
         }
-        handle.props.onAppliedWrite(res)
+        handle.props.onAppliedWrite(res, action)
       })
       .catch((caught: unknown) => {
         if (caught instanceof OutcomeUnknownError) {
@@ -659,7 +895,17 @@ export function LifecycleModal(handle: Handle<LifecycleModalProps>) {
             />
           ) : null}
 
-          {renderModalTabContent({ st, props, runAction, onReconcile, onRunCompare, onRender })}
+          {renderModalTabContent({
+            st,
+            props,
+            runAction,
+            onReconcile,
+            onLoadNotes,
+            onSaveNote,
+            onDeleteNote,
+            onRunCompare,
+            onRender,
+          })}
         </div>
       </ModalDialog>
     )

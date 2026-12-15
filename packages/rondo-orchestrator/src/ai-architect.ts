@@ -1,7 +1,16 @@
-import type { CustomRequestDoc, LogicExtensionDoc } from './component-codecs.ts'
+import {
+  parseComponentDocument,
+  serializeComponentDocument,
+  type CustomRequestDoc,
+  type LogicExtensionDoc,
+  type LogicExtensionParam,
+  type LogicExtensionStatement,
+} from './component-codecs.ts'
 import {
   computeSourceFingerprint,
   lintOrchestrationDocument,
+  parseOrchestrationMetadata,
+  serializeOrchestrationMetadata,
   type OrchestrationDocument,
   type OrchestrationInputSpec,
   type OrchestrationOutputSpec,
@@ -106,91 +115,121 @@ function buildSynthesizedLex(
 ): LogicExtensionDoc {
   const colA = groundedCols[0] ?? 'PQOH'
   const colB = groundedCols[1] ?? 'HCOM'
-  const meta: Record<string, unknown> = {
-    name: `LEX_${slug}`,
-    description: `Schema-grounded Logic Extension reading ${primaryTable} (${colA}, ${colB})`,
+  const name = `LEX_${slug}`
+  const description = `Schema-grounded Logic Extension reading ${primaryTable} (${colA}, ${colB})`
+  const parameters: readonly LogicExtensionParam[] = [
+    { name: 'RequestedQty', dataType: 'Numeric', ioType: 'in', extra: {} },
+    { name: 'MetricA', dataType: 'Numeric', ioType: 'both', extra: {} },
+    { name: 'MetricB', dataType: 'Numeric', ioType: 'both', extra: {} },
+    { name: 'NetAvailable', dataType: 'Numeric', ioType: 'out', extra: {} },
+    { name: 'DecisionStatus', dataType: 'String', ioType: 'out', extra: {} },
+  ]
+  const statements: readonly LogicExtensionStatement[] = [
+    {
+      id: 'arch_lex_1',
+      kind: 'table_io',
+      label: `Fetch ${primaryTable} Balances`,
+      operation: 'fetchSingle',
+      table: primaryTable,
+      where: [],
+      mappings: [
+        { column: colA, variable: 'MetricA' },
+        { column: colB, variable: 'MetricB' },
+      ],
+      extra: {},
+    },
+    {
+      id: 'arch_lex_2',
+      kind: 'assignment',
+      label: 'Calculate Net Available',
+      target: 'NetAvailable',
+      expression: 'MetricA - MetricB - RequestedQty',
+      extra: {},
+    },
+    {
+      id: 'arch_lex_3',
+      kind: 'if_else',
+      label: 'Evaluate Threshold',
+      condition: 'NetAvailable >= 0',
+      thenStatements: [
+        {
+          id: 'arch_lex_3t',
+          kind: 'assignment',
+          target: 'DecisionStatus',
+          expression: '"APPROVED"',
+          extra: {},
+        },
+      ],
+      elseStatements: [
+        {
+          id: 'arch_lex_3e',
+          kind: 'assignment',
+          target: 'DecisionStatus',
+          expression: '"HOLD"',
+          extra: {},
+        },
+      ],
+      extra: {},
+    },
+  ]
+  const seedMeta: Record<string, unknown> = {
+    name,
+    shortDesc: description,
+    lexDefinition: JSON.stringify({ structure: [], statements: [] }),
+  }
+  const nativeMeta = serializeComponentDocument({
+    kind: 'logic_extension',
+    name,
+    description,
+    parameters,
+    statements,
+    statementCount: 5,
+    sourceFingerprint: computeSourceFingerprint(seedMeta),
+    rawSnapshot: seedMeta,
+  })
+  const parsed = parseComponentDocument('logic_extension', nativeMeta, name)
+  if (parsed?.kind === 'logic_extension') {
+    return parsed
   }
   return {
     kind: 'logic_extension',
-    name: `LEX_${slug}`,
-    description: `Schema-grounded Logic Extension reading ${primaryTable} (${colA}, ${colB})`,
-    parameters: [
-      { name: 'RequestedQty', dataType: 'Numeric', ioType: 'in', extra: {} },
-      { name: 'MetricA', dataType: 'Numeric', ioType: 'both', extra: {} },
-      { name: 'MetricB', dataType: 'Numeric', ioType: 'both', extra: {} },
-      { name: 'NetAvailable', dataType: 'Numeric', ioType: 'out', extra: {} },
-      { name: 'DecisionStatus', dataType: 'String', ioType: 'out', extra: {} },
-    ],
-    statements: [
-      {
-        id: 'arch_lex_1',
-        kind: 'table_io',
-        label: `Fetch ${primaryTable} Balances`,
-        operation: 'fetchSingle',
-        table: primaryTable,
-        where: [],
-        mappings: [
-          { column: colA, variable: 'MetricA' },
-          { column: colB, variable: 'MetricB' },
-        ],
-        extra: {},
-      },
-      {
-        id: 'arch_lex_2',
-        kind: 'assignment',
-        label: 'Calculate Net Available',
-        target: 'NetAvailable',
-        expression: 'MetricA - MetricB - RequestedQty',
-        extra: {},
-      },
-      {
-        id: 'arch_lex_3',
-        kind: 'if_else',
-        label: 'Evaluate Threshold',
-        condition: 'NetAvailable >= 0',
-        thenStatements: [
-          {
-            id: 'arch_lex_3t',
-            kind: 'assignment',
-            target: 'DecisionStatus',
-            expression: '"APPROVED"',
-            extra: {},
-          },
-        ],
-        elseStatements: [
-          {
-            id: 'arch_lex_3e',
-            kind: 'assignment',
-            target: 'DecisionStatus',
-            expression: '"HOLD"',
-            extra: {},
-          },
-        ],
-        extra: {},
-      },
-    ],
+    name,
+    description,
+    parameters,
+    statements,
     statementCount: 5,
-    sourceFingerprint: computeSourceFingerprint(meta),
-    rawSnapshot: meta,
+    sourceFingerprint: computeSourceFingerprint(nativeMeta),
+    rawSnapshot: nativeMeta,
   }
 }
 
 function buildSynthesizedGroovy(slug: string): CustomRequestDoc {
   const starter = JDE_GROOVY_SNIPPETS.find((s) => s.id === 'main-entrypoint')?.code ?? 'return [:]'
-  const meta: Record<string, unknown> = {
-    name: `SREQ_${slug}_Groovy`,
-    description: 'Schema-grounded Groovy normalization & validation step',
+  const name = `SREQ_${slug}_Groovy`
+  const description = 'Schema-grounded Groovy normalization & validation step'
+  const nativeMeta = serializeComponentDocument({
+    kind: 'custom_request',
+    name,
+    description,
     scriptType: 'groovy',
+    scriptLanguage: 'groovy',
     scriptBody: starter,
+    sourceFingerprint: computeSourceFingerprint({}),
+    rawSnapshot: {},
+  })
+  const parsed = parseComponentDocument('custom_request', nativeMeta, name)
+  if (parsed?.kind === 'custom_request') {
+    return parsed
   }
   return {
     kind: 'custom_request',
-    name: `SREQ_${slug}_Groovy`,
-    description: 'Schema-grounded Groovy normalization & validation step',
+    name,
+    description,
     scriptType: 'groovy',
+    scriptLanguage: 'groovy',
     scriptBody: starter,
-    sourceFingerprint: computeSourceFingerprint(meta),
-    rawSnapshot: meta,
+    sourceFingerprint: computeSourceFingerprint(nativeMeta),
+    rawSnapshot: nativeMeta,
   }
 }
 
@@ -414,13 +453,9 @@ export async function synthesizeOrchestrationBlueprint(
     { name: 'DecisionStatus', type: 'String', extra: {} },
     { name: 'NetAvailable', type: 'Numeric', extra: {} },
   ]
-  const rawMeta: Record<string, unknown> = {
-    name: `ORCH_${slug}`,
-    description: cleanPrompt,
-    productCode: '55',
-  }
-  const orchestration: OrchestrationDocument = {
-    omwObjectName: `ORCH_AI_${slug.toUpperCase().slice(0, 12)}`,
+  const omwObjectName = `ORCH_AI_${slug.toUpperCase().slice(0, 12)}`
+  const draftDoc: OrchestrationDocument = {
+    omwObjectName,
     name: `ORCH_${slug}`,
     description: cleanPrompt,
     productCode: '55',
@@ -428,9 +463,17 @@ export async function synthesizeOrchestrationBlueprint(
     inputs,
     outputs,
     steps,
-    sourceFingerprint: computeSourceFingerprint(rawMeta),
-    rawSnapshot: rawMeta,
+    sourceFingerprint: '',
+    rawSnapshot: {},
   }
+  const nativeMeta = serializeOrchestrationMetadata(draftDoc)
+  const orchestration = parseOrchestrationMetadata(nativeMeta, {
+    omwObjectName,
+    name: draftDoc.name,
+    description: cleanPrompt,
+    productCode: '55',
+    lifecycle: 'personal',
+  })
   const verification = verifyBlueprint(orchestration, groovyScript, logicExtension)
   const formNote =
     groundedForms.length > 0 ? ` and ${groundedForms.map((f) => f.formName).join(', ')}` : ''

@@ -20,10 +20,11 @@ import {
 import { buildStepDragCandidates, type StepBranchTarget } from './draft-workspace.ts'
 import { traceVariableLineage, type VariableConsumerRef } from './explorer.ts'
 import type { FlowStepTiming } from './golden-trace.ts'
-import type {
-  OrchestrationDocument,
-  OrchestrationStepNode,
-  OrchestrationStepType,
+import {
+  extractEffectiveOrchestrationOutputs,
+  type OrchestrationDocument,
+  type OrchestrationStepNode,
+  type OrchestrationStepType,
 } from './graph-ir.ts'
 import type { OrchestrationGraphAnalysis } from './stately-graph.ts'
 
@@ -89,6 +90,10 @@ const QUICK_INSERT_TYPES: readonly {
   { type: 'Custom', label: 'Groovy' },
   { type: 'Connector', label: 'Connector' },
   { type: 'Notification', label: 'Notify' },
+  { type: 'Report', label: 'Report' },
+  { type: 'Message', label: 'Message' },
+  { type: 'Orchestration', label: 'Sub-Orch' },
+  { type: 'Pause', label: 'Pause' },
 ]
 
 function slotKeyFor(target: StepBranchTarget, index: number): string {
@@ -785,19 +790,20 @@ function renderAnalysisStrip(options: {
 }
 
 function renderCompleteTerminal(doc: OrchestrationDocument): RemixNode {
-  const names = doc.outputs
+  const effectiveOutputs = extractEffectiveOrchestrationOutputs(doc)
+  const names = effectiveOutputs
     .slice(0, 3)
     .map((o) => o.name)
     .join(', ')
-  const extra = doc.outputs.length > 3 ? ` +${doc.outputs.length - 3}` : ''
+  const extra = effectiveOutputs.length > 3 ? ` +${effectiveOutputs.length - 3}` : ''
   return (
     <div mix={terminalNode}>
       <Icon name="check" size={13} color={color.success} />
       <strong>Complete</strong>
       <span mix={metaMuted}>
-        {doc.outputs.length} output{doc.outputs.length === 1 ? '' : 's'}
+        {effectiveOutputs.length} output{effectiveOutputs.length === 1 ? '' : 's'}
       </span>
-      {doc.outputs.length > 0 ? (
+      {effectiveOutputs.length > 0 ? (
         <span mix={outputSummary}>
           {names}
           {extra}

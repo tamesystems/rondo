@@ -14,12 +14,15 @@ import {
   diffOrchestrationDocuments,
   diffOrchestrationGraphs,
   isAllowedStudioReadPath,
+  isValidNativeWireStepType,
   lintOrchestrationDocument,
   parseOpenApiCatalog3,
   parseOrchestrationMetadata,
   parseStudioTreeList,
+  serializeComponentDocument,
   serializeOrchestrationMetadata,
   STUDIO_COMPONENTS,
+  synthesizeOrchestrationBlueprint,
   traceOrchestrationImpact,
   validateAndSimulateContract,
 } from './core.ts'
@@ -411,6 +414,73 @@ describe('@tamesystems/rondo-orchestrator/core', () => {
     const serialized = serializeOrchestrationMetadata(doc)
     const steps = serialized['orchestrationSteps'] as readonly Record<string, unknown>[]
     const trs = steps[0]?.['transformations'] as readonly Record<string, unknown>[]
-    expect(trs[0]).toEqual({ input: 'Package_Name', output: 'Target_Package_Name' })
+    expect(trs[0]).toEqual({
+      input: 'Package_Name',
+      output: 'Target_Package_Name',
+      defaultValue: '',
+    })
+  })
+
+  it('emits valid native 9.2.26.2 wire discriminators across offline sample orchestrations and AI blueprints', async () => {
+    const client = createOfflineStudioClient()
+    const items = await client.listComponentTree('orchestration')
+    expect(items.length).toBeGreaterThanOrEqual(3)
+
+    const assertNativeWireSteps = (rawSteps: unknown): void => {
+      if (!Array.isArray(rawSteps)) {
+        return
+      }
+      for (const raw of rawSteps as readonly Record<string, unknown>[]) {
+        const wireType = typeof raw['type'] === 'string' ? raw['type'] : ''
+        const wireSubType = typeof raw['subType'] === 'string' ? raw['subType'] : undefined
+        expect(isValidNativeWireStepType(wireType, wireSubType)).toBe(true)
+        assertNativeWireSteps(raw['trueActions'])
+        assertNativeWireSteps(raw['falseActions'])
+      }
+    }
+
+    for (const item of items) {
+      const single = await client.getSingleUdo(item.udoType, item.omwObjectName)
+      const doc = parseOrchestrationMetadata(single.metaData, {
+        omwObjectName: single.omwObjectName,
+        name: single.name,
+        lifecycle: single.lifecycle,
+      })
+      const lint = lintOrchestrationDocument(doc)
+      expect(lint.filter((i) => i.code === 'INVALID_WIRE_STEP_TYPE')).toEqual([])
+      const serialized = serializeOrchestrationMetadata(doc)
+      assertNativeWireSteps(serialized['orchestrationSteps'])
+    }
+
+    const blueprint = await synthesizeOrchestrationBlueprint(
+      'Parse GS1 barcode in Groovy, check F41021 availability, compute ATP in a Logic Extension, post P4113 transfer or notify buyer.',
+      client,
+    )
+    expect(blueprint.verification.allPassed).toBe(true)
+    expect(
+      lintOrchestrationDocument(blueprint.orchestration).filter(
+        (i) => i.code === 'INVALID_WIRE_STEP_TYPE',
+      ),
+    ).toEqual([])
+    const blueprintWire = serializeOrchestrationMetadata(blueprint.orchestration)
+    assertNativeWireSteps(blueprintWire['orchestrationSteps'])
+    const firstWireStep = (
+      blueprintWire['orchestrationSteps'] as readonly Record<string, unknown>[]
+    )[0]
+    const firstTransforms = firstWireStep?.['transformations'] as
+      | readonly Record<string, unknown>[]
+      | undefined
+    expect(firstTransforms?.[0]).toEqual({ input: 'ItemNumber', output: 'InputValue' })
+
+    expect(blueprint.groovyScript).toBeDefined()
+    const groovyWire = serializeComponentDocument(blueprint.groovyScript!)
+    expect('scriptBody' in groovyWire).toBe(false)
+    expect(Array.isArray(groovyWire['serviceRequestSteps'])).toBe(true)
+
+    expect(blueprint.logicExtension).toBeDefined()
+    const lexWire = serializeComponentDocument(blueprint.logicExtension!)
+    expect(typeof lexWire['lexDefinition']).toBe('string')
+    expect('parameters' in lexWire).toBe(false)
+    expect('statements' in lexWire).toBe(false)
   })
 })
