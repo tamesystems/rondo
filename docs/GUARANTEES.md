@@ -1,0 +1,169 @@
+# Rondo System Guarantees
+
+Accepted by the owner on 2026-12-15 after independent drafts and cross-review by Claude Fable 5.2 and Codex GPT-6.2 Sol. These are the promises Rondo makes. Every test, harness and release gate exists to produce evidence for one of them (see [`E2E_ARCHITECTURE.md`](E2E_ARCHITECTURE.md) and R8/R9 in [`VERIFIABILITY_PLAN.md`](VERIFIABILITY_PLAN.md)).
+
+## 1. Summary
+
+Rondo should make nine promises, M1–M9, covering what it does to JD Edwards (JDE), what it shows people, and what we ship. Today eight are violated and one (M8, secrets) is partly held. Section 6 is the fix backlog (R9); section 7 records the owner decisions.
+
+*Basis: source review of `main` at `5e7367f` by Claude and Codex; no tests were run. "Violated" means a code path breaks the promise.*
+
+## 2. The common rule
+
+**Rondo refuses a protected action when its guarantee cannot be met, and explains why.** An administrator may select an explicitly supported weaker mode. Affected screens identify the weaker protection.
+
+An **effect** is any change outside Rondo: JDE writes, catalog publish and rollback, PLC tag writes, and label prints.
+
+All promises assume a trusted host, reported identity, secure storage and signing authority, and that JDE enforces its own permissions.
+
+## 3. The guarantees
+
+### M1. Outcomes are truthful
+
+**Promise.** Rondo reports an effect as done only when the system that performed it confirmed it, and as failed only when it certainly did not happen. Partial and unconfirmed outcomes are shown as such.
+
+- **Not promised / assumes:** that the confirmation itself is correct. For labels, confirmed means the printer acknowledged the job. Transport-only handoff is shown as sent, with acceptance unconfirmed. Physical output is outside the promise.
+- **Counter-example:** the Ignition Gateway refuses a tag write, and the activity log says "Wrote 1 to…".
+- **Today: violated.** Ignition records success without reading the Gateway's result ([E1StackPlayerBridge.ts:171](../packages/rondo-ignition-web/src/E1StackPlayerBridge.ts#L171)). Android can report "Printed" once the data leaves the device ([stack-session.ts:5106](../packages/rondo-stacks/src/stack-session.ts#L5106)).
+
+### M2. No blind repeats, no lost work
+
+**Promise.** Within a supported journal domain (the storage that records sent work), each effect an operator confirms is dispatched at most once. Across crash, reload, reauthentication and reconnect, Rondo shows unsent and uncertain work with recovery instructions. Unknown outcomes block repeats and conflicting actions until authorized reconciliation establishes the result. Only known-unsent work resumes automatically. Retrying a dispatched effect requires verified absence and fresh confirmation.
+
+- **Not promised / assumes:** exactly-once; spotting duplicates entered on two devices; surviving cleared browser data or a destroyed device; undoing a partial JDE commit. Assumes durable storage and locking.
+- **Counter-example:** JDE accepts a publish, the reply is lost, and reopening Studio allows a repeat.
+- **Today: violated.** The main write path claims before sending. Studio catalog writes use memory only ([jde-catalog.ts:433](../packages/rondo-stacks/src/jde-catalog.ts#L433)), tag writes are not recorded, and Android hard-codes weaker storage ([sqlite-runtime-env.ts:245](../apps/player-android/src/storage/sqlite-runtime-env.ts#L245)).
+
+### M3. Effects land where the screen says
+
+**Promise.** Rondo binds each effect to the confirmed destination, execution identity and stack revision. Confirmation shows the relevant server, environment, user, role, branch or plant, and any printer or tag destination. A mismatch at dispatch blocks the effect.
+
+- **Not promised / assumes:** recall of a sent request; that JDE data is unchanged since it was read, unless the stack declares a freshness check.
+- **Counter-example:** the author selects JPD920, Studio writes to the connected JDV920, and the banner says "Promoted to JPD920".
+- **Today: violated.** Quick Publish treats the chosen environment as a label ([PublishPlayerModal.tsx:237](../apps/studio/app/stacks/PublishPlayerModal.tsx#L237)). The promotion wizard falls back to the current session ([PromotionWizardModal.tsx:152](../apps/studio/app/stacks/PromotionWizardModal.tsx#L152)).
+
+### M4. Displayed data is honest
+
+**Promise.** Rondo preserves the meaning of JDE values, identifies failed, incomplete, cached and sample data, and discards stale-context replies. Unreadable required inputs produce an error. Defaults apply only where explicitly configured or defined for an unbound input.
+
+- **Not promised / assumes:** that data stays current, that the author bound the right field, or that Rondo detects truncation JDE does not mark.
+- **Counter-example:** JDE returns 100 of 240 orders, and a planner takes 100 as the total.
+- **Today: violated.** Cached data is labelled. Failed attachment loads are not ([stack-session.ts:1900](../packages/rondo-stacks/src/stack-session.ts#L1900)), and an unreadable row quantity can become 1 ([stack-session.ts:5791](../packages/rondo-stacks/src/stack-session.ts#L5791)).
+
+### M5. Only Run and explicit live commands cause effects
+
+**Promise.** Designing, previewing, simulating or opening a stack causes no effect. Commands that do, such as publish or live test, are labelled live. Simulated results are labelled simulated.
+
+- **Not promised / assumes:** that an orchestration the author declared as a query is read-only inside JDE.
+- **Counter-example:** pressing Submit in the preview marked "writes blocked" creates a sales order.
+- **Today: violated by source trace; verify through the shipped preview.** Docked preview intercepts named mutation orchestrations and returns synthetic success ([VisualStudio.tsx:564](../apps/studio/app/stacks/studio/VisualStudio.tsx#L564)). Form Service, Media Object and report writes are forwarded to JDE ([durable-write-capability.ts:547](../packages/rondo-stacks/src/durable-write-capability.ts#L547)).
+
+### M6. Production runs only approved stacks
+
+**Promise.** Production catalog execution requires pinned Ed25519 verification (signatures checked against keys installed with the player) for the authenticated environment and catalog entry, plus required entitlement checks, before stack-driven calls. Missing or unknown environments use production policy. Demonstrations run offline.
+
+- **Not promised / assumes:** that an approved stack is correct; protection from a stolen signing key or hostile JDE administrator; signatures on baked packages, which rely on the customer's package promotion.
+- **Counter-example:** a new player opens an unsigned stack in JPD920 and runs its startup query.
+- **Today: violated.** Classic and Android ship without pins ([main.tsx:24](../apps/player/app/main.tsx#L24)), so unsigned stacks can pass ([host-controller.ts:149](../packages/rondo-stacks/src/host-controller.ts#L149)). The unmerged `t3/ed25519-signing` branch binds the environment and requires pins for recognized production names. Pin provisioning, unknown environments, entry identity and live demo fallback remain open.
+
+### M7. A published stack opens, unchanged, and can be restored
+
+**Promise.** Success means a fresh supported Player can open the reviewed canonical revision under target trust rules. Published revisions are immutable. Rollback restores the selected eligible revision or reports a conflict. Publish and rollback reject a live revision changed since review.
+
+- **Not promised / assumes:** byte identity; reversal of business transactions. Assumes the target catalog supports conditional updates and players hold the right pins.
+- **Counter-example:** Studio reports a production promotion complete, and a correctly configured player rejects it.
+- **Today: violated.** Wizard signatures use HMAC, which production refuses ([spec-signing.ts:376](../packages/rondo-stacks/src/spec-signing.ts#L376)). Quick Publish reuses the setup kit's version key ([jde-catalog.ts:593](../packages/rondo-stacks/src/jde-catalog.ts#L593)). Neither publish nor rollback reads the result back.
+
+### M8. Secrets stay where they belong
+
+**Promise.** Secrets stay out of distributed builds, stacks, logs and diagnostic exports. Rondo does not persist passwords, stores retained tokens only in platform secure storage, and handles private keys through explicit signing and provisioning.
+
+- **Not promised / assumes:** protection on a compromised device or JDE web page; control of server-side logs.
+- **Counter-example:** a JDE error echoes a token into a downloadable diagnostic.
+- **Today: partial.** Android uses secure storage ([secure-session.ts:179](../apps/player-android/src/auth/secure-session.ts#L179)) and Studio builds are scanned for a planted secret. Redaction across logs and exports is unproven.
+
+### M9. What you install is what was tested
+
+**Promise.** Each release lists supported artifact, host, Tools and capability combinations and links each delivered artifact digest (fingerprint) to passing M1–M8 evidence. Failed or missing evidence is visible and blocks qualification. Missing capabilities block affected effects.
+
+- **Not promised / assumes:** identical appearance across hosts; anything off the list; customers' custom orchestrations.
+- **Counter-example:** the debug APK passes, and the separately built production app crashes on launch.
+- **Today: violated.** The emulator tests a debug APK and does not gate the signed build ([native-release.yml:81](../.github/workflows/native-release.yml#L81)). The JDE drift check passes with nothing to check ([check-jde-drift.ts:126](../scripts/check-jde-drift.ts#L126)).
+
+## 4. Package ownership
+
+Every public package also promises that its documented APIs work from packed tarballs on declared runtimes, reject invalid inputs and follow the compatibility policy.
+
+| Package | Owns | Supports |
+|---|---|---|
+| `jde-wire` | Never reports confirmed without positive evidence; decodes values unchanged | M1, M4 |
+| `durable-effects` | One live claim per key; unknown results block; weak storage needs opt-in | M2 |
+| `jde-ais`, `jde-jas` | Distinguish definitely unsent from possibly dispatched; missing capabilities fail before dispatch | M1, M2 |
+| `jde-orchestrator` | Unedited objects round-trip unchanged; save conflicts are reported | M1, M3 |
+| `floor-io` | Values are preserved or rejected | M4 |
+| `jde-classic-page` | Accepted archives meet the documented upload rules | M9 |
+| `jde-testing` | Fixtures are redacted and marked recorded or assumed | M8, M9 |
+| `jde` | Re-exports match the underlying packages | API stability |
+
+M3 and M5–M7 need end-to-end tests, because they depend on how packages are combined.
+
+## 5. Exclusions
+
+| Excluded | Reason |
+|---|---|
+| Exactly-once, cross-device deduplication | Requires receiver-enforced identity and deduplication |
+| Business correctness of stacks and orchestrations | Owned by the author and customer |
+| Availability | Depends on JDE, the network and the host |
+| Performance, accessibility, audit trail | See owner decisions in section 7 |
+| Pre-current journal migration | Owner confirmed zero field journals from v0.1.0–v0.4.0. Before field rollout, supported upgrades must preserve unresolved work or visibly block affected writes pending recovery |
+
+## 6. Fix backlog (R9)
+
+Status at acceptance (source review of `5e7367f`). Each item is fixed test-first: a failing black-box or public-API test that reproduces the violation lands with the fix.
+
+**Critical: wrong, repeated or unapproved effects**
+
+- [ ] **1.** Preview forwards some writes to live JDE; reproduce first (M5). [VisualStudio.tsx:573](../apps/studio/app/stacks/studio/VisualStudio.tsx#L573)
+- [ ] **2.** Quick Publish writes to the connected environment but names the selected one (M3). [PublishPlayerModal.tsx:237](../apps/studio/app/stacks/PublishPlayerModal.tsx#L237)
+- [ ] **3.** Wizard publish and rollback use the current session when no target is connected (M3). [PromotionWizardModal.tsx:152](../apps/studio/app/stacks/PromotionWizardModal.tsx#L152)
+- [ ] **4.** Classic and Android ship without pins, which turns enforcement off (M6). [host-controller.ts:155](../packages/rondo-stacks/src/host-controller.ts#L155)
+- [ ] **5.** Unknown or missing environments, such as `PRODJDE`, skip production policy (M6). [spec-signing.ts:101](../packages/rondo-stacks/src/spec-signing.ts#L101)
+- [ ] **6.** Android runs unsigned demo stacks on a live connection when no catalog stack loads (M6). [App.tsx:947](../apps/player-android/src/App.tsx#L947)
+- [ ] **7.** Studio publish, promote and rollback forget uncertain work on reload (M2). [jde-catalog.ts:433](../packages/rondo-stacks/src/jde-catalog.ts#L433)
+- [ ] **8.** The publish claim key omits environment and splits versions from rollback, so conflicting changes can proceed (M2). [jde-catalog.ts:510](../packages/rondo-stacks/src/jde-catalog.ts#L510)
+- [ ] **9.** Tag writes are logged as successful before the Gateway answers (M1). [stack-session.ts:5539](../packages/rondo-stacks/src/stack-session.ts#L5539)
+- [ ] **10.** Tag writes make no claim, so repeats are not blocked (M2). [stack-session.ts:5539](../packages/rondo-stacks/src/stack-session.ts#L5539)
+
+**High: broken publishing, misleading data, weak checks**
+
+- [ ] **11.** Studio signs with HMAC, which production rejects; fixed on the signing branch (M7). [PromotionWizardModal.tsx:305](../apps/studio/app/stacks/PromotionWizardModal.tsx#L305)
+- [ ] **12.** Quick Publish always sends version 1.0.0, so releases share one archive key (M7). [jde-catalog.ts:593](../packages/rondo-stacks/src/jde-catalog.ts#L593)
+- [ ] **13.** Quick Publish never signs (M7). [PublishPlayerModal.tsx:237](../apps/studio/app/stacks/PublishPlayerModal.tsx#L237)
+- [ ] **14.** Publish and rollback report success without reading the stack back (M7). [jde-catalog.ts:606](../packages/rondo-stacks/src/jde-catalog.ts#L606)
+- [ ] **15.** Publish and rollback do not refuse a live revision changed since review (M7). [jde-catalog.ts:622](../packages/rondo-stacks/src/jde-catalog.ts#L622)
+- [ ] **16.** The signed environment is not compared with the target; fixed on the signing branch (M6). [spec-signing.ts:306](../packages/rondo-stacks/src/spec-signing.ts#L306)
+- [ ] **17.** The loaded stack's ID is not compared with the catalog entry opened (M6). [host-controller.ts:281](../packages/rondo-stacks/src/host-controller.ts#L281), [catalog.ts:243](../apps/player-android/src/catalog.ts#L243)
+- [ ] **18.** Publish dialogs compare the session with itself, so the check cannot fail (M3). [PublishPlayerModal.tsx:244](../apps/studio/app/stacks/PublishPlayerModal.tsx#L244)
+- [ ] **19.** A configured unreadable row quantity falls back to 1 when no pack quantity resolves; zero and negative row quantities also pass (M4). [stack-session.ts:5791](../packages/rondo-stacks/src/stack-session.ts#L5791)
+- [ ] **20.** Auto-loaded attachments apply a reply without checking for failure (M4). [stack-session.ts:1900](../packages/rondo-stacks/src/stack-session.ts#L1900)
+- [ ] **21.** Incomplete replies without a next-page link show no notice (M4). [stack-session.ts:4011](../packages/rondo-stacks/src/stack-session.ts#L4011)
+- [ ] **22.** Android hard-codes weaker storage without an administrator's choice (M2). [sqlite-runtime-env.ts:245](../apps/player-android/src/storage/sqlite-runtime-env.ts#L245)
+
+**Medium: wording and release evidence**
+
+- [ ] **23.** Preview reports blocked writes as `SUCCESS` (M5). [VisualStudio.tsx:575](../apps/studio/app/stacks/studio/VisualStudio.tsx#L575)
+- [ ] **24.** Android labels show "Printed" without printer acknowledgement (M1). [withE1HardwareAndMdm.ts:341](../apps/player-android/plugins/withE1HardwareAndMdm.ts#L341)
+- [ ] **25.** The signed Android build is neither tested nor blocked by the emulator test (M9). [native-release.yml:81](../.github/workflows/native-release.yml#L81)
+- [ ] **26.** The drift check passes with zero captures (M9). [check-jde-drift.ts:126](../scripts/check-jde-drift.ts#L126)
+- [ ] **27.** Live evidence is mainly from Tools 9.2.26.2, not the target 9.2.7.2 (M9). [JDE_CLASSIC_PAGES.md:4](../docs/JDE_CLASSIC_PAGES.md#L4)
+- [ ] **28.** Package CI checks that a Changeset exists, not that its version bump is right (section 4). [ecosystem-release.yml:51](../.github/workflows/ecosystem-release.yml#L51)
+
+**Evidence gap, not a known defect:** audit secret redaction across logs and exports (M8).
+
+## 7. Owner decisions (accepted 2026-12-15)
+
+1. **Production trust:** production catalog stacks require pins, including unknown environments; administrators explicitly designate non-production environments. Sites without keys stop until they install them; baked stacks are unaffected.
+2. **Android writes:** default to read-only until device storage is qualified; an administrator may explicitly enable visibly unqualified writes per deployment, outside the supported write profile.
+3. **First supported release:** only combinations tested every release — Classic Page on the customer's actual Tools release first; Ignition and Android are added as each qualifies.
+4. **Performance and accessibility:** not system guarantees yet. WCAG 2.2 AA is a release requirement for operator screens; scan-to-response latency is measured before any target is set.
+5. **History:** Rondo's activity history is labelled recovery history, not an audit record; JDE and the relevant effect system's records are the record. Rondo retains what recovery requires.

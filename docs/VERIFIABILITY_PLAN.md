@@ -8,6 +8,8 @@ Living engineering plan for raising Rondo (`e1-pages`) beyond conventional test 
 
 ## The Three Guarantees
 
+> **Product guarantees:** the owner-accepted system promises **M1–M9** live in [`GUARANTEES.md`](GUARANTEES.md) and are the target every check below must evidence. The three guarantees in this section are the engineering mechanisms behind them: Guarantee 1 serves M1/M4, Guarantee 2 serves M2/M3, and Guarantee 3 is the process rule that every change preserves or improves verifiability.
+
 1. **Guarantee 1 — Truthful Outcomes:** Every safety decision (`confirmed`, `absent`, `ambiguous`, `uncertain`, `rejected`) requires positive evidence; incomplete, conflicting, or truncated data settles to a documented conservative state.
    - *Gate:* **Tier-0 AST mutation ratchet** (`docs/verifiability/ratchet-baseline.json`, publishing raw counts for `killed`, `crashed`, `compileError`, `survived`, `timeout`, `inconclusive` — with zero string-only equivalence bypasses) plus **per-package exhaustive decision-table & `fast-check` property suites** across every pinned Tier-0 kernel.
 2. **Guarantee 2 — Safe Effects Under Declared Host Assumptions:** An in-scope write requires a committed atomic claim; stale attempts or revisions cannot settle it; uncertainty halts automatic replay until authorized operator reconciliation.
@@ -190,6 +192,8 @@ Consensus structural rewrites prioritized ahead of Phase 4 expansion after compl
   - [ ] **P4:** Reality — the published contract suite run against live JDE, plus `.modl` and Android target lanes, in `rondo-qa`.
   - [ ] **P5:** Confidence report — a single per-lane artifact rolling up feature, package API, journey, Tier-0 and live-drift status in product terms, including assumption-dependent results.
   - Deferred until a concrete gap: strict `CasKv` fast-sim fault decorators, nightly model-based and temporal tiers, and the full axis matrix.
+- [ ] **R9 (P0 — Guarantee Fix Backlog):** Fix the 28 violations listed in [`GUARANTEES.md`](GUARANTEES.md) §6, critical first, each test-first (a failing black-box or public-API reproduction lands with the fix). Progress is tracked by the checkboxes in that section.
+
 ---
 
 ## Phase 4 — Expand Tier-0 Kernel Coverage (Retargeted by Audit #6: After R6.5b; Individual Promotions Aligned With R6.4d/e)
