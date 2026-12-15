@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vite-plus/test'
+import { afterEach, beforeEach, describe, expect, it } from 'vite-plus/test'
 
 import {
   BUILD_RECEIPT_ENV_VAR,
@@ -21,6 +21,7 @@ import {
 } from './check-registry.ts'
 
 const tempDirs: string[] = []
+const initialBuildReceipt = process.env[BUILD_RECEIPT_ENV_VAR]
 
 function makeTempDir(): string {
   const dir = mkdtempSync(join(tmpdir(), 'e1-pages-registry-test-'))
@@ -28,12 +29,21 @@ function makeTempDir(): string {
   return dir
 }
 
+beforeEach(() => {
+  delete process.env[BUILD_RECEIPT_ENV_VAR]
+})
+
 afterEach(() => {
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop()
     if (dir !== undefined) {
       rmSync(dir, { recursive: true, force: true })
     }
+  }
+  if (initialBuildReceipt === undefined) {
+    delete process.env[BUILD_RECEIPT_ENV_VAR]
+  } else {
+    process.env[BUILD_RECEIPT_ENV_VAR] = initialBuildReceipt
   }
 })
 
