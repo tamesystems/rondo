@@ -39,6 +39,10 @@
             "CLEAR_SETTLED_A": {
               "guard": "canClearSettled",
               "actions": [{ "type": "clearRecord" }]
+            },
+            "REMOTE_COMMIT_AFTER_CRASH_A": {
+              "guard": "canRemoteCommitAfterCrashA",
+              "actions": [{ "type": "remoteCommitAfterCrash" }]
             }
           }
         },
@@ -121,6 +125,10 @@
           "on": {
             "RESTART_A": {
               "target": "idle"
+            },
+            "REMOTE_COMMIT_AFTER_CRASH_A": {
+              "guard": "canRemoteCommitAfterCrashA",
+              "actions": [{ "type": "remoteCommitAfterCrash" }]
             }
           }
         }
@@ -163,6 +171,10 @@
             "CLEAR_SETTLED_B": {
               "guard": "canClearSettled",
               "actions": [{ "type": "clearRecord" }]
+            },
+            "REMOTE_COMMIT_AFTER_CRASH_B": {
+              "guard": "canRemoteCommitAfterCrashB",
+              "actions": [{ "type": "remoteCommitAfterCrash" }]
             }
           }
         },
@@ -245,6 +257,10 @@
           "on": {
             "RESTART_B": {
               "target": "idle"
+            },
+            "REMOTE_COMMIT_AFTER_CRASH_B": {
+              "guard": "canRemoteCommitAfterCrashB",
+              "actions": [{ "type": "remoteCommitAfterCrash" }]
             }
           }
         }

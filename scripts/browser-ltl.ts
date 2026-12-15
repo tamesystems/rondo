@@ -1,7 +1,7 @@
 import { resolve } from 'node:path'
 
 import { runInHeadlessE1Shell } from '../packages/rondo-packager/src/index.ts'
-import { verifyDistDigest } from './check-registry.ts'
+import { resolveBuildReceiptPath, verifyDistDigest } from './check-registry.ts'
 import {
   always,
   alwaysImpliesEventually,
@@ -342,9 +342,15 @@ let failed = false
 
 try {
   if (VERIFY_DIGEST) {
-    const verified = verifyDistDigest({ rootDir: resolve('.'), distDir: DIST, page: 'studio' })
+    const receiptPath = resolveBuildReceiptPath(resolve('.'), 'studio')
+    const verified = verifyDistDigest({
+      rootDir: resolve('.'),
+      distDir: DIST,
+      page: 'studio',
+      receiptPath,
+    })
     process.stdout.write(
-      `ok  verified immutable dist/ digest for studio (sha256:${verified.digest.slice(0, 12)})\n`,
+      `ok  verified immutable dist/ digest for studio (sha256:${verified.digest.slice(0, 12)}, src:${verified.sourceFingerprint.slice(0, 12)})\n`,
     )
   }
   await runInHeadlessE1Shell({

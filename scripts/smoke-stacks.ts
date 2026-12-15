@@ -9,7 +9,7 @@ import {
   findPackageProblems,
   runInHeadlessE1Shell,
 } from '../packages/rondo-packager/src/index.ts'
-import { computeDistDigest, verifyDistDigest } from './check-registry.ts'
+import { computeDistDigest, resolveBuildReceiptPath, verifyDistDigest } from './check-registry.ts'
 
 // Real headless Chrome smoke test for `apps/studio` behind a stand-in EnterpriseOne Classic Page
 // shell. Verifies what happy-dom cannot: lazy SheetJS .xlsx loading, real cross-frame Web Locks,
@@ -180,19 +180,66 @@ async function scenario() {
   report.lockedAfterFrameRemoved = await locks(fourth)
   report.recoveredText = textOf(fourth)
 
-  // Late reply to removed Frame 3 must not send a 4th request or touch the ledger
-  const ledgerKey = Object.keys(sessionStorage).find(
-    (k) => k.startsWith('v2|bulk-ledger|') || k.startsWith('e1-stacks.bulk-ledger.'),
-  )
-  const ledgerBefore = ledgerKey ? sessionStorage.getItem(ledgerKey) : null
+  // Late reply to removed Frame 3 must not send a 4th request or touch the durable ledger
+  const readBulkLedgerSnapshot = async () => {
+    const fromIdb = await new Promise((resolve) => {
+      try {
+        const req = indexedDB.open('rondo-stacks-durable-journal')
+        req.onerror = () => resolve(null)
+        req.onsuccess = () => {
+          const db = req.result
+          if (!db.objectStoreNames.contains('journal_records')) {
+            db.close()
+            resolve(null)
+            return
+          }
+          const tx = db.transaction('journal_records', 'readonly')
+          const getAll = tx.objectStore('journal_records').getAll()
+          getAll.onerror = () => {
+            db.close()
+            resolve(null)
+          }
+          getAll.onsuccess = () => {
+            const rows = Array.isArray(getAll.result) ? getAll.result : []
+            const bulkRow = rows.find((r) => {
+              const raw = typeof r === 'string' ? r : JSON.stringify(r)
+              return (
+                typeof raw === 'string' &&
+                (raw.includes('"v2|bulk-ledger|') || raw.includes('"e1-stacks.bulk-ledger.'))
+              )
+            })
+            db.close()
+            resolve(
+              bulkRow === undefined
+                ? null
+                : typeof bulkRow === 'string'
+                  ? bulkRow
+                  : JSON.stringify(bulkRow),
+            )
+          }
+        }
+      } catch {
+        resolve(null)
+      }
+    })
+    if (fromIdb !== null) {
+      return fromIdb
+    }
+    const ledgerKey = Object.keys(sessionStorage).find(
+      (k) => k.startsWith('v2|bulk-ledger|') || k.startsWith('e1-stacks.bulk-ledger.'),
+    )
+    return ledgerKey ? sessionStorage.getItem(ledgerKey) : null
+  }
+  const ledgerBefore = await readBulkLedgerSnapshot()
   try {
     releaseReply()
   } catch {
     // Removed frame callback may be gone.
   }
   await wait(300)
+  const ledgerAfter = await readBulkLedgerSnapshot()
   report.sentAfterLateReply = window.sent
-  report.ledgerUntouched = ledgerKey !== undefined && sessionStorage.getItem(ledgerKey) === ledgerBefore
+  report.ledgerUntouched = ledgerBefore !== null && ledgerAfter === ledgerBefore
 
   // 5. No-host production firewall: built app must never fall back to offline mock
   delete window.AISProxy
@@ -281,7 +328,7 @@ function verify(report: Record<string, unknown>, zipEntries: readonly string[]):
   check(
     failures,
     report.ledgerUntouched === true,
-    'late reply leaves sessionStorage recovery ledger untouched',
+    'late reply leaves durable IndexedDB recovery ledger untouched',
   )
   check(
     failures,
@@ -297,8 +344,9 @@ function verify(report: Record<string, unknown>, zipEntries: readonly string[]):
 }
 
 const verifyDigestFlag = process.argv.includes('--verify-digest')
+const receiptPath = resolveBuildReceiptPath(resolve('.'), 'studio')
 const beforeDigest = verifyDigestFlag
-  ? verifyDistDigest({ rootDir: resolve('.'), distDir: DIST, page: 'studio' }).digest
+  ? verifyDistDigest({ rootDir: resolve('.'), distDir: DIST, page: 'studio', receiptPath }).digest
   : computeDistDigest(DIST, 'studio', resolve('.')).digest
 
 const sentinels = ['STACKS_SENTINEL_USER_91a4', '/stacks-sentinel-proxy-91a4']
@@ -316,6 +364,7 @@ verifyDistDigest({
   rootDir: resolve('.'),
   distDir: DIST,
   page: 'studio',
+  receiptPath,
   expectedDigest: beforeDigest,
 })
 process.stdout.write(

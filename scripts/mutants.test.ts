@@ -39,15 +39,71 @@ describe('what counts as a kill', () => {
     })
   })
 
-  it('a model-based test divergence from @xstate/test', () => {
+  it('a model-based test divergence with an AssertionError root cause (and fails closed when causeless or wrapping a crash)', () => {
+    expect(
+      readRun(
+        1,
+        ' FAIL  app/a.model.test.ts > model > diverges\nModelTestFailureError: observation diverged\n\nCaused by: AssertionError: expected "confirmed" to be "uncertain"',
+      ),
+    ).toEqual({
+      kind: 'killed',
+      by: 'app/a.model.test.ts > model > diverges',
+    })
+    // Causeless ModelTestFailureError must fail closed as crashed, never behavioral killed
     expect(
       readRun(
         1,
         ' FAIL  app/a.model.test.ts > model > diverges\nModelTestFailureError: observation diverged',
       ),
     ).toEqual({
-      kind: 'killed',
+      kind: 'crashed',
       by: 'app/a.model.test.ts > model > diverges',
+      detail: 'ModelTestFailureError: observation diverged',
+    })
+    // ModelTestFailureError wrapping TypeError must classify as crashed
+    expect(
+      readRun(
+        1,
+        ' FAIL  app/a.model.test.ts > model > diverges\nModelTestFailureError: step failed\n\nCaused by: TypeError: x is not a function',
+      ),
+    ).toEqual({
+      kind: 'crashed',
+      by: 'app/a.model.test.ts > model > diverges',
+      detail: 'TypeError: x is not a function',
+    })
+  })
+
+  it('rejects an outer AssertionError whose deepest root cause is a runtime crash (e.g. TypeError)', () => {
+    expect(
+      readRun(
+        1,
+        ' FAIL  app/a.test.ts > rejects > resolves\nAssertionError: promise rejected unexpectedly\n\nCaused by: TypeError: Cannot read properties of undefined',
+      ),
+    ).toEqual({
+      kind: 'crashed',
+      by: 'app/a.test.ts > rejects > resolves',
+      detail: 'TypeError: Cannot read properties of undefined',
+    })
+    // Multi-level cause chain: deepest cause wins (AssertionError -> Error -> TypeError => crashed)
+    expect(
+      readRun(
+        1,
+        ' FAIL  app/a.test.ts > chain > fails\nAssertionError: wrapper\nCaused by: AssertionError: mid\nCaused by: RangeError: Maximum call stack size exceeded',
+      ),
+    ).toEqual({
+      kind: 'crashed',
+      by: 'app/a.test.ts > chain > fails',
+      detail: 'RangeError: Maximum call stack size exceeded',
+    })
+    // Multi-level cause chain ending in AssertionError => killed
+    expect(
+      readRun(
+        1,
+        ' FAIL  app/a.test.ts > chain > fails\nError: Property failed after 2 tests\nCaused by: ModelTestFailureError: invariant failed\nCaused by: AssertionError: expected 1 to be 2',
+      ),
+    ).toEqual({
+      kind: 'killed',
+      by: 'app/a.test.ts > chain > fails',
     })
   })
 

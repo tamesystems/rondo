@@ -68,11 +68,86 @@ export interface ProtocolTraceStep {
   readonly expect: ProtocolTraceExpect
 }
 
-/** Single canonical recorded trace artifact; all verification parses directly from `jsonl`. */
+/** Ordered low-level protocol fact captured directly at the owning storage/ownership/remote boundary. */
+export type ProtocolBoundaryFact =
+  | {
+      readonly seq: number
+      readonly kind: 'ownership'
+      readonly actor: ProtocolActor
+      readonly action: 'acquire' | 'release' | 'probe'
+      readonly ownershipKey: string
+      readonly held: boolean
+    }
+  | {
+      readonly seq: number
+      readonly kind: 'store-op'
+      readonly actor: ProtocolActor
+      readonly op: 'read' | 'claim' | 'settle' | 'clear'
+      readonly outcome: JournalTraceOutcome
+      readonly attemptId?: string | undefined
+      readonly expectedRevision?: string | undefined
+      readonly persistedRevision?: string | undefined
+      readonly persistedStatus: ProtocolRecordStatus
+    }
+  | {
+      readonly seq: number
+      readonly kind: 'remote-accept'
+      readonly actor: ProtocolActor
+      readonly attemptId: string
+      readonly requestId: string
+    }
+  | {
+      readonly seq: number
+      readonly kind: 'remote-commit'
+      readonly actor: ProtocolActor
+      readonly attemptId: string
+      readonly requestId: string
+      readonly phase: 'in-flight' | 'after-crash'
+    }
+  | {
+      readonly seq: number
+      readonly kind: 'crash'
+      readonly actor: ProtocolActor
+      readonly attemptId?: string | undefined
+      readonly ownershipStillHeld: boolean
+      readonly remoteCommittedBeforeCrash: boolean
+    }
+  | {
+      readonly seq: number
+      readonly kind: 'restart'
+      readonly actor: ProtocolActor
+    }
+  | {
+      readonly seq: number
+      readonly kind: 'reconcile-rejected'
+      readonly actor: ProtocolActor
+      readonly verdict: 'confirmed' | 'absent' | 'unknown'
+      readonly attemptId: string
+      readonly expectedRevision: string
+      readonly persistedRevision?: string | undefined
+      readonly persistedStatus: ProtocolRecordStatus
+      readonly ownerHeld: boolean
+    }
+
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never
+type ProtocolBoundaryFactInput = DistributiveOmit<ProtocolBoundaryFact, 'seq'>
+
+/** Single canonical recorded trace artifact; all model verification parses directly from `jsonl`. */
 export interface RecordedProtocolTrace {
   readonly name: string
   readonly source: string
   readonly jsonl: string
+  readonly facts?: readonly ProtocolBoundaryFact[] | undefined
+}
+
+export interface RecordDispatchOptions {
+  readonly attemptId?: string | undefined
+  readonly requestId?: string | undefined
+}
+
+export interface RecordRemoteCommitOptions {
+  readonly attemptId: string
+  readonly requestId?: string | undefined
 }
 
 export type RequiredFaultPath =
@@ -301,9 +376,14 @@ export class DurableProtocolTraceRecorder {
   readonly #observePersistedRecord: DurableProtocolTraceRecorderOptions['observePersistedRecord']
   readonly #isRemoteCommitted: DurableProtocolTraceRecorderOptions['isRemoteCommitted']
   readonly #lines: string[] = []
+  readonly #facts: ProtocolBoundaryFact[] = []
   readonly #storesByActor = new Map<ProtocolActor, JournalStore>()
   readonly #ownershipKeyByActor = new Map<ProtocolActor, string>()
+  readonly #lastRequestIdByAttempt = new Map<string, string>()
+  readonly #crashedAttempts = new Set<string>()
   #seq = 0
+  #factSeq = 0
+  #requestSeq = 0
   #lastObserved: ObservedPersistedState = {
     status: 'none',
     attemptId: undefined,
@@ -534,8 +614,18 @@ export class DurableProtocolTraceRecorder {
     }
   }
 
-  /** Records entry into the live remote dispatch callback for `actor`. */
-  async recordDispatch(actor: ProtocolActor): Promise<void> {
+  /** Records entry into the live remote dispatch boundary for `actor` with concrete attempt & request IDs. */
+  async recordDispatch(actor: ProtocolActor, options?: RecordDispatchOptions): Promise<string> {
+    const attemptId = options?.attemptId ?? this.#claimAttemptId ?? ''
+    this.#requestSeq += 1
+    const requestId = options?.requestId ?? `req-${this.#requestSeq}`
+    this.#lastRequestIdByAttempt.set(attemptId, requestId)
+    this.#pushFact({
+      kind: 'remote-accept',
+      actor,
+      attemptId,
+      requestId,
+    })
     this.#workerState[actor] = 'dispatched'
     const context = await this.#observeContextSnapshot()
     this.#pushStep(`DISPATCH_${actor}`, undefined, {
@@ -543,6 +633,59 @@ export class DurableProtocolTraceRecorder {
       context,
       ignored: false,
     })
+    return requestId
+  }
+
+  /**
+   * Records a remote commit observed at the fake-remote boundary, distinguishing in-flight
+   * (pre-crash) commits from post-crash remote commits (`REMOTE_COMMIT_AFTER_CRASH_<actor>`).
+   */
+  async recordRemoteCommit(
+    actor: ProtocolActor,
+    options: RecordRemoteCommitOptions,
+  ): Promise<void> {
+    const requestId =
+      options.requestId ?? this.#lastRequestIdByAttempt.get(options.attemptId) ?? 'unknown-req'
+    const afterCrash =
+      this.#workerState[actor] === 'crashed' || this.#crashedAttempts.has(options.attemptId)
+    this.#pushFact({
+      kind: 'remote-commit',
+      actor,
+      attemptId: options.attemptId,
+      requestId,
+      phase: afterCrash ? 'after-crash' : 'in-flight',
+    })
+    if (afterCrash) {
+      const persisted = await this.#refreshObservedRecord()
+      const context = await this.#observeContextSnapshot({ persisted })
+      this.#pushStep(`REMOTE_COMMIT_AFTER_CRASH_${actor}`, undefined, {
+        context,
+        ignored: false,
+      })
+    }
+  }
+
+  async #probeCrashOwnership(
+    actor: ProtocolActor,
+    options: RecordCrashOptions | undefined,
+  ): Promise<boolean> {
+    const checkStore = options?.observeOwnershipStore ?? this.#storesByActor.get(actor)
+    const heldKey = this.#ownershipKeyByActor.get(actor)
+    if (heldKey === undefined) {
+      return false
+    }
+    const stillHeld = checkStore !== undefined ? await checkStore.ownership.isHeld(heldKey) : false
+    this.#pushFact({
+      kind: 'ownership',
+      actor,
+      action: 'probe',
+      ownershipKey: heldKey,
+      held: stillHeld,
+    })
+    if (!stillHeld) {
+      this.#ownershipKeyByActor.delete(actor)
+    }
+    return stillHeld
   }
 
   /**
@@ -553,17 +696,19 @@ export class DurableProtocolTraceRecorder {
     const wasDispatched = this.#workerState[actor] === 'dispatched'
     const persisted = await this.#refreshObservedRecord()
     const committed = this.#observeRemoteCommitted(persisted)
+    if (persisted.attemptId !== undefined && persisted.attemptId !== '') {
+      this.#crashedAttempts.add(persisted.attemptId)
+    }
     this.#workerState[actor] = 'crashed'
 
-    const checkStore = options?.observeOwnershipStore ?? this.#storesByActor.get(actor)
-    const heldKey = this.#ownershipKeyByActor.get(actor)
-    const stillHeld =
-      checkStore !== undefined && heldKey !== undefined
-        ? await checkStore.ownership.isHeld(heldKey)
-        : false
-    if (!stillHeld) {
-      this.#ownershipKeyByActor.delete(actor)
-    }
+    const stillHeld = await this.#probeCrashOwnership(actor, options)
+    this.#pushFact({
+      kind: 'crash',
+      actor,
+      attemptId: persisted.attemptId,
+      ownershipStillHeld: stillHeld,
+      remoteCommittedBeforeCrash: committed,
+    })
 
     const holdsOverride: Partial<Pick<ProtocolTraceContext, 'holdsA' | 'holdsB'>> =
       actor === 'A' ? { holdsA: stillHeld ? 'yes' : 'no' } : { holdsB: stillHeld ? 'yes' : 'no' }
@@ -581,6 +726,7 @@ export class DurableProtocolTraceRecorder {
 
   /** Records a crashed frame reopening cleanly into `idle`. */
   async recordRestart(actor: ProtocolActor): Promise<void> {
+    this.#pushFact({ kind: 'restart', actor })
     this.#workerState[actor] = 'idle'
     const context = await this.#observeContextSnapshot()
     this.#pushStep(`RESTART_${actor}`, undefined, {
@@ -607,6 +753,16 @@ export class DurableProtocolTraceRecorder {
     )
     const store = options.store ?? this.#storesByActor.get(actor)
     const observedOwnerHeld = await this.#observeOwnerHeldFromStore(store, options.attemptId)
+    this.#pushFact({
+      kind: 'reconcile-rejected',
+      actor,
+      verdict: options.verdict,
+      attemptId: options.attemptId,
+      expectedRevision: options.expectedRevision,
+      persistedRevision: persisted.revision,
+      persistedStatus: persisted.status,
+      ownerHeld: observedOwnerHeld.holdsA === 'yes' || observedOwnerHeld.holdsB === 'yes',
+    })
     const context = await this.#observeContextSnapshot({
       persisted,
       holdsOverride: observedOwnerHeld,
@@ -617,7 +773,7 @@ export class DurableProtocolTraceRecorder {
     })
   }
 
-  /** Emits the single canonical `stately.trace.v1` JSONL trace payload. */
+  /** Emits the single canonical `stately.trace.v1` JSONL trace payload plus ordered boundary facts. */
   finalize(): RecordedProtocolTrace {
     const header = JSON.stringify({
       format: 'stately.trace.v1',
@@ -628,6 +784,7 @@ export class DurableProtocolTraceRecorder {
       name: this.#name,
       source: this.#source,
       jsonl: `${[header, ...this.#lines].join('\n')}\n`,
+      facts: [...this.#facts],
     }
   }
 
@@ -769,6 +926,11 @@ export class DurableProtocolTraceRecorder {
     }
   }
 
+  #pushFact(fact: ProtocolBoundaryFactInput): void {
+    this.#factSeq += 1
+    this.#facts.push({ ...fact, seq: this.#factSeq } as ProtocolBoundaryFact)
+  }
+
   #pushStep(
     type: string,
     token: ProtocolTokenMatch | undefined,
@@ -786,6 +948,15 @@ export class DurableProtocolTraceRecorder {
   async #handleOwnershipAcquire(actor: ProtocolActor, ownershipKey: string): Promise<void> {
     this.#ownershipKeyByActor.set(actor, ownershipKey)
     this.#workerState[actor] = 'holding'
+    const store = this.#storesByActor.get(actor)
+    const held = store !== undefined ? await store.ownership.isHeld(ownershipKey) : true
+    this.#pushFact({
+      kind: 'ownership',
+      actor,
+      action: 'acquire',
+      ownershipKey,
+      held,
+    })
     const context = await this.#observeContextSnapshot()
     this.#pushStep(`OWNERSHIP_ACQUIRED_${actor}`, undefined, {
       in: [workerStateName(actor, 'holding')],
@@ -800,6 +971,13 @@ export class DurableProtocolTraceRecorder {
     }
     const store = this.#storesByActor.get(actor)
     const stillHeld = store !== undefined ? await store.ownership.isHeld(ownershipKey) : false
+    this.#pushFact({
+      kind: 'ownership',
+      actor,
+      action: 'release',
+      ownershipKey,
+      held: stillHeld,
+    })
     if (!stillHeld && this.#ownershipKeyByActor.get(actor) === ownershipKey) {
       this.#ownershipKeyByActor.delete(actor)
     }
@@ -817,6 +995,15 @@ export class DurableProtocolTraceRecorder {
   async #handleRead(actor: ProtocolActor, entry: JournalTraceEntry): Promise<void> {
     const prevStatus = this.#lastObserved.status
     const persisted = await this.#refreshObservedRecord()
+    this.#pushFact({
+      kind: 'store-op',
+      actor,
+      op: 'read',
+      outcome: entry.outcome,
+      attemptId: persisted.attemptId,
+      persistedRevision: persisted.revision,
+      persistedStatus: persisted.status,
+    })
     if (
       entry.outcome === 'ok' &&
       persisted.status === 'quarantined' &&
@@ -836,6 +1023,16 @@ export class DurableProtocolTraceRecorder {
 
   async #handleClaim(actor: ProtocolActor, entry: JournalTraceEntry): Promise<void> {
     const persisted = await this.#refreshObservedRecord()
+    this.#pushFact({
+      kind: 'store-op',
+      actor,
+      op: 'claim',
+      outcome: entry.outcome,
+      attemptId: entry.attemptId,
+      expectedRevision: entry.expectedRevision,
+      persistedRevision: persisted.revision,
+      persistedStatus: persisted.status,
+    })
     if (entry.outcome === 'ok') {
       this.#claimAttemptId = entry.attemptId
       this.#claimRevision = persisted.revision
@@ -880,6 +1077,16 @@ export class DurableProtocolTraceRecorder {
       (this.#workerState[actor] === 'claimed' || this.#workerState[actor] === 'dispatched')
 
     const persisted = await this.#refreshObservedRecord()
+    this.#pushFact({
+      kind: 'store-op',
+      actor,
+      op: 'settle',
+      outcome: entry.outcome,
+      attemptId: entry.attemptId,
+      expectedRevision: entry.expectedRevision,
+      persistedRevision: persisted.revision,
+      persistedStatus: persisted.status,
+    })
     if (entry.outcome === 'conflict') {
       const eventType = isActiveDispatchSettle
         ? settleEventForStatus(
@@ -964,6 +1171,16 @@ export class DurableProtocolTraceRecorder {
     const token = this.#computeRevisionTokenMatch(prevObserved, entry.expectedRevision)
     const eventType = this.#clearEventType(actor, prevObserved.status)
     const persisted = await this.#refreshObservedRecord()
+    this.#pushFact({
+      kind: 'store-op',
+      actor,
+      op: 'clear',
+      outcome: entry.outcome,
+      attemptId: prevObserved.attemptId,
+      expectedRevision: entry.expectedRevision,
+      persistedRevision: persisted.revision,
+      persistedStatus: persisted.status,
+    })
     if (entry.outcome === 'conflict') {
       const context = await this.#observeContextSnapshot({ persisted })
       this.#pushStep(eventType, token, {
@@ -1083,6 +1300,20 @@ function parseTraceStepLine(
   return { ok: true, step: parsed as unknown as ProtocolTraceStep }
 }
 
+function checkFinalActorReleased(
+  traceName: string,
+  actor: ProtocolActor,
+  value: 'no' | 'yes' | undefined,
+): string | undefined {
+  if (value === 'yes') {
+    return `trace "${traceName}" is incomplete: ended with open activeHolder="${actor}"`
+  }
+  if (value !== 'no') {
+    return `trace "${traceName}" is incomplete: final step omitted holds${actor}="no" (got ${String(value)})`
+  }
+  return undefined
+}
+
 function validateFinalHolderClosed(
   traceName: string,
   steps: readonly ProtocolTraceStep[],
@@ -1090,13 +1321,181 @@ function validateFinalHolderClosed(
   if (steps.length === 0) {
     return [`trace "${traceName}" is incomplete: contains 0 steps`]
   }
-  const failures: string[] = []
   const lastCtx = steps[steps.length - 1]?.expect.context
-  if (lastCtx?.holdsA === 'yes') {
-    failures.push(`trace "${traceName}" is incomplete: ended with open activeHolder="A"`)
+  return [
+    checkFinalActorReleased(traceName, 'A', lastCtx?.holdsA),
+    checkFinalActorReleased(traceName, 'B', lastCtx?.holdsB),
+  ].filter((msg): msg is string => msg !== undefined)
+}
+
+interface FactValidationState {
+  readonly acceptedRequestsByAttempt: Map<string, Set<string>>
+  readonly crashedActors: Set<ProtocolActor>
+  readonly crashedAttempts: Set<string>
+  readonly activeHeldByActor: Map<ProtocolActor, boolean>
+  activeAcceptedAttempt: string | undefined
+}
+
+function validateRemoteAcceptFact(
+  traceName: string,
+  fact: Extract<ProtocolBoundaryFact, { readonly kind: 'remote-accept' }>,
+  state: FactValidationState,
+  failures: string[],
+): void {
+  if (fact.attemptId.trim() === '' || fact.requestId.trim() === '') {
+    failures.push(
+      `trace "${traceName}" fact #${fact.seq}: remote-accept must carry non-empty attemptId and requestId`,
+    )
+    return
   }
-  if (lastCtx?.holdsB === 'yes') {
-    failures.push(`trace "${traceName}" is incomplete: ended with open activeHolder="B"`)
+  let seen = state.acceptedRequestsByAttempt.get(fact.attemptId)
+  if (seen === undefined) {
+    seen = new Set<string>()
+    state.acceptedRequestsByAttempt.set(fact.attemptId, seen)
+  }
+  if (seen.size > 0) {
+    failures.push(
+      `trace "${traceName}" fact #${fact.seq}: duplicate remote send for attempt "${fact.attemptId}" (requestId "${fact.requestId}")`,
+    )
+  }
+  if (state.activeAcceptedAttempt !== undefined && state.activeAcceptedAttempt !== fact.attemptId) {
+    failures.push(
+      `trace "${traceName}" fact #${fact.seq}: duplicate remote send on scope while attempt "${state.activeAcceptedAttempt}" is still unresolved (new attempt "${fact.attemptId}")`,
+    )
+  }
+  seen.add(fact.requestId)
+  state.activeAcceptedAttempt = fact.attemptId
+}
+
+function validateRemoteCommitFact(
+  traceName: string,
+  fact: Extract<ProtocolBoundaryFact, { readonly kind: 'remote-commit' }>,
+  state: FactValidationState,
+  failures: string[],
+): void {
+  const accepted = state.acceptedRequestsByAttempt.get(fact.attemptId)
+  if (accepted === undefined || !accepted.has(fact.requestId)) {
+    failures.push(
+      `trace "${traceName}" fact #${fact.seq}: remote-commit for (${fact.attemptId}, ${fact.requestId}) had no prior remote-accept`,
+    )
+  }
+  const hasCrashed =
+    state.crashedActors.has(fact.actor) || state.crashedAttempts.has(fact.attemptId)
+  if (fact.phase === 'after-crash' && !hasCrashed) {
+    failures.push(
+      `trace "${traceName}" fact #${fact.seq}: after-crash remote-commit recorded before any crash for actor "${fact.actor}"`,
+    )
+  }
+  if (fact.phase === 'in-flight' && hasCrashed) {
+    failures.push(
+      `trace "${traceName}" fact #${fact.seq}: in-flight remote-commit recorded after crash for attempt "${fact.attemptId}"`,
+    )
+  }
+}
+
+function isTerminalReleaseStoreOp(
+  fact: Extract<ProtocolBoundaryFact, { readonly kind: 'store-op' }>,
+): boolean {
+  if (fact.op === 'clear') {
+    return fact.persistedStatus === 'none'
+  }
+  return (
+    fact.op === 'settle' &&
+    (fact.persistedStatus === 'confirmed' || fact.persistedStatus === 'rejected')
+  )
+}
+
+function validateStoreOpFact(
+  traceName: string,
+  fact: Extract<ProtocolBoundaryFact, { readonly kind: 'store-op' }>,
+  state: FactValidationState,
+  failures: string[],
+): void {
+  if (fact.outcome !== 'ok') {
+    return
+  }
+  if (fact.op === 'claim' && (fact.persistedStatus !== 'pending' || !fact.persistedRevision)) {
+    failures.push(
+      `trace "${traceName}" fact #${fact.seq}: successful claim did not persist pending status + revision`,
+    )
+  }
+  if (
+    fact.op === 'settle' &&
+    fact.expectedRevision !== undefined &&
+    fact.persistedRevision === fact.expectedRevision
+  ) {
+    failures.push(
+      `trace "${traceName}" fact #${fact.seq}: successful settle failed to advance revision (${fact.expectedRevision})`,
+    )
+  }
+  if (isTerminalReleaseStoreOp(fact)) {
+    state.activeAcceptedAttempt = undefined
+  }
+}
+
+function applyBoundaryFact(
+  traceName: string,
+  fact: ProtocolBoundaryFact,
+  state: FactValidationState,
+  failures: string[],
+): void {
+  switch (fact.kind) {
+    case 'ownership':
+      state.activeHeldByActor.set(fact.actor, fact.held)
+      return
+    case 'remote-accept':
+      validateRemoteAcceptFact(traceName, fact, state, failures)
+      return
+    case 'remote-commit':
+      validateRemoteCommitFact(traceName, fact, state, failures)
+      return
+    case 'store-op':
+      validateStoreOpFact(traceName, fact, state, failures)
+      return
+    case 'crash':
+      state.crashedActors.add(fact.actor)
+      if (fact.attemptId !== undefined && fact.attemptId !== '') {
+        state.crashedAttempts.add(fact.attemptId)
+      }
+      state.activeHeldByActor.set(fact.actor, fact.ownershipStillHeld)
+      return
+    case 'restart':
+      state.crashedActors.delete(fact.actor)
+      return
+    case 'reconcile-rejected':
+      return
+  }
+}
+
+/** Validates ordered low-level storage, ownership, crash, and remote accept/commit boundary facts. */
+export function verifyProtocolFacts(
+  traceName: string,
+  facts: readonly ProtocolBoundaryFact[],
+): readonly string[] {
+  const failures: string[] = []
+  const state: FactValidationState = {
+    acceptedRequestsByAttempt: new Map(),
+    crashedActors: new Set(),
+    crashedAttempts: new Set(),
+    activeHeldByActor: new Map(),
+    activeAcceptedAttempt: undefined,
+  }
+  let expectedSeq = 1
+  for (const fact of facts) {
+    if (fact.seq !== expectedSeq) {
+      failures.push(
+        `trace "${traceName}": non-monotonic boundary fact seq=${fact.seq} (expected ${expectedSeq})`,
+      )
+    }
+    expectedSeq += 1
+    applyBoundaryFact(traceName, fact, state, failures)
+  }
+  for (const [actor, held] of state.activeHeldByActor.entries()) {
+    if (held) {
+      failures.push(
+        `trace "${traceName}": ordered boundary facts ended with open ownership for actor "${actor}"`,
+      )
+    }
   }
   return failures
 }
@@ -1283,6 +1682,9 @@ export async function verifyProtocolTraces(
       failures.push(...parsed.failures)
     } else {
       parsedTraces.push(parsed.parsed)
+    }
+    if (trace.facts !== undefined) {
+      failures.push(...verifyProtocolFacts(trace.name, trace.facts))
     }
   }
   const model = JSON.parse(readFileSync(options.modelPath ?? DEFAULT_MODEL_PATH, 'utf8')) as unknown

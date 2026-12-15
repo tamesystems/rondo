@@ -202,6 +202,22 @@ export function classify(v: string): { status: string } | string | number {
       }),
     ).toHaveLength(2)
 
+    // Kernel id swap at the same file path MUST fail (no file-path fallback for ID-keyed baselines)
+    expect(
+      checkBaselineMonotonicityAgainstBase({
+        baseBaseline: { version: 4, operatorVersion: 'oxc-ast-v3', kernels: [baseEntry] },
+        currentBaseline: {
+          version: 4,
+          operatorVersion: 'oxc-ast-v3',
+          kernels: [{ ...baseEntry, id: 'pkg:a-renamed' }],
+        },
+        currentManifest: {
+          ...manifest,
+          kernels: [{ ...manifest.kernels[0]!, id: 'pkg:a-renamed' }],
+        },
+      }).some((m) => m.includes('was removed relative to merge-base')),
+    ).toBe(true)
+
     // Monotonic tightening (same id, lower crash ceiling) passes
     expect(
       checkBaselineMonotonicityAgainstBase({
@@ -477,6 +493,9 @@ describe('transitive Tier-0 scope-aware allowlist purity, per-package test owner
       checkKernelSourceAst('a.ts', 'export const f = (v: unknown) => structuredClone(v)', rules),
     ).toHaveLength(1)
     expect(
+      checkKernelSourceAst('a.ts', 'export const f = () => new WeakSet<object>()', rules),
+    ).toHaveLength(1)
+    expect(
       checkKernelSourceAst('a.ts', 'export const f = (n: number) => n.toLocaleString()', rules),
     ).toHaveLength(1)
     expect(
@@ -715,9 +734,20 @@ export const n = (x: number): number => {
     const saltAfterTestHelper = computeKernelCacheSalt(kernel, kernel.tests, 'oxc-ast-v2', root)
     expect(saltAfterTestHelper).not.toBe(saltAfterDep)
 
-    // Global toolchain/config inputs (including ratchet-baseline.json) must both trigger cold sweep AND invalidate cache salt
+    // ratchet-baseline.json must NOT be in GLOBAL_MUTATION_INPUT_FILES or cache salt
+    expect(GLOBAL_MUTATION_INPUT_FILES).not.toContain('docs/verifiability/ratchet-baseline.json')
+    const beforeBaselineEdit = computeKernelCacheSalt(kernel, kernel.tests, 'oxc-ast-v3', root)
+    writeRel(root, 'docs/verifiability/ratchet-baseline.json', '{"version":4}\n')
+    const afterBaselineEdit = computeKernelCacheSalt(kernel, kernel.tests, 'oxc-ast-v3', root)
+    expect(afterBaselineEdit).toBe(beforeBaselineEdit)
+    expect(
+      selectChangedKernelsWithReason([kernel], ['docs/verifiability/ratchet-baseline.json'], root)
+        .coldSweep,
+    ).toBe(false)
+
+    // Global toolchain/config inputs must both trigger cold sweep AND invalidate cache salt
     for (const globalInput of [
-      'docs/verifiability/ratchet-baseline.json',
+      'docs/verifiability/tier0-manifest.json',
       'vite.config.ts',
       'pnpm-lock.yaml',
       'package.json',

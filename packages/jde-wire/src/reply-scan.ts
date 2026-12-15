@@ -129,7 +129,7 @@ function shouldDescendEnvelopeKey(key: string, errorContext: boolean): boolean {
 
 function sanitizeSummaryArray(
   items: readonly unknown[],
-  seen: WeakSet<object>,
+  seen: Set<object>,
   budget: { remaining: number },
   depth: number,
 ): unknown[] {
@@ -146,7 +146,7 @@ function sanitizeSummaryArray(
 
 function sanitizeSummaryNode(
   value: unknown,
-  seen: WeakSet<object>,
+  seen: Set<object>,
   budget: { remaining: number },
   depth: number,
 ): unknown {
@@ -177,7 +177,7 @@ function sanitizeSummaryNode(
 
 function sanitizeSummaryRecord(
   record: Record<string, unknown>,
-  seen: WeakSet<object>,
+  seen: Set<object>,
   budget: { remaining: number },
   depth: number,
 ): Record<string, unknown> {
@@ -204,12 +204,7 @@ export function summarizeReply(value: unknown): string {
     return 'undefined'
   }
   try {
-    const safe = sanitizeSummaryNode(
-      value,
-      new WeakSet<object>(),
-      { remaining: SUMMARY_MAX_NODES },
-      0,
-    )
+    const safe = sanitizeSummaryNode(value, new Set<object>(), { remaining: SUMMARY_MAX_NODES }, 0)
     const encoded = JSON.stringify(safe)
     if (encoded.length <= SUMMARY_MAX_CHARS) {
       return encoded

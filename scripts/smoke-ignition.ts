@@ -412,7 +412,7 @@ async function runScenario() {
   await until(
     () =>
       document.body.innerText.includes('Confirm "Complete Work Order" in JD Edwards before continuing') &&
-      document.body.innerText.includes('I checked JD Edwards'),
+      document.body.innerText.includes('Verified absent in JD Edwards'),
     'unconfirmed reconcile notice',
   );
   report.failureReconcileShown = true;
@@ -423,13 +423,13 @@ async function runScenario() {
   await until(
     () =>
       document.body.innerText.includes('Confirm "Complete Work Order" in JD Edwards before continuing') &&
-      document.body.innerText.includes('I checked JD Edwards'),
+      document.body.innerText.includes('Verified absent in JD Edwards'),
     'rehydrated checkpoint notice after reload',
   );
   report.survivedReloadReconcile = true;
 
   // 5. Acknowledge reconcile (requires attestation checkbox first), switch AIS to 200 -> verify success + onMutationSuccess + writeTag
-  const ackBtn = await until(() => findBtn('I checked JD Edwards'), 'acknowledge reconcile button');
+  const ackBtn = await until(() => findBtn('Verified absent in JD Edwards'), 'acknowledge reconcile button');
   if (!ackBtn.disabled) {
     throw new Error('Expected reconcile continue button to stay disabled until operator attests.');
   }
@@ -439,12 +439,12 @@ async function runScenario() {
   );
   attestBox.click();
   await until(() => {
-    const b = findBtn('I checked JD Edwards');
+    const b = findBtn('Verified absent in JD Edwards');
     return b && !b.disabled ? b : null;
   }, 'enabled acknowledge reconcile button after attestation');
-  findBtn('I checked JD Edwards').click();
+  findBtn('Verified absent in JD Edwards').click();
   await until(
-    () => !document.body.innerText.includes('I checked JD Edwards'),
+    () => !document.body.innerText.includes('Verified absent in JD Edwards'),
     'reconcile notice dismissed',
   );
   await fetch('/control/mode', { method: 'POST', body: JSON.stringify({ mode: 'success' }) });

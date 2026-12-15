@@ -1,9 +1,18 @@
 import { spawnSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { join, posix, relative, resolve } from 'node:path'
+import { createHash, randomUUID } from 'node:crypto'
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
+import { dirname, join, posix, relative, resolve } from 'node:path'
 
 import { gitAt } from '../packages/rondo-packager/src/index.ts'
+import { compareCodePoints } from './oxc-ast.ts'
 
 // Single executable check registry & immutable `dist/` digest provenance authority shared by
 // `pnpm run verify`, `pnpm run package`, `scripts/release.ts`, `scripts/th3-qualify.ts`, and
@@ -22,11 +31,14 @@ export interface DistFileDigest {
   readonly bytes: number
 }
 
+export const BUILD_RECEIPT_ENV_VAR = 'RONDO_BUILD_RECEIPT'
+
 export interface DistDigestManifest {
-  readonly version: 1
+  readonly version: 2
   readonly page: string
   readonly distDir: string
   readonly gitHead: string
+  readonly sourceFingerprint: string
   readonly digest: string
   readonly fileCount: number
   readonly totalBytes: number
@@ -66,8 +78,49 @@ function registryScript(root: string): string {
   return join(root, 'scripts', 'check-registry.ts')
 }
 
+const SOURCE_FRESHNESS_PATHS = [
+  'apps',
+  'packages',
+  'vite.config.ts',
+  'package.json',
+  'pnpm-lock.yaml',
+  'pnpm-workspace.yaml',
+  'tsconfig.json',
+  'kento.toml',
+] as const
+
 export function distDigestPath(root: string, page = 'studio'): string {
   return join(root, '.verifiability-cache', `dist-digest-${page}.json`)
+}
+
+/** Allocates a unique invocation-scoped build receipt path under `.verifiability-cache/`. */
+export function createInvocationReceiptPath(root: string, page = 'studio'): string {
+  return join(
+    root,
+    '.verifiability-cache',
+    `dist-receipt-${page}-${process.pid}-${randomUUID()}.json`,
+  )
+}
+
+/** Resolves the active build receipt path from CLI `--receipt=<path>`, env var, or default cache path. */
+export function resolveBuildReceiptPath(
+  root: string,
+  page = 'studio',
+  cliArgs: readonly string[] = process.argv.slice(2),
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  const flag = cliArgs.find((arg) => arg.startsWith('--receipt='))
+  if (flag !== undefined) {
+    const raw = flag.slice('--receipt='.length).trim()
+    if (raw !== '') {
+      return resolve(root, raw)
+    }
+  }
+  const fromEnv = env[BUILD_RECEIPT_ENV_VAR]?.trim()
+  if (fromEnv !== undefined && fromEnv !== '') {
+    return resolve(root, fromEnv)
+  }
+  return distDigestPath(root, page)
 }
 
 function collectDistFiles(distDir: string): readonly string[] {
@@ -83,10 +136,104 @@ function collectDistFiles(distDir: string): readonly string[] {
     }
   }
   walk(distDir)
-  return found.sort()
+  return found.sort(compareCodePoints)
 }
 
-/** Computes a deterministic SHA-256 digest over every regular file inside `distDir`. */
+function collectNonGitSourceFiles(rootDir: string): readonly string[] {
+  const found: string[] = []
+  const walk = (absDir: string): void => {
+    for (const entry of readdirSync(absDir, { withFileTypes: true })) {
+      if (entry.name === 'dist' || entry.name === 'node_modules' || entry.name === '.git') {
+        continue
+      }
+      const abs = join(absDir, entry.name)
+      if (entry.isDirectory()) {
+        walk(abs)
+      } else if (entry.isFile()) {
+        found.push(relative(rootDir, abs).replaceAll('\\', '/'))
+      }
+    }
+  }
+  for (const rel of SOURCE_FRESHNESS_PATHS) {
+    const abs = join(rootDir, rel)
+    if (!existsSync(abs)) {
+      continue
+    }
+    const st = statSync(abs)
+    if (st.isDirectory()) {
+      walk(abs)
+    } else if (st.isFile()) {
+      found.push(rel)
+    }
+  }
+  return found.sort(compareCodePoints)
+}
+
+function hashFileEntry(rootDir: string, relPath: string): string {
+  const abs = join(rootDir, relPath)
+  if (!existsSync(abs) || !statSync(abs).isFile()) {
+    return `${JSON.stringify(relPath)}:missing`
+  }
+  const data = readFileSync(abs)
+  const sha = createHash('sha256').update(data).digest('hex')
+  return `${JSON.stringify(relPath)}:${data.byteLength}:${sha}`
+}
+
+/**
+ * Computes the current repository `gitHead` and deterministic `sourceFingerprint` over build-relevant
+ * source files (working-tree git status + dirty/untracked file digests, or direct source walk in
+ * non-git test workspaces) so stale receipts after a commit or source edit are rejected.
+ */
+export function computeSourceProvenance(rootDir = resolve('.')): {
+  readonly gitHead: string
+  readonly sourceFingerprint: string
+} {
+  const git = gitAt(rootDir)
+  const head = git(['rev-parse', 'HEAD'])
+  const hash = createHash('sha256').update('rondo-source-provenance-v2\n')
+  if (head !== undefined && head !== '') {
+    hash.update(`gitHead:${head}\n`)
+    const status = git([
+      'status',
+      '--porcelain=v1',
+      '-z',
+      '--untracked-files=all',
+      '--',
+      ...SOURCE_FRESHNESS_PATHS,
+    ])
+    if (status === undefined) {
+      throw new Error('Could not read git working-tree status to certify source freshness.')
+    }
+    const records: string[] = []
+    const tokens = status.split('\0')
+    for (let i = 0; i < tokens.length; i += 1) {
+      const token = tokens[i]
+      if (token === undefined || token.length < 4) {
+        continue
+      }
+      const code = token.slice(0, 2)
+      const relPath = token.slice(3).replaceAll('\\', '/')
+      if (code.includes('R') || code.includes('C')) {
+        i += 1
+      }
+      records.push(`${code}:${hashFileEntry(rootDir, relPath)}`)
+    }
+    for (const rec of records.sort(compareCodePoints)) {
+      hash.update(`${rec}\n`)
+    }
+    return { gitHead: head, sourceFingerprint: hash.digest('hex') }
+  }
+  hash.update('gitHead:non-git\n')
+  for (const relPath of collectNonGitSourceFiles(rootDir)) {
+    hash.update(`${hashFileEntry(rootDir, relPath)}\n`)
+  }
+  return { gitHead: 'non-git', sourceFingerprint: hash.digest('hex') }
+}
+
+/**
+ * Computes an unambiguous SHA-256 build receipt over sorted `(path, byteLength, per-file sha256)`
+ * entries inside `distDir`, bound to current `gitHead` and `sourceFingerprint`.
+ */
 export function computeDistDigest(
   distDir: string,
   page = 'studio',
@@ -99,26 +246,25 @@ export function computeDistDigest(
   if (relFiles.length === 0) {
     throw new Error(`Build directory "${distDir}" is empty; refusing to certify empty dist/.`)
   }
-  const overall = createHash('sha256')
+  const overall = createHash('sha256').update('rondo-build-receipt-v2\n')
   const files: DistFileDigest[] = []
   let totalBytes = 0
   for (const relPath of relFiles) {
     const normalized = posix.normalize(relPath)
     const data = readFileSync(join(distDir, normalized))
     const fileHash = createHash('sha256').update(data).digest('hex')
-    overall.update(normalized)
-    overall.update('\0')
-    overall.update(data)
-    overall.update('\0')
+    // Unambiguous framed record: JSON-escaped path, exact byte length, and fixed-width SHA-256.
+    overall.update(`${JSON.stringify(normalized)}:${data.byteLength}:${fileHash}\n`)
     totalBytes += data.byteLength
     files.push({ path: normalized, sha256: fileHash, bytes: data.byteLength })
   }
-  const gitHead = gitAt(rootDir)(['rev-parse', 'HEAD']) ?? 'unknown'
+  const provenance = computeSourceProvenance(rootDir)
   return {
-    version: 1,
+    version: 2,
     page,
     distDir: relative(rootDir, distDir).replaceAll('\\', '/'),
-    gitHead,
+    gitHead: provenance.gitHead,
+    sourceFingerprint: provenance.sourceFingerprint,
     digest: overall.digest('hex'),
     fileCount: files.length,
     totalBytes,
@@ -126,44 +272,72 @@ export function computeDistDigest(
   }
 }
 
-/** Writes the immutable `dist/` digest manifest into `.verifiability-cache/` (outside `dist/`). */
+/** Writes the immutable `dist/` build receipt into `.verifiability-cache/` (or `receiptPath`). */
 export function writeDistDigest(
   rootDir: string,
   distDir: string,
   page = 'studio',
+  receiptPath = distDigestPath(rootDir, page),
 ): DistDigestManifest {
   const manifest = computeDistDigest(distDir, page, rootDir)
-  const target = distDigestPath(rootDir, page)
-  mkdirSync(join(rootDir, '.verifiability-cache'), { recursive: true })
-  writeFileSync(target, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8')
+  mkdirSync(dirname(receiptPath), { recursive: true })
+  writeFileSync(receiptPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8')
   return manifest
 }
 
-/** Reads the previously recorded `dist/` digest manifest, if present. */
-export function readDistDigest(rootDir: string, page = 'studio'): DistDigestManifest | undefined {
-  const target = distDigestPath(rootDir, page)
-  if (!existsSync(target)) {
+/** Reads the previously recorded `dist/` build receipt, if present. */
+export function readDistDigest(
+  rootDir: string,
+  page = 'studio',
+  receiptPath = distDigestPath(rootDir, page),
+): DistDigestManifest | undefined {
+  if (!existsSync(receiptPath)) {
     return undefined
   }
-  return JSON.parse(readFileSync(target, 'utf8')) as DistDigestManifest
+  return JSON.parse(readFileSync(receiptPath, 'utf8')) as DistDigestManifest
+}
+
+function assertReceiptFreshness(
+  page: string,
+  recorded: DistDigestManifest,
+  actual: DistDigestManifest,
+): void {
+  if (recorded.version !== 2) {
+    throw new Error(
+      `Stale dist/ build receipt schema version (${String(recorded.version)}) for "${page}". Re-run build-studio.`,
+    )
+  }
+  if (recorded.gitHead !== actual.gitHead) {
+    throw new Error(
+      `Stale dist/ build receipt for "${page}": built at git HEAD ${recorded.gitHead.slice(0, 12)}, current HEAD is ${actual.gitHead.slice(0, 12)}. Re-run build-studio.`,
+    )
+  }
+  if (recorded.sourceFingerprint !== actual.sourceFingerprint) {
+    throw new Error(
+      `Stale dist/ build receipt for "${page}": source files changed since build (expected ${recorded.sourceFingerprint.slice(0, 12)}, current ${actual.sourceFingerprint.slice(0, 12)}). Re-run build-studio.`,
+    )
+  }
 }
 
 /**
- * Verifies that `distDir` matches the recorded (or explicitly supplied) immutable digest byte-for-byte.
- * Throws if the manifest is missing, empty, or any file in `distDir` was added, removed, or mutated.
+ * Verifies that `distDir` matches the recorded (or explicitly supplied) build receipt byte-for-byte
+ * AND that `gitHead` + `sourceFingerprint` remain fresh at consume time.
  */
 export function verifyDistDigest(options: {
   readonly rootDir?: string | undefined
   readonly distDir: string
   readonly page?: string | undefined
+  readonly receiptPath?: string | undefined
   readonly expectedDigest?: string | undefined
 }): DistDigestManifest {
   const rootDir = options.rootDir ?? resolve('.')
   const page = options.page ?? 'studio'
-  const expected = options.expectedDigest ?? readDistDigest(rootDir, page)?.digest
+  const receiptPath = options.receiptPath ?? resolveBuildReceiptPath(rootDir, page)
+  const recorded = readDistDigest(rootDir, page, receiptPath)
+  const expected = options.expectedDigest ?? recorded?.digest
   if (expected === undefined || expected === '') {
     throw new Error(
-      `Missing immutable dist/ digest manifest for "${page}" (${distDigestPath(rootDir, page)}). Run build-studio via scripts/check-registry.ts first.`,
+      `Missing immutable dist/ digest manifest for "${page}" (${receiptPath}). Run build-studio via scripts/check-registry.ts first.`,
     )
   }
   const actual = computeDistDigest(options.distDir, page, rootDir)
@@ -171,6 +345,9 @@ export function verifyDistDigest(options: {
     throw new Error(
       `Immutable dist/ digest mismatch for "${page}": expected ${expected.slice(0, 12)}, got ${actual.digest.slice(0, 12)}. Re-run a clean build before testing or packaging.`,
     )
+  }
+  if (recorded !== undefined && options.expectedDigest === undefined) {
+    assertReceiptFreshness(page, recorded, actual)
   }
   return actual
 }
@@ -410,10 +587,11 @@ function runNodeChild(
   args: readonly string[],
   cwd: string,
   stdio: 'inherit' | 'pipe' = 'inherit',
+  extraEnv?: Readonly<Record<string, string | undefined>>,
 ): void {
   const run = spawnSync(process.execPath, [...args], {
     cwd,
-    env: buildNodeEnv(),
+    env: buildNodeEnv({ ...process.env, ...extraEnv }),
     stdio,
     encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024,
@@ -462,26 +640,43 @@ export function runIgnitionGatewayTests(root = resolve('.')): void {
   }
 }
 
-/** Builds `apps/studio/dist/` once and writes its immutable SHA-256 digest manifest. */
-export function buildStudioWithDigest(root = resolve('.')): DistDigestManifest {
+/** Builds `apps/studio/dist/` once and writes its immutable SHA-256 build receipt. */
+export function buildStudioWithDigest(
+  root = resolve('.'),
+  receiptPath = resolveBuildReceiptPath(root, 'studio'),
+): DistDigestManifest {
   const vp = vpBin(root)
   const studioDir = join(root, 'apps', 'studio')
   runNodeChild([vp, 'build'], studioDir)
-  const manifest = writeDistDigest(root, join(studioDir, 'dist'), 'studio')
+  const manifest = writeDistDigest(root, join(studioDir, 'dist'), 'studio', receiptPath)
   process.stdout.write(
-    `ok  built apps/studio/dist (${manifest.fileCount} files, sha256:${manifest.digest.slice(0, 12)})\n`,
+    `ok  built apps/studio/dist (${manifest.fileCount} files, sha256:${manifest.digest.slice(0, 12)}, src:${manifest.sourceFingerprint.slice(0, 12)})\n`,
   )
   return manifest
 }
 
-export function executeCheckStep(step: CheckStep, root = resolve('.')): void {
+export function executeCheckStep(
+  step: CheckStep,
+  root = resolve('.'),
+  extraEnv?: Readonly<Record<string, string | undefined>>,
+): void {
   process.stdout.write(`\n==> [${step.id}] ${step.label}\n`)
-  runNodeChild(step.args, step.cwd ?? root)
+  runNodeChild(step.args, step.cwd ?? root, 'inherit', extraEnv)
 }
 
 export function executeProfile(profile: CheckProfileName, root = resolve('.')): void {
-  for (const step of getProfileSteps(profile, root)) {
-    executeCheckStep(step, root)
+  const steps = getProfileSteps(profile, root)
+  const usesStudioBuild = steps.some((step) => step.id === 'build-studio')
+  const receiptPath = usesStudioBuild ? createInvocationReceiptPath(root, 'studio') : undefined
+  const extraEnv = receiptPath !== undefined ? { [BUILD_RECEIPT_ENV_VAR]: receiptPath } : undefined
+  try {
+    for (const step of steps) {
+      executeCheckStep(step, root, extraEnv)
+    }
+  } finally {
+    if (receiptPath !== undefined) {
+      rmSync(receiptPath, { force: true })
+    }
   }
 }
 

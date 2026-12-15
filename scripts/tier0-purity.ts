@@ -3,6 +3,7 @@ import { builtinModules, isBuiltin } from 'node:module'
 import { dirname, posix, relative, resolve } from 'node:path'
 
 import {
+  compareCodePoints,
   isEstreeNode,
   lineOfOffset,
   parseModuleAst,
@@ -439,10 +440,10 @@ export function createValueDependencyGraph(rootDir = resolve('.')): ValueDepende
     }
 
     const result: ValueClosureResult = {
-      files: [...visited].sort((a, b) => a.localeCompare(b)),
+      files: [...visited].sort(compareCodePoints),
       unresolved,
       parseErrors,
-      missingFiles: [...new Set(missingFiles)].sort((a, b) => a.localeCompare(b)),
+      missingFiles: [...new Set(missingFiles)].sort(compareCodePoints),
     }
     closureCache.set(normalizedEntry, result)
     return result
@@ -485,7 +486,7 @@ function discoverPackageTestFiles(pkgDir: string, rootDir: string): readonly str
     }
   }
   walk(srcDir)
-  return found.sort((a, b) => a.localeCompare(b))
+  return found.sort(compareCodePoints)
 }
 
 /**

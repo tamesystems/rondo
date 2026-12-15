@@ -48,7 +48,6 @@
       "TypeError",
       "URIError",
       "Uint8Array",
-      "WeakSet",
       "decodeURIComponent",
       "encodeURIComponent",
       "isFinite",

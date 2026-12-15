@@ -28,6 +28,7 @@ import {
   collectCallNamesInAst,
   collectDeclaredNamesInAst,
   collectProgramValueImports,
+  compareCodePoints,
   exportedSymbolSpans,
   extractCalledName,
   findInterfacePropOptional,
@@ -43,7 +44,7 @@ import {
   walkAstNodes,
   type EstreeNode,
 } from './oxc-ast.ts'
-import { checkKernelSourceAst, checkTier0Purity, loadTier0Manifest } from './tier0-purity.ts'
+import { checkTier0Purity, loadTier0Manifest } from './tier0-purity.ts'
 
 const isTest = (file: string) => /(?:\.test|\/testing)\.tsx?$/.test(file)
 
@@ -1053,7 +1054,6 @@ function checkClassificationAuthority(): string[] {
 
 function checkPureDecisionSplitAuthority(): string[] {
   const failures: string[] = []
-  const manifest = loadTier0Manifest()
   const pureDecisionKernels: readonly {
     readonly kernel: string
     readonly allowedImports: ReadonlySet<string>
@@ -1083,7 +1083,6 @@ function checkPureDecisionSplitAuthority(): string[] {
   ]
   for (const spec of pureDecisionKernels) {
     const kernelSource = readFileSync(spec.kernel, 'utf8')
-    failures.push(...checkKernelSourceAst(spec.kernel, kernelSource, manifest.purityRules))
     for (const specifier of imports(kernelSource)) {
       if (!spec.allowedImports.has(specifier)) {
         failures.push(
@@ -1285,7 +1284,7 @@ function checkRatchetBaseline(
   }
   const entries = baseline.kernels ?? []
   const files = entries.map((k) => k.file)
-  const sortedFiles = [...files].sort((a, b) => a.localeCompare(b))
+  const sortedFiles = [...files].sort(compareCodePoints)
   if (JSON.stringify(files) !== JSON.stringify(sortedFiles)) {
     failures.push(`${baselinePath}: kernels must be deterministically sorted by file`)
   }
@@ -1972,15 +1971,7 @@ function checkVerifiabilityLedgers(): string[] {
 
 function checkR64bCanonicalJsonAndIntentAuthority(): string[] {
   const failures: string[] = []
-  const manifest = loadTier0Manifest()
   const canonFile = 'packages/durable-effects/src/canonical-json.ts'
-  for (const v of checkKernelSourceAst(
-    canonFile,
-    readFileSync(canonFile, 'utf8'),
-    manifest.purityRules,
-  )) {
-    failures.push(`canonical-json.ts purity violation: ${v}`)
-  }
 
   for (const root of ['packages/durable-effects/src', 'packages/rondo-stacks/src']) {
     for (const file of sourceFiles(root)) {
@@ -2010,28 +2001,25 @@ function checkR64bCanonicalJsonAndIntentAuthority(): string[] {
 
   const capFile = 'packages/rondo-stacks/src/durable-write-capability.ts'
   const capExports = exportedSymbolSpans(capFile)
-  const capDeclared = collectDeclaredNamesInAst(parseAstProgram(capFile))
   if (!capExports.has('executeIntent')) {
     failures.push(`${capFile}: must expose single exhaustive executeIntent(attempt, transports)`)
   }
-  for (const retired of [
-    'assertClaimedOrchestrationMatches',
-    'assertClaimedMediaUploadMatches',
-    'assertClaimedMediaTextMatches',
-    'assertClaimedUbeMatches',
-    'assertClaimedPrintMatches',
-    'stableJsonEqual',
-    'readClaimedDispatchedPayload',
-    'executePermittedDurableWrite',
-    'invokePermittedOrchestrationMutation',
-    'invokePermittedFormServiceMutation',
-    'invokePermittedMediaUpload',
-    'invokePermittedMediaAddText',
-    'invokePermittedUbeSubmit',
-    'invokePermittedLabelPrint',
-  ]) {
-    if (capDeclared.has(retired)) {
-      failures.push(`${capFile}: retired ad-hoc write-capability helper "${retired}" is forbidden`)
+  const allowedCapExports = new Set([
+    'compileOrchestrationWriteIntent',
+    'compileFormServiceWriteIntent',
+    'compileMediaObjectTextIntent',
+    'compileMediaObjectUploadIntent',
+    'compileUbeSubmitIntent',
+    'compileLabelPrintIntent',
+    'isDurableWriteIntent',
+    'extractClaimedWriteIntent',
+    'executeIntent',
+  ])
+  for (const name of capExports.keys()) {
+    if (!allowedCapExports.has(name)) {
+      failures.push(
+        `${capFile}: unexpected runtime export "${name}" (only intent compilers + single executeIntent are permitted)`,
+      )
     }
   }
   return failures
@@ -2129,16 +2117,6 @@ function checkR64bEnvelopeAdmission(): string[] {
 
 function checkR64aServletAndIgnitionBoundaries(): string[] {
   const failures: string[] = []
-  const manifest = loadTier0Manifest()
-  const servletFile = 'packages/jde-wire/src/servlet-evidence.ts'
-  const servletPurity = checkKernelSourceAst(
-    servletFile,
-    readFileSync(servletFile, 'utf8'),
-    manifest.purityRules,
-  )
-  for (const v of servletPurity) {
-    failures.push(`servlet-evidence.ts purity violation: ${v}`)
-  }
 
   const requiredDelegations: readonly [string, readonly string[]][] = [
     [
@@ -2182,7 +2160,7 @@ function checkR64aServletAndIgnitionBoundaries(): string[] {
   return failures
 }
 
-function checkR65VerifiabilityAndCheckRegistry(): string[] {
+function checkTier0ManifestAllowlistRules(): string[] {
   const failures: string[] = []
   const manifest = loadTier0Manifest() as unknown as {
     readonly purityRules?: Record<string, unknown>
@@ -2191,13 +2169,37 @@ function checkR65VerifiabilityAndCheckRegistry(): string[] {
     failures.push(
       'docs/verifiability/tier0-manifest.json: purityRules must use explicit allowedGlobals allowlist',
     )
+  } else if (manifest.purityRules['allowedGlobals'].includes('WeakSet')) {
+    failures.push(
+      'docs/verifiability/tier0-manifest.json: WeakSet must not be in Tier-0 allowedGlobals (use local Set inside pure functions)',
+    )
   }
   if (manifest.purityRules !== undefined && 'forbiddenGlobals' in manifest.purityRules) {
     failures.push(
       'docs/verifiability/tier0-manifest.json: retired forbiddenGlobals denylist must be removed in favor of allowedGlobals',
     )
   }
+  const archProgram = parseAstProgram('scripts/architecture.test.ts')
+  if (
+    collectProgramValueImports(archProgram)
+      .get('./tier0-purity.ts')
+      ?.has('checkKernelSourceAst') === true
+  ) {
+    failures.push(
+      'scripts/architecture.test.ts: shadow checkKernelSourceAst Tier-0 purity checks are forbidden (docs/verifiability/tier0-manifest.json is the sole Tier-0 authority)',
+    )
+  }
+  return failures
+}
+
+function checkR65VerifiabilityAndCheckRegistry(): string[] {
+  const failures = checkTier0ManifestAllowlistRules()
   const astMutateProgram = parseAstProgram('scripts/ast-mutate.ts')
+  if (collectAllCalledNamesInAst(astMutateProgram).has('localeCompare')) {
+    failures.push(
+      'scripts/ast-mutate.ts: locale-dependent localeCompare is forbidden (use compareCodePoints from ./oxc-ast.ts)',
+    )
+  }
   if (
     hasMatchingAstNode(
       astMutateProgram,
@@ -2473,9 +2475,7 @@ function checkR64d2EnvelopeVerifierAuthority(): string[] {
   }
   const hostPath = 'packages/rondo-stacks/src/session-controller-host.ts'
   if (
-    /readonly\s+envelope:\s*SessionExecutionEnvelope\s*\|\s*undefined/.test(
-      readFileSync(hostPath, 'utf8'),
-    )
+    findInterfacePropOptional(parseAstProgram(hostPath), 'SessionWorkTicket', 'envelope') === true
   ) {
     failures.push(
       `${hostPath}: SessionWorkTicket.envelope must be non-optional SessionExecutionEnvelope`,

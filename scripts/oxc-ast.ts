@@ -4,6 +4,14 @@ import { parseSync } from 'oxc-parser'
 // Shared Oxc AST utilities used across `scripts/tier0-purity.ts`, `scripts/ast-mutate.ts`, and
 // `scripts/architecture.test.ts` so every static gate parses TypeScript with one AST authority.
 
+/** Deterministic locale-independent UTF-16 code-point string comparator. */
+export function compareCodePoints(left: string, right: string): number {
+  if (left < right) {
+    return -1
+  }
+  return left > right ? 1 : 0
+}
+
 export interface EstreeNode {
   readonly type: string
   readonly start?: number

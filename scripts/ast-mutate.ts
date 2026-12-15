@@ -14,6 +14,7 @@ import {
   type Verdict,
 } from './mutation-runner.ts'
 import {
+  compareCodePoints,
   hasMatchingAstNode,
   isSpannedEstreeNode,
   lineOfOffset,
@@ -42,11 +43,10 @@ import {
 // - Reports executed vs. cached mutant counts separately.
 
 const ROOT = resolve('.')
-const CACHE_SCHEMA_VERSION = 'ast-mutants-v4'
+const CACHE_SCHEMA_VERSION = 'ast-mutants-v5'
 const MUTANT_TIMEOUT_MS = 60_000
 
 export const GLOBAL_MUTATION_INPUT_FILES = [
-  'docs/verifiability/ratchet-baseline.json',
   'docs/verifiability/tier0-manifest.json',
   'package.json',
   'pnpm-lock.yaml',
@@ -860,8 +860,9 @@ function collectGraphEdgeProblem(
 
 /**
  * Computes a deterministic cache salt across the operator version, global runner/toolchain files
- * (`vite.config.ts`, `pnpm-lock.yaml`, `package.json`, `docs/verifiability/ratchet-baseline.json`,
- * `scripts/test-locale.ts`, `scripts/mutation-runner.ts`, etc.), the kernel's transitive
+ * (`vite.config.ts`, `pnpm-lock.yaml`, `package.json`, `docs/verifiability/tier0-manifest.json`,
+ * `scripts/test-locale.ts`, `scripts/mutation-runner.ts`, etc. — excluding `ratchet-baseline.json`
+ * so baseline ceiling updates do not invalidate untouched kernels), the kernel's transitive
  * value-import closure, and the transitive value-import closure of every per-package test file.
  */
 export function computeKernelCacheSalt(
@@ -892,7 +893,7 @@ export function computeKernelCacheSalt(
       deps.add(dep)
     }
   }
-  for (const relPath of [...deps].sort((a, b) => a.localeCompare(b))) {
+  for (const relPath of [...deps].sort(compareCodePoints)) {
     hash.update('\0')
     hash.update(relPath)
     hash.update('\0')
@@ -1301,11 +1302,11 @@ function checkSingleBaseKernelMonotonicity(
   sameOperatorVersion: boolean,
 ): readonly string[] {
   const baseId = resolveBaseKernelId(baseEntry)
-  const matched =
-    (baseId !== undefined ? currentById.get(baseId) : undefined) ??
-    currentByFile.get(baseEntry.file)
+  // For ID-keyed baselines, match strictly by stable kernel id — never silently fall back to file
+  // path (which could mask an id rename/swap). File-path lookup applies ONLY to legacy entries without id.
+  const matched = baseId !== undefined ? currentById.get(baseId) : currentByFile.get(baseEntry.file)
   const presentInManifest =
-    (baseId !== undefined && manifestIds.has(baseId)) || manifestFiles.has(baseEntry.file)
+    baseId !== undefined ? manifestIds.has(baseId) : manifestFiles.has(baseEntry.file)
   const label = baseId ?? baseEntry.file
   if (matched === undefined || !presentInManifest) {
     return [
@@ -1443,7 +1444,7 @@ export function mergeBaselineSummaries(
     baseline: {
       version: 4,
       operatorVersion,
-      kernels: [...merged.values()].sort((a, b) => a.file.localeCompare(b.file)),
+      kernels: [...merged.values()].sort((a, b) => compareCodePoints(a.file, b.file)),
     },
     regressions,
   }
@@ -1599,7 +1600,7 @@ async function runPreparedKernels(options: {
   const preflightChecked = new Set<string>()
   for (const item of options.prepared) {
     if (item.uncached > 0 && options.copies[0] !== undefined) {
-      const preflightKey = [...item.kernelTests].sort((a, b) => a.localeCompare(b)).join('\0')
+      const preflightKey = [...item.kernelTests].sort(compareCodePoints).join('\0')
       if (!preflightChecked.has(preflightKey)) {
         await verifyCleanBaselineAsync(options.copies[0], item.kernelTests)
         preflightChecked.add(preflightKey)

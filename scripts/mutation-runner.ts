@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 
 import { gitAt } from '../packages/rondo-packager/src/index.ts'
+import { compareCodePoints } from './oxc-ast.ts'
 
 // Shared isolated-copy Vitest execution runner used by both handcrafted mutation checks
 // (`scripts/mutation-check.ts`) and the Tier-0 Oxc AST mutation ratchet (`scripts/ast-mutate.ts`).
@@ -62,7 +63,7 @@ function extractRootCause(block: string): ErrorCauseSummary | undefined {
 }
 
 function isBehavioralRootCause(cause: ErrorCauseSummary): boolean {
-  if (cause.name === 'AssertionError' || cause.name === 'ModelTestFailureError') {
+  if (cause.name === 'AssertionError') {
     return true
   }
   return cause.name === 'Error' && cause.detail.trim() === ': Property failed by returning false'
@@ -73,26 +74,17 @@ function classifyFailureCause(
   block: string,
 ): { readonly kind: 'killed' } | { readonly kind: 'crashed'; readonly detail: string } {
   const root = extractRootCause(block)
+  if (root !== undefined) {
+    return isBehavioralRootCause(root)
+      ? { kind: 'killed' }
+      : { kind: 'crashed', detail: `${root.name}${root.detail}` }
+  }
   if (outer.name === 'AssertionError') {
     return { kind: 'killed' }
   }
-  if (outer.name === 'ModelTestFailureError') {
-    if (root === undefined || isBehavioralRootCause(root)) {
-      return { kind: 'killed' }
-    }
-    return { kind: 'crashed', detail: `${root.name}${root.detail}` }
-  }
-  if (outer.name === 'Error' && outer.detail.startsWith(': Property failed after')) {
-    if (root !== undefined) {
-      return isBehavioralRootCause(root)
-        ? { kind: 'killed' }
-        : { kind: 'crashed', detail: `${root.name}${root.detail}` }
-    }
-    // Fail closed when a fast-check failure lacks an explicit assertion/false-return root cause.
-    return { kind: 'crashed', detail: `${outer.name}${outer.detail}` }
-  }
-  const effective = root ?? outer
-  return { kind: 'crashed', detail: `${effective.name}${effective.detail}` }
+  // Fail closed on causeless wrappers (including causeless ModelTestFailureError or fast-check errors)
+  // and any non-AssertionError runtime failure.
+  return { kind: 'crashed', detail: `${outer.name}${outer.detail}` }
 }
 
 function readEarlyRunVerdict(status: number | null, output: string): Verdict | undefined {
@@ -381,7 +373,5 @@ export function listChangedFiles(
   if (changed === undefined || added === undefined) {
     throw new Error('Could not determine changed files; no mutation check was run.')
   }
-  return [...new Set(`${changed}\0${added}`.split('\0').filter(Boolean))].sort((a, b) =>
-    a.localeCompare(b),
-  )
+  return [...new Set(`${changed}\0${added}`.split('\0').filter(Boolean))].sort(compareCodePoints)
 }

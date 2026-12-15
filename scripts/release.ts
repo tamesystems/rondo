@@ -24,7 +24,7 @@ import {
   versionIn,
   type Git,
 } from '../packages/rondo-packager/src/index.ts'
-import { getReleaseSteps, type CheckStep } from './check-registry.ts'
+import { createInvocationReceiptPath, getReleaseSteps, type CheckStep } from './check-registry.ts'
 
 // `pnpm release` shows where things stand. `pnpm release patch|minor|major [--rc] [--dry-run]`
 // checks, tags, packages, and copies one release, or changes nothing. `pnpm release finish`
@@ -438,28 +438,37 @@ function writeChecksum(zip: string): void {
  * this version is kept only if the new one matches it byte for byte. The tree is checked again
  * between the build and the package, so an edit made while it built can't ship under the version.
  */
+function withReceiptArg(step: Step, receiptPath: string): Step {
+  return { ...step, args: [...step.args, `--receipt=${receiptPath}`] }
+}
+
 function publish(tools: Tools, version: string, commit: string): string {
   const zip = join(tools.root, 'release', packageName(version))
   const [build, smoke, pack] = steps(tools.root).build
   if (build === undefined || smoke === undefined || pack === undefined) {
     throw new Error('The build has no smoke or package step.')
   }
-  if (!tools.run(build)) {
-    throw new Error('The build failed.')
-  }
-  const built = versionIn(
-    readFileSync(join(tools.root, 'apps', 'studio', 'dist', 'home.html'), 'utf8'),
-    'studio',
-  )
-  if (built !== version) {
-    throw new Error(`The build came out as ${built ?? 'no version'}, not ${version}.`)
-  }
-  if (!tools.run(smoke)) {
-    throw new Error('The browser smoke check failed.')
-  }
-  unchanged(tools, commit, 'while it built')
-  if (!tools.run(pack) || !existsSync(zip)) {
-    throw new Error('The package failed.')
+  const receiptPath = createInvocationReceiptPath(tools.root, 'studio')
+  try {
+    if (!tools.run(withReceiptArg(build, receiptPath))) {
+      throw new Error('The build failed.')
+    }
+    const built = versionIn(
+      readFileSync(join(tools.root, 'apps', 'studio', 'dist', 'home.html'), 'utf8'),
+      'studio',
+    )
+    if (built !== version) {
+      throw new Error(`The build came out as ${built ?? 'no version'}, not ${version}.`)
+    }
+    if (!tools.run(withReceiptArg(smoke, receiptPath))) {
+      throw new Error('The browser smoke check failed.')
+    }
+    unchanged(tools, commit, 'while it built')
+    if (!tools.run(withReceiptArg(pack, receiptPath)) || !existsSync(zip)) {
+      throw new Error('The package failed.')
+    }
+  } finally {
+    rmSync(receiptPath, { force: true })
   }
   if (tools.env.E1_RELEASE_WITH_IGNITION === '1') {
     const modl = stampIgnitionModl(tools.root, version, tools.env)

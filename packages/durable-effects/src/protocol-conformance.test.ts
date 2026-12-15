@@ -963,9 +963,139 @@ describe('durable-effects model-driven protocol trace conformance (native-confor
       expect(res.ok).toBe(false)
       expect(res.failures.some((msg) => msg.includes('diverges'))).toBe(true)
     })
+
+    it('distinguishes remote-commit-after-crash from pre-crash commit and captures ordered boundary facts', async () => {
+      const scopeKey = 'pos:remote-commit-after-crash'
+      const fakeRemote = createFakeRemote()
+      const backend = createMemoryBackend()
+      const recorder = new DurableProtocolTraceRecorder({
+        name: 'remote-commit-after-crash',
+        source: SOURCE,
+        scopeKey,
+        observePersistedRecord: () => backend.observePersistedRecord(scopeKey),
+        isRemoteCommitted: fakeRemote.isCommitted,
+      })
+      const storeA = recorder.wrapStore('A', backend.createHandleA())
+
+      let crashedAttemptId = ''
+      let crashedReqId = ''
+      let enteredDispatch = false
+      void runDurableEffect({
+        store: storeA,
+        scopeKey,
+        payload: { order: 'POST-CRASH-1' },
+        dispatch: async (attempt) => {
+          crashedAttemptId = attempt.attemptId
+          crashedReqId = await recorder.recordDispatch('A', {
+            attemptId: attempt.attemptId,
+            requestId: 'req-post-crash-1',
+          })
+          enteredDispatch = true
+          // Frame crashes BEFORE remote commits!
+          return new Promise(() => undefined)
+        },
+      })
+
+      await viWaitUntil(() => enteredDispatch)
+      backend.simulateCrashA()
+      const reopenedB = backend.reopenHandleB()
+      const storeB = recorder.wrapStore('B', reopenedB)
+      await recorder.recordCrash('A', { observeOwnershipStore: reopenedB })
+
+      // Remote commits AFTER crash!
+      fakeRemote.markCommitted(crashedAttemptId)
+      await recorder.recordRemoteCommit('A', {
+        attemptId: crashedAttemptId,
+        requestId: crashedReqId,
+      })
+
+      // Reconciler confirms the post-crash commit and clears cleanly.
+      const pending = await storeB.read(scopeKey)
+      expect(pending?.status).toBe('pending')
+      const settled = await reconcileAttempt({
+        store: storeB,
+        scopeKey,
+        attemptId: pending!.attemptId,
+        expectedRevision: pending!.revision,
+        reconciler: async () => ({ verdict: 'confirmed', message: 'Found after crash' }),
+      })
+      expect(settled.record?.status).toBe('confirmed')
+      await storeB.clear(scopeKey, settled.record!.revision)
+      await recorder.recordRestart('A')
+
+      const trace = recorder.finalize()
+      const res = await verifyProtocolTraces({ traces: [trace] })
+      expect(res.ok, res.failures.join('\n')).toBe(true)
+      const crashFact = trace.facts?.find((f) => f.kind === 'crash')
+      const commitFact = trace.facts?.find((f) => f.kind === 'remote-commit')
+      expect(crashFact?.kind === 'crash' && crashFact.remoteCommittedBeforeCrash).toBe(false)
+      expect(
+        commitFact?.kind === 'remote-commit' &&
+          commitFact.phase === 'after-crash' &&
+          commitFact.attemptId === crashedAttemptId &&
+          commitFact.requestId === 'req-post-crash-1',
+      ).toBe(true)
+    })
+
+    it('duplicate-send negative control: rejects a buggy worker sending two remote requests for the same attempt', async () => {
+      const scopeKey = 'neg:duplicate-send'
+      const fakeRemote = createFakeRemote()
+      const base = createMemoryJournalStore()
+      const recorder = new DurableProtocolTraceRecorder({
+        name: 'neg-duplicate-send',
+        source: SOURCE,
+        scopeKey,
+        observePersistedRecord: () => base.read(scopeKey),
+        isRemoteCommitted: fakeRemote.isCommitted,
+      })
+      const storeA = recorder.wrapStore('A', base)
+
+      await runDurableEffect({
+        store: storeA,
+        scopeKey,
+        payload: { id: 77 },
+        dispatch: async (attempt) => {
+          await recorder.recordDispatch('A', { attemptId: attempt.attemptId, requestId: 'req-1' })
+          // Buggy transport/wrapper sends a SECOND remote request for the same attempt!
+          await recorder.recordDispatch('A', { attemptId: attempt.attemptId, requestId: 'req-2' })
+          fakeRemote.markCommitted(attempt.attemptId)
+          await recorder.recordRemoteCommit('A', {
+            attemptId: attempt.attemptId,
+            requestId: 'req-2',
+          })
+          return { outcome: 'confirmed', output: 'ok' }
+        },
+      })
+
+      const res = await verifyProtocolTraces({ traces: [recorder.finalize()] })
+      expect(res.ok).toBe(false)
+      expect(res.failures.some((msg) => msg.includes('duplicate remote send'))).toBe(true)
+    })
   })
 
   describe('strict conformance harness negative self-tests', () => {
+    it('enforces final non-held ownership even when expect.context is empty', async () => {
+      const emptyCtxTrace: RecordedProtocolTrace = {
+        name: 'empty-final-context',
+        source: SOURCE,
+        jsonl: [
+          JSON.stringify({
+            format: 'stately.trace.v1',
+            name: 'empty-final-context',
+            source: SOURCE,
+          }),
+          JSON.stringify({
+            seq: 1,
+            event: { type: 'OWNERSHIP_ACQUIRED_A' },
+            expect: { ignored: false, context: {} },
+          }),
+        ].join('\n'),
+      }
+      const res = await verifyProtocolTraces({ traces: [emptyCtxTrace] })
+      expect(res.ok).toBe(false)
+      expect(res.failures.some((msg) => msg.includes('omitted holdsA="no"'))).toBe(true)
+      expect(res.failures.some((msg) => msg.includes('omitted holdsB="no"'))).toBe(true)
+    })
     it('rejects unknown events and unexplored payloads', async () => {
       const unknownEventTrace: RecordedProtocolTrace = {
         name: 'unknown-event',

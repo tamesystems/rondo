@@ -1,13 +1,17 @@
+import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vite-plus/test'
 
 import {
+  BUILD_RECEIPT_ENV_VAR,
   computeDistDigest,
+  createInvocationReceiptPath,
   getProfileSteps,
   getReleaseSteps,
   readDistDigest,
+  resolveBuildReceiptPath,
   verifyDistDigest,
   writeDistDigest,
 } from './check-registry.ts'
@@ -126,5 +130,84 @@ describe('immutable dist/ digest provenance', () => {
     expect(() => computeDistDigest(emptyDist, 'studio', root)).toThrow(/does not exist/)
     mkdirSync(emptyDist, { recursive: true })
     expect(() => computeDistDigest(emptyDist, 'studio', root)).toThrow(/is empty/)
+  })
+
+  it('prevents NUL-byte framing collisions (x + "b\\0y" vs x:"b" + y:"")', () => {
+    const rootA = makeTempDir()
+    const distA = join(rootA, 'apps', 'studio', 'dist')
+    mkdirSync(distA, { recursive: true })
+    writeFileSync(join(distA, 'x'), Buffer.from('b\0y', 'utf8'))
+
+    const rootB = makeTempDir()
+    const distB = join(rootB, 'apps', 'studio', 'dist')
+    mkdirSync(distB, { recursive: true })
+    writeFileSync(join(distB, 'x'), Buffer.from('b', 'utf8'))
+    writeFileSync(join(distB, 'y'), Buffer.from('', 'utf8'))
+
+    const manifestA = computeDistDigest(distA, 'studio', rootA)
+    const manifestB = computeDistDigest(distB, 'studio', rootB)
+    expect(manifestA.version).toBe(2)
+    expect(manifestB.version).toBe(2)
+    expect(manifestA.digest).not.toBe(manifestB.digest)
+  })
+
+  it('binds gitHead and source freshness at consume time and supports invocation-scoped receipts', () => {
+    const root = makeTempDir()
+    const runGit = (args: readonly string[]) =>
+      execFileSync('git', [...args], {
+        cwd: root,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          GIT_AUTHOR_NAME: 'Test',
+          GIT_AUTHOR_EMAIL: 'test@example.com',
+          GIT_COMMITTER_NAME: 'Test',
+          GIT_COMMITTER_EMAIL: 'test@example.com',
+        },
+      })
+
+    runGit(['init', '-b', 'main'])
+    mkdirSync(join(root, 'apps', 'studio', 'app'), { recursive: true })
+    mkdirSync(join(root, 'apps', 'studio', 'dist'), { recursive: true })
+    writeFileSync(join(root, '.gitignore'), 'apps/studio/dist/\n.verifiability-cache/\n')
+    writeFileSync(join(root, 'apps', 'studio', 'app', 'main.ts'), 'export const v = 1\n')
+    runGit(['add', '.'])
+    runGit(['commit', '-m', 'init'])
+
+    const dist = join(root, 'apps', 'studio', 'dist')
+    writeFileSync(join(dist, 'home.html'), '<!doctype html>')
+
+    const receiptPath = createInvocationReceiptPath(root, 'studio')
+    expect(resolveBuildReceiptPath(root, 'studio', [`--receipt=${receiptPath}`], {})).toBe(
+      receiptPath,
+    )
+    expect(
+      resolveBuildReceiptPath(root, 'studio', [], { [BUILD_RECEIPT_ENV_VAR]: receiptPath }),
+    ).toBe(receiptPath)
+
+    // Missing invocation receipt fails even if default receipt exists
+    writeDistDigest(root, dist, 'studio')
+    expect(() =>
+      verifyDistDigest({ rootDir: root, distDir: dist, page: 'studio', receiptPath }),
+    ).toThrow(/Missing immutable dist\/ digest manifest/)
+
+    const written = writeDistDigest(root, dist, 'studio', receiptPath)
+    expect(written.gitHead).toMatch(/^[0-9a-f]{40}$/)
+    expect(
+      verifyDistDigest({ rootDir: root, distDir: dist, page: 'studio', receiptPath }).digest,
+    ).toBe(written.digest)
+
+    // Editing a source file after build invalidates source freshness immediately
+    writeFileSync(join(root, 'apps', 'studio', 'app', 'main.ts'), 'export const v = 2\n')
+    expect(() =>
+      verifyDistDigest({ rootDir: root, distDir: dist, page: 'studio', receiptPath }),
+    ).toThrow(/source files changed since build/)
+
+    // Committing advances gitHead and fails HEAD provenance check
+    runGit(['add', 'apps/studio/app/main.ts'])
+    runGit(['commit', '-m', 'bump'])
+    expect(() =>
+      verifyDistDigest({ rootDir: root, distDir: dist, page: 'studio', receiptPath }),
+    ).toThrow(/built at git HEAD/)
   })
 })

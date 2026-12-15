@@ -1,9 +1,16 @@
 import { spawnSync } from 'node:child_process'
+import { rmSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 import { gitAt } from '../packages/rondo-packager/src/index.ts'
 import { computeRatePct, runAstMutation, type AstMutateRunReport } from './ast-mutate.ts'
-import { buildCheckCatalog, buildStudioWithDigest, type CheckStep } from './check-registry.ts'
+import {
+  BUILD_RECEIPT_ENV_VAR,
+  buildCheckCatalog,
+  buildStudioWithDigest,
+  createInvocationReceiptPath,
+  type CheckStep,
+} from './check-registry.ts'
 import { checkTier0Purity, createValueDependencyGraph } from './tier0-purity.ts'
 
 // SQLite-TH3-inspired Continuous Verifiability Qualification Driver (`pnpm run qualify`).
@@ -21,13 +28,16 @@ interface StepResult {
   readonly detail: string
 }
 
-function runRegistryStep(step: CheckStep): StepResult {
+function runRegistryStep(
+  step: CheckStep,
+  extraEnv?: Readonly<Record<string, string | undefined>>,
+): StepResult {
   const start = Date.now()
   const nodeOpts = [process.env.NODE_OPTIONS ?? '', '--no-experimental-webstorage'].join(' ').trim()
   const run = spawnSync(process.execPath, [...step.args], {
     cwd: step.cwd ?? ROOT,
     encoding: 'utf8',
-    env: { ...process.env, NO_COLOR: '1', NODE_OPTIONS: nodeOpts },
+    env: { ...process.env, ...extraEnv, NO_COLOR: '1', NODE_OPTIONS: nodeOpts },
     maxBuffer: 32 * 1024 * 1024,
   })
   const durationMs = Date.now() - start
@@ -104,15 +114,15 @@ async function runMutationStep(full: boolean): Promise<{
   }
 }
 
-function runBuildStudioStep(): StepResult {
+function runBuildStudioStep(receiptPath: string): StepResult {
   const start = Date.now()
   try {
-    const manifest = buildStudioWithDigest(ROOT)
+    const manifest = buildStudioWithDigest(ROOT, receiptPath)
     return {
       name: 'build-studio',
       ok: true,
       durationMs: Date.now() - start,
-      detail: `${manifest.fileCount} files (sha256:${manifest.digest.slice(0, 12)})`,
+      detail: `${manifest.fileCount} files (sha256:${manifest.digest.slice(0, 12)}, src:${manifest.sourceFingerprint.slice(0, 12)})`,
     }
   } catch (caught: unknown) {
     const detail = caught instanceof Error ? caught.message : String(caught)
@@ -150,11 +160,17 @@ async function main(): Promise<void> {
   steps.push(runRegistryStep(requireStep(catalog, 'sim')))
 
   if (full) {
-    const buildStep = runBuildStudioStep()
-    steps.push(buildStep)
-    if (buildStep.ok) {
-      steps.push(runRegistryStep(requireStep(catalog, 'smoke-stacks')))
-      steps.push(runRegistryStep(requireStep(catalog, 'browser-ltl')))
+    const receiptPath = createInvocationReceiptPath(ROOT, 'studio')
+    const receiptEnv = { [BUILD_RECEIPT_ENV_VAR]: receiptPath }
+    try {
+      const buildStep = runBuildStudioStep(receiptPath)
+      steps.push(buildStep)
+      if (buildStep.ok) {
+        steps.push(runRegistryStep(requireStep(catalog, 'smoke-stacks'), receiptEnv))
+        steps.push(runRegistryStep(requireStep(catalog, 'browser-ltl'), receiptEnv))
+      }
+    } finally {
+      rmSync(receiptPath, { force: true })
     }
   }
 
