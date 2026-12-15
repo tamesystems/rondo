@@ -85,13 +85,8 @@ interface PerspectiveClientGlobal {
   readonly ComponentStoreDelegate?: PerspectiveComponentStoreDelegateConstructor
 }
 
-class LocalPerspectiveComponentStoreDelegate implements PerspectiveComponentStoreDelegate {
-  constructor(_component: PerspectiveComponentStore) {}
-
-  fireEvent(_eventName: string, _eventObject: TagWriteEventObject): void {}
-
-  handleEvent(_eventName: string, _eventObject: TagWriteEventObject): void {}
-}
+const COMPONENT_STORE_DELEGATE_UNAVAILABLE_MESSAGE =
+  'Perspective client ComponentStoreDelegate is unavailable; E1 Stack Player cannot send or confirm tag writes.'
 
 function perspectiveClientGlobal(): PerspectiveClientGlobal | undefined {
   return (globalThis as unknown as { readonly PerspectiveClient?: PerspectiveClientGlobal })
@@ -101,8 +96,10 @@ function perspectiveClientGlobal(): PerspectiveClientGlobal | undefined {
 function createE1StackPlayerStoreDelegate(
   component: PerspectiveComponentStore,
 ): E1StackPlayerStoreDelegate {
-  const Base =
-    perspectiveClientGlobal()?.ComponentStoreDelegate ?? LocalPerspectiveComponentStoreDelegate
+  const Base = perspectiveClientGlobal()?.ComponentStoreDelegate
+  if (typeof Base !== 'function') {
+    throw new Error(COMPONENT_STORE_DELEGATE_UNAVAILABLE_MESSAGE)
+  }
   const baseHandleEvent = (Base.prototype as Partial<PerspectiveComponentStoreDelegate>).handleEvent
   class E1StackPlayerStoreDelegateImpl extends Base implements E1StackPlayerStoreDelegate {
     #resultHandler: TagWriteResultHandler | undefined
@@ -326,7 +323,7 @@ export class E1StackPlayerBridge extends React.Component<
     if (delegate === undefined) {
       return Promise.resolve({
         status: 'rejected',
-        message: `Ignition ComponentModelDelegate writeTag handler is not connected for tag "${tagKey}".`,
+        message: COMPONENT_STORE_DELEGATE_UNAVAILABLE_MESSAGE,
       })
     }
     this.#tagWriteSeq += 1
@@ -361,9 +358,8 @@ export class E1StackPlayerBridge extends React.Component<
           this.props.componentEvents?.fireEvent(eventName, payload)
         }
       : undefined
-    const delegate = this.props.store?.delegate
     const playerProps: E1StackPlayerProps =
-      this.props.props.onWriteTag === undefined && delegate !== undefined
+      this.props.props.onWriteTag === undefined
         ? {
             ...this.props.props,
             onWriteTag: (tagKey, value) => this.writeTag(tagKey, value),

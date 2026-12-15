@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vite-plus/test'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import type { TagWriteResult } from '@tamesystems/rondo-stacks/core'
 
@@ -15,6 +15,35 @@ import {
 // R9 backlog item 9 (M1): Perspective Gateway results (`onTagWriteResult` /
 // `onTagWriteRejected`) arrive on the client `ComponentStoreDelegate.handleEvent`, which the
 // meta creates via `createDelegate(component)`. They must resolve the bridge's pending tag write.
+
+interface PerspectiveClientTestGlobal {
+  PerspectiveClient?: {
+    readonly ComponentRegistry?: {
+      register(meta: E1StackPlayerPerspectiveMeta): void
+    }
+    readonly ComponentStoreDelegate?: new (
+      component: PerspectiveComponentStore,
+    ) => PerspectiveComponentStoreDelegate
+  }
+}
+
+class StubPerspectiveComponentStoreDelegate implements PerspectiveComponentStoreDelegate {
+  constructor(_component: PerspectiveComponentStore) {}
+
+  fireEvent(_eventName: string, _eventObject: Readonly<Record<string, unknown>>): void {}
+
+  handleEvent(_eventName: string, _eventObject: Readonly<Record<string, unknown>>): void {}
+}
+
+function perspectiveClientTestGlobal(): PerspectiveClientTestGlobal {
+  return globalThis as unknown as PerspectiveClientTestGlobal
+}
+
+beforeEach(() => {
+  perspectiveClientTestGlobal().PerspectiveClient = {
+    ComponentStoreDelegate: StubPerspectiveComponentStoreDelegate,
+  }
+})
 
 beforeAll(() => {
   const desc = Object.getOwnPropertyDescriptor(CSSStyleSheet.prototype, 'insertRule')
@@ -34,6 +63,7 @@ beforeAll(() => {
 })
 
 afterEach(() => {
+  delete perspectiveClientTestGlobal().PerspectiveClient
   vi.useRealTimers()
   vi.restoreAllMocks()
   document.body.innerHTML = ''
@@ -99,6 +129,39 @@ function requestIdOf(sent: readonly SentEvent[]): string {
 }
 
 describe('R9-C Perspective client ComponentStoreDelegate tag write results', () => {
+  it('refuses delegate creation when the Perspective ComponentStoreDelegate global is unavailable', () => {
+    delete perspectiveClientTestGlobal().PerspectiveClient
+    const meta = new E1StackPlayerPerspectiveMeta()
+    expect(() => meta.createDelegate({})).toThrow(
+      'Perspective client ComponentStoreDelegate is unavailable; E1 Stack Player cannot send or confirm tag writes.',
+    )
+  })
+
+  it('refuses tag writes with that explanation when the component has no store delegate', async () => {
+    delete perspectiveClientTestGlobal().PerspectiveClient
+    const meta = new E1StackPlayerPerspectiveMeta()
+    const View = meta.getViewComponent() as unknown as new (
+      props: PerspectiveComponentProps<E1StackPlayerProps>,
+    ) => E1StackPlayerBridge
+    const bridge = new View({
+      props: {
+        mode: 'baked',
+        fetch: async () => new Response('', { status: 404 }),
+      },
+      emit: () => ({}),
+      store: {},
+    })
+    try {
+      await expect(bridge.writeTag('completeAck', true)).resolves.toEqual({
+        status: 'rejected',
+        message:
+          'Perspective client ComponentStoreDelegate is unavailable; E1 Stack Player cannot send or confirm tag writes.',
+      })
+    } finally {
+      bridge.componentWillUnmount()
+    }
+  })
+
   it('reports a matching Gateway onTagWriteResult as confirmed', async () => {
     const mounted = mountBridge()
     try {
