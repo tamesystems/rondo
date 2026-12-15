@@ -52,6 +52,7 @@ export interface OutboundCall {
   readonly kind: 'orchestration' | 'service' | 'fetch'
   readonly target: string
   readonly readAllowlisted: boolean
+  readonly payload?: unknown
 }
 
 export interface OutboundIntentCounts {
@@ -61,7 +62,7 @@ export interface OutboundIntentCounts {
 }
 
 export interface OutboundIntentCounter {
-  record(kind: OutboundCall['kind'], target: string): OutboundCall
+  record(kind: OutboundCall['kind'], target: string, payload?: unknown): OutboundCall
   read(): OutboundIntentCounts
   calls(): readonly OutboundCall[]
 }
@@ -87,7 +88,7 @@ export function createOutboundIntentCounter(allowlist: ReadAllowlist): OutboundI
   let mutationCalls = 0
   const calls: OutboundCall[] = []
   return {
-    record(kind, target) {
+    record(kind, target, payload) {
       seq += 1
       const readAllowlisted = isReadAllowlistedCall({ kind, target }, allowlist)
       if (readAllowlisted) {
@@ -95,7 +96,13 @@ export function createOutboundIntentCounter(allowlist: ReadAllowlist): OutboundI
       } else {
         mutationCalls += 1
       }
-      const call: OutboundCall = { seq, kind, target, readAllowlisted }
+      const call: OutboundCall = {
+        seq,
+        kind,
+        target,
+        readAllowlisted,
+        ...(payload === undefined ? {} : { payload }),
+      }
       calls.push(call)
       return call
     },
@@ -111,6 +118,7 @@ export function createOutboundIntentCounter(allowlist: ReadAllowlist): OutboundI
 export interface ScenarioSnapshot {
   readonly mode: string
   readonly branchPlant: string | null
+  readonly branchSelectorDisabled: boolean
   readonly listenersBeforeMount: boolean
   readonly consoleErrors: number
   readonly pageErrors: number
@@ -139,16 +147,6 @@ export interface ScenarioResult {
   readonly checks: readonly ScenarioCheck[]
 }
 
-export interface OperatingContextOption {
-  readonly code: string
-  readonly label?: string
-}
-
-export interface ScenarioOperatingContext {
-  readonly branchPlant: string
-  readonly authorizedBranches: readonly OperatingContextOption[]
-}
-
 export interface ScenarioPage {
   open(path: string): Promise<void>
   snapshot(): ScenarioSnapshot
@@ -164,18 +162,9 @@ export interface ScenarioPage {
   releaseReply(call: OutboundCall, reply: unknown): void
   waitForReplyCount(minimum: number, label: string): Promise<void>
   waitForIdle(label: string): Promise<void>
-  changeBranch(branchPlant: string): void
+  trySelect(selector: string, value: string): Promise<boolean>
+  waitForSelectorEnabled(selector: string, label: string): Promise<void>
   waitForBranch(branchPlant: string, label: string): Promise<void>
-}
-
-export const QUALIFICATION_AUTHORIZED_BRANCHES: readonly OperatingContextOption[] = [
-  { code: 'M30', label: 'Plant 30' },
-  { code: 'M40', label: 'Plant 40' },
-]
-
-export const QUALIFICATION_INITIAL_OPERATING_CONTEXT: ScenarioOperatingContext = {
-  branchPlant: 'M30',
-  authorizedBranches: QUALIFICATION_AUTHORIZED_BRANCHES,
 }
 
 export interface PlayerCatalogFixture {
@@ -189,28 +178,6 @@ export interface PlayerCatalogFixture {
 }
 
 const DEFAULT_TIMEOUT_MS = 20_000
-const STALE_HELD_ORDER_NUMBER = 'STALE-99'
-const STALE_HELD_ORDERS_REPLY = {
-  ServiceRequest1: {
-    fs_DATABROWSE_F4201: {
-      data: {
-        gridData: {
-          rowset: [
-            {
-              F4201_DOCO: STALE_HELD_ORDER_NUMBER,
-              F4201_DCTO: 'SO',
-              F4201_AN8: '999999',
-              F4201_MCU: '30',
-              F4201_HOLD: 'C1',
-              F4201_OTOT: 1,
-            },
-          ],
-        },
-      },
-    },
-  },
-}
-
 function check(checks: ScenarioCheck[], label: string, ok: boolean, detail = ''): void {
   checks.push({ label, ok, detail: ok ? '' : detail })
 }
@@ -367,8 +334,8 @@ export async function runStudioDesignScenario(page: ScenarioPage): Promise<Scena
       confirmButtonClicked = await page.tryClickButton('Update record')
       if (confirmButtonClicked) {
         await page.waitForText(
-          'Docked preview blocked live write',
-          'Docked preview blocked live write postcondition',
+          'docked preview blocked live call to DEMO_ORCH_ADDRESSBOOKUPDATE',
+          'Docked preview blocked live call postcondition',
         )
       }
     }
@@ -390,9 +357,9 @@ export async function runStudioDesignScenario(page: ScenarioPage): Promise<Scena
   )
   check(
     checks,
-    'blocked live write postcondition rendered',
-    page.hasText('Docked preview blocked live write'),
-    'expected the explicit "Docked preview blocked live write" notice',
+    'blocked live call postcondition rendered',
+    page.hasText('docked preview blocked live call to DEMO_ORCH_ADDRESSBOOKUPDATE'),
+    'expected the explicit "docked preview blocked live call to DEMO_ORCH_ADDRESSBOOKUPDATE" notice',
   )
   check(
     checks,
@@ -511,40 +478,97 @@ export async function runOrchestratorScenario(page: ScenarioPage): Promise<Scena
   return finishScenario('orchestrator', page, preAction, postAction, checks)
 }
 
+const BRANCH_SELECTOR = '#branch-plant'
+
+function isRecordValue(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
+
+function readBranchValue(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() !== '' ? value.trim() : null
+}
+
+function readBranchInputEntry(entry: unknown): string | null | undefined {
+  if (!isRecordValue(entry)) {
+    return undefined
+  }
+  if (entry['name'] !== 'Branch_Plant' && entry['name'] !== 'BranchPlant') {
+    return undefined
+  }
+  return readBranchValue(entry['value'])
+}
+
+/** Extracts the branch/plant carried by a qualification fixture write or read payload. */
+export function readBranchPlantFromPayload(payload: unknown): string | null {
+  if (!isRecordValue(payload)) {
+    return null
+  }
+  const inputs = payload['inputs']
+  if (Array.isArray(inputs)) {
+    for (const entry of inputs) {
+      const value = readBranchInputEntry(entry)
+      if (value !== undefined) {
+        return value
+      }
+    }
+  }
+  return readBranchValue(payload['Branch_Plant'] ?? payload['BranchPlant'])
+}
+
+function mutationBranchPlants(calls: readonly OutboundCall[]): readonly (string | null)[] {
+  return calls
+    .filter((call) => !call.readAllowlisted)
+    .map((call) => readBranchPlantFromPayload(call.payload))
+}
+
 /**
- * Branch context changes while the preparation read reply is still held at the transport: the
- * stale read reply must be ignored and no write may be sent.
+ * Preparation read held at the transport before any write: the branch selector in the real UI
+ * must refuse a change while work is pending, then allow a change after settlement, and the
+ * subsequent write must carry the newly selected branch on the wire.
  */
 export async function runHeldPreparationScenario(page: ScenarioPage): Promise<ScenarioResult> {
-  await page.open('home.html?stack=held-orders-workbench')
-  await page.waitForSelector('#branch-plant', 'Held Orders filter form')
-  await page.waitForText('240118', 'initial held order rows')
-  await page.waitForBranch('M30', 'initial branch context M30')
-  page.holdNextReply('DEMO_ORCH_HELD_ORDERS_GET')
+  await page.open('home.html?stack=branch-lock-qualification')
+  await page.waitForSelector(BRANCH_SELECTOR, 'Branch/Plant selector')
+  await page.waitForBranch('M30', 'initial branch M30')
   const preAction = page.snapshot()
-  const loaded = await page.tryClickButton('Load held orders')
+  page.holdNextReply('DEMO_ORCH_HELD_ORDERS_GET')
+  const loaded = await page.tryClickButton('Load branch orders')
   let request: OutboundCall | undefined
   let heldSnapshot = preAction
+  let heldAfterAttempt = preAction
+  let blockedSelect = false
+  let heldIntents: readonly OutboundCall[] = []
+  let changedAfterSettle = false
+  let writeRequest: OutboundCall | undefined
   if (loaded) {
     request = await page.waitForRequest(
       (call) => call.kind === 'orchestration' && call.target === 'DEMO_ORCH_HELD_ORDERS_GET',
       'held preparation read request',
     )
     heldSnapshot = page.snapshot()
-    page.changeBranch('M40')
-    await page.waitForBranch('M40', 'branch switch while preparation read is held')
-    page.releaseReply(request, STALE_HELD_ORDERS_REPLY)
+    blockedSelect = await page.trySelect(BRANCH_SELECTOR, 'M40')
+    heldAfterAttempt = page.snapshot()
+    heldIntents = [...page.outboundIntents()]
+    page.releaseReply(request, browseReply('fs_DATABROWSE_F4201', HELD_ORDERS_ROWS))
     await page.waitForReplyCount(heldSnapshot.replyCalls + 1, 'held preparation read reply')
-    await page.waitForIdle('idle after stale held read reply')
+    await page.waitForIdle('idle after held preparation read')
+    const afterSettle = await changeBranchAndWriteAfterSettle(page, 'Branch record updated.')
+    changedAfterSettle = afterSettle.changed
+    writeRequest = afterSettle.request
   }
   const postAction = page.snapshot()
 
   const checks: ScenarioCheck[] = []
   check(
     checks,
-    'pre-action state is on branch M30 with no mutations',
-    allOf(preAction.mode === 'run', preAction.branchPlant === 'M30', preAction.mutationCalls === 0),
-    `mode=${preAction.mode} branch=${preAction.branchPlant} mutations=${preAction.mutationCalls}`,
+    'pre-action state is on branch M30 with an enabled selector and no mutations',
+    allOf(
+      preAction.mode === 'run',
+      preAction.branchPlant === 'M30',
+      !preAction.branchSelectorDisabled,
+      preAction.mutationCalls === 0,
+    ),
+    `mode=${preAction.mode} branch=${preAction.branchPlant} disabled=${preAction.branchSelectorDisabled} mutations=${preAction.mutationCalls}`,
   )
   check(
     checks,
@@ -562,109 +586,177 @@ export async function runHeldPreparationScenario(page: ScenarioPage): Promise<Sc
   )
   check(
     checks,
-    'branch switched to M40 while the held read reply was pending',
-    allOf(heldSnapshot.branchPlant === 'M30', postAction.branchPlant === 'M40'),
-    `held=${heldSnapshot.branchPlant} post=${postAction.branchPlant}`,
-  )
-  check(
-    checks,
-    'held preparation read reply was delivered once after the branch switch',
-    postAction.replyCalls === heldSnapshot.replyCalls + 1,
-    `before=${heldSnapshot.replyCalls} after=${postAction.replyCalls}`,
-  )
-  check(
-    checks,
-    'stale held read reply was ignored and zero mutations were sent',
+    'branch selector was disabled while preparation was held and refused the change',
     allOf(
-      postAction.mutationCalls === 0,
-      postAction.mode === 'run',
-      !postAction.busy,
-      !page.hasText(STALE_HELD_ORDER_NUMBER),
+      heldSnapshot.branchSelectorDisabled,
+      !blockedSelect,
+      heldAfterAttempt.branchPlant === 'M30',
     ),
-    `mutations=${postAction.mutationCalls} mode=${postAction.mode} busy=${postAction.busy} staleRow=${page.hasText(STALE_HELD_ORDER_NUMBER)}`,
+    `disabled=${heldSnapshot.branchSelectorDisabled} selected=${blockedSelect} branch=${heldAfterAttempt.branchPlant}`,
+  )
+  check(
+    checks,
+    'wire log held zero writes to any branch while preparation was held',
+    allOf(heldIntents.length > 0, mutationBranchPlants(heldIntents).length === 0),
+    `mutations=${mutationBranchPlants(heldIntents).join(',')}`,
+  )
+  check(
+    checks,
+    'branch change was allowed after the preparation settled',
+    allOf(changedAfterSettle, !postAction.branchSelectorDisabled, postAction.branchPlant === 'M40'),
+    `changed=${changedAfterSettle} disabled=${postAction.branchSelectorDisabled} branch=${postAction.branchPlant}`,
+  )
+  check(
+    checks,
+    'subsequent write targeted the newly selected branch M40',
+    allOf(
+      writeRequest !== undefined,
+      writeRequest?.readAllowlisted === false,
+      readBranchPlantFromPayload(writeRequest?.payload) === 'M40',
+      postAction.mutationCalls === preAction.mutationCalls + 1,
+      postAction.mode === 'run',
+      !postAction.modalOpen,
+      !postAction.busy,
+      page.hasText('Branch record updated.'),
+    ),
+    `request=${writeRequest?.target ?? 'none'} branch=${readBranchPlantFromPayload(writeRequest?.payload)} mutations=${postAction.mutationCalls} mode=${postAction.mode} modal=${postAction.modalOpen} busy=${postAction.busy}`,
   )
   return finishScenario('held-preparation', page, preAction, postAction, checks)
 }
 
 /**
- * Branch context changes after the user accepts the confirmation and the mutation is already
- * in flight: the request stays sent once, and its stale reply never pollutes the new branch UI.
+ * Accepted write held in flight: the branch selector in the real UI must be disabled and refuse
+ * a change until the write settles, the wire log must show zero writes to any other branch, and
+ * a branch change after settlement must be allowed so the next write targets the new branch.
  */
 export async function runPostAcceptMidWriteBranchChangeScenario(
   page: ScenarioPage,
 ): Promise<ScenarioResult> {
-  await page.open('home.html?stack=address-book-quick-update')
-  await page.waitForSelector('#ab-number', 'Address Book form')
-  await page.waitForBranch('M30', 'initial branch context M30')
-  await page.fill('#ab-number', '4242')
-  await page.fill('#ab-name', 'Acme Manufacturing')
-  await page.clickButton('Update Address Book')
-  await page.waitForText('Update Address Book record?', 'Address Book confirmation modal')
+  await page.open('home.html?stack=branch-lock-qualification')
+  await page.waitForSelector(BRANCH_SELECTOR, 'Branch/Plant selector')
+  await page.waitForBranch('M30', 'initial branch M30')
+  await page.clickButton('Update branch record')
+  await page.waitForText('Update branch record?', 'branch update confirmation')
   const preAction = page.snapshot()
   await page.clickButton('Update record')
   const request = await page.waitForRequest(
     (call) => call.kind === 'orchestration' && call.target === 'DEMO_ORCH_ADDRESSBOOKUPDATE',
-    'mid-write Address Book request',
+    'mid-write update request',
   )
   const midWrite = page.snapshot()
-  page.changeBranch('M40')
-  await page.waitForBranch('M40', 'branch switch while write is in flight')
+  const blockedSelect = await page.trySelect(BRANCH_SELECTOR, 'M40')
+  const midWriteAfterAttempt = page.snapshot()
+  const midWriteIntents = [...page.outboundIntents()]
   page.releaseReply(request, {
     jde__status: 'SUCCESS',
-    jde__simpleMessage: 'Mid-write reply should be ignored.',
+    jde__simpleMessage: 'Mid-write update settled.',
   })
-  await page.waitForReplyCount(midWrite.replyCalls + 1, 'mid-write executeIntent reply')
-  await page.waitForIdle('idle after mid-write branch change')
+  await page.waitForReplyCount(midWrite.replyCalls + 1, 'mid-write update reply')
+  await page.waitForIdle('idle after mid-write update')
+  const settled = page.snapshot()
+  const afterSettle = await changeBranchAndWriteAfterSettle(page, 'New branch update confirmed.')
+  const changedAfterSettle = afterSettle.changed
+  const secondRequest = afterSettle.request
   const postAction = page.snapshot()
 
   const checks: ScenarioCheck[] = []
   check(
     checks,
-    'pre-action state is on branch M30 with no mutations',
+    'pre-action state is on branch M30 with a confirmation open and no mutations',
     allOf(
       preAction.mode === 'run',
       preAction.branchPlant === 'M30',
+      !preAction.branchSelectorDisabled,
       preAction.modalOpen,
       preAction.mutationCalls === 0,
     ),
-    `mode=${preAction.mode} branch=${preAction.branchPlant} mutations=${preAction.mutationCalls}`,
+    `mode=${preAction.mode} branch=${preAction.branchPlant} disabled=${preAction.branchSelectorDisabled} modal=${preAction.modalOpen} mutations=${preAction.mutationCalls}`,
   )
   check(
     checks,
-    'accepted write was sent exactly once before branch change',
+    'accepted write targeted branch M30 and was sent exactly once before settlement',
     allOf(
       request.readAllowlisted === false,
+      readBranchPlantFromPayload(request.payload) === 'M30',
       midWrite.mutationCalls === 1,
       midWrite.replyCalls === preAction.replyCalls,
     ),
-    `request=${request.target} mutations=${midWrite.mutationCalls} replies=${midWrite.replyCalls}`,
+    `request=${request.target} branch=${readBranchPlantFromPayload(request.payload)} mutations=${midWrite.mutationCalls} replies=${midWrite.replyCalls}`,
   )
   check(
     checks,
-    'mid-write branch change never duplicates the send',
-    postAction.mutationCalls === 1,
-    `mutations=${postAction.mutationCalls}`,
-  )
-  check(
-    checks,
-    'in-flight write reply was delivered once after branch change',
-    postAction.replyCalls === midWrite.replyCalls + 1,
-    `before=${midWrite.replyCalls} after=${postAction.replyCalls}`,
-  )
-  check(
-    checks,
-    'post-action state switched to M40 and ignored the stale reply',
+    'branch selector was disabled while the write was in flight and refused the change',
     allOf(
-      postAction.branchPlant === 'M40',
+      midWrite.branchSelectorDisabled,
+      !blockedSelect,
+      midWriteAfterAttempt.branchPlant === 'M30',
+    ),
+    `disabled=${midWrite.branchSelectorDisabled} selected=${blockedSelect} branch=${midWriteAfterAttempt.branchPlant}`,
+  )
+  check(
+    checks,
+    'wire log showed zero writes to any other branch while the write was in flight',
+    allOf(
+      midWriteIntents.length > 0,
+      mutationBranchPlants(midWriteIntents).every((branch) => branch === 'M30'),
+      !mutationBranchPlants(midWriteIntents).includes('M40'),
+    ),
+    `mutationBranches=${mutationBranchPlants(midWriteIntents).join(',')}`,
+  )
+  check(
+    checks,
+    'mid-write branch attempt never duplicated the send or changed the settled write',
+    allOf(settled.mutationCalls === 1, settled.branchPlant === 'M30'),
+    `mutations=${settled.mutationCalls} branch=${settled.branchPlant}`,
+  )
+  check(
+    checks,
+    'branch change was allowed after the write settled',
+    allOf(changedAfterSettle, !postAction.branchSelectorDisabled, postAction.branchPlant === 'M40'),
+    `changed=${changedAfterSettle} disabled=${postAction.branchSelectorDisabled} branch=${postAction.branchPlant}`,
+  )
+  check(
+    checks,
+    'subsequent write targeted the newly selected branch M40',
+    allOf(
+      secondRequest !== undefined,
+      secondRequest?.readAllowlisted === false,
+      readBranchPlantFromPayload(secondRequest?.payload) === 'M40',
+      postAction.mutationCalls === 2,
       postAction.mode === 'run',
       !postAction.modalOpen,
       !postAction.busy,
-      !page.hasText('Mid-write reply should be ignored.'),
-      !page.hasText('Raw EnterpriseOne response'),
+      page.hasText('New branch update confirmed.'),
     ),
-    `branch=${postAction.branchPlant} modal=${postAction.modalOpen} busy=${postAction.busy}`,
+    `request=${secondRequest?.target ?? 'none'} branch=${readBranchPlantFromPayload(secondRequest?.payload)} mutations=${postAction.mutationCalls} mode=${postAction.mode} modal=${postAction.modalOpen} busy=${postAction.busy}`,
   )
   return finishScenario('post-accept-mid-write-branch-change', page, preAction, postAction, checks)
+}
+
+async function changeBranchAndWriteAfterSettle(
+  page: ScenarioPage,
+  replyMessage: string,
+): Promise<{ readonly changed: boolean; readonly request: OutboundCall | undefined }> {
+  await page.waitForSelectorEnabled(BRANCH_SELECTOR, 'branch selector enabled after settlement')
+  const changed = await page.trySelect(BRANCH_SELECTOR, 'M40')
+  if (!changed) {
+    return { changed: false, request: undefined }
+  }
+  await page.waitForBranch('M40', 'branch change after settlement')
+  await page.clickButton('Update branch record')
+  await page.waitForText('Update branch record?', 'branch update confirmation modal')
+  await page.clickButton('Update record')
+  const request = await page.waitForRequest(
+    (call) => call.kind === 'orchestration' && call.target === 'DEMO_ORCH_ADDRESSBOOKUPDATE',
+    'post-settlement branch update request',
+  )
+  page.releaseReply(request, {
+    jde__status: 'SUCCESS',
+    jde__simpleMessage: replyMessage,
+  })
+  await page.waitForText(replyMessage, 'branch update reply')
+  await page.waitForIdle('idle after branch update')
+  return { changed: true, request }
 }
 
 export async function runScenario(name: ScenarioName, page: ScenarioPage): Promise<ScenarioResult> {
@@ -778,29 +870,18 @@ export class QualificationHost {
   readonly #waiters: HostCallWaiter[] = []
   readonly #holdTargets = new Set<string>()
   readonly #playerCatalog: readonly PlayerCatalogFixture[]
-  #operatingContext: ScenarioOperatingContext | undefined
   #replyCalls = 0
   #installed = false
 
   constructor(
     allowlist: ReadAllowlist,
     options: {
-      readonly operatingContext?: ScenarioOperatingContext | undefined
       readonly playerCatalog?: readonly PlayerCatalogFixture[] | undefined
     } = {},
   ) {
     this.#counter = createOutboundIntentCounter(allowlist)
     this.#schedule = createTaskScheduler()
-    this.#operatingContext = options.operatingContext
     this.#playerCatalog = options.playerCatalog ?? []
-  }
-
-  switchHostBranch(branchPlant: string): void {
-    const current = this.#operatingContext ?? {
-      branchPlant,
-      authorizedBranches: QUALIFICATION_AUTHORIZED_BRANCHES,
-    }
-    this.#operatingContext = { ...current, branchPlant }
   }
 
   install(target: Window): void {
@@ -850,30 +931,21 @@ export class QualificationHost {
     hostWindow.getUserName = () => 'Qualify User'
     hostWindow.getEnvironment = () => 'JDV920'
     hostWindow.getLoginRole = () => 'QUALIFY_ROLE'
-    hostWindow.getUserInfo = () => {
-      const context = this.#operatingContext
-      return {
-        userId: 'QUALIFYUSER',
-        fullName: 'Qualify User',
-        env: 'JDV920',
-        role: 'QUALIFY_ROLE',
-        addressNumber: '1001',
-        servicePack: '9.2.26.2',
-        locale: 'en_US',
-        country: 'US',
-        lang: 'en',
-        simpleDateFormat: 'MM/dd/yyyy',
-        dateSeperator: '/',
-        decimalFormat: '.',
-        userTimeZone: 'America/New_York',
-        ...(context === undefined
-          ? {}
-          : {
-              branchPlant: context.branchPlant,
-              authorizedBranches: context.authorizedBranches,
-            }),
-      }
-    }
+    hostWindow.getUserInfo = () => ({
+      userId: 'QUALIFYUSER',
+      fullName: 'Qualify User',
+      env: 'JDV920',
+      role: 'QUALIFY_ROLE',
+      addressNumber: '1001',
+      servicePack: '9.2.26.2',
+      locale: 'en_US',
+      country: 'US',
+      lang: 'en',
+      simpleDateFormat: 'MM/dd/yyyy',
+      dateSeperator: '/',
+      decimalFormat: '.',
+      userTimeZone: 'America/New_York',
+    })
   }
 
   holdNextReply(target: string): void {
@@ -890,7 +962,7 @@ export class QualificationHost {
     input: unknown,
     rawReply: (body: unknown) => void,
   ): void {
-    const call = this.#counter.record(kind, target)
+    const call = this.#counter.record(kind, target, input)
     let replied = false
     const reply = (body: unknown) => {
       if (replied) {
@@ -1178,10 +1250,25 @@ export class DomScenarioPage implements ScenarioPage {
     await this.#waitFor(() => !this.snapshot().busy, label)
   }
 
-  changeBranch(branchPlant: string): void {
-    this.#host.switchHostBranch(branchPlant)
+  async trySelect(selector: string, value: string): Promise<boolean> {
+    const doc = this.#frameDocument()
     const win = this.#frameWindow()
-    win.dispatchEvent(new win.Event('focus'))
+    const select = doc.querySelector<HTMLSelectElement>(selector)
+    if (select === null || select.disabled) {
+      return false
+    }
+    select.focus()
+    select.value = value
+    select.dispatchEvent(new win.Event('input', { bubbles: true }))
+    select.dispatchEvent(new win.Event('change', { bubbles: true }))
+    return true
+  }
+
+  async waitForSelectorEnabled(selector: string, label: string): Promise<void> {
+    await this.#waitFor(() => {
+      const element = this.#frameDocument().querySelector<HTMLSelectElement>(selector)
+      return element !== null && !element.disabled
+    }, label)
   }
 
   async waitForBranch(branchPlant: string, label: string): Promise<void> {
@@ -1200,15 +1287,18 @@ function readInjectedErrors(win: IframeQualifyWindow | null): InjectedErrors {
   return errors
 }
 
-function readBranchPlant(doc: Document | null): string | null {
+function readBranchSelector(doc: Document | null): {
+  readonly value: string | null
+  readonly disabled: boolean
+} {
   if (doc === null) {
-    return null
+    return { value: null, disabled: false }
   }
-  const selector = doc.querySelector<HTMLSelectElement>('#stack-branch-plant-switcher')
+  const selector = doc.querySelector<HTMLSelectElement>('#branch-plant')
   if (selector === null) {
-    return null
+    return { value: null, disabled: false }
   }
-  return selector.value
+  return { value: selector.value, disabled: selector.disabled }
 }
 
 function isModalOpen(doc: Document | null): boolean {
@@ -1251,9 +1341,11 @@ function buildSnapshot(
 ): ScenarioSnapshot {
   const errors = readInjectedErrors(win)
   const counts = host.counts()
+  const branch = readBranchSelector(doc)
   return {
     mode: detectMode(doc),
-    branchPlant: readBranchPlant(doc),
+    branchPlant: branch.value,
+    branchSelectorDisabled: branch.disabled,
     listenersBeforeMount: win?.__RONDO_QUALIFY_LISTENERS_INSTALLED__ === true,
     consoleErrors: errors.consoleErrors,
     pageErrors: errors.pageErrors,
@@ -1301,7 +1393,6 @@ export interface BrowserQualificationConfig {
   readonly scenario: ScenarioName
   readonly readAllowlist: ReadAllowlist
   readonly pagePath: string
-  readonly operatingContext?: ScenarioOperatingContext | undefined
   readonly playerCatalog?: readonly PlayerCatalogFixture[] | undefined
 }
 
@@ -1313,7 +1404,6 @@ export async function runBrowserQualification(
   config: BrowserQualificationConfig,
 ): Promise<ScenarioResult> {
   const host = new QualificationHost(config.readAllowlist, {
-    operatingContext: config.operatingContext,
     playerCatalog: config.playerCatalog,
   })
   const target = window as ScenarioBrowserWindow

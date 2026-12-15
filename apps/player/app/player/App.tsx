@@ -41,7 +41,6 @@ import {
 
 import { buildVersion, config } from './app-config.ts'
 import { createOfflinePlayerHost } from './dev-mock.ts'
-import { readHostOperatingContext } from './host-context.ts'
 import {
   applyPersonalizeOverlay,
   buildShareableStackUrl,
@@ -67,7 +66,6 @@ export interface StackPlayerAppProps {
 interface ResolvedConnection {
   readonly enterpriseOne?: EnterpriseOne | undefined
   readonly isOfflineMock: boolean
-  readonly operatingContext?: HostOperatingContext | undefined
   readonly error?: string | undefined
 }
 
@@ -75,11 +73,7 @@ function connectPlayer(): ResolvedConnection {
   try {
     const host = findHost()
     if (host !== undefined) {
-      return {
-        enterpriseOne: connectHost(host),
-        isOfflineMock: false,
-        operatingContext: readHostOperatingContext(host),
-      }
+      return { enterpriseOne: connectHost(host), isOfflineMock: false }
     }
     if (import.meta.env.DEV) {
       if (config.aisProxyPath !== undefined) {
@@ -816,64 +810,13 @@ function resolvePlayerHeaderSubtitle(
   return 'Published EnterpriseOne apps for your roles'
 }
 
-function refreshOperatingContextFromHost(options: {
-  readonly explicitContext: HostOperatingContext | undefined
-  readonly st: PlayerAppState
-  readonly getController: () => StackHostController | undefined
-  readonly onRender: () => void
-}): void {
-  if (options.explicitContext !== undefined) {
-    return
-  }
-  const host = findHost()
-  if (host === undefined) {
-    return
-  }
-  const next = readHostOperatingContext(host)
-  if (next === undefined) {
-    return
-  }
-  if (options.st.fallback !== undefined) {
-    options.st.fallback = { ...options.st.fallback, operatingContext: next }
-  }
-  const controller = options.getController()
-  if (controller !== undefined) {
-    controller.setOperatingContext(next)
-    options.onRender()
-  }
-}
-
-function bindHostOperatingContextRefresh(options: {
-  readonly getExplicitContext: () => HostOperatingContext | undefined
-  readonly st: PlayerAppState
-  readonly getController: () => StackHostController | undefined
-  readonly onRender: () => void
-  readonly signal: AbortSignal
-}): void {
-  if (typeof window === 'undefined') {
-    return
-  }
-  const listener = () =>
-    refreshOperatingContextFromHost({
-      explicitContext: options.getExplicitContext(),
-      st: options.st,
-      getController: options.getController,
-      onRender: options.onRender,
-    })
-  window.addEventListener('focus', listener)
-  options.signal.addEventListener('abort', () => window.removeEventListener('focus', listener), {
-    once: true,
-  })
-}
-
 function createPlayerCatalogLoader(options: {
   readonly st: PlayerAppState
   readonly getProps: () => StackPlayerAppProps
-  readonly resolveOperatingContext: () => HostOperatingContext | undefined
   readonly onSpecOpened: (userId: string, specId: string) => void
   readonly onRender: () => void
 }) {
-  const { st, getProps, resolveOperatingContext, onSpecOpened, onRender } = options
+  const { st, getProps, onSpecOpened, onRender } = options
   let controller: StackHostController | undefined
   let controllerUserKey = ''
   let openedOnce = false
@@ -887,7 +830,7 @@ function createPlayerCatalogLoader(options: {
         mode: 'catalog',
         enterpriseOne: e1,
         verifyOptions: getProps().verifyOptions,
-        operatingContext: resolveOperatingContext(),
+        operatingContext: getProps().operatingContext,
         onChange: () => {
           const snap = controller?.getSnapshot()
           if (snap === undefined) {
@@ -976,13 +919,9 @@ export function StackPlayerApp(handle: Handle<StackPlayerAppProps>) {
     return st.fallback
   }
 
-  const resolveHostOperatingContext = (): HostOperatingContext | undefined =>
-    handle.props.operatingContext ?? st.fallback?.operatingContext
-
   const { openEntry, loadCatalog, getController } = createPlayerCatalogLoader({
     st,
     getProps: () => handle.props,
-    resolveOperatingContext: resolveHostOperatingContext,
     onSpecOpened: (userId, specId) => {
       personalizeOpen = false
       personalizeOverlay = loadPersonalizeOverlay(userId, specId)
@@ -996,15 +935,7 @@ export function StackPlayerApp(handle: Handle<StackPlayerAppProps>) {
   }
 
   const resolveActiveOperatingContext = (): HostOperatingContext | undefined =>
-    getController()?.getSnapshot().operatingContext ?? resolveHostOperatingContext()
-
-  bindHostOperatingContextRefresh({
-    getExplicitContext: () => handle.props.operatingContext,
-    st,
-    getController,
-    onRender,
-    signal: handle.signal,
-  })
+    getController()?.getSnapshot().operatingContext ?? handle.props.operatingContext
 
   const trustConfigurationError = handle.props.trustConfigurationError
   if (trustConfigurationError !== undefined) {

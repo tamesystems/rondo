@@ -256,6 +256,7 @@ class FakePageBase implements ScenarioPage {
     this.state = {
       mode,
       branchPlant: null,
+      branchSelectorDisabled: false,
       listenersBeforeMount: options.listenersBeforeMount ?? true,
       consoleErrors: options.consoleErrors ?? 0,
       pageErrors: options.pageErrors ?? 0,
@@ -306,7 +307,10 @@ class FakePageBase implements ScenarioPage {
     }
   }
   async waitForIdle(_label: string): Promise<void> {}
-  changeBranch(_branchPlant: string): void {}
+  async trySelect(_selector: string, _value: string): Promise<boolean> {
+    return false
+  }
+  async waitForSelectorEnabled(_selector: string, _label: string): Promise<void> {}
   async waitForBranch(branchPlant: string, _label: string): Promise<void> {
     if (this.state.branchPlant !== branchPlant) {
       throw new Error(`Branch was ${String(this.state.branchPlant)}, expected ${branchPlant}`)
@@ -407,7 +411,7 @@ class FakeStudioDesignPage extends FakePageBase {
       this.state = { ...this.state, modalOpen: true }
       return
     }
-    if (text === 'Docked preview blocked live write') {
+    if (text === 'docked preview blocked live call to DEMO_ORCH_ADDRESSBOOKUPDATE') {
       if (this.#options.blockedText !== false) {
         this.texts.push(text)
       }
@@ -543,94 +547,52 @@ class FakeOrchestratorPage extends FakePageBase {
   }
 }
 
-interface FakeHeldPreparationOptions extends FakePageOptions {
+function branchPayload(branchPlant: string): unknown {
+  return {
+    inputs: [
+      { name: 'Branch_Plant', value: branchPlant },
+      { name: 'Name', value: 'Acme Manufacturing' },
+    ],
+  }
+}
+
+interface FakeBranchLockOptions extends FakePageOptions {
   readonly loaded?: boolean
-  readonly staleReplyRendered?: boolean
+  readonly selectorEnabledDuringWork?: boolean
+  readonly writeDuringHold?: boolean
+  readonly duplicateSend?: boolean
+  readonly writeBranch?: string
+  readonly secondWriteBranch?: string
+  readonly missingWriteReply?: boolean
 }
 
 class FakeHeldPreparationPage extends FakePageBase {
-  readonly #options: FakeHeldPreparationOptions
+  readonly #options: FakeBranchLockOptions
   #pending: OutboundCall | undefined
+  #pendingKind: 'read' | 'write' | undefined
+  #seq = 0
 
-  constructor(options: FakeHeldPreparationOptions = {}) {
+  constructor(options: FakeBranchLockOptions = {}) {
     super('run', options)
     this.#options = options
     this.state = { ...this.state, branchPlant: 'M30', replyCalls: 1 }
-    this.texts.push('240118')
   }
 
-  override async waitForText(text: string, _label: string): Promise<void> {
-    if (text === '240118') {
-      this.texts.push(text)
-      return
-    }
-    if (!this.hasText(text)) {
-      throw new Error(`Text "${text}" was never rendered`)
-    }
-  }
-
-  override changeBranch(branchPlant: string): void {
-    this.state = { ...this.state, branchPlant }
-  }
-
-  override async waitForBranch(branchPlant: string, _label: string): Promise<void> {
-    if (this.state.branchPlant !== branchPlant) {
-      throw new Error(`Branch was ${String(this.state.branchPlant)}, expected ${branchPlant}`)
-    }
-  }
-
-  override async tryClickButton(label: string): Promise<boolean> {
-    if (label !== 'Load held orders' || this.#options.loaded === false) {
-      return false
-    }
-    this.#pending = {
-      seq: 2,
+  #nextCall(target: string, readAllowlisted: boolean, payload: unknown): OutboundCall {
+    this.#seq += 1
+    const call: OutboundCall = {
+      seq: this.#seq,
       kind: 'orchestration',
-      target: 'DEMO_ORCH_HELD_ORDERS_GET',
-      readAllowlisted: true,
+      target,
+      readAllowlisted,
+      payload,
     }
-    this.calls.push(this.#pending)
-    return true
-  }
-
-  override async waitForRequest(
-    predicate: (call: OutboundCall) => boolean,
-    _label: string,
-  ): Promise<OutboundCall> {
-    const call = this.#pending
-    if (call === undefined || !predicate(call)) {
-      throw new Error('No matching request')
-    }
+    this.calls.push(call)
     return call
   }
 
-  override releaseReply(_call: OutboundCall, _reply: unknown): void {
-    this.#pending = undefined
-    this.state = { ...this.state, replyCalls: this.state.replyCalls + 1 }
-    if (this.#options.staleReplyRendered === true) {
-      this.texts.push('STALE-99')
-    }
-  }
-}
-
-interface FakeMidWriteOptions extends FakePageOptions {
-  readonly mutationRecorded?: boolean
-  readonly duplicateSend?: boolean
-  readonly staleReplyRendered?: boolean
-}
-
-class FakePostAcceptMidWritePage extends FakePageBase {
-  readonly #options: FakeMidWriteOptions
-  #pending: OutboundCall | undefined
-
-  constructor(options: FakeMidWriteOptions = {}) {
-    super('run', options)
-    this.#options = options
-    this.state = { ...this.state, branchPlant: 'M30' }
-  }
-
   override async waitForText(text: string, _label: string): Promise<void> {
-    if (text === 'Update Address Book record?') {
+    if (text === 'Update branch record?') {
       this.texts.push(text)
       this.state = { ...this.state, modalOpen: true }
       return
@@ -640,36 +602,50 @@ class FakePostAcceptMidWritePage extends FakePageBase {
     }
   }
 
-  override changeBranch(branchPlant: string): void {
-    this.state = { ...this.state, branchPlant }
-  }
-
-  override async waitForBranch(branchPlant: string, _label: string): Promise<void> {
-    if (this.state.branchPlant !== branchPlant) {
-      throw new Error(`Branch was ${String(this.state.branchPlant)}, expected ${branchPlant}`)
+  override async tryClickButton(label: string): Promise<boolean> {
+    if (label !== 'Load branch orders' || this.#options.loaded === false) {
+      return false
     }
+    const call = this.#nextCall('DEMO_ORCH_HELD_ORDERS_GET', true, branchPayload('M30'))
+    this.#pending = call
+    this.#pendingKind = 'read'
+    if (this.#options.writeDuringHold === true) {
+      this.#nextCall(
+        'DEMO_ORCH_ADDRESSBOOKUPDATE',
+        false,
+        branchPayload(this.#options.writeBranch ?? 'M40'),
+      )
+      this.state = { ...this.state, mutationCalls: this.state.mutationCalls + 1 }
+    }
+    this.state = {
+      ...this.state,
+      busy: true,
+      branchSelectorDisabled: this.#options.selectorEnabledDuringWork !== true,
+    }
+    return true
   }
 
   override async clickButton(label: string): Promise<void> {
-    if (label === 'Update Address Book') {
+    if (label === 'Update branch record') {
       return
     }
     if (label !== 'Update record') {
       throw new Error(`Unexpected click "${label}"`)
     }
-    const call: OutboundCall = {
-      seq: 1,
-      kind: 'orchestration',
-      target: 'DEMO_ORCH_ADDRESSBOOKUPDATE',
-      readAllowlisted: false,
-    }
-    this.calls.push(call)
+    const branch = this.state.branchPlant ?? 'M30'
+    const call = this.#nextCall(
+      'DEMO_ORCH_ADDRESSBOOKUPDATE',
+      false,
+      branchPayload(this.#options.writeBranch ?? branch),
+    )
     this.#pending = call
-    const recorded = this.#options.mutationRecorded !== false
+    this.#pendingKind = 'write'
     this.state = {
       ...this.state,
       modalOpen: false,
-      mutationCalls: recorded ? 1 : 0,
+      busy: true,
+      branchSelectorDisabled: true,
+      mutationCalls: this.state.mutationCalls + 1,
     }
   }
 
@@ -684,18 +660,149 @@ class FakePostAcceptMidWritePage extends FakePageBase {
     return call
   }
 
+  override async trySelect(_selector: string, value: string): Promise<boolean> {
+    if (this.state.branchSelectorDisabled) {
+      return false
+    }
+    this.state = { ...this.state, branchPlant: value }
+    return true
+  }
+
+  override async waitForSelectorEnabled(_selector: string, _label: string): Promise<void> {
+    if (this.state.branchSelectorDisabled) {
+      throw new Error('Selector stayed disabled')
+    }
+  }
+
   override releaseReply(_call: OutboundCall, _reply: unknown): void {
     this.#pending = undefined
+    const kind = this.#pendingKind
+    this.#pendingKind = undefined
     this.state = {
       ...this.state,
       replyCalls: this.state.replyCalls + 1,
+      busy: false,
+      branchSelectorDisabled: false,
       mutationCalls:
-        this.#options.duplicateSend === true
+        kind === 'write' && this.#options.duplicateSend === true
           ? this.state.mutationCalls + 1
           : this.state.mutationCalls,
     }
-    if (this.#options.staleReplyRendered === true) {
-      this.texts.push('Mid-write reply should be ignored.')
+    if (kind === 'write' && this.#options.missingWriteReply !== true) {
+      this.texts.push('Branch record updated.')
+    }
+  }
+}
+
+class FakePostAcceptMidWritePage extends FakePageBase {
+  readonly #options: FakeBranchLockOptions
+  #pending: OutboundCall | undefined
+  #pendingKind: 'write' | undefined
+  #seq = 0
+
+  constructor(options: FakeBranchLockOptions = {}) {
+    super('run', options)
+    this.#options = options
+    this.state = { ...this.state, branchPlant: 'M30' }
+  }
+
+  #nextWrite(branch: string): OutboundCall {
+    this.#seq += 1
+    const call: OutboundCall = {
+      seq: this.#seq,
+      kind: 'orchestration',
+      target: 'DEMO_ORCH_ADDRESSBOOKUPDATE',
+      readAllowlisted: false,
+      payload: branchPayload(branch),
+    }
+    this.calls.push(call)
+    return call
+  }
+
+  override async waitForText(text: string, _label: string): Promise<void> {
+    if (text === 'Update branch record?') {
+      this.texts.push(text)
+      this.state = { ...this.state, modalOpen: true }
+      return
+    }
+    if (!this.hasText(text)) {
+      throw new Error(`Text "${text}" was never rendered`)
+    }
+  }
+
+  override async clickButton(label: string): Promise<void> {
+    if (label === 'Update branch record') {
+      return
+    }
+    if (label !== 'Update record') {
+      throw new Error(`Unexpected click "${label}"`)
+    }
+    const selected = this.state.branchPlant ?? 'M30'
+    let branchForCall = selected
+    if (this.#seq === 0 && this.#options.writeBranch !== undefined) {
+      branchForCall = this.#options.writeBranch
+    } else if (this.#seq > 0 && this.#options.secondWriteBranch !== undefined) {
+      branchForCall = this.#options.secondWriteBranch
+    }
+    const call = this.#nextWrite(branchForCall)
+    this.#pending = call
+    this.#pendingKind = 'write'
+    if (this.#options.writeDuringHold === true && this.#seq === 1) {
+      this.#nextWrite('M40')
+      this.state = { ...this.state, mutationCalls: this.state.mutationCalls + 1 }
+    }
+    this.state = {
+      ...this.state,
+      modalOpen: false,
+      busy: true,
+      branchSelectorDisabled: this.#options.selectorEnabledDuringWork !== true,
+      mutationCalls: this.state.mutationCalls + 1,
+    }
+  }
+
+  override async waitForRequest(
+    predicate: (call: OutboundCall) => boolean,
+    _label: string,
+  ): Promise<OutboundCall> {
+    const call = this.#pending
+    if (call === undefined || !predicate(call)) {
+      throw new Error('No matching request')
+    }
+    return call
+  }
+
+  override async trySelect(_selector: string, value: string): Promise<boolean> {
+    if (this.state.branchSelectorDisabled) {
+      return false
+    }
+    this.state = { ...this.state, branchPlant: value }
+    return true
+  }
+
+  override async waitForSelectorEnabled(_selector: string, _label: string): Promise<void> {
+    if (this.state.branchSelectorDisabled) {
+      throw new Error('Selector stayed disabled')
+    }
+  }
+
+  override releaseReply(_call: OutboundCall, _reply: unknown): void {
+    this.#pending = undefined
+    const kind = this.#pendingKind
+    this.#pendingKind = undefined
+    this.state = {
+      ...this.state,
+      replyCalls: this.state.replyCalls + 1,
+      busy: false,
+      branchSelectorDisabled: false,
+      mutationCalls:
+        kind === 'write' && this.#options.duplicateSend === true
+          ? this.state.mutationCalls + 1
+          : this.state.mutationCalls,
+    }
+    if (kind === 'write' && this.#options.missingWriteReply !== true) {
+      this.texts.push(
+        this.#seq === 1 ? 'Mid-write update settled.' : 'New branch update confirmed.',
+      )
     }
   }
 }
@@ -786,14 +893,14 @@ describe('studio-design scenario pass/fail logic with a fake page', () => {
     const result = await runStudioDesignScenario(page)
     expect(result.ok).toBe(false)
     expect(result.reason).toContain('write action existed and was clicked')
-    expect(result.reason).toContain('blocked live write postcondition rendered')
+    expect(result.reason).toContain('blocked live call postcondition rendered')
   })
 
   it('fails when the blocked live write postcondition never renders', async () => {
     const page = new FakeStudioDesignPage({ blockedText: false })
     const result = await runStudioDesignScenario(page)
     expect(result.ok).toBe(false)
-    expect(result.reason).toContain('blocked live write postcondition rendered')
+    expect(result.reason).toContain('blocked live call postcondition rendered')
   })
 })
 
@@ -845,23 +952,44 @@ describe('orchestrator scenario pass/fail logic with a fake page', () => {
 })
 
 describe('held-preparation scenario pass/fail logic with a fake page', () => {
-  it('passes when a held preparation read reply is ignored after a branch switch with zero writes', async () => {
+  it('passes when the selector locks during a held preparation and the next write targets the new branch', async () => {
     const page = new FakeHeldPreparationPage()
     const result = await runHeldPreparationScenario(page)
     expect(result.ok).toBe(true)
-    expect(result.preAction).toMatchObject({ mode: 'run', branchPlant: 'M30', mutationCalls: 0 })
+    expect(result.reason).toBe('ok')
+    expect(result.preAction).toMatchObject({
+      mode: 'run',
+      branchPlant: 'M30',
+      branchSelectorDisabled: false,
+      mutationCalls: 0,
+    })
     expect(result.postAction).toMatchObject({
       branchPlant: 'M40',
-      mutationCalls: 0,
-      replyCalls: 2,
+      branchSelectorDisabled: false,
+      mutationCalls: 1,
     })
+    expect(result.intents.filter((call) => !call.readAllowlisted)).toHaveLength(1)
   })
 
-  it('fails when the stale held read reply renders after the branch switch', async () => {
-    const page = new FakeHeldPreparationPage({ staleReplyRendered: true })
+  it('fails when the selector accepts a branch change while preparation is held', async () => {
+    const page = new FakeHeldPreparationPage({ selectorEnabledDuringWork: true })
     const result = await runHeldPreparationScenario(page)
     expect(result.ok).toBe(false)
-    expect(result.reason).toContain('stale held read reply was ignored')
+    expect(result.reason).toContain('branch selector was disabled while preparation was held')
+  })
+
+  it('fails when the wire log contains a mutation to another branch while preparation is held', async () => {
+    const page = new FakeHeldPreparationPage({ writeDuringHold: true })
+    const result = await runHeldPreparationScenario(page)
+    expect(result.ok).toBe(false)
+    expect(result.reason).toContain('wire log held zero writes to any branch')
+  })
+
+  it('fails when the subsequent write targets the old branch', async () => {
+    const page = new FakeHeldPreparationPage({ writeBranch: 'M30' })
+    const result = await runHeldPreparationScenario(page)
+    expect(result.ok).toBe(false)
+    expect(result.reason).toContain('subsequent write targeted the newly selected branch M40')
   })
 
   it('fails when no held preparation request is ever observed', async () => {
@@ -873,29 +1001,49 @@ describe('held-preparation scenario pass/fail logic with a fake page', () => {
 })
 
 describe('post-accept-mid-write-branch-change scenario pass/fail logic with a fake page', () => {
-  it('passes when one accepted write is sent and its stale reply is ignored after branch change', async () => {
+  it('passes when the selector locks in flight, no other branch is written, and the next write uses the new branch', async () => {
     const page = new FakePostAcceptMidWritePage()
     const result = await runPostAcceptMidWriteBranchChangeScenario(page)
     expect(result.ok).toBe(true)
-    expect(result.preAction).toMatchObject({ branchPlant: 'M30', mutationCalls: 0 })
+    expect(result.reason).toBe('ok')
+    expect(result.preAction).toMatchObject({
+      branchPlant: 'M30',
+      branchSelectorDisabled: false,
+      modalOpen: true,
+      mutationCalls: 0,
+    })
     expect(result.postAction).toMatchObject({
       branchPlant: 'M40',
-      mutationCalls: 1,
-      replyCalls: 1,
+      branchSelectorDisabled: false,
+      mutationCalls: 2,
     })
   })
 
-  it('fails when the mid-write branch change duplicates the send', async () => {
+  it('fails when the selector accepts a branch change while the write is in flight', async () => {
+    const page = new FakePostAcceptMidWritePage({ selectorEnabledDuringWork: true })
+    const result = await runPostAcceptMidWriteBranchChangeScenario(page)
+    expect(result.ok).toBe(false)
+    expect(result.reason).toContain('branch selector was disabled while the write was in flight')
+  })
+
+  it('fails when the wire log shows a write to another branch during the in-flight write', async () => {
+    const page = new FakePostAcceptMidWritePage({ writeDuringHold: true })
+    const result = await runPostAcceptMidWriteBranchChangeScenario(page)
+    expect(result.ok).toBe(false)
+    expect(result.reason).toContain('wire log showed zero writes to any other branch')
+  })
+
+  it('fails when the mid-write branch attempt duplicates the send', async () => {
     const page = new FakePostAcceptMidWritePage({ duplicateSend: true })
     const result = await runPostAcceptMidWriteBranchChangeScenario(page)
     expect(result.ok).toBe(false)
-    expect(result.reason).toContain('never duplicates the send')
+    expect(result.reason).toContain('never duplicated the send')
   })
 
-  it('fails when the stale mid-write reply renders in the new branch UI', async () => {
-    const page = new FakePostAcceptMidWritePage({ staleReplyRendered: true })
+  it('fails when the subsequent write targets the old branch', async () => {
+    const page = new FakePostAcceptMidWritePage({ secondWriteBranch: 'M30' })
     const result = await runPostAcceptMidWriteBranchChangeScenario(page)
     expect(result.ok).toBe(false)
-    expect(result.reason).toContain('ignored the stale reply')
+    expect(result.reason).toContain('subsequent write targeted the newly selected branch M40')
   })
 })

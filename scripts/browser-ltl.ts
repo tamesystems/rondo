@@ -3,7 +3,7 @@ import { stripTypeScriptTypes } from 'node:module'
 import { resolve } from 'node:path'
 
 import { runInHeadlessE1Shell } from '../packages/rondo-packager/src/index.ts'
-import { ADDRESS_BOOK_STACK, HELD_ORDERS_STACK } from '../packages/rondo-stacks/src/core.ts'
+import type { StackSpec } from '../packages/rondo-stacks/src/core.ts'
 import { injectPageInstrumentation } from './browser-page-instrumentation.ts'
 import {
   QUALIFICATION_READ_ALLOWLIST,
@@ -17,7 +17,7 @@ import { resolveBuildReceiptPath, verifyDistDigest } from './check-registry.ts'
 export { injectPageInstrumentation } from './browser-page-instrumentation.ts'
 
 // Deterministic browser qualification against the invocation-scoped Studio build receipt plus
-// the built Classic Player for host-owned branch-context scenarios.
+// the built Classic Player for branch-selector lock scenarios.
 // Runs a fixed named list of scenarios (no randomness) over built `apps/studio/dist` and
 // `apps/player/dist`, with pre-mount console/page error listeners, cumulative outbound intent
 // counting via exact read allowlists, and explicit request/reply/preparation barriers.
@@ -33,38 +33,142 @@ const PLAYER_SCENARIO_NAMES: readonly ScenarioName[] = [
   'held-preparation',
   'post-accept-mid-write-branch-change',
 ]
-const PLAYER_OPERATING_CONTEXT = {
-  branchPlant: 'M30',
-  authorizedBranches: [
-    { code: 'M30', label: 'Plant 30' },
-    { code: 'M40', label: 'Plant 40' },
+const BRANCH_LOCK_STACK: StackSpec = {
+  version: 1,
+  meta: {
+    id: 'branch-lock-qualification',
+    title: 'Branch Lock Qualification',
+    subtitle: 'Verify the branch selector locks while work is pending',
+    description:
+      'Qualification fixture that routes a branch selector into a read and a write payload.',
+  },
+  orchestrations: {
+    listOrders: {
+      name: 'DEMO_ORCH_HELD_ORDERS_GET',
+      label: 'Load branch orders',
+      mode: 'query',
+      inputFormat: 'inputs',
+      resultPath: 'ServiceRequest1.fs_DATABROWSE_F4201.data.gridData.rowset',
+    },
+    updateRecord: {
+      name: 'DEMO_ORCH_ADDRESSBOOKUPDATE',
+      label: 'Update branch record',
+      mode: 'mutation',
+      inputFormat: 'inputs',
+      confirmTitle: 'Update branch record?',
+      confirmMessage: 'This updates the selected branch record in EnterpriseOne immediately.',
+      confirmActionLabel: 'Update record',
+    },
+  },
+  initialState: {
+    branchPlant: 'M30',
+    holdCode: 'C1',
+    addressNumber: '4242',
+    alphaName: 'Acme Manufacturing',
+    orders: [],
+    lastReply: undefined,
+  },
+  initialCard: 'work',
+  cards: [
+    {
+      id: 'work',
+      title: 'Branch-scoped record',
+      blocks: [
+        {
+          kind: 'section',
+          id: 'branch-section',
+          title: 'Branch-scoped record',
+          step: 1,
+          blocks: [
+            {
+              kind: 'form',
+              id: 'branch-form',
+              columns: 2,
+              fields: [
+                {
+                  id: 'branch-plant',
+                  kind: 'select',
+                  label: 'Branch/Plant',
+                  stateKey: 'branchPlant',
+                  options: [
+                    { value: 'M30', label: 'M30 — Plant 30' },
+                    { value: 'M40', label: 'M40 — Plant 40' },
+                  ],
+                },
+                {
+                  id: 'branch-name',
+                  kind: 'text',
+                  label: 'Alpha Name',
+                  stateKey: 'alphaName',
+                  required: true,
+                },
+              ],
+              actions: [
+                {
+                  id: 'load-branch-orders',
+                  label: 'Load branch orders',
+                  variant: 'secondary',
+                  actions: [
+                    {
+                      type: 'callOrchestration',
+                      binding: 'listOrders',
+                      inputs: {
+                        Branch_Plant: { $state: 'branchPlant' },
+                        Hold_Code: { $state: 'holdCode' },
+                      },
+                      targetStateKey: 'orders',
+                    },
+                  ],
+                },
+                {
+                  id: 'update-branch-record',
+                  label: 'Update branch record',
+                  variant: 'primary',
+                  actions: [
+                    {
+                      type: 'callOrchestration',
+                      binding: 'updateRecord',
+                      confirm: true,
+                      inputs: {
+                        Address_Number: { $state: 'addressNumber' },
+                        Name: { $state: 'alphaName' },
+                        Branch_Plant: { $state: 'branchPlant' },
+                      },
+                      targetStateKey: 'lastReply',
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+        {
+          kind: 'rawResponse',
+          id: 'branch-raw',
+          label: 'Raw EnterpriseOne response',
+          valuePath: 'lastReply',
+          visible: { op: 'nonEmpty', value: { $state: 'lastReply' } },
+        },
+      ],
+    },
   ],
-} as const
+}
+
 const PLAYER_CATALOG: readonly PlayerCatalogFixture[] = [
   {
-    id: HELD_ORDERS_STACK.meta.id,
-    mediaObjectKey: 'STACK|HELD_ORDERS',
-    title: HELD_ORDERS_STACK.meta.title,
-    subtitle: HELD_ORDERS_STACK.meta.subtitle,
-    category: 'Order Management',
+    id: BRANCH_LOCK_STACK.meta.id,
+    mediaObjectKey: 'STACK|BRANCH_LOCK_QUALIFICATION',
+    title: BRANCH_LOCK_STACK.meta.title,
+    subtitle: BRANCH_LOCK_STACK.meta.subtitle,
+    category: 'Qualification',
     mutating: true,
-    spec: HELD_ORDERS_STACK,
-  },
-  {
-    id: ADDRESS_BOOK_STACK.meta.id,
-    mediaObjectKey: 'STACK|ADDRESS_BOOK',
-    title: ADDRESS_BOOK_STACK.meta.title,
-    subtitle: ADDRESS_BOOK_STACK.meta.subtitle,
-    category: 'Master Data',
-    mutating: true,
-    spec: ADDRESS_BOOK_STACK,
+    spec: BRANCH_LOCK_STACK,
   },
 ]
 
 interface ScenarioTarget {
   readonly distDir: string
   readonly pagePath: string
-  readonly operatingContext?: typeof PLAYER_OPERATING_CONTEXT | undefined
   readonly playerCatalog?: readonly PlayerCatalogFixture[] | undefined
 }
 
@@ -73,7 +177,6 @@ function scenarioTarget(name: ScenarioName): ScenarioTarget {
     return {
       distDir: PLAYER_DIST,
       pagePath: PLAYER_PAGE_PATH,
-      operatingContext: PLAYER_OPERATING_CONTEXT,
       playerCatalog: PLAYER_CATALOG,
     }
   }
@@ -229,7 +332,6 @@ function scenarioShellHtml(scenario: ScenarioName): string {
     scenario,
     readAllowlist: QUALIFICATION_READ_ALLOWLIST,
     pagePath: target.pagePath,
-    ...(target.operatingContext === undefined ? {} : { operatingContext: target.operatingContext }),
     ...(target.playerCatalog === undefined ? {} : { playerCatalog: target.playerCatalog }),
   }).replaceAll('<', '\\u003c')
   return String.raw`<!doctype html>
@@ -323,6 +425,7 @@ function failedScenario(name: ScenarioName, detail: string): ScenarioResult {
   const emptySnapshot = {
     mode: 'unmounted',
     branchPlant: null,
+    branchSelectorDisabled: false,
     listenersBeforeMount: false,
     consoleErrors: 0,
     pageErrors: 0,
