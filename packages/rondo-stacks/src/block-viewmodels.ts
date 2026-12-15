@@ -91,6 +91,40 @@ export interface TableStatusViewModel {
 
 export const ATTACHMENT_LOAD_FAILURE_HEADLINE = 'Could not load attachments'
 
+export const RAW_RESPONSE_UNAVAILABLE_MESSAGE = 'Raw response unavailable.'
+
+export interface RawResponseViewModel {
+  readonly status: 'ready' | 'unavailable'
+  readonly text: string
+}
+
+function formatRawResponse(raw: unknown): string | undefined {
+  if (typeof raw === 'string') {
+    return raw
+  }
+  try {
+    return JSON.stringify(raw, null, 2)
+  } catch {
+    return undefined
+  }
+}
+
+/** Resolves a `rawResponse` block's formatted reply, or its unavailable message when unreadable. */
+export function resolveRawResponseViewModel(
+  block: Extract<StackBlock, { kind: 'rawResponse' }>,
+  ctx: EvalContext,
+): RawResponseViewModel {
+  const raw = readPath(ctx.state, block.valuePath)
+  if (raw === undefined) {
+    return { status: 'unavailable', text: RAW_RESPONSE_UNAVAILABLE_MESSAGE }
+  }
+  const text = formatRawResponse(raw)
+  if (text === undefined) {
+    return { status: 'unavailable', text: RAW_RESPONSE_UNAVAILABLE_MESSAGE }
+  }
+  return { status: 'ready', text }
+}
+
 /** True when the active notice reports a failed attachment load, even with an unknown JDE outcome. */
 export function isAttachmentLoadErrorNotice(
   notice: { readonly headline: string } | undefined,

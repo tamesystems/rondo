@@ -30,6 +30,7 @@ import {
   resolveHandheldCardFields,
   resolveJdeLocalePreferences,
   resolveQuantityUnit,
+  resolveRawResponseViewModel,
   resolveSelectOptions,
   resolveTableRowIdentityKey,
   resolveTableStatusViewModel,
@@ -1165,14 +1166,11 @@ function renderRawResponseBlock(
   block: Extract<StackBlock, { kind: 'rawResponse' }>,
   ctx: EvalContext,
 ): ReactNode {
-  const raw = readPath(ctx.state, block.valuePath)
-  if (raw === undefined) {
-    return null
-  }
+  const viewModel = resolveRawResponseViewModel(block, ctx)
   return (
     <Surface key={block.id} testID={`block-${block.id}`}>
       <NativeText variant="label">{block.label ?? 'JDE Response'}</NativeText>
-      <NativeText variant="meta">{JSON.stringify(raw, null, 2)}</NativeText>
+      <NativeText variant="meta">{viewModel.text}</NativeText>
     </Surface>
   )
 }

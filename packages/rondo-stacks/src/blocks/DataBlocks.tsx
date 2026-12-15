@@ -6,6 +6,7 @@ import {
   computeMetricDisplayValue,
   evaluateWatchlistStatus,
   readLiveMetricOverride,
+  resolveRawResponseViewModel,
   toRowRecords,
   type WatchlistStatus,
 } from '../block-viewmodels.ts'
@@ -534,12 +535,11 @@ export function renderRawResponseBlock(
   block: Extract<StackBlock, { kind: 'rawResponse' }>,
   ctx: EvalContext,
 ): RemixNode {
-  const raw = readPath(ctx.state, block.valuePath)
-  const formatted = typeof raw === 'string' ? raw : JSON.stringify(raw ?? {}, null, 2)
+  const viewModel = resolveRawResponseViewModel(block, ctx)
   return (
     <details key={block.id} mix={[card, rawCard]}>
       <summary mix={rawSummary}>{block.label}</summary>
-      <pre mix={rawPre}>{formatted}</pre>
+      <pre mix={rawPre}>{viewModel.text}</pre>
     </details>
   )
 }
