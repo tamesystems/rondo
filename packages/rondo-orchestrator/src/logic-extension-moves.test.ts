@@ -5,6 +5,7 @@ import {
   buildLexStatementDragCandidates,
   countLogicExtensionStatements,
   currentWireSnapshot,
+  diffComponentToPatches,
   editComponentDoc,
   openWorkbenchDoc,
   parseComponentDocument,
@@ -378,7 +379,7 @@ describe('M10 E3 Logic Extension moves are verbatim', () => {
     expect(redone.revision).toBe(3)
   })
 
-  it('refuses malformed destination branch lists without publishing a patch or revision', () => {
+  it('refuses malformed destination branch lists with a reason and publishes nothing', () => {
     const malformedIf = ifStatement(3, [], [])
     row(row(malformedIf['parameters'])['if'])['statements'] = null
     const metaData = lexMeta([assignment(1), malformedIf])
@@ -391,35 +392,52 @@ describe('M10 E3 Logic Extension moves are verbatim', () => {
       throw new Error('Expected a logic extension view')
     }
     const statements = candidateFor(view.statements, 'line_1', 'line_3:then:0')
-    const attempted = editComponentDoc(opened, {
+    const next: LogicExtensionDoc = {
       ...view,
       statements,
       statementCount: countLogicExtensionStatements(statements),
-    })
-    expect(attempted).toBe(opened)
-    expect(attempted.revision).toBe(0)
-    expect(attempted.patches).toEqual([])
-    expect(attempted.undoStops).toEqual([0])
-    expect(currentWireSnapshot(attempted)).toEqual(metaData)
-
-    const serialized = serializeComponentDocument({
-      ...view,
-      statements,
-      statementCount: countLogicExtensionStatements(statements),
-    })
-    expect(serialized).toEqual(metaData)
+    }
+    const reason = 'The destination branch is malformed, so the statement was not moved.'
+    expect(() => diffComponentToPatches(next)).toThrow(reason)
+    expect(() => editComponentDoc(opened, next)).toThrow(reason)
+    expect(() => serializeComponentDocument(next)).toThrow(reason)
+    expect(opened.revision).toBe(0)
+    expect(opened.patches).toEqual([])
+    expect(opened.undoStops).toEqual([0])
+    expect(currentWireSnapshot(opened)).toEqual(metaData)
 
     const brokenParent = { type: 'if', lineNumber: 3, title: 'If 3', parameters: null }
     const brokenMeta = lexMeta([assignment(1), brokenParent])
     const brokenView = viewOf(brokenMeta)
     const brokenStatements = candidateFor(brokenView.statements, 'line_1', 'line_3:then:0')
-    expect(
+    expect(() =>
       serializeComponentDocument({
         ...brokenView,
         statements: brokenStatements,
         statementCount: countLogicExtensionStatements(brokenStatements),
       }),
-    ).toEqual(brokenMeta)
+    ).toThrow(reason)
+  })
+
+  it('propagates unexpected exceptions instead of swallowing them', () => {
+    const view = viewOf(lexMeta([assignment(1), ifStatement(3, [], [])]))
+    const statements = candidateFor(view.statements, 'line_1', 'line_3:then:0')
+    const rawSnapshot: Row = {}
+    Object.defineProperty(rawSnapshot, 'lexDefinition', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        throw new Error('Injected raw access failure')
+      },
+    })
+    const next: LogicExtensionDoc = {
+      ...view,
+      statements,
+      statementCount: countLogicExtensionStatements(statements),
+      rawSnapshot,
+    }
+    expect(() => diffComponentToPatches(next)).toThrow('Injected raw access failure')
+    expect(() => serializeComponentDocument(next)).toThrow('Injected raw access failure')
   })
 
   it('encodes only newly created statements while moving existing ones verbatim', () => {

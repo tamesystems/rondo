@@ -1,6 +1,7 @@
 import { css, on, ref, type Handle, type RemixNode } from 'remix/component'
 
 import {
+  Banner,
   Button,
   color,
   d,
@@ -19,6 +20,7 @@ import {
 
 import {
   countLogicExtensionStatements,
+  diffComponentToPatches,
   type LogicExtensionDoc,
   type LogicExtensionFieldMap,
   type LogicExtensionParam,
@@ -219,6 +221,7 @@ interface LexEditorLocalState {
   previewStatements?: readonly LogicExtensionStatement[] | undefined
   activeDragId?: string | undefined
   listHostEl?: HTMLElement | undefined
+  notice?: { readonly headline: string; readonly detail: string } | undefined
 }
 
 function renderFieldMapList(
@@ -811,10 +814,40 @@ function renderSimulatorCard(
 }
 
 /** Visual JD Edwards Logic Extension builder with Table I/O schema assist & local dry-run simulator. */
+function moveRefusalReason(error: unknown): string | undefined {
+  if (!(error instanceof Error) || error.name !== 'LogicExtensionMoveRefusal') {
+    return undefined
+  }
+  const reason = (error as { readonly reason?: unknown }).reason
+  return typeof reason === 'string' && reason.trim() !== '' ? reason : undefined
+}
+
+function renderMoveNotice(
+  notice: { readonly headline: string; readonly detail: string } | undefined,
+  onDismiss: () => void,
+): RemixNode {
+  if (!notice) {
+    return null
+  }
+  return (
+    <Banner
+      tone="warning"
+      headline={notice.headline}
+      guidance={notice.detail}
+      action={
+        <Button size="sm" variant="ghost" onPress={onDismiss}>
+          Dismiss
+        </Button>
+      }
+    />
+  )
+}
+
 export function LogicExtensionEditor(handle: Handle<LogicExtensionEditorProps>) {
   const local: LexEditorLocalState = {
     lookupColumns: [],
     simInputs: { CustomerAN8: '4242' },
+    notice: undefined,
   }
   const onRender = () => requestRender(handle)
 
@@ -822,11 +855,23 @@ export function LogicExtensionEditor(handle: Handle<LogicExtensionEditorProps>) 
     const { doc, studioClient, onChange } = handle.props
     const displayedStatements = local.previewStatements ?? doc.statements
     const commitStatements = (statements: readonly LogicExtensionStatement[]) => {
-      onChange({
+      const next: LogicExtensionDoc = {
         ...doc,
         statements,
         statementCount: countLogicExtensionStatements(statements),
-      })
+      }
+      try {
+        diffComponentToPatches(next)
+        local.notice = undefined
+        onChange(next)
+      } catch (error) {
+        const reason = moveRefusalReason(error)
+        if (reason === undefined) {
+          throw error
+        }
+        local.notice = { headline: 'Move not applied', detail: reason }
+        onRender()
+      }
     }
     const buildCtx = (interactive: boolean): StatementListContext => ({
       local,
@@ -892,6 +937,10 @@ export function LogicExtensionEditor(handle: Handle<LogicExtensionEditorProps>) 
 
     return (
       <div mix={rootCol}>
+        {renderMoveNotice(local.notice, () => {
+          local.notice = undefined
+          onRender()
+        })}
         {renderParametersCard(doc, onChange)}
 
         <div mix={cardBox}>

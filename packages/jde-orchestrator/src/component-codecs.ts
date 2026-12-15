@@ -1351,8 +1351,42 @@ interface LexRebuildContext {
 
 type LexCrossMoveResult =
   | { readonly kind: 'none' }
-  | { readonly kind: 'invalid' }
+  | { readonly kind: 'invalid'; readonly reason: string }
   | { readonly kind: 'moved'; readonly path: readonly WirePathSegment[]; readonly value: unknown }
+
+type LexRowResult =
+  | { readonly ok: true; readonly row: Row }
+  | { readonly ok: false; readonly reason: string }
+
+type LexRowsResult =
+  | { readonly ok: true; readonly rows: readonly Row[] }
+  | { readonly ok: false; readonly reason: string }
+
+type LexBranchListResult =
+  | {
+      readonly ok: true
+      readonly path: readonly WirePathSegment[]
+      readonly value: unknown
+      readonly present: boolean
+    }
+  | { readonly ok: false; readonly reason: string }
+
+const LEX_MALFORMED_BRANCH_REASON =
+  'The destination branch is malformed, so the statement was not moved.'
+const LEX_EMPTY_BRANCH_INDEX_REASON =
+  'That branch is empty; a statement can only be moved there as its first entry.'
+const LEX_MALFORMED_DEFINITION_REASON =
+  'The Logic Extension statements are malformed, so the move was not applied.'
+
+class LogicExtensionMoveRefusal extends Error {
+  readonly reason: string
+
+  constructor(reason: string) {
+    super(reason)
+    this.name = 'LogicExtensionMoveRefusal'
+    this.reason = reason
+  }
+}
 
 const LEX_FORBIDDEN_SEGMENTS: ReadonlySet<string> = new Set([
   '__proto__',
@@ -1566,52 +1600,43 @@ function buildLexListRows(
   typedList: readonly LogicExtensionStatement[],
   destinationExists: boolean,
   ctx: LexRebuildContext,
-): readonly Row[] | undefined {
+): LexRowsResult {
   const nextRows: Row[] = []
   let exists = destinationExists
   for (const [index, stmt] of typedList.entries()) {
     const node = ctx.byStmt.get(stmt)
     if (!node) {
-      return undefined
+      throw new Error('Logic Extension statement was not matched during move')
     }
     const moved = node.matched !== undefined && node.matched.listId !== node.listId
     if (moved && !exists && index !== 0) {
-      return undefined
+      return { ok: false, reason: LEX_EMPTY_BRANCH_INDEX_REASON }
     }
     const rebuilt = rebuildLexStatement(stmt, ctx)
-    if (!rebuilt) {
-      return undefined
+    if (!rebuilt.ok) {
+      return rebuilt
     }
-    nextRows.push(rebuilt)
+    nextRows.push(rebuilt.row)
     if (!exists && index === 0) {
       exists = true
     }
   }
-  return nextRows
+  return { ok: true, rows: nextRows }
 }
 
-function resolveLexBranchList(
-  parentRow: Row,
-  field: Spec,
-):
-  | {
-      readonly path: readonly WirePathSegment[]
-      readonly value: unknown
-      readonly present: boolean
-    }
-  | undefined {
+function resolveLexBranchList(parentRow: Row, field: Spec): LexBranchListResult {
   const path = resolveLexBranchPath(field, parentRow)
   if (!path || !path.every((segment) => typeof segment === 'string')) {
-    return undefined
+    return { ok: false, reason: LEX_MALFORMED_BRANCH_REASON }
   }
   if (!lexIntermediatesValid(parentRow, path)) {
-    return undefined
+    return { ok: false, reason: LEX_MALFORMED_BRANCH_REASON }
   }
   const read = readWirePath(parentRow, path)
   if (read.present && !Array.isArray(read.value)) {
-    return undefined
+    return { ok: false, reason: LEX_MALFORMED_BRANCH_REASON }
   }
-  return { path, value: read.value, present: read.present }
+  return { ok: true, path, value: read.value, present: read.present }
 }
 
 function rebuildLexBranchList(
@@ -1619,30 +1644,34 @@ function rebuildLexBranchList(
   field: Spec,
   typedList: readonly LogicExtensionStatement[],
   ctx: LexRebuildContext,
-): Row | undefined {
+): LexRowResult {
   const resolved = resolveLexBranchList(parentRow, field)
-  if (!resolved) {
-    return undefined
+  if (!resolved.ok) {
+    return resolved
   }
-  const nextRows = buildLexListRows(typedList, resolved.present, ctx)
-  if (!nextRows) {
-    return undefined
+  const built = buildLexListRows(typedList, resolved.present, ctx)
+  if (!built.ok) {
+    return built
   }
+  const nextRows = built.rows
   if (!resolved.present && nextRows.length === 0) {
-    return parentRow
+    return { ok: true, row: parentRow }
   }
   const rawList = resolved.value
   if (resolved.present && Array.isArray(rawList) && !diffWireTrees(rawList, nextRows).length) {
-    return parentRow
+    return { ok: true, row: parentRow }
   }
-  return applyWirePatch(parentRow, { op: 'set', path: resolved.path, value: nextRows })
+  return {
+    ok: true,
+    row: applyWirePatch(parentRow, { op: 'set', path: resolved.path, value: nextRows }),
+  }
 }
 
 function rebuildLexBranches(
   stmt: LogicExtensionStatement,
   parentRow: Row,
   ctx: LexRebuildContext,
-): Row | undefined {
+): LexRowResult {
   let row = parentRow
   if (stmt.kind === 'if_else') {
     const lanes: readonly [LexBranchLane, readonly LogicExtensionStatement[]][] = [
@@ -1652,33 +1681,30 @@ function rebuildLexBranches(
     for (const [lane, typed] of lanes) {
       const field = lexBranchField(stmt.kind, lane)
       if (!field) {
-        return undefined
+        return { ok: false, reason: LEX_MALFORMED_BRANCH_REASON }
       }
       const updated = rebuildLexBranchList(row, field, typed, ctx)
-      if (!updated) {
-        return undefined
+      if (!updated.ok) {
+        return updated
       }
-      row = updated
+      row = updated.row
     }
-    return row
+    return { ok: true, row }
   }
   if (stmt.kind === 'while_loop') {
     const field = lexBranchField(stmt.kind, 'body')
     if (!field) {
-      return undefined
+      return { ok: false, reason: LEX_MALFORMED_BRANCH_REASON }
     }
     return rebuildLexBranchList(row, field, stmt.bodyStatements, ctx)
   }
-  return row
+  return { ok: true, row }
 }
 
-function rebuildLexStatement(
-  stmt: LogicExtensionStatement,
-  ctx: LexRebuildContext,
-): Row | undefined {
+function rebuildLexStatement(stmt: LogicExtensionStatement, ctx: LexRebuildContext): LexRowResult {
   const node = ctx.byStmt.get(stmt)
   if (!node) {
-    return undefined
+    throw new Error('Logic Extension statement was not matched during move')
   }
   const base = node.matched
     ? editRawLexStatementRow(node.matched, stmt, ctx)
@@ -1691,18 +1717,19 @@ function rebuildLexRootList(
   rawRoot: unknown,
   present: boolean,
   ctx: LexRebuildContext,
-): readonly Row[] | undefined {
-  const nextRows = buildLexListRows(statements, present, ctx)
-  if (!nextRows) {
-    return undefined
+): LexRowsResult {
+  const built = buildLexListRows(statements, present, ctx)
+  if (!built.ok) {
+    return built
   }
+  const nextRows = built.rows
   if (!present && nextRows.length === 0) {
-    return undefined
+    return { ok: false, reason: LEX_MALFORMED_DEFINITION_REASON }
   }
   if (present && Array.isArray(rawRoot) && !diffWireTrees(rawRoot, nextRows).length) {
-    return undefined
+    return { ok: false, reason: LEX_MALFORMED_DEFINITION_REASON }
   }
-  return nextRows
+  return { ok: true, rows: nextRows }
 }
 
 function rebuildLexForCrossListMove(
@@ -1733,10 +1760,10 @@ function rebuildLexForCrossListMove(
     return { kind: 'none' }
   }
   if (!lexRootIntermediatesValid(rawSnapshot, rootPath)) {
-    return { kind: 'invalid' }
+    return { kind: 'invalid', reason: LEX_MALFORMED_DEFINITION_REASON }
   }
   if (rootRead.present && !Array.isArray(rootRead.value)) {
-    return { kind: 'invalid' }
+    return { kind: 'invalid', reason: LEX_MALFORMED_DEFINITION_REASON }
   }
   const ctx: LexRebuildContext = {
     schema,
@@ -1744,11 +1771,11 @@ function rebuildLexForCrossListMove(
     native,
     byStmt: typedScan.byStmt,
   }
-  const value = rebuildLexRootList(statements, rootRead.value, rootRead.present, ctx)
-  if (!value) {
-    return { kind: 'invalid' }
+  const rebuilt = rebuildLexRootList(statements, rootRead.value, rootRead.present, ctx)
+  if (!rebuilt.ok) {
+    return { kind: 'invalid', reason: rebuilt.reason }
   }
-  return { kind: 'moved', path: rootPath, value }
+  return { kind: 'moved', path: rootPath, value: rebuilt.rows }
 }
 
 function diffLogicExtensionCrossListMoves(
@@ -1758,17 +1785,12 @@ function diffLogicExtensionCrossListMoves(
   native: boolean,
   headerEdits: readonly WirePatch[],
 ): readonly WirePatch[] | undefined {
-  let outcome: LexCrossMoveResult
-  try {
-    outcome = rebuildLexForCrossListMove(schema, raw, doc.statements, native)
-  } catch {
-    return []
-  }
+  const outcome = rebuildLexForCrossListMove(schema, raw, doc.statements, native)
   if (outcome.kind === 'none') {
     return undefined
   }
   if (outcome.kind === 'invalid') {
-    return []
+    throw new LogicExtensionMoveRefusal(outcome.reason)
   }
   const view: Row = { ...doc }
   const edits = [...headerEdits]
