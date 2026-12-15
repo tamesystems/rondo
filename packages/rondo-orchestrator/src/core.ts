@@ -106,6 +106,7 @@ export {
 export {
   activeWorkbenchPatches,
   applyWorkbenchLifecycleUpdate,
+  applyWorkbenchSaveReply,
   buildWorkbenchGitBundle,
   CANVAS_SELECTION_END,
   CANVAS_SELECTION_NONE,
@@ -151,6 +152,7 @@ export {
   type WorkbenchConflictReason,
   type WorkbenchDoc,
   type WorkbenchDocumentIdentity,
+  type WorkbenchSaveReply,
   type WorkbenchServerState,
 } from './workbench-doc.ts'
 export {

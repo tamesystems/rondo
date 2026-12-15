@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vite-plus/test'
 import {
   activeWorkbenchPatches,
   applyWorkbenchLifecycleUpdate,
+  applyWorkbenchSaveReply,
   buildScopedDraftStorageKey,
   buildWorkbenchGitBundle,
   CANVAS_SELECTION_END,
@@ -376,5 +377,93 @@ describe('Wave A7-3: Family-discriminated WorkbenchDoc<F> & per-scope patch draf
 
     deleteScopedDraft(scopeA, store)
     expect(loadScopedDraft(scopeA, store)).toBeUndefined()
+  })
+
+  describe('M10 E7 late Save prefix identity', () => {
+    it('drops only the identical active save prefix, preserves the redo tail, and freezes divergent history', () => {
+      const single = makeComponentSingle()
+      const opened = openWorkbenchDoc({ family: 'data_request', single })
+      if (opened.family !== 'data_request') {
+        throw new Error('Expected data_request workbench doc')
+      }
+      const targetInput = viewEditableComponentDraft(opened)
+      if (targetInput.kind !== 'data_request') {
+        throw new Error('Expected data_request view')
+      }
+      const first = editComponentDoc(opened, { ...targetInput, targetName: 'F4102' })
+      const submitted = activeWorkbenchPatches(first)
+      const submittedSnapshot = currentWireSnapshot(first)
+      const secondView = viewEditableComponentDraft(first)
+      if (secondView.kind !== 'data_request') {
+        throw new Error('Expected data_request view')
+      }
+      const second = editComponentDoc(first, { ...secondView, targetName: 'F4103' })
+      const redoTailBefore = second.patches[second.cursor - 1]
+
+      const reply = {
+        snapshot: submittedSnapshot,
+        fingerprint: computeSourceFingerprint(submittedSnapshot),
+        lifecycle: 'reserved' as const,
+        submittedPatches: submitted,
+        baseFingerprint: first.baseFingerprint,
+      }
+      const committed = applyWorkbenchSaveReply(second, reply)
+      expect(committed.conflict).toBeUndefined()
+      expect(committed.baseFingerprint).toBe(reply.fingerprint)
+      expect(committed.patches).toEqual([redoTailBefore])
+      expect(committed.patches[0]).toBe(redoTailBefore)
+      expect(committed.cursor).toBe(1)
+      expect(committed.undoStops).toEqual([0, 1])
+      expect(committed.server.snapshot['targetName']).toBe('F4102')
+      expect(currentWireSnapshot(committed)['targetName']).toBe('F4103')
+
+      const undone = undoWorkbenchDoc(committed)
+      expect(undone.cursor).toBe(0)
+      expect(currentWireSnapshot(undone)['targetName']).toBe('F4102')
+      const redone = redoWorkbenchDoc(undone)
+      expect(currentWireSnapshot(redone)['targetName']).toBe('F4103')
+
+      // A redo tail survives a save reply at the same cursor.
+      const withTailSource = undoWorkbenchDoc(second)
+      const withTailSnapshot = currentWireSnapshot(withTailSource)
+      const withTail = applyWorkbenchSaveReply(withTailSource, {
+        snapshot: withTailSnapshot,
+        fingerprint: computeSourceFingerprint(withTailSnapshot),
+        lifecycle: 'reserved',
+        submittedPatches: activeWorkbenchPatches(withTailSource),
+        baseFingerprint: withTailSource.baseFingerprint,
+      })
+      expect(withTail.conflict).toBeUndefined()
+      expect(withTail.patches).toEqual([redoTailBefore])
+      expect(withTail.patches[0]).toBe(redoTailBefore)
+      expect(withTail.cursor).toBe(0)
+      expect(canRedoWorkbenchDoc(withTail)).toBe(true)
+      expect(currentWireSnapshot(redoWorkbenchDoc(withTail))['targetName']).toBe('F4103')
+
+      // Undoing past the submitted prefix freezes the replay base and records the incoming server state.
+      const undoneFirst = undoWorkbenchDoc(first)
+      const undoneView = viewEditableComponentDraft(undoneFirst)
+      if (undoneView.kind !== 'data_request') {
+        throw new Error('Expected data_request view')
+      }
+      const rewritten = editComponentDoc(undoneFirst, { ...undoneView, targetName: 'F4102' })
+      const conflicted = applyWorkbenchSaveReply(rewritten, reply)
+      expect(hasBaselineConflict(conflicted)).toBe(true)
+      expect(conflicted.conflict).toMatchObject({
+        reason: 'save-history-diverged',
+        baseFingerprint: opened.baseFingerprint,
+        serverFingerprint: reply.fingerprint,
+        serverSnapshot: submittedSnapshot,
+      })
+      expect(conflicted.server.snapshot).toEqual(opened.server.snapshot)
+      expect(conflicted.patches).toEqual(rewritten.patches)
+      expect(conflicted.cursor).toBe(rewritten.cursor)
+      expect(rebaseWorkbenchConflict(conflicted)).toBe(conflicted)
+      const reset = resetWorkbenchDraft(conflicted)
+      expect(reset.conflict).toBeUndefined()
+      expect(reset.server.snapshot).toEqual(submittedSnapshot)
+      expect(reset.server.fingerprint).toBe(reply.fingerprint)
+      expect(reset.baseFingerprint).toBe(reply.fingerprint)
+    })
   })
 })

@@ -133,6 +133,7 @@ export type WorkbenchConflictReason =
   | 'draft-baseline-mismatch'
   | 'lifecycle-server-changed'
   | 'patch-replay-failed'
+  | 'save-history-diverged'
 
 export interface WorkbenchConflict {
   readonly baseFingerprint: string
@@ -140,6 +141,8 @@ export interface WorkbenchConflict {
   readonly savedAt?: string | undefined
   readonly reason: WorkbenchConflictReason
   readonly detail?: string | undefined
+  readonly serverSnapshot?: Readonly<Record<string, unknown>> | undefined
+  readonly serverLifecycle?: UdoLifecycleState | undefined
 }
 
 export interface OrchestrationWorkbenchDoc {
@@ -200,6 +203,7 @@ export interface WorkbenchAsyncTicket {
   readonly family: StudioComponentId | undefined
   readonly omwObjectName: string | undefined
   readonly revision: number
+  readonly baseFingerprint?: string | undefined
 }
 
 export interface WorkbenchDocumentIdentity {
@@ -750,29 +754,53 @@ export function setWorkbenchSelection<T extends WorkbenchDoc>(
   return { ...doc, selection } as T
 }
 
+function serverStateAfterConflictReset(doc: WorkbenchDoc): WorkbenchServerState {
+  const incoming = doc.conflict?.serverSnapshot
+  if (incoming === undefined) {
+    return doc.server
+  }
+  const snapshot = cloneRecord(incoming)
+  const name = readOptionalNonEmptyString(snapshot, 'name') ?? doc.server.name
+  const description =
+    readOptionalNonEmptyString(snapshot, 'shortDesc') ??
+    readOptionalNonEmptyString(snapshot, 'description') ??
+    doc.server.description
+  return {
+    ...doc.server,
+    name,
+    description,
+    snapshot,
+    fingerprint: doc.conflict?.serverFingerprint ?? doc.server.fingerprint,
+    lifecycle: doc.conflict?.serverLifecycle ?? doc.server.lifecycle,
+  }
+}
+
 export function resetWorkbenchDraft<T extends WorkbenchDoc>(doc: T): T {
   if (!doc.editable) {
     return doc
   }
+  const server = serverStateAfterConflictReset(doc)
   if (doc.family === 'orchestration') {
     const reset: OrchestrationWorkbenchDoc = {
       ...doc,
+      server,
       patches: [],
       cursor: 0,
       undoStops: [0],
       conflict: undefined,
-      baseFingerprint: doc.server.fingerprint,
+      baseFingerprint: server.fingerprint,
       revision: doc.revision + 1,
     }
     return reconcileOrchestrationSelection(reset) as T
   }
   return {
     ...doc,
+    server,
     patches: [],
     cursor: 0,
     undoStops: [0],
     conflict: undefined,
-    baseFingerprint: doc.server.fingerprint,
+    baseFingerprint: server.fingerprint,
     revision: doc.revision + 1,
   } as T
 }
@@ -785,7 +813,8 @@ export function rebaseWorkbenchConflict<T extends WorkbenchDoc>(doc: T): T {
   if (
     !doc.editable ||
     doc.conflict === undefined ||
-    doc.conflict.reason === 'patch-replay-failed'
+    doc.conflict.reason === 'patch-replay-failed' ||
+    doc.conflict.reason === 'save-history-diverged'
   ) {
     return doc
   }
@@ -842,22 +871,23 @@ export function applyWorkbenchLifecycleUpdate<T extends WorkbenchDoc>(
   } as T
 }
 
-/** Commits a confirmed Save to Studio, adopting the saved snapshot as the new clean baseline. */
-export function commitWorkbenchSave<T extends WorkbenchDoc>(
-  doc: T,
-  committed: {
-    readonly snapshot: Readonly<Record<string, unknown>>
-    readonly fingerprint: string
-    readonly lifecycle: UdoLifecycleState
-  },
-): T {
+interface CommittedSaveState {
+  readonly snapshot: Readonly<Record<string, unknown>>
+  readonly fingerprint: string
+  readonly lifecycle: UdoLifecycleState
+}
+
+function buildCommittedServerState(
+  doc: WorkbenchDoc,
+  committed: CommittedSaveState,
+): WorkbenchServerState {
   const snapshot = cloneRecord(committed.snapshot)
   const name = readOptionalNonEmptyString(snapshot, 'name') ?? doc.server.name
   const description =
     readOptionalNonEmptyString(snapshot, 'shortDesc') ??
     readOptionalNonEmptyString(snapshot, 'description') ??
     doc.server.description
-  const nextServer: WorkbenchServerState = {
+  return {
     ...doc.server,
     name,
     description,
@@ -865,6 +895,83 @@ export function commitWorkbenchSave<T extends WorkbenchDoc>(
     fingerprint: committed.fingerprint,
     lifecycle: committed.lifecycle,
   }
+}
+
+function shiftUndoStopsAfterPrefix(
+  undoStops: readonly number[],
+  offset: number,
+  cursor: number,
+): readonly number[] {
+  const shifted = new Set<number>([0, cursor])
+  for (const stop of undoStops) {
+    if (stop > offset) {
+      shifted.add(stop - offset)
+    }
+  }
+  return [...shifted].sort((a, b) => a - b)
+}
+
+export interface WorkbenchSaveReply extends CommittedSaveState {
+  readonly submittedPatches: readonly WirePatch[]
+  readonly baseFingerprint: string
+}
+
+/**
+ * Applies a confirmed Save reply to the current document. The submitted patch prefix is dropped
+ * only when it is still the identical active prefix through the cursor on the same replay base;
+ * otherwise the original replay base and history stay frozen behind an explicit conflict.
+ */
+export function applyWorkbenchSaveReply<T extends WorkbenchDoc>(
+  doc: T,
+  reply: WorkbenchSaveReply,
+): T {
+  const nextServer = buildCommittedServerState(doc, reply)
+  if (!doc.editable) {
+    return {
+      ...doc,
+      server: nextServer,
+      baseFingerprint: reply.fingerprint,
+      revision: doc.revision + 1,
+    } as T
+  }
+  const prefix = reply.submittedPatches
+  const prefixIntact =
+    doc.baseFingerprint === reply.baseFingerprint &&
+    doc.cursor >= prefix.length &&
+    prefix.every((patch, index) => doc.patches[index] === patch)
+  if (!prefixIntact) {
+    const conflict: WorkbenchConflict = {
+      baseFingerprint: doc.baseFingerprint,
+      serverFingerprint: reply.fingerprint,
+      reason: 'save-history-diverged',
+      serverSnapshot: cloneRecord(reply.snapshot),
+      serverLifecycle: reply.lifecycle,
+    }
+    return { ...doc, conflict, revision: doc.revision + 1 } as T
+  }
+  const patches = doc.patches.slice(prefix.length)
+  const cursor = doc.cursor - prefix.length
+  const next = {
+    ...doc,
+    server: nextServer,
+    patches,
+    cursor,
+    undoStops: shiftUndoStopsAfterPrefix(doc.undoStops, prefix.length, cursor),
+    conflict: undefined,
+    baseFingerprint: reply.fingerprint,
+    revision: doc.revision + 1,
+  } as T
+  return doc.family === 'orchestration'
+    ? (reconcileOrchestrationSelection(next as OrchestrationWorkbenchDoc) as T)
+    : next
+}
+
+/** Commits a confirmed Save to Studio, adopting the saved snapshot as the new clean baseline. */
+export function commitWorkbenchSave<T extends WorkbenchDoc>(
+  doc: T,
+  committed: CommittedSaveState,
+): T {
+  const nextServer = buildCommittedServerState(doc, committed)
   if (!doc.editable) {
     return {
       ...doc,

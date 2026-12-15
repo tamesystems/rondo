@@ -24,7 +24,7 @@ import {
   type EnvComparisonReport,
   type EnvUdoDiffStatus,
 } from './env-compare.ts'
-import { diffWireTrees, parseOrchestrationMetadata } from './graph-ir.ts'
+import { diffWireTrees, parseOrchestrationMetadata, type WirePatch } from './graph-ir.ts'
 import type { StackOrchestrationUsage } from './impact.ts'
 import {
   buildOmwPromotionChecklist,
@@ -43,6 +43,7 @@ import {
 } from './studio-write-client.ts'
 import { formatLifecycleLabel, type UdoDependencyRef } from './udo-catalog.ts'
 import {
+  activeWorkbenchPatches,
   currentWireSnapshot,
   toBaselineLifecycleEnvelope,
   toLifecycleEnvelope,
@@ -66,6 +67,7 @@ export interface LifecycleModalProps {
     action: LifecycleWriteAction,
     ticket: WorkbenchAsyncTicket,
     submittedSnapshot: Readonly<Record<string, unknown>>,
+    submittedPatches: readonly WirePatch[],
   ) => void
   readonly onClose: () => void
 }
@@ -310,6 +312,10 @@ function buildSaveUdoOptions(
   }
 }
 
+function canSubmitLifecycleWrites(canWrite: boolean, doc: WorkbenchDoc): boolean {
+  return canWrite && doc.conflict === undefined
+}
+
 function renderLifecycleActionsTab(options: {
   readonly st: ModalState
   readonly props: LifecycleModalProps
@@ -328,6 +334,7 @@ function renderLifecycleActionsTab(options: {
   const isReadOnlyFamily = !doc.editable
   const envAllowsWrite = props.writeClient.canWriteInEnvironment
   const canWrite = envAllowsWrite && !isReadOnlyFamily
+  const canSubmit = canSubmitLifecycleWrites(canWrite, doc)
   const project = st.omwProject.trim() || undefined
   const saveOpts = buildSaveUdoOptions(st, doc)
   return (
@@ -374,7 +381,7 @@ function renderLifecycleActionsTab(options: {
           <Button
             size="sm"
             variant="secondary"
-            disabled={!canWrite || st.busy}
+            disabled={!canSubmit || st.busy}
             onPress={() =>
               runAction('reserve', () =>
                 props.writeClient.reserveUdo(id.udoType, envelope, project),
@@ -386,7 +393,7 @@ function renderLifecycleActionsTab(options: {
           <Button
             size="sm"
             variant="primary"
-            disabled={!canWrite || st.busy}
+            disabled={!canSubmit || st.busy}
             onPress={() =>
               runAction('save', () =>
                 props.writeClient.saveUdo(id.udoType, envelope, id.udoSubtype, saveOpts),
@@ -398,7 +405,7 @@ function renderLifecycleActionsTab(options: {
           <Button
             size="sm"
             variant="secondary"
-            disabled={!canWrite || st.busy}
+            disabled={!canSubmit || st.busy}
             onPress={() =>
               runAction('unreserve', () =>
                 props.writeClient.unreserveUdo(id.udoType, envelope, project),
@@ -411,7 +418,7 @@ function renderLifecycleActionsTab(options: {
       </div>
 
       {renderAmbiguousReconcileCards(st, onReconcile)}
-      {renderPublishAndSaveAsCards({ st, props, canWrite, runAction, onRender })}
+      {renderPublishAndSaveAsCards({ st, props, canWrite: canSubmit, runAction, onRender })}
       {renderNotesCard({ st, props, canWrite, onLoadNotes, onSaveNote, onDeleteNote, onRender })}
     </div>
   )
@@ -862,8 +869,12 @@ function createLifecycleActionHandlers(
   return {
     runAction: (action: LifecycleWriteAction, task: () => Promise<StudioWriteResult>) => {
       const props = getProps()
+      if (props.doc.conflict !== undefined) {
+        return
+      }
       const ticket = props.captureTicket()
       const submittedSnapshot = currentWireSnapshot(props.doc)
+      const submittedPatches = activeWorkbenchPatches(props.doc)
       st.busy = true
       st.statusBanner = undefined
       st.reconciliation = undefined
@@ -879,7 +890,7 @@ function createLifecycleActionHandlers(
             headline: res.message,
             detail: `Lifecycle: ${formatLifecycleLabel(res.lifecycle)} · Fingerprint: ${res.newFingerprint}`,
           }
-          getProps().onAppliedWrite(res, action, ticket, submittedSnapshot)
+          getProps().onAppliedWrite(res, action, ticket, submittedSnapshot, submittedPatches)
         })
         .catch((caught: unknown) => {
           if (!isCurrent(ticket)) {

@@ -51,6 +51,7 @@ import {
   type OrchestratorGitBundle,
   type StepBranchTarget,
 } from './draft-workspace.ts'
+import type { WirePatch } from './graph-ir.ts'
 import {
   createLocalDebugController,
   createOfflineFailedRuns,
@@ -160,11 +161,11 @@ import {
 import {
   activeWorkbenchPatches,
   applyWorkbenchLifecycleUpdate,
+  applyWorkbenchSaveReply,
   buildWorkbenchGitBundle,
   CANVAS_SELECTION_NONE,
   canRedoWorkbenchDoc,
   canUndoWorkbenchDoc,
-  commitWorkbenchSave,
   currentWireSnapshot,
   diffWorkbenchDocEntries,
   editComponentDoc,
@@ -333,6 +334,7 @@ function captureDocumentTicket(st: StudioWorkbenchState): WorkbenchAsyncTicket {
     family: st.doc?.family,
     omwObjectName: st.doc?.server.omwObjectName,
     revision: st.doc?.revision ?? 0,
+    baseFingerprint: st.doc?.baseFingerprint,
   }
 }
 
@@ -347,10 +349,6 @@ function isDocumentTicketCurrent(st: StudioWorkbenchState, ticket: WorkbenchAsyn
     st.doc?.family === ticket.family &&
     st.doc?.server.omwObjectName === ticket.omwObjectName
   )
-}
-
-function isRevisionTicketCurrent(st: StudioWorkbenchState, ticket: WorkbenchAsyncTicket): boolean {
-  return isDocumentTicketCurrent(st, ticket) && st.doc?.revision === ticket.revision
 }
 
 function commitOrchestrationEdit(
@@ -2921,11 +2919,63 @@ function renderAiArchitectOverlay(
   )
 }
 
+function applySaveReplyToStudio(options: {
+  readonly st: StudioWorkbenchState
+  readonly scope: DraftScope
+  readonly currentDoc: WorkbenchDoc
+  readonly ticket: WorkbenchAsyncTicket
+  readonly submittedSnapshot: Readonly<Record<string, unknown>>
+  readonly submittedPatches: readonly WirePatch[]
+  readonly result: {
+    readonly lifecycle: WorkbenchDoc['server']['lifecycle']
+    readonly newFingerprint: string
+  }
+}): void {
+  const { st, scope, currentDoc, ticket, submittedSnapshot, submittedPatches, result } = options
+  const hadScopedDraft = loadScopedDraft(scope) !== undefined
+  const nextDoc = applyWorkbenchSaveReply(currentDoc, {
+    snapshot: submittedSnapshot,
+    fingerprint: result.newFingerprint,
+    lifecycle: result.lifecycle,
+    submittedPatches,
+    baseFingerprint: ticket.baseFingerprint ?? currentDoc.baseFingerprint,
+  })
+  st.doc = nextDoc
+  if (nextDoc.conflict !== undefined) {
+    st.notice = {
+      tone: 'warning',
+      headline: 'Save completed but your local history changed while it was in flight',
+      detail:
+        'Your local edits were kept against the original baseline; review Diff & Source and reset the draft before saving again.',
+    }
+    return
+  }
+  if (nextDoc.editable && nextDoc.patches.length > 0) {
+    if (hadScopedDraft) {
+      saveScopedDraft({
+        scope,
+        baseFingerprint: nextDoc.baseFingerprint,
+        patches: activeWorkbenchPatches(nextDoc),
+        lifecycle: nextDoc.server.lifecycle,
+      })
+    }
+    st.notice = {
+      tone: 'warning',
+      headline: 'Additional edits were made while Save to Studio was in flight',
+      detail:
+        'Your newer local edits were kept on top of the saved snapshot; review Diff & Source before saving again.',
+    }
+    return
+  }
+  deleteScopedDraft(scope)
+}
+
 function handleLifecycleWriteApplied(options: {
   readonly st: StudioWorkbenchState
   readonly client: StudioReadClient
   readonly ticket: WorkbenchAsyncTicket
   readonly submittedSnapshot: Readonly<Record<string, unknown>>
+  readonly submittedPatches: readonly WirePatch[]
   readonly result: {
     readonly omwObjectName: string
     readonly lifecycle: WorkbenchDoc['server']['lifecycle']
@@ -2934,7 +2984,8 @@ function handleLifecycleWriteApplied(options: {
   readonly action: LifecycleWriteAction
   readonly onRender: () => void
 }): void {
-  const { st, client, ticket, submittedSnapshot, result, action, onRender } = options
+  const { st, client, ticket, submittedSnapshot, submittedPatches, result, action, onRender } =
+    options
   if (!isDocumentTicketCurrent(st, ticket) || !st.doc) {
     return
   }
@@ -2970,26 +3021,14 @@ function handleLifecycleWriteApplied(options: {
     onRender()
     return
   }
-  if (!isRevisionTicketCurrent(st, ticket)) {
-    st.doc = applyWorkbenchLifecycleUpdate(currentDoc, {
-      lifecycle: result.lifecycle,
-      serverFingerprint: result.newFingerprint,
-      serverSnapshot: submittedSnapshot,
-    })
-    st.notice = {
-      tone: 'warning',
-      headline: 'Additional edits were made while Save to Studio was in flight',
-      detail: 'Your newer local edits were kept; review Diff & Source before saving again.',
-    }
-    syncCatalogFamilyAfterNavigation(st, client, currentDoc.family, onRender)
-    onRender()
-    return
-  }
-  deleteScopedDraft(scope)
-  st.doc = commitWorkbenchSave(currentDoc, {
-    snapshot: submittedSnapshot,
-    fingerprint: result.newFingerprint,
-    lifecycle: result.lifecycle,
+  applySaveReplyToStudio({
+    st,
+    scope,
+    currentDoc,
+    ticket,
+    submittedSnapshot,
+    submittedPatches,
+    result,
   })
   syncCatalogFamilyAfterNavigation(st, client, currentDoc.family, onRender)
   onRender()
@@ -3021,12 +3060,13 @@ function renderLifecycleOverlay(options: {
       writeClient={props.studioWriteClient ?? defaultWriteClient}
       captureTicket={() => captureDocumentTicket(st)}
       isDocumentTicketCurrent={(ticket) => isDocumentTicketCurrent(st, ticket)}
-      onAppliedWrite={(result, action, ticket, submittedSnapshot) =>
+      onAppliedWrite={(result, action, ticket, submittedSnapshot, submittedPatches) =>
         handleLifecycleWriteApplied({
           st,
           client,
           ticket,
           submittedSnapshot,
+          submittedPatches,
           result,
           action,
           onRender,
@@ -3380,7 +3420,25 @@ function conflictHeadlineFor(reason: NonNullable<WorkbenchDoc['conflict']>['reas
       return 'Server snapshot changed while your draft was open'
     case 'patch-replay-failed':
       return 'Saved local draft could not be replayed onto the latest server snapshot'
+    case 'save-history-diverged':
+      return 'Save completed but local history changed during the save'
   }
+}
+
+function conflictRequiresExplicitReset(
+  reason: NonNullable<WorkbenchDoc['conflict']>['reason'],
+): boolean {
+  return reason === 'patch-replay-failed' || reason === 'save-history-diverged'
+}
+
+function conflictGuidanceFor(conflict: NonNullable<WorkbenchDoc['conflict']>): string {
+  if (conflict.reason === 'patch-replay-failed') {
+    return `Saved draft baseline ${conflict.baseFingerprint} could not apply onto server snapshot ${conflict.serverFingerprint}${conflict.detail ? ` (${conflict.detail})` : ''}. Reset the draft to inspect the latest server definition.`
+  }
+  if (conflict.reason === 'save-history-diverged') {
+    return `Save completed on the server at snapshot ${conflict.serverFingerprint}, but your local history no longer matched the submitted edits. Your local baseline ${conflict.baseFingerprint} is preserved for review; reset the draft to load the saved server snapshot.`
+  }
+  return `Draft baseline ${conflict.baseFingerprint} differs from server snapshot ${conflict.serverFingerprint}. Review Diff & Source before saving, or reset to the server snapshot.`
 }
 
 function renderBaselineConflictBanner(
@@ -3394,10 +3452,7 @@ function renderBaselineConflictBanner(
   }
   const conflict = doc.conflict
   const scope = buildDraftScopeForUdo(st, client, doc.family, doc.server.omwObjectName)
-  const guidance =
-    conflict.reason === 'patch-replay-failed'
-      ? `Saved draft baseline ${conflict.baseFingerprint} could not apply onto server snapshot ${conflict.serverFingerprint}${conflict.detail ? ` (${conflict.detail})` : ''}. Reset the draft to inspect the latest server definition.`
-      : `Draft baseline ${conflict.baseFingerprint} differs from server snapshot ${conflict.serverFingerprint}. Review Diff & Source before saving, or reset to the server snapshot.`
+  const guidance = conflictGuidanceFor(conflict)
   return (
     <Banner
       tone="warning"
@@ -3405,7 +3460,7 @@ function renderBaselineConflictBanner(
       guidance={guidance}
       action={
         <div mix={headerActions}>
-          {conflict.reason !== 'patch-replay-failed' ? (
+          {!conflictRequiresExplicitReset(conflict.reason) ? (
             <Button
               size="sm"
               variant="secondary"
