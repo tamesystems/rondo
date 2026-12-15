@@ -385,6 +385,7 @@ function createStackSessionSut() {
         },
       }
       const env: StackRuntimeEnv = {
+        effectMode: 'live',
         ownerId: 'frame-model',
         now: () => {
           now += 10

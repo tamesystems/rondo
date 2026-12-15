@@ -82,7 +82,7 @@ describe('Wave 2-Pre (S2.1) & Wave 2.1: PreparedDispatchUnit and frozen checkpoi
 
   it('persists frozen resolvedInputs, mappedPayload, and baselineRows across restart after an uncertain write', async () => {
     const strictStore = createMemoryJournalStore()
-    const baseEnv = createMemoryStackRuntimeEnv('frame-1')
+    const baseEnv = createMemoryStackRuntimeEnv('frame-1', { effectMode: 'live' })
     const env: StackRuntimeEnv = {
       ...baseEnv,
       now: () => 1_700_000_001_000,
@@ -146,7 +146,7 @@ describe('Wave 2-Pre (S2.1) & Wave 2.1: PreparedDispatchUnit and frozen checkpoi
   it('blocks before hitting AIS when checkpoint storage fails', async () => {
     let calls = 0
     const brokenEnv: StackRuntimeEnv = {
-      ...createMemoryStackRuntimeEnv('broken'),
+      ...createMemoryStackRuntimeEnv('broken', { effectMode: 'live' }),
       storage: () => ({
         getItem: () => null,
         setItem: () => {

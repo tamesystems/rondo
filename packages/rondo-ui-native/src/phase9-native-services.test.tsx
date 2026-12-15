@@ -55,6 +55,7 @@ function createMemoryEnv(): StackRuntimeEnv {
     },
   }
   return {
+    effectMode: 'live',
     ownerId: 'native-phase9',
     now: () => 1_700_000_000_000,
     locks: () => undefined,

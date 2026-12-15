@@ -67,7 +67,7 @@ export interface NativeScannerBridge {
 export interface NativeStackRendererProps {
   readonly spec: StackSpec
   readonly enterpriseOne: EnterpriseOne
-  readonly runtimeEnv?: StackRuntimeEnv | undefined
+  readonly runtimeEnv: StackRuntimeEnv
   readonly roles?: readonly string[] | undefined
   /** Optional host-owned operating context (branch/plant, authorized branches, employee entitlements, work center). */
   readonly operatingContext?: HostOperatingContext | undefined

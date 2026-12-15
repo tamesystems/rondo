@@ -12,6 +12,7 @@ import {
   walkActionTree,
   walkBlockTree,
   type ActionButtonSpec,
+  type CanvasDataScenario,
   type FormFieldSpec,
   type LintFinding,
   type StackAction,
@@ -19,6 +20,7 @@ import {
   type StackBlock,
   type StackCard,
   type StackPatch,
+  type StackEffectMode,
   type StackSelection,
   type StackSpec,
 } from '@tamesystems/rondo-stacks'
@@ -789,6 +791,11 @@ export function buildDeleteSelectionPatch(
     }
   }
   return undefined
+}
+
+/** Maps every Studio canvas data preview scenario to its explicit non-live effect mode. */
+export function resolveStudioScenarioEffectMode(scenario: CanvasDataScenario): StackEffectMode {
+  return scenario === 'sandbox' ? 'simulation' : 'design'
 }
 
 export interface PreflightQuickFix {

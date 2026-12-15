@@ -102,7 +102,7 @@ describe('Wave 0 S0.1 — fail-closed journal & canonical StackScopeKey', () => 
   })
 
   it('fails closed on corrupt journal JSON, refuses to overwrite it, and blocks StackSession writes', async () => {
-    const env = createMemoryStackRuntimeEnv('owner-1')
+    const env = createMemoryStackRuntimeEnv('owner-1', { effectMode: 'live' })
     const storage = env.storage()!
     const rawCorrupt = '{broken-json'
     const corruptKey = effectScopeKey('tx-run', 'stack-s01', 'r1')
@@ -150,7 +150,7 @@ describe('Wave 0 S0.1 — fail-closed journal & canonical StackScopeKey', () => 
   })
 
   it('treats malformed current journal run payloads as corrupt rather than silently dropping them', async () => {
-    const env = createMemoryStackRuntimeEnv('owner-2')
+    const env = createMemoryStackRuntimeEnv('owner-2', { effectMode: 'live' })
     const storage = env.storage()!
     const key = effectScopeKey('tx-run', 'stack-s01', 'r1')
     await storage.setItem(
@@ -173,7 +173,7 @@ describe('Wave 0 S0.1 — fail-closed journal & canonical StackScopeKey', () => 
   })
 
   it('never evicts unsettled runs when journal exceeds MAX_JOURNAL_RUNS and serializes concurrent upserts', async () => {
-    const env = createMemoryStackRuntimeEnv('owner-3')
+    const env = createMemoryStackRuntimeEnv('owner-3', { effectMode: 'live' })
     const runs: JournalRunRecord[] = [makeRun('unconfirmed-first', 'paused_unconfirmed')]
     for (let i = 0; i < 60; i += 1) {
       runs.push(makeRun(`queued-${i}`, 'queued'))
@@ -183,7 +183,7 @@ describe('Wave 0 S0.1 — fail-closed journal & canonical StackScopeKey', () => 
     expect(stored.some((r) => r.runId === 'unconfirmed-first')).toBe(true)
     expect(stored.length).toBeLessThanOrEqual(50)
 
-    const env2 = createMemoryStackRuntimeEnv('owner-4')
+    const env2 = createMemoryStackRuntimeEnv('owner-4', { effectMode: 'live' })
     await Promise.all([
       commitJournalRunAsync(makeRun('c1', 'queued', 'stack-c'), env2),
       commitJournalRunAsync(makeRun('c2', 'queued', 'stack-c'), env2),

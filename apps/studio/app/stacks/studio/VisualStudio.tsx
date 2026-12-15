@@ -117,6 +117,7 @@ import {
   collectTableColumnKeys,
   createStarterBlock,
   reconcileSelectionAfterSpecChange,
+  resolveStudioScenarioEffectMode,
   selectionForFinding,
   stepUpSelection,
 } from './studio-helpers.ts'
@@ -1114,7 +1115,7 @@ function renderCanvasStage(opts: CanvasStageOptions): RemixNode {
             <StackRenderer
               spec={spec}
               enterpriseOne={opts.enterpriseOne}
-              effectMode={scenario === 'sandbox' ? 'simulation' : undefined}
+              effectMode={resolveStudioScenarioEffectMode(scenario)}
               viewport={resolveDesignRendererViewport(viewport)}
               editor={{
                 activeCardId: activeCard.id,
@@ -1778,6 +1779,7 @@ function startCanvasDragSession(options: {
       <StackRenderer
         spec={candidate}
         enterpriseOne={options.enterpriseOne}
+        effectMode="design"
         editor={{ activeCardId: options.st.activeCardId, selection: options.st.selection }}
       />
     ),

@@ -6,7 +6,12 @@ import {
   parseOrchestrationMetadata,
   type OrchestrationStepNode,
 } from '@tamesystems/rondo-orchestrator/core'
-import { hasLintErrors, lintStackSpec, StackSession } from '@tamesystems/rondo-stacks'
+import {
+  createMemoryStackRuntimeEnv,
+  hasLintErrors,
+  lintStackSpec,
+  StackSession,
+} from '@tamesystems/rondo-stacks'
 
 import { createOfflineEnterpriseOne } from './dev-mock.ts'
 import { STACK_TEMPLATES } from './templates.ts'
@@ -63,7 +68,10 @@ describe('Studio template & mock JDE contract guard', () => {
         ).toBe(true)
       }
       // Verify templates with auto-loaded reactive resources boot cleanly with zero notice failures.
-      const session = new StackSession(() => {})
+      const session = new StackSession(
+        () => {},
+        createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' }),
+      )
       try {
         session.sync(spec, e1)
         session.startCurrentCard()

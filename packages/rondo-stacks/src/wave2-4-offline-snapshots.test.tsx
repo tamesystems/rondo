@@ -113,7 +113,7 @@ describe('Wave 2.4: Scoped offline read snapshots (cacheOffline) & live freshnes
     expect(keyA1).not.toBe(keyB)
 
     // Truncated replies (`moreRecords: true`) must never be written to the offline snapshot cache.
-    const env = createMemoryStackRuntimeEnv('trunc-test')
+    const env = createMemoryStackRuntimeEnv('trunc-test', { effectMode: 'live' })
     const spec = makeSnapshotSpec()
     const e1: EnterpriseOne = {
       user: { userId: 'OP1', environment: 'JDV920' },
@@ -138,7 +138,7 @@ describe('Wave 2.4: Scoped offline read snapshots (cacheOffline) & live freshnes
     let online = true
     let postCalls = 0
 
-    const baseEnv = createMemoryStackRuntimeEnv('offline-snap')
+    const baseEnv = createMemoryStackRuntimeEnv('offline-snap', { effectMode: 'live' })
     const env: StackRuntimeEnv = { ...baseEnv, now: () => nowMs }
     const spec = makeSnapshotSpec()
 
@@ -207,7 +207,7 @@ describe('Wave 2.4: Scoped offline read snapshots (cacheOffline) & live freshnes
     const container = document.createElement('div')
     document.body.appendChild(container)
     const root = createRoot(container)
-    root.render(<StackRenderer spec={spec} enterpriseOne={e1} runtimeEnv={env} />)
+    root.render(<StackRenderer effectMode="live" spec={spec} enterpriseOne={e1} runtimeEnv={env} />)
     await new Promise((r) => setTimeout(r, 30))
     expect(container.textContent).toContain('as of ')
     expect(container.textContent).toContain('Refresh live data')

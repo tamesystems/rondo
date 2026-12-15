@@ -46,12 +46,12 @@ import {
 } from './scope-key.ts'
 import {
   bulkLedgerTokenKey,
-  defaultStackRuntimeEnv,
   inspectMutationCheckpointSync,
   mutationCheckpointTokenKey,
   readBulkLedgerAsync,
   readMutationCheckpointAsync,
   readWhileBulkIdle,
+  requireStackEffectMode,
   resolveBulkLedgerAsync,
   resolveMutationCheckpointAsync,
   type BulkLedgerRecord,
@@ -668,13 +668,13 @@ export class StackSession {
   #disposed = false
   readonly #host: SessionControllerHost
 
-  constructor(onChange: () => void, runtimeEnv?: StackRuntimeEnv) {
+  constructor(onChange: () => void, runtimeEnv: StackRuntimeEnv) {
     this.#onChange = () => {
       if (!this.#disposed) {
         onChange()
       }
     }
-    this.#env = runtimeEnv ?? defaultStackRuntimeEnv()
+    this.#env = runtimeEnv
     this.#host = this.#createControllerHost()
     this.setTagBridge(this.#env.tagBridge)
     this.#bindSignalBridge()
@@ -1078,6 +1078,7 @@ export class StackSession {
     readonly tagFaults?: readonly TagQualityFault[] | undefined
     readonly allowSnapshotFreshnessStep?: boolean | undefined
   }): boolean {
+    requireStackEffectMode(this.#env)
     if (this.#blockIfReconcilePending(options.label)) {
       this.#transitionPhase({ type: 'REQUIRE_RECONCILE' })
       return false

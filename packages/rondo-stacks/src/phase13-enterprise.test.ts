@@ -125,7 +125,10 @@ describe('Phase 13 — Form Service bindings, Binary Media Objects, UBE polling 
       client: { invoke: vi.fn(), callAISService },
     }
     const spec = createFormServiceSpec()
-    const session = new StackSession(() => undefined, createMemoryStackRuntimeEnv())
+    const session = new StackSession(
+      () => undefined,
+      createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' }),
+    )
     session.sync(spec, e1)
 
     // Success path (confirm modal queued first because mutation has confirmMessage)
@@ -212,7 +215,10 @@ describe('Phase 13 — Form Service bindings, Binary Media Objects, UBE polling 
       user: { userId: 'REC_OP' },
       client: { invoke: vi.fn(), callAISService },
     }
-    const session = new StackSession(() => undefined, createMemoryStackRuntimeEnv())
+    const session = new StackSession(
+      () => undefined,
+      createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' }),
+    )
     session.sync(createFormServiceSpec(), e1)
 
     const uploaded = await session.uploadNativeAttachmentFile('__mo_1', 'GT4311', ['1001'], {

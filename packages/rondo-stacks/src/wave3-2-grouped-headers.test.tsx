@@ -106,9 +106,10 @@ describe('Wave 3.2: Interactive groupBy headers with bound totals and group-scop
     const root = createRoot(container)
     root.render(
       <StackRenderer
+        effectMode="live"
         spec={spec}
         enterpriseOne={e1}
-        runtimeEnv={createMemoryStackRuntimeEnv('groups')}
+        runtimeEnv={createMemoryStackRuntimeEnv('groups', { effectMode: 'live' })}
       />,
     )
     root.flush()

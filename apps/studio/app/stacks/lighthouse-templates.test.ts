@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vite-plus/test'
 
-import { lintStackSpec, parseStackSpec, StackSession } from '@tamesystems/rondo-stacks'
+import {
+  createMemoryStackRuntimeEnv,
+  lintStackSpec,
+  parseStackSpec,
+  StackSession,
+} from '@tamesystems/rondo-stacks'
 
 import { createOfflineEnterpriseOne } from './dev-mock.ts'
 import { STACK_TEMPLATES } from './templates.ts'
@@ -32,7 +37,10 @@ describe('Real-world Business Analyst Lighthouse templates', () => {
     const apSpec = STACK_TEMPLATES.find((t) => t.id === 'ba-ap-voucher-exceptions')!.build(
       new Set(),
     )
-    const apSession = new StackSession(() => {})
+    const apSession = new StackSession(
+      () => {},
+      createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' }),
+    )
     apSession.sync(apSpec, e1)
     apSession.startCurrentCard()
     await new Promise((r) => setTimeout(r, 25))
@@ -41,7 +49,10 @@ describe('Real-world Business Analyst Lighthouse templates', () => {
     expect(vouchers[0]?.['F0411_DOC']).toBe('550112')
 
     const ccSpec = STACK_TEMPLATES.find((t) => t.id === 'ba-cycle-count-approval')!.build(new Set())
-    const ccSession = new StackSession(() => {})
+    const ccSession = new StackSession(
+      () => {},
+      createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' }),
+    )
     ccSession.sync(ccSpec, e1)
     ccSession.startCurrentCard()
     await new Promise((r) => setTimeout(r, 25))

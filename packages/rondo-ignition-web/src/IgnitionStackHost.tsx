@@ -531,6 +531,7 @@ function renderHostStageBody(options: {
       viewport={props.viewport ?? 'hmi'}
       tagBridge={tagBridge}
       gatewayConnected={props.gatewayConnected ?? true}
+      effectMode="live"
       runtimeEnv={runtimeEnv}
       onActivity={(entry) => emitActivityToPerspective(entry, emitEvent)}
       onStateChange={(snap) => onCardId(spec.meta.id, snap.cardId)}

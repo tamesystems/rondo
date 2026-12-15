@@ -66,8 +66,9 @@ describe('StackRenderer', () => {
     const root = createRoot(container)
     root.render(
       <StackRenderer
+        effectMode="live"
         spec={HELD_ORDERS_STACK}
-        runtimeEnv={createMemoryStackRuntimeEnv()}
+        runtimeEnv={createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' })}
         enterpriseOne={{ client, user: { userId: 'BAUSER', environment: 'JDV920' } }}
       />,
     )
@@ -130,6 +131,7 @@ describe('StackRenderer', () => {
     const root = createRoot(container)
     root.render(
       <StackRenderer
+        effectMode="live"
         spec={broken}
         enterpriseOne={{ client, user: { userId: 'BAUSER', environment: 'JDV920' } }}
       />,
@@ -203,6 +205,7 @@ describe('StackRenderer', () => {
     const root = createRoot(container)
     root.render(
       <StackRenderer
+        effectMode="live"
         spec={specWithRequired}
         enterpriseOne={{ client, user: { userId: 'BAUSER', environment: 'JDV920' } }}
       />,
@@ -324,8 +327,9 @@ describe('StackRenderer', () => {
     const root = createRoot(container)
     root.render(
       <StackRenderer
+        effectMode="live"
         spec={spec}
-        runtimeEnv={createMemoryStackRuntimeEnv()}
+        runtimeEnv={createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' })}
         enterpriseOne={{ client, user: { userId: 'BAUSER', environment: 'JDV920' } }}
       />,
     )
@@ -468,9 +472,10 @@ describe('StackRenderer', () => {
     const root = createRoot(container)
     root.render(
       <StackRenderer
+        effectMode="live"
         spec={spec}
         urlSearch="?branch=99"
-        runtimeEnv={createMemoryStackRuntimeEnv()}
+        runtimeEnv={createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' })}
         enterpriseOne={{ client, user: { userId: 'BAUSER', environment: 'JDV920' } }}
       />,
     )
@@ -573,8 +578,9 @@ describe('StackRenderer', () => {
     const root = createRoot(container)
     root.render(
       <StackRenderer
+        effectMode="live"
         spec={spec}
-        runtimeEnv={createMemoryStackRuntimeEnv()}
+        runtimeEnv={createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' })}
         enterpriseOne={{ client, user: { userId: 'BAUSER', environment: 'JDV920' } }}
       />,
     )
@@ -692,7 +698,7 @@ describe('StackRenderer', () => {
       ],
     }
 
-    const runtimeEnv = createMemoryStackRuntimeEnv('bulk-ui-test')
+    const runtimeEnv = createMemoryStackRuntimeEnv('bulk-ui-test', { effectMode: 'live' })
     const enterpriseOne = { client, user: { userId: 'BAUSER', environment: 'JDV920' } }
     const store = createStackMutationJournalStore(runtimeEnv)
     await store.claim({
@@ -726,7 +732,14 @@ describe('StackRenderer', () => {
     const container = document.createElement('div')
     document.body.append(container)
     const root = createRoot(container)
-    root.render(<StackRenderer spec={spec} runtimeEnv={runtimeEnv} enterpriseOne={enterpriseOne} />)
+    root.render(
+      <StackRenderer
+        effectMode="live"
+        spec={spec}
+        runtimeEnv={runtimeEnv}
+        enterpriseOne={enterpriseOne}
+      />,
+    )
     root.flush()
     await flushMicrotasks()
     await flushMicrotasks()
@@ -829,8 +842,9 @@ describe('StackRenderer', () => {
     const root = createRoot(container)
     root.render(
       <StackRenderer
+        effectMode="live"
         spec={spec}
-        runtimeEnv={createMemoryStackRuntimeEnv()}
+        runtimeEnv={createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' })}
         enterpriseOne={{ client, user: { userId: 'BAUSER', environment: 'JDV920' } }}
       />,
     )
@@ -953,8 +967,9 @@ describe('StackRenderer', () => {
     const root = createRoot(container)
     root.render(
       <StackRenderer
+        effectMode="live"
         spec={spec}
-        runtimeEnv={createMemoryStackRuntimeEnv()}
+        runtimeEnv={createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' })}
         enterpriseOne={{ client, user: { userId: 'BAUSER', environment: 'JDV920' } }}
       />,
     )

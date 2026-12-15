@@ -149,7 +149,7 @@ describe('Wave 3.3: $user.branchPlant, host operating context, entitlements, and
   it('enforces meta.requiredEntitlements fail-closed at mutation dispatch', async () => {
     const callMock = vi.fn().mockResolvedValue({ jde__status: 'SUCCESS' })
     const e1 = makeEnterpriseOne(callMock)
-    const env = createMemoryStackRuntimeEnv('entitlement-test')
+    const env = createMemoryStackRuntimeEnv('entitlement-test', { effectMode: 'live' })
     const session = new StackSession(() => {}, env)
     session.setOperatingContext({
       branchPlant: '00030',
@@ -201,7 +201,7 @@ describe('Wave 3.3: $user.branchPlant, host operating context, entitlements, and
       return { jde__status: 'SUCCESS' }
     })
     const e1 = makeEnterpriseOne(callMock)
-    const env = createMemoryStackRuntimeEnv('branch-isolation-test')
+    const env = createMemoryStackRuntimeEnv('branch-isolation-test', { effectMode: 'live' })
     const spec = makeReceivingSpec()
 
     const session = new StackSession(() => {}, env)
@@ -263,10 +263,11 @@ describe('Wave 3.3: $user.branchPlant, host operating context, entitlements, and
     const switched: string[] = []
     const root = createRoot(container)
     const e1 = makeEnterpriseOne()
-    const env = createMemoryStackRuntimeEnv('renderer-op-ctx')
+    const env = createMemoryStackRuntimeEnv('renderer-op-ctx', { effectMode: 'live' })
 
     root.render(
       <StackRenderer
+        effectMode="live"
         spec={makeReceivingSpec()}
         enterpriseOne={e1}
         runtimeEnv={env}

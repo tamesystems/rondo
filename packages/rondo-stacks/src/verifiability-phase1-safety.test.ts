@@ -88,7 +88,10 @@ describe('Verifiability Phase 1 — Boundary Safety Fixes', () => {
         invoke: vi.fn().mockResolvedValue({ foo: 1 }),
       },
     }
-    const session = new StackSession(() => {}, createMemoryStackRuntimeEnv('mut-ev'))
+    const session = new StackSession(
+      () => {},
+      createMemoryStackRuntimeEnv('mut-ev', { effectMode: 'live' }),
+    )
     session.sync(spec, e1)
 
     const outcome = await session.runActions([
@@ -100,7 +103,7 @@ describe('Verifiability Phase 1 — Boundary Safety Fixes', () => {
   })
 
   it('serializes concurrent same-scope fallback claims so two simultaneous dispatches cannot both send', async () => {
-    const env = createMemoryStackRuntimeEnv('fallback-race')
+    const env = createMemoryStackRuntimeEnv('fallback-race', { effectMode: 'live' })
     let sendCount = 0
     let releaseFirstSend: (() => void) | undefined
     const firstSendGate = new Promise<void>((resolve) => {
@@ -771,7 +774,10 @@ describe('Verifiability Phase 1 — Boundary Safety Fixes', () => {
         invoke: vi.fn().mockResolvedValue({ ok: true }),
       },
     }
-    const session = new StackSession(() => {}, createMemoryStackRuntimeEnv('r1-mut'))
+    const session = new StackSession(
+      () => {},
+      createMemoryStackRuntimeEnv('r1-mut', { effectMode: 'live' }),
+    )
     session.sync(spec, e1)
 
     // Bulk dispatcher must stop with unconfirmed recovery notice on `{ ok: true }`
@@ -788,7 +794,10 @@ describe('Verifiability Phase 1 — Boundary Safety Fixes', () => {
     expect(session.snapshot.notice?.status).toBe('unknown')
 
     // Transaction runner must pause as `paused_unconfirmed` on `{ status: 200 }`
-    const txSession = new StackSession(() => {}, createMemoryStackRuntimeEnv('r1-tx'))
+    const txSession = new StackSession(
+      () => {},
+      createMemoryStackRuntimeEnv('r1-tx', { effectMode: 'live' }),
+    )
     txSession.sync(spec, {
       user: { userId: 'OP1', environment: 'JDV920' },
       client: { invoke: vi.fn().mockResolvedValue({ status: 200 }) },
@@ -800,6 +809,7 @@ describe('Verifiability Phase 1 — Boundary Safety Fixes', () => {
   it('R5.1 fails closed on best-effort storage unless host explicitly sets mutationDurability: accept-best-effort', async () => {
     const strictEnv = createMemoryStackRuntimeEnv('strict-best-effort-guard', {
       mutationDurability: 'strict',
+      effectMode: 'live',
     })
     const unit = createPreparedDispatchUnit({
       specId: 'guard-app',
@@ -828,6 +838,7 @@ describe('Verifiability Phase 1 — Boundary Safety Fixes', () => {
 
     const optedInEnv = createMemoryStackRuntimeEnv('opted-in-guard', {
       mutationDurability: 'accept-best-effort',
+      effectMode: 'live',
     })
     const allowed = await dispatchPreparedMutation({
       unit,
@@ -840,7 +851,7 @@ describe('Verifiability Phase 1 — Boundary Safety Fixes', () => {
   })
 
   it('R5.1 enforces durable-effects kernel invariants on createStackMutationJournalStore (clear missing throws, settle overwrites message)', async () => {
-    const env = createMemoryStackRuntimeEnv('kv-kernel-invariants')
+    const env = createMemoryStackRuntimeEnv('kv-kernel-invariants', { effectMode: 'live' })
     const store = createStackMutationJournalStore(env)
     const key = mutationCheckpointScopeKey('inv-app')
 

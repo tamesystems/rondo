@@ -161,6 +161,7 @@ function createMemoryRuntimeEnv(): StackRuntimeEnv {
     },
   }
   return {
+    effectMode: 'live',
     ownerId: 'r9-android-test',
     now: () => Date.now(),
     locks: () => undefined,

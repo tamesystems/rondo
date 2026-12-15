@@ -112,6 +112,7 @@ function makeMemoryEnv(): StackRuntimeEnv {
   let clock = 1_700_000_000_000
   const blobStore = createMemoryBlobStore(() => (clock += 10))
   return {
+    effectMode: 'live',
     ownerId: 'mbt-owner',
     now: () => (clock += 100),
     locks: () => undefined,

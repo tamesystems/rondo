@@ -53,6 +53,7 @@ function createMemoryStorage(): StackStorage {
 
 function createMemoryRuntimeEnv(storage: StackStorage, ownerId = 'device-1'): StackRuntimeEnv {
   return {
+    effectMode: 'live',
     ownerId,
     now: () => Date.now(),
     locks: () => undefined,

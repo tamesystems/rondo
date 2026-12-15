@@ -54,6 +54,7 @@ function makeEnvWithStorage(options?: {
     },
   }
   const env: StackRuntimeEnv = {
+    effectMode: 'live',
     ownerId: 'r5-3-owner',
     now: () => (nowVal += 50),
     locks: () => undefined,
@@ -502,7 +503,7 @@ describe('R5.3: durable-effects convergence across bulk, transactions/forEach, o
       spec: BULK_SPEC,
       script,
       enterpriseOne: e1,
-      env: createMemoryStackRuntimeEnv(),
+      env: createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' }),
       getState: () => ({}),
       setState: () => undefined,
       navigate: () => undefined,

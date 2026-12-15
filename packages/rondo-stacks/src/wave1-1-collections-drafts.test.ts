@@ -163,7 +163,7 @@ describe('Wave 1.1 — keyed collection actions and revisioned durable drafts (m
     }
     expect(parseStackSpec(spec).ok).toBe(true)
 
-    const env = createMemoryStackRuntimeEnv('handheld-1')
+    const env = createMemoryStackRuntimeEnv('handheld-1', { effectMode: 'live' })
     const { client } = createFakeOrchestrationClient(() => ({}))
     const e1A: EnterpriseOne = { user: { userId: 'OP01', environment: 'JDV920' }, client }
     const e1B: EnterpriseOne = { user: { userId: 'OP02', environment: 'JDV920' }, client }

@@ -73,7 +73,10 @@ describe('R9-C tag write recovery UI', () => {
   it('shows tag-specific recovery instructions and never reports the unconfirmed write as success', async () => {
     const journalStore = createMemoryJournalStore({ durability: 'strict' })
     const env = {
-      ...createMemoryStackRuntimeEnv('r9c-ui', { mutationDurability: 'accept-best-effort' }),
+      ...createMemoryStackRuntimeEnv('r9c-ui', {
+        mutationDurability: 'accept-best-effort',
+        effectMode: 'live',
+      }),
       targetIdentity: 'ignition:/data/e1-stacks|default|line-01',
       tagBridge: uncertainBridge,
       journalStore,
@@ -87,7 +90,7 @@ describe('R9-C tag write recovery UI', () => {
     const container = document.createElement('div')
     document.body.appendChild(container)
     const root = createRoot(container)
-    root.render(<StackRenderer spec={spec} enterpriseOne={e1} runtimeEnv={env} />)
+    root.render(<StackRenderer effectMode="live" spec={spec} enterpriseOne={e1} runtimeEnv={env} />)
     root.flush()
     await new Promise((resolve) => setTimeout(resolve, 30))
     root.flush()

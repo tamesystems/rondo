@@ -89,6 +89,7 @@ function createMemoryRuntimeEnv(): StackRuntimeEnv {
     },
   }
   return {
+    effectMode: 'live',
     ownerId: 'android-phase7-test',
     now: () => 1_700_000_000_000,
     locks: () => undefined,

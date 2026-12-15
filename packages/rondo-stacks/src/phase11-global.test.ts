@@ -30,6 +30,7 @@ function createMemoryEnv(
     },
   }
   return {
+    effectMode: 'live',
     ownerId: 'phase11-test',
     now: () => {
       clock += 100

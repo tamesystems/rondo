@@ -74,7 +74,7 @@ function makeE1(): EnterpriseOne {
 describe('R9 item 24 — truthful label print status', () => {
   it('reports transport-only handoff as Sent to printer (not confirmed), never Printed', async () => {
     const env = {
-      ...createMemoryStackRuntimeEnv('r9-print-transport-only'),
+      ...createMemoryStackRuntimeEnv('r9-print-transport-only', { effectMode: 'live' }),
       labelPrinter: {
         printZpl: async () => ({ acknowledged: false }),
       },
@@ -101,7 +101,7 @@ describe('R9 item 24 — truthful label print status', () => {
 
   it('reports Printed only when the printer acknowledged the job', async () => {
     const env = {
-      ...createMemoryStackRuntimeEnv('r9-print-acknowledged'),
+      ...createMemoryStackRuntimeEnv('r9-print-acknowledged', { effectMode: 'live' }),
       labelPrinter: {
         printZpl: async () => ({ acknowledged: true }),
       },
@@ -124,7 +124,7 @@ describe('R9 item 24 — truthful label print status', () => {
 
   it('does not complete a transaction print step without printer acknowledgement', async () => {
     const env = {
-      ...createMemoryStackRuntimeEnv('r9-print-tx-unacknowledged'),
+      ...createMemoryStackRuntimeEnv('r9-print-tx-unacknowledged', { effectMode: 'live' }),
       labelPrinter: {
         printZpl: async () => ({ acknowledged: false }),
       },
@@ -141,7 +141,7 @@ describe('R9 item 24 — truthful label print status', () => {
 
   it('completes a transaction print step when the printer acknowledged the job', async () => {
     const env = {
-      ...createMemoryStackRuntimeEnv('r9-print-tx-acknowledged'),
+      ...createMemoryStackRuntimeEnv('r9-print-tx-acknowledged', { effectMode: 'live' }),
       labelPrinter: {
         printZpl: async () => ({ acknowledged: true }),
       },

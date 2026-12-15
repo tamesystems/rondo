@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import {
   classifyScannedBarcode,
+  createMemoryStackRuntimeEnv,
   evaluateScanSubmission,
   lintStackSpec,
   resolveStackTargets,
@@ -258,7 +259,10 @@ describe('Phase 3 handheld barcode scan and target-aware linting', () => {
     const invoke = vi.fn(async () => ({
       rows: [{ LOCN: 'C03', LOTN: 'L-300', PQOH: 12, STAT: 'OK' }],
     }))
-    const session = new StackSession(() => {})
+    const session = new StackSession(
+      () => {},
+      createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' }),
+    )
     session.sync(spec, { user: { userId: 'OP1' }, client: { invoke } })
 
     const form = spec.cards[0]!.blocks[0]!
@@ -304,6 +308,7 @@ describe('StackRenderer handheld viewport rendering', () => {
     let latestState: Readonly<Record<string, unknown>> = {}
     root.render(
       <StackRenderer
+        effectMode="live"
         spec={spec}
         enterpriseOne={e1}
         viewport="handheld"

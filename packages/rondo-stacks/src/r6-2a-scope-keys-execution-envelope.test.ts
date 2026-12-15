@@ -31,7 +31,10 @@ function createStrictEnv(options?: {
 }) {
   const journalStore = options?.journalStore ?? createMemoryJournalStore({ durability: 'strict' })
   const backing = new Map<string, string>()
-  const base = createMemoryStackRuntimeEnv('r6-2a', { mutationDurability: 'strict' })
+  const base = createMemoryStackRuntimeEnv('r6-2a', {
+    mutationDurability: 'strict',
+    effectMode: 'live',
+  })
   const env: StackRuntimeEnv = {
     ...base,
     journalStore,

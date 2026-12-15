@@ -176,7 +176,7 @@ describe('Ignition Perspective Phase I-1: PLC tag contract, quality gate & linte
       calls += 1
     })
     const session = new StackSession(() => {}, {
-      ...defaultStackRuntimeEnv(),
+      ...defaultStackRuntimeEnv(undefined, 'live'),
       mutationDurability: 'accept-best-effort',
       tagBridge: bridge,
     })
@@ -291,6 +291,7 @@ describe('Ignition Perspective Phase I-1: PLC tag contract, quality gate & linte
     const root = createRoot(container)
     root.render(
       <StackRenderer
+        effectMode="live"
         spec={spec}
         enterpriseOne={e1}
         viewport="hmi"

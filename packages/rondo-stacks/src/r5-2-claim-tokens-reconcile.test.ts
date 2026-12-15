@@ -87,6 +87,7 @@ function createFrozenEnv(options?: {
     },
   }
   const env: StackRuntimeEnv = {
+    effectMode: 'live',
     ownerId: 'r5-2-owner',
     now: () => 1_750_000_000_000,
     locks: () => undefined,
@@ -333,7 +334,10 @@ describe('R5.2: immutable claim tokens, active-ownership reconcile guard, and li
       },
     }
 
-    const session = new StackSession(() => {}, createMemoryStackRuntimeEnv('capture-inputs'))
+    const session = new StackSession(
+      () => {},
+      createMemoryStackRuntimeEnv('capture-inputs', { effectMode: 'live' }),
+    )
     session.sync(spec, e1)
     session.startCurrentCard()
 
@@ -395,7 +399,7 @@ describe('R5.2: immutable claim tokens, active-ownership reconcile guard, and li
       },
     }
 
-    const env = createMemoryStackRuntimeEnv('branch-script-test')
+    const env = createMemoryStackRuntimeEnv('branch-script-test', { effectMode: 'live' })
     const session = new StackSession(() => {}, env)
     session.setOperatingContext({
       branchPlant: '00030',

@@ -1,4 +1,4 @@
-import type { StackEffectMode } from './bulk-recovery.ts'
+import { requireStackEffectMode, type StackEffectMode } from './bulk-recovery.ts'
 import { compileLabelPrintIntent, executeIntent } from './durable-write-capability.ts'
 import { evaluateExpr, evaluateText } from './eval.ts'
 import { clampLabelCopies, renderZplLabel } from './label-print.ts'
@@ -27,9 +27,12 @@ function restrictedModeLabel(mode: StackEffectMode): string {
   return mode === 'live' ? 'Live' : RESTRICTED_MODE_LABELS[mode]
 }
 
-function refuseRestrictedPrint(host: SessionControllerHost, label: string): boolean {
-  const mode = host.env.effectMode
-  if (mode === undefined || mode === 'live') {
+function refuseRestrictedPrint(
+  host: SessionControllerHost,
+  label: string,
+  mode: StackEffectMode,
+): boolean {
+  if (mode === 'live') {
     return false
   }
   host.setNotice({
@@ -142,6 +145,7 @@ async function runSessionPrintZpl(
   action: PrintLabelAction,
   item?: Record<string, unknown>,
 ): Promise<boolean> {
+  const mode = requireStackEffectMode(host.env)
   const { copies, endpoint, zpl, copyWord } = resolvePrintRequest(action, host, item)
   const printer = host.env.labelPrinter
   if (printer === undefined) {
@@ -154,7 +158,7 @@ async function runSessionPrintZpl(
     host.notify()
     return true
   }
-  if (refuseRestrictedPrint(host, action.label)) {
+  if (refuseRestrictedPrint(host, action.label, mode)) {
     return false
   }
   await host.awaitHydration()
@@ -242,10 +246,11 @@ export async function runSessionPrintLabel(
   action: PrintLabelAction,
   item?: Record<string, unknown>,
 ): Promise<boolean> {
+  const mode = requireStackEffectMode(host.env)
   if (action.format === 'zpl') {
     return runSessionPrintZpl(host, action, item)
   }
-  if (refuseRestrictedPrint(host, action.label)) {
+  if (refuseRestrictedPrint(host, action.label, mode)) {
     return false
   }
   const bindingKey = action.binding?.trim() ?? ''

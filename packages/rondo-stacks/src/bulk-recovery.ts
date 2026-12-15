@@ -7,6 +7,7 @@ import {
   type JournalStore,
   type KeyValueMutationOptions,
 } from '@tamesystems/durable-effects'
+import { JdeConfigurationError } from '@tamesystems/jde-wire'
 import { describeError } from '@tamesystems/rondo-host'
 
 import type { StackBlobStore } from './blob-store.ts'
@@ -116,10 +117,10 @@ export interface StackRuntimeEnv {
    */
   readonly targetIdentity?: string | undefined
   /**
-   * Optional execution mode. Restricted modes (`preview`, `simulation`, `design`, `read-only`,
-   * `demo`) refuse physical effects such as label printing with zero transport calls.
+   * Required execution mode (R10.2/R10.3). Restricted modes (`preview`, `simulation`, `design`,
+   * `read-only`, `demo`) refuse physical effects such as label printing with zero transport calls.
    */
-  readonly effectMode?: StackEffectMode | undefined
+  readonly effectMode: StackEffectMode
 }
 
 export interface BulkLedgerRecord {
@@ -222,10 +223,40 @@ function browserSessionStorage(): StackStorage | undefined {
   }
 }
 
+const STACK_EFFECT_MODES: readonly StackEffectMode[] = [
+  'live',
+  'preview',
+  'simulation',
+  'design',
+  'read-only',
+  'demo',
+]
+
+function isStackEffectMode(value: unknown): value is StackEffectMode {
+  return typeof value === 'string' && (STACK_EFFECT_MODES as readonly string[]).includes(value)
+}
+
+/**
+ * Requires an explicit, valid `StackRuntimeEnv.effectMode` before dispatching any effect (R10.2/R10.3).
+ * Throws a typed `JdeConfigurationError` rather than silently defaulting to live.
+ */
+export function requireStackEffectMode(env: StackRuntimeEnv): StackEffectMode {
+  const mode: unknown = env.effectMode
+  if (!isStackEffectMode(mode)) {
+    throw new JdeConfigurationError(
+      'StackRuntimeEnv.effectMode is required and must be "live", "preview", "simulation", "design", "read-only", or "demo"; refusing effects from an unconfigured host runtime environment.',
+    )
+  }
+  return mode
+}
+
 /** Creates an in-memory `StackRuntimeEnv` with durable-compatible key/value storage for tests or headless runs. */
 export function createMemoryStackRuntimeEnv(
-  ownerId?: string,
-  options?: { readonly mutationDurability?: StackMutationDurabilityPolicy | undefined },
+  ownerId: string | undefined,
+  options: {
+    readonly mutationDurability?: StackMutationDurabilityPolicy | undefined
+    readonly effectMode: StackEffectMode
+  },
 ): StackRuntimeEnv {
   nextOwnerSeq += 1
   const data = new Map<string, string>()
@@ -244,14 +275,18 @@ export function createMemoryStackRuntimeEnv(
     now: () => Date.now(),
     locks: () => undefined,
     storage: () => storage,
-    mutationDurability: options?.mutationDurability ?? 'accept-best-effort',
+    mutationDurability: options.mutationDurability ?? 'accept-best-effort',
+    effectMode: options.effectMode,
     setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
     clearTimeout: (handle) => globalThis.clearTimeout(handle),
   }
 }
 
-/** Creates a browser-backed runtime environment with a distinct frame owner ID. */
-export function defaultStackRuntimeEnv(ownerId?: string): StackRuntimeEnv {
+/** Creates a browser-backed runtime environment with a distinct frame owner ID and explicit effect mode. */
+export function defaultStackRuntimeEnv(
+  ownerId: string | undefined,
+  effectMode: StackEffectMode,
+): StackRuntimeEnv {
   nextOwnerSeq += 1
   const journalStore = createBrowserJournalStore()
   return {
@@ -260,12 +295,13 @@ export function defaultStackRuntimeEnv(ownerId?: string): StackRuntimeEnv {
     locks: browserLockManager,
     storage: browserSessionStorage,
     ...(journalStore !== undefined ? { journalStore } : {}),
+    effectMode,
     setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
     clearTimeout: (handle) => globalThis.clearTimeout(handle),
   }
 }
 
-const DEFAULT_ENV = defaultStackRuntimeEnv('default')
+const DEFAULT_ENV = defaultStackRuntimeEnv('default', 'read-only')
 
 function requestLock<T>(
   lockName: string,

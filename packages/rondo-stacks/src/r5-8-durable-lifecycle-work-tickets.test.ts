@@ -51,6 +51,7 @@ function createSplitDomainEnv(options?: {
     keys: () => Array.from(sessionMap.keys()),
   }
   const env: StackRuntimeEnv = {
+    effectMode: 'live',
     ownerId: 'r5-8-frame',
     now: () => {
       clock += 100

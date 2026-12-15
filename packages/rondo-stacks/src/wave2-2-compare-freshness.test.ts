@@ -83,7 +83,10 @@ describe('Wave 2.2: Unified compare primitive (freshness guard + bounded read-ba
       },
     }
 
-    const session = new StackSession(() => {}, createMemoryStackRuntimeEnv('freshness'))
+    const session = new StackSession(
+      () => {},
+      createMemoryStackRuntimeEnv('freshness', { effectMode: 'live' }),
+    )
     session.sync(spec, e1)
     session.startCurrentCard()
 
@@ -181,7 +184,10 @@ describe('Wave 2.2: Unified compare primitive (freshness guard + bounded read-ba
       },
     }
 
-    const session = new StackSession(() => {}, createMemoryStackRuntimeEnv('reconcile'))
+    const session = new StackSession(
+      () => {},
+      createMemoryStackRuntimeEnv('reconcile', { effectMode: 'live' }),
+    )
     session.sync(spec, e1)
     session.startCurrentCard()
 

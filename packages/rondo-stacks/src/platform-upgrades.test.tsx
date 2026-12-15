@@ -55,6 +55,7 @@ function createMemoryEnv(ownerId = 'frame-1'): {
     },
   }
   const env: StackRuntimeEnv = {
+    effectMode: 'live',
     ownerId,
     now: () => 1_700_000_000_000,
     locks: () => undefined,
@@ -557,7 +558,7 @@ describe('Core platform upgrades: session lifecycle (onChange, validations, guar
       spec,
       script: spec.scripts!.runAll!,
       enterpriseOne,
-      env: createMemoryStackRuntimeEnv(),
+      env: createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' }),
       getState: () => ({}),
       setState: () => {},
       navigate: () => {},
@@ -663,7 +664,7 @@ describe('Core platform upgrades: UI blocks (chart, multi-row buttons, editable 
     const host = document.createElement('div')
     document.body.append(host)
     const root = createRoot(host)
-    root.render(<StackRenderer spec={spec} enterpriseOne={enterpriseOne} />)
+    root.render(<StackRenderer effectMode="live" spec={spec} enterpriseOne={enterpriseOne} />)
     await flushUi()
 
     // Bar chart rendered both groups
@@ -779,7 +780,9 @@ describe('Core platform upgrades: UI blocks (chart, multi-row buttons, editable 
     const host = document.createElement('div')
     document.body.append(host)
     const root = createRoot(host)
-    root.render(<StackRenderer spec={patched.spec} enterpriseOne={enterpriseOne} />)
+    root.render(
+      <StackRenderer effectMode="live" spec={patched.spec} enterpriseOne={enterpriseOne} />,
+    )
     await flushUi()
 
     expect(host.textContent).toContain('Order Summary')

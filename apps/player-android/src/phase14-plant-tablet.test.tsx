@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vite-plus/test'
 
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
 import { createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
-import type { StackSpec } from '@tamesystems/rondo-stacks/core'
+import { createMemoryStackRuntimeEnv, type StackSpec } from '@tamesystems/rondo-stacks/core'
 import { NativeStackRenderer, NativeThemeProvider } from '@tamesystems/rondo-ui-native'
 
 import { AndroidPlayerApp } from './App.tsx'
@@ -163,6 +163,7 @@ describe('Phase 14 — Signature/GPS fields, keypad/TTS picking, tablet block pa
                 return () => undefined
               },
             }}
+            runtimeEnv={createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' })}
             spec={spec}
           />
         </NativeThemeProvider>,

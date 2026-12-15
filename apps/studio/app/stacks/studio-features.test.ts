@@ -27,6 +27,7 @@ import {
   explainJdeCallFailure,
   extractRolesFromF95921Reply,
   filterRowsByQbe,
+  createMemoryStackRuntimeEnv,
   formatCellValue,
   formatJdeJulianDate,
   formatRelativeDate,
@@ -937,7 +938,10 @@ describe('World-class JD Edwards Page Builder capabilities', () => {
   it('tracks editable grid baselines and modified row indices and restores them with revertTableEdits', () => {
     const multiTpl = STACK_TEMPLATES.find((t) => t.id === 'multi-line-entry')!
     const spec = multiTpl.build(new Set())
-    const session = new StackSession(() => {})
+    const session = new StackSession(
+      () => {},
+      createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' }),
+    )
     const { client } = createFakeOrchestrationClient(() => ({}))
     const e1: EnterpriseOne = {
       user: { userId: 'TEST' },
@@ -1081,7 +1085,10 @@ describe('World-class JD Edwards Page Builder capabilities', () => {
 
     const multiTpl = STACK_TEMPLATES.find((t) => t.id === 'multi-line-entry')!
     const spec = multiTpl.build(new Set())
-    const session = new StackSession(() => {})
+    const session = new StackSession(
+      () => {},
+      createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' }),
+    )
     const { client } = createFakeOrchestrationClient(() => ({}))
     session.sync(spec, { user: { userId: 'TEST' }, client })
 
@@ -1225,7 +1232,10 @@ describe('World-class JD Edwards Page Builder capabilities', () => {
       invoked += 1
       return { jde__status: 'SUCCESS' }
     })
-    const session = new StackSession(() => {})
+    const session = new StackSession(
+      () => {},
+      createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' }),
+    )
     session.sync(uploadSpec, { user: { userId: 'TEST' }, client })
     const table = uploadSpec.cards[0]!.blocks.find((b) => b.kind === 'table')!
     if (table.kind !== 'table' || !table.bulkAction) {

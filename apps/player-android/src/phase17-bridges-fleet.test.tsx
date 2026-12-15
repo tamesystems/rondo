@@ -294,7 +294,7 @@ describe('Phase 17 — Native Device Bridges, Canvas Signature, UBE PDF, Alerts 
         <NativeStackRenderer
           enterpriseOne={e1}
           onSharePdf={onSharePdf}
-          runtimeEnv={createMemoryStackRuntimeEnv()}
+          runtimeEnv={createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' })}
           spec={UBE_STACK}
         />
       </NativeThemeProvider>,

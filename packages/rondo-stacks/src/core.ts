@@ -252,6 +252,7 @@ export {
   readMutationCheckpoint,
   readMutationCheckpointAsync,
   readWhileBulkIdle,
+  requireStackEffectMode,
   resolveBulkLedgerAsync,
   resolveMutationCheckpointAsync,
   type BlockingJournalStatus,

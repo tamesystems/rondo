@@ -96,7 +96,7 @@ describe('Rewrite #2: Unified Guarded Mutation Transaction Engine & XState v6 FS
 
     const store = new Map<string, string>()
     const session = new StackSession(() => {}, {
-      ...defaultStackRuntimeEnv(),
+      ...defaultStackRuntimeEnv(undefined, 'live'),
       mutationDurability: 'accept-best-effort',
       storage: () => ({
         getItem: (k) => store.get(k) ?? null,

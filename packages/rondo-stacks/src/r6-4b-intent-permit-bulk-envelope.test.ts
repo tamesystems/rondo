@@ -47,7 +47,7 @@ function makeStrictEnv(targetIdentity?: string): {
 } {
   const store = createMemoryJournalStore({ durability: 'strict' })
   const backing = new Map<string, string>()
-  const base = createMemoryStackRuntimeEnv()
+  const base = createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' })
   return {
     store,
     backing,

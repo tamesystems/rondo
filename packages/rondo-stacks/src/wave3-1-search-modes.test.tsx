@@ -116,9 +116,10 @@ describe('Wave 3.1: Multi-mode lookup searchModes (web Redwood & lint)', () => {
     const root = createRoot(container)
     root.render(
       <StackRenderer
+        effectMode="live"
         spec={spec}
         enterpriseOne={e1}
-        runtimeEnv={createMemoryStackRuntimeEnv('search-modes')}
+        runtimeEnv={createMemoryStackRuntimeEnv('search-modes', { effectMode: 'live' })}
       />,
     )
     root.flush()

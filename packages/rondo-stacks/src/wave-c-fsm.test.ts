@@ -17,6 +17,7 @@ import { StackSession } from './stack-session.ts'
 function createMemEnv(): StackRuntimeEnv {
   const data = new Map<string, string>()
   return {
+    effectMode: 'live',
     ownerId: 'wave-c-frame',
     now: () => 1_770_000_000_000,
     locks: () => undefined,

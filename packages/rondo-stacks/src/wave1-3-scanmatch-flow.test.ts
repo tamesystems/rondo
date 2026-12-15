@@ -109,7 +109,10 @@ describe('Wave 1.3 — scanMatch and conditional action flow (if, assert, confir
 
     const { client } = createFakeOrchestrationClient(() => ({}))
     const e1: EnterpriseOne = { user: { userId: 'OP1', environment: 'JDV920' }, client }
-    const session = new StackSession(() => {}, createMemoryStackRuntimeEnv())
+    const session = new StackSession(
+      () => {},
+      createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' }),
+    )
     session.sync(spec, e1)
 
     // Run scanMatch -> if -> collection upsert -> feedback -> focusField (switches split slot to right!)
@@ -204,7 +207,10 @@ describe('Wave 1.3 — scanMatch and conditional action flow (if, assert, confir
       cards: [{ id: 'main', title: 'Main', blocks: [] }],
     }
 
-    const session = new StackSession(() => {}, createMemoryStackRuntimeEnv())
+    const session = new StackSession(
+      () => {},
+      createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' }),
+    )
     session.sync(spec, e1)
 
     // Known failure -> onFailure runs
@@ -251,7 +257,10 @@ describe('Wave 1.3 — scanMatch and conditional action flow (if, assert, confir
       initialCard: 'main',
       cards: [{ id: 'main', title: 'Main', blocks: [] }],
     }
-    const session = new StackSession(() => {}, createMemoryStackRuntimeEnv())
+    const session = new StackSession(
+      () => {},
+      createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' }),
+    )
     session.sync(spec, e1)
 
     const scanAction = (barcode: string) =>
@@ -309,7 +318,10 @@ describe('Wave 1.3 — scanMatch and conditional action flow (if, assert, confir
       initialCard: 'main',
       cards: [{ id: 'main', title: 'Main', blocks: [] }],
     }
-    const session = new StackSession(() => {}, createMemoryStackRuntimeEnv())
+    const session = new StackSession(
+      () => {},
+      createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' }),
+    )
     session.sync(spec, e1)
 
     const scanAction = (barcode: string) =>

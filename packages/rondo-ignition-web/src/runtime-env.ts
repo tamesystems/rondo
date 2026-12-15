@@ -990,7 +990,7 @@ function createGatewayLockManager(options: {
  * Perspective OPC-UA `StackTagBridge`.
  */
 export function createIgnitionRuntimeEnv(options: IgnitionRuntimeEnvOptions): IgnitionRuntimeEnv {
-  const base = defaultStackRuntimeEnv(`ign-${createClientNonce()}`)
+  const base = defaultStackRuntimeEnv(`ign-${createClientNonce()}`, 'live')
   const basePath = normalizePath(options.basePath)
   const connectionProfile = options.connectionProfile?.trim() || 'default'
   const targetIdentity = `ignition:${basePath}|${connectionProfile}|${options.stationKey}`

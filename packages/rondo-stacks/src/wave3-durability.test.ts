@@ -58,6 +58,7 @@ function makeEnv(
   journalStore?: StackRuntimeEnv['journalStore'],
 ): StackRuntimeEnv {
   return {
+    effectMode: 'live',
     ownerId: 'wave3-frame',
     now: () => 1_750_000_000_000,
     locks: () => undefined,

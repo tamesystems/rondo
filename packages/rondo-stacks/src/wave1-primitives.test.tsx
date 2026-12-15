@@ -14,6 +14,7 @@ import {
 } from '@tamesystems/rondo-host'
 
 import {
+  createMemoryStackRuntimeEnv,
   lintStackSpec,
   parseStackSpec,
   StackRenderer,
@@ -180,7 +181,10 @@ describe('Phase 20 Wave 1 — Reactive resources, live CafeOne signals, and inli
       },
     }
 
-    const session = new StackSession(() => {})
+    const session = new StackSession(
+      () => {},
+      createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' }),
+    )
     session.sync(spec, e1)
     session.startCurrentCard()
     expect(seenCompanies).toEqual(['00001'])
@@ -270,7 +274,7 @@ describe('Phase 20 Wave 1 — Reactive resources, live CafeOne signals, and inli
     const container = document.createElement('div')
     document.body.append(container)
     const root = createRoot(container)
-    root.render(<StackRenderer spec={spec} enterpriseOne={e1} />)
+    root.render(<StackRenderer effectMode="live" spec={spec} enterpriseOne={e1} />)
     await flushUi(40)
 
     // Auto-loaded without clicking "Load attachments"

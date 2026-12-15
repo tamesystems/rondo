@@ -43,6 +43,7 @@ function createTestRuntimeEnv(withJournalStore = false): {
     },
   }
   const env: StackRuntimeEnv = {
+    effectMode: 'live',
     ownerId: 'wave-b-frame',
     now: () => 1_770_000_000_000,
     locks: () => undefined,

@@ -4,6 +4,7 @@ import {
   applyJargonLabelsToColumns,
   bulkLedgerTokenOf,
   classifyJdeOutcome,
+  createMemoryStackRuntimeEnv,
   createStarterStack,
   defaultStackRuntimeEnv,
   deleteSavedQuery,
@@ -424,7 +425,10 @@ describe('StackSpec validation, linter, and starter generator', () => {
       ],
     }
 
-    const session = new StackSession(() => {})
+    const session = new StackSession(
+      () => {},
+      createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' }),
+    )
     const emails: unknown[] = []
     const invites: unknown[] = []
     const e1 = {
@@ -600,7 +604,7 @@ describe('platform-neutral Phase 1 adapters (async storage, saved queries, file 
   it('awaits durable async mutation checkpoints before dispatching and recovers on next session', async () => {
     const { log, storage } = createAsyncMemoryStorage()
     const env: StackRuntimeEnv = {
-      ...defaultStackRuntimeEnv('android-handheld'),
+      ...defaultStackRuntimeEnv('android-handheld', 'live'),
       storage: () => storage,
       locks: () => undefined,
       mutationDurability: 'accept-best-effort',
@@ -650,7 +654,7 @@ describe('platform-neutral Phase 1 adapters (async storage, saved queries, file 
   it('persists and recovers bulk ledgers over async storage', async () => {
     const { storage } = createAsyncMemoryStorage()
     const env: StackRuntimeEnv = {
-      ...defaultStackRuntimeEnv('android-bulk'),
+      ...defaultStackRuntimeEnv('android-bulk', 'live'),
       storage: () => storage,
       locks: () => undefined,
       mutationDurability: 'accept-best-effort',

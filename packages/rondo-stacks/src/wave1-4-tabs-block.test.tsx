@@ -162,7 +162,12 @@ describe('Wave 1.4 — in-card tabs container block with live countExpr badges',
     document.body.appendChild(host)
     const root = createRoot(host)
     root.render(
-      <StackRenderer spec={spec} enterpriseOne={e1} runtimeEnv={createMemoryStackRuntimeEnv()} />,
+      <StackRenderer
+        effectMode="live"
+        spec={spec}
+        enterpriseOne={e1}
+        runtimeEnv={createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' })}
+      />,
     )
     root.flush()
     await new Promise((r) => setTimeout(r, 15))
@@ -185,7 +190,10 @@ describe('Wave 1.4 — in-card tabs container block with live countExpr badges',
     expect(host.querySelector('[role="tabpanel"]')?.textContent).toContain('Scan Staged')
 
     // Also verify StackSession.setActiveTab does NOT clear fieldErrors or notice
-    const session = new StackSession(() => {}, createMemoryStackRuntimeEnv())
+    const session = new StackSession(
+      () => {},
+      createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' }),
+    )
     session.sync(spec, e1)
     const tabsBlock = spec.cards[0]!.blocks[0]!
     if (tabsBlock.kind === 'tabs') {

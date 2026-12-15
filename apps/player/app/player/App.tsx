@@ -589,6 +589,7 @@ function renderPlayerBody(options: {
         <StackRenderer
           spec={applyPersonalizeOverlay(activeSpec, options.personalizeOverlay)}
           enterpriseOne={e1}
+          effectMode="live"
           operatingContext={options.operatingContext}
           onSwitchBranchPlant={options.onSwitchBranchPlant}
         />
@@ -789,6 +790,7 @@ function renderEmbeddedPlayer(
       <StackRenderer
         spec={spec}
         enterpriseOne={e1}
+        effectMode="live"
         operatingContext={operatingContext}
         onSwitchBranchPlant={onSwitchBranchPlant}
       />

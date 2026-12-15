@@ -9,6 +9,7 @@ import {
   parseLocationValue,
 } from './geo.ts'
 import { parseGs1Barcode } from './scan.ts'
+import { createMemoryStackRuntimeEnv } from './bulk-recovery.ts'
 import type { FormFieldSpec, StackSpec } from './spec.ts'
 import { StackSession } from './stack-session.ts'
 
@@ -57,7 +58,10 @@ describe('Phase 14 — GS1-128 composite barcode parser & GPS/geofence utilities
       ],
     }
     const e1: EnterpriseOne = { user: { userId: 'WH1' }, client: { invoke: vi.fn() } }
-    const session = new StackSession(() => undefined)
+    const session = new StackSession(
+      () => undefined,
+      createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' }),
+    )
     session.sync(spec, e1)
 
     await session.submitScan(scanField, '(01)00881234567891(10)BATCH99(17)270615(37)48')

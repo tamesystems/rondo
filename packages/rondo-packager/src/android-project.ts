@@ -170,6 +170,7 @@ export async function openStandaloneRuntimeEnv(): Promise<StackRuntimeEnv> {
     now: () => Date.now(),
     setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
     clearTimeout: (handle) => globalThis.clearTimeout(handle),
+    effectMode: 'live',
   }
 }
 `

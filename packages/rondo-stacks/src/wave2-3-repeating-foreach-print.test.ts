@@ -123,7 +123,10 @@ describe('Wave 2.3: Repeating byte caps, bounded forEach with parent container I
       },
     }
 
-    const session = new StackSession(() => {}, createMemoryStackRuntimeEnv('caps'))
+    const session = new StackSession(
+      () => {},
+      createMemoryStackRuntimeEnv('caps', { effectMode: 'live' }),
+    )
     session.sync(spec, e1)
     session.startCurrentCard()
 
@@ -185,7 +188,7 @@ describe('Wave 2.3: Repeating byte caps, bounded forEach with parent container I
 
     const spec = createPickPackSpec()
 
-    const baseEnv = createMemoryStackRuntimeEnv('pickpack')
+    const baseEnv = createMemoryStackRuntimeEnv('pickpack', { effectMode: 'live' })
     const env: StackRuntimeEnv = {
       ...baseEnv,
       labelPrinter: {
@@ -320,7 +323,10 @@ describe('Wave 2.3: Repeating byte caps, bounded forEach with parent container I
       },
     }
 
-    const session = new StackSession(() => {}, createMemoryStackRuntimeEnv('tx-fresh'))
+    const session = new StackSession(
+      () => {},
+      createMemoryStackRuntimeEnv('tx-fresh', { effectMode: 'live' }),
+    )
     session.sync(spec, e1)
     session.startCurrentCard()
 
@@ -349,7 +355,10 @@ describe('Wave 2.3: Repeating byte caps, bounded forEach with parent container I
         },
       },
     }
-    const session = new StackSession(() => {}, createMemoryStackRuntimeEnv('tx-blank-key'))
+    const session = new StackSession(
+      () => {},
+      createMemoryStackRuntimeEnv('tx-blank-key', { effectMode: 'live' }),
+    )
     session.sync(badSpec, e1)
     session.startCurrentCard()
 

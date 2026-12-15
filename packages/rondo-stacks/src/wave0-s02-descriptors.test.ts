@@ -216,7 +216,7 @@ describe('Wave 0 S0.2 — action/block descriptors, data-flow lineage, and sessi
       client,
     }
     const spec = baseSpec()
-    const env = createMemoryStackRuntimeEnv()
+    const env = createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' })
     const session = new StackSession(() => {}, env)
     session.sync(spec, e1)
 
@@ -276,7 +276,7 @@ describe('Wave 0 S0.2 — action/block descriptors, data-flow lineage, and sessi
         },
       },
     })
-    const env = createMemoryStackRuntimeEnv()
+    const env = createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' })
     const session = new StackSession(() => {}, env)
     session.sync(spec, e1)
 

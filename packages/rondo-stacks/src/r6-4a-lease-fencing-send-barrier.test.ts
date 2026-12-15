@@ -153,7 +153,7 @@ describe('R6.4a post-await stale-send barrier and live lease signal propagation'
         inputs: { order: '100' },
       },
     ])
-    const baseEnv = createMemoryStackRuntimeEnv('r64a-branch')
+    const baseEnv = createMemoryStackRuntimeEnv('r64a-branch', { effectMode: 'live' })
     const baseStorage = baseEnv.storage()!
     const commitEntered = createDeferred<void>()
     const releaseCommit = createDeferred<void>()
@@ -261,7 +261,7 @@ describe('R6.4a post-await stale-send barrier and live lease signal propagation'
     for (const testCase of cases) {
       const leaseController = new AbortController()
       const locks = createAbortableLockManager(leaseController)
-      const baseEnv = createMemoryStackRuntimeEnv(`r64a-${testCase.name}`)
+      const baseEnv = createMemoryStackRuntimeEnv(`r64a-${testCase.name}`, { effectMode: 'live' })
       const baseStorage = baseEnv.storage()!
       let abortedOnClaimCommit = false
       const gatedStorage: StackStorage = {
@@ -370,7 +370,7 @@ describe('R6.4a post-await stale-send barrier and live lease signal propagation'
     // 1. Offline queue flush: lease aborts during verifyAndMarkEntryPending -> 0 remote sends.
     const leaseController = new AbortController()
     const locks = createAbortableLockManager(leaseController)
-    const baseEnv = createMemoryStackRuntimeEnv('r64a-offline')
+    const baseEnv = createMemoryStackRuntimeEnv('r64a-offline', { effectMode: 'live' })
     const baseStorage = baseEnv.storage()!
     let offlineAborted = false
     const env: StackRuntimeEnv = {
@@ -425,7 +425,7 @@ describe('R6.4a post-await stale-send barrier and live lease signal propagation'
     ubeController.abort(new Error('Lease already lapsed'))
     const ubeLocks = createAbortableLockManager(ubeController)
     const ubeEnv: StackRuntimeEnv = {
-      ...createMemoryStackRuntimeEnv('r64a-ube'),
+      ...createMemoryStackRuntimeEnv('r64a-ube', { effectMode: 'live' }),
       locks: () => ubeLocks,
     }
     let ubeSends = 0

@@ -135,6 +135,7 @@ const offlineQueueModel = createMachine({
 function createMemoryEnv(): StackRuntimeEnv {
   const store = new Map<string, string>()
   return {
+    effectMode: 'live',
     ownerId: 'mbt-handheld-1',
     now: () => 1_700_000_000_000,
     locks: () => undefined,
@@ -341,6 +342,7 @@ describe('OfflineQueue — XState v6 FIFO Durability & Conflict Barrier MBT', ()
     const rawStore = new Map<string, string>()
     let failRemoval = false
     const env: StackRuntimeEnv = {
+      effectMode: 'live',
       ownerId: 'mbt-handheld-crash',
       now: () => 1_700_000_000_000,
       setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),

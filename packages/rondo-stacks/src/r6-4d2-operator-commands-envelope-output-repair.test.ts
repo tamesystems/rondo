@@ -28,7 +28,7 @@ function makeEnv(targetIdentity = 'ais-prod-a'): {
   readonly store: ReturnType<typeof createMemoryJournalStore>
 } {
   const store = createMemoryJournalStore()
-  const base = createMemoryStackRuntimeEnv('r6-4d2-test')
+  const base = createMemoryStackRuntimeEnv('r6-4d2-test', { effectMode: 'live' })
   return {
     store,
     env: {

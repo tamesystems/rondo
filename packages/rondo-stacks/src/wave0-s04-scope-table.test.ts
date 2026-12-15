@@ -150,7 +150,10 @@ describe('Wave 0 S0.4 — active interaction scope, FIFO scan queue, and shared 
       ],
     }
 
-    const session = new StackSession(() => {}, createMemoryStackRuntimeEnv())
+    const session = new StackSession(
+      () => {},
+      createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' }),
+    )
     session.sync(spec, e1)
 
     // Enqueue 2 scans while SCAN-1 blocks in async lookup

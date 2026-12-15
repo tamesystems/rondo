@@ -190,13 +190,13 @@ describe('Studio catalog publish/rollback guarantees (R9-B)', () => {
   it('isolates catalog claims by target identity within the same environment', async () => {
     const journalStore = createMemoryJournalStore({ durability: 'strict' })
     const envA = {
-      ...createMemoryStackRuntimeEnv('catalog-target-a'),
+      ...createMemoryStackRuntimeEnv('catalog-target-a', { effectMode: 'live' }),
       journalStore,
       mutationDurability: 'strict' as const,
       targetIdentity: 'target-a',
     }
     const envB = {
-      ...createMemoryStackRuntimeEnv('catalog-target-b'),
+      ...createMemoryStackRuntimeEnv('catalog-target-b', { effectMode: 'live' }),
       journalStore,
       mutationDurability: 'strict' as const,
       targetIdentity: 'target-b',

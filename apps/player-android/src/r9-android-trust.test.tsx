@@ -68,6 +68,7 @@ function createCatalogBackend(
 function createMemoryRuntimeEnv(): StackRuntimeEnv {
   const map = new Map<string, string>()
   return {
+    effectMode: 'live',
     ownerId: 'device-trust-test',
     now: () => Date.now(),
     locks: () => undefined,

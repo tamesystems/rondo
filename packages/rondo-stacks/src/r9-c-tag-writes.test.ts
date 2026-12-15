@@ -74,6 +74,7 @@ function tagRuntimeEnv(options: {
 }): StackRuntimeEnv {
   const base = createMemoryStackRuntimeEnv('r9c-tag-frame', {
     mutationDurability: 'accept-best-effort',
+    effectMode: 'live',
   })
   return {
     ...base,

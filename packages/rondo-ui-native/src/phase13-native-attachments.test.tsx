@@ -119,7 +119,7 @@ describe('Phase 13 — Native zero-orchestration binary Media Object photo uploa
         <NativeThemeProvider>
           <NativeStackRenderer
             enterpriseOne={e1}
-            runtimeEnv={createMemoryStackRuntimeEnv()}
+            runtimeEnv={createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' })}
             onCapturePhoto={async () => ({
               fileName: 'damage.jpg',
               mimeType: 'image/jpeg',
@@ -221,7 +221,7 @@ describe('Phase 13 — Native zero-orchestration binary Media Object photo uploa
         <NativeThemeProvider>
           <NativeStackRenderer
             enterpriseOne={e1}
-            runtimeEnv={createMemoryStackRuntimeEnv()}
+            runtimeEnv={createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' })}
             spec={spec}
           />
         </NativeThemeProvider>,

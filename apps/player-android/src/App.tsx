@@ -604,7 +604,7 @@ interface PlayerScreenParams {
   readonly catalogWarning: string | undefined
   readonly catalogTrustError: string | undefined
   readonly catalogLoading: boolean
-  readonly runtimeEnv: StackRuntimeEnv | undefined
+  readonly runtimeEnv: StackRuntimeEnv
   readonly scanner: ScannerDriver
   readonly photoDriver: PhotoCaptureDriver | undefined
   readonly isOnline: boolean
@@ -1423,7 +1423,6 @@ function useAndroidPrinterRuntime(options: {
 
   const runtimeEnv = useMemo<StackRuntimeEnv>(() => {
     const base = providedRuntimeEnv ?? defaultEnv
-    const effectMode = demoMode ? 'demo' : base?.effectMode
     if (base === undefined) {
       return {
         ownerId: 'e1-android-fallback',
@@ -1439,7 +1438,7 @@ function useAndroidPrinterRuntime(options: {
     return {
       ...base,
       labelPrinter: base.labelPrinter ?? effectivePrinter,
-      ...(effectMode !== undefined ? { effectMode } : {}),
+      effectMode: demoMode ? 'demo' : base.effectMode,
     }
   }, [defaultEnv, demoMode, effectivePrinter, providedRuntimeEnv])
 

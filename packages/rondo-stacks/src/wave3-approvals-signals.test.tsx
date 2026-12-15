@@ -171,7 +171,7 @@ describe('Phase 20 Wave 3 — ApprovalPolicy, DecisionBar, JDE Workflow export, 
     const host = document.createElement('div')
     document.body.append(host)
     const root = createRoot(host)
-    root.render(<StackRenderer spec={spec} enterpriseOne={e1Unauthorized} />)
+    root.render(<StackRenderer effectMode="live" spec={spec} enterpriseOne={e1Unauthorized} />)
     await flushUi()
 
     expect(host.textContent).toContain('Tier: AP Manager (AP_MANAGER)')
@@ -191,7 +191,7 @@ describe('Phase 20 Wave 3 — ApprovalPolicy, DecisionBar, JDE Workflow export, 
         },
       },
     }
-    root.render(<StackRenderer spec={spec} enterpriseOne={e1Mgr} />)
+    root.render(<StackRenderer effectMode="live" spec={spec} enterpriseOne={e1Mgr} />)
     await flushUi()
 
     const mgrApprove = Array.from(host.querySelectorAll('button')).find(
@@ -227,6 +227,7 @@ describe('Phase 20 Wave 3 — ApprovalPolicy, DecisionBar, JDE Workflow export, 
     }
 
     const env: StackRuntimeEnv = {
+      effectMode: 'live',
       ownerId: 'spc-test',
       now: () => 1_700_000_000_000,
       locks: () => undefined,
@@ -358,6 +359,7 @@ describe('Phase 20 Wave 3 — ApprovalPolicy, DecisionBar, JDE Workflow export, 
     const root = createRoot(host)
     root.render(
       <StackRenderer
+        effectMode="live"
         spec={spec}
         enterpriseOne={{
           user: { userId: 'CLERK', role: 'OPERATOR', environment: 'JPS920' },
@@ -454,6 +456,7 @@ describe('Phase 20 Wave 3 — ApprovalPolicy, DecisionBar, JDE Workflow export, 
       },
     }
     const env: StackRuntimeEnv = {
+      effectMode: 'live',
       ownerId: 'reconcile-ui-test',
       now: () => 1_700_000_000_000,
       locks: () => undefined,
@@ -468,6 +471,7 @@ describe('Phase 20 Wave 3 — ApprovalPolicy, DecisionBar, JDE Workflow export, 
     const root = createRoot(host)
     root.render(
       <StackRenderer
+        effectMode="live"
         spec={spec}
         runtimeEnv={env}
         enterpriseOne={{

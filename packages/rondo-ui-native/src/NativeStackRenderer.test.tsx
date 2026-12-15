@@ -307,7 +307,7 @@ describe('NativeStackRenderer', () => {
         <NativeThemeProvider feedback={{ notify: (kind) => feedbackEvents.push(kind) }}>
           <NativeStackRenderer
             enterpriseOne={{ user: { userId: 'WHOP1', environment: 'JPD920' }, client: { invoke } }}
-            runtimeEnv={createMemoryStackRuntimeEnv()}
+            runtimeEnv={createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' })}
             scanner={{
               scannerMode: true,
               onExternalScan: (listener) => {
@@ -398,6 +398,7 @@ describe('NativeStackRenderer', () => {
               user: { userId: 'WHOP1' },
               client: { invoke: async () => ({}) },
             }}
+            runtimeEnv={createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' })}
             spec={badSpec}
           />
         </NativeThemeProvider>,
@@ -467,6 +468,7 @@ describe('NativeStackRenderer', () => {
               client: { invoke: async () => ({ jde__status: 'SUCCESS' }) },
             }}
             roles={['SUPERVISOR']}
+            runtimeEnv={createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' })}
             spec={approvalSpec}
           />
         </NativeThemeProvider>,
@@ -532,7 +534,7 @@ describe('NativeStackRenderer', () => {
         <NativeThemeProvider>
           <NativeStackRenderer
             enterpriseOne={{ user: { userId: 'WHOP1' }, client: { invoke } }}
-            runtimeEnv={createMemoryStackRuntimeEnv()}
+            runtimeEnv={createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' })}
             scanner={{
               onHardwareKey: (listener) => {
                 emitKey = listener
@@ -604,7 +606,7 @@ describe('NativeStackRenderer', () => {
             onStateChange={(s) => {
               latestState = s.state
             }}
-            runtimeEnv={createMemoryStackRuntimeEnv()}
+            runtimeEnv={createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' })}
             spec={tableSpec}
           />
         </NativeThemeProvider>,
@@ -713,7 +715,7 @@ describe('NativeStackRenderer', () => {
             onStateChange={(s) => {
               latestState = s.state
             }}
-            runtimeEnv={createMemoryStackRuntimeEnv()}
+            runtimeEnv={createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' })}
             scanner={{
               onExternalScan: (listener) => {
                 emitScan = listener
@@ -756,6 +758,7 @@ describe('NativeStackRenderer', () => {
     const spec = makeAndroidWarehouseSpec()
     const env = createMemoryStackRuntimeEnv('native-bulk-reconcile', {
       mutationDurability: 'accept-best-effort',
+      effectMode: 'live',
     })
     const priorSession = new StackSession(() => {}, env)
     priorSession.sync(spec, {

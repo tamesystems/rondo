@@ -52,8 +52,9 @@ async function renderRawResponse(initialState: Readonly<Record<string, unknown>>
   const root = createRoot(container)
   root.render(
     <StackRenderer
+      effectMode="live"
       spec={rawResponseSpec(initialState)}
-      runtimeEnv={createMemoryStackRuntimeEnv()}
+      runtimeEnv={createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' })}
       enterpriseOne={{ user: { userId: 'OP1', environment: 'JDV920' }, client }}
     />,
   )

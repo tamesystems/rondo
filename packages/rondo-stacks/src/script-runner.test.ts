@@ -107,7 +107,7 @@ describe('confined Psychoscript Level 4 runner', () => {
         `,
       },
       enterpriseOne: { client, user: { userId: 'BAUSER', environment: 'JDV920' } },
-      env: createMemoryStackRuntimeEnv(),
+      env: createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' }),
       getState: (path) => (path === undefined ? state : state[path]),
       setState: (key, value) => {
         state[key] = value

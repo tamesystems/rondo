@@ -42,6 +42,7 @@ function createDurableTestEnv(): {
   let nowVal = 1_700_000_000_000
   const blobStore = createMemoryBlobStore(() => (nowVal += 5))
   const env: StackRuntimeEnv = {
+    effectMode: 'live',
     ownerId: 'wave2-test',
     now: () => (nowVal += 50),
     locks: () => undefined,
@@ -281,7 +282,7 @@ describe('Phase 20 Wave 2 — Durable client Sagas, $step.* chaining, and offlin
     const host = document.createElement('div')
     document.body.append(host)
     const root = createRoot(host)
-    root.render(<StackRenderer spec={spec} enterpriseOne={e1} runtimeEnv={env} />)
+    root.render(<StackRenderer effectMode="live" spec={spec} enterpriseOne={e1} runtimeEnv={env} />)
     await flushUi()
 
     // Click "Onboard Now" and confirm modal

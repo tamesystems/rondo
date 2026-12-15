@@ -615,6 +615,7 @@ function createFrame(options: {
     },
   })
   const env: StackRuntimeEnv = {
+    effectMode: 'live',
     ownerId: options.ownerId,
     now: () => options.clock.now(),
     locks: () => options.locks.createForOwner(options.ownerId),
@@ -1174,6 +1175,7 @@ describe('StackSession unified multi-frame DST (createFaultyJournalStore + indep
           durability: 'strict',
         }
         return {
+          effectMode: 'live',
           ownerId: stationId,
           now: () => 1_700_000_000_000 + seed * 1000,
           locks: () => locks,

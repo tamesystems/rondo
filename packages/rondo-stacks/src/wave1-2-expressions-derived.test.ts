@@ -223,7 +223,10 @@ describe('Wave 1.2 — typed collection expressions, pure derived values, and dy
         },
       ],
     }
-    const session = new StackSession(() => {}, createMemoryStackRuntimeEnv())
+    const session = new StackSession(
+      () => {},
+      createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' }),
+    )
     session.sync(spec, e1)
     const form = spec.cards[0]!.blocks[0]!
     if (form.kind !== 'form') {

@@ -87,6 +87,7 @@ function makeStrictEnv(options?: {
   const store = createMemoryJournalStore({ durability: 'strict' })
   const base = createMemoryStackRuntimeEnv('r11-13a-print', {
     mutationDurability: 'strict',
+    effectMode: 'live',
   })
   return {
     store,
@@ -102,6 +103,26 @@ function makeStrictEnv(options?: {
 }
 
 describe('R11.13a — session print through the durable gateway', () => {
+  it('requires effectMode at the type level and fails closed with a typed error when runtime config omits it', async () => {
+    const baseEnv = createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' })
+    const { effectMode: omittedMode, ...withoutMode } = baseEnv
+    // @ts-expect-error StackRuntimeEnv.effectMode is required; no implicit live default
+    const missingModeEnv: StackRuntimeEnv = withoutMode
+    expect(omittedMode).toBe('live')
+    expect(Object.hasOwn(missingModeEnv, 'effectMode')).toBe(false)
+
+    const printZpl = vi.fn(async () => ({ acknowledged: true }))
+    const { env, store } = makeStrictEnv({ printer: { printZpl } })
+    const untypedEnv = { ...env } as Record<string, unknown>
+    delete untypedEnv['effectMode']
+    const session = new StackSession(() => {}, untypedEnv as unknown as StackRuntimeEnv)
+    session.sync(printSpec(), makeE1())
+    await expect(session.runActions([PRINT_ACTION])).rejects.toBeInstanceOf(JdeConfigurationError)
+    expect(printZpl).not.toHaveBeenCalled()
+    expect(await store.list('v2|mutation-checkpoint|')).toHaveLength(0)
+    session.dispose()
+  })
+
   it('treats an unacknowledged printer handoff as uncertain, blocks repeats across reload, and requires token-bound reconciliation', async () => {
     const calls: unknown[] = []
     const mutable = { acknowledged: false, fail: false }
@@ -262,7 +283,10 @@ describe('R11.13a — session print through the durable gateway', () => {
       ),
     }
     const ackEnv: StackRuntimeEnv = {
-      ...createMemoryStackRuntimeEnv('r11-13a-stale-ack', { mutationDurability: 'strict' }),
+      ...createMemoryStackRuntimeEnv('r11-13a-stale-ack', {
+        mutationDurability: 'strict',
+        effectMode: 'live',
+      }),
       journalStore: ackStore,
       mutationDurability: 'strict',
       labelPrinter: ackPrinter,
@@ -288,7 +312,10 @@ describe('R11.13a — session print through the durable gateway', () => {
       ),
     }
     const uncertainEnv: StackRuntimeEnv = {
-      ...createMemoryStackRuntimeEnv('r11-13a-stale-unknown', { mutationDurability: 'strict' }),
+      ...createMemoryStackRuntimeEnv('r11-13a-stale-unknown', {
+        mutationDurability: 'strict',
+        effectMode: 'live',
+      }),
       journalStore: uncertainStore,
       mutationDurability: 'strict',
       labelPrinter: uncertainPrinter,

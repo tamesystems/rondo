@@ -51,6 +51,7 @@ function createAsyncEnv(options?: {
     },
   }
   const env: StackRuntimeEnv = {
+    effectMode: 'live',
     ownerId: 'wave-a-owner',
     now: () => 1_700_000_000_000,
     locks: () => undefined,

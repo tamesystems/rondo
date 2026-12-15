@@ -70,7 +70,7 @@ describe('R6.4d-0: Transport-handoff dispatch authority, explicit lease threadin
       },
     })
 
-    const env = createMemoryStackRuntimeEnv('r64d0-oidc-barrier')
+    const env = createMemoryStackRuntimeEnv('r64d0-oidc-barrier', { effectMode: 'live' })
     let ticketCurrent = true
     const intent = compileBindingWriteIntent(SAMPLE_MUTATION_BINDING, { wo: '5001' })
     if (intent.kind !== 'orchestration') {
@@ -396,7 +396,7 @@ describe('R6.4d-0: Transport-handoff dispatch authority, explicit lease threadin
       return { jde__status: 'SUCCESS' }
     })
     const client = { invoke: invokeSpy, supportsDispatchBarrier: true as const }
-    const env = createMemoryStackRuntimeEnv('r64d0-catalog')
+    const env = createMemoryStackRuntimeEnv('r64d0-catalog', { effectMode: 'live' })
     const writeCalls = (name: string) =>
       invokeSpy.mock.calls.filter(([calledName]) => calledName === name)
 

@@ -74,7 +74,7 @@ function parseDraftRecord(raw: string, expectedScopeKey: string): StackDraftReco
 /** Reads and validates a scoped draft record, quarantining unreadable JSON blobs instead of discarding silently. */
 export async function readStackDraftAsync(
   scopeKey: string,
-  env: StackRuntimeEnv = defaultStackRuntimeEnv(),
+  env: StackRuntimeEnv = defaultStackRuntimeEnv(undefined, 'read-only'),
 ): Promise<DraftReadResult> {
   const storage = env.storage()
   if (storage === undefined) {
@@ -112,7 +112,7 @@ export async function writeStackDraftAsync(options: {
   readonly maxBytes?: number | undefined
   readonly env?: StackRuntimeEnv | undefined
 }): Promise<DraftWriteResult> {
-  const env = options.env ?? defaultStackRuntimeEnv()
+  const env = options.env ?? defaultStackRuntimeEnv(undefined, 'read-only')
   const storage = env.storage()
   if (storage === undefined) {
     return {
@@ -157,7 +157,7 @@ export async function writeStackDraftAsync(options: {
 /** Clears the persisted draft for `scopeKey`. */
 export async function clearStackDraftAsync(
   scopeKey: string,
-  env: StackRuntimeEnv = defaultStackRuntimeEnv(),
+  env: StackRuntimeEnv = defaultStackRuntimeEnv(undefined, 'read-only'),
 ): Promise<void> {
   const storage = env.storage()
   if (storage === undefined) {

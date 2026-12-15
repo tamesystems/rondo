@@ -200,7 +200,7 @@ describe('Ignition SCADA OPC-UA Tag Quality & Gateway Disconnect — XState v6 M
           user: { userId: 'OP01', environment: 'JDV920', role: '*ALL' },
         }
         const session = new StackSession(() => undefined, {
-          ...createMemoryStackRuntimeEnv(),
+          ...createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' }),
           tagBridge,
           isGatewayConnected: () => gatewayOnline,
         })

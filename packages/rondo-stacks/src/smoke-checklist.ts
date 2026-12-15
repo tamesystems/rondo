@@ -1,5 +1,6 @@
 import { OutcomeUnknownError, type EnterpriseOne } from '@tamesystems/rondo-host'
 
+import { createMemoryStackRuntimeEnv } from './bulk-recovery.ts'
 import { hasLintErrors, lintStackSpec } from './lint.ts'
 import type { StackSpec } from './spec.ts'
 import { StackSession } from './stack-session.ts'
@@ -51,7 +52,10 @@ async function runOnEnterScenario(
   spec: StackSpec,
   e1: EnterpriseOne,
 ): Promise<{ readonly session: StackSession; readonly error?: string | undefined }> {
-  const session = new StackSession(() => {})
+  const session = new StackSession(
+    () => {},
+    createMemoryStackRuntimeEnv(undefined, { effectMode: 'read-only' }),
+  )
   try {
     session.sync(spec, e1)
     session.startCurrentCard()

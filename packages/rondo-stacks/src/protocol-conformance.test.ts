@@ -83,7 +83,7 @@ const CONFORM_STACK: StackSpec = {
 }
 
 function makeEnv(ownerId: string, journalStore: JournalStore): StackRuntimeEnv {
-  const base = createMemoryStackRuntimeEnv(ownerId)
+  const base = createMemoryStackRuntimeEnv(ownerId, { effectMode: 'live' })
   return {
     ...base,
     storage: () => undefined,

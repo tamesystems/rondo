@@ -638,6 +638,7 @@ function renderDeviceStageBezel(options: {
         key={`${activeStack.meta.id}:${view.isOfflineMock ? 'offline' : 'live'}`}
         spec={activeStack}
         enterpriseOne={runE1}
+        effectMode={view.isOfflineMock ? 'simulation' : 'live'}
         urlSearch={normalizedUrlSearch}
         roles={view.simulator.roles}
         viewport={resolveStageViewport(previewMode)}
@@ -1218,7 +1219,11 @@ function renderBakedPage(
           conn.error ?? `Open ${bakedSpec.meta.title} from JD Edwards EnterpriseOne to continue.`,
         )
       ) : (
-        <StackRenderer spec={bakedSpec} enterpriseOne={e1} />
+        <StackRenderer
+          spec={bakedSpec}
+          enterpriseOne={e1}
+          effectMode={conn.isOfflineMock ? 'simulation' : 'live'}
+        />
       )}
     </PageShell>
   )

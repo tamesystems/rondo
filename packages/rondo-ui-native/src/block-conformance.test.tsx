@@ -142,7 +142,10 @@ async function renderNativeCaseText(
   kase: BlockCase,
   blankKind?: StackBlock['kind'],
 ): Promise<string> {
-  const session = new StackSession(() => {}, createMemoryStackRuntimeEnv())
+  const session = new StackSession(
+    () => {},
+    createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' }),
+  )
   session.sync(specForCase(kase), enterpriseOne(), undefined, ROLES)
   const callbacks: NativeBlockCallbacks = {
     session,

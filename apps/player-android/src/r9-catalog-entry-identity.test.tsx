@@ -153,7 +153,7 @@ describe('R9 item 17: Android catalog verifies entry identity', () => {
         <AndroidPlayerApp
           feedback={{ notify: () => {} }}
           initialEnterpriseOne={e1}
-          runtimeEnv={createMemoryStackRuntimeEnv('device-1')}
+          runtimeEnv={createMemoryStackRuntimeEnv('device-1', { effectMode: 'live' })}
           secureStore={createFakeSecureStore()}
         />,
       )

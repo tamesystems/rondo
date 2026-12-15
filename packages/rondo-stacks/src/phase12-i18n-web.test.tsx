@@ -115,7 +115,7 @@ describe('Phase 12 — Web StackRenderer live i18n and JDE userInfo formatting',
       client,
     }
     const root = createRoot(container)
-    root.render(<StackRenderer enterpriseOne={e1} spec={buildLocalizedSpec()} />)
+    root.render(<StackRenderer effectMode="live" enterpriseOne={e1} spec={buildLocalizedSpec()} />)
     root.flush()
 
     const text = container.textContent ?? ''
@@ -140,6 +140,7 @@ describe('Phase 12 — Web StackRenderer live i18n and JDE userInfo formatting',
     const root = createRoot(container)
     root.render(
       <StackRenderer
+        effectMode="design"
         editor={{
           activeCardId: 'main',
         }}

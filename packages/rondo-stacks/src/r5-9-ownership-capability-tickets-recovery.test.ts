@@ -50,7 +50,7 @@ function makeStrictEnv(): {
   readonly store: ReturnType<typeof createMemoryJournalStore>
 } {
   const store = createMemoryJournalStore({ durability: 'strict' })
-  const base = createMemoryStackRuntimeEnv()
+  const base = createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' })
   return {
     store,
     env: {

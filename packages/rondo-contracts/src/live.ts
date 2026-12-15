@@ -270,7 +270,7 @@ export async function observeStudioPublishSigning(
       rootDir,
       STUDIO_QUICK_PUBLISH,
     )
-    const env = createMemoryStackRuntimeEnv('contracts-check-studio-probe')
+    const env = createMemoryStackRuntimeEnv('contracts-check-studio-probe', { effectMode: 'live' })
     const options = quickPublish.buildStudioQuickPublishOptions(
       studioQuickPublishForm({
         client: { invoke: async () => ({}) },
@@ -635,7 +635,9 @@ async function capturePublishForProfile(
     },
   }
   publishSequence += 1
-  const env = createMemoryStackRuntimeEnv(`contracts-check-${publishSequence}`)
+  const env = createMemoryStackRuntimeEnv(`contracts-check-${publishSequence}`, {
+    effectMode: 'live',
+  })
   if (options.producer === 'studio-promotion') {
     const publishOptions = captureStudioPromotion({
       profile,

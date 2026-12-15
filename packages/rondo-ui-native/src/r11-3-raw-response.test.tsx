@@ -62,7 +62,7 @@ async function renderRawResponse(initialState: Readonly<Record<string, unknown>>
             user: { userId: 'WHOP1', environment: 'JPD920' },
             client: { invoke: async () => ({}) },
           }}
-          runtimeEnv={createMemoryStackRuntimeEnv()}
+          runtimeEnv={createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' })}
           spec={rawResponseSpec(initialState)}
         />
       </NativeThemeProvider>,

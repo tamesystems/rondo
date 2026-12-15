@@ -1,6 +1,7 @@
 import { css, on, ref, type Handle, type RemixNode } from 'remix/component'
 
 import { assertNever, type EnterpriseOne } from '@tamesystems/rondo-host'
+import { JdeConfigurationError } from '@tamesystems/jde-wire'
 import {
   Banner,
   Button,
@@ -110,8 +111,8 @@ export interface StackRendererProps {
   readonly gatewayConnected?: boolean | undefined
   /** Optional custom runtime environment (Gateway SQLite storage/locks, tests). */
   readonly runtimeEnv?: StackRuntimeEnv | undefined
-  /** Optional restricted execution mode (Preview, Simulation, Design, read-only, demo). */
-  readonly effectMode?: StackEffectMode | undefined
+  /** Required execution mode (Live, Preview, Simulation, Design, read-only, demo). */
+  readonly effectMode: StackEffectMode
   /** Optional observer invoked whenever a new JDE / tag activity entry is recorded. */
   readonly onActivity?: ((entry: ActivityLogEntry) => void) | undefined
   /** Optional simulated hardware barcode scan dispatched into the active card's first `scan` field. */
@@ -2635,13 +2636,14 @@ function syncRendererBridgesOnRender(options: {
   session.syncGatewayConnected(props.gatewayConnected)
 }
 
-function resolveRendererRuntimeEnv(props: StackRendererProps): StackRuntimeEnv | undefined {
-  const effectMode = props.effectMode ?? (props.editor !== undefined ? 'design' : undefined)
-  if (effectMode === undefined) {
-    return props.runtimeEnv
+function resolveRendererRuntimeEnv(props: StackRendererProps): StackRuntimeEnv {
+  const base = props.runtimeEnv ?? defaultStackRuntimeEnv(undefined, props.effectMode)
+  if (base.effectMode !== props.effectMode) {
+    throw new JdeConfigurationError(
+      `StackRenderer effectMode "${props.effectMode}" does not match runtimeEnv.effectMode "${String(base.effectMode)}"; refusing mismatched effect policy.`,
+    )
   }
-  const base = props.runtimeEnv ?? defaultStackRuntimeEnv()
-  return { ...base, effectMode }
+  return base
 }
 
 /** Renders and executes a validated declarative StackSpec using only vetted `@tamesystems/rondo-ui` blocks. */

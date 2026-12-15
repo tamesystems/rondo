@@ -37,7 +37,10 @@ function makeSession(reply: (call: unknown) => unknown): {
     user: { userId: 'OP1', environment: 'JDV920' },
     client,
   }
-  const session = new StackSession(() => {}, createMemoryStackRuntimeEnv())
+  const session = new StackSession(
+    () => {},
+    createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' }),
+  )
   return { session, e1 }
 }
 
@@ -210,7 +213,7 @@ describe('R9 M4 item 20 — auto-loaded attachment failures stay visible', () =>
     const container = document.createElement('div')
     document.body.append(container)
     const root = createRoot(container)
-    root.render(<StackRenderer spec={attachmentSpec()} enterpriseOne={e1} />)
+    root.render(<StackRenderer effectMode="live" spec={attachmentSpec()} enterpriseOne={e1} />)
     await flushUi(50)
 
     const text = container.textContent ?? ''
@@ -321,7 +324,10 @@ describe('R9 M4 item 20 — auto-loaded attachment failures stay visible', () =>
       user: { userId: 'OP1', environment: 'JDV920' },
       client: nativeClient(),
     }
-    const session = new StackSession(() => {}, createMemoryStackRuntimeEnv())
+    const session = new StackSession(
+      () => {},
+      createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' }),
+    )
     session.sync(keyedAttachmentSpec(true), e1)
     session.startCurrentCard()
     await flushUi()
@@ -353,7 +359,9 @@ describe('R9 M4 item 20 — auto-loaded attachment failures stay visible', () =>
     const container = document.createElement('div')
     document.body.append(container)
     const root = createRoot(container)
-    root.render(<StackRenderer spec={keyedAttachmentSpec(false)} enterpriseOne={e1} />)
+    root.render(
+      <StackRenderer effectMode="live" spec={keyedAttachmentSpec(false)} enterpriseOne={e1} />,
+    )
     await flushUi(50)
     expect(container.textContent).toContain('Record A secret note')
     expect(container.textContent).toContain('record-a.pdf')
@@ -380,7 +388,9 @@ describe('R9 M4 item 20 — auto-loaded attachment failures stay visible', () =>
     const container = document.createElement('div')
     document.body.append(container)
     const root = createRoot(container)
-    root.render(<StackRenderer spec={keyedAttachmentSpec(true)} enterpriseOne={e1} />)
+    root.render(
+      <StackRenderer effectMode="live" spec={keyedAttachmentSpec(true)} enterpriseOne={e1} />,
+    )
     await flushUi(50)
     expect(container.textContent).toContain('Record A native note')
     expect(container.textContent).toContain('record-a.pdf')

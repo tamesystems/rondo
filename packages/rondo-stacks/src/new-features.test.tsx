@@ -116,7 +116,10 @@ describe('StackSession drawer, inline cell edit, live lookup, email, and lint ru
       ],
     }
 
-    const session = new StackSession(() => {})
+    const session = new StackSession(
+      () => {},
+      createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' }),
+    )
     session.sync(spec, e1)
     await session.runActions([{ type: 'navigate', cardId: 'detail', presentation: 'drawer' }])
     expect(session.snapshot.currentCardId).toBe('list')
@@ -142,7 +145,10 @@ describe('StackSession drawer, inline cell edit, live lookup, email, and lint ru
       initialCard: 'main',
       cards: [{ id: 'main', title: 'Main', blocks: [] }],
     }
-    const session = new StackSession(() => {})
+    const session = new StackSession(
+      () => {},
+      createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' }),
+    )
     session.sync(spec, e1)
     session.updateTableCell('rows', 1, 'reason', 'UPDATED')
     session.updateTableCell('rows', 1, '__proto__', 'POLLUTED')
@@ -171,7 +177,10 @@ describe('StackSession drawer, inline cell edit, live lookup, email, and lint ru
       initialCard: 'main',
       cards: [{ id: 'main', title: 'Main', blocks: [] }],
     }
-    const session = new StackSession(() => {})
+    const session = new StackSession(
+      () => {},
+      createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' }),
+    )
     session.sync(spec, e1)
     const rows = await session.runLookupQuery('findCust', 'Search', 'Acme')
     expect(rows).toHaveLength(1)
@@ -349,7 +358,12 @@ describe('StackRenderer UI for lookup, editable table, row disable, drawer, prin
     document.body.append(host)
     const root = createRoot(host)
     root.render(
-      <StackRenderer spec={spec} runtimeEnv={createMemoryStackRuntimeEnv()} enterpriseOne={e1} />,
+      <StackRenderer
+        effectMode="live"
+        spec={spec}
+        runtimeEnv={createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' })}
+        enterpriseOne={e1}
+      />,
     )
     root.flush()
 
@@ -476,7 +490,10 @@ describe('StackRenderer UI for lookup, editable table, row disable, drawer, prin
       ],
     }
 
-    const session = new StackSession(() => {})
+    const session = new StackSession(
+      () => {},
+      createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' }),
+    )
     session.sync(spec, e1)
     expect(session.snapshot.dirty).toBe(false)
     session.bulkUpdateTableCells('rows', [0, 2], 'reason', 'APPR')
@@ -491,7 +508,12 @@ describe('StackRenderer UI for lookup, editable table, row disable, drawer, prin
     document.body.append(host)
     const root = createRoot(host)
     root.render(
-      <StackRenderer spec={spec} runtimeEnv={createMemoryStackRuntimeEnv()} enterpriseOne={e1} />,
+      <StackRenderer
+        effectMode="live"
+        spec={spec}
+        runtimeEnv={createMemoryStackRuntimeEnv(undefined, { effectMode: 'live' })}
+        enterpriseOne={e1}
+      />,
     )
     root.flush()
 
