@@ -538,8 +538,9 @@ export const MUTANTS: Mutant[] = [
   {
     name: 'waveA: session startup hydration uses runSeq instead of sessionEpoch',
     file: 'packages/rondo-stacks/src/stack-session.ts',
-    find: '    const isCurrent = (): boolean => !this.#disposed && this.#sessionEpoch === epoch',
-    replace: '    const isCurrent = (): boolean => !this.#disposed && this.#runSeq === epoch',
+    find: '      const epochTicket = this.#captureEpochTicket()\n      this.#hydrateEffectsForCurrentScope(epochTicket)',
+    replace:
+      '      const capturedRun = this.#runSeq\n      const baseTicket = this.#captureEpochTicket()\n      const epochTicket: SessionEpochTicket = {\n        ...baseTicket,\n        isCurrent: () => baseTicket.isCurrent() && this.#runSeq === capturedRun,\n        isCurrentScope: () => baseTicket.isCurrentScope() && this.#runSeq === capturedRun,\n        commit: (fn) => (baseTicket.isCurrent() && this.#runSeq === capturedRun ? fn() : undefined),\n        commitInScope: (fn) => (baseTicket.isCurrentScope() && this.#runSeq === capturedRun ? fn() : undefined),\n      }\n      this.#hydrateEffectsForCurrentScope(epochTicket)',
   },
   {
     name: 'waveA: session sync ignores host user/env identity switch',
