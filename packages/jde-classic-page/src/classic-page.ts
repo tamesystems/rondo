@@ -11,6 +11,36 @@ import { resolve } from 'node:path'
 export const CLASSIC_PAGE_ENTRY_FILE = 'home.html'
 
 /**
+ * Fixed Classic Page zip entry that carries the deployment-time Ed25519 trust manifest.
+ *
+ * @public
+ */
+export const CLASSIC_PAGE_TRUST_FILE = 'trust-manifest.js'
+
+const TRUST_SCRIPT_TAG = `<script src="./${CLASSIC_PAGE_TRUST_FILE}"></script>`
+
+/**
+ * Injects the `trust-manifest.js` script before the app module (or into `<head>`) so the Player
+ * has pinned public keys before boot. Idempotent when the script tag already exists.
+ *
+ * @public
+ */
+export function injectTrustManifestScriptTag(html: string): string {
+  if (html.includes(CLASSIC_PAGE_TRUST_FILE)) {
+    return html
+  }
+  const moduleScript = /<script\b[^>]*\btype=["']module["'][^>]*>/i.exec(html)
+  if (moduleScript?.index !== undefined) {
+    return `${html.slice(0, moduleScript.index)}    ${TRUST_SCRIPT_TAG}\n    ${html.slice(moduleScript.index)}`
+  }
+  const headEnd = /<\/head>/i.exec(html)
+  if (headEnd?.index !== undefined) {
+    return `${html.slice(0, headEnd.index)}    ${TRUST_SCRIPT_TAG}\n  ${html.slice(headEnd.index)}`
+  }
+  return `${TRUST_SCRIPT_TAG}\n${html}`
+}
+
+/**
  * Oracle's default `E1PageContentExtensionList`. Administrators can customize this list per
  * EnterpriseOne installation.
  *

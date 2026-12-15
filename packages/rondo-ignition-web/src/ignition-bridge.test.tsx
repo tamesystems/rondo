@@ -3,7 +3,11 @@ import { tokens, typeScale, zIndex } from '@tamesystems/rondo-ui'
 import { createRoot } from 'remix/component'
 import { afterEach, beforeAll, describe, expect, it } from 'vite-plus/test'
 
-import type { StackSpec } from '@tamesystems/rondo-stacks/core'
+import {
+  generateEd25519SigningKeyPair,
+  signStackSpecEd25519,
+  type StackSpec,
+} from '@tamesystems/rondo-stacks'
 
 import {
   createIgnitionRuntimeEnv,
@@ -11,6 +15,7 @@ import {
   E1_STACK_PLAYER_META,
   E1StackPlayerPerspectiveMeta,
   IgnitionStackHost,
+  loadIgnitionTrustConfig,
   registerE1StackPlayerComponent,
   type E1StackPlayerProps,
 } from './index.ts'
@@ -287,6 +292,9 @@ describe('Ignition Perspective Phase I-2: bridge, runtime env & inline 444 re-au
           status: 200,
         })
       }
+      if (url.endsWith('/trust')) {
+        return new Response('', { status: 404 })
+      }
       return new Response(JSON.stringify({ ok: true }), { status: 200 })
     }
 
@@ -497,7 +505,7 @@ describe('Ignition Perspective Phase I-2: bridge, runtime env & inline 444 re-au
         playerProps={{
           mode: 'catalog',
           viewport: 'hmi',
-          user: { userId: 'LINE_OP', role: 'PLANT_OP' },
+          user: { userId: 'LINE_OP', environment: 'JDV920', role: 'PLANT_OP' },
           tagInputs: { scaleWeight: { value: 980, quality: 'Good' } },
           fetch: fakeFetch,
           csrfToken: 'csrf-1',
@@ -525,6 +533,147 @@ describe('Ignition Perspective Phase I-2: bridge, runtime env & inline 444 re-au
     })
     expect(zIndex.modal).toBe(Number(tokens['zIndex.dialog']))
     expect(zIndex.modal).toBeGreaterThan(zIndex.drawer)
+    root.dispose()
+    container.remove()
+  })
+
+  it('loads Gateway-side trust pins and rejects malformed Gateway trust configuration', async () => {
+    const publicKeyHex = 'c'.repeat(64)
+    const manifest = {
+      version: 1,
+      publicKeys: { 'pd-key-2026': publicKeyHex },
+      allowedEnvironments: ['JPD920'],
+    }
+    const absent = await loadIgnitionTrustConfig({
+      basePath: '/data/e1-stacks',
+      fetch: async () => new Response('', { status: 404 }),
+    })
+    expect(absent.status).toBe('absent')
+
+    const ok = await loadIgnitionTrustConfig({
+      basePath: '/data/e1-stacks',
+      fetch: async () => new Response(JSON.stringify(manifest), { status: 200 }),
+    })
+    expect(ok.status).toBe('ok')
+    if (ok.status === 'ok') {
+      expect(ok.verifyOptions.publicKeys).toEqual({ 'pd-key-2026': publicKeyHex })
+      expect(ok.verifyOptions.allowedEnvironments).toEqual(['JPD920'])
+    }
+
+    const malformed = await loadIgnitionTrustConfig({
+      basePath: '/data/e1-stacks',
+      fetch: async () =>
+        new Response(
+          JSON.stringify({
+            version: 1,
+            publicKeys: { 'pd-key-2026': 'too-short' },
+            allowedEnvironments: ['JPD920'],
+          }),
+          { status: 200 },
+        ),
+    })
+    expect(malformed.status).toBe('invalid')
+    if (malformed.status === 'invalid') {
+      expect(malformed.error).toMatch(/64-character hex Ed25519 public key/i)
+    }
+  })
+
+  it('uses Gateway trust pins ahead of page-provided verifyOptions for signed catalog Stacks', async () => {
+    const keys = generateEd25519SigningKeyPair()
+    const otherKeys = generateEd25519SigningKeyPair()
+    const baseSpec = buildSampleMesSpec()
+    const liveSpec: StackSpec = {
+      ...baseSpec,
+      meta: { ...baseSpec.meta, id: 'wo-complete-live', title: 'Live Plant Completion' },
+    }
+    const envelope = signStackSpecEd25519(liveSpec, {
+      privateKeyHex: keys.privateKeyHex,
+      keyId: 'pd-key-2026',
+      version: '1.0.0',
+      environment: 'JPD920',
+    })
+    const fakeFetch: typeof globalThis.fetch = async (input, init) => {
+      const url = urlOf(input)
+      if (url.endsWith('/trust')) {
+        return new Response(
+          JSON.stringify({
+            version: 1,
+            publicKeys: { 'pd-key-2026': keys.publicKeyHex },
+            allowedEnvironments: ['JPD920'],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      if (url.endsWith('/ais/invoke')) {
+        const rawBody = typeof init?.body === 'string' ? init.body : '{}'
+        const body = JSON.parse(rawBody) as { name?: string }
+        if (body.name === 'E1STACKS_ORCH_USERROLES') {
+          return new Response(
+            JSON.stringify({
+              ServiceRequest1: {
+                fs_DATABROWSE_V95921: {
+                  data: { gridData: { rowset: [{ F95921_FRROLE: 'PLANT_OP' }] } },
+                },
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          )
+        }
+        if (body.name === 'E1STACKS_ORCH_STACKLIST') {
+          return new Response(
+            JSON.stringify({
+              ServiceRequest1: {
+                fs_DATABROWSE_F55STACKS: {
+                  data: {
+                    gridData: {
+                      rowset: [
+                        {
+                          F55STACKS_KY: 'wo-complete-live',
+                          F55STACKS_DL01: 'Live Plant Completion',
+                          F55STACKS_OBNM: 'wo-complete-live_v1.0.0',
+                          F55STACKS_CAT: 'Manufacturing',
+                          F55STACKS_MODE: 'MUTATION',
+                          F55STACKS_STAT: 'PUBLISHED',
+                          F55STACKS_VER: '1.0.0',
+                        },
+                      ],
+                    },
+                  },
+                },
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          )
+        }
+        if (body.name === 'E1STACKS_ORCH_GETSPEC') {
+          return new Response(JSON.stringify({ text: JSON.stringify(envelope) }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        }
+      }
+      return new Response('', { status: 404 })
+    }
+
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    root.render(
+      <IgnitionStackHost
+        playerProps={{
+          mode: 'catalog',
+          viewport: 'hmi',
+          user: { userId: 'LINE_OP', environment: 'JPD920', role: 'PLANT_OP' },
+          fetch: fakeFetch,
+          verifyOptions: { publicKeys: { 'pd-key-2026': otherKeys.publicKeyHex } },
+        }}
+      />,
+    )
+    root.flush()
+    await new Promise((r) => setTimeout(r, 60))
+    root.flush()
+    expect(container.textContent).not.toContain('Ignition trust configuration is invalid')
+    expect(container.textContent).toContain('Live Plant Completion')
     root.dispose()
     container.remove()
   })

@@ -11,6 +11,9 @@ export function checkProductionConfig(options: ProductionConfigCheckOptions): vo
 export const CLASSIC_PAGE_ENTRY_FILE = "home.html";
 
 // @public
+export const CLASSIC_PAGE_TRUST_FILE = "trust-manifest.js";
+
+// @public
 export interface ClassicPageValidationOptions {
     // (undocumented)
     readonly allowedExtensions?: ReadonlySet<string> | readonly string[] | undefined;
@@ -51,6 +54,9 @@ export function gitAt(cwd: string): Git;
 export function gitProblem(cwd: string): string | undefined;
 
 // @public
+export function injectTrustManifestScriptTag(html: string): string;
+
+// @public
 export function isBuildVersion(text: string): boolean;
 
 // @public
@@ -75,6 +81,7 @@ export interface PackageClassicPageOptions {
     readonly releaseDir: string;
     // (undocumented)
     readonly repoRoot?: string | undefined;
+    readonly trustManifestScript?: string | undefined;
     // (undocumented)
     readonly version?: string | undefined;
 }

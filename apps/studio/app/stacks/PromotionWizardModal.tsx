@@ -19,6 +19,7 @@ import {
   loadEnvironmentProfiles,
   loadJdeStackSpec,
   publishJdeStackSpec,
+  resolveHostTrustPolicy,
   resolveStackTargets,
   rollbackJdeStackVersion,
   saveEnvironmentProfiles,
@@ -45,6 +46,8 @@ import {
   TextField,
   typeScale,
 } from '@tamesystems/rondo-ui'
+
+import { saveSigningPublicKey } from './signing-pins.ts'
 
 export interface TargetAisConnectRequest {
   readonly aisBaseUrl: string
@@ -217,7 +220,12 @@ async function runConnectAndFetchDiff(options: {
     st.targetConnection = conn
     st.targetPassword = ''
     try {
-      st.previousSpec = await loadJdeStackSpec(conn.enterpriseOne.client, spec.meta.id)
+      st.previousSpec = await loadJdeStackSpec(
+        conn.enterpriseOne.client,
+        spec.meta.id,
+        undefined,
+        resolveHostTrustPolicy(profile.jdeEnvironment),
+      )
       st.previousSpecNote = `Comparing against live "${spec.meta.id}" currently deployed in ${profile.jdeEnvironment}.`
     } catch {
       st.previousSpec = undefined
@@ -268,6 +276,7 @@ function generateSigningKey(st: WizardState, render: () => void): void {
   st.generatedPrivateKeyVisible = true
   st.signingNotice =
     'New signing key pair generated. Copy or download the private key now; Studio keeps it in memory only and clears it after publishing.'
+  saveSigningPublicKey(st.signingKeyId, pair.publicKeyHex)
   render()
 }
 
@@ -917,6 +926,9 @@ function renderSigningFields(
         value={st.signingKeyId}
         onChange={(value) => {
           st.signingKeyId = value
+          if (st.generatedSigningPublicKeyHex !== '') {
+            saveSigningPublicKey(value, st.generatedSigningPublicKeyHex)
+          }
           onRender()
         }}
       />

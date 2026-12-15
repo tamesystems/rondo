@@ -20,7 +20,9 @@ export {
 } from './build-version.ts'
 export {
   CLASSIC_PAGE_ENTRY_FILE,
+  CLASSIC_PAGE_TRUST_FILE,
   DEFAULT_ALLOWED_EXTENSIONS,
+  injectTrustManifestScriptTag,
   validateClassicPageDirectory,
   validateClassicPageFiles,
   type ClassicPageValidationOptions,

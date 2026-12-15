@@ -628,8 +628,8 @@ export const MUTANTS: Mutant[] = [
   {
     name: 'waveF: resolveHostTrustPolicy omits signature enforcement in Production PD',
     file: 'packages/rondo-stacks/src/host-controller.ts',
-    find: '    requireSignature: isProd ? true : options?.requireSignature,',
-    replace: '    requireSignature: isProd ? false : options?.requireSignature,',
+    find: '    requireSignature: nonProduction ? options?.requireSignature : true,',
+    replace: '    requireSignature: nonProduction ? options?.requireSignature : false,',
   },
   {
     name: 'waveF: nativePerspectiveOnly skips unsupported feature fail-closed guard',

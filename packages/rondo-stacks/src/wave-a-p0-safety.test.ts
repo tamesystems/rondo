@@ -540,23 +540,27 @@ describe('Wave A P0 safety & integrity invariants', () => {
     const envelope = signStackSpecEd25519(spec, {
       privateKeyHex: keys.privateKeyHex,
       version: '1.0.0',
-      environment: 'JPD920',
+      environment: 'JDV920',
       keyId: 'k1',
     })
 
-    // Without pinned public keys and requireSignature unset, envelope is unwrapped but MUST report signed: false.
-    const unverified = await verifySignedStackEnvelope(envelope)
+    // In an explicit DV environment with requireSignature unset, the envelope is unwrapped but MUST report signed: false.
+    const unverified = await verifySignedStackEnvelope(envelope, { environment: 'JDV920' })
     expect(unverified.ok).toBe(true)
     if (unverified.ok) {
       expect(unverified.signed).toBe(false)
     }
 
     // With requireSignature: true and no pinned keys, verification MUST fail closed.
-    const enforced = await verifySignedStackEnvelope(envelope, { requireSignature: true })
+    const enforced = await verifySignedStackEnvelope(envelope, {
+      environment: 'JDV920',
+      requireSignature: true,
+    })
     expect(enforced.ok).toBe(false)
 
     // With the matching public key, verification succeeds and reports signed: true.
     const verified = await verifySignedStackEnvelope(envelope, {
+      environment: 'JDV920',
       publicKeys: { k1: keys.publicKeyHex },
       requireSignature: true,
     })

@@ -4,6 +4,7 @@ import { assert, describeError } from '@tamesystems/rondo-host'
 import { configureRenderFailure, showRenderFailure } from '@tamesystems/rondo-ui'
 
 import { StackPlayerApp } from './player/App.tsx'
+import { readPlayerTrustConfiguration } from './player/trust.ts'
 
 configureRenderFailure({
   id: 'player-render-failure',
@@ -21,7 +22,10 @@ try {
     console.error('Rondo Player error:', describeError(event.error))
     showRenderFailure()
   })
-  root.render(<StackPlayerApp />)
+  const trust = readPlayerTrustConfiguration()
+  root.render(
+    <StackPlayerApp verifyOptions={trust.verifyOptions} trustConfigurationError={trust.error} />,
+  )
   root.flush()
   if (!failed) {
     document.getElementById('player-boot')?.remove()

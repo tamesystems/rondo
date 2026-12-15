@@ -1,9 +1,44 @@
+import {
+  CLASSIC_PAGE_TRUST_FILE as JDE_CLASSIC_PAGE_TRUST_FILE,
+  injectTrustManifestScriptTag as jdeInjectTrustManifestScriptTag,
+  packageClassicPage as packageClassicPageBase,
+  type PackageClassicPageOptions as BasePackageClassicPageOptions,
+  type PackageClassicPageResult,
+} from '@tamesystems/jde-classic-page'
+import {
+  parseStackTrustManifest,
+  renderStackTrustManifestScript,
+  type StackTrustManifest,
+} from '@tamesystems/rondo-host'
+
 export {
   formatPackageSummary,
-  packageClassicPage,
-  type PackageClassicPageOptions,
   type PackageClassicPageResult as PackageResult,
 } from '@tamesystems/jde-classic-page'
+
+export const CLASSIC_PAGE_TRUST_FILE = JDE_CLASSIC_PAGE_TRUST_FILE
+export const injectTrustManifestScriptTag = jdeInjectTrustManifestScriptTag
+
+export interface PackageClassicPageOptions extends BasePackageClassicPageOptions {
+  /** Validated pins embedded into the packaged Classic Page zip and its digest receipt. */
+  readonly trustManifest?: StackTrustManifest | undefined
+}
+
+/** Packages a Classic Page, optionally embedding a validated Ed25519 trust manifest. */
+export function packageClassicPage(options: PackageClassicPageOptions): PackageClassicPageResult {
+  let trustManifestScript = options.trustManifestScript
+  if (options.trustManifest !== undefined) {
+    const parsed = parseStackTrustManifest(options.trustManifest)
+    if (!parsed.ok) {
+      throw new Error(parsed.error)
+    }
+    trustManifestScript = renderStackTrustManifestScript(parsed.manifest)
+  }
+  return packageClassicPageBase({
+    ...options,
+    ...(trustManifestScript !== undefined ? { trustManifestScript } : {}),
+  })
+}
 export {
   STATUS_ARGS,
   TAG_PATTERN,
@@ -25,6 +60,7 @@ export {
   type WriteFile,
 } from './build-version.ts'
 export { findPackageProblems } from './classic-page.ts'
+export { readZipEntries } from '@tamesystems/jde-classic-page'
 export {
   bakeIgnitionProjectBrowserZip,
   buildIgnitionProjectFiles,

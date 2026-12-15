@@ -4,7 +4,11 @@ import {
   type CasKeyValueMutationOptions,
   type CasKeyValueStorageLike,
 } from '@tamesystems/durable-effects'
-import type { IgnitionLockLease } from '@tamesystems/rondo-host'
+import {
+  parseStackTrustManifest,
+  trustManifestToVerifyOptions,
+  type IgnitionLockLease,
+} from '@tamesystems/rondo-host'
 import {
   defaultStackRuntimeEnv,
   normalizeTagQuality,
@@ -40,6 +44,96 @@ export interface PerspectiveTagBridge extends StackTagBridge {
 }
 
 export interface IgnitionRuntimeEnv extends StackRuntimeEnv {}
+
+export type IgnitionTrustConfigResult =
+  | { readonly status: 'absent' }
+  | {
+      readonly status: 'ok'
+      readonly verifyOptions: {
+        readonly publicKeys: Readonly<Record<string, string>>
+        readonly allowedEnvironments: readonly string[]
+      }
+    }
+  | { readonly status: 'invalid'; readonly error: string }
+
+export interface IgnitionTrustConfigOptions {
+  readonly basePath?: string | undefined
+  readonly stationKey?: string | undefined
+  readonly csrfToken?: string | (() => string | undefined) | undefined
+  readonly fetch?: typeof fetch | undefined
+}
+
+/**
+ * Fetches the Gateway-side `trust.json` manifest (`GET <basePath>/trust`). The returned pins are
+ * authoritative for the Ignition host; Perspective view/page scripts cannot supply or override them.
+ */
+function invalidIgnitionTrust(error: string): IgnitionTrustConfigResult {
+  return { status: 'invalid', error }
+}
+
+function parseIgnitionTrustPayload(payload: unknown): IgnitionTrustConfigResult {
+  const candidate =
+    typeof payload === 'object' &&
+    payload !== null &&
+    !Array.isArray(payload) &&
+    'trustManifest' in payload
+      ? (payload as { readonly trustManifest?: unknown }).trustManifest
+      : payload
+  const parsed = parseStackTrustManifest(candidate)
+  if (!parsed.ok) {
+    return invalidIgnitionTrust(`Ignition Gateway trust configuration is invalid: ${parsed.error}`)
+  }
+  return { status: 'ok', verifyOptions: trustManifestToVerifyOptions(parsed.manifest) }
+}
+
+function parseIgnitionTrustJson(text: string): IgnitionTrustConfigResult {
+  let payload: unknown
+  try {
+    payload = JSON.parse(text) as unknown
+  } catch (caught: unknown) {
+    const detail = caught instanceof Error ? caught.message : String(caught)
+    return invalidIgnitionTrust(`Ignition Gateway trust configuration is not valid JSON: ${detail}`)
+  }
+  return parseIgnitionTrustPayload(payload)
+}
+
+/**
+ * Fetches the Gateway-side `trust.json` manifest (`GET <basePath>/trust`). The returned pins are
+ * authoritative for the Ignition host; Perspective view/page scripts cannot supply or override them.
+ */
+export async function loadIgnitionTrustConfig(
+  options: IgnitionTrustConfigOptions = {},
+): Promise<IgnitionTrustConfigResult> {
+  const basePath = normalizePath(options.basePath)
+  const fetchFn = options.fetch ?? globalThis.fetch.bind(globalThis)
+  let res: Response
+  try {
+    res = await fetchFn(`${basePath}/trust`, {
+      method: 'GET',
+      credentials: 'same-origin',
+      headers: gatewayHeaders(options.stationKey ?? 'hmi-station', options.csrfToken, false),
+    })
+  } catch (caught: unknown) {
+    const detail = caught instanceof Error ? caught.message : String(caught)
+    return invalidIgnitionTrust(`Could not read Gateway trust configuration: ${detail}`)
+  }
+  if (res.status === 404) {
+    return { status: 'absent' }
+  }
+  if (!res.ok) {
+    return invalidIgnitionTrust(
+      `Ignition Gateway trust configuration request failed (HTTP ${res.status}).`,
+    )
+  }
+  let text: string
+  try {
+    text = await res.text()
+  } catch (caught: unknown) {
+    const detail = caught instanceof Error ? caught.message : String(caught)
+    return invalidIgnitionTrust(`Could not read Gateway trust configuration: ${detail}`)
+  }
+  return parseIgnitionTrustJson(text)
+}
 
 let fallbackNonceSeq = 0
 

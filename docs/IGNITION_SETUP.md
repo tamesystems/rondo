@@ -78,6 +78,20 @@ Create `{IGNITION_DATA}/config/modules/com.e1pages.ignition.stacks/profiles.json
 - **`token` (Shared Kiosk HMI):** Exchanges operator credentials via `POST /data/e1-stacks/ais/reauth` → `/jderest/v2/tokenrequest` and stores the AIS token strictly in Gateway RAM (`AisSessionVault`). On HTTP `444` expiry, the browser displays an inline re-auth modal without unmounting `StackSession`.
 - **`serviceAccount`:** Resolves credentials via Ignition 8.3 `SecretProvider` (`secretProvider` + `secretName`) so zero plaintext passwords exist in JSON or project exports.
 
+### Gateway Trust Pins (`trust.json`)
+
+Create `{IGNITION_DATA}/config/modules/com.e1pages.ignition.stacks/trust.json` on the Gateway to pin the Ed25519 public keys that verify signed Mode A Stacks:
+
+```json
+{
+  "version": 1,
+  "publicKeys": { "pd-key-2026": "<64-character lowercase hex Ed25519 public key>" },
+  "allowedEnvironments": ["JPD920"]
+}
+```
+
+`IgnitionStackHost` fetches these pins from authenticated `GET /data/e1-stacks/trust` and passes them into the host controller. Page/view scripts and Perspective props cannot override them. If the file exists but is malformed, the host fails closed with an operator-facing error.
+
 ### Gateway Storage & Routes
 - Durable checkpoints & per-station mutex leases: `{IGNITION_DATA}/e1-stacks/checkpoints.db` (SQLite `WAL` + `synchronous = FULL`).
 - Mounted browser player bundle: `/res/e1-stacks/e1-stacks-perspective.umd.js`
@@ -87,3 +101,4 @@ Create `{IGNITION_DATA}/config/modules/com.e1pages.ignition.stacks/profiles.json
   - `GET | PUT | DELETE /data/e1-stacks/checkpoints/{station}/{key}`
   - `POST | DELETE /data/e1-stacks/locks/{station}/{name}`
   - `GET /data/e1-stacks/health?profile={id}`
+  - `GET /data/e1-stacks/trust`

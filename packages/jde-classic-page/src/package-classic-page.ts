@@ -12,7 +12,12 @@ import {
   versionIn,
   type Saved,
 } from './build-version.ts'
-import { CLASSIC_PAGE_ENTRY_FILE, validateClassicPageDirectory } from './classic-page.ts'
+import {
+  CLASSIC_PAGE_ENTRY_FILE,
+  CLASSIC_PAGE_TRUST_FILE,
+  injectTrustManifestScriptTag,
+  validateClassicPageDirectory,
+} from './classic-page.ts'
 import { writeZip } from './zip.ts'
 
 /**
@@ -29,6 +34,8 @@ export interface PackageClassicPageOptions {
   readonly entryFile?: string | undefined
   readonly allowedExtensions?: ReadonlySet<string> | readonly string[] | undefined
   readonly maxTotalBytes?: number | undefined
+  /** Pre-rendered `trust-manifest.js` script embedded in the package (validated by its caller). */
+  readonly trustManifestScript?: string | undefined
 }
 
 /**
@@ -81,6 +88,29 @@ function resolvePackageVersion(
   return version
 }
 
+function buildPackageEntries(
+  options: PackageClassicPageOptions,
+  dist: string,
+  entryFile: string,
+  files: readonly string[],
+): Map<string, Uint8Array> {
+  const entries = new Map<string, Uint8Array>()
+  for (const path of files) {
+    entries.set(path, new Uint8Array(readFileSync(resolve(dist, path))))
+  }
+  if (options.trustManifestScript === undefined) {
+    return entries
+  }
+  if (options.trustManifestScript.trim() === '') {
+    throw new Error('Trust manifest script cannot be empty.')
+  }
+  const encoder = new TextEncoder()
+  entries.set(CLASSIC_PAGE_TRUST_FILE, encoder.encode(options.trustManifestScript))
+  const html = new TextDecoder().decode(entries.get(entryFile) ?? new Uint8Array())
+  entries.set(entryFile, encoder.encode(injectTrustManifestScriptTag(html)))
+  return entries
+}
+
 /**
  * Validates `distDir` against Oracle's Classic Page upload rules, creates a deterministic zip with
  * `home.html` at the root, and atomically saves it into `releaseDir`.
@@ -103,15 +133,17 @@ export function packageClassicPage(options: PackageClassicPageOptions): PackageC
   }
 
   const version = resolvePackageVersion(options, dist, entryFile, repoRoot)
+  const entries = buildPackageEntries(options, dist, entryFile, validation.files)
+  const orderedPaths = [...entries.keys()].sort()
   const archive = writeZip(
-    validation.files.map((path) => ({ path, data: readFileSync(resolve(dist, path)) })),
+    orderedPaths.map((path) => ({ path, data: entries.get(path) ?? new Uint8Array() })),
   )
   const saved = savePackage(releases, version, archive, options.page)
   const zipPath = join(releases, packageName(version, options.page))
   return {
     zipPath,
     version,
-    fileCount: validation.files.length,
+    fileCount: entries.size,
     bytes: archive.byteLength,
     saved,
   }

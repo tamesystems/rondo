@@ -29,7 +29,7 @@ This kit provides CNC administrators and Orchestrator Studio developers with eve
    - Generate the table in DV/PY/PD (`GH9011` / OMW Table Operations).
    - Build or import the 4 catalog orchestrations per [CATALOG_ORCHESTRATIONS.md](./CATALOG_ORCHESTRATIONS.md) and grant UDO View/Run security (`P00950` / `P98220U`) to operator roles.
 3. **Upload E1 Classic Pages (Optional Web Targets)**
-   - Run `pnpm run package` and upload the generated Classic Page `.zip` via **EnterpriseOne Page Composer → Manage Content → Classic Pages → Upload HTML Content**.
+   - Run `pnpm run package` (or build pinned Players first; see Ed25519 pin deployment below) and upload the generated Classic Page `.zip` via **EnterpriseOne Page Composer → Manage Content → Classic Pages → Upload HTML Content**.
 4. **Verify via In-Studio Health Check**
    - Open E1 Stacks Studio, connect to AIS, and click **Health** in the top toolbar to run all 5 read-only probes (`capabilities`, `discover`, `catalog`, `databrowse`, `mediaObjects`).
 
@@ -39,7 +39,25 @@ This kit provides CNC administrators and Orchestrator Studio developers with eve
 
 1. **Semantic Diff & OMW Manifest**: Before promoting a Stack from `JDV920` → `JPY920` → `JPD920`, open **Publish to E1 Player** to inspect the automated semantic diff (highlighting any new/changed mutations) and download the CNC runbook.
 2. **Versioned Releases & Rollback**: Publish with semantic versions (`1.0.0`, `1.1.0`, `1.1.1`). Keep prior `GT55STACKS` Media Object keys archived (`<STACK_ID>_v<VERSION>`) so `E1STACKS_ORCH_ROLLBACK` can switch the active pointer back immediately without rebuilding an APK or Classic Page zip.
-3. **Ed25519 Spec Signing (`e1-signed-stack-v2`)**:
-   - Generate an Ed25519 key pair in Studio or with `generateEd25519SigningKeyPair()`, store the 64-character hex private key outside the browser, and configure the matching public key plus key ID on production Players (`loadJdeStackSpec(..., { publicKeys: { [keyId]: publicKeyHex }, environment: 'JPD920', requireSignature: true })` or via `verifyOptions` on the host controller).
-   - Production environments (`PD*`, `JPD*`, `PROD`, `PRODUCTION`) always require a valid signature; unknown key IDs, tampered payloads, and unsigned specs are refused. DV/PY may leave `requireSignature` unset to allow unsigned specs.
-   - Publish with `publishJdeStackSpec(..., { signing: { privateKeyHex, keyId } })`. Studio keeps the private key in component memory only, never saves it, and clears it after publishing.
+3. **Ed25519 Spec Signing (`e1-signed-stack-v2`) and Deployment Pins**:
+   - Generate an Ed25519 key pair in Studio's Promotion wizard (**Generate signing key pair**) or with `generateEd25519SigningKeyPair()`. Store the 64-character hex private key outside the browser and in trusted publishing/CI tooling only. Studio keeps the private key in component memory only, never saves it, and clears it after publishing.
+   - Publish with `publishJdeStackSpec(..., { signing: { privateKeyHex, keyId }, environment: 'JPD920' })`. The matching public key and `keyId` are public and belong in the shipped Player artifact or Gateway configuration.
+   - **Signature policy (fail-closed):** Production environments (`PD*`, `JPD*`, `PROD`, `PRODUCTION`), empty environments, and unknown environment names always require a valid pinned Ed25519 signature. Only explicitly named DV/PY environments (`JDV*`, `JPY*`, `DV*`, `PY*`) may leave `requireSignature` unset to allow unsigned specs. Unknown key IDs, tampered payloads, missing pins, and unsigned specs are refused.
+   - **Classic Page pins (travel with the shipped zip, never JDE data):**
+     1. In Studio, after generating the signing key pair, open **Export / Deploy → Classic Page**. The **Trusted Signing Key ID** and **Trusted Ed25519 Public Key** fields prefill with the generated public key (never the private key). Confirm the **Allowed JDE Environments** (for example `JPD920`) and download the Classic Page `.zip`.
+     2. From the CLI, package a built Player with pinned keys and environments:
+        `node scripts/package-classic-page.ts player --verify-digest --trust-key=pd-key-2026=<64-char-hex-public-key> --trust-env=JPD920`
+        or pass a JSON manifest (shape below) with `--trust-manifest=<path>` or `RONDO_TRUST_MANIFEST=<path>`.
+     3. The packaging step writes `trust-manifest.js` into the Classic Page artifact, injects it into `home.html` before the Player module boots, and refreshes the immutable `dist/` digest receipt so edits to the manifest fail `verifyDistDigest`. The Player reads the pinned manifest at boot. A JDE data administrator cannot swap the keys because the keys are not read from `F00165` or any JDE table/media object.
+     4. With no manifest embedded, PD Players refuse every Stack (unsigned, unverified v2, and signed v2 without pins).
+   - **Ignition 8.3 Gateway pins:** create `{IGNITION_DATA}/config/modules/com.e1pages.ignition.stacks/trust.json` with the manifest below. The Gateway exposes it at authenticated `GET /data/e1-stacks/trust`; `IgnitionStackHost` fetches it through the runtime-env path and treats it as authoritative over any Perspective/page props. A page script cannot override Gateway pins.
+   - **Android packaging:** Android project exports embed the same `trust-manifest.js` and `src/trust.ts` from the shared trust pin fields. Validate the manifest before building an APK.
+   - **Trust manifest shape and validation:**
+     ```json
+     {
+       "version": 1,
+       "publicKeys": { "pd-key-2026": "<64-character lowercase hex Ed25519 public key>" },
+       "allowedEnvironments": ["JPD920"]
+     }
+     ```
+     Malformed manifests (bad hex, wrong key length, empty key map, duplicate key IDs, missing allowed environments) fail closed at boot with an operator-facing error and refuse all Stacks. Keep at most one signing key active per key ID and rotate by adding the new public key alongside the old one before switching publishers.

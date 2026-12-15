@@ -65,8 +65,8 @@ describe('Phase 10 cryptographic spec signing, versioned publishing, rollback & 
     const tamperedResult = await verifySignedStackEnvelope(tampered, verifyOptions)
     expect(tamperedResult.ok).toBe(false)
 
-    // Unsigned raw StackSpec is accepted when optional, rejected when enforced.
-    const unsignedAllowed = await verifySignedStackEnvelope(spec)
+    // Unsigned raw StackSpec is accepted only in an explicitly known DV/PY environment when optional.
+    const unsignedAllowed = await verifySignedStackEnvelope(spec, { environment: 'JDV920' })
     expect(unsignedAllowed.ok).toBe(true)
     const unsignedRejected = await verifySignedStackEnvelope(spec, { requireSignature: true })
     expect(unsignedRejected.ok).toBe(false)

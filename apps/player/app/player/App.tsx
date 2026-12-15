@@ -59,6 +59,7 @@ export interface StackPlayerAppProps {
   readonly initialStackId?: string | undefined
   readonly embedded?: boolean | undefined
   readonly verifyOptions?: VerifyStackEnvelopeOptions | undefined
+  readonly trustConfigurationError?: string | undefined
   readonly operatingContext?: HostOperatingContext | undefined
 }
 
@@ -740,6 +741,37 @@ function shellDir(e1: EnterpriseOne | undefined): 'rtl' | undefined {
   return e1?.user.isRtl ? 'rtl' : undefined
 }
 
+function renderTrustConfigurationError(
+  message: string,
+  theme: ThemeMode,
+  onToggleTheme: () => void,
+): RemixNode {
+  const embeddedInJas = findHost() !== undefined
+  return (
+    <PageShell
+      theme={theme}
+      compact={embeddedInJas}
+      header={
+        <PageHeader
+          title="Rondo Player"
+          subtitle="Trust configuration error"
+          version={buildVersion}
+          theme={theme}
+          compact={embeddedInJas}
+          onToggleTheme={onToggleTheme}
+        />
+      }
+    >
+      <StateScreen
+        icon="alert"
+        tone="danger"
+        title="Player trust configuration is invalid"
+        message={`${message} Re-package the Classic Page with a valid trust manifest.`}
+      />
+    </PageShell>
+  )
+}
+
 function renderEmbeddedPlayer(
   spec: StackSpec,
   e1: EnterpriseOne,
@@ -904,6 +936,11 @@ export function StackPlayerApp(handle: Handle<StackPlayerAppProps>) {
 
   const resolveActiveOperatingContext = (): HostOperatingContext | undefined =>
     getController()?.getSnapshot().operatingContext ?? handle.props.operatingContext
+
+  const trustConfigurationError = handle.props.trustConfigurationError
+  if (trustConfigurationError !== undefined) {
+    return () => renderTrustConfigurationError(trustConfigurationError, theme, toggleTheme)
+  }
 
   return () => {
     const conn = resolveConnection()

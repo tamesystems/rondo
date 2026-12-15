@@ -36,6 +36,7 @@ import {
 import {
   createIgnitionRuntimeEnv,
   createPerspectiveTagBridge,
+  loadIgnitionTrustConfig,
   type IgnitionRuntimeEnv,
   type PerspectiveTagBridge,
   type PerspectiveTagInputMap,
@@ -286,12 +287,21 @@ function renderInlineReauthModal(
   )
 }
 
+interface GatewayTrustState {
+  loaded: boolean
+  loading: boolean
+  status: 'loading' | 'ok' | 'absent' | 'invalid'
+  verifyOptions: VerifyStackEnvelopeOptions | undefined
+  error: string | undefined
+}
+
 interface HostConnections {
   key: string
   e1: IgnitionGatewayEnterpriseOne | undefined
   runtimeEnv: IgnitionRuntimeEnv | undefined
   tagBridge: PerspectiveTagBridge
   hostController: StackHostController | undefined
+  trust: GatewayTrustState
 }
 
 function connectionKeyFor(props: E1StackPlayerProps): string {
@@ -527,10 +537,24 @@ function renderHostStageBody(options: {
   )
 }
 
+function effectiveIgnitionVerifyOptions(
+  trust: GatewayTrustState,
+  props: E1StackPlayerProps,
+): VerifyStackEnvelopeOptions | undefined {
+  if (trust.status === 'ok') {
+    return trust.verifyOptions
+  }
+  if (trust.status === 'absent') {
+    return props.verifyOptions
+  }
+  return undefined
+}
+
 function ensureIgnitionHostController(
   conn: HostConnections,
   e1: IgnitionGatewayEnterpriseOne,
   props: E1StackPlayerProps,
+  verifyOptions: VerifyStackEnvelopeOptions | undefined,
 ): void {
   if (conn.hostController === undefined) {
     const effectiveE1: IgnitionGatewayEnterpriseOne = {
@@ -541,12 +565,48 @@ function ensureIgnitionHostController(
       mode: props.mode === 'catalog' ? 'catalog' : 'baked',
       enterpriseOne: effectiveE1,
       catalogConfig: DEFAULT_STACK_CATALOG_CONFIG,
-      verifyOptions: props.verifyOptions,
+      verifyOptions,
       operatingContext: props.operatingContext,
     })
   } else if (props.operatingContext !== undefined) {
     conn.hostController.setOperatingContext(props.operatingContext)
   }
+}
+
+function requestGatewayTrust(
+  conn: HostConnections,
+  props: E1StackPlayerProps,
+  handle: Handle<IgnitionStackHostProps>,
+): void {
+  if (conn.trust.loading || conn.trust.loaded) {
+    return
+  }
+  conn.trust.loading = true
+  handle.queueTask(() => {
+    void loadIgnitionTrustConfig({
+      basePath: props.basePath,
+      stationKey: props.stationKey,
+      csrfToken: props.csrfToken,
+      fetch: props.fetch,
+    }).then((result) => {
+      conn.trust.loading = false
+      conn.trust.loaded = true
+      if (result.status === 'ok') {
+        conn.trust.status = 'ok'
+        conn.trust.verifyOptions = result.verifyOptions
+        conn.trust.error = undefined
+      } else if (result.status === 'absent') {
+        conn.trust.status = 'absent'
+        conn.trust.verifyOptions = undefined
+        conn.trust.error = undefined
+      } else {
+        conn.trust.status = 'invalid'
+        conn.trust.verifyOptions = undefined
+        conn.trust.error = result.error
+      }
+      requestRender(handle)
+    })
+  })
 }
 
 function needsLiveCatalogLoad(
@@ -556,6 +616,115 @@ function needsLiveCatalogLoad(
   liveCatalogKey: string,
 ): boolean {
   return props.mode === 'catalog' && staticCount === 0 && liveCatalog.loadedKey !== liveCatalogKey
+}
+
+function renderTrustGate(
+  trust: GatewayTrustState,
+  props: E1StackPlayerProps,
+  staticSpecs: readonly StackSpec[],
+): RemixNode {
+  if (trust.status === 'invalid') {
+    return (
+      <StateScreen
+        icon="alert"
+        tone="danger"
+        title="Ignition trust configuration is invalid"
+        message={`${trust.error ?? 'Unknown error'} Fix Gateway trust.json or the trust route before loading signed Stacks.`}
+      />
+    )
+  }
+  if (props.mode === 'catalog' && !trust.loaded && staticSpecs.length === 0) {
+    return (
+      <StateScreen
+        icon="info"
+        tone="neutral"
+        title="Loading Gateway trust configuration…"
+        message="Checking the Ignition Gateway trust manifest before loading published Stacks."
+      />
+    )
+  }
+  return null
+}
+
+function resolveTrustedActiveSpec(
+  trust: GatewayTrustState,
+  props: E1StackPlayerProps,
+  selectedCatalogId: string,
+  liveCatalog: LiveCatalogState,
+): { readonly spec?: StackSpec | undefined; readonly error?: string | undefined } {
+  if (trust.status === 'invalid') {
+    return {}
+  }
+  return resolveActiveSpec(props, selectedCatalogId, liveCatalog)
+}
+
+interface HostContentOptions {
+  readonly conn: HostConnections
+  readonly props: E1StackPlayerProps
+  readonly e1: IgnitionGatewayEnterpriseOne
+  readonly runtimeEnv: StackRuntimeEnv
+  readonly tagBridge: PerspectiveTagBridge
+  readonly liveCatalog: LiveCatalogState
+  readonly staticSpecs: readonly StackSpec[]
+  readonly spec: StackSpec | undefined
+  readonly error: string | undefined
+  readonly operatingContext: HostOperatingContext | undefined
+  readonly reauth: ReauthState
+  readonly selectedCatalogId: string
+  readonly emitEvent: IgnitionEventEmitter | undefined
+  readonly onSwitchBranchPlant: (branchPlant: string) => void
+  readonly onSelectCatalog: (nextId: string) => void
+  readonly onRefreshCatalog: () => void
+  readonly onCardId: (stackId: string, cardId: string) => void
+  readonly render: () => void
+}
+
+function renderIgnitionHostContent(options: HostContentOptions): RemixNode {
+  const {
+    conn,
+    props,
+    e1,
+    runtimeEnv,
+    tagBridge,
+    liveCatalog,
+    staticSpecs,
+    spec,
+    error,
+    operatingContext,
+    reauth,
+    selectedCatalogId,
+    emitEvent,
+    onSwitchBranchPlant,
+    onSelectCatalog,
+    onRefreshCatalog,
+    onCardId,
+    render,
+  } = options
+  return (
+    <>
+      {renderCatalogSelectorBar({
+        mode: props.mode,
+        staticSpecs,
+        liveCatalog,
+        activeId: spec?.meta.id ?? selectedCatalogId,
+        onSelect: onSelectCatalog,
+        onRefresh: onRefreshCatalog,
+      })}
+      {renderHostStageBody({
+        spec,
+        error,
+        props,
+        e1,
+        tagBridge,
+        runtimeEnv,
+        operatingContext,
+        onSwitchBranchPlant,
+        emitEvent,
+        onCardId,
+      })}
+      {renderInlineReauthModal(reauth, render, () => submitInlineReauth(conn, reauth, render))}
+    </>
+  )
 }
 
 /**
@@ -573,6 +742,13 @@ export function IgnitionStackHost(handle: Handle<IgnitionStackHostProps>) {
     runtimeEnv: undefined,
     tagBridge,
     hostController: undefined,
+    trust: {
+      loaded: false,
+      loading: false,
+      status: 'loading',
+      verifyOptions: undefined,
+      error: undefined,
+    },
   }
   const liveCatalog: LiveCatalogState = {
     loadedKey: '',
@@ -615,8 +791,16 @@ export function IgnitionStackHost(handle: Handle<IgnitionStackHostProps>) {
     const { e1, runtimeEnv } = ensureHostConnections(conn, props, openReauth)
     const staticSpecs = props.catalogSpecs ?? []
     const liveCatalogKey = `${conn.key}|${e1.user.userId}|${props.stackId ?? ''}`
-    ensureIgnitionHostController(conn, e1, props)
-    if (needsLiveCatalogLoad(props, staticSpecs.length, liveCatalog, liveCatalogKey)) {
+    requestGatewayTrust(conn, props, handle)
+    const trust = conn.trust
+    const verifyOptions = effectiveIgnitionVerifyOptions(trust, props)
+    if (trust.loaded) {
+      ensureIgnitionHostController(conn, e1, props, verifyOptions)
+    }
+    if (
+      trust.loaded &&
+      needsLiveCatalogLoad(props, staticSpecs.length, liveCatalog, liveCatalogKey)
+    ) {
       liveCatalog.loadedKey = liveCatalogKey
       liveCatalog.loading = true
       handle.queueTask(() =>
@@ -631,10 +815,11 @@ export function IgnitionStackHost(handle: Handle<IgnitionStackHostProps>) {
         }),
       )
     }
-    const { spec, error } = resolveActiveSpec(props, selectedCatalogId, liveCatalog)
+    const { spec, error } = resolveTrustedActiveSpec(trust, props, selectedCatalogId, liveCatalog)
     const isDark = isDarkPerspectiveTheme(props.theme)
     const isHmi = (props.viewport ?? 'hmi') === 'hmi'
     const operatingContext = resolveHostOperatingContext(props)
+    const gate = renderTrustGate(trust, props, staticSpecs)
 
     return (
       <div
@@ -642,49 +827,49 @@ export function IgnitionStackHost(handle: Handle<IgnitionStackHostProps>) {
         data-e1-ignition-density={isHmi ? 'hmi' : 'standard'}
         mix={[hostShell, isHmi ? hmiDensityScope : undefined, isDark ? darkThemeScope : undefined]}
       >
-        {renderCatalogSelectorBar({
-          mode: props.mode,
-          staticSpecs,
-          liveCatalog,
-          activeId: spec?.meta.id ?? selectedCatalogId,
-          onSelect: (nextId) => {
-            selectedCatalogId = nextId
-            const liveEntry = liveCatalog.entries.find((item) => item.id === nextId)
-            if (staticSpecs.length === 0 && liveEntry !== undefined) {
-              fetchCatalogSpecEntry(conn, liveCatalog, liveEntry, setSelectedId, render)
-            } else {
-              render()
-            }
-          },
-          onRefresh: () =>
-            loadLiveStationCatalog({
-              conn,
-              liveCatalog,
-              props,
-              key: liveCatalogKey,
-              getSelectedId: () => selectedCatalogId,
-              onSelected: setSelectedId,
-              render,
-            }),
-        })}
-        {renderHostStageBody({
-          spec,
-          error,
-          props,
-          e1,
-          tagBridge,
-          runtimeEnv,
-          operatingContext,
-          onSwitchBranchPlant: handleSwitchBranchPlant,
-          emitEvent: handle.props.emitEvent,
-          onCardId: (stackId, cardId) => {
-            if (cardId !== lastCardId) {
-              lastCardId = cardId
-              handle.props.emitEvent?.('onCardChanged', { stackId, cardId })
-            }
-          },
-        })}
-        {renderInlineReauthModal(reauth, render, () => submitInlineReauth(conn, reauth, render))}
+        {gate ??
+          renderIgnitionHostContent({
+            conn,
+            props,
+            e1,
+            runtimeEnv,
+            tagBridge,
+            liveCatalog,
+            staticSpecs,
+            spec,
+            error,
+            operatingContext,
+            reauth,
+            selectedCatalogId,
+            emitEvent: handle.props.emitEvent,
+            onSwitchBranchPlant: handleSwitchBranchPlant,
+            onSelectCatalog: (nextId) => {
+              selectedCatalogId = nextId
+              const liveEntry = liveCatalog.entries.find((item) => item.id === nextId)
+              if (staticSpecs.length === 0 && liveEntry !== undefined) {
+                fetchCatalogSpecEntry(conn, liveCatalog, liveEntry, setSelectedId, render)
+              } else {
+                render()
+              }
+            },
+            onRefreshCatalog: () =>
+              loadLiveStationCatalog({
+                conn,
+                liveCatalog,
+                props,
+                key: liveCatalogKey,
+                getSelectedId: () => selectedCatalogId,
+                onSelected: setSelectedId,
+                render,
+              }),
+            onCardId: (stackId, cardId) => {
+              if (cardId !== lastCardId) {
+                lastCardId = cardId
+                handle.props.emitEvent?.('onCardChanged', { stackId, cardId })
+              }
+            },
+            render,
+          })}
       </div>
     )
   }

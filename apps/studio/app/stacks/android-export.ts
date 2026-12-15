@@ -1,4 +1,4 @@
-import { parseAisEndpoint } from '@tamesystems/rondo-host'
+import { parseAisEndpoint, type StackTrustManifest } from '@tamesystems/rondo-host'
 import {
   ANDROID_PACKAGE_PATTERN,
   buildAndroidExportCommands as buildPackagedAndroidExportCommands,
@@ -23,6 +23,7 @@ export interface AndroidExportConfig {
   readonly androidPackage: string
   readonly defaultAisUrl: string
   readonly scannerPreset: StudioAndroidScannerPreset
+  readonly trustManifest?: StackTrustManifest | undefined
 }
 
 export interface AndroidExportReadiness {
@@ -102,5 +103,6 @@ export async function bakeAndroidProjectBrowserZip(
     androidPackage: config.androidPackage,
     normalizedAisUrl: readiness.normalizedAisUrl,
     scannerPreset: config.scannerPreset,
+    ...(config.trustManifest !== undefined ? { trustManifest: config.trustManifest } : {}),
   })
 }

@@ -18,6 +18,9 @@ describe('Wave F.2: framework-agnostic StackHostController & centralized PD trus
     expect(pdPolicy.environment).toBe('JPD920')
     expect(resolveHostTrustPolicy('JPD920').requireSignature).toBe(true)
     expect(resolveHostTrustPolicy('JDV920').requireSignature).toBeUndefined()
+    expect(resolveHostTrustPolicy('').requireSignature).toBe(true)
+    expect(resolveHostTrustPolicy(undefined).requireSignature).toBe(true)
+    expect(resolveHostTrustPolicy('JPS920').requireSignature).toBe(true)
 
     const v2Envelope = signStackSpecEd25519(spec, {
       privateKeyHex: keys.privateKeyHex,

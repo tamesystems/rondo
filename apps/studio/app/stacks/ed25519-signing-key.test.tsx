@@ -6,7 +6,9 @@ import type { EnterpriseOne } from '@tamesystems/rondo-host'
 import { createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
 import { verifySignedStackEnvelope, type StackSpec } from '@tamesystems/rondo-stacks'
 
+import { ExportHandoffModal } from './ExportHandoffModal.tsx'
 import { PromotionWizardModal } from './PromotionWizardModal.tsx'
+import { saveSigningPublicKey } from './signing-pins.ts'
 
 // happy-dom can't parse `@layer` rules Remix inserts for `css()`; styles aren't under test here.
 // oxlint-disable-next-line typescript/unbound-method -- re-bound below with .call(this)
@@ -48,6 +50,7 @@ describe('PromotionWizardModal Ed25519 key handling', () => {
 
   afterEach(() => {
     vi.restoreAllMocks()
+    localStorage.clear()
     for (const el of containers.splice(0)) {
       el.remove()
     }
@@ -139,5 +142,49 @@ describe('PromotionWizardModal Ed25519 key handling', () => {
       '',
     )
     expect(container.textContent).toContain('Public key (configure on players)')
+    const storedPublic = localStorage.getItem('rondo.ed25519.publicKey.v1') ?? ''
+    expect(storedPublic).toContain(publicKey)
+    expect(storedPublic).not.toContain(privateKey)
+  })
+
+  it('prefills the Classic Page export trust pins from the generated public key and passes only the public manifest', () => {
+    const publicKeyHex = 'd'.repeat(64)
+    saveSigningPublicKey('pd-key-2026', publicKeyHex)
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    containers.push(container)
+    const onRedownloadZip = vi.fn()
+    const spec: StackSpec = {
+      version: 1,
+      meta: { id: 'wh-export', title: 'Warehouse Export' },
+      initialCard: 'main',
+      initialState: {},
+      orchestrations: {},
+      cards: [{ id: 'main', title: 'Main', blocks: [] }],
+    }
+    const root = createRoot(container)
+    root.render(
+      <ExportHandoffModal
+        spec={spec}
+        onRedownloadZip={onRedownloadZip}
+        onDownloadJson={() => undefined}
+        onClose={() => undefined}
+      />,
+    )
+    root.flush()
+
+    const keyId = container.querySelector('#export-trust-key-id') as HTMLInputElement
+    const publicKey = container.querySelector('#export-trust-public-key') as HTMLInputElement
+    const environments = container.querySelector('#export-trust-environments') as HTMLInputElement
+    expect(keyId.value).toBe('pd-key-2026')
+    expect(publicKey.value).toBe(publicKeyHex)
+    expect(environments.value).toContain('JPD920')
+
+    clickButton(container, 'Download Classic Page')
+    expect(onRedownloadZip).toHaveBeenCalledTimes(1)
+    const manifest = onRedownloadZip.mock.calls[0]?.[0] as
+      | { readonly publicKeys?: Readonly<Record<string, string>> }
+      | undefined
+    expect(manifest?.publicKeys).toEqual({ 'pd-key-2026': publicKeyHex })
   })
 })

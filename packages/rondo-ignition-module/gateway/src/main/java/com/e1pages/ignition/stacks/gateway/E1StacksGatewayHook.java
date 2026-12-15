@@ -44,18 +44,16 @@ public final class E1StacksGatewayHook extends AbstractGatewayModuleHook {
   public void setup(GatewayContext context) {
     this.gatewayContext = context;
     Path dataDir = context.getSystemManager().getDataDir().toPath().resolve(E1StacksModule.URL_ALIAS);
-    Path profilesFile =
-        context
-            .getSystemManager()
-            .getModuleConfigDir(E1StacksModule.MODULE_ID)
-            .resolve("profiles.json");
+    Path moduleConfigDir = context.getSystemManager().getModuleConfigDir(E1StacksModule.MODULE_ID);
+    Path profilesFile = moduleConfigDir.resolve("profiles.json");
+    Path trustFile = moduleConfigDir.resolve("trust.json");
     this.checkpointStore = new CheckpointStore(dataDir.resolve("checkpoints.db"));
     this.sessionVault = new AisSessionVault();
     this.profileRegistry = new ProfileRegistry(profilesFile);
     AisProxyClient.SecretResolver secretResolver = buildIgnitionSecretResolver(context);
     AisProxyClient proxyClient = new AisProxyClient(sessionVault, checkpointStore, secretResolver);
     this.routeCore =
-        new E1StacksRouteCore(profileRegistry, proxyClient, checkpointStore, "8.3");
+        new E1StacksRouteCore(profileRegistry, proxyClient, checkpointStore, "8.3", trustFile);
     LOG.info("Initialized E1 Stacks Gateway services (SQLite WAL+FULL + SecretProvider ready).");
   }
 
@@ -330,6 +328,14 @@ public final class E1StacksGatewayHook extends AbstractGatewayModuleHook {
                       String profile = servletReq != null ? servletReq.getParameter("profile") : "";
                       return routeCore.handleHealth(req, profile);
                     }))
+        .mount();
+
+    routes
+        .newRoute("/trust")
+        .method(HttpMethod.GET)
+        .type(RouteGroup.TYPE_JSON)
+        .accessControl(authenticatedSession)
+        .handler((ctx, res) -> dispatch(ctx, res, req -> routeCore.handleTrustConfig(req)))
         .mount();
   }
 

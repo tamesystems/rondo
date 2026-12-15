@@ -11,7 +11,11 @@ import {
 } from 'node:fs'
 import { dirname, join, posix, relative, resolve } from 'node:path'
 
-import { gitAt } from '../packages/rondo-packager/src/index.ts'
+import {
+  CLASSIC_PAGE_TRUST_FILE,
+  gitAt,
+  injectTrustManifestScriptTag,
+} from '../packages/rondo-packager/src/index.ts'
 import { compareCodePoints } from './oxc-ast.ts'
 
 // Single executable check registry & immutable `dist/` digest provenance authority shared by
@@ -270,6 +274,25 @@ export function computeDistDigest(
     totalBytes,
     files,
   }
+}
+
+/**
+ * Embeds `trust-manifest.js` into a built Classic Page `dist/` and injects its script tag so the
+ * manifest is covered by the next `writeDistDigest` receipt. Tampering with it fails verification.
+ */
+export function applyClassicPageTrustManifest(distDir: string, trustManifestScript: string): void {
+  if (trustManifestScript.trim() === '') {
+    throw new Error('Trust manifest script cannot be empty.')
+  }
+  const htmlPath = join(distDir, 'home.html')
+  if (!existsSync(htmlPath)) {
+    throw new Error(
+      `Classic Page dist "${distDir}" is missing home.html for trust manifest injection.`,
+    )
+  }
+  writeFileSync(join(distDir, CLASSIC_PAGE_TRUST_FILE), trustManifestScript, 'utf8')
+  const html = readFileSync(htmlPath, 'utf8')
+  writeFileSync(htmlPath, injectTrustManifestScriptTag(html), 'utf8')
 }
 
 /** Writes the immutable `dist/` build receipt into `.verifiability-cache/` (or `receiptPath`). */

@@ -1,3 +1,10 @@
+import {
+  parseStackTrustManifest,
+  renderStackTrustManifestScript,
+  TRUST_MANIFEST_FILE,
+  type StackTrustManifest,
+} from '@tamesystems/rondo-host'
+
 import { createBrowserZip, type BrowserZipEntry } from './browser-zip.ts'
 
 // Pure, isomorphic Android / Expo project generator shared by Studio browser exports
@@ -24,6 +31,8 @@ export interface AndroidProjectOptions {
   readonly androidPackage: string
   readonly normalizedAisUrl: string
   readonly scannerPreset: PackagedAndroidScannerPreset
+  /** Optional pinned Ed25519 trust manifest embedded with the packaged Android project. */
+  readonly trustManifest?: StackTrustManifest | undefined
 }
 
 export interface PackagedAndroidZipResult {
@@ -241,7 +250,20 @@ export function buildAndroidProjectFiles(
   const pkg = options.androidPackage.trim()
   const scheme = slug.replaceAll(/[^a-z0-9]/g, '') || 'e1app'
   const cleanVer = options.version.replace(/^v/, '').replace(/[^0-9A-Za-z.-]/g, '') || '1.0.0'
+  const trustManifest =
+    options.trustManifest !== undefined ? parseStackTrustManifest(options.trustManifest) : undefined
+  if (trustManifest !== undefined && !trustManifest.ok) {
+    throw new Error(trustManifest.error)
+  }
+  const trustFiles: Record<string, string> =
+    trustManifest?.ok === true
+      ? {
+          [TRUST_MANIFEST_FILE]: renderStackTrustManifestScript(trustManifest.manifest),
+          'src/trust.ts': `${generatedImport('type { StackTrustManifest }', '@tamesystems/rondo-host')}\n\nexport const TRUST_MANIFEST: StackTrustManifest = ${JSON.stringify(trustManifest.manifest, null, 2)}\n`,
+        }
+      : {}
   return {
+    ...trustFiles,
     'package.json': `${JSON.stringify(
       {
         name: `@tamesystems/rondo-${slug}`,

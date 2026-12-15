@@ -59,7 +59,9 @@ describe('JDE Media Object Stack catalog loader (Mode A)', () => {
       }
       return {}
     })
-    const loaded = await loadJdeStackSpec(client, 'STACK|HELD_ORDERS')
+    const loaded = await loadJdeStackSpec(client, 'STACK|HELD_ORDERS', undefined, {
+      environment: 'JDV920',
+    })
     expect(loaded.meta.id).toBe(HELD_ORDERS_STACK.meta.id)
   })
 

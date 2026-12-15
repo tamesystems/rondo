@@ -32,6 +32,22 @@ export {
   type IgnitionLockLease,
   type IgnitionReauthCredentials,
 } from './ignition-gateway-client.ts'
+export {
+  STACK_TRUST_MANIFEST_VERSION,
+  TRUST_MANIFEST_FILE,
+  TRUST_MANIFEST_GLOBAL,
+  buildStackTrustManifest,
+  parseStackTrustManifest,
+  parseStackTrustManifestScript,
+  readStackTrustManifestGlobal,
+  renderStackTrustManifestScript,
+  stringifyStackTrustManifest,
+  trustManifestToVerifyOptions,
+  type StackTrustManifest,
+  type TrustManifestBootReadResult,
+  type TrustManifestInput,
+  type TrustManifestParseResult,
+} from './trust-manifest.ts'
 
 export {
   assert,

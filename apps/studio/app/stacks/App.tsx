@@ -5,6 +5,7 @@ import {
   createHttpOrchestrationClient,
   findHost,
   type EnterpriseOne,
+  type StackTrustManifest,
 } from '@tamesystems/rondo-host'
 import {
   createOfflineStudioClient,
@@ -1116,7 +1117,11 @@ function downloadStackJson(spec: StackSpec): {
   return { filename, byteLength: bytes.byteLength }
 }
 
-async function exportStackArchive(spec: StackSpec, version: string): Promise<ExportArchiveOutcome> {
+async function exportStackArchive(
+  spec: StackSpec,
+  version: string,
+  trustManifest?: StackTrustManifest,
+): Promise<ExportArchiveOutcome> {
   try {
     const deepFindings = await lintStackSpecDeep(spec)
     if (hasLintErrors(deepFindings)) {
@@ -1132,7 +1137,12 @@ async function exportStackArchive(spec: StackSpec, version: string): Promise<Exp
       }
     }
     const warnings = deepFindings.filter((f) => f.severity === 'warning')
-    const baked = await bakeCurrentPageStackZip({ spec, title: spec.meta.title, version })
+    const baked = await bakeCurrentPageStackZip({
+      spec,
+      title: spec.meta.title,
+      version,
+      ...(trustManifest !== undefined ? { trustManifest } : {}),
+    })
     if (baked !== undefined) {
       const filename = `${spec.meta.id}-classic-page.zip`
       triggerDownload(filename, baked.bytes, 'application/zip')
@@ -1797,7 +1807,7 @@ function renderWorkbenchNotices(
 function renderWorkbenchExportModal(
   st: WorkbenchState,
   activeStack: StackSpec | undefined,
-  onDownloadClassic: (spec: StackSpec) => void,
+  onDownloadClassic: (spec: StackSpec, trustManifest?: StackTrustManifest) => void,
   onRender: () => void,
 ): RemixNode {
   if (!isWorkbenchOverlay(st.activeOverlay, 'export') || !activeStack) {
@@ -1810,7 +1820,7 @@ function renderWorkbenchExportModal(
       warnings={st.exportWarnings}
       busy={st.exporting}
       onEnableTarget={(target) => enableTargetOnWorkbench(st, activeStack, target, onRender)}
-      onRedownloadZip={() => onDownloadClassic(activeStack)}
+      onRedownloadZip={(trustManifest) => onDownloadClassic(activeStack, trustManifest)}
       onDownloadJson={() => {
         const jsonOut = downloadStackJson(activeStack)
         st.exportHandoff = {
@@ -1978,10 +1988,11 @@ async function runWorkbenchExport(
   st: WorkbenchState,
   spec: StackSpec,
   onRender: () => void,
+  trustManifest?: StackTrustManifest,
 ): Promise<void> {
   st.exporting = true
   onRender()
-  const outcome = await exportStackArchive(spec, buildVersion)
+  const outcome = await exportStackArchive(spec, buildVersion, trustManifest)
   if (outcome.handoff !== undefined) {
     st.exportHandoff = outcome.handoff
     st.exportWarnings = outcome.handoff.warnings
@@ -2418,7 +2429,7 @@ function renderWorkbenchConnectedBody(options: {
   readonly hasProvidedHost: boolean
   readonly stackActions: StackLifecycleActions
   readonly handleOpenExport: (spec: StackSpec) => Promise<void>
-  readonly handleExport: (spec: StackSpec) => Promise<void>
+  readonly handleExport: (spec: StackSpec, trustManifest?: StackTrustManifest) => Promise<void>
   readonly onModeChange?: ((mode: WorkbenchMode) => void) | undefined
   readonly onRender: () => void
 }): RemixNode {
@@ -2500,7 +2511,12 @@ function renderWorkbenchConnectedBody(options: {
       {renderActiveView(
         buildActiveViewOptions(st, activeStack, e1, conn.isOfflineMock, stackActions, onRender),
       )}
-      {renderWorkbenchExportModal(st, activeStack, (s) => void handleExport(s), onRender)}
+      {renderWorkbenchExportModal(
+        st,
+        activeStack,
+        (s, trustManifest) => void handleExport(s, trustManifest),
+        onRender,
+      )}
       {renderWorkbenchImportModal(st, onRender)}
       {renderWorkbenchDirectAisModal(st, conn, onRender)}
       {renderWorkbenchGovernanceModals(st, activeStack, e1, onRender)}
@@ -2568,7 +2584,8 @@ export function StacksWorkbenchApp(handle: Handle<StacksWorkbenchAppProps>) {
     onRender()
   }
   const handleOpenExport = (spec: StackSpec) => openWorkbenchExportModal(st, spec, onRender)
-  const handleExport = (spec: StackSpec) => runWorkbenchExport(st, spec, onRender)
+  const handleExport = (spec: StackSpec, trustManifest?: StackTrustManifest) =>
+    runWorkbenchExport(st, spec, onRender, trustManifest)
 
   function resolveConnection(): ResolvedConnection {
     if (st.directConnection !== undefined) {

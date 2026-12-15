@@ -2,6 +2,9 @@ import { inflateRawSync } from 'node:zlib'
 
 import { describe, expect, it } from 'vite-plus/test'
 
+import { readZipEntries } from '@tamesystems/jde-classic-page'
+import { parseStackTrustManifestScript, TRUST_MANIFEST_FILE } from '@tamesystems/rondo-host'
+
 import { buildAndroidProjectFiles } from './android-project.ts'
 import { bakeStackClassicPageZip, createBrowserZip, renderBakedStackScript } from './browser-zip.ts'
 import { createZip } from './zip.ts'
@@ -79,5 +82,48 @@ describe('isomorphic browser zip writer & Classic Page stack baker', () => {
     expect(files['src/spec.ts']).toContain('STACK_SPEC')
     expect(files['tsconfig.json']).toBeDefined()
     expect(files['metro.config.cjs']).toBeDefined()
+  })
+
+  it('embeds the pinned trust manifest in baked Classic Page and Android packages', async () => {
+    const encoder = new TextEncoder()
+    const publicKeyHex = 'b'.repeat(64)
+    const trustManifest = {
+      version: 1 as const,
+      publicKeys: { 'pd-key-2026': publicKeyHex },
+      allowedEnvironments: ['JPD920'],
+    }
+    const result = await bakeStackClassicPageZip({
+      spec: { version: 1, meta: { id: 'demo', title: 'Demo Stack' } },
+      title: 'Demo Stack',
+      version: '0.1.0',
+      entryScriptPath: 'assets/index-abc123.js',
+      extraAssets: [{ path: 'assets/index-abc123.js', data: encoder.encode('export {}') }],
+      trustManifest,
+    })
+    expect(result.files).toContain(TRUST_MANIFEST_FILE)
+    const entries = readZipEntries(result.bytes)
+    const html = new TextDecoder().decode(
+      entries.find((entry) => entry.path === 'home.html')?.data ?? new Uint8Array(),
+    )
+    expect(html).toContain(`./${TRUST_MANIFEST_FILE}`)
+    const script = new TextDecoder().decode(
+      entries.find((entry) => entry.path === TRUST_MANIFEST_FILE)?.data ?? new Uint8Array(),
+    )
+    const parsed = parseStackTrustManifestScript(script)
+    expect(parsed.ok).toBe(true)
+    if (parsed.ok) {
+      expect(parsed.manifest.publicKeys).toEqual({ 'pd-key-2026': publicKeyHex })
+    }
+
+    const androidFiles = buildAndroidProjectFiles({
+      spec: { version: 1, meta: { id: 'demo', title: 'Demo Stack' } },
+      version: '0.1.0',
+      androidPackage: 'org.example.demo',
+      normalizedAisUrl: '',
+      scannerPreset: 'keyboard-wedge',
+      trustManifest,
+    })
+    expect(androidFiles[TRUST_MANIFEST_FILE]).toContain(publicKeyHex)
+    expect(androidFiles['src/trust.ts']).toContain(publicKeyHex)
   })
 })

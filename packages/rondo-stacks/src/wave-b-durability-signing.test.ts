@@ -321,11 +321,21 @@ describe('Wave B: unified fail-closed writes, host JournalStore fallback & Ed255
     })
     expect(unknownKeyRes.ok).toBe(false)
 
-    // Without pinned keys and without requireSignature, the envelope never falsely reports signed: true
+    // Without pinned keys and an empty/unknown environment, verification fails closed.
     const unverifiedRes = await verifySignedStackEnvelope(envelopeV2)
-    expect(unverifiedRes.ok).toBe(true)
-    if (unverifiedRes.ok) {
-      expect(unverifiedRes.signed).toBe(false)
+    expect(unverifiedRes.ok).toBe(false)
+
+    // Only an explicitly named DV/PY environment may unwrap a v2 envelope as signed: false.
+    const devEnvelope = signStackSpecEd25519(spec, {
+      privateKeyHex: key2026.privateKeyHex,
+      keyId: 'pd-key-2026',
+      version: '2.0.0',
+      environment: 'JDV920',
+    })
+    const devUnverified = await verifySignedStackEnvelope(devEnvelope, { environment: 'JDV920' })
+    expect(devUnverified.ok).toBe(true)
+    if (devUnverified.ok) {
+      expect(devUnverified.signed).toBe(false)
     }
 
     // A valid signature bound to JPD920 is refused when loaded for JPY920

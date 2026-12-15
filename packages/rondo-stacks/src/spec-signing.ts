@@ -51,6 +51,8 @@ export interface VerifyStackEnvelopeOptions {
   readonly requireSignature?: boolean | undefined
   /** Target JDE environment (e.g. `JDV920`, `JPY920`, `JPD920`) bound into the signed envelope. */
   readonly environment?: string | undefined
+  /** Environments allowed by the pinned trust manifest; any other environment fails closed. */
+  readonly allowedEnvironments?: readonly string[] | undefined
 }
 
 export type VerifyStackEnvelopeResult =
@@ -66,6 +68,7 @@ export type VerifyStackEnvelopeResult =
 
 const HEX_RE = /^[0-9a-f]+$/i
 const PRODUCTION_ENV_RE = /^(?:j?pd\d*|prod|production)$/i
+const NON_PRODUCTION_ENV_RE = /^j?(?:dv|py)\d*$/i
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -74,6 +77,20 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 export function isProductionJdeEnvironment(environment: string | undefined): boolean {
   const trimmed = environment?.trim() ?? ''
   return trimmed !== '' && PRODUCTION_ENV_RE.test(trimmed)
+}
+
+/** True only for explicitly named JDE development/prototype environments (DV* / PY*). */
+export function isNonProductionJdeEnvironment(environment: string | undefined): boolean {
+  const trimmed = environment?.trim() ?? ''
+  return trimmed !== '' && NON_PRODUCTION_ENV_RE.test(trimmed)
+}
+
+/** Signatures are required unless the environment is explicitly known to be non-production. */
+export function stackSignatureRequired(
+  environment: string | undefined,
+  explicitRequireSignature?: boolean,
+): boolean {
+  return explicitRequireSignature === true || !isNonProductionJdeEnvironment(environment)
 }
 
 /** Produces a deterministic sorted-key JSON representation suitable for signing. */
@@ -189,6 +206,25 @@ export function isSignedStackEnvelopeV2(raw: unknown): raw is SignedStackEnvelop
   )
 }
 
+function allowedEnvironmentError(options: VerifyStackEnvelopeOptions): string | undefined {
+  const allowed = options.allowedEnvironments
+  if (allowed === undefined) {
+    return undefined
+  }
+  const current = options.environment?.trim() ?? ''
+  if (
+    current !== '' &&
+    allowed.some((entry) => entry.trim().toLowerCase() === current.toLowerCase())
+  ) {
+    return undefined
+  }
+  const list = allowed
+    .map((entry) => entry.trim())
+    .filter((entry) => entry !== '')
+    .join(', ')
+  return `Environment "${current || 'unknown'}" is not allowed by the pinned trust manifest (allowed: ${list || 'none'}).`
+}
+
 function environmentBindingError(
   raw: SignedStackEnvelopeV2,
   options: VerifyStackEnvelopeOptions,
@@ -281,16 +317,20 @@ function verifyV2Ed25519Envelope(
 
 /**
  * Unwraps and verifies a Mode A StackSpec payload loaded from JD Edwards `F00165`.
- * Verifies asymmetric Ed25519 envelopes (`publicKeys` pinned by `keyId`). Production
- * environments always require a valid signature. Never reports `signed: true` unless
- * cryptographic verification actually succeeded.
+ * Verifies asymmetric Ed25519 envelopes (`publicKeys` pinned by `keyId`). Production, empty,
+ * and unknown environments always require a valid signature; only explicitly named DV/PY
+ * environments may honor an optional policy. Never reports `signed: true` unless cryptographic
+ * verification actually succeeded.
  */
 export async function verifySignedStackEnvelope(
   raw: unknown,
   options: VerifyStackEnvelopeOptions = {},
 ): Promise<VerifyStackEnvelopeResult> {
-  const requireSignature =
-    isProductionJdeEnvironment(options.environment) || options.requireSignature === true
+  const allowedError = allowedEnvironmentError(options)
+  if (allowedError !== undefined) {
+    return { ok: false, error: allowedError }
+  }
+  const requireSignature = stackSignatureRequired(options.environment, options.requireSignature)
   if (isSignedStackEnvelopeV2(raw)) {
     return verifyV2Ed25519Envelope(raw, options, requireSignature)
   }

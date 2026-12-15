@@ -21,8 +21,11 @@ export {
 export {
   createIgnitionRuntimeEnv,
   createPerspectiveTagBridge,
+  loadIgnitionTrustConfig,
   type IgnitionRuntimeEnv,
   type IgnitionRuntimeEnvOptions,
+  type IgnitionTrustConfigOptions,
+  type IgnitionTrustConfigResult,
   type PerspectiveTagBridge,
   type PerspectiveTagInputMap,
   type PerspectiveTagInputObject,

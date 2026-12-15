@@ -9,7 +9,7 @@ import {
   type StackCatalogConfig,
 } from './jde-catalog.ts'
 import type { StackSpec } from './spec.ts'
-import { isProductionJdeEnvironment, type VerifyStackEnvelopeOptions } from './spec-signing.ts'
+import { isNonProductionJdeEnvironment, type VerifyStackEnvelopeOptions } from './spec-signing.ts'
 
 // Framework-agnostic Mode A / Baked Stack Host Controller (`@tamesystems/rondo-stacks/core`).
 // Centralizes the shared host lifecycle across Web Classic Page Player, Android Handheld Player,
@@ -138,19 +138,20 @@ export function stackHostPhaseOf(snapshot: StackHostFsmSnapshot): StackHostPhase
 
 /**
  * Resolves the effective envelope verification policy for a host runtime.
- * In Production JDE environments (`PD*`, `JPD*`, `PROD`, `PRODUCTION`), Ed25519 signature
- * verification is always required; DV/PY honor `options.requireSignature` (default optional).
+ * Ed25519 signature verification is always required except in explicitly named DV/PY
+ * environments (`JDV*`, `JPY*`, `DV*`, `PY*`), where `options.requireSignature` applies.
+ * Empty or unknown environments are treated as production and fail closed.
  */
 export function resolveHostTrustPolicy(
   environment: string | undefined,
   options?: VerifyStackEnvelopeOptions,
 ): VerifyStackEnvelopeOptions {
   const cleanEnv = (options?.environment ?? environment)?.trim() ?? ''
-  const isProd = isProductionJdeEnvironment(cleanEnv)
+  const nonProduction = isNonProductionJdeEnvironment(cleanEnv)
   return {
     ...options,
     ...(cleanEnv !== '' ? { environment: cleanEnv } : {}),
-    requireSignature: isProd ? true : options?.requireSignature,
+    requireSignature: nonProduction ? options?.requireSignature : true,
   }
 }
 

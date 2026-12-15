@@ -6,6 +6,10 @@ import com.inductiveautomation.ignition.common.gson.JsonArray;
 import com.inductiveautomation.ignition.common.gson.JsonElement;
 import com.inductiveautomation.ignition.common.gson.JsonObject;
 import com.inductiveautomation.ignition.common.gson.JsonParser;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -153,16 +157,46 @@ public final class E1StacksRouteCore {
   private final AisProxyClient aisProxyClient;
   private final CheckpointStore checkpointStore;
   private final String gatewayVersion;
+  private final Path trustConfigFile;
 
   public E1StacksRouteCore(
       ProfileRegistry profileRegistry,
       AisProxyClient aisProxyClient,
       CheckpointStore checkpointStore,
       String gatewayVersion) {
+    this(profileRegistry, aisProxyClient, checkpointStore, gatewayVersion, null);
+  }
+
+  public E1StacksRouteCore(
+      ProfileRegistry profileRegistry,
+      AisProxyClient aisProxyClient,
+      CheckpointStore checkpointStore,
+      String gatewayVersion,
+      Path trustConfigFile) {
     this.profileRegistry = Objects.requireNonNull(profileRegistry, "profileRegistry is required");
     this.aisProxyClient = Objects.requireNonNull(aisProxyClient, "aisProxyClient is required");
     this.checkpointStore = Objects.requireNonNull(checkpointStore, "checkpointStore is required");
     this.gatewayVersion = gatewayVersion != null ? gatewayVersion : "8.3";
+    this.trustConfigFile = trustConfigFile;
+  }
+
+  public HttpRes handleTrustConfig(HttpReq req) {
+    HttpRes guard = enforceSessionAndCsrf(req, false);
+    if (guard != null) {
+      return guard;
+    }
+    if (trustConfigFile == null || !Files.exists(trustConfigFile)) {
+      return HttpRes.error(
+          404,
+          "TRUST_CONFIG_NOT_FOUND",
+          "No Gateway trust.json manifest is configured for E1 Stacks.");
+    }
+    try {
+      return new HttpRes(200, Files.readString(trustConfigFile, StandardCharsets.UTF_8));
+    } catch (IOException ex) {
+      return HttpRes.error(
+          500, "TRUST_CONFIG_READ_FAILED", "Could not read Gateway trust.json: " + ex.getMessage());
+    }
   }
 
   public HttpRes handleInvoke(HttpReq req) {

@@ -2,8 +2,11 @@
 import { createRoot } from 'remix/component'
 import { afterEach, describe, expect, it } from 'vite-plus/test'
 
+import { TRUST_MANIFEST_GLOBAL } from '@tamesystems/rondo-host'
+
 import { StackPlayerApp } from './App.tsx'
 import { createOfflinePlayerHost } from './dev-mock.ts'
+import { readPlayerTrustConfiguration } from './trust.ts'
 
 // happy-dom can't parse `@layer` rules Remix inserts for `css()`; styles aren't under test here.
 // oxlint-disable-next-line typescript/unbound-method -- re-bound below with .call(this)
@@ -71,6 +74,44 @@ describe('StackPlayerApp (Mode A)', () => {
 
     expect(container.textContent).toContain('Address Book details')
     expect(container.textContent).not.toContain('Remix in Studio')
+    root.dispose()
+  })
+
+  it('reads a valid pinned trust manifest and renders operator-facing errors for malformed ones', async () => {
+    const publicKeyHex = 'a'.repeat(64)
+    const validRaw = JSON.stringify({
+      version: 1,
+      publicKeys: { 'pd-key-2026': publicKeyHex },
+      allowedEnvironments: ['JPD920'],
+    })
+    const valid = readPlayerTrustConfiguration({ [TRUST_MANIFEST_GLOBAL]: validRaw })
+    expect(valid.error).toBeUndefined()
+    expect(valid.verifyOptions?.publicKeys).toEqual({ 'pd-key-2026': publicKeyHex })
+    expect(valid.verifyOptions?.allowedEnvironments).toEqual(['JPD920'])
+
+    const invalidRaw = JSON.stringify({
+      version: 1,
+      publicKeys: { 'pd-key-2026': 'bad-key' },
+      allowedEnvironments: ['JPD920'],
+    })
+    const invalid = readPlayerTrustConfiguration({ [TRUST_MANIFEST_GLOBAL]: invalidRaw })
+    expect(invalid.verifyOptions).toBeUndefined()
+    expect(invalid.error).toMatch(/trust manifest.*invalid.*64-character hex/i)
+
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    root.render(
+      <StackPlayerApp
+        enterpriseOne={createOfflinePlayerHost('JDOE')}
+        trustConfigurationError={invalid.error}
+      />,
+    )
+    root.flush()
+    await flushMicrotasks()
+    root.flush()
+    expect(container.textContent).toContain('Player trust configuration is invalid')
+    expect(container.textContent).toContain('64-character hex Ed25519 public key')
     root.dispose()
   })
 
