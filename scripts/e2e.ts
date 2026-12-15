@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process'
+import { mkdirSync, rmSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 
 import {
@@ -18,6 +19,7 @@ const studioDist = join(root, 'apps', 'studio', 'dist')
 const playerDist = join(root, 'apps', 'player', 'dist')
 const studioReceipt = distDigestPath(root, 'studio')
 const playerReceipt = distDigestPath(root, 'player')
+const witnessReport = join(root, '.verifiability-cache', 'e2e-witness-results.json')
 
 function buildPlayerWithDigest(): void {
   const step = buildCheckCatalog(root)['build-player']
@@ -49,10 +51,12 @@ function verifyArtifacts(): void {
 
 function runPlaywright(): number {
   const cli = join(root, 'node_modules', '@playwright', 'test', 'cli.js')
+  mkdirSync(join(root, '.verifiability-cache'), { recursive: true })
+  rmSync(witnessReport, { force: true })
   const run = spawnSync(process.execPath, [cli, 'test', '--config', 'e2e/playwright.config.ts'], {
     cwd: root,
     stdio: 'inherit',
-    env: { ...process.env, NO_COLOR: '1' },
+    env: { ...process.env, NO_COLOR: '1', RONDO_E2E_WITNESS_REPORT: witnessReport },
   })
   if (run.error !== undefined) {
     throw run.error

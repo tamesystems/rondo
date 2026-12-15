@@ -43,6 +43,7 @@ export interface JasHostOptions {
   readonly userId?: string | undefined
   readonly role?: string | undefined
   readonly stackId?: string | undefined
+  readonly embed?: boolean | undefined
 }
 
 export type WorldTrustConfig = StackTrustManifest

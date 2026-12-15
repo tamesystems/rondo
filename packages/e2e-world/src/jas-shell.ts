@@ -24,6 +24,7 @@ export interface RenderJasShellOptions {
   readonly userId: string
   readonly role: string
   readonly stackId?: string | undefined
+  readonly embed?: boolean | undefined
 }
 
 const SHELL_SCRIPT = String.raw`
@@ -163,7 +164,15 @@ export function injectClassicPageTrustManifestTag(html: string): string {
 }
 
 export function renderJasShellHtml(options: RenderJasShellOptions): string {
-  const query = options.stackId === undefined ? '' : `?stack=${encodeURIComponent(options.stackId)}`
+  const params = new URLSearchParams()
+  if (options.stackId !== undefined) {
+    params.set('stack', options.stackId)
+  }
+  if (options.embed === true) {
+    params.set('embed', '1')
+  }
+  const search = params.toString()
+  const query = search === '' ? '' : `?${search}`
   const pageUrl = `${options.pagePath}home.html${query}`
   const config = {
     page: options.page,

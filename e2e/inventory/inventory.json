@@ -1,0 +1,825 @@
+{
+  "generatedBy": "scripts/derive-inventory.ts",
+  "items": [
+    {
+      "id": "action:assert",
+      "category": "action",
+      "name": "assert",
+      "source": "packages/rondo-stacks/src/spec.ts"
+    },
+    {
+      "id": "action:callOrchestration",
+      "category": "action",
+      "name": "callOrchestration",
+      "source": "packages/rondo-stacks/src/spec.ts"
+    },
+    {
+      "id": "action:closeDrawer",
+      "category": "action",
+      "name": "closeDrawer",
+      "source": "packages/rondo-stacks/src/spec.ts"
+    },
+    {
+      "id": "action:collection",
+      "category": "action",
+      "name": "collection",
+      "source": "packages/rondo-stacks/src/spec.ts"
+    },
+    {
+      "id": "action:confirm",
+      "category": "action",
+      "name": "confirm",
+      "source": "packages/rondo-stacks/src/spec.ts"
+    },
+    {
+      "id": "action:feedback",
+      "category": "action",
+      "name": "feedback",
+      "source": "packages/rondo-stacks/src/spec.ts"
+    },
+    {
+      "id": "action:focusField",
+      "category": "action",
+      "name": "focusField",
+      "source": "packages/rondo-stacks/src/spec.ts"
+    },
+    {
+      "id": "action:freshnessCheck",
+      "category": "action",
+      "name": "freshnessCheck",
+      "source": "packages/rondo-stacks/src/spec.ts"
+    },
+    {
+      "id": "action:if",
+      "category": "action",
+      "name": "if",
+      "source": "packages/rondo-stacks/src/spec.ts"
+    },
+    {
+      "id": "action:navigate",
+      "category": "action",
+      "name": "navigate",
+      "source": "packages/rondo-stacks/src/spec.ts"
+    },
+    {
+      "id": "action:openE1App",
+      "category": "action",
+      "name": "openE1App",
+      "source": "packages/rondo-stacks/src/spec.ts"
+    },
+    {
+      "id": "action:openE1Ube",
+      "category": "action",
+      "name": "openE1Ube",
+      "source": "packages/rondo-stacks/src/spec.ts"
+    },
+    {
+      "id": "action:openFastPath",
+      "category": "action",
+      "name": "openFastPath",
+      "source": "packages/rondo-stacks/src/spec.ts"
+    },
+    {
+      "id": "action:openMessageCenter",
+      "category": "action",
+      "name": "openMessageCenter",
+      "source": "packages/rondo-stacks/src/spec.ts"
+    },
+    {
+      "id": "action:printLabel",
+      "category": "action",
+      "name": "printLabel",
+      "source": "packages/rondo-stacks/src/spec.ts"
+    },
+    {
+      "id": "action:resetState",
+      "category": "action",
+      "name": "resetState",
+      "source": "packages/rondo-stacks/src/spec.ts"
+    },
+    {
+      "id": "action:runScript",
+      "category": "action",
+      "name": "runScript",
+      "source": "packages/rondo-stacks/src/spec.ts"
+    },
+    {
+      "id": "action:runTransaction",
+      "category": "action",
+      "name": "runTransaction",
+      "source": "packages/rondo-stacks/src/spec.ts"
+    },
+    {
+      "id": "action:runUbe",
+      "category": "action",
+      "name": "runUbe",
+      "source": "packages/rondo-stacks/src/spec.ts"
+    },
+    {
+      "id": "action:scanMatch",
+      "category": "action",
+      "name": "scanMatch",
+      "source": "packages/rondo-stacks/src/spec.ts"
+    },
+    {
+      "id": "action:sendE1Email",
+      "category": "action",
+      "name": "sendE1Email",
+      "source": "packages/rondo-stacks/src/spec.ts"
+    },
+    {
+      "id": "action:sendE1MeetingInvite",
+      "category": "action",
+      "name": "sendE1MeetingInvite",
+      "source": "packages/rondo-stacks/src/spec.ts"
+    },
+    {
+      "id": "action:setState",
+      "category": "action",
+      "name": "setState",
+      "source": "packages/rondo-stacks/src/spec.ts"
+    },
+    {
+      "id": "action:writeTag",
+      "category": "action",
+      "name": "writeTag",
+      "source": "packages/rondo-stacks/src/spec.ts"
+    },
+    {
+      "id": "block:actions",
+      "category": "block",
+      "name": "actions",
+      "source": "packages/rondo-stacks/src/spec.ts"
+    },
+    {
+      "id": "block:attachments",
+      "category": "block",
+      "name": "attachments",
+      "source": "packages/rondo-stacks/src/spec.ts"
+    },
+    {
+      "id": "block:banner",
+      "category": "block",
+      "name": "banner",
+      "source": "packages/rondo-stacks/src/spec.ts"
+    },
+    {
+      "id": "block:chart",
+      "category": "block",
+      "name": "chart",
+      "source": "packages/rondo-stacks/src/spec.ts"
+    },
+    {
+      "id": "block:decisionBar",
+      "category": "block",
+      "name": "decisionBar",
+      "source": "packages/rondo-stacks/src/spec.ts"
+    },
+    {
+      "id": "block:facts",
+      "category": "block",
+      "name": "facts",
+      "source": "packages/rondo-stacks/src/spec.ts"
+    },
+    {
+      "id": "block:fileUpload",
+      "category": "block",
+      "name": "fileUpload",
+      "source": "packages/rondo-stacks/src/spec.ts"
+    },
+    {
+      "id": "block:form",
+      "category": "block",
+      "name": "form",
+      "source": "packages/rondo-stacks/src/spec.ts"
+    },
+    {
+      "id": "block:metrics",
+      "category": "block",
+      "name": "metrics",
+      "source": "packages/rondo-stacks/src/spec.ts"
+    },
+    {
+      "id": "block:rawResponse",
+      "category": "block",
+      "name": "rawResponse",
+      "source": "packages/rondo-stacks/src/spec.ts"
+    },
+    {
+      "id": "block:section",
+      "category": "block",
+      "name": "section",
+      "source": "packages/rondo-stacks/src/spec.ts"
+    },
+    {
+      "id": "block:split",
+      "category": "block",
+      "name": "split",
+      "source": "packages/rondo-stacks/src/spec.ts"
+    },
+    {
+      "id": "block:table",
+      "category": "block",
+      "name": "table",
+      "source": "packages/rondo-stacks/src/spec.ts"
+    },
+    {
+      "id": "block:tabs",
+      "category": "block",
+      "name": "tabs",
+      "source": "packages/rondo-stacks/src/spec.ts"
+    },
+    {
+      "id": "command:discard-offline-entry",
+      "category": "command",
+      "name": "discard-offline-entry",
+      "source": "packages/rondo-stacks/src/stack-session.ts"
+    },
+    {
+      "id": "command:discard-transaction",
+      "category": "command",
+      "name": "discard-transaction",
+      "source": "packages/rondo-stacks/src/stack-session.ts"
+    },
+    {
+      "id": "command:dismiss",
+      "category": "command",
+      "name": "dismiss",
+      "source": "packages/rondo-stacks/src/stack-session.ts"
+    },
+    {
+      "id": "command:enqueue-offline",
+      "category": "command",
+      "name": "enqueue-offline",
+      "source": "packages/rondo-stacks/src/stack-session.ts"
+    },
+    {
+      "id": "command:publish",
+      "category": "command",
+      "name": "publish",
+      "source": "packages/rondo-stacks/src/stack-session.ts"
+    },
+    {
+      "id": "command:reconcile-bulk",
+      "category": "command",
+      "name": "reconcile-bulk",
+      "source": "packages/rondo-stacks/src/stack-session.ts"
+    },
+    {
+      "id": "command:reconcile-check",
+      "category": "command",
+      "name": "reconcile-check",
+      "source": "packages/rondo-stacks/src/stack-session.ts"
+    },
+    {
+      "id": "command:reconcile-checkpoint",
+      "category": "command",
+      "name": "reconcile-checkpoint",
+      "source": "packages/rondo-stacks/src/stack-session.ts"
+    },
+    {
+      "id": "command:reconcile-offline-retry",
+      "category": "command",
+      "name": "reconcile-offline-retry",
+      "source": "packages/rondo-stacks/src/stack-session.ts"
+    },
+    {
+      "id": "command:reconcile-transaction",
+      "category": "command",
+      "name": "reconcile-transaction",
+      "source": "packages/rondo-stacks/src/stack-session.ts"
+    },
+    {
+      "id": "command:rollback",
+      "category": "command",
+      "name": "rollback",
+      "source": "packages/rondo-stacks/src/stack-session.ts"
+    },
+    {
+      "id": "player:android:AlertsDrawerSheet",
+      "category": "player-android",
+      "name": "AlertsDrawerSheet",
+      "source": "apps/player-android/src/AlertsDrawerSheet.tsx"
+    },
+    {
+      "id": "player:android:CameraScanModal",
+      "category": "player-android",
+      "name": "CameraScanModal",
+      "source": "apps/player-android/src/hardware/CameraScanModal.tsx"
+    },
+    {
+      "id": "player:android:FleetDiagnosticsModal",
+      "category": "player-android",
+      "name": "FleetDiagnosticsModal",
+      "source": "apps/player-android/src/FleetDiagnosticsModal.tsx"
+    },
+    {
+      "id": "player:android:InlineReauthSheet",
+      "category": "player-android",
+      "name": "InlineReauthSheet",
+      "source": "apps/player-android/src/auth/InlineReauthSheet.tsx"
+    },
+    {
+      "id": "player:android:LauncherScreen",
+      "category": "player-android",
+      "name": "LauncherScreen",
+      "source": "apps/player-android/src/App.tsx"
+    },
+    {
+      "id": "player:android:PrinterSetupModal",
+      "category": "player-android",
+      "name": "PrinterSetupModal",
+      "source": "apps/player-android/src/hardware/PrinterSetupModal.tsx"
+    },
+    {
+      "id": "player:android:renderPlayerScreen",
+      "category": "player-android",
+      "name": "renderPlayerScreen",
+      "source": "apps/player-android/src/App.tsx"
+    },
+    {
+      "id": "player:android:ShiftHandoffSheet",
+      "category": "player-android",
+      "name": "ShiftHandoffSheet",
+      "source": "apps/player-android/src/auth/ShiftHandoffSheet.tsx"
+    },
+    {
+      "id": "player:android:SignInScreen",
+      "category": "player-android",
+      "name": "SignInScreen",
+      "source": "apps/player-android/src/App.tsx"
+    },
+    {
+      "id": "player:classic:renderEmbeddedPlayer",
+      "category": "player-classic",
+      "name": "renderEmbeddedPlayer",
+      "source": "apps/player/app/player/App.tsx"
+    },
+    {
+      "id": "player:classic:renderLauncherContent",
+      "category": "player-classic",
+      "name": "renderLauncherContent",
+      "source": "apps/player/app/player/App.tsx"
+    },
+    {
+      "id": "player:classic:renderLauncherGrid",
+      "category": "player-classic",
+      "name": "renderLauncherGrid",
+      "source": "apps/player/app/player/App.tsx"
+    },
+    {
+      "id": "player:classic:renderPlayerBody",
+      "category": "player-classic",
+      "name": "renderPlayerBody",
+      "source": "apps/player/app/player/App.tsx"
+    },
+    {
+      "id": "player:classic:renderPlayerPersonalizePanel",
+      "category": "player-classic",
+      "name": "renderPlayerPersonalizePanel",
+      "source": "apps/player/app/player/App.tsx"
+    },
+    {
+      "id": "player:classic:renderTrustConfigurationError",
+      "category": "player-classic",
+      "name": "renderTrustConfigurationError",
+      "source": "apps/player/app/player/App.tsx"
+    },
+    {
+      "id": "player:ignition:renderCatalogSelectorBar",
+      "category": "player-ignition",
+      "name": "renderCatalogSelectorBar",
+      "source": "packages/rondo-ignition-web/src/IgnitionStackHost.tsx"
+    },
+    {
+      "id": "player:ignition:renderHostStageBody",
+      "category": "player-ignition",
+      "name": "renderHostStageBody",
+      "source": "packages/rondo-ignition-web/src/IgnitionStackHost.tsx"
+    },
+    {
+      "id": "player:ignition:renderIgnitionHostContent",
+      "category": "player-ignition",
+      "name": "renderIgnitionHostContent",
+      "source": "packages/rondo-ignition-web/src/IgnitionStackHost.tsx"
+    },
+    {
+      "id": "player:ignition:renderInlineReauthModal",
+      "category": "player-ignition",
+      "name": "renderInlineReauthModal",
+      "source": "packages/rondo-ignition-web/src/IgnitionStackHost.tsx"
+    },
+    {
+      "id": "player:ignition:renderTrustGate",
+      "category": "player-ignition",
+      "name": "renderTrustGate",
+      "source": "packages/rondo-ignition-web/src/IgnitionStackHost.tsx"
+    },
+    {
+      "id": "studio:modal:addBlock",
+      "category": "studio-modal",
+      "name": "addBlock",
+      "source": "apps/studio/app/stacks/studio/studio-overlay.ts"
+    },
+    {
+      "id": "studio:modal:addOrch",
+      "category": "studio-modal",
+      "name": "addOrch",
+      "source": "apps/studio/app/stacks/studio/studio-overlay.ts"
+    },
+    {
+      "id": "studio:modal:aiPrompt",
+      "category": "studio-modal",
+      "name": "aiPrompt",
+      "source": "apps/studio/app/stacks/studio/studio-overlay.ts"
+    },
+    {
+      "id": "studio:modal:commandPalette",
+      "category": "studio-modal",
+      "name": "commandPalette",
+      "source": "apps/studio/app/stacks/studio/studio-overlay.ts"
+    },
+    {
+      "id": "studio:modal:copilot",
+      "category": "studio-modal",
+      "name": "copilot",
+      "source": "apps/studio/app/stacks/studio/studio-overlay.ts"
+    },
+    {
+      "id": "studio:modal:directAis",
+      "category": "studio-modal",
+      "name": "directAis",
+      "source": "apps/studio/app/stacks/workbench-overlay.ts"
+    },
+    {
+      "id": "studio:modal:drift",
+      "category": "studio-modal",
+      "name": "drift",
+      "source": "apps/studio/app/stacks/studio/studio-overlay.ts"
+    },
+    {
+      "id": "studio:modal:export",
+      "category": "studio-modal",
+      "name": "export",
+      "source": "apps/studio/app/stacks/workbench-overlay.ts"
+    },
+    {
+      "id": "studio:modal:health",
+      "category": "studio-modal",
+      "name": "health",
+      "source": "apps/studio/app/stacks/workbench-overlay.ts"
+    },
+    {
+      "id": "studio:modal:history",
+      "category": "studio-modal",
+      "name": "history",
+      "source": "apps/studio/app/stacks/studio/studio-overlay.ts"
+    },
+    {
+      "id": "studio:modal:ignitionReauth",
+      "category": "studio-modal",
+      "name": "ignitionReauth",
+      "source": "apps/studio/app/stacks/workbench-overlay.ts"
+    },
+    {
+      "id": "studio:modal:import",
+      "category": "studio-modal",
+      "name": "import",
+      "source": "apps/studio/app/stacks/workbench-overlay.ts"
+    },
+    {
+      "id": "studio:modal:patchPreview",
+      "category": "studio-modal",
+      "name": "patchPreview",
+      "source": "apps/studio/app/stacks/studio/studio-overlay.ts"
+    },
+    {
+      "id": "studio:modal:preflight",
+      "category": "studio-modal",
+      "name": "preflight",
+      "source": "apps/studio/app/stacks/studio/studio-overlay.ts"
+    },
+    {
+      "id": "studio:modal:promotion",
+      "category": "studio-modal",
+      "name": "promotion",
+      "source": "apps/studio/app/stacks/workbench-overlay.ts"
+    },
+    {
+      "id": "studio:modal:publish",
+      "category": "studio-modal",
+      "name": "publish",
+      "source": "apps/studio/app/stacks/studio/studio-overlay.ts"
+    },
+    {
+      "id": "studio:modal:snapshots",
+      "category": "studio-modal",
+      "name": "snapshots",
+      "source": "apps/studio/app/stacks/studio/studio-overlay.ts"
+    },
+    {
+      "id": "studio:screen:discover:file",
+      "category": "studio-screen",
+      "name": "file",
+      "source": "apps/studio/app/stacks/DiscoverPanel.tsx"
+    },
+    {
+      "id": "studio:screen:discover:jde",
+      "category": "studio-screen",
+      "name": "jde",
+      "source": "apps/studio/app/stacks/DiscoverPanel.tsx"
+    },
+    {
+      "id": "studio:screen:discover:templates",
+      "category": "studio-screen",
+      "name": "templates",
+      "source": "apps/studio/app/stacks/DiscoverPanel.tsx"
+    },
+    {
+      "id": "studio:screen:mode:design",
+      "category": "studio-screen",
+      "name": "design",
+      "source": "apps/studio/app/stacks/App.tsx"
+    },
+    {
+      "id": "studio:screen:mode:json",
+      "category": "studio-screen",
+      "name": "json",
+      "source": "apps/studio/app/stacks/App.tsx"
+    },
+    {
+      "id": "studio:screen:mode:orchestrator",
+      "category": "studio-screen",
+      "name": "orchestrator",
+      "source": "apps/studio/app/stacks/App.tsx"
+    },
+    {
+      "id": "studio:screen:mode:run",
+      "category": "studio-screen",
+      "name": "run",
+      "source": "apps/studio/app/stacks/App.tsx"
+    },
+    {
+      "id": "studio:screen:panel:copilot",
+      "category": "studio-screen",
+      "name": "copilot",
+      "source": "apps/studio/app/stacks/studio/studio-overlay.ts"
+    },
+    {
+      "id": "studio:screen:panel:flowMap",
+      "category": "studio-screen",
+      "name": "flowMap",
+      "source": "apps/studio/app/stacks/studio/studio-overlay.ts"
+    },
+    {
+      "id": "studio:screen:panel:history",
+      "category": "studio-screen",
+      "name": "history",
+      "source": "apps/studio/app/stacks/studio/studio-overlay.ts"
+    },
+    {
+      "id": "studio:screen:panel:outline",
+      "category": "studio-screen",
+      "name": "outline",
+      "source": "apps/studio/app/stacks/studio/studio-overlay.ts"
+    },
+    {
+      "id": "studio:screen:panel:preflight",
+      "category": "studio-screen",
+      "name": "preflight",
+      "source": "apps/studio/app/stacks/studio/studio-overlay.ts"
+    },
+    {
+      "id": "studio:screen:preview:cafeone",
+      "category": "studio-screen",
+      "name": "cafeone",
+      "source": "apps/studio/app/stacks/App.tsx"
+    },
+    {
+      "id": "studio:screen:preview:desktop",
+      "category": "studio-screen",
+      "name": "desktop",
+      "source": "apps/studio/app/stacks/App.tsx"
+    },
+    {
+      "id": "studio:screen:preview:handheld",
+      "category": "studio-screen",
+      "name": "handheld",
+      "source": "apps/studio/app/stacks/App.tsx"
+    },
+    {
+      "id": "studio:screen:preview:ignition",
+      "category": "studio-screen",
+      "name": "ignition",
+      "source": "apps/studio/app/stacks/App.tsx"
+    },
+    {
+      "id": "template:ba-ap-voucher-exceptions",
+      "category": "template",
+      "name": "ba-ap-voucher-exceptions",
+      "label": "AP 3-Way Match Exception & Voucher Approval",
+      "stackTitle": "AP 3-Way Match Exception & Voucher Approval",
+      "source": "apps/studio/app/stacks/templates.ts"
+    },
+    {
+      "id": "template:ba-cam-equipment-inspection",
+      "category": "template",
+      "name": "ba-cam-equipment-inspection",
+      "label": "Equipment Inspection & Maintenance WO (CAM)",
+      "stackTitle": "Equipment Inspection & Maintenance WO (CAM)",
+      "source": "apps/studio/app/stacks/templates.ts"
+    },
+    {
+      "id": "template:ba-checkweigher-spc-monitor",
+      "category": "template",
+      "name": "ba-checkweigher-spc-monitor",
+      "label": "Checkweigher & RFID Portal SPC Monitor (P3711)",
+      "stackTitle": "Checkweigher & RFID Portal SPC Monitor (P3711)",
+      "source": "apps/studio/app/stacks/templates.ts"
+    },
+    {
+      "id": "template:ba-customer-onboarding",
+      "category": "template",
+      "name": "ba-customer-onboarding",
+      "label": "Customer Onboarding Wizard (P01012 + P03013)",
+      "stackTitle": "Customer Onboarding Wizard (P01012 + P03013)",
+      "source": "apps/studio/app/stacks/templates.ts"
+    },
+    {
+      "id": "template:ba-cycle-count-approval",
+      "category": "template",
+      "name": "ba-cycle-count-approval",
+      "label": "Cycle Count Launch & Variance Approval",
+      "stackTitle": "Cycle Count Launch & Variance Approval",
+      "source": "apps/studio/app/stacks/templates.ts"
+    },
+    {
+      "id": "template:ba-lot-qa-disposition",
+      "category": "template",
+      "name": "ba-lot-qa-disposition",
+      "label": "Lot Expiration & QA Hold Workbench (P4108)",
+      "stackTitle": "Lot Expiration & QA Hold Workbench (P4108)",
+      "source": "apps/studio/app/stacks/templates.ts"
+    },
+    {
+      "id": "template:ba-rfid-ship-confirm",
+      "category": "template",
+      "name": "ba-rfid-ship-confirm",
+      "label": "RFID Ship Confirm & Carton Label (P4205)",
+      "stackTitle": "RFID Ship Confirm & Carton Label (P4205)",
+      "source": "apps/studio/app/stacks/templates.ts"
+    },
+    {
+      "id": "template:ba-supply-chain-cafeone-triage",
+      "category": "template",
+      "name": "ba-supply-chain-cafeone-triage",
+      "label": "WO-to-SO CafeOne Sync & Staging Review",
+      "stackTitle": "WO-to-SO CafeOne Sync & Staging Review (P48013 → P4210)",
+      "source": "apps/studio/app/stacks/templates.ts"
+    },
+    {
+      "id": "template:blank",
+      "category": "template",
+      "name": "blank",
+      "label": "Blank Stack",
+      "stackTitle": "New EnterpriseOne App",
+      "source": "apps/studio/app/stacks/templates.ts"
+    },
+    {
+      "id": "template:bulk-approval",
+      "category": "template",
+      "name": "bulk-approval",
+      "label": "Approval Queue",
+      "stackTitle": "Approval Queue (Bulk Action)",
+      "source": "apps/studio/app/stacks/templates.ts"
+    },
+    {
+      "id": "template:guided-update",
+      "category": "template",
+      "name": "guided-update",
+      "label": "Guided Update Form",
+      "stackTitle": "Guided Update Form",
+      "source": "apps/studio/app/stacks/templates.ts"
+    },
+    {
+      "id": "template:handheld-cycle-count",
+      "category": "template",
+      "name": "handheld-cycle-count",
+      "label": "Cycle Count Entry (Handheld + E1)",
+      "stackTitle": "Cycle Count Entry (Handheld + E1)",
+      "source": "apps/studio/app/stacks/templates.ts"
+    },
+    {
+      "id": "template:handheld-inventory-transfer",
+      "category": "template",
+      "name": "handheld-inventory-transfer",
+      "label": "Warehouse Inventory Transfer (Handheld + E1)",
+      "stackTitle": "Warehouse Inventory Transfer",
+      "source": "apps/studio/app/stacks/templates.ts"
+    },
+    {
+      "id": "template:handheld-item-inquiry",
+      "category": "template",
+      "name": "handheld-item-inquiry",
+      "label": "Item & Location Inquiry (Handheld + E1)",
+      "stackTitle": "Item & Location Inquiry (Handheld + E1)",
+      "source": "apps/studio/app/stacks/templates.ts"
+    },
+    {
+      "id": "template:handheld-po-receiving",
+      "category": "template",
+      "name": "handheld-po-receiving",
+      "label": "PO Receiving (Handheld + E1)",
+      "stackTitle": "PO Receiving (Handheld + E1)",
+      "source": "apps/studio/app/stacks/templates.ts"
+    },
+    {
+      "id": "template:ignition-material-issue",
+      "category": "template",
+      "name": "ignition-material-issue",
+      "label": "Line Material Issue & Lot Consumption (Ignition HMI)",
+      "stackTitle": "Line Material Issue & Lot Consumption",
+      "source": "apps/studio/app/stacks/templates.ts"
+    },
+    {
+      "id": "template:ignition-scrap-reporting",
+      "category": "template",
+      "name": "ignition-scrap-reporting",
+      "label": "Production Scrap & Reason Reporting (Ignition HMI)",
+      "stackTitle": "Production Scrap & Reason Reporting",
+      "source": "apps/studio/app/stacks/templates.ts"
+    },
+    {
+      "id": "template:ignition-wo-completion",
+      "category": "template",
+      "name": "ignition-wo-completion",
+      "label": "Work Order Completion + Scale Weight (Ignition HMI)",
+      "stackTitle": "Work Order Completion + Scale Weight",
+      "source": "apps/studio/app/stacks/templates.ts"
+    },
+    {
+      "id": "template:lookup-detail",
+      "category": "template",
+      "name": "lookup-detail",
+      "label": "Lookup & Detail",
+      "stackTitle": "Lookup & Detail App",
+      "source": "apps/studio/app/stacks/templates.ts"
+    },
+    {
+      "id": "template:multi-line-entry",
+      "category": "template",
+      "name": "multi-line-entry",
+      "label": "Header + Lines Order Entry (P4210)",
+      "stackTitle": "Multi-Line Grid Entry",
+      "source": "apps/studio/app/stacks/templates.ts"
+    },
+    {
+      "id": "template:spreadsheet-upload",
+      "category": "template",
+      "name": "spreadsheet-upload",
+      "label": "Spreadsheet Upload",
+      "stackTitle": "Spreadsheet Upload & Bulk Run",
+      "source": "apps/studio/app/stacks/templates.ts"
+    },
+    {
+      "id": "template:triage-dashboard",
+      "category": "template",
+      "name": "triage-dashboard",
+      "label": "Operations Triage Dashboard",
+      "stackTitle": "Operations Triage Dashboard",
+      "source": "apps/studio/app/stacks/templates.ts"
+    },
+    {
+      "id": "template:ux-one-workspace",
+      "category": "template",
+      "name": "ux-one-workspace",
+      "label": "UX One Alert-Analyze-Act",
+      "stackTitle": "UX One Alert-Analyze-Act Workspace",
+      "source": "apps/studio/app/stacks/templates.ts"
+    },
+    {
+      "id": "web:page:docs",
+      "category": "web-page",
+      "name": "docs",
+      "source": "apps/web/app/router.ts"
+    },
+    {
+      "id": "web:page:home",
+      "category": "web-page",
+      "name": "home",
+      "source": "apps/web/app/router.ts"
+    },
+    {
+      "id": "web:page:not-found",
+      "category": "web-page",
+      "name": "not-found",
+      "source": "apps/web/app/router.ts"
+    },
+    {
+      "id": "web:page:studio",
+      "category": "web-page",
+      "name": "studio",
+      "source": "apps/web/app/router.ts"
+    }
+  ]
+}

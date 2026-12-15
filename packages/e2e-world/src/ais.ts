@@ -273,6 +273,13 @@ function handleDataService(context: AisRequestContext): RouteReply {
     const entry = DATASERVICE_FIXTURES['F4108']
     return jsonReply(200, readRecordedFixtureResponse(entry.fixture), entry.provenanceId)
   }
+  if (target === 'F3711' || target === 'F4211') {
+    return jsonReply(
+      200,
+      { [`fs_DATABROWSE_${target}`]: { data: { gridData: { rowset: [] } } } },
+      'ais.dataservice.template-empty',
+    )
+  }
   throw new WorldRequestError(`Unexpected AIS Data Service target "${target || '<empty>'}".`)
 }
 
@@ -296,6 +303,15 @@ function handleOrchestration(context: AisRequestContext): RouteReply {
   }
   if (name === 'ORCH_STOCK_LOOKUP') {
     return handleStockLookup()
+  }
+  if (name === 'DEMO_ORCH_HELD_ORDERS_GET') {
+    return browseRowsReply('fs_DATABROWSE_F4201', [], 'demo.query.template-read')
+  }
+  if (name === 'ORCH_GET_AP_EXCEPTIONS') {
+    return browseRowsReply('fs_DATABROWSE_F0411', [], 'demo.query.template-read')
+  }
+  if (name === 'ORCH_GET_CYCLE_COUNT_VARIANCES') {
+    return browseRowsReply('fs_DATABROWSE_F4141', [], 'demo.query.template-read')
   }
   throw new WorldRequestError(`Unexpected orchestration "${name}".`)
 }
@@ -378,27 +394,69 @@ function handleMediaList(context: AisRequestContext): RouteReply {
   return jsonReply(200, { mediaObjects }, 'ais.media.list')
 }
 
+function handleCapabilities(): RouteReply {
+  return jsonReply(
+    200,
+    {
+      aisVersion: '9.2.7.2',
+      capabilities: ['orchestrator', 'dataservice', 'jargon', 'media'],
+    },
+    'ais.capabilities',
+  )
+}
+
+function handleDiscover(): RouteReply {
+  const names = [
+    'E1STACKS_ORCH_USERROLES',
+    'E1STACKS_ORCH_STACKLIST',
+    'E1STACKS_ORCH_GETSPEC',
+    'E1STACKS_ORCH_PUBLISH',
+    'ORCH_STOCK_LOOKUP',
+  ]
+  return jsonReply(
+    200,
+    {
+      orchestrations: names.map((name) => ({
+        name,
+        description: `${name} (E2E World)`,
+        inputFormat: 'JDE Standard',
+        inputs: [],
+      })),
+    },
+    'ais.discover',
+  )
+}
+
 const MEDIA_ROUTES: Readonly<Record<string, (context: AisRequestContext) => RouteReply>> = {
   '/jderest/v2/file/gettext.ais': handleMediaGetText,
+  '/jderest/v2/file/gettext': handleMediaGetText,
   '/jderest/v2/file/addtext.ais': handleMediaAddText,
+  '/jderest/v2/file/addtext': handleMediaAddText,
   '/jderest/v2/file/list.ais': handleMediaList,
+  '/jderest/v2/file/list': handleMediaList,
 }
 
 export function routeAis(context: AisRequestContext): RouteReply | undefined {
-  if (context.method === 'POST' && context.pathname === '/jderest/v2/tokenrequest') {
+  if (context.method !== 'POST') {
+    return undefined
+  }
+  if (context.pathname === '/jderest/v2/tokenrequest') {
     return handleTokenRequest(context)
   }
+  if (context.pathname === '/jderest/v2/defaultconfig') {
+    return handleCapabilities()
+  }
+  if (context.pathname === '/jderest/discover') {
+    return handleDiscover()
+  }
   const mediaHandler = MEDIA_ROUTES[context.pathname]
-  if (context.method === 'POST' && mediaHandler !== undefined) {
+  if (mediaHandler !== undefined) {
     return mediaHandler(context)
   }
-  if (context.method === 'POST' && context.pathname === '/jderest/v2/dataservice') {
+  if (context.pathname === '/jderest/v2/dataservice') {
     return handleDataService(context)
   }
-  if (
-    context.method === 'POST' &&
-    /^\/jderest\/(?:v3\/)?orchestrator\/[^/]+$/.test(context.pathname)
-  ) {
+  if (/^\/jderest\/(?:v3\/)?orchestrator\/[^/]+$/.test(context.pathname)) {
     return handleOrchestration(context)
   }
   return undefined

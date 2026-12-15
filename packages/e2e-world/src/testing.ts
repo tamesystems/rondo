@@ -65,6 +65,7 @@ export interface CreateWorldOptions {
   readonly userId?: string | undefined
   readonly role?: string | undefined
   readonly trust?: WorldTrustConfig | undefined
+  readonly trustScript?: string | undefined
 }
 
 export interface World {
@@ -76,6 +77,7 @@ export interface World {
   url(path?: string): string
   jasUrl(page: 'studio' | 'player', options?: Omit<JasHostOptions, 'page'>): string
   setTrust(trust: WorldTrustConfig | undefined): void
+  setTrustScript(script: string | undefined): void
   waitForEvent(
     kind: WorldEventKind,
     predicate?: (event: WorldWireEvent) => boolean,
@@ -93,6 +95,7 @@ interface WorldRuntime {
   readonly waiters: Set<Waiter>
   readonly dist: { readonly studio: string; readonly player: string }
   trust: WorldTrustConfig | undefined
+  trustScript: string | undefined
   seq: number
   requestSeq: number
   closed: boolean
@@ -190,7 +193,13 @@ function resolveStaticFile(
   return { bytes, contentType }
 }
 
-const JAS_QUERY_KEYS: ReadonlySet<string> = new Set(['environment', 'userId', 'role', 'stack'])
+const JAS_QUERY_KEYS: ReadonlySet<string> = new Set([
+  'environment',
+  'userId',
+  'role',
+  'stack',
+  'embed',
+])
 
 function readQueryText(url: URL, key: string, fallback: string): string {
   const value = url.searchParams.get(key)?.trim()
@@ -214,6 +223,7 @@ function readJasOptions(
   readonly userId: string
   readonly role: string
   readonly stackId?: string | undefined
+  readonly embed?: boolean | undefined
 } {
   validateJasQueryKeys(url)
   const page = url.pathname === '/jas/studio' ? 'studio' : 'player'
@@ -224,6 +234,7 @@ function readJasOptions(
     userId: readQueryText(url, 'userId', runtime.options.userId ?? 'E2EUSER'),
     role: readQueryText(url, 'role', runtime.options.role ?? '*ALL'),
     ...(stackId ? { stackId } : {}),
+    ...(url.searchParams.get('embed') === '1' ? { embed: true } : {}),
   }
 }
 function staticRoute(
@@ -237,6 +248,16 @@ function staticRoute(
   const page = match[1] === 'studio' ? 'studio' : 'player'
   const relativePath = match[2] ?? ''
   if (relativePath === TRUST_MANIFEST_FILE) {
+    if (runtime.trustScript !== undefined) {
+      return {
+        reply: {
+          status: 200,
+          contentType: 'text/javascript; charset=utf-8',
+          body: runtime.trustScript,
+          provenanceId: 'jas.trust-config',
+        },
+      }
+    }
     if (runtime.trust === undefined) {
       return undefined
     }
@@ -253,7 +274,10 @@ function staticRoute(
   if (file === undefined) {
     return undefined
   }
-  if (relativePath === 'home.html' && runtime.trust !== undefined) {
+  if (
+    relativePath === 'home.html' &&
+    (runtime.trust !== undefined || runtime.trustScript !== undefined)
+  ) {
     const html = new TextDecoder().decode(file.bytes)
     const deployed = injectClassicPageTrustManifestTag(html)
     return {
@@ -511,6 +535,7 @@ export async function createWorld(options: CreateWorldOptions = {}): Promise<Wor
       player: options.dist?.player ?? defaultDist('player'),
     },
     trust: options.trust,
+    trustScript: options.trustScript,
     seq: 0,
     requestSeq: 0,
     closed: false,
@@ -562,11 +587,19 @@ export async function createWorld(options: CreateWorldOptions = {}): Promise<Wor
       if (options.stackId !== undefined) {
         params.set('stack', options.stackId)
       }
+      if (options.embed === true) {
+        params.set('embed', '1')
+      }
       const query = params.toString()
       return `${origin}/jas/${page}${query === '' ? '' : `?${query}`}`
     },
     setTrust(trust: WorldTrustConfig | undefined): void {
       runtime.trust = trust
+      runtime.trustScript = undefined
+    },
+    setTrustScript(script: string | undefined): void {
+      runtime.trustScript = script
+      runtime.trust = undefined
     },
     waitForEvent,
     assertNoViolations(): void {

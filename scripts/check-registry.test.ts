@@ -66,6 +66,8 @@ describe('unified executable check registry', () => {
     const verifyIds = getProfileSteps('verify', root).map((s) => s.id)
     expect(verifyIds).toContain('contracts-check')
     expect(verifyIds).toContain('e2e')
+    expect(verifyIds).toContain('inventory-gate')
+    expect(verifyIds.indexOf('inventory-gate')).toBe(verifyIds.indexOf('e2e') + 1)
     const release = getReleaseSteps(root)
     const releaseCheckIds = release.checks.map((s) => s.id)
     for (const id of verifyIds) {
@@ -79,6 +81,7 @@ describe('unified executable check registry', () => {
     expect(releaseCheckIds).toContain('ecosystem-api')
     expect(releaseCheckIds).toContain('contracts-check')
     expect(releaseCheckIds).toContain('e2e')
+    expect(releaseCheckIds).toContain('inventory-gate')
     expect(releaseCheckIds).toContain('ignition-cas-conformance')
     expect(releaseCheckIds).toContain('mutation-changed')
     expect(releaseCheckIds).toContain('tier0-ast-mutation-changed')

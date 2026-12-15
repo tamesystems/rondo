@@ -46,6 +46,18 @@ export const WORLD_BEHAVIORS = {
     description:
       'AIS v2 POST /jderest/v2/tokenrequest returns a token session shape parsed by @tamesystems/jde-ais createAisTokenAuthClient.',
   },
+  'ais.capabilities': {
+    id: 'ais.capabilities',
+    provenance: 'assumed',
+    description:
+      'AIS v2 POST /jderest/v2/defaultconfig returns { aisVersion, capabilities[] } parsed by @tamesystems/jde-ais parseCapabilitiesResponse.',
+  },
+  'ais.discover': {
+    id: 'ais.discover',
+    provenance: 'assumed',
+    description:
+      'AIS POST /jderest/discover returns { orchestrations[] } including the Mode A catalog orchestrations, parsed by parseDiscoverResponse.',
+  },
   'ais.media.gettext': {
     id: 'ais.media.gettext',
     provenance: 'assumed',
@@ -99,6 +111,18 @@ export const WORLD_BEHAVIORS = {
     provenance: 'recorded:fixtures/jde/stacks--ais-databrowse-f0005-live--ordinary--success.json',
     description:
       'AIS v2 Data Service BROWSE for F0005 returns the recorded JDE UDC response fixture.',
+  },
+  'ais.dataservice.template-empty': {
+    id: 'ais.dataservice.template-empty',
+    provenance: 'assumed',
+    description:
+      'AIS v2 Data Service BROWSE for template-only read targets F3711/F4211 returns an empty grid rowset so template rendering can be witnessed without effects.',
+  },
+  'demo.query.template-read': {
+    id: 'demo.query.template-read',
+    provenance: 'assumed',
+    description:
+      'Template read-only load orchestrations (DEMO_ORCH_HELD_ORDERS_GET, ORCH_GET_AP_EXCEPTIONS, ORCH_GET_CYCLE_COUNT_VARIANCES) return empty recorded-shape grids.',
   },
   'ais.dataservice.f4108': {
     id: 'ais.dataservice.f4108',

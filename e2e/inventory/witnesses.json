@@ -1,0 +1,269 @@
+{
+  "witnesses": [
+    {
+      "id": "studio-screens",
+      "items": [
+        "studio:screen:discover:file",
+        "studio:screen:discover:jde",
+        "studio:screen:discover:templates",
+        "studio:screen:mode:design",
+        "studio:screen:mode:json",
+        "studio:screen:mode:orchestrator",
+        "studio:screen:mode:run",
+        "studio:screen:panel:outline",
+        "studio:screen:panel:flowMap"
+      ],
+      "positive": {
+        "runner": "playwright",
+        "file": "e2e/breadth/studio.spec.ts",
+        "title": "Studio screens: Run, Design, Orchestrations, JSON and create tabs are reachable"
+      },
+      "negativeControl": {
+        "runner": "playwright",
+        "file": "e2e/breadth/studio.spec.ts",
+        "title": "Studio screens negative control: an unknown deep-linked Stack is refused by name"
+      }
+    },
+    {
+      "id": "studio-previews",
+      "items": [
+        "studio:screen:preview:cafeone",
+        "studio:screen:preview:desktop",
+        "studio:screen:preview:handheld",
+        "studio:screen:preview:ignition",
+        "studio:modal:ignitionReauth"
+      ],
+      "positive": {
+        "runner": "playwright",
+        "file": "e2e/breadth/studio.spec.ts",
+        "title": "Studio previews: Classic Page, Android Handheld, Ignition HMI and CafeOne render"
+      },
+      "negativeControl": {
+        "runner": "playwright",
+        "file": "e2e/breadth/studio.spec.ts",
+        "title": "Studio previews negative control: a missing Stack renders no preview viewport"
+      }
+    },
+    {
+      "id": "studio-workbench-modals",
+      "items": [
+        "studio:modal:export",
+        "studio:modal:import",
+        "studio:modal:directAis",
+        "studio:modal:health",
+        "studio:modal:promotion"
+      ],
+      "positive": {
+        "runner": "playwright",
+        "file": "e2e/breadth/studio.spec.ts",
+        "title": "Studio workbench modals open with primary actions and refusal paths"
+      },
+      "negativeControl": {
+        "runner": "playwright",
+        "file": "e2e/breadth/studio.spec.ts",
+        "title": "Studio workbench modals negative control: malformed Stack JSON is refused and cannot be imported"
+      }
+    },
+    {
+      "id": "studio-visual-overlays",
+      "items": [
+        "studio:modal:addBlock",
+        "studio:modal:addOrch",
+        "studio:modal:aiPrompt",
+        "studio:modal:commandPalette",
+        "studio:modal:copilot",
+        "studio:modal:history",
+        "studio:modal:patchPreview",
+        "studio:modal:preflight",
+        "studio:modal:publish",
+        "studio:modal:snapshots",
+        "studio:screen:panel:copilot",
+        "studio:screen:panel:preflight",
+        "studio:screen:panel:history"
+      ],
+      "positive": {
+        "runner": "playwright",
+        "file": "e2e/breadth/studio.spec.ts",
+        "title": "Studio visual overlays open with primary actions and refusal paths"
+      },
+      "negativeControl": {
+        "runner": "playwright",
+        "file": "e2e/breadth/studio.spec.ts",
+        "title": "Studio design overlays negative control: without an approval policy the decision bar insert is refused"
+      }
+    },
+    {
+      "id": "studio-drift-modal",
+      "items": ["studio:modal:drift"],
+      "positive": {
+        "runner": "playwright",
+        "file": "e2e/breadth/studio.spec.ts",
+        "title": "Studio drift check opens on a Stack with no read-only bindings and reports none"
+      },
+      "negativeControl": {
+        "runner": "playwright",
+        "file": "e2e/breadth/studio.spec.ts",
+        "title": "Studio drift negative control: a missing Stack offers no Verify bindings live control"
+      }
+    },
+    {
+      "id": "templates",
+      "items": [
+        "template:ba-ap-voucher-exceptions",
+        "template:ba-cam-equipment-inspection",
+        "template:ba-checkweigher-spc-monitor",
+        "template:ba-customer-onboarding",
+        "template:ba-cycle-count-approval",
+        "template:ba-lot-qa-disposition",
+        "template:ba-rfid-ship-confirm",
+        "template:ba-supply-chain-cafeone-triage",
+        "template:blank",
+        "template:bulk-approval",
+        "template:guided-update",
+        "template:handheld-cycle-count",
+        "template:handheld-inventory-transfer",
+        "template:handheld-item-inquiry",
+        "template:handheld-po-receiving",
+        "template:ignition-material-issue",
+        "template:ignition-scrap-reporting",
+        "template:ignition-wo-completion",
+        "template:lookup-detail",
+        "template:multi-line-entry",
+        "template:spreadsheet-upload",
+        "template:triage-dashboard",
+        "template:ux-one-workspace"
+      ],
+      "positive": {
+        "runner": "playwright",
+        "file": "e2e/breadth/templates.spec.ts",
+        "title": "templates: every shipped template loads, renders in Run mode, and causes zero World effects"
+      },
+      "negativeControl": {
+        "runner": "playwright",
+        "file": "e2e/breadth/templates.spec.ts",
+        "title": "templates negative control: an unexpected mutation request in the World fails the zero-effects assertion"
+      }
+    },
+    {
+      "id": "classic-player-screens",
+      "items": [
+        "player:classic:renderEmbeddedPlayer",
+        "player:classic:renderLauncherContent",
+        "player:classic:renderLauncherGrid",
+        "player:classic:renderPlayerBody",
+        "player:classic:renderPlayerPersonalizePanel",
+        "player:classic:renderTrustConfigurationError"
+      ],
+      "positive": {
+        "runner": "playwright",
+        "file": "e2e/breadth/classic-player.spec.ts",
+        "title": "Classic Player screens: launcher, rendered Stack, personalize panel and embedded view render"
+      },
+      "negativeControl": {
+        "runner": "playwright",
+        "file": "e2e/breadth/classic-player.spec.ts",
+        "title": "Classic Player negative control: an invalid trust manifest refuses boot with an explanation"
+      }
+    },
+    {
+      "id": "block-conformance",
+      "items": [
+        "block:actions",
+        "block:attachments",
+        "block:banner",
+        "block:chart",
+        "block:decisionBar",
+        "block:facts",
+        "block:fileUpload",
+        "block:form",
+        "block:metrics",
+        "block:rawResponse",
+        "block:section",
+        "block:split",
+        "block:table",
+        "block:tabs"
+      ],
+      "positive": {
+        "runner": "vitest",
+        "file": "packages/rondo-stacks/src/block-conformance.test.tsx",
+        "title": "renders every case with the handwritten expected visible output"
+      },
+      "negativeControl": {
+        "runner": "vitest",
+        "file": "packages/rondo-stacks/src/block-conformance.test.tsx",
+        "title": "blank renderer control fails the kind case when its renderer returns null"
+      }
+    },
+    {
+      "id": "ignition-player-screens",
+      "items": [
+        "player:ignition:renderCatalogSelectorBar",
+        "player:ignition:renderHostStageBody",
+        "player:ignition:renderIgnitionHostContent",
+        "player:ignition:renderInlineReauthModal",
+        "player:ignition:renderTrustGate"
+      ],
+      "positive": {
+        "runner": "vitest",
+        "file": "packages/rondo-ignition-web/src/r8-player-screens-witness.test.tsx",
+        "title": "renders the catalog selector, host stage, host content and inline reauth modal"
+      },
+      "negativeControl": {
+        "runner": "vitest",
+        "file": "packages/rondo-ignition-web/src/r8-player-screens-witness.test.tsx",
+        "title": "negative control: an invalid Gateway trust configuration refuses catalog rendering"
+      }
+    },
+    {
+      "id": "android-player-sheets",
+      "items": [
+        "player:android:AlertsDrawerSheet",
+        "player:android:CameraScanModal",
+        "player:android:FleetDiagnosticsModal",
+        "player:android:LauncherScreen",
+        "player:android:PrinterSetupModal",
+        "player:android:renderPlayerScreen",
+        "player:android:ShiftHandoffSheet",
+        "player:android:SignInScreen"
+      ],
+      "positive": {
+        "runner": "vitest",
+        "file": "apps/player-android/src/r8-player-screens-witness.test.tsx",
+        "title": "renders sign-in, launcher, stack, alerts, diagnostics, printer, shift handoff and camera sheets"
+      },
+      "negativeControl": {
+        "runner": "vitest",
+        "file": "apps/player-android/src/r8-player-screens-witness.test.tsx",
+        "title": "negative control: a live connection with an empty catalog refuses to offer demo Stacks"
+      }
+    },
+    {
+      "id": "android-player-reauth",
+      "items": ["player:android:InlineReauthSheet"],
+      "positive": {
+        "runner": "vitest",
+        "file": "apps/player-android/src/r8-player-screens-witness.test.tsx",
+        "title": "opens the inline re-authentication sheet on HTTP 444 and resumes the active Stack"
+      },
+      "negativeControl": {
+        "runner": "vitest",
+        "file": "apps/player-android/src/r8-player-screens-witness.test.tsx",
+        "title": "negative control: a live connection with an empty catalog refuses to offer demo Stacks"
+      }
+    },
+    {
+      "id": "web-pages",
+      "items": ["web:page:docs", "web:page:home", "web:page:not-found", "web:page:studio"],
+      "positive": {
+        "runner": "vitest",
+        "file": "apps/web/app/r8-web-pages-witness.test.tsx",
+        "title": "renders the home, docs, studio and not-found pages"
+      },
+      "negativeControl": {
+        "runner": "vitest",
+        "file": "apps/web/app/r8-web-pages-witness.test.tsx",
+        "title": "negative control: an unknown documentation slug shows the missing-page state instead of an article"
+      }
+    }
+  ]
+}

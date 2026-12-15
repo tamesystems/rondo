@@ -634,6 +634,11 @@ export function buildCheckCatalog(
       label: 'Black-box E2E journeys against immutable dist build receipts',
       args: [join(root, 'scripts', 'e2e.ts')],
     },
+    'inventory-gate': {
+      id: 'inventory-gate',
+      label: 'Feature inventory coverage gate and pending ratchet',
+      args: [join(root, 'scripts', 'inventory-gate.ts')],
+    },
     'mutation-changed': {
       id: 'mutation-changed',
       label: 'Changed safety mutations',
@@ -730,6 +735,7 @@ const PROFILE_STEP_IDS: Readonly<Record<CheckProfileName, readonly string[]>> = 
     'unit-tests',
     'contracts-check',
     'e2e',
+    'inventory-gate',
   ],
   package: [
     'vp-check',
@@ -755,6 +761,7 @@ const PROFILE_STEP_IDS: Readonly<Record<CheckProfileName, readonly string[]>> = 
     'unit-tests',
     'contracts-check',
     'e2e',
+    'inventory-gate',
     'ignition-cas-conformance',
     'mutation-changed',
     'tier0-ast-mutation-changed',
@@ -770,6 +777,7 @@ const PROFILE_STEP_IDS: Readonly<Record<CheckProfileName, readonly string[]>> = 
     'unit-tests',
     'contracts-check',
     'e2e',
+    'inventory-gate',
     'ignition-cas-conformance',
     'build-studio',
     'smoke-stacks',
@@ -795,6 +803,7 @@ const PROFILE_STEP_IDS: Readonly<Record<CheckProfileName, readonly string[]>> = 
     'unit-tests',
     'contracts-check',
     'e2e',
+    'inventory-gate',
     'ignition-cas-conformance',
     'build-studio',
     'smoke-stacks',
