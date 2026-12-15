@@ -14,7 +14,7 @@ import {
   OrchestratorStudio,
   probeStudioGatewayStatus,
   type OrchestrationDocument,
-  type SanitizedGoldenFixture,
+  type OrchestratorStudioProps,
   type StudioGatewayStatusInfo,
   type StudioReadClient,
   type StudioWriteClient,
@@ -173,6 +173,7 @@ function connectEnterpriseOne(): {
       return {
         enterpriseOne: {
           client: createHttpOrchestrationClient(config.aisProxyPath),
+          targetIdentity: new URL(config.aisProxyPath, window.location.origin).origin,
           user: { userId: config.devUserId ?? 'DEV_PROXY_USER', environment: 'Live AIS' },
         },
         isOfflineMock: false,
@@ -439,7 +440,7 @@ interface ActiveViewOptions {
   readonly returnStackTitle?: string | undefined
   readonly onReturnToStack?: (() => void) | undefined
   readonly onCreateStackFromOrchestration: (doc: OrchestrationDocument) => void
-  readonly onCaptureGoldenFixture: (fixture: SanitizedGoldenFixture) => void
+  readonly onCaptureGoldenFixture: NonNullable<OrchestratorStudioProps['onCaptureGoldenFixture']>
   readonly onSetPreviewMode: (mode: StagePreviewMode) => void
   readonly onToggleIgnitionGateway: () => void
   readonly onToggleIgnitionDark: () => void
@@ -2152,20 +2153,13 @@ function buildOrchestratorHopOptions(
   }
 }
 
-function downloadGoldenFixtureWithNotice(
-  st: WorkbenchState,
-  fixture: SanitizedGoldenFixture,
-  onRender: () => void,
-): void {
-  const filename = `${fixture.omwObjectName.toLowerCase()}.golden-fixture.json`
-  const bytes = new TextEncoder().encode(`${JSON.stringify(fixture, null, 2)}\n`)
-  triggerDownload(filename, bytes, 'application/json')
-  st.exportNotice = {
-    tone: 'success',
-    headline: `Downloaded golden fixture for ${fixture.orchestration}`,
-    guidance: `Recorded ${fixture.environment} response (${fixture.expectedStatus}) exported to ${filename} with credentials redacted.`,
+const downloadGoldenFixture: ActiveViewOptions['onCaptureGoldenFixture'] = (_fixture, file) => {
+  try {
+    triggerDownload(file.filename, file.bytes, 'application/json')
+    return { ok: true, detail: `Started the download of ${file.filename}.` }
+  } catch {
+    return { ok: false, detail: 'Allow file downloads in your browser and try exporting again.' }
   }
-  onRender()
 }
 
 function buildActiveViewOptions(
@@ -2216,7 +2210,7 @@ function buildActiveViewOptions(
       }
       onRender()
     },
-    onCaptureGoldenFixture: (fixture) => downloadGoldenFixtureWithNotice(st, fixture, onRender),
+    onCaptureGoldenFixture: downloadGoldenFixture,
     onSetPreviewMode: (mode) => {
       st.previewMode = mode
       if (mode === 'ignition' && activeStack !== undefined) {

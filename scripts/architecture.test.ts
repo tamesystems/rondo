@@ -2536,6 +2536,31 @@ describe('architectural boundaries', () => {
     expect(checkJournalStoreAuthority()).toEqual([])
     expect(checkEffectScopeKeyAuthority()).toEqual([])
   })
+  it('routes every live Orchestrator invocation through executeLiveOrchestration exactly once', () => {
+    const controller = 'packages/rondo-orchestrator/src/test-suites.ts'
+    const callSites: string[] = []
+    for (const file of sourceFiles('packages/rondo-orchestrator/src')) {
+      if (isTest(file)) {
+        continue
+      }
+      walkAstNodes(parseAstProgram(file), (node) => {
+        if (
+          node.type === 'CallExpression' &&
+          isEstreeNode(node.callee) &&
+          node.callee.type === 'MemberExpression' &&
+          isEstreeNode(node.callee.property)
+        ) {
+          const property = node.callee.property
+          if ((readIdentifierName(property) ?? staticStringValue(property)) === 'invoke') {
+            callSites.push(file)
+          }
+        }
+      })
+    }
+    expect(callSites).toEqual([controller])
+    const dispatch = findNamedFunctionDecl(parseAstProgram(controller), 'executeLiveOrchestration')
+    expect(hasMatchingAstNode(dispatch, isClientInvokeCall)).toBe(true)
+  })
   it('enforces the measured ratchet on ad-hoc aria-pressed and role="tab" controls outside @tamesystems/rondo-ui', () => {
     expect(checkAdhocToggleOrTabRatchet()).toEqual([])
   })

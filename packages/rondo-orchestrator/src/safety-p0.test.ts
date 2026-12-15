@@ -27,6 +27,8 @@ import {
   summarizeOrchestrationNarrative,
 } from './explorer.ts'
 import {
+  admitLiveExecution,
+  executeLiveOrchestration,
   evaluateExecutionPreflight,
   runOrchestrationTestSuite,
   runTestSuiteLive,
@@ -401,10 +403,225 @@ describe('P0-2 & P0-3: Unified Execution Safety Preflight & Live Test Suite Poli
     environment: 'JDV920',
     catalogEnvironment: 'JDV920',
     hostOrigin: 'https://ais-dv.example.invalid:7077',
-    catalogHostOrigin: 'https://ais-dv.example.invalid:7077',
+    catalogOrigin: 'https://ais-dv.example.invalid:7077',
+    ambiguousName: false,
+    metadataStale: false,
+    hasUnsavedDraftEdits: false,
+    confirmedDeployedVersionDespiteDraft: false,
     verifiedOmwIdentity: true,
     confirmedByOperator: true,
   }
+
+  const route = {
+    name: mutatingDoc.name,
+    omwObjectName: mutatingDoc.omwObjectName,
+    description: '',
+    inputs: [],
+    inputFormat: undefined,
+  }
+  const otherRoute = { ...route, omwObjectName: 'ORCH_OTHER' }
+  const user = { userId: 'JDE', environment: 'JDV920' }
+  const request = {
+    doc: mutatingDoc,
+    target: confirmedGuard,
+    payload: { order: '001', quantity: 2 },
+  }
+
+  it('requires unique name routing to the reviewed ID on the executing connection and keeps local simulation available', async () => {
+    for (const discovered of [[], [otherRoute], [route, otherRoute]]) {
+      const fake = createFakeOrchestrationClient(async () => ({}), { discovered })
+      const enterpriseOne = { client: fake.client, user }
+      const admission = await admitLiveExecution({ enterpriseOne }, request)
+      expect(admission.status).toBe('blocked')
+      expect(fake.calls).toHaveLength(0)
+    }
+    const fake = createFakeOrchestrationClient(async () => ({}))
+    const enterpriseOne = { client: fake.client, user }
+    const ambiguous = { ...request, target: { ...confirmedGuard, ambiguousName: true } }
+    expect((await admitLiveExecution({ enterpriseOne }, ambiguous)).status).toBe('blocked')
+    expect(
+      (
+        await admitLiveExecution(
+          { enterpriseOne, discoveredOrchestrations: [route, otherRoute] },
+          request,
+        )
+      ).status,
+    ).toBe('blocked')
+    expect(
+      (await admitLiveExecution({ enterpriseOne, discoveredOrchestrations: [route] }, ambiguous))
+        .status,
+    ).toBe('admitted')
+    const dry = await runOrchestrationTestSuite({
+      mode: 'dry-run',
+      doc: mutatingDoc,
+      cases: [{ id: 'local', name: 'Local', payload: {}, ruleOverrides: {}, assertions: [] }],
+    })
+    expect(dry.executedCount).toBe(1)
+    expect(fake.calls).toHaveLength(0)
+  })
+
+  it.each([
+    { metadataStale: true },
+    { verifiedOmwIdentity: false },
+    { hostOrigin: '' },
+    { catalogOrigin: '' },
+    { catalogOrigin: 'https://different.example.invalid' },
+    { environment: '' },
+    { catalogEnvironment: 'JPY920' },
+    { omwObjectName: '' },
+    { orchestrationName: 'Other' },
+  ])('blocks incomplete, stale or mismatched live bindings %o', async (change) => {
+    const fake = createFakeOrchestrationClient(async () => ({}), { discovered: [route] })
+    const admission = await admitLiveExecution(
+      { enterpriseOne: { client: fake.client, user } },
+      { ...request, target: { ...confirmedGuard, ...change } },
+    )
+    expect(admission.status).toBe('blocked')
+    expect(fake.calls).toHaveLength(0)
+  })
+
+  it('mints immutable single-use tickets bound to the definition, risk, connection and canonical payload', async () => {
+    const fake = createFakeOrchestrationClient(async () => ({ jde__status: 'SUCCESS' }), {
+      discovered: [route],
+    })
+    const enterpriseOne = {
+      client: fake.client,
+      user,
+      targetIdentity: 'ais:' + confirmedGuard.hostOrigin,
+    }
+    const ports = { enterpriseOne }
+    const first = await admitLiveExecution(ports, request)
+    const reordered = { quantity: 2, order: '001' }
+    const second = await admitLiveExecution(ports, { ...request, payload: reordered })
+    if (first.status !== 'admitted' || second.status !== 'admitted') {
+      throw new Error('Expected two independently admitted live runs')
+    }
+    expect(first.ticket).toMatchObject({
+      invokeName: mutatingDoc.name,
+      omwObjectName: mutatingDoc.omwObjectName,
+      environment: user.environment,
+      hostOrigin: confirmedGuard.hostOrigin,
+      catalogOrigin: confirmedGuard.catalogOrigin,
+      definitionFingerprint: mutatingDoc.sourceFingerprint,
+      riskAssessment: classifyExecutionRisk(mutatingDoc),
+      riskHash: expect.stringMatching(/.+/),
+      payloadHash: second.ticket.payloadHash,
+    })
+    expect(first.ticket.nonce).not.toBe(second.ticket.nonce)
+    expect(Object.isFrozen(first.ticket)).toBe(true)
+    expect(Object.isFrozen(first.ticket.riskAssessment.findings)).toBe(true)
+    expect(
+      first.matches(enterpriseOne, {
+        ...request,
+        doc: { ...mutatingDoc, sourceFingerprint: 'changed' },
+      }),
+    ).toBe(false)
+    const options = { isTicketStillValid: () => true }
+    expect(
+      (await executeLiveOrchestration(enterpriseOne, first.ticket, { order: '002' }, options))
+        .status,
+    ).toBe('blocked')
+    expect(
+      (await executeLiveOrchestration(enterpriseOne, { ...second.ticket }, reordered, options))
+        .status,
+    ).toBe('blocked')
+    expect(fake.calls).toHaveLength(0)
+    expect(
+      (await executeLiveOrchestration(enterpriseOne, second.ticket, request.payload, options))
+        .status,
+    ).toBe('sent')
+    expect(
+      (await executeLiveOrchestration(enterpriseOne, second.ticket, request.payload, options))
+        .status,
+    ).toBe('blocked')
+    expect(fake.calls).toHaveLength(1)
+  })
+
+  it('revokes a ticket during transport preparation before any wire call', async () => {
+    let current = true
+    let wireCalls = 0
+    let attempts = 0
+    const client = {
+      supportsDispatchBarrier: true as const,
+      async invoke(
+        _name: string,
+        _payload: unknown,
+        options?: { readonly beforeSend?: (() => void) | undefined },
+      ) {
+        attempts++
+        current = false
+        options?.beforeSend?.()
+        wireCalls++
+        return { jde__status: 'SUCCESS' }
+      },
+    }
+    const enterpriseOne = { client, user }
+    const admission = await admitLiveExecution({ enterpriseOne }, request)
+    if (admission.status !== 'admitted') {
+      throw new Error('Expected to reach transport preparation')
+    }
+    const result = await executeLiveOrchestration(
+      enterpriseOne,
+      admission.ticket,
+      request.payload,
+      { isTicketStillValid: () => current },
+    )
+    expect(result.status).toBe('blocked')
+    expect(attempts).toBe(1)
+    expect(wireCalls).toBe(0)
+  })
+
+  it.each(['expired', 'failure', 'ambiguous', 'unconfirmed'])(
+    'halts the remaining live suite after %s without another invoke',
+    async (reason) => {
+      let valid = true
+      const discovered = [route]
+      const fake = createFakeOrchestrationClient(
+        async () => {
+          if (reason === 'expired') {
+            valid = false
+          } else if (reason === 'ambiguous') {
+            discovered.push(otherRoute)
+          }
+          if (reason === 'unconfirmed') {
+            return { ok: true }
+          }
+          return { jde__status: reason === 'failure' ? 'ERROR' : 'SUCCESS' }
+        },
+        { discovered },
+      )
+      const enterpriseOne = { client: fake.client, user }
+      const cases = ['one', 'two', 'three'].map((id) => ({
+        id,
+        name: id,
+        ruleOverrides: {},
+        payload: { id },
+        assertions: [],
+      }))
+      const admission = await admitLiveExecution(
+        { enterpriseOne },
+        { doc: mutatingDoc, target: confirmedGuard, cases },
+      )
+      if (admission.status !== 'admitted') {
+        throw new Error('Expected the first case to be admitted')
+      }
+      const report = await runOrchestrationTestSuite({
+        mode: 'live',
+        doc: mutatingDoc,
+        cases,
+        enterpriseOne,
+        ticket: admission.ticket,
+        isTicketStillValid: () => valid,
+      })
+      expect(fake.calls).toHaveLength(1)
+      expect(report.executedCount).toBe(1)
+      expect(report.skippedCount).toBe(2)
+      expect(report.haltedOnUncertainOutcome).toBe(reason === 'unconfirmed')
+      expect(report.blocked).toBe(reason === 'expired' || reason === 'ambiguous')
+      expect(report.results[1]?.skipped).toBe(true)
+      expect(report.results[2]?.skipped).toBe(true)
+    },
+  )
 
   it('blocks live suite without confirmed execution guard for risky or unverified orchestrations', async () => {
     let invokeCount = 0
@@ -500,7 +717,7 @@ describe('P0-2 & P0-3: Unified Execution Safety Preflight & Live Test Suite Poli
 
     const hostMismatch = evaluateExecutionPreflight(mutatingDoc, {
       ...confirmedGuard,
-      catalogHostOrigin: 'https://studio-py.example.invalid:7077',
+      catalogOrigin: 'https://studio-py.example.invalid:7077',
       hostOrigin: 'https://ais-dv.example.invalid:7077',
     })
     expect(hostMismatch.status).toBe('blocked')

@@ -1,4 +1,5 @@
 import {
+  getStepKindSpec,
   parseOrchestrationMetadata,
   walkOrchestrationSteps,
   type OrchestrationDocument,
@@ -6,12 +7,13 @@ import {
 } from './graph-ir.ts'
 import type { StackOrchestrationUsage } from './impact.ts'
 import type { StudioReadClient } from './studio-client.ts'
-import type {
-  StudioComponentId,
-  StudioUdoType,
-  UdoCatalogItem,
-  UdoDependencyRef,
-  UdoLifecycleState,
+import {
+  findComponentDescriptor,
+  type StudioComponentId,
+  type StudioUdoType,
+  type UdoCatalogItem,
+  type UdoDependencyRef,
+  type UdoLifecycleState,
 } from './udo-catalog.ts'
 
 // Plain-English Narrative Explorer, JDE Object Footprint Extractor, Variable Data-Lineage Tracer,
@@ -155,13 +157,6 @@ const LEX_MUTATION_STMT_TYPES = new Set([
 const LEX_EXTERNAL_STMT_TYPES = new Set(['connector', 'custom', 'rest'])
 const LEX_NOTIFICATION_STMT_TYPES = new Set(['notification', 'message'])
 const LEX_UNVERIFIED_CALL_TYPES = new Set(['orchestration', 'logicextension', 'lex'])
-const STEP_REQUIRES_RESOLUTION = new Set<OrchestrationStepNode['type']>([
-  'ServiceRequest',
-  'Attachment',
-  'Orchestration',
-  'LogicExtension',
-  'Unknown',
-])
 
 interface MutableRiskAccumulator {
   external: boolean
@@ -617,43 +612,6 @@ function resolveStepRefId(step: OrchestrationStepNode): string | undefined {
   return readNonEmptyString(step.extra, 'omwObjectName')
 }
 
-const STEP_TO_COMPONENT_ID: Readonly<
-  Partial<Record<OrchestrationStepNode['type'], StudioComponentId>>
-> = {
-  FormRequest: 'form_request',
-  DataRequest: 'data_request',
-  Connector: 'connector',
-  Custom: 'custom_request',
-  Report: 'report',
-  Message: 'message',
-  Rule: 'rule',
-  Orchestration: 'orchestration',
-  Notification: 'notification',
-  LogicExtension: 'logic_extension',
-  Watchlist: 'watchlist_request',
-  Attachment: 'attachment_request',
-  CrossReference: 'cross_reference',
-  WhiteList: 'whitelist',
-}
-
-const STEP_TO_UDO_TYPE: Readonly<Partial<Record<OrchestrationStepNode['type'], StudioUdoType>>> = {
-  ServiceRequest: 'SREQ',
-  FormRequest: 'SREQ',
-  DataRequest: 'SREQ',
-  Connector: 'SREQ',
-  Custom: 'SREQ',
-  Report: 'SREQ',
-  Message: 'SREQ',
-  Watchlist: 'SREQ',
-  Attachment: 'SREQ',
-  Rule: 'RULE',
-  Orchestration: 'ORCH',
-  Notification: 'NTF',
-  LogicExtension: 'LEX',
-  CrossReference: 'XREF',
-  WhiteList: 'WLST',
-}
-
 interface RiskWalkContext {
   readonly resolvedComponents?: ResolvedComponentLookup | undefined
   readonly activeStack: Set<string>
@@ -686,7 +644,7 @@ function inspectReferencedComponent(
   }
   const childMeta = ctx.resolvedComponents?.get(refId)
   if (childMeta === undefined) {
-    if (STEP_REQUIRES_RESOLUTION.has(step.type)) {
+    if (getStepKindSpec(step.type)?.requiresResolution ?? true) {
       ctx.acc.unresolvedRefs.add(refId)
       ctx.acc.unverified = true
       ctx.acc.findings.add(
@@ -696,7 +654,7 @@ function inspectReferencedComponent(
     return
   }
   ctx.activeStack.add(refId)
-  classifyComponentRisk(childMeta, STEP_TO_COMPONENT_ID[step.type], refId, ctx.acc)
+  classifyComponentRisk(childMeta, getStepKindSpec(step.type)?.componentId, refId, ctx.acc)
   if (Array.isArray(childMeta['orchestrationSteps'])) {
     const childDoc = parseOrchestrationMetadata(childMeta, {
       omwObjectName: refId,
@@ -713,7 +671,7 @@ function walkRiskSteps(steps: readonly OrchestrationStepNode[], ctx: RiskWalkCon
     const refId = resolveStepRefId(step)
     if (refId !== undefined) {
       inspectReferencedComponent(step, refId, ctx)
-    } else if (STEP_REQUIRES_RESOLUTION.has(step.type)) {
+    } else if (getStepKindSpec(step.type)?.requiresResolution ?? true) {
       const missingLabel = step.name || step.id
       ctx.acc.unresolvedRefs.add(missingLabel)
       ctx.acc.unverified = true
@@ -845,9 +803,11 @@ function collectPendingStepRefs(
 ): void {
   for (const step of steps) {
     const refId = resolveStepRefId(step)
-    const udoType = STEP_TO_UDO_TYPE[step.type]
-    if (refId !== undefined && udoType !== undefined) {
-      out.push({ udoType, omwObjectName: refId })
+    const kind = getStepKindSpec(step.type)
+    if (refId !== undefined && kind?.componentId) {
+      out.push({ udoType: findComponentDescriptor(kind.componentId).udoType, omwObjectName: refId })
+    } else if (refId !== undefined && kind?.wireType === 'ServiceRequest') {
+      out.push({ udoType: 'SREQ', omwObjectName: refId })
     }
     if (step.trueActions.length > 0) {
       collectPendingStepRefs(step.trueActions, out)

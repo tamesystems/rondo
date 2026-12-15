@@ -120,14 +120,24 @@ describe('Orchestrator Studio Phase O-4: narrative explorer, test suites, step d
     const liveResults = await runTestSuiteLive(
       doc,
       [liveCase],
-      { client: fakeClient.client, user: { userId: 'JDE', environment: 'JDV920' } },
+      {
+        client: fakeClient.client,
+        targetIdentity: 'https://ais.test.local',
+        user: { userId: 'JDE', environment: 'JDV920' },
+      },
       {
         liveGuard: {
           omwObjectName: doc.omwObjectName,
           orchestrationName: doc.name,
           environment: 'JDV920',
           catalogEnvironment: 'JDV920',
+          hostOrigin: 'https://ais.test.local',
+          catalogOrigin: 'https://ais.test.local',
+          ambiguousName: false,
           verifiedOmwIdentity: true,
+          metadataStale: false,
+          hasUnsavedDraftEdits: false,
+          confirmedDeployedVersionDespiteDraft: false,
           confirmedByOperator: true,
         },
       },

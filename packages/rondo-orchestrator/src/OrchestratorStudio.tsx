@@ -7,11 +7,7 @@ import {
   type LatestTracker,
   type ResourceCache,
 } from '@tamesystems/rondo-host'
-import {
-  classifyJdeOutcome,
-  type JdeOutcomeStatus,
-  type StackSpec,
-} from '@tamesystems/rondo-stacks/core'
+import { type JdeOutcomeStatus, type StackSpec } from '@tamesystems/rondo-stacks/core'
 import {
   Banner,
   Button,
@@ -98,6 +94,7 @@ import {
 import { FlowCanvas } from './FlowCanvas.tsx'
 import { analyzeFullStackGraph } from './fullstack-graph.ts'
 import {
+  STEP_KIND_TABLE,
   diffOrchestrationDocuments,
   lintOrchestrationDocument,
   parseOrchestrationMetadata,
@@ -148,12 +145,17 @@ import type { StudioReadClient, StudioSingleUdoResponse } from './studio-client.
 import { createOfflineStudioWriteClient, type StudioWriteClient } from './studio-write-client.ts'
 import {
   buildSanitizedGoldenFixture,
-  evaluateExecutionPreflight,
+  admitLiveExecution,
+  executeLiveOrchestration,
+  executionOrigin,
   generateDefaultTestSuite,
   runTestSuiteDryRun,
-  runTestSuiteLive,
+  runOrchestrationTestSuite,
   type ExecutionPreflightDecision,
   type ExecutionTargetBinding,
+  type LiveExecutionAdmission,
+  type LiveExecutionRequest,
+  type LiveExecutionTicket,
   type OrchestrationTestCase,
   type SanitizedGoldenFixture,
   type TestCaseRunResult,
@@ -183,16 +185,24 @@ export interface OrchestratorStudioProps {
   readonly onOpenStack?: ((stackId: string) => void) | undefined
   readonly onCreateStackFromOrchestration?: ((doc: OrchestrationDocument) => void) | undefined
   readonly onExportGitBundle?: ((bundle: OrchestratorGitBundle) => void) | undefined
-  readonly onCaptureGoldenFixture?: ((fixture: SanitizedGoldenFixture) => void) | undefined
+  readonly onCaptureGoldenFixture?:
+    | ((fixture: SanitizedGoldenFixture, file: GoldenFixtureFile) => boolean | GoldenFixtureResult)
+    | undefined
 }
 
-interface RecordedLiveRun {
-  readonly omwObjectName: string
-  readonly name: string
-  readonly environment: string
-  readonly payload: Readonly<Record<string, unknown>>
-  readonly rawResponse: unknown
-  readonly capturedAt: string
+interface GoldenFixtureFile {
+  readonly filename: string
+  readonly bytes: Uint8Array
+}
+
+interface GoldenFixtureResult {
+  readonly ok: boolean
+  readonly detail?: string | undefined
+}
+
+interface PendingLiveAction {
+  readonly action: 'single' | 'suite'
+  readonly review: Extract<LiveExecutionAdmission, { status: 'needs-confirmation' }>
 }
 
 interface StudioWorkbenchState {
@@ -238,9 +248,9 @@ interface StudioWorkbenchState {
   resolvedDependencyMeta: Map<string, Readonly<Record<string, unknown>>>
   riskAssessment?: ExecutionRiskAssessment | undefined
   riskLoading: boolean
-  pendingLiveAction?: 'single' | 'suite' | undefined
-  pendingPreflight?: ExecutionPreflightDecision | undefined
-  lastLiveRun?: RecordedLiveRun | undefined
+  pendingLiveAction?: PendingLiveAction | undefined
+  readonly liveConnection: () => EnterpriseOne | undefined
+  lastLiveRun?: SanitizedGoldenFixture | undefined
   dependencies: readonly UdoDependencyRef[]
   selectedStepId?: string | undefined
   payloadText: string
@@ -472,7 +482,9 @@ function hydrateExecutionRiskInBackground(
     ...client,
     async getSingleUdo(udoType, omwObjectName) {
       const single = await fetchSingleUdoCached(st, client, udoType, omwObjectName)
-      st.resolvedDependencyMeta.set(omwObjectName, single.metaData)
+      if (st.riskLoad.isCurrent(riskSeq)) {
+        st.resolvedDependencyMeta.set(omwObjectName, single.metaData)
+      }
       return single
     },
   }
@@ -544,6 +556,10 @@ function applyLoadedSingleUdo(
     st.componentMetaData = { ...baseline.rawSnapshot }
     st.componentDoc = parseEditableComponentDoc(item.componentId, single.metaData, single.name)
   }
+  if (st.pendingLiveAction) {
+    dispatchChrome(st, { type: 'CLOSE_MODAL' })
+    blockLiveRun(st)
+  }
   st.originalDoc = baseline
   st.draftHistory = createDraftHistory(active)
   st.dependencies = deps
@@ -553,7 +569,6 @@ function applyLoadedSingleUdo(
   st.ruleOverrides = {}
   st.lastLiveRun = undefined
   st.pendingLiveAction = undefined
-  st.pendingPreflight = undefined
   st.debugController = createLocalDebugController(active)
   st.debugSnapshot = st.debugController.getSnapshot()
   st.testCases = generateDefaultTestSuite(active)
@@ -604,14 +619,8 @@ function finishLoadedSingleUdo(
     st.cache.get<readonly UdoDependencyRef[]>(depsKey(item.udoType, item.omwObjectName)) ?? []
   applyLoadedSingleUdo(st, client, item, single, cachedDeps)
   st.loadingItem = false
-  if (st.draftHistory?.present) {
-    hydrateExecutionRiskInBackground(
-      st,
-      client,
-      st.draftHistory.present,
-      item.componentId,
-      onRender,
-    )
+  if (st.originalDoc) {
+    hydrateExecutionRiskInBackground(st, client, st.originalDoc, item.componentId, onRender)
   }
   hydrateDependenciesInBackground(st, client, item, seq, onRender)
 }
@@ -798,56 +807,77 @@ function runLocalContractDryRun(st: StudioWorkbenchState): void {
   })
 }
 
-function evaluateStudioLivePreflight(options: {
-  readonly st: StudioWorkbenchState
-  readonly client: StudioReadClient
-  readonly original: OrchestrationDocument
-  readonly draft: OrchestrationDocument
-  readonly enterpriseOne: EnterpriseOne
-  readonly confirmedByOperator?: boolean | undefined
-}): {
-  readonly targetBinding: ExecutionTargetBinding
-  readonly decision: ExecutionPreflightDecision
-} {
-  const { st, client, original, draft, enterpriseOne, confirmedByOperator } = options
-  const riskAssessment = resolveEffectiveRiskAssessment(st, original)
-  const hasUnsavedDraftEdits = diffOrchestrationDocuments(original, draft).length > 0
+function studioCatalogIdentity(
+  st: StudioWorkbenchState,
+  client: StudioReadClient,
+  original: OrchestrationDocument,
+) {
   const normName = original.name.trim().toLowerCase()
-  const sameNameCount = st.items.filter(
+  const candidates = st.items.filter(
     (item) => item.componentId === 'orchestration' && item.name.trim().toLowerCase() === normName,
-  ).length
-  const ambiguousName = sameNameCount > 1
+  )
+  const selected = candidates.find((item) => item.omwObjectName === original.omwObjectName)
   const verifiedOmwIdentity =
-    !ambiguousName &&
-    original.omwObjectName.trim() !== '' &&
-    st.currentCatalogItem?.omwObjectName === original.omwObjectName
-  const targetBinding: ExecutionTargetBinding = {
+    client.mode === 'live' &&
+    st.componentId === 'orchestration' &&
+    selected?.name === original.name &&
+    selected.udoType === 'ORCH' &&
+    st.currentCatalogItem?.omwObjectName === original.omwObjectName &&
+    st.selectedOmwId === original.omwObjectName
+  return {
+    ambiguousName:
+      selected?.isDuplicate === true ||
+      candidates.some((item) => item.omwObjectName !== original.omwObjectName),
+    verifiedOmwIdentity,
+  }
+}
+
+function studioLiveTarget(
+  st: StudioWorkbenchState,
+  client: StudioReadClient,
+  original: OrchestrationDocument,
+  draft: OrchestrationDocument,
+  enterpriseOne: EnterpriseOne,
+  confirmedByOperator: boolean,
+): ExecutionTargetBinding {
+  return {
     omwObjectName: original.omwObjectName,
     orchestrationName: original.name,
-    environment: (enterpriseOne.user.environment ?? '').trim(),
-    catalogEnvironment: client.environment.trim() || undefined,
-    ambiguousName,
-    verifiedOmwIdentity,
-    hasUnsavedDraftEdits,
-    confirmedDeployedVersionDespiteDraft: confirmedByOperator === true && hasUnsavedDraftEdits,
-    riskAssessment,
-    confirmedByOperator: confirmedByOperator === true,
+    environment: enterpriseOne.user.environment ?? '',
+    catalogEnvironment: client.environment,
+    hostOrigin: executionOrigin(enterpriseOne.targetIdentity),
+    catalogOrigin: executionOrigin(client.endpoint, globalThis.location?.origin),
+    ...studioCatalogIdentity(st, client, original),
+    metadataStale:
+      st.loadingItem ||
+      st.loadingCatalog ||
+      st.riskLoading ||
+      st.error !== undefined ||
+      !st.cache.has(udoKey('ORCH', original.omwObjectName)),
+    hasUnsavedDraftEdits: diffOrchestrationDocuments(original, draft).length > 0,
+    confirmedDeployedVersionDespiteDraft: confirmedByOperator,
+    confirmedByOperator,
   }
-  const baseDecision = evaluateExecutionPreflight(original, targetBinding)
-  if (st.componentId !== 'orchestration') {
-    const nonOrchMsg =
-      'Live AIS execution is only supported for Orchestration (ORCH) UDOs; non-orchestration components cannot be invoked directly.'
-    return {
-      targetBinding,
-      decision: {
-        ...baseDecision,
-        status: 'blocked',
-        allowed: false,
-        reasons: [nonOrchMsg, ...baseDecision.reasons],
-      },
-    }
+}
+
+function currentLiveRequest(
+  st: StudioWorkbenchState,
+  action: PendingLiveAction['action'],
+  confirmed: boolean,
+): LiveExecutionRequest | undefined {
+  const enterpriseOne = st.liveConnection()
+  const { originalDoc: doc, loadedClient: client } = st
+  const draft = st.draftHistory?.present
+  if (!enterpriseOne || !doc || !draft || !client) {
+    return undefined
   }
-  return { targetBinding, decision: baseDecision }
+  const target = studioLiveTarget(st, client, doc, draft, enterpriseOne, confirmed)
+  const common = { doc, target, resolvedComponents: st.resolvedDependencyMeta }
+  if (action === 'suite') {
+    return { ...common, cases: st.testCases }
+  }
+  const parsed = parseJsonPayloadObject(st.payloadText)
+  return parsed.ok ? { ...common, payload: parsed.value } : undefined
 }
 
 function hasNonEmptyRawResponse(raw: unknown): boolean {
@@ -866,68 +896,199 @@ function hasNonEmptyRawResponse(raw: unknown): boolean {
   return true
 }
 
-function downloadGoldenFixtureJson(fixture: SanitizedGoldenFixture): boolean {
+function downloadGoldenFixtureJson(
+  fixture: SanitizedGoldenFixture,
+  file: GoldenFixtureFile,
+): GoldenFixtureResult {
+  const url = URL.createObjectURL(
+    new Blob([new Uint8Array(file.bytes)], { type: 'application/json' }),
+  )
+  const link = document.createElement('a')
   try {
-    if (
-      typeof document === 'undefined' ||
-      typeof URL === 'undefined' ||
-      typeof URL.createObjectURL !== 'function'
-    ) {
-      return false
-    }
-    const bytes = new TextEncoder().encode(`${JSON.stringify(fixture, null, 2)}\n`)
-    const url = URL.createObjectURL(new Blob([bytes], { type: 'application/json' }))
-    const link = document.createElement('a')
     link.href = url
-    link.download = `${fixture.omwObjectName.toLowerCase()}.golden-fixture.json`
+    link.download = file.filename
     document.body.append(link)
     link.click()
+    return {
+      ok: true,
+      detail: `Started the download of ${file.filename} from the recorded ${fixture.environment} response.`,
+    }
+  } finally {
     link.remove()
     setTimeout(() => URL.revokeObjectURL(url), 1_000)
-    return true
-  } catch {
-    return false
   }
+}
+
+function exportGoldenFixture(
+  fixture: SanitizedGoldenFixture,
+  props: OrchestratorStudioProps,
+): GoldenFixtureResult {
+  const save = props.onCaptureGoldenFixture ?? downloadGoldenFixtureJson
+  try {
+    const result = save(fixture, {
+      filename: `${fixture.omwObjectName.toLowerCase()}.golden-fixture.json`,
+      bytes: new TextEncoder().encode(`${JSON.stringify(fixture, null, 2)}\n`),
+    })
+    return typeof result === 'boolean' ? { ok: result } : result
+  } catch {
+    return { ok: false }
+  }
+}
+
+function blockLiveRun(
+  st: StudioWorkbenchState,
+  detail = 'The reviewed run changed. Review the deployed orchestration, connection and inputs again.',
+): void {
+  st.notice = { tone: 'danger', headline: 'Live execution blocked by safety preflight', detail }
+}
+
+interface StudioDispatch {
+  readonly doc: OrchestrationDocument
+  readonly st: StudioWorkbenchState
+  readonly enterpriseOne: EnterpriseOne
+  readonly ticket: LiveExecutionTicket
+  readonly isTicketStillValid: () => boolean
 }
 
 async function runLiveOrchestrationCall(
-  st: StudioWorkbenchState,
-  original: OrchestrationDocument,
-  e1: EnterpriseOne,
-  envName: string,
-  onRender: () => void,
+  dispatch: StudioDispatch,
+  payload: Readonly<Record<string, unknown>>,
 ): Promise<void> {
-  const parsed = parseJsonPayloadObject(st.payloadText)
-  if (!parsed.ok) {
-    st.payloadParseError = parsed.error
+  const { st, enterpriseOne, ticket, isTicketStillValid } = dispatch
+  const result = await executeLiveOrchestration(enterpriseOne, ticket, payload, {
+    isTicketStillValid,
+  })
+  if (result.status === 'blocked') {
+    blockLiveRun(st, result.reason)
+    return
+  }
+  if (st.originalDoc !== dispatch.doc || st.liveConnection() !== enterpriseOne) {
+    return
+  }
+  const { outcome } = result
+  if (hasNonEmptyRawResponse(result.response)) {
+    st.lastLiveRun = buildSanitizedGoldenFixture({
+      doc: dispatch.doc,
+      environment: ticket.environment,
+      payload,
+      rawResponse: result.response,
+      riskAssessment: ticket.riskAssessment,
+    })
+  }
+  st.liveResult = {
+    tone: outcomeTone(outcome.status),
+    summary: `AIS returned ${outcome.status.toUpperCase()} for ${ticket.invokeName}`,
+    detail: outcome.message || outcome.rawBody.slice(0, 280),
+  }
+}
+
+async function runConfirmedLiveSuite(
+  dispatch: StudioDispatch,
+  cases: readonly OrchestrationTestCase[],
+): Promise<void> {
+  const { st, doc, enterpriseOne, ticket, isTicketStillValid } = dispatch
+  const report = await runOrchestrationTestSuite({
+    mode: 'live',
+    doc,
+    cases,
+    enterpriseOne,
+    ticket,
+    isTicketStillValid,
+  })
+  if (st.originalDoc !== doc || st.liveConnection() !== enterpriseOne) {
+    return
+  }
+  st.testResults = report.results
+  const recorded = report.results.findLast(
+    (r) => !r.skipped && !r.blocked && hasNonEmptyRawResponse(r.rawResponse),
+  )
+  const matchedCase = cases.find((tc) => tc.id === recorded?.caseId)
+  if (recorded && matchedCase) {
+    st.lastLiveRun = buildSanitizedGoldenFixture({
+      doc,
+      environment: ticket.environment,
+      payload: matchedCase.payload,
+      rawResponse: recorded.rawResponse,
+      riskAssessment: ticket.riskAssessment,
+    })
+  }
+  if (report.blocked) {
+    blockLiveRun(st, report.blockReason)
+  } else if (report.haltedOnUncertainOutcome) {
+    st.notice = {
+      tone: 'warning',
+      headline: `EnterpriseOne did not confirm the last run of ${ticket.invokeName}`,
+      detail: 'Check the result in EnterpriseOne before running any remaining cases.',
+    }
+  }
+}
+
+async function executeConfirmedLiveAction(
+  st: StudioWorkbenchState,
+  action: PendingLiveAction['action'],
+  onRender: () => void,
+  pending?: PendingLiveAction,
+): Promise<void> {
+  if (st.liveBusy) {
+    return
+  }
+  const enterpriseOne = st.liveConnection()
+  const confirmedByOperator = pending !== undefined
+  const request = currentLiveRequest(st, action, confirmedByOperator)
+  if (!enterpriseOne || !request) {
+    blockLiveRun(st)
     onRender()
     return
   }
-  st.payloadParseError = undefined
   st.liveBusy = true
   st.liveResult = undefined
+  st.notice = undefined
   onRender()
   try {
-    const response = await e1.client.invoke(original.name, parsed.value)
-    const outcome = classifyJdeOutcome(response)
-    st.lastLiveRun = {
-      omwObjectName: original.omwObjectName,
-      name: original.name,
-      environment: envName,
-      payload: parsed.value,
-      rawResponse: response,
-      capturedAt: new Date().toISOString(),
+    const admission = await admitLiveExecution({ enterpriseOne }, request)
+    if (admission.status === 'blocked') {
+      blockLiveRun(st, admission.reasons.join(' '))
+      return
     }
-    st.liveResult = {
-      tone: outcomeTone(outcome.status),
-      summary: `AIS returned ${outcome.status.toUpperCase()} for ${original.name}`,
-      detail: outcome.message || outcome.rawBody.slice(0, 280),
+    const isTicketStillValid = () => {
+      const current = currentLiveRequest(st, action, confirmedByOperator)
+      return (
+        current?.doc === request.doc &&
+        st.liveConnection() === enterpriseOne &&
+        admission.matches(enterpriseOne, current)
+      )
     }
-  } catch (caught: unknown) {
-    st.liveResult = {
+    if (!isTicketStillValid() || (pending && !pending.review.matches(enterpriseOne, request))) {
+      blockLiveRun(st)
+      return
+    }
+    if (admission.status !== 'admitted') {
+      if (confirmedByOperator) {
+        blockLiveRun(st)
+        return
+      }
+      st.pendingLiveAction = { action, review: admission }
+      dispatchChrome(st, { type: 'OPEN_LIVE_RUN_CONFIRM' })
+      return
+    }
+    const dispatch = {
+      st,
+      doc: request.doc,
+      enterpriseOne,
+      ticket: admission.ticket,
+      isTicketStillValid,
+    }
+    st.lastLiveRun = undefined
+    if ('cases' in request) {
+      await runConfirmedLiveSuite(dispatch, request.cases)
+    } else {
+      await runLiveOrchestrationCall(dispatch, request.payload)
+    }
+  } catch {
+    st.notice = {
       tone: 'danger',
-      summary: `AIS call failed for ${original.name}`,
-      detail: caught instanceof Error ? caught.message : String(caught),
+      headline: 'Live run unconfirmed',
+      detail: 'Check the result in EnterpriseOne before trying again.',
     }
   } finally {
     st.liveBusy = false
@@ -935,104 +1096,23 @@ async function runLiveOrchestrationCall(
   }
 }
 
-async function runConfirmedLiveSuite(options: {
-  readonly st: StudioWorkbenchState
-  readonly original: OrchestrationDocument
-  readonly enterpriseOne: EnterpriseOne
-  readonly targetBinding: ExecutionTargetBinding
-  readonly envName: string
-  readonly onRender: () => void
-}): Promise<void> {
-  const { st, original, enterpriseOne, targetBinding, envName, onRender } = options
-  st.liveBusy = true
-  onRender()
-  try {
-    const results = await runTestSuiteLive(original, st.testCases, enterpriseOne, {
-      liveGuard: { ...targetBinding, confirmedByOperator: true },
-      resolvedComponents: st.resolvedDependencyMeta,
-    })
-    st.testResults = results
-    const lastRecorded = [...results]
-      .reverse()
-      .find((r) => !r.skipped && !r.blocked && hasNonEmptyRawResponse(r.rawResponse))
-    if (lastRecorded !== undefined) {
-      const matchedCase = st.testCases.find((tc) => tc.id === lastRecorded.caseId)
-      st.lastLiveRun = {
-        omwObjectName: original.omwObjectName,
-        name: original.name,
-        environment: envName,
-        payload: matchedCase?.payload ?? {},
-        rawResponse: lastRecorded.rawResponse,
-        capturedAt: new Date().toISOString(),
-      }
-    }
-    const halted = results.find(
-      (r) => r.haltedAfterPreviousUncertain || r.liveOutcomeStatus === 'unknown',
-    )
-    if (halted !== undefined) {
-      st.notice = {
-        tone: 'warning',
-        headline: `Live suite halted after uncertain outcome on ${original.name}`,
-        detail:
-          halted.skipReason ??
-          'Verify EnterpriseOne state before re-running remaining suite test cases.',
-      }
-    }
-  } finally {
-    st.liveBusy = false
-    onRender()
+function requestLiveExecution(
+  st: StudioWorkbenchState,
+  action: PendingLiveAction['action'],
+  onRender: () => void,
+): void {
+  if (st.pendingLiveAction) {
+    return
   }
-}
-
-function requestLiveExecution(options: {
-  readonly action: 'single' | 'suite'
-  readonly st: StudioWorkbenchState
-  readonly client: StudioReadClient
-  readonly original: OrchestrationDocument
-  readonly draft: OrchestrationDocument
-  readonly enterpriseOne: EnterpriseOne
-  readonly envName: string
-  readonly onRender: () => void
-}): void {
-  const { action, st, client, original, draft, enterpriseOne, envName, onRender } = options
   if (action === 'single') {
     const parsed = parseJsonPayloadObject(st.payloadText)
+    st.payloadParseError = parsed.ok ? undefined : parsed.error
     if (!parsed.ok) {
-      st.payloadParseError = parsed.error
       onRender()
       return
     }
-    st.payloadParseError = undefined
   }
-  const { targetBinding, decision } = evaluateStudioLivePreflight({
-    st,
-    client,
-    original,
-    draft,
-    enterpriseOne,
-    confirmedByOperator: false,
-  })
-  if (decision.status === 'blocked') {
-    st.notice = {
-      tone: 'danger',
-      headline: 'Live execution blocked by safety preflight',
-      detail: decision.reasons.join(' '),
-    }
-    onRender()
-    return
-  }
-  if (decision.status === 'needs-confirmation') {
-    st.pendingLiveAction = action
-    st.pendingPreflight = decision
-    dispatchChrome(st, { type: 'OPEN_LIVE_RUN_CONFIRM' })
-    onRender()
-    return
-  }
-  if (action === 'suite') {
-    void runConfirmedLiveSuite({ st, original, enterpriseOne, targetBinding, envName, onRender })
-  } else {
-    void runLiveOrchestrationCall(st, original, enterpriseOne, envName, onRender)
-  }
+  void executeConfirmedLiveAction(st, action, onRender)
 }
 
 function handleExportGoldenFixture(
@@ -1045,7 +1125,7 @@ function handleExportGoldenFixture(
   if (
     liveRun === undefined ||
     liveRun.omwObjectName !== original.omwObjectName ||
-    !hasNonEmptyRawResponse(liveRun.rawResponse)
+    liveRun.orchestration !== original.name
   ) {
     st.notice = {
       tone: 'warning',
@@ -1056,31 +1136,20 @@ function handleExportGoldenFixture(
     onRender()
     return
   }
-  const fixture = buildSanitizedGoldenFixture({
-    doc: original,
-    environment: liveRun.environment,
-    payload: liveRun.payload,
-    rawResponse: liveRun.rawResponse,
-  })
-  let exported = false
-  if (props.onCaptureGoldenFixture) {
-    props.onCaptureGoldenFixture(fixture)
-    exported = true
-  } else {
-    exported = downloadGoldenFixtureJson(fixture)
-  }
-  if (exported) {
+  const result = exportGoldenFixture(liveRun, props)
+  if (result?.ok === true) {
     st.notice = {
       tone: 'success',
       headline: `Exported sanitized golden fixture for ${original.name}`,
-      detail: `Recorded from live ${liveRun.environment} response (${liveRun.capturedAt}); tokens, cookies, and server hostnames were stripped.`,
+      detail:
+        result.detail ??
+        `Recorded from the live ${liveRun.environment} response at ${liveRun.capturedAt}.`,
     }
   } else {
     st.notice = {
       tone: 'warning',
       headline: `Could not export golden fixture for ${original.name}`,
-      detail:
-        'Browser file download is unavailable and no fixture handler is configured in this host.',
+      detail: result?.detail ?? 'Check that your browser allows downloads and try exporting again.',
     }
   }
   onRender()
@@ -1569,23 +1638,9 @@ function renderCatalogSidebar(options: {
   )
 }
 
-const INSERTABLE_STEP_TYPES: readonly OrchestrationStepType[] = [
-  'DataRequest',
-  'FormRequest',
-  'Rule',
-  'LogicExtension',
-  'Custom',
-  'Connector',
-  'Notification',
-  'Report',
-  'Message',
-  'Attachment',
-  'Watchlist',
-  'CrossReference',
-  'WhiteList',
-  'Orchestration',
-  'Pause',
-]
+const INSERTABLE_STEP_TYPES = STEP_KIND_TABLE.filter((kind) => kind.insertable).map(
+  (kind) => kind.irType,
+)
 
 function renderAddStepTray(st: StudioWorkbenchState, onRender: () => void): RemixNode {
   if (!st.chrome.context.addStepOpen) {
@@ -1951,9 +2006,12 @@ function renderTestStudioTab(options: {
     .trim()
     .toUpperCase()
   const hasRecordedLiveRun =
-    st.lastLiveRun !== undefined &&
-    st.lastLiveRun.omwObjectName === original.omwObjectName &&
-    hasNonEmptyRawResponse(st.lastLiveRun.rawResponse)
+    st.lastLiveRun?.omwObjectName === original.omwObjectName &&
+    st.lastLiveRun.orchestration === original.name
+  const canRunLive =
+    props.enterpriseOne !== undefined &&
+    client.mode === 'live' &&
+    st.componentId === 'orchestration'
   return (
     <div mix={centerStack}>
       {renderContractTesterTab({
@@ -1966,7 +2024,7 @@ function renderTestStudioTab(options: {
         dryRun: st.dryRun,
         liveResult: st.liveResult,
         liveBusy: st.liveBusy,
-        canRunLive: props.enterpriseOne !== undefined,
+        canRunLive,
         isMutating,
         riskAssessment,
         riskLoading: st.riskLoading,
@@ -1998,26 +2056,12 @@ function renderTestStudioTab(options: {
           runLocalContractDryRun(st)
           onRender()
         },
-        onRunLive: () => {
-          if (!props.enterpriseOne) {
-            return
-          }
-          requestLiveExecution({
-            action: 'single',
-            st,
-            client,
-            original,
-            draft,
-            enterpriseOne: props.enterpriseOne,
-            envName,
-            onRender,
-          })
-        },
+        onRunLive: () => requestLiveExecution(st, 'single', onRender),
       })}
       {renderTestSuitesCard({
         cases: st.testCases,
         results: st.testResults,
-        canRunLive: props.enterpriseOne !== undefined,
+        canRunLive,
         liveBusy: st.liveBusy,
         riskAssessment,
         hasRecordedLiveRun,
@@ -2025,21 +2069,7 @@ function renderTestStudioTab(options: {
           st.testResults = runTestSuiteDryRun(draft, st.testCases)
           onRender()
         },
-        onRunLiveSuite: () => {
-          if (!props.enterpriseOne) {
-            return
-          }
-          requestLiveExecution({
-            action: 'suite',
-            st,
-            client,
-            original,
-            draft,
-            enterpriseOne: props.enterpriseOne,
-            envName,
-            onRender,
-          })
-        },
+        onRunLiveSuite: () => requestLiveExecution(st, 'suite', onRender),
         onCaptureGolden: () => {
           handleExportGoldenFixture(st, original, props, onRender)
         },
@@ -3052,7 +3082,6 @@ function resetStateForClientSwitch(st: StudioWorkbenchState, client: StudioReadC
   st.componentMetaData = undefined
   st.riskAssessment = undefined
   st.pendingLiveAction = undefined
-  st.pendingPreflight = undefined
   st.lastLiveRun = undefined
   st.error = undefined
 }
@@ -3177,43 +3206,6 @@ function renderCenterMainPane(options: {
   )
 }
 
-function executeConfirmedLiveAction(options: {
-  readonly st: StudioWorkbenchState
-  readonly draft: OrchestrationDocument
-  readonly original: OrchestrationDocument
-  readonly client: StudioReadClient
-  readonly enterpriseOne: EnterpriseOne
-  readonly envLabel: string
-  readonly onRender: () => void
-}): void {
-  const { st, draft, original, client, enterpriseOne, envLabel, onRender } = options
-  const confirmedAction = st.pendingLiveAction ?? 'single'
-  st.pendingLiveAction = undefined
-  st.pendingPreflight = undefined
-  dispatchChrome(st, { type: 'CLOSE_MODAL' })
-  const { targetBinding } = evaluateStudioLivePreflight({
-    st,
-    client,
-    original,
-    draft,
-    enterpriseOne,
-    confirmedByOperator: true,
-  })
-  if (confirmedAction === 'suite') {
-    void runConfirmedLiveSuite({
-      st,
-      original,
-      enterpriseOne,
-      targetBinding,
-      envName: envLabel,
-      onRender,
-    })
-  } else {
-    void runLiveOrchestrationCall(st, original, enterpriseOne, envLabel, onRender)
-  }
-  onRender()
-}
-
 function renderLiveRunConfirmBody(
   preflight: ExecutionPreflightDecision,
   isSuite: boolean,
@@ -3240,8 +3232,9 @@ function renderLiveRunConfirmBody(
       ))}
       {isSuite ? (
         <p mix={mutedTiny}>
-          Cases with local rule overrides are skipped in live mode, and execution halts immediately
-          if EnterpriseOne returns an uncertain outcome.
+          {
+            'Live tests skip local rule overrides and duplicate inputs. The suite stops if a run fails or EnterpriseOne does not confirm it.'
+          }
         </p>
       ) : (
         <p mix={mutedTiny}>
@@ -3265,26 +3258,20 @@ function renderLiveRunConfirmModal(options: {
   if (studioModalOf(st.chrome) !== 'liveRunConfirmModal' || !draft || !original || !enterpriseOne) {
     return null
   }
-  const isSuite = (st.pendingLiveAction ?? 'single') === 'suite'
+  const pending = st.pendingLiveAction
+  if (!pending) {
+    return null
+  }
+  const isSuite = pending.action === 'suite'
   const envLabel = (enterpriseOne.user.environment || client.environment || 'AIS')
     .trim()
     .toUpperCase()
-  const preflight =
-    st.pendingPreflight ??
-    evaluateStudioLivePreflight({
-      st,
-      client,
-      original,
-      draft,
-      enterpriseOne,
-      confirmedByOperator: false,
-    }).decision
+  const preflight = pending.review.decision
   const title = isSuite
     ? `Run Live Suite (${st.testCases.length} cases) for "${original.name}" on ${envLabel}?`
     : `Run "${original.name}" live on ${envLabel}?`
   const closeModal = () => {
     st.pendingLiveAction = undefined
-    st.pendingPreflight = undefined
     dispatchChrome(st, { type: 'CLOSE_MODAL' })
     onRender()
   }
@@ -3301,17 +3288,15 @@ function renderLiveRunConfirmModal(options: {
           <Button
             size="sm"
             variant="danger"
-            onPress={() =>
-              executeConfirmedLiveAction({
-                st,
-                draft,
-                original,
-                client,
-                enterpriseOne,
-                envLabel,
-                onRender,
-              })
-            }
+            onPress={() => {
+              if (st.pendingLiveAction !== pending) {
+                blockLiveRun(st)
+                onRender()
+                return
+              }
+              closeModal()
+              void executeConfirmedLiveAction(st, pending.action, onRender, pending)
+            }}
           >
             {isSuite ? 'Run Live Suite Now' : 'Run Live Now'}
           </Button>
@@ -3358,6 +3343,10 @@ export function OrchestratorStudio(handle: Handle<OrchestratorStudioProps>) {
     payloadText: '{}',
     ruleOverrides: {},
     liveBusy: false,
+    liveConnection: () =>
+      handle.signal.aborted || handle.props.active === false
+        ? undefined
+        : handle.props.enterpriseOne,
     testCases: [],
     testResults: [],
     schedulerJobs: createOfflineSchedulerJobs(),

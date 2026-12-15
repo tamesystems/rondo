@@ -1,12 +1,24 @@
-import type { EnterpriseOne } from '@tamesystems/rondo-host'
-import { classifyJdeOutcome, type JdeOutcomeStatus } from '@tamesystems/rondo-stacks/core'
+import {
+  resolveDiscoveredOrchestration,
+  type DiscoveredOrchestration,
+  type EnterpriseOne,
+} from '@tamesystems/rondo-host'
+import {
+  classifyBindingOutcome,
+  type JdeOutcome,
+  type JdeOutcomeStatus,
+} from '@tamesystems/rondo-stacks/core'
 
 import {
   classifyExecutionRisk,
   type ExecutionRiskAssessment,
   type ResolvedComponentLookup,
 } from './explorer.ts'
-import { walkOrchestrationSteps, type OrchestrationDocument } from './graph-ir.ts'
+import {
+  computeSourceFingerprint,
+  walkOrchestrationSteps,
+  type OrchestrationDocument,
+} from './graph-ir.ts'
 import { buildSampleContractPayload, validateAndSimulateContract } from './impact.ts'
 
 // Declarative Orchestration Contract Test Suites, Unified Execution Safety Preflight,
@@ -50,33 +62,69 @@ export interface TestCaseRunResult {
 }
 
 export interface ExecutionTargetBinding {
-  /** Verified deployed OMW object ID (must match the reviewed orchestration). */
   readonly omwObjectName: string
-  /** Display name of the orchestration being targeted. */
   readonly orchestrationName: string
-  /** Execution AIS client environment (e.g. `JDV920`). */
   readonly environment: string
-  /** Studio catalog environment where metadata was read (must match `environment` when set). */
-  readonly catalogEnvironment?: string | undefined
-  /** Execution client origin (e.g. `https://ais.corp:7077`). */
-  readonly hostOrigin?: string | undefined
-  /** Studio catalog origin (must match `hostOrigin` when set). */
-  readonly catalogHostOrigin?: string | undefined
-  /** True when multiple deployed orchestrations share `orchestrationName`. */
-  readonly ambiguousName?: boolean | undefined
-  /** True when `omwObjectName` was verified against live catalog/discovery metadata. */
-  readonly verifiedOmwIdentity?: boolean | undefined
-  /** True when the editor holds unsaved local edits relative to the deployed UDO. */
-  readonly hasUnsavedDraftEdits?: boolean | undefined
-  /** Explicit operator confirmation to invoke the deployed version despite unsaved local edits. */
-  readonly confirmedDeployedVersionDespiteDraft?: boolean | undefined
-  /** Precomputed fail-closed execution risk assessment. */
-  readonly riskAssessment?: ExecutionRiskAssessment | undefined
-  /** Explicit operator confirmation for risky, mutating, or unverified live execution. */
-  readonly confirmedByOperator?: boolean | undefined
-  /** True when metadata is known stale and must be refreshed before execution. */
-  readonly metadataStale?: boolean | undefined
+  readonly catalogEnvironment: string
+  readonly hostOrigin: string
+  readonly catalogOrigin: string
+  readonly ambiguousName: boolean
+  readonly verifiedOmwIdentity: boolean
+  readonly metadataStale: boolean
+  readonly hasUnsavedDraftEdits: boolean
+  readonly confirmedDeployedVersionDespiteDraft: boolean
+  readonly confirmedByOperator: boolean
 }
+
+export interface LiveExecutionTicket {
+  readonly omwObjectName: string
+  readonly invokeName: string
+  readonly environment: string
+  readonly hostOrigin: string
+  readonly catalogOrigin: string
+  readonly definitionFingerprint: string
+  readonly riskHash: string
+  readonly payloadHash: string
+  readonly nonce: string
+  readonly riskAssessment: ExecutionRiskAssessment
+  readonly warnings: readonly string[]
+}
+
+export interface LiveExecutionPorts {
+  readonly enterpriseOne: EnterpriseOne
+  readonly discoveredOrchestrations?: readonly DiscoveredOrchestration[] | undefined
+}
+
+type Payload = Readonly<Record<string, unknown>>
+
+export type LiveExecutionRequest = {
+  readonly doc: OrchestrationDocument
+  readonly target: ExecutionTargetBinding
+  readonly resolvedComponents?: ResolvedComponentLookup | undefined
+} & ({ readonly payload: Payload } | { readonly cases: readonly OrchestrationTestCase[] })
+
+export type LiveExecutionAdmission =
+  | { readonly status: 'blocked'; readonly reasons: readonly string[] }
+  | {
+      readonly status: 'needs-confirmation'
+      readonly decision: ExecutionPreflightDecision
+      readonly matches: LiveReviewCheck
+    }
+  | {
+      readonly status: 'admitted'
+      readonly ticket: LiveExecutionTicket
+      readonly matches: LiveReviewCheck
+    }
+
+type LiveReviewCheck = (enterpriseOne: EnterpriseOne, request: LiveExecutionRequest) => boolean
+
+export interface LiveExecutionOptions {
+  readonly isTicketStillValid: () => boolean
+}
+
+export type LiveExecutionResult =
+  | { readonly status: 'blocked'; readonly reason: string }
+  | { readonly status: 'sent'; readonly response: unknown; readonly outcome: JdeOutcome }
 
 export type ExecutionPreflightStatus = 'allowed' | 'needs-confirmation' | 'blocked'
 
@@ -90,6 +138,8 @@ export interface ExecutionPreflightDecision {
 }
 
 export interface RunTestSuiteLiveOptions {
+  readonly ticket?: LiveExecutionTicket | undefined
+  readonly isTicketStillValid?: (() => boolean) | undefined
   readonly liveGuard?: ExecutionTargetBinding | undefined
   readonly resolvedComponents?: ResolvedComponentLookup | undefined
 }
@@ -112,38 +162,37 @@ export type RunOrchestrationTestSuiteOptions =
       readonly doc: OrchestrationDocument
       readonly cases: readonly OrchestrationTestCase[]
     }
-  | {
+  | (RunTestSuiteLiveOptions & {
       readonly mode: 'live'
       readonly doc: OrchestrationDocument
       readonly cases: readonly OrchestrationTestCase[]
       readonly enterpriseOne: EnterpriseOne
-      readonly liveGuard?: ExecutionTargetBinding | undefined
-      readonly resolvedComponents?: ResolvedComponentLookup | undefined
-    }
+    })
 
-function normalizeEnv(value: string): string {
-  return value.trim().toUpperCase()
-}
-
-function normalizeOrigin(value: string): string {
-  return value.trim().toLowerCase().replace(/\/+$/, '')
+/** AIS handles prefix their endpoint with "ais:". Relative gateway paths share the page origin. */
+export function executionOrigin(endpoint: string | undefined, pageOrigin?: string): string {
+  if (!endpoint?.trim()) {
+    return ''
+  }
+  try {
+    const url = new URL(
+      endpoint.replace(/^ais:/, ''),
+      endpoint.startsWith('/') ? pageOrigin : undefined,
+    )
+    return url.protocol === 'https:' || url.protocol === 'http:' ? url.origin : ''
+  } catch {
+    return ''
+  }
 }
 
 function collectEnvAndHostMismatchBlocks(target: ExecutionTargetBinding, blocks: string[]): void {
-  const execEnv = normalizeEnv(target.environment)
-  if (execEnv === '') {
-    blocks.push('Target EnterpriseOne environment is required before live execution.')
-  }
-  const catEnv = target.catalogEnvironment ? normalizeEnv(target.catalogEnvironment) : ''
-  if (execEnv !== '' && catEnv !== '' && catEnv !== execEnv) {
+  if (!target.environment?.trim() || target.catalogEnvironment !== target.environment) {
     blocks.push(
-      `Catalog environment (${catEnv}) does not match execution environment (${execEnv}).`,
+      'Catalog environment is missing or does not match execution environment. Reconnect to the same environment.',
     )
   }
-  const hostOrigin = target.hostOrigin ? normalizeOrigin(target.hostOrigin) : ''
-  const catOrigin = target.catalogHostOrigin ? normalizeOrigin(target.catalogHostOrigin) : ''
-  if (hostOrigin !== '' && catOrigin !== '' && hostOrigin !== catOrigin) {
-    blocks.push(`Catalog host (${catOrigin}) does not match execution host (${hostOrigin}).`)
+  if (!executionOrigin(target.hostOrigin) || target.hostOrigin !== target.catalogOrigin) {
+    blocks.push('Connect the catalog and the live session to the same EnterpriseOne server.')
   }
 }
 
@@ -152,23 +201,29 @@ function collectIdentityBlockReasons(
   target: ExecutionTargetBinding,
 ): string[] {
   const blocks: string[] = []
-  const targetOmw = target.omwObjectName.trim()
-  const docOmw = doc.omwObjectName.trim()
-  if (targetOmw === '' || (docOmw !== '' && targetOmw !== docOmw)) {
+  if (
+    !doc.omwObjectName.trim() ||
+    target.omwObjectName !== doc.omwObjectName ||
+    target.verifiedOmwIdentity !== true ||
+    !doc.name.trim() ||
+    target.orchestrationName !== doc.name
+  ) {
     blocks.push(
-      `Verified deployed omwObjectName is required and must match "${docOmw || 'selected orchestration'}".`,
+      'Refresh the catalog and select the verified deployed orchestration before running it.',
     )
   }
   collectEnvAndHostMismatchBlocks(target, blocks)
-  if (target.ambiguousName === true && target.verifiedOmwIdentity !== true) {
+  if (target.ambiguousName !== false) {
     blocks.push(
-      `Multiple orchestrations share the name "${target.orchestrationName}"; verify an exact deployed OMW object ID before live execution.`,
+      'The name does not identify a unique orchestration. Refresh the catalog or use a local dry run.',
     )
   }
-  if (target.metadataStale === true) {
-    blocks.push(
-      'Orchestration metadata is stale; refresh from EnterpriseOne before live execution.',
-    )
+  if (
+    target.metadataStale !== false ||
+    !doc.sourceFingerprint?.trim() ||
+    typeof target.hasUnsavedDraftEdits !== 'boolean'
+  ) {
+    blocks.push('Refresh the deployed definition and review local edits before running it.')
   }
   return blocks
 }
@@ -181,15 +236,16 @@ function collectIdentityBlockReasons(
 export function evaluateExecutionPreflight(
   doc: OrchestrationDocument,
   target: ExecutionTargetBinding,
+  resolvedComponents?: ResolvedComponentLookup,
 ): ExecutionPreflightDecision {
-  const riskAssessment = target.riskAssessment ?? classifyExecutionRisk(doc)
+  const riskAssessment = classifyExecutionRisk(doc, { resolvedComponents })
   const blockReasons = collectIdentityBlockReasons(doc, target)
   const confirmReasons: string[] = []
   const warnings: string[] = []
 
   if (target.hasUnsavedDraftEdits === true) {
     const draftMsg =
-      'Editor has unsaved local edits; live execution invokes the deployed EnterpriseOne definition, not local draft edits.'
+      'Your draft has unsaved changes. A live run uses the deployed EnterpriseOne definition.'
     warnings.push(draftMsg)
     if (target.confirmedDeployedVersionDespiteDraft !== true) {
       confirmReasons.push(draftMsg)
@@ -197,9 +253,7 @@ export function evaluateExecutionPreflight(
   }
 
   if (riskAssessment.requiresConfirmation && target.confirmedByOperator !== true) {
-    confirmReasons.push(
-      `Explicit operator confirmation is required before live execution: ${riskAssessment.riskReason}`,
-    )
+    confirmReasons.push(`Review the risk and confirm the live run. ${riskAssessment.riskReason}`)
   }
 
   if (blockReasons.length > 0) {
@@ -412,21 +466,22 @@ function evaluateLiveAssertion(
 }
 
 const RULE_OVERRIDE_LIVE_SKIP_MSG =
-  'Local rule overrides cannot be applied to live EnterpriseOne execution; run in dry-run simulation instead.'
+  'Local rule overrides cannot be applied to live EnterpriseOne execution. Run a local simulation instead.'
 const DUPLICATE_PAYLOAD_LIVE_SKIP_MSG =
   'Duplicate live payload skipped to avoid repeating the same EnterpriseOne operation.'
 
 function canonicalPayloadKey(value: unknown): string {
-  if (value === null || typeof value !== 'object') {
-    return JSON.stringify(value)
-  }
-  if (Array.isArray(value)) {
-    return `[${value.map((item) => canonicalPayloadKey(item)).join(',')}]`
-  }
-  const entries = Object.entries(value as Record<string, unknown>).sort(([a], [b]) =>
-    a.localeCompare(b),
-  )
-  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalPayloadKey(v)}`).join(',')}}`
+  return JSON.stringify(value, (_key, item: unknown) => {
+    if (item === null || typeof item !== 'object' || Array.isArray(item)) {
+      return item
+    }
+    const record = item as Record<string, unknown>
+    return Object.fromEntries(
+      Object.keys(record)
+        .sort()
+        .map((key) => [key, record[key]]),
+    )
+  })
 }
 
 function buildBlockedLiveResults(
@@ -495,62 +550,257 @@ function buildSkippedLiveCase(
   }
 }
 
-function buildEffectiveLiveGuard(
-  doc: OrchestrationDocument,
-  clientEnv: string,
-  options?: RunTestSuiteLiveOptions,
-): ExecutionTargetBinding {
-  const riskAssessment =
-    options?.liveGuard?.riskAssessment ??
-    classifyExecutionRisk(doc, { resolvedComponents: options?.resolvedComponents })
-  if (options?.liveGuard !== undefined) {
-    return {
-      ...options.liveGuard,
-      riskAssessment,
-      catalogEnvironment:
-        options.liveGuard.catalogEnvironment ?? (clientEnv.trim() !== '' ? clientEnv : undefined),
+const STALE_RUN =
+  'The reviewed run changed or expired. Review the deployed orchestration, connection and inputs again.'
+const ROUTE_UNVERIFIED =
+  'EnterpriseOne could not verify a unique deployed orchestration for this name. Refresh the catalog or use a local dry run.'
+
+function routeIsVerified(
+  discovered: readonly DiscoveredOrchestration[],
+  target: ExecutionTargetBinding,
+): boolean {
+  // The transport sends only the name. An ID lookup would conceal collisions.
+  const match = resolveDiscoveredOrchestration(discovered, { name: target.orchestrationName })
+  return match.status === 'found' && match.orchestration.omwObjectName === target.omwObjectName
+}
+
+async function verifyRoute(
+  ports: LiveExecutionPorts,
+  target: ExecutionTargetBinding,
+): Promise<boolean> {
+  const { enterpriseOne, discoveredOrchestrations } = ports
+  try {
+    if (discoveredOrchestrations && !routeIsVerified(discoveredOrchestrations, target)) {
+      return false
     }
-  }
-  return {
-    omwObjectName: doc.omwObjectName,
-    orchestrationName: doc.name,
-    environment: clientEnv,
-    riskAssessment,
-    confirmedByOperator: false,
+    if (enterpriseOne.client.discover) {
+      return routeIsVerified(await enterpriseOne.client.discover(), target)
+    }
+    return discoveredOrchestrations !== undefined || target.ambiguousName === false
+  } catch {
+    return false
   }
 }
 
-function evaluateEffectiveLivePreflight(
-  doc: OrchestrationDocument,
+function reviewedPayload(request: LiveExecutionRequest): Payload {
+  return 'cases' in request ? { cases: request.cases } : request.payload
+}
+
+function reviewKey(request: LiveExecutionRequest, risk: ExecutionRiskAssessment): string {
+  const { doc, target } = request
+  return canonicalPayloadKey({
+    ...target,
+    confirmedByOperator: false,
+    confirmedDeployedVersionDespiteDraft: false,
+    id: doc.omwObjectName,
+    name: doc.name,
+    fingerprint: doc.sourceFingerprint,
+    risk,
+    suite: 'cases' in request,
+    payload: reviewedPayload(request),
+  })
+}
+
+function captureReview(
   enterpriseOne: EnterpriseOne,
-  options?: RunTestSuiteLiveOptions,
-): ExecutionPreflightDecision {
-  const clientEnv = enterpriseOne.user.environment ?? ''
-  const guard = buildEffectiveLiveGuard(doc, clientEnv, options)
-  const decision = evaluateExecutionPreflight(doc, guard)
-  const guardEnv = options?.liveGuard ? normalizeEnv(options.liveGuard.environment) : ''
-  const normClientEnv = normalizeEnv(clientEnv)
-  if (guardEnv !== '' && normClientEnv !== '' && guardEnv !== normClientEnv) {
-    const mismatchMsg = `Guard environment (${guardEnv}) does not match EnterpriseOne client environment (${normClientEnv}).`
+  request: LiveExecutionRequest,
+  risk: ExecutionRiskAssessment,
+): LiveReviewCheck {
+  const key = reviewKey(request, risk)
+  const { client, targetIdentity } = enterpriseOne
+  const { userId, environment } = enterpriseOne.user
+  const hadDiscovery = client.discover !== undefined
+  return (current, next) => {
+    if (
+      current.client !== client ||
+      client.supportsDispatchBarrier !== true ||
+      (client.discover !== undefined) !== hadDiscovery ||
+      current.user.userId !== userId ||
+      current.user.environment !== environment ||
+      current.targetIdentity !== targetIdentity
+    ) {
+      return false
+    }
+    const currentRisk = classifyExecutionRisk(next.doc, {
+      resolvedComponents: next.resolvedComponents,
+    })
+    return key === reviewKey(next, currentRisk)
+  }
+}
+
+interface LiveAuthority {
+  readonly ports: LiveExecutionPorts
+  readonly request: LiveExecutionRequest
+  readonly decision: ExecutionPreflightDecision
+  readonly matches: LiveReviewCheck
+  readonly payloadKey: string
+  readonly suite: boolean
+}
+
+// Object identity prevents copied/forged tickets from acquiring authority. Consume before any await.
+const issuedTickets = new WeakMap<LiveExecutionTicket, LiveAuthority>()
+
+function mintTicket(authority: LiveAuthority): LiveExecutionTicket {
+  const { request, decision, payloadKey } = authority
+  const { target, doc } = request
+  const risk = decision.riskAssessment
+  const ticket = Object.freeze({
+    omwObjectName: target.omwObjectName,
+    invokeName: target.orchestrationName,
+    environment: target.environment,
+    hostOrigin: target.hostOrigin,
+    catalogOrigin: target.catalogOrigin,
+    definitionFingerprint: doc.sourceFingerprint,
+    riskHash: computeSourceFingerprint({ risk }),
+    payloadHash: computeSourceFingerprint({ payloadKey }),
+    nonce: crypto.getRandomValues(new Uint32Array(4)).join('-'),
+    riskAssessment: Object.freeze({
+      ...risk,
+      findings: Object.freeze([...risk.findings]),
+      unresolvedRefs: Object.freeze([...risk.unresolvedRefs]),
+    }),
+    warnings: Object.freeze([...decision.warnings]),
+  })
+  issuedTickets.set(ticket, authority)
+  return ticket
+}
+
+function takeTicket(ticket: LiveExecutionTicket): LiveAuthority | undefined {
+  const authority = issuedTickets.get(ticket)
+  issuedTickets.delete(ticket)
+  return authority
+}
+
+export async function admitLiveExecution(
+  ports: LiveExecutionPorts,
+  request: LiveExecutionRequest,
+): Promise<LiveExecutionAdmission> {
+  const { enterpriseOne } = ports
+  const { target, doc } = request
+  const canResolve =
+    ports.discoveredOrchestrations !== undefined || enterpriseOne.client.discover !== undefined
+  const decision = evaluateExecutionPreflight(
+    doc,
+    {
+      ...target,
+      ambiguousName: canResolve ? false : target.ambiguousName,
+    },
+    request.resolvedComponents,
+  )
+  if (decision.status === 'blocked') {
+    return { status: 'blocked', reasons: decision.reasons }
+  }
+  if (
+    enterpriseOne.user.environment !== target.environment ||
+    (enterpriseOne.targetIdentity !== undefined &&
+      executionOrigin(enterpriseOne.targetIdentity) !== target.hostOrigin)
+  ) {
     return {
-      ...decision,
       status: 'blocked',
-      allowed: false,
-      reasons: [mismatchMsg, ...decision.reasons],
+      reasons: [
+        'Connect to the EnterpriseOne server and environment used to review this orchestration.',
+      ],
     }
   }
-  return decision
+  if (enterpriseOne.client.supportsDispatchBarrier !== true) {
+    return {
+      status: 'blocked',
+      reasons: ['Use a connection that can verify the live run immediately before sending it.'],
+    }
+  }
+  const matches = captureReview(enterpriseOne, request, decision.riskAssessment)
+  if (!(await verifyRoute(ports, target))) {
+    return { status: 'blocked', reasons: [ROUTE_UNVERIFIED] }
+  }
+  if (!matches(enterpriseOne, request)) {
+    return { status: 'blocked', reasons: [STALE_RUN] }
+  }
+  if (decision.status === 'needs-confirmation') {
+    return { status: 'needs-confirmation', decision, matches }
+  }
+  const ticket = mintTicket({
+    ports,
+    request,
+    decision,
+    matches,
+    suite: 'cases' in request,
+    payloadKey: canonicalPayloadKey(reviewedPayload(request)),
+  })
+  return { status: 'admitted', ticket, matches }
+}
+
+function authorityIsCurrent(authority: LiveAuthority, enterpriseOne: EnterpriseOne): boolean {
+  const { request, matches, ports } = authority
+  return (
+    matches(enterpriseOne, request) &&
+    (!ports.discoveredOrchestrations ||
+      routeIsVerified(ports.discoveredOrchestrations, request.target))
+  )
+}
+
+export async function executeLiveOrchestration(
+  enterpriseOne: EnterpriseOne,
+  ticket: LiveExecutionTicket,
+  payload: Payload,
+  options: LiveExecutionOptions,
+): Promise<LiveExecutionResult> {
+  const authority = takeTicket(ticket)
+  const blocked = { status: 'blocked', reason: STALE_RUN } as const
+  if (!authority || authority.suite) {
+    return blocked
+  }
+  const valid = () =>
+    options.isTicketStillValid() === true &&
+    authorityIsCurrent(authority, enterpriseOne) &&
+    authority.payloadKey === canonicalPayloadKey(payload)
+  if (!valid()) {
+    return blocked
+  }
+  let handedOff = false
+  let rejected = false
+  try {
+    const response = await enterpriseOne.client.invoke(ticket.invokeName, payload, {
+      beforeSend: () => {
+        if (handedOff || !valid()) {
+          rejected = true
+          throw new Error(STALE_RUN)
+        }
+        handedOff = true
+      },
+    })
+    if (!handedOff) {
+      throw new Error(
+        'The connection did not confirm dispatch. Check EnterpriseOne before running again.',
+      )
+    }
+    const mode = ticket.riskAssessment.requiresConfirmation ? 'mutation' : 'query'
+    return { status: 'sent', response, outcome: classifyBindingOutcome(mode, response) }
+  } catch (error) {
+    if (rejected && !handedOff) {
+      return blocked
+    }
+    throw error
+  }
 }
 
 async function executeSingleLiveCase(
-  doc: OrchestrationDocument,
   testCase: OrchestrationTestCase,
   enterpriseOne: EnterpriseOne,
-): Promise<{ readonly result: TestCaseRunResult; readonly uncertainReason?: string | undefined }> {
+  ticket: LiveExecutionTicket,
+  options: LiveExecutionOptions,
+): Promise<TestCaseRunResult> {
   const start = Date.now()
   try {
-    const response = await enterpriseOne.client.invoke(doc.name, testCase.payload)
-    const outcome = classifyJdeOutcome(response)
+    const dispatch = await executeLiveOrchestration(
+      enterpriseOne,
+      ticket,
+      testCase.payload,
+      options,
+    )
+    if (dispatch.status === 'blocked') {
+      return { ...buildSkippedLiveCase(testCase, dispatch.reason), blocked: true }
+    }
+    const { response, outcome } = dispatch
     const explicitLive = testCase.assertions.filter(
       (a) => a.kind === 'outcomeStatus' || a.kind === 'outputFieldPresent',
     )
@@ -570,7 +820,7 @@ async function executeSingleLiveCase(
             : `Live AIS returned "${outcome.status}" (expected "${expectedStatus}"): ${outcome.message}`,
       })
     }
-    const result: TestCaseRunResult = {
+    return {
       caseId: testCase.id,
       caseName: testCase.name,
       mode: 'live',
@@ -580,98 +830,159 @@ async function executeSingleLiveCase(
       liveOutcomeStatus: outcome.status,
       rawResponse: response,
     }
-    if (outcome.status === 'unknown') {
-      return {
-        result,
-        uncertainReason: `Live suite halted after uncertain EnterpriseOne outcome on "${testCase.name}": ${outcome.message}`,
-      }
-    }
-    return { result }
-  } catch (caught: unknown) {
-    const errMsg = caught instanceof Error ? caught.message : String(caught)
+  } catch {
     return {
-      result: {
-        caseId: testCase.id,
-        caseName: testCase.name,
-        mode: 'live',
-        passed: false,
-        durationMs: Date.now() - start,
-        liveOutcomeStatus: 'unknown',
-        assertions: [
-          {
-            assertion: { kind: 'outcomeStatus', expected: 'success' },
-            passed: false,
-            message: errMsg,
-          },
-        ],
-      },
-      uncertainReason: `Live suite halted after uncertain network/execution error on "${testCase.name}": ${errMsg}`,
+      caseId: testCase.id,
+      caseName: testCase.name,
+      mode: 'live',
+      passed: false,
+      durationMs: Date.now() - start,
+      liveOutcomeStatus: 'unknown',
+      assertions: [
+        {
+          assertion: { kind: 'outcomeStatus', expected: 'success' },
+          passed: false,
+          message: 'EnterpriseOne did not confirm the run. Check the result before trying again.',
+        },
+      ],
     }
   }
+}
+
+function blockedSuite(cases: readonly OrchestrationTestCase[], reason: string): TestSuiteRunReport {
+  return {
+    mode: 'live',
+    blocked: true,
+    blockReason: reason,
+    haltedOnUncertainOutcome: false,
+    executedCount: 0,
+    skippedCount: cases.length,
+    passed: false,
+    results: buildBlockedLiveResults(cases, reason),
+  }
+}
+
+async function authorizeSuite(
+  doc: OrchestrationDocument,
+  cases: readonly OrchestrationTestCase[],
+  enterpriseOne: EnterpriseOne,
+  options: RunTestSuiteLiveOptions,
+): Promise<LiveAuthority | string> {
+  let ticket = options.ticket
+  if (!ticket) {
+    if (!options.liveGuard) {
+      return 'Review and confirm the deployed orchestration before running live tests.'
+    }
+    const admission = await admitLiveExecution(
+      { enterpriseOne },
+      {
+        doc,
+        cases,
+        target: options.liveGuard,
+        resolvedComponents: options.resolvedComponents,
+      },
+    )
+    if (admission.status === 'blocked') {
+      return admission.reasons.join(' ')
+    }
+    if (admission.status === 'needs-confirmation') {
+      return admission.decision.reasons.join(' ')
+    }
+    ticket = admission.ticket
+  }
+  const authority = takeTicket(ticket)
+  if (
+    !authority?.suite ||
+    authority.request.doc !== doc ||
+    authority.payloadKey !== canonicalPayloadKey({ cases }) ||
+    (options.ticket && !options.isTicketStillValid)
+  ) {
+    return STALE_RUN
+  }
+  return authority
+}
+
+async function dispatchSuiteCase(
+  authority: LiveAuthority,
+  enterpriseOne: EnterpriseOne,
+  testCase: OrchestrationTestCase,
+  options: LiveExecutionOptions & { readonly refreshRoute: boolean; readonly payloadKey: string },
+): Promise<TestCaseRunResult> {
+  if (!options.isTicketStillValid() || !authorityIsCurrent(authority, enterpriseOne)) {
+    return { ...buildSkippedLiveCase(testCase, STALE_RUN), blocked: true }
+  }
+  if (options.refreshRoute && !(await verifyRoute(authority.ports, authority.request.target))) {
+    return { ...buildSkippedLiveCase(testCase, ROUTE_UNVERIFIED), blocked: true }
+  }
+  const ticket = mintTicket({ ...authority, suite: false, payloadKey: options.payloadKey })
+  return executeSingleLiveCase(testCase, enterpriseOne, ticket, options)
 }
 
 async function runLiveSuiteGuarded(
   doc: OrchestrationDocument,
   cases: readonly OrchestrationTestCase[],
   enterpriseOne: EnterpriseOne,
-  options?: RunTestSuiteLiveOptions,
+  options: RunTestSuiteLiveOptions = {},
 ): Promise<TestSuiteRunReport> {
-  const preflight = evaluateEffectiveLivePreflight(doc, enterpriseOne, options)
-  if (!preflight.allowed) {
-    const blockReason = preflight.reasons.join(' ')
-    return {
-      mode: 'live',
-      blocked: true,
-      blockReason,
-      preflight,
-      haltedOnUncertainOutcome: false,
-      executedCount: 0,
-      skippedCount: cases.length,
-      passed: false,
-      results: buildBlockedLiveResults(cases, blockReason),
-    }
+  const authority = await authorizeSuite(doc, cases, enterpriseOne, options)
+  if (typeof authority === 'string') {
+    return blockedSuite(cases, authority)
   }
+  const isTicketStillValid = () =>
+    (options.isTicketStillValid === undefined || options.isTicketStillValid() === true) &&
+    authority.payloadKey === canonicalPayloadKey({ cases })
 
   const results: TestCaseRunResult[] = []
   const seenPayloads = new Set<string>()
   let haltReason: string | undefined
   let executedCount = 0
-  let skippedCount = 0
+  let blockReason: string | undefined
+  let uncertain = false
 
   for (const testCase of cases) {
     if (haltReason !== undefined) {
-      skippedCount += 1
-      results.push(buildSkippedLiveCase(testCase, haltReason, true))
+      results.push(buildSkippedLiveCase(testCase, haltReason, uncertain))
       continue
     }
     if (Object.keys(testCase.ruleOverrides).length > 0) {
-      skippedCount += 1
       results.push(buildSkippedLiveCase(testCase, RULE_OVERRIDE_LIVE_SKIP_MSG))
       continue
     }
     const payloadKey = canonicalPayloadKey(testCase.payload)
     if (seenPayloads.has(payloadKey)) {
-      skippedCount += 1
       results.push(buildSkippedLiveCase(testCase, DUPLICATE_PAYLOAD_LIVE_SKIP_MSG))
       continue
     }
     seenPayloads.add(payloadKey)
+    const result = await dispatchSuiteCase(authority, enterpriseOne, testCase, {
+      isTicketStillValid,
+      refreshRoute: executedCount > 0,
+      payloadKey,
+    })
+    results.push(result)
+    if (result.blocked) {
+      blockReason = result.skipReason ?? STALE_RUN
+      haltReason = blockReason
+      continue
+    }
     executedCount += 1
-    const step = await executeSingleLiveCase(doc, testCase, enterpriseOne)
-    results.push(step.result)
-    if (step.uncertainReason !== undefined) {
-      haltReason = step.uncertainReason
+    if (result.liveOutcomeStatus !== 'success') {
+      uncertain = result.liveOutcomeStatus === 'unknown'
+      haltReason = uncertain
+        ? 'EnterpriseOne did not confirm the previous run. Check its result before continuing.'
+        : 'EnterpriseOne reported a failure. Review the previous run before continuing.'
     }
   }
 
   return {
     mode: 'live',
-    blocked: false,
-    preflight,
-    haltedOnUncertainOutcome: haltReason !== undefined,
+    blocked: blockReason !== undefined,
+    blockReason,
+    preflight: authority.decision,
+    haltedOnUncertainOutcome: uncertain,
     executedCount,
-    skippedCount,
-    passed: haltReason === undefined && results.length > 0 && results.every((r) => r.passed),
+    skippedCount: cases.length - executedCount,
+    passed: results.length > 0 && results.every((r) => r.passed),
     results,
   }
 }
@@ -695,10 +1006,7 @@ export async function runOrchestrationTestSuite(
       results,
     }
   }
-  return runLiveSuiteGuarded(options.doc, options.cases, options.enterpriseOne, {
-    liveGuard: options.liveGuard,
-    resolvedComponents: options.resolvedComponents,
-  })
+  return runLiveSuiteGuarded(options.doc, options.cases, options.enterpriseOne, options)
 }
 
 /**
@@ -757,8 +1065,13 @@ export function buildSanitizedGoldenFixture(options: {
   readonly environment: string
   readonly payload: Readonly<Record<string, unknown>>
   readonly rawResponse: unknown
+  readonly riskAssessment?: ExecutionRiskAssessment | undefined
 }): SanitizedGoldenFixture {
-  const outcome = classifyJdeOutcome(options.rawResponse)
+  const risk = options.riskAssessment ?? classifyExecutionRisk(options.doc)
+  const outcome = classifyBindingOutcome(
+    risk.requiresConfirmation ? 'mutation' : 'query',
+    options.rawResponse,
+  )
   return {
     schemaVersion: 1,
     capturedAt: new Date().toISOString(),

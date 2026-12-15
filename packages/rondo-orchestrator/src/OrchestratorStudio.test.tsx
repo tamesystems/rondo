@@ -368,15 +368,16 @@ describe('<OrchestratorStudio />', () => {
   })
 
   it('guards Run Live Suite behind confirmation, blocks env mismatches, and exports real recorded golden fixtures only after a live run', async () => {
-    const invoke = vi.fn(async () => ({
-      jde__status: 'SUCCESS',
-      DocumentNumber: 'DOC-99812',
-      token: 'secret-live-token',
-    }))
+    const invoke = vi.fn<EnterpriseOne['client']['invoke']>(async (_name, _payload, options) => {
+      options?.beforeSend?.()
+      return { jde__status: 'SUCCESS', DocumentNumber: 'DOC-99812', token: 'secret-live-token' }
+    })
     const e1Matching: EnterpriseOne = {
       user: { userId: 'DEV_TEST', environment: 'SANDBOX' },
-      client: { invoke },
+      client: { invoke, supportsDispatchBarrier: true },
+      targetIdentity: 'ais:https://ais.example.invalid/jderest',
     }
+    let exportAllowed = false
     const capturedFixtures: SanitizedGoldenFixture[] = []
 
     const container = document.createElement('div')
@@ -385,9 +386,19 @@ describe('<OrchestratorStudio />', () => {
     roots.push(root)
     root.render(
       <OrchestratorStudio
-        studioClient={createOfflineStudioClient()}
+        studioClient={{
+          ...createOfflineStudioClient(),
+          mode: 'live',
+          endpoint: 'https://ais.example.invalid',
+        }}
         enterpriseOne={e1Matching}
-        onCaptureGoldenFixture={(fixture) => capturedFixtures.push(fixture)}
+        onCaptureGoldenFixture={(fixture, file) => {
+          if (!exportAllowed) {
+            return { ok: false, detail: 'Download blocked by browser.' }
+          }
+          capturedFixtures.push(fixture)
+          return { ok: true, detail: file.filename }
+        }}
       />,
     )
     root.flush()
@@ -435,7 +446,16 @@ describe('<OrchestratorStudio />', () => {
     await flushMicrotasks()
     root.flush()
     expect(invoke).toHaveBeenCalledTimes(1)
-    expect(invoke).toHaveBeenCalledWith('ORCH_InventoryTransfer', expect.any(Object))
+    expect(invoke).toHaveBeenCalledWith('ORCH_InventoryTransfer', expect.any(Object), {
+      beforeSend: expect.any(Function),
+    })
+    clickButton(container, 'Export Golden Fixture')
+    await flushMicrotasks()
+    root.flush()
+    expect(container.textContent).toContain('Could not export golden fixture')
+    expect(container.textContent).toContain('Download blocked by browser.')
+    expect(container.textContent).not.toContain('Exported sanitized golden fixture')
+    exportAllowed = true
 
     // 4. Now Export Golden Fixture succeeds with the REAL recorded response (and redacts secrets!)
     clickButton(container, 'Export Golden Fixture')
@@ -448,13 +468,69 @@ describe('<OrchestratorStudio />', () => {
       token: '[REDACTED]',
     })
     expect(container.textContent).toContain('Exported sanitized golden fixture')
+    expect(container.textContent).toContain('orch_260101001.golden-fixture.json')
   })
+
+  it.each(['environment', 'payload', 'discovery'])(
+    'refuses confirmation after a change to %s with zero invokes',
+    async (drift) => {
+      const invoke = vi.fn(async () => ({ jde__status: 'SUCCESS' }))
+      const catalog = {
+        ...createOfflineStudioClient(),
+        mode: 'live' as const,
+        endpoint: 'https://ais.example.invalid',
+      }
+      const discovered = [...(await catalog.discoverOrchestrations())]
+      const enterpriseOne: EnterpriseOne = {
+        user: { userId: 'DEV_TEST', environment: 'SANDBOX' },
+        targetIdentity: 'ais:https://ais.example.invalid/jderest',
+        client: { supportsDispatchBarrier: true, invoke, discover: async () => discovered },
+      }
+      const container = document.createElement('div')
+      document.body.append(container)
+      const root = createRoot(container)
+      roots.push(root)
+      root.render(<OrchestratorStudio studioClient={catalog} enterpriseOne={enterpriseOne} />)
+      root.flush()
+      await flushMicrotasks()
+      root.flush()
+      clickButton(container, 'Test', 'tab')
+      await flushMicrotasks()
+      root.flush()
+      clickButton(container, 'Raw JSON')
+      await flushMicrotasks()
+      root.flush()
+      clickButton(container, 'Run Live on SANDBOX')
+      await flushMicrotasks()
+      root.flush()
+      expect(container.textContent).toContain('Run Live Now')
+      expect(invoke).not.toHaveBeenCalled()
+      if (drift === 'environment') {
+        enterpriseOne.user.environment = 'JPY920'
+      } else if (drift === 'payload') {
+        const input = container.querySelector<HTMLTextAreaElement>('#orch-contract-payload')!
+        input.value = '{"OrderNumber":"changed"}'
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+      } else {
+        discovered.push({
+          ...discovered.find((item) => item.name === 'ORCH_InventoryTransfer')!,
+          omwObjectName: 'OTHER',
+        })
+      }
+      clickButton(container, 'Run Live Now')
+      await flushMicrotasks()
+      root.flush()
+      expect(invoke).not.toHaveBeenCalled()
+      expect(container.textContent).toContain('Live execution blocked by safety preflight')
+    },
+  )
 
   it('blocks live execution when catalog environment does not match EnterpriseOne execution environment', async () => {
     const invoke = vi.fn(async () => ({ jde__status: 'SUCCESS' }))
     const e1Prod: EnterpriseOne = {
       user: { userId: 'PROD_USER', environment: 'JPD920' },
-      client: { invoke },
+      targetIdentity: 'ais:https://ais.example.invalid/jderest',
+      client: { supportsDispatchBarrier: true, invoke },
     }
 
     const container = document.createElement('div')
@@ -462,7 +538,14 @@ describe('<OrchestratorStudio />', () => {
     const root = createRoot(container)
     roots.push(root)
     root.render(
-      <OrchestratorStudio studioClient={createOfflineStudioClient()} enterpriseOne={e1Prod} />,
+      <OrchestratorStudio
+        studioClient={{
+          ...createOfflineStudioClient(),
+          mode: 'live',
+          endpoint: 'https://ais.example.invalid',
+        }}
+        enterpriseOne={e1Prod}
+      />,
     )
     root.flush()
     await flushMicrotasks()

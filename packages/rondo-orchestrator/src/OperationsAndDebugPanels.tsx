@@ -288,6 +288,9 @@ function testCaseResultBadge(res: TestCaseRunResult): {
   if (res.blocked) {
     return { tone: 'warning', icon: 'lock', label: 'Blocked' }
   }
+  if (res.liveOutcomeStatus === 'unknown') {
+    return { tone: 'warning', icon: 'alert', label: 'Unconfirmed' }
+  }
   if (res.skipped) {
     return { tone: 'neutral', icon: 'minusCircle', label: 'Skipped' }
   }
@@ -348,7 +351,12 @@ export function renderTestSuitesCard(props: TestSuitePanelProps): RemixNode {
               Run Live Suite
             </Button>
           ) : null}
-          <Button size="sm" variant="ghost" onPress={props.onCaptureGolden}>
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={props.liveBusy}
+            onPress={props.onCaptureGolden}
+          >
             Export Golden Fixture
           </Button>
         </div>
