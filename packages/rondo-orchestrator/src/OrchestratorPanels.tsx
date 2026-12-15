@@ -455,6 +455,32 @@ function clearSampleValuesInPayload(payloadText: string): string {
   return JSON.stringify(cleaned, null, 2)
 }
 
+function formatContractInputTypeLabel(type: string): string {
+  switch (type) {
+    case 'String':
+      return 'Text'
+    case 'Numeric':
+      return 'Number'
+    case 'Boolean':
+      return 'Yes/No'
+    default:
+      return type
+  }
+}
+
+function buildContractInputHint(inp: OrchestrationInputSpec, val: string): string {
+  const parts: string[] = [formatContractInputTypeLabel(inp.type)]
+  if (inp.required) {
+    parts.push('required')
+  }
+  if (val.startsWith('SAMPLE_')) {
+    parts.push('sample value')
+  } else if (inp.defaultValue !== undefined && inp.defaultValue !== '' && val === '') {
+    parts.push(`default: ${inp.defaultValue}`)
+  }
+  return parts.join(', ')
+}
+
 function renderGuidedInputForm(
   doc: OrchestrationDocument,
   payloadText: string,
@@ -477,14 +503,12 @@ function renderGuidedInputForm(
       <div mix={guidedFormGrid}>
         {visibleInputs.map((inp) => {
           const val = formatInputFieldValue(values[inp.name])
-          const isSample = val.startsWith('SAMPLE_')
-          const labelSuffix = isSample ? ` (${inp.type} · sample)` : ` (${inp.type})`
           return (
             <TextField
               key={inp.name}
               id={`orch-form-input-${inp.name}`}
-              label={`${inp.name}${inp.required ? ' *' : ''}${labelSuffix}`}
-              placeholder={inp.defaultValue ?? `Enter ${inp.name}…`}
+              label={`${inp.name}${inp.required ? ' *' : ''}`}
+              hint={buildContractInputHint(inp, val)}
               value={val}
               onChange={(nextVal) => {
                 const updated = { ...parsePayloadMap(payloadText), [inp.name]: nextVal }
@@ -655,32 +679,130 @@ function collectRuleSteps(
   return rules
 }
 
+function riskPreflightCopy(level: ExecutionRiskAssessment['riskLevel']): {
+  readonly tone: Tone
+  readonly icon: IconName
+  readonly badgeLabel: string
+  readonly headline: string
+} {
+  switch (level) {
+    case 'mutates-jde':
+      return {
+        tone: 'warning',
+        icon: 'alert',
+        badgeLabel: 'Mutates JDE',
+        headline: 'Live runs change JD Edwards data and ask for confirmation first',
+      }
+    case 'external-io':
+      return {
+        tone: 'danger',
+        icon: 'external',
+        badgeLabel: 'External I/O',
+        headline: 'Live runs call external systems and ask for confirmation first',
+      }
+    case 'unknown-unverified':
+      return {
+        tone: 'warning',
+        icon: 'alert',
+        badgeLabel: 'Unverified risk',
+        headline: 'Live runs ask for confirmation until linked components are verified',
+      }
+    case 'read-only':
+      return {
+        tone: 'success',
+        icon: 'checkCircle',
+        badgeLabel: 'Read-only',
+        headline: 'Read-only service',
+      }
+  }
+}
+
 function renderRiskPreflightBanner(
   riskAssessment: ExecutionRiskAssessment | undefined,
   riskLoading: boolean | undefined,
+  canRunLive: boolean,
 ): RemixNode {
   if (riskLoading) {
     return (
       <Banner
         tone="warning"
-        headline="Verifying linked UDO execution risk…"
-        guidance="Live execution requires confirmation until all referenced UDOs are resolved."
+        headline="Verifying linked component risk…"
+        guidance="Live runs ask for confirmation until all referenced components are resolved."
       />
     )
   }
   if (!riskAssessment || !riskAssessment.requiresConfirmation) {
     return null
   }
+  const copy = riskPreflightCopy(riskAssessment.riskLevel)
   const unresolvedSuffix =
     riskAssessment.unresolvedRefs.length > 0
       ? ` Unresolved dependencies: ${riskAssessment.unresolvedRefs.join(', ')}.`
       : ''
+  if (!canRunLive) {
+    return (
+      <div mix={compactNoticeStrip}>
+        <StatusBadge tone={copy.tone} icon={copy.icon} label={copy.badgeLabel} />
+        <span
+          mix={mutedText}
+        >{`${copy.headline}. ${riskAssessment.riskReason}${unresolvedSuffix}`}</span>
+      </div>
+    )
+  }
   return (
     <Banner
-      tone={riskAssessment.riskLevel === 'external-io' ? 'danger' : 'warning'}
-      headline={`Live execution requires confirmation (${riskAssessment.riskLevel})`}
+      tone={copy.tone}
+      headline={copy.headline}
       guidance={`${riskAssessment.riskReason}${unresolvedSuffix}`}
     />
+  )
+}
+
+function formatExecutionEventLabel(token: string): string {
+  switch (token) {
+    case 'STEP_OK':
+      return 'Step succeeds'
+    case 'STEP_ERROR':
+      return 'Step fails'
+    case 'RULE_TRUE':
+      return 'Rule true'
+    case 'RULE_FALSE':
+      return 'Rule false'
+    case 'LOOP_NEXT':
+      return 'Next iteration'
+    case 'LOOP_DONE':
+      return 'Loop finishes'
+    default: {
+      const words = token.toLowerCase().replaceAll('_', ' ')
+      return words.length > 0 ? `${words.slice(0, 1).toUpperCase()}${words.slice(1)}` : token
+    }
+  }
+}
+
+/** Plain-language summary of every possible execution path in the orchestration graph. */
+export function renderExecutionPathsCard(analysis: OrchestrationGraphAnalysis): RemixNode {
+  return (
+    <div mix={cardBox}>
+      <div mix={cardTitle}>Possible paths ({analysis.executionScenarios.length})</div>
+      <div mix={listCol}>
+        {analysis.executionScenarios.map((sc) => (
+          <div key={sc.id} mix={depRow}>
+            <div mix={rowMain}>
+              <span mix={pathSequenceText}>
+                {sc.events.length > 0
+                  ? sc.events.map(formatExecutionEventLabel).join(' → ')
+                  : 'Completes directly'}
+              </span>
+            </div>
+            <StatusBadge
+              tone={sc.outcome === 'complete' ? 'success' : 'warning'}
+              icon={sc.outcome === 'complete' ? 'check' : 'alert'}
+              label={sc.outcome === 'complete' ? 'Completes' : 'Ends in error'}
+            />
+          </div>
+        ))}
+      </div>
+    </div>
   )
 }
 
@@ -688,7 +810,7 @@ export function renderContractTesterTab(props: ContractTesterPanelProps): RemixN
   const rules = collectRuleSteps(props.doc.steps)
   return (
     <div mix={panelStack}>
-      {renderRiskPreflightBanner(props.riskAssessment, props.riskLoading)}
+      {renderRiskPreflightBanner(props.riskAssessment, props.riskLoading, props.canRunLive)}
       {renderContractInputCard(props, rules)}
 
       {props.liveResult ? (
@@ -732,26 +854,6 @@ export function renderContractTesterTab(props: ContractTesterPanelProps): RemixN
           </div>
         </div>
       ) : null}
-
-      <div mix={cardBox}>
-        <div mix={cardTitle}>
-          XState v6 Enumerated Execution Paths ({props.analysis.executionScenarios.length})
-        </div>
-        <div mix={listCol}>
-          {props.analysis.executionScenarios.map((sc) => (
-            <div key={sc.id} mix={depRow}>
-              <div mix={rowMain}>
-                <code mix={monoChip}>{sc.events.join(' → ') || '(direct complete)'}</code>
-              </div>
-              <StatusBadge
-                tone={sc.outcome === 'complete' ? 'success' : 'warning'}
-                icon={sc.outcome === 'complete' ? 'check' : 'alert'}
-                label={sc.outcome}
-              />
-            </div>
-          ))}
-        </div>
-      </div>
     </div>
   )
 }
@@ -1611,12 +1713,30 @@ const schemaActiveCue = css({
   color: color.brand,
   whiteSpace: 'nowrap',
 })
+const compactNoticeStrip = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  gap: '8px',
+  padding: '8px 10px',
+  borderRadius: '6px',
+  border: `1px solid ${color.border}`,
+  background: color.surface,
+})
+const pathSequenceText = css({
+  fontSize: typeScale.xs,
+  color: color.text,
+  lineHeight: 1.45,
+})
 const guidedFormGrid = css({
   display: 'grid',
   gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
-  alignItems: 'end',
+  alignItems: 'start',
   gap: '10px',
   '@media (max-width: 1120px)': {
     gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+  },
+  '@media (max-width: 600px)': {
+    gridTemplateColumns: 'minmax(0, 1fr)',
   },
 })

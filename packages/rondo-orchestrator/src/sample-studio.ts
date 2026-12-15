@@ -54,7 +54,7 @@ const SAMPLE_FIXTURES: readonly SampleUdoFixture[] = [
       stateful: false,
       monitoringEnabled: true,
       inputTypes: [
-        { name: 'BranchPlant', type: 'String', required: true, defaultValue: '   M30' },
+        { name: 'BranchPlant', type: 'String', required: true, defaultValue: 'M30' },
         { name: 'ItemNumber', type: 'String', required: true, defaultValue: '210' },
         { name: 'FromLocation', type: 'String', required: true, defaultValue: 'A01' },
         { name: 'ToLocation', type: 'String', required: true, defaultValue: 'B02' },
@@ -188,7 +188,7 @@ const SAMPLE_FIXTURES: readonly SampleUdoFixture[] = [
       stateful: false,
       inputTypes: [
         { name: 'WorkOrderNumber', type: 'String', required: true, defaultValue: '100452' },
-        { name: 'BranchPlant', type: 'String', required: true, defaultValue: '   M30' },
+        { name: 'BranchPlant', type: 'String', required: true, defaultValue: 'M30' },
         { name: 'QuantityCompleted', type: 'Numeric', required: true, defaultValue: '24' },
         { name: 'ScrapQuantity', type: 'Numeric', defaultValue: '0' },
       ],

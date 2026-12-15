@@ -726,16 +726,14 @@ function renderAnalysisStrip(options: {
   return (
     <div mix={analysisStrip}>
       <div mix={analysisLeft}>
-        <StatusBadge
-          tone={analysis.isAcyclic ? 'success' : 'danger'}
-          icon={analysis.isAcyclic ? 'checkCircle' : 'xCircle'}
-          label={analysis.isAcyclic ? 'Acyclic Graph' : `${analysis.cycleCount} Cycle(s)`}
-        />
+        {!analysis.isAcyclic ? (
+          <StatusBadge tone="danger" icon="xCircle" label={`${analysis.cycleCount} Cycle(s)`} />
+        ) : null}
         <span
           mix={statChip}
-          title={`Nodes: ${analysis.graph.nodes.length} · Edges: ${analysis.graph.edges.length} · XState Paths: ${analysis.executionScenarios.length}`}
+          title={`Steps: ${analysis.graph.nodes.length} · Edges: ${analysis.graph.edges.length} · Possible paths: ${analysis.executionScenarios.length}`}
         >
-          <strong>{analysis.graph.nodes.length}</strong> nodes ·{' '}
+          <strong>{analysis.graph.nodes.length}</strong> steps ·{' '}
           <strong>{analysis.executionScenarios.length}</strong> paths
         </span>
         {analysis.unreachableStepIds.length > 0 ? (
@@ -750,12 +748,13 @@ function renderAnalysisStrip(options: {
             type="button"
             aria-expanded={traceExpanded}
             mix={[
-              varChipBtn,
+              traceInputsBtn,
               ...(traceExpanded ? [varChipActive] : []),
               on('click', onToggleTraceRibbon),
             ]}
           >
-            {`Trace inputs (${inputCount}) ${traceExpanded ? '▾' : '▸'}`}
+            <span>{`Inputs (${inputCount})`}</span>
+            <Icon name={traceExpanded ? 'chevronDown' : 'chevronRight'} size={12} />
           </button>
         ) : null}
       </div>
@@ -1036,18 +1035,19 @@ const lineageRibbon = css({
   borderTop: `1px solid ${color.border}`,
 })
 const lineageLabel = css({ fontSize: typeScale.xxs, fontWeight: 600, color: color.textSecondary })
-const varChipBtn = css({
+const traceInputsBtn = css({
   appearance: 'none',
   display: 'inline-flex',
   alignItems: 'center',
   gap: '4px',
-  padding: '2px 7px',
+  padding: '2px 8px',
   borderRadius: '999px',
   border: `1px solid ${color.border}`,
   background: color.surfaceSubtle,
   color: color.text,
-  fontSize: typeScale.xxs,
-  fontFamily: font.mono,
+  fontSize: typeScale.xs,
+  fontWeight: 500,
+  fontFamily: 'inherit',
   cursor: 'pointer',
   '&:hover': { borderColor: color.brand, color: color.brand },
   '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },

@@ -5,6 +5,7 @@ import {
   Banner,
   Button,
   color,
+  Field,
   font,
   ModalDialog,
   requestRender,
@@ -12,6 +13,7 @@ import {
   StatusBadge,
   TextAreaField,
   TextField,
+  TextInput,
   type Tone,
   typeScale,
 } from '@tamesystems/rondo-ui'
@@ -144,28 +146,33 @@ function renderNotesCard(options: {
         </div>
       ))}
       {canWrite ? (
-        <div mix={inlineActionRow}>
-          <div mix={growField}>
-            <TextField
-              id="lc-udo-note"
-              label="Add or Update UDO Note"
-              placeholder="Document authoring rationale for EnterpriseOne OMW reviewers…"
-              value={st.noteDraft}
-              onChange={(v) => {
-                st.noteDraft = v
-                onRender()
-              }}
-            />
+        <Field
+          id="lc-udo-note"
+          label="Add or Update UDO Note"
+          hint="Document authoring rationale for EnterpriseOne OMW reviewers."
+        >
+          <div mix={inlineActionRow}>
+            <div mix={growField}>
+              <TextInput
+                id="lc-udo-note"
+                value={st.noteDraft}
+                describedBy="lc-udo-note-hint"
+                onChange={(v) => {
+                  st.noteDraft = v
+                  onRender()
+                }}
+              />
+            </div>
+            <Button
+              size="md"
+              variant="secondary"
+              disabled={st.busy || st.noteDraft.trim() === ''}
+              onPress={onSaveNote}
+            >
+              Save Note
+            </Button>
           </div>
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled={st.busy || st.noteDraft.trim() === ''}
-            onPress={onSaveNote}
-          >
-            Save Note
-          </Button>
-        </div>
+        </Field>
       ) : null}
     </div>
   )
@@ -185,77 +192,83 @@ function renderPublishAndSaveAsCards(options: {
     <>
       <div mix={cardBox}>
         <div mix={subTitle}>Request OMW Publication</div>
-        <div mix={inlineActionRow}>
-          <div mix={growField}>
-            <TextField
-              id="lc-approver-note"
-              label="Note to OMW Approver"
-              placeholder={`Summarize graph, lint, and Stack impact review for ${props.draft.name}…`}
-              value={st.approverNote}
-              onChange={(v) => {
-                st.approverNote = v
-                onRender()
-              }}
-            />
+        <Field
+          id="lc-approver-note"
+          label="Note to OMW Approver"
+          hint={`Summarize graph, lint, and Stack impact review for ${props.draft.name}.`}
+        >
+          <div mix={inlineActionRow}>
+            <div mix={growField}>
+              <TextInput
+                id="lc-approver-note"
+                value={st.approverNote}
+                describedBy="lc-approver-note-hint"
+                onChange={(v) => {
+                  st.approverNote = v
+                  onRender()
+                }}
+              />
+            </div>
+            <Button
+              size="md"
+              variant="secondary"
+              disabled={!canWrite || st.busy || st.approverNote.trim() === ''}
+              onPress={() =>
+                runAction('publish', () =>
+                  props.writeClient.requestPublish(
+                    props.udoType,
+                    props.draft,
+                    st.approverNote,
+                    project,
+                  ),
+                )
+              }
+            >
+              Request Publication
+            </Button>
           </div>
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled={!canWrite || st.busy || st.approverNote.trim() === ''}
-            onPress={() =>
-              runAction('publish', () =>
-                props.writeClient.requestPublish(
-                  props.udoType,
-                  props.draft,
-                  st.approverNote,
-                  project,
-                ),
-              )
-            }
-          >
-            Request Publication
-          </Button>
-        </div>
+        </Field>
       </div>
 
       <div mix={cardBox}>
         <div mix={subTitle}>Save As New UDO Copy</div>
-        <div mix={inlineActionRow}>
-          <div mix={growField}>
-            <TextField
-              id="lc-saveas-name"
-              label="New UDO Name"
-              value={st.saveAsName}
-              onChange={(v) => {
-                st.saveAsName = v
-                onRender()
-              }}
-            />
+        <Field id="lc-saveas-name" label="New UDO Name">
+          <div mix={inlineActionRow}>
+            <div mix={growField}>
+              <TextInput
+                id="lc-saveas-name"
+                value={st.saveAsName}
+                onChange={(v) => {
+                  st.saveAsName = v
+                  onRender()
+                }}
+              />
+            </div>
+            <Button
+              size="md"
+              variant="secondary"
+              disabled={!canWrite || st.busy || st.saveAsName.trim() === ''}
+              onPress={() =>
+                runAction('saveAs', () =>
+                  props.writeClient.saveAsUdo({
+                    sourceOmwObjectName: props.draft.omwObjectName,
+                    newName: st.saveAsName.trim(),
+                    description: props.draft.description,
+                    productCode: props.draft.productCode,
+                    category: props.draft.category,
+                    udoType: props.udoType,
+                    subType: props.udoSubtype,
+                    ...(project !== undefined ? { tokenProjectName: project } : {}),
+                    ...(outgoingMetaData !== undefined ? { metaData: outgoingMetaData } : {}),
+                    doc: props.draft,
+                  }),
+                )
+              }
+            >
+              Save As Copy
+            </Button>
           </div>
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled={!canWrite || st.busy || st.saveAsName.trim() === ''}
-            onPress={() =>
-              runAction('saveAs', () =>
-                props.writeClient.saveAsUdo({
-                  sourceOmwObjectName: props.draft.omwObjectName,
-                  newName: st.saveAsName.trim(),
-                  description: props.draft.description,
-                  productCode: props.draft.productCode,
-                  category: props.draft.category,
-                  udoType: props.udoType,
-                  subType: props.udoSubtype,
-                  ...(project !== undefined ? { tokenProjectName: project } : {}),
-                  ...(outgoingMetaData !== undefined ? { metaData: outgoingMetaData } : {}),
-                  doc: props.draft,
-                }),
-              )
-            }
-          >
-            Save As Copy
-          </Button>
-        </div>
+        </Field>
       </div>
     </>
   )
@@ -327,7 +340,7 @@ function renderLifecycleActionsTab(options: {
       ) : null}
       <div mix={cardBox}>
         <div mix={rowBetween}>
-          <strong>Environment Write Gate</strong>
+          <strong>Save to EnterpriseOne</strong>
           <StatusBadge
             tone={canWrite ? 'success' : 'neutral'}
             icon={canWrite ? 'checkCircle' : 'lock'}
@@ -342,13 +355,12 @@ function renderLifecycleActionsTab(options: {
           <div mix={readOnlyNote}>
             {props.writeClient.environment} is read-only. Switch to Sandbox or a DV environment to
             reserve, save, copy, or publish UDOs — use the <strong>OMW Checklist</strong>,{' '}
-            <strong>Compare Envs</strong>, or <strong>Import Diff</strong> tabs above for promotion
-            handoff.
+            <strong>Compare environments</strong>, or <strong>Import Diff</strong> tabs above for
+            promotion handoff.
           </div>
         ) : null}
-        <div mix={mutedText}>
-          Current lifecycle: <strong>{formatLifecycleLabel(props.draft.lifecycle)}</strong> ·
-          Snapshot <code mix={monoChip}>{props.draft.sourceFingerprint}</code>
+        <div mix={mutedText} title={`Snapshot ${props.draft.sourceFingerprint}`}>
+          Current lifecycle: <strong>{formatLifecycleLabel(props.draft.lifecycle)}</strong>
         </div>
         <div mix={btnRow}>
           <Button
@@ -877,7 +889,7 @@ export function LifecycleModal(handle: Handle<LifecycleModalProps>) {
             options={[
               { value: 'lifecycle', label: 'Reserve & Save' },
               { value: 'omw', label: 'OMW Checklist' },
-              { value: 'envCompare', label: 'Compare Envs' },
+              { value: 'envCompare', label: 'Compare environments' },
               { value: 'stageImport', label: 'Import Diff' },
             ]}
             onChange={(nextTab) => {
@@ -941,7 +953,7 @@ const readOnlyNote = css({
 const inlineActionRow = css({
   display: 'flex',
   flexWrap: 'wrap',
-  alignItems: 'flex-end',
+  alignItems: 'center',
   gap: '8px',
 })
 const growField = css({ flex: '1 1 220px', minWidth: 0 })

@@ -84,7 +84,8 @@ describe('<OrchestratorStudio />', () => {
     root.flush()
 
     expect(container.textContent).toContain('ORCH_InventoryTransfer')
-    expect(container.textContent).toContain('Acyclic Graph')
+    expect(container.textContent).not.toContain('Acyclic Graph')
+    expect(container.textContent).toContain('steps')
     expect(container.textContent).toContain('3 paths')
     expect(container.textContent).toContain('Check F41021 Lot Availability')
 
@@ -214,7 +215,7 @@ describe('<OrchestratorStudio />', () => {
     lcBtn?.click()
     await flushMicrotasks()
     root.flush()
-    expect(container.textContent).toContain('Environment Write Gate')
+    expect(container.textContent).toContain('Save to EnterpriseOne')
 
     const reserveBtn = Array.from(container.querySelectorAll('button')).find((b) =>
       b.textContent?.includes('Reserve UDO'),
@@ -243,8 +244,8 @@ describe('<OrchestratorStudio />', () => {
     await flushMicrotasks()
     root.flush()
 
-    // 1. Expand collapsed Trace inputs ribbon and trace variable lineage on FlowCanvas
-    clickButton(container, 'Trace inputs (6)')
+    // 1. Expand collapsed Inputs ribbon and trace variable lineage on FlowCanvas
+    clickButton(container, 'Inputs (6)')
     await flushMicrotasks()
     root.flush()
     const traceBranchBtn = Array.from(container.querySelectorAll('button')).find((b) =>

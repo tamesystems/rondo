@@ -992,7 +992,7 @@ function renderWorkbenchToolbar(options: {
         {isOrchestrator ? (
           <div mix={orchToolbarBrand}>
             <span mix={orchToolbarTitle}>JDE Orchestrator Studio</span>
-            <span mix={orchToolbarSub}>19 UDO Families</span>
+            <span mix={orchToolbarSub}>Orchestrations and components</span>
           </div>
         ) : (
           <div mix={docGroup}>
@@ -2879,6 +2879,7 @@ const orchToolbarSub = css({
   fontWeight: 500,
   color: color.textSecondary,
   whiteSpace: 'nowrap',
+  '@media (max-width: 640px)': { display: 'none' },
 })
 const pickerWrap = css({
   display: 'flex',
@@ -2925,7 +2926,12 @@ const tabStrip = css({
   borderRadius: '7px',
   background: color.surfaceSubtle,
   border: `1px solid ${color.border}`,
-  flexShrink: 0,
+  flexShrink: 1,
+  minWidth: 0,
+  maxWidth: '100%',
+  overflowX: 'auto',
+  scrollbarWidth: 'none',
+  '&::-webkit-scrollbar': { display: 'none' },
 })
 const tabButtonInactive = css({
   appearance: 'none',
@@ -2933,9 +2939,9 @@ const tabButtonInactive = css({
   display: 'inline-flex',
   alignItems: 'center',
   gap: '6px',
-  padding: '5px 11px',
+  padding: '4px 10px',
   borderRadius: '5px',
-  border: 'none',
+  border: '1px solid transparent',
   background: 'transparent',
   fontFamily: 'inherit',
   fontSize: typeScale.sm,
@@ -2961,14 +2967,14 @@ const tabButtonActive = css({
   display: 'inline-flex',
   alignItems: 'center',
   gap: '6px',
-  padding: '5px 11px',
+  padding: '4px 10px',
   borderRadius: '5px',
-  border: 'none',
-  background: color.surface,
+  border: `1px solid ${color.borderStrong}`,
+  background: color.brandTint,
   fontFamily: 'inherit',
   fontSize: typeScale.sm,
-  fontWeight: 600,
-  color: color.text,
+  fontWeight: 700,
+  color: color.brand,
   cursor: 'pointer',
   whiteSpace: 'nowrap',
   boxShadow: elevation.xs,

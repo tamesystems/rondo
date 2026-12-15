@@ -305,12 +305,14 @@ function renderTestSuiteRiskBanner(risk: ExecutionRiskAssessment | undefined): R
   }
   const badge = riskBadge(risk.riskLevel)
   const unresolvedDetail =
-    risk.unresolvedRefs.length > 0 ? ` Unresolved refs: ${risk.unresolvedRefs.join(', ')}.` : ''
+    risk.unresolvedRefs.length > 0
+      ? `Unresolved dependencies: ${risk.unresolvedRefs.join(', ')}.`
+      : 'Live suite runs prompt for confirmation before sending.'
   return (
     <div mix={sampleNoticeBar}>
       <div mix={rowLeft}>
         <StatusBadge tone={badge.tone} icon={badge.icon} label={`${badge.label} · Confirm Live`} />
-        <span mix={mutedText}>{`${risk.riskReason}${unresolvedDetail}`}</span>
+        <span mix={mutedText}>{unresolvedDetail}</span>
       </div>
     </div>
   )
@@ -338,7 +340,7 @@ export function renderTestSuitesCard(props: TestSuitePanelProps): RemixNode {
           ) : null}
         </div>
         <div mix={btnRow}>
-          <Button size="sm" variant="primary" onPress={props.onRunDrySuite}>
+          <Button size="sm" variant="secondary" onPress={props.onRunDrySuite}>
             Run All Dry-Run Tests
           </Button>
           {props.canRunLive ? (
@@ -416,7 +418,7 @@ function renderFailedRunsInbox(
   }
   return (
     <div mix={cardBox}>
-      <div mix={cardTitle}>Failed Runs Inbox — 1-Click Replay ({failedRuns.length})</div>
+      <div mix={cardTitle}>Failed runs ({failedRuns.length})</div>
       <div mix={listCol}>
         {failedRuns.map((run) => (
           <div key={run.runId} mix={[caseRow, caseRowError]}>
@@ -434,7 +436,7 @@ function renderFailedRunsInbox(
             {onDebugFailedRun ? (
               <Button size="sm" variant="secondary" onPress={() => onDebugFailedRun(run)}>
                 <Icon name="play" size={13} />
-                Debug Failed Payload
+                Replay in debugger
               </Button>
             ) : null}
           </div>
@@ -605,7 +607,7 @@ export function renderOperationsTab(props: OperationsTabProps): RemixNode {
       )}
 
       <div mix={cardBox}>
-        <div mix={cardTitle}>Native EnterpriseOne JAS Operational Monitors</div>
+        <div mix={cardTitle}>Monitors in EnterpriseOne</div>
         <div mix={mutedText}>
           Deep operational health, full exception history, and stateful instance administration live
           in EnterpriseOne JAS.

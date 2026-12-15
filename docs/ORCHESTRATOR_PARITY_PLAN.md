@@ -172,6 +172,14 @@ Goal: Operational parity with native Studio Tools menu and safe lifecycle manage
 
 - [ ] **Large-Graph Performance & Navigation** — Smooth rendering & search on 15+ step branched graphs (like sample 50-complex), nested arrays, and long mapping tables; keyboard-only navigation, zoom, focus restoration, and truncation recovery.
 - [ ] **Outgoing Wire-Diff & Operator Copy Polish** — Persistent outgoing wire-diff drawer before save/publish, plain operator copy (`WRITING_STYLE.md`), and Claude Fable 5.2 screenshot hill-climb across Orchestrator Studio views.
+  - *Fable 5.2 Design Hill-Climb `forLater` backlog:*
+    - Reduce Flow chrome depth (consider merging document bar and tab bar when OP1 inspector lands) and eliminate nested scroll regions (`workbenchGrid` `calc(100dvh - 118px)` double scrollbars at 1000px/mobile).
+    - Add scrim, tap-outside/Escape dismissal, and focus trap to mobile catalog/inspector overlays.
+    - Simplify FlowCanvas node cards (avoid double selection border, keep branch chips compact, show `"Open UDO →"` on hover/selection only).
+    - LifecycleModal: make Reserve/Save/Unreserve buttons lifecycle-state-aware (Reserve primary when Shared, Unreserve disabled unless Reserved) and collapse Notes card by default to create clearer card hierarchy.
+    - Ops tab: disable Pause on jobs already in Error, style P95/SLA metrics distinctly from status badges, and summarize HTTP error lines with expandable raw text.
+    - Sweep remaining placeholders (`ComponentEditorPanel.tsx`, `LogicExtensionEditor.tsx`, and Studio baseline modals), add full system-code tooltips to `Sys 01`/`31`/`41` facets, and unify sentence-case button/heading copy per `WRITING_STYLE.md`.
+    - Rewrite raw `riskReason` technical phrasing at source, deduplicate repeated "Mutates JDE" badges on the Test tab (and hide "Confirm Live" in Offline Sandbox), show contract input type hints only when non-Text, add a scroll-cue fade on 390px sub-bar tools, and refine catalog badge placement so long category labels don't squeeze OMW IDs.
 
 ---
 

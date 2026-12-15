@@ -25,6 +25,7 @@ import {
   TextInput,
   ToggleButton,
   zIndex,
+  type IconName,
   type Tone,
   typeScale,
   density,
@@ -121,6 +122,7 @@ import {
   renderContractTesterTab,
   renderDependenciesAndImpactTab,
   renderDiffAndSourceTab,
+  renderExecutionPathsCard,
   renderStepInspector,
   type ContractInputMode,
   type InspectorTab,
@@ -1246,6 +1248,9 @@ function renderCatalogItemsList(
             prefetchCatalogItem(st, client, item)
           }),
           on('click', () => {
+            if (typeof window !== 'undefined' && window.innerWidth < 900) {
+              st.catalogCollapsed = true
+            }
             void loadSelectedUdo(st, client, item, onRender)
           }),
         ]}
@@ -1256,10 +1261,10 @@ function renderCatalogItemsList(
         <div mix={catalogItemFooter}>
           <span
             mix={catalogItemSub}
-            title={`${item.omwObjectName}${item.category ? ` · ${item.category}` : ''}`}
+            title={`${item.category ? `${item.category} · ` : ''}${item.omwObjectName}`}
           >
+            {item.category ? <span>{item.category} · </span> : null}
             <code mix={monoSmall}>{item.omwObjectName}</code>
-            {item.category ? <span> · {item.category}</span> : null}
           </span>
           {showBadge ? (
             <span mix={catalogBadgeWrap}>
@@ -1381,7 +1386,7 @@ function openStepReferencedUdo(
       st.notice = {
         tone: 'info',
         headline: `UDO "${targetName}" not found in loaded catalog`,
-        detail: 'Switch to Search All 19 UDO Families or connect to a live JDE Studio server.',
+        detail: 'Switch to All types or connect to a live JDE Studio server.',
       }
       onRender()
     }
@@ -1602,8 +1607,8 @@ function renderCatalogSidebar(options: {
             pressed={st.globalSearchMode}
             title={
               st.globalSearchMode
-                ? 'Showing all 19 UDO families'
-                : 'Search across all 19 UDO families'
+                ? 'Showing all component types'
+                : 'Search across all component types'
             }
             onToggle={(next) => {
               st.globalSearchMode = next
@@ -1612,7 +1617,7 @@ function renderCatalogSidebar(options: {
               void loadComponentCatalog(st, client, st.componentId, onRender)
             }}
           >
-            {st.globalSearchMode ? 'All 19 ✓' : 'All 19'}
+            All types
           </ToggleButton>
         </div>
         <div mix={catalogFilterGroup}>
@@ -2074,6 +2079,7 @@ function renderTestStudioTab(options: {
           handleExportGoldenFixture(st, original, props, onRender)
         },
       })}
+      {renderExecutionPathsCard(analysis)}
     </div>
   )
 }
@@ -2510,8 +2516,10 @@ function renderFlowContextTools(options: {
         </ToggleButton>
       ) : null}
       {renderFlowAuthoringTools(st, onRender)}
-      <span mix={subDivider} aria-hidden="true" />
-      {undoRedo}
+      <span mix={undoRedoGroup}>
+        <span mix={subDivider} aria-hidden="true" />
+        {undoRedo}
+      </span>
     </div>
   )
 }
@@ -2531,7 +2539,9 @@ function renderStudioTitleMeta(
         {draft.name}
       </h2>
       <code mix={monoHeaderId}>{draft.omwObjectName}</code>
-      <StatusBadge tone={risk.tone} icon={risk.icon} label={risk.label} />
+      <span mix={badgeNoShrink}>
+        <StatusBadge tone={risk.tone} icon={risk.icon} label={risk.label} />
+      </span>
     </div>
   )
 }
@@ -2567,7 +2577,7 @@ function renderPaneToggleButton(options: {
   readonly showLabel: string
   readonly hideLabel: string
   readonly controlsId?: string | undefined
-  readonly icon?: boolean | undefined
+  readonly iconName?: IconName | undefined
   readonly onToggle: () => void
 }): RemixNode {
   const label = options.collapsed ? options.showLabel : options.hideLabel
@@ -2576,12 +2586,13 @@ function renderPaneToggleButton(options: {
       variant={options.collapsed ? 'ghost' : 'secondary'}
       size="sm"
       title={label}
+      ariaLabel={label}
       ariaExpanded={!options.collapsed}
       ariaControls={options.controlsId}
       onPress={options.onToggle}
     >
-      {options.icon ? <Icon name="layout" size={13} /> : null}
-      {label}
+      {options.iconName ? <Icon name={options.iconName} size={13} /> : null}
+      <span mix={paneToggleLabel}>{label}</span>
     </Button>
   )
 }
@@ -2655,7 +2666,7 @@ function renderUnifiedStudioChrome(options: {
             showLabel: 'Show Catalog',
             hideLabel: 'Hide Catalog',
             controlsId: 'orch-catalog-sidebar',
-            icon: true,
+            iconName: 'panelLeft',
             onToggle: () => {
               st.catalogCollapsed = !st.catalogCollapsed
               onRender()
@@ -2674,6 +2685,7 @@ function renderUnifiedStudioChrome(options: {
                 collapsed: st.inspectorCollapsed,
                 showLabel: 'Show Inspector',
                 hideLabel: 'Hide Inspector',
+                iconName: 'panelRight',
                 onToggle: () => {
                   st.inspectorCollapsed = !st.inspectorCollapsed
                   onRender()
@@ -2685,7 +2697,7 @@ function renderUnifiedStudioChrome(options: {
 
       {hasDoc ? (
         <div mix={studioSubBar}>
-          {renderStudioTabStrip(st, tabs, onRender)}
+          <div mix={subBarTabsWrap}>{renderStudioTabStrip(st, tabs, onRender)}</div>
           {renderFlowContextTools({ st, client, history, draft, props, onRender })}
         </div>
       ) : null}
@@ -2924,6 +2936,20 @@ function renderInspectorAside(
   )
 }
 
+function nextPaneCollapsedForBreakpoint(
+  wasWide: boolean,
+  isWide: boolean,
+  collapsed: boolean,
+): boolean {
+  if (wasWide && !isWide) {
+    return true
+  }
+  if (!wasWide && isWide) {
+    return false
+  }
+  return collapsed
+}
+
 function bindResponsiveInspector(
   signal: AbortSignal,
   st: StudioWorkbenchState,
@@ -2933,16 +2959,24 @@ function bindResponsiveInspector(
     return
   }
   let wasWide = window.innerWidth >= 1180
+  let wasCatalogWide = window.innerWidth >= 900
   const onResize = () => {
     const isWide = window.innerWidth >= 1180
-    if (wasWide && !isWide && !st.inspectorCollapsed) {
-      st.inspectorCollapsed = true
-      onRender()
-    } else if (!wasWide && isWide && st.inspectorCollapsed) {
-      st.inspectorCollapsed = false
+    const isCatalogWide = window.innerWidth >= 900
+    const nextInspector = nextPaneCollapsedForBreakpoint(wasWide, isWide, st.inspectorCollapsed)
+    const nextCatalog = nextPaneCollapsedForBreakpoint(
+      wasCatalogWide,
+      isCatalogWide,
+      st.catalogCollapsed,
+    )
+    const changed = nextInspector !== st.inspectorCollapsed || nextCatalog !== st.catalogCollapsed
+    st.inspectorCollapsed = nextInspector
+    st.catalogCollapsed = nextCatalog
+    wasWide = isWide
+    wasCatalogWide = isCatalogWide
+    if (changed) {
       onRender()
     }
-    wasWide = isWide
   }
   window.addEventListener('resize', onResize)
   signal.addEventListener('abort', () => window.removeEventListener('resize', onResize), {
@@ -3313,6 +3347,7 @@ export function OrchestratorStudio(handle: Handle<OrchestratorStudioProps>) {
   const defaultClient = createOfflineStudioClient()
   const defaultWriteClient = createOfflineStudioWriteClient()
   const isCompactViewport = typeof window !== 'undefined' && window.innerWidth < 1180
+  const isNarrowViewport = typeof window !== 'undefined' && window.innerWidth < 900
   const st: StudioWorkbenchState = {
     componentId: 'orchestration',
     globalSearchMode: false,
@@ -3323,7 +3358,7 @@ export function OrchestratorStudio(handle: Handle<OrchestratorStudioProps>) {
     sourceFormat: 'metadata',
     contractInputMode: 'form',
     narrativeExpanded: false,
-    catalogCollapsed: false,
+    catalogCollapsed: isNarrowViewport,
     inspectorCollapsed: isCompactViewport,
     inspectorTab: 'step',
     inspectorAdvancedOpen: false,
@@ -3437,9 +3472,12 @@ const orchStudioShell = css({
   borderRadius: '8px',
   overflow: 'hidden',
   minWidth: 0,
+  maxWidth: '100%',
 })
 const studioChromeHeader = css({
   display: 'grid',
+  gridTemplateColumns: 'minmax(0, 1fr)',
+  minWidth: 0,
   background: color.surface,
   borderBottom: `1px solid ${color.border}`,
 })
@@ -3471,14 +3509,26 @@ const studioTopBar = css({
   gap: '6px 10px',
   padding: '5px 10px',
   borderBottom: `1px solid ${color.border}`,
-  overflowX: 'auto',
+  minWidth: 0,
+  '@media (max-width: 1200px)': {
+    flexWrap: 'wrap',
+  },
 })
 const studioTopLeft = css({
   display: 'flex',
   flexWrap: 'nowrap',
   alignItems: 'center',
   gap: '6px',
+  flex: '1 1 260px',
   minWidth: 0,
+  overflow: 'hidden',
+  '@media (max-width: 1200px)': {
+    flex: '1 1 100%',
+  },
+  '@media (max-width: 640px)': {
+    flexWrap: 'wrap',
+    overflow: 'visible',
+  },
 })
 const studioTopRight = css({
   display: 'flex',
@@ -3486,6 +3536,12 @@ const studioTopRight = css({
   alignItems: 'center',
   gap: '5px',
   flexShrink: 0,
+  minWidth: 0,
+  '@media (max-width: 1200px)': {
+    flexWrap: 'wrap',
+    flexShrink: 1,
+    width: '100%',
+  },
 })
 const docTitleGroup = css({
   display: 'flex',
@@ -3493,6 +3549,18 @@ const docTitleGroup = css({
   alignItems: 'center',
   gap: '7px',
   minWidth: 0,
+  overflow: 'hidden',
+  '@media (max-width: 640px)': {
+    flexWrap: 'wrap',
+    overflow: 'visible',
+  },
+})
+const badgeNoShrink = css({
+  display: 'inline-flex',
+  flexShrink: 0,
+})
+const paneToggleLabel = css({
+  '@media (max-width: 900px)': { display: 'none' },
 })
 const monoHeaderId = css({
   fontFamily: font.mono,
@@ -3509,9 +3577,21 @@ const studioSubBar = css({
   flexWrap: 'nowrap',
   alignItems: 'center',
   justifyContent: 'space-between',
-  gap: '8px',
-  padding: '0 10px',
+  gap: '6px 8px',
+  padding: '4px 10px',
   background: color.surface,
+  minWidth: 0,
+  overflowX: 'auto',
+  scrollbarWidth: 'none',
+  '&::-webkit-scrollbar': { display: 'none' },
+  '@media (max-width: 1200px)': {
+    flexWrap: 'wrap',
+    overflowX: 'visible',
+  },
+})
+const subBarTabsWrap = css({
+  minWidth: 0,
+  maxWidth: '100%',
   overflowX: 'auto',
   scrollbarWidth: 'none',
   '&::-webkit-scrollbar': { display: 'none' },
@@ -3521,7 +3601,21 @@ const subBarTools = css({
   flexWrap: 'wrap',
   alignItems: 'center',
   gap: '5px',
-  padding: '4px 0',
+  padding: '2px 0',
+  '@media (max-width: 900px)': {
+    flexWrap: 'nowrap',
+    overflowX: 'auto',
+    minWidth: 0,
+    width: '100%',
+    scrollbarWidth: 'none',
+    '&::-webkit-scrollbar': { display: 'none' },
+  },
+})
+const undoRedoGroup = css({
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '5px',
+  flexShrink: 0,
 })
 const subDivider = css({
   width: '1px',
@@ -3759,9 +3853,10 @@ const catalogItemActive = css({
 })
 const catalogItemFooter = css({
   display: 'flex',
+  flexWrap: 'wrap',
   alignItems: 'center',
   justifyContent: 'space-between',
-  gap: '6px',
+  gap: '3px 6px',
   minWidth: 0,
 })
 const catalogItemName = css({
@@ -3839,9 +3934,24 @@ const docTitle = css({
   fontWeight: 700,
   color: color.text,
   whiteSpace: 'nowrap',
-  flexShrink: 0,
+  flexShrink: 1,
+  minWidth: '12ch',
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  '@media (max-width: 640px)': {
+    minWidth: 0,
+    maxWidth: '100%',
+  },
 })
-const headerActions = css({ display: 'flex', flexWrap: 'nowrap', alignItems: 'center', gap: '5px' })
+const headerActions = css({
+  display: 'flex',
+  flexWrap: 'nowrap',
+  alignItems: 'center',
+  gap: '5px',
+  '@media (max-width: 900px)': {
+    flexWrap: 'wrap',
+  },
+})
 const emptyCenter = css({
   padding: '28px',
   borderRadius: '8px',

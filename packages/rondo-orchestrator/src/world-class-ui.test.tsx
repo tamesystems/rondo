@@ -136,14 +136,14 @@ describe('<OrchestratorStudio /> World-Class UI Flows (W1–W8)', () => {
     expect(container.textContent).toContain('Upstream Outputs')
     expect(container.textContent).toContain('DataSet / Array Loop')
 
-    // W5 + W6: Ops tab → Pause job + 1-click Debug Failed Payload → jumps to Flow with latency badges
+    // W5 + W6: Ops tab → Pause job + 1-click Replay in debugger → jumps to Flow with latency badges
     clickButton(container, 'Ops')
     await flushMicrotasks()
-    expect(container.textContent).toContain('Failed Runs Inbox')
+    expect(container.textContent).toContain('Failed runs (')
     clickButton(container, 'Pause')
     await flushMicrotasks()
     expect(container.textContent).toContain('Resume')
-    clickButton(container, 'Debug Failed Payload')
+    clickButton(container, 'Replay in debugger')
     await flushMicrotasks()
     await flushMicrotasks()
     root.flush()
@@ -162,10 +162,10 @@ describe('<OrchestratorStudio /> World-Class UI Flows (W1–W8)', () => {
     await flushMicrotasks()
     expect(container.textContent).toContain('Applied AI blueprint')
 
-    // W4: Open Lifecycle & OMW → Compare Envs → Compare Closure
+    // W4: Open Lifecycle & OMW → Compare environments → Compare Closure
     clickButton(container, 'Lifecycle & OMW')
     await flushMicrotasks()
-    clickButton(container, 'Compare Envs')
+    clickButton(container, 'Compare environments')
     await flushMicrotasks()
     clickButton(container, 'Compare Closure')
     await flushMicrotasks()
