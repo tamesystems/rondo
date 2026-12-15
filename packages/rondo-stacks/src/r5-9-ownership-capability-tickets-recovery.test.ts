@@ -69,7 +69,7 @@ describe('R5.9: Revocable Write Capability, Raw Servlet Classification, Ticket-G
     const serviceSpy = vi.fn(async () => ({
       fs_P4113_W4113A: { title: 'OK', errors: [], data: {} },
     }))
-    const printSpy = vi.fn(async () => undefined)
+    const printSpy = vi.fn(async () => ({ acknowledged: false }))
     const e1: EnterpriseOne = {
       user: { userId: 'OP1', environment: 'JDV920' },
       client: { invoke: invokeSpy, callAISService: serviceSpy },

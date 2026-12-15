@@ -368,6 +368,7 @@ describe('R5.8 — Single Durable Lifecycle, JournalStore.list(prefix), Media/Pr
             })
           }
           printed.push(req)
+          return { acknowledged: true }
         },
       },
     })

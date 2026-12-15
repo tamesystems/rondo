@@ -134,7 +134,10 @@ function createFakeSecureStore(): SecureKeyValueStore {
 describe('Android Player durable SQLite StackRuntimeEnv', () => {
   it('enables WAL + FULL synchronous mode, persists mutation checkpoints across restarts, and rejects unpaired surrogates', async () => {
     const db = createFakeSqliteDb()
-    const env = createAndroidStackRuntimeEnv(db, { ownerId: 'tx-100' })
+    const env = createAndroidStackRuntimeEnv(db, {
+      ownerId: 'tx-100',
+      allowUnqualifiedWrites: true,
+    })
     expect(env.journalStore?.durability).toBe('best-effort')
     expect(env.mutationDurability).toBe('accept-best-effort')
 

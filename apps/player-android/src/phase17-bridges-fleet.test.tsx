@@ -223,6 +223,7 @@ describe('Phase 17 — Native Device Bridges, Canvas Signature, UBE PDF, Alerts 
     expect(swift).toContain('com.apple.configuration.managed')
     expect(swift).toContain('NWConnection')
     expect(swift).toContain('EAAccessoryManager')
+    expect(swift).toContain('"sent": true, "acknowledged": false')
     expect(bridge).toContain('RCT_EXTERN_MODULE(E1ManagedConfig')
     expect(bridge).toContain('RCT_EXTERN_MODULE(E1LabelPrinter')
   })

@@ -24,7 +24,7 @@ import {
 } from '@tamesystems/rondo-host'
 
 import { isTagWriteResult, type StackTagBridge, type TagWriteResult } from './ignition-tags.ts'
-import type { LabelPrinterDriver, LabelPrintRequest } from './label-print.ts'
+import type { LabelPrinterDriver, LabelPrintReceipt, LabelPrintRequest } from './label-print.ts'
 
 // Single intent-bound, single-use live-permit write capability for all durable remote writes
 // (Guarantee 2 / R6.4b / R6.4d-0). Every mutating orchestration, mutating Form Service, Media
@@ -127,7 +127,7 @@ export type DurableWriteExecutionResult =
   | { readonly kind: 'moText'; readonly reply: unknown }
   | { readonly kind: 'moUpload'; readonly result: MediaObjectUploadResult }
   | { readonly kind: 'ube'; readonly result: UbeSubmitResult }
-  | { readonly kind: 'print' }
+  | { readonly kind: 'print'; readonly receipt: LabelPrintReceipt }
   | { readonly kind: 'tag'; readonly result: TagWriteResult }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -660,8 +660,12 @@ async function dispatchPreparedIntent(
     }
     case 'print': {
       consumeAttemptForDirectTransport(attempt, 'print', onHandoffCommitted)
-      await prepared.printer.printZpl(prepared.intent.request)
-      return { kind: 'print' }
+      const receipt = await prepared.printer.printZpl(prepared.intent.request)
+      const normalized: LabelPrintReceipt = {
+        acknowledged: receipt.acknowledged,
+        ...(receipt.detail !== undefined ? { detail: receipt.detail } : {}),
+      }
+      return { kind: 'print', receipt: normalized }
     }
     case 'tag': {
       consumeAttemptForDirectTransport(attempt, 'tag', onHandoffCommitted)

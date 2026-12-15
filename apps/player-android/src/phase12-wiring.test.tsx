@@ -307,8 +307,8 @@ describe('Phase 12 — Last-mile mobile wiring (offline UI, camera scan, ZPL pri
   it('wires ScanField Cam button to CameraScanModal, PrinterSetupModal to E1LabelPrinterModule, and native i18n formatting', async () => {
     const secureStore = createMemorySecureStore()
     const storage = createMemoryStorage()
-    const sendZplTcp = vi.fn().mockResolvedValue(true)
-    const sendZplBluetooth = vi.fn().mockResolvedValue(true)
+    const sendZplTcp = vi.fn().mockResolvedValue({ sent: true, acknowledged: false })
+    const sendZplBluetooth = vi.fn().mockResolvedValue({ sent: true, acknowledged: false })
     const nativePrinter: NativeLabelPrinterModule = {
       sendZplTcp,
       sendZplBluetooth,
@@ -423,7 +423,7 @@ describe('Phase 12 — Last-mile mobile wiring (offline UI, camera scan, ZPL pri
       }),
     ).toBeUndefined()
 
-    const sendZplBluetooth = vi.fn().mockResolvedValue(true)
+    const sendZplBluetooth = vi.fn().mockResolvedValue({ sent: true, acknowledged: false })
     const btDriver = createAndroidLabelPrinterDriver(
       () => ({ transport: 'bluetooth', bluetoothAddress: 'AA:BB:CC:DD:EE:FF' }),
       {
@@ -434,7 +434,9 @@ describe('Phase 12 — Last-mile mobile wiring (offline UI, camera scan, ZPL pri
         },
       },
     )
-    await btDriver.printZpl({ label: 'Test', zpl: '^XA^FDTEST^FS^XZ', copies: 1 })
+    expect(await btDriver.printZpl({ label: 'Test', zpl: '^XA^FDTEST^FS^XZ', copies: 1 })).toEqual({
+      acknowledged: false,
+    })
     expect(sendZplBluetooth).toHaveBeenCalledWith('AA:BB:CC:DD:EE:FF', '^XA^FDTEST^FS^XZ')
 
     const ktSource = buildLabelPrinterModuleKt('org.acme.player')

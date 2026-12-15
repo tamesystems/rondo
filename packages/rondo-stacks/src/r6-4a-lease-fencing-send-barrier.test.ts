@@ -289,6 +289,7 @@ describe('R6.4a post-await stale-send barrier and live lease signal propagation'
         labelPrinter: {
           printZpl: async () => {
             remoteSends += 1
+            return { acknowledged: false }
           },
         },
       }

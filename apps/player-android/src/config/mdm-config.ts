@@ -28,6 +28,8 @@ export interface AndroidManagedConfig {
   readonly defaultRole?: string | undefined
   readonly oidc?: AndroidOidcConfig | undefined
   readonly catalogConfig?: StackCatalogConfig | undefined
+  /** Administrator opt-in enabling write effects on unqualified device journal storage. */
+  readonly allowUnqualifiedWrites: boolean
   readonly source: 'mdm' | 'app-config' | 'defaults'
 }
 
@@ -217,6 +219,8 @@ export function parseAndroidManagedConfig(
       readString(rec, 'scannerPreset'),
       fallback.scannerPreset ?? 'keyboard-wedge',
     ),
+    allowUnqualifiedWrites:
+      readBoolean(rec, 'allowUnqualifiedWrites') ?? fallback.allowUnqualifiedWrites ?? false,
     source: resolveManagedSource(Object.keys(rec).length > 0, fallback.source),
     ...extractOptionalManagedFields(rec, fallback, options),
   }

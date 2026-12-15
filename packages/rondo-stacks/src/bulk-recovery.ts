@@ -104,6 +104,11 @@ export interface StackRuntimeEnv {
    */
   readonly mutationDurability?: StackMutationDurabilityPolicy | undefined
   /**
+   * Optional host-specific operator explanation used when `DurabilityPolicyError` blocks a
+   * mutation before dispatch. Falls back to the durable-effects error message when omitted.
+   */
+  readonly durabilityPolicyMessage?: string | undefined
+  /**
    * Optional host-provided target identity (e.g., Ignition connection profile or AIS endpoint)
    * bound into `SessionExecutionEnvelope` so profile switches with matching user/env never collide.
    */

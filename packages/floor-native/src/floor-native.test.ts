@@ -271,8 +271,8 @@ describe('@tamesystems/floor-native ZPL printer adapters', () => {
     expect(resolveNativeLabelPrinterModule({ sendZplTcp: vi.fn() })).toBeUndefined()
 
     const nativeMod: NativeLabelPrinterModule = {
-      sendZplTcp: vi.fn().mockResolvedValue(true),
-      sendZplBluetooth: vi.fn().mockResolvedValue(true),
+      sendZplTcp: vi.fn().mockResolvedValue({ sent: true, acknowledged: false }),
+      sendZplBluetooth: vi.fn().mockResolvedValue({ sent: true, acknowledged: false }),
       listPairedBluetoothPrinters: vi.fn().mockResolvedValue([
         { name: 'ZQ521', address: 'AA:BB:CC:DD:EE:FF' },
         { name: 'Invalid', address: '   ' },
@@ -286,8 +286,8 @@ describe('@tamesystems/floor-native ZPL printer adapters', () => {
   })
 
   it('dispatches TCP and Bluetooth ZPL jobs and records jobs in the mock printer driver', async () => {
-    const sendZplTcp = vi.fn().mockResolvedValue(true)
-    const sendZplBluetooth = vi.fn().mockResolvedValue(true)
+    const sendZplTcp = vi.fn().mockResolvedValue({ sent: true, acknowledged: false })
+    const sendZplBluetooth = vi.fn().mockResolvedValue({ sent: true, acknowledged: false })
     const nativeModule: NativeLabelPrinterModule = {
       sendZplTcp,
       sendZplBluetooth,
@@ -298,14 +298,18 @@ describe('@tamesystems/floor-native ZPL printer adapters', () => {
       () => ({ transport: 'tcp', host: '192.168.10.55', port: 9100 }),
       { nativeModule, timeoutMs: 2500 },
     )
-    await tcpDriver.printZpl({ label: 'Pallet', zpl: DEFAULT_TEST_LABEL_ZPL, copies: 1 })
+    expect(
+      await tcpDriver.printZpl({ label: 'Pallet', zpl: DEFAULT_TEST_LABEL_ZPL, copies: 1 }),
+    ).toEqual({ acknowledged: false })
     expect(sendZplTcp).toHaveBeenCalledWith('192.168.10.55', 9100, DEFAULT_TEST_LABEL_ZPL, 2500)
 
     const btDriver = createNativeLabelPrinterDriver(
       () => ({ transport: 'bluetooth', bluetoothAddress: 'AA:BB:CC:DD:EE:FF' }),
       { getNativeModule: () => nativeModule },
     )
-    await btDriver.printZpl({ label: 'Bin', zpl: '^XA^XZ', copies: 2 })
+    expect(await btDriver.printZpl({ label: 'Bin', zpl: '^XA^XZ', copies: 2 })).toEqual({
+      acknowledged: false,
+    })
     expect(sendZplBluetooth).toHaveBeenCalledWith('AA:BB:CC:DD:EE:FF', '^XA^XZ')
 
     const unconfigured = createNativeLabelPrinterDriver(() => undefined, { nativeModule })
@@ -323,11 +327,55 @@ describe('@tamesystems/floor-native ZPL printer adapters', () => {
 
     const onPrint = vi.fn()
     const mockPrinter = createMockLabelPrinterDriver({ onPrint })
-    await mockPrinter.printZpl({ label: 'Preview', zpl: '^XA^FDHELLO^FS^XZ', copies: 1 })
+    expect(
+      await mockPrinter.printZpl({ label: 'Preview', zpl: '^XA^FDHELLO^FS^XZ', copies: 1 }),
+    ).toEqual({ acknowledged: false })
     expect(mockPrinter.jobs).toHaveLength(1)
     expect(onPrint).toHaveBeenCalledTimes(1)
     mockPrinter.clear()
     expect(mockPrinter.jobs).toHaveLength(0)
+
+    const acknowledgedPrinter = createMockLabelPrinterDriver({ acknowledged: true })
+    expect(
+      await acknowledgedPrinter.printZpl({
+        label: 'Preview',
+        zpl: '^XA^FDHELLO^FS^XZ',
+        copies: 1,
+      }),
+    ).toEqual({ acknowledged: true })
+  })
+
+  it('maps native send receipts to acknowledgement and rejects a job the bridge did not send', async () => {
+    const makeDriver = (result: { readonly sent: boolean; readonly acknowledged: boolean }) =>
+      createNativeLabelPrinterDriver(() => ({ transport: 'tcp', host: '192.168.10.55' }), {
+        nativeModule: {
+          sendZplTcp: vi.fn().mockResolvedValue(result),
+          sendZplBluetooth: vi.fn().mockResolvedValue(result),
+          listPairedBluetoothPrinters: vi.fn().mockResolvedValue([]),
+        },
+      })
+
+    expect(
+      await makeDriver({ sent: true, acknowledged: false }).printZpl({
+        label: 'Pallet',
+        zpl: '^XA^XZ',
+        copies: 1,
+      }),
+    ).toEqual({ acknowledged: false })
+    expect(
+      await makeDriver({ sent: true, acknowledged: true }).printZpl({
+        label: 'Pallet',
+        zpl: '^XA^XZ',
+        copies: 1,
+      }),
+    ).toEqual({ acknowledged: true })
+    await expect(
+      makeDriver({ sent: false, acknowledged: false }).printZpl({
+        label: 'Pallet',
+        zpl: '^XA^XZ',
+        copies: 1,
+      }),
+    ).rejects.toThrow(/not sent/i)
   })
 })
 

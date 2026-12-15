@@ -1,7 +1,12 @@
 // ZPL thermal printer driver adapters (TCP :9100, Bluetooth SPP, and in-memory mock)
 // implementing @tamesystems/floor-io/zpl's LabelPrinterDriver port.
 
-import type { LabelPrinterDriver, LabelPrintRequest } from '@tamesystems/floor-io/zpl'
+import {
+  LabelPrintNotSentError,
+  type LabelPrinterDriver,
+  type LabelPrintReceipt,
+  type LabelPrintRequest,
+} from '@tamesystems/floor-io/zpl'
 
 /**
  * Supported native thermal label printer transports.
@@ -31,12 +36,28 @@ export interface PairedBluetoothPrinter {
 }
 
 /**
+ * Reply from a native label printer bridge after transmitting ZPL. `sent: false` fails the print;
+ * `acknowledged: true` is reserved for a real printer acknowledgement (for example a Zebra
+ * host-status reply).
+ * @alpha
+ */
+export interface NativeLabelPrinterSendResult {
+  readonly sent: boolean
+  readonly acknowledged: boolean
+}
+
+/**
  * Native React Native module interface for transmitting raw ZPL over TCP or Bluetooth SPP.
  * @alpha
  */
 export interface NativeLabelPrinterModule {
-  sendZplTcp(host: string, port: number, zpl: string, timeoutMs: number): Promise<boolean>
-  sendZplBluetooth(macAddress: string, zpl: string): Promise<boolean>
+  sendZplTcp(
+    host: string,
+    port: number,
+    zpl: string,
+    timeoutMs: number,
+  ): Promise<NativeLabelPrinterSendResult>
+  sendZplBluetooth(macAddress: string, zpl: string): Promise<NativeLabelPrinterSendResult>
   listPairedBluetoothPrinters(): Promise<readonly PairedBluetoothPrinter[]>
 }
 
@@ -67,6 +88,8 @@ export interface MockLabelPrinterDriver extends LabelPrinterDriver {
  */
 export interface MockLabelPrinterDriverOptions {
   readonly onPrint?: ((request: LabelPrintRequest) => void | Promise<void>) | undefined
+  /** When true, the mock reports a printer acknowledgement. Defaults to transport-only. */
+  readonly acknowledged?: boolean | undefined
 }
 
 /**
@@ -202,17 +225,25 @@ async function dispatchZplJob(
   settings: LabelPrinterSettings,
   zpl: string,
   timeoutMs: number,
-): Promise<void> {
+): Promise<NativeLabelPrinterSendResult> {
   if (settings.transport === 'tcp') {
-    await mod.sendZplTcp(
+    return await mod.sendZplTcp(
       settings.host?.trim() ?? '',
       settings.port ?? DEFAULT_ZPL_TCP_PORT,
       zpl,
       timeoutMs,
     )
-    return
   }
-  await mod.sendZplBluetooth(settings.bluetoothAddress?.trim() ?? '', zpl)
+  return await mod.sendZplBluetooth(settings.bluetoothAddress?.trim() ?? '', zpl)
+}
+
+function receiptFromNativeResult(result: NativeLabelPrinterSendResult): LabelPrintReceipt {
+  if (!result.sent) {
+    throw new LabelPrintNotSentError(
+      'Label print failed: the printer bridge reported the job was not sent.',
+    )
+  }
+  return { acknowledged: result.acknowledged }
 }
 
 /**
@@ -230,7 +261,7 @@ export function createNativeLabelPrinterDriver(
     options?.unavailableModuleMessage ?? DEFAULT_UNAVAILABLE_MODULE_MESSAGE
 
   return {
-    async printZpl(request: LabelPrintRequest): Promise<void> {
+    async printZpl(request: LabelPrintRequest): Promise<LabelPrintReceipt> {
       const settings = getSettings()
       if (settings === undefined) {
         throw new Error(unconfiguredMessage)
@@ -243,7 +274,8 @@ export function createNativeLabelPrinterDriver(
       if (mod === undefined) {
         throw new Error(unavailableModuleMessage)
       }
-      await dispatchZplJob(mod, settings, request.zpl, timeoutMs)
+      const result = await dispatchZplJob(mod, settings, request.zpl, timeoutMs)
+      return receiptFromNativeResult(result)
     },
   }
 }
@@ -263,11 +295,12 @@ export function createMockLabelPrinterDriver(
     clear(): void {
       recorded.length = 0
     },
-    async printZpl(request: LabelPrintRequest): Promise<void> {
+    async printZpl(request: LabelPrintRequest): Promise<LabelPrintReceipt> {
       recorded.push(request)
       if (options?.onPrint !== undefined) {
         await options.onPrint(request)
       }
+      return { acknowledged: options?.acknowledged === true }
     },
   }
 }

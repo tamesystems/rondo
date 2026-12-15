@@ -80,6 +80,12 @@ export function buildAndroidAppRestrictionsXml(): string {
     android:key="catalogRolesOrchestration"
     android:title="Mode A Catalog User Roles Orchestration"
     android:restrictionType="string" />
+  <restriction
+    android:key="allowUnqualifiedWrites"
+    android:title="Allow Unqualified Writes"
+    android:description="Enables write effects while device journal storage is not qualified. Leave false (read-only) until device storage is qualified."
+    android:restrictionType="bool"
+    android:defaultValue="false" />
 </restrictions>
 `
 }
@@ -355,7 +361,11 @@ class E1LabelPrinterModule(
             out.flush()
           }
         }
-        promise.resolve(true)
+        // Raw TCP :9100 flush is transport handoff only; no printer acknowledgement was read.
+        promise.resolve(Arguments.createMap().apply {
+          putBoolean("sent", true)
+          putBoolean("acknowledged", false)
+        })
       } catch (err: Exception) {
         promise.reject("ZPL_TCP_ERROR", err.message ?: "TCP label print failed.", err)
       }
@@ -385,7 +395,11 @@ class E1LabelPrinterModule(
             out.flush()
           }
         }
-        promise.resolve(true)
+        // Bluetooth SPP flush is transport handoff only; no printer acknowledgement was read.
+        promise.resolve(Arguments.createMap().apply {
+          putBoolean("sent", true)
+          putBoolean("acknowledged", false)
+        })
       } catch (err: SecurityException) {
         promise.reject("ZPL_BT_PERMISSION", "Bluetooth permission is required to print labels.", err)
       } catch (err: Exception) {

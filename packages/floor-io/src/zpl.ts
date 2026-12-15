@@ -18,11 +18,56 @@ export interface LabelPrintRequest {
 }
 
 /**
+ * Outcome reported by a `LabelPrinterDriver` after handing a label job to the printer.
+ * `acknowledged` is true only when the printer itself confirmed the job; a transport-only
+ * socket flush must resolve with `{ acknowledged: false }`.
+ * @public
+ */
+export interface LabelPrintReceipt {
+  readonly acknowledged: boolean
+  readonly detail?: string | undefined
+}
+
+const LABEL_PRINT_NOT_SENT_ERROR_BRAND = Symbol.for('@tamesystems/floor-io/LabelPrintNotSentError')
+
+/**
+ * Thrown by a `LabelPrinterDriver` when a label job definitively failed before reaching the
+ * printer (for example a native bridge reported `sent: false`).
+ * @public
+ */
+export class LabelPrintNotSentError extends Error {
+  readonly dispatch = 'not-sent' as const
+
+  constructor(message: string = 'Label print failed before reaching the printer.') {
+    super(message)
+    this.name = 'LabelPrintNotSentError'
+    Object.defineProperty(this, LABEL_PRINT_NOT_SENT_ERROR_BRAND, {
+      value: true,
+      enumerable: false,
+      configurable: false,
+      writable: false,
+    })
+  }
+}
+
+/**
+ * Cross-copy safe type guard for `LabelPrintNotSentError`.
+ * @public
+ */
+export function isLabelPrintNotSentError(value: unknown): value is LabelPrintNotSentError {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    (value as Readonly<Record<symbol, unknown>>)[LABEL_PRINT_NOT_SENT_ERROR_BRAND] === true
+  )
+}
+
+/**
  * Pluggable Zebra ZPL printer port (Bluetooth, TCP raw 9100, or USB).
  * @public
  */
 export interface LabelPrinterDriver {
-  readonly printZpl: (request: LabelPrintRequest) => Promise<void>
+  readonly printZpl: (request: LabelPrintRequest) => Promise<LabelPrintReceipt>
 }
 
 /**

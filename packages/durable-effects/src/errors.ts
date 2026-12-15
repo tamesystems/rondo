@@ -125,7 +125,7 @@ export class DurabilityPolicyError extends Error {
   readonly scopeKey: string | undefined
 
   constructor(
-    message: string = 'Refusing to dispatch mutation on best-effort storage without allowBestEffortMutations: true.',
+    message: string = 'Refusing mutation on best-effort storage: best-effort mutations are not enabled.',
     options?: DurabilityPolicyErrorOptions,
   ) {
     super(message)

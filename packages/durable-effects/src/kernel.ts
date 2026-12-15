@@ -305,7 +305,7 @@ function assertDurabilityPolicy(
 ): void {
   if (store.durability !== 'strict' && allowBestEffortMutations !== true) {
     throw new DurabilityPolicyError(
-      `Refusing mutation on scope "${scopeKey}": store durability is "${store.durability}". Pass allowBestEffortMutations: true to opt in explicitly.`,
+      `Refusing mutation on scope "${scopeKey}": store durability is "${store.durability}"; best-effort mutations are not enabled.`,
       { durability: store.durability, scopeKey },
     )
   }

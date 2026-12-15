@@ -240,7 +240,10 @@ function buildFallbackUnknownCheckpoint(
   }
 }
 
-function classifyPreClaimError(caught: unknown): {
+function classifyPreClaimError(
+  caught: unknown,
+  env: StackRuntimeEnv,
+): {
   readonly outcome: 'blocked'
   readonly error: unknown
   readonly message: string
@@ -250,7 +253,11 @@ function classifyPreClaimError(caught: unknown): {
     caught instanceof AttemptConflictError ||
     caught instanceof DurabilityPolicyError
   ) {
-    return { outcome: 'blocked', error: caught, message: caught.message }
+    const message =
+      caught instanceof DurabilityPolicyError
+        ? (env.durabilityPolicyMessage ?? caught.message)
+        : caught.message
+    return { outcome: 'blocked', error: caught, message }
   }
   const message = caught instanceof Error ? caught.message : String(caught)
   return { outcome: 'blocked', error: caught, message }
@@ -350,6 +357,6 @@ export async function dispatchPreparedMutation<T>(
       capturedValue,
     })
   } catch (caught: unknown) {
-    return classifyPreClaimError(caught)
+    return classifyPreClaimError(caught, env)
   }
 }

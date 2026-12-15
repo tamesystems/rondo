@@ -1,8 +1,11 @@
 import {
   clampLabelCopies,
+  isLabelPrintNotSentError,
+  LabelPrintNotSentError,
   renderZplLabel as renderFloorZplLabel,
   sanitizeZplValue,
   type LabelPrinterDriver,
+  type LabelPrintReceipt,
   type LabelPrintRequest,
 } from '@tamesystems/floor-io/zpl'
 
@@ -12,7 +15,15 @@ import { readPath, type EvalContext } from './eval.ts'
 // (Bluetooth / TCP raw socket 9100 via pluggable `LabelPrinterDriver`).
 // Pure ZPL sanitization, copy clamping, and template rendering live in `@tamesystems/floor-io/zpl`.
 
-export { clampLabelCopies, sanitizeZplValue, type LabelPrinterDriver, type LabelPrintRequest }
+export {
+  clampLabelCopies,
+  isLabelPrintNotSentError,
+  LabelPrintNotSentError,
+  sanitizeZplValue,
+  type LabelPrinterDriver,
+  type LabelPrintReceipt,
+  type LabelPrintRequest,
+}
 
 function resolveZplToken(token: string, ctx: EvalContext): unknown {
   if (token.startsWith('state.')) {

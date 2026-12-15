@@ -230,19 +230,23 @@ export function createAndroidStackRuntimeEnv(
   db: SqliteDatabaseAdapter,
   options?: {
     readonly ownerId?: string | undefined
+    /** Explicit administrator opt-in enabling writes on unqualified Expo SQLite storage. */
+    readonly allowUnqualifiedWrites?: boolean | undefined
   },
 ): StackRuntimeEnv {
   const storage = createSqliteStackStorage(db)
   const locks = createInProcessLockManager()
-  // Keep `'best-effort'` tier on Expo SQLite until physical Zebra/Honeywell device matrix passes.
+  // Expo SQLite remains `'best-effort'` until the physical Zebra/Honeywell device matrix passes.
   const journalStore = createExpoSqliteJournalStore(db)
   return {
     ownerId: options?.ownerId ?? createFallbackOwnerId(),
     storage: () => storage,
     locks: () => locks,
     journalStore,
-    // Explicit best-effort opt-in for Expo SQLite (WAL+FULL) until physical device matrix sign-off.
-    mutationDurability: 'accept-best-effort',
+    // Read-only (strict) by default; only an explicit administrator deployment opt-in enables writes.
+    mutationDurability: options?.allowUnqualifiedWrites === true ? 'accept-best-effort' : 'strict',
+    durabilityPolicyMessage:
+      'Write blocked: device journal storage is not qualified for durable writes. An administrator must enable unqualified writes for this deployment or restore qualified storage.',
     now: () => Date.now(),
     setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
     clearTimeout: (handle) => globalThis.clearTimeout(handle),
@@ -250,11 +254,14 @@ export function createAndroidStackRuntimeEnv(
 }
 
 /** Opens the default Android `expo-sqlite` database and wraps it as a `StackRuntimeEnv`. */
-export async function openDefaultAndroidStackRuntimeEnv(): Promise<StackRuntimeEnv> {
+export async function openDefaultAndroidStackRuntimeEnv(options?: {
+  readonly allowUnqualifiedWrites?: boolean | undefined
+}): Promise<StackRuntimeEnv> {
   const sqlite = await import('expo-sqlite')
   const cryptoMod = await import('expo-crypto')
   const db = await sqlite.openDatabaseAsync('e1-player-work.db')
   return createAndroidStackRuntimeEnv(db, {
     ownerId: cryptoMod.randomUUID(),
+    allowUnqualifiedWrites: options?.allowUnqualifiedWrites,
   })
 }

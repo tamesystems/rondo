@@ -78,7 +78,8 @@ class E1LabelPrinter: NSObject {
       settled = true
       connection.cancel()
       if ok {
-        resolve(true)
+        // Network send completion is transport handoff only; no printer acknowledgement was read.
+        resolve(["sent": true, "acknowledged": false])
       } else {
         reject("PRINTER_TCP_ERROR", msg ?? "Failed to send ZPL over TCP.", err)
       }
@@ -149,7 +150,8 @@ class E1LabelPrinter: NSObject {
       return output.write(ptr, maxLength: payload.count)
     }
     if written > 0 {
-      resolve(true)
+      // Bluetooth stream write is transport handoff only; no printer acknowledgement was read.
+      resolve(["sent": true, "acknowledged": false])
     } else {
       reject("PRINTER_BT_WRITE", "Failed to write ZPL bytes to Bluetooth printer.", nil)
     }

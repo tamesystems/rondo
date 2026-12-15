@@ -18,7 +18,11 @@ export type {
   ScaleWeightReading,
   ScaleWeightUnit,
 } from '@tamesystems/floor-io/scale'
-export type { LabelPrinterDriver, LabelPrintRequest } from '@tamesystems/floor-io/zpl'
+export type {
+  LabelPrinterDriver,
+  LabelPrintReceipt,
+  LabelPrintRequest,
+} from '@tamesystems/floor-io/zpl'
 
 export {
   computeBoundedPhotoResize,
@@ -60,6 +64,7 @@ export type {
   MockLabelPrinterDriverOptions,
   NativeLabelPrinterDriverOptions,
   NativeLabelPrinterModule,
+  NativeLabelPrinterSendResult,
   PairedBluetoothPrinter,
 } from './printer.ts'
 

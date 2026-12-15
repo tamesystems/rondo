@@ -122,7 +122,7 @@ export const INDUSTRIAL_BARCODE_TYPES: readonly ["code128", "code39", "code93", 
 // @public
 export interface LabelPrinterDriver {
     // (undocumented)
-    readonly printZpl: (request: LabelPrintRequest) => Promise<void>;
+    readonly printZpl: (request: LabelPrintRequest) => Promise<LabelPrintReceipt>;
 }
 
 // @alpha
@@ -141,6 +141,14 @@ export interface LabelPrinterSettings {
 
 // @alpha
 export type LabelPrinterTransport = "tcp" | "bluetooth";
+
+// @public
+export interface LabelPrintReceipt {
+    // (undocumented)
+    readonly acknowledged: boolean;
+    // (undocumented)
+    readonly detail?: string | undefined;
+}
 
 // @public
 export interface LabelPrintRequest {
@@ -167,6 +175,7 @@ export interface MockLabelPrinterDriver extends LabelPrinterDriver {
 
 // @alpha
 export interface MockLabelPrinterDriverOptions {
+    readonly acknowledged?: boolean | undefined;
     // (undocumented)
     readonly onPrint?: ((request: LabelPrintRequest) => void | Promise<void>) | undefined;
 }
@@ -202,9 +211,17 @@ export interface NativeLabelPrinterModule {
     // (undocumented)
     listPairedBluetoothPrinters(): Promise<readonly PairedBluetoothPrinter[]>;
     // (undocumented)
-    sendZplBluetooth(macAddress: string, zpl: string): Promise<boolean>;
+    sendZplBluetooth(macAddress: string, zpl: string): Promise<NativeLabelPrinterSendResult>;
     // (undocumented)
-    sendZplTcp(host: string, port: number, zpl: string, timeoutMs: number): Promise<boolean>;
+    sendZplTcp(host: string, port: number, zpl: string, timeoutMs: number): Promise<NativeLabelPrinterSendResult>;
+}
+
+// @alpha
+export interface NativeLabelPrinterSendResult {
+    // (undocumented)
+    readonly acknowledged: boolean;
+    // (undocumented)
+    readonly sent: boolean;
 }
 
 // @alpha

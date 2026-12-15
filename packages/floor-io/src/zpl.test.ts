@@ -6,6 +6,7 @@ import {
   renderZplLabel,
   sanitizeZplValue,
   type LabelPrinterDriver,
+  type LabelPrintReceipt,
   type LabelPrintRequest,
 } from './zpl.ts'
 
@@ -42,7 +43,20 @@ describe('Zebra ZPL rendering and sanitization', () => {
     const zpl = renderZplLabel('^XA^PQ2^FD{{code}}^FS^XZ', { code: 'A1' }, 5)
     expect(zpl).toBe('^XA^PQ2^FDA1^FS^XZ')
     expectTypeOf<LabelPrinterDriver['printZpl']>().toEqualTypeOf<
-      (request: LabelPrintRequest) => Promise<void>
+      (request: LabelPrintRequest) => Promise<LabelPrintReceipt>
     >()
+  })
+
+  it('requires printZpl drivers to resolve a LabelPrintReceipt', () => {
+    const acknowledged: LabelPrinterDriver = {
+      printZpl: async () => ({ acknowledged: true }),
+    }
+    expect(acknowledged).toBeDefined()
+
+    const returnedVoid: LabelPrinterDriver = {
+      // @ts-expect-error printZpl must resolve a LabelPrintReceipt, not void
+      printZpl: async () => {},
+    }
+    expect(returnedVoid).toBeDefined()
   })
 })

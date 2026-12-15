@@ -423,6 +423,7 @@ export {
   clampLabelCopies,
   renderZplLabel,
   sanitizeZplValue,
+  type LabelPrintReceipt,
   type LabelPrintRequest,
   type LabelPrinterDriver,
 } from './label-print.ts'

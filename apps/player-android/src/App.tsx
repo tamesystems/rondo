@@ -423,6 +423,20 @@ function renderLauncherHeaderActions(options: {
   )
 }
 
+function renderUnqualifiedWritesNotice(enabled: boolean): ReactNode {
+  if (!enabled) {
+    return null
+  }
+  return (
+    <Notice
+      message="Device storage is not qualified for durable writes. An administrator enabled unqualified writes for this deployment."
+      testID="unqualified-writes-notice"
+      title="Unqualified writes enabled"
+      tone="warning"
+    />
+  )
+}
+
 function LauncherScreen({
   enterpriseOne,
   stacks,
@@ -433,6 +447,8 @@ function LauncherScreen({
   printerSummary,
   alertCount,
   themeMode,
+  demoMode,
+  allowUnqualifiedWrites,
   onCycleTheme,
   onOpenAlerts,
   onOpenDiagnostics,
@@ -451,6 +467,8 @@ function LauncherScreen({
   readonly printerSummary: string
   readonly alertCount: number
   readonly themeMode: NativeThemeMode
+  readonly demoMode: boolean
+  readonly allowUnqualifiedWrites: boolean
   readonly onCycleTheme: () => void
   readonly onOpenAlerts: () => void
   readonly onOpenDiagnostics: () => void
@@ -503,6 +521,15 @@ function LauncherScreen({
       testID="android-player-launcher"
       title="Rondo Player"
     >
+      {demoMode ? (
+        <Notice
+          message="Demo stacks run locally with simulated data and never connect to JD Edwards."
+          testID="demo-mode-notice"
+          title="Offline Demo Mode"
+          tone="info"
+        />
+      ) : null}
+      {renderUnqualifiedWritesNotice(allowUnqualifiedWrites)}
       {warning ? <Notice message={warning} title="Catalog note" tone="warning" /> : null}
       <NativeTextField
         label="Search Apps"
@@ -571,6 +598,8 @@ interface PlayerScreenParams {
   readonly printerSummary: string
   readonly alertCount: number
   readonly themeMode: NativeThemeMode
+  readonly demoMode: boolean
+  readonly allowUnqualifiedWrites: boolean
   readonly onCycleTheme: () => void
   readonly onOperatorActivity: () => void
   readonly onOpenAlerts: () => void
@@ -623,34 +652,47 @@ function renderPlayerScreen(params: PlayerScreenParams): ReactNode {
   if (params.activeStack !== undefined) {
     const capture = params.photoDriver
     return (
-      <NativeStackRenderer
-        enterpriseOne={params.enterpriseOne}
-        isOnline={params.isOnline}
-        onBack={params.onCloseStack}
-        onCaptureLocation={params.onCaptureLocation}
-        onCapturePhoto={capture ? () => capture.capturePhoto() : undefined}
-        onImportSpreadsheet={async () => {
-          const picked = await params.onImportSpreadsheet()
-          return picked?.rows
-        }}
-        onRequestCameraScan={params.onRequestCameraScan}
-        onSharePdf={params.onSharePdf}
-        onStateChange={params.onOperatorActivity}
-        onSwitchBranchPlant={params.onSwitchBranchPlant}
-        operatingContext={params.operatingContext}
-        runtimeEnv={params.runtimeEnv}
-        scanner={{
-          scannerMode: params.scanner.scannerMode,
-          onExternalScan: (listener) => params.scanner.subscribe((evt) => listener(evt.barcode)),
-          onHardwareKey: subscribeHardwareKeys,
-        }}
-        spec={params.activeStack}
-      />
+      <View style={styles.stackScreen}>
+        {params.demoMode ? (
+          <Notice
+            message="Demo stacks run locally with simulated data and never connect to JD Edwards."
+            testID="demo-mode-notice"
+            title="Offline Demo Mode"
+            tone="info"
+          />
+        ) : null}
+        {renderUnqualifiedWritesNotice(params.allowUnqualifiedWrites)}
+        <NativeStackRenderer
+          enterpriseOne={params.enterpriseOne}
+          isOnline={params.isOnline}
+          onBack={params.onCloseStack}
+          onCaptureLocation={params.onCaptureLocation}
+          onCapturePhoto={capture ? () => capture.capturePhoto() : undefined}
+          onImportSpreadsheet={async () => {
+            const picked = await params.onImportSpreadsheet()
+            return picked?.rows
+          }}
+          onRequestCameraScan={params.onRequestCameraScan}
+          onSharePdf={params.onSharePdf}
+          onStateChange={params.onOperatorActivity}
+          onSwitchBranchPlant={params.onSwitchBranchPlant}
+          operatingContext={params.operatingContext}
+          runtimeEnv={params.runtimeEnv}
+          scanner={{
+            scannerMode: params.scanner.scannerMode,
+            onExternalScan: (listener) => params.scanner.subscribe((evt) => listener(evt.barcode)),
+            onHardwareKey: subscribeHardwareKeys,
+          }}
+          spec={params.activeStack}
+        />
+      </View>
     )
   }
   return (
     <LauncherScreen
       alertCount={params.alertCount}
+      allowUnqualifiedWrites={params.allowUnqualifiedWrites}
+      demoMode={params.demoMode}
       enterpriseOne={params.enterpriseOne}
       loading={params.catalogLoading}
       onOpenAlerts={params.onOpenAlerts}
@@ -939,12 +981,11 @@ function useCatalogState(
   const [catalogWarning, setCatalogWarning] = useState<string | undefined>(undefined)
   const [catalogLoading, setCatalogLoading] = useState(false)
 
-  const refreshCatalog = async (e1: EnterpriseOne, fallback?: readonly StackSpec[]) => {
+  const refreshCatalog = async (e1: EnterpriseOne) => {
     setCatalogLoading(true)
     try {
       const result = await loadAndroidJdeCatalog(e1, {
         config: catalogConfig,
-        fallbackSpecs: fallback ?? createDemoAndroidStacks(),
         deviceId,
       })
       setStacks(result.stacks)
@@ -1083,6 +1124,7 @@ function useAndroidPlayerController(props: AndroidPlayerAppProps) {
     props.initialEnterpriseOne,
   )
   const [activeStack, setActiveStack] = useState<StackSpec | undefined>(undefined)
+  const [demoMode, setDemoMode] = useState(false)
   const lifecycle = useAndroidHostLifecycle({
     enterpriseOne: rawEnterpriseOne,
     catalogConfig: config.catalogConfig ?? props.catalogConfig,
@@ -1115,6 +1157,7 @@ function useAndroidPlayerController(props: AndroidPlayerAppProps) {
     onSessionExpired: lifecycle.handleSessionExpired,
     onSessionLoaded: async (e1, stored) => {
       setStoredSession(stored)
+      setDemoMode(false)
       setRawEnterpriseOne(e1)
       await catalog.refreshCatalog(e1)
     },
@@ -1133,6 +1176,7 @@ function useAndroidPlayerController(props: AndroidPlayerAppProps) {
     try {
       const signedIn = await task()
       setStoredSession(signedIn.session)
+      setDemoMode(false)
       setRawEnterpriseOne(signedIn.enterpriseOne)
       lifecycle.setReauthReason(undefined)
       await catalog.refreshCatalog(signedIn.enterpriseOne)
@@ -1156,6 +1200,7 @@ function useAndroidPlayerController(props: AndroidPlayerAppProps) {
   const handleSignOut = () => {
     lifecycle.resetLifecycle()
     setActiveStack(undefined)
+    setDemoMode(false)
     setRawEnterpriseOne(undefined)
     setStoredSession(undefined)
     catalog.setStacks([])
@@ -1165,12 +1210,21 @@ function useAndroidPlayerController(props: AndroidPlayerAppProps) {
   const handleLaunchDemo = () => {
     setAuthError(undefined)
     setStoredSession(undefined)
+    setDemoMode(true)
     setRawEnterpriseOne(createDemoAndroidEnterpriseOne())
     catalog.setStacks(createDemoAndroidStacks())
     catalog.setSkippedCount(0)
-    catalog.setCatalogWarning(
-      'Offline Demo Mode active. Transactions run locally without connecting to JDE.',
-    )
+    catalog.setCatalogWarning(undefined)
+  }
+
+  const refreshCatalog = async (e1: EnterpriseOne) => {
+    if (demoMode) {
+      catalog.setStacks(createDemoAndroidStacks())
+      catalog.setSkippedCount(0)
+      catalog.setCatalogWarning(undefined)
+      return
+    }
+    await catalog.refreshCatalog(e1)
   }
 
   return {
@@ -1192,7 +1246,8 @@ function useAndroidPlayerController(props: AndroidPlayerAppProps) {
     activeStack,
     setActiveStack,
     openAuthorizedStack,
-    refreshCatalog: catalog.refreshCatalog,
+    demoMode,
+    refreshCatalog,
     runAuthFlow,
     handleSignOut,
     handleLaunchDemo,
@@ -1233,8 +1288,15 @@ function useAndroidPrinterRuntime(options: {
   readonly providedLabelPrinter: LabelPrinterDriver | undefined
   readonly nativePrinterModule: NativeLabelPrinterModule | undefined
   readonly secureStore: SecureKeyValueStore | undefined
+  readonly allowUnqualifiedWrites: boolean
 }) {
-  const { providedRuntimeEnv, providedLabelPrinter, nativePrinterModule, secureStore } = options
+  const {
+    providedRuntimeEnv,
+    providedLabelPrinter,
+    nativePrinterModule,
+    secureStore,
+    allowUnqualifiedWrites,
+  } = options
   const [printerSettings, setPrinterSettings] = useState<LabelPrinterSettings | undefined>(
     undefined,
   )
@@ -1268,7 +1330,7 @@ function useAndroidPrinterRuntime(options: {
       return undefined
     }
     let cancelled = false
-    void openDefaultAndroidStackRuntimeEnv()
+    void openDefaultAndroidStackRuntimeEnv({ allowUnqualifiedWrites })
       .then((env) => {
         if (!cancelled) {
           setDefaultEnv(env)
@@ -1278,7 +1340,7 @@ function useAndroidPrinterRuntime(options: {
     return () => {
       cancelled = true
     }
-  }, [providedRuntimeEnv])
+  }, [allowUnqualifiedWrites, providedRuntimeEnv])
 
   const runtimeEnv = useMemo<StackRuntimeEnv>(() => {
     const base = providedRuntimeEnv ?? defaultEnv
@@ -1552,6 +1614,7 @@ export function AndroidPlayerApp(props: AndroidPlayerAppProps) {
     providedLabelPrinter: props.labelPrinter,
     nativePrinterModule: props.nativePrinterModule,
     secureStore: props.secureStore,
+    allowUnqualifiedWrites: ctrl.config.allowUnqualifiedWrites,
   })
   const [activityTick, setActivityTick] = useState(0)
   const [themeMode, setThemeMode] = useState<NativeThemeMode>('light')
@@ -1620,6 +1683,8 @@ export function AndroidPlayerApp(props: AndroidPlayerAppProps) {
           printerSummary: formatPrinterSummary(printer.printerSettings),
           alertCount: alerts.alertCount,
           themeMode,
+          demoMode: ctrl.demoMode,
+          allowUnqualifiedWrites: ctrl.config.allowUnqualifiedWrites,
           onCycleTheme: () => {
             recordOperatorActivity()
             setThemeMode((prev) => nextThemeMode(prev))
@@ -1689,6 +1754,9 @@ export function AndroidPlayerApp(props: AndroidPlayerAppProps) {
 
 const styles = StyleSheet.create({
   appRoot: {
+    flex: 1,
+  },
+  stackScreen: {
     flex: 1,
   },
   headerActions: {

@@ -260,12 +260,14 @@ async function fetchCatalogSpecsFromJde(
   return { specs, warnings }
 }
 
-/** Loads Mode A Stacks from JD Edwards Media Objects (`F00165`) and keeps Android-compatible apps. */
+/**
+ * Loads Mode A Stacks from JD Edwards Media Objects (`F00165`) and keeps Android-compatible apps.
+ * Never substitutes demo stacks: an empty or failed catalog yields zero apps on a live connection.
+ */
 export async function loadAndroidJdeCatalog(
   enterpriseOne: EnterpriseOne,
   options?: {
     readonly config?: StackCatalogConfig | undefined
-    readonly fallbackSpecs?: readonly StackSpec[] | undefined
     readonly deviceId?: string | undefined
     readonly verifyOptions?: VerifyStackEnvelopeOptions | undefined
   },
@@ -276,19 +278,15 @@ export async function loadAndroidJdeCatalog(
     config,
     options?.verifyOptions,
   )
-  const fromJde = loadedSpecs.length > 0
-  const { eligible, skippedCount } = filterAndroidCatalogStacks(
-    fromJde ? loadedSpecs : (options?.fallbackSpecs ?? []),
-    {
-      deviceId: options?.deviceId,
-      environment: enterpriseOne.user.environment,
-    },
-  )
+  const { eligible, skippedCount } = filterAndroidCatalogStacks(loadedSpecs, {
+    deviceId: options?.deviceId,
+    environment: enterpriseOne.user.environment,
+  })
   const warning = warnings.length > 0 ? warnings.join(' ') : undefined
   return {
     stacks: eligible,
     skippedCount,
-    source: fromJde ? 'jde' : 'demo',
+    source: 'jde',
     ...(warning !== undefined ? { warning } : {}),
   }
 }

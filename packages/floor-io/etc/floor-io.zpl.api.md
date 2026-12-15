@@ -8,9 +8,27 @@
 export function clampLabelCopies(raw: unknown): number;
 
 // @public
+export function isLabelPrintNotSentError(value: unknown): value is LabelPrintNotSentError;
+
+// @public
 export interface LabelPrinterDriver {
     // (undocumented)
-    readonly printZpl: (request: LabelPrintRequest) => Promise<void>;
+    readonly printZpl: (request: LabelPrintRequest) => Promise<LabelPrintReceipt>;
+}
+
+// @public
+export class LabelPrintNotSentError extends Error {
+    constructor(message?: string);
+    // (undocumented)
+    readonly dispatch: "not-sent";
+}
+
+// @public
+export interface LabelPrintReceipt {
+    // (undocumented)
+    readonly acknowledged: boolean;
+    // (undocumented)
+    readonly detail?: string | undefined;
 }
 
 // @public

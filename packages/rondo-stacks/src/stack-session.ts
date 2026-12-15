@@ -5225,30 +5225,41 @@ export class StackSession {
           executionEnvelope: envelope,
           now: startedAt,
         })
-        const dispatched = await dispatchPreparedMutation<{ readonly printed: true }>({
+        const dispatched = await dispatchPreparedMutation<{ readonly acknowledged: boolean }>({
           unit,
           env: this.#env,
           beforeSend: () => ticket.isCurrent(),
           send: async (attempt) => {
-            await executeIntent(attempt, { printer, expectedKind: 'print' })
-            return { printed: true }
+            const execution = await executeIntent(attempt, { printer, expectedKind: 'print' })
+            return {
+              acknowledged: execution.kind === 'print' && execution.receipt.acknowledged,
+            }
           },
-          classify: () => ({
+          classify: (value) => ({
             status: 'success',
-            message: `Sent ${copies} ${copyWord} to Zebra printer${endpoint ? ` (${endpoint})` : ''}.`,
+            message: value.acknowledged
+              ? `Sent ${copies} ${copyWord} to Zebra printer${endpoint ? ` (${endpoint})` : ''}.`
+              : `Sent ${copies} ${copyWord} to Zebra printer${endpoint ? ` (${endpoint})` : ''}. Printer acceptance is not confirmed.`,
           }),
         })
         if (!ticket.isCurrent()) {
           return false
         }
         if (dispatched.outcome === 'confirmed') {
+          const acknowledged = dispatched.value?.acknowledged === true
           ticket.commit(() => {
             this.#state = { ...this.#state, __lastRenderedZpl: zpl }
-            this.#notice = {
-              status: 'success',
-              headline: `Printed "${action.label}"`,
-              guidance: dispatched.message,
-            }
+            this.#notice = acknowledged
+              ? {
+                  status: 'success',
+                  headline: `Printed "${action.label}"`,
+                  guidance: dispatched.message,
+                }
+              : {
+                  status: 'unknown',
+                  headline: 'Sent to printer (not confirmed)',
+                  guidance: dispatched.message,
+                }
             this.#onChange()
           })
           return true

@@ -43,6 +43,7 @@ function createMemoryEnv(
     labelPrinter: {
       printZpl: async (req) => {
         printed.push(req)
+        return { acknowledged: false }
       },
     },
   }

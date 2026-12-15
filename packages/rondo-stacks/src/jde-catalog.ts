@@ -756,14 +756,20 @@ async function prepareCatalogRun(
   }
 }
 
-function mapCatalogThrownFailure(caught: unknown): PublishStackResult | undefined {
+function mapCatalogThrownFailure(
+  caught: unknown,
+  durabilityPolicyMessage: string | undefined,
+): PublishStackResult | undefined {
   if (caught instanceof AttemptConflictError) {
     return {
       status: 'failure',
       message: `Another catalog change for this Stack and environment is unresolved or in progress (${caught.message}). Check JD Edwards for uncertain work before retrying.`,
     }
   }
-  if (caught instanceof CheckpointWriteError || caught instanceof DurabilityPolicyError) {
+  if (caught instanceof DurabilityPolicyError) {
+    return { status: 'failure', message: durabilityPolicyMessage ?? caught.message }
+  }
+  if (caught instanceof CheckpointWriteError) {
     return { status: 'failure', message: caught.message }
   }
   return undefined
@@ -845,7 +851,7 @@ async function runDurableCatalogOrchestration(
     })
     return mapCatalogEffectResult(effect)
   } catch (caught: unknown) {
-    const mapped = mapCatalogThrownFailure(caught)
+    const mapped = mapCatalogThrownFailure(caught, options.env?.durabilityPolicyMessage)
     if (mapped !== undefined) {
       return mapped
     }

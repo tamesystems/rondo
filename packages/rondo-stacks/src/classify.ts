@@ -7,6 +7,7 @@ import {
   type JdeOperationEffect,
 } from '@tamesystems/jde-wire'
 import { isAisAuthError, RESPONSE_CHARS_MAX } from '@tamesystems/rondo-host'
+import { isLabelPrintNotSentError } from './label-print.ts'
 
 // Thin Rondo Stacks adapter over `@tamesystems/jde-wire` (the sole wire classification authority).
 // Wire policy always decides the outcome first; bounded raw-body serialization runs afterward
@@ -150,6 +151,9 @@ export function hasNotSentEvidence(error: unknown): boolean {
     return error.dispatch === 'not-sent'
   }
   if (isAisAuthError(error)) {
+    return error.dispatch === 'not-sent'
+  }
+  if (isLabelPrintNotSentError(error)) {
     return error.dispatch === 'not-sent'
   }
   return false

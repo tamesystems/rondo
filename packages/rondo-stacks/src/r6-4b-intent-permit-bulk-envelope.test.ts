@@ -151,7 +151,7 @@ describe('R6.4b: Intent-Bound Write Permit, Bulk Row Freeze & Unified ticket.env
       }
       return {}
     })
-    const printSpy = vi.fn(async () => undefined)
+    const printSpy = vi.fn(async () => ({ acknowledged: false }))
     const e1: EnterpriseOne = {
       user: { userId: 'OP1', environment: 'JDV920' },
       client: { invoke: invokeSpy, callAISService: serviceSpy },

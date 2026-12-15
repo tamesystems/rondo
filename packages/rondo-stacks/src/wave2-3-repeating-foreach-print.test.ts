@@ -197,6 +197,7 @@ describe('Wave 2.3: Repeating byte caps, bounded forEach with parent container I
             })
           }
           printedZpl.push(req.zpl)
+          return { acknowledged: true }
         },
       },
     }
