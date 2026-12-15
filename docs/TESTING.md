@@ -26,6 +26,12 @@ tests cover successful mounting, render/task failures, and a missing container. 
 check also builds with sentinel dev settings and rejects production assets containing those values.
 Both `pnpm run package` and `pnpm release` run the smoke check before saving a zip.
 
+## One effect gateway (R10.1)
+
+Every effect outside Rondo — JDE writes (orchestration, Form Service, Media Object, UBE), catalog publish and rollback, PLC tag writes, label prints, JAS host effects, Orchestrator Studio UDO writes, and Git provider PR writes — must be dispatched only through a gateway module that claims, dispatches, awaits acknowledgement and settles. Today the JDE and label-print gateway is `packages/rondo-stacks/src/durable-write-capability.ts` (`executeIntent`, reached only through a claimed `runDurableEffect` attempt).
+
+`scripts/effect-gateway.ts` AST-scans production source (`apps/**`, `packages/*/src/**`, excluding tests, `/testing` entry points and fixtures) for calls or references to effect transports and compares them with `docs/verifiability/effect-gateway-allowlist.json`; `scripts/effect-gateway.test.ts` runs this check in `pnpm test` and `verify`. Each allowlist entry names the file, transport symbol, enclosing-function locator, R9 backlog item (or `new`), and a one-line reason. Any unallowlisted call or reference fails, and any stale entry fails, so the allowlist can only shrink. To remove an entry, route that effect through a claiming/settling gateway, run `pnpm exec vp test run scripts/effect-gateway.test.ts`, and delete the now-stale entry from the JSON; never add a new bypass to the allowlist.
+
 Test at the lowest level that represents the risk. The classifier's rules live in `@tamesystems/jde-wire`
 and `packages/rondo-stacks/src/classify.property.test.ts`; app tests prove a verdict reaches the user, not each verdict again.
 
