@@ -194,6 +194,14 @@ Consensus structural rewrites prioritized ahead of Phase 4 expansion after compl
   - Deferred until a concrete gap: strict `CasKv` fast-sim fault decorators, nightly model-based and temporal tiers, and the full axis matrix.
 - [ ] **R9 (P0 — Guarantee Fix Backlog):** Fix the 28 violations listed in [`GUARANTEES.md`](GUARANTEES.md) §6, critical first, each test-first (a failing black-box or public-API reproduction lands with the fix). Progress is tracked by the checkboxes in that section.
 
+- [ ] **R10 (P0 — Defect-Class Guards: Fix the Class, Not the Instance):** Every defect class found in [`GUARANTEES.md`](GUARANTEES.md) §6 gets a mechanical guard so the whole class fails the build, not just the instance.
+  - [ ] **R10.1 — One effect gateway (M1, M2, M3, M5):** Every effect — JDE writes (orchestration, Form Service, Media Object, UBE), catalog publish/rollback, PLC tag writes, label prints — is dispatched only through a single gateway that claims, dispatches, awaits the performing system's acknowledgement, and settles (success only on positive acknowledgement; no reply = uncertain; uncertain blocks repeats). An AST architecture check forbids reaching any effect transport outside the gateway module. It ships as a ratchet: an explicit allowlist of today's bypasses, each linked to its R9 item, that may only shrink — any new bypass fails `verify` immediately.
+  - [ ] **R10.2 — Deny by default (M5):** Every effect-capable boundary that must not write (preview, simulation, Design, read-only and demo modes) uses an allowlist of reads, never a denylist of writes; an exhaustiveness test enumerates the effect-kind union in every such mode, so a new effect kind fails until it is handled everywhere.
+  - [ ] **R10.3 — No silent weakening (M2, M6):** Safety-critical ports and policies (journal store, durability policy, trust pins, environment classification) are required with no defaults; weaker modes exist only as explicit administrator settings and are shown on affected screens (enforced with R8 P1's `no-defaulted-port` lint and tests).
+  - [ ] **R10.4 — Truth from the destination (M1, M3, M7):** Journeys and package witnesses assert where the effect actually landed (World state, read-back), never only UI text; context/binding checks must compare independent sources (a check comparing a value with itself is a test failure).
+  - [ ] **R10.5 — Guarantee evidence map (M1–M9):** `docs/verifiability/guarantee-evidence.json` maps each guarantee to the checks that evidence it; `verify` fails if a guarantee has no evidence or references a missing check. The R8 confidence report reads this map.
+  - [ ] **R10.6 — Class-guard rule:** every defect fix names its class and adds or extends that class's guard (enforced in `AGENTS.md` and the PR template).
+
 ---
 
 ## Phase 4 — Expand Tier-0 Kernel Coverage (Retargeted by Audit #6: After R6.5b; Individual Promotions Aligned With R6.4d/e)
