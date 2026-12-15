@@ -1107,19 +1107,22 @@ function renderCatalogSidebar(options: {
             {st.globalSearchMode ? 'All 19 ✓' : 'All 19'}
           </ToggleButton>
         </div>
-        <TextInput
-          id="orch-catalog-search"
-          type="search"
-          size="xs"
-          leadingIcon="search"
-          ariaLabel={`Filter catalog (${faceted.items.length}/${faceted.totalCount})`}
-          placeholder={`Filter ${faceted.totalCount} UDOs, F41021, P4113…`}
-          value={st.search}
-          onChange={(nextVal) => {
-            st.search = nextVal
-            onRender()
-          }}
-        />
+        <div mix={catalogFilterGroup}>
+          <label for="orch-catalog-search" mix={catalogFilterLabel}>
+            {`Filter catalog (${faceted.items.length}/${faceted.totalCount})`}
+          </label>
+          <TextInput
+            id="orch-catalog-search"
+            type="search"
+            size="xs"
+            leadingIcon="search"
+            value={st.search}
+            onChange={(nextVal) => {
+              st.search = nextVal
+              onRender()
+            }}
+          />
+        </div>
         {renderCatalogFacets(st, faceted, onRender)}
       </div>
       <div mix={catalogList}>{renderCatalogItemsList(st, client, faceted.items, onRender)}</div>
@@ -3066,6 +3069,15 @@ const familyPickerRow = css({
   alignItems: 'center',
   gap: '5px',
   minWidth: 0,
+})
+const catalogFilterGroup = css({
+  display: 'grid',
+  gap: '4px',
+})
+const catalogFilterLabel = css({
+  fontSize: typeScale.xs,
+  fontWeight: 500,
+  color: color.textSecondary,
 })
 const catalogList = css({
   display: 'flex',

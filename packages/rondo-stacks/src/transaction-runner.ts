@@ -337,7 +337,7 @@ async function settleConfirmedOrchestrationStep(options: {
         dispatchedRun,
         stepIndex,
         true,
-        `EnterpriseOne confirmed step "${step.label}", but its captured output was missing. Supply the confirmed output to repair this receipt without resending.`,
+        `JD Edwards confirmed step "${step.label}", but did not return the value needed by the next step. Enter the confirmed value from JD Edwards to continue without resending.`,
         hooks,
         receiptToken,
         'missing-step-output',

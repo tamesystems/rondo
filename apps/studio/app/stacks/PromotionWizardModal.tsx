@@ -543,7 +543,7 @@ function renderGitPrBox(options: {
         <TextField
           id="promo-git-repo"
           label="Repository"
-          placeholder={preset.repoPlaceholder}
+          hint={`Example: ${preset.repoPlaceholder}`}
           value={st.gitRepository}
           onChange={(val) => {
             st.gitRepository = val
@@ -555,7 +555,7 @@ function renderGitPrBox(options: {
         <TextField
           id="promo-git-api"
           label="API Base URL (HTTPS)"
-          placeholder={preset.defaultApiBaseUrl}
+          hint={`Default: ${preset.defaultApiBaseUrl}`}
           value={st.gitApiBaseUrl}
           onChange={(val) => {
             st.gitApiBaseUrl = val
@@ -565,7 +565,7 @@ function renderGitPrBox(options: {
         <TextField
           id="promo-git-base"
           label="Base Branch"
-          placeholder="main"
+          hint="Usually main or develop."
           value={st.gitBaseBranch}
           onChange={(val) => {
             st.gitBaseBranch = val
@@ -578,7 +578,7 @@ function renderGitPrBox(options: {
           id="promo-git-token"
           type="password"
           label="Personal Access Token (never saved)"
-          placeholder="ghp_… / glpat-… / Azure PAT"
+          hint="GitHub (ghp_…), GitLab (glpat-…), or Azure DevOps PAT."
           value={st.gitToken}
           onChange={(val) => {
             st.gitToken = val
@@ -702,7 +702,7 @@ function renderTargetConnectionBox(options: {
             <TextField
               id="promo-target-user"
               label={`${profile.jdeEnvironment} Username`}
-              placeholder="JDE"
+              hint="Your EnterpriseOne user ID (for example, JDE)."
               value={st.targetUsername}
               onChange={(v) => {
                 st.targetUsername = v
@@ -713,7 +713,7 @@ function renderTargetConnectionBox(options: {
               id="promo-target-pass"
               type="password"
               label="Password"
-              placeholder="Session password (never saved)"
+              hint="Session password only; never saved."
               value={st.targetPassword}
               onChange={(v) => {
                 st.targetPassword = v
@@ -725,7 +725,7 @@ function renderTargetConnectionBox(options: {
             <TextField
               id="promo-target-role"
               label="Role"
-              placeholder="*ALL"
+              hint="EnterpriseOne role such as *ALL."
               value={st.targetRole}
               onChange={(v) => {
                 st.targetRole = v
@@ -769,7 +769,7 @@ function renderPromotionFields(
         <TextField
           id="promo-version"
           label="Release Version"
-          placeholder="1.0.0"
+          hint="Semantic version such as 1.0.0."
           value={st.version}
           onChange={(value) => {
             st.version = value
@@ -779,7 +779,7 @@ function renderPromotionFields(
         <TextField
           id="promo-ais-url"
           label={`${profile.label} AIS Server URL (Optional HTTPS)`}
-          placeholder="https://ais.example.com"
+          hint="HTTPS AIS server URL, for example https://ais.example.com."
           value={profile.aisBaseUrl}
           onChange={(value) => {
             updateProfileUrl(st, value)
@@ -790,7 +790,7 @@ function renderPromotionFields(
       <TextField
         id="promo-notes"
         label="Release Notes"
-        placeholder="Summary of changes for CNC & operations"
+        hint="Summary of changes for CNC and operations."
         value={st.releaseNotes}
         onChange={(value) => {
           st.releaseNotes = value
@@ -818,7 +818,7 @@ function renderPromotionFields(
           id="promo-signing-secret"
           type="password"
           label="HMAC-SHA256 Signing Secret (Required for Production)"
-          placeholder="Enter team signing key"
+          hint="Enter your team signing key for production releases."
           value={st.signingSecret}
           onChange={(value) => {
             st.signingSecret = value
@@ -844,7 +844,7 @@ function renderPromotionFields(
                 id="promo-signing-secret"
                 type="password"
                 label="HMAC-SHA256 Signing Secret (Optional)"
-                placeholder="Enter team signing key"
+                hint="Optional team signing key."
                 value={st.signingSecret}
                 onChange={(value) => {
                   st.signingSecret = value

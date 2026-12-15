@@ -493,10 +493,12 @@ describe('Phase 20 Wave 3 — ApprovalPolicy, DecisionBar, JDE Workflow export, 
 
     // Explicit verdict buttons must start DISABLED until checkbox checked or conclusive Check JDE completes
     const findConfirmedBtn = () =>
-      [...host.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Confirmed in JDE')
+      [...host.querySelectorAll('button')].find(
+        (b) => b.textContent?.trim() === 'Confirmed in JD Edwards — continue',
+      )
     const findAbsentBtn = () =>
       [...host.querySelectorAll('button')].find(
-        (b) => b.textContent?.trim() === 'Verified absent in JDE',
+        (b) => b.textContent?.trim() === 'Verified absent in JD Edwards — unlock form',
       )
     expect(findConfirmedBtn()?.disabled).toBe(true)
     expect(findAbsentBtn()?.disabled).toBe(true)

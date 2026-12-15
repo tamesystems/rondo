@@ -8,6 +8,7 @@ import {
   createStackTranslator,
   evaluateText,
   findActiveHotkeyButton,
+  findOutputRepairSubUnit,
   formatSnapshotAsOf,
   hasLintErrors,
   lintStackSpec,
@@ -20,13 +21,17 @@ import {
   type EvalContext,
   type GeoPoint,
   type HostOperatingContext,
+  type JournalOutputRepairKind,
   type JournalRunRecord,
+  type JournalStepRecord,
   type MutationReconcileVerdict,
   type StackRuntimeEnv,
   type StackSessionSnapshot,
   type StackSpec,
   type StackTranslator,
 } from '@tamesystems/rondo-stacks/core'
+
+import { NativeTextField } from './inputs.tsx'
 
 import { NativeRowEditorSheet, type NativeRowEditTarget } from './NativeRowEditorSheet.tsx'
 import { renderNativeBlock, type NativeBlockCallbacks } from './NativeStackBlocks.tsx'
@@ -120,7 +125,7 @@ function buildNativeReconcilePrimaryResolution(options: {
 }) {
   if (options.isQuarantined) {
     return {
-      label: 'Discard corrupt checkpoint',
+      label: 'Clear this notice',
       confirmation:
         'Confirm only after checking JD Edwards for any pending update on this station.',
       onPress: () => options.attest('discard-quarantined'),
@@ -129,18 +134,59 @@ function buildNativeReconcilePrimaryResolution(options: {
   }
   if (options.isLegacyV1) {
     return {
-      label: 'Confirm manual legacy check',
+      label: 'Verified in JD Edwards — continue',
       confirmation: `Confirm only after verifying whether "${options.label}" posted in JD Edwards.`,
       onPress: () => options.attest('manual-legacy-ack'),
       testID: 'native-reconcile-unlock',
     }
   }
   return {
-    label: 'Confirmed in JDE',
+    label: 'Confirmed in JD Edwards — continue',
     confirmation: `Confirm only after verifying that "${options.label}" already posted in JD Edwards.`,
     onPress: () => options.attest('confirmed'),
     testID: 'native-reconcile-unlock',
   }
+}
+
+function formatNativeReconcileCopy(
+  checkpoint: NonNullable<StackSessionSnapshot['pendingReconcile']>,
+  reconcileCheck: StackSessionSnapshot['reconcileCheck'],
+  isQuarantined: boolean,
+  isLegacyV1: boolean,
+): { readonly title: string; readonly uncheckedMessage: string; readonly checkedMessage: string } {
+  if (isQuarantined) {
+    const msg =
+      'Check JD Edwards to confirm whether any recent update posted before clearing this notice.'
+    return {
+      title: `Saved progress for "${checkpoint.label}" can't be read`,
+      uncheckedMessage: msg,
+      checkedMessage: msg,
+    }
+  }
+  if (isLegacyV1) {
+    const details =
+      checkpoint.inputsSummary !== '' ? `${checkpoint.message} (${checkpoint.inputsSummary}). ` : ''
+    const msg = `${details}This pending update was saved in an older format and cannot be checked automatically. Check JD Edwards to confirm whether it posted before continuing.`
+    return {
+      title: `Confirm previous "${checkpoint.label}" in JD Edwards`,
+      uncheckedMessage: msg,
+      checkedMessage: msg,
+    }
+  }
+  const title =
+    checkpoint.status === 'pending'
+      ? `Previous "${checkpoint.label}" was interrupted`
+      : `Confirm "${checkpoint.label}" in JD Edwards`
+  const baseMsg =
+    checkpoint.inputsSummary !== ''
+      ? `${checkpoint.message} (${checkpoint.inputsSummary}).`
+      : `${checkpoint.message}.`
+  const uncheckedMessage = reconcileCheck.error
+    ? `${baseMsg} Last check failed: ${reconcileCheck.error}`
+    : `${baseMsg} Tap Check JD Edwards to verify whether this update posted before sending another write.`
+  const verdictTag = formatReconcileVerdictTag(reconcileCheck.verdict)
+  const checkedMessage = `${verdictTag}${reconcileCheck.summary ?? 'JD Edwards check complete. Confirm status before unlocking.'}`
+  return { title, uncheckedMessage, checkedMessage }
 }
 
 function renderPendingReconcileOverlay(
@@ -152,19 +198,11 @@ function renderPendingReconcileOverlay(
     return null
   }
   const { reconcileCheck } = snap
-  const title =
-    checkpoint.status === 'pending'
-      ? `Previous "${checkpoint.label}" was interrupted`
-      : `Confirm "${checkpoint.label}" in JD Edwards`
-  const baseMsg = `${checkpoint.message} (${checkpoint.orchestration}: ${checkpoint.inputsSummary}).`
-  const uncheckedMessage = reconcileCheck.error
-    ? `${baseMsg} Last check failed: ${reconcileCheck.error}`
-    : `${baseMsg} Tap Check JDE to verify whether this transaction posted before sending another write.`
-  const verdictTag = formatReconcileVerdictTag(reconcileCheck.verdict)
   const expectedToken = mutationCheckpointTokenOf(checkpoint)
   const expectedEnvelope = snap.executionEnvelope
   const isQuarantined = checkpoint.status === 'quarantined' || checkpoint.quarantined === true
   const isLegacyV1 = checkpoint.schemaVersion === 1 && checkpoint.executionEnvelope === undefined
+  const copy = formatNativeReconcileCopy(checkpoint, reconcileCheck, isQuarantined, isLegacyV1)
   const attest = (verdict: MutationReconcileVerdict): void => {
     if (expectedToken !== undefined) {
       void session.acknowledgeReconcile({ verdict, expectedToken, expectedEnvelope })
@@ -179,7 +217,7 @@ function renderPendingReconcileOverlay(
   const secondaryResolution =
     !isQuarantined && !isLegacyV1
       ? {
-          label: 'Verified absent in JDE',
+          label: 'Verified absent in JD Edwards — unlock form',
           confirmation: `Confirm only after verifying that "${checkpoint.label}" did NOT post in JD Edwards.`,
           onPress: () => attest('absent'),
           testID: 'native-reconcile-absent',
@@ -187,9 +225,12 @@ function renderPendingReconcileOverlay(
       : undefined
   return (
     <GuardedReconcileNotice
-      checkLabel={reconcileCheck.phase === 'checked' ? 'Check JDE Again' : 'Check JDE'}
+      checkLabel={
+        reconcileCheck.phase === 'checked' ? 'Check JD Edwards Again' : 'Check JD Edwards'
+      }
       checkTestID="native-reconcile-check"
-      checkedMessage={`${verdictTag}${reconcileCheck.summary ?? 'JD Edwards check complete. Confirm status before unlocking.'}`}
+      checkedMessage={copy.checkedMessage}
+      hideCheck={isQuarantined || isLegacyV1}
       onCheck={() => {
         void session.checkPendingReconcile({ expectedToken, expectedEnvelope })
       }}
@@ -197,10 +238,110 @@ function renderPendingReconcileOverlay(
       primaryResolution={primaryResolution}
       secondaryResolution={secondaryResolution}
       testID="native-guarded-reconcile"
-      title={title}
-      uncheckedMessage={uncheckedMessage}
+      title={copy.title}
+      uncheckedMessage={copy.uncheckedMessage}
     />
   )
+}
+
+function parseNativeConfirmedOutput(
+  raw: string,
+  repairKind: JournalOutputRepairKind | undefined,
+): { readonly ok: true; readonly value: unknown } | { readonly ok: false; readonly error: string } {
+  const trimmed = raw.trim()
+  if (trimmed === '') {
+    return { ok: false, error: 'Enter the confirmed value from JD Edwards before continuing.' }
+  }
+  if (repairKind === 'missing-server-id') {
+    return { ok: true, value: trimmed }
+  }
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    try {
+      return { ok: true, value: JSON.parse(trimmed) as unknown }
+    } catch {
+      return { ok: false, error: 'Enter a valid confirmed value from JD Edwards.' }
+    }
+  }
+  return { ok: true, value: trimmed }
+}
+
+function NativeJournalRepairForm({
+  run,
+  activeStep,
+  busy,
+  session,
+  discard,
+}: {
+  readonly run: JournalRunRecord
+  readonly activeStep: JournalStepRecord | undefined
+  readonly busy: boolean
+  readonly session: StackSession
+  readonly discard: ReactNode
+}) {
+  const [rawValue, setRawValue] = useState('')
+  const [error, setError] = useState<string | undefined>(undefined)
+  const repairKind =
+    findOutputRepairSubUnit(activeStep)?.outputRepairKind ?? activeStep?.outputRepairKind
+  const isMissingId = repairKind === 'missing-server-id'
+  const expectedEnvelope = session.snapshot.executionEnvelope
+  return (
+    <View style={styles.journalActionsGap}>
+      <NativeTextField
+        error={error}
+        help={
+          isMissingId
+            ? 'Enter the confirmed document number from JD Edwards so the next steps can continue without resending.'
+            : 'Enter the confirmed value from JD Edwards so the next steps can continue without resending.'
+        }
+        label={isMissingId ? 'Document number from JD Edwards' : 'Confirmed value from JD Edwards'}
+        onChangeText={(next) => {
+          setRawValue(next)
+          setError(undefined)
+        }}
+        testID={`native-journal-repair-input-${run.runId}`}
+        value={rawValue}
+      />
+      <NativeButton
+        disabled={busy || rawValue.trim() === ''}
+        fullWidth
+        label="Save and continue"
+        onPress={() => {
+          const parsed = parseNativeConfirmedOutput(rawValue, repairKind)
+          if (!parsed.ok) {
+            setError(parsed.error)
+            return
+          }
+          setError(undefined)
+          void session
+            .resolveUnconfirmedJournalStep(run.runId, 'confirmed-succeeded', parsed.value, {
+              expectedEnvelope,
+            })
+            .then((resolved) => {
+              if (resolved !== undefined) {
+                setRawValue('')
+              }
+            })
+        }}
+        testID={`native-journal-repair-save-${run.runId}`}
+        variant="filled"
+      />
+      {discard}
+    </View>
+  )
+}
+
+function formatNativeJournalHeadline(
+  run: JournalRunRecord,
+  activeStep: JournalStepRecord | undefined,
+): string {
+  if (run.status === 'paused_unconfirmed' && stepRequiresOutputRepair(activeStep)) {
+    const repairKind =
+      findOutputRepairSubUnit(activeStep)?.outputRepairKind ?? activeStep?.outputRepairKind
+    return repairKind === 'missing-server-id'
+      ? `${run.label} — Paused — enter confirmed number from JD Edwards`
+      : `${run.label} — Paused — enter confirmed value from JD Edwards`
+  }
+  return `${run.label} — ${formatNativeJournalStatus(run.status)}`
 }
 
 function formatNativeJournalStatus(status: JournalRunRecord['status']): string {
@@ -302,14 +443,22 @@ function renderNativeJournalActions(options: {
   }
   if (run.status === 'paused_unconfirmed') {
     if (needsOutputRepair) {
-      return <View style={styles.journalActionsGap}>{discard}</View>
+      return (
+        <NativeJournalRepairForm
+          activeStep={run.steps[run.currentStepIndex]}
+          busy={busy}
+          discard={discard}
+          run={run}
+          session={session}
+        />
+      )
     }
     return (
       <View style={styles.journalActionsGap}>
         <NativeButton
           disabled={busy}
           fullWidth
-          label="Confirmed in JDE — Continue"
+          label="Confirmed in JD Edwards — continue"
           onPress={() => {
             void session.resolveUnconfirmedJournalStep(
               run.runId,
@@ -391,7 +540,7 @@ function renderJournalRunsOverlay(options: {
             })}
             message={activeStep?.message ? `${activeStep.message} (${summary})` : summary}
             testID={`native-journal-run-${run.runId}`}
-            title={`${run.label} — ${formatNativeJournalStatus(run.status)}`}
+            title={formatNativeJournalHeadline(run, activeStep)}
             tone={journalRunTone(run.status)}
           />
         )
@@ -456,8 +605,8 @@ function renderNativeRecoveredBulkActions(
         <NativeButton
           disabled={busy}
           fullWidth
-          label="Discard corrupt record"
-          onPress={() => onAttest('absent')}
+          label="Clear this notice"
+          onPress={() => onAttest('discard-quarantined')}
           testID="native-recovered-bulk-discard"
           variant="tonal"
         />
@@ -470,7 +619,7 @@ function renderNativeRecoveredBulkActions(
         <NativeButton
           disabled={busy}
           fullWidth
-          label="Confirm manual legacy check"
+          label="Verified in JD Edwards — continue"
           onPress={() => onAttest('manual-legacy-ack')}
           testID="native-recovered-bulk-legacy-ack"
           variant="tonal"
@@ -483,7 +632,7 @@ function renderNativeRecoveredBulkActions(
       <NativeButton
         disabled={busy}
         fullWidth
-        label="Confirmed in JDE"
+        label="Confirmed in JD Edwards — clear notice"
         onPress={() => onAttest('confirmed')}
         testID="native-recovered-bulk-confirmed"
         variant="filled"
@@ -491,13 +640,26 @@ function renderNativeRecoveredBulkActions(
       <NativeButton
         disabled={busy}
         fullWidth
-        label="Verified absent in JDE"
+        label="Verified absent in JD Edwards — clear notice"
         onPress={() => onAttest('absent')}
         testID="native-recovered-bulk-absent"
         variant="tonal"
       />
     </FullWidthActions>
   )
+}
+
+function formatNativeRecoveredBulkMessage(
+  recoveredBulk: BulkLedgerRecord,
+  isQuarantined: boolean,
+): string {
+  if (isQuarantined) {
+    return 'Check JD Edwards to verify which rows posted before clearing this notice.'
+  }
+  if (recoveredBulk.inputsSummary !== undefined && recoveredBulk.inputsSummary !== '') {
+    return `Stopped at row ${recoveredBulk.completed} of ${recoveredBulk.total} (${recoveredBulk.rowKey ?? 'row'} · ${recoveredBulk.inputsSummary}). Check JD Edwards and confirm whether this row posted.`
+  }
+  return `${recoveredBulk.completed} of ${recoveredBulk.total} rows recorded before this session stopped. Check JD Edwards to confirm which rows posted before continuing.`
 }
 
 function renderRecoveredBulkOverlay(
@@ -518,16 +680,17 @@ function renderRecoveredBulkOverlay(
       })
     }
   }
+  const isQuarantined = recoveredBulk.status === 'quarantined' || recoveredBulk.quarantined === true
+  const title = isQuarantined
+    ? `Saved progress for "${recoveredBulk.label}" can't be read`
+    : `Previous "${recoveredBulk.label}" was interrupted`
+  const message = formatNativeRecoveredBulkMessage(recoveredBulk, isQuarantined)
   return (
     <Notice
       actions={renderNativeRecoveredBulkActions(recoveredBulk, busy, onAttest)}
-      message={
-        recoveredBulk.inputsSummary !== undefined && recoveredBulk.inputsSummary !== ''
-          ? `Previous run "${recoveredBulk.label}" stopped at row ${recoveredBulk.completed}/${recoveredBulk.total} (${recoveredBulk.rowKey ?? 'row'} · ${recoveredBulk.inputsSummary}). Verify in JD Edwards before attesting.`
-          : `Previous run "${recoveredBulk.label}" was interrupted (${recoveredBulk.completed}/${recoveredBulk.total} rows recorded). Verify in JDE before retrying.`
-      }
+      message={message}
       testID="native-recovered-bulk"
-      title="Interrupted transaction found"
+      title={title}
       tone="warning"
     />
   )

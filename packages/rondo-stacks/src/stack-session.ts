@@ -2476,7 +2476,7 @@ export class StackSession {
       return {
         ok: false,
         error:
-          'Corrupt/quarantined checkpoint cannot be queried automatically. Verify in JD Edwards and discard the corrupt record.',
+          'Saved progress could not be read and cannot be checked automatically. Verify in JD Edwards before clearing this notice.',
       }
     }
     const envelopeCheck = verifySessionExecutionEnvelope({

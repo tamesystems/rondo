@@ -376,6 +376,10 @@ export const input = css({
   borderRadius: density.radiusControl,
   backgroundColor: color.surface,
   color: color.text,
+  '&::placeholder': {
+    color: color.textSecondary,
+    opacity: 1,
+  },
   '&:hover:not(:disabled)': { borderColor: color.text },
   '&:disabled': {
     background: color.surfaceSubtle,

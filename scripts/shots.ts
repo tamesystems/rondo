@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 
 import {
@@ -289,6 +289,7 @@ async function main(): Promise<void> {
   if (!existsSync(join(PLAYER_DIST, 'home.html'))) {
     throw new Error('Player dist missing. Run `pnpm run player:build` first.')
   }
+  rmSync(join(OUT_DIR, 'screenshots'), { recursive: true, force: true })
   mkdirSync(OUT_DIR, { recursive: true })
   const steps = await captureInHeadlessE1Shell({
     shellHtml: SHELL_HTML,

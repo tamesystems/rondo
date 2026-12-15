@@ -48,7 +48,13 @@ import type { JdeOutcomeStatus } from './classify.ts'
 import { evaluateText, formatDisplayValue, type EvalContext } from './eval.ts'
 import type { HostOperatingContext } from './host-controller.ts'
 import type { StackTagBridge } from './ignition-tags.ts'
-import { stepRequiresOutputRepair, type JournalRunRecord } from './mutation-journal.ts'
+import {
+  findOutputRepairSubUnit,
+  stepRequiresOutputRepair,
+  type JournalOutputRepairKind,
+  type JournalRunRecord,
+  type JournalStepRecord,
+} from './mutation-journal.ts'
 import {
   createStackTranslator,
   resolveJdeLocalePreferences,
@@ -341,13 +347,122 @@ function renderDiscardControl(options: {
   )
 }
 
+function parseConfirmedRepairOutput(
+  raw: string,
+  repairKind: JournalOutputRepairKind | undefined,
+): { readonly ok: true; readonly value: unknown } | { readonly ok: false; readonly error: string } {
+  const trimmed = raw.trim()
+  if (trimmed === '') {
+    return { ok: false, error: 'Enter the confirmed value from JD Edwards before continuing.' }
+  }
+  if (repairKind === 'missing-server-id') {
+    return { ok: true, value: trimmed }
+  }
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    try {
+      return { ok: true, value: JSON.parse(trimmed) as unknown }
+    } catch {
+      return {
+        ok: false,
+        error: 'Enter valid JSON or a plain confirmed value from JD Edwards.',
+      }
+    }
+  }
+  return { ok: true, value: trimmed }
+}
+
+function renderJournalOutputRepairForm(options: {
+  readonly run: JournalRunRecord
+  readonly activeStep: JournalStepRecord | undefined
+  readonly session: StackSession
+  readonly repairValue: string
+  readonly repairError: string | undefined
+  readonly onRepairValueChange: (runId: string, nextValue: string) => void
+  readonly onRepairErrorChange: (runId: string, nextError: string | undefined) => void
+  readonly discardControl: RemixNode
+}): RemixNode {
+  const {
+    run,
+    activeStep,
+    session,
+    repairValue,
+    repairError,
+    onRepairValueChange,
+    onRepairErrorChange,
+    discardControl,
+  } = options
+  const expectedEnvelope = session.snapshot.executionEnvelope
+  const repairKind =
+    findOutputRepairSubUnit(activeStep)?.outputRepairKind ?? activeStep?.outputRepairKind
+  const isMissingId = repairKind === 'missing-server-id'
+  return (
+    <div mix={journalRepairBox}>
+      <TextField
+        id={`journal-repair-${run.runId}`}
+        label={isMissingId ? 'Document number from JD Edwards' : 'Confirmed value from JD Edwards'}
+        hint={
+          isMissingId
+            ? 'Enter the confirmed document number from JD Edwards so the next steps can continue without resending.'
+            : 'Enter the confirmed value from JD Edwards so the next steps can continue without resending.'
+        }
+        value={repairValue}
+        error={repairError}
+        onChange={(nextValue) => {
+          onRepairValueChange(run.runId, nextValue)
+          onRepairErrorChange(run.runId, undefined)
+        }}
+      />
+      <div mix={journalActionRow}>
+        <Button
+          size="sm"
+          variant="primary"
+          disabled={repairValue.trim() === ''}
+          onPress={() => {
+            const parsed = parseConfirmedRepairOutput(repairValue, repairKind)
+            if (!parsed.ok) {
+              onRepairErrorChange(run.runId, parsed.error)
+              return
+            }
+            onRepairErrorChange(run.runId, undefined)
+            void session
+              .resolveUnconfirmedJournalStep(run.runId, 'confirmed-succeeded', parsed.value, {
+                expectedEnvelope,
+              })
+              .then((resolved) => {
+                if (resolved !== undefined) {
+                  onRepairValueChange(run.runId, '')
+                }
+              })
+          }}
+        >
+          Save and continue
+        </Button>
+        {discardControl}
+      </div>
+    </div>
+  )
+}
+
 function renderJournalRunActions(options: {
   readonly run: JournalRunRecord
   readonly session: StackSession
   readonly confirmingDiscard: boolean
   readonly onRequestDiscard: (runId: string | undefined) => void
+  readonly repairValue: string
+  readonly repairError: string | undefined
+  readonly onRepairValueChange: (runId: string, nextValue: string) => void
+  readonly onRepairErrorChange: (runId: string, nextError: string | undefined) => void
 }): RemixNode {
-  const { run, session, confirmingDiscard, onRequestDiscard } = options
+  const {
+    run,
+    session,
+    confirmingDiscard,
+    onRequestDiscard,
+    repairValue,
+    repairError,
+    onRepairValueChange,
+    onRepairErrorChange,
+  } = options
   const expectedEnvelope = session.snapshot.executionEnvelope
   const stepNum = run.currentStepIndex + 1
   const activeStep = run.steps[run.currentStepIndex]
@@ -379,7 +494,16 @@ function renderJournalRunActions(options: {
   }
   if (run.status === 'paused_unconfirmed') {
     if (needsOutputRepair) {
-      return <div mix={journalActionRow}>{discardControl}</div>
+      return renderJournalOutputRepairForm({
+        run,
+        activeStep,
+        session,
+        repairValue,
+        repairError,
+        onRepairValueChange,
+        onRepairErrorChange,
+        discardControl,
+      })
     }
     return (
       <div mix={journalActionRow}>
@@ -395,7 +519,7 @@ function renderJournalRunActions(options: {
             )
           }}
         >
-          Confirmed in JDE — Continue
+          Confirmed in JD Edwards — continue
         </Button>
         <Button
           size="sm"
@@ -454,13 +578,40 @@ function formatJournalRunStatus(status: JournalRunRecord['status']): string {
   return status.replaceAll('_', ' ')
 }
 
+function formatJournalRunHeadline(
+  run: JournalRunRecord,
+  activeStep: JournalStepRecord | undefined,
+): string {
+  if (run.status === 'paused_unconfirmed' && stepRequiresOutputRepair(activeStep)) {
+    const repairKind =
+      findOutputRepairSubUnit(activeStep)?.outputRepairKind ?? activeStep?.outputRepairKind
+    return repairKind === 'missing-server-id'
+      ? `${run.label} — Paused — enter confirmed number from JD Edwards`
+      : `${run.label} — Paused — enter confirmed value from JD Edwards`
+  }
+  return `${run.label} — ${formatJournalRunStatus(run.status)}`
+}
+
 function renderJournalRunsBanner(options: {
   readonly runs: readonly JournalRunRecord[]
   readonly session: StackSession
   readonly confirmDiscardRunId: string | undefined
   readonly onRequestDiscard: (runId: string | undefined) => void
+  readonly repairOutputByRunId: Readonly<Record<string, string>>
+  readonly repairErrorByRunId: Readonly<Record<string, string | undefined>>
+  readonly onRepairValueChange: (runId: string, nextValue: string) => void
+  readonly onRepairErrorChange: (runId: string, nextError: string | undefined) => void
 }): RemixNode {
-  const { runs, session, confirmDiscardRunId, onRequestDiscard } = options
+  const {
+    runs,
+    session,
+    confirmDiscardRunId,
+    onRequestDiscard,
+    repairOutputByRunId,
+    repairErrorByRunId,
+    onRepairValueChange,
+    onRepairErrorChange,
+  } = options
   const visible = runs.filter(
     (run) =>
       run.status === 'paused_failed' ||
@@ -481,7 +632,7 @@ function renderJournalRunsBanner(options: {
           <div key={run.runId} data-journal-run={run.runId} mix={[card, journalRunCard]}>
             <Banner
               tone={journalRunTone(run.status)}
-              headline={`${run.label} — ${formatJournalRunStatus(run.status)}`}
+              headline={formatJournalRunHeadline(run, activeStep)}
               guidance={activeStep?.message ? `${activeStep.message} (${summary})` : summary}
             />
             {renderJournalRunActions({
@@ -489,6 +640,10 @@ function renderJournalRunsBanner(options: {
               session,
               confirmingDiscard: confirmDiscardRunId === run.runId,
               onRequestDiscard,
+              repairValue: repairOutputByRunId[run.runId] ?? '',
+              repairError: repairErrorByRunId[run.runId],
+              onRepairValueChange,
+              onRepairErrorChange,
             })}
           </div>
         )
@@ -499,6 +654,7 @@ function renderJournalRunsBanner(options: {
 
 const journalBannerStack = css({ display: 'grid', gap: '8px' })
 const journalRunCard = css({ display: 'grid', gap: '8px', padding: '10px' })
+const journalRepairBox = css({ display: 'grid', gap: '8px', maxWidth: '460px' })
 const journalActionRow = css({ display: 'flex', gap: '8px', flexWrap: 'wrap' })
 
 function isLegacyBulkLedger(recovered: BulkLedgerRecord): boolean {
@@ -518,9 +674,6 @@ function formatRecoveredBulkRowDetail(recovered: BulkLedgerRecord): string {
   if (recovered.rowKey !== undefined && recovered.rowKey !== '') {
     parts.push(`Key: ${recovered.rowKey}`)
   }
-  if (recovered.orchestration !== undefined && recovered.orchestration !== '') {
-    parts.push(`Service: ${recovered.orchestration}`)
-  }
   if (recovered.inputsSummary !== undefined && recovered.inputsSummary !== '') {
     parts.push(`Inputs: ${recovered.inputsSummary}`)
   }
@@ -536,7 +689,7 @@ function renderRecoveredBulkActions(
     return (
       <div mix={summaryActions}>
         <Button size="sm" variant="secondary" onPress={() => onAttest('discard-quarantined')}>
-          Discard corrupt record
+          Clear this notice
         </Button>
       </div>
     )
@@ -545,7 +698,7 @@ function renderRecoveredBulkActions(
     return (
       <div mix={summaryActions}>
         <Button size="sm" variant="secondary" onPress={() => onAttest('manual-legacy-ack')}>
-          Confirm manual legacy check
+          Verified in JD Edwards — continue
         </Button>
       </div>
     )
@@ -553,13 +706,36 @@ function renderRecoveredBulkActions(
   return (
     <div mix={summaryActions}>
       <Button size="sm" variant="primary" onPress={() => onAttest('confirmed')}>
-        Confirmed in JDE
+        Confirmed in JD Edwards — clear notice
       </Button>
       <Button size="sm" variant="secondary" onPress={() => onAttest('absent')}>
-        Verified absent in JDE
+        Verified absent in JD Edwards — clear notice
       </Button>
     </div>
   )
+}
+
+function formatRecoveredBulkCopy(recovered: BulkLedgerRecord): {
+  readonly headline: string
+  readonly guidance: string
+} {
+  const isQuarantined = recovered.status === 'quarantined' || recovered.quarantined === true
+  if (isQuarantined) {
+    return {
+      headline: `Saved progress for "${recovered.label}" can't be read`,
+      guidance: 'Check JD Edwards to verify which rows posted before clearing this notice.',
+    }
+  }
+  const headline =
+    recovered.status === 'uncertain'
+      ? `Previous "${recovered.label}" stopped at row ${recovered.completed} of ${recovered.total}`
+      : `Previous "${recovered.label}" was interrupted (${recovered.completed} of ${recovered.total} rows processed)`
+  const rowDetail = formatRecoveredBulkRowDetail(recovered)
+  const guidance =
+    rowDetail !== ''
+      ? `${rowDetail}. ${recovered.succeeded} succeeded, ${recovered.failed} failed. Check JD Edwards and confirm whether this row posted.`
+      : `${recovered.succeeded} succeeded, ${recovered.failed} failed before this tab closed or stopped. Check JD Edwards to confirm which rows posted before continuing.`
+  return { headline, guidance }
 }
 
 function renderRecoveredBulkBanner(
@@ -569,15 +745,7 @@ function renderRecoveredBulkBanner(
   if (recovered === undefined) {
     return null
   }
-  const headline =
-    recovered.status === 'uncertain'
-      ? `Previous "${recovered.label}" stopped at row ${recovered.completed} of ${recovered.total}`
-      : `Previous "${recovered.label}" was interrupted (${recovered.completed} of ${recovered.total} rows processed)`
-  const rowDetail = formatRecoveredBulkRowDetail(recovered)
-  const guidance =
-    rowDetail !== ''
-      ? `${rowDetail}. ${recovered.succeeded} succeeded, ${recovered.failed} failed. Check JD Edwards and attest whether this row posted.`
-      : `${recovered.succeeded} succeeded, ${recovered.failed} failed before this tab closed or stopped. Check JD Edwards before re-running any unconfirmed rows.`
+  const { headline, guidance } = formatRecoveredBulkCopy(recovered)
   return (
     <div mix={recoveryBox}>
       <Banner tone="warning" headline={headline} guidance={guidance} />
@@ -641,12 +809,37 @@ function renderBulkSummaryPanel(
   )
 }
 
+function formatReconcileDetailGuidance(reconcileCheck: ReconcileCheckState): string {
+  if (reconcileCheck.phase === 'checked' && reconcileCheck.summary) {
+    return reconcileCheck.summary
+  }
+  if (reconcileCheck.error) {
+    return `Check JD Edwards failed: ${reconcileCheck.error}`
+  }
+  return 'Check EnterpriseOne to confirm whether this write completed before sending another update.'
+}
+
 function formatReconcileCopy(
   spec: StackSpec,
   checkpoint: MutationCheckpoint,
   reconcileCheck: ReconcileCheckState,
 ): { readonly headline: string; readonly guidance: string } {
   const bindingLabel = spec.orchestrations[checkpoint.bindingKey]?.label ?? checkpoint.label
+  if (checkpoint.status === 'quarantined' || checkpoint.quarantined === true) {
+    return {
+      headline: `Saved progress for "${bindingLabel}" can't be read`,
+      guidance:
+        'Check JD Edwards to confirm whether any recent update posted before clearing this notice.',
+    }
+  }
+  if (checkpoint.schemaVersion === 1 && checkpoint.executionEnvelope === undefined) {
+    const details =
+      checkpoint.inputsSummary !== '' ? `${checkpoint.message} (${checkpoint.inputsSummary}). ` : ''
+    return {
+      headline: `Confirm previous "${bindingLabel}" in JD Edwards`,
+      guidance: `${details}This pending update was saved in an older format and cannot be checked automatically. Check JD Edwards to confirm whether it posted before continuing.`,
+    }
+  }
   const headline =
     checkpoint.status === 'pending'
       ? `Previous "${bindingLabel}" was interrupted before EnterpriseOne replied`
@@ -655,14 +848,10 @@ function formatReconcileCopy(
     checkpoint.inputsSummary !== ''
       ? `${checkpoint.message} (${checkpoint.inputsSummary}).`
       : `${checkpoint.message}.`
-  let detailGuidance =
-    'Check EnterpriseOne to confirm whether this write completed before sending another update.'
-  if (reconcileCheck.phase === 'checked' && reconcileCheck.summary) {
-    detailGuidance = reconcileCheck.summary
-  } else if (reconcileCheck.error) {
-    detailGuidance = `Check JDE failed: ${reconcileCheck.error}`
+  return {
+    headline,
+    guidance: `${baseGuidance} ${formatReconcileDetailGuidance(reconcileCheck)}`,
   }
-  return { headline, guidance: `${baseGuidance} ${detailGuidance}` }
 }
 
 function renderPendingReconcileVerdictButtons(options: {
@@ -681,7 +870,7 @@ function renderPendingReconcileVerdictButtons(options: {
         disabled={!canContinue}
         onPress={() => onAcknowledge('discard-quarantined')}
       >
-        Discard corrupt checkpoint
+        Clear this notice
       </Button>
     )
   }
@@ -694,7 +883,7 @@ function renderPendingReconcileVerdictButtons(options: {
         disabled={!canContinue}
         onPress={() => onAcknowledge('manual-legacy-ack')}
       >
-        Confirm manual legacy check
+        Verified in JD Edwards — continue
       </Button>
     )
   }
@@ -706,7 +895,7 @@ function renderPendingReconcileVerdictButtons(options: {
         disabled={!canContinue}
         onPress={() => onAcknowledge('confirmed')}
       >
-        Confirmed in JDE
+        Confirmed in JD Edwards — continue
       </Button>
       <Button
         size="sm"
@@ -714,7 +903,7 @@ function renderPendingReconcileVerdictButtons(options: {
         disabled={!canContinue}
         onPress={() => onAcknowledge('absent')}
       >
-        Verified absent in JDE
+        Verified absent in JD Edwards — unlock form
       </Button>
     </>
   )
@@ -774,7 +963,11 @@ function renderPendingReconcileBanner(options: {
           <Checkbox
             checked={attested}
             disabled={flags.checking}
-            label="I verified in JD Edwards whether this update already posted"
+            label={
+              flags.isQuarantined
+                ? 'I checked JD Edwards for any pending update before clearing this notice'
+                : 'I verified in JD Edwards whether this update already posted'
+            }
             onChange={(checked) => onToggleAttested(checked)}
           />
         </div>
@@ -787,7 +980,7 @@ function renderPendingReconcileBanner(options: {
             disabled={flags.checking}
             onPress={onCheck}
           >
-            {flags.checking ? 'Checking JD Edwards…' : 'Check JDE'}
+            {flags.checking ? 'Checking JD Edwards…' : 'Check JD Edwards'}
           </Button>
         ) : null}
         {renderPendingReconcileVerdictButtons({
@@ -826,6 +1019,8 @@ function collectActiveFilterState(
 interface BannerSafetyState {
   reconcileAttestedId: string | undefined
   confirmDiscardRunId: string | undefined
+  repairOutputByRunId: Record<string, string>
+  repairErrorByRunId: Record<string, string | undefined>
 }
 
 function renderOfflineSnapshotsBanner(
@@ -966,6 +1161,16 @@ function renderRuntimeBanners(options: {
         confirmDiscardRunId: safety.confirmDiscardRunId,
         onRequestDiscard: (runId) => {
           safety.confirmDiscardRunId = runId
+          render()
+        },
+        repairOutputByRunId: safety.repairOutputByRunId,
+        repairErrorByRunId: safety.repairErrorByRunId,
+        onRepairValueChange: (runId, nextValue) => {
+          safety.repairOutputByRunId[runId] = nextValue
+          render()
+        },
+        onRepairErrorChange: (runId, nextError) => {
+          safety.repairErrorByRunId[runId] = nextError
           render()
         },
       })}
@@ -1241,8 +1446,8 @@ function renderEmailModal(options: {
         <TextField
           id="stack-email-to"
           label="Recipient email"
+          hint="For example, operator@company.com."
           value={options.recipient}
-          placeholder="operator@company.com"
           error={options.error}
           onChange={options.onRecipient}
         />
@@ -2401,7 +2606,12 @@ function createRendererLocalState() {
     roleHydration: { roles: undefined, key: '' } as RoleHydrationState,
     refreshCtrl: { paused: false, activeKey: '', timerId: undefined } as AutoRefreshController,
     ui: { activityOpen: false, shortcutsOpen: false },
-    safety: { reconcileAttestedId: undefined, confirmDiscardRunId: undefined } as BannerSafetyState,
+    safety: {
+      reconcileAttestedId: undefined,
+      confirmDiscardRunId: undefined,
+      repairOutputByRunId: {},
+      repairErrorByRunId: {},
+    } as BannerSafetyState,
     effects: {
       lastErrorSig: '',
       lastSimScanSeq: 0,

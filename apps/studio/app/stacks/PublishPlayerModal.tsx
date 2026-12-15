@@ -141,8 +141,8 @@ function renderPromotionFields(
         <TextField
           id="publish-category"
           label="Catalog category"
+          hint="For example: Sales, Finance, or Inventory."
           value={st.category}
-          placeholder="Sales, Finance, Inventory…"
           onChange={(v) => {
             st.category = v
             onRender()
@@ -166,8 +166,8 @@ function renderPromotionFields(
         <TextField
           id="publish-role"
           label="Target EnterpriseOne role (F95921)"
+          hint="Use *ALL or a specific EnterpriseOne role such as CREDIT_MGR."
           value={st.role}
-          placeholder="*ALL or CREDIT_MGR"
           onChange={(v) => {
             st.role = v
             onRender()
@@ -181,9 +181,9 @@ function renderPromotionFields(
             ? 'Change notes (required for PY/PD or JDE write changes)'
             : 'Change notes (optional)'
         }
+        hint="Describe what changed and which JD Edwards test orders were verified."
         value={st.notes}
         rows={2}
-        placeholder="Describe what changed and which JDE test orders were verified."
         onChange={(v) => {
           st.notes = v
           onRender()

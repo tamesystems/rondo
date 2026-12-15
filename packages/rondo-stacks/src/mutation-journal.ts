@@ -721,7 +721,7 @@ function recoverConfirmedSubUnitFromReceipt(
   const restoredServerId = extracted.serverId ?? unit.serverId
   if (extracted.missingRequired && restoredServerId === undefined) {
     const repairMessage =
-      'Confirmed unit receipt is missing required JD Edwards server ID. Supply the confirmed ID to repair this receipt without resending.'
+      'JD Edwards confirmed this item, but did not return its document number. Enter the confirmed number from JD Edwards to continue without resending.'
     return {
       hadInFlight: true,
       recoveredConfirmed: false,
@@ -996,7 +996,7 @@ async function recoverDirectStepClaim(
         hadInFlight: true,
         outputRepairKind: 'missing-step-output',
         missingOutputMessage:
-          'Confirmed step receipt is missing its captured output. Supply the confirmed output to repair this receipt without resending.',
+          'JD Edwards confirmed this step, but did not return the value needed by the next step. Enter the confirmed value from JD Edwards to continue without resending.',
         tokenPatch: {
           scopeKey: claim.scopeKey,
           attemptId: claim.attemptId,

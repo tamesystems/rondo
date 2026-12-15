@@ -727,9 +727,9 @@ describe('StackRenderer', () => {
     await flushMicrotasks()
     root.flush()
 
-    // Recovered legacy count-only ledger banner shown on mount & requires explicit manual legacy check
+    // Recovered legacy count-only ledger banner shown on mount & requires explicit manual check
     expect(container.textContent).toContain('was interrupted (2 of 4 rows processed)')
-    clickButton(container, 'Confirm manual legacy check')
+    clickButton(container, 'Verified in JD Edwards — continue')
     await flushMicrotasks()
     root.flush()
     expect(container.textContent).not.toContain('was interrupted')
@@ -849,8 +849,8 @@ describe('StackRenderer', () => {
     expect(container.textContent).toContain('Key: R2')
     expect(container.textContent).toContain('Retry failed rows (1)')
 
-    // Explicitly attest the frozen unconfirmed row (never silent dismiss), then retry failed rows: ONLY R1 is sent, NEVER R2!
-    clickButton(container, 'Verified absent in JDE')
+    // Explicitly confirm the frozen unconfirmed row (never silent dismiss), then retry failed rows: ONLY R1 is sent, NEVER R2!
+    clickButton(container, 'Verified absent in JD Edwards — clear notice')
     await flushMicrotasks()
     root.flush()
     clickButton(container, 'Retry failed rows (1)')
@@ -860,6 +860,126 @@ describe('StackRenderer', () => {
 
     expect(sentIds).toEqual(['R1', 'R2', 'R1'])
     expect(container.textContent).toContain('All 1 selected row succeeded in JD Edwards.')
+
+    root.dispose()
+  })
+
+  it('lets operators enter a missing JD Edwards document number and continue a paused transaction without resending', async () => {
+    const calls: { orchestration: string; payload: unknown }[] = []
+    const { client } = createFakeOrchestrationClient(async ({ orchestration, payload }) => {
+      calls.push({ orchestration, payload })
+      if (orchestration === 'ORCH_CREATE_LINE') {
+        // Confirmed in JDE, but response omits the required serverId at docNumber
+        return { jde__status: 'SUCCESS' }
+      }
+      return { jde__status: 'SUCCESS', finalized: true }
+    })
+
+    const spec: StackSpec = {
+      version: 1,
+      meta: { id: 'missing-id-ui-repair-spec', title: 'Missing ID Repair UI' },
+      orchestrations: {
+        createLine: {
+          name: 'ORCH_CREATE_LINE',
+          label: 'Create Line',
+          mode: 'mutation',
+          inputFormat: 'inputs',
+        },
+        finalize: {
+          name: 'ORCH_FINALIZE',
+          label: 'Finalize Order',
+          mode: 'mutation',
+          inputFormat: 'inputs',
+        },
+      },
+      transactions: {
+        createAndFinalize: {
+          label: 'Create and Finalize',
+          steps: [
+            {
+              id: 'lines',
+              label: 'Create lines',
+              kind: 'forEach',
+              rowsPath: 'lines',
+              itemKeyFields: ['lineNo'],
+              tempIdField: 'lineNo',
+              binding: 'createLine',
+              inputs: { lineNo: { $item: 'lineNo' } },
+              serverIdPath: 'docNumber',
+            },
+            {
+              id: 'finish',
+              label: 'Finalize order',
+              kind: 'orchestration',
+              binding: 'finalize',
+              inputs: { doc: { $step: 'lines.idMap.L1' } },
+            },
+          ],
+        },
+      },
+      initialState: { lines: [{ lineNo: 'L1' }] },
+      initialCard: 'main',
+      cards: [
+        {
+          id: 'main',
+          title: 'Main',
+          blocks: [
+            {
+              kind: 'actions',
+              id: 'a1',
+              buttons: [
+                {
+                  id: 'run-order',
+                  label: 'Run order',
+                  variant: 'primary',
+                  actions: [
+                    { type: 'runTransaction', transactionId: 'createAndFinalize', confirm: true },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    }
+
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    root.render(
+      <StackRenderer
+        spec={spec}
+        runtimeEnv={createMemoryStackRuntimeEnv()}
+        enterpriseOne={{ client, user: { userId: 'BAUSER', environment: 'JDV920' } }}
+      />,
+    )
+    root.flush()
+
+    clickButton(container, 'Run order')
+    root.flush()
+    clickButton(container, 'Create and Finalize')
+    await new Promise((r) => setTimeout(r, 30))
+    root.flush()
+
+    expect(calls.map((c) => c.orchestration)).toEqual(['ORCH_CREATE_LINE'])
+    expect(container.textContent).toContain('Paused — enter confirmed number from JD Edwards')
+    expect(container.textContent).toContain('Document number from JD Edwards')
+    expect(container.textContent).not.toContain('repair this receipt')
+
+    const inputEl = container.querySelector<HTMLInputElement>('input[id^="journal-repair-"]')
+    expect(inputEl).not.toBeNull()
+    inputEl!.value = 'DOC-7741'
+    inputEl!.dispatchEvent(new Event('input', { bubbles: true }))
+    root.flush()
+
+    clickButton(container, 'Save and continue')
+    await new Promise((r) => setTimeout(r, 30))
+    root.flush()
+
+    // Never resent ORCH_CREATE_LINE; proceeded straight to ORCH_FINALIZE with repaired ID!
+    expect(calls.map((c) => c.orchestration)).toEqual(['ORCH_CREATE_LINE', 'ORCH_FINALIZE'])
+    expect(JSON.stringify(calls[1]?.payload)).toContain('DOC-7741')
+    expect(container.querySelector('[data-journal-run]')).toBeNull()
 
     root.dispose()
   })

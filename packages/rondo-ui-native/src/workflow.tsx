@@ -273,6 +273,7 @@ export interface ReconcileNoticeProps {
   readonly checkedMessage: string
   readonly checkLabel: string
   readonly checkTestID?: string | undefined
+  readonly hideCheck?: boolean | undefined
   readonly onCheck: () => void
   readonly primaryResolution?: ReconcileResolutionAction | undefined
   readonly secondaryResolution?: ReconcileResolutionAction | undefined
@@ -311,6 +312,7 @@ export function ReconcileNotice({
   checkedMessage,
   checkLabel,
   checkTestID,
+  hideCheck = false,
   onCheck,
   primaryResolution,
   secondaryResolution,
@@ -318,20 +320,22 @@ export function ReconcileNotice({
   testID,
 }: ReconcileNoticeProps) {
   const busy = phase === 'checking' || phase === 'resolving'
-  const checked = phase === 'checked' || phase === 'resolving'
+  const checked = hideCheck || phase === 'checked' || phase === 'resolving'
   return (
     <OutcomeNotice
       actions={
         <FullWidthActions>
-          <NativeButton
-            busy={busy}
-            busyLabel={phase === 'checking' ? 'Checking JDE…' : 'Saving…'}
-            fullWidth
-            label={checkLabel}
-            onPress={onCheck}
-            testID={checkTestID}
-            variant={phase === 'unchecked' ? 'filled' : 'tonal'}
-          />
+          {hideCheck ? null : (
+            <NativeButton
+              busy={busy}
+              busyLabel={phase === 'checking' ? 'Checking JD Edwards…' : 'Saving…'}
+              fullWidth
+              label={checkLabel}
+              onPress={onCheck}
+              testID={checkTestID}
+              variant={phase === 'unchecked' ? 'filled' : 'tonal'}
+            />
+          )}
           {checked ? renderResolutionButton(secondaryResolution, busy, 'tonal') : null}
           {checked ? renderResolutionButton(primaryResolution, busy, 'filled') : null}
         </FullWidthActions>
@@ -349,7 +353,8 @@ export function ReconcileNotice({
 /** Wraps `ReconcileNotice` with an explicit confirmation attestation before unlocking. */
 export function GuardedReconcileNotice(props: ReconcileNoticeProps) {
   const confirmation = useConfirm<ReconcileResolutionAction>()
-  const pendingAction = props.phase === 'checked' ? confirmation.pending?.value : undefined
+  const pendingAction =
+    props.hideCheck || props.phase === 'checked' ? confirmation.pending?.value : undefined
   const guardAction = (
     action?: ReconcileResolutionAction,
   ): ReconcileResolutionAction | undefined => {

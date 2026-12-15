@@ -2940,7 +2940,6 @@ const tabButtonInactive = css({
 })
 const tabButtonSubtle = css({
   fontSize: typeScale.xs,
-  opacity: 0.78,
 })
 const tabButtonActive = css({
   appearance: 'none',

@@ -447,7 +447,7 @@ async function settleConfirmedForEachUnit(options: {
         isUnknown: true,
         outputRepairKind: 'missing-server-id',
         tokenPatch: receiptToken,
-        message: `EnterpriseOne confirmed unit "${unit.unitKey}", but required JD Edwards server ID at "${trimmedServerIdPath}" was missing. Supply the confirmed ID to repair this receipt without resending.`,
+        message: `JD Edwards confirmed item "${unit.unitKey}", but did not return its document number. Enter the confirmed number from JD Edwards to continue without resending.`,
         hooks,
       })
     }
@@ -736,7 +736,7 @@ function preCheckForEachUnit(options: {
       tokenPatch,
       message:
         unit.message ??
-        `EnterpriseOne already confirmed unit "${unit.unitKey}", but its required server ID is missing. Supply the confirmed ID to repair this receipt without resending.`,
+        `JD Edwards already confirmed item "${unit.unitKey}", but its document number is missing. Enter the confirmed number from JD Edwards to continue without resending.`,
       hooks,
     })
   }
