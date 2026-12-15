@@ -269,6 +269,7 @@ function renderRecorderHeader(options: {
 
 interface RecorderLocalState {
   session: FormRecorderSession
+  sessionGeneration: number
   loading: boolean
   draggingActionId: string | undefined
   previewSession: FormRecorderSession | undefined
@@ -284,6 +285,8 @@ async function openRecorderScreen(
   onRender: () => void,
 ): Promise<void> {
   local.loading = true
+  local.sessionGeneration += 1
+  const generation = local.sessionGeneration
   onRender()
   try {
     const controls = await studioClient.getFormSpecs(formName, version)
@@ -291,10 +294,11 @@ async function openRecorderScreen(
       application: app,
       formName,
       version,
+      generation,
       liveControls: controls,
     })
   } catch {
-    local.session = startFormRecorderSession({ application: app, formName, version })
+    local.session = startFormRecorderSession({ application: app, formName, version, generation })
   } finally {
     local.loading = false
     onRender()
@@ -317,6 +321,10 @@ function beginRecorderActionDrag(
   if (candidates.length <= 1) {
     return
   }
+  const dragTicket = {
+    generation: local.session.generation,
+    revision: local.session.revision,
+  }
   startDeclarativeDrag<FormRecorderSession>({
     event,
     sourceEl,
@@ -335,6 +343,13 @@ function beginRecorderActionDrag(
     onCommit: (next) => {
       local.draggingActionId = undefined
       local.previewSession = undefined
+      if (
+        local.session.generation !== dragTicket.generation ||
+        local.session.revision !== dragTicket.revision
+      ) {
+        onRender()
+        return
+      }
       local.session = next
       onRender()
     },
@@ -350,6 +365,7 @@ function beginRecorderActionDrag(
 export function FormRecorderPanel(handle: Handle<FormRecorderPanelProps>) {
   const local: RecorderLocalState = {
     session: createIdleRecorderSession(),
+    sessionGeneration: 0,
     loading: false,
     draggingActionId: undefined,
     previewSession: undefined,
@@ -377,13 +393,22 @@ export function FormRecorderPanel(handle: Handle<FormRecorderPanelProps>) {
               onRender,
             ),
           onStop: () => {
-            local.session = createIdleRecorderSession()
+            local.sessionGeneration += 1
+            local.session = {
+              ...createIdleRecorderSession(),
+              generation: local.sessionGeneration,
+              revision: local.session.revision,
+            }
             onRender()
           },
           onCompile: () => {
             const compiled = compileRecordedSessionToFormRequest(doc, local.session)
             onApplyCompiled(compiled)
-            local.session = { ...local.session, status: 'compiled' }
+            local.session = {
+              ...local.session,
+              status: 'compiled',
+              revision: local.session.revision + 1,
+            }
             onRender()
           },
         })}

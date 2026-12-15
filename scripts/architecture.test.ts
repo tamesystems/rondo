@@ -37,10 +37,12 @@ import {
   isEstreeNode,
   lineOfOffset,
   parseFileAst,
+  parseModuleAst,
   programBody,
   readIdentifierName,
   staticStringValue,
   unwrapExportedDeclaration,
+  unwrapExpression,
   walkAstNodes,
   type EstreeNode,
 } from './oxc-ast.ts'
@@ -1886,6 +1888,131 @@ function checkProtocolModelCitations(): string[] {
   return failures
 }
 
+function updaterIgnoresCurrentDocument(fn: EstreeNode): boolean {
+  const params = Array.isArray(fn.params) ? fn.params.filter(isEstreeNode) : []
+  const first = params[0]
+  const paramName = first !== undefined ? readIdentifierName(unwrapExpression(first)) : undefined
+  if (paramName === undefined) {
+    return true
+  }
+  let referenced = false
+  walkAstNodes(fn.body, (entry) => {
+    if (readIdentifierName(entry) === paramName) {
+      referenced = true
+    }
+  })
+  return !referenced
+}
+
+/** Bans committing a document captured at gesture start instead of deriving from the current doc. */
+function capturedDocumentCommitViolations(
+  file: string,
+  sourceText: string,
+  programOverride?: EstreeNode,
+): string[] {
+  const program =
+    programOverride ??
+    (() => {
+      const parsed = parseModuleAst(file, sourceText)
+      return parsed.program
+    })()
+  if (program === undefined) {
+    return [`${file}: could not parse source to check checked commit authority`]
+  }
+  const failures: string[] = []
+  walkAstNodes(program, (node) => {
+    if (node.type !== 'CallExpression' || !isEstreeNode(node.callee)) {
+      return
+    }
+    if (extractCalledName(node.callee) !== 'commitOrchestrationEdit') {
+      return
+    }
+    const args = Array.isArray(node.arguments) ? node.arguments.filter(isEstreeNode) : []
+    const line = lineOfOffset(sourceText, node.start ?? 0)
+    if (args.length < 3) {
+      failures.push(
+        `${file}:${line}: commitOrchestrationEdit must carry a revision ticket and a current-document updater`,
+      )
+    }
+    for (const arg of args.slice(1)) {
+      const candidate = unwrapExpression(arg)
+      if (candidate.type !== 'ArrowFunctionExpression' && candidate.type !== 'FunctionExpression') {
+        continue
+      }
+      if (updaterIgnoresCurrentDocument(candidate)) {
+        failures.push(
+          `${file}:${line}: commitOrchestrationEdit updater commits a captured document instead of deriving from current`,
+        )
+      }
+    }
+    if (args.length >= 3) {
+      const ticketArg = unwrapExpression(args[1] as EstreeNode)
+      if (ticketArg.type === 'ArrowFunctionExpression' || ticketArg.type === 'FunctionExpression') {
+        failures.push(
+          `${file}:${line}: commitOrchestrationEdit must pass the revision ticket before the updater`,
+        )
+      }
+      const updaterArg = unwrapExpression(args[2] as EstreeNode)
+      if (
+        updaterArg.type !== 'ArrowFunctionExpression' &&
+        updaterArg.type !== 'FunctionExpression'
+      ) {
+        failures.push(
+          `${file}:${line}: commitOrchestrationEdit updater must be a current-document function`,
+        )
+      }
+    }
+  })
+  return failures
+}
+
+function checkCheckedCommitAuthority(): string[] {
+  const failures: string[] = []
+  const orchestratorRoot = 'packages/rondo-orchestrator/src'
+  const checkedApiFile = `${orchestratorRoot}/workbench-doc.ts`
+  const directCommitCalls = new Set([
+    'editOrchestrationDoc',
+    'transferOrchestrationStep',
+    'editComponentDoc',
+  ])
+  for (const file of sourceFiles(orchestratorRoot)) {
+    if (isTest(file)) {
+      continue
+    }
+    const { sourceText, program } = parseFileAst(file)
+    failures.push(...capturedDocumentCommitViolations(file, sourceText, program))
+    if (file === checkedApiFile) {
+      continue
+    }
+    const called = collectAllCalledNamesInAst(program)
+    for (const name of directCommitCalls) {
+      if (called.has(name)) {
+        failures.push(
+          `${file}: commits through ${name} directly; route every edit through the checked commit API`,
+        )
+      }
+    }
+  }
+  const checkedProgram = parseFileAst(checkedApiFile).program
+  for (const name of [
+    'commitTicketedOrchestrationEdit',
+    'commitTicketedComponentEdit',
+    'commitTicketedStepMove',
+  ]) {
+    const decl = findNamedFunctionDecl(checkedProgram, name)
+    if (decl === undefined) {
+      failures.push(`${checkedApiFile}: missing checked commit API ${name}`)
+      continue
+    }
+    if (!collectAllCalledNamesInAst(decl).has('isWorkbenchEditTicketCurrent')) {
+      failures.push(
+        `${checkedApiFile}: ${name} must check isWorkbenchEditTicketCurrent (session, load, identity and revision)`,
+      )
+    }
+  }
+  return failures
+}
+
 function checkSessionScopeFabrication(): string[] {
   const sessionPath = 'packages/rondo-stacks/src/stack-session.ts'
   const sessionProgram = parseAstProgram(sessionPath)
@@ -2712,6 +2839,17 @@ describe('architectural boundaries', () => {
     expect(graphIr).not.toMatch(/\b_jde[A-Z]/)
     expect(codecs).not.toMatch(/\b(?:setOptIfChanged|setReqIfChanged)\b/)
     expect(codecs).not.toMatch(/\bbaseline\s*=\s*parse[A-Z]/)
+  })
+  it('requires every orchestrator edit commit to pass one checked commit API with a revision ticket and current-document updater', () => {
+    expect(checkCheckedCommitAuthority()).toEqual([])
+    const negativeFixture = `function bad(st: StudioState, nextDoc: OrchestrationDocument) {
+      commitOrchestrationEdit(st, () => nextDoc)
+    }`
+    expect(
+      capturedDocumentCommitViolations('negative-fixture.tsx', negativeFixture),
+    ).toEqual(
+      expect.arrayContaining([expect.stringMatching(/captured document|revision ticket/i)]),
+    )
   })
   it('enforces single family-discriminated WorkbenchDoc session and per-scope patch drafts without legacy unscoped drafts or duplicate document copies', () => {
     const studio = readFileSync('packages/rondo-orchestrator/src/OrchestratorStudio.tsx', 'utf8')

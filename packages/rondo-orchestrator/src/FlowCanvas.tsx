@@ -39,6 +39,7 @@ import {
   selectCanvasStep,
   selectedStepIdOf,
   type CanvasSelection,
+  type WorkbenchAsyncTicket,
 } from './workbench-doc.ts'
 
 export type { FlowStepTiming }
@@ -66,8 +67,13 @@ export interface FlowCanvasProps {
   readonly onInsertStepAt?:
     | ((target: StepBranchTarget, index: number, stepType: OrchestrationStepType) => void)
     | undefined
+  readonly captureDocumentTicket?: (() => WorkbenchAsyncTicket) | undefined
   readonly onCommitReorderedDoc?:
-    | ((nextDoc: OrchestrationDocument, move?: StepDragMove) => void)
+    | ((
+        nextDoc: OrchestrationDocument,
+        move?: StepDragMove,
+        ticket?: WorkbenchAsyncTicket,
+      ) => void)
     | undefined
   readonly onAddBranchStep?:
     | ((ruleStepId: string, branch: 'true' | 'false', stepType: OrchestrationStepType) => void)
@@ -917,6 +923,7 @@ function createCanvasStepContext(options: {
           if (candidates.length <= 1) {
             return
           }
+          const dragTicket = props.captureDocumentTicket?.()
           const candidateByState = new Map(
             candidates.map((candidate) => [candidate.state, candidate] as const),
           )
@@ -954,7 +961,11 @@ function createCanvasStepContext(options: {
               ui.previewDoc = undefined
               ui.activeDragKey = undefined
               if (finalDoc !== props.doc) {
-                props.onCommitReorderedDoc?.(finalDoc, candidateByState.get(finalDoc)?.move)
+                props.onCommitReorderedDoc?.(
+                  finalDoc,
+                  candidateByState.get(finalDoc)?.move,
+                  dragTicket,
+                )
               }
               onRender()
             },

@@ -111,6 +111,7 @@ export {
 } from './draft-workspace.ts'
 export {
   activeWorkbenchPatches,
+  applyStepDragMove,
   applyWorkbenchLifecycleUpdate,
   applyWorkbenchSaveReply,
   buildWorkbenchGitBundle,
@@ -119,8 +120,12 @@ export {
   CANVAS_SELECTION_START,
   canRedoWorkbenchDoc,
   canUndoWorkbenchDoc,
+  commitTicketedComponentEdit,
+  commitTicketedOrchestrationEdit,
+  commitTicketedStepMove,
   commitWorkbenchSave,
   currentWireSnapshot,
+  isWorkbenchEditTicketCurrent,
   diffWorkbenchDocEntries,
   editComponentDoc,
   editOrchestrationDoc,
@@ -159,6 +164,9 @@ export {
   type WorkbenchConflictReason,
   type WorkbenchDoc,
   type WorkbenchDocumentIdentity,
+  type WorkbenchEditContext,
+  type WorkbenchEditRejection,
+  type WorkbenchEditResult,
   type WorkbenchSaveReply,
   type WorkbenchServerState,
 } from './workbench-doc.ts'

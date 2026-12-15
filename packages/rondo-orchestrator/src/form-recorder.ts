@@ -56,6 +56,8 @@ export interface RecorderScreenSnapshot {
 
 export interface FormRecorderSession {
   readonly status: 'idle' | 'recording' | 'compiled'
+  readonly generation: number
+  readonly revision: number
   readonly screen?: RecorderScreenSnapshot | undefined
   readonly actions: readonly RecordedFormAction[]
   readonly returnControlIds: readonly string[]
@@ -271,7 +273,7 @@ export function listRecorderPresetForms(): readonly {
 }
 
 export function createIdleRecorderSession(): FormRecorderSession {
-  return { status: 'idle', actions: [], returnControlIds: [] }
+  return { status: 'idle', generation: 0, revision: 0, actions: [], returnControlIds: [] }
 }
 
 /** Sanitizes a JDE control label into a clean PascalCase Orchestrator input parameter name. */
@@ -291,6 +293,7 @@ export function startFormRecorderSession(options: {
   readonly application: string
   readonly formName: string
   readonly version: string
+  readonly generation?: number | undefined
   readonly liveControls?: readonly {
     readonly controlId: string
     readonly label: string
@@ -299,10 +302,13 @@ export function startFormRecorderSession(options: {
   }[]
 }): FormRecorderSession {
   const normalizedForm = options.formName.trim().toUpperCase()
+  const generation = options.generation ?? 0
   const preset = OFFLINE_E1_FORMS[normalizedForm]
   if (preset) {
     return {
       status: 'recording',
+      generation,
+      revision: 0,
       screen: { ...preset, version: options.version || preset.version },
       actions: [],
       returnControlIds: [],
@@ -338,6 +344,8 @@ export function startFormRecorderSession(options: {
         ]
   return {
     status: 'recording',
+    generation,
+    revision: 0,
     screen: {
       application: options.application || normalizedForm.split('_')[0] || 'P4113',
       formName: normalizedForm || 'P4113_W4113A',
@@ -408,6 +416,7 @@ export function recordFormInteraction(
 
   return {
     ...session,
+    revision: session.revision + 1,
     screen: nextScreen,
     actions,
     selectedRowIndex: input.command === 'SelectRow' ? input.gridRowIndex : session.selectedRowIndex,
@@ -420,6 +429,7 @@ export function toggleRecordedActionParameterized(
 ): FormRecorderSession {
   return {
     ...session,
+    revision: session.revision + 1,
     actions: session.actions.map((a) =>
       a.id === actionId ? { ...a, parameterized: !a.parameterized } : a,
     ),
@@ -433,6 +443,7 @@ export function toggleRecorderReturnControl(
   const exists = session.returnControlIds.includes(controlId)
   return {
     ...session,
+    revision: session.revision + 1,
     returnControlIds: exists
       ? session.returnControlIds.filter((id) => id !== controlId)
       : [...session.returnControlIds, controlId],
@@ -445,6 +456,7 @@ export function removeRecordedAction(
 ): FormRecorderSession {
   return {
     ...session,
+    revision: session.revision + 1,
     actions: session.actions.filter((a) => a.id !== actionId),
   }
 }
@@ -471,6 +483,7 @@ export function reorderRecordedAction(
   next.splice(clamped, 0, moved)
   return {
     ...session,
+    revision: session.revision + 1,
     actions: next,
   }
 }

@@ -6,13 +6,18 @@ import {
   buildRecorderActionDragCandidates,
   buildStepDragCandidates,
   computeAutoWireMatches,
+  commitTicketedStepMove,
   createDraftHistory,
   createOfflineStudioClient,
   createStudioChromeState,
+  editOrchestrationDoc,
+  isWorkbenchEditTicketCurrent,
+  openWorkbenchDoc,
   parseOrchestrationMetadata,
   pushDraftRevision,
   recordFormInteraction,
   redoDraft,
+  redoWorkbenchDoc,
   reorderRecordedAction,
   selectAdjacentStepId,
   serializeOrchestrationMetadata,
@@ -21,11 +26,16 @@ import {
   studioModalOf,
   transitionStudioChrome,
   undoDraft,
+  undoWorkbenchDoc,
+  updateStepInDoc,
   upsertStepTransformation,
+  viewOrchestrationDraft,
   walkOrchestrationSteps,
   type LogicExtensionDoc,
   type OrchestrationDocument,
   type StudioChromeEvent,
+  type StudioSingleUdoResponse,
+  type WorkbenchAsyncTicket,
 } from './core.ts'
 
 // Deterministic Simulation Testing (DST) + Property-Based Testing (fast-check PBT)
@@ -152,6 +162,125 @@ describe('Form Recorder D2 Declarative Drag — fast-check PBT', () => {
         }
       }),
       { numRuns: 40, seed: 4113 },
+    )
+  })
+})
+
+function makeTicketSingle(
+  omwObjectName: string,
+  steps: readonly Record<string, unknown>[],
+): StudioSingleUdoResponse {
+  return {
+    omwObjectName,
+    name: omwObjectName,
+    description: 'Ticketed drag fixture',
+    udoType: 'ORCH',
+    productCode: '41',
+    lifecycle: 'personal',
+    metaData: { name: omwObjectName, description: 'Ticketed drag fixture', productCode: '41', orchestrationSteps: steps },
+    rawEnvelope: {},
+  }
+}
+
+type DragDropOp = 'edit' | 'undo' | 'redo' | 'switch-same' | 'switch-other'
+
+describe('M10 E4 ticketed drag drop — fast-check PBT', () => {
+  it('refuses stale drops and commits current-ticket moves across edits, undo/redo and document switches', () => {
+    const fixtureSteps = [
+      { id: 'step_a', name: 'A', type: 'Notification' },
+      { id: 'step_b', name: 'B', type: 'Notification' },
+    ]
+    const opsArb = fc.array(
+      fc.constantFrom<DragDropOp>('edit', 'undo', 'redo', 'switch-same', 'switch-other'),
+      { maxLength: 10 },
+    )
+
+    fc.assert(
+      fc.property(opsArb, (ops) => {
+        let doc = openWorkbenchDoc({
+          family: 'orchestration',
+          single: makeTicketSingle('ORCH_Drag', fixtureSteps),
+        })
+        if (doc.family !== 'orchestration') {
+          throw new Error('Expected orchestration doc')
+        }
+        let context = { sessionId: 1, docLoadId: 1 }
+        const draft = viewOrchestrationDraft(doc)
+        const draggedId = draft.steps[0]?.id ?? ''
+        const candidates = buildStepDragCandidates(draft, draggedId)
+        expect(candidates.length).toBeGreaterThan(1)
+        const candidate = candidates[1]
+        if (candidate === undefined) {
+          throw new Error('Expected non-origin candidate')
+        }
+        const ticket: WorkbenchAsyncTicket = {
+          sessionId: context.sessionId,
+          docLoadId: context.docLoadId,
+          family: doc.family,
+          omwObjectName: doc.server.omwObjectName,
+          revision: doc.revision,
+          baseFingerprint: doc.baseFingerprint,
+        }
+
+        ops.forEach((op, index) => {
+          if (op === 'edit') {
+            doc = editOrchestrationDoc(doc, (current) =>
+              updateStepInDoc(current, 'step_a', (step) => ({
+                ...step,
+                description: `edit ${index}`,
+              })),
+            )
+          } else if (op === 'undo') {
+            doc = undoWorkbenchDoc(doc)
+          } else if (op === 'redo') {
+            doc = redoWorkbenchDoc(doc)
+          } else if (op === 'switch-same') {
+            context = { ...context, docLoadId: context.docLoadId + 1 }
+            doc = openWorkbenchDoc({
+              family: 'orchestration',
+              single: makeTicketSingle('ORCH_Drag', fixtureSteps),
+            })
+          } else {
+            context = { ...context, docLoadId: context.docLoadId + 1 }
+            doc = openWorkbenchDoc({
+              family: 'orchestration',
+              single: makeTicketSingle('ORCH_Other', fixtureSteps),
+            })
+          }
+          if (doc.family !== 'orchestration') {
+            throw new Error('Expected orchestration doc')
+          }
+        })
+
+        const stale = !isWorkbenchEditTicketCurrent(doc, ticket, context)
+        const expectedStale =
+          doc.revision !== ticket.revision ||
+          doc.baseFingerprint !== ticket.baseFingerprint ||
+          doc.family !== ticket.family ||
+          doc.server.omwObjectName !== ticket.omwObjectName ||
+          context.sessionId !== ticket.sessionId ||
+          context.docLoadId !== ticket.docLoadId
+        expect(stale).toBe(expectedStale)
+        const beforeDoc = doc
+        const beforeDraft = viewOrchestrationDraft(doc)
+        const result = commitTicketedStepMove(doc, ticket, context, candidate.move)
+        if (stale) {
+          expect(result.kind).toBe('rejected')
+          expect(result.reason).toBe('stale')
+          expect(result.doc).toBe(beforeDoc)
+          expect(result.doc.revision).toBe(beforeDoc.revision)
+          expect(viewOrchestrationDraft(result.doc)).toEqual(beforeDraft)
+        } else {
+          expect(result.kind).toBe('applied')
+          const committed = viewOrchestrationDraft(result.doc)
+          expect(committed.steps).toEqual(candidate.state.steps)
+          expect(committed.inputs).toEqual(candidate.state.inputs)
+          expect(committed.outputs).toEqual(candidate.state.outputs)
+          expect(result.doc.revision).toBe(beforeDoc.revision + 1)
+          expect(result.doc.undoStops.length).toBeGreaterThan(1)
+        }
+      }),
+      { numRuns: 120, seed: 20261215 },
     )
   })
 })

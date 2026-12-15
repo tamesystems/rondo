@@ -30,6 +30,10 @@ function flushMicrotasks(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 25))
 }
 
+function waitPastClickSuppression(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 100))
+}
+
 function clickButton(container: HTMLElement, text: string, role?: 'tab'): void {
   const selector = role ? `button[role="${role}"]` : 'button'
   const btn = Array.from(container.querySelectorAll<HTMLButtonElement>(selector)).find((b) =>
@@ -39,6 +43,95 @@ function clickButton(container: HTMLElement, text: string, role?: 'tab'): void {
   btn?.click()
 }
 
+function pointerEvent(type: string, clientX: number, clientY: number, button = 0): PointerEvent {
+  return new PointerEvent(type, { clientX, clientY, button, bubbles: true, cancelable: true })
+}
+
+function makeRect(left: number, top: number, width: number, height: number): DOMRect {
+  return {
+    left,
+    top,
+    width,
+    height,
+    right: left + width,
+    bottom: top + height,
+    x: left,
+    y: top,
+    toJSON: () => ({}),
+  } as DOMRect
+}
+
+function probeHostOf(element: HTMLElement): HTMLElement | undefined {
+  let current: HTMLElement | null = element
+  while (current !== null) {
+    if (current.style.position === 'fixed' && current.style.left === '-10000px') {
+      return current
+    }
+    current = current.parentElement
+  }
+  return undefined
+}
+
+function stubStageDragRects(dragId: string): void {
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+    this: HTMLElement,
+  ) {
+    const probe = probeHostOf(this)
+    if (probe === undefined) {
+      return makeRect(0, 0, 0, 0)
+    }
+    if (this === probe) {
+      return makeRect(0, 0, 600, 200)
+    }
+    if (this.getAttribute('data-drag-id') === dragId) {
+      const elements = Array.from(probe.querySelectorAll('[data-drag-id]'))
+      const index = elements.indexOf(this)
+      return makeRect(index * 100, 0, 20, 20)
+    }
+    return makeRect(0, 0, 0, 0)
+  })
+}
+
+async function addRuleStep(container: HTMLElement): Promise<string> {
+  const before = new Set(
+    Array.from(container.querySelectorAll<HTMLElement>('[data-step-id]')).map(
+      (el) => el.getAttribute('data-step-id') ?? '',
+    ),
+  )
+  clickButton(container, 'Add Step')
+  await flushMicrotasks()
+  clickButton(container, '+ Rule')
+  await flushMicrotasks()
+  const added = Array.from(container.querySelectorAll<HTMLElement>('[data-step-id]')).find(
+    (el) => !before.has(el.getAttribute('data-step-id') ?? ''),
+  )
+  expect(added).toBeDefined()
+  return added?.getAttribute('aria-label') ?? ''
+}
+
+function dragCardToFirstListSlot(container: HTMLElement, stepId: string): void {
+  const card = container.querySelector<HTMLElement>(`[data-step-id="${stepId}"]`)
+  expect(card).not.toBeNull()
+  card?.dispatchEvent(pointerEvent('pointerdown', 50, 30))
+  window.dispatchEvent(pointerEvent('pointermove', 360, 30))
+}
+
+function redoButton(container: HTMLElement): HTMLButtonElement {
+  const button = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(
+    (b) => b.textContent?.trim() === 'Redo',
+  )
+  expect(button).toBeDefined()
+  return button as HTMLButtonElement
+}
+
+function undoButton(container: HTMLElement): HTMLButtonElement {
+  const button = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(
+    (b) => b.textContent?.trim() === 'Undo',
+  )
+  expect(button).toBeDefined()
+  return button as HTMLButtonElement
+}
+
 describe('<OrchestratorStudio />', () => {
   const roots: { dispose(): void }[] = []
 
@@ -46,6 +139,7 @@ describe('<OrchestratorStudio />', () => {
     for (const r of roots.splice(0)) {
       r.dispose()
     }
+    vi.restoreAllMocks()
     document.body.innerHTML = ''
     globalThis.localStorage?.clear()
   })
@@ -138,6 +232,65 @@ describe('<OrchestratorStudio />', () => {
     // Click Create Stack App handoff
     clickButton(container, 'Create Stack App')
     expect(onCreateStack).toHaveBeenCalledTimes(1)
+  })
+
+  it('refuses a stale drop after Ctrl+Z during a drag and keeps Redo available', async () => {
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    roots.push(root)
+    root.render(<OrchestratorStudio studioClient={createOfflineStudioClient()} />)
+    root.flush()
+    await flushMicrotasks()
+    root.flush()
+
+    const ruleName = await addRuleStep(container)
+    root.flush()
+    expect(container.textContent).toContain(ruleName)
+
+    stubStageDragRects('step_lookup_lot')
+    dragCardToFirstListSlot(container, 'step_lookup_lot')
+    expect(document.querySelector('[data-drag-floating="true"]')).not.toBeNull()
+
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true }),
+    )
+    await flushMicrotasks()
+    root.flush()
+    expect(redoButton(container).disabled).toBe(false)
+
+    window.dispatchEvent(pointerEvent('pointerup', 360, 30))
+    await flushMicrotasks()
+    root.flush()
+    expect(container.textContent).not.toContain(ruleName)
+    expect(redoButton(container).disabled).toBe(false)
+    await waitPastClickSuppression()
+  })
+
+  it('commits a fresh drop and keeps the new Rule through one Undo', async () => {
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    roots.push(root)
+    root.render(<OrchestratorStudio studioClient={createOfflineStudioClient()} />)
+    root.flush()
+    await flushMicrotasks()
+    root.flush()
+
+    const ruleName = await addRuleStep(container)
+    root.flush()
+    stubStageDragRects('step_lookup_lot')
+    dragCardToFirstListSlot(container, 'step_lookup_lot')
+    window.dispatchEvent(pointerEvent('pointerup', 360, 30))
+    await flushMicrotasks()
+    root.flush()
+
+    expect(container.textContent).toContain(ruleName)
+    undoButton(container).click()
+    await flushMicrotasks()
+    root.flush()
+    expect(container.textContent).toContain(ruleName)
+    await waitPastClickSuppression()
   })
 
   it('supports Undo/Redo, transformation mapping, Git bundle export, and Data Request schema lookup', async () => {

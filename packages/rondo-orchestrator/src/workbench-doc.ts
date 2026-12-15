@@ -18,6 +18,7 @@ import {
   type NotificationDoc,
   type OrchestrationDiffEntry,
   type OrchestrationDocument,
+  type OrchestrationStepNode,
   type RuleDoc,
   type WirePatch,
   type WireTreeDiffEntry,
@@ -26,7 +27,11 @@ import {
   buildOrchestratorGitBundle,
   buildStepTransferPatch,
   hydrateScopedPatchDraft,
+  isSameStepLane,
+  relocateStepInDoc,
+  removeStepFromDoc,
   type OrchestratorGitBundle,
+  type StepBranchTarget,
   type StepDragMove,
   type StoredPatchDraft,
 } from './draft-workspace.ts'
@@ -705,6 +710,157 @@ export function transferOrchestrationStep(
     return doc
   }
   return pushWorkbenchPatches(doc, [patch])
+}
+
+/** Session/load identity of the open workbench document alongside its revision ticket. */
+export interface WorkbenchEditContext {
+  readonly sessionId: number
+  readonly docLoadId: number
+}
+
+export type WorkbenchEditRejection = 'stale' | 'missing' | 'illegal'
+
+export type WorkbenchEditResult<T extends WorkbenchDoc> =
+  | { readonly kind: 'applied'; readonly doc: T }
+  | { readonly kind: 'unchanged'; readonly doc: T }
+  | { readonly kind: 'rejected'; readonly reason: WorkbenchEditRejection; readonly doc: T }
+
+/** Checks the complete edit ticket: session, load, family, object identity, revision and baseline. */
+export function isWorkbenchEditTicketCurrent(
+  doc: WorkbenchDoc | undefined,
+  ticket: WorkbenchAsyncTicket,
+  context: WorkbenchEditContext,
+): boolean {
+  if (doc === undefined) {
+    return false
+  }
+  if (context.sessionId !== ticket.sessionId || context.docLoadId !== ticket.docLoadId) {
+    return false
+  }
+  if (doc.family !== ticket.family || doc.server.omwObjectName !== ticket.omwObjectName) {
+    return false
+  }
+  if (doc.revision !== ticket.revision) {
+    return false
+  }
+  if (ticket.baseFingerprint !== undefined && doc.baseFingerprint !== ticket.baseFingerprint) {
+    return false
+  }
+  return true
+}
+
+export function commitTicketedOrchestrationEdit(
+  doc: OrchestrationWorkbenchDoc,
+  ticket: WorkbenchAsyncTicket,
+  context: WorkbenchEditContext,
+  updater: (current: OrchestrationDocument) => OrchestrationDocument,
+  nextSelection?: CanvasSelection,
+): WorkbenchEditResult<OrchestrationWorkbenchDoc> {
+  if (!isWorkbenchEditTicketCurrent(doc, ticket, context)) {
+    return { kind: 'rejected', reason: 'stale', doc }
+  }
+  const next = editOrchestrationDoc(doc, updater, nextSelection)
+  if (next === doc || next.revision === doc.revision) {
+    return { kind: 'unchanged', doc: next }
+  }
+  return { kind: 'applied', doc: next }
+}
+
+export function commitTicketedComponentEdit(
+  doc: WorkbenchDoc,
+  ticket: WorkbenchAsyncTicket,
+  context: WorkbenchEditContext,
+  nextComponent: EditableComponentCodecDocument,
+): WorkbenchEditResult<WorkbenchDoc> {
+  if (!isWorkbenchEditTicketCurrent(doc, ticket, context)) {
+    return { kind: 'rejected', reason: 'stale', doc }
+  }
+  if (doc.family === 'orchestration' || !doc.editable) {
+    return { kind: 'rejected', reason: 'missing', doc }
+  }
+  const next = editComponentDoc(doc, nextComponent)
+  if (next === doc) {
+    return { kind: 'unchanged', doc }
+  }
+  return { kind: 'applied', doc: next }
+}
+
+function resolveMoveDestination(
+  doc: OrchestrationDocument,
+  move: StepDragMove,
+): { readonly target: StepBranchTarget; readonly index: number } | undefined {
+  const lane = move.destination.lane
+  const index = move.destination.index
+  if (!Array.isArray(lane) || !Number.isSafeInteger(index) || index < 0) {
+    return undefined
+  }
+  if (lane.length === 0) {
+    return { target: { kind: 'root' }, index }
+  }
+  let steps: readonly OrchestrationStepNode[] = doc.steps
+  for (let position = 0; position < lane.length; position += 1) {
+    const segment = lane[position]
+    if (
+      segment === undefined ||
+      !Number.isSafeInteger(segment.index) ||
+      segment.index < 0 ||
+      (segment.branch !== 'true' && segment.branch !== 'false')
+    ) {
+      return undefined
+    }
+    const node = steps[segment.index]
+    if (node === undefined) {
+      return undefined
+    }
+    if (position === lane.length - 1) {
+      return {
+        target: { kind: 'ruleBranch', ruleStepId: node.id, branch: segment.branch },
+        index,
+      }
+    }
+    steps = segment.branch === 'true' ? node.trueActions : node.falseActions
+  }
+  return undefined
+}
+
+/** Applies a structured step move to the current document; malformed moves return it unchanged. */
+export function applyStepDragMove(
+  doc: OrchestrationDocument,
+  move: StepDragMove,
+): OrchestrationDocument {
+  const stripped = removeStepFromDoc(doc, move.stepId)
+  const destination = resolveMoveDestination(stripped, move)
+  if (destination === undefined) {
+    return doc
+  }
+  return relocateStepInDoc(doc, move.stepId, destination.target, destination.index)
+}
+
+/**
+ * Commits the moved step derived from the current document, only if the drag ticket still
+ * matches the open document's session/load/identity/revision. Malformed moves are refused.
+ */
+export function commitTicketedStepMove(
+  doc: OrchestrationWorkbenchDoc,
+  ticket: WorkbenchAsyncTicket,
+  context: WorkbenchEditContext,
+  move: StepDragMove,
+): WorkbenchEditResult<OrchestrationWorkbenchDoc> {
+  if (!isWorkbenchEditTicketCurrent(doc, ticket, context)) {
+    return { kind: 'rejected', reason: 'stale', doc }
+  }
+  if (!isSameStepLane(move)) {
+    const next = transferOrchestrationStep(doc, move)
+    if (next === doc) {
+      return { kind: 'rejected', reason: 'illegal', doc }
+    }
+    return { kind: 'applied', doc: next }
+  }
+  const next = editOrchestrationDoc(doc, (current) => applyStepDragMove(current, move))
+  if (next === doc) {
+    return { kind: 'rejected', reason: 'illegal', doc }
+  }
+  return { kind: 'applied', doc: next }
 }
 
 export function editComponentDoc<F extends EditableComponentFamily>(
