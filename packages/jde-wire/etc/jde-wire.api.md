@@ -38,7 +38,7 @@ export function classifyReadOutcome(value: unknown, policy?: JdeReplyPolicy): Jd
 export function classifyReply(value: unknown, policy?: JdeReplyPolicy): JdeReplyClassification;
 
 // @public
-export function classifyUbeSubmitReply(reply: unknown): ServletWriteOutcome;
+export function classifyUbeSubmitReply(reply: unknown): UbeSubmitWriteOutcome;
 
 // @public
 export function combineServletEvidence(options: {
@@ -413,6 +413,7 @@ export interface ServletEndpointEvidence {
     readonly negative: boolean;
     // (undocumented)
     readonly positive: boolean;
+    readonly possibleWrite?: boolean | undefined;
     // (undocumented)
     readonly rejectMessage?: string | undefined;
     readonly requireEndpointPositive?: boolean | undefined;
@@ -497,6 +498,12 @@ export interface StandardSchemaV1Types<Input = unknown, Output = Input> {
 
 // @public
 export function toInputs(values: Readonly<Record<string, string>>): InputsPayload;
+
+// @public
+export interface UbeSubmitWriteOutcome extends ServletWriteOutcome {
+    // (undocumented)
+    readonly jobNumber?: string | undefined;
+}
 
 // @public
 export function validateSync<Input, Output>(schema: StandardSchemaV1<Input, Output>, value: unknown, context?: string): StandardSchemaV1Result<Output>;

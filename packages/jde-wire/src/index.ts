@@ -84,6 +84,7 @@ export type {
   ServletEndpointEvidence,
   ServletEvidenceMessages,
   ServletWriteOutcome,
+  UbeSubmitWriteOutcome,
 } from './servlet-evidence.ts'
 export { isStandardSchema, validateSync } from './standard-schema.ts'
 export type {

@@ -74,6 +74,7 @@ export interface UbeSubmitRequest {
 export interface UbeSubmitOutcome {
   readonly outcome: 'confirmed' | 'rejected' | 'uncertain'
   readonly message?: string | undefined
+  readonly jobNumber?: string | undefined
 }
 
 /**
@@ -185,13 +186,12 @@ export async function submitUbeReport(
     ...(dispatchOptions !== undefined ? dispatchOptions : {}),
   })
   const rec = isPlainRecord(reply) ? reply : undefined
-  const jobNumber = firstDisplayString(rec, ['jobNumber', 'jobNbr', 'JCJOBNBR'])
   const executionServer = firstDisplayString(rec, ['executionServer', 'server', 'JCEXEHOST'])
   const classified = classifyUbeSubmitReply(reply)
   return {
     outcome: classified.outcome,
     ...(classified.message !== undefined ? { message: classified.message } : {}),
-    jobNumber,
+    jobNumber: classified.jobNumber ?? '',
     executionServer,
     reportName,
     reportVersion,

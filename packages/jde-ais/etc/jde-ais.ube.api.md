@@ -253,6 +253,8 @@ export interface UbePdfDownloadResult extends AISBinaryDownloadResult {
 // @public
 export interface UbeSubmitOutcome {
     // (undocumented)
+    readonly jobNumber?: string | undefined;
+    // (undocumented)
     readonly message?: string | undefined;
     // (undocumented)
     readonly outcome: "confirmed" | "rejected" | "uncertain";

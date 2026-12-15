@@ -450,6 +450,41 @@ describe('AIS v2/v3 servlet subpaths', () => {
       'uncertain',
     )
     expect(classifyUbeSubmitReply({ jde__status: 'ERROR' }).outcome).toBe('rejected')
+    expect(classifyUbeSubmitReply({ jobStatus: 'QUEUED', jde__status: 'ERROR' }).outcome).toBe(
+      'uncertain',
+    )
+    expect(classifyUbeSubmitReply({ jobNumber: '9001' }).jobNumber).toBe('9001')
+    expect(classifyUbeSubmitReply({ jobNumber: '0' }).jobNumber).toBeUndefined()
+  })
+
+  it('uses the UBE classifier-parsed job number acknowledgement in submitUbeReport', async () => {
+    const submit = async (reply: unknown) => {
+      const client: OrchestrationClient = {
+        invoke: async () => ({}),
+        callAISService: async () => reply,
+      }
+      return submitUbeReport(client, { reportName: 'r014021', reportVersion: 'xjde0001' })
+    }
+
+    const confirmed = await submit({ jobNumber: '9001' })
+    expect(confirmed.outcome).toBe('confirmed')
+    expect(confirmed.jobNumber).toBe('9001')
+
+    const invalid = await submit({ jobNumber: '0' })
+    expect(invalid.outcome).toBe('uncertain')
+    expect(invalid.jobNumber).toBe('')
+
+    const possibleWrite = await submit({ jobStatus: 'QUEUED', jde__status: 'ERROR' })
+    expect(possibleWrite.outcome).toBe('uncertain')
+
+    const conflicting = await submit({
+      jobNumber: '9001',
+      jobNbr: '9002',
+      executionServer: 'ENT01',
+    })
+    expect(conflicting.outcome).toBe('uncertain')
+    expect(conflicting.jobNumber).toBe('')
+    expect(conflicting.executionServer).toBe('ENT01')
   })
 })
 

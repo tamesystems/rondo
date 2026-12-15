@@ -47,11 +47,22 @@ export interface ServletEndpointEvidence {
   readonly positive: boolean
   readonly negative: boolean
   readonly ambiguous: boolean
+  /** Evidence a write may have happened without complete confirmation (outranks an error flag). */
+  readonly possibleWrite?: boolean | undefined
   /** When true, confirmation requires `endpoint.positive` (bare wire ack alone cannot confirm). */
   readonly requireEndpointPositive?: boolean | undefined
   readonly message?: string | undefined
   readonly rejectMessage?: string | undefined
   readonly ambiguousMessage?: string | undefined
+}
+
+/**
+ * Positive-evidence classification for a UBE submission acknowledgement, including its parsed job number.
+ *
+ * @public
+ */
+export interface UbeSubmitWriteOutcome extends ServletWriteOutcome {
+  readonly jobNumber?: string | undefined
 }
 
 /**
@@ -168,12 +179,109 @@ function pickMessage(primary: string | undefined, fallback: string): string {
   return primary !== undefined ? primary : fallback
 }
 
-function buildConfirmedOutcome(
+type ServletWriteEvidence = 'none' | 'possible' | 'complete'
+type ServletEvidenceKey =
+  `${JdeOperationEffect}|${ServletWriteEvidence}|${'clean' | 'error'}|${'well-formed' | 'malformed'}`
+
+/**
+ * Single source of retry-safety truth over four independent facts:
+ * - `effect`: whether confirmation must survive an explicit error (`read` rejects; `mutation` is
+ *   uncertain because a possible write may already have happened);
+ * - `writeEvidence`: whether the reply proves `none`, a `possible` write, or a `complete` write;
+ * - `errorEvidence`: whether an explicit rejection/failure signal is present;
+ * - `wellFormed`: whether the reply is structurally valid and free of ambiguity.
+ *
+ * Only a complete, clean, well-formed reply confirms. An explicit error without write evidence
+ * rejects (and a read never treats any write evidence as a retryable contradiction). Any
+ * possible/complete write combined with an error on a mutation, and every malformed combination,
+ * settles to `uncertain` so it is never retried blindly.
+ */
+const SERVLET_DECISION_TABLE: Readonly<Record<ServletEvidenceKey, ServletWriteOutcome['outcome']>> =
+  {
+    'read|none|clean|well-formed': 'uncertain',
+    'read|none|clean|malformed': 'uncertain',
+    'read|none|error|well-formed': 'rejected',
+    'read|none|error|malformed': 'uncertain',
+    'read|possible|clean|well-formed': 'uncertain',
+    'read|possible|clean|malformed': 'uncertain',
+    'read|possible|error|well-formed': 'rejected',
+    'read|possible|error|malformed': 'uncertain',
+    'read|complete|clean|well-formed': 'confirmed',
+    'read|complete|clean|malformed': 'uncertain',
+    'read|complete|error|well-formed': 'rejected',
+    'read|complete|error|malformed': 'uncertain',
+    'mutation|none|clean|well-formed': 'uncertain',
+    'mutation|none|clean|malformed': 'uncertain',
+    'mutation|none|error|well-formed': 'rejected',
+    'mutation|none|error|malformed': 'uncertain',
+    'mutation|possible|clean|well-formed': 'uncertain',
+    'mutation|possible|clean|malformed': 'uncertain',
+    'mutation|possible|error|well-formed': 'uncertain',
+    'mutation|possible|error|malformed': 'uncertain',
+    'mutation|complete|clean|well-formed': 'confirmed',
+    'mutation|complete|clean|malformed': 'uncertain',
+    'mutation|complete|error|well-formed': 'uncertain',
+    'mutation|complete|error|malformed': 'uncertain',
+  }
+
+interface ServletEvidenceFacts {
+  readonly writeEvidence: ServletWriteEvidence
+  readonly errorEvidence: boolean
+  readonly wellFormed: boolean
+}
+
+function deriveServletEvidenceFacts(
+  effect: JdeOperationEffect,
   wire: JdeMutationOutcome,
   endpoint: ServletEndpointEvidence,
-): ServletWriteOutcome {
-  const msg = endpoint.message ?? wire.message
-  return msg !== undefined ? { outcome: 'confirmed', message: msg } : { outcome: 'confirmed' }
+): ServletEvidenceFacts {
+  const complete = resolveCombinedPositive(wire, endpoint)
+  let writeEvidence: ServletWriteEvidence = 'none'
+  if (complete) {
+    writeEvidence = 'complete'
+  } else if (endpoint.possibleWrite === true) {
+    writeEvidence = 'possible'
+  }
+  return {
+    writeEvidence,
+    errorEvidence: wire.outcome === 'rejected' || endpoint.negative,
+    wellFormed: !isWireUncertain(effect, wire) && !endpoint.ambiguous,
+  }
+}
+
+function decideServletOutcome(
+  effect: JdeOperationEffect,
+  facts: ServletEvidenceFacts,
+): ServletWriteOutcome['outcome'] {
+  const key: ServletEvidenceKey = `${effect}|${facts.writeEvidence}|${facts.errorEvidence ? 'error' : 'clean'}|${facts.wellFormed ? 'well-formed' : 'malformed'}`
+  return SERVLET_DECISION_TABLE[key]
+}
+
+function resolveServletOutcomeMessage(
+  outcome: ServletWriteOutcome['outcome'],
+  facts: ServletEvidenceFacts,
+  effect: JdeOperationEffect,
+  wire: JdeMutationOutcome,
+  endpoint: ServletEndpointEvidence,
+  messages: ServletEvidenceMessages,
+): string | undefined {
+  if (isWireUncertain(effect, wire)) {
+    return pickMessage(wire.message, messages.uncertainFallback)
+  }
+  if (!facts.wellFormed) {
+    return pickMessage(endpoint.ambiguousMessage ?? wire.message, messages.uncertainFallback)
+  }
+  switch (outcome) {
+    case 'confirmed':
+      return endpoint.message ?? wire.message
+    case 'rejected':
+      return pickMessage(endpoint.rejectMessage ?? wire.message, messages.rejectFallback)
+    case 'uncertain':
+      if (facts.errorEvidence) {
+        return messages.contradictionFallback
+      }
+      return pickMessage(wire.message, messages.missingPositiveFallback)
+  }
 }
 
 /**
@@ -189,33 +297,10 @@ export function combineServletEvidence(options: {
   readonly messages: ServletEvidenceMessages
 }): ServletWriteOutcome {
   const { effect, wire, endpoint, messages } = options
-  if (isWireUncertain(effect, wire)) {
-    return { outcome: 'uncertain', message: pickMessage(wire.message, messages.uncertainFallback) }
-  }
-  if (endpoint.ambiguous) {
-    return {
-      outcome: 'uncertain',
-      message: pickMessage(endpoint.ambiguousMessage ?? wire.message, messages.uncertainFallback),
-    }
-  }
-  const hasPositive = resolveCombinedPositive(wire, endpoint)
-  const hasNegative = wire.outcome === 'rejected' || endpoint.negative
-  if (effect === 'mutation' && hasPositive && hasNegative) {
-    return { outcome: 'uncertain', message: messages.contradictionFallback }
-  }
-  if (hasNegative) {
-    return {
-      outcome: 'rejected',
-      message: pickMessage(endpoint.rejectMessage ?? wire.message, messages.rejectFallback),
-    }
-  }
-  if (hasPositive) {
-    return buildConfirmedOutcome(wire, endpoint)
-  }
-  return {
-    outcome: 'uncertain',
-    message: pickMessage(wire.message, messages.missingPositiveFallback),
-  }
+  const facts = deriveServletEvidenceFacts(effect, wire, endpoint)
+  const outcome = decideServletOutcome(effect, facts)
+  const message = resolveServletOutcomeMessage(outcome, facts, effect, wire, endpoint, messages)
+  return message !== undefined ? { outcome, message } : { outcome }
 }
 
 type MediaSequenceEvidence =
@@ -496,13 +581,12 @@ function inspectUbeStatusEvidence(rec: Readonly<Record<string, unknown>> | undef
  *
  * @public
  */
-export function classifyUbeSubmitReply(reply: unknown): ServletWriteOutcome {
+export function classifyUbeSubmitReply(reply: unknown): UbeSubmitWriteOutcome {
   const wire = classifyMutationOutcome(reply)
   const rec = isPlainRecord(reply) ? reply : undefined
   const job = inspectUbeJobNumberEvidence(rec)
   const status = inspectUbeStatusEvidence(rec)
   const bodyMessage = readOptionalTrimmedString(rec?.['message'])
-  const statusContradiction = status.positive && status.negative
   let rejectMessage: string | undefined
   if (status.negative) {
     rejectMessage = bodyMessage || 'JD Edwards rejected the batch report submission.'
@@ -510,19 +594,17 @@ export function classifyUbeSubmitReply(reply: unknown): ServletWriteOutcome {
   let ambiguousMessage: string | undefined
   if (job.kind === 'invalid') {
     ambiguousMessage = job.message
-  } else if (statusContradiction) {
-    ambiguousMessage =
-      'JD Edwards returned contradictory batch job confirmation and failure status signals.'
   } else if (status.ambiguous) {
     ambiguousMessage = 'JD Edwards returned an unrecognized batch submission status.'
   }
-  return combineServletEvidence({
+  const combined = combineServletEvidence({
     effect: 'mutation',
     wire,
     endpoint: {
       positive: job.kind === 'valid',
       negative: status.negative,
-      ambiguous: job.kind === 'invalid' || status.ambiguous || statusContradiction,
+      ambiguous: job.kind === 'invalid' || status.ambiguous,
+      possibleWrite: status.positive,
       rejectMessage,
       ambiguousMessage,
     },
@@ -535,19 +617,31 @@ export function classifyUbeSubmitReply(reply: unknown): ServletWriteOutcome {
         'JD Edwards returned a reply without a job number or batch submission confirmation.',
     },
   })
+  return job.kind === 'valid' ? { ...combined, jobNumber: job.jobNumber } : combined
 }
 
-function collectRawFormNodes(raw: unknown): readonly Readonly<Record<string, unknown>>[] {
+interface RawFormScan {
+  readonly nodes: readonly Readonly<Record<string, unknown>>[]
+  readonly malformedCount: number
+}
+
+function scanRawFormNodes(raw: unknown): RawFormScan {
   if (!isPlainRecord(raw)) {
-    return []
+    return { nodes: [], malformedCount: 0 }
   }
   const nodes: Readonly<Record<string, unknown>>[] = []
+  let malformedCount = 0
   for (const [key, val] of Object.entries(raw)) {
-    if (key.startsWith('fs_') && isPlainRecord(val)) {
+    if (!key.startsWith('fs_')) {
+      continue
+    }
+    if (isPlainRecord(val)) {
       nodes.push(val)
+    } else {
+      malformedCount += 1
     }
   }
-  return nodes
+  return { nodes, malformedCount }
 }
 
 function isNonEmptyArray(value: unknown): boolean {
@@ -602,12 +696,16 @@ function aggregateFormNodeStats(formNodes: readonly Readonly<Record<string, unkn
 function formAmbiguousMessage(
   hintWarnings: readonly string[],
   mixedFormNodes: boolean,
+  malformedFormNodes: boolean,
 ): string | undefined {
   if (hintWarnings.length > 0) {
     return hintWarnings.join('; ')
   }
   if (mixedFormNodes) {
     return 'JD Edwards Form Service returned contradictory confirmed and errored form nodes.'
+  }
+  if (malformedFormNodes) {
+    return 'JD Edwards Form Service returned a malformed form node.'
   }
   return undefined
 }
@@ -640,6 +738,22 @@ function joinOptionalMessages(items: readonly string[]): string | undefined {
   return items.length > 0 ? items.join('; ') : undefined
 }
 
+function formReplyHasError(
+  hintErrors: readonly string[],
+  raw: unknown,
+  anyNodeError: boolean,
+): boolean {
+  return hintErrors.length > 0 || hasTopLevelFormError(raw) || anyNodeError
+}
+
+function formReplyHasWarning(
+  hintWarnings: readonly string[],
+  raw: unknown,
+  anyNodeWarning: boolean,
+): boolean {
+  return hintWarnings.length > 0 || hasTopLevelFormWarning(raw) || anyNodeWarning
+}
+
 function inspectFormNodes(
   raw: unknown,
   effect: JdeOperationEffect,
@@ -648,22 +762,25 @@ function inspectFormNodes(
   readonly positive: boolean
   readonly negative: boolean
   readonly ambiguous: boolean
+  readonly hasFormNodes: boolean
   readonly rejectMessage?: string | undefined
   readonly ambiguousMessage?: string | undefined
 } {
-  const formNodes = collectRawFormNodes(raw)
+  const scan = scanRawFormNodes(raw)
   const hintErrors = hints?.errors ?? []
   const hintWarnings = hints?.warnings ?? []
-  const stats = aggregateFormNodeStats(formNodes)
-  const negative = hintErrors.length > 0 || hasTopLevelFormError(raw) || stats.anyNodeError
-  const hasWarning = hintWarnings.length > 0 || hasTopLevelFormWarning(raw) || stats.anyNodeWarning
+  const stats = aggregateFormNodeStats(scan.nodes)
+  const negative = formReplyHasError(hintErrors, raw, stats.anyNodeError)
+  const hasWarning = formReplyHasWarning(hintWarnings, raw, stats.anyNodeWarning)
   const mixedFormNodes = effect === 'mutation' && stats.cleanNodeCount > 0 && negative
+  const malformedFormNodes = scan.malformedCount > 0
   return {
-    positive: isFormPositive(formNodes.length, stats.cleanNodeCount, effect, negative, hasWarning),
+    positive: isFormPositive(scan.nodes.length, stats.cleanNodeCount, effect, negative, hasWarning),
     negative,
-    ambiguous: hasWarning || mixedFormNodes,
+    ambiguous: hasWarning || mixedFormNodes || malformedFormNodes,
+    hasFormNodes: scan.nodes.length > 0,
     rejectMessage: joinOptionalMessages(hintErrors),
-    ambiguousMessage: formAmbiguousMessage(hintWarnings, mixedFormNodes),
+    ambiguousMessage: formAmbiguousMessage(hintWarnings, mixedFormNodes, malformedFormNodes),
   }
 }
 
@@ -681,9 +798,8 @@ export function classifyFormServiceReply(
 ): ServletWriteOutcome {
   const wire = classifyOutcome(raw, effect)
   const form = inspectFormNodes(raw, effect, hints)
-  const formNodes = collectRawFormNodes(raw)
   const hasWireMutationAckWithFormNodes =
-    effect === 'mutation' && formNodes.length > 0 && wire.outcome === 'confirmed'
+    effect === 'mutation' && form.hasFormNodes && wire.outcome === 'confirmed'
   return combineServletEvidence({
     effect,
     wire,

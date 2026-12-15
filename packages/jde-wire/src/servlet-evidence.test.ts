@@ -103,6 +103,68 @@ describe('Tier-0 @tamesystems/jde-wire servlet positive-evidence rules (R6.4a)',
     ).toBe('uncertain')
   })
 
+  it('decides servlet outcomes from the full effect/write/error/well-formed table', () => {
+    type Key =
+      `${'read' | 'mutation'}|${'none' | 'possible' | 'complete'}|${'clean' | 'error'}|${'well-formed' | 'malformed'}`
+    const messages = {
+      rejectFallback: 'Rejected',
+      uncertainFallback: 'Uncertain',
+      contradictionFallback: 'Contradiction',
+      missingPositiveFallback: 'Missing positive',
+    }
+    const wireClean = classifyMutationOutcome({ foo: 1 })
+    const wireError = classifyMutationOutcome({ jde__status: 'ERROR' })
+    const expected: Readonly<Record<Key, string>> = {
+      'read|none|clean|well-formed': 'uncertain',
+      'read|none|clean|malformed': 'uncertain',
+      'read|none|error|well-formed': 'rejected',
+      'read|none|error|malformed': 'uncertain',
+      'read|possible|clean|well-formed': 'uncertain',
+      'read|possible|clean|malformed': 'uncertain',
+      'read|possible|error|well-formed': 'rejected',
+      'read|possible|error|malformed': 'uncertain',
+      'read|complete|clean|well-formed': 'confirmed',
+      'read|complete|clean|malformed': 'uncertain',
+      'read|complete|error|well-formed': 'rejected',
+      'read|complete|error|malformed': 'uncertain',
+      'mutation|none|clean|well-formed': 'uncertain',
+      'mutation|none|clean|malformed': 'uncertain',
+      'mutation|none|error|well-formed': 'rejected',
+      'mutation|none|error|malformed': 'uncertain',
+      'mutation|possible|clean|well-formed': 'uncertain',
+      'mutation|possible|clean|malformed': 'uncertain',
+      'mutation|possible|error|well-formed': 'uncertain',
+      'mutation|possible|error|malformed': 'uncertain',
+      'mutation|complete|clean|well-formed': 'confirmed',
+      'mutation|complete|clean|malformed': 'uncertain',
+      'mutation|complete|error|well-formed': 'uncertain',
+      'mutation|complete|error|malformed': 'uncertain',
+    }
+    for (const effect of ['read', 'mutation'] as const) {
+      for (const writeEvidence of ['none', 'possible', 'complete'] as const) {
+        for (const hasError of [false, true]) {
+          for (const wellFormed of [true, false]) {
+            const key: Key = `${effect}|${writeEvidence}|${hasError ? 'error' : 'clean'}|${wellFormed ? 'well-formed' : 'malformed'}`
+            expect(
+              combineServletEvidence({
+                effect,
+                wire: hasError ? wireError : wireClean,
+                endpoint: {
+                  positive: writeEvidence === 'complete',
+                  possibleWrite: writeEvidence === 'possible',
+                  negative: false,
+                  ambiguous: !wellFormed,
+                },
+                messages,
+              }).outcome,
+              key,
+            ).toBe(expected[key])
+          }
+        }
+      }
+    }
+  })
+
   it('classifies Media Object upload & note replies fail-closed on contradictions and invalid sequences', () => {
     // Audit #5 exact reproduction: positive jde__status + sequence contradicting fileUploaded: false
     expect(
@@ -200,6 +262,40 @@ describe('Tier-0 @tamesystems/jde-wire servlet positive-evidence rules (R6.4a)',
     expect(classifyUbeSubmitReply({ submitted: false, message: 'Denied' }).outcome).toBe('rejected')
     expect(classifyUbeSubmitReply({ jobStatus: 'ERROR' }).outcome).toBe('rejected')
     expect(classifyUbeSubmitReply({ jobNumber: '9001', jobStatus: 'W' }).outcome).toBe('confirmed')
+
+    // Possible-write evidence outranks a wire error flag: never report a possible batch write as rejected.
+    expect(classifyUbeSubmitReply({ jobStatus: 'QUEUED', jde__status: 'ERROR' }).outcome).toBe(
+      'uncertain',
+    )
+    expect(classifyUbeSubmitReply({ submitted: true, jde__status: 'ERROR' }).outcome).toBe(
+      'uncertain',
+    )
+    expect(classifyUbeSubmitReply({ jobStatus: 'QUEUED' }).outcome).toBe('uncertain')
+    expect(classifyUbeSubmitReply({ jobStatus: 'W' }).outcome).toBe('uncertain')
+
+    // Parsed acknowledgement values are returned with the verdict.
+    expect(classifyUbeSubmitReply({ jobNumber: '9001' })).toEqual({
+      outcome: 'confirmed',
+      jobNumber: '9001',
+    })
+    expect(classifyUbeSubmitReply({ jobNumber: '9001', jde__status: 'ERROR' })).toMatchObject({
+      outcome: 'uncertain',
+      jobNumber: '9001',
+    })
+    expect(classifyUbeSubmitReply({ jobNumber: '0009001', JCJOBNBR: '9001' })).toMatchObject({
+      outcome: 'confirmed',
+      jobNumber: '0009001',
+    })
+    expect(classifyUbeSubmitReply({ jobNumber: '9001', jobNbr: '9002' })).not.toHaveProperty(
+      'jobNumber',
+    )
+    expect(classifyUbeSubmitReply({ jobNumber: '0' }).outcome).toBe('uncertain')
+    expect(classifyUbeSubmitReply({ jobNumber: '0' }).jobNumber).toBeUndefined()
+
+    // Malformed or empty replies never confirm or reject.
+    for (const malformed of [null, undefined, [], 'bad', 42, {}]) {
+      expect(classifyUbeSubmitReply(malformed).outcome).toBe('uncertain')
+    }
   })
 
   it('classifies Form Service replies fail-closed with fs_* positive evidence and contradiction guards', () => {
@@ -234,6 +330,7 @@ describe('Tier-0 @tamesystems/jde-wire servlet positive-evidence rules (R6.4a)',
         { errors: ['Invalid item'] },
       ).outcome,
     ).toBe('rejected')
+    expect(classifyFormServiceReply({ jde__status: 'ERROR' }, 'mutation').outcome).toBe('rejected')
 
     // Warnings settle to uncertain.
     expect(
@@ -248,6 +345,50 @@ describe('Tier-0 @tamesystems/jde-wire servlet positive-evidence rules (R6.4a)',
     expect(classifyFormServiceReply({ fs_P4101_W4101A: { data: {} } }, 'read').outcome).toBe(
       'confirmed',
     )
+
+    // A read with form data still rejects an explicit error instead of treating it as uncertain.
+    expect(
+      classifyFormServiceReply({ jde__status: 'ERROR', fs_A: { data: {} } }, 'read').outcome,
+    ).toBe('rejected')
+
+    // A null or malformed fs_* node makes the reply incomplete: never confirmed.
+    expect(
+      classifyFormServiceReply(
+        { fs_P4101_W4101A: { errors: [] }, fs_P4101_W4101B: null },
+        'mutation',
+      ).outcome,
+    ).toBe('uncertain')
+    expect(
+      classifyFormServiceReply(
+        { fs_P4101_W4101A: { errors: [] }, fs_P4101_W4101B: null, jde__status: 'SUCCESS' },
+        'mutation',
+      ).outcome,
+    ).toBe('uncertain')
+    expect(
+      classifyFormServiceReply({ fs_P4101_W4101A: { data: {} }, fs_P4101_W4101B: null }, 'read')
+        .outcome,
+    ).toBe('uncertain')
+    expect(classifyFormServiceReply({ fs_A: { errors: [] }, fs_B: null }, 'mutation').outcome).toBe(
+      'uncertain',
+    )
+    expect(classifyFormServiceReply({ fs_A: { data: {} }, fs_B: null }, 'read').outcome).toBe(
+      'uncertain',
+    )
+    expect(classifyFormServiceReply({ fs_A: { errors: [] }, fs_B: [] }, 'mutation').outcome).toBe(
+      'uncertain',
+    )
+    expect(classifyFormServiceReply({ fs_A: { data: {} }, fs_B: [] }, 'read').outcome).toBe(
+      'uncertain',
+    )
+    expect(classifyFormServiceReply({ fs_A: null }, 'mutation').outcome).toBe('uncertain')
+    expect(classifyFormServiceReply({ fs_A: null }, 'read').outcome).toBe('uncertain')
+
+    // Malformed or empty replies never confirm or reject.
+    for (const malformed of [null, undefined, [], 'bad', 42, {}]) {
+      expect(classifyFormServiceReply(malformed, 'mutation').outcome).toBe('uncertain')
+      expect(classifyFormServiceReply(malformed, 'read').outcome).toBe('uncertain')
+      expect(classifyMediaObjectUploadReply(malformed).outcome).toBe('uncertain')
+    }
   })
 
   it('property: non-numeric UBE jobNumber strings never confirm', () => {
