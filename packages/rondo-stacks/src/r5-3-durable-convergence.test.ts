@@ -25,6 +25,7 @@ import {
   StackSession,
   transactionStepScopeKey,
   transactionSubUnitScopeKey,
+  type OfflineQueueEntry,
   type StackRuntimeEnv,
   type StackSpec,
   type StackStorage,
@@ -428,6 +429,37 @@ describe('R5.3: durable-effects convergence across bulk, transactions/forEach, o
     const corrupt = await readOfflineQueueAsync('corrupt-spec', env)
     expect(corrupt).toHaveLength(1)
     expect(corrupt[0]?.status).toBe('quarantined')
+
+    // A persisted in-flight item without a live claim reloads as 'uncertain', never 'pending'.
+    await enqueueOfflineMutationAsync(
+      {
+        id: 'off-pending',
+        specId: 'pending-reload-spec',
+        bindingKey: 'post',
+        orchestration: 'ORCH_POST',
+        label: 'Post P',
+        resolvedInputs: { id: 'P' },
+        payload: { id: 'P' },
+        inputsSummary: 'id=P',
+        createdAt: 102,
+      },
+      env,
+    )
+    const itemKey = offlineItemScopeKey('pending-reload-spec', 'off-pending')
+    const queuedRecord = await strictStore.read<OfflineQueueEntry>(itemKey)
+    expect(queuedRecord).not.toBeNull()
+    if (queuedRecord !== null) {
+      const pendingEntry: OfflineQueueEntry = {
+        ...queuedRecord.payload,
+        status: 'pending',
+        attempts: 1,
+      }
+      strictStore.seedRawRecord(itemKey, JSON.stringify({ ...queuedRecord, payload: pendingEntry }))
+    }
+    const reloaded = await readOfflineQueueAsync('pending-reload-spec', env)
+    expect(reloaded).toHaveLength(1)
+    expect(reloaded[0]?.status).toBe('uncertain')
+    expect(reloaded[0]?.lastError).toContain('Interrupted while sending to JD Edwards')
   })
 
   it('routes every mutating Psychoscript call through durable-effects and fails closed without env or durability opt-in', async () => {
