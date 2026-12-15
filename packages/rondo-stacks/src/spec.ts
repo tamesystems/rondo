@@ -8,8 +8,8 @@ import {
   isNonEmptyStringArray,
   isNonNegativeInt,
   isRecord,
-  VALID_BANNER_TONES,
 } from './spec-checks.ts'
+import { LEAF_DEFS, isLeafKind, type BespokeKind } from './leaves/index.ts'
 
 export type OrchestrationMode = 'query' | 'mutation'
 export type OrchestrationInputFormat = 'inputs' | 'generic' | 'repeating'
@@ -1725,18 +1725,10 @@ function checkContainerBlocks(raw: unknown, path: string, errors: string[], dept
 
 const BLOCK_VALIDATORS: Readonly<
   Record<
-    StackBlock['kind'],
+    BespokeKind,
     (block: Record<string, unknown>, path: string, errors: string[], depth: number) => void
   >
 > = {
-  banner: (b, path, errors) => {
-    if (typeof b.tone !== 'string' || !VALID_BANNER_TONES.has(b.tone)) {
-      errors.push(`${path}.tone must be "info", "warning", "danger", or "success".`)
-    }
-    if (b.message === undefined) {
-      errors.push(`${path}.message is required.`)
-    }
-  },
   section: (b, path, errors, depth) => {
     checkRequiredString(b, 'title', path, errors, true)
     checkContainerBlocks(b.blocks, `${path}.blocks`, errors, depth)
@@ -1816,11 +1808,15 @@ function checkBlock(block: unknown, path: string, errors: string[], depth = 0): 
   }
   checkRequiredString(block, 'id', path, errors)
   const kind = block.kind
-  if (typeof kind !== 'string' || !Object.hasOwn(BLOCK_VALIDATORS, kind)) {
+  if (typeof kind !== 'string' || (!isLeafKind(kind) && !Object.hasOwn(BLOCK_VALIDATORS, kind))) {
     errors.push(`${path}.kind must be a supported StackBlock kind.`)
     return
   }
-  BLOCK_VALIDATORS[kind as StackBlock['kind']](block, path, errors, depth)
+  if (isLeafKind(kind)) {
+    LEAF_DEFS[kind].validate(block, path, errors)
+    return
+  }
+  BLOCK_VALIDATORS[kind as BespokeKind](block, path, errors, depth)
 }
 
 /** Validates a single untrusted StackBlock tree and returns any structural errors. */

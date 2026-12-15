@@ -135,7 +135,6 @@ export function generateStackSpecJsonSchema(): Readonly<Record<string, unknown>>
       cards: { type: 'array', minItems: 1, items: { $ref: '#/$defs/StackCard' } },
     },
     $defs: {
-      StackBlockKind: { enum: [...STACK_BLOCK_KINDS] },
       StackMeta: {
         type: 'object',
         required: ['id', 'title'],
@@ -189,7 +188,7 @@ export function generateStackSpecJsonSchema(): Readonly<Record<string, unknown>>
               type: 'object',
               required: ['kind', 'id'],
               properties: {
-                kind: { $ref: '#/$defs/StackBlockKind' },
+                kind: { type: 'string', enum: [...STACK_BLOCK_KINDS] },
                 id: { type: 'string', minLength: 1 },
               },
             },

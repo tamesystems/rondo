@@ -8,6 +8,7 @@ import { webLink } from '@tamesystems/rondo-ui/links'
 
 import { extractBindingExprRefs } from './binding-refs.ts'
 import { getBlockChildLists } from './block-descriptors.ts'
+import { isLeafKind, type BespokeKind, type LeafKind } from './leaves/index.ts'
 import { analyzeStackDataFlow } from './data-flow.ts'
 import { validateScanRulePattern } from './scan.ts'
 import {
@@ -922,14 +923,24 @@ function lintAttachmentsBlock(
   }
 }
 
-const BLOCK_LINTERS: {
-  readonly [K in StackBlock['kind']]: (
+const LEAF_LINTERS: {
+  readonly [K in LeafKind]: (
     block: Extract<StackBlock, { kind: K }>,
     here: string,
     env: LintEnv,
   ) => void
 } = {
+  // Explicit lint decision: a banner is display-only (no actions, children, or references to lint).
   banner: () => {},
+}
+
+const BLOCK_LINTERS: {
+  readonly [K in BespokeKind]: (
+    block: Extract<StackBlock, { kind: K }>,
+    here: string,
+    env: LintEnv,
+  ) => void
+} = {
   facts: () => {},
   metrics: (b, here, env) => {
     for (const item of b.items) {
@@ -974,7 +985,11 @@ const BLOCK_LINTERS: {
 }
 
 function lintSingleBlock(block: StackBlock, here: string, env: LintEnv): void {
-  const fn = BLOCK_LINTERS[block.kind] as (b: StackBlock, loc: string, e: LintEnv) => void
+  const fn = (isLeafKind(block.kind) ? LEAF_LINTERS[block.kind] : BLOCK_LINTERS[block.kind]) as (
+    b: StackBlock,
+    loc: string,
+    e: LintEnv,
+  ) => void
   fn(block, here, env)
   const childSlots = getBlockChildLists(block)
   for (const child of childSlots) {

@@ -1,6 +1,7 @@
 import type { StackSelection } from './stack-patch.ts'
 import type { StackBlock, StackCard, StackSpec } from './spec.ts'
 import { walkStackSpec, type StackExprContext, type StackStateRef } from './stack-ir.ts'
+import { isLeafKind, type BespokeKind } from './leaves/index.ts'
 
 // Pure static data-lineage analyzer for StackSpec v1.
 // Traces every state key producer/consumer and every orchestration usage across cards, blocks,
@@ -175,12 +176,8 @@ function resolveScope(scopes: Map<string, LocationScope>, at: string): LocationS
 }
 
 const BLOCK_LABELS: {
-  readonly [K in StackBlock['kind']]: (
-    card: StackCard,
-    block: Extract<StackBlock, { kind: K }>,
-  ) => string
+  readonly [K in BespokeKind]: (card: StackCard, block: Extract<StackBlock, { kind: K }>) => string
 } = {
-  banner: (card) => `${card.title} · Banner`,
   section: (card, block) => `${card.title} · Section "${block.title}"`,
   split: (card) => `${card.title} · Split`,
   tabs: (card) => `${card.title} · Tabs`,
@@ -196,7 +193,15 @@ const BLOCK_LABELS: {
   decisionBar: (card) => `${card.title} · Decision Bar`,
 }
 
+function leafBlockLabel(card: StackCard, block: StackBlock): string {
+  const kind = `${block.kind.charAt(0).toUpperCase()}${block.kind.slice(1)}`
+  return `${card.title} · ${kind}`
+}
+
 function blockLabel(card: StackCard, block: StackBlock): string {
+  if (isLeafKind(block.kind)) {
+    return leafBlockLabel(card, block)
+  }
   const fn = BLOCK_LABELS[block.kind] as (c: StackCard, b: StackBlock) => string
   return fn(card, block)
 }
@@ -286,7 +291,7 @@ function registerAttachmentsFlow(
 }
 
 const BLOCK_FLOW_HANDLERS: {
-  readonly [K in StackBlock['kind']]: (
+  readonly [K in BespokeKind]: (
     context: FlowContext,
     block: Extract<StackBlock, { kind: K }>,
     label: string,
@@ -294,7 +299,6 @@ const BLOCK_FLOW_HANDLERS: {
     location: string,
   ) => void
 } = {
-  banner: () => {},
   section: () => {},
   split: () => {},
   tabs: () => {},
@@ -321,14 +325,16 @@ function handleBlock(
   const label = blockLabel(card, block)
   registerScope(scopes, ctx.location, label, selection)
   const flowContext: FlowContext = { collector, scopes, card }
-  const handler = BLOCK_FLOW_HANDLERS[block.kind] as (
-    c: FlowContext,
-    b: StackBlock,
-    l: string,
-    s: StackSelection,
-    at: string,
-  ) => void
-  handler(flowContext, block, label, selection, ctx.location)
+  if (!isLeafKind(block.kind)) {
+    const handler = BLOCK_FLOW_HANDLERS[block.kind] as (
+      c: FlowContext,
+      b: StackBlock,
+      l: string,
+      s: StackSelection,
+      at: string,
+    ) => void
+    handler(flowContext, block, label, selection, ctx.location)
+  }
   return { card, block, location: ctx.location, label, selection }
 }
 

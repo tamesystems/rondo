@@ -1,7 +1,9 @@
 import { assert } from '@tamesystems/rondo-host'
 import {
+  LEAF_DEFS,
   applyStackPatch,
   createUniqueId,
+  isLeafKind,
   findBlockInTree,
   getBlockChildLists,
   mapActionChildLists,
@@ -13,6 +15,7 @@ import {
   type FormFieldSpec,
   type LintFinding,
   type StackAction,
+  type BespokeKind,
   type StackBlock,
   type StackCard,
   type StackPatch,
@@ -84,7 +87,7 @@ function starterReference(
 }
 
 const STARTER_BLOCK_FACTORY: Record<
-  StackBlock['kind'],
+  BespokeKind,
   (id: string, references: Readonly<Record<string, string>>) => StackBlock
 > = {
   form: (id) => ({
@@ -132,13 +135,6 @@ const STARTER_BLOCK_FACTORY: Record<
         format: 'number',
       },
     ],
-  }),
-  banner: (id) => ({
-    kind: 'banner',
-    id,
-    tone: 'info',
-    title: 'Operator note',
-    message: 'Add context or instructions for operators here.',
   }),
   section: (id) => ({ kind: 'section', id, title: 'New section', blocks: [] }),
   actions: (id) => ({
@@ -239,6 +235,9 @@ export function createStarterBlock(
   references: Readonly<Record<string, string>> = {},
 ): StackBlock {
   const id = createUniqueId(kind, 'block', new Set(existingIds))
+  if (isLeafKind(kind)) {
+    return LEAF_DEFS[kind].starter(id)
+  }
   return STARTER_BLOCK_FACTORY[kind](id, references)
 }
 

@@ -49,18 +49,55 @@ describe('Wave D.1: CSP-safe Standard Schema v1 combinators & JSON Schema parity
     const diskSchema = JSON.parse(readFileSync(schemaPath, 'utf8')) as {
       readonly required: readonly string[]
       readonly properties: Readonly<Record<string, unknown>>
+      readonly $defs?: {
+        readonly StackCard?: {
+          readonly properties?: {
+            readonly blocks?: {
+              readonly items?: {
+                readonly properties?: { readonly kind?: { readonly enum: string[] } }
+              }
+            }
+          }
+        }
+      }
     }
     const generated = generateStackSpecJsonSchema() as {
       readonly required: readonly string[]
       readonly properties: Readonly<Record<string, unknown>>
-      readonly $defs: { readonly StackBlockKind: { readonly enum: readonly string[] } }
+      readonly $defs: {
+        readonly StackCard: {
+          readonly properties: {
+            readonly blocks: {
+              readonly items: {
+                readonly properties: { readonly kind: { readonly enum: readonly string[] } }
+              }
+            }
+          }
+        }
+      }
     }
+    const inlineKinds = (schema: {
+      readonly $defs?: {
+        readonly StackCard?: {
+          readonly properties?: {
+            readonly blocks?: {
+              readonly items?: {
+                readonly properties?: { readonly kind?: { readonly enum: string[] } }
+              }
+            }
+          }
+        }
+      }
+    }): readonly string[] =>
+      schema.$defs?.StackCard?.properties?.blocks?.items?.properties?.kind?.enum ?? []
+    const generatedKinds = generated.$defs.StackCard.properties.blocks.items.properties.kind.enum
 
     expect(diskSchema.required).toEqual([...STACK_SPEC_REQUIRED_KEYS])
     expect(Object.keys(diskSchema.properties).toSorted()).toEqual(
       [...STACK_SPEC_TOP_LEVEL_PROPERTIES].toSorted(),
     )
-    expect(generated.$defs.StackBlockKind.enum).toEqual([...STACK_BLOCK_KINDS])
+    expect(generatedKinds).toEqual([...STACK_BLOCK_KINDS])
+    expect(inlineKinds(diskSchema)).toEqual(generatedKinds)
   })
 })
 

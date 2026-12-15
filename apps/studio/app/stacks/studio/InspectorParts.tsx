@@ -2,8 +2,10 @@ import { css, on, type Handle, type RemixNode } from 'remix/component'
 
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
 import {
+  LEAF_DEFS,
   analyzeStackDataFlow,
   createUniqueId,
+  isLeafKind,
   findBlockInTree,
   humanizeColumnKey,
   JDE_CAFEONE_PRESETS,
@@ -11,6 +13,7 @@ import {
   STACK_TARGET_LIST,
   walkBlockTree,
   type ActionButtonSpec,
+  type BespokeKind,
   type BindingExpr,
   type ColumnFormat,
   type ColumnWidth,
@@ -19,6 +22,8 @@ import {
   type DataServiceOperator,
   type DataServiceQuerySpec,
   type FormFieldSpec,
+  type LeafField,
+  type LeafKind,
   type OrchestrationBinding,
   type OrchestrationMode,
   type StackAction,
@@ -820,50 +825,82 @@ function parseBindingText(text: string): BindingExpr {
   return text.includes('{{') ? { $template: text } : text
 }
 
-function renderBannerBlockFields(
-  block: Extract<StackBlock, { kind: 'banner' }>,
+function leafFieldRawValue(block: StackBlock, key: string): unknown {
+  return (block as unknown as Readonly<Record<string, unknown>>)[key]
+}
+
+function formatLeafFieldValue(raw: unknown): string {
+  if (raw === undefined || raw === null) {
+    return ''
+  }
+  if (typeof raw === 'string' || typeof raw === 'number' || typeof raw === 'boolean') {
+    return String(raw)
+  }
+  if (typeof raw === 'object') {
+    if ('$template' in raw && typeof raw.$template === 'string') {
+      return raw.$template
+    }
+    if ('$state' in raw && typeof raw.$state === 'string') {
+      return `{{${raw.$state}}}`
+    }
+    return JSON.stringify(raw)
+  }
+  return ''
+}
+
+function renderLeafField(
+  kind: LeafKind,
+  block: StackBlock,
+  field: LeafField<LeafKind>,
   env: InspectorEnv,
   update: (patch: Readonly<Record<string, unknown>>) => void,
-) {
-  const currentMessage = formatBindingText(block.message)
-  return (
-    <>
+): RemixNode {
+  const raw = leafFieldRawValue(block, field.key)
+  const id = `insp-${kind}-${field.key}`
+  if (field.control.type === 'select') {
+    return (
       <SelectField
-        id="insp-banner-tone"
-        label="Notice tone"
-        value={block.tone}
-        options={[
-          { value: 'info', label: 'Info', icon: 'info' },
-          { value: 'success', label: 'Success', icon: 'checkCircle' },
-          { value: 'warning', label: 'Warning', icon: 'alert' },
-          { value: 'danger', label: 'Error', icon: 'xCircle' },
-        ]}
-        onChange={(value) => update({ tone: value })}
+        key={field.key}
+        id={id}
+        label={field.label}
+        value={typeof raw === 'string' ? raw : ''}
+        options={field.control.options}
+        onChange={(value) => update({ [field.key]: value })}
       />
-      <TemplateField
-        id="insp-banner-title"
-        label="Headline"
-        spec={env.spec}
-        previewState={env.previewState}
-        value={formatBindingText(block.title)}
-        placeholder="Operator note"
-        onChange={(value) => {
-          update({ title: value.trim() === '' ? undefined : parseBindingText(value) })
-        }}
-      />
-      <TemplateField
-        id="insp-banner-message"
-        label="Message"
-        spec={env.spec}
-        previewState={env.previewState}
-        multiline
-        rows={3}
-        value={currentMessage}
-        placeholder="Type {{ to insert live JDE values…"
-        onChange={(value) => update({ message: parseBindingText(value) })}
-      />
-    </>
+    )
+  }
+  const control = field.control
+  return (
+    <TemplateField
+      key={field.key}
+      id={id}
+      label={field.label}
+      spec={env.spec}
+      previewState={env.previewState}
+      value={formatLeafFieldValue(raw)}
+      placeholder={control.placeholder}
+      multiline={control.multiline}
+      rows={control.rows}
+      onChange={(value) => {
+        update({
+          [field.key]:
+            control.emptyAsUndefined === true && value.trim() === ''
+              ? undefined
+              : parseBindingText(value),
+        })
+      }}
+    />
   )
+}
+
+function renderLeafBlockFields(
+  kind: LeafKind,
+  block: StackBlock,
+  env: InspectorEnv,
+  update: (patch: Readonly<Record<string, unknown>>) => void,
+): RemixNode {
+  const fields = LEAF_DEFS[kind].fields as readonly LeafField<LeafKind>[]
+  return <>{fields.map((field) => renderLeafField(kind, block, field, env, update))}</>
 }
 
 function renderFactsBlockFields(
@@ -1949,7 +1986,7 @@ function renderMetricsBlockFields(
 }
 
 const BLOCK_FIELDS_RENDERER: {
-  readonly [K in StackBlock['kind']]: (
+  readonly [K in BespokeKind]: (
     cardId: string,
     block: Extract<StackBlock, { kind: K }>,
     env: InspectorEnv,
@@ -1961,7 +1998,6 @@ const BLOCK_FIELDS_RENDERER: {
   tabs: (_c, b, e, u) => renderTabsBlockInspector(b, e, u),
   form: (c, b, e, u) => renderFormBlockFields(c, b, e, u),
   table: (_c, b, e, u) => renderTableBlockFields(b, e, u),
-  banner: (_c, b, e, u) => renderBannerBlockFields(b, e, u),
   facts: (_c, b, e, u) => renderFactsBlockFields(b, e, u),
   metrics: (_c, b, e, u) => renderMetricsBlockFields(b, e, u),
   rawResponse: (_c, b, e, u) => renderRawResponseBlockFields(b, e, u),
@@ -2031,6 +2067,9 @@ function renderBlockKindFields(
   env: InspectorEnv,
   update: (patch: Readonly<Record<string, unknown>>) => void,
 ) {
+  if (isLeafKind(block.kind)) {
+    return renderLeafBlockFields(block.kind, block, env, update)
+  }
   const fn = BLOCK_FIELDS_RENDERER[block.kind] as (
     c: string,
     b: StackBlock,

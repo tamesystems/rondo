@@ -1,6 +1,6 @@
 import type { DiscoveredOrchestration } from '@tamesystems/rondo-host'
 
-import { STACK_BLOCK_DESCRIPTORS, STACK_BLOCK_KINDS } from './block-descriptors.ts'
+import { getBlockPromptSpec, STACK_BLOCK_KINDS } from './block-descriptors.ts'
 import type { StackSpec } from './spec.ts'
 
 export {
@@ -49,7 +49,7 @@ export function buildStackCatalogPrompt(options: CatalogPromptOptions = {}): str
     '- initialState: Record<string, unknown>, urlParams?: string[], cafeOneParams?: Record<string, string>, initialCard: string, cards: [{ id, title, description?, refreshSeconds?, guard?: { allow: PredicateExpr, message: BindingExpr }, onEnter?, blocks }]',
     '',
     'Allowed UI block kinds (closed @tamesystems/rondo-ui catalog — never emit raw HTML or CSS):',
-    ...STACK_BLOCK_KINDS.map((kind) => `- ${STACK_BLOCK_DESCRIPTORS[kind].promptSpec}`),
+    ...STACK_BLOCK_KINDS.map((kind) => `- ${getBlockPromptSpec(kind)}`),
     '',
     'Expressions (strict-CSP, zero eval): literal | { $state } | { $user } | { $item } | { $step } | { $template } | { $count } | { $today } | { $tag } | { $tagQuality } | { $cond, whenTrue, whenFalse }.',
     'Predicates: eq, ne, gt, gte, lt, lte, contains, startsWith, endsWith, in, empty, nonEmpty, hasRole, hasEntitlement, tagGood, and, or, not.',

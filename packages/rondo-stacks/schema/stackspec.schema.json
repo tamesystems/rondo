@@ -197,18 +197,18 @@
                 "enum": [
                   "banner",
                   "section",
+                  "split",
+                  "tabs",
                   "form",
                   "facts",
                   "metrics",
-                  "table",
                   "chart",
-                  "actions",
-                  "rawResponse",
-                  "split",
                   "attachments",
-                  "fileUpload",
                   "decisionBar",
-                  "tabs"
+                  "table",
+                  "fileUpload",
+                  "actions",
+                  "rawResponse"
                 ]
               }
             }

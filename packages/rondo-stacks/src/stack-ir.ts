@@ -2,6 +2,7 @@ import { assertNever } from '@tamesystems/rondo-host'
 
 import { extractBindingExprRefs, extractTemplateRefs } from './binding-refs.ts'
 import { getBlockChildLists } from './block-descriptors.ts'
+import { isLeafBlock, leafInputsOf, type BespokeKind, type LeafBlock } from './leaves/index.ts'
 import type {
   ActionButtonSpec,
   ApprovalPolicySpec,
@@ -552,16 +553,12 @@ function walkAttachmentsBlock(
 }
 
 const BLOCK_CHILD_WALKERS: {
-  readonly [K in StackBlock['kind']]: (
+  readonly [K in BespokeKind]: (
     block: Extract<StackBlock, { kind: K }>,
     ctx: StackWalkContext,
     visitor: StackSpecVisitor,
   ) => void
 } = {
-  banner: (block, ctx, visitor) => {
-    walkBindingExpr(block.title, ctx, visitor)
-    walkBindingExpr(block.message, ctx, visitor)
-  },
   facts: (block, ctx, visitor) => {
     block.items.forEach((item, idx) => {
       walkBindingExpr(
@@ -675,13 +672,12 @@ function emitTabsStatePaths(
 
 /** Exhaustive per-kind direct state path emissions; `visible` expressions are emitted by the walker. */
 const BLOCK_STATE_PATH_WALKERS: {
-  readonly [K in StackBlock['kind']]: (
+  readonly [K in BespokeKind]: (
     block: Extract<StackBlock, { kind: K }>,
     ctx: StackWalkContext,
     visitor: StackSpecVisitor,
   ) => void
 } = {
-  banner: () => {},
   facts: () => {},
   metrics: emitMetricsStatePaths,
   form: emitFormStatePaths,
@@ -701,11 +697,31 @@ const BLOCK_STATE_PATH_WALKERS: {
   decisionBar: () => {},
 }
 
+function walkLeafBlockInputs(
+  block: LeafBlock,
+  ctx: StackWalkContext,
+  visitor: StackSpecVisitor,
+): void {
+  for (const input of leafInputsOf(block)) {
+    const at = `${ctx.location}.${input.at}`
+    const inputCtx: StackWalkContext = { ...ctx, location: at }
+    if (input.via === 'expr') {
+      walkBindingExpr(input.expr, inputCtx, visitor)
+    } else {
+      emitStatePath(visitor, inputCtx, 'read', input.path, at)
+    }
+  }
+}
+
 function walkBlockChildren(
   block: StackBlock,
   ctx: StackWalkContext,
   visitor: StackSpecVisitor,
 ): void {
+  if (isLeafBlock(block)) {
+    walkLeafBlockInputs(block, ctx, visitor)
+    return
+  }
   const fn = BLOCK_CHILD_WALKERS[block.kind] as (
     b: StackBlock,
     c: StackWalkContext,

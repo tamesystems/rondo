@@ -45,6 +45,7 @@ import {
   type EstreeNode,
 } from './oxc-ast.ts'
 import { checkTier0Purity, loadTier0Manifest } from './tier0-purity.ts'
+import { checkLeafPurity } from './leaf-purity.ts'
 
 const isTest = (file: string) =>
   /(?:\.test|\.test-support|\/testing)\.tsx?$/.test(file) || file.includes('/__tests__/')
@@ -2764,6 +2765,10 @@ describe('architectural boundaries', () => {
 
   it('keeps relative Markdown links pointing to existing files', () => {
     expect(checkMarkdownLinks()).toEqual([])
+  })
+
+  it('keeps every leaf block definition pure (no JSX, clients, actions, children, or effects)', () => {
+    expect(checkLeafPurity()).toEqual([])
   })
 
   it.each([

@@ -4,6 +4,7 @@ import { Image, Pressable, StyleSheet, View } from 'react-native'
 
 import { assertNever } from '@tamesystems/rondo-host'
 import {
+  LEAF_DEFS,
   buildGroupActionItem,
   computeChartSeries,
   computeGroupHeaderAggregates,
@@ -1179,12 +1180,24 @@ function renderBannerBlock(
   block: Extract<StackBlock, { kind: 'banner' }>,
   ctx: EvalContext,
 ): ReactNode {
+  const projected = LEAF_DEFS.banner.project(block, ctx)
+  if (projected.status === 'unavailable') {
+    return (
+      <Notice
+        key={block.id}
+        message={projected.reason}
+        testID={`block-${block.id}`}
+        tone={block.tone}
+      />
+    )
+  }
+  const { title, message } = projected.view
   return (
     <Notice
       key={block.id}
-      message={evaluateText(block.message, ctx)}
+      message={message}
       testID={`block-${block.id}`}
-      title={block.title ? evaluateText(block.title, ctx) : undefined}
+      title={title}
       tone={block.tone}
     />
   )

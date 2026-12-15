@@ -1,4 +1,5 @@
 import type { StackBlock } from './spec.ts'
+import { LEAF_DEFS, LEAF_KINDS, isLeafKind, type BespokeKind } from './leaves/index.ts'
 
 // Single canonical source of truth for StackBlock container child slots, structural tree
 // traversal/mapping primitives, and schema/prompt metadata. Any new StackBlock kind added to
@@ -25,13 +26,7 @@ export interface StackBlockDescriptor {
   ) => StackBlock
 }
 
-export const STACK_BLOCK_DESCRIPTORS: Readonly<Record<StackBlock['kind'], StackBlockDescriptor>> = {
-  banner: {
-    kind: 'banner',
-    childSlots: [],
-    promptSpec:
-      'banner: { kind, id, tone: info|warning|danger|success, title?, message, visible? }',
-  },
+export const STACK_BLOCK_DESCRIPTORS: Readonly<Record<BespokeKind, StackBlockDescriptor>> = {
   section: {
     kind: 'section',
     childSlots: ['blocks'],
@@ -129,19 +124,32 @@ export const STACK_BLOCK_DESCRIPTORS: Readonly<Record<StackBlock['kind'], StackB
   },
 }
 
-/** Exhaustive list of every supported `StackBlock['kind']` derived from `STACK_BLOCK_DESCRIPTORS`. */
-export const STACK_BLOCK_KINDS: readonly StackBlock['kind'][] = Object.keys(
-  STACK_BLOCK_DESCRIPTORS,
-) as StackBlock['kind'][]
+/** Exhaustive list of every supported `StackBlock['kind']` derived from leaf and bespoke registries. */
+export const STACK_BLOCK_KINDS: readonly StackBlock['kind'][] = [
+  ...LEAF_KINDS,
+  ...(Object.keys(STACK_BLOCK_DESCRIPTORS) as BespokeKind[]),
+]
+
+function blockChildSlots(kind: StackBlock['kind']): readonly string[] {
+  return isLeafKind(kind) ? [] : STACK_BLOCK_DESCRIPTORS[kind].childSlots
+}
+
+/** Prompt metadata for any block kind, from its single leaf or bespoke definition. */
+export function getBlockPromptSpec(kind: StackBlock['kind']): string {
+  return isLeafKind(kind) ? LEAF_DEFS[kind].promptSpec : STACK_BLOCK_DESCRIPTORS[kind].promptSpec
+}
 
 /** Exhaustive map from each `StackBlock['kind']` to its nested child block slot property names. */
 export const BLOCK_CHILD_SLOTS: Readonly<Record<StackBlock['kind'], readonly string[]>> =
-  Object.fromEntries(
-    STACK_BLOCK_KINDS.map((kind) => [kind, STACK_BLOCK_DESCRIPTORS[kind].childSlots]),
-  ) as Readonly<Record<StackBlock['kind'], readonly string[]>>
+  Object.fromEntries(STACK_BLOCK_KINDS.map((kind) => [kind, blockChildSlots(kind)])) as Readonly<
+    Record<StackBlock['kind'], readonly string[]>
+  >
 
 /** Returns all nested child block lists owned by a container block, preserving deterministic slot order. */
 export function getBlockChildLists(block: StackBlock): readonly BlockChildSlot[] {
+  if (isLeafKind(block.kind)) {
+    return []
+  }
   const desc = STACK_BLOCK_DESCRIPTORS[block.kind]
   if (desc.getChildLists !== undefined) {
     return desc.getChildLists(block)
@@ -166,6 +174,9 @@ export function mapBlockChildLists(
   block: StackBlock,
   mapper: (blocks: readonly StackBlock[], slot: string) => readonly StackBlock[],
 ): StackBlock {
+  if (isLeafKind(block.kind)) {
+    return block
+  }
   const desc = STACK_BLOCK_DESCRIPTORS[block.kind]
   if (desc.mapChildLists !== undefined) {
     return desc.mapChildLists(block, mapper)

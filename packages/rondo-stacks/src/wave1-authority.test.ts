@@ -21,8 +21,8 @@ import {
   findBlockInTree,
   findBlockPathInTree,
   mapBlockTree,
+  getBlockPromptSpec,
   parseStackSpec,
-  STACK_BLOCK_DESCRIPTORS,
   STACK_BLOCK_KINDS,
   walkBlockTree,
   type EvalContext,
@@ -90,7 +90,7 @@ describe('Wave 1 single block-descriptor and tree authority', () => {
 
     const prompt = buildStackCatalogPrompt()
     for (const kind of STACK_BLOCK_KINDS) {
-      expect(prompt).toContain(`- ${STACK_BLOCK_DESCRIPTORS[kind].promptSpec}`)
+      expect(prompt).toContain(`- ${getBlockPromptSpec(kind)}`)
     }
 
     // Verify parseStackSpec rejects any unknown block kind while accepting valid kinds.

@@ -11,14 +11,9 @@ import {
   type WatchlistStatus,
 } from '../block-viewmodels.ts'
 import { computeChartSeries, computeDonutArcs } from '../chart-utils.ts'
-import {
-  evaluateExpr,
-  evaluateText,
-  formatDisplayValue,
-  readPath,
-  type EvalContext,
-} from '../eval.ts'
+import { evaluateExpr, formatDisplayValue, readPath, type EvalContext } from '../eval.ts'
 import { resolveJdeLocalePreferences } from '../i18n.ts'
+import { LEAF_DEFS } from '../leaves/index.ts'
 import type { ColumnFormat, MetricItemSpec, StackBlock, TableColumnSpec } from '../spec.ts'
 import { formatCellValue } from '../table-utils.ts'
 import {
@@ -250,9 +245,13 @@ export function renderBannerBlock(
   block: Extract<StackBlock, { kind: 'banner' }>,
   ctx: EvalContext,
 ): RemixNode {
-  const headline =
-    block.title === undefined ? evaluateText(block.message, ctx) : evaluateText(block.title, ctx)
-  const guidance = block.title === undefined ? undefined : evaluateText(block.message, ctx)
+  const projected = LEAF_DEFS.banner.project(block, ctx)
+  if (projected.status === 'unavailable') {
+    return <Banner key={block.id} tone={block.tone} headline={projected.reason} />
+  }
+  const { title, message } = projected.view
+  const headline = title === undefined ? message : title
+  const guidance = title === undefined ? undefined : message
   return <Banner key={block.id} tone={block.tone} headline={headline} guidance={guidance} />
 }
 

@@ -92,7 +92,7 @@ const EXPECTED_REFS = [
   'read:showRaw@cards.main.tabs1.overview.split1.right.raw1',
   'read:rawPayload@cards.main.tabs1.overview.split1.right.raw1.valuePath',
   'read:showBanner@cards.main.tabs1.overview.split1.right.banner1',
-  'read:bannerMsg@cards.main.tabs1.overview.split1.right.banner1',
+  'read:bannerMsg@cards.main.tabs1.overview.split1.right.banner1.message',
   'write:activeTab@cards.main.tabs1.stateKey',
   'write:chartFilter@cards.main.tabs1.overview.split1.right.chart1.filterStateKey',
 ].toSorted()

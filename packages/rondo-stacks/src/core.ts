@@ -3,6 +3,27 @@
 
 export { STACK_BLOCK_KIND_LABELS, blockKindLabel } from './block-labels.ts'
 export {
+  LEAF_DEFS,
+  LEAF_KINDS,
+  isLeafBlock,
+  isLeafKind,
+  leafDefOf,
+  leafInputsOf,
+  type BespokeKind,
+  type BlockInput,
+  type BlockOf,
+  type LeafBlock,
+  type LeafDef,
+  type LeafDefs,
+  type LeafField,
+  type LeafFieldControl,
+  type LeafFieldOption,
+  type LeafIcon,
+  type LeafKind,
+  type LeafViews,
+  type Projected,
+} from './leaves/index.ts'
+export {
   actionTreeRequiresFormValidation,
   classifyActionEffect,
   getActionChildLists,
@@ -850,6 +871,7 @@ export {
   mapBlockChildLists,
   mapBlockTree,
   removeBlockFromSlot,
+  getBlockPromptSpec,
   STACK_BLOCK_DESCRIPTORS,
   STACK_BLOCK_KINDS,
   walkBlockTree,
