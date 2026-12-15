@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { createRoot } from 'remix/component'
-import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
+import { afterEach, describe, expect, it } from 'vite-plus/test'
 
 import { FlowCanvas } from './FlowCanvas.tsx'
 import { analyzeOrchestrationGraph } from './core.ts'
@@ -76,9 +76,7 @@ describe('M10 E6 FlowCanvas single selection path', () => {
         doc={doc}
         analysis={analyzeOrchestrationGraph(doc)}
         selection={
-          selectedStepId === undefined
-            ? { kind: 'none' }
-            : { kind: 'step', stepId: selectedStepId }
+          selectedStepId === undefined ? { kind: 'none' } : { kind: 'step', stepId: selectedStepId }
         }
         onSelect={(selection) => calls.push(selection)}
         onSelectStep={(stepId) => calls.push({ kind: 'step', stepId })}

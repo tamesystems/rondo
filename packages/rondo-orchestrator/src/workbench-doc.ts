@@ -33,6 +33,7 @@ import {
   type OrchestratorGitBundle,
   type StepBranchTarget,
   type StepDragMove,
+  type StepLaneSegment,
   type StoredPatchDraft,
 } from './draft-workspace.ts'
 import type { StudioSingleUdoResponse } from './studio-client.ts'
@@ -785,13 +786,30 @@ export function commitTicketedComponentEdit(
   return { kind: 'applied', doc: next }
 }
 
+function isStepLaneSegment(value: unknown): value is StepLaneSegment {
+  if (typeof value !== 'object' || value === null) {
+    return false
+  }
+  const segment = value as { readonly index?: unknown; readonly branch?: unknown }
+  return (
+    typeof segment.index === 'number' &&
+    Number.isSafeInteger(segment.index) &&
+    segment.index >= 0 &&
+    (segment.branch === 'true' || segment.branch === 'false')
+  )
+}
+
+function isStepLane(value: unknown): value is readonly StepLaneSegment[] {
+  return Array.isArray(value) && value.every(isStepLaneSegment)
+}
+
 function resolveMoveDestination(
   doc: OrchestrationDocument,
   move: StepDragMove,
 ): { readonly target: StepBranchTarget; readonly index: number } | undefined {
   const lane = move.destination.lane
   const index = move.destination.index
-  if (!Array.isArray(lane) || !Number.isSafeInteger(index) || index < 0) {
+  if (!isStepLane(lane) || !Number.isSafeInteger(index) || index < 0) {
     return undefined
   }
   if (lane.length === 0) {
@@ -800,12 +818,7 @@ function resolveMoveDestination(
   let steps: readonly OrchestrationStepNode[] = doc.steps
   for (let position = 0; position < lane.length; position += 1) {
     const segment = lane[position]
-    if (
-      segment === undefined ||
-      !Number.isSafeInteger(segment.index) ||
-      segment.index < 0 ||
-      (segment.branch !== 'true' && segment.branch !== 'false')
-    ) {
+    if (segment === undefined) {
       return undefined
     }
     const node = steps[segment.index]

@@ -288,8 +288,7 @@ export function deriveParamNameFromLabel(label: string, fallbackControlId: strin
   return cleaned || `Control_${fallbackControlId.replaceAll(/[^A-Za-z0-9]/g, '_')}`
 }
 
-/** Opens an interactive E1 Form Recorder screen (offline preset or synthesized from live controls). */
-export function startFormRecorderSession(options: {
+interface RecorderSessionOptions {
   readonly application: string
   readonly formName: string
   readonly version: string
@@ -300,63 +299,73 @@ export function startFormRecorderSession(options: {
     readonly dataType: string
     readonly editable: boolean
   }[]
-}): FormRecorderSession {
+}
+
+function buildRecorderScreenFields(options: RecorderSessionOptions): RecorderScreenField[] {
+  if (options.liveControls !== undefined && options.liveControls.length > 0) {
+    return options.liveControls.map((control) => ({
+      controlId: control.controlId,
+      label: control.label,
+      dataType: control.dataType,
+      editable: control.editable,
+      value: '',
+      isButton: !control.editable,
+    }))
+  }
+  return [
+    {
+      controlId: '15',
+      label: 'Find',
+      dataType: 'Button',
+      editable: false,
+      value: '',
+      isButton: true,
+    },
+    {
+      controlId: '12',
+      label: 'OK',
+      dataType: 'Button',
+      editable: false,
+      value: '',
+      isButton: true,
+    },
+  ]
+}
+
+function buildSynthesizedRecorderScreen(
+  options: RecorderSessionOptions,
+  normalizedForm: string,
+): RecorderScreenSnapshot {
+  const fields = buildRecorderScreenFields(options)
+  const application = options.application || normalizedForm.split('_')[0] || 'P4113'
+  const formName = normalizedForm || 'P4113_W4113A'
+  return {
+    application,
+    formName,
+    version: options.version || 'ZJDE0001',
+    title: `${options.application || 'E1'} — ${normalizedForm || 'Interactive Form'}`,
+    fields,
+    gridColumns: [],
+    gridRows: [],
+    warnings: [],
+    liveMode: Boolean(options.liveControls && options.liveControls.length > 0),
+  }
+}
+
+/** Opens an interactive E1 Form Recorder screen (offline preset or synthesized from live controls). */
+export function startFormRecorderSession(options: RecorderSessionOptions): FormRecorderSession {
   const normalizedForm = options.formName.trim().toUpperCase()
   const generation = options.generation ?? 0
   const preset = OFFLINE_E1_FORMS[normalizedForm]
-  if (preset) {
-    return {
-      status: 'recording',
-      generation,
-      revision: 0,
-      screen: { ...preset, version: options.version || preset.version },
-      actions: [],
-      returnControlIds: [],
-    }
-  }
-  const fields: RecorderScreenField[] =
-    options.liveControls && options.liveControls.length > 0
-      ? options.liveControls.map((c) => ({
-          controlId: c.controlId,
-          label: c.label,
-          dataType: c.dataType,
-          editable: c.editable,
-          value: '',
-          isButton: !c.editable,
-        }))
-      : [
-          {
-            controlId: '15',
-            label: 'Find',
-            dataType: 'Button',
-            editable: false,
-            value: '',
-            isButton: true,
-          },
-          {
-            controlId: '12',
-            label: 'OK',
-            dataType: 'Button',
-            editable: false,
-            value: '',
-            isButton: true,
-          },
-        ]
+  const screen =
+    preset !== undefined
+      ? { ...preset, version: options.version || preset.version }
+      : buildSynthesizedRecorderScreen(options, normalizedForm)
   return {
     status: 'recording',
     generation,
     revision: 0,
-    screen: {
-      application: options.application || normalizedForm.split('_')[0] || 'P4113',
-      formName: normalizedForm || 'P4113_W4113A',
-      version: options.version || 'ZJDE0001',
-      title: `${options.application || 'E1'} — ${normalizedForm || 'Interactive Form'}`,
-      fields,
-      gridColumns: [],
-      gridRows: [],
-      warnings: [],
-      liveMode: Boolean(options.liveControls && options.liveControls.length > 0),
-    },
+    screen,
     actions: [],
     returnControlIds: [],
   }

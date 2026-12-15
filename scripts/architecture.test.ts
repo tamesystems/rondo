@@ -1904,6 +1904,45 @@ function updaterIgnoresCurrentDocument(fn: EstreeNode): boolean {
   return !referenced
 }
 
+function isFunctionNode(node: EstreeNode): boolean {
+  return node.type === 'ArrowFunctionExpression' || node.type === 'FunctionExpression'
+}
+
+function commitCallArgumentViolations(
+  file: string,
+  line: number,
+  args: readonly EstreeNode[],
+): string[] {
+  const failures: string[] = []
+  if (args.length < 3) {
+    failures.push(
+      `${file}:${line}: commitOrchestrationEdit must carry a revision ticket and a current-document updater`,
+    )
+  }
+  for (const arg of args.slice(1)) {
+    const candidate = unwrapExpression(arg)
+    if (isFunctionNode(candidate) && updaterIgnoresCurrentDocument(candidate)) {
+      failures.push(
+        `${file}:${line}: commitOrchestrationEdit updater commits a captured document instead of deriving from current`,
+      )
+    }
+  }
+  if (args.length < 3) {
+    return failures
+  }
+  if (isFunctionNode(unwrapExpression(args[1] as EstreeNode))) {
+    failures.push(
+      `${file}:${line}: commitOrchestrationEdit must pass the revision ticket before the updater`,
+    )
+  }
+  if (!isFunctionNode(unwrapExpression(args[2] as EstreeNode))) {
+    failures.push(
+      `${file}:${line}: commitOrchestrationEdit updater must be a current-document function`,
+    )
+  }
+  return failures
+}
+
 /** Bans committing a document captured at gesture start instead of deriving from the current doc. */
 function capturedDocumentCommitViolations(
   file: string,
@@ -1928,40 +1967,9 @@ function capturedDocumentCommitViolations(
       return
     }
     const args = Array.isArray(node.arguments) ? node.arguments.filter(isEstreeNode) : []
-    const line = lineOfOffset(sourceText, node.start ?? 0)
-    if (args.length < 3) {
-      failures.push(
-        `${file}:${line}: commitOrchestrationEdit must carry a revision ticket and a current-document updater`,
-      )
-    }
-    for (const arg of args.slice(1)) {
-      const candidate = unwrapExpression(arg)
-      if (candidate.type !== 'ArrowFunctionExpression' && candidate.type !== 'FunctionExpression') {
-        continue
-      }
-      if (updaterIgnoresCurrentDocument(candidate)) {
-        failures.push(
-          `${file}:${line}: commitOrchestrationEdit updater commits a captured document instead of deriving from current`,
-        )
-      }
-    }
-    if (args.length >= 3) {
-      const ticketArg = unwrapExpression(args[1] as EstreeNode)
-      if (ticketArg.type === 'ArrowFunctionExpression' || ticketArg.type === 'FunctionExpression') {
-        failures.push(
-          `${file}:${line}: commitOrchestrationEdit must pass the revision ticket before the updater`,
-        )
-      }
-      const updaterArg = unwrapExpression(args[2] as EstreeNode)
-      if (
-        updaterArg.type !== 'ArrowFunctionExpression' &&
-        updaterArg.type !== 'FunctionExpression'
-      ) {
-        failures.push(
-          `${file}:${line}: commitOrchestrationEdit updater must be a current-document function`,
-        )
-      }
-    }
+    failures.push(
+      ...commitCallArgumentViolations(file, lineOfOffset(sourceText, node.start ?? 0), args),
+    )
   })
   return failures
 }
@@ -2845,9 +2853,7 @@ describe('architectural boundaries', () => {
     const negativeFixture = `function bad(st: StudioState, nextDoc: OrchestrationDocument) {
       commitOrchestrationEdit(st, () => nextDoc)
     }`
-    expect(
-      capturedDocumentCommitViolations('negative-fixture.tsx', negativeFixture),
-    ).toEqual(
+    expect(capturedDocumentCommitViolations('negative-fixture.tsx', negativeFixture)).toEqual(
       expect.arrayContaining([expect.stringMatching(/captured document|revision ticket/i)]),
     )
   })

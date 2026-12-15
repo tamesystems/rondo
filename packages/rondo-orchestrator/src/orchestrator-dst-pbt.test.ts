@@ -33,6 +33,7 @@ import {
   walkOrchestrationSteps,
   type LogicExtensionDoc,
   type OrchestrationDocument,
+  type OrchestrationWorkbenchDoc,
   type StudioChromeEvent,
   type StudioSingleUdoResponse,
   type WorkbenchAsyncTicket,
@@ -177,9 +178,28 @@ function makeTicketSingle(
     udoType: 'ORCH',
     productCode: '41',
     lifecycle: 'personal',
-    metaData: { name: omwObjectName, description: 'Ticketed drag fixture', productCode: '41', orchestrationSteps: steps },
+    metaData: {
+      name: omwObjectName,
+      description: 'Ticketed drag fixture',
+      productCode: '41',
+      orchestrationSteps: steps,
+    },
     rawEnvelope: {},
   }
+}
+
+function openTicketedOrchestration(
+  omwObjectName: string,
+  steps: readonly Record<string, unknown>[],
+): OrchestrationWorkbenchDoc {
+  const opened = openWorkbenchDoc({
+    family: 'orchestration',
+    single: makeTicketSingle(omwObjectName, steps),
+  })
+  if (opened.family !== 'orchestration') {
+    throw new Error('Expected orchestration doc')
+  }
+  return opened
 }
 
 type DragDropOp = 'edit' | 'undo' | 'redo' | 'switch-same' | 'switch-other'
@@ -197,13 +217,7 @@ describe('M10 E4 ticketed drag drop — fast-check PBT', () => {
 
     fc.assert(
       fc.property(opsArb, (ops) => {
-        let doc = openWorkbenchDoc({
-          family: 'orchestration',
-          single: makeTicketSingle('ORCH_Drag', fixtureSteps),
-        })
-        if (doc.family !== 'orchestration') {
-          throw new Error('Expected orchestration doc')
-        }
+        let doc = openTicketedOrchestration('ORCH_Drag', fixtureSteps)
         let context = { sessionId: 1, docLoadId: 1 }
         const draft = viewOrchestrationDraft(doc)
         const draggedId = draft.steps[0]?.id ?? ''
@@ -236,19 +250,10 @@ describe('M10 E4 ticketed drag drop — fast-check PBT', () => {
             doc = redoWorkbenchDoc(doc)
           } else if (op === 'switch-same') {
             context = { ...context, docLoadId: context.docLoadId + 1 }
-            doc = openWorkbenchDoc({
-              family: 'orchestration',
-              single: makeTicketSingle('ORCH_Drag', fixtureSteps),
-            })
+            doc = openTicketedOrchestration('ORCH_Drag', fixtureSteps)
           } else {
             context = { ...context, docLoadId: context.docLoadId + 1 }
-            doc = openWorkbenchDoc({
-              family: 'orchestration',
-              single: makeTicketSingle('ORCH_Other', fixtureSteps),
-            })
-          }
-          if (doc.family !== 'orchestration') {
-            throw new Error('Expected orchestration doc')
+            doc = openTicketedOrchestration('ORCH_Other', fixtureSteps)
           }
         })
 
@@ -266,7 +271,9 @@ describe('M10 E4 ticketed drag drop — fast-check PBT', () => {
         const result = commitTicketedStepMove(doc, ticket, context, candidate.move)
         if (stale) {
           expect(result.kind).toBe('rejected')
-          expect(result.reason).toBe('stale')
+          if (result.kind === 'rejected') {
+            expect(result.reason).toBe('stale')
+          }
           expect(result.doc).toBe(beforeDoc)
           expect(result.doc.revision).toBe(beforeDoc.revision)
           expect(viewOrchestrationDraft(result.doc)).toEqual(beforeDraft)

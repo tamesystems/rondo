@@ -7,10 +7,7 @@ import {
   type DragCandidate,
   type StartDragOptions,
 } from './declarative-drag.ts'
-import {
-  installDragResourceLedger,
-  type DragResourceLedger,
-} from './testing.ts'
+import { installDragResourceLedger, type DragResourceLedger } from './testing.ts'
 
 function makeRect(left: number, top: number, width: number, height: number): DOMRect {
   return {
@@ -49,7 +46,9 @@ function makeHarness(overrides?: {
   document.body.append(host)
   vi.spyOn(host, 'getBoundingClientRect').mockReturnValue(makeRect(0, 0, 600, 200))
   vi.spyOn(source, 'getBoundingClientRect').mockReturnValue(makeRect(0, 0, 200, 60))
-  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+    this: HTMLElement,
+  ) {
     const slotAttr = this.getAttribute('data-test-slot')
     if (slotAttr === 'first') {
       return makeRect(-10000, 0, 200, 60)

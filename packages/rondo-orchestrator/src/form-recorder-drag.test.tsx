@@ -113,6 +113,12 @@ describe('M10 E4 Form Recorder stale drag drop', () => {
 
     expect(container.textContent).toContain('Recorded Action Tape (1)')
     expect(container.querySelector('button[aria-label="Remove recorded action 2"]')).toBeNull()
+    const notice = container.querySelector('[role="status"]')
+    expect(notice?.textContent).toContain('Move cancelled')
+    expect(notice?.textContent).toContain(
+      'The recording changed while you were dragging. The action stayed where it was.',
+    )
+    expect(container.querySelector('dialog')).toBeNull()
     await waitPastClickSuppression()
   })
 

@@ -72,7 +72,27 @@ function probeHostOf(element: HTMLElement): HTMLElement | undefined {
   return undefined
 }
 
-function stubStageDragRects(dragId: string): void {
+function probeBranchOf(element: HTMLElement, probe: HTMLElement): 'true' | 'false' | undefined {
+  let current: HTMLElement | null = element.parentElement
+  while (current !== null && current !== probe) {
+    for (const child of Array.from(current.children)) {
+      const text = child.textContent?.trim() ?? ''
+      if (/^TRUE \(\d+\)/.test(text)) {
+        return 'true'
+      }
+      if (/^FALSE \(\d+\)/.test(text)) {
+        return 'false'
+      }
+    }
+    current = current.parentElement
+  }
+  return undefined
+}
+
+function stubStageDragRects(
+  dragId: string,
+  branchCenters?: { readonly true: number; readonly false: number },
+): void {
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
     this: HTMLElement,
   ) {
@@ -84,6 +104,12 @@ function stubStageDragRects(dragId: string): void {
       return makeRect(0, 0, 600, 200)
     }
     if (this.getAttribute('data-drag-id') === dragId) {
+      if (branchCenters !== undefined) {
+        const branch = probeBranchOf(this, probe)
+        if (branch !== undefined) {
+          return makeRect(branchCenters[branch], 0, 20, 20)
+        }
+      }
       const elements = Array.from(probe.querySelectorAll('[data-drag-id]'))
       const index = elements.indexOf(this)
       return makeRect(index * 100, 0, 20, 20)
@@ -264,6 +290,76 @@ describe('<OrchestratorStudio />', () => {
     root.flush()
     expect(container.textContent).not.toContain(ruleName)
     expect(redoButton(container).disabled).toBe(false)
+    const notice = container.querySelector('[role="status"]')
+    expect(notice?.textContent).toContain('Move cancelled')
+    expect(notice?.textContent).toContain(
+      'The flow changed while you were dragging. The step stayed where it was.',
+    )
+    expect(container.querySelector('dialog')).toBeNull()
+    await waitPastClickSuppression()
+  })
+
+  it('shows a plain-language notice when a malformed destination refuses a drop', async () => {
+    const base = createOfflineStudioClient()
+    const items = await base.listComponentTree('orchestration')
+    const first = items[0]
+    expect(first).toBeDefined()
+    const malformedClient = {
+      ...base,
+      async getSingleUdo(udoType: Parameters<typeof base.getSingleUdo>[0], id: string) {
+        if (id !== first?.omwObjectName) {
+          return base.getSingleUdo(udoType, id)
+        }
+        return {
+          omwObjectName: id,
+          name: 'ORCH_MalformedBranch',
+          udoType: 'ORCH' as const,
+          description: 'Malformed branch fixture',
+          productCode: '41',
+          category: 'Warehouse',
+          lifecycle: 'personal' as const,
+          metaData: {
+            name: 'ORCH_MalformedBranch',
+            description: 'Malformed branch fixture',
+            productCode: '41',
+            orchestrationSteps: [
+              { id: 'step_lookup_lot', name: 'Root Step', type: 'Notification' },
+              {
+                id: 'step_rule_lot_ok',
+                name: 'Broken Rule',
+                type: 'Rule',
+                trueActions: [],
+                falseActions: null,
+              },
+            ],
+          },
+          rawEnvelope: {},
+        }
+      },
+    }
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    roots.push(root)
+    root.render(<OrchestratorStudio studioClient={malformedClient} />)
+    root.flush()
+    await flushMicrotasks()
+    root.flush()
+
+    stubStageDragRects('step_lookup_lot', { true: 300, false: 600 })
+    const card = container.querySelector<HTMLElement>('[data-step-id="step_lookup_lot"]')
+    expect(card).not.toBeNull()
+    card?.dispatchEvent(pointerEvent('pointerdown', 50, 30))
+    window.dispatchEvent(pointerEvent('pointermove', 50 + 610, 30))
+    window.dispatchEvent(pointerEvent('pointerup', 50 + 610, 30))
+    await flushMicrotasks()
+    root.flush()
+
+    const notice = container.querySelector('[role="status"]')
+    expect(notice?.textContent).toContain('Move not applied')
+    expect(notice?.textContent).toContain(
+      'That drop target is not valid for this step. The flow is unchanged.',
+    )
     await waitPastClickSuppression()
   })
 

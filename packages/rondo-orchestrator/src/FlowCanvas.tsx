@@ -69,11 +69,7 @@ export interface FlowCanvasProps {
     | undefined
   readonly captureDocumentTicket?: (() => WorkbenchAsyncTicket) | undefined
   readonly onCommitReorderedDoc?:
-    | ((
-        nextDoc: OrchestrationDocument,
-        move?: StepDragMove,
-        ticket?: WorkbenchAsyncTicket,
-      ) => void)
+    | ((nextDoc: OrchestrationDocument, move?: StepDragMove, ticket?: WorkbenchAsyncTicket) => void)
     | undefined
   readonly onAddBranchStep?:
     | ((ruleStepId: string, branch: 'true' | 'false', stepType: OrchestrationStepType) => void)
@@ -148,7 +144,7 @@ interface StepRenderContext {
   readonly ui: CanvasInteractionState
   readonly onRender: () => void
   readonly onSelect?: ((selection: CanvasSelection) => void) | undefined
-  readonly onSelectStep?: ((stepId: string) => void) | undefined
+  readonly onSelectStep: (stepId: string) => void
   readonly onOpenStepUdo?: ((step: OrchestrationStepNode) => void) | undefined
   readonly onToggleBreakpoint?: ((stepId: string) => void) | undefined
   readonly onMoveStep?: ((stepId: string, direction: 'up' | 'down') => void) | undefined

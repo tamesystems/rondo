@@ -1,6 +1,7 @@
 import { css, on, ref, type Handle, type RemixNode } from 'remix/component'
 
 import {
+  Banner,
   Button,
   color,
   d,
@@ -274,6 +275,7 @@ interface RecorderLocalState {
   draggingActionId: string | undefined
   previewSession: FormRecorderSession | undefined
   tapeHostEl: HTMLElement | undefined
+  notice?: { readonly headline: string; readonly detail: string } | undefined
 }
 
 async function openRecorderScreen(
@@ -325,6 +327,7 @@ function beginRecorderActionDrag(
     generation: local.session.generation,
     revision: local.session.revision,
   }
+  local.notice = undefined
   startDeclarativeDrag<FormRecorderSession>({
     event,
     sourceEl,
@@ -347,10 +350,15 @@ function beginRecorderActionDrag(
         local.session.generation !== dragTicket.generation ||
         local.session.revision !== dragTicket.revision
       ) {
+        local.notice = {
+          headline: 'Move cancelled',
+          detail: 'The recording changed while you were dragging. The action stayed where it was.',
+        }
         onRender()
         return
       }
       local.session = next
+      local.notice = undefined
       onRender()
     },
     onCancel: () => {
@@ -359,6 +367,31 @@ function beginRecorderActionDrag(
       onRender()
     },
   })
+}
+
+function renderRecorderNotice(local: RecorderLocalState, onRender: () => void): RemixNode {
+  if (local.notice === undefined) {
+    return null
+  }
+  return (
+    <Banner
+      tone="warning"
+      headline={local.notice.headline}
+      guidance={local.notice.detail}
+      action={
+        <Button
+          size="sm"
+          variant="ghost"
+          onPress={() => {
+            local.notice = undefined
+            onRender()
+          }}
+        >
+          Dismiss
+        </Button>
+      }
+    />
+  )
 }
 
 /** Interactive Live / Sandbox E1 Form Service Recorder that compiles clicks into FormRequestDoc. */
@@ -370,6 +403,7 @@ export function FormRecorderPanel(handle: Handle<FormRecorderPanelProps>) {
     draggingActionId: undefined,
     previewSession: undefined,
     tapeHostEl: undefined,
+    notice: undefined,
   }
   const onRender = () => requestRender(handle)
 
@@ -412,6 +446,8 @@ export function FormRecorderPanel(handle: Handle<FormRecorderPanelProps>) {
             onRender()
           },
         })}
+
+        {renderRecorderNotice(local, onRender)}
 
         {local.session.status !== 'recording' ? (
           <div mix={chipRow}>

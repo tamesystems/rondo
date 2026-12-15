@@ -55,8 +55,7 @@ export function installDragResourceLedger(): DragResourceLedger {
     capture: boolean,
   ): ListenerEntry | undefined {
     return entries.find(
-      (entry) =>
-        entry.type === type && entry.listener === listener && entry.capture === capture,
+      (entry) => entry.type === type && entry.listener === listener && entry.capture === capture,
     )
   }
 
@@ -84,7 +83,6 @@ export function installDragResourceLedger(): DragResourceLedger {
     options?: boolean | AddEventListenerOptions,
   ): void {
     if (listener === null) {
-      originalAdd.call(window, type, listener, options)
       return
     }
     const capture = normalizeCapture(options)
@@ -96,8 +94,9 @@ export function installDragResourceLedger(): DragResourceLedger {
     if (signal?.aborted === true) {
       return
     }
-    let entry: ListenerEntry | undefined
+    const holder: { entry?: ListenerEntry } = {}
     const wrapper = function (this: EventTarget, event: Event): void {
+      const entry = holder.entry
       if (entry === undefined) {
         return
       }
@@ -110,13 +109,21 @@ export function installDragResourceLedger(): DragResourceLedger {
         listener.handleEvent(event)
       }
     }
-    entry = { type, listener, capture, wrapper, once, signal, abortHandler: undefined }
+    const entry: ListenerEntry = {
+      type,
+      listener,
+      capture,
+      wrapper,
+      once,
+      signal,
+      abortHandler: undefined,
+    }
+    holder.entry = entry
     if (signal !== undefined) {
-      const created = entry
       const abortHandler = () => {
-        dropEntry(created, false)
+        dropEntry(entry, false)
       }
-      created.abortHandler = abortHandler
+      entry.abortHandler = abortHandler
       signal.addEventListener('abort', abortHandler, { once: true })
     }
     entries.push(entry)
@@ -129,7 +136,6 @@ export function installDragResourceLedger(): DragResourceLedger {
     options?: boolean | EventListenerOptions,
   ): void {
     if (listener === null) {
-      originalRemove.call(window, type, listener, options)
       return
     }
     const capture = normalizeCapture(options)
@@ -168,16 +174,17 @@ export function installDragResourceLedger(): DragResourceLedger {
     timeout?: number,
     ...args: unknown[]
   ): ReturnType<typeof setTimeout> {
-    let id: ReturnType<typeof setTimeout> | undefined
+    const holder: { id?: ReturnType<typeof setTimeout> } = {}
     const invoke = () => {
-      if (id !== undefined) {
-        activeTimeouts.delete(id)
+      if (holder.id !== undefined) {
+        activeTimeouts.delete(holder.id)
       }
       if (typeof handler === 'function') {
         ;(handler as (...callArgs: unknown[]) => void)(...args)
       }
     }
-    id = originalSetTimeout(invoke, timeout)
+    const id = originalSetTimeout(invoke, timeout)
+    holder.id = id
     activeTimeouts.add(id)
     return id
   }
@@ -235,7 +242,11 @@ export function installDragResourceLedger(): DragResourceLedger {
       globalThis.clearTimeout = originalClearTimeout
       globalThis.requestAnimationFrame = originalRequestAnimationFrame
       globalThis.cancelAnimationFrame = originalCancelAnimationFrame
-      for (const entry of [...entries]) {
+      while (entries.length > 0) {
+        const entry = entries[0]
+        if (entry === undefined) {
+          break
+        }
         dropEntry(entry, true)
       }
       activeTimeouts.clear()

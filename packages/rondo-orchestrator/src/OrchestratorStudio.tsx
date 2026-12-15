@@ -187,6 +187,7 @@ import {
   workbenchDocumentIdentity,
   type CanvasSelection,
   type EditableComponentCodecDocument,
+  type OrchestrationWorkbenchDoc,
   type WorkbenchAsyncTicket,
   type WorkbenchDoc,
   type WorkbenchEditRejection,
@@ -357,6 +358,25 @@ type StudioEditOutcome =
   | { readonly status: 'applied' | 'unchanged' }
   | { readonly status: 'rejected'; readonly reason: WorkbenchEditRejection }
 
+function rejectedDropNotice(reason: WorkbenchEditRejection): {
+  readonly tone: Tone
+  readonly headline: string
+  readonly detail: string
+} {
+  if (reason === 'stale') {
+    return {
+      tone: 'warning',
+      headline: 'Move cancelled',
+      detail: 'The flow changed while you were dragging. The step stayed where it was.',
+    }
+  }
+  return {
+    tone: 'warning',
+    headline: 'Move not applied',
+    detail: 'That drop target is not valid for this step. The flow is unchanged.',
+  }
+}
+
 function editContextOf(st: StudioWorkbenchState): {
   readonly sessionId: number
   readonly docLoadId: number
@@ -413,12 +433,7 @@ function commitComponentEdit(
   if (!st.doc) {
     return { status: 'rejected', reason: 'missing' }
   }
-  const result = commitTicketedComponentEdit(
-    st.doc,
-    ticket,
-    editContextOf(st),
-    nextComponent,
-  )
+  const result = commitTicketedComponentEdit(st.doc, ticket, editContextOf(st), nextComponent)
   st.doc = result.doc
   if (result.kind === 'rejected') {
     return { status: 'rejected', reason: result.reason }
@@ -2001,10 +2016,8 @@ function renderFlowOrComponentTab(options: {
           onRender()
         }}
         onMoveStep={(stepId, dir) => {
-          commitOrchestrationEdit(
-            st,
-            captureDocumentTicket(st),
-            (current) => moveStepInDoc(current, stepId, dir),
+          commitOrchestrationEdit(st, captureDocumentTicket(st), (current) =>
+            moveStepInDoc(current, stepId, dir),
           )
           onRender()
         }}
@@ -2024,8 +2037,14 @@ function renderFlowOrComponentTab(options: {
           onRender()
         }}
         onCommitReorderedDoc={(_nextDoc, move, ticket) => {
-          if (move !== undefined && ticket !== undefined) {
-            commitStepMove(st, ticket, move)
+          if (move === undefined || ticket === undefined) {
+            st.notice = rejectedDropNotice('illegal')
+            onRender()
+            return
+          }
+          const outcome = commitStepMove(st, ticket, move)
+          if (outcome.status === 'rejected') {
+            st.notice = rejectedDropNotice(outcome.reason)
           }
           onRender()
         }}
@@ -3195,43 +3214,33 @@ function renderInspectorAside(
           openStepReferencedUdo(st, client, step, draft.productCode, onRender)
         },
         onUpdateStep: (stepId, updater) => {
-          commitOrchestrationEdit(
-            st,
-            captureDocumentTicket(st),
-            (current) => updateStepInDoc(current, stepId, updater),
+          commitOrchestrationEdit(st, captureDocumentTicket(st), (current) =>
+            updateStepInDoc(current, stepId, updater),
           )
           onRender()
         },
         onUpsertTransformation: (stepId, index, tr) => {
-          commitOrchestrationEdit(
-            st,
-            captureDocumentTicket(st),
-            (current) => upsertStepTransformation(current, stepId, index, tr),
+          commitOrchestrationEdit(st, captureDocumentTicket(st), (current) =>
+            upsertStepTransformation(current, stepId, index, tr),
           )
           onRender()
         },
         onRemoveTransformation: (stepId, index) => {
-          commitOrchestrationEdit(
-            st,
-            captureDocumentTicket(st),
-            (current) => removeStepTransformation(current, stepId, index),
+          commitOrchestrationEdit(st, captureDocumentTicket(st), (current) =>
+            removeStepTransformation(current, stepId, index),
           )
           st.expandedMappingIndex = undefined
           onRender()
         },
         onAddInput: (input) => {
-          commitOrchestrationEdit(
-            st,
-            captureDocumentTicket(st),
-            (current) => upsertOrchestrationInput(current, input),
+          commitOrchestrationEdit(st, captureDocumentTicket(st), (current) =>
+            upsertOrchestrationInput(current, input),
           )
           onRender()
         },
         onRemoveInput: (name) => {
-          commitOrchestrationEdit(
-            st,
-            captureDocumentTicket(st),
-            (current) => removeOrchestrationInput(current, name),
+          commitOrchestrationEdit(st, captureDocumentTicket(st), (current) =>
+            removeOrchestrationInput(current, name),
           )
           onRender()
         },

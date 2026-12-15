@@ -78,11 +78,7 @@ describe('M10 E5 Stacks VisualStudio drag lifecycle', () => {
     const root = createRoot(container)
     roots.push(root)
     root.render(
-      <VisualStudio
-        spec={twoCardSpec()}
-        enterpriseOne={testEnterpriseOne()}
-        onChange={vi.fn()}
-      />,
+      <VisualStudio spec={twoCardSpec()} enterpriseOne={testEnterpriseOne()} onChange={vi.fn()} />,
     )
     root.flush()
     return { container, root }
