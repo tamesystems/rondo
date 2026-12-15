@@ -35,10 +35,19 @@ export function appliesTo(mutant: Mutant, source: string): boolean {
 }
 
 function runTests(copy: string, directory?: string): Verdict {
-  return runVitestTargetsSync(copy, directory === undefined ? [] : [directory], {
+  const targets = directory === undefined ? [] : [directory]
+  const verdict = runVitestTargetsSync(copy, targets, {
     timeoutMs: 180_000,
     singleWorker: false,
   })
+  if (verdict.kind === 'inconclusive' && verdict.reason === 'exit 1 with no failing test named') {
+    // Multi-worker `--bail 1` can drop the failing test report; retry serially for a named verdict.
+    return runVitestTargetsSync(copy, targets, {
+      timeoutMs: 180_000,
+      singleWorker: true,
+    })
+  }
+  return verdict
 }
 
 /** A local assertion is enough evidence; a survivor or crash still gets the whole suite. */

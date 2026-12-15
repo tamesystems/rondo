@@ -196,6 +196,12 @@ function buildVitestArgs(
   return [vp, 'test', 'run', '--bail', '1', ...(singleWorker ? ['--maxWorkers=1'] : []), ...targets]
 }
 
+// `@xstate/test` model tests persist failing fixtures under `.xstate-test`; a fixture saved while
+// one mutant is applied must never replay into the next mutant's run in the same throwaway copy.
+function clearModelFailureStore(copy: string): void {
+  rmSync(join(copy, '.xstate-test'), { recursive: true, force: true })
+}
+
 /** Runs Vitest synchronously inside a throwaway workspace copy (used by `mutation-check.ts`). */
 export function runVitestTargetsSync(
   copy: string,
@@ -205,6 +211,7 @@ export function runVitestTargetsSync(
   const timeoutMs = options.timeoutMs ?? 180_000
   const maxBuffer = options.maxOutputBytes ?? DEFAULT_OUTPUT_BYTES_MAX
   const args = buildVitestArgs(copy, targets, options.singleWorker ?? false)
+  clearModelFailureStore(copy)
   // Node runs vp itself: no pnpm shim, so no shell on Windows.
   const run = spawnSync(process.execPath, [...args], {
     cwd: copy,
@@ -225,6 +232,7 @@ export function runVitestTargetsAsync(
   const timeoutMs = options.timeoutMs ?? 60_000
   const maxBytes = options.maxOutputBytes ?? 32 * 1024 * 1024
   const args = buildVitestArgs(copy, targets, options.singleWorker ?? true)
+  clearModelFailureStore(copy)
   return new Promise((resolvePromise) => {
     const child = spawn(process.execPath, [...args], {
       cwd: copy,
