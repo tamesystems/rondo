@@ -131,6 +131,12 @@ public final class E1StackPlayerModelDelegate extends ComponentModelDelegate {
             ? payload.get("tagKey").getAsString().trim()
             : "";
     Object value = extractJavaValue(payload != null ? payload.get("value") : null);
+    String requestId =
+        payload != null
+                && payload.has("requestId")
+                && !payload.get("requestId").isJsonNull()
+            ? payload.get("requestId").getAsString().trim()
+            : "";
 
     TagAllowlistPolicy policy = buildPolicyFromComponentProps();
     Map<String, String> designerOutputs = readDesignerTagOutputs();
@@ -140,6 +146,9 @@ public final class E1StackPlayerModelDelegate extends ComponentModelDelegate {
       JsonObject error = new JsonObject();
       error.addProperty("tagKey", tagKey);
       error.addProperty("ok", false);
+      if (!requestId.isEmpty()) {
+        error.addProperty("requestId", requestId);
+      }
       error.addProperty("reason", decision.reason());
       fireEvent("onTagWriteRejected", error);
       return;
@@ -155,6 +164,9 @@ public final class E1StackPlayerModelDelegate extends ComponentModelDelegate {
                 JsonObject result = new JsonObject();
                 result.addProperty("tagKey", tagKey);
                 result.addProperty("tagPath", decision.resolvedTagPath());
+                if (!requestId.isEmpty()) {
+                  result.addProperty("requestId", requestId);
+                }
                 boolean ok =
                     err == null
                         && codes != null
@@ -174,6 +186,9 @@ public final class E1StackPlayerModelDelegate extends ComponentModelDelegate {
       JsonObject error = new JsonObject();
       error.addProperty("tagKey", tagKey);
       error.addProperty("ok", false);
+      if (!requestId.isEmpty()) {
+        error.addProperty("requestId", requestId);
+      }
       error.addProperty("reason", ex.getMessage());
       fireEvent("onTagWriteRejected", error);
     }

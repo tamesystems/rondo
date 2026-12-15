@@ -70,7 +70,11 @@ import {
   type CompareRowDiff,
   type ReconcileEvidenceVerdict,
 } from './compare.ts'
-import { compileLabelPrintIntent, executeIntent } from './durable-write-capability.ts'
+import {
+  compileLabelPrintIntent,
+  compileTagWriteIntent,
+  executeIntent,
+} from './durable-write-capability.ts'
 import {
   evaluateExpr,
   evaluatePredicate,
@@ -104,6 +108,7 @@ import {
   type StackTagBridge,
   type TagQualityFault,
   type TagSnapshot,
+  type TagWriteResult,
 } from './ignition-tags.ts'
 import {
   compileBindingWriteIntent,
@@ -113,6 +118,7 @@ import {
 } from './invoke-binding.ts'
 import { clampLabelCopies, renderZplLabel } from './label-print.ts'
 import { recoverInterruptedRunsAsync, type JournalRunRecord } from './mutation-journal.ts'
+import { tagWriteScopeKey } from './mutation-checkpoint-journal.ts'
 import {
   readOfflineQueueAsync,
   type OfflineEntryCommandOptions,
@@ -120,7 +126,11 @@ import {
   type OfflineSyncResult,
 } from './offline-queue.ts'
 import { buildOrchestrationPayload, validateRepeatingPayloadLimits } from './payload.ts'
-import { createPreparedDispatchUnit, dispatchPreparedMutation } from './prepared-dispatch.ts'
+import {
+  createPreparedDispatchUnit,
+  dispatchPreparedMutation,
+  type DispatchPreparedMutationResult,
+} from './prepared-dispatch.ts'
 import {
   buildReadSnapshotStorageKey,
   formatSnapshotAsOf,
@@ -532,6 +542,32 @@ function sameOperatingContext(a: HostOperatingContext, b: HostOperatingContext):
     sameStringList(a.entitlements, b.entitlements) &&
     sameAuthorizedBranches(a.authorizedBranches, b.authorizedBranches)
   )
+}
+
+function classifyTagWriteResult(
+  result: TagWriteResult,
+  value: unknown,
+  tagPath: string,
+): { readonly status: JdeOutcomeStatus; readonly message: string } {
+  const detail = result.message?.trim()
+  if (result.status === 'confirmed') {
+    return {
+      status: 'success',
+      message: `Wrote ${formatDisplayValue(value)} to ${tagPath}.`,
+    }
+  }
+  if (result.status === 'rejected') {
+    return {
+      status: 'failure',
+      message: detail || `Ignition Gateway refused writing ${tagPath}.`,
+    }
+  }
+  return {
+    status: 'unknown',
+    message:
+      detail ||
+      `Ignition Gateway did not confirm writing ${formatDisplayValue(value)} to ${tagPath}. Verify the tag value before retrying.`,
+  }
 }
 
 export class StackSession {
@@ -1336,9 +1372,22 @@ export class StackSession {
     this.#onChange()
   }
 
+  #checkpointReadFilter():
+    | { readonly environment: string; readonly targetIdentity: string }
+    | undefined {
+    const envelope = this.#buildActiveEnvelope()
+    return envelope !== undefined
+      ? { environment: envelope.environment, targetIdentity: envelope.targetIdentity }
+      : undefined
+  }
+
   #startCheckpointHydration(scope: EffectScope, epochTicket: SessionEpochTicket): void {
     try {
-      const inspected = inspectMutationCheckpointSync(scope, this.#env)
+      const inspected = inspectMutationCheckpointSync(
+        scope,
+        this.#env,
+        this.#checkpointReadFilter(),
+      )
       if (inspected.kind === 'ready') {
         this.#checkpointHydration = 'ready'
         this.#checkpointReadError = undefined
@@ -2062,7 +2111,11 @@ export class StackSession {
     epochTicket: SessionEpochTicket,
   ): Promise<void> {
     try {
-      const checkpoint = await readMutationCheckpointAsync(scope, this.#env)
+      const checkpoint = await readMutationCheckpointAsync(
+        scope,
+        this.#env,
+        this.#checkpointReadFilter(),
+      )
       epochTicket.commitInScope(() => {
         this.#checkpointHydration = 'ready'
         this.#checkpointReadError = undefined
@@ -2447,8 +2500,9 @@ export class StackSession {
     if (checkpoint.status === 'quarantined' || checkpoint.quarantined === true) {
       return {
         ok: false,
-        error:
-          'Saved progress could not be read and cannot be checked automatically. Verify in JD Edwards before clearing this notice.',
+        error: checkpoint.orchestration.startsWith('tag:')
+          ? 'Saved tag write progress could not be read and cannot be checked automatically. Verify the tag value in Ignition before clearing this notice.'
+          : 'Saved progress could not be read and cannot be checked automatically. Verify in JD Edwards before clearing this notice.',
       }
     }
     const envelopeCheck = verifySessionExecutionEnvelope({
@@ -2486,11 +2540,13 @@ export class StackSession {
       const recSpec = ticket.spec.orchestrations[checkpoint.bindingKey]?.reconcileBinding
       const queryBinding = recSpec ? ticket.spec.orchestrations[recSpec.bindingKey] : undefined
       if (recSpec === undefined || queryBinding?.mode !== 'query') {
+        const isTagWrite = checkpoint.orchestration.startsWith('tag:')
         ticket.commit(() => {
           this.#reconcileCheck = {
             phase: 'checked',
-            summary:
-              'No automatic JDE check is configured for this service. Verify in JD Edwards before unlocking.',
+            summary: isTagWrite
+              ? 'No automatic PLC check is configured for this tag. Verify the tag value in Ignition or at the PLC before unlocking.'
+              : 'No automatic JDE check is configured for this service. Verify in JD Edwards before unlocking.',
             checkedAt: this.#env.now(),
           }
           this.#onChange()
@@ -4102,11 +4158,13 @@ export class StackSession {
       return true
     }
     if (this.#pendingReconcile !== undefined) {
+      const isTagWrite = this.#pendingReconcile.orchestration.startsWith('tag:')
       this.#notice = {
         status: 'unknown',
         headline: `Review unconfirmed ${this.#pendingReconcile.label} before running ${label}`,
-        guidance:
-          'An earlier update was not confirmed by JD Edwards. Check EnterpriseOne and acknowledge the reconciliation notice before sending another write.',
+        guidance: isTagWrite
+          ? 'An earlier PLC tag write was not confirmed by Ignition Gateway. Verify the tag value in Ignition or at the PLC and acknowledge the reconciliation notice before sending another write.'
+          : 'An earlier update was not confirmed by JD Edwards. Check EnterpriseOne and acknowledge the reconciliation notice before sending another write.',
       }
       this.#onChange()
       return true
@@ -5499,6 +5557,88 @@ export class StackSession {
     return this.#preflightMutationGate(options)
   }
 
+  #applyTagWriteOutcome(options: {
+    readonly ticket: SessionWorkTicket
+    readonly dispatched: DispatchPreparedMutationResult<TagWriteResult>
+    readonly tagKey: string
+    readonly label: string
+    readonly activityLabel: string
+    readonly inputsSummary: string
+    readonly startedAt: number
+  }): boolean {
+    const { ticket, dispatched, tagKey, label, activityLabel, inputsSummary, startedAt } = options
+    if (!ticket.isCurrent()) {
+      return false
+    }
+    if (dispatched.outcome === 'blocked') {
+      ticket.commit(() => {
+        this.#notice = {
+          status: 'failure',
+          headline: `Could not write tag "${label}"`,
+          guidance: dispatched.message,
+        }
+        this.#onChange()
+      })
+      return false
+    }
+    if (dispatched.outcome === 'uncertain') {
+      ticket.requireReconcile()
+      ticket.commit(() => {
+        this.#pendingReconcile = dispatched.checkpoint
+        this.#reconcileCheck = INITIAL_RECONCILE_CHECK
+        this.#recordActivity({
+          orchestration: `tag:${tagKey}`,
+          label: activityLabel,
+          mode: 'app',
+          status: 'unknown',
+          durationMs: Math.max(0, this.#env.now() - startedAt),
+          message: dispatched.message,
+          inputsSummary,
+        })
+        this.#notice = {
+          status: 'unknown',
+          headline: `Tag write unconfirmed for "${label}"`,
+          guidance: `${dispatched.message} Verify the PLC tag value in Ignition before acknowledging reconciliation; repeats and conflicting writes to this tag are blocked.`,
+        }
+        this.#onChange()
+      })
+      return false
+    }
+    if (dispatched.outcome === 'rejected') {
+      ticket.commit(() => {
+        this.#recordActivity({
+          orchestration: `tag:${tagKey}`,
+          label: activityLabel,
+          mode: 'app',
+          status: 'failure',
+          durationMs: Math.max(0, this.#env.now() - startedAt),
+          message: dispatched.message,
+          inputsSummary,
+        })
+        this.#notice = {
+          status: 'failure',
+          headline: `Could not write tag "${label}"`,
+          guidance: dispatched.message,
+        }
+        this.#onChange()
+      })
+      return false
+    }
+    ticket.commit(() => {
+      this.#recordActivity({
+        orchestration: `tag:${tagKey}`,
+        label: activityLabel,
+        mode: 'app',
+        status: 'success',
+        durationMs: Math.max(0, this.#env.now() - startedAt),
+        message: dispatched.message,
+        inputsSummary,
+      })
+      this.#onChange()
+    })
+    return true
+  }
+
   async #executeWriteTag(
     spec: StackSpec,
     action: Extract<StackAction, { type: 'writeTag' }>,
@@ -5506,9 +5646,10 @@ export class StackSession {
   ): Promise<boolean> {
     const tagSpec = spec.tags?.[action.tag]
     const label = tagSpec?.label ?? action.tag
+    const activityLabel = `Write PLC Tag (${label})`
     if (
       !(await this.#awaitHydrationAndPreflight({
-        label: `Write PLC Tag (${label})`,
+        label: activityLabel,
         orchestration: `tag:${action.tag}`,
         mode: 'app',
       }))
@@ -5524,7 +5665,8 @@ export class StackSession {
       this.#onChange()
       return false
     }
-    if (this.#tagBridge === undefined) {
+    const bridge = this.#tagBridge
+    if (bridge === undefined) {
       this.#notice = {
         status: 'failure',
         headline: 'PLC tag bridge unavailable',
@@ -5534,35 +5676,76 @@ export class StackSession {
       return false
     }
     const value = evaluateExpr(action.value, this.context(item))
+    const tagPath = tagSpec.defaultPath?.trim() || action.tag
+    const inputsSummary = `${action.tag}=${formatDisplayValue(value)}`
     const startedAt = this.#env.now()
-    try {
-      await this.#tagBridge.writeTag(action.tag, value)
-      this.#recordActivity({
-        orchestration: `tag:${action.tag}`,
-        label: `Write PLC Tag (${label})`,
-        mode: 'app',
-        status: 'success',
-        durationMs: Math.max(0, this.#env.now() - startedAt),
-        message: `Wrote ${formatDisplayValue(value)} to ${tagSpec.defaultPath ?? action.tag}.`,
-        inputsSummary: `${action.tag}=${formatDisplayValue(value)}`,
-      })
-      this.#onChange()
-      return true
-    } catch (caught: unknown) {
-      const guidance = caught instanceof Error ? caught.message : String(caught)
-      this.#recordActivity({
-        orchestration: `tag:${action.tag}`,
-        label: `Write PLC Tag (${label})`,
-        mode: 'app',
-        status: 'failure',
-        durationMs: Math.max(0, this.#env.now() - startedAt),
-        message: guidance,
-        inputsSummary: `${action.tag}=${formatDisplayValue(value)}`,
-      })
-      this.#notice = { status: 'failure', headline: `Could not write tag "${label}"`, guidance }
-      this.#onChange()
-      return false
-    }
+    const ok = await this.#runWork<boolean>(
+      'work',
+      async (ticket) => {
+        const dispatchedScopeId = ticket.scopeId
+        if (dispatchedScopeId === '') {
+          ticket.commit(() => {
+            this.#notice = {
+              status: 'failure',
+              headline: `Could not write tag "${label}"`,
+              guidance: 'Active Stack scope is required before claiming a PLC tag write.',
+            }
+            this.#onChange()
+          })
+          return false
+        }
+        const envelope = ticket.envelope
+        const intent = compileTagWriteIntent({ tagKey: action.tag, tagPath, value })
+        const unit = createPreparedDispatchUnit({
+          scopeKey: tagWriteScopeKey(
+            { stackId: dispatchedScopeId, branchPlant: ticket.branchPlant },
+            envelope.environment,
+            envelope.targetIdentity,
+            tagPath,
+          ),
+          specId: dispatchedScopeId,
+          branchPlant: ticket.branchPlant,
+          bindingKey: `tag:${action.tag}`,
+          orchestration: `tag:${action.tag}`,
+          label: activityLabel,
+          inputsSummary,
+          resolvedInputs: { tagKey: action.tag, tagPath, value },
+          mappedPayload: { tagKey: action.tag, tagPath, value },
+          intent,
+          executionEnvelope: envelope,
+          now: startedAt,
+        })
+        const dispatched = await dispatchPreparedMutation<TagWriteResult>({
+          unit,
+          env: this.#env,
+          beforeSend: () => ticket.isCurrent(),
+          send: async (attempt) => {
+            const executed = await executeIntent(attempt, {
+              tagBridge: bridge,
+              expectedKind: 'tag',
+            })
+            if (executed.kind !== 'tag') {
+              throw new JdeConfigurationError(
+                'Durable tag write intent returned a non-tag execution result.',
+              )
+            }
+            return executed.result
+          },
+          classify: (result) => classifyTagWriteResult(result, value, tagPath),
+        })
+        return this.#applyTagWriteOutcome({
+          ticket,
+          dispatched,
+          tagKey: action.tag,
+          label,
+          activityLabel,
+          inputsSummary,
+          startedAt,
+        })
+      },
+      { onRejected: () => false },
+    )
+    return ok === true
   }
 
   #runWriteTagAction(

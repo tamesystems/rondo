@@ -105,6 +105,7 @@ export type EffectScopeKind =
   | 'tx-unit'
   | 'tx-blob'
   | 'tx-print'
+  | 'tag-write'
   | 'script-call'
 
 const EFFECT_SCOPE_KIND_SET: ReadonlySet<string> = new Set<EffectScopeKind>([
@@ -117,6 +118,7 @@ const EFFECT_SCOPE_KIND_SET: ReadonlySet<string> = new Set<EffectScopeKind>([
   'tx-unit',
   'tx-blob',
   'tx-print',
+  'tag-write',
   'script-call',
 ])
 

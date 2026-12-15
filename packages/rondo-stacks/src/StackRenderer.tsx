@@ -791,14 +791,19 @@ function renderBulkSummaryPanel(
   )
 }
 
-function formatReconcileDetailGuidance(reconcileCheck: ReconcileCheckState): string {
+function formatReconcileDetailGuidance(
+  reconcileCheck: ReconcileCheckState,
+  isTagWrite: boolean,
+): string {
   if (reconcileCheck.phase === 'checked' && reconcileCheck.summary) {
     return reconcileCheck.summary
   }
   if (reconcileCheck.error) {
-    return `Check JD Edwards failed: ${reconcileCheck.error}`
+    return `${isTagWrite ? 'Check PLC tag' : 'Check JD Edwards'} failed: ${reconcileCheck.error}`
   }
-  return 'Check EnterpriseOne to confirm whether this write completed before sending another update.'
+  return isTagWrite
+    ? 'Verify the PLC tag value in Ignition or at the PLC before sending another write.'
+    : 'Check EnterpriseOne to confirm whether this write completed before sending another update.'
 }
 
 function formatReconcileCopy(
@@ -807,24 +812,33 @@ function formatReconcileCopy(
   reconcileCheck: ReconcileCheckState,
 ): { readonly headline: string; readonly guidance: string } {
   const bindingLabel = spec.orchestrations[checkpoint.bindingKey]?.label ?? checkpoint.label
+  const isTagWrite = checkpoint.orchestration.startsWith('tag:')
   if (checkpoint.status === 'quarantined' || checkpoint.quarantined === true) {
     return {
       headline: `Saved progress for "${bindingLabel}" can't be read`,
-      guidance:
-        'Check JD Edwards to confirm whether any recent update posted before clearing this notice.',
+      guidance: isTagWrite
+        ? 'Verify the PLC tag value in Ignition or at the PLC before clearing this notice.'
+        : 'Check JD Edwards to confirm whether any recent update posted before clearing this notice.',
     }
   }
-  const headline =
-    checkpoint.status === 'pending'
+  const interrupted = checkpoint.status === 'pending'
+  let headline: string
+  if (isTagWrite) {
+    headline = interrupted
+      ? `Previous tag write "${bindingLabel}" was interrupted before Ignition Gateway replied`
+      : `Confirm "${bindingLabel}" in Ignition before continuing`
+  } else {
+    headline = interrupted
       ? `Previous "${bindingLabel}" was interrupted before EnterpriseOne replied`
       : `Confirm "${bindingLabel}" in JD Edwards before continuing`
+  }
   const baseGuidance =
     checkpoint.inputsSummary !== ''
       ? `${checkpoint.message} (${checkpoint.inputsSummary}).`
       : `${checkpoint.message}.`
   return {
     headline,
-    guidance: `${baseGuidance} ${formatReconcileDetailGuidance(reconcileCheck)}`,
+    guidance: `${baseGuidance} ${formatReconcileDetailGuidance(reconcileCheck, isTagWrite)}`,
   }
 }
 
@@ -836,6 +850,7 @@ function renderPendingReconcileVerdictButtons(options: {
 }): RemixNode {
   const { checkpoint, reconcileCheck, canContinue, onAcknowledge } = options
   const isQuarantined = checkpoint.status === 'quarantined' || checkpoint.quarantined === true
+  const target = checkpoint.orchestration.startsWith('tag:') ? 'Ignition' : 'JD Edwards'
   if (isQuarantined) {
     return (
       <Button
@@ -856,7 +871,7 @@ function renderPendingReconcileVerdictButtons(options: {
         disabled={!canContinue}
         onPress={() => onAcknowledge('confirmed')}
       >
-        Confirmed in JD Edwards — continue
+        {`Confirmed in ${target} — continue`}
       </Button>
       <Button
         size="sm"
@@ -864,7 +879,7 @@ function renderPendingReconcileVerdictButtons(options: {
         disabled={!canContinue}
         onPress={() => onAcknowledge('absent')}
       >
-        Verified absent in JD Edwards — unlock form
+        {`Verified absent in ${target} — unlock form`}
       </Button>
     </>
   )
@@ -913,6 +928,18 @@ function renderPendingReconcileBanner(options: {
   }
   const { headline, guidance } = formatReconcileCopy(spec, checkpoint, reconcileCheck)
   const flags = computeReconcileBannerFlags(checkpoint, reconcileCheck, attested)
+  const isTagWrite = checkpoint.orchestration.startsWith('tag:')
+  const target = isTagWrite ? 'Ignition' : 'JD Edwards'
+  let attestLabel: string
+  if (flags.isQuarantined) {
+    attestLabel = isTagWrite
+      ? 'I checked Ignition and the PLC for any pending update before clearing this notice'
+      : 'I checked JD Edwards for any pending update before clearing this notice'
+  } else {
+    attestLabel = isTagWrite
+      ? 'I verified in Ignition or at the PLC whether this tag write already landed'
+      : 'I verified in JD Edwards whether this update already posted'
+  }
   return (
     <section aria-label="Reconcile unconfirmed update" mix={recoveryBox}>
       <Banner tone="warning" headline={headline} guidance={guidance} />
@@ -921,11 +948,7 @@ function renderPendingReconcileBanner(options: {
           <Checkbox
             checked={attested}
             disabled={flags.checking}
-            label={
-              flags.isQuarantined
-                ? 'I checked JD Edwards for any pending update before clearing this notice'
-                : 'I verified in JD Edwards whether this update already posted'
-            }
+            label={attestLabel}
             onChange={(checked) => onToggleAttested(checked)}
           />
         </div>
@@ -938,7 +961,7 @@ function renderPendingReconcileBanner(options: {
             disabled={flags.checking}
             onPress={onCheck}
           >
-            {flags.checking ? 'Checking JD Edwards…' : 'Check JD Edwards'}
+            {flags.checking ? `Checking ${target}…` : `Check ${target}`}
           </Button>
         ) : null}
         {renderPendingReconcileVerdictButtons({

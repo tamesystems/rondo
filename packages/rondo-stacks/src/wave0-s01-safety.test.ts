@@ -207,6 +207,7 @@ describe('Wave 0 S0.1 — fail-closed journal & canonical StackScopeKey', () => 
       'tx-unit',
       'tx-blob',
       'tx-print',
+      'tag-write',
       'script-call',
     ]
     for (const kind of allKinds) {

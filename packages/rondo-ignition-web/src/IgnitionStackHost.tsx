@@ -40,6 +40,7 @@ import {
   type IgnitionRuntimeEnv,
   type PerspectiveTagBridge,
   type PerspectiveTagInputMap,
+  type PerspectiveTagWriteHandler,
 } from './runtime-env.ts'
 
 export type IgnitionComponentEventName =
@@ -71,8 +72,8 @@ export interface E1StackPlayerProps {
   readonly gatewayConnected?: boolean | undefined
   /** Live Perspective tag bindings mapped by logical key declared in `StackSpec.tags`. */
   readonly tagInputs?: PerspectiveTagInputMap | undefined
-  /** Callback wired to Ignition's `ComponentModelDelegate` for `writeTag` actions. */
-  readonly onWriteTag?: ((tagKey: string, value: unknown) => Promise<void> | void) | undefined
+  /** Callback wired to Ignition's `ComponentModelDelegate` for `writeTag` actions; resolves with the Gateway result. */
+  readonly onWriteTag?: PerspectiveTagWriteHandler | undefined
   /** Optional custom `fetch` implementation for tests or mock Gateway harnesses. */
   readonly fetch?: typeof fetch | undefined
   /** Optional pre-constructed `EnterpriseOne` client override (primarily for tests). */
@@ -735,7 +736,15 @@ export function IgnitionStackHost(handle: Handle<IgnitionStackHostProps>) {
   let selectedCatalogId = ''
   let lastCardId = ''
   let writeTagHandler = handle.props.playerProps.onWriteTag
-  const tagBridge = createPerspectiveTagBridge((tagKey, value) => writeTagHandler?.(tagKey, value))
+  const tagBridge = createPerspectiveTagBridge((tagKey, value) => {
+    if (writeTagHandler === undefined) {
+      return {
+        status: 'rejected',
+        message: `Ignition ComponentModelDelegate writeTag handler is not connected for tag "${tagKey}".`,
+      }
+    }
+    return writeTagHandler(tagKey, value)
+  })
   const conn: HostConnections = {
     key: '',
     e1: undefined,

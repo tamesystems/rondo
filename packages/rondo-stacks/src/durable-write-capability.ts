@@ -23,6 +23,7 @@ import {
   type UbeSubmitResult,
 } from '@tamesystems/rondo-host'
 
+import { isTagWriteResult, type StackTagBridge, type TagWriteResult } from './ignition-tags.ts'
 import type { LabelPrinterDriver, LabelPrintRequest } from './label-print.ts'
 
 // Single intent-bound, single-use live-permit write capability for all durable remote writes
@@ -89,6 +90,13 @@ export interface LabelPrintWriteIntent {
   readonly request: LabelPrintRequest
 }
 
+export interface TagWriteWriteIntent {
+  readonly kind: 'tag'
+  readonly tagKey: string
+  readonly tagPath: string
+  readonly value: unknown
+}
+
 export type DurableWriteIntent =
   | OrchestrationWriteIntent
   | FormServiceWriteIntent
@@ -96,11 +104,13 @@ export type DurableWriteIntent =
   | MediaObjectUploadWriteIntent
   | UbeSubmitWriteIntent
   | LabelPrintWriteIntent
+  | TagWriteWriteIntent
 
 export interface DurableWriteTransports {
   readonly client?: OrchestrationClient | undefined
   readonly e1?: EnterpriseOne | undefined
   readonly printer?: LabelPrinterDriver | undefined
+  readonly tagBridge?: StackTagBridge | undefined
   /** Binary bytes required strictly for `moUpload` intents, verified against `intent.bytesDigest`. */
   readonly mediaUploadBytes?: Uint8Array | undefined
   /** Optional expected intent kind guard (fails closed before consuming permit on mismatch). */
@@ -118,6 +128,7 @@ export type DurableWriteExecutionResult =
   | { readonly kind: 'moUpload'; readonly result: MediaObjectUploadResult }
   | { readonly kind: 'ube'; readonly result: UbeSubmitResult }
   | { readonly kind: 'print' }
+  | { readonly kind: 'tag'; readonly result: TagWriteResult }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -255,6 +266,25 @@ export function compileLabelPrintIntent(request: LabelPrintRequest): LabelPrintW
   })
 }
 
+/** Compiles a canonical, frozen PLC tag write intent before durable claim. */
+export function compileTagWriteIntent(options: {
+  readonly tagKey: string
+  readonly tagPath: string
+  readonly value: unknown
+}): TagWriteWriteIntent {
+  const tagKey = options.tagKey.trim()
+  const tagPath = options.tagPath.trim()
+  if (tagKey === '' || tagPath === '') {
+    throw new JdeConfigurationError('Tag write intent requires a non-empty tag key and tag path.')
+  }
+  return freezeValidatedIntent<TagWriteWriteIntent>({
+    kind: 'tag',
+    tagKey,
+    tagPath,
+    value: options.value,
+  })
+}
+
 function isOrchestrationIntent(raw: Record<string, unknown>): raw is Record<string, unknown> {
   return isNonEmptyString(raw['orchestration']) && isPlainRecord(raw['payload'])
 }
@@ -307,6 +337,14 @@ function isPrintIntent(raw: Record<string, unknown>): raw is Record<string, unkn
   )
 }
 
+function isTagIntent(raw: Record<string, unknown>): raw is Record<string, unknown> {
+  return (
+    isNonEmptyString(raw['tagKey']) &&
+    isNonEmptyString(raw['tagPath']) &&
+    raw['value'] !== undefined
+  )
+}
+
 /** Validates that `value` is a well-formed discriminated `DurableWriteIntent`. */
 export function isDurableWriteIntent(value: unknown): value is DurableWriteIntent {
   if (!isPlainRecord(value) || typeof value['kind'] !== 'string') {
@@ -325,6 +363,8 @@ export function isDurableWriteIntent(value: unknown): value is DurableWriteInten
       return isUbeIntent(value)
     case 'print':
       return isPrintIntent(value)
+    case 'tag':
+      return isTagIntent(value)
     default:
       return false
   }
@@ -404,6 +444,11 @@ type PreparedIntentExecution =
       readonly intent: LabelPrintWriteIntent
       readonly printer: LabelPrinterDriver
     }
+  | {
+      readonly kind: 'tag'
+      readonly intent: TagWriteWriteIntent
+      readonly tagBridge: StackTagBridge
+    }
 
 function prepareIntentExecution(
   intent: DurableWriteIntent,
@@ -432,6 +477,14 @@ function prepareIntentExecution(
         )
       }
       return { kind: 'print', intent, printer: transports.printer }
+    }
+    case 'tag': {
+      if (transports.tagBridge === undefined) {
+        throw new JdeConfigurationError(
+          `Refusing to execute durable "tag" intent for "${intent.tagPath}" without a StackTagBridge transport.`,
+        )
+      }
+      return { kind: 'tag', intent, tagBridge: transports.tagBridge }
     }
     default:
       return assertNever(intent)
@@ -507,8 +560,9 @@ function buildHandoffDispatchOptions(
   return attempt.fence !== undefined ? { mode: 'mutation', fence: attempt.fence } : undefined
 }
 
-function consumeAttemptForPrint(
+function consumeAttemptForDirectTransport(
   attempt: ClaimedAttempt,
+  kind: 'print' | 'tag',
   onHandoffCommitted: (() => void) | undefined,
 ): void {
   const authority = checkClaimedAttemptAuthority(attempt)
@@ -517,7 +571,7 @@ function consumeAttemptForPrint(
   }
   if (!consumeClaimedAttempt(attempt)) {
     throw new JdeConfigurationError(
-      'Refusing to execute durable "print" intent: ClaimedAttempt permit was already consumed or revoked.',
+      `Refusing to execute durable "${kind}" intent: ClaimedAttempt permit was already consumed or revoked.`,
     )
   }
   onHandoffCommitted?.()
@@ -605,9 +659,20 @@ async function dispatchPreparedIntent(
       return { kind: 'ube', result }
     }
     case 'print': {
-      consumeAttemptForPrint(attempt, onHandoffCommitted)
+      consumeAttemptForDirectTransport(attempt, 'print', onHandoffCommitted)
       await prepared.printer.printZpl(prepared.intent.request)
       return { kind: 'print' }
+    }
+    case 'tag': {
+      consumeAttemptForDirectTransport(attempt, 'tag', onHandoffCommitted)
+      const raw = await prepared.tagBridge.writeTag(prepared.intent.tagKey, prepared.intent.value)
+      const result: TagWriteResult = isTagWriteResult(raw)
+        ? raw
+        : {
+            status: 'uncertain',
+            message: 'PLC tag bridge did not report a Gateway result for this write.',
+          }
+      return { kind: 'tag', result }
     }
     default:
       return assertNever(prepared)

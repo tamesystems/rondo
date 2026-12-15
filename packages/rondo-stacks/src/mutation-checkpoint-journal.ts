@@ -76,6 +76,28 @@ export function mutationCheckpointScopeKey(scope: EffectScopeInput): string {
   return effectScopeKey('mutation-checkpoint', scope)
 }
 
+/**
+ * Canonical durable claim key for a PLC tag write. Binds stack/branch scope, JDE environment,
+ * host target identity (Ignition base path + connection profile + station key), and tag path.
+ */
+export function tagWriteScopeKey(
+  scope: EffectScopeInput,
+  environment: string,
+  targetIdentity: string,
+  tagPath: string,
+): string {
+  return effectScopeKey('tag-write', scope, environment, targetIdentity, tagPath)
+}
+
+/** Canonical prefix listing every unresolved tag-write claim for one environment + station/station target. */
+export function tagWriteScopePrefix(
+  scope: EffectScopeInput,
+  environment: string,
+  targetIdentity: string,
+): string {
+  return `${effectScopeKey('tag-write', scope, environment, targetIdentity)}|`
+}
+
 export function bulkLedgerScopeKey(scope: EffectScopeInput): string {
   return effectScopeKey('bulk-ledger', scope)
 }

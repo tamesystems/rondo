@@ -2012,6 +2012,7 @@ function checkR64bCanonicalJsonAndIntentAuthority(): string[] {
     'compileMediaObjectUploadIntent',
     'compileUbeSubmitIntent',
     'compileLabelPrintIntent',
+    'compileTagWriteIntent',
     'isDurableWriteIntent',
     'extractClaimedWriteIntent',
     'executeIntent',

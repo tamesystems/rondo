@@ -11,6 +11,7 @@ import {
 } from '@tamesystems/rondo-host'
 import {
   defaultStackRuntimeEnv,
+  isTagWriteResult,
   normalizeTagQuality,
   type StackLockManager,
   type StackRuntimeEnv,
@@ -19,6 +20,7 @@ import {
   type StackTagBridge,
   type TagSnapshot,
   type TagValueEntry,
+  type TagWriteResult,
 } from '@tamesystems/rondo-stacks/core'
 
 // Ignition Perspective runtime environment:
@@ -192,15 +194,64 @@ function snapshotsEqual(a: TagSnapshot, b: TagSnapshot): boolean {
   return true
 }
 
+export type PerspectiveTagWriteHandler = (
+  tagKey: string,
+  value: unknown,
+) => Promise<TagWriteResult> | TagWriteResult
+
+export interface PerspectiveTagBridgeOptions {
+  /** Maximum time to wait for the Gateway's `onTagWriteResult`/`onTagWriteRejected` event. */
+  readonly writeTimeoutMs?: number | undefined
+}
+
+const DEFAULT_TAG_WRITE_TIMEOUT_MS = 15_000
+
+function errorMessage(caught: unknown): string {
+  return caught instanceof Error ? caught.message : String(caught)
+}
+
+function awaitTagWriteResult(
+  pending: Promise<TagWriteResult>,
+  tagKey: string,
+  timeoutMs: number,
+): Promise<TagWriteResult> {
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    return pending
+  }
+  return new Promise<TagWriteResult>((resolve) => {
+    const timer = globalThis.setTimeout(() => {
+      resolve({
+        status: 'uncertain',
+        message: `Ignition Gateway did not return a write result for tag "${tagKey}" within ${timeoutMs} ms. Verify the tag value before retrying.`,
+      })
+    }, timeoutMs)
+    pending.then(
+      (result) => {
+        globalThis.clearTimeout(timer)
+        resolve(result)
+      },
+      (caught: unknown) => {
+        globalThis.clearTimeout(timer)
+        resolve({
+          status: 'uncertain',
+          message: `PLC tag write result channel failed for "${tagKey}": ${errorMessage(caught)}`,
+        })
+      },
+    )
+  })
+}
+
 /**
  * Adapts Ignition Perspective component `props.tagInputs` and `ComponentModelDelegate.writeTag`
  * into the platform-neutral `StackTagBridge` consumed by `StackSession`.
  */
 export function createPerspectiveTagBridge(
-  onWriteTag?: (tagKey: string, value: unknown) => Promise<void> | void,
+  onWriteTag?: PerspectiveTagWriteHandler,
+  options?: PerspectiveTagBridgeOptions,
 ): PerspectiveTagBridge {
   let snapshot: TagSnapshot = {}
   const listeners = new Set<() => void>()
+  const timeoutMs = options?.writeTimeoutMs ?? DEFAULT_TAG_WRITE_TIMEOUT_MS
 
   return {
     getSnapshot(): TagSnapshot {
@@ -225,13 +276,24 @@ export function createPerspectiveTagBridge(
         listener()
       }
     },
-    async writeTag(tagKey: string, value: unknown): Promise<void> {
+    async writeTag(tagKey: string, value: unknown): Promise<TagWriteResult> {
       if (onWriteTag === undefined) {
-        throw new Error(
-          `Ignition ComponentModelDelegate writeTag handler is not connected for tag "${tagKey}".`,
-        )
+        return {
+          status: 'rejected',
+          message: `Ignition ComponentModelDelegate writeTag handler is not connected for tag "${tagKey}".`,
+        }
       }
-      await onWriteTag(tagKey, value)
+      const pending = Promise.resolve()
+        .then(() => onWriteTag(tagKey, value))
+        .then((raw): TagWriteResult =>
+          isTagWriteResult(raw)
+            ? raw
+            : {
+                status: 'uncertain',
+                message: `PLC tag bridge did not report a Gateway result for tag "${tagKey}".`,
+              },
+        )
+      return await awaitTagWriteResult(pending, tagKey, timeoutMs)
     },
   }
 }

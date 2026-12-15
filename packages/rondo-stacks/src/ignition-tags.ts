@@ -16,10 +16,41 @@ export interface TagValueEntry {
 
 export type TagSnapshot = Readonly<Record<string, TagValueEntry>>
 
+/**
+ * Result reported by a tag bridge's write channel.
+ * - `confirmed`: the Gateway positively acknowledged that the tag write landed.
+ * - `rejected`: the Gateway refused the write (certainly not applied).
+ * - `uncertain`: no positive or negative answer arrived (timeout, lost reply, dropped transport).
+ */
+export type TagWriteStatus = 'confirmed' | 'rejected' | 'uncertain'
+
+export interface TagWriteResult {
+  readonly status: TagWriteStatus
+  readonly message?: string | undefined
+}
+
+export function isTagWriteResult(value: unknown): value is TagWriteResult {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false
+  }
+  const status = (value as { readonly status?: unknown }).status
+  const message = (value as { readonly message?: unknown }).message
+  return (
+    (status === 'confirmed' || status === 'rejected' || status === 'uncertain') &&
+    (message === undefined || typeof message === 'string')
+  )
+}
+
 export interface StackTagBridge {
   getSnapshot(): TagSnapshot
   subscribe(listener: () => void): () => void
-  writeTag(tagKey: string, value: unknown): Promise<void> | void
+  /**
+   * Requests a PLC tag write and resolves with the transport result.
+   * Resolve `confirmed` ONLY after the Gateway positively acknowledges the write,
+   * `rejected` when it positively refuses it, and `uncertain` when no answer arrives.
+   * Returning nothing (legacy void bridges) is treated as `uncertain`, never `confirmed`.
+   */
+  writeTag(tagKey: string, value: unknown): Promise<TagWriteResult> | TagWriteResult
 }
 
 export interface TagWriteLogEntry {
@@ -81,7 +112,7 @@ export function createMemoryTagBridge(initial: TagSnapshot = {}): MemoryTagBridg
         listeners.delete(listener)
       }
     },
-    writeTag(tagKey: string, value: unknown): void {
+    writeTag(tagKey: string, value: unknown): TagWriteResult {
       const prev = snapshot[tagKey]
       const now = Date.now()
       writeLog.push({ tagKey, value, timestamp: now })
@@ -95,6 +126,7 @@ export function createMemoryTagBridge(initial: TagSnapshot = {}): MemoryTagBridg
         },
       }
       notify()
+      return { status: 'confirmed' }
     },
     setTag(tagKey: string, entry: TagValueEntry): void {
       snapshot = { ...snapshot, [tagKey]: entry }

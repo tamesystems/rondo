@@ -141,6 +141,7 @@ describe('Ignition Perspective Phase I-2: bridge, runtime env & inline 444 re-au
     const writes: { tagKey: string; value: unknown }[] = []
     const bridge = createPerspectiveTagBridge((tagKey, value) => {
       writes.push({ tagKey, value })
+      return { status: 'confirmed' }
     })
     let notifications = 0
     const unsub = bridge.subscribe(() => {
@@ -312,6 +313,7 @@ describe('Ignition Perspective Phase I-2: bridge, runtime env & inline 444 re-au
       },
       onWriteTag: (tagKey, value) => {
         writes.push({ tagKey, value })
+        return { status: 'confirmed' }
       },
       fetch: mockFetch,
     }

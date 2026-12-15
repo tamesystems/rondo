@@ -245,6 +245,8 @@ export {
   journalRecordToBulkLedger,
   journalRecordToMutationCheckpoint,
   mutationCheckpointScopeKey,
+  tagWriteScopeKey,
+  tagWriteScopePrefix,
   type BulkLedgerPayload,
   type MutationCheckpointPayload,
 } from './mutation-checkpoint-journal.ts'
@@ -383,6 +385,7 @@ export {
   createMemoryTagBridge,
   findBadQualityDeclaredTags,
   findBadQualityTagsForCall,
+  isTagWriteResult,
   normalizeTagQuality,
   seedTagSnapshotFromSpec,
   type MemoryTagBridge,
@@ -392,6 +395,8 @@ export {
   type TagSnapshot,
   type TagValueEntry,
   type TagWriteLogEntry,
+  type TagWriteResult,
+  type TagWriteStatus,
 } from './ignition-tags.ts'
 export {
   evaluateGeofence,
@@ -692,6 +697,7 @@ export {
   compileMediaObjectTextIntent,
   compileMediaObjectUploadIntent,
   compileOrchestrationWriteIntent,
+  compileTagWriteIntent,
   compileUbeSubmitIntent,
   executeIntent,
   extractClaimedWriteIntent,
@@ -705,6 +711,7 @@ export {
   type MediaObjectTextWriteIntent,
   type MediaObjectUploadWriteIntent,
   type OrchestrationWriteIntent,
+  type TagWriteWriteIntent,
   type UbeSubmitWriteIntent,
 } from './durable-write-capability.ts'
 export {

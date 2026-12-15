@@ -27,10 +27,11 @@ import {
   journalRecordToBulkLedger,
   journalRecordToMutationCheckpoint,
   mutationCheckpointScopeKey,
+  tagWriteScopePrefix,
   type BulkLedgerPayload,
   type MutationCheckpointPayload,
 } from './mutation-checkpoint-journal.ts'
-import type { EffectScopeInput } from './scope-key.ts'
+import { effectScopePrefix, type EffectScopeInput } from './scope-key.ts'
 import type { ScriptSupportResult } from './script-capabilities.ts'
 import type { StackSignalBridge } from './signal-stream.ts'
 import type { TableColumnSpec } from './spec.ts'
@@ -693,6 +694,68 @@ export type SyncMutationCheckpointInspection =
   | { readonly kind: 'ready'; readonly checkpoint: MutationCheckpoint | undefined }
   | { readonly kind: 'async' }
 
+export interface CheckpointReadFilter {
+  /** Restrict tag-write claims to this JDE environment (and host target identity). */
+  readonly environment: string
+  readonly targetIdentity: string
+}
+
+function tagCheckpointPrefix(scope: EffectScopeInput, filter?: CheckpointReadFilter): string {
+  return filter !== undefined
+    ? tagWriteScopePrefix(scope, filter.environment, filter.targetIdentity)
+    : effectScopePrefix('tag-write', scope)
+}
+
+function firstBlockingCheckpoint(
+  checkpoints: readonly (MutationCheckpoint | undefined)[],
+): MutationCheckpoint | undefined {
+  return checkpoints
+    .filter((item): item is MutationCheckpoint => item !== undefined)
+    .sort(
+      (a, b) => a.updatedAt - b.updatedAt || (a.scopeKey ?? '').localeCompare(b.scopeKey ?? ''),
+    )[0]
+}
+
+function inspectTagCheckpointsSync(
+  scope: EffectScopeInput,
+  specId: string,
+  storage: NonNullable<ReturnType<StackRuntimeEnv['storage']>>,
+  filter?: CheckpointReadFilter,
+): SyncMutationCheckpointInspection {
+  if (typeof storage.keys !== 'function') {
+    return { kind: 'ready', checkpoint: undefined }
+  }
+  const rawKeys = storage.keys()
+  if (!Array.isArray(rawKeys)) {
+    const pendingKeys = rawKeys as Promise<readonly string[]>
+    pendingKeys.catch(() => undefined)
+    return { kind: 'async' }
+  }
+  const keys = rawKeys as readonly string[]
+  const prefix = tagCheckpointPrefix(scope, filter)
+  const matchingKeys = keys
+    .filter((candidate: string) => candidate.startsWith(prefix))
+    .sort((a: string, b: string) => a.localeCompare(b))
+  const checkpoints: (MutationCheckpoint | undefined)[] = []
+  for (const key of matchingKeys) {
+    const raw = storage.getItem(key)
+    if (typeof raw !== 'string') {
+      if (raw !== null) {
+        raw.catch(() => undefined)
+        return { kind: 'async' }
+      }
+      continue
+    }
+    checkpoints.push(
+      journalRecordToMutationCheckpoint(
+        specId,
+        decodeJournalRecord<MutationCheckpointPayload, undefined>(key, raw),
+      ),
+    )
+  }
+  return { kind: 'ready', checkpoint: firstBlockingCheckpoint(checkpoints) }
+}
+
 /**
  * Synchronously inspects the current-format checkpoint in `env.storage()` when no async
  * `JournalStore` is configured. Propagates storage read exceptions instead of failing open.
@@ -700,6 +763,7 @@ export type SyncMutationCheckpointInspection =
 export function inspectMutationCheckpointSync(
   scope: EffectScopeInput,
   env: StackRuntimeEnv = DEFAULT_ENV,
+  filter?: CheckpointReadFilter,
 ): SyncMutationCheckpointInspection {
   const specId = effectScopeSpecId(scope)
   if (specId === '') {
@@ -719,15 +783,16 @@ export function inspectMutationCheckpointSync(
       raw.catch(() => undefined)
       return { kind: 'async' }
     }
-    return { kind: 'ready', checkpoint: undefined }
+    return inspectTagCheckpointsSync(scope, specId, storage, filter)
   }
-  return {
-    kind: 'ready',
-    checkpoint: journalRecordToMutationCheckpoint(
-      specId,
-      decodeJournalRecord<MutationCheckpointPayload, undefined>(key, raw),
-    ),
+  const primary = journalRecordToMutationCheckpoint(
+    specId,
+    decodeJournalRecord<MutationCheckpointPayload, undefined>(key, raw),
+  )
+  if (primary !== undefined) {
+    return { kind: 'ready', checkpoint: primary }
   }
+  return inspectTagCheckpointsSync(scope, specId, storage, filter)
 }
 
 /**
@@ -737,18 +802,21 @@ export function inspectMutationCheckpointSync(
 export function readMutationCheckpoint(
   scope: EffectScopeInput,
   env: StackRuntimeEnv = DEFAULT_ENV,
+  filter?: CheckpointReadFilter,
 ): MutationCheckpoint | undefined {
-  const inspected = inspectMutationCheckpointSync(scope, env)
+  const inspected = inspectMutationCheckpointSync(scope, env, filter)
   return inspected.kind === 'ready' ? inspected.checkpoint : undefined
 }
 
 /**
- * Reads the persisted mutation checkpoint through the `JournalStore` authority. Propagates storage
- * read errors rather than swallowing them as `undefined`.
+ * Reads the persisted mutation checkpoint (or the earliest unresolved tag-write claim for the
+ * active environment/target) through the `JournalStore` authority. Propagates storage read errors
+ * rather than swallowing them as `undefined`.
  */
 export async function readMutationCheckpointAsync(
   scope: EffectScopeInput,
   env: StackRuntimeEnv = DEFAULT_ENV,
+  filter?: CheckpointReadFilter,
 ): Promise<MutationCheckpoint | undefined> {
   const specId = effectScopeSpecId(scope)
   if (specId === '') {
@@ -758,7 +826,16 @@ export async function readMutationCheckpointAsync(
   const record = await store.read<MutationCheckpointPayload, undefined>(
     mutationCheckpointScopeKey(scope),
   )
-  return journalRecordToMutationCheckpoint(specId, record)
+  const primary = journalRecordToMutationCheckpoint(specId, record)
+  if (primary !== undefined) {
+    return primary
+  }
+  const tagRecords = await store.list<MutationCheckpointPayload, undefined>(
+    tagCheckpointPrefix(scope, filter),
+  )
+  return firstBlockingCheckpoint(
+    tagRecords.map((tagRecord) => journalRecordToMutationCheckpoint(specId, tagRecord)),
+  )
 }
 
 /** Downloads failed or unconfirmed batch rows with Status and Message columns for follow-up. */

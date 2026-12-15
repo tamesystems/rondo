@@ -27,6 +27,8 @@ export {
   type IgnitionTrustConfigOptions,
   type IgnitionTrustConfigResult,
   type PerspectiveTagBridge,
+  type PerspectiveTagBridgeOptions,
   type PerspectiveTagInputMap,
   type PerspectiveTagInputObject,
+  type PerspectiveTagWriteHandler,
 } from './runtime-env.ts'
