@@ -7,6 +7,7 @@ import {
 import type { StudioComponentId } from './udo-catalog.ts'
 
 import {
+  applyWirePatch,
   applyWirePatches,
   diffWireTrees,
   patchWireRows,
@@ -1307,6 +1308,484 @@ function nativeShape(schema: FamilySchema, raw: Row): boolean {
   return 'lexDefinition' in raw || Array.isArray(raw.serviceRequestSteps)
 }
 
+type LexBranchLane = 'then' | 'else' | 'body'
+
+interface LexBranchField {
+  readonly lane: LexBranchLane
+  readonly spec: Spec
+}
+
+interface LexRawNode {
+  readonly occ: number
+  readonly key: string
+  readonly raw: Row
+  readonly listId: string
+  readonly index: number
+}
+
+interface LexRawScan {
+  readonly nodes: LexRawNode[]
+  readonly byKey: Map<string, LexRawNode[]>
+  nextOcc: number
+}
+
+interface LexTypedNode {
+  readonly stmt: LogicExtensionStatement
+  readonly listId: string
+  readonly matched: LexRawNode | undefined
+}
+
+interface LexTypedScan {
+  readonly nodes: LexTypedNode[]
+  readonly byStmt: Map<LogicExtensionStatement, LexTypedNode>
+  readonly queues: Map<string, LexRawNode[]>
+  nextNew: number
+}
+
+interface LexRebuildContext {
+  readonly schema: FamilySchema
+  readonly field: Spec
+  readonly native: boolean
+  readonly byStmt: Map<LogicExtensionStatement, LexTypedNode>
+}
+
+type LexCrossMoveResult =
+  | { readonly kind: 'none' }
+  | { readonly kind: 'invalid' }
+  | { readonly kind: 'moved'; readonly path: readonly WirePathSegment[]; readonly value: unknown }
+
+const LEX_FORBIDDEN_SEGMENTS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+])
+
+function lexBranchFieldId(lane: LexBranchLane): string {
+  if (lane === 'then') {
+    return 'thenStatements'
+  }
+  if (lane === 'else') {
+    return 'elseStatements'
+  }
+  return 'bodyStatements'
+}
+
+function lexBranchField(kind: string, lane: LexBranchLane): Spec | undefined {
+  const id = lexBranchFieldId(lane)
+  return lexStatementFields[kind]?.find((field) => field.id === id)
+}
+
+function lexBranchFields(kind: string): readonly LexBranchField[] {
+  const out: LexBranchField[] = []
+  const thenField = lexBranchField(kind, 'then')
+  const elseField = lexBranchField(kind, 'else')
+  const bodyField = lexBranchField(kind, 'body')
+  if (thenField) {
+    out.push({ lane: 'then', spec: thenField })
+  }
+  if (elseField) {
+    out.push({ lane: 'else', spec: elseField })
+  }
+  if (bodyField) {
+    out.push({ lane: 'body', spec: bodyField })
+  }
+  return out
+}
+
+function scanLexRawList(value: unknown, listId: string, scan: LexRawScan): void {
+  if (!Array.isArray(value)) {
+    return
+  }
+  value.forEach((item, index) => {
+    if (!record(item)) {
+      return
+    }
+    const occ = scan.nextOcc
+    scan.nextOcc += 1
+    const key = statementId(item, index)
+    const node: LexRawNode = { occ, key, raw: item, listId, index }
+    scan.nodes.push(node)
+    const group = scan.byKey.get(key)
+    if (group) {
+      group.push(node)
+    } else {
+      scan.byKey.set(key, [node])
+    }
+    const kind = normalizeKind(string(item['type'] ?? item['kind']))
+    for (const branch of lexBranchFields(kind)) {
+      const branchPath = schemaFieldPath(branch.spec, item)
+      scanLexRawList(readWirePath(item, branchPath).value, `${occ}:${branch.lane}`, scan)
+    }
+  })
+}
+
+function takeLexRawMatch(
+  key: string,
+  expectedListId: string | undefined,
+  scan: LexTypedScan,
+): LexRawNode | undefined {
+  const queue = scan.queues.get(key)
+  if (!queue || queue.length === 0) {
+    return undefined
+  }
+  const preferred =
+    expectedListId === undefined ? 0 : queue.findIndex((node) => node.listId === expectedListId)
+  return queue.splice(preferred >= 0 ? preferred : 0, 1)[0]
+}
+
+function scanLexTypedList(
+  statements: readonly LogicExtensionStatement[],
+  listId: string,
+  expectedOldListId: string | undefined,
+  scan: LexTypedScan,
+): void {
+  for (const stmt of statements) {
+    const matched = takeLexRawMatch(stmt.id, expectedOldListId, scan)
+    scan.nodes.push({ stmt, listId, matched })
+    scan.byStmt.set(stmt, { stmt, listId, matched })
+    const prefix = matched ? String(matched.occ) : `new:${scan.nextNew}`
+    if (!matched) {
+      scan.nextNew += 1
+    }
+    const childExpected = matched ? prefix : undefined
+    if (stmt.kind === 'if_else') {
+      scanLexTypedList(
+        stmt.thenStatements,
+        `${prefix}:then`,
+        childExpected === undefined ? undefined : `${childExpected}:then`,
+        scan,
+      )
+      scanLexTypedList(
+        stmt.elseStatements,
+        `${prefix}:else`,
+        childExpected === undefined ? undefined : `${childExpected}:else`,
+        scan,
+      )
+    } else if (stmt.kind === 'while_loop') {
+      scanLexTypedList(
+        stmt.bodyStatements,
+        `${prefix}:body`,
+        childExpected === undefined ? undefined : `${childExpected}:body`,
+        scan,
+      )
+    }
+  }
+}
+
+function lexSegmentSafe(segment: WirePathSegment): boolean {
+  if (typeof segment === 'string') {
+    return !LEX_FORBIDDEN_SEGMENTS.has(segment)
+  }
+  if (typeof segment === 'number') {
+    return Number.isSafeInteger(segment) && segment >= 0
+  }
+  const jsonKey = segment.jsonKey
+  return typeof jsonKey === 'string' && jsonKey !== '' && !LEX_FORBIDDEN_SEGMENTS.has(jsonKey)
+}
+
+function lexIntermediatesValid(row: Row, path: readonly WirePathSegment[]): boolean {
+  let current: unknown = row
+  for (let i = 0; i < path.length - 1; i += 1) {
+    const segment = path[i]
+    if (segment === undefined || typeof segment !== 'string' || !record(current)) {
+      return false
+    }
+    if (!Object.hasOwn(current, segment)) {
+      return true
+    }
+    current = current[segment]
+    if (!record(current)) {
+      return false
+    }
+  }
+  const last = path[path.length - 1]
+  return last !== undefined && typeof last === 'string'
+}
+
+function lexRootIntermediatesValid(row: Row, path: readonly WirePathSegment[]): boolean {
+  if (path.length === 0 || !path.every(lexSegmentSafe)) {
+    return false
+  }
+  const first = path[0]
+  if (first !== undefined && typeof first === 'object') {
+    const decoded = readWirePath(row, [first])
+    if (!decoded.present || !record(decoded.value)) {
+      return false
+    }
+    const relative = path.slice(1)
+    if (relative.length === 0) {
+      return false
+    }
+    return (
+      relative.every((segment) => typeof segment === 'string') &&
+      lexIntermediatesValid(decoded.value, relative)
+    )
+  }
+  return lexIntermediatesValid(row, path)
+}
+
+function resolveLexBranchPath(field: Spec, row: Row): readonly WirePathSegment[] | undefined {
+  const existing = field.paths.find((path) => readWirePath(row, path).present)
+  return existing ?? field.paths[0]
+}
+
+function lexBranchlessRow(stmt: LogicExtensionStatement): Row {
+  const next: Row = { ...(stmt as unknown as Row) }
+  if (stmt.kind === 'if_else') {
+    next['thenStatements'] = []
+    next['elseStatements'] = []
+  } else if (stmt.kind === 'while_loop') {
+    next['bodyStatements'] = []
+  }
+  return next
+}
+
+function encodeLexStatement(stmt: LogicExtensionStatement, ctx: LexRebuildContext): Row {
+  const edits = rowEdits(ctx.schema, ctx.field, {}, lexBranchlessRow(stmt), ctx.native, true)
+  return applyWirePatches({}, edits)
+}
+
+function editRawLexStatementRow(
+  rawNode: LexRawNode,
+  stmt: LogicExtensionStatement,
+  ctx: LexRebuildContext,
+): Row {
+  const baseline = viewRow('logic_extension', ctx.field, rawNode.raw, rawNode.index)
+  const next: Row = { ...(stmt as unknown as Row) }
+  for (const branch of lexBranchFields(stmt.kind)) {
+    const branchId = lexBranchFieldId(branch.lane)
+    if (Object.hasOwn(baseline, branchId)) {
+      next[branchId] = baseline[branchId]
+    }
+  }
+  const edits = rowEdits(ctx.schema, ctx.field, rawNode.raw, next, ctx.native, false)
+  return applyWirePatches(rawNode.raw, edits)
+}
+
+function buildLexListRows(
+  typedList: readonly LogicExtensionStatement[],
+  destinationExists: boolean,
+  ctx: LexRebuildContext,
+): readonly Row[] | undefined {
+  const nextRows: Row[] = []
+  let exists = destinationExists
+  for (const [index, stmt] of typedList.entries()) {
+    const node = ctx.byStmt.get(stmt)
+    if (!node) {
+      return undefined
+    }
+    const moved = node.matched !== undefined && node.matched.listId !== node.listId
+    if (moved && !exists && index !== 0) {
+      return undefined
+    }
+    const rebuilt = rebuildLexStatement(stmt, ctx)
+    if (!rebuilt) {
+      return undefined
+    }
+    nextRows.push(rebuilt)
+    if (!exists && index === 0) {
+      exists = true
+    }
+  }
+  return nextRows
+}
+
+function resolveLexBranchList(
+  parentRow: Row,
+  field: Spec,
+):
+  | {
+      readonly path: readonly WirePathSegment[]
+      readonly value: unknown
+      readonly present: boolean
+    }
+  | undefined {
+  const path = resolveLexBranchPath(field, parentRow)
+  if (!path || !path.every((segment) => typeof segment === 'string')) {
+    return undefined
+  }
+  if (!lexIntermediatesValid(parentRow, path)) {
+    return undefined
+  }
+  const read = readWirePath(parentRow, path)
+  if (read.present && !Array.isArray(read.value)) {
+    return undefined
+  }
+  return { path, value: read.value, present: read.present }
+}
+
+function rebuildLexBranchList(
+  parentRow: Row,
+  field: Spec,
+  typedList: readonly LogicExtensionStatement[],
+  ctx: LexRebuildContext,
+): Row | undefined {
+  const resolved = resolveLexBranchList(parentRow, field)
+  if (!resolved) {
+    return undefined
+  }
+  const nextRows = buildLexListRows(typedList, resolved.present, ctx)
+  if (!nextRows) {
+    return undefined
+  }
+  if (!resolved.present && nextRows.length === 0) {
+    return parentRow
+  }
+  const rawList = resolved.value
+  if (resolved.present && Array.isArray(rawList) && !diffWireTrees(rawList, nextRows).length) {
+    return parentRow
+  }
+  return applyWirePatch(parentRow, { op: 'set', path: resolved.path, value: nextRows })
+}
+
+function rebuildLexBranches(
+  stmt: LogicExtensionStatement,
+  parentRow: Row,
+  ctx: LexRebuildContext,
+): Row | undefined {
+  let row = parentRow
+  if (stmt.kind === 'if_else') {
+    const lanes: readonly [LexBranchLane, readonly LogicExtensionStatement[]][] = [
+      ['then', stmt.thenStatements],
+      ['else', stmt.elseStatements],
+    ]
+    for (const [lane, typed] of lanes) {
+      const field = lexBranchField(stmt.kind, lane)
+      if (!field) {
+        return undefined
+      }
+      const updated = rebuildLexBranchList(row, field, typed, ctx)
+      if (!updated) {
+        return undefined
+      }
+      row = updated
+    }
+    return row
+  }
+  if (stmt.kind === 'while_loop') {
+    const field = lexBranchField(stmt.kind, 'body')
+    if (!field) {
+      return undefined
+    }
+    return rebuildLexBranchList(row, field, stmt.bodyStatements, ctx)
+  }
+  return row
+}
+
+function rebuildLexStatement(
+  stmt: LogicExtensionStatement,
+  ctx: LexRebuildContext,
+): Row | undefined {
+  const node = ctx.byStmt.get(stmt)
+  if (!node) {
+    return undefined
+  }
+  const base = node.matched
+    ? editRawLexStatementRow(node.matched, stmt, ctx)
+    : encodeLexStatement(stmt, ctx)
+  return rebuildLexBranches(stmt, base, ctx)
+}
+
+function rebuildLexRootList(
+  statements: readonly LogicExtensionStatement[],
+  rawRoot: unknown,
+  present: boolean,
+  ctx: LexRebuildContext,
+): readonly Row[] | undefined {
+  const nextRows = buildLexListRows(statements, present, ctx)
+  if (!nextRows) {
+    return undefined
+  }
+  if (!present && nextRows.length === 0) {
+    return undefined
+  }
+  if (present && Array.isArray(rawRoot) && !diffWireTrees(rawRoot, nextRows).length) {
+    return undefined
+  }
+  return nextRows
+}
+
+function rebuildLexForCrossListMove(
+  schema: FamilySchema,
+  rawSnapshot: Row,
+  statements: readonly LogicExtensionStatement[],
+  native: boolean,
+): LexCrossMoveResult {
+  const field = fieldById(schema, 'statements')
+  const rootPath = schemaFieldPath(field, rawSnapshot)
+  const rootRead = readWirePath(rawSnapshot, rootPath)
+  const rawScan: LexRawScan = { nodes: [], byKey: new Map(), nextOcc: 0 }
+  scanLexRawList(
+    rootRead.present && Array.isArray(rootRead.value) ? rootRead.value : [],
+    'root',
+    rawScan,
+  )
+  const queues = new Map<string, LexRawNode[]>()
+  for (const [key, nodes] of rawScan.byKey.entries()) {
+    queues.set(key, [...nodes])
+  }
+  const typedScan: LexTypedScan = { nodes: [], byStmt: new Map(), queues, nextNew: 0 }
+  scanLexTypedList(statements, 'root', 'root', typedScan)
+  const hasCrossMove = typedScan.nodes.some(
+    (node) => node.matched !== undefined && node.matched.listId !== node.listId,
+  )
+  if (!hasCrossMove) {
+    return { kind: 'none' }
+  }
+  if (!lexRootIntermediatesValid(rawSnapshot, rootPath)) {
+    return { kind: 'invalid' }
+  }
+  if (rootRead.present && !Array.isArray(rootRead.value)) {
+    return { kind: 'invalid' }
+  }
+  const ctx: LexRebuildContext = {
+    schema,
+    field,
+    native,
+    byStmt: typedScan.byStmt,
+  }
+  const value = rebuildLexRootList(statements, rootRead.value, rootRead.present, ctx)
+  if (!value) {
+    return { kind: 'invalid' }
+  }
+  return { kind: 'moved', path: rootPath, value }
+}
+
+function diffLogicExtensionCrossListMoves(
+  doc: LogicExtensionDoc,
+  schema: FamilySchema,
+  raw: Row,
+  native: boolean,
+  headerEdits: readonly WirePatch[],
+): readonly WirePatch[] | undefined {
+  let outcome: LexCrossMoveResult
+  try {
+    outcome = rebuildLexForCrossListMove(schema, raw, doc.statements, native)
+  } catch {
+    return []
+  }
+  if (outcome.kind === 'none') {
+    return undefined
+  }
+  if (outcome.kind === 'invalid') {
+    return []
+  }
+  const view: Row = { ...doc }
+  const edits = [...headerEdits]
+  for (const field of schema.fields) {
+    if (
+      field.id === 'statements' ||
+      ['name', 'description', 'forms'].includes(field.id) ||
+      field.codec === 'json-string'
+    ) {
+      continue
+    }
+    edits.push(...fieldEdits(schema, field, raw, view, native))
+  }
+  edits.push({ op: 'set', path: outcome.path, value: outcome.value })
+  return edits
+}
+
 /** Diff a typed component view against the original native leaves. @public */
 export function diffComponentToPatches(doc: ComponentCodecDocument): readonly WirePatch[] {
   if (doc.kind === 'orchestration') {
@@ -1329,16 +1808,34 @@ export function diffComponentToPatches(doc: ComponentCodecDocument): readonly Wi
   const edits = [...buildHeaderPatches(raw, doc.name, doc.description, doc.fallbackName ?? '')]
   const view: Row = { ...doc }
   const native = nativeShape(schema, raw)
+  if (doc.kind === 'logic_extension') {
+    const moved = diffLogicExtensionCrossListMoves(doc, schema, raw, native, edits)
+    if (moved !== undefined) {
+      return moved
+    }
+  }
+  return finishComponentPatches(doc, schema, raw, view, native, edits)
+}
+
+function finishComponentPatches(
+  doc: Exclude<ComponentCodecDocument, { readonly kind: 'orchestration' }>,
+  schema: FamilySchema,
+  raw: Row,
+  view: Row,
+  native: boolean,
+  edits: readonly WirePatch[],
+): readonly WirePatch[] {
   if (doc.kind === 'form_request' && (doc.forms !== undefined || native)) {
     return [...edits, ...formEdits(schema, raw, view)]
   }
+  const nextEdits = [...edits]
   for (const field of schema.fields) {
     if (['name', 'description', 'forms'].includes(field.id) || field.codec === 'json-string') {
       continue
     }
-    edits.push(...fieldEdits(schema, field, raw, view, native))
+    nextEdits.push(...fieldEdits(schema, field, raw, view, native))
   }
-  return Object.keys(raw).length ? edits : seedNewServiceRequest(schema, edits)
+  return Object.keys(raw).length ? nextEdits : seedNewServiceRequest(schema, nextEdits)
 }
 
 function seedNewServiceRequest(schema: FamilySchema, edits: WirePatch[]): WirePatch[] {
