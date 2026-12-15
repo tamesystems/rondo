@@ -146,7 +146,7 @@ describe('Phase 20 Studio parity, patches, MCP, and all 8 Lighthouse BA template
 
   it('renders Phase20Inspectors in Studio and exports JDE Workflow blueprint JSON on click', () => {
     expect(BLOCK_CATALOG.decisionBar.picker).toBe(true)
-    const starterDecision = createStarterBlock('decisionBar', [])
+    const starterDecision = createStarterBlock('decisionBar', [], { policyId: 'voucherApproval' })
     expect(starterDecision.kind).toBe('decisionBar')
 
     const voucherSpec = STACK_TEMPLATES.find((t) => t.id === 'ba-ap-voucher-exceptions')!.build(

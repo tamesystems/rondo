@@ -1,3 +1,4 @@
+import { assert } from '@tamesystems/rondo-host'
 import {
   applyStackPatch,
   createUniqueId,
@@ -69,7 +70,23 @@ export function collectTableColumnKeys(card: StackCard, tableId: string): string
   return block?.kind === 'table' ? block.columns.map((col) => col.key) : []
 }
 
-const STARTER_BLOCK_FACTORY: Record<StackBlock['kind'], (id: string) => StackBlock> = {
+function starterReference(
+  references: Readonly<Record<string, string>>,
+  field: string,
+  kind: StackBlock['kind'],
+): string {
+  const value = references[field]
+  assert(
+    value !== undefined && value.trim() !== '',
+    `${kind} starter requires a ${field} reference`,
+  )
+  return value
+}
+
+const STARTER_BLOCK_FACTORY: Record<
+  StackBlock['kind'],
+  (id: string, references: Readonly<Record<string, string>>) => StackBlock
+> = {
   form: (id) => ({
     kind: 'form',
     id,
@@ -179,11 +196,11 @@ const STARTER_BLOCK_FACTORY: Record<StackBlock['kind'], (id: string) => StackBlo
       { key: 'staged', label: 'Staged', blocks: [] },
     ],
   }),
-  attachments: (id) => ({
+  attachments: (id, references) => ({
     kind: 'attachments',
     id,
     title: 'Media Object attachments',
-    binding: '',
+    binding: starterReference(references, 'binding', 'attachments'),
     inputs: {},
     textKey: 'text',
     itemsPath: 'attachments',
@@ -207,11 +224,11 @@ const STARTER_BLOCK_FACTORY: Record<StackBlock['kind'], (id: string) => StackBlo
     requiredColumns: ['Order', 'Type'],
     maxRows: 500,
   }),
-  decisionBar: (id) => ({
+  decisionBar: (id, references) => ({
     kind: 'decisionBar',
     id,
     title: 'Approval decision',
-    policyId: 'defaultApproval',
+    policyId: starterReference(references, 'policyId', 'decisionBar'),
     showSla: true,
   }),
 }
@@ -219,9 +236,10 @@ const STARTER_BLOCK_FACTORY: Record<StackBlock['kind'], (id: string) => StackBlo
 export function createStarterBlock(
   kind: StackBlock['kind'],
   existingIds: readonly string[],
+  references: Readonly<Record<string, string>> = {},
 ): StackBlock {
   const id = createUniqueId(kind, 'block', new Set(existingIds))
-  return STARTER_BLOCK_FACTORY[kind](id)
+  return STARTER_BLOCK_FACTORY[kind](id, references)
 }
 
 interface ResolvedDotTarget {

@@ -63,6 +63,7 @@ import {
   muted,
   requestRender,
   SegmentedControl,
+  Select,
   TextInput,
   tokens,
   type IconName,
@@ -75,7 +76,13 @@ import {
   applyDetectedOrchestrationToSpec,
 } from './AddOrchestrationModal.tsx'
 import { AiCopilotDrawer } from './AiCopilotDrawer.tsx'
-import { BLOCK_CATALOG, BLOCK_CATEGORIES, BLOCK_PICKER_OPTIONS } from './block-catalog.ts'
+import {
+  BLOCK_CATALOG,
+  BLOCK_CATEGORIES,
+  BLOCK_PICKER_OPTIONS,
+  blockStarterAvailability,
+  type BlockPickerOption,
+} from './block-catalog.ts'
 import { BlockMiniPreview, blockMiniTrigger } from './BlockMiniPreview.tsx'
 import { CommandPaletteModal, type PaletteCommand } from './CommandPaletteModal.tsx'
 import { d, startDeclarativeDrag } from './declarative-drag.ts'
@@ -156,9 +163,90 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable
 }
 
+interface BlockPickerOptionCardProps {
+  readonly option: BlockPickerOption
+  readonly spec: StackSpec
+  readonly onPick: (kind: StackBlock['kind'], references: Readonly<Record<string, string>>) => void
+}
+
+function BlockPickerOptionCard(handle: Handle<BlockPickerOptionCardProps>) {
+  let selected: Readonly<Record<string, string>> = {}
+  return () => {
+    const { option, spec, onPick } = handle.props
+    const availability = blockStarterAvailability(option.kind, spec)
+    if (!availability.available) {
+      return (
+        <button
+          type="button"
+          data-block-picker-option={option.kind}
+          disabled
+          aria-disabled="true"
+          mix={[pickerOption, pickerOptionDisabled]}
+        >
+          <BlockMiniPreview kind={option.kind} />
+          <span mix={pickerOptTop}>
+            <span mix={pickerIconWrap}>
+              <Icon name={option.icon} size={14} color={color.brand} />
+            </span>
+            <span mix={pickerOptTitle}>{option.label}</span>
+          </span>
+          <span mix={pickerOptDesc}>{option.description}</span>
+          <span mix={pickerReason} data-block-picker-reason>
+            {availability.reason}
+          </span>
+        </button>
+      )
+    }
+    const references: Record<string, string> = {}
+    for (const choice of availability.choices) {
+      references[choice.field] = selected[choice.field] ?? choice.options[0]?.value ?? ''
+    }
+    const button = (
+      <button
+        type="button"
+        data-block-picker-option={option.kind}
+        mix={[pickerOption, blockMiniTrigger, on('click', () => onPick(option.kind, references))]}
+      >
+        <BlockMiniPreview kind={option.kind} />
+        <span mix={pickerOptTop}>
+          <span mix={pickerIconWrap}>
+            <Icon name={option.icon} size={14} color={color.brand} />
+          </span>
+          <span mix={pickerOptTitle}>{option.label}</span>
+        </span>
+        <span mix={pickerOptDesc}>{option.description}</span>
+      </button>
+    )
+    if (availability.choices.length === 0) {
+      return button
+    }
+    return (
+      <div data-block-picker-option={option.kind} mix={pickerOptionCard}>
+        {button}
+        {availability.choices.map((choice) => (
+          <label key={choice.field} mix={pickerRefRow}>
+            <span mix={pickerRefLabel}>{choice.label}</span>
+            <Select
+              ariaLabel={`${option.label}: ${choice.label}`}
+              value={references[choice.field] ?? ''}
+              options={choice.options}
+              size="xs"
+              onChange={(value) => {
+                selected = { ...selected, [choice.field]: value }
+                requestRender(handle)
+              }}
+            />
+          </label>
+        ))}
+      </div>
+    )
+  }
+}
+
 function renderBlockPicker(
   target: AddBlockTarget,
-  onPick: (kind: StackBlock['kind']) => void,
+  spec: StackSpec,
+  onPick: (kind: StackBlock['kind'], references: Readonly<Record<string, string>>) => void,
   onClose: () => void,
 ): RemixNode {
   const heading = target.label ? `Add a block to ${target.label}` : 'Add a block'
@@ -183,20 +271,7 @@ function renderBlockPicker(
               <span mix={pickerGroupLabel}>{category}</span>
               <div mix={templates.length === 5 ? pickerGridFive : pickerGrid}>
                 {templates.map((tpl) => (
-                  <button
-                    key={tpl.kind}
-                    type="button"
-                    mix={[pickerOption, blockMiniTrigger, on('click', () => onPick(tpl.kind))]}
-                  >
-                    <BlockMiniPreview kind={tpl.kind} />
-                    <span mix={pickerOptTop}>
-                      <span mix={pickerIconWrap}>
-                        <Icon name={tpl.icon} size={14} color={color.brand} />
-                      </span>
-                      <span mix={pickerOptTitle}>{tpl.label}</span>
-                    </span>
-                    <span mix={pickerOptDesc}>{tpl.description}</span>
-                  </button>
+                  <BlockPickerOptionCard key={tpl.kind} option={tpl} spec={spec} onPick={onPick} />
                 ))}
               </div>
             </div>
@@ -270,7 +345,10 @@ interface CanvasStageOptions {
   readonly onDuplicateBlock?: ((cardId: string, blockId: string) => void) | undefined
   readonly onDeleteBlock?: ((cardId: string, blockId: string) => void) | undefined
   readonly onOpenAddBlock: (target: AddBlockTarget | undefined) => void
-  readonly onPickBlock: (kind: StackBlock['kind']) => void
+  readonly onPickBlock: (
+    kind: StackBlock['kind'],
+    references: Readonly<Record<string, string>>,
+  ) => void
   readonly onStepPreviewRow?: ((delta: -1 | 1) => void) | undefined
   readonly onClearPreviewData?: (() => void) | undefined
   readonly ghostDiff?: Readonly<Record<string, CanvasGhostDiffStatus>> | undefined
@@ -1418,9 +1496,9 @@ function renderWorkspaceCenter(opts: StudioWorkspaceProps): RemixNode {
     onStartCanvasRename: opts.onStartCanvasRename,
     onCommitCanvasRename: opts.onCommitCanvasRename,
     onCancelCanvasRename: opts.onCancelCanvasRename,
-    onPickBlock: (kind) => {
+    onPickBlock: (kind, references) => {
       const target = opts.addBlockTarget
-      const block = createStarterBlock(kind, collectBlockIds(activeCard.blocks))
+      const block = createStarterBlock(kind, collectBlockIds(activeCard.blocks), references)
       opts.onOpenAddBlock(undefined)
       opts.onPatch(
         {
@@ -1918,14 +1996,15 @@ function renderBlockPickerOverlay(options: {
   const target = st.activeOverlay.target
   return renderBlockPicker(
     target,
-    (kind) => {
+    spec,
+    (kind, references) => {
       const targetCard = spec.cards.find((c) => c.id === target.cardId) ?? spec.cards[0]
       if (!targetCard) {
         closeStudioOverlay(st)
         onRender()
         return
       }
-      const block = createStarterBlock(kind, collectBlockIds(targetCard.blocks))
+      const block = createStarterBlock(kind, collectBlockIds(targetCard.blocks), references)
       closeStudioOverlay(st)
       st.flowMapOpen = false
       onPatch(
@@ -3424,6 +3503,7 @@ const pickerOption = css({
   all: 'unset',
   boxSizing: 'border-box',
   display: 'grid',
+  width: '100%',
   alignContent: 'start',
   gap: '6px',
   padding: '8px 9px 10px',
@@ -3434,6 +3514,34 @@ const pickerOption = css({
   transition: 'border-color 120ms ease, background-color 120ms ease',
   '&:hover': { borderColor: color.brand, background: color.brandTint },
   '&:focus-visible': { outline: `2px solid ${color.focus}` },
+})
+
+const pickerOptionCard = css({
+  display: 'grid',
+  gap: '6px',
+  alignContent: 'start',
+})
+
+const pickerOptionDisabled = css({
+  cursor: 'not-allowed',
+  opacity: 0.72,
+  '&:hover': { borderColor: color.border, background: color.surface },
+})
+
+const pickerReason = css({
+  fontSize: typeScale.xs,
+  color: color.textSecondary,
+  lineHeight: 1.35,
+})
+
+const pickerRefRow = css({
+  display: 'grid',
+  gap: '2px',
+})
+
+const pickerRefLabel = css({
+  fontSize: typeScale.xs,
+  color: color.textSecondary,
 })
 
 const pickerOptTop = css({

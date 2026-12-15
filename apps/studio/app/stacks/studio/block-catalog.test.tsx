@@ -3,10 +3,20 @@ import { createRoot, type RemixNode } from 'remix/component'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import { createFakeOrchestrationClient } from '@tamesystems/rondo-host/testing'
-import { STACK_BLOCK_KINDS, type StackBlock, type StackSpec } from '@tamesystems/rondo-stacks'
+import {
+  lintStackSpec,
+  STACK_BLOCK_KINDS,
+  type StackBlock,
+  type StackSpec,
+} from '@tamesystems/rondo-stacks'
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
 
-import { BLOCK_CATALOG, BLOCK_PICKER_OPTIONS, blockCatalogLabel } from './block-catalog.ts'
+import {
+  BLOCK_CATALOG,
+  BLOCK_PICKER_OPTIONS,
+  blockCatalogLabel,
+  type BlockPickerOption,
+} from './block-catalog.ts'
 import { BlockMiniPreview } from './BlockMiniPreview.tsx'
 import { collectCommandPaletteItems } from './CommandPaletteModal.tsx'
 import { extractCardFlowGraph } from './FlowMapView.tsx'
@@ -61,7 +71,9 @@ function clickTextButton(container: HTMLElement, text: string): void {
 }
 
 function blankLabelBlock(kind: StackBlock['kind']): StackBlock {
-  const starter = structuredClone(createStarterBlock(kind, []))
+  const starter = structuredClone(
+    createStarterBlock(kind, [], { binding: 'loadAttachments', policyId: 'voucherApproval' }),
+  )
   const record = starter as unknown as Record<string, unknown>
   if ('title' in record) {
     record.title = ''
@@ -94,6 +106,81 @@ function renderInIsolation(node: RemixNode): {
   localRoot.render(node)
   localRoot.flush()
   return { container, root: localRoot }
+}
+
+function minimalStackSpec(): StackSpec {
+  return {
+    version: 1,
+    meta: { id: 'minimal-stack', title: 'Minimal Stack' },
+    initialCard: 'main',
+    initialState: {},
+    orchestrations: {},
+    cards: [{ id: 'main', title: 'Main', blocks: [] }],
+  }
+}
+
+function checkPickerInsertion(option: BlockPickerOption): string | undefined {
+  const onChange = vi.fn<(spec: StackSpec) => void>()
+  const localHost = document.createElement('div')
+  document.body.append(localHost)
+  const localRoot = createRoot(localHost)
+  localRoot.render(
+    <VisualStudio
+      spec={minimalStackSpec()}
+      enterpriseOne={testEnterpriseOne()}
+      onChange={onChange}
+    />,
+  )
+  localRoot.flush()
+  clickTextButton(localHost, '+ Add block')
+  localRoot.flush()
+  const picker = localHost.querySelector('[role="dialog"]') ?? localHost
+  const optionElement = picker.querySelector(`[data-block-picker-option="${option.kind}"]`)
+  const optionButton = [...picker.querySelectorAll('button')].find((candidate) =>
+    candidate.textContent?.includes(option.label),
+  )
+  let failure: string | undefined
+  if (optionButton === undefined) {
+    failure = `${option.kind}: not visible in the picker`
+  } else if (optionButton.disabled || optionButton.getAttribute('aria-disabled') === 'true') {
+    const reason = (optionElement ?? optionButton).querySelector('[data-block-picker-reason]')
+    if (reason?.textContent?.trim() === undefined || reason.textContent.trim() === '') {
+      failure = `${option.kind}: disabled without a reason`
+    }
+    optionButton.click()
+    localRoot.flush()
+    if (onChange.mock.calls.length > 0) {
+      failure = `${option.kind}: inserted even though disabled`
+    }
+  } else {
+    optionButton.click()
+    localRoot.flush()
+    failure = checkInsertedSpec(option.kind, onChange)
+  }
+  localRoot.dispose()
+  localHost.remove()
+  return failure
+}
+
+function checkInsertedSpec(
+  kind: StackBlock['kind'],
+  onChange: ReturnType<typeof vi.fn<(spec: StackSpec) => void>>,
+): string | undefined {
+  if (onChange.mock.calls.length !== 1) {
+    return `${kind}: not inserted through applyStackPatch`
+  }
+  const nextSpec = onChange.mock.calls[0]![0]
+  const inserted = nextSpec.cards[0]!.blocks.find((block) => block.kind === kind)
+  if (inserted === undefined) {
+    return `${kind}: missing from the next spec`
+  }
+  const errors = lintStackSpec(nextSpec)
+    .filter((finding) => finding.severity === 'error')
+    .map((finding) => `${finding.code} (${finding.location})`)
+  if (errors.length > 0) {
+    return `${kind}: starter lint errors ${errors.join(', ')}`
+  }
+  return undefined
 }
 
 let host: HTMLDivElement | undefined
@@ -262,6 +349,13 @@ describe('R11.7 Studio block catalog', () => {
     }
     inspector.root.dispose()
     inspector.container.remove()
+  })
+
+  it('inserts every offered block kind through the real picker with zero lint errors, or shows why it is unavailable', () => {
+    const failures = BLOCK_PICKER_OPTIONS.map(checkPickerInsertion).filter(
+      (failure): failure is string => failure !== undefined,
+    )
+    expect(failures).toEqual([])
   })
 
   it('inserts Tabs through the real Add a block picker UI', () => {

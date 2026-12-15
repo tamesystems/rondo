@@ -1,4 +1,8 @@
-import { STACK_BLOCK_KIND_LABELS, type StackBlock } from '@tamesystems/rondo-stacks/core'
+import {
+  STACK_BLOCK_KIND_LABELS,
+  type StackBlock,
+  type StackSpec,
+} from '@tamesystems/rondo-stacks/core'
 import type { IconName } from '@tamesystems/rondo-ui'
 
 export type BlockCategory = 'Inputs & Actions' | 'Data & Visuals' | 'Layout & Helpers'
@@ -24,6 +28,17 @@ export type BlockPreviewKind =
   | 'banner'
   | 'rawResponse'
 
+export type BlockStarterReferenceKind = 'queryOrchestration' | 'approvalPolicy'
+
+/** A declaration the starter block must reference; the picker supplies an existing one. */
+export interface BlockStarterReference {
+  /** Block property that receives the referenced declaration id. */
+  readonly field: string
+  readonly kind: BlockStarterReferenceKind
+  /** Plain-language guidance shown when the stack has no matching declaration yet. */
+  readonly missingReason: string
+}
+
 interface BlockCatalogBase {
   readonly label: string
   readonly shortLabel?: string | undefined
@@ -31,6 +46,7 @@ interface BlockCatalogBase {
   readonly category: BlockCategory
   readonly description: string
   readonly preview: BlockPreviewKind
+  readonly starterReferences?: readonly BlockStarterReference[] | undefined
 }
 
 export type BlockCatalogEntry =
@@ -72,6 +88,13 @@ export const BLOCK_CATALOG: { readonly [K in StackBlock['kind']]: BlockCatalogEn
     description: 'Tiered role-gated Approve / Reject bar with SLA countdown and audit notes',
     preview: 'decisionBar',
     picker: true,
+    starterReferences: [
+      {
+        field: 'policyId',
+        kind: 'approvalPolicy',
+        missingReason: 'Add an approval policy first, then insert this block.',
+      },
+    ],
   },
   table: {
     label: STACK_BLOCK_KIND_LABELS.table,
@@ -113,6 +136,13 @@ export const BLOCK_CATALOG: { readonly [K in StackBlock['kind']]: BlockCatalogEn
     description: 'View and add JD Edwards Media Object notes and links',
     preview: 'attachments',
     picker: true,
+    starterReferences: [
+      {
+        field: 'binding',
+        kind: 'queryOrchestration',
+        missingReason: 'Add a read-only service first, then insert this block.',
+      },
+    ],
   },
   section: {
     label: STACK_BLOCK_KIND_LABELS.section,
@@ -163,6 +193,63 @@ export interface BlockPickerOption {
   readonly category: BlockCategory
   readonly icon: IconName
   readonly description: string
+}
+
+export interface BlockStarterReferenceOption {
+  readonly value: string
+  readonly label: string
+}
+
+export interface BlockStarterReferenceChoice {
+  readonly field: string
+  readonly label: string
+  readonly options: readonly BlockStarterReferenceOption[]
+}
+
+export type BlockStarterAvailability =
+  | { readonly available: true; readonly choices: readonly BlockStarterReferenceChoice[] }
+  | { readonly available: false; readonly reason: string }
+
+const STARTER_REFERENCE_LABELS: Readonly<Record<BlockStarterReferenceKind, string>> = {
+  queryOrchestration: 'Read-only service',
+  approvalPolicy: 'Approval policy',
+}
+
+const STARTER_REFERENCE_RESOLVERS: {
+  readonly [K in BlockStarterReferenceKind]: (
+    spec: StackSpec,
+  ) => readonly BlockStarterReferenceOption[]
+} = {
+  queryOrchestration: (spec) =>
+    Object.entries(spec.orchestrations)
+      .filter(([, binding]) => binding.mode === 'query')
+      .map(([key, binding]) => ({ value: key, label: `${binding.label} (${key})` })),
+  approvalPolicy: (spec) =>
+    Object.entries(spec.approvals ?? {}).map(([key, policy]) => ({
+      value: key,
+      label: `${policy.label} (${key})`,
+    })),
+}
+
+/** Resolves the existing declarations a starter block needs, or explains what is missing. */
+export function blockStarterAvailability(
+  kind: StackBlock['kind'],
+  spec: StackSpec,
+): BlockStarterAvailability {
+  const references = BLOCK_CATALOG[kind].starterReferences ?? []
+  const choices: BlockStarterReferenceChoice[] = []
+  for (const reference of references) {
+    const options = STARTER_REFERENCE_RESOLVERS[reference.kind](spec)
+    if (options.length === 0) {
+      return { available: false, reason: reference.missingReason }
+    }
+    choices.push({
+      field: reference.field,
+      label: STARTER_REFERENCE_LABELS[reference.kind],
+      options,
+    })
+  }
+  return { available: true, choices }
 }
 
 function toPickerOption(kind: StackBlock['kind']): BlockPickerOption | undefined {
