@@ -4,12 +4,8 @@ import { pathToFileURL } from 'node:url'
 
 import {
   buildStackTrustManifest,
-  parseStackTrustManifestScript,
-  readStackTrustManifestGlobal,
-  renderStackTrustManifestScript,
   stringifyStackTrustManifest,
   TRUST_MANIFEST_GLOBAL,
-  trustManifestToVerifyOptions,
   type EnterpriseOne,
   type OrchestrationClient,
   type StackTrustManifest,
@@ -17,6 +13,7 @@ import {
 import {
   buildPromotionPlan,
   createMemoryStackRuntimeEnv,
+  createStackHostController,
   createStackMutationJournalStore,
   DEFAULT_ENVIRONMENT_PROFILES,
   DEFAULT_STACK_CATALOG_CONFIG,
@@ -25,6 +22,7 @@ import {
   loadJdeStackRevision,
   publishJdeStackSpec,
   resolveHostTrustPolicy,
+  signStackSpecEd25519,
   verifySignedStackEnvelope,
   type EnvironmentProfile,
   type PublishStackOptions,
@@ -33,7 +31,13 @@ import {
   type VerifyStackEnvelopeOptions,
 } from '@tamesystems/rondo-stacks/core'
 
-import { describeCell, enumerateContractCells, type ContractCell, type HostTarget } from './axes.ts'
+import {
+  describeCell,
+  enumerateContractCells,
+  isNamedEnvironmentStage,
+  type ContractCell,
+  type HostTarget,
+} from './axes.ts'
 import {
   evaluateContractMatrix,
   PRODUCER_IDS,
@@ -42,6 +46,7 @@ import {
   type CellObservation,
   type ContractCheckResult,
   type ContractObservation,
+  type EnvironmentBindingRefusalProbeObservation,
   type ProducerId,
   type RefusalProbeObservation,
 } from './evaluator.ts'
@@ -147,10 +152,35 @@ interface AndroidCatalogModule {
   ) => Promise<AndroidCatalogTrustLoadShape>
 }
 
+interface ClassicPlayerTrustConfiguration {
+  readonly verifyOptions?: VerifyStackEnvelopeOptions | undefined
+  readonly error?: string | undefined
+}
+
+interface ClassicPlayerTrustModule {
+  readonly readPlayerTrustConfiguration: (
+    scope?: Readonly<Record<string, unknown>>,
+  ) => ClassicPlayerTrustConfiguration
+}
+
+type IgnitionTrustConfigShape =
+  | { readonly status: 'absent' }
+  | {
+      readonly status: 'ok'
+      readonly verifyOptions: VerifyStackEnvelopeOptions
+    }
+  | { readonly status: 'invalid'; readonly error: string }
+
+interface IgnitionRuntimeEnvModule {
+  readonly loadIgnitionTrustConfig: (options?: {
+    readonly fetch?: typeof fetch | undefined
+  }) => Promise<IgnitionTrustConfigShape>
+}
+
 interface StudioQuickPublishFormShape {
   readonly spec: StackSpec
   readonly enterpriseOne: EnterpriseOne
-  readonly targetEnv: 'JDV920' | 'JPY920' | 'JPD920'
+  readonly targetEnv: string
   readonly publishStatus: 'published' | 'draft'
   readonly category: string
   readonly role: string
@@ -189,12 +219,8 @@ export interface StudioPublishSigningObservation {
   readonly detail: string
 }
 
-function studioTargetEnv(profile: EnvironmentProfile): 'JDV920' | 'JPY920' | 'JPD920' {
-  const environment = profile.jdeEnvironment
-  if (environment === 'JDV920' || environment === 'JPY920' || environment === 'JPD920') {
-    return environment
-  }
-  throw new Error(`Unsupported Studio promotion environment "${environment}" in contract matrix.`)
+function studioTargetEnv(profile: EnvironmentProfile): string {
+  return profile.jdeEnvironment
 }
 
 function createContractJournalStore(
@@ -206,7 +232,7 @@ function createContractJournalStore(
 
 function studioQuickPublishForm(input: {
   readonly client: OrchestrationClient
-  readonly targetEnv: 'JDV920' | 'JPY920' | 'JPD920'
+  readonly targetEnv: string
   readonly reviewedLiveText: string | null
   readonly env: ReturnType<typeof createMemoryStackRuntimeEnv>
 }): StudioQuickPublishFormShape {
@@ -470,13 +496,21 @@ export async function observeBootWiring(
 }
 
 function environmentProfileFor(cell: ContractCell): EnvironmentProfile {
-  const profile = DEFAULT_ENVIRONMENT_PROFILES.find(
-    (candidate) => candidate.id === cell.environment.stage,
-  )
-  if (profile === undefined) {
-    throw new Error(`Missing DEFAULT_ENVIRONMENT_PROFILES entry for ${cell.environment.stage}.`)
+  const stage = cell.environment.stage
+  if (isNamedEnvironmentStage(stage)) {
+    const profile = DEFAULT_ENVIRONMENT_PROFILES.find((candidate) => candidate.id === stage)
+    if (profile === undefined) {
+      throw new Error(`Missing DEFAULT_ENVIRONMENT_PROFILES entry for ${stage}.`)
+    }
+    return profile
   }
-  return profile
+  return {
+    id: 'PD',
+    label: stage === 'UNKNOWN' ? 'Unknown environment' : 'Missing environment',
+    jdeEnvironment: cell.environment.jdeEnvironment,
+    aisBaseUrl: '',
+    requireSignature: true,
+  }
 }
 
 function extractSpecJsonFromPayload(payload: unknown): string {
@@ -497,37 +531,18 @@ function trustManifestForCell(cell: ContractCell): StackTrustManifest {
   if (cached !== undefined) {
     return cached
   }
+  // A manifest cannot allow the empty environment. Pinning a production environment still
+  // gives the consumer keys while its allowed-environment check must refuse the empty target.
+  const allowedEnvironments = environment === '' ? ['JPD920'] : [environment]
   const parsed = buildStackTrustManifest({
     publicKeys: { [CONTRACT_KEY_ID]: CONTRACT_SIGNING_KEYS.publicKeyHex },
-    allowedEnvironments: [environment],
+    allowedEnvironments,
   })
   if (!parsed.ok) {
     throw new Error(`Contract trust manifest failed validation: ${parsed.error}`)
   }
   manifestCache.set(environment, parsed.manifest)
   return parsed.manifest
-}
-
-/** Reads the pins back through the packaged trust-manifest.js script and the Player boot global. */
-function pinnedVerifyOptionsForCell(
-  cell: ContractCell,
-): ReturnType<typeof trustManifestToVerifyOptions> {
-  const manifest = trustManifestForCell(cell)
-  const script = renderStackTrustManifestScript(manifest)
-  const parsedScript = parseStackTrustManifestScript(script)
-  if (!parsedScript.ok) {
-    throw new Error(`Rendered trust-manifest.js did not parse: ${parsedScript.error}`)
-  }
-  const rawJson = stringifyStackTrustManifest(parsedScript.manifest)
-  const bootRead = readStackTrustManifestGlobal({ [TRUST_MANIFEST_GLOBAL]: rawJson })
-  if (bootRead.status !== 'ok') {
-    throw new Error(
-      bootRead.status === 'invalid'
-        ? `Trust manifest boot read failed: ${bootRead.error}`
-        : 'Trust manifest boot global was absent after rendering trust-manifest.js.',
-    )
-  }
-  return trustManifestToVerifyOptions(bootRead.manifest)
 }
 
 interface CapturedProducer {
@@ -567,14 +582,26 @@ function captureStudioPromotion(options: {
   }
 }
 
-async function capturePublish(options: {
+interface CapturePublishOptions {
   readonly rootDir: string
   readonly cell: ContractCell
   readonly producer: ProducerId
   readonly studioPublish: StudioPublishSigningObservation
   readonly createCatalogClient: () => OrchestrationClient
-}): Promise<CapturedProducer> {
+}
+
+async function capturePublish(options: CapturePublishOptions): Promise<CapturedProducer> {
   const profile = environmentProfileFor(options.cell)
+  if (profile.jdeEnvironment.trim() === '') {
+    return {}
+  }
+  return capturePublishForProfile(options, profile)
+}
+
+async function capturePublishForProfile(
+  options: CapturePublishOptions,
+  profile: EnvironmentProfile,
+): Promise<CapturedProducer> {
   const signing = signingForProducer(options.cell, profile)
   if (options.producer === 'studio-promotion') {
     const plan = await buildPromotionPlan({
@@ -686,6 +713,29 @@ export interface AndroidConsumerAcceptanceProbe {
   readonly managedConfig?: unknown
 }
 
+type ConsumerAcceptanceObservation = Pick<
+  CellEmissionObservation,
+  'accepted' | 'consumerSigned' | 'consumerError'
+>
+
+async function acceptedSignatureVerified(
+  serialized: string,
+  cell: ContractCell,
+  verifyOptions: VerifyStackEnvelopeOptions | undefined,
+): Promise<boolean> {
+  if (classifyStackEmission(serialized).format !== 'ed25519-v2') {
+    return false
+  }
+  try {
+    const raw = JSON.parse(serialized) as unknown
+    const effective = resolveHostTrustPolicy(cell.environment.jdeEnvironment, verifyOptions)
+    const verification = await verifySignedStackEnvelope(raw, effective)
+    return verification.ok && verification.signed
+  } catch {
+    return false
+  }
+}
+
 /**
  * Exercises the real Android boot/config path: parses managed/app config with mdm-config.ts,
  * resolves trust with trust-config.ts through loadAndroidJdeCatalogWithTrust, and loads the
@@ -732,82 +782,159 @@ export async function observeAndroidCatalogConsumer(
           `Android catalog did not load Stack "${CONTRACT_SPEC.meta.id}" for ${describeCell(options.cell)}.`,
       }
     }
-    let raw: unknown
-    try {
-      raw = JSON.parse(options.serialized) as unknown
-    } catch (caught: unknown) {
-      return { accepted: false, consumerSigned: false, consumerError: errorMessage(caught) }
-    }
-    const effective = resolveHostTrustPolicy(
-      options.cell.environment.jdeEnvironment,
+    const consumerSigned = await acceptedSignatureVerified(
+      options.serialized,
+      options.cell,
       load.verifyOptions,
     )
-    const verification = await verifySignedStackEnvelope(raw, effective)
-    if (!verification.ok) {
-      return {
-        accepted: false,
-        consumerSigned: false,
-        consumerError: `Android catalog loaded the Stack but verification failed: ${verification.error}`,
-      }
-    }
-    return { accepted: true, consumerSigned: verification.signed }
+    return { accepted: true, consumerSigned }
   } catch (caught: unknown) {
     return { accepted: false, consumerSigned: false, consumerError: errorMessage(caught) }
   }
 }
 
-type ConsumerAcceptanceObservation = Pick<
-  CellEmissionObservation,
-  'accepted' | 'consumerSigned' | 'consumerError'
->
+function probeEnterpriseOne(cell: ContractCell, client: OrchestrationClient): EnterpriseOne {
+  return {
+    user: {
+      userId: 'CONTRACTS_CHECK',
+      environment: cell.environment.jdeEnvironment,
+      role: '*ALL',
+    },
+    client,
+  }
+}
 
-async function observeEnvelopeConsumerAcceptance(options: {
+async function observeHostControllerConsumer(options: {
   readonly cell: ContractCell
   readonly serialized: string
-  readonly wiring: BootWiringObservation | undefined
+  readonly catalogClient: OrchestrationClient
+  readonly verifyOptions?: VerifyStackEnvelopeOptions | undefined
   readonly wiringNote: string
 }): Promise<ConsumerAcceptanceObservation> {
-  const providesPinnedKeys =
-    options.cell.trustConfig === 'pinned-ed25519' && options.wiring?.hasPinnedTrustWiring === true
-  let verifyOptions: ReturnType<typeof trustManifestToVerifyOptions> | undefined
-  if (providesPinnedKeys) {
-    try {
-      verifyOptions = pinnedVerifyOptionsForCell(options.cell)
-    } catch (caught: unknown) {
+  const host = createStackHostController({
+    mode: 'catalog',
+    enterpriseOne: probeEnterpriseOne(options.cell, options.catalogClient),
+    ...(options.verifyOptions !== undefined ? { verifyOptions: options.verifyOptions } : {}),
+  })
+  try {
+    await host.loadCatalog()
+    const catalogError = host.getSnapshot().error
+    if (catalogError !== undefined) {
       return {
         accepted: false,
         consumerSigned: false,
-        consumerError: errorMessage(caught),
+        consumerError: `${catalogError}${options.wiringNote}`,
       }
     }
+    const opened = await host.openStack(CONTRACT_SPEC.meta.id)
+    if (opened === undefined) {
+      const error = host.getSnapshot().error ?? `host did not open Stack "${CONTRACT_SPEC.meta.id}"`
+      return {
+        accepted: false,
+        consumerSigned: false,
+        consumerError: `${error}${options.wiringNote}`,
+      }
+    }
+    const consumerSigned = await acceptedSignatureVerified(
+      options.serialized,
+      options.cell,
+      options.verifyOptions,
+    )
+    return { accepted: true, consumerSigned }
+  } finally {
+    host.dispose()
   }
-  const effective = resolveHostTrustPolicy(options.cell.environment.jdeEnvironment, verifyOptions)
-  let raw: unknown
+}
+
+async function observeClassicPageConsumer(options: {
+  readonly rootDir: string
+  readonly cell: ContractCell
+  readonly serialized: string
+  readonly catalogClient: OrchestrationClient
+  readonly wiringNote: string
+}): Promise<ConsumerAcceptanceObservation> {
   try {
-    raw = JSON.parse(options.serialized) as unknown
+    const trustModule = await importWorkspaceModule<ClassicPlayerTrustModule>(
+      options.rootDir,
+      CLASSIC_PAGE_TRUST,
+    )
+    const scope: Record<string, unknown> =
+      options.cell.trustConfig === 'pinned-ed25519'
+        ? {
+            [TRUST_MANIFEST_GLOBAL]: stringifyStackTrustManifest(
+              trustManifestForCell(options.cell),
+            ),
+          }
+        : {}
+    const trust = trustModule.readPlayerTrustConfiguration(scope)
+    if (trust.error !== undefined) {
+      return {
+        accepted: false,
+        consumerSigned: false,
+        consumerError: `${trust.error}${options.wiringNote}`,
+      }
+    }
+    return await observeHostControllerConsumer({
+      cell: options.cell,
+      serialized: options.serialized,
+      catalogClient: options.catalogClient,
+      verifyOptions: trust.verifyOptions,
+      wiringNote: options.wiringNote,
+    })
   } catch (caught: unknown) {
     return {
       accepted: false,
       consumerSigned: false,
-      consumerError: errorMessage(caught),
+      consumerError: `${errorMessage(caught)}${options.wiringNote}`,
     }
   }
-  const result = await verifySignedStackEnvelope(raw, effective)
-  if (!result.ok) {
+}
+
+async function observeIgnitionConsumer(options: {
+  readonly rootDir: string
+  readonly cell: ContractCell
+  readonly serialized: string
+  readonly catalogClient: OrchestrationClient
+  readonly wiringNote: string
+}): Promise<ConsumerAcceptanceObservation> {
+  try {
+    const runtimeEnv = await importWorkspaceModule<IgnitionRuntimeEnvModule>(
+      options.rootDir,
+      IGNITION_RUNTIME_ENV,
+    )
+    const manifest =
+      options.cell.trustConfig === 'pinned-ed25519' ? trustManifestForCell(options.cell) : undefined
+    const fetchTrust: typeof fetch =
+      manifest === undefined
+        ? async () => new Response('', { status: 404 })
+        : async () =>
+            new Response(stringifyStackTrustManifest(manifest), {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            })
+    const trust = await runtimeEnv.loadIgnitionTrustConfig({ fetch: fetchTrust })
+    if (trust.status === 'invalid') {
+      return {
+        accepted: false,
+        consumerSigned: false,
+        consumerError: `${trust.error}${options.wiringNote}`,
+      }
+    }
+    const verifyOptions = trust.status === 'ok' ? trust.verifyOptions : undefined
+    return await observeHostControllerConsumer({
+      cell: options.cell,
+      serialized: options.serialized,
+      catalogClient: options.catalogClient,
+      verifyOptions,
+      wiringNote: options.wiringNote,
+    })
+  } catch (caught: unknown) {
     return {
       accepted: false,
       consumerSigned: false,
-      consumerError: `${result.error}${options.wiringNote}`,
+      consumerError: `${errorMessage(caught)}${options.wiringNote}`,
     }
   }
-  if (options.cell.trustConfig === 'pinned-ed25519' && !result.signed) {
-    return {
-      accepted: false,
-      consumerSigned: false,
-      consumerError: `consumer accepted an unverified payload without pinned public keys (fail-open)${options.wiringNote}`,
-    }
-  }
-  return { accepted: true, consumerSigned: result.signed }
 }
 
 async function observeConsumerAcceptance(options: {
@@ -819,30 +946,40 @@ async function observeConsumerAcceptance(options: {
 }): Promise<ConsumerAcceptanceObservation> {
   const wiring = options.wiringByHost.get(options.cell.hostTarget)
   const wiringNote = trustWiringNote(options.cell, wiring)
-  if (options.cell.hostTarget !== 'android') {
-    return observeEnvelopeConsumerAcceptance({
-      cell: options.cell,
-      serialized: options.serialized,
-      wiring,
-      wiringNote,
-    })
-  }
   if (options.catalogClient === undefined) {
     return {
       accepted: false,
       consumerSigned: false,
-      consumerError: `Android catalog client was not published for ${describeCell(options.cell)}.${wiringNote}`,
+      consumerError: `Catalog client was not published for ${describeCell(options.cell)}.${wiringNote}`,
     }
   }
-  const android = await observeAndroidCatalogConsumer({
+  if (options.cell.hostTarget === 'android') {
+    const android = await observeAndroidCatalogConsumer({
+      rootDir: options.rootDir,
+      cell: options.cell,
+      serialized: options.serialized,
+      catalogClient: options.catalogClient,
+    })
+    return android.accepted || android.consumerError === undefined
+      ? android
+      : { ...android, consumerError: `${android.consumerError}${wiringNote}` }
+  }
+  if (options.cell.hostTarget === 'classic-page') {
+    return observeClassicPageConsumer({
+      rootDir: options.rootDir,
+      cell: options.cell,
+      serialized: options.serialized,
+      catalogClient: options.catalogClient,
+      wiringNote,
+    })
+  }
+  return observeIgnitionConsumer({
     rootDir: options.rootDir,
     cell: options.cell,
     serialized: options.serialized,
     catalogClient: options.catalogClient,
+    wiringNote,
   })
-  return android.accepted || android.consumerError === undefined
-    ? android
-    : { ...android, consumerError: `${android.consumerError}${wiringNote}` }
 }
 
 interface RefusalWitness {
@@ -877,28 +1014,194 @@ function refusalWitnesses(): readonly RefusalWitness[] {
   ]
 }
 
-async function observePdNoneRefusals(
-  cells: readonly ContractCell[],
-): Promise<readonly RefusalProbeObservation[]> {
+function environmentPolicyWitnesses(): readonly RefusalWitness[] {
+  return refusalWitnesses().filter((witness) => witness.witnessId !== 'legacy-hmac-v1')
+}
+
+function probeCatalogStackRows(): readonly Readonly<Record<string, unknown>>[] {
+  return [
+    {
+      F55STACKS_KY: CONTRACT_SPEC.meta.id,
+      F55STACKS_DL01: CONTRACT_SPEC.meta.title,
+      F55STACKS_DESC: CONTRACT_SPEC.meta.subtitle ?? '',
+      F55STACKS_CAT: 'Operations',
+      F55STACKS_OBNM: CONTRACT_SPEC.meta.id,
+      F55STACKS_MODE: 'QUERY',
+      F55STACKS_STAT: 'PUBLISHED',
+      F55STACKS_VER: CONTRACT_VERSION,
+    },
+  ]
+}
+
+function probeCatalogClient(
+  createCatalogClient: () => OrchestrationClient,
+  serialized: string,
+): OrchestrationClient {
+  const base = createCatalogClient()
+  return {
+    supportsDispatchBarrier: true,
+    async invoke(orchestration, payload, dispatchOptions) {
+      if (orchestration === DEFAULT_STACK_CATALOG_CONFIG.stackSpecOrchestration) {
+        return { text: serialized }
+      }
+      if (orchestration === DEFAULT_STACK_CATALOG_CONFIG.userRolesOrchestration) {
+        return probeCatalogBrowseReply(DEFAULT_STACK_CATALOG_CONFIG.userRolesForm, [
+          { F95921_FRROLE: '*ALL' },
+        ])
+      }
+      if (orchestration === DEFAULT_STACK_CATALOG_CONFIG.stackListOrchestration) {
+        return probeCatalogBrowseReply(
+          DEFAULT_STACK_CATALOG_CONFIG.stackListForm,
+          probeCatalogStackRows(),
+        )
+      }
+      return base.invoke(orchestration, payload, dispatchOptions)
+    },
+  }
+}
+
+async function observeRefusalProbe(options: {
+  readonly rootDir: string
+  readonly cell: ContractCell
+  readonly serialized: string
+  readonly wiringByHost: ReadonlyMap<HostTarget, BootWiringObservation>
+  readonly createCatalogClient: () => OrchestrationClient
+}): Promise<ConsumerAcceptanceObservation> {
+  const catalogClient = probeCatalogClient(options.createCatalogClient, options.serialized)
+  return observeConsumerAcceptance({
+    rootDir: options.rootDir,
+    cell: options.cell,
+    serialized: options.serialized,
+    wiringByHost: options.wiringByHost,
+    catalogClient,
+  })
+}
+
+async function observePdNoneRefusals(options: {
+  readonly rootDir: string
+  readonly cells: readonly ContractCell[]
+  readonly wiringByHost: ReadonlyMap<HostTarget, BootWiringObservation>
+  readonly createCatalogClient: () => OrchestrationClient
+}): Promise<readonly RefusalProbeObservation[]> {
   const probes: RefusalProbeObservation[] = []
   const witnesses = refusalWitnesses()
-  for (const cell of cells) {
+  for (const cell of options.cells) {
     if (cell.environment.stage !== 'PD' || cell.trustConfig !== 'none') {
       continue
     }
-    const effective = resolveHostTrustPolicy(cell.environment.jdeEnvironment, undefined)
     for (const witness of witnesses) {
-      const raw = JSON.parse(witness.serialized) as unknown
-      const result = await verifySignedStackEnvelope(raw, effective)
+      const consumer = await observeRefusalProbe({
+        rootDir: options.rootDir,
+        cell,
+        serialized: witness.serialized,
+        wiringByHost: options.wiringByHost,
+        createCatalogClient: options.createCatalogClient,
+      })
       probes.push({
         cell,
         witnessId: witness.witnessId,
         witnessDescription: witness.witnessDescription,
         format: witness.format,
-        accepted: result.ok,
-        consumerSigned: result.ok ? result.signed : false,
-        consumerError: result.ok ? undefined : result.error,
+        ...consumer,
       })
+    }
+  }
+  return probes
+}
+
+async function observeEnvironmentPolicyRefusals(options: {
+  readonly rootDir: string
+  readonly cells: readonly ContractCell[]
+  readonly wiringByHost: ReadonlyMap<HostTarget, BootWiringObservation>
+  readonly createCatalogClient: () => OrchestrationClient
+}): Promise<readonly RefusalProbeObservation[]> {
+  const probes: RefusalProbeObservation[] = []
+  const witnesses = environmentPolicyWitnesses()
+  for (const cell of options.cells) {
+    if (cell.environment.stage !== 'UNKNOWN' && cell.environment.stage !== 'EMPTY') {
+      continue
+    }
+    for (const witness of witnesses) {
+      const consumer = await observeRefusalProbe({
+        rootDir: options.rootDir,
+        cell,
+        serialized: witness.serialized,
+        wiringByHost: options.wiringByHost,
+        createCatalogClient: options.createCatalogClient,
+      })
+      probes.push({
+        cell,
+        witnessId: witness.witnessId,
+        witnessDescription: witness.witnessDescription,
+        format: witness.format,
+        ...consumer,
+      })
+    }
+  }
+  return probes
+}
+
+const signedEnvelopeCache = new Map<string, string>()
+
+function signedEnvelopeForEnvironment(environment: string): string {
+  const cached = signedEnvelopeCache.get(environment)
+  if (cached !== undefined) {
+    return cached
+  }
+  const serialized = JSON.stringify(
+    signStackSpecEd25519(CONTRACT_SPEC, {
+      privateKeyHex: CONTRACT_SIGNING_KEYS.privateKeyHex,
+      keyId: CONTRACT_KEY_ID,
+      version: CONTRACT_VERSION,
+      environment,
+      signedAt: '2026-12-15T00:00:00.000Z',
+    }),
+  )
+  signedEnvelopeCache.set(environment, serialized)
+  return serialized
+}
+
+interface EnvironmentBindingCase {
+  readonly targetStage: 'PD' | 'DV'
+  readonly signedEnvironments: readonly string[]
+}
+
+const ENVIRONMENT_BINDING_CASES: readonly EnvironmentBindingCase[] = [
+  { targetStage: 'PD', signedEnvironments: ['JDV920', 'JPY920'] },
+  { targetStage: 'DV', signedEnvironments: ['JPD920'] },
+]
+
+async function observeEnvironmentBindingRefusals(options: {
+  readonly rootDir: string
+  readonly cells: readonly ContractCell[]
+  readonly wiringByHost: ReadonlyMap<HostTarget, BootWiringObservation>
+  readonly createCatalogClient: () => OrchestrationClient
+}): Promise<readonly EnvironmentBindingRefusalProbeObservation[]> {
+  const probes: EnvironmentBindingRefusalProbeObservation[] = []
+  for (const cell of options.cells) {
+    for (const bindingCase of ENVIRONMENT_BINDING_CASES) {
+      if (cell.environment.stage !== bindingCase.targetStage) {
+        continue
+      }
+      for (const signedEnvironment of bindingCase.signedEnvironments) {
+        const serialized = signedEnvelopeForEnvironment(signedEnvironment)
+        const consumer = await observeRefusalProbe({
+          rootDir: options.rootDir,
+          cell,
+          serialized,
+          wiringByHost: options.wiringByHost,
+          createCatalogClient: options.createCatalogClient,
+        })
+        probes.push({
+          cell,
+          witnessId: `signed-${signedEnvironment}-offered-to-${bindingCase.targetStage}`,
+          witnessDescription: `valid Ed25519 v2 envelope signed for ${signedEnvironment} offered to ${bindingCase.targetStage} consumer ${cell.environment.jdeEnvironment}`,
+          format: 'ed25519-v2',
+          signedEnvironment,
+          targetEnvironment: cell.environment.jdeEnvironment,
+          ...consumer,
+        })
+      }
     }
   }
   return probes
@@ -955,10 +1258,18 @@ export async function buildLiveContractModel(
     }
     observations.push({ cell, emissions, blockedProducers })
   }
+  const refusalOptions = {
+    rootDir,
+    cells,
+    wiringByHost,
+    createCatalogClient: options.createCatalogClient,
+  }
   return {
     cells: observations,
     bootWiring: [...bootWiring],
-    pdNoneRefusalProbes: await observePdNoneRefusals(cells),
+    pdNoneRefusalProbes: await observePdNoneRefusals(refusalOptions),
+    environmentPolicyRefusalProbes: await observeEnvironmentPolicyRefusals(refusalOptions),
+    environmentBindingRefusalProbes: await observeEnvironmentBindingRefusals(refusalOptions),
   }
 }
 

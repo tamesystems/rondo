@@ -1,10 +1,12 @@
 // Declared variation axes for the black-box contract matrix.
 // Environments are derived from the production promotion profiles so the matrix cannot drift
-// from DEFAULT_ENVIRONMENT_PROFILES.
+// from DEFAULT_ENVIRONMENT_PROFILES, plus unknown/missing environments that must still use
+// production policy.
 
 import { DEFAULT_ENVIRONMENT_PROFILES } from '@tamesystems/rondo-stacks/core'
 
-export type EnvironmentStage = 'DV' | 'PY' | 'PD'
+export type NamedEnvironmentStage = 'DV' | 'PY' | 'PD'
+export type EnvironmentStage = NamedEnvironmentStage | 'UNKNOWN' | 'EMPTY'
 
 export interface EnvironmentAxis {
   readonly stage: EnvironmentStage
@@ -12,13 +14,27 @@ export interface EnvironmentAxis {
   readonly requireSignature: boolean
 }
 
-export const ENVIRONMENT_AXES: readonly EnvironmentAxis[] = DEFAULT_ENVIRONMENT_PROFILES.map(
+const NAMED_ENVIRONMENT_AXES: readonly EnvironmentAxis[] = DEFAULT_ENVIRONMENT_PROFILES.map(
   (profile) => ({
     stage: profile.id,
     jdeEnvironment: profile.jdeEnvironment,
     requireSignature: profile.requireSignature,
   }),
 )
+
+export const UNKNOWN_ENVIRONMENT_AXES: readonly EnvironmentAxis[] = [
+  { stage: 'UNKNOWN', jdeEnvironment: 'PRODJDE', requireSignature: true },
+  { stage: 'EMPTY', jdeEnvironment: '', requireSignature: true },
+]
+
+export const ENVIRONMENT_AXES: readonly EnvironmentAxis[] = [
+  ...NAMED_ENVIRONMENT_AXES,
+  ...UNKNOWN_ENVIRONMENT_AXES,
+]
+
+export function isNamedEnvironmentStage(stage: EnvironmentStage): stage is NamedEnvironmentStage {
+  return stage === 'DV' || stage === 'PY' || stage === 'PD'
+}
 
 export const HOST_TARGETS = ['classic-page', 'ignition-web', 'android'] as const
 export type HostTarget = (typeof HOST_TARGETS)[number]

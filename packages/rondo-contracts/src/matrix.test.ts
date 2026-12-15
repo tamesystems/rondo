@@ -23,6 +23,7 @@ import {
   type BootWiringObservation,
   type CellObservation,
   type ContractObservation,
+  type EnvironmentBindingRefusalProbeObservation,
   type RefusalProbeObservation,
 } from './evaluator.ts'
 import { classifyStackEmission, makeUnverifiedV2Envelope } from './formats.ts'
@@ -76,23 +77,71 @@ function positiveObservation(): ContractObservation {
     detail: 'pinned keys supplied',
   }))
   const pdNoneRefusalProbes: RefusalProbeObservation[] = []
+  const environmentPolicyRefusalProbes: RefusalProbeObservation[] = []
+  const environmentBindingRefusalProbes: EnvironmentBindingRefusalProbeObservation[] = []
   for (const cell of cells) {
-    if (cell.environment.stage !== 'PD' || cell.trustConfig !== 'none') {
-      continue
+    if (cell.environment.stage === 'PD' && cell.trustConfig === 'none') {
+      for (const witnessId of REFUSAL_WITNESSES) {
+        pdNoneRefusalProbes.push({
+          cell,
+          witnessId,
+          witnessDescription: witnessId,
+          format: refusalWitnessFormat(witnessId),
+          accepted: false,
+          consumerSigned: false,
+          consumerError: 'refused',
+        })
+      }
     }
-    for (const witnessId of REFUSAL_WITNESSES) {
-      pdNoneRefusalProbes.push({
+    if (cell.environment.stage === 'UNKNOWN' || cell.environment.stage === 'EMPTY') {
+      for (const witnessId of ['unsigned-stack-spec', 'unverified-ed25519-v2'] as const) {
+        environmentPolicyRefusalProbes.push({
+          cell,
+          witnessId,
+          witnessDescription: witnessId,
+          format: refusalWitnessFormat(witnessId),
+          accepted: false,
+          consumerSigned: false,
+          consumerError: 'refused',
+        })
+      }
+    }
+    if (cell.environment.stage === 'PD') {
+      for (const signedEnvironment of ['JDV920', 'JPY920']) {
+        environmentBindingRefusalProbes.push({
+          cell,
+          witnessId: `signed-${signedEnvironment}-offered-to-PD`,
+          witnessDescription: `valid Ed25519 v2 envelope signed for ${signedEnvironment} offered to PD`,
+          format: 'ed25519-v2',
+          signedEnvironment,
+          targetEnvironment: cell.environment.jdeEnvironment,
+          accepted: false,
+          consumerSigned: false,
+          consumerError: 'refused',
+        })
+      }
+    }
+    if (cell.environment.stage === 'DV') {
+      environmentBindingRefusalProbes.push({
         cell,
-        witnessId,
-        witnessDescription: witnessId,
-        format: refusalWitnessFormat(witnessId),
+        witnessId: 'signed-JPD920-offered-to-DV',
+        witnessDescription: 'valid Ed25519 v2 envelope signed for JPD920 offered to DV',
+        format: 'ed25519-v2',
+        signedEnvironment: 'JPD920',
+        targetEnvironment: cell.environment.jdeEnvironment,
         accepted: false,
         consumerSigned: false,
         consumerError: 'refused',
       })
     }
   }
-  return { cells: cellObservations, bootWiring, pdNoneRefusalProbes }
+  return {
+    cells: cellObservations,
+    bootWiring,
+    pdNoneRefusalProbes,
+    environmentPolicyRefusalProbes,
+    environmentBindingRefusalProbes,
+  }
 }
 
 function findCell(
@@ -109,6 +158,7 @@ function findCell(
 const PROJECT_ROOT = process.cwd()
 const STUDIO_QUICK_PUBLISH_SOURCE = 'apps/studio/app/stacks/quick-publish.ts'
 const ANDROID_CATALOG_SOURCE = 'apps/player-android/src/catalog.ts'
+const ANDROID_TRUST_CONFIG_SOURCE = 'apps/player-android/src/config/trust-config.ts'
 const LIVE_SOURCE_FILES = [
   STUDIO_QUICK_PUBLISH_SOURCE,
   'apps/player/app/main.tsx',
@@ -118,7 +168,7 @@ const LIVE_SOURCE_FILES = [
   'apps/player-android/src/App.tsx',
   ANDROID_CATALOG_SOURCE,
   'apps/player-android/src/config/mdm-config.ts',
-  'apps/player-android/src/config/trust-config.ts',
+  ANDROID_TRUST_CONFIG_SOURCE,
 ] as const
 
 const fixtureRoots: string[] = []
@@ -135,6 +185,8 @@ afterEach(() => {
 function makeLiveFixtureRoot(options?: {
   readonly omitQuickPublishSigning?: boolean
   readonly omitAndroidTrustManifest?: boolean
+  readonly ignoreSignedEnvironment?: boolean
+  readonly treatUnknownEnvironmentAsNonProduction?: boolean
 }): string {
   const cacheDir = join(PROJECT_ROOT, '.verifiability-cache')
   mkdirSync(cacheDir, { recursive: true })
@@ -166,17 +218,74 @@ function makeLiveFixtureRoot(options?: {
     }
     writeFileSync(catalogPath, unwired)
   }
+  applyAndroidConsumerFixtureOptions(root, options)
   return root
 }
 
+function applyAndroidConsumerFixtureOptions(
+  root: string,
+  options?: {
+    readonly ignoreSignedEnvironment?: boolean
+    readonly treatUnknownEnvironmentAsNonProduction?: boolean
+  },
+): void {
+  if (options?.ignoreSignedEnvironment === true) {
+    replaceRequired(
+      root,
+      ANDROID_CATALOG_SOURCE,
+      '    const effectiveVerify = resolveHostTrustPolicy(enterpriseOne.user.environment, verifyOptions)',
+      '    const effectiveVerify = { ...resolveHostTrustPolicy(enterpriseOne.user.environment, verifyOptions), environment: undefined, allowedEnvironments: undefined }',
+    )
+  }
+  if (options?.treatUnknownEnvironmentAsNonProduction === true) {
+    weakenUnknownEnvironmentFixture(root)
+  }
+}
+
+function replaceRequired(root: string, relativePath: string, from: string, to: string): void {
+  const target = join(root, relativePath)
+  const original = readFileSync(target, 'utf8')
+  const next = original.replace(from, to)
+  if (next === original) {
+    throw new Error(`Fixture ${relativePath} did not contain the expected fragment.`)
+  }
+  writeFileSync(target, next)
+}
+
+const UNKNOWN_OR_MISSING =
+  "(enterpriseOne.user.environment === 'PRODJDE' || enterpriseOne.user.environment === '')"
+
+function weakenUnknownEnvironmentFixture(root: string): void {
+  replaceRequired(
+    root,
+    ANDROID_CATALOG_SOURCE,
+    '    const effectiveVerify = resolveHostTrustPolicy(enterpriseOne.user.environment, verifyOptions)',
+    `    const effectiveVerify = ${UNKNOWN_OR_MISSING} ? { ...resolveHostTrustPolicy(enterpriseOne.user.environment, verifyOptions), environment: 'JDV920', requireSignature: false, allowedEnvironments: undefined } : resolveHostTrustPolicy(enterpriseOne.user.environment, verifyOptions)`,
+  )
+  replaceRequired(
+    root,
+    ANDROID_CATALOG_SOURCE,
+    '  const policy = resolveHostTrustPolicy(enterpriseOne.user.environment, verifyOptions)',
+    `  const policy = ${UNKNOWN_OR_MISSING} ? { ...resolveHostTrustPolicy(enterpriseOne.user.environment, verifyOptions), requireSignature: false } : resolveHostTrustPolicy(enterpriseOne.user.environment, verifyOptions)`,
+  )
+  replaceRequired(
+    root,
+    ANDROID_TRUST_CONFIG_SOURCE,
+    '  const policy = resolveHostTrustPolicy(input.environment)',
+    `  const policy = (input.environment === 'PRODJDE' || input.environment === '') ? { ...resolveHostTrustPolicy(input.environment), requireSignature: false } : resolveHostTrustPolicy(input.environment)`,
+  )
+}
+
 describe('contract matrix static evaluator', () => {
-  it('derives the environment axis from DEFAULT_ENVIRONMENT_PROFILES', () => {
+  it('derives the environment axis from DEFAULT_ENVIRONMENT_PROFILES plus production unknown/missing entries', () => {
     expect(
       ENVIRONMENT_AXES.map((entry) => [entry.stage, entry.jdeEnvironment, entry.requireSignature]),
     ).toEqual([
       ['DV', 'JDV920', false],
       ['PY', 'JPY920', false],
       ['PD', 'JPD920', true],
+      ['UNKNOWN', 'PRODJDE', true],
+      ['EMPTY', '', true],
     ])
   })
 
@@ -330,6 +439,59 @@ describe('contract matrix static evaluator', () => {
     expect(result.problems[0]?.message).toContain('accepted producer studio-promotion emission')
   })
 
+  it('fails a negative fixture when a consumer ignores the signed environment (item 16)', () => {
+    const observation = positiveObservation()
+    const probe = observation.environmentBindingRefusalProbes?.find(
+      (entry) =>
+        entry.cell.hostTarget === 'classic-page' &&
+        entry.cell.trustConfig === 'pinned-ed25519' &&
+        entry.cell.environment.stage === 'PD' &&
+        entry.signedEnvironment === 'JDV920',
+    )
+    if (probe === undefined) {
+      throw new Error('Expected environment-binding refusal probe missing')
+    }
+    probe.accepted = true
+    probe.consumerSigned = true
+    const result = evaluateContractMatrix(observation)
+    expect(result.ok).toBe(false)
+    const problem = result.problems.find((entry) => entry.code === 'environment-binding-fail-open')
+    expect(problem?.message).toContain('R9 item 16')
+    expect(problem?.message).toContain('signed for environment "JDV920"')
+    expect(problem?.message).toContain('target environment "JPD920"')
+    expect(problem?.cell?.hostTarget).toBe('classic-page')
+  })
+
+  it('fails a negative fixture when a consumer treats unknown or empty environments as non-production (item 5)', () => {
+    const observation = positiveObservation()
+    const unknown = observation.environmentPolicyRefusalProbes?.find(
+      (entry) =>
+        entry.cell.hostTarget === 'ignition-web' &&
+        entry.cell.environment.stage === 'UNKNOWN' &&
+        entry.witnessId === 'unsigned-stack-spec',
+    )
+    const emptyEnv = observation.environmentPolicyRefusalProbes?.find(
+      (entry) =>
+        entry.cell.hostTarget === 'android' &&
+        entry.cell.environment.stage === 'EMPTY' &&
+        entry.witnessId === 'unverified-ed25519-v2',
+    )
+    if (unknown === undefined || emptyEnv === undefined) {
+      throw new Error('Expected environment policy refusal probes missing')
+    }
+    unknown.accepted = true
+    emptyEnv.accepted = true
+    const result = evaluateContractMatrix(observation)
+    expect(result.ok).toBe(false)
+    const problems = result.problems.filter(
+      (entry) => entry.code === 'environment-policy-fail-open',
+    )
+    expect(problems).toHaveLength(2)
+    expect(problems.every((entry) => entry.message.includes('R9 item 5'))).toBe(true)
+    expect(problems.some((entry) => entry.message.includes('"PRODJDE"'))).toBe(true)
+    expect(problems.some((entry) => entry.message.includes('"(empty)"'))).toBe(true)
+  })
+
   it('refuses to pass an empty matrix and classifies envelope formats', () => {
     const empty = evaluateContractMatrix({
       cells: [],
@@ -388,8 +550,36 @@ describe('contract matrix behavioural derivation', () => {
     const result = evaluateContractMatrix(model)
     expect(result.problems).toEqual([])
     expect(result.ok).toBe(true)
+    expect(model.environmentBindingRefusalProbes?.map((probe) => probe.cell.hostTarget)).toEqual(
+      expect.arrayContaining([...HOSTS]),
+    )
+    expect(
+      model.environmentBindingRefusalProbes?.some(
+        (probe) =>
+          probe.cell.environment.stage === 'PD' &&
+          probe.signedEnvironment === 'JDV920' &&
+          probe.targetEnvironment === 'JPD920',
+      ),
+    ).toBe(true)
+    expect(
+      model.environmentBindingRefusalProbes?.some(
+        (probe) =>
+          probe.cell.environment.stage === 'DV' &&
+          probe.signedEnvironment === 'JPD920' &&
+          probe.targetEnvironment === 'JDV920',
+      ),
+    ).toBe(true)
+    expect(
+      model.environmentPolicyRefusalProbes?.map((probe) => probe.cell.environment.stage),
+    ).toEqual(expect.arrayContaining(['UNKNOWN', 'EMPTY']))
+    expect(model.environmentPolicyRefusalProbes?.map((probe) => probe.cell.hostTarget)).toEqual(
+      expect.arrayContaining([...HOSTS]),
+    )
     const androidPinnedCells = model.cells.filter(
-      (entry) => entry.cell.hostTarget === 'android' && entry.cell.trustConfig === 'pinned-ed25519',
+      (entry) =>
+        entry.cell.hostTarget === 'android' &&
+        entry.cell.trustConfig === 'pinned-ed25519' &&
+        entry.cell.environment.stage !== 'EMPTY',
     )
     expect(androidPinnedCells.length).toBeGreaterThan(0)
     for (const cellObservation of androidPinnedCells) {
@@ -400,6 +590,11 @@ describe('contract matrix behavioural derivation', () => {
         expect(emission.consumerSigned).toBe(true)
         expect(emission.format).toBe('ed25519-v2')
       }
+    }
+    const emptyCells = model.cells.filter((entry) => entry.cell.environment.stage === 'EMPTY')
+    expect(emptyCells.length).toBeGreaterThan(0)
+    for (const cellObservation of emptyCells) {
+      expect(cellObservation.blockedProducers).toEqual(PRODUCER_IDS)
     }
   })
 
@@ -480,5 +675,43 @@ describe('contract matrix behavioural derivation', () => {
     expect(
       androidPinnedProblems.some((problem) => problem.code === 'missing-boot-trust-wiring'),
     ).toBe(true)
+  })
+
+  it('turns the matrix red with item 16 when the real Android catalog ignores the signed environment', async () => {
+    const fixtureRoot = makeLiveFixtureRoot({ ignoreSignedEnvironment: true })
+    const fixtureResult = evaluateContractMatrix(await buildModel(fixtureRoot))
+    expect(fixtureResult.ok).toBe(false)
+    const bindingProblems = fixtureResult.problems.filter(
+      (problem) => problem.code === 'environment-binding-fail-open',
+    )
+    expect(bindingProblems.length).toBeGreaterThan(0)
+    expect(
+      bindingProblems.some(
+        (problem) =>
+          problem.cell?.hostTarget === 'android' &&
+          problem.message.includes('R9 item 16') &&
+          problem.message.includes('signed for environment "JDV920"') &&
+          problem.message.includes('target environment "JPD920"'),
+      ),
+    ).toBe(true)
+  })
+
+  it('turns the matrix red with item 5 when the real Android catalog treats unknown/missing environments as non-production', async () => {
+    const fixtureRoot = makeLiveFixtureRoot({ treatUnknownEnvironmentAsNonProduction: true })
+    const fixtureResult = evaluateContractMatrix(await buildModel(fixtureRoot))
+    expect(fixtureResult.ok).toBe(false)
+    const policyProblems = fixtureResult.problems.filter(
+      (problem) => problem.code === 'environment-policy-fail-open',
+    )
+    expect(policyProblems.length).toBeGreaterThan(0)
+    expect(
+      policyProblems.some(
+        (problem) =>
+          problem.cell?.hostTarget === 'android' &&
+          problem.message.includes('R9 item 5') &&
+          problem.message.includes('"PRODJDE"'),
+      ),
+    ).toBe(true)
+    expect(policyProblems.some((problem) => problem.message.includes('"(empty)"'))).toBe(true)
   })
 })

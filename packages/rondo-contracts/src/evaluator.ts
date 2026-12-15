@@ -45,16 +45,34 @@ export interface RefusalProbeObservation {
   readonly consumerError?: string | undefined
 }
 
+export interface EnvironmentBindingRefusalProbeObservation {
+  readonly cell: ContractCell
+  readonly witnessId: string
+  readonly witnessDescription: string
+  readonly format: EmittedEnvelopeFormat
+  readonly signedEnvironment: string
+  readonly targetEnvironment: string
+  accepted: boolean
+  consumerSigned: boolean
+  readonly consumerError?: string | undefined
+}
+
 export interface ContractObservation {
   readonly cells: readonly CellObservation[]
   bootWiring: BootWiringObservation[]
   readonly pdNoneRefusalProbes: readonly RefusalProbeObservation[]
+  readonly environmentPolicyRefusalProbes?: readonly RefusalProbeObservation[] | undefined
+  readonly environmentBindingRefusalProbes?:
+    | readonly EnvironmentBindingRefusalProbeObservation[]
+    | undefined
 }
 
 export type ContractProblemCode =
   | 'producer-consumer-mismatch'
   | 'missing-boot-trust-wiring'
   | 'pd-none-fail-open'
+  | 'environment-policy-fail-open'
+  | 'environment-binding-fail-open'
   | 'empty-matrix'
 
 export interface ContractProblem {
@@ -129,6 +147,31 @@ function refusalProblem(probe: RefusalProbeObservation): ContractProblem {
   }
 }
 
+function environmentLabel(cell: ContractCell): string {
+  const environment = cell.environment.jdeEnvironment
+  return environment === '' ? '(empty)' : environment
+}
+
+function policyRefusalProblem(probe: RefusalProbeObservation): ContractProblem {
+  const acceptance = refusalAcceptance(probe)
+  return {
+    code: 'environment-policy-fail-open',
+    cell: probe.cell,
+    message: `Broken pair [environment-policy -> ${probe.cell.hostTarget}] ${describeCell(probe.cell)}: R9 item 5 (M6) unknown or missing environment "${environmentLabel(probe.cell)}" ${acceptance} for refusal witness "${probe.witnessId}" (${probe.witnessDescription}, format=${probe.format}); unknown/missing environments must use production signature policy`,
+  }
+}
+
+function environmentBindingProblem(
+  probe: EnvironmentBindingRefusalProbeObservation,
+): ContractProblem {
+  const acceptance = refusalAcceptance(probe)
+  return {
+    code: 'environment-binding-fail-open',
+    cell: probe.cell,
+    message: `Broken pair [environment-binding -> ${probe.cell.hostTarget}] ${describeCell(probe.cell)}: R9 item 16 (M6) consumer ${acceptance} for refusal witness "${probe.witnessId}" (${probe.witnessDescription}, format=${probe.format}) signed for environment "${probe.signedEnvironment}" but offered to target environment "${probe.targetEnvironment}"; the signed environment must match the target environment`,
+  }
+}
+
 function productionWithoutPins(cell: ContractCell): boolean {
   return cell.environment.requireSignature && cell.trustConfig === 'none'
 }
@@ -137,11 +180,15 @@ function emissionRefusalProblem(
   cell: ContractCell,
   emission: CellEmissionObservation,
 ): ContractProblem {
+  const itemNote =
+    cell.environment.stage === 'UNKNOWN' || cell.environment.stage === 'EMPTY'
+      ? 'R9 item 5 (M6) unknown/missing environment'
+      : 'environment'
   return {
     code: 'pd-none-fail-open',
     producer: emission.producer,
     cell,
-    message: `Broken pair [environment=PD with trust=none -> ${cell.hostTarget}] ${describeCell(cell)}: PD with pins absent accepted producer ${emission.producer} emission ${emissionDescription(emission)} (${emission.bytesLength} bytes); PD must refuse everything`,
+    message: `Broken pair [environment=${cell.environment.stage}/${cell.environment.jdeEnvironment} with trust=none -> ${cell.hostTarget}] ${describeCell(cell)}: ${itemNote} with pins absent accepted producer ${emission.producer} emission ${emissionDescription(emission)} (${emission.bytesLength} bytes); production policy must refuse everything without pinned keys`,
   }
 }
 
@@ -183,6 +230,26 @@ function evaluateCellObservation(
   return { problems, checkedEmissions }
 }
 
+function evaluateRefusalProbes(observation: ContractObservation): ContractProblem[] {
+  const problems: ContractProblem[] = []
+  for (const probe of observation.pdNoneRefusalProbes) {
+    if (probe.accepted) {
+      problems.push(refusalProblem(probe))
+    }
+  }
+  for (const probe of observation.environmentPolicyRefusalProbes ?? []) {
+    if (probe.accepted) {
+      problems.push(policyRefusalProblem(probe))
+    }
+  }
+  for (const probe of observation.environmentBindingRefusalProbes ?? []) {
+    if (probe.accepted) {
+      problems.push(environmentBindingProblem(probe))
+    }
+  }
+  return problems
+}
+
 export function evaluateContractMatrix(observation: ContractObservation): ContractCheckResult {
   if (observation.cells.length === 0) {
     return {
@@ -209,17 +276,17 @@ export function evaluateContractMatrix(observation: ContractObservation): Contra
     problems.push(...result.problems)
     checkedEmissions += result.checkedEmissions
   }
-  for (const probe of observation.pdNoneRefusalProbes) {
-    if (probe.accepted) {
-      problems.push(refusalProblem(probe))
-    }
-  }
+  problems.push(...evaluateRefusalProbes(observation))
+  const checkedRefusals =
+    observation.pdNoneRefusalProbes.length +
+    (observation.environmentPolicyRefusalProbes?.length ?? 0) +
+    (observation.environmentBindingRefusalProbes?.length ?? 0)
   return {
     ok: problems.length === 0,
     problems,
     checkedCells: observation.cells.length,
     checkedEmissions,
-    checkedRefusals: observation.pdNoneRefusalProbes.length,
+    checkedRefusals,
   }
 }
 
@@ -247,7 +314,7 @@ function formatContractProblems(problems: readonly ContractProblem[]): string[] 
 export function formatContractCheckResult(result: ContractCheckResult): string {
   const lines: string[] = []
   lines.push(
-    `Contract matrix checked ${result.checkedCells} cells, ${result.checkedEmissions} producer emissions, and ${result.checkedRefusals} PD trust-none refusal probes.`,
+    `Contract matrix checked ${result.checkedCells} cells, ${result.checkedEmissions} producer emissions, and ${result.checkedRefusals} refusal probes.`,
   )
   if (result.ok) {
     lines.push('Contract matrix OK: every permitted emission is accepted by its routed consumer.')

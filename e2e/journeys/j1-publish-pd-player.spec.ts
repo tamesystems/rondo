@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test'
-import { createHmac, createPublicKey, verify } from 'node:crypto'
+import { createHmac, createPrivateKey, createPublicKey, sign, verify } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
@@ -60,6 +60,42 @@ function buildHmacEnvelope(spec: Record<string, unknown>): Record<string, unknow
     environment,
     signedAt,
     algorithm: 'HMAC-SHA256',
+    keyId,
+    signature,
+    spec,
+  }
+}
+
+const JAS_PRIVATE_KEY_HEX = '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60'
+
+function buildEd25519Envelope(
+  spec: Record<string, unknown>,
+  environment: string,
+  keyId = 'pd-key',
+): Record<string, unknown> {
+  const signedAt = '2026-12-15T00:00:00.000Z'
+  const message = [
+    'e1-signed-stack-v2',
+    STACK_VERSION,
+    environment,
+    signedAt,
+    keyId,
+    canonicalize(spec),
+  ].join('\n')
+  const seed = Buffer.from(JAS_PRIVATE_KEY_HEX, 'hex')
+  const prefix = Buffer.from('302e020100300506032b657004220420', 'hex')
+  const key = createPrivateKey({
+    key: Buffer.concat([prefix, seed]),
+    format: 'der',
+    type: 'pkcs8',
+  })
+  const signature = sign(null, Buffer.from(message, 'utf8'), key).toString('hex')
+  return {
+    format: 'e1-signed-stack-v2',
+    version: STACK_VERSION,
+    environment,
+    signedAt,
+    algorithm: 'Ed25519',
     keyId,
     signature,
     spec,
@@ -307,6 +343,10 @@ test('J1 negative control: HMAC v1, unsigned and unverified v2 payloads are refu
   const context = await browser.newContext()
   try {
     const fixtureSpec = JSON.parse(readFileSync(FIXTURE_PATH, 'utf8')) as Record<string, unknown>
+    const wrongEnvironmentEnvelope = buildEd25519Envelope(fixtureSpec, 'JPY920')
+    expect(verifyEd25519Envelope(wrongEnvironmentEnvelope, JAS_TRUST.publicKeys['pd-key'])).toBe(
+      true,
+    )
     const witnesses: readonly {
       readonly id: string
       readonly specJson: string
@@ -335,6 +375,11 @@ test('J1 negative control: HMAC v1, unsigned and unverified v2 payloads are refu
           spec: fixtureSpec,
         }),
         expectedError: /Unknown Ed25519 signing key "unknown-key"/i,
+      },
+      {
+        id: 'wrong-environment-valid-ed25519-v2',
+        specJson: JSON.stringify(wrongEnvironmentEnvelope),
+        expectedError: /does not match expected environment "JPD920"/i,
       },
     ]
     for (const witness of witnesses) {
