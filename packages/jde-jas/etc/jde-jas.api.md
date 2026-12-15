@@ -356,6 +356,7 @@ export interface EnterpriseUser {
     dateSeparator?: string | undefined;
     // (undocumented)
     decimalFormat?: string | undefined;
+    readonly displayOnly?: never;
     // (undocumented)
     environment?: string | undefined;
     // (undocumented)
