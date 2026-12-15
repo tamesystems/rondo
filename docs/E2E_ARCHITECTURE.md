@@ -2,6 +2,22 @@
 
 Agreed 2026-12-15 by Claude Opus 5.5 and Codex GPT-6.2 Sol after two independent proposal/critique rounds. Tracked as **R8** in [`VERIFIABILITY_PLAN.md`](VERIFIABILITY_PLAN.md).
 
+## Goal: one trustworthy answer
+
+The system exists to answer a single question with confidence: **does everything work, and if not, what exactly is broken?**
+
+- **One command per lane.**
+  - `pnpm run verify` on PRs.
+  - A nightly full run.
+  - A scheduled live-drift run in `rondo-qa`.
+
+  Each produces **one confidence report**: either "all N features and M package APIs green", or a list of what is broken, named in product terms (for example, "Publish to PD → Player load: refused, unknown key"). The report also lists every result that rests on an assumed (not recorded or live-verified) fake behaviour.
+- **Confidence comes from exactly four properties. Anything that serves none of them is deferred.**
+  1. **Completeness.** Every app feature and every exported package API is listed from code and has a passing black-box witness. An item with no witness fails.
+  2. **Tests that can fail.** Every journey and package witness has a paired negative control that proves it can go red. A skip counts as a failure. There are no retries. Tier-0 kernels keep their 100% mutation kill.
+  3. **Fakes that match reality.** The contract suites that the fakes pass also run on a schedule against live JDE in `rondo-qa`.
+  4. **One answer.** The confidence report above.
+
 ## Principle
 
 Make failure, variation, assumptions and implementation choices **declared, enumerable and executable**:
@@ -84,10 +100,11 @@ The rule is to use the cheapest storage that can still produce the failure being
 
 | Tier | What | When |
 |---|---|---|
+| B | Breadth: one generated witness per app feature and per exported package API (tarball), each with a negative control. | PR gate |
 | 0 | Deterministic, barrier-driven journeys. Critical cells are pinned; secondary axes are sampled pairwise. | PR gate |
-| 1 | Node fast-sim: the shipped runtime factory plus strict memory CAS, with claim, settle and CAS-ack fault decorators. Seeded. | PR |
-| 2 | Model-based fast-check `commands` over Playwright and World faults. Invariants: NoDoubleEntry, TruthfulUI, DesignNeverWrites, PDLoadsOnlyTrusted, 1000px, NoConsoleErrors. Minimised seeds are promoted to Tier 0 regressions. | Nightly |
-| 3 | Temporal checks: `ltl.ts` with bounded `.within(n)`, required antecedent counts and terminal observations, on the same traces. Uses Bombadil's ideas, not the Bombadil binary. | Nightly |
+| 1 | Node fast-sim: the shipped runtime factory plus strict memory CAS, with claim, settle and CAS-ack fault decorators. Seeded. | Deferred (was: PR) |
+| 2 | Model-based fast-check `commands` over Playwright and World faults. Invariants: NoDoubleEntry, TruthfulUI, DesignNeverWrites, PDLoadsOnlyTrusted, 1000px, NoConsoleErrors. Minimised seeds are promoted to Tier 0 regressions. | Deferred (was: Nightly) |
+| 3 | Temporal checks: `ltl.ts` with bounded `.within(n)`, required antecedent counts and terminal observations, on the same traces. Uses Bombadil's ideas, not the Bombadil binary. | Deferred (was: Nightly) |
 
 ## Journeys
 
@@ -127,6 +144,20 @@ The ten journeys are the deep failure scenarios. Breadth is a separate, enforced
 - **Coverage gate.** An inventory item with no passing witness fails `verify`, and the failure names the item. A witness whose item no longer exists also fails. This is feature coverage, not line coverage: the anti-goal below forbids line-coverage quotas, not this.
 - **Combinations.** The model-based tier (Tier 2) draws its commands from the same inventory, so every feature also takes part in randomised multi-step runs.
 
+## Core packages: confidence at the public API
+
+The published `@tamesystems/*` packages get the same guarantee as the apps, through the boundary their consumers actually use:
+
+- **The inventory is the API Extractor reports** (`packages/*/etc/*.api.md`). Every exported symbol of every entry point is an inventory item, so new exports appear in it automatically.
+- **Witnesses are consumer tests.**
+  - They install the **packed tarballs** (`ecosystem:pack` / `ecosystem:verify-tarballs`), not workspace source.
+  - They import only public entry points.
+  - They exercise each export against the World (AIS, JAS, Media Objects), or as pure functions where that applies.
+  - Each witness asserts documented behaviour, and has a negative control: invalid input is rejected, and a failure is surfaced rather than swallowed.
+- **Gate.** An exported symbol with no witness fails `verify`. A witness for a removed export also fails. This also catches packaging bugs (missing files, wrong `exports` map, ESM/CJS issues), because the tests run against the tarball.
+- **Kernels.** Tier-0 kernels keep mutation testing and Z3 as they are today. The confidence report includes their status.
+- **Live check.** `rondo-qa`'s live suites, which already consume the published `@tamesystems/jde`, become the live lane of these same witnesses.
+
 ## Lanes and budgets
 
 - **PR gate:** p95 ≤ 60 s warm (excluding build), ≤ 120 s added wall time, zero retries. Start with 2 workers and tune from measurements.
@@ -136,15 +167,23 @@ The ten journeys are the deep failure scenarios. Breadth is a separate, enforced
   - the real `.modl` two-station lease race;
   - live drift checks.
 
-## Phases (to become R8 in `VERIFIABILITY_PLAN.md`)
+## Phases (R8 in `VERIFIABILITY_PLAN.md`), ordered for confidence soonest
 
-- **P0:** a minimal World, the contract matrix with trust configuration, and a shipped **red J1**. J1 must fail on `main` after a successful publish. It then goes green through Ed25519 plus deployable public-key trust wiring.
-- **P1:** the production-hygiene gates. These fix Studio Publish/Promote/Rollback, which currently fall back to the best-effort memory journal.
-- **P2:** World contracts, the provenance registry, and the published contract suite.
-- **P3:** J2–J10.
-- **P4:** strict `CasKv` fast-sim plus backend conformance.
-- **P5:** the model-based and temporal tiers, before retiring the chaotic `browser-ltl`.
-- **P6:** the `rondo-qa` target lanes and live drift.
+- **P0:** a minimal World, a contract check for the formats that cross a producer/consumer boundary (signed stack envelope, catalog/Media Object, Classic Page package), and a shipped **red J1**. J1 goes green through Ed25519 plus deployable public-key trust pins.
+- **P1:** production-hygiene gates: required safety-critical ports, `/testing` exports, a reachability check, and a dist scan. These fix Studio Publish/Promote/Rollback, which currently fall back to the best-effort memory journal.
+- **P2:** completeness.
+  - Code-derived **feature inventory** with one generated witness per app item.
+  - **Package API inventory** from the API Extractor reports, with tarball consumer witnesses.
+  - Both gated in `verify`, with a negative control per witness.
+- **P3:** J2–J10 (failure journeys), with the World contract suites and the provenance registry.
+- **P4:** reality.
+  - The published contract suite runs against live JDE.
+  - The real Ignition `.modl` and Android target lanes run in `rondo-qa`.
+- **P5:** the **confidence report**: one artifact per lane that rolls up feature, package API, journey, Tier-0 and live-drift status in product terms.
+- **Deferred until a concrete gap justifies them:**
+  - strict `CasKv` Node fast-sim with storage-level fault decorators (revisit after R6.4d-3 Step 2);
+  - nightly model-based and temporal tiers;
+  - the full environment × host × profile × locale axis matrix (P0 covers only the boundary-crossing formats).
 
 ## Anti-goals
 
@@ -155,6 +194,7 @@ The ten journeys are the deep failure scenarios. Breadth is a separate, enforced
 - Fakes that claim more than their evidence supports.
 - Bombadil or Docker in the PR gate.
 - Re-testing Tier-0 decision tables at the E2E level.
+- Building tiers that do not serve completeness, failability, reality or the single answer.
 
 ## Live defects found during the design
 
