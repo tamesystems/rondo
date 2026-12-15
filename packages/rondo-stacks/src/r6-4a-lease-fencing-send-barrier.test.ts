@@ -301,6 +301,7 @@ describe('R6.4a post-await stale-send barrier and live lease signal propagation'
           ? [
               {
                 stepId: 'mu1',
+                attachmentIndex: 0,
                 blobId: await blobStore.put({
                   fileName: 'dock.jpg',
                   mimeType: 'image/jpeg',

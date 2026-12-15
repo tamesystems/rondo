@@ -6,6 +6,7 @@ import {
 } from '@tamesystems/durable-effects'
 import type { EnterpriseOne } from '@tamesystems/rondo-host'
 
+import { releaseBlobOwnerBestEffort } from './blob-store.ts'
 import {
   holdStackBulkLock,
   type MutationCheckpointToken,
@@ -112,8 +113,14 @@ function findBlockingMediaBlobRef(
     const runScope = journalRunEffectScope(run)
     const byScope = stepBlobs.find(
       (ref) =>
-        (ref.scopeKey ?? transactionBlobScopeKey(runScope, run.runId, step.stepId, ref.blobId)) ===
-        step.scopeKey,
+        (ref.scopeKey ??
+          transactionBlobScopeKey(
+            runScope,
+            run.runId,
+            step.stepId,
+            ref.attachmentIndex,
+            ref.blobId,
+          )) === step.scopeKey,
     )
     if (byScope !== undefined) {
       return byScope
@@ -138,7 +145,13 @@ async function reconcileSingleMediaBlobClaimAsync(
 ): Promise<void> {
   const blobScopeKey =
     ref.scopeKey ??
-    transactionBlobScopeKey(journalRunEffectScope(run), run.runId, step.stepId, ref.blobId)
+    transactionBlobScopeKey(
+      journalRunEffectScope(run),
+      run.runId,
+      step.stepId,
+      ref.attachmentIndex,
+      ref.blobId,
+    )
   const matchingStepToken = step.scopeKey === blobScopeKey
   await reconcileStepScopeInJournalStore({
     scopeKey: blobScopeKey,
@@ -403,34 +416,83 @@ async function awaitHydrationAndPreflightGate(
   return host.preflightMutationGate(options)
 }
 
-export async function runSessionTransaction(
+function resolveTransactionTarget(
   host: SessionControllerHost,
   transactionId: string,
-  options?: { readonly forceOfflineQueue?: boolean | undefined },
-): Promise<JournalRunRecord | undefined> {
+): NonNullable<StackSpec['transactions']>[string] | undefined {
   const spec = host.getSpec()
   const e1 = host.getEnterpriseOne()
   const tx = spec?.transactions?.[transactionId]
   if (host.isDisposed() || spec === undefined || e1 === undefined || tx === undefined) {
     return undefined
   }
-  const blobRefs = await stageTransactionBlobs(tx, host.getState(), resolveBlobStore(host.env))
-  const runId = `tx_${host.env.now()}_${host.nextTxSeq()}`
-  if (isOfflineForTransaction(options?.forceOfflineQueue) && tx.offlineQueueable === true) {
-    return queueTransactionOffline(host, transactionId, runId, blobRefs)
+  return tx
+}
+
+async function releaseStagedBlobOwners(
+  blobStore: ReturnType<typeof resolveBlobStore>,
+  runId: string,
+  blobRefs: readonly JournalBlobRef[],
+): Promise<void> {
+  for (const ref of blobRefs) {
+    await releaseBlobOwnerBestEffort(blobStore, ref.blobId, {
+      runId,
+      stepId: ref.stepId,
+      attachmentIndex: ref.attachmentIndex,
+    })
   }
-  const startsWithFreshness = tx.steps[0]?.kind === 'freshness'
-  if (
-    !(await awaitHydrationAndPreflightGate(host, {
-      label: tx.label,
-      orchestration: transactionId,
-      mode: 'mutation',
-      allowSnapshotFreshnessStep: startsWithFreshness,
-    }))
-  ) {
+}
+
+async function queueStagedTransactionOffline(
+  host: SessionControllerHost,
+  transactionId: string,
+  runId: string,
+  blobRefs: readonly JournalBlobRef[],
+  blobStore: ReturnType<typeof resolveBlobStore>,
+): Promise<JournalRunRecord | undefined> {
+  try {
+    const queued = await queueTransactionOffline(host, transactionId, runId, blobRefs)
+    if (queued === undefined) {
+      await releaseStagedBlobOwners(blobStore, runId, blobRefs)
+    }
+    return queued
+  } catch (caught: unknown) {
+    await releaseStagedBlobOwners(blobStore, runId, blobRefs)
+    throw caught
+  }
+}
+
+export async function runSessionTransaction(
+  host: SessionControllerHost,
+  transactionId: string,
+  options?: { readonly forceOfflineQueue?: boolean | undefined },
+): Promise<JournalRunRecord | undefined> {
+  const tx = resolveTransactionTarget(host, transactionId)
+  if (tx === undefined) {
     return undefined
   }
-  return executeTransactionNow(host, transactionId, runId, blobRefs)
+  const runId = `tx_${host.env.now()}_${host.nextTxSeq()}`
+  const blobStore = resolveBlobStore(host.env)
+  const blobRefs = await stageTransactionBlobs(tx, host.getState(), blobStore, runId)
+  if (isOfflineForTransaction(options?.forceOfflineQueue) && tx.offlineQueueable === true) {
+    return queueStagedTransactionOffline(host, transactionId, runId, blobRefs, blobStore)
+  }
+  const startsWithFreshness = tx.steps[0]?.kind === 'freshness'
+  const allowed = await awaitHydrationAndPreflightGate(host, {
+    label: tx.label,
+    orchestration: transactionId,
+    mode: 'mutation',
+    allowSnapshotFreshnessStep: startsWithFreshness,
+  })
+  if (!allowed) {
+    await releaseStagedBlobOwners(blobStore, runId, blobRefs)
+    return undefined
+  }
+  const finalRun = await executeTransactionNow(host, transactionId, runId, blobRefs)
+  if (finalRun === undefined) {
+    await releaseStagedBlobOwners(blobStore, runId, blobRefs)
+  }
+  return finalRun
 }
 
 function hasAnyBlockingStep(run: JournalRunRecord): boolean {
@@ -557,7 +619,7 @@ function buildResolvedMediaStepRun(
   now: number,
 ): JournalRunRecord {
   const nextBlobRefs = run.blobRefs.map((ref) => {
-    if (ref.stepId !== targetBlob.stepId || ref.blobId !== targetBlob.blobId) {
+    if (ref.stepId !== targetBlob.stepId || ref.attachmentIndex !== targetBlob.attachmentIndex) {
       return ref
     }
     if (resolution === 'confirmed-succeeded') {
@@ -1169,9 +1231,13 @@ async function runStandardUnconfirmedResolutionWork(options: {
     const committed = await commitJournalRunAsync(nextRun, host.env, {
       expectedRevision: run.revision,
     })
-    // Delete staged bytes ONLY AFTER upload confirmation has been durably committed.
+    // Release staged bytes ONLY AFTER upload confirmation has been durably committed.
     if (resolution === 'confirmed-succeeded' && reconciledMediaBlob !== undefined) {
-      await resolveBlobStore(host.env).remove(reconciledMediaBlob.blobId)
+      await releaseBlobOwnerBestEffort(resolveBlobStore(host.env), reconciledMediaBlob.blobId, {
+        runId: run.runId,
+        stepId: reconciledMediaBlob.stepId,
+        attachmentIndex: reconciledMediaBlob.attachmentIndex,
+      })
     }
     ticket.commit(() => {
       host.setJournalRuns(committed.activeRuns)
@@ -1309,17 +1375,20 @@ export async function discardSessionJournalRun(
         )
         await releaseRetainedConfirmedReceiptsForStepAsync(run, step, host.env)
       }
-      const blobStore = resolveBlobStore(host.env)
-      for (const ref of run.blobRefs) {
-        if (!ref.uploaded) {
-          await blobStore.remove(ref.blobId)
-        }
-      }
       const committed = await commitJournalRunAsync(
         { ...run, status: 'discarded', updatedAt: host.env.now() },
         host.env,
         { expectedRevision: run.revision },
       )
+      // Release staged bytes ONLY AFTER the durable discard commit succeeded.
+      const blobStore = resolveBlobStore(host.env)
+      for (const ref of committed.run.blobRefs) {
+        await releaseBlobOwnerBestEffort(blobStore, ref.blobId, {
+          runId: run.runId,
+          stepId: ref.stepId,
+          attachmentIndex: ref.attachmentIndex,
+        })
+      }
       ticket.commit(() => {
         host.setJournalRuns(committed.activeRuns)
         host.notify()

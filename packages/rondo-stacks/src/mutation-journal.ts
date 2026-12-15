@@ -8,6 +8,7 @@ import {
 } from '@tamesystems/durable-effects'
 import { createFSM } from 'xstate/fsm'
 
+import { releaseBlobOwnerBestEffort, resolveBlobStore } from './blob-store.ts'
 import type { StackRuntimeEnv } from './bulk-recovery.ts'
 import {
   EXECUTION_ENVELOPE_SCHEMA_VERSION,
@@ -65,9 +66,10 @@ export function transactionBlobScopeKey(
   scope: EffectScopeInput,
   runId: string,
   stepId: string,
+  attachmentIndex: number,
   blobId: string,
 ): string {
-  return effectScopeKey('tx-blob', scope, runId, stepId, blobId)
+  return effectScopeKey('tx-blob', scope, runId, stepId, String(attachmentIndex), blobId)
 }
 
 export function transactionPrintScopeKey(
@@ -142,6 +144,7 @@ export type JournalRunStatus =
 
 export interface JournalBlobRef {
   readonly stepId: string
+  readonly attachmentIndex: number
   readonly blobId: string
   readonly fileName: string
   readonly mimeType: string
@@ -467,7 +470,7 @@ export async function inspectJournalRunsAsync(
   const v2Orphan = findV2OrphanedBlockingClaims(scope, knownRunIds, [
     { kind: 'tx-step', arity: 2, records: v2TxRecords },
     { kind: 'tx-unit', arity: 3, records: v2TxRecords },
-    { kind: 'tx-blob', arity: 3, records: v2TxRecords },
+    { kind: 'tx-blob', arity: 4, records: v2TxRecords },
     { kind: 'tx-print', arity: 2, records: v2TxRecords },
   ])
   if (v2Orphan !== undefined) {
@@ -838,7 +841,7 @@ async function recoverMediaStepBlobsWithJournalStore(options: {
     }
     const claim = await readActiveTransactionClaim(
       store,
-      transactionBlobScopeKey(runScope, run.runId, step.stepId, ref.blobId),
+      transactionBlobScopeKey(runScope, run.runId, step.stepId, ref.attachmentIndex, ref.blobId),
     )
     if (claim !== null && claim.status === 'confirmed') {
       recoveredConfirmed = true
@@ -1308,6 +1311,18 @@ export async function recoverInterruptedRunsAsync(
     }
     for (const token of receiptsToRelease) {
       await bestEffortReleaseTerminalRecord({ store, token, env })
+    }
+    const blobStore = resolveBlobStore(env)
+    for (const run of recovered) {
+      for (const ref of run.blobRefs) {
+        if (ref.uploaded || run.status === 'completed' || run.status === 'discarded') {
+          await releaseBlobOwnerBestEffort(blobStore, ref.blobId, {
+            runId: run.runId,
+            stepId: ref.stepId,
+            attachmentIndex: ref.attachmentIndex,
+          })
+        }
+      }
     }
     return boundActiveRunsPreservingUnsettled(recovered)
   })

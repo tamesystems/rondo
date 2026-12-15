@@ -2614,6 +2614,54 @@ function checkE2eWorldExportsTestOnlyEntry(): string[] {
   return failures
 }
 
+function checkBlobStoreConformanceRegistration(): string[] {
+  const contractPath = 'packages/rondo-stacks/src/blob-store.contract.test.ts'
+  if (!existsSync(contractPath)) {
+    return [`${contractPath}: missing shared StackBlobStore conformance suite`]
+  }
+  const contractSource = readFileSync(contractPath, 'utf8')
+  const factories = new Set<string>()
+  for (const file of sourceFiles('packages/rondo-stacks/src')) {
+    if (isTest(file)) {
+      continue
+    }
+    const source = readFileSync(file, 'utf8')
+    for (const match of source.matchAll(
+      /\bexport\s+(?:async\s+)?function\s+((?:create|make|build)\w*BlobStore\w*)\b/g,
+    )) {
+      const name = match[1]
+      if (name !== undefined) {
+        factories.add(name)
+      }
+    }
+    for (const match of source.matchAll(
+      /\bexport\s+const\s+((?:create|make|build)\w*BlobStore\w*)\b/g,
+    )) {
+      const name = match[1]
+      if (name !== undefined) {
+        factories.add(name)
+      }
+    }
+    for (const match of source.matchAll(
+      /\bclass\s+([A-Za-z0-9_]*BlobStore[A-Za-z0-9_]*)\s+implements\s+StackBlobStore\b/g,
+    )) {
+      const name = match[1]
+      if (name !== undefined) {
+        factories.add(name)
+      }
+    }
+  }
+  const failures: string[] = []
+  for (const name of factories) {
+    if (!contractSource.includes(name)) {
+      failures.push(
+        `${contractPath}: StackBlobStore adapter "${name}" must register in the shared conformance suite`,
+      )
+    }
+  }
+  return failures
+}
+
 describe('architectural boundaries', () => {
   it('enforces Tier-0 AST purity and plain-text verifiability ledger integrity', () => {
     expect(checkVerifiabilityLedgers()).toEqual([])
@@ -2736,6 +2784,10 @@ describe('architectural boundaries', () => {
 
   it('enforces R6.4d-2 non-optional ticket.envelope, target envelope verification, single executeOperatorCommand, retired #resolveAckVerdict & scattered epochs', () => {
     expect(checkR64d2OperatorCommandsAndEnvelopeAuthority()).toEqual([])
+  })
+
+  it('registers every StackBlobStore adapter in the shared blob-store conformance suite', () => {
+    expect(checkBlobStoreConformanceRegistration()).toEqual([])
   })
 
   it('keeps test-only helpers out of production source imports', () => {

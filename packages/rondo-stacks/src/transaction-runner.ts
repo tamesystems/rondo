@@ -9,8 +9,8 @@ import {
 import { assertNever, type EnterpriseOne } from '@tamesystems/rondo-host'
 
 import {
-  createMemoryBlobStore,
-  createStorageBlobStore,
+  releaseBlobOwnerBestEffort,
+  type BlobOwner,
   type BlobUploadInput,
   type StackBlobStore,
 } from './blob-store.ts'
@@ -105,49 +105,58 @@ function isBlobUploadInput(value: unknown): value is BlobUploadInput {
   )
 }
 
-/** Resolves a durable `StackBlobStore` for `env` (custom bridge -> storage fallback -> memory). */
-export function resolveBlobStore(env: StackRuntimeEnv): StackBlobStore {
-  const custom = env.blobStore?.()
-  if (custom !== undefined) {
-    return custom
+export { resolveBlobStore } from './blob-store.ts'
+
+function blobOwnerForRef(runId: string, ref: JournalBlobRef): BlobOwner {
+  return {
+    runId,
+    stepId: ref.stepId,
+    attachmentIndex: ref.attachmentIndex,
   }
-  const storage = env.storage()
-  if (storage !== undefined) {
-    return createStorageBlobStore(storage, env.now)
-  }
-  return createMemoryBlobStore(env.now)
 }
 
-/** Persists pending binary files referenced by `mediaUpload` steps into the content-addressed blob store. */
+/** Persists pending binary files referenced by `mediaUpload` steps with per-owner references. */
 export async function stageTransactionBlobs(
   transaction: TransactionSpec,
   state: Readonly<Record<string, unknown>>,
   blobStore: StackBlobStore,
+  runId: string,
 ): Promise<readonly JournalBlobRef[]> {
   const refs: JournalBlobRef[] = []
-  for (const step of transaction.steps) {
-    if (step.kind !== 'mediaUpload') {
-      continue
-    }
-    const rawFiles = state[step.filesStateKey]
-    if (!Array.isArray(rawFiles)) {
-      continue
-    }
-    for (const candidate of rawFiles) {
-      if (!isBlobUploadInput(candidate)) {
+  try {
+    for (const step of transaction.steps) {
+      if (step.kind !== 'mediaUpload') {
         continue
       }
-      const blobId = await blobStore.put(candidate)
-      refs.push({
-        stepId: step.id,
-        blobId,
-        fileName: candidate.fileName,
-        mimeType: candidate.mimeType,
-        uploaded: false,
-      })
+      const rawFiles = state[step.filesStateKey]
+      if (!Array.isArray(rawFiles)) {
+        continue
+      }
+      let attachmentIndex = 0
+      for (const candidate of rawFiles) {
+        if (!isBlobUploadInput(candidate)) {
+          continue
+        }
+        const owner: BlobOwner = { runId, stepId: step.id, attachmentIndex }
+        const blobId = await blobStore.put(candidate, owner)
+        refs.push({
+          stepId: step.id,
+          attachmentIndex,
+          blobId,
+          fileName: candidate.fileName,
+          mimeType: candidate.mimeType,
+          uploaded: false,
+        })
+        attachmentIndex += 1
+      }
     }
+    return refs
+  } catch (caught: unknown) {
+    for (const ref of refs) {
+      await releaseBlobOwnerBestEffort(blobStore, ref.blobId, blobOwnerForRef(runId, ref))
+    }
+    throw caught
   }
-  return refs
 }
 
 /** Builds a fresh `JournalRunRecord` for a transaction in either `running` or `queued` state. */
@@ -587,7 +596,9 @@ function patchRunBlobRef(
   patch: Partial<JournalBlobRef>,
 ): readonly JournalBlobRef[] {
   return run.blobRefs.map((entry) =>
-    entry.stepId === ref.stepId && entry.blobId === ref.blobId ? { ...entry, ...patch } : entry,
+    entry.stepId === ref.stepId && entry.attachmentIndex === ref.attachmentIndex
+      ? { ...entry, ...patch }
+      : entry,
   )
 }
 
@@ -667,7 +678,11 @@ async function settleSingleUploadedBlob(options: {
   const committed = await commitJournalRunAsync(committedRun, hooks.env, {
     expectedRevision: dispatchedRun.revision,
   })
-  await hooks.blobStore.remove(ref.blobId)
+  await releaseBlobOwnerBestEffort(
+    hooks.blobStore,
+    ref.blobId,
+    blobOwnerForRef(dispatchedRun.runId, ref),
+  )
   await bestEffortReleaseTerminalRecord({ store, token: receiptToken, env: hooks.env })
   hooks.onRunUpdated(committed.run, committed.activeRuns)
   return { run: committed.run, ok: true, uploaded: true }
@@ -700,6 +715,7 @@ async function uploadSingleTransactionBlob(options: {
     journalRunEffectScope(currentRun),
     currentRun.runId,
     step.id,
+    ref.attachmentIndex,
     ref.blobId,
   )
   const uploadIntent = compileMediaObjectUploadIntent({

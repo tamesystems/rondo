@@ -385,6 +385,7 @@ describe('R5.7: Parse/Type-Enforced Invocation Intent & Unified Fail-Closed Disp
       blobRefs: [
         {
           stepId: 'up1',
+          attachmentIndex: 0,
           blobId,
           fileName: 'proof.jpg',
           mimeType: 'image/jpeg',

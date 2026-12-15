@@ -51,9 +51,14 @@ export {
   type JdeApprovalWorkflowBlueprint,
 } from './approvals.ts'
 export {
+  BlobCollisionError,
   computeBlobContentId,
   createMemoryBlobStore,
   createStorageBlobStore,
+  resolveBlobStore,
+  type BlobContentFingerprint,
+  type BlobOwner,
+  type BlobStoreOptions,
   type BlobUploadInput,
   type StackBlobStore,
   type StoredBlobRecord,
@@ -154,7 +159,6 @@ export {
 export {
   buildNewJournalRun,
   executeJournalRun,
-  resolveBlobStore,
   stageTransactionBlobs,
   type TransactionExecutionHooks,
 } from './transaction-runner.ts'
