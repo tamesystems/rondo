@@ -182,6 +182,15 @@ Consensus structural rewrites prioritized ahead of Phase 4 expansion after compl
 - [ ] **R7 (P1/P2 — Refined by Audit #6 at `30cd7e8`) — Deterministic Non-Vacuous Browser Qualification Against One Build Receipt**
   - [ ] Replace chaotic post-action fuzzing in release qualification with named deterministic scenarios (`studio` Run/Design on the same fixture with explicit Run `mutationCalls > 0` positive control vs. blocked Design, `preview`, `orchestrator`, plus held-preparation and post-accept mid-write branch-change scenarios after R6.4d-0) evaluated from pre-action state, explicit request/reply barriers, outbound intents (counting every non-read-allowlisted call or dev probe on `executeIntent`, replacing `RELEASE`/`UPDATE` substring matching and final-sample baseline reset), and post-action state over the single invocation-scoped build receipt; attach console/page error listeners before mount, reject invalid `--seed` (`--seed=0`), and require non-zero antecedent triggers per applicable property in `scripts/ltl.ts`; demote seeded exploration to an opt-in diagnostic.
 
+- [ ] **R8 (P0 — Black-Box E2E, Testable by Design) — see [`E2E_ARCHITECTURE.md`](E2E_ARCHITECTURE.md):** Hermetic suites live in this repo; live/private lanes live in `tamesystems/rondo-qa` via a published contract suite.
+  - [ ] **P0:** Minimal `packages/e2e-world` (strict, stateful AIS/JAS/catalog/F00165 fakes), `rondo-contracts` matrix (env, host, jdeProfile, trustConfig, locale) with a static emission→routed-consumer check, and a shipped red **J1** (publish to JPD920 → fresh pinned Classic Player runs it) that fails on `main`, then goes green with Ed25519 signing plus deployable public-key trust wiring (PD fails closed with missing pins).
+  - [ ] **P1:** Production hygiene — required safety-critical write ports (`no-defaulted-port`), memory factories moved to `/testing`, reachability gate, dist sentinel scan; fix Studio Publish/Promote/Rollback silently using the best-effort memory journal (`jde-catalog.ts:408-435`).
+  - [ ] **P2:** World contract suites, behaviour provenance registry (replaces hand-written "still unproven"), published contract suite.
+  - [ ] **P3:** Journeys J2–J10.
+  - [ ] **P4:** Strict memory `CasKv` fast-sim with claim/settle/CAS-ack fault decorators + one conformance suite over every backend (after R6.4d-3 Step 2).
+  - [ ] **P5:** Nightly fast-check model-based tier + `ltl.ts` temporal tier (Bombadil ideas, not binary); then retire chaotic `browser-ltl`.
+  - [ ] **P6:** `rondo-qa` target lanes (Android emulator, real `.modl` lease race) and scheduled live drift against JDV920.
+
 ---
 
 ## Phase 4 — Expand Tier-0 Kernel Coverage (Retargeted by Audit #6: After R6.5b; Individual Promotions Aligned With R6.4d/e)
