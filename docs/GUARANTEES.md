@@ -4,7 +4,7 @@ Accepted by the owner on 2026-12-15 after independent drafts and cross-review by
 
 ## 1. Summary
 
-Rondo should make nine promises, M1–M9, covering what it does to JD Edwards (JDE), what it shows people, and what we ship. Today eight are violated and one (M8, secrets) is partly held. Section 6 is the fix backlog (R9); section 7 records the owner decisions.
+Rondo should make ten promises, M1–M10, covering what it does to JD Edwards (JDE), what it shows people, how its editors behave, and what we ship. M10 was added later (see below). Today eight are violated and one (M8, secrets) is partly held. Section 6 is the fix backlog (R9); section 7 records the owner decisions.
 
 *Basis: source review of `main` at `5e7367f` by Claude and Codex; no tests were run. "Violated" means a code path breaks the promise.*
 
@@ -90,6 +90,28 @@ All promises assume a trusted host, reported identity, secure storage and signin
 - **Counter-example:** the debug APK passes, and the separately built production app crashes on launch.
 - **Today: violated.** The emulator tests a debug APK and does not gate the signed build ([native-release.yml:81](../.github/workflows/native-release.yml#L81)). The JDE drift check passes with nothing to check ([check-jde-drift.ts:126](../scripts/check-jde-drift.ts#L126)).
 
+### M10. Editing does exactly what the screen showed
+
+*Added by the owner on 2026-12-15.*
+
+**Promise.** In every Rondo editor (Stacks Studio, the Orchestrator flow canvas, the form recorder and the Logic Extension editor), a direct-manipulation edit commits exactly the state the editor showed it would produce, as at most one edit, and nothing else. Drag and drop follows [Declarative Dragging](https://declarative-dragging.github.io) (Horowitz, Blinn and Heer, UIST 2026): the editor declares the candidate future states of the document, never drop-zone geometry, shows the candidate it will commit, and commits that candidate.
+
+- **Not promised / assumes:** that the author chose the right state; animation smoothness or drag latency (performance is not a system guarantee, see section 7); layout of changes made by others on the server.
+- **Counter-example:** dragging a step into a Rule's False branch saves it with an invented ID and respelled mappings; or a drop made after Ctrl+Z brings the undone Rule back.
+- **Today: violated.** Cross-branch moves re-encode the moved step; a drop commits the document captured at drag start without a revision check ([OrchestratorStudio.tsx:1966](../packages/rondo-orchestrator/src/OrchestratorStudio.tsx#L1966)); a save reply applies concurrent edits twice; drop targets are offset at 85% and 115% zoom; every finished drag leaks its Escape handler ([declarative-drag.ts:367](../packages/rondo-ui/src/declarative-drag.ts#L367)); one click selects twice ([FlowCanvas.tsx:972](../packages/rondo-orchestrator/src/FlowCanvas.tsx#L972)); the form recorder commits the session captured at drag start ([FormRecorderPanel.tsx:336](../packages/rondo-orchestrator/src/FormRecorderPanel.tsx#L336)).
+
+**Editing rules.** Each rule is a mechanical guard (R10 style).
+
+- **E1. Preview is the commit.** The committed document content deep-equals the candidate last shown at release, or the one named by the menu item or key. Release never chooses again. Animation and floating are presentation only.
+- **E2. Declared candidates, one set.** Editors declare candidate model states, never coordinates. For the same item and revision, pointer drag and "Move to…" offer the same commands, and shortcuts choose from that set, so every drag move has a keyboard equivalent.
+- **E3. Moves are verbatim.** A moved item keeps every stored field, value and spelling, including fields Rondo does not recognise: no invented IDs or names, no re-encoding, no respelling. Only newly created items are encoded.
+- **E4. Stale commands are refused.** Every edit command carries the document identity and revision it was prepared against; a mismatch refuses it and leaves the document unchanged. Commands are never rebased. Saved drafts are replayed only under their own reviewed rule (E7 and the draft-baseline rule).
+- **E5. Every ending is clean.** Every ending of a gesture, including a completed drop, leaves no listeners, timers or drag state behind. Escape, pointer cancel, closing the editor or unmounting also commits nothing.
+- **E6. One gesture, at most one command.** One gesture produces at most one command (one selection, one edit), and none if nothing would change.
+- **E7. Saves keep later work.** A save reply never undoes, duplicates or drops edits made while the save was in flight. If the reply cannot be matched safely, the draft is kept unchanged for review.
+- **E8. Editing causes no effect.** Designing, dragging, measuring candidates and saving a local draft cause no effect as defined in section 2 (restates M5 for editors). Authorized reads are allowed.
+- **E9. The nearest state is shown.** While the pointer is inside the editor, at every supported zoom and scroll position, the candidate shown is the one that lands closest to the grabbed point, apart from a small fixed stickiness.
+
 ## 4. Package ownership
 
 Every public package also promises that its documented APIs work from packed tarballs on declared runtimes, reject invalid inputs and follow the compatibility policy.
@@ -157,6 +179,15 @@ Status at acceptance (source review of `5e7367f`). Each item is fixed test-first
 - [ ] **27.** Live evidence is mainly from Tools 9.2.26.2, not the target 9.2.7.2 (M9). [JDE_CLASSIC_PAGES.md:4](../docs/JDE_CLASSIC_PAGES.md#L4)
 - [x] **28.** Package CI checks that a Changeset exists, not that its version bump is right (section 4). [ecosystem-release.yml:51](../.github/workflows/ecosystem-release.yml#L51) Fixed: API report diffs are checked against Changeset bump types and wired into ecosystem release CI; `scripts/check-changeset-bumps.test.ts`.
 - [x] **29.** The `rawResponse` block shows `{}` on web but nothing on native for a missing value, so the two runtimes disagree and web implies data exists (M4). [DataBlocks.tsx:538](../packages/rondo-stacks/src/blocks/DataBlocks.tsx#L538), [NativeStackBlocks.tsx:1168](../packages/rondo-ui-native/src/NativeStackBlocks.tsx#L1168) Fixed: both renderers resolve the reply through shared `resolveRawResponseViewModel` and show the same "Raw response unavailable." message for a missing or unreadable value, while a real `{}` or object still renders its JSON; regression tests in `packages/rondo-stacks/src/r11-3-raw-response.test.tsx` and `packages/rondo-ui-native/src/r11-3-raw-response.test.tsx`.
+
+**Editing fidelity (M10, added 2026-12-15)**
+
+- [ ] **30.** Moving a step between branches re-encodes it: an invented ID and name reach the wire, `mapFrom` mappings are respelled and unknown types become `Unknown` (M10 E3). [wire-patch.ts:369](../packages/jde-orchestrator/src/wire-patch.ts#L369)
+- [ ] **31.** A drop commits the document captured at drag start without a revision check, so it can overwrite newer edits or restore an undone one (M10 E4). [OrchestratorStudio.tsx:1966](../packages/rondo-orchestrator/src/OrchestratorStudio.tsx#L1966); the form recorder has the same defect ([FormRecorderPanel.tsx:336](../packages/rondo-orchestrator/src/FormRecorderPanel.tsx#L336), source reading)
+- [ ] **32.** A save reply applies edits made during the save twice (`B, A, C, NEW` became `A, B, C, NEW, NEW`) (M10 E7). [OrchestratorStudio.tsx:2973](../packages/rondo-orchestrator/src/OrchestratorStudio.tsx#L2973)
+- [ ] **33.** Drop targets are offset at 85% and 115% zoom because the probe is unscaled (M10 E9). [FlowCanvas.tsx:920](../packages/rondo-orchestrator/src/FlowCanvas.tsx#L920)
+- [ ] **34.** Every finished drag leaks its Escape handler: added with capture, removed without (M10 E5). [declarative-drag.ts:367](../packages/rondo-ui/src/declarative-drag.ts#L367)
+- [ ] **35.** One click on a flow step fires two selection paths (M10 E6). [FlowCanvas.tsx:972](../packages/rondo-orchestrator/src/FlowCanvas.tsx#L972)
 
 **Evidence gap, not a known defect:** audit secret redaction across logs and exports (M8).
 
