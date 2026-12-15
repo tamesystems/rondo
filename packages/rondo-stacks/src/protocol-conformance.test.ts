@@ -137,7 +137,7 @@ function reopenSharedMemoryStore(backing: MemoryJournalStore): JournalStore {
 }
 
 async function waitUntil(predicate: () => boolean, label: string): Promise<void> {
-  for (let i = 0; i < 200; i += 1) {
+  for (let i = 0; i < 600; i += 1) {
     if (predicate()) {
       return
     }
@@ -146,15 +146,31 @@ async function waitUntil(predicate: () => boolean, label: string): Promise<void>
   throw new Error(`Timed out waiting for: ${label}`)
 }
 
+function createFakeRemote(): {
+  readonly markCommitted: (attemptId: string) => void
+  readonly isCommitted: (attemptId: string) => boolean
+} {
+  const committed = new Set<string>()
+  return {
+    markCommitted: (attemptId) => {
+      committed.add(attemptId)
+    },
+    isCommitted: (attemptId) => committed.has(attemptId),
+  }
+}
+
 async function recordSingleMutationFailedClaim(): Promise<RecordedProtocolTrace> {
   const specId = 'conform-single-fail-claim'
   const scopeKey = mutationCheckpointScopeKey(specId)
+  const fakeRemote = createFakeRemote()
+  const base = createMemoryJournalStore()
   const recorder = new DurableProtocolTraceRecorder({
     name: 'stacks-single-failed-claim',
     source: SOURCE,
     scopeKey,
+    observePersistedRecord: () => base.read(scopeKey),
+    isRemoteCommitted: fakeRemote.isCommitted,
   })
-  const base = createMemoryJournalStore()
   const storeA = recorder.wrapStore('A', createFaultyJournalStore(base, { failClaim: true }))
   const envA = makeEnv('frame-A', storeA)
   let sent = 0
@@ -171,9 +187,10 @@ async function recordSingleMutationFailedClaim(): Promise<RecordedProtocolTrace>
   const res = await dispatchPreparedMutation({
     unit,
     env: envA,
-    send: async () => {
+    send: async (attempt) => {
       sent += 1
-      recorder.recordDispatch('A')
+      await recorder.recordDispatch('A')
+      fakeRemote.markCommitted(attempt.attemptId)
       return { jde__status: 'SUCCESS' }
     },
     classify: () => ({ status: 'success', message: 'OK' }),
@@ -186,12 +203,15 @@ async function recordSingleMutationFailedClaim(): Promise<RecordedProtocolTrace>
 async function recordSingleMutationLiveReconcileAndLostReply(): Promise<RecordedProtocolTrace> {
   const specId = 'conform-single-live-lost'
   const scopeKey = mutationCheckpointScopeKey(specId)
+  const fakeRemote = createFakeRemote()
+  const base = createMemoryJournalStore()
   const recorder = new DurableProtocolTraceRecorder({
     name: 'stacks-single-live-reconcile-and-lost-reply',
     source: SOURCE,
     scopeKey,
+    observePersistedRecord: () => base.read(scopeKey),
+    isRemoteCommitted: fakeRemote.isCommitted,
   })
-  const base = createMemoryJournalStore()
   const storeA = recorder.wrapStore('A', base)
   const storeB = recorder.wrapStore('B', base)
   const envA = makeEnv('frame-A', storeA)
@@ -217,19 +237,17 @@ async function recordSingleMutationLiveReconcileAndLostReply(): Promise<Recorded
   const runA = dispatchPreparedMutation({
     unit: unitA,
     env: envA,
-    send: async () => {
+    send: async (attempt) => {
+      await recorder.recordDispatch('A')
       dispatched = true
-      recorder.recordDispatch('A')
       await sendGate
-      recorder.setRemoteCommitted(true)
+      fakeRemote.markCommitted(attempt.attemptId)
       throw new OutcomeUnknownError('Network dropped after JDE commit')
     },
     classify: () => ({ status: 'success', message: 'OK' }),
   })
 
-  for (let i = 0; i < 30 && !dispatched; i += 1) {
-    await Promise.resolve()
-  }
+  await waitUntil(() => dispatched, 'single mutation dispatched')
   expect(dispatched).toBe(true)
 
   // Live checkpoint read by Frame B while Frame A is actively dispatching.
@@ -307,12 +325,15 @@ async function recordSingleMutationLiveReconcileAndLostReply(): Promise<Recorded
 
 async function recordBulkSettleFailAndCrashRemoteCommit(): Promise<RecordedProtocolTrace> {
   const scopeKey = bulkLedgerScopeKey(CONFORM_STACK.meta.id)
+  const fakeRemote = createFakeRemote()
+  const backing = createMemoryJournalStore()
   const recorder = new DurableProtocolTraceRecorder({
     name: 'stacks-bulk-settle-fail-and-crash-remote-commit',
     source: SOURCE,
     scopeKey,
+    observePersistedRecord: () => backing.read(scopeKey),
+    isRemoteCommitted: fakeRemote.isCommitted,
   })
-  const backing = createMemoryJournalStore()
   let failSettle = true
   const flakyA = createFaultyJournalStore(backing, {
     killBeforeSettle: () => failSettle,
@@ -323,8 +344,11 @@ async function recordBulkSettleFailAndCrashRemoteCommit(): Promise<RecordedProto
   // Phase 1: Bulk row confirms on JDE, settlement write fails -> stays pending & blocks Frame B.
   const clientA: OrchestrationClient = {
     invoke: async () => {
-      recorder.recordDispatch('A')
-      recorder.setRemoteCommitted(true)
+      await recorder.recordDispatch('A')
+      const persisted = await backing.read(scopeKey)
+      if (persisted !== null) {
+        fakeRemote.markCommitted(persisted.attemptId)
+      }
       return { jde__status: 'SUCCESS' }
     },
   }
@@ -348,8 +372,12 @@ async function recordBulkSettleFailAndCrashRemoteCommit(): Promise<RecordedProto
   let enteredBulkDispatch = false
   const crashClientA: OrchestrationClient = {
     invoke: async () => {
+      await recorder.recordDispatch('A')
+      const persisted = await backing.read(scopeKey)
+      if (persisted !== null) {
+        fakeRemote.markCommitted(persisted.attemptId)
+      }
       enteredBulkDispatch = true
-      recorder.recordDispatch('A')
       return new Promise(() => {
         // Unmounted iframe realm never resolves.
       })
@@ -362,10 +390,11 @@ async function recordBulkSettleFailAndCrashRemoteCommit(): Promise<RecordedProto
   crashSessionA.runBulkAction(BULK_ACTION, [{ ID: 'R1' }])
   await waitUntil(() => enteredBulkDispatch, 'crashSessionA enteredBulkDispatch')
   expect(enteredBulkDispatch).toBe(true)
-  recorder.recordCrash('A', { remoteCommitted: true })
 
   // Frame B reopens the persisted journal store in a fresh frame realm.
-  const reopenedB = recorder.wrapStore('B', reopenSharedMemoryStore(backing))
+  const reopenedRawB = reopenSharedMemoryStore(backing)
+  await recorder.recordCrash('A', { observeOwnershipStore: reopenedRawB })
+  const reopenedB = recorder.wrapStore('B', reopenedRawB)
   const reopenedEnvB = makeEnv('frame-B2', reopenedB)
   const orphanBulk = await readBulkLedgerAsync(CONFORM_STACK.meta.id, reopenedEnvB)
   expect(orphanBulk?.status).toBe('pending')
@@ -373,19 +402,22 @@ async function recordBulkSettleFailAndCrashRemoteCommit(): Promise<RecordedProto
   // Frame B resolves the orphaned bulk ledger as confirmed and clears it.
   await resolveBulkLedgerAsync({ ledger: orphanBulk!, verdict: 'confirmed', env: reopenedEnvB })
   expect(await backing.read(scopeKey)).toBeNull()
-  recorder.recordRestart('A')
+  await recorder.recordRestart('A')
   return recorder.finalize()
 }
 
 async function recordQuarantinedCheckpointRecovery(): Promise<RecordedProtocolTrace> {
   const specId = 'conform-quarantined'
   const scopeKey = mutationCheckpointScopeKey(specId)
+  const fakeRemote = createFakeRemote()
+  const base = createMemoryJournalStore()
   const recorder = new DurableProtocolTraceRecorder({
     name: 'stacks-quarantined-checkpoint',
     source: SOURCE,
     scopeKey,
+    observePersistedRecord: () => base.read(scopeKey),
+    isRemoteCommitted: fakeRemote.isCommitted,
   })
-  const base = createMemoryJournalStore()
   base.seedRawRecord(scopeKey, '{not-valid-checkpoint-json')
   const storeA = recorder.wrapStore('A', base)
   const storeB = recorder.wrapStore('B', base)

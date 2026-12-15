@@ -234,6 +234,15 @@ export {
   type SyncMutationCheckpointInspection,
 } from './bulk-recovery.ts'
 export {
+  LEGACY_MIGRATION_MARKER_PREFIX,
+  ensureLegacyScopeMigrated,
+  legacyMigrationMarkerKey,
+  readCompatibleJournalRecord,
+  resolveCompatibleJournalRecords,
+  type LegacyCompatibilityResult,
+  type LegacyScopeMigrationResult,
+} from './legacy-migration.ts'
+export {
   bulkLedgerScopeKey,
   createBrowserJournalStore,
   createStackMutationJournalStore,

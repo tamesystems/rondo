@@ -3,7 +3,6 @@ import {
   CheckpointWriteError,
   DurabilityPolicyError,
   freezeCanonicalJson,
-  isBlockingStatus,
   runDurableEffect,
   type ClaimedAttempt,
   type DispatchResult,
@@ -17,11 +16,11 @@ import {
   EXECUTION_ENVELOPE_SCHEMA_VERSION,
   type SessionExecutionEnvelope,
 } from './execution-envelope.ts'
+import { assertNoLegacyBlockingConflict, ensureLegacyScopeMigrated } from './legacy-migration.ts'
 import {
   createStackMutationJournalStore,
   createUniqueToken,
   journalRecordToMutationCheckpoint,
-  legacyMutationCheckpointScopeKey,
   mutationCheckpointScopeKey,
   type MutationCheckpointPayload,
 } from './mutation-checkpoint-journal.ts'
@@ -328,26 +327,12 @@ export async function dispatchPreparedMutation<T>(
   let capturedValue: T | undefined
 
   try {
-    // Read-only legacy admission gate: an unresolved legacy checkpoint for this scope MUST block
-    // new v2 claims instead of allowing concurrent dispatch across key versions.
-    const legacyKey = legacyMutationCheckpointScopeKey({
-      stackId: unit.specId,
-      branchPlant: unit.branchPlant,
-    })
-    if (legacyKey !== '' && legacyKey !== unit.scopeKey) {
-      const legacyRecord = await store.read(legacyKey)
-      if (legacyRecord !== null && isBlockingStatus(legacyRecord.status)) {
-        throw new AttemptConflictError(
-          `Blocked mutation: unresolved legacy checkpoint "${legacyKey}" must be reconciled before sending a new update.`,
-          {
-            scopeKey: legacyKey,
-            existingAttemptId: legacyRecord.attemptId,
-            existingStatus: legacyRecord.status,
-            actualRevision: legacyRecord.revision,
-          },
-        )
-      }
-    }
+    const migration = await ensureLegacyScopeMigrated(
+      { stackId: unit.specId, branchPlant: unit.branchPlant },
+      env,
+      store,
+    )
+    assertNoLegacyBlockingConflict(migration.checkpointConflict, 'checkpoint')
     const effectResult = await runDurableEffect<MutationCheckpointPayload, T>({
       store,
       scopeKey: unit.scopeKey,

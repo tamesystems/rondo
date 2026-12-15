@@ -1,11 +1,8 @@
 import {
   AttemptConflictError,
   attestAttempt,
-  buildLegacyJournalRecord,
   createKeyValueJournalStore,
   createLayeredJournalStore,
-  decodeJournalRecord,
-  fnv1aHex,
   isBlockingStatus,
   releaseTerminalRecord,
   type AttemptToken,
@@ -23,21 +20,28 @@ import type {
 import type { DurableWriteIntent } from './durable-write-capability.ts'
 import type { SessionExecutionEnvelope } from './execution-envelope.ts'
 import {
-  effectScopeKey,
-  legacyEffectScopeSegment,
-  parseEffectScopeKey,
-  resolveEffectScope,
-  type EffectScopeInput,
-} from './scope-key.ts'
+  BULK_LEDGER_PREFIX,
+  MUTATION_CHECKPOINT_PREFIX,
+  decodeBulkLedgerJournal,
+  decodeLegacyStackRecord,
+  decodeMutationCheckpointJournal,
+  legacyBulkLedgerScopeKey,
+  legacyMutationCheckpointScopeKey,
+} from './legacy-migration.ts'
+import { effectScopeKey, resolveEffectScope, type EffectScopeInput } from './scope-key.ts'
 
 // Selective `@tamesystems/durable-effects` `JournalStore` adapter for Stack mutation checkpoints,
 // bulk ledgers, transaction steps/sub-units, offline entries, and confined scripts.
-// Preserves full backward compatibility with `v0.1.0` flat `MutationCheckpoint` and
-// `BulkLedgerRecord` payloads persisted to sessionStorage / SQLite while upgrading new writes to
-// versioned v1 `JournalRecord` envelopes through `@tamesystems/durable-effects`'s single authority.
+// Legacy `v0.1.0` decoding and one-shot scope migration live exclusively in `legacy-migration.ts`.
 
-export const MUTATION_CHECKPOINT_PREFIX = 'e1-stacks.mutation-checkpoint.'
-export const BULK_LEDGER_PREFIX = 'e1-stacks.bulk-ledger.'
+export {
+  BULK_LEDGER_PREFIX,
+  MUTATION_CHECKPOINT_PREFIX,
+  decodeBulkLedgerJournal,
+  decodeMutationCheckpointJournal,
+  legacyBulkLedgerScopeKey,
+  legacyMutationCheckpointScopeKey,
+}
 
 export interface MutationCheckpointPayload {
   readonly schemaVersion?: number | undefined
@@ -99,144 +103,8 @@ export function bulkLedgerScopeKey(scope: EffectScopeInput): string {
   return effectScopeKey('bulk-ledger', scope)
 }
 
-/** Read-only pre-v2 legacy checkpoint key used solely during admission and recovery. */
-export function legacyMutationCheckpointScopeKey(scope: EffectScopeInput): string {
-  const seg = legacyEffectScopeSegment(scope)
-  return seg !== '' ? `${MUTATION_CHECKPOINT_PREFIX}${seg}` : ''
-}
-
-/** Read-only pre-v2 legacy bulk ledger key used solely during admission and recovery. */
-export function legacyBulkLedgerScopeKey(scope: EffectScopeInput): string {
-  const seg = legacyEffectScopeSegment(scope)
-  return seg !== '' ? `${BULK_LEDGER_PREFIX}${seg}` : ''
-}
-
-/**
- * Reads a v2 blocking scope record with read-only fallback to its legacy key during admission
- * and recovery. Fails closed (`ambiguous: true`) when BOTH current and legacy keys hold blocking
- * records simultaneously so neither unresolved record is ever hidden or overwritten.
- */
-export async function readBlockingScopeWithLegacyFallback<Payload>(options: {
-  readonly store: JournalStore
-  readonly v2Key: string
-  readonly legacyKey: string
-}): Promise<{
-  readonly record: JournalRecord<Payload, undefined> | null
-  readonly ambiguous: boolean
-}> {
-  const v2Rec = await options.store.read<Payload, undefined>(options.v2Key)
-  const legacyRec =
-    options.legacyKey !== '' && options.legacyKey !== options.v2Key
-      ? await options.store.read<Payload, undefined>(options.legacyKey)
-      : null
-  const v2Blocking = v2Rec !== null && isBlockingStatus(v2Rec.status)
-  const legacyBlocking = legacyRec !== null && isBlockingStatus(legacyRec.status)
-  if (v2Blocking && legacyBlocking) {
-    return {
-      record: {
-        ...v2Rec,
-        status: 'quarantined',
-        quarantineReason: `Ambiguous blocking records exist for both "${v2Rec.scopeKey}" and legacy "${legacyRec.scopeKey}". Verify in JD Edwards and resolve both before continuing.`,
-      },
-      ambiguous: true,
-    }
-  }
-  if (v2Blocking) {
-    return { record: v2Rec, ambiguous: false }
-  }
-  if (legacyBlocking) {
-    return { record: legacyRec, ambiguous: false }
-  }
-  return { record: null, ambiguous: false }
-}
-
 export function effectScopeSpecId(scope: EffectScopeInput): string {
   return resolveEffectScope(scope).stackId
-}
-
-interface LegacyMutationCheckpointRaw {
-  readonly specId: string
-  readonly bindingKey: string
-  readonly orchestration: string
-  readonly label: string
-  readonly inputsSummary: string
-  readonly message: string
-  readonly updatedAt: number
-  readonly status: 'in-flight' | 'unknown' | 'pending' | 'uncertain'
-  readonly unitId?: string | undefined
-  readonly resolvedInputs?: Readonly<Record<string, unknown>> | undefined
-  readonly mappedPayload?: unknown
-  readonly baselineRows?: readonly Readonly<Record<string, unknown>>[] | undefined
-  readonly reconcileInputs?: Readonly<Record<string, unknown>> | undefined
-}
-
-interface LegacyBulkLedgerRaw {
-  readonly ownerId: string
-  readonly revision?: string | undefined
-  readonly specId: string
-  readonly label: string
-  readonly total: number
-  readonly completed: number
-  readonly succeeded: number
-  readonly failed: number
-  readonly status: 'running' | 'stopped' | 'pending' | 'uncertain'
-  readonly message: string
-  readonly updatedAt: number
-}
-
-const LEGACY_CHECKPOINT_STATUSES: ReadonlySet<unknown> = new Set([
-  'in-flight',
-  'unknown',
-  'pending',
-  'uncertain',
-])
-
-const LEGACY_BULK_STATUSES: ReadonlySet<unknown> = new Set([
-  'running',
-  'stopped',
-  'pending',
-  'uncertain',
-])
-
-function isPlainObjectRecord(raw: unknown): raw is Record<string, unknown> {
-  return typeof raw === 'object' && raw !== null && !Array.isArray(raw)
-}
-
-function hasStringFields(obj: Record<string, unknown>, keys: readonly string[]): boolean {
-  return keys.every((key) => typeof obj[key] === 'string')
-}
-
-function hasNumberFields(obj: Record<string, unknown>, keys: readonly string[]): boolean {
-  return keys.every((key) => typeof obj[key] === 'number')
-}
-
-function isLegacyMutationCheckpoint(raw: unknown): raw is LegacyMutationCheckpointRaw {
-  if (!isPlainObjectRecord(raw)) {
-    return false
-  }
-  return (
-    hasStringFields(raw, [
-      'specId',
-      'bindingKey',
-      'orchestration',
-      'label',
-      'inputsSummary',
-      'message',
-    ]) &&
-    typeof raw['updatedAt'] === 'number' &&
-    LEGACY_CHECKPOINT_STATUSES.has(raw['status'])
-  )
-}
-
-function isLegacyBulkLedger(raw: unknown): raw is LegacyBulkLedgerRaw {
-  if (!isPlainObjectRecord(raw)) {
-    return false
-  }
-  return (
-    hasStringFields(raw, ['ownerId', 'specId', 'label', 'message']) &&
-    hasNumberFields(raw, ['total', 'completed', 'succeeded', 'failed', 'updatedAt']) &&
-    LEGACY_BULK_STATUSES.has(raw['status'])
-  )
 }
 
 function isCheckpointPayload(raw: unknown): raw is MutationCheckpointPayload {
@@ -267,169 +135,6 @@ function isBulkLedgerPayload(raw: unknown): raw is BulkLedgerPayload {
     typeof p.succeeded === 'number' &&
     typeof p.failed === 'number'
   )
-}
-
-function toCheckpointPayload(
-  record: Pick<
-    MutationCheckpoint,
-    | 'specId'
-    | 'bindingKey'
-    | 'orchestration'
-    | 'label'
-    | 'inputsSummary'
-    | 'unitId'
-    | 'resolvedInputs'
-    | 'mappedPayload'
-    | 'baselineRows'
-    | 'reconcileInputs'
-  >,
-): MutationCheckpointPayload {
-  return {
-    schemaVersion: 1,
-    specId: record.specId,
-    bindingKey: record.bindingKey,
-    orchestration: record.orchestration,
-    label: record.label,
-    inputsSummary: record.inputsSummary,
-    ...(record.unitId !== undefined ? { unitId: record.unitId } : {}),
-    ...(record.resolvedInputs !== undefined ? { resolvedInputs: record.resolvedInputs } : {}),
-    ...(record.mappedPayload !== undefined ? { mappedPayload: record.mappedPayload } : {}),
-    ...(record.baselineRows !== undefined ? { baselineRows: record.baselineRows } : {}),
-    ...(record.reconcileInputs !== undefined ? { reconcileInputs: record.reconcileInputs } : {}),
-  }
-}
-
-/** Upgrades a persisted `v0.1.0` flat `MutationCheckpoint` into a v1 `JournalRecord`. */
-function upgradeLegacyCheckpoint(
-  scopeKey: string,
-  legacy: LegacyMutationCheckpointRaw,
-  rawJson: string,
-): JournalRecord<MutationCheckpointPayload, undefined> {
-  const rev = `legacy-v010-${fnv1aHex(rawJson)}`
-  return buildLegacyJournalRecord({
-    scopeKey,
-    attemptId: rev,
-    revision: rev,
-    status: legacy.status === 'in-flight' || legacy.status === 'pending' ? 'pending' : 'uncertain',
-    payload: toCheckpointPayload(legacy),
-    message: legacy.message,
-    createdAtMs: legacy.updatedAt,
-    updatedAtMs: legacy.updatedAt,
-  })
-}
-
-/** Upgrades a persisted `v0.1.0` flat `BulkLedgerRecord` into a v1 `JournalRecord`. */
-function upgradeLegacyBulkLedger(
-  scopeKey: string,
-  legacy: LegacyBulkLedgerRaw,
-  rawJson: string,
-): JournalRecord<BulkLedgerPayload, undefined> {
-  const rev =
-    legacy.revision !== undefined && legacy.revision.trim() !== ''
-      ? legacy.revision.trim()
-      : `legacy-bulk-v010-${fnv1aHex(rawJson)}`
-  return buildLegacyJournalRecord({
-    scopeKey,
-    attemptId: rev,
-    revision: rev,
-    status: legacy.status === 'running' || legacy.status === 'pending' ? 'pending' : 'uncertain',
-    payload: {
-      schemaVersion: 1,
-      legacyCountOnly: true,
-      ownerId: legacy.ownerId,
-      specId: legacy.specId,
-      label: legacy.label,
-      total: legacy.total,
-      completed: legacy.completed,
-      succeeded: legacy.succeeded,
-      failed: legacy.failed,
-    },
-    message: legacy.message,
-    createdAtMs: legacy.updatedAt,
-    updatedAtMs: legacy.updatedAt,
-  })
-}
-
-function decodeLegacyMutationCheckpoint(
-  scopeKey: string,
-  rawJson: string,
-): JournalRecord<MutationCheckpointPayload, undefined> | null {
-  try {
-    const parsed: unknown = JSON.parse(rawJson)
-    if (isLegacyMutationCheckpoint(parsed)) {
-      return upgradeLegacyCheckpoint(scopeKey, parsed, rawJson)
-    }
-  } catch {
-    return null
-  }
-  return null
-}
-
-function decodeLegacyBulkLedger(
-  scopeKey: string,
-  rawJson: string,
-): JournalRecord<BulkLedgerPayload, undefined> | null {
-  try {
-    const parsed: unknown = JSON.parse(rawJson)
-    if (isLegacyBulkLedger(parsed)) {
-      return upgradeLegacyBulkLedger(scopeKey, parsed, rawJson)
-    }
-  } catch {
-    return null
-  }
-  return null
-}
-
-function decodeLegacyStackRecord(
-  scopeKey: string,
-  rawJson: string,
-): JournalRecord<unknown, undefined> | null {
-  const kind = parseEffectScopeKey(scopeKey)?.kind
-  if (kind === 'mutation-checkpoint' || scopeKey.startsWith(MUTATION_CHECKPOINT_PREFIX)) {
-    return decodeLegacyMutationCheckpoint(scopeKey, rawJson)
-  }
-  if (kind === 'bulk-ledger' || scopeKey.startsWith(BULK_LEDGER_PREFIX)) {
-    return decodeLegacyBulkLedger(scopeKey, rawJson)
-  }
-  return null
-}
-
-/**
- * Decodes either a v1 `@tamesystems/durable-effects` `JournalRecord` or a legacy `v0.1.0`
- * flat `MutationCheckpoint`. Unparseable or unsupported-version records are fail-closed
- * quarantined rather than discarded as `null`.
- */
-export function decodeMutationCheckpointJournal(
-  scopeKey: string,
-  raw: string | null,
-): JournalRecord<MutationCheckpointPayload, undefined> | null {
-  if (raw === null) {
-    return null
-  }
-  const upgraded = decodeLegacyMutationCheckpoint(scopeKey, raw)
-  if (upgraded !== null) {
-    return upgraded
-  }
-  return decodeJournalRecord<MutationCheckpointPayload, undefined>(scopeKey, raw)
-}
-
-/**
- * Decodes either a v1 `@tamesystems/durable-effects` `JournalRecord` or a legacy `v0.1.0`
- * flat `BulkLedgerRecord`. Unparseable or unsupported-version records are fail-closed
- * quarantined rather than discarded as `null`.
- */
-export function decodeBulkLedgerJournal(
-  scopeKey: string,
-  raw: string | null,
-): JournalRecord<BulkLedgerPayload, undefined> | null {
-  if (raw === null) {
-    return null
-  }
-  const upgraded = decodeLegacyBulkLedger(scopeKey, raw)
-  if (upgraded !== null) {
-    return upgraded
-  }
-  return decodeJournalRecord<BulkLedgerPayload, undefined>(scopeKey, raw)
 }
 
 function extractOptionalCheckpointFields(

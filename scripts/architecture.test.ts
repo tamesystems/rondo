@@ -2171,6 +2171,104 @@ function checkR65VerifiabilityAndCheckRegistry(): string[] {
   return failures
 }
 
+function checkR64cProtocolTraceAuthority(): string[] {
+  const failures: string[] = []
+  const conformFile = 'scripts/protocol-conform.ts'
+  const conformProgram = parseAstProgram(conformFile)
+  const conformDeclared = collectDeclaredNamesInAst(conformProgram)
+  for (const retired of ['setRemoteCommitted', '#fallbackCommittedAttempts']) {
+    if (conformDeclared.has(retired)) {
+      failures.push(`${conformFile}: retired synthetic observer fallback "${retired}" is forbidden`)
+    }
+  }
+  const hasDuplicateTraceFields = hasMatchingAstNode(conformProgram, (node) => {
+    if (
+      node.type !== 'TSInterfaceDeclaration' ||
+      readIdentifierName(node.id) !== 'RecordedProtocolTrace'
+    ) {
+      return false
+    }
+    return hasMatchingAstNode(
+      node,
+      (child) =>
+        child.type === 'TSPropertySignature' &&
+        (readIdentifierName(child.key) === 'steps' ||
+          readIdentifierName(child.key) === 'activeHolderAtEnd'),
+    )
+  })
+  if (hasDuplicateTraceFields) {
+    failures.push(
+      `${conformFile}: RecordedProtocolTrace must carry ONE canonical jsonl stream (no duplicate steps / activeHolderAtEnd fields)`,
+    )
+  }
+  return failures
+}
+
+function checkR64cLegacyMigrationAndProtocolTrace(): string[] {
+  const failures: string[] = []
+  const migrationFile = 'packages/rondo-stacks/src/legacy-migration.ts'
+  if (!existsSync(migrationFile)) {
+    failures.push(`${migrationFile}: missing single legacy compatibility & migration authority`)
+  } else {
+    const migExports = exportedSymbolSpans(migrationFile)
+    for (const required of [
+      'ensureLegacyScopeMigrated',
+      'readCompatibleJournalRecord',
+      'resolveCompatibleJournalRecords',
+      'legacyMigrationMarkerKey',
+    ]) {
+      if (!migExports.has(required)) {
+        failures.push(`${migrationFile}: must export ${required}`)
+      }
+    }
+  }
+
+  for (const file of [
+    'packages/rondo-stacks/src/prepared-dispatch.ts',
+    'packages/rondo-stacks/src/bulk-recovery.ts',
+    'packages/rondo-stacks/src/mutation-journal.ts',
+    'packages/rondo-stacks/src/offline-queue.ts',
+    'packages/rondo-stacks/src/mutation-checkpoint-journal.ts',
+  ]) {
+    if (
+      collectProgramValueImports(parseAstProgram(file))
+        .get('./scope-key.ts')
+        ?.has('legacyEffectScopeSegment') === true
+    ) {
+      failures.push(
+        `${file}: importing legacyEffectScopeSegment directly is forbidden (centralize legacy compatibility in legacy-migration.ts)`,
+      )
+    }
+  }
+
+  const retiredLegacyHelpers = new Set([
+    'readBlockingScopeWithLegacyFallback',
+    'readClaimWithLegacyFallback',
+    'readLegacyJournalRunsAsync',
+    'collectLegacyTxRunRecordsIntoMap',
+    'findLegacyOrphanedBlockingClaims',
+    'readLegacyOfflineQueueAsync',
+    'collectLegacyItemRecordsIntoMap',
+    'attributeLegacyOfflineRecord',
+  ])
+  for (const file of sourceFiles('packages/rondo-stacks/src')) {
+    if (isTest(file)) {
+      continue
+    }
+    const declared = collectDeclaredNamesInAst(parseAstProgram(file))
+    for (const retired of retiredLegacyHelpers) {
+      if (declared.has(retired)) {
+        failures.push(
+          `${file}: retired scattered legacy helper "${retired}" is forbidden (use legacy-migration.ts)`,
+        )
+      }
+    }
+  }
+
+  failures.push(...checkR64cProtocolTraceAuthority())
+  return failures
+}
+
 describe('architectural boundaries', () => {
   it('enforces Tier-0 AST purity and plain-text verifiability ledger integrity', () => {
     expect(checkVerifiabilityLedgers()).toEqual([])
@@ -2226,6 +2324,10 @@ describe('architectural boundaries', () => {
       ...checkR64bBulkAdmission(),
       ...checkR64bEnvelopeAdmission(),
     ]).toEqual([])
+  })
+
+  it('enforces R6.4c single legacy-migration authority and single observed JSONL protocol trace stream', () => {
+    expect(checkR64cLegacyMigrationAndProtocolTrace()).toEqual([])
   })
 
   it('keeps relative Markdown links pointing to existing files', () => {

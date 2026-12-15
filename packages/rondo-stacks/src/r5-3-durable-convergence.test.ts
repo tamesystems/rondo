@@ -220,9 +220,10 @@ describe('R5.3: durable-effects convergence across bulk, transactions/forEach, o
     session.dispose()
   })
 
-  it('migrates legacy v0.1.0 bulk ledgers, transaction journals, and offline queues fail-closed on read', async () => {
+  it('migrates legacy v0.1.0 bulk ledgers, transaction journals, and offline queues fail-closed on store open', async () => {
     const { env, backing } = makeEnvWithStorage({ mutationDurability: 'accept-best-effort' })
 
+    // Seed all three legacy v0.1.0 records prior to store open so one-shot migration handles them together.
     // 1. Legacy v0.1.0 bulk ledger with `status: 'stopped'` -> upgraded to `'uncertain'` with claim token.
     backing.set(
       bulkLedgerScopeKey('legacy-spec'),
@@ -239,10 +240,6 @@ describe('R5.3: durable-effects convergence across bulk, transactions/forEach, o
         updatedAt: 1_700_000_000_000,
       }),
     )
-    const recoveredBulk = await readBulkLedgerAsync('legacy-spec', env)
-    expect(recoveredBulk?.status).toBe('uncertain')
-    expect(recoveredBulk?.attemptId).toMatch(/^legacy-bulk-v010-[0-9a-f]{8}$/)
-    expect(recoveredBulk?.revision).toBe(recoveredBulk?.attemptId)
 
     // 2. Legacy v0.1.0 transaction journal with `dispatched` / `succeeded` / `failed` / `unconfirmed`
     backing.set(
@@ -280,11 +277,6 @@ describe('R5.3: durable-effects convergence across bulk, transactions/forEach, o
         },
       ]),
     )
-    const recoveredRuns = await recoverInterruptedRunsAsync('legacy-spec', env)
-    expect(recoveredRuns[0]?.status).toBe('paused_unconfirmed')
-    expect(recoveredRuns[0]?.steps[0]?.status).toBe('confirmed')
-    expect(recoveredRuns[0]?.steps[1]?.status).toBe('uncertain')
-    expect(recoveredRuns[0]?.revision).toBeTruthy()
 
     // 3. Legacy v0.1.0 offline queue with `dispatching` and `conflict` -> upgraded to `'uncertain'`.
     backing.set(
@@ -319,8 +311,22 @@ describe('R5.3: durable-effects convergence across bulk, transactions/forEach, o
         },
       ]),
     )
+
+    const recoveredBulk = await readBulkLedgerAsync('legacy-spec', env)
+    expect(recoveredBulk?.status).toBe('uncertain')
+    expect(recoveredBulk?.attemptId).toMatch(/^legacy-bulk-v010-[0-9a-f]{8}$/)
+    expect(recoveredBulk?.revision).toBe(recoveredBulk?.attemptId)
+
+    const recoveredRuns = await recoverInterruptedRunsAsync('legacy-spec', env)
+    expect(recoveredRuns[0]?.status).toBe('paused_unconfirmed')
+    expect(recoveredRuns[0]?.steps[0]?.status).toBe('confirmed')
+    expect(recoveredRuns[0]?.steps[1]?.status).toBe('uncertain')
+    expect(recoveredRuns[0]?.revision).toBeTruthy()
+    expect(backing.has('e1-stacks.mutation-journal.legacy-spec')).toBe(false)
+
     const recoveredQueue = await readOfflineQueueAsync('legacy-spec', env)
     expect(recoveredQueue.map((e) => e.status)).toEqual(['uncertain', 'uncertain'])
+    expect(backing.has('e1-stacks.offline-queue.legacy-spec')).toBe(false)
   })
 
   it('eliminates last-writer-wins transaction commits and routes steps & forEach units through durable-effects', async () => {

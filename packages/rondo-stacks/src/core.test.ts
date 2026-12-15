@@ -598,7 +598,7 @@ describe('platform-neutral Phase 1 adapters (async storage, saved queries, file 
   }
 
   it('awaits durable async mutation checkpoints before dispatching and recovers on next session', async () => {
-    const { map, log, storage } = createAsyncMemoryStorage()
+    const { log, storage } = createAsyncMemoryStorage()
     const env: StackRuntimeEnv = {
       ...defaultStackRuntimeEnv('android-handheld'),
       storage: () => storage,
@@ -646,9 +646,19 @@ describe('platform-neutral Phase 1 adapters (async storage, saved queries, file 
     expect(await readMutationCheckpointAsync(spec.meta.id, env)).toBeUndefined()
     session.dispose()
 
-    // Simulate a killed Android process leaving an in-flight legacy v0.1.0 checkpoint in SQLite.
-    await storage.setItem(
-      `e1-stacks.mutation-checkpoint.${spec.meta.id}`,
+    // Simulate a killed Android process leaving an in-flight legacy v0.1.0 checkpoint in SQLite
+    // BEFORE the next session opens the store (one-shot legacy migration under scope lock).
+    const { storage: crashStorage, map: crashMap } = createAsyncMemoryStorage()
+    const crashEnv: StackRuntimeEnv = {
+      ...defaultStackRuntimeEnv('android-crash-recovery'),
+      storage: () => crashStorage,
+      locks: () => undefined,
+      journalStore: undefined,
+      mutationDurability: 'accept-best-effort',
+    }
+    const legacyCheckpointKey = `e1-stacks.mutation-checkpoint.${spec.meta.id}`
+    await crashStorage.setItem(
+      legacyCheckpointKey,
       JSON.stringify({
         specId: spec.meta.id,
         bindingKey: 'postReceipt',
@@ -661,7 +671,7 @@ describe('platform-neutral Phase 1 adapters (async storage, saved queries, file 
       }),
     )
     const recoveredInvoke = vi.fn(async () => ({ jde__status: 'SUCCESS' }))
-    const recovered = new StackSession(() => {}, env)
+    const recovered = new StackSession(() => {}, crashEnv)
     recovered.sync(spec, {
       user: { userId: 'OP1' },
       client: { invoke: recoveredInvoke },
@@ -669,12 +679,17 @@ describe('platform-neutral Phase 1 adapters (async storage, saved queries, file 
     recovered.startCurrentCard()
     await new Promise((r) => setTimeout(r, 10))
     expect(recovered.snapshot.pendingReconcile?.orchestration).toBe('ORCH_POST_RECEIPT')
+    expect(crashMap.has(legacyCheckpointKey)).toBe(false)
 
     // Subsequent mutations stay blocked until operator acknowledges.
     await recovered.runActions([{ type: 'callOrchestration', binding: 'postReceipt', inputs: {} }])
     expect(recoveredInvoke).not.toHaveBeenCalled()
     expect(await recovered.acknowledgeReconcile()).toBe(true)
-    expect(map.size).toBe(0)
+    expect(await readMutationCheckpointAsync(spec.meta.id, crashEnv)).toBeUndefined()
+    expect(crashMap.has(legacyCheckpointKey)).toBe(false)
+    expect(Array.from(crashMap.keys()).some((k) => k.startsWith('v2|mutation-checkpoint|'))).toBe(
+      false,
+    )
     recovered.dispose()
   })
 

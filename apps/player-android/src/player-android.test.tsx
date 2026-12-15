@@ -97,6 +97,8 @@ function createFakeSqliteDb(): SqliteDatabaseAdapter & { readonly map: Map<strin
       if (sql.includes('durable_effects_journal')) {
         if (sql.startsWith('INSERT')) {
           journalMap.set(String(params[0]), String(params[1]))
+        } else if (sql.startsWith('UPDATE')) {
+          journalMap.set(String(params[2]), String(params[0]))
         } else if (sql.startsWith('DELETE')) {
           journalMap.delete(String(params[0]))
         }

@@ -523,7 +523,7 @@ export const MUTANTS: Mutant[] = [
   },
   {
     name: 'wave3: mutation checkpoint skips v0.1.0 legacy upgrade',
-    file: 'packages/rondo-stacks/src/mutation-checkpoint-journal.ts',
+    file: 'packages/rondo-stacks/src/legacy-migration.ts',
     find: '    if (isLegacyMutationCheckpoint(parsed)) {\n      return upgradeLegacyCheckpoint(scopeKey, parsed, rawJson)\n    }',
     replace:
       '    if (false) {\n      return upgradeLegacyCheckpoint(scopeKey, parsed, rawJson)\n    }',

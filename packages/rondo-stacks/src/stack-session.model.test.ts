@@ -325,7 +325,7 @@ function wireReply(kind: ReplyKind): unknown {
 }
 
 async function flushMicrotasks(): Promise<void> {
-  for (let i = 0; i < 160; i += 1) {
+  for (let i = 0; i < 240; i += 1) {
     await Promise.resolve()
   }
 }
@@ -349,17 +349,34 @@ function createStackSessionSut() {
       const storage = createMemoryStorage()
       let otherFrameLocked = false
       const heldLocks = new Set<string>()
+      const lockTails = new Map<string, Promise<unknown>>()
       let now = 1_000
       const locks: StackLockManager = {
-        async request(name, _options, callback) {
-          if ((otherFrameLocked && name.startsWith('e1-stacks.bulk.')) || heldLocks.has(name)) {
+        async request(name, options, callback) {
+          if (otherFrameLocked && name.startsWith('e1-stacks.bulk.')) {
             return callback(null)
           }
-          heldLocks.add(name)
+          if (options.ifAvailable === true && heldLocks.has(name)) {
+            return callback(null)
+          }
+          const run = async () => {
+            heldLocks.add(name)
+            try {
+              return await callback({})
+            } finally {
+              heldLocks.delete(name)
+            }
+          }
+          const prev = lockTails.get(name)
+          const next = prev === undefined ? run() : prev.catch(() => undefined).then(run)
+          const tail = next.catch(() => undefined)
+          lockTails.set(name, tail)
           try {
-            return await callback({})
+            return await next
           } finally {
-            heldLocks.delete(name)
+            if (lockTails.get(name) === tail) {
+              lockTails.delete(name)
+            }
           }
         },
       }
@@ -396,6 +413,7 @@ function createStackSessionSut() {
 
       const session = new StackSession(() => undefined, env)
       session.sync(MODEL_SPEC, { client, user: { userId: 'MODEL_USER' } })
+      await flushMicrotasks()
 
       return {
         events: {

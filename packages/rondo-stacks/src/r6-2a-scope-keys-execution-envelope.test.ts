@@ -294,9 +294,10 @@ describe('R6.2a — Versioned Tier-0 Effect Scope Keys, Legacy Isolation & Bound
     expect(blocked.outcome).toBe('blocked')
     expect(send).not.toHaveBeenCalled()
 
-    // Resolving the legacy checkpoint clears it so subsequent v2 dispatch succeeds.
+    // Resolving the migrated checkpoint clears it so subsequent v2 dispatch succeeds.
     const legacyCp = await readMutationCheckpointAsync('legacy-gate', env)
-    expect(legacyCp?.scopeKey).toBe(legacyCpKey)
+    expect(legacyCp?.scopeKey).toBe(mutationCheckpointScopeKey('legacy-gate'))
+    expect(backing.has(legacyCpKey)).toBe(false)
     await resolveMutationCheckpointAsync({ checkpoint: legacyCp!, verdict: 'absent', env })
     const allowed = await dispatchPreparedMutation({
       unit,
@@ -402,7 +403,7 @@ describe('R6.2a — Versioned Tier-0 Effect Scope Keys, Legacy Isolation & Bound
     expect(await readOfflineQueueAsync('recv', env)).toEqual([])
 
     await journalStore.claim({
-      scopeKey: 'e1-stacks.offline-entry.recv.v2.ambig-id',
+      scopeKey: 'e1-stacks.offline-entry.recv-ambig.v2.ambig-id',
       attemptId: 'att-ambig',
       nextRevision: 'rev-ambig',
       payload: { opaque: true },
@@ -410,7 +411,7 @@ describe('R6.2a — Versioned Tier-0 Effect Scope Keys, Legacy Isolation & Bound
       steps: [],
       nowMs: 1_700_000_000_000,
     })
-    const ambigOffline = await readOfflineQueueAsync('recv', env)
+    const ambigOffline = await readOfflineQueueAsync('recv-ambig', env)
     expect(ambigOffline).toHaveLength(1)
     expect(ambigOffline[0]?.status).toBe('quarantined')
     expect(ambigOffline[0]?.lastError).toMatch(/Ambiguous/i)

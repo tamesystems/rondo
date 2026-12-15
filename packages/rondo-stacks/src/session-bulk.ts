@@ -32,6 +32,7 @@ import {
   journalRecordToBulkLedger,
   type BulkLedgerPayload,
 } from './mutation-checkpoint-journal.ts'
+import { ensureLegacyScopeMigrated } from './legacy-migration.ts'
 import { buildOrchestrationPayload } from './payload.ts'
 import type { EffectScope } from './scope-key.ts'
 import type { SessionControllerHost, SessionWorkTicket } from './session-controller-host.ts'
@@ -553,6 +554,25 @@ async function runLockedBulk(
   onSuccessClear?: () => void,
 ): Promise<{ readonly notice: ExecutionNotice; readonly runOnSuccess: boolean } | undefined> {
   const store = createStackMutationJournalStore(host.env)
+  if (binding.mode === 'mutation') {
+    const migration = await ensureLegacyScopeMigrated(effectScope, host.env, store)
+    if (migration.bulkConflict !== undefined) {
+      ticket.commit(() => {
+        finishBulkBlocked(
+          host,
+          bulk,
+          1,
+          rows.length,
+          0,
+          0,
+          migration.bulkConflict?.quarantineReason ??
+            'Unresolved legacy batch ledger must be reconciled before starting a new batch.',
+          [],
+        )
+      })
+      return undefined
+    }
+  }
   const scopeKey = bulkLedgerScopeKey(effectScope)
   const executionEnvelope = ticket.envelope
   if (binding.mode === 'mutation' && executionEnvelope === undefined) {
