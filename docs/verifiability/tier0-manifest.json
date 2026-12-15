@@ -191,6 +191,14 @@
       ],
       "tier": 0,
       "guarantee": "truthful-outcomes"
+    },
+    {
+      "id": "rondo-ui:drag-choice",
+      "file": "packages/rondo-ui/src/drag-choice.ts",
+      "owner": "rondo-ui",
+      "tests": ["packages/rondo-ui/src/drag-choice.test.ts"],
+      "tier": 0,
+      "guarantee": "truthful-outcomes"
     }
   ]
 }

@@ -1,0 +1,106 @@
+import { createRoot, type RemixNode } from 'remix/component'
+
+import type { Candidate, Grab, Point, Sampler } from './drag-choice.ts'
+import { color, density, font } from './styles.ts'
+
+function escapeAttrValue(value: string): string {
+  return value.replaceAll('\\', '\\\\').replaceAll('"', '\\"')
+}
+
+export function findDragElement(root: ParentNode, dragKey: string): HTMLElement | null {
+  return root.querySelector<HTMLElement>(`[data-drag-id="${escapeAttrValue(dragKey)}"]`)
+}
+
+function readZoom(zoom: number | (() => number) | undefined): number {
+  if (typeof zoom === 'function') {
+    return zoom()
+  }
+  return zoom ?? 1
+}
+
+export interface DomSamplerOptions<S> {
+  readonly hostEl: HTMLElement
+  readonly dragKey: string
+  readonly renderCandidate: (state: S) => RemixNode
+  readonly zoom?: number | (() => number) | undefined
+}
+
+const synchronousResults = new WeakMap<object, ReadonlyMap<string, Point>>()
+
+/**
+ * Browser DOM measurement is synchronous, so its resolved Promise also carries the immediate
+ * result for the shell to apply in the same frame. Async samplers resolve only through `then`.
+ */
+export function readSynchronousSamplerResult(
+  value: unknown,
+): ReadonlyMap<string, Point> | undefined {
+  return typeof value === 'object' && value !== null ? synchronousResults.get(value) : undefined
+}
+
+/**
+ * Browser-layout sampler: speculatively renders each declared candidate off-screen once, reads
+ * the dragged grip point in unscaled layout coordinates, and releases every probe DOM node.
+ */
+export function createDomSampler<M, S>(options: DomSamplerOptions<S>): Sampler<M, S> {
+  return {
+    prepare(
+      candidates: readonly Candidate<M, S>[],
+      grab: Grab,
+      signal: AbortSignal,
+    ): Promise<ReadonlyMap<string, Point>> {
+      const landings = new Map<string, Point>()
+      if (signal.aborted) {
+        const aborted = Promise.resolve(landings)
+        synchronousResults.set(aborted, landings)
+        return aborted
+      }
+      const hostRect = options.hostEl.getBoundingClientRect()
+      const zoom = readZoom(options.zoom)
+      const unscaledHostWidth = hostRect.width / zoom
+      const probeWidth = unscaledHostWidth > 320 ? unscaledHostWidth : 320
+      const probe = document.createElement('div')
+      probe.setAttribute('aria-hidden', 'true')
+      Object.assign(probe.style, {
+        position: 'fixed',
+        top: '0px',
+        left: '-10000px',
+        width: `${probeWidth}px`,
+        visibility: 'hidden',
+        pointerEvents: 'none',
+        boxSizing: 'border-box',
+        fontFamily: font.family,
+        fontSize: density.bodyFontSize,
+        lineHeight: '1.45',
+        color: color.text,
+      })
+      document.body.append(probe)
+      const probeRoot = createRoot(probe)
+      try {
+        for (const candidate of candidates) {
+          if (signal.aborted) {
+            landings.clear()
+            break
+          }
+          probeRoot.render(options.renderCandidate(candidate.state()))
+          probeRoot.flush()
+          const el = findDragElement(probe, options.dragKey)
+          if (el === null) {
+            continue
+          }
+          const probeRect = probe.getBoundingClientRect()
+          const rect = el.getBoundingClientRect()
+          landings.set(candidate.id, {
+            x: rect.left - probeRect.left + grab.x,
+            y: rect.top - probeRect.top + grab.y,
+          })
+        }
+      } finally {
+        probeRoot.dispose()
+        probe.remove()
+      }
+      const result = Promise.resolve(landings)
+      synchronousResults.set(result, landings)
+      return result
+    },
+  }
+}

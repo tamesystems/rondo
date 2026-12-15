@@ -85,7 +85,7 @@ import {
 } from './block-catalog.ts'
 import { BlockMiniPreview, blockMiniTrigger } from './BlockMiniPreview.tsx'
 import { CommandPaletteModal, type PaletteCommand } from './CommandPaletteModal.tsx'
-import { d, startDeclarativeDrag } from './declarative-drag.ts'
+import { createDomSampler, d, startDeclarativeDrag, type Candidate } from './declarative-drag.ts'
 import {
   advanceDocumentRevision,
   captureDocumentRevision,
@@ -1721,23 +1721,38 @@ function launchD2Drag(options: {
   readonly onCommit: (next: StackSpec) => void
   readonly onRender: () => void
 }): void {
-  const candidates = enumerateDragCandidates(options.spec, options.target)
-  if (candidates.length <= 1) {
+  const builtCandidates = enumerateDragCandidates(options.spec, options.target)
+  if (builtCandidates.length <= 1) {
     return
   }
-  const dragSpec = d.closest(candidates).withFloating()
+  const candidates: readonly Candidate<{ readonly id: string }, StackSpec>[] = builtCandidates.map(
+    (candidate) => ({
+      id: candidate.id,
+      label: candidate.id,
+      move: candidate.state === options.spec ? null : { id: candidate.id },
+      state: () => candidate.state,
+    }),
+  )
+  const dragKey = dragTargetKey(options.target)
+  const dragToken = captureDocumentRevision(options.st.trackedSpecId, options.st.documentRevision)
+  const dragSpec = d.closest(candidates, { stickiness: 6 }).withFloating().whenOutside('origin')
   startDeclarativeDrag({
     event: options.event,
     sourceEl: options.sourceEl,
     hostEl: options.hostEl,
-    dragKey: dragTargetKey(options.target),
-    originState: options.spec,
+    dragKey,
     signal: options.st.ownerSignal,
+    sampler: createDomSampler({
+      hostEl: options.hostEl,
+      dragKey,
+      renderCandidate: options.renderCandidate,
+    }),
     dragSpec,
-    renderCandidate: options.renderCandidate,
-    onPreview: (nextSpec, dragKey) => {
+    validateCommit: () =>
+      isSameDocumentRevision(dragToken, options.st.trackedSpecId, options.st.documentRevision),
+    onPreview: (nextSpec, activeKey) => {
       options.st.dragPreviewSpec = nextSpec
-      options.st.activeDragId = dragKey
+      options.st.activeDragId = activeKey
       options.onRender()
     },
     onCommit: (finalSpec) => {

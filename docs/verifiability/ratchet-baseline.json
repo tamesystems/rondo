@@ -196,6 +196,21 @@
       "caughtPct": 100,
       "maxSurvivedCeiling": 0,
       "maxCrashedCeiling": 2
+    },
+    {
+      "id": "rondo-ui:drag-choice",
+      "file": "packages/rondo-ui/src/drag-choice.ts",
+      "total": 74,
+      "killed": 74,
+      "crashed": 0,
+      "compileError": 0,
+      "survived": 0,
+      "timeout": 0,
+      "inconclusive": 0,
+      "killedPct": 100,
+      "caughtPct": 100,
+      "maxSurvivedCeiling": 0,
+      "maxCrashedCeiling": 0
     }
   ]
 }

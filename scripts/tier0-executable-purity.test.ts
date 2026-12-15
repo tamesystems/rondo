@@ -610,12 +610,104 @@ const RONDO_ORCHESTRATOR_SAMPLES: Readonly<Record<string, Readonly<Record<string
   },
 }
 
+const RONDO_UI_SAMPLES: Readonly<Record<string, SamplePair>> = {
+  grabOffsetFromPointer: [
+    [{ x: 50, y: 30 }, { x: 0, y: 0 }, 1],
+    [{ x: 120, y: 60 }, { x: 20, y: 10 }, 0.85],
+  ],
+  projectLanding: [
+    [
+      { x: 100, y: 50 },
+      { origin: { x: 10, y: 20 }, scroll: { x: 5, y: 5 }, zoom: 1.15 },
+    ],
+    [
+      { x: 0, y: 0 },
+      { origin: { x: 0, y: 0 }, scroll: { x: 0, y: 0 }, zoom: 1 },
+    ],
+  ],
+  pointInRect: [
+    [
+      { x: 5, y: 5 },
+      { left: 0, top: 0, right: 10, bottom: 10 },
+    ],
+    [
+      { x: 50, y: 5 },
+      { left: 0, top: 0, right: 10, bottom: 10 },
+    ],
+  ],
+  pickClosestId: [
+    [
+      [
+        { id: 'a', x: 0, y: 0 },
+        { id: 'b', x: 10, y: 0 },
+      ],
+      { x: 3, y: 0 },
+      'a',
+      6,
+    ],
+    [
+      [
+        { id: 'a', x: 0, y: 0 },
+        { id: 'b', x: 10, y: 0 },
+      ],
+      { x: 9, y: 0 },
+      'a',
+      6,
+    ],
+  ],
+  chooseClosest: [
+    [
+      [
+        { id: 'a', point: { x: 10, y: 10 } },
+        { id: 'b', point: { x: 100, y: 10 } },
+      ],
+      { x: 50, y: 10 },
+      { origin: { x: 0, y: 0 }, scroll: { x: 0, y: 0 }, zoom: 1 },
+      'a',
+      6,
+    ],
+    [
+      [{ id: 'a', point: { x: 10, y: 10 } }],
+      { x: 90, y: 10 },
+      { origin: { x: 10, y: 0 }, scroll: { x: 5, y: 0 }, zoom: 1.15 },
+      undefined,
+      6,
+    ],
+  ],
+  initialGestureState: [[], []],
+  gestureTransition: [
+    [
+      {
+        phase: 'idle',
+        inside: true,
+        prepared: false,
+        shownId: undefined,
+        shownMovable: false,
+        outcome: 'pending',
+      },
+      { type: 'BEGIN', inside: true },
+    ],
+    [
+      {
+        phase: 'active',
+        inside: true,
+        prepared: true,
+        shownId: 'b',
+        shownMovable: true,
+        outcome: 'pending',
+      },
+      { type: 'RELEASE', inside: true },
+    ],
+  ],
+}
+
 const TIER0_PURITY_SAMPLES: Readonly<Record<string, Readonly<Record<string, SamplePair>>>> = {
   ...JDE_WIRE_SAMPLES,
   'durable-effects:internal-utils': DURABLE_EFFECTS_SAMPLES,
   ...RONDO_STACKS_SAMPLES,
   'jde-orchestrator:scenario-count': ORCHESTRATOR_SCENARIO_SAMPLES,
   ...RONDO_ORCHESTRATOR_SAMPLES,
+  'rondo-ui:drag-choice': RONDO_UI_SAMPLES,
 }
 
 describe('Tier-0 executable purity verification (frozen inputs + interleaved determinism)', () => {

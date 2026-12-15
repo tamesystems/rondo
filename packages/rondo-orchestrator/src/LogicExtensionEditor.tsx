@@ -4,6 +4,7 @@ import {
   Banner,
   Button,
   color,
+  createDomSampler,
   d,
   font,
   Icon,
@@ -13,6 +14,7 @@ import {
   StatusBadge,
   TextField,
   TextInput,
+  type Candidate,
   type IconName,
   type Tone,
   typeScale,
@@ -843,6 +845,68 @@ function renderMoveNotice(
   )
 }
 
+function beginLexStatementDrag(options: {
+  readonly local: LexEditorLocalState
+  readonly statements: readonly LogicExtensionStatement[]
+  readonly stmtId: string
+  readonly event: PointerEvent
+  readonly sourceEl: HTMLElement
+  readonly ownerSignal: AbortSignal
+  readonly buildContext: (interactive: boolean) => StatementListContext
+  readonly commitStatements: (statements: readonly LogicExtensionStatement[]) => void
+  readonly onRender: () => void
+}): void {
+  const { local, statements, stmtId, event, sourceEl, ownerSignal } = options
+  const hostEl = local.listHostEl
+  if (!hostEl) {
+    return
+  }
+  const builtCandidates = buildLexStatementDragCandidates(statements, stmtId)
+  if (builtCandidates.length <= 1) {
+    return
+  }
+  const candidates: readonly Candidate<
+    { readonly id: string },
+    readonly LogicExtensionStatement[]
+  >[] = builtCandidates.map((candidate) => ({
+    id: candidate.id,
+    label: candidate.id,
+    move: candidate.state === statements ? null : { id: candidate.id },
+    state: () => candidate.state,
+  }))
+  startDeclarativeDrag({
+    event,
+    sourceEl,
+    hostEl,
+    dragKey: stmtId,
+    signal: ownerSignal,
+    sampler: createDomSampler<{ readonly id: string }, readonly LogicExtensionStatement[]>({
+      hostEl,
+      dragKey: stmtId,
+      renderCandidate: (candStmts) => renderStatementList(candStmts, options.buildContext(false)),
+    }),
+    dragSpec: d.closest(candidates, { stickiness: 6 }).withFloating().whenOutside('origin'),
+    onPreview: (nextStmts, activeId) => {
+      local.previewStatements = nextStmts
+      local.activeDragId = activeId
+      options.onRender()
+    },
+    onCommit: (finalStmts) => {
+      local.previewStatements = undefined
+      local.activeDragId = undefined
+      if (finalStmts !== statements) {
+        options.commitStatements(finalStmts)
+      }
+      options.onRender()
+    },
+    onCancel: () => {
+      local.previewStatements = undefined
+      local.activeDragId = undefined
+      options.onRender()
+    },
+  })
+}
+
 export function LogicExtensionEditor(handle: Handle<LogicExtensionEditorProps>) {
   const local: LexEditorLocalState = {
     lookupColumns: [],
@@ -893,44 +957,18 @@ export function LogicExtensionEditor(handle: Handle<LogicExtensionEditorProps>) 
         })
       },
       onBeginDrag: interactive
-        ? (stmtId, event, sourceEl) => {
-            const hostEl = local.listHostEl
-            if (!hostEl) {
-              return
-            }
-            const candidates = buildLexStatementDragCandidates(doc.statements, stmtId)
-            if (candidates.length <= 1) {
-              return
-            }
-            startDeclarativeDrag({
+        ? (stmtId, event, sourceEl) =>
+            beginLexStatementDrag({
+              local,
+              statements: doc.statements,
+              stmtId,
               event,
               sourceEl,
-              hostEl,
-              dragKey: stmtId,
-              originState: doc.statements,
-              signal: handle.signal,
-              dragSpec: d.closest(candidates).withFloating(),
-              renderCandidate: (candStmts) => renderStatementList(candStmts, buildCtx(false)),
-              onPreview: (nextStmts, activeId) => {
-                local.previewStatements = nextStmts
-                local.activeDragId = activeId
-                onRender()
-              },
-              onCommit: (finalStmts) => {
-                local.previewStatements = undefined
-                local.activeDragId = undefined
-                if (finalStmts !== doc.statements) {
-                  commitStatements(finalStmts)
-                }
-                onRender()
-              },
-              onCancel: () => {
-                local.previewStatements = undefined
-                local.activeDragId = undefined
-                onRender()
-              },
+              ownerSignal: handle.signal,
+              buildContext: buildCtx,
+              commitStatements,
+              onRender,
             })
-          }
         : undefined,
     })
     const stmtCtx = buildCtx(true)

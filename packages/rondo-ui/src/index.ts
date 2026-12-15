@@ -15,10 +15,33 @@ export {
   sampleSpeculativeTargets,
   startDeclarativeDrag,
   type DragCandidate,
+  type DragChoiceOptions,
   type DragSpec,
   type SampledTarget,
   type StartDragOptions,
 } from './declarative-drag.ts'
+export {
+  chooseClosest,
+  gestureTransition,
+  grabOffsetFromPointer,
+  initialGestureState,
+  pickClosestId,
+  pointInRect,
+  projectLanding,
+  type Candidate,
+  type ClientRectBounds,
+  type GestureEvent,
+  type GestureOutcome,
+  type GesturePhase,
+  type GestureState,
+  type Grab,
+  type Landing,
+  type Point,
+  type Sampler,
+  type ScoredPoint,
+  type ViewportFrame,
+} from './drag-choice.ts'
+export { createDomSampler, findDragElement, type DomSamplerOptions } from './drag-sampler.ts'
 export { DetailDrawer, type DetailDrawerProps } from './DetailDrawer.tsx'
 export {
   Field,

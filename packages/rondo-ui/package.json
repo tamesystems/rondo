@@ -16,10 +16,13 @@
     ".": "./src/index.ts",
     "./format": "./src/format.ts",
     "./links": "./src/links.ts",
-    "./testing": "./src/testing.ts"
+    "./testing": "./src/testing.ts",
+    "./drag-choice": "./src/drag-choice.ts",
+    "./drag-sampler": "./src/drag-sampler.ts"
   },
   "dependencies": {
     "@tamesystems/rondo-host": "workspace:*",
-    "remix": "catalog:"
+    "remix": "catalog:",
+    "xstate": "catalog:"
   }
 }

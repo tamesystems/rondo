@@ -3,6 +3,7 @@ import { css, on, ref, type Handle, type RemixNode } from 'remix/component'
 import {
   Button,
   color,
+  createDomSampler,
   d,
   elevation,
   font,
@@ -12,6 +13,7 @@ import {
   startDeclarativeDrag,
   StatusBadge,
   ToggleButton,
+  type Candidate,
   type IconName,
   type Tone,
   typeScale,
@@ -104,6 +106,7 @@ interface CanvasInteractionState {
   previewDoc?: OrchestrationDocument | undefined
   activeDragKey?: string | undefined
   stageHostEl?: HTMLElement | undefined
+  stageScrollEl?: HTMLElement | undefined
   ownerSignal?: AbortSignal | undefined
   traceRibbonOpen: boolean
   zoom: 85 | 100 | 115
@@ -925,53 +928,65 @@ function createCanvasStepContext(options: {
           if (!hostEl) {
             return
           }
-          const candidates = buildStepDragCandidates(props.doc, stepId)
-          if (candidates.length <= 1) {
+          const builtCandidates = buildStepDragCandidates(props.doc, stepId)
+          if (builtCandidates.length <= 1) {
             return
           }
           const dragTicket = props.captureDocumentTicket?.()
-          const candidateByState = new Map(
-            candidates.map((candidate) => [candidate.state, candidate] as const),
-          )
+          const candidates: readonly Candidate<StepDragMove, OrchestrationDocument>[] =
+            builtCandidates.map((candidate) => ({
+              id: candidate.id,
+              label: candidate.id,
+              move: candidate.state === props.doc ? null : candidate.move,
+              state: () => candidate.state,
+            }))
+          const scrollEl = ui.stageScrollEl
           startDeclarativeDrag({
             event,
             sourceEl,
             hostEl,
             dragKey: stepId,
-            originState: props.doc,
             signal: ui.ownerSignal,
-            dragSpec: d.closest(candidates).withFloating(),
-            renderCandidate: (candDoc) => (
-              <div mix={stageContent}>
-                {renderStageTree(
-                  candDoc,
-                  hasDryRunTrace,
-                  createCanvasStepContext({
-                    props,
-                    selection,
-                    targetDoc: candDoc,
-                    interactive: false,
+            sampler: createDomSampler<StepDragMove, OrchestrationDocument>({
+              hostEl,
+              dragKey: stepId,
+              zoom: () => ui.zoom / 100,
+              renderCandidate: (candDoc: OrchestrationDocument) => (
+                <div mix={stageContent}>
+                  {renderStageTree(
+                    candDoc,
                     hasDryRunTrace,
-                    ui,
-                    onRender,
-                  }),
-                )}
-              </div>
-            ),
+                    createCanvasStepContext({
+                      props,
+                      selection,
+                      targetDoc: candDoc,
+                      interactive: false,
+                      hasDryRunTrace,
+                      ui,
+                      onRender,
+                    }),
+                  )}
+                </div>
+              ),
+            }),
+            dragSpec: d.closest(candidates, { stickiness: 6 }).withFloating().whenOutside('origin'),
+            zoom: () => ui.zoom / 100,
+            getScroll:
+              scrollEl === undefined
+                ? undefined
+                : () => ({ x: scrollEl.scrollLeft, y: scrollEl.scrollTop }),
+            stageEl: scrollEl ?? hostEl,
+            scrollEl,
             onPreview: (nextDoc, activeKey) => {
               ui.previewDoc = nextDoc
               ui.activeDragKey = activeKey
               onRender()
             },
-            onCommit: (finalDoc) => {
+            onCommit: (finalDoc, move) => {
               ui.previewDoc = undefined
               ui.activeDragKey = undefined
               if (finalDoc !== props.doc) {
-                props.onCommitReorderedDoc?.(
-                  finalDoc,
-                  candidateByState.get(finalDoc)?.move,
-                  dragTicket,
-                )
+                props.onCommitReorderedDoc?.(finalDoc, move, dragTicket)
               }
               onRender()
             },
@@ -1097,8 +1112,17 @@ export function FlowCanvas(handle: Handle<FlowCanvasProps>) {
           )}
         </div>
 
-        <div mix={canvasStage}>
+        <div
+          data-flow-stage-scroll="true"
+          mix={[
+            canvasStage,
+            ref((node: HTMLDivElement) => {
+              ui.stageScrollEl = node
+            }),
+          ]}
+        >
           <div
+            data-flow-stage-host="true"
             mix={[
               stageContent,
               stageZoomStyle,

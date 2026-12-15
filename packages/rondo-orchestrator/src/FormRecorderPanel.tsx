@@ -4,6 +4,7 @@ import {
   Banner,
   Button,
   color,
+  createDomSampler,
   d,
   font,
   Icon,
@@ -11,6 +12,7 @@ import {
   startDeclarativeDrag,
   StatusBadge,
   TextInput,
+  type Candidate,
   typeScale,
 } from '@tamesystems/rondo-ui'
 
@@ -307,6 +309,11 @@ async function openRecorderScreen(
   }
 }
 
+interface RecorderActionDragMove {
+  readonly actionId: string
+  readonly toIndex: number
+}
+
 function beginRecorderActionDrag(
   local: RecorderLocalState,
   actionId: string,
@@ -319,25 +326,44 @@ function beginRecorderActionDrag(
   if (event.button !== 0 || !hostEl) {
     return
   }
-  const candidates = buildRecorderActionDragCandidates(local.session, actionId)
-  if (candidates.length <= 1) {
+  const builtCandidates = buildRecorderActionDragCandidates(local.session, actionId)
+  if (builtCandidates.length <= 1) {
     return
   }
+  const candidates: readonly Candidate<RecorderActionDragMove, FormRecorderSession>[] =
+    builtCandidates.map((candidate) => ({
+      id: candidate.id,
+      label: candidate.id,
+      move: candidate.state === local.session ? null : { actionId, toIndex: candidate.index },
+      state: () => candidate.state,
+    }))
   const dragTicket = {
     generation: local.session.generation,
     revision: local.session.revision,
   }
+  const ticketChanged = (): boolean =>
+    local.session.generation !== dragTicket.generation ||
+    local.session.revision !== dragTicket.revision
+  const showStaleNotice = (): void => {
+    local.notice = {
+      headline: 'Move cancelled',
+      detail: 'The recording changed while you were dragging. The action stayed where it was.',
+    }
+  }
   local.notice = undefined
-  startDeclarativeDrag<FormRecorderSession>({
+  startDeclarativeDrag({
     event,
     sourceEl,
     hostEl,
     dragKey: actionId,
-    originState: local.session,
     signal: ownerSignal,
-    dragSpec: d.closest(candidates).withFloating(),
-    renderCandidate: (candSession) =>
-      renderRecordedTape({ session: candSession, draggingActionId: actionId }),
+    sampler: createDomSampler<RecorderActionDragMove, FormRecorderSession>({
+      hostEl,
+      dragKey: actionId,
+      renderCandidate: (candSession) =>
+        renderRecordedTape({ session: candSession, draggingActionId: actionId }),
+    }),
+    dragSpec: d.closest(candidates, { stickiness: 6 }).withFloating().whenOutside('origin'),
     onPreview: (next, activeId) => {
       local.previewSession = next
       local.draggingActionId = activeId
@@ -346,14 +372,8 @@ function beginRecorderActionDrag(
     onCommit: (next) => {
       local.draggingActionId = undefined
       local.previewSession = undefined
-      if (
-        local.session.generation !== dragTicket.generation ||
-        local.session.revision !== dragTicket.revision
-      ) {
-        local.notice = {
-          headline: 'Move cancelled',
-          detail: 'The recording changed while you were dragging. The action stayed where it was.',
-        }
+      if (ticketChanged()) {
+        showStaleNotice()
         onRender()
         return
       }
@@ -364,6 +384,9 @@ function beginRecorderActionDrag(
     onCancel: () => {
       local.draggingActionId = undefined
       local.previewSession = undefined
+      if (ticketChanged()) {
+        showStaleNotice()
+      }
       onRender()
     },
   })
