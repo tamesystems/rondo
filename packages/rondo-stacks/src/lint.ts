@@ -6,6 +6,10 @@ import {
 } from '@tamesystems/rondo-host'
 import { webLink } from '@tamesystems/rondo-ui/links'
 
+import {
+  STACK_TRANSACTION_STEP_DESCRIPTORS,
+  transactionStepBindingKey,
+} from './action-descriptors.ts'
 import { extractBindingExprRefs } from './binding-refs.ts'
 import { getBlockChildLists } from './block-descriptors.ts'
 import { isLeafKind, type BespokeKind, type LeafKind } from './leaves/index.ts'
@@ -1073,34 +1077,29 @@ function lintTransactions(spec: StackSpec, findings: LintFinding[]): void {
         })
       }
       seenSteps.add(step.id)
-      if (
-        (step.kind === 'orchestration' || step.kind === 'forEach') &&
-        spec.orchestrations[step.binding] === undefined
-      ) {
+      const descriptor = STACK_TRANSACTION_STEP_DESCRIPTORS[step.kind]
+      const bindingKey = transactionStepBindingKey(step)
+      if (bindingKey === undefined) {
+        continue
+      }
+      const binding = spec.orchestrations[bindingKey]
+      const kindPrefix = descriptor.references.binding === 'read-only' ? 'freshness ' : ''
+      if (binding === undefined) {
         findings.push({
           severity: 'error',
           code: 'UNKNOWN_ORCHESTRATION',
-          message: `Transaction "${txId}" step "${step.id}" references undeclared orchestration "${step.binding}".`,
+          message: `Transaction "${txId}" ${kindPrefix}step "${step.id}" references undeclared orchestration "${bindingKey}".`,
           location: `transactions.${txId}.steps.${step.id}`,
         })
+        continue
       }
-      if (step.kind === 'freshness') {
-        const b = spec.orchestrations[step.binding]
-        if (b === undefined) {
-          findings.push({
-            severity: 'error',
-            code: 'UNKNOWN_ORCHESTRATION',
-            message: `Transaction "${txId}" freshness step "${step.id}" references undeclared orchestration "${step.binding}".`,
-            location: `transactions.${txId}.steps.${step.id}`,
-          })
-        } else if (b.mode !== 'query') {
-          findings.push({
-            severity: 'error',
-            code: 'MUTATION_IN_FRESHNESS_CHECK',
-            message: `Transaction "${txId}" freshness step "${step.id}" must use a read-only (mode: "query") orchestration.`,
-            location: `transactions.${txId}.steps.${step.id}`,
-          })
-        }
+      if (descriptor.references.binding === 'read-only' && binding.mode !== 'query') {
+        findings.push({
+          severity: 'error',
+          code: 'MUTATION_IN_FRESHNESS_CHECK',
+          message: `Transaction "${txId}" freshness step "${step.id}" must use a read-only (mode: "query") orchestration.`,
+          location: `transactions.${txId}.steps.${step.id}`,
+        })
       }
     }
   }

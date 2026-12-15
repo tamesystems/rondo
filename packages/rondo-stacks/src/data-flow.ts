@@ -1,3 +1,4 @@
+import { transactionStepBindingKey } from './action-descriptors.ts'
 import type { StackSelection } from './stack-patch.ts'
 import type { StackBlock, StackCard, StackSpec } from './spec.ts'
 import { walkStackSpec, type StackExprContext, type StackStateRef } from './stack-ir.ts'
@@ -523,8 +524,9 @@ export function analyzeStackDataFlow(spec: StackSpec): StackDataFlowReport {
         const stepLocation = `${location}.steps.${index}`
         const stepLabel = `${baseLabel} · ${step.label}`
         registerScope(scopes, stepLocation, stepLabel, selection)
-        if (step.kind === 'orchestration' || step.kind === 'forEach' || step.kind === 'freshness') {
-          recordOrchUse(collector, step.binding, stepLabel, selection)
+        const bindingKey = transactionStepBindingKey(step)
+        if (bindingKey !== undefined) {
+          recordOrchUse(collector, bindingKey, stepLabel, selection)
         }
       })
     },

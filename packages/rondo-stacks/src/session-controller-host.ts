@@ -7,7 +7,7 @@ import type { TagQualityFault, TagSnapshot } from './ignition-tags.ts'
 import type { JournalRunRecord } from './mutation-journal.ts'
 import type { OfflineQueueEntry } from './offline-queue.ts'
 import type { EffectScope } from './scope-key.ts'
-import type { StackAction, StackSpec, TableBulkActionSpec } from './spec.ts'
+import type { OrchestrationBinding, StackAction, StackSpec, TableBulkActionSpec } from './spec.ts'
 import type {
   ActionRunOutcome,
   ActivityLogEntry,
@@ -130,4 +130,9 @@ export interface SessionControllerHost {
     actions: readonly StackAction[],
     item?: Record<string, unknown>,
   ) => Promise<ActionRunOutcome>
+  readonly executeCallAction: (
+    action: Extract<StackAction, { type: 'callOrchestration' }>,
+    binding: OrchestrationBinding,
+    item?: Record<string, unknown>,
+  ) => Promise<boolean>
 }

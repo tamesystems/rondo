@@ -502,16 +502,16 @@ function renderTxStepInputsEditor(options: {
 function describeNonOrchTxStep(
   step: Exclude<TransactionSpec['steps'][number], { kind: 'orchestration' }>,
 ): string {
-  if (step.kind === 'mediaUpload') {
-    return `Attachment · ${step.structure}`
+  switch (step.kind) {
+    case 'mediaUpload':
+      return `Attachment · ${step.structure}`
+    case 'forEach':
+      return `ForEach · ${step.rowsPath} → ${step.binding}`
+    case 'printLabel':
+      return `Print label · ${step.label}`
+    case 'freshness':
+      return `Freshness check · ${step.binding}`
   }
-  if (step.kind === 'forEach') {
-    return `ForEach · ${step.rowsPath} → ${step.binding}`
-  }
-  if (step.kind === 'printLabel') {
-    return `Print label · ${step.label}`
-  }
-  return `Freshness check · ${step.binding}`
 }
 
 function renderForEachTxStepFields(options: {
@@ -636,24 +636,24 @@ function renderNonOrchTxStepEditor(options: {
   readonly onUpdate: (next: TransactionSpec['steps'][number]) => void
 }): RemixNode {
   const { txKey, stepIndex, step, bindings, onUpdate } = options
-  if (step.kind === 'forEach') {
-    return renderForEachTxStepFields({ txKey, stepIndex, step, bindings, onUpdate })
+  switch (step.kind) {
+    case 'forEach':
+      return renderForEachTxStepFields({ txKey, stepIndex, step, bindings, onUpdate })
+    case 'freshness':
+      return renderFreshnessTxStepFields({ txKey, stepIndex, step, bindings, onUpdate })
+    case 'printLabel':
+      return (
+        <TextField
+          id={`p20-tx-${txKey}-step-${stepIndex}-zpl`}
+          label="ZPL label template"
+          value={step.zplTemplate}
+          placeholder="^XA^FO30,30^FD{{state.orderNumber}}^FS^XZ"
+          onChange={(zplTemplate) => onUpdate({ ...step, zplTemplate })}
+        />
+      )
+    case 'mediaUpload':
+      return <StatusBadge tone="info" icon="info" label={describeNonOrchTxStep(step)} />
   }
-  if (step.kind === 'freshness') {
-    return renderFreshnessTxStepFields({ txKey, stepIndex, step, bindings, onUpdate })
-  }
-  if (step.kind === 'printLabel') {
-    return (
-      <TextField
-        id={`p20-tx-${txKey}-step-${stepIndex}-zpl`}
-        label="ZPL label template"
-        value={step.zplTemplate}
-        placeholder="^XA^FO30,30^FD{{state.orderNumber}}^FS^XZ"
-        onChange={(zplTemplate) => onUpdate({ ...step, zplTemplate })}
-      />
-    )
-  }
-  return <StatusBadge tone="info" icon="info" label={describeNonOrchTxStep(step)} />
 }
 
 function buildNewTxStep(

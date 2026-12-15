@@ -247,6 +247,7 @@ export function createAndroidStackRuntimeEnv(
     mutationDurability: options?.allowUnqualifiedWrites === true ? 'accept-best-effort' : 'strict',
     durabilityPolicyMessage:
       'Write blocked: device journal storage is not qualified for durable writes. An administrator must enable unqualified writes for this deployment or restore qualified storage.',
+    effectMode: options?.allowUnqualifiedWrites === true ? 'live' : 'read-only',
     now: () => Date.now(),
     setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
     clearTimeout: (handle) => globalThis.clearTimeout(handle),

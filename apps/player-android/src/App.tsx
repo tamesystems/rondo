@@ -1366,6 +1366,7 @@ function useAndroidPrinterRuntime(options: {
   readonly nativePrinterModule: NativeLabelPrinterModule | undefined
   readonly secureStore: SecureKeyValueStore | undefined
   readonly allowUnqualifiedWrites: boolean
+  readonly demoMode: boolean
 }) {
   const {
     providedRuntimeEnv,
@@ -1373,6 +1374,7 @@ function useAndroidPrinterRuntime(options: {
     nativePrinterModule,
     secureStore,
     allowUnqualifiedWrites,
+    demoMode,
   } = options
   const [printerSettings, setPrinterSettings] = useState<LabelPrinterSettings | undefined>(
     undefined,
@@ -1421,6 +1423,7 @@ function useAndroidPrinterRuntime(options: {
 
   const runtimeEnv = useMemo<StackRuntimeEnv>(() => {
     const base = providedRuntimeEnv ?? defaultEnv
+    const effectMode = demoMode ? 'demo' : base?.effectMode
     if (base === undefined) {
       return {
         ownerId: 'e1-android-fallback',
@@ -1430,10 +1433,15 @@ function useAndroidPrinterRuntime(options: {
         setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
         clearTimeout: (handle) => globalThis.clearTimeout(handle),
         labelPrinter: effectivePrinter,
+        effectMode: demoMode ? 'demo' : 'live',
       }
     }
-    return { ...base, labelPrinter: base.labelPrinter ?? effectivePrinter }
-  }, [defaultEnv, effectivePrinter, providedRuntimeEnv])
+    return {
+      ...base,
+      labelPrinter: base.labelPrinter ?? effectivePrinter,
+      ...(effectMode !== undefined ? { effectMode } : {}),
+    }
+  }, [defaultEnv, demoMode, effectivePrinter, providedRuntimeEnv])
 
   const savePrinter = (next: LabelPrinterSettings) => {
     setPrinterSettings(next)
@@ -1692,6 +1700,7 @@ export function AndroidPlayerApp(props: AndroidPlayerAppProps) {
     nativePrinterModule: props.nativePrinterModule,
     secureStore: props.secureStore,
     allowUnqualifiedWrites: ctrl.config.allowUnqualifiedWrites,
+    demoMode: ctrl.demoMode,
   })
   const [activityTick, setActivityTick] = useState(0)
   const [themeMode, setThemeMode] = useState<NativeThemeMode>('light')

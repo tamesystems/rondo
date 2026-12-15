@@ -35,6 +35,7 @@ import { collectBlocksInTree } from './block-descriptors.ts'
 import { isAttachmentLoadErrorNotice, toRowRecords } from './block-viewmodels.ts'
 import {
   bulkLedgerTokenOf,
+  defaultStackRuntimeEnv,
   downloadBulkIssuesCsv,
   mutationCheckpointTokenKey,
   mutationCheckpointTokenOf,
@@ -42,6 +43,7 @@ import {
   type BulkRecoveryVerdict,
   type MutationCheckpoint,
   type MutationReconcileVerdict,
+  type StackEffectMode,
   type StackRuntimeEnv,
 } from './bulk-recovery.ts'
 import type { JdeOutcomeStatus } from './classify.ts'
@@ -108,6 +110,8 @@ export interface StackRendererProps {
   readonly gatewayConnected?: boolean | undefined
   /** Optional custom runtime environment (Gateway SQLite storage/locks, tests). */
   readonly runtimeEnv?: StackRuntimeEnv | undefined
+  /** Optional restricted execution mode (Preview, Simulation, Design, read-only, demo). */
+  readonly effectMode?: StackEffectMode | undefined
   /** Optional observer invoked whenever a new JDE / tag activity entry is recorded. */
   readonly onActivity?: ((entry: ActivityLogEntry) => void) | undefined
   /** Optional simulated hardware barcode scan dispatched into the active card's first `scan` field. */
@@ -2631,6 +2635,15 @@ function syncRendererBridgesOnRender(options: {
   session.syncGatewayConnected(props.gatewayConnected)
 }
 
+function resolveRendererRuntimeEnv(props: StackRendererProps): StackRuntimeEnv | undefined {
+  const effectMode = props.effectMode ?? (props.editor !== undefined ? 'design' : undefined)
+  if (effectMode === undefined) {
+    return props.runtimeEnv
+  }
+  const base = props.runtimeEnv ?? defaultStackRuntimeEnv()
+  return { ...base, effectMode }
+}
+
 /** Renders and executes a validated declarative StackSpec using only vetted `@tamesystems/rondo-ui` blocks. */
 export function StackRenderer(handle: Handle<StackRendererProps>) {
   let notifyState: () => void = () => {}
@@ -2638,7 +2651,7 @@ export function StackRenderer(handle: Handle<StackRendererProps>) {
     requestRender(handle)
     notifyState()
   }
-  const session = new StackSession(render, handle.props.runtimeEnv)
+  const session = new StackSession(render, resolveRendererRuntimeEnv(handle.props))
   notifyState = createStateNotifier(() => handle.props, session)
   const { email, roleHydration, refreshCtrl, ui, safety, effects } = createRendererLocalState()
   let rootEl: HTMLDivElement | undefined

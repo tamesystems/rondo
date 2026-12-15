@@ -1,5 +1,6 @@
 import { assertNever } from '@tamesystems/rondo-host'
 
+import { transactionStepBindingKey } from './action-descriptors.ts'
 import { extractBindingExprRefs, extractTemplateRefs } from './binding-refs.ts'
 import { getBlockChildLists } from './block-descriptors.ts'
 import { isLeafBlock, leafInputsOf, type BespokeKind, type LeafBlock } from './leaves/index.ts'
@@ -785,35 +786,41 @@ function walkTransactions(spec: StackSpec, visitor: StackSpecVisitor): void {
     tx.steps.forEach((step, idx) => {
       const stepLoc = `${txLoc}.steps.${idx}`
       const stepCtx = { location: stepLoc }
-      if (step.kind === 'orchestration') {
-        emitStatePath(
-          visitor,
-          stepCtx,
-          'read',
-          step.repeatingRowsPath,
-          `${stepLoc}.repeatingRowsPath`,
-        )
-        emitStatePath(visitor, stepCtx, 'write', step.targetStateKey, `${stepLoc}.targetStateKey`)
-        walkExprRecord(step.inputs, { location: `${stepLoc}.inputs` }, visitor)
-        walkExprRecord(step.repeatingInputs, { location: `${stepLoc}.repeatingInputs` }, visitor)
-      } else if (step.kind === 'mediaUpload') {
-        emitStatePath(visitor, stepCtx, 'read', step.filesStateKey, `${stepLoc}.filesStateKey`)
-        step.keyInputs.forEach((expr, keyIdx) =>
-          walkBindingExpr(expr, { location: `${stepLoc}.keyInputs.${keyIdx}` }, visitor),
-        )
-      } else if (step.kind === 'forEach') {
-        emitStatePath(visitor, stepCtx, 'read', step.rowsPath, `${stepLoc}.rowsPath`)
-        emitStatePath(visitor, stepCtx, 'read', step.childRowsPath, `${stepLoc}.childRowsPath`)
-        walkExprRecord(step.inputs, { location: `${stepLoc}.inputs` }, visitor)
-        walkExprRecord(step.repeatingInputs, { location: `${stepLoc}.repeatingInputs` }, visitor)
-      } else if (step.kind === 'printLabel') {
-        walkBindingExpr(step.zplTemplate, { location: `${stepLoc}.zplTemplate` }, visitor)
-        walkBindingExpr(step.copies, { location: `${stepLoc}.copies` }, visitor)
-        walkBindingExpr(step.printerEndpoint, { location: `${stepLoc}.printerEndpoint` }, visitor)
-      } else {
-        emitStatePath(visitor, stepCtx, 'read', step.stagedRowsPath, `${stepLoc}.stagedRowsPath`)
-        walkExprRecord(step.inputs, { location: `${stepLoc}.inputs` }, visitor)
-        walkBindingExpr(step.message, { location: `${stepLoc}.message` }, visitor)
+      switch (step.kind) {
+        case 'orchestration':
+          emitStatePath(
+            visitor,
+            stepCtx,
+            'read',
+            step.repeatingRowsPath,
+            `${stepLoc}.repeatingRowsPath`,
+          )
+          emitStatePath(visitor, stepCtx, 'write', step.targetStateKey, `${stepLoc}.targetStateKey`)
+          walkExprRecord(step.inputs, { location: `${stepLoc}.inputs` }, visitor)
+          walkExprRecord(step.repeatingInputs, { location: `${stepLoc}.repeatingInputs` }, visitor)
+          break
+        case 'mediaUpload':
+          emitStatePath(visitor, stepCtx, 'read', step.filesStateKey, `${stepLoc}.filesStateKey`)
+          step.keyInputs.forEach((expr, keyIdx) =>
+            walkBindingExpr(expr, { location: `${stepLoc}.keyInputs.${keyIdx}` }, visitor),
+          )
+          break
+        case 'forEach':
+          emitStatePath(visitor, stepCtx, 'read', step.rowsPath, `${stepLoc}.rowsPath`)
+          emitStatePath(visitor, stepCtx, 'read', step.childRowsPath, `${stepLoc}.childRowsPath`)
+          walkExprRecord(step.inputs, { location: `${stepLoc}.inputs` }, visitor)
+          walkExprRecord(step.repeatingInputs, { location: `${stepLoc}.repeatingInputs` }, visitor)
+          break
+        case 'printLabel':
+          walkBindingExpr(step.zplTemplate, { location: `${stepLoc}.zplTemplate` }, visitor)
+          walkBindingExpr(step.copies, { location: `${stepLoc}.copies` }, visitor)
+          walkBindingExpr(step.printerEndpoint, { location: `${stepLoc}.printerEndpoint` }, visitor)
+          break
+        case 'freshness':
+          emitStatePath(visitor, stepCtx, 'read', step.stagedRowsPath, `${stepLoc}.stagedRowsPath`)
+          walkExprRecord(step.inputs, { location: `${stepLoc}.inputs` }, visitor)
+          walkBindingExpr(step.message, { location: `${stepLoc}.message` }, visitor)
+          break
       }
     })
   }
@@ -1006,23 +1013,27 @@ function collectTransactionOrchestrationCalls(
   out: CompiledOrchestrationCallSite[],
 ): void {
   tx.steps.forEach((step, idx) => {
-    if (step.kind === 'orchestration') {
-      out.push({
-        bindingKey: step.binding,
-        cardId: '',
-        location: `${location}.steps.${idx}`,
-        trigger: 'transaction',
-        mappedInputs: Object.keys(step.inputs),
-        targetStateKey: step.targetStateKey,
-      })
-    } else if (step.kind === 'forEach' || step.kind === 'freshness') {
-      out.push({
-        bindingKey: step.binding,
-        cardId: '',
-        location: `${location}.steps.${idx}`,
-        trigger: 'transaction',
-        mappedInputs: Object.keys(step.inputs),
-      })
+    switch (step.kind) {
+      case 'orchestration':
+      case 'forEach':
+      case 'freshness': {
+        const bindingKey = transactionStepBindingKey(step)
+        if (bindingKey === undefined) {
+          return
+        }
+        out.push({
+          bindingKey,
+          cardId: '',
+          location: `${location}.steps.${idx}`,
+          trigger: 'transaction',
+          mappedInputs: Object.keys(step.inputs),
+          ...(step.kind === 'orchestration' ? { targetStateKey: step.targetStateKey } : {}),
+        })
+        break
+      }
+      case 'mediaUpload':
+      case 'printLabel':
+        break
     }
   })
 }

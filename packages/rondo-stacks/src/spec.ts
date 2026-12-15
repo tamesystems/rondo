@@ -1960,6 +1960,132 @@ function checkApprovals(approvals: unknown, errors: string[]): void {
   }
 }
 
+function checkOptionalRecordField(
+  step: Record<string, unknown>,
+  field: string,
+  path: string,
+  errors: string[],
+): void {
+  if (step[field] !== undefined && !isRecord(step[field])) {
+    errors.push(`${path}.${field} must be an object.`)
+  }
+}
+
+function checkOptionalNumberField(
+  step: Record<string, unknown>,
+  field: string,
+  path: string,
+  errors: string[],
+): void {
+  const value = step[field]
+  if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value) || value < 0)) {
+    errors.push(`${path}.${field} must be a non-negative number.`)
+  }
+}
+
+function checkRequiredStringArrayField(
+  step: Record<string, unknown>,
+  field: string,
+  path: string,
+  errors: string[],
+): void {
+  if (!isNonEmptyStringArray(step[field])) {
+    errors.push(`${path}.${field} must be a non-empty array of strings.`)
+  }
+}
+
+function checkTransactionStepOrchestration(
+  step: Record<string, unknown>,
+  path: string,
+  errors: string[],
+): void {
+  checkRequiredString(step, 'binding', path, errors)
+  if (!isRecord(step['inputs'])) {
+    errors.push(`${path}.inputs must be an object.`)
+  }
+  checkOptionalRecordField(step, 'repeatingInputs', path, errors)
+  checkOptionalNumberField(step, 'maxRows', path, errors)
+  checkOptionalNumberField(step, 'maxBytes', path, errors)
+}
+
+function checkTransactionStepMediaUpload(
+  step: Record<string, unknown>,
+  path: string,
+  errors: string[],
+): void {
+  checkRequiredString(step, 'structure', path, errors)
+  if (!Array.isArray(step['keyInputs']) || step['keyInputs'].length === 0) {
+    errors.push(`${path}.keyInputs must be a non-empty array.`)
+  }
+  checkRequiredString(step, 'filesStateKey', path, errors)
+}
+
+function checkTransactionStepForEach(
+  step: Record<string, unknown>,
+  path: string,
+  errors: string[],
+): void {
+  checkRequiredString(step, 'rowsPath', path, errors)
+  checkRequiredStringArrayField(step, 'itemKeyFields', path, errors)
+  checkRequiredString(step, 'binding', path, errors)
+  if (!isRecord(step['inputs'])) {
+    errors.push(`${path}.inputs must be an object.`)
+  }
+  checkOptionalRecordField(step, 'repeatingInputs', path, errors)
+  checkOptionalNumberField(step, 'maxItems', path, errors)
+  checkOptionalNumberField(step, 'maxRows', path, errors)
+  checkOptionalNumberField(step, 'maxBytes', path, errors)
+}
+
+function checkTransactionStepPrintLabel(
+  step: Record<string, unknown>,
+  path: string,
+  errors: string[],
+): void {
+  checkRequiredString(step, 'zplTemplate', path, errors)
+}
+
+function checkTransactionStepFreshness(
+  step: Record<string, unknown>,
+  path: string,
+  errors: string[],
+): void {
+  checkRequiredString(step, 'binding', path, errors)
+  if (!isRecord(step['inputs'])) {
+    errors.push(`${path}.inputs must be an object.`)
+  }
+  checkRequiredString(step, 'stagedRowsPath', path, errors)
+  checkRequiredStringArrayField(step, 'keys', path, errors)
+}
+
+const TRANSACTION_STEP_VALIDATORS: Readonly<
+  Record<
+    TransactionStepSpec['kind'],
+    (step: Record<string, unknown>, path: string, errors: string[]) => void
+  >
+> = {
+  orchestration: checkTransactionStepOrchestration,
+  mediaUpload: checkTransactionStepMediaUpload,
+  forEach: checkTransactionStepForEach,
+  printLabel: checkTransactionStepPrintLabel,
+  freshness: checkTransactionStepFreshness,
+}
+
+function checkTransactionStep(step: unknown, path: string, errors: string[]): void {
+  if (!isRecord(step)) {
+    errors.push(`${path} must be an object.`)
+    return
+  }
+  checkRequiredString(step, 'id', path, errors)
+  checkRequiredString(step, 'label', path, errors)
+  const kind = step['kind']
+  if (typeof kind !== 'string' || !Object.hasOwn(TRANSACTION_STEP_VALIDATORS, kind)) {
+    errors.push(`${path}.kind must be a supported transaction step kind.`)
+    return
+  }
+  TRANSACTION_STEP_VALIDATORS[kind as TransactionStepSpec['kind']](step, path, errors)
+}
+
 function checkTransactions(transactions: unknown, errors: string[]): void {
   if (transactions === undefined) {
     return
@@ -1978,7 +2104,11 @@ function checkTransactions(transactions: unknown, errors: string[]): void {
     }
     if (!Array.isArray(entry.steps) || entry.steps.length === 0) {
       errors.push(`transactions.${key}.steps must be a non-empty array.`)
+      continue
     }
+    entry.steps.forEach((step, index) =>
+      checkTransactionStep(step, `transactions.${key}.steps[${index}]`, errors),
+    )
   }
 }
 

@@ -71,11 +71,7 @@ import {
   type CompareRowDiff,
   type ReconcileEvidenceVerdict,
 } from './compare.ts'
-import {
-  compileLabelPrintIntent,
-  compileTagWriteIntent,
-  executeIntent,
-} from './durable-write-capability.ts'
+import { compileTagWriteIntent, executeIntent } from './durable-write-capability.ts'
 import {
   evaluateExpr,
   evaluatePredicate,
@@ -117,7 +113,6 @@ import {
   invokeQuery,
   type InvokeBindingReplied,
 } from './invoke-binding.ts'
-import { clampLabelCopies, renderZplLabel } from './label-print.ts'
 import { recoverInterruptedRunsAsync, type JournalRunRecord } from './mutation-journal.ts'
 import { tagWriteScopeKey } from './mutation-checkpoint-journal.ts'
 import {
@@ -163,6 +158,7 @@ import {
   uploadSessionNativeAttachmentFile,
 } from './session-attachments.ts'
 import { retrySessionFailedBulkRows, runSessionBulkAction } from './session-bulk.ts'
+import { runSessionPrintLabel } from './session-print.ts'
 import type {
   RunWorkOptions,
   SessionControllerHost,
@@ -757,6 +753,7 @@ export class StackSession {
       promptConfirm: (request) => this.#promptConfirm(request),
       invalidateResources: (resourceIds) => this.invalidateResources(resourceIds),
       runActions: (actions, item) => this.runActions(actions, item),
+      executeCallAction: (action, binding, item) => this.#executeCall(action, binding, item),
     }
   }
 
@@ -5154,145 +5151,6 @@ export class StackSession {
     return launched
   }
 
-  async #runPrintZpl(
-    action: Extract<StackAction, { type: 'printLabel' }>,
-    item?: Record<string, unknown>,
-  ): Promise<boolean> {
-    const ctx = this.context(item)
-    const copies =
-      action.copies !== undefined ? clampLabelCopies(evaluateExpr(action.copies, ctx)) : 1
-    const endpoint = action.printerEndpoint
-      ? evaluateText(action.printerEndpoint, ctx).trim()
-      : undefined
-    const zpl = renderZplLabel(action.zplTemplate ?? '', ctx, copies)
-    const printer = this.#env.labelPrinter
-    const copyWord = copies === 1 ? 'copy' : 'copies'
-    if (printer === undefined) {
-      this.#state = { ...this.#state, __lastRenderedZpl: zpl }
-      this.#notice = {
-        status: 'success',
-        headline: `Previewed ZPL label "${action.label}"`,
-        guidance: `Prepared ${copies} ${copyWord}. Connect a Bluetooth or TCP 9100 Zebra printer to print directly.`,
-      }
-      this.#onChange()
-      return true
-    }
-    await this.#awaitCheckpointHydration()
-    await this.#awaitJournalHydration()
-    await this.#awaitOfflineHydration()
-    if (
-      !this.#preflightMutationGate({
-        label: action.label,
-        orchestration: `print:${action.label}`,
-        mode: 'mutation',
-      })
-    ) {
-      return false
-    }
-    const startedAt = this.#env.now()
-    const ok = await this.#runWork<boolean>(
-      'work',
-      async (ticket) => {
-        const dispatchedScopeId = ticket.scopeId
-        const envelope = ticket.envelope
-        if (dispatchedScopeId === '') {
-          ticket.commit(() => {
-            this.#notice = {
-              status: 'failure',
-              headline: `Could not print "${action.label}"`,
-              guidance: 'Active Stack scope is required before sending a physical label print.',
-            }
-            this.#onChange()
-          })
-          return false
-        }
-        const printIntent = compileLabelPrintIntent({
-          label: action.label,
-          zpl,
-          copies,
-          endpoint,
-        })
-        const unit = createPreparedDispatchUnit({
-          specId: dispatchedScopeId,
-          branchPlant: ticket.branchPlant,
-          bindingKey: `print:${action.label}`,
-          orchestration: `print:${action.label}`,
-          label: action.label,
-          inputsSummary: `${copies} ${copyWord}${endpoint ? ` (${endpoint})` : ''}`,
-          resolvedInputs: { copies, ...(endpoint ? { endpoint } : {}) },
-          mappedPayload: { label: action.label, zpl, copies, endpoint },
-          intent: printIntent,
-          executionEnvelope: envelope,
-          now: startedAt,
-        })
-        const dispatched = await dispatchPreparedMutation<{ readonly acknowledged: boolean }>({
-          unit,
-          env: this.#env,
-          beforeSend: () => ticket.isCurrent(),
-          send: async (attempt) => {
-            const execution = await executeIntent(attempt, { printer, expectedKind: 'print' })
-            return {
-              acknowledged: execution.kind === 'print' && execution.receipt.acknowledged,
-            }
-          },
-          classify: (value) => ({
-            status: 'success',
-            message: value.acknowledged
-              ? `Sent ${copies} ${copyWord} to Zebra printer${endpoint ? ` (${endpoint})` : ''}.`
-              : `Sent ${copies} ${copyWord} to Zebra printer${endpoint ? ` (${endpoint})` : ''}. Printer acceptance is not confirmed.`,
-          }),
-        })
-        if (!ticket.isCurrent()) {
-          return false
-        }
-        if (dispatched.outcome === 'confirmed') {
-          const acknowledged = dispatched.value?.acknowledged === true
-          ticket.commit(() => {
-            this.#state = { ...this.#state, __lastRenderedZpl: zpl }
-            this.#notice = acknowledged
-              ? {
-                  status: 'success',
-                  headline: `Printed "${action.label}"`,
-                  guidance: dispatched.message,
-                }
-              : {
-                  status: 'unknown',
-                  headline: 'Sent to printer (not confirmed)',
-                  guidance: dispatched.message,
-                }
-            this.#onChange()
-          })
-          return true
-        }
-        if (dispatched.outcome === 'uncertain') {
-          ticket.requireReconcile()
-          ticket.commit(() => {
-            this.#pendingReconcile = dispatched.checkpoint
-            this.#reconcileCheck = INITIAL_RECONCILE_CHECK
-            this.#notice = {
-              status: 'unknown',
-              headline: `Print outcome unconfirmed for "${action.label}"`,
-              guidance: dispatched.message,
-            }
-            this.#onChange()
-          })
-          return false
-        }
-        ticket.commit(() => {
-          this.#notice = {
-            status: 'failure',
-            headline: `Could not print "${action.label}"`,
-            guidance: dispatched.message,
-          }
-          this.#onChange()
-        })
-        return false
-      },
-      { onRejected: () => false },
-    )
-    return ok === true
-  }
-
   /** Closes the active UBE PDF preview modal/sheet. */
   dismissPdfPreview(): void {
     if (this.#activePdfPreview === undefined) {
@@ -5384,32 +5242,6 @@ export class StackSession {
       this.#onChange()
       return false
     }
-  }
-
-  async #runPrintLabel(
-    spec: StackSpec,
-    action: Extract<StackAction, { type: 'printLabel' }>,
-    item?: Record<string, unknown>,
-  ): Promise<boolean> {
-    if (action.format === 'zpl') {
-      return await this.#runPrintZpl(action, item)
-    }
-    const bindingKey = action.binding?.trim() ?? ''
-    const binding = spec.orchestrations[bindingKey]
-    if (binding === undefined) {
-      this.#notice = {
-        status: 'failure',
-        headline: `Cannot print "${action.label}"`,
-        guidance: `Report orchestration "${bindingKey}" is not declared.`,
-      }
-      this.#onChange()
-      return false
-    }
-    return await this.#executeCall(
-      { type: 'callOrchestration', binding: bindingKey, inputs: action.inputs ?? {} },
-      binding,
-      item,
-    )
   }
 
   #runOpenMessageCenter(): boolean {
@@ -6293,7 +6125,7 @@ export class StackSession {
       case 'runScript':
         return this.#runScriptAction(spec, action, remaining, item)
       case 'printLabel':
-        return this.#runPrintLabel(spec, action, item)
+        return runSessionPrintLabel(this.#host, spec, action, item)
       case 'runUbe':
         return this.#runUbeAction(action)
       case 'writeTag':

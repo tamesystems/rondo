@@ -77,6 +77,8 @@ export type BlockingJournalStatus = Extract<
 /** Explicit host policy governing whether mutations may run on `'best-effort'` journal storage. */
 export type StackMutationDurabilityPolicy = 'strict' | 'accept-best-effort'
 
+export type StackEffectMode = 'live' | 'preview' | 'simulation' | 'design' | 'read-only' | 'demo'
+
 export interface StackRuntimeEnv {
   readonly ownerId: string
   readonly now: () => number
@@ -113,6 +115,11 @@ export interface StackRuntimeEnv {
    * bound into `SessionExecutionEnvelope` so profile switches with matching user/env never collide.
    */
   readonly targetIdentity?: string | undefined
+  /**
+   * Optional execution mode. Restricted modes (`preview`, `simulation`, `design`, `read-only`,
+   * `demo`) refuse physical effects such as label printing with zero transport calls.
+   */
+  readonly effectMode?: StackEffectMode | undefined
 }
 
 export interface BulkLedgerRecord {

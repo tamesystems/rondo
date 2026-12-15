@@ -186,6 +186,7 @@ const PURE_STACK_FILES: ReadonlySet<string> = new Set([
   'packages/rondo-stacks/src/session-bulk.ts',
   'packages/rondo-stacks/src/session-controller-host.ts',
   'packages/rondo-stacks/src/session-helpers.ts',
+  'packages/rondo-stacks/src/session-print.ts',
   'packages/rondo-stacks/src/session-transactions.ts',
   'packages/rondo-stacks/src/session-ube.ts',
   'packages/rondo-stacks/src/stack-session.ts',
@@ -1460,6 +1461,11 @@ function checkR58WorkTicketsAndReceipts(): string[] {
       `${sessionPath}: StackSession must route foreground/bulk work through structured #runWork(kind, ticket) tickets`,
     )
   }
+  for (const retired of ['#runPrintZpl', '#runPrintLabel']) {
+    if (sessionDeclared.has(retired)) {
+      failures.push(`${sessionPath}: ${retired} must stay extracted into session-print.ts`)
+    }
+  }
   const durableIndexPath = 'packages/durable-effects/src/index.ts'
   if (exportedSymbolSpans(durableIndexPath).has('runDurableSteps')) {
     failures.push(
@@ -1580,6 +1586,8 @@ function checkDurableConvergenceAuthority(): string[] {
     { file: 'packages/rondo-stacks/src/transaction-foreach.ts', required: 'runDurableEffect' },
     { file: 'packages/rondo-stacks/src/offline-queue.ts', required: 'runDurableEffect' },
     { file: 'packages/rondo-stacks/src/script-runner.ts', required: 'dispatchPreparedMutation' },
+    { file: 'packages/rondo-stacks/src/session-print.ts', required: 'dispatchPreparedMutation' },
+    { file: 'packages/rondo-stacks/src/session-print.ts', required: 'executeIntent' },
   ]
   for (const { file, required } of convergedDispatchers) {
     if (!collectAllCalledNamesInAst(parseAstProgram(file)).has(required)) {

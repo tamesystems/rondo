@@ -553,6 +553,7 @@ describe('R5.9: Revocable Write Capability, Raw Servlet Classification, Ticket-G
       promptConfirm: () => undefined,
       invalidateResources: () => undefined,
       runActions: async () => 'completed',
+      executeCallAction: async () => false,
     }
     const guardedPromise = dispatchGuardedJdeWrite(host, {
       bindingKey: 'step1',

@@ -1013,6 +1013,7 @@ function renderDockedPreviewPane(
       <StackRenderer
         spec={previewSpec}
         enterpriseOne={createReadOnlyPreviewHost(enterpriseOne, previewSpec)}
+        effectMode="preview"
         viewport={resolveDesignRendererViewport(viewport)}
       />
     </aside>
@@ -1113,6 +1114,7 @@ function renderCanvasStage(opts: CanvasStageOptions): RemixNode {
             <StackRenderer
               spec={spec}
               enterpriseOne={opts.enterpriseOne}
+              effectMode={scenario === 'sandbox' ? 'simulation' : undefined}
               viewport={resolveDesignRendererViewport(viewport)}
               editor={{
                 activeCardId: activeCard.id,

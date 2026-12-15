@@ -89,7 +89,7 @@ describe('Wave 0 S0.2 — action/block descriptors, data-flow lineage, and sessi
     ]
 
     expect(classifyActionEffect(spec, actions[0]!)).toBe('mutation')
-    expect(classifyActionEffect(spec, actions[1]!)).toBe('host')
+    expect(classifyActionEffect(spec, actions[1]!)).toBe('print')
 
     const projected = projectReadOnlyActions(spec, actions)
     expect(projected).toHaveLength(1)
