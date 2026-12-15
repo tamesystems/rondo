@@ -3,6 +3,13 @@
 // explicit in the spec so stacks stay portable, inspectable, and preflight-checkable.
 
 import type { RfidBatchFieldSpec, ScaleWeightFieldSpec } from './peripherals.ts'
+import {
+  checkRequiredString,
+  isNonEmptyStringArray,
+  isNonNegativeInt,
+  isRecord,
+  VALID_BANNER_TONES,
+} from './spec-checks.ts'
 
 export type OrchestrationMode = 'query' | 'mutation'
 export type OrchestrationInputFormat = 'inputs' | 'generic' | 'repeating'
@@ -1234,10 +1241,6 @@ export interface StackSpec {
   readonly cards: readonly StackCard[]
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
 const VALID_FORM_SERVICE_ACTIONS: ReadonlySet<string> = new Set(['R', 'C', 'U', 'D'])
 
 function hasDisallowedQuerySubmitControl(fs: Record<string, unknown>): boolean {
@@ -1364,22 +1367,8 @@ function checkBinding(key: string, entry: unknown, errors: string[]): void {
 const MAX_BLOCK_DEPTH = 20
 const MAX_ACTION_DEPTH = 10
 
-const VALID_BANNER_TONES = new Set(['info', 'warning', 'danger', 'success'])
 const VALID_PRINT_FORMATS = new Set(['zpl', 'jdeReport'])
 const VALID_PRESENTATIONS = new Set(['card', 'drawer'])
-
-function checkRequiredString(
-  obj: Record<string, unknown>,
-  field: string,
-  path: string,
-  errors: string[],
-  allowEmpty = false,
-): void {
-  const val = obj[field]
-  if (typeof val !== 'string' || (!allowEmpty && val.trim() === '')) {
-    errors.push(`${path}.${field} must be a ${allowEmpty ? 'string' : 'non-empty string'}.`)
-  }
-}
 
 const ACTION_VALIDATORS: Readonly<
   Record<
@@ -1565,10 +1554,6 @@ const VALID_COLLECTION_OPS: ReadonlySet<string> = new Set([
   'remove',
   'clear',
 ])
-
-function isNonNegativeInt(val: unknown): boolean {
-  return typeof val === 'number' && Number.isInteger(val) && val >= 0
-}
 
 function checkCollectionAction(a: Record<string, unknown>, path: string, errors: string[]): void {
   if (typeof a.op !== 'string' || !VALID_COLLECTION_OPS.has(a.op)) {
@@ -1866,14 +1851,6 @@ function checkCard(card: unknown, index: number, errors: string[]): void {
   }
   card.blocks.forEach((block, blockIdx) =>
     checkBlock(block, `${path}.blocks[${blockIdx}]`, errors, 0),
-  )
-}
-
-function isNonEmptyStringArray(raw: unknown): boolean {
-  return (
-    Array.isArray(raw) &&
-    raw.length > 0 &&
-    raw.every((k) => typeof k === 'string' && k.trim() !== '')
   )
 }
 
