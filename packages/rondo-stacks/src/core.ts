@@ -857,6 +857,7 @@ export {
   type StackBlockDescriptor,
 } from './block-descriptors.ts'
 export {
+  collectStackStateRefs,
   compileStackIR,
   findFirstScanFieldInCard,
   walkBindingExpr,
@@ -871,6 +872,8 @@ export {
   type CompiledTableSite,
   type CompiledTagRef,
   type StackSpecVisitor,
+  type StackStateAccess,
+  type StackStateRef,
   type StackWalkContext,
 } from './stack-ir.ts'
 export {

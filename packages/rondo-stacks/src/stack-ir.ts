@@ -1,6 +1,6 @@
 import { assertNever } from '@tamesystems/rondo-host'
 
-import { extractTemplateRefs } from './binding-refs.ts'
+import { extractBindingExprRefs, extractTemplateRefs } from './binding-refs.ts'
 import { getBlockChildLists } from './block-descriptors.ts'
 import type {
   ActionButtonSpec,
@@ -42,6 +42,24 @@ export interface StackWalkContext extends StackExprContext {
   readonly card: StackCard
 }
 
+export type StackStateAccess = 'read' | 'write'
+
+/** One concrete state reference emitted by the walker with its source location. */
+export type StackStateRef =
+  | {
+      readonly kind: StackStateAccess
+      readonly via: 'expr'
+      readonly path: string
+      readonly expr: BindingExpr
+      readonly at: string
+    }
+  | {
+      readonly kind: StackStateAccess
+      readonly via: 'state'
+      readonly path: string
+      readonly at: string
+    }
+
 export interface StackSpecVisitor {
   readonly onCard?: ((card: StackCard) => void) | undefined
   readonly onBlock?: ((block: StackBlock, ctx: StackWalkContext) => void) | undefined
@@ -54,6 +72,7 @@ export interface StackSpecVisitor {
     | undefined
   readonly onExpr?: ((expr: BindingExpr, ctx: StackExprContext) => void) | undefined
   readonly onPredicate?: ((predicate: PredicateExpr, ctx: StackExprContext) => void) | undefined
+  readonly onStateRef?: ((ref: StackStateRef, ctx: StackExprContext) => void) | undefined
   readonly onResource?:
     | ((key: string, resource: ResourceSpec, location: string) => void)
     | undefined
@@ -83,38 +102,86 @@ function isLeafBindingExpr(expr: Exclude<BindingExpr, string | number | boolean 
   )
 }
 
+function emitStatePath(
+  visitor: StackSpecVisitor,
+  ctx: StackExprContext,
+  kind: StackStateAccess,
+  rawPath: string | undefined,
+  at: string,
+): void {
+  if (rawPath === undefined) {
+    return
+  }
+  const path = rawPath.trim()
+  if (path === '') {
+    return
+  }
+  visitor.onStateRef?.({ kind, via: 'state', path, at }, { ...ctx, location: at })
+}
+
+function emitExprStateReads(
+  expr: BindingExpr,
+  ctx: StackExprContext,
+  visitor: StackSpecVisitor,
+): void {
+  for (const ref of extractBindingExprRefs(expr)) {
+    if (ref.kind !== 'state') {
+      continue
+    }
+    visitor.onStateRef?.({ kind: 'read', via: 'expr', path: ref.path, expr, at: ctx.location }, ctx)
+  }
+}
+
 function visitObjectBindingExpr(
   expr: Exclude<BindingExpr, string | number | boolean | null>,
   ctx: StackExprContext,
   visitor: StackSpecVisitor,
 ): void {
   if ('$cond' in expr) {
-    walkPredicateExpr(expr.$cond, ctx, visitor)
-    walkBindingExpr(expr.whenTrue, ctx, visitor)
-    walkBindingExpr(expr.whenFalse, ctx, visitor)
+    walkPredicateNode(expr.$cond, ctx, visitor, false)
+    walkBindingExprOperand(expr.whenTrue, ctx, visitor, false)
+    walkBindingExprOperand(expr.whenFalse, ctx, visitor, false)
     return
   }
   if ('$count' in expr) {
     if (typeof expr.$count === 'object') {
-      walkPredicateExpr(expr.$count.where, ctx, visitor)
+      walkPredicateNode(expr.$count.where, ctx, visitor, false)
     }
     return
   }
   if ('$sum' in expr) {
-    walkPredicateExpr(expr.$sum.where, ctx, visitor)
+    walkPredicateNode(expr.$sum.where, ctx, visitor, false)
     return
   }
   if ('$find' in expr) {
-    walkPredicateExpr(expr.$find.where, ctx, visitor)
+    walkPredicateNode(expr.$find.where, ctx, visitor, false)
     return
   }
   if ('$math' in expr) {
-    walkBindingExpr(expr.$math.left, ctx, visitor)
-    walkBindingExpr(expr.$math.right, ctx, visitor)
+    walkBindingExprOperand(expr.$math.left, ctx, visitor, false)
+    walkBindingExprOperand(expr.$math.right, ctx, visitor, false)
     return
   }
   if (isLeafBindingExpr(expr)) {
     return
+  }
+}
+
+function walkBindingExprOperand(
+  expr: BindingExpr | undefined,
+  ctx: StackExprContext,
+  visitor: StackSpecVisitor,
+  emitState: boolean,
+): void {
+  if (expr === undefined) {
+    return
+  }
+  visitor.onExpr?.(expr, ctx)
+  if (emitState) {
+    emitExprStateReads(expr, ctx, visitor)
+  }
+  if (expr !== null && typeof expr === 'object') {
+    visitObjectBindingExpr(expr, ctx, visitor)
   }
 }
 
@@ -124,12 +191,17 @@ export function walkBindingExpr(
   ctx: StackExprContext,
   visitor: StackSpecVisitor,
 ): void {
-  if (expr === undefined) {
-    return
-  }
-  visitor.onExpr?.(expr, ctx)
-  if (expr !== null && typeof expr === 'object') {
-    visitObjectBindingExpr(expr, ctx, visitor)
+  walkBindingExprOperand(expr, ctx, visitor, true)
+}
+
+function emitPredicateSourceRead(
+  predicate: Extract<PredicateExpr, { readonly op: 'some' | 'every' }>,
+  ctx: StackExprContext,
+  visitor: StackSpecVisitor,
+  emitState: boolean,
+): void {
+  if (emitState) {
+    emitStatePath(visitor, ctx, 'read', predicate.from, ctx.location)
   }
 }
 
@@ -137,26 +209,28 @@ function visitNonBinaryPredicate(
   predicate: Exclude<PredicateExpr, { readonly left: BindingExpr }>,
   ctx: StackExprContext,
   visitor: StackSpecVisitor,
+  emitState: boolean,
 ): void {
   if ('clauses' in predicate) {
     for (const clause of predicate.clauses) {
-      walkPredicateExpr(clause, ctx, visitor)
+      walkPredicateNode(clause, ctx, visitor, emitState)
     }
     return
   }
   if ('clause' in predicate) {
-    walkPredicateExpr(predicate.clause, ctx, visitor)
+    walkPredicateNode(predicate.clause, ctx, visitor, emitState)
     return
   }
   switch (predicate.op) {
     case 'in':
     case 'empty':
     case 'nonEmpty':
-      walkBindingExpr(predicate.value, ctx, visitor)
+      walkBindingExprOperand(predicate.value, ctx, visitor, emitState)
       return
     case 'some':
     case 'every':
-      walkPredicateExpr(predicate.where, ctx, visitor)
+      emitPredicateSourceRead(predicate, ctx, visitor, emitState)
+      walkPredicateNode(predicate.where, ctx, visitor, emitState)
       return
     case 'hasRole':
     case 'hasEntitlement':
@@ -167,22 +241,31 @@ function visitNonBinaryPredicate(
   }
 }
 
-/** Exhaustively walks a `PredicateExpr` tree and all embedded `BindingExpr` operands. */
-export function walkPredicateExpr(
+function walkPredicateNode(
   predicate: PredicateExpr | undefined,
   ctx: StackExprContext,
   visitor: StackSpecVisitor,
+  emitState: boolean,
 ): void {
   if (predicate === undefined) {
     return
   }
   visitor.onPredicate?.(predicate, ctx)
   if ('left' in predicate) {
-    walkBindingExpr(predicate.left, ctx, visitor)
-    walkBindingExpr(predicate.right, ctx, visitor)
+    walkBindingExprOperand(predicate.left, ctx, visitor, emitState)
+    walkBindingExprOperand(predicate.right, ctx, visitor, emitState)
     return
   }
-  visitNonBinaryPredicate(predicate, ctx, visitor)
+  visitNonBinaryPredicate(predicate, ctx, visitor, emitState)
+}
+
+/** Exhaustively walks a `PredicateExpr` tree and all embedded `BindingExpr` operands. */
+export function walkPredicateExpr(
+  predicate: PredicateExpr | undefined,
+  ctx: StackExprContext,
+  visitor: StackSpecVisitor,
+): void {
+  walkPredicateNode(predicate, ctx, visitor, true)
 }
 
 function walkExprRecord(
@@ -206,9 +289,20 @@ const ACTION_CHILD_WALKERS: {
     visitor: StackSpecVisitor,
   ) => void
 } = {
-  setState: (action, _t, ctx, visitor) => walkBindingExpr(action.value, ctx, visitor),
+  setState: (action, _t, ctx, visitor) => {
+    emitStatePath(visitor, ctx, 'write', action.key, `${ctx.location}.key`)
+    walkBindingExpr(action.value, ctx, visitor)
+  },
   writeTag: (action, _t, ctx, visitor) => walkBindingExpr(action.value, ctx, visitor),
   callOrchestration: (action, trigger, ctx, visitor) => {
+    emitStatePath(
+      visitor,
+      ctx,
+      'read',
+      action.repeatingRowsPath,
+      `${ctx.location}.repeatingRowsPath`,
+    )
+    emitStatePath(visitor, ctx, 'write', action.targetStateKey, `${ctx.location}.targetStateKey`)
     walkExprRecord(action.inputs, ctx, visitor)
     walkExprRecord(action.repeatingInputs, ctx, visitor)
     for (const keyExpr of action.mediaObject?.keyInputs ?? []) {
@@ -219,6 +313,11 @@ const ACTION_CHILD_WALKERS: {
   },
   openE1App: (action, _t, ctx, visitor) => walkExprRecord(action.params, ctx, visitor),
   printLabel: (action, _t, ctx, visitor) => {
+    walkBindingExpr(
+      action.zplTemplate,
+      { ...ctx, location: `${ctx.location}.zplTemplate` },
+      visitor,
+    )
     walkBindingExpr(action.printerEndpoint, ctx, visitor)
     walkBindingExpr(action.copies, ctx, visitor)
     walkExprRecord(action.inputs, ctx, visitor)
@@ -239,17 +338,30 @@ const ACTION_CHILD_WALKERS: {
     walkBindingExpr(action.parameterizedURL, ctx, visitor)
     walkBindingExpr(action.recipients, ctx, visitor)
   },
-  runUbe: () => {},
+  runUbe: (action, _t, ctx, visitor) => {
+    emitStatePath(visitor, ctx, 'write', action.targetStateKey, `${ctx.location}.targetStateKey`)
+  },
   runTransaction: (action, trigger, ctx, visitor) => {
     walkStackActions(action.onSuccess, trigger, ctx, visitor)
     walkStackActions(action.onFailure, trigger, ctx, visitor)
   },
   collection: (action, _t, ctx, visitor) => {
+    emitStatePath(visitor, ctx, 'write', action.target, `${ctx.location}.target`)
     walkExprRecord(action.values, ctx, visitor)
     walkPredicateExpr(action.where, ctx, visitor)
     walkBindingExpr(action.duplicateMessage, ctx, visitor)
   },
   scanMatch: (action, trigger, ctx, visitor) => {
+    emitStatePath(visitor, ctx, 'read', action.rowsPath, `${ctx.location}.rowsPath`)
+    emitStatePath(visitor, ctx, 'read', action.packTablePath, `${ctx.location}.packTablePath`)
+    emitStatePath(visitor, ctx, 'write', action.targetStateKey, `${ctx.location}.targetStateKey`)
+    emitStatePath(
+      visitor,
+      ctx,
+      'write',
+      action.quantityStateKey,
+      `${ctx.location}.quantityStateKey`,
+    )
     walkBindingExpr(action.value, ctx, visitor)
     walkPredicateExpr(action.where, ctx, visitor)
     walkStackActions(action.onMatch, trigger, ctx, visitor)
@@ -276,6 +388,8 @@ const ACTION_CHILD_WALKERS: {
   },
   focusField: () => {},
   freshnessCheck: (action, _t, ctx, visitor) => {
+    emitStatePath(visitor, ctx, 'read', action.stagedRowsPath, `${ctx.location}.stagedRowsPath`)
+    emitStatePath(visitor, ctx, 'write', action.targetStateKey, `${ctx.location}.targetStateKey`)
     walkExprRecord(action.inputs, ctx, visitor)
     walkBindingExpr(action.message, ctx, visitor)
   },
@@ -337,8 +451,16 @@ function walkFormBlock(
     visitor.onField?.(field, block.id, fieldCtx)
     walkPredicateExpr(field.visible, fieldCtx, visitor)
     walkPredicateExpr(field.disabled, fieldCtx, visitor)
+    walkPredicateExpr(field.requiredWhen, fieldCtx, visitor)
+    walkBindingExpr(field.minExpr, fieldCtx, visitor)
+    walkBindingExpr(field.maxExpr, fieldCtx, visitor)
     walkStackActions(field.onChange, 'onChange', fieldCtx, visitor)
-    walkStackActions(field.onScan, 'onScan', fieldCtx, visitor)
+    walkStackActions(
+      field.onScan,
+      'onScan',
+      { card: ctx.card, location: `${fieldCtx.location}.onScan` },
+      visitor,
+    )
     for (const rule of field.scanRules ?? []) {
       walkStackActions(
         rule.onMatch,
@@ -383,6 +505,15 @@ function walkTableBlock(
       { card: ctx.card, location: `${ctx.location}.rowRules.${rule.id}` },
       visitor,
     )
+  }
+  for (const column of block.columns) {
+    const colCtx: StackWalkContext = {
+      card: ctx.card,
+      location: `${ctx.location}.columns.${column.key}`,
+    }
+    walkPredicateExpr(column.requiredWhen, colCtx, visitor)
+    walkBindingExpr(column.minExpr, colCtx, visitor)
+    walkBindingExpr(column.maxExpr, colCtx, visitor)
   }
   if (block.bulkAction !== undefined) {
     const bulkCtx: StackWalkContext = { card: ctx.card, location: `${ctx.location}.bulkAction` }
@@ -464,6 +595,112 @@ const BLOCK_CHILD_WALKERS: {
   },
 }
 
+function emitFormStatePaths(
+  block: Extract<StackBlock, { kind: 'form' }>,
+  ctx: StackWalkContext,
+  visitor: StackSpecVisitor,
+): void {
+  for (const field of block.fields) {
+    const fieldLoc = `${ctx.location}.${field.id}`
+    const fieldCtx: StackWalkContext = { card: ctx.card, location: fieldLoc }
+    emitStatePath(visitor, fieldCtx, 'write', field.stateKey, `${fieldLoc}.stateKey`)
+    emitStatePath(
+      visitor,
+      fieldCtx,
+      'read',
+      field.optionsSource?.rowsPath,
+      `${fieldLoc}.optionsSource.rowsPath`,
+    )
+    emitStatePath(visitor, fieldCtx, 'read', field.unitKey, `${fieldLoc}.unitKey`)
+    for (const [ai, target] of Object.entries(field.gs1Map ?? {})) {
+      emitStatePath(visitor, fieldCtx, 'write', target, `${fieldLoc}.gs1Map.${ai}`)
+    }
+    for (const rule of field.scanRules ?? []) {
+      const ruleLoc = `${fieldLoc}.scanRules.${rule.id}`
+      emitStatePath(
+        visitor,
+        { card: ctx.card, location: ruleLoc },
+        'write',
+        rule.targetStateKey,
+        `${ruleLoc}.targetStateKey`,
+      )
+    }
+  }
+}
+
+function emitTableStatePaths(
+  block: Extract<StackBlock, { kind: 'table' }>,
+  ctx: StackWalkContext,
+  visitor: StackSpecVisitor,
+): void {
+  emitStatePath(visitor, ctx, 'read', block.rowsPath, `${ctx.location}.rowsPath`)
+  if (block.allowAddRow) {
+    emitStatePath(visitor, ctx, 'write', block.rowsPath, `${ctx.location}.allowAddRow`)
+  }
+  emitStatePath(visitor, ctx, 'write', block.selectStateKey, `${ctx.location}.selectStateKey`)
+  emitStatePath(visitor, ctx, 'write', block.filterStateKey, `${ctx.location}.filterStateKey`)
+}
+
+function emitMetricsStatePaths(
+  block: Extract<StackBlock, { kind: 'metrics' }>,
+  ctx: StackWalkContext,
+  visitor: StackSpecVisitor,
+): void {
+  for (const item of block.items) {
+    const itemLoc = `${ctx.location}.${item.id}`
+    const itemCtx: StackWalkContext = { card: ctx.card, location: itemLoc }
+    emitStatePath(visitor, itemCtx, 'read', item.rowsPath, `${itemLoc}.rowsPath`)
+    emitStatePath(visitor, itemCtx, 'write', item.filterStateKey, `${itemLoc}.filterStateKey`)
+  }
+}
+
+function emitChartStatePaths(
+  block: Extract<StackBlock, { kind: 'chart' }>,
+  ctx: StackWalkContext,
+  visitor: StackSpecVisitor,
+): void {
+  emitStatePath(visitor, ctx, 'read', block.rowsPath, `${ctx.location}.rowsPath`)
+  emitStatePath(visitor, ctx, 'write', block.filterStateKey, `${ctx.location}.filterStateKey`)
+}
+
+function emitTabsStatePaths(
+  block: Extract<StackBlock, { kind: 'tabs' }>,
+  ctx: StackWalkContext,
+  visitor: StackSpecVisitor,
+): void {
+  if (block.stateKey !== undefined) {
+    emitStatePath(visitor, ctx, 'write', block.stateKey, `${ctx.location}.stateKey`)
+  }
+}
+
+/** Exhaustive per-kind direct state path emissions; `visible` expressions are emitted by the walker. */
+const BLOCK_STATE_PATH_WALKERS: {
+  readonly [K in StackBlock['kind']]: (
+    block: Extract<StackBlock, { kind: K }>,
+    ctx: StackWalkContext,
+    visitor: StackSpecVisitor,
+  ) => void
+} = {
+  banner: () => {},
+  facts: () => {},
+  metrics: emitMetricsStatePaths,
+  form: emitFormStatePaths,
+  table: emitTableStatePaths,
+  actions: () => {},
+  attachments: () => {},
+  section: () => {},
+  split: () => {},
+  tabs: emitTabsStatePaths,
+  chart: emitChartStatePaths,
+  fileUpload: (block, ctx, visitor) => {
+    emitStatePath(visitor, ctx, 'write', block.targetStateKey, `${ctx.location}.targetStateKey`)
+  },
+  rawResponse: (block, ctx, visitor) => {
+    emitStatePath(visitor, ctx, 'read', block.valuePath, `${ctx.location}.valuePath`)
+  },
+  decisionBar: () => {},
+}
+
 function walkBlockChildren(
   block: StackBlock,
   ctx: StackWalkContext,
@@ -475,6 +712,12 @@ function walkBlockChildren(
     v: StackSpecVisitor,
   ) => void
   fn(block, ctx, visitor)
+  const emitPaths = BLOCK_STATE_PATH_WALKERS[block.kind] as (
+    b: StackBlock,
+    c: StackWalkContext,
+    v: StackSpecVisitor,
+  ) => void
+  emitPaths(block, ctx, visitor)
   for (const child of getBlockChildLists(block)) {
     const childLoc = child.slot === 'blocks' ? ctx.location : `${ctx.location}.${child.slot}`
     walkStackBlocks(child.blocks, ctx.card, childLoc, visitor)
@@ -497,11 +740,20 @@ export function walkStackBlocks(
 }
 
 const SCRIPT_CALL_RE = /\bcall\s*\(\s*['"]([A-Za-z0-9_.-]+)['"]/g
+const SCRIPT_SET_STATE_RE = /\bsetState\s*\(\s*['"]([A-Za-z0-9_.-]+)['"]/g
 
 function walkResources(spec: StackSpec, visitor: StackSpecVisitor): void {
   for (const [resKey, resource] of Object.entries(spec.resources ?? {})) {
     const loc = `resources.${resKey}`
+    const ctx = { location: loc }
     visitor.onResource?.(resKey, resource, loc)
+    emitStatePath(
+      visitor,
+      ctx,
+      'write',
+      resource.targetStateKey?.trim() || resKey,
+      `${loc}.targetStateKey`,
+    )
     walkExprRecord(resource.params, { location: `${loc}.params` }, visitor)
     walkPredicateExpr(resource.enabled, { location: `${loc}.enabled` }, visitor)
     resource.mediaObject?.keyInputs.forEach((expr, idx) =>
@@ -516,20 +768,34 @@ function walkTransactions(spec: StackSpec, visitor: StackSpecVisitor): void {
     visitor.onTransaction?.(txKey, tx, txLoc)
     tx.steps.forEach((step, idx) => {
       const stepLoc = `${txLoc}.steps.${idx}`
+      const stepCtx = { location: stepLoc }
       if (step.kind === 'orchestration') {
+        emitStatePath(
+          visitor,
+          stepCtx,
+          'read',
+          step.repeatingRowsPath,
+          `${stepLoc}.repeatingRowsPath`,
+        )
+        emitStatePath(visitor, stepCtx, 'write', step.targetStateKey, `${stepLoc}.targetStateKey`)
         walkExprRecord(step.inputs, { location: `${stepLoc}.inputs` }, visitor)
         walkExprRecord(step.repeatingInputs, { location: `${stepLoc}.repeatingInputs` }, visitor)
       } else if (step.kind === 'mediaUpload') {
+        emitStatePath(visitor, stepCtx, 'read', step.filesStateKey, `${stepLoc}.filesStateKey`)
         step.keyInputs.forEach((expr, keyIdx) =>
           walkBindingExpr(expr, { location: `${stepLoc}.keyInputs.${keyIdx}` }, visitor),
         )
       } else if (step.kind === 'forEach') {
+        emitStatePath(visitor, stepCtx, 'read', step.rowsPath, `${stepLoc}.rowsPath`)
+        emitStatePath(visitor, stepCtx, 'read', step.childRowsPath, `${stepLoc}.childRowsPath`)
         walkExprRecord(step.inputs, { location: `${stepLoc}.inputs` }, visitor)
         walkExprRecord(step.repeatingInputs, { location: `${stepLoc}.repeatingInputs` }, visitor)
       } else if (step.kind === 'printLabel') {
+        walkBindingExpr(step.zplTemplate, { location: `${stepLoc}.zplTemplate` }, visitor)
         walkBindingExpr(step.copies, { location: `${stepLoc}.copies` }, visitor)
         walkBindingExpr(step.printerEndpoint, { location: `${stepLoc}.printerEndpoint` }, visitor)
       } else {
+        emitStatePath(visitor, stepCtx, 'read', step.stagedRowsPath, `${stepLoc}.stagedRowsPath`)
         walkExprRecord(step.inputs, { location: `${stepLoc}.inputs` }, visitor)
         walkBindingExpr(step.message, { location: `${stepLoc}.message` }, visitor)
       }
@@ -541,21 +807,65 @@ function walkApprovals(spec: StackSpec, visitor: StackSpecVisitor): void {
   for (const [policyKey, policy] of Object.entries(spec.approvals ?? {})) {
     const polLoc = `approvals.${policyKey}`
     visitor.onApproval?.(policyKey, policy, polLoc)
+    emitStatePath(
+      visitor,
+      { location: polLoc },
+      'write',
+      policy.reasonStateKey,
+      `${polLoc}.reasonStateKey`,
+    )
     walkBindingExpr(policy.amountExpr, { location: `${polLoc}.amountExpr` }, visitor)
     walkExprRecord(policy.approveInputs, { location: `${polLoc}.approveInputs` }, visitor)
     walkExprRecord(policy.rejectInputs, { location: `${polLoc}.rejectInputs` }, visitor)
   }
 }
 
+function emitSeededSpecWrites(spec: StackSpec, visitor: StackSpecVisitor): void {
+  for (const [index, param] of (spec.urlParams ?? []).entries()) {
+    const at = `urlParams.${index}`
+    emitStatePath(visitor, { location: at }, 'write', param, at)
+  }
+  for (const key of Object.keys(spec.cafeOneParams ?? {})) {
+    const at = `cafeOneParams.${key}`
+    emitStatePath(visitor, { location: at }, 'write', key, at)
+  }
+  for (const [key, value] of Object.entries(spec.initialState)) {
+    if (Array.isArray(value) && value.length > 0) {
+      const at = `initialState.${key}`
+      emitStatePath(visitor, { location: at }, 'write', key, at)
+    }
+  }
+}
+
+function emitScriptWrites(script: StackScript, scriptKey: string, visitor: StackSpecVisitor): void {
+  const at = `scripts.${scriptKey}`
+  for (const match of script.code.matchAll(SCRIPT_SET_STATE_RE)) {
+    const targetKey = match[1]
+    if (targetKey) {
+      emitStatePath(visitor, { location: at }, 'write', targetKey, at)
+    }
+  }
+}
+
 function walkTopLevelSpecSections(spec: StackSpec, visitor: StackSpecVisitor): void {
+  emitSeededSpecWrites(spec, visitor)
   walkResources(spec, visitor)
   for (const [sigKey, signal] of Object.entries(spec.signals ?? {})) {
-    visitor.onSignal?.(sigKey, signal, `signals.${sigKey}`)
+    const loc = `signals.${sigKey}`
+    visitor.onSignal?.(sigKey, signal, loc)
+    emitStatePath(
+      visitor,
+      { location: loc },
+      'write',
+      signal.targetStateKey,
+      `${loc}.targetStateKey`,
+    )
   }
   walkTransactions(spec, visitor)
   walkApprovals(spec, visitor)
   for (const [scriptKey, script] of Object.entries(spec.scripts ?? {})) {
     visitor.onScript?.(scriptKey, script, `scripts.${scriptKey}`)
+    emitScriptWrites(script, scriptKey, visitor)
   }
   for (const [derivedKey, expr] of Object.entries(spec.derived ?? {})) {
     walkBindingExpr(expr, { location: `derived.${derivedKey}` }, visitor)
@@ -610,6 +920,7 @@ export interface CompiledCardEdge {
 export interface CompiledStackIR {
   readonly referencedRoles: readonly string[]
   readonly tagRefs: readonly CompiledTagRef[]
+  readonly stateRefs: readonly StackStateRef[]
   readonly orchestrationCalls: readonly CompiledOrchestrationCallSite[]
   readonly tables: readonly CompiledTableSite[]
   readonly cardEdges: readonly CompiledCardEdge[]
@@ -700,14 +1011,29 @@ function collectTransactionOrchestrationCalls(
   })
 }
 
+/** Collects every state read and write emitted by the exhaustive AST walker, with locations. */
+export function collectStackStateRefs(spec: StackSpec): readonly StackStateRef[] {
+  const refs: StackStateRef[] = []
+  walkStackSpec(spec, {
+    onStateRef(ref) {
+      refs.push(ref)
+    },
+  })
+  return refs
+}
+
 export function compileStackIR(spec: StackSpec): CompiledStackIR {
   const roles = new Set<string>()
   const tagRefs: CompiledTagRef[] = []
+  const stateRefs: StackStateRef[] = []
   const orchestrationCalls: CompiledOrchestrationCallSite[] = []
   const tables: CompiledTableSite[] = []
   const cardEdges: CompiledCardEdge[] = []
 
   walkStackSpec(spec, {
+    onStateRef(ref) {
+      stateRefs.push(ref)
+    },
     onBlock(block, ctx) {
       if (block.kind === 'table') {
         tables.push({
@@ -829,6 +1155,7 @@ export function compileStackIR(spec: StackSpec): CompiledStackIR {
   return {
     referencedRoles: [...roles],
     tagRefs,
+    stateRefs,
     orchestrationCalls,
     tables,
     cardEdges,
