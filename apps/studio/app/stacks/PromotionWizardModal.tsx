@@ -15,6 +15,7 @@ import {
   buildPromotionPlan,
   buildSessionExecutionEnvelope,
   DEFAULT_ENVIRONMENT_PROFILES,
+  generateEd25519SigningKeyPair,
   loadEnvironmentProfiles,
   loadJdeStackSpec,
   publishJdeStackSpec,
@@ -26,6 +27,7 @@ import {
   type PromotionPlan,
   type RolloutRingName,
   type StackDiffEntry,
+  type StackSigningConfig,
   type StackSpec,
 } from '@tamesystems/rondo-stacks'
 import {
@@ -82,7 +84,11 @@ interface WizardState {
   targetStage: EnvironmentStage
   version: string
   releaseNotes: string
-  signingSecret: string
+  signingKeyId: string
+  signingPrivateKeyHex: string
+  generatedSigningPublicKeyHex: string
+  generatedPrivateKeyVisible: boolean
+  signingNotice: string
   rolloutRing: RolloutRingName
   targetUsername: string
   targetPassword: string
@@ -235,6 +241,84 @@ async function runConnectAndFetchDiff(options: {
   }
 }
 
+function resolveSigningConfig(st: WizardState): StackSigningConfig | undefined {
+  const privateKeyHex = st.signingPrivateKeyHex.trim()
+  const keyId = st.signingKeyId.trim()
+  if (privateKeyHex === '' && keyId === '') {
+    return undefined
+  }
+  return { privateKeyHex, keyId }
+}
+
+function clearSigningPrivateKey(st: WizardState): void {
+  st.signingPrivateKeyHex = ''
+  st.generatedPrivateKeyVisible = false
+  st.signingNotice = ''
+}
+
+function resetSigningKeyMaterial(st: WizardState): void {
+  clearSigningPrivateKey(st)
+  st.generatedSigningPublicKeyHex = ''
+}
+
+function generateSigningKey(st: WizardState, render: () => void): void {
+  const pair = generateEd25519SigningKeyPair()
+  st.signingPrivateKeyHex = pair.privateKeyHex
+  st.generatedSigningPublicKeyHex = pair.publicKeyHex
+  st.generatedPrivateKeyVisible = true
+  st.signingNotice =
+    'New signing key pair generated. Copy or download the private key now; Studio keeps it in memory only and clears it after publishing.'
+  render()
+}
+
+function copySigningPrivateKey(st: WizardState, render: () => void): void {
+  const privateKeyHex = st.signingPrivateKeyHex.trim()
+  if (privateKeyHex === '') {
+    return
+  }
+  const clipboard = navigator.clipboard
+  if (clipboard === undefined) {
+    st.signingNotice = 'Clipboard is unavailable. Download the private key instead.'
+    render()
+    return
+  }
+  void clipboard
+    .writeText(privateKeyHex)
+    .then(() => {
+      st.signingNotice = 'Private key copied to clipboard. Store it securely outside the browser.'
+      render()
+    })
+    .catch(() => {
+      st.signingNotice = 'Could not copy the private key. Download it instead.'
+      render()
+    })
+}
+
+function downloadSigningPrivateKey(st: WizardState, render: () => void): void {
+  const privateKeyHex = st.signingPrivateKeyHex.trim()
+  if (privateKeyHex === '') {
+    return
+  }
+  const keyId = st.signingKeyId.trim()
+  const text = [
+    'Rondo Ed25519 Stack signing key',
+    `keyId: ${keyId}`,
+    `publicKeyHex: ${st.generatedSigningPublicKeyHex}`,
+    `privateKeyHex: ${privateKeyHex}`,
+    '',
+  ].join('\n')
+  const url = URL.createObjectURL(new Blob([text], { type: 'text/plain' }))
+  const link = document.createElement('a')
+  link.href = url
+  link.download = 'rondo-ed25519-signing-key.txt'
+  document.body.append(link)
+  link.click()
+  link.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1_000)
+  st.signingNotice = 'Signing key downloaded. Store the file securely outside the browser.'
+  render()
+}
+
 async function runEvaluatePlan(
   st: WizardState,
   spec: StackSpec,
@@ -254,7 +338,7 @@ async function runEvaluatePlan(
       version: st.version,
       releaseNotes: st.releaseNotes,
       signedBy: activeE1.user.userId,
-      signingSecret: st.signingSecret,
+      signing: resolveSigningConfig(st),
       rolloutPolicy: {
         ring: st.rolloutRing,
         percentage: RING_PERCENTAGES[st.rolloutRing],
@@ -302,9 +386,11 @@ function buildPromotionSuccessStatus(
   }
 }
 
-function buildPublishSignOption(st: WizardState) {
-  const secret = st.signingSecret.trim()
-  return secret ? { signing: { secret, keyId: `${st.targetStage.toLowerCase()}-key` } } : {}
+function buildPublishSignOption(st: WizardState): {
+  readonly signing?: StackSigningConfig | undefined
+} {
+  const signing = resolveSigningConfig(st)
+  return signing !== undefined ? { signing } : {}
 }
 
 async function runPromotePublish(
@@ -357,6 +443,7 @@ async function runPromotePublish(
     }
   } finally {
     if (st.opGen === opGen) {
+      clearSigningPrivateKey(st)
       st.busy = false
       render()
     }
@@ -627,7 +714,7 @@ function renderPlanSummary(plan: PromotionPlan, previousNote: string | undefined
         </ul>
       ) : null}
       <div mix={[muted, metaLine]}>
-        {`Risk: ${plan.diff.highestRisk.toUpperCase()} · Changes: ${plan.diff.entries.length} · Mutations: ${plan.manifest.writeOrchestrations.length} · Rollout: ${plan.rolloutPolicy.ring} (${plan.rolloutPolicy.percentage}%) · Signed: ${plan.signedEnvelope ? 'Yes (HMAC-SHA256)' : 'No'}`}
+        {`Risk: ${plan.diff.highestRisk.toUpperCase()} · Changes: ${plan.diff.entries.length} · Mutations: ${plan.manifest.writeOrchestrations.length} · Rollout: ${plan.rolloutPolicy.ring} (${plan.rolloutPolicy.percentage}%) · Signed: ${plan.signedEnvelope ? `Yes (Ed25519, key ${plan.signedEnvelope.keyId})` : 'No'}`}
       </div>
       {plan.diff.entries.length > 0 ? (
         <ul mix={diffList}>
@@ -755,6 +842,116 @@ function renderTargetConnectionBox(options: {
   )
 }
 
+function renderSigningKeyPanel(st: WizardState, onRender: () => void): RemixNode {
+  if (st.generatedSigningPublicKeyHex === '' && !st.generatedPrivateKeyVisible) {
+    return null
+  }
+  const keyIdLabel = st.signingKeyId.trim() || '(enter a signing key ID)'
+  return (
+    <div mix={[card, signingKeyBox]}>
+      {st.generatedPrivateKeyVisible ? (
+        <>
+          <Banner
+            tone="warning"
+            headline="Save this private key now"
+            guidance="Studio keeps this private key in memory only, never saves it, and clears it after publishing."
+          />
+          <TextField
+            id="promo-generated-private-key"
+            label="Ed25519 private key (copy or download now)"
+            value={st.signingPrivateKeyHex}
+            readOnly
+            hint="This private key is hidden when you close the dialog or publish, and is never stored by Studio."
+          />
+          <div mix={signingKeyActions}>
+            <Button
+              size="sm"
+              variant="secondary"
+              onPress={() => copySigningPrivateKey(st, onRender)}
+            >
+              Copy private key
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              onPress={() => downloadSigningPrivateKey(st, onRender)}
+            >
+              Download private key
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              onPress={() => {
+                st.generatedPrivateKeyVisible = false
+                st.signingNotice =
+                  'Private key hidden. It remains in memory only until you publish or close this dialog.'
+                onRender()
+              }}
+            >
+              Hide private key
+            </Button>
+          </div>
+        </>
+      ) : null}
+      <div mix={signingPublicKeyRow}>
+        <span>{`Key ID: ${keyIdLabel}`}</span>
+        <span id="promo-signing-public-key">{`Public key (configure on players): ${st.generatedSigningPublicKeyHex}`}</span>
+      </div>
+      {st.signingNotice ? <div mix={[muted, metaLine]}>{st.signingNotice}</div> : null}
+    </div>
+  )
+}
+
+function renderSigningFields(
+  st: WizardState,
+  profile: EnvironmentProfile,
+  onRender: () => void,
+): RemixNode {
+  const required = profile.requireSignature
+  return (
+    <div mix={fieldGrid}>
+      <TextField
+        id="promo-signing-key-id"
+        label={required ? 'Signing Key ID (Required for production)' : 'Signing Key ID (Optional)'}
+        hint="Key ID configured on players for this Ed25519 public key."
+        value={st.signingKeyId}
+        onChange={(value) => {
+          st.signingKeyId = value
+          onRender()
+        }}
+      />
+      <TextField
+        id="promo-signing-private-key"
+        type="password"
+        label={
+          required
+            ? 'Ed25519 Signing Private Key (Required for production)'
+            : 'Ed25519 Signing Private Key (Optional)'
+        }
+        hint="64-character hex seed. Kept in memory only and cleared after publishing."
+        value={st.signingPrivateKeyHex}
+        onChange={(value) => {
+          st.signingPrivateKeyHex = value
+          st.generatedPrivateKeyVisible = false
+          st.generatedSigningPublicKeyHex = ''
+          onRender()
+        }}
+      />
+      <div mix={advancedRow}>
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={st.busy}
+          onPress={() => generateSigningKey(st, onRender)}
+        >
+          Generate signing key pair
+        </Button>
+      </div>
+      {renderSigningKeyPanel(st, onRender)}
+    </div>
+  )
+}
+
 function renderPromotionFields(
   st: WizardState,
   spec: StackSpec,
@@ -814,17 +1011,7 @@ function renderPromotionFields(
         />
       ) : null}
       {profile.requireSignature ? (
-        <TextField
-          id="promo-signing-secret"
-          type="password"
-          label="HMAC-SHA256 Signing Secret (Required for Production)"
-          hint="Enter your team signing key for production releases."
-          value={st.signingSecret}
-          onChange={(value) => {
-            st.signingSecret = value
-            onRender()
-          }}
-        />
+        renderSigningFields(st, profile, onRender)
       ) : (
         <div mix={advancedRow}>
           <Button
@@ -840,17 +1027,7 @@ function renderPromotionFields(
           </Button>
           {st.advancedOpen ? (
             <div mix={advancedBox}>
-              <TextField
-                id="promo-signing-secret"
-                type="password"
-                label="HMAC-SHA256 Signing Secret (Optional)"
-                hint="Optional team signing key."
-                value={st.signingSecret}
-                onChange={(value) => {
-                  st.signingSecret = value
-                  onRender()
-                }}
-              />
+              {renderSigningFields(st, profile, onRender)}
               <div mix={rollbackRow}>
                 <span mix={[muted, metaLine]}>
                   Need to revert {profile.jdeEnvironment} to the previous published version?
@@ -987,7 +1164,11 @@ export function PromotionWizardModal(handle: Handle<PromotionWizardModalProps>) 
     targetStage: 'PY',
     version: '1.0.0',
     releaseNotes: '',
-    signingSecret: '',
+    signingKeyId: '',
+    signingPrivateKeyHex: '',
+    generatedSigningPublicKeyHex: '',
+    generatedPrivateKeyVisible: false,
+    signingNotice: '',
     rolloutRing: 'pilot',
     targetUsername: '',
     targetPassword: '',
@@ -1011,6 +1192,8 @@ export function PromotionWizardModal(handle: Handle<PromotionWizardModalProps>) 
   const render = () => requestRender(handle)
   const handleClose = () => {
     st.gitToken = ''
+    st.targetPassword = ''
+    resetSigningKeyMaterial(st)
     void disconnectTargetConnection(st)
     handle.props.onClose()
   }
@@ -1143,6 +1326,23 @@ const rollbackRow = css({
   gap: '8px',
   paddingTop: '6px',
   borderTop: `1px solid ${color.border}`,
+})
+const signingKeyBox = css({
+  display: 'grid',
+  gap: '8px',
+  padding: '10px 12px',
+})
+const signingKeyActions = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  gap: '6px',
+  alignItems: 'center',
+})
+const signingPublicKeyRow = css({
+  display: 'grid',
+  gap: '4px',
+  fontSize: typeScale.xs,
+  overflowWrap: 'anywhere',
 })
 const rollbackConfirmBox = css({
   padding: '10px 12px',

@@ -23,7 +23,7 @@ Returns published Stacks authorized for a given JDE role from `F55STACKS`.
 ---
 
 ## 3. `E1STACKS_ORCH_GETSPEC` (Read-Only)
-Loads the validated `StackSpec` JSON (or `e1-signed-stack-v1` signed envelope) from `GT55STACKS`.
+Loads the validated `StackSpec` JSON (or `e1-signed-stack-v2` signed envelope) from `GT55STACKS`.
 
 - **Input**: `NAME` (String) — Media Object key (`F55STACKS_OBNM`)
 - **Step**: Attachment / Media Object Request (`Get Text`) on `GT55STACKS` with key `NAME`.

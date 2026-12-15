@@ -9,10 +9,14 @@ import {
   type OmwTransferManifest,
 } from './omw-manifest.ts'
 import type { StackSpec } from './spec.ts'
-import { signStackSpecEnvelope, type SignedStackEnvelope } from './spec-signing.ts'
+import {
+  signStackSpecEd25519,
+  type SignedStackEnvelopeV2,
+  type StackSigningConfig,
+} from './spec-signing.ts'
 
 // Multi-environment JD Edwards promotion lifecycle (DV -> PY -> PD) combining
-// preflight linting, semantic diffs, OMW CNC runbooks, HMAC-SHA256 spec signing, and canary rings.
+// preflight linting, semantic diffs, OMW CNC runbooks, Ed25519 spec signing, and canary rings.
 
 export type EnvironmentStage = 'DV' | 'PY' | 'PD'
 
@@ -144,8 +148,7 @@ export interface BuildPromotionPlanOptions {
   readonly version: string
   readonly releaseNotes: string
   readonly signedBy?: string | undefined
-  readonly signingSecret?: string | undefined
-  readonly keyId?: string | undefined
+  readonly signing?: StackSigningConfig | undefined
   readonly rolloutPolicy?: CanaryRolloutPolicy | undefined
   readonly now?: Date | undefined
 }
@@ -160,32 +163,37 @@ export interface PromotionPlan {
   readonly diff: StackDiffSummary
   readonly manifest: OmwTransferManifest
   readonly runbookMarkdown: string
-  readonly signedEnvelope?: SignedStackEnvelope | undefined
+  readonly signedEnvelope?: SignedStackEnvelopeV2 | undefined
   readonly rolloutPolicy: CanaryRolloutPolicy
 }
 
-async function resolvePromotionSignature(
+function resolvePromotionSignature(
   options: BuildPromotionPlanOptions,
   now: Date,
   blockers: string[],
-): Promise<SignedStackEnvelope | undefined> {
-  const secret = options.signingSecret?.trim() ?? ''
-  if (secret !== '') {
-    return signStackSpecEnvelope(options.spec, {
-      secret,
-      keyId: options.keyId?.trim() || `${options.targetProfile.id.toLowerCase()}-key`,
-      version: options.version.trim() || '1.0.0',
-      releaseNotes: options.releaseNotes.trim() || undefined,
-      environment: options.targetProfile.jdeEnvironment,
-      signedAt: now.toISOString(),
-    })
+): SignedStackEnvelopeV2 | undefined {
+  const privateKeyHex = options.signing?.privateKeyHex.trim() ?? ''
+  const keyId = options.signing?.keyId.trim() ?? ''
+  if (privateKeyHex === '' && keyId === '') {
+    if (options.targetProfile.requireSignature) {
+      blockers.push(
+        `${options.targetProfile.label} (${options.targetProfile.jdeEnvironment}) requires an Ed25519 signing private key and key ID before publishing.`,
+      )
+    }
+    return undefined
   }
-  if (options.targetProfile.requireSignature) {
-    blockers.push(
-      `${options.targetProfile.label} (${options.targetProfile.jdeEnvironment}) requires a cryptographic signing secret before publishing.`,
-    )
+  if (privateKeyHex === '' || keyId === '') {
+    blockers.push('Ed25519 signing requires both a private key (64-character hex) and a key ID.')
+    return undefined
   }
-  return undefined
+  return signStackSpecEd25519(options.spec, {
+    privateKeyHex,
+    keyId,
+    version: options.version.trim() || '1.0.0',
+    releaseNotes: options.releaseNotes.trim() || undefined,
+    environment: options.targetProfile.jdeEnvironment,
+    signedAt: now.toISOString(),
+  })
 }
 
 function defaultRolloutPolicy(profile: EnvironmentProfile): CanaryRolloutPolicy {
@@ -198,7 +206,7 @@ function defaultRolloutPolicy(profile: EnvironmentProfile): CanaryRolloutPolicy 
 
 /**
  * Builds a complete, auditable promotion plan for advancing a Stack to DV, PY, or PD.
- * Enforces zero preflight lint errors and requires cryptographic HMAC-SHA256 signing when
+ * Enforces zero preflight lint errors and requires Ed25519 signing when
  * `targetProfile.requireSignature` is true (default for Production `PD`).
  */
 export async function buildPromotionPlan(
@@ -217,7 +225,7 @@ export async function buildPromotionPlan(
   if (options.version.trim() === '') {
     blockers.push('Enter a release version (for example 1.2.0) before promoting.')
   }
-  const signedEnvelope = await resolvePromotionSignature(options, now, blockers)
+  const signedEnvelope = resolvePromotionSignature(options, now, blockers)
   const rolloutPolicy = options.rolloutPolicy ?? defaultRolloutPolicy(options.targetProfile)
 
   return {

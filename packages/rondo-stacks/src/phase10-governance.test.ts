@@ -17,7 +17,8 @@ import { runJdeSetupHealthCheck } from './jde-health.ts'
 import { SAMPLE_STACKS } from './samples.ts'
 import {
   canonicalizeStackSpec,
-  signStackSpecEnvelope,
+  generateEd25519SigningKeyPair,
+  signStackSpecEd25519,
   verifySignedStackEnvelope,
 } from './spec-signing.ts'
 
@@ -30,22 +31,25 @@ function fakeDiscovered(name: string) {
 describe('Phase 10 cryptographic spec signing, versioned publishing, rollback & JDE health check', () => {
   it('signs and verifies StackSpec envelopes and rejects tampering or unsigned PD payloads', async () => {
     const spec = SAMPLE_SPEC
-    const envelope = await signStackSpecEnvelope(spec, {
-      secret: 'pd-signing-key-01',
+    const keys = generateEd25519SigningKeyPair()
+    const envelope = signStackSpecEd25519(spec, {
+      privateKeyHex: keys.privateKeyHex,
       keyId: 'jde-pd-2026',
       version: '1.2.0',
       environment: 'JPD920',
       releaseNotes: 'Added barcode scan rules',
     })
 
-    expect(envelope.format).toBe('e1-signed-stack-v1')
-    expect(envelope.algorithm).toBe('HMAC-SHA256')
+    expect(envelope.format).toBe('e1-signed-stack-v2')
+    expect(envelope.algorithm).toBe('Ed25519')
     expect(canonicalizeStackSpec(spec)).toBe(canonicalizeStackSpec({ ...spec }))
 
-    const valid = await verifySignedStackEnvelope(envelope, {
-      secret: 'pd-signing-key-01',
+    const verifyOptions = {
+      publicKeys: { 'jde-pd-2026': keys.publicKeyHex },
+      environment: 'JPD920',
       requireSignature: true,
-    })
+    }
+    const valid = await verifySignedStackEnvelope(envelope, verifyOptions)
     expect(valid.ok).toBe(true)
     if (valid.ok) {
       expect(valid.signed).toBe(true)
@@ -53,15 +57,12 @@ describe('Phase 10 cryptographic spec signing, versioned publishing, rollback & 
       expect(valid.keyId).toBe('jde-pd-2026')
     }
 
-    // Tampering with title invalidates HMAC signature.
+    // Tampering with title invalidates the Ed25519 signature.
     const tampered = {
       ...envelope,
       spec: { ...spec, meta: { ...spec.meta, title: 'Tampered App' } },
     }
-    const tamperedResult = await verifySignedStackEnvelope(tampered, {
-      secret: 'pd-signing-key-01',
-      requireSignature: true,
-    })
+    const tamperedResult = await verifySignedStackEnvelope(tampered, verifyOptions)
     expect(tamperedResult.ok).toBe(false)
 
     // Unsigned raw StackSpec is accepted when optional, rejected when enforced.
@@ -91,13 +92,15 @@ describe('Phase 10 cryptographic spec signing, versioned publishing, rollback & 
       return {}
     })
 
+    const keys = generateEd25519SigningKeyPair()
+    const wrongKeys = generateEd25519SigningKeyPair()
     const pub = await publishJdeStackSpec(fake.client, SAMPLE_SPEC, {
       category: 'Warehouse',
       role: 'WH_OP',
       version: '2.1.0',
       environment: 'JPD920',
       notes: 'Verified in PY',
-      signing: { secret: 'corp-hmac-secret', keyId: 'key-2026' },
+      signing: { privateKeyHex: keys.privateKeyHex, keyId: 'key-2026' },
     })
     expect(pub.status).toBe('success')
     expect(publishedVersion).toBe('2.1.0')
@@ -106,16 +109,21 @@ describe('Phase 10 cryptographic spec signing, versioned publishing, rollback & 
       fake.client,
       SAMPLE_SPEC.meta.id,
       DEFAULT_STACK_CATALOG_CONFIG,
-      { secret: 'corp-hmac-secret', requireSignature: true },
+      {
+        publicKeys: { 'key-2026': keys.publicKeyHex },
+        environment: 'JPD920',
+        requireSignature: true,
+      },
     )
     expect(loaded.meta.id).toBe(SAMPLE_SPEC.meta.id)
 
     await expect(
       loadJdeStackSpec(fake.client, SAMPLE_SPEC.meta.id, DEFAULT_STACK_CATALOG_CONFIG, {
-        secret: 'wrong-secret',
+        publicKeys: { 'key-2026': wrongKeys.publicKeyHex },
+        environment: 'JPD920',
         requireSignature: true,
       }),
-    ).rejects.toThrow(/Signature verification failed/i)
+    ).rejects.toThrow(/signature verification failed/i)
 
     const rb = await rollbackJdeStackVersion(fake.client, {
       stackId: SAMPLE_SPEC.meta.id,

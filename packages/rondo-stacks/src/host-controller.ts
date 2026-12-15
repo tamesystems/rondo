@@ -136,15 +136,10 @@ export function stackHostPhaseOf(snapshot: StackHostFsmSnapshot): StackHostPhase
   return snapshot.value as StackHostPhase
 }
 
-function hasPinnedPublicKeys(options: VerifyStackEnvelopeOptions | undefined): boolean {
-  return options?.publicKeys !== undefined && Object.keys(options.publicKeys).length > 0
-}
-
 /**
  * Resolves the effective envelope verification policy for a host runtime.
- * In Production JDE environments (`PD*`, `JPD*`, `PROD`, `PRODUCTION`), legacy HMAC-SHA256
- * envelopes are always rejected (`allowLegacyHmac: false`) and Ed25519 signature verification
- * is enforced whenever pinned `publicKeys` are configured.
+ * In Production JDE environments (`PD*`, `JPD*`, `PROD`, `PRODUCTION`), Ed25519 signature
+ * verification is always required; DV/PY honor `options.requireSignature` (default optional).
  */
 export function resolveHostTrustPolicy(
   environment: string | undefined,
@@ -152,13 +147,10 @@ export function resolveHostTrustPolicy(
 ): VerifyStackEnvelopeOptions {
   const cleanEnv = (options?.environment ?? environment)?.trim() ?? ''
   const isProd = isProductionJdeEnvironment(cleanEnv)
-  const requireSig =
-    options?.requireSignature ?? (isProd && hasPinnedPublicKeys(options) ? true : undefined)
   return {
     ...options,
     ...(cleanEnv !== '' ? { environment: cleanEnv } : {}),
-    allowLegacyHmac: isProd ? false : options?.allowLegacyHmac,
-    requireSignature: requireSig,
+    requireSignature: isProd ? true : options?.requireSignature,
   }
 }
 

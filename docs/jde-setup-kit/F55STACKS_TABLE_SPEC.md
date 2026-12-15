@@ -37,5 +37,5 @@ Primary Key: `KY` (Stack ID) + `ROLE` (Authorized JDE Role)
 | --- | --- | --- |
 | 1 | `OBNM` | Media Object key (`<STACK_ID>` or versioned `<STACK_ID>_v<VERSION>`) |
 
-- Stores the validated `StackSpec` JSON (or `e1-signed-stack-v1` signed envelope) as a plain-text Media Object in `F00165` (`GT55STACKS`).
+- Stores the validated `StackSpec` JSON (or `e1-signed-stack-v2` signed envelope) as a plain-text Media Object in `F00165` (`GT55STACKS`).
 - Recommended max size: `<= 500 KB` per Stack definition (typical warehouse handheld Stack is 6–20 KB).

@@ -39,6 +39,7 @@ This kit provides CNC administrators and Orchestrator Studio developers with eve
 
 1. **Semantic Diff & OMW Manifest**: Before promoting a Stack from `JDV920` → `JPY920` → `JPD920`, open **Publish to E1 Player** to inspect the automated semantic diff (highlighting any new/changed mutations) and download the CNC runbook.
 2. **Versioned Releases & Rollback**: Publish with semantic versions (`1.0.0`, `1.1.0`, `1.1.1`). Keep prior `GT55STACKS` Media Object keys archived (`<STACK_ID>_v<VERSION>`) so `E1STACKS_ORCH_ROLLBACK` can switch the active pointer back immediately without rebuilding an APK or Classic Page zip.
-3. **Optional HMAC-SHA256 Spec Signing (`e1-signed-stack-v1`)**:
-   - Configure a shared signing secret + `keyId` during PD publish (`publishJdeStackSpec(..., { signing })`).
-   - Enable `requireSignature: true` on production Players (`loadJdeStackSpec(..., { verifySecret, requireSignature: true })`) so tampered or unsigned `F00165` payloads are refused at load time.
+3. **Ed25519 Spec Signing (`e1-signed-stack-v2`)**:
+   - Generate an Ed25519 key pair in Studio or with `generateEd25519SigningKeyPair()`, store the 64-character hex private key outside the browser, and configure the matching public key plus key ID on production Players (`loadJdeStackSpec(..., { publicKeys: { [keyId]: publicKeyHex }, environment: 'JPD920', requireSignature: true })` or via `verifyOptions` on the host controller).
+   - Production environments (`PD*`, `JPD*`, `PROD`, `PRODUCTION`) always require a valid signature; unknown key IDs, tampered payloads, and unsigned specs are refused. DV/PY may leave `requireSignature` unset to allow unsigned specs.
+   - Publish with `publishJdeStackSpec(..., { signing: { privateKeyHex, keyId } })`. Studio keeps the private key in component memory only, never saves it, and clears it after publishing.

@@ -17,7 +17,11 @@ import {
   readOfflineQueueAsync,
 } from './offline-queue.ts'
 import { parseStackSpec, type StackSpec } from './spec.ts'
-import { signStackSpecEnvelope, verifySignedStackEnvelope } from './spec-signing.ts'
+import {
+  generateEd25519SigningKeyPair,
+  signStackSpecEd25519,
+  verifySignedStackEnvelope,
+} from './spec-signing.ts'
 import { parseStackPatch } from './stack-patch.ts'
 import { StackSession } from './stack-session.ts'
 import { invokeMutation, invokeQuery } from './invoke-binding.ts'
@@ -530,29 +534,30 @@ describe('Wave A P0 safety & integrity invariants', () => {
     ).toBe(false)
   })
 
-  it('A.8: verifySignedStackEnvelope never reports signed: true when no secret verified the signature', async () => {
+  it('A.8: verifySignedStackEnvelope never reports signed: true when no pinned public key verified the signature', async () => {
     const spec = makeBaseSpec()
-    const envelope = await signStackSpecEnvelope(spec, {
-      secret: 'test-signing-secret',
+    const keys = generateEd25519SigningKeyPair()
+    const envelope = signStackSpecEd25519(spec, {
+      privateKeyHex: keys.privateKeyHex,
       version: '1.0.0',
       environment: 'JPD920',
       keyId: 'k1',
     })
 
-    // Without a secret and requireSignature unset, envelope is unwrapped but MUST report signed: false.
+    // Without pinned public keys and requireSignature unset, envelope is unwrapped but MUST report signed: false.
     const unverified = await verifySignedStackEnvelope(envelope)
     expect(unverified.ok).toBe(true)
     if (unverified.ok) {
       expect(unverified.signed).toBe(false)
     }
 
-    // With requireSignature: true and no secret, verification MUST fail closed.
+    // With requireSignature: true and no pinned keys, verification MUST fail closed.
     const enforced = await verifySignedStackEnvelope(envelope, { requireSignature: true })
     expect(enforced.ok).toBe(false)
 
-    // With the matching secret, verification succeeds and reports signed: true.
+    // With the matching public key, verification succeeds and reports signed: true.
     const verified = await verifySignedStackEnvelope(envelope, {
-      secret: 'test-signing-secret',
+      publicKeys: { k1: keys.publicKeyHex },
       requireSignature: true,
     })
     expect(verified.ok).toBe(true)

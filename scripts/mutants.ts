@@ -583,12 +583,6 @@ export const MUTANTS: Mutant[] = [
       '  if (card.onEnter !== undefined && !Array.isArray(card.onEnter)) {\n    errors.push(`${path}.onEnter must be an array.`)\n  }',
   },
   {
-    name: 'waveA: verifySignedStackEnvelope marks unverified envelope as signed',
-    file: 'packages/rondo-stacks/src/spec-signing.ts',
-    find: '    signed: verifiedSignature,',
-    replace: '    signed: true,',
-  },
-  {
     name: 'waveB: dispatchPreparedMutation swallows OutcomeUnknownError as failure',
     file: 'packages/rondo-stacks/src/prepared-dispatch.ts',
     find: '      isRejectedError: isThrownNotSentRejection,',
@@ -613,12 +607,6 @@ export const MUTANTS: Mutant[] = [
     replace: '  if (false) {',
   },
   {
-    name: 'waveB: Production environment accepts legacy HMAC v1 envelope',
-    file: 'packages/rondo-stacks/src/spec-signing.ts',
-    find: '    !isProductionJdeEnvironment(options.environment) &&',
-    replace: '    true &&',
-  },
-  {
     name: 'waveC: session FSM accepts START_WORK while reconciling',
     file: 'packages/rondo-stacks/src/session-fsm.ts',
     find: "  reconciling: new Set(['ACK_RECONCILE', 'CHANGE_CONTEXT', 'RESET']),",
@@ -638,10 +626,10 @@ export const MUTANTS: Mutant[] = [
     replace: '    onSuccess: [],',
   },
   {
-    name: 'waveF: resolveHostTrustPolicy permits legacy HMAC in Production PD',
+    name: 'waveF: resolveHostTrustPolicy omits signature enforcement in Production PD',
     file: 'packages/rondo-stacks/src/host-controller.ts',
-    find: '    allowLegacyHmac: isProd ? false : options?.allowLegacyHmac,',
-    replace: '    allowLegacyHmac: true,',
+    find: '    requireSignature: isProd ? true : options?.requireSignature,',
+    replace: '    requireSignature: isProd ? false : options?.requireSignature,',
   },
   {
     name: 'waveF: nativePerspectiveOnly skips unsupported feature fail-closed guard',

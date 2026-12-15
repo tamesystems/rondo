@@ -37,12 +37,14 @@ describe('Phase 15 — PromotionWizardModal (DV → PY → PD)', () => {
     }
   })
 
-  it('blocks unsigned Production promotions, signs with HMAC-SHA256, publishes to Mode A, and exports Git JSON', async () => {
+  it('blocks unsigned Production promotions, signs with Ed25519, publishes to Mode A, and exports Git JSON', async () => {
     const container = document.createElement('div')
     document.body.appendChild(container)
     containers.push(container)
 
-    const invoke = vi.fn(async () => ({ jde__status: 'SUCCESS' }))
+    const invoke = vi.fn(async (_orchestration: string, _payload: unknown) => ({
+      jde__status: 'SUCCESS',
+    }))
     const e1: EnterpriseOne = {
       user: { userId: 'CNC_ADMIN', environment: 'JPD920' },
       client: { invoke },
@@ -64,19 +66,29 @@ describe('Phase 15 — PromotionWizardModal (DV → PY → PD)', () => {
     clickButton(container, 'PD (JPD920)')
     root.flush()
 
-    // Evaluate without signing secret -> blocked
+    // Evaluate without signing key -> blocked
     clickButton(container, 'Evaluate Plan')
     await vi.waitFor(() => {
       root.flush()
       expect(container.textContent).toContain('Blocked')
-      expect(container.textContent).toContain('cryptographic signing secret')
+      expect(container.textContent).toContain('Ed25519 signing private key')
     })
 
-    // Supply signing secret and Promote to PD
-    const secretInput = container.querySelector('#promo-signing-secret') as HTMLInputElement
-    secretInput.value = 'pd-team-secret'
-    secretInput.dispatchEvent(new Event('input', { bubbles: true }))
+    // Generate a signing key pair, set its key ID, and Promote to PD
+    const keyIdInput = container.querySelector('#promo-signing-key-id') as HTMLInputElement
+    keyIdInput.value = 'pd-key-2026'
+    keyIdInput.dispatchEvent(new Event('input', { bubbles: true }))
     root.flush()
+    clickButton(container, 'Generate signing key pair')
+    root.flush()
+    const generatedPrivateKey = (
+      container.querySelector('#promo-generated-private-key') as HTMLInputElement
+    ).value
+    expect(generatedPrivateKey).toMatch(/^[0-9a-f]{64}$/)
+    expect(container.textContent).toContain('Save this private key now')
+    expect(container.textContent).toContain('Key ID: pd-key-2026')
+    const publicKeyText = container.querySelector('#promo-signing-public-key')?.textContent ?? ''
+    expect(publicKeyText).toMatch(/[0-9a-f]{64}$/)
 
     clickButton(container, 'Promote to PD')
     await vi.waitFor(() => {
@@ -85,6 +97,13 @@ describe('Phase 15 — PromotionWizardModal (DV → PY → PD)', () => {
       expect(container.textContent).toContain('Promoted Warehouse Transfer v1.0.0')
     })
     expect(invoke).toHaveBeenCalled()
+    const publishedPayload = JSON.stringify(invoke.mock.calls[0]?.[1] ?? {})
+    expect(publishedPayload).toContain('e1-signed-stack-v2')
+    expect(publishedPayload).not.toContain(generatedPrivateKey)
+    expect(container.querySelector('#promo-generated-private-key')).toBeNull()
+    expect((container.querySelector('#promo-signing-private-key') as HTMLInputElement).value).toBe(
+      '',
+    )
 
     // Copy canonical Git JSON bundle
     clickButton(container, 'Copy Git JSON')

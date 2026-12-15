@@ -31,7 +31,7 @@ import {
 import { effectScopeKey } from './scope-key.ts'
 import { type StackSpec } from './spec.ts'
 import {
-  signStackSpecEnvelope,
+  signStackSpecEd25519,
   verifySignedStackEnvelope,
   type StackSigningConfig,
   type VerifyStackEnvelopeOptions,
@@ -592,7 +592,7 @@ export async function publishJdeStackSpec(
   }
   const version = options.version?.trim() || '1.0.0'
   const payloadObj = options.signing
-    ? await signStackSpecEnvelope(spec, {
+    ? signStackSpecEd25519(spec, {
         ...options.signing,
         version,
         releaseNotes: options.notes,

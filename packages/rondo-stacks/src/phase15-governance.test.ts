@@ -21,6 +21,7 @@ import {
 } from './promotion.ts'
 import { applyGeneratedCardToSpec, generateCardFromOrchestration } from './schema-card-generator.ts'
 import type { StackSpec } from './spec.ts'
+import { generateEd25519SigningKeyPair } from './spec-signing.ts'
 
 const DISCOVERED_TRANSFER: DiscoveredOrchestration = {
   name: 'ORCH_INVENTORY_TRANSFER',
@@ -201,19 +202,22 @@ describe('Phase 15 — Schema card generator, Git sync, DV→PY→PD promotion &
       releaseNotes: 'Initial PD release',
     })
     expect(blocked.ready).toBe(false)
-    expect(blocked.blockers.some((b) => b.includes('signing secret'))).toBe(true)
+    expect(blocked.blockers.some((b) => b.includes('Ed25519 signing private key'))).toBe(true)
 
-    // Signed PD plan succeeds and produces an HMAC-SHA256 envelope + canary default ring
+    // Signed PD plan succeeds and produces an Ed25519 envelope + canary default ring
+    const keys = generateEd25519SigningKeyPair()
     const ready = await buildPromotionPlan({
       spec,
       targetProfile: pdProfile,
       version: '1.0.0',
       releaseNotes: 'Initial PD release',
       signedBy: 'CNC_ADMIN',
-      signingSecret: 'super-secret-pd-key',
+      signing: { privateKeyHex: keys.privateKeyHex, keyId: 'pd-key-2026' },
     })
     expect(ready.ready).toBe(true)
-    expect(ready.signedEnvelope?.format).toBe('e1-signed-stack-v1')
+    expect(ready.signedEnvelope?.format).toBe('e1-signed-stack-v2')
+    expect(ready.signedEnvelope?.algorithm).toBe('Ed25519')
+    expect(ready.signedEnvelope?.keyId).toBe('pd-key-2026')
     expect(ready.rolloutPolicy.ring).toBe('canary')
     expect(ready.rolloutPolicy.percentage).toBe(10)
   })

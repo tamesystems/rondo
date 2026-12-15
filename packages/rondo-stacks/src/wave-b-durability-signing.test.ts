@@ -13,7 +13,6 @@ import {
   generateEd25519SigningKeyPair,
   SIGNED_STACK_FORMAT_V2,
   signStackSpecEd25519,
-  signStackSpecEnvelope,
   verifySignedStackEnvelope,
 } from './spec-signing.ts'
 import { StackSession } from './stack-session.ts'
@@ -269,7 +268,7 @@ describe('Wave B: unified fail-closed writes, host JournalStore fallback & Ed255
     expect(result.message).toMatch(/Blocked mutation "ORCH_MUTATE_B"/i)
   })
 
-  it('B.3: Ed25519 asymmetric signing verifies pinned keys, supports key rotation, rejects tampering & rejects legacy HMAC in PD', async () => {
+  it('B.3: Ed25519 asymmetric signing verifies pinned keys, supports key rotation, and rejects tampering or environment mismatch', async () => {
     const spec = SAMPLE_STACKS[0]!
     const key2026 = generateEd25519SigningKeyPair()
     const key2027 = generateEd25519SigningKeyPair()
@@ -322,28 +321,22 @@ describe('Wave B: unified fail-closed writes, host JournalStore fallback & Ed255
     })
     expect(unknownKeyRes.ok).toBe(false)
 
-    // Without pinned keys and without requireSignature, v2 envelope never falsely reports signed: true
+    // Without pinned keys and without requireSignature, the envelope never falsely reports signed: true
     const unverifiedRes = await verifySignedStackEnvelope(envelopeV2)
     expect(unverifiedRes.ok).toBe(true)
     if (unverifiedRes.ok) {
       expect(unverifiedRes.signed).toBe(false)
     }
 
-    // Legacy v1 HMAC envelope is rejected in Production (JPD920) even with matching secret
-    const legacyV1 = await signStackSpecEnvelope(spec, {
-      secret: 'legacy-shared-secret',
-      keyId: 'legacy-2025',
-      version: '1.0.0',
-      environment: 'JDV920',
-    })
-    const rejectedInPd = await verifySignedStackEnvelope(legacyV1, {
-      secret: 'legacy-shared-secret',
-      environment: 'JPD920',
+    // A valid signature bound to JPD920 is refused when loaded for JPY920
+    const wrongEnvRes = await verifySignedStackEnvelope(envelopeV2, {
+      publicKeys: pinnedKeys,
       requireSignature: true,
+      environment: 'JPY920',
     })
-    expect(rejectedInPd.ok).toBe(false)
-    if (!rejectedInPd.ok) {
-      expect(rejectedInPd.error).toMatch(/Ed25519/i)
+    expect(wrongEnvRes.ok).toBe(false)
+    if (!wrongEnvRes.ok) {
+      expect(wrongEnvRes.error).toMatch(/does not match expected environment/i)
     }
   })
 })
