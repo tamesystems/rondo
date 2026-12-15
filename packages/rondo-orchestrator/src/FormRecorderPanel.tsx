@@ -57,7 +57,7 @@ function renderRecordedTape(options: {
       {session.actions.map((act, idx) => (
         <div
           key={act.id}
-          data-drag-key={act.id}
+          data-drag-id={act.id}
           mix={[tapeRow, ...(draggingActionId === act.id ? [tapeRowDragging] : [])]}
         >
           <div mix={chipRow}>
@@ -69,7 +69,7 @@ function renderRecordedTape(options: {
                 mix={[
                   dragGripBtn,
                   on('pointerdown', (ev) => {
-                    const row = ev.currentTarget.closest<HTMLElement>('[data-drag-key]')
+                    const row = ev.currentTarget.closest<HTMLElement>('[data-drag-id]')
                     if (row && onStartDrag) {
                       onStartDrag(act.id, ev, row)
                     }
@@ -306,6 +306,7 @@ function beginRecorderActionDrag(
   actionId: string,
   event: PointerEvent,
   sourceEl: HTMLElement,
+  ownerSignal: AbortSignal,
   onRender: () => void,
 ): void {
   const hostEl = local.tapeHostEl
@@ -322,6 +323,7 @@ function beginRecorderActionDrag(
     hostEl,
     dragKey: actionId,
     originState: local.session,
+    signal: ownerSignal,
     dragSpec: d.closest(candidates).withFloating(),
     renderCandidate: (candSession) =>
       renderRecordedTape({ session: candSession, draggingActionId: actionId }),
@@ -471,7 +473,7 @@ export function FormRecorderPanel(handle: Handle<FormRecorderPanelProps>) {
                   onRender()
                 },
                 onStartDrag: (actionId, ev, sourceEl) =>
-                  beginRecorderActionDrag(local, actionId, ev, sourceEl, onRender),
+                  beginRecorderActionDrag(local, actionId, ev, sourceEl, handle.signal, onRender),
               })}
             </div>
           </>

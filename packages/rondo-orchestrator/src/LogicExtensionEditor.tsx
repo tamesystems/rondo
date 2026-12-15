@@ -863,6 +863,7 @@ export function LogicExtensionEditor(handle: Handle<LogicExtensionEditorProps>) 
               hostEl,
               dragKey: stmtId,
               originState: doc.statements,
+              signal: handle.signal,
               dragSpec: d.closest(candidates).withFloating(),
               renderCandidate: (candStmts) => renderStatementList(candStmts, buildCtx(false)),
               onPreview: (nextStmts, activeId) => {

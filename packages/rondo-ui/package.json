@@ -15,7 +15,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./format": "./src/format.ts",
-    "./links": "./src/links.ts"
+    "./links": "./src/links.ts",
+    "./testing": "./src/testing.ts"
   },
   "dependencies": {
     "@tamesystems/rondo-host": "workspace:*",

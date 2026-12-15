@@ -1611,6 +1611,7 @@ interface StudioState {
     | undefined
   activeDragId: string | undefined
   canvasHostEl: HTMLElement | undefined
+  ownerSignal?: AbortSignal | undefined
   outlineOpen: boolean
   inspectorOpen: boolean
   focusMode: boolean
@@ -1731,6 +1732,7 @@ function launchD2Drag(options: {
     hostEl: options.hostEl,
     dragKey: dragTargetKey(options.target),
     originState: options.spec,
+    signal: options.st.ownerSignal,
     dragSpec,
     renderCandidate: options.renderCandidate,
     onPreview: (nextSpec, dragKey) => {
@@ -3162,6 +3164,7 @@ function createMetadataFacadeHolder() {
 
 export function VisualStudio(handle: Handle<VisualStudioProps>) {
   const st = createInitialStudioState(handle.props)
+  st.ownerSignal = handle.signal
   const getMetadataFacade = createMetadataFacadeHolder()
   let lastInitialSel: StackSelection | undefined
   let appliedInitialCard = false

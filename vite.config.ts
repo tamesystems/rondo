@@ -146,6 +146,7 @@ export default defineConfig({
       '@tamesystems/rondo-ui-native': resolve(ROOT, 'packages/rondo-ui-native/src/index.ts'),
       '@tamesystems/rondo-ui/format': resolve(ROOT, 'packages/rondo-ui/src/format.ts'),
       '@tamesystems/rondo-ui/links': resolve(ROOT, 'packages/rondo-ui/src/links.ts'),
+      '@tamesystems/rondo-ui/testing': resolve(ROOT, 'packages/rondo-ui/src/testing.ts'),
       '@tamesystems/rondo-ui': resolve(ROOT, 'packages/rondo-ui/src/index.ts'),
     },
   },

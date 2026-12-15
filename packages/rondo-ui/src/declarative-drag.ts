@@ -211,12 +211,26 @@ function createFloatingClone(sourceEl: HTMLElement, rect: DOMRect): HTMLElement 
 }
 
 function suppressNextClickOnce(): void {
+  const controller = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const finish = () => {
+    if (timer !== undefined) {
+      clearTimeout(timer)
+      timer = undefined
+    }
+    controller.abort()
+  }
   const stop = (event: MouseEvent) => {
     event.stopPropagation()
     event.preventDefault()
+    finish()
   }
-  window.addEventListener('click', stop, { capture: true, once: true })
-  setTimeout(() => window.removeEventListener('click', stop, { capture: true }), 80)
+  window.addEventListener('click', stop, {
+    capture: true,
+    once: true,
+    signal: controller.signal,
+  })
+  timer = setTimeout(finish, 80)
 }
 
 export interface StartDragOptions<S> {
@@ -230,6 +244,8 @@ export interface StartDragOptions<S> {
   readonly onPreview: (state: S, activeDragKey: string) => void
   readonly onCommit: (state: S) => void
   readonly onCancel: () => void
+  /** Owner lifetime signal; aborting it cleans up the gesture without committing. */
+  readonly signal?: AbortSignal | undefined
 }
 
 interface ActiveDragSession<S> {
@@ -269,6 +285,7 @@ function updateActiveDrag<S>(
   session: ActiveDragSession<S>,
   clientX: number,
   clientY: number,
+  scheduleFrame: (callback: FrameRequestCallback) => void,
 ): void {
   const left = clientX - session.grabOffsetX
   const top = clientY - session.grabOffsetY
@@ -286,13 +303,13 @@ function updateActiveDrag<S>(
   const before = captureFlipRects(opts.hostEl, opts.dragKey)
   session.currentTarget = best
   opts.onPreview(best.state, opts.dragKey)
-  requestAnimationFrame(() => playFlipTransition(opts.hostEl, before, opts.dragKey))
+  scheduleFrame(() => playFlipTransition(opts.hostEl, before, opts.dragKey))
 }
 
 /** Starts a pointer-driven D2 Declarative Drag session with click-vs-drag threshold & Escape cancel. */
-export function startDeclarativeDrag<S>(opts: StartDragOptions<S>): void {
+export function startDeclarativeDrag<S>(opts: StartDragOptions<S>): () => void {
   if (opts.event.button !== 0 || opts.dragSpec.candidates.length <= 1) {
-    return
+    return () => {}
   }
   const sourceRect = opts.sourceEl.getBoundingClientRect()
   const session: ActiveDragSession<S> = {
@@ -306,14 +323,42 @@ export function startDeclarativeDrag<S>(opts: StartDragOptions<S>): void {
     startX: opts.event.clientX,
     startY: opts.event.clientY,
   }
+  const controller = new AbortController()
+  let disposed = false
+  let rafId: number | undefined
+  let ownerAbortHandler: (() => void) | undefined
 
   function cleanup() {
-    window.removeEventListener('pointermove', onMove)
-    window.removeEventListener('pointerup', onUp)
-    window.removeEventListener('pointercancel', onCancelEvent)
-    window.removeEventListener('keydown', onKeyDown)
+    if (disposed) {
+      return
+    }
+    disposed = true
+    controller.abort()
+    if (rafId !== undefined) {
+      cancelAnimationFrame(rafId)
+      rafId = undefined
+    }
     session.floatingEl?.remove()
     session.floatingEl = undefined
+    if (opts.signal !== undefined && ownerAbortHandler !== undefined) {
+      opts.signal.removeEventListener('abort', ownerAbortHandler)
+      ownerAbortHandler = undefined
+    }
+  }
+
+  function scheduleFrame(callback: FrameRequestCallback) {
+    if (disposed) {
+      return
+    }
+    if (rafId !== undefined) {
+      cancelAnimationFrame(rafId)
+    }
+    rafId = requestAnimationFrame((timestamp) => {
+      rafId = undefined
+      if (!disposed) {
+        callback(timestamp)
+      }
+    })
   }
 
   function onMove(moveEvent: PointerEvent) {
@@ -331,7 +376,7 @@ export function startDeclarativeDrag<S>(opts: StartDragOptions<S>): void {
       }
     }
     moveEvent.preventDefault()
-    updateActiveDrag(opts, session, moveEvent.clientX, moveEvent.clientY)
+    updateActiveDrag(opts, session, moveEvent.clientX, moveEvent.clientY, scheduleFrame)
   }
 
   function onUp() {
@@ -361,8 +406,17 @@ export function startDeclarativeDrag<S>(opts: StartDragOptions<S>): void {
     }
   }
 
-  window.addEventListener('pointermove', onMove)
-  window.addEventListener('pointerup', onUp)
-  window.addEventListener('pointercancel', onCancelEvent)
-  window.addEventListener('keydown', onKeyDown, true)
+  if (opts.signal?.aborted === true) {
+    cleanup()
+    return () => {}
+  }
+  if (opts.signal !== undefined) {
+    ownerAbortHandler = () => cleanup()
+    opts.signal.addEventListener('abort', ownerAbortHandler, { once: true })
+  }
+  window.addEventListener('pointermove', onMove, { signal: controller.signal })
+  window.addEventListener('pointerup', onUp, { signal: controller.signal })
+  window.addEventListener('pointercancel', onCancelEvent, { signal: controller.signal })
+  window.addEventListener('keydown', onKeyDown, { capture: true, signal: controller.signal })
+  return cleanup
 }

@@ -102,6 +102,7 @@ interface CanvasInteractionState {
   previewDoc?: OrchestrationDocument | undefined
   activeDragKey?: string | undefined
   stageHostEl?: HTMLElement | undefined
+  ownerSignal?: AbortSignal | undefined
   traceRibbonOpen: boolean
   zoom: 85 | 100 | 115
 }
@@ -925,6 +926,7 @@ function createCanvasStepContext(options: {
             hostEl,
             dragKey: stepId,
             originState: props.doc,
+            signal: ui.ownerSignal,
             dragSpec: d.closest(candidates).withFloating(),
             renderCandidate: (candDoc) => (
               <div mix={stageContent}>
@@ -994,7 +996,11 @@ function createCanvasStepContext(options: {
 
 /** Interactive Remix 3 visual orchestration flow canvas powered by `@statelyai/graph`, XState v6, and D2 Declarative Dragging. */
 export function FlowCanvas(handle: Handle<FlowCanvasProps>) {
-  const ui: CanvasInteractionState = { traceRibbonOpen: false, zoom: 100 }
+  const ui: CanvasInteractionState = {
+    traceRibbonOpen: false,
+    zoom: 100,
+    ownerSignal: handle.signal,
+  }
   const onRender = () => requestRender(handle)
 
   return () => {
