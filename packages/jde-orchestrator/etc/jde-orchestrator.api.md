@@ -1483,6 +1483,12 @@ export type WirePatch = {
     readonly op: "delete";
     readonly path: readonly WirePathSegment[];
     readonly index: number;
+} | {
+    readonly op: "transfer";
+    readonly fromPath: readonly WirePathSegment[];
+    readonly fromIndex: number;
+    readonly path: readonly WirePathSegment[];
+    readonly index: number;
 };
 
 // @public

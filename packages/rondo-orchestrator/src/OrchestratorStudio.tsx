@@ -36,6 +36,7 @@ import { ComponentEditorPanel } from './ComponentEditorPanel.tsx'
 import {
   deleteScopedDraft,
   insertStepAtIndex,
+  isSameStepLane,
   loadScopedDraft,
   moveStepInDoc,
   preserveDraftAcrossLifecycle,
@@ -50,6 +51,7 @@ import {
   type DraftScope,
   type OrchestratorGitBundle,
   type StepBranchTarget,
+  type StepDragMove,
 } from './draft-workspace.ts'
 import type { WirePatch } from './graph-ir.ts'
 import {
@@ -178,6 +180,7 @@ import {
   selectedStepIdOf,
   setWorkbenchSelection,
   toLifecycleEnvelope,
+  transferOrchestrationStep,
   undoWorkbenchDoc,
   viewEditableComponentDraft,
   viewOrchestrationBaseline,
@@ -360,6 +363,13 @@ function commitOrchestrationEdit(
     return
   }
   st.doc = editOrchestrationDoc(st.doc, updater, nextSelection)
+}
+
+function commitStepTransfer(st: StudioWorkbenchState, move: StepDragMove): void {
+  if (st.doc?.family !== 'orchestration') {
+    return
+  }
+  st.doc = transferOrchestrationStep(st.doc, move)
 }
 
 function commitComponentEdit(
@@ -1961,8 +1971,12 @@ function renderFlowOrComponentTab(options: {
           insertDraftStep(st, stepType, target, index)
           onRender()
         }}
-        onCommitReorderedDoc={(nextDoc) => {
-          commitOrchestrationEdit(st, () => nextDoc)
+        onCommitReorderedDoc={(nextDoc, move) => {
+          if (move !== undefined && !isSameStepLane(move)) {
+            commitStepTransfer(st, move)
+          } else {
+            commitOrchestrationEdit(st, () => nextDoc)
+          }
           onRender()
         }}
         onAddBranchStep={(ruleStepId, branch, stepType) => {

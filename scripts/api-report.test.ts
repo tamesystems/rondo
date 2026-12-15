@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+
 import { describe, expect, it } from 'vite-plus/test'
 
 import {
@@ -125,5 +127,17 @@ describe('api-report helpers', () => {
     ).toEqual([
       'jde-wire (./zod): ae-forgotten-export symbol "InternalSecretHelper" is NOT exported from the package root; export it or fix the leak',
     ])
+  })
+
+  it('records the additive WirePatch transfer union member in the jde-orchestrator API report', () => {
+    const report = readFileSync(
+      new URL('../packages/jde-orchestrator/etc/jde-orchestrator.api.md', import.meta.url),
+      'utf8',
+    )
+    expect(report).toContain('readonly op: "transfer";')
+    expect(report).toContain('readonly fromPath: readonly WirePathSegment[];')
+    expect(report).toContain('readonly fromIndex: number;')
+    expect(report).toContain('readonly path: readonly WirePathSegment[];')
+    expect(report).toContain('readonly index: number;')
   })
 })

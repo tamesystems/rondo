@@ -1,4 +1,5 @@
 import {
+  applyWirePatch,
   applyWirePatches,
   computeSourceFingerprint,
   diffComponentToPatches,
@@ -23,8 +24,10 @@ import {
 } from './component-codecs.ts'
 import {
   buildOrchestratorGitBundle,
+  buildStepTransferPatch,
   hydrateScopedPatchDraft,
   type OrchestratorGitBundle,
+  type StepDragMove,
   type StoredPatchDraft,
 } from './draft-workspace.ts'
 import type { StudioSingleUdoResponse } from './studio-client.ts'
@@ -681,6 +684,27 @@ export function editOrchestrationDoc(
   })
   const updated = pushWorkbenchPatches(doc, delta, nextSelection)
   return resolveWireStableSelection(current, next, updated, nextSelection)
+}
+
+/**
+ * Applies a cross-lane step move as one checked transfer patch against the current wire snapshot.
+ * Invalid or malformed moves return the exact same document without publishing a revision.
+ */
+export function transferOrchestrationStep(
+  doc: OrchestrationWorkbenchDoc,
+  move: StepDragMove,
+): OrchestrationWorkbenchDoc {
+  const current = viewOrchestrationDraft(doc)
+  const patch = buildStepTransferPatch(current, move)
+  if (patch === undefined) {
+    return doc
+  }
+  try {
+    applyWirePatch(currentWireSnapshot(doc), patch)
+  } catch {
+    return doc
+  }
+  return pushWorkbenchPatches(doc, [patch])
 }
 
 export function editComponentDoc<F extends EditableComponentFamily>(

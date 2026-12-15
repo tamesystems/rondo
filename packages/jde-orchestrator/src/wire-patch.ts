@@ -20,6 +20,13 @@ export type WirePatch =
       readonly toIndex: number
     }
   | { readonly op: 'delete'; readonly path: readonly WirePathSegment[]; readonly index: number }
+  | {
+      readonly op: 'transfer'
+      readonly fromPath: readonly WirePathSegment[]
+      readonly fromIndex: number
+      readonly path: readonly WirePathSegment[]
+      readonly index: number
+    }
 
 /** An extensible domain preserves spellings introduced by other Tools releases. @public */
 export type OpenDomainValue<K extends string = string> =
@@ -171,7 +178,10 @@ function checkIndex(index: number, length: number): void {
   }
 }
 
-function editArray(value: unknown, patch: Exclude<WirePatch, { op: 'set' | 'clear' }>): void {
+type WireEditPatch = Exclude<WirePatch, { op: 'transfer' }>
+type ArrayWirePatch = Exclude<WireEditPatch, { op: 'set' | 'clear' }>
+
+function editArray(value: unknown, patch: ArrayWirePatch): void {
   if (!Array.isArray(value)) {
     throw new TypeError('Expected an array at ' + formatWirePath(patch.path))
   }
@@ -188,6 +198,160 @@ function editArray(value: unknown, patch: Exclude<WirePatch, { op: 'set' | 'clea
   }
 }
 
+const FORBIDDEN_TRANSFER_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+])
+
+function checkSafeIndex(index: number, length: number, allowEnd: boolean): void {
+  if (!Number.isSafeInteger(index) || index < 0) {
+    throw new RangeError('Invalid wire array index')
+  }
+  if (allowEnd ? index > length : index >= length) {
+    throw new RangeError('Invalid wire array index')
+  }
+}
+
+function isTransferSegment(segment: unknown): segment is string | number {
+  if (typeof segment === 'string') {
+    return !FORBIDDEN_TRANSFER_KEYS.has(segment)
+  }
+  if (typeof segment === 'number') {
+    return Number.isSafeInteger(segment) && segment >= 0
+  }
+  return false
+}
+
+function validateTransferPath(path: readonly WirePathSegment[], label: string): void {
+  if (!Array.isArray(path) || path.length === 0) {
+    throw new TypeError(`${label} requires a non-empty path`)
+  }
+  for (const segment of path) {
+    if (!isTransferSegment(segment)) {
+      throw new TypeError(`Unsupported transfer path segment at ${label}`)
+    }
+  }
+}
+
+interface TransferParent {
+  readonly parent: Row
+  readonly key: string | number
+}
+
+function resolveTransferChild(
+  current: unknown,
+  key: string | number,
+  path: readonly WirePathSegment[],
+  depth: number,
+): unknown {
+  if (!container(current)) {
+    throw new TypeError('Invalid wire container at ' + formatWirePath(path.slice(0, depth)))
+  }
+  if (Array.isArray(current)) {
+    if (typeof key !== 'number') {
+      throw new TypeError('Expected an array index at ' + formatWirePath(path.slice(0, depth + 1)))
+    }
+    checkSafeIndex(key, current.length, false)
+  } else if (typeof key !== 'string') {
+    throw new TypeError('Expected an object key at ' + formatWirePath(path.slice(0, depth + 1)))
+  }
+  if (!Object.hasOwn(current, key)) {
+    throw new TypeError('Missing wire path at ' + formatWirePath(path.slice(0, depth + 1)))
+  }
+  return (current as Row)[key]
+}
+
+function checkTransferFinalKey(parent: unknown, key: string | number): void {
+  if (!container(parent)) {
+    throw new TypeError('Invalid wire container')
+  }
+  if (Array.isArray(parent)) {
+    if (typeof key !== 'number') {
+      throw new TypeError('Expected an array index')
+    }
+    checkSafeIndex(key, parent.length, false)
+  } else if (typeof key !== 'string') {
+    throw new TypeError('Expected an object key')
+  }
+}
+
+function resolveTransferParent(root: Row, path: readonly WirePathSegment[]): TransferParent {
+  let current: unknown = root
+  for (let index = 0; index < path.length - 1; index += 1) {
+    const key = path[index]
+    if (!isTransferSegment(key)) {
+      throw new TypeError('Unsupported transfer path segment')
+    }
+    current = resolveTransferChild(current, key, path, index)
+  }
+  const last = path[path.length - 1]
+  if (!isTransferSegment(last)) {
+    throw new TypeError('Unsupported transfer path segment')
+  }
+  checkTransferFinalKey(current, last)
+  return { parent: current as Row, key: last }
+}
+
+function removeTransferSource(root: Row, patch: Extract<WirePatch, { op: 'transfer' }>): unknown {
+  validateTransferPath(patch.fromPath, 'fromPath')
+  if (!Number.isSafeInteger(patch.fromIndex) || patch.fromIndex < 0) {
+    throw new RangeError('Invalid wire array index')
+  }
+  const { parent, key } = resolveTransferParent(root, patch.fromPath)
+  if (!Object.hasOwn(parent, key)) {
+    throw new TypeError('Missing wire path at ' + formatWirePath(patch.fromPath))
+  }
+  const source = parent[key]
+  if (!Array.isArray(source)) {
+    throw new TypeError('Expected an array at ' + formatWirePath(patch.fromPath))
+  }
+  checkSafeIndex(patch.fromIndex, source.length, false)
+  if (!Object.hasOwn(source, patch.fromIndex)) {
+    throw new RangeError('Invalid wire array index')
+  }
+  const row = source.splice(patch.fromIndex, 1)[0] as unknown
+  return row
+}
+
+function insertTransferDestination(
+  root: Row,
+  patch: Extract<WirePatch, { op: 'transfer' }>,
+  row: unknown,
+): void {
+  validateTransferPath(patch.path, 'path')
+  if (!Number.isSafeInteger(patch.index) || patch.index < 0) {
+    throw new RangeError('Invalid wire array index')
+  }
+  const { parent, key } = resolveTransferParent(root, patch.path)
+  const present = Object.hasOwn(parent, key)
+  if (!present) {
+    if (Array.isArray(parent)) {
+      throw new TypeError('Missing wire path at ' + formatWirePath(patch.path))
+    }
+    if (patch.index !== 0) {
+      throw new RangeError('Invalid wire array index')
+    }
+    Object.defineProperty(parent, key, {
+      value: [],
+      writable: true,
+      configurable: true,
+      enumerable: true,
+    })
+  }
+  const destination = parent[key]
+  if (!Array.isArray(destination)) {
+    throw new TypeError('Expected an array at ' + formatWirePath(patch.path))
+  }
+  checkSafeIndex(patch.index, destination.length, true)
+  destination.splice(patch.index, 0, row)
+}
+
+function applyTransfer(root: Row, patch: Extract<WirePatch, { op: 'transfer' }>): void {
+  const row = removeTransferSource(root, patch)
+  insertTransferDestination(root, patch, row)
+}
+
 function checkKey(parent: Row, key: string | number): void {
   if (Array.isArray(parent)) {
     if (typeof key !== 'number') {
@@ -197,7 +361,7 @@ function checkKey(parent: Row, key: string | number): void {
   }
 }
 
-function descend(parent: Row, patch: WirePatch, depth: number): void {
+function descend(parent: Row, patch: WireEditPatch, depth: number): void {
   const segment = patch.path[depth]
   if (segment === undefined) {
     throw new TypeError('A wire edit requires a path')
@@ -221,7 +385,7 @@ function descend(parent: Row, patch: WirePatch, depth: number): void {
 
 function writeChild(
   parent: Row,
-  patch: WirePatch,
+  patch: WireEditPatch,
   depth: number,
   segment: WirePathSegment,
   present: boolean,
@@ -245,11 +409,16 @@ function writeChild(
   })
 }
 
-function newContainer(patch: WirePatch, depth: number): unknown {
+function newContainer(patch: WireEditPatch, depth: number): unknown {
   return typeof patch.path[depth] === 'number' || depth === patch.path.length ? [] : {}
 }
 
-function editValue(current: unknown, patch: WirePatch, depth: number, present: boolean): unknown {
+function editValue(
+  current: unknown,
+  patch: WireEditPatch,
+  depth: number,
+  present: boolean,
+): unknown {
   if (depth === patch.path.length && patch.op === 'set') {
     return clone(patch.value)
   }
@@ -285,6 +454,10 @@ export function applyWirePatches(
 ): Record<string, unknown> {
   let result = clone(snapshot) as Row
   for (const patch of patches) {
+    if (patch.op === 'transfer') {
+      applyTransfer(result, patch)
+      continue
+    }
     if (patch.path.length) {
       descend(result, patch, 0)
     } else if (patch.op === 'set' && container(patch.value) && !Array.isArray(patch.value)) {

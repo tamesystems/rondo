@@ -1,7 +1,9 @@
 import {
+  applyWirePatch,
   applyWirePatches,
   diffOrchestrationDocuments,
   lintOrchestrationDocument,
+  readWirePath,
   serializeOrchestrationMetadata,
   walkOrchestrationSteps,
   type OrchestrationDocument,
@@ -177,23 +179,89 @@ export function relocateStepInDoc(
   return insertStepAtIndex(stripped, dragged, target, index)
 }
 
+export interface StepLaneSegment {
+  readonly index: number
+  readonly branch: 'true' | 'false'
+}
+
+export interface StepDragSlot {
+  readonly lane: readonly StepLaneSegment[]
+  readonly index: number
+}
+
+export interface StepDragMove {
+  readonly stepId: string
+  readonly source: StepDragSlot
+  readonly destination: StepDragSlot
+}
+
 export interface StepDragCandidate {
   readonly id: string
   readonly index: number
   readonly state: OrchestrationDocument
+  readonly move: StepDragMove
+}
+
+interface StepOccurrence {
+  readonly node: OrchestrationStepNode
+  readonly lane: readonly StepLaneSegment[]
+  readonly index: number
+}
+
+function collectStepOccurrences(
+  steps: readonly OrchestrationStepNode[],
+  stepId: string,
+  lane: readonly StepLaneSegment[],
+  out: StepOccurrence[],
+): void {
+  for (let index = 0; index < steps.length; index += 1) {
+    const step = steps[index]
+    if (step === undefined) {
+      continue
+    }
+    if (step.id === stepId) {
+      out.push({ node: step, lane, index })
+    }
+    collectStepOccurrences(step.trueActions, stepId, [...lane, { index, branch: 'true' }], out)
+    collectStepOccurrences(step.falseActions, stepId, [...lane, { index, branch: 'false' }], out)
+  }
+}
+
+interface RuleBranchDescriptor {
+  readonly ruleStepId: string
+  readonly branch: 'true' | 'false'
+  readonly count: number
+  readonly lane: readonly StepLaneSegment[]
 }
 
 function collectRuleBranchesRecursive(
   steps: readonly OrchestrationStepNode[],
-  out: { readonly ruleStepId: string; readonly branch: 'true' | 'false'; readonly count: number }[],
+  out: RuleBranchDescriptor[],
+  lane: readonly StepLaneSegment[] = [],
 ): void {
-  for (const step of steps) {
-    if (step.type === 'Rule') {
-      out.push({ ruleStepId: step.id, branch: 'true', count: step.trueActions.length })
-      out.push({ ruleStepId: step.id, branch: 'false', count: step.falseActions.length })
+  for (let index = 0; index < steps.length; index += 1) {
+    const step = steps[index]
+    if (step === undefined) {
+      continue
     }
-    collectRuleBranchesRecursive(step.trueActions, out)
-    collectRuleBranchesRecursive(step.falseActions, out)
+    const trueLane: readonly StepLaneSegment[] = [...lane, { index, branch: 'true' }]
+    const falseLane: readonly StepLaneSegment[] = [...lane, { index, branch: 'false' }]
+    if (step.type === 'Rule') {
+      out.push({
+        ruleStepId: step.id,
+        branch: 'true',
+        count: step.trueActions.length,
+        lane: trueLane,
+      })
+      out.push({
+        ruleStepId: step.id,
+        branch: 'false',
+        count: step.falseActions.length,
+        lane: falseLane,
+      })
+    }
+    collectRuleBranchesRecursive(step.trueActions, out, trueLane)
+    collectRuleBranchesRecursive(step.falseActions, out, falseLane)
   }
 }
 
@@ -213,32 +281,48 @@ export function buildStepDragCandidates(
   doc: OrchestrationDocument,
   draggedStepId: string,
 ): readonly StepDragCandidate[] {
-  const dragged = findStepNodeRecursive(doc.steps, draggedStepId)
-  if (!dragged) {
+  const occurrences: StepOccurrence[] = []
+  collectStepOccurrences(doc.steps, draggedStepId, [], occurrences)
+  if (occurrences.length !== 1) {
     return []
   }
+  const source = occurrences[0]
+  if (source === undefined) {
+    return []
+  }
+  const dragged = source.node
   const originSig = stepOrderSignature(doc.steps)
   const stripped = removeStepFromDoc(doc, draggedStepId)
   const candidates: StepDragCandidate[] = []
   const seenSigs = new Set<string>()
   let seq = 0
 
-  const addCandidate = (id: string, target: StepBranchTarget, idx: number) => {
+  const addCandidate = (
+    id: string,
+    target: StepBranchTarget,
+    idx: number,
+    destinationLane: readonly StepLaneSegment[],
+  ) => {
     const nextDoc = insertStepAtIndex(stripped, dragged, target, idx)
     const sig = stepOrderSignature(nextDoc.steps)
     if (seenSigs.has(sig)) {
       return
     }
     seenSigs.add(sig)
-    candidates.push({ id, index: seq, state: sig === originSig ? doc : nextDoc })
+    const move: StepDragMove = {
+      stepId: draggedStepId,
+      source: { lane: source.lane, index: source.index },
+      destination: { lane: destinationLane, index: idx },
+    }
+    candidates.push({ id, index: seq, state: sig === originSig ? doc : nextDoc, move })
     seq += 1
   }
 
   for (let i = 0; i <= stripped.steps.length; i += 1) {
-    addCandidate(`root:${i}`, { kind: 'root' }, i)
+    addCandidate(`root:${i}`, { kind: 'root' }, i, [])
   }
 
-  const branches: { ruleStepId: string; branch: 'true' | 'false'; count: number }[] = []
+  const branches: RuleBranchDescriptor[] = []
   collectRuleBranchesRecursive(stripped.steps, branches)
   for (const b of branches) {
     for (let i = 0; i <= b.count; i += 1) {
@@ -246,11 +330,173 @@ export function buildStepDragCandidates(
         `${b.ruleStepId}:${b.branch}:${i}`,
         { kind: 'ruleBranch', ruleStepId: b.ruleStepId, branch: b.branch },
         i,
+        b.lane,
       )
     }
   }
 
   return candidates
+}
+
+function isSameStepLaneValue(
+  left: readonly StepLaneSegment[],
+  right: readonly StepLaneSegment[],
+): boolean {
+  if (left.length !== right.length) {
+    return false
+  }
+  return left.every(
+    (segment, index) =>
+      segment.index === right[index]?.index && segment.branch === right[index]?.branch,
+  )
+}
+
+export function isSameStepLane(move: StepDragMove): boolean {
+  return isSameStepLaneValue(move.source.lane, move.destination.lane)
+}
+
+function isSafeSlotIndex(value: number): boolean {
+  return Number.isSafeInteger(value) && value >= 0
+}
+
+function isValidStepDragSlot(slot: StepDragSlot): boolean {
+  if (!isSafeSlotIndex(slot.index) || !Array.isArray(slot.lane)) {
+    return false
+  }
+  const lane = slot.lane as readonly StepLaneSegment[]
+  return lane.every((segment: StepLaneSegment) => {
+    return (
+      isSafeSlotIndex(segment.index) && (segment.branch === 'true' || segment.branch === 'false')
+    )
+  })
+}
+
+function isPlainWireRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function plainRecordIndices(value: unknown): readonly number[] {
+  if (!Array.isArray(value)) {
+    return []
+  }
+  const indices: number[] = []
+  for (let index = 0; index < value.length; index += 1) {
+    if (isPlainWireRecord(value[index])) {
+      indices.push(index)
+    }
+  }
+  return indices
+}
+
+function rootStepsWirePath(
+  snapshot: Readonly<Record<string, unknown>>,
+): readonly WirePathSegment[] {
+  if (Array.isArray(snapshot['orchestrationSteps'])) {
+    return ['orchestrationSteps']
+  }
+  if (Array.isArray(snapshot['steps'])) {
+    return ['steps']
+  }
+  return ['orchestrationSteps']
+}
+
+function resolveWireLane(
+  snapshot: Readonly<Record<string, unknown>>,
+  lane: readonly StepLaneSegment[],
+): { readonly path: readonly WirePathSegment[]; readonly value: unknown } | undefined {
+  let path: readonly WirePathSegment[] = rootStepsWirePath(snapshot)
+  let value: unknown = readWirePath(snapshot, path).value
+  for (const segment of lane) {
+    const rawIndex = plainRecordIndices(value)[segment.index]
+    if (rawIndex === undefined) {
+      return undefined
+    }
+    const branchField = segment.branch === 'true' ? 'trueActions' : 'falseActions'
+    path = [...path, rawIndex, branchField]
+    value = readWirePath(snapshot, path).value
+  }
+  return { path, value }
+}
+
+function resolveDestinationWireIndex(value: unknown, index: number): number | undefined {
+  if (!isSafeSlotIndex(index)) {
+    return undefined
+  }
+  if (value === undefined) {
+    return index === 0 ? 0 : undefined
+  }
+  if (!Array.isArray(value)) {
+    return undefined
+  }
+  const indices = plainRecordIndices(value)
+  if (index < indices.length) {
+    return indices[index]
+  }
+  if (index === indices.length) {
+    return value.length
+  }
+  return undefined
+}
+
+/**
+ * Builds a checked cross-lane transfer patch from a candidate's structured source/destination
+ * slots against the current wire snapshot. Returns undefined when validation cannot guarantee a
+ * lossless move.
+ */
+export function buildStepTransferPatch(
+  doc: OrchestrationDocument,
+  move: StepDragMove,
+): WirePatch | undefined {
+  if (
+    !isValidStepDragSlot(move.source) ||
+    !isValidStepDragSlot(move.destination) ||
+    isSameStepLane(move)
+  ) {
+    return undefined
+  }
+  const sourceLane = resolveWireLane(doc.rawSnapshot, move.source.lane)
+  if (sourceLane === undefined || !Array.isArray(sourceLane.value)) {
+    return undefined
+  }
+  const sourceRecords = plainRecordIndices(sourceLane.value)
+  const sourceRawIndex = sourceRecords[move.source.index]
+  if (sourceRawIndex === undefined) {
+    return undefined
+  }
+  let stripped: Record<string, unknown>
+  try {
+    stripped = applyWirePatch(doc.rawSnapshot, {
+      op: 'delete',
+      path: sourceLane.path,
+      index: sourceRawIndex,
+    })
+  } catch {
+    return undefined
+  }
+  const destinationLane = resolveWireLane(stripped, move.destination.lane)
+  if (destinationLane === undefined) {
+    return undefined
+  }
+  const destinationIndex = resolveDestinationWireIndex(
+    destinationLane.value,
+    move.destination.index,
+  )
+  if (destinationIndex === undefined) {
+    return undefined
+  }
+  const patch: WirePatch = {
+    op: 'transfer',
+    fromPath: sourceLane.path,
+    fromIndex: sourceRawIndex,
+    path: destinationLane.path,
+    index: destinationIndex,
+  }
+  try {
+    applyWirePatch(doc.rawSnapshot, patch)
+  } catch {
+    return undefined
+  }
+  return patch
 }
 
 function removeStepRecursive(
@@ -519,7 +765,7 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function isNonNegativeInt(value: unknown): value is number {
-  return typeof value === 'number' && Number.isInteger(value) && value >= 0
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
 }
 
 function cloneJsonValue<T>(value: T): T {
@@ -584,6 +830,37 @@ function parseWirePath(raw: unknown): readonly WirePathSegment[] | undefined {
   return out
 }
 
+function parseTransferPath(raw: unknown): readonly WirePathSegment[] | undefined {
+  const path = parseWirePath(raw)
+  if (path === undefined || path.length === 0) {
+    return undefined
+  }
+  return path.every((segment) => typeof segment !== 'object') ? path : undefined
+}
+
+function parseTransferPatch(
+  raw: Record<string, unknown>,
+  path: readonly WirePathSegment[],
+): WirePatch | undefined {
+  const fromPath = parseTransferPath(raw['fromPath'])
+  if (
+    fromPath === undefined ||
+    path.length === 0 ||
+    !path.every((segment) => typeof segment !== 'object') ||
+    !isNonNegativeInt(raw['fromIndex']) ||
+    !isNonNegativeInt(raw['index'])
+  ) {
+    return undefined
+  }
+  return {
+    op: 'transfer',
+    fromPath,
+    fromIndex: raw['fromIndex'],
+    path,
+    index: raw['index'],
+  }
+}
+
 function parseSetPatch(
   raw: Record<string, unknown>,
   path: readonly WirePathSegment[],
@@ -631,6 +908,9 @@ function parseWirePatch(raw: unknown): WirePatch | undefined {
   }
   if (op === 'clear') {
     return path.length > 0 ? { op: 'clear', path } : undefined
+  }
+  if (op === 'transfer') {
+    return parseTransferPatch(raw, path)
   }
   return parseArrayOpPatch(op, raw, path)
 }

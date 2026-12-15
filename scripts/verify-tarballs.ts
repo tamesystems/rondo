@@ -195,11 +195,22 @@ function verifyConsumerCompilation(
       entry.subpath === '.' ? manifest.name : `${manifest.name}/${entry.subpath.slice(2)}`
     return `import * as entry_${idx} from '${spec}'\nexport const loaded_${idx}: unknown = entry_${idx}`
   })
+  const packageConsumerSource =
+    manifest.name === '@tamesystems/jde-orchestrator'
+      ? [
+          `import { applyWirePatch as applyTransferPatch, type WirePatch as TransferWirePatch } from '${manifest.name}'`,
+          "export const transferPatch: TransferWirePatch = { op: 'transfer', fromPath: ['items'], fromIndex: 0, path: ['items'], index: 1 }",
+          "export const transferResult = applyTransferPatch({ items: ['A', 'B'] }, transferPatch)",
+        ].join('\n')
+      : ''
   writeFileSync(
     join(consumerDir, 'package.json'),
     JSON.stringify({ name: 'smoke', type: 'module' }),
   )
-  writeFileSync(join(consumerDir, 'smoke.ts'), `${importLines.join('\n')}\n`)
+  writeFileSync(
+    join(consumerDir, 'smoke.ts'),
+    `${importLines.join('\n')}\n${packageConsumerSource}\n`,
+  )
 
   const lib = DOM_ALLOWED_PACKAGES.has(manifest.name)
     ? ['ES2022', 'DOM', 'DOM.Iterable']
@@ -239,7 +250,10 @@ function verifyConsumerCompilation(
       runtimeEntry.subpath === '.'
         ? manifest.name
         : `${manifest.name}/${runtimeEntry.subpath.slice(2)}`
-    const runtimeScript = `import * as mod from '${spec}'; if (Object.keys(mod).length === 0) throw new Error('empty exports');`
+    const runtimeScript =
+      manifest.name === '@tamesystems/jde-orchestrator'
+        ? `import * as mod from '${spec}'; if (Object.keys(mod).length === 0) throw new Error('empty exports'); const result = mod.applyWirePatch({ items: ['A', 'B'] }, { op: 'transfer', fromPath: ['items'], fromIndex: 0, path: ['items'], index: 1 }); if (JSON.stringify(result) !== JSON.stringify({ items: ['B', 'A'] })) throw new Error('transfer union member failed');`
+        : `import * as mod from '${spec}'; if (Object.keys(mod).length === 0) throw new Error('empty exports');`
     runTool(process.execPath, ['--input-type=module', '-e', runtimeScript], consumerDir)
   }
 }

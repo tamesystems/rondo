@@ -17,7 +17,11 @@ import {
   typeScale,
 } from '@tamesystems/rondo-ui'
 
-import { buildStepDragCandidates, type StepBranchTarget } from './draft-workspace.ts'
+import {
+  buildStepDragCandidates,
+  type StepBranchTarget,
+  type StepDragMove,
+} from './draft-workspace.ts'
 import { traceVariableLineage, type VariableConsumerRef } from './explorer.ts'
 import type { FlowStepTiming } from './golden-trace.ts'
 import {
@@ -62,7 +66,9 @@ export interface FlowCanvasProps {
   readonly onInsertStepAt?:
     | ((target: StepBranchTarget, index: number, stepType: OrchestrationStepType) => void)
     | undefined
-  readonly onCommitReorderedDoc?: ((nextDoc: OrchestrationDocument) => void) | undefined
+  readonly onCommitReorderedDoc?:
+    | ((nextDoc: OrchestrationDocument, move?: StepDragMove) => void)
+    | undefined
   readonly onAddBranchStep?:
     | ((ruleStepId: string, branch: 'true' | 'false', stepType: OrchestrationStepType) => void)
     | undefined
@@ -910,6 +916,9 @@ function createCanvasStepContext(options: {
           if (candidates.length <= 1) {
             return
           }
+          const candidateByState = new Map(
+            candidates.map((candidate) => [candidate.state, candidate] as const),
+          )
           startDeclarativeDrag({
             event,
             sourceEl,
@@ -943,7 +952,7 @@ function createCanvasStepContext(options: {
               ui.previewDoc = undefined
               ui.activeDragKey = undefined
               if (finalDoc !== props.doc) {
-                props.onCommitReorderedDoc?.(finalDoc)
+                props.onCommitReorderedDoc?.(finalDoc, candidateByState.get(finalDoc)?.move)
               }
               onRender()
             },
