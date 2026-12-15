@@ -1051,7 +1051,7 @@ function renderAttachmentsBlock(
   ctx: EvalContext,
   cb: NativeBlockCallbacks,
 ): ReactNode {
-  const stateKey = `__mo_${block.id}`
+  const stateKey = uiStateKey.attachments(block.id)
   const loaded = readPath(ctx.state, stateKey)
   const statusVm = resolveAttachmentsStatusViewModel({
     block,

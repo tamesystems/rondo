@@ -24,6 +24,7 @@ import {
 } from '@tamesystems/rondo-host'
 
 import {
+  ATTACHMENT_LOAD_FAILURE_HEADLINE,
   findActiveScanField,
   toRowRecords,
   type ActiveInteractionScope,
@@ -236,33 +237,12 @@ import { collectTableValidationErrors, readAllowedUrlParams } from './table-util
 
 // Pure session controller for executing a StackSpec (zero UI runtime dependency).
 
-function findShownRowCount(value: unknown, depth = 0): number | undefined {
-  if (depth > 6) {
+function countRenderedRows(rows: unknown): number | undefined {
+  if (!Array.isArray(rows)) {
     return undefined
   }
-  if (Array.isArray(value)) {
-    return (value as readonly unknown[]).length
-  }
-  if (!isPlainRecord(value)) {
-    return undefined
-  }
-  for (const key of ['rowset', 'rows', 'results']) {
-    const rows = value[key]
-    if (Array.isArray(rows)) {
-      return (rows as readonly unknown[]).length
-    }
-  }
-  for (const nested of Object.values(value)) {
-    const found = findShownRowCount(nested, depth + 1)
-    if (found !== undefined) {
-      return found
-    }
-  }
-  return undefined
-}
-
-function countShownRows(extracted: unknown): number {
-  return findShownRowCount(extracted) ?? 0
+  const length = (rows as readonly unknown[]).length
+  return length > 0 ? length : undefined
 }
 
 class ReactiveQueryFailureError extends Error {
@@ -1964,10 +1944,11 @@ export class StackSession {
     }
   }
 
-  #failAutoLoadAttachment(status: JdeOutcomeStatus, guidance: string): void {
+  #failAutoLoadAttachment(stateKey: string, status: JdeOutcomeStatus, guidance: string): void {
+    this.#state = withClearedAttachmentPreview(this.#state, stateKey, undefined)
     this.#notice = {
       status,
-      headline: 'Could not load attachments',
+      headline: ATTACHMENT_LOAD_FAILURE_HEADLINE,
       guidance,
     }
     this.#onChange()
@@ -2005,11 +1986,11 @@ export class StackSession {
       return
     }
     if (invoked.kind === 'thrown') {
-      this.#failAutoLoadAttachment(invoked.thrown.status, invoked.thrown.message)
+      this.#failAutoLoadAttachment(plan.stateKey, invoked.thrown.status, invoked.thrown.message)
       return
     }
     if (invoked.outcome.status !== 'success') {
-      this.#failAutoLoadAttachment(invoked.outcome.status, invoked.outcome.message)
+      this.#failAutoLoadAttachment(plan.stateKey, invoked.outcome.status, invoked.outcome.message)
       return
     }
     this.#state = withClearedAttachmentPreview(this.#state, plan.stateKey, invoked.extracted)
@@ -2035,6 +2016,7 @@ export class StackSession {
         return
       }
       this.#failAutoLoadAttachment(
+        plan.stateKey,
         'failure',
         caught instanceof Error ? caught.message : String(caught),
       )
@@ -2251,7 +2233,7 @@ export class StackSession {
             } else {
               this.#nextPageLinks.delete(rowsPath)
               if (isTruncatedJdeReply(reply)) {
-                this.#setIncompleteRowsNotice(appended.length)
+                this.#setIncompleteRowsNotice(countRenderedRows(this.#state[rowsPath]))
               }
             }
             this.#onChange()
@@ -4147,11 +4129,16 @@ export class StackSession {
     }
   }
 
-  #setIncompleteRowsNotice(shownRows: number): void {
+  #setIncompleteRowsNotice(shownRows: number | undefined): void {
+    const headline =
+      shownRows === undefined
+        ? 'Incomplete results'
+        : `Incomplete results — showing the first ${shownRows} ${shownRows === 1 ? 'row' : 'rows'}`
     this.#notice = {
       status: 'unknown',
-      headline: `Incomplete results — showing ${shownRows} of more rows`,
-      guidance: `JD Edwards reported more records but did not return a next-page link. This view shows ${shownRows} rows; refresh or narrow the query to see the rest.`,
+      headline,
+      guidance:
+        'JD Edwards reported more records but returned no way to load them. Refresh or narrow the query.',
     }
   }
 
@@ -4188,7 +4175,7 @@ export class StackSession {
       nextHref === undefined &&
       isTruncatedJdeReply(reply)
     ) {
-      this.#setIncompleteRowsNotice(countShownRows(extracted))
+      this.#setIncompleteRowsNotice(countRenderedRows(extracted))
     }
     return outcome.status === 'success'
   }

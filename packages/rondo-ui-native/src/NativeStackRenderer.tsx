@@ -11,6 +11,7 @@ import {
   findOutputRepairSubUnit,
   formatSnapshotAsOf,
   hasLintErrors,
+  isAttachmentLoadErrorNotice,
   lintStackSpec,
   mutationCheckpointTokenOf,
   resolveJdeLocalePreferences,
@@ -1191,7 +1192,7 @@ export function NativeStackRenderer({
     cb: {
       session,
       busy: snap.busy,
-      hasLoadError: snap.notice?.status === 'failure',
+      hasLoadError: snap.notice?.status === 'failure' || isAttachmentLoadErrorNotice(snap.notice),
       scannerMode: scanner?.scannerMode ?? true,
       isTablet,
       fieldErrors: snap.fieldErrors,

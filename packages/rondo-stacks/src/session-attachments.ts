@@ -8,6 +8,7 @@ import {
   type MediaObjectWriteOutcome,
 } from '@tamesystems/rondo-host'
 
+import { ATTACHMENT_LOAD_FAILURE_HEADLINE } from './block-viewmodels.ts'
 import type { JdeOutcomeStatus } from './classify.ts'
 import {
   compileMediaObjectTextIntent,
@@ -88,9 +89,10 @@ export async function loadSessionNativeAttachments(
         return applied === true
       } catch (caught: unknown) {
         ticket.commit(() => {
+          host.setStateRecord(withClearedAttachmentPreview(host.getState(), stateKey, undefined))
           host.setNotice({
             status: 'failure',
-            headline: 'Could not load attachments',
+            headline: ATTACHMENT_LOAD_FAILURE_HEADLINE,
             guidance: caught instanceof Error ? caught.message : String(caught),
           })
           host.notify()

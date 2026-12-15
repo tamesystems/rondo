@@ -89,6 +89,15 @@ export interface TableStatusViewModel {
   readonly emptyMessage: string
 }
 
+export const ATTACHMENT_LOAD_FAILURE_HEADLINE = 'Could not load attachments'
+
+/** True when the active notice reports a failed attachment load, even with an unknown JDE outcome. */
+export function isAttachmentLoadErrorNotice(
+  notice: { readonly headline: string } | undefined,
+): boolean {
+  return notice?.headline === ATTACHMENT_LOAD_FAILURE_HEADLINE
+}
+
 export type AttachmentsViewStatus = 'ready' | 'loading' | 'error' | 'unloaded' | 'empty'
 
 export interface AttachmentsStatusViewModel {

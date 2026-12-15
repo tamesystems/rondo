@@ -156,4 +156,92 @@ describe('Phase 13 — Native zero-orchestration binary Media Object photo uploa
     expect(textOf(findByTestId(root, 'mo-preview-att1'))).toContain('image/jpeg')
     act(() => root.unmount())
   })
+
+  it('auto-loads Media Object notes and shows an unavailable error instead of the previous record when the next load fails', async () => {
+    const callAISService = vi.fn(async (service: string, payload: unknown) => {
+      const key = (payload as { readonly moKey?: readonly string[] }).moKey?.[0]
+      if (key === 'DOC-B') {
+        throw new Error('Media objects unavailable for DOC-B')
+      }
+      if (service === MEDIA_OBJECT_TEXT_SERVICE) {
+        return { text: 'Record A native note' }
+      }
+      if (service === MEDIA_OBJECT_LIST_SERVICE) {
+        return { mediaObjects: [{ sequence: 1, itemName: 'record-a.pdf', moType: 'FILE' }] }
+      }
+      return {}
+    })
+    const spec: StackSpec = {
+      version: 1,
+      meta: { id: 'native-attachment-failure', title: 'Attachments', targets: ['android'] },
+      initialCard: 'main',
+      initialState: { docNo: 'DOC-A' },
+      orchestrations: {
+        noopQuery: {
+          name: 'ORCH_NOOP',
+          label: 'Noop',
+          mode: 'query',
+          inputFormat: 'inputs',
+        },
+      },
+      cards: [
+        {
+          id: 'main',
+          title: 'Attachments',
+          blocks: [
+            {
+              kind: 'form',
+              id: 'keys',
+              fields: [{ id: 'doc-no', kind: 'text', label: 'Document', stateKey: 'docNo' }],
+              actions: [],
+            },
+            {
+              kind: 'attachments',
+              id: 'files',
+              title: 'Receiving Photos',
+              binding: 'noopQuery',
+              inputs: {},
+              mediaObject: {
+                structure: 'GT4311',
+                keyInputs: [{ $state: 'docNo' }],
+              },
+              autoLoad: true,
+            },
+          ],
+        },
+      ],
+    }
+    const e1: EnterpriseOne = {
+      user: { userId: 'REC_OP' },
+      client: { invoke: vi.fn(), callAISService },
+    }
+    const root = createRoot()
+    await act(async () => {
+      root.render(
+        <NativeThemeProvider>
+          <NativeStackRenderer
+            enterpriseOne={e1}
+            runtimeEnv={createMemoryStackRuntimeEnv()}
+            spec={spec}
+          />
+        </NativeThemeProvider>,
+      )
+      await flushMicrotasks(20)
+    })
+    expect(textOf(root.container)).toContain('Record A native note')
+    expect(textOf(root.container)).toContain('record-a.pdf')
+
+    await act(async () => {
+      ;(findByTestId(root, 'field-doc-no').props['onChangeText'] as (value: string) => void)(
+        'DOC-B',
+      )
+      await flushMicrotasks(20)
+    })
+    const text = textOf(root.container)
+    expect(text).toContain('Media objects unavailable for DOC-B')
+    expect(text).toContain('Couldn’t load attachments')
+    expect(text).not.toContain('Record A native note')
+    expect(text).not.toContain('record-a.pdf')
+    act(() => root.unmount())
+  })
 })

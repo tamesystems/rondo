@@ -130,6 +130,7 @@ export {
   type TransactionExecutionHooks,
 } from './transaction-runner.ts'
 export {
+  ATTACHMENT_LOAD_FAILURE_HEADLINE,
   buildGroupActionItem,
   clampQuantityValue,
   computeGroupHeaderAggregates,
@@ -140,6 +141,7 @@ export {
   findActiveHotkeyButton,
   findActiveScanField,
   formatTableColumnValue,
+  isAttachmentLoadErrorNotice,
   mapRowsToLookupOptions,
   matchTableRowRule,
   parseTableFilterSelection,

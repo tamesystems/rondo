@@ -32,7 +32,7 @@ import {
   type CanvasDataScenario,
 } from './blocks/block-types.ts'
 import { collectBlocksInTree } from './block-descriptors.ts'
-import { toRowRecords } from './block-viewmodels.ts'
+import { isAttachmentLoadErrorNotice, toRowRecords } from './block-viewmodels.ts'
 import {
   bulkLedgerTokenOf,
   downloadBulkIssuesCsv,
@@ -1535,6 +1535,14 @@ function resolveUrlSearch(override: string | undefined): string | undefined {
   return typeof window !== 'undefined' ? window.location.search : undefined
 }
 
+function blockHasLoadError(session: StackSession, editor: StackCanvasEditor | undefined): boolean {
+  if (editor !== undefined) {
+    return editor.previewScenario === 'error'
+  }
+  const notice = session.snapshot.notice
+  return notice?.status === 'failure' || isAttachmentLoadErrorNotice(notice)
+}
+
 function createBlockCallbacks(
   session: StackSession,
   specId: string,
@@ -1549,9 +1557,7 @@ function createBlockCallbacks(
 ) {
   return {
     busy: editor === undefined && busy,
-    hasLoadError:
-      editor?.previewScenario === 'error' ||
-      (editor === undefined && session.snapshot.notice?.status === 'failure'),
+    hasLoadError: blockHasLoadError(session, editor),
     specId,
     cardId,
     approvals: session.activeApprovals,
