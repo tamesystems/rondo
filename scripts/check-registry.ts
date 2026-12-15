@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash, randomInt, randomUUID } from 'node:crypto'
 import {
   existsSync,
   mkdirSync,
@@ -27,6 +27,45 @@ export interface CheckStep {
   readonly label: string
   readonly args: readonly string[]
   readonly cwd?: string | undefined
+  readonly note?: string | undefined
+}
+
+export const TEST_SEED_ENV_VAR = 'RONDO_TEST_SEED'
+const MAX_TEST_SEED = 2_147_483_647
+
+export interface UnitTestOrder {
+  readonly args: readonly string[]
+  readonly seed: number | undefined
+}
+
+function isCiEnv(env: NodeJS.ProcessEnv): boolean {
+  const ci = env.CI?.trim().toLowerCase()
+  return ci !== undefined && ci !== '' && ci !== '0' && ci !== 'false'
+}
+
+export function resolveUnitTestOrder(
+  env: NodeJS.ProcessEnv = process.env,
+  nextSeed: () => number = () => randomInt(1, MAX_TEST_SEED + 1),
+): UnitTestOrder {
+  const rawSeed = env[TEST_SEED_ENV_VAR]?.trim()
+  const hasExplicitSeed = rawSeed !== undefined && rawSeed !== ''
+  if (!hasExplicitSeed && !isCiEnv(env)) {
+    return { args: [], seed: undefined }
+  }
+  let seed: number
+  if (hasExplicitSeed) {
+    const parsed = Number(rawSeed)
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > MAX_TEST_SEED) {
+      throw new Error(`${TEST_SEED_ENV_VAR} must be an integer between 1 and ${MAX_TEST_SEED}.`)
+    }
+    seed = parsed
+  } else {
+    seed = nextSeed()
+  }
+  return {
+    args: ['--sequence.shuffle.files', `--sequence.seed=${seed}`],
+    seed,
+  }
 }
 
 export interface DistFileDigest {
@@ -377,9 +416,23 @@ export function verifyDistDigest(options: {
   return actual
 }
 
-export function buildCheckCatalog(root: string): Readonly<Record<string, CheckStep>> {
+export function buildCheckCatalog(
+  root: string,
+  env: NodeJS.ProcessEnv = process.env,
+): Readonly<Record<string, CheckStep>> {
   const vp = vpBin(root)
   const reg = registryScript(root)
+  const unitTestOrder = resolveUnitTestOrder(env)
+  const unitTests: CheckStep = {
+    id: 'unit-tests',
+    label: 'Tests',
+    args: [vp, 'test', 'run', ...unitTestOrder.args],
+    ...(unitTestOrder.seed === undefined
+      ? {}
+      : {
+          note: `Test file order seed: ${unitTestOrder.seed}. Reproduce: pnpm exec vp test run --sequence.shuffle.files --sequence.seed=${unitTestOrder.seed}`,
+        }),
+  }
   return {
     'vp-check': {
       id: 'vp-check',
@@ -411,11 +464,7 @@ export function buildCheckCatalog(root: string): Readonly<Record<string, CheckSt
       label: 'Ecosystem API reports',
       args: [join(root, 'scripts', 'api-report.ts')],
     },
-    'unit-tests': {
-      id: 'unit-tests',
-      label: 'Tests',
-      args: [vp, 'test', 'run'],
-    },
+    'unit-tests': unitTests,
     'mutation-changed': {
       id: 'mutation-changed',
       label: 'Changed safety mutations',
@@ -583,8 +632,9 @@ function requireCatalogStep(catalog: Readonly<Record<string, CheckStep>>, id: st
 export function getProfileSteps(
   profile: CheckProfileName,
   root = resolve('.'),
+  env: NodeJS.ProcessEnv = process.env,
 ): readonly CheckStep[] {
-  const catalog = buildCheckCatalog(root)
+  const catalog = buildCheckCatalog(root, env)
   return PROFILE_STEP_IDS[profile].map((id) => requireCatalogStep(catalog, id))
 }
 
@@ -713,6 +763,9 @@ export function executeCheckStep(
   extraEnv?: Readonly<Record<string, string | undefined>>,
 ): void {
   process.stdout.write(`\n==> [${step.id}] ${step.label}\n`)
+  if (step.note !== undefined) {
+    process.stdout.write(`${step.note}\n`)
+  }
   runNodeChild(step.args, step.cwd ?? root, 'inherit', extraEnv)
 }
 

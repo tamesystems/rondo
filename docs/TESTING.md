@@ -46,6 +46,30 @@ and `packages/rondo-stacks/src/classify.property.test.ts`; app tests prove a ver
 `remix doctor` assumes a router-based project and warns about the intentionally absent `app/routes.ts`.
 Rondo uses the documented standalone component root; do not recreate a router to silence that warning.
 
+## Flaky tests and quarantine
+
+Flakes are defects. A test that passes or fails depending on file order, timing, or another test is
+broken evidence, so fix the cause: consume a leftover event or listener, dispose component roots,
+restore patched globals, or isolate the state that leaked. Never hide a flake with sleeps, automatic
+retries, or a weaker assertion.
+
+Every test file runs in its own isolated environment (`isolate: true` in `vite.config.ts`). Locally,
+`pnpm test` keeps deterministic file order. In CI, the `unit-tests` step shuffles test-file order and
+prints the seed plus an exact reproduction command before running. Re-run a failure with the same
+seed and one worker; add `--no-isolate` to check whether a shared-state leak caused it:
+
+```sh
+pnpm exec vp test run --sequence.shuffle.files --sequence.seed=<seed> --maxWorkers=1
+pnpm exec vp test run --sequence.shuffle.files --sequence.seed=<seed> --maxWorkers=1 --no-isolate
+```
+
+`RONDO_TEST_SEED=<seed>` runs the registry's unit-test step locally with that seed; setting `CI`
+enables a fresh random seed. The seed is printed before the step and by the test runner.
+
+A flake may be quarantined only with a named owner, a tracked issue, and an expiry within 7 days. A
+quarantined test is reported as **not proven**, never as passed, and blocks release until the defect
+is fixed or the test is removed. M1–M9 evidence can never be quarantined.
+
 ## Mutation check
 
 `scripts/mutants.ts` lists deliberate one-line breaks to the code where being wrong is expensive:

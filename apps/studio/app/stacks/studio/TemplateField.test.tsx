@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { createRoot } from 'remix/component'
-import { describe, expect, it } from 'vite-plus/test'
+import { afterEach, describe, expect, it } from 'vite-plus/test'
 
 import type { StackSpec } from '@tamesystems/rondo-stacks'
 
@@ -24,6 +24,14 @@ CSSStyleSheet.prototype.insertRule = function (this: CSSStyleSheet, rule: string
     return 0
   }
 }
+
+const roots: ReturnType<typeof createRoot>[] = []
+afterEach(() => {
+  for (const root of roots.splice(0)) {
+    root.dispose()
+  }
+  document.body.innerHTML = ''
+})
 
 const SAMPLE_SPEC: StackSpec = {
   version: 1,
@@ -108,6 +116,7 @@ describe('TemplateField & typed variable autocomplete', () => {
     document.body.appendChild(container)
     let value = ''
     const root = createRoot(container)
+    roots.push(root)
     const rerender = () => {
       root.render(
         <TemplateField
@@ -166,6 +175,7 @@ describe('TemplateField & typed variable autocomplete', () => {
     document.body.appendChild(container)
     let value = ''
     const root = createRoot(container)
+    roots.push(root)
     const rerender = () => {
       root.render(
         <TemplateField

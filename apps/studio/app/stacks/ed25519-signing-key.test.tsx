@@ -48,6 +48,7 @@ function publishedSpecJson(calls: readonly { orchestration: string; payload: unk
 
 describe('PromotionWizardModal Ed25519 key handling', () => {
   const containers: HTMLElement[] = []
+  const roots: ReturnType<typeof createRoot>[] = []
   let restoreIndexedDb: (() => void) | undefined
   beforeEach(() => {
     restoreIndexedDb = installFakeIndexedDb()
@@ -55,6 +56,9 @@ describe('PromotionWizardModal Ed25519 key handling', () => {
   })
 
   afterEach(() => {
+    for (const root of roots.splice(0)) {
+      root.dispose()
+    }
     restoreIndexedDb?.()
     restoreIndexedDb = undefined
     vi.restoreAllMocks()
@@ -101,6 +105,7 @@ describe('PromotionWizardModal Ed25519 key handling', () => {
     const consoleErrorSpy = vi.spyOn(console, 'error')
 
     const root = createRoot(container)
+    roots.push(root)
     root.render(<PromotionWizardModal enterpriseOne={e1} onClose={() => undefined} spec={spec} />)
     root.flush()
 
@@ -187,6 +192,7 @@ describe('PromotionWizardModal Ed25519 key handling', () => {
       cards: [{ id: 'main', title: 'Main', blocks: [] }],
     }
     const root = createRoot(container)
+    roots.push(root)
     root.render(
       <ExportHandoffModal
         spec={spec}

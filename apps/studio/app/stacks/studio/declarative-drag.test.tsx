@@ -222,6 +222,21 @@ describe('Declarative Dragging (D2) engine', () => {
     expect(document.querySelector('[data-drag-floating="true"]')).toBeNull()
     expect(onCommit).toHaveBeenCalledWith('second')
 
+    // The drop suppresses only the first click; consume it so the listener cannot leak to later tests.
+    const clickTarget = document.createElement('button')
+    document.body.append(clickTarget)
+    const bubbleClicks = vi.fn()
+    window.addEventListener('click', bubbleClicks)
+    const suppressedClick = new MouseEvent('click', { bubbles: true, cancelable: true })
+    clickTarget.dispatchEvent(suppressedClick)
+    expect(suppressedClick.defaultPrevented).toBe(true)
+    expect(bubbleClicks).not.toHaveBeenCalled()
+    const nextClick = new MouseEvent('click', { bubbles: true, cancelable: true })
+    clickTarget.dispatchEvent(nextClick)
+    expect(nextClick.defaultPrevented).toBe(false)
+    expect(bubbleClicks).toHaveBeenCalledTimes(1)
+    window.removeEventListener('click', bubbleClicks)
+
     // 3. Pressing Escape mid-drag cancels cleanly without committing
     onCommit.mockClear()
     startDeclarativeDrag({

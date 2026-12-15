@@ -31,12 +31,16 @@ function clickButton(container: HTMLElement, textIncludes: string): void {
 
 describe('Phase 15 — PromotionWizardModal (DV → PY → PD)', () => {
   const containers: HTMLElement[] = []
+  const roots: ReturnType<typeof createRoot>[] = []
   let restoreIndexedDb: (() => void) | undefined
   beforeEach(() => {
     restoreIndexedDb = installFakeIndexedDb()
   })
 
   afterEach(() => {
+    for (const root of roots.splice(0)) {
+      root.dispose()
+    }
     restoreIndexedDb?.()
     restoreIndexedDb = undefined
     document.body.innerHTML = ''
@@ -76,6 +80,7 @@ describe('Phase 15 — PromotionWizardModal (DV → PY → PD)', () => {
     }
 
     const root = createRoot(container)
+    roots.push(root)
     root.render(<PromotionWizardModal enterpriseOne={e1} onClose={() => undefined} spec={spec} />)
     root.flush()
 
@@ -155,6 +160,7 @@ describe('Phase 15 — PromotionWizardModal (DV → PY → PD)', () => {
     }))
 
     const root = createRoot(container)
+    roots.push(root)
     root.render(
       <PromotionWizardModal
         enterpriseOne={e1}

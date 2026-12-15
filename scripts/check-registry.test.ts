@@ -14,6 +14,8 @@ import {
   getReleaseSteps,
   readDistDigest,
   resolveBuildReceiptPath,
+  resolveUnitTestOrder,
+  TEST_SEED_ENV_VAR,
   verifyDistDigest,
   writeDistDigest,
 } from './check-registry.ts'
@@ -270,5 +272,37 @@ describe('immutable dist/ digest provenance', () => {
         expectedDigest: written.digest,
       }),
     ).toThrow(/built at git HEAD/)
+  })
+})
+
+describe('unit-test file-order shuffle', () => {
+  it('stays deterministic locally and shuffles with a printed, reproducible seed in CI', () => {
+    const root = '/repo'
+    const local = resolveUnitTestOrder({})
+    expect(local).toEqual({ args: [], seed: undefined })
+    expect(buildCheckCatalog(root, {})['unit-tests']?.args.slice(3)).toEqual([])
+
+    const ciA = resolveUnitTestOrder({ CI: 'true' }, () => 123456)
+    expect(ciA).toEqual({
+      args: ['--sequence.shuffle.files', '--sequence.seed=123456'],
+      seed: 123456,
+    })
+    const ciStep = buildCheckCatalog(root, { CI: 'true' })['unit-tests']
+    const ciSeed = ciStep?.args.find((arg) => arg.startsWith('--sequence.seed='))?.slice(16)
+    expect(ciStep?.args).toContain('--sequence.shuffle.files')
+    expect(ciStep?.note).toContain(`Test file order seed: ${ciSeed}`)
+    expect(ciStep?.note).toContain(`--sequence.shuffle.files --sequence.seed=${ciSeed}`)
+
+    const explicit = resolveUnitTestOrder({ [TEST_SEED_ENV_VAR]: '3' }, () => 99)
+    expect(explicit).toEqual({
+      args: ['--sequence.shuffle.files', '--sequence.seed=3'],
+      seed: 3,
+    })
+    expect(() => resolveUnitTestOrder({ [TEST_SEED_ENV_VAR]: '0' })).toThrow(
+      /RONDO_TEST_SEED must be an integer/,
+    )
+    expect(() => resolveUnitTestOrder({ [TEST_SEED_ENV_VAR]: 'nope' })).toThrow(
+      /RONDO_TEST_SEED must be an integer/,
+    )
   })
 })
