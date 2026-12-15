@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { parseStackTrustManifestScript } from '@tamesystems/rondo-host'
 import { afterEach, describe, expect, it } from 'vite-plus/test'
 
-import { createWorld, listWorldBehaviors, type World } from './testing.ts'
+import { createWorld, createWorldCatalogClient, listWorldBehaviors, type World } from './testing.ts'
 
 const worlds: World[] = []
 const tempDirs: string[] = []
@@ -166,6 +166,43 @@ describe('strict in-process E2E World', () => {
     expect(world.wireLog.some((e) => e.provenanceId === 'catalog.orch.getspec')).toBe(true)
     expect(world.wireLog.some((e) => e.provenanceId === 'catalog.orch.stacklist')).toBe(true)
     expect(world.wireLog.some((e) => e.provenanceId === 'demo.query.stock-lookup')).toBe(true)
+    world.assertNoViolations()
+  })
+
+  it('serves catalog live reads, versioned writes and read-back through the stateful catalog client', async () => {
+    const world = await startWorld()
+    const client = createWorldCatalogClient({ state: world.state })
+    const empty = await client.invoke('E1STACKS_ORCH_GETSPEC', inputs({ NAME: 'stack-a' }))
+    expect(empty).toEqual({ text: '' })
+
+    const specJson = '{"format":"e1-signed-stack-v2","stored":"verbatim"}'
+    const published = await client.invoke(
+      'E1STACKS_ORCH_PUBLISH',
+      inputs({
+        STACK_ID: 'stack-a',
+        STACK_TITLE: 'Stack A',
+        STACK_DESC: 'Catalog client test',
+        CATEGORY: 'Operations',
+        ROLE: '*ALL',
+        VERSION: '2.0.0',
+        MODE: 'QUERY',
+        STATUS: 'PUBLISHED',
+        NOTES: 'catalog client',
+        SPEC_JSON: specJson,
+      }),
+    )
+    expect(published).toEqual({ jde__status: 'SUCCESS' })
+    expect(await client.invoke('E1STACKS_ORCH_GETSPEC', inputs({ NAME: 'stack-a' }))).toEqual({
+      text: specJson,
+    })
+    expect(
+      await client.invoke('E1STACKS_ORCH_GETSPEC', inputs({ NAME: 'stack-a_v2.0.0' })),
+    ).toEqual({ text: specJson })
+    expect(world.state.catalogEntries()[0]).toMatchObject({
+      stackId: 'stack-a',
+      mediaObjectKey: 'stack-a_v2.0.0',
+      version: '2.0.0',
+    })
     world.assertNoViolations()
   })
 

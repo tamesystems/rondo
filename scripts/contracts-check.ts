@@ -1,5 +1,7 @@
 import { resolve } from 'node:path'
 
+import { createWorldCatalogClient } from '@tamesystems/e2e-world/testing'
+
 import {
   formatContractCheckResult,
   runLiveContractCheck,
@@ -9,7 +11,9 @@ import {
 // Must run before any browser launches and fail fast on broken pairs.
 
 try {
-  const result = await runLiveContractCheck(resolve('.'))
+  const result = await runLiveContractCheck(resolve('.'), {
+    createCatalogClient: () => createWorldCatalogClient(),
+  })
   process.stdout.write(`${formatContractCheckResult(result)}\n`)
   process.exit(result.ok ? 0 : 1)
 } catch (caught: unknown) {

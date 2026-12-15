@@ -2,6 +2,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 
+import { createWorldCatalogClient } from '@tamesystems/e2e-world/testing'
 import { afterEach, describe, expect, it } from 'vite-plus/test'
 
 import {
@@ -119,7 +120,7 @@ afterEach(() => {
 })
 
 function makeLiveFixtureRoot(options?: {
-  readonly signQuickPublish?: boolean
+  readonly omitQuickPublishSigning?: boolean
   readonly wireAndroidTrust?: boolean
 }): string {
   const root = mkdtempSync(join(tmpdir(), 'rondo-contracts-fixture-'))
@@ -129,17 +130,14 @@ function makeLiveFixtureRoot(options?: {
     mkdirSync(dirname(target), { recursive: true })
     copyFileSync(resolve(PROJECT_ROOT, relativePath), target)
   }
-  if (options?.signQuickPublish === true) {
+  if (options?.omitQuickPublishSigning === true) {
     const modalPath = join(root, PUBLISH_MODAL_SOURCE)
     const original = readFileSync(modalPath, 'utf8')
-    const signed = original.replace(
-      'admit: () => st.opGen === opGen,',
-      "signing: { privateKeyHex: 'fixture-private-key', keyId: 'fixture-key' },\n    admit: () => st.opGen === opGen,",
-    )
-    if (signed === original) {
-      throw new Error('Fixture PublishPlayerModal did not contain the publish call options.')
+    const unsigned = original.replace('    signing: resolvePublishSigning(st),\n', '')
+    if (unsigned === original) {
+      throw new Error('Fixture PublishPlayerModal did not contain the signing option.')
     }
-    writeFileSync(modalPath, signed)
+    writeFileSync(modalPath, unsigned)
   }
   if (options?.wireAndroidTrust === true) {
     const appPath = join(root, ANDROID_APP_SOURCE)
@@ -341,37 +339,54 @@ describe('contract matrix static evaluator', () => {
   })
 })
 
+function buildModel(rootDir: string) {
+  return buildLiveContractModel(rootDir, {
+    createCatalogClient: () => createWorldCatalogClient(),
+  })
+}
+
 describe('contract matrix source derivation', () => {
-  it('derives studio-publish from PublishPlayerModal.tsx and goes green when the fixture signs', async () => {
+  it('derives studio-publish from PublishPlayerModal.tsx, is green while the real call site signs, and red without signing', async () => {
     const realSigning = observeStudioPublishSigning(PROJECT_ROOT)
     expect(realSigning.sourcePath).toBe(PUBLISH_MODAL_SOURCE)
-    expect(realSigning.signsEnvelope).toBe(false)
+    expect(realSigning.signsEnvelope).toBe(true)
     expect(realSigning.line).toBeGreaterThan(0)
-    expect(realSigning.detail).toContain('backlog item 13')
+    expect(realSigning.detail).toContain('passes signing')
 
-    const realResult = evaluateContractMatrix(await buildLiveContractModel(PROJECT_ROOT))
-    const realPublishProblems = realResult.problems.filter(
+    const realResult = evaluateContractMatrix(await buildModel(PROJECT_ROOT))
+    expect(realResult.ok).toBe(false)
+    expect(
+      realResult.problems.filter(
+        (problem) =>
+          problem.producer === 'studio-publish' && problem.cell?.hostTarget !== 'android',
+      ),
+    ).toEqual([])
+    for (const problem of realResult.problems) {
+      expect(problem.cell?.hostTarget).toBe('android')
+      expect(problem.cell?.trustConfig).toBe('pinned-ed25519')
+      expect(problem.message).toContain('backlog item 4 (Android remainder)')
+      expect(problem.message).toContain(ANDROID_APP_SOURCE)
+    }
+
+    const fixtureRoot = makeLiveFixtureRoot({ omitQuickPublishSigning: true })
+    const fixtureSigning = observeStudioPublishSigning(fixtureRoot)
+    expect(fixtureSigning.signsEnvelope).toBe(false)
+    expect(fixtureSigning.detail).toContain('backlog item 13')
+    const fixtureResult = evaluateContractMatrix(await buildModel(fixtureRoot))
+    expect(fixtureResult.ok).toBe(false)
+    const fixturePublishProblems = fixtureResult.problems.filter(
       (problem) => problem.producer === 'studio-publish',
     )
-    expect(realPublishProblems.length).toBeGreaterThan(0)
-    expect(new Set(realPublishProblems.map((problem) => problem.cell?.hostTarget))).toEqual(
+    expect(fixturePublishProblems.length).toBeGreaterThan(0)
+    expect(new Set(fixturePublishProblems.map((problem) => problem.cell?.hostTarget))).toEqual(
       new Set(HOSTS),
     )
-    for (const problem of realPublishProblems) {
+    for (const problem of fixturePublishProblems) {
       expect(problem.code).toBe('producer-consumer-mismatch')
       expect(problem.cell?.trustConfig).toBe('pinned-ed25519')
       expect(problem.message).toContain('backlog item 13')
       expect(problem.message).toContain(PUBLISH_MODAL_SOURCE)
     }
-
-    const fixtureRoot = makeLiveFixtureRoot({ signQuickPublish: true })
-    const fixtureSigning = observeStudioPublishSigning(fixtureRoot)
-    expect(fixtureSigning.signsEnvelope).toBe(true)
-    const fixtureResult = evaluateContractMatrix(await buildLiveContractModel(fixtureRoot))
-    const fixturePublishProblems = fixtureResult.problems.filter(
-      (problem) => problem.producer === 'studio-publish' && problem.cell?.hostTarget !== 'android',
-    )
-    expect(fixturePublishProblems).toEqual([])
   })
 
   it('derives Android trust boot from App.tsx -> catalog.ts and reports backlog item 4 at the real call site', async () => {
@@ -389,7 +404,7 @@ describe('contract matrix source derivation', () => {
       .split('\n').length
     expect(androidWiring?.line).toBe(expectedLine)
 
-    const realResult = evaluateContractMatrix(await buildLiveContractModel(PROJECT_ROOT))
+    const realResult = evaluateContractMatrix(await buildModel(PROJECT_ROOT))
     const androidPinnedProblems = realResult.problems.filter(
       (problem) =>
         problem.cell?.hostTarget === 'android' && problem.cell?.trustConfig === 'pinned-ed25519',
@@ -407,7 +422,7 @@ describe('contract matrix source derivation', () => {
       (wiring) => wiring.hostTarget === 'android',
     )
     expect(fixtureWiring?.hasPinnedTrustWiring).toBe(true)
-    const fixtureResult = evaluateContractMatrix(await buildLiveContractModel(fixtureRoot))
+    const fixtureResult = evaluateContractMatrix(await buildModel(fixtureRoot))
     expect(
       fixtureResult.problems.filter(
         (problem) =>
@@ -417,8 +432,8 @@ describe('contract matrix source derivation', () => {
   })
 
   it('turns the whole matrix green when both fixture sources are fixed', async () => {
-    const fixtureRoot = makeLiveFixtureRoot({ signQuickPublish: true, wireAndroidTrust: true })
-    const result = evaluateContractMatrix(await buildLiveContractModel(fixtureRoot))
+    const fixtureRoot = makeLiveFixtureRoot({ wireAndroidTrust: true })
+    const result = evaluateContractMatrix(await buildModel(fixtureRoot))
     expect(result.problems).toEqual([])
     expect(result.ok).toBe(true)
   })

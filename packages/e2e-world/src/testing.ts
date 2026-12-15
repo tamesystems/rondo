@@ -28,6 +28,11 @@ import {
 export type { WorldCommitDetails, WorldWireEvent, WorldViolation } from './types.ts'
 export type { CatalogRow, MediaObjectRecord, SeedPublishedStackInput } from './state.ts'
 export {
+  createWorldCatalogClient,
+  type WorldCatalogClient,
+  type WorldCatalogClientOptions,
+} from './catalog-client.ts'
+export {
   behaviorProvenance,
   listWorldBehaviors,
   WORLD_BEHAVIORS,

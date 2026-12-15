@@ -9,18 +9,22 @@ import {
   stringifyStackTrustManifest,
   TRUST_MANIFEST_GLOBAL,
   trustManifestToVerifyOptions,
+  type OrchestrationClient,
   type StackTrustManifest,
 } from '@tamesystems/rondo-host'
 import {
   buildPromotionPlan,
   createMemoryStackRuntimeEnv,
   DEFAULT_ENVIRONMENT_PROFILES,
+  DEFAULT_STACK_CATALOG_CONFIG,
   generateEd25519SigningKeyPair,
   HELD_ORDERS_STACK,
+  loadJdeStackRevision,
   publishJdeStackSpec,
   resolveHostTrustPolicy,
   verifySignedStackEnvelope,
   type EnvironmentProfile,
+  type PublishStackOptions,
   type StackSigningConfig,
   type StackSpec,
 } from '@tamesystems/rondo-stacks/core'
@@ -61,6 +65,11 @@ const STUDIO_PUBLISH_MODAL = 'apps/studio/app/stacks/PublishPlayerModal.tsx'
 const STUDIO_PUBLISH_BACKLOG =
   'backlog item 13 in docs/GUARANTEES.md §6 (Quick Publish never signs)'
 const ANDROID_TRUST_BACKLOG = 'backlog item 4 (Android remainder)'
+
+export interface LiveContractCheckOptions {
+  /** Returns a fresh, stateful catalog/F00165 backend for one producer capture. */
+  readonly createCatalogClient: () => OrchestrationClient
+}
 
 let publishSequence = 0
 const manifestCache = new Map<string, StackTrustManifest>()
@@ -303,7 +312,7 @@ function androidCatalogThreadsVerifyOptions(catalogSource: string): boolean {
     )
   return (
     resolveMatch !== null &&
-    /loadJdeStackSpec\([\s\S]{0,300}?\beffectiveVerify\b/.test(catalogSource)
+    /loadJdeStackSpec(?:ForCatalogEntry)?\([\s\S]{0,300}?\beffectiveVerify\b/.test(catalogSource)
   )
 }
 
@@ -470,10 +479,42 @@ function signingForProducer(
   return { privateKeyHex: CONTRACT_SIGNING_KEYS.privateKeyHex, keyId: CONTRACT_KEY_ID }
 }
 
+function producerPublishOptions(input: {
+  readonly producer: ProducerId
+  readonly profile: EnvironmentProfile
+  readonly signing: StackSigningConfig | undefined
+  readonly publishSigning: StackSigningConfig | undefined
+  readonly reviewedLiveText: string | null
+  readonly env: ReturnType<typeof createMemoryStackRuntimeEnv>
+}): PublishStackOptions {
+  const base = {
+    category: 'Operations',
+    role: '*ALL',
+    version: CONTRACT_VERSION,
+    environment: input.profile.jdeEnvironment,
+    status: 'published' as const,
+    reviewedLiveText: input.reviewedLiveText,
+    env: input.env,
+  }
+  if (input.producer === 'studio-promotion') {
+    return {
+      ...base,
+      notes: 'contracts-check',
+      ...(input.signing === undefined ? {} : { signing: input.signing }),
+    }
+  }
+  return {
+    ...base,
+    notes: `[${input.profile.jdeEnvironment}:PUBLISHED] contracts-check`,
+    ...(input.publishSigning === undefined ? {} : { signing: input.publishSigning }),
+  }
+}
+
 async function capturePublish(options: {
   readonly cell: ContractCell
   readonly producer: ProducerId
   readonly studioPublish: StudioPublishSigningObservation
+  readonly createCatalogClient: () => OrchestrationClient
 }): Promise<CapturedProducer> {
   const profile = environmentProfileFor(options.cell)
   const signing = signingForProducer(options.cell, profile)
@@ -493,48 +534,47 @@ async function capturePublish(options: {
       return {}
     }
   }
+  const catalogClient = options.createCatalogClient()
+  const reviewed = await loadJdeStackRevision(
+    catalogClient,
+    CONTRACT_SPEC.meta.id,
+    DEFAULT_STACK_CATALOG_CONFIG,
+    { ...resolveHostTrustPolicy(profile.jdeEnvironment), requireSignature: false },
+  )
+  const reviewedLiveText = reviewed.rawText
   let capturedSpec: string | undefined
-  const client = {
-    supportsDispatchBarrier: true as const,
-    invoke: async (orchestration: string, payload: unknown): Promise<Record<string, unknown>> => {
+  const client: OrchestrationClient = {
+    supportsDispatchBarrier: true,
+    invoke: async (orchestration, payload, dispatchOptions) => {
       if (orchestration === 'E1STACKS_ORCH_PUBLISH') {
         capturedSpec = extractSpecJsonFromPayload(payload)
       }
-      return { jde__status: 'SUCCESS' }
+      return catalogClient.invoke(orchestration, payload, dispatchOptions)
     },
   }
   publishSequence += 1
   const env = createMemoryStackRuntimeEnv(`contracts-check-${publishSequence}`)
-  const result =
-    options.producer === 'studio-promotion'
-      ? await publishJdeStackSpec(client, CONTRACT_SPEC, {
-          category: 'Operations',
-          role: '*ALL',
-          version: CONTRACT_VERSION,
-          environment: profile.jdeEnvironment,
-          status: 'published',
-          notes: 'contracts-check',
-          ...(signing === undefined ? {} : { signing }),
-          env,
-        })
-      : await publishJdeStackSpec(client, CONTRACT_SPEC, {
-          category: 'Operations',
-          role: '*ALL',
-          status: 'published',
-          notes: `[${profile.jdeEnvironment}:PUBLISHED] contracts-check`,
-          ...(publishSigning === undefined
-            ? {}
-            : {
-                version: CONTRACT_VERSION,
-                environment: profile.jdeEnvironment,
-                signing: publishSigning,
-              }),
-          env,
-        })
+  const publishOptions = producerPublishOptions({
+    producer: options.producer,
+    profile,
+    signing,
+    publishSigning,
+    reviewedLiveText,
+    env,
+  })
+  const result = await publishJdeStackSpec(client, CONTRACT_SPEC, publishOptions)
   if (result.status !== 'success' || capturedSpec === undefined) {
-    throw new Error(
-      `Producer ${options.producer} failed for ${describeCell(options.cell)}: ${result.message}`,
-    )
+    const unsignedProductionRefusal =
+      options.producer === 'studio-publish' &&
+      publishSigning === undefined &&
+      profile.requireSignature &&
+      result.status === 'failure'
+    if (!unsignedProductionRefusal) {
+      throw new Error(
+        `Producer ${options.producer} failed for ${describeCell(options.cell)}: ${result.message}`,
+      )
+    }
+    return {}
   }
   return { serialized: capturedSpec, emission: classifyStackEmission(capturedSpec) }
 }
@@ -660,7 +700,8 @@ async function observePdNoneRefusals(
 }
 
 export async function buildLiveContractModel(
-  rootDir = process.cwd(),
+  rootDir: string,
+  options: LiveContractCheckOptions,
 ): Promise<ContractObservation> {
   const cells = enumerateContractCells()
   const bootWiring = observeBootWiring(rootDir)
@@ -675,7 +716,12 @@ export async function buildLiveContractModel(
       const cacheKey = `${producer}|${cell.environment.stage}|${cell.jdeProfile}|${cell.trustConfig}`
       let captured = producerCache.get(cacheKey)
       if (captured === undefined) {
-        captured = await capturePublish({ cell, producer, studioPublish })
+        captured = await capturePublish({
+          cell,
+          producer,
+          studioPublish,
+          createCatalogClient: options.createCatalogClient,
+        })
         producerCache.set(cacheKey, captured)
       }
       if (captured.serialized === undefined || captured.emission === undefined) {
@@ -708,6 +754,9 @@ export async function buildLiveContractModel(
   }
 }
 
-export async function runLiveContractCheck(rootDir = process.cwd()): Promise<ContractCheckResult> {
-  return evaluateContractMatrix(await buildLiveContractModel(rootDir))
+export async function runLiveContractCheck(
+  rootDir: string,
+  options: LiveContractCheckOptions,
+): Promise<ContractCheckResult> {
+  return evaluateContractMatrix(await buildLiveContractModel(rootDir, options))
 }
