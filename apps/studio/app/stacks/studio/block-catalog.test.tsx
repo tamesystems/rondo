@@ -16,6 +16,7 @@ import {
   BLOCK_PICKER_OPTIONS,
   blockCatalogLabel,
   type BlockPickerOption,
+  type BlockStarterReference,
 } from './block-catalog.ts'
 import { BlockMiniPreview } from './BlockMiniPreview.tsx'
 import { collectCommandPaletteItems } from './CommandPaletteModal.tsx'
@@ -119,52 +120,210 @@ function minimalStackSpec(): StackSpec {
   }
 }
 
-function checkPickerInsertion(option: BlockPickerOption): string | undefined {
+function declaredStackSpec(): StackSpec {
+  return {
+    version: 1,
+    meta: { id: 'declared-stack', title: 'Declared Stack' },
+    initialCard: 'main',
+    initialState: {},
+    orchestrations: {
+      loadNotes: {
+        name: 'ORCH_GET_NOTES',
+        label: 'Load notes',
+        mode: 'query',
+        inputFormat: 'inputs',
+      },
+      loadAttachments: {
+        name: 'ORCH_GET_ATTACHMENTS',
+        label: 'Load attachments',
+        mode: 'query',
+        inputFormat: 'inputs',
+      },
+      decideApproval: {
+        name: 'ORCH_DECIDE_APPROVAL',
+        label: 'Decide approval',
+        mode: 'mutation',
+        inputFormat: 'inputs',
+      },
+    },
+    approvals: {
+      standardApproval: {
+        label: 'Standard approval',
+        amountExpr: { $state: 'amount' },
+        tiers: [{ id: 'tier-manager', label: 'Manager', role: 'AP_MGR' }],
+        approveBinding: 'decideApproval',
+        approveInputs: {},
+      },
+      executiveApproval: {
+        label: 'Executive approval',
+        amountExpr: { $state: 'amount' },
+        tiers: [{ id: 'tier-director', label: 'Director', role: 'VP_FIN' }],
+        approveBinding: 'decideApproval',
+        approveInputs: {},
+      },
+    },
+    cards: [{ id: 'main', title: 'Main', blocks: [] }],
+  }
+}
+
+interface PickerHarness {
+  readonly root: ReturnType<typeof createRoot>
+  readonly onChange: ReturnType<typeof vi.fn<(spec: StackSpec) => void>>
+  readonly picker: HTMLElement
+  readonly dispose: () => void
+}
+
+function openPicker(spec: StackSpec): PickerHarness {
   const onChange = vi.fn<(spec: StackSpec) => void>()
   const localHost = document.createElement('div')
   document.body.append(localHost)
   const localRoot = createRoot(localHost)
   localRoot.render(
-    <VisualStudio
-      spec={minimalStackSpec()}
-      enterpriseOne={testEnterpriseOne()}
-      onChange={onChange}
-    />,
+    <VisualStudio spec={spec} enterpriseOne={testEnterpriseOne()} onChange={onChange} />,
   )
   localRoot.flush()
   clickTextButton(localHost, '+ Add block')
   localRoot.flush()
-  const picker = localHost.querySelector('[role="dialog"]') ?? localHost
-  const optionElement = picker.querySelector(`[data-block-picker-option="${option.kind}"]`)
-  const optionButton = [...picker.querySelectorAll('button')].find((candidate) =>
+  const picker = localHost.querySelector<HTMLElement>('[role="dialog"]') ?? localHost
+  return {
+    root: localRoot,
+    onChange,
+    picker,
+    dispose: () => {
+      localRoot.dispose()
+      localHost.remove()
+    },
+  }
+}
+
+function findPickerButton(
+  picker: HTMLElement,
+  option: BlockPickerOption,
+): HTMLButtonElement | undefined {
+  return [...picker.querySelectorAll('button')].find((candidate) =>
     candidate.textContent?.includes(option.label),
   )
-  let failure: string | undefined
-  if (optionButton === undefined) {
-    failure = `${option.kind}: not visible in the picker`
-  } else if (optionButton.disabled || optionButton.getAttribute('aria-disabled') === 'true') {
-    const reason = (optionElement ?? optionButton).querySelector('[data-block-picker-reason]')
-    if (reason?.textContent?.trim() === undefined || reason.textContent.trim() === '') {
-      failure = `${option.kind}: disabled without a reason`
+}
+
+function isPickerOptionDisabled(button: HTMLButtonElement): boolean {
+  return button.disabled || button.getAttribute('aria-disabled') === 'true'
+}
+
+interface MinimalPickResult {
+  readonly kind: StackBlock['kind']
+  readonly failure?: string | undefined
+  readonly disabled: boolean
+}
+
+function checkMinimalPickerInsertion(option: BlockPickerOption): MinimalPickResult {
+  const harness = openPicker(minimalStackSpec())
+  const result = checkMinimalOption(harness, option)
+  harness.dispose()
+  return result
+}
+
+function checkMinimalOption(harness: PickerHarness, option: BlockPickerOption): MinimalPickResult {
+  const optionElement = harness.picker.querySelector(`[data-block-picker-option="${option.kind}"]`)
+  const button = findPickerButton(harness.picker, option)
+  if (button === undefined) {
+    return {
+      kind: option.kind,
+      failure: `${option.kind}: not visible in the picker`,
+      disabled: false,
     }
-    optionButton.click()
-    localRoot.flush()
-    if (onChange.mock.calls.length > 0) {
-      failure = `${option.kind}: inserted even though disabled`
-    }
-  } else {
-    optionButton.click()
-    localRoot.flush()
-    failure = checkInsertedSpec(option.kind, onChange)
   }
-  localRoot.dispose()
-  localHost.remove()
+  if (!isPickerOptionDisabled(button)) {
+    button.click()
+    harness.root.flush()
+    return {
+      kind: option.kind,
+      failure: checkInsertedSpec(option.kind, harness.onChange),
+      disabled: false,
+    }
+  }
+  const reason = (optionElement ?? button).querySelector('[data-block-picker-reason]')
+  let failure: string | undefined
+  if ((reason?.textContent ?? '').trim() === '') {
+    failure = `${option.kind}: disabled without a reason`
+  }
+  button.click()
+  harness.root.flush()
+  if (harness.onChange.mock.calls.length > 0) {
+    failure = `${option.kind}: inserted even though disabled`
+  }
+  return { kind: option.kind, failure, disabled: true }
+}
+
+function chooseReferences(
+  optionElement: Element,
+  references: readonly BlockStarterReference[],
+  root: ReturnType<typeof createRoot>,
+): { readonly chosen: Readonly<Record<string, string>> } | { readonly failure: string } {
+  const chosen: Record<string, string> = {}
+  const selects = [...optionElement.querySelectorAll('select')]
+  for (const [index, reference] of references.entries()) {
+    const select = selects[index] as HTMLSelectElement | undefined
+    if (select === undefined) {
+      return { failure: `missing selector for ${reference.field}` }
+    }
+    const options = [...select.options]
+    const first = options[0]
+    const nonFirst = options.at(-1)
+    if (
+      options.length < 2 ||
+      first === undefined ||
+      nonFirst === undefined ||
+      nonFirst.value === first.value
+    ) {
+      return { failure: `needs two distinct choices for ${reference.field}` }
+    }
+    select.value = nonFirst.value
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    chosen[reference.field] = nonFirst.value
+  }
+  root.flush()
+  return { chosen }
+}
+
+function checkDeclaredPickerInsertion(option: BlockPickerOption): string | undefined {
+  const harness = openPicker(declaredStackSpec())
+  const failure = checkDeclaredOption(harness, option)
+  harness.dispose()
   return failure
+}
+
+function checkDeclaredOption(
+  harness: PickerHarness,
+  option: BlockPickerOption,
+): string | undefined {
+  const optionElement = harness.picker.querySelector(`[data-block-picker-option="${option.kind}"]`)
+  const button = findPickerButton(harness.picker, option)
+  if (button === undefined) {
+    return `${option.kind}: not visible in the picker`
+  }
+  if (isPickerOptionDisabled(button)) {
+    return `${option.kind}: disabled despite declared references`
+  }
+  if (optionElement === null) {
+    return `${option.kind}: missing picker option element`
+  }
+  const selection = chooseReferences(
+    optionElement,
+    BLOCK_CATALOG[option.kind].starterReferences ?? [],
+    harness.root,
+  )
+  if ('failure' in selection) {
+    return `${option.kind}: ${selection.failure}`
+  }
+  button.click()
+  harness.root.flush()
+  return checkInsertedSpec(option.kind, harness.onChange, selection.chosen)
 }
 
 function checkInsertedSpec(
   kind: StackBlock['kind'],
   onChange: ReturnType<typeof vi.fn<(spec: StackSpec) => void>>,
+  expectedReferences: Readonly<Record<string, string>> = {},
 ): string | undefined {
   if (onChange.mock.calls.length !== 1) {
     return `${kind}: not inserted through applyStackPatch`
@@ -173,6 +332,12 @@ function checkInsertedSpec(
   const inserted = nextSpec.cards[0]!.blocks.find((block) => block.kind === kind)
   if (inserted === undefined) {
     return `${kind}: missing from the next spec`
+  }
+  const record = inserted as unknown as Record<string, unknown>
+  for (const [field, expected] of Object.entries(expectedReferences)) {
+    if (record[field] !== expected) {
+      return `${kind}: ${field} was ${String(record[field])}, expected ${expected}`
+    }
   }
   const errors = lintStackSpec(nextSpec)
     .filter((finding) => finding.severity === 'error')
@@ -352,7 +517,29 @@ describe('R11.7 Studio block catalog', () => {
   })
 
   it('inserts every offered block kind through the real picker with zero lint errors, or shows why it is unavailable', () => {
-    const failures = BLOCK_PICKER_OPTIONS.map(checkPickerInsertion).filter(
+    const results = BLOCK_PICKER_OPTIONS.map(checkMinimalPickerInsertion)
+    const failures = results
+      .map((result) => result.failure)
+      .filter((failure): failure is string => failure !== undefined)
+    expect(failures).toEqual([])
+    const disabledKinds = results
+      .filter((result) => result.disabled)
+      .map((result) => result.kind)
+      .toSorted((a, b) => a.localeCompare(b))
+    const referenceKinds = BLOCK_PICKER_OPTIONS.filter(
+      (option) => (BLOCK_CATALOG[option.kind].starterReferences ?? []).length > 0,
+    )
+      .map((option) => option.kind)
+      .toSorted((a, b) => a.localeCompare(b))
+    expect(referenceKinds.length).toBeGreaterThan(0)
+    expect(disabledKinds).toEqual(referenceKinds)
+  })
+
+  it('inserts every offered block kind through the real picker using author-chosen references with zero lint errors', () => {
+    expect(
+      lintStackSpec(declaredStackSpec()).filter((finding) => finding.severity === 'error'),
+    ).toEqual([])
+    const failures = BLOCK_PICKER_OPTIONS.map(checkDeclaredPickerInsertion).filter(
       (failure): failure is string => failure !== undefined,
     )
     expect(failures).toEqual([])
