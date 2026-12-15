@@ -188,7 +188,7 @@ Status at acceptance (source review of `5e7367f`). Each item is fixed test-first
 - [ ] **33.** Drop targets are offset at 85% and 115% zoom because the probe is unscaled (M10 E9). [FlowCanvas.tsx:920](../packages/rondo-orchestrator/src/FlowCanvas.tsx#L920)
 - [ ] **34.** Every finished drag leaks its Escape handler: added with capture, removed without (M10 E5). [declarative-drag.ts:367](../packages/rondo-ui/src/declarative-drag.ts#L367)
 - [ ] **35.** One click on a flow step fires two selection paths (M10 E6). [FlowCanvas.tsx:972](../packages/rondo-orchestrator/src/FlowCanvas.tsx#L972)
-- [ ] **37.** Moving a Logic Extension statement between Then and Else loses `lineNumber` and `parameters.vendorOption` and changes `source.value` to `source.dict` (M10 E3). [groovy-lex.ts:869](../packages/rondo-orchestrator/src/groovy-lex.ts#L869), [component-codecs.ts:1181](../packages/jde-orchestrator/src/component-codecs.ts#L1181)
+- [ ] **37.** Moving a Logic Extension statement from the root into Then or Else loses `lineNumber` and `parameters.vendorOption` and changes `source.value` to `source.dict` (M10 E3). [groovy-lex.ts:869](../packages/rondo-orchestrator/src/groovy-lex.ts#L869), [component-codecs.ts:1181](../packages/jde-orchestrator/src/component-codecs.ts#L1181)
 
 **Evidence gap, not a known defect:** audit secret redaction across logs and exports (M8).
 
