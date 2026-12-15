@@ -24,7 +24,9 @@ import type { ExecutionRiskAssessment, JdeObjectTouchpoint } from './explorer.ts
 import type { FullStackGraphReport } from './fullstack-graph.ts'
 import {
   extractEffectiveOrchestrationOutputs,
+  extractKeptAsSavedEntries,
   serializeOrchestrationMetadata,
+  type KeptAsSavedEntry,
   type OrchestrationDataType,
   type OrchestrationDiffEntry,
   type OrchestrationDiffKind,
@@ -1079,18 +1081,18 @@ function renderMappingEditorBody(
       <TextField
         id={`tr-in-${step.id}-${idx}`}
         label="Step Input"
-        value={tr.input}
-        onChange={(input) => onUpsert(step.id, idx, { ...tr, input })}
+        value={tr.target}
+        onChange={(target) => onUpsert(step.id, idx, { ...tr, target })}
       />
       <SelectField
         id={`tr-src-${step.id}-${idx}`}
         label="Map From"
-        value={tr.mapFrom}
+        value={tr.source}
         options={[
-          ...(sources.includes(tr.mapFrom) ? [] : [{ value: tr.mapFrom, label: tr.mapFrom }]),
+          ...(sources.includes(tr.source) ? [] : [{ value: tr.source, label: tr.source }]),
           ...sources.map((s) => ({ value: s, label: s })),
         ]}
-        onChange={(mapFrom) => onUpsert(step.id, idx, { ...tr, mapFrom })}
+        onChange={(source) => onUpsert(step.id, idx, { ...tr, source })}
       />
       <TextField
         id={`tr-def-${step.id}-${idx}`}
@@ -1171,7 +1173,7 @@ function renderTransformationMapper(
       .map((tr, idx) => ({
         tr,
         idx,
-        srcOrder: sourceOrder.get(tr.mapFrom) ?? Number.MAX_SAFE_INTEGER,
+        srcOrder: sourceOrder.get(tr.source) ?? Number.MAX_SAFE_INTEGER,
       }))
       .sort((a, b) => a.srcOrder - b.srcOrder || a.idx - b.idx)
     body = (
@@ -1189,11 +1191,11 @@ function renderTransformationMapper(
                 ]}
               >
                 <span mix={mappingFlowText}>
-                  <code mix={mappingSrcCode}>{tr.mapFrom}</code>
+                  <code mix={mappingSrcCode}>{tr.source}</code>
                   <span mix={mappingArrow} aria-hidden="true">
                     →
                   </span>
-                  <code mix={mappingDstCode}>{tr.input}</code>
+                  <code mix={mappingDstCode}>{tr.target}</code>
                 </span>
                 <span mix={mutedTiny}>{isOpen ? 'Done' : 'Edit'}</span>
               </button>
@@ -1231,8 +1233,8 @@ function renderTransformationMapper(
             onPress={() => {
               const nextIndex = step.transformations.length
               onUpsert(step.id, undefined, {
-                input: `Param${nextIndex + 1}`,
-                mapFrom: sources[0] ?? 'Input1',
+                target: `Param${nextIndex + 1}`,
+                source: sources[0] ?? 'Input1',
                 extra: {},
               })
               onToggleMappingRow?.(nextIndex)
@@ -1433,9 +1435,43 @@ function renderOrchestrationOutputsSection(doc: OrchestrationDocument): RemixNod
   )
 }
 
+function formatKeptAsSavedValue(value: unknown): string {
+  if (typeof value === 'string') {
+    return value.length > 48 ? `${value.slice(0, 45)}…` : value || '""'
+  }
+  const encoded = JSON.stringify(value)
+  return encoded.length > 48 ? `${encoded.slice(0, 45)}…` : encoded
+}
+
+function renderKeptAsSavedSection(entries: readonly KeptAsSavedEntry[]): RemixNode {
+  if (entries.length === 0) {
+    return null
+  }
+  return (
+    <div mix={inspectorDividerSection} aria-label="Kept as saved">
+      <div mix={rowBetween}>
+        <div mix={cardTitle}>Kept as saved ({entries.length})</div>
+        <span mix={mutedTiny}>Read-only</span>
+      </div>
+      <div mix={mutedTiny}>
+        Preserved unchanged when saved until these fields are verified against a server fixture.
+      </div>
+      <div mix={denseListCol}>
+        {entries.map((entry) => (
+          <div key={entry.path} mix={compactInputRow}>
+            <code mix={monoChip}>{entry.path}</code>
+            <span mix={mutedTiny}>{formatKeptAsSavedValue(entry.value)}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
 export function renderStepInspector(props: StepInspectorProps): RemixNode {
   const { doc, step, security, monitorUrl, onAddInput, onRemoveInput } = props
   const effectiveTab: InspectorTab = step === undefined ? 'udo' : (props.activeTab ?? 'step')
+  const keptEntries = extractKeptAsSavedEntries('orchestration', doc.rawSnapshot)
   return (
     <div mix={inspectorShell}>
       <SegmentedControl<InspectorTab>
@@ -1458,6 +1494,7 @@ export function renderStepInspector(props: StepInspectorProps): RemixNode {
           {renderUdoIdentityCard(doc, security, monitorUrl)}
           {renderOrchestrationInputsCard(doc, onAddInput, onRemoveInput, props.readOnly === true)}
           {renderOrchestrationOutputsSection(doc)}
+          {renderKeptAsSavedSection(keptEntries)}
         </div>
       )}
     </div>

@@ -165,13 +165,13 @@ function renderTargetRow(options: {
     onUpsert,
     onRemove,
   } = options
-  const parsed = parseWireExpression(tr.mapFrom)
+  const parsed = parseWireExpression(tr.source)
   const preview = previewWireMapping(tr, samplePayload)
   const hasConcretePreview = preview !== '' && preview !== '(runtime value)'
-  const sourceCaption = formatSourceCaption(parsed.sourcePath, tr.input, parsed.transform)
+  const sourceCaption = formatSourceCaption(parsed.sourcePath, tr.target, parsed.transform)
   return (
     <div
-      key={`${tr.input}-${idx}`}
+      key={`${tr.target}-${idx}`}
       data-wire-target={String(idx)}
       mix={[
         targetCard,
@@ -185,13 +185,13 @@ function renderTargetRow(options: {
           ariaLabel={`Target input name ${idx + 1}`}
           size="xs"
           monospace
-          value={tr.input}
-          onChange={(nextVal) => onUpsert(step.id, idx, { ...tr, input: nextVal })}
+          value={tr.target}
+          onChange={(nextVal) => onUpsert(step.id, idx, { ...tr, target: nextVal })}
         />
         {armedSource ? (
           <button
             type="button"
-            title={`Wire ${armedSource} into ${tr.input}`}
+            title={`Wire ${armedSource} into ${tr.target}`}
             mix={[wireConnectBtn, on('click', () => onWireArmed(idx))]}
           >
             ← Wire {armedSource}
@@ -199,8 +199,8 @@ function renderTargetRow(options: {
         ) : (
           <button
             type="button"
-            aria-label={`Remove mapping ${tr.input}`}
-            title={`Remove ${tr.input}`}
+            aria-label={`Remove mapping ${tr.target}`}
+            title={`Remove ${tr.target}`}
             mix={[miniRemoveBtn, on('click', () => onRemove(step.id, idx))]}
           >
             ×
@@ -217,7 +217,7 @@ function renderTargetRow(options: {
           </code>
         ) : null}
         <Select
-          ariaLabel={`Transform for ${tr.input}`}
+          ariaLabel={`Transform for ${tr.target}`}
           size="xs"
           width="auto"
           value={parsed.transform}
@@ -226,7 +226,7 @@ function renderTargetRow(options: {
             const nextKind = nextVal as WireTransformKind
             onUpsert(step.id, idx, {
               ...tr,
-              mapFrom: formatWireExpression(parsed.sourcePath, nextKind),
+              source: formatWireExpression(parsed.sourcePath, nextKind),
             })
           }}
         />
@@ -269,14 +269,14 @@ function collectConnectedWires(
     readonly label: string
   }[] = []
   transformations.forEach((tr, dstIdx) => {
-    const parsed = parseWireExpression(tr.mapFrom)
+    const parsed = parseWireExpression(tr.source)
     const srcIdx = sourceIndexByPath.get(parsed.sourcePath)
     if (srcIdx !== undefined) {
       wires.push({
         srcIdx,
         srcPath: parsed.sourcePath,
         dstIdx,
-        label: `${parsed.sourcePath} → ${tr.input}`,
+        label: `${parsed.sourcePath} → ${tr.target}`,
       })
     }
   })
@@ -485,8 +485,8 @@ function renderTargetColumn(options: {
             onPress={() => {
               const source = armedSource ?? sources[0]?.path ?? ''
               onUpsertTransformation(step.id, undefined, {
-                input: `Input_${step.transformations.length + 1}`,
-                mapFrom: source,
+                target: `Input_${step.transformations.length + 1}`,
+                source,
                 extra: {},
               })
               onClearArmed()
@@ -507,12 +507,12 @@ function renderTargetColumn(options: {
                 tr,
                 idx,
                 srcOrder:
-                  sourceOrder.get(parseWireExpression(tr.mapFrom).sourcePath) ??
+                  sourceOrder.get(parseWireExpression(tr.source).sourcePath) ??
                   Number.MAX_SAFE_INTEGER,
               }))
               .sort((a, b) => a.srcOrder - b.srcOrder || a.idx - b.idx)
             return ordered.map(({ tr, idx }) => {
-              const parsedSrc = parseWireExpression(tr.mapFrom).sourcePath
+              const parsedSrc = parseWireExpression(tr.source).sourcePath
               const activeWire =
                 activeTargetIdx === idx ||
                 (activeSource !== undefined && parsedSrc === activeSource)
@@ -532,10 +532,10 @@ function renderTargetColumn(options: {
                   if (!current) {
                     return
                   }
-                  const parsed = parseWireExpression(current.mapFrom)
+                  const parsed = parseWireExpression(current.source)
                   onUpsertTransformation(step.id, targetIdx, {
                     ...current,
-                    mapFrom: formatWireExpression(armedSource, parsed.transform),
+                    source: formatWireExpression(armedSource, parsed.transform),
                   })
                   onClearArmed()
                 },
@@ -584,7 +584,7 @@ export function WireMapper(handle: Handle<WireMapperProps>) {
     const autoMatches = computeAutoWireMatches(doc, step)
     latestSources = sources
     latestTransformations = step.transformations
-    const layoutKey = `${step.id}:${sources.map((s) => s.path).join(',')}:${step.transformations.map((t) => `${t.input}=${t.mapFrom}`).join(',')}`
+    const layoutKey = `${step.id}:${sources.map((s) => s.path).join(',')}:${step.transformations.map((t) => `${t.target}=${t.source}`).join(',')}`
     if (layoutKey !== lastLayoutKey) {
       lastLayoutKey = layoutKey
       handle.queueTask(() => syncWireGeometry())

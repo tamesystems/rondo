@@ -1,0 +1,1096 @@
+import fc from 'fast-check'
+import { describe, expect, it } from 'vite-plus/test'
+import {
+  applyComponentPatches,
+  applyWirePatch,
+  applyWirePatches,
+  buildFieldPatches,
+  buildHeaderPatches,
+  diffComponentDocuments,
+  diffComponentToPatches,
+  diffOrchestrationDocuments,
+  diffOrchestrationToPatches,
+  diffWireTrees,
+  extractKeptAsSavedEntries,
+  formatWirePath,
+  getFamilySchema,
+  isWirePathVerified,
+  openDomainToString,
+  parseOpenDomain,
+  parseOrchestrationMetadata,
+  readSchemaField,
+  readWirePath,
+  serializeComponentDocument,
+  serializeOrchestrationMetadata,
+  STUDIO_FAMILY_SCHEMAS,
+  UNVERIFIED_WIRE_SPELLINGS,
+  viewComponentDocument,
+  type ComponentCodecDocument,
+  type FamilyFieldSpec,
+  type FormRequestDoc,
+  type LogicExtensionDoc,
+  type StudioComponentId,
+  type WirePathSegment,
+} from './index.ts'
+
+type Row = Record<string, unknown>
+type Sample = readonly [StudioComponentId, Row]
+const forms = Array.from({ length: 3 }, (_, i) => ({
+  type: 'formRequest',
+  appOID: 'P0' + i + '_W0' + i,
+  formMode: 'A',
+  bypassER: false,
+  formTitle: 'Screen ' + i,
+  formActions: Array.from({ length: i === 0 ? 4 : 3 }, (_, j) => ({
+    ...(j % 2
+      ? { controlID: '0' + j, action: 'DoAction' }
+      : { controlId: '0' + j, command: 'SetControlValue' }),
+    value: 'old',
+    title: 'Field',
+    input: 'input',
+    mappedTo: 'variable',
+    type: 'String',
+    opaque: { order: j },
+  })),
+}))
+const table = {
+  type: 'tableIO',
+  lineNumber: 2,
+  title: 'Write',
+  parameters: {
+    operation: 'Insert',
+    name: 'F55',
+    where: [{ field: 'K', object: { dict: 'Item' } }],
+    output: [{ param: 'P', object: { value: 'Status' } }],
+  },
+  vendor: true,
+}
+const statements = [
+  {
+    type: 'assign',
+    lineNumber: 1,
+    title: 'Init',
+    parameters: { target: { dict: 'ID' }, source: { value: '0' } },
+  },
+  table,
+  {
+    type: 'if',
+    lineNumber: 3,
+    parameters: { condition: { operation: '>' }, if: { statements: [] }, else: { statements: [] } },
+  },
+  { type: 'while', lineNumber: 4, parameters: { condition: { operation: '<' }, statements: [] } },
+  { type: 'bsfn', lineNumber: 5, parameters: { templateName: 'B55', name: 'Begin' } },
+  { type: 'error', lineNumber: 6, title: 'Failed', description: 'Error', parameters: {} },
+]
+const lexDefinition = JSON.stringify(
+  { structure: [{ dict: 'Item', type: 'String', ioType: 'IN' }], statements, opaque: [1, null] },
+  null,
+  2,
+)
+const lexPath = [{ jsonKey: 'lexDefinition' }, 'statements'] as const
+const nativeForm = { serviceRequestSteps: forms }
+const data = {
+  targetName: 'F55',
+  targetType: 'table',
+  maxPageSize: '500',
+  dataServiceType: 'BROWSE',
+  returnControlIDs: 'K|Q',
+  query: {
+    condition: [
+      { controlId: 'K', operator: 'EQUAL', value: [{ content: 'A', specialValueId: 'LITERAL' }] },
+    ],
+  },
+}
+const branch = {
+  stepId: 5,
+  type: 'Rule',
+  name: 'Check',
+  continueOnError: null,
+  trueActions: [{ stepId: 7, type: 'Notification' }],
+  falseActions: [],
+}
+const dates = {
+  name: 'OrderDate',
+  type: 'Date - MM/dd/yyyy',
+  required: null,
+  defaultValue: '',
+  dateFormat: 'MM/dd/yyyy',
+}
+const mapping = { input: 'OrderDate', output: 'DateParam' }
+const orch = {
+  version: 'v3',
+  inputTypes: [dates, { name: 'Flag', type: 'Boolean', required: false }],
+  orchestrationSteps: [
+    branch,
+    { stepId: 8, type: 'ServiceRequest', subType: 'DATA_REQUEST', transformations: [mapping] },
+  ],
+}
+const subtypes = [
+  'FORM_REQUEST',
+  'DATA_REQUEST',
+  'CUSTOM',
+  'CONNECTOR',
+  'MESSAGE',
+  'REPORT',
+  'WATCHLISTS',
+  'ATTACHMENTS',
+]
+
+function service(id: StudioComponentId, type: string, content: Row): Sample {
+  return [id, { serviceRequestSteps: [{ type, ...content }] }]
+}
+function sample(id: StudioComponentId, raw: Row): Sample {
+  return [id, raw]
+}
+
+// Synthetic Tools 9.2.26.2 layouts only. No customer data or live calls.
+const corpus: Sample[] = [
+  ['orchestration', orch],
+  [
+    'orchestration',
+    {
+      version: 'v2',
+      inputs: [dates],
+      steps: [
+        { id: 'a', type: 'Rule', transformations: [{ input: 'MCU', mapFrom: 'BranchPlant' }] },
+      ],
+      outputMappings: [{ alias: 'ID', returnControlID: '001' }],
+    },
+  ],
+  [
+    'orchestration',
+    {
+      inputTypes: [{ type: 'Array', name: 'Rows', children: [dates], defaultRows: [{ ID: 0 }] }],
+      variableTypes: [{ name: 'X' }],
+    },
+  ],
+  [
+    'orchestration',
+    {
+      fileInput: { fileList: [{ fileNamePattern: '*.csv', required: false }] },
+      fileOutput: { isZipOutput: false, orchOutputFiles: [{ name: 'file' }] },
+    },
+  ],
+  [
+    'orchestration',
+    {
+      name: 'Legacy',
+      productCode: '00',
+      category: 'IM',
+      stateful: false,
+      outputs: [{ name: 'Out', source: 'A', type: 'String' }],
+      steps: [{ type: 'Pause', retryCount: 0 }],
+    },
+  ],
+  [
+    'orchestration',
+    {
+      orchestrationSteps: [
+        { type: 'Rule', trueActions: [branch], falseActions: [{ type: 'LogicExtension' }] },
+      ],
+      assertions: [{}],
+      scheduleInput: {},
+    },
+  ],
+  ...subtypes.map((subType) =>
+    sample('orchestration', {
+      orchestrationSteps: [
+        { type: 'ServiceRequest', subType, omwObjectName: 'SREQ_1', transformations: [mapping] },
+      ],
+    }),
+  ),
+  ['form_request', nativeForm],
+  [
+    'form_request',
+    {
+      application: 'P01',
+      formName: 'W01',
+      formActions: [{ controlId: '01', command: 'DoAction' }],
+    },
+  ],
+  service('form_request', 'formRequest', {
+    appOID: 'P1_W1',
+    version: 'V1',
+    formActions: [{ controlID: '1', command: 'DoAction' }],
+  }),
+  service('data_request', 'dataRequest', { dataRequest: data }),
+  service('data_request', 'dataRequest', {
+    dataRequest: {
+      ...data,
+      dataServiceType: 'AGGREGATION',
+      aggregation: { aggregations: [{ column: 'Q', aggregation: 'SUM' }] },
+    },
+  }),
+  service('data_request', 'dataRequest', {
+    dataRequest: {
+      targetName: 'V1',
+      pageSize: 0,
+      query: { complexQuery: [{ query: data.query }, { query: data.query }] },
+    },
+  }),
+  [
+    'data_request',
+    {
+      tableName: 'F1',
+      filters: [{ column: 'K', value: 'A' }],
+      returnFields: [{ name: 'K', alias: 'Key' }],
+    },
+  ],
+  [
+    'rule',
+    {
+      matchType: 'MATCH_ALL',
+      conditions: [
+        { value1: { value: 'X' }, value2: { value: '1', literalValue: true }, operator: '=' },
+      ],
+    },
+  ],
+  ['rule', { matchType: 'matchAny', conditions: [{ left: 'X', right: '2', operator: '>' }] }],
+  ['rule', { customGroovy: true, scriptLanguage: 'Groovy', groovyMethod: 'return true' }],
+  ...['ORCH', 'REST', 'OpenAPI', 'FTP', 'DB'].map((connectionType) =>
+    service('connector', 'connectorRequest', {
+      connectorRequest: {
+        connectionType,
+        connectionKey: 'C',
+        endpoint: 'test',
+        jsoncontentBody: '{}',
+      },
+    }),
+  ),
+  ['connector', { connectorType: 'rest', uri: 'test' }],
+  service('custom_request', 'customServiceRequest', {
+    scriptLanguage: 'Groovy',
+    groovyMethod: 'return 0',
+  }),
+  service('custom_request', 'customServiceRequest', {
+    objectName: 'B55',
+    functionName: 'Fn',
+    dataStructureName: 'D55',
+  }),
+  ['custom_request', { scriptType: 'java', className: 'Class' }],
+  service('message', 'messageRequest', {
+    messageRequest: {
+      messageDetails: {
+        send_message_ext: {
+          subject: 'Subject',
+          message_text: 'Hi',
+          shortcut: { application: 'P1' },
+        },
+      },
+    },
+  }),
+  ['message', { subject: 'Mail', body: 'Body' }],
+  ['notification', { messageSubject: 'Check', messageBody: 'Body', oncePerSubscriber: false }],
+  ['notification', { subject: 'Legacy', body: 'Hi', shortcut: { appId: 'P1' } }],
+  ['logic_extension', { lexDefinition }],
+  ...['Insert', 'Update', 'Delete', 'FetchSingle', 'Select', 'Vendor Upsert'].map((operation) =>
+    sample('logic_extension', {
+      lexDefinition: JSON.stringify({ statements: [{ ...table, parameters: { operation } }] }),
+    }),
+  ),
+  [
+    'logic_extension',
+    {
+      statements: [{ id: 's', kind: 'table_io', operation: 'FetchNext', targetName: 'F1' }],
+      parameters: [{ name: 'Item', ioType: 'O' }],
+    },
+  ],
+  service('report', 'launchUBERequest', { launchUBERequest: { reportName: 'R55' } }),
+  ['report', { ubeName: 'R55', version: 'V1' }],
+  ...['INSERT', 'UPDATE', 'DELETE', 'SELECT'].map((crudOp) =>
+    service('attachment_request', 'attachments', {
+      blobTable: true,
+      blobTableDetails: { crudOp, tableName: 'F55', fileName: 'file', blobColumnAlias: 'DATA' },
+    }),
+  ),
+  service('attachment_request', 'attachments', { action: 'list', moKey: '0', moStructure: 'GT1' }),
+  ['attachment_request', { structureName: 'GT2', action: 'get' }],
+  service('watchlist_request', 'watchlistRequest', {
+    watchlistRequest: { watchlistObjectName: 'WL1', forceUpdate: false },
+  }),
+  ['watchlist_request', { watchlistName: 'WL2' }],
+  ['schedule', { interval: 15, intervalType: 'Minutes' }],
+  ['schedule', { cron: 'old' }],
+  ['schedule', { cronString: 'new' }],
+  ['schedule', { cronString: 'new', cron: 'old' }],
+  ['schedule', { cronEnabled: false, cronString: '', intervalMinutes: 0 }],
+  ['cross_reference', { inputKeys: ['MCU'], outputKeys: ['Plant'], outbound: false }],
+  ['cross_reference', { mappings: [{ input: 'A', output: 'B' }] }],
+  ['whitelist', { inputKeys: ['A'] }],
+  ['whitelist', { entries: ['A', 'B'] }],
+  ['workflow', { workflowName: 'Test', tasks: { start: {} }, status: 'Active' }],
+  ['widget', { widgetType: 'Gauge', refreshIntervalSeconds: 0 }],
+  ['connection', { uri: 'local', connectionType: 'REST' }],
+  ['jet_development', { application: 'P55', entryPoint: 'index.html' }],
+]
+
+const extension = fc.oneof(
+  fc.jsonValue(),
+  fc.constant(null),
+  fc.constant(''),
+  fc.boolean(),
+  fc.array(fc.jsonValue(), { maxLength: 3 }),
+)
+
+function assertIdentity(id: StudioComponentId, raw: Row): void {
+  const doc = viewComponentDocument(id, raw, 'Fallback')
+  expect(diffComponentToPatches(doc), id).toEqual([])
+  const first = serializeComponentDocument(doc)
+  expect(diffWireTrees(raw, first), id).toEqual([])
+  expect(JSON.stringify(first)).toBe(JSON.stringify(raw))
+}
+
+describe('original to first serialization', () => {
+  it('covers exactly 68 synthetic shapes across 19 families', () => {
+    expect(corpus).toHaveLength(68)
+    expect(new Set(corpus.map(([id]) => id))).toEqual(new Set(Object.keys(STUDIO_FAMILY_SCHEMAS)))
+    for (const [id, raw] of corpus) {
+      assertIdentity(id, raw)
+    }
+  })
+  it('preserves arbitrary vendor trees, falsy values and absent containers on every sample', () => {
+    fc.assert(
+      fc.property(extension, fc.boolean(), (vendor, flag) => {
+        for (const [id, raw] of corpus) {
+          assertIdentity(id, {
+            ...raw,
+            shortDesc: '',
+            description: 'Long',
+            vendor,
+            flags: [flag, false, 0, null, '', vendor],
+          })
+        }
+      }),
+      { numRuns: 12 },
+    )
+    for (const id of Object.keys(STUDIO_FAMILY_SCHEMAS) as StudioComponentId[]) {
+      assertIdentity(id, {})
+    }
+  })
+  it('keeps incomplete records, mixed aliases and null row fields intact', () => {
+    assertIdentity('form_request', {
+      serviceRequestSteps: [{ appOID: 'APP_FORM' }],
+      formMode: 'old',
+    })
+    assertIdentity('data_request', {
+      serviceRequestSteps: [
+        {
+          dataRequest: {
+            returnControlIDs: 'K|Q',
+            aggregation: { aggregations: [{ name: 'K', aggregation: 'SUM' }] },
+            query: { condition: [{ controlId: 'K', column: 'K2' }, { column: 'K2' }] },
+          },
+        },
+      ],
+    })
+    assertIdentity('orchestration', { orchestrationSteps: false, steps: [{ type: 'Rule' }] })
+    fc.assert(
+      fc.property(extension, (value) => {
+        assertIdentity('logic_extension', {
+          lexDefinition: JSON.stringify({
+            statements: [{ type: value, title: value, parameters: { source: value } }, null, table],
+          }),
+        })
+        assertIdentity('form_request', {
+          serviceRequestSteps: [
+            {
+              appOID: 'P1_W1',
+              version: value,
+              formActions: [{ controlId: value, command: value }, value],
+            },
+          ],
+        })
+        assertIdentity('orchestration', {
+          inputs: [value, { ...dates, required: value }],
+          steps: [
+            { stepId: value, type: value, transformations: [value, mapping], trueActions: [value] },
+          ],
+        })
+      }),
+    )
+  })
+  it('has no invented wire values in incomplete views', () => {
+    const required: Partial<Record<StudioComponentId, string[]>> = {
+      form_request: ['version'],
+      report: ['reportVersion'],
+      connector: ['httpMethod', 'connectorType'],
+      connection: ['connectionType'],
+      cross_reference: ['crossReferenceType'],
+      widget: ['widgetType'],
+      custom_request: ['scriptType'],
+    }
+    for (const [id, fields] of Object.entries(required)) {
+      const view = viewComponentDocument(id as StudioComponentId, { name: 'Only' })
+      for (const key of fields) {
+        expect(view).toHaveProperty(key, '')
+      }
+    }
+    const doc = viewComponentDocument('logic_extension', {
+      statements: [{ kind: 'table_io' }, { kind: 'assignment' }, { kind: 'business_function' }],
+    }) as LogicExtensionDoc
+    expect(doc.statements).toMatchObject([
+      { table: '', operation: '' },
+      { target: '', expression: '' },
+      { bfnName: '', functionName: '' },
+    ])
+  })
+})
+
+function editsFor(field: FamilyFieldSpec, token: string): [unknown, unknown] {
+  if (field.codec === 'boolean') {
+    return [false, true]
+  }
+  if (field.codec === 'number') {
+    return [0, token.length + 1]
+  }
+  if (field.codec === 'string-array') {
+    return [['original'], [token]]
+  }
+  return ['original', token]
+}
+
+function checkLeaf(id: StudioComponentId, field: FamilyFieldSpec, token: string): void {
+  const [previous, next] = editsFor(field, token)
+  const path = field.paths[0]!
+  const raw = applyWirePatch(
+    { name: 'Header', opaque: { value: 0 } },
+    { op: 'set', path, value: previous },
+  )
+  const doc = viewComponentDocument(id, raw)
+  let edit: ComponentCodecDocument = { ...doc, [field.id]: next }
+  if (doc.kind === 'orchestration' && !['name', 'description'].includes(field.id)) {
+    edit = { ...doc, document: { ...doc.document, [field.id]: next } }
+  }
+  const diffs = diffWireTrees(raw, serializeComponentDocument(edit))
+  const expected = field.codec === 'string-array' ? [...path, 0] : path
+  expect(
+    diffs.map((d) => d.segments),
+    id + '.' + field.id,
+  ).toEqual([expected])
+  expect(diffs[0]?.after).toEqual(Array.isArray(next) ? next[0] : next)
+}
+
+describe('schema leaf locality', () => {
+  it('edits each projected scalar and string-list field across all 19 schemas', () => {
+    fc.assert(
+      fc.property(fc.stringMatching(/^Edit[A-Za-z0-9]{1,9}$/), (token) => {
+        for (const schema of Object.values(STUDIO_FAMILY_SCHEMAS)) {
+          for (const field of schema.fields) {
+            if (!['array', 'json-string', 'record'].includes(field.codec)) {
+              checkLeaf(schema.componentId, field, token)
+            }
+          }
+        }
+      }),
+      { numRuns: 8 },
+    )
+  })
+  it('edits nested rows without disturbing siblings, aliases or vendor fields', () => {
+    const cases: [StudioComponentId, Row, (string | number)[], string][] = [
+      [
+        'form_request',
+        nativeForm,
+        ['forms', 1, 'actions', 2, 'value'],
+        'serviceRequestSteps[1].formActions[2].value',
+      ],
+      [
+        'form_request',
+        nativeForm,
+        ['actions', 1, 'command'],
+        'serviceRequestSteps[0].formActions[1].action',
+      ],
+      [
+        'form_request',
+        nativeForm,
+        ['forms', 0, 'actions', 2, 'controlId'],
+        'serviceRequestSteps[0].formActions[2].controlId',
+      ],
+      [
+        'rule',
+        { conditions: [{ value1: { value: 'A' }, value2: { value: 'B', opaque: 1 } }] },
+        ['conditions', 0, 'right'],
+        'conditions[0].value2.value',
+      ],
+      [
+        'cross_reference',
+        { mappings: [{ input: 'A', output: 'B' }] },
+        ['mappings', 0, 'outputValue'],
+        'mappings[0].output',
+      ],
+      [
+        'data_request',
+        { serviceRequestSteps: [{ dataRequest: data }] },
+        ['filters', 0, 'value'],
+        'serviceRequestSteps[0].dataRequest.query.condition[0].value[0].content',
+      ],
+      [
+        'data_request',
+        {
+          serviceRequestSteps: [
+            {
+              dataRequest: {
+                ...data,
+                aggregation: { aggregations: [{ aggregation: 'SUM', column: 'X' }] },
+              },
+            },
+          ],
+        },
+        ['returnFields', 0, 'aggregate'],
+        'serviceRequestSteps[0].dataRequest.aggregation.aggregations[0].aggregation',
+      ],
+      ['orchestration', orch, ['document', 'inputs', 0, 'name'], 'inputTypes[0].name'],
+      [
+        'orchestration',
+        orch,
+        ['document', 'steps', 1, 'transformations', 0, 'source'],
+        'orchestrationSteps[1].transformations[0].input',
+      ],
+      [
+        'orchestration',
+        orch,
+        ['document', 'steps', 0, 'trueActions', 0, 'description'],
+        'orchestrationSteps[0].trueActions[0].description',
+      ],
+      [
+        'orchestration',
+        { outputMappings: [{ name: 'Result', returnControlID: '1' }] },
+        ['document', 'outputs', 0, 'source'],
+        'outputMappings[0].returnControlID',
+      ],
+    ]
+    fc.assert(
+      fc.property(fc.stringMatching(/^V[A-Za-z0-9]{1,6}$/), (value) => {
+        for (const [id, raw, path, expected] of cases) {
+          const doc = viewComponentDocument(id, raw)
+          const next = applyWirePatch(
+            { ...doc },
+            { op: 'set', path, value },
+          ) as unknown as ComponentCodecDocument
+          const diffs = diffComponentDocuments(doc, next)
+          expect(
+            diffs.map((d) => d.path),
+            expected,
+          ).toEqual([expected])
+          expect(diffs[0]?.after).toBe(value)
+        }
+      }),
+    )
+  })
+  it('creates native forms, queries and media requests only on an explicit edit', () => {
+    const form = viewComponentDocument('form_request', {}) as FormRequestDoc
+    expect(serializeComponentDocument({ ...form, application: 'P1', formName: 'W1' })).toEqual({
+      serviceRequestSteps: [{ type: 'formRequest', appOID: 'P1_W1' }],
+    })
+    const query = viewComponentDocument('data_request', {})
+    const attachment = viewComponentDocument('attachment_request', {})
+    if (query.kind !== 'data_request' || attachment.kind !== 'attachment_request') {
+      throw new Error('wrong family')
+    }
+    const wire = serializeComponentDocument({
+      ...query,
+      filters: [{ column: 'K', operator: 'EQUAL', value: 'A', extra: {} }],
+    })
+    expect(wire).toMatchObject({
+      serviceRequestSteps: [
+        {
+          type: 'dataRequest',
+          dataRequest: {
+            query: {
+              complexQuery: [
+                {
+                  query: {
+                    condition: [{ controlId: 'K', operator: 'EQUAL', value: [{ content: 'A' }] }],
+                  },
+                },
+              ],
+            },
+          },
+        },
+      ],
+    })
+    expect(
+      serializeComponentDocument({ ...attachment, structureName: 'GT1', action: 'list' }),
+    ).toEqual({
+      serviceRequestSteps: [{ type: 'attachments', moStructure: 'GT1', action: 'list' }],
+    })
+  })
+  it('seeds only new native containers and keeps header aliases separate', () => {
+    const report = getFamilySchema('report')
+    expect(applyWirePatches({}, buildFieldPatches(report, {}, 'reportName', 'R55'))).toEqual({
+      serviceRequestSteps: [{ type: 'launchUBERequest', launchUBERequest: { reportName: 'R55' } }],
+    })
+    const existing = { serviceRequestSteps: [{ launchUBERequest: { reportName: 'R1' } }] }
+    expect(buildFieldPatches(report, existing, 'reportName', 'R55')).toHaveLength(1)
+    expect(readSchemaField(report, existing, 'reportName')).toBe('R1')
+    const header = { shortDesc: 'Short', description: 'Never overwrite' }
+    expect(buildHeaderPatches(header, 'Fallback', 'New', 'Fallback')).toEqual([
+      { op: 'set', path: ['shortDesc'], value: 'New' },
+    ])
+  })
+})
+
+describe('native statement patches', () => {
+  it.each([
+    ['Insert', 'insert'],
+    ['Update', 'update'],
+    ['Delete', 'delete'],
+    ['FetchNext', 'fetchNext'],
+    ['FetchSingle', 'fetchSingle'],
+    ['Select', 'select'],
+    ['Vendor MERGE ', 'Vendor MERGE '],
+  ])('reads %s without coercion', (operation, expected) => {
+    const raw = {
+      lexDefinition: JSON.stringify({ statements: [{ ...table, parameters: { operation } }] }),
+    }
+    const doc = viewComponentDocument('logic_extension', raw) as LogicExtensionDoc
+    expect(doc.statements[0]).toMatchObject({
+      operation: expected,
+      table: '',
+      operationValue: { kind: operation.startsWith('Vendor') ? 'raw' : 'known', value: expected },
+    })
+    expect(serializeComponentDocument(doc)).toEqual(raw)
+  })
+  it('uses the original statement-level alias when parameters contain only vendor data', () => {
+    const raw = {
+      lexDefinition: JSON.stringify({
+        statements: [
+          { type: 'tableIO', targetName: 'F1', operation: 'Delete', parameters: { vendor: false } },
+        ],
+      }),
+    }
+    const doc = viewComponentDocument('logic_extension', raw) as LogicExtensionDoc
+    const statement = doc.statements[0]!
+    if (statement.kind !== 'table_io') {
+      throw new Error('expected table I/O')
+    }
+    expect(
+      diffComponentToPatches({
+        ...doc,
+        statements: [{ ...statement, operationValue: { kind: 'known', value: 'update' } }],
+      }),
+    ).toEqual([{ op: 'set', path: [...lexPath, 0, 'operation'], value: 'update' }])
+    expect(diffComponentToPatches({ ...doc, statements: [{ ...statement, table: 'F2' }] })).toEqual(
+      [{ op: 'set', path: [...lexPath, 0, 'targetName'], value: 'F2' }],
+    )
+  })
+  it('deletes one native statement without re-encoding any sibling as a view', () => {
+    const doc = viewComponentDocument('logic_extension', { lexDefinition }) as LogicExtensionDoc
+    const next = { ...doc, statements: doc.statements.filter((_, i) => i !== 3) }
+    expect(diffComponentToPatches(next)).toEqual([{ op: 'delete', path: lexPath, index: 3 }])
+    const wire = serializeComponentDocument(next)
+    expect(readWirePath(wire, lexPath).value).toStrictEqual(statements.filter((_, i) => i !== 3))
+    expect(readWirePath(wire, [...lexPath, 1]).value).toStrictEqual(table)
+  })
+  it('moves and inserts native rows without leaking local identity', () => {
+    const doc = viewComponentDocument('logic_extension', { lexDefinition }) as LogicExtensionDoc
+    const moved = {
+      ...doc,
+      statements: [doc.statements[1]!, doc.statements[0]!, ...doc.statements.slice(2)],
+    }
+    expect(diffComponentToPatches(moved)).toEqual([
+      { op: 'move', path: lexPath, fromIndex: 1, toIndex: 0 },
+    ])
+    const added: LogicExtensionDoc = {
+      ...doc,
+      statements: [
+        {
+          kind: 'table_io',
+          id: 'draft',
+          table: 'F1',
+          operation: 'insert',
+          where: [],
+          mappings: [],
+          extra: {},
+        },
+        ...doc.statements,
+      ],
+    }
+    expect(diffComponentToPatches(added)).toEqual([
+      {
+        op: 'insert',
+        path: lexPath,
+        index: 0,
+        value: { type: 'tableIO', parameters: { name: 'F1', operation: 'insert' } },
+      },
+    ])
+  })
+  it('edits native parameters, objects and mapping aliases one leaf at a time', () => {
+    const cases: [(string | number)[], (string | number)[]][] = [
+      [
+        ['statements', 1, 'operation'],
+        ['statements', 1, 'parameters', 'operation'],
+      ],
+      [
+        ['statements', 1, 'table'],
+        ['statements', 1, 'parameters', 'name'],
+      ],
+      [
+        ['statements', 1, 'label'],
+        ['statements', 1, 'title'],
+      ],
+      [
+        ['statements', 1, 'mappings', 0, 'variable'],
+        ['statements', 1, 'parameters', 'output', 0, 'object', 'value'],
+      ],
+      [
+        ['statements', 0, 'expression'],
+        ['statements', 0, 'parameters', 'source', 'value'],
+      ],
+      [
+        ['statements', 2, 'condition'],
+        ['statements', 2, 'parameters', 'condition', 'operation'],
+      ],
+      [
+        ['statements', 4, 'functionName'],
+        ['statements', 4, 'parameters', 'name'],
+      ],
+      [
+        ['parameters', 0, 'name'],
+        ['structure', 0, 'dict'],
+      ],
+    ]
+    fc.assert(
+      fc.property(fc.stringMatching(/^X[0-9]+$/), (value) => {
+        for (const [path, wire] of cases) {
+          const doc = viewComponentDocument('logic_extension', { lexDefinition })
+          const edited = applyWirePatch(
+            { ...doc },
+            { op: 'set', path, value },
+          ) as unknown as LogicExtensionDoc
+          expect(diffComponentToPatches(edited)).toEqual([
+            { op: 'set', path: [{ jsonKey: 'lexDefinition' }, ...wire], value },
+          ])
+          const after = readWirePath(serializeComponentDocument(edited), [
+            { jsonKey: 'lexDefinition' },
+          ]).value
+          expect(diffWireTrees(JSON.parse(lexDefinition), after).map((d) => d.segments)).toEqual([
+            wire,
+          ])
+        }
+      }),
+      { numRuns: 12 },
+    )
+  })
+})
+
+describe('alias and clearing regressions', () => {
+  it('merges independent flat and step edits, including clears and actions', () => {
+    const doc = viewComponentDocument('form_request', nativeForm) as FormRequestDoc
+    const edited = {
+      ...doc,
+      formMode: undefined,
+      application: 'P99',
+      actions: doc.actions.map((a, i) => (i === 0 ? { ...a, command: 'Edited' } : a)),
+      forms: doc.forms!.map((form, i) =>
+        i === 0
+          ? {
+              ...form,
+              formName: 'W99',
+              actions: form.actions.map((a, j) => (j === 0 ? { ...a, value: 'New' } : a)),
+            }
+          : form,
+      ),
+    }
+    expect(diffComponentToPatches(edited)).toContainEqual({
+      op: 'clear',
+      path: ['serviceRequestSteps', 0, 'formMode'],
+    })
+    const wire = serializeComponentDocument(edited)
+    const first = forms[0]!
+    const { formMode: _mode, ...rest } = first
+    expect(wire.serviceRequestSteps).toStrictEqual([
+      {
+        ...rest,
+        appOID: 'P99_W99',
+        formActions: [
+          { ...first.formActions[0], command: 'Edited', value: 'New' },
+          ...first.formActions.slice(1),
+        ],
+      },
+      ...forms.slice(1),
+    ])
+  })
+  it.each([{ cron: 'old' }, { cronString: 'old' }, { cron: 'old', cronString: 'preferred' }])(
+    'updates and clears cron aliases in %o',
+    (raw) => {
+      const doc = viewComponentDocument('schedule', raw)
+      if (doc.kind !== 'schedule') {
+        throw new Error('wrong family')
+      }
+      const updated = { ...doc, cronString: 'new' }
+      expect(serializeComponentDocument(updated)).toEqual(
+        'cronString' in raw ? { cronString: 'new' } : { cron: 'new' },
+      )
+      expect(serializeComponentDocument({ ...doc, cronString: undefined })).toStrictEqual({})
+      expect(
+        diffComponentToPatches({ ...doc, cronString: undefined }).every((p) => p.op === 'clear'),
+      ).toBe(true)
+    },
+  )
+  it('removes every optional schedule field including false, zero and empty strings', () => {
+    const raw = {
+      interval: 0,
+      intervalType: 'Minutes',
+      intervalMinutes: 0,
+      cronEnabled: false,
+      cronString: '',
+      orchestrationName: '',
+    }
+    const doc = viewComponentDocument('schedule', raw)
+    for (const key of Object.keys(raw)) {
+      expect(diffComponentToPatches({ ...doc, [key]: undefined })).toEqual([
+        { op: 'clear', path: [key] },
+      ])
+    }
+  })
+})
+
+const parse = (raw: Row) => parseOrchestrationMetadata(raw, { omwObjectName: 'ORC_1' })
+describe('orchestration wire fidelity', () => {
+  it('preserves nulls and numeric IDs but omits absent lists and synthetic IDs on insert', () => {
+    for (const required of [true, false]) {
+      const raw = { ...orch, requireStepId: required }
+      const doc = parse(raw)
+      expect(diffOrchestrationToPatches(doc)).toEqual([])
+      const added = {
+        id: 'draft_step_1',
+        name: 'New',
+        type: 'DataRequest' as const,
+        transformations: [{ source: 'ItemNumber', target: 'F4101.LITM', extra: {} }],
+        extra: {},
+        trueActions: [],
+        falseActions: [],
+      }
+      const wire = serializeOrchestrationMetadata({ ...doc, steps: [...doc.steps, added] })
+      expect(wire).toStrictEqual({
+        ...raw,
+        orchestrationSteps: [
+          ...raw.orchestrationSteps,
+          {
+            ...(required ? { stepId: 9 } : {}),
+            type: 'ServiceRequest',
+            subType: 'DATA_REQUEST',
+            name: 'New',
+            transformations: [{ input: 'ItemNumber', output: 'F4101.LITM' }],
+          },
+        ],
+      })
+    }
+  })
+  it('clears optional booleans and emits no shadow flags', () => {
+    const raw = {
+      inputs: [{ ...dates, required: true, vendor: 0 }],
+      steps: [{ ...branch, continueOnError: false, vendor: false }],
+    }
+    const doc = parse(raw)
+    expect(doc.steps[0]?.extra).toEqual({ vendor: false })
+    expect(doc.inputs[0]?.extra).toEqual({ dateFormat: dates.dateFormat, vendor: 0 })
+    const next = {
+      ...doc,
+      steps: doc.steps.map((s) => ({ ...s, continueOnError: undefined })),
+      inputs: doc.inputs.map((i) => ({ ...i, required: undefined })),
+    }
+    expect(diffOrchestrationToPatches(next)).toEqual([
+      { op: 'clear', path: ['inputs', 0, 'required'] },
+      { op: 'clear', path: ['steps', 0, 'continueOnError'] },
+    ])
+    expect(diffWireTrees(raw, serializeOrchestrationMetadata(next)).map((d) => d.kind)).toEqual([
+      'removed',
+      'removed',
+    ])
+  })
+  it('preserves source and target direction across native and legacy spellings', () => {
+    const transformations = [
+      mapping,
+      { input: 'MCU', mapFrom: 'BranchPlant' },
+      { input: 'MCU2', value: 'BranchPlant' },
+    ]
+    const doc = parse({ steps: [{ type: 'Rule', transformations }] })
+    expect(doc.steps[0]?.transformations).toMatchObject([
+      { source: 'OrderDate', target: 'DateParam', extra: {} },
+      { source: 'BranchPlant', target: 'MCU', extra: {} },
+      { source: 'BranchPlant', target: 'MCU2', extra: {} },
+    ])
+    const next = {
+      ...doc,
+      steps: doc.steps.map((step) => ({
+        ...step,
+        transformations: step.transformations.map((t) => ({ ...t, source: 'New' })),
+      })),
+    }
+    expect(serializeOrchestrationMetadata(next)).toEqual({
+      steps: [
+        {
+          type: 'Rule',
+          transformations: [
+            { ...mapping, input: 'New' },
+            { input: 'MCU', mapFrom: 'New' },
+            { input: 'MCU2', value: 'New' },
+          ],
+        },
+      ],
+    })
+  })
+  it('reports exact opaque array leaves and suppresses phantom display changes', () => {
+    const raw = {
+      ...orch,
+      fileInput: { fileList: [{ fileNamePattern: '*.csv' }] },
+      fileOutput: { isZipOutput: false },
+    }
+    const doc = parse(raw)
+    const after = parse({
+      ...raw,
+      fileInput: { fileList: [{ fileNamePattern: '*.txt' }] },
+      fileOutput: { isZipOutput: true },
+    })
+    expect(diffOrchestrationDocuments(doc, after).map((d) => d.path)).toEqual([
+      'wire.fileInput.fileList[0].fileNamePattern',
+      'wire.fileOutput.isZipOutput',
+    ])
+    expect(diffOrchestrationDocuments(doc, { ...doc, lifecycle: 'shared' })).toEqual([])
+    expect(
+      diffOrchestrationDocuments(
+        doc,
+        parse({ ...raw, inputTypes: [{ ...dates, required: false }, orch.inputTypes[1]] }),
+      ),
+    ).toMatchObject([{ kind: 'changed', path: 'inputs.OrderDate' }])
+  })
+})
+
+describe('read-only wire inspection', () => {
+  it('keeps every section 8 item read-only, including actual array indices', () => {
+    expect(UNVERIFIED_WIRE_SPELLINGS.map((s) => s.specSection)).toEqual([
+      '3.1',
+      '3.1',
+      '3.1',
+      '3.1',
+      '3.1',
+      '3.3',
+      '3.2',
+      '3.2',
+      '3.6',
+      '3.6',
+      '3.7',
+      '4.1',
+      '4.2',
+      '4.3',
+      '4.5',
+      '5.6',
+      '5.6',
+      '5.5',
+      '5.5',
+      '6.2',
+      '6.3',
+      '6.4',
+      '6.5',
+      '6.7',
+      '6.10',
+      '6.12',
+    ])
+    expect(new Set(UNVERIFIED_WIRE_SPELLINGS.map((s) => s.id)).size).toBe(26)
+    for (const item of UNVERIFIED_WIRE_SPELLINGS) {
+      expect(item.verified).toBe(false)
+      expect(item.wirePaths.length).toBeGreaterThan(0)
+      for (const spelling of item.wirePaths) {
+        const path: WirePathSegment[] = spelling
+          .split('.')
+          .flatMap((key) => (key.endsWith('[]') ? [key.slice(0, -2), 0] : [key]))
+        const snapshot = applyWirePatch({}, { op: 'set', path, value: false })
+        expect(isWirePathVerified(item.componentId, spelling)).toBe(false)
+        expect(isWirePathVerified(item.componentId, formatWirePath(path))).toBe(false)
+        expect(extractKeptAsSavedEntries(item.componentId, snapshot), spelling).toContainEqual(
+          expect.objectContaining({
+            path: formatWirePath(path),
+            reason: 'unverified-wire-spelling',
+            specRef: item.specSection,
+            value: false,
+          }),
+        )
+      }
+    }
+  })
+  it('finds opaque values inside known containers without exposing verified fields', () => {
+    const kept = extractKeptAsSavedEntries('form_request', { ...nativeForm, vendor: [1, 2] })
+    expect(kept).toContainEqual({
+      path: 'vendor',
+      key: 'vendor',
+      value: [1, 2],
+      reason: 'unmodeled',
+    })
+    expect(kept).toContainEqual(
+      expect.objectContaining({
+        path: 'serviceRequestSteps[1].formActions[0].opaque',
+        reason: 'unmodeled',
+      }),
+    )
+    expect(kept.some((entry) => entry.key === 'value')).toBe(false)
+    expect(extractKeptAsSavedEntries('logic_extension', { lexDefinition })).toContainEqual(
+      expect.objectContaining({ path: 'lexDefinition.statements[1].vendor' }),
+    )
+  })
+})
+
+describe('wire patch primitives', () => {
+  it('clones without mutation and preserves untouched JSON text, even for inner no-ops', () => {
+    const raw = { lexDefinition, items: [{ value: 1 }, null, 0] }
+    const clone = applyWirePatches(raw, [])
+    expect(clone.items).not.toBe(raw.items)
+    expect(readWirePath(clone, ['items', 0]).value).not.toBe(raw.items[0])
+    expect(
+      applyWirePatch(raw, {
+        op: 'set',
+        path: [...lexPath, 1, 'parameters', 'operation'],
+        value: 'Insert',
+      }),
+    ).toStrictEqual(raw)
+    expect(applyWirePatch(raw, { op: 'clear', path: [...lexPath, 0, 'missing'] })).toStrictEqual(
+      raw,
+    )
+    const next = applyWirePatches(raw, [
+      { op: 'insert', path: ['items'], index: 1, value: false },
+      { op: 'move', path: ['items'], fromIndex: 0, toIndex: 3 },
+      { op: 'delete', path: ['items'], index: 1 },
+    ])
+    expect(next.items).toEqual([false, 0, { value: 1 }])
+    expect(raw.items).toEqual([{ value: 1 }, null, 0])
+    expect(readWirePath(raw, ['items', 1])).toEqual({ present: true, value: null })
+    expect(readWirePath(raw, ['items', 4])).toEqual({ present: false, value: undefined })
+    expect(() => applyWirePatch(raw, { op: 'delete', path: ['items'], index: -1 })).toThrow(
+      RangeError,
+    )
+  })
+  it('reads and reapplies explicit edits without silently normalizing unknown enum values', () => {
+    expect(parseOpenDomain('', [])).toBeUndefined()
+    expect(parseOpenDomain(null, [])).toBeUndefined()
+    expect(parseOpenDomain('Other ', ['Insert'], true)).toEqual({ kind: 'raw', value: 'Other ' })
+    expect(openDomainToString(parseOpenDomain('Insert', ['insert'], true))).toBe('insert')
+    const doc = applyComponentPatches(
+      'schedule',
+      { cron: 'old' },
+      [{ op: 'set', path: ['cron'], value: 'new' }],
+      'S1',
+    )
+    expect(doc).toMatchObject({ name: 'S1', cronString: 'new' })
+    expect(diffComponentToPatches(doc)).toEqual([])
+  })
+  it('distinguishes every falsy value and reports added and removed elements', () => {
+    const before = { a: [null, false, 0, '', {}], gone: 0 }
+    const after = { a: [false, 0, '', null, {}, []], new: null }
+    expect(diffWireTrees(before, after).map((d) => [d.path, d.kind])).toEqual([
+      ['a[0]', 'changed'],
+      ['a[1]', 'changed'],
+      ['a[2]', 'changed'],
+      ['a[3]', 'changed'],
+      ['a[5]', 'added'],
+      ['gone', 'removed'],
+      ['new', 'added'],
+    ])
+    expect(diffWireTrees(after, before)[4]?.kind).toBe('removed')
+    fc.assert(
+      fc.property(fc.jsonValue(), fc.jsonValue(), (a, b) => {
+        expect(diffWireTrees(a, JSON.parse(JSON.stringify(a)))).toEqual([])
+        expect(diffWireTrees(a, b).length === 0).toBe(JSON.stringify(a) === JSON.stringify(b))
+      }),
+    )
+  })
+})

@@ -1125,7 +1125,7 @@ export function extractJdeFootprint(
       step.name,
       step.udoName ?? '',
       step.description ?? '',
-      ...step.transformations.map((t) => `${t.input} ${t.mapFrom}`),
+      ...step.transformations.map((t) => `${t.target} ${t.source}`),
     ].join(' ')
     scanTextForJdeObjects(stepText, access, step.name, map)
     if (step.type === 'Connector') {
@@ -1166,7 +1166,7 @@ export function traceVariableLineage(doc: OrchestrationDocument): readonly Varia
 
   walkOrchestrationSteps(doc.steps, (step) => {
     for (const tr of step.transformations) {
-      const rootVar = tr.mapFrom.split('.')[0]?.trim() ?? ''
+      const rootVar = tr.source.split('.')[0]?.trim() ?? ''
       if (rootVar === '') {
         continue
       }
@@ -1174,8 +1174,8 @@ export function traceVariableLineage(doc: OrchestrationDocument): readonly Varia
       const ref: VariableConsumerRef = {
         stepId: step.id,
         stepName: step.name,
-        targetInput: tr.input,
-        sourceExpr: tr.mapFrom,
+        targetInput: tr.target,
+        sourceExpr: tr.source,
       }
       if (existing !== undefined) {
         existing.consumers.push(ref)

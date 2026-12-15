@@ -475,7 +475,7 @@ describe('PBT (fast-check): World-Class Orchestrator Core Invariants', () => {
         expect(parsed.transform).toBe(kind)
         expect(parsed.sourcePath).toBe(path)
         const preview = previewWireMapping(
-          { input: 'Target', mapFrom: formatted, extra: {} },
+          { target: 'Target', source: formatted, extra: {} },
           { [path]: sampleVal },
         )
         expect(typeof preview).toBe('string')

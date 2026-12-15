@@ -198,7 +198,7 @@ function resolveStepInputs(
 ): Readonly<Record<string, unknown>> {
   const resolved: Record<string, unknown> = {}
   for (const tr of step.transformations) {
-    resolved[tr.input] = payload[tr.mapFrom] ?? tr.defaultValue ?? `<${tr.mapFrom}>`
+    resolved[tr.target] = payload[tr.source] ?? tr.defaultValue ?? `<${tr.source}>`
   }
   return resolved
 }

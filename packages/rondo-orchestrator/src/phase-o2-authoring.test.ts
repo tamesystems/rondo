@@ -129,7 +129,7 @@ describe('Orchestrator Studio Phase O-2: codecs, round-trip corpus, draft histor
       }
       const edited = { ...parsed, description: `Edited ${entry.componentId}` }
       const serialized = serializeComponentDocument(edited)
-      expect(serialized['description']).toBe(`Edited ${entry.componentId}`)
+      expect(serialized['shortDesc']).toBe(`Edited ${entry.componentId}`)
       for (const [key, val] of Object.entries(entry.meta)) {
         if (key.startsWith('oracle')) {
           expect(serialized[key]).toEqual(val)
@@ -176,8 +176,8 @@ describe('Orchestrator Studio Phase O-2: codecs, round-trip corpus, draft histor
     expect(doc.steps[0]?.id).toBe('step_rule_lot_ok')
 
     doc = upsertStepTransformation(doc, 'step_log_shortage', undefined, {
-      input: 'Item',
-      mapFrom: 'ItemNumber',
+      target: 'Item',
+      source: 'ItemNumber',
       extra: {},
     })
     expect(doc.steps[0]?.falseActions[1]?.transformations).toHaveLength(1)

@@ -409,8 +409,8 @@ describe('@tamesystems/rondo-orchestrator/core', () => {
       ],
     }
     const doc = parseOrchestrationMetadata(rawMeta, { omwObjectName: 'ORC_2104140001JDE' })
-    expect(doc.steps[0]?.transformations[0]?.input).toBe('Target_Package_Name')
-    expect(doc.steps[0]?.transformations[0]?.mapFrom).toBe('Package_Name')
+    expect(doc.steps[0]?.transformations[0]?.target).toBe('Target_Package_Name')
+    expect(doc.steps[0]?.transformations[0]?.source).toBe('Package_Name')
     const serialized = serializeOrchestrationMetadata(doc)
     const steps = serialized['orchestrationSteps'] as readonly Record<string, unknown>[]
     const trs = steps[0]?.['transformations'] as readonly Record<string, unknown>[]

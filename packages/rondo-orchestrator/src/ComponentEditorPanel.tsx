@@ -4,6 +4,7 @@ import {
   Banner,
   Button,
   color,
+  font,
   Icon,
   requestRender,
   Select,
@@ -15,15 +16,17 @@ import {
   typeScale,
 } from '@tamesystems/rondo-ui'
 
-import type {
-  ComponentCodecDocument,
-  ConnectorDoc,
-  CustomRequestDoc,
-  DataRequestDoc,
-  FormRequestDoc,
-  LogicExtensionDoc,
-  NotificationDoc,
-  RuleDoc,
+import {
+  extractKeptAsSavedEntries,
+  type ComponentCodecDocument,
+  type ConnectorDoc,
+  type CustomRequestDoc,
+  type DataRequestDoc,
+  type FormRequestDoc,
+  type KeptAsSavedEntry,
+  type LogicExtensionDoc,
+  type NotificationDoc,
+  type RuleDoc,
 } from './component-codecs.ts'
 
 export type EditableComponentCodecDocument =
@@ -752,6 +755,39 @@ function renderNotificationEditor(
   )
 }
 
+function formatKeptValue(value: unknown): string {
+  if (typeof value === 'string') {
+    return value.length > 48 ? `${value.slice(0, 45)}…` : value || '""'
+  }
+  const encoded = JSON.stringify(value)
+  return encoded.length > 48 ? `${encoded.slice(0, 45)}…` : encoded
+}
+
+function renderComponentKeptAsSaved(entries: readonly KeptAsSavedEntry[]): RemixNode {
+  if (entries.length === 0) {
+    return null
+  }
+  return (
+    <div mix={cardBox} aria-label="Kept as saved">
+      <div mix={rowBetween}>
+        <div mix={cardTitle}>Kept as saved ({entries.length})</div>
+        <span mix={mutedText}>Read-only</span>
+      </div>
+      <div mix={mutedText}>
+        Preserved unchanged when saved until these fields are verified against a server fixture.
+      </div>
+      <div mix={listCol}>
+        {entries.map((entry) => (
+          <div key={entry.path} mix={actionRow}>
+            <code mix={monoPath}>{entry.path}</code>
+            <span mix={mutedText}>{formatKeptValue(entry.value)}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
 /** Visual codec editor & live read-only Studio schema assistant for non-orchestration UDOs. */
 export function ComponentEditorPanel(handle: Handle<ComponentEditorPanelProps>) {
   const schema: SchemaLookupState = {
@@ -823,12 +859,15 @@ export function ComponentEditorPanel(handle: Handle<ComponentEditorPanelProps>) 
         break
     }
 
+    const keptEntries = extractKeptAsSavedEntries(doc.kind, doc.rawSnapshot)
+
     return (
       <div mix={editorStack}>
         {schema.error ? (
           <Banner tone="danger" headline="Schema lookup failed" guidance={schema.error} />
         ) : null}
         {body}
+        {renderComponentKeptAsSaved(keptEntries)}
       </div>
     )
   }
@@ -879,3 +918,4 @@ const actionRow = css({
   background: color.surfaceSubtle,
 })
 const mutedText = css({ fontSize: typeScale.xs, color: color.textSecondary })
+const monoPath = css({ fontFamily: font.mono, fontSize: typeScale.xs, color: color.text })

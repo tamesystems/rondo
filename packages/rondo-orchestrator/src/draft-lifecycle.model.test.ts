@@ -340,9 +340,9 @@ describe('PBT (fast-check): Env-Compare Hazards, PR Gate Safety & Wire Auto-Matc
           name: 'Transfer Step',
           type: 'FormRequest',
           transformations: [
-            { input: 'branch_plant', mapFrom: '', extra: {} },
-            { input: 'F41021.ItemNumber', mapFrom: 'MissingVar', extra: {} },
-            { input: 'AlreadyMapped', mapFrom: 'BranchPlant', extra: {} },
+            { target: 'branch_plant', source: '', extra: {} },
+            { target: 'F41021.ItemNumber', source: 'MissingVar', extra: {} },
+            { target: 'AlreadyMapped', source: 'BranchPlant', extra: {} },
           ],
           trueActions: [],
           falseActions: [],
@@ -354,7 +354,7 @@ describe('PBT (fast-check): Env-Compare Hazards, PR Gate Safety & Wire Auto-Matc
     }
     const matches = computeAutoWireMatches(doc, doc.steps[0]!)
     expect(matches).toHaveLength(2)
-    expect(matches[0]?.next.mapFrom).toBe('BranchPlant')
-    expect(matches[1]?.next.mapFrom).toBe('ItemNumber')
+    expect(matches[0]?.next.source).toBe('BranchPlant')
+    expect(matches[1]?.next.source).toBe('ItemNumber')
   })
 })

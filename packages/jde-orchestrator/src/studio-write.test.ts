@@ -64,7 +64,7 @@ describe('Gate 3 Orchestrator Studio write adapter & Oracle 9.2.26.2 wire contra
       ...doc,
       steps: doc.steps.map((step) => ({
         ...step,
-        transformations: step.transformations.map((t) => ({ ...t, mapFrom: 'After' })),
+        transformations: step.transformations.map((t) => ({ ...t, source: 'After' })),
       })),
     }
     const intended = serializeOrchestrationMetadata(edited)

@@ -18,11 +18,15 @@ export {
   type ArchitectVerificationSummary,
 } from './ai-architect.ts'
 export {
+  applyComponentPatches,
   countLogicExtensionStatements,
+  diffComponentDocuments,
+  diffComponentToPatches,
   parseComponentDocument,
   parseStudioComponentMetadata,
   serializeComponentDocument,
   serializeStudioComponentMetadata,
+  viewComponentDocument,
   type ComponentCodecDocument,
   type ConnectorDoc,
   type CustomRequestDoc,

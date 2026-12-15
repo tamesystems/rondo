@@ -255,6 +255,8 @@ export interface OrchestrationDocument {
     readonly steps: readonly OrchestrationStepNode[];
     // (undocumented)
     readonly version?: string | undefined;
+    // Warning: (ae-forgotten-export) The symbol "ParseOrchestrationOptions" needs to be exported by the entry point studio.d.mts
+    readonly viewContext?: ParseOrchestrationOptions;
 }
 
 // @public
@@ -369,9 +371,9 @@ export interface StepTransformation {
     // (undocumented)
     readonly extra: Readonly<Record<string, unknown>>;
     // (undocumented)
-    readonly input: string;
+    readonly source: string;
     // (undocumented)
-    readonly mapFrom: string;
+    readonly target: string;
 }
 
 // @public

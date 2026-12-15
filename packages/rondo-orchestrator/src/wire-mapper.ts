@@ -95,7 +95,7 @@ export function previewWireMapping(
   tr: StepTransformation,
   samplePayload: Readonly<Record<string, unknown>> = {},
 ): string {
-  const parsed = parseWireExpression(tr.mapFrom)
+  const parsed = parseWireExpression(tr.source)
   const resolved = resolvePayloadPath(samplePayload, parsed.sourcePath)
   const base =
     resolved !== undefined && resolved !== ''
@@ -197,15 +197,15 @@ export function computeAutoWireMatches(
     if (!tr) {
       continue
     }
-    const parsed = parseWireExpression(tr.mapFrom)
+    const parsed = parseWireExpression(tr.source)
     if (parsed.sourcePath !== '' && sources.some((s) => s.path === parsed.sourcePath)) {
       continue
     }
-    const matched = byNorm.get(normalizeWireName(tr.input))
+    const matched = byNorm.get(normalizeWireName(tr.target))
     if (matched) {
       updates.push({
         index: i,
-        next: { ...tr, mapFrom: formatWireExpression(matched, parsed.transform) },
+        next: { ...tr, source: formatWireExpression(matched, parsed.transform) },
       })
     }
   }

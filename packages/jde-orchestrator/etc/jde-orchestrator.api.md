@@ -5,6 +5,15 @@
 ```ts
 
 // @public
+export function applyComponentPatches(componentId: StudioComponentId, rawSnapshot: Readonly<Record<string, unknown>>, patches: readonly WirePatch[], fallbackName?: string): ComponentCodecDocument;
+
+// @public
+export function applyWirePatch(snapshot: Readonly<Record<string, unknown>>, patch: WirePatch): Record<string, unknown>;
+
+// @public
+export function applyWirePatches(snapshot: Readonly<Record<string, unknown>>, patches: readonly WirePatch[]): Record<string, unknown>;
+
+// @public
 export interface AttachmentRequestDoc {
     // (undocumented)
     readonly action: string;
@@ -18,6 +27,8 @@ export interface AttachmentRequestDoc {
     readonly blobTableName?: string | undefined;
     // (undocumented)
     readonly description: string;
+    // (undocumented)
+    readonly fallbackName?: string;
     // (undocumented)
     readonly isBlobTable?: boolean | undefined;
     // (undocumented)
@@ -35,7 +46,13 @@ export interface AttachmentRequestDoc {
 }
 
 // @public
+export function buildFieldPatches(schema: FamilySchema, snapshot: Readonly<Record<string, unknown>>, fieldId: string, nextValue: unknown): readonly WirePatch[];
+
+// @public
 export function buildFlowStepTimingsMap(trace: GoldenExecutionTrace | undefined): ReadonlyMap<string, FlowStepTiming>;
+
+// @public
+export function buildHeaderPatches(snapshot: Readonly<Record<string, unknown>>, nextName: string, nextDescription: string, fallbackName: string): readonly WirePatch[];
 
 // @public
 export function buildSampleContractPayload(doc: OrchestrationDocument): Record<string, unknown>;
@@ -103,6 +120,8 @@ export interface ConnectionDoc {
     // (undocumented)
     readonly environment?: string | undefined;
     // (undocumented)
+    readonly fallbackName?: string;
+    // (undocumented)
     readonly kind: "connection";
     // (undocumented)
     readonly name: string;
@@ -130,6 +149,8 @@ export interface ConnectorDoc {
     readonly endpointPath: string;
     // (undocumented)
     readonly endpointType?: string | undefined;
+    // (undocumented)
+    readonly fallbackName?: string;
     // (undocumented)
     readonly fireAndForget?: boolean | undefined;
     // (undocumented)
@@ -178,6 +199,8 @@ export interface CrossReferenceDoc {
     // (undocumented)
     readonly description: string;
     // (undocumented)
+    readonly fallbackName?: string;
+    // (undocumented)
     readonly inputKeys?: readonly string[] | undefined;
     // (undocumented)
     readonly kind: "cross_reference";
@@ -218,6 +241,8 @@ export interface CustomRequestDoc {
     // (undocumented)
     readonly description: string;
     // (undocumented)
+    readonly fallbackName?: string;
+    // (undocumented)
     readonly functionName?: string | undefined;
     // (undocumented)
     readonly kind: "custom_request";
@@ -249,6 +274,8 @@ export interface DataRequestDoc {
     readonly dataSetVariableName?: string | undefined;
     // (undocumented)
     readonly description: string;
+    // (undocumented)
+    readonly fallbackName?: string;
     // (undocumented)
     readonly filters: readonly DataRequestFilter[];
     // (undocumented)
@@ -296,7 +323,19 @@ export interface DataRequestReturnField {
 }
 
 // @public
+export function diffComponentDocuments(before: ComponentCodecDocument, after: ComponentCodecDocument): readonly WireTreeDiffEntry[];
+
+// @public
+export function diffComponentToPatches(doc: ComponentCodecDocument): readonly WirePatch[];
+
+// @public
 export function diffOrchestrationDocuments(before: OrchestrationDocument, after: OrchestrationDocument): readonly OrchestrationDiffEntry[];
+
+// @public
+export function diffOrchestrationToPatches(doc: OrchestrationDocument): readonly WirePatch[];
+
+// @public
+export function diffWireTrees(before: unknown, after: unknown): readonly WireTreeDiffEntry[];
 
 // @public
 export interface DryRunTraceStep {
@@ -385,6 +424,61 @@ export type EnvUdoDiffStatus = "identical" | "modified" | "missing_in_target" | 
 export function extractEffectiveOrchestrationOutputs(doc: OrchestrationDocument): readonly OrchestrationOutputSpec[];
 
 // @public
+export function extractKeptAsSavedEntries(componentId: StudioComponentId, rawSnapshot: Readonly<Record<string, unknown>>): readonly KeptAsSavedEntry[];
+
+// @public
+export interface FamilyFieldEditorHint {
+    // (undocumented)
+    readonly label: string;
+    // (undocumented)
+    readonly note?: string | undefined;
+    // (undocumented)
+    readonly readOnly?: boolean | undefined;
+    // (undocumented)
+    readonly section?: string | undefined;
+}
+
+// @public
+export interface FamilyFieldSpec {
+    // (undocumented)
+    readonly clearAliasesOnWrite?: boolean;
+    // (undocumented)
+    readonly codec: FieldValueCodec;
+    // (undocumented)
+    readonly containerSeed?: Readonly<Record<string, unknown>>;
+    // (undocumented)
+    readonly editorHint?: FamilyFieldEditorHint;
+    // (undocumented)
+    readonly effect?: FieldEffectAnnotation;
+    // (undocumented)
+    readonly id: string;
+    // (undocumented)
+    readonly items?: readonly FamilyFieldSpec[];
+    // (undocumented)
+    readonly knownValues?: readonly string[];
+    // (undocumented)
+    readonly paths: readonly (readonly WirePathSegment[])[];
+    // (undocumented)
+    readonly required?: boolean;
+    // (undocumented)
+    readonly verified: boolean;
+}
+
+// @public
+export interface FamilySchema {
+    // (undocumented)
+    readonly componentId: StudioComponentId;
+    // (undocumented)
+    readonly fields: readonly FamilyFieldSpec[];
+}
+
+// @public
+export type FieldEffectAnnotation = "none" | "read" | "write" | "external" | "dynamic";
+
+// @public
+export type FieldValueCodec = "string" | "number" | "boolean" | "string-array" | "open-enum" | "json-string" | "record" | "array";
+
+// @public
 export function findComponentDescriptor(id: StudioComponentId): StudioComponentDescriptor;
 
 // @public
@@ -399,6 +493,9 @@ export interface FlowStepTiming {
 
 // @public
 export function formatLifecycleLabel(state: UdoLifecycleState): string;
+
+// @public
+export function formatWirePath(path: readonly WirePathSegment[]): string;
 
 // @public
 export interface FormRequestAction {
@@ -430,6 +527,8 @@ export interface FormRequestDoc {
     readonly bypassER?: boolean | undefined;
     // (undocumented)
     readonly description: string;
+    // (undocumented)
+    readonly fallbackName?: string;
     // (undocumented)
     readonly formMode?: string | undefined;
     // (undocumented)
@@ -476,6 +575,9 @@ export interface FormRequestStepModel {
 
 // @public
 export function fromNativeStepDiscriminator(rawType: string, rawSubType?: string): OrchestrationStepType;
+
+// @public
+export function getFamilySchema(componentId: StudioComponentId): FamilySchema;
 
 // @public
 export function getStepKindSpec(stepType: OrchestrationStepType): StepKindSpec | undefined;
@@ -534,6 +636,9 @@ export function isRecordedGoldenTrace(trace: GoldenExecutionTrace): boolean;
 export function isValidNativeWireStepType(rawType: string, rawSubType?: string): boolean;
 
 // @public
+export function isWirePathVerified(componentId: StudioComponentId, dotPath: string): boolean;
+
+// @public
 export interface JetDevelopmentDoc {
     // (undocumented)
     readonly application: string;
@@ -541,6 +646,8 @@ export interface JetDevelopmentDoc {
     readonly description: string;
     // (undocumented)
     readonly entryPoint?: string | undefined;
+    // (undocumented)
+    readonly fallbackName?: string;
     // (undocumented)
     readonly formName?: string | undefined;
     // (undocumented)
@@ -556,12 +663,30 @@ export interface JetDevelopmentDoc {
 }
 
 // @public
+export interface KeptAsSavedEntry {
+    // (undocumented)
+    readonly key: string;
+    // (undocumented)
+    readonly note?: string | undefined;
+    // (undocumented)
+    readonly path: string;
+    // (undocumented)
+    readonly reason: "unmodeled" | "unverified-wire-spelling";
+    // (undocumented)
+    readonly specRef?: string | undefined;
+    // (undocumented)
+    readonly value: unknown;
+}
+
+// @public
 export function lintOrchestrationDocument(doc: OrchestrationDocument, dependencies?: readonly UdoDependencyRef[]): readonly OrchestrationLintIssue[];
 
 // @public
 export interface LogicExtensionDoc {
     // (undocumented)
     readonly description: string;
+    // (undocumented)
+    readonly fallbackName?: string;
     // (undocumented)
     readonly kind: "logic_extension";
     // (undocumented)
@@ -610,6 +735,7 @@ export type LogicExtensionStatement = {
     readonly id: string;
     readonly kind: "table_io";
     readonly operation: LogicExtensionTableOp;
+    readonly operationValue?: OpenDomainValue<LogicExtensionTableOp> | undefined;
     readonly table: string;
     readonly where: readonly LogicExtensionFieldMap[];
     readonly mappings: readonly LogicExtensionFieldMap[];
@@ -656,7 +782,7 @@ export type LogicExtensionStatement = {
 };
 
 // @public
-export type LogicExtensionTableOp = "fetchSingle" | "select" | "fetchNext" | "insert" | "update" | "delete";
+export type LogicExtensionTableOp = "fetchSingle" | "select" | "fetchNext" | "insert" | "update" | "delete" | (string & {});
 
 // @public
 export function matchComponentByUdo(udoType: string, udoSubtype?: string): StudioComponentDescriptor | undefined;
@@ -683,6 +809,8 @@ export interface NotificationDoc {
     readonly body: string;
     // (undocumented)
     readonly description: string;
+    // (undocumented)
+    readonly fallbackName?: string;
     // (undocumented)
     readonly kind: "notification" | "message";
     // (undocumented)
@@ -756,11 +884,25 @@ export interface OpenApiOperationSummary {
 }
 
 // @public
+export function openDomainToString(v: OpenDomainValue | undefined): string;
+
+// @public
+export type OpenDomainValue<K extends string = string> = {
+    readonly kind: "known";
+    readonly value: K;
+} | {
+    readonly kind: "raw";
+    readonly value: string;
+};
+
+// @public
 export interface OrchestrationComponentDoc {
     // (undocumented)
     readonly description: string;
     // (undocumented)
     readonly document: OrchestrationDocument;
+    // (undocumented)
+    readonly fallbackName?: string;
     // (undocumented)
     readonly kind: "orchestration";
     // (undocumented)
@@ -817,6 +959,7 @@ export interface OrchestrationDocument {
     readonly steps: readonly OrchestrationStepNode[];
     // (undocumented)
     readonly version?: string | undefined;
+    readonly viewContext?: ParseOrchestrationOptions;
 }
 
 // @public
@@ -898,7 +1041,7 @@ export interface OrchestrationStepNode {
 export type OrchestrationStepType = "ServiceRequest" | "FormRequest" | "DataRequest" | "Connector" | "Custom" | "Report" | "Message" | "Rule" | "Orchestration" | "Notification" | "LogicExtension" | "Watchlist" | "Attachment" | "CrossReference" | "WhiteList" | "Pause" | "Unknown";
 
 // @public
-export function parseComponentDocument(componentId: StudioComponentId, metaData: Readonly<Record<string, unknown>>, fallbackName: string): ComponentCodecDocument;
+export function parseComponentDocument(componentId: StudioComponentId, metaData: Readonly<Record<string, unknown>>, fallbackName?: string): ComponentCodecDocument;
 
 // @public
 export function parseGoldenTraceJson(rawJson: string): ParseGoldenTraceResult;
@@ -911,6 +1054,9 @@ export type ParseGoldenTraceResult = {
     readonly ok: false;
     readonly error: string;
 };
+
+// @public
+export function parseOpenDomain<K extends string>(raw: unknown, known: readonly K[], caseInsensitive?: boolean): OpenDomainValue<K> | undefined;
 
 // @public
 export function parseOrchestrationMetadata(metaData: Readonly<Record<string, unknown>>, options: ParseOrchestrationOptions): OrchestrationDocument;
@@ -932,12 +1078,23 @@ export interface ParseOrchestrationOptions {
 }
 
 // @public
-export function parseStudioComponentMetadata(componentId: StudioComponentId, metaData: Readonly<Record<string, unknown>>, fallbackName: string): ComponentCodecDocument;
+export const parseStudioComponentMetadata: typeof parseComponentDocument;
+
+// @public
+export function readSchemaField(schema: FamilySchema, snapshot: Readonly<Record<string, unknown>>, fieldId: string): unknown;
+
+// @public
+export function readWirePath(root: unknown, path: readonly WirePathSegment[]): {
+    readonly present: boolean;
+    readonly value: unknown;
+};
 
 // @public
 export interface ReportRequestDoc {
     // (undocumented)
     readonly description: string;
+    // (undocumented)
+    readonly fallbackName?: string;
     // (undocumented)
     readonly fireAndForget?: boolean | undefined;
     // (undocumented)
@@ -985,6 +1142,8 @@ export interface RuleDoc {
     // (undocumented)
     readonly description: string;
     // (undocumented)
+    readonly fallbackName?: string;
+    // (undocumented)
     readonly groovyScript?: string | undefined;
     // (undocumented)
     readonly kind: "rule";
@@ -1011,6 +1170,8 @@ export interface ScheduleDoc {
     readonly cronString?: string | undefined;
     // (undocumented)
     readonly description: string;
+    // (undocumented)
+    readonly fallbackName?: string;
     // (undocumented)
     readonly interval?: number | undefined;
     // (undocumented)
@@ -1039,7 +1200,7 @@ export function serializeGoldenTraceJson(trace: GoldenExecutionTrace): string;
 export function serializeOrchestrationMetadata(doc: OrchestrationDocument): Record<string, unknown>;
 
 // @public
-export function serializeStudioComponentMetadata(doc: ComponentCodecDocument): Record<string, unknown>;
+export const serializeStudioComponentMetadata: typeof serializeComponentDocument;
 
 // @public
 export type ServiceRequestWireSubType = Exclude<StudioUdoSubtype, "CONNECTION" | "RULE" | "WORKFLOW">;
@@ -1072,13 +1233,16 @@ export interface StepTransformation {
     // (undocumented)
     readonly extra: Readonly<Record<string, unknown>>;
     // (undocumented)
-    readonly input: string;
+    readonly source: string;
     // (undocumented)
-    readonly mapFrom: string;
+    readonly target: string;
 }
 
 // @public
 export const STUDIO_COMPONENTS: readonly StudioComponentDescriptor[];
+
+// @public
+export const STUDIO_FAMILY_SCHEMAS: Readonly<Record<StudioComponentId, FamilySchema>>;
 
 // @public
 export interface StudioComponentDescriptor {
@@ -1200,7 +1364,29 @@ export interface UdoSnapshotRecord {
 }
 
 // @public
+export const UNVERIFIED_WIRE_SPELLINGS: readonly UnverifiedWireSpellingSpec[];
+
+// @public
+export interface UnverifiedWireSpellingSpec {
+    // (undocumented)
+    readonly componentId: StudioComponentId;
+    // (undocumented)
+    readonly description: string;
+    // (undocumented)
+    readonly id: string;
+    // (undocumented)
+    readonly specSection: string;
+    // (undocumented)
+    readonly verified: false;
+    // (undocumented)
+    readonly wirePaths: readonly string[];
+}
+
+// @public
 export function validateAndSimulateContract(doc: OrchestrationDocument, rawPayload: Readonly<Record<string, unknown>>, ruleOverrides?: Readonly<Record<string, boolean>>): ContractDryRunResult;
+
+// @public
+export const viewComponentDocument: typeof parseComponentDocument;
 
 // @public
 export function walkOrchestrationSteps(steps: readonly OrchestrationStepNode[], visitor: (step: OrchestrationStepNode, path: string) => void, prefix?: string): void;
@@ -1211,6 +1397,8 @@ export interface WatchlistRequestDoc {
     readonly application?: string | undefined;
     // (undocumented)
     readonly description: string;
+    // (undocumented)
+    readonly fallbackName?: string;
     // (undocumented)
     readonly forceUpdate?: boolean | undefined;
     // (undocumented)
@@ -1236,6 +1424,8 @@ export interface WhiteListDoc {
     // (undocumented)
     readonly entries: readonly string[];
     // (undocumented)
+    readonly fallbackName?: string;
+    // (undocumented)
     readonly inputKeys?: readonly string[] | undefined;
     // (undocumented)
     readonly kind: "whitelist";
@@ -1254,6 +1444,8 @@ export interface WidgetDoc {
     // (undocumented)
     readonly description: string;
     // (undocumented)
+    readonly fallbackName?: string;
+    // (undocumented)
     readonly kind: "widget";
     // (undocumented)
     readonly name: string;
@@ -1270,11 +1462,59 @@ export interface WidgetDoc {
 }
 
 // @public
+export type WirePatch = {
+    readonly op: "set";
+    readonly path: readonly WirePathSegment[];
+    readonly value: unknown;
+} | {
+    readonly op: "clear";
+    readonly path: readonly WirePathSegment[];
+} | {
+    readonly op: "insert";
+    readonly path: readonly WirePathSegment[];
+    readonly index: number;
+    readonly value: unknown;
+} | {
+    readonly op: "move";
+    readonly path: readonly WirePathSegment[];
+    readonly fromIndex: number;
+    readonly toIndex: number;
+} | {
+    readonly op: "delete";
+    readonly path: readonly WirePathSegment[];
+    readonly index: number;
+};
+
+// @public
+export type WirePathSegment = string | number | {
+    readonly jsonKey: string;
+};
+
+// @public
+export interface WireTreeDiffEntry {
+    // (undocumented)
+    readonly after?: unknown;
+    // (undocumented)
+    readonly before?: unknown;
+    // (undocumented)
+    readonly kind: WireTreeDiffKind;
+    // (undocumented)
+    readonly path: string;
+    // (undocumented)
+    readonly segments: readonly (string | number)[];
+}
+
+// @public
+export type WireTreeDiffKind = "added" | "removed" | "changed";
+
+// @public
 export interface WorkflowDoc {
     // (undocumented)
     readonly action?: string | undefined;
     // (undocumented)
     readonly description: string;
+    // (undocumented)
+    readonly fallbackName?: string;
     // (undocumented)
     readonly kind: "workflow";
     // (undocumented)

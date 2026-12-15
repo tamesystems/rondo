@@ -272,6 +272,7 @@ describe('19-family component codecs lossless round-trip property tests', () => 
           expect(parsed1.kind).toBe(componentId)
 
           const serialized1 = serializeComponentDocument(parsed1)
+          expect(JSON.stringify(serialized1)).toBe(JSON.stringify(original))
           // Unknown vendor fields MUST survive serialization verbatim.
           expect(serialized1['vendorExtensionBlock']).toEqual(vendorExt)
           expect(serialized1['customOracleOpaqueCode']).toBe(`EXT_${name}`)
@@ -329,10 +330,11 @@ describe('Orchestration Graph IR, diff, lint, and dry-run contract simulation', 
     }
     const doc = parseOrchestrationMetadata(raw, { omwObjectName: 'ORCH_ALT_1' })
     expect(doc.steps[0]?.transformations[0]).toMatchObject({
-      input: 'F4101.LITM',
-      mapFrom: 'Item',
+      target: 'F4101.LITM',
+      source: 'Item',
     })
     const serialized = serializeOrchestrationMetadata(doc)
+    expect(serialized).toStrictEqual(raw)
     expect(serialized['inputs']).toBeDefined()
     expect(serialized['inputTypes']).toBeUndefined()
     expect(serialized['outputMappings']).toBeDefined()
@@ -447,6 +449,10 @@ describe('Orchestration Graph IR, diff, lint, and dry-run contract simulation', 
 
     const trueRun = validateAndSimulateContract(doc, { BranchPlant: 'M30', Quantity: 5 })
     expect(trueRun.valid).toBe(true)
+    expect(trueRun.trace.map((step) => step.resolvedInputs)).toEqual([
+      { RuleQty: 5 },
+      { MCU: 'M30' },
+    ])
     expect(trueRun.trace.map((s) => s.stepId)).toEqual(['step_rule_1', 'step_form_1'])
 
     const falseRun = validateAndSimulateContract(

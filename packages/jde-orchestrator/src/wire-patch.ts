@@ -1,0 +1,394 @@
+/** A native object key, array index, or a key containing a JSON document. @public */
+export type WirePathSegment = string | number | { readonly jsonKey: string }
+type Path = readonly WirePathSegment[]
+type Row = Record<string, unknown>
+
+/** Edits are applied in order, with indices relative to the result of earlier edits. @public */
+export type WirePatch =
+  | { readonly op: 'set'; readonly path: readonly WirePathSegment[]; readonly value: unknown }
+  | { readonly op: 'clear'; readonly path: readonly WirePathSegment[] }
+  | {
+      readonly op: 'insert'
+      readonly path: readonly WirePathSegment[]
+      readonly index: number
+      readonly value: unknown
+    }
+  | {
+      readonly op: 'move'
+      readonly path: readonly WirePathSegment[]
+      readonly fromIndex: number
+      readonly toIndex: number
+    }
+  | { readonly op: 'delete'; readonly path: readonly WirePathSegment[]; readonly index: number }
+
+/** An extensible domain preserves spellings introduced by other Tools releases. @public */
+export type OpenDomainValue<K extends string = string> =
+  | { readonly kind: 'known'; readonly value: K }
+  | { readonly kind: 'raw'; readonly value: string }
+
+/** Recognize a known spelling without defaulting absent or unfamiliar values. @public */
+export function parseOpenDomain<K extends string>(
+  raw: unknown,
+  known: readonly K[],
+  caseInsensitive = false,
+): OpenDomainValue<K> | undefined {
+  if (typeof raw !== 'string' || raw.trim() === '') {
+    return undefined
+  }
+  const match = known.find((k) =>
+    caseInsensitive ? k.toLowerCase() === raw.toLowerCase() : k === raw,
+  )
+  return match === undefined ? { kind: 'raw', value: raw } : { kind: 'known', value: match }
+}
+
+/** Returns the domain value for a string editor. @public */
+export function openDomainToString(v: OpenDomainValue | undefined): string {
+  return v?.value ?? ''
+}
+
+function container(value: unknown): value is Row {
+  return value !== null && typeof value === 'object'
+}
+
+function decode(value: unknown): unknown {
+  if (typeof value !== 'string') {
+    return undefined
+  }
+  try {
+    const result: unknown = JSON.parse(value)
+    return container(result) ? result : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function keyOf(segment: WirePathSegment): string | number {
+  return typeof segment === 'object' ? segment.jsonKey : segment
+}
+
+/** Reads only own properties. A present null is distinct from a missing path. @public */
+export function readWirePath(
+  root: unknown,
+  path: readonly WirePathSegment[],
+): { readonly present: boolean; readonly value: unknown } {
+  let value = root
+  const missing = { present: false, value: undefined }
+  for (const segment of path) {
+    const key = keyOf(segment)
+    if (!container(value) || !Object.hasOwn(value, key)) {
+      return missing
+    }
+    value = value[key]
+    if (typeof segment === 'object') {
+      value = decode(value)
+      if (value === undefined) {
+        return missing
+      }
+    }
+  }
+  return { present: true, value }
+}
+
+/** Displays array indices in brackets and JSON containers by their native key. @public */
+export function formatWirePath(path: readonly WirePathSegment[]): string {
+  let result = ''
+  for (const segment of path) {
+    const key = keyOf(segment)
+    if (typeof key === 'number') {
+      result += `[${key}]`
+    } else if (key === '' || /[.[\]]/.test(key)) {
+      result += `[${JSON.stringify(key)}]`
+    } else {
+      result += result ? '.' + key : key
+    }
+  }
+  return result
+}
+
+/** Classification of a JSON tree difference. @public */
+export type WireTreeDiffKind = 'added' | 'removed' | 'changed'
+
+/** Exact native values at one differing path. @public */
+export interface WireTreeDiffEntry {
+  readonly kind: WireTreeDiffKind
+  readonly path: string
+  readonly segments: readonly (string | number)[]
+  readonly before?: unknown
+  readonly after?: unknown
+}
+
+/** Compares JSON objects by key and arrays by position, without coercion. @public */
+export function diffWireTrees(before: unknown, after: unknown): readonly WireTreeDiffEntry[] {
+  const entries: WireTreeDiffEntry[] = []
+  function visit(a: unknown, b: unknown, segments: (string | number)[]): void {
+    if (a === b) {
+      return
+    }
+    if (!container(a) || !container(b) || Array.isArray(a) !== Array.isArray(b)) {
+      entries.push({
+        kind: 'changed',
+        path: formatWirePath(segments),
+        segments,
+        before: a,
+        after: b,
+      })
+      return
+    }
+    const keys = new Set([...Object.keys(a), ...Object.keys(b)])
+    for (const key of keys) {
+      const next = [...segments, Array.isArray(a) ? Number(key) : key]
+      if (!Object.hasOwn(a, key)) {
+        entries.push({ kind: 'added', path: formatWirePath(next), segments: next, after: b[key] })
+      } else if (!Object.hasOwn(b, key)) {
+        entries.push({
+          kind: 'removed',
+          path: formatWirePath(next),
+          segments: next,
+          before: a[key],
+        })
+      } else {
+        visit(a[key], b[key], next)
+      }
+    }
+  }
+  visit(before, after, [])
+  return entries
+}
+
+function clone(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(clone)
+  }
+  if (!container(value)) {
+    return value
+  }
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, clone(item)]))
+}
+
+function checkIndex(index: number, length: number): void {
+  if (!Number.isInteger(index) || index < 0 || index >= length) {
+    throw new RangeError('Invalid wire array index')
+  }
+}
+
+function editArray(value: unknown, patch: Exclude<WirePatch, { op: 'set' | 'clear' }>): void {
+  if (!Array.isArray(value)) {
+    throw new TypeError('Expected an array at ' + formatWirePath(patch.path))
+  }
+  if (patch.op === 'move') {
+    checkIndex(patch.fromIndex, value.length)
+    checkIndex(patch.toIndex, value.length)
+    value.splice(patch.toIndex, 0, value.splice(patch.fromIndex, 1)[0] as unknown)
+  } else if (patch.op === 'insert') {
+    checkIndex(patch.index, value.length + 1)
+    value.splice(patch.index, 0, clone(patch.value))
+  } else {
+    checkIndex(patch.index, value.length)
+    value.splice(patch.index, 1)
+  }
+}
+
+function checkKey(parent: Row, key: string | number): void {
+  if (Array.isArray(parent)) {
+    if (typeof key !== 'number') {
+      throw new TypeError('Expected an array index')
+    }
+    checkIndex(key, parent.length + 1)
+  }
+}
+
+function descend(parent: Row, patch: WirePatch, depth: number): void {
+  const segment = patch.path[depth]
+  if (segment === undefined) {
+    throw new TypeError('A wire edit requires a path')
+  }
+  const key = keyOf(segment)
+  const present = Object.hasOwn(parent, key)
+  checkKey(parent, key)
+  if (patch.op === 'clear' && !present) {
+    return
+  }
+  if (depth === patch.path.length - 1 && patch.op === 'clear') {
+    if (Array.isArray(parent)) {
+      parent.splice(Number(key), 1)
+    } else {
+      delete parent[key]
+    }
+    return
+  }
+  writeChild(parent, patch, depth, segment, present)
+}
+
+function writeChild(
+  parent: Row,
+  patch: WirePatch,
+  depth: number,
+  segment: WirePathSegment,
+  present: boolean,
+): void {
+  const key = keyOf(segment)
+  const original = present ? parent[key] : undefined
+  const decoded = typeof segment === 'object' ? decode(original) : original
+  const updated = editValue(decoded, patch, depth + 1, present)
+  if (
+    updated === undefined ||
+    (typeof segment === 'object' && !diffWireTrees(decoded, updated).length)
+  ) {
+    return
+  }
+  const value = typeof segment === 'object' ? JSON.stringify(updated) : updated
+  Object.defineProperty(parent, key, {
+    value,
+    writable: true,
+    configurable: true,
+    enumerable: true,
+  })
+}
+
+function newContainer(patch: WirePatch, depth: number): unknown {
+  return typeof patch.path[depth] === 'number' || depth === patch.path.length ? [] : {}
+}
+
+function editValue(current: unknown, patch: WirePatch, depth: number, present: boolean): unknown {
+  if (depth === patch.path.length && patch.op === 'set') {
+    return clone(patch.value)
+  }
+  if (!container(current) && patch.op === 'clear') {
+    return undefined
+  }
+  if (present && !container(current)) {
+    throw new TypeError('Invalid wire container at ' + formatWirePath(patch.path.slice(0, depth)))
+  }
+  const value = current ?? newContainer(patch, depth)
+  // JSON containers need an unmodified value for the equality check before encoding.
+  const result = typeof patch.path[depth - 1] === 'object' ? clone(value) : value
+  if (depth !== patch.path.length) {
+    descend(result as Row, patch, depth)
+  } else if (patch.op !== 'clear' && patch.op !== 'set') {
+    editArray(result, patch)
+  }
+  return result
+}
+
+/** Applies one edit to an independent copy of a native snapshot. @public */
+export function applyWirePatch(
+  snapshot: Readonly<Record<string, unknown>>,
+  patch: WirePatch,
+): Record<string, unknown> {
+  return applyWirePatches(snapshot, [patch])
+}
+
+/** Copies the source once and applies ordered edits, retaining untouched JSON strings verbatim. @public */
+export function applyWirePatches(
+  snapshot: Readonly<Record<string, unknown>>,
+  patches: readonly WirePatch[],
+): Record<string, unknown> {
+  let result = clone(snapshot) as Row
+  for (const patch of patches) {
+    if (patch.path.length) {
+      descend(result, patch, 0)
+    } else if (patch.op === 'set' && container(patch.value) && !Array.isArray(patch.value)) {
+      result = clone(patch.value) as Row
+    } else {
+      throw new TypeError('Expected a record at the wire root')
+    }
+  }
+  return result
+}
+
+interface RowCodec<T> {
+  // Undefined marks a wire row with no editable projection. Keep it in the array.
+  readonly originalKey: (raw: Row, index: number) => string | undefined
+  readonly key: (next: T) => string
+  readonly edit: (raw: Row, next: T, index: number, inserting: boolean) => readonly WirePatch[]
+}
+
+interface Slot {
+  readonly raw: Row
+  readonly index: number
+  readonly key: string | undefined
+}
+
+function matchRows<T>(slots: Slot[], rows: readonly T[], codec: RowCodec<T>): (Slot | undefined)[] {
+  const projected = slots.filter((slot) => slot.key !== undefined)
+  // Reserve same-position identities before matching moves. A rename may make
+  // two rows share a key without exchanging their native spellings.
+  const fixed = rows.map((row, i) =>
+    projected[i]?.key === codec.key(row) ? projected[i] : undefined,
+  )
+  const reserved = new Set(fixed)
+  const byKey = new Map<string, Slot[]>()
+  for (const slot of projected.reverse()) {
+    if (slot.key === undefined || reserved.has(slot)) {
+      continue
+    }
+    const group = byKey.get(slot.key) ?? []
+    group.push(slot)
+    byKey.set(slot.key, group)
+  }
+  const matches = rows.map((row, i) => fixed[i] ?? byKey.get(codec.key(row))?.pop())
+  const taken = new Set(matches)
+  // Match renamed rows only after reserving all stable identities.
+  const spare = slots.filter((slot) => slot.key !== undefined && !taken.has(slot)).reverse()
+  return matches.map((slot) => slot ?? spare.pop())
+}
+
+function removeMissing(
+  slots: Slot[],
+  matches: readonly (Slot | undefined)[],
+  path: Path,
+  patches: WirePatch[],
+): void {
+  const retained = new Set(matches)
+  for (let i = slots.length - 1; i >= 0; i--) {
+    const slot = slots[i]
+    if (slot?.key === undefined || retained.has(slot)) {
+      continue
+    }
+    slots.splice(i, 1)
+    patches.push({ op: 'delete', path, index: i })
+  }
+}
+
+/** Shared internal array reconciliation for typed views over native records. @public */
+export function patchWireRows<T>(
+  path: Path,
+  original: unknown,
+  rows: readonly T[],
+  codec: RowCodec<T>,
+): WirePatch[] {
+  const slots: Slot[] = Array.isArray(original)
+    ? original.map((raw: unknown, index) => {
+        if (!container(raw) || Array.isArray(raw)) {
+          return { raw: {}, index, key: undefined }
+        }
+        return { raw, index, key: codec.originalKey(raw, index) }
+      })
+    : []
+  const patches: WirePatch[] = []
+  const matches = matchRows(slots, rows, codec)
+  removeMissing(slots, matches, path, patches)
+  let index = 0
+  for (const [position, row] of rows.entries()) {
+    while (index < slots.length && slots[index]?.key === undefined) {
+      index++
+    }
+    const slot = matches[position]
+    if (!slot) {
+      const value = applyWirePatches({}, codec.edit({}, row, position, true))
+      patches.push({ op: 'insert', path, index, value })
+      slots.splice(index, 0, { raw: value, key: codec.key(row), index })
+    } else {
+      const fromIndex = slots.indexOf(slot, index)
+      if (fromIndex !== index) {
+        slots.splice(index, 0, ...slots.splice(fromIndex, 1))
+        patches.push({ op: 'move', path, fromIndex, toIndex: index })
+      }
+      for (const patch of codec.edit(slot.raw, row, slot.index, false)) {
+        patches.push({ ...patch, path: [...path, index, ...patch.path] })
+      }
+    }
+    index++
+  }
+  return patches
+}

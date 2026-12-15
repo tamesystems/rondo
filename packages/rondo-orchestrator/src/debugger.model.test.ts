@@ -30,7 +30,7 @@ const DEBUG_DOC: OrchestrationDocument = {
       id: DEBUG_STEP_IDS[0],
       name: 'Step 1 Query',
       type: 'DataRequest',
-      transformations: [{ input: 'LITM', mapFrom: 'ItemNumber', extra: {} }],
+      transformations: [{ target: 'LITM', source: 'ItemNumber', extra: {} }],
       trueActions: [],
       falseActions: [],
       extra: {},

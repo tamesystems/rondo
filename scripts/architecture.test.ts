@@ -2561,6 +2561,13 @@ describe('architectural boundaries', () => {
     const dispatch = findNamedFunctionDecl(parseAstProgram(controller), 'executeLiveOrchestration')
     expect(hasMatchingAstNode(dispatch, isClientInvokeCall)).toBe(true)
   })
+  it('enforces declarative FamilySchema & patch-stack wire serialization without shadow flags or legacy ifChanged boilerplate', () => {
+    const graphIr = readFileSync('packages/jde-orchestrator/src/graph-ir.ts', 'utf8')
+    const codecs = readFileSync('packages/jde-orchestrator/src/component-codecs.ts', 'utf8')
+    expect(graphIr).not.toMatch(/\b_jde[A-Z]/)
+    expect(codecs).not.toMatch(/\b(?:setOptIfChanged|setReqIfChanged)\b/)
+    expect(codecs).not.toMatch(/\bbaseline\s*=\s*parse[A-Z]/)
+  })
   it('enforces the measured ratchet on ad-hoc aria-pressed and role="tab" controls outside @tamesystems/rondo-ui', () => {
     expect(checkAdhocToggleOrTabRatchet()).toEqual([])
   })
