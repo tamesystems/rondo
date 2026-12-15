@@ -134,7 +134,7 @@ describe('<OrchestratorStudio /> World-Class UI Flows (W1–W8)', () => {
     clickButton(container, 'Visual Wire')
     await flushMicrotasks()
     expect(container.textContent).toContain('Upstream Outputs')
-    expect(container.textContent).toContain('DataSet / Array Loop')
+    expect(container.textContent).toContain('Step Inputs')
 
     // W5 + W6: Ops tab → Pause job + 1-click Replay in debugger → jumps to Flow with latency badges
     clickButton(container, 'Ops')
@@ -247,5 +247,85 @@ describe('<OrchestratorStudio /> World-Class UI Flows (W1–W8)', () => {
     const dialog = container.querySelector('dialog')
     expect(dialog).not.toBeNull()
     expect(dialog?.querySelector('svg[aria-label*="Visual variable mapping wires"]')).not.toBeNull()
+  })
+
+  async function mountStudio(): Promise<{
+    container: HTMLElement
+    root: ReturnType<typeof createRoot>
+  }> {
+    const client = createOfflineStudioClient()
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    root.render(<OrchestratorStudio studioClient={client} />)
+    root.flush()
+    await flushMicrotasks()
+    root.flush()
+    return { container, root }
+  }
+
+  async function clickAndFlush(
+    container: HTMLElement,
+    root: ReturnType<typeof createRoot>,
+    label: string,
+  ): Promise<void> {
+    clickButton(container, label)
+    await flushMicrotasks()
+    root.flush()
+  }
+
+  it('humanises step kind badges on the flow canvas and collapses Kept as saved cleanly', async () => {
+    const { container, root } = await mountStudio()
+
+    // Flow canvas renders humanised step kind labels ("Data Request", not "DataRequest")
+    expect(container.textContent).toContain('Data Request')
+    expect(container.textContent).not.toContain('DataRequest')
+
+    if (container.textContent?.includes('Show Inspector')) {
+      await clickAndFlush(container, root, 'Show Inspector')
+    }
+    await clickAndFlush(container, root, 'UDO & Inputs')
+
+    const orchKept = container.querySelector('[aria-label="Kept as saved"]')
+    expect(orchKept).not.toBeNull()
+    expect(orchKept!.textContent).toContain('7 settings kept as saved')
+    expect(orchKept!.textContent).not.toContain('server fixture')
+    expect(orchKept!.textContent).not.toContain('inputTypes[0].type')
+
+    const showBtn = orchKept!.querySelector<HTMLButtonElement>('button')
+    expect(showBtn).not.toBeNull()
+    showBtn!.click()
+    await flushMicrotasks()
+    root.flush()
+    expect(orchKept!.textContent).toContain('Input types and date variants')
+    expect(orchKept!.textContent).toContain('Monitoring enabled')
+  })
+
+  it('scopes Kept as saved and hides flow tools when opening a component from All types', async () => {
+    const { container, root } = await mountStudio()
+
+    await clickAndFlush(container, root, 'All types')
+    await clickAndFlush(container, root, 'SREQ_F41021_Availability')
+    if (container.textContent?.includes('Show Inspector')) {
+      await clickAndFlush(container, root, 'Show Inspector')
+    }
+
+    const tabs = [...container.querySelectorAll('[role="tab"]')].map((el) => el.textContent?.trim())
+    expect(tabs).toContain('Editor')
+    expect(tabs).not.toContain('Flow')
+    expect(container.textContent).not.toContain('AI Architect')
+    expect(container.textContent).toContain('Filters (4)')
+    expect(container.textContent).toContain('Return fields (2)')
+    expect(container.textContent).toContain('+ Add return field')
+
+    const inspector = container.querySelector('[aria-label="Step and Orchestration Inspector"]')
+    expect(inspector).not.toBeNull()
+    expect(inspector!.querySelector('[aria-label="Kept as saved"]')).toBeNull()
+    expect(container.querySelectorAll('[aria-label="Kept as saved"]').length).toBe(1)
+
+    const targetTypeSelect = container.querySelector<HTMLSelectElement>('#codec-dr-type')
+    const queryModeSelect = container.querySelector<HTMLSelectElement>('#codec-dr-action')
+    expect(targetTypeSelect!.disabled).toBe(true)
+    expect(queryModeSelect!.disabled).toBe(true)
   })
 })

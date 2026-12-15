@@ -2205,8 +2205,9 @@ function buildTabLabels(
   const lintCount = lintOrchestrationDocument(draft, effectiveDeps).length
   const impactCount = formatImpactCount(effectiveDeps.length, usagesCount)
   const diffBadge = formatDiffTabBadge(diffsCount, lintCount)
+  const isComponentDoc = st.componentId !== 'orchestration' || st.componentDoc !== undefined
   return [
-    { id: 'flow', label: 'Flow' },
+    { id: 'flow', label: isComponentDoc ? 'Editor' : 'Flow' },
     { id: 'impact', label: 'Impact', count: impactCount },
     { id: 'test', label: 'Test' },
     {
@@ -2369,7 +2370,9 @@ function renderDocumentActions(options: {
           {`Back to ${props.returnStackTitle}`}
         </Button>
       ) : null}
-      {props.onCreateStackFromOrchestration && st.componentId === 'orchestration' ? (
+      {props.onCreateStackFromOrchestration &&
+      st.componentId === 'orchestration' &&
+      st.componentDoc === undefined ? (
         <Button
           size="sm"
           variant="primary"
@@ -2403,8 +2406,31 @@ function riskChipSpec(level: ExecutionRiskLevel) {
   return { tone: 'success' as const, icon: 'checkCircle' as const, label: 'Read-Only' }
 }
 
-function renderFlowAuthoringTools(st: StudioWorkbenchState, onRender: () => void): RemixNode {
-  if (st.componentId !== 'orchestration') {
+type SubDividerMode = 'always' | 'wide-only' | 'none'
+
+function resolveSubDividerMode(hasAlwaysVisible: boolean, hasChips: boolean): SubDividerMode {
+  if (hasAlwaysVisible) {
+    return 'always'
+  }
+  return hasChips ? 'wide-only' : 'none'
+}
+
+function renderSubDivider(mode: SubDividerMode): RemixNode {
+  if (mode === 'always') {
+    return <span mix={subDivider} aria-hidden="true" />
+  }
+  if (mode === 'wide-only') {
+    return <span mix={[subDivider, subDividerWideOnly]} aria-hidden="true" />
+  }
+  return null
+}
+
+function renderFlowAuthoringTools(
+  st: StudioWorkbenchState,
+  leadingDivider: SubDividerMode,
+  onRender: () => void,
+): RemixNode {
+  if (st.componentId !== 'orchestration' || st.componentDoc !== undefined) {
     return null
   }
   const { debuggerOpen, editStepsOpen, addStepOpen } = st.chrome.context
@@ -2412,7 +2438,7 @@ function renderFlowAuthoringTools(st: StudioWorkbenchState, onRender: () => void
   const dbgActive = debuggerOpen || st.debugSnapshot?.status === 'paused'
   return (
     <>
-      <span mix={subDivider} aria-hidden="true" />
+      {renderSubDivider(leadingDivider)}
       <ToggleButton
         variant="toolbar"
         size="sm"
@@ -2483,6 +2509,11 @@ function renderFlowContextTools(options: {
     traceOrchestrationImpact(draft, props.stacks ?? []),
     st.componentDoc?.kind,
   )
+  const showWalkthrough = narrative.plainSteps.length > 0
+  const showAuthoringTools = st.componentId === 'orchestration' && st.componentDoc === undefined
+  const hasChips = footprint.length > 0
+  const authoringDivider = resolveSubDividerMode(showWalkthrough, hasChips)
+  const undoRedoDivider = resolveSubDividerMode(showWalkthrough || showAuthoringTools, hasChips)
   return (
     <div mix={subBarTools}>
       {footprint.slice(0, 4).map((tp) => (
@@ -2500,7 +2531,7 @@ function renderFlowContextTools(options: {
           <code mix={monoTiny}>{tp.objectId}</code>
         </button>
       ))}
-      {narrative.plainSteps.length > 0 ? (
+      {showWalkthrough ? (
         <ToggleButton
           variant="toolbar"
           size="sm"
@@ -2515,9 +2546,9 @@ function renderFlowContextTools(options: {
             : `Walkthrough (${narrative.plainSteps.length})`}
         </ToggleButton>
       ) : null}
-      {renderFlowAuthoringTools(st, onRender)}
+      {renderFlowAuthoringTools(st, authoringDivider, onRender)}
       <span mix={undoRedoGroup}>
-        <span mix={subDivider} aria-hidden="true" />
+        {renderSubDivider(undoRedoDivider)}
         {undoRedo}
       </span>
     </div>
@@ -2877,6 +2908,7 @@ function renderInspectorAside(
       {draft
         ? renderStepInspector({
             doc: draft,
+            componentId: st.componentDoc?.kind ?? st.componentId,
             step: selectedStep,
             readOnly: isReadOnlyNonOrchFamily(st),
             security: st.security,
@@ -3622,6 +3654,9 @@ const subDivider = css({
   height: '16px',
   background: color.border,
   margin: '0 2px',
+})
+const subDividerWideOnly = css({
+  '@media (max-width: 1220px)': { display: 'none' },
 })
 const subFootprintChip = css({
   appearance: 'none',

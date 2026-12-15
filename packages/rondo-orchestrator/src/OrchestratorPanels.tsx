@@ -21,12 +21,12 @@ import {
 
 import { collectMappableSources } from './draft-workspace.ts'
 import type { ExecutionRiskAssessment, JdeObjectTouchpoint } from './explorer.ts'
+import { stepKindBadge } from './FlowCanvas.tsx'
 import type { FullStackGraphReport } from './fullstack-graph.ts'
 import {
   extractEffectiveOrchestrationOutputs,
   extractKeptAsSavedEntries,
   serializeOrchestrationMetadata,
-  type KeptAsSavedEntry,
   type OrchestrationDataType,
   type OrchestrationDiffEntry,
   type OrchestrationDiffKind,
@@ -38,6 +38,7 @@ import {
   type StepTransformation,
 } from './graph-ir.ts'
 import type { ContractDryRunResult, StackOrchestrationUsage } from './impact.ts'
+import { KeptAsSavedSection } from './KeptAsSavedSection.tsx'
 import type {
   DependencyGraphAnalysis,
   GraphStructuralDiffSummary,
@@ -46,6 +47,7 @@ import type {
 import type { StudioFormSummary, StudioTableColumnInfo } from './studio-client.ts'
 import {
   formatLifecycleLabel,
+  type StudioComponentId,
   type UdoActionSecurity,
   type UdoDependencyRef,
 } from './udo-catalog.ts'
@@ -993,6 +995,7 @@ export type InspectorTab = 'step' | 'udo'
 
 export interface StepInspectorProps {
   readonly doc: OrchestrationDocument
+  readonly componentId?: StudioComponentId | undefined
   readonly step?: OrchestrationStepNode | undefined
   readonly readOnly?: boolean | undefined
   readonly security?: UdoActionSecurity | undefined
@@ -1127,7 +1130,7 @@ function renderTransformationMapper(
     wireMapperOpen && onToggleWireMapper ? (
       <ModalDialog
         title={`Visual Wire Mapper — ${step.name}`}
-        subtitle="Connect upstream outputs to step inputs and configure DataSet loops."
+        subtitle="Connect upstream outputs to step inputs."
         size="xl"
         onCancel={onToggleWireMapper}
         footer={
@@ -1166,7 +1169,7 @@ function renderTransformationMapper(
       />
     )
   } else if (step.transformations.length === 0) {
-    body = <div mix={mutedText}>No input transformations mapped.</div>
+    body = <div mix={mutedText}>No input mappings configured.</div>
   } else {
     const sourceOrder = new Map(sources.map((src, order) => [src, order]))
     const orderedRows = step.transformations
@@ -1209,7 +1212,7 @@ function renderTransformationMapper(
   return (
     <div mix={denseListCol}>
       <div mix={rowBetween}>
-        <div mix={subTitle}>Transformations ({step.transformations.length})</div>
+        <div mix={subTitle}>Input mappings ({step.transformations.length})</div>
         <div mix={btnRow}>
           {onToggleWireMapper ? (
             <SegmentedControl<'table' | 'wire'>
@@ -1240,7 +1243,7 @@ function renderTransformationMapper(
               onToggleMappingRow?.(nextIndex)
             }}
           >
-            + Map Input
+            + Add mapping
           </Button>
         </div>
       </div>
@@ -1288,9 +1291,14 @@ function renderOrchestrationInputsCard(
                 <span mix={mutedTiny}>{inp.type}</span>
               </div>
               {!readOnly ? (
-                <Button size="sm" variant="ghost" onPress={() => onRemoveInput(inp.name)}>
-                  Remove
-                </Button>
+                <button
+                  type="button"
+                  aria-label={`Remove input ${inp.name}`}
+                  title={`Remove input ${inp.name}`}
+                  mix={[iconRemoveBtn, on('click', () => onRemoveInput(inp.name))]}
+                >
+                  <Icon name="x" size={12} />
+                </button>
               ) : null}
             </div>
           ))}
@@ -1374,10 +1382,11 @@ function renderStepAdvancedSection(
 }
 
 function renderSelectedStepBody(props: StepInspectorProps, step: OrchestrationStepNode): RemixNode {
+  const badge = stepKindBadge(step)
   return (
     <div mix={inspectorBody}>
       <div mix={rowBetween}>
-        <StatusBadge tone="info" icon="code" label={step.type} />
+        <StatusBadge tone={badge.tone} icon={badge.icon} label={badge.label} />
         {step.udoName && props.onOpenStepUdo ? (
           <Button size="sm" variant="ghost" onPress={() => props.onOpenStepUdo?.(step)}>
             Open UDO →
@@ -1435,43 +1444,13 @@ function renderOrchestrationOutputsSection(doc: OrchestrationDocument): RemixNod
   )
 }
 
-function formatKeptAsSavedValue(value: unknown): string {
-  if (typeof value === 'string') {
-    return value.length > 48 ? `${value.slice(0, 45)}…` : value || '""'
-  }
-  const encoded = JSON.stringify(value)
-  return encoded.length > 48 ? `${encoded.slice(0, 45)}…` : encoded
-}
-
-function renderKeptAsSavedSection(entries: readonly KeptAsSavedEntry[]): RemixNode {
-  if (entries.length === 0) {
-    return null
-  }
-  return (
-    <div mix={inspectorDividerSection} aria-label="Kept as saved">
-      <div mix={rowBetween}>
-        <div mix={cardTitle}>Kept as saved ({entries.length})</div>
-        <span mix={mutedTiny}>Read-only</span>
-      </div>
-      <div mix={mutedTiny}>
-        Preserved unchanged when saved until these fields are verified against a server fixture.
-      </div>
-      <div mix={denseListCol}>
-        {entries.map((entry) => (
-          <div key={entry.path} mix={compactInputRow}>
-            <code mix={monoChip}>{entry.path}</code>
-            <span mix={mutedTiny}>{formatKeptAsSavedValue(entry.value)}</span>
-          </div>
-        ))}
-      </div>
-    </div>
-  )
-}
-
 export function renderStepInspector(props: StepInspectorProps): RemixNode {
   const { doc, step, security, monitorUrl, onAddInput, onRemoveInput } = props
   const effectiveTab: InspectorTab = step === undefined ? 'udo' : (props.activeTab ?? 'step')
-  const keptEntries = extractKeptAsSavedEntries('orchestration', doc.rawSnapshot)
+  const isOrchestration = (props.componentId ?? 'orchestration') === 'orchestration'
+  const keptEntries = isOrchestration
+    ? extractKeptAsSavedEntries('orchestration', doc.rawSnapshot)
+    : []
   return (
     <div mix={inspectorShell}>
       <SegmentedControl<InspectorTab>
@@ -1494,21 +1473,43 @@ export function renderStepInspector(props: StepInspectorProps): RemixNode {
           {renderUdoIdentityCard(doc, security, monitorUrl)}
           {renderOrchestrationInputsCard(doc, onAddInput, onRemoveInput, props.readOnly === true)}
           {renderOrchestrationOutputsSection(doc)}
-          {renderKeptAsSavedSection(keptEntries)}
+          {isOrchestration ? (
+            <KeptAsSavedSection entries={keptEntries} variant="inspector" />
+          ) : null}
         </div>
       )}
     </div>
   )
 }
 
-const panelStack = css({ display: 'grid', gap: '10px', minWidth: 0, alignContent: 'start' })
-const inspectorShell = css({ display: 'grid', gap: '10px', minWidth: 0, alignContent: 'start' })
-const inspectorBody = css({ display: 'grid', gap: '10px', minWidth: 0, alignContent: 'start' })
+const panelStack = css({
+  display: 'grid',
+  gridTemplateColumns: 'minmax(0, 1fr)',
+  gap: '10px',
+  minWidth: 0,
+  alignContent: 'start',
+})
+const inspectorShell = css({
+  display: 'grid',
+  gridTemplateColumns: 'minmax(0, 1fr)',
+  gap: '10px',
+  minWidth: 0,
+  alignContent: 'start',
+})
+const inspectorBody = css({
+  display: 'grid',
+  gridTemplateColumns: 'minmax(0, 1fr)',
+  gap: '10px',
+  minWidth: 0,
+  alignContent: 'start',
+})
 const inspectorDividerSection = css({
   display: 'grid',
+  gridTemplateColumns: 'minmax(0, 1fr)',
   gap: '8px',
   paddingTop: '10px',
   borderTop: `1px solid ${color.border}`,
+  minWidth: 0,
 })
 const sectionToggleBtn = css({
   appearance: 'none',
@@ -1707,6 +1708,7 @@ const mappingEditorBody = css({
 })
 const compactCardBox = css({
   display: 'grid',
+  gridTemplateColumns: 'minmax(0, 1fr)',
   gap: '6px',
   padding: '10px',
   borderRadius: '8px',
@@ -1714,7 +1716,12 @@ const compactCardBox = css({
   background: color.surface,
   minWidth: 0,
 })
-const denseListCol = css({ display: 'grid', gap: '4px' })
+const denseListCol = css({
+  display: 'grid',
+  gridTemplateColumns: 'minmax(0, 1fr)',
+  gap: '4px',
+  minWidth: 0,
+})
 const compactInputRow = css({
   display: 'flex',
   alignItems: 'center',
@@ -1723,6 +1730,29 @@ const compactInputRow = css({
   padding: '3px 7px',
   borderRadius: '6px',
   background: color.surfaceSubtle,
+  minWidth: 0,
+  overflow: 'hidden',
+})
+const iconRemoveBtn = css({
+  appearance: 'none',
+  flexShrink: 0,
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  width: '24px',
+  height: '24px',
+  padding: 0,
+  borderRadius: '4px',
+  border: '1px solid transparent',
+  background: 'transparent',
+  color: color.textSecondary,
+  cursor: 'pointer',
+  '&:hover': { background: color.dangerTint, borderColor: color.danger, color: color.danger },
+  '&:focus-visible': {
+    outline: `2px solid ${color.focus}`,
+    outlineOffset: '1px',
+    color: color.danger,
+  },
 })
 const inputMetaWrap = css({
   display: 'flex',

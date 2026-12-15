@@ -43,11 +43,11 @@ export interface WireMapperProps {
 
 const TRANSFORM_OPTIONS: readonly { readonly value: WireTransformKind; readonly label: string }[] =
   [
-    { value: 'raw', label: 'Direct' },
-    { value: 'trim', label: 'trim()' },
-    { value: 'upper', label: 'UPPER' },
-    { value: 'lower', label: 'lower' },
-    { value: 'date_jde', label: 'yyyyMMdd' },
+    { value: 'raw', label: 'As is' },
+    { value: 'trim', label: 'Trim spaces' },
+    { value: 'upper', label: 'Uppercase' },
+    { value: 'lower', label: 'Lowercase' },
+    { value: 'date_jde', label: 'JDE date' },
   ]
 
 function renderLoopStrip(
@@ -55,14 +55,17 @@ function renderLoopStrip(
   iterables: readonly UpstreamVariableItem[],
   onUpdateIterateOver: (stepId: string, iterateOver: string | undefined) => void,
 ): RemixNode {
+  if (iterables.length === 0 && !step.iterateOver) {
+    return null
+  }
   return (
     <div mix={loopBox}>
       <div mix={loopHeader}>
-        <span mix={sectionLabel}>DataSet / Array Loop</span>
+        <span mix={sectionLabel}>Repeat for each row</span>
         {step.iterateOver ? (
           <StatusBadge tone="info" icon="rotate" label={`Loop: ${step.iterateOver}`} />
         ) : (
-          <span mix={mutedTiny}>Single run</span>
+          <span mix={mutedTiny}>Runs once</span>
         )}
       </div>
       <div mix={chipRow}>
@@ -212,9 +215,10 @@ function renderTargetRow(options: {
           {sourceCaption}
         </code>
         {hasConcretePreview ? (
-          <code mix={previewCode} title={`Sample preview: ${preview}`}>
-            {preview}
-          </code>
+          <span mix={previewWrap} title={`Sample preview: ${preview}`}>
+            <span mix={mutedTiny}>Sample</span>
+            <code mix={previewCode}>{preview}</code>
+          </span>
         ) : null}
         <Select
           ariaLabel={`Transform for ${tr.target}`}
@@ -749,6 +753,7 @@ const pillBtn = css({
   fontFamily: font.mono,
   cursor: 'pointer',
   '&:hover': { borderColor: color.brand, color: color.brand },
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
 })
 const splitGrid = css({
   position: 'relative',
@@ -810,6 +815,7 @@ const laneHeader = css({
   justifyContent: 'space-between',
   gap: '6px',
   minWidth: 0,
+  minHeight: '28px',
 })
 const laneList = css({ display: 'grid', gap: '4px', minWidth: 0 })
 const monoLabel = css({
@@ -858,6 +864,7 @@ const wireConnectBtn = css({
   cursor: 'pointer',
   whiteSpace: 'nowrap',
   fontFamily: 'inherit',
+  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
 })
 const miniRemoveBtn = css({
   appearance: 'none',
@@ -871,45 +878,64 @@ const miniRemoveBtn = css({
   borderRadius: '4px',
   border: `1px solid ${color.border}`,
   background: color.surface,
-  color: color.danger,
+  color: color.textSecondary,
   fontSize: typeScale.sm,
   fontWeight: 700,
   cursor: 'pointer',
-  '&:hover': { background: color.dangerTint, borderColor: color.danger },
-  '&:focus-visible': { outline: `2px solid ${color.focus}`, outlineOffset: '1px' },
+  '&:hover': { background: color.dangerTint, borderColor: color.danger, color: color.danger },
+  '&:focus-visible': {
+    outline: `2px solid ${color.focus}`,
+    outlineOffset: '1px',
+    color: color.danger,
+  },
+  '@media (max-width: 679px)': {
+    width: '36px',
+    height: '36px',
+  },
 })
 const wireRow = css({
   display: 'flex',
   alignItems: 'center',
   justifyContent: 'space-between',
-  gap: '4px',
+  gap: '6px',
   minWidth: 0,
+  '@media (max-width: 679px)': {
+    flexWrap: 'wrap',
+  },
 })
 const sourceTag = css({
   fontFamily: font.mono,
   fontSize: typeScale.xxs,
   minWidth: 0,
   flex: '1 1 0',
-  padding: '1px 5px',
-  borderRadius: '4px',
-  background: color.surface,
-  border: `1px solid ${color.border}`,
-  color: color.text,
+  padding: '1px 0',
+  color: color.textSecondary,
   overflow: 'hidden',
   textOverflow: 'ellipsis',
   whiteSpace: 'nowrap',
+  '@media (max-width: 679px)': {
+    flex: '1 1 100%',
+  },
 })
 const sourceTagUnmapped = css({
   color: color.textSecondary,
-  borderStyle: 'dashed',
+  fontStyle: 'italic',
+})
+const previewWrap = css({
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '4px',
+  flexShrink: 0,
+  maxWidth: '148px',
+  minWidth: 0,
 })
 const previewCode = css({
   fontFamily: font.mono,
   fontSize: typeScale.xxs,
-  color: color.success,
-  width: '124px',
-  flexShrink: 0,
-  textAlign: 'right',
+  color: color.text,
+  width: 'auto',
+  maxWidth: '104px',
+  flexShrink: 1,
   overflow: 'hidden',
   textOverflow: 'ellipsis',
   whiteSpace: 'nowrap',

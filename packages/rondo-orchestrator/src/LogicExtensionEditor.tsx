@@ -759,12 +759,13 @@ function renderSimulatorCard(
         <div mix={simInputRow}>
           {inputParams.slice(0, 4).map((p) => (
             <label key={p.name} mix={simInputChip}>
-              <span mix={metaLabel}>{p.name}</span>
+              <span mix={metaLabel}>
+                {p.name} ({p.dataType})
+              </span>
               <TextInput
                 size="xs"
                 monospace
                 value={local.simInputs[p.name] ?? (p.name === 'CustomerAN8' ? '4242' : '')}
-                placeholder={p.dataType}
                 onChange={(nextVal) => {
                   local.simInputs[p.name] = nextVal
                   onRender()

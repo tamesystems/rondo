@@ -22,6 +22,7 @@ import { traceVariableLineage, type VariableConsumerRef } from './explorer.ts'
 import type { FlowStepTiming } from './golden-trace.ts'
 import {
   extractEffectiveOrchestrationOutputs,
+  getStepKindSpec,
   type OrchestrationDocument,
   type OrchestrationStepNode,
   type OrchestrationStepType,
@@ -57,17 +58,27 @@ export interface FlowCanvasProps {
     | undefined
 }
 
-function stepBadge(step: OrchestrationStepNode): { readonly tone: Tone; readonly icon: IconName } {
-  if (step.type === 'Rule') {
-    return { tone: 'neutral', icon: 'sliders' }
+export function stepKindBadge(step: OrchestrationStepNode): {
+  readonly tone: Tone
+  readonly icon: IconName
+  readonly label: string
+} {
+  const spec = getStepKindSpec(step.type)
+  const rawName = spec?.irType ?? step.type
+  const label =
+    rawName === 'Orchestration'
+      ? 'Sub-Orchestration'
+      : rawName.replaceAll(/([a-z])([A-Z])/g, '$1 $2')
+  if (rawName === 'Rule') {
+    return { tone: 'neutral', icon: 'sliders', label }
   }
-  if (step.type === 'FormRequest' || step.type === 'Connector' || step.type === 'Custom') {
-    return { tone: 'info', icon: 'code' }
+  if (rawName === 'FormRequest' || rawName === 'Connector' || rawName === 'Custom') {
+    return { tone: 'info', icon: 'code', label }
   }
-  if (step.type === 'Notification' || step.type === 'Message') {
-    return { tone: 'success', icon: 'mail' }
+  if (rawName === 'Notification' || rawName === 'Message') {
+    return { tone: 'success', icon: 'mail', label }
   }
-  return { tone: 'neutral', icon: 'list' }
+  return { tone: 'neutral', icon: 'list', label }
 }
 
 interface CanvasInteractionState {
@@ -487,10 +498,10 @@ function renderStepBadges(
   timing: FlowStepTiming | undefined,
   lineageRefs: readonly VariableConsumerRef[],
 ): RemixNode {
-  const badge = stepBadge(step)
+  const badge = stepKindBadge(step)
   return (
     <div mix={stepBadgeGroup}>
-      <StatusBadge tone={badge.tone} icon={badge.icon} label={step.type} />
+      <StatusBadge tone={badge.tone} icon={badge.icon} label={badge.label} />
       {isPaused ? <StatusBadge tone="info" icon="play" label="Paused Here" /> : null}
       {step.iterateOver ? (
         <StatusBadge tone="info" icon="rotate" label={`Iterate: ${step.iterateOver}`} />

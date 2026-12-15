@@ -4,7 +4,6 @@ import {
   Banner,
   Button,
   color,
-  font,
   Icon,
   requestRender,
   Select,
@@ -23,11 +22,12 @@ import {
   type CustomRequestDoc,
   type DataRequestDoc,
   type FormRequestDoc,
-  type KeptAsSavedEntry,
   type LogicExtensionDoc,
   type NotificationDoc,
   type RuleDoc,
 } from './component-codecs.ts'
+import { getFamilySchema } from './graph-ir.ts'
+import { KeptAsSavedSection } from './KeptAsSavedSection.tsx'
 
 export type EditableComponentCodecDocument =
   | FormRequestDoc
@@ -176,32 +176,37 @@ function renderFormRequestEditor(
         <div mix={fieldGrid}>
           <TextField
             id="codec-fr-app"
-            label="E1 Application (e.g. P4113)"
+            label="Application"
+            hint="For example, P4113"
             value={doc.application}
             onChange={(application) => onChange({ ...doc, application })}
           />
           <TextField
             id="codec-fr-form"
-            label="Form Name (e.g. P4113_W4113A)"
+            label="Form"
+            hint="For example, P4113_W4113A"
             value={doc.formName}
             onChange={(formName) => onChange({ ...doc, formName })}
           />
           <TextField
             id="codec-fr-version"
             label="Version"
+            hint="For example, ZJDE0001"
             value={doc.version}
             onChange={(version) => onChange({ ...doc, version })}
           />
           <TextField
             id="codec-fr-return"
-            label="Return Control IDs"
+            label="Return controls"
+            hint="Comma-separated control IDs"
             value={doc.returnControlIDs ?? ''}
             onChange={(val) => onChange({ ...doc, returnControlIDs: val || undefined })}
           />
         </div>
         <SwitchField
           id="codec-fr-bypasser"
-          label="Bypass Form Service Event Rules (bypassER)"
+          label="Skip form event rules"
+          hint="Bypass EnterpriseOne Form Service event rules when running this request."
           checked={doc.bypassER === true}
           onChange={(val) => onChange({ ...doc, bypassER: val ? true : undefined })}
         />
@@ -241,6 +246,12 @@ function renderFormActionsList(
         <div mix={mutedText}>No form actions mapped yet. Use Lookup Controls or + Add Action.</div>
       ) : (
         <div mix={listCol}>
+          <div mix={fourColHeader} aria-hidden="true">
+            <span>Control</span>
+            <span>Action</span>
+            <span>Value</span>
+            <span />
+          </div>
           {doc.actions.map((act, idx) => {
             const updateAct = (patch: Partial<FormRequestDoc['actions'][number]>) =>
               onChange({
@@ -256,7 +267,6 @@ function renderFormActionsList(
                   size="xs"
                   monospace
                   value={act.controlId}
-                  placeholder="1[20]"
                   onChange={(controlId) => updateAct({ controlId })}
                 />
                 <Select
@@ -277,7 +287,6 @@ function renderFormActionsList(
                   ariaLabel={`Action ${idx + 1} value`}
                   size="xs"
                   value={act.value ?? ''}
-                  placeholder="${Variable} or blank"
                   onChange={(val) => updateAct({ value: val || undefined })}
                 />
                 <Button
@@ -298,12 +307,37 @@ function renderFormActionsList(
   )
 }
 
+function isDataRequestFieldEditable(fieldId: string, itemFieldId?: string): boolean {
+  const schema = getFamilySchema('data_request')
+  const spec = schema.fields.find((field) => field.id === fieldId)
+  if (!spec) {
+    return false
+  }
+  if (!itemFieldId) {
+    return spec.verified
+  }
+  return spec.items?.find((item) => item.id === itemFieldId)?.verified === true
+}
+
+const DATA_FILTER_OPERATOR_OPTIONS: readonly { readonly value: string; readonly label: string }[] =
+  [
+    { value: 'EQUAL', label: 'equals' },
+    { value: 'NOT_EQUAL', label: 'does not equal' },
+    { value: 'GREATER', label: 'is greater than' },
+    { value: 'GREATER_EQUAL', label: 'is at least' },
+    { value: 'LESS', label: 'is less than' },
+    { value: 'LESS_EQUAL', label: 'is at most' },
+    { value: 'CONTAINS', label: 'contains' },
+  ]
+
 function renderDataRequestEditor(
   doc: DataRequestDoc,
   schema: SchemaLookupState,
   onChange: (next: EditableComponentCodecDocument) => void,
   onLookupTable: (targetName: string) => void,
 ): RemixNode {
+  const canEditTargetType = isDataRequestFieldEditable('targetType')
+  const canEditActionType = isDataRequestFieldEditable('actionType')
   return (
     <div mix={editorStack}>
       <div mix={cardBox}>
@@ -322,27 +356,32 @@ function renderDataRequestEditor(
         <div mix={fieldGrid}>
           <TextField
             id="codec-dr-target"
-            label="Table or Business View (e.g. F41021)"
+            label="Table or business view"
+            hint="For example, F41021"
             value={doc.targetName}
             onChange={(targetName) => onChange({ ...doc, targetName })}
           />
           <SelectField
             id="codec-dr-type"
-            label="Target Type"
+            label="Target type"
+            disabled={!canEditTargetType}
+            hint={canEditTargetType ? undefined : 'Kept as saved'}
             value={doc.targetType}
             options={[
               { value: 'table', label: 'Table' },
-              { value: 'view', label: 'Business View' },
+              { value: 'view', label: 'Business view' },
             ]}
             onChange={(v) => onChange({ ...doc, targetType: v === 'view' ? 'view' : 'table' })}
           />
           <SelectField
             id="codec-dr-action"
-            label="Query Mode"
+            label="Query mode"
+            disabled={!canEditActionType}
+            hint={canEditActionType ? undefined : 'Kept as saved'}
             value={doc.actionType}
             options={[
-              { value: 'select', label: 'Return Rows (Select)' },
-              { value: 'aggregation', label: 'Aggregation (Sum / Count)' },
+              { value: 'select', label: 'Return rows (select)' },
+              { value: 'aggregation', label: 'Aggregation (sum / count)' },
             ]}
             onChange={(v) =>
               onChange({ ...doc, actionType: v === 'aggregation' ? 'aggregation' : 'select' })
@@ -383,16 +422,15 @@ function renderDataRequestEditor(
   )
 }
 
-function renderDataFiltersAndReturns(
+function renderDataFiltersCard(
   doc: DataRequestDoc,
   onChange: (next: EditableComponentCodecDocument) => void,
 ): RemixNode {
+  const canEditOperator = isDataRequestFieldEditable('filters', 'operator')
   return (
     <div mix={cardBox}>
       <div mix={rowBetween}>
-        <div mix={cardTitle}>
-          Filters ({doc.filters.length}) &amp; Return Fields ({doc.returnFields.length})
-        </div>
+        <div mix={cardTitle}>Filters ({doc.filters.length})</div>
         <Button
           size="sm"
           variant="secondary"
@@ -411,97 +449,166 @@ function renderDataFiltersAndReturns(
             })
           }
         >
-          + Add Filter
+          + Add filter
         </Button>
       </div>
-      <div mix={listCol}>
-        {doc.filters.map((f, idx) => {
-          const updateFilter = (patch: Partial<DataRequestDoc['filters'][number]>) =>
+      {doc.filters.length === 0 ? (
+        <div mix={mutedText}>No filters configured. Add a filter to narrow returned rows.</div>
+      ) : (
+        <div mix={listCol}>
+          <div mix={fourColHeader} aria-hidden="true">
+            <span>Column</span>
+            <span>Condition</span>
+            <span>Value</span>
+            <span />
+          </div>
+          {doc.filters.map((f, idx) => {
+            const updateFilter = (patch: Partial<DataRequestDoc['filters'][number]>) =>
+              onChange({
+                ...doc,
+                filters: doc.filters.map((entry, i) =>
+                  i === idx ? { ...entry, ...patch } : entry,
+                ),
+              })
+            const operatorOptions = DATA_FILTER_OPERATOR_OPTIONS.some(
+              (opt) => opt.value === f.operator,
+            )
+              ? DATA_FILTER_OPERATOR_OPTIONS
+              : [...DATA_FILTER_OPERATOR_OPTIONS, { value: f.operator, label: f.operator }]
+            return (
+              <div key={`flt-${idx}`} mix={actionRow}>
+                <TextInput
+                  ariaLabel={`Filter ${idx + 1} column`}
+                  size="xs"
+                  monospace
+                  value={f.column}
+                  onChange={(column) => updateFilter({ column })}
+                />
+                <Select
+                  ariaLabel={`Filter ${idx + 1} operator`}
+                  title={canEditOperator ? undefined : 'Kept as saved'}
+                  disabled={!canEditOperator}
+                  size="xs"
+                  width="auto"
+                  value={f.operator}
+                  options={operatorOptions}
+                  onChange={(operator) => updateFilter({ operator })}
+                />
+                <TextInput
+                  ariaLabel={`Filter ${idx + 1} value`}
+                  size="xs"
+                  value={f.value}
+                  onChange={(value) => updateFilter({ value })}
+                />
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onPress={() =>
+                    onChange({ ...doc, filters: doc.filters.filter((_, i) => i !== idx) })
+                  }
+                >
+                  Remove
+                </Button>
+              </div>
+            )
+          })}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function renderDataReturnFieldsCard(
+  doc: DataRequestDoc,
+  onChange: (next: EditableComponentCodecDocument) => void,
+): RemixNode {
+  return (
+    <div mix={cardBox}>
+      <div mix={rowBetween}>
+        <div mix={cardTitle}>Return fields ({doc.returnFields.length})</div>
+        <Button
+          size="sm"
+          variant="secondary"
+          onPress={() =>
             onChange({
               ...doc,
-              filters: doc.filters.map((entry, i) => (i === idx ? { ...entry, ...patch } : entry)),
+              returnFields: [
+                ...doc.returnFields,
+                {
+                  column: `${doc.targetName || 'F41021'}.MCU`,
+                  alias: '',
+                  extra: {},
+                },
+              ],
             })
-          return (
-            <div key={`flt-${idx}`} mix={actionRow}>
-              <TextInput
-                ariaLabel={`Filter ${idx + 1} column`}
-                size="xs"
-                monospace
-                value={f.column}
-                onChange={(column) => updateFilter({ column })}
-              />
-              <Select
-                ariaLabel={`Filter ${idx + 1} operator`}
-                size="xs"
-                width="auto"
-                value={f.operator}
-                options={[
-                  { value: 'EQUAL', label: 'EQUAL' },
-                  { value: 'NOT_EQUAL', label: 'NOT_EQUAL' },
-                  { value: 'GREATER', label: 'GREATER' },
-                  { value: 'GREATER_EQUAL', label: 'GREATER_EQUAL' },
-                  { value: 'LESS', label: 'LESS' },
-                  { value: 'LESS_EQUAL', label: 'LESS_EQUAL' },
-                  { value: 'CONTAINS', label: 'CONTAINS' },
-                ]}
-                onChange={(operator) => updateFilter({ operator })}
-              />
-              <TextInput
-                ariaLabel={`Filter ${idx + 1} value`}
-                size="xs"
-                value={f.value}
-                placeholder="${Input} or literal"
-                onChange={(value) => updateFilter({ value })}
-              />
-              <Button
-                size="sm"
-                variant="ghost"
-                onPress={() =>
-                  onChange({ ...doc, filters: doc.filters.filter((_, i) => i !== idx) })
-                }
-              >
-                Remove
-              </Button>
-            </div>
-          )
-        })}
-        {doc.returnFields.map((r, idx) => {
-          const updateRet = (patch: Partial<DataRequestDoc['returnFields'][number]>) =>
-            onChange({
-              ...doc,
-              returnFields: doc.returnFields.map((entry, i) =>
-                i === idx ? { ...entry, ...patch } : entry,
-              ),
-            })
-          return (
-            <div key={`ret-${idx}`} mix={actionRow}>
-              <TextInput
-                ariaLabel={`Return field ${idx + 1} column`}
-                size="xs"
-                monospace
-                value={r.column}
-                onChange={(column) => updateRet({ column })}
-              />
-              <TextInput
-                ariaLabel={`Return field ${idx + 1} alias`}
-                size="xs"
-                value={r.alias ?? ''}
-                placeholder="Output alias"
-                onChange={(val) => updateRet({ alias: val.trim() || undefined })}
-              />
-              <Button
-                size="sm"
-                variant="ghost"
-                onPress={() =>
-                  onChange({ ...doc, returnFields: doc.returnFields.filter((_, i) => i !== idx) })
-                }
-              >
-                Remove
-              </Button>
-            </div>
-          )
-        })}
+          }
+        >
+          + Add return field
+        </Button>
       </div>
+      {doc.returnFields.length === 0 ? (
+        <div mix={mutedText}>
+          No return fields selected. Use Lookup Table/View Schema or + Add return field.
+        </div>
+      ) : (
+        <div mix={listCol}>
+          <div mix={threeColHeader} aria-hidden="true">
+            <span>Column</span>
+            <span>Output name</span>
+            <span />
+          </div>
+          {doc.returnFields.map((r, idx) => {
+            const updateRet = (patch: Partial<DataRequestDoc['returnFields'][number]>) =>
+              onChange({
+                ...doc,
+                returnFields: doc.returnFields.map((entry, i) =>
+                  i === idx ? { ...entry, ...patch } : entry,
+                ),
+              })
+            return (
+              <div key={`ret-${idx}`} mix={returnFieldRow}>
+                <TextInput
+                  ariaLabel={`Return field ${idx + 1} column`}
+                  size="xs"
+                  monospace
+                  value={r.column}
+                  onChange={(column) => updateRet({ column })}
+                />
+                <TextInput
+                  ariaLabel={`Return field ${idx + 1} output name`}
+                  size="xs"
+                  value={r.alias ?? ''}
+                  onChange={(val) => updateRet({ alias: val.trim() || undefined })}
+                />
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onPress={() =>
+                    onChange({
+                      ...doc,
+                      returnFields: doc.returnFields.filter((_, i) => i !== idx),
+                    })
+                  }
+                >
+                  Remove
+                </Button>
+              </div>
+            )
+          })}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function renderDataFiltersAndReturns(
+  doc: DataRequestDoc,
+  onChange: (next: EditableComponentCodecDocument) => void,
+): RemixNode {
+  return (
+    <div mix={editorStack}>
+      {renderDataFiltersCard(doc, onChange)}
+      {renderDataReturnFieldsCard(doc, onChange)}
     </div>
   )
 }
@@ -579,6 +686,14 @@ function renderRuleEditor(
               }
             />
             <div mix={listCol}>
+              {doc.conditions.length > 0 ? (
+                <div mix={fourColHeader} aria-hidden="true">
+                  <span>Field</span>
+                  <span>Condition</span>
+                  <span>Value</span>
+                  <span />
+                </div>
+              ) : null}
               {doc.conditions.map((cond, idx) => {
                 const updateCond = (patch: Partial<RuleDoc['conditions'][number]>) =>
                   onChange({
@@ -615,7 +730,6 @@ function renderRuleEditor(
                       ariaLabel={`Condition ${idx + 1} right operand`}
                       size="xs"
                       value={cond.right}
-                      placeholder="Value or variable"
                       onChange={(right) => updateCond({ right })}
                     />
                     <Button
@@ -740,49 +854,17 @@ function renderNotificationEditor(
       <div mix={fieldGrid}>
         <TextField
           id="codec-ntf-app"
-          label="Shortcut App (e.g. P4113)"
+          label="Shortcut application"
+          hint="For example, P4113"
           value={doc.shortcutApp ?? ''}
           onChange={(val) => onChange({ ...doc, shortcutApp: val || undefined })}
         />
         <TextField
           id="codec-ntf-form"
-          label="Shortcut Form"
+          label="Shortcut form"
           value={doc.shortcutForm ?? ''}
           onChange={(val) => onChange({ ...doc, shortcutForm: val || undefined })}
         />
-      </div>
-    </div>
-  )
-}
-
-function formatKeptValue(value: unknown): string {
-  if (typeof value === 'string') {
-    return value.length > 48 ? `${value.slice(0, 45)}…` : value || '""'
-  }
-  const encoded = JSON.stringify(value)
-  return encoded.length > 48 ? `${encoded.slice(0, 45)}…` : encoded
-}
-
-function renderComponentKeptAsSaved(entries: readonly KeptAsSavedEntry[]): RemixNode {
-  if (entries.length === 0) {
-    return null
-  }
-  return (
-    <div mix={cardBox} aria-label="Kept as saved">
-      <div mix={rowBetween}>
-        <div mix={cardTitle}>Kept as saved ({entries.length})</div>
-        <span mix={mutedText}>Read-only</span>
-      </div>
-      <div mix={mutedText}>
-        Preserved unchanged when saved until these fields are verified against a server fixture.
-      </div>
-      <div mix={listCol}>
-        {entries.map((entry) => (
-          <div key={entry.path} mix={actionRow}>
-            <code mix={monoPath}>{entry.path}</code>
-            <span mix={mutedText}>{formatKeptValue(entry.value)}</span>
-          </div>
-        ))}
       </div>
     </div>
   )
@@ -867,20 +949,27 @@ export function ComponentEditorPanel(handle: Handle<ComponentEditorPanelProps>) 
           <Banner tone="danger" headline="Schema lookup failed" guidance={schema.error} />
         ) : null}
         {body}
-        {renderComponentKeptAsSaved(keptEntries)}
+        <KeptAsSavedSection entries={keptEntries} variant="card" />
       </div>
     )
   }
 }
 
-const editorStack = css({ display: 'grid', gap: '10px', minWidth: 0 })
+const editorStack = css({
+  display: 'grid',
+  gridTemplateColumns: 'minmax(0, 1fr)',
+  gap: '10px',
+  minWidth: 0,
+})
 const cardBox = css({
   display: 'grid',
+  gridTemplateColumns: 'minmax(0, 1fr)',
   gap: '10px',
   padding: '12px',
   borderRadius: '8px',
   border: `1px solid ${color.border}`,
   background: color.surface,
+  minWidth: 0,
 })
 const cardTitle = css({ fontSize: typeScale.sm, fontWeight: 700, color: color.text })
 const subTitle = css({ fontSize: typeScale.xs, fontWeight: 600, color: color.textSecondary })
@@ -895,6 +984,7 @@ const btnRow = css({ display: 'flex', flexWrap: 'wrap', gap: '6px' })
 const fieldGrid = css({
   display: 'grid',
   gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
+  alignItems: 'start',
   gap: '8px',
 })
 const schemaBox = css({
@@ -906,16 +996,55 @@ const schemaBox = css({
   border: `1px solid ${color.border}`,
 })
 const chipRow = css({ display: 'flex', flexWrap: 'wrap', gap: '6px' })
-const listCol = css({ display: 'grid', gap: '6px' })
+const listCol = css({ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '6px' })
+const fourColHeader = css({
+  display: 'none',
+  '@media (min-width: 640px)': {
+    display: 'grid',
+    gridTemplateColumns: 'minmax(0, 1.2fr) 156px minmax(0, 1fr) 76px',
+    gap: '8px',
+    padding: '0 8px',
+    fontSize: typeScale.xs,
+    fontWeight: 600,
+    color: color.textSecondary,
+  },
+})
+const threeColHeader = css({
+  display: 'none',
+  '@media (min-width: 640px)': {
+    display: 'grid',
+    gridTemplateColumns: 'minmax(0, 1.2fr) minmax(0, 1fr) 76px',
+    gap: '8px',
+    padding: '0 8px',
+    fontSize: typeScale.xs,
+    fontWeight: 600,
+    color: color.textSecondary,
+  },
+})
 const actionRow = css({
-  display: 'flex',
-  flexWrap: 'wrap',
-  alignItems: 'center',
-  justifyContent: 'space-between',
+  display: 'grid',
+  gridTemplateColumns: 'minmax(0, 1fr)',
   gap: '6px',
   padding: '6px 8px',
   borderRadius: '6px',
   background: color.surfaceSubtle,
+  '@media (min-width: 640px)': {
+    gridTemplateColumns: 'minmax(0, 1.2fr) 156px minmax(0, 1fr) 76px',
+    alignItems: 'center',
+    gap: '8px',
+  },
+})
+const returnFieldRow = css({
+  display: 'grid',
+  gridTemplateColumns: 'minmax(0, 1fr)',
+  gap: '6px',
+  padding: '6px 8px',
+  borderRadius: '6px',
+  background: color.surfaceSubtle,
+  '@media (min-width: 640px)': {
+    gridTemplateColumns: 'minmax(0, 1.2fr) minmax(0, 1fr) 76px',
+    alignItems: 'center',
+    gap: '8px',
+  },
 })
 const mutedText = css({ fontSize: typeScale.xs, color: color.textSecondary })
-const monoPath = css({ fontFamily: font.mono, fontSize: typeScale.xs, color: color.text })
