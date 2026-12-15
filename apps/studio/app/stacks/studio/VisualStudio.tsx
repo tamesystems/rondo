@@ -75,6 +75,7 @@ import {
   applyDetectedOrchestrationToSpec,
 } from './AddOrchestrationModal.tsx'
 import { AiCopilotDrawer } from './AiCopilotDrawer.tsx'
+import { BLOCK_CATALOG, BLOCK_CATEGORIES, BLOCK_PICKER_OPTIONS } from './block-catalog.ts'
 import { BlockMiniPreview, blockMiniTrigger } from './BlockMiniPreview.tsx'
 import { CommandPaletteModal, type PaletteCommand } from './CommandPaletteModal.tsx'
 import { d, startDeclarativeDrag } from './declarative-drag.ts'
@@ -101,8 +102,6 @@ import { PatchPreviewModal } from './PatchPreviewModal.tsx'
 import { SnapshotsModal } from './SnapshotsModal.tsx'
 import {
   applyAutoFixAllFindings,
-  BLOCK_CATEGORIES,
-  BLOCK_TEMPLATES,
   buildDeleteSelectionPatch,
   buildDuplicateSelectionPatch,
   buildQuickFixForFinding,
@@ -178,7 +177,7 @@ function renderBlockPicker(
     >
       <div role="region" aria-label={regionLabel} mix={pickerGroups}>
         {BLOCK_CATEGORIES.map((category) => {
-          const templates = BLOCK_TEMPLATES.filter((tpl) => tpl.category === category)
+          const templates = BLOCK_PICKER_OPTIONS.filter((tpl) => tpl.category === category)
           return (
             <div key={category} mix={pickerGroup}>
               <span mix={pickerGroupLabel}>{category}</span>
@@ -2199,8 +2198,7 @@ function describePatchLabel(patch: StackPatch, baseSpec: StackSpec): string {
     return rename
   }
   if (patch.op === 'addBlock') {
-    const tpl = BLOCK_TEMPLATES.find((t) => t.kind === patch.block.kind)
-    return `Added block · ${tpl?.label ?? patch.block.kind}`
+    return `Added block · ${BLOCK_CATALOG[patch.block.kind].label}`
   }
   if (patch.op === 'addFormField') {
     return `Added field · "${patch.field.label}"`

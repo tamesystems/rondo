@@ -14,7 +14,8 @@ import {
 
 import { handleMcpRequest } from '../../../../scripts/stacks-mcp.ts'
 import { renderPhase20PrimitivesEditor } from './studio/Phase20Inspectors.tsx'
-import { BLOCK_TEMPLATES, createStarterBlock } from './studio/studio-helpers.ts'
+import { BLOCK_CATALOG } from './studio/block-catalog.ts'
+import { createStarterBlock } from './studio/studio-helpers.ts'
 import { STACK_TEMPLATES } from './templates.ts'
 
 // oxlint-disable-next-line typescript/unbound-method -- re-bound below with .call(this)
@@ -144,7 +145,7 @@ describe('Phase 20 Studio parity, patches, MCP, and all 8 Lighthouse BA template
   })
 
   it('renders Phase20Inspectors in Studio and exports JDE Workflow blueprint JSON on click', () => {
-    expect(BLOCK_TEMPLATES.some((b) => b.kind === 'decisionBar')).toBe(true)
+    expect(BLOCK_CATALOG.decisionBar.picker).toBe(true)
     const starterDecision = createStarterBlock('decisionBar', [])
     expect(starterDecision.kind).toBe('decisionBar')
 

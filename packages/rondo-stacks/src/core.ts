@@ -1,6 +1,7 @@
 // Pure, framework-free entry point for `@tamesystems/rondo-stacks/core`.
 // Safe to import in Node tools, preflight checks, MCP servers, or tests without a DOM.
 
+export { STACK_BLOCK_KIND_LABELS, blockKindLabel } from './block-labels.ts'
 export {
   actionTreeRequiresFormValidation,
   classifyActionEffect,
