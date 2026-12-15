@@ -1,0 +1,21 @@
+{
+  "id": "actions-refresh",
+  "kind": "actions",
+  "block": {
+    "kind": "actions",
+    "id": "case-actions",
+    "buttons": [
+      {
+        "id": "case-refresh",
+        "label": "Refresh orders",
+        "variant": "primary",
+        "actions": [{ "type": "setState", "key": "refreshed", "value": true }]
+      }
+    ]
+  },
+  "state": {},
+  "expected": {
+    "mustAppear": ["Refresh orders"],
+    "mustNotAppear": ["Import CSV / Spreadsheet"]
+  }
+}

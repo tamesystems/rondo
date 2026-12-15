@@ -1,0 +1,30 @@
+{
+  "id": "split-panes",
+  "kind": "split",
+  "block": {
+    "kind": "split",
+    "id": "case-split",
+    "ratio": "equal",
+    "left": [
+      {
+        "kind": "banner",
+        "id": "case-split-left",
+        "tone": "info",
+        "message": "Left pane content"
+      }
+    ],
+    "right": [
+      {
+        "kind": "banner",
+        "id": "case-split-right",
+        "tone": "info",
+        "message": "Right pane content"
+      }
+    ]
+  },
+  "state": {},
+  "expected": {
+    "mustAppear": ["Left pane content", "Right pane content"],
+    "mustNotAppear": ["Left pane has no blocks yet.", "Right pane has no blocks yet."]
+  }
+}

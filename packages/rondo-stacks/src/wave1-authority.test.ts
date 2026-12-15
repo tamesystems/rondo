@@ -3,6 +3,7 @@ import { resolve } from 'node:path'
 
 import { describe, expect, it } from 'vite-plus/test'
 
+import { loadBlockCases } from './block-cases.test-support.ts'
 import {
   analyzeStackDataFlow,
   BLOCK_CHILD_SLOTS,
@@ -79,10 +80,13 @@ describe('Wave 1 single block-descriptor and tree authority', () => {
     const descriptorKinds = [...STACK_BLOCK_KINDS].toSorted((a, b) => a.localeCompare(b))
     const slotKinds = Object.keys(BLOCK_CHILD_SLOTS).toSorted((a, b) => a.localeCompare(b))
     const schemaKinds = [...readSchemaBlockKinds()].toSorted((a, b) => a.localeCompare(b))
+    const caseKinds = [...new Set(loadBlockCases().map((entry) => entry.kind))].toSorted((a, b) =>
+      a.localeCompare(b),
+    )
 
     expect(descriptorKinds).toEqual(slotKinds)
     expect(descriptorKinds).toEqual(schemaKinds)
-    expect(descriptorKinds).toHaveLength(14)
+    expect(descriptorKinds).toEqual(caseKinds)
 
     const prompt = buildStackCatalogPrompt()
     for (const kind of STACK_BLOCK_KINDS) {

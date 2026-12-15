@@ -1,0 +1,24 @@
+{
+  "id": "decision-release",
+  "kind": "decisionBar",
+  "block": {
+    "kind": "decisionBar",
+    "id": "case-decision",
+    "title": "Release hold",
+    "policyId": "orderRelease"
+  },
+  "state": {
+    "amount": 1500
+  },
+  "expected": {
+    "mustAppear": [
+      "Release hold",
+      "Manager (MANAGER)",
+      "Authorized",
+      "Approve",
+      "Reject",
+      "Decision justification (required to reject)"
+    ],
+    "mustNotAppear": ["Approval policy \"orderRelease\" not found", "Escalation Required"]
+  }
+}

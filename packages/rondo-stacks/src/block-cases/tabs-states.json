@@ -1,0 +1,42 @@
+{
+  "id": "tabs-states",
+  "kind": "tabs",
+  "block": {
+    "kind": "tabs",
+    "id": "case-tabs",
+    "stateKey": "activeTab",
+    "tabs": [
+      {
+        "key": "details",
+        "label": "Details",
+        "blocks": [
+          {
+            "kind": "banner",
+            "id": "case-tabs-details",
+            "tone": "info",
+            "message": "Details pane content"
+          }
+        ]
+      },
+      {
+        "key": "audit",
+        "label": "Audit trail",
+        "blocks": [
+          {
+            "kind": "banner",
+            "id": "case-tabs-audit",
+            "tone": "info",
+            "message": "Audit pane content"
+          }
+        ]
+      }
+    ]
+  },
+  "state": {
+    "activeTab": "audit"
+  },
+  "expected": {
+    "mustAppear": ["Details", "Audit trail", "Audit pane content"],
+    "mustNotAppear": ["Details pane content"]
+  }
+}

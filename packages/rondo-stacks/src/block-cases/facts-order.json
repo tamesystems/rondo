@@ -1,0 +1,21 @@
+{
+  "id": "facts-order",
+  "kind": "facts",
+  "block": {
+    "kind": "facts",
+    "id": "case-facts",
+    "title": "Order facts",
+    "items": [
+      { "label": "Customer", "value": { "$state": "customer" } },
+      { "label": "Warehouse", "value": { "$state": "warehouse" } }
+    ]
+  },
+  "state": {
+    "customer": "Acme Supply",
+    "warehouse": "WH-12"
+  },
+  "expected": {
+    "mustAppear": ["Order facts", "Customer", "Acme Supply", "Warehouse", "WH-12"],
+    "mustNotAppear": ["Unknown customer"]
+  }
+}

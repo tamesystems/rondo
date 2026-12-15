@@ -1,0 +1,18 @@
+{
+  "id": "banner-warning",
+  "kind": "banner",
+  "block": {
+    "kind": "banner",
+    "id": "case-banner",
+    "tone": "warning",
+    "title": { "$template": "Cycle count due in {{aisle}}" },
+    "message": "Count the bins before shift end."
+  },
+  "state": {
+    "aisle": "Aisle 7"
+  },
+  "expected": {
+    "mustAppear": ["Cycle count due in Aisle 7", "Count the bins before shift end."],
+    "mustNotAppear": ["{{aisle}}"]
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "id": "raw-response-reply",
+  "kind": "rawResponse",
+  "block": {
+    "kind": "rawResponse",
+    "id": "case-raw",
+    "label": "JDE reply",
+    "valuePath": "reply"
+  },
+  "state": {
+    "reply": { "status": "SUCCESS", "order": "240118" }
+  },
+  "expected": {
+    "mustAppear": ["JDE reply", "\"status\": \"SUCCESS\"", "\"order\": \"240118\""],
+    "mustNotAppear": ["Raw response unavailable."]
+  }
+}

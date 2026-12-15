@@ -1,0 +1,27 @@
+{
+  "id": "section-summary",
+  "kind": "section",
+  "block": {
+    "kind": "section",
+    "id": "case-section",
+    "title": "Order review",
+    "description": "Review the order header before release.",
+    "blocks": [
+      {
+        "kind": "banner",
+        "id": "case-section-child",
+        "tone": "info",
+        "message": "Section child visible"
+      }
+    ]
+  },
+  "state": {},
+  "expected": {
+    "mustAppear": [
+      "Order review",
+      "Review the order header before release.",
+      "Section child visible"
+    ],
+    "mustNotAppear": ["Section child hidden"]
+  }
+}

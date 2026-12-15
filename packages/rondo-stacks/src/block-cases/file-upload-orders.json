@@ -1,0 +1,20 @@
+{
+  "id": "file-upload-orders",
+  "kind": "fileUpload",
+  "block": {
+    "kind": "fileUpload",
+    "id": "case-file-upload",
+    "title": "Import orders",
+    "description": "Upload a CSV of order numbers.",
+    "targetStateKey": "importedOrders",
+    "requiredColumns": ["Order"],
+    "maxRows": 100
+  },
+  "state": {
+    "importedOrders": []
+  },
+  "expected": {
+    "mustAppear": ["Import orders", "Upload a CSV of order numbers."],
+    "mustNotAppear": ["Couldn’t load data — check the error banner above."]
+  }
+}

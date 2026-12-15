@@ -1,0 +1,32 @@
+{
+  "id": "form-item",
+  "kind": "form",
+  "block": {
+    "kind": "form",
+    "id": "case-form",
+    "columns": 1,
+    "fields": [
+      {
+        "id": "case-item-no",
+        "kind": "text",
+        "label": "Item number",
+        "stateKey": "itemNo"
+      }
+    ],
+    "actions": [
+      {
+        "id": "case-form-save",
+        "label": "Save item",
+        "variant": "primary",
+        "actions": [{ "type": "setState", "key": "saved", "value": true }]
+      }
+    ]
+  },
+  "state": {
+    "itemNo": "220"
+  },
+  "expected": {
+    "mustAppear": ["Item number", "Save item"],
+    "mustNotAppear": ["Check the form before continuing"]
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "id": "metrics-open",
+  "kind": "metrics",
+  "block": {
+    "kind": "metrics",
+    "id": "case-metrics",
+    "title": "Open orders",
+    "items": [
+      {
+        "id": "case-open-count",
+        "label": "Open orders",
+        "rowsPath": "orders",
+        "aggregate": "count"
+      }
+    ]
+  },
+  "state": {
+    "orders": [{ "order": "1" }, { "order": "2" }, { "order": "3" }]
+  },
+  "expected": {
+    "mustAppear": ["Open orders", "3"],
+    "mustNotAppear": ["No rows to display."]
+  }
+}

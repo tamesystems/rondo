@@ -1,0 +1,25 @@
+{
+  "id": "chart-orders",
+  "kind": "chart",
+  "block": {
+    "kind": "chart",
+    "id": "case-chart",
+    "title": "Orders by customer",
+    "chartType": "horizontalBar",
+    "rowsPath": "orders",
+    "labelKey": "customer",
+    "valueKey": "total",
+    "aggregate": "sum",
+    "format": "number"
+  },
+  "state": {
+    "orders": [
+      { "customer": "Acme", "total": 5 },
+      { "customer": "Beta", "total": 3 }
+    ]
+  },
+  "expected": {
+    "mustAppear": ["Orders by customer", "Acme", "Beta"],
+    "mustNotAppear": ["No chart data to display.", "No data available for chart."]
+  }
+}

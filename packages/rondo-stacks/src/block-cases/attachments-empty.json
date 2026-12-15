@@ -1,0 +1,17 @@
+{
+  "id": "attachments-empty",
+  "kind": "attachments",
+  "block": {
+    "kind": "attachments",
+    "id": "case-attachments",
+    "title": "Order attachments",
+    "binding": "loadAttachments",
+    "inputs": {},
+    "emptyMessage": "No attachments on this order."
+  },
+  "state": {},
+  "expected": {
+    "mustAppear": ["Order attachments", "No attachments on this order."],
+    "mustNotAppear": ["Couldn’t load attachments — check the error banner above."]
+  }
+}

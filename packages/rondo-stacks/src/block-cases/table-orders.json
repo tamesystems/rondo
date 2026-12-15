@@ -1,0 +1,21 @@
+{
+  "id": "table-orders",
+  "kind": "table",
+  "block": {
+    "kind": "table",
+    "id": "case-table",
+    "title": "Orders",
+    "rowsPath": "orders",
+    "columns": [
+      { "key": "order", "label": "Order" },
+      { "key": "customer", "label": "Customer" }
+    ]
+  },
+  "state": {
+    "orders": [{ "order": "240118", "customer": "Acme Supply" }]
+  },
+  "expected": {
+    "mustAppear": ["Orders", "240118", "Acme Supply"],
+    "mustNotAppear": ["No rows to display.", "Couldn’t load data — check the error banner above."]
+  }
+}

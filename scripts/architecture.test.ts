@@ -585,7 +585,13 @@ function stripComments(source: string): string {
 }
 
 function testOnlyImportViolation(file: string, specifier: string): string | undefined {
-  if (isTest(file) || !specifier.startsWith('.')) {
+  if (isTest(file)) {
+    return undefined
+  }
+  if (specifier.includes('/block-cases/')) {
+    return 'production code may not import test-only block case data; keep block cases under test-only helpers'
+  }
+  if (!specifier.startsWith('.')) {
     return undefined
   }
   const target = posix.normalize(posix.join(dirname(file), specifier))
@@ -2736,6 +2742,12 @@ describe('architectural boundaries', () => {
     expect(
       testOnlyImportViolation('packages/rondo-stacks/src/index.ts', './fixtures.test-support.ts'),
     ).toMatch(/test-only helper/i)
+    expect(
+      testOnlyImportViolation(
+        'packages/rondo-stacks/src/index.ts',
+        './block-cases/banner-warning.json',
+      ),
+    ).toMatch(/block case/i)
     expect(
       testOnlyImportViolation(
         'apps/studio/app/stacks/ed25519-signing-key.test.tsx',

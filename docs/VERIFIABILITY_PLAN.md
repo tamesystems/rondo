@@ -210,7 +210,7 @@ Consensus structural rewrites prioritized ahead of Phase 4 expansion after compl
   - [ ] **R11.5** Slow-gate alert that opens an issue and never fails a PR.
   - [ ] **R11.6** One reference walk (`walkStackBlocks`) feeds lineage; nested reads/writes all found.
   - [x] **R11.7** One exhaustive Studio block catalog (adds Tabs to the picker). Evidence: `studio/block-catalog.test.tsx` covers every kind offered or hidden with a reason, real picker insertion of Tabs, and catalog-label parity across outline, inspector, palette, flow map, split child summaries, mini-preview choices, and location labels; plain labels live in `packages/rondo-stacks/src/block-labels.ts` via `core.ts`.
-  - [ ] **R11.8** Conformance cases for every block kind on web and native.
+  - [x] **R11.8** Handwritten JSON conformance cases for every block kind live in `packages/rondo-stacks/src/block-cases/*.json`, with inventory/malformed/duplicate/orphan/blank-renderer tests in `packages/rondo-stacks/src/block-conformance.test.tsx`, native rendering and blank-renderer tests in `packages/rondo-ui-native/src/block-conformance.test.tsx`, and exact kind-union equality in `packages/rondo-stacks/src/wave1-authority.test.ts`. Studio picker insertion + inspector round-trip for every kind remains follow-up: `applyStackPatch` lint rejects starter `attachments` (empty binding) and `decisionBar` (undeclared `defaultApproval` policy).
   - [ ] **R11.9–R11.11** Shared validators, leaf-definition path piloted with `banner`, `pnpm block <kind>`.
   - [ ] **R11.12** Experiment: add `progress` both ways; stop rule in the plan.
   - [ ] **R11.13–R11.14** Move effect families out of `stack-session.ts` through the R10.1 gateway; named-file shrink ratchet.
