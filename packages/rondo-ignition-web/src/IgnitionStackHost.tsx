@@ -728,6 +728,18 @@ function renderIgnitionHostContent(options: HostContentOptions): RemixNode {
   )
 }
 
+function scheduleTagInputSync(
+  handle: Handle<IgnitionStackHostProps>,
+  tagBridge: PerspectiveTagBridge,
+  tagInputs: PerspectiveTagInputMap | undefined,
+): void {
+  // Sync after commit: notifying StackSession synchronously during this render re-enters the
+  // Remix scheduler and can leave stale fault banners and modals after later updates.
+  handle.queueTask(() => {
+    tagBridge.syncInputs(tagInputs)
+  })
+}
+
 /**
  * Pure Remix 3 host rendered inside Ignition Perspective's `E1StackPlayerBridge`.
  * Preserves unsaved `StackSession` state across inline `444` re-authentication and live tag ticks.
@@ -796,7 +808,7 @@ export function IgnitionStackHost(handle: Handle<IgnitionStackHostProps>) {
   return () => {
     const props = handle.props.playerProps
     writeTagHandler = props.onWriteTag
-    tagBridge.syncInputs(props.tagInputs)
+    scheduleTagInputSync(handle, tagBridge, props.tagInputs)
     const { e1, runtimeEnv } = ensureHostConnections(conn, props, openReauth)
     const staticSpecs = props.catalogSpecs ?? []
     const liveCatalogKey = `${conn.key}|${e1.user.userId}|${props.stackId ?? ''}`

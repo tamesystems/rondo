@@ -105,13 +105,26 @@ describe('unified executable check registry', () => {
     expect(ciWindowsIds).toContain('contracts-check')
     expect(ciWindowsIds).toContain('e2e')
     expect(ciWindowsIds).toContain('ignition-cas-conformance')
+    expect(ciIds.filter((id) => id === 'build-ignition-web')).toHaveLength(1)
+    expect(ciIds).toContain('smoke-ignition')
+    expect(ciWindowsIds).not.toContain('smoke-ignition')
     expect(ciIds.indexOf('build-studio')).toBeLessThan(ciIds.indexOf('smoke-stacks'))
     expect(ciIds.indexOf('smoke-stacks')).toBeLessThan(ciIds.indexOf('package-studio'))
     expect(ciIds.indexOf('package-studio')).toBeLessThan(ciIds.indexOf('browser-ltl-ci'))
+    expect(ciIds.indexOf('build-ignition-web')).toBeLessThan(ciIds.indexOf('smoke-ignition'))
+    expect(ciIds.indexOf('smoke-ignition')).toBeLessThan(ciIds.indexOf('browser-ltl-ci'))
     for (const id of ['smoke-stacks', 'package-studio', 'browser-ltl-ci']) {
       const step = ciLinux.find((s) => s.id === id)
       expect(step?.args).toContain('--verify-digest')
     }
+    const ignitionBuild = ciLinux.find((s) => s.id === 'build-ignition-web')
+    expect(ignitionBuild?.cwd).toBe(join(root, 'packages', 'rondo-ignition-web'))
+    expect(ignitionBuild?.args).toEqual([
+      join(root, 'node_modules', 'vite-plus', 'bin', 'vp'),
+      'build',
+    ])
+    const ignitionSmoke = ciLinux.find((s) => s.id === 'smoke-ignition')
+    expect(ignitionSmoke?.args).toEqual([join(root, 'scripts', 'smoke-ignition.ts')])
     const catalog = buildCheckCatalog(root)
     for (const id of ['browser-ltl', 'browser-ltl-ci']) {
       const step = catalog[id]

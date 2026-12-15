@@ -554,6 +554,22 @@ export function verifyDistDigest(options: {
   return actual
 }
 
+function ignitionBrowserCheckSteps(root: string, vp: string): Readonly<Record<string, CheckStep>> {
+  return {
+    'build-ignition-web': {
+      id: 'build-ignition-web',
+      label: 'Build Ignition Perspective web bundle',
+      args: [vp, 'build'],
+      cwd: join(root, 'packages', 'rondo-ignition-web'),
+    },
+    'smoke-ignition': {
+      id: 'smoke-ignition',
+      label: 'Browser smoke for Ignition Perspective host',
+      args: [join(root, 'scripts', 'smoke-ignition.ts')],
+    },
+  }
+}
+
 export function buildCheckCatalog(
   root: string,
   env: NodeJS.ProcessEnv = process.env,
@@ -681,6 +697,7 @@ export function buildCheckCatalog(
       label: 'Browser smoke for Mode A Player',
       args: [join(root, 'scripts', 'smoke-player.ts')],
     },
+    ...ignitionBrowserCheckSteps(root, vp),
     'browser-ltl': {
       id: 'browser-ltl',
       label: 'Deterministic browser qualification scenarios',
@@ -763,6 +780,8 @@ const PROFILE_STEP_IDS: Readonly<Record<CheckProfileName, readonly string[]>> = 
     'sim',
     'build-player',
     'smoke-player',
+    'build-ignition-web',
+    'smoke-ignition',
     'browser-ltl-ci',
   ],
   'ci-windows': [
