@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join, relative, resolve } from 'node:path'
 import { gzipSync } from 'node:zlib'
 
 import {
@@ -27,7 +27,7 @@ import {
 //    `moduleResolution: "NodeNext"`, `lib: ["ES2022"]`, `types: []` + executes Node ESM import.
 
 const GZIP_BUDGET_BYTES: Readonly<Record<string, number>> = {
-  '@tamesystems/jde-wire': 6_144,
+  '@tamesystems/jde-wire': 20_480,
   '@tamesystems/floor-io': 5_120,
 }
 
@@ -60,7 +60,8 @@ const NON_MOBILE_SUBPATHS: ReadonlySet<string> = new Set([
   './analyze',
   './orchestrator/analyze',
 ])
-const STATIC_IMPORT_RE = /(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"]([^'"]+)['"]/g
+const STATIC_IMPORT_RE =
+  /(?:\bimport\s*(?:[^'"`;]*?\s*from\s*)?|\bexport\s*[^'"`;]*?\s*from\s*)['"]([^'"]+)['"]/g
 const NODE_BUILTIN_RE = /^node:/
 
 const REPO_ROOT = resolve(import.meta.dirname, '..')
@@ -74,11 +75,56 @@ function runTool(cmd: string, args: readonly string[], cwd: string): string {
   })
 }
 
-function checkGzipBudget(
+interface StaticClosureFile {
+  readonly relativePath: string
+  readonly gzipBytes: number
+}
+
+function collectStaticClosure(
+  packageDir: string,
+  entryFile: string,
+): { readonly files: readonly StaticClosureFile[]; readonly missing: string | undefined } {
+  const files: StaticClosureFile[] = []
+  const visited = new Set<string>()
+  let missing: string | undefined
+  const visit = (absolutePath: string, importer: string | undefined): void => {
+    const normalized = resolve(absolutePath)
+    if (visited.has(normalized) || missing !== undefined) {
+      return
+    }
+    const relativePath = relative(packageDir, normalized).replaceAll('\\', '/')
+    if (!existsSync(normalized)) {
+      const importedBy =
+        importer === undefined
+          ? ''
+          : ` imported by ${relative(packageDir, importer).replaceAll('\\', '/')}`
+      missing = `missing referenced chunk ${relativePath}${importedBy}`
+      return
+    }
+    visited.add(normalized)
+    const bytes = readFileSync(normalized)
+    files.push({ relativePath, gzipBytes: gzipSync(bytes).byteLength })
+    for (const match of bytes.toString('utf8').matchAll(STATIC_IMPORT_RE)) {
+      const specifier = match[1]
+      if (specifier === undefined || !specifier.startsWith('.')) {
+        continue
+      }
+      visit(resolve(dirname(normalized), specifier), normalized)
+      if (missing !== undefined) {
+        return
+      }
+    }
+  }
+  visit(entryFile, undefined)
+  return { files, missing }
+}
+
+export function checkGzipBudget(
   packageDir: string,
   manifest: EcosystemPackageManifest,
+  budgets: Readonly<Record<string, number>> = GZIP_BUDGET_BYTES,
 ): string | undefined {
-  const budget = GZIP_BUDGET_BYTES[manifest.name]
+  const budget = budgets[manifest.name]
   if (budget === undefined) {
     return undefined
   }
@@ -91,11 +137,20 @@ function checkGzipBudget(
   if (!existsSync(fullPath)) {
     return `${manifest.name}: built root artifact ${defaultPath} missing`
   }
-  const gzBytes = gzipSync(readFileSync(fullPath)).byteLength
-  if (gzBytes > budget) {
-    return `${manifest.name}: gzipped root bundle ${gzBytes} B exceeds budget ${budget} B`
+  const closure = collectStaticClosure(packageDir, fullPath)
+  if (closure.missing !== undefined) {
+    return `${manifest.name}: ${closure.missing}`
   }
-  process.stdout.write(`  size OK: ${manifest.name} root = ${gzBytes} B gz (budget ${budget} B)\n`)
+  const totalGzipBytes = closure.files.reduce((sum, file) => sum + file.gzipBytes, 0)
+  if (totalGzipBytes > budget) {
+    const breakdown = closure.files
+      .map((file) => `${file.relativePath} (${file.gzipBytes} B gz)`)
+      .join(', ')
+    return `${manifest.name}: gzipped static bundle ${totalGzipBytes} B exceeds budget ${budget} B: ${breakdown}`
+  }
+  process.stdout.write(
+    `  size OK: ${manifest.name} static closure = ${totalGzipBytes} B gz across ${closure.files.length} file(s) (budget ${budget} B)\n`,
+  )
   return undefined
 }
 
