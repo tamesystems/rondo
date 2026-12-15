@@ -428,10 +428,87 @@ const RONDO_STACKS_SAMPLES: Readonly<Record<string, Readonly<Record<string, Samp
   },
 }
 
+const ORCHESTRATOR_SCENARIO_SAMPLES: Readonly<Record<string, SamplePair>> = {
+  composeScenarioPairs: [
+    [
+      { successful: 2n, failed: 3n },
+      { successful: 4n, failed: 5n },
+    ],
+    [
+      { successful: 1n, failed: 0n },
+      { successful: 3n, failed: 2n },
+    ],
+  ],
+  sumScenarioPairs: [
+    [
+      { successful: 2n, failed: 3n },
+      { successful: 4n, failed: 5n },
+    ],
+    [
+      { successful: 0n, failed: 0n },
+      { successful: 1n, failed: 1n },
+    ],
+  ],
+  countScenarioPairs: [
+    [
+      [
+        {
+          id: 'rule',
+          name: 'Rule',
+          type: 'Rule',
+          transformations: [],
+          trueActions: [
+            {
+              id: 'true',
+              name: 'True',
+              type: 'Notification',
+              transformations: [],
+              trueActions: [],
+              falseActions: [],
+              extra: {},
+            },
+          ],
+          falseActions: [],
+          extra: {},
+        },
+        {
+          id: 'error',
+          name: 'Error',
+          type: 'Notification',
+          transformations: [],
+          trueActions: [],
+          falseActions: [],
+          extra: {},
+          continueOnError: true,
+        },
+      ],
+    ],
+    [
+      [
+        {
+          id: 'loop',
+          name: 'Loop',
+          type: 'Notification',
+          transformations: [],
+          trueActions: [],
+          falseActions: [],
+          extra: {},
+          iterateOver: 'Rows',
+        },
+      ],
+    ],
+  ],
+  formatScenarioTotal: [
+    [1001n, 1000n],
+    [999n, 1000n],
+  ],
+}
+
 const TIER0_PURITY_SAMPLES: Readonly<Record<string, Readonly<Record<string, SamplePair>>>> = {
   ...JDE_WIRE_SAMPLES,
   'durable-effects:internal-utils': DURABLE_EFFECTS_SAMPLES,
   ...RONDO_STACKS_SAMPLES,
+  'jde-orchestrator:scenario-count': ORCHESTRATOR_SCENARIO_SAMPLES,
 }
 
 describe('Tier-0 executable purity verification (frozen inputs + interleaved determinism)', () => {

@@ -388,7 +388,7 @@ function verifyBlueprint(
   groovyScript: CustomRequestDoc | undefined,
   logicExtension: LogicExtensionDoc | undefined,
 ): ArchitectVerificationSummary {
-  const graph = analyzeOrchestrationGraph(orchestration)
+  const graph = analyzeOrchestrationGraph(orchestration, { maxExecutionScenarios: 0 })
   const lintErrors = lintOrchestrationDocument(orchestration).filter(
     (i) => i.severity === 'error',
   ).length
@@ -401,7 +401,10 @@ function verifyBlueprint(
 
   return {
     graphAcyclic: graph.isAcyclic,
-    xstatePaths: graph.executionScenarios.length,
+    xstatePaths:
+      graph.executionScenarioCount.kind === 'exact'
+        ? Number(graph.executionScenarioCount.total)
+        : 0,
     lintErrors,
     groovyValid,
     lexSimOk,

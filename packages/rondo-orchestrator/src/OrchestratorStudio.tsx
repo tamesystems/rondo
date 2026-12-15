@@ -118,9 +118,17 @@ import {
 } from './OrchestratorPanels.tsx'
 import { createOfflineStudioClient } from './sample-studio.ts'
 import {
+  createOrchestrationAnalysisCache,
+  DIAGRAM_ONLY_ANALYSIS_OPTIONS,
+  orchestrationAnalysisCacheKey,
+  TEST_TAB_SCENARIO_OPTIONS,
+  type OrchestrationAnalysisCache,
+} from './orchestration-analysis.ts'
+import {
   analyzeDependencyGraph,
-  analyzeOrchestrationGraph,
   diffOrchestrationGraphs,
+  type AnalyzeOrchestrationGraphOptions,
+  type OrchestrationGraphAnalysis,
 } from './stately-graph.ts'
 import {
   createStudioChromeState,
@@ -261,6 +269,7 @@ interface StudioWorkbenchState {
   docLoadId: number
   readonly isAlive: () => boolean
   cache: ResourceCache
+  analysisCache: OrchestrationAnalysisCache
   error?: string | undefined
   notice?: { readonly tone: Tone; readonly headline: string; readonly detail: string } | undefined
   versionInfo?: StudioVersionInfo | undefined
@@ -329,6 +338,26 @@ function findStepById(
 
 function dispatchChrome(st: StudioWorkbenchState, event: StudioChromeEvent): void {
   st.chrome = transitionStudioChrome(st.chrome, event)
+}
+
+function getCachedOrchestrationAnalysis(
+  st: StudioWorkbenchState,
+  doc: WorkbenchDoc,
+  draft: OrchestrationDocument,
+  options?: AnalyzeOrchestrationGraphOptions,
+): OrchestrationGraphAnalysis {
+  const key = orchestrationAnalysisCacheKey(
+    {
+      sessionId: st.sessionId,
+      docLoadId: st.docLoadId,
+      family: doc.family,
+      omwObjectName: doc.server.omwObjectName,
+      baseFingerprint: doc.baseFingerprint,
+      revision: doc.revision,
+    },
+    options,
+  )
+  return st.analysisCache.getOrAnalyze(key, draft, options)
 }
 
 function captureDocumentTicket(st: StudioWorkbenchState): WorkbenchAsyncTicket {
@@ -1981,7 +2010,7 @@ function renderFlowOrComponentTab(options: {
         },
       })
     : null
-  const analysis = analyzeOrchestrationGraph(draft)
+  const analysis = getCachedOrchestrationAnalysis(st, doc, draft, DIAGRAM_ONLY_ANALYSIS_OPTIONS)
   const tracedIds = st.dryRun ? new Set(st.dryRun.trace.map((t) => t.stepId)) : undefined
   const dbg = st.debugController ?? createLocalDebugController(draft)
   st.debugController = dbg
@@ -2243,7 +2272,7 @@ function renderTestStudioTab(options: {
   }
   const original = viewOrchestrationBaseline(doc)
   const draft = viewOrchestrationDraft(doc)
-  const analysis = analyzeOrchestrationGraph(draft)
+  const analysis = getCachedOrchestrationAnalysis(st, doc, draft, TEST_TAB_SCENARIO_OPTIONS)
   const riskAssessment = resolveEffectiveRiskAssessment(st, doc)
   const isMutating = riskAssessment.requiresConfirmation
   const envName = (props.enterpriseOne?.user.environment || client.environment || 'AIS')
@@ -2345,7 +2374,7 @@ function renderActiveStudioTab(options: {
   if (doc.family === 'orchestration') {
     const baseline = viewOrchestrationBaseline(doc)
     const draft = viewOrchestrationDraft(doc)
-    const analysis = analyzeOrchestrationGraph(draft)
+    const analysis = getCachedOrchestrationAnalysis(st, doc, draft, DIAGRAM_ONLY_ANALYSIS_OPTIONS)
     return renderDiffAndSourceTab({
       doc: draft,
       sourceFingerprint: doc.baseFingerprint,
@@ -3508,6 +3537,7 @@ function resetStateForClientSwitch(st: StudioWorkbenchState, client: StudioReadC
   st.loadingDeps = false
   st.riskLoading = false
   st.cache.clear()
+  st.analysisCache.clear()
   st.resolvedDependencyMeta.clear()
   st.items = []
   st.navTrail = []
@@ -3919,6 +3949,7 @@ export function OrchestratorStudio(handle: Handle<OrchestratorStudioProps>) {
     docLoadId: 0,
     isAlive: () => !handle.signal.aborted,
     cache: createResourceCache({ maxEntries: 120, maxPrefetchInFlight: 2 }),
+    analysisCache: createOrchestrationAnalysisCache(),
     resolvedDependencyMeta: new Map(),
     riskLoading: false,
     items: [],

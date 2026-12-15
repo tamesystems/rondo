@@ -39,10 +39,11 @@ import {
 } from './graph-ir.ts'
 import type { ContractDryRunResult, StackOrchestrationUsage } from './impact.ts'
 import { KeptAsSavedSection } from './KeptAsSavedSection.tsx'
-import type {
-  DependencyGraphAnalysis,
-  GraphStructuralDiffSummary,
-  OrchestrationGraphAnalysis,
+import {
+  formatScenarioTotal,
+  type DependencyGraphAnalysis,
+  type GraphStructuralDiffSummary,
+  type OrchestrationGraphAnalysis,
 } from './stately-graph.ts'
 import type { StudioFormSummary, StudioTableColumnInfo } from './studio-client.ts'
 import {
@@ -784,11 +785,22 @@ function formatExecutionEventLabel(token: string): string {
   }
 }
 
+function executionPathsTitle(analysis: OrchestrationGraphAnalysis): string {
+  const count = analysis.executionScenarioCount
+  if (count.kind === 'unmodelled-loop') {
+    return 'Possible paths (loops not counted)'
+  }
+  if (analysis.executionScenariosPartial) {
+    return `Possible paths (Showing ${analysis.executionScenarios.length} of ${formatScenarioTotal(count.total)})`
+  }
+  return `Possible paths (${formatScenarioTotal(count.total)})`
+}
+
 /** Plain-language summary of every possible execution path in the orchestration graph. */
 export function renderExecutionPathsCard(analysis: OrchestrationGraphAnalysis): RemixNode {
   return (
     <div mix={cardBox}>
-      <div mix={cardTitle}>Possible paths ({analysis.executionScenarios.length})</div>
+      <div mix={cardTitle}>{executionPathsTitle(analysis)}</div>
       <div mix={listCol}>
         {analysis.executionScenarios.map((sc) => (
           <div key={sc.id} mix={depRow}>

@@ -26,6 +26,15 @@ import {
   type StepTransformation,
 } from './graph-ir.ts'
 import type { UdoDependencyRef, UdoLifecycleState } from './udo-catalog.ts'
+import {
+  composeScenarioPairs,
+  countScenarioPairs,
+  formatScenarioTotal,
+  SCENARIO_DISPLAY_CAP,
+  sumScenarioPairs,
+  type ScenarioCount,
+  type ScenarioPair,
+} from './scenario-count.ts'
 
 export type {
   AnyStateMachine,
@@ -40,6 +49,14 @@ export type {
   UdoDependencyRef,
   UdoLifecycleState,
 }
+export {
+  composeScenarioPairs,
+  countScenarioPairs,
+  formatScenarioTotal,
+  SCENARIO_DISPLAY_CAP,
+  sumScenarioPairs,
+}
+export type { ScenarioCount, ScenarioPair }
 
 // Optional-peer graph & statechart analysis subpath (`@tamesystems/jde-orchestrator/analyze`).
 // Converts lossless OrchestrationDocuments into:
@@ -105,6 +122,19 @@ export interface ExecutionPathScenario {
 }
 
 /**
+ * Options for bounding scenario example materialization during orchestration analysis.
+ * When both limits are omitted, `analyzeOrchestrationGraph` keeps its exhaustive public behavior.
+ *
+ * @public
+ */
+export interface AnalyzeOrchestrationGraphOptions {
+  /** Maximum number of execution scenario examples to materialize. `0` returns none. */
+  readonly maxExecutionScenarios?: number | undefined
+  /** Maximum number of partial path expansions before stopping example enumeration. */
+  readonly maxScenarioExpansions?: number | undefined
+}
+
+/**
  * Combined `@statelyai/graph` and `xstate/graph` analysis report for an `OrchestrationDocument`.
  *
  * @public
@@ -117,6 +147,8 @@ export interface OrchestrationGraphAnalysis {
   readonly topologicalOrder: readonly string[]
   readonly graphSimplePathCount: number
   readonly executionScenarios: readonly ExecutionPathScenario[]
+  readonly executionScenarioCount: ScenarioCount
+  readonly executionScenariosPartial: boolean
   readonly unreachableStepIds: readonly string[]
   readonly mermaidFlowchart: string
   readonly mermaidState: string
@@ -339,71 +371,258 @@ export function compileOrchestrationToXStateMachine(doc: OrchestrationDocument):
   return createMachine(config)
 }
 
-function collectReachableStepAnalysis(
-  doc: OrchestrationDocument,
+const DEFAULT_SCENARIO_EXPANSION_CAP = 10_000
+
+interface ScenarioBounds {
+  readonly maxExamples: number
+  readonly maxExpansions: number
+}
+
+function normalizeScenarioLimit(value: number | undefined, name: string): number | undefined {
+  if (value === undefined) {
+    return undefined
+  }
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new RangeError(`${name} must be a non-negative safe integer`)
+  }
+  return value
+}
+
+function resolveScenarioBounds(
+  options: AnalyzeOrchestrationGraphOptions | undefined,
+): ScenarioBounds | undefined {
+  if (options === undefined) {
+    return undefined
+  }
+  const maxExecutionScenarios = normalizeScenarioLimit(
+    options.maxExecutionScenarios,
+    'maxExecutionScenarios',
+  )
+  const maxScenarioExpansions = normalizeScenarioLimit(
+    options.maxScenarioExpansions,
+    'maxScenarioExpansions',
+  )
+  if (maxExecutionScenarios === undefined && maxScenarioExpansions === undefined) {
+    return undefined
+  }
+  return {
+    maxExamples: maxExecutionScenarios ?? Number.POSITIVE_INFINITY,
+    maxExpansions: maxScenarioExpansions ?? DEFAULT_SCENARIO_EXPANSION_CAP,
+  }
+}
+
+function safeCountNumber(value: bigint): number {
+  const maxSafe = BigInt(Number.MAX_SAFE_INTEGER)
+  return value > maxSafe ? Number.MAX_SAFE_INTEGER : Number(value)
+}
+
+function collectExhaustiveScenarios(
   xstateConfig: OrchestrationXStateConfig,
-): {
-  readonly scenarios: readonly ExecutionPathScenario[]
-  readonly unreachableStepIds: readonly string[]
-} {
+): readonly ExecutionPathScenario[] {
   const machine = createMachine(xstateConfig)
   const paths = getSimplePaths(machine)
-  const visitedStateIds = new Set<string>()
   const scenarios: ExecutionPathScenario[] = []
   let scenarioIndex = 0
   for (const path of paths) {
     const finalState = String(path.state.value)
-    visitedStateIds.add(finalState)
+    if (finalState !== 'complete' && finalState !== 'failed') {
+      continue
+    }
     const visited: string[] = []
     for (const step of path.steps) {
-      const stateVal = String(step.state.value)
-      visitedStateIds.add(stateVal)
-      visited.push(stateVal)
+      visited.push(String(step.state.value))
     }
     visited.push(finalState)
-    if (finalState === 'complete' || finalState === 'failed') {
-      scenarioIndex += 1
-      scenarios.push({
-        id: `path_${scenarioIndex}`,
-        outcome: finalState === 'complete' ? 'complete' : 'error',
-        events: path.steps.map((s) => s.event.type).filter((evt) => evt !== 'xstate.init'),
-        visitedStates: visited,
-      })
+    scenarioIndex += 1
+    scenarios.push({
+      id: `path_${scenarioIndex}`,
+      outcome: finalState === 'complete' ? 'complete' : 'error',
+      events: path.steps.map((s) => s.event.type).filter((evt) => evt !== 'xstate.init'),
+      visitedStates: visited,
+    })
+  }
+  return scenarios
+}
+
+function collectBoundedScenarios(
+  steps: readonly OrchestrationStepNode[],
+  bounds: ScenarioBounds,
+): { readonly scenarios: readonly ExecutionPathScenario[]; readonly stopped: boolean } {
+  const scenarios: ExecutionPathScenario[] = []
+  const events: string[] = []
+  const visitedStates: string[] = []
+  let expansions = 0
+  let stopped = false
+  if (bounds.maxExamples === 0 || bounds.maxExpansions === 0) {
+    return { scenarios, stopped: true }
+  }
+  const finish = (outcome: 'complete' | 'error'): void => {
+    if (scenarios.length >= bounds.maxExamples) {
+      stopped = true
+      return
+    }
+    scenarios.push({
+      id: `path_${scenarios.length + 1}`,
+      outcome,
+      events: [...events],
+      visitedStates: [...visitedStates],
+    })
+    if (scenarios.length >= bounds.maxExamples) {
+      stopped = true
     }
   }
+  const visitList = (
+    list: readonly OrchestrationStepNode[],
+    index: number,
+    continuation: () => void,
+  ): void => {
+    if (stopped) {
+      return
+    }
+    if (index >= list.length) {
+      continuation()
+      return
+    }
+    const step = list[index]
+    if (step === undefined) {
+      visitList(list, index + 1, continuation)
+      return
+    }
+    expansions += 1
+    if (expansions > bounds.maxExpansions) {
+      stopped = true
+      return
+    }
+    const stateId = `step_${sanitizeId(step.id)}`
+    visitedStates.push(stateId)
+    const eventMark = events.length
+    if (step.type === 'Rule') {
+      events.push('RULE_TRUE')
+      visitList(step.trueActions, 0, () => {
+        if (stopped) {
+          return
+        }
+        visitList(list, index + 1, continuation)
+      })
+      events.length = eventMark
+      if (!stopped) {
+        events.push('RULE_FALSE')
+        visitList(step.falseActions, 0, () => {
+          if (stopped) {
+            return
+          }
+          visitList(list, index + 1, continuation)
+        })
+        events.length = eventMark
+      }
+    } else {
+      events.push('STEP_OK')
+      visitList(list, index + 1, continuation)
+      events.length = eventMark
+      if (!stopped && (step.continueOnError === true || step.errorHandler !== undefined)) {
+        expansions += 1
+        if (expansions > bounds.maxExpansions) {
+          stopped = true
+        } else {
+          events.push('STEP_ERROR')
+          visitedStates.push('failed')
+          finish('error')
+          visitedStates.pop()
+          events.length = eventMark
+        }
+      }
+    }
+    visitedStates.pop()
+  }
+  visitList(steps, 0, () => {
+    if (stopped) {
+      return
+    }
+    visitedStates.push('complete')
+    finish('complete')
+    visitedStates.pop()
+  })
+  return { scenarios, stopped }
+}
+
+function collectReachableStateIds(xstateConfig: OrchestrationXStateConfig): Set<string> {
+  const visited = new Set<string>()
+  const stack: string[] = [xstateConfig.initial]
+  while (stack.length > 0) {
+    const stateId = stack.pop()
+    if (stateId === undefined || visited.has(stateId)) {
+      continue
+    }
+    visited.add(stateId)
+    const state = xstateConfig.states[stateId]
+    if (state === undefined || !('on' in state)) {
+      continue
+    }
+    for (const target of Object.values(state.on)) {
+      if (!visited.has(target.target)) {
+        stack.push(target.target)
+      }
+    }
+  }
+  return visited
+}
+
+function collectUnreachableStepIds(
+  doc: OrchestrationDocument,
+  reachableStateIds: ReadonlySet<string>,
+): readonly string[] {
   const unreachableStepIds: string[] = []
   walkOrchestrationSteps(doc.steps, (step) => {
     const stateId = `step_${sanitizeId(step.id)}`
-    if (!visitedStateIds.has(stateId)) {
+    if (!reachableStateIds.has(stateId)) {
       unreachableStepIds.push(step.id)
     }
   })
-  return { scenarios, unreachableStepIds }
+  return unreachableStepIds
 }
 
 /**
  * Runs combined `@statelyai/graph` and `xstate/graph` analysis on an `OrchestrationDocument`:
- * cycle detection, topological order, Mermaid exports, XState compilation, simple path enumeration,
- * and unreachable step detection.
+ * cycle detection, topological order, Mermaid exports, XState compilation, simple path counting,
+ * bounded or exhaustive scenario examples, and unreachable step detection.
  *
  * @public
  */
-export function analyzeOrchestrationGraph(doc: OrchestrationDocument): OrchestrationGraphAnalysis {
+export function analyzeOrchestrationGraph(
+  doc: OrchestrationDocument,
+  options?: AnalyzeOrchestrationGraphOptions,
+): OrchestrationGraphAnalysis {
   const graph = orchestrationToStatelyGraph(doc)
   const acyclic = isAcyclic(graph)
   const cycles = acyclic ? [] : getCycles(graph)
   const topologicalOrder = acyclic ? (getTopologicalSort(graph)?.map((node) => node.id) ?? []) : []
-  const graphSimplePaths = getGraphSimplePaths(graph, { from: 'start', to: 'complete' })
   const xstateConfig = compileOrchestrationToXStateConfig(doc)
-  const { scenarios, unreachableStepIds } = collectReachableStepAnalysis(doc, xstateConfig)
+  const executionScenarioCount = countScenarioPairs(doc.steps)
+  const graphSimplePathCount =
+    executionScenarioCount.kind === 'exact'
+      ? safeCountNumber(executionScenarioCount.successful)
+      : getGraphSimplePaths(graph, { from: 'start', to: 'complete' }).length
+  const bounds = resolveScenarioBounds(options)
+  const scenarios =
+    bounds === undefined
+      ? collectExhaustiveScenarios(xstateConfig)
+      : collectBoundedScenarios(doc.steps, bounds).scenarios
+  const executionScenariosPartial =
+    executionScenarioCount.kind === 'unmodelled-loop'
+      ? true
+      : BigInt(scenarios.length) < executionScenarioCount.total
+  const reachableStateIds = collectReachableStateIds(xstateConfig)
+  const unreachableStepIds = collectUnreachableStepIds(doc, reachableStateIds)
   return {
     graph,
     xstateConfig,
     isAcyclic: acyclic,
     cycleCount: cycles.length,
     topologicalOrder,
-    graphSimplePathCount: graphSimplePaths.length,
+    graphSimplePathCount,
     executionScenarios: scenarios,
+    executionScenarioCount,
+    executionScenariosPartial,
     unreachableStepIds,
     mermaidFlowchart: toMermaidFlowchart(graph),
     mermaidState: toMermaidState(graph),

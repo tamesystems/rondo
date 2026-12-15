@@ -162,6 +162,14 @@
       ],
       "tier": 0,
       "guarantee": "truthful-outcomes"
+    },
+    {
+      "id": "jde-orchestrator:scenario-count",
+      "file": "packages/jde-orchestrator/src/scenario-count.ts",
+      "owner": "jde-orchestrator",
+      "tests": ["packages/jde-orchestrator/src/scenario-count.test.ts"],
+      "tier": 0,
+      "guarantee": "truthful-outcomes"
     }
   ]
 }

@@ -11,7 +11,13 @@ import { Graph } from '@statelyai/graph';
 export function analyzeDependencyGraph(rootOmwObjectName: string, rootLabel: string, dependencies: readonly UdoDependencyRef[]): DependencyGraphAnalysis;
 
 // @public
-export function analyzeOrchestrationGraph(doc: OrchestrationDocument): OrchestrationGraphAnalysis;
+export function analyzeOrchestrationGraph(doc: OrchestrationDocument, options?: AnalyzeOrchestrationGraphOptions): OrchestrationGraphAnalysis;
+
+// @public
+export interface AnalyzeOrchestrationGraphOptions {
+    readonly maxExecutionScenarios?: number | undefined;
+    readonly maxScenarioExpansions?: number | undefined;
+}
 
 export { AnyStateMachine }
 
@@ -20,6 +26,12 @@ export function compileOrchestrationToXStateConfig(doc: OrchestrationDocument): 
 
 // @public
 export function compileOrchestrationToXStateMachine(doc: OrchestrationDocument): AnyStateMachine;
+
+// @public
+export function composeScenarioPairs(left: ScenarioPair, right: ScenarioPair): ScenarioPair;
+
+// @public
+export function countScenarioPairs(steps: readonly OrchestrationStepNode[]): ScenarioCount;
 
 // @public
 export interface DependencyGraphAnalysis {
@@ -47,6 +59,9 @@ export interface ExecutionPathScenario {
     // (undocumented)
     readonly visitedStates: readonly string[];
 }
+
+// @public
+export function formatScenarioTotal(total: bigint, displayCap?: bigint): string;
 
 export { Graph }
 
@@ -100,7 +115,11 @@ export interface OrchestrationGraphAnalysis {
     // (undocumented)
     readonly cycleCount: number;
     // (undocumented)
+    readonly executionScenarioCount: ScenarioCount;
+    // (undocumented)
     readonly executionScenarios: readonly ExecutionPathScenario[];
+    // (undocumented)
+    readonly executionScenariosPartial: boolean;
     // (undocumented)
     readonly graph: Graph;
     // (undocumented)
@@ -208,6 +227,29 @@ export interface OrchestrationXStateConfig {
 }
 
 // @public
+export const SCENARIO_DISPLAY_CAP: bigint;
+
+// @public
+export type ScenarioCount = {
+    readonly kind: "exact";
+    readonly successful: bigint;
+    readonly failed: bigint;
+    readonly total: bigint;
+    readonly visitedSteps: number;
+} | {
+    readonly kind: "unmodelled-loop";
+    readonly visitedSteps: number;
+};
+
+// @public
+export interface ScenarioPair {
+    // (undocumented)
+    readonly failed: bigint;
+    // (undocumented)
+    readonly successful: bigint;
+}
+
+// @public
 export interface StepTransformation {
     // (undocumented)
     readonly defaultValue?: string | undefined;
@@ -218,6 +260,9 @@ export interface StepTransformation {
     // (undocumented)
     readonly target: string;
 }
+
+// @public
+export function sumScenarioPairs(left: ScenarioPair, right: ScenarioPair): ScenarioPair;
 
 // @public
 export interface UdoDependencyRef {

@@ -1500,7 +1500,7 @@ export function buildOrchestratorGitBundle(
   original: OrchestrationDocument,
   dependencies: readonly UdoDependencyRef[] = [],
 ): OrchestratorGitBundle {
-  const analysis = analyzeOrchestrationGraph(draft)
+  const analysis = analyzeOrchestrationGraph(draft, { maxExecutionScenarios: 0 })
   const diffs = diffOrchestrationDocuments(original, draft)
   const lintIssues = lintOrchestrationDocument(draft, dependencies)
   const slug =
@@ -1518,7 +1518,10 @@ export function buildOrchestratorGitBundle(
     diffCount: diffs.length,
     lintIssueCount: lintIssues.length,
     isAcyclic: analysis.isAcyclic,
-    executionPathCount: analysis.executionScenarios.length,
+    executionPathCount:
+      analysis.executionScenarioCount.kind === 'exact'
+        ? Number(analysis.executionScenarioCount.total)
+        : null,
   }
   return {
     schemaVersion: 1,

@@ -104,7 +104,7 @@ export function serializeUdoToGitFiles(
       productCode: udo.productCode,
       lifecycle: udo.lifecycle,
     })
-    const analysis = analyzeOrchestrationGraph(doc)
+    const analysis = analyzeOrchestrationGraph(doc, { maxExecutionScenarios: 0 })
     files.push({ path: `${base}.mmd`, content: `${analysis.mermaidFlowchart}\n` })
   }
 
@@ -213,7 +213,7 @@ function verifyOrchestrationRecord(
     productCode: rec.udo.productCode,
     lifecycle: rec.udo.lifecycle,
   })
-  const graph = analyzeOrchestrationGraph(doc)
+  const graph = analyzeOrchestrationGraph(doc, { maxExecutionScenarios: 0 })
   if (!graph.isAcyclic) {
     findings.push({
       severity: 'error',

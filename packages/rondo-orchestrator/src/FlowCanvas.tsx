@@ -31,7 +31,7 @@ import {
   type OrchestrationStepNode,
   type OrchestrationStepType,
 } from './graph-ir.ts'
-import type { OrchestrationGraphAnalysis } from './stately-graph.ts'
+import { formatScenarioTotal, type OrchestrationGraphAnalysis } from './stately-graph.ts'
 import {
   CANVAS_SELECTION_END,
   CANVAS_SELECTION_NONE,
@@ -763,10 +763,20 @@ function renderAnalysisStrip(options: {
         ) : null}
         <span
           mix={statChip}
-          title={`Steps: ${analysis.graph.nodes.length} · Edges: ${analysis.graph.edges.length} · Possible paths: ${analysis.executionScenarios.length}`}
+          title={
+            analysis.executionScenarioCount.kind === 'exact'
+              ? `Steps: ${analysis.graph.nodes.length} · Edges: ${analysis.graph.edges.length} · Possible paths: ${formatScenarioTotal(analysis.executionScenarioCount.total)}`
+              : `Steps: ${analysis.graph.nodes.length} · Edges: ${analysis.graph.edges.length} · Loops not counted`
+          }
         >
           <strong>{analysis.graph.nodes.length}</strong> steps ·{' '}
-          <strong>{analysis.executionScenarios.length}</strong> paths
+          {analysis.executionScenarioCount.kind === 'exact' ? (
+            <>
+              <strong>{formatScenarioTotal(analysis.executionScenarioCount.total)}</strong> paths
+            </>
+          ) : (
+            <>loops not counted</>
+          )}
         </span>
         {analysis.unreachableStepIds.length > 0 ? (
           <StatusBadge
